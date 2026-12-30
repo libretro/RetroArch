@@ -192,6 +192,9 @@ unsigned input_config_translate_str_to_bind_id(const char *str);
  **/
 void config_read_keybinds_conf(void *data);
 
+/* The keys that have a bind: @key put among them (@mode 1) or out (0) */
+void input_keyboard_mapping_bits(unsigned mode, unsigned key);
+
 /**
  * Apply autoconfig binds to the indicated control port.
  *

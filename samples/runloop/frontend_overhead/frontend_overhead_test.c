@@ -6917,6 +6917,88 @@ static void lane_hotkeys_one_set(void)
             " on whichever port they are read\n");
 }
 
+/* An override saved over a configuration that has only what was changed:
+ * it has what differs from the defaults and no more, and what is in use -
+ * the binds, the macros - stays in use. */
+static void lane_override_sparse(void)
+{
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   const char *core            = runloop_st->system.info.library_name;
+   struct retro_keybind *b     = &input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_B];
+   struct retro_keybind saved_b = *b;
+   bool saved_history          = settings->bools.history_list_enable;
+   unsigned saved_size         = settings->uints.content_history_size;
+   unsigned had                = failures;
+   char dir[256], cfg[512], path[1024], text[65536], spec[64];
+   char was_dir[PATH_MAX_LENGTH], was_cfg[PATH_MAX_LENGTH];
+   size_t n = 0;
+   FILE *f;
+
+   if (!core || !*core || !sample_fixture_make(dir, sizeof(dir), "harness_override"))
+   {
+      CHECK(false, "override: no core, or no directory");
+      return;
+   }
+   strlcpy(was_dir, settings->paths.directory_menu_config, sizeof(was_dir));
+   strlcpy(was_cfg, path_get(RARCH_PATH_CONFIG), sizeof(was_cfg));
+   snprintf(cfg, sizeof(cfg), "%s/sparse.cfg", dir);
+   snprintf(path, sizeof(path), "%s/%s/%s.cfg", dir, core, core);
+   if ((f = fopen(cfg, "w")))
+   {
+      fputs("input_macro_1 = \"b 2\"\n", f);
+      fclose(f);
+   }
+   strlcpy(settings->paths.directory_menu_config, dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, cfg);
+
+   RETRO_KEYBIND_SET_KEY(b, RETROK_F11);
+   RETRO_KEYBIND_SET_VALID(b, true);
+   settings->bools.history_list_enable   = false;
+   settings->uints.content_history_size  = 200;
+   input_macros_clear();
+   CHECK(input_macro_add(2, "a 2, b 3"), "override: no macro");
+   binds_written_by_a_lane();
+
+   CHECK(config_save_overrides(OVERRIDE_CORE, &runloop_st->system, false, NULL) > 0,
+         "override: it was not saved");
+   if ((f = fopen(path, "r")))
+   {
+      n = fread(text, 1, sizeof(text) - 1, f);
+      fclose(f);
+   }
+   text[n] = '\0';
+   CHECK(strstr(text, "input_player1_b = \"f11\"") != NULL,
+         "override: a bind the configuration does not have is not in it");
+   CHECK(strstr(text, "history_list_enable = \"false\"") != NULL,
+         "override: a setting turned off is not in it");
+   CHECK(!strstr(text, "content_history_size"),
+         "override: a setting at its default is in it");
+   CHECK(   strstr(text, "input_macro_2 = \"a 2, b 3\"")
+         && strstr(text, "input_macro_1 = \"\""),
+         "override: the macros that are not the configuration's are not in it");
+   CHECK(   RETRO_KEYBIND_KEY(b) == RETROK_F11
+         && input_macros_count() == 1
+         && input_macro_spec(2, spec, sizeof(spec)),
+         "override: saving it changed the binds or the macros in use");
+
+   input_macros_clear();
+   *b                                   = saved_b;
+   settings->bools.history_list_enable  = saved_history;
+   settings->uints.content_history_size = saved_size;
+   strlcpy(settings->paths.directory_menu_config, was_dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, was_cfg);
+   binds_written_by_a_lane();
+   if (failures == had)
+      printf("[pass] override: over a configuration with only what was"
+            " changed, it has what differs and no more, and the binds"
+            " and macros in use stay\n");
+#endif
+}
+
 /* Saving the configuration with "only what differs from the defaults".
  * To know the defaults it fills a copy of the settings with them, and
  * asks for each bind's default as it compares. It used to load the
@@ -19214,6 +19296,7 @@ int main(int argc, char *argv[])
       lane_text_selection();
       lane_hotkeys_one_set();
       lane_save_minimal_binds();
+      lane_override_sparse();
       lane_bind_names();
       lane_binds_shared_rows();
       lane_entries();

@@ -2850,6 +2850,8 @@ bool input_entry_set_depth(unsigned number, unsigned percent);
 size_t input_entry_spec(unsigned number, char *s, size_t len);
 /* The entries and macros written into a configuration to be saved. */
 void input_entries_write(void *conf);
+/* Those that differ from the ones @base has, into an override. */
+void input_entries_write_changed(void *conf, void *base);
 
 /* input_plays_as_device_N, input_plays_as_player_N and the entries'
  * own hotkeys, input_plays_as_<hotkey>_btn_N and _axis_N, N from 1:

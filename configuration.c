@@ -9950,6 +9950,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 
    config_read_keybinds_conf(conf);
+   /* and the entries, input_combo_1 and up, which are nobody's but the
+    * live settings' */
+   if (live)
+      input_entries_read(conf);
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
       char name[128];
@@ -12979,6 +12983,10 @@ int8_t config_save_overrides(enum override_type type,
 
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
+   /* What the config on disk does not have is the default: one that has
+    * only what was changed leaves most of it out */
+   config_set_defaults(settings);
+
    /* Get base config directory */
    fill_pathname_application_special(config_directory,
          sizeof(config_directory),
@@ -13031,6 +13039,10 @@ int8_t config_save_overrides(enum override_type type,
 
    /* Read before the load merges anything into it, and frees it */
    front = config_frontend_base_new(base_conf, overrides);
+   input_entries_write_changed(conf, base_conf);
+   /* A bind that the config does not have is the default there, not what
+    * it is now */
+   input_config_reset_binds();
    if (base_conf)
    {
       if (!config_load_conf(base_conf, path_config, settings, true))
@@ -13503,6 +13515,18 @@ int8_t config_save_overrides(enum override_type type,
                )
                input_config_save_keybinds_user_override(conf, i, j, override_bind);
          }
+      }
+
+      for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+      {
+         char name[128];
+         size_t used;
+         bool direct = BIT_GET(overrides->uints.input_hotkey_direct, i) != 0;
+         if (     direct == (BIT_GET(settings->uints.input_hotkey_direct, i) != 0)
+               || !(used = input_config_bind_key(name, sizeof(name), 0, i)))
+            continue;
+         memcpy(name + used, "_direct", sizeof("_direct"));
+         config_set_string(conf, name, direct ? "true" : "false");
       }
 
       /* the controllers' own players and hotkeys, where they differ */

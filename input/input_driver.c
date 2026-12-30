@@ -428,7 +428,18 @@ const struct retro_keybind *input_config_binds_copy_bind(
 
 void input_config_binds_copy_restore(const input_config_binds_copy_t *copy)
 {
-   unsigned user;
+   unsigned user, i;
+   /* The keys that are mapped go by the binds */
+   for (user = 0; user < MAX_USERS; user++)
+      for (i = 0; i < RARCH_BIND_LIST_END; i++)
+         input_keyboard_mapping_bits(0,
+               RETRO_KEYBIND_KEY(&input_config_binds[user][i]));
+   for (user = 0; user < MAX_USERS; user++)
+      for (i = 0; i < RARCH_BIND_LIST_END; i++)
+         if (     RETRO_KEYBIND_VALID(&copy->binds[user][i])
+               && !(user && i >= RARCH_FIRST_META_KEY))
+            input_keyboard_mapping_bits(1,
+                  RETRO_KEYBIND_KEY(&copy->binds[user][i]));
    for (user = 0; user < MAX_USERS; user++)
    {
       struct retro_keybind *row;
@@ -14634,9 +14645,6 @@ void config_read_keybinds_conf(void *data)
    }
    /* binds read from a file are binds changed */
    input_config_binds_changed();
-
-   /* and the entries, input_combo_1 and up */
-   input_entries_read(conf);
 }
 
 #ifdef HAVE_COMMAND
@@ -18026,6 +18034,35 @@ void input_entries_write(void *data)
          config_set_string(conf, key, spec);
       else if (!(input_macros_unread & ((uint32_t)1 << i)))
          config_unset(conf, key);
+   }
+}
+
+/* The entries and macros that are not what @base_data, the main
+ * configuration, has for them: written into an override's, as nothing if
+ * there is none any more. A line that was not read stays out of it. */
+void input_entries_write_changed(void *data, void *base_data)
+{
+   unsigned i, kind;
+   char spec[512];
+   config_file_t *conf = (config_file_t*)data;
+   config_file_t *base = (config_file_t*)base_data;
+
+   for (kind = 0; kind < 2; kind++)
+   {
+      uint32_t unread = kind ? input_macros_unread : input_entries_unread;
+      for (i = 1; i <= INPUT_ENTRY_ROWS; i++)
+      {
+         const char *key = input_entry_keys[kind][i - 1];
+         const struct config_entry_list *entry =
+            base ? config_get_entry(base, key) : NULL;
+         *spec = '\0';
+         if (     !(kind ? input_macro_spec(i, spec, sizeof(spec))
+                         : input_entry_spec(i, spec, sizeof(spec)))
+               && (unread & ((uint32_t)1 << i)))
+            continue;
+         if (!string_is_equal(spec, entry && entry->value ? entry->value : ""))
+            config_set_string(conf, key, spec);
+      }
    }
 }
 

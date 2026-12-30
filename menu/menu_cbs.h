@@ -359,8 +359,6 @@ void action_ok_manual_content_scan_set_dir(const char *content_dir);
 
 bool action_ok_manual_content_scan_dir_browsing(void);
 
-void input_keyboard_mapping_bits(unsigned mode, unsigned key);
-
 unsigned libretro_device_get_size(unsigned *devices, size_t devices_size, unsigned port);
 
 /* Loads the remap file at @path, handing the core the device types it
