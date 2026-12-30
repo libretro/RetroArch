@@ -10877,7 +10877,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
    }
 
 #ifdef HAVE_CHEATS
-   cheat_manager_state_free();
+   cheat_manager_session_begin();
    command_event_init_cheats(
          settings->bools.apply_cheats_after_load,
          settings->paths.path_cheat_database,
