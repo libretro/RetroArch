@@ -1145,6 +1145,7 @@ void menu_image_placement_open(void);
 void menu_image_placement_layout(struct gfx_media_controls *controls, int w, int h);
 bool menu_grid_placement_active(void);
 bool menu_grid_placement_resize_cursor(void);
+bool menu_grid_placement_key(bool down, unsigned code);
 void menu_grid_placement_tiles(int left, int top, int pitch, int size,
       unsigned columns, unsigned count, int sidebar);
 void menu_grid_placement_open(unsigned screen, unsigned focus);

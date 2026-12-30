@@ -744,7 +744,9 @@ static void widget_placement_input(struct menu_state *menu_st,
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_GRID_TARGET)
    {
-      grid_placement_input(action, w, h, down, hw->pos);
+      grid_placement_input(action, w, h, down, hw->pos, now,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE &&
+            (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL));
       return;
    }
    if (draft == WIDGET_IMAGE_TARGET)

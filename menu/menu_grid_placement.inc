@@ -1,7 +1,16 @@
 /* Pack controls into 24 bits, plus the screen and keyboard focus. Publish a
  * single snapshot for the render thread. History excludes focus. */
 static unsigned grid_screen, grid_focus;
-static bool grid_list, grid_resizing;
+static bool grid_list, grid_resizing, grid_right_held;
+static int64_t grid_label_time;
+static unsigned grid_label_pos, grid_shift;
+static retro_atomic_int_t grid_number;
+static int grid_number_action;
+static bool grid_fine;
+#define GRID_NUMBER_EMPTY 99
+#define GRID_NUMBER_BASE 100
+#define GRID_NUMBER_ACCEPT 1
+#define GRID_NUMBER_CANCEL 2
 static int grid_grab_offset, grid_grab_x, grid_grab_y, grid_start, grid_step;
 enum grid_axis { GRID_NONE, GRID_HORIZONTAL, GRID_VERTICAL, GRID_DIAGONAL };
 static enum grid_axis grid_drag_axis;
@@ -89,6 +98,44 @@ bool menu_grid_placement_active(void)
    return retro_atomic_load_acquire_int(&widget_anchor) == WIDGET_GRID_TARGET;
 }
 
+/* Keep keyboard events between menu polls. Only the menu thread
+ * changes the draft and pushes history. */
+bool menu_grid_placement_key(bool down, unsigned code)
+{
+   int number, digit = -1;
+   if (!menu_grid_placement_active())
+      return false;
+   if (code == RETROK_LSHIFT || code == RETROK_RSHIFT)
+   {
+      unsigned bit = code == RETROK_LSHIFT ? 1 : 2;
+      if (down)
+         grid_shift |= bit;
+      else
+         grid_shift &= ~bit;
+      return false;
+   }
+   number = retro_atomic_load_acquire_int(&grid_number);
+   if (!number)
+      return false;
+   if (!down)
+      return false;
+   if (code >= RETROK_0 && code <= RETROK_9)
+      digit = code - RETROK_0;
+   else if (code >= RETROK_KP0 && code <= RETROK_KP9)
+      digit = code - RETROK_KP0;
+   if (digit >= 0 && number < GRID_NUMBER_BASE + 10)
+      number = GRID_NUMBER_BASE + MAX(0, number - GRID_NUMBER_BASE) * 10 + digit;
+   else if (code == RETROK_BACKSPACE)
+      number = number < GRID_NUMBER_BASE + 10 ? GRID_NUMBER_EMPTY :
+            GRID_NUMBER_BASE + (number - GRID_NUMBER_BASE) / 10;
+   else if (code == RETROK_RETURN || code == RETROK_KP_ENTER)
+      grid_number_action = GRID_NUMBER_ACCEPT;
+   else if (code == RETROK_ESCAPE)
+      grid_number_action = GRID_NUMBER_CANCEL;
+   retro_atomic_store_release_int(&grid_number, number);
+   return true;
+}
+
 float menu_grid_placement_value(unsigned screen, unsigned field)
 {
    bool active = menu_grid_placement_active();
@@ -107,7 +154,10 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    unsigned i;
    if (config_get_ptr()->bools.kiosk_mode_enable || screen > MENU_LAYOUT_LOAD)
       return;
-   grid_resizing = false;
+   retro_atomic_store_release_int(&media_press_pos, -1);
+   grid_resizing = grid_right_held = false;
+   grid_label_time = grid_shift = grid_number_action = 0;
+   retro_atomic_store_release_int(&grid_number, 0);
    menu_grid_placement_tiles(0, 0, 0, 0, 0, 0, 0);
    retro_atomic_store_release_int(&grid_axis_hint, GRID_NONE);
    grid_screen = screen;
@@ -195,12 +245,15 @@ static enum grid_axis grid_handles(unsigned focus, int x, int y, int bar,
 }
 
 static void grid_placement_input(enum menu_action action, int w, int h,
-      bool down, unsigned pos)
+      bool down, unsigned pos, int64_t now, bool right)
 {
    settings_t *settings = config_get_ptr();
    unsigned count = grid_screen == MENU_LAYOUT_GAMES ? 3 : 2;
    unsigned i;
    int bar = MAX(12, h / 16);
+   int number = retro_atomic_load_acquire_int(&grid_number);
+   bool reset = right && !grid_right_held;
+   grid_right_held = right;
    if (settings->bools.kiosk_mode_enable)
       action = MENU_ACTION_CANCEL;
    else if (widget_latched)
@@ -208,6 +261,45 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       widget_latched = down;
       if (down)
          return;
+   }
+   if (number && !settings->bools.kiosk_mode_enable)
+   {
+      if (grid_number_action == GRID_NUMBER_ACCEPT || action == MENU_ACTION_OK)
+      {
+         int value = number - GRID_NUMBER_BASE;
+         if (!grid_focus)
+            value = (value - 1) * 20;
+         else if (grid_focus == 2)
+            value = value < 15 ? -1 : value * 100;
+         grid_number_action = 0;
+         if (value < 0 || value > grid_field_limit(grid_screen, grid_focus))
+            return;
+         grid_set(grid_focus, value);
+         widget_history_record(WIDGET_GRID_TARGET);
+         grid_placement_publish();
+      }
+      else if (!down && !right && !grid_number_action && action != MENU_ACTION_CANCEL)
+         return;
+      grid_number_action = 0;
+      retro_atomic_store_release_int(&grid_number, 0);
+      widget_latched = down;
+      return;
+   }
+   if (right && !grid_resizing && !settings->bools.kiosk_mode_enable &&
+         VIDEO_POS_Y(pos) >= bar && VIDEO_POS_Y(pos) < 2 * bar &&
+         VIDEO_POS_X(pos) >= 0 && VIDEO_POS_X(pos) < w * 7 / 8)
+   {
+      if (reset)
+      {
+         unsigned field;
+         grid_focus = VIDEO_POS_X(pos) * count / (w * 7 / 8);
+         field = grid_field(grid_focus, grid_list);
+         grid_set(field, grid_field_default(grid_screen, field));
+         grid_label_time = 0;
+         widget_history_record(WIDGET_GRID_TARGET);
+         grid_placement_publish();
+      }
+      return;
    }
    if (grid_screen <= MENU_LAYOUT_LISTS)
    {
@@ -220,18 +312,28 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          grid_resizing = false;
       else if (grid_resizing)
       {
-         if (!down)
-         {
-            grid_resizing = false;
-            widget_history_record(WIDGET_GRID_TARGET);
-         }
-         else if (w >= 8)
+         if (w >= 8)
          {
             int dx = VIDEO_POS_X(pos) - grid_grab_x;
             int dy = VIDEO_POS_Y(pos) - grid_grab_y;
             int value;
+            if (down && grid_fine != (grid_shift != 0))
+            {
+               grid_fine = grid_shift != 0;
+               grid_start = grid_get(grid_values, grid_screen, grid_focus);
+               grid_grab_x = VIDEO_POS_X(pos);
+               grid_grab_y = VIDEO_POS_Y(pos);
+               grid_grab_offset = grid_grab_x - (grid_start >= 2 && grid_focus == 2 ?
+                     (w * grid_start + 5000) / 10000 : retro_atomic_load_acquire_int(&grid_sidebar_edge));
+               return;
+            }
+            if (grid_fine)
+            {
+               dx /= 4;
+               dy /= 4;
+            }
             if (grid_focus == 2)
-               value = dx ? MAX(1500, ((VIDEO_POS_X(pos) - grid_grab_offset) * 10000
+               value = dx ? MAX(1500, ((grid_grab_x + dx - grid_grab_offset) * 10000
                      + w / 2) / w) : grid_start;
             else
             {
@@ -244,6 +346,11 @@ static void grid_placement_input(enum menu_action action, int w, int h,
             grid_set(grid_focus, value);
             grid_placement_publish();
          }
+         if (!down)
+         {
+            grid_resizing = false;
+            widget_history_record(WIDGET_GRID_TARGET);
+         }
          return;
       }
       else if (down && !widget_dragging && axis != GRID_NONE)
@@ -253,6 +360,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          grid_grab_offset = grid_grab_x - retro_atomic_load_acquire_int(&grid_sidebar_edge);
          grid_start = grid_get(grid_values, grid_screen, grid_focus);
          grid_step = grid_focus ? MAX(3, bar / 10) : MAX(6, bar / 3);
+         grid_fine = grid_shift != 0;
          grid_drag_axis = axis;
          grid_resizing = true;
          return;
@@ -279,6 +387,21 @@ static void grid_placement_input(enum menu_action action, int w, int h,
             if (grid_screen <= MENU_LAYOUT_LISTS && local >= (unsigned)area / 6 &&
                   local < (unsigned)area * 5 / 6)
             {
+               if (grid_label_time && now >= grid_label_time &&
+                     now - grid_label_time <= 400000 &&
+                     abs(x - VIDEO_POS_X(grid_label_pos)) <= MAX(6, bar/6) &&
+                     abs(y - VIDEO_POS_Y(grid_label_pos)) <= MAX(6, bar/6))
+               {
+                  retro_atomic_store_release_int(&grid_number, GRID_NUMBER_EMPTY);
+                  widget_latched = true;
+                  widget_dragging = false;
+                  grid_label_time = 0;
+               }
+               else
+               {
+                  grid_label_time = now;
+                  grid_label_pos = pos;
+               }
                grid_placement_publish();
                return;
             }
@@ -447,6 +570,18 @@ static void grid_placement_draw(void *ctx, unsigned dims,
          snprintf(number, sizeof(number), core ? "%d%%" : "%d", value);
       else
          snprintf(number, sizeof(number), "%d/13", 1 + (value + 10) / 20);
+      if (i == ((snapshot >> 26) & 3))
+      {
+         int edit = retro_atomic_load_acquire_int(&grid_number);
+         if (edit)
+         {
+            const char *range = !i ? "1-13" : i == 1 ? "0-10" : "15-35%";
+            if (edit == GRID_NUMBER_EMPTY)
+               snprintf(number, sizeof(number), "[_]  %s", range);
+            else
+               snprintf(number, sizeof(number), "[%d_]  %s", edit - GRID_NUMBER_BASE, range);
+         }
+      }
       snprintf(text, sizeof(text), "%s  %s", msg_hash_to_str(name), number);
       label(ctx, dims, x + width/14, y, size, "-", color);
       label(ctx, dims, x + width/2, y, size, text, color);

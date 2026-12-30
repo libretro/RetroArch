@@ -1609,9 +1609,12 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
          unsigned keysym  = (lparam >> 16) & 0xff;
          bool extended    = (lparam >> 24) & 0x1;
 
-         /* Virtual keyboards can send letter shortcuts without a scan
-          * code. Preserve physical key positions whenever supplied. */
-         if (!keysym && wparam >= 'A' && wparam <= 'Z')
+         /* Virtual keyboards can send shortcuts and numeric edits without
+          * a scan code. Preserve physical key positions whenever supplied. */
+         if (!keysym && ((wparam >= 'A' && wparam <= 'Z') ||
+               (wparam >= '0' && wparam <= '9') ||
+               (wparam >= VK_NUMPAD0 && wparam <= VK_NUMPAD9) ||
+               wparam == VK_RETURN || wparam == VK_BACK || wparam == VK_ESCAPE))
             keysym = MapVirtualKey((UINT)wparam, 0/*MAPVK_VK_TO_VSC*/);
 
          /* Virtual Delete can arrive with only the extended flag. */

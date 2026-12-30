@@ -256,6 +256,11 @@ static retro_atomic_int_t media_press_pos;
 
 void menu_media_placement_press(unsigned pos)
 {
+#ifdef HAVE_HOME_PLACEMENT
+   if (menu_grid_placement_active())
+      retro_atomic_store_release_int(&media_press_pos, (int)pos);
+   else
+#endif
    if ((retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT) &&
          (retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_ACTIVE))
       retro_atomic_store_release_int(&media_press_pos, (int)pos);
@@ -265,7 +270,11 @@ void menu_media_placement_press(unsigned pos)
  * converts it to a viewport or software framebuffer position. */
 static unsigned media_mouse_position(unsigned pos, bool down)
 {
-   if (retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT)
+   if ((retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT)
+#ifdef HAVE_HOME_PLACEMENT
+         || menu_grid_placement_active()
+#endif
+      )
    {
       int press = retro_atomic_exchange_int(&media_press_pos, -1);
       if (down && !widget_latched && press != -1 &&
