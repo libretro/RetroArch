@@ -10257,12 +10257,16 @@ static bool menu_first_run_needs_assets(const settings_t *settings, const char *
 {
    if (string_is_equal(driver, "rgui") || string_is_equal(driver, "pix16"))
    {
-      /* Both bitmap menus use external Han and Hangul sheets. */
+#if defined(HAVE_LANGEXTRA) && defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      return false;
+#else
+      /* Without the built-in masks both menus need external sheets. */
       unsigned lang = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
       return lang == RETRO_LANGUAGE_CHINESE_SIMPLIFIED
           || lang == RETRO_LANGUAGE_CHINESE_TRADITIONAL
           || lang == RETRO_LANGUAGE_JAPANESE
           || lang == RETRO_LANGUAGE_KOREAN;
+#endif
    }
 #if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
    if (string_is_equal(driver, "ozone"))

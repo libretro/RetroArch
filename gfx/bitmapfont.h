@@ -60,4 +60,8 @@ bitmapfont_lut_t *bitmapfont_get_lut(void);
 
 void bitmapfont_free_lut(bitmapfont_lut_t *font);
 
+#if defined(HAVE_STROKE_FALLBACK) && defined(HAVE_LANGEXTRA) && !defined(WIIU)
+void bitmapfont_fill_cjk_strokes(bitmapfont_lut_t *font);
+#endif
+
 #endif

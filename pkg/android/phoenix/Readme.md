@@ -10,6 +10,6 @@ bundles still use the normal first-run extraction step.
 
 Keep the default Android native font fallback enabled for this build.
 Ozone, MaterialUI and monochrome XMB can use built-in fonts and icons.
-Use Online Updater → Update Assets for optional artwork, sounds and the
-Han and Hangul bitmap sheets used by RGUI and Pix16 for Chinese, Japanese
-and Korean.
+RGUI and Pix16 include Han and Hangul masks for translated menus.
+Use Online Updater → Update Assets for optional artwork, sounds and
+broader Han coverage in filenames and playlists.
