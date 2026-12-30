@@ -23,6 +23,8 @@
 static runloop_state_t test_runloop;
 static bool test_core_ok = true;
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
+void runloop_msg_save_failed(const char *path) { (void)path; }
+
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)

@@ -23,6 +23,8 @@ int64_t filestream_read_file(const char *path, void **data, int64_t *len)
 }
 
 bool path_is_valid(const char *path) { (void)path; return true; }
+int path_presence(const char *path) { (void)path; return 1; }
+bool path_is_quiet(const char *path) { (void)path; return false; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors++; }
 
 static char made_dir[PATH_MAX_LENGTH];

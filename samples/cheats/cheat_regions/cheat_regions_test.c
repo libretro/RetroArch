@@ -18,6 +18,8 @@
 /* What cheat_manager.c calls outside itself */
 static runloop_state_t test_runloop;
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
+void runloop_msg_save_failed(const char *path) { (void)path; }
+
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
@@ -59,6 +61,8 @@ size_t fill_pathname_join_special_ext(char *o, const char *d,
 char *find_last_slash(const char *s) { (void)s; return NULL; }
 const char *path_basename_nocompression(const char *p) { return p; }
 bool path_is_valid(const char *p) { (void)p; return false; }
+int path_presence(const char *p) { (void)p; return 0; }
+bool path_is_quiet(const char *p) { (void)p; return false; }
 bool path_mkdir(const char *p) { (void)p; return false; }
 bool path_is_directory(const char *p) { (void)p; return false; }
 

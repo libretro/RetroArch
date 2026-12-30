@@ -130,7 +130,7 @@ static bool disk_index_file_read(disk_index_file_t *disk_index_file)
    if (!filestream_read_file(file_path,
          (void**)&file_buf, &file_len))
    {
-      if (path_is_valid(file_path))
+      if (path_presence_soon(file_path) != 0)
       {
          RARCH_ERR(
                "[Disk index file] Failed to open disk index record file: \"%s\".\n",

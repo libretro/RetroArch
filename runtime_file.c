@@ -182,7 +182,8 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
    if (!filestream_read_file(runtime_log->path,
          (void**)&file_buf, &file_len))
    {
-      if (path_is_valid(runtime_log->path))
+      /* One on a share that does not answer may hold hours of play */
+      if (path_presence_soon(runtime_log->path) != 0)
       {
          RARCH_ERR("[Runtime] Failed to open runtime log file: \"%s\".\n", runtime_log->path);
          runtime_log->unread = true;

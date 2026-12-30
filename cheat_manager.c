@@ -209,7 +209,10 @@ bool cheat_manager_save(
       bool unread;
       conf = config_file_new_present(cheats_file, &unread);
       if (unread)
+      {
+         runloop_msg_save_failed(cheats_file);
          return false;
+      }
    }
 
    if (!conf)
@@ -291,6 +294,8 @@ bool cheat_manager_save(
    if (ret)
       strlcpy(cheat_st->current_file, cheats_file,
             sizeof(cheat_st->current_file));
+   else
+      runloop_msg_save_failed(cheats_file);
 
    return ret;
 }
@@ -1049,10 +1054,10 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
       if (!cheat_manager_get_game_specific_filename(
                cheat_file, sizeof(cheat_file), path_cheat_user))
          return;
-      if (     !path_is_valid(cheat_file)
+      if (     !path_presence_soon(cheat_file)
             && (   !cheat_manager_get_game_specific_filename(
                      cheat_file, sizeof(cheat_file), path_cheat_database)
-                || !path_is_valid(cheat_file)))
+                || !path_presence_soon(cheat_file)))
          return;
    }
    else if (!cheat_manager_get_game_specific_filename(
@@ -1096,10 +1101,10 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
       if (!cheat_manager_get_game_specific_filename(
                cheat_file, sizeof(cheat_file), path_cheat_user))
          return;
-      if (     !path_is_valid(cheat_file)
+      if (     !path_presence(cheat_file)
             && cheat_manager_get_game_specific_filename(
                   cheat_file, sizeof(cheat_file), path_cheat_database)
-            && !path_is_valid(cheat_file)
+            && !path_presence(cheat_file)
             && !cheat_manager_get_game_specific_filename(
                   cheat_file, sizeof(cheat_file), path_cheat_user))
          return;
@@ -1109,8 +1114,9 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
       return;
 
    /* Made without the file having been read, as in netplay: the list
-    * does not have the cheats that are in it */
-   if (!cheat_st->game_read && path_is_valid(cheat_file))
+    * does not have the cheats that are in it, or may be in it when its
+    * share does not say */
+   if (!cheat_st->game_read && path_presence(cheat_file) != 0)
       return;
 
    cheat_manager_game_specific_mkdir(cheat_file);
