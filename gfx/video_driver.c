@@ -13070,7 +13070,10 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 
    video_info->msg_queue_delay             = runloop_st->msg_queue_delay;
    video_info->runloop_is_paused           = (runloop_st->flags & RUNLOOP_FLAG_PAUSED) ? true : false;
+   /* Not one of the core's own frames, or of sound alone: a driver told
+    * so reads back every frame, and answers a screenshot from those */
    video_info->gpu_recording               = recording_state_get_ptr()->enable
+      && video_st->record_gpu_size
       && !recording_is_native_gpu(recording_state_get_ptr()->driver);
    recording_gpu_frame_info(video_info, false);
    video_info->record_game_only            = video_info->gpu_recording

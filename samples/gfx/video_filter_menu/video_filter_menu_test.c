@@ -984,6 +984,87 @@ static void lane_session_present(void)
 
 /* ------------------------------------------------------------------ */
 
+/* A core of 10 bits a channel has the picture the same core has with 8,
+ * with a filter and without, before and after Enable is turned. All of it
+ * while the core's frames are recorded, which the driver has no part in:
+ * the screen is read at the first go. */
+static uint8_t *ten_bits_screen(unsigned fmt, unsigned step, size_t *len)
+{
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   bool (*set_format)(unsigned) = lib ? (bool (*)(unsigned))dylib_proc(lib,
+         "filter_core_set_format") : NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool filtered                  = step == 1 || step == 3;
+   uint8_t *screen;
+
+   *len = 0;
+   CHECK(set_format && set_format(fmt), "10 bits: the format was refused");
+   if (!set_format)
+      return NULL;
+   if (video_st->state_filter)
+      remove_filter();
+   if (!config_get_ptr()->bools.video_filter_enable)
+      toggle_enable();
+   command_event(CMD_EVENT_REINIT, NULL);
+   pump(2);
+   if (step)
+      choose_filter("Normal2x.filt");
+   if (step > 1)
+      toggle_enable();
+   if (step > 2)
+      toggle_enable();
+   CHECK((video_st->state_filter != NULL) == (step != 0),
+         "10 bits: the filter is not loaded");
+   CHECK(config_get_ptr()->bools.video_filter_enable == (step != 2),
+         "10 bits: Enable is not as it was set");
+   if (filtered)
+      CHECK(!video_st->source_10bit,
+            "10 bits: the driver was set up for what the filter is given");
+   menu_open(false);
+   pump(6);
+   screen = read_screen(len);
+   menu_open(true);
+   return screen;
+}
+
+static void lane_ten_bits(void)
+{
+   static const char *const steps[] = {
+      "no filter", "Normal2x", "Enable off", "Enable on again" };
+   recording_state_t *record_st = recording_state_get_ptr();
+   bool enable                  = record_st->enable;
+   unsigned had                 = failures;
+   unsigned step;
+
+   hook_install();
+   record_st->enable = true;
+   for (step = 0; step < 4; step++)
+   {
+      char what[256];
+      size_t i, len_a, len_b, off = 0;
+      uint8_t *a = ten_bits_screen(RETRO_PIXEL_FORMAT_XRGB8888, step, &len_a);
+      uint8_t *b = ten_bits_screen(RETRO_PIXEL_FORMAT_XRGB2101010, step, &len_b);
+      if (real_driver)
+      {
+         snprintf(what, sizeof(what), "10 bits, %s: the screen could not be "
+               "read", steps[step]);
+         CHECK(a && b && len_a == len_b, what);
+      }
+      if (a && b && len_a == len_b)
+         for (i = 0; i < len_a; i++)
+            if (abs((int)a[i] - (int)b[i]) > 1)
+               off++;
+      snprintf(what, sizeof(what), "10 bits, %s: %u of %u samples are not "
+            "as with 8", steps[step], (unsigned)off, (unsigned)len_a);
+      CHECK(!off, what);
+      free(a);
+      free(b);
+   }
+   record_st->enable = enable;
+   if (failures == had)
+      fprintf(stderr, "[pass] 10 bits a channel, filtered and not\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -1128,6 +1209,8 @@ int main(int argc, char *argv[])
       lane_filter_lent();
       lane_session_present();
    }
+
+   lane_ten_bits();
 
 #ifdef __APPLE__
    /* main_exit() terminates the Cocoa application; the status goes
