@@ -912,6 +912,7 @@ struct slang_pass
     * serves. */
    bool frame_tried;
    bool colour_tried;
+   bool colour_missing; /* ... and these can't convert the viewer's */
    bool frame_copy;
 
    VkPipeline pipeline;
@@ -3783,6 +3784,7 @@ static void slang_pass_set_blob(struct slang_pass *pass,
 {
    pass->frame_tried = false;
    pass->colour_tried = false;
+   pass->colour_missing = false;
    switch (stage)
    {
       case VK_SHADER_STAGE_VERTEX_BIT:
@@ -4719,7 +4721,8 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
    else
    {
       if (pass->common->frame_rect) slang_pass_read_frame_in_place(pass);
-      if (pass->common->viewer_colour && !slang_pass_colour_in_place(pass)) return false;
+      if (pass->common->viewer_colour && !slang_pass_colour_in_place(pass))
+         pass->colour_tried = pass->colour_missing = true;
    }
 
    slang_framebuffer_delete(&pass->framebuffer);
@@ -6764,6 +6767,17 @@ void vulkan_filter_chain_set_passthrough(
       vulkan_filter_chain_t *chain, unsigned passthrough)
 {
    chain->common.passthrough = passthrough ? 1 : 0;
+}
+
+bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *chain)
+{
+   unsigned i;
+   if (!chain->common.viewer_colour)
+      return false;
+   for (i = 0; i < chain->pass_count; i++)
+      if (chain->passes[i]->colour_missing)
+         return false;
+   return true;
 }
 
 void vulkan_filter_chain_set_viewer_colour(

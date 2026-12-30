@@ -112,6 +112,8 @@ static void vulkan_filter_chain_set_original_fps(vulkan_filter_chain_t *c,float 
 static void vulkan_filter_chain_set_shader_subframes(vulkan_filter_chain_t *c,unsigned n) { assert(n==1);c->metadata|=4; }
 static void vulkan_filter_chain_set_current_shader_subframe(vulkan_filter_chain_t *c,unsigned n) { assert(n==1);c->metadata|=8; }
 static void vulkan_filter_chain_set_core_aspect_rot(vulkan_filter_chain_t *c,float f) { assert(f==c->aspect);c->metadata|=16; }
+static bool converts=true;
+static bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *c) { (void)c;return converts; }
 static void vulkan_filter_chain_set_viewer_colour(vulkan_filter_chain_t *c,const float *r) { memcpy(c->rows,r,sizeof(c->rows)); }
 static void vulkan_filter_chain_set_input_texture_history(vulkan_filter_chain_t *c,const struct vulkan_filter_chain_texture *i, struct gfx_media_history *h) { (void)h;c->image=i->image;input_dims=i->dims;input_layout=i->layout; }
 static void vulkan_filter_chain_set_source_hdr(vulkan_filter_chain_t *c,unsigned i) { (void)c;assert(!i); }
@@ -197,6 +199,22 @@ int main(void)
       VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
    assert(begun==6 && ended==6 && viewport==3 && offscreen==3 && v.vk_vp.x==17);
    chain_waits=false;
+   /* A pass of it converts no HDR picture: those alone go without */
+   converts=false;
+   for(i=0;i<2;i++)
+   {
+      bool drawn;
+      v.flags=1;texture.format=i ? 37:97;ended=begun=0;
+      drawn=gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240));
+#ifdef VULKAN_HDR_SWAPCHAIN
+      assert(drawn==(i!=0) && ended==2*i && begun==ended);
+#else
+      assert(drawn && ended==2 && begun==ended);
+#endif
+      assert(v.vk_vp.x==17);
+   }
+   converts=true;v.flags=0;
    assert(!pool_requests);
    needs_history=true;
    assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,

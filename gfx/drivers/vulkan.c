@@ -26619,6 +26619,11 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    }
    if (!chain || !(sdr ? vk->bloom.keep_sdr_pass : vk->keep_render_pass))
       return false;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (     sdr && !planar && texture->format == VK_FORMAT_R16G16B16A16_SFLOAT
+         && !vulkan_filter_chain_converts_viewer(chain))
+      return false;
+#endif
    saved_vp = vk->vk_vp;
    saved_scissor = vk->tracker.scissor;
    vp.x = (float)VIDEO_POS_X(pos);
@@ -26678,13 +26683,6 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
       linear_hdr = sdr && texture->format == VK_FORMAT_R16G16B16A16_SFLOAT;
       nits = vk->hdr.menu_nits;
       gamut = vk->hdr.ubo_values.expand_gamut;
-#endif
-#ifndef HAVE_RSLC
-      if (linear_hdr)
-      {
-         vkCmdBeginRenderPass(vk->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-         return false;
-      }
 #endif
       hdr_viewer_colour_rows(rows, linear_hdr, nits, gamut);
       vulkan_filter_chain_set_viewer_colour(chain, rows);

@@ -109,6 +109,10 @@ bool gl3_filter_chain_init(gl3_filter_chain_t *chain);
 void gl3_filter_chain_set_passthrough(
       gl3_filter_chain_t *chain, unsigned passthrough);
 
+/* Whether a chain made with viewer_colour draws HDR pictures: where a pass
+ * can't convert what it reads, it has only the others for */
+bool gl3_filter_chain_converts_viewer(const gl3_filter_chain_t *chain);
+
 void gl3_filter_chain_set_viewer_colour(
       gl3_filter_chain_t *chain, const float *rows);
 

@@ -1422,6 +1422,7 @@ struct gl3_pass
    /* Reads the frame in a way only a texture of its own serves. */
    bool frame_copy;
    bool colour_tried;
+   bool colour_missing; /* ... and these can't convert the viewer's */
 };
 
 static const struct gl3_framebuffer * gl3_pass_get_framebuffer(struct gl3_pass *pass);
@@ -1761,7 +1762,7 @@ static bool gl3_pass_build(struct gl3_pass *pass)
    if (pass->common->frame_rect)
       gl3_pass_read_frame_in_place(pass);
    if (pass->common->viewer_colour && !gl3_pass_colour_in_place(pass))
-      return false;
+      pass->colour_tried = pass->colour_missing = true;
 
    gl3_framebuffer_delete(pass->framebuffer);
    pass->framebuffer          = NULL;
@@ -2958,6 +2959,7 @@ static void gl3_pass_set_blob(struct gl3_pass *pass, GLenum stage,
       struct slang_blob *blob)
 {
    pass->colour_tried = false;
+   pass->colour_missing = false;
    switch (stage)
    {
       case GL_VERTEX_SHADER:
@@ -6046,6 +6048,17 @@ void gl3_filter_chain_set_passthrough(
       gl3_filter_chain_t *chain, unsigned passthrough)
 {
    chain->common.passthrough = passthrough ? 1 : 0;
+}
+
+bool gl3_filter_chain_converts_viewer(const gl3_filter_chain_t *chain)
+{
+   unsigned i;
+   if (!chain->common.viewer_colour)
+      return false;
+   for (i = 0; i < chain->num_passes; i++)
+      if (chain->passes[i]->colour_missing)
+         return false;
+   return true;
 }
 
 void gl3_filter_chain_set_viewer_colour(

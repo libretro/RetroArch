@@ -3716,7 +3716,8 @@ static void gl3_views_build_chains(gl3_t *gl)
    gl->views.files = NULL;
 }
 
-/* The media viewer's chain for the preset */
+/* The media viewer's chain for the preset. Its passes convert HDR
+ * pictures for an HDR output only. */
 static gl3_filter_chain_t *gl3_media_chain(gl3_t *gl, void **files)
 {
    if (!gl->media_shader_tried && *gl->views.preset && gl->filter_chain)
@@ -3725,7 +3726,7 @@ static gl3_filter_chain_t *gl3_media_chain(gl3_t *gl, void **files)
       gl->media_shader_chain = gl3_filter_chain_create_from_preset(
             gl->views.preset, gl->video_info.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
-            : GLSLANG_FILTER_CHAIN_NEAREST, false, false, true,
+            : GLSLANG_FILTER_CHAIN_NEAREST, false, false, gl->scrgb.active,
             gl->filter_chain, files);
    }
    return gl->media_shader_chain;
@@ -5876,7 +5877,7 @@ static bool gl3_deferred_begin_media(gl3_t *gl,
    gl->media_shader_wanted = false;
    if (!(ds->media_chain = gl3_filter_chain_create_deferred_beside(
                ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
-               true)))
+               gl->scrgb.active)))
    {
       gl->media_shader_tried = true;
       return false;
@@ -6023,7 +6024,7 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    if (     gl->media_shader_used && !deferred->lent
          && !(ds->media_chain = gl3_filter_chain_create_deferred_beside(
                ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
-               true)))
+               gl->scrgb.active)))
       ds->media_passes = 0;
    deferred->total_passes += ds->media_passes;
    ds->builds              = deferred->total_passes;
@@ -13435,15 +13436,14 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
       gl->media_shader_wanted = true;
       return false;
    }
-#ifndef HAVE_RSLC
-   if (gl->scrgb.active && gl3_fp16_is((GLuint)image)) return false;
-#endif
    resolved = gl3_media_resolve(gl, (GLuint)image);
    if (!resolved) return false; /* no free RGB version: retain direct drawing */
    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
    glGetIntegerv(GL_VIEWPORT, viewport);
    gl->media_shader_used = true;
-   if (!(chain = gl3_media_chain(gl, NULL)))
+   if (     !(chain = gl3_media_chain(gl, NULL))
+         || (     gl->scrgb.active && gl3_fp16_is((GLuint)image)
+               && !gl3_filter_chain_converts_viewer(chain)))
    {
       glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
       glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
