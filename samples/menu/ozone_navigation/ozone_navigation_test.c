@@ -3366,6 +3366,20 @@ static void check_home_game_context(ozone_handle_t *ozone)
       CHECK(h->grid && !h->browser.lists && h->browser.filter
             && h->browser.choices[h->browser.filter].kind == OZ_FILTER_FAVORITES,
             "Home Favorites opens filtered All Games even with no playlists");
+      CHECK(ozone_grid_hit(h, 160, h->browser.zoom_y) == OZ_GRID_FILTER
+            && ozone_grid_hit(h, 400, h->browser.zoom_y) == OZ_GRID_ZOOM
+            && ozone_grid_hit(h, 640, h->browser.zoom_y) == OZ_GRID_SORT,
+            "All Games toolbar targets follow their values");
+      h->browser.focus = OZ_GRID_FILTER;
+      ozone_grid_input(ozone, MENU_ACTION_RIGHT);
+      CHECK(h->browser.focus == OZ_GRID_SORT, "Right moves from filter to sort");
+      ozone->horizontal_list.size = 1;
+      ozone_home_grid_layout(ozone, VIDEO_SCALE_PACK(360, 800));
+      CHECK(h->browser.source_y == h->top
+            && ozone_grid_hit(h, 60, h->browser.zoom_y) == OZ_GRID_FILTER
+            && ozone_grid_hit(h, 300, h->browser.zoom_y) == OZ_GRID_SORT,
+            "Portrait toolbar leaves the sidebar aligned with the first game");
+      ozone->horizontal_list.size = 0;
       ozone_grid_back(h);
       CHECK(!h->grid && h->lower && !h->browser.filter,
             "Back returns to the Home dock and clears the Favorites filter");

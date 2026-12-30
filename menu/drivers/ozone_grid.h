@@ -393,9 +393,13 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
       if (row < b->visible_sources && b->first_source + row <= b->source_count)
          return OZ_GRID_CHOICE + b->first_source + row;
    }
-   if (!b->lists && x >= (h->left - b->rail) / 2 && x < (h->left + b->rail) / 2
-         && y >= h->top && y < h->top + 2 * b->rail)
-      return y < h->top + b->rail ? OZ_GRID_FILTER : OZ_GRID_SORT;
+   if (!b->lists && y >= b->tab_y && y < h->top && x >= 0)
+   {
+      if (x < b->zoom_x - 2 * b->zoom_pad)
+         return OZ_GRID_FILTER;
+      if (x > b->zoom_x + b->zoom_w + 2 * b->zoom_pad)
+         return OZ_GRID_SORT;
+   }
    return -1;
 }
 
@@ -522,7 +526,7 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
          if (action == MENU_ACTION_RIGHT)
             b->focus = 0;
          else if (action == MENU_ACTION_UP && !b->cursor)
-            b->focus = OZ_GRID_SORT;
+            b->focus = OZ_GRID_FILTER;
          else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
             ozone_grid_source_move(b, action == MENU_ACTION_UP ? -1 : 1);
       }
@@ -542,16 +546,16 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
          else if (action == MENU_ACTION_DOWN)
             ozone_grid_tab(h, b->focus == OZ_GRID_LISTS);
       }
-      else if (action == MENU_ACTION_RIGHT)
-         b->focus = 0;
+      else if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_LEFT)
+         b->focus = action == MENU_ACTION_RIGHT ? OZ_GRID_SORT : OZ_GRID_FILTER;
       else if (action == MENU_ACTION_UP)
-         b->focus = b->focus == OZ_GRID_SORT ? OZ_GRID_FILTER : OZ_GRID_ZOOM;
+         b->focus = OZ_GRID_ZOOM;
       else if (action == MENU_ACTION_DOWN)
       {
-         if (b->focus == OZ_GRID_SORT && b->source_w)
+         if (b->focus == OZ_GRID_FILTER && b->source_w)
             ozone_grid_source_move(b, 0);
          else
-            b->focus = OZ_GRID_SORT;
+            b->focus = 0;
       }
       return true;
    }
