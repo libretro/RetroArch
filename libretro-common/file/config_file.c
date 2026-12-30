@@ -3239,18 +3239,57 @@ size_t config_set_char(config_file_t *conf, const char *key, char val)
  * path.  Lines are assembled with memcpy at lengths that are
  * already known and flushed with fwrite; output is byte-identical
  * with quotes and trailing backslashes escaped below. */
+struct config_file_text
+{
+   char *data;
+   size_t len;
+   size_t cap;
+   bool failed;
+};
+
 struct config_file_dump_buf
 {
-   FILE *file;
+   FILE *file;                    /* or NULL, for @text */
+   struct config_file_text *text;
    size_t fill;
    char data[4096];
 };
+
+static void config_file_dump_out(struct config_file_dump_buf *b,
+      const char *s, size_t _len)
+{
+   struct config_file_text *t = b->text;
+   if (b->file)
+   {
+      fwrite(s, 1, _len, b->file);
+      return;
+   }
+   if (t->failed)
+      return;
+   if (_len >= t->cap - t->len)
+   {
+      char *data;
+      size_t cap = t->cap < 16384 ? 16384 : t->cap;
+      while (_len >= cap - t->len && cap <= ((size_t)-1) / 2)
+         cap    *= 2;
+      if (_len >= cap - t->len || !(data = (char*)realloc(t->data, cap)))
+      {
+         t->failed = true;
+         return;
+      }
+      t->data    = data;
+      t->cap     = cap;
+   }
+   memcpy(t->data + t->len, s, _len);
+   t->len         += _len;
+   t->data[t->len] = '\0';
+}
 
 static void config_file_dump_flush(struct config_file_dump_buf *b)
 {
    if (b->fill)
    {
-      fwrite(b->data, 1, b->fill, b->file);
+      config_file_dump_out(b, b->data, b->fill);
       b->fill = 0;
    }
 }
@@ -3262,7 +3301,7 @@ static void config_file_dump_put(struct config_file_dump_buf *b,
    if (_len >= sizeof(b->data))
    {
       config_file_dump_flush(b);
-      fwrite(s, 1, _len, b->file);
+      config_file_dump_out(b, s, _len);
       return;
    }
    if (b->fill + _len > sizeof(b->data))
@@ -3436,7 +3475,8 @@ static CONFIG_FILE_NOINLINE size_t config_file_sort_count(
    return n;
 }
 
-bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
+static bool config_file_dump_to(config_file_t *conf, FILE *file,
+      struct config_file_text *text, bool sort)
 {
    /* The dump buffer carries 4 KiB of data inline; heap-held because
     * dumps run from task handlers -- the same lesson config_file_write
@@ -3502,6 +3542,7 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
                conf->entries, &conf->tail);
    }
    buf->file = file;
+   buf->text = text;
    buf->fill = 0;
 
    while (conf->references && ref_offset < conf->references->used)
@@ -3557,7 +3598,28 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
 
    config_file_dump_flush(buf);
    free(buf);
-   return !ferror(file);
+   return file ? !ferror(file) : !text->failed;
+}
+
+bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
+{
+   return config_file_dump_to(conf, file, NULL, sort);
+}
+
+char *config_file_dump_string(config_file_t *conf, bool sort, size_t *len)
+{
+   struct config_file_text text;
+   memset(&text, 0, sizeof(text));
+   if (!config_file_dump_to(conf, NULL, &text, sort))
+   {
+      free(text.data);
+      return NULL;
+   }
+   /* One with nothing in it */
+   if (!text.data && !(text.data = (char*)calloc(1, 1)))
+      return NULL;
+   *len = text.len;
+   return text.data;
 }
 
 

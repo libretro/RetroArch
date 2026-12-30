@@ -196,6 +196,21 @@ bool config_file_write(config_file_t *conf, const char *path, bool sort)
          if (!config_file_dump(conf, stdout, sort))
             return false;
       }
+      /* A network share, or a document of Android's: the C library
+       * cannot open it, and each part written would be a request. */
+      else if (strstr(path, "://"))
+      {
+         size_t _len;
+         bool ok;
+         char *text = config_file_dump_string(conf, sort, &_len);
+         if (!text)
+            return false;
+         ok = filestream_write_file_atomic(path, text, (int64_t)_len);
+         free(text);
+         if (!ok)
+            return false;
+         conf->flags &= ~CONF_FILE_FLG_MODIFIED;
+      }
       else
       {
          /* The stdio buffer is heap, not a local.  At 16 KiB it was

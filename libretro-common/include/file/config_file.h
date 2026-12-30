@@ -626,6 +626,16 @@ bool config_file_write(config_file_t *conf, const char *path, bool val);
  **/
 bool config_file_dump(config_file_t *conf, FILE *file, bool val);
 
+/**
+ * config_file_dump_string:
+ *
+ * As config_file_dump(), into memory.
+ *
+ * @return the text, NUL-terminated and @len long without that, to be
+ * freed by the caller. NULL when there was no memory for all of it.
+ **/
+char *config_file_dump_string(config_file_t *conf, bool val, size_t *len);
+
 RETRO_END_DECLS
 
 #endif

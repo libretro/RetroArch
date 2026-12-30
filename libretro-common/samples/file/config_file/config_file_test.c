@@ -1866,6 +1866,14 @@ static char *cfg_dump_to_string(config_file_t *cfg, bool sort)
       abort();
    out[size] = '\0';
    fclose(f);
+   {
+      /* The one made in memory, for a share, is the same */
+      size_t text_len = 0;
+      char *text      = config_file_dump_string(cfg, sort, &text_len);
+      if (!text || strlen(text) != text_len || strcmp(text, out))
+         abort();
+      free(text);
+   }
    return out;
 }
 

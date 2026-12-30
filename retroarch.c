@@ -9616,6 +9616,23 @@ static bool retroarch_parse_input_and_config(
 #ifdef HAVE_NFSCLIENT
       retroarch_nfs_init();
 #endif
+#if defined(HAVE_CONFIGFILE) && (defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT))
+      /* An appended config on a share is only within reach now */
+      if (!path_is_empty(RARCH_PATH_CONFIG_APPEND))
+      {
+         const char *append = path_get(RARCH_PATH_CONFIG_APPEND);
+         if (strstr(append, "smb://") || strstr(append, "nfs://"))
+         {
+            config_load();
+#ifdef HAVE_SMBCLIENT
+            retroarch_smb_init();
+#endif
+#ifdef HAVE_NFSCLIENT
+            retroarch_nfs_init();
+#endif
+         }
+      }
+#endif
 #ifdef HAVE_SWITCH_MTP
       switch_mtp_enable(settings->bools.switch_mtp_enable);
 #endif

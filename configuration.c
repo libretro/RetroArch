@@ -10948,7 +10948,9 @@ static void config_parse_file(void)
       if (config_unread)
          RARCH_ERR("[Config] \"%s\" is there but could not be read: this session has the default settings, and does not save them over it.\n",
                config_unread);
-      else
+      if (path_is_share(config_unread))
+         RARCH_ERR("[Config] The settings of a share are read from the config: the main one has to be a local file. One on a share can be added to it with --appendconfig.\n");
+      if (!config_unread)
          RARCH_ERR("[Config] Config not found at: \"%s\".\n",
                config_path);
 #ifdef ANDROID
