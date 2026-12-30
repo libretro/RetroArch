@@ -1149,6 +1149,8 @@ public:
    ViewOptionsDialog(MainWindow *window, QWidget *parent = 0);
 #ifdef HAVE_MENU
    void repaintIcons();
+   /* Builds every page again, for the settings there are now */
+   void reloadCategories();
 #endif
 public slots:
    void showDialog();
@@ -1181,6 +1183,7 @@ private:
 #ifdef HAVE_MENU
    void addCategory(QWidget *widget, QString name, QString icon);
    void addCategory(OptionsCategory *category);
+   void addCategories();
    QVector<OptionsCategory*> m_categoryList;
    QListWidget *m_optionsList;
    QStackedLayout *m_optionsStack;

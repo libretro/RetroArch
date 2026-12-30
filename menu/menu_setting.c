@@ -12176,6 +12176,10 @@ static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 static rarch_setting_t *settings_lazy_last;
 static rarch_setting_t *settings_lazy_recent[256];
+/* The lists menu_setting_hold() keeps after their token */
+static rarch_setting_t **settings_held;
+static size_t settings_held_count;
+static bool settings_hold;
 
 static uint32_t settings_lazy_hash_tail(uint32_t h, const char *s)
 {
@@ -12212,6 +12216,39 @@ static VIDEO_NOINLINE uint32_t settings_lazy_collision_hash(const char *s)
    return settings_lazy_fingerprint(settings_lazy_hash(s));
 }
 
+static bool settings_lazy_keep(rarch_setting_t *list)
+{
+   if (!(settings_held_count & 31))
+   {
+      rarch_setting_t **held = (rarch_setting_t**)realloc(settings_held,
+            (settings_held_count + 32) * sizeof(*held));
+      if (!held)
+         return false;
+      settings_held = held;
+   }
+   settings_held[settings_held_count++] = list;
+   return true;
+}
+
+void menu_setting_hold(bool hold)
+{
+   size_t i;
+   for (i = 0; i < settings_held_count; i++)
+   {
+      menu_setting_free(settings_held[i]);
+      free(settings_held[i]);
+   }
+   free(settings_held);
+   settings_held       = NULL;
+   settings_held_count = 0;
+   settings_hold       = hold;
+}
+
+bool menu_setting_held_replaced(void)
+{
+   return settings_held_count && settings_lazy_token;
+}
+
 static void settings_lazy_free(void)
 {
    unsigned k;
@@ -12221,8 +12258,11 @@ static void settings_lazy_free(void)
    {
       if (settings_lazy_lists[k])
       {
-         menu_setting_free(settings_lazy_lists[k]);
-         free(settings_lazy_lists[k]);
+         if (!settings_hold || !settings_lazy_keep(settings_lazy_lists[k]))
+         {
+            menu_setting_free(settings_lazy_lists[k]);
+            free(settings_lazy_lists[k]);
+         }
          settings_lazy_lists[k] = NULL;
       }
    }

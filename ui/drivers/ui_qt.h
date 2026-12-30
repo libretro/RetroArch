@@ -531,6 +531,7 @@ public:
    QWidget* updaterEmptyWidget();
    QString getPlaylistDefaultCore(QString plName);
    ViewOptionsDialog* viewOptionsDialog();
+   ControlsDialog* controlsDialog();
    ShortcutsDialog* shortcutsDialog();
    QVector<QHash<QString, QString> > getCoreInfo();
    void setTheme(Theme theme = THEME_SYSTEM_DEFAULT);

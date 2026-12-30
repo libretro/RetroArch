@@ -3367,50 +3367,7 @@ ViewOptionsDialog::ViewOptionsDialog(MainWindow *mainwindow,
             QSizePolicy::Fixed, QSizePolicy::Ignored));
    headerHLayout->addWidget(m_headerLabel);
 
-   addCategory(new DriversCategory(this));
-   addCategory(new VideoCategory(this));
-   addCategory(new AudioCategory(this));
-   addCategory(new InputCategory(this));
-   addCategory(new LatencyCategory(this));
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS, "menu_accessibility",
-         DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST, this));
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS, "menu_power",
-         DISPLAYLIST_POWER_MANAGEMENT_SETTINGS_LIST, this));
-   addCategory(new CoreCategory(this));
-   addCategory(new ConfigurationCategory(this));
-   addCategory(new SavingCategory(this));
-   addCategory(new LoggingCategory(this));
-   addCategory(new FrameThrottleCategory(this));
-   addCategory(new RecordingCategory(this));
-   addCategory(new OnscreenDisplayCategory(this));
-   addCategory(new UserInterfaceCategory(mainwindow, this));
-   addCategory(new AIServiceCategory(this));
-#ifdef HAVE_CHEEVOS
-   addCategory(new AchievementsCategory(this));
-#endif
-#if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS, "menu_network",
-         DISPLAYLIST_WIFI_SETTINGS_LIST, this));
-#endif
-#ifdef HAVE_NETWORKING
-   /* Netplay and updater settings do not exist in a build without
-    * networking; NetplayPage constructs CheckBoxes straight from the
-    * setting lookups, which are NULL then (crashed the offscreen
-    * companion test's --disable-networking build at startup). */
-   addCategory(new NetworkCategory(this));
-#endif
-#ifdef HAVE_MIST
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS, "menu_steam",
-         DISPLAYLIST_STEAM_SETTINGS_LIST, this));
-#endif
-   addCategory(new PlaylistsCategory(this));
-   addCategory(new UserCategory(this));
-   addCategory(new DirectoryCategory(this));
-   addCategory(new InformationCategory(this));
+   addCategories();
 
    /* The category list is also embedded in the Content Browser dock.
     * Let it use the available width there instead of sizing it only to
@@ -3441,6 +3398,87 @@ ViewOptionsDialog::ViewOptionsDialog(MainWindow *mainwindow,
 }
 
 #ifdef HAVE_MENU
+void ViewOptionsDialog::addCategories()
+{
+   addCategory(new DriversCategory(this));
+   addCategory(new VideoCategory(this));
+   addCategory(new AudioCategory(this));
+   addCategory(new InputCategory(this));
+   addCategory(new LatencyCategory(this));
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS, "menu_accessibility",
+         DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST, this));
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS, "menu_power",
+         DISPLAYLIST_POWER_MANAGEMENT_SETTINGS_LIST, this));
+   addCategory(new CoreCategory(this));
+   addCategory(new ConfigurationCategory(this));
+   addCategory(new SavingCategory(this));
+   addCategory(new LoggingCategory(this));
+   addCategory(new FrameThrottleCategory(this));
+   addCategory(new RecordingCategory(this));
+   addCategory(new OnscreenDisplayCategory(this));
+   addCategory(new UserInterfaceCategory(
+            static_cast<MainWindow*>(parentWidget()), this));
+   addCategory(new AIServiceCategory(this));
+#ifdef HAVE_CHEEVOS
+   addCategory(new AchievementsCategory(this));
+#endif
+#if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS, "menu_network",
+         DISPLAYLIST_WIFI_SETTINGS_LIST, this));
+#endif
+#ifdef HAVE_NETWORKING
+   /* Netplay and updater settings do not exist in a build without
+    * networking; NetplayPage constructs CheckBoxes straight from the
+    * setting lookups, which are NULL then (crashed the offscreen
+    * companion test's --disable-networking build at startup). */
+   addCategory(new NetworkCategory(this));
+#endif
+#ifdef HAVE_MIST
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS, "menu_steam",
+         DISPLAYLIST_STEAM_SETTINGS_LIST, this));
+#endif
+   addCategory(new PlaylistsCategory(this));
+   addCategory(new UserCategory(this));
+   addCategory(new DirectoryCategory(this));
+   addCategory(new InformationCategory(this));
+}
+
+void ViewOptionsDialog::reloadCategories()
+{
+   int i;
+   QVector<int> tabs;
+   int row      = m_optionsList->currentRow();
+   bool blocked = m_optionsList->blockSignals(true);
+
+   /* What a page has yet to apply is left: a configuration was loaded */
+   m_currentCategoryIndex = -1;
+   while (m_optionsStack->count())
+   {
+      QTabWidget *page = qobject_cast<QTabWidget*>(m_optionsStack->widget(0));
+      tabs.append(page ? page->currentIndex() : 0);
+      delete m_optionsStack->widget(0);
+   }
+   for (i = 0; i < m_categoryList.size(); i++)
+      delete m_categoryList.at(i);
+   m_categoryList.clear();
+   m_optionsList->clear();
+
+   addCategories();
+   for (i = 0; i < tabs.size() && i < m_optionsStack->count(); i++)
+   {
+      QTabWidget *page = qobject_cast<QTabWidget*>(m_optionsStack->widget(i));
+      if (page)
+         page->setCurrentIndex(tabs.at(i));
+   }
+   m_optionsList->setCurrentRow(row);
+   m_optionsList->blockSignals(blocked);
+   loadCategory(row);
+}
+
 QListWidget *ViewOptionsDialog::categoryListWidget() const
 {
    return m_optionsList;

@@ -137,6 +137,13 @@ void setting_generic_handle_change(rarch_setting_t *setting);
 
 /* How many settings that has changed. App thread. */
 unsigned menu_setting_changes(void);
+
+/* A menu driver taking over from another has settings of its own, and the
+ * ones there were go. A frontend that keeps pointers to settings holds
+ * them: they then stay until it holds the new ones, or none. App thread. */
+void menu_setting_hold(bool hold);
+/* Whether the ones held have been replaced, and by which is there */
+bool menu_setting_held_replaced(void);
 bool menu_setting_start_resets(const rarch_setting_t *setting);
 
 bool menu_setting_reset_to_default(rarch_setting_t *setting);

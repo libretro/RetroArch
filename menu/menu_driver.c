@@ -540,8 +540,7 @@ static retro_atomic_int_t menu_media_startup = RETRO_ATOMIC_INT_INITIALIZER(0);
  *
  * One pool serves every menu list.  It is lazily grown, so a build
  * without HAVE_MENU reaching this file costs nothing, and it is torn
- * down in RARCH_MENU_CTL_DEINIT after menu_list_free() has released
- * every entry back to it. */
+ * down in RARCH_MENU_CTL_DEINIT once every entry is back in it. */
 static mempool_t menu_cbs_pool;
 static bool      menu_cbs_pool_ready = false;
 
@@ -573,7 +572,9 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
 
 static void menu_cbs_pool_deinit(void)
 {
-   if (!menu_cbs_pool_ready)
+   /* A desktop companion's lists outlive the menu: their rows stay, and
+    * the next menu driver goes on with the pool */
+   if (!menu_cbs_pool_ready || menu_cbs_pool.live)
       return;
    mempool_deinit(&menu_cbs_pool);
    menu_cbs_pool_ready = false;
@@ -16296,8 +16297,8 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                menu_list_free(menu_st->driver_ctx, menu_st->entries.list);
             menu_st->entries.list           = NULL;
 
-            /* Every list is gone, so every cbs has come back to the
-             * pool; the chunks behind them go back to libc here. */
+            /* Every list of the menu's is gone; with no other left, the
+             * chunks behind their rows go back to libc here. */
             menu_cbs_pool_deinit();
 #ifdef HAVE_NETWORKING
             menu_http_movie_deinit();

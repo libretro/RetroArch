@@ -16117,6 +16117,78 @@ static uint32_t companion_list_rows(enum menu_displaylist_ctl_state list)
    return stamp;
 }
 
+/* The menu goes, as it does for another menu driver, with a companion open:
+ * the settings its widgets point to and the lists it keeps are still there,
+ * the settings until it has those of the new menu. The last test: nothing
+ * of the menu's is left. */
+static void test_companion_menu_replaced(void)
+{
+   static menu_ctx_driver_t ctx;
+   menu_rows_t rows;
+   char name[128];
+   size_t i, size;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   rarch_setting_t *now;
+   rarch_setting_t *setting;
+
+   /* Not held: gone, with nothing to tell */
+   menu_setting_free(menu_st->entries.list_settings);
+   free(menu_st->entries.list_settings);
+   menu_st->entries.list_settings = menu_setting_new();
+   CHECK(!menu_setting_held_replaced());
+
+   menu_setting_hold(true);
+   CHECK(!menu_setting_held_replaced());
+   setting = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_VSYNC);
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   strlcpy(name, setting->short_description, sizeof(name));
+   memset(&rows, 0, sizeof(rows));
+   menu_displaylist_build_list(&rows, config_get_ptr(),
+         DISPLAYLIST_VIDEO_SYNCHRONIZATION_SETTINGS_LIST, true);
+   size = rows.size;
+   CHECK(size > 0);
+
+   ctx.ident             = "null";
+   menu_st->driver_ctx   = &ctx;
+   menu_st->driver_data  = (menu_handle_t*)calloc(1,
+         sizeof(*menu_st->driver_data));
+   menu_st->entries.list = NULL;
+   menu_st->flags       &= ~MENU_ST_FLAG_DATA_OWN;
+   CHECK(menu_driver_ctl(RARCH_MENU_CTL_DEINIT, NULL));
+   CHECK(menu_st->entries.list_settings == NULL);
+   /* None to take their place yet */
+   CHECK(!menu_setting_held_replaced());
+
+   menu_st->entries.list_settings = menu_setting_new();
+   CHECK(menu_setting_held_replaced());
+   now = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_VSYNC);
+   CHECK(now && now != setting);
+   CHECK(setting->enum_idx == MENU_ENUM_LABEL_VIDEO_VSYNC);
+   CHECK(!strcmp(setting->short_description, name));
+   CHECK(setting->value.target.boolean
+         == &config_get_ptr()->bools.video_vsync);
+
+   /* A row the new menu makes isn't one the old list has */
+   {
+      menu_rows_t other;
+      memset(&other, 0, sizeof(other));
+      menu_displaylist_build_list(&other, config_get_ptr(),
+            DISPLAYLIST_LATENCY_SETTINGS_LIST, true);
+      CHECK(other.size > 0);
+      for (i = 0; i < size; i++)
+         CHECK(rows.list[i].actiondata != other.list[0].actiondata);
+      menu_rows_deinitialize(&other);
+   }
+   menu_rows_deinitialize(&rows);
+
+   menu_setting_hold(true);
+   CHECK(!menu_setting_held_replaced());
+   menu_setting_hold(false);
+   menu_st->driver_ctx = NULL;
+}
+
 /* A list split over the groups of a page: each row is in one of them, in the
  * list's order, and a group's stamp is that of its own rows */
 static void test_companion_list_parts(void)
@@ -27876,6 +27948,7 @@ int main(int argc, char **argv)
    test_plays_as_override_twin();
    test_plays_as_override_unplugged();
    test_layout_emphasis_core_init();
+   test_companion_menu_replaced();
    menu_setting_free(menu_state_get_ptr()->entries.list_settings);
    free(menu_state_get_ptr()->entries.list_settings);
    menu_state_get_ptr()->entries.list_settings = NULL;
