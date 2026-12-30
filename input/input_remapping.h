@@ -116,6 +116,10 @@ void input_remapping_deinit(bool save_remap);
  */
 void input_remapping_set_defaults(bool clear_cache);
 
+/* Whether a remap has anything of @user's: a button, a stick or a key, the
+ * port, or a device or D-pad mode that is not the global one */
+bool input_remapping_user_changed(unsigned user);
+
 /* The same defaults written into @settings, which need not be the
  * settings in use, and nothing else done: see the definition. */
 struct settings;

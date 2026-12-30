@@ -22500,8 +22500,8 @@ void input_remapping_defaults_into(settings_t *settings)
 
    for (i = 0; i < MAX_USERS; i++)
    {
-      /* Button/keyboard remaps */
-      for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
+      /* Button, analog stick and keyboard remaps */
+      for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
       {
          configuration_set_uint(settings,
                settings->uints.input_remap_ids[i][j], j);
@@ -22510,16 +22510,31 @@ void input_remapping_defaults_into(settings_t *settings)
                settings->uints.input_keymapper_ids[i][j], RETROK_UNKNOWN);
       }
 
-      /* Analog stick remaps */
-      for (j = RARCH_FIRST_CUSTOM_BIND; j < RARCH_ANALOG_BIND_LIST_END; j++)
-         configuration_set_uint(settings,
-               settings->uints.input_remap_ids[i][j], j);
-
       /* Controller port remaps: none under first-press assignment */
       configuration_set_uint(settings,
             settings->uints.input_remap_ports[i],
             first_press ? MAX_USERS : i);
    }
+}
+
+bool input_remapping_user_changed(unsigned user)
+{
+   unsigned i;
+   const settings_t *settings           = config_get_ptr();
+   const input_driver_state_t *input_st = &input_driver_st;
+   unsigned port                        = settings->uints.input_remap_ports[user];
+
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+      if (     settings->uints.input_remap_ids[user][i]     != i
+            || settings->uints.input_keymapper_ids[user][i] != RETROK_UNKNOWN)
+         return true;
+   if (     port != (input_st->first_press_on ? MAX_USERS : user)
+         && !input_first_press_assigned(user))
+      return true;
+   return settings->uints.input_libretro_device[user]
+            != input_st->remapping_cache.libretro_device[user]
+       || settings->uints.input_analog_dpad_mode[user]
+            != input_st->remapping_cache.analog_dpad_mode[user];
 }
 
 void input_remapping_set_defaults(bool clear_cache)

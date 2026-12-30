@@ -13871,7 +13871,6 @@ bool input_remapping_save_file(const char *path)
        && !path_mkdir(remap_file_dir))
       return false;
 
-   /* Attempt to load file */
    if (!(conf = config_file_new_alloc()))
       return false;
 
@@ -13889,8 +13888,10 @@ bool input_remapping_save_file(const char *path)
       formatted_number[0] = '\0';
 
       /* We must include all mapped ports + all those
-       * with an index less than max_users */
-      if (i < max_users)
+       * with an index less than max_users, and those that
+       * have something to lose: the file is written anew,
+       * and there may be more users again */
+      if (i < max_users || input_remapping_user_changed(i))
          skip_port = false;
       else
       {
@@ -13924,82 +13925,31 @@ bool input_remapping_save_file(const char *path)
       _len       = strlcpy(s3, prefix, sizeof(s3));
       strlcpy_lit(s3 + _len, "_stk", sizeof(s3) - _len);
 
-      for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
+      for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
       {
          char _ident[128];
          const char *key_string = key_strings[j];
          unsigned remap_id      = settings->uints.input_remap_ids[i][j];
          unsigned keymap_id     = settings->uints.input_keymapper_ids[i][j];
 
-         fill_pathname_join_delim(_ident, s1,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save modified button values */
-         if (remap_id == j)
-            config_unset(conf, _ident);
-         else
+         /* Only save modified values. One that is not mapped to anything
+          * is, whether the core describes it or not: what it describes
+          * goes by the port and the device. */
+         if (remap_id != j)
          {
-            if (remap_id == RARCH_UNMAPPED)
-            {
-               if (!runloop_st->system.input_desc_btn[i][j] ||
-!*runloop_st->system.input_desc_btn[i][j])
-                  config_unset(conf, _ident);
-               else
-                  config_set_int(conf, _ident, -1);
-            }
-            else
-               config_set_int(conf, _ident,
-                     settings->uints.input_remap_ids[i][j]);
+            fill_pathname_join_delim(_ident,
+                  j < RARCH_FIRST_CUSTOM_BIND ? s1 : s3,
+                  key_string, '_', sizeof(_ident));
+            config_set_int(conf, _ident,
+                  remap_id == RARCH_UNMAPPED ? -1 : (int)remap_id);
          }
 
-         fill_pathname_join_delim(_ident, s2,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save non-empty keymapper values */
-         if (keymap_id == RETROK_UNKNOWN)
-            config_unset(conf, _ident);
-         else
-            config_set_int(conf, _ident,
-                  settings->uints.input_keymapper_ids[i][j]);
-      }
-
-      for (j = RARCH_FIRST_CUSTOM_BIND; j < RARCH_ANALOG_BIND_LIST_END; j++)
-      {
-         char _ident[128];
-         const char *key_string = key_strings[j];
-         unsigned remap_id      = settings->uints.input_remap_ids[i][j];
-         unsigned keymap_id     = settings->uints.input_keymapper_ids[i][j];
-
-         fill_pathname_join_delim(_ident, s3,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save modified button values */
-         if (remap_id == j)
-            config_unset(conf, _ident);
-         else
+         if (keymap_id != RETROK_UNKNOWN)
          {
-            if (remap_id == RARCH_UNMAPPED)
-            {
-               if (!runloop_st->system.input_desc_btn[i][j]
-                || !*runloop_st->system.input_desc_btn[i][j])
-                  config_unset(conf, _ident);
-               else
-                  config_set_int(conf, _ident, -1);
-            }
-            else
-               config_set_int(conf, _ident,
-                     settings->uints.input_remap_ids[i][j]);
+            fill_pathname_join_delim(_ident, s2,
+                  key_string, '_', sizeof(_ident));
+            config_set_int(conf, _ident, keymap_id);
          }
-
-         fill_pathname_join_delim(_ident, s2,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save non-empty keymapper values */
-         if (keymap_id == RETROK_UNKNOWN)
-            config_unset(conf, _ident);
-         else
-            config_set_int(conf, _ident,
-                  settings->uints.input_keymapper_ids[i][j]);
       }
 
       _len = strlcpy_lit(s1, "input_libretro_device_p", sizeof(s1));

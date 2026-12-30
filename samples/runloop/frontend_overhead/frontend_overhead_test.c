@@ -10644,6 +10644,11 @@ static void lane_remap_close(void)
     * core remap, as the menu saves it */
    input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_L, RARCH_UNMAPPED);
    input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A);
+   /* and of a user past Max Users, which the core describes nothing for,
+    * a disabled button and a key on a stick */
+   input_config_set_remap_id(MAX_USERS - 1, RETRO_DEVICE_ID_JOYPAD_L, RARCH_UNMAPPED);
+   settings->uints.input_keymapper_ids[MAX_USERS - 1][RARCH_FIRST_CUSTOM_BIND] = RETROK_a;
+   CHECK(settings->uints.input_max_users < MAX_USERS, "remap close: every user is in use");
    CHECK(input_remapping_save_file(path), "remap close: the remap file was not saved");
    if (runloop_st->name.remapfile)
       free(runloop_st->name.remapfile);
@@ -10658,6 +10663,14 @@ static void lane_remap_close(void)
       run_loop_frames(1);
    CHECK(remap_has(path, "input_player1_btn_l = \"-1\""),
          "remap close: closing content dropped the disabled button from the remap file");
+
+   CHECK(   remap_has(path, "input_player16_btn_l = \"-1\"")
+         && remap_has(path, "input_player16_key_l_x+ = \"97\"")
+         && !remap_has(path, "input_player15_"),
+         "remap close: what a user past Max Users has is not in the remap file");
+   CHECK(settings->uints.input_keymapper_ids[MAX_USERS - 1][RARCH_FIRST_CUSTOM_BIND]
+         == RETROK_UNKNOWN,
+         "remap close: a stick's key stays for the next core");
 
    /* the core started again from the menu: the remap file is loaded */
    task_push_load_new_core(core_path_g, NULL, &info, CORE_TYPE_PLAIN, NULL, NULL);
