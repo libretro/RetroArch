@@ -77,6 +77,7 @@ typedef struct ozone_home_context
 {
    retro_time_t opened;
    unsigned items[7], count, selection, pointer;
+   char playlist[NAME_MAX_LENGTH];
    int x, top, row, press;
 } ozone_home_context_t;
 

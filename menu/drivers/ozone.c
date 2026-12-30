@@ -55,6 +55,8 @@
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_display.h"
 #include "../../gfx/gfx_thumbnail.h"
+#include "../../gfx/gfx_thumbnail_results.h"
+#include <streams/file_stream.h>
 #include <streams/image_texture_file.h>
 
 #include "../../config.def.h"
@@ -12884,7 +12886,17 @@ static int ozone_menu_entry_action(
     * Only follow the original request while still idle on that tab. */
    if (ozone->home.pending_path)
    {
-      if (action != MENU_ACTION_NOOP || ozone->depth != 1
+      if (ozone->home.pending_action == MENU_ENUM_LABEL_DELETE_PLAYLIST
+            || ozone->home.pending_action == MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST)
+      {
+         if (action != MENU_ACTION_NOOP || settings->bools.kiosk_mode_enable
+               || ozone->categories_selection_ptr || ozone->depth > 2
+               || (ozone->depth == 1 && !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH)))
+            ozone_home_cancel_pending(&ozone->home);
+         else if (ozone->depth == 2 && !playlist_init_cached_pending())
+            return ozone_home_manager_ready(ozone);
+      }
+      else if (action != MENU_ACTION_NOOP || ozone->depth != 1
             || ozone->categories_selection_ptr != ozone->home.pending_tab
             || ozone->more_open || settings->uints.menu_ozone_main_menu_layout)
          ozone_home_cancel_pending(&ozone->home);

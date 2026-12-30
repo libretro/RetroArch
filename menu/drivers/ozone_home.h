@@ -214,11 +214,14 @@ static void ozone_home_leave_collection(ozone_home_t *h)
 
 static void ozone_home_clear(ozone_home_t *h)
 {
+   /* Returning from the native manager rebuilds the playlist tiles. */
+   bool lists = h->grid && h->browser.lists;
    h->context.count = 0;
    h->dock_press_time = 0;
    if (h->collection)
       ozone_home_leave_collection(h);
    ozone_home_clear_view(h);
+   h->browser.lists = lists;
 }
 
 static bool ozone_catalog_budget(void *data)
@@ -832,7 +835,9 @@ static bool ozone_home_playstation_art(playlist_t *pl, size_t index,
 enum ozone_home_command
 {
    OZ_GAME_RUN, OZ_GAME_FAVORITE, OZ_GAME_PLAYLIST, OZ_GAME_CORE,
-   OZ_GAME_INFO, OZ_GAME_MORE, OZ_GAME_BACK
+   OZ_GAME_INFO, OZ_GAME_MORE, OZ_GAME_BACK,
+   OZ_LIST_OPEN, OZ_LIST_MANAGE, OZ_LIST_RENAME, OZ_LIST_REFRESH,
+   OZ_LIST_DELETE, OZ_LIST_CONFIRM
 };
 
 static const struct
@@ -853,16 +858,44 @@ static const struct
    { MENU_ENUM_LABEL_VALUE_OZONE_SHOW_MORE, MSG_UNKNOWN,
       OZONE_ENTRIES_ICONS_TEXTURE_QUICKMENU },
    { MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_UNKNOWN,
-      OZONE_ENTRIES_ICONS_TEXTURE_CLOSE }
+      OZONE_ENTRIES_ICONS_TEXTURE_CLOSE },
+   { MSG_OZONE_CONFIRM_OPEN, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_PLAYLIST },
+   { MENU_ENUM_LABEL_VALUE_MANAGE, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_SETTINGS },
+   { MENU_ENUM_LABEL_VALUE_RENAME_ENTRY, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_RENAME },
+   { MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_REFRESH_PLAYLIST,
+      MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST, OZONE_ENTRIES_ICONS_TEXTURE_RELOAD },
+   { MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_CLOSE },
+   { MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST, MENU_ENUM_LABEL_DELETE_PLAYLIST,
+      OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK }
 };
+
+static const char *ozone_home_playlist_file(ozone_handle_t *ozone, unsigned hit)
+{
+   ozone_home_t *h = &ozone->home;
+   unsigned index;
+   const char *file;
+   if (!h->grid || !h->browser.lists || hit >= h->count
+         || h->tiles[hit].id != OZ_HOME_COLLECTION)
+      return NULL;
+   index = h->tiles[hit].index - ozone->system_tab_end - 1;
+   if (index >= ozone->horizontal_list.size)
+      return NULL;
+   file = ozone->horizontal_list.list[index].path;
+   if (string_is_empty(file) || strpbrk(file, "/\\:")
+         || !string_is_equal_noncase(path_get_extension(file), "lpl")
+         || strlen(file) >= sizeof(h->context.playlist))
+      return NULL;
+   return file;
+}
 
 static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
       const settings_t *settings)
 {
    ozone_home_t *h = &ozone->home;
    ozone_home_context_t *p = &h->context;
+   const char *file = ozone_home_playlist_file(ozone, (unsigned)hit);
    if (hit < 0 || (unsigned)hit >= h->count || h->browser.popup
-         || h->tiles[hit].id != OZ_HOME_RECENT)
+         || (!file && h->tiles[hit].id != OZ_HOME_RECENT))
       return false;
    h->lower = false;
    h->tile = (unsigned)hit;
@@ -875,6 +908,20 @@ static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
    p->opened = menu_driver_get_current_time();
    p->pointer = ozone->pointer.pos;
    p->press = -1;
+   if (file)
+   {
+      strlcpy(p->playlist, file, sizeof(p->playlist));
+      p->items[p->count++] = OZ_LIST_OPEN;
+      if (!settings->bools.kiosk_mode_enable)
+      {
+         p->items[p->count++] = OZ_LIST_MANAGE;
+         p->items[p->count++] = OZ_LIST_RENAME;
+         p->items[p->count++] = OZ_LIST_REFRESH;
+         p->items[p->count++] = OZ_LIST_DELETE;
+      }
+      p->items[p->count++] = OZ_GAME_BACK;
+      return true;
+   }
    p->items[p->count++] = OZ_GAME_RUN;
    if (settings->bools.quick_menu_show_add_to_favorites && settings->bools.menu_content_show_favorites)
       p->items[p->count++] = OZ_GAME_FAVORITE;
@@ -1199,6 +1246,27 @@ static void ozone_home_cancel_pending(ozone_home_t *h)
    h->pending_path = NULL;
 }
 
+/* Only invoke actions offered by the real submenu for this entry. */
+static int ozone_home_native_action(ozone_handle_t *ozone, enum msg_hash_enums action)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   struct menu_row_view entry;
+   int target;
+   if (action == MSG_UNKNOWN || menu->userdata != ozone
+         || !menu->entries.list || ozone->depth != 2)
+      return 0;
+   target = ozone_home_row(MENU_LIST_GET_SELECTION(menu->entries.list, 0), action);
+   if (target < 0)
+      return 0;
+   menu->selection_ptr = (size_t)target;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = menu->iterate_path;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, target, NULL, false);
+   menu_entry_keep_label(&entry, menu->iterate_label);
+   return generic_menu_entry_action(ozone, &entry, target, MENU_ACTION_OK);
+}
+
 static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
       size_t index, char *game_path, enum msg_hash_enums action)
 {
@@ -1236,25 +1304,8 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
    menu_entry_keep_label(&entry, menu->iterate_label);
    {
       int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
-      /* Resolve the requested action only after the actual source
-       * playlist has loaded and supplied its permitted actions. */
-      if (!ret && id == OZ_HOME_RECENT && action != MSG_UNKNOWN && menu->userdata == ozone
-            && menu->entries.list && ozone->depth == 2)
-      {
-         int target;
-         rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
-         target = ozone_home_row(rows, action);
-         if (target >= 0)
-         {
-            menu->selection_ptr = (size_t)target;
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.path_buffer = menu->iterate_path;
-            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
-            menu_entry_get(&entry, 0, target, NULL, false);
-            menu_entry_keep_label(&entry, menu->iterate_label);
-            return generic_menu_entry_action(ozone, &entry, target, MENU_ACTION_OK);
-         }
-      }
+      if (!ret && id == OZ_HOME_RECENT)
+         return ozone_home_native_action(ozone, action);
       return ret;
    }
 }
@@ -1476,6 +1527,130 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
    return 0;
 }
 
+static void ozone_home_rename_playlist(void *userdata, const char *name)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   ozone_handle_t *ozone = (ozone_handle_t*)menu->userdata;
+   const char *file = menu->input_dialog_kb_label_setting;
+   const char *dir = settings->paths.directory_playlist;
+   const char *error = NULL;
+   char src[PATH_MAX_LENGTH], dst[PATH_MAX_LENGTH];
+   (void)userdata;
+   if (ozone && menu->driver_ctx == &menu_ctx_ozone && !settings->bools.kiosk_mode_enable
+         && !string_is_empty(name) && !string_is_empty(dir)
+         && ozone_home_root(ozone)
+         && string_is_equal(file, ozone_home_playlist_file(ozone, ozone->home.tile)))
+   {
+      if (strpbrk(name, "/\\:") || string_is_equal(name, ".") || string_is_equal(name, "..")
+            || strlen(name) + 5 > NAME_MAX_LENGTH
+            || strlen(dir) + NAME_MAX_LENGTH + 1 > sizeof(src))
+         error = msg_hash_to_str(MSG_TILES_TRANSFER_FAILED);
+      else
+      {
+         fill_pathname_join(src, dir, file, sizeof(src));
+         fill_pathname_join(dst, dir, name, sizeof(dst));
+         strlcat(dst, ".lpl", sizeof(dst));
+         if (!string_is_equal(src, dst))
+         {
+            if (path_is_valid(dst))
+               error = msg_hash_to_str(MSG_TILES_FILE_EXISTS);
+            else if (filestream_rename(src, dst) != 0)
+               error = msg_hash_to_str(MSG_TILES_TRANSFER_FAILED);
+            else
+            {
+               gfx_thumbnail_results_rename(src, dst);
+               ozone_home_clear(&ozone->home);
+               ozone->home.active = false;
+               ozone_refresh_horizontal_list(ozone, settings);
+            }
+         }
+      }
+   }
+   if (error)
+      runloop_msg_queue_push(error, strlen(error), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   menu_input_dialog_end();
+}
+
+static int ozone_home_playlist_action(ozone_handle_t *ozone, unsigned item)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_context_t *p = &h->context;
+   const char *file = ozone_home_playlist_file(ozone, h->tile);
+   settings_t *settings = config_get_ptr();
+   const char *dir = settings->paths.directory_playlist;
+   char path[PATH_MAX_LENGTH];
+   int ret;
+   if (!file || !string_is_equal(p->playlist, file) || !ozone_home_root(ozone))
+      return 0;
+   if (item == OZ_LIST_OPEN)
+      return ozone_home_activate_now(ozone, MSG_UNKNOWN);
+   if (settings->bools.kiosk_mode_enable)
+      return 0;
+   if (item == OZ_LIST_DELETE)
+   {
+      p->selection = 0;
+      p->items[p->count++] = OZ_GAME_BACK;
+      p->items[p->count++] = OZ_LIST_CONFIRM;
+      return 0;
+   }
+   if (item == OZ_LIST_RENAME)
+   {
+      menu_input_ctx_line_t line = {0};
+      char initial[NAME_MAX_LENGTH];
+      strlcpy(initial, file, sizeof(initial));
+      path_remove_extension(initial);
+      line.label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RENAME_ENTRY);
+      line.label_setting = file;
+      line.initial_text = initial;
+      line.text_type = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+      line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+      line.cb = ozone_home_rename_playlist;
+      menu_input_dialog_start(&line);
+      return 0;
+   }
+   if (string_is_empty(dir) || strlen(dir) + strlen(file) + 2 > sizeof(path))
+      return 0;
+   fill_pathname_join(path, dir, file, sizeof(path));
+   if (!path_is_valid(path))
+      return 0;
+   ret = generic_action_ok_displaylist_push(path, NULL,
+         MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS_STR, MENU_SETTING_ACTION,
+         menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_PLAYLIST_MANAGER_SETTINGS);
+   if (!ret && item != OZ_LIST_MANAGE)
+   {
+      /* The manager populates on the next refresh. Keep the requested
+       * path until its own rows and cached playlist are both ready. */
+      ozone_home_cancel_pending(h);
+      h->pending_path = strdup(path);
+      h->pending_action = ozone_home_commands[item].action;
+   }
+   return ret;
+}
+
+static int ozone_home_manager_ready(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   playlist_t *playlist = playlist_get_cached();
+   enum msg_hash_enums action = h->pending_action;
+   bool match = playlist && string_is_equal(h->pending_path, playlist_get_conf_path(playlist));
+   ozone_home_cancel_pending(h);
+   if (!match)
+      return 0;
+   if (action == MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST
+         && !playlist_scan_refresh_enabled(playlist))
+   {
+      char msg[512];
+      strlcpy(msg, msg_hash_to_str(MSG_PLAYLIST_MANAGER_REFRESH_MISSING_CONFIG), sizeof(msg));
+      strlcat(msg, path_basename(playlist_get_conf_path(playlist)), sizeof(msg));
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      return 0;
+   }
+   return ozone_home_native_action(ozone, action);
+}
+
 static int ozone_home_context_input(ozone_handle_t *ozone, enum menu_action action)
 {
    ozone_home_context_t *p = &ozone->home.context;
@@ -1489,6 +1664,8 @@ static int ozone_home_context_input(ozone_handle_t *ozone, enum menu_action acti
    {
       unsigned item = p->items[p->selection];
       p->count = 0;
+      if (item >= OZ_LIST_OPEN)
+         return ozone_home_playlist_action(ozone, item);
       if (item != OZ_GAME_BACK)
          return ozone_home_activate_now(ozone, ozone_home_commands[item].action);
    }
@@ -2158,7 +2335,8 @@ static void ozone_home_draw_context(ozone_handle_t *ozone,
       ozone_home_text_aligned(ozone, dims,
             msg_hash_to_str(ozone_home_commands[id].label),
             x + icon + pad, y + p->row / 2, text_width - icon - pad,
-            0xffffffff, true, true);
+            (id == OZ_LIST_DELETE || id == OZ_LIST_CONFIRM)
+               ? 0xff8888ff : 0xffffffff, true, true);
    }
    font_flush(dims, &ozone->fonts.entries_label);
 }

@@ -3270,6 +3270,37 @@ static void check_home_game_context(ozone_handle_t *ozone)
    h->lower = h->grid = false;
    ozone_home_enter_grid(h);
    CHECK(!h->browser.lists, "Show More opens All Games");
+   {
+      struct menu_row row = {0};
+      bool kiosk = config_get_ptr()->bools.kiosk_mode_enable;
+      row.path = (char*)"Test.lpl";
+      ozone->horizontal_list.list = &row;
+      h->active = h->browser.lists = true;
+      h->tiles[0].id = OZ_HOME_COLLECTION;
+      h->tiles[0].index = ozone->system_tab_end + 1;
+      config_get_ptr()->bools.kiosk_mode_enable = false;
+      ozone_home_input(ozone, MENU_ACTION_SCAN, config_get_ptr());
+      CHECK(h->context.count == 6, "Y opens playlist actions");
+      if (h->context.count == 6)
+      {
+         h->context.selection = 4;
+         ozone_home_context_input(ozone, MENU_ACTION_OK);
+         CHECK(h->context.count == 2 && !h->context.selection
+               && h->context.items[0] == OZ_GAME_BACK,
+               "delete requires confirmation and defaults to Back");
+         ozone_home_context_input(ozone, MENU_ACTION_OK);
+         CHECK(!h->context.count && h->browser.lists, "Back keeps the playlist");
+      }
+      ozone_home_clear(h);
+      CHECK(h->browser.lists, "returning from management keeps the Playlists tab");
+      config_get_ptr()->bools.kiosk_mode_enable = true;
+      CHECK(ozone_home_context_open(ozone, 0, config_get_ptr())
+            && h->context.count == 2, "kiosk allows only Open and Back");
+      ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+      config_get_ptr()->bools.kiosk_mode_enable = kiosk;
+      ozone->horizontal_list.list = NULL;
+      h->browser.lists = false;
+   }
    ozone->horizontal_list.size = 0;
    h->active = h->grid = true;
    h->tiles[0].id = h->tiles[1].id = OZ_HOME_RECENT;
