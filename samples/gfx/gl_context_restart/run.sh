@@ -2,9 +2,9 @@
 # Has a core that asks for its OpenGL contexts to be kept restart the
 # video, and checks that they were: see gl_context_restart_core.c.
 #
-#   run.sh path/to/retroarch x|egl_x|wayland|kms...
+#   run.sh path/to/retroarch x|egl_x|sdl|sdl_egl|wayland|kms...
 #
-# x and egl_x run under Xvfb and wayland under a headless Weston. kms
+# x, egl_x and SDL 2's, on GLX and on EGL, run under Xvfb and wayland under a headless Weston. kms
 # boots a kernel with vkms in a VM (../drm_vkms_live/run_vm.sh) and runs
 # RetroArch there on the card itself, where the card has to stay open and
 # DRM master has to come back. Each is run on gl and on glcore, with
@@ -13,7 +13,8 @@
 #
 # With threaded video on EGL, a core that does not ask restarts it too:
 # its context must be given up before it is destroyed, and where no
-# share context can be made the core must still be handed one.
+# share context can be made the core must still be handed one. SDL 2's
+# run it too, without the latter.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -96,7 +97,16 @@ vm_files() {
 
 export LIBGL_ALWAYS_SOFTWARE=1 HOME="$work"
 for ctx in "$@"; do
+   name=$ctx
    case $ctx in
+      sdl)
+         name=gl_sdl
+         export SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=0
+         ;;
+      sdl_egl)
+         name=gl_sdl
+         export SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=1
+         ;;
       kms)
          vm_files
          ;;
@@ -133,7 +143,7 @@ for ctx in "$@"; do
                   -c "$work/restart.cfg" -L "$core" > "$log" 2>&1 || true
                ;;
             *)
-               config $ctx $driver $threaded false > "$work/restart.cfg"
+               config $name $driver $threaded false > "$work/restart.cfg"
                env -u WAYLAND_DISPLAY timeout 120 xvfb-run -a \
                   -s '-screen 0 640x480x24' "$ra" -v \
                   -c "$work/restart.cfg" -L "$core" > "$log" 2>&1 || true
@@ -151,6 +161,15 @@ for ctx in "$@"; do
             "$here/../drm_vkms_live/run_vm.sh" "$ra" -v \
             -c /restart.cfg -L /core.so > "$log" 2>&1 || true
          judge_drop "kms gl, contexts dropped" "$log"
+         ;;
+      sdl|sdl_egl)
+         for driver in gl glcore; do
+            config $name $driver true false > "$work/restart.cfg"
+            env -u WAYLAND_DISPLAY timeout 120 xvfb-run -a \
+               -s '-screen 0 640x480x24' "$ra" -v \
+               -c "$work/restart.cfg" -L "$drop" > "$log" 2>&1 || true
+            judge_drop "$ctx $driver, contexts dropped" "$log"
+         done
          ;;
       egl_x|wayland)
          for driver in gl glcore; do

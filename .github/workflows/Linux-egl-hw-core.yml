@@ -13,7 +13,7 @@ name: CI Linux EGL hardware core
 # threaded and not: the colour on screen must be that thread's drawing.
 #
 # And a core that asks for its contexts to be kept, over four restarts of
-# the video on GLX, EGL on X11, Wayland and KMS, the last in a VM.
+# the video on GLX, EGL on X11, SDL 2, Wayland and KMS, the last in a VM.
 
 on:
   push:
@@ -33,6 +33,7 @@ on:
       - 'gfx/drivers_context/x_ctx.c'
       - 'gfx/drivers_context/wayland_ctx.c'
       - 'gfx/drivers_context/drm_ctx.c'
+      - 'gfx/drivers_context/sdl2_gl_ctx.c'
       - 'gfx/common/wayland_common.c'
       - 'gfx/common/drm_common.c'
       - 'samples/gfx/gl_context_restart/**'
@@ -56,6 +57,7 @@ on:
       - 'gfx/drivers_context/x_ctx.c'
       - 'gfx/drivers_context/wayland_ctx.c'
       - 'gfx/drivers_context/drm_ctx.c'
+      - 'gfx/drivers_context/sdl2_gl_ctx.c'
       - 'gfx/common/wayland_common.c'
       - 'gfx/common/drm_common.c'
       - 'samples/gfx/gl_context_restart/**'
@@ -176,7 +178,7 @@ jobs:
     name: Keep a core's OpenGL contexts over a video restart
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential zlib1g-dev ccache xvfb weston libgl1-mesa-dri libegl-mesa0 libgbm-dev libdrm-dev libudev-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxxf86vm-dev libxrandr-dev libxinerama-dev libgl-dev libegl-dev qemu-system-x86 busybox-static zstd cpio
+      APT_PKGS: build-essential zlib1g-dev ccache xvfb weston libgl1-mesa-dri libegl-mesa0 libgbm-dev libdrm-dev libudev-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxxf86vm-dev libxrandr-dev libxinerama-dev libgl-dev libegl-dev libsdl2-dev qemu-system-x86 busybox-static zstd cpio
     timeout-minutes: 35
 
     steps:
@@ -230,7 +232,7 @@ jobs:
         run: |
           set -eu
           ./configure --disable-qt --enable-wayland --enable-kms --disable-sdl \
-                      --disable-sdl2 --disable-ffmpeg --disable-vulkan \
+                      --enable-sdl2 --disable-ffmpeg --disable-vulkan \
                       --disable-pulse --disable-discord \
                       --disable-networking --disable-cheevos \
                       --disable-glslang --disable-slang \
@@ -246,6 +248,7 @@ jobs:
           grep -q '^HAVE_X11 = 1' config.mk
           grep -q '^HAVE_WAYLAND = 1' config.mk
           grep -q '^HAVE_KMS = 1' config.mk
+          grep -q '^HAVE_SDL2 = 1' config.mk
           make -j$(nproc)
           ccache -s
 
@@ -254,7 +257,7 @@ jobs:
         run: |
           set -eu
           make -C samples/gfx/gl_context_restart
-          samples/gfx/gl_context_restart/run.sh ./retroarch x egl_x wayland
+          samples/gfx/gl_context_restart/run.sh ./retroarch x egl_x sdl sdl_egl wayland
 
       - name: Kernel version
         id: kernel

@@ -295,6 +295,15 @@ void gfx_ctx_drm_release_kept(void);
 #define VIDEO_EGL_RELEASE_KEPT() ((void)0)
 #endif
 
+/* and SDL 2's (gfx/drivers_context/sdl2_gl_ctx.c) */
+#if defined(HAVE_SDL2) && !defined(HAVE_SDL3) && !defined(HAVE_COCOA) \
+   && (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE))
+void sdl2_gl_release_kept(void);
+#define VIDEO_SDL2_RELEASE_KEPT() sdl2_gl_release_kept()
+#else
+#define VIDEO_SDL2_RELEASE_KEPT() ((void)0)
+#endif
+
 #if defined(HAVE_X11) && defined(HAVE_VIDEO_WINDOWS)
 /* gfx/common/x11_common.c */
 void x11_video_windows_release_kept(void);
@@ -14501,6 +14510,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
          gfx_ctx_wl_release_kept();
 #endif
          VIDEO_EGL_RELEASE_KEPT();
+         VIDEO_SDL2_RELEASE_KEPT();
          VIDEO_WIN32_RELEASE_KEPT_WINDOW();
          VIDEO_ANDROID_RELEASE_KEPT_WINDOWS();
          video_driver_release_kept_windows();
@@ -14522,6 +14532,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    gfx_ctx_wl_release_kept();
 #endif
    VIDEO_EGL_RELEASE_KEPT();
+   VIDEO_SDL2_RELEASE_KEPT();
    /* and so does a Windows one */
    VIDEO_WIN32_RELEASE_KEPT_WINDOW();
 

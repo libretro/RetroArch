@@ -54,6 +54,9 @@ typedef struct gfx_ctx_sdl2_data
    bool full;
    bool resized;
    bool subsystem_inited;
+   bool debug;
+   bool use_hw_ctx;    /* a shared context is wanted */
+   bool shared_failed; /* and it could not be made */
    /* A secondary's interval was set since the main one was */
    bool window_interval;
 } gfx_ctx_sdl2_data_t;
@@ -64,16 +67,115 @@ static enum gfx_ctx_api sdl2_gl_api = GFX_CTX_OPENGL_API;
 static unsigned sdl2_gl_major       = 0;
 static unsigned sdl2_gl_minor       = 0;
 
+/* The contexts of a video that went while the core wanted its own kept
+ * (VIDEO_FLAG_CACHE_CONTEXT), for the next one, and what they were made
+ * for: they are only good for a video that asks for the same. SDL's
+ * video and its GL library are held up for them. */
+static struct
+{
+   SDL_GLContext ctx;
+   SDL_GLContext shared_ctx;
+   enum gfx_ctx_api api;
+   unsigned major;
+   unsigned minor;
+   bool debug;
+} sdl2_gl_kept;
+
+void sdl2_gl_release_kept(void);
+
+/* Lets go of what holds them up */
+static void sdl2_ctx_forget_kept(void)
+{
+   sdl2_gl_kept.ctx        = NULL;
+   sdl2_gl_kept.shared_ctx = NULL;
+   SDL_GL_UnloadLibrary();
+   SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+void sdl2_gl_release_kept(void)
+{
+   if (!sdl2_gl_kept.ctx)
+      return;
+   if (sdl2_gl_kept.shared_ctx)
+      SDL_GL_DeleteContext(sdl2_gl_kept.shared_ctx);
+   SDL_GL_DeleteContext(sdl2_gl_kept.ctx);
+   sdl2_ctx_forget_kept();
+}
+
+static bool sdl2_ctx_keep_contexts(gfx_ctx_sdl2_data_t *sdl)
+{
+   if (     !sdl->ctx || !sdl->win || sdl2_gl_kept.ctx
+         || !((uint32_t)retro_atomic_load_relaxed_int(
+               &video_state_get_ptr()->flags) & VIDEO_FLAG_CACHE_CONTEXT)
+         || SDL_InitSubSystem(SDL_INIT_VIDEO) < 0)
+      return false;
+   if (SDL_GL_LoadLibrary(NULL) < 0)
+   {
+      SDL_QuitSubSystem(SDL_INIT_VIDEO);
+      return false;
+   }
+   SDL_GL_MakeCurrent(sdl->win, NULL);
+   sdl2_gl_kept.ctx        = sdl->ctx;
+   sdl2_gl_kept.shared_ctx = sdl->shared_ctx;
+   sdl2_gl_kept.api        = sdl2_gl_api;
+   sdl2_gl_kept.major      = sdl2_gl_major;
+   sdl2_gl_kept.minor      = sdl2_gl_minor;
+   sdl2_gl_kept.debug      = sdl->debug;
+   return true;
+}
+
+/* Hands them on to the new window, or lets go of them */
+static bool sdl2_ctx_take_contexts(gfx_ctx_sdl2_data_t *sdl)
+{
+   if (!sdl2_gl_kept.ctx)
+      return false;
+   if (     sdl2_gl_kept.api   == sdl2_gl_api
+         && sdl2_gl_kept.major == sdl2_gl_major
+         && sdl2_gl_kept.minor == sdl2_gl_minor
+         && sdl2_gl_kept.debug == sdl->debug
+         && (sdl2_gl_kept.shared_ctx != NULL) == sdl->use_hw_ctx
+         && SDL_GL_MakeCurrent(sdl->win, sdl2_gl_kept.ctx) == 0)
+   {
+      sdl->ctx        = sdl2_gl_kept.ctx;
+      sdl->shared_ctx = sdl2_gl_kept.shared_ctx;
+      sdl2_ctx_forget_kept();
+      return true;
+   }
+   sdl2_gl_release_kept();
+   return false;
+}
+
+/* Makes the core's shared context; the main one is current after. */
+static bool sdl2_ctx_create_shared(gfx_ctx_sdl2_data_t *sdl)
+{
+   if (SDL_GL_MakeCurrent(sdl->win, sdl->ctx) == 0)
+   {
+      SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+      sdl->shared_ctx = SDL_GL_CreateContext(sdl->win);
+      SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+      SDL_GL_MakeCurrent(sdl->win, sdl->ctx);
+   }
+   if (sdl->shared_ctx)
+      return true;
+   RARCH_ERR("[SDL GL] Failed to create shared GL context, the core shares the main one: %s.\n",
+         SDL_GetError());
+   sdl->shared_failed = true;
+   return false;
+}
+
 static void sdl2_ctx_destroy_resources(gfx_ctx_sdl2_data_t *sdl)
 {
    if (!sdl)
       return;
 
-   if (sdl->ctx)
-      SDL_GL_DeleteContext(sdl->ctx);
+   if (!sdl2_ctx_keep_contexts(sdl))
+   {
+      if (sdl->ctx)
+         SDL_GL_DeleteContext(sdl->ctx);
 
-   if (sdl->shared_ctx)
-      SDL_GL_DeleteContext(sdl->shared_ctx);
+      if (sdl->shared_ctx)
+         SDL_GL_DeleteContext(sdl->shared_ctx);
+   }
 
    if (sdl->win)
       SDL_DestroyWindow(sdl->win);
@@ -264,7 +366,8 @@ static bool sdl2_ctx_set_video_mode(void *data,
 #ifdef GL_DEBUG
       SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #else
-      if (hwr && hwr->debug_context)
+      sdl->debug                = hwr && hwr->debug_context;
+      if (sdl->debug)
          SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS,
                SDL_GL_CONTEXT_DEBUG_FLAG);
 #endif
@@ -303,7 +406,7 @@ static bool sdl2_ctx_set_video_mode(void *data,
    sdl2_set_handles(sdl->win, RARCH_DISPLAY_OSX);
 #endif
 
-   if (sdl->ctx)
+   if (sdl->ctx || sdl2_ctx_take_contexts(sdl))
    {
       video_driver_cache_context_ack_set();
       RARCH_LOG("[SDL GL] Using cached GL context.\n");
@@ -313,6 +416,11 @@ static bool sdl2_ctx_set_video_mode(void *data,
       if (!(sdl->ctx = SDL_GL_CreateContext(sdl->win)))
          goto error;
    }
+
+   /* Made now, so a context that cannot share says so by the time the
+    * video driver asks (GFX_CTX_FLAGS_NO_SHARED_CONTEXT). */
+   if (sdl->use_hw_ctx && !sdl->shared_ctx && !sdl->shared_failed)
+      sdl2_ctx_create_shared(sdl);
 
    sdl->full                    = fullscreen;
    sdl->windowed_dims           = fullscreen ? 0 : dims;
@@ -474,13 +582,16 @@ static void sdl2_ctx_show_mouse(void *data, bool state) { SDL_ShowCursor(state);
 
 static uint32_t sdl2_ctx_get_flags(void *data)
 {
-   uint32_t flags = 0;
+   uint32_t flags           = 0;
+   gfx_ctx_sdl2_data_t *sdl = (gfx_ctx_sdl2_data_t*)data;
 
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
 #ifndef WEBOS
    if (sdl2_fullscreen_in_place())
       BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 #endif
+   if (sdl && sdl->shared_failed)
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
 
    return flags;
 }
@@ -491,28 +602,36 @@ static void sdl2_ctx_set_flags(void *data, uint32_t flags) { }
 static void sdl2_ctx_bind_hw_render(void *data, bool enable)
 {
    gfx_ctx_sdl2_data_t *sdl = (gfx_ctx_sdl2_data_t*)data;
-   if (!sdl || !sdl->win || !sdl->ctx)
+   if (!sdl)
+      return;
+   /* Told before the window is up, too */
+   if (enable)
+      sdl->use_hw_ctx = true;
+   if (!sdl->win || !sdl->ctx)
       return;
 
-   if (enable)
+   /* Without a shared context the core has the main one */
+   if (     enable
+         && (sdl->shared_ctx
+            || (!sdl->shared_failed && sdl2_ctx_create_shared(sdl))))
    {
-      if (!sdl->shared_ctx)
-      {
-         SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
-         SDL_GL_MakeCurrent(sdl->win, sdl->ctx);
-         sdl->shared_ctx = SDL_GL_CreateContext(sdl->win);
-         if (!sdl->shared_ctx)
-         {
-            RARCH_ERR("[SDL_GL]: Failed to create shared GL context: %s\n", SDL_GetError());
-            return;
-         }
-      }
-      SDL_GL_MakeCurrent(sdl->win, sdl->shared_ctx);
+      /* EGL has the window's surface current on one thread at a time,
+       * and with threaded video that is the video thread: the core
+       * renders to framebuffers and does without. */
+      if (SDL_GL_MakeCurrent(sdl->win, sdl->shared_ctx) < 0)
+         SDL_GL_MakeCurrent(NULL, sdl->shared_ctx);
    }
    else
-   {
       SDL_GL_MakeCurrent(sdl->win, sdl->ctx);
-   }
+}
+
+/* The threaded wrapper's hardware ring gives up the core's context on
+ * the main thread here at teardown. */
+static void sdl2_ctx_release_current(void *data)
+{
+   gfx_ctx_sdl2_data_t *sdl = (gfx_ctx_sdl2_data_t*)data;
+   if (sdl && sdl->win)
+      SDL_GL_MakeCurrent(sdl->win, NULL);
 }
 
 /* A minimised or hidden window has nothing behind it to present to:
@@ -672,7 +791,7 @@ const gfx_ctx_driver_t gfx_ctx_sdl2_gl =
    NULL, /* destroy_surface */
    sdl2_ctx_presentable,
    NULL, /* last_present_time */
-   NULL, /* release_current */
+   sdl2_ctx_release_current,
    NULL, /* shared_context_new */
    NULL, /* shared_context_bind */
    NULL, /* shared_context_free */
