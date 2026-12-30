@@ -149,6 +149,20 @@ static void lane_unload(const char *core_path)
    CHECK(runloop_state_get_ptr()->name.savestate[0], "the content has no state name");
    CHECK(content_savefile_is_live(state_auto),
          "the auto state is not the running core's: %s", state_auto);
+   {
+      /* the same file with the other separator, where there are two */
+      char *sep = strrchr(state_auto, '/');
+#ifdef _WIN32
+      bool  same = true;
+#else
+      bool  same = false;
+#endif
+      CHECK(sep != NULL, "the state name has no directory: %s", state_auto);
+      if (sep)
+         *sep = '\\';
+      CHECK(content_savefile_is_live(state_auto) == same,
+            "a backslash in the auto state's name: %s", state_auto);
+   }
 
    n_syncs = 0;
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);

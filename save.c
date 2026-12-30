@@ -1566,7 +1566,8 @@ void content_saves_elsewhere_check(void)
  * whatever it puts on disk is overwritten from core memory when the
  * content closes.
  *
- * The comparison ignores case on every platform. A false positive
+ * The comparison ignores case on every platform, and which separator
+ * a path has on Windows. A false positive
  * costs nothing beyond leaving a file alone for one more round, while
  * a false negative is the data loss this exists to prevent.
  *
@@ -1579,7 +1580,7 @@ bool content_savefile_is_live(const char *path)
 {
    size_t i;
    unsigned console;
-   const char *state;
+   const char *state, *rest;
    struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
@@ -1588,13 +1589,14 @@ bool content_savefile_is_live(const char *path)
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
          for (i = 0; i < (*files)->count; i++)
-            if (string_is_equal_noncase(savefile_list_path(*files, i), path))
+            if (     (rest = savefile_path_after(path, savefile_list_path(*files, i)))
+                  && !*rest)
                return true;
 
    state = runloop_state_get_ptr()->name.savestate;
    return   *state
-         && string_starts_with_case_insensitive(path, state)
-         && string_is_equal_noncase(path + strlen(state), ".auto");
+         && (rest = savefile_path_after(path, state))
+         && string_is_equal_noncase(rest, ".auto");
 }
 
 void path_init_savefile_rtc(const char *savefile_path)

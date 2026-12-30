@@ -92,7 +92,7 @@ static bool content_savefile_is_live(const char *path)
 {
    size_t i;
    unsigned console;
-   const char *state;
+   const char *state, *rest;
    struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
@@ -101,13 +101,14 @@ static bool content_savefile_is_live(const char *path)
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
          for (i = 0; i < (*files)->count; i++)
-            if (string_is_equal_noncase(savefile_list_path(*files, i), path))
+            if (     (rest = savefile_path_after(path, savefile_list_path(*files, i)))
+                  && !*rest)
                return true;
 
    state = name_savestate;
    return   *state
-         && string_starts_with_case_insensitive(path, state)
-         && string_is_equal_noncase(path + strlen(state), ".auto");
+         && (rest = savefile_path_after(path, state))
+         && string_is_equal_noncase(rest, ".auto");
 }
 
 static int failures = 0;
@@ -174,6 +175,48 @@ static void test_ownership_window(void)
          "ownership is released once the list is torn down");
    check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
          "the auto state is released with it");
+}
+
+/* The names of the running content mix separators on Windows, where a
+ * directory set with one kind is joined with the other */
+static void test_separators(void)
+{
+   static const struct { const char *path; const char *what; bool owned; } t[] = {
+      { "C:\\RA\\states\\core\\foo.state.auto", "the auto state, backslashes", true },
+      { "C:/RA/states/core/foo.state.auto", "the auto state, slashes", true },
+      { "c:/ra\\STATES/core\\foo.state.auto", "the auto state, mixed and in another case", true },
+      { "C:\\RA\\saves\\foo.srm", "the save, backslashes", true },
+      { "C:/RA/saves/foo.srm", "the save, slashes", true },
+      { "C:\\RA\\states\\core\\bar.state.auto", "another content's auto state", false },
+      { "C:\\RA\\states\\core.foo.state.auto", "another character for a separator", false },
+      { "C:\\RA\\states\\core\\\\foo.state.auto", "a separator more", false },
+      { "C:\\RA\\states\\core\\foo.state", "the state itself", false },
+      { "C:\\RA\\saves\\foo.srm2", "the save extended", false } };
+   const char *state = name_savestate;
+   unsigned    i;
+
+   printf("separators\n");
+   name_savestate  = "C:\\RA\\states/core\\foo.state";
+   task_save_files = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
+   savefile_list_append(&task_save_files, "C:\\RA/saves\\foo.srm", 0);
+#ifdef _WIN32
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+      check(content_savefile_is_live(t[i].path) == t[i].owned, t[i].what);
+#else
+   /* a backslash is a character of the name like any other */
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+      check(!content_savefile_is_live(t[i].path), t[i].what);
+#endif
+   check(content_savefile_is_live("C:\\RA\\states/core\\foo.state.auto")
+         && content_savefile_is_live("C:\\RA/saves\\foo.srm"),
+         "the names as they are");
+   free(task_save_files);
+   task_save_files = NULL;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+      if (content_savefile_is_live(t[i].path))
+         break;
+   check(i == sizeof(t) / sizeof(t[0]), "none is owned once the content is closed");
+   name_savestate  = state;
 }
 
 static void test_console_saves(void)
@@ -288,6 +331,7 @@ static void test_unlistable_directory_is_not_empty(void)
 int main(void)
 {
    test_ownership_window();
+   test_separators();
    test_console_saves();
    test_manifest_key_lookup();
    test_unlistable_directory_is_not_empty();

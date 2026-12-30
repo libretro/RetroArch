@@ -17,10 +17,12 @@
 #ifndef RARCH_SAVEFILE_LIST_H
 #define RARCH_SAVEFILE_LIST_H
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <boolean.h>
+#include <file/file_path.h>
 
 enum savefile_file_state
 {
@@ -126,6 +128,18 @@ static char *savefile_list_push(struct savefile_list *list, unsigned type, size_
    slots[list->count++].type = type;
    list->bytes += bytes;
    return (char*)(slots + list->slot_capacity) + offset;
+}
+
+/* What @path has after @name, or NULL if it does not start with it. In any
+ * case, and with any separator where there are two: a frontend's own names
+ * can mix them. */
+static const char *savefile_path_after(const char *path, const char *name)
+{
+   for (; *name; path++, name++)
+      if (     tolower((unsigned char)*path) != tolower((unsigned char)*name)
+            && !(PATH_CHAR_IS_SLASH(*path) && PATH_CHAR_IS_SLASH(*name)))
+         return NULL;
+   return path;
 }
 
 static bool savefile_list_append(struct savefile_list **owner,
