@@ -835,7 +835,7 @@ static bool ozone_home_playstation_art(playlist_t *pl, size_t index,
 enum ozone_home_command
 {
    OZ_GAME_RUN, OZ_GAME_FAVORITE, OZ_GAME_PLAYLIST, OZ_GAME_CORE,
-   OZ_GAME_INFO, OZ_GAME_MORE, OZ_GAME_BACK,
+   OZ_GAME_INFO, OZ_GAME_MORE, OZ_GAME_BACK, OZ_GAME_RESUME,
    OZ_LIST_OPEN, OZ_LIST_MANAGE, OZ_LIST_RENAME, OZ_LIST_REFRESH,
    OZ_LIST_DELETE, OZ_LIST_CONFIRM
 };
@@ -859,6 +859,8 @@ static const struct
       OZONE_ENTRIES_ICONS_TEXTURE_QUICKMENU },
    { MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_UNKNOWN,
       OZONE_ENTRIES_ICONS_TEXTURE_CLOSE },
+   { MENU_ENUM_LABEL_VALUE_RESUME_CONTENT, MENU_ENUM_LABEL_RUN,
+      OZONE_ENTRIES_ICONS_TEXTURE_RUN },
    { MSG_OZONE_CONFIRM_OPEN, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_PLAYLIST },
    { MENU_ENUM_LABEL_VALUE_MANAGE, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_SETTINGS },
    { MENU_ENUM_LABEL_VALUE_RENAME_ENTRY, MSG_UNKNOWN, OZONE_ENTRIES_ICONS_TEXTURE_RENAME },
@@ -894,8 +896,11 @@ static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
    ozone_home_t *h = &ozone->home;
    ozone_home_context_t *p = &h->context;
    const char *file = ozone_home_playlist_file(ozone, (unsigned)hit);
-   if (hit < 0 || (unsigned)hit >= h->count || h->browser.popup
-         || (!file && h->tiles[hit].id != OZ_HOME_RECENT))
+   bool resume;
+   if (hit < 0 || (unsigned)hit >= h->count || h->browser.popup)
+      return false;
+   resume = h->tiles[hit].id == OZ_HOME_RESUME;
+   if (!file && !resume && h->tiles[hit].id != OZ_HOME_RECENT)
       return false;
    h->lower = false;
    h->tile = (unsigned)hit;
@@ -922,12 +927,13 @@ static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
       p->items[p->count++] = OZ_GAME_BACK;
       return true;
    }
-   p->items[p->count++] = OZ_GAME_RUN;
+   p->items[p->count++] = resume ? OZ_GAME_RESUME : OZ_GAME_RUN;
    if (settings->bools.quick_menu_show_add_to_favorites && settings->bools.menu_content_show_favorites)
       p->items[p->count++] = OZ_GAME_FAVORITE;
    if (settings->bools.quick_menu_show_add_to_playlist)
       p->items[p->count++] = OZ_GAME_PLAYLIST;
-   if (!settings->bools.kiosk_mode_enable && settings->bools.quick_menu_show_set_core_association)
+   if (!resume && !settings->bools.kiosk_mode_enable
+         && settings->bools.quick_menu_show_set_core_association)
       p->items[p->count++] = OZ_GAME_CORE;
    if (settings->bools.quick_menu_show_information)
       p->items[p->count++] = OZ_GAME_INFO;
@@ -1304,7 +1310,7 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
    menu_entry_keep_label(&entry, menu->iterate_label);
    {
       int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
-      if (!ret && id == OZ_HOME_RECENT)
+      if (!ret && (id == OZ_HOME_RECENT || id == OZ_HOME_RESUME))
          return ozone_home_native_action(ozone, action);
       return ret;
    }
@@ -1465,12 +1471,19 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
          ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
          return 0;
       case OZ_HOME_RESUME:
+         if (!runloop_content_loaded())
+            return 0;
          if (action == MENU_ENUM_LABEL_RUN)
          {
-            if (runloop_content_loaded())
-               command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+            command_event(CMD_EVENT_MENU_TOGGLE, NULL);
             return 0;
          }
+         /* The running game opens Quick Menu, which uses its own
+          * add actions instead of the history entry callbacks. */
+         if (action == MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST)
+            action = MENU_ENUM_LABEL_ADD_TO_FAVORITES;
+         else if (action == MENU_ENUM_LABEL_ADD_TO_PLAYLIST)
+            action = MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU;
          break;
       case OZ_HOME_SETTINGS:
          return ozone_home_open_settings(ozone);

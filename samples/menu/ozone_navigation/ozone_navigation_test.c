@@ -3331,6 +3331,23 @@ static void check_home_game_context(ozone_handle_t *ozone)
    ozone_home_update(ozone, &rows, config_get_ptr(), VIDEO_SCALE_PACK(800, 600), true);
    CHECK(h->context.count && !h->tile && h->press < 0 && h->context.press < 0,
          "holding a game opens its actions without arming a menu row");
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   h->grid = false;
+   h->tiles[0].id = OZ_HOME_RESUME;
+   h->tile = 1;
+   ozone_home_input(ozone, MENU_ACTION_SCAN, config_get_ptr());
+   CHECK(h->context.count && h->context.items[0] == OZ_GAME_RUN,
+         "Y opens game actions on the Home carousel");
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   h->press = 0;
+   ozone_home_update(ozone, &rows, config_get_ptr(), VIDEO_SCALE_PACK(800, 600), true);
+   CHECK(h->context.count && !h->tile && h->press < 0
+         && ozone_home_commands[h->context.items[0]].label == MENU_ENUM_LABEL_VALUE_RESUME_CONTENT,
+         "holding the running Home game offers Resume");
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   h->tiles[0].id = OZ_HOME_LOAD;
+   CHECK(!ozone_home_context_open(ozone, 0, config_get_ptr()),
+         "Load Content is not a game");
    config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
    ozone_home_clear(h);
    if (init)
