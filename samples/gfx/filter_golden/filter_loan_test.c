@@ -4,6 +4,9 @@
 #include "../../../gfx/video_driver.h"
 
 static uint32_t pixels[16];
+/* Memory the driver would not have read, and refuses for reading */
+static bool uncached;
+static bool filter_reads = true;
 
 static bool get_framebuffer(void *data, struct retro_framebuffer *fb)
 {
@@ -11,7 +14,11 @@ static bool get_framebuffer(void *data, struct retro_framebuffer *fb)
    fb->pitch = loan->pitch;
    fb->data = loan->data;
    fb->format = loan->format;
-   fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+   fb->memory_flags = uncached ? 0 : RETRO_MEMORY_TYPE_CACHED;
+   if (!(fb->access_flags & RETRO_MEMORY_ACCESS_WRITE))
+      return false;
+   if (((fb->access_flags & RETRO_MEMORY_ACCESS_READ) != 0) != filter_reads)
+      return false;
    return true;
 }
 
@@ -27,7 +34,7 @@ static int check_loan(unsigned bpp, size_t stride, void *address, bool usable,
    loan.pitch = stride;
    loan.format = bpp == 4 ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
    result = video_driver_filter_lend(&poke, &loan, VIDEO_SCALE_PACK(3, 2), bpp, &pitch,
-         input, 3 * bpp, 2);
+         input, 3 * bpp, 2, filter_reads);
    if (result == (usable ? address : NULL) && pitch == (usable ? stride : 3 * bpp))
       return 1;
    fprintf(stderr, "Filter loan mismatch for %u-byte pixels, pitch %zu, expected %s\n",
@@ -58,6 +65,15 @@ int main(void)
       ok &= check(bpp, 2 * bpp, pixels, false);
       ok &= check(bpp, 3 * bpp + 1, pixels, false);
       ok &= check(bpp, 4 * bpp, (uint8_t*)pixels + 1, false);
+      /* Uncached memory only for a filter that does not read it */
+      uncached     = true;
+      ok &= check(bpp, 3 * bpp, pixels, false);
+      filter_reads = false;
+      ok &= check(bpp, 3 * bpp, pixels, true);
+      ok &= check_loan(bpp, 3 * bpp, base, false, base);
+      uncached     = false;
+      ok &= check(bpp, 3 * bpp, pixels, true);
+      filter_reads = true;
 #if SIZE_MAX > UINT_MAX
       ok &= check(bpp, (size_t)UINT_MAX + 1 + 4 * bpp, pixels, false);
 #endif

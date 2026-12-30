@@ -3574,13 +3574,15 @@ float video_driver_get_aspect_ratio(void);
 #define VIDEO_CACHE_KEEPER ((size_t)1)
 #endif
 
-/* Where a software filter draws: memory the driver lends, read back at
- * cached speed as filters may, in the format and size of the frames it
- * makes. NULL when there is none; *pitch is then left alone. */
+/* Where a software filter draws: memory the driver lends, in the format
+ * and size of the frames it makes, and with @read, where the filter or
+ * a recording reads them, memory read back at cached speed. NULL when
+ * there is none; *pitch is then left alone. */
 static INLINE void *video_driver_filter_lend(
       const video_poke_interface_t *poke, void *driver_data,
       unsigned dims, unsigned bpp, unsigned *pitch,
-      const void *input, size_t input_pitch, unsigned input_height)
+      const void *input, size_t input_pitch, unsigned input_height,
+      bool read)
 {
    struct retro_framebuffer fb;
    uintptr_t src = (uintptr_t)input;
@@ -3592,11 +3594,12 @@ static INLINE void *video_driver_filter_lend(
    fb.height       = VIDEO_SCALE_H(dims);
    fb.pitch        = 0;
    fb.format       = RETRO_PIXEL_FORMAT_UNKNOWN;
-   fb.access_flags = RETRO_MEMORY_ACCESS_READ | RETRO_MEMORY_ACCESS_WRITE;
+   fb.access_flags = RETRO_MEMORY_ACCESS_WRITE
+      | (read ? RETRO_MEMORY_ACCESS_READ : 0);
    fb.memory_flags = 0;
    if (     !poke->get_current_software_framebuffer(driver_data, &fb)
          || !fb.data
-         || !(fb.memory_flags & RETRO_MEMORY_TYPE_CACHED)
+         || (read && !(fb.memory_flags & RETRO_MEMORY_TYPE_CACHED))
          || fb.format != (bpp == sizeof(uint32_t)
             ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565)
          /* Filters step through uint16_t or uint32_t pixels. Both the

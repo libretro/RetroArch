@@ -59,7 +59,7 @@ static unsigned normal2x_width_generic_input_fmts(void)
 
 static unsigned normal2x_width_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned normal2x_width_generic_threads(void *data)

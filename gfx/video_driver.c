@@ -16279,7 +16279,9 @@ status_done:
             VIDEO_CACHE_KEEPER);
       if ((output = video_driver_filter_lend(video_st->poke,
                   video_st->data, output_dims, video_st->state_out_bpp,
-                  &output_pitch, data, pitch, VIDEO_SCALE_H(dims))))
+                  &output_pitch, data, pitch, VIDEO_SCALE_H(dims),
+                  (video_info.post_filter_record && recording_st->data)
+                  || rarch_softfilter_reads_output(video_st->state_filter))))
          filter_lent = true;
       else
       {

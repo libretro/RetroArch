@@ -305,7 +305,7 @@ static unsigned upscale_240x160_320x240_generic_input_fmts(void)
 
 static unsigned upscale_240x160_320x240_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned upscale_240x160_320x240_generic_threads(void *data)

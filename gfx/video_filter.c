@@ -66,6 +66,7 @@ struct rarch_softfilter
 
    struct softfilter_work_packet *packets;
    unsigned threads;
+   bool reads_output;
 
 #ifdef HAVE_THREADS
    /* Workers notify this once the last of them is done, so the join
@@ -301,7 +302,8 @@ static bool create_softfilter_graph(rarch_softfilter_t *filt,
       return false;
    }
 
-   filt->max_dims  = max_dims;
+   filt->reads_output = !(output_fmts & SOFTFILTER_OUT_WRITE_ONLY);
+   filt->max_dims     = max_dims;
 
    filt->impl_data = filt->impl->create(
          &softfilter_config, input_fmt, input_fmt,
@@ -657,6 +659,11 @@ enum retro_pixel_format rarch_softfilter_get_output_format(
       rarch_softfilter_t *filt)
 {
    return filt->out_pix_fmt;
+}
+
+bool rarch_softfilter_reads_output(rarch_softfilter_t *filt)
+{
+   return filt->reads_output;
 }
 
 void rarch_softfilter_process(rarch_softfilter_t *filt,

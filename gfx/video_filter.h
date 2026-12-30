@@ -19,6 +19,7 @@
 
 #include <stddef.h>
 
+#include <boolean.h>
 #include <libretro.h>
 #include <retro_common_api.h>
 
@@ -75,6 +76,10 @@ void rarch_softfilter_get_output_size(rarch_softfilter_t *filt,
 
 enum retro_pixel_format rarch_softfilter_get_output_format(
       rarch_softfilter_t *filt);
+
+/* Whether the filter may read what it is given to write
+ * (SOFTFILTER_OUT_WRITE_ONLY) */
+bool rarch_softfilter_reads_output(rarch_softfilter_t *filt);
 
 void rarch_softfilter_process(rarch_softfilter_t *filt,
       void *output, size_t output_stride,

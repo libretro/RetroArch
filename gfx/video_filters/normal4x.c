@@ -18,7 +18,8 @@
 
 #include "softfilter.h"
 #include <stdlib.h>
-#include <string.h>
+
+#include "softfilter_simd.h"
 
 #ifdef RARCH_INTERNAL
 #define softfilter_get_implementation normal4x_get_implementation
@@ -53,7 +54,7 @@ static unsigned normal4x_generic_input_fmts(void)
 
 static unsigned normal4x_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned normal4x_generic_threads(void *data)
@@ -106,26 +107,59 @@ static void normal4x_work_cb_xrgb8888(void *data, void *thread_data)
    uint32_t *output                   = (uint32_t*)thr->out_data;
    size_t in_stride                   = thr->in_pitch >> 2;
    size_t out_stride                  = thr->out_pitch >> 2;
-   uint32_t x, y;
+   unsigned x, y, r;
 
    for (y = 0; y < thr->height; ++y)
    {
-      /* Expand each source pixel to 4x horizontally into the first
-       * output row, then copy that row to the other three. */
-      uint32_t *row0 = output;
-      for (x = 0; x < thr->width; ++x)
+      /* All four output rows from the source: the output, which may be
+       * memory slow to read, is never read back. */
+      x = 0;
+#if defined(SOFTFILTER_HAVE_SSE2)
+      for (; x + 4 <= thr->width; x += 4)
       {
-         uint32_t color    = input[x];
-         row0[4 * x]       = color;
-         row0[4 * x + 1]   = color;
-         row0[4 * x + 2]   = color;
-         row0[4 * x + 3]   = color;
+         uint32_t *out = output + 4 * x;
+         __m128i v = _mm_loadu_si128((const __m128i*)(input + x));
+         __m128i a = _mm_shuffle_epi32(v, 0x00);
+         __m128i b = _mm_shuffle_epi32(v, 0x55);
+         __m128i c = _mm_shuffle_epi32(v, 0xaa);
+         __m128i d = _mm_shuffle_epi32(v, 0xff);
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            _mm_storeu_si128((__m128i*)out,        a);
+            _mm_storeu_si128((__m128i*)(out + 4),  b);
+            _mm_storeu_si128((__m128i*)(out + 8),  c);
+            _mm_storeu_si128((__m128i*)(out + 12), d);
+         }
       }
+#elif defined(SOFTFILTER_HAVE_NEON)
+      for (; x + 4 <= thr->width; x += 4)
       {
-         size_t row_bytes = (size_t)(thr->width << 2) * sizeof(uint32_t);
-         memcpy(output + out_stride,     row0, row_bytes);
-         memcpy(output + out_stride * 2, row0, row_bytes);
-         memcpy(output + out_stride * 3, row0, row_bytes);
+         uint32_t *out = output + 4 * x;
+         uint32x4_t v = vld1q_u32(input + x);
+         uint32x4_t a = vdupq_lane_u32(vget_low_u32(v),  0);
+         uint32x4_t b = vdupq_lane_u32(vget_low_u32(v),  1);
+         uint32x4_t c = vdupq_lane_u32(vget_high_u32(v), 0);
+         uint32x4_t d = vdupq_lane_u32(vget_high_u32(v), 1);
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            vst1q_u32(out,      a);
+            vst1q_u32(out + 4,  b);
+            vst1q_u32(out + 8,  c);
+            vst1q_u32(out + 12, d);
+         }
+      }
+#endif
+      for (; x < thr->width; ++x)
+      {
+         uint32_t color = input[x];
+         uint32_t *out  = output + 4 * x;
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            out[0] = color;
+            out[1] = color;
+            out[2] = color;
+            out[3] = color;
+         }
       }
 
       input  += in_stride;
@@ -140,29 +174,64 @@ static void normal4x_work_cb_rgb565(void *data, void *thread_data)
    uint16_t *output                   = (uint16_t*)thr->out_data;
    size_t in_stride                   = thr->in_pitch >> 1;
    size_t out_stride                  = thr->out_pitch >> 1;
-   unsigned x, y;
+   unsigned x, y, r;
 
    for (y = 0; y < thr->height; ++y)
    {
-      /* Expand each source pixel to 4x horizontally into the first
-       * output row, then copy that row to the other three.  The
-       * horizontal expansion is a simple contiguous write that the
-       * compiler autovectorizes, and the three row copies are memcpy;
-       * this replaces the previous four interleaved per-pixel stores. */
-      uint16_t *row0 = output;
-      for (x = 0; x < thr->width; ++x)
+      /* All four output rows from the source: the output, which may be
+       * memory slow to read, is never read back. */
+      x = 0;
+#if defined(SOFTFILTER_HAVE_SSE2)
+      for (; x + 8 <= thr->width; x += 8)
       {
-         uint16_t color    = input[x];
-         row0[4 * x]       = color;
-         row0[4 * x + 1]   = color;
-         row0[4 * x + 2]   = color;
-         row0[4 * x + 3]   = color;
+         uint16_t *out = output + 4 * x;
+         __m128i v = _mm_loadu_si128((const __m128i*)(input + x));
+         __m128i l = _mm_unpacklo_epi16(v, v);
+         __m128i h = _mm_unpackhi_epi16(v, v);
+         __m128i a = _mm_unpacklo_epi32(l, l);
+         __m128i b = _mm_unpackhi_epi32(l, l);
+         __m128i c = _mm_unpacklo_epi32(h, h);
+         __m128i d = _mm_unpackhi_epi32(h, h);
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            _mm_storeu_si128((__m128i*)out,        a);
+            _mm_storeu_si128((__m128i*)(out + 8),  b);
+            _mm_storeu_si128((__m128i*)(out + 16),  c);
+            _mm_storeu_si128((__m128i*)(out + 24), d);
+         }
       }
+#elif defined(SOFTFILTER_HAVE_NEON)
+      for (; x + 8 <= thr->width; x += 8)
       {
-         size_t row_bytes = (size_t)(thr->width << 2) * sizeof(uint16_t);
-         memcpy(output + out_stride,     row0, row_bytes);
-         memcpy(output + out_stride * 2, row0, row_bytes);
-         memcpy(output + out_stride * 3, row0, row_bytes);
+         uint16_t *out = output + 4 * x;
+         uint16x8_t v   = vld1q_u16(input + x);
+         uint16x8x2_t t = vzipq_u16(v, v);
+         uint16x8x2_t l = vzipq_u16(t.val[0], t.val[0]);
+         uint16x8x2_t h = vzipq_u16(t.val[1], t.val[1]);
+         uint16x8_t a   = l.val[0];
+         uint16x8_t b   = l.val[1];
+         uint16x8_t c   = h.val[0];
+         uint16x8_t d   = h.val[1];
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            vst1q_u16(out,      a);
+            vst1q_u16(out + 8,  b);
+            vst1q_u16(out + 16,  c);
+            vst1q_u16(out + 24, d);
+         }
+      }
+#endif
+      for (; x < thr->width; ++x)
+      {
+         uint16_t color = input[x];
+         uint16_t *out  = output + 4 * x;
+         for (r = 0; r < 4; r++, out += out_stride)
+         {
+            out[0] = color;
+            out[1] = color;
+            out[2] = color;
+            out[3] = color;
+         }
       }
 
       input  += in_stride;

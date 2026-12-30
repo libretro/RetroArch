@@ -75,7 +75,7 @@ static unsigned scale2x_generic_input_fmts(void)
 
 static unsigned scale2x_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned scale2x_generic_threads(void *data)

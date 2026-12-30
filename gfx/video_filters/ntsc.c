@@ -748,7 +748,7 @@ static void ntsc_destroy(void *data) {
 static void ntsc_output(void *data, unsigned *ow, unsigned *oh, unsigned w, unsigned h) { *ow = w*2; *oh = h; }
 static unsigned ntsc_query_num_threads(void *data) { return ((struct filter_data*)data)->threads; }
 static unsigned ntsc_input_fmts(void) { return SOFTFILTER_FMT_XRGB8888 | SOFTFILTER_FMT_RGB565; }
-static unsigned ntsc_output_fmts(unsigned fmt) { return fmt; }
+static unsigned ntsc_output_fmts(unsigned fmt) { return fmt | SOFTFILTER_OUT_WRITE_ONLY; }
 
 static const struct softfilter_implementation ntsc_impl = {
    ntsc_input_fmts, ntsc_output_fmts, ntsc_create, ntsc_destroy,

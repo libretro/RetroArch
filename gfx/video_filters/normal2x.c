@@ -59,7 +59,7 @@ static unsigned normal2x_generic_input_fmts(void)
 
 static unsigned normal2x_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned normal2x_generic_threads(void *data)
@@ -116,20 +116,21 @@ static void normal2x_work_cb_xrgb8888(void *data, void *thread_data)
 
    for (y = 0; y < thr->height; ++y)
    {
-      /* Double each source pixel horizontally into the first output
-       * row, then copy that whole row to the second output row.  This
-       * keeps writes sequential (unlike interleaving the two rows per
-       * pixel) and lets the horizontal expansion vectorize. */
+      /* Both output rows from the source: the output, which may be
+       * memory slow to read, is never read back. */
       uint32_t *row0 = output;
+      uint32_t *row1 = output + out_stride;
       x = 0;
 #if defined(__SSE2__)
       for (; x + 4 <= thr->width; x += 4)
       {
          __m128i v = _mm_loadu_si128((const __m128i*)(input + x));
-         _mm_storeu_si128((__m128i*)(row0 + 2 * x),
-               _mm_unpacklo_epi32(v, v));
-         _mm_storeu_si128((__m128i*)(row0 + 2 * x + 4),
-               _mm_unpackhi_epi32(v, v));
+         __m128i l = _mm_unpacklo_epi32(v, v);
+         __m128i h = _mm_unpackhi_epi32(v, v);
+         _mm_storeu_si128((__m128i*)(row0 + 2 * x), l);
+         _mm_storeu_si128((__m128i*)(row0 + 2 * x + 4), h);
+         _mm_storeu_si128((__m128i*)(row1 + 2 * x), l);
+         _mm_storeu_si128((__m128i*)(row1 + 2 * x + 4), h);
       }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
       for (; x + 4 <= thr->width; x += 4)
@@ -138,6 +139,8 @@ static void normal2x_work_cb_xrgb8888(void *data, void *thread_data)
          uint32x4x2_t d = vzipq_u32(v, v);   /* portable on ARMv7+A64  */
          vst1q_u32(row0 + 2 * x,     d.val[0]);
          vst1q_u32(row0 + 2 * x + 4, d.val[1]);
+         vst1q_u32(row1 + 2 * x,     d.val[0]);
+         vst1q_u32(row1 + 2 * x + 4, d.val[1]);
       }
 #endif
       for (; x < thr->width; ++x)
@@ -145,10 +148,9 @@ static void normal2x_work_cb_xrgb8888(void *data, void *thread_data)
          uint32_t color   = input[x];
          row0[2 * x]       = color;
          row0[2 * x + 1]   = color;
+         row1[2 * x]       = color;
+         row1[2 * x + 1]   = color;
       }
-
-      memcpy(output + out_stride, row0,
-            (size_t)(thr->width << 1) * sizeof(uint32_t));
 
       input  += in_stride;
       output += out_stride << 1;
@@ -166,18 +168,19 @@ static void normal2x_work_cb_rgb565(void *data, void *thread_data)
 
    for (y = 0; y < thr->height; ++y)
    {
-      /* Double horizontally into the first row, then duplicate the row
-       * (see the XRGB8888 path for rationale). */
       uint16_t *row0 = output;
+      uint16_t *row1 = output + out_stride;
       x = 0;
 #if defined(__SSE2__)
       for (; x + 8 <= thr->width; x += 8)
       {
          __m128i v = _mm_loadu_si128((const __m128i*)(input + x));
-         _mm_storeu_si128((__m128i*)(row0 + 2 * x),
-               _mm_unpacklo_epi16(v, v));
-         _mm_storeu_si128((__m128i*)(row0 + 2 * x + 8),
-               _mm_unpackhi_epi16(v, v));
+         __m128i l = _mm_unpacklo_epi16(v, v);
+         __m128i h = _mm_unpackhi_epi16(v, v);
+         _mm_storeu_si128((__m128i*)(row0 + 2 * x), l);
+         _mm_storeu_si128((__m128i*)(row0 + 2 * x + 8), h);
+         _mm_storeu_si128((__m128i*)(row1 + 2 * x), l);
+         _mm_storeu_si128((__m128i*)(row1 + 2 * x + 8), h);
       }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
       for (; x + 8 <= thr->width; x += 8)
@@ -186,6 +189,8 @@ static void normal2x_work_cb_rgb565(void *data, void *thread_data)
          uint16x8x2_t d = vzipq_u16(v, v);
          vst1q_u16(row0 + 2 * x,     d.val[0]);
          vst1q_u16(row0 + 2 * x + 8, d.val[1]);
+         vst1q_u16(row1 + 2 * x,     d.val[0]);
+         vst1q_u16(row1 + 2 * x + 8, d.val[1]);
       }
 #endif
       for (; x < thr->width; ++x)
@@ -193,10 +198,9 @@ static void normal2x_work_cb_rgb565(void *data, void *thread_data)
          uint16_t color   = input[x];
          row0[2 * x]       = color;
          row0[2 * x + 1]   = color;
+         row1[2 * x]       = color;
+         row1[2 * x + 1]   = color;
       }
-
-      memcpy(output + out_stride, row0,
-            (size_t)(thr->width << 1) * sizeof(uint16_t));
 
       input                    += in_stride;
       output                   += out_stride << 1;
