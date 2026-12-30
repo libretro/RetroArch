@@ -2222,7 +2222,7 @@ static void ui_companion_cocoa_event_command(void *data, enum event_command cmd)
       case CMD_EVENT_MENU_SAVE_CURRENT_CONFIG:
          break;
       default: {
-         id performer = [[CommandPerformer alloc] initWithData:data command:cmd];
+         id performer = [[CommandPerformer alloc] initWithData:NULL command:cmd];
          [performer performSelectorOnMainThread:@selector(perform) withObject:nil waitUntilDone:NO];
          RELEASE(performer);
       }
