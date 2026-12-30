@@ -8967,8 +8967,8 @@ static unsigned menu_displaylist_parse_playlists(
    return count;
 }
 
-/* A playlist stem can still be followed by its extension. */
-static const char *menu_system_short_label(const char *name, size_t *len)
+/* Compact aliases belong to the core browser, not playlist names. */
+static const char *menu_core_system_label(const char *name)
 {
    static const struct
    {
@@ -8990,16 +8990,11 @@ static const char *menu_system_short_label(const char *name, size_t *len)
    };
    const char *sep = strstr(name, "- ");
    size_t i;
-   if (!sep || (size_t)(sep - name) + 2 > *len)
+   if (!sep)
       return name;
    for (i = 0; i < ARRAY_SIZE(labels); i++)
-      if (*len == strlen(labels[i].system)
-            && string_starts_with_case_insensitive(name, labels[i].system))
-      {
-         *len = strlen(labels[i].label);
+      if (string_is_equal_noncase(name, labels[i].system))
          return labels[i].label;
-      }
-   *len -= (size_t)(sep - name) + 2;
    return sep + 2;
 }
 
@@ -9044,8 +9039,7 @@ static bool menu_core_categories(menu_rows_t *rows,
       }
       else
       {
-         size_t label_len = strlen(name);
-         const char *label = systems ? menu_system_short_label(name, &label_len) : name;
+         const char *label = systems ? menu_core_system_label(name) : name;
          for (i = 0; search && i < search->size; i++)
             if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i])
                   && !compat_strcasestr_len(label, search->terms[i], search->term_bytes[i]))
@@ -9130,7 +9124,14 @@ void menu_displaylist_set_playlist_name(menu_rows_t *list,
       }
    }
    if (truncate)
-      name = menu_system_short_label(name, &len);
+   {
+      const char *sep = strstr(name, "- ");
+      if (sep && (size_t)(sep - name) + 2 <= len)
+      {
+         len -= (size_t)(sep - name) + 2;
+         name = sep + 2;
+      }
+   }
    if (!item->alt && list->strings && len)
    {
       item->alt = menu_string_store_dup_len(list->strings, name, len);

@@ -463,23 +463,31 @@ static void check_unicode_headers(ozone_handle_t *ozone)
       menu_rows_deinitialize(&names);
    }
    {
-      menu_rows_t names = {0};
-      menu_rows_append(&names, "Microsoft - Xbox.lpl", "", 0, 0, 0);
-      menu_rows_append(&names, "Commodore - 64.lpl", "", 0, 0, 0);
-      menu_rows_append(&names, "Atari - ST.lpl", "", 0, 0, 0);
-      menu_rows_append(&names, "Nintendo - Wii.lpl", "", 0, 0, 0);
-      for (i = 0; i < names.size; i++)
-         menu_displaylist_set_playlist_name(&names, i, true, true);
-      CHECK(string_is_equal(names.list[1].alt, "C64")
-            && string_is_equal(names.list[2].alt, "Atari ST"),
-            "short playlist labels identify the system");
-      menu_rows_sort_on_alt(&names);
-      CHECK(string_is_equal(names.list[0].alt, "Atari ST")
-            && string_is_equal(names.list[1].alt, "C64")
-            && string_is_equal(names.list[2].alt, "Wii")
-            && string_is_equal(names.list[3].alt, "Xbox"),
-            "short playlist names sort on the visible text");
-      menu_rows_deinitialize(&names);
+      static const char *const paths[] = {
+         "Microsoft - Xbox.lpl", "Commodore - 64.lpl", "Atari - ST.lpl",
+         "Nintendo - Wii.lpl", "Nintendo - Nintendo Entertainment System.lpl",
+         "Nintendo - Super Nintendo Entertainment System.lpl",
+         "Sega - Mega Drive - Genesis.lpl"
+      };
+      static const char *const sorted[] = {
+         "64", "Mega Drive - Genesis", "Nintendo Entertainment System",
+         "ST", "Super Nintendo Entertainment System", "Wii", "Xbox"
+      };
+      unsigned mode;
+      for (mode = 0; mode < 2; mode++)
+      {
+         menu_rows_t names = {0};
+         for (i = 0; i < ARRAY_SIZE(paths); i++)
+         {
+            menu_rows_append(&names, paths[i], "", 0, 0, 0);
+            menu_displaylist_set_playlist_name(&names, i, true, mode != 0);
+         }
+         menu_rows_sort_on_alt(&names);
+         for (i = 0; i < ARRAY_SIZE(sorted); i++)
+            CHECK(string_is_equal(names.list[i].alt, sorted[i]),
+                  "playlist truncation removes only the prefix and sorts by visible text");
+         menu_rows_deinitialize(&names);
+      }
    }
    lists.menu_stack = &stack_ptr;
    lists.menu_stack_size = 1;
