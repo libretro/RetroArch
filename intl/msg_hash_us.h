@@ -34963,6 +34963,10 @@ MSG_HASH(
    "Couldn't save %s; your progress is in %s."
    )
 MSG_HASH(
+   MSG_SAVE_NAME_NOT_FOR_SMB,
+   "Saves and states can't be stored on the SMB share under this content's name. Rename the content file."
+   )
+MSG_HASH(
    MSG_FAILED_TO_LOAD_SRAM,
    "Failed to load SRAM"
    )

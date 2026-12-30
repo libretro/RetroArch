@@ -1503,6 +1503,13 @@ static bool smb_build_path(char *dest, size_t dest_size, const char *relative_pa
    return ok && smb_path_fits(dest);
 }
 
+bool smb_url_path_fits(const char *url)
+{
+   char path[PATH_MAX_LENGTH];
+   return    !string_starts_with(url, SMB_PREFIX)
+          || smb_build_path(path, sizeof(path), url);
+}
+
 bool retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
    const char *path, unsigned mode, unsigned hints)
 {

@@ -80,6 +80,9 @@
 
 #define VFS_FRONTEND
 #include <vfs/vfs_implementation.h>
+#ifdef HAVE_SMBCLIENT
+#include "libretro-common/vfs/vfs_implementation_smb.h"
+#endif
 
 #include <features/features_cpu.h>
 
@@ -6892,6 +6895,17 @@ static bool event_init_content(
 
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
+
+#ifdef HAVE_SMBCLIENT
+   if (     !smb_url_path_fits(runloop_st->name.savefile)
+         || !smb_url_path_fits(runloop_st->name.savestate))
+   {
+      const char *msg = msg_hash_to_str(MSG_SAVE_NAME_NOT_FOR_SMB);
+      RARCH_ERR("[Content] %s\n", msg);
+      runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+#endif
 
    /* Set entry slot from playlist entry if available */
    {

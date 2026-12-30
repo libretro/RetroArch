@@ -274,6 +274,19 @@ static int check_urls(void)
    bad += check_url(&cfg, "127.0.0.1", "share", "smb://127.0.0.1//roms", SMB_URL_SHARE_DIFFERS, "share");
    bad += check_url(&cfg, "127.0.0.1", "share", "smb://127.0.0.2/other", SMB_URL_SHARE_DIFFERS, "share");
    bad += check_url(&cfg, "", "share", "smb://127.0.0.1/share/roms", SMB_URL_NO_SERVER, "");
+   if (     !smb_url_path_fits("smb://127.0.0.1/share/Pok\xc3\xa9mon.srm")
+         || !smb_url_path_fits("/local/Pok\xe9mon.srm"))
+   {
+      fprintf(stderr, "FAIL: a name that can be asked for is refused\n");
+      bad++;
+   }
+#ifdef HAVE_RETROSMB
+   if (smb_url_path_fits("smb://127.0.0.1/share/Pok\xe9mon.srm"))
+   {
+      fprintf(stderr, "FAIL: a name that is not UTF-8 is not told\n");
+      bad++;
+   }
+#endif
    bad += check_menu(&cfg, "127.0.0.1", "share", "roms");
    bad += check_menu(&cfg, "127.0.0.1", "share", "/roms/nes");
    bad += check_menu(&cfg, "127.0.0.1", "", "");

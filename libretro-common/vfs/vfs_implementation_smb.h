@@ -111,6 +111,10 @@ enum smb_url_result
  * I/O. */
 enum smb_url_result smb_url_check(const char *url, char *detail, size_t len);
 
+/* False when the path of an smb:// @url cannot be asked for: it is too
+ * long, or is not UTF-8. No I/O. */
+bool smb_url_path_fits(const char *url);
+
 /* File operations */
 bool    retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
         const char *path, unsigned mode, unsigned hints);
