@@ -226,6 +226,8 @@ size_t path_parent_dir(char *s, size_t len);
  * Note: The current working dir might not be what you expect,
  *       e.g. on Android it is "/"
  *       Use of fill_pathname_resolve_relative() should be preferred
+ * Note: A URL (smb://server/share/...) stays one: "." and ".." are
+ *       resolved below its server, on every platform
  **/
 char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks);
 
