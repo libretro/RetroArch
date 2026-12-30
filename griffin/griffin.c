@@ -1622,7 +1622,9 @@ MESSAGE
 /*============================================================
 CONFIGURATION
 ============================================================ */
+#ifndef GRIFFIN_SPLIT_FRONTEND
 #include "../configuration.c"
+#endif
 
 /*============================================================
 STATE MANAGER
@@ -1732,7 +1734,9 @@ GIT
 RETROARCH
 ============================================================ */
 #include "../retroarch.c"
+#ifndef GRIFFIN_SPLIT_FRONTEND
 #include "../runloop.c"
+#endif
 #include "../core_instance.c"
 #ifdef HAVE_LINK
 /* macOS CarbonCore declares crash; libco's amd64.c defines its own */
@@ -1930,7 +1934,9 @@ NETPLAY
 #ifdef HAVE_NETWORKING
 #include "../network/natt_desc.c"
 #include "../network/natt.c"
+#ifndef GRIFFIN_SPLIT_FRONTEND
 #include "../network/netplay/netplay_frontend.c"
+#endif
 #include "../network/netplay/netplay_link.c"
 #include "../libretro-common/link/link_net.c"
 #include "../network/netplay/netplay_room_parse.c"
