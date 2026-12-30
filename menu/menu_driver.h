@@ -1038,6 +1038,11 @@ enum menu_meter_style
 typedef struct menu_grid_palette
 {
    uint32_t background, text, accent;
+   /* Only MENU_GRID_MATERIAL supplies native controls. */
+   void *data;
+   uintptr_t back, search;
+   void (*rounded)(void *, gfx_display_t *, void *, unsigned,
+         int, int, unsigned, unsigned, unsigned, float *);
 } menu_grid_palette_t;
 
 static INLINE uint32_t menu_grid_rgb(const float *rgb)

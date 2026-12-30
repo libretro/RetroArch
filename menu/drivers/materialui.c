@@ -11563,6 +11563,14 @@ static void materialui_draw_indicator(materialui_handle_t *mui,
          x, y, width, height, radius, color, true, NULL);
 }
 
+static void materialui_grid_rounded(void *data, gfx_display_t *disp,
+      void *userdata, unsigned dims, int x, int y, unsigned w, unsigned h,
+      unsigned radius, float *color)
+{
+   materialui_draw_indicator((materialui_handle_t*)data, disp, userdata,
+         dims, x, y, w, h, radius, color);
+}
+
 static uintptr_t materialui_tile_icon(void *data, unsigned type)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
@@ -14321,6 +14329,10 @@ draw_viewer:
       palette.background = mui->tile_theme.background;
       palette.text       = mui->tile_theme.text >> 8;
       palette.accent     = mui->tile_theme.accent;
+      palette.data       = mui;
+      palette.back       = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
+      palette.search     = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
+      palette.rounded    = materialui_grid_rounded;
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font, &palette);
    }
 
