@@ -9418,7 +9418,7 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
  * / SHADERS
  * ------------------------------------------------------------------ */
 
-static int pix16_find_last_state(const struct playlist_entry *e);
+static int pix16_find_last_state(const char *content, const char *core_path);
 
 static bool pix16_pause_active(const pix16_t *pix)
 {
@@ -9428,13 +9428,8 @@ static bool pix16_pause_active(const pix16_t *pix)
 /* Newest save state of the running game */
 static void pix16_pause_refresh_slot(pix16_t *pix)
 {
-   struct playlist_entry pe;
-   const char *content = path_get(RARCH_PATH_CONTENT);
-   memset(&pe, 0, sizeof(pe));
-   pe.path      = (char*)content;
-   pe.core_path = (char*)path_get(RARCH_PATH_CORE);
-   pix->qm_slot = string_is_empty(content)
-         ? PIX16_SLOT_NONE : pix16_find_last_state(&pe);
+   pix->qm_slot = pix16_find_last_state(path_get(RARCH_PATH_CONTENT),
+         path_get(RARCH_PATH_CORE));
    pix->qm_slot_valid = true;
 }
 
@@ -14622,9 +14617,8 @@ static bool pix16_visit_state(void *ctx, const char *entry, int type)
    int slot;
    (void)type;
 
-   if (!pix16_state_path(search, entry))
-      return true;
-   base = path_basename(search->path);
+   /* The iterator lends the name until this callback returns. */
+   base = path_basename(entry);
    if (strncmp(base, search->name, search->name_len) ||
          strncmp(base + search->name_len, ".state", 6))
       return true;
@@ -14641,7 +14635,7 @@ static bool pix16_visit_state(void *ctx, const char *entry, int type)
          return true;
       slot = (int)v;
    }
-   if (stat(search->path, &st) == 0 &&
+   if (pix16_state_path(search, entry) && stat(search->path, &st) == 0 &&
          (search->slot == PIX16_SLOT_NONE || st.st_mtime > search->best))
    {
       search->slot = slot;
@@ -14667,10 +14661,10 @@ static void pix16_scan_states(struct pix16_state_search *search,
 {
    dir_list_iter_t *iter;
    size_t saved_prefix = search->prefix;
-   size_t len;
+   size_t len, dir_len;
    if (string_is_empty(dir) || !path_is_directory(dir))
       return;
-   len = strlen(dir);
+   dir_len = len = strlen(dir);
    if (len >= PATH_MAX_LENGTH)
       return;
    iter = dir_list_iter_new_sink(dir, NULL, subdirs, false, false,
@@ -14684,12 +14678,13 @@ static void pix16_scan_states(struct pix16_state_search *search,
    search->prefix = len;
    dir_list_iter_step(iter, NULL, NULL);
    dir_list_iter_free(iter);
+   /* Leave the directory ready for the next component. */
+   search->path[dir_len] = '\0';
    search->prefix = saved_prefix;
 }
 
-/* Most recently written save state for a playlist entry, following
- * RetroArch's save state folder settings. PIX16_SLOT_NONE if none. */
-static int pix16_find_last_state(const struct playlist_entry *e)
+/* Borrow the running game's or playlist's paths for this synchronous scan. */
+static int pix16_find_last_state(const char *content, const char *core_path)
 {
    settings_t *settings = config_get_ptr();
    char name[NAME_MAX_LENGTH];
@@ -14697,48 +14692,45 @@ static int pix16_find_last_state(const struct playlist_entry *e)
    const char *core_name = NULL;
    core_info_t *core_info = NULL;
    struct pix16_state_search search = {0};
-   char *hash, *content, *base_dir, *dir, *dir2;
-   char *buf;
+   const char *base_dir, *hash;
+   char *dir;
 
-   if (!e || string_is_empty(e->path))
+   if (string_is_empty(content))
       return PIX16_SLOT_NONE;
-   /* four path buffers: too big for the stack */
-   if (!(buf = (char*)malloc(4 * PATH_MAX_LENGTH)))
-      return PIX16_SLOT_NONE;
-   content  = buf;
-   base_dir = buf + PATH_MAX_LENGTH;
-   dir      = buf + 2 * PATH_MAX_LENGTH;
-   dir2     = buf + 3 * PATH_MAX_LENGTH;
+   base_dir = dir_get_ptr(RARCH_DIR_SAVESTATE);
+   if (settings->bools.savestates_in_content_dir)
+      base_dir = NULL;
 
-   /* "game.zip#rom.sfc" -> "game.zip"; states are named after it */
-   strlcpy(content, e->path, PATH_MAX_LENGTH);
+   /* Build candidates directly in the scan buffer. Only a derived
+    * base directory needs separate storage across scans. */
+   if (!(dir = (char*)malloc((string_is_empty(base_dir) ? 2 : 1) * PATH_MAX_LENGTH)))
+      return PIX16_SLOT_NONE;
+   search.path = dir;
+
+   /* States for "game.zip#rom.sfc" use the outer archive name. */
    if ((hash = strchr(content, '#')))
-      *hash = '\0';
+   {
+      size_t len = (size_t)(hash - content);
+      if (len >= PATH_MAX_LENGTH)
+         len = PATH_MAX_LENGTH - 1;
+      memcpy(dir, content, len);
+      dir[len] = '\0';
+      content = dir;
+   }
    strlcpy(name, path_basename(content), sizeof(name));
    path_remove_extension(name);
-
+   if (string_is_empty(base_dir))
    {
-      const char *state_dir = dir_get_ptr(RARCH_DIR_SAVESTATE);
-      if (     string_is_empty(state_dir)
-            || settings->bools.savestates_in_content_dir)
-         fill_pathname_basedir(base_dir, content, PATH_MAX_LENGTH);
-      else
-         strlcpy(base_dir, state_dir, PATH_MAX_LENGTH);
+      fill_pathname_basedir(dir + PATH_MAX_LENGTH, content, PATH_MAX_LENGTH);
+      base_dir = dir + PATH_MAX_LENGTH;
    }
-
-   content_dir_name[0] = '\0';
    fill_pathname_parent_dir_name(content_dir_name, content,
          sizeof(content_dir_name));
 
-   if (!string_is_empty(e->core_path) && core_info_find(e->core_path, &core_info)
+   if (!string_is_empty(core_path) && core_info_find(core_path, &core_info)
          && core_info)
       core_name = core_info->core_name;
 
-   /* the plain folder, plus the per-content-folder and per-core
-    * sub-folders RetroArch may be sorting states into */
-   /* The content path is no longer needed. Reuse its buffer for entries
-    * throughout the scan, including the one level of per-core folders. */
-   search.path = content;
    search.name = name;
    search.name_len = strlen(name);
    search.slot = PIX16_SLOT_NONE;
@@ -14749,8 +14741,8 @@ static int pix16_find_last_state(const struct playlist_entry *e)
       pix16_scan_states(&search, dir, false);
       if (core_name)
       {
-         fill_pathname_join_special(dir2, dir, core_name, PATH_MAX_LENGTH);
-         pix16_scan_states(&search, dir2, false);
+         fill_pathname_join(dir, dir, core_name, PATH_MAX_LENGTH);
+         pix16_scan_states(&search, dir, false);
       }
    }
    if (core_name)
@@ -14768,7 +14760,7 @@ static int pix16_find_last_state(const struct playlist_entry *e)
          pix16_scan_states(&search, dir, true);
       }
    }
-   free(buf);
+   free(dir);
    return search.slot;
 }
 
@@ -14787,7 +14779,7 @@ static void pix16_game_menu_open(pix16_t *pix, size_t idx)
    if (playlist && list && idx < list->size)
       playlist_get_index(playlist, list->list[idx].entry_idx, &pe);
    if (pe)
-      pix->game_menu_slot = pix16_find_last_state(pe);
+      pix->game_menu_slot = pix16_find_last_state(pe->path, pe->core_path);
 }
 
 static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
