@@ -31,6 +31,8 @@ bool *audio_get_bool_ptr(enum audio_action action)
 }
 bool *video_driver_get_threaded(void) { return &fe_threaded; }
 void video_driver_set_threaded(bool val) { fe_threaded = val; fe_writes++; }
+/* The configured rate, while the one in use is the content's */
+float video_display_server_get_saved_refresh_rate(void) { return DEFAULT_REFRESH_RATE; }
 void audio_set_float(enum audio_action action, float val)
 { (void)action; (void)val; fe_writes++; }
 unsigned *msg_hash_get_uint(enum msg_hash_action type)
@@ -313,6 +315,7 @@ int main(void)
             VIDEO_SCALE_W(live->uints.window_position_dims) + 3);
       live->floats.slowmotion_ratio += 1.0f;
       live->sizes.rewind_buffer_size += 1;
+      live->floats.video_refresh_rate = DEFAULT_REFRESH_RATE - 10.0f;
       strlcpy(live->arrays.video_driver, "zz_test",
             sizeof(live->arrays.video_driver));
       strlcpy(live->paths.directory_screenshot, "/shots/",
@@ -335,6 +338,7 @@ int main(void)
       expect_no_key("video_windowed_position_height");
       expect(key_find("slowmotion_ratio") >= 0, "a moved float was not saved");
       expect(key_find("rewind_buffer_size") >= 0, "a moved size was not saved");
+      expect_no_key("video_refresh_rate");
       expect_key("video_driver", "zz_test");
       expect_key("screenshot_directory", "/shots");
       expect_no_key("system_directory");

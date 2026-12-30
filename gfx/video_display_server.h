@@ -270,6 +270,10 @@ bool video_display_server_has_refresh_rate(float hz);
 
 void video_display_server_restore_refresh_rate(void);
 
+/* The refresh rate to save: the configured one while the display is
+ * switched to another for the running content. */
+float video_display_server_get_saved_refresh_rate(void);
+
 enum rotation video_display_server_get_screen_orientation(void);
 
 /* The current server's modeline ops as an engine ops table, with data

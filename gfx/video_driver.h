@@ -2605,6 +2605,7 @@ typedef struct
     * VIDEO_DRIVER_ASPECT_RATIO() and video_driver_store_aspect_ratio(). */
    retro_atomic_int_t aspect_ratio_bits;
    float video_refresh_rate_original;
+   float video_refresh_rate_switched;
    /* The refresh rate of the output the window is on, as
     * video_driver_get_window_refresh_rate() last read it, and whether
     * that reading still stands; main thread only. */

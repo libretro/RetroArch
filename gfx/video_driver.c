@@ -5503,9 +5503,14 @@ void video_switch_refresh_rate_maybe(
       /* Store original refresh rate on automatic change, and
        * restore it in deinit_core and main_quit, because not all
        * cores announce refresh rate via SET_SYSTEM_AV_INFO */
-      if (     *video_switch_refresh_rate
-            && !video_st->video_refresh_rate_original)
-         video_st->video_refresh_rate_original = video_refresh_rate;
+      if (*video_switch_refresh_rate)
+      {
+         /* Not over an earlier switch, unless another was picked since */
+         if (     !video_st->video_refresh_rate_original
+               || video_refresh_rate != video_st->video_refresh_rate_switched)
+            video_st->video_refresh_rate_original = video_refresh_rate;
+         video_st->video_refresh_rate_switched = refresh_rate;
+      }
     }
 }
 
@@ -5528,7 +5533,10 @@ void video_display_server_restore_refresh_rate(void)
    float refresh_rate_current     = settings->floats.video_refresh_rate;
 
    if (!refresh_rate_original || refresh_rate_current == refresh_rate_original)
+   {
+      video_st->video_refresh_rate_original = 0.0f;
       return;
+   }
 
    RARCH_DBG("[Video] Restoring original refresh rate: %.3f Hz.\n", video_st->video_refresh_rate_original);
 
@@ -5540,7 +5548,20 @@ void video_display_server_restore_refresh_rate(void)
       av_info->timing.fps = video_st->video_refresh_rate_original;
 
       video_monitor_set_refresh_rate(refresh_rate_original);
+      video_st->video_refresh_rate_original = 0.0f;
    }
+}
+
+float video_display_server_get_saved_refresh_rate(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   settings_t *settings           = config_get_ptr();
+   float refresh_rate             = settings->floats.video_refresh_rate;
+
+   if (     video_st->video_refresh_rate_original
+         && refresh_rate == video_st->video_refresh_rate_switched)
+      return video_st->video_refresh_rate_original;
+   return refresh_rate;
 }
 
 const char *video_display_server_get_output_options(void)
