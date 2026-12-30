@@ -2433,6 +2433,17 @@ static void task_cloud_sync_add_server_row(task_cloud_sync_state_t *sync_state,
 #define task_cloud_sync_fold_manifest_adds(sync_state) ((void)0)
 #endif
 
+/* Whether the server's empty @server_file is what the save is, as its
+ * manifest says so. One that is only found there can be what an upload cut
+ * short left. */
+static bool task_cloud_sync_confirmed_empty(
+      const task_cloud_sync_state_t *sync_state,
+      const struct cloud_file *server_file)
+{
+   return !sync_state->server_unlisted
+      && string_is_equal(CS_FILE_HASH(server_file), CS_HASH_EMPTY);
+}
+
 static void task_cloud_sync_add_to_updated_manifest(
       task_cloud_sync_state_t *sync_state, const char *key,
       const char *hash, bool server)
@@ -3996,6 +4007,26 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
       RARCH_WARN(CSPFX "Deleting \"%s\" failed.\n", key);
       task_cloud_sync_keep_records(sync_state, key);
       sync_state->failures = true;
+      return false;
+   }
+   /* The server's file is empty, and its manifest does not say so: that
+    * stays as it is, and this is a conflict unless ours is empty too */
+   if (     string_is_equal(hash, CS_HASH_EMPTY)
+         && !task_cloud_sync_confirmed_empty(sync_state,
+               cloud_manifest_find(sync_state->server_manifest, key)))
+   {
+      if (same)
+      {
+         RARCH_LOG(CSPFX "\"%s\" is empty here and on the server.\n", key);
+         if (cloud_manifest_search(sync_state->server_manifest, key, &idx))
+            task_cloud_sync_add_to_updated_manifest(sync_state, key,
+                  CS_FILE_HASH(&sync_state->server_manifest->list[idx]), true);
+         task_cloud_sync_add_to_updated_manifest(sync_state, key, hash, false);
+         return false;
+      }
+      RARCH_WARN(CSPFX "The server's \"%s\" is empty, not taking it for the save.\n", key);
+      task_cloud_sync_keep_records(sync_state, key);
+      sync_state->conflicts = true;
       return false;
    }
    if (same)

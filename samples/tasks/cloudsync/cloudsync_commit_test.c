@@ -3583,6 +3583,58 @@ static void empty_lanes(void)
    served = NULL;
 }
 
+/* An empty file that only a look at the server found is no word on what the
+ * save is: not for this device, nor for the next sync or another device */
+static void unconfirmed_empty_lanes(void)
+{
+   static const struct entry none[]   = { { NULL, NULL } };
+   static const struct entry one[]    = { { "saves/a.srm", ONE }, { NULL, NULL } };
+   static const struct entry two[]    = { { "saves/a.srm", TWO }, { NULL, NULL } };
+   static const struct entry empty[]  = { { "saves/a.srm", NONE }, { NULL, NULL } };
+   static const struct stored files[] = { { "saves/a.srm", "" }, { NULL, NULL } };
+   char path[160];
+   int  i;
+
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   server = SERVER_OK;
+   CHECK(filestream_write_file(path, "", 0));
+
+   /* A look, or a refused upload or delete, finds it */
+   refuse = "saves/a.srm";
+   there  = files;
+   WANT(two, empty, false);
+   diff("refused, both empty", two, two, 1);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !manifest_writes);
+   put("a.srm", "one");
+   WANT(two, two, true);
+   for (i = 0; i < 3; i += 2)
+   {
+      diff("refused, empty there", two, two, i);
+      CHECK(holds(path, "one") && !manifest_writes && strstr(title, "conflicts"));
+   }
+   WANT(none, one, true);
+   for (i = 0; i < 3; i += 2)
+   {
+      diff("look, empty there", none, one, i);
+      CHECK(!*sent && fetches == 1 && holds(path, "one") && !manifest_writes
+            && strstr(title, "conflicts"));
+   }
+   put("a.srm", NULL);
+   put("b.srm", "one");
+   refusals = 9;
+   {
+      static const struct entry had[] = { { "saves/a.srm", TWO },
+         { "saves/b.srm", ONE }, { NULL, NULL } };
+      WANT(had, had, true);
+      diff("delete refused, empty there", had, had, 0);
+   }
+   CHECK(!strcmp(deleted, "saves/a.srm ") && !manifest_writes && strstr(title, "conflicts"));
+   put("b.srm", NULL);
+   refusals = 0;
+   refuse   = NULL;
+   there    = NULL;
+}
+
 /* A server without a manifest is asked for the files themselves */
 static void unlisted_lanes(void)
 {
@@ -5303,6 +5355,7 @@ int main(void)
    other_server_lanes();
    server_id_lanes();
    empty_lanes();
+   unconfirmed_empty_lanes();
    look_lanes();
    full_disk_lanes();
    recording_lane();
