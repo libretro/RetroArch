@@ -157,11 +157,25 @@ static enum menu_action core_grid_input(struct menu_state *st,
    bool pressed = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
    bool grid = core_grid_rows() != NULL;
    bool list = grid && rows->list[0].type == FILE_TYPE_CORE_BACK;
-   bool toggle = action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN;
+   bool scroll = action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN;
+   bool toggle = false;
    size_t index, cols;
    struct core_grid_layout g;
    if (!grid && (!rows || !rows->size || rows->list[0].type != FILE_TYPE_CORE_VIEW))
       return action;
+   /* Both shoulder pairs generate scroll actions. L2/R2 select the
+    * other view even when the page and letter shortcuts are swapped. */
+   if (scroll && (!grid || !core_grid_category()))
+   {
+      bool swap = config_get_ptr()->bools.input_menu_swap_scroll_buttons;
+      toggle = st->scroll.mode == (swap ? MENU_SCROLL_PAGE : MENU_SCROLL_START_LETTER);
+      if (toggle)
+      {
+         if (core_grid.switch_held)
+            return MENU_ACTION_NOOP;
+         core_grid.switch_held = true;
+      }
+   }
    if (grid)
    {
       int x = VIDEO_POS_X(hw->pos);
@@ -207,10 +221,15 @@ static enum menu_action core_grid_input(struct menu_state *st,
          core_grid.press_y = y;
          core_grid.dragged = true;
       }
-      if (list && action == MENU_ACTION_SCROLL_UP)
-         index = index > (size_t)g.rows ? index - g.rows : 0;
-      if (list && action == MENU_ACTION_SCROLL_DOWN)
-         index = MIN(index + g.rows, rows->size - 1);
+      if (scroll && !toggle)
+      {
+         size_t page = cols * g.rows;
+         if (action == MENU_ACTION_SCROLL_UP)
+            index = index > page ? index - page : 0;
+         else
+            index = MIN(index + page, rows->size - 1);
+         action = MENU_ACTION_NOOP;
+      }
       if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_UP))
          action = MENU_ACTION_UP;
       if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_DOWN))
@@ -680,8 +699,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    {
       if (g.width >= 360)
       {
-         label(ctx, dims, g.width / 7, bar / 2, bar, "L", text_color);
-         label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R", text_color);
+         label(ctx, dims, g.width / 7, bar / 2, bar, "L2", text_color);
+         label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R2", text_color);
       }
       label(ctx, dims, g.width / 4, bar / 2, bar,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), ink);

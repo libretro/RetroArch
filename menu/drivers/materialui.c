@@ -9313,12 +9313,12 @@ static void materialui_core_tabs(void *data, void *userdata, unsigned dims,
    {
       bool hint = i >= 2;
       bool right = (i & 1) != 0;
-      const char *str = hint ? (right ? "R" : "L")
+      const char *str = hint ? (right ? "R2" : "L2")
             : msg_hash_to_str(right ? MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL
                                     : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES);
       size_t len = strlen(str);
-      int offset = hint ? half + width / 48 : half / 2;
-      int limit = hint ? width / 30 : half * 4 / 5;
+      int offset = hint ? half + width / 26 : half / 2;
+      int limit = hint ? width / 16 : half * 4 / 5;
       float scale = MIN(1.0f, (hint ? 0.6f : 0.8f) * h / font->metrics.height);
       int measured = font_driver_get_message_width(font, str, len, scale);
       if (measured > limit)

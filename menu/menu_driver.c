@@ -467,7 +467,7 @@ static struct
    int thumb_offset;
    int press_x, press_y;
    uint32_t pointer;
-   bool pressed, dragged, closing, sliding;
+   bool pressed, dragged, closing, sliding, switch_held;
 } core_grid;
 #endif
 static gfx_surface_t *pad_disc;
@@ -14279,6 +14279,13 @@ unsigned menu_event(
       menu_st->action_press_time      = 0;
       return MENU_ACTION_NOOP;
    }
+
+#ifdef HAVE_CORE_GRID
+   /* A held trigger must not cycle back as the new list opens. */
+   if (!BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_L2)
+         && !BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_R2))
+      core_grid.switch_held = false;
+#endif
 
    /* Accelerate only navigation buttons */
    for (i = 0; i < NAVIGATION_BUTTONS; i++)
