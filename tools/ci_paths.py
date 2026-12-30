@@ -75,10 +75,15 @@ def read(rel):
         return ''
 
 
+# An include is a path as it stands; one that starts with ../ is not all
+# of it a path to _PATHISH
+_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"', re.M)
+
+
 def named_paths(text, base):
     """Repository paths a text names, read from base and from the root."""
     out = set()
-    for tok in set(c._PATHISH.findall(text)):
+    for tok in set(c._PATHISH.findall(text)) | set(_INCLUDE.findall(text)):
         t = tok.strip('"\'(),;:')
         if not t:
             continue
