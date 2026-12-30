@@ -3655,7 +3655,11 @@ static void session_menu_load_core_overlap(const char *cores_dir,
 {
    const char *roms[2];
    unsigned phase;
+   settings_t *settings = config_get_ptr();
+   bool categories = settings->bools.load_core_categories;
 
+   /* The cores themselves, not the categories the list opens on */
+   settings->bools.load_core_categories = false;
    roms[0] = first_rom;
    roms[1] = second_rom;
    for (phase = 0; phase < 2; phase++)
@@ -3672,7 +3676,10 @@ static void session_menu_load_core_overlap(const char *cores_dir,
       row = session_menu_find_path(path_basename(other_core), FILE_TYPE_CORE);
       CHECK(row != (size_t)-1, "session Load Core: alternate core row missing");
       if (row == (size_t)-1)
+      {
+         settings->bools.load_core_categories = categories;
          return;
+      }
       CHECK(task_push_load_session_with_core(session_core, roms, 2, NULL,
                 session_load_reply, &result),
             "session Load Core: validation was not queued");
@@ -3716,6 +3723,7 @@ static void session_menu_load_core_overlap(const char *cores_dir,
          "session Load Core: alternate core was not selected after retirement");
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    pump(LOAD_FRAMES);
+   settings->bools.load_core_categories = categories;
 }
 
 static void lane_session_menu_flow(void)
