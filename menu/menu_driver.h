@@ -1121,7 +1121,15 @@ static INLINE unsigned menu_home_slot(char key)
 #if defined(HAVE_OZONE) && defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS) && !defined(HAVE_HOME_PLACEMENT)
 #define HAVE_HOME_PLACEMENT 1
 #endif
+enum menu_grid_screen
+{
+   MENU_LAYOUT_GAMES, MENU_LAYOUT_LISTS, MENU_LAYOUT_DOWNLOADER, MENU_LAYOUT_LOAD
+};
+
 #ifdef HAVE_HOME_PLACEMENT
+bool menu_grid_placement_active(void);
+void menu_grid_placement_open(unsigned screen, unsigned focus);
+float menu_grid_placement_value(unsigned screen, unsigned field);
 typedef struct menu_home_card
 {
    enum msg_hash_enums label;

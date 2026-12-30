@@ -4036,7 +4036,17 @@ static struct config_float_setting *populate_settings_float_into(
    SETTING_FLOAT("menu_footer_opacity",          &settings->floats.menu_footer_opacity,      true, DEFAULT_MENU_FOOTER_OPACITY, false);
    SETTING_FLOAT("menu_header_opacity",          &settings->floats.menu_header_opacity,      true, DEFAULT_MENU_HEADER_OPACITY, false);
 #ifdef HAVE_OZONE
-   SETTING_FLOAT("ozone_grid_zoom",             &settings->floats.menu_ozone_grid_zoom, true, 2.0f, false);
+   SETTING_FLOAT("ozone_grid_zoom", &settings->floats.ozone_grid_layout[0][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_grid_spacing", &settings->floats.ozone_grid_layout[0][1], true, 4.0f, false);
+   SETTING_FLOAT("ozone_grid_sidebar", &settings->floats.ozone_grid_layout[0][2], true, 1.0f, false);
+   SETTING_FLOAT("ozone_playlists_zoom", &settings->floats.ozone_grid_layout[1][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_playlists_spacing", &settings->floats.ozone_grid_layout[1][1], true, 4.0f, false);
+   SETTING_FLOAT("ozone_downloader_zoom", &settings->floats.ozone_grid_layout[2][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_downloader_icon_size", &settings->floats.ozone_grid_layout[2][1], true, 100.0f, false);
+   SETTING_FLOAT("ozone_downloader_list_zoom", &settings->floats.ozone_grid_layout[2][2], true, 2.0f, false);
+   SETTING_FLOAT("ozone_load_core_zoom", &settings->floats.ozone_grid_layout[3][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_load_core_icon_size", &settings->floats.ozone_grid_layout[3][1], true, 100.0f, false);
+   SETTING_FLOAT("ozone_load_core_list_zoom", &settings->floats.ozone_grid_layout[3][2], true, 2.0f, false);
    SETTING_FLOAT("ozone_thumbnail_scale_factor", &settings->floats.ozone_thumbnail_scale_factor, true, DEFAULT_OZONE_THUMBNAIL_SCALE_FACTOR, false);
 #endif
 #endif /* HAVE_MENU */

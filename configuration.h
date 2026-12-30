@@ -720,7 +720,8 @@ typedef struct settings
       float menu_rgui_particle_effect_speed;
       float menu_screensaver_animation_speed;
       float ozone_padding_factor;
-      float menu_ozone_grid_zoom;
+      /* All Games, Playlists, Core Downloader and Load Core. */
+      float ozone_grid_layout[4][3];
       float ozone_thumbnail_scale_factor;
       float ozone_font_scale_factor_global;
       float ozone_font_scale_factor_title;

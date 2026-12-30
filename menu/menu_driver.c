@@ -6721,6 +6721,10 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    unsigned i;
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
+#if defined(HAVE_HOME_PLACEMENT) && defined(HAVE_CORE_GRID)
+   if (retro_atomic_load_acquire_int(&widget_anchor) == WIDGET_GRID_TARGET)
+      core_grid_draw(ctx, dims, style, rect, label, palette);
+#endif
    if (widget_placement_draw(ctx, dims, rect, label, blend))
       return;
 #endif

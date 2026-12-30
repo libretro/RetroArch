@@ -552,7 +552,9 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    const unsigned (*layout)[2] = w < height ? portrait :
          w * 2 >= height * 3 ? wide : standard;
    retro_time_t now = menu_driver_get_current_time();
-   float target = ozone_grid_target();
+   float target = ozone_grid_target(b);
+   float spacing = ozone_grid_value(b, 1);
+   float sidebar = b->lists ? 0.0f : ozone_grid_value(b, 2);
    float blend = b->zoom_time && now >= b->zoom_time && !ozone->reduce_motion
          ? 1.0f - expf(-(now - b->zoom_time) / 55000.0f) : 1.0f;
    unsigned lo, hi, visible;
@@ -588,12 +590,20 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    }
    b->source_w = b->source_count && b->visible_sources && !b->lists
          ? MIN(w / 3, MAX(w / 5, start * 3)) : 0;
+   if (b->source_w && sidebar == 0.0f)
+      b->source_w = 0;
+   else if (b->source_w && sidebar >= 2.0f && sidebar <= 6.0f)
+      b->source_w = w * ((int)sidebar + 1) / 20;
+   if (!b->source_w && b->focus == OZ_GRID_SOURCES)
+      b->focus = OZ_GRID_TILES;
    reserved = b->source_w;
    pitch = MIN((w - reserved - 4 * gap) / cols,
          (b->bottom - h->top) / (rows + 0.2f));
    h->columns = (unsigned)cols;
    h->pitch = MAX(4, (int)roundf(pitch));
    gap = MAX(3, h->pitch / 22);
+   if (spacing >= 0.0f && spacing <= 10.0f)
+      gap = MIN(h->pitch - 1, MAX(1, gap * (int)spacing / 4));
    h->size = h->pitch - gap;
    /* Reserve both clipped edges. */
    visible = MAX(1, (b->bottom - h->top + gap) / h->pitch);
@@ -2389,11 +2399,24 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
          ozone_home_text(ozone, dims, back, width / 2, b->tab_y / 2,
                width - 2 * pad, focused ? selected : normal, true);
       }
+#ifdef HAVE_HOME_PLACEMENT
+      if (!config_get_ptr()->bools.kiosk_mode_enable)
+      {
+         bool edit = b->focus == OZ_GRID_EDIT || h->press == OZ_GRID_EDIT;
+         gfx_display_draw_quad(disp, userdata, dims, w - width + pad, pad,
+               VIDEO_SCALE_PACK(MAX(1, width - 2 * pad), MAX(1, b->tab_y - 2 * pad)),
+               dims, edit ? ozone->theme->selection : surface, NULL);
+         gfx_display_blend_begin(disp->dispctx, userdata);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_EDIT,
+               w - width / 2, b->tab_y / 2, side, edit ? accent : ink);
+         gfx_display_blend_end(disp->dispctx, userdata);
+      }
+#endif
       for (i = 0; i < 2; i++)
       {
-         int cx = i ? w - b->tab_x / 2 : (width + b->tab_x) / 2;
+         int cx = i ? w - (width + b->tab_x) / 2 : (width + b->tab_x) / 2;
          int cy = b->tab_y / 2;
-         if (b->tab_x - (i ? 0 : width) <= side)
+         if (b->tab_x - width <= side)
             continue;
          gfx_display_draw_quad(disp, userdata, dims, cx - side / 2, cy - side / 2,
                VIDEO_SCALE_PACK(side, side), dims, surface, NULL);
@@ -2405,7 +2428,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       int r = MAX(3, b->zoom_pad / 2);
       int mark = MAX(1, r / 4);
       int knob = x + (int)roundf(len * (h->press == OZ_GRID_ZOOM
-               ? ozone_grid_target() : b->zoom) / 3.0f);
+               ? ozone_grid_target(b) : b->zoom) / 3.0f);
       float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
       gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
             VIDEO_SCALE_PACK(len, mark), dims, color, NULL);

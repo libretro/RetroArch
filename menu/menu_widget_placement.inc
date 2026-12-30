@@ -52,6 +52,9 @@ static bool widget_palette_open(void)
 #define WIDGET_HISTORY_SIZE 32
 #ifdef HAVE_HOME_PLACEMENT
 #define WIDGET_HOME_TARGET 0xf1
+#define WIDGET_GRID_TARGET 0xf2
+static int grid_values;
+static retro_atomic_int_t grid_preview;
 static int home_scale;
 static char home_order[MENU_HOME_SHORTCUTS + 1];
 #endif
@@ -60,6 +63,7 @@ struct widget_revision
    int style;
    unsigned panel, system;
 #ifdef HAVE_HOME_PLACEMENT
+   int layout;
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
 #endif
@@ -74,6 +78,9 @@ static void widget_history_record(int draft)
    struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
    struct widget_revision current;
 #ifdef HAVE_HOME_PLACEMENT
+   current.layout = grid_values;
+   if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values)
+      return;
    current.scale = home_scale;
    memcpy(current.order, home_order, sizeof(home_order));
    if (draft == WIDGET_HOME_TARGET && prev->scale == current.scale
@@ -85,7 +92,7 @@ static void widget_history_record(int draft)
    current.system = widget_system_rgb;
    if (
 #ifdef HAVE_HOME_PLACEMENT
-         draft != WIDGET_HOME_TARGET &&
+         draft != WIDGET_HOME_TARGET && draft != WIDGET_GRID_TARGET &&
 #endif
          prev->style == current.style && prev->panel == current.panel
          && prev->system == current.system)
@@ -101,6 +108,7 @@ static void widget_history_begin(int draft)
 {
    widget_first = widget_cursor = widget_last = 0;
 #ifdef HAVE_HOME_PLACEMENT
+   widget_history[0].layout = grid_values;
    widget_history[0].scale = home_scale;
    memcpy(widget_history[0].order, home_order, sizeof(home_order));
 #endif
@@ -124,6 +132,8 @@ static void widget_history_step(int draft, bool redo)
       widget_cursor--;
    entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
 #ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET)
+      grid_values = entry->layout;
    if (draft == WIDGET_HOME_TARGET)
    {
       home_scale = entry->scale;
@@ -141,6 +151,7 @@ static void widget_history_step(int draft, bool redo)
 
 #ifdef HAVE_HOME_PLACEMENT
 #include "menu_home_placement.inc"
+#include "menu_grid_placement.inc"
 #endif
 
 /* The canvas numbers its perimeter 1..8. Achievements use two rows
@@ -293,7 +304,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    if (!pos)
       return false;
 #ifdef HAVE_HOME_PLACEMENT
-   if (pos == WIDGET_HOME_TARGET)
+   if (pos == WIDGET_HOME_TARGET || pos == WIDGET_GRID_TARGET)
       return true;
 #endif
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
@@ -621,14 +632,21 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
 #ifdef HAVE_HOME_PLACEMENT
-   if (draft != WIDGET_HOME_TARGET)
+   if (draft == WIDGET_GRID_TARGET)
+      bar = MAX(12, h / 16);
+   else if (draft != WIDGET_HOME_TARGET)
 #endif
       rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
 #ifdef HAVE_HOME_PLACEMENT
-   if (draft == WIDGET_HOME_TARGET)
+   if (draft == WIDGET_GRID_TARGET)
+   {
+      grid_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else if (draft == WIDGET_HOME_TARGET)
    {
       home_placement_draw(ctx, dims, rect, label);
       name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
@@ -699,6 +717,11 @@ static void widget_placement_input(struct menu_state *menu_st,
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
 #ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET)
+   {
+      grid_placement_input(action, w, h, down, hw->pos);
+      return;
+   }
    if (draft == WIDGET_HOME_TARGET)
    {
       home_placement_input(action, w, h, down, hw->pos);

@@ -17910,6 +17910,19 @@ flush_first_layer:
       palette.accent     = ozone->theme->text_selected_rgba >> 8;
       palette.check      = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font, &palette);
+#ifdef HAVE_HOME_PLACEMENT
+      if (menu_core_grid_selection_visible() && !config_get_ptr()->bools.kiosk_mode_enable
+            && !menu_grid_placement_active())
+      {
+         int bar = MAX(12, (int)video_height / 16);
+         float tint[16];
+         ozone_home_tint(tint, palette.accent);
+         gfx_display_blend_begin(p_disp->dispctx, userdata);
+         ozone_home_glyph(ozone, p_disp, userdata, video_info->dims, mymat,
+               OZ_HOME_EDIT, video_width - bar, bar + bar/2, bar * 2/3, tint);
+         gfx_display_blend_end(p_disp->dispctx, userdata);
+      }
+#endif
    }
 
    /* Cursor */

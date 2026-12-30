@@ -32425,6 +32425,26 @@ MSG_HASH(
    "Thumbnail Size"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_GRID_SPACING,
+   "Spacing"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_GRID_SIDEBAR_WIDTH,
+   "Sidebar Width"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_GRID_TILE_SIZE,
+   "Tile Size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_GRID_ICON_SIZE,
+   "Icon Size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_GRID_ROW_HEIGHT,
+   "Row Height"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_MOVE_HINT,
    "Drag to move or tap to toggle. Y picks up and drops."
    )

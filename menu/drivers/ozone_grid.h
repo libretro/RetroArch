@@ -285,28 +285,39 @@ static void ozone_grid_choice_move(ozone_grid_t *b, int delta)
 }
 
 /* Keep the original 0..3 scale so existing presets remain valid. */
-static float ozone_grid_target(void)
+static float ozone_grid_value(const ozone_grid_t *b, unsigned field)
 {
-   float value = config_get_ptr()->floats.menu_ozone_grid_zoom;
+   unsigned screen = b->lists ? MENU_LAYOUT_LISTS : MENU_LAYOUT_GAMES;
+#ifdef HAVE_HOME_PLACEMENT
+   return menu_grid_placement_value(screen, field);
+#else
+   return config_get_ptr()->floats.ozone_grid_layout[screen][field];
+#endif
+}
+
+static float ozone_grid_target(const ozone_grid_t *b)
+{
+   float value = ozone_grid_value(b, 0);
    return value >= 0.0f ? MIN(value, 3.0f) : 0.0f;
 }
 
-static void ozone_grid_zoom(float level)
+static void ozone_grid_zoom(const ozone_grid_t *b, float level)
 {
    settings_t *settings = config_get_ptr();
    float zoom = MAX(0.0f, MIN(3.0f, level));
-   if (zoom != settings->floats.menu_ozone_grid_zoom)
-      configuration_set_float(settings, settings->floats.menu_ozone_grid_zoom, zoom);
+   unsigned screen = b->lists ? MENU_LAYOUT_LISTS : MENU_LAYOUT_GAMES;
+   if (zoom != settings->floats.ozone_grid_layout[screen][0])
+      configuration_set_float(settings, settings->floats.ozone_grid_layout[screen][0], zoom);
 }
 
 static void ozone_grid_zoom_at(const ozone_grid_t *b, int x, bool drag)
 {
    int dx = x - b->zoom_x;
    if (!drag && (dx < 0 || dx > b->zoom_w))
-      ozone_grid_zoom(ozone_grid_target()
+      ozone_grid_zoom(b, ozone_grid_target(b)
             + (dx < 0 ? -0.15f : 0.15f));
    else if (b->zoom_w)
-      ozone_grid_zoom(3.0f * dx / b->zoom_w);
+      ozone_grid_zoom(b, 3.0f * dx / b->zoom_w);
 }
 
 static void ozone_grid_source_move(ozone_grid_t *b, int delta)
@@ -384,6 +395,11 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
       return OZ_GRID_ZOOM;
    if (y >= 0 && y < b->tab_y && x >= 0 && x < ozone_grid_back_width(b))
       return OZ_GRID_BACK;
+#ifdef HAVE_HOME_PLACEMENT
+   if (y >= 0 && y < b->tab_y && x >= 2 * (b->tab_x + b->tab_w) - ozone_grid_back_width(b)
+         && !config_get_ptr()->bools.kiosk_mode_enable)
+      return OZ_GRID_EDIT;
+#endif
    if (y < b->tab_y && (x < b->tab_x || x >= b->tab_x + 2 * b->tab_w))
       return (b->lists || h->collection) ? OZ_GRID_GAMES : OZ_GRID_LISTS;
    if (y < b->tab_y)
@@ -440,6 +456,10 @@ static void ozone_grid_control(ozone_handle_t *ozone, unsigned control)
    if (!b->popup && (control == OZ_GRID_SOURCES || control >= OZ_GRID_CHOICE))
       ozone_grid_source_toggle(h, control == OZ_GRID_SOURCES
             ? b->cursor : control - OZ_GRID_CHOICE);
+#ifdef HAVE_HOME_PLACEMENT
+   else if (control == OZ_GRID_EDIT)
+      menu_grid_placement_open(b->lists ? MENU_LAYOUT_LISTS : MENU_LAYOUT_GAMES, 0);
+#endif
    else if (control == OZ_GRID_BACK)
       ozone_grid_back(h);
    else if (control == OZ_GRID_DISMISS)
@@ -508,7 +528,7 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
    if (b->focus == OZ_GRID_ZOOM)
    {
       if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-         ozone_grid_zoom(ozone_grid_target()
+         ozone_grid_zoom(b, ozone_grid_target(b)
                + (action == MENU_ACTION_LEFT ? -0.15f : 0.15f));
       else if (action == MENU_ACTION_UP)
          b->focus = (b->lists || h->collection) ? OZ_GRID_LISTS : OZ_GRID_GAMES;
@@ -531,6 +551,18 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
          else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
             ozone_grid_source_move(b, action == MENU_ACTION_UP ? -1 : 1);
       }
+#ifdef HAVE_HOME_PLACEMENT
+      else if (b->focus == OZ_GRID_LISTS && action == MENU_ACTION_RIGHT
+            && !config_get_ptr()->bools.kiosk_mode_enable)
+         b->focus = OZ_GRID_EDIT;
+      else if (b->focus == OZ_GRID_EDIT)
+      {
+         if (action == MENU_ACTION_LEFT)
+            b->focus = OZ_GRID_LISTS;
+         else if (action == MENU_ACTION_DOWN)
+            b->focus = 0;
+      }
+#endif
       else if (b->focus == OZ_GRID_BACK)
       {
          if (action == MENU_ACTION_RIGHT)
