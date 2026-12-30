@@ -1000,6 +1000,12 @@ typedef struct
    d3d11_chain_t chain;
    d3d11_chain_t *media_shader_chain;
    bool media_shader_attempted;
+   /* The HDR pictures' variants of the preset's passes: a load brings them
+    * if the last preset drew one, else the first drawn asks for them */
+   slang_lent_t *viewer_lent;    /* what the uniforms of some read */
+   bool viewer_used;             /* drawn since the preset is on */
+   bool viewer_wanted;           /* a load is to build them */
+   bool viewer_tried;            /* those that can be had are there */
    const video_frame_info_t *media_shader_info;
    uint64_t media_shader_frame;
    struct gfx_gpu_names *gpu_list;
@@ -4213,11 +4219,9 @@ static void d3d11_views_images_free(d3d11_video_t *d3d11)
    d3d11->views.own.image_failed = 0;
 }
 
-static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
+/* The media viewer's chain, which its next draw makes again */
+static void d3d11_media_chain_free(d3d11_video_t *d3d11)
 {
-   /* The views' chains read its preset */
-   d3d11_views_free_chains(d3d11, 0);
-   d3d11_views_images_free(d3d11);
    if (d3d11->media_shader_chain)
    {
       d3d11_chain_free(d3d11->media_shader_chain, true);
@@ -4226,6 +4230,18 @@ static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
       d3d11->media_shader_chain = NULL;
    }
    d3d11->media_shader_attempted = false;
+}
+
+static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
+{
+   /* The views' chains read its preset */
+   d3d11_views_free_chains(d3d11, 0);
+   d3d11_views_images_free(d3d11);
+   d3d11_media_chain_free(d3d11);
+   slang_lent_free(d3d11->viewer_lent);
+   d3d11->viewer_lent   = NULL;
+   d3d11->viewer_wanted = false;
+   d3d11->viewer_tried  = false;
    d3d11->views.chains.preset_failed = false;
    d3d11_chain_free(&d3d11->chain, false);
    d3d11->flags &= ~(D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS);
@@ -4240,6 +4256,7 @@ typedef struct d3d11_deferred_pass
    d3d11_shader_t    viewer_shader;
    pass_semantics_t  viewer_semantics;
    char *viewer_vs_src, *viewer_ps_src;
+   bool viewer;   /* viewer_only: it reads the frame */
    pass_semantics_t  semantics;
    D3D11Buffer       buffers[SLANG_CBUFFER_MAX];
    /* The pass's HLSL and the name it is compiled under, handed from the
@@ -4267,6 +4284,11 @@ typedef struct d3d11_deferred_state
    bool                      frame_rect;
    bool                      frame_smooth;
    bool                      viewer_colour;
+   /* d3d11_viewer_load_begin(): shader_preset is the chain's, only read,
+    * with what a pass would write to it in viewer_lent */
+   slang_lent_t              *viewer_lent;
+   bool                      viewer_only;
+   bool                      viewer_now; /* waited for: no tasks */
    /* A screen's load: the template its passes go into, its lent preset
     * read through shader_preset, and the LUTs they read, made on
     * the task thread for the finalize to install */
@@ -4318,6 +4340,66 @@ static unsigned d3d11_hdr_output_mode(const d3d11_video_t *video)
 static bool d3d11_load_luts(d3d11_video_t *d3d11);
 #endif
 
+#if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
+/* A load for the preset on screen: its passes' variants for HDR pictures,
+ * which one was drawn without. False if there are none to build. */
+static bool d3d11_viewer_load_begin(d3d11_video_t *d3d11,
+      shader_load_deferred_t *deferred)
+{
+   unsigned i;
+   d3d11_deferred_state_t *ds;
+   bool wanted        = d3d11->viewer_wanted;
+   d3d11->viewer_wanted = false;
+   if (     !wanted || d3d11->viewer_tried || !d3d11->chain.shader_preset
+         || !(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
+      return false;
+   if (!(ds = (d3d11_deferred_state_t*)calloc(1, sizeof(*ds))))
+      return false;
+   if (!(ds->viewer_lent = (slang_lent_t*)calloc(1, sizeof(*ds->viewer_lent))))
+   {
+      free(ds);
+      return false;
+   }
+   retro_atomic_int_init(&ds->refs, 1);
+   retro_atomic_int_init(&ds->building, 0);
+   retro_atomic_int_init(&ds->failed, 0);
+   d3d_pass_codes_init(&ds->codes);
+   ds->viewer_only           = true;
+   /* the chain's, which stays while a load is under way */
+   ds->shader_preset         = d3d11->chain.shader_preset;
+   ds->shader_model          = d3d11_shader_model(d3d11, &ds->feat_level_hint);
+   for (i = 0; i < ds->shader_preset->passes; i++)
+      ds->passes[i].viewer   = d3d11->chain.pass[i].semantics.reads_frame;
+   deferred->total_passes    = ds->shader_preset->passes;
+   deferred->step_any_thread = d3d_compiler_load();
+   deferred->driver_data     = ds;
+   return true;
+}
+
+/* Those built are the chain's, and the viewer's next chain has them */
+static void d3d11_viewer_install(d3d11_video_t *d3d11,
+      d3d11_deferred_state_t *ds)
+{
+   unsigned i;
+   d3d11_media_chain_free(d3d11);
+   for (i = 0; i < ds->shader_preset->passes; i++)
+   {
+      d3d11_pass_t *pass         = &d3d11->chain.pass[i];
+      d3d11_deferred_pass_t *from = &ds->passes[i];
+      if (!from->viewer_shader.ps || pass->viewer_shader.ps)
+         continue;
+      pass->viewer_shader       = from->viewer_shader;
+      memset(&from->viewer_shader, 0, sizeof(from->viewer_shader));
+      pass->viewer_semantics    = from->viewer_semantics;
+      memset(&from->viewer_semantics, 0, sizeof(from->viewer_semantics));
+   }
+   slang_lent_free(d3d11->viewer_lent);
+   d3d11->viewer_lent  = ds->viewer_lent;
+   ds->viewer_lent     = NULL;
+   d3d11->viewer_tried = true;
+}
+#endif
+
 static bool d3d11_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -4330,6 +4412,13 @@ static bool d3d11_shader_load_begin(void *data,
 
    if (deferred->type != RARCH_SHADER_SLANG)
       return false;
+
+   if (deferred->views)
+#if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
+      return d3d11_viewer_load_begin(d3d11, deferred);
+#else
+      return false;
+#endif
 
    ds = (d3d11_deferred_state_t*)calloc(1, sizeof(*ds));
    if (!ds)
@@ -4388,7 +4477,7 @@ static bool d3d11_shader_load_begin(void *data,
       ds->tpl->frame_rect.smooth = ds->frame_smooth;
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
    /* no viewer for a screen's own chain */
-   ds->viewer_colour = !ds->tpl
+   ds->viewer_colour = !ds->tpl && d3d11->viewer_used
       && (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) != 0;
 #endif
    d3d_pass_codes_init(&ds->codes);
@@ -4400,19 +4489,19 @@ static bool d3d11_shader_load_begin(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-/* The last holder frees what the passes made: the load's, or a build
- * still running when the load ended. */
-
 /* False, and nothing in @sem, if the pass can't: the viewer draws with the
  * pass's own then, as where a stage does not compile. */
-static bool d3d11_process_viewer(struct video_shader *preset, unsigned i,
+static bool d3d11_process_viewer(struct video_shader *preset,
+      slang_lent_t *lent, unsigned i,
       unsigned model, semantics_map_t *map, float *rows, pass_semantics_t *sem)
 {
    map->viewer_colour = true;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR0] = rows;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR1] = rows + 4;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR2] = rows + 8;
-   if (slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem))
+   if (lent ? slang_process_lent(preset, lent, i, RARCH_SHADER_HLSL, model,
+            map, sem)
+         : slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem))
       return true;
    RARCH_WARN("[D3D11] Pass %u can't convert a viewer's HDR picture.\n", i);
    d3d11_semantics_free(sem);
@@ -4479,6 +4568,8 @@ static void d3d11_compile_viewer(D3D11Device device,
    }
 }
 
+/* The last holder frees what the passes made: the load's, or a build
+ * still running when the load ended. */
 static void d3d11_deferred_state_unref(d3d11_deferred_state_t *ds)
 {
    unsigned i;
@@ -4520,6 +4611,10 @@ static void d3d11_deferred_state_free(d3d11_deferred_state_t *ds)
    retro_atomic_store_release_int(&ds->failed, 1);
    d3d_pass_codes_drop(&ds->codes);
 
+   if (ds->viewer_only)
+      ds->shader_preset = NULL;
+   slang_lent_free(ds->viewer_lent);
+   ds->viewer_lent      = NULL;
    if (ds->tpl)
    {
       d3d11_own_unref(ds->tpl);
@@ -4552,8 +4647,9 @@ static void d3d11_deferred_build_pass(D3D11Device device,
    d3d11_deferred_pass_t *p = &ds->passes[i];
    unsigned j;
 
-   d3d11_pass_stages(device, &ds->codes, p->vs_src, p->ps_src, p->path,
-         &p->shader, ds->feat_level_hint);
+   if (p->ps_src)
+      d3d11_pass_stages(device, &ds->codes, p->vs_src, p->ps_src, p->path,
+            &p->shader, ds->feat_level_hint);
 
    if (p->viewer_vs_src)
       d3d11_compile_viewer(device, &ds->codes,
@@ -4571,6 +4667,10 @@ static void d3d11_deferred_build_pass(D3D11Device device,
    p->ps_src = NULL;
    p->path   = NULL;
 
+   /* the pass is the chain's already */
+   if (ds->viewer_only)
+      return;
+
    if (!p->shader.vs || !p->shader.ps)
    {
       if (!retro_atomic_load_acquire_int(&ds->codes.dropped))
@@ -4583,8 +4683,6 @@ static void d3d11_deferred_build_pass(D3D11Device device,
    {
       D3D11_BUFFER_DESC buf_desc;
       buf_desc.ByteWidth           = p->semantics.cbuffers[j].size;
-      if (p->viewer_semantics.cbuffers[j].size > buf_desc.ByteWidth)
-         buf_desc.ByteWidth = p->viewer_semantics.cbuffers[j].size;
       buf_desc.Usage               = D3D11_USAGE_DYNAMIC;
       buf_desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
       buf_desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
@@ -4635,7 +4733,7 @@ static void d3d11_deferred_build(d3d11_video_t *d3d11,
    struct d3d11_build_task *b;
    retro_task_t *task;
 
-   if (     task_queue_is_threaded()
+   if (     task_queue_is_threaded() && !ds->viewer_now
          && (b = (struct d3d11_build_task*)malloc(sizeof(*b))))
    {
       if ((task = task_init()))
@@ -4869,8 +4967,9 @@ static bool d3d11_shader_load_step(void *data,
       d3d11_texture_t *source;
       unsigned i = pass;
 
-      RARCH_LOG("[D3D11] Deferred: compiling pass %u/%u...\n",
-            pass + 1, deferred->total_passes);
+      if (!ds->viewer_only)
+         RARCH_LOG("[D3D11] Deferred: compiling pass %u/%u...\n",
+               pass + 1, deferred->total_passes);
 
       source = (i == 0)
          ? &c->history[0]
@@ -4942,6 +5041,25 @@ static bool d3d11_shader_load_step(void *data,
          d3d11_frame_rect_semantics(c, &semantics_map, ds->frame_rect,
                ds->frame_smooth);
          semantics_map.include_cache = deferred->include_cache;
+         if (ds->viewer_only)
+         {
+            if (     ds->passes[i].viewer
+                  && d3d11_process_viewer(ds->shader_preset,
+                     ds->viewer_lent, i, ds->shader_model,
+                     &semantics_map,
+                     c->pass[i].viewer_colour_rows,
+                     &ds->passes[i].viewer_semantics))
+            {
+               ds->passes[i].viewer_vs_src  = ds->viewer_lent->vertex[i];
+               ds->passes[i].viewer_ps_src  = ds->viewer_lent->fragment[i];
+               ds->viewer_lent->vertex[i]   = NULL;
+               ds->viewer_lent->fragment[i] = NULL;
+               ds->passes[i].path = strdup(ds->shader_preset->pass[i].source.path);
+               d3d11_deferred_build(d3d11, ds, i);
+            }
+            deferred->current_pass++;
+            return true;
+         }
          if (!(ds->tpl
                   ? slang_process_lent(ds->shader_preset, c->lent, i,
                      RARCH_SHADER_HLSL, ds->shader_model, &semantics_map,
@@ -4976,7 +5094,7 @@ static bool d3d11_shader_load_step(void *data,
          }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
          if (     ds->viewer_colour && ds->passes[i].semantics.reads_frame
-               && d3d11_process_viewer(ds->shader_preset, i, ds->shader_model,
+               && d3d11_process_viewer(ds->shader_preset, NULL, i, ds->shader_model,
                   &semantics_map, c->pass[i].viewer_colour_rows,
                   &ds->passes[i].viewer_semantics))
          {
@@ -5036,6 +5154,17 @@ static bool d3d11_shader_load_step(void *data,
    /* All passes compiled â€” install */
    RARCH_LOG("[D3D11] Deferred: finalizing...\n");
 
+#if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
+   if (ds->viewer_only)
+   {
+      d3d11_viewer_install(d3d11, ds);
+      d3d11_deferred_state_free(ds);
+      deferred->state       = SHADER_LOAD_DONE;
+      deferred->driver_data = NULL;
+      return false;
+   }
+#endif
+
    if (ds->tpl)
    {
       d3d11_own_finalize(d3d11, deferred, ds);
@@ -5068,6 +5197,8 @@ static bool d3d11_shader_load_step(void *data,
    d3d11_views_compose_reset(d3d11);
    d3d11_views_publish(d3d11);
 
+   d3d11->viewer_tried = ds->viewer_colour;
+   d3d11->viewer_used  = false;
    deferred->state = SHADER_LOAD_DONE;
    RARCH_LOG("[D3D11] Deferred: shader loaded successfully.\n");
 
@@ -5211,9 +5342,11 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
    }
 
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
+   /* or, built again, the preset had it */
    if (     (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+         && (d3d11->viewer_used || d3d11->viewer_tried)
          && d3d11->chain.pass[i].semantics.reads_frame
-         && d3d11_process_viewer(d3d11->chain.shader_preset, i, shader_model,
+         && d3d11_process_viewer(d3d11->chain.shader_preset, NULL, i, shader_model,
                &semantics_map, d3d11->chain.pass[i].viewer_colour_rows,
                &d3d11->chain.pass[i].viewer_semantics))
    {
@@ -5234,8 +5367,6 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
    {
       D3D11_BUFFER_DESC desc;
       desc.ByteWidth           = d3d11->chain.pass[i].semantics.cbuffers[j].size;
-      if (d3d11->chain.pass[i].viewer_semantics.cbuffers[j].size > desc.ByteWidth)
-         desc.ByteWidth = d3d11->chain.pass[i].viewer_semantics.cbuffers[j].size;
       desc.Usage               = D3D11_USAGE_DYNAMIC;
       desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
       desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
@@ -5387,6 +5518,11 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    if (!d3d11_load_luts(d3d11))
       goto error;
 
+#ifdef HAVE_DXGI_HDR
+   d3d11->viewer_tried = d3d11->viewer_used
+      && (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE);
+   d3d11->viewer_used  = false;
+#endif
    d3d11->flags |= D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS;
    d3d11->views.shader_active = config_get_ptr()->bools.video_shader_enable;
    d3d11_views_compose_reset(d3d11);
@@ -9170,10 +9306,15 @@ static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
                u[k].data = D3D11_REBASE(u[k].data);
             pass->semantics.cbuffers[j].uniforms = u;
          }
-         if (sp->buffers[j])
+         if (sb->size)
          {
             D3D11_BUFFER_DESC desc;
-            sp->buffers[j]->lpVtbl->GetDesc(sp->buffers[j], &desc);
+            desc.ByteWidth           = sb->size;
+            desc.Usage               = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
+            desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
+            desc.MiscFlags           = 0;
+            desc.StructureByteStride = 0;
             if (FAILED(d3d11->device->lpVtbl->CreateBuffer(d3d11->device,
                         &desc, NULL, &pass->buffers[j])))
                goto error;
@@ -15235,6 +15376,41 @@ static bool d3d11_viewer_built(const d3d11_chain_t *c)
          return false;
    return true;
 }
+
+/* Whether HDR pictures are drawn with the preset: not while a load builds
+ * the variants of its passes that do, nor if one can't be had */
+static bool d3d11_viewer_ready(d3d11_video_t *d3d11)
+{
+#ifdef HAVE_RSLC
+   shader_load_deferred_t *d;
+   d3d11->viewer_used = true;
+   if (d3d11_viewer_built(&d3d11->chain))
+      return true;
+   if (d3d11->viewer_tried)
+      return false;
+   d3d11->viewer_wanted = true;
+   if (video_driver_views_load_want())
+      return false;
+   if ((d = (shader_load_deferred_t*)calloc(1, sizeof(*d))))
+   {
+      d->type  = RARCH_SHADER_SLANG;
+      d->views = true;
+      d->state = SHADER_LOAD_COMPILING;
+      if (d3d11_shader_load_begin(d3d11, d))
+      {
+         ((d3d11_deferred_state_t*)d->driver_data)->viewer_now = true;
+         while (d3d11_shader_load_step(d3d11, d)) { }
+      }
+      free(d);
+   }
+   d3d11->viewer_tried = true;
+   return d3d11_viewer_built(&d3d11->chain);
+#else
+   /* nothing else converts them */
+   (void)d3d11;
+   return false;
+#endif
+}
 #endif
 
 static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
@@ -15259,7 +15435,7 @@ static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
 #ifdef HAVE_DXGI_HDR
    if ((video->flags & D3D11_ST_FLAG_HDR_ENABLE)
          && texture->desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
-         && !d3d11_viewer_built(&video->chain)) return false;
+         && !d3d11_viewer_ready(video)) return false;
 #endif
    if (!video->media_shader_chain && !video->media_shader_attempted)
    {

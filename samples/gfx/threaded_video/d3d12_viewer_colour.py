@@ -44,7 +44,7 @@ typedef struct {
 typedef struct { unsigned SizeInBytes; } buffer_view;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
-typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
+typedef struct { uniform_sem_t *uniforms; int uniform_count; unsigned size; } cbuffer_sem_t;
 enum glslang_format { SLANG_FORMAT_UNKNOWN,SLANG_FORMAT_A2B10G10R10_UNORM_PACK32,
    SLANG_FORMAT_R16G16B16A16_SFLOAT };
 typedef struct {
@@ -144,7 +144,8 @@ int main(void)
    src.pass[0].viewer_semantics.cbuffers[0].uniforms=uniforms;
    src.pass[0].viewer_semantics.cbuffers[0].uniform_count=4;
    src.pass[0].buffers[0]=src.pass[0].buffers[1]=&buffer;
-   src.pass[0].buffer_view[0].SizeInBytes=256;src.pass[0].buffer_view[1].SizeInBytes=512;
+   src.pass[0].semantics.cbuffers[0].size=256;src.pass[0].semantics.cbuffers[1].size=512;
+   src.pass[0].viewer_semantics.cbuffers[0].size=512;src.pass[0].viewer_semantics.cbuffers[1].size=768;
    for(mode=0;mode<2;mode++)
    {
       d3d12_filter_chain_t *c=d3d12_chain_clone(&v,&src,mode!=0);
@@ -153,7 +154,8 @@ int main(void)
       assert(c->history_ring.order==(unsigned*)(c+1));
       assert(c->pass[0].pipe==(mode ? &viewer : &core));
       assert(c->pass[0].alpha_pipe==(mode ? NULL : &alpha) && alpha.refs==(mode ? 1u : 2u));
-      assert(c->pass[0].buffer_view[1].SizeInBytes==512);
+      assert(c->pass[0].buffer_view[0].SizeInBytes==(mode ? 512u : 256u));
+      assert(c->pass[0].buffer_view[1].SizeInBytes==(mode ? 768u : 512u));
       assert(c->pass[0].semantics.cbuffers[0].uniforms[3].data==
             (mode ? (void*)&v.unit_mvp : (void*)&v.mvp));
       assert(uniforms[3].data==&v.mvp);

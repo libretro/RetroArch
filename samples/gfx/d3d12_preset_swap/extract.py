@@ -10,7 +10,8 @@ parts = [re.search(r'^#define D3D12_SAMPLER_TABLES .*$', source, re.M)[0]]
 for name in ('d3d12_retired_release', 'd3d12_retired_read',
              'd3d12_retired_tick',
              'd3d12_retired_flush', 'd3d12_retired_push',
-             'd3d12_views_free_chains', 'd3d12_shader_preset_let_go', 'd3d12_shader_preset_drop'):
+             'd3d12_views_free_chains', 'd3d12_media_chain_let_go',
+             'd3d12_shader_preset_let_go', 'd3d12_shader_preset_drop'):
     match = re.search(r'^static (?:bool|void) ' + name + r'\([^;{]*\)\n\{',
                       source, re.M)
     end = match.end()

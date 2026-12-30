@@ -26,8 +26,9 @@ fixture = r'''
 #define SLANG_CBUFFER_MAX 2
 #define FAILED(x) ((x) != 0)
 typedef struct object object;
-typedef struct { unsigned ByteWidth; } D3D11_BUFFER_DESC;
-struct vtable { void (*GetDesc)(object *,D3D11_BUFFER_DESC *); };
+enum { D3D11_USAGE_DYNAMIC,D3D11_BIND_CONSTANT_BUFFER,D3D11_CPU_ACCESS_WRITE };
+typedef struct { unsigned ByteWidth,Usage,BindFlags,CPUAccessFlags,MiscFlags,StructureByteStride; } D3D11_BUFFER_DESC;
+struct vtable { int unused; };
 struct object { struct vtable *lpVtbl; unsigned refs,bytes; bool owned; };
 typedef struct { int (*CreateBuffer)(void *,const D3D11_BUFFER_DESC *,void *,object **); } device_vtable;
 typedef struct { device_vtable *lpVtbl; } device;
@@ -36,7 +37,7 @@ typedef struct { object *vs,*ps,*gs,*layout; } shader;
 typedef struct { object *handle,*staging,*view,*rt_view; } texture;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
-typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
+typedef struct { uniform_sem_t *uniforms; int uniform_count; unsigned size; } cbuffer_sem_t;
 typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; bool reads_sensors; } pass_semantics_t;
 typedef struct {
    shader shader,viewer_shader;
@@ -71,8 +72,7 @@ static void d3d11_release_shader(shader *s)
 { release(s->vs);release(s->ps);release(s->gs);release(s->layout); }
 SEMANTICS_FREE
 RELEASE_PROGRAMS
-static void get_desc(object *o,D3D11_BUFFER_DESC *d) { d->ByteWidth=o->bytes; }
-static struct vtable object_vtable={get_desc};
+static struct vtable object_vtable={0};
 static int create_buffer(void *d,const D3D11_BUFFER_DESC *desc,void *data,object **out)
 {
    object *o;
@@ -124,13 +124,20 @@ int main(void)
    src.pass[0].semantics.cbuffers[0].uniform_count=1;
    src.pass[0].viewer_semantics.cbuffers[0].uniforms=viewer;
    src.pass[0].viewer_semantics.cbuffers[0].uniform_count=3;
+   /* Each variant's own: the viewer's has one that the pass has not */
+   src.pass[0].semantics.cbuffers[0].size=64;
+   src.pass[0].viewer_semantics.cbuffers[0].size=112;
+   src.pass[0].viewer_semantics.cbuffers[1].size=128;
+   src.pass[0].buffers[1]=NULL;
    textures[0].texture_data=&src.luts[0].view;textures[1].texture_data=NULL;
    src.pass[0].semantics.textures=textures;src.pass[0].semantics.texture_count=1;
    src.pass[0].viewer_semantics.textures=textures;src.pass[0].viewer_semantics.texture_count=1;
    for(mode=0;mode<2;mode++)
    {
       d3d11_chain_t *c=d3d11_chain_clone(&video,&src,mode!=0);
-      assert(c && creates==2*(mode+1) && buffers==2 && !c->tpl && !src.refs);
+      assert(c && creates==(mode ? 3u:1u) && buffers==mode+1 && !c->tpl && !src.refs);
+      assert(c->pass[0].buffers[0]->bytes==(mode ? 112u:64u));
+      assert(mode ? c->pass[0].buffers[1]->bytes==128u : !c->pass[0].buffers[1]);
       assert(c->pass[0].shader.ps==(mode ? &objects[5]:&objects[2]));
       assert(c->pass[0].semantics.textures[0].texture_data==&c->luts[0].view);
       if(mode)

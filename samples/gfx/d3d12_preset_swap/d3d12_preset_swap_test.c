@@ -48,6 +48,8 @@ struct d3d12_retired
    unsigned slot;
    int gen;
 };
+typedef struct { int unused; } slang_lent_t;
+static void slang_lent_free(slang_lent_t *lent) { free(lent); }
 typedef struct fence *D3D12Fence;
 struct fence_vtbl { UINT64 (*GetCompletedValue)(D3D12Fence f); };
 struct fence { struct fence_vtbl *lpVtbl; UINT64 done; };
@@ -56,6 +58,8 @@ typedef struct
    d3d12_filter_chain_t filter;
    d3d12_filter_chain_t *media_shader_chain;
    bool media_shader_attempted;
+   slang_lent_t *viewer_lent;
+   bool viewer_wanted, viewer_tried;
    struct { struct { void *preset[RETRO_VIDEO_VIEWS_MAX];
       bool preset_failed; } chains; } views;
    struct { void *handle; D3D12Fence fence; UINT64 fenceValue; } queue;
@@ -228,10 +232,13 @@ int main(void)
    CHECK(d.retired_count == 1 && !d.views.chains.preset[2]);
    d.queue.fenceValue++;
    d.media_shader_chain = reader(&d);
+   d.viewer_lent        = (slang_lent_t*)calloc(1, sizeof(*d.viewer_lent));
+   d.viewer_wanted      = d.viewer_tried = true;
    chains_freed = 0;
    d3d12_shader_preset_drop(&d, 3);
    CHECK(drains == 3 && !a && !chains_freed && d.retired_count == 5);
    CHECK(!d.views.chains.preset[0] && !d.media_shader_chain);
+   CHECK(!d.viewer_lent && !d.viewer_wanted && !d.viewer_tried);
    put(&d, 3, &b);
    d.views.chains.preset[0] = reader(&d);
    f.done = d.queue.fenceValue - 1;
