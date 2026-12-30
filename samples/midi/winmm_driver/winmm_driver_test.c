@@ -128,9 +128,26 @@ MMRESULT midiStreamClose(HMIDISTRM h)
 MMRESULT midiStreamOut(HMIDISTRM h, LPMIDIHDR b, UINT n)
 {
    (void)n;
+   if (b->dwFlags & MHDR_INQUEUE)
+   {
+      CHECK(0, "a buffer still queued is sent again");
+      return MIDIERR_STILLPLAYING;
+   }
    b->dwFlags |= MHDR_INQUEUE;
+   if (h->nqueued == 8)
+   {
+      CHECK(0, "more than eight buffers queued");
+      return MIDIERR_STILLPLAYING;
+   }
    h->queued[h->nqueued++] = b;
    return 0;
+}
+/* The first of them has played. */
+static void played_one(HMIDISTRM h)
+{
+   LPMIDIHDR b = h->queued[0];
+   memmove(h->queued, h->queued + 1, --h->nqueued * sizeof(b));
+   b->dwFlags  = (b->dwFlags & ~MHDR_INQUEUE) | MHDR_DONE;
 }
 MMRESULT midiOutPrepareHeader(HMIDIOUT h, LPMIDIHDR b, UINT n)
 { (void)n; b->dwFlags |= MHDR_PREPARED; h->prepared++; return 0; }
@@ -230,6 +247,53 @@ int main(void)
    midi_winmm.flush(d);
    CHECK(out_last->nqueued == 2, "%u buffers queued", out_last->nqueued);
    CHECK(midi_winmm.set_output(d, "Two") && out_open == 1, "another output");
+
+   /* The core far ahead of the stream: nothing is lost, nor out of order,
+    * and past the first few buffers nothing waits. */
+   {
+      unsigned next = 0, played_notes = 0, b;
+      for (i = 0; i < 60; i++)
+      {
+         unsigned k;
+         for (k = 0; k < 10; k++, next++)
+         {
+            note[1]       = next & 127;
+            note[2]       = (next >> 7) & 127;
+            ev.data       = note;
+            ev.data_size  = 3;
+            ev.delta_time = 2000;
+            CHECK(midi_winmm.write(d, &ev), "note %u is lost", next);
+         }
+         midi_winmm.flush(d);
+         midi_winmm.flush(d);
+         if (i % 10 == 9 || i > 40)
+         {
+            LPMIDIHDR h = out_last->nqueued ? out_last->queued[0] : NULL;
+            const DWORD *data = h ? (const DWORD*)h->lpData : NULL;
+            for (b = 0; h && b < h->dwBytesRecorded / 12; b++, played_notes++)
+               CHECK((data[b * 3 + 2] >> 8 & 127)
+                     + (data[b * 3 + 2] >> 16 & 127) * 128 == played_notes
+                     && (played_notes < 30) == (data[b * 3] != 0),
+                     "note %u: %08X after %u", played_notes, data[b * 3 + 2],
+                     data[b * 3]);
+            if (h)
+               played_one(out_last);
+         }
+      }
+      while (played_notes < next)
+      {
+         midi_winmm.flush(d);
+         if (!out_last->nqueued)
+            break;
+         played_notes += out_last->queued[0]->dwBytesRecorded / 12;
+         played_one(out_last);
+      }
+      CHECK(played_notes == next, "%u notes played of %u", played_notes, next);
+
+      /* More in one go than a buffer holds. */
+      for (i = 0; i < 1000; i++)
+         CHECK(midi_winmm.write(d, &ev), "note %u of 1000 at once", i);
+   }
 
    /* SysEx in: more of them than there are buffers, and none too long. */
    CHECK(midi_winmm.set_input(d, "One") && in_open == 1, "an input");

@@ -14,7 +14,8 @@ static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; \
    printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
-static int ports, queues, next_id, refuse_connect;
+static int ports, queues, next_id, refuse_connect, silenced;
+static snd_seq_real_time_t t_now;
 static snd_seq_event_t wire;
 static int t_client, t_port;
 
@@ -45,6 +46,14 @@ static int t_client, t_port;
 #define snd_seq_event_input(s, e)            (*(e) = &wire, 1)
 #define snd_seq_free_event(e)                (0)
 #define snd_seq_drain_output(s)              (0)
+#define snd_seq_drop_output(s)               (0)
+#define snd_seq_set_output_buffer_size(s, n) (0)
+#define snd_seq_set_client_pool_output(s, n) (0)
+#define snd_seq_event_output_direct(s, e) \
+   (silenced += (e)->type == SND_SEQ_EVENT_CONTROLLER \
+      && (e)->data.control.param == 120 && ports > 0)
+#define snd_seq_get_queue_status(s, q, t)    (0)
+#define snd_seq_queue_status_get_real_time(t) (&t_now)
 
 static int t_open(snd_seq_t **s, const char *n, int a, int b)
 {
@@ -103,12 +112,38 @@ int main(void)
    ev.data_size = sizeof(data);
    CHECK(!midi_alsa.read(d, &ev), "a SysEx larger than its buffer was read");
 
+   /* The time between events is kept to, after a pause too, and while the
+    * core runs far ahead nothing is put off further. */
+   {
+      static const struct { unsigned now_ms, delta_ms, want_ms; } step[] = {
+         { 1000, 0, 1000 }, { 1016, 10, 1016 }, { 1020, 20, 1036 },
+         { 9000, 5, 9000 }, { 9001, 200, 9200 }, { 9002, 50, 9200 },
+         { 9003, 50, 9200 }, { 9200, 10, 9210 }
+      };
+      for (i = 0; i < sizeof(step) / sizeof(step[0]); i++)
+      {
+         unsigned at;
+         midi_alsa.flush(d);
+         t_now.tv_sec  = step[i].now_ms / 1000;
+         t_now.tv_nsec = step[i].now_ms % 1000 * 1000000;
+         memcpy(data, sent[1], 3);
+         ev.data       = data;
+         ev.data_size  = 3;
+         ev.delta_time = step[i].delta_ms * 1000;
+         midi_alsa.write(d, &ev);
+         at = wire.time.time.tv_sec * 1000 + wire.time.time.tv_nsec / 1000000;
+         CHECK(at == step[i].want_ms, "step %u at %u ms, not %u", i, at,
+               step[i].want_ms);
+      }
+   }
+
    old_port  = d->out_src.port;
    old_queue = d->out_queue;
    CHECK(midi_alsa.set_input(d, "Two") && midi_alsa.set_output(d, "Two"),
          "the other device");
    CHECK(ports == 2 && queues == 1, "%d ports, %d queues after a change",
          ports, queues);
+   CHECK(silenced == 16, "%d channels silenced on the last device", silenced);
    CHECK(d->out_src.port != old_port && d->out_queue != old_queue
          && d->out.port == 2 && d->in.port == 2, "still on the last device");
 

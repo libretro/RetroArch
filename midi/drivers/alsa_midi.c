@@ -21,6 +21,14 @@
 #include "../midi_driver.h"
 #include "../../verbosity.h"
 
+/* Events the kernel holds for us, as many as it allows, and bytes of them
+ * on our side. What does not fit is lost. */
+#define ALSA_MIDI_POOL     2000
+#define ALSA_MIDI_OUT_SIZE 65536
+/* How far ahead of its clock the core may run, in nanoseconds, before the
+ * time it leaves between events is not kept to. */
+#define ALSA_MIDI_AHEAD    100000000
+
 /* A port number is unsigned, and no port of ours is this one. */
 #define ALSA_MIDI_NO_PORT 0xFF
 
@@ -33,6 +41,9 @@ typedef struct
    snd_seq_addr_t out_src;
    int out_queue;
    snd_seq_real_time_t out_ev_time;  /* time of the last output event */
+   snd_seq_real_time_t out_now;      /* the queue's clock at the last flush */
+   bool out_flushed;                 /* none written since a flush */
+   bool out_ahead;                   /* they are far ahead of that clock */
 } alsa_midi_t;
 
 static const snd_seq_event_type_t alsa_midi_ev_map[8] =
@@ -152,6 +163,8 @@ static bool alsa_midi_get_avail_outputs(struct midi_device_names *outputs)
          SND_SEQ_PORT_CAP_SUBS_WRITE);
 }
 
+static void alsa_midi_close_output(alsa_midi_t *d);
+
 static void alsa_midi_free(void *p)
 {
    alsa_midi_t *d = (alsa_midi_t*)p;
@@ -160,7 +173,7 @@ static void alsa_midi_free(void *p)
    {
       if (d->seq)
       {
-         snd_seq_drain_output(d->seq);
+         alsa_midi_close_output(d);
          snd_seq_close(d->seq);
       }
 
@@ -177,13 +190,31 @@ static void alsa_midi_close_input(alsa_midi_t *d)
 
 static void alsa_midi_close_output(alsa_midi_t *d)
 {
+   /* What is not yet due goes with the queue, a note-off among it maybe:
+    * the device is silenced past it. */
    if (d->out_queue >= 0)
    {
       snd_seq_stop_queue(d->seq, d->out_queue, NULL);
       snd_seq_free_queue(d->seq, d->out_queue);
    }
    if (d->out_src.port != ALSA_MIDI_NO_PORT)
+   {
+      int i;
+      snd_seq_event_t ev;
+      snd_seq_drop_output(d->seq);
+      snd_seq_ev_clear(&ev);
+      ev.type               = SND_SEQ_EVENT_CONTROLLER;
+      ev.queue              = SND_SEQ_QUEUE_DIRECT;
+      ev.source.port        = d->out_src.port;
+      ev.dest.client        = SND_SEQ_ADDRESS_SUBSCRIBERS;
+      ev.data.control.param = 120;      /* all sound off */
+      for (i = 0; i < 16; i++)
+      {
+         ev.data.control.channel = i;
+         snd_seq_event_output_direct(d->seq, &ev);
+      }
       snd_seq_delete_simple_port(d->seq, d->out_src.port);
+   }
    d->out_queue    = -1;
    d->out_src.port = ALSA_MIDI_NO_PORT;
 }
@@ -282,10 +313,12 @@ static bool alsa_midi_set_output(void *p, const char *output)
 
    /* The new device is there: the last one goes, with its queue, and the
     * new queue's clock starts from nothing. */
-   snd_seq_drain_output(d->seq);
    alsa_midi_close_output(d);
    next.out_ev_time.tv_sec  = 0;
    next.out_ev_time.tv_nsec = 0;
+   next.out_now             = next.out_ev_time;
+   next.out_flushed         = true;
+   next.out_ahead           = false;
    *d                       = next;
    return true;
 }
@@ -312,10 +345,13 @@ static void *alsa_midi_init(const char *input, const char *output)
       RARCH_ERR("[MIDI] snd_seq_open failed with error %d.\n", r);
       err = true;
    }
-   else if (!alsa_midi_set_input(d, input))
-      err = true;
-   else if (!alsa_midi_set_output(d, output))
-      err = true;
+   else
+   {
+      snd_seq_set_output_buffer_size(d->seq, ALSA_MIDI_OUT_SIZE);
+      snd_seq_set_client_pool_output(d->seq, ALSA_MIDI_POOL);
+      err =    !alsa_midi_set_input(d, input)
+            || !alsa_midi_set_output(d, output);
+   }
 
    if (err)
    {
@@ -420,25 +456,57 @@ static bool alsa_midi_read(void *p, midi_event_t *event)
    return r >= 0;
 }
 
+/* Reads the queue's clock, which the time of the events until the next
+ * flush is held against. */
+static void alsa_midi_sync_time(alsa_midi_t *d)
+{
+   snd_seq_queue_status_t *status;
+
+   snd_seq_queue_status_alloca(&status);
+   if (snd_seq_get_queue_status(d->seq, d->out_queue, status) < 0)
+      return;
+
+   d->out_now   = *snd_seq_queue_status_get_real_time(status);
+   d->out_ahead = ((int64_t)d->out_ev_time.tv_sec
+            - (int64_t)d->out_now.tv_sec) * 1000000000
+         + (int64_t)d->out_ev_time.tv_nsec
+         - (int64_t)d->out_now.tv_nsec > ALSA_MIDI_AHEAD;
+}
+
 static bool alsa_midi_write(void *p, const midi_event_t *event)
 {
    int r;
    snd_seq_event_t ev;
+   uint32_t delta_time;
    alsa_midi_t *d = (alsa_midi_t*)p;
+
+   /* An event comes its time after the last one, but no earlier than now,
+    * so that times go on from here after a pause. While they are far ahead,
+    * as in fast-forward, nothing is put off further. They never go back,
+    * which would put a note-off before its note.
+    * The clock is read once a flush: it is a call into the kernel. */
+   if (d->out_flushed)
+      alsa_midi_sync_time(d);
+   d->out_flushed = false;
+   delta_time     = d->out_ahead ? 0 : event->delta_time;
 
    snd_seq_ev_clear(&ev);
    ev.type  = alsa_midi_ev_map[(event->data[0] >> 4) & 7];
    ev.flags = SND_SEQ_TIME_STAMP_REAL | SND_SEQ_TIME_MODE_ABS;
    ev.queue = d->out_queue;
-   ev.time.time.tv_sec  = d->out_ev_time.tv_sec + event->delta_time / 1000000;
+   ev.time.time.tv_sec  = d->out_ev_time.tv_sec + delta_time / 1000000;
    ev.time.time.tv_nsec = d->out_ev_time.tv_nsec +
-         (event->delta_time % 1000000) * 1000;
+         (delta_time % 1000000) * 1000;
 
    if (ev.time.time.tv_nsec >= 1000000000)
    {
        ev.time.time.tv_sec  += 1;
        ev.time.time.tv_nsec -= 1000000000;
    }
+   if (     ev.time.time.tv_sec < d->out_now.tv_sec
+         || (  ev.time.time.tv_sec == d->out_now.tv_sec
+            && ev.time.time.tv_nsec < d->out_now.tv_nsec))
+      ev.time.time = d->out_now;
    ev.source.port = d->out_src.port;
    ev.dest.client = SND_SEQ_ADDRESS_SUBSCRIBERS;
 
@@ -490,7 +558,8 @@ static bool alsa_midi_flush(void *p)
    int r;
    alsa_midi_t *d = (alsa_midi_t*)p;
 
-   r = snd_seq_drain_output(d->seq);
+   r              = snd_seq_drain_output(d->seq);
+   d->out_flushed = true;
 #ifdef DEBUG
    if (r < 0)
       RARCH_ERR("[MIDI] snd_seq_drain_output failed with error %d.\n", r);

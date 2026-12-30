@@ -448,11 +448,9 @@ static bool coremidi_write(void *p, const midi_event_t *event)
         return false;
     }
 
+    /* Said once, when the device went */
     if (!d->output_port || !d->output_endpoint)
-    {
-        RARCH_WARN("[MIDI] Output not configured.\n");
         return false;
-    }
 
     if (!coremidi_endpoint_kept(d->output_endpoint, &d->output_removals,
              false))
@@ -504,11 +502,9 @@ static bool coremidi_flush(void *p)
         return false;
     }
 
+    /* Said once, when the device went */
     if (!d->output_port || !d->output_endpoint)
-    {
-        RARCH_WARN("[MIDI] Output not configured.\n");
         return false;
-    }
 
     return true;
 }

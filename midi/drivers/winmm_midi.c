@@ -23,7 +23,11 @@
 #include "../midi_driver.h"
 #include "coremidi_queue.h"
 
-#define WINMM_MIDI_BUF_CNT 3
+/* One is always kept out of the stream's queue, for what comes next. */
+#define WINMM_MIDI_BUF_CNT 8
+/* With this many still to play the core is ahead of the stream: what
+ * follows is not made to wait between messages, until it has caught up. */
+#define WINMM_MIDI_AHEAD   3
 #define WINMM_MIDI_BUF_LEN 1024
 
 typedef struct
@@ -540,69 +544,87 @@ static bool winmm_midi_read(void *p, midi_event_t *event)
    return true;
 }
 
+static bool winmm_midi_flush(void *p)
+{
+   MMRESULT mmr;
+   unsigned i, queued;
+   winmm_midi_t *d           = (winmm_midi_t*)p;
+   winmm_midi_buffer_t *buf  = &d->out_bufs[d->out_buf_idx];
+   winmm_midi_buffer_t *next = &d->out_bufs[(d->out_buf_idx + 1)
+      % WINMM_MIDI_BUF_CNT];
+
+   if (!d->out_dev || !buf->header.dwBytesRecorded)
+      return true;
+
+   /* Every other buffer is with the stream: this one goes on filling. */
+   if (next->header.dwFlags & MHDR_INQUEUE)
+      return false;
+
+   for (i = queued = 0; i < WINMM_MIDI_BUF_CNT; ++i)
+      if (d->out_bufs[i].header.dwFlags & MHDR_INQUEUE)
+         ++queued;
+   if (queued >= WINMM_MIDI_AHEAD)
+   {
+      DWORD at, len = buf->header.dwBytesRecorded / sizeof(DWORD);
+      for (at = 0; at < len; at += 3)
+      {
+         DWORD event   = buf->data[at + 2];
+         buf->data[at] = 0;
+         if (event & MEVT_F_LONG)
+            at += ((event & 0xFFFFFF) + sizeof(DWORD) - 1) / sizeof(DWORD);
+      }
+   }
+
+   mmr = midiStreamOut(d->out_dev, &buf->header, sizeof(buf->header));
+   if (mmr != MMSYSERR_NOERROR)
+   {
+#ifdef DEBUG
+      RARCH_ERR("[MIDI] midiStreamOut failed with error %d.\n", mmr);
+#endif
+      /* The core sent something the device does not take. */
+      buf->header.dwBytesRecorded = 0;
+      return false;
+   }
+
+   d->out_buf_idx               = (d->out_buf_idx + 1) % WINMM_MIDI_BUF_CNT;
+   next->header.dwBytesRecorded = 0;
+   next->header.dwFlags        &= ~MHDR_DONE;
+   return true;
+}
+
 static bool winmm_midi_write(void *p, const midi_event_t *event)
 {
-   winmm_midi_t *d          = (winmm_midi_t*)p;
-   winmm_midi_buffer_t *buf = &d->out_bufs[d->out_buf_idx];
-   double ticks;
-   DWORD delta_time;
-   bool written;
+   unsigned tries;
+   winmm_midi_t *d = (winmm_midi_t*)p;
 
    if (!d->out_dev)
       return false;
 
-   if (buf->header.dwFlags & MHDR_INQUEUE)
-      return false;
-
-   if (buf->header.dwFlags & MHDR_DONE)
+   for (tries = 0; tries < 2; ++tries)
    {
-      buf->header.dwBytesRecorded = 0;
-      buf->header.dwFlags ^= MHDR_DONE;
-   }
+      winmm_midi_buffer_t *buf = &d->out_bufs[d->out_buf_idx];
+      /* The stream counts whole ticks. What is left over goes to the next
+       * event, or many small times would add up to none. */
+      double ticks             = (double)event->delta_time / d->tick_dur
+         + d->tick_rest;
+      DWORD delta_time         = (DWORD)ticks;
 
-   /* The stream counts whole ticks. What is left over goes to the next
-    * event, or many small times would add up to none. */
-   ticks      = (double)event->delta_time / d->tick_dur + d->tick_rest;
-   delta_time = (DWORD)ticks;
-   if (event->data_size < 4)
-      written = winmm_midi_write_short_event(buf, event->data,
-            event->data_size, delta_time);
-   else
-      written = winmm_midi_write_long_event(buf, event->data,
-            event->data_size, delta_time);
-
-   if (written)
-      d->tick_rest = ticks - (double)delta_time;
-   return written;
-}
-
-static bool winmm_midi_flush(void *p)
-{
-   winmm_midi_t *d          = (winmm_midi_t*)p;
-   winmm_midi_buffer_t *buf = &d->out_bufs[d->out_buf_idx];
-
-   if (d->out_dev && buf->header.dwBytesRecorded)
-   {
-      MMRESULT mmr = midiStreamOut(
-            d->out_dev, &buf->header, sizeof(buf->header));
-
-      if (mmr != MMSYSERR_NOERROR)
+      if (event->data_size < 4
+            ? winmm_midi_write_short_event(buf, event->data,
+               event->data_size, delta_time)
+            : winmm_midi_write_long_event(buf, event->data,
+               event->data_size, delta_time))
       {
-#ifdef DEBUG
-         RARCH_ERR("[MIDI] midiStreamOut failed with error %d.\n", mmr);
-#endif
-         /* Core sent MIDI message not understood by the MIDI driver
-          * Make this buffer available to be used again */
-         buf->header.dwFlags |= MHDR_DONE;
-         buf->header.dwFlags &= ~MHDR_INQUEUE;
-         return false;
+         d->tick_rest = ticks - (double)delta_time;
+         return true;
       }
 
-      if (++d->out_buf_idx == WINMM_MIDI_BUF_CNT)
-         d->out_buf_idx = 0;
+      /* Full: on to the next, if there is one. */
+      if (!winmm_midi_flush(d))
+         break;
    }
 
-   return true;
+   return false;
 }
 
 midi_driver_t midi_winmm = {
