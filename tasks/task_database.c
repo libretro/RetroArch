@@ -1166,6 +1166,20 @@ static bool manual_scan_group_flush_takes(
    return true;
 }
 
+/* Sorts the playlist that was added to. The way the user has it sorted
+ * stays: one set not to be is left in its order, unless all of it is new. */
+static void manual_scan_sort(const manual_scan_handle_t *manual_scan)
+{
+   playlist_t *playlist         = manual_scan->flush_playlist;
+   enum playlist_sort_mode mode = playlist_get_sort_mode(playlist);
+   if (     mode == PLAYLIST_SORT_MODE_OFF
+         && !manual_scan->task_config->overwrite_playlist)
+      return;
+   playlist_set_sort_mode(playlist, PLAYLIST_SORT_MODE_DEFAULT);
+   playlist_qsort(playlist);
+   playlist_set_sort_mode(playlist, mode);
+}
+
 /* Ends the flush's pass for a group member, sorting it if it took a
  * result, and starts the next member's; false after the last, which
  * the flush closes itself. */
@@ -1178,9 +1192,7 @@ static bool manual_scan_group_flush_next(manual_scan_handle_t *manual_scan)
    {
       RARCH_LOG("[Scanner] Added %u entries to \"%s\".\n",
             manual_scan->flush_added, manual_scan->flush_group);
-      playlist_set_sort_mode(manual_scan->flush_playlist,
-            PLAYLIST_SORT_MODE_DEFAULT);
-      playlist_qsort(manual_scan->flush_playlist);
+      manual_scan_sort(manual_scan);
       manual_scan->flush_playlist = NULL;
       manual_scan->flush_added    = 0;
    }
@@ -5682,9 +5694,7 @@ static bool manual_scan_end_flush_tick(
    if (manual_scan->flush_playlist)
    {
       RARCH_LOG("[Scanner] Added %u entries to \"%s\".\n", manual_scan->flush_added, manual_scan->flush_group);
-      /* Ensure playlist is alphabetically sorted (matches manual scan behavior) */
-      playlist_set_sort_mode(manual_scan->flush_playlist, PLAYLIST_SORT_MODE_DEFAULT);
-      playlist_qsort(manual_scan->flush_playlist);
+      manual_scan_sort(manual_scan);
       /* Write and free whatever this flush opened.  Only the
        * single-playlist path borrows manual_scan->playlist, which the
        * handle teardown owns; comparing the handles says that exactly,
