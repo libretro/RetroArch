@@ -72,6 +72,7 @@
 #include <encodings/utf.h>
 #include <time/rtime.h>
 
+#include <retro_atomic.h>
 #include <libretro.h>
 #define VFS_FRONTEND
 #include <vfs/vfs_implementation.h>
@@ -716,6 +717,10 @@ static void uninit_location(void *data, location_driver_state_t *location_st)
 }
 
 static void *rarch_midi_drv_data;
+/* Set once an open is complete, for the audio thread, which renders a
+ * synth driver whenever it finds one. Closing waits for no one: the audio
+ * driver is stopped before the MIDI driver is freed. */
+static retro_atomic_int_t rarch_midi_drv_synth_ready;
 static struct midi_device_names rarch_midi_drv_inputs;
 static struct midi_device_names rarch_midi_drv_outputs;
 static uint8_t *rarch_midi_drv_input_buffer;
@@ -959,10 +964,7 @@ static bool midi_driver_init_io_buffers(void)
 
 bool midi_driver_synth_active(void)
 {
-   return midi_drv
-       && midi_drv->render
-       && rarch_midi_drv_data
-       && rarch_midi_drv_data != (void*)-1;
+   return retro_atomic_load_acquire_int(&rarch_midi_drv_synth_ready) != 0;
 }
 
 bool midi_driver_render_audio(float *out, size_t frames, unsigned rate)
@@ -977,8 +979,12 @@ bool midi_driver_render_audio(float *out, size_t frames, unsigned rate)
  * another device and the next GET_MIDI_INTERFACE can retry. */
 static void midi_driver_close(void)
 {
+   retro_atomic_store_release_int(&rarch_midi_drv_synth_ready, 0);
+
    if (rarch_midi_drv_data)
    {
+      /* The device may go on without us. */
+      midi_driver_set_all_sounds_off();
       midi_drv->free(rarch_midi_drv_data);
       rarch_midi_drv_data = NULL;
    }
@@ -1077,6 +1083,9 @@ static bool midi_driver_open(settings_t *settings)
       RARCH_ERR("[MIDI] Initialization failed.\n");
       return false;
    }
+
+   retro_atomic_store_release_int(&rarch_midi_drv_synth_ready,
+         midi_drv->render && rarch_midi_drv_data != (void*)-1);
    return true;
 }
 
@@ -1145,6 +1154,9 @@ bool midi_driver_set_output(void *settings_data, const char *output)
 
    if (string_is_equal(output, MIDI_DRIVER_OFF))
       output = NULL;
+
+   /* No note-off reaches the last device from here on. */
+   midi_driver_set_all_sounds_off();
 
    if (!midi_drv->set_output(rarch_midi_drv_data, output))
    {
