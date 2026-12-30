@@ -441,6 +441,10 @@ typedef struct settings
       unsigned menu_materialui_landscape_layout_optimization;
       unsigned ozone_home_thumbnail_size;
       unsigned ozone_home_button_shapes;
+      unsigned ozone_classic_hidden;
+      unsigned ozone_classic_icon_size;
+      unsigned ozone_classic_row_height;
+      unsigned ozone_classic_spacing;
       unsigned menu_ozone_main_menu_layout;
       unsigned menu_ozone_header_icon;
       unsigned menu_ozone_header_separator;
@@ -1490,6 +1494,7 @@ typedef struct settings
       char menu_driver[32];
       char menu_ozone_color_theme[32];
       char ozone_home_shortcuts[32];
+      char ozone_classic_order[33];
       char cheevos_username[32];
       char cheevos_token[32];
       char cheevos_leaderboards_enable[32];

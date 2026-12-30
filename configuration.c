@@ -2292,6 +2292,7 @@ static struct config_array_setting *populate_settings_array_into(
 #ifdef HAVE_MENU
    SETTING_ARRAY("menu_driver",                  settings->arrays.menu_driver, false, NULL, true);
 #ifdef HAVE_OZONE
+   SETTING_ARRAY("ozone_classic_order", settings->arrays.ozone_classic_order, true, "", true);
    SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
    SETTING_ARRAY("ozone_menu_color_theme",       settings->arrays.menu_ozone_color_theme, false, NULL, false);
 #endif
@@ -4740,6 +4741,10 @@ static struct config_uint_setting *populate_settings_uint_into(
 
 #ifdef HAVE_OZONE
    SETTING_UINT("ozone_home_thumbnail_size", &settings->uints.ozone_home_thumbnail_size, true, 100, false);
+   SETTING_UINT("ozone_classic_hidden", &settings->uints.ozone_classic_hidden, true, 0, false);
+   SETTING_UINT("ozone_classic_icon_size", &settings->uints.ozone_classic_icon_size, true, 100, false);
+   SETTING_UINT("ozone_classic_row_height", &settings->uints.ozone_classic_row_height, true, 100, false);
+   SETTING_UINT("ozone_classic_spacing", &settings->uints.ozone_classic_spacing, true, 100, false);
    SETTING_UINT("ozone_home_button_shapes", &settings->uints.ozone_home_button_shapes, true, 0, false);
 #endif
    SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);

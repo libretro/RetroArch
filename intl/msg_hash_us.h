@@ -32413,6 +32413,22 @@ MSG_HASH(
    "Show More"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_EDIT_CLASSIC,
+   "Edit Classic Menu"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_CLASSIC_ICON_SIZE,
+   "Icon Size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_CLASSIC_ROW_HEIGHT,
+   "Row Height"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_CLASSIC_HINT,
+   "Tap to show or hide. Drag or use < > to move."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME,
    "Edit Home"
    )

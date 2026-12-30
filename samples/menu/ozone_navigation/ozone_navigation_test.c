@@ -3254,6 +3254,84 @@ static void check_home_dock_press(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_classic_edit(ozone_handle_t *ozone)
+{
+   ozone_classic_t *e = &ozone->classic_editor;
+   ozone_classic_state_t saved, restored;
+   settings_t *settings;
+   menu_rows_t rows = {0};
+   static const enum msg_hash_enums ids[] = {
+      MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_LOAD_CONTENT_LIST,
+      MENU_ENUM_LABEL_INFORMATION_LIST, OZ_CLASSIC_EDIT
+   };
+   unsigned i;
+   bool init = !config_get_ptr();
+   bool kiosk;
+   if (init)
+      retroarch_config_init();
+   settings = config_get_ptr();
+   kiosk = settings->bools.kiosk_mode_enable;
+   settings->bools.kiosk_mode_enable = false;
+   ozone_classic_read(&saved, settings);
+   memset(ozone, 0, sizeof(*ozone));
+   ozone_classic_defaults(e->history);
+   ozone_classic_write(e->history, settings);
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+      cbs->enum_idx = ids[i];
+      menu_rows_append(&rows, "Row", "row", MENU_SETTING_ACTION, 0, i);
+      rows.list[i].actiondata = cbs;
+   }
+   ozone_classic_arrange(e, &rows);
+   ozone_classic_index(e);
+   CHECK(e->count == 3 && ozone_classic_marked(&rows), "Classic keeps its recovery row");
+   e->open = true;
+   e->row = 40;
+   e->width = 400;
+   e->visible = 3;
+   e->press = 0;
+   ozone_classic_release(e, 40, 180);
+   CHECK(e->selection == 2 && e->at == 1 && !e->history[1].hidden,
+         "dragging Classic rows moves without toggling");
+   ozone_classic_input(e, MENU_ACTION_OK);
+   e->selection = e->count + OZ_CLASSIC_UNDO;
+   ozone_classic_input(e, MENU_ACTION_OK);
+   CHECK(e->at == 1 && !e->history[e->at].hidden, "undo keeps the previous move");
+   e->selection = e->count + OZ_CLASSIC_REDO;
+   ozone_classic_input(e, MENU_ACTION_OK);
+   CHECK(e->history[e->at].hidden, "redo restores hidden command");
+   e->selection = e->count + OZ_CLASSIC_MODE;
+   ozone_classic_input(e, MENU_ACTION_OK);
+   ozone_classic_input(e, MENU_ACTION_RIGHT);
+   CHECK(e->advanced && e->history[e->at].scale[0] == 110 &&
+         settings->uints.ozone_classic_icon_size == 100, "preview leaves saved settings unchanged");
+   e->selection = 3 + OZ_CLASSIC_APPLY;
+   ozone_classic_input(e, MENU_ACTION_OK);
+   ozone_classic_read(&restored, settings);
+   CHECK(!e->open && e->refresh && restored.scale[0] == 110, "Classic Apply saves sizes");
+   e->history[0] = restored;
+   e->at = e->last = 0;
+   ozone_classic_arrange(e, &rows);
+   ozone_classic_index(e);
+   CHECK(rows.size == 3 && e->count == 3 && ozone_classic_marked(&rows) &&
+         ozone_home_row(&rows, ids[1]) == 0 && rows.list[0].entry_idx == 1 &&
+         ozone_home_row(&rows, ids[0]) < 0, "hidden rows are editable and actions follow moves");
+   e->advanced = false;
+   e->selection = e->count + OZ_CLASSIC_RESET;
+   ozone_classic_input(e, MENU_ACTION_OK);
+   CHECK(!e->history[e->at].hidden && e->history[e->at].scale[0] == 100,
+         "Reset restores Classic defaults");
+   ozone_classic_input(e, MENU_ACTION_CANCEL);
+   CHECK(!e->at && e->history[0].hidden == restored.hidden && e->history[0].scale[0] == 110,
+         "Cancel discards the reset");
+   menu_rows_deinitialize(&rows);
+   ozone_classic_write(&saved, settings);
+   settings->bools.kiosk_mode_enable = kiosk;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_shortcuts(ozone_handle_t *ozone)
 {
    bool init = !config_get_ptr();
@@ -3964,6 +4042,7 @@ int main(void)
    check_button_icons(ozone);
    check_home_return(ozone);
    check_home_dock_press(ozone);
+   check_classic_edit(ozone);
    check_home_shortcuts(ozone);
    check_home_game_context(ozone);
    check_home_playlist_selection(ozone);
