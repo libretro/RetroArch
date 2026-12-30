@@ -5602,6 +5602,7 @@ typedef struct gl3_deferred_state
    bool away;    /* its passes are built on another thread */
 #endif
    bool failed;  /* a pass was not built: the finalizing step ends it */
+   bool media_failed; /* media_chain's: media is drawn without the preset */
    /* The views' chains of the preset, built after the main chain's and
     * the media viewer's passes: those from view_first on, view_passes
     * each, in the steps from view_base */
@@ -5779,13 +5780,20 @@ static void gl3_shader_load_away(gl3_t *gl,
    }
    if (ds->views_count)
       gl3_deferred_views_step(deferred, ds, pass - ds->view_base, true);
+   else if (!core && ds->media_failed)
+   {
+      /* its other steps have nothing to do */
+   }
    else if (pass >= ds->builds)
       gl3_filter_chain_first_draw_away(chain, at);
    else if (!gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
             deferred->include_cache, beside))
    {
       RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
-      ds->failed = true;
+      if (core)
+         ds->failed       = true;
+      else
+         ds->media_failed = true;
    }
    /* The window's context sees the objects once these are through */
    if (ds->failed || ds->views_failed || pass + 1 == deferred->total_passes)
@@ -6016,13 +6024,7 @@ static bool gl3_slang_load_begin(gl3_t *gl,
          && !(ds->media_chain = gl3_filter_chain_create_deferred_beside(
                ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
                true)))
-   {
-      gl3_filter_chain_free(ds->new_chain);
-      if ((gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) && !gl3_core_context_is_mains(gl))
-         gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
-      free(ds);
-      return false;
-   }
+      ds->media_passes = 0;
    deferred->total_passes += ds->media_passes;
    ds->builds              = deferred->total_passes;
 #ifdef HAVE_THREADS
@@ -6102,9 +6104,10 @@ static bool gl3_slang_load_step(gl3_t *gl,
                deferred->include_cache))
       {
          RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
-         if (ds->views_only)
+         if (pass >= ds->core_passes)
          {
-            ds->failed             = true;
+            /* the media viewer's, the load's last here */
+            ds->media_failed       = true;
             deferred->current_pass = deferred->total_passes;
             if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
                   && !gl3_core_context_is_mains(gl))
@@ -6160,7 +6163,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
    if (ds->views_only && ds->media_passes)
    {
       /* The preset is as begun: another one ends the load */
-      if (     !ds->failed && !gl->media_shader_tried
+      if (     !ds->failed && !ds->media_failed && !gl->media_shader_tried
             && gl3_filter_chain_finalize(ds->media_chain, gl->filter_chain))
       {
          gl->media_shader_chain = ds->media_chain;
@@ -6201,10 +6204,12 @@ static bool gl3_slang_load_step(gl3_t *gl,
       goto cleanup;
    }
 
-   if (gl3_filter_chain_finalize(ds->new_chain, NULL)
-         && (  !ds->media_chain
-            || gl3_filter_chain_finalize(ds->media_chain, ds->new_chain)))
+   if (gl3_filter_chain_finalize(ds->new_chain, NULL))
    {
+      if (     ds->media_chain && !ds->media_failed
+            && !gl3_filter_chain_finalize(ds->media_chain, ds->new_chain))
+         ds->media_failed = true;
+
       /* Tear down old chain */
       if (ds->old_chain)
          gl3_filter_chain_free(ds->old_chain);
@@ -6220,9 +6225,14 @@ static bool gl3_slang_load_step(gl3_t *gl,
 
       gl3_views_set_preset(gl, deferred->preset_path, ds->views,
             ds->views_failed ? 0 : ds->views_count);
-      gl->media_shader_chain = ds->media_chain;
       gl->media_shader_tried = ds->media_chain != NULL;
-      ds->media_chain = NULL;
+      if (ds->media_failed)
+         RARCH_ERR("[GLCore] Deferred: media goes without the preset.\n");
+      else
+      {
+         gl->media_shader_chain = ds->media_chain;
+         ds->media_chain        = NULL;
+      }
 
       RARCH_LOG("[GLCore] Deferred: shader loaded successfully.\n");
    }
