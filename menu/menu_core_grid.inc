@@ -349,6 +349,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
       {
          int offset = x - core_grid_thumb(g.width);
          bool on_thumb = abs(offset) <= MIN(g.bar / 6, g.width / 40);
+         core_grid.press_device = st->input_state.pointer.type;
          core_grid.press_x = x;
          core_grid.press_y = y;
          core_grid.dragged = false;
@@ -363,6 +364,17 @@ static enum menu_action core_grid_input(struct menu_state *st,
                && (on_thumb || (x >= g.width * 2 / 5 && x <= g.width * 3 / 5))
                && rows->list[0].type != FILE_TYPE_CORE_EMPTY;
          core_grid.thumb_offset = on_thumb ? offset : 0;
+      }
+      /* The grid bypasses menu_input_post_iterate(). Discard interrupted
+       * contacts through lift and release the generic inhibit here. */
+      if (st->input_state.select_inhibit || !enabled
+            || (core_grid.pressed && core_grid.press_device != st->input_state.pointer.type)
+            || action == MENU_ACTION_CANCEL || (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL))
+      {
+         core_grid.dragged = true;
+         core_grid.sliding = core_grid.scrolling = false;
+         if (!(hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+            st->input_state.select_inhibit = false;
       }
       /* Capture the track until release, even outside the zoom bar.
        * Touch drivers may clear their coordinates on the release frame. */
@@ -436,6 +448,12 @@ static enum menu_action core_grid_input(struct menu_state *st,
          bool tap = core_grid.pressed && abs(x - core_grid.press_x) < g.bar
                && abs(y - core_grid.press_y) < g.bar;
          int zoom_button = core_grid_zoom_button(&g, x, y);
+         /* A short movement can still cross into another tile or row.
+          * Never transfer a touch to the neighbouring target. */
+         if (tap && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+               && core_grid_hit(&g, list, x, y, true) != core_grid_hit(&g, list,
+                     core_grid.press_x, core_grid.press_y, true))
+            tap = false;
          if (tap && y < g.bar)
          {
             if (x < g.width / 8)
@@ -461,7 +479,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
          else
          {
             size_t hit = core_grid_hit(&g, list, x, y, tap);
-            if (hit < rows->size)
+            if ((tap || hover) && hit < rows->size)
             {
                index = hit;
                if (tap)
