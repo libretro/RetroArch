@@ -214,6 +214,8 @@ static void test_begin_probes_regardless_of_credentials(void)
          sizeof(settings->arrays.webdav_username));
    strlcpy(settings->arrays.webdav_password, "pass",
          sizeof(settings->arrays.webdav_password));
+   if (cloud_sync_webdav.cloud_sync_capture)
+      cloud_sync_webdav.cloud_sync_capture();
    webdav_stub_reset();
    begin_completions = 0;
    CHECK(webdav_sync_begin(begin_cb, NULL), "begin refused with credentials");
@@ -225,6 +227,8 @@ static void test_begin_probes_regardless_of_credentials(void)
    /* Without. */
    settings->arrays.webdav_username[0] = '\0';
    settings->arrays.webdav_password[0] = '\0';
+   if (cloud_sync_webdav.cloud_sync_capture)
+      cloud_sync_webdav.cloud_sync_capture();
    webdav_stub_reset();
    begin_completions = 0;
    CHECK(webdav_sync_begin(begin_cb, NULL), "begin refused without credentials");

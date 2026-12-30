@@ -160,7 +160,6 @@ typedef struct
    char *digest_header;
    size_t digest_header_cap;
 
-   char *username;
    char *ha1hash;
    char *realm;
    char *nonce;
@@ -185,6 +184,26 @@ typedef struct
 } webdav_state_t;
 
 static webdav_state_t webdav_driver_st;
+
+/* The settings, as cloud_sync_capture() found them. A request made late in a
+ * sync goes to the account it began with. */
+static struct
+{
+   char url[sizeof(((settings_t*)0)->arrays.webdav_url)];
+   char username[sizeof(((settings_t*)0)->arrays.webdav_username)];
+   char password[sizeof(((settings_t*)0)->arrays.webdav_password)];
+} webdav_set;
+
+static void webdav_sync_capture(void)
+{
+   settings_t *settings = config_get_ptr();
+   strlcpy(webdav_set.url, settings->arrays.webdav_url,
+         sizeof(webdav_set.url));
+   strlcpy(webdav_set.username, settings->arrays.webdav_username,
+         sizeof(webdav_set.username));
+   strlcpy(webdav_set.password, settings->arrays.webdav_password,
+         sizeof(webdav_set.password));
+}
 
 webdav_state_t *webdav_state_get_ptr(void)
 {
@@ -219,15 +238,13 @@ static char *webdav_create_basic_auth(void)
    int         plain_len;
    char       *base64auth;
    char       *header;
-   char        userpass[sizeof(((settings_t*)0)->arrays.webdav_username)
-                       + sizeof(((settings_t*)0)->arrays.webdav_password)];
+   char        userpass[sizeof(webdav_set.username)
+                       + sizeof(webdav_set.password)];
    size_t      header_len;
    size_t      prefix_len = sizeof(prefix) - 1;
-   settings_t *settings = config_get_ptr();
 
    plain_len = snprintf(userpass, sizeof(userpass), "%s:%s",
-         settings->arrays.webdav_username,
-         settings->arrays.webdav_password);
+         webdav_set.username, webdav_set.password);
    if (plain_len < 0 || (size_t)plain_len >= sizeof(userpass))
       return NULL;
 
@@ -409,16 +426,12 @@ static char *webdav_digest_put(char *s, const char *name, const char *v)
 static bool webdav_create_digest_auth(const char *digest)
 {
    webdav_state_t *webdav_st = webdav_state_get_ptr();
-   settings_t     *settings  = config_get_ptr();
    const char     *ptr       = digest + (sizeof("WWW-Authenticate: Digest")-1);
 
-   if (   !*settings->arrays.webdav_username
-       && !*settings->arrays.webdav_password)
+   if (!*webdav_set.username && !*webdav_set.password)
       return false;
 
    webdav_cleanup_digest();
-
-   webdav_st->username = settings->arrays.webdav_username;
 
    for (;;)
    {
@@ -435,8 +448,8 @@ static bool webdav_create_digest_auth(const char *digest)
             return false;
          free(webdav_st->ha1hash);
          webdav_st->ha1hash = webdav_create_ha1_hash(
-               webdav_st->username, webdav_st->realm,
-               settings->arrays.webdav_password);
+               webdav_set.username, webdav_st->realm,
+               webdav_set.password);
       }
       else if (string_starts_with(ptr, "qop=\""))
       {
@@ -643,7 +656,7 @@ static const char *webdav_create_digest_auth_header(const char *method,
 
    /* Every quoted value at its longest, each character escaped; 256 is
     * for the names, the punctuation and the values of fixed length. */
-   total = 256 + strlen(path) + 2 * (strlen(webdav_st->username)
+   total = 256 + strlen(path) + 2 * (strlen(webdav_set.username)
          + strlen(webdav_st->realm) + strlen(webdav_st->nonce)
          + (webdav_st->opaque ? strlen(webdav_st->opaque) : 0));
    if (total > webdav_st->digest_header_cap)
@@ -655,7 +668,7 @@ static const char *webdav_create_digest_auth_header(const char *method,
    }
    header = webdav_st->digest_header;
    s      = header + strlcpy_lit(header, "Authorization: Digest ", total);
-   s      = webdav_digest_put(s, "username", webdav_st->username);
+   s      = webdav_digest_put(s, "username", webdav_set.username);
    s      = webdav_digest_put(s, "realm",    webdav_st->realm);
    s      = webdav_digest_put(s, "nonce",    webdav_st->nonce);
    s      = webdav_digest_put(s, "uri",      path);
@@ -680,10 +693,8 @@ static const char *webdav_get_auth_header(const char *method,
       const char *url)
 {
    webdav_state_t *webdav_st = webdav_state_get_ptr();
-   settings_t     *settings  = config_get_ptr();
 
-   if (   !*settings->arrays.webdav_username
-       && !*settings->arrays.webdav_password)
+   if (!*webdav_set.username && !*webdav_set.password)
       return NULL;
 
    if (webdav_st->basic)
@@ -1012,10 +1023,10 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    const char *auth_header;
    size_t _len                  = 0;
    settings_t        *settings  = config_get_ptr();
-   const char        *url       = settings->arrays.webdav_url;
+   const char        *url       = webdav_set.url;
    webdav_state_t    *webdav_st = webdav_state_get_ptr();
 
-   if (!url || !*url)
+   if (!*url)
       return false;
 
 #ifndef HAVE_SSL
@@ -3010,7 +3021,7 @@ cloud_sync_driver_t cloud_sync_webdav = {
    "webdav", /* ident */
    CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
       | CLOUD_SYNC_DRIVER_FLG_TELLS | CLOUD_SYNC_DRIVER_FLG_FINDS,
-   NULL,
+   webdav_sync_capture,
    webdav_list,
    8 /* the connections that net_http keeps */
 };
