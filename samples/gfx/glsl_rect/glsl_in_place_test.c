@@ -622,7 +622,7 @@ static void test_viewer_colour(void)
    glsl->shader->luts = 1;
    strlcpy(glsl->shader->lut[0].id, "OrigTexture", sizeof(glsl->shader->lut[0].id));
    gl_glsl_viewer_prepare(glsl);
-   CHECK(glsl->viewer.ok && glsl->viewer.count == 1, "HDR viewer variant compiled during preset loading");
+   CHECK(glsl->viewer.ok && glsl->viewer.count == 1, "HDR viewer variant compiled");
    CHECK(glsl->prg[1].id == core, "preparing the viewer keeps the core program");
    texture = make_texture(8, 1, NULL);
    lookup = make_texture(8, 1, NULL);
@@ -707,6 +707,86 @@ static void test_viewer_history(void)
    glDeleteTextures(1, &texture);
    glDeleteTextures(1, &previous);
    free_glsl(glsl);
+}
+
+/* The programs an HDR picture is drawn with come a pass a draw, the
+ * driver's own left bound, and with the load of the next preset */
+static void test_viewer_steps(void)
+{
+   static const char *bad = SHADER_HEAD
+      "void main() { FragColor = textureLod(Texture,vTex,0.0,1); }\n#endif\n";
+   const char *sources[4] = {shader_blur, shader_orig, shader_blur, shader_orig};
+   float rows[12];
+   unsigned i, round;
+   GLint current = 0;
+   hdr_viewer_colour_rows(rows, true, 80, 0);
+   for (round = 0; round < 2; round++)
+   {
+      glsl_shader_data_t *glsl = make_glsl(sources, 4);
+      GLuint core = glsl->prg[1].id;
+      glsl_media_used = 0;
+      glUseProgram(core);
+      CHECK(!glsl->viewer.pass, "a preset is loaded without the viewer's programs");
+      /* passes 1, 2 and 4 read the picture; 3 has its own programs */
+      for (i = 1; i <= 2; i++)
+      {
+         CHECK(!gl_glsl_set_media_colour(glsl, rows) && !glsl->viewer_active
+               && glsl->viewer.count == i, "one of them a draw");
+         glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+         CHECK((GLuint)current == core, "and the program in use stays");
+      }
+      CHECK(glsl_media_used == GLSL_MEDIA_HDR, "an HDR picture was drawn");
+      if (round)
+      {
+         /* the preset goes before they are all there */
+         free_glsl(glsl);
+         continue;
+      }
+      CHECK(gl_glsl_set_media_colour(glsl, rows) && glsl->viewer_active
+            && glsl->viewer.count == 3, "the last one's draw has them");
+      CHECK(gl_glsl_program(glsl, 3)->id == glsl->prg[3].id
+            && gl_glsl_program(glsl, 4)->id != glsl->prg[4].id,
+            "each in its place");
+      gl_glsl_set_media_colour(glsl, NULL);
+      free_glsl(glsl);
+   }
+   {
+      glsl_shader_data_t *glsl = make_glsl(sources, 1);
+      free(glsl->shader->pass[0].source.string.vertex);
+      free(glsl->shader->pass[0].source.string.fragment);
+      glsl->shader->pass[0].source.string.vertex   = strdup(bad);
+      glsl->shader->pass[0].source.string.fragment = strdup(bad);
+      for (i = 0; i < 3; i++)
+         CHECK(!gl_glsl_set_media_colour(glsl, rows) && !glsl->viewer.pass
+               && glsl->viewer_tried, "a pass that can't is not asked again");
+      CHECK(gl_glsl_set_media_colour(glsl, NULL), "and its own programs draw");
+      free_glsl(glsl);
+   }
+   for (round = 0; round < 3; round++)
+   {
+      /* loads after media, without, and of a screen's */
+      struct video_shader *preset = (struct video_shader*)calloc(1, sizeof(*preset));
+      glsl_shader_data_t *g;
+      preset->passes = 1;
+      snprintf(preset->pass[0].source.path, sizeof(preset->pass[0].source.path), "%s", "p.glsl");
+      file_source     = shader_orig;
+      glsl_viewer_hdr = true;
+      glsl_media_used = round == 1 ? 0 : GLSL_MEDIA_HDR;
+      g = (glsl_shader_data_t*)gl_glsl_load_begin("p.glslp",
+            round == 2 ? preset : NULL, round == 2 ? NULL : preset);
+      for (i = 0; i < gl_glsl_load_steps(g); i++)
+         CHECK(gl_glsl_load_step(g, i, NULL), "a step of the load");
+      CHECK(g->viewer.ok == !round, "a preset after HDR pictures comes with theirs");
+      CHECK(glsl_media_used == (round == 2 ? GLSL_MEDIA_HDR : 0),
+            "which the next one does only if one is drawn again");
+      gl_glsl_deinit(g);
+      if (round == 2)
+         free(preset);
+      glsl_viewer_hdr = false;
+      file_source     = NULL;
+   }
+   glsl_media_used = 0;
+   glUseProgram(0);
 }
 
 #include "planar_gpu_cases.h"
@@ -1053,6 +1133,7 @@ int main(int argc,char **argv)
    printf("[glsl_in_place] %s\n", (const char*)glGetString(GL_RENDERER));
 #ifdef GLSL_PLANAR_ORACLE
    test_planar_dependencies();
+   test_planar_steps();
    {unsigned layout,linear,passes,lookups,original;for(original=0;original<2;original++)
     for(lookups=0;lookups<=2;lookups+=2)
     for(passes=1;passes<=3;passes++)
@@ -1069,6 +1150,7 @@ int main(int argc,char **argv)
    {
    test_viewer_colour();
    test_viewer_history();
+   test_viewer_steps();
    test_blur();
    test_orig();
    test_unbound();

@@ -22,11 +22,15 @@
 #include "../video_defines.h"
 
 void gl_glsl_set_context_type(bool core_profile, unsigned major, unsigned minor);
-/* Latched before loading a preset; no viewer compilation on SDR contexts. */
+/* Latched before loading a preset: only for an HDR context can its load
+ * bring what HDR pictures are drawn with. */
 void gl_glsl_set_viewer_hdr(bool enabled);
 
-/* Select a load-time planar variant; NULL restores the source programs and
- * the texture bindings borrowed for the viewer draw. No compilation here. */
+/* Select the preset's programs that read a movie's planes; NULL restores
+ * its own and the texture bindings borrowed for the viewer draw. False
+ * where there are none: they are compiled here, one a call at most, until
+ * all are there, or by the load of a preset that follows one movies were
+ * drawn with. */
 struct gl_planar_sample;
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample);
 

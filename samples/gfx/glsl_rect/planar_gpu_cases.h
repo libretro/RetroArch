@@ -99,6 +99,52 @@ static void test_planar_dependencies(void)
       free_glsl(glsl);free(original);free(first);free(late);
    }
 }
+/* The programs that read a movie's planes come a pass a draw, RGB until
+ * then */
+static void test_planar_steps(void)
+{
+   char *late=fusion_input(fusion_shader,"OrigTexture");
+   const char *src[3];
+   struct gl_planar_sample sample;
+   glsl_shader_data_t *glsl;
+   GLint current=0;
+   unsigned i;
+   GLuint tex=make_texture(1,1,NULL);
+   src[0]=fusion_shader;src[1]=late;src[2]=late;
+   memset(&sample,0,sizeof(sample));
+   for(i=0;i<3;i++)sample.planes[i]=tex;
+   glsl=make_glsl(src,3);
+   glsl->shader->flags |= SHDR_FLAG_MODERN;
+   glsl->shader->feedback_pass=-1;glsl->shader->pass[0].wrap=RARCH_WRAP_EDGE;
+   glsl_media_used=0;
+   glUseProgram(glsl->prg[1].id);
+   for(i=1;i<3;i++)
+   {
+      CHECK(!gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar_active
+            && glsl->planar && glsl->planar->made==i,"one planar program a draw");
+      glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+      CHECK((GLuint)current==glsl->prg[1].id,"the program in use stays");
+   }
+   CHECK(gl_glsl_set_media_planar(glsl,&sample) && glsl->planar_active
+         && glsl->planar->made==3,"the last one's draw has them all");
+   CHECK(gl_glsl_set_media_planar(glsl,NULL) && glsl_media_used==GLSL_MEDIA_PLANES,"a movie was drawn");
+   free_glsl(glsl);
+   /* freed half made, and one that can't, asked for once */
+   src[1]=shader_prev;
+   for(i=2;i<4;i++)
+   {
+      src[2]=late;
+      glsl=make_glsl(src,i==2?1:2);
+      glsl->shader->flags |= SHDR_FLAG_MODERN;
+      glsl->shader->feedback_pass=-1;glsl->shader->pass[0].wrap=RARCH_WRAP_EDGE;
+      if(i==2)glsl->shader->pass[0].mipmap=true;
+      CHECK(!gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar && glsl->planar_tried
+            && !gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar,"a preset that can't keeps RGB");
+      free_glsl(glsl);
+   }
+   glsl_media_used=0;
+   glUseProgram(0);glDeleteTextures(1,&tex);free(late);
+}
 static char *fusion_lookup_shader(void)
 {
    static const char declaration[]="uniform sampler2D LookupA,LookupB;";
