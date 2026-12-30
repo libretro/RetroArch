@@ -3366,6 +3366,22 @@ static void check_home_game_context(ozone_handle_t *ozone)
       CHECK(h->grid && !h->browser.lists && h->browser.filter
             && h->browser.choices[h->browser.filter].kind == OZ_FILTER_FAVORITES,
             "Home Favorites opens filtered All Games even with no playlists");
+      h->return_count = 5;
+      h->return_depth = 3;
+      h->pending_tab = ozone->categories_selection_ptr;
+      h->context.selection = 3;
+      h->active = false;
+      ozone->depth = 3;
+      ozone_home_update(ozone, &rows, config_get_ptr(), VIDEO_SCALE_PACK(800, 600), false);
+      ozone_home_restore_game(ozone);
+      CHECK(!h->active && !h->context.count && h->return_count == 5,
+            "Native game details keep the Home panel suspended");
+      ozone->depth = 1;
+      ozone_home_restore_game(ozone);
+      CHECK(h->active && h->grid && h->browser.filter && !h->return_count
+            && h->context.count == 5 && h->context.selection == 3,
+            "Back restores the selected game action over Favorites");
+      ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
       CHECK(ozone_grid_hit(h, 160, h->browser.zoom_y) == OZ_GRID_FILTER
             && ozone_grid_hit(h, 400, h->browser.zoom_y) == OZ_GRID_ZOOM
             && ozone_grid_hit(h, 640, h->browser.zoom_y) == OZ_GRID_SORT,

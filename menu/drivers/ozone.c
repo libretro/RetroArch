@@ -13031,6 +13031,8 @@ static int ozone_menu_entry_action(
             && !ozone_is_current_entry_settings(new_selection);
       int result = generic_menu_entry_action(userdata, entry_ptr,
             new_selection, new_action);
+      if (ozone->home.return_count && !ozone->home.pending_path)
+         ozone_home_restore_game(ozone);
       if (check_right && menu_st->selection_ptr == new_selection && ozone->home.panes.width)
          ozone_start_cursor_wiggle(ozone, MENU_ACTION_RIGHT);
       return result;
@@ -18271,7 +18273,8 @@ static void ozone_populate_entries(
       return;
 
    ozone->home.active = false;
-   ozone_home_clear(&ozone->home);
+   if (!ozone->home.return_count)
+      ozone_home_clear(&ozone->home);
    if (ozone->core_icons_pending)
    {
       uint32_t *scratch = NULL;

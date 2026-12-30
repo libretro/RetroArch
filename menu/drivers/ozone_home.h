@@ -216,6 +216,9 @@ static void ozone_home_clear(ozone_home_t *h)
 {
    /* Returning from the native manager rebuilds the playlist tiles. */
    bool lists = h->grid && h->browser.lists;
+   if (h->return_count)
+      h->grid = false;
+   h->return_count = h->return_depth = 0;
    h->context.count = 0;
    h->dock_press_time = 0;
    if (h->collection)
@@ -962,6 +965,10 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    gfx_thumbnail_cover_batch_t batch;
    struct image_png_batch png_batch;
    bool initial = !h->active;
+   /* The native action temporarily owns the screen, not the grid. */
+   if (h->return_count && !settings->uints.menu_ozone_main_menu_layout
+         && ozone->categories_selection_ptr == h->pending_tab)
+      return;
    /* Entering the Main Menu tab from the sidebar opens its list.
     * Keep that choice across tab changes until an explicit return Home. */
    if (settings->uints.menu_ozone_main_menu_layout)
@@ -1273,6 +1280,27 @@ static void ozone_home_cancel_pending(ozone_home_t *h)
    h->pending_path = NULL;
 }
 
+/* A game action uses its native playlist tab and action list behind
+ * the Home panel. Keep the catalog, filters and tile alive across both
+ * pushes. Only unwind the hidden list after the visible child closes. */
+static void ozone_home_restore_game(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   struct menu_state *menu = menu_state_get_ptr();
+   if (!h->return_count || ozone->depth >= h->return_depth)
+      return;
+   if (ozone->depth == 2)
+      menu_entries_pop_stack(&menu->selection_ptr, 0, false);
+   ozone_home_cancel_pending(h);
+   ozone_home_return(ozone);
+   ozone->categories_active_idx_old = ozone->categories_selection_ptr;
+   h->context.count = h->return_count;
+   h->return_count = h->return_depth = 0;
+   h->context.pointer = h->pointer_pos = ozone->pointer.pos;
+   h->context.press = h->press = -1;
+   h->active = true;
+}
+
 /* Only invoke actions offered by the real submenu for this entry. */
 static int ozone_home_native_action(ozone_handle_t *ozone, enum msg_hash_enums action)
 {
@@ -1321,7 +1349,10 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
       free(game_path);
    }
    if (row >= rows->size)
+   {
+      ozone_home_restore_game(ozone);
       return 0;
+   }
    menu->selection_ptr = row;
    ozone_selection_changed(ozone, false);
    MENU_ENTRY_INITIALIZE(entry);
@@ -1332,7 +1363,13 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
    {
       int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
       if (!ret && (id == OZ_HOME_RECENT || id == OZ_HOME_RESUME))
-         return ozone_home_native_action(ozone, action);
+         ret = ozone_home_native_action(ozone, action);
+      if (ozone->home.return_count)
+      {
+         if (ozone->depth > 2)
+            ozone->home.return_depth = 3;
+         ozone_home_restore_game(ozone);
+      }
       return ret;
    }
 }
@@ -1480,8 +1517,15 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
       return 0;
    }
    h->active = false;
-   ozone_home_clear(h);
-   if (h->grid)
+   if (id == OZ_HOME_RECENT && h->context.count && action != MENU_ENUM_LABEL_RUN)
+   {
+      h->return_count = h->context.count;
+      h->return_depth = 2;
+      h->context.count = 0;
+   }
+   else
+      ozone_home_clear(h);
+   if (h->grid && !h->return_count)
    {
       h->grid = false;
       h->tile = h->saved_tile;
@@ -1524,14 +1568,15 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
          if (tab < 0)
          {
             free(game_path);
+            ozone_home_restore_game(ozone);
             return 0;
          }
+         h->pending_tab = (unsigned)tab;
          ozone_sidebar_goto(ozone, (unsigned)tab);
          ozone->categories_active_idx_old = ozone->categories_selection_ptr;
          if (game_path && playlist_init_cached_pending())
          {
             h->pending_path = game_path;
-            h->pending_tab = (unsigned)tab;
             h->pending_action = action;
             return 0;
          }
@@ -1697,7 +1742,8 @@ static int ozone_home_context_input(ozone_handle_t *ozone, enum menu_action acti
    else if (action == MENU_ACTION_OK)
    {
       unsigned item = p->items[p->selection];
-      p->count = 0;
+      if (item >= OZ_LIST_OPEN || item == OZ_GAME_BACK)
+         p->count = 0;
       if (item >= OZ_LIST_OPEN)
          return ozone_home_playlist_action(ozone, item);
       if (item != OZ_GAME_BACK)
