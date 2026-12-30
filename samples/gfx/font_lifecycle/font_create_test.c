@@ -286,6 +286,17 @@ int main(void)
          "missing language asset falls back without system substitution");
    if (ok)
       drv->free(handle);
+   ok = font_renderer_create_default(&drv, &handle,
+         "/assets/glui/font.ttf", 25, FONT_ATLAS_FORMAT_A8);
+   CHECK(ok, "missing MaterialUI font uses strokes");
+   if (ok)
+   {
+      struct font_line_metrics *m = NULL;
+      drv->get_line_metrics(handle, &m);
+      CHECK(m && m->height == 37 && m->ascender == 27 && m->descender == 8,
+            "MaterialUI fallback preserves list spacing");
+      drv->free(handle);
+   }
    {
       unsigned regular = fallback_ink("/ozone/regular.ttf");
       unsigned title   = fallback_ink("/ozone/bold.ttf");

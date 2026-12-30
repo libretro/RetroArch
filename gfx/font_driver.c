@@ -1708,9 +1708,16 @@ int font_renderer_create_with_preload(
    };
    unsigned i;
 #if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
-   /* Remember Ozone's title weight before a missing font request is
-    * reduced to the file-free path. Never override a real face index. */
-   bool bold = font_path && !strcmp(path_basename(font_path), "bold.ttf");
+   /* Preserve the requested menu face before a failed lookup clears
+    * the path. Only apply these hints to file-free strokes. */
+   const char *base = font_path ? path_basename(font_path) : NULL;
+   unsigned fallback_face = 0;
+   if (base && !strcmp(base, "bold.ttf"))
+      fallback_face = FONT_DRIVER_STROKE_BOLD_FACE;
+   else if (base && !strcmp(base, "font.ttf") && base - font_path >= 5
+         && !memcmp(base - 5, "glui", 4)
+         && (base - font_path == 5 || PATH_CHAR_IS_SLASH(base[-6])))
+      fallback_face = FONT_DRIVER_STROKE_GLUI_FACE;
 #endif
 
    for (i = 0; font_backends[i]; i++)
@@ -1783,8 +1790,8 @@ int font_renderer_create_with_preload(
       }
 
 #if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
-      if (!entry && bold && font_backends[i] == &stb_font_rasterizer)
-         face = FONT_DRIVER_STROKE_BOLD_FACE;
+      if (!entry && fallback_face && font_backends[i] == &stb_font_rasterizer)
+         face = fallback_face;
 #endif
       if ((f = font_backends[i]->init(data, (size_t)len, entry, face,
                   (float)font_size)))
