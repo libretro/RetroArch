@@ -262,6 +262,7 @@ struct vk_texture
 {
    VkDeviceSize memory_size;     /* uint64_t alignment */
    uint64_t planar_draw_serial;
+   retro_time_t planar_since;    /* vulkan_media_planes_come() */
    unsigned *mask_refs;
 
    struct vk_texture *media_owner;
@@ -26551,6 +26552,27 @@ static void vulkan_media_history_release(void *owner)
    ((struct vk_texture*)owner)->history_refs--;
 }
 
+/* A movie drawn first by a chain that reads its planes still holds a
+ * converted frame: the next one comes as planes. Until then, or for as
+ * long as a movie that plays takes to bring it, no chain is made to read
+ * the converted one. */
+#define VK_MEDIA_PLANES_WAIT_USEC 200000
+
+static bool vulkan_media_planes_come(vk_t *vk, struct vk_texture *texture,
+      bool sdr)
+{
+   retro_time_t now;
+   if (     vk->media_shader_tried[sdr ? 1 : 0]
+         || vk->context->current_frame_index >= 64
+         || (     texture->planar_atlas && texture->planar_atlas->tried
+               && !texture->planar_atlas->ready))
+      return false;
+   now = cpu_features_get_time_usec();
+   if (!texture->planar_since)
+      texture->planar_since = now;
+   return now - texture->planar_since < VK_MEDIA_PLANES_WAIT_USEC;
+}
+
 static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
       unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims)
 {
@@ -26582,10 +26604,19 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    }
    else
    {
-      if (chain) texture->planar_draw_serial = vk->media_submit_serial + 1;
+      if (chain)
+      {
+         texture->planar_draw_serial = vk->media_submit_serial + 1;
+         if (vulkan_media_planes_come(vk, texture, sdr))
+            return false;
+      }
       chain = vulkan_media_chain(vk, sdr ? 1 : 0, &waits);
    }
-   if (planar) texture->planar_draw_serial = vk->media_submit_serial + 1;
+   if (planar)
+   {
+      texture->planar_draw_serial = vk->media_submit_serial + 1;
+      texture->planar_since       = 0;
+   }
    if (!chain || !(sdr ? vk->bloom.keep_sdr_pass : vk->keep_render_pass))
       return false;
    saved_vp = vk->vk_vp;

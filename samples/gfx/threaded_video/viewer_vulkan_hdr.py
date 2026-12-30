@@ -14,6 +14,8 @@ def extract(signature):
     start = source.index(signature)
     return source[start:source.index("\n}\n", start) + 3]
 
+function = extract("static bool vulkan_media_planes_come(") + function
+
 lifetime = "\n".join(extract(signature) for signature in (
     "static void vulkan_destroy_texture(",
     "static void vulkan_media_history_retain(",
@@ -48,6 +50,8 @@ fixture = r'''
 typedef struct { float x,y,width,height,minDepth,maxDepth; } VkViewport;
 typedef struct { struct { int x,y; } offset; struct { unsigned width,height; } extent; } VkRect2D;
 typedef struct { unsigned sType,renderPass,framebuffer; VkRect2D renderArea; } VkRenderPassBeginInfo;
+typedef int64_t retro_time_t;
+#define VK_MEDIA_PLANES_WAIT_USEC 200000
 typedef unsigned VkDevice;
 typedef unsigned VkFence;
 #define VULKAN_TEXTURE_STREAMED 1
@@ -64,11 +68,12 @@ struct vk_texture {
    struct vk_texture *media_owner;
    struct vk_planar_atlas *planar_atlas;
    uint64_t planar_draw_serial;
+   retro_time_t planar_since;
    bool immutable,planar_source;
    mpsc_stack_node_t park;
 };
 struct vk_planar_atlas_slot { struct vk_texture texture; uint64_t readers,serial,layout_serial; VkFence conversion; };
-struct vk_planar_atlas { struct vk_planar_atlas_slot slots[4]; unsigned current; bool pending; };
+struct vk_planar_atlas { struct vk_planar_atlas_slot slots[4]; unsigned current; bool pending,tried,ready; };
 struct vulkan_filter_chain_texture { unsigned image,view,dims,layout; };
 #define VK_IMAGE_LAYOUT_GENERAL 1
 typedef struct { unsigned image, hdr, metadata; float aspect; float rows[12]; void *owner; unsigned lease_view; void (*release)(void *); } vulkan_filter_chain_t;
@@ -81,7 +86,7 @@ typedef struct {
    gfx_media_history_t media_history[2];
    uintptr_t media_history_texture[2], media_last_texture;
    unsigned flags,keep_render_pass,cmd,media_shader_frame;
-   bool media_shader_enabled;
+   bool media_shader_enabled,media_shader_tried[2];
    vulkan_filter_chain_t *media_shader_chain[2],*media_planar_chain[2];
    struct { unsigned keep_sdr_pass; struct image *target; } bloom;
    struct context *context;
@@ -117,6 +122,8 @@ static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *c,unsigned cmd)
 static void vkCmdBeginRenderPass(unsigned cmd,const VkRenderPassBeginInfo *r,unsigned mode) { (void)cmd;(void)mode;assert(r->framebuffer==4);begun++; }
 static void vkCmdEndRenderPass(unsigned cmd) { (void)cmd;ended++; }
 static bool chain_waits;
+static retro_time_t now_usec=1;
+static retro_time_t cpu_features_get_time_usec(void) { return now_usec; }
 static vulkan_filter_chain_t *vulkan_media_chain(vk_t *v,unsigned kind,bool *waits)
 {
    if((*waits=chain_waits))return NULL;
@@ -242,6 +249,29 @@ int main(void)
          VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
       assert(atlas.slots[2].layout_serial==51 && atlas.slots[2].serial==53);
       assert(!planar_chain.owner);
+      /* Planes are on their way: no RGB chain is asked for until they
+       * are late, or can't come, and one that is there draws */
+      atlas.pending=false;v.media_submit_serial=60;
+      v.media_shader_tried[0]=false;ended=offscreen=0;
+      assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(texture.planar_draw_serial==61 && !ended && !offscreen);
+      atlas.tried=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      atlas.ready=true;v.media_shader_tried[0]=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      v.media_shader_tried[0]=false;now_usec+=VK_MEDIA_PLANES_WAIT_USEC-1;
+      assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      now_usec++;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      atlas.pending=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(!texture.planar_since);
       texture.planar_atlas=NULL;
    }
    puts("PASS: direct planar slot/logical dimensions/reader retirement, original texture/HDR input, immutable history lease, unload deferral and level-zero allocation failure");
