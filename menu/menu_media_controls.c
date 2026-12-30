@@ -1837,7 +1837,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
-         radius = view->image || (!active && !focused)
+         radius = view->image || MEDIA_SHAPE(GFX_MEDIA_STYLE(view->layout, i))
+               || (!active && !focused)
                ? menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), &fill) : 0;
          if (view->layout.image_selected && i < 8 && (view->layout.image_hidden_buttons & (1u << i)))
          {

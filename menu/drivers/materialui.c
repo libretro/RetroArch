@@ -13621,7 +13621,8 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    materialui_draw_indicator(mui, disp, userdata, dims,
          button->x + inset, button->y + inset,
          button->w - 2*inset, button->h - 2*inset,
-         (GFX_MEDIA_STYLE(view->layout, index) & 0xf00) ? MAX(0, menu_media_radius(GFX_MEDIA_STYLE(view->layout, index), button) - inset) :
+         (GFX_MEDIA_STYLE(view->layout, index) & 0x3f00)
+         ? MAX(0, menu_media_radius(GFX_MEDIA_STYLE(view->layout, index), button) - inset) :
          (size - 2*inset) * MUI_CORNER / MUI_MASK_SIZE, fill);
    if (!accent)
    {

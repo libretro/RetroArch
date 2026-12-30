@@ -186,6 +186,15 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
+/* Local appearance bits 12-13 select the footprint. The shared style
+ * uses those bits for panel opacity, so only decode them from local data. */
+enum gfx_media_shape
+{
+   MEDIA_SHAPE_DEFAULT, MEDIA_SHAPE_ROUNDED, MEDIA_SHAPE_SQUARE, MEDIA_SHAPE_CIRCLE
+};
+#define MEDIA_SHAPE(style) (((style) >> 12) & 3)
+void gfx_media_place_button(gfx_media_rect_t *rect, unsigned value,
+      int width, int height, unsigned appearance);
 unsigned gfx_media_button_style(unsigned shared, unsigned local);
 void gfx_media_place(gfx_media_rect_t *rect, unsigned value, int width, int height);
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,

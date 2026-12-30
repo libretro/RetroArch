@@ -6988,17 +6988,21 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      if (!focused && !active && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff))
+      if ((!focused && !active && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff))
+            || MEDIA_SHAPE(GFX_MEDIA_STYLE(view->layout, i)))
       {
          uint32_t bg = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
+         unsigned pixel = active ? (focused ? rgui->colors.normal_color :
+               rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
+               : argb32_to_pixel_platform_format(bg);
          int radius = menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), button);
          int j;
-         for (j = 0; (bg >> 24) && j < button->h; j++)
+         for (j = 0; (active || focused || (bg >> 24)) && j < button->h; j++)
          {
             int edge = MIN(j, button->h-1-j);
             int dx = edge < radius ? menu_media_inset(radius, edge) : 0;
             rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-                  button->x+dx, button->y+j, button->w-2*dx, 1, argb32_to_pixel_platform_format(bg));
+                  button->x+dx, button->y+j, button->w-2*dx, 1, pixel);
          }
       }
       else

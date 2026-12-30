@@ -5,10 +5,10 @@
 #define MEDIA_EDIT_DRAG   (1 << 17)
 #define MEDIA_EDIT_SNAP   (1 << 18)
 #define MEDIA_EDIT_SLOT_MASK (MEDIA_SLOT_LIMIT - 1)
-#define MEDIA_EDIT_PROPERTY(p) ((p) << 12)
-#define MEDIA_EDIT_PROP_MASK MEDIA_EDIT_PROPERTY(15)
+#define MEDIA_EDIT_PROPERTY(p) ((p) << 19)
+#define MEDIA_EDIT_PROP_MASK MEDIA_EDIT_PROPERTY(31)
 #define MEDIA_EDIT_SLOT(v) ((v) & MEDIA_EDIT_SLOT_MASK)
-#define MEDIA_EDIT_PROP(v) (((v) >> 12) & 15)
+#define MEDIA_EDIT_PROP(v) (((v) >> 19) & 31)
 #define MEDIA_HISTORY_SIZE 32
 #define MEDIA_PAGE_SIZE 32
 struct media_element
@@ -170,7 +170,7 @@ static bool media_edit_open(settings_t *s)
    for (i = 0; i < MEDIA_SLOT_COUNT; i++)
    {
       retro_atomic_store_release_int(&media_element(i)->placement, s ? s->uints.media_control_layout[i] & 0x7fffffff : 0);
-      retro_atomic_store_release_int(&media_element(i)->appearance, s ? s->uints.media_control_appearance[i] & 0xfff : 0);
+      retro_atomic_store_release_int(&media_element(i)->appearance, s ? s->uints.media_control_appearance[i] & MEDIA_APPEARANCE_MASK : 0);
    }
    for (i = 0; i < MEDIA_SHORTCUTS; i++)
    {
@@ -281,7 +281,11 @@ static gfx_media_rect_t media_edit_rect(const gfx_media_layout_t *l,
    }
    else
       r = l->buttons[slot];
-   gfx_media_place(&r, value, w, h);
+   if (slot < MEDIA_SLOT_TIMELINE || slot >= MEDIA_SLOT_SHORTCUT)
+      gfx_media_place_button(&r, value, w, h,
+            retro_atomic_load_acquire_int(&media_element(slot)->appearance));
+   else
+      gfx_media_place(&r, value, w, h);
    return r;
 }
 
@@ -347,7 +351,7 @@ static void media_edit_move(int state, int x, int y, int w, int h)
 
 enum media_property
 {
-   MP_WIDTH, MP_HEIGHT, MP_X, MP_Y, MP_GROUP, MP_SNAP, MP_COLOR,
+   MP_WIDTH, MP_HEIGHT, MP_X, MP_Y, MP_GROUP, MP_SNAP, MP_SHAPE, MP_COLOR,
    MP_OPACITY, MP_RADIUS, MP_PANEL, MP_ALL_COLOR, MP_ALL_OPACITY, MP_ALL_RADIUS,
    MP_RESET, MP_ACTION, MP_INTERVAL, MP_COUNT
 };
@@ -633,7 +637,7 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          if (hit >= MEDIA_SLOT_SHORTCUT && hit != slot)
             state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_ACTION);
          else if (hit >= MEDIA_SLOT_TIMELINE && hit < MEDIA_SLOT_SHORTCUT &&
-               prop >= MP_COLOR && prop <= MP_RADIUS)
+               prop >= MP_SHAPE && prop <= MP_RADIUS)
             state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_PANEL);
          else if (hit < MEDIA_SLOT_SHORTCUT && prop >= MP_ACTION)
             state &= ~MEDIA_EDIT_PROP_MASK;
@@ -645,6 +649,14 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
    {
       *focus = (y-first)/row;
       *action = x < w/2 ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT;
+   }
+   if (*action == MENU_ACTION_SCROLL_END &&
+         (slot < MEDIA_SLOT_TIMELINE || slot >= MEDIA_SLOT_SHORTCUT))
+   {
+      prop = MP_SHAPE;
+      state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(prop);
+      *focus = 2;
+      *action = MENU_ACTION_RIGHT;
    }
    if (*action == MENU_ACTION_CANCEL || *action == MENU_ACTION_START)
       return false;
@@ -663,7 +675,7 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          if (next >= MEDIA_SLOT_SHORTCUT && (slot < MEDIA_SLOT_SHORTCUT || prop == MP_INTERVAL))
             state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_ACTION);
          else if (next >= MEDIA_SLOT_TIMELINE && next < MEDIA_SLOT_SHORTCUT &&
-               prop >= MP_COLOR && prop <= MP_RADIUS)
+               prop >= MP_SHAPE && prop <= MP_RADIUS)
             state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_PANEL);
          else if (next < MEDIA_SLOT_SHORTCUT && prop >= MP_ACTION)
             state &= ~MEDIA_EDIT_PROP_MASK;
@@ -679,7 +691,7 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          }
          prop = (prop + count + step) % count;
          if (slot >= MEDIA_SLOT_TIMELINE && slot < MEDIA_SLOT_SHORTCUT &&
-               prop >= MP_COLOR && prop <= MP_RADIUS)
+               prop >= MP_SHAPE && prop <= MP_RADIUS)
             prop = step < 0 ? MP_SNAP : MP_PANEL;
          state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(prop);
       }
@@ -703,6 +715,13 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
             value = (20 << 18) | (20 << 24) | (128 * (slot == MEDIA_SLOT_TRACK ? 1 : slot-6)) | (base.top ? 340 : 160) << 9;
          else
             value ^= MEDIA_SLOT_HIDDEN;
+      }
+      else if (prop == MP_SHAPE)
+      {
+         retro_atomic_int_t *field = &media_element(slot)->appearance;
+         unsigned look = retro_atomic_load_acquire_int(field);
+         unsigned shape = (MEDIA_SHAPE(look) + 4 + step) % 4;
+         retro_atomic_store_release_int(field, (look & 0xfff) | (shape << 12));
       }
       else if (prop == MP_GROUP)
          retro_atomic_store_release_int(&media_element(slot)->group, !media_grouped(slot));
@@ -777,6 +796,7 @@ static void media_edit_label(char *text, size_t len, int row, int state)
       MSG_MEDIA_LAYOUT_VERTICAL,
       MSG_MEDIA_LAYOUT_MOVE_AS_GROUP,
       MSG_MEDIA_LAYOUT_SNAP_TO_GRID,
+      MSG_OVERLAY_EDIT_SHAPE,
       MSG_MEDIA_LAYOUT_BUTTON_COLOR,
       MSG_MEDIA_LAYOUT_BUTTON_OPACITY,
       MSG_MEDIA_LAYOUT_CORNER_RADIUS,
@@ -811,12 +831,23 @@ static void media_edit_label(char *text, size_t len, int row, int state)
    else if (row == 1 && prop >= MP_ALL_COLOR && prop <= MP_ALL_RADIUS)
       snprintf(text, len, "%s - %s", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_ALL),
             msg_hash_to_str(properties[prop]));
+   else if (row == 1 && prop == MP_SHAPE)
+      snprintf(text, len, "%s (R3)", msg_hash_to_str(MSG_OVERLAY_EDIT_SHAPE));
    else if (row == 1)
       name = msg_hash_to_str(properties[prop]);
    else if (row == 3)
       name = (value & MEDIA_SLOT_HIDDEN) || (!value && optional) ? msg_hash_to_str(MSG_MEDIA_LAYOUT_ADD) : msg_hash_to_str(MSG_MEDIA_LAYOUT_REMOVE);
    else if (row == 4)
       name = msg_hash_to_str(MSG_MEDIA_LAYOUT_BACK);
+   else if (prop == MP_SHAPE)
+   {
+      static const enum msg_hash_enums shapes[] = {
+         MSG_MEDIA_LAYOUT_DEFAULT, MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
+         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE, MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE
+      };
+      unsigned look = retro_atomic_load_acquire_int(&media_element(slot)->appearance);
+      name = msg_hash_to_str(shapes[MEDIA_SHAPE(look)]);
+   }
    else if (prop == MP_ACTION)
       name = msg_hash_to_str(names[media_edit_binding(slot) & 15]);
    else if (prop == MP_INTERVAL)

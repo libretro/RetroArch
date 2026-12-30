@@ -9006,7 +9006,7 @@ static void config_media_shortcuts_load(config_file_t *conf, settings_t *setting
          items[i].binding = 0;
       snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
       config_get_uint(conf, key, &items[i].appearance);
-      items[i].appearance &= 0xfff;
+      items[i].appearance &= MEDIA_APPEARANCE_MASK;
    }
    free(settings->media_extra);
    settings->media_extra = items;

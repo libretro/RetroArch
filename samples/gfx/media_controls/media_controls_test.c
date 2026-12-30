@@ -3707,7 +3707,10 @@ static void edit_context(void)
             edit_rect, edit_bitmap_label, edit_bitmap_span));
    CHECK(labels >= 17);
    CHECK(media_column_width(320, 16) * 6 >= 18 * 8);
-   retro_atomic_store_release_int(&media_element(2)->appearance, 0x512);
+   retro_atomic_store_release_int(&media_element(2)->appearance, 0x3512);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.buttons[2].w == media_demo.layout.buttons[2].h);
+   CHECK(MEDIA_SHAPE(media_demo.layout.button_style[2]) == MEDIA_SHAPE_CIRCLE);
    source = media_demo.layout.buttons[2];
    draft = retro_atomic_load_acquire_int(&widget_anchor);
    media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
@@ -3722,7 +3725,8 @@ static void edit_context(void)
    state = retro_atomic_load_acquire_int(&media_edit_view);
    CHECK(!(state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT);
    CHECK(media_edit_binding(MEDIA_SLOT_SHORTCUT) == MEDIA_SLOT_FORWARD);
-   CHECK(retro_atomic_load_acquire_int(&media_element(MEDIA_SLOT_SHORTCUT)->appearance) == 0x512);
+   CHECK(retro_atomic_load_acquire_int(&media_element(MEDIA_SLOT_SHORTCUT)->appearance) == 0x3512);
+   CHECK(MEDIA_SHAPE(media_demo.layout.button_style[7]) == MEDIA_SHAPE_CIRCLE);
    source = media_demo.layout.buttons[7];
    /* The first mouse poll already sees the destination. */
    menu_media_placement_press(VIDEO_POS_PACK(source.x+3, source.y+3));
@@ -3835,11 +3839,35 @@ static void edit_extra_controls(void)
    CHECK(media_demo.layout.button_style[index] == 0x320);
    CHECK(media_demo.layout.button_style[0] == 0x321);
    CHECK(gfx_media_button_style(0x321, 0x5b0) == 0x4a1);
-   edit_pointer(610, 15, true);
-   CHECK(test_settings.uints.media_control_appearance[last] == 1);
-   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   /* R3 selects Shape, then touch and mouse advance the same value. */
+   media_placement_input(MENU_ACTION_SCROLL_END, 640, 480, false, 0,
+         retro_atomic_load_acquire_int(&widget_anchor), 1234, false, false, false);
+   edit_pointer(0, 0, false);
+   CHECK(MEDIA_EDIT_PROP(retro_atomic_load_acquire_int(&media_edit_view)) == MP_SHAPE);
+   CHECK(media_demo.layout.button_style[index] == 0x1520);
+   media_placement_input(MENU_ACTION_SCROLL_UP, 640, 480, false, 0,
+         retro_atomic_load_acquire_int(&widget_anchor), 1234, false, false, false);
    edit_pointer(0, 0, false);
    CHECK(media_demo.layout.button_style[index] == 0x320);
+   media_placement_input(MENU_ACTION_SCROLL_DOWN, 640, 480, false, 0,
+         retro_atomic_load_acquire_int(&widget_anchor), 1234, false, false, false);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0x1520);
+   edit_pointer(420, first+80, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0x2020);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, true,
+         VIDEO_POS_PACK(420, first+80), retro_atomic_load_acquire_int(&widget_anchor),
+         1234, true, false, false);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0x3a20);
+   CHECK(media_demo.layout.buttons[index].w == media_demo.layout.buttons[index].h);
+   CHECK(media_demo.layout.button_style[0] == 0x321);
+   edit_pointer(610, 15, true);
+   CHECK(test_settings.uints.media_control_appearance[last] == 0x3001);
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0x3a20);
    button = media_demo.layout.buttons[index];
    media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
          VIDEO_POS_PACK(button.x+2,button.y+2), retro_atomic_load_acquire_int(&widget_anchor),
@@ -3852,7 +3880,7 @@ static void edit_extra_controls(void)
    edit_pointer(0, 0, false);
    CHECK(media_edit_spare() == last && !retro_atomic_load_acquire_int(&media_element(last)->appearance));
    edit_pointer(10, 15, true);
-   CHECK(test_settings.uints.media_control_appearance[last] == 1);
+   CHECK(test_settings.uints.media_control_appearance[last] == 0x3001);
    memset(&test_settings, 0, sizeof(test_settings));
 }
 

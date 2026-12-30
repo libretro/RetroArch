@@ -600,16 +600,45 @@ void gfx_media_place(gfx_media_rect_t *r, unsigned value, int w, int h)
    }
 }
 
+void gfx_media_place_button(gfx_media_rect_t *r, unsigned value,
+      int w, int h, unsigned appearance)
+{
+   gfx_media_place(r, value, w, h);
+   if (MEDIA_SHAPE(appearance) && r->w && r->h)
+   {
+      int side = MIN(r->w, r->h);
+      if (((value >> 18) & 63) && ((value >> 24) & 63))
+      {
+         /* A dragged button uses all available travel at its new size. */
+         r->x = ((w - side) * (int)(value & 511) + 255) / 511;
+         r->y = ((h - side) * (int)((value >> 9) & 511) + 255) / 511;
+      }
+      else
+      {
+         r->x += (r->w - side) / 2;
+         r->y += (r->h - side) / 2;
+      }
+      r->w = r->h = side;
+   }
+}
+
 /* Each local nibble is zero for inheritance, otherwise value + 1.
  * Keep independent fields so a color override still follows global opacity. */
 unsigned gfx_media_button_style(unsigned shared, unsigned local)
 {
+   unsigned shape = MEDIA_SHAPE(local);
    unsigned shift;
    for (shift = 0; shift < 12 && local; shift += 4, local >>= 4)
    {
       unsigned field = local & 15;
       if (field && field <= (shift ? 11u : 8u))
          shared = (shared & ~(15u << shift)) | ((field-1) << shift);
+   }
+   if (shape)
+   {
+      unsigned radius = shape == MEDIA_SHAPE_CIRCLE ? 10 :
+            shape == MEDIA_SHAPE_ROUNDED ? 5 : 0;
+      return (shape << 12) | (radius << 8) | (shared & 255);
    }
    return shared & 0xfff;
 }
@@ -648,10 +677,9 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       native[slot] = (unsigned char)i;
       l->button_style[i] = (unsigned short)gfx_media_button_style(t->style, t->appearance[slot]);
       if (t->placement[slot])
-      {
          l->custom = true;
-         gfx_media_place(&l->buttons[i], t->placement[slot], w, h);
-      }
+      gfx_media_place_button(&l->buttons[i], t->placement[slot], w, h,
+            t->appearance[slot]);
    }
    if (t->extra)
       l->extra = gfx_media_reserve(t->extra_buffer, t->extra_count);
@@ -681,9 +709,9 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       r->h = l->unit;
       r->x = (w-r->w) / 2;
       r->y = (h-r->h) / 2;
-      gfx_media_place(r, value, w, h);
       style = gfx_media_button_style(t->style,
             item ? item->appearance : t->appearance[MEDIA_SLOT_SHORTCUT+i]);
+      gfx_media_place_button(r, value, w, h, style);
       if (seconds > 600)
          seconds = 0;
       if (item)
