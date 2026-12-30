@@ -90,8 +90,9 @@ static bool winmm_midi_queue_write(winmm_midi_queue_t *q, const midi_event_t *ev
    int rd_idx            = q->rd_idx;
    midi_event_t *dest_ev = NULL;
 
+   /* One slot stays free: a full queue would look like an empty one. */
    if (q->wr_idx >= rd_idx)
-      wr_avail = WINMM_MIDI_BUF_LEN - q->wr_idx + rd_idx;
+      wr_avail = WINMM_MIDI_BUF_LEN - q->wr_idx + rd_idx - 1;
    else
       wr_avail = rd_idx - q->wr_idx - 1;
 
@@ -104,10 +105,10 @@ static bool winmm_midi_queue_write(winmm_midi_queue_t *q, const midi_event_t *ev
    }
 
    dest_ev = &q->events[q->wr_idx];
-   if (ev->data_size > 4)
+   if (!ev->data_size || ev->data_size > 4)
    {
 #ifdef DEBUG
-      RARCH_ERR("[MIDI] Input queue write failed (event too big).\n");
+      RARCH_ERR("[MIDI] Input queue write failed (no message, or too big).\n");
 #endif
       return false;
    }
@@ -340,12 +341,12 @@ static bool winmm_midi_write_short_event(winmm_midi_buffer_t *buf,
 static bool winmm_midi_write_long_event(winmm_midi_buffer_t *buf,
       const uint8_t *data, size_t data_size, DWORD delta_time)
 {
-   DWORD i = buf->header.dwBytesRecorded / sizeof(DWORD);
+   DWORD i       = buf->header.dwBytesRecorded / sizeof(DWORD);
+   /* The event says how long the message is; the next one starts at a
+    * whole DWORD all the same. */
+   size_t padded = (data_size + (sizeof(DWORD) - 1)) & ~(sizeof(DWORD) - 1);
 
-   /* data size has to be DWORD aligned */
-   data_size = (data_size + (sizeof(DWORD) - 1)) & ~(sizeof(DWORD) - 1);
-
-   if (buf->header.dwBytesRecorded + sizeof(DWORD) * 3 + data_size >
+   if (buf->header.dwBytesRecorded + sizeof(DWORD) * 3 + padded >
          sizeof(DWORD) * WINMM_MIDI_BUF_LEN)
       return false;
 
@@ -353,8 +354,9 @@ static bool winmm_midi_write_long_event(winmm_midi_buffer_t *buf,
    buf->data[i++] = 0;
    buf->data[i++] = MEVT_F_LONG | MEVT_LONGMSG << 24 | (DWORD)data_size;
 
+   memset((uint8_t*)&buf->data[i] + data_size, 0, padded - data_size);
    memcpy(&buf->data[i], data, data_size);
-   buf->header.dwBytesRecorded += sizeof(DWORD) * 3 + data_size;
+   buf->header.dwBytesRecorded += (DWORD)(sizeof(DWORD) * 3 + padded);
 
    return true;
 }
@@ -483,6 +485,8 @@ static void winmm_midi_free(void *p)
 
    if (d->out_dev)
    {
+      /* Hands back the buffers still queued: they are in d. */
+      midiStreamStop(d->out_dev);
       winmm_midi_free_output_buffers(d->out_dev, d->out_bufs);
       midiStreamClose(d->out_dev);
    }
@@ -545,8 +549,13 @@ static bool winmm_midi_set_output(void *p, const char *output)
    if (d->out_dev)
    {
       MMRESULT mmr;
-      if (!winmm_midi_init_output_buffers(d->out_dev, d->out_bufs))
+      if (     !winmm_midi_init_clock(d->out_dev, &d->tick_dur)
+            || !winmm_midi_init_output_buffers(d->out_dev, d->out_bufs))
+      {
+         midiStreamClose(d->out_dev);
+         d->out_dev = NULL;
          return false;
+      }
 
       d->out_buf_idx = 0;
 
@@ -573,6 +582,9 @@ static bool winmm_midi_write(void *p, const midi_event_t *event)
    winmm_midi_t *d          = (winmm_midi_t*)p;
    winmm_midi_buffer_t *buf = &d->out_bufs[d->out_buf_idx];
    DWORD delta_time;
+
+   if (!d->out_dev)
+      return false;
 
    if (buf->header.dwFlags & MHDR_INQUEUE)
       return false;

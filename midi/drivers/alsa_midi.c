@@ -21,6 +21,9 @@
 #include "../midi_driver.h"
 #include "../../verbosity.h"
 
+/* A port number is unsigned, and no port of ours is this one. */
+#define ALSA_MIDI_NO_PORT 0xFF
+
 typedef struct
 {
    snd_seq_t *seq;
@@ -165,25 +168,41 @@ static void alsa_midi_free(void *p)
    }
 }
 
+static void alsa_midi_close_input(alsa_midi_t *d)
+{
+   if (d->in_dest.port != ALSA_MIDI_NO_PORT)
+      snd_seq_delete_simple_port(d->seq, d->in_dest.port);
+   d->in_dest.port = ALSA_MIDI_NO_PORT;
+}
+
+static void alsa_midi_close_output(alsa_midi_t *d)
+{
+   if (d->out_queue >= 0)
+   {
+      snd_seq_stop_queue(d->seq, d->out_queue, NULL);
+      snd_seq_free_queue(d->seq, d->out_queue);
+   }
+   if (d->out_src.port != ALSA_MIDI_NO_PORT)
+      snd_seq_delete_simple_port(d->seq, d->out_src.port);
+   d->out_queue    = -1;
+   d->out_src.port = ALSA_MIDI_NO_PORT;
+}
+
 static bool alsa_midi_set_input(void *p, const char *input)
 {
    int r;
+   snd_seq_addr_t in, in_dest;
    snd_seq_port_subscribe_t *sub;
    alsa_midi_t *d = (alsa_midi_t*)p;
 
    if (!input)
    {
-      if (d->in_dest.port >= 0)
-      {
-         snd_seq_delete_simple_port(d->seq, d->in_dest.port);
-         d->in_dest.port = -1;
-      }
-
+      alsa_midi_close_input(d);
       return true;
    }
 
    if (!alsa_midi_get_port(d->seq, input, SND_SEQ_PORT_CAP_READ |
-         SND_SEQ_PORT_CAP_SUBS_READ, &d->in))
+         SND_SEQ_PORT_CAP_SUBS_READ, &in))
       return false;
 
    r = snd_seq_create_simple_port(d->seq, "in", SND_SEQ_PORT_CAP_WRITE |
@@ -194,43 +213,45 @@ static bool alsa_midi_set_input(void *p, const char *input)
       return false;
    }
 
-   d->in_dest.client = snd_seq_client_id(d->seq);
-   d->in_dest.port   = r;
+   in_dest.client = snd_seq_client_id(d->seq);
+   in_dest.port   = r;
 
    snd_seq_port_subscribe_alloca(&sub);
-   snd_seq_port_subscribe_set_sender(sub, &d->in);
-   snd_seq_port_subscribe_set_dest(sub, &d->in_dest);
+   snd_seq_port_subscribe_set_sender(sub, &in);
+   snd_seq_port_subscribe_set_dest(sub, &in_dest);
    r = snd_seq_subscribe_port(d->seq, sub);
    if (r < 0)
+   {
       RARCH_ERR("[MIDI] snd_seq_subscribe_port failed with error %d.\n", r);
+      snd_seq_delete_simple_port(d->seq, in_dest.port);
+      return false;
+   }
 
-   return r >= 0;
+   /* The new device is there: the last one stops being heard. */
+   alsa_midi_close_input(d);
+   d->in      = in;
+   d->in_dest = in_dest;
+   return true;
 }
 
 static bool alsa_midi_set_output(void *p, const char *output)
 {
    int r;
+   alsa_midi_t next;
    alsa_midi_t *d = (alsa_midi_t*)p;
 
    if (!output)
    {
-      if (d->out_queue >= 0)
-      {
-         snd_seq_stop_queue(d->seq, d->out_queue, NULL);
-         snd_seq_free_queue(d->seq, d->out_queue);
-         d->out_queue = -1;
-      }
-      if (d->out_src.port >= 0)
-      {
-         snd_seq_delete_simple_port(d->seq, d->out_src.port);
-         d->out_src.port = -1;
-      }
-
+      alsa_midi_close_output(d);
       return true;
    }
 
+   next              = *d;
+   next.out_src.port = ALSA_MIDI_NO_PORT;
+   next.out_queue    = -1;
+
    if (!alsa_midi_get_port(d->seq, output, SND_SEQ_PORT_CAP_WRITE |
-         SND_SEQ_PORT_CAP_SUBS_WRITE, &d->out))
+         SND_SEQ_PORT_CAP_SUBS_WRITE, &next.out))
       return false;
 
    r = snd_seq_create_simple_port(d->seq, "out", SND_SEQ_PORT_CAP_READ |
@@ -241,30 +262,31 @@ static bool alsa_midi_set_output(void *p, const char *output)
       return false;
    }
 
-   d->out_src.client = snd_seq_client_id(d->seq);
-   d->out_src.port   = r;
+   next.out_src.client = snd_seq_client_id(d->seq);
+   next.out_src.port   = r;
 
-   r = snd_seq_connect_to(d->seq, d->out_src.port, d->out.client, d->out.port);
+   r = snd_seq_connect_to(d->seq, next.out_src.port,
+         next.out.client, next.out.port);
    if (r < 0)
-   {
       RARCH_ERR("[MIDI] snd_seq_connect_to failed with error %d.\n", r);
-      return false;
-   }
+   else if ((r = next.out_queue = snd_seq_alloc_queue(d->seq)) < 0)
+      RARCH_ERR("[MIDI] snd_seq_alloc_queue failed with error %d.\n", r);
+   else if ((r = snd_seq_start_queue(d->seq, next.out_queue, NULL)) < 0)
+      RARCH_ERR("[MIDI] snd_seq_start_queue failed with error %d.\n", r);
 
-   d->out_queue = snd_seq_alloc_queue(d->seq);
-   if (d->out_queue < 0)
-   {
-      RARCH_ERR("[MIDI] snd_seq_alloc_queue failed with error %d.\n", d->out_queue);
-      return false;
-   }
-
-   r = snd_seq_start_queue(d->seq, d->out_queue, NULL);
    if (r < 0)
    {
-       RARCH_ERR("[MIDI] snd_seq_start_queue failed with error %d.\n", r);
-       return false;
+      alsa_midi_close_output(&next);
+      return false;
    }
 
+   /* The new device is there: the last one goes, with its queue, and the
+    * new queue's clock starts from nothing. */
+   snd_seq_drain_output(d->seq);
+   alsa_midi_close_output(d);
+   next.out_ev_time.tv_sec  = 0;
+   next.out_ev_time.tv_nsec = 0;
+   *d                       = next;
    return true;
 }
 
@@ -280,8 +302,8 @@ static void *alsa_midi_init(const char *input, const char *output)
       return NULL;
    }
 
-   d->in_dest.port = -1;
-   d->out_src.port = -1;
+   d->in_dest.port = ALSA_MIDI_NO_PORT;
+   d->out_src.port = ALSA_MIDI_NO_PORT;
    d->out_queue    = -1;
 
    r = snd_seq_open(&d->seq, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK);
@@ -362,9 +384,11 @@ static bool alsa_midi_read(void *p, midi_event_t *event)
    }
    else if (ev->type == SND_SEQ_EVENT_PITCHBEND)
    {
+      /* ALSA centres the bend on 0, MIDI on 0x2000. */
+      int bend         = ev->data.control.value + 0x2000;
       event->data[0]   = 0xE0 | ev->data.control.channel;
-      event->data[1]   = ev->data.control.value & 127;
-      event->data[2]   = ev->data.control.value >> 7;
+      event->data[1]   = bend & 127;
+      event->data[2]   = (bend >> 7) & 127;
       event->data_size = 3;
    }
    else if (ev->type == SND_SEQ_EVENT_SYSEX)
@@ -379,13 +403,13 @@ static bool alsa_midi_read(void *p, midi_event_t *event)
 
          event->data_size = ev->data.ext.len;
       }
-#ifdef DEBUG
       else
       {
+#ifdef DEBUG
          RARCH_ERR("[MIDI] SysEx event too big.\n");
+#endif
          r = -1;
       }
-#endif
    }
    else
       r = -1;
@@ -402,6 +426,7 @@ static bool alsa_midi_write(void *p, const midi_event_t *event)
    snd_seq_event_t ev;
    alsa_midi_t *d = (alsa_midi_t*)p;
 
+   snd_seq_ev_clear(&ev);
    ev.type  = alsa_midi_ev_map[(event->data[0] >> 4) & 7];
    ev.flags = SND_SEQ_TIME_STAMP_REAL | SND_SEQ_TIME_MODE_ABS;
    ev.queue = d->out_queue;

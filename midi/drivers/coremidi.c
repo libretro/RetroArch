@@ -141,6 +141,10 @@ static void midi_read_callback(const MIDIPacketList *pktlist,
     }
 }
 
+static bool coremidi_set_input(void *p, const char *input);
+static bool coremidi_set_output(void *p, const char *output);
+static void coremidi_free(void *p);
+
 /* Initialize the CoreMIDI client and ports */
 static void *coremidi_init(const char *input, const char *output)
 {
@@ -174,34 +178,12 @@ static void *coremidi_init(const char *input, const char *output)
     /* Store reference to shared client */
     d->client = shared_midi_client;
 
-    /* Create input port if specified */
-    if (input)
+    /* A device that is not there fails the open, as the interface asks. */
+    if (     (input  && !coremidi_set_input(d, input))
+          || (output && !coremidi_set_output(d, output)))
     {
-        err = MIDIInputPortCreate(d->client, CFSTR("Input Port"),
-              midi_read_callback, d, &d->input_port);
-        if (err != noErr)
-        {
-            RARCH_ERR("[MIDI] MIDIInputPortCreate failed: %d.\n", err);
-            free(d);
-            return NULL;
-        }
-        RARCH_LOG("[MIDI] CoreMIDI input port created successfully.\n");
-    }
-
-    /* Create output port if specified */
-    if (output)
-    {
-        err = MIDIOutputPortCreate(d->client,
-              CFSTR("Output Port"), &d->output_port);
-        if (err != noErr)
-        {
-            RARCH_ERR("[MIDI] MIDIOutputPortCreate failed: %d.\n", err);
-            if (d->input_port)
-                MIDIPortDispose(d->input_port);
-            free(d);
-            return NULL;
-        }
-        RARCH_LOG("[MIDI] CoreMIDI output port created successfully.\n");
+        coremidi_free(d);
+        return NULL;
     }
 
     return d;
@@ -284,11 +266,8 @@ static bool coremidi_set_input(void *p, const char *input)
     ItemCount count;
     int removals;
     coremidi_t *d = (coremidi_t *)p;
-    if (!d || !d->input_port)
-    {
-        RARCH_WARN("[MIDI] Input port not initialized.\n");
+    if (!d)
         return false;
-    }
 
     /* Disconnect current input endpoint */
     if (d->input_endpoint)
@@ -306,6 +285,18 @@ static bool coremidi_set_input(void *p, const char *input)
     {
         RARCH_LOG("[MIDI] Input set to Off.\n");
         return true;
+    }
+
+    if (!d->input_port)
+    {
+        OSStatus err = MIDIInputPortCreate(d->client, CFSTR("Input Port"),
+              midi_read_callback, d, &d->input_port);
+        if (err != noErr)
+        {
+            RARCH_ERR("[MIDI] MIDIInputPortCreate failed: %d.\n", err);
+            d->input_port = 0;
+            return false;
+        }
     }
 
     /* A removal from here on is looked for at the next read */
@@ -349,11 +340,8 @@ static bool coremidi_set_output(void *p, const char *output)
     ItemCount i, count;
     int removals;
     coremidi_t *d = (coremidi_t *)p;
-    if (!d || !d->output_port)
-    {
-        RARCH_WARN("[MIDI] Output port not initialized.\n");
+    if (!d)
         return false;
-    }
 
     /* If output is NULL or "Off", just return success */
     if (!output || string_is_equal(output, "Off"))
@@ -361,6 +349,18 @@ static bool coremidi_set_output(void *p, const char *output)
         RARCH_LOG("[MIDI] Output set to Off.\n");
         d->output_endpoint = 0;
         return true;
+    }
+
+    if (!d->output_port)
+    {
+        OSStatus err = MIDIOutputPortCreate(d->client,
+              CFSTR("Output Port"), &d->output_port);
+        if (err != noErr)
+        {
+            RARCH_ERR("[MIDI] MIDIOutputPortCreate failed: %d.\n", err);
+            d->output_port = 0;
+            return false;
+        }
     }
 
     /* A removal from here on is looked for at the next write */

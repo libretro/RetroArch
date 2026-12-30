@@ -25,7 +25,8 @@
  * removal - an input with events queued, an output, a device neither
  * uses - is found by each instance on its next call, however many
  * there are; and removals notified from another thread while reads
- * go on touch no instance. Built under ThreadSanitizer too. */
+ * go on touch no instance. The devices named at the open are connected
+ * by it. Built under ThreadSanitizer too. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,7 +66,7 @@ static unsigned failures;
         printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 /* ---- the stand-in ---- */
-#define T_MAX 16
+#define T_MAX 32
 
 struct t_ep
 {
@@ -127,7 +128,13 @@ OSStatus MIDIOutputPortCreate(MIDIClientRef client, CFStringRef name,
    *out = 1000 + (++t_ports);
    return noErr;
 }
-OSStatus MIDIPortDispose(MIDIPortRef port) { (void)port; return noErr; }
+OSStatus MIDIPortDispose(MIDIPortRef port)
+{
+   /* Another instance may get this one's address. */
+   if (port <= T_MAX)
+      t_read_ref[port] = NULL;
+   return 0;
+}
 OSStatus MIDIPortConnectSource(MIDIPortRef port, MIDIEndpointRef source,
       void *connRefCon)
 { (void)port; (void)source; (void)connRefCon; return noErr; }
@@ -248,8 +255,18 @@ int main(void)
    t_add(t_src, &t_nsrc, 0x102, "Pads");
    t_add(t_dst, &t_ndst, 0x201, "Synth");
 
+   /* Opened with nothing, a device can still be chosen later; one that is
+    * not there fails the open. */
+   a = (coremidi_t*)coremidi_init(NULL, NULL);
+   CHECK(a && coremidi_set_input(a, "Keys") && a->input_endpoint
+         && coremidi_set_output(a, "Synth") && a->output_endpoint,
+         "devices chosen after an open without any");
+   coremidi_free(a);
+   CHECK(!coremidi_init("Nothing", NULL) && !coremidi_init(NULL, "Nothing"),
+         "opened a device that is not there");
+
    a = (coremidi_t*)coremidi_init("Keys", "Synth");
-   CHECK(a && coremidi_set_input(a, "Keys") && coremidi_set_output(a, "Synth"),
+   CHECK(a && a->input_endpoint && a->output_endpoint,
          "instance");
    if (!a)
       return 1;
@@ -303,7 +320,7 @@ int main(void)
    for (i = 0; i < 10; i++)
    {
       many[i] = (coremidi_t*)coremidi_init("Keys", NULL);
-      CHECK(many[i] && coremidi_set_input(many[i], "Keys"), "instance %u", i);
+      CHECK(many[i] && many[i]->input_endpoint, "instance %u", i);
    }
    t_drop(t_src, &t_nsrc, 0x103);
    t_removed_elsewhere(0x103);
@@ -319,7 +336,7 @@ int main(void)
    /* Removals notified from another thread while reads go on. */
    t_add(t_src, &t_nsrc, 0x104, "Strings");
    c = (coremidi_t*)coremidi_init("Strings", NULL);
-   CHECK(c && coremidi_set_input(c, "Strings"), "instance");
+   CHECK(c && c->input_endpoint, "instance");
    retro_atomic_store_release_int(&t_spam_done, 0);
    spam  = sthread_create(t_spam_thread, NULL);
    reads = 0;
