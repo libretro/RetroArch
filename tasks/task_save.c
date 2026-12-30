@@ -1288,8 +1288,7 @@ static void task_save_handler(retro_task_t *task)
           * failed once (read-only medium, bad path, no space) is not
           * going to succeed on retry; fail it. */
          RARCH_ERR("[State] Save task could not open \"%s\" for writing "
-               "(slot %d). The auto-index slot was already advanced, so "
-               "this leaves an advanced slot with no save file.\n",
+               "(slot %d).\n",
                state->path, state->state_slot);
          task_set_error(task, strdup(
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));

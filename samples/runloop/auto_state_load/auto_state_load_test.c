@@ -488,7 +488,47 @@ static void test_auto_index_on_share(void)
       CHECK_ROLLING(test_settings.ints.state_slot == 2);
    }
 
+   /* A save that did not get written, the disk being full: the slot
+    * goes back to the last state there is, over two of them as well */
+   for (i = 0; i < 2; i++)
+   {
+      retro_task_callback_t first;
+      void *first_data;
+      rolling_reset();
+      test_settings.uints.savestate_max_keep = i ? 3 : 0;
+      add_slot(0);
+      add_slot(1);
+      test_settings.ints.state_slot = 1;
+      CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 2);
+      first       = save_done;
+      first_data  = save_userdata;
+      save_done   = NULL;
+      first(NULL, saved_path, first_data, "full");
+      CHECK_ROLLING(test_settings.ints.state_slot == 1);
+
+      CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
+      first       = save_done;
+      first_data  = save_userdata;
+      save_done   = NULL;
+      CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 3);
+      first(NULL, saved_path, first_data, "full");
+      CHECK_ROLLING(test_settings.ints.state_slot == 3);
+      first       = save_done;
+      first_data  = save_userdata;
+      save_done   = NULL;
+      first(NULL, saved_path, first_data, "full");
+      CHECK_ROLLING(test_settings.ints.state_slot == 1);
+      CHECK_ROLLING(file_count == 2);
+   }
+
    /* Every slot of the range taken, as it should be: the oldest goes */
+   rolling_reset();
+   strcpy(runloop_state.name.savestate, "smb://host/share/test.state");
+   test_settings.uints.savestate_max_keep = 3;
+   add_slot(0);
+   add_slot(1);
    add_slot(2);
    add_slot(3);
    test_settings.ints.state_slot = 3;

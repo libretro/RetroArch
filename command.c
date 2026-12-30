@@ -7808,19 +7808,47 @@ struct command_save_state
 {
    unsigned max_keep;
    int slot;
+   int prev_slot;       /* the one before the auto index moved on */
    bool show_hidden_files;
 };
 
 static void command_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error)
 {
+   /* The last save that failed with another already on its way */
+   static int failed_slot = INT_MIN;
+   static int failed_prev = INT_MIN;
    struct command_save_state *save = (struct command_save_state*)user_data;
    (void)task;
    if (!error && task_data)
    {
-      command_event_set_savestate_garbage_collect((const char*)task_data,
-            save->slot, save->max_keep, save->show_hidden_files);
-      runloop_savestate_files_changed();
+      failed_slot = INT_MIN;
+      if (save->max_keep)
+      {
+         command_event_set_savestate_garbage_collect((const char*)task_data,
+               save->slot, save->max_keep, save->show_hidden_files);
+         runloop_savestate_files_changed();
+      }
+   }
+   else if (error && save->prev_slot != save->slot)
+   {
+      /* Nothing was written to the slot moved to, on a full disk say:
+       * back to the last state there is, for the next load. The save
+       * after this one may have failed too, and came from here. */
+      settings_t *settings = config_get_ptr();
+      if (save->prev_slot == failed_slot)
+         save->prev_slot   = failed_prev;
+      if (settings->ints.state_slot == save->slot)
+      {
+         configuration_set_int(settings, settings->ints.state_slot,
+               save->prev_slot);
+         failed_slot       = INT_MIN;
+      }
+      else
+      {
+         failed_slot       = save->slot;
+         failed_prev       = save->prev_slot;
+      }
    }
    free(save);
 }
@@ -8241,10 +8269,14 @@ void command_event_remove_current_config(enum override_type type)
 }
 #endif
 
+/* The slot the save being started was moved on from, or INT_MIN */
+static int command_auto_index_from = INT_MIN;
+
 bool command_event_save_state(unsigned cmd, settings_t *settings)
 {
    int  prev_slot = settings->ints.state_slot;
    bool advanced  = false;
+   bool ret;
    if (     cmd == CMD_EVENT_SAVE_STATE
          && settings->bools.savestate_auto_index)
    {
@@ -8255,8 +8287,11 @@ bool command_event_save_state(unsigned cmd, settings_t *settings)
             prev_slot, settings->ints.state_slot,
             settings->uints.savestate_max_keep);
       advanced = true;
+      command_auto_index_from = prev_slot;
    }
-   if (!command_event_main_state(cmd))
+   ret = command_event_main_state(cmd);
+   command_auto_index_from = INT_MIN;
+   if (!ret)
    {
       /* Turned away, the save wrote nothing to the slot moved
        * to: the next load would have found it empty */
@@ -8320,7 +8355,7 @@ bool command_event_main_state(unsigned cmd)
 
                if (cmd == CMD_EVENT_SAVE_STATE)
                {
-                  if (savestate_auto_index && savestate_max_keep > 0)
+                  if (savestate_auto_index)
                   {
                      struct command_save_state *save =
                            (struct command_save_state*)malloc(sizeof(*save));
@@ -8328,6 +8363,8 @@ bool command_event_main_state(unsigned cmd)
                      if (save)
                      {
                         save->slot = settings->ints.state_slot;
+                        save->prev_slot = command_auto_index_from != INT_MIN
+                           ? command_auto_index_from : save->slot;
                         save->max_keep = savestate_max_keep;
                         save->show_hidden_files = settings->bools.show_hidden_files;
                         queued = content_save_state_notify(state_path, true,
