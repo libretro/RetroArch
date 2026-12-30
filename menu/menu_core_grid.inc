@@ -175,6 +175,27 @@ static size_t core_grid_wheel(struct core_grid_layout *g, size_t count,
    return MIN(g->first + slot, count - 1);
 }
 
+/* Use the entire tap target for feedback, including the space around
+ * the glyph. The centre strip belongs to the slider. */
+static int core_grid_zoom_button(const struct core_grid_layout *g, int x, int y)
+{
+   if (y < g->bar || y >= 2 * g->bar
+         || x <= g->width / 4 || x >= 3 * g->width / 4)
+      return 0;
+   if (x < g->width * 2 / 5)
+      return -1;
+   return x > g->width * 3 / 5 ? 1 : 0;
+}
+
+static int core_grid_zoom_hover(const struct core_grid_layout *g)
+{
+   if (core_grid.sliding || core_grid.dragged || (!core_grid.pressed
+         && menu_driver_state.input_state.pointer.type != MENU_POINTER_MOUSE))
+      return 0;
+   return core_grid_zoom_button(g, VIDEO_POS_X(core_grid.pointer),
+         VIDEO_POS_Y(core_grid.pointer));
+}
+
 static enum menu_action core_grid_input(struct menu_state *st,
       enum menu_action action, unsigned dims)
 {
@@ -279,6 +300,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
       {
          bool tap = core_grid.pressed && abs(x - core_grid.press_x) < g.bar
                && abs(y - core_grid.press_y) < g.bar;
+         int zoom_button = core_grid_zoom_button(&g, x, y);
          if (tap && y < g.bar)
          {
             if (x < g.width / 8)
@@ -288,11 +310,11 @@ static enum menu_action core_grid_input(struct menu_state *st,
             else if (x >= g.width / 2)
                toggle = true;
          }
-         else if (tap && y < 2 * g.bar && x > g.width / 4 && x < 3 * g.width / 4)
+         else if (tap && zoom_button)
          {
-            if (x < g.width * 2 / 5)
+            if (zoom_button < 0)
                core_grid.zoom_target = MIN(2.0f, core_grid.zoom_target + 0.15f);
-            else if (x > g.width * 3 / 5)
+            else
                core_grid.zoom_target = MAX(-1.0f, core_grid.zoom_target - 0.15f);
          }
          else if (x >= g.left && x < (list ? g.width - g.left : g.left + g.columns * g.pitch)
@@ -649,12 +671,15 @@ static void core_grid_material_header(void *ctx, unsigned dims,
    for (i = 0; i < 2; i++)
    {
       int x = (i + 1) * w / 3;
-      int diameter = button * 4 / 5;
+      bool hot = core_grid_zoom_hover(g) == (i ? 1 : -1);
+      int diameter = hot && !core_grid.pressed ? button * 9 / 10 : button * 4 / 5;
       int arm = diameter / 4;
       int stroke = MAX(1, diameter / 12);
       uint32_t color = core_grid.zoom_target == (i ? -1 : 2) ? text : ink;
+      if (hot)
+         color = core_grid_luma(ink) < 128 ? 0xffffffffu : 0xff000000u;
       core_grid_round(ctx, dims, p, x - diameter / 2, y - diameter / 2,
-            diameter, diameter, diameter / 2, tile);
+            diameter, diameter, diameter / 2, hot ? ink : tile);
       core_grid_round(ctx, dims, p, x - arm, y - stroke / 2,
             2 * arm, stroke, stroke, color);
       if (i)
@@ -751,8 +776,20 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    }
    if (!material)
    {
-      label(ctx, dims, g.width / 3, bar + bar / 2, bar, "-", text_color);
-      label(ctx, dims, 2 * g.width / 3, bar + bar / 2, bar, "+", text_color);
+      int hover = core_grid_zoom_hover(&g);
+      for (i = 0; i < 2; i++)
+      {
+         int x = (int)(i + 1) * g.width / 3;
+         int y = bar + bar / 2;
+         uint32_t color = text_color;
+         if (hover == (i ? 1 : -1))
+         {
+            int size = MIN(g.width / 9, bar * (core_grid.pressed ? 7 : 8) / 10);
+            rect(ctx, dims, x - size / 2, y - size / 2, size, size, ink);
+            color = background;
+         }
+         label(ctx, dims, x, y, bar, i ? "+" : "-", color);
+      }
       rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, text_color);
       rect(ctx, dims, core_grid_thumb(g.width) - bar / 8,
             bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
