@@ -134,24 +134,38 @@ static bool runtime_log_parse_unsigned(const char *str, unsigned *out)
    return true;
 }
 
+/* Numbers with one of @separators after each but the last, which ends the
+ * string or stands before @last. @out is left alone unless all are there. */
+static bool runtime_log_parse_numbers(const char *str,
+      const char *separators, char last, unsigned *out)
+{
+   unsigned numbers[6];
+   size_t i;
+   size_t count = strlen(separators) + 1;
+
+   for (i = 0; i < count; i++)
+   {
+      char *end  = NULL;
+      numbers[i] = (unsigned)strtoul(str, &end, 10);
+      if (     end == str
+            || (  (i + 1 < count) ? *end != separators[i]
+                  : (*end && *end != last)))
+         return false;
+      str        = end + 1;
+   }
+   memcpy(out, numbers, count * sizeof(*out));
+   return true;
+}
+
 /* Parses log file referenced by runtime_log->path.
- * Does nothing if log file does not exist. */
+ * Does nothing if log file does not exist. What can be read of a damaged
+ * one is kept: the next save writes over it. */
 static void runtime_log_read_file(runtime_log_t *runtime_log)
 {
    rjson_t* parser;
-   unsigned runtime_hours      = 0;
-   unsigned runtime_minutes    = 0;
-   unsigned runtime_seconds    = 0;
-
-   unsigned last_played_year   = 0;
-   unsigned last_played_month  = 0;
-   unsigned last_played_day    = 0;
-   unsigned last_played_hour   = 0;
-   unsigned last_played_minute = 0;
-   unsigned last_played_second = 0;
-
+   unsigned runtime[3]         = {0};
+   unsigned last_played[6]     = {0};
    unsigned play_count         = 0;
-
    unsigned state_slot         = UINT_MAX;
 
    RtlJSONContext context      = {0};
@@ -169,7 +183,10 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
          (void**)&file_buf, &file_len))
    {
       if (path_is_valid(runtime_log->path))
+      {
          RARCH_ERR("[Runtime] Failed to open runtime log file: \"%s\".\n", runtime_log->path);
+         runtime_log->unread = true;
+      }
       return;
    }
 
@@ -177,6 +194,7 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
    if (!(parser = rjson_open_lent(file_buf, (size_t)file_len)))
    {
       RARCH_ERR("[Runtime] Failed to create JSON parser.\n");
+      runtime_log->unread = true;
       goto end;
    }
 
@@ -204,11 +222,6 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
             (int)rjson_get_source_line(parser),
             (int)rjson_get_source_column(parser),
             (*rjson_get_error(parser) ? rjson_get_error(parser) : "format error"));
-
-      /* Free parser and bail out - do not process
-       * partial/corrupt data */
-      rjson_free(parser);
-      goto end;
    }
 
    /* Free parser */
@@ -216,123 +229,42 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
 
    /* Process string values read from JSON file */
 
-   /* Runtime */
-   if (*context.runtime_string)
+   if (     *context.runtime_string
+         && !runtime_log_parse_numbers(context.runtime_string, "::", '\n',
+               runtime))
+      RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
+   else
    {
-      const char *str = context.runtime_string;
-      char *end       = NULL;
-      unsigned long val;
-
-      /* Hours */
-      val           = strtoul(str, &end, 10);
-      if (end == str || *end != ':')
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_hours = (unsigned)val;
-      str           = end + 1;
-
-      /* Minutes */
-      val             = strtoul(str, &end, 10);
-      if (end == str || *end != ':')
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_minutes = (unsigned)val;
-      str             = end + 1;
-
-      /* Seconds */
-      val             = strtoul(str, &end, 10);
-      if (end == str || (*end != '\0' && *end != '\n'))
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_seconds = (unsigned)val;
+      runtime_log->runtime.hours      = runtime[0];
+      runtime_log->runtime.minutes    = runtime[1];
+      runtime_log->runtime.seconds    = runtime[2];
    }
 
-   /* Last played */
-   if (*context.last_played_string)
-   {
-      const char *str  = context.last_played_string;
-      char *end        = NULL;
-
-      last_played_year = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != '-')
-         goto invalid;
-      str = end + 1;
-
-      last_played_month = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != '-')
-         goto invalid;
-      str = end + 1;
-
-      last_played_day   = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ' ')
-         goto invalid;
-      str = end + 1;
-
-      last_played_hour  = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ':')
-         goto invalid;
-      str = end + 1;
-
-      last_played_minute = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ':')
-         goto invalid;
-      str = end + 1;
-
-      last_played_second = (unsigned)strtoul(str, &end, 10);
-      if (!end || (*end != '\0' && *end != ' '))
-         goto invalid;
-
-      goto parsed;
-
-invalid:
+   if (     *context.last_played_string
+         && !runtime_log_parse_numbers(context.last_played_string, "-- ::", ' ',
+               last_played))
       RARCH_ERR("[Runtime] Invalid \"last played\" entry detected: \"%s\".\n", runtime_log->path);
-      goto end;
-
-parsed:
-      ; /* continue normal flow */
-   }
-
-   /* Play count */
-   if (*context.play_count)
+   else
    {
-      if (!runtime_log_parse_unsigned(context.play_count, &play_count))
-      {
-         RARCH_ERR("[Runtime] Invalid \"play count\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-   }
-   /* State slot */
-   if (*context.state_slot)
-   {
-      if (!runtime_log_parse_unsigned(context.state_slot, &state_slot))
-      {
-         RARCH_ERR("[Runtime] Invalid \"state slot\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
+      runtime_log->last_played.year   = last_played[0];
+      runtime_log->last_played.month  = last_played[1];
+      runtime_log->last_played.day    = last_played[2];
+      runtime_log->last_played.hour   = last_played[3];
+      runtime_log->last_played.minute = last_played[4];
+      runtime_log->last_played.second = last_played[5];
    }
 
-   /* If we reach this point then all is well
-    * > Assign values to runtime_log object */
-   runtime_log->runtime.hours      = runtime_hours;
-   runtime_log->runtime.minutes    = runtime_minutes;
-   runtime_log->runtime.seconds    = runtime_seconds;
+   if (     *context.play_count
+         && !runtime_log_parse_unsigned(context.play_count, &play_count))
+      RARCH_ERR("[Runtime] Invalid \"play count\" entry detected: \"%s\".\n", runtime_log->path);
+   else
+      runtime_log->play_count         = play_count;
 
-   runtime_log->last_played.year   = last_played_year;
-   runtime_log->last_played.month  = last_played_month;
-   runtime_log->last_played.day    = last_played_day;
-   runtime_log->last_played.hour   = last_played_hour;
-   runtime_log->last_played.minute = last_played_minute;
-   runtime_log->last_played.second = last_played_second;
-
-   runtime_log->play_count         = play_count;
-
-   runtime_log->state_slot         = state_slot;
+   if (     *context.state_slot
+         && !runtime_log_parse_unsigned(context.state_slot, &state_slot))
+      RARCH_ERR("[Runtime] Invalid \"state slot\" entry detected: \"%s\".\n", runtime_log->path);
+   else
+      runtime_log->state_slot         = state_slot;
 
 end:
    /* Release file contents */
@@ -475,6 +407,8 @@ runtime_log_t *runtime_log_init(
    runtime_log->play_count         = 0;
 
    runtime_log->state_slot         = UINT_MAX;
+
+   runtime_log->unread             = false;
 
    /* Load existing log file, if it exists (a missing file is
     * handled - silently - inside) */
@@ -1190,6 +1124,14 @@ void runtime_log_save(runtime_log_t *runtime_log)
 
    if (!runtime_log)
       return;
+
+   /* The time in it would be replaced by this session's */
+   if (runtime_log->unread)
+   {
+      RARCH_WARN("[Runtime] Not saved, the runtime log file could not be read: \"%s\".\n",
+            runtime_log->path);
+      return;
+   }
 
    RARCH_LOG("[Runtime] Saving runtime log file: \"%s\".\n", runtime_log->path);
 

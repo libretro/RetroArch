@@ -15,6 +15,8 @@ static unsigned failures;
 int64_t filestream_read_file(const char *path, void **data, int64_t *len)
 {
    (void)path;
+   if (!fixture)
+      return false;
    *len = (int64_t)strlen(fixture);
    *data = strdup(fixture);
    return *data != NULL;
@@ -46,6 +48,7 @@ bool filestream_write_file_atomic(const char *path, const void *data, int64_t si
 }
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 
 /* The info list: one core, or none when no info file was found */
 static core_info_t info_entry;
@@ -215,6 +218,31 @@ static void test_log_save(void)
    mkdir_works   = true;
 }
 
+/* The time played is not lost with the rest of a damaged file, and a
+ * file that is there but cannot be read is not written over */
+static void test_log_damaged(void)
+{
+   runtime_log_t *log;
+
+   fixture = "{\n  \"version\": \"1.0\",\n  \"runtime\": \"123:04:05\",\n  \"last_pl";
+   log     = runtime_log_init("game.gb", "gambatte_libretro.so", "logs", "", false);
+   CHECK_SLOT(log && log->runtime.hours == 123 && log->runtime.seconds == 5
+         && !log->unread);
+   runtime_log_add_runtime_usec(log, 60 * 1000000);
+   runtime_log_save(log);
+   CHECK_SLOT(strstr(written, "\"123:05:05\"") != NULL);
+   free(log);
+
+   fixture  = NULL;
+   *written = '\0';
+   log      = runtime_log_init("game.gb", "gambatte_libretro.so", "logs", "", false);
+   CHECK_SLOT(log && log->unread);
+   runtime_log_add_runtime_usec(log, 60 * 1000000);
+   runtime_log_save(log);
+   CHECK_SLOT(!*written);
+   free(log);
+}
+
 int main(void)
 {
    runtime_log_t log;
@@ -258,8 +286,9 @@ int main(void)
 
    log.state_slot = 9;
    fixture = "{\"play_count\":\"4294967296\",\"state_slot\":\"8\"}";
+   log.play_count = 4;
    runtime_log_read_file(&log);
-   CHECK_SLOT(log.state_slot == 9);
+   CHECK_SLOT(log.state_slot == 8 && log.play_count == 4);
 
    errno = ERANGE;
    fixture = "{\"play_count\":\"2\",\"state_slot\":\"8\"}";
@@ -285,13 +314,14 @@ int main(void)
    fixture = "{\"runtime\":\"1:00:00\",\"last_played\":"
          "\"2026-11-26 13:38:05 and a great deal more text after it\"}";
    runtime_log_read_file(&log);
-   CHECK_SLOT(errors > 0 && log.runtime.hours == 12);
+   CHECK_SLOT(errors > 0 && log.runtime.hours == 1 && log.last_played.year == 2026);
 
    errors = 0;
    test_log_path();
    test_log_limits();
    CHECK_SLOT(errors == 0);
    test_log_save();
+   test_log_damaged();
 
    puts(failures ? "runtime state-slot failures" : "runtime state-slot tests passed");
    return failures ? 1 : 0;

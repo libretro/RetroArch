@@ -59,6 +59,7 @@ typedef struct
    rtl_last_played_t last_played;   /* unsigned alignment */
    unsigned play_count;
    unsigned state_slot; /* UINT_MAX when no slot was recorded. */
+   bool unread;         /* The file is there and could not be read */
    char path[PATH_MAX_LENGTH];
 } runtime_log_t;
 
