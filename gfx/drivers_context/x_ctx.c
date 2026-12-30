@@ -735,6 +735,15 @@ static bool gfx_ctx_x_set_video_mode(void *data,
    if (!x)
       return false;
 
+   /* A toggle of the window there is, by its window manager */
+   if (g_x11_win && x11_fullscreen_in_place())
+   {
+      x->is_fullscreen = fullscreen;
+      x->uncomposed    = x11_fullscreen_change(dims, fullscreen,
+            disable_composition, video_monitor_index);
+      return true;
+   }
+
    switch (x_api)
    {
       case GFX_CTX_OPENGL_API:
@@ -1205,6 +1214,13 @@ static bool gfx_ctx_x_set_video_mode(void *data,
    if (!x11_input_ctx_new(false))
       goto error;
 #endif
+   x11_fullscreen_window_made(VIDEO_SCALE_PACK(width, height), fullscreen,
+#ifdef HAVE_XF86VM
+         true_full
+#else
+         false
+#endif
+         );
 
    return true;
 
@@ -1438,6 +1454,9 @@ static uint32_t gfx_ctx_x_get_flags(void *data)
 {
    uint32_t      flags = 0;
    gfx_ctx_x_data_t *x = (gfx_ctx_x_data_t*)data;
+
+   if (x11_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 
    switch (x_api)
    {

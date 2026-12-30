@@ -379,6 +379,15 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
    if (!x)
       return false;
 
+   /* A toggle of the window there is, by its window manager */
+   if (g_x11_win && x11_fullscreen_in_place())
+   {
+      x->is_fullscreen = fullscreen;
+      x->uncomposed    = x11_fullscreen_change(dims, fullscreen,
+            disable_composition, video_monitor_index);
+      return true;
+   }
+
    {
       XVisualInfo vi_template;
       /* For default case, just try to obtain a visual from template. */
@@ -595,6 +604,13 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
    if (!x11_input_ctx_new(false))
       goto error;
 #endif
+   x11_fullscreen_window_made(VIDEO_SCALE_PACK(width, height), fullscreen,
+#ifdef HAVE_XF86VM
+         true_full
+#else
+         false
+#endif
+         );
 
    return true;
 
@@ -645,6 +661,9 @@ static uint32_t gfx_ctx_x_vk_get_flags(void *data)
 {
    gfx_ctx_x_vk_data_t *x     = (gfx_ctx_x_vk_data_t*)data;
    uint32_t flags             = 0;
+
+   if (x11_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 
    /* What the swapchain settled when it was made, rather than a walk of
     * present_modes while the thread that draws rewrites it */
