@@ -39,6 +39,7 @@
 #include <math.h>
 
 #include <boolean.h>
+#include <audio/comb_bank.h>
 
 #include "../../verbosity.h"
 #ifdef HAVE_THREADS
@@ -97,6 +98,7 @@
 #define FMSYNTH_REVERB_WET   0.22f   /* wet mix added on top of dry          */
 #define FMSYNTH_REVERB_GAIN  0.015f  /* input scaling into the comb bank     */
 #define FMSYNTH_REVERB_TAIL  1.6f    /* seconds the tail is serviced after   */
+#define FMSYNTH_REVERB_RUN   64      /* frames worked on at a time            */
 #define FMSYNTH_REVERB_SPREAD 23     /* right-channel delay offset (Freeverb) */
                                      /* the last voice ends                  */
 
@@ -133,8 +135,6 @@
 typedef struct
 {
    const fmsynth_patch_t *patch; /* melodic FM patch; NULL for percussion   */
-   float    car_phase;   /* carrier phase, in cycles [0,1)  (percussion)    */
-   float    mod_phase;    /* modulator phase, in cycles [0,1) (percussion)  */
    uint32_t op_phase[FMSYNTH_OPS]; /* per-operator phase (melodic), in
                                     * 2^-32 cycles, so it wraps by itself   */
    float    op_env[FMSYNTH_OPS];   /* per-operator envelope level [0,1]     */
@@ -149,8 +149,6 @@ typedef struct
    float    base_inc;     /* carrier phase increment/sample (note pitch)    */
    float    env;          /* primary-carrier env level (voice-steal metric) */
    int      stage;        /* FMSYNTH_ENV_* note gate (ATTACK.. / RELEASE)   */
-   float    mod_env;      /* current modulator-index envelope level [0,1]   */
-   int      mod_stage;    /* FMSYNTH_ENV_* modulator envelope stage         */
    float    drum_dec;     /* percussion amp decay/sample (patch==NULL)      */
    float    drum_index;   /* percussion FM index (pitched hits)             */
    uint32_t rng;          /* per-voice noise LCG state (percussion)         */
@@ -159,7 +157,6 @@ typedef struct
    uint8_t  fresh;        /* no step rendered yet                           */
    uint8_t  held;         /* note-off deferred by the sustain pedal         */
    float    lfo_phase;    /* mod-wheel vibrato LFO phase, in cycles         */
-   float    plfo_phase;   /* per-patch tremolo/vibrato LFO phase, in cycles */
    uint8_t  active;       /* voice is in use (stage != OFF)                 */
    uint8_t  channel;      /* owning MIDI channel 0..15                      */
    uint8_t  note;         /* MIDI note number 0..127                        */
@@ -353,35 +350,80 @@ static void fmsynth_reverb_init(fmsynth_t *fm, unsigned rate)
    }
 }
 
-/* Process one mono input sample through reverb channel 'ch' (0=L,1=R). */
-static float fmsynth_reverb(fmsynth_t *fm, float x, int ch)
+/* How many of the frames left fit in one run: no line wraps within it. */
+static unsigned fmsynth_reverb_run_len(const fmsynth_t *fm, size_t left)
 {
-   float in  = x * FMSYNTH_REVERB_GAIN;
-   float out = 0.0f;
-   unsigned c;
+   unsigned ch, c;
+   int n = left < FMSYNTH_REVERB_RUN ? (int)left : FMSYNTH_REVERB_RUN;
+   for (ch = 0; ch < 2; ch++)
+   {
+      for (c = 0; c < COMB_BANK_COMBS; c++)
+         if (n > fm->comb_len[ch][c] - fm->comb_idx[ch][c])
+            n = fm->comb_len[ch][c] - fm->comb_idx[ch][c];
+      for (c = 0; c < 2; c++)
+         if (n > fm->allpass_len[ch][c] - fm->allpass_idx[ch][c])
+            n = fm->allpass_len[ch][c] - fm->allpass_idx[ch][c];
+   }
+   return (unsigned)n;
+}
 
-   for (c = 0; c < 4; c++)
+/* Adds the reverb of both channels' sum to each. */
+static void fmsynth_reverb(fmsynth_t *fm, float *out, size_t frames)
+{
+   static const float gain[2 * COMB_BANK_COMBS] = {
+      FMSYNTH_REVERB_FB, FMSYNTH_REVERB_FB,
+      FMSYNTH_REVERB_FB, FMSYNTH_REVERB_FB,
+      FMSYNTH_REVERB_FB, FMSYNTH_REVERB_FB,
+      FMSYNTH_REVERB_FB, FMSYNTH_REVERB_FB };
+
+   while (frames)
    {
-      float y = fm->comb_buf[ch][c][fm->comb_idx[ch][c]];
-      fm->comb_store[ch][c] = y * (1.0f - FMSYNTH_REVERB_DAMP)
-                            + fm->comb_store[ch][c] * FMSYNTH_REVERB_DAMP;
-      fm->comb_buf[ch][c][fm->comb_idx[ch][c]] =
-         in + fm->comb_store[ch][c] * FMSYNTH_REVERB_FB;
-      if (++fm->comb_idx[ch][c] >= fm->comb_len[ch][c])
-         fm->comb_idx[ch][c] = 0;
-      out += y;
+      unsigned i, c, ch;
+      float feed[FMSYNTH_REVERB_RUN];
+      float late[2][FMSYNTH_REVERB_RUN];
+      float *line[2][COMB_BANK_COMBS];
+      float *sums[2];
+      unsigned n = fmsynth_reverb_run_len(fm, frames);
+
+      for (i = 0; i < n; i++)
+         feed[i] = (out[i * 2] + out[i * 2 + 1]) * 0.5f * FMSYNTH_REVERB_GAIN;
+
+      for (ch = 0; ch < 2; ch++)
+      {
+         sums[ch] = late[ch];
+         for (c = 0; c < COMB_BANK_COMBS; c++)
+         {
+            line[ch][c] = fm->comb_buf[ch][c] + fm->comb_idx[ch][c];
+            if ((fm->comb_idx[ch][c] += (int)n) == fm->comb_len[ch][c])
+               fm->comb_idx[ch][c] = 0;
+         }
+      }
+      comb_bank_run(line, fm->comb_store, gain, FMSYNTH_REVERB_DAMP,
+            feed, sums, n);
+
+      for (ch = 0; ch < 2; ch++)
+      {
+         float *wet = late[ch];
+         for (c = 0; c < 2; c++)
+         {
+            float *at = fm->allpass_buf[ch][c] + fm->allpass_idx[ch][c];
+            for (i = 0; i < n; i++)
+            {
+               float held = at[i];
+               at[i]      = wet[i] + held * 0.5f;
+               wet[i]     = held - wet[i];
+            }
+            if ((fm->allpass_idx[ch][c] += (int)n) == fm->allpass_len[ch][c])
+               fm->allpass_idx[ch][c] = 0;
+         }
+
+         for (i = 0; i < n; i++)
+            out[i * 2 + ch] += wet[i] * FMSYNTH_REVERB_WET;
+      }
+
+      out    += n * 2;
+      frames -= n;
    }
-   /* comb outputs summed in 'out'; run that through the allpass chain. */
-   for (c = 0; c < 2; c++)
-   {
-      float bufout = fm->allpass_buf[ch][c][fm->allpass_idx[ch][c]];
-      float y      = -out + bufout;
-      fm->allpass_buf[ch][c][fm->allpass_idx[ch][c]] = out + bufout * 0.5f;
-      if (++fm->allpass_idx[ch][c] >= fm->allpass_len[ch][c])
-         fm->allpass_idx[ch][c] = 0;
-      out = y;   /* series: feed into the next allpass stage */
-   }
-   return out;
 }
 
 /* Recompute envelope increments for the current output rate. Called at init
@@ -520,18 +562,13 @@ static void fmsynth_note_on(fmsynth_t *fm,
    v->channel    = channel;
    v->note       = note;
    v->velocity   = velocity;
-   v->car_phase  = 0.0f;
-   v->mod_phase  = 0.0f;
    v->env        = 0.0f;
-   v->mod_env    = 0.0f;
    v->stage      = FMSYNTH_ENV_ATTACK;
-   v->mod_stage  = FMSYNTH_ENV_ATTACK;
    v->rng        = 0x2545f491u ^ ((uint32_t)note * 2654435761u);
    v->is_noise   = 0;
    v->held       = 0;
    v->fresh      = 1;
    v->lfo_phase  = 0.0f;
-   v->plfo_phase = 0.0f;
    v->drum_dec   = 0.0f;
    v->drum_index = 0.0f;
 
@@ -541,6 +578,8 @@ static void fmsynth_note_on(fmsynth_t *fm,
       v->patch    = NULL;            /* percussion render path */
       v->env      = 1.0f;            /* hits start full, decay out */
       v->stage    = FMSYNTH_ENV_RELEASE;
+      v->op_phase[0] = 0;            /* the hit's own oscillator */
+      v->op_phase[1] = 0;            /* and what drives it       */
       if (d)
       {
          float dec   = fmsynth_maxf(d->decay, 0.001f);
@@ -879,6 +918,61 @@ static void fmsynth_run_voice(fmsynth_voice_t *v, float *out,
    v->fresh = 0;
 }
 
+/* A drum for a control step of n samples, added to out: noise, or one
+ * operator driven by another, under an envelope that only falls. */
+static void fmsynth_run_drum(fmsynth_voice_t *v, float *out,
+      uint32_t car_inc, uint32_t mod_inc, float gain_l, float gain_r,
+      unsigned n)
+{
+   unsigned i;
+   float hit[FMSYNTH_CONTROL];
+   float env = v->env;
+   float l   = v->fresh ? gain_l : v->gain_l[0];
+   float r   = v->fresh ? gain_r : v->gain_r[0];
+   float dl  = (gain_l - l) / (float)n;
+   float dr  = (gain_r - r) / (float)n;
+
+   v->env   -= v->drum_dec * (float)n;
+   if (v->env <= 0.0f)
+   {
+      v->env    = 0.0f;
+      v->stage  = FMSYNTH_ENV_OFF;
+      v->active = 0;
+   }
+
+   if (v->is_noise)
+   {
+      const float fall = (v->env - env) / (float)n;
+      for (i = 0; i < n; i++)
+      {
+         v->rng = v->rng * 1664525u + 1013904223u;
+         hit[i] = (float)(int32_t)(v->rng & 0xFFFF);
+      }
+      for (i = 0; i < n; i++)
+         hit[i] = (hit[i] * (1.0f / 32768.0f) - 1.0f)
+            * (env + fall * fmsynth_ramp[i]);
+   }
+   else
+   {
+      float mod[FMSYNTH_CONTROL];
+      fmsynth_run_op(mod, v->op_phase[1], mod_inc, v->drum_index,
+            v->drum_index, NULL, 0.0f, 0.0f, n);
+      fmsynth_run_op(hit, v->op_phase[0], car_inc, env, v->env, mod, 0.0f,
+            0.0f, n);
+      v->op_phase[0] += car_inc * n;
+      v->op_phase[1] += mod_inc * n;
+   }
+
+   for (i = 0; i < n; i++)
+   {
+      out[2 * i]     += hit[i] * (l + dl * fmsynth_ramp[i]);
+      out[2 * i + 1] += hit[i] * (r + dr * fmsynth_ramp[i]);
+   }
+   v->gain_l[0] = gain_l;
+   v->gain_r[0] = gain_r;
+   v->fresh     = 0;
+}
+
 /* ---- render seam -------------------------------------------------------
  * Produces 'frames' stereo float samples into 'out' (interleaved L/R).
  * audio_driver.c calls this once per core frame and sums the result into
@@ -1173,36 +1267,17 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
       else
       {
          /* ---- percussion: single-decay amp env; FM hit or noise ---- */
-         mod_inc = car_inc * 2.0f;
+         float gain_l = vgain * panL;
+         float gain_r = vgain * panR;
+         mod_inc      = car_inc * 2.0f;
 
-         for (n = 0; n < frames; n++)
+         for (n = 0; n < frames && v->active; n += FMSYNTH_CONTROL)
          {
-            float s;
-
-            v->env -= v->drum_dec;
-            if (v->env <= 0.0f) { v->env = 0.0f; v->stage = FMSYNTH_ENV_OFF; v->active = 0; }
-
-            if (v->is_noise)
-            {
-               v->rng = v->rng * 1664525u + 1013904223u;
-               s = ((float)(v->rng & 0xFFFF) / 32768.0f) - 1.0f;
-            }
-            else
-            {
-               float m = fmsynth_sine(v->mod_phase) * v->drum_index;
-               s = fmsynth_sine(v->car_phase + m);
-               v->car_phase += car_inc;
-               v->mod_phase += mod_inc;
-               if (v->car_phase >= 1.0f) v->car_phase -= 1.0f;
-               if (v->mod_phase >= 1.0f) v->mod_phase -= 1.0f;
-            }
-
-            s *= v->env * vgain;
-            out[n * 2]     += s * panL;
-            out[n * 2 + 1] += s * panR;
-
-            if (!v->active)
-               break;
+            unsigned step = FMSYNTH_CONTROL;
+            if (step > frames - n)
+               step = (unsigned)(frames - n);
+            fmsynth_run_drum(v, out + n * 2, fmsynth_phase32(car_inc),
+                  fmsynth_phase32(mod_inc), gain_l, gain_r, step);
          }
       }
    }
@@ -1214,16 +1289,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
 
    if (fm->reverb_tail > 0)
    {
-      for (n = 0; n < frames; n++)
-      {
-         float l    = out[n * 2];
-         float r    = out[n * 2 + 1];
-         float mono = (l + r) * 0.5f;
-         float wetL = fmsynth_reverb(fm, mono, 0);
-         float wetR = fmsynth_reverb(fm, mono, 1);
-         out[n * 2]     = l + wetL * FMSYNTH_REVERB_WET;
-         out[n * 2 + 1] = r + wetR * FMSYNTH_REVERB_WET;
-      }
+      fmsynth_reverb(fm, out, frames);
       fm->reverb_tail -= (long)frames;
       any = 1;                                /* output stage must still run */
    }

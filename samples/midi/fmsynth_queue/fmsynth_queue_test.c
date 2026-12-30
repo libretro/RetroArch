@@ -576,6 +576,122 @@ static void case_lost(void)
    printf("ok    nothing hangs when events are lost\n");
 }
 
+/* The reverb and the drums against the plain loops they stand for. */
+static void case_reverb(void)
+{
+   static const unsigned rates[] = { 8000, 48000, 192000 };
+   static double comb[2][4][FMSYNTH_COMB_MAX], ap[2][2][FMSYNTH_ALLPASS_MAX];
+   static float out[2 * 1000];
+   unsigned r, k, i, c, ch;
+   double worst = 0.0;
+   for (r = 0; r < 3; r++)
+   {
+      double store[2][4] = {{0}};
+      int at[2][4] = {{0}}, ap_at[2][2] = {{0}};
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      fmsynth_set_rate(fm, rates[r]);
+      memset(comb, 0, sizeof(comb));
+      memset(ap, 0, sizeof(ap));
+      for (k = 0; k < 60; k++)
+      {
+         double want[2 * 1000];
+         unsigned n = 1 + (k * 397) % 1000;
+         for (i = 0; i < n; i++)
+         {
+            double in;
+            out[2 * i]     = k < 30 ? (float)(rand() % 2001 - 1000) / 1000.0f : 0.0f;
+            out[2 * i + 1] = k < 30 ? (float)(rand() % 2001 - 1000) / 1000.0f : 0.0f;
+            in = ((double)out[2 * i] + out[2 * i + 1]) * 0.5 * FMSYNTH_REVERB_GAIN;
+            for (ch = 0; ch < 2; ch++)
+            {
+               double sum = 0.0;
+               for (c = 0; c < 4; c++)
+               {
+                  double *p    = &comb[ch][c][at[ch][c]];
+                  sum         += *p;
+                  store[ch][c] = *p * (1.0 - FMSYNTH_REVERB_DAMP)
+                     + store[ch][c] * FMSYNTH_REVERB_DAMP;
+                  *p           = in + store[ch][c] * FMSYNTH_REVERB_FB;
+                  at[ch][c]    = (at[ch][c] + 1) % fm->comb_len[ch][c];
+               }
+               for (c = 0; c < 2; c++)
+               {
+                  double *p    = &ap[ch][c][ap_at[ch][c]];
+                  double held  = *p;
+                  *p           = sum + held * 0.5;
+                  sum          = held - sum;
+                  ap_at[ch][c] = (ap_at[ch][c] + 1) % fm->allpass_len[ch][c];
+               }
+               want[2 * i + ch] = out[2 * i + ch] + sum * FMSYNTH_REVERB_WET;
+            }
+         }
+         fmsynth_reverb(fm, out, n);
+         for (i = 0; i < 2 * n; i++)
+            if (fabs(want[i] - out[i]) > worst)
+               worst = fabs(want[i] - out[i]);
+      }
+      midi_fmsynth.free(fm);
+   }
+   CHECK(worst < 1e-6, "the reverb is %g off the plain loop", worst);
+   printf("ok    the reverb is the plain loop, to %.1e\n", worst);
+}
+
+static void case_drums(void)
+{
+   static float out[1600];
+   unsigned note;
+   for (note = 0; note < 128; note++)
+   {
+      unsigned k, i, n = 0, blocks = 0;
+      double worst = 0.0, phase = 0.0, mod = 0.0;
+      uint32_t rng;
+      fmsynth_voice_t v;
+      bool sounds;
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      fmsynth_note_on(fm, FMSYNTH_DRUM_CHANNEL, (uint8_t)note, 100);
+      v   = fm->voices[0];
+      rng = v.rng;
+      for (k = 0; k < 40 && v.active; k++)
+      {
+         float step[2 * FMSYNTH_CONTROL] = {0};
+         uint32_t inc = fmsynth_phase32(v.base_inc);
+         double env   = v.env;
+         fmsynth_run_drum(&v, step, inc, inc * 2, 0.5f, 0.25f, FMSYNTH_CONTROL);
+         for (i = 0; i < FMSYNTH_CONTROL; i++, n++)
+         {
+            double s;
+            env -= v.drum_dec;
+            if (v.is_noise)
+            {
+               rng = rng * 1664525u + 1013904223u;
+               s   = (rng & 0xFFFF) / 32768.0 - 1.0;
+            }
+            else
+               s = sin(6.283185307179586 * (phase
+                        + sin(6.283185307179586 * mod) * v.drum_index));
+            phase += inc / 4294967296.0;
+            mod   += inc * 2 / 4294967296.0;
+            /* The last step comes down to nothing at its end. */
+            if (v.active)
+            {
+               double d = fabs(s * env * 0.5 - step[2 * i]);
+               worst    = d > worst ? d : worst;
+               d        = fabs(s * env * 0.25 - step[2 * i + 1]);
+               worst    = d > worst ? d : worst;
+            }
+         }
+      }
+      CHECK(worst < 2e-4, "drum %u is %g off the plain loop", note, worst);
+      do
+      {
+         sounds = midi_fmsynth.render(fm, out, 800, 48000);
+      } while (sounds && ++blocks < 600);
+      CHECK(!sounds, "drum %u does not end", note);
+      midi_fmsynth.free(fm);
+   }
+   printf("ok    the drums are the plain loop, and end\n");
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -590,6 +706,8 @@ int main(void)
    case_engine();
    case_system();
    case_lost();
+   case_reverb();
+   case_drums();
    alarm(0);
    if (failures)
    {
