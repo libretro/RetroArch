@@ -271,6 +271,9 @@ int main(void)
    if (!a)
       return 1;
 
+   CHECK(!coremidi_set_input(a, "Nothing") && a->input_endpoint == 0x101,
+         "an input that is not there took the current one along");
+
    /* No device gone: no device looked for, read or write. */
    e = t_enumerations;
    for (i = 0; i < 100; i++)

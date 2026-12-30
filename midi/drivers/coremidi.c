@@ -260,6 +260,16 @@ static bool coremidi_get_avail_outputs(struct midi_device_names *outputs)
     return true;
 }
 
+/* Lets go of the input, and of what it had sent. */
+static void coremidi_disconnect_input(coremidi_t *d)
+{
+    if (!d->input_endpoint)
+        return;
+    MIDIPortDisconnectSource(d->input_port, d->input_endpoint);
+    d->input_endpoint = 0;
+    coremidi_queue_clear(&d->input_queue);
+}
+
 /* Set the input device */
 static bool coremidi_set_input(void *p, const char *input)
 {
@@ -269,20 +279,10 @@ static bool coremidi_set_input(void *p, const char *input)
     if (!d)
         return false;
 
-    /* Disconnect current input endpoint */
-    if (d->input_endpoint)
-    {
-        RARCH_LOG("[MIDI] Disconnecting current input endpoint.\n");
-        MIDIPortDisconnectSource(d->input_port, d->input_endpoint);
-        d->input_endpoint = 0;
-
-        /* Clear the input queue when disconnecting */
-        coremidi_queue_clear(&d->input_queue);
-    }
-
     /* If input is NULL or "Off", just return success */
     if (!input || string_is_equal(input, "Off"))
     {
+        coremidi_disconnect_input(d);
         RARCH_LOG("[MIDI] Input set to Off.\n");
         return true;
     }
@@ -314,6 +314,8 @@ static bool coremidi_set_input(void *p, const char *input)
             if (CFStringGetCString(name, buf, sizeof(buf), kCFStringEncodingUTF8)
                 && string_is_equal(input, buf))
             {
+                /* It is there: only now does the last one go. */
+                coremidi_disconnect_input(d);
                 err = MIDIPortConnectSource(d->input_port, endpoint, NULL);
                 CFRelease(name);
                 if (err == noErr)
