@@ -373,58 +373,6 @@ static void core_grid_wrap_label(void *ctx, unsigned dims, menu_grid_label_t lab
    label(ctx, dims, x, y + side - 8, 12, line, color);
 }
 
-/* Use the same row callbacks as All Cores for installation state,
- * system name and licence. Never probe the filesystem while drawing. */
-static void core_grid_list_row(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, size_t index,
-      const char *name, int x, int y, int width, int side, uint32_t color,
-      uint32_t ink, bool software)
-{
-   struct menu_row_view entry;
-   char value[NAME_MAX_LENGTH];
-   char details[MENU_LABEL_MAX_LENGTH];
-   char text[256];
-   char *line;
-   int h = MAX(12, side / 3);
-   int detail_height = MAX(12, side / 4);
-   int center = y + side / 2;
-   int available = MAX(1, width - 2 * side);
-
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.value_buffer = value;
-   entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
-   if (config_get_ptr()->bools.menu_show_sublabels)
-      entry.sublabel_buffer = details;
-   menu_entry_get(&entry, 0, index, NULL, true);
-   core_grid_fit_label(ctx, dims, label, x, *entry.sublabel ? y + side / 5 : center,
-         available, h, name, color, software, false);
-   if (*entry.sublabel)
-   {
-      strlcpy(text, entry.sublabel, sizeof(text));
-      line = strchr(text, '\n');
-      if (line)
-         *line++ = '\0';
-      core_grid_fit_label(ctx, dims, label, x, center,
-            available, detail_height, text, color, software, false);
-      if (line)
-         core_grid_fit_label(ctx, dims, label, x, y + side * 4 / 5,
-               available, detail_height, line, color, software, false);
-   }
-   if (*entry.value)
-   {
-      int right = x + (width - side) / 2;
-      if (string_is_equal(entry.value, "[#]"))
-      {
-         int i, step = MAX(1, side / 24);
-         for (i = -3; i <= 6; i++)
-            rect(ctx, dims, right + (i - 2) * step,
-                  center + (1 - abs(i)) * step, step * 2, step * 2, ink);
-      }
-      else
-         label(ctx, dims, right, center, detail_height, entry.value, ink);
-   }
-}
-
 static int core_grid_luma(uint32_t color)
 {
    return (77 * ((color >> 16) & 255) + 150 * ((color >> 8) & 255)
@@ -440,6 +388,96 @@ static void core_grid_round(void *ctx, unsigned dims,
    menu_grid_rgba(rgba, color);
    p->rounded(p->data, gpu->disp, gpu->userdata, dims, x, y, w, h,
          MIN(radius, MIN(w, h) * 16 / 34), rgba);
+}
+
+/* Use the same row callbacks as All Cores for installation state,
+ * system name and licence. Never probe the filesystem while drawing. */
+static void core_grid_list_row(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, size_t index,
+      const char *name, int x, int y, int width, int side, uint32_t color,
+      uint32_t ink, bool software, const menu_grid_palette_t *material)
+{
+   struct menu_row_view entry;
+   char value[NAME_MAX_LENGTH];
+   char details[MENU_LABEL_MAX_LENGTH];
+   char text[256];
+   char *line = NULL;
+   uint32_t hint = color;
+   int h = MAX(12, material ? side * 2 / 5 : side / 3);
+   int detail_height = MAX(12, material ? side * 3 / 10 : side / 4);
+   int center = y + side / 2;
+   int available = MAX(1, width - 2 * side);
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.value_buffer = value;
+   entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+   if (config_get_ptr()->bools.menu_show_sublabels)
+      entry.sublabel_buffer = details;
+   menu_entry_get(&entry, 0, index, NULL, true);
+   if (*entry.sublabel)
+   {
+      strlcpy(text, entry.sublabel, sizeof(text));
+      line = strchr(text, '\n');
+      if (line)
+         *line++ = '\0';
+      if (material)
+      {
+         font_data_t *font = ((struct grid_gpu_ctx*)ctx)->font;
+         if (abs(core_grid_luma(material->hint) - core_grid_luma(material->background)) >= 100)
+            hint = material->hint;
+         /* Keep the two fields together only when neither needs shrinking. */
+         if (line && font && font->metrics.height > 0)
+         {
+            char joined[sizeof(text)];
+            float scale = MIN(1.0f, detail_height * 0.88f / font->metrics.height);
+            int len = snprintf(joined, sizeof(joined), "%s    %s", text, line);
+            if (len > 0 && (size_t)len < sizeof(joined)
+                  && font_driver_get_message_width(font, joined, len, scale) <= available)
+            {
+               memcpy(text, joined, len + 1);
+               line = NULL;
+            }
+         }
+      }
+   }
+   core_grid_fit_label(ctx, dims, label, x, !*entry.sublabel ? center
+         : y + (material && !line ? side / 3 : side / 5),
+         available, h, name, color, software, false);
+   if (*entry.sublabel)
+   {
+      core_grid_fit_label(ctx, dims, label, x, material && !line ? y + side * 2 / 3 : center,
+            available, detail_height, text, hint, software, false);
+      if (line)
+         core_grid_fit_label(ctx, dims, label, x, y + side * 4 / 5,
+               available, detail_height, line, hint, software, false);
+   }
+   if (*entry.value)
+   {
+      int right = x + (width - side) / 2;
+      if (string_is_equal(entry.value, "[#]"))
+      {
+         int i, step = MAX(1, side / 24);
+         if (material && material->check)
+         {
+            struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
+            uintptr_t check = material->check;
+            int size = side / 2;
+            float rgba[16];
+            core_grid_round(ctx, dims, material, right - size / 2,
+                  center - size / 2, size, size, size / 2, ink);
+            menu_grid_rgba(rgba, material->background | 0xff000000u);
+            gfx_display_draw_quad(gpu->disp, gpu->userdata, dims,
+                  right - size / 2, center - size / 2,
+                  VIDEO_SCALE_PACK(size, size), dims, rgba, &check);
+            return;
+         }
+         for (i = -3; i <= 6; i++)
+            rect(ctx, dims, right + (i - 2) * step,
+                  center + (1 - abs(i)) * step, step * 2, step * 2, ink);
+      }
+      else
+         label(ctx, dims, right, center, detail_height, entry.value, ink);
+   }
 }
 
 static void core_grid_material_header(void *ctx, unsigned dims,
@@ -656,7 +694,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
                id ? id : MENU_PLATFORM_F_PAD, x + (side - icon) / 2,
                y + (side - icon) / 2, icon, ink, software, &generated);
          core_grid_list_row(ctx, dims, rect, label, index, short_name,
-               g.width / 2, y, width, side, text_color, ink, software);
+               g.width / 2, y, width, side, text_color, ink, software,
+               material ? palette : NULL);
          continue;
       }
       if (wrap)

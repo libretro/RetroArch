@@ -14332,6 +14332,8 @@ draw_viewer:
       palette.data       = mui;
       palette.back       = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
       palette.search     = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
+      palette.check      = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
+      palette.hint       = mui->colors.list_hint_text >> 8;
       palette.rounded    = materialui_grid_rounded;
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font, &palette);
    }

@@ -1042,7 +1042,8 @@ typedef struct menu_grid_palette
    uint32_t background, text, accent;
    /* Only MENU_GRID_MATERIAL supplies native controls. */
    void *data;
-   uintptr_t back, search;
+   uintptr_t back, search, check;
+   uint32_t hint;
    void (*rounded)(void *, gfx_display_t *, void *, unsigned,
          int, int, unsigned, unsigned, unsigned, float *);
 } menu_grid_palette_t;
