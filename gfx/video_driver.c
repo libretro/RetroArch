@@ -4874,6 +4874,18 @@ static bool recording_read_fit(void *data, uint8_t *buffer,
    return true;
 }
 
+/* A 10-bit frame, narrowed to where the recorder keeps it */
+static bool recording_read_xrgb2101010(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   const struct record_video_data *vid = (const struct record_video_data*)data;
+   (void)is_idle;
+   *bottom_up = false;
+   video_driver_convert_xrgb2101010_into(buffer, vid->data, vid->dims,
+         vid->pitch, VIDEO_SCALE_W(vid->dims) * sizeof(uint32_t));
+   return true;
+}
+
 /* @perf: the main thread's perfcnt_enable, read by the caller */
 static void recording_dump_frame(
       const void *data, unsigned dims, size_t pitch, bool is_idle,
@@ -5051,7 +5063,26 @@ static void recording_dump_frame(
 #endif
    }
    else
+   {
       ffemu_data.is_dupe = !data;
+      /* Still as the core made it where the driver shows 10 bits */
+      if (     data && data != RETRO_HW_FRAME_BUFFER_VALID
+            && video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010
+            && video_driver_test_all_flags(GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE))
+      {
+         const void *narrow;
+         size_t narrow_pitch = pitch;
+         if (     record_st->driver->push_video_readback
+               && record_st->driver->push_video_readback(record_st->data,
+                  dims, &ffemu_data, recording_read_xrgb2101010, is_idle))
+            return;
+         if (!(narrow = video_driver_convert_xrgb2101010(video_st, data,
+                     dims, pitch, &narrow_pitch)))
+            return;
+         ffemu_data.data  = narrow;
+         ffemu_data.pitch = (int)narrow_pitch;
+      }
+   }
 
    record_st->driver->push_video(record_st->data, &ffemu_data);
 }
