@@ -98,6 +98,41 @@ static bool clipboard_read_format(const char *mime, frontend_clipboard_reader_t 
 #endif
 }
 
+#ifdef HAVE_CLIPBOARD_BINARY
+#ifdef HAVE_X11
+bool x11_clipboard_offer_binary(const char *mime, uint8_t *bytes, size_t size,
+      frontend_clipboard_release_t release);
+#endif
+#if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
+bool wayland_clipboard_offer_binary(const char *mime, uint8_t *bytes, size_t size,
+      frontend_clipboard_release_t release);
+#endif
+
+bool frontend_clipboard_read_binary(const char *mime,
+      frontend_clipboard_reader_t reader, void *userdata)
+{
+   return clipboard_read_format(mime, reader, userdata);
+}
+
+bool frontend_clipboard_set_binary(const char *mime, const void *data, size_t size)
+{
+   uint8_t *copy = (uint8_t*)malloc(size);
+   if (!copy)
+      return false;
+   memcpy(copy, data, size);
+#if defined(HAVE_WAYLAND) && defined(HAVE_THREADS)
+   if (wayland_clipboard_active() && wayland_clipboard_offer_binary(mime, copy, size, free))
+      return true;
+#endif
+#ifdef HAVE_X11
+   if (x11_clipboard_active() && x11_clipboard_offer_binary(mime, copy, size, free))
+      return true;
+#endif
+   free(copy);
+   return false;
+}
+#endif
+
 /* Clipboard URI lists use CRLF and may contain comment lines. Only
  * one local file can be the target of a single Load Content operation. */
 struct clipboard_uri_list

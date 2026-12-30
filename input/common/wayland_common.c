@@ -1178,6 +1178,7 @@ struct clipboard_png
    retro_atomic_int_t refs;
    uint8_t *data;
    size_t size;
+   char mime[128];
    struct clipboard_png_send sends[8];
 };
 
@@ -1264,7 +1265,7 @@ static void clipboard_send(void *data, struct wl_data_source *source,
    {
       struct clipboard_png *png = (struct clipboard_png*)wl->clipboard_owner;
       if (png && retro_atomic_load_relaxed_int(&png->refs) <= 8
-            && !strcmp(mime, "image/png") && flags >= 0
+            && !strcmp(mime, png->mime) && flags >= 0
             && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
       {
          struct stat st;
@@ -1317,7 +1318,8 @@ static const struct wl_data_source_listener clipboard_listener = {
    clipboard_target, clipboard_send, clipboard_cancel
 };
 
-static bool wayland_clipboard_offer_data(const char *text, void *owner, frontend_clipboard_release_t release)
+static bool wayland_clipboard_offer_data(const char *text, void *owner,
+      frontend_clipboard_release_t release, const char *mime)
 {
    gfx_ctx_wayland_data_t *wl = clipboard_wl;
    struct wl_data_source *source;
@@ -1333,7 +1335,7 @@ static bool wayland_clipboard_offer_data(const char *text, void *owner, frontend
       wl_data_source_offer(source, "text/plain");
    }
    else
-      wl_data_source_offer(source, "image/png");
+      wl_data_source_offer(source, mime);
    wl_data_device_set_selection(wl->data_device, source, wl->clipboard_serial);
    if (wl->clipboard_source)
       clipboard_cancel(wl, wl->clipboard_source);
@@ -1346,24 +1348,31 @@ static bool wayland_clipboard_offer_data(const char *text, void *owner, frontend
 
 bool wayland_clipboard_offer(const char *text, void *owner, frontend_clipboard_release_t release)
 {
-   return text && strlen(text) <= PIPE_BUF && wayland_clipboard_offer_data(text, owner, release);
+   return text && strlen(text) <= PIPE_BUF && wayland_clipboard_offer_data(text, owner, release, NULL);
 }
 
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
-bool wayland_clipboard_offer_png(uint8_t *data, size_t size,
+bool wayland_clipboard_offer_binary(const char *mime, uint8_t *data, size_t size,
       frontend_clipboard_release_t release)
 {
    struct clipboard_png *png = clipboard_png_acquire();
    if (!png)
       return false;
+   strlcpy(png->mime, mime, sizeof(png->mime));
    png->data = data;
    png->release = release;
    png->size = size;
    retro_atomic_int_init(&png->refs, 1);
-   if (wayland_clipboard_offer_data(NULL, png, clipboard_png_release))
+   if (wayland_clipboard_offer_data(NULL, png, clipboard_png_release, png->mime))
       return true;
    clipboard_png_return(png);
    return false;
+}
+
+bool wayland_clipboard_offer_png(uint8_t *data, size_t size,
+      frontend_clipboard_release_t release)
+{
+   return wayland_clipboard_offer_binary("image/png", data, size, release);
 }
 #endif
 
@@ -1954,16 +1963,17 @@ bool wayland_clipboard_read_format(const char *mime, frontend_clipboard_reader_t
    char *data;
    bool ok;
 #if defined(HAVE_CLIPBOARD_PNG_WRITE) && defined(HAVE_THREADS)
-   if (wl && wl->clipboard_source && !wl->clipboard_text && !strcmp(mime, "image/png"))
+   if (wl && wl->clipboard_source && !wl->clipboard_text)
    {
       struct clipboard_png *png = (struct clipboard_png*)wl->clipboard_owner;
-      return reader((const char*)png->data, png->size, userdata);
+      return png && !strcmp(mime, png->mime) && reader((const char*)png->data, png->size, userdata);
    }
 #endif
    if (!offer || wl->clipboard_source ||
          !(string_is_equal(mime, FILE_MIME) ? offer->is_file_mime_type :
            string_is_equal(mime, "image/png") ? string_is_equal(mime, offer->image_mime) :
-           offer->is_gnome_files))
+           string_is_equal(mime, "x-special/gnome-copied-files") ? offer->is_gnome_files :
+           string_is_equal(mime, offer->binary_mime)))
       return false;
    data = (char*)wayland_data_offer_receive(wl->input.dpy, offer->offer, &len, mime, false, true);
    ok = data && reader(data, len, userdata);
@@ -1981,6 +1991,9 @@ static void wl_data_offer_handle_offer(void *data, struct wl_data_offer *offer,
       offer_data->is_file_mime_type = true;
    else if (string_is_equal(mime_type, "x-special/gnome-copied-files"))
       offer_data->is_gnome_files = true;
+   else if (!strncmp(mime_type, "application/x-", 14) &&
+         !*offer_data->binary_mime && strlen(mime_type) < sizeof(offer_data->binary_mime))
+      strlcpy(offer_data->binary_mime, mime_type, sizeof(offer_data->binary_mime));
    else if (string_is_equal(mime_type, "image/png"))
       offer_data->image_mime = "image/png";
    else if (!offer_data->image_mime && string_is_equal(mime_type, "image/jpeg"))

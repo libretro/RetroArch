@@ -3587,6 +3587,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
 #ifdef HAVE_MENU
+      case RETRO_ENVIRONMENT_SET_DRAG_SOURCE:
+         return inst == &runloop_state.current_core &&
+               menu_core_drag_set((const struct retro_transfer*)data);
+      case RETRO_ENVIRONMENT_SET_TRANSFER_MIME:
+         return inst == &runloop_state.current_core &&
+               menu_core_transfer_mime((const char*)data);
       case RETRO_ENVIRONMENT_SET_TRANSFER_CALLBACK:
          return inst == &runloop_state.current_core &&
                menu_core_transfer_register((const struct retro_transfer_callback*)data);
@@ -6139,6 +6145,7 @@ void runloop_system_info_free(void)
 
 #ifdef HAVE_MENU
    menu_core_transfer_register(NULL);
+   menu_core_drag_set(NULL);
 #endif
    runloop_st->key_event                              = NULL;
    runloop_st->frontend_key_event                     = NULL;

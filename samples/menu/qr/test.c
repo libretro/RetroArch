@@ -4,6 +4,7 @@
 #include <string.h>
 #include "../../../menu/menu_qr.c"
 #include "camera_stub.h"
+#include "drag_stub.h"
 #include "../../../gfx/common/win32_qr_drag.h"
 
 static uint32_t dib[768*768];
@@ -150,6 +151,28 @@ static void test_drag(video_frame_info_t *info, const char *payload)
    /* The standalone harness lacks the window driver shell imports. */
    shell = LoadLibraryA("shell32.dll");
    assert(shell);
+   {
+      uint8_t bytes[] = "core";
+      menu_qr_transfer_t view = {bytes, sizeof(bytes) - 1};
+      IDataObject *out = win32_drag_object(0, true, &view);
+      IDataObject *png = win32_drag_object(0, false, &view);
+      assert(out && png);
+      bytes[0] = 0; /* The native object must own its snapshot. */
+      fmt.cfFormat = CF_UNICODETEXT;
+      assert(SUCCEEDED(out->lpVtbl->GetData(out, &fmt, &medium)));
+      wide = (const wchar_t*)GlobalLock(medium.hGlobal);
+      assert(wide && !wcscmp(wide, L"core"));
+      GlobalUnlock(medium.hGlobal);
+      ReleaseStgMedium(&medium);
+      fmt.cfFormat = RegisterClipboardFormatA("PNG");
+      assert(SUCCEEDED(png->lpVtbl->GetData(png, &fmt, &medium)));
+      assert(!memcmp(GlobalLock(medium.hGlobal), "core", 4));
+      GlobalUnlock(medium.hGlobal);
+      ReleaseStgMedium(&medium);
+      fmt.cfFormat = CF_DIB;
+      out->lpVtbl->Release(out);
+      png->lpVtbl->Release(png);
+   }
    picture = win32_qr_object(ticket, false);
    string = win32_qr_object(ticket, true);
    assert(picture && string);

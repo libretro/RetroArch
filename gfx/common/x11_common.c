@@ -131,7 +131,8 @@ static size_t x11_clipboard_length;
 enum x11_text_kind { X11_UNCHECKED, X11_ASCII, X11_LATIN1, X11_UTF8_ONLY };
 static enum x11_text_kind x11_clipboard_kind;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-static size_t x11_clipboard_png_size;
+static size_t x11_clipboard_binary_size;
+static Atom x11_clipboard_binary_type;
 #endif
 static void *x11_clipboard_owner;
 static frontend_clipboard_release_t x11_clipboard_release;
@@ -143,7 +144,7 @@ static void x11_clipboard_clear(void)
    x11_clipboard_release = NULL;
    x11_clipboard_owner = NULL;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-   x11_clipboard_png_size = 0;
+   x11_clipboard_binary_size = 0;
 #endif
    x11_clipboard_text = NULL;
 }
@@ -173,7 +174,7 @@ bool x11_clipboard_offer(const char *text, void *owner, frontend_clipboard_relea
 }
 
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-bool x11_clipboard_offer_png(uint8_t *png, size_t size,
+bool x11_clipboard_offer_binary(const char *mime, uint8_t *bytes, size_t size,
       frontend_clipboard_release_t release)
 {
    Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
@@ -181,10 +182,17 @@ bool x11_clipboard_offer_png(uint8_t *png, size_t size,
    if (XGetSelectionOwner(g_x11_dpy, selection) != g_x11_win)
       return false;
    x11_clipboard_clear();
-   x11_clipboard_owner = png;
+   x11_clipboard_binary_type = XInternAtom(g_x11_dpy, mime, False);
+   x11_clipboard_owner = bytes;
    x11_clipboard_release = release;
-   x11_clipboard_png_size = size;
+   x11_clipboard_binary_size = size;
    return true;
+}
+
+bool x11_clipboard_offer_png(uint8_t *png, size_t size,
+      frontend_clipboard_release_t release)
+{
+   return x11_clipboard_offer_binary("image/png", png, size, release);
 }
 #endif
 
@@ -260,26 +268,26 @@ static void x11_clipboard_request(XSelectionRequestEvent *request)
    reply.xselection.time = request->time;
    reply.xselection.target = request->target;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-   if (x11_clipboard_png_size && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
+   if (x11_clipboard_binary_size && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
    {
-      Atom png = XInternAtom(g_x11_dpy, "image/png", False);
+      Atom binary = x11_clipboard_binary_type;
       if (request->target == targets)
       {
          Atom types[2];
          types[0] = targets;
-         types[1] = png;
+         types[1] = binary;
          XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM, 32,
                PropModeReplace, (unsigned char*)types, 2);
          reply.xselection.property = prop;
       }
-      else if (request->target == png)
+      else if (request->target == binary)
       {
          size_t pos = 0;
          size_t limit = (size_t)(XMaxRequestSize(g_x11_dpy) - 8) * 4;
-         while (pos < x11_clipboard_png_size)
+         while (pos < x11_clipboard_binary_size)
          {
-            size_t chunk = MIN(limit, x11_clipboard_png_size - pos);
-            XChangeProperty(g_x11_dpy, request->requestor, prop, png, 8,
+            size_t chunk = MIN(limit, x11_clipboard_binary_size - pos);
+            XChangeProperty(g_x11_dpy, request->requestor, prop, binary, 8,
                   pos ? PropModeAppend : PropModeReplace,
                   (unsigned char*)x11_clipboard_owner + pos, chunk);
             pos += chunk;
@@ -462,9 +470,9 @@ bool x11_clipboard_read_format(const char *mime, frontend_clipboard_reader_t rea
    if (owner == g_x11_win)
    {
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-      if (x11_clipboard_png_size)
-         return mime && !strcmp(mime, "image/png") && reader(
-               (const char*)x11_clipboard_owner, x11_clipboard_png_size, userdata);
+      if (x11_clipboard_binary_size)
+         return mime && target == x11_clipboard_binary_type && reader(
+               (const char*)x11_clipboard_owner, x11_clipboard_binary_size, userdata);
 #endif
       return !mime && x11_clipboard_text && reader(x11_clipboard_text, x11_clipboard_length, userdata);
    }
@@ -3142,6 +3150,7 @@ void x11_input_ctx_destroy(void)
 void x11_window_destroy(bool fullscreen)
 {
 #if defined(HAVE_MENU) && defined(HAVE_RQR)
+   x11_core_drag_bind(false);
    x11_qr_cancel();
 #endif
 #ifdef RARCH_HAVE_X11_MONITORS

@@ -241,16 +241,9 @@ static HWND win32_clipboard_owner(void)
    return owner;
 }
 
-#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
-#include "../../gfx/common/win32_dib.h"
-
-static bool win32_publish_image(const struct texture_image *image,
-      void (*paint)(uint32_t *pixels, unsigned side))
+static bool win32_publish_block(UINT format, HGLOBAL block)
 {
-   HWND owner = win32_clipboard_owner();
-   HGLOBAL block;
-   if (!owner || !(block = win32_make_dib(image, paint)))
-      return false;
+   HWND owner;
    /* The foreground window may be on the video thread. EmptyClipboard
     * synchronously notifies the old owner, so making that window the
     * owner can make a later copy wait for a busy renderer. Publish
@@ -263,7 +256,7 @@ static bool win32_publish_image(const struct texture_image *image,
       bool ok = false;
       if (OpenClipboard(owner))
       {
-         ok = EmptyClipboard() && SetClipboardData(CF_DIB, block);
+         ok = EmptyClipboard() && SetClipboardData(format, block);
          CloseClipboard();
       }
       DestroyWindow(owner);
@@ -272,6 +265,74 @@ static bool win32_publish_image(const struct texture_image *image,
    }
    GlobalFree(block);
    return false;
+}
+
+/* GlobalSize may include allocator padding. Prefix private clipboard
+ * formats with an exact little-endian byte count on Windows. */
+static UINT win32_transfer_format(const char *mime)
+{
+   char name[160];
+   strlcpy(name, "Libretro Transfer v1 ", sizeof(name));
+   strlcat(name, mime, sizeof(name));
+   return RegisterClipboardFormatA(name);
+}
+
+bool frontend_clipboard_read_binary(const char *mime,
+      frontend_clipboard_reader_t reader, void *userdata)
+{
+   UINT format = win32_transfer_format(mime);
+   bool ok = false;
+   if (format && IsClipboardFormatAvailable(format) && OpenClipboard(NULL))
+   {
+      HGLOBAL block = (HGLOBAL)GetClipboardData(format);
+      SIZE_T capacity = block ? GlobalSize(block) : 0;
+      const char *src = capacity > 4 ? (const char*)GlobalLock(block) : NULL;
+      if (src)
+      {
+         uint32_t size;
+         memcpy(&size, src, 4);
+         if (size && size <= capacity - 4)
+            ok = reader(src + 4, size, userdata);
+         GlobalUnlock(block);
+      }
+      CloseClipboard();
+   }
+   return ok;
+}
+
+bool frontend_clipboard_set_binary(const char *mime, const void *data, size_t size)
+{
+   UINT format = win32_transfer_format(mime);
+   uint32_t length = (uint32_t)size;
+   HGLOBAL block;
+   char *dst;
+   if (!format || !size || size > UINT32_MAX - 4 || !win32_clipboard_owner())
+      return false;
+   block = GlobalAlloc(GHND, size + 4);
+   dst = block ? (char*)GlobalLock(block) : NULL;
+   if (dst)
+   {
+      memcpy(dst, &length, 4);
+      memcpy(dst + 4, data, size);
+      GlobalUnlock(block);
+      return win32_publish_block(format, block);
+   }
+   if (block)
+      GlobalFree(block);
+   return false;
+}
+
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+#include "../../gfx/common/win32_dib.h"
+
+static bool win32_publish_image(const struct texture_image *image,
+      void (*paint)(uint32_t *pixels, unsigned side))
+{
+   HWND owner = win32_clipboard_owner();
+   HGLOBAL block;
+   if (!owner || !(block = win32_make_dib(image, paint)))
+      return false;
+   return win32_publish_block(CF_DIB, block);
 }
 
 bool frontend_clipboard_set_image(const struct texture_image *image)

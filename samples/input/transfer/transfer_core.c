@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 /* Build with cc -shared -fPIC -Ilibretro-common/include transfer_core.c
  * -o transfer_libretro.so and run with a small .bin file. Drop or paste
- * files/text to select the first string, then copy to return it. Images
+ * files/text to select the first string, then copy or Ctrl-drag to return it. Images
  * turn the screen blue. No received path or URL is opened. */
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +24,7 @@ void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { (void)cb; }
 void retro_set_input_poll(retro_input_poll_t cb) { (void)cb; }
 void retro_set_input_state(retro_input_state_t cb) { (void)cb; }
 static char selection[4096] = "Transfer sample";
+static size_t binary_size;
 
 static void RETRO_CALLCONV transfer(struct retro_transfer *event)
 {
@@ -34,19 +35,39 @@ static void RETRO_CALLCONV transfer(struct retro_transfer *event)
          event->x, event->y);
    if (event->action == RETRO_TRANSFER_COPY)
    {
-      event->format = RETRO_TRANSFER_TEXT;
+      event->format = binary_size ? RETRO_TRANSFER_BINARY : RETRO_TRANSFER_TEXT;
       event->data = selection;
-      event->size = strlen(selection) + 1;
+      event->size = binary_size ? binary_size : strlen(selection) + 1;
       color = 0xf800;
    }
-   else if (event->format == RETRO_TRANSFER_TEXT ||
-            event->format == RETRO_TRANSFER_FILES)
+   else
    {
-      size_t n = strlen((const char*)event->data);
-      if (n >= sizeof(selection))
-         return;
-      memcpy(selection, event->data, n + 1);
-      color = 0x07e0;
+      struct retro_transfer source = {0};
+      if (event->format == RETRO_TRANSFER_TEXT ||
+            event->format == RETRO_TRANSFER_FILES)
+      {
+         size_t n = strlen((const char*)event->data);
+         if (n >= sizeof(selection))
+            return;
+         memcpy(selection, event->data, n + 1);
+         binary_size = 0;
+         color = 0x07e0;
+         source.format = RETRO_TRANSFER_TEXT;
+         source.data = selection;
+         source.size = n + 1;
+      }
+      else if (event->format == RETRO_TRANSFER_BINARY &&
+            event->size <= sizeof(selection))
+      {
+         binary_size = event->size;
+         memcpy(selection, event->data, binary_size);
+      }
+      else if (event->format == RETRO_TRANSFER_IMAGE && event->size >= 8 &&
+            !memcmp(event->data, "\211PNG\r\n\032\n", 8))
+         source = *event;
+      environ_cb(RETRO_ENVIRONMENT_SET_DRAG_SOURCE, NULL);
+      if (source.data)
+         environ_cb(RETRO_ENVIRONMENT_SET_DRAG_SOURCE, &source);
    }
    for (i = 0; i < sizeof(fb) / sizeof(*fb); i++)
       fb[i] = color;
@@ -60,6 +81,9 @@ void retro_init(void)
    };
    if (!environ_cb(RETRO_ENVIRONMENT_SET_TRANSFER_CALLBACK, &cb))
       fprintf(stderr, "Transfer callback unavailable\n");
+   else if (!environ_cb(RETRO_ENVIRONMENT_SET_TRANSFER_MIME,
+            (void*)"application/x-libretro-sample"))
+      fprintf(stderr, "Transfer MIME unavailable\n");
 }
 void retro_deinit(void) { }
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }

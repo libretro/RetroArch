@@ -4303,6 +4303,28 @@ struct retro_calendar_time_interface
  */
 #define RETRO_ENVIRONMENT_SET_TRANSFER_CALLBACK (112 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 
+/**
+ * const struct retro_transfer *. Publish the current selection for a
+ * user-initiated outbound drag (Ctrl + left drag on desktop). Only format,
+ * data and size are used. TEXT includes its final NUL, IMAGE must be PNG.
+ * Pass NULL to clear. The frontend snapshots the bytes before returning.
+ * Call on selection changes, not per frame. An active drag retains its
+ * own reference. A successful registration replaces the previous offer.
+ */
+#define RETRO_ENVIRONMENT_SET_DRAG_SOURCE (113 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+
+/**
+ * const char *. After registering a transfer callback, select one binary
+ * clipboard MIME type (lowercase application/x-..., at most 127 bytes).
+ * NULL clears it. Paste prefers this type when offered, otherwise uses
+ * normal file/text/image handling. COPY may return RETRO_TRANSFER_BINARY.
+ * The type is copied and expires on callback replacement. Returns false
+ * on unsupported backends. Call on the core thread outside the callback.
+ */
+#define RETRO_ENVIRONMENT_SET_TRANSFER_MIME (114 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_TRANSFER_BINARY        6 /* opaque bytes, no terminator */
+
+
 #define RETRO_TRANSFER_DROP  1
 #define RETRO_TRANSFER_PASTE 2
 #define RETRO_TRANSFER_COPY  4

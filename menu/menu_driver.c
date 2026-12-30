@@ -11518,6 +11518,117 @@ static retro_atomic_int_t menu_drop_accept;
 
 static retro_atomic_int_t menu_osk_open;
 
+/* Publish a stable selection across the core and window threads. No
+ * allocator, native call or core callback runs inside this section. */
+#if defined(RETRO_ATOMIC_LOCK_FREE) && defined(RETRO_ATOMIC_HAS_PTR)
+static retro_atomic_int_t transfer_busy;
+
+static void transfer_lock(void)
+{
+   while (!retro_atomic_cas_int(&transfer_busy, 0, 1))
+      retro_cpu_relax();
+}
+
+static void transfer_unlock(void)
+{
+   retro_atomic_store_release_int(&transfer_busy, 0);
+}
+
+#if defined(HAVE_RQR) && (defined(MENU_QR_SELECTION) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)))
+#define CORE_NATIVE_DRAG
+struct core_drag_source
+{
+   menu_qr_transfer_t view;
+   retro_atomic_int_t refs;
+   bool text;
+};
+
+static struct core_drag_source *drag_source;
+static unsigned drag_serial;
+static retro_atomic_int_t drag_ticket;
+
+unsigned menu_core_drag_ticket(void)
+{
+   int ticket = retro_atomic_load_acquire_int(&drag_ticket);
+   return ticket && !retro_atomic_load_acquire_int(&menu_drop_accept)
+         ? (unsigned)ticket : 0;
+}
+
+const menu_qr_transfer_t *menu_core_drag_acquire(unsigned ticket, bool *text)
+{
+   struct core_drag_source *source;
+   if (retro_atomic_load_acquire_int(&menu_drop_accept))
+      return NULL;
+   transfer_lock();
+   source = ticket == drag_serial ? drag_source : NULL;
+   if (source)
+   {
+      retro_atomic_inc_int(&source->refs);
+      *text = source->text;
+   }
+   transfer_unlock();
+   return source ? &source->view : NULL;
+}
+
+void menu_core_drag_release(const menu_qr_transfer_t *view)
+{
+   struct core_drag_source *source = (struct core_drag_source*)view;
+   if (source && retro_atomic_fetch_sub_int(&source->refs, 1) == 1)
+      free(source);
+}
+
+bool menu_core_drag_set(const struct retro_transfer *event)
+{
+   struct core_drag_source *old, *source = NULL;
+   if (event)
+   {
+      bool text = event->format == RETRO_TRANSFER_TEXT;
+      if (!event->data || event->size > 16u * 1024u * 1024u ||
+            (text ? (event->size < 2 || memchr(event->data, 0, event->size) !=
+                  (const char*)event->data + event->size - 1) :
+             (event->format != RETRO_TRANSFER_IMAGE || event->size < 8 ||
+                  memcmp(event->data, "\211PNG\r\n\032\n", 8))))
+         return false;
+      source = (struct core_drag_source*)malloc(sizeof(*source) + event->size);
+      if (!source)
+         return false;
+      retro_atomic_int_init(&source->refs, 1);
+      source->text = text;
+      source->view.bytes = (const uint8_t*)(source + 1);
+      source->view.length = (unsigned)event->size - (text ? 1 : 0);
+      memcpy(source + 1, event->data, event->size);
+   }
+   transfer_lock();
+   old = drag_source;
+   drag_source = source;
+   drag_serial = drag_serial == INT_MAX ? 1 : drag_serial + 1;
+   retro_atomic_store_release_int(&drag_ticket, source ? (int)drag_serial : 0);
+   transfer_unlock();
+   if (old)
+      menu_core_drag_release(&old->view);
+   return true;
+}
+#endif
+#endif
+
+#ifndef CORE_NATIVE_DRAG
+bool menu_core_drag_set(const struct retro_transfer *event)
+{
+   (void)event;
+   return false;
+}
+#if defined(HAVE_RQR) && defined(MENU_QR_DRAG)
+unsigned menu_core_drag_ticket(void) { return 0; }
+const menu_qr_transfer_t *menu_core_drag_acquire(unsigned ticket, bool *text)
+{
+   (void)ticket;
+   (void)text;
+   return NULL;
+}
+void menu_core_drag_release(const menu_qr_transfer_t *view) { (void)view; }
+#endif
+#endif
+
 /* Native events may arrive on the video thread. Only the runloop owns
  * the callback. Tag queued work with its registration to reject stale
  * events after an unload, including a clipboard read still in flight. */
@@ -11536,6 +11647,23 @@ static retro_mpsc_t transfer_queue;
 static retro_atomic_int_t transfer_registration;
 static retro_atomic_int_t transfer_count;
 static struct retro_transfer_callback transfer_cb;
+#ifdef HAVE_CLIPBOARD_BINARY
+static char transfer_mime[128];
+
+static bool core_transfer_read_bytes(const char *data, size_t size, void *userdata)
+{
+   struct retro_transfer *event = (struct retro_transfer*)userdata;
+   void *copy;
+   if (!data || !size || size > 16u * 1024u * 1024u || !(copy = malloc(size)))
+      return false;
+   memcpy(copy, data, size);
+   event->data = copy;
+   event->size = size;
+   event->format = RETRO_TRANSFER_BINARY;
+   return true;
+}
+#endif
+
 
 static int core_transfer_target(int action)
 {
@@ -11580,6 +11708,11 @@ bool menu_core_transfer_register(const struct retro_transfer_callback *cb)
    id &= ~7;
    id = id > INT_MAX - 8 ? 0 : id + 8;
    retro_atomic_store_release_int(&transfer_registration, id);
+#ifdef HAVE_CLIPBOARD_BINARY
+   transfer_lock();
+   transfer_mime[0] = 0;
+   transfer_unlock();
+#endif
    memset(&transfer_cb, 0, sizeof(transfer_cb));
    node = retro_mpsc_take_all(&transfer_queue);
    while (node)
@@ -11594,6 +11727,31 @@ bool menu_core_transfer_register(const struct retro_transfer_callback *cb)
       retro_atomic_store_release_int(&transfer_registration, id | cb->actions);
    }
    return true;
+}
+
+bool menu_core_transfer_mime(const char *mime)
+{
+#ifdef HAVE_CLIPBOARD_BINARY
+   struct retro_transfer_callback cb = transfer_cb;
+   size_t n = mime ? strlen(mime) : 0;
+   if (!(cb.actions & (RETRO_TRANSFER_PASTE | RETRO_TRANSFER_COPY)) ||
+         (mime && (n >= sizeof(transfer_mime) ||
+         n <= 14 || strncmp(mime, "application/x-", 14) ||
+         strspn(mime + 14, "abcdefghijklmnopqrstuvwxyz0123456789.+_-") != n - 14)))
+      return false;
+   /* Invalidate outstanding requests before changing their interpretation. */
+   menu_core_transfer_register(&cb);
+   if (mime)
+   {
+      transfer_lock();
+      memcpy(transfer_mime, mime, n + 1);
+      transfer_unlock();
+   }
+   return true;
+#else
+   (void)mime;
+   return false;
+#endif
 }
 
 static bool core_transfer_drop(struct menu_file_drop *drop, int id)
@@ -11630,10 +11788,22 @@ bool menu_core_transfer_shortcut(bool paste)
    if (paste)
    {
       struct retro_transfer *event = &item->event;
+      char *files;
+#ifdef HAVE_CLIPBOARD_BINARY
+      char mime[sizeof(transfer_mime)];
+      transfer_lock();
+      memcpy(mime, transfer_mime, sizeof(mime));
+      transfer_unlock();
+      if (*mime && frontend_clipboard_read_binary(mime, core_transfer_read_bytes, event))
+      {
+         retro_mpsc_push(&transfer_queue, &item->node);
+         return true;
+      }
+#endif
 #ifdef HAVE_CLIPBOARD_FILE_LIST
-      char *files = frontend_clipboard_get_files();
+      files = frontend_clipboard_get_files();
 #else
-      char *files = frontend_clipboard_get_file();
+      files = frontend_clipboard_get_file();
 #endif
       if (files)
       {
@@ -11680,6 +11850,11 @@ static void core_transfer_copy(const struct retro_transfer *event)
    if (event->format == RETRO_TRANSFER_TEXT &&
          !((const char*)event->data)[event->size - 1])
       frontend_clipboard_set_text((const char*)event->data);
+#ifdef HAVE_CLIPBOARD_BINARY
+   else if (event->format == RETRO_TRANSFER_BINARY && *transfer_mime &&
+         event->size <= 16u * 1024u * 1024u)
+      frontend_clipboard_set_binary(transfer_mime, event->data, event->size);
+#endif
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
    else if (event->format == RETRO_TRANSFER_XRGB8888 && event->width &&
          event->height && event->width <= CLIPBOARD_MAX_PIXELS / event->height &&
@@ -11725,6 +11900,7 @@ bool menu_core_transfer_register(const struct retro_transfer_callback *cb)
 }
 bool menu_core_transfer_shortcut(bool paste) { (void)paste; return false; }
 void menu_core_transfer_poll(void) { }
+bool menu_core_transfer_mime(const char *mime) { (void)mime; return false; }
 #endif
 
 

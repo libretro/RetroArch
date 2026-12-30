@@ -6,6 +6,7 @@
 #include "../../../input/common/wayland_common.c"
 #include "../../../menu/menu_qr.c"
 #include "camera_stub.h"
+#include "drag_stub.h"
 
 static retro_time_t now;
 static struct wl_data_device_manager *manager;
@@ -143,6 +144,19 @@ static void check_png_loan(void)
    for (i = 0; i < sizeof(sample_png); i++)
       sample_png[i] = (uint8_t)(i * 13 + i / 251);
 
+   /* Only the advertised MIME can retrieve the exact binary selection. */
+   strcpy(png->mime, "application/x-libretro-sample");
+   assert(pipe(fd) == 0);
+   clipboard_send(&wl, NULL, "image/png", fd[1]);
+   assert(read(fd[0], bytes, sizeof(bytes)) == 0);
+   close(fd[0]);
+   assert(pipe(fd) == 0);
+   clipboard_send(&wl, NULL, png->mime, fd[1]);
+   assert(read(fd[0], bytes, sizeof(bytes)) == 8);
+   assert(!memcmp(bytes, sample_png, 8));
+   close(fd[0]);
+
+   strcpy(png->mime, "image/png");
    /* Small and broken pipes finish synchronously. */
    assert(pipe(fd) == 0);
    clipboard_send(&wl, NULL, "image/png", fd[1]);
