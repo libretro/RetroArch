@@ -13349,10 +13349,11 @@ video_driver_t video_gl3 = {
 #endif
    0,   /* unpadded_tail_alignment */
 #if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
-   true /* shader_loads_away, when its context driver can */
+   true, /* shader_loads_away, when its context driver can */
 #else
-   false /* shader_loads_away */
+   false, /* shader_loads_away */
 #endif
+   true /* source_10bit_sdr */
 };
 
 #ifdef HAVE_GL_MENU_BLOOM

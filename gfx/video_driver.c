@@ -4874,6 +4874,14 @@ static bool recording_read_fit(void *data, uint8_t *buffer,
    return true;
 }
 
+/* Whether an XRGB2101010 core's frames go to the driver as they are */
+static bool video_driver_shows_10bit(const video_driver_state_t *video_st)
+{
+   return video_st->source_10bit
+      && (  video_st->source_10bit_sdr
+         || video_driver_test_all_flags(GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE));
+}
+
 /* A 10-bit frame, narrowed to where the recorder keeps it */
 static bool recording_read_xrgb2101010(void *data, uint8_t *buffer,
       bool is_idle, bool *bottom_up)
@@ -5068,7 +5076,7 @@ static void recording_dump_frame(
       /* Still as the core made it where the driver shows 10 bits */
       if (     data && data != RETRO_HW_FRAME_BUFFER_VALID
             && video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010
-            && video_driver_test_all_flags(GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE))
+            && video_driver_shows_10bit(video_st))
       {
          const void *narrow;
          size_t narrow_pitch = pitch;
@@ -14357,6 +14365,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
          (   (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
           && video_driver_supports_10bit_source())
          || (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010);
+   video_st->source_10bit            = video.source_10bit;
    video.source_hdr10                =
          (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010);
    video.source_fp16                 =
@@ -14527,6 +14536,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       video_st->max_geometry_capacity = 0;
       video_st->max_geometry_format = video_st->pix_fmt;
       shader_loads_away             = driver->shader_loads_away;
+      video_st->source_10bit_sdr    = driver->source_10bit_sdr;
       video_st->views_images        = driver->views_images;
       video_st->screen_presets      = driver->screen_presets;
       video_driver_views_refresh_hdr(video_st, settings);
@@ -15909,7 +15919,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          && (data != RETRO_HW_FRAME_BUFFER_VALID)
          && (render_frame || (recording_st->data
                && recording_st->driver && recording_st->driver->push_video))
-         && !video_driver_test_all_flags(GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE)
+         && !video_driver_shows_10bit(video_st)
 #ifdef HAVE_THREADS
          && !video_driver_convert_on_worker(video_st, recording_st,
                VIDEO_THREAD_CONVERT_XRGB2101010)

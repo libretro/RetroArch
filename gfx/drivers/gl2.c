@@ -13339,11 +13339,16 @@ video_driver_t video_gl2 = {
 #ifdef GL2_VIEWS
    1u << RARCH_SHADER_GLSL, /* screen_presets */
    0,    /* unpadded_tail_alignment */
-   true  /* shader_loads_away, when its context driver can */
+   true, /* shader_loads_away, when its context driver can */
 #else
    0,    /* screen_presets */
    0,    /* unpadded_tail_alignment */
-   false /* shader_loads_away */
+   false, /* shader_loads_away */
+#endif
+#if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+   true  /* source_10bit_sdr */
+#else
+   false /* source_10bit_sdr */
 #endif
 };
 

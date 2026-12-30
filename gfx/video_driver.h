@@ -1970,6 +1970,9 @@ typedef struct video_driver
    /* shader_load_step() leaves a preset's compiling to other threads,
     * and init() leaves the preset to it when the info says so */
    bool shader_loads_away;
+   /* Set up for packed 10-bit frames it takes them whatever its output,
+    * and not only while GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE is there */
+   bool source_10bit_sdr;
 } video_driver_t;
 
 #ifdef HAVE_OPENXR
@@ -2506,6 +2509,10 @@ typedef struct
    uint32_t views_hdr_bases;
    bool views_hdr_described;
    unsigned screen_presets;
+   /* The driver was set up for packed 10-bit frames, so an XRGB2101010
+    * core's are not narrowed if it has the means to show them */
+   bool     source_10bit;
+   bool     source_10bit_sdr;
 
 #ifdef HAVE_VIDEO_FILTER
    unsigned state_scale;
