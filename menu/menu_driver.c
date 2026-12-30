@@ -15419,9 +15419,11 @@ MENU_NOINLINE static int menu_input_post_iterate(
       else if (osk_active)
          input_keyboard_event(true, '\x7f', '\x7f',
                0, RETRO_DEVICE_KEYBOARD);
-      /* ...otherwise, invoke standard MENU_ACTION_CANCEL
-       * action */
-      else
+      /* A right click on a file browser tile opens its actions. */
+      else if (menu_input->pointer.type != MENU_POINTER_MOUSE ||
+            !menu_tiles_right_click(pointer_hw_state->pos,
+               menu_st->driver_ctx && menu_st->driver_ctx->set_texture
+               ? p_disp->framebuf_dims : output_size))
       {
          size_t selection = menu_st->selection_ptr;
          ret = menu_entry_action(&entry, selection, MENU_ACTION_CANCEL);

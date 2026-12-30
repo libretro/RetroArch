@@ -127,6 +127,7 @@ bool menu_tiles_scroll(int rows);
 /* Main-thread displacement from the top of the grid in UI pixels. */
 int64_t menu_tiles_scroll_position(void);
 void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims);
+bool menu_tiles_right_click(unsigned pos, unsigned dims);
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result);
 void menu_tiles_reset(void);
