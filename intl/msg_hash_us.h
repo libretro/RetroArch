@@ -34875,6 +34875,10 @@ MSG_HASH(
    "Failed saving config to"
    )
 MSG_HASH(
+   MSG_FAILED_TO_SAVE,
+   "Failed to save"
+   )
+MSG_HASH(
    MSG_FAILED_TO_ACCEPT_INCOMING_SPECTATOR,
    "Failed to accept incoming spectator."
    )

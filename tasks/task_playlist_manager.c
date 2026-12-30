@@ -157,6 +157,20 @@ static int pl_manager_write_step(pl_manager_handle_t *pl_manager)
    return 1;
 }
 
+/* The last title is replaced when the changes did not get into the file */
+static void pl_manager_tell_unsaved(retro_task_t *task,
+      pl_manager_handle_t *pl_manager)
+{
+   char msg[NAME_MAX_LENGTH + 64];
+   if (playlist_is_saved(pl_manager->playlist))
+      return;
+   snprintf(msg, sizeof(msg), "%s \"%s\".",
+         msg_hash_to_str(MSG_FAILED_TO_SAVE), pl_manager->playlist_name);
+   task_free_title(task);
+   task_set_title(task, strdup(msg));
+   task_set_error(task, strdup(msg));
+}
+
 static void task_pl_manager_free(retro_task_t *task)
 {
    pl_manager_handle_t *pl_manager;
@@ -363,6 +377,7 @@ static void task_pl_manager_reset_cores_handler(retro_task_t *task)
             strlcpy(task_title + _len, pl_manager->playlist_name, sizeof(task_title) - _len);
 
             task_set_title(task, strdup(task_title));
+            pl_manager_tell_unsaved(task, pl_manager);
          }
          /* fall-through */
       default:
@@ -841,6 +856,7 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                      sizeof(task_title) - _len);
 
             task_set_title(task, strdup(task_title));
+            pl_manager_tell_unsaved(task, pl_manager);
          }
          /* fall-through */
       default:

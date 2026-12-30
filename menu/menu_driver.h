@@ -2054,6 +2054,10 @@ bool menu_input_key_bind_set_mode(
 void menu_update_runahead_mode(void);
 #endif
 
+/* playlist_write_file(), for a change made in the menu: false when it
+ * could not be saved, which is said on the screen. */
+bool menu_playlist_write(playlist_t *playlist);
+
 size_t menu_playlist_random_selection(
       size_t selection, bool is_explore_list);
 

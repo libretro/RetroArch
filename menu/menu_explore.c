@@ -1545,7 +1545,7 @@ static void explore_action_saveview_complete(void *userdata, const char *name)
    if (!(file = intfstream_open_file(lvwpath,
          RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
    {
-      RARCH_ERR("[Explore] Failed to write json file %s.\n", lvwpath);
+      runloop_msg_save_failed(lvwpath);
       return;
    }
 
@@ -1636,7 +1636,7 @@ static void explore_action_saveview_complete(void *userdata, const char *name)
    free(file);
    if (!ok)
    {
-      RARCH_ERR("[Explore] Failed to write json file %s.\n", lvwpath);
+      runloop_msg_save_failed(lvwpath);
       filestream_delete(lvwpath);
       return;
    }

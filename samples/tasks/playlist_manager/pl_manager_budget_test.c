@@ -598,6 +598,51 @@ static void lane_reset_cores(void)
       fprintf(stderr, "[pass] reset cores lane\n");
 }
 
+static unsigned told_unsaved;
+static void unsaved_msg(retro_task_t *task, const char *msg,
+      unsigned prio, unsigned duration, bool flush)
+{
+   (void)task; (void)prio; (void)duration; (void)flush;
+   if (msg && strstr(msg, "unsaved"))
+      told_unsaved++;
+}
+
+/* A playlist that cannot be written, as on a full disk: the task ends in
+ * an error, and the file is as it was. Here its temporary file cannot be
+ * made. */
+static void lane_unsaved(void)
+{
+   char path[512], temp[520];
+   playlist_config_t config;
+   playlist_t *pl;
+   const struct playlist_entry *e = NULL;
+   unsigned ticks = 0;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/unsaved.lpl", fixture_dir);
+   snprintf(temp, sizeof(temp), "%s.tmp", path);
+   if (!path_mkdir(temp) || !(f = fopen(path, "wb")))
+   {
+      CHECK(false, "unsaved: fixture");
+      return;
+   }
+   fputs("{\"version\":\"1.5\",\"items\":[{\"path\":\"/r/g.nes\","
+         "\"label\":\"G\",\"core_path\":\"/c/x_libretro.so\","
+         "\"core_name\":\"X\",\"crc32\":\"\",\"db_name\":\"\"}]}", f);
+   fclose(f);
+   config_for(&config, path);
+   task_queue_init(false, unsaved_msg);
+   CHECK(task_push_pl_manager_reset_cores(&config), "unsaved: push");
+   while (queue_busy() && ticks++ < 100000)
+      task_queue_check();
+   task_queue_deinit();
+   CHECK(told_unsaved, "unsaved: nothing said that it was not saved");
+   if ((pl = playlist_init(&config)))
+      playlist_get_index(pl, 0, &e);
+   CHECK(e && string_is_equal(e->core_name, "X"), "unsaved: file changed");
+   playlist_free(pl);
+   filestream_delete(temp);
+}
+
 /* Processing the first M3U deletes the playlist entry for the second
  * one. Its pending path must still be usable on the next task tick. */
 static void lane_nested_m3u(void)
@@ -671,6 +716,7 @@ int main(void)
    lane_duplicates();
    lane_reset_cores();
    lane_nested_m3u();
+   lane_unsaved();
 
    sample_fixture_remove(fixture_dir);
 

@@ -15678,6 +15678,70 @@ static void check_ps_serial_windows(const char *path)
          "boot executable overrides an earlier serial across reads", NULL);
 }
 
+/* A playlist that cannot be written, as on a full disk: the scan says
+ * that it failed, not that it finished. Here its temporary file cannot
+ * be made. */
+static void unsaved_lane(const char *root, const char *pl_dir,
+      uint32_t crc_a, uint32_t sz_a, bool threaded)
+{
+   char pl[512], a[512], out[1024], err[1024], p[1024], stale[1024];
+   char what[128], detail[160];
+   const char *q = threaded ? "(threaded)" : "(regular)";
+   task_dbscan_item_t *items;
+   bool ran;
+
+   sprintf(pl,  "%s/unsaved_pl",      root);
+   sprintf(a,   "%s/unsaved_a",       root);
+   sprintf(out, "%s/unsaved_out.txt", root);
+   sprintf(err, "%s/unsaved_err.txt", root);
+   path_mkdir(pl);
+   path_mkdir(a);
+   delete_playlists(pl);
+   sprintf(p, "%s/01_alpha.bin", a);
+   sprintf(stale, "%s/00_gone.bin", a);
+   if (!write_content(p, crc_a, sz_a))
+      goto fixture;
+   sprintf(p, "%s/a_ok.lpl", pl);
+   if (!refresh_write(p, a, NULL, stale))
+      goto fixture;
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   filestream_delete(p);
+   sprintf(p, "%s/b_full.lpl", pl);
+   if (!refresh_write(p, a, NULL, stale))
+      goto fixture;
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   path_mkdir(p);
+   sprintf(p, "%s/b_full.lpl", pl);
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+   use_queue(threaded);
+   if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
+      goto fixture;
+   refresh_item(&items[0], TASK_DBSCAN_ITEM_REFRESH_ALL, NULL);
+   ran = refresh_run(items, 1, out, err, true);
+   sprintf(what, "unsaved playlist %s: reported as failed", q);
+   snprintf(detail, sizeof(detail), "%u items, ran %u, failed %u",
+         chain_seen, chain_totals.ran, chain_totals.failed);
+   check(   ran && chain_seen == 2
+         && chain_saw(0, "a_ok",   TASK_DBSCAN_RAN,    1)
+         && chain_saw(1, "b_full", TASK_DBSCAN_FAILED, 1)
+         && chain_totals.ran == 1 && chain_totals.failed == 1, what, detail);
+   sprintf(what, "unsaved playlist %s: its line", q);
+   check(file_contains(err, "\"b_full.lpl\"."), what, err);
+   sprintf(what, "unsaved playlist %s: the file as it was", q);
+   check(file_contains(p, stale), what, p);
+   goto end;
+
+fixture:
+   check(0, "fixture", "could not write the unsaved playlist lane");
+end:
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   filestream_delete(p);
+   manual_content_scan_reset_settings();
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+}
+
 int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
@@ -16955,6 +17019,8 @@ int main(int argc, char **argv)
 #endif
    empty_folder_lane(root, pl_dir, crc_a, sz_a, false);
    empty_folder_lane(root, pl_dir, crc_a, sz_a, true);
+   unsaved_lane(root, pl_dir, crc_a, sz_a, false);
+   unsaved_lane(root, pl_dir, crc_a, sz_a, true);
    group_scan_lane(root, pl_dir, db_dir, false);
    group_scan_lane(root, pl_dir, db_dir, true);
    refresh_group_lane(root, pl_dir, db_dir, false);

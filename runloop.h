@@ -1267,6 +1267,9 @@ void runloop_msg_queue_push(const char *msg, size_t len,
       enum message_queue_icon icon,
       enum message_queue_category category);
 
+/* Says that the file at @path could not be saved. */
+void runloop_msg_save_failed(const char *path);
+
 void runloop_set_current_core_type(
       enum rarch_core_type type, bool explicitly_set);
 

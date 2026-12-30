@@ -14093,6 +14093,11 @@ bool input_remapping_save_file(const char *path)
    ret = config_file_write(conf, path, true);
    config_file_free(conf);
 
+   /* The remap in use, and written to as the content closes, is still
+    * the one it was */
+   if (!ret)
+      return false;
+
    /* Cache remap file path
     * > Must guard against the case where
     *   runloop_st->name.remapfile itself

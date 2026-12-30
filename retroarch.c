@@ -5918,9 +5918,15 @@ bool command_event(enum event_command cmd, void *data)
                      playlist_qsort(g_defaults.content_favorites);
 
                   playlist_write_file(g_defaults.content_favorites);
-                  _msg = msg_hash_to_str(MSG_ADDED_TO_FAVORITES);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  if (playlist_is_saved(g_defaults.content_favorites))
+                  {
+                     _msg = msg_hash_to_str(MSG_ADDED_TO_FAVORITES);
+                     runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  }
+                  else
+                     runloop_msg_save_failed(playlist_get_conf_path(
+                              g_defaults.content_favorites));
 #if TARGET_OS_TV
                   update_topshelf();
 #endif
@@ -5977,9 +5983,14 @@ bool command_event(enum event_command cmd, void *data)
                      playlist_qsort(playlist);
 
                   playlist_write_file(playlist);
-                  _msg = msg_hash_to_str(MSG_ADDED_TO_PLAYLIST);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  if (playlist_is_saved(playlist))
+                  {
+                     _msg = msg_hash_to_str(MSG_ADDED_TO_PLAYLIST);
+                     runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  }
+                  else
+                     runloop_msg_save_failed(add->playlist_path);
                }
                playlist_free(playlist);
                menu_st->flags                  |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -6116,6 +6127,9 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_MENU_SAVE_AS_CONFIG:
          {
             char conf_path[PATH_MAX_LENGTH];
+#ifdef HAVE_CONFIGFILE
+            char prev_path[PATH_MAX_LENGTH];
+#endif
             size_t _len = fill_pathname_join(conf_path,
                   settings->paths.directory_menu_config,
                   (char*)data, sizeof(conf_path));
@@ -6124,10 +6138,18 @@ bool command_event(enum event_command cmd, void *data)
             if (!string_ends_with(conf_path, FILE_PATH_CONFIG_EXTENSION))
                strlcpy(conf_path + _len, FILE_PATH_CONFIG_EXTENSION, sizeof(conf_path) - _len);
 
+#ifdef HAVE_CONFIGFILE
+            *prev_path = '\0';
+            if (!path_is_empty(RARCH_PATH_CONFIG))
+               strlcpy(prev_path, path_get(RARCH_PATH_CONFIG), sizeof(prev_path));
+#endif
             if (*conf_path)
                path_set(RARCH_PATH_CONFIG, conf_path);
 #ifdef HAVE_CONFIGFILE
             command_event_save_current_config(OVERRIDE_NONE);
+            /* Not to go on with a config that is not there */
+            if (*prev_path && !path_is_valid(conf_path))
+               path_set(RARCH_PATH_CONFIG, prev_path);
 #endif
          }
          break;

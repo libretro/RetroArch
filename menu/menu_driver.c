@@ -20871,6 +20871,15 @@ void menu_update_runahead_mode(void)
 }
 #endif
 
+bool menu_playlist_write(playlist_t *playlist)
+{
+   playlist_write_file(playlist);
+   if (playlist_is_saved(playlist))
+      return true;
+   runloop_msg_save_failed(playlist_get_conf_path(playlist));
+   return false;
+}
+
 /* Common method for ignoring specifics while picking random playlist items. */
 size_t menu_playlist_random_selection(size_t selection, bool is_explore_list)
 {

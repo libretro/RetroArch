@@ -672,7 +672,7 @@ static int playlist_association_right(unsigned type, const char *label,
    /* Update playlist */
    playlist_set_default_core_path(playlist, core_info ? core_info->path         : "DETECT");
    playlist_set_default_core_name(playlist, core_info ? core_info->display_name : "DETECT");
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return 0;
 }
@@ -694,7 +694,7 @@ static int playlist_label_display_mode_right(unsigned type, const char *label,
       label_display_mode = LABEL_DISPLAY_MODE_DEFAULT;
 
    playlist_set_label_display_mode(playlist, label_display_mode);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return 0;
 }
@@ -711,7 +711,7 @@ static void playlist_thumbnail_mode_right(playlist_t *playlist, enum playlist_th
       thumbnail_mode = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
 
    playlist_set_thumbnail_mode(playlist, thumbnail_id, thumbnail_mode);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 }
 
 static int playlist_right_thumbnail_mode_right(unsigned type, const char *label,
@@ -757,7 +757,7 @@ static int playlist_sort_mode_right(unsigned type, const char *label,
       sort_mode = PLAYLIST_SORT_MODE_DEFAULT;
 
    playlist_set_sort_mode(playlist, sort_mode);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return 0;
 }

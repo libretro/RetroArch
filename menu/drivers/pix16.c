@@ -8094,7 +8094,7 @@ static void pix16_fav_toggle(pix16_t *pix)
       ne.crc32     = e->crc32;
       playlist_push(fav, &ne);
    }
-   playlist_write_file(fav);
+   menu_playlist_write(fav);
    pix16_sfx(PIX16_SFX_OK);
    /* rebuild the list so the toggle shows its new text */
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -11860,10 +11860,12 @@ static void pix16_wiz_run(pix16_t *pix)
          playlist_set_default_core_name(pl, w->core_name);
       }
       playlist_push(pl, &e);
-      playlist_write_file(pl);
+      if (menu_playlist_write(pl))
+      {
+         snprintf(msg, sizeof(msg), pix16_msg(MSG_PIX16_WIZ_ADDED), label, w->system);
+         pix16_notify(msg);
+      }
       playlist_free(pl);
-      snprintf(msg, sizeof(msg), pix16_msg(MSG_PIX16_WIZ_ADDED), label, w->system);
-      pix16_notify(msg);
    }
 
    if (!pix16_groups_set(w->system, *w->place ? w->place : "HOME"))

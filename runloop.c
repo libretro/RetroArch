@@ -8786,6 +8786,18 @@ const char *runloop_notice_frame(struct runloop_notices *notices)
    return notice ? notice->msg : NULL;
 }
 
+void runloop_msg_save_failed(const char *path)
+{
+   char msg[NAME_MAX_LENGTH + 64];
+   size_t _len = snprintf(msg, sizeof(msg), "%s \"%s\".",
+         msg_hash_to_str(MSG_FAILED_TO_SAVE), path_basename(path));
+   if (_len >= sizeof(msg))
+      _len     = sizeof(msg) - 1;
+   RARCH_ERR("%s \"%s\".\n", msg_hash_to_str(MSG_FAILED_TO_SAVE), path);
+   runloop_msg_queue_push(msg, _len, 1, 240, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
 void runloop_msg_queue_push(
       const char *msg,
       size_t len,

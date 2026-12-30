@@ -898,6 +898,8 @@ typedef struct manual_scan_handle
    playlist_write_t *scan_write;
    playlist_t *scan_write_playlist;
    bool scan_write_frees;
+   /* The last playlist that could not be written, or NULL */
+   char *scan_unsaved;
 } manual_scan_handle_t;
 
 struct manual_scan_task_state
@@ -5373,6 +5375,18 @@ static bool manual_scan_within_budget(void *ud)
    return task_nbio_slice_within_budget(ud, 0, 0);
 }
 
+/* Written, or not: what was found is then in no file */
+static void manual_scan_written(manual_scan_handle_t *manual_scan,
+      playlist_t *playlist)
+{
+   if (playlist_is_saved(playlist))
+      return;
+   free(manual_scan->scan_unsaved);
+   manual_scan->scan_unsaved = strdup(path_basename(
+            playlist_get_conf_path(playlist)));
+   manual_scan->result.failed = true;
+}
+
 /* Drives the playlist write in flight under @b; true once there is
  * none left, the playlist freed if it was handed over to be. */
 static bool manual_scan_write_tick(manual_scan_handle_t *manual_scan,
@@ -5389,6 +5403,7 @@ static bool manual_scan_write_tick(manual_scan_handle_t *manual_scan,
             manual_scan->scan_write_playlist);
       manual_scan->scan_write = NULL;
    }
+   manual_scan_written(manual_scan, manual_scan->scan_write_playlist);
    if (manual_scan->scan_write_frees)
       playlist_free(manual_scan->scan_write_playlist);
    manual_scan->scan_write_playlist = NULL;
@@ -5807,6 +5822,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
    /* ...or mid-write: the file stays as it was */
    playlist_write_abort(manual_scan->scan_write);
    manual_scan->scan_write = NULL;
+   free(manual_scan->scan_unsaved);
+   manual_scan->scan_unsaved = NULL;
    if (manual_scan->scan_write_frees)
       playlist_free(manual_scan->scan_write_playlist);
    manual_scan->scan_write_playlist = NULL;
@@ -7428,7 +7445,8 @@ static void task_manual_content_scan_handler(retro_task_t *task)
       case MANUAL_SCAN_END:
          {
             const char *msg  = NULL;
-            bool no_database = false;
+            bool failed      = false;
+            char unsaved[NAME_MAX_LENGTH + 64];
 
             /* Batch update all playlists with accumulated results,
              * spread across gathers under the shared window. */
@@ -7440,7 +7458,10 @@ static void task_manual_content_scan_handler(retro_task_t *task)
             }
             /* If no results, still write an empty playlist, if it is specified. */
             else if (manual_scan->task_config->target_is_single_determined_playlist)
+            {
                playlist_write_file(manual_scan->playlist);
+               manual_scan_written(manual_scan, manual_scan->playlist);
+            }
             if (   manual_scan->group
                 && !manual_scan_group_write_tick(manual_scan))
                break;   /* more members next gather */
@@ -7453,7 +7474,7 @@ static void task_manual_content_scan_handler(retro_task_t *task)
             {
                msg = msg_hash_to_str(MSG_SCANNING_NO_DATABASE);
                task_set_error(task, strdup(msg));
-               no_database = true;
+               failed = true;
             }
             else 
             {
@@ -7465,13 +7486,22 @@ static void task_manual_content_scan_handler(retro_task_t *task)
 #else
             msg = msg_hash_to_str(MSG_SCANNING_OF_DIRECTORY_FINISHED);
 #endif
+            if (manual_scan->scan_unsaved && !failed)
+            {
+               snprintf(unsaved, sizeof(unsaved), "%s \"%s\".",
+                     msg_hash_to_str(MSG_FAILED_TO_SAVE),
+                     manual_scan->scan_unsaved);
+               msg    = unsaved;
+               task_set_error(task, strdup(msg));
+               failed = true;
+            }
             task_free_title(task);
             task_set_title(task, strdup(msg));
             task_set_progress(task, 100);
             RARCH_LOG("[Scanner] %s\n", msg);
             if (manual_scan->task_config->cli_scan_output)
             {
-               if (no_database)
+               if (failed)
                   fprintf(stderr, "%s: %s\n",
                         manual_scan_cli_name(manual_scan), msg);
                else

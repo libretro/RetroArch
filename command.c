@@ -7013,7 +7013,7 @@ void command_event_init_controllers(rarch_system_info_t *sys_info,
 
 #ifdef HAVE_CONFIGFILE
 static size_t command_event_save_config(const char *config_path,
-   char *s, size_t len)
+   char *s, size_t len, enum message_queue_category *category)
 {
    size_t _len      = 0;
    bool path_exists = *config_path;
@@ -7038,9 +7038,11 @@ static size_t command_event_save_config(const char *config_path,
             config_path);
 #endif
       RARCH_LOG("[Config] %s\n", s);
+      *category = MESSAGE_QUEUE_CATEGORY_SUCCESS;
       return _len;
    }
 
+   *category = MESSAGE_QUEUE_CATEGORY_ERROR;
    if (str && *str)
    {
       _len = snprintf(s, len, "%s \"%s\".",
@@ -8033,6 +8035,7 @@ bool command_event_save_core_config(
    size_t _len                     = 0;
    bool new_path_available         = false;
    bool overrides_active           = false;
+   enum message_queue_category category = MESSAGE_QUEUE_CATEGORY_INFO;
    const char *core_path           = NULL;
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
 
@@ -8105,12 +8108,12 @@ bool command_event_save_core_config(
    }
 
 #ifdef HAVE_CONFIGFILE
-   _len = command_event_save_config(config_path, msg, sizeof(msg));
+   _len = command_event_save_config(config_path, msg, sizeof(msg), &category);
 #endif
 
    if (_len > 0)
       runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            MESSAGE_QUEUE_ICON_DEFAULT, category);
 
    if (overrides_active)
       runloop_st->flags |=  RUNLOOP_FLAG_OVERRIDES_ACTIVE;
@@ -8139,6 +8142,7 @@ void command_event_save_current_config(enum override_type type)
             {
                msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
                _len    = strlcpy_lit(msg, "Config directory not set, cannot save configuration.", sizeof(msg));
+               RARCH_ERR("[Config] %s\n", msg);
             }
             else
             {
@@ -8146,17 +8150,12 @@ void command_event_save_current_config(enum override_type type)
                {
                   msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
                   _len    = strlcpy(msg, msg_hash_to_str(MSG_OVERRIDES_ACTIVE_NOT_SAVING), sizeof(msg));
+                  RARCH_ERR("[Override] %s\n", msg);
                }
                else
-               {
-                  msg_cat = MESSAGE_QUEUE_CATEGORY_SUCCESS;
-                  _len    = command_event_save_config(path_get(RARCH_PATH_CONFIG), msg, sizeof(msg));
-               }
+                  _len    = command_event_save_config(path_get(RARCH_PATH_CONFIG),
+                        msg, sizeof(msg), &msg_cat);
             }
-
-            /* command_event_save_config() does its own logging */
-            if (msg_cat == MESSAGE_QUEUE_CATEGORY_ERROR)
-               RARCH_ERR("[Override] %s\n", msg);
 
             runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, msg_cat);

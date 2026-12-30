@@ -566,6 +566,10 @@ uint32_t playlist_get_size(playlist_t *playlist);
 
 void playlist_write_file(playlist_t *playlist);
 
+/* Whether the file has all that was changed. It has not when the write
+ * failed, the disk being full, say; the next one takes it along. */
+bool playlist_is_saved(const playlist_t *playlist);
+
 /* playlist_write_file() a batch of entries at a time, for a task that
  * must not hold a frame for a large playlist. playlist_write_begin()
  * opens the temporary and writes the header, or returns NULL when

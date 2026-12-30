@@ -7868,7 +7868,7 @@ static int action_ok_delete_entry(const char *path,
    if (playlist)
    {
       playlist_delete_index(playlist, menu->rpl_entry_selection_ptr);
-      playlist_write_file(playlist);
+      menu_playlist_write(playlist);
 #if TARGET_OS_TV
       update_topshelf();
 #endif
@@ -8998,7 +8998,7 @@ static int action_ok_push_dropdown_item_playlist_default_core(
 
 end:
    /* In all cases, update file on disk */
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return action_cancel_pop_default(NULL, NULL, 0, 0);
 }
@@ -9014,7 +9014,7 @@ static int action_ok_push_dropdown_item_playlist_label_display_mode(
          (enum playlist_label_display_mode)idx);
 
    /* In all cases, update file on disk */
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return action_cancel_pop_default(NULL, NULL, 0, 0);
 }
@@ -9029,7 +9029,7 @@ static int generic_set_thumbnail_mode(
 
    playlist_set_thumbnail_mode(playlist, thumbnail_id,
          (enum playlist_thumbnail_mode)idx);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return action_cancel_pop_default(NULL, NULL, 0, 0);
 }
@@ -9061,7 +9061,7 @@ static int action_ok_playlist_view_choice(const char *path,
       playlist_set_view_group_mode(playlist, (enum playlist_view_group_mode)idx);
    else
       playlist_set_view_sort_mode(playlist, (enum playlist_view_sort_mode)idx);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
    action_cancel_pop_default(NULL, NULL, 0, 0);
    action_cancel_pop_default(NULL, NULL, 0, 0);
    if (group && stack->size && string_is_equal(
@@ -9085,7 +9085,7 @@ static int action_ok_push_dropdown_item_playlist_sort_mode(
    playlist_t *playlist = playlist_get_cached();
 
    playlist_set_sort_mode(playlist, (enum playlist_sort_mode)idx);
-   playlist_write_file(playlist);
+   menu_playlist_write(playlist);
 
    return action_cancel_pop_default(NULL, NULL, 0, 0);
 }

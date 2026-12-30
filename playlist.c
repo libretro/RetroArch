@@ -3131,6 +3131,11 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
    return committed;
 }
 
+bool playlist_is_saved(const playlist_t *playlist)
+{
+   return !playlist || !(playlist->flags & CNT_PLAYLIST_FLG_MOD);
+}
+
 void playlist_write_file(playlist_t *playlist)
 {
    playlist_write_t *w = playlist_write_begin(playlist);
