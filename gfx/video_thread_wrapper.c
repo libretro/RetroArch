@@ -292,6 +292,12 @@ typedef struct video_thread_private
    char stats_spare[VIDEO_STAT_TEXT_SIZE];
    video_views_redraw_t retained_views;
    unsigned retained_dims;
+#ifdef HAVE_VIDEO_FILTER
+   /* The frame_pixels_id the filter's buffer holds filtered, 0 for
+    * none, and the state_serial it was filtered under */
+   uint32_t filtered_id;
+   unsigned filtered_serial;
+#endif
    bool retained_valid;
    retro_atomic_int_t consumed_replay;
    const void *stock_pixels;
@@ -2801,10 +2807,11 @@ void video_thread_defer_convert(enum video_thread_convert kind)
 /* The software filter, on the thread that draws: a frame staged by
  * video_thread_defer_filter() arrives raw, in the core's format, with
  * the filter it was staged with. One replaced since is retired behind
- * the frames that name it (video_thread_retire_filter()). */
+ * the frames that name it (video_thread_retire_filter()). With *held
+ * @buffer has the frame filtered already; set when it has it after. */
 static void video_thread_filter(thread_video_t *lend_thr, void *filter,
       void *buffer, unsigned out_bpp, const void **data, unsigned *dims,
-      unsigned *pitch)
+      unsigned *pitch, bool *held)
 {
    unsigned out_dims = 0;
    unsigned out_pitch;
@@ -2819,7 +2826,7 @@ static void video_thread_filter(thread_video_t *lend_thr, void *filter,
    /* A driver retires the cached frame as it remakes or copies out the
     * memory it lends. That frame is the main thread's, and never in
     * this memory: kept until the driver has the frame. */
-   if (lend_thr)
+   if (lend_thr && !*held)
    {
       video_driver_state_t *video_st = lend_thr->video_st;
       retro_atomic_store_release_size(&video_st->frame_cache_keeper,
@@ -2832,8 +2839,10 @@ static void video_thread_filter(thread_video_t *lend_thr, void *filter,
    }
    if (lent)
       buffer = lent;
-   rarch_softfilter_process((rarch_softfilter_t*)filter, buffer,
-         out_pitch, *data, *dims, *pitch);
+   if (!*held)
+      rarch_softfilter_process((rarch_softfilter_t*)filter, buffer,
+            out_pitch, *data, *dims, *pitch);
+   *held     = !lent;
 
    *data     = buffer;
    *dims     = out_dims;
@@ -3756,10 +3765,25 @@ static void video_thread_loop(void *data)
                            );
 #ifdef HAVE_VIDEO_FILTER
                   if (fdata && thr->frame.slot[slot].filter_bpp)
-                     video_thread_filter(thr, thr->frame.slot[slot].filter,
+                  {
+                     /* A frame drawn again is filtered once more at most,
+                      * into memory that stays */
+                     uint32_t id = video_info->frame_pixels_id;
+                     bool held   = id && id == priv->filtered_id
+                        && priv->filtered_serial
+                           == thr->frame.slot[slot].filter_serial;
+                     video_thread_filter(video_info->frame_repeat ? NULL : thr,
+                           thr->frame.slot[slot].filter,
                            thr->frame.slot[slot].filter_buf,
                            thr->frame.slot[slot].filter_out_bpp,
-                           &fdata, &fdims, &fpitch);
+                           &fdata, &fdims, &fpitch, &held);
+                     if (held)
+                     {
+                        priv->filtered_id     = id;
+                        priv->filtered_serial =
+                           thr->frame.slot[slot].filter_serial;
+                     }
+                  }
 #endif
                   if (dupe_hw_slot >= 0)
                      video_thread_hw_before_frame(thr, dupe_hw_slot, true);
@@ -4960,9 +4984,13 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
          video_thread_convert(thr, convert, &frame_, dims, &pitch, false);
 #ifdef HAVE_VIDEO_FILTER
       if (filter_bpp)
+      {
+         bool held = false;
          video_thread_filter(NULL, thr->video_st->state_filter,
                thr->video_st->state_buffer, thr->video_st->state_out_bpp,
-               &frame_, &dims, &pitch);
+               &frame_, &dims, &pitch, &held);
+         ((video_thread_private_t*)thr)->filtered_id = 0;
+      }
 #endif
       font_driver_frame_begin();
 #ifdef HAVE_OPENXR
@@ -5194,7 +5222,7 @@ static bool video_thread_frame(void *data, const void *frame_,
    thr->convert_next[worker]   = 0;
    /* Only a redraw of the cached frame repeats one the core made */
    repeat              = video_info && video_info->frame_repeat
-      && !filter_bpp && !convert;
+      && !convert;
 
    /* Already on the video thread: render straight through rather than
     * hand off to a thread that is here.  Two callers arrive this way --
@@ -5619,6 +5647,7 @@ static bool video_thread_frame(void *data, const void *frame_,
       {
          thr->frame.slot[slot].filter         = thr->video_st->state_filter;
          thr->frame.slot[slot].filter_buf     = thr->video_st->state_buffer;
+         thr->frame.slot[slot].filter_serial  = thr->video_st->state_serial;
          thr->frame.slot[slot].filter_out_bpp = thr->video_st->state_out_bpp;
       }
 #endif

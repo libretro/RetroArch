@@ -25,7 +25,11 @@ static unsigned widen32_input_fmts(void) { return SOFTFILTER_FMT_RGB565; }
 static unsigned widen32_output_fmts(unsigned input_fmts)
 {
    (void)input_fmts;
+#ifdef WIDEN32_WRITE_ONLY
+   return SOFTFILTER_FMT_XRGB8888 | SOFTFILTER_OUT_WRITE_ONLY;
+#else
    return SOFTFILTER_FMT_XRGB8888;
+#endif
 }
 
 static unsigned widen32_threads(void *data) { (void)data; return 1; }
@@ -106,7 +110,11 @@ static const struct softfilter_implementation widen32_impl = {
    widen32_packets,
    SOFTFILTER_API_VERSION,
    "Widen32",
+#ifdef WIDEN32_WRITE_ONLY
+   "widen32w",
+#else
    "widen32",
+#endif
 };
 
 const struct softfilter_implementation *softfilter_get_implementation(

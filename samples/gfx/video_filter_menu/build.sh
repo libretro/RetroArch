@@ -107,14 +107,18 @@ for f in normal2x normal4x; do
 done
 $core_cc -O2 -shared -fPIC -Ilibretro-common/include -Igfx/video_filters \
    -o $out/filters/widen32.$ext $out/widen32.c
-cp gfx/video_filters/Normal2x.filt gfx/video_filters/Normal4x.filt $out/widen32.filt $out/filters/
+# and widen32w, which says it only writes its output
+$core_cc -O2 -shared -fPIC -Ilibretro-common/include -Igfx/video_filters \
+   -DWIDEN32_WRITE_ONLY -o $out/filters/widen32w.$ext $out/widen32.c
+cp gfx/video_filters/Normal2x.filt gfx/video_filters/Normal4x.filt \
+   $out/widen32.filt $out/widen32w.filt $out/filters/
 
 # a Windows link names the binary .exe
 exe=$out/video_filter_menu_test
 [ -f $exe ] || exe=$exe.exe
 for f in $out/retroarch_nomain.o $out/harness_main.o $exe \
          $out/filter_core.so $out/filters/normal2x.$ext $out/filters/normal4x.$ext \
-         $out/filters/widen32.$ext; do
+         $out/filters/widen32.$ext $out/filters/widen32w.$ext; do
    if [ ! -f "$f" ]; then
       echo "build.sh: $f was not produced" >&2
       exit 1

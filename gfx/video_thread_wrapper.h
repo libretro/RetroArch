@@ -532,6 +532,7 @@ struct video_thread_frame_slot
    unsigned filter_out_bpp;
    void    *filter;
    void    *filter_buf;
+   unsigned filter_serial;
 #endif
    /* A frame still in the core's source pixel format, for this
     * thread to convert before the filter and the driver */

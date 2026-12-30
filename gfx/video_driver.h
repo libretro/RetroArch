@@ -2391,6 +2391,14 @@ typedef struct
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
    void               *state_buffer;
+   /* The core's frame that state_buffer holds filtered, with its size
+    * and pitch, for its redraws: NULL when it holds none. Not under the
+    * threaded wrapper, which keeps its own. */
+   const void         *state_kept;
+   size_t              state_kept_pitch;
+   unsigned            state_kept_dims;
+   /* Counts the filters freed */
+   unsigned            state_serial;
 #endif
    void *data;
    video_driver_t *current_video;

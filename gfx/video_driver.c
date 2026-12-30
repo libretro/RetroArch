@@ -5824,6 +5824,8 @@ void video_driver_filter_free(void)
    }
    video_st->state_filter    = NULL;
    video_st->state_buffer    = NULL;
+   video_st->state_kept      = NULL;
+   video_st->state_serial++;
 
    video_st->state_scale     = 0;
    video_st->state_out_bpp   = 0;
@@ -15735,6 +15737,12 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
 
+#ifdef HAVE_VIDEO_FILTER
+   /* The same memory may hold another frame now, shown or not */
+   if (repeat != true && !worker_redraw)
+      video_st->state_kept        = NULL;
+#endif
+
 #ifdef HAVE_THREADS
    if (repeat == true && data && frame_cache_repeat_ticket)
    {
@@ -16275,23 +16283,43 @@ status_done:
             &output_dims, dims);
 
       output_pitch = VIDEO_SCALE_W(output_dims) * video_st->state_out_bpp;
-      retro_atomic_store_release_size(&video_st->frame_cache_keeper,
-            VIDEO_CACHE_KEEPER);
-      if ((output = video_driver_filter_lend(video_st->poke,
-                  video_st->data, output_dims, video_st->state_out_bpp,
-                  &output_pitch, data, pitch, VIDEO_SCALE_H(dims),
-                  (video_info.post_filter_record && recording_st->data)
-                  || rarch_softfilter_reads_output(video_st->state_filter))))
-         filter_lent = true;
-      else
+      /* A frame drawn again is filtered once more at most, into memory
+       * that stays, which the driver then takes in once at most */
+      if (!video_info.frame_repeat)
       {
-         output    = video_st->state_buffer;
-         retro_atomic_store_release_size(&video_st->frame_cache_keeper, 0);
+         retro_atomic_store_release_size(&video_st->frame_cache_keeper,
+               VIDEO_CACHE_KEEPER);
+         if ((output = video_driver_filter_lend(video_st->poke,
+                     video_st->data, output_dims, video_st->state_out_bpp,
+                     &output_pitch, data, pitch, VIDEO_SCALE_H(dims),
+                     (video_info.post_filter_record && recording_st->data)
+                     || rarch_softfilter_reads_output(video_st->state_filter))))
+            filter_lent = true;
+         else
+            retro_atomic_store_release_size(&video_st->frame_cache_keeper, 0);
       }
+      if (!output)
+         output    = video_st->state_buffer;
 
-      rarch_softfilter_process(video_st->state_filter,
-            output, output_pitch,
-            data, dims, pitch);
+      if (     filter_lent
+            || video_st->state_kept       != data
+            || video_st->state_kept_dims  != dims
+            || video_st->state_kept_pitch != pitch)
+      {
+         rarch_softfilter_process(video_st->state_filter,
+               output, output_pitch,
+               data, dims, pitch);
+         if (!filter_lent
+#ifdef HAVE_THREADS
+               && !video_st->thread_wrapper_active
+#endif
+            )
+         {
+            video_st->state_kept       = data;
+            video_st->state_kept_dims  = dims;
+            video_st->state_kept_pitch = pitch;
+         }
+      }
 
       if (     video_info.post_filter_record
             && recording_st->data
