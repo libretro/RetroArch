@@ -5905,6 +5905,12 @@ struct metal_main_view
 
    engine_t engine;
    unsigned sensor_readers;
+   /* The HDR pictures' variants of the preset's passes: a load brings them
+    * if the last preset drew one, else the first drawn asks for them */
+   slang_lent_t *viewer_lent;    /* what the uniforms of some read */
+   bool viewer_used;             /* drawn since the preset is on */
+   bool viewer_wanted;           /* a load is to build them */
+   bool viewer_tried;            /* those that can be had are there */
    texture_t movie_previous[GFX_MAX_FRAME_HISTORY + 1];
 
    bool resize_render_targets;
@@ -6394,16 +6400,20 @@ static void metal_views_fill(metal_views_t *vs,
    [d->rce setRenderPipelineState:vs->alpha ? vs->rect_blend : vs->rect];
 }
 
+/* The media viewer's chain, which its next draw makes again */
+static void metal_media_chain_free(metal_views_t *vs)
+{
+   metal_view_chain_free(vs->media_chain);
+   vs->media_chain            = NULL;
+   vs->media_shader_attempted = false;
+}
+
 /* @set's preset chains from index @first on freed */
 static void metal_views_free_chains(metal_views_t *vs, unsigned first)
 {
    unsigned i;
-   if (!first) vs->media_shader_attempted = false;
-   if (!first && vs->media_chain)
-   {
-      metal_view_chain_free(vs->media_chain);
-      vs->media_chain = NULL;
-   }
+   if (!first)
+      metal_media_chain_free(vs);
    for (i = first; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       if (vs->chains.preset[i])
@@ -9108,7 +9118,6 @@ static metal_view_chain_t *metal_main_view_chain_from(metal_main_view_t *view,
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
       {
          const cbuffer_sem_t *sb = &sp->cbuffers[j];
-         id<MTLBuffer> src       = from->pass[i].buffers[j];
          if (sb->uniforms)
          {
             int k;
@@ -9121,10 +9130,10 @@ static metal_view_chain_t *metal_main_view_chain_from(metal_main_view_t *view,
                u[k].data = METAL_REBASE(u[k].data);
             dp->cbuffers[j].uniforms = u;
          }
-         if (src)
+         if (sb->size)
          {
             id<MTLBuffer> buf = RARCH_AUTORELEASE_R([view->context->device
-                  newBufferWithLength:src.length
+                  newBufferWithLength:sb->size
                   options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]);
             if (!buf)
                goto error;
@@ -9437,6 +9446,10 @@ static void metal_main_view_free_shader(metal_main_view_t *view,
    }
    metal_sensor_readers_sync(&view->engine, &view->sensor_readers);
 
+   slang_lent_free(view->viewer_lent);
+   view->viewer_lent   = NULL;
+   view->viewer_wanted = false;
+   view->viewer_tried  = false;
    free(shader);
 }
 
@@ -9545,6 +9558,7 @@ typedef struct metal_pass_build
    __unsafe_unretained id<MTLRenderPipelineState> state[2];
    __unsafe_unretained id<MTLBuffer> buffers[SLANG_CBUFFER_MAX];
    MTLPixelFormat   format;
+   unsigned         first;      /* 1: the chain has the pass itself */
    unsigned         variants;
    bool             save_msl;   /* its source is written next to its file */
    bool             refused;    /* Metal turned its binary down */
@@ -9565,6 +9579,9 @@ typedef struct metal_load
    void                *include_cache;   /* the step's load's */
    struct slang_text_target text; /* what the steps want of a pass */
    bool                 here;    /* no tasks: its caller waits for it */
+   bool                 viewer;  /* the passes' variants are built too */
+   slang_lent_t        *viewer_lent; /* or they alone, for the chain on
+                                      * screen, its preset only read */
    BOOL                 emits_hdr10;
    BOOL                 emits_hdr16;
    metal_pass_build_t   pass[GFX_MAX_SHADERS];
@@ -9646,6 +9663,18 @@ static void metal_pass_save_source(const metal_pass_build_t *p, unsigned v)
    }
 }
 
+/* The viewer draws with pass @i's own pipeline then */
+static void metal_pass_drop_viewer(metal_pass_build_t *p, unsigned i)
+{
+   RARCH_WARN("[Metal] Pass %u can't convert a viewer's HDR picture.\n", i);
+   metal_pass_semantics_clear(&p->sem[1]);
+   free(p->src[1][0]);
+   free(p->src[1][1]);
+   p->src[1][0] = NULL;
+   p->src[1][1] = NULL;
+   p->variants  = 1;
+}
+
 /* Pass @i's pipelines and constant buffers made, on whichever thread:
  * all it reads was written before the handoff, and nothing else writes
  * it until the build is through. False with @p->refused set where only
@@ -9654,7 +9683,7 @@ static bool metal_pass_build_objects(id<MTLDevice> device,
       metal_pass_build_t *p, unsigned i)
 {
    unsigned v, j;
-   for (v = 0; v < p->variants; v++)
+   for (v = p->first; v < p->variants; v++)
    {
       NSError *err                     = nil;
       NSString *file                   = [NSString stringWithUTF8String:p->path];
@@ -9722,7 +9751,12 @@ static bool metal_pass_build_objects(id<MTLDevice> device,
       if ((save_msl || !state) && p->save_msl)
          metal_pass_save_source(p, v);
       if (!state)
-         return false;
+      {
+         if (!v)
+            return false;
+         metal_pass_drop_viewer(p, i);
+         break;
+      }
       RARCH_STRUCT_ASSIGN(p->state[v], state);
       free(p->src[v][0]);
       free(p->src[v][1]);
@@ -9730,12 +9764,11 @@ static bool metal_pass_build_objects(id<MTLDevice> device,
       p->src[v][1] = NULL;
    }
 
+   /* the pass's own: a clone that draws its variant has buffers for that */
    for (j = 0; j < SLANG_CBUFFER_MAX; j++)
    {
       id<MTLBuffer> buf;
       unsigned size = p->sem[0].cbuffers[j].size;
-      if (p->sem[1].cbuffers[j].size > size)
-         size       = p->sem[1].cbuffers[j].size;
       if (!size)
          continue;
       if (!(buf = RARCH_AUTORELEASE_R([device newBufferWithLength:size
@@ -9779,6 +9812,8 @@ static void metal_load_end(metal_load_t *ld)
    if (ld->tpl)
       metal_own_unref(NULL, ld->tpl);
    ld->tpl    = NULL;
+   slang_lent_free(ld->viewer_lent);
+   ld->viewer_lent = NULL;
    metal_load_unref(ld);
 }
 
@@ -9846,7 +9881,7 @@ static void metal_load_build(metal_load_t *ld, unsigned i)
 /* Pass @i of @shader processed into @p for the chain @e, whose addresses
  * its semantics point at and which is not otherwise touched. A lent
  * preset (@lent) is only read: slang_process_lent keeps what it makes in
- * @lent. */
+ * @lent. A variant that can't be had is left out. */
 static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
       const struct video_shader *shader, slang_lent_t *lent, engine_t *e,
       unsigned i)
@@ -9930,15 +9965,12 @@ static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
 
    p->path     = strdup(shader->pass[i].source.path);
    p->save_msl = !lent;
-   p->variants = 1;
-#ifdef HAVE_RSLC
-   if (view->hdr_enabled && !lent)
-      p->variants = 2;
-#endif
+   p->first    = ld->viewer_lent ? 1 : 0;
+   p->variants = ld->viewer ? 2 : 1;
    if (!p->path)
       return false;
 
-   for (variant = 0; variant < p->variants; variant++)
+   for (variant = p->first; variant < p->variants; variant++)
    {
       char **text = lent ? &lent->vertex[i]
          : &owned->pass[i].source.string.vertex;
@@ -9959,7 +9991,12 @@ static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
                metal_msl_version(), &semantics_map, &p->sem[variant])
             : slang_process(owned, i, RARCH_SHADER_METAL, metal_msl_version(),
                &semantics_map, &p->sem[variant])))
-         return false;
+      {
+         if (!variant)
+            return false;
+         metal_pass_drop_viewer(p, i);
+         break;
+      }
       /* the build's from here; none for a pass that is Metal's binary */
       p->src[variant][0] = *text;
       *text              = NULL;
@@ -9970,6 +10007,17 @@ static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
       /* the viewer's would be this one again */
       if (!p->sem[variant].reads_frame)
          p->variants = 1;
+   }
+
+   /* the pass's own, as below */
+   if (p->first)
+   {
+      p->format = SelectOptimalPixelFormat(
+            glslang_format_to_metal(e->pass[i].semantics.format));
+      if (i == shader->passes - 1)
+         p->format = view->shader_emits_hdr10
+            ? MTLPixelFormatRGB10A2Unorm : MTLPixelFormatRGBA16Float;
+      return true;
    }
 
    /* Pipeline colour-attachment format must match the render target
@@ -10095,6 +10143,29 @@ static void metal_load_install(metal_main_view_t *view, metal_load_t *ld,
    [bce endEncoding];
 }
 
+/* The variants load @ld built are the chain's, and the viewer's next chain
+ * has them */
+static void metal_load_install_viewer(metal_main_view_t *view,
+      metal_views_t *vs, metal_load_t *ld)
+{
+   unsigned i;
+   metal_media_chain_free(vs);
+   for (i = 0; i < view->shader->passes; i++)
+   {
+      metal_pass_build_t *p               = &ld->pass[i];
+      if (!p->state[1])
+         continue;
+      view->engine.pass[i]._viewerState     = p->state[1];
+      view->engine.pass[i].viewer_semantics = p->sem[1];
+      p->state[1]                           = nil;
+      memset(&p->sem[1], 0, sizeof(p->sem[1]));
+   }
+   slang_lent_free(view->viewer_lent);
+   view->viewer_lent  = ld->viewer_lent;
+   ld->viewer_lent    = NULL;
+   view->viewer_tried = true;
+}
+
 /* A template views' chains are cloned from, for a screen's own preset
  * @preset, lent */
 static metal_view_chain_t *metal_main_view_template_new(metal_main_view_t *view,
@@ -10129,6 +10200,26 @@ static metal_load_t *metal_load_new(metal_main_view_t *view,
    retro_atomic_int_init(&ld->failed, 0);
    RARCH_STRUCT_ASSIGN(ld->device, view->context->device);
 
+   if (d->views)
+   {
+      /* A load for the preset on screen, which stays while it is under
+       * way: its passes' variants for HDR pictures, which one was drawn
+       * without */
+      bool wanted         = view->viewer_wanted;
+      view->viewer_wanted = false;
+      if (     !wanted || view->viewer_tried || !view->shader
+            || !view->hdr_enabled
+            || !(ld->viewer_lent = (slang_lent_t *)calloc(1,
+                  sizeof(*ld->viewer_lent))))
+      {
+         metal_load_end(ld);
+         return NULL;
+      }
+      ld->viewer      = true;
+      d->total_passes = view->shader->passes;
+      d->driver_data  = ld;
+      return ld;
+   }
    if (d->lent)
    {
       ld->tpl    = metal_main_view_template_new(view, d->lent);
@@ -10138,6 +10229,9 @@ static metal_load_t *metal_load_new(metal_main_view_t *view,
    {
       ld->shader = video_shader_deferred_preset(d);
       shader     = ld->shader;
+#ifdef HAVE_RSLC
+      ld->viewer = view->hdr_enabled && view->viewer_used;
+#endif
    }
    if (     !shader
          || !video_shader_check_hdr_output(shader,
@@ -10176,6 +10270,11 @@ static bool metal_load_finalize(metal_main_view_t *view, metal_views_t *vs,
       shader_load_deferred_t *d)
 {
    metal_load_t *ld = (metal_load_t *)d->driver_data;
+   if (ld->viewer_lent)
+   {
+      metal_load_install_viewer(view, vs, ld);
+      return metal_load_stop(d, true);
+   }
    if (ld->tpl)
    {
       metal_view_chain_t *tpl = ld->tpl;
@@ -10194,6 +10293,8 @@ static bool metal_load_finalize(metal_main_view_t *view, metal_views_t *vs,
    ld->shader                  = NULL;
    metal_load_install(view, ld, view->shader, &view->engine);
    metal_sensor_readers_sync(&view->engine, &view->sensor_readers);
+   view->viewer_tried          = ld->viewer;
+   view->viewer_used           = false;
 
    /* Tell the context what the shader chain's final output looks like.
     * This must happen regardless of hdr_enabled because the context's
@@ -10216,7 +10317,8 @@ static bool metal_load_step(metal_main_view_t *view, metal_views_t *vs,
    unsigned i;
    metal_load_t *ld                 = (metal_load_t *)d->driver_data;
    engine_t *e                      = ld->tpl ? &ld->tpl->engine : &view->engine;
-   const struct video_shader *preset = ld->tpl ? d->lent : ld->shader;
+   const struct video_shader *preset = ld->tpl ? d->lent
+      : ld->viewer_lent ? view->shader : ld->shader;
    ld->include_cache                 = d->include_cache;
 
    /* A build failed, or the load is cancelled; builds still running let
@@ -10227,29 +10329,33 @@ static bool metal_load_step(metal_main_view_t *view, metal_views_t *vs,
 
    /* not those already built, where only some binaries were refused */
    while (     d->current_pass < d->total_passes
-         && ld->pass[d->current_pass].state[0])
+         && (  (   ld->viewer_lent
+                 && !e->pass[d->current_pass].semantics.reads_frame)
+             || (   ld->pass[d->current_pass].path
+                 && !ld->pass[d->current_pass].refused)))
       d->current_pass++;
 
    if ((i = d->current_pass) < d->total_passes)
    {
-      slang_lent_t *lent    = ld->tpl ? e->lent : NULL;
-      metal_pass_build_t *p = &ld->pass[i];
+      bool built            = false;
+      slang_lent_t *lent    = ld->tpl ? e->lent : ld->viewer_lent;
       if (!metal_load_process_pass(view, ld, preset, lent, e, i))
          return metal_load_stop(d, false);
 #ifdef METAL_HAVE_AIR
       /* The first binary of the session is tried here, before others are
        * made that Metal might not take either */
-      if (     p->sem[0].air[0]
+      if (     ld->pass[i].sem[ld->pass[i].first].air[0]
             && retro_atomic_load_acquire_int(&metal_air_state) == METAL_AIR_UNKNOWN)
       {
          metal_load_build_pass(ld, i);
-         if (p->refused && !metal_load_process_pass(view, ld, preset, lent, e, i))
+         built = !ld->pass[i].refused;
+         if (!built && !metal_load_process_pass(view, ld, preset, lent, e, i))
             return metal_load_stop(d, false);
       }
 #endif
-      if (!p->state[0])
+      if (!built)
          metal_load_build(ld, i);
-      if (     i == preset->passes - 1
+      if (     i == preset->passes - 1 && !ld->viewer_lent
             && !metal_load_luts(view, ld, preset, e))
          return metal_load_stop(d, false);
       d->current_pass++;
@@ -10263,19 +10369,32 @@ static bool metal_load_step(metal_main_view_t *view, metal_views_t *vs,
       return metal_load_stop(d, false);
    /* binaries refused after others were taken: those passes again */
    for (i = d->total_passes; i-- > 0; )
-   {
-      if (!ld->pass[i].refused)
-         continue;
-      RARCH_STRUCT_ASSIGN(ld->pass[i].state[0], nil);
-      d->current_pass = i;
-   }
+      if (ld->pass[i].refused)
+         d->current_pass = i;
    if (d->current_pass < d->total_passes)
       return true;
    return metal_load_finalize(view, vs, d);
 }
 
-/* The preset at @path built whole here, its caller waiting for it, for a
- * frontend that loads none in the background; the stock picture without */
+/* Load @d run whole here, its caller waiting for it */
+static bool metal_load_whole(metal_main_view_t *view, metal_views_t *vs,
+      shader_load_deferred_t *d)
+{
+   metal_load_t *ld = metal_load_new(view, d);
+   if (!ld)
+      return false;
+   ld->here = true;
+   d->state = SHADER_LOAD_COMPILING;
+   if (!d->include_cache)
+      d->include_cache = glslang_include_cache_new();
+   while (metal_load_step(view, vs, d));
+   glslang_include_cache_free(d->include_cache);
+   d->include_cache = NULL;
+   return d->state == SHADER_LOAD_DONE;
+}
+
+/* The preset at @path built whole here, for a frontend that loads none in
+ * the background; the stock picture without */
 static bool metal_main_view_set_shader(metal_main_view_t *view,
       metal_views_t *vs, const char *path)
 {
@@ -10283,17 +10402,8 @@ static bool metal_main_view_set_shader(metal_main_view_t *view,
    shader_load_deferred_t *d = (shader_load_deferred_t *)calloc(1, sizeof(*d));
    if (d)
    {
-      metal_load_t *ld;
       strlcpy(d->preset_path, path, sizeof(d->preset_path));
-      if ((ld = metal_load_new(view, d)))
-      {
-         ld->here         = true;
-         d->state         = SHADER_LOAD_COMPILING;
-         if (!d->include_cache)
-            d->include_cache = glslang_include_cache_new();
-         while (metal_load_step(view, vs, d));
-         ret      = d->state == SHADER_LOAD_DONE;
-      }
+      ret = metal_load_whole(view, vs, d);
       glslang_include_cache_free(d->include_cache);
       free(d);
    }
@@ -10303,6 +10413,31 @@ static bool metal_main_view_set_shader(metal_main_view_t *view,
 }
 /* METAL_PRESET_LOAD_END */
 #endif
+
+/* Whether HDR pictures are drawn with the preset: not while a load builds
+ * the variants of its passes that do, nor if one can't be had */
+static bool metal_viewer_ready(metal_main_view_t *view, metal_views_t *vs)
+{
+#if defined(HAVE_SLANG) && defined(HAVE_RSLC)
+   shader_load_deferred_t *d;
+   view->viewer_used = true;
+   if (metal_main_view_has_viewer_shader(view))
+      return true;
+   if (view->viewer_tried)
+      return false;
+   view->viewer_wanted = true;
+   if (video_driver_views_load_want())
+      return false;
+   if ((d = (shader_load_deferred_t *)calloc(1, sizeof(*d))))
+   {
+      d->views = true;
+      metal_load_whole(view, vs, d);
+      free(d);
+   }
+   view->viewer_tried = true;
+#endif
+   return metal_main_view_has_viewer_shader(view);
+}
 
 static void metal_main_view_clear_shader(metal_main_view_t *view)
 {
@@ -10646,8 +10781,9 @@ static bool metal_shader_load_begin(void *data, shader_load_deferred_t *d)
       /* Libraries, pipelines, buffers and textures are the device's to
        * make, from any thread; what draws is left to the last step */
       d->step_any_thread = true;
-      RARCH_LOG("[Metal] Deferred: prepared %u passes for \"%s\".\n",
-            d->total_passes, d->preset_path);
+      if (!d->views)
+         RARCH_LOG("[Metal] Deferred: prepared %u passes for \"%s\".\n",
+               d->total_passes, d->preset_path);
       return true;
    }
 }
@@ -12056,7 +12192,7 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
    if (!md || !texture || !vs->media_shader_enabled || !md.frameView->shader)
       return false;
    if (md.context->hdr_enabled && texture.texture.pixelFormat == MTLPixelFormatRGBA16Float
-         && !metal_main_view_has_viewer_shader(md.frameView)) return false;
+         && !metal_viewer_ready(md.frameView, vs)) return false;
    if (!vs->media_chain && !vs->media_shader_attempted)
    {
       vs->media_shader_attempted = true;

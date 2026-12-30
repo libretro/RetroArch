@@ -15,8 +15,8 @@ source = (ROOT / "gfx/drivers/metal.m").read_text(encoding="utf-8")
 
 
 
-def function(head):
-    at = source.index("\n" + head, source.index("METAL_FRAME_TEXTURE_BEGIN")) + 1
+def function(head, after="METAL_FRAME_TEXTURE_BEGIN"):
+    at = source.index("\n" + head, source.index(after)) + 1
     return source[at:source.index("\n}\n", at) + 3]
 
 
@@ -24,15 +24,18 @@ start = source.index("#if defined(HAVE_RSLC) && !TARGET_OS_SIMULATOR")
 build = source[start:source.index("/* METAL_PRESET_LOAD_END */", start)]
 view = source.split("/* METAL_FRAME_TEXTURE_BEGIN */", 1)[1].split("/* METAL_FRAME_TEXTURE_END */", 1)[0]
 view += function("static void metal_main_view_free_shader(")
+view += function("static BOOL metal_main_view_has_viewer_shader(")
+view += function("static void metal_media_chain_free(", "typedef struct metal_views\n")
 view += function("static unsigned metal_mip_levels(")
 view += function("static void metal_main_view_clear_shader(")
 # the GNU runtime's headers have no indexed subscripts
+build += "#endif\n" + function("static bool metal_viewer_ready(")
 build, n = re.subn(r"\b((?:vd|psd)\.(?:attributes|layouts|colorAttachments))\[(\d)\]", r"[\1 at:\2]", build)
 assert n >= 6
 start = source.index("      uint32_t frame_count;", source.index("} texture_t;"))
 fields = source[start:source.index("      pass_semantics_t semantics;", start)]
 text = (HERE / "pass_build_mock.m").read_text(encoding="utf-8")
-text = text.replace("/* SHIPPING_FIELDS */", fields).replace("/* SHIPPING_BUILD_PASS */", build + "#endif\n")
+text = text.replace("/* SHIPPING_FIELDS */", fields).replace("/* SHIPPING_BUILD_PASS */", build)
 text = text.replace("/* SHIPPING_VIEW */", view)
 
 sanitizer = os.environ.get("SANITIZER", "")

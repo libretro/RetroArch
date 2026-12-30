@@ -321,12 +321,15 @@ typedef struct
    struct video_shader *shader;
    engine_t engine;
    unsigned sensor_readers;
+   slang_lent_t *viewer_lent;
+   bool viewer_used, viewer_wanted, viewer_tried;
    bool hdr_enabled, shader_emits_hdr10, shader_emits_hdr16;
    bool resize_render_targets, init_history;
 } metal_main_view_t;
 typedef struct { engine_t engine; unsigned refs; } metal_view_chain_t;
 typedef struct { unsigned finalized; } mock_views_own_t;
-typedef struct { struct { bool preset_failed; } chains; mock_views_own_t own; unsigned freed; } metal_views_t;
+typedef struct { struct { bool preset_failed; } chains; mock_views_own_t own; unsigned freed;
+   metal_view_chain_t *media_chain; bool media_shader_attempted; } metal_views_t;
 
 static unsigned msl_version = 20000;
 static unsigned metal_msl_version(void) { return msl_version; }
@@ -334,14 +337,17 @@ static unsigned metal_msl_version(void) { return msl_version; }
 static metal_views_t views;
 static metal_view_chain_t *built_tpl;
 static unsigned images_live;
-static bool image_missing, emitted, writes_hdr;
+static bool image_missing, emitted, writes_hdr, loads_come;
+bool video_driver_views_load_want(void) { return loads_come; }
 
 static void metal_sensor_readers_sync(const engine_t *e, unsigned *n) { (void)e; (void)n; }
 static void metal_context_set_hdr_shader_emits(metal_context_t *c, bool a, bool b)
 { (void)c; (void)a; (void)b; emitted = true; }
 static id<MTLCommandBuffer> metal_context_blit_command_buffer(metal_context_t *c)
 { (void)c; return [[MockCommands new] autorelease]; }
-static void metal_views_free_chains(metal_views_t *vs, unsigned n) { (void)n; vs->freed++; }
+static void metal_media_chain_free(metal_views_t *vs);
+static void metal_views_free_chains(metal_views_t *vs, unsigned n)
+{ (void)n; vs->freed++; metal_media_chain_free(vs); }
 static bool metal_own_writes_hdr(const metal_view_chain_t *c) { (void)c; return writes_hdr; }
 static void metal_view_chain_free(metal_view_chain_t *c) { free(c); }
 static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c)
@@ -434,14 +440,24 @@ static void *step_passes(void *data)
    return NULL;
 }
 
+/* The load the frontend has asked for: a preset, or the variants of the
+ * one on screen */
+static bool views_load;
+
 static bool load_one(int mode, bool lend)
 {
    shader_load_deferred_t d;
    pthread_t thread;
+   if (mode == WHOLE && views_load)
+   {
+      loads_come = false;
+      return metal_viewer_ready(&view, &views);
+   }
    if (mode == WHOLE && !lend)
       return metal_main_view_set_shader(&view, &views, "test.slangp");
    memset(&d, 0, sizeof(d));
    strcpy(d.preset_path, "test.slangp");
+   d.views = views_load;
    if (lend)
    {
       d.lent = &shader; d.screen_slot = 1; d.screen_gen = 7;
@@ -509,6 +525,8 @@ static unsigned build(int mode, bool lend)
    const struct video_shader *s;
    if (lend)
       preset_again();
+   /* the last preset had an HDR picture drawn with it */
+   view.viewer_used = view.hdr_enabled;
    if (!load(mode, lend))
       return ~0u;
    e = lend ? &built_tpl->engine : &view.engine;
@@ -543,6 +561,145 @@ static unsigned build(int mode, bool lend)
    }
    assert(!data_live); /* every binary's bytes were let go */
    return made;
+}
+
+/* An HDR picture is drawn with the preset on screen, as the frames have
+ * it: without the preset while a load makes the variants. True if there
+ * are some then. */
+static bool picture(int mode)
+{
+   bool ret;
+   views.media_chain            = (metal_view_chain_t*)calloc(1, sizeof(*views.media_chain));
+   views.media_shader_attempted = true;
+   views_load                   = true;
+   if (mode != WHOLE)
+   {
+      loads_come = true;
+      assert(!metal_viewer_ready(&view, &views));
+      assert(view.viewer_wanted && views.media_chain);
+   }
+   ret = load(mode, false);
+   assert(mode == WHOLE || ret);
+   /* the next draw makes its chain again, of these */
+   assert(!views.media_chain && !views.media_shader_attempted);
+   assert(view.viewer_tried && !view.viewer_wanted && view.viewer_used);
+   ret = metal_viewer_ready(&view, &views);
+   /* and there is nothing for another load to do */
+   assert(!view.viewer_wanted);
+   if (mode != WHOLE)
+   {
+      shader_load_deferred_t d;
+      memset(&d, 0, sizeof(d));
+      d.views = true;
+      assert(!metal_load_new(&view, &d) && !d.driver_data);
+   }
+   views_load = false;
+   return ret;
+}
+
+/* The variants HDR pictures are drawn with: made for the first one drawn,
+ * the passes they are of left alone, and with the preset after it. One
+ * that can't be had costs the pictures the preset, not the screen. */
+static void check_viewer(int mode)
+{
+   unsigned k;
+   for (k = 0; k < 9; k++)
+   {
+      struct video_shader *was;
+      id state;
+      unsigned sources, binaries, live;
+      bool air = k < 4;
+      if (air)
+         unsetenv("RETROARCH_METAL_AIR");
+      else
+         setenv("RETROARCH_METAL_AIR", "0", 1);
+      preset(k == 3 ? "source-only.slang" : k == 8 ? "fixed.slang" : "plain.slang", "plain.slang");
+      view.hdr_enabled = true;
+      view.viewer_used = false;
+      /* no picture was drawn: the passes alone */
+      assert(load(mode, false) && !view.viewer_tried && !view.viewer_used);
+      assert(!view.engine.pass[0]._viewerState && !view.engine.pass[1]._viewerState);
+      if (k != 8)
+         assert(dev.binaries == (air ? k == 3 ? 2 : 4 : 0)
+               && dev.sources == (air ? k == 3 ? 2 : 0 : 4));
+      was      = view.shader;
+      state    = view.engine.pass[0]._state;
+      sources  = dev.sources;
+      binaries = dev.binaries;
+      live     = dev.live;
+      warnings = errors = 0;
+      if (k == 1)
+         dev.library = binaries + 1;       /* a binary refused only now */
+      if (k == 2)
+         dev.pipeline = 1;
+      if (k == 5 || k == 6)
+         dev.bad_source = sources + k - 4; /* one that won't compile */
+      if (k == 7 && mode != WHOLE)
+      {
+         /* cancelled, and asked for again */
+         unsigned n;
+         for (n = 0; n < 2; n++)
+         {
+            NSAutoreleasePool *pool = [NSAutoreleasePool new];
+            shader_load_deferred_t d;
+            memset(&d, 0, sizeof(d));
+            d.views    = true;
+            loads_come = true;
+            assert(!metal_viewer_ready(&view, &views) && metal_load_new(&view, &d));
+            d.state = SHADER_LOAD_COMPILING;
+            if (n)
+               metal_load_step(&view, &views, &d);
+            d.current_pass = d.total_passes;
+            d.state        = SHADER_LOAD_FAILED;
+            assert(!metal_load_step(&view, &views, &d) && !d.driver_data);
+            assert(!view.viewer_tried && !view.engine.pass[0]._viewerState);
+            [pool release];
+         }
+         if (mode == AWAY_TASKS)
+            task_queue_wait(NULL, NULL);
+         assert(dev.live == live);
+         sources = dev.sources;
+      }
+      if (k == 5 || k == 6 || k == 8)
+      {
+         assert(!picture(mode) && warnings && !view.engine.pass[0]._viewerState);
+         assert(dev.live == live);
+      }
+      else
+      {
+         assert(picture(mode) && view.engine.pass[0]._viewerState && !errors);
+         assert(!view.engine.pass[1]._viewerState && view.viewer_lent);
+         assert(view.engine.pass[0].viewer_semantics.texture_count == 1);
+         assert(dev.live == live + 1);
+         assert(((MockState *)view.engine.pass[0]._viewerState)->binary == (k == 0));
+         assert(refused() == (k == 1 || k == 2));
+         assert(dev.sources - sources == (k ? 2 : 0));
+      }
+      assert(view.shader == was && view.engine.pass[0]._state == state);
+      /* the preset after it brings its own, or is without them */
+      if (k >= 5)
+      {
+         if (k == 5 || k == 6)
+         {
+            dev.sources    = 0;
+            dev.bad_source = k - 2; /* after the pass's own two */
+         }
+         warnings = errors = 0;
+         assert(view.viewer_used && load(mode, false) && !view.viewer_used);
+         assert(view.viewer_tried && view.engine.pass[0]._state);
+         assert(!view.engine.pass[0]._viewerState == (k != 7) && !warnings == (k == 7));
+         assert(!view.viewer_lent);
+         /* once is enough */
+         loads_come = true;
+         assert(metal_viewer_ready(&view, &views) == (k == 7) && !view.viewer_wanted);
+      }
+      metal_main_view_clear_shader(&view);
+      assert(!view.viewer_lent && !view.viewer_tried && !dev.live && !data_live);
+   }
+   memset(&dev, 0, sizeof(dev));
+   view.hdr_enabled = view.viewer_used = false;
+   errors = 0;
+   unsetenv("RETROARCH_METAL_AIR");
 }
 
 static void check(id<MTLDevice> device)
@@ -611,7 +768,7 @@ static void check(id<MTLDevice> device)
          dev.pipeline = 1;
          assert(build(mode, true) == 0 && refused() && dev.sources == 4);
       }
-      view.hdr_enabled = false;
+      check_viewer(mode);
 
       /* Lookup textures: read by the last pass, their smaller levels made
        * with the frame's commands; one missing ends the load */
@@ -726,6 +883,6 @@ int main(void)
    assert(!live);
    [context.device release];
    [pool release];
-   puts("Metal preset load: binaries, passes left as source, refusals, failures, cancels and lifetimes passed");
+   puts("Metal preset load: binaries, passes left as source, refusals, failures, HDR pictures' variants, cancels and lifetimes passed");
    return 0;
 }
