@@ -955,30 +955,46 @@ static void playlist_entry_free_extras(struct playlist_entry *entry)
       playlist_path_id_free(entry->path_id);
 }
 
-/**
- * playlist_free_entry:
- * @entry               : Playlist entry handle.
- *
- * Frees playlist entry.
- **/
+enum { PLAYLIST_ENTRY_STRINGS = 10 };
+
+/* Keep one block per field through a bulk release. A path and a shared
+ * core name can be in different blocks for thousands of rows. */
+static void playlist_entry_release(const playlist_t *playlist,
+      struct playlist_entry *entry, const struct menu_string_store_block **hint)
+{
+   char *strings[PLAYLIST_ENTRY_STRINGS];
+   unsigned i;
+
+   strings[0] = entry->path;
+   strings[1] = entry->label;
+   strings[2] = entry->core_path;
+   strings[3] = entry->core_name;
+   strings[4] = entry->db_name;
+   strings[5] = entry->crc32;
+   strings[6] = entry->subsystem_ident;
+   strings[7] = entry->subsystem_name;
+   strings[8] = entry->runtime_str;
+   strings[9] = entry->last_played_str;
+
+   for (i = 0; i < ARRAY_SIZE(strings); i++)
+   {
+      char *str = strings[i];
+      if (!str)
+         continue;
+      if (!hint)
+         playlist_str_free(playlist, str);
+      else if (!menu_string_store_has_cached(playlist->strings, str, &hint[i]))
+         free(str);
+   }
+   playlist_entry_free_extras(entry);
+}
+
 static void playlist_free_entry(const playlist_t *playlist,
       struct playlist_entry *entry)
 {
    if (!entry)
       return;
-
-   playlist_str_free(playlist, entry->path);
-   playlist_str_free(playlist, entry->label);
-   playlist_str_free(playlist, entry->core_path);
-   playlist_str_free(playlist, entry->core_name);
-   playlist_str_free(playlist, entry->db_name);
-   playlist_str_free(playlist, entry->crc32);
-   playlist_str_free(playlist, entry->subsystem_ident);
-   playlist_str_free(playlist, entry->subsystem_name);
-   playlist_str_free(playlist, entry->runtime_str);
-   playlist_str_free(playlist, entry->last_played_str);
-   playlist_entry_free_extras(entry);
-
+   playlist_entry_release(playlist, entry, NULL);
    entry->path               = NULL;
    entry->label              = NULL;
    entry->core_path          = NULL;
@@ -1040,18 +1056,24 @@ void playlist_delete_index(playlist_t *playlist,
 
 void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks)
 {
+   const struct menu_string_store_block *hint[PLAYLIST_ENTRY_STRINGS] = {NULL};
    size_t i, write_idx;
    size_t _len;
+   bool pooled;
 
    if (!playlist || !marks)
       return;
 
+   pooled = playlist->strings && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET);
    _len = playlist->entries_len;
    for (i = 0, write_idx = 0; i < _len; i++)
    {
       if (marks[i])
       {
-         playlist_free_entry(playlist, &playlist->entries[i]);
+         if (pooled)
+            playlist_entry_free_extras(&playlist->entries[i]);
+         else
+            playlist_entry_release(playlist, &playlist->entries[i], hint);
          continue;
       }
       if (write_idx != i)
@@ -3153,8 +3175,6 @@ void playlist_write_file(playlist_t *playlist)
  */
 void playlist_free(playlist_t *playlist)
 {
-   size_t i, _len;
-
    if (!playlist)
       return;
 
@@ -3186,25 +3206,8 @@ void playlist_free(playlist_t *playlist)
       free(playlist->scan_record.database_name);
    playlist->scan_record.database_name = NULL;
 
-   if (playlist->entries)
-   {
-      /* As in playlist_lend(), a pristine store owns every entry
-       * string. Only the subsystem paths and path IDs need releasing. */
-      _len = playlist->entries_len;
-      if (playlist->strings && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET))
-      {
-         for (i = 0; i < _len; i++)
-            playlist_entry_free_extras(&playlist->entries[i]);
-      }
-      else
-         for (i = 0; i < _len; i++)
-            playlist_free_entry(playlist, &playlist->entries[i]);
-      free(playlist->entries_mem);
-   }
-
-   /* A task borrowing the entry strings may hold the store on: the
-    * last one out frees it */
-   menu_string_store_release(playlist->strings);
+   playlist_clear(playlist);
+   free(playlist->entries_mem);
    free(playlist);
 }
 
@@ -3307,16 +3310,22 @@ void playlist_lend_free(playlist_lend_t *lend)
  **/
 void playlist_clear(playlist_t *playlist)
 {
-   size_t i, _len;
+   size_t i;
    if (!playlist)
       return;
 
-   for (i = 0, _len = playlist->entries_len; i < _len; i++)
+   /* New rows overwrite the whole slot before use. Only release what
+    * each row owns, leaving the backing array available for reuse. */
+   if (playlist->strings && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET))
    {
-      struct playlist_entry *entry = &playlist->entries[i];
-
-      if (entry)
-         playlist_free_entry(playlist, entry);
+      for (i = 0; i < playlist->entries_len; i++)
+         playlist_entry_free_extras(&playlist->entries[i]);
+   }
+   else
+   {
+      const struct menu_string_store_block *hint[PLAYLIST_ENTRY_STRINGS] = {NULL};
+      for (i = 0; i < playlist->entries_len; i++)
+         playlist_entry_release(playlist, &playlist->entries[i], hint);
    }
    playlist->entries_len = 0;
    /* No entry is left to point into the store */
