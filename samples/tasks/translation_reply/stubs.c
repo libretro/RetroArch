@@ -29,5 +29,4 @@ void *rpng_save_image_bgr24_prefixed(void) { return NULL; }
 void runloop_msg_queue_push(void) { }
 void *task_push_http_post_transfer_owned(void) { return NULL; }
 size_t unbase64_inplace(void) { return 0; }
-int  video_driver_cached_frame_read(void) { return 0; }
 int  video_driver_get_viewport_info(void) { return 0; }

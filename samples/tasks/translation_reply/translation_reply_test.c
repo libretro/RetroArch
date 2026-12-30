@@ -163,6 +163,18 @@ bool video_driver_cached_frame_info(unsigned *dims, size_t *pitch,
    return true;
 }
 
+static const void *g_capture;
+static size_t      g_capture_pitch;
+static bool        g_captured;
+static uint8_t     g_sent[4 * 2 * 3];
+
+void video_driver_cached_frame_read(void *userdata,
+      void (*cb)(void *userdata, const void *data, unsigned dims,
+         size_t pitch))
+{
+   cb(userdata, g_capture, g_capture ? g_dims : 0, g_capture_pitch);
+}
+
 /* What was drawn: the frame is copied out whole, so a frame that
  * claims more than was written is read past its end under ASan. */
 static unsigned  g_frames;
@@ -301,6 +313,20 @@ static void drawn(unsigned x, unsigned y, unsigned *g, unsigned *b)
       *g = (p >> 8) & 0xff;
       *b = p & 0xff;
    }
+   else if (g_video.pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
+   {
+      uint32_t p;
+      memcpy(&p, g_frame + y * g_frame_pitch + x * 4, 4);
+      *g = (p >> 12) & 0xff;
+      *b = (p >> 2) & 0xff;
+   }
+   else if (g_video.pix_fmt == RETRO_PIXEL_FORMAT_0RGB1555)
+   {
+      uint16_t p;
+      memcpy(&p, g_frame + y * g_frame_pitch + x * 2, 2);
+      *g = ((p >> 5) & 0x1f) << 3;
+      *b = (p & 0x1f) << 3;
+   }
    else
    {
       uint16_t p;
@@ -327,7 +353,8 @@ static void lane_same_size(const char *tag, int w, int h,
    uint8_t *bmp = make_bmp(w, h, &len);
    unsigned ah  = (unsigned)(h < 0 ? -h : h);
    unsigned g, b;
-   unsigned tol = fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 0 : 7;
+   unsigned tol = fmt == RETRO_PIXEL_FORMAT_XRGB8888
+         || fmt == RETRO_PIXEL_FORMAT_XRGB2101010 ? 0 : 7;
 
    start((unsigned)w, ah, fmt);
    reply(bmp, len);
@@ -342,10 +369,80 @@ static void lane_same_size(const char *tag, int w, int h,
       check(g >= 1 - (tol ? 1 : 0) && g <= 1 + tol && b <= tol,
             "%s: second row starts with row %u col %u", tag, g, b);
       drawn((unsigned)w - 1, ah - 1, &g, &b);
-      check(g + tol >= ah - 1 && b + tol >= (unsigned)w - 1,
+      check(g + tol >= ah - 1 && b + tol >= (unsigned)w - 1
+            && g <= ah - 1 + tol && b <= (unsigned)w - 1 + tol,
             "%s: bottom-right is row %u col %u", tag, g, b);
    }
    free(bmp);
+   printf("      %-48s done\n", tag);
+}
+
+static bool capture_translate(const uint8_t *image, unsigned dims,
+      const char *source, const char *target, unsigned mode, bool paused,
+      translation_response_cb_t cb, void *userdata)
+{
+   (void)source; (void)target; (void)mode; (void)paused; (void)cb;
+   (void)userdata;
+   if (dims == VIDEO_SCALE_PACK(4, 2))
+   {
+      memcpy(g_sent, image, sizeof(g_sent));
+      g_captured = true;
+   }
+   return true;
+}
+
+/* What is sent off is the picture, from whichever format the core has:
+ * BGR24, the bottom row first. */
+static void lane_capture(const char *tag, enum retro_pixel_format fmt)
+{
+   /* The ends of each channel's range, which every format has */
+   static const unsigned rgb[2][4] = {
+      { 0xff0000, 0x00ff00, 0x0000ff, 0xffffff },
+      { 0x000000, 0xff00ff, 0xffff00, 0x00ffff }
+   };
+   uint32_t px[2][5];
+   unsigned x, y;
+   memset(px, 0x55, sizeof(px));
+   for (y = 0; y < 2; y++)
+      for (x = 0; x < 4; x++)
+      {
+         unsigned c = rgb[y][x];
+         unsigned r = (c >> 16) & 1, g = (c >> 8) & 1, b = c & 1;
+         uint16_t *p16 = (uint16_t*)px[y] + x;
+         switch (fmt)
+         {
+            case RETRO_PIXEL_FORMAT_XRGB8888:
+               px[y][x] = c;
+               break;
+            case RETRO_PIXEL_FORMAT_XRGB2101010:
+               px[y][x] = (r * 1023) << 20 | (g * 1023) << 10 | b * 1023;
+               break;
+            case RETRO_PIXEL_FORMAT_0RGB1555:
+               *p16 = (uint16_t)((r * 31) << 10 | (g * 31) << 5 | b * 31);
+               break;
+            default:
+               *p16 = (uint16_t)((r * 31) << 11 | (g * 63) << 5 | b * 31);
+               break;
+         }
+      }
+   g_capture       = px;
+   g_capture_pitch = sizeof(px[0]);
+   g_captured      = false;
+   start(4, 2, fmt);
+   http_translation_driver.translate = capture_translate;
+   run_translation_service_notify(&g_settings, false, NULL, NULL);
+   check(g_captured, "%s: nothing sent", tag);
+   if (g_captured)
+      for (y = 0; y < 2; y++)
+         for (x = 0; x < 4; x++)
+         {
+            const uint8_t *p = g_sent + ((1 - y) * 4 + x) * 3;
+            unsigned got     = (unsigned)p[2] << 16 | p[1] << 8 | p[0];
+            check(got == rgb[y][x], "%s: %u,%u is sent as %06x not %06x",
+                  tag, x, y, got, rgb[y][x]);
+         }
+   http_translation_driver.translate = http_translate;
+   g_capture = NULL;
    printf("      %-48s done\n", tag);
 }
 
@@ -723,6 +820,14 @@ int main(int argc, char **argv)
          RETRO_PIXEL_FORMAT_XRGB8888);
    lane_same_size("same size, RGB565",                64, 48,
          RETRO_PIXEL_FORMAT_RGB565);
+   lane_same_size("same size, 0RGB1555",              64, 48,
+         RETRO_PIXEL_FORMAT_0RGB1555);
+   lane_same_size("same size, XRGB2101010",           64, 48,
+         RETRO_PIXEL_FORMAT_XRGB2101010);
+   lane_capture("captured from XRGB8888",    RETRO_PIXEL_FORMAT_XRGB8888);
+   lane_capture("captured from RGB565",      RETRO_PIXEL_FORMAT_RGB565);
+   lane_capture("captured from 0RGB1555",    RETRO_PIXEL_FORMAT_0RGB1555);
+   lane_capture("captured from XRGB2101010", RETRO_PIXEL_FORMAT_XRGB2101010);
    lane_scaled("narrower than the frame",             32, 48, 64, 48);
    lane_auto_translate_waits();
    lane_scaled("larger than the frame",               128, 96, 64, 48);
