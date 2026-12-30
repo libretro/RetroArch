@@ -3176,6 +3176,48 @@ static D3D12PipelineState d3d12_media_sprite_pipe(d3d12_video_t *d3d12,
 }
 #endif
 
+/* DrawInstanced records a reference, not a copy. Never wrap onto
+ * sprites already referenced by this frame's command list. Keep the
+ * previous upload buffer alive through submission, including the other
+ * slot, and bind the replacement only for subsequent draws. */
+static bool d3d12_sprite_grow(d3d12_video_t *d3d12, unsigned capacity)
+{
+   D3D12Resource buffer = NULL;
+   D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+   struct d3d12_retired old = {0};
+   UINT bytes = (UINT)(capacity * D3D12_FRAMES * sizeof(d3d12_sprite_t));
+   D3D12_GPU_VIRTUAL_ADDRESS address = d3d12_create_buffer(
+         d3d12->device, D3D12_HEAP_TYPE_UPLOAD, bytes, &buffer);
+   old.object = (IUnknown*)d3d12->sprites.vbo;
+   old.fence  = d3d12->queue.fenceValue + 1;
+   if (!address || !d3d12_retired_push(d3d12, &old))
+   {
+      Release(buffer);
+      return false;
+   }
+   d3d12->sprites.vbo = buffer;
+   d3d12->sprites.vbo_view.BufferLocation = address;
+   d3d12->sprites.vbo_view.SizeInBytes = bytes;
+   d3d12->sprites.capacity = (int)capacity;
+   d3d12->sprites.offset = D3D12_SPRITES_BASE(d3d12);
+   cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->sprites.vbo_view);
+   return true;
+}
+
+static bool d3d12_sprite_reserve(d3d12_video_t *d3d12, size_t count)
+{
+   unsigned capacity = d3d12->sprites.capacity;
+   if (count <= (size_t)(D3D12_SPRITES_END(d3d12) - d3d12->sprites.offset))
+      return true;
+   do
+   {
+      if (!capacity || capacity > UINT_MAX / D3D12_FRAMES / sizeof(d3d12_sprite_t) / 2)
+         return false;
+      capacity *= 2;
+   } while (capacity < count);
+   return d3d12_sprite_grow(d3d12, capacity);
+}
+
 static void gfx_display_d3d12_draw(gfx_display_ctx_draw_t *draw,
       void *data, unsigned video_dims)
 {
@@ -3213,11 +3255,8 @@ static void gfx_display_d3d12_draw(gfx_display_ctx_draw_t *draw,
       vertex_count = draw->coords->vertices;
 
    if (   (!(d3d12->flags & D3D12_ST_FLAG_SPRITES_ENABLE))
-         || (vertex_count > d3d12->sprites.capacity))
+         || !d3d12_sprite_reserve(d3d12, vertex_count))
       return;
-
-   if (d3d12->sprites.offset + vertex_count > D3D12_SPRITES_END(d3d12))
-      d3d12->sprites.offset = D3D12_SPRITES_BASE(d3d12);
 
    {
       d3d12_sprite_t* sprite;
@@ -4193,8 +4232,8 @@ static void d3d12_font_render_msg(
    }
    else
    {
-      if (d3d12->sprites.offset + total_len > (unsigned)D3D12_SPRITES_END(d3d12))
-         d3d12->sprites.offset = D3D12_SPRITES_BASE(d3d12);
+      if (!d3d12_sprite_reserve(d3d12, total_len))
+         return;
 
       range.Begin = 0;
       range.End   = 0;
@@ -4402,10 +4441,11 @@ static void d3d12_font_flush_block(unsigned dims, void *data)
    }
 
    count = font->acc_count;
-   if (count > (unsigned)d3d12->sprites.capacity)
-      count = (unsigned)d3d12->sprites.capacity;
-   if (d3d12->sprites.offset + count > (unsigned)D3D12_SPRITES_END(d3d12))
-      d3d12->sprites.offset = D3D12_SPRITES_BASE(d3d12);
+   if (!d3d12_sprite_reserve(d3d12, count))
+   {
+      font->acc_count = 0;
+      return;
+   }
 
    range.Begin = 0;
    range.End   = 0;

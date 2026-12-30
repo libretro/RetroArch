@@ -4,6 +4,7 @@
  * done, and every allocator reset and slot taken is checked against
  * the lists still in flight. */
 #include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,6 +73,7 @@ static HRESULT alloc_reset(allocator_t *a)
 }
 static struct allocator_vtbl alloc_vtbl = { alloc_reset };
 
+typedef struct { UINT64 BufferLocation; UINT SizeInBytes; } sprite_view_t;
 typedef struct cmdlist cmdlist_t;
 struct cmdlist
 {
@@ -79,6 +81,7 @@ struct cmdlist
    {
       HRESULT (*Reset)(cmdlist_t*, allocator_t*, D3D12PipelineState);
       HRESULT (*Close)(cmdlist_t*);
+      void (*IASetVertexBuffers)(cmdlist_t*, UINT, UINT, sprite_view_t*);
    } *lpVtbl;
    allocator_t *allocator;
 };
@@ -91,7 +94,13 @@ static HRESULT cmd_reset(cmdlist_t *c, allocator_t *a, D3D12PipelineState p)
    return 0;
 }
 static HRESULT cmd_close(cmdlist_t *c) { (void)c; return 0; }
-static struct cmd_vtbl cmd_vtbl = { cmd_reset, cmd_close };
+static unsigned binds;
+static void bind_sprites(cmdlist_t *c, UINT start, UINT n, sprite_view_t *view)
+{
+   assert(c && !start && n == 1 && view->BufferLocation == 123);
+   binds++;
+}
+static struct cmd_vtbl cmd_vtbl = { cmd_reset, cmd_close, bind_sprites };
 
 typedef struct fence fence_t;
 struct fence
@@ -191,7 +200,8 @@ typedef struct
       UINT64 fenceValue, frameSignal, slotSignal[2];
       unsigned slot, depth;
    } queue;
-   struct { int offset, capacity; } sprites;
+   int device;
+   struct { int offset, capacity; D3D12Resource vbo; sprite_view_t vbo_view; } sprites;
    D3D12Resource ubo;
    D3D12_CONSTANT_BUFFER_VIEW_DESC ubo_view;
    struct { dxgi_hdr_uniform_t ubo_values; } hdr;
@@ -295,6 +305,25 @@ typedef struct
    unsigned           region_rects;
 } d3d12_font_t;
 
+typedef struct { float data[14]; } d3d12_sprite_t;
+struct d3d12_retired { IUnknown *object; UINT64 fence; };
+static resource_t next_buffer;
+static struct d3d12_retired previous;
+#define D3D12_HEAP_TYPE_UPLOAD 1
+static UINT64 d3d12_create_buffer(int device, int type, UINT bytes, D3D12Resource *out)
+{
+   (void)device;
+   assert(type == D3D12_HEAP_TYPE_UPLOAD && bytes);
+   *out = &next_buffer;
+   return 123;
+}
+static bool d3d12_retired_push(d3d12_video_t *video, struct d3d12_retired *old)
+{
+   if (!video->queue.handle)
+      return false;
+   previous = *old;
+   return true;
+}
 #include "ring.inc"
 
 static d3d12_video_t d3d12;
@@ -349,6 +378,25 @@ static void setup(void)
 int main(void)
 {
    unsigned i;
+
+   /* A final controller marker after a full slot must not rewrite
+    * the already recorded background and menu strips. */
+   setup();
+   d3d12.queue.slot = 1;
+   d3d12.sprites.vbo = &ubo;
+   d3d12.sprites.offset = 199;
+   assert(d3d12_sprite_reserve(&d3d12, 1) && !binds);
+   d3d12.sprites.offset++;
+   d3d12.queue.handle = NULL;
+   assert(!d3d12_sprite_reserve(&d3d12, 1) && !binds);
+   assert(d3d12.sprites.vbo == &ubo && d3d12.sprites.offset == 200);
+   d3d12.queue.handle = &queue;
+   assert(d3d12_sprite_reserve(&d3d12, 1) && binds == 1);
+   assert(previous.object == &ubo && previous.fence == d3d12.queue.fenceValue + 1);
+   assert(d3d12.sprites.vbo == &next_buffer && d3d12.sprites.capacity == 200);
+   assert(d3d12.sprites.offset == 200 && D3D12_SPRITES_END(&d3d12) == 400);
+   assert(!d3d12_sprite_reserve(&d3d12, (size_t)-1));
+   released = 0;
 
    /* One frame in flight, as without Driver Pacing: every frame, and
     * every list after a frame's own, waits for the last list. */
