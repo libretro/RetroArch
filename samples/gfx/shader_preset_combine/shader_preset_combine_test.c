@@ -245,6 +245,136 @@ static void check_limit(const char *first_path, const char *second_path)
    free(a);
 }
 
+static struct video_shader *resave(const struct video_shader *s,
+      bool reference, bool *is_ref)
+{
+   char path[PATH_MAX_LENGTH];
+   char *text = NULL;
+   int64_t len = 0;
+   fill_pathname_join(path, fixture, "saved.slangp", sizeof(path));
+   CHECK(video_shader_write_preset(path, s, reference), "the preset is saved");
+   if (filestream_read_file(path, (void**)&text, &len) && text)
+      *is_ref = strstr(text, "#reference") != NULL;
+   free(text);
+   return load(path);
+}
+
+static void check_same(const struct video_shader *a,
+      const struct video_shader *b, const char *what)
+{
+   unsigned i;
+   CHECK(a->passes == b->passes, what);
+   CHECK(a->hdr_mode == b->hdr_mode && a->feedback_pass == b->feedback_pass, what);
+   for (i = 0; i < a->passes && i < b->passes; i++)
+   {
+      const struct video_shader_pass *p = &a->pass[i];
+      const struct video_shader_pass *q = &b->pass[i];
+      CHECK(string_is_equal(p->source.path, q->source.path), what);
+      CHECK(string_is_equal(p->alias, q->alias), what);
+      CHECK(p->filter == q->filter && p->wrap == q->wrap
+            && p->mipmap == q->mipmap
+            && p->frame_count_mod == q->frame_count_mod
+            && p->use_simulated_res == q->use_simulated_res, what);
+      CHECK(p->fbo.flags == q->fbo.flags
+            && p->fbo.type_x == q->fbo.type_x && p->fbo.type_y == q->fbo.type_y
+            && p->fbo.scale_x == q->fbo.scale_x && p->fbo.scale_y == q->fbo.scale_y
+            && p->fbo.abs_x == q->fbo.abs_x && p->fbo.abs_y == q->fbo.abs_y, what);
+   }
+   CHECK(a->luts == b->luts, what);
+   for (i = 0; i < a->luts && i < b->luts; i++)
+      CHECK(string_is_equal(a->lut[i].id, b->lut[i].id)
+            && string_is_equal(a->lut[i].path, b->lut[i].path)
+            && a->lut[i].filter == b->lut[i].filter
+            && a->lut[i].wrap == b->lut[i].wrap
+            && a->lut[i].mipmap == b->lut[i].mipmap, what);
+   CHECK(a->num_parameters == b->num_parameters, what);
+   for (i = 0; i < a->num_parameters && i < b->num_parameters; i++)
+      CHECK(string_is_equal(a->parameters[i].id, b->parameters[i].id)
+            && video_shader_param_get(&a->parameters[i])
+                  == video_shader_param_get(&b->parameters[i]), what);
+}
+
+/* Change everything, save, load, compare; as a full preset and as one
+ * that refers to the preset it was made from */
+static void check_round_trip(const char *preset)
+{
+   unsigned ref, i;
+   for (ref = 0; ref < 2; ref++)
+   {
+      bool is_ref            = false;
+      struct video_shader *s = load(preset);
+      struct video_shader *t = resave(s, ref != 0, &is_ref);
+      CHECK(is_ref == (ref != 0), "an unchanged preset is saved as asked");
+      check_same(s, t, "an unchanged preset");
+      free(t);
+
+      video_shader_param_set(&s->parameters[0], 3.0f);
+      s->hdr_mode = 0;
+      strlcpy(s->lut[1].path, s->lut[0].path, sizeof(s->lut[1].path));
+      t = resave(s, ref != 0, &is_ref);
+      CHECK(is_ref == (ref != 0), "values and textures do not need a full preset");
+      check_same(s, t, "values, HDR mode and a texture");
+      free(t);
+
+      for (i = 0; i < s->passes; i++)
+      {
+         struct video_shader_pass *p = &s->pass[i];
+         p->filter            = i ? RARCH_FILTER_LINEAR : RARCH_FILTER_NEAREST;
+         p->wrap              = i ? RARCH_WRAP_REPEAT : RARCH_WRAP_MIRRORED_REPEAT;
+         p->mipmap            = i == 0;
+         p->frame_count_mod   = 60 + i;
+         p->use_simulated_res = i != 0;
+         p->fbo.flags         = FBO_SCALE_FLAG_VALID
+            | (i ? FBO_SCALE_FLAG_FP_FBO : FBO_SCALE_FLAG_SRGB_FBO);
+         p->fbo.type_x        = i ? RARCH_SCALE_ABSOLUTE : RARCH_SCALE_VIEWPORT;
+         p->fbo.type_y        = i ? RARCH_SCALE_ORIGINAL : RARCH_SCALE_INPUT;
+         p->fbo.scale_x       = i ? 1.0f : 1.5f;
+         p->fbo.scale_y       = 2.25f;
+         p->fbo.abs_x         = i ? 640 : 0;
+         snprintf(p->alias, sizeof(p->alias), "Alias%u", i);
+      }
+      s->feedback_pass = 1;
+      t = resave(s, ref != 0, &is_ref);
+      CHECK(!is_ref, "changed passes need a full preset");
+      check_same(s, t, "every value of a pass");
+      free(t);
+      free(s);
+
+      /* a pass less: the one that is left keeps its values */
+      s = load(preset);
+      video_shader_param_set(&s->parameters[0], 3.0f);
+      s->passes--;
+      video_shader_resolve_parameters(s);
+      CHECK(video_shader_param_get(&s->parameters[0]) == 3.0f,
+            "a pass less keeps the values of the others");
+      t = resave(s, ref != 0, &is_ref);
+      CHECK(!is_ref, "a pass less needs a full preset");
+      check_same(s, t, "a pass less");
+      free(t);
+      free(s);
+   }
+}
+
+/* As many textures as there can be, with long names */
+static void check_many_textures(const char *preset)
+{
+   unsigned i;
+   bool is_ref;
+   struct video_shader *s = load(preset);
+   struct video_shader *t;
+   for (i = 0; i < GFX_MAX_TEXTURES; i++)
+   {
+      s->lut[i] = s->lut[0];
+      snprintf(s->lut[i].id, sizeof(s->lut[i].id),
+            "%02u_a_name_that_takes_all_of_the_room_there_is_for_a_name_of_it", i);
+   }
+   s->luts = GFX_MAX_TEXTURES;
+   t       = resave(s, false, &is_ref);
+   check_same(s, t, "as many textures as there can be");
+   free(t);
+   free(s);
+}
+
 #ifdef __linux__
 /* inotify delivers writes synchronously. Reopen the watch for each file
  * so a pending event from an earlier edit cannot satisfy the check. */
@@ -339,6 +469,8 @@ int main(int argc, char **argv)
 
    check_append(first, second);
    check_limit(first, second);
+   check_round_trip(second);
+   check_many_textures(first);
 #ifdef __linux__
    check_reference_watch();
 #endif

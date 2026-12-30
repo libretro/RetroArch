@@ -646,7 +646,6 @@ static bool video_shader_parse_pass(config_file_t *conf,
    char scale_type_x[64];
    char scale_type_y[64];
    char formatted_num[12];
-   char tmp_path[512];
    struct gfx_fbo_scale *scale          = NULL;
    bool tmp_bool                        = false;
    struct config_entry_list *entry      = NULL;
@@ -661,7 +660,7 @@ static bool video_shader_parse_pass(config_file_t *conf,
    _len  = strlcpy_lit(shader_var, "shader", sizeof(shader_var));
    strlcpy(shader_var + _len, formatted_num, sizeof(shader_var) - _len);
 
-   if (config_get_path(conf, shader_var, tmp_path, sizeof(tmp_path)) == 0)
+   if (!(entry = config_get_entry(conf, shader_var)) || !entry->value)
    {
       RARCH_ERR("[Shaders] Couldn't parse shader source \"%s\".\n", shader_var);
       return false;
@@ -669,7 +668,7 @@ static bool video_shader_parse_pass(config_file_t *conf,
 
    /* Get the absolute path and replace wildcards in the path */
    fill_pathname_expanded_and_absolute(pass->source.path,
-         PATH_MAX_LENGTH, conf->path, tmp_path);
+         PATH_MAX_LENGTH, conf->path, entry->value);
    /* TODO/FIXME - dehardcode PATH_MAX_LENGTH */
    video_shader_replace_wildcards(pass->source.path,
          PATH_MAX_LENGTH, conf->path, values);
@@ -905,21 +904,18 @@ static bool video_shader_parse_textures(config_file_t *conf,
       struct video_shader *shader,
       const struct video_shader_wildcards *values)
 {
-   char textures[1024];
    const char *id                        = NULL;
    const char *next                      = NULL;
+   const struct config_entry_list *names = config_get_entry(conf, "textures");
 
-   textures[0] = '\0';
-
-   if (!config_get_array(conf, "textures", textures, sizeof(textures)))
+   if (!names)
       return true;
 
-   for (id = textures; id && *id && shader->luts < GFX_MAX_TEXTURES; id = next)
+   for (id = names->value; id && *id && shader->luts < GFX_MAX_TEXTURES; id = next)
    {
       size_t id_len;
       char id_buf[64];
-      char idx[64];
-      char texture_path[512];
+      char idx[64 + sizeof("_wrap_mode")];
       bool mipmap                     = false;
       bool smooth                     = false;
       struct config_entry_list *entry = NULL;
@@ -944,8 +940,6 @@ static bool video_shader_parse_textures(config_file_t *conf,
       memcpy(id_buf, id, id_len);
       id_buf[id_len] = '\0';
 
-      texture_path[0] = '\0';
-
       if (  !(entry = config_get_entry(conf, id_buf))
           || (!entry->value || !*entry->value))
       {
@@ -954,10 +948,8 @@ static bool video_shader_parse_textures(config_file_t *conf,
          return false;
       }
 
-      config_get_path(conf, id_buf, texture_path, sizeof(texture_path));
-
       fill_pathname_expanded_and_absolute(shader->lut[shader->luts].path,
-            PATH_MAX_LENGTH, conf->path, texture_path);
+            PATH_MAX_LENGTH, conf->path, entry->value);
       video_shader_replace_wildcards(shader->lut[shader->luts].path,
             PATH_MAX_LENGTH, conf->path, values);
 
@@ -1491,9 +1483,50 @@ static void video_shader_read_parameters(struct video_shader *shader,
 #endif
 }
 
+/* For a chain that is being edited: a parameter that is still there
+ * keeps the value it was given. */
 void video_shader_resolve_parameters(struct video_shader *shader)
 {
+   struct param_value
+   {
+      float value;
+      char id[sizeof(shader->parameters[0].id)];
+   } *kept           = NULL;
+   unsigned i, j;
+   unsigned set      = 0;
+   unsigned num_kept = 0;
+
+   for (i = 0; i < shader->num_parameters; i++)
+      if (video_shader_param_get(&shader->parameters[i])
+            != shader->parameters[i].initial)
+         set++;
+
+   if (set && (kept = (struct param_value*)malloc(set * sizeof(*kept))))
+      for (i = 0; i < shader->num_parameters && num_kept < set; i++)
+      {
+         float value = video_shader_param_get(&shader->parameters[i]);
+         if (value == shader->parameters[i].initial)
+            continue;
+         kept[num_kept].value = value;
+         strlcpy(kept[num_kept].id, shader->parameters[i].id,
+               sizeof(kept[num_kept].id));
+         num_kept++;
+      }
+
    video_shader_read_parameters(shader, NULL);
+
+   for (i = 0; i < num_kept; i++)
+      for (j = 0; j < shader->num_parameters; j++)
+      {
+         struct video_shader_parameter *param = &shader->parameters[j];
+         if (!string_is_equal(param->id, kept[i].id))
+            continue;
+         if (     kept[i].value >= param->minimum
+               && kept[i].value <= param->maximum)
+            video_shader_param_set(param, kept[i].value);
+         break;
+      }
+   free(kept);
 }
 
 void *video_shader_files_ref(void *files)
@@ -1770,27 +1803,27 @@ static bool video_shader_write_root_preset(const struct video_shader *shader,
 
    if (shader->luts)
    {
-      char textures[1024];
-      /* Names of the textures */
-      size_t _len = strlcpy(textures, shader->lut[0].id, sizeof(textures));
+      /* Names of the textures, each with its separator */
+      size_t _len    = 0;
+      char *textures = (char*)malloc(shader->luts * sizeof(shader->lut[0].id) + 1);
 
-      /* strlcpy() reports the length of its source, so the running
-       * offset is only usable while every name has fit. */
-      if (_len >= sizeof(textures))
-         _len = sizeof(textures) - 1;
-
-      for (i = 1; i < shader->luts; i++)
+      if (!textures)
       {
-         size_t nlen = strlen(shader->lut[i].id);
+         config_file_free(conf);
+         free(tmp);
+         return false;
+      }
 
-         if (_len + 1 + nlen >= sizeof(textures))
-            break;
-
-         _len += strlcpy_lit(textures + _len, ";",               sizeof(textures) - _len);
-         _len += strlcpy(textures + _len, shader->lut[i].id, sizeof(textures) - _len);
+      for (i = 0; i < shader->luts; i++)
+      {
+         if (i)
+            textures[_len++] = ';';
+         _len += strlcpy(textures + _len, shader->lut[i].id,
+               sizeof(shader->lut[i].id));
       }
 
       config_set_string(conf, "textures", textures);
+      free(textures);
 
       /* Step through the textures in the shader */
       for (i = 0; i < shader->luts; i++)
@@ -1842,10 +1875,9 @@ static config_file_t *video_shader_get_root_preset_config(const char *path,
    char *nested_reference_path = (char*)malloc(PATH_MAX_LENGTH);
    int reference_depth           = 1;
    config_file_t *conf           = config_file_new_from_path_to_string(path);
-   if (!nested_reference_path)
-      return NULL;
-   if (!conf)
+   if (!nested_reference_path || !conf)
    {
+      config_file_free(conf);
       free(nested_reference_path);
       return NULL;
    }
@@ -2107,7 +2139,8 @@ static bool video_shader_write_referenced_preset(
    }
 
    if (      string_is_equal(path_to_ref, path_to_save_conformed)
-         || !strncmp(config_dir, path_to_ref, config_dir_len))
+         || (  config_dir_len
+            && !strncmp(config_dir, path_to_ref, config_dir_len)))
    {
       if (ref_conf->references)
       {
@@ -2189,6 +2222,7 @@ static bool video_shader_write_referenced_preset(
       RARCH_WARN("[Shaders] Passes (number of passes) "
                   "- Current value doesn't match referenced value "
                   "- Full preset will be saved instead of simple preset.\n");
+      goto end;
    }
    else
    {
@@ -2355,6 +2389,11 @@ static bool video_shader_write_referenced_preset(
          }
       }
    }
+
+   /* The lists below are compared entry by entry */
+   if (     shader->num_parameters != ref_shader->num_parameters
+         || shader->luts           != ref_shader->luts)
+      goto end;
 
    if (shader->num_parameters)
    {
