@@ -448,6 +448,7 @@ static bool menu_pointer_cancel_held;
 struct core_grid_layout
 {
    int width, height, bar, columns, rows, pitch, left, top;
+   int rail, grip, travel, limit;
    size_t first;
 };
 
@@ -460,8 +461,13 @@ struct core_grid_icon
 
 static struct
 {
-   struct core_grid_icon icons[48];
+   /* Up to six full rows plus the partial row during scrolling. */
+   struct core_grid_icon icons[56];
    size_t first[3];
+   retro_time_t scroll_time;
+   float scroll_offset;
+   int grip_offset;
+   bool scrolling;
    retro_time_t zoom_time;
    float zoom, zoom_target;
    int thumb_offset;

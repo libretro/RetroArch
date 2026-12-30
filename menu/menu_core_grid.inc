@@ -56,6 +56,22 @@ static bool core_grid_balance(struct core_grid_layout *g, size_t count)
    return true;
 }
 
+static void core_grid_scrollbar(struct core_grid_layout *g, size_t count)
+{
+   int total = (int)((count + g->columns - 1) / g->columns);
+   int height;
+   g->rail = 0;
+   if (total <= g->rows || !string_is_equal(menu_driver_ident(), "glui"))
+      return;
+   g->rail = MAX(2, MIN(g->bar / 6, g->width / 64));
+   if (g->columns * g->pitch > g->width - 3 * g->rail)
+      g->pitch = MAX(1, (g->width - 3 * g->rail) / g->columns);
+   height = g->rows * g->pitch;
+   g->limit = total - g->rows;
+   g->grip = menu_browser_scrollbar_height(height, g->rail, (float)g->rows / total);
+   g->travel = height - g->grip;
+}
+
 static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       size_t selection, const menu_rows_t *rows)
 {
@@ -74,6 +90,7 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       g->pitch   = MIN(MAX(48, (int)(area / (6.0f + core_grid.zoom))),
             MIN(area, MAX(40, g->width / 4)));
       g->rows    = MIN(8, area / g->pitch);
+      core_grid_scrollbar(g, rows->size - 1);
       g->left    = g->width / 32;
       g->top     = 2 * g->bar;
       *first     = MAX((size_t)1, MIN(*first, selection));
@@ -102,7 +119,8 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    g->columns = MIN(8, g->width / g->pitch);
    g->rows = MIN(6, area / g->pitch);
    core_grid_balance(g, rows->size);
-   g->left    = (g->width - g->columns * g->pitch) / 2;
+   core_grid_scrollbar(g, rows->size);
+   g->left    = (g->width - 3 * g->rail - g->columns * g->pitch) / 2;
    g->top     = 2 * g->bar + (area - g->rows * g->pitch) / 2;
    cols       = g->columns;
    row        = selection / cols;
@@ -150,29 +168,71 @@ static unsigned core_grid_category_icon(const char *name)
 
 /* Scroll the viewport independently of focus. Keep the same screen slot
  * selected until hit testing below resolves the item under the mouse. */
-static size_t core_grid_wheel(struct core_grid_layout *g, size_t count,
-      size_t index, bool list, bool down)
+static size_t core_grid_scroll_to(struct core_grid_layout *g, size_t count,
+      size_t index, bool list, size_t first)
 {
-   size_t cols = g->columns;
-   size_t first = g->first;
-   size_t slot = index >= first ? index - first : 0;
-   if (down)
-   {
-      if (first + cols * g->rows >= count)
-         return index;
-      g->first += cols;
-   }
-   else
-   {
-      if (first <= (list ? 1u : 0u))
-         return index;
-      g->first -= cols;
-   }
+   size_t slot = index >= g->first ? index - g->first : 0;
+   g->first = first;
    if (list)
       core_grid.first[2] = g->first;
    else
-      core_grid.first[core_grid_category() ? 1 : 0] = g->first / cols;
+      core_grid.first[core_grid_category() ? 1 : 0] = g->first / g->columns;
    return MIN(g->first + slot, count - 1);
+}
+
+/* The logical first row is the wheel destination. Keep the fractional
+ * displacement separate so another notch can retarget a moving grid. */
+static float core_grid_position(const struct core_grid_layout *g, bool list)
+{
+   float row = (float)((g->first - (list ? 1 : 0)) / g->columns);
+   return MAX(0.0f, MIN(row + core_grid.scroll_offset, (float)g->limit));
+}
+
+static int core_grid_grip_y(const struct core_grid_layout *g, bool list)
+{
+   return g->top + (int)roundf(core_grid_position(g, list) * g->travel / g->limit);
+}
+
+static bool core_grid_can_clip(void)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   return disp->dispctx && disp->dispctx->scissor_begin && disp->dispctx->scissor_end;
+}
+
+/* Use the same pixel offset for the hover highlight and a mid-scroll
+ * click. The logical selection tracks the destination for navigation. */
+static size_t core_grid_hit(const struct core_grid_layout *g, bool list,
+      int x, int y, bool visible)
+{
+   int dy = y - g->top;
+   size_t first = g->first;
+   if (x < g->left || x >= g->width - 3 * g->rail
+         || x >= (list ? g->width - g->left : g->left + g->columns * g->pitch)
+         || dy < 0 || dy >= g->rows * g->pitch)
+      return SIZE_MAX;
+   if (visible && g->rail && core_grid.scroll_offset != 0)
+   {
+      dy += (int)roundf(core_grid_position(g, list) * g->pitch);
+      first = list ? 1 : 0;
+   }
+   return first + dy / g->pitch * g->columns + (list ? 0 : (x - g->left) / g->pitch);
+}
+
+static void core_grid_scroll_tick(const struct core_grid_layout *g, bool pressed)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   if (!g->rail || now < core_grid.scroll_time)
+   {
+      core_grid.scroll_offset = 0;
+      core_grid.scrolling = false;
+   }
+   else if (!pressed && !core_grid.pressed && core_grid.scroll_offset != 0)
+   {
+      core_grid.scroll_offset *= expf(-(now - core_grid.scroll_time) / 55000.0f);
+      if (fabsf(core_grid.scroll_offset) * g->pitch < 0.5f)
+         core_grid.scroll_offset = 0;
+   }
+   core_grid.scroll_time = now;
 }
 
 /* Use the entire tap target for feedback, including the space around
@@ -239,6 +299,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
       index = MIN(st->selection_ptr, rows->size - 1);
       core_grid_update_zoom();
       core_grid_layout_init(&g, dims, index, rows);
+      core_grid_scroll_tick(&g, pressed);
       cols = g.columns;
       core_grid.pointer = hw->pos;
       if (pressed && !core_grid.pressed)
@@ -248,6 +309,13 @@ static enum menu_action core_grid_input(struct menu_state *st,
          core_grid.press_x = x;
          core_grid.press_y = y;
          core_grid.dragged = false;
+         core_grid.scrolling = g.rail && x >= g.width - 3 * g.rail
+               && x < g.width && y >= g.top && y < g.top + g.rows * g.pitch;
+         if (core_grid.scrolling)
+         {
+            int grab = y - core_grid_grip_y(&g, list);
+            core_grid.grip_offset = grab >= 0 && grab < g.grip ? grab : g.grip / 2;
+         }
          core_grid.sliding = y >= g.bar && y < 2 * g.bar
                && (on_thumb || (x >= g.width * 2 / 5 && x <= g.width * 3 / 5))
                && rows->list[0].type != FILE_TYPE_CORE_EMPTY;
@@ -255,8 +323,25 @@ static enum menu_action core_grid_input(struct menu_state *st,
       }
       /* Capture the track until release, even outside the zoom bar.
        * Touch drivers may clear their coordinates on the release frame. */
-      if (core_grid.sliding)
+      if (core_grid.scrolling)
       {
+         if (pressed)
+         {
+            int dy = y - g.top - core_grid.grip_offset;
+            float row = (float)MAX(0, MIN(dy, g.travel)) * g.limit / g.travel;
+            int target = (int)roundf(row);
+            index = core_grid_scroll_to(&g, rows->size, index, list,
+                  (list ? 1 : 0) + target * cols);
+            core_grid.scroll_offset = core_grid_can_clip() ? row - target : 0;
+         }
+         core_grid.dragged = true;
+         core_grid.scrolling = pressed;
+         action = MENU_ACTION_NOOP;
+         toggle = scroll = false;
+      }
+      else if (core_grid.sliding)
+      {
+         core_grid.scroll_offset = 0;
          if (pressed)
          {
             int start = g.width * 2 / 5;
@@ -277,7 +362,14 @@ static enum menu_action core_grid_input(struct menu_state *st,
             core_grid.dragged = true;
          if (wheel_up != wheel_down && action == MENU_ACTION_NOOP)
          {
-            index = core_grid_wheel(&g, rows->size, index, list, wheel_down);
+            if (wheel_down ? g.first + cols * g.rows < rows->size
+                           : g.first > (list ? 1u : 0u))
+            {
+               size_t first = wheel_down ? g.first + cols : g.first - cols;
+               if (g.rail && core_grid_can_clip())
+                  core_grid.scroll_offset += wheel_down ? -1.0f : 1.0f;
+               index = core_grid_scroll_to(&g, rows->size, index, list, first);
+            }
             hover = true;
          }
       }
@@ -317,11 +409,9 @@ static enum menu_action core_grid_input(struct menu_state *st,
             else
                core_grid.zoom_target = MAX(-1.0f, core_grid.zoom_target - 0.15f);
          }
-         else if (x >= g.left && x < (list ? g.width - g.left : g.left + g.columns * g.pitch)
-               && y >= g.top && y < g.top + g.rows * g.pitch)
+         else
          {
-            size_t hit = g.first + (y - g.top) / g.pitch * cols
-                  + (list ? 0 : (x - g.left) / g.pitch);
+            size_t hit = core_grid_hit(&g, list, x, y, tap);
             if (hit < rows->size)
             {
                index = hit;
@@ -347,6 +437,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
       if (rows->list[0].type == FILE_TYPE_CORE_EMPTY
             && action != MENU_ACTION_CANCEL && action != MENU_ACTION_SEARCH)
          return MENU_ACTION_NOOP;
+      if (action != MENU_ACTION_NOOP || toggle)
+         core_grid.scroll_offset = 0;
       switch (action)
       {
          case MENU_ACTION_LEFT:
@@ -703,6 +795,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    size_t selection, i;
    int bar, gap, side;
    bool generated = false;
+   struct grid_gpu_ctx *clip = NULL;
    bool list = rows && rows->list[0].type == FILE_TYPE_CORE_BACK;
    bool material = style == MENU_GRID_MATERIAL;
    bool software = style >= MENU_GRID_PIX16;
@@ -797,6 +890,32 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
    }
 
+   if (material && g.rail)
+   {
+      int x = g.width - 2 * g.rail;
+      int height = g.rows * g.pitch;
+      core_grid_round(ctx, dims, palette, x, g.top, g.rail, height, g.rail, tile);
+      core_grid_round(ctx, dims, palette, x, core_grid_grip_y(&g, list),
+            g.rail, g.grip, g.rail, ink);
+      if (core_grid.scroll_offset != 0 && core_grid_can_clip())
+      {
+         int pixels = (int)roundf(core_grid_position(&g, list) * g.pitch);
+         if (!core_grid.scrolling && menu_driver_state.input_state.pointer.type == MENU_POINTER_MOUSE)
+         {
+            size_t hit = core_grid_hit(&g, list, VIDEO_POS_X(core_grid.pointer),
+                  VIDEO_POS_Y(core_grid.pointer), true);
+            if (hit < rows->size)
+               selection = hit;
+         }
+         clip = (struct grid_gpu_ctx*)ctx;
+         gfx_display_scissor_begin(clip->disp, clip->userdata, dims, 0, g.top,
+               VIDEO_SCALE_PACK(g.width, height));
+         g.first = (list ? 1 : 0) + (pixels / g.pitch) * g.columns;
+         g.top -= pixels % g.pitch;
+         if (pixels % g.pitch)
+            g.rows++;
+      }
+   }
    for (i = 0; i < (size_t)(g.columns * g.rows) && g.first + i < rows->size; i++)
    {
       size_t index = g.first + i;
@@ -805,7 +924,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       unsigned id = list ? menu_core_art_platform(short_name)
             : (category ? menu_system_platform(name) : core_grid_category_icon(name));
       int x = g.left + (i % g.columns) * g.pitch + gap;
-      int y = g.top + (i / g.columns) * g.pitch + gap;
+      int y = g.top + (int)(i / g.columns) * g.pitch + gap;
       int h = MAX(12, side / (material ? 5 : 10));
       int icon = material && !list ? side / 2 : side * 3 / 5;
       bool wrap = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8;
@@ -852,6 +971,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
                material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, true);
    }
+   if (clip)
+      clip->disp->dispctx->scissor_end(clip->userdata, dims);
    core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2, g.width - 8, bar,
          list && rows->list[selection].alt ? rows->list[selection].alt
                : rows->list[selection].path, text_color, software, true);
