@@ -571,6 +571,8 @@ static void *sdl2_gfx_init(const video_info_t *video)
    sdl2_window_set_icon(vid->window);
 
    vid->video         = *video;
+   vid->windowed_dims = video->fullscreen ? 0 : video->dims;
+   sdl2_fullscreen_window_made(vid->window);
    vid->video.smooth  = video->smooth;
    vid->flags        |=  SDL2_FLAG_SHOULD_RESIZE;
 
@@ -656,7 +658,8 @@ static void check_window(sdl2_video_t *vid)
             break;
 
          case SDL_WINDOWEVENT:
-            if (event.window.event == SDL_WINDOWEVENT_RESIZED)
+            /* RESIZED comes only for what SDL was not asked itself */
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
                vid->flags |= SDL2_FLAG_SHOULD_RESIZE;
             /* It may be on another display now */
             else if (event.window.event == SDL_WINDOWEVENT_MOVED)
@@ -1883,6 +1886,8 @@ static uint32_t sdl2_get_flags(void *data)
    sdl2_video_t *vid = (sdl2_video_t*)data;
 #endif
    BIT32_SET(flags, GFX_CTX_FLAGS_RECORD_GAME_ONLY);
+   if (sdl2_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 #ifdef SDL2_VIEWS
    if (vid && retro_atomic_load_acquire_int(&vid->views.allowed))
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
@@ -1971,6 +1976,25 @@ static bool sdl2_record_read(void *data, uint8_t *buffer, bool bgrx,
    return sdl2_capture_viewport((sdl2_video_t*)data, buffer, bgrx);
 }
 
+static void sdl2_poke_set_video_mode(void *data, unsigned dims,
+      bool fullscreen)
+{
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   if (!sdl2_window_change_fullscreen(vid->window, dims,
+            &vid->windowed_dims, fullscreen))
+   {
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+      return;
+   }
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+   /* One made fullscreen was not made so */
+   if (!fullscreen)
+      SDL_SetWindowResizable(vid->window, SDL_TRUE);
+#endif
+   vid->video.fullscreen = fullscreen;
+   vid->flags           |= SDL2_FLAG_SHOULD_RESIZE;
+}
+
 static video_poke_interface_t sdl2_video_poke_interface = {
    sdl2_get_flags,
 #if SDL_VERSION_ATLEAST(2, 0, 18)
@@ -1980,7 +2004,7 @@ static video_poke_interface_t sdl2_video_poke_interface = {
    NULL, /* load_texture - menus/widgets need SDL_RenderGeometry */
    NULL, /* unload_texture */
 #endif
-   NULL, /* set_video_mode */
+   sdl2_poke_set_video_mode,
    NULL, /* get_refresh_rate */
    sdl2_poke_set_filtering,
    NULL, /* get_video_output_size */

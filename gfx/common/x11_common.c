@@ -658,6 +658,11 @@ void x11_set_net_wm_fullscreen(Display *dpy, Window win)
    x11_set_net_wm_state(dpy, win, _NET_WM_STATE_ADD);
 }
 
+void x11_unset_net_wm_fullscreen(Display *dpy, Window win)
+{
+   x11_set_net_wm_state(dpy, win, _NET_WM_STATE_REMOVE);
+}
+
 /* Set the fullscreen state on the window before it is shown.
  * On GNOME + X11 (Mutter), fullscreen works properly when the
  * window carries the fullscreen hint as it is being mapped */

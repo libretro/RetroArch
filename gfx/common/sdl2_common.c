@@ -37,6 +37,10 @@
 
 #include "SDL.h"
 #include "SDL_syswm.h"
+#if defined(HAVE_X11) && defined(SDL_VIDEO_DRIVER_X11)
+#include "x11_common.h"
+#define SDL2_X11_FULLSCREEN
+#endif
 
 /* Windows and macOS show the executable's and the bundle's own icon,
  * at full size */
@@ -79,6 +83,106 @@ void sdl2_window_set_icon(SDL_Window *win)
 {
 }
 #endif
+
+static retro_atomic_int_t sdl2_fs_in_place;
+
+#ifdef SDL2_X11_FULLSCREEN
+static bool sdl2_x11_window(SDL_Window *win, SDL_SysWMinfo *info)
+{
+   SDL_VERSION(&info->version);
+   return SDL_GetWindowWMInfo(win, info) == SDL_TRUE
+      && info->subsystem == SDL_SYSWM_X11;
+}
+
+/* What SDL_SetWindowFullscreen() asks of a window manager, without the
+ * tenth of a second it then waits for the answer, which comes with the
+ * other events. Not once SDL itself made the window fullscreen. */
+static bool sdl2_x11_change_fullscreen(SDL_Window *win, unsigned dims,
+      bool fullscreen)
+{
+   SDL_SysWMinfo info;
+   Display *dpy;
+   Window xwin;
+   bool sized = !(SDL_GetWindowFlags(win) & SDL_WINDOW_RESIZABLE);
+   if (     (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)
+         || !sdl2_x11_window(win, &info))
+      return false;
+   dpy  = info.info.x11.display;
+   xwin = info.info.x11.window;
+   if (sized)
+   {
+      /* A window held to one size is not made fullscreen. Held again
+       * before it is a window: its frame is made by that. */
+      long supplied;
+      XSizeHints *hints = XAllocSizeHints();
+      if (hints)
+      {
+         XGetWMNormalHints(dpy, xwin, hints, &supplied);
+         hints->flags &= ~(PMinSize | PMaxSize);
+         if (!fullscreen && dims)
+         {
+            hints->flags     |= PMinSize | PMaxSize;
+            hints->min_width  = hints->max_width  = (int)VIDEO_SCALE_W(dims);
+            hints->min_height = hints->max_height = (int)VIDEO_SCALE_H(dims);
+         }
+         XSetWMNormalHints(dpy, xwin, hints);
+         XFree(hints);
+      }
+   }
+   if (fullscreen)
+      x11_set_net_wm_fullscreen(dpy, xwin);
+   else
+      x11_unset_net_wm_fullscreen(dpy, xwin);
+   XFlush(dpy);
+   return true;
+}
+#endif
+
+void sdl2_fullscreen_window_made(SDL_Window *win)
+{
+   const char *env = getenv("RETROARCH_FULLSCREEN_IN_PLACE");
+   bool can        = !(env && *env == '0');
+#ifdef SDL2_X11_FULLSCREEN
+   SDL_SysWMinfo info;
+   /* A window manager's to do there */
+   if (can && sdl2_x11_window(win, &info))
+      can          = x11_has_net_wm_fullscreen(info.info.x11.display);
+#endif
+   retro_atomic_store_release_int(&sdl2_fs_in_place, can);
+}
+
+bool sdl2_fullscreen_in_place(void)
+{
+   return retro_atomic_load_acquire_int(&sdl2_fs_in_place) != 0;
+}
+
+bool sdl2_window_change_fullscreen(SDL_Window *win, unsigned dims,
+      unsigned *windowed_dims, bool fullscreen)
+{
+#ifdef SDL2_X11_FULLSCREEN
+   if (!sdl2_x11_change_fullscreen(win, dims, fullscreen))
+#endif
+      if (SDL_SetWindowFullscreen(win,
+               fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) < 0)
+         return false;
+   if (fullscreen)
+      return true;
+   /* SDL gives the window back the bounds it had. Not where another
+    * size is wanted since, or where it had none: it started fullscreen. */
+   if (dims && dims != *windowed_dims)
+   {
+      SDL_SetWindowSize(win, (int)VIDEO_SCALE_W(dims),
+            (int)VIDEO_SCALE_H(dims));
+      if (!*windowed_dims)
+      {
+         int pos = SDL_WINDOWPOS_CENTERED_DISPLAY(
+               MAX(SDL_GetWindowDisplayIndex(win), 0));
+         SDL_SetWindowPosition(win, pos, pos);
+      }
+   }
+   *windowed_dims = dims;
+   return true;
+}
 
 void sdl2_set_handles(void *data, enum rarch_display_type display_type)
 {

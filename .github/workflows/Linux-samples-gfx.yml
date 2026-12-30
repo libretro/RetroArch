@@ -2448,6 +2448,11 @@ jobs:
           fi
           pkill openbox || true
           sudo kill "$XORG_PID" || true
+          # A borderless fullscreen toggle of a real SDL2 window by a
+          # window manager, without SDL's wait for it, and none offered
+          # where there is no window manager.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
+             xvfb-run -a -s "-screen 0 1280x960x24 -noreset" python3 samples/gfx/sdl2_fullscreen_toggle/run.py
 
       - name: Screen Resolution through Mutter's DisplayConfig (ASan + UBSan, TSan)
         shell: bash

@@ -684,6 +684,7 @@ static void *xshm_init(const video_info_t *video)
    /* no input driver of this driver's own: the frontend starts the
     * one that goes with an X11 window */
    input_driver_video_window(INPUT_WINDOW_X11, NULL);
+   x11_fullscreen_window_made(dims, video->fullscreen, false);
 
    return xshm;
 
@@ -1113,7 +1114,20 @@ static uint32_t xshm_get_flags(void *data)
       if (retro_atomic_load_acquire_int(&xshm->fallback))
          BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
    }
+   if (x11_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
    return flags;
+}
+
+static void xshm_poke_set_video_mode(void *data, unsigned dims,
+      bool fullscreen)
+{
+   xshm_t *xshm         = (xshm_t*)data;
+   settings_t *settings = config_get_ptr();
+   x11_fullscreen_change(dims, fullscreen,
+         settings->bools.video_disable_composition,
+         settings->uints.video_monitor_index);
+   xshm->fullscreen     = fullscreen;
 }
 
 static void xshm_viewport_info(void *data, struct video_viewport *vp)
@@ -1161,7 +1175,7 @@ static video_poke_interface_t xshm_video_poke_interface = {
    xshm_get_flags,
    NULL, /* load_texture */
    NULL, /* unload_texture */
-   NULL, /* set_video_mode */
+   xshm_poke_set_video_mode,
 #ifdef HAVE_XF86VM
    x11_get_refresh_rate,
 #else

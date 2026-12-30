@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A fullscreen toggle by the window manager, in place: the shipping
 functions, cut from x11_common.c and built against a stand-in Xlib, and
-that every X context takes and offers it."""
+that every X context and driver
+takes and offers it."""
 from pathlib import Path
 import os, shlex, subprocess, tempfile
 
@@ -29,6 +30,11 @@ for name in ('x_ctx', 'xegl_ctx', 'x_vk_ctx'):
         name + ': never asks whether a toggle can be in place'
     assert 'BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE)' in text, \
         name + ': the frontend is not told'
+for name in ('xvideo', 'xshm_gfx'):
+    text = (root / ('gfx/drivers/%s.c' % name)).read_text()
+    for part in ('x11_fullscreen_change(', 'x11_fullscreen_window_made(',
+                 'BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE)'):
+        assert part in text, name + ': no ' + part
 assert 'store_release_int(&g_x11_fs_in_place, 0)' in \
     block(common, 'void x11_window_destroy('), 'kept for the next window'
 

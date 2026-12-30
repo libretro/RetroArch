@@ -61,6 +61,7 @@ static INLINE void x11_refresh_invalidate(void)
 
 void x11_show_mouse(void *data, bool state);
 void x11_set_net_wm_fullscreen(Display *dpy, Window win);
+void x11_unset_net_wm_fullscreen(Display *dpy, Window win);
 void x11_set_net_wm_fullscreen_hint(Display *dpy, Window win);
 bool x11_suspend_screensaver(void *data, bool enable);
 

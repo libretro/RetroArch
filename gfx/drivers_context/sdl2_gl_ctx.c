@@ -48,6 +48,8 @@ typedef struct gfx_ctx_sdl2_data
    int  new_width;
    int  new_height;
    int  interval;
+   /* See sdl2_window_change_fullscreen() */
+   unsigned windowed_dims;
 
    bool full;
    bool resized;
@@ -212,6 +214,22 @@ static bool sdl2_ctx_set_video_mode(void *data,
    bool had_window              = sdl->win != NULL;
 #endif
 
+   /* A toggle of the window there is */
+   if (sdl->win && sdl->ctx && (!fullscreen || windowed_fullscreen)
+         && sdl2_fullscreen_in_place())
+   {
+      if (!sdl2_window_change_fullscreen(sdl->win, dims,
+               &sdl->windowed_dims, fullscreen))
+         goto error;
+      sdl->full                 = fullscreen;
+      SDL_GetWindowSize(sdl->win, &sdl->width, &sdl->height);
+#ifdef HAVE_VIDEO_WINDOWS
+      sdl2_video_monitors_moved();
+      sdl2_video_monitors_publish(sdl->win, false);
+#endif
+      return true;
+   }
+
    sdl->new_width               = width;
    sdl->new_height              = height;
 
@@ -297,6 +315,8 @@ static bool sdl2_ctx_set_video_mode(void *data,
    }
 
    sdl->full                    = fullscreen;
+   sdl->windowed_dims           = fullscreen ? 0 : dims;
+   sdl2_fullscreen_window_made(sdl->win);
    sdl->width                   = width;
    sdl->height                  = height;
 
@@ -376,7 +396,8 @@ static void sdl2_ctx_check_window(void *data, bool *quit,
             if (sdl2_video_window_event(&event, quit))
                break;
 #endif
-            if (event.window.event == SDL_WINDOWEVENT_RESIZED)
+            /* RESIZED comes only for what SDL was not asked itself */
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
             {
                sdl->resized    = true;
                sdl->new_width  = event.window.data1;
@@ -408,6 +429,8 @@ static void sdl2_ctx_check_window(void *data, bool *quit,
       *dims         = VIDEO_SCALE_PACK(sdl->new_width, sdl->new_height);
       *resize        = true;
       sdl->resized   = false;
+      sdl->width     = sdl->new_width;
+      sdl->height    = sdl->new_height;
    }
 }
 
@@ -454,6 +477,10 @@ static uint32_t sdl2_ctx_get_flags(void *data)
    uint32_t flags = 0;
 
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
+#ifndef WEBOS
+   if (sdl2_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#endif
 
    return flags;
 }
