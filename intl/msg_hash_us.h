@@ -35896,7 +35896,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_FIRST_RUN_DOWNLOAD_PROMPT,
-   "Some of RetroArch's downloadable files (menu assets, controller profiles, core info, databases) are missing.\n\nDownload them now? This needs an internet connection.\n\nThey can be updated later from the Online Updater."
+   "Some downloadable files are missing.\n\nDownload them now? This needs an internet connection.\n\nThey can be updated later from the Online Updater."
    )
 MSG_HASH(
    MSG_CORE_SIGNING_TEST_KEY,

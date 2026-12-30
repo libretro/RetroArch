@@ -10228,6 +10228,31 @@ static bool menu_first_run_dir_missing(const char *dir)
 }
 
 #ifdef HAVE_UPDATE_ASSETS
+/* Optional artwork stays available from the updater. Only include it
+ * in first-run downloads when the active menu can use missing files. */
+static bool menu_first_run_needs_assets(const settings_t *settings, const char *driver)
+{
+   if (string_is_equal(driver, "rgui") || string_is_equal(driver, "pix16"))
+   {
+      /* Both bitmap menus use external Han and Hangul sheets. */
+      unsigned lang = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
+      return lang == RETRO_LANGUAGE_CHINESE_SIMPLIFIED
+          || lang == RETRO_LANGUAGE_CHINESE_TRADITIONAL
+          || lang == RETRO_LANGUAGE_JAPANESE
+          || lang == RETRO_LANGUAGE_KOREAN;
+   }
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+   if (string_is_equal(driver, "ozone"))
+      return settings->bools.ozone_custom_icons;
+   if (string_is_equal(driver, "glui"))
+      return settings->bools.menu_materialui_custom_icons;
+   if (string_is_equal(driver, "xmb"))
+      return settings->uints.menu_xmb_theme != XMB_ICON_THEME_MONOCHROME
+          && settings->uints.menu_xmb_theme != XMB_ICON_THEME_MONOCHROME_INVERTED;
+#endif
+   return true;
+}
+
 /* A UWP install holds an assets directory with only an empty
  * wallpapers folder in it, so a look at the top level alone calls
  * it complete.  Where Ozone is built in, its own folder is the one
@@ -10272,7 +10297,8 @@ static uint8_t menu_first_run_scan(settings_t *settings)
 {
    uint8_t mask = 0;
 #ifdef HAVE_UPDATE_ASSETS
-   if (     menu_first_run_assets_missing(settings->paths.directory_assets)
+   if (     menu_first_run_needs_assets(settings, menu_driver_ident())
+         && menu_first_run_assets_missing(settings->paths.directory_assets)
          && menu_first_run_has_space(settings->paths.directory_assets,
             ASSETS_ZIP_PLUS_DECOMPRESSION_SIZE))
       mask |= MENU_FIRST_RUN_DL_ASSETS;

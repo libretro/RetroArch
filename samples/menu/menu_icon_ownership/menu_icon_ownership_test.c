@@ -37,6 +37,8 @@
  *               redraw it: the next upload must still reach the new one.
  *
  * Usage: menu_icon_ownership_test ozone|xmb|materialui|contentless|rgui
+ *        menu_icon_ownership_test ozone|xmb|materialui|rgui|pix16 --empty
+ *        menu_icon_ownership_test xmb --flatui
  *
  * Requires a completed non-Qt build, same as the other menu harnesses:
  *
@@ -334,7 +336,7 @@ static char info_dir[640];
 
 /* The icon directory every one of the three drivers reads its system
  * icons from on this build: <assets>/xmb/monochrome/png. */
-static bool fixture_make(const char *menu_driver)
+static bool fixture_make(const char *menu_driver, bool empty, bool flatui)
 {
    char assets_dir[640];
    char path[768];
@@ -342,10 +344,7 @@ static bool fixture_make(const char *menu_driver)
     * contentless lane runs on ozone */
    const char *ident = string_is_equal(menu_driver, "materialui") ? "glui"
          : string_is_equal(menu_driver, "contentless") ? "ozone"
-         : string_is_equal(menu_driver, "rgui") ? "rgui"
-         : "xmb";
-   if (string_is_equal(menu_driver, "ozone"))
-      ident = "ozone";
+         : menu_driver;
 
    if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir),
          "menu_icon_ownership"))
@@ -467,6 +466,12 @@ static bool fixture_make(const char *menu_driver)
          return false;
    }
 
+   if (empty)
+   {
+      fill_pathname_join_special(assets_dir, fixture_dir, "blank", sizeof(assets_dir));
+      if (!path_mkdir(assets_dir))
+         return false;
+   }
    fill_pathname_join_special(cfg_path, fixture_dir, "harness.cfg",
          sizeof(cfg_path));
    {
@@ -481,10 +486,22 @@ static bool fixture_make(const char *menu_driver)
             "threaded_data_runloop_enable = \"false\"\n"
             "menu_ozone_color_theme = \"basic_black\"\n"
             "menu_use_preferred_system_color_theme = \"false\"\n"
-            "menu_ignore_missing_assets = \"true\"\n"
+            "menu_ignore_missing_assets = \"%s\"\n"
             "content_show_playlists = \"true\"\n"
             "materialui_icons_enable = \"true\"\n"
-            "materialui_playlist_icons_enable = \"true\"\n");
+            "materialui_playlist_icons_enable = \"true\"\n", empty ? "false" : "true");
+      if (empty)
+         _len += snprintf(cfg + _len, sizeof(cfg) - _len,
+               "rgui_show_start_screen = \"true\"\n"
+               "config_save_on_exit = \"false\"\n"
+               "user_language = \"0\"\n"
+               "joypad_autoconfig_dir = \"%s\"\n"
+               "libretro_info_path = \"%s\"\n"
+               "content_database_path = \"%s\"\n",
+               playlists_dir, playlists_dir, playlists_dir);
+      if (flatui)
+         _len += snprintf(cfg + _len, sizeof(cfg) - _len,
+               "xmb_theme = \"%u\"\n", (unsigned)XMB_ICON_THEME_FLATUI);
       _len += snprintf(cfg + _len, sizeof(cfg) - _len,
             "menu_driver = \"%s\"\n", ident);
       if (string_is_equal(menu_driver, "contentless"))
@@ -730,6 +747,8 @@ static void xmb_empty_assets_test(struct menu_state *menu_st)
 int main(int argc, char *argv[])
 {
    const char *menu_driver = argc > 1 ? argv[1] : "ozone";
+   bool flatui = argc > 2 && string_is_equal(argv[2], "--flatui");
+   bool empty = flatui || (argc > 2 && string_is_equal(argv[2], "--empty"));
    char *rarch_argv[4];
    int rarch_argc = 0;
    struct menu_state *menu_st;
@@ -738,6 +757,7 @@ int main(int argc, char *argv[])
          && !string_is_equal(menu_driver, "xmb")
          && !string_is_equal(menu_driver, "materialui")
          && !string_is_equal(menu_driver, "contentless")
+         && !(empty && string_is_equal(menu_driver, "pix16"))
          && !string_is_equal(menu_driver, "rgui"))
    {
       fprintf(stderr, "usage: %s ozone|xmb|materialui|contentless|rgui\n",
@@ -755,7 +775,7 @@ int main(int argc, char *argv[])
    retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
    frontend_driver_init_first(NULL);
 
-   if (!fixture_make(menu_driver))
+   if (!fixture_make(menu_driver, empty, flatui))
    {
       fprintf(stderr, "FAIL: could not write the fixture\n");
       return 1;
@@ -787,7 +807,25 @@ int main(int argc, char *argv[])
          (menu_st->driver_ctx && menu_st->driver_ctx->ident)
             ? menu_st->driver_ctx->ident : "(none)", menu_driver);
 
-   if (string_is_equal(menu_driver, "contentless"))
+   if (empty)
+   {
+#if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE) && defined(HAVE_UPDATE_ASSETS)
+      CHECK(!!menu_st->dialog_st.first_run_downloads == flatui,
+            "unexpected first-run download mask %u",
+            menu_st->dialog_st.first_run_downloads);
+#endif
+      run_tasks();
+      one_frame();
+      one_frame();
+      if (string_is_equal(menu_driver, "rgui") || string_is_equal(menu_driver, "pix16"))
+      {
+         menu_st->driver_ctx->set_texture(menu_st->userdata);
+         CHECK(frame_uploads, "no software menu framebuffer");
+      }
+      else
+         CHECK(loads && !fixture_icons, "menu should upload built-in icons");
+   }
+   else if (string_is_equal(menu_driver, "contentless"))
    {
       /* Building the list makes the icon state and queues its decodes */
       menu_rows_t list;
@@ -840,13 +878,13 @@ int main(int argc, char *argv[])
       one_frame();
    }
 
-   if (string_is_equal(menu_driver, "ozone"))
+   if (!empty && string_is_equal(menu_driver, "ozone"))
    {
       ozone_shared_fallback_test(menu_st);
       ozone_header_reset_test(menu_st);
       ozone_theme_cache_test(menu_st);
    }
-   else if (string_is_equal(menu_driver, "xmb"))
+   else if (!empty && string_is_equal(menu_driver, "xmb"))
       xmb_empty_assets_test(menu_st);
 
    CHECK(dead_draws == 0, "%u draw(s) of a texture not live", dead_draws);
@@ -873,8 +911,8 @@ int main(int argc, char *argv[])
    CHECK(live_count == 0,
          "%u texture(s) still live after deinit (%u loaded, %u unloaded)",
          live_count, loads, unloads);
-   /* RGUI draws into its own framebuffer and loads none */
-   CHECK(loads > 0 || string_is_equal(menu_driver, "rgui"),
+   /* RGUI and Pix16 upload their own framebuffers. */
+   CHECK(loads > 0 || frame_uploads,
          "fixture: the menu loaded no texture at all");
 
    fixture_remove();

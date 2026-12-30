@@ -352,6 +352,10 @@ jobs:
           ./samples/menu/menu_icon_ownership/menu_icon_ownership_test materialui
           ./samples/menu/menu_icon_ownership/menu_icon_ownership_test contentless
           ./samples/menu/menu_icon_ownership/menu_icon_ownership_test rgui
+          for driver in ozone xmb materialui rgui pix16; do
+            ./samples/menu/menu_icon_ownership/menu_icon_ownership_test "$driver" --empty
+          done
+          ./samples/menu/menu_icon_ownership/menu_icon_ownership_test xmb --flatui
           make -C samples/menu/menu_icon_ownership clean
 
       - name: Build and run msgbox_layout_test
