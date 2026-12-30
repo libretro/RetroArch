@@ -1864,7 +1864,10 @@ static bool task_cloud_sync_close_emptied(const task_cloud_sync_state_t *sync_st
  * CS_GONE_ROOT gone and those more than half; and each that is empty but had
  * nothing deleted, at any depth. Rows the walk could not read,
  * by the first @unread_dirs of the list, do not count, nor with @server
- * those that it has not. All are sorted. False when out of memory. */
+ * those deleted there, or that a search of it did not find. One its own
+ * manifest does not list can be there still (a file only found empty is
+ * left out), and counts where it is gone, with the others lost beside it.
+ * All are sorted. False when out of memory. */
 static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_state,
       const cloud_manifest_t *rows, const cloud_manifest_t *server,
       size_t unread_dirs, const char *root, struct tcs_emptied *dirs,
@@ -1898,20 +1901,19 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
       while (     server && s < server->size
             && cloud_manifest_compare(&server->list[s], row) < 0)
          s++;
-      if (server)
-      {
-         if (     s >= server->size
-               || cloud_manifest_compare(&server->list[s], row) != 0)
-            continue;
-         deleted = string_is_empty(server->list[s].hash);
-      }
       while (     c < current->size
             && cloud_manifest_compare(&current->list[c], row) < 0)
          c++;
       here     =    c < current->size
             && cloud_manifest_compare(&current->list[c], row) == 0;
-      if (deleted && here)
-         continue;
+      if (server)
+      {
+         bool listed = s < server->size
+            && cloud_manifest_compare(&server->list[s], row) == 0;
+         deleted     = listed && string_is_empty(server->list[s].hash);
+         if (listed ? (deleted && here) : (here || sync_state->server_unlisted))
+            continue;
+      }
       readable = task_cloud_sync_key_read(sync_state->unread, unread_dirs, row->key);
       last     = row;
 

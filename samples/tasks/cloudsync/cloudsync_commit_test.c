@@ -3861,6 +3861,145 @@ static void refused_empty_lanes(void)
    afresh();
 }
 
+/* A save that is left out of the server's manifest for it has gone with its
+ * directory all the same, which the server's others must not pay for */
+#define TOP_FOUR { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, \
+      { "saves/c.srm", ONE }, { "saves/d.srm", ONE }
+#define SNES_YZ(h) { "saves/snes/y.srm", h }, { "saves/snes/z.srm", h }
+#define PUT_TOP() do { put("a.srm", "one"); put("b.srm", "one"); \
+      put("c.srm", "one"); put("d.srm", "one"); } while (0)
+#define PUT_XYZ(x, y, z) do { put("snes/x.srm", x); put("snes/y.srm", y); \
+      put("snes/z.srm", z); } while (0)
+static void lost_with_unlisted_lanes(void)
+{
+   static const struct entry three[]      = { TOP_FOUR, { "saves/snes/x.srm", ONE },
+      SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry three_less[] = { TOP_FOUR, SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry three_gone[] = { TOP_FOUR, SNES_YZ(""), { NULL, NULL } };
+   static const struct stored has[]       = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+      { "saves/snes/x.srm", "" }, { "saves/snes/y.srm", "one" },
+      { "saves/snes/z.srm", "one" }, { NULL, NULL } };
+#define SNES_PV { "saves/snes/p.srm", ONE }, { "saves/snes/q.srm", ONE }, \
+      { "saves/snes/r.srm", ONE }, { "saves/snes/s.srm", ONE }, \
+      { "saves/snes/t.srm", ONE }, { "saves/snes/u.srm", ONE }, { "saves/snes/v.srm", ONE }
+   static const struct entry eight[]      = { TOP_FOUR, SNES_PV,
+      { "saves/snes/w.srm", ONE }, { NULL, NULL } };
+   static const struct entry eight_less[] = { TOP_FOUR, SNES_PV, { NULL, NULL } };
+#undef SNES_PV
+   int i;
+
+   for (i = 0; i < 4; i++)
+   {
+      afresh();
+      capture_manifest = wrote = true;
+      PUT_TOP();
+      PUT_XYZ("one", "one", "one");
+      unlisted = has;
+      WANT(three_less, three, true);
+      diff("one of three found empty", NULL, three, 0);
+      CHECK(!*sent && !*deleted && strstr(title, "conflicts"));
+      served   = there = has;
+      PUT_XYZ(NULL, NULL, NULL);
+      next_sync("one of three found empty, all lost", 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+      next_sync("one of three found empty, all lost, next", 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+      if (i == 0)
+      {
+         /* Back: only what it was before is left of it */
+         PUT_XYZ("one", "one", "one");
+         next_sync("one of three found empty, all back", 0);
+         CHECK(!*sent && !*deleted && strstr(title, "conflicts"));
+      }
+      else if (i == 1)
+      {
+         effects_only = true;
+         next_sync("one of three found empty, all lost, keep server", 2);
+         CHECK(!*sent && !*deleted && fetches == 2);
+         next_sync("one of three found empty, keep server, next", 0);
+         CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "Cloud Sync finished"));
+         effects_only = false;
+      }
+      else if (i == 2)
+      {
+         WANT(three_gone, three_gone, false);
+         next_sync("one of three found empty, all lost, keep local", 1);
+         CHECK(!*sent && !fetches
+               && !strcmp(deleted, "saves/snes/y.srm saves/snes/z.srm "));
+         next_sync("one of three found empty, keep local, next", 0);
+         CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "Cloud Sync finished"));
+      }
+   }
+
+   /* and a quarter left of eight, one of the lost ones left out */
+   afresh();
+   PUT_TOP();
+   put("snes/p.srm", "one");
+   put("snes/q.srm", "one");
+   WANT(eight_less, eight, true);
+   diff("two left of eight, one not listed", eight_less, eight, 0);
+   CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+   afresh();
+}
+
+/* What says nothing of a loss */
+static void not_lost_with_unlisted_lanes(void)
+{
+   static const struct entry three[]      = { TOP_FOUR, { "saves/snes/x.srm", ONE },
+      SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry three_less[] = { TOP_FOUR, SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry x_deleted[]  = { TOP_FOUR, { "saves/snes/x.srm", "" },
+      SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry five[]       = { TOP_FOUR, { "saves/snes/v.srm", ONE },
+      { "saves/snes/w.srm", ONE }, { "saves/snes/x.srm", ONE }, SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry x_yz[]       = { TOP_FOUR, { "saves/snes/x.srm", ONE },
+      SNES_YZ(ONE), { NULL, NULL } };
+   static const struct stored has[]       = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+      { "saves/snes/v.srm", "" }, { "saves/snes/w.srm", "" },
+      { "saves/snes/x.srm", "" }, { NULL, NULL } };
+   static const struct stored no_x[]      = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+      { "saves/snes/y.srm", "one" }, { "saves/snes/z.srm", "one" }, { NULL, NULL } };
+
+   /* One or two deleted here are deleted there, which others here and not
+    * listed are nothing to */
+   effects_only = true;
+   afresh();
+   PUT_TOP();
+   there = served = has;
+   PUT_XYZ("one", NULL, "one");
+   diff("one deleted, one not listed", three_less, three, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/snes/y.srm "));
+   PUT_XYZ("one", NULL, NULL);
+   diff("two deleted, one not listed", three_less, three, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/snes/y.srm saves/snes/z.srm "));
+
+   /* One the manifest has as deleted is no loss */
+   PUT_XYZ(NULL, NULL, NULL);
+   diff("two deleted, one deleted there", x_deleted, three, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/snes/y.srm saves/snes/z.srm "));
+
+   /* nor one the server was looked through for */
+   unlisted = no_x;
+   diff("two deleted, one not found", NULL, three, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/snes/y.srm saves/snes/z.srm "));
+
+   /* and one that is here but not listed does not count for the others */
+   unlisted = NULL;
+   put("snes/v.srm", "one");
+   put("snes/w.srm", "one");
+   diff("three lost, two here not listed", x_yz, five, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/snes"));
+   effects_only = false;
+   afresh();
+}
+#undef TOP_FOUR
+#undef SNES_YZ
+#undef PUT_TOP
+#undef PUT_XYZ
+
 /* A server without a manifest is asked for the files themselves */
 static void unlisted_lanes(void)
 {
@@ -5587,6 +5726,8 @@ int main(void)
    found_empty_otherwise_lanes();
    empty_by_mistake_lanes();
    refused_empty_lanes();
+   lost_with_unlisted_lanes();
+   not_lost_with_unlisted_lanes();
    look_lanes();
    full_disk_lanes();
    recording_lane();
