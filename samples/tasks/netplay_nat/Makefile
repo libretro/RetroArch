@@ -39,6 +39,12 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 DEFINES := -DHAVE_NETWORKING -DHAVE_NETPLAY -DHAVE_THREADS
 
+# IFINFO=0 exercises the UDP loopback fallback instead.
+IFINFO ?= 1
+ifeq ($(IFINFO),1)
+   DEFINES += -DHAVE_IFINFO
+endif
+
 CFLAGS  += -Wall -std=gnu99 -g1 $(DEFINES) \
            -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 # --wrap=task_queue_park so the threaded lane can count the task's parks.

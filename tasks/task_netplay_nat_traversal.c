@@ -26,6 +26,7 @@
 #ifdef HAVE_NETWORKING
 
 #ifdef HAVE_IFINFO
+#include <compat/intrinsics.h>
 #include <net/net_ifinfo.h>
 #endif
 
@@ -40,96 +41,33 @@ static bool find_local_address(struct natt_device *device,
 
 #ifdef HAVE_IFINFO
    struct net_ifinfo interfaces = {0};
-   struct addrinfo **addrs      = NULL;
-   uint32_t *scores             = NULL;
 
-   if (net_ifinfo_new(&interfaces) && interfaces.size > 0)
+   if (net_ifinfo_new(&interfaces))
    {
-      size_t i, j, k;
-      uint32_t highest_score = 0;
-      struct addrinfo hints  = {0};
-      uint8_t *dev_addr8     = (uint8_t*)&device->addr.sin_addr;
+      uint32_t target = ntohl(device->addr.sin_addr.s_addr);
+      uint32_t best   = 7;
+      size_t i;
 
-      if (!(addrs  = (struct addrinfo**)calloc(interfaces.size, sizeof(*addrs))))
-         goto done;
-      if (!(scores = (uint32_t*)calloc(interfaces.size, sizeof(*scores))))
-         goto done;
-
-      hints.ai_family = AF_INET;
-      hints.ai_flags  = AI_NUMERICHOST;
-
-      /* Score interfaces based on how "close" their address
-         is from the device's address. */
+      /* Require at least eight shared high bits. Keep the first
+       * interface on a tie, including an exact match. */
       for (i = 0; i < interfaces.size; i++)
       {
-         struct net_ifinfo_entry *entry = &interfaces.entries[i];
-         struct addrinfo         **addr = &addrs[i];
-         uint32_t                *score = &scores[i];
+         struct in_addr addr;
+         uint32_t score;
 
-         if (getaddrinfo_retro(entry->host, NULL, &hints, addr))
+         if (inet_pton(AF_INET, interfaces.entries[i].host, &addr) != 1)
             continue;
-
-         /* Sanity check */
-         if (*addr && (*addr)->ai_family == AF_INET)
+         score = compat_clz_u32(target ^ ntohl(addr.s_addr));
+         if (score > best)
          {
-            uint8_t *addr8 =
-               (uint8_t*)&((struct sockaddr_in*)(*addr)->ai_addr)->sin_addr;
-            bool stop_score = false;
-
-            for (j = 0; j < sizeof(device->addr.sin_addr) && !stop_score; j++)
-            {
-               uint8_t bits_dev  = dev_addr8[j];
-               uint8_t bits_addr = addr8[j];
-
-               for (k = 0; k < 8; k++)
-               {
-                  /* Each matched bit (from high to low bits)
-                     means +1 to score.
-                     Stop scoring when a bit mismatch. */
-                  uint8_t bit_mask = 0x80 >> k;
-                  uint8_t bit_dev  = bits_dev & bit_mask;
-                  uint8_t bit_addr = bits_addr & bit_mask;
-
-                  if (bit_addr != bit_dev)
-                  {
-                     stop_score = true;
-                     break;
-                  }
-
-                  (*score)++;
-               }
-            }
+            request->addr.sin_addr = addr;
+            ret                    = true;
+            best                   = score;
+            if (best == 32)
+               break;
          }
       }
-
-      /* Get the highest scored interface. */
-      for (j = 0; j < interfaces.size; j++)
-      {
-         uint32_t score = scores[j];
-
-         if (score > highest_score)
-         {
-            highest_score = score;
-            i = j;
-         }
-      }
-      /* Skip a highest score of less than 8. */
-      if (highest_score >= 8)
-      {
-         /* Copy the interface's address to our request. */
-         memcpy(&request->addr.sin_addr,
-            &((struct sockaddr_in*)addrs[i]->ai_addr)->sin_addr,
-            sizeof(request->addr.sin_addr));
-         ret = true;
-      }
-
-      for (i = 0; i < interfaces.size; i++)
-         freeaddrinfo_retro(addrs[i]);
    }
-
-done:
-   free(scores);
-   free(addrs);
    net_ifinfo_free(&interfaces);
 #else
    int dummy_fd = socket_create("dummy",

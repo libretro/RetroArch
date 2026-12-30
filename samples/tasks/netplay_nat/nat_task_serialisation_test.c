@@ -57,6 +57,32 @@
 #include "../../../tasks/tasks_internal.h"
 #include <compat/strl.h>
 
+#ifdef HAVE_IFINFO
+#include <net/net_ifinfo.h>
+
+/* For 127.0.0.1, the last two addresses both match 29 bits.
+ * The first wins even though the second has the smaller XOR. */
+bool net_ifinfo_new(net_ifinfo_t *list)
+{
+   static struct net_ifinfo_entry entries[] = {
+      { "other", "126.0.0.1" },
+      { "v6", "::1" },
+      { "wide", "127.1.0.1" },
+      { "first", "127.0.0.7" },
+      { "second", "127.0.0.5" }
+   };
+   list->entries = entries;
+   list->size    = sizeof(entries) / sizeof(entries[0]);
+   return true;
+}
+
+void net_ifinfo_free(net_ifinfo_t *list)
+{
+   list->entries = NULL;
+   list->size    = 0;
+}
+#endif
+
 static unsigned failures = 0;
 
 #define CHECK(cond, ...) \
@@ -206,6 +232,10 @@ bool natt_external_address(struct natt_device *device)
 bool natt_open_port(struct natt_device *device,
       struct natt_request *request, enum natt_forward_type forward_type)
 {
+#ifdef HAVE_IFINFO
+   CHECK(ntohl(request->addr.sin_addr.s_addr) == 0x7f000007u,
+         "wrong local interface for the loopback device");
+#endif
    fake_open_calls++;
    fake_record('O');
    fake_complete(device);
