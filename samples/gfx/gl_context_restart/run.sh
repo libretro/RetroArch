@@ -2,9 +2,9 @@
 # Has a core that asks for its OpenGL contexts to be kept restart the
 # video, and checks that they were: see gl_context_restart_core.c.
 #
-#   run.sh path/to/retroarch x|egl_x|sdl|sdl_egl|wayland|kms...
+#   run.sh path/to/retroarch x|egl_x|sdl|sdl_egl|sdl3|sdl3_egl|wayland|kms...
 #
-# x, egl_x and SDL 2's, on GLX and on EGL, run under Xvfb and wayland under a headless Weston. kms
+# x, egl_x and SDL's, on GLX and on EGL, run under Xvfb and wayland under a headless Weston. kms
 # boots a kernel with vkms in a VM (../drm_vkms_live/run_vm.sh) and runs
 # RetroArch there on the card itself, where the card has to stay open and
 # DRM master has to come back. Each is run on gl and on glcore, with
@@ -13,7 +13,7 @@
 #
 # With threaded video on EGL, a core that does not ask restarts it too:
 # its context must be given up before it is destroyed, and where no
-# share context can be made the core must still be handed one. SDL 2's
+# share context can be made the core must still be handed one. SDL's
 # run it too, without the latter.
 set -eu
 
@@ -107,6 +107,14 @@ for ctx in "$@"; do
          name=gl_sdl
          export SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=1
          ;;
+      sdl3)
+         name=gl_sdl3
+         export SDL_VIDEO_DRIVER=x11 SDL_VIDEO_FORCE_EGL=0
+         ;;
+      sdl3_egl)
+         name=gl_sdl3
+         export SDL_VIDEO_DRIVER=x11 SDL_VIDEO_FORCE_EGL=1
+         ;;
       kms)
          vm_files
          ;;
@@ -162,7 +170,7 @@ for ctx in "$@"; do
             -c /restart.cfg -L /core.so > "$log" 2>&1 || true
          judge_drop "kms gl, contexts dropped" "$log"
          ;;
-      sdl|sdl_egl)
+      sdl|sdl_egl|sdl3|sdl3_egl)
          for driver in gl glcore; do
             config $name $driver true false > "$work/restart.cfg"
             env -u WAYLAND_DISPLAY timeout 120 xvfb-run -a \
