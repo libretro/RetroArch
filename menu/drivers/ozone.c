@@ -15775,6 +15775,17 @@ static uint64_t ozone_header_ticker_index(ozone_handle_t *ozone,
    return index > delay ? index - delay : 0;
 }
 
+#ifdef HAVE_HOME_PLACEMENT
+static bool ozone_image_edit_visible(const ozone_handle_t *ozone)
+{
+   const gfx_media_view_t *view = menu_media_view(&ozone->media);
+   return (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && view->image && !view->statusbars_hidden
+         && !menu_image_placement_active() && !ozone->more_open
+         && !config_get_ptr()->bools.kiosk_mode_enable;
+}
+#endif
+
 OZONE_NOINLINE static void ozone_draw_header(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -15844,13 +15855,15 @@ OZONE_NOINLINE static void ozone_draw_header(
          && ozone_home_link_visible(ozone) && ozone->home.icons[OZ_HOME_BACK])
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
 
-#ifdef HAVE_HOME_PLACEMENT
-   if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
-         && menu_media_view(&ozone->media)->image && ozone->home.icons[OZ_HOME_EDIT]
-         && !config_get_ptr()->bools.kiosk_mode_enable && !ozone->more_open)
-      header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_EDIT]);
-#endif
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
+#ifdef HAVE_HOME_PLACEMENT
+   /* Reserve the title inset for the floating pencil, even with no logo. */
+   if (ozone_image_edit_visible(ozone))
+   {
+      header_icon = 0;
+      logo_icon_size = 60 * scale_factor;
+   }
+#endif
    status_row_size                          = 160 * scale_factor;
    separator_margin                         = 30 * scale_factor;
    separator                                = video_info->menu.ozone_header_separator;
@@ -15908,7 +15921,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       gfx_display_blend_begin(dispctx, userdata);
 
    /* Icon */
-   if (dispctx && logo_icon_size)
+   if (dispctx && header_icon && logo_icon_size)
    {
       if (dispctx->draw)
       {
@@ -18004,12 +18017,7 @@ flush_first_layer:
       palette.check      = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font, &palette);
 #ifdef HAVE_HOME_PLACEMENT
-      if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
-            && menu_media_view(&ozone->media)->image
-            && (menu_media_view(&ozone->media)->layout.image_hidden_bars & 1)
-            && !menu_media_view(&ozone->media)->statusbars_hidden
-            && !menu_image_placement_active() && !ozone->more_open
-            && !config_get_ptr()->bools.kiosk_mode_enable)
+      if (ozone_image_edit_visible(ozone))
       {
          float tint[16];
          ozone_home_tint(tint, palette.accent);
