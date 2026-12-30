@@ -11,6 +11,7 @@ typedef struct {unsigned Format,ViewDimension;struct {unsigned MipSlice,PlaneSli
 typedef void ID3D12Resource;
 #define D3D12_UAV_DIMENSION_TEXTURE2D 1
 #define DXGI_FORMAT_UNKNOWN 0
+#define DXGI_FORMAT_R8G8B8A8_UNORM 28
 typedef struct {
    struct {unsigned Format,MipLevels;} desc;
    unsigned media_compute;
@@ -21,12 +22,17 @@ typedef struct {
 } d3d12_texture_t;
 struct device;
 typedef struct device *D3D12Device;
+/* Whether the texture's mips are encoded as they are stored: a view
+ * of them cannot be sRGB */
+static int srgb;
 static unsigned allocations,fail_at,calls,slices[8];
 static D3D12_CPU_DESCRIPTOR_HANDLE d3d12_descriptor_heap_slot_alloc(d3d12_descriptor_heap_t *heap)
 {D3D12_CPU_DESCRIPTOR_HANDLE h;allocations++;h.ptr=allocations==fail_at?0:heap->cpu.ptr+allocations*10;return h;}
 struct device {struct methods {void (*CreateUnorderedAccessView)(D3D12Device,ID3D12Resource*,void*,const D3D12_UNORDERED_ACCESS_VIEW_DESC*,D3D12_CPU_DESCRIPTOR_HANDLE);} *lpVtbl;};
 static void create(D3D12Device device,ID3D12Resource *resource,void *counter,const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc,D3D12_CPU_DESCRIPTOR_HANDLE handle)
-{(void)device;assert(resource && !counter && handle.ptr && desc->Format==9 && desc->ViewDimension==1 && !desc->Texture2D.PlaneSlice);slices[calls++]=desc->Texture2D.MipSlice;}
+{(void)device;assert(resource && !counter && handle.ptr && desc->Format==(srgb?28u:9u) && desc->ViewDimension==1 && !desc->Texture2D.PlaneSlice);slices[calls++]=desc->Texture2D.MipSlice;}
+static int d3d12_srgb_mips(const d3d12_texture_t *texture)
+{(void)texture;return srgb;}
 #include "uavs.inc"
 int main(void)
 {
@@ -44,5 +50,7 @@ int main(void)
    init_uavs(&device,&texture);assert(!calls && allocations==1 && !texture.cpu_descriptor[1].ptr);
    calls=allocations=fail_at=0;texture.media_compute=0;texture.desc.MipLevels=4;
    init_uavs(&device,&texture);assert(calls==3 && slices[0]==1 && slices[1]==2 && slices[2]==3);
+   calls=allocations=0;srgb=1;
+   init_uavs(&device,&texture);assert(calls==3 && slices[0]==1);
    puts("D3D12 UAV descriptors: immutable level-zero outputs, mip fallback and heap exhaustion passed");return 0;
 }

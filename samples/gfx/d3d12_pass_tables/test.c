@@ -46,6 +46,7 @@ typedef struct
    {
       d3d12_descriptor_heap_t rtv_heap, srv_heap, sampler_heap;
       D3D12_CPU_DESCRIPTOR_HANDLE pass_tables_alt;
+      unsigned sampler_bank;
    } desc;
    struct { int renderTargets[2]; } chain;
    struct { pass_t pass[GFX_MAX_SHADERS]; } filter;
@@ -83,11 +84,13 @@ static void install_set_shader(driver_t *d3d12, unsigned i)
 #include "set_shader.inc"
 }
 
-/* Each pass's three tables lie on the slots made for it */
-static void check(const driver_t *d3d12, const char *how)
+/* The first @passes' three tables lie on the slots made for each, the
+ * sampler tables on those of the pass @shift further */
+static void check(const driver_t *d3d12, const char *how, unsigned passes,
+      unsigned shift)
 {
    unsigned i, b;
-   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   for (i = 0; i < passes; i++)
    {
       size_t t = (d3d12->filter.pass[i].textures.ptr - GPU_BASE) / STRIDE;
       size_t a = (d3d12->filter.pass[i].textures_alt.ptr - GPU_BASE) / STRIDE;
@@ -96,7 +99,7 @@ static void check(const driver_t *d3d12, const char *how)
       {
          if (     t + b >= SRV_SLOTS || srv_owner[t + b] != i + 1
                || a + b >= SRV_SLOTS || srv_owner[a + b] != ALT(i)
-               || s + b >= SAMPLER_SLOTS || sampler_owner[s + b] != i + 1)
+               || s + b >= SAMPLER_SLOTS || sampler_owner[s + b] != i + shift + 1)
          {
             fprintf(stderr, "%s: pass %u binding %u lies on slot %u/%u/%u"
                   " (owners %u/%u/%u)\n", how, i, b,
@@ -146,17 +149,28 @@ int main(void)
    for (k = 0; k < SAMPLER_SLOTS; k++)
       if (!sampler_owner[k])
          sampler_owner[k] = TEXTURE;
-   check(&d3d12, "init");
+   check(&d3d12, "init", GFX_MAX_SHADERS, 0);
    /* A preset's install follows d3d12_chain_free(), which clears the
     * passes, the tables' handles with them */
    memset(d3d12.filter.pass, 0, sizeof(d3d12.filter.pass));
    for (i = 0; i < GFX_MAX_SHADERS; i++)
       install_deferred(&d3d12, i);
-   check(&d3d12, "deferred install");
+   check(&d3d12, "deferred install", GFX_MAX_SHADERS, 0);
+   /* One that takes over from a preset the GPU still draws with has the
+    * other bank: no sampler table of the first's passes, nor one of the
+    * upper half, which sample nearest */
+   assert(D3D12_SAMPLER_BANK * 2 <= GFX_MAX_SHADERS / 2);
+   memset(d3d12.filter.pass, 0, sizeof(d3d12.filter.pass));
+   d3d12.desc.sampler_bank = 1;
+   for (i = 0; i < D3D12_SAMPLER_BANK; i++)
+      install_deferred(&d3d12, i);
+   check(&d3d12, "deferred install, second bank", D3D12_SAMPLER_BANK,
+         D3D12_SAMPLER_BANK);
+   d3d12.desc.sampler_bank = 0;
    memset(d3d12.filter.pass, 0, sizeof(d3d12.filter.pass));
    for (i = 0; i < GFX_MAX_SHADERS; i++)
       install_set_shader(&d3d12, i);
-   check(&d3d12, "set_shader install");
+   check(&d3d12, "set_shader install", GFX_MAX_SHADERS, 0);
    puts("D3D12 pass descriptor tables: own slots after init and both"
          " preset installs PASS");
    return 0;

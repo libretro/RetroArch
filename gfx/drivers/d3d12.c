@@ -250,6 +250,9 @@ typedef ID3D12InfoQueue*                          D3D12InfoQueue;
  * unless Driver Pacing releases the frames, whose sleep keeps the
  * queue short in its place: then two. */
 #define D3D12_FRAMES 2
+/* A quarter of the passes' sampler tables: the upper half samples
+ * nearest (d3d12_chain_bind_pass) */
+#define D3D12_SAMPLER_BANK (GFX_MAX_SHADERS / 4)
 /* A constant buffer's slots lie this far apart: root views take
  * 256-byte aligned addresses */
 #define D3D12_CB_STRIDE(size) (((UINT)(size) + 255u) & ~255u)
@@ -599,6 +602,9 @@ typedef struct d3d12_filter_chain
     * scanline subframes are on, which keep every target to itself */
    bool                        rt_shared;
    bool                        rt_banded;
+   /* The main chain that was, let go behind the fence with its preset
+    * and lookup textures (d3d12_shader_preset_let_go) */
+   bool                        whole;
 } d3d12_filter_chain_t;
 
 
@@ -885,6 +891,12 @@ typedef struct
       d3d12_descriptor_heap_t sampler_heap;
       /* The shader passes' second texture tables (D3D12_FRAMES) */
       D3D12_CPU_DESCRIPTOR_HANDLE pass_tables_alt;
+      /* The main chain's sampler tables start D3D12_SAMPLER_BANK passes
+       * times @bank into the heap: one that takes over while the last
+       * one's are still read has the other bank. When each was let go,
+       * by the fence, 0 for one that is free. */
+      unsigned                sampler_bank;
+      UINT64                  sampler_fence[2];
    } desc;
 
    struct
@@ -5387,6 +5399,95 @@ static void d3d12_init_pipeline(
    d3d12_create_pipeline(device, desc, out);
 }
 
+/* The main chain and its preset let go behind the fence, with nothing
+ * waited for. False, untouched, where a chain made from it still reads
+ * the preset, or it can't be remembered. */
+static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
+{
+   unsigned i;
+   struct d3d12_retired r;
+   d3d12_filter_chain_t *c   = &d3d12->filter;
+   d3d12_filter_chain_t *old;
+   if (!c->shader_preset || d3d12->media_shader_chain)
+      return false;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (d3d12->views.chains.preset[i])
+         return false;
+   for (i = 0; i < d3d12->retired_count; i++)
+      if (d3d12->retired[i].chain)
+         return false;
+   if (!(old = (d3d12_filter_chain_t*)malloc(sizeof(*old))))
+      return false;
+   memcpy(old, c, sizeof(*old));
+   /* The driver's: the frame is uploaded into it without a chain too */
+   memset(&old->history[0], 0, sizeof(old->history[0]));
+   memset(&old->rtv_heap, 0, sizeof(old->rtv_heap));
+   old->tpl            = NULL;
+   old->num_tables     = 0;
+   old->tables.ptr     = 0;
+   old->sensor_readers = 0;
+   old->whole          = true;
+   r.texture           = NULL;
+   r.object            = NULL;
+   r.chain             = old;
+   r.fence             = d3d12->queue.fenceValue + 1;
+   r.slot              = 0;
+   r.gen               = 0;
+   if (!d3d12_retired_push(d3d12, &r))
+   {
+      free(old);
+      return false;
+   }
+   d3d12->desc.sampler_fence[d3d12->desc.sampler_bank]    = r.fence;
+   if (c->shader_preset->passes > D3D12_SAMPLER_BANK)
+      d3d12->desc.sampler_fence[!d3d12->desc.sampler_bank] = r.fence;
+   /* as d3d12_chain_free() leaves it */
+   memset(c->pass, 0, sizeof(c->pass));
+   memset(&c->history[1], 0,
+         sizeof(c->history[1]) * d3d12_chain_history(c));
+   memset(c->luts, 0, sizeof(c->luts));
+   c->shader_preset                  = NULL;
+   d3d12->media_shader_attempted     = false;
+   d3d12->views.chains.preset_failed = false;
+   d3d12->flags &= ~(D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS);
+   d3d12_sensor_readers_sync(c, &d3d12->sensor_readers);
+   return true;
+}
+
+/* The preset gone, and the queue drained only where it has to be. With
+ * @passes the next one has as many, and tables that no frame still on
+ * the GPU reads: a texture table is its frame slot's, written once that
+ * frame is through, but a pass has one sampler table. */
+static void d3d12_shader_preset_drop(d3d12_video_t *d3d12, unsigned passes)
+{
+   bool gone = !d3d12->filter.shader_preset
+      || d3d12_shader_preset_let_go(d3d12);
+   if (gone && !passes)
+      return;
+   if (     gone
+         && passes <= D3D12_SAMPLER_BANK
+         && d3d12->desc.pass_tables_alt.ptr
+         && d3d12->queue.fence)
+   {
+      unsigned i;
+      UINT64 done = d3d12->queue.fence->lpVtbl->GetCompletedValue(
+            d3d12->queue.fence);
+      for (i = 0; i < 2; i++)
+      {
+         unsigned bank = d3d12->desc.sampler_bank ^ i;
+         if (done < d3d12->desc.sampler_fence[bank])
+            continue;
+         d3d12->desc.sampler_bank = bank;
+         return;
+      }
+   }
+   d3d12_queue_drain(d3d12);
+   d3d12_free_shader_preset(d3d12);
+   d3d12->desc.sampler_bank     = 0;
+   d3d12->desc.sampler_fence[0] = 0;
+   d3d12->desc.sampler_fence[1] = 0;
+}
+
 /* ---- Deferred (per-frame) shader loading for D3D12 ---- */
 
 typedef struct d3d12_deferred_pass
@@ -6266,8 +6367,7 @@ static bool d3d12_shader_load_step(void *data,
       return false;
    }
 
-   d3d12_queue_drain(d3d12);
-   d3d12_free_shader_preset(d3d12);
+   d3d12_shader_preset_drop(d3d12, deferred->total_passes);
 
    /* Install preset */
    d3d12->filter.shader_preset = ds->shader_preset;
@@ -6302,8 +6402,8 @@ static bool d3d12_shader_load_step(void *data,
             i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
          d3d12->filter.pass[i].samplers.ptr =
             d3d12->desc.sampler_heap.gpu.ptr +
-            i * SLANG_NUM_BINDINGS *
-            d3d12->desc.sampler_heap.stride;
+            (d3d12->desc.sampler_bank * D3D12_SAMPLER_BANK + i)
+            * SLANG_NUM_BINDINGS * d3d12->desc.sampler_heap.stride;
          d3d12->filter.pass[i].textures_alt.ptr =
             d3d12->desc.pass_tables_alt.ptr
             ? d3d12->desc.pass_tables_alt.ptr - d3d12->desc.srv_heap.cpu.ptr
@@ -6348,11 +6448,16 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    if (!d3d12)
       return false;
 
+   if (!path || !*path || type != RARCH_SHADER_SLANG)
+      d3d12_shader_preset_drop(d3d12, 0);
+   else
    {
-      D3D12Fence fence = d3d12->queue.fence;
       d3d12_queue_drain(d3d12);
+      d3d12_free_shader_preset(d3d12);
+      d3d12->desc.sampler_bank     = 0;
+      d3d12->desc.sampler_fence[0] = 0;
+      d3d12->desc.sampler_fence[1] = 0;
    }
-   d3d12_free_shader_preset(d3d12);
    d3d12->upload.held.held_src = NULL;
 
    if (!path || !*path)
@@ -11517,7 +11622,7 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *c)
 {
    d3d12_filter_chain_t *tpl = c->tpl;
-   d3d12_chain_free(c, true);
+   d3d12_chain_free(c, !c->whole);
    /* Retired behind its fence, or drained */
    d3d12_release_texture(NULL, &c->history[0]);
    d3d12_descriptor_heap_range_free(&d3d12->desc.srv_heap, c->tables,
