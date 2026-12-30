@@ -81,6 +81,7 @@ static bool test_dirent_error(struct RDIR *rdir)
 #include "../../../tasks/task_cloudsync.c"
 #undef retro_readdir
 #undef retro_dirent_error
+#define SAMPLE_FIXTURE_HOME
 #include "../../sample_fixture.h"
 
 /* The locked hand-over (TASK_CLOUDSYNC_FORCE_LOCK, or a backend with no
@@ -681,6 +682,21 @@ static void partial_scope_lane(void)
    free(server);
    free(same);
    free(first);
+   /* One in the user's directory, and one beside it that begins the same */
+   {
+      const char *home = getenv("HOME");
+      char        was[1024];
+      strlcpy(was, home ? home : "", sizeof(was));
+      sample_fixture_set_home("/x/ann");
+      first  = task_cloud_sync_fetch_beside(st, "/x/ann" PATH_DEFAULT_SLASH() "saves", "p.state", &row);
+      folder = task_cloud_sync_fetch_beside(st, "/x/annsaves", "p.state", &row);
+      sample_fixture_set_home(was);
+      check("partial: a directory beside the user's is not one in it",
+            first && folder && first->version.keep && folder->version.keep
+            && strcmp(strstr(first->fetching, "p.state"), strstr(folder->fetching, "p.state")));
+      free(folder);
+      free(first);
+   }
    free(st);
    rmdir(child);
 }

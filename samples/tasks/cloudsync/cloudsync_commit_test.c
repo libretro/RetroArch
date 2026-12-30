@@ -127,6 +127,16 @@ static int test_close(RFILE *f)
 #ifndef HAVE_BSV_MOVIE
 #define HAVE_BSV_MOVIE
 #endif
+/* For their settings */
+#ifndef HAVE_S3
+#define HAVE_S3
+#endif
+#ifndef HAVE_SMBCLIENT
+#define HAVE_SMBCLIENT
+#endif
+#ifndef HAVE_NFSCLIENT
+#define HAVE_NFSCLIENT
+#endif
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
 #undef filestream_delete
@@ -141,6 +151,8 @@ static int test_close(RFILE *f)
 #undef filestream_read
 #undef filestream_close
 #undef filestream_flush
+#define SAMPLE_FIXTURE_HOME
+#include "../../sample_fixture.h"
 
 static const char *directory = "cloudsync_commit_test_files";
 static char local_path[128], fetching_path[160];
@@ -166,7 +178,13 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    }
 }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
-void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+/* How often a history was said to be without its server */
+static unsigned serverless;
+void RARCH_WARN(const char *fmt, ...)
+{
+   if (strstr(fmt, "did not record its server"))
+      serverless++;
+}
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
 /* NULL but for the lane that pushes real syncs */
@@ -672,6 +690,11 @@ static void took_manifest(RFILE *file)
    fail_alloc    = left;
 }
 
+/* Where a second root is, "thumbnails", which no run has elsewhere */
+static const char *thumbs;
+/* What it sends, deletes and fetches is all that is looked at */
+static bool        effects_only;
+
 static void diff_done(retro_task_t *task, void *data, void *ud, const char *error)
 {
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)task->state;
@@ -691,10 +714,11 @@ static void diff_done(retro_task_t *task, void *data, void *ud, const char *erro
       retired++;
       return;
    }
-   CHECK((error != NULL) == want_failure);
+   if (!effects_only)
+      CHECK((error != NULL) == want_failure);
    strlcpy(title, task->title ? task->title : "", sizeof(title));
    task_cloud_sync_fold_manifest_adds(st);
-   if (st->updated_server_manifest)
+   if (st->updated_server_manifest && !effects_only)
    {
       task_cloud_sync_forget_root(st->updated_local_manifest, CS_RECORD, NULL);
       check_manifest((const char*)ud, st->updated_server_manifest, want_server);
@@ -801,13 +825,16 @@ static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
 {
    unsigned i;
-   char root_path[160], manifest[160];
+   char root_path[640], manifest[640];
    static settings_t settings;
    retro_task_t *task      = task_init();
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    snprintf(root_path, sizeof(root_path), "%s/%s", directory, synced);
    save_dir                = root_path;
    settings.bools.cloud_sync_sync_save_files = true;
+   settings.bools.cloud_sync_sync_thumbs     = thumbs != NULL;
+   snprintf(settings.paths.directory_thumbnails, sizeof(settings.paths.directory_thumbnails),
+         "%s/%s", directory, thumbs ? thumbs : "");
    st->dirlist             = task_cloud_sync_directory_map_new(&settings);
    st->server_unlisted     = unlisted != NULL;
    if (!unlisted)
@@ -874,7 +901,7 @@ static void diff(const char *name, const struct entry *on_server,
 
 static void put(const char *name, const char *text)
 {
-   char path[160], dir[160];
+   char path[640], dir[640];
    snprintf(path, sizeof(path), "%s/%s/%s", directory, synced, name);
    fill_pathname_basedir(dir, path, sizeof(dir));
    path_mkdir(dir);
@@ -2568,8 +2595,532 @@ static void temporary_lanes(void)
       put("b.srm", NULL);
    }
    put("a.srm", NULL);
+
+   /* Where the player keeps them is known still after another server, and
+    * from a first sync that was cut off */
+   {
+      static const struct entry none[] = { { NULL, NULL } };
+      struct entry cut_off[2];
+      char         id[33], path[160];
+
+      synced       = "disk";
+      save_dir_set = false;
+      put("a.srm", "one");
+      put("b.srm", "two");
+      wrote        = true;
+      server_id    = "1";
+      WANT(both, both, false);
+      diff("temporary, one server", both, both, 0);
+      synced       = "other";
+      save_dir_set = true;
+      server_id    = "2";
+      WANT(both, none, false);
+      for (i = 0; i < 2; i++)
+      {
+         wrote = !i;
+         diff(i ? "temporary, another server since" : "temporary, another server",
+               both, NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches);
+      }
+      /* or where a sync with another was cut off since */
+      memset(cut_off, 0, sizeof(cut_off));
+      cut_off[0].key  = "sync-server";
+      cut_off[0].hash = "2";
+      synced       = "disk";
+      save_dir_set = false;
+      server_id    = "1";
+      wrote        = true;
+      WANT(both, both, false);
+      diff("temporary, one server again", both, both, 0);
+      synced       = "other";
+      save_dir_set = true;
+      journaled    = cut_off;
+      wrote        = false;
+      WANT(both, none, false);
+      diff("temporary, another server cut off", both, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      journaled    = NULL;
+      server_id    = "";
+
+      snprintf(path, sizeof(path), "%s/disk", directory);
+      task_cloud_sync_dir_id(id, path);
+      memset(cut_off, 0, sizeof(cut_off));
+      cut_off[0].key  = "sync-root/saves";
+      cut_off[0].hash = id;
+      journaled       = cut_off;
+      for (i = 0; i < 2; i++)
+      {
+         wrote     = !i;
+         diff(i ? "temporary, cut off before, again" : "temporary, cut off before",
+               both, NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches);
+         journaled = NULL;
+      }
+      synced = "disk";
+      put("a.srm", NULL);
+      put("b.srm", NULL);
+   }
    save_dir_set = false;
    synced       = "disk";
+}
+
+static void leave_manifest(const struct entry *manifest)
+{
+   char path[160];
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   filestream_delete(path);
+   if (manifest)
+   {
+      task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      cloud_manifest_t        *m  = manifest_of(manifest);
+      strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+      CHECK(task_cloud_sync_write_local_manifest(st, m));
+      cloud_manifest_free(m);
+      free(st);
+   }
+}
+
+static void leave_files(const struct entry *manifest, const char *journal)
+{
+   char path[160];
+   leave_manifest(manifest);
+   snprintf(path, sizeof(path), "%s/" CS_JOURNAL_FILENAME, directory);
+   filestream_delete(path);
+   if (journal)
+      CHECK(filestream_write_file(path, journal, strlen(journal)));
+}
+
+/* a.srm, b.srm and c.srm in @where, and d.srm and e.srm or not */
+static void put_saves(const char *where, const char *d, const char *e)
+{
+   synced = where;
+   put("a.srm", "one");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   put("d.srm", d);
+   put("e.srm", e);
+}
+
+/* A sync that is cut off having noted what it sent, e.srm, with the
+ * manifest as it was, and the next ones, with the saves elsewhere for one
+ * or the other. Each with a history of before there were records, with one
+ * of now and with none; and with the saves alone or beside another root. */
+static void cut_off_lanes(void)
+{
+   enum { UNTAGGED, TAGGED, NO_HISTORY };
+   static const struct entry server_has[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { "thumbnails/t.png", ONE }, { "thumbnails/u.png", ONE }, { NULL, NULL } };
+   static const struct entry t_gone[]     = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { "thumbnails/t.png", "" }, { "thumbnails/u.png", ONE }, { NULL, NULL } };
+   static const struct stored files[]     = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" },
+      { "saves/d.srm", "one" }, { "thumbnails/t.png", "one" },
+      { "thumbnails/u.png", "one" }, { NULL, NULL } };
+   static const char *const with[]        = { "untagged", "tagged", "none" };
+   task_cloud_sync_state_t *st;
+   struct entry known[10], on_server[7];
+   char         disk[33], pics[33], path[160], name[96];
+   int          history, both;
+
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   task_cloud_sync_dir_id(disk, path);
+   snprintf(path, sizeof(path), "%s/pics", directory);
+   task_cloud_sync_dir_id(pics, path);
+   server_id    = ONE;
+   effects_only = true;
+   wrote        = true;
+   for (both = 0; both < 2; both++)
+      for (history = UNTAGGED; history <= NO_HISTORY; history++)
+      {
+         const struct entry *left = history == NO_HISTORY ? NULL : known;
+         int n = both ? 6 : 4;
+         thumbs = both ? "pics" : NULL;
+         memset(known, 0, sizeof(known));
+         memset(on_server, 0, sizeof(on_server));
+         memcpy(known, server_has, n * sizeof(*known));
+         memcpy(on_server, server_has, n * sizeof(*known));
+         if (history == TAGGED)
+         {
+            known[n].key    = "sync-server";
+            known[n++].hash = ONE;
+            known[n].key    = "sync-root/saves";
+            known[n++].hash = disk;
+            known[n].key    = "sync-root/thumbnails";
+            known[n].hash   = pics;
+         }
+#define NAME(what) (snprintf(name, sizeof(name), "%s: %s, %s", what, with[history], \
+         both ? "two roots" : "one root"), name)
+
+         /* Where the player keeps them, then elsewhere: left out, the other
+          * root as ever */
+         leave_files(left, NULL);
+         synced = "pics";
+         put("t.png", "one");
+         put("u.png", "one");
+         put_saves("disk", "one", "new");
+         save_dir_set = false;
+         served       = files;
+         server       = SERVER_REFUSES;
+         diff(NAME("cut off, then elsewhere, before"), on_server, NULL, 0);
+         CHECK(!strcmp(sent, "saves/e.srm ") && !*deleted && !fetches);
+         leave_manifest(left);
+         put("e.srm", NULL);
+         server       = SERVER_OK;
+         synced       = "pics";
+         put("t.png", NULL);
+         put_saves("other", NULL, NULL);
+         save_dir_set = true;
+         diff(NAME("cut off, then elsewhere"), on_server, NULL, 0);
+         CHECK(!*sent && !strcmp(deleted, both && history != NO_HISTORY
+                  ? "thumbnails/t.png " : ""));
+         CHECK(fetches == (unsigned)(both && history == NO_HISTORY));
+         synced       = "other";
+         if (both && history != NO_HISTORY)
+            on_server[4] = t_gone[4];
+         diff(NAME("cut off, then elsewhere again"), on_server, NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches);
+         /* One the player deletes is, where the history says it is of there.
+          * One of before there were records cannot any more: the sync that
+          * left the saves out recorded its server, and they could be of any
+          * directory, so the save comes back. */
+         put_saves("disk", NULL, NULL);
+         save_dir_set = false;
+         diff(NAME("cut off, then elsewhere, a delete"), on_server, NULL, 0);
+         if (history == TAGGED)
+            CHECK(!*sent && !strcmp(deleted, "saves/d.srm ") && !fetches);
+         else
+            CHECK(!*sent && !*deleted && fetches == 1);
+
+         /* Elsewhere, and there again */
+         memcpy(on_server, server_has, (both ? 6 : 4) * sizeof(*known));
+         leave_files(left, NULL);
+         synced = "pics";
+         put("t.png", "one");
+         put_saves("disk", "one", NULL);
+         put_saves("other", NULL, "new");
+         save_dir_set = true;
+         served       = NULL;
+         server       = SERVER_REFUSES;
+         diff(NAME("elsewhere, cut off"), on_server, NULL, 0);
+         CHECK(!strcmp(sent, history == TAGGED ? "" : "saves/e.srm ") && !*deleted);
+         leave_manifest(left);
+         put("e.srm", NULL);
+         server       = SERVER_OK;
+         served       = files;
+         /* and in a third place between */
+         if (both)
+         {
+            put_saves("third", NULL, NULL);
+            diff(NAME("elsewhere, cut off, then a third"), on_server, NULL, 0);
+            CHECK(!*sent && !*deleted && !fetches);
+            put_saves("third", NULL, NULL);
+            synced    = "other";
+         }
+         diff(NAME("elsewhere, cut off, again"), on_server, NULL, 0);
+         CHECK(!*sent && !*deleted && fetches == (unsigned)(history != TAGGED));
+
+         /* Elsewhere, then where the player keeps them, with one deleted */
+         leave_files(left, NULL);
+         put_saves("other", NULL, "new");
+         served       = NULL;
+         server       = SERVER_REFUSES;
+         diff(NAME("elsewhere, cut off, before"), on_server, NULL, 0);
+         CHECK(!*deleted);
+         leave_manifest(left);
+         put("e.srm", NULL);
+         server       = SERVER_OK;
+         served       = files;
+         put_saves("disk", NULL, NULL);
+         save_dir_set = false;
+         diff(NAME("elsewhere, cut off, then a delete"), on_server, NULL, 0);
+         CHECK(!*sent && !strcmp(deleted, history == NO_HISTORY ? "" : "saves/d.srm "));
+         CHECK(fetches == (unsigned)(history == NO_HISTORY));
+
+         /* Where the player keeps them, elsewhere, and moved for good to
+          * where one is missing and one is another */
+         leave_files(left, NULL);
+         put_saves("disk", "one", "new");
+         server       = SERVER_REFUSES;
+         diff(NAME("cut off, before a move"), on_server, NULL, 0);
+         CHECK(!strcmp(sent, "saves/e.srm ") && !*deleted && !fetches);
+         leave_manifest(left);
+         server       = SERVER_OK;
+         synced       = "other";
+         save_dir_set = true;
+         diff(NAME("cut off, elsewhere, before a move"), on_server, NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches);
+         put_saves("moved", NULL, NULL);
+         put("a.srm", "two");
+         save_dir_set = false;
+         diff(NAME("cut off, elsewhere, moved"), on_server, NULL, 0);
+         CHECK(!*sent && !*deleted && fetches == 1);
+
+         /* Nothing cut off nor elsewhere: a delete is one */
+         leave_files(left, NULL);
+         put_saves("disk", NULL, NULL);
+         diff(NAME("a delete"), on_server, NULL, 0);
+         CHECK(!*sent && !strcmp(deleted, history == NO_HISTORY ? "" : "saves/d.srm "));
+         CHECK(fetches == (unsigned)(history == NO_HISTORY));
+      }
+
+   /* Where they are kept is known after two syncs that were cut off: with
+    * another server, and with this one again */
+   memset(known, 0, sizeof(known));
+   memcpy(known, server_has, 6 * sizeof(*known));
+   known[6].key  = "sync-server";
+   known[6].hash = ONE;
+   known[7].key  = "sync-root/saves";
+   known[7].hash = disk;
+   known[8].key  = "sync-root/thumbnails";
+   known[8].hash = pics;
+   thumbs        = "pics";
+   leave_files(known, TWO " sync-server\n");
+   st            = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+   strlcpy(st->server_id, ONE, sizeof(st->server_id));
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST);
+   task_cloud_sync_read_local_manifest(st);
+   cloud_manifest_free(st->local_manifest);
+   cloud_manifest_free(st->journal);
+   free(st);
+   snprintf(path, sizeof(path), "%s/" CS_JOURNAL_FILENAME, directory);
+   filestream_delete(path);
+   CHECK(filestream_write_file(path, ONE " sync-server\n", 45));
+   synced        = "pics";
+   put("t.png", "one");
+   put("v.png", "new");
+   put_saves("other", NULL, NULL);
+   save_dir_set  = true;
+   serverless    = 0;
+   diff("cut off twice, elsewhere", server_has, NULL, 0);
+   CHECK(!strcmp(sent, "thumbnails/v.png ") && !*deleted && !fetches);
+   /* That is of the sync cut off, not of one that recorded none */
+   CHECK(!serverless);
+#undef NAME
+
+   leave_files(NULL, NULL);
+   put_saves("disk", NULL, NULL);
+   for (both = 0; both < 4; both++)
+   {
+      synced = both == 0 ? "disk" : both == 1 ? "other" : both == 2 ? "third" : "moved";
+      put("a.srm", NULL);
+      put("b.srm", NULL);
+      put("c.srm", NULL);
+      put("d.srm", NULL);
+   }
+   synced       = "pics";
+   put("t.png", NULL);
+   put("u.png", NULL);
+   put("v.png", NULL);
+   synced       = "disk";
+   thumbs       = NULL;
+   served       = NULL;
+   server       = SERVER_OK;
+   server_id    = "";
+   save_dir_set = false;
+   effects_only = false;
+   wrote        = false;
+}
+
+/* The notes of a directory that cannot be told are of none */
+static void untold_lane(void)
+{
+   static char              longest[DIR_MAX_LENGTH];
+   struct tcs_root          roots[2];
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   int i;
+   memset(longest, 'a', sizeof(longest) - 1);
+   memset(roots, 0, sizeof(roots));
+   roots[0].name = "saves";
+   roots[0].path = longest;
+   leave_files(NULL, NULL);
+   for (i = 0; i < 3; i++)
+   {
+      strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+      strlcpy(st->server_id, ONE, sizeof(st->server_id));
+      st->dirlist = roots;
+      if (i)
+      {
+         /* read back for another directory, and for this one */
+         roots[0].path = i == 1 ? directory : longest;
+         task_cloud_sync_journal_read(st);
+         CHECK(task_cloud_sync_journal_has(st, "saves/a.srm", NEW));
+         task_cloud_sync_check_moved(st, st->journal);
+         CHECK(!task_cloud_sync_journal_has(st, "saves/a.srm", NEW));
+      }
+      else
+      {
+         st->journal = (cloud_manifest_t*)calloc(1, sizeof(*st->journal));
+         CHECK(task_cloud_sync_record_roots(st, st->journal));
+         task_cloud_sync_journal_add(st, "saves/a.srm", NEW);
+         filestream_close(st->journal_file);
+      }
+      cloud_manifest_free(st->journal);
+      memset(st, 0, sizeof(*st));
+   }
+   free(st);
+   leave_files(NULL, NULL);
+}
+
+static void id_of(char *s, const char *data, size_t len)
+{
+   MD5_CTX md5;
+   MD5_Init(&md5);
+   MD5_Update(&md5, data, (unsigned long)len);
+   task_cloud_sync_md5_hex(s, &md5);
+}
+
+/* Two directories, one in the user's directory and one beside it whose
+ * name begins with that one's: both were recorded as "~/saves" once */
+static void same_name_lanes(void)
+{
+   static const struct entry four[]   = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { NULL, NULL } };
+   static const struct entry d_gone[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", "" },
+      { NULL, NULL } };
+   static const struct entry a_new[]  = { { "saves/a.srm", NEW },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { NULL, NULL } };
+   static const struct entry not_a[]  = { { "saves/b.srm", ONE },
+      { "saves/c.srm", ONE }, { "saves/d.srm", ONE }, { NULL, NULL } };
+   static const struct stored files[] = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" },
+      { "saves/d.srm", "one" }, { NULL, NULL } };
+   static const char *const names[]   = { "a.srm", "b.srm", "c.srm", "d.srm" };
+   static const char *const dirs[]    = {
+      "ann" PATH_DEFAULT_SLASH() "saves", "annsaves" };
+   const char  *relative = directory;
+   const char  *home     = getenv("HOME");
+   char         was_home[1024], base[512], path[640], old[33];
+   struct entry known[6], notes[3];
+   int          i, k, temporary;
+
+   strlcpy(was_home, home ? home : "", sizeof(was_home));
+   /* not beside this program: what is there is told by that */
+   CHECK(sample_fixture_make(base, sizeof(base), "cs_commit"));
+   directory = base;
+   snprintf(path, sizeof(path), "%s/ann", base);
+   sample_fixture_set_home(path);
+   id_of(old, "~" PATH_DEFAULT_SLASH() "saves",
+         STRLEN_CONST("~" PATH_DEFAULT_SLASH() "saves"));
+
+   server = SERVER_OK;
+   served = files;
+   for (i = 0; i < 2; i++)
+   {
+      synced = dirs[i];
+      for (k = 0; k < 4; k++)
+         put(names[k], "one");
+      wrote  = true;
+      WANT(four, four, false);
+      diff("same name, before", four, four, 0);
+
+      synced = dirs[!i];
+      for (k = 0; k < 4; k++)
+         put(names[k], k < 3 ? "one" : NULL);
+      save_dir_set = true;
+      diff("same name, for now", four, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      save_dir_set = false;
+      diff("same name, moved", four, NULL, 0);
+      CHECK(!*sent && !*deleted && fetches == 1);
+      /* and one deleted there from then on is */
+      put("d.srm", NULL);
+      wrote  = false;
+      WANT(d_gone, d_gone, false);
+      diff("same name, a delete", four, NULL, 0);
+      CHECK(!*sent && !strcmp(deleted, "saves/d.srm ") && !fetches);
+   }
+
+   /* Recorded by a build that took the one for the other: it says nothing
+    * of either */
+   memset(known, 0, sizeof(known));
+   memset(notes, 0, sizeof(notes));
+   memcpy(known, four, 4 * sizeof(*four));
+   known[4].key  = notes[1].key  = "sync-root/saves";
+   known[4].hash = notes[1].hash = old;
+   notes[0]      = a_new[0];
+   for (i = 0; i < 2; i++)
+   {
+      synced = dirs[i];
+      for (temporary = 0; temporary < 2; temporary++)
+      {
+         put("a.srm", "one");
+         put("d.srm", NULL);
+         save_dir_set = temporary;
+         WANT(four, four, false);
+         diff("same name, an old record", four, known, 0);
+         CHECK(!*sent && !*deleted && fetches == 1);
+      }
+      save_dir_set = false;
+      put("a.srm", "two");
+      journaled = notes;
+      WANT(a_new, not_a, true);
+      diff("same name, an old record of notes", a_new, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      journaled = NULL;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      synced = dirs[i];
+      for (k = 0; k < 4; k++)
+         put(names[k], NULL);
+   }
+   synced    = "disk";
+   served    = NULL;
+   directory = relative;
+   sample_fixture_remove(base);
+
+   {
+      char id[33], again[33];
+      sample_fixture_set_home("/home/ann");
+      task_cloud_sync_dir_id(id, "/home/ann/saves");
+      CHECK(strcmp(id, old));
+      task_cloud_sync_dir_id(again, "/home/annsaves");
+      CHECK(strcmp(id, again) && strcmp(again, old));
+      sample_fixture_set_home("/home/ann/");
+      task_cloud_sync_dir_id(again, "/home/ann/saves/");
+      CHECK(!strcmp(id, again));
+      /* All of the user's directory elsewhere */
+      sample_fixture_set_home("/home/bob");
+      task_cloud_sync_dir_id(again, "/home/bob/saves");
+      CHECK(!strcmp(id, again));
+      task_cloud_sync_dir_id(id, "/home/bob");
+      task_cloud_sync_dir_id(again, "/home/bob/");
+      CHECK(!strcmp(id, again));
+
+      /* What a record could only be of one directory by is as it was */
+      task_cloud_sync_dir_id(id, "/x/saves");
+      id_of(again, "/x/saves", STRLEN_CONST("/x/saves"));
+      CHECK(!strcmp(id, again));
+      fill_pathname_application_dir(path, sizeof(path));
+      strlcat(path, "x/saves", sizeof(path));
+      task_cloud_sync_dir_id(id, path);
+      id_of(again, ":" PATH_DEFAULT_SLASH() "x/saves",
+            STRLEN_CONST(":" PATH_DEFAULT_SLASH() "x/saves"));
+      CHECK(!strcmp(id, again));
+
+      /* One named from the current directory is another in each */
+      strlcpy(path, "saves", sizeof(path));
+      CHECK(path_resolve_realpath(path, sizeof(path), false) != NULL);
+      task_cloud_sync_dir_id(id, "saves");
+      task_cloud_sync_dir_id(again, path);
+      CHECK(!strcmp(id, again));
+      id_of(again, "saves", STRLEN_CONST("saves"));
+      CHECK(strcmp(id, again));
+      /* and one that is too long for that is not told */
+      {
+         static char longest[DIR_MAX_LENGTH];
+         memset(longest, 'a', sizeof(longest) - 1);
+         task_cloud_sync_dir_id(id, longest);
+         CHECK(!strcmp(id, CS_DIR_UNTOLD));
+      }
+   }
+   sample_fixture_set_home(was_home);
 }
 
 /* Another server, with another copy of one file */
@@ -2683,6 +3234,203 @@ static void other_server_lanes(void)
    CHECK(strcmp(id, again));
    free(settings);
 }
+
+/* As the parts of a server's address were hashed at first: without the
+ * domain, or the service's version and ports */
+static void old_server_id(char *s, const char *driver, const char *address,
+      const char *share, const char *subdir, const char *user)
+{
+   char   buf[256];
+   size_t len = 0;
+   const char *parts[5];
+   int    i;
+   parts[0] = driver;
+   parts[1] = address;
+   parts[2] = share;
+   parts[3] = subdir;
+   parts[4] = user;
+   for (i = 0; i < 5; i++)
+      if (parts[i])
+      {
+         strlcpy(buf + len, parts[i], sizeof(buf) - len);
+         len += strlen(parts[i]) + 1;
+      }
+   id_of(s, buf, len);
+}
+
+#define SET(field, value) strlcpy(settings->arrays.field, value, sizeof(settings->arrays.field))
+
+/* What makes two servers of the settings, and what does not */
+static void server_id_lanes(void)
+{
+   static const struct entry four[]   = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { NULL, NULL } };
+   static const struct entry d_gone[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", "" },
+      { NULL, NULL } };
+   static const struct entry a_new[]  = { { "saves/a.srm", NEW },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { NULL, NULL } };
+   static const struct entry not_a[]  = { { "saves/b.srm", ONE },
+      { "saves/c.srm", ONE }, { "saves/d.srm", ONE }, { NULL, NULL } };
+   static const struct stored files[] = { { "saves/a.srm", "one" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" },
+      { "saves/d.srm", "one" }, { NULL, NULL } };
+   static const char *const names[]   = { "a.srm", "b.srm", "c.srm", "d.srm" };
+   settings_t  *settings = (settings_t*)calloc(1, sizeof(*settings));
+   struct entry known[7], notes[4];
+   char         id[33], again[33], old[33], root[33], path[160];
+   int          k;
+
+   CHECK(settings != NULL);
+   if (!settings)
+      return;
+
+   /* An account's name is taken as it is */
+   SET(cloud_sync_driver, "webdav");
+   SET(webdav_url, "http://h/a");
+   SET(webdav_username, "corp/u");
+   task_cloud_sync_server_id(id, settings);
+   SET(webdav_username, "corp\\u");
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   SET(webdav_username, "/u");
+   task_cloud_sync_server_id(id, settings);
+   SET(webdav_username, "u");
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   old_server_id(old, "webdav", "http://h/a", NULL, NULL, "u");
+   CHECK(strcmp(old, again));
+   /* and a backslash is no slash in an address */
+   SET(webdav_url, "http://h/a/b");
+   task_cloud_sync_server_id(id, settings);
+   SET(webdav_url, "http://h/a\\b");
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+
+   /* There is no more to this one: it is as it was */
+   SET(cloud_sync_driver, "s3");
+   SET(s3_url, "https://h/bucket/");
+   task_cloud_sync_server_id(id, settings);
+   old_server_id(old, "s3", "https://h/bucket", NULL, NULL, NULL);
+   CHECK(!strcmp(id, old));
+
+   SET(cloud_sync_driver, "nfs");
+   SET(nfs_server, "h");
+   SET(nfs_export, "/srv/a");
+   SET(nfs_subdir, "sub");
+   settings->uints.nfs_version    = 3;
+   task_cloud_sync_server_id(id, settings);
+   old_server_id(old, "nfs", "h", "srv/a", "sub", NULL);
+   CHECK(strcmp(id, old));
+   settings->uints.nfs_port       = 2050;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   settings->uints.nfs_port       = 0;
+   settings->uints.nfs_mount_port = 2050;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   settings->uints.nfs_mount_port = 0;
+   /* Any that is not 4 is 3 */
+   settings->uints.nfs_version    = 0;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(!strcmp(id, again));
+   settings->uints.nfs_version    = 4;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   /* which has a port of its own, and no mount service */
+   settings->uints.nfs_port       = 2049;
+   settings->uints.nfs_mount_port = 2050;
+   task_cloud_sync_server_id(id, settings);
+   CHECK(!strcmp(id, again));
+   settings->uints.nfs_port       = 2050;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   SET(nfs_export, "/srv\\a");
+   settings->uints.nfs_port       = 2049;
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+
+   SET(cloud_sync_driver, "smb");
+   SET(smb_client_server_address, "h");
+   SET(smb_client_share, "s");
+   SET(smb_client_subdir, "sub");
+   SET(smb_client_username, "u");
+   SET(smb_client_workgroup, "HOME");
+   old_server_id(old, "smb", "h", "s", "sub", "u");
+   task_cloud_sync_server_id(again, settings);
+   SET(smb_client_password, "p");
+   task_cloud_sync_server_id(id, settings);
+   CHECK(!strcmp(id, again));
+   SET(smb_client_username, "u/");
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   SET(smb_client_username, "u");
+   SET(smb_client_workgroup, "WORK");
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again) && strcmp(id, old) && strcmp(again, old));
+
+   /* The same user of two domains, and a file that only one has here */
+   server    = SERVER_OK;
+   served    = files;
+   for (k = 0; k < 4; k++)
+      put(names[k], "one");
+   wrote     = true;
+   server_id = id;
+   WANT(four, four, false);
+   diff("another domain, before", four, four, 0);
+   put("d.srm", NULL);
+   server_id = again;
+   diff("another domain", four, NULL, 0);
+   CHECK(!*sent && !*deleted && fetches == 1);
+   put("d.srm", NULL);
+   wrote     = false;
+   WANT(d_gone, d_gone, false);
+   diff("another domain, a delete", four, NULL, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/d.srm ") && !fetches);
+
+   /* Recorded without the domain, or by a build that knew directories and
+    * no servers */
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   task_cloud_sync_dir_id(root, path);
+   memset(known, 0, sizeof(known));
+   memset(notes, 0, sizeof(notes));
+   memcpy(known, four, 4 * sizeof(*four));
+   known[4].key  = notes[1].key  = "sync-root/saves";
+   known[4].hash = notes[1].hash = root;
+   known[5].hash = notes[2].hash = old;
+   notes[0]      = a_new[0];
+   for (k = 0; k < 2; k++)
+   {
+      known[5].key = notes[2].key = k ? NULL : "sync-server";
+      put("a.srm", "one");
+      put("d.srm", NULL);
+      WANT(four, four, false);
+      diff(k ? "no domain, no server" : "no domain", four, known, 0);
+      CHECK(!*sent && !*deleted && fetches == 1);
+      put("a.srm", "two");
+      journaled = notes;
+      WANT(a_new, not_a, true);
+      diff(k ? "no domain, no server, the notes" : "no domain, the notes",
+            a_new, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      journaled = NULL;
+   }
+   /* An older version's says nothing of either, and counts */
+   put("a.srm", "one");
+   put("d.srm", NULL);
+   WANT(d_gone, d_gone, false);
+   diff("no domain, no record", four, four, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/d.srm ") && !fetches);
+
+   server_id = "";
+   served    = NULL;
+   for (k = 0; k < 4; k++)
+      put(names[k], NULL);
+   free(settings);
+}
+#undef SET
 
 /* A file the last sync had is not in the server's manifest: another device
  * made that without it, and what the server has is looked at */
@@ -4549,7 +5297,11 @@ int main(void)
    choice_lane();
    moved_lanes();
    temporary_lanes();
+   cut_off_lanes();
+   untold_lane();
+   same_name_lanes();
    other_server_lanes();
+   server_id_lanes();
    empty_lanes();
    look_lanes();
    full_disk_lanes();
