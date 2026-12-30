@@ -4862,6 +4862,18 @@ VIDEO_NOINLINE static void recording_bgr24_to_bgrx(uint8_t *dst,
    }
 }
 
+/* A viewport resized since, read back and scaled to where the recorder
+ * keeps its frame. The source is ready, from record_fit_source(). */
+static bool recording_read_fit(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   if (!video_driver_st.current_video->read_viewport_bgrx(data,
+            recording_fit.source, is_idle, bottom_up))
+      return false;
+   record_fit_scale(&recording_fit, buffer);
+   return true;
+}
+
 /* @perf: the main thread's perfcnt_enable, read by the caller */
 static void recording_dump_frame(
       const void *data, unsigned dims, size_t pitch, bool is_idle,
@@ -4966,11 +4978,12 @@ static void recording_dump_frame(
                return;
             }
          }
-         if (!read_to && record_st->gpu_bgrx && vid->read_viewport_bgrx
+         if (record_st->gpu_bgrx && vid->read_viewport_bgrx
                && record_st->driver->push_video_readback
                && record_st->driver->push_video_readback(record_st->data,
                   record_st->gpu_dims, video_st->data,
-                  vid->read_viewport_bgrx, is_idle))
+                  read_to ? recording_read_fit : vid->read_viewport_bgrx,
+                  is_idle))
          {
             performance_counter_stop_plus(perf, record_perf_readback);
             return;

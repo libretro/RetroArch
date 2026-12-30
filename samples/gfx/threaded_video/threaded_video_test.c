@@ -17040,7 +17040,46 @@ static const record_driver_t reclane_fit_driver = {
    NULL, NULL
 };
 
-static void record_fit_once(bool threaded, bool sides)
+/* The same, for a recorder that has the frame read into its own slot:
+ * scaled right into it, with no buffer of the frontend's. */
+static unsigned reclane_fit_reads;
+
+static bool reclane_fit_push_readback(void *data, unsigned dims, void *video,
+      bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle)
+{
+   struct record_video_data v;
+   bool bottom_up = false;
+   size_t size    = VIDEO_SCALE_AREA(dims) * 4;
+   uint8_t *slot  = (uint8_t*)malloc(size + 64);
+   if (!slot)
+      return false;
+   memset(slot, 0x5a, size + 64);
+   if (read_bgrx(video, slot, idle, &bottom_up))
+   {
+      unsigned i;
+      for (i = 0; i < 64; i++)
+         if (slot[size + i] != 0x5a)
+            reclane_fit_bad++;
+      v.dims    = dims;
+      v.pitch   = (int)VIDEO_SCALE_W(dims) * 4;
+      v.data    = slot;
+      if (bottom_up)
+      {
+         v.data  = slot + (VIDEO_SCALE_H(dims) - 1) * (size_t)v.pitch;
+         v.pitch = -v.pitch;
+      }
+      v.is_dupe = false;
+      v.rgba    = false;
+      reclane_fit_reads++;
+      reclane_fit_push_video(data, &v);
+   }
+   free(slot);
+   return true;
+}
+
+static record_driver_t reclane_fit_slot_driver;
+
+static void record_fit_once(bool threaded, bool sides, bool slot)
 {
    struct video_viewport vp;
    recording_state_t saved;
@@ -17066,7 +17105,11 @@ static void record_fit_once(bool threaded, bool sides)
    reclane_fit_pushes          = reclane_fit_bad = 0;
    reclane_fit_sides           = sides;
    saved                       = *rec_st;
-   rec_st->driver              = &reclane_fit_driver;
+   reclane_fit_reads           = 0;
+   reclane_fit_slot_driver     = reclane_fit_driver;
+   reclane_fit_slot_driver.push_video_readback = reclane_fit_push_readback;
+   rec_st->driver              = slot ? &reclane_fit_slot_driver
+         : &reclane_fit_driver;
    rec_st->gpu_dims            = reclane_fit_dims;
    rec_st->gpu_bgrx            = true;
    rec_st->enable              = true;
@@ -17084,6 +17127,11 @@ static void record_fit_once(bool threaded, bool sides)
    CHECK(i == 32 && rec_st->data, "record fit lane (%s): the recording was ended", mode);
    if (threaded)
       video_thread_record_stop(video_st->data);
+   if (slot && video_st->current_video->read_viewport_bgrx)
+      CHECK(reclane_fit_reads == reclane_fit_pushes
+            && !video_st->record_gpu_buffer,
+            "record fit lane: %u of %u frames went by way of another buffer",
+            reclane_fit_pushes - reclane_fit_reads, reclane_fit_pushes);
    free(video_st->record_gpu_buffer);
    *rec_st                     = saved;
    video_st->record_gpu_size   = saved_size;
@@ -17098,10 +17146,12 @@ static void record_fit_once(bool threaded, bool sides)
 static void lane_record_fit(void)
 {
    unsigned had = failures;
-   record_fit_once(false, false);
-   record_fit_once(false, true);
-   record_fit_once(true, false);
-   record_fit_once(true, true);
+   record_fit_once(false, false, false);
+   record_fit_once(false, true, false);
+   record_fit_once(false, false, true);
+   record_fit_once(false, true, true);
+   record_fit_once(true, false, false);
+   record_fit_once(true, true, false);
    if (failures == had)
       fprintf(stderr, "[pass] record fit lane\n");
 }
