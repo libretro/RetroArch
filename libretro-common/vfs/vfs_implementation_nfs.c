@@ -700,7 +700,13 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
       nfs_cfg_leave(h);
       return false;
    }
-   if (!(f = rnfs_open(c, rel, flags)))
+   /* Not in a folder that has been moved: the rename of a temporary
+    * would look for it in the one there is now */
+   if (flags & RNFS_O_CREAT)
+      rnfs_set_change(c, 1);
+   f = rnfs_open(c, rel, flags);
+   rnfs_set_change(c, 0);
+   if (!f)
    {
       nfs_note_error(rnfs_get_error(c));
       nfs_give(c, slot);
@@ -863,9 +869,10 @@ int retro_vfs_file_error_nfs(libretro_vfs_implementation_file *stream)
    return 0;
 }
 
-/* *@missing is set when the server answered that nothing is at @path. */
+/* *@missing is set when the server answered that nothing is at @path.
+ * With @anew the folders on the way to it are looked up again. */
 static int nfs_stat_path(const char *path, int64_t *size, int64_t *mtime,
-      bool *missing)
+      bool *missing, bool anew)
 {
    char server[256], rel[PATH_MAX_LENGTH];
    const char *export_path;
@@ -880,7 +887,13 @@ static int nfs_stat_path(const char *path, int64_t *size, int64_t *mtime,
       return 0;
    if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
    {
-      if (rnfs_stat(c, rel, &st) == 0)
+      int ok;
+      if (anew)
+         rnfs_set_change(c, 1);
+      ok = rnfs_stat(c, rel, &st) == 0;
+      if (anew)
+         rnfs_set_change(c, 0);
+      if (ok)
       {
          if (size)
             *size = (int64_t)st.size;
@@ -900,13 +913,15 @@ static int nfs_stat_path(const char *path, int64_t *size, int64_t *mtime,
 int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime)
 {
    bool missing;
-   return nfs_stat_path(path, size, mtime, &missing);
+   return nfs_stat_path(path, size, mtime, &missing, false);
 }
 
 int retro_vfs_presence_nfs(const char *path)
 {
    bool missing;
-   if (nfs_stat_path(path, NULL, NULL, &missing))
+   /* Asked before a save is read: one from a folder that has been moved
+    * would later be written over the one there is now */
+   if (nfs_stat_path(path, NULL, NULL, &missing, true))
       return 1;
    return missing ? 0 : -1;
 }
@@ -947,12 +962,9 @@ static int nfs_change(const char *path, const char *new_path)
       {
          if (to)
             to += export_len;
+         rnfs_set_change(c, 1);
          ret = to ? rnfs_rename(c, rel, to) : rnfs_unlink(c, rel);
-         /* The walk to a name in a directory dials again for a
-          * connection that went; one at the export's root has none */
-         if (     ret != 0 && rnfs_get_fd(c) < 0 && !rnfs_timed_out(c)
-               && strrchr(rel, '/') == rel)
-            ret = to ? rnfs_rename(c, rel, to) : rnfs_unlink(c, rel);
+         rnfs_set_change(c, 0);
          if (ret != 0)
             nfs_note_error(rnfs_get_error(c));
       }

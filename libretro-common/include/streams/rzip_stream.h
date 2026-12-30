@@ -223,6 +223,10 @@ int64_t rzipstream_get_size(rzipstream_t *stream);
  * can be read from an RZIP file. */
 int rzipstream_eof(rzipstream_t *stream);
 
+/* Returns the recorded read failure for compressed input, or the file's
+ * error indicator for transparent input. Does not perform I/O. */
+int rzipstream_error(rzipstream_t *stream);
+
 /* Returns the offset of the current byte of *uncompressed*
  * data relative to the beginning of an RZIP file.
  * Returns -1 in the event of a error. */

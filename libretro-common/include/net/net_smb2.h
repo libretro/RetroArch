@@ -266,6 +266,8 @@ unsigned rsmb_get_sign_alg(const struct rsmb_ctx *c);
 int rsmb_get_fd(const struct rsmb_ctx *c);
 /* The connection was given up after a call had no answer in time. */
 int rsmb_timed_out(const struct rsmb_ctx *c);
+/* Valid UTF-8 whose UTF-16LE form fits in a request's path field. */
+bool rsmb_path_fits(const char *path);
 
 RETRO_END_DECLS
 

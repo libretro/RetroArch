@@ -1537,6 +1537,7 @@ bool command_event_disk_control_append_image(const char *path);
 bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
+bool command_event_save_state(unsigned cmd, settings_t *settings);
 void command_event_refresh_savestate_thumbnail(void);
 
 RETRO_END_DECLS

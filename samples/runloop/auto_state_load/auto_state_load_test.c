@@ -114,9 +114,14 @@ bool path_is_valid(const char *path)
 
 /* The share the auto state is on gives no answer */
 static bool silent_share;
+static const char *silent_path;
+static unsigned presence_calls;
+static unsigned ram_calls;
 int path_presence(const char *path)
 {
-   return silent_share ? -1 : path_is_valid(path);
+   presence_calls++;
+   return silent_share || (silent_path && !strcmp(silent_path, path))
+         ? -1 : path_is_valid(path);
 }
 
 /* The state scan reads the same fixture entry by entry. */
@@ -181,7 +186,11 @@ bool content_save_state(const char *path, bool disk)
 {
    return content_save_state_notify(path, disk, NULL, NULL);
 }
-bool content_save_state_to_ram(void) { return accept_ram_save; }
+bool content_save_state_to_ram(void)
+{
+   ram_calls++;
+   return accept_ram_save;
+}
 bool content_state_file_in_use(const char *path)
 {
    return pending_path && !strcmp(pending_path, path);
@@ -484,6 +493,34 @@ static void test_auto_index_on_share(void)
    add_slot(3);
    test_settings.ints.state_slot = 3;
    CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+
+   rolling_reset();
+   strcpy(runloop_state.name.savestate, "smb://host/share/test.state");
+   add_slot(1);
+   add_slot(2);
+   test_settings.ints.state_slot = 0;
+   silent_path = "smb://host/share/test.state3";
+   presence_calls = 0;
+   CHECK_ROLLING(!command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
+   CHECK_ROLLING(presence_calls == 2 && !save_done);
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+   silent_path = NULL;
+
+   rolling_reset();
+   strcpy(runloop_state.name.savestate, "smb://host/share/test.state");
+   test_settings.ints.state_slot = 0;
+   silent_share = true;
+   presence_calls = 0;
+   ram_calls = 0;
+   CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE_TO_RAM,
+         &test_settings));
+   CHECK_ROLLING(presence_calls == 0 && ram_calls == 1);
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+   silent_share = false;
+   CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE_TO_RAM,
+         &test_settings));
+   CHECK_ROLLING(presence_calls == 0 && ram_calls == 2);
    CHECK_ROLLING(test_settings.ints.state_slot == 0);
 }
 

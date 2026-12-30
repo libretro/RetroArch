@@ -228,6 +228,11 @@ unsigned rnfs_get_unanswered(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);
 /* The last dial or call had no answer in time. */
 int rnfs_timed_out(const struct rnfs_ctx *c);
+/* Around a create, presence check, rename or delete, on and off again:
+ * the directories known so far are forgotten, as another computer may
+ * have moved them, and one whose lookup had no answer in time is not
+ * looked up again. */
+void rnfs_set_change(struct rnfs_ctx *c, int on);
 /* The export as rnfs_connect() was given it. */
 const char *rnfs_get_export(const struct rnfs_ctx *c);
 

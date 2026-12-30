@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <retro_miscellaneous.h>
 #include <retro_timers.h>
 #include <time.h>
 #include <net/net_compat.h>
@@ -285,10 +287,274 @@ static int check_urls(void)
    return 0;
 }
 
+struct smb2_context;
+struct smb2_context *smb_ctx_new(void);
+
+static int check_close_and_paths(void)
+{
+   struct test_reopen
+   {
+      char share[256];
+      char path[PATH_MAX_LENGTH];
+      int  flags;
+   };
+   unsigned i;
+   int bad = 0;
+#ifdef SMB_TEST_CONNECT_COUNT
+   {
+      struct smb_settings cfg;
+      libretro_vfs_implementation_file s;
+      smb_dir_handle *dh;
+      size_t sub_cap = PATH_MAX_LENGTH + 64;
+      size_t mb_cap  = PATH_MAX_LENGTH + 128;
+      char *sub      = (char*)malloc(sub_cap);
+      char *mb       = (char*)malloc(mb_cap);
+      unsigned before;
+      size_t k, n;
+
+      if (!sub || !mb)
+      {
+         free(sub);
+         free(mb);
+         return 1;
+      }
+      memset(sub, 'd', PATH_MAX_LENGTH - 1);
+      sub[PATH_MAX_LENGTH - 1] = '\0';
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.server_address = "127.0.0.1";
+      cfg.share          = "share";
+      cfg.subdir         = sub;
+      cfg.timeout        = 1;
+      if (!smb_init_cfg(&cfg))
+      {
+         free(sub);
+         free(mb);
+         return 1;
+      }
+      before = share_connect_calls;
+      memset(&s, 0, sizeof(s));
+      if (     retro_vfs_stat_smb("game.srm", NULL, NULL) != 0
+            || retro_vfs_file_open_smb(&s, "game.srm", RETRO_VFS_FILE_ACCESS_READ, 0)
+            || share_connect_calls != before)
+      {
+         fprintf(stderr, "FAIL: PATH_MAX_LENGTH-1 subdir not rejected before connect (dials=%u)\n",
+               share_connect_calls - before);
+         bad = 1;
+      }
+
+      /* Valid UTF-8 under 1024 UTF-16 units whose share-relative UTF-8
+       * byte length exceeds PATH_MAX_LENGTH (truncates on an ASCII byte). */
+      cfg.subdir = "";
+      if (!smb_init_cfg(&cfg))
+      {
+         free(sub);
+         free(mb);
+         return 1;
+      }
+      n = (size_t)snprintf(mb, mb_cap, "smb://127.0.0.1/share/");
+      k = (PATH_MAX_LENGTH - 2) / 3;
+      for (i = 0; i < k; i++)
+      {
+         mb[n++] = (char)0xe4;
+         mb[n++] = (char)0xb8;
+         mb[n++] = (char)0xad;
+      }
+      memcpy(mb + n, "abcd", 5);
+      before = share_connect_calls;
+      memset(&s, 0, sizeof(s));
+      dh = retro_vfs_opendir_smb(mb, false);
+      if (dh)
+         retro_vfs_closedir_smb(dh);
+      if (     dh != NULL
+            || retro_vfs_stat_smb(mb, NULL, NULL) != 0
+            || retro_vfs_file_open_smb(&s, mb, RETRO_VFS_FILE_ACCESS_READ, 0)
+            || share_connect_calls != before)
+      {
+         fprintf(stderr, "FAIL: >=PATH_MAX_LENGTH multibyte SMB URL truncated instead of rejected (dials=%u)\n",
+               share_connect_calls - before);
+         bad = 1;
+      }
+      smb_shutdown();
+      free(sub);
+      free(mb);
+   }
+#endif
+#if defined(HAVE_RETROSMB) && defined(SMB_TEST_CONNECT_COUNT)
+   {
+      static const char * const bad_utf8[] = {
+         "\xff",
+         "a\x80/b",
+         "a\x81/b",
+         "caf\xe9/game.srm",
+         "cut2\xc3",
+         "cut3\xe4\xb8",
+         "cut4\xf0\x9f\x98",
+         "over2/\xc0\xaf",
+         "over3/\xe0\x80\xaf",
+         "over4/\xf0\x80\x80\xaf",
+         "surr/\xed\xa0\x80",
+         "surr2/\xed\xbf\xbf",
+         "hi1/\xf4\x90\x80\x80",
+         "hi2/\xf5\x80\x80\x80"
+      };
+      struct smb_settings cfg;
+      libretro_vfs_implementation_file s;
+      struct rsmb_ctx *rc;
+      struct rsmb_stat rst;
+      char *big = (char*)malloc(2200);
+      char url[128];
+      unsigned before;
+      size_t len;
+
+      if (!big)
+         return 1;
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.server_address = "127.0.0.1";
+      cfg.share          = "share";
+      cfg.timeout        = 1;
+      if (!smb_init_cfg(&cfg))
+      {
+         free(big);
+         return 1;
+      }
+      len = (size_t)snprintf(big, 2200, "smb://127.0.0.1/share/");
+      for (i = 0; i < 1025; i++)
+         big[len + i] = (i % 8 == 7) ? '/' : 'a';
+      big[len + i] = '\0';
+
+      before = share_connect_calls;
+      memset(&s, 0, sizeof(s));
+      if (     retro_vfs_stat_smb(big, NULL, NULL) != 0
+            || retro_vfs_file_open_smb(&s, big, RETRO_VFS_FILE_ACCESS_READ, 0)
+            || retro_vfs_file_remove_smb(big) == 0
+            || retro_vfs_file_rename_smb("smb://127.0.0.1/share/a", big) == 0
+            || share_connect_calls != before)
+      {
+         fprintf(stderr, "FAIL: overlong ASCII SMB path not rejected before connect (dials=%u)\n",
+               share_connect_calls - before);
+         bad = 1;
+      }
+
+      /* 500 non-BMP codepoints (1000 UTF-16 units) + 25 ASCII = 1025 UTF-16 units (< PATH_MAX_LENGTH bytes). */
+      len = (size_t)snprintf(big, 2200, "smb://127.0.0.1/share/");
+      for (i = 0; i < 500; i++)
+      {
+         big[len++] = (char)0xf0;
+         big[len++] = (char)0x9f;
+         big[len++] = (char)0x98;
+         big[len++] = (char)0x80;
+      }
+      memset(big + len, 'a', 25);
+      big[len + 25] = '\0';
+      before = share_connect_calls;
+      if (     retro_vfs_stat_smb(big, NULL, NULL) != 0
+            || retro_vfs_file_remove_smb(big) == 0
+            || share_connect_calls != before)
+      {
+         fprintf(stderr, "FAIL: 1025-unit non-BMP SMB path not rejected (dials=%u)\n",
+               share_connect_calls - before);
+         bad = 1;
+      }
+
+      rc = rsmb_new();
+      if (!rc)
+      {
+         smb_shutdown();
+         free(big);
+         return 1;
+      }
+      for (i = 0; i < (unsigned)(sizeof(bad_utf8) / sizeof(bad_utf8[0])); i++)
+      {
+         snprintf(url, sizeof(url), "smb://127.0.0.1/share/%s", bad_utf8[i]);
+         before = share_connect_calls;
+         memset(&s, 0, sizeof(s));
+         if (     retro_vfs_stat_smb(url, NULL, NULL) != 0
+               || retro_vfs_file_open_smb(&s, url, RETRO_VFS_FILE_ACCESS_READ, 0)
+               || retro_vfs_file_remove_smb(url) == 0
+               || retro_vfs_file_rename_smb("smb://127.0.0.1/share/a", url) == 0
+               || rsmb_stat(rc, bad_utf8[i], &rst) == 0
+               || share_connect_calls != before)
+         {
+            fprintf(stderr, "FAIL: invalid UTF-8 case %u not rejected before connect (dials=%u)\n",
+                  i, share_connect_calls - before);
+            bad = 1;
+         }
+      }
+      rsmb_free(rc);
+
+      /* Positive boundary checks: exact 1024 UTF-16 units and valid RFC 3629 scalars fit. */
+      memset(big, 'a', 1024);
+      big[1024] = '\0';
+      if (!rsmb_path_fits(big))
+         bad = 1;
+      big[1024] = 'a';
+      big[1025] = '\0';
+      if (rsmb_path_fits(big))
+         bad = 1;
+      for (i = 0, len = 0; i < 512; i++)
+      {
+         big[len++] = (char)0xf0;
+         big[len++] = (char)0x9f;
+         big[len++] = (char)0x98;
+         big[len++] = (char)0x80;
+      }
+      big[len] = '\0';
+      if (!rsmb_path_fits(big))
+         bad = 1;
+      big[len]     = 'a';
+      big[len + 1] = '\0';
+      if (rsmb_path_fits(big))
+         bad = 1;
+      if (     !rsmb_path_fits("\xc2\x80/\xdf\xbf/\xe0\xa0\x80/\xed\x9f\xbf"
+                  "/\xee\x80\x80/\xef\xbf\xbf/\xf0\x90\x80\x80/\xf4\x8f\xbf\xbf"))
+         bad = 1;
+
+      smb_shutdown();
+      free(big);
+   }
+#endif
+   for (i = 0; i < 4; i++)
+   {
+      libretro_vfs_implementation_file s;
+      struct smb2_context *ctx = smb_ctx_new();
+      struct test_reopen *ro   = NULL;
+      bool writes              = i >= 2;
+      int want                 = writes ? -1 : 0;
+      int got;
+
+      if (!ctx)
+         return 1;
+      if ((i & 1) == 0)
+      {
+         ro = (struct test_reopen*)calloc(1, sizeof(*ro));
+         if (!ro)
+            return 1;
+         ro->flags = writes ? O_WRONLY : O_RDONLY;
+      }
+      memset(&s, 0, sizeof(s));
+      s.smb_ctx    = (intptr_t)(uintptr_t)ctx;
+      s.smb_reopen = (intptr_t)(uintptr_t)ro;
+      s.smb_writes = (uint8_t)writes;
+      got = retro_vfs_file_close_smb(&s);
+      if (got != want)
+      {
+         fprintf(stderr, "FAIL: SMB close (writes=%d, reopen=%d): got %d, want %d\n",
+               (int)writes, (i & 1) == 0, got, want);
+         bad = 1;
+      }
+   }
+   if (!bad)
+      printf("ok: SMB path bounds and close write tracking\n");
+   return bad;
+}
+
 /* Reach discovery through the same VFS dispatch as the file browser. */
 static int discovery_root(void)
 {
-   libretro_vfs_implementation_dir *dir = retro_vfs_opendir_impl("smb://", false);
+   libretro_vfs_implementation_dir *dir;
+   if (check_close_and_paths() != 0)
+      return 1;
+   dir = retro_vfs_opendir_impl("smb://", false);
    if (!dir)
    {
       if (dir)
@@ -383,12 +649,19 @@ int main(int argc, char **argv)
    if (retro_vfs_file_seek_smb(&stream, 100, RETRO_VFS_SEEK_POSITION_START) != 0
          || retro_vfs_file_read_smb(&stream, buf, 16) != 16
          || buf[0] != (uint8_t)(100 * 31 + 7)
-         || retro_vfs_file_tell_smb(&stream) != 116)
+         || retro_vfs_file_tell_smb(&stream) != 116
+         || stream.smb_writes != 0)
    {
       fprintf(stderr, "FAIL: seek/read/tell\n");
       return 1;
    }
-   retro_vfs_file_close_smb(&stream);
+   free((void*)(uintptr_t)stream.smb_reopen);
+   stream.smb_reopen = (intptr_t)0;
+   if (retro_vfs_file_close_smb(&stream) != 0)
+   {
+      fprintf(stderr, "FAIL: read-only close without reopen record\n");
+      return 1;
+   }
 
    snprintf(url, sizeof(url), "smb://%s/%s", argv[1], argv[2]);
    if (!(dh = retro_vfs_opendir_smb(url, false)))

@@ -1893,6 +1893,14 @@ int rzipstream_eof(rzipstream_t *stream)
    return filestream_eof(stream->file);
 }
 
+int rzipstream_error(rzipstream_t *stream)
+{
+   /* A compressed rewind recovers the decoder even if the underlying
+    * file still carries a sticky error from the failed operation. */
+   return stream && (stream->is_compressed ? stream->read_failed
+                                           : filestream_error(stream->file));
+}
+
 /* Returns the offset of the current byte of *uncompressed*
  * data relative to the beginning of an RZIP file.
  * Returns -1 in the event of a error. */
