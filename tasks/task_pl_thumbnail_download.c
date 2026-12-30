@@ -68,6 +68,11 @@ enum pl_thumb_flags
 #define PL_THUMB_HTTP_PARK_USEC 1000000
 #define PL_THUMB_URL_SIZE 2048
 
+/* Images in a row that could not be written before a pass gives up: the
+ * disk is full. More than the nine requests of one entry, whose name
+ * alone may be what cannot be written. */
+#define PL_THUMB_MAX_WRITE_FAILURES 10
+
 typedef struct pl_thumb_handle
 {
    char *system;
@@ -91,6 +96,7 @@ typedef struct pl_thumb_handle
    unsigned http_type;
    unsigned downloaded_types;
    unsigned existing_types;
+   unsigned write_failures; /* as http_done, before which it is set */
 
    /* Set by the transfer's callback on the main thread, read by the
     * handler on the worker. */
@@ -268,7 +274,7 @@ static void pl_thumb_set_miss(unsigned slot, uint64_t key)
 
 static retro_atomic_int_t pl_thumb_paused = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_time_t pl_thumb_resume, pl_thumb_report;
-static unsigned pl_thumb_missing, pl_thumb_failures;
+static unsigned pl_thumb_missing, pl_thumb_failures, pl_thumb_unwritten;
 static uint64_t pl_thumb_first_system;
 
 static uint64_t pl_thumb_hash(uint64_t hash, const char *s)
@@ -374,7 +380,8 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
    {
       if (key && pl_thumb_miss_key(slot) == key)
          pl_thumb_set_miss(slot, 0);
-      pl_thumb_failures = 0;
+      pl_thumb_failures  = 0;
+      pl_thumb_unwritten = 0;
    }
    else if (handle->requested_types && status >= 400)
    {
@@ -411,6 +418,19 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
    }
    if (pause)
       RARCH_LOG("[Thumbnail] Automatic downloads paused for 5 minutes after repeated HTTP errors across systems.\n");
+}
+
+/* An automatic request that was sent for nothing: with the disk full,
+ * so would be those of every other entry looked at. */
+static void pl_thumb_write_failed(retro_time_t now)
+{
+   if (pl_thumb_backoff(now)
+         || ++pl_thumb_unwritten < PL_THUMB_MAX_WRITE_FAILURES)
+      return;
+   pl_thumb_unwritten = 0;
+   pl_thumb_resume    = now + PL_THUMB_PAUSE_US;
+   retro_atomic_store_release_int(&pl_thumb_paused, 1);
+   RARCH_LOG("[Thumbnail] Automatic downloads paused for 5 minutes: they cannot be written.\n");
 }
 
 /* These are path components, not a query. Keep the punctuation used
@@ -518,6 +538,16 @@ void cb_http_task_download_pl_thumbnail(
          err = "No response.";
       else if (data->status != 200)
          err = "File not found.";
+   }
+
+   if (!err || !*err)
+      pl_thumb->write_failures = 0;
+   else if (string_is_equal(err, TASK_HTTP_ERR_WRITE)
+         || string_is_equal(err, TASK_HTTP_ERR_TEMP))
+   {
+      pl_thumb->write_failures++;
+      if (pl_thumb->requested_types)
+         pl_thumb_write_failed(cpu_features_get_time_usec());
    }
 
    /* Logged from the handle's path while the task still waits on this
@@ -779,6 +809,14 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
 
          if (pl_thumb_http_pending(task, pl_thumb))
             return PL_THUMB_STEP_YIELD;
+
+         if (pl_thumb->write_failures >= PL_THUMB_MAX_WRITE_FAILURES)
+         {
+            RARCH_ERR("[Thumbnail] Stopped at \"%s\", nothing can be written.\n",
+                  pl_thumb->paths.icon_path);
+            task_set_error(task, strdup(TASK_HTTP_ERR_WRITE));
+            goto task_finished;
+         }
 
          /* Check whether all thumbnail types have been processed */
          /* TODO/FIXME - turn 3 into 4 when we re-enable Named_Logos for fetching */

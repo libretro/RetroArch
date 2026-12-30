@@ -595,6 +595,57 @@ static void lane_url(void)
             "Game (USA) (En,Fr)#?%.png"), "truncated URL accepted");
 }
 
+/* A full disk: a pass gives up after a few images that could not be
+ * written, not after the last of thousands, and so do the automatic
+ * downloads, for a while */
+static void lane_disk_full(void)
+{
+   unsigned had              = failures;
+   retro_task_t *task        = task_init();
+   pl_thumb_handle_t *handle = (pl_thumb_handle_t*)calloc(1, sizeof(*handle));
+   retro_time_t now          = cpu_features_get_time_usec();
+   size_t last_entry         = SIZE_MAX;
+   unsigned i;
+   nbio_budget_t b;
+   http_transfer_data_t response;
+   memset(&response, 0, sizeof(response));
+   response.status    = 200;
+   retro_atomic_int_init(&handle->http_done, 0);
+   for (i = 0; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      cb_http_task_download_pl_thumbnail(NULL, &response, handle,
+            (i & 1) ? TASK_HTTP_ERR_WRITE : TASK_HTTP_ERR_TEMP);
+   CHECK(handle->write_failures == PL_THUMB_MAX_WRITE_FAILURES,
+         "%u failed writes counted", handle->write_failures);
+   /* One that was cut off says nothing about the disk */
+   cb_http_task_download_pl_thumbnail(NULL, &response, handle, "cut off");
+   CHECK(handle->write_failures == PL_THUMB_MAX_WRITE_FAILURES,
+         "another error counted");
+   handle->status     = PL_THUMB_ITERATE_TYPE;
+   handle->type_idx   = 1;
+   task_nbio_slice_open(&b);
+   CHECK(pl_thumb_step(task, handle, &b, &last_entry) == PL_THUMB_STEP_DONE,
+         "the pass went on with the disk full");
+   task_nbio_slice_close(&b);
+   CHECK(task->error && !strcmp(task->error, TASK_HTTP_ERR_WRITE),
+         "the pass did not say why it stopped");
+   cb_http_task_download_pl_thumbnail(NULL, &response, handle, NULL);
+   CHECK(!handle->write_failures, "a written image does not count anew");
+
+   pl_thumb_resume = 0;
+   pl_thumb_unwritten = 0;
+   for (i = 1; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      pl_thumb_write_failed(now);
+   CHECK(!pl_thumb_backoff(now), "automatic downloads paused too soon");
+   pl_thumb_write_failed(now);
+   CHECK(pl_thumb_backoff(now), "automatic downloads went on");
+   CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "and never came back");
+   free(task->error);
+   free(task);
+   free(handle);
+   if (failures == had)
+      fprintf(stderr, "[pass] a full disk ends the pass\n");
+}
+
 int main(void)
 {
    lane_url();
@@ -607,6 +658,7 @@ int main(void)
    lane_batched();
    lane_entry_key();
    lane_automatic();
+   lane_disk_full();
 
    if (failures)
    {
