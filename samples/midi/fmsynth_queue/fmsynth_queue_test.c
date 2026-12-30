@@ -558,6 +558,24 @@ static void case_system(void)
    printf("ok    resets, the master volume, and no clicks\n");
 }
 
+/* What is lost to a full queue may be a note's end. */
+static void case_lost(void)
+{
+   unsigned i;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   static float out[1600];
+   send(fm, 0xC0, 16, 0);
+   send(fm, 0xB0, 64, 127);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x80, 60, 0);
+   send(fm, 0xB0, 64, 0);
+   for (i = 0; i < FMSYNTH_EVENT_QUEUE; i++)
+      send(fm, 0xB1, 1, (uint8_t)(i & 127));
+   quiet_after(fm, "a note whose end was lost");
+   printf("ok    nothing hangs when events are lost\n");
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -571,6 +589,7 @@ int main(void)
    case_keys();
    case_engine();
    case_system();
+   case_lost();
    alarm(0);
    if (failures)
    {

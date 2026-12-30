@@ -169,7 +169,7 @@ typedef struct
 /* Deep enough for a busy frame of note traffic at any frame rate a core
  * runs at; a whole GM reset with 16 channels of controllers is 100-odd
  * messages. */
-#define FMSYNTH_EVENT_QUEUE  256
+#define FMSYNTH_EVENT_QUEUE  1024
 /* As much of a message as is kept. Channel messages are three bytes, and
  * fmsynth_system() knows each SysEx it takes by this many. */
 #define FMSYNTH_EVENT_MAX    8
@@ -887,6 +887,18 @@ static void fmsynth_run_voice(fmsynth_voice_t *v, float *out,
  * ----------------------------------------------------------------------- */
 
 #ifdef HAVE_THREADS
+/* Among what was lost there may be note-offs: rather than leave a note on
+ * for good, let go of all that sound. */
+static void fmsynth_events_lost(fmsynth_t *fm)
+{
+   unsigned i;
+   for (i = 0; i < FMSYNTH_NUM_CHANNELS; i++)
+   {
+      fmsynth_all_notes_off(fm, (uint8_t)i);
+      fmsynth_pedal_up(fm, (uint8_t)i);
+   }
+}
+
 /* The renderer: applies the queued events in order, up to the first a
  * writer has not finished. See the queue on the struct. */
 static void fmsynth_apply_events(fmsynth_t *fm)
@@ -900,6 +912,7 @@ static void fmsynth_apply_events(fmsynth_t *fm)
       retro_atomic_fetch_add_int(&fm->event_dropped,
             (int)(head - n - FMSYNTH_EVENT_QUEUE));
       n = head - FMSYNTH_EVENT_QUEUE;
+      fmsynth_events_lost(fm);
    }
 
    for (; n != head; n++)
@@ -919,6 +932,7 @@ static void fmsynth_apply_events(fmsynth_t *fm)
          if ((ahead = (int)(seq - want)) > 0)
          {
             retro_atomic_fetch_add_int(&fm->event_dropped, 1);
+            fmsynth_events_lost(fm);
             continue;
          }
          break;
@@ -933,6 +947,7 @@ static void fmsynth_apply_events(fmsynth_t *fm)
       {
          /* Overwritten under the copy. */
          retro_atomic_fetch_add_int(&fm->event_dropped, 1);
+         fmsynth_events_lost(fm);
          continue;
       }
       fmsynth_handle_message(fm, (const uint8_t*)words, len);
