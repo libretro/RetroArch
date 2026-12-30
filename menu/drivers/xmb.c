@@ -725,6 +725,7 @@ typedef struct xmb_handle
    bool use_ps3_layout;
    bool last_use_ps3_layout;
    bool assets_missing;
+   bool use_monochrome;
 
    /* Favorites, History, Images, Music, Videos, user generated */
    bool is_playlist;
@@ -4795,13 +4796,11 @@ static struct xmb_mono_art *xmb_find_mono_art(xmb_handle_t *xmb,
 
 static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
 {
-   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
    struct gfx_mono_work *work = NULL;
    uint32_t *scratch = NULL;
    bool rgba = gfx_surface_wants_rgba();
    size_t i;
-   if (theme != XMB_ICON_THEME_MONOCHROME
-         && theme != XMB_ICON_THEME_MONOCHROME_INVERTED)
+   if (!xmb->use_monochrome)
    {
       menu_core_art_bind(&xmb->core_art, list,
             xmb_set_core_platform, xmb_system_style());
@@ -4957,10 +4956,9 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    unsigned i;
    uint32_t *scratch = NULL;
    enum menu_art_style style = xmb_system_style();
-   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
-   bool need_mono = theme == XMB_ICON_THEME_MONOCHROME
-         || theme == XMB_ICON_THEME_MONOCHROME_INVERTED;
-   bool custom = theme == XMB_ICON_THEME_CUSTOM;
+   bool need_mono = xmb->use_monochrome;
+   bool custom = !need_mono
+         && config_get_ptr()->uints.menu_xmb_theme == XMB_ICON_THEME_CUSTOM;
    struct gfx_mono_work *mono = NULL;
    char iconpath[PATH_MAX_LENGTH];
    bool supports_rgba               = gfx_surface_wants_rgba();
@@ -10523,11 +10521,16 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
    xmb_layout(xmb);
    xmb_detach_mono_icons(xmb);
    xmb->assets_missing = false;
-   if (menu_xmb_theme == XMB_ICON_THEME_MONOCHROME
-         || menu_xmb_theme == XMB_ICON_THEME_MONOCHROME_INVERTED)
+   /* Keep the configured theme so a reset can pick up newly installed
+    * artwork. Use the same fallback for tabs, playlists and cores. */
+   xmb->use_monochrome = menu_xmb_theme == XMB_ICON_THEME_MONOCHROME
+         || menu_xmb_theme == XMB_ICON_THEME_MONOCHROME_INVERTED
+         || !path_is_directory(iconpath);
+   if (xmb->use_monochrome)
    {
       xmb_reset_fonts(&work);
       xmb_load_monochrome(xmb, iconpath);
+      xmb->assets_missing = !xmb->textures.list[XMB_TEXTURE_MAIN_MENU];
    }
    else
    {
@@ -10536,8 +10539,6 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
       gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_MONO_FIRST,
             gfx_display_texture_filter(), xmb_texture_file_path, iconpath,
             gfx_surface_wants_rgba(), xmb_reset_fonts, &work);
-      if (!path_is_valid(iconpath))
-         xmb->assets_missing = true;
    }
 #ifdef HAVE_RQR
    menu_qr_icons_load(xmb->textures.list + XMB_TEXTURE_QR_FIRST);

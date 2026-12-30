@@ -65,6 +65,7 @@
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../menu/drivers/ozone_color_themes.h"
+#include "../../../menu/menu_defines.h"
 #include <formats/image.h>
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
@@ -684,6 +685,48 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
    }
 }
 
+static void xmb_empty_assets_test(struct menu_state *menu_st)
+{
+   static const unsigned themes[] = {
+      XMB_ICON_THEME_MONOCHROME, XMB_ICON_THEME_FLATUI, XMB_ICON_THEME_CUSTOM
+   };
+   settings_t *settings = config_get_ptr();
+   char empty[768];
+   char path[896];
+   unsigned i, reference = 0;
+   fill_pathname_join_special(empty, fixture_dir, "empty", sizeof(empty));
+   CHECK(path_mkdir(empty), "could not create empty assets directory");
+   configuration_set_string(settings, settings->paths.directory_assets, empty);
+   for (i = 0; i < sizeof(themes) / sizeof(themes[0]); i++)
+   {
+      unsigned before = loads;
+      settings->uints.menu_xmb_theme = themes[i];
+      menu_st->driver_ctx->context_destroy(menu_st->userdata);
+      menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+      run_tasks();
+      one_frame();
+      if (!i)
+         reference = loads - before;
+      CHECK(reference && loads - before == reference,
+            "XMB theme %u loaded %u textures without assets, want %u",
+            themes[i], loads - before, reference);
+      CHECK(settings->uints.menu_xmb_theme == themes[i],
+            "fallback changed the configured theme");
+   }
+
+   /* Install a custom icon and reset without changing the theme. */
+   fill_pathname_join_special(path, empty, "xmb/custom/png", sizeof(path));
+   CHECK(path_mkdir(path), "could not create custom icon directory");
+   fill_pathname_join_special(path, empty, "xmb/custom/png/settings.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "could not install custom icon");
+   reference = fixture_icons;
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   CHECK(fixture_icons > reference, "reset did not pick up installed custom icon");
+}
+
 int main(int argc, char *argv[])
 {
    const char *menu_driver = argc > 1 ? argv[1] : "ozone";
@@ -803,6 +846,8 @@ int main(int argc, char *argv[])
       ozone_header_reset_test(menu_st);
       ozone_theme_cache_test(menu_st);
    }
+   else if (string_is_equal(menu_driver, "xmb"))
+      xmb_empty_assets_test(menu_st);
 
    CHECK(dead_draws == 0, "%u draw(s) of a texture not live", dead_draws);
 
