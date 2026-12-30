@@ -4634,6 +4634,94 @@ static void keep_server_unlisted_lanes(void)
    afresh();
 }
 
+/* The saves that are here count as that, listed or not: one or two deleted
+ * are no loss, and hold up none of the others */
+static void deleted_with_unlisted_lanes(void)
+{
+   static const struct entry ten[]    = { TOP_FOUR, { "saves/snes/p.srm", ONE },
+      { "saves/snes/q.srm", ONE }, { "saves/snes/r.srm", ONE }, { "saves/snes/s.srm", ONE },
+      { "saves/snes/t.srm", ONE }, { "saves/snes/u.srm", ONE }, { NULL, NULL } };
+   static const struct entry a_b[]    = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct entry three[]  = { TOP_FOUR, { "saves/snes/x.srm", ONE },
+      SNES_YZ(ONE), { NULL, NULL } };
+   static const struct entry seven[]  = { TOP_FOUR, { "saves/snes/p.srm", ONE },
+      { "saves/snes/q.srm", ONE }, { "saves/snes/r.srm", ONE },
+      { "saves/snes/x.srm", ONE }, SNES_YZ(ONE), { NULL, NULL } };
+   static const struct stored bare[]  = { { NULL, NULL } };
+   static const struct stored has[]   = { { "saves/snes/x.srm", "one" },
+      { "saves/snes/y.srm", "one" }, { "saves/snes/z.srm", "one" }, { NULL, NULL } };
+   static const char *const snes[]    = { "snes/p.srm", "snes/q.srm", "snes/r.srm",
+      "snes/s.srm", "snes/t.srm", "snes/u.srm" };
+   char   path[160];
+   size_t k;
+   int    i;
+   effects_only = true;
+   for (i = 0; i < 4; i++)
+   {
+      unsigned before = failures;
+      bool     listed = i & 1;
+      afresh();
+      capture_manifest = wrote = true;
+      served = there = bare;
+      for (k = 0; k < sizeof(snes) / sizeof(snes[0]); k++)
+         put(snes[k], "one");
+      if (i < 2)
+         put("b.srm", "one");
+      put("c.srm", "one");
+      put("d.srm", "new");
+      diff("deleted, others not listed", listed ? a_b : no_rows, ten, 0);
+      CHECK(strstr(sent, "saves/d.srm ") && !strcmp(title, "Cloud Sync finished"));
+      CHECK(!strcmp(deleted, !listed ? "" : i < 2 ? "saves/a.srm " : "saves/a.srm saves/b.srm "));
+      next_sync("deleted, others not listed, next", 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished"));
+      if (failures != before)
+         fprintf(stderr, "FAIL deleted, others not listed: lane %d\n", i);
+   }
+
+   /* Three can be a loss, listed or not */
+   for (i = 0; i < 2; i++)
+   {
+      afresh();
+      for (k = 0; k < sizeof(snes) / sizeof(snes[0]); k++)
+         put(snes[k], "one");
+      put("d.srm", "one");
+      diff("three gone, others not listed", i ? a_b : no_rows, ten, 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves"));
+   }
+
+   /* as the next sync deletes them once another device has listed them */
+   afresh();
+   capture_manifest = wrote = true;
+   for (k = 0; k < 3; k++)
+      put(snes[k], "one");
+   diff("seven gone, none listed", no_rows, seven, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves"));
+   diff("seven gone, listed again", seven, NULL, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves"));
+
+   /* A directory that is back with none of it listed was held all the same */
+   snprintf(path, sizeof(path), "%s/disk/snes/x.srm", directory);
+   afresh();
+   capture_manifest = wrote = true;
+   served = there = has;
+   PUT_TOP();
+   diff("directory unlisted, lost", four, three, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/snes"));
+   PUT_XYZ("new", "one", "one");
+   for (i = 0; i < 3; i++)
+   {
+      if (i)
+         next_sync("directory unlisted, back, next", 0);
+      else
+         diff("directory unlisted, back", four, NULL, 0);
+      CHECK(!*sent && !*deleted && holds(path, "new"));
+      CHECK(!strcmp(title, "Cloud Sync finished with conflicts"));
+   }
+   effects_only = false;
+   afresh();
+}
+
 /* The manifest has a whole save, and what is in its place is empty: a new
  * one here does not end that by itself, had this device it as empty or not */
 static void listed_whole_empty_there_lanes(void)
@@ -6407,6 +6495,7 @@ int main(void)
    not_lost_with_unlisted_lanes();
    begun_anew_unlisted_lanes();
    keep_server_unlisted_lanes();
+   deleted_with_unlisted_lanes();
    listed_whole_empty_there_lanes();
    look_lanes();
    full_disk_lanes();

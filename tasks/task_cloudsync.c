@@ -1908,9 +1908,10 @@ static bool task_cloud_sync_close_emptied(const task_cloud_sync_state_t *sync_st
  * CS_GONE_ROOT gone and those more than half; and each that is empty but had
  * nothing deleted, at any depth. Rows the walk could not read,
  * by the first @unread_dirs of the list, do not count, nor with @server
- * those deleted there, or that a search of it did not find. One its own
- * manifest does not list can be there still (a file only found empty is
- * left out), and counts where it is gone, with the others lost beside it.
+ * those deleted there, or gone here that a search of it did not find. One
+ * its own manifest does not list can be there still (a file only found empty
+ * is left out), and counts where it is gone, with the others lost beside it.
+ * Where it is here it counts as left while fewer than CS_GONE_DIR are gone.
  * All are sorted. False when out of memory. */
 static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_state,
       const cloud_manifest_t *rows, const cloud_manifest_t *server,
@@ -1921,6 +1922,7 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
    const struct cloud_file *last    = NULL;
    size_t                   i, d, gone, s = 0, c = 0, r = 0, depth = 1;
    size_t                   e       = 0;
+   size_t                   unlisted = 0;
    size_t                   first   = out->size;
 
    while (     r < rows->size
@@ -1933,7 +1935,7 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
    {
       const struct cloud_file *row = &rows->list[i];
       const char              *slash;
-      bool                     here, readable, deleted = false;
+      bool                     here, readable, listed = true, deleted = false;
       /* an ignored name is never in the listing, and the journal can have
        * one file more than once */
       if (     string_is_empty(row->hash)
@@ -1952,10 +1954,10 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
             && cloud_manifest_compare(&current->list[c], row) == 0;
       if (server)
       {
-         bool listed = s < server->size
+         listed = s < server->size
             && cloud_manifest_compare(&server->list[s], row) == 0;
          deleted     = listed && string_is_empty(server->list[s].hash);
-         if (listed ? (deleted && here) : (here || sync_state->server_unlisted))
+         if (listed ? (deleted && here) : (!here && sync_state->server_unlisted))
             continue;
       }
       readable = task_cloud_sync_key_read(sync_state->unread, unread_dirs, row->key);
@@ -1977,7 +1979,7 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
             dirs[d].unread = true;
          else if (deleted)
             dirs[d].gone_there = true;
-         else
+         else if (listed || !here)
          {
             dirs[d].known++;
             if (here)
@@ -1985,10 +1987,18 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
             else if (dirs[d].empty && string_starts_with(row->key, dirs[d].empty))
                dirs[d].lost = true;
          }
+         else if (d == 0)
+            unlisted++;
       }
    }
 
    gone = dirs[0].known - dirs[0].left;
+   /* One save deleted would be all there were */
+   if (gone < CS_GONE_DIR)
+   {
+      dirs[0].known += unlisted;
+      dirs[0].left  += unlisted;
+   }
    return   task_cloud_sync_close_emptied(sync_state, out, first, dirs, &depth, "")
          && task_cloud_sync_note_emptied(sync_state, out, first, &dirs[0],
                dirs[0].left * 4 < dirs[0].known
