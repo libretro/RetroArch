@@ -523,7 +523,8 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
    ffmpeg_audio_resolve_format(audio, codec);
    ffmpeg_audio_resolve_sample_rate(handle, codec);
 
-   if (params->sample_rate)
+   /* A core already at the encoder's rate is left as it is. */
+   if (params->sample_rate && params->sample_rate != param->samplerate)
    {
       audio->ratio              = (double)params->sample_rate
          / param->samplerate;

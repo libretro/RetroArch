@@ -476,10 +476,52 @@ done:
    else printf("[pass] silence tail whole=%u: %u samples, real prefix preserved\n", whole_frames, got);
    return failed;
 }
+/* An encoder that lists its rates gets a resampler only where the core
+ * runs at another. */
+static int rate_needs_resampler(double rate, bool resamples)
+{
+   struct record_params params = {0};
+   ffmpeg_t *ff;
+   int failed;
+   FILE *f = fopen("rate_codec.cfg", "w");
+   if (!f) return 1;
+   fputs("vcodec = \"libx264rgb\"\nacodec = \"aac\"\n"
+         "format = \"matroska\"\npix_fmt = \"bgr24\"\n", f);
+   fclose(f);
+   params.fps = 60;
+   params.samplerate = rate;
+   params.filename = "rate_codec.mkv";
+   params.config = "rate_codec.cfg";
+   params.audio_resampler = "sinc";
+   params.out_dims = params.fb_dims = VIDEO_SCALE_PACK(16, 16);
+   params.channels = 2;
+   params.video_record_scale_factor = params.video_stream_scale_factor = 1;
+   params.aspect_ratio = 1.0f;
+   params.pix_fmt = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames = 8;
+   failed = !(ff = (ffmpeg_t*)ffmpeg_new(&params));
+   if (ff)
+   {
+      if (ffmpeg_audio_resamples(&ff->audio) != resamples
+            || ff->audio.codec->sample_rate != 48000
+            || ff->audio.codec->time_base.num != 1
+            || ff->audio.codec->time_base.den != 48000)
+         failed = 1;
+      if (!ffmpeg_finalize(ff)) failed = 1;
+      ffmpeg_free(ff);
+   }
+   remove("rate_codec.cfg");
+   remove("rate_codec.mkv");
+   if (failed) fprintf(stderr, "%g Hz into a 48000 Hz encoder failed\n", rate);
+   return failed;
+}
+
 int record_audio_growth_test_run(void)
 {
    unsigned stage;
    int failed = 0;
+   failed |= rate_needs_resampler(48000.0, false);
+   failed |= rate_needs_resampler(47999.5, true);
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
    failed |= direct_planar_s16();
