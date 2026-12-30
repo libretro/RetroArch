@@ -1270,6 +1270,11 @@ static void config_baseline_capture_defaults(void);
 static void config_baseline_global_changed(config_file_t *conf);
 static void config_baseline_deinit(void);
 #endif
+/* The main config when it is there and could not be read: the settings
+ * are not the user's, and are not saved over it. The credentials' file is
+ * by its side. */
+static char *config_unread;
+static bool config_credentials_unread;
 static size_t config_get_credentials_path(char *s, size_t len);
 static bool config_save_credentials(
       config_file_t *main_conf,
@@ -8490,7 +8495,7 @@ static bool check_menu_driver_compatibility(settings_t *settings)
  *
  * Returns: handle to config file if found, otherwise NULL.
  **/
-static config_file_t *open_default_config_file(void)
+static config_file_t *open_default_config_file(bool *unread)
 {
    char conf_path[PATH_MAX_LENGTH];
    config_file_t *conf                    = NULL;
@@ -8508,20 +8513,20 @@ static config_file_t *open_default_config_file(void)
    fill_pathname_resolve_relative(conf_path, app_path,
          FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
 
-   conf = config_file_new_from_path_to_string(conf_path);
+   conf = config_file_new_present(conf_path, unread);
 
-   if (!conf)
+   if (!conf && !*unread)
    {
       if (fill_pathname_application_data(application_data,
             sizeof(application_data)))
       {
          fill_pathname_join_special(conf_path, application_data,
                FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
-         conf = config_file_new_from_path_to_string(conf_path);
+         conf = config_file_new_present(conf_path, unread);
       }
    }
 
-   if (!conf)
+   if (!conf && !*unread)
    {
       bool saved = false;
 
@@ -8567,7 +8572,8 @@ static config_file_t *open_default_config_file(void)
    fill_pathname_join_special(conf_path, application_data,
          FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
 
-   if (!(conf = config_file_new_from_path_to_string(conf_path)))
+   if (     !(conf = config_file_new_present(conf_path, unread))
+         && !*unread)
    {
       bool saved = false;
 
@@ -8599,19 +8605,19 @@ static config_file_t *open_default_config_file(void)
       fill_pathname_join_special(conf_path, application_data,
             FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
       RARCH_LOG("[Config] Looking for config in: \"%s\".\n", conf_path);
-      conf = config_file_new_from_path_to_string(conf_path);
+      conf = config_file_new_present(conf_path, unread);
    }
 
    /* Fallback to $HOME/.retroarch.cfg. */
-   if (!conf && getenv("HOME"))
+   if (!conf && !*unread && getenv("HOME"))
    {
       fill_pathname_join_special(conf_path, getenv("HOME"),
             "." FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
       RARCH_LOG("[Config] Looking for config in: \"%s\".\n", conf_path);
-      conf = config_file_new_from_path_to_string(conf_path);
+      conf = config_file_new_present(conf_path, unread);
    }
 
-   if (!conf && has_application_data)
+   if (!conf && !*unread && has_application_data)
    {
       char basedir[DIR_MAX_LENGTH];
       /* Try to create a new config file. */
@@ -8656,7 +8662,7 @@ static config_file_t *open_default_config_file(void)
    }
 #endif
 
-   if (!conf)
+   if (!conf && !*unread)
       return NULL;
    path_set(RARCH_PATH_CONFIG, conf_path);
    return conf;
@@ -8934,11 +8940,13 @@ static void config_set_video_screen_inset(config_file_t *conf,
 }
 
 /* The configuration file at @path, or the default one */
-static config_file_t *config_open_file(const char *path)
+static config_file_t *config_open_file(const char *path, bool *unread)
 {
-   config_file_t *conf = path
-         ? config_file_new_from_path_to_string(path)
-         : open_default_config_file();
+   config_file_t *conf;
+   *unread = false;
+   conf    = path
+         ? config_file_new_present(path, unread)
+         : open_default_config_file(unread);
 
 #if TARGET_OS_TV
    if (!conf && path && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
@@ -8946,7 +8954,8 @@ static config_file_t *config_open_file(const char *path)
       /* Sometimes the OS decides it needs to reclaim disk space
        * by emptying the cache, which is the only disk space we
        * have access to, other than NSUserDefaults. */
-      conf = open_userdefaults_config_file();
+      if ((conf = open_userdefaults_config_file()))
+         *unread = false;
    }
 #endif
    return conf;
@@ -9150,7 +9159,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (!string_is_empty(credentials_path)
             && path_is_valid(credentials_path))
       {
-         bool result = config_append_file(conf, credentials_path);
+         bool unread;
+         config_file_t *credentials = config_file_new_present(
+               credentials_path, &unread);
+         bool result = credentials && config_file_append_conf(conf, credentials);
+         if (live)
+            config_credentials_unread = unread;
 #ifdef HAVE_KEYCHAIN
          bool     keychain_ok = result && config_keychain_init();
          /* Run whether or not the keychain is ready: with no key to
@@ -10087,7 +10101,16 @@ static bool config_load_conf(config_file_t *conf, const char *path,
  */
 static bool config_load_file(const char *path, settings_t *settings)
 {
-   return config_load_conf(config_open_file(path), path, settings, false);
+   bool unread;
+   config_file_t *conf = config_open_file(path, &unread);
+   if (settings == config_st)
+   {
+      if (!path)
+         path = unread ? path_get(RARCH_PATH_CONFIG) : NULL;
+      free(config_unread);
+      config_unread = unread ? strdup(path) : NULL;
+   }
+   return config_load_conf(conf, path, settings, false);
 }
 
 /* @name's file with @ext in the core's directory, where
@@ -10905,8 +10928,12 @@ static void config_parse_file(void)
 
    if (!config_load_file(config_path, config_st))
    {
-      RARCH_ERR("[Config] Config not found at: \"%s\".\n",
-            config_path);
+      if (config_unread)
+         RARCH_ERR("[Config] \"%s\" is there but could not be read: this session has the default settings, and does not save them over it.\n",
+               config_unread);
+      else
+         RARCH_ERR("[Config] Config not found at: \"%s\".\n",
+               config_path);
 #ifdef ANDROID
       /* No config at all: a fresh install's first start.  A config
        * that exists but would not open is not one, and keeps the
@@ -11219,6 +11246,7 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    int32_t vid_user                     = 0;
    bool ret                             = false;
    bool valid                           = true;
+   bool unread                          = false;
    struct retro_keybind binds[RARCH_ANALOG_BIND_LIST_END];
    settings_t *settings                 = config_st;
    const char *autoconf_dir             = settings->paths.directory_autoconfig;
@@ -11264,14 +11292,9 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    }
 
    /* Open config file */
-   if (     !(conf = config_file_new_from_path_to_string(autoconf_file))
-         && !(conf = config_file_new_alloc())
-      )
-   {
-      if (conf)
-         config_file_free(conf);
+   if (     !(conf = config_file_new_present(autoconf_file, &unread))
+         && (unread || !(conf = config_file_new_alloc())))
       return false;
-   }
 
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
@@ -11510,6 +11533,7 @@ static bool config_save_credentials(
 {
    unsigned i;
    bool ret                                          = false;
+   bool unread                                       = false;
    char credentials_path[PATH_MAX_LENGTH];
    config_file_t                   *conf             = NULL;
 
@@ -11519,8 +11543,8 @@ static bool config_save_credentials(
    if (string_is_empty(credentials_path))
       return false;
 
-   conf = config_file_new_from_path_to_string(credentials_path);
-   if (!conf)
+   conf = config_file_new_present(credentials_path, &unread);
+   if (!conf && !unread)
       conf = config_file_new_alloc();
    if (!conf)
       return false;
@@ -11706,7 +11730,7 @@ bool config_save_file(const char *path)
    struct config_array_setting     *array_settings   = NULL;
    struct config_path_setting     *path_settings     = NULL;
    uint32_t flags                                    = runloop_get_flags();
-   config_file_t                              *conf  = config_file_new_from_path_to_string(path);
+   config_file_t                              *conf  = NULL;
    settings_t                              *settings = config_st;
    int bool_settings_size                            = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size                           = SETTINGS_FLOAT_COUNT_MAX;
@@ -11716,7 +11740,14 @@ bool config_save_file(const char *path)
    int array_settings_size                           = SETTINGS_ARRAY_COUNT_MAX;
    int path_settings_size                            = SETTINGS_PATH_COUNT_MAX;
 
-   if (!conf)
+   if (config_unread && path && string_is_equal(path, config_unread))
+   {
+      RARCH_ERR("[Config] \"%s\" could not be read when it was loaded, and is left as it is.\n",
+            path);
+      return false;
+   }
+
+   if (!(conf = config_file_new_from_path_to_string(path)))
       conf = config_file_new_alloc();
 
    if (!conf || (flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE))
@@ -11779,10 +11810,11 @@ bool config_save_file(const char *path)
    path_settings = populate_settings_path_into(settings,
          &path_settings_size, rows->strings.paths);
 
-   /* Save credentials to a separate file.
+   /* Save credentials to a separate file, unless those in it were not
+    * read: then it keeps them, and they are not in this one either.
     * Only strip sensitive fields from retroarch.cfg
     * when retroarch-keychain.cfg was written successfully. */
-   credentials_saved = config_save_credentials(conf,
+   credentials_saved = config_credentials_unread || config_save_credentials(conf,
          array_settings, array_settings_size,
          path_settings,  path_settings_size);
    if (credentials_saved)
@@ -12966,6 +12998,7 @@ int8_t config_save_overrides(enum override_type type,
    bool savestate_cmdline                      = false;
    settings_t *overrides                       = config_st;
    config_frontend_base_t *front               = NULL;
+   bool unread                                 = false;
    int bool_settings_size                      = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size                     = SETTINGS_FLOAT_COUNT_MAX;
    int int_settings_size                       = SETTINGS_INT_COUNT_MAX;
@@ -13045,7 +13078,14 @@ int8_t config_save_overrides(enum override_type type,
 
    /* Load the original config file in memory */
    path_config = path_get(RARCH_PATH_CONFIG);
-   base_conf   = config_open_file(path_config);
+   base_conf   = config_open_file(path_config, &unread);
+   if (unread)
+   {
+      /* Nothing to tell the changes from */
+      config_file_free(conf);
+      ret = -1;
+      goto restore_binds;
+   }
 
    /* savefile_directory and savestate_directory are backed by a single
     * global runtime buffer (dir_get_ptr) rather than a per-settings
@@ -14553,6 +14593,8 @@ void retroarch_config_deinit(void)
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
    config_baseline_deinit();
 #endif
+   free(config_unread);
+   config_unread = NULL;
    if (config_st)
    {
       free(config_st->media_extra);

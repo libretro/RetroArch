@@ -1891,6 +1891,7 @@ static void runloop_deinit_core_options(
    /* Check whether game-specific options file is being used */
    if (path_core_options && *path_core_options)
    {
+      bool unread             = false;
       config_file_t *conf_tmp = NULL;
 
       /* We only need to save configuration settings
@@ -1900,14 +1901,12 @@ static void runloop_deinit_core_options(
        *   if config values change)
        * > Otherwise, create a new, empty config_file_t
        *   object */
-      /* config_file_new_from_path_to_string() returns NULL for a
-       * missing or unreadable file, and the empty-config fallback
-       * below already handles NULL, so a path_is_valid() stat first
-       * would only repeat the open's own lookup. */
-      conf_tmp = config_file_new_from_path_to_string(path_core_options);
-
-      if (!conf_tmp)
-         conf_tmp = config_file_new_alloc();
+      if (!core_options->values_unread)
+      {
+         conf_tmp = config_file_new_present(path_core_options, &unread);
+         if (!conf_tmp && !unread)
+            conf_tmp = config_file_new_alloc();
+      }
 
       if (conf_tmp)
       {
@@ -1932,10 +1931,12 @@ static void runloop_deinit_core_options(
    else
    {
       const char *path = core_options->conf_path;
-      core_option_manager_flush(
-            core_options,
-            core_options->conf);
-      if (config_file_write(core_options->conf, path, true))
+      bool unread      = core_options->conf_unread || core_options->values_unread;
+      if (!unread)
+         core_option_manager_flush(
+               core_options,
+               core_options->conf);
+      if (!unread && config_file_write(core_options->conf, path, true))
          RARCH_LOG("[Core] Saved core options file to \"%s\".\n", path);
       else
          RARCH_ERR("[Core] Failed to save core options file to \"%s\".\n",
@@ -8176,6 +8177,7 @@ void runloop_path_fill_names(void)
 /* Creates folder and core options stub file for subsequent runs */
 bool core_options_create_override(bool game_specific)
 {
+   bool unread;
    char options_path[PATH_MAX_LENGTH];
    runloop_state_t *runloop_st = &runloop_state;
    const char *_msg            = NULL;
@@ -8209,8 +8211,8 @@ bool core_options_create_override(bool game_specific)
    }
 
    /* Open config file */
-   if (!(conf = config_file_new_from_path_to_string(options_path)))
-      if (!(conf = config_file_new_alloc()))
+   if (!(conf = config_file_new_present(options_path, &unread)))
+      if (unread || !(conf = config_file_new_alloc()))
          goto error;
 
    /* Write config file */
@@ -8531,18 +8533,24 @@ static bool runloop_core_options_write(const char **out_path)
    if (!coreopts || (coreopts->size < 1))
       return true;
 
+   /* The values are not the user's */
+   if (coreopts->values_unread)
+   {
+      if (out_path)
+         *out_path = (path_core_options && *path_core_options)
+               ? path_core_options : coreopts->conf_path;
+      return false;
+   }
+
    /* Check whether game/folder-specific options file
     * is being used */
    if (path_core_options && *path_core_options)
    {
-      config_file_t *conf_tmp = NULL;
-
-      /* Attempt to load existing file */
-      if (path_is_valid(path_core_options))
-         conf_tmp = config_file_new_from_path_to_string(path_core_options);
+      bool unread;
+      config_file_t *conf_tmp = config_file_new_present(path_core_options, &unread);
 
       /* Create new file if required */
-      if (!conf_tmp)
+      if (!conf_tmp && !unread)
          conf_tmp = config_file_new_alloc();
 
       if (conf_tmp)
@@ -8558,7 +8566,7 @@ static bool runloop_core_options_write(const char **out_path)
       /* We are using the 'default' core options file */
       path_core_options = coreopts->conf_path;
 
-      if (path_core_options && *path_core_options)
+      if (path_core_options && *path_core_options && !coreopts->conf_unread)
       {
          core_option_manager_flush(coreopts, coreopts->conf);
 

@@ -36,7 +36,7 @@ retro_time_t cpu_features_get_time_usec(void) { return 0; }
 uint64_t cpu_features_get(void) { return 0; }
 bool input_set_rumble_state(unsigned port, enum retro_rumble_effect e,
       uint16_t strength) { (void)port; (void)e; (void)strength; return true; }
-config_file_t *config_file_new_from_path_to_string(const char *p) { (void)p; return NULL; }
+config_file_t *config_file_new_present(const char *p, bool *unread) { (void)p; *unread = false; return NULL; }
 config_file_t *config_file_new_alloc(void) { return NULL; }
 struct config_entry_list *config_get_entry(const config_file_t *c,
       const char *k) { (void)c; (void)k; return NULL; }

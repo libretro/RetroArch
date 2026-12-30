@@ -47,6 +47,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
+#include <retro_timers.h>
 #include <streams/file_stream.h>
 
 static char *config_file_io_fs_read_file(const char *path,
@@ -145,6 +146,24 @@ config_file_t *config_file_new_from_path_to_string(const char *path)
     * point straight into it, skipping the per-entry key/value
     * allocations and copies the from_string detour forced. */
    return config_file_new(path);
+}
+
+config_file_t *config_file_new_present(const char *path, bool *unread)
+{
+   unsigned tries;
+   *unread = false;
+   for (tries = 0; tries < 6; tries++)
+   {
+      config_file_t *conf;
+      if (tries)
+         retro_sleep(20);
+      if ((conf = config_file_new(path)))
+         return conf;
+      if (!path_presence(path) || path_is_directory(path))
+         return NULL;
+   }
+   *unread = true;
+   return NULL;
 }
 
 /**

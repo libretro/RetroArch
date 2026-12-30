@@ -40,6 +40,7 @@ typedef struct
    char image_path[PATH_MAX_LENGTH];
    char file_path[PATH_MAX_LENGTH];
    bool modified;
+   bool unread;   /* The file is there and could not be read */
 } disk_index_file_t;
 
 /******************/

@@ -95,6 +95,10 @@ struct core_option_manager
 
    bool updated;
    bool log;
+   /* Its file, or the one the values are from, is there and could not be
+    * read: nothing is saved over it */
+   bool conf_unread;
+   bool values_unread;
 };
 
 typedef struct core_option_manager core_option_manager_t;

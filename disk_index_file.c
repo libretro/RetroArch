@@ -131,9 +131,12 @@ static bool disk_index_file_read(disk_index_file_t *disk_index_file)
          (void**)&file_buf, &file_len))
    {
       if (path_is_valid(file_path))
+      {
          RARCH_ERR(
                "[Disk index file] Failed to open disk index record file: \"%s\".\n",
                file_path);
+         disk_index_file->unread = true;
+      }
       return false;
    }
 
@@ -274,6 +277,7 @@ bool disk_index_file_init(
    /* All is well - reset disk_index_file_t and
     * attempt to load values from file */
    disk_index_file->modified      = false;
+   disk_index_file->unread        = false;
    disk_index_file->image_index   = 0;
    disk_index_file->image_path[0] = '\0';
 
@@ -282,7 +286,12 @@ bool disk_index_file_init(
     *   - in this case, 'modified' flag should
     *   be set to 'true' */
    if (!disk_index_file_read(disk_index_file))
+   {
       disk_index_file->modified   = true;
+      /* One that is there and does not open keeps the disc it has */
+      if (disk_index_file->unread)
+         goto error;
+   }
 
    return true;
 

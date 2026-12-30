@@ -205,7 +205,12 @@ bool cheat_manager_save(
    }
 
    if (!overwrite)
-      conf = config_file_new_from_path_to_string(cheats_file);
+   {
+      bool unread;
+      conf = config_file_new_present(cheats_file, &unread);
+      if (unread)
+         return false;
+   }
 
    if (!conf)
    {
@@ -579,7 +584,7 @@ bool cheat_manager_load(const char *path, bool append)
    unsigned                  i = 0;
    bool              names_list = false;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-   config_file_t         *conf = config_file_new_from_path_to_string(path);
+   config_file_t         *conf = config_file_new_present(path, &cheat_st->unread);
 
    if (!conf)
       return false;
@@ -1056,6 +1061,8 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
 
    if (cheat_manager_load(cheat_file, true))
       RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
+   else if (cheat_manager_state.unread)
+      cheat_manager_state.game_read = false;
 }
 
 void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,

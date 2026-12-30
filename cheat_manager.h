@@ -227,6 +227,8 @@ struct cheat_manager
    bool match_cursor_valid;
    /* This session read the game's cheat file, or found none */
    bool game_read;
+   /* The last file to load is there and could not be read */
+   bool unread;
    /* The list had cheats, and all were deleted */
    bool emptied;
 };
