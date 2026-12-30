@@ -9,6 +9,28 @@
 #include "menu_icon_raster.h"
 #include "menu_settings_icons.h"
 
+/* Switch footer silhouette. The first 28 rows of the 64-unit grid
+ * hold the 69:30 artwork. The screen and controls show the footer
+ * through the mask, so one upload serves every colour theme. */
+static INLINE void ozone_switch_mask(uint32_t *p)
+{
+   unsigned i;
+   memset(p, 0, OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*p));
+   OZ_BOX(32, 14, 32, 14, 4.5, false);
+   OZ_BOX(32, 14, 19, 10.25, 0.75, true);
+   for (i = 0; i < 2; i++)
+   {
+      int x = i ? 58 : 6;
+      int y = i ? 8 : 16;
+      OZ_DISC(x, i ? 18 : 6.5, 2.4, true);
+      OZ_DISC(x - 3, y, 1.25, true);
+      OZ_DISC(x + 3, y, 1.25, true);
+      OZ_DISC(x, y - 3, 1.25, true);
+      OZ_DISC(x, y + 3, 1.25, true);
+   }
+   ozone_icon_resolve(p);
+}
+
 /* Rotate a local shape around the centre of the icon. */
 static MENU_ICON_GCC_SIZE void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
       unsigned count, unsigned copies, bool erase)

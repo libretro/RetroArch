@@ -227,18 +227,21 @@ enum OZONE_TEXTURE
 {
    OZONE_TEXTURE_RETROARCH = 0,
    OZONE_TEXTURE_CURSOR_BORDER,
+#ifdef HAVE_LIBNX
+   OZONE_TEXTURE_SWITCH,
+#endif
    OZONE_TEXTURE_LAST
 };
 
 enum OZONE_THEME_TEXTURES
 {
-#ifdef HAVE_LIBNX
-   OZONE_THEME_TEXTURE_SWITCH,
-#endif
    OZONE_THEME_TEXTURE_CHECK,
 
    OZONE_THEME_TEXTURE_CURSOR_NO_BORDER,
    OZONE_THEME_TEXTURE_CURSOR_STATIC,
+#ifdef HAVE_LIBNX
+   OZONE_THEME_TEXTURE_SWITCH,
+#endif
 
    OZONE_THEME_TEXTURE_LAST
 };
@@ -718,7 +721,7 @@ struct ozone_handle
       float stream_delay;
       enum ozone_pending_thumbnail_type pending;
    } thumbnails;
-   gfx_surface_t *textures[OZONE_THEME_TEXTURE_LAST];
+   gfx_surface_t *textures[OZONE_TEXTURE_LAST];
    gfx_surface_t *icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
    bool borrowed_icon[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
    bool borrowed_home[OZ_HOME_COUNT];
@@ -3762,13 +3765,12 @@ static void ozone_make_theme_surfaces(void)
 }
 
 static const char *OZONE_THEME_TEXTURES_FILES[OZONE_THEME_TEXTURE_LAST] = {
+   "check.png",
+   "cursor_noborder.png",
+   "cursor_static.png",
 #ifdef HAVE_LIBNX
    "switch.png",
 #endif
-   "check.png",
-
-   "cursor_noborder.png",
-   "cursor_static.png"
 };
 
 static const char *OZONE_TAB_TEXTURES_FILES[OZONE_TAB_TEXTURE_LAST] = {
@@ -3785,7 +3787,7 @@ static const char *OZONE_TAB_TEXTURES_FILES[OZONE_TAB_TEXTURE_LAST] = {
    "database.png"   /* EXPLORE_TAB */
 };
 
-static const char *OZONE_TEXTURES_FILES[OZONE_TEXTURE_LAST] = {
+static const char *OZONE_TEXTURES_FILES[] = {
    "retroarch.png",
    "cursor_border.png"
 };
@@ -3931,6 +3933,7 @@ static void ozone_load_theme_textures(ozone_handle_t *ozone,
       ozone_theme_t *theme)
 {
    char theme_path[NAME_MAX_LENGTH];
+   unsigned count = OZONE_THEME_TEXTURE_LAST;
    bool supports_rgba;
 #ifdef HAVE_THREADS
    ozone_theme_t *pending_theme = (ozone_theme_t*)ozone_exchange_ptr(
@@ -3947,7 +3950,11 @@ static void ozone_load_theme_textures(ozone_handle_t *ozone,
    fill_pathname_join_special(theme_path, ozone->png_path,
          theme->name, sizeof(theme_path));
 
-   gfx_surface_submit_named_now(theme->textures, OZONE_THEME_TEXTURE_LAST,
+#ifdef HAVE_LIBNX
+   if (!config_get_ptr()->bools.ozone_custom_icons)
+      count = OZONE_THEME_TEXTURE_SWITCH;
+#endif
+   gfx_surface_submit_named_now(theme->textures, count,
          gfx_display_texture_filter(), ozone_theme_texture_path,
          theme_path, supports_rgba);
 }
@@ -13906,7 +13913,7 @@ static void ozone_reset_layout_and_textures(void *data)
    menu_media_icons_init(&ozone->media);
    work->scratch = menu_tile_icons_init_reuse(&ozone->browser_icons);
    if (settings->bools.ozone_custom_icons)
-      gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
+      gfx_surface_submit_named_now(ozone->textures, ARRAY_SIZE(OZONE_TEXTURES_FILES),
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
    else
    {
@@ -13915,6 +13922,20 @@ static void ozone_reset_layout_and_textures(void *data)
       ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
             OZONE_SHAPE_BORDER, supports_rgba, &work->scratch, 0, NULL);
    }
+
+#ifdef HAVE_LIBNX
+   if (work->scratch)
+   {
+      struct texture_image img = {0};
+      ozone_switch_mask(work->scratch);
+      img.pixels = work->scratch;
+      img.width = OZONE_ICON_SIZE;
+      img.height = OZONE_ICON_SIZE * 28 / 64;
+      img.supports_rgba = supports_rgba;
+      menu_icon_submit(gfx_surface_still(&ozone->textures[OZONE_TEXTURE_SWITCH],
+            gfx_display_texture_filter()), &img, 0);
+   }
+#endif
 
    /* Sidebar textures */
    if (settings->bools.ozone_custom_icons)
@@ -16822,8 +16843,10 @@ draw_footer:
       }
    }
 #ifdef HAVE_LIBNX
-   else if (ozone->theme->name && !ozone->footer_labels.page_navigation.show)
+   else if (!ozone->footer_labels.page_navigation.show)
    {
+      uintptr_t custom = ozone->theme->name
+            ? GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_SWITCH]) : 0;
       if (dispctx)
       {
          gfx_display_blend_begin(dispctx, userdata);
@@ -16834,12 +16857,12 @@ draw_footer:
                   video_dims,
                   69 * scale_factor,
                   30 * scale_factor,
-                  GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_SWITCH]),
+                  custom ? custom : GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_SWITCH]),
                   footer_margin,
                   video_height - ozone->dimensions.footer_height / 2 - 15 * scale_factor,
                   0.0f,
                   1.0f,
-                  ozone->pure_white,
+                  custom ? ozone->pure_white : ozone->theme->entries_icon,
                   mymat);
          gfx_display_blend_end(dispctx, userdata);
       }

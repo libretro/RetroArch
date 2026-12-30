@@ -296,6 +296,22 @@ static void check_icon_masks(void)
       edge = buffer[1 + (132 / step) * OZONE_ICON_SIZE + 24 / step] >> 24;
       CHECK(edge > 0 && edge < 64, "Atari ST tape keyboard softens the key edges");
    }
+   ozone_switch_mask(buffer + 1);
+#define SWITCH_ALPHA(x,y) (buffer[1 + ((y) * OZONE_ICON_SIZE + (x)) * (OZONE_ICON_SIZE / 64)] >> 24)
+   CHECK(!SWITCH_ALPHA(0,0) && SWITCH_ALPHA(32,2) == 255
+         && !SWITCH_ALPHA(32,14) && SWITCH_ALPHA(32,26) == 255
+         && !SWITCH_ALPHA(32,28), "Switch rounded body and open screen");
+   CHECK(!SWITCH_ALPHA(6,6) && !SWITCH_ALPHA(58,18)
+         && SWITCH_ALPHA(6,16) == 255 && SWITCH_ALPHA(58,8) == 255,
+         "Switch staggered sticks and button centres");
+   for (i = 0; i < 4; i++)
+   {
+      int x = i == 0 ? -3 : i == 1 ? 3 : 0;
+      int y = i == 2 ? -3 : i == 3 ? 3 : 0;
+      CHECK(!SWITCH_ALPHA(6+x,16+y) && !SWITCH_ALPHA(58+x,8+y),
+            "Switch button cutouts");
+   }
+#undef SWITCH_ALPHA
    ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER, OZONE_ICON_SIZE);
    CHECK(buffer[1 + OZONE_ICON_SIZE / 2] == 0xffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 8) + OZONE_ICON_SIZE / 2] == 0xffffffffu
