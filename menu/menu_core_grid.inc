@@ -148,6 +148,33 @@ static unsigned core_grid_category_icon(const char *name)
    return MENU_PLATFORM_F_MULTI;
 }
 
+/* Scroll the viewport independently of focus. Keep the same screen slot
+ * selected until hit testing below resolves the item under the mouse. */
+static size_t core_grid_wheel(struct core_grid_layout *g, size_t count,
+      size_t index, bool list, bool down)
+{
+   size_t cols = g->columns;
+   size_t first = g->first;
+   size_t slot = index >= first ? index - first : 0;
+   if (down)
+   {
+      if (first + cols * g->rows >= count)
+         return index;
+      g->first += cols;
+   }
+   else
+   {
+      if (first <= (list ? 1u : 0u))
+         return index;
+      g->first -= cols;
+   }
+   if (list)
+      core_grid.first[2] = g->first;
+   else
+      core_grid.first[core_grid_category() ? 1 : 0] = g->first / cols;
+   return MIN(g->first + slot, count - 1);
+}
+
 static enum menu_action core_grid_input(struct menu_state *st,
       enum menu_action action, unsigned dims)
 {
@@ -182,6 +209,12 @@ static enum menu_action core_grid_input(struct menu_state *st,
       int y = VIDEO_POS_Y(hw->pos);
       bool hover = st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != core_grid.pointer && action == MENU_ACTION_NOOP;
+      bool wheel_up = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_UP);
+      bool wheel_down = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_DOWN);
+      /* The generic input path can derive OK from the previous pointer
+       * poll. Only a completed grid tap may activate a pointer selection. */
+      if (core_grid.pressed && action == MENU_ACTION_OK)
+         action = MENU_ACTION_NOOP;
       index = MIN(st->selection_ptr, rows->size - 1);
       core_grid_update_zoom();
       core_grid_layout_init(&g, dims, index, rows);
@@ -215,6 +248,18 @@ static enum menu_action core_grid_input(struct menu_state *st,
          action = MENU_ACTION_NOOP;
          toggle = false;
       }
+      else if (wheel_up || wheel_down)
+      {
+         /* A notch during a click, including on release or at a scroll
+          * limit, must never activate the item that moves under it. */
+         if (pressed || core_grid.pressed)
+            core_grid.dragged = true;
+         if (wheel_up != wheel_down && action == MENU_ACTION_NOOP)
+         {
+            index = core_grid_wheel(&g, rows->size, index, list, wheel_down);
+            hover = true;
+         }
+      }
       else if (pressed && abs(y - core_grid.press_y) >= g.pitch / 2 + 1)
       {
          action = y < core_grid.press_y ? MENU_ACTION_DOWN : MENU_ACTION_UP;
@@ -230,10 +275,6 @@ static enum menu_action core_grid_input(struct menu_state *st,
             index = MIN(index + page, rows->size - 1);
          action = MENU_ACTION_NOOP;
       }
-      if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_UP))
-         action = MENU_ACTION_UP;
-      if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_DOWN))
-         action = MENU_ACTION_DOWN;
       if (!pressed && (hover || core_grid.pressed) && !core_grid.dragged)
       {
          bool tap = core_grid.pressed && abs(x - core_grid.press_x) < g.bar
