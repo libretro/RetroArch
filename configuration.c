@@ -10974,6 +10974,54 @@ static void save_keybind_labels(config_file_t *conf,
    }
 }
 
+/* What the button and the axis of @bind, as saved in the profile of the
+ * controller on @dev, are called: the user's name for one, or that of the
+ * profile for the same one. What there is goes if it is another's. */
+static void save_keybind_profile_labels(config_file_t *conf,
+      struct config_bind_key *key, const struct retro_keybind *bind,
+      unsigned dev,
+      const struct retro_keybind *own, const struct input_bind_label *own_label,
+      const struct retro_keybind *as,  const struct input_bind_label *as_label)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      struct retro_keybind one = *bind;
+      const char *name         = NULL;
+      bool same;
+      if (i)
+      {
+         if (bind->joyaxis == AXIS_NONE)
+            continue;
+         one.joykey = NO_BTN;
+         same       = bind->joyaxis == as->joyaxis;
+         if (own->joyaxis != AXIS_NONE)
+            name    = own_label->joyaxis;
+         if (same && string_is_empty(name))
+            name    = as_label->joyaxis;
+         BIND_KEY_SUFFIX(key, "_axis_label");
+      }
+      else
+      {
+         if (bind->joykey == NO_BTN)
+            continue;
+         one.joyaxis = AXIS_NONE;
+         same        = bind->joykey == as->joykey;
+         if (own->joykey != NO_BTN)
+            name     = own_label->joykey;
+         if (same && string_is_empty(name))
+            name     = as_label->joykey;
+         BIND_KEY_SUFFIX(key, "_btn_label");
+      }
+      if (string_is_empty(name))
+         name = input_autoconf_physical_label(dev, &one);
+      if (!string_is_empty(name))
+         config_set_string(conf, key->name, name);
+      else if (!same)
+         config_unset(conf, key->name);
+   }
+}
+
 static void save_keybind_mbutton(config_file_t *conf,
       struct config_bind_key *stem, const struct retro_keybind *bind,
       bool save_empty)
@@ -11157,6 +11205,7 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    int32_t vid_user                     = 0;
    bool ret                             = false;
    bool valid                           = true;
+   struct retro_keybind binds[RARCH_ANALOG_BIND_LIST_END];
    settings_t *settings                 = config_st;
    const char *autoconf_dir             = settings->paths.directory_autoconfig;
    const char *joypad_driver_fallback   = settings->arrays.input_joypad_driver;
@@ -11212,60 +11261,46 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
-   /* Pre-fill existing autoconf binds for empty binds */
+   /* The user's binds, and the profile's where there is none. They are
+    * only put in the file: as the user's own they would go before the
+    * profile of any other controller too. */
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
    {
-      struct retro_keybind *bind            = input_config_bind_edit(user, i);
       const struct retro_keybind *auto_bind = input_autoconf_bind(dev, i);
-      const struct input_bind_label *albl =
-         input_autoconf_bind_names(dev, i);
-      /* the names the bind takes over from the profile, with what it
-       * takes over */
-      struct input_bind_label got     = { NULL, NULL };
-
-      if (bind->joykey == NO_BTN && auto_bind->joykey != NO_BTN)
-      {
-         bind->joykey = auto_bind->joykey;
-         if (albl->joykey && *albl->joykey)
-            got.joykey = strdup(albl->joykey);
-      }
-
-      if (bind->joyaxis == AXIS_NONE && auto_bind->joyaxis != AXIS_NONE)
-      {
-         bind->joyaxis = auto_bind->joyaxis;
-         if (albl->joyaxis && *albl->joyaxis)
-            got.joyaxis = strdup(albl->joyaxis);
-      }
-      input_config_bind_names_take(user, i, &got);
+      binds[i] = *input_config_bind(user, i);
+      if (binds[i].joykey == NO_BTN)
+         binds[i].joykey  = auto_bind->joykey;
+      if (binds[i].joyaxis == AXIS_NONE)
+         binds[i].joyaxis = auto_bind->joyaxis;
    }
 
    /* Require at least directions (D-Pad or Left Analog) and South button,
     * otherwise the profile is completely useless */
-   if (input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_B)->joykey == NO_BTN)
+   if (binds[RETRO_DEVICE_ID_JOYPAD_B].joykey == NO_BTN)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_MINUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_MINUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_UP].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_UP].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_Y_MINUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_Y_MINUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_DOWN)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_DOWN)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_PLUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_PLUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_DOWN].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_DOWN].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_Y_PLUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_Y_PLUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_LEFT)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_LEFT)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_MINUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_MINUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_LEFT].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_LEFT].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_X_MINUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_X_MINUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_RIGHT)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_RIGHT)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_PLUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_PLUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_RIGHT].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_RIGHT].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_X_PLUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_X_PLUS].joyaxis == AXIS_NONE)
       valid = false;
 
    /* Update config file */
@@ -11297,38 +11332,29 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END && valid; i++)
    {
-      unsigned id                      = input_config_bind_order[i];
-      const struct retro_keybind *bind = input_config_bind(user, id);
+      struct config_bind_key key;
+      unsigned id = input_config_bind_order[i];
 
-      if (RETRO_KEYBIND_VALID(bind))
-      {
-         struct config_bind_key key;
-         config_bind_key_init(&key, "input", sizeof("input") - 1,
-               INPUT_CONFIG_BIND_MAP_GET(id));
-         save_keybind_joykey(conf, &key, bind, false);
-         save_keybind_axis(conf, &key, bind, false);
-      }
+      if (!RETRO_KEYBIND_VALID(&binds[id]))
+         continue;
+      config_bind_key_init(&key, "input", sizeof("input") - 1,
+            INPUT_CONFIG_BIND_MAP_GET(id));
+      save_keybind_joykey(conf, &key, &binds[id], false);
+      save_keybind_axis(conf, &key, &binds[id], false);
    }
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END && valid; i++)
    {
-      unsigned id                      = input_config_bind_order[i];
-      const struct retro_keybind *bind = input_config_bind(user, id);
-      const struct input_bind_label *lbl = input_config_bind_names(user, id);
+      struct config_bind_key key;
+      unsigned id = input_config_bind_order[i];
 
-      if (RETRO_KEYBIND_VALID(bind))
-      {
-         if (lbl->joykey || lbl->joyaxis)
-         {
-            struct config_bind_key key;
-            config_bind_key_init(&key, "input", sizeof("input") - 1,
-                  INPUT_CONFIG_BIND_MAP_GET(id));
-            save_keybind_labels(conf, &key, lbl);
-         }
-         /* written out: the bind is called nothing from here, as each
-          * name was freed once it was saved */
-         input_config_bind_names_drop(user, id);
-      }
+      if (!RETRO_KEYBIND_VALID(&binds[id]))
+         continue;
+      config_bind_key_init(&key, "input", sizeof("input") - 1,
+            INPUT_CONFIG_BIND_MAP_GET(id));
+      save_keybind_profile_labels(conf, &key, &binds[id], dev,
+            input_config_bind(user, id), input_config_bind_names(user, id),
+            input_autoconf_bind(dev, id), input_autoconf_bind_names(dev, id));
    }
 
    /* The profile's own hotkeys: the port's binds never hold them, and a

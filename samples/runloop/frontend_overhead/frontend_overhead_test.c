@@ -7295,6 +7295,150 @@ static void lane_bind_names(void)
             " and the configuration's names are read\n");
 }
 
+/* A controller profile saved for a user with a button of their own: the
+ * file has the user's binds and the profile's where there is none, each
+ * with the name of the button it is on, and the user's binds are what they
+ * were. And a game's options file removed: what the game had is not the
+ * core's from then on. */
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+static bool lane_file_has(const char *path, const char *want)
+{
+   char line[512];
+   bool found = false;
+   FILE *f    = fopen(path, "r");
+   if (!f)
+      return false;
+   while (!found && fgets(line, sizeof(line), f))
+      found = strstr(line, want) != NULL;
+   fclose(f);
+   return found;
+}
+#endif
+
+static void lane_profile_and_options(void)
+{
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+   static const uint8_t ids[6] = {
+      RETRO_DEVICE_ID_JOYPAD_B,    RETRO_DEVICE_ID_JOYPAD_UP,
+      RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
+      RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_A };
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   static const struct retro_variable vars[] = {
+      { "lane_option", "Lane option; on|off" },
+      { NULL, NULL }
+   };
+   core_option_manager_t *was_opts = runloop_st->core_options;
+   core_option_manager_t *opts;
+   const char *core            = runloop_st->system.info.library_name;
+   const unsigned user = 3, port = 5;
+   unsigned had        = failures;
+   unsigned was_index  = settings->uints.input_joypad_index[user];
+   struct retro_keybind own[RARCH_ANALOG_BIND_LIST_END];
+   struct input_bind_label got;
+   char dir[256], path[1024], game[512];
+   char was_dir[PATH_MAX_LENGTH];
+   unsigned i;
+
+   if (!sample_fixture_make(dir, sizeof(dir), "harness_profile"))
+   {
+      CHECK(false, "profile: no directory");
+      return;
+   }
+
+   strlcpy(was_dir, settings->paths.directory_autoconfig, sizeof(was_dir));
+   strlcpy(settings->paths.directory_autoconfig, dir,
+         sizeof(settings->paths.directory_autoconfig));
+   snprintf(path, sizeof(path), "%s/Harness Pad.cfg", dir);
+   settings->uints.input_joypad_index[user] = port;
+   input_config_set_device_name(port, "Harness Pad");
+   input_config_set_device_joypad_driver(port, "test");
+   input_autoconf_binds_none(port);
+   input_autoconf_bind_names_free(port);
+   for (i = 0; i < 6; i++)
+      input_autoconf_bind_edit(port, ids[i])->joykey = (uint16_t)(20 + i);
+   got.joykey  = bn_dup("Circle");
+   got.joyaxis = NULL;
+   input_autoconf_bind_names_take(port, RETRO_DEVICE_ID_JOYPAD_A, &got);
+   got.joykey  = bn_dup("Cross");
+   input_autoconf_bind_names_take(port, RETRO_DEVICE_ID_JOYPAD_B, &got);
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+   {
+      struct retro_keybind *b = input_config_bind_edit(user, i);
+      own[i]      = *b;
+      b->joykey   = NO_BTN;
+      b->joyaxis  = AXIS_NONE;
+      RETRO_KEYBIND_SET_VALID(b, true);
+   }
+   /* the user's A is the button that the profile has for B */
+   input_config_bind_edit(user, RETRO_DEVICE_ID_JOYPAD_A)->joykey = 20;
+
+   CHECK(config_save_autoconf_profile("Harness Pad", user), "profile: not saved");
+   CHECK(   lane_file_has(path, "input_a_btn = \"20\"")
+         && lane_file_has(path, "input_a_btn_label = \"Cross\"")
+         && lane_file_has(path, "input_b_btn = \"20\"")
+         && lane_file_has(path, "input_up_btn = \"21\""),
+         "profile: the file does not have the binds and their names");
+   CHECK(   input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_B)->joykey  == NO_BTN
+         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joykey == NO_BTN
+         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_A)->joykey  == 20,
+         "profile: saving it made the controller's binds the user's own");
+
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+      *input_config_bind_edit(user, i) = own[i];
+   input_autoconf_binds_none(port);
+   input_autoconf_bind_names_free(port);
+   input_config_set_device_name(port, NULL);
+   settings->uints.input_joypad_index[user] = was_index;
+   strlcpy(settings->paths.directory_autoconfig, was_dir,
+         sizeof(settings->paths.directory_autoconfig));
+   binds_written_by_a_lane();
+
+   snprintf(game, sizeof(game), "%s/game.opt", dir);
+   opts = core_option_manager_new_vars(game, "", vars);
+   if (opts && opts->size && opts->opts[0].num_values > 1 && core && *core)
+   {
+      bool was_global  = settings->bools.global_core_options;
+      size_t other     = opts->opts[0].default_index ? 0 : 1;
+      FILE *f;
+      strlcpy(was_dir, settings->paths.directory_menu_config, sizeof(was_dir));
+      runloop_st->core_options = opts;
+      strlcpy(settings->paths.directory_menu_config, dir,
+            sizeof(settings->paths.directory_menu_config));
+      settings->bools.global_core_options = false;
+      if ((f = fopen(game, "w")))
+         fclose(f);
+      path_set(RARCH_PATH_CORE_OPTIONS, game);
+      runloop_st->flags    |= RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE;
+      opts->opts[0].index   = other;
+
+      CHECK(!core_options_remove_override(false) && opts->opts[0].index == other,
+            "options: a folder's file that is not in use was removed");
+      CHECK(core_options_remove_override(true), "options: the file was not removed");
+      CHECK(opts->opts[0].index == opts->opts[0].default_index,
+            "options: the game's value is still there without its file");
+      core_options_flush();
+      snprintf(path, sizeof(path), "%s/%s/%s.opt", dir, core, core);
+      CHECK(lane_file_has(path, opts->opts[0].vals[opts->opts[0].default_index].value),
+            "options: the game's value was saved as the core's");
+
+      runloop_st->core_options = was_opts;
+      settings->bools.global_core_options = was_global;
+      strlcpy(settings->paths.directory_menu_config, was_dir,
+            sizeof(settings->paths.directory_menu_config));
+   }
+   else
+      CHECK(false, "options: none were made");
+   if (opts)
+      core_option_manager_free(opts);
+
+   if (failures == had)
+      printf("[pass] profile and options: a saved controller profile leaves"
+            " the user's binds alone and names each button; a game's options"
+            " go with its file\n");
+#endif
+}
+
 /* A bind's setting in the menu says whose bind it is and which; it
  * used to hold the address the bind was stored at, taken when the
  * menu's settings were made, and so did a capture, from the frame it
@@ -19298,6 +19442,7 @@ int main(int argc, char *argv[])
       lane_save_minimal_binds();
       lane_override_sparse();
       lane_bind_names();
+      lane_profile_and_options();
       lane_binds_shared_rows();
       lane_entries();
       lane_keys_let_go();
