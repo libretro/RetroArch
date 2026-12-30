@@ -3392,6 +3392,21 @@ static void check_home_game_context(ozone_handle_t *ozone)
             && ozone_grid_hit(h, 400, h->browser.zoom_y) == OZ_GRID_ZOOM
             && ozone_grid_hit(h, 640, h->browser.zoom_y) == OZ_GRID_SORT,
             "All Games toolbar targets follow their values");
+      h->return_depth = 2;
+      h->page_start = 18;
+      h->tile = 13;
+      h->active = false;
+      ozone->depth = 2;
+      ozone_home_suspend(h);
+      ozone_home_restore_game(ozone);
+      CHECK(!h->active && h->return_depth == 2 && h->grid && h->browser.filter,
+            "Quick Menu keeps the launching grid suspended");
+      ozone->depth = 1;
+      ozone_home_restore_game(ozone);
+      CHECK(h->active && h->grid && h->browser.filter && !h->return_depth
+            && !h->context.count && h->page_start == 18 && h->tile == 13,
+            "Back from gameplay restores the scrolled Favorites grid directly");
+      h->page_start = h->tile = 0;
       h->browser.focus = OZ_GRID_FILTER;
       ozone_grid_input(ozone, MENU_ACTION_RIGHT);
       CHECK(h->browser.focus == OZ_GRID_SORT, "Right moves from filter to sort");

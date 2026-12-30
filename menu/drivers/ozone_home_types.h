@@ -95,6 +95,7 @@ typedef struct ozone_home
    unsigned pending_tab;
    unsigned return_count;
    int return_depth;
+   bool grid_game_running;
    enum msg_hash_enums pending_action;
    ozone_home_context_t context;
    unsigned page_start, total, page_size, saved_tile;

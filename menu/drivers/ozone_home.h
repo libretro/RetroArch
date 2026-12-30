@@ -216,15 +216,26 @@ static void ozone_home_clear(ozone_home_t *h)
 {
    /* Returning from the native manager rebuilds the playlist tiles. */
    bool lists = h->grid && h->browser.lists;
-   if (h->return_count)
+   if (h->return_depth)
       h->grid = false;
    h->return_count = h->return_depth = 0;
+   h->grid_game_running = false;
    h->context.count = 0;
    h->dock_press_time = 0;
    if (h->collection)
       ozone_home_leave_collection(h);
    ozone_home_clear_view(h);
    h->browser.lists = lists;
+}
+
+/* The grid owns its catalog. Release GPU resources across a game
+ * switch, but retain the selection and filters until Quick Menu closes. */
+static void ozone_home_suspend(ozone_home_t *h)
+{
+   if (h->return_depth && h->grid && !h->return_count)
+      ozone_home_clear_covers(h);
+   else
+      ozone_home_clear(h);
 }
 
 static bool ozone_catalog_budget(void *data)
@@ -240,8 +251,10 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
    retro_time_t deadline;
    if (!c)
    {
-      if (!ozone->horizontal_list.size)
-         return history;
+      /* History is reordered on launch. Keep its original display order
+       * even when there are no other playlists to merge. */
+      if (!ozone->horizontal_list.size && !history)
+         return NULL;
       c = (ozone_home_catalog_t*)calloc(1, sizeof(*c));
       if (!c)
          return history;
@@ -966,7 +979,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    struct image_png_batch png_batch;
    bool initial = !h->active;
    /* The native action temporarily owns the screen, not the grid. */
-   if (h->return_count && !settings->uints.menu_ozone_main_menu_layout
+   if (h->return_depth && !settings->uints.menu_ozone_main_menu_layout
          && ozone->categories_selection_ptr == h->pending_tab)
       return;
    /* Entering the Main Menu tab from the sidebar opens its list.
@@ -1287,7 +1300,7 @@ static void ozone_home_restore_game(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
    struct menu_state *menu = menu_state_get_ptr();
-   if (!h->return_count || ozone->depth >= h->return_depth)
+   if (!h->return_depth || ozone->depth >= h->return_depth)
       return;
    if (ozone->depth == 2)
       menu_entries_pop_stack(&menu->selection_ptr, 0, false);
@@ -1296,6 +1309,7 @@ static void ozone_home_restore_game(ozone_handle_t *ozone)
    ozone->categories_active_idx_old = ozone->categories_selection_ptr;
    h->context.count = h->return_count;
    h->return_count = h->return_depth = 0;
+   h->grid_game_running = false;
    h->context.pointer = h->pointer_pos = ozone->pointer.pos;
    h->context.press = h->press = -1;
    h->active = true;
@@ -1364,7 +1378,7 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
       int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
       if (!ret && (id == OZ_HOME_RECENT || id == OZ_HOME_RESUME))
          ret = ozone_home_native_action(ozone, action);
-      if (ozone->home.return_count)
+      if (ozone->home.return_depth)
          ozone_home_restore_game(ozone);
       return ret;
    }
@@ -1494,7 +1508,27 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
       ozone_home_catalog_t *c = h->catalog;
       while (source <= c->tabs && row >= c->ends[source])
          source++;
-      if (source)
+      if (!source)
+      {
+         /* A previous launch may have moved this or another entry.
+          * Match the core too, since History permits duplicate paths. */
+         const struct playlist_entry *saved = NULL;
+         playlist_t *history = g_defaults.content_history;
+         playlist_get_index(c->view, row, &saved);
+         if (!history || !saved)
+            return 0;
+         for (row = 0; row < playlist_size(history); row++)
+         {
+            const struct playlist_entry *e = NULL;
+            playlist_get_index(history, row, &e);
+            if (e && string_is_equal(e->path, saved->path)
+                  && string_is_equal(e->core_path, saved->core_path))
+               break;
+         }
+         if (row == playlist_size(history))
+            return 0;
+      }
+      else
       {
          const struct playlist_entry *e = NULL;
          playlist_get_index(c->view, row, &e);
@@ -1513,7 +1547,13 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
       return 0;
    }
    h->active = false;
-   if (id == OZ_HOME_RECENT && h->context.count && action != MENU_ENUM_LABEL_RUN)
+   if (id == OZ_HOME_RECENT && h->grid && action == MENU_ENUM_LABEL_RUN)
+   {
+      /* Back from Quick Menu returns directly to the launching grid. */
+      h->return_depth = 2;
+      h->context.count = 0;
+   }
+   else if (id == OZ_HOME_RECENT && h->context.count && action != MENU_ENUM_LABEL_RUN)
    {
       h->return_count = h->context.count;
       /* Only Show More exposes the native list. Other actions may
@@ -1523,7 +1563,7 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
    }
    else
       ozone_home_clear(h);
-   if (h->grid && !h->return_count)
+   if (h->grid && !h->return_depth)
    {
       h->grid = false;
       h->tile = h->saved_tile;

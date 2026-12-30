@@ -12896,7 +12896,7 @@ static int ozone_menu_entry_action(
          else if (ozone->depth == 2 && !playlist_init_cached_pending())
             return ozone_home_manager_ready(ozone);
       }
-      else if (ozone->home.return_count && action != MENU_ACTION_NOOP
+      else if (ozone->home.return_depth && action != MENU_ACTION_NOOP
             && ozone->depth == 1 && !settings->uints.menu_ozone_main_menu_layout
             && ozone->categories_selection_ptr == ozone->home.pending_tab)
       {
@@ -13039,7 +13039,7 @@ static int ozone_menu_entry_action(
             && !ozone_is_current_entry_settings(new_selection);
       int result = generic_menu_entry_action(userdata, entry_ptr,
             new_selection, new_action);
-      if (ozone->home.return_count && !ozone->home.pending_path)
+      if (ozone->home.return_depth && !ozone->home.pending_path)
          ozone_home_restore_game(ozone);
       if (check_right && menu_st->selection_ptr == new_selection && ozone->home.panes.width)
          ozone_start_cursor_wiggle(ozone, MENU_ACTION_RIGHT);
@@ -14247,7 +14247,7 @@ static void ozone_context_destroy(void *data)
    ozone->more_count = 0;
 
    ozone_home_cancel_pending(&ozone->home);
-   ozone_home_clear(&ozone->home);
+   ozone_home_suspend(&ozone->home);
    ozone->home.active = false;
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, ozone_frame() may be mid-render on
@@ -14933,6 +14933,19 @@ static void ozone_render(void *data,
             ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
          else
             ozone->flags |=  (OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
+      }
+   }
+
+   /* Closing content can replace Quick Menu with the hidden launch
+    * list after the running flag changes. Wait for the switch to settle. */
+   if (ozone->home.grid && ozone->home.return_depth && !ozone->home.return_count)
+   {
+      if (runloop_content_loaded())
+         ozone->home.grid_game_running = true;
+      else if (ozone->home.grid_game_running && !runloop_is_content_switching())
+      {
+         ozone->home.return_depth = 3;
+         ozone_home_restore_game(ozone);
       }
    }
 
@@ -18281,7 +18294,7 @@ static void ozone_populate_entries(
       return;
 
    ozone->home.active = false;
-   if (!ozone->home.return_count)
+   if (!ozone->home.return_depth)
       ozone_home_clear(&ozone->home);
    if (ozone->core_icons_pending)
    {
@@ -18665,7 +18678,7 @@ static void ozone_toggle(void *userdata, bool menu_on)
 
    ozone->home.active = false;
    ozone_home_cancel_pending(&ozone->home);
-   ozone_home_clear(&ozone->home);
+   ozone_home_suspend(&ozone->home);
    if (menu_on && ozone->omarchy_active)
       ozone_omarchy_reload();
 
