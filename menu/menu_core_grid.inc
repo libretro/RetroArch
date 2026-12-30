@@ -320,8 +320,13 @@ static enum menu_action core_grid_input(struct menu_state *st,
    }
    if (grid)
    {
-      int x = VIDEO_POS_X(hw->pos);
-      int y = VIDEO_POS_Y(hw->pos);
+      /* Android can clear the contact slot on lift. Hit-test a touch
+       * release at the last down sample, before updating pointer. */
+      uint32_t pos = core_grid.pressed && !pressed
+            && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+            ? core_grid.pointer : hw->pos;
+      int x = VIDEO_POS_X(pos);
+      int y = VIDEO_POS_Y(pos);
       bool hover = st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != core_grid.pointer && action == MENU_ACTION_NOOP;
       bool wheel_up = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_UP);
