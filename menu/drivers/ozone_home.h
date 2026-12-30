@@ -605,6 +605,10 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
       b->source_w = w * ((int)sidebar + 1) / 20;
    if (!b->source_w && b->focus == OZ_GRID_SOURCES)
       b->focus = OZ_GRID_TILES;
+#ifdef HAVE_HOME_PLACEMENT
+   if (!b->lists && menu_grid_placement_active())
+      menu_grid_placement_sidebar(b->source_w);
+#endif
    reserved = b->source_w;
    pitch = MIN((w - reserved - 4 * gap) / cols,
          (b->bottom - h->top) / (rows + 0.2f));

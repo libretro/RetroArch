@@ -1,7 +1,15 @@
 /* One byte per control, plus the screen and keyboard focus. Publish a
  * single snapshot for the render thread. History excludes focus. */
 static unsigned grid_screen, grid_focus;
-static bool grid_list;
+static bool grid_list, grid_resizing;
+static int grid_grab_offset, grid_grab_x;
+static retro_atomic_int_t grid_sidebar_edge;
+
+/* Auto width depends on Ozone's header height and available sources. */
+void menu_grid_placement_sidebar(int width)
+{
+   retro_atomic_store_release_int(&grid_sidebar_edge, width);
+}
 
 static unsigned grid_field(unsigned column, bool list)
 {
@@ -65,6 +73,8 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    unsigned i;
    if (config_get_ptr()->bools.kiosk_mode_enable || screen > MENU_LAYOUT_LOAD)
       return;
+   grid_resizing = false;
+   menu_grid_placement_sidebar(0);
    grid_screen = screen;
    grid_list = screen >= MENU_LAYOUT_DOWNLOADER && focus == 2;
    grid_focus = 0;
@@ -90,11 +100,46 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       if (down)
          return;
    }
+   if (grid_resizing)
+   {
+      if (action == MENU_ACTION_CANCEL)
+         grid_resizing = false;
+      else
+      {
+         if (!down)
+         {
+            grid_resizing = false;
+            widget_history_record(WIDGET_GRID_TARGET);
+         }
+         else if (w >= 8 && VIDEO_POS_X(pos) != grid_grab_x)
+         {
+            int edge = VIDEO_POS_X(pos) - grid_grab_offset;
+            int value = (edge * 20 + w / 2) / w - 1;
+            grid_grab_x = VIDEO_POS_X(pos);
+            value = MAX(2, MIN(grid_field_limit(grid_screen, 2), value));
+            grid_values = (grid_values & 0xffff) | (value << 16);
+            grid_placement_publish();
+         }
+         return;
+      }
+   }
    if (action != MENU_ACTION_CANCEL && down)
    {
       int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
       if (widget_dragging || w < 8)
          return;
+      if (grid_screen == MENU_LAYOUT_GAMES && grid_focus == 2 &&
+            y >= 2 * bar && y < h - bar)
+      {
+         int edge = retro_atomic_load_acquire_int(&grid_sidebar_edge);
+         if (edge > 0 && abs(x - edge) <= MAX(8, bar / 4))
+         {
+            grid_grab_x = x;
+            grid_grab_offset = x - edge;
+            grid_resizing = true;
+            return;
+         }
+      }
       widget_dragging = true;
       if (y < bar)
          action = x < w/4 ? MENU_ACTION_CANCEL : x < w/2 ? MENU_ACTION_SCROLL_UP
@@ -106,8 +151,15 @@ static void grid_placement_input(enum menu_action action, int w, int h,
             action = MENU_ACTION_START;
          else
          {
+            unsigned local = x * count % area;
             grid_focus = x * count / area;
-            action = x * count % area < (unsigned)area / 2
+            if (grid_focus == 2 && local >= (unsigned)area / 6 &&
+                  local < (unsigned)area * 5 / 6)
+            {
+               grid_placement_publish();
+               return;
+            }
+            action = local < (unsigned)area / 2
                   ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT;
          }
       }
@@ -180,6 +232,17 @@ static void grid_placement_draw(void *ctx, unsigned dims,
    int area = w * 7 / 8, i;
    bool core = screen >= MENU_LAYOUT_DOWNLOADER;
    int size = MAX(1, MIN(bar / 2, area / (count * 16)));
+   if (screen == MENU_LAYOUT_GAMES && ((snapshot >> 26) & 3) == 2)
+   {
+      int edge = retro_atomic_load_acquire_int(&grid_sidebar_edge);
+      int grip = MAX(2, bar / 12);
+      int y = VIDEO_SCALE_H(dims) / 2;
+      if (edge > grip && edge + grip < w && y > 3 * bar)
+      {
+         rect(ctx, dims, edge - grip, y - bar / 2, 2 * grip, bar, 0xff48d8cc);
+         rect(ctx, dims, edge - grip / 2, y - bar / 4, grip, bar / 2, 0xff203a4c);
+      }
+   }
    rect(ctx, dims, 0, bar, w, bar, 0xff203a4c);
    for (i = 0; i < count; i++)
    {
