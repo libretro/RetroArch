@@ -134,6 +134,7 @@ jobs:
             rtmp_connect_select_test
             rtmp_resolve_test
             rtmp_resolve_native_test
+            mtp_server_test
             rslc_test
             rslc_build_test
             rslc_ext_test
