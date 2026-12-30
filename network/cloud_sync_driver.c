@@ -69,6 +69,8 @@ const cloud_sync_driver_t *cloud_sync_drivers[] = {
 };
 
 static cloud_sync_driver_state_t cloud_sync_driver_st = {0};
+/* The sync's own, whichever is selected while it runs */
+static const cloud_sync_driver_t *cloud_sync_captured;
 
 cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void)
 {
@@ -487,6 +489,7 @@ bool cloud_sync_wait(unsigned ms)
 void cloud_sync_capture(void)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   cloud_sync_captured               = driver;
    if (driver && driver->cloud_sync_capture)
       driver->cloud_sync_capture();
 }
@@ -813,7 +816,7 @@ void cloud_sync_deinit(unsigned timeout_ms)
 
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_begin)
       return false;
    cloud_sync_held_drop();
@@ -832,7 +835,7 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 bool cloud_sync_end(cloud_sync_complete_handler_t cb,
       void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_end)
       return false;
 #ifdef CLOUD_SYNC_ASYNC
@@ -845,13 +848,13 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb,
 
 bool cloud_sync_finds(void)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    return driver && (driver->flags & CLOUD_SYNC_DRIVER_FLG_FINDS);
 }
 
 int cloud_sync_transfers(void)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    return driver && driver->transfers ? (int)driver->transfers : 5;
 }
 
@@ -883,7 +886,7 @@ bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_read)
       return false;
    version = cloud_sync_version_for(driver, version, true, true);
@@ -902,7 +905,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_update)
       return false;
    version = cloud_sync_version_for(driver, version, false, true);
@@ -920,7 +923,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
 bool cloud_sync_list(const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_list)
       return false;
 #ifdef CLOUD_SYNC_ASYNC
@@ -937,7 +940,7 @@ bool cloud_sync_list(const char *file,
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   const cloud_sync_driver_t *driver = cloud_sync_captured;
    if (!driver || !driver->cloud_sync_free)
       return false;
    version = cloud_sync_version_for(driver, version, false, false);
