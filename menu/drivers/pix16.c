@@ -9465,21 +9465,18 @@ static bool pix16_pause_row_enabled(const pix16_t *pix, unsigned row)
 }
 
 /* Name of the running game: its playlist label when it was started from
- * a playlist (History's newest entry), else the file name */
-static void pix16_pause_title(char *out, size_t len)
+ * a playlist (History's newest entry), else the file name.
+ * Borrow History and message strings for this draw. Only the file name needs writable storage. */
+static const char *pix16_pause_title(char *out, size_t len)
 {
    const char *content = path_get(RARCH_PATH_CONTENT);
-   out[0] = '\0';
    if (g_defaults.content_history && playlist_size(g_defaults.content_history) > 0)
    {
       const struct playlist_entry *e = NULL;
       playlist_get_index(g_defaults.content_history, 0, &e);
       if (     e && !string_is_empty(e->label) && !string_is_empty(content)
             && string_is_equal(e->path, content))
-      {
-         strlcpy(out, e->label, len);
-         return;
-      }
+         return e->label;
    }
    if (!string_is_empty(content))
    {
@@ -9488,9 +9485,10 @@ static void pix16_pause_title(char *out, size_t len)
       if ((hash = strchr(out, '#')))
          *hash = '\0';
       path_remove_extension(out);
+      if (*out)
+         return out;
    }
-   if (!*out)
-      strlcpy(out, pix16_msg(MSG_PIX16_PAUSED), len);
+   return pix16_msg(MSG_PIX16_PAUSED);
 }
 
 #ifndef RARCH_MOBILE
@@ -9639,11 +9637,12 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE,
       MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS
    };
-   char shaders[96];
+   bool can_load;
    const char *text[PIX16_QM_ROWS];
    char title[NAME_MAX_LENGTH];
-   char slot_txt[64], slot_max[64];
-   int slot_w;
+   char slot_buf[64];
+   const char *slot_txt = pix16_msg(MSG_PIX16_AUTO);
+   int slot_w, auto_w;
    int w = PIX16_QM_W;
    unsigned rows = pix16_pause_row_enabled(pix, PIX16_QM_SHADERS)
          ? PIX16_QM_ROWS : PIX16_QM_SHADERS;
@@ -9655,31 +9654,27 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    pix16_clear_hits(pix);
    if (!pix->qm_slot_valid)
       pix16_pause_refresh_slot(pix);
-   if (!pix16_pause_row_enabled(pix, pix->qm_sel))
+   can_load = pix16_pause_row_enabled(pix, PIX16_QM_LOAD);
+   if (pix->qm_sel >= rows || (pix->qm_sel == PIX16_QM_LOAD && !can_load))
       pix->qm_sel = PIX16_QM_RESUME;
-
-   if (pix->qm_slot == -1)
-      strlcpy(slot_txt, pix16_msg(MSG_PIX16_AUTO), sizeof(slot_txt));
-   else
-      snprintf(slot_txt, sizeof(slot_txt), pix16_msg(MSG_PIX16_SLOT), pix->qm_slot);
-
-   for (k = 0; k < PIX16_QM_ROWS; k++)
-      text[k] = pix16_msg(labels[k]);
-   /* RetroArch's own word, in capitals like the other rows */
-   strlcpy(shaders, text[PIX16_QM_SHADERS], sizeof(shaders));
-   pix16_utf8_upper(shaders);
-   text[PIX16_QM_SHADERS] = shaders;
 
    /* wide enough for the longest translated row; the slot tag's
     * widest form is reserved so a new save state keeps the width */
-   snprintf(slot_max, sizeof(slot_max), pix16_msg(MSG_PIX16_SLOT), 99);
-   slot_w = pix16_text_w(slot_max);
-   if (pix16_text_w(pix16_msg(MSG_PIX16_AUTO)) > slot_w)
-      slot_w = pix16_text_w(pix16_msg(MSG_PIX16_AUTO));
+   snprintf(slot_buf, sizeof(slot_buf), pix16_msg(MSG_PIX16_SLOT), 99);
+   slot_w = pix16_text_w(slot_buf);
+   auto_w = pix16_text_w(slot_txt);
+   if (auto_w > slot_w)
+      slot_w = auto_w;
+   if (can_load && pix->qm_slot != -1)
+   {
+      snprintf(slot_buf, sizeof(slot_buf), pix16_msg(MSG_PIX16_SLOT), pix->qm_slot);
+      slot_txt = slot_buf;
+   }
    for (k = 0; k < rows; k++)
    {
-      int rw = 42 + (int)pix16_strlen_glyphs(text[k])
-            * PIX16_GLYPH_W;
+      int rw;
+      text[k] = pix16_msg(labels[k]);
+      rw = 42 + (int)pix16_strlen_glyphs(text[k]) * PIX16_GLYPH_W;
       if (k == PIX16_QM_LOAD)
          rw += slot_w + 2 * PIX16_GLYPH_W;
       if (rw > w)
@@ -9701,9 +9696,9 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       pix16_fill(pix, x, y, w, 2, pix->colors[PIX16_C_RED]);
    }
 
-   pix16_pause_title(title, sizeof(title));
    pix->text_shadow = jrpg;
-   pix16_text_ticker(pix, x + 12, y + 10, title,
+   pix16_text_ticker(pix, x + 12, y + 10,
+         pix16_pause_title(title, sizeof(title)),
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W), true);
 
@@ -9711,13 +9706,15 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    {
       int ty      = y + 30 + (int)k * PIX16_QM_ROW_H + 4;
       bool sel    = (k == pix->qm_sel);
-      bool on     = pix16_pause_row_enabled(pix, k);
+      bool on     = k != PIX16_QM_LOAD || can_load;
       uint16_t c  = !on ? (jrpg ? pix->colors[PIX16_C_J_DIM] : pix->colors[PIX16_C_TEXT_DIM])
                   : jrpg ? pix->colors[PIX16_C_J_TEXT]
                   : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]);
       if (on) pix16_hit_add(pix, x + 6, ty - 4, w - 12, PIX16_QM_ROW_H, PIX16_HIT_PAUSE, k);
+      pix->text_upper = k == PIX16_QM_SHADERS;
       pix16_text_fit(pix, x + 30, ty, text[k], c,
             (size_t)((w - 42) / PIX16_GLYPH_W));
+      pix->text_upper = false;
       if (k == PIX16_QM_LOAD && on)
          pix16_text(pix, x + w - 12 - pix16_text_w(slot_txt), ty,
                slot_txt, jrpg ? pix->colors[PIX16_C_J_VALUE] : pix->colors[PIX16_C_VALUE],
