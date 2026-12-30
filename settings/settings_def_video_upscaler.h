@@ -9,9 +9,9 @@
 #if defined(HAVE_TEMPORAL_UPSCALER) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_UINT(video_temporal_upscaler, VIDEO_TEMPORAL_UPSCALER,
       "video_temporal_upscaler",
-      DEFAULT_VIDEO_TEMPORAL_UPSCALER, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_REINIT, 0, 3, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_video_temporal_upscaler,
+      DEFAULT_VIDEO_TEMPORAL_UPSCALER, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_REINIT, 0, VIDEO_TEMPORAL_UPSCALER_OFFERED, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_video_temporal_upscaler,
       "Temporal Upscaler",
-      "Upscale hardware-rendered content with a temporal upscaler on the Vulkan and Direct3D 12 drivers, from the depth and motion vectors the core exports; cores that export none are shown as they are. Each runs on its vendor's library, not bundled: DLSS needs the DLSS runtime in the DLSS Directory and an NVIDIA driver; FSR the FidelityFX SDK's library in the FSR Directory (FSR 4 on the GPUs that have it, else FSR 3.1); XeSS libxess in the XeSS Directory, on any GPU. See System Information for status.")
+      "Upscale hardware-rendered content with a temporal upscaler on the Vulkan, Direct3D 12 and Metal drivers, from the depth and motion vectors the core exports; cores that export none are shown as they are. MetalFX is the Metal driver's, and part of macOS 13 and iOS 16. The others run on their vendor's library, not bundled: DLSS needs the DLSS runtime in the DLSS Directory and an NVIDIA driver; FSR the FidelityFX SDK's library in the FSR Directory (FSR 4 on the GPUs that have it, else FSR 3.1); XeSS libxess in the XeSS Directory, on any GPU. See System Information for status.")
 S_UINT(video_temporal_upscaler_quality, VIDEO_TEMPORAL_UPSCALER_QUALITY,
       "video_temporal_upscaler_quality",
       DEFAULT_VIDEO_TEMPORAL_UPSCALER_QUALITY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 5, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_video_temporal_upscaler_quality,

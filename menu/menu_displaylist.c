@@ -16861,6 +16861,15 @@ unsigned menu_displaylist_build_list(
                      count += menu_displaylist_add_setting(list, settings,
                            MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY, PARSE_ONLY_DIR, false);
                   }
+                  /* MetalFX alone, which is the system's and sharpens nothing */
+                  else if (string_is_equal(ident, "metal"))
+                  {
+                     count += menu_displaylist_add_setting(list, settings,
+                           MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER, PARSE_ONLY_UINT, false);
+                     if (settings->uints.video_temporal_upscaler)
+                        count += menu_displaylist_add_setting(list, settings,
+                              MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY, PARSE_ONLY_UINT, false);
+                  }
                }
 #endif
 #if defined(RARCH_MOBILE)

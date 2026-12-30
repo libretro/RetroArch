@@ -401,6 +401,7 @@ const char *video_upscaler_name(enum video_temporal_upscaler kind)
       case VIDEO_TEMPORAL_UPSCALER_DLSS: return "DLSS";
       case VIDEO_TEMPORAL_UPSCALER_FSR:  return "FSR";
       case VIDEO_TEMPORAL_UPSCALER_XESS: return "XeSS";
+      case VIDEO_TEMPORAL_UPSCALER_METALFX: return "MetalFX";
       default:                           break;
    }
    return "Off";
@@ -621,6 +622,12 @@ unsigned video_upscaler_probe(enum video_temporal_upscaler kind)
          if (xess_lib_get(dir))
             found |= VIDEO_UPSCALER_FOUND_LIBRARY;
          break;
+#ifdef HAVE_METAL
+      case VIDEO_TEMPORAL_UPSCALER_METALFX:
+         if (video_upscaler_metalfx_present())
+            found |= VIDEO_UPSCALER_READY;
+         break;
+#endif
       default:
          break;
    }
@@ -681,6 +688,11 @@ size_t video_upscaler_status_string(char *s, size_t len)
          _len += strlcpy(s + _len, (found & VIDEO_UPSCALER_FOUND_RUNTIME)
                ? " (XeSS library: found)" : " (XeSS library: not in XeSS Directory)",
                len - _len);
+         break;
+      case VIDEO_TEMPORAL_UPSCALER_METALFX:
+         found = video_upscaler_probe(VIDEO_TEMPORAL_UPSCALER_METALFX);
+         _len += strlcpy(s + _len, (found & VIDEO_UPSCALER_FOUND_LIBRARY)
+               ? " (found)" : " (not on this system)", len - _len);
          break;
       default:
          break;

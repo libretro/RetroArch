@@ -112,3 +112,9 @@ public handle. The handle and setup-owned pipeline are released before GPU
 execution. Each readback is compared with its own cropped reference after
 bounded test-only completion, including reads of replaced images. This adds
 no production frame-path waits or readbacks.
+
+`upscaler_mock.m` runs the driver's temporal upscaler (`METAL_FX` in
+metal.m) on a MetalFX that notes what it is told: the sizes it asks a core
+for, inputs lent or cut to size, when a scaler is made again and when its
+history starts over, frames drawn again or without inputs, formats there is
+no scaler for, and that nothing stays retained. MetalFX itself is not run.

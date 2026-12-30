@@ -10845,6 +10845,9 @@ static size_t setting_get_string_representation_uint_video_temporal_upscaler(
          case VIDEO_TEMPORAL_UPSCALER_XESS:
             return setting_copy_message(
                   MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_XESS, s, len);
+         case VIDEO_TEMPORAL_UPSCALER_METALFX:
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_METALFX, s, len);
          default:
             break;
       }

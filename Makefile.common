@@ -2203,9 +2203,9 @@ endif
 
 # Temporal Upscaler: DLSS Super Resolution through NGX, FSR through the
 # FidelityFX API and XeSS, each loaded at run time, for the Vulkan and
-# Direct3D 12 drivers
-ifneq ($(findstring 1,$(HAVE_VULKAN) $(HAVE_D3D12)),)
-   ifneq ($(findstring Win32,$(OS))$(findstring Linux,$(OS)),)
+# Direct3D 12 drivers, and the system's MetalFX for the Metal driver
+ifneq ($(findstring 1,$(HAVE_VULKAN) $(HAVE_D3D12) $(HAVE_METAL)),)
+   ifneq ($(findstring Win32,$(OS))$(findstring Linux,$(OS))$(filter 1,$(HAVE_METAL)),)
       DEFINES += -DHAVE_TEMPORAL_UPSCALER
       OBJ += gfx/video_upscaler.o \
              gfx/common/ffx_common.o \

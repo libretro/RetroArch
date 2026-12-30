@@ -3933,6 +3933,10 @@ struct retro_vr_controller_poses
  *   or VK_IMAGE_LAYOUT_GENERAL); created with VK_IMAGE_USAGE_SAMPLED_BIT.
  * - Direct3D 12: image is the ID3D12Resource *, view 0, format the
  *   DXGI_FORMAT, state the D3D12_RESOURCE_STATES it is in.
+ * - Metal: image is the id<MTLTexture>, a 2D texture of one sample with
+ *   MTLTextureUsageShaderRead on the interface's device, view 0, format
+ *   the MTLPixelFormat, state 0. What fills it is committed on the
+ *   interface's command queue before retro_video_refresh_t is called.
  * image 0 is no image.
  */
 struct retro_hw_upscaler_image

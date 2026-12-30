@@ -68,6 +68,10 @@
 #include "../video_thread_wrapper.h"
 #endif
 #include "../video_thread_hw_fence.h"
+#ifdef HAVE_TEMPORAL_UPSCALER
+#include <dlfcn.h>
+#include "../video_upscaler.h"
+#endif
 
 #include "metal.h"
 #include "../common/hdr_readback.h"
@@ -6602,6 +6606,8 @@ static void metal_views_render(metal_views_t *vs,
 - (void)setCoreTexture:(id<MTLTexture>)texture;
 - (void)installCoreTexture:(id<MTLTexture>)texture;
 - (unsigned)coreSyncIndex;
+- (void)startUpscaler;
+- (void)stopUpscaler;
 @end
 
 /* METAL_HW_CORE_BEGIN */
@@ -6708,6 +6714,474 @@ static void metal_hw_driver_down(bool keep)
 }
 /* METAL_HW_CORE_END */
 
+/* METAL_FX_BEGIN */
+#ifdef HAVE_TEMPORAL_UPSCALER
+#pragma mark - the temporal upscaler
+
+/* MetalFX's temporal scaler (macOS 13, iOS 16). Declared here rather than
+ * taken from the SDK, and the framework opened at run time, so the driver
+ * builds against any SDK and runs where there is none. */
+@protocol MetalFXTemporalDescriptor <NSObject>
++ (BOOL)supportsDevice:(id<MTLDevice>)device;
++ (float)supportedInputContentMinScaleForDevice:(id<MTLDevice>)device;
++ (float)supportedInputContentMaxScaleForDevice:(id<MTLDevice>)device;
+- (id)newTemporalScalerWithDevice:(id<MTLDevice>)device;
+- (void)setColorTextureFormat:(MTLPixelFormat)format;
+- (void)setDepthTextureFormat:(MTLPixelFormat)format;
+- (void)setMotionTextureFormat:(MTLPixelFormat)format;
+- (void)setOutputTextureFormat:(MTLPixelFormat)format;
+- (void)setInputWidth:(NSUInteger)width;
+- (void)setInputHeight:(NSUInteger)height;
+- (void)setOutputWidth:(NSUInteger)width;
+- (void)setOutputHeight:(NSUInteger)height;
+- (void)setAutoExposureEnabled:(BOOL)enabled;
+/* later than the rest: asked for before they are called */
+- (void)setJitteredMotionVectorsEnabled:(BOOL)enabled;
+- (void)setOutputResolutionMotionVectorsEnabled:(BOOL)enabled;
+- (void)setReactiveMaskTextureEnabled:(BOOL)enabled;
+- (void)setReactiveMaskTextureFormat:(MTLPixelFormat)format;
+@end
+
+@protocol MetalFXTemporalScaler <NSObject>
+- (MTLTextureUsage)colorTextureUsage;
+- (MTLTextureUsage)depthTextureUsage;
+- (MTLTextureUsage)motionTextureUsage;
+- (MTLTextureUsage)outputTextureUsage;
+- (void)setColorTexture:(id<MTLTexture>)texture;
+- (void)setDepthTexture:(id<MTLTexture>)texture;
+- (void)setMotionTexture:(id<MTLTexture>)texture;
+- (void)setExposureTexture:(id<MTLTexture>)texture;
+- (void)setOutputTexture:(id<MTLTexture>)texture;
+- (void)setInputContentWidth:(NSUInteger)width;
+- (void)setInputContentHeight:(NSUInteger)height;
+- (void)setJitterOffsetX:(float)x;
+- (void)setJitterOffsetY:(float)y;
+- (void)setMotionVectorScaleX:(float)x;
+- (void)setMotionVectorScaleY:(float)y;
+- (void)setReset:(BOOL)reset;
+- (void)setDepthReversed:(BOOL)reversed;
+- (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)buffer;
+/* later than the rest */
+- (void)setPreExposure:(float)exposure;
+- (MTLTextureUsage)reactiveTextureUsage;
+- (void)setReactiveMaskTexture:(id<MTLTexture>)texture;
+@end
+
+/* What a scaler is made for: another one is made where any of it differs */
+typedef struct
+{
+   MTLPixelFormat color;
+   MTLPixelFormat depth;
+   MTLPixelFormat motion;
+   MTLPixelFormat mask;       /* MTLPixelFormatInvalid for none */
+   unsigned       in_dims;    /* VIDEO_SCALE_PACK, as the next */
+   unsigned       out_dims;
+   unsigned       flags;      /* METAL_FX_* */
+} metal_fx_key_t;
+
+#define METAL_FX_AUTO_EXPOSURE (1u << 0)
+#define METAL_FX_MV_JITTERED   (1u << 1)
+#define METAL_FX_MV_OUTPUT_RES (1u << 2)
+
+/* An input whose texture is not the size the scaler takes goes through a
+ * texture that is */
+enum metal_fx_input
+{
+   METAL_FX_COLOR = 0,
+   METAL_FX_DEPTH,
+   METAL_FX_MOTION,
+   METAL_FX_MASK,
+   METAL_FX_INPUTS
+};
+
+typedef struct
+{
+   __unsafe_unretained id<MTLDevice>  device;
+   __unsafe_unretained id             scaler;
+   __unsafe_unretained id<MTLTexture> output;
+   __unsafe_unretained id<MTLTexture> fitted[METAL_FX_INPUTS];
+   metal_fx_key_t key;
+   /* The core's texture that output was made of, NULL for none: drawn
+    * again without inputs, the output is what is shown. Compared only. */
+   const void *source;
+   unsigned    in_dims;
+   float       min_scale;
+   float       max_scale;
+   bool        up;
+   bool        failed;     /* there is none for key */
+} metal_fx_t;
+
+static Class metal_fx_descriptor(void)
+{
+   static Class cls;
+   static bool  asked;
+   if (!asked)
+   {
+      asked = true;
+      dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX",
+            RTLD_LAZY | RTLD_LOCAL);
+      cls   = NSClassFromString(@"MTLFXTemporalScalerDescriptor");
+   }
+   return cls;
+}
+
+bool video_upscaler_metalfx_present(void)
+{
+   return metal_fx_descriptor() != Nil;
+}
+
+static bool metal_fx_init(metal_fx_t *fx, id<MTLDevice> device)
+{
+   Class<MetalFXTemporalDescriptor> cls =
+      (Class<MetalFXTemporalDescriptor>)metal_fx_descriptor();
+   memset(fx, 0, sizeof(*fx));
+   if (!cls)
+   {
+      RARCH_WARN("[Metal] Temporal Upscaler: MetalFX is not on this system.\n");
+      return false;
+   }
+   if (![cls supportsDevice:device])
+   {
+      RARCH_WARN("[Metal] Temporal Upscaler: MetalFX does not support this GPU.\n");
+      return false;
+   }
+   /* What a system that cannot say has at least */
+   fx->min_scale = 1.0f;
+   fx->max_scale = 2.0f;
+   if ([(id)cls respondsToSelector:@selector(supportedInputContentMinScaleForDevice:)])
+      fx->min_scale = [cls supportedInputContentMinScaleForDevice:device];
+   if ([(id)cls respondsToSelector:@selector(supportedInputContentMaxScaleForDevice:)])
+      fx->max_scale = [cls supportedInputContentMaxScaleForDevice:device];
+   if (fx->min_scale < 1.0f)
+      fx->min_scale = 1.0f;
+   if (fx->max_scale < fx->min_scale)
+      fx->max_scale = fx->min_scale;
+   RARCH_STRUCT_ASSIGN(fx->device, device);
+   fx->up = true;
+   RARCH_LOG("[Metal] Temporal Upscaler: MetalFX, up to %.1fx.\n", fx->max_scale);
+   return true;
+}
+
+static void metal_fx_drop_scaler(metal_fx_t *fx)
+{
+   unsigned i;
+   /* The command buffers they were used in hold them until they are done */
+   RARCH_STRUCT_ASSIGN(fx->scaler, nil);
+   RARCH_STRUCT_ASSIGN(fx->output, nil);
+   for (i = 0; i < METAL_FX_INPUTS; i++)
+      RARCH_STRUCT_ASSIGN(fx->fitted[i], nil);
+   fx->source = NULL;
+}
+
+static void metal_fx_free(metal_fx_t *fx)
+{
+   metal_fx_drop_scaler(fx);
+   RARCH_STRUCT_ASSIGN(fx->device, nil);
+   fx->up = false;
+}
+
+/* The render size of @mode for @out_dims, and the range around it. The
+ * core's thread: reads only what init set. */
+static bool metal_fx_optimal(const metal_fx_t *fx, unsigned mode, unsigned out_dims,
+      unsigned *render_dims, unsigned *min_dims, unsigned *max_dims)
+{
+   float w     = (float)VIDEO_SCALE_W(out_dims);
+   float h     = (float)VIDEO_SCALE_H(out_dims);
+   float scale = 1.5f;
+   if (!fx->up || w < 1.0f || h < 1.0f)
+      return false;
+   switch (VIDEO_UPSCALER_MODE_QUALITY(mode))
+   {
+      case VIDEO_TEMPORAL_UPSCALER_QUALITY_NATIVE:
+         scale = 1.0f;
+         break;
+      case VIDEO_TEMPORAL_UPSCALER_QUALITY_BALANCED:
+         scale = 1.7f;
+         break;
+      case VIDEO_TEMPORAL_UPSCALER_QUALITY_PERFORMANCE:
+         scale = 2.0f;
+         break;
+      case VIDEO_TEMPORAL_UPSCALER_QUALITY_ULTRA_PERFORMANCE:
+         scale = 3.0f;
+         break;
+      default:
+         break;
+   }
+   if (scale < fx->min_scale)
+      scale = fx->min_scale;
+   if (scale > fx->max_scale)
+      scale = fx->max_scale;
+   *render_dims = VIDEO_SCALE_PACK((unsigned)ceilf(w / scale), (unsigned)ceilf(h / scale));
+   *min_dims    = VIDEO_SCALE_PACK((unsigned)ceilf(w / fx->max_scale),
+         (unsigned)ceilf(h / fx->max_scale));
+   *max_dims    = VIDEO_SCALE_PACK((unsigned)(w / fx->min_scale),
+         (unsigned)(h / fx->min_scale));
+   return true;
+}
+
+static bool metal_fx_takes(const metal_fx_t *fx, unsigned in, unsigned out)
+{
+   return in && (float)in * fx->min_scale <= (float)out
+      && (float)in * fx->max_scale >= (float)out;
+}
+
+/* A scaler for @key and the texture it writes. A size or format it has
+ * none for is asked for once. */
+static bool metal_fx_ensure(metal_fx_t *fx, const metal_fx_key_t *key)
+{
+   id<MetalFXTemporalDescriptor> desc;
+   id<MetalFXTemporalScaler> scaler;
+   MTLTextureDescriptor *td;
+
+   if (!memcmp(&fx->key, key, sizeof(*key)) && (fx->scaler || fx->failed))
+      return !fx->failed;
+   metal_fx_drop_scaler(fx);
+   fx->key    = *key;
+   fx->failed = true;
+
+   desc = RARCH_AUTORELEASE_R([metal_fx_descriptor() new]);
+   if (key->flags & METAL_FX_MV_JITTERED)
+   {
+      if (![desc respondsToSelector:@selector(setJitteredMotionVectorsEnabled:)])
+         return false;
+      [desc setJitteredMotionVectorsEnabled:YES];
+   }
+   if (key->flags & METAL_FX_MV_OUTPUT_RES)
+   {
+      if (![desc respondsToSelector:@selector(setOutputResolutionMotionVectorsEnabled:)])
+         return false;
+      [desc setOutputResolutionMotionVectorsEnabled:YES];
+   }
+   if (key->mask != MTLPixelFormatInvalid)
+   {
+      [desc setReactiveMaskTextureEnabled:YES];
+      [desc setReactiveMaskTextureFormat:key->mask];
+   }
+   [desc setColorTextureFormat:key->color];
+   [desc setDepthTextureFormat:key->depth];
+   [desc setMotionTextureFormat:key->motion];
+   [desc setOutputTextureFormat:key->color];
+   [desc setInputWidth:VIDEO_SCALE_W(key->in_dims)];
+   [desc setInputHeight:VIDEO_SCALE_H(key->in_dims)];
+   [desc setOutputWidth:VIDEO_SCALE_W(key->out_dims)];
+   [desc setOutputHeight:VIDEO_SCALE_H(key->out_dims)];
+   [desc setAutoExposureEnabled:(key->flags & METAL_FX_AUTO_EXPOSURE) ? YES : NO];
+
+   scaler = RARCH_AUTORELEASE_R([desc newTemporalScalerWithDevice:fx->device]);
+   if (scaler)
+   {
+      td             = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:key->color
+               width:VIDEO_SCALE_W(key->out_dims)
+               height:VIDEO_SCALE_H(key->out_dims)
+               mipmapped:NO];
+      td.storageMode = MTLStorageModePrivate;
+      td.usage       = [scaler outputTextureUsage] | MTLTextureUsageShaderRead;
+      RARCH_STRUCT_ASSIGN(fx->output,
+            RARCH_AUTORELEASE_R([fx->device newTextureWithDescriptor:td]));
+   }
+   if (!scaler || !fx->output)
+   {
+      RARCH_WARN("[Metal] Temporal Upscaler: no scaler from %ux%u to %ux%u"
+            " (formats %u, %u, %u).\n",
+            VIDEO_SCALE_W(key->in_dims), VIDEO_SCALE_H(key->in_dims),
+            VIDEO_SCALE_W(key->out_dims), VIDEO_SCALE_H(key->out_dims),
+            (unsigned)key->color, (unsigned)key->depth, (unsigned)key->motion);
+      return false;
+   }
+   RARCH_STRUCT_ASSIGN(fx->scaler, scaler);
+   fx->failed = false;
+   RARCH_LOG("[Metal] Temporal Upscaler: %ux%u to %ux%u.\n",
+         VIDEO_SCALE_W(key->in_dims), VIDEO_SCALE_H(key->in_dims),
+         VIDEO_SCALE_W(key->out_dims), VIDEO_SCALE_H(key->out_dims));
+   return true;
+}
+
+/* @texture where it is, if it is @dims and has what the scaler wants of
+ * it, else its top left corner copied to one that is and does */
+static id<MTLTexture> metal_fx_fit(metal_fx_t *fx, id<MTLCommandBuffer> cb,
+      enum metal_fx_input input, id<MTLTexture> texture, unsigned dims,
+      MTLTextureUsage usage)
+{
+   id<MTLBlitCommandEncoder> bce;
+   id<MTLTexture> fitted = fx->fitted[input];
+   if (     texture.width  == VIDEO_SCALE_W(dims)
+         && texture.height == VIDEO_SCALE_H(dims)
+         && (texture.usage & usage) == usage)
+      return texture;
+   if (!fitted)
+   {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+         texture2DDescriptorWithPixelFormat:texture.pixelFormat
+               width:VIDEO_SCALE_W(dims)
+               height:VIDEO_SCALE_H(dims)
+               mipmapped:NO];
+      td.storageMode = MTLStorageModePrivate;
+      td.usage       = usage | MTLTextureUsageShaderRead;
+      RARCH_STRUCT_ASSIGN(fx->fitted[input],
+            RARCH_AUTORELEASE_R([fx->device newTextureWithDescriptor:td]));
+      fitted = fx->fitted[input];
+      if (!fitted)
+         return nil;
+   }
+   bce = [cb blitCommandEncoder];
+   [bce copyFromTexture:texture
+            sourceSlice:0
+            sourceLevel:0
+           sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), 1)
+              toTexture:fitted
+       destinationSlice:0
+       destinationLevel:0
+      destinationOrigin:MTLOriginMake(0, 0, 0)];
+   [bce endEncoding];
+   return fitted;
+}
+
+static bool metal_fx_holds(id<MTLTexture> texture, unsigned dims)
+{
+   return texture && texture.textureType == MTLTextureType2D
+      && texture.width  >= VIDEO_SCALE_W(dims)
+      && texture.height >= VIDEO_SCALE_H(dims);
+}
+
+#define METAL_FX_TEXTURE(img) ((__bridge id<MTLTexture>)(void *)(uintptr_t)(img).image)
+
+/* Puts the upscale of the @in_dims of @color with @inputs on @cb, into
+ * fx->output of @out_dims. False, with nothing on it, where the frame
+ * cannot be taken. */
+static bool metal_fx_upscale(metal_fx_t *fx, id<MTLCommandBuffer> cb,
+      id<MTLTexture> color, unsigned in_dims,
+      const struct retro_hw_upscaler_inputs *inputs, unsigned out_dims)
+{
+   metal_fx_key_t key;
+   id<MetalFXTemporalScaler> scaler;
+   id<MTLTexture> in[METAL_FX_INPUTS];
+   bool fresh;
+   id<MTLTexture> depth    = METAL_FX_TEXTURE(inputs->depth);
+   id<MTLTexture> motion   = METAL_FX_TEXTURE(inputs->motion_vectors);
+   id<MTLTexture> exposure = METAL_FX_TEXTURE(inputs->exposure);
+   id<MTLTexture> mask     = METAL_FX_TEXTURE(inputs->transparency_mask);
+   unsigned mv_dims        = (inputs->flags & RETRO_HW_UPSCALER_MV_OUTPUT_RES)
+      ? out_dims : in_dims;
+
+   if (     !fx->up
+         || !metal_fx_takes(fx, VIDEO_SCALE_W(in_dims), VIDEO_SCALE_W(out_dims))
+         || !metal_fx_takes(fx, VIDEO_SCALE_H(in_dims), VIDEO_SCALE_H(out_dims))
+         || !metal_fx_holds(color, in_dims)
+         || !metal_fx_holds(depth, in_dims)
+         || !metal_fx_holds(motion, mv_dims))
+      return false;
+   if (     mask
+         && (  !metal_fx_holds(mask, in_dims)
+            || ![(id)metal_fx_descriptor() instancesRespondToSelector:
+                  @selector(setReactiveMaskTextureEnabled:)]))
+      mask = nil;
+
+   memset(&key, 0, sizeof(key));
+   key.color    = color.pixelFormat;
+   key.depth    = depth.pixelFormat;
+   key.motion   = motion.pixelFormat;
+   key.mask     = mask ? mask.pixelFormat : MTLPixelFormatInvalid;
+   key.in_dims  = in_dims;
+   key.out_dims = out_dims;
+   /* A picture that is shown as it is has an exposure of 1 */
+   if ((inputs->flags & RETRO_HW_UPSCALER_HDR) && !exposure)
+      key.flags |= METAL_FX_AUTO_EXPOSURE;
+   if (inputs->flags & RETRO_HW_UPSCALER_MV_JITTERED)
+      key.flags |= METAL_FX_MV_JITTERED;
+   if (inputs->flags & RETRO_HW_UPSCALER_MV_OUTPUT_RES)
+      key.flags |= METAL_FX_MV_OUTPUT_RES;
+
+   /* Nothing shown before goes into this one either where the frame
+    * before it was not upscaled */
+   fresh  = !fx->source;
+   if (!metal_fx_ensure(fx, &key))
+      return false;
+   scaler = fx->scaler;
+
+   in[METAL_FX_COLOR]  = metal_fx_fit(fx, cb, METAL_FX_COLOR, color, in_dims,
+         [scaler colorTextureUsage]);
+   in[METAL_FX_DEPTH]  = metal_fx_fit(fx, cb, METAL_FX_DEPTH, depth, in_dims,
+         [scaler depthTextureUsage]);
+   in[METAL_FX_MOTION] = metal_fx_fit(fx, cb, METAL_FX_MOTION, motion, mv_dims,
+         [scaler motionTextureUsage]);
+   in[METAL_FX_MASK]   = !mask ? nil : metal_fx_fit(fx, cb, METAL_FX_MASK, mask, in_dims,
+         [scaler respondsToSelector:@selector(reactiveTextureUsage)]
+         ? [scaler reactiveTextureUsage] : MTLTextureUsageShaderRead);
+   if (     !in[METAL_FX_COLOR] || !in[METAL_FX_DEPTH] || !in[METAL_FX_MOTION]
+         || (mask && !in[METAL_FX_MASK]))
+      return false;
+
+   [scaler setColorTexture:in[METAL_FX_COLOR]];
+   [scaler setDepthTexture:in[METAL_FX_DEPTH]];
+   [scaler setMotionTexture:in[METAL_FX_MOTION]];
+   if (mask)
+      [scaler setReactiveMaskTexture:in[METAL_FX_MASK]];
+   [scaler setExposureTexture:exposure];
+   [scaler setOutputTexture:fx->output];
+   [scaler setInputContentWidth:VIDEO_SCALE_W(in_dims)];
+   [scaler setInputContentHeight:VIDEO_SCALE_H(in_dims)];
+   /* MetalFX has the pixel's centre less where it was sampled, which is
+    * how far the projection was moved, and motion from where a surface is
+    * to where it was: both as they come */
+   [scaler setJitterOffsetX:inputs->jitter_x];
+   [scaler setJitterOffsetY:inputs->jitter_y];
+   [scaler setMotionVectorScaleX:inputs->mv_scale_x == 0.0f ? 1.0f : inputs->mv_scale_x];
+   [scaler setMotionVectorScaleY:inputs->mv_scale_y == 0.0f ? 1.0f : inputs->mv_scale_y];
+   if ([scaler respondsToSelector:@selector(setPreExposure:)])
+      [scaler setPreExposure:inputs->pre_exposure == 0.0f ? 1.0f : inputs->pre_exposure];
+   [scaler setReset:(fresh || (inputs->flags & RETRO_HW_UPSCALER_RESET)) ? YES : NO];
+   [scaler setDepthReversed:(inputs->flags & RETRO_HW_UPSCALER_DEPTH_INVERTED) ? YES : NO];
+   [scaler encodeToCommandBuffer:cb];
+   /* The command buffer holds them; the scaler would for a frame more */
+   [scaler setColorTexture:nil];
+   [scaler setDepthTexture:nil];
+   [scaler setMotionTexture:nil];
+   [scaler setExposureTexture:nil];
+   if (mask)
+      [scaler setReactiveMaskTexture:nil];
+   return true;
+}
+
+/* The texture to show for the core's @color of *@dims: the upscaler's
+ * output with its size in *@dims, or @color. A frame drawn again comes
+ * without inputs and shows the output there is. */
+static id<MTLTexture> metal_fx_frame(metal_fx_t *fx, metal_context_t *context,
+      id<MTLTexture> color, unsigned *dims, unsigned out_dims)
+{
+   const struct retro_hw_upscaler_inputs *inputs = video_upscaler_take_inputs();
+   const void *source = (__bridge const void *)color;
+   video_upscaler_set_output(out_dims);
+   if (!fx->up)
+      return color;
+   if (inputs)
+   {
+      if (!metal_fx_upscale(fx, metal_context_blit_command_buffer(context),
+               color, *dims, inputs, out_dims))
+         source = NULL;
+      fx->source  = source;
+      fx->in_dims = *dims;
+   }
+   else if (fx->source != source)
+      fx->source = NULL;
+   if (!fx->source)
+      return color;
+   *dims = fx->key.out_dims;
+   return fx->output;
+}
+
+static bool metal_fx_optimal_cb(void *data, unsigned mode, unsigned out_dims,
+      unsigned *render_dims, unsigned *min_dims, unsigned *max_dims)
+{
+   return metal_fx_optimal((const metal_fx_t *)data, mode, out_dims,
+         render_dims, min_dims, max_dims);
+}
+
+/* The one driver that is up has it */
+static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb };
+#endif
+/* METAL_FX_END */
+
 @implementation MetalDriver
 {
    metal_main_view_t *_frameView;
@@ -6724,6 +7198,9 @@ static void metal_hw_driver_down(bool keep)
    id<MTLTexture> _hwTexture;
    unsigned _hwIndex;
    bool _hwFresh;
+#ifdef HAVE_TEMPORAL_UPSCALER
+   metal_fx_t _fx;
+#endif
 
    CAMetalLayer *_layer;
 
@@ -7018,8 +7495,36 @@ static void metal_hw_driver_down(bool keep)
    return self;
 }
 
+/* For a core that renders here and asked for it */
+- (void)startUpscaler
+{
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (     config_get_ptr()->uints.video_temporal_upscaler
+            != VIDEO_TEMPORAL_UPSCALER_METALFX
+         || !video_upscaler_wanted()
+         || video_driver_get_hw_context()->context_type != RETRO_HW_CONTEXT_METAL
+         || !metal_fx_init(&_fx, _device))
+      return;
+   metal_fx_backend.data = &_fx;
+   video_upscaler_attach(&metal_fx_backend);
+   video_upscaler_set_output(_viewport->dims);
+#endif
+}
+
+- (void)stopUpscaler
+{
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (!_fx.up)
+      return;
+   video_upscaler_detach();
+   metal_fx_backend.data = NULL;
+   metal_fx_free(&_fx);
+#endif
+}
+
 - (void)dealloc
 {
+   [self stopUpscaler];
    metal_views_free_chains(&_views, 0);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    metal_vv_own_clear(&_views, &_views.own, &_views.chains);
@@ -7298,6 +7803,10 @@ static void metal_hw_driver_down(bool keep)
       bool views_per_eye;
       bool views_ui;
       bool statistics;
+#ifdef HAVE_TEMPORAL_UPSCALER
+      video_views_map_t core_views;
+      bool views_scaled    = false;
+#endif
 
       /* Begin frame: re-evaluate viewport, push to context if it changed,
        * then begin the command buffer / render pass. */
@@ -7329,6 +7838,9 @@ static void metal_hw_driver_down(bool keep)
       if (frame && frame != RETRO_HW_FRAME_BUFFER_VALID && width && height)
       {
          struct video_shader *shader = _frameView->shader;
+#ifdef HAVE_TEMPORAL_UPSCALER
+         _fx.source = NULL;
+#endif
          metal_main_view_set_size(_frameView, CGSizeMake(width, height));
          /* Views through the preset have each view written straight
           * in: the frame waits until they are known */
@@ -7347,9 +7859,14 @@ static void metal_hw_driver_down(bool keep)
       }
       else if (frame && _hwTexture && width && height)
       {
+         id<MTLTexture> texture = _hwTexture;
+         unsigned dims          = VIDEO_SCALE_PACK(width, height);
+#ifdef HAVE_TEMPORAL_UPSCALER
+         texture = metal_fx_frame(&_fx, _context, texture, &dims, _viewport->dims);
+#endif
          _frameView->frame_held.held_src = NULL;
-         metal_main_view_update_texture(_frameView, _hwTexture,
-               CGSizeMake(width, height));
+         metal_main_view_update_texture(_frameView, texture,
+               CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims)));
          _frameEverUploaded = true;
          if (_hwFresh)
          {
@@ -7381,6 +7898,18 @@ static void metal_hw_driver_down(bool keep)
          ctx.uploaded_flag = &_frameEverUploaded;
          video_driver_cached_frame_read(&ctx, metal_pull_cached_frame_cb);
       }
+
+#ifdef HAVE_TEMPORAL_UPSCALER
+      /* The core's screens are where they are in the frame it drew */
+      if (     video_info->views.num_views && _fx.source
+            && _fx.in_dims != _fx.key.out_dims)
+      {
+         core_views   = video_info->views;
+         views_scaled = true;
+         video_views_snapshot(&core_views, _fx.in_dims, _fx.key.out_dims,
+               &video_info->views);
+      }
+#endif
 
       {
          CGSize size = _frameView->size;
@@ -7592,6 +8121,11 @@ static void metal_hw_driver_down(bool keep)
 #endif
 
       [self _endFrame:video_info];
+#ifdef HAVE_TEMPORAL_UPSCALER
+      /* The same frame may be drawn again from it */
+      if (views_scaled)
+         video_info->views = core_views;
+#endif
    }
 
    return YES;
@@ -10574,6 +11108,7 @@ static void metal_init_mainthread(void *userdata)
    metal_ctx_data = (__bridge void *)md;
    if (metal_hw_driver_up((__bridge void *)md))
       video_driver_cache_context_ack_set();
+   [md startUpscaler];
 #ifdef METAL_HEVC_DRIVER
    metal_hevc_start_supported((__bridge void*)md, (__bridge void*)md.context->device,
          md.context->frame_sdr_pipeline, metal_context_movie_hdr_supported(md.context));
@@ -10812,6 +11347,7 @@ static void metal_free(void *data)
       metal_hevc_stop((__bridge void*)md);
 #endif
       metal_ctx_data = NULL;
+      [md stopUpscaler];
       metal_hw_driver_down(((uint32_t)retro_atomic_load_relaxed_int(
                   &video_state_get_ptr()->flags)
                & VIDEO_FLAG_CACHE_CONTEXT) != 0);

@@ -38,15 +38,25 @@ RETRO_BEGIN_DECLS
  *    (gfx/amd): its library in the FSR directory, FSR 3.1 on either
  *    driver, FSR 4 on Direct3D 12 where SDK 2's library offers it;
  *  - XeSS, Intel's Super Resolution (gfx/intel): libxess in the XeSS
- *    directory, on either driver. */
+ *    directory, on either driver.
+ * MetalFX, Apple's, is part of the system (macOS 13, iOS 16) and runs on
+ * the Metal driver, which has it to itself (gfx/drivers/metal.m). */
 enum video_temporal_upscaler
 {
    VIDEO_TEMPORAL_UPSCALER_OFF = 0,
    VIDEO_TEMPORAL_UPSCALER_DLSS,
    VIDEO_TEMPORAL_UPSCALER_FSR,
    VIDEO_TEMPORAL_UPSCALER_XESS,
+   VIDEO_TEMPORAL_UPSCALER_METALFX,
    VIDEO_TEMPORAL_UPSCALER_LAST
 };
+
+/* The last of them the setting offers: MetalFX is Apple's systems' alone */
+#ifdef __APPLE__
+#define VIDEO_TEMPORAL_UPSCALER_OFFERED VIDEO_TEMPORAL_UPSCALER_METALFX
+#else
+#define VIDEO_TEMPORAL_UPSCALER_OFFERED VIDEO_TEMPORAL_UPSCALER_XESS
+#endif
 
 /* What a probe found, as video_upscaler_probe reports it */
 #define VIDEO_UPSCALER_FOUND_LIBRARY (1 << 0)   /* the API's library: NGX's core, FSR's, XeSS's */
@@ -146,6 +156,9 @@ void video_upscaler_note_nr(bool supported);
 #define VIDEO_UPSCALER_NR_SKIN(w)      (((w) >> 24) & 0x3fu)
 #define VIDEO_UPSCALER_NR_STEP         0.05f
 unsigned video_upscaler_nr_mode(void);
+
+/* Whether the system has MetalFX; the Metal driver's */
+bool video_upscaler_metalfx_present(void);
 
 /* Whether NGX's calls are answered by OptiScaler: known from the NGX
  * library's own module at the probe, or from a session's parameters
