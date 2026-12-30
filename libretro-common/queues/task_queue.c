@@ -421,11 +421,7 @@ static void task_queue_report_progress(retro_task_t *task, int flg)
       return;
 
    buf[0] = '\0';
-#ifdef TASK_QUEUE_LF
-   /* A null publication needs no reader epoch. Reload inside the
-    * epoch before dereferencing a non-null publication. */
-   report = report && TASK_SHOWN(task, title_shown);
-#elif defined(HAVE_THREADS)
+#if defined(HAVE_THREADS) && !defined(TASK_QUEUE_LF)
    slock_lock(property_lock);
 #endif
    if (report)
@@ -473,7 +469,7 @@ static void task_queue_report_progress(retro_task_t *task, int flg)
 }
 
 #if defined(TASK_QUEUE_LF) || !defined(HAVE_THREADS)
-/* Running tasks without text need only the optional callback. A
+/* Tasks without text can skip the formatting buffer. A
  * published title is a hint. Reload it under the epoch before use. */
 static INLINE bool task_try_report_without_text(retro_task_t *task, int flg)
 {
@@ -491,9 +487,19 @@ static INLINE bool task_try_report_without_text(retro_task_t *task, int flg)
 }
 #endif
 
-static void task_queue_push_progress(retro_task_t *task)
+static INLINE void task_queue_push_progress(retro_task_t *task)
 {
-   task_queue_report_progress(task, retro_atomic_load_acquire_int(&task->flags));
+   int flg = retro_atomic_load_acquire_int(&task->flags);
+#if defined(TASK_QUEUE_LF) || !defined(HAVE_THREADS)
+   if (task_try_report_without_text(task, flg))
+   {
+      /* An empty completion still releases an attached frontend. */
+      if ((flg & RETRO_TASK_FLG_FINISHED) && impl_current->msg_push)
+         impl_current->msg_push(task, "", 1, 60, false);
+      return;
+   }
+#endif
+   task_queue_report_progress(task, flg);
 }
 
 static void task_queue_put(task_queue_t *queue, retro_task_t *task)
@@ -604,7 +610,7 @@ static void task_queue_merge_sorted(task_queue_t *dst, task_queue_t *src)
  * dereference task->state -- tasks/task_http.c's does.  Running
  * cleanup while the task is still reachable from tasks_retiring, and
  * with neither lock held, races any concurrent find(). */
-static void retro_task_internal_retire_callback(retro_task_t *task)
+static INLINE void retro_task_internal_retire_callback(retro_task_t *task)
 {
    task_queue_push_progress(task);
 
@@ -623,20 +629,9 @@ static void retro_task_internal_retire_cleanup(retro_task_t *task)
    slock_lock(property_lock);
 #endif
    if (task->error)
-   {
       free(task->error);
-      task->error = NULL;
-   }
-
    if (task->title)
-   {
       free(task->title);
-      task->title = NULL;
-   }
-#ifdef RETRO_ATOMIC_HAS_PTR
-   retro_atomic_store_release_ptr(&task->title_shown, NULL);
-   retro_atomic_store_release_ptr(&task->error_shown, NULL);
-#endif
 #if defined(HAVE_THREADS) && !defined(TASK_QUEUE_LF)
    slock_unlock(property_lock);
 #endif
@@ -3243,12 +3238,7 @@ static TASK_NOINLINE void task_gather_active(int running)
          retro_atomic_load_acquire_ptr(&task_live);
       for (; task; task = TASK_LIVE_NEXT(task))
          if (retro_atomic_load_acquire_int(&task->qstate) == TASK_Q_LIVE)
-         {
-            int flg = retro_atomic_load_acquire_int(&task->flags);
-            if ((flg & RETRO_TASK_FLG_FINISHED)
-                  || !task_try_report_without_text(task, flg))
-               task_queue_report_progress(task, flg);
-         }
+            task_queue_push_progress(task);
    }
 
    task_main_timers_run();
