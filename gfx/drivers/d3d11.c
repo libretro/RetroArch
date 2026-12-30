@@ -12650,8 +12650,10 @@ pick_views:
 #ifdef HAVE_MENU
    if (d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE)
    {
-      menu_driver_frame(menu_is_alive, video_info);
+      bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
       d3d11_menu_texture_draw(d3d11);
+      if (stats)
+         menu_driver_frame_stats(video_info);
    }
    else
 #endif
@@ -12668,9 +12670,9 @@ pick_views:
             context->lpVtbl->IASetVertexBuffers(
                   context, 0, 1, &d3d11->sprites.vbo, &stride, &offset);
          }
-         font_driver_render_msg(d3d11,
+         font_driver_render_stats(d3d11,
                stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params, NULL);
+               (const struct font_params*)osd_params);
       }
    }
 

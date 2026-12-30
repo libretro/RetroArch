@@ -8595,18 +8595,20 @@ static void gl2_window_ui_layers(gl2_t *gl, video_frame_info_t *video_info,
    if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
          && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
    {
-      menu_driver_frame(
+      bool stats = menu_driver_frame_before_texture(
             (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false,
             video_info);
       if (gl->menu_texture)
          gl2_draw_texture(gl);
+      if (stats)
+         menu_driver_frame_stats(video_info);
    }
    else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
          && !(gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE)
          && video_info->statistics_show)
-      font_driver_render_msg(gl, video_info->stat_text,
+      font_driver_render_stats(gl, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params, NULL);
+            (const struct font_params*)&video_info->osd_stat_params);
 #endif
    if (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
    {
@@ -9726,17 +9728,19 @@ pick_views:
    {
       if (menu_here)
       {
-         menu_driver_frame(menu_is_alive, video_info);
+         bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
          if (gl->menu_texture)
             gl2_draw_texture(gl);
+         if (stats)
+            menu_driver_frame_stats(video_info);
       }
    }
    else if (statistics_show && notes_here)
    {
       if (osd_params)
-         font_driver_render_msg(gl, stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params, NULL);
+         font_driver_render_stats(gl, stat_text, video_info->stat_text_len,
+               (const struct font_params*)osd_params);
    }
 #endif
 

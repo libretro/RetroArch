@@ -7542,7 +7542,7 @@ static void metal_hw_driver_down(bool keep)
       {
          struct font_params *osd_params = (struct font_params *)&video_info->osd_stat_params;
          if (osd_params)
-            font_driver_render_msg(data, video_info->stat_text, video_info->stat_text_len, osd_params, NULL);
+            font_driver_render_stats(data, video_info->stat_text, video_info->stat_text_len, osd_params);
       }
 
 #ifdef HAVE_GFX_WIDGETS

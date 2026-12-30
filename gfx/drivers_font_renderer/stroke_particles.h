@@ -12,6 +12,7 @@ typedef struct
    unsigned px;
    int n;
    bool bold;
+   bool mono;
    stroke_line lines[128];
 } stroke_canvas;
 
@@ -25,6 +26,7 @@ static stroke_canvas *stroke_init(float size, unsigned *dims,
    if (!s)
       return NULL;
    s->bold            = false;
+   s->mono            = false;
    s->px              = size > 127.0f ? 127 : (unsigned)size;
    cell               = s->px + 4;
    *dims              = VIDEO_SCALE_PACK(cell, cell);

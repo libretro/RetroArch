@@ -503,10 +503,12 @@ static void gl3_set_viewport(gl3_t *gl, unsigned dims, bool force_full,
    gl->vp.dims      = dims;
    gl->out_vp_dims  = dims;
 }
-static void menu_driver_frame(bool alive, video_frame_info_t *video_info)
+static bool menu_driver_frame_before_texture(bool alive, video_frame_info_t *video_info)
 {
    ui.dims = video_info->dims;
+   return false;
 }
+static void menu_driver_frame_stats(video_frame_info_t *info) { (void)info; }
 static void gl3_draw_menu_texture(gl3_t *gl, unsigned width,
       unsigned height)
 {
@@ -517,6 +519,8 @@ static void gl3_draw_menu_texture(gl3_t *gl, unsigned width,
    ui.ui_pass = gl->views.ui_pass;
    mark('M');
 }
+#define font_driver_render_stats(data,msg,len,params) \
+   font_driver_render_msg(data,msg,len,params,NULL)
 static void font_driver_render_msg(void *data, const char *msg,
       size_t len, const struct font_params *params, void *font)
 {

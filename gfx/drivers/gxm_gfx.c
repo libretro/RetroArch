@@ -2225,8 +2225,8 @@ static bool gxm_frame(void *data, const void *frame,
    else if (statistics_show)
    {
       if (osd_params)
-         font_driver_render_msg(vita, video_info->stat_text, video_info->stat_text_len,
-               osd_params, NULL);
+         font_driver_render_stats(vita, video_info->stat_text, video_info->stat_text_len,
+               osd_params);
    }
 
 #ifdef HAVE_OVERLAY

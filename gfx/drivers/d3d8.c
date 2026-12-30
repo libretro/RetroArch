@@ -4073,8 +4073,8 @@ static bool d3d8_frame(void *data, const void *frame,
    else if (statistics_show)
    {
       if (osd_params)
-         font_driver_render_msg(d3d, stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params, NULL);
+         font_driver_render_stats(d3d, stat_text, video_info->stat_text_len,
+               (const struct font_params*)osd_params);
    }
 #endif
 

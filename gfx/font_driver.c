@@ -1729,6 +1729,15 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      if (font_path && !strcmp(font_path, FONT_DRIVER_STATS))
+      {
+         if (font_backends[i] != &stb_font_rasterizer)
+            continue;
+         face = FONT_DRIVER_STATS_FACE;
+      }
+      else
+#endif
 #ifdef HAVE_MENU
       /* Skip system font discovery and ASCII preload for particles. */
       if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
@@ -3513,6 +3522,105 @@ font_data_t *font_driver_init_first_bloom(
          threading_hint, is_threaded, backend, true);
 }
 
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+/* Statistics is drawn on the context thread, alongside the OSD. Keep
+ * its fixed-width atlas off the normal notification and menu paths. */
+void font_driver_render_stats(void *data, const char *msg, size_t len,
+      const struct font_params *params)
+{
+   video_driver_state_t *st = font_driver_video_st;
+   font_data_t *osd = st ? st->osd_font : NULL;
+   font_data_t *font;
+#ifdef HAVE_GFX_WIDGETS
+   struct font_params inset;
+#endif
+   if (!osd || !msg || !len)
+      return;
+   if (st->osd_font_owner != data)
+   {
+      font_driver_render_msg(data, msg, len, params, NULL);
+      return;
+   }
+   if (!st->stats_font)
+      st->stats_font = font_driver_init_first(data, FONT_DRIVER_STATS,
+            osd->size, false, false, osd->renderer);
+   font = st->stats_font;
+   if (font && font->size != osd->size)
+      font_driver_rebuild(font, FONT_DRIVER_STATS, osd->size);
+#ifdef HAVE_GFX_WIDGETS
+   if (font && params && disp_get_ptr())
+   {
+      unsigned dims = (unsigned)retro_atomic_load_relaxed_int(&st->output_dims);
+      int w = VIDEO_SCALE_W(dims);
+      int h = VIDEO_SCALE_H(dims);
+      int width = 0;
+      int lines = 0;
+      size_t start = 0;
+      size_t i;
+      for (i = 0; i <= len; i++)
+         if (i == len || msg[i] == '\n')
+         {
+            if (i > start || i < len)
+            {
+               int n = font_driver_get_message_width(font, msg + start,
+                     i - start, params->scale);
+               width = MAX(width, n);
+               lines++;
+            }
+            start = i + 1;
+         }
+      if (width > 0 && w && h)
+      {
+         float bg[16];
+         unsigned color = params->color;
+         float shade = (FONT_COLOR_GET_RED(color) * 3 +
+               FONT_COLOR_GET_GREEN(color) * 6 +
+               FONT_COLOR_GET_BLUE(color) < 1100) ? 1.0f : 0.0f;
+         int x, y, height;
+         float fit = 1.0f;
+         float rows = lines * font->metrics.height * params->scale;
+         if (w > 10 && width > w - 10)
+            fit = (float)(w - 10) / width;
+         if (h > 8 && rows > h - 8)
+            fit = MIN(fit, (h - 8) / rows);
+         inset = *params;
+         inset.scale *= fit;
+         width = (int)ceilf(width * fit);
+         height = (int)ceilf(rows * fit);
+         for (i = 0; i < 16; i += 4)
+         {
+            bg[i] = bg[i + 1] = bg[i + 2] = shade;
+            bg[i + 3] = 0.86f;
+         }
+         /* Anchor the report as a unit so the values stay in columns
+          * at the centre and right positions as well. */
+         x = (int)(params->x * w);
+         if (params->text_align == TEXT_ALIGN_RIGHT)
+            x -= width;
+         else if (params->text_align == TEXT_ALIGN_CENTER)
+            x -= width / 2;
+         x = MAX(5, MIN(x, w - width - 5));
+         y = (int)((1.0f - params->y) * h -
+               font->metrics.ascender * inset.scale);
+         y = MAX(4, MIN(y, h - height - 4));
+         inset.text_align = TEXT_ALIGN_LEFT;
+         inset.x = (float)x / w;
+         inset.y = 1.0f - (y + font->metrics.ascender * inset.scale) / h;
+         if (shade > 0.0f)
+            inset.drop_x = inset.drop_y = 0;
+         params = &inset;
+         x = MAX(0, x - 5);
+         y = MAX(0, y - 4);
+         gfx_display_draw_quad(disp_get_ptr(), data, dims, x, y,
+               VIDEO_SCALE_PACK(MIN(w - x, width + 10), MIN(h - y, height + 8)),
+               dims, bg, NULL);
+      }
+   }
+#endif
+   font_driver_render_msg(data, msg, len, params, font);
+}
+#endif
+
 /* Unconditional release. Callers outside this file must go through
  * font_driver_free_osd_for(), which will not touch a font belonging to
  * another driver instance. */
@@ -3524,6 +3632,13 @@ static void font_driver_free_osd(void)
    if (!video_st)
       return;
 
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+   if (video_st->stats_font)
+   {
+      font_driver_free(video_st->stats_font);
+      video_st->stats_font = NULL;
+   }
+#endif
    if (video_st->osd_font)
       font_driver_free((font_data_t*)video_st->osd_font);
 
@@ -3552,6 +3667,13 @@ void font_driver_init_osd(
       font_data_t *stale = (font_data_t*)video_st->osd_font;
 
       RARCH_WARN("[Font] Discarding stale OSD font from a previous video driver instance.\n");
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      if (video_st->stats_font)
+      {
+         video_st->stats_font->renderer = NULL;
+         video_st->stats_font->renderer_data = NULL;
+      }
+#endif
       stale->renderer = NULL;
       stale->renderer_data = NULL;
       font_driver_free_osd();

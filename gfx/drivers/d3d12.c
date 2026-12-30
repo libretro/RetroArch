@@ -14921,8 +14921,10 @@ recording_resize_deferred:;
 #ifdef HAVE_MENU
    if (d3d12->flags & D3D12_ST_FLAG_MENU_ENABLE)
    {
-      menu_driver_frame(menu_is_alive, video_info);
+      bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
       d3d12_menu_texture_draw(d3d12);
+      if (stats)
+         menu_driver_frame_stats(video_info);
    }
    else
 #endif
@@ -14939,8 +14941,8 @@ recording_resize_deferred:;
             cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->chain.viewport);
             cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->chain.scissorRect);
             cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->sprites.vbo_view);
-            font_driver_render_msg(d3d12, stat_text, video_info->stat_text_len,
-                  (const struct font_params*)osd_params, NULL);
+            font_driver_render_stats(d3d12, stat_text, video_info->stat_text_len,
+                  (const struct font_params*)osd_params);
          }
       }
 #ifdef HAVE_OVERLAY

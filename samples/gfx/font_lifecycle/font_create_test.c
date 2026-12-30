@@ -297,6 +297,20 @@ int main(void)
             "MaterialUI fallback preserves list spacing");
       drv->free(handle);
    }
+   last_read_path = NULL;
+   ok = font_renderer_create_default(&drv, &handle,
+         FONT_DRIVER_STATS, 32, FONT_ATLAS_FORMAT_A8);
+   CHECK(ok && !last_read_path, "statistics needs no font file");
+   if (ok)
+   {
+      unsigned ch;
+      for (ch = 32; ch <= 126; ch++)
+      {
+         const struct font_glyph *g = drv->get_glyph(handle, ch);
+         CHECK(g && g->advance_x == 19, "statistics ASCII columns align");
+      }
+      drv->free(handle);
+   }
    {
       unsigned regular = fallback_ink("/ozone/regular.ttf");
       unsigned title   = fallback_ink("/ozone/bold.ttf");

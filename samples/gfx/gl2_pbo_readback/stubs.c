@@ -59,8 +59,12 @@ bool image_texture_load(struct texture_image *img, const char *path)
 { (void)img; (void)path; return false; }
 void image_yuv_coefficients(unsigned flags, float c[6]) { (void)flags; memset(c, 0, 6 * sizeof(float)); }
 
-void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
-{ (void)menu_is_alive; (void)video_info; }
+bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info)
+{
+   (void)menu_is_alive; (void)video_info;
+   return false;
+}
+void menu_driver_frame_stats(video_frame_info_t *info) { (void)info; }
 
 void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 

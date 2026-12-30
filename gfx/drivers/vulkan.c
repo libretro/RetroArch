@@ -15836,9 +15836,9 @@ static void vulkan_window_ui_layers(vk_t *vk, video_frame_info_t *video_info,
    else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
          && !(vk->flags & VK_FLAG_MENU_ENABLE)
          && video_info->statistics_show)
-      font_driver_render_msg(vk, video_info->stat_text,
+      font_driver_render_stats(vk, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params, NULL);
+            (const struct font_params*)&video_info->osd_stat_params);
 #endif
    if (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
    {
@@ -19315,7 +19315,7 @@ static VkResult vulkan_record_submit(vk_t *vk, const VkSubmitInfo *submit,
 static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
       bool menu_is_alive, unsigned dims)
 {
-   menu_driver_frame(menu_is_alive, video_info);
+   bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
    if (vk->menu.textures[vk->menu.last_index].image  != VK_NULL_HANDLE ||
        vk->menu.textures[vk->menu.last_index].buffer != VK_NULL_HANDLE
@@ -19351,6 +19351,8 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
       quad.color      = rgba16_white(vk->menu.alpha);
       vulkan_draw_quad(vk, &quad);
    }
+   if (stats)
+      menu_driver_frame_stats(video_info);
 }
 #endif
 
@@ -21245,9 +21247,9 @@ pick_views:
       else if (statistics_show && notes_here)
       {
          if (osd_params)
-            font_driver_render_msg(vk,
+            font_driver_render_stats(vk,
                   stat_text, video_info->stat_text_len,
-                  osd_params, NULL);
+                  osd_params);
       }
 #endif
 

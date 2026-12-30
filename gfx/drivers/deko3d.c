@@ -2685,9 +2685,9 @@ static bool dk3d_frame(void *data, const void *frame, unsigned dims,
    else
 #endif
    if (video_info->statistics_show)
-      font_driver_render_msg(dk, video_info->stat_text,
+      font_driver_render_stats(dk, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params, NULL);
+            (const struct font_params*)&video_info->osd_stat_params);
 #ifdef HAVE_GFX_WIDGETS
    if (video_info->widgets_active)
       gfx_widgets_frame(video_info);

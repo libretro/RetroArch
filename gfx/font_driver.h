@@ -34,6 +34,8 @@ RETRO_BEGIN_DECLS
 #define FONT_DRIVER_PARTICLE_FACE 1u
 #define FONT_DRIVER_STROKE_BOLD_FACE 2u
 #define FONT_DRIVER_STROKE_GLUI_FACE 3u
+#define FONT_DRIVER_STATS ":builtin:statistics"
+#define FONT_DRIVER_STATS_FACE 4u
 
 
 /* Moves @atlas's samples into storage the consumer makes with @storage
@@ -290,6 +292,14 @@ int font_renderer_create_with_preload(
       const font_renderer_driver_t **drv,
       void **handle, const char *font_path, unsigned font_size,
       enum font_atlas_format fmt, bool preload_ascii);
+
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+void font_driver_render_stats(void *data, const char *msg, size_t len,
+      const struct font_params *params);
+#else
+#define font_driver_render_stats(data,msg,len,params) \
+   font_driver_render_msg(data,msg,len,params,NULL)
+#endif
 
 void font_driver_render_msg(void *data,
       const char *msg, size_t msg_len,

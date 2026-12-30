@@ -484,7 +484,7 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
        cp == 0x200e || cp == 0x200f || cp == 0x202f || cp == 0xfe0f)
    {
       if (cp == 32 || cp == 160)
-         advance = 330;
+         advance = s->mono ? 600 : 330;
       else if (cp == 0x2003)
          advance = 1000;
       else if (cp == 0x202f)
@@ -546,7 +546,24 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
       top = MAX(top, MAX(l->b, l->d));
       bottom = MIN(bottom, MIN(l->b, l->d));
    }
-   if (mode == 2)
+   /* Centre printable ASCII in six-tenths of an em. Compress only
+    * wide letters, preserving the stroke weight and vertical metrics. */
+   if (s->mono && cp >= 33 && cp <= 126)
+   {
+      int span = right - left;
+      int width = MIN(span, 470);
+      int inset = (600 - width) / 2;
+      for (i = 0; i < s->n; i++)
+      {
+         stroke_line *l = s->lines + i;
+         l->a = inset + (l->a - left) * width / MAX(span, 1);
+         l->c = inset + (l->c - left) * width / MAX(span, 1);
+      }
+      left = inset;
+      right = inset + width;
+      advance = 600;
+   }
+   else if (mode == 2)
       advance = right + (s->bold ? 103 : 99);
    else if (mode >= 80)
       advance = (mode - 80) * 60;

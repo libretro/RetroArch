@@ -12684,7 +12684,9 @@ void menu_display_handle_wallpaper_upload(
          MENU_IMAGE_WALLPAPER);
 }
 
-void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
+/* Drivers that composite a software menu texture after the frame
+ * callback must wait until that texture is visible to draw Statistics. */
+bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info)
 {
    struct menu_state    *menu_st = &menu_driver_state;
    if (menu_is_alive && menu_st->driver_ctx->frame)
@@ -12759,21 +12761,30 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
             video_st->current_video->set_viewport(video_st->data,
                   video_info->dims, false, true);
          gfx_display_stats_latch(p_disp);
-         return;
+         return false;
       }
 #ifdef HAVE_RQR
       menu_qr_draw(video_info);
 #endif
-      /* The statistics overlay, on top of the menu when it is not
-       * hidden here; drivers only draw it themselves without a menu. */
-      if (     video_info->statistics_show
-            && !video_info->statistics_hide_in_menu
-            && video_info->stat_text_len)
-         font_driver_render_msg(video_info->userdata,
-               video_info->stat_text, video_info->stat_text_len,
-               (const struct font_params*)&video_info->osd_stat_params, NULL);
       gfx_display_stats_latch(p_disp);
+      return video_info->statistics_show
+            && !video_info->statistics_hide_in_menu
+            && video_info->stat_text_len;
    }
+   return false;
+}
+
+void menu_driver_frame_stats(video_frame_info_t *video_info)
+{
+   font_driver_render_stats(video_info->userdata,
+         video_info->stat_text, video_info->stat_text_len,
+         (const struct font_params*)&video_info->osd_stat_params);
+}
+
+void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
+{
+   if (menu_driver_frame_before_texture(menu_is_alive, video_info))
+      menu_driver_frame_stats(video_info);
 }
 
 /* Teardown function for the menu driver. */

@@ -971,6 +971,8 @@ void menu_driver_pads_list_made(void);
 bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data);
 
 void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info);
+bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info);
+void menu_driver_frame_stats(video_frame_info_t *video_info);
 
 int menu_driver_deferred_push_content_list(menu_rows_t *list);
 

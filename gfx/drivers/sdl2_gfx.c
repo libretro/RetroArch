@@ -616,10 +616,8 @@ static void *sdl2_gfx_init(const video_info_t *video)
    /* Set up the global OSD font (video_font_driver) using our
     * sdl2_raster_font.  Required for the "Display Statistics"
     * overlay - the central video_driver_frame path renders that
-    * via font_driver_render_msg(driver_data, stat_text, video_info->stat_text_len, params, NULL),
-    * and font_driver_render_msg falls through to video_font_driver
-    * when font_data is NULL.  Without this, video_font_driver stays
-    * NULL on SDL2 and statistics never render.
+    * via font_driver_render_stats(), which uses the OSD font
+    * backend and size. Without this, statistics never render.
     *
     * We also gain a working render_msg path for any other RA
     * subsystem that calls font_driver_render_msg with NULL font -
@@ -1433,7 +1431,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          screen_vp_stats.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
          SDL_RenderSetViewport(vid->renderer, &screen_vp_stats);
 
-         font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
+         font_driver_render_stats(vid, stat_text, video_info->stat_text_len, osd_params);
 
          SDL_RenderSetViewport(vid->renderer, &saved_vp_stats);
       }

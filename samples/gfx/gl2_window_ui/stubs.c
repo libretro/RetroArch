@@ -73,12 +73,14 @@ unsigned stub_menu_frames;
 unsigned stub_menu_bound;
 unsigned stub_bound_window;
 const char *menu_driver_ident(void) { return ""; }
-void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
+bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info)
 {
    (void)menu_is_alive; (void)video_info;
    stub_menu_frames++;
    stub_menu_bound = stub_bound_window;
+   return false;
 }
+void menu_driver_frame_stats(video_frame_info_t *info) { (void)info; }
 
 void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 

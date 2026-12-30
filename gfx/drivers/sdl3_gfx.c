@@ -1107,8 +1107,8 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
    /* "Display Statistics" overlay, between the menu composite and
     * widgets to match gdi/d3d8/d3d9 order. */
    if (show_stats)
-      font_driver_render_msg(vid, stat_text,
-            video_info->stat_text_len, osd_params, NULL);
+      font_driver_render_stats(vid, stat_text,
+            video_info->stat_text_len, osd_params);
 
 #ifdef HAVE_OVERLAY
    if (overlay_visible && !video_info->overlay_behind_menu)
