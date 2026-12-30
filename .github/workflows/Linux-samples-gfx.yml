@@ -4031,6 +4031,9 @@ jobs:
           # that each X context takes it.
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/x11_fullscreen_toggle/run.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/x11_fullscreen_toggle/run.py
+          # And on Wayland, EGL and Vulkan: a toggle asks the compositor
+          # alone, and the surface there is stays.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/wayland_fullscreen_toggle/run.py
           # And on Wayland: the connector a wl_output's name stands for,
           # the CRTC behind it among made-up cards (never probing a
           # connector), the display server's clock following the
