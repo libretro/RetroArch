@@ -2448,6 +2448,11 @@ static void task_cloud_sync_add_to_updated_manifest(
       task_cloud_sync_state_t *sync_state, const char *key,
       const char *hash, bool server)
 {
+   /* In the manifest made for a server without one it would be confirmed
+    * from the next sync on */
+   if (     server && sync_state->server_unlisted
+         && string_is_equal(hash, CS_HASH_EMPTY))
+      return;
    task_cloud_sync_add_server_row(sync_state, key, hash, NULL, NULL, server);
 }
 
@@ -3196,7 +3201,7 @@ static bool task_cloud_sync_fetch_commit(
     * its manifest has it as empty. */
    if (     path_get_size(tmp) == 0 && path_get_size(fetch_state->local) > 0
          && (  sync_state->conflict_resolution != 2
-            || !string_is_equal(server_hash, CS_HASH_EMPTY)))
+            || !task_cloud_sync_confirmed_empty(sync_state, fetch_state->server_file)))
    {
       const struct cloud_file *mine = sync_state->conflict_resolution == 1
          ? cloud_manifest_find(sync_state->current_manifest, key) : NULL;
@@ -3212,6 +3217,30 @@ static bool task_cloud_sync_fetch_commit(
       }
       task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
       sync_state->conflicts = true;
+      return false;
+   }
+   /* Nor is it put where there is nothing to lose: a later sync would send
+    * it as this device's own */
+   if (     path_get_size(tmp) == 0
+         && !task_cloud_sync_confirmed_empty(sync_state, fetch_state->server_file))
+   {
+      const struct cloud_file *had = cloud_manifest_find(sync_state->local_manifest, key);
+      filestream_delete(tmp);
+      if (path_is_valid(fetch_state->local))
+      {
+         /* Empty here too */
+         task_cloud_sync_add_to_updated_manifest(sync_state, key, server_hash, true);
+         task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_HASH_EMPTY, false);
+         return false;
+      }
+      RARCH_WARN(CSPFX "The server's \"%s\" is empty, not downloading it.\n", key);
+      task_cloud_sync_keep_records(sync_state, key);
+      /* There was a save, by its manifest or the last sync, or the player
+       * asked for the server's */
+      if (     sync_state->conflict_resolution == 2
+            || !string_is_equal(server_hash, CS_HASH_EMPTY)
+            || (had && !string_is_empty(had->hash)))
+         sync_state->failures = true;
       return false;
    }
    /* One that there is no telling of is not replaced without a backup */
@@ -5306,7 +5335,10 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
       }
 
       keep = row[2];
-      if (!task_cloud_sync_same_row(row[0], row[1]))
+      /* An empty file found there, which this sync leaves out */
+      if (!keep && sync_state->server_unlisted)
+         keep = row[1];
+      else if (!task_cloud_sync_same_row(row[0], row[1]))
       {
          keep = row[1];
          if (     !task_cloud_sync_same_row(row[0], row[2])

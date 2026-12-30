@@ -319,6 +319,8 @@ static unsigned refusals;
 static char haves[256];
 /* A sync that is short of memory: what it wrote is looked at instead */
 static bool short_of_memory;
+/* and one whose server manifest the next sync is to find */
+static bool capture_manifest;
 static void took_manifest(RFILE *file);
 bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
@@ -366,7 +368,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
    {
       asked_for(manifest_asked, sizeof(manifest_asked), NULL, version);
       manifest_writes++;
-      if (short_of_memory)
+      if (short_of_memory || capture_manifest)
          took_manifest(file);
       beside_at_manifest = count_beside();
    }
@@ -3583,56 +3585,280 @@ static void empty_lanes(void)
    served = NULL;
 }
 
+/* The sync after the one before, by the manifests that one wrote */
+static void next_sync(const char *name, int resolution)
+{
+   static struct entry on_server[sizeof(want_server) / sizeof(want_server[0])];
+   size_t i, n = wrote_server ? wrote_server->size : 0;
+   /* and one to end the list */
+   if (!wrote_server || n >= sizeof(on_server) / sizeof(on_server[0]))
+   {
+      fprintf(stderr, "FAIL %s: %s\n", name, wrote_server
+            ? "more rows than next_sync() can carry" : "no manifest to go on from");
+      failures++;
+      return;
+   }
+   memset(on_server, 0, sizeof(on_server));
+   for (i = 0; i < n; i++)
+   {
+      const struct cloud_file *row = &wrote_server->list[i];
+      on_server[i].key     = row->key;
+      on_server[i].hash    = row->hash ? row->hash : "";
+      on_server[i].version = row->version;
+      on_server[i].was     = row->was;
+   }
+   unlisted = NULL;
+   diff(name, on_server, NULL, resolution);
+}
+
+/* Nothing of an earlier lane, whether it went well or not */
+static void afresh(void)
+{
+   static const char *const names[] = { "a.srm", "b.srm", "c.srm", "d.srm",
+      "snes/p.srm", "snes/q.srm", "snes/r.srm", "snes/s.srm", "snes/t.srm",
+      "snes/u.srm", "snes/v.srm", "snes/w.srm", "snes/x.srm", "snes/y.srm",
+      "snes/z.srm" };
+   char   path[160];
+   size_t i;
+   for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+      put(names[i], NULL);
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   filestream_delete(path);
+   snprintf(path, sizeof(path), "%s/" CS_JOURNAL_FILENAME, directory);
+   filestream_delete(path);
+   drop_backups();
+   cloud_manifest_free(wrote_server);
+   wrote_server     = NULL;
+   server           = SERVER_OK;
+   manifest_again   = "";
+   capture_manifest = wrote = finds = destructive = false;
+   unlisted         = served = there = NULL;
+   listing          = refuse = NULL;
+   refusals         = 0;
+}
+
+static void put_empty(const char *name)
+{
+   char path[160];
+   put(name, "one");
+   snprintf(path, sizeof(path), "%s/disk/%s", directory, name);
+   CHECK(filestream_write_file(path, "", 0));
+}
+
 /* An empty file that only a look at the server found is no word on what the
  * save is: not for this device, nor for the next sync or another device */
-static void unconfirmed_empty_lanes(void)
+static const struct entry no_rows[]       = { { NULL, NULL } };
+static const struct entry a_one[]         = { { "saves/a.srm", ONE }, { NULL, NULL } };
+static const struct entry a_two[]         = { { "saves/a.srm", TWO }, { NULL, NULL } };
+static const struct entry a_empty[]       = { { "saves/a.srm", NONE }, { NULL, NULL } };
+static const struct stored a_file_empty[] = { { "saves/a.srm", "" }, { NULL, NULL } };
+static bool no_fetching_left(void);
+
+/* A good save here, that was synced before or was not, with backups and
+ * without, and with Keep Server in the next sync or in this one */
+static void found_empty_lanes(void)
 {
-   static const struct entry none[]   = { { NULL, NULL } };
-   static const struct entry one[]    = { { "saves/a.srm", ONE }, { NULL, NULL } };
-   static const struct entry two[]    = { { "saves/a.srm", TWO }, { NULL, NULL } };
-   static const struct entry empty[]  = { { "saves/a.srm", NONE }, { NULL, NULL } };
-   static const struct stored files[] = { { "saves/a.srm", "" }, { NULL, NULL } };
    char path[160];
    int  i;
-
    snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
-   server = SERVER_OK;
-   CHECK(filestream_write_file(path, "", 0));
-
-   /* A look, or a refused upload or delete, finds it */
-   refuse = "saves/a.srm";
-   there  = files;
-   WANT(two, empty, false);
-   diff("refused, both empty", two, two, 1);
-   CHECK(!strcmp(sent, "saves/a.srm ") && !manifest_writes);
-   put("a.srm", "one");
-   WANT(two, two, true);
-   for (i = 0; i < 3; i += 2)
+   for (i = 0; i < 8; i++)
    {
-      diff("refused, empty there", two, two, i);
-      CHECK(holds(path, "one") && !manifest_writes && strstr(title, "conflicts"));
+      const struct entry *had = i & 1 ? no_rows : a_one;
+      afresh();
+      capture_manifest = true;
+      destructive = (i & 2) != 0;
+      wrote       = true;
+      put("a.srm", "one");
+      unlisted    = a_file_empty;
+      there       = a_file_empty;
+      refuse      = "saves/a.srm";
+      WANT(no_rows, no_rows, true);
+      want_local[0] = had[0];
+      diff("only found empty", NULL, had, i & 4 ? 2 : 0);
+      CHECK(holds(path, "one") && !*sent && !*deleted && strstr(title, "conflicts"));
+      CHECK(manifest_writes == 1 && no_fetching_left() && !count_beside());
+      next_sync("only found empty, then keep server", 2);
+      CHECK(holds(path, "one") && !*deleted && strstr(title, "conflicts"));
+      next_sync("only found empty, then nothing chosen", 0);
+      CHECK(holds(path, "one") && !*deleted && strstr(title, "conflicts"));
+      CHECK(!drop_backups() && !count_beside());
+      /* This device's ends it */
+      refuse      = NULL;
+      WANT(a_one, a_one, false);
+      next_sync("only found empty, then keep local", 1);
+      CHECK(!strcmp(sent, "saves/a.srm ") && holds(path, "one"));
    }
-   WANT(none, one, true);
+   afresh();
+}
+
+/* Not here: not put there, where the next sync would send it as this
+ * device's. Deleted here, the choice of it fails and says so. */
+static void found_empty_not_here_lanes(void)
+{
+   static const struct entry b_only[] = { { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct entry both[]   = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct stored b_too[] = { { "saves/a.srm", "" },
+      { "saves/b.srm", "one" }, { NULL, NULL } };
+   char path[160];
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+
+   afresh();
+   unlisted = a_file_empty;
+   listing  = "saves/a.srm\t\"a5\"\n";
+   WANT(no_rows, no_rows, false);
+   diff("only found empty, not here", NULL, no_rows, 0);
+   CHECK(!path_is_valid(path) && fetches == 1 && !*sent && !*deleted && !count_beside());
+   afresh();
+   unlisted = a_file_empty;
+   WANT(no_rows, no_rows, true);
+   diff("only found empty, all gone here, keep server", NULL, a_one, 2);
+   CHECK(!path_is_valid(path) && !*sent && !*deleted && strstr(title, "failures"));
+   afresh();
+   put("b.srm", "one");
+   unlisted = b_too;
+   WANT(b_only, both, true);
+   diff("only found empty, deleted here, keep server", NULL, both, 2);
+   CHECK(!path_is_valid(path) && !*sent && !*deleted && strstr(title, "failures"));
+   afresh();
+}
+
+/* Empty on both sides: settled, and still not said for others */
+static void both_empty_lanes(void)
+{
+   static const struct stored bare[] = { { NULL, NULL } };
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      afresh();
+      put_empty("a.srm");
+      capture_manifest = true;
+      wrote    = true;
+      unlisted = a_file_empty;
+      listing  = i ? "saves/a.srm\t\"a5\"\t" NONE "\n" : NULL;
+      WANT(no_rows, a_empty, false);
+      diff("only found empty, as here", NULL, i ? a_empty : no_rows, 0);
+      CHECK(!*sent && !*deleted && fetches == (i ? 0u : 1u));
+      listing  = NULL;
+      there    = a_file_empty;
+      next_sync("only found empty, as here, next", 0);
+      CHECK(!*sent && !*deleted && fetches == 1 && !manifest_writes);
+   }
+   /* One of this device's own is */
+   afresh();
+   put_empty("a.srm");
+   unlisted = bare;
+   WANT(a_empty, a_empty, false);
+   diff("empty here, none there", NULL, no_rows, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && manifest_writes == 1);
+   afresh();
+}
+
+/* Found by the upload, not looked for, and for others to say */
+static void found_empty_otherwise_lanes(void)
+{
+   static const struct entry state[]  = { { "saves/a.srm", ONE },
+      { "states/x.state", ONE }, { NULL, NULL } };
+   static const struct stored x_too[] = { { "saves/a.srm", "one" },
+      { "states/x.state", "" }, { NULL, NULL } };
+   char path[160];
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+
+   afresh();
+   put("a.srm", "one");
+   unlisted = a_file_empty;
+   finds    = true;
+   refuse   = "saves/a.srm";
+   there    = a_file_empty;
+   WANT(no_rows, no_rows, true);
+   diff("only found empty by the upload", NULL, no_rows, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && fetches == 1 && holds(path, "one")
+         && strstr(title, "conflicts"));
+
+   /* A root this sync does not cover */
+   afresh();
+   put("a.srm", "one");
+   unlisted = x_too;
+   WANT(a_one, state, false);
+   diff("only found empty, a root not synced", NULL, state, 0);
+
+   /* Another device's manifest, there since: its word stands */
+   afresh();
+   put("a.srm", "one");
+   unlisted       = a_file_empty;
+   manifest_again = "[{\"path\":\"saves/a.srm\",\"hash\":\"" NONE "\"}]";
+   WANT(a_empty, a_one, true);
+   diff("only found empty, then listed so", NULL, a_one, 0);
+   manifest_again = "[{\"path\":\"saves/a.srm\",\"hash\":\"" TWO "\"}]";
+   WANT(a_two, a_one, true);
+   diff("only found empty, then a whole one listed", NULL, a_one, 0);
+   CHECK(holds(path, "one") && !*sent && !*deleted);
+   afresh();
+}
+
+/* Not the file the manifest has: that stays, for the others and for a
+ * later sync to ask for. Not here, there is none to be had. */
+static void empty_by_mistake_lanes(void)
+{
+   char path[160];
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   afresh();
+   served = a_file_empty;
+   WANT(a_two, no_rows, true);
+   diff("empty by mistake, not here", a_two, no_rows, 0);
+   CHECK(!path_is_valid(path) && !manifest_writes && strstr(title, "failures"));
+   afresh();
+   served = a_file_empty;
+   put_empty("a.srm");
+   WANT(a_two, a_empty, false);
+   diff("empty by mistake, as here", a_two, a_empty, 0);
+   CHECK(holds(path, "") && !manifest_writes && !drop_backups() && !count_beside());
+   afresh();
+}
+
+/* A look, or a refused upload or delete, finds it */
+static void refused_empty_lanes(void)
+{
+   static const struct entry had[] = { { "saves/a.srm", TWO },
+      { "saves/b.srm", ONE }, { NULL, NULL } };
+   char path[160];
+   int  i;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+
+   afresh();
+   put_empty("a.srm");
+   refuse = "saves/a.srm";
+   there  = a_file_empty;
+   WANT(a_two, a_empty, false);
+   diff("refused, both empty", a_two, a_two, 1);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !manifest_writes);
+   /* Not sent but where the player has chosen it */
+   served = a_file_empty;
+   diff("both empty", a_two, a_two, 0);
+   CHECK(!*sent && fetches == 1 && !manifest_writes);
    for (i = 0; i < 3; i += 2)
    {
-      diff("look, empty there", none, one, i);
+      afresh();
+      put("a.srm", "one");
+      refuse = "saves/a.srm";
+      there  = a_file_empty;
+      WANT(a_two, a_two, true);
+      diff("refused, empty there", a_two, a_two, i);
+      CHECK(holds(path, "one") && !manifest_writes && strstr(title, "conflicts"));
+      WANT(no_rows, a_one, true);
+      diff("look, empty there", no_rows, a_one, i);
       CHECK(!*sent && fetches == 1 && holds(path, "one") && !manifest_writes
             && strstr(title, "conflicts"));
    }
-   put("a.srm", NULL);
+   afresh();
    put("b.srm", "one");
+   refuse   = "saves/a.srm";
+   there    = a_file_empty;
    refusals = 9;
-   {
-      static const struct entry had[] = { { "saves/a.srm", TWO },
-         { "saves/b.srm", ONE }, { NULL, NULL } };
-      WANT(had, had, true);
-      diff("delete refused, empty there", had, had, 0);
-   }
+   WANT(had, had, true);
+   diff("delete refused, empty there", had, had, 0);
    CHECK(!strcmp(deleted, "saves/a.srm ") && !manifest_writes && strstr(title, "conflicts"));
-   put("b.srm", NULL);
-   refusals = 0;
-   refuse   = NULL;
-   there    = NULL;
+   afresh();
 }
 
 /* A server without a manifest is asked for the files themselves */
@@ -5355,7 +5581,12 @@ int main(void)
    other_server_lanes();
    server_id_lanes();
    empty_lanes();
-   unconfirmed_empty_lanes();
+   found_empty_lanes();
+   found_empty_not_here_lanes();
+   both_empty_lanes();
+   found_empty_otherwise_lanes();
+   empty_by_mistake_lanes();
+   refused_empty_lanes();
    look_lanes();
    full_disk_lanes();
    recording_lane();
