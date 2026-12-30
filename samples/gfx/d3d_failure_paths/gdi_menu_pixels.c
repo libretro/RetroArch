@@ -30,7 +30,7 @@ static void check(gdi_t *gdi, uint32_t *dest, unsigned width)
    for (y = 0; y < 5; y++)
       for (x = 0; x < 8; x++)
          dest[y * 8 + x] = 0x00102030u;
-   gdi_blit_rgui_alpha(gdi, src, width, 3, 1, 1, width, 3);
+   gdi_blit_rgui_alpha(gdi, 1, 1, width, 3);
    GdiFlush();
    for (y = 0; y < 5; y++)
       for (x = 0; x < 8; x++)
@@ -155,7 +155,7 @@ int main(void)
    gdi_set_texture_frame(&gdi, pixels[0], false, VIDEO_SCALE_PACK(5, 3), 1);
    gdi_menu_mem_free(&gdi, ids[0]);
    assert(!gdi.menu_source);
-   gdi_blit_rgui_alpha(&gdi, gdi.menu_source, 5, 3, 1, 1, 5, 3);
+   gdi_blit_rgui_alpha(&gdi, 1, 1, 5, 3);
    gdi_menu_mem_free(&gdi, ids[1]);
    SelectObject(gdi.memDC, old);
    DeleteObject(bitmap);

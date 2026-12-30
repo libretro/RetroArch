@@ -383,12 +383,17 @@ retro_time_t cpu_features_get_time_usec(void)
 }
 
 static struct video_shader shader; /* what the preset's file says */
-bool video_shader_load_preset_into_shader(const char *path, struct video_shader *s)
+struct video_shader *video_shader_deferred_preset(shader_load_deferred_t *d)
 {
-   if (strcmp(path, "test.slangp"))
-      return false;
-   memcpy(s, &shader, sizeof(*s));
-   return true;
+   struct video_shader *s = d->parsed;
+   d->parsed = NULL;
+   if (s)
+      return s;
+   if (strcmp(d->preset_path, "test.slangp"))
+      return NULL;
+   if ((s = (struct video_shader*)malloc(sizeof(*s))))
+      memcpy(s, &shader, sizeof(*s));
+   return s;
 }
 bool video_shader_check_hdr_output(const struct video_shader *s, unsigned mode)
 { (void)s; (void)mode; return true; }
@@ -520,7 +525,7 @@ static unsigned build(int mode, bool lend)
             && (uintptr_t)sem->textures[0].texture_data < (uintptr_t)(e + 1));
       assert(!s->pass[i].source.string.vertex && !s->pass[i].source.string.fragment);
       assert(!lend || (!e->lent->vertex[i] && !e->lent->fragment[i]));
-      assert(e->pass[i]._state && !e->pass[i]._viewerState == !(view.hdr_enabled && !lend));
+      assert(e->pass[i]._state && !e->pass[i]._viewerState == !(view.hdr_enabled && !lend && i == 0));
       assert(e->pass[i].buffers[SLANG_CBUFFER_UBO] && e->pass[i].buffers[SLANG_CBUFFER_PC]);
       if (((MockState *)e->pass[i]._state)->binary)
          made |= 1u << i;
@@ -563,8 +568,10 @@ static void check(id<MTLDevice> device)
 
       for (hdr = 0; hdr < 2; hdr++)
       {
-         unsigned stages  = hdr ? 8 : 4;
-         unsigned all     = hdr ? 0x33 : 3;
+         /* Only the first pass reads the frame. The second samples its output. */
+         unsigned first   = hdr ? 4 : 2;
+         unsigned stages  = first + 2;
+         unsigned all     = hdr ? 0x13 : 3;
          view.hdr_enabled = hdr != 0;
 
          preset("plain.slang", "plain.slang");
@@ -575,7 +582,7 @@ static void check(id<MTLDevice> device)
          /* rslc has no binary for the first: that pass alone is source, and
           * the next preset still gets binaries */
          preset("source-only.slang", "plain.slang");
-         assert(build(mode, false) == (all & 0x22) && dev.sources == stages / 2 && dev.binaries == stages / 2);
+         assert(build(mode, false) == (all & 0x22) && dev.sources == first && dev.binaries == 2);
          assert(!refused());
 
          /* Metal turns down a library, an entry point or the pipeline of
@@ -583,12 +590,12 @@ static void check(id<MTLDevice> device)
           * source, and those before it stay */
          for (k = 1; k <= stages; k++)
          {
-            unsigned kept   = (k - 1) / (stages / 2);
+            unsigned kept   = k > first;
             unsigned before = kept ? all & 0x11 : 0;
             preset("plain.slang", "plain.slang");
             dev.library = k;
             assert(build(mode, false) == before && refused());
-            assert(dev.sources == stages - kept * (stages / 2) && warnings);
+            assert(dev.sources == stages - kept * first && warnings);
             preset("plain.slang", "plain.slang");
             dev.function = k;
             assert(build(mode, false) == before && refused());

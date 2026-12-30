@@ -20393,7 +20393,7 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
             ? input_switch_preview(pad) : 0;
       pad_preview.buttons = input_pad_preview(port, pad_preview.axes,
             pad_preview.triggers, &pad_preview.ps_buttons);
-      if (mapping && pad_preview.column && input_autoconf_binds[pad])
+      if (mapping && pad_preview.column)
       {
          struct menu_state *menu = menu_state_get_ptr();
          unsigned target = RARCH_BIND_LIST_END;
