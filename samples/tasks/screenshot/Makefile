@@ -11,6 +11,7 @@ ENCODER           ?= RPNG
 SOURCES := screenshot_write_test.c \
            $(LIBRETRO_COMM_DIR)/formats/png/rpng_encode.c \
            $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/pixconv.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_base64.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
