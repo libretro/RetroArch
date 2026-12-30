@@ -601,7 +601,9 @@ enum companion_msetting_kind companion_msetting_kind(
 void companion_msetting_range(const rarch_setting_t *setting,
       double *min, double *max, double *step, unsigned *decimals)
 {
+#ifdef HAVE_MENU
    const char *fmt;
+#endif
    bool is_float = setting->ui_type == ST_UI_TYPE_FLOAT_SPINBOX
       || setting->ui_type == ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX;
    double lo     = 0.0;
@@ -618,12 +620,14 @@ void companion_msetting_range(const rarch_setting_t *setting,
    *step = setting->data.number.step;
    /* "%.2f" gives two */
    *decimals = is_float ? 3 : 0;
+#ifdef HAVE_MENU
    if (is_float && (fmt = setting_float_format(setting)))
    {
       const char *dot = strchr(fmt, '.');
       if (dot && dot[1] >= '0' && dot[1] <= '9')
          *decimals = (unsigned)(dot[1] - '0');
    }
+#endif
 }
 
 double companion_msetting_get(const rarch_setting_t *setting)
