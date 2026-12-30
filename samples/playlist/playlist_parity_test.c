@@ -1561,7 +1561,7 @@ int __real_path_presence(const char *path);
 int __wrap_path_presence(const char *path);
 int __wrap_path_presence(const char *path)
 {
-   if (!path_is_share(path))
+   if (!path_is_share(path) && strncmp(path, "local/", 6))
       return __real_path_presence(path);
    share_asked++;
    return share_answer;
@@ -1665,19 +1665,14 @@ static void lane_share_unread_old(const char *path,
 
    config_defaults(&config, "./legacy-local.lpl");
    config.old_format = true;
-   CHECK(write_whole(config.path, old_format), "local legacy salvage: fixture");
+   CHECK(write_whole(config.path, old_format), "local legacy: fixture");
    pl = read_interrupted(&config, second - old_format);
-   CHECK(playlist_size(pl) == 1, "local legacy salvage: partial read");
+   CHECK(playlist_size(pl) == 1, "local legacy: partial read");
    playlist_push(pl, entry);
    playlist_write_file(pl);
    playlist_free(pl);
-   pl = playlist_init(&config);
-   alpha = NULL;
-   playlist_get_index(pl, 1, &alpha);
-   CHECK(playlist_size(pl) == 2 && streq(pl_first_path(pl), entry->path)
-         && alpha && streq(alpha->path, "/games/md/Alpha.md"),
-         "local legacy salvage: edit and recovered entry written");
-   playlist_free(pl);
+   check_original_bytes(config.path, old_format, sizeof(old_format) - 1,
+         "local legacy: interrupted after a complete entry");
 }
 
 static void lane_share_legacy_end(const char *path,
@@ -1820,12 +1815,12 @@ static void lane_share_sniff_rewind(const char *path,
          CHECK(pl && playlist_push(pl, entry), "%s: edit made in memory", label);
          playlist_write_file(pl);
          playlist_free(pl);
-         if (reject && path_is_share(path))
+         if (reject)
             check_original_bytes(path, fixture, (long)strlen(fixture), label);
          else
          {
             pl = playlist_init(&config);
-            CHECK((reject || playlist_size(pl) == 3)
+            CHECK(playlist_size(pl) == 3
                   && streq(pl_first_path(pl), entry->path),
                   "%s: edit persisted", label);
             playlist_free(pl);
@@ -2019,7 +2014,7 @@ static void lane_share_damaged_deferred(const char *path)
 /* A playlist on a share that was not read whole is never written. The
  * share is a folder that the URL names as a relative path, which
  * Windows does not allow. */
-static void lane_share_unread(void)
+static void lane_share_unread(const char *path, const char *dir)
 {
 #ifndef _WIN32
    unsigned had = failures;
@@ -2031,14 +2026,13 @@ static void lane_share_unread(void)
    playlist_config_t config;
    struct playlist_entry entry;
    struct retro_vfs_interface_info none;
-   const char *path = "smb://host/a.lpl";
 
    memset(&entry, 0, sizeof(entry));
    entry.path      = (char*)"/games/b.sfc";
    entry.core_path = (char*)"DETECT";
    entry.core_name = (char*)"DETECT";
    if (     !getcwd(cwd, sizeof(cwd)) || chdir(fixture_dir) != 0
-         || !path_mkdir("./smb:/host"))
+         || !path_mkdir(dir))
    {
       CHECK(false, "share: fixture folder");
       return;
@@ -4025,7 +4019,9 @@ int main(int argc, char *argv[])
    lane_old_format();
    lane_compressed();
    lane_missing();
-   lane_share_unread();
+   lane_share_unread("smb://host/a.lpl", "./smb:/host");
+   share_asked = 0;
+   lane_share_unread("local/a.lpl", "./local");
    lane_capacity();
    lane_old_format_settings();
    lane_entry_slot();

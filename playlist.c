@@ -124,7 +124,7 @@ enum content_playlist_flags
    /* Entry strings may include individual allocations from updates
     * or ordinary pushes. Ownership checks are then required. */
    CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5),
-   /* on a share, and not known to be read whole: never written */
+   /* there, and not known to be read whole: never written */
    CNT_PLAYLIST_FLG_UNREAD = (1 << 6),
    /* unread, and the list that waited for it is still to be built */
    CNT_PLAYLIST_FLG_UNREAD_LIST = (1 << 7)
@@ -3872,12 +3872,11 @@ static int playlist_parse_read(void *buf, int len, void *user)
    return got;
 }
 
-/* After a read that broke off or a rewind that failed: on a share what
- * was read must not take the place of the rest */
+/* After a read that broke off or a rewind that failed: what was read
+ * must not take the place of the rest */
 static void playlist_parse_mark_unread(playlist_parse_t *p)
 {
-   if (     (p->playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
-         || !path_is_share(p->playlist->config.path))
+   if (p->playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
       return;
    RARCH_WARN("[Playlist] \"%s\" was not read whole, and is left as it is.\n",
          p->playlist->config.path);
@@ -4159,7 +4158,6 @@ static int playlist_parse_step_old(playlist_parse_t *p,
    playlist_t *playlist              = p->playlist;
    intfstream_t *file                = p->file;
    char (*line_buf)[PATH_MAX_LENGTH] = p->line_buf;
-   bool share                        = path_is_share(playlist->config.path);
 
    for (;;)
    {
@@ -4180,7 +4178,7 @@ static int playlist_parse_step_old(playlist_parse_t *p,
             break;
          /* A short last field may be a read failure that would go
           * unnoticed if accepting the entry reaches capacity. */
-         if (share && i == PLAYLIST_ENTRIES - 1)
+         if (i == PLAYLIST_ENTRIES - 1)
          {
             size_t len = strlen(line_buf[i]);
             if (len < sizeof(line_buf[i]) - 1
@@ -4500,8 +4498,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
        * a later reuse check compares like with like. */
       playlist->file_size = path_get_size(playlist->config.path);
       /* An empty file does not open either, and has nothing to keep */
-      if (     path_is_share(playlist->config.path)
-            && playlist->file_size != 0
+      if (     playlist->file_size != 0
             && path_presence(playlist->config.path) != 0)
       {
          RARCH_WARN("[Playlist] \"%s\" could not be read, and is left as it is.\n",
@@ -4787,7 +4784,7 @@ static void playlist_init_cached_install(playlist_t *playlist)
       playlist->file_size = path_get_size(playlist->config.path);
    }
 
-   /* Read again once the share answers */
+   /* Read again once it can be */
    if (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
       playlist->file_size = -1;
 
