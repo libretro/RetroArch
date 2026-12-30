@@ -32450,7 +32450,23 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_MOVE_HINT,
-   "Drag to move or tap to toggle. Y picks up and drops."
+   "Tap to toggle. Drag or use Y to move. Select, right-click or hold for shape."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_BUTTON_SHAPE,
+   "Button Shape"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+   "Circle"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
+   "Rounded Square"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE,
+   "Square"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES,

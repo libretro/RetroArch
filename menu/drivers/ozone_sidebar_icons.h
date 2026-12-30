@@ -153,6 +153,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_CARD,
    OZONE_SHAPE_HOUSE,
    OZONE_SHAPE_HOME_CIRCLE,
+   OZONE_SHAPE_HOME_ROUNDED,
    OZONE_SHAPE_DIALOG,
    OZONE_SHAPE_SETTINGS_FIRST,
    OZONE_SHAPE_BORDER = OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_COMMON_COUNT,
@@ -993,6 +994,9 @@ static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
          /* 80-unit selection slice with eight units of outside padding. */
          OZ_BOX(32,32,25.6,25.6,3.2,false);
          OZ_BOX(32,32,23.2,23.2,.8,true);
+         break;
+      case OZONE_SHAPE_HOME_ROUNDED:
+         OZ_BOX(32,32,32,32,14,false);
          break;
       case OZONE_SHAPE_CARD:
          OZ_BOX(32,32,32,32,2,false);

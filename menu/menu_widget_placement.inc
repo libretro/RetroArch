@@ -56,6 +56,7 @@ static bool widget_palette_open(void)
 static int grid_values;
 static retro_atomic_int_t grid_preview;
 static int home_scale;
+static unsigned home_shapes;
 static char home_order[MENU_HOME_SHORTCUTS + 1];
 #endif
 struct widget_revision
@@ -66,6 +67,7 @@ struct widget_revision
    int layout;
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
+   unsigned shapes;
 #endif
 };
 static struct widget_revision widget_history[WIDGET_HISTORY_SIZE];
@@ -82,8 +84,10 @@ static void widget_history_record(int draft)
    if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values)
       return;
    current.scale = home_scale;
+   current.shapes = home_shapes;
    memcpy(current.order, home_order, sizeof(home_order));
    if (draft == WIDGET_HOME_TARGET && prev->scale == current.scale
+         && prev->shapes == current.shapes
          && !memcmp(prev->order, current.order, sizeof(home_order)))
       return;
 #endif
@@ -110,6 +114,7 @@ static void widget_history_begin(int draft)
 #ifdef HAVE_HOME_PLACEMENT
    widget_history[0].layout = grid_values;
    widget_history[0].scale = home_scale;
+   widget_history[0].shapes = home_shapes;
    memcpy(widget_history[0].order, home_order, sizeof(home_order));
 #endif
    widget_history[0].style = draft & 0xffffff;
@@ -137,6 +142,7 @@ static void widget_history_step(int draft, bool redo)
    if (draft == WIDGET_HOME_TARGET)
    {
       home_scale = entry->scale;
+      home_shapes = entry->shapes;
       memcpy(home_order, entry->order, sizeof(home_order));
    }
 #endif
@@ -724,7 +730,10 @@ static void widget_placement_input(struct menu_state *menu_st,
    }
    if (draft == WIDGET_HOME_TARGET)
    {
-      home_placement_input(action, w, h, down, hw->pos);
+      home_placement_input(action, w, h, down, hw->pos, now,
+            menu_st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
+            && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL));
       return;
    }
 #endif

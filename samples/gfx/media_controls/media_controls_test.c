@@ -3394,6 +3394,41 @@ static void home_edits(void)
    widget_action(MENU_ACTION_NOOP, 590, 12, true);
    widget_action(MENU_ACTION_NOOP, 590, 12, false);
    CHECK(test_settings.uints.ozone_home_thumbnail_size == 90);
+   /* Preview, cancel, then apply a shape after reordering the dock. */
+   menu_home_placement_open(cards, "120345678", 40, 40);
+   widget_action(MENU_ACTION_INFO, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   CHECK(home_view.shape_choice == MENU_HOME_ROUNDED && home_view.shapes == 4);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(!home_shapes && !home_view.shapes && home_view.shape_choice < 0);
+   test_menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   test_menu.input_pointer_hw_state.pos = VIDEO_POS_PACK(165, 352);
+   test_menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
+   widget_placement_input(&test_menu, MENU_ACTION_NOOP, VIDEO_SCALE_PACK(640, 480), 0);
+   CHECK(home_view.focus == 2 && home_view.shape_choice == MENU_HOME_CIRCLE);
+   widget_action(MENU_ACTION_NOOP, 320, 232, true);
+   widget_action(MENU_ACTION_NOOP, 320, 232, false);
+   CHECK(home_shapes == MENU_HOME_SQUARE && !test_settings.uints.ozone_home_button_shapes);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(!home_shapes);
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   CHECK(home_shapes == MENU_HOME_SQUARE);
+   test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   widget_action(MENU_ACTION_NOOP, 41, 352, true);
+   widget_placement_input(&test_menu, MENU_ACTION_NOOP, VIDEO_SCALE_PACK(640, 480),
+         MENU_INPUT_PRESS_TIME_LONG);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   CHECK(home_view.focus == 0 && home_view.shape_choice == MENU_HOME_CIRCLE);
+   widget_action(MENU_ACTION_NOOP, 320, 184, true);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   CHECK(home_shapes == 6 && !strcmp(home_order, "120345678"));
+   widget_action(MENU_ACTION_START, 0, 0, false);
+   CHECK(!home_shapes);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 590, 12, true);
+   widget_action(MENU_ACTION_NOOP, 590, 12, false);
+   CHECK(test_settings.uints.ozone_home_button_shapes == 6);
+   test_settings.uints.ozone_home_button_shapes = 0;
    color_grid.closing = false;
    settings_redraw = false;
 }

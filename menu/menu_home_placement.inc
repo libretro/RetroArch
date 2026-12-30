@@ -7,6 +7,20 @@ static struct home_placement_view home_view, home_frames[3];
 static retro_triple_buffer_t home_exchange;
 static bool home_initialized;
 static int home_press;
+static int64_t home_contact_start;
+static bool home_right;
+static int home_shape_press;
+
+static unsigned home_shape_preview(void)
+{
+   if (home_view.shape_choice >= 0 && home_view.focus < home_view.count)
+   {
+      unsigned shift = 2 * menu_home_slot(home_view.keys[home_view.focus]);
+      return (home_shapes & ~(3u << shift)) | ((unsigned)home_view.shape_choice << shift);
+   }
+   return home_shapes;
+}
+
 static retro_atomic_int_t home_preview_scale;
 
 int menu_home_preview_scale(void)
@@ -33,6 +47,7 @@ static void home_publish(void)
       char key = home_view.keys[i];
       home_view.enabled[i] = key < 'A' ? home_view.cards[menu_home_slot(key)].visible : key < 'a';
    }
+   home_view.shapes = home_shape_preview();
    home_view.scale = home_scale;
    retro_atomic_store_release_int(&home_preview_scale, home_scale);
    memcpy(retro_triple_buffer_back(&home_exchange), &home_view, sizeof(home_view));
@@ -53,6 +68,9 @@ void menu_home_placement_open(const menu_home_card_t *cards, const char *order,
    home_view.footer = footer;
    home_scale = menu_home_scale(config_get_ptr()->uints.ozone_home_thumbnail_size);
    home_view.focus = 0;
+   home_shapes = config_get_ptr()->uints.ozone_home_button_shapes;
+   home_view.shape_choice = home_shape_press = -1;
+   home_right = false;
    home_view.dragging = false;
    home_view.held = home_press = -1;
    home_publish();
@@ -135,21 +153,94 @@ static int home_placement_hit(int w, int h, int x, int y)
    return -1;
 }
 
-static void home_placement_input(enum menu_action action, int w, int h,
+/* Centre the picker above the dock so the preview stays visible. */
+static void home_shape_layout(int w, int h, int *width, int *top, int *row)
+{
+   *row = MAX(1, MIN(h / 10, w / 7));
+   *width = MIN(w * 9 / 10, *row * 7);
+   *top = MAX(2 * overlay_canvas_bar(h) + MAX(2, h / 72),
+         h / 3 - *row * (MENU_HOME_SHAPES + 1) / 2);
+}
+
+static void home_shape_input(enum menu_action action, int w, int h,
       bool down, unsigned pos)
+{
+   int width, top, row;
+   int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
+   home_shape_layout(w, h, &width, &top, &row);
+   if (down && action != MENU_ACTION_CANCEL)
+   {
+      /* Release may clear the coordinates. Use the last contact. */
+      home_shape_press = -1;
+      if (x >= (w-width)/2 && x < (w-width)/2 + width
+            && y >= top + row && y < top + (MENU_HOME_SHAPES+1)*row)
+         home_view.shape_choice = home_shape_press = (y-top)/row - 1;
+      widget_dragging = true;
+   }
+   else if (widget_dragging || action == MENU_ACTION_OK || action == MENU_ACTION_CANCEL)
+   {
+      if (action != MENU_ACTION_CANCEL && (!widget_dragging || home_shape_press >= 0))
+      {
+         home_shapes = home_shape_preview();
+         widget_history_record(WIDGET_HOME_TARGET);
+      }
+      widget_dragging = false;
+      widget_latched = down;
+      home_view.shape_choice = home_shape_press = -1;
+   }
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_LEFT)
+      home_view.shape_choice = (home_view.shape_choice + MENU_HOME_SHAPES - 1) % MENU_HOME_SHAPES;
+   else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_RIGHT)
+      home_view.shape_choice = (home_view.shape_choice + 1) % MENU_HOME_SHAPES;
+   else
+      return;
+   home_publish();
+}
+
+static void home_placement_input(enum menu_action action, int w, int h,
+      bool down, unsigned pos, int64_t now, bool touch, bool right)
 {
    settings_t *settings = config_get_ptr();
    int count = home_view.count;
    int focus = home_view.focus;
    int hit = home_placement_hit(w, h, VIDEO_POS_X(pos), VIDEO_POS_Y(pos));
    int i;
+   bool right_click = right && !home_right;
+   home_right = right;
    if (settings->bools.kiosk_mode_enable)
+   {
+      home_view.shape_choice = -1;
       action = MENU_ACTION_CANCEL;
+   }
    else if (widget_latched)
    {
       widget_latched = down;
       if (down)
          return;
+   }
+   if (home_view.shape_choice >= 0)
+   {
+      home_shape_input(right_click ? MENU_ACTION_CANCEL : action, w, h, down, pos);
+      return;
+   }
+   if (!settings->bools.kiosk_mode_enable)
+   {
+      bool hold = touch && down && widget_dragging && home_press >= 0
+            && hit == home_press && hit < count && !home_view.dragging
+            && now - home_contact_start >= MENU_INPUT_PRESS_TIME_LONG;
+      int target = right_click || hold ? hit : focus;
+      if ((right_click || hold || action == MENU_ACTION_INFO)
+            && target >= 0 && target < count)
+      {
+         home_view.focus = target;
+         home_view.shape_choice = (int)menu_home_button_shape(home_shapes,
+               menu_home_slot(home_view.keys[target]));
+         home_press = home_view.held = -1;
+         home_view.dragging = widget_dragging = false;
+         widget_latched = down;
+         home_publish();
+         return;
+      }
    }
    if (action == MENU_ACTION_CANCEL)
       home_press = home_view.held = -1;
@@ -157,6 +248,7 @@ static void home_placement_input(enum menu_action action, int w, int h,
    {
       if (!widget_dragging)
       {
+         home_contact_start = now;
          home_press = hit;
          widget_dragging = true;
          home_view.held = hit >= 0 && hit < count ? hit : -1;
@@ -209,6 +301,11 @@ static void home_placement_input(enum menu_action action, int w, int h,
          settings->uints.ozone_home_thumbnail_size = (unsigned)home_scale;
          settings->flags |= SETTINGS_FLG_MODIFIED;
       }
+      if (action == MENU_ACTION_OK && settings->uints.ozone_home_button_shapes != home_shapes)
+      {
+         settings->uints.ozone_home_button_shapes = home_shapes;
+         settings->flags |= SETTINGS_FLG_MODIFIED;
+      }
       if (action == MENU_ACTION_OK && strcmp(settings->arrays.ozone_home_shortcuts, home_order))
       {
          strlcpy(settings->arrays.ozone_home_shortcuts, home_order,
@@ -229,6 +326,7 @@ static void home_placement_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_START || (action == MENU_ACTION_OK && focus == count))
    {
       home_view.held = -1;
+      home_shapes = 0;
       home_scale = 100;
       for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
          home_order[i] = (char)('0' + i);
@@ -304,5 +402,29 @@ static void home_placement_draw(void *ctx, unsigned dims,
       rect(ctx, dims, i*5*w/6, h-bar, w/6, bar, selected ? 0xff216859 : 0xff354f61);
       label(ctx, dims, (1+10*i)*w/12, h-bar/2, size, msg_hash_to_str(i ? MSG_WIDGET_APPLY : MSG_RESET),
             selected ? 0xff48d8cc : 0xffffffff);
+   }
+   if (view->shape_choice >= 0)
+   {
+      static const enum msg_hash_enums names[MENU_HOME_SHAPES] = {
+         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
+         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE
+      };
+      int width, top, row, left, edge;
+      home_shape_layout(w, h, &width, &top, &row);
+      left = (w - width) / 2;
+      edge = MAX(1, row / 24);
+      rect(ctx, dims, left-edge, top-edge, width+2*edge,
+            row*(MENU_HOME_SHAPES+1)+2*edge, 0xff48d8cc);
+      rect(ctx, dims, left, top, width, row*(MENU_HOME_SHAPES+1), 0xff20303e);
+      label(ctx, dims, w/2, top+row/2, size,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_BUTTON_SHAPE), 0xff48d8cc);
+      for (i = 0; i < MENU_HOME_SHAPES; i++)
+      {
+         int y = top + row * (i+1);
+         if (i == view->shape_choice)
+            rect(ctx, dims, left, y, width, row, 0xff216859);
+         label(ctx, dims, w/2, y+row/2, size, msg_hash_to_str(names[i]), 0xffffffff);
+      }
    }
 }

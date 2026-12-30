@@ -1091,6 +1091,18 @@ unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
 
 #define MENU_HOME_SHORTCUTS 9
+enum menu_home_button_shape
+{
+   MENU_HOME_CIRCLE, MENU_HOME_ROUNDED, MENU_HOME_SQUARE, MENU_HOME_SHAPES
+};
+
+/* Two bits per shortcut identity, independent of dock order. */
+static INLINE unsigned menu_home_button_shape(unsigned shapes, unsigned slot)
+{
+   unsigned shape = (shapes >> (2 * slot)) & 3;
+   return shape < MENU_HOME_SHAPES ? shape : MENU_HOME_CIRCLE;
+}
+
 /* The preview and the applied dock share the same spacing and wraps. */
 static INLINE void menu_home_dock_layout(int w, int height, int start, int footer,
       unsigned count, unsigned *columns, int *step, int *diameter,
@@ -1140,6 +1152,8 @@ struct home_placement_view
 {
    menu_home_card_t cards[MENU_HOME_SHORTCUTS];
    char keys[MENU_HOME_SHORTCUTS];
+   unsigned shapes;
+   int shape_choice;
    int count, focus, held;
    int x, y, header, footer, scale;
    bool enabled[MENU_HOME_SHORTCUTS];

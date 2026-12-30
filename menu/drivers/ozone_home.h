@@ -29,7 +29,8 @@ static const struct
    { OZONE_SHAPE_CARD, MSG_UNKNOWN, 0 },
    { OZONE_SHAPE_GRID_FILTER, MENU_ENUM_LABEL_VALUE_FILTER, 0 },
    { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 },
-   { OZONE_SHAPE_RENAME, MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME, 0x53B7B0 }
+   { OZONE_SHAPE_RENAME, MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME, 0x53B7B0 },
+   { OZONE_SHAPE_HOME_ROUNDED, MSG_UNKNOWN, 0 }
 };
 
 /* The owning slot alone uploads and frees the mask. */
@@ -406,10 +407,17 @@ static void ozone_home_apply_dock(ozone_home_t *h, bool kiosk)
    {
       const ozone_home_shortcut_t *s = &h->shortcuts_order[i];
       if (s->visible)
+      {
          ozone_home_add(h, true, s->id, s->index < 0 ? INT_MAX : s->index, NULL);
+         h->dock[h->shortcuts - 1].shape = menu_home_button_shape(
+               config_get_ptr()->uints.ozone_home_button_shapes, menu_home_slot(s->key));
+      }
    }
    if (!kiosk)
+   {
       ozone_home_add(h, true, OZ_HOME_EDIT, 0, NULL);
+      h->dock[h->shortcuts - 1].shape = MENU_HOME_CIRCLE;
+   }
    h->button = MIN(h->button, h->shortcuts - 1);
 }
 
@@ -2325,6 +2333,19 @@ static void ozone_home_tint(float *tint, uint32_t rgb)
 }
 
 /* Reuse the procedural card mask for panels and focus outlines. */
+static void ozone_home_button_face(ozone_handle_t *ozone, gfx_display_t *disp,
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix,
+      unsigned shape, int x, int y, int size, float *color)
+{
+   if (shape == MENU_HOME_SQUARE)
+      gfx_display_draw_quad(disp, userdata, dims, x - size/2, y - size/2,
+            VIDEO_SCALE_PACK(size, size), dims, color, NULL);
+   else
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix,
+            shape == MENU_HOME_ROUNDED ? OZ_HOME_ROUNDED : OZ_HOME_CIRCLE,
+            x, y, size, color);
+}
+
 static void ozone_grid_panel(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix,
       int x, int y, int width, int height, float *color)
@@ -3043,6 +3064,8 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       {
          enum ozone_home_id id = j == view->count ? OZ_HOME_EDIT
                : ozone_home_shortcut_ids[menu_home_slot(view->keys[j])];
+         unsigned shape = j == view->count ? MENU_HOME_CIRCLE :
+               menu_home_button_shape(view->shapes, menu_home_slot(view->keys[j]));
          int x, y, d;
          float tint[16];
          bool selected = j < view->count && view->focus == j;
@@ -3053,9 +3076,9 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          if (j < view->count && !view->enabled[j])
             gfx_display_set_alpha(tint, 0.55f);
          if (selected || view->held == j)
-            ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            ozone_home_button_face(ozone, disp, userdata, dims, matrix, shape,
                   x, y, d + 2 * pad, view->held == j ? ink : accent);
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+         ozone_home_button_face(ozone, disp, userdata, dims, matrix, shape,
                x, y, d, selected ? ozone->theme->selection : surface);
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, id,
                x, y, d * 3 / 4, tint);
@@ -3092,6 +3115,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
       int cx = ozone_home_button_x(h, i) + h->step / 2;
       int cy = ozone_home_button_y(h, i) + h->diameter / 2;
       bool focused = h->lower && h->button == i;
+      unsigned shape = h->dock[i].shape;
       int glyph = h->diameter * 3 / 4;
       uint32_t rgb = ozone_home_style[id].color;
       float tint[16];
@@ -3112,13 +3136,13 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          glyph = (int)roundf(glyph * (1.0f - 0.30f * press));
          memcpy(pulse, ozone->theme == &ozone_theme_light ? accent : ink, sizeof(pulse));
          gfx_display_set_alpha(pulse, 0.38f * press);
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+         ozone_home_button_face(ozone, disp, userdata, dims, matrix, shape,
                cx, cy, (int)roundf(ring * (1.0f + 0.38f * t * (2.0f - t))), pulse);
       }
       if (focused)
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+         ozone_home_button_face(ozone, disp, userdata, dims, matrix, shape,
                cx, cy, h->diameter + pad * 2, accent);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+      ozone_home_button_face(ozone, disp, userdata, dims, matrix, shape,
             cx, cy, h->diameter, focused ? ozone->theme->selection : surface);
       ozone_home_glyph(ozone, disp, userdata, dims, matrix, id,
             cx, cy, glyph, id == OZ_HOME_MENU ? ink : tint);
