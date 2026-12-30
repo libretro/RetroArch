@@ -3347,6 +3347,50 @@ static void widget_action(enum menu_action action, int x, int y, bool down)
    widget_placement_input(&test_menu, action, VIDEO_SCALE_PACK(640, 480), 0);
 }
 
+static void image_edits(void)
+{
+   static gfx_media_controls_t c;
+   gfx_media_rect_t *r = c.layout.buttons;
+   unsigned saved;
+   c.layout.button_count = 2;
+   r->x = 100;
+   r->y = 400;
+   r->w = 80;
+   r->h = 30;
+   test_menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   menu_image_placement_layout(&c, 640, 450);
+   menu_image_placement_open();
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_SCROLL_HOME, 0, 0, false);
+   widget_action(MENU_ACTION_LEFT, 0, 0, false);
+   widget_action(MENU_ACTION_INFO, 0, 0, false);
+   menu_image_placement_layout(&c, 640, 450);
+   CHECK(r->w == 88 && r->x < 96 && c.layout.image_hidden_bars == 1);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(!test_settings.uints.ozone_image_layout[0] && !test_settings.uints.ozone_image_layout[8]);
+   menu_image_placement_open();
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 110, 410, true);
+   widget_action(MENU_ACTION_NOOP, 210, 310, true);
+   widget_action(MENU_ACTION_NOOP, 210, 310, false);
+   saved = image_values[0];
+   CHECK(saved != 0);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(!image_values[0]);
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_SCAN, 0, 0, false);
+   widget_action(MENU_ACTION_SEARCH, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(test_settings.uints.ozone_image_layout[0] == (saved | MEDIA_SLOT_HIDDEN));
+   menu_image_placement_layout(&c, 640, 450);
+   CHECK(!r->w && c.layout.image_hidden_bars == 2);
+   menu_image_placement_open();
+   widget_action(MENU_ACTION_START, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(!test_settings.uints.ozone_image_layout[0] && !test_settings.uints.ozone_image_layout[8]);
+   color_grid.closing = settings_redraw = false;
+}
+
 static void home_edits(void)
 {
    menu_home_card_t cards[MENU_HOME_SHORTCUTS];
@@ -3969,6 +4013,7 @@ int main(void)
    edit_dynamic_shortcuts();
    media_edit_free();
    edit_history();
+   image_edits();
    home_edits();
    test_settings.floats.ozone_grid_layout[MENU_LAYOUT_GAMES][0] = 2.0f;
    test_settings.floats.ozone_grid_layout[MENU_LAYOUT_GAMES][2] = 1.0f;

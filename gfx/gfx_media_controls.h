@@ -31,6 +31,7 @@ typedef struct gfx_media_layout
    gfx_media_rect_t clock, track;
    unsigned style;
    unsigned short button_style[MEDIA_BUTTON_CAPACITY];
+   unsigned char image_hidden_bars, image_selected, image_hidden_buttons;
    bool custom;
    int unit;
    /* Keep native indices stable for the provider's optional actions. */

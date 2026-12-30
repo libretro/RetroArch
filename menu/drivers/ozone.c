@@ -10720,10 +10720,12 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       float separator_color[16];
       int view_width                    = (int)video_width;
       const gfx_media_view_t *media_view = menu_media_view(&ozone->media);
-      int view_top                      = media_view->statusbars_hidden ? 0
+      int view_top                      = (media_view->statusbars_hidden ||
+            (media_view->image && (media_view->layout.image_hidden_bars & 1))) ? 0
             : ozone->dimensions.header_height + ozone->dimensions.spacer_1px;
       int view_height                   = (int)video_height - view_top
-            - (media_view->statusbars_hidden ? 0 : ozone->dimensions.footer_height);
+            - ((media_view->statusbars_hidden || (media_view->image &&
+               (media_view->layout.image_hidden_bars & 2))) ? 0 : ozone->dimensions.footer_height);
       int thumbnail_padding             = media_view->statusbars_hidden ? 0
             : ozone->dimensions.fullscreen_thumbnail_padding;
       int frame_width                   = (int)((float)thumbnail_padding / 4.0f);
@@ -10928,27 +10930,29 @@ draw_background:
                frame_color,
                ozone->animations.fullscreen_thumbnail_alpha);
 
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               0,
-               ozone->dimensions.header_height,
-               VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
-               video_dims,
-               separator_color,
-               NULL);
+         if (!media_view->image || !(media_view->layout.image_hidden_bars & 1))
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  0,
+                  ozone->dimensions.header_height,
+                  VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
+                  video_dims,
+                  separator_color,
+                  NULL);
 
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               0,
-               video_height - ozone->dimensions.footer_height,
-               VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
-               video_dims,
-               separator_color,
-               NULL);
+         if (!media_view->image || !(media_view->layout.image_hidden_bars & 2))
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  0,
+                  video_height - ozone->dimensions.footer_height,
+                  VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
+                  video_dims,
+                  separator_color,
+                  NULL);
       }
 
       /* Draw thumbnails */
@@ -11937,6 +11941,16 @@ static enum menu_action ozone_parse_menu_entry_action(
       return MENU_ACTION_NOOP;
    }
 
+#ifdef HAVE_HOME_PLACEMENT
+   if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && action == MENU_ACTION_INFO && ozone->media.controls.target.image
+         && !menu_media_controls_settings_active(&ozone->media)
+         && !config_get_ptr()->bools.kiosk_mode_enable)
+   {
+      menu_image_placement_open();
+      return MENU_ACTION_NOOP;
+   }
+#endif
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && menu_media_controls_action(&ozone->media, action,
             menu_driver_get_current_time()))
@@ -15070,6 +15084,10 @@ static void ozone_render(void *data,
    ozone->media.settings_user = ozone;
    ozone->media.settings_hide = ozone_media_settings_hide;
    ozone->media.settings_show = ozone_media_settings_show;
+#ifdef HAVE_HOME_PLACEMENT
+   ozone->media.image_layout = menu_image_placement_layout;
+   ozone->media.image_editing = menu_image_placement_active();
+#endif
    ozone->media.statusbar_height = ozone->dimensions.footer_height;
    menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
          &ozone->thumbnails.right,
@@ -15826,6 +15844,12 @@ OZONE_NOINLINE static void ozone_draw_header(
          && ozone_home_link_visible(ozone) && ozone->home.icons[OZ_HOME_BACK])
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
 
+#ifdef HAVE_HOME_PLACEMENT
+   if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_media_view(&ozone->media)->image && ozone->home.icons[OZ_HOME_EDIT]
+         && !config_get_ptr()->bools.kiosk_mode_enable && !ozone->more_open)
+      header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_EDIT]);
+#endif
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
    status_row_size                          = 160 * scale_factor;
    separator_margin                         = 30 * scale_factor;
@@ -17668,7 +17692,10 @@ setup_transform:
    if (!menu_media_view(&ozone->media)->statusbars_hidden
          && !(ozone->home.active && ozone->home.editing_canvas))
    {
-      if (!ozone->home.active || !ozone->home.grid)
+      const gfx_media_view_t *viewer = menu_media_view(&ozone->media);
+      unsigned hidden = viewer->image && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+            ? viewer->layout.image_hidden_bars : 0;
+      if (!(hidden & 1) && (!ozone->home.active || !ozone->home.grid))
          ozone_draw_header(ozone,
             icons_tex,
             fallback_logo,
@@ -17681,7 +17708,8 @@ setup_transform:
             timedate_enable,
             mymat);
 
-      ozone_draw_footer(ozone,
+      if (!(hidden & 2))
+         ozone_draw_footer(ozone,
             icons_tex,
             menu_st,
             p_disp,
@@ -17976,6 +18004,21 @@ flush_first_layer:
       palette.check      = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font, &palette);
 #ifdef HAVE_HOME_PLACEMENT
+      if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+            && menu_media_view(&ozone->media)->image
+            && (menu_media_view(&ozone->media)->layout.image_hidden_bars & 1)
+            && !menu_media_view(&ozone->media)->statusbars_hidden
+            && !menu_image_placement_active() && !ozone->more_open
+            && !config_get_ptr()->bools.kiosk_mode_enable)
+      {
+         float tint[16];
+         ozone_home_tint(tint, palette.accent);
+         gfx_display_blend_begin(p_disp->dispctx, userdata);
+         ozone_home_glyph(ozone, p_disp, userdata, video_info->dims, mymat,
+               OZ_HOME_EDIT, 60 * ozone->last_scale_factor, ozone->dimensions.header_height/2,
+               60 * ozone->last_scale_factor, tint);
+         gfx_display_blend_end(p_disp->dispctx, userdata);
+      }
       if (menu_core_grid_selection_visible() && !config_get_ptr()->bools.kiosk_mode_enable
             && !menu_grid_placement_active())
       {
@@ -19538,6 +19581,19 @@ static int ozone_pointer_up(void *userdata,
       return 0;
    }
 
+#ifdef HAVE_HOME_PLACEMENT
+   if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && ozone->media.controls.target.image && !settings->bools.kiosk_mode_enable
+         && !menu_media_controls_settings_active(&ozone->media)
+         && !ozone->media.controls.statusbars_hidden
+         && gesture == MENU_INPUT_GESTURE_TAP
+         && x < 120 * ozone->last_scale_factor && (int)y < ozone->dimensions.header_height)
+   {
+      gfx_media_controls_cancel(&ozone->media.controls);
+      menu_image_placement_open();
+      return 0;
+   }
+#endif
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
          && menu_media_controls_release(&ozone->media, x, y,
             menu_driver_get_current_time()))

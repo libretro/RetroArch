@@ -51,6 +51,8 @@ typedef struct menu_media_controls
    gfx_media_mailbox_t mailbox;
    gfx_media_extra_buffer_t extra_buffer;
    struct menu_media_label_cache labels;
+   void (*image_layout)(gfx_media_controls_t *controls, int width, int height);
+   bool image_editing;
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;

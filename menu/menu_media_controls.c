@@ -404,6 +404,12 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    }
    bars_changed = menu_media_statusbars_update(media, target, pointer, now,
          menu->external_image_row != 0);
+   if (media->image_editing)
+   {
+      media->statusbars_activity = now;
+      media->controls.statusbars_hidden = false;
+      pointer = NULL;
+   }
    bars_hidden = media->controls.statusbars_hidden;
    if (!bars_hidden)
    {
@@ -455,6 +461,11 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    {
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
          && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+      media->controls.layout.image_hidden_bars = 0;
+      media->controls.layout.image_selected = 0;
+      media->controls.layout.image_hidden_buttons = 0;
+      if (active.image && media->image_layout)
+         media->image_layout(&media->controls, width, height);
       if (pointer && (pointer->flags & MENU_INP_PTR_FLG_RESET))
          gfx_media_controls_cancel(&media->controls);
       gfx_media_controls_pointer(&media->controls,
@@ -1673,7 +1684,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    else
       media->button_time = 0;
    if (!view->visible || !view->layout.unit) return;
-   menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f,
+   if (!view->image || !view->layout.custom)
+      menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f,
          (view->layout.style & 0xf000) ? (menu_media_fill(view->layout.style, true) >> 24)/255.0f : 0.92f);
    bar = view->layout.timeline;
    bar.w = 0;
@@ -1759,7 +1771,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             || action == 6 || (view->dvd && action == 3) || (action >= 4
             ? (view->directions & (action == 4 ? 1u : 2u)) != 0
             : !action || view->playback.seekable);
-      bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
+      bool focused = view->layout.image_selected ? view->layout.image_selected == i + 1
+            : (view->row_focus && view->focus == i) || view->hover == (int)i;
       bool active = false;
       float label_scale = scale;
       if (button->w <= 4)
@@ -1781,7 +1794,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          enum menu_media_icon icon = menu_media_icon_for(view,i);
          gfx_media_rect_t fill = *button;
          float light = focused ? 1.0f : 0.0f;
-         if (media->animate_buttons && i < MEDIA_BUTTON_CAPACITY)
+         if (!view->layout.image_selected && media->animate_buttons && i < MEDIA_BUTTON_CAPACITY)
          {
             bool over = enabled && view->hover == (int)i;
             float h = media->highlight[i] + (over ? step : -step);
@@ -1801,7 +1814,13 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
-         if ((GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
+         if (view->layout.image_selected && i < 8 && (view->layout.image_hidden_buttons & (1u << i)))
+         {
+            menu_media_quad(display, userdata, dims, &fill,
+                  focused ? 0.6f : 0.25f, 0.16f, 0.16f, 0.75f);
+            enabled = active = false;
+         }
+         else if ((GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
          {
             uint32_t color = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
             float red = ((color >> 16) & 255)/255.0f;

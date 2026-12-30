@@ -39,7 +39,8 @@ LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 LDFLAGS += -lm
 all: $(TARGET)
-$(TARGET): ../../../menu/menu_home_placement.inc ../../../menu/menu_grid_placement.inc ../../../menu/menu_widget_placement.inc
+$(TARGET): ../../../menu/menu_home_placement.inc ../../../menu/menu_grid_placement.inc
+$(TARGET): ../../../menu/menu_image_placement.inc ../../../menu/menu_widget_placement.inc
 $(TARGET): ../../../menu/menu_media_placement.inc ../../../menu/menu_media_arrange.inc
 $(TARGET): $(SOURCES) ../../../gfx/gfx_media_controls.h \
       ../../../gfx/gfx_media_layout.h \

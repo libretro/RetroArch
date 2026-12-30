@@ -4747,6 +4747,15 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("ozone_classic_spacing", &settings->uints.ozone_classic_spacing, true, 100, false);
    SETTING_UINT("ozone_home_button_shapes", &settings->uints.ozone_home_button_shapes, true, 0, false);
 #endif
+   SETTING_UINT("ozone_image_zoom_out", &settings->uints.ozone_image_layout[0], true, 0, false);
+   SETTING_UINT("ozone_image_zoom_in", &settings->uints.ozone_image_layout[1], true, 0, false);
+   SETTING_UINT("ozone_image_previous_page", &settings->uints.ozone_image_layout[2], true, 0, false);
+   SETTING_UINT("ozone_image_next_page", &settings->uints.ozone_image_layout[3], true, 0, false);
+   SETTING_UINT("ozone_image_previous_chapter", &settings->uints.ozone_image_layout[4], true, 0, false);
+   SETTING_UINT("ozone_image_next_chapter", &settings->uints.ozone_image_layout[5], true, 0, false);
+   SETTING_UINT("ozone_image_spread", &settings->uints.ozone_image_layout[6], true, 0, false);
+   SETTING_UINT("ozone_image_shaders", &settings->uints.ozone_image_layout[7], true, 0, false);
+   SETTING_UINT("ozone_image_hidden_bars", &settings->uints.ozone_image_layout[8], true, 0, false);
    SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);
    SETTING_UINT("media_control_rewind_layout", &settings->uints.media_control_layout[1], true, 0, false);
    SETTING_UINT("media_control_forward_layout", &settings->uints.media_control_layout[2], true, 0, false);

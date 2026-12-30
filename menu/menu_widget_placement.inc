@@ -53,6 +53,8 @@ static bool widget_palette_open(void)
 #ifdef HAVE_HOME_PLACEMENT
 #define WIDGET_HOME_TARGET 0xf1
 #define WIDGET_GRID_TARGET 0xf2
+#define WIDGET_IMAGE_TARGET 0xf3
+static unsigned image_values[9];
 static int grid_values;
 static retro_atomic_int_t grid_preview;
 static int home_scale;
@@ -64,6 +66,7 @@ struct widget_revision
    int style;
    unsigned panel, system;
 #ifdef HAVE_HOME_PLACEMENT
+   unsigned image[9];
    int layout;
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
@@ -80,6 +83,9 @@ static void widget_history_record(int draft)
    struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
    struct widget_revision current;
 #ifdef HAVE_HOME_PLACEMENT
+   memcpy(current.image, image_values, sizeof(image_values));
+   if (draft == WIDGET_IMAGE_TARGET && !memcmp(prev->image, image_values, sizeof(image_values)))
+      return;
    current.layout = grid_values;
    if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values)
       return;
@@ -96,7 +102,7 @@ static void widget_history_record(int draft)
    current.system = widget_system_rgb;
    if (
 #ifdef HAVE_HOME_PLACEMENT
-         draft != WIDGET_HOME_TARGET && draft != WIDGET_GRID_TARGET &&
+         draft != WIDGET_HOME_TARGET && draft != WIDGET_GRID_TARGET && draft != WIDGET_IMAGE_TARGET &&
 #endif
          prev->style == current.style && prev->panel == current.panel
          && prev->system == current.system)
@@ -112,6 +118,7 @@ static void widget_history_begin(int draft)
 {
    widget_first = widget_cursor = widget_last = 0;
 #ifdef HAVE_HOME_PLACEMENT
+   memcpy(widget_history[0].image, image_values, sizeof(image_values));
    widget_history[0].layout = grid_values;
    widget_history[0].scale = home_scale;
    widget_history[0].shapes = home_shapes;
@@ -139,6 +146,8 @@ static void widget_history_step(int draft, bool redo)
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_GRID_TARGET)
       grid_values = entry->layout;
+   if (draft == WIDGET_IMAGE_TARGET)
+      memcpy(image_values, entry->image, sizeof(image_values));
    if (draft == WIDGET_HOME_TARGET)
    {
       home_scale = entry->scale;
@@ -158,6 +167,7 @@ static void widget_history_step(int draft, bool redo)
 #ifdef HAVE_HOME_PLACEMENT
 #include "menu_home_placement.inc"
 #include "menu_grid_placement.inc"
+#include "menu_image_placement.inc"
 #endif
 
 /* The canvas numbers its perimeter 1..8. Achievements use two rows
@@ -310,7 +320,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    if (!pos)
       return false;
 #ifdef HAVE_HOME_PLACEMENT
-   if (pos == WIDGET_HOME_TARGET || pos == WIDGET_GRID_TARGET)
+   if (pos == WIDGET_HOME_TARGET || pos == WIDGET_GRID_TARGET || pos == WIDGET_IMAGE_TARGET)
       return true;
 #endif
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
@@ -633,23 +643,32 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
          : (enum msg_hash_enums)(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT + pos - 1);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
-   int actions;
+   int actions, toolbar_y = 0;
    int title_height = (draft & MEDIA_PLACEMENT_BIT) ? media_label_height(bar/3, blend) : bar/3;
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
 #ifdef HAVE_HOME_PLACEMENT
-   if (draft == WIDGET_GRID_TARGET)
+   if (draft == WIDGET_GRID_TARGET || draft == WIDGET_IMAGE_TARGET)
       bar = MAX(12, h / 16);
    else if (draft != WIDGET_HOME_TARGET)
 #endif
       rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
-   rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
-   label(ctx, dims, w/8, bar/2, title_height,
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_IMAGE_TARGET)
+      toolbar_y = h / 10;
+#endif
+   rect(ctx, dims, 0, toolbar_y, w, bar, 0xff354f61);
+   label(ctx, dims, w/8, toolbar_y + bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_GRID_TARGET)
    {
       grid_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else if (draft == WIDGET_IMAGE_TARGET)
+   {
+      image_placement_draw(ctx, dims, rect, label);
       name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
    }
    else if (draft == WIDGET_HOME_TARGET)
@@ -682,7 +701,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    actions = (draft & MEDIA_PLACEMENT_BIT) ? retro_atomic_load_acquire_int(&media_history_actions)
          : retro_atomic_load_acquire_int(&widget_history_actions);
    if (!actions)
-      label(ctx, dims, w/2, bar/2, MIN(title_height, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
+      label(ctx, dims, w/2, toolbar_y + bar/2, MIN(title_height, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    else
    {
       int size = MIN(bar/3, MAX(1, w/32));
@@ -691,14 +710,14 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
       {
          left = 11*w/32;
          size = media_label_height(size, blend);
-         label(ctx, dims, w/2, bar/2, size, name == MSG_MEDIA_LAYOUT_SHOW ? "+" : "-", 0xff48d8cc);
+         label(ctx, dims, w/2, toolbar_y + bar/2, size, name == MSG_MEDIA_LAYOUT_SHOW ? "+" : "-", 0xff48d8cc);
       }
-      label(ctx, dims, left, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
+      label(ctx, dims, left, toolbar_y + bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
             actions & 1 ? 0xffffffff : 0xff92a5af);
-      label(ctx, dims, w-left, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
+      label(ctx, dims, w-left, toolbar_y + bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
             actions & 2 ? 0xffffffff : 0xff92a5af);
    }
-   label(ctx, dims, 7*w/8, bar/2, title_height,
+   label(ctx, dims, 7*w/8, toolbar_y + bar/2, title_height,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
    /* Let menu_grid_draw composite the palette over the completed canvas. */
    return !widget_palette_open();
@@ -726,6 +745,11 @@ static void widget_placement_input(struct menu_state *menu_st,
    if (draft == WIDGET_GRID_TARGET)
    {
       grid_placement_input(action, w, h, down, hw->pos);
+      return;
+   }
+   if (draft == WIDGET_IMAGE_TARGET)
+   {
+      image_placement_input(action, w, h, down, hw->pos);
       return;
    }
    if (draft == WIDGET_HOME_TARGET)

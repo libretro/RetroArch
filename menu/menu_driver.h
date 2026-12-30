@@ -1139,6 +1139,10 @@ enum menu_grid_screen
 };
 
 #ifdef HAVE_HOME_PLACEMENT
+struct gfx_media_controls;
+bool menu_image_placement_active(void);
+void menu_image_placement_open(void);
+void menu_image_placement_layout(struct gfx_media_controls *controls, int w, int h);
 bool menu_grid_placement_active(void);
 void menu_grid_placement_open(unsigned screen, unsigned focus);
 float menu_grid_placement_value(unsigned screen, unsigned field);
