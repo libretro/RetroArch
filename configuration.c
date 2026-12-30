@@ -14605,8 +14605,10 @@ void retroarch_config_deinit(void)
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
    config_baseline_deinit();
 #endif
+#ifdef HAVE_CONFIGFILE
    free(config_unread);
    config_unread = NULL;
+#endif
    if (config_st)
    {
       free(config_st->media_extra);
