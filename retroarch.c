@@ -256,6 +256,7 @@
 #include "os/lakka/cpufreq/cpufreq.h"
 #include "led/led_driver.h"
 #include "midi_driver.h"
+#include "midi/midi_message.h"
 #include "core.h"
 #include "configuration.h"
 #ifdef HAVE_SWITCH_MTP
@@ -721,7 +722,8 @@ static uint8_t *rarch_midi_drv_input_buffer;
 static uint8_t *rarch_midi_drv_output_buffer;
 
 static midi_event_t rarch_midi_drv_input_event;  /* ptr alignment */
-static midi_event_t rarch_midi_drv_output_event; /* ptr alignment */
+static size_t rarch_midi_drv_input_pos;          /* read of that event */
+static midi_message_t rarch_midi_drv_output_message;
 
 static bool rarch_midi_drv_input_enabled;
 static bool rarch_midi_drv_output_enabled;
@@ -924,6 +926,7 @@ bool midi_driver_set_volume(unsigned volume)
       return false;
    }
 
+   rarch_midi_drv_output_pending = true;
    return true;
 }
 
@@ -946,9 +949,10 @@ static bool midi_driver_init_io_buffers(void)
 
    rarch_midi_drv_input_event.data       = midi_drv_input_buffer;
    rarch_midi_drv_input_event.data_size  = 0;
+   rarch_midi_drv_input_pos              = 0;
 
-   rarch_midi_drv_output_event.data      = midi_drv_output_buffer;
-   rarch_midi_drv_output_event.data_size = 0;
+   midi_message_init(&rarch_midi_drv_output_message,
+         midi_drv_output_buffer, MIDI_DRIVER_BUF_SIZE);
 
    return true;
 }
@@ -1181,8 +1185,6 @@ bool midi_driver_output_enabled(void)
 
 bool midi_driver_read(uint8_t *byte)
 {
-   static int i = 0;
-
    if (!rarch_midi_drv_data || !rarch_midi_drv_input_enabled || !byte)
    {
 #ifdef DEBUG
@@ -1196,16 +1198,18 @@ bool midi_driver_read(uint8_t *byte)
       return false;
    }
 
-   if (i == (int)rarch_midi_drv_input_event.data_size)
+   if (rarch_midi_drv_input_pos >= rarch_midi_drv_input_event.data_size)
    {
+      /* The last read may have left the event pointing into the driver. */
+      rarch_midi_drv_input_event.data      = rarch_midi_drv_input_buffer;
       rarch_midi_drv_input_event.data_size = MIDI_DRIVER_BUF_SIZE;
-      if (!midi_drv->read(rarch_midi_drv_data, &rarch_midi_drv_input_event))
+      rarch_midi_drv_input_pos             = 0;
+      if (     !midi_drv->read(rarch_midi_drv_data, &rarch_midi_drv_input_event)
+            || !rarch_midi_drv_input_event.data_size)
       {
-         rarch_midi_drv_input_event.data_size = i;
+         rarch_midi_drv_input_event.data_size = 0;
          return false;
       }
-
-      i = 0;
 
 #ifdef DEBUG
       if (rarch_midi_drv_input_event.data_size == 1)
@@ -1227,14 +1231,14 @@ bool midi_driver_read(uint8_t *byte)
 #endif
    }
 
-   *byte = rarch_midi_drv_input_event.data[i++];
+   *byte = rarch_midi_drv_input_event.data[rarch_midi_drv_input_pos++];
 
    return true;
 }
 
 bool midi_driver_write(uint8_t byte, uint32_t delta_time)
 {
-   static int event_size;
+   midi_event_t event;
 
    if (!rarch_midi_drv_data || !rarch_midi_drv_output_enabled)
    {
@@ -1247,109 +1251,19 @@ bool midi_driver_write(uint8_t byte, uint32_t delta_time)
       return false;
    }
 
-   if (byte >= 0x80)
-   {
-      if (     rarch_midi_drv_output_event.data_size
-            && rarch_midi_drv_output_event.data[0] == 0xF0)
-      {
-         if (byte == 0xF7)
-            event_size = (int)rarch_midi_drv_output_event.data_size + 1;
-         else
-         {
-            if (!midi_drv->write(rarch_midi_drv_data,
-                     &rarch_midi_drv_output_event))
-               return false;
+   if (!midi_message_put(&rarch_midi_drv_output_message, byte, delta_time,
+            &event))
+      return true;
 
-#ifdef DEBUG
-            switch (rarch_midi_drv_output_event.data_size)
-            {
-               case 1:
-                  RARCH_LOG("[MIDI] Out [0x%02X].\n",
-                        rarch_midi_drv_output_event.data[0]);
-                  break;
-               case 2:
-                  RARCH_LOG("[MIDI] Out [0x%02X, 0x%02X].\n",
-                        rarch_midi_drv_output_event.data[0],
-                        rarch_midi_drv_output_event.data[1]);
-                  break;
-               case 3:
-                  RARCH_LOG("[MIDI] Out [0x%02X, 0x%02X, 0x%02X].\n",
-                        rarch_midi_drv_output_event.data[0],
-                        rarch_midi_drv_output_event.data[1],
-                        rarch_midi_drv_output_event.data[2]);
-                  break;
-               default:
-                  RARCH_LOG("[MIDI] Out [0x%02X, ...], size %u.\n",
-                        rarch_midi_drv_output_event.data[0],
-                        rarch_midi_drv_output_event.data_size);
-                  break;
-            }
-#endif
-
-            rarch_midi_drv_output_pending             = true;
-            event_size                                = (int)midi_driver_get_event_size(byte);
-            rarch_midi_drv_output_event.data_size     = 0;
-            rarch_midi_drv_output_event.delta_time    = 0;
-         }
-      }
-      else
-      {
-         event_size                                   = (int)midi_driver_get_event_size(byte);
-         rarch_midi_drv_output_event.data_size        = 0;
-         rarch_midi_drv_output_event.delta_time       = 0;
-      }
-   }
-
-   if (rarch_midi_drv_output_event.data_size < MIDI_DRIVER_BUF_SIZE)
-   {
-      rarch_midi_drv_output_event.data[rarch_midi_drv_output_event.data_size] = byte;
-      ++rarch_midi_drv_output_event.data_size;
-      rarch_midi_drv_output_event.delta_time += delta_time;
-   }
-   else
-   {
-#ifdef DEBUG
-      RARCH_ERR("[MIDI] Output event dropped.\n");
-#endif
+   if (!midi_drv->write(rarch_midi_drv_data, &event))
       return false;
-   }
-
-   if (event_size == (int)rarch_midi_drv_output_event.data_size)
-   {
-      if (!midi_drv->write(rarch_midi_drv_data, &rarch_midi_drv_output_event))
-         return false;
 
 #ifdef DEBUG
-      switch (rarch_midi_drv_output_event.data_size)
-      {
-         case 1:
-            RARCH_LOG("[MIDI] Out [0x%02X].\n",
-                  rarch_midi_drv_output_event.data[0]);
-            break;
-         case 2:
-            RARCH_LOG("[MIDI] Out [0x%02X, 0x%02X].\n",
-                  rarch_midi_drv_output_event.data[0],
-                  rarch_midi_drv_output_event.data[1]);
-            break;
-         case 3:
-            RARCH_LOG("[MIDI] Out [0x%02X, 0x%02X, 0x%02X].\n",
-                  rarch_midi_drv_output_event.data[0],
-                  rarch_midi_drv_output_event.data[1],
-                  rarch_midi_drv_output_event.data[2]);
-            break;
-         default:
-            RARCH_LOG("[MIDI] Out [0x%02X, ...], size %u.\n",
-                  rarch_midi_drv_output_event.data[0],
-                  rarch_midi_drv_output_event.data_size);
-            break;
-      }
+   RARCH_LOG("[MIDI] Out [0x%02X, ...], size %u.\n",
+         event.data[0], (unsigned)event.data_size);
 #endif
 
-      rarch_midi_drv_output_pending             = true;
-      rarch_midi_drv_output_event.data_size     = 0;
-      rarch_midi_drv_output_event.delta_time    = 0;
-   }
-
+   rarch_midi_drv_output_pending = true;
    return true;
 }
 
