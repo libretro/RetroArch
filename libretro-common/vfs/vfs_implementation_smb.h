@@ -132,6 +132,9 @@ int     retro_vfs_file_remove_smb(const char *path);
 /* Replaces @new_path. -1, with nothing changed, unless both URLs name
  * the same server and share. */
 int     retro_vfs_file_rename_smb(const char *old_path, const char *new_path);
+/* As retro_vfs_mkdir_impl(), and the removal of an empty directory */
+int     retro_vfs_mkdir_smb(const char *path);
+int     retro_vfs_rmdir_smb(const char *path);
 
 /* Nonblocking discovery. Time is supplied in monotonic microseconds.
  * Poll returns true when complete; host strings are borrowed until free. */

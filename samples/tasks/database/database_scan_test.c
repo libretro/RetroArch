@@ -322,6 +322,18 @@ int retro_vfs_file_rename_smb(const char *old_path, const char *new_path)
    return -1;
 }
 
+int retro_vfs_mkdir_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+int retro_vfs_rmdir_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)
 {
    (void)stream;

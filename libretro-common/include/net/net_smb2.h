@@ -213,6 +213,8 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st);
  * -EEXIST when the new name is taken, and -1 for any other failure. */
 int rsmb_unlink(struct rsmb_ctx *c, const char *path);
 int rsmb_mkdir(struct rsmb_ctx *c, const char *path);
+/* An empty directory */
+int rsmb_rmdir(struct rsmb_ctx *c, const char *path);
 /* A new directory that is there until this is closed, or the connection
  * goes: the server removes it then, unless it is what went. @st, when
  * wanted, has its date. NULL with @error as above. */

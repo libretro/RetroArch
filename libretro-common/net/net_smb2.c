@@ -3153,6 +3153,35 @@ static void rsmb_chain_set_info(struct rsmb_ctx *c, struct rsmb_chain *ch,
    memcpy(b + 32, info, len);
 }
 
+/* A folder with something in it opens for a delete on close, and is then
+ * left without a word: this has the server refuse it */
+int rsmb_rmdir(struct rsmb_ctx *c, const char *path)
+{
+   uint8_t           r[88];
+   uint8_t           info = 1;                   /* DeletePending */
+   struct rsmb_chain ch;
+   int               ret;
+
+   if (!rsmb_name_fits(c, path))
+      return -1;
+   do
+   {
+      rsmb_chain_create(c, &ch, path, SMB2_DELETE | SMB2_SYNCHRONIZE,
+            SMB2_FILE_OPEN, SMB2_FILE_DIRECTORY_FILE, r);
+      rsmb_chain_set_info(c, &ch, RSMB_RELATED, 13, &info, 1);
+      rsmb_chain_close(c, &ch, NULL);
+   } while ((ret = rsmb_chain_run(c, &ch)) > 0);
+   if (ret != 0)
+      return -1;
+   if ((ret = rsmb_created(c, ch.op[0].status, ch.op[0].len)) != 0)
+      return ret;
+   c->status = ch.op[1].status;
+   if (c->status == STATUS_SUCCESS)
+      return 0;
+   rsmb_err(c, "rmdir failed");
+   return -1;
+}
+
 int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
       int replace)
 {

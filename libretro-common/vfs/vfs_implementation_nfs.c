@@ -989,6 +989,46 @@ int retro_vfs_file_rename_nfs(const char *old_path, const char *new_path)
    return new_path ? nfs_change(old_path, new_path) : -1;
 }
 
+static int nfs_change_dir(const char *path, bool make)
+{
+   char server[256], rel[PATH_MAX_LENGTH];
+   const char *export_path;
+   struct nfs_params want;
+   struct nfs_slot *slot;
+   struct rnfs_ctx *c;
+   vfs_cfg_hdr_t *h;
+   int ret = -1;
+
+   if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
+      return -1;
+   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   {
+      rnfs_set_change(c, 1);
+      ret = make ? rnfs_mkdir(c, rel) : rnfs_rmdir(c, rel);
+      rnfs_set_change(c, 0);
+      if (ret != 0)
+      {
+         if (make && rnfs_get_status(c) == RNFS_STATUS_EXIST)
+            ret = -2;
+         else
+            nfs_note_error(rnfs_get_error(c));
+      }
+      nfs_give(c, slot);
+   }
+   nfs_cfg_leave(h);
+   return ret;
+}
+
+int retro_vfs_mkdir_nfs(const char *path)
+{
+   return nfs_change_dir(path, true);
+}
+
+int retro_vfs_rmdir_nfs(const char *path)
+{
+   return nfs_change_dir(path, false);
+}
+
 /* ---- directories -------------------------------------------------- */
 
 /* A directory listing pages through READDIRPLUS with a cookie that

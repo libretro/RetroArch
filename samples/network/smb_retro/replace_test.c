@@ -19,6 +19,7 @@
 #include <net/net_socket.h>
 #include <rthreads/rthreads.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 #ifdef HAVE_NFSCLIENT
 #include <net/net_nfs3.h>
 #include "../../../libretro-common/vfs/vfs_implementation_nfs.h"
@@ -444,6 +445,22 @@ static int on_a_good_connection(bool in_url)
 
    CHECK(filestream_delete(save) == 0 && path_presence(save) == 0, "delete it");
    CHECK(filestream_delete(save) != 0, "deleting it twice fails");
+
+   /* folders, as saves sorted by content and core have them */
+   share_url(other, sizeof(other), in_url, "sorted/Core Name");
+   CHECK(path_mkdir(other) && path_is_directory(other), "make a folder in a folder");
+   CHECK(path_mkdir(other), "one that is there is as good");
+   CHECK(retro_vfs_mkdir_impl(other) == -2, "and is told as there");
+   share_url(save, sizeof(save), in_url, "sorted/Core Name/replace.srm");
+   CHECK(put(save, NEW_BYTE, new_len) && holds(save, NEW_BYTE, new_len), "write a save in it");
+   CHECK(!path_rmdir(other) && holds(save, NEW_BYTE, new_len), "a folder with a save stays");
+   CHECK(retro_vfs_mkdir_impl(save) != 0 && holds(save, NEW_BYTE, new_len),
+         "no folder takes a save's place");
+   CHECK(filestream_delete(save) == 0, "delete that save");
+   strlcat(other, "/", sizeof(other));
+   CHECK(path_rmdir(other) && !path_is_directory(other), "remove the folder");
+   share_url(other, sizeof(other), in_url, "sorted");
+   CHECK(path_rmdir(other) && path_presence(other) == 0, "and the one it was in");
 #ifdef HAVE_RETROSMB
    /* Longer than the client's requests hold: cut, it is another name */
    share_url(big, sizeof(big), in_url, "");

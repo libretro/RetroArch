@@ -6549,6 +6549,14 @@ int retro_vfs_stat_impl(const char *path, int32_t *size)
 
 int retro_vfs_mkdir_impl(const char *dir)
 {
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(dir))
+      return retro_vfs_mkdir_smb(dir);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(dir))
+      return retro_vfs_mkdir_nfs(dir);
+#endif
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (path_is_saf(dir))
    {
@@ -6625,6 +6633,14 @@ int retro_vfs_mkdir_impl(const char *dir)
  * directory removal here, where an empty directory is simply left. */
 int retro_vfs_rmdir_impl(const char *dir)
 {
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(dir))
+      return retro_vfs_rmdir_smb(dir);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(dir))
+      return retro_vfs_rmdir_nfs(dir);
+#endif
    if (!dir || !*dir)
       return -1;
 #if defined(ANDROID) && defined(HAVE_SAF)

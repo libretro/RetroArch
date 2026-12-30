@@ -90,6 +90,9 @@ int retro_vfs_file_remove_nfs(const char *path);
 /* Replaces @new_path. -1, with nothing changed, unless both URLs name
  * the same server and export. */
 int retro_vfs_file_rename_nfs(const char *old_path, const char *new_path);
+/* As retro_vfs_mkdir_impl(), and the removal of an empty directory */
+int retro_vfs_mkdir_nfs(const char *path);
+int retro_vfs_rmdir_nfs(const char *path);
 
 /* Directory operations */
 nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden);

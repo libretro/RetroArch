@@ -2297,6 +2297,49 @@ int retro_vfs_file_rename_smb(const char *old_path, const char *new_path)
    return smb_change(old_path, from, to);
 }
 
+static int smb_change_dir(const char *path, bool make)
+{
+   char share[256];
+   char dir[PATH_MAX_LENGTH];
+   struct smb2_context *ctx, *fresh;
+   struct smb_slot *slot;
+   bool dead   = false;
+   size_t _len = strlcpy(dir, smb_url_file(path), sizeof(dir));
+   int rc;
+
+   if (_len >= sizeof(dir))
+      return -1;
+   while (_len && dir[_len - 1] == '/')
+      dir[--_len] = '\0';
+   smb_effective_share(path, share, sizeof(share));
+   if (     !_len || !*share || !smb_path_fits(dir)
+         || !(ctx = smb_take(share, &slot)))
+      return -1;
+   rc = make ? smb2_mkdir(ctx, dir) : smb2_rmdir(ctx, dir);
+   if (rc < 0 && smb_timed_out(ctx, rc))
+      dead = true;
+   else if (rc < 0 && rc != -EEXIST
+         && (fresh = smb_heal(ctx, slot, share, &dead)))
+   {
+      ctx = fresh;
+      rc  = make ? smb2_mkdir(ctx, dir) : smb2_rmdir(ctx, dir);
+   }
+   smb_drop(ctx, slot, dead);
+   if (rc == -EEXIST)
+      return -2;
+   return rc < 0 ? -1 : 0;
+}
+
+int retro_vfs_mkdir_smb(const char *path)
+{
+   return smb_change_dir(path, true);
+}
+
+int retro_vfs_rmdir_smb(const char *path)
+{
+   return smb_change_dir(path, false);
+}
+
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)
 {
    struct smb2_context *ctx;
