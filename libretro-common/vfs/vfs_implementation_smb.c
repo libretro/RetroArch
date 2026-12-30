@@ -1851,10 +1851,28 @@ int64_t retro_vfs_file_tell_smb(libretro_vfs_implementation_file *stream)
    return (int64_t)cur;
 }
 
+/* The connection went before the server answered the close of a file
+ * that was written. It answered every write before that, so nothing is
+ * missing as long as the file is that long, which is asked on a new
+ * connection. *@ctx is that one, or @dead set where there is none. */
+static bool smb_closed_whole(struct smb2_context **ctx, struct smb_slot *slot,
+      const struct smb_reopen *ro, uint64_t size, bool *dead)
+{
+   struct smb2_stat_64  st;
+   struct smb2_context *fresh = smb_heal(*ctx, slot, ro->share, dead);
+   if (!fresh)
+      return false;
+   *ctx = fresh;
+   return smb2_stat(fresh, ro->path, &st) >= 0 && st.smb2_size >= size;
+}
+
 int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
 {
-   int ret = -1;
+   int ret       = -1;
+   bool dead     = false;
+   uint64_t size = 0;
    bool writes;
+   struct smb_reopen *ro;
    struct smb2_context *ctx;
    struct smb_slot *slot;
    intptr_t fh;
@@ -1864,22 +1882,29 @@ int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
    ctx  = (struct smb2_context *)(void *)(uintptr_t)stream->smb_ctx;
    slot = (struct smb_slot *)(void *)(uintptr_t)stream->smb_slot;
    fh   = stream->smb_fh;
+   ro   = (struct smb_reopen *)(void *)(uintptr_t)stream->smb_reopen;
    smb_prefetch_stop(stream);
+   if (fh && writes)
+      smb2_lseek(ctx, (struct smb2fh *)fh, 0, SEEK_CUR, &size);
    /* no handle after a failed mend; on a dead transport the handle
     * went with the session */
    if (fh && smb_ctx_active(ctx))
       ret = smb2_close(ctx, (struct smb2fh *)fh);
+   /* Not again with a server that did not answer in time */
+   if (     fh && writes && ret < 0 && ro && !smb_timed_out(ctx, ret)
+         && smb_closed_whole(&ctx, slot, ro, size, &dead))
+      ret = 0;
    stream->smb_fh     = (intptr_t)-1;
    stream->smb_ctx    = (intptr_t)0;
    stream->smb_slot   = (intptr_t)0;
    stream->smb_writes = 0;
-   free((void*)(uintptr_t)stream->smb_reopen);
+   free(ro);
    stream->smb_reopen = (intptr_t)0;
    /* the server may be gone after a failed mend: no goodbye */
    if (!fh && !slot)
       smb_ctx_free(ctx);
    else
-      smb_give(ctx, slot);
+      smb_drop(ctx, slot, dead);
    /* The server may tell of a failed write only here */
    return writes && ret < 0 ? -1 : 0;
 }
@@ -2257,10 +2282,15 @@ static int smb_change(const char *path, const char *from, const char *to)
       ctx = fresh;
       if (rc >= 0)
          smb2_unlink(ctx, aside);
-      /* One that was done, and only its answer lost, finds no @from
-       * and fails: the caller has to look */
+      /* One that was done, and only its answer lost, finds no @from:
+       * then @to is there */
       else
+      {
+         struct smb2_stat_64 st;
          rc = to ? smb_replace(ctx, from, to, &aside) : smb2_unlink(ctx, from);
+         if (rc == -ENOENT && (!to || smb2_stat(ctx, to, &st) >= 0))
+            rc = 0;
+      }
    }
    free(aside);
    smb_drop(ctx, slot, dead);

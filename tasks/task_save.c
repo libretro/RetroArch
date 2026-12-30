@@ -745,6 +745,7 @@ static void task_save_handler_finished(retro_task_t *task,
       save_task_state_t *state)
 {
    uint8_t flg;
+   bool failed = task_get_error(task) != NULL;
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
@@ -784,6 +785,11 @@ static void task_save_handler_finished(retro_task_t *task,
          task_set_error(task, strdup(
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
    }
+
+   /* What failed before this has been logged */
+   if (task_get_error(task) && !failed)
+      RARCH_ERR("[State] Save task FAILED to put \"%s\" in place: %s.\n",
+            state->path, task_get_error(task));
 
    /* The file is in place, or the old one still is: either way the
     * dates read before this are read again */
@@ -1354,7 +1360,7 @@ static void task_save_handler(retro_task_t *task)
    {
       char       *msg      = NULL;
 
-      RARCH_LOG("[State] Save task COMPLETED for slot %d, path \"%s\" "
+      RARCH_LOG("[State] Save task wrote slot %d, path \"%s\" "
             "(%d bytes).\n",
             state->state_slot, state->path, (int)state->size);
 

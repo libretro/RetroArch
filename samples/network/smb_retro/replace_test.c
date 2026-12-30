@@ -543,6 +543,10 @@ static int with_a_cut(bool after, bool gone)
 
       CHECK(share_setup(true, false), "settings for the relay");
       CHECK(relay_start(&r, n, after, gone, false), "relay");
+      /* On a connection that is there already, as in a game: one that
+       * is lost while it is made is not made again for the same call */
+      if (!gone)
+         path_presence(save);
       ok = put(save, NEW_BYTE, new_len);
       if (gone && relay_has_cut(&r))
          CHECK(path_presence(save) < 0, "a server that is gone says nothing");
@@ -572,6 +576,8 @@ static int with_a_cut(bool after, bool gone)
                "no temporary is left on a server that is back");
       if (!gone)
          CHECK(path_presence(old) == 0, "nothing set aside is left");
+      if (!gone)
+         CHECK(ok, "one cut is got over: written, and told as written");
       if (!relay_has_cut(&r))
          break;
       if (ok)
@@ -584,12 +590,13 @@ static int with_a_cut(bool after, bool gone)
    /* the answer to the rename is one of those lost */
    if (after && gone)
       CHECK(unsaid > 0, "a rename was done and its answer lost");
-   requests = n - 1;
+   if (gone)
+      requests = n - 1;
    filestream_delete(temp);
    filestream_delete(old);
    CHECK(filestream_delete(save) == 0, "delete the save");
    printf("ok:   cut at each of %u requests, %s, server %s: %u new, %u old,"
-         " %u new but told as failed, %u set aside\n", requests,
+         " %u new but told as failed, %u set aside\n", n - 1,
          after ? "answer lost" : "request lost", gone ? "gone" : "back",
          written, kept, unsaid, aside);
    return 0;

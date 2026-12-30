@@ -656,6 +656,15 @@ static void nfs_prefetch_stop(libretro_vfs_implementation_file *stream)
    stream->nfs_prefetch = (intptr_t)0;
 }
 
+/* The connection went before the last request was answered. The client
+ * does not send one that changes something again by itself, as it can't
+ * tell whether it was done. A server that did not answer in time is not
+ * asked again. */
+static bool nfs_was_cut(struct rnfs_ctx *c)
+{
+   return rnfs_get_fd(c) < 0 && !rnfs_timed_out(c);
+}
+
 bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
       const char *path, unsigned mode, unsigned hints)
 {
@@ -705,6 +714,9 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
    if (flags & RNFS_O_CREAT)
       rnfs_set_change(c, 1);
    f = rnfs_open(c, rel, flags);
+   /* Made or not, it is to be there, and empty, all the same */
+   if (!f && (flags & RNFS_O_CREAT) && nfs_was_cut(c))
+      f = rnfs_open(c, rel, flags);
    rnfs_set_change(c, 0);
    if (!f)
    {
@@ -964,6 +976,16 @@ static int nfs_change(const char *path, const char *new_path)
             to += export_len;
          rnfs_set_change(c, 1);
          ret = to ? rnfs_rename(c, rel, to) : rnfs_unlink(c, rel);
+         if (ret != 0 && nfs_was_cut(c))
+         {
+            struct rnfs_stat st;
+            ret = to ? rnfs_rename(c, rel, to) : rnfs_unlink(c, rel);
+            /* It was done already when the file is gone from there, and
+             * is where it was to go */
+            if (     ret != 0 && rnfs_get_status(c) == RNFS_STATUS_NOENT
+                  && (!to || rnfs_stat(c, to, &st) == 0))
+               ret = 0;
+         }
          rnfs_set_change(c, 0);
          if (ret != 0)
             nfs_note_error(rnfs_get_error(c));
