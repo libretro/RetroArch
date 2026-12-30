@@ -3348,6 +3348,28 @@ static void check_home_game_context(ozone_handle_t *ozone)
    h->tiles[0].id = OZ_HOME_LOAD;
    CHECK(!ozone_home_context_open(ozone, 0, config_get_ptr()),
          "Load Content is not a game");
+   {
+      struct menu_row row = {0};
+      rows.list = &row;
+      ozone->pointer.flags = 0;
+      ozone->reduce_motion = true;
+      ozone->tabs[1] = OZONE_SYSTEM_TAB_FAVORITES;
+      ozone->system_tab_end = 1;
+      ozone->dimensions.header_height = 44;
+      h->press = -1;
+      h->active = h->lower = true;
+      h->button = 0;
+      h->shortcuts = 1;
+      h->dock[0].id = OZ_HOME_FAVORITES;
+      ozone_home_activate(ozone, false);
+      ozone_home_update(ozone, &rows, config_get_ptr(), VIDEO_SCALE_PACK(800, 600), false);
+      CHECK(h->grid && !h->browser.lists && h->browser.filter
+            && h->browser.choices[h->browser.filter].kind == OZ_FILTER_FAVORITES,
+            "Home Favorites opens filtered All Games even with no playlists");
+      ozone_grid_back(h);
+      CHECK(!h->grid && h->lower && !h->browser.filter,
+            "Back returns to the Home dock and clears the Favorites filter");
+   }
    config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
    ozone_home_clear(h);
    if (init)

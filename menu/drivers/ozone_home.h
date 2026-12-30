@@ -708,6 +708,7 @@ static void ozone_home_enter_grid(ozone_home_t *h)
    h->grid = true;
    h->browser.lists = (h->lower ? h->dock[h->button].id
          : h->tiles[h->tile].id) == OZ_HOME_LIBRARY;
+   h->browser.pending_favorites = h->lower && h->dock[h->button].id == OZ_HOME_FAVORITES;
    h->saved_tile = h->tile;
    h->saved_lower = h->lower;
    h->page_start = h->tile = 0;
@@ -1045,6 +1046,25 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                initial = true;
             else
                h->total = (unsigned)playlist_size(pl);
+         }
+      }
+      /* Build filter choices only once the full catalog is available.
+       * Keep the grid empty while the Home shortcut is pending. */
+      if (b->pending_favorites)
+      {
+         if (h->catalog && !h->catalog->done)
+            pl = NULL;
+         else
+         {
+            b->pending_favorites = false;
+            ozone_grid_choices(ozone, pl);
+            for (i = 0; i < b->choice_count; i++)
+               if (b->choices[i].kind == OZ_FILTER_FAVORITES)
+               {
+                  b->filter = i;
+                  b->dirty = true;
+                  break;
+               }
          }
       }
       if (b->dirty)
@@ -1449,7 +1469,8 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
             return 0;
       }
    }
-   if (id == OZ_HOME_GRID || (id == OZ_HOME_LIBRARY && !h->grid))
+   if (id == OZ_HOME_GRID || (!h->grid &&
+         (id == OZ_HOME_LIBRARY || id == OZ_HOME_FAVORITES)))
    {
       if (ozone->reduce_motion)
          ozone_home_enter_grid(h);
@@ -1487,7 +1508,6 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
          break;
       case OZ_HOME_SETTINGS:
          return ozone_home_open_settings(ozone);
-      case OZ_HOME_FAVORITES:
       case OZ_HOME_HISTORY:
       case OZ_HOME_NETPLAY:
       case OZ_HOME_IMPORT:
