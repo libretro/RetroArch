@@ -32421,6 +32421,10 @@ MSG_HASH(
    "Advanced Edit"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_HOME_THUMBNAIL_SIZE,
+   "Thumbnail Size"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_MOVE_HINT,
    "Drag to move or tap to toggle. Y picks up and drops."
    )

@@ -17602,7 +17602,8 @@ setup_transform:
    mymat = gfx_display_icon_mvp(p_disp, userdata);
 
    /* Header, footer */
-   if (!menu_media_view(&ozone->media)->statusbars_hidden)
+   if (!menu_media_view(&ozone->media)->statusbars_hidden
+         && !(ozone->home.active && ozone->home.editing_canvas))
    {
       if (!ozone->home.active || !ozone->home.grid)
          ozone_draw_header(ozone,

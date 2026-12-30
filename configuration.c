@@ -4723,6 +4723,9 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+#ifdef HAVE_OZONE
+   SETTING_UINT("ozone_home_thumbnail_size", &settings->uints.ozone_home_thumbnail_size, true, 100, false);
+#endif
    SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);
    SETTING_UINT("media_control_rewind_layout", &settings->uints.media_control_layout[1], true, 0, false);
    SETTING_UINT("media_control_forward_layout", &settings->uints.media_control_layout[2], true, 0, false);

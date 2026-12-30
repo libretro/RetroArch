@@ -1091,6 +1091,28 @@ unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
 
 #define MENU_HOME_SHORTCUTS 9
+/* The preview and the applied dock share the same spacing and wraps. */
+static INLINE void menu_home_dock_layout(int w, int height, int start, int footer,
+      unsigned count, unsigned *columns, int *step, int *diameter,
+      int *left, int *top, int *row_step)
+{
+   int body = height - start - footer;
+   int gap = MAX(4, MIN(w, body) / 42);
+   *columns = height > w && count > 4 ? (count + 1) / 2 : count;
+   *row_step = MAX(1, body / 5);
+   *step = MAX(1, MIN(body / 6, (w - 2 * gap) / (int)*columns));
+   *diameter = *step * 7 / 10;
+   *left = (w - (int)*columns * *step) / 2;
+   *top = start + body * (count > *columns ? 68 : 78) / 100 - *diameter / 2;
+}
+
+#define MENU_HOME_SCALE_MIN 60
+#define MENU_HOME_SCALE_MAX 120
+static INLINE int menu_home_scale(unsigned value)
+{
+   return value >= MENU_HOME_SCALE_MIN && value <= MENU_HOME_SCALE_MAX
+         ? (int)value : 100;
+}
 static INLINE unsigned menu_home_slot(char key)
 {
    return key >= 'a' ? key - 'a' : key >= 'A' ? key - 'A' : key - '0';
@@ -1103,11 +1125,25 @@ static INLINE unsigned menu_home_slot(char key)
 typedef struct menu_home_card
 {
    enum msg_hash_enums label;
-   unsigned color;
    bool visible;
 } menu_home_card_t;
 
-void menu_home_placement_open(const menu_home_card_t *cards, const char *order);
+struct home_placement_view
+{
+   menu_home_card_t cards[MENU_HOME_SHORTCUTS];
+   char keys[MENU_HOME_SHORTCUTS];
+   int count, focus, held;
+   int x, y, header, footer, scale;
+   bool enabled[MENU_HOME_SHORTCUTS];
+   bool dragging;
+};
+
+const struct home_placement_view *menu_home_preview(void);
+int menu_home_preview_scale(void);
+void menu_home_position(const struct home_placement_view *view, int w, int h,
+      int index, int *x, int *y, int *diameter);
+void menu_home_placement_open(const menu_home_card_t *cards, const char *order,
+      int header, int footer);
 #endif
 bool menu_core_grid_selection_visible(void);
 bool menu_settings_take_redraw(void);

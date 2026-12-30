@@ -3358,20 +3358,29 @@ static void home_edits(void)
       cards[i].visible = true;
    }
    test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   test_settings.uints.ozone_home_thumbnail_size = 100;
    test_settings.arrays.ozone_home_shortcuts[0] = '\0';
-   menu_home_placement_open(cards, "012345678");
+   menu_home_placement_open(cards, "012345678", 40, 40);
    widget_action(MENU_ACTION_NOOP, 0, 0, false);
-   widget_action(MENU_ACTION_NOOP, 80, 120, true);
-   widget_action(MENU_ACTION_NOOP, 500, 120, true);
-   widget_action(MENU_ACTION_NOOP, 500, 120, false);
+   widget_action(MENU_ACTION_NOOP, 41, 352, true);
+   widget_action(MENU_ACTION_NOOP, 165, 352, true);
+   widget_action(MENU_ACTION_NOOP, 165, 352, false);
    CHECK(!strcmp(home_order, "120345678") && widget_cursor == 1);
    widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
    CHECK(!strcmp(home_order, "012345678"));
    widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
    CHECK(!strcmp(home_order, "120345678"));
+   widget_action(MENU_ACTION_NOOP, 440, 60, true);
+   widget_action(MENU_ACTION_NOOP, 440, 60, false);
+   CHECK(home_scale == 110 && test_settings.uints.ozone_home_thumbnail_size == 100);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(home_scale == 100);
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   CHECK(home_scale == 110);
    widget_action(MENU_ACTION_CANCEL, 0, 0, false);
    CHECK(!test_settings.arrays.ozone_home_shortcuts[0]);
-   menu_home_placement_open(cards, "012345678");
+   CHECK(test_settings.uints.ozone_home_thumbnail_size == 100);
+   menu_home_placement_open(cards, "012345678", 40, 40);
    widget_action(MENU_ACTION_SCAN, 0, 0, false);
    widget_action(MENU_ACTION_RIGHT, 0, 0, false);
    widget_action(MENU_ACTION_SCAN, 0, 0, false);
@@ -3379,6 +3388,12 @@ static void home_edits(void)
    widget_action(MENU_ACTION_NOOP, 590, 12, true);
    widget_action(MENU_ACTION_NOOP, 590, 12, false);
    CHECK(!strcmp(test_settings.arrays.ozone_home_shortcuts, "1a2345678"));
+   menu_home_placement_open(cards, "012345678", 40, 40);
+   widget_action(MENU_ACTION_UP, 0, 0, false);
+   widget_action(MENU_ACTION_LEFT, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 590, 12, true);
+   widget_action(MENU_ACTION_NOOP, 590, 12, false);
+   CHECK(test_settings.uints.ozone_home_thumbnail_size == 90);
    color_grid.closing = false;
    settings_redraw = false;
 }

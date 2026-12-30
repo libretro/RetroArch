@@ -52,6 +52,7 @@ static bool widget_palette_open(void)
 #define WIDGET_HISTORY_SIZE 32
 #ifdef HAVE_HOME_PLACEMENT
 #define WIDGET_HOME_TARGET 0xf1
+static int home_scale;
 static char home_order[MENU_HOME_SHORTCUTS + 1];
 #endif
 struct widget_revision
@@ -59,6 +60,7 @@ struct widget_revision
    int style;
    unsigned panel, system;
 #ifdef HAVE_HOME_PLACEMENT
+   int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
 #endif
 };
@@ -72,8 +74,10 @@ static void widget_history_record(int draft)
    struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
    struct widget_revision current;
 #ifdef HAVE_HOME_PLACEMENT
+   current.scale = home_scale;
    memcpy(current.order, home_order, sizeof(home_order));
-   if (draft == WIDGET_HOME_TARGET && !memcmp(prev->order, current.order, sizeof(home_order)))
+   if (draft == WIDGET_HOME_TARGET && prev->scale == current.scale
+         && !memcmp(prev->order, current.order, sizeof(home_order)))
       return;
 #endif
    current.style = draft & 0xffffff;
@@ -97,6 +101,7 @@ static void widget_history_begin(int draft)
 {
    widget_first = widget_cursor = widget_last = 0;
 #ifdef HAVE_HOME_PLACEMENT
+   widget_history[0].scale = home_scale;
    memcpy(widget_history[0].order, home_order, sizeof(home_order));
 #endif
    widget_history[0].style = draft & 0xffffff;
@@ -120,7 +125,10 @@ static void widget_history_step(int draft, bool redo)
    entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_HOME_TARGET)
+   {
+      home_scale = entry->scale;
       memcpy(home_order, entry->order, sizeof(home_order));
+   }
 #endif
    widget_panel_rgb = entry->panel;
    widget_system_rgb = entry->system;
@@ -612,7 +620,10 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    int title_height = (draft & MEDIA_PLACEMENT_BIT) ? media_label_height(bar/3, blend) : bar/3;
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
-   rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft != WIDGET_HOME_TARGET)
+#endif
+      rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);

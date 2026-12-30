@@ -439,6 +439,7 @@ typedef struct settings
       unsigned menu_materialui_thumbnail_view_portrait;
       unsigned menu_materialui_thumbnail_view_landscape;
       unsigned menu_materialui_landscape_layout_optimization;
+      unsigned ozone_home_thumbnail_size;
       unsigned menu_ozone_main_menu_layout;
       unsigned menu_ozone_header_icon;
       unsigned menu_ozone_header_separator;

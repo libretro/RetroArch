@@ -3,19 +3,23 @@
 /* Home uses the widget canvas toolbar, history and pointer capture.
  * Only the menu thread edits the keys. Publish whole previews so a
  * threaded renderer cannot see a half-completed move. */
-struct home_placement_view
-{
-   menu_home_card_t cards[MENU_HOME_SHORTCUTS];
-   char keys[MENU_HOME_SHORTCUTS];
-   int count, focus, held;
-   int x, y;
-   bool dragging;
-};
-
 static struct home_placement_view home_view, home_frames[3];
 static retro_triple_buffer_t home_exchange;
 static bool home_initialized;
 static int home_press;
+static retro_atomic_int_t home_preview_scale;
+
+int menu_home_preview_scale(void)
+{
+   return retro_atomic_load_acquire_int(&home_preview_scale);
+}
+
+const struct home_placement_view *menu_home_preview(void)
+{
+   if (retro_atomic_load_acquire_int(&widget_anchor) != WIDGET_HOME_TARGET)
+      return NULL;
+   return (const struct home_placement_view*)retro_triple_buffer_front(&home_exchange);
+}
 
 static void home_publish(void)
 {
@@ -24,11 +28,19 @@ static void home_publish(void)
    for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
       if (home_view.cards[menu_home_slot(home_order[i])].label != MSG_UNKNOWN)
          home_view.keys[home_view.count++] = home_order[i];
+   for (i = 0; i < home_view.count; i++)
+   {
+      char key = home_view.keys[i];
+      home_view.enabled[i] = key < 'A' ? home_view.cards[menu_home_slot(key)].visible : key < 'a';
+   }
+   home_view.scale = home_scale;
+   retro_atomic_store_release_int(&home_preview_scale, home_scale);
    memcpy(retro_triple_buffer_back(&home_exchange), &home_view, sizeof(home_view));
    retro_triple_buffer_publish(&home_exchange);
 }
 
-void menu_home_placement_open(const menu_home_card_t *cards, const char *order)
+void menu_home_placement_open(const menu_home_card_t *cards, const char *order,
+      int header, int footer)
 {
    if (!home_initialized)
    {
@@ -37,16 +49,14 @@ void menu_home_placement_open(const menu_home_card_t *cards, const char *order)
    }
    memcpy(home_view.cards, cards, sizeof(home_view.cards));
    memcpy(home_order, order, MENU_HOME_SHORTCUTS);
+   home_view.header = header;
+   home_view.footer = footer;
+   home_scale = menu_home_scale(config_get_ptr()->uints.ozone_home_thumbnail_size);
    home_view.focus = 0;
    home_view.dragging = false;
    home_view.held = home_press = -1;
    home_publish();
    widget_history_begin(WIDGET_HOME_TARGET);
-}
-
-static bool home_card_visible(const struct home_placement_view *view, char key)
-{
-   return key < 'A' ? view->cards[menu_home_slot(key)].visible : key < 'a';
 }
 
 /* Preserve the positions of features omitted from this build. */
@@ -69,22 +79,60 @@ static void home_move_card(int from, int to)
    home_commit_cards();
 }
 
+/* Enabled shortcuts occupy their final slots, including the fixed pencil.
+ * Park hidden shortcuts between Reset and Apply for easy restoration. */
+void menu_home_position(const struct home_placement_view *view, int w, int h,
+      int index, int *x, int *y, int *diameter)
+{
+   int i, step, left, top, row;
+   unsigned columns, column, n = 0, count = 0;
+   bool visible = index == view->count || view->enabled[index];
+   for (i = 0; i < view->count; i++)
+      if (view->enabled[i] == visible)
+      {
+         count++;
+         if (i < index)
+            n++;
+      }
+   if (!visible)
+   {
+      int bar = overlay_canvas_bar(h);
+      step = MIN(bar, w * 2 / (3 * (int)count));
+      *x = (w - (int)count * step) / 2 + (int)n * step + step / 2;
+      *y = h - bar / 2;
+      *diameter = step * 3 / 4;
+      return;
+   }
+   count++;
+   menu_home_dock_layout(w, h, view->header, view->footer, count,
+         &columns, &step, diameter, &left, &top, &row);
+   column = n % columns;
+   *x = left + (int)(columns - MIN(columns, count - n + column)) * step / 2
+         + (int)column * step + step / 2;
+   *y = top + (int)(n / columns) * row + *diameter / 2;
+}
+
 static int home_placement_hit(int w, int h, int x, int y)
 {
    int bar = overlay_canvas_bar(h);
-   int top = 2 * bar, bottom = h - bar;
-   int slot;
-   if (x < 0 || x >= w || y < 0 || y >= h || top >= bottom)
+   int i;
+   if (x < 0 || x >= w || y < 0 || y >= h)
       return -1;
    if (y < bar)
       return x < w/4 ? -2 : x >= 3*w/4 ? home_view.count + 1 :
             (x < w/2 ? -3 : -4);
-   if (y < top)
-      return -1;
-   if (y >= bottom)
+   if (y < 2 * bar && x >= w/4 && x < 3*w/4 && (x < 3*w/8 || x >= 5*w/8))
+      return x < w/2 ? -5 : -6;
+   if (y >= h-bar && (x < w/6 || x >= 5*w/6))
       return home_view.count + (x >= w/2);
-   slot = 3 * ((y - top) * 3 / (bottom - top)) + x * 3 / w;
-   return slot < home_view.count ? slot : -1;
+   for (i = 0; i < home_view.count; i++)
+   {
+      int cx, cy, d;
+      menu_home_position(&home_view, w, h, i, &cx, &cy, &d);
+      if (abs(cx-x) <= d*3/5 && abs(cy-y) <= d*3/5)
+         return i;
+   }
+   return -1;
 }
 
 static void home_placement_input(enum menu_action action, int w, int h,
@@ -137,6 +185,11 @@ static void home_placement_input(enum menu_action action, int w, int h,
             home_move_card(home_press, focus);
          action = MENU_ACTION_NOOP;
       }
+      else if (home_press == -5 || home_press == -6)
+      {
+         home_view.focus = focus = count + 2;
+         action = home_press == -5 ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT;
+      }
       else if (home_press == -2)
          action = MENU_ACTION_CANCEL;
       else if (home_press == -3 || home_press == -4)
@@ -151,6 +204,11 @@ static void home_placement_input(enum menu_action action, int w, int h,
    if (action == MENU_ACTION_CANCEL ||
          (action == MENU_ACTION_OK && focus == count + 1))
    {
+      if (action == MENU_ACTION_OK && settings->uints.ozone_home_thumbnail_size != (unsigned)home_scale)
+      {
+         settings->uints.ozone_home_thumbnail_size = (unsigned)home_scale;
+         settings->flags |= SETTINGS_FLG_MODIFIED;
+      }
       if (action == MENU_ACTION_OK && strcmp(settings->arrays.ozone_home_shortcuts, home_order))
       {
          strlcpy(settings->arrays.ozone_home_shortcuts, home_order,
@@ -171,9 +229,21 @@ static void home_placement_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_START || (action == MENU_ACTION_OK && focus == count))
    {
       home_view.held = -1;
+      home_scale = 100;
       for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
          home_order[i] = (char)('0' + i);
       widget_history_record(WIDGET_HOME_TARGET);
+   }
+   else if (focus == count + 2)
+   {
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      {
+         home_scale += action == MENU_ACTION_LEFT ? -10 : 10;
+         home_scale = MAX(MENU_HOME_SCALE_MIN, MIN(home_scale, MENU_HOME_SCALE_MAX));
+         widget_history_record(WIDGET_HOME_TARGET);
+      }
+      else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_OK)
+         home_view.focus = 0;
    }
    else if (action == MENU_ACTION_SCAN && focus < count)
    {
@@ -189,7 +259,7 @@ static void home_placement_input(enum menu_action action, int w, int h,
    {
       char key = home_view.keys[focus];
       home_view.held = -1;
-      home_view.keys[focus] = (char)((home_card_visible(&home_view, key) ? 'a' : 'A')
+      home_view.keys[focus] = (char)((home_view.enabled[focus] ? 'a' : 'A')
             + menu_home_slot(key));
       home_commit_cards();
    }
@@ -199,11 +269,12 @@ static void home_placement_input(enum menu_action action, int w, int h,
          focus--;
       else if (action == MENU_ACTION_RIGHT)
          focus++;
-      else if (action == MENU_ACTION_DOWN && focus < count)
-         focus += 3;
-      else if (action == MENU_ACTION_UP)
-         focus -= 3;
-      home_view.focus = MAX(0, MIN(focus, home_view.held >= 0 ? count - 1 : count + 1));
+      else if (action == MENU_ACTION_DOWN && focus < count && home_view.held < 0)
+         focus = count + 1;
+      else if (action == MENU_ACTION_UP && home_view.held < 0)
+         focus = focus < count ? count + 2 : 0;
+      home_view.focus = focus == count + 2 && action == MENU_ACTION_UP
+            ? focus : MAX(0, MIN(focus, home_view.held >= 0 ? count - 1 : count + 1));
    }
    home_publish();
 }
@@ -211,49 +282,27 @@ static void home_placement_input(enum menu_action action, int w, int h,
 static void home_placement_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label)
 {
-   const struct home_placement_view *view = (const struct home_placement_view*)
-         retro_triple_buffer_front(&home_exchange);
+   const struct home_placement_view *view = menu_home_preview();
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   int bar = overlay_canvas_bar(h), gap = MAX(2, bar / 10);
-   int cw = w / 3, ch = (h - 3 * bar) / 3;
-   int size = MAX(1, MIN(bar / 2, cw / 11));
+   int bar = overlay_canvas_bar(h);
+   int size = MIN(bar/2, MAX(1, w/42));
    int i;
-   if (cw <= 4 * gap || ch <= 4 * gap)
+   char value[128];
+   uint32_t color;
+   if (!view)
       return;
-   label(ctx, dims, w/2, bar + bar/2, MIN(size, MAX(1, w/29)),
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_MOVE_HINT), 0xffd0e0e9);
-   for (i = 0; i < view->count; i++)
-   {
-      char key = view->keys[i];
-      const menu_home_card_t *card = &view->cards[menu_home_slot(key)];
-      bool visible = home_card_visible(view, key);
-      int x = i % 3 * cw, y = 2 * bar + i / 3 * ch;
-      uint32_t color = visible ? 0xff000000u | card->color : 0xff526471;
-      rect(ctx, dims, x + gap, y + gap, cw - 2*gap, ch - 2*gap,
-            i == view->focus ? 0xff48d8cc : i == view->held ? 0xffffffff : 0xff354f61);
-      rect(ctx, dims, x + 2*gap, y + 2*gap, cw - 4*gap, ch - 4*gap,
-            i == view->held ? 0xff216859 : visible ? 0xff203a4c : 0xff142732);
-      rect(ctx, dims, x + 2*gap, y + 2*gap, gap, ch - 4*gap, color);
-      label(ctx, dims, x + cw/2, y + ch/3, size,
-            msg_hash_to_str(card->label), visible ? 0xffffffff : 0xff92a5af);
-      label(ctx, dims, x + cw/2, y + ch*2/3, size,
-            msg_hash_to_str(visible ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF),
-            visible ? 0xff48d8cc : 0xff92a5af);
-   }
-   if (view->dragging && view->held >= 0)
-   {
-      int x = MAX(cw/2, MIN(view->x, w - cw/2));
-      int y = MAX(2*bar + ch/4, MIN(view->y, h - bar - ch/4));
-      unsigned slot = menu_home_slot(view->keys[view->held]);
-      rect(ctx, dims, x-cw/2, y-ch/4, cw, ch/2, 0xff48d8cc);
-      rect(ctx, dims, x-cw/2+gap, y-ch/4+gap, cw-2*gap, ch/2-2*gap, 0xff216859);
-      label(ctx, dims, x, y, size, msg_hash_to_str(view->cards[slot].label), 0xffffffff);
-   }
+   color = view->focus == view->count + 2 ? 0xff48d8cc : 0xffffffff;
+   snprintf(value, sizeof(value), "%s  %d%%",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_HOME_THUMBNAIL_SIZE), view->scale);
+   rect(ctx, dims, w/4, bar, w/2, bar, 0xff203a4c);
+   label(ctx, dims, w/2, bar+bar/2, size, value, color);
+   label(ctx, dims, 5*w/16, bar+bar/2, size, "-", color);
+   label(ctx, dims, 11*w/16, bar+bar/2, size, "+", color);
    for (i = 0; i < 2; i++)
    {
       bool selected = view->focus == view->count + i;
-      rect(ctx, dims, i*w/2, h-bar, w/2, bar, selected ? 0xff216859 : 0xff354f61);
-      label(ctx, dims, (1+2*i)*w/4, h-bar/2, size, msg_hash_to_str(i ? MSG_WIDGET_APPLY : MSG_RESET),
+      rect(ctx, dims, i*5*w/6, h-bar, w/6, bar, selected ? 0xff216859 : 0xff354f61);
+      label(ctx, dims, (1+10*i)*w/12, h-bar/2, size, msg_hash_to_str(i ? MSG_WIDGET_APPLY : MSG_RESET),
             selected ? 0xff48d8cc : 0xffffffff);
    }
 }

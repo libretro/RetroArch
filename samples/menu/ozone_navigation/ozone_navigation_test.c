@@ -3266,6 +3266,22 @@ static void check_home_shortcuts(ozone_handle_t *ozone)
    ozone->horizontal_list.size = 1;
    ozone_home_build(ozone, &rows, settings);
    CHECK(h->dock[h->shortcuts - 1].id == OZ_HOME_EDIT, "Home keeps Edit available");
+   {
+      unsigned old = settings->uints.ozone_home_thumbnail_size;
+      int base;
+      settings->uints.ozone_home_thumbnail_size = 100;
+      ozone_home_layout(ozone, ozone->last_dims);
+      base = h->size;
+      settings->uints.ozone_home_thumbnail_size = 60;
+      ozone_home_layout(ozone, ozone->last_dims);
+      CHECK(h->size < base && ozone_home_hit(h, h->left, h->top) == 0,
+            "small thumbnails retain their hit boxes");
+      settings->uints.ozone_home_thumbnail_size = 120;
+      ozone_home_layout(ozone, ozone->last_dims);
+      CHECK(h->size > base && h->top + h->size < h->dock_y,
+            "large thumbnails leave room for shortcuts");
+      settings->uints.ozone_home_thumbnail_size = old;
+   }
    h->active = h->lower = true;
    ozone_home_input(ozone, MENU_ACTION_SCAN, settings);
    CHECK(h->context.editing && h->context.selection == 1, "Y edits the selected shortcut");
