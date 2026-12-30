@@ -443,11 +443,16 @@ enum { PIX16_BROWSE_DIR = 0, PIX16_BROWSE_GAME, PIX16_BROWSE_DAT };
 #define PIX16_PICK_ROWS 9
 #define PIX16_WIZ_ROWS ((size_t)((PIX16_FB_HEIGHT - 52 - 70) / 14))
 
+struct pix16_icon_name
+{
+   const char *stem;
+};
+
 struct pix16_icon_list
 {
    char *stems;
    struct retro_array_size stems_size;
-   char **sorted;
+   struct pix16_icon_name *sorted;
    size_t count;
 };
 
@@ -4536,6 +4541,15 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    if (!ok)
       return NULL;
 cache:
+   /* Explicit picks prefer the installed PNG, but a saved name must
+    * still resolve when the pack is absent or the file is unusable. */
+   if (!art && custom)
+   {
+      i = pix16_dot_find(playlist_base, (size_t)-1);
+      if (i < ARRAY_SIZE(pix16_dot_programs) && pix16_dot_programs[i].count)
+         if (!(art = pix16_dot_build(pix, i, playlist_base, n)))
+            return NULL;
+   }
    if (!art && !custom && string_is_equal(playlist_base, "@boot_logo"))
       art = pix16_boot_logo(pix, playlist_base, n);
 
@@ -5105,25 +5119,35 @@ static bool pix16_icon_append(struct pix16_icon_list *list, const char *name)
 
 static int pix16_icon_compare(const void *a, const void *b)
 {
-   return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
+   return dir_list_compare_paths(((const struct pix16_icon_name*)a)->stem,
+         ((const struct pix16_icon_name*)b)->stem, false);
 }
 
-/* Index only after the last append, when the stem buffer can no longer move. */
+/* Index only after the last append, when the stem buffer can no longer move.
+ * Borrow the built-in names. An installed match replaces its slot so that
+ * the saved stem preserves the filesystem's spelling. */
 static bool pix16_icon_index(struct pix16_icon_list *list)
 {
-   size_t i;
-   char *stem = list->stems;
-   if (!list->count)
-      return true;
-   if (list->count > SIZE_MAX / sizeof(*list->sorted) ||
-         !(list->sorted = (char**)malloc(list->count * sizeof(*list->sorted))))
+   size_t i, files = list->count;
+   size_t count = ARRAY_SIZE(pix16_dot_programs);
+   const char *stem = list->stems;
+   if (files > SIZE_MAX / sizeof(*list->sorted) - count ||
+         !(list->sorted = (struct pix16_icon_name*)malloc(
+            (files + count) * sizeof(*list->sorted))))
       return false;
-   for (i = 0; i < list->count; i++)
+   for (i = 0; i < count; i++)
+      list->sorted[i].stem = pix16_dot_programs[i].name;
+   for (i = 0; i < files; i++)
    {
-      list->sorted[i] = stem;
+      size_t id = pix16_dot_find(stem, (size_t)-1);
+      if (id < ARRAY_SIZE(pix16_dot_programs))
+         list->sorted[id].stem = stem;
+      else
+         list->sorted[count++].stem = stem;
       stem += strlen(stem) + 1;
    }
-   qsort(list->sorted, list->count, sizeof(*list->sorted), pix16_icon_compare);
+   list->count = count;
+   qsort(list->sorted, count, sizeof(*list->sorted), pix16_icon_compare);
    return true;
 }
 
@@ -5141,29 +5165,31 @@ static struct pix16_icon_list *pix16_icon_scan(void)
 {
    settings_t *settings = config_get_ptr();
    struct pix16_icon_list *list;
-   struct RDIR *entry;
+   struct RDIR *entry = NULL;
    char dir[PATH_MAX_LENGTH];
 
-   if (!settings || string_is_empty(settings->paths.directory_assets))
+   if (!(list = (struct pix16_icon_list*)calloc(1, sizeof(*list))))
       return NULL;
-   fill_pathname_join_special(dir, settings->paths.directory_assets,
-         "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
-         sizeof(dir));
-   entry = retro_opendir_include_hidden(dir, false);
-   if (!entry)
-      return NULL;
-   list = (struct pix16_icon_list*)calloc(1, sizeof(*list));
-   while (list && retro_readdir(entry))
+   if (settings && !string_is_empty(settings->paths.directory_assets))
+   {
+      fill_pathname_join_special(dir, settings->paths.directory_assets,
+            "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
+            sizeof(dir));
+      entry = retro_opendir_include_hidden(dir, false);
+   }
+   while (entry && retro_readdir(entry))
    {
       const char *name = retro_dirent_get_name(entry);
       if (name && !retro_dirent_is_dir(entry, NULL) && !pix16_icon_append(list, name))
       {
+         retro_closedir(entry);
          pix16_icon_free(list);
-         list = NULL;
+         return NULL;
       }
    }
-   retro_closedir(entry);
-   if (list && !pix16_icon_index(list))
+   if (entry)
+      retro_closedir(entry);
+   if (!pix16_icon_index(list))
    {
       pix16_icon_free(list);
       return NULL;
@@ -5196,7 +5222,7 @@ static size_t pix16_merge_slot(const pix16_t *pix, size_t row)
 static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
 {
    if (pix->mg_icons)
-      return row < pix->mg_icons->count ? pix->mg_icons->sorted[row] : "";
+      return row < pix->mg_icons->count ? pix->mg_icons->sorted[row].stem : "";
    if (pix->mg_icon)
       return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix16_systems[row - 1].short_name;
    return pix->order_slots[pix16_merge_slot(pix, row)].label;
@@ -7042,7 +7068,6 @@ static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
    if (pix->mg_icon && !pix->mg_icons && row == 0)
    {
       struct pix16_icon_list *icons = pix16_icon_scan();
-      /* Keep MORE selectable so a download can be retried in place. */
       if (!icons || !icons->count)
       {
          pix16_notify(pix16_msg(icons ? MSG_PIX16_NO_ITEMS : MSG_MISSING_ASSETS));
