@@ -995,12 +995,16 @@ void task_subtitle_release(task_subtitle_request_t *request)
 }
 
 #define SUBTITLE_CATALOG_LIMIT 64
+#define SUBTITLE_CATALOG_INLINE 8
 
 struct task_subtitle_catalog
 {
    struct RDIR *directory;
-   char *folder, *movie;
-   task_subtitle_entry_t entries[SUBTITLE_CATALOG_LIMIT];
+   char *movie;
+   task_subtitle_entry_t *entries;
+   task_subtitle_entry_t local[SUBTITLE_CATALOG_INLINE];
+   char paths[256];
+   size_t used;
    unsigned embedded_cursor;
    bool directory_done;
 #ifdef HAVE_RMP4
@@ -1013,6 +1017,29 @@ struct task_subtitle_catalog
    retro_atomic_int_t refs, cancelled, status;
 };
 
+/* Entries are private to the worker until status publishes the catalog.
+ * Paths stay in place when the table grows. */
+static bool subtitle_catalog_reserve(task_subtitle_catalog_t *catalog)
+{
+   if (catalog->count == SUBTITLE_CATALOG_INLINE)
+   {
+      task_subtitle_entry_t *entries = (task_subtitle_entry_t*)malloc(
+            SUBTITLE_CATALOG_LIMIT * sizeof(*entries));
+      if (!entries)
+         return false;
+      memcpy(entries, catalog->local, sizeof(catalog->local));
+      catalog->entries = entries;
+   }
+   return true;
+}
+
+static void subtitle_catalog_free_path(task_subtitle_catalog_t *catalog,
+      const char *path)
+{
+   if ((uintptr_t)path - (uintptr_t)catalog->paths >= sizeof(catalog->paths))
+      free((void*)path);
+}
+
 static void subtitle_catalog_unref(task_subtitle_catalog_t *catalog)
 {
    size_t i;
@@ -1020,7 +1047,9 @@ static void subtitle_catalog_unref(task_subtitle_catalog_t *catalog)
       return;
    for (i = 0; i < catalog->count; i++)
       if (catalog->entries[i].source == TASK_SUBTITLE_SIDECAR)
-         free((void*)catalog->entries[i].path);
+         subtitle_catalog_free_path(catalog, catalog->entries[i].path);
+   if (catalog->entries != catalog->local)
+      free(catalog->entries);
    free(catalog);
 }
 
@@ -1044,7 +1073,8 @@ static void subtitle_catalog_finish(retro_task_t *task, int status)
 static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
       const char *name)
 {
-   size_t length = strlen(name), folder_length = catalog->folder_length, index, i;
+   size_t length = strlen(name), folder_length = catalog->folder_length, index;
+   size_t bytes;
    const char *stem = catalog->movie + folder_length;
    char *path;
    if (length < catalog->stem_length + 4
@@ -1063,22 +1093,43 @@ static bool subtitle_catalog_add(task_subtitle_catalog_t *catalog,
    if (length > 32768 - folder_length)
       return true;
    /* Sidecars are collected before embedded tracks and share this folder. */
-   for (index = 0; index < catalog->count; index++)
-      if (strcmp(name, catalog->entries[index].path + folder_length) < 0)
-         break;
+   index = catalog->count;
+   if (index && strcmp(name, catalog->entries[index - 1].path + folder_length) < 0)
+   {
+      size_t hi = index - 1;
+      if (hi && strcmp(name, catalog->entries[0].path + folder_length) < 0)
+         hi = 0;
+      index = 0;
+      while (index < hi)
+      {
+         size_t mid = index + (hi - index) / 2;
+         if (strcmp(name, catalog->entries[mid].path + folder_length) < 0)
+            hi = mid;
+         else
+            index = mid + 1;
+      }
+   }
    if (index == SUBTITLE_CATALOG_LIMIT)
       return true;
-   path = (char*)malloc(folder_length + length + 1);
-   if (!path)
+   if (!subtitle_catalog_reserve(catalog))
       return false;
-   memcpy(path, catalog->folder, folder_length);
+   bytes = folder_length + length + 1;
+   if (bytes <= sizeof(catalog->paths) - catalog->used)
+   {
+      path = catalog->paths + catalog->used;
+      catalog->used += bytes;
+   }
+   else if (!(path = (char*)malloc(bytes)))
+      return false;
+   memcpy(path, catalog->movie, folder_length);
    memcpy(path + folder_length, name, length + 1);
    if (catalog->count == SUBTITLE_CATALOG_LIMIT)
-      free((void*)catalog->entries[catalog->count - 1].path);
+      subtitle_catalog_free_path(catalog, catalog->entries[catalog->count - 1].path);
    else
       catalog->count++;
-   for (i = catalog->count - 1; i > index; i--)
-      catalog->entries[i] = catalog->entries[i - 1];
+   if (index + 1 < catalog->count)
+      memmove(catalog->entries + index + 1, catalog->entries + index,
+            (catalog->count - index - 1) * sizeof(*catalog->entries));
    catalog->entries[index].path = path;
    catalog->entries[index].source = TASK_SUBTITLE_SIDECAR;
    catalog->entries[index].track = -1;
@@ -1105,6 +1156,8 @@ static int subtitle_catalog_webm(task_subtitle_catalog_t *catalog)
             || subtitle_webm_ass(track->codec_id)
             || !strcmp(track->codec_id, "S_TEXT/WEBVTT")))
    {
+      if (!subtitle_catalog_reserve(catalog))
+         return -1;
       catalog->entries[catalog->count].path = catalog->movie;
       catalog->entries[catalog->count].source = TASK_SUBTITLE_WEBM;
       catalog->entries[catalog->count++].track = (int)catalog->embedded_cursor;
@@ -1148,6 +1201,8 @@ static int subtitle_catalog_embedded(task_subtitle_catalog_t *catalog)
    track = rmp4_get_track(catalog->mp4->demux, catalog->embedded_cursor);
    if (track && track->type == RMP4_TRACK_OTHER && !strcmp(track->codec_id, "tx3g"))
    {
+      if (!subtitle_catalog_reserve(catalog))
+         return -1;
       catalog->entries[catalog->count].path = catalog->movie;
       catalog->entries[catalog->count].source = TASK_SUBTITLE_MP4;
       catalog->entries[catalog->count++].track = (int)catalog->embedded_cursor;
@@ -1185,7 +1240,16 @@ static void subtitle_catalog_handler(retro_task_t *task)
          subtitle_catalog_finish(task, -1);
          return;
       }
-      catalog->directory = retro_opendir(*catalog->folder ? catalog->folder : ".");
+      if (catalog->folder_length)
+      {
+         char *stem = catalog->movie + catalog->folder_length;
+         char first = *stem;
+         *stem = '\0';
+         catalog->directory = retro_opendir(catalog->movie);
+         *stem = first;
+      }
+      else
+         catalog->directory = retro_opendir(".");
       if (!catalog->directory)
       {
          catalog->directory_done = true;
@@ -1252,19 +1316,17 @@ task_subtitle_catalog_t *task_subtitle_discover(const char *movie_path)
       end = length;
    if (end == start)
       return NULL;
-   catalog = (task_subtitle_catalog_t*)calloc(1, sizeof(*catalog) + length + start + 2);
+   catalog = (task_subtitle_catalog_t*)calloc(1, sizeof(*catalog) + length + 1);
    if (!catalog)
       return NULL;
    retro_atomic_int_init(&catalog->refs, 1);
    retro_atomic_int_init(&catalog->cancelled, 0);
    retro_atomic_int_init(&catalog->status, 0);
    catalog->movie = (char*)(catalog + 1);
-   catalog->folder = catalog->movie + length + 1;
+   catalog->entries = catalog->local;
    catalog->folder_length = start;
    catalog->stem_length = end - start;
    memcpy(catalog->movie, movie_path, length + 1);
-   memcpy(catalog->folder, movie_path, start);
-   catalog->folder[start] = '\0';
    task = task_init();
    if (!task)
    {
