@@ -25,6 +25,18 @@ allprojects {
 apply plugin: 'com.android.application'
 apply from: 'native-build-jobs.gradle'
 
+// The APK's assets/ tree also contains independent first-run bundles.
+def menuAssetsDir = file('assets')
+if (providers.gradleProperty('omitMenuAssets').getOrElse('false').toBoolean()) {
+  menuAssetsDir = layout.buildDirectory.dir('filteredAssets').get().asFile
+  def filterAssets = tasks.register('filterMenuAssets', Sync) {
+    from 'assets'
+    exclude 'assets/**', 'assets.zip'
+    into menuAssetsDir
+  }
+  tasks.named('preBuild').configure { dependsOn filterAssets }
+}
+
 android {
   namespace "com.retroarch"
 
@@ -155,7 +167,7 @@ android {
   sourceSets {
     main {
       manifest.srcFile 'AndroidManifest.xml'
-      assets.srcDirs = ['assets']
+      assets.srcDirs = [menuAssetsDir]
       java.srcDirs = ['src', '../phoenix-common/src', '../../../libretro-common/vfs/saf/src']
       jniLibs.srcDir '../phoenix-common/libs'
       jni.srcDirs = []

@@ -35,6 +35,12 @@ HAVE_OPENXR ?= 0
 INCFLAGS    :=
 DEFINES     :=
 
+# Match Makefile.common for multilingual menus without installed fonts.
+HAVE_STROKE_FALLBACK ?= 1
+ifeq ($(HAVE_STROKE_FALLBACK),1)
+   DEFINES += -DHAVE_STROKE_FALLBACK
+endif
+
 LIBRETRO_COMM_DIR := $(RARCH_DIR)/libretro-common
 DEPS_DIR          := $(RARCH_DIR)/deps
 
