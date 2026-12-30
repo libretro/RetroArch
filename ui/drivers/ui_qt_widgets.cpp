@@ -9646,6 +9646,9 @@ void DisplayPageGroup::iterate(void)
             && companion_displays_refresh(&group->m_displays, group->m_page))
          group->load();
    }
+   for (i = 0; i < COMPANION_LIVE_LISTS; i++)
+      if (LiveGroup::s_groups[i] && LiveGroup::s_groups[i]->isVisible())
+         LiveGroup::s_groups[i]->load();
    if (     GameLayoutsButton::s_button
          && GameLayoutsButton::s_button->parentWidget()
          && GameLayoutsButton::s_button->parentWidget()->isVisible())
@@ -9682,6 +9685,59 @@ void GameLayoutsButton::onClicked(void)
 {
    companion_game_layouts_run();
    load();
+}
+
+LiveGroup *LiveGroup::s_groups[COMPANION_LIVE_LISTS];
+
+LiveGroup::LiveGroup(const QString &title, enum companion_live_list list,
+      QWidget *parent) :
+   QWidget(parent)
+   ,m_title(title)
+   ,m_list(list)
+   ,m_state(0)
+   ,m_group(NULL)
+{
+   QVBoxLayout *layout = new QVBoxLayout(this);
+   layout->setContentsMargins(0, 0, 0, 0);
+   s_groups[list]      = this;
+   load();
+}
+
+LiveGroup::~LiveGroup()
+{
+   if (s_groups[m_list] == this)
+      s_groups[m_list] = NULL;
+}
+
+void LiveGroup::load(void)
+{
+   uint64_t state = companion_live_list_state(m_list);
+   if (state == m_state)
+      return;
+   if (m_group)
+   {
+      /* Not under an open list or menu, or a number being entered */
+      QWidget *focus = QApplication::focusWidget();
+      if (     QApplication::activePopupWidget()
+            || (focus && m_group->isAncestorOf(focus)
+               && (  qobject_cast<QAbstractSpinBox*>(focus)
+                  || qobject_cast<QLineEdit*>(focus))))
+         return;
+      delete m_group;
+      m_group = NULL;
+   }
+   m_state = state;
+   if (!state)
+      return;
+   m_group = new SettingsGroup(m_title);
+   qt_settings_group_add_displaylist(m_group,
+         m_list == COMPANION_LIVE_HDR
+         ? DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST
+         : DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+         NULL, 0, NULL, 0);
+   if (m_list == COMPANION_LIVE_SCREENS)
+      m_group->addRow(new GameLayoutsButton);
+   layout()->addWidget(m_group);
 }
 
 VideoCategory::VideoCategory(QWidget *parent) :
@@ -9724,8 +9780,6 @@ QWidget *VideoPage::widget()
    SettingsGroup *miscGroup = new SettingsGroup("Miscellaneous");
    SettingsGroup *stereo3dGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_SETTINGS));
-   SettingsGroup *gameScreensGroup = new SettingsGroup(
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS));
    SettingsGroup *layoutNextGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_SETTINGS));
 #ifdef HAVE_OPENXR
@@ -9973,8 +10027,6 @@ QWidget *VideoPage::widget()
 
    qt_settings_group_add_displaylist(stereo3dGroup,
          DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST, NULL, 0, NULL, 0);
-   qt_settings_group_add_displaylist(gameScreensGroup,
-         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(layoutNextGroup,
          DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST, NULL, 0, NULL, 0);
 #ifdef HAVE_OPENXR
@@ -10000,13 +10052,7 @@ QWidget *VideoPage::widget()
       dlssNrGroup->deleteLater();
    }
 #endif
-   if (video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT)
-   {
-      SettingsGroup *hdrGroup = new SettingsGroup("HDR");
-      qt_settings_group_add_displaylist(hdrGroup,
-            DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL, 0, NULL, 0);
-      rightColumn->addWidget(hdrGroup);
-   }
+   rightColumn->addWidget(new LiveGroup("HDR", COMPANION_LIVE_HDR));
    rightColumn->addWidget(new DisplayPageGroup("HDR by Display",
             COMPANION_DISPLAYS_HDR));
    if (hasCrtSwitchres)
@@ -10049,8 +10095,9 @@ QWidget *VideoPage::widget()
    }
 #endif
    rightColumn->addWidget(stereo3dGroup);
-   gameScreensGroup->addRow(new GameLayoutsButton);
-   rightColumn->addWidget(gameScreensGroup);
+   rightColumn->addWidget(new LiveGroup(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS),
+            COMPANION_LIVE_SCREENS));
    rightColumn->addWidget(new DisplayPageGroup("Screen Layout by Display",
             COMPANION_DISPLAYS_LAYOUT));
    rightColumn->addWidget(layoutNextGroup);

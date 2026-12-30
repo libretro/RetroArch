@@ -17,6 +17,7 @@
 #define __COMPANION_DISPLAYS_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 
@@ -60,6 +61,19 @@ bool companion_displays_refresh(companion_displays_t *d,
 /* Opens @page for display @i, whose values its settings then have */
 bool companion_displays_select(companion_displays_t *d,
       enum companion_displays_page page, unsigned i);
+
+/* The menu's lists whose rows depend on what is running or on their own
+ * settings, which a frontend that keeps its page builds again */
+enum companion_live_list
+{
+   COMPANION_LIVE_SCREENS = 0, /* Game Screens */
+   COMPANION_LIVE_HDR,
+   COMPANION_LIVE_LISTS
+};
+
+/* What @list's rows depend on, as one value: another one, other rows. 0
+ * while it is not offered. App thread. */
+uint64_t companion_live_list_state(enum companion_live_list list);
 
 /* The running game's own layouts: the label of what can be done, to save
  * or to remove them, MSG_UNKNOWN for neither, and doing it */

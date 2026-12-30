@@ -1394,7 +1394,8 @@ cm_flush
 echo "== ui companion: the shared core =="
 COMPANION="ui/companion/companion_core.c ui/companion/companion_thumbs.c \
  ui/companion/companion_dock.c \
- ui/companion/companion_controls.c"
+ ui/companion/companion_controls.c \
+ ui/companion/companion_displays.c"
 check "ui companion" "-DHAVE_RGUI -DHAVE_CONFIGFILE" $COMPANION
 check "ui companion: no threads" \
    "$(echo "$BASE" | sed 's/ -DHAVE_THREADS//') -DHAVE_RGUI -DHAVE_CONFIGFILE" \

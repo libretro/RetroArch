@@ -711,6 +711,23 @@ private:
    enum msg_hash_enums m_label;
 };
 
+/* A group built again when the rows of its list change */
+class LiveGroup : public QWidget
+{
+   Q_OBJECT
+public:
+   LiveGroup(const QString &title, enum companion_live_list list,
+         QWidget *parent = 0);
+   ~LiveGroup();
+   void load(void);
+   static LiveGroup *s_groups[COMPANION_LIVE_LISTS];
+private:
+   QString m_title;
+   enum companion_live_list m_list;
+   uint64_t m_state;
+   SettingsGroup *m_group;
+};
+
 class ColorButton : public QToolButton
 {
    Q_OBJECT

@@ -33,6 +33,8 @@
 #endif
 
 #if defined(HAVE_MENU) && defined(HAVE_VIDEO_WINDOWS)
+/* companion_live_screens_state() has eight bits for the screens */
+typedef char companion_screens_fit[RETRO_VIDEO_VIEWS_MAX <= 8 ? 1 : -1];
 typedef char companion_displays_fit[
       (  COMPANION_DISPLAYS_KEY_LEN == VIDEO_WINDOW_DISPLAY_NAME_SIZE
       && COMPANION_DISPLAYS_MAX >= VIDEO_LAYOUT_DISPLAYS_MAX
@@ -162,6 +164,75 @@ bool companion_displays_refresh(companion_displays_t *d,
 #endif
 
 #ifdef HAVE_MENU
+/* As menu_displaylist_build_list() picks the rows of
+ * DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST */
+static uint64_t companion_live_screens_state(void)
+{
+   unsigned i;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned screens               = menu_setting_video_screens();
+   uint64_t state                 = 1
+      | (settings->uints.video_split_screens ? 2 : 0)
+      | (video_st->screen_prefs.core_loaded  ? 4 : 0)
+      | (video_st->screen_prefs.in_use       ? 8 : 0)
+      | ((uint64_t)screens << 4)
+      | ((uint64_t)(video_st->screens_insets & 0xff) << 8);
+   for (i = 0; i < screens && i < video_st->views_screens.count; i++)
+      if (video_st->views_screens.screens[i].show
+            == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+         state |= (uint64_t)1 << (16 + i);
+#ifdef HAVE_VIDEO_WINDOWS
+   if (video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
+   {
+      char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      unsigned count;
+      uint32_t names                         = 5381;
+      const video_window_display_t *displays =
+         video_driver_borrow_window_displays(&count);
+      /* The Display rows' choices */
+      for (i = 0; i < count; i++)
+      {
+         const char *c = key;
+         video_windows_display_key(displays, i, key, sizeof(key));
+         do
+            names = names * 33 + (unsigned char)*c;
+         while (*c++);
+      }
+      state |= (uint64_t)1 << 24
+             | (uint64_t)((names ^ (names >> 16)) & 0xffff) << 48;
+      if (settings->bools.video_windows_enable)
+      {
+         state |= (uint64_t)1 << 25;
+#ifndef VIDEO_WINDOWS_PLACED
+         for (i = 0; i < screens; i++)
+         {
+            video_screen_values_t values;
+            if (!menu_setting_video_screen_window_own(i))
+               continue;
+            video_driver_screen_get(i, &values);
+            state |= (uint64_t)(values.window_dims ? 3 : 1) << (32 + 2 * i);
+         }
+#endif
+      }
+   }
+#endif
+   return state;
+}
+
+uint64_t companion_live_list_state(enum companion_live_list list)
+{
+   if (list == COMPANION_LIVE_HDR)
+   {
+      if (!video_driver_hdr_menu_offered())
+         return 0;
+      return 1
+         | (video_driver_hdr_any_display_on() ? 2 : 0)
+         | (config_get_ptr()->bools.video_hdr_scanlines ? 4 : 0);
+   }
+   return companion_live_screens_state();
+}
+
 enum msg_hash_enums companion_game_layouts_label(void)
 {
    switch (video_driver_game_layouts())
@@ -184,6 +255,8 @@ bool companion_game_layouts_run(void)
                 state == VIDEO_GAME_LAYOUTS_CAN_SAVE);
 }
 #else
+uint64_t companion_live_list_state(enum companion_live_list list)
+{ (void)list; return 0; }
 enum msg_hash_enums companion_game_layouts_label(void) { return MSG_UNKNOWN; }
 bool companion_game_layouts_run(void) { return false; }
 #endif

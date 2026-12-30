@@ -16106,6 +16106,101 @@ static void test_hdr_menu_list(void)
    hdr_menu_close();
 }
 
+static uint32_t companion_list_rows(enum menu_displaylist_ctl_state list)
+{
+   menu_rows_t rows;
+   uint32_t sum = 5381;
+   size_t i;
+   memset(&rows, 0, sizeof(rows));
+   menu_displaylist_build_list(&rows, config_get_ptr(), list, true);
+   for (i = 0; i < rows.size; i++)
+      sum = sum * 33 + (uint32_t)((const menu_file_list_cbs_t*)
+            rows.list[i].actiondata)->enum_idx;
+   menu_rows_deinitialize(&rows);
+   return sum;
+}
+
+/* Whatever changes the rows the companion's Game Screens and HDR groups
+ * have changes the state it builds them again by */
+static void test_companion_live_lists(void)
+{
+   static video_window_display_t displays[2];
+   static uint64_t state[1 << 9];
+   static uint32_t rows[1 << 9];
+   static video_screen_prefs_t saved;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned i, j, stale           = 0;
+   unsigned lists                 = 0;
+   uint64_t was;
+
+   window_test_begin();
+   load_fixture("");
+   saved = video_st->screen_prefs;
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   for (i = 0; i < ARRAY_SIZE(state); i++)
+   {
+      video_screen_values_t values;
+      window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+      if (i & 1)
+         window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_WINDOWS;
+      settings->bools.video_windows_enable = (i & 2)   != 0;
+      settings->uints.video_split_screens  = (i & 4)   ? 1 : 0;
+      video_st->screen_prefs.core_loaded   = (i & 8)   != 0;
+      video_st->screen_prefs.in_use        = (i & 16)  != 0;
+      video_st->screens_insets             = (i & 32)  ? 2 : 0;
+      video_st->views_screens.count        = 2;
+      video_st->views_screens.screens[1].show = (i & 64)
+         ? RETRO_VIDEO_SCREEN_SHOW_LAYER : RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+      video_driver_screen_get(1, &values);
+      strlcpy(values.display, (i & 128) ? "Screen-2" : "",
+            sizeof(values.display));
+      values.window_dims = (i & 256) ? VIDEO_SCALE_PACK(640, 480) : 0;
+      video_driver_screen_set(1,
+              VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+            | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+            | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT),
+            &values);
+      state[i] = companion_live_list_state(COMPANION_LIVE_SCREENS);
+      rows[i]  = companion_list_rows(
+            DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST);
+      for (j = 0; j < i; j++)
+         if (state[j] == state[i] && rows[j] != rows[i])
+            stale++;
+      for (j = 0; j < i && rows[j] != rows[i]; j++);
+      lists += j == i;
+   }
+   CHECK(!stale);
+   CHECK(lists >= 12);
+   /* The displays its Display rows offer */
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_WINDOWS;
+   was = companion_live_list_state(COMPANION_LIVE_SCREENS);
+   video_driver_publish_window_displays(displays, 1);
+   CHECK(companion_live_list_state(COMPANION_LIVE_SCREENS) != was);
+
+   CHECK(!companion_live_list_state(COMPANION_LIVE_HDR));
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   for (i = 0; i < 4; i++)
+   {
+      settings->uints.video_hdr_mode      = i & 1;
+      settings->bools.video_hdr_scanlines = (i & 2) != 0;
+      state[i] = companion_live_list_state(COMPANION_LIVE_HDR);
+      rows[i]  = companion_list_rows(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST);
+      for (j = 0; j < i; j++)
+         CHECK(state[j] != state[i] || rows[j] == rows[i]);
+   }
+   CHECK(rows[0] != rows[1] && rows[1] != rows[3]);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+
+   video_st->screen_prefs   = saved;
+   video_st->screens_insets = 0;
+   memset(&video_st->views_screens, 0, sizeof(video_st->views_screens));
+   video_driver_publish_window_displays(NULL, 0);
+   load_fixture("");
+   window_test_end();
+}
+
 /* The companion's HDR rows are the menu page's: it opens for RetroArch's
  * display, and a display picked there is the one a page the menu shows is
  * then for, by its title and values */
@@ -27355,6 +27450,7 @@ int main(int argc, char **argv)
       test_hdr_menu_rows();
       test_hdr_menu_list();
       test_hdr_menu_page();
+      test_companion_live_lists();
       test_hdr_companion_displays();
       test_hdr_menu_row_record();
       test_hdr_menu_row_ok();
