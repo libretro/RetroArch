@@ -25,18 +25,11 @@
 #include <stdint.h>
 
 #include <retro_inline.h>
+#include <audio/comb_bank.h>
 #include <libretro_dspfilter.h>
 
 #include "dsp_flush.h"
 #include "dsp_round.h"
-
-#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#include <emmintrin.h>
-#define EARLYREVERB_SSE2
-#elif (defined(__ARM_NEON__) || defined(__ARM_NEON)) && !defined(DONT_WANT_ARM_OPTIMIZATIONS)
-#include <arm_neon.h>
-#define EARLYREVERB_NEON
-#endif
 
 #define EARLYREVERB_COMBS      4
 #define EARLYREVERB_ALLPASS    2
@@ -153,110 +146,6 @@ static void earlyreverb_advance(struct earlyreverb_data *rv, unsigned n)
    }
 }
 
-/* Runs feed through one channel's combs, leaving their sum in late. A
- * comb's lowpass waits on its own last frame, so this goes across the
- * combs, with SIMD four frames of each turned into four combs of a
- * frame and back. */
-static void earlyreverb_combs(struct earlyreverb_line *comb,
-      const float *gain, float damping, const float *feed, float *late,
-      unsigned n)
-{
-   unsigned i, k;
-   float undamped = 1.0f - damping;
-   float store[EARLYREVERB_COMBS];
-   float *line[EARLYREVERB_COMBS];
-
-   for (k = 0; k < EARLYREVERB_COMBS; k++)
-   {
-      line[k]  = comb[k].buf + comb[k].pos;
-      store[k] = comb[k].filter_store;
-   }
-
-   /* Added up from zero in the combs' order. */
-   for (i = 0; i < n; i++)
-      late[i] = 0.0f;
-   for (k = 0; k < EARLYREVERB_COMBS; k++)
-      for (i = 0; i < n; i++)
-         late[i] += line[k][i];
-
-   i = 0;
-#if defined(EARLYREVERB_SSE2)
-   {
-      const __m128 vd   = _mm_set1_ps(damping);
-      const __m128 vu   = _mm_set1_ps(undamped);
-      const __m128 vg   = _mm_loadu_ps(gain);
-      const __m128 vabs = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
-      const __m128 vmin = _mm_set1_ps(DSP_FLUSH_MIN);
-      __m128 s          = _mm_loadu_ps(store);
-      for (; i + 4 <= n; i += 4)
-      {
-         unsigned f;
-         __m128 v[4];
-         for (k = 0; k < 4; k++)
-            v[k] = _mm_loadu_ps(line[k] + i);
-         _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
-         for (f = 0; f < 4; f++)
-         {
-            /* Not less than, so that NaN stays. */
-            s    = _mm_add_ps(_mm_mul_ps(v[f], vu), _mm_mul_ps(s, vd));
-            s    = _mm_and_ps(s, _mm_cmpnlt_ps(_mm_and_ps(s, vabs), vmin));
-            v[f] = _mm_add_ps(_mm_set1_ps(feed[i + f]), _mm_mul_ps(s, vg));
-            v[f] = _mm_and_ps(v[f],
-                  _mm_cmpnlt_ps(_mm_and_ps(v[f], vabs), vmin));
-         }
-         _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
-         for (k = 0; k < 4; k++)
-            _mm_storeu_ps(line[k] + i, v[k]);
-      }
-      _mm_storeu_ps(store, s);
-   }
-#elif defined(EARLYREVERB_NEON)
-   {
-      const float32x4_t vg   = vld1q_f32(gain);
-      const float32x4_t vmin = vdupq_n_f32(DSP_FLUSH_MIN);
-      float32x4_t s          = vld1q_f32(store);
-      for (; i + 4 <= n; i += 4)
-      {
-         unsigned f;
-         float32x4_t v[4];
-         float32x4x2_t a = vtrnq_f32(vld1q_f32(line[0] + i), vld1q_f32(line[1] + i));
-         float32x4x2_t b = vtrnq_f32(vld1q_f32(line[2] + i), vld1q_f32(line[3] + i));
-         v[0] = vcombine_f32(vget_low_f32(a.val[0]),  vget_low_f32(b.val[0]));
-         v[1] = vcombine_f32(vget_low_f32(a.val[1]),  vget_low_f32(b.val[1]));
-         v[2] = vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0]));
-         v[3] = vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]));
-         for (f = 0; f < 4; f++)
-         {
-            s    = vaddq_f32(vmulq_n_f32(v[f], undamped), vmulq_n_f32(s, damping));
-            s    = vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(s),
-                     vcltq_f32(vabsq_f32(s), vmin)));
-            v[f] = vaddq_f32(vdupq_n_f32(feed[i + f]), vmulq_f32(s, vg));
-            v[f] = vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(v[f]),
-                     vcltq_f32(vabsq_f32(v[f]), vmin)));
-         }
-         a = vtrnq_f32(v[0], v[1]);
-         b = vtrnq_f32(v[2], v[3]);
-         vst1q_f32(line[0] + i, vcombine_f32(vget_low_f32(a.val[0]),  vget_low_f32(b.val[0])));
-         vst1q_f32(line[1] + i, vcombine_f32(vget_low_f32(a.val[1]),  vget_low_f32(b.val[1])));
-         vst1q_f32(line[2] + i, vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])));
-         vst1q_f32(line[3] + i, vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1])));
-      }
-      vst1q_f32(store, s);
-   }
-#endif
-   for (; i < n; i++)
-   {
-      for (k = 0; k < EARLYREVERB_COMBS; k++)
-      {
-         store[k]   = dsp_flush(line[k][i] * undamped + store[k] * damping);
-         line[k][i] = dsp_flush(feed[i] + store[k] * gain[k]);
-      }
-   }
-
-   for (k = 0; k < EARLYREVERB_COMBS; k++)
-      comb[k].filter_store = store[k];
-}
-
 static void earlyreverb_run(struct earlyreverb_data *rv,
       float *samples, unsigned n)
 {
@@ -264,6 +153,9 @@ static void earlyreverb_run(struct earlyreverb_data *rv,
    float early[2][EARLYREVERB_RUN];
    float late[2][EARLYREVERB_RUN];
    float feed[EARLYREVERB_RUN];
+   float *line[2][COMB_BANK_COMBS];
+   float store[2][COMB_BANK_COMBS];
+   float *sums[2];
    float *pre[2];
    float g          = 0.45f + 0.30f * rv->diffusion;
    float early_mix  = rv->early_mix;
@@ -274,12 +166,12 @@ static void earlyreverb_run(struct earlyreverb_data *rv,
 
    for (ch = 0; ch < 2; ch++)
    {
-      float *line = rv->predelay[ch] + rv->predelay_pos;
+      float *held = rv->predelay[ch] + rv->predelay_pos;
       pre[ch]     = rv->early[ch] + rv->early_pos;
       for (i = 0; i < n; i++)
       {
-         pre[ch][i]   = line[i];
-         line[i]      = samples[2 * i + ch];
+         pre[ch][i]   = held[i];
+         held[i]      = samples[2 * i + ch];
          early[ch][i] = 0.0f;
       }
    }
@@ -303,18 +195,30 @@ static void earlyreverb_run(struct earlyreverb_data *rv,
 
    for (ch = 0; ch < 2; ch++)
    {
+      sums[ch] = late[ch];
+      for (t = 0; t < COMB_BANK_COMBS; t++)
+      {
+         line[ch][t]  = rv->comb[ch][t].buf + rv->comb[ch][t].pos;
+         store[ch][t] = rv->comb[ch][t].filter_store;
+      }
+   }
+   comb_bank_run(line, store, rv->comb_feedback[0], rv->damping, feed,
+         sums, n);
+
+   for (ch = 0; ch < 2; ch++)
+   {
       float *sum = late[ch];
-      earlyreverb_combs(rv->comb[ch], rv->comb_feedback[ch], rv->damping,
-            feed, sum, n);
+      for (t = 0; t < COMB_BANK_COMBS; t++)
+         rv->comb[ch][t].filter_store = store[ch][t];
       for (i = 0; i < n; i++)
          sum[i] *= 0.25f;
       for (t = 0; t < EARLYREVERB_ALLPASS; t++)
       {
-         float *line = rv->allpass[ch][t].buf + rv->allpass[ch][t].pos;
+         float *at = rv->allpass[ch][t].buf + rv->allpass[ch][t].pos;
          for (i = 0; i < n; i++)
          {
-            float held = line[i];
-            line[i]    = dsp_flush(sum[i] + held * g);
+            float held = at[i];
+            at[i]      = dsp_flush(sum[i] + held * g);
             sum[i]     = held - sum[i];
          }
       }
@@ -429,7 +333,7 @@ static void earlyreverb_run_i16(struct earlyreverb_data *rv,
          line[t]  = rv->comb[ch][t].buf_i + rv->comb[ch][t].pos;
          store[t] = rv->comb[ch][t].filter_store_i;
       }
-      /* Across the combs, as in earlyreverb_combs(). */
+      /* Across the combs, as in comb_bank_run(). */
       for (i = 0; i < n; i++)
       {
          int64_t total = 0;
