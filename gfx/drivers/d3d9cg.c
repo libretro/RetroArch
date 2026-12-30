@@ -5702,7 +5702,11 @@ static const video_poke_interface_t d3d9_cg_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
    d3d9_device_read_viewport_begin,
-   d3d9_load_menu_masks
+   d3d9_load_menu_masks,
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   true, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void d3d9_cg_get_poke_interface(void *data,

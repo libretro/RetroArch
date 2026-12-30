@@ -4887,10 +4887,15 @@ static const video_poke_interface_t d3d_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifdef _XBOX
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
 #else
-   d3d8_read_viewport_begin
+   d3d8_read_viewport_begin,
 #endif
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void d3d8_get_poke_interface(void *data,

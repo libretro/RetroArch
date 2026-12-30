@@ -1698,6 +1698,10 @@ typedef struct video_poke_interface
    /* set_shader() without a preset needs nothing of the main thread's
     * and hands it nothing to do: no one waits for it */
    bool shader_off_posts;
+
+   /* As much for set_view_count() with a larger count, which builds
+    * nothing */
+   bool views_grow_posts;
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a

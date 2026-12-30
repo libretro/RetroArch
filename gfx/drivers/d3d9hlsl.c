@@ -10099,11 +10099,16 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifdef _XBOX
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
+   NULL, /* load_menu_masks */
 #else
    d3d9_device_read_viewport_begin,
-   d3d9_load_menu_masks
+   d3d9_load_menu_masks,
 #endif
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   true, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void d3d9_hlsl_get_poke_interface(void *data,

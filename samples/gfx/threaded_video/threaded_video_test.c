@@ -9090,9 +9090,11 @@ static bool vshrink_grow_view_count(void *data, unsigned count)
    return true;
 }
 
-/* A grow 1 -> 2 that a frame's draw does not hold up, then a shrink */
+/* A grow 1 -> 2 that a frame's draw does not hold up, then a shrink. With
+ * 'flag' the driver says that a larger count is nothing to wait for
+ * (views_grow_posts). */
 static void vshrink_posted_case(video_frame_info_t *info, uint32_t *pixels,
-      unsigned first)
+      unsigned first, bool flag)
 {
    video_driver_state_t *video = video_state_get_ptr();
    int f;
@@ -9111,15 +9113,25 @@ static void vshrink_posted_case(video_frame_info_t *info, uint32_t *pixels,
    vshrink_push(info, pixels, first, 1);
    CHECK(vshrink_wait_flag(&vshrink_held),
          "view count lane, posted: the first frame never drew");
-   CHECK(video->poke->grow_view_count(video->data, 2),
-         "view count lane, posted: the grow was refused");
+   if (flag)
+   {
+      vshrink_poke.views_grow_posts = true;
+      video->poke->set_view_count(video->data, 2);
+   }
+   else
+      CHECK(video->poke->grow_view_count(video->data, 2),
+            "view count lane, posted: the grow was refused");
    CHECK(vshrink_find('F', first) < 0,
          "view count lane, posted: the grow waited for a frame");
    vshrink_push(info, pixels, first + 1, 2);
    retro_atomic_store_release_int(&vshrink_release, 1);
    video_thread_wait_idle();
    video->poke->set_view_count(video->data, 1);
+   if (flag)
+      CHECK(vshrink_find('S', 2) >= 0 && vshrink_find('G', 2) < 0,
+            "view count lane, posted: the grow came another way");
    video_thread_run_blocking(vshrink_noop, NULL);
+   vshrink_poke.views_grow_posts = vshrink_inner_poke->views_grow_posts;
    retro_atomic_store_release_int(&vshrink_hold_release, 0);
 
    f = vshrink_find('F', first + 1);
@@ -9243,7 +9255,8 @@ static void lane_view_count_shrink(void)
    /* A grow behind a queued frame: at once, while main waits */
    vshrink_case("view count lane, grow", &info, pixels,
          VSHRINK_FRAME + 20, 1, 1, 2);
-   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 50);
+   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 50, false);
+   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 70, true);
    vshrink_off_case(&info, pixels, VSHRINK_FRAME + 60);
    /* A shrink behind a claimed frame and a pending one */
    vshrink_older_case("view count lane, two queued", &info, pixels,

@@ -4102,7 +4102,22 @@ static const video_poke_interface_t gdi_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   NULL, /* read_viewport_begin */
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void gdi_get_poke_interface(void *data,

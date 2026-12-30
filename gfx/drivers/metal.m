@@ -11877,7 +11877,10 @@ static const video_poke_interface_t metal_poke_interface = {
    NULL, /* get_last_present_frame */
    metal_read_viewport_begin,
    NULL, /* load_menu_masks */
-   metal_record_acquire
+   metal_record_acquire,
+   NULL, /* grow_view_count */
+   true, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void metal_get_poke_interface(void *data,

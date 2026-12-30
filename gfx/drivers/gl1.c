@@ -4808,10 +4808,15 @@ static const video_poke_interface_t gl1_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifndef VITA
-   gl1_read_viewport_begin
+   gl1_read_viewport_begin,
 #else
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
 #endif
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void gl1_get_poke_interface(void *data,

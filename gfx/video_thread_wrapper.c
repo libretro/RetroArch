@@ -6771,6 +6771,20 @@ static void thread_set_view_count(void *data, unsigned count)
    if (thr)
    {
       thread_packet_t pkt;
+      bool more        = count > thr->views_asked;
+      thr->views_asked = count;
+      if (more && thr->poke && thr->poke->views_grow_posts)
+      {
+         int head, tail;
+         thread_packet_t *post = video_thread_defer_begin(thr, &head, &tail);
+         if (post)
+         {
+            post->type   = CMD_POKE_SET_VIEW_COUNT;
+            post->data.i = (int)count;
+            video_thread_defer_commit(thr, head, tail);
+            return;
+         }
+      }
       pkt.type   = CMD_POKE_SET_VIEW_COUNT;
       pkt.data.i = (int)count;
 
@@ -6791,8 +6805,9 @@ static bool thread_grow_view_count(void *data, unsigned count)
          || !thr->poke->grow_view_count
          || !(pkt = video_thread_defer_begin(thr, &head, &tail)))
       return false;
-   pkt->type   = CMD_POKE_GROW_VIEW_COUNT;
-   pkt->data.i = (int)count;
+   thr->views_asked = count;
+   pkt->type        = CMD_POKE_GROW_VIEW_COUNT;
+   pkt->data.i      = (int)count;
    video_thread_defer_commit(thr, head, tail);
    return true;
 }

@@ -88,7 +88,7 @@ int main(void)
    for(mode=0;mode<3;mode++)
    {
       memset(&gl,0,sizeof(gl));gl.vp.dims=VIDEO_SCALE_PACK(8,8);
-      gl.flags=(mode==0?GL1_FLAG_SUPPORTS_PACKED_PIXELS:0)|(mode<2?GL1_FLAG_SUPPORTS_BGRA:0);
+      gl.flags=(mode==0?GL1_FLAG_SUPPORTS_PACKED_PIXELS:0)|(mode<2?GL1_FLAG_SUPPORTS_BGRA:0)|GL1_FLAG_MENU_TEXTURE_ENABLE;
       glGenTextures(1,&gl.menu_tex);
       pixels[0]=(uint16_t*)gl1_menu_mem_alloc(&gl,60,&ids[0]);
       pixels[1]=(uint16_t*)gl1_menu_mem_alloc(&gl,60,&ids[1]);assert(pixels[0]&&pixels[1]);

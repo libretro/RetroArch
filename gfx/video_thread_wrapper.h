@@ -1143,6 +1143,8 @@ typedef struct thread_video
     * load whose last step it was, read by the main thread alone. */
    retro_atomic_int_t shader_offs;
    struct shader_load_deferred *shader_ending;
+   /* the view count last asked for; main thread only */
+   unsigned views_asked;
    retro_atomic_int_t deferred_head;
 
    /* head is the producer's, tail is the video thread's, and each
