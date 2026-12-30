@@ -126,8 +126,15 @@ void cloud_sync_find_driver(const char *drv, const char *prefix,
 { (void)drv; (void)prefix; (void)verbosity_enabled; }
 void cloud_sync_capture(void) { }
 static unsigned begins;
+static int      begun_mode;
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
-{ (void)cb; (void)user_data; begins++; return false; }
+{
+   (void)cb;
+   begun_mode = ((task_cloud_sync_state_t*)
+         ((retro_task_t*)user_data)->state)->conflict_resolution;
+   begins++;
+   return false;
+}
 /* Nonzero: the driver ends the sync, and reports it at once. */
 static int end_ok;
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
@@ -1220,7 +1227,6 @@ static void followup_lane(void)
          sizeof(s.paths.directory_core_assets));
    test_settings     = &s;
    begins            = 0;
-   tcs_followup_mode = -1;
 
    task_queue_init(false, NULL);
    check("follow-up: the automatic sync is pushed",
@@ -1228,13 +1234,12 @@ static void followup_lane(void)
    task_push_cloud_sync_resolve_keep_local();
    check("follow-up: Sync Now during it is taken, not refused",
          task_push_cloud_sync(NULL, NULL));
-   check("follow-up: and keeps the resolution asked for before it",
-         tcs_followup_mode == 1);
    for (i = 0; i < 1000; i++)
       task_queue_check();
    check("follow-up: one more sync runs once the first is through",
          begins == 2);
-   check("follow-up: and none is left owed", tcs_followup_mode == -1);
+   check("follow-up: and keeps the resolution asked for before Sync Now",
+         begun_mode == 1);
    task_queue_deinit();
    test_settings = NULL;
 }

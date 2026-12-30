@@ -303,6 +303,15 @@ typedef struct
    char dir_core_assets[DIR_MAX_LENGTH];
    /* task_cloud_sync_server_id() */
    char server_id[33];
+   /* task_cloud_sync_place_id() */
+   char place_id[33];
+   /* What is asked for while this sync runs, without a pusher waiting on
+    * it - Sync Now, Resolve: Keep Local, Resolve: Keep Server, or a content
+    * load's or close's sync - and for which server: 0 for nothing, or the
+    * conflict resolution plus one. It runs once this one is through. The
+    * frame thread's: every push and this task's callback run there. */
+   int  next_sync;
+   char next_server_id[33];
    /* The directory map for this sync, built at push. Per task rather
     * than a process-wide cache: a fresh list per sync is a handful of
     * strdups, and it cannot go stale against the sync toggles. */
@@ -5724,22 +5733,48 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
    task_nbio_slice_close(&b);
 }
 
-/* Runs on the main thread before the state is released. A sync that
- * failed, or finished with failures or conflicts, reports its title -
- * the sync's own summary - as the error. */
-/* A sync asked for while one ran, without a pusher waiting on it -
- * Sync Now, Resolve: Keep Local, Resolve: Keep Server, or a content
- * load's or close's sync: run once that one is through, with the
- * conflict resolution asked for last, a resolution winning over a
- * plain sync. -1: none. Turned away, the menu's choices did nothing
- * while an automatic sync ran. Frame thread only: every push and this
- * task's callback run there. */
-static int tcs_followup_mode = -1;
-
 /* @after: the sync it was asked for during, or NULL */
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       task_cloud_sync_state_t *after, retro_task_callback_t cb, void *cb_data);
+static task_cloud_sync_state_t *task_cloud_sync_find_active(void);
+static bool task_cloud_sync_in_place(const task_cloud_sync_state_t *sync_state);
 
+/* Starts what was asked for during @sync_state, which is through. A choice
+ * is for the conflicts and the held directories of that sync alone: not for
+ * another server's or directory's, nor for a sync begun since. */
+static void task_cloud_sync_push_next(retro_task_t *task,
+      task_cloud_sync_state_t *sync_state)
+{
+   char        server_id[33];
+   const char *why      = NULL;
+   int         mode     = sync_state->next_sync - 1;
+   bool        in_place = task_cloud_sync_in_place(sync_state);
+
+   task_cloud_sync_server_id(server_id, config_get_ptr());
+   if (!mode)
+   {
+      if (!string_is_equal(server_id, sync_state->next_server_id))
+         why = "the server was changed since";
+   }
+   else if (runloop_get_flags() & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
+      why = "RetroArch is closing";
+   else if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      why = "that one was cancelled";
+   else if (!in_place)
+      why = "the server or a directory was changed since";
+   else if (task_cloud_sync_find_active())
+      why = "another has begun since";
+
+   if (why)
+      RARCH_WARN(CSPFX "Not running the sync asked for during the last one: %s.\n", why);
+   else
+      task_push_cloud_sync_with_mode(mode, in_place ? sync_state : NULL,
+            NULL, NULL);
+}
+
+/* Runs on the main thread before the state is released. A sync that
+ * failed, or finished with failures or conflicts, reports its title -
+ * the sync's own summary - as the error. */
 static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
@@ -5752,12 +5787,8 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       sync_state->cb(task, NULL, sync_state->cb_data, error);
    }
 
-   if (tcs_followup_mode >= 0)
-   {
-      int mode          = tcs_followup_mode;
-      tcs_followup_mode = -1;
-      task_push_cloud_sync_with_mode(mode, sync_state, NULL, NULL);
-   }
+   if (sync_state && sync_state->next_sync)
+      task_cloud_sync_push_next(task, sync_state);
 }
 
 /* Releases the sync's state when the task retires. Every manifest owns
@@ -5842,13 +5873,22 @@ static void task_cloud_sync_task_setup(retro_task_t *task,
 
 static bool task_cloud_sync_task_finder(retro_task_t *task, void *user_data)
 {
-   if (!task)
-      return false;
-
    /* there can be only one; a finished one, waiting for its callback,
     * is no longer running and starts the follow-up from there */
-   return     task->handler == task_cloud_sync_task_handler
-          && !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED);
+   if (     !task || task->handler != task_cloud_sync_task_handler
+         || (task_get_flags(task) & RETRO_TASK_FLG_FINISHED))
+      return false;
+   *(task_cloud_sync_state_t**)user_data = (task_cloud_sync_state_t*)task->state;
+   return true;
+}
+
+static task_cloud_sync_state_t *task_cloud_sync_find_active(void)
+{
+   task_cloud_sync_state_t *active = NULL;
+   task_finder_data_t       find_data;
+   find_data.func     = task_cloud_sync_task_finder;
+   find_data.userdata = &active;
+   return task_queue_find(&find_data) ? active : NULL;
 }
 
 /* One part of the server's address into @md5, with no slashes at either
@@ -5929,15 +5969,44 @@ static void task_cloud_sync_server_id(char *s, const settings_t *settings)
    task_cloud_sync_md5_hex(s, &md5);
 }
 
+/* The server and the directories synced with it, hashed into @s (33 bytes) */
+static void task_cloud_sync_place_id(char *s, const char *server_id,
+      const struct tcs_root *roots)
+{
+   MD5_CTX md5;
+   MD5_Init(&md5);
+   task_cloud_sync_id_name(&md5, server_id);
+   for (; roots->name; roots++)
+   {
+      task_cloud_sync_id_name(&md5, roots->name);
+      task_cloud_sync_id_name(&md5, roots->path);
+   }
+   task_cloud_sync_md5_hex(s, &md5);
+}
+
+/* Whether the settings name the server and directories of @sync_state */
+static bool task_cloud_sync_in_place(const task_cloud_sync_state_t *sync_state)
+{
+   char             id[33];
+   settings_t      *settings = config_get_ptr();
+   struct tcs_root *roots    = task_cloud_sync_directory_map_new(settings);
+   if (!roots)
+      return false;
+   task_cloud_sync_server_id(id, settings);
+   task_cloud_sync_place_id(id, id, roots);
+   free(roots);
+   return string_is_equal(id, sync_state->place_id);
+}
+
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       task_cloud_sync_state_t *after, retro_task_callback_t cb, void *cb_data)
 {
-   task_finder_data_t       find_data;
+   task_cloud_sync_state_t *active     = NULL;
    task_cloud_sync_state_t *sync_state = NULL;
    retro_task_t            *task       = NULL;
-   bool cloud_sync_enable              = config_get_ptr()->bools.cloud_sync_enable;
+   settings_t              *settings   = config_get_ptr();
 
-   if (!cloud_sync_enable)
+   if (!settings->bools.cloud_sync_enable)
       return false;
 
 #if defined(HAVE_THREADS) && !defined(TCS_LOCK_FREE)
@@ -5945,17 +6014,28 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       tcs_manifest_lock = slock_new();
 #endif
 
-   find_data.func = task_cloud_sync_task_finder;
-   if (task_queue_find(&find_data))
+   if ((active = task_cloud_sync_find_active()))
    {
+      bool in_place;
       /* A pusher waiting on its own sync is told it was not run */
       if (cb)
       {
          RARCH_LOG(CSPFX "Already in progress.\n");
          return false;
       }
-      if (conflict_resolution || tcs_followup_mode < 0)
-         tcs_followup_mode = conflict_resolution;
+      in_place = task_cloud_sync_in_place(active);
+      if (conflict_resolution && !in_place)
+      {
+         RARCH_WARN(CSPFX "In progress with another server or directory, whose conflicts these are: not resolving any.\n");
+         return false;
+      }
+      /* The last choice wins, and one that can be carried out wins over a
+       * plain sync */
+      if (conflict_resolution || active->next_sync <= 1 || !in_place)
+      {
+         active->next_sync = conflict_resolution + 1;
+         task_cloud_sync_server_id(active->next_server_id, settings);
+      }
       RARCH_LOG(CSPFX "In progress: another sync follows it.\n");
       return true;
    }
@@ -5965,24 +6045,22 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       return false;
 
    /* Keep this sync's settings across subsequent frames. */
-   {
-      settings_t *settings    = config_get_ptr();
-      sync_state->destructive = settings->bools.cloud_sync_destructive;
-      strlcpy(sync_state->dir_core_assets,
-            settings->paths.directory_core_assets,
-            sizeof(sync_state->dir_core_assets));
-      task_cloud_sync_server_id(sync_state->server_id, settings);
-      sync_state->dirlist     = task_cloud_sync_directory_map_new(settings);
-      /* An override can name another driver than the one selected at startup */
-      cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
-            "cloud sync driver", false);
-   }
-   cloud_sync_capture();
-   if (!sync_state->dirlist)
+   sync_state->destructive = settings->bools.cloud_sync_destructive;
+   strlcpy(sync_state->dir_core_assets,
+         settings->paths.directory_core_assets,
+         sizeof(sync_state->dir_core_assets));
+   task_cloud_sync_server_id(sync_state->server_id, settings);
+   if (!(sync_state->dirlist = task_cloud_sync_directory_map_new(settings)))
    {
       free(sync_state);
       return false;
    }
+   task_cloud_sync_place_id(sync_state->place_id, sync_state->server_id,
+         sync_state->dirlist);
+   /* An override can name another driver than the one selected at startup */
+   cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
+         "cloud sync driver", false);
+   cloud_sync_capture();
 
    if (!(task = task_init()))
    {

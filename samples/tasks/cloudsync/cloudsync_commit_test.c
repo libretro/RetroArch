@@ -180,10 +180,19 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 /* How often a history was said to be without its server */
 static unsigned serverless;
+/* and what was said of a sync that was asked for and is not run */
+static char not_run[160];
 void RARCH_WARN(const char *fmt, ...)
 {
    if (strstr(fmt, "did not record its server"))
       serverless++;
+   if (strstr(fmt, "Not running"))
+   {
+      va_list ap;
+      va_start(ap, fmt);
+      vsnprintf(not_run, sizeof(not_run), fmt, ap);
+      va_end(ap);
+   }
 }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
@@ -198,8 +207,13 @@ char *dir_get_ptr(enum rarch_dir_type type)
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data)
 { (void)data; return save_dir_set && enum_idx == RARCH_OVERRIDE_SETTING_SAVE_PATH; }
+/* RetroArch is closing */
+static bool quitting;
 uint32_t runloop_get_flags(void)
-{ return overridden ? RUNLOOP_FLAG_OVERRIDES_ACTIVE : 0; }
+{
+   return (overridden ? RUNLOOP_FLAG_OVERRIDES_ACTIVE : 0)
+      | (quitting ? RUNLOOP_FLAG_SHUTDOWN_INITIATED : 0);
+}
 /* A save the running core has, besides */
 static const char *live_path;
 static const char *recorded_to;
@@ -229,17 +243,43 @@ void cloud_sync_capture(void)
    if (pushed)
       strlcpy(captured_url, pushed->arrays.webdav_url, sizeof(captured_url));
 }
+/* The syncs begun, and what the last was to do with a conflict */
 static unsigned begins;
+static int      begun_mode;
+/* The answer to the next call to begin or to end waits for let_go() */
+static bool     hold_begin, hold_end;
+static cloud_sync_complete_handler_t held_cb;
+static void    *held_ud;
+static void let_go(void)
+{
+   cloud_sync_complete_handler_t cb = held_cb;
+   held_cb = NULL;
+   CHECK(cb != NULL);
+   if (cb)
+      cb(held_ud, NULL, true, NULL);
+}
+static bool answer_or_hold(bool *hold, cloud_sync_complete_handler_t cb, void *ud)
+{
+   if (!*hold)
+      cb(ud, NULL, true, NULL);
+   else
+   {
+      held_cb = cb;
+      held_ud = ud;
+      *hold   = false;
+   }
+   return true;
+}
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *ud)
 {
    if (!pushed)
       return false;
    begins++;
-   cb(ud, NULL, true, NULL);
-   return true;
+   begun_mode = ((task_cloud_sync_state_t*)((retro_task_t*)ud)->state)->conflict_resolution;
+   return answer_or_hold(&hold_begin, cb, ud);
 }
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
-{ cb(ud, NULL, true, NULL); return true; }
+{ return answer_or_hold(&hold_end, cb, ud); }
 /* The server's manifest as the sync finds it before replacing it, JSON;
  * NULL: it does not answer */
 static const char *manifest_again = "";
@@ -2360,10 +2400,10 @@ static void choice_lane(void)
          CHECK(task_push_cloud_sync(NULL, NULL));
       if (step)
          task_push_cloud_sync_resolve_keep_local();
-      CHECK(tcs_followup_mode == (step == 1 ? 1 : -1));
+      begins = 0;
       for (i = 0; i < 1000; i++)
          task_queue_check();
-      CHECK(tcs_followup_mode == -1);
+      CHECK(begins == (step == 1 ? 2 : 1) && begun_mode == (step ? 1 : 0));
       if (step == 0)
          CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished with conflicts"));
       if (step == 1)
@@ -2570,6 +2610,17 @@ static void queued_lanes(bool threaded)
       settle();
       CHECK(begins == 1 && told == 3 && !told_failed);
       CHECK(!*sent && !*deleted && fetches == 1);
+
+      /* Sync Now with the first again, before a sync with this one has
+       * begun: that one is dropped, and does not take it along */
+      put("d.srm", NULL);
+      none_so_far();
+      CHECK(task_push_cloud_sync(on_told, NULL));
+      go_to(by, false);
+      CHECK(task_push_cloud_sync(NULL, NULL));
+      settle();
+      CHECK(begins == 1 && told == 4 && told_failed);
+      CHECK(!*sent && !*deleted && fetches == 1);
    }
    real_syncs_done();
 }
@@ -2588,6 +2639,149 @@ static void selected_lane(void)
    real_syncs_done();
 }
 
+/* What is asked for while a sync with server A runs, and what happens
+ * before that one is through */
+static void pending_lanes(bool threaded)
+{
+   enum { PLAIN = 0, LOCAL = 1, REMOTE = 2 };
+   enum { NOTHING = 0, SERVER_AFTER = 1, SERVER_BEFORE = 2, SERVER_BACK = 4,
+      DIR_AFTER = 8, DIR_BEFORE = 16, RESET = 32, CANCEL = 64, QUIT = 128,
+      THEN_PLAIN = 256, ENDED = 512 };
+   /* @runs: the syncs that begin after the first, and how the last does */
+   static const struct { int asked, what; unsigned runs; int mode; } t[] = {
+      { LOCAL,  NOTHING, 1, LOCAL },
+      { REMOTE, NOTHING, 1, REMOTE },
+      { LOCAL,  THEN_PLAIN, 1, LOCAL },
+      { REMOTE, THEN_PLAIN, 1, REMOTE },
+      { LOCAL,  SERVER_BACK, 1, LOCAL },
+      { REMOTE, SERVER_BACK, 1, REMOTE },
+      { LOCAL,  SERVER_AFTER, 0, 0 },
+      { REMOTE, SERVER_AFTER, 0, 0 },
+      { LOCAL,  SERVER_BEFORE, 0, 0 },
+      { REMOTE, SERVER_BEFORE, 0, 0 },
+      { LOCAL,  DIR_AFTER, 0, 0 },
+      { REMOTE, DIR_AFTER, 0, 0 },
+      { LOCAL,  DIR_BEFORE, 0, 0 },
+      { REMOTE, DIR_BEFORE, 0, 0 },
+      { LOCAL,  RESET, 0, 0 },
+      { REMOTE, RESET, 0, 0 },
+      { LOCAL,  CANCEL, 0, 0 },
+      { REMOTE, CANCEL, 0, 0 },
+      { LOCAL,  QUIT, 0, 0 },
+      { REMOTE, QUIT, 0, 0 },
+      /* The next sync is there already, and has a hold of its own */
+      { LOCAL,  ENDED, 1, PLAIN },
+      { REMOTE, ENDED, 1, PLAIN },
+      /* No choice is made for the server that is there now */
+      { LOCAL,  SERVER_AFTER | THEN_PLAIN, 1, PLAIN },
+      { REMOTE, SERVER_BEFORE | THEN_PLAIN, 1, PLAIN },
+      { LOCAL,  DIR_AFTER | THEN_PLAIN, 1, PLAIN },
+      { PLAIN,  NOTHING, 1, PLAIN },
+      { PLAIN,  SERVER_BEFORE, 1, PLAIN },
+      { PLAIN,  SERVER_AFTER, 0, 0 },
+      /* A save just closed is still sent on the way out */
+      { PLAIN,  RESET, 1, PLAIN },
+      { PLAIN,  QUIT, 1, PLAIN } };
+   unsigned i;
+
+   if (!real_syncs(threaded))
+      return;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      int          what   = t[i].what;
+      unsigned     before = failures, k;
+      const char  *sends, *has;
+
+      /* a.srm is a conflict in either directory, and nothing else is */
+      filestream_delete(pushed_manifest);
+      put_saves("disk2", "one", NULL);
+      put("a.srm", "two");
+      put_saves("disk", "one", NULL);
+      put("a.srm", "new");
+      save_dir = pushed_root[0];
+      quitting = false;
+      *not_run = '\0';
+      go_to(BY_URL, false);
+      none_so_far();
+      if (what & ENDED)
+         hold_end   = true;
+      else
+         hold_begin = true;
+      CHECK(task_push_cloud_sync(NULL, NULL));
+      for (k = 0; k < 2000 && !held_cb; k++)
+      {
+         task_queue_check();
+         if (threaded)
+            retro_sleep(1);
+      }
+
+      if (what & SERVER_BEFORE)
+         go_to(BY_URL, true);
+      if (what & DIR_BEFORE)
+         save_dir = pushed_root[1];
+      if (t[i].asked == LOCAL)
+         task_push_cloud_sync_resolve_keep_local();
+      else if (t[i].asked == REMOTE)
+         task_push_cloud_sync_resolve_keep_server();
+      else
+         CHECK(task_push_cloud_sync(NULL, NULL));
+      if (what & (SERVER_AFTER | SERVER_BACK))
+         go_to(BY_URL, true);
+      if (what & SERVER_BACK)
+         go_to(BY_URL, false);
+      if (what & DIR_AFTER)
+         save_dir = pushed_root[1];
+      if (what & THEN_PLAIN)
+         CHECK(task_push_cloud_sync(NULL, NULL));
+      if (what & RESET)
+         task_queue_reset();
+      if (what & CANCEL)
+         task_queue_cancel_task(held_ud);
+      quitting = (what & QUIT) != 0;
+      let_go();
+      if (what & ENDED)
+         CHECK(task_push_cloud_sync(NULL, NULL));
+      settle();
+
+      CHECK(begins == 1 + t[i].runs && begun_mode == t[i].mode);
+      /* A sync that is dropped says why, and that is so */
+      {
+         const char *why = t[i].runs && !(what & ENDED) ? NULL
+            : what & QUIT ? "RetroArch is closing"
+            : what & (RESET | CANCEL) ? "that one was cancelled"
+            : what & ENDED ? "another has begun since"
+            : t[i].asked ? "the server or a directory was changed since"
+            : "the server was changed since";
+         /* Asked for with the other server there already: turned away at once */
+         if (t[i].asked && (what & (SERVER_BEFORE | DIR_BEFORE)))
+            why = NULL;
+         CHECK(why ? strstr(not_run, why) != NULL : !*not_run);
+      }
+      has   = t[i].mode == REMOTE ? "one" : "new";
+      sends = t[i].mode == LOCAL ? "saves/a.srm " : "";
+      CHECK(!strcmp(sent, sends) && !*deleted && fetches == (t[i].mode == REMOTE ? 1u : 0u));
+      {
+         char path[320];
+         snprintf(path, sizeof(path), "%s/a.srm", pushed_root[0]);
+         CHECK(holds(path, has));
+         snprintf(path, sizeof(path), "%s/a.srm", pushed_root[1]);
+         CHECK(holds(path, "two"));
+      }
+      /* and nothing of it is left for the next */
+      quitting = false;
+      go_to(BY_URL, false);
+      save_dir = pushed_root[0];
+      none_so_far();
+      CHECK(task_push_cloud_sync(NULL, NULL));
+      settle();
+      CHECK(begins == 1 && !begun_mode);
+      drop_backups();
+      if (failures != before)
+         fprintf(stderr, "FAIL pending lane %u: asked %d, then %d%s\n", i,
+               t[i].asked, what, threaded ? ", threaded" : "");
+   }
+   real_syncs_done();
+}
 #undef ROWS
 #undef ROW
 
@@ -6017,7 +6211,10 @@ int main(void)
    unheld_lanes();
    choice_lane();
    for (t = 0; t < 2; t++)
+   {
       queued_lanes(t != 0);
+      pending_lanes(t != 0);
+   }
    selected_lane();
    moved_lanes();
    temporary_lanes();
