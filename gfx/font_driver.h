@@ -32,6 +32,7 @@ RETRO_BEGIN_DECLS
 /* Internal font request, never opened as a file. */
 #define FONT_DRIVER_PARTICLES ":builtin:particles"
 #define FONT_DRIVER_PARTICLE_FACE 1u
+#define FONT_DRIVER_STROKE_BOLD_FACE 2u
 
 
 /* Moves @atlas's samples into storage the consumer makes with @storage

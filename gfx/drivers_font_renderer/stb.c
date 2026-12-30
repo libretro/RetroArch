@@ -108,7 +108,7 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
    int ascent, descent, line_gap, max_glyph_size;
    stb_face_t *self = (stb_face_t*)calloc(1, sizeof(*self));
 
-#ifndef STB_FONT_PARTICLES
+#if !defined(STB_FONT_PARTICLES) && !defined(STB_FONT_STROKES)
    (void)face_index;
 #endif
    /* stb reads the bytes in place and keeps none past free() */
@@ -144,7 +144,10 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
 #ifdef STB_FONT_STROKES
       if ((self->strokes = stroke_init(font_size, &self->cell_dims,
                   &self->line_metrics)))
+      {
+         self->strokes->bold = face_index == FONT_DRIVER_STROKE_BOLD_FACE;
          return self;
+      }
 #endif
       if (!font_rasterizer_stb_init_builtin(self, font_size))
          goto error;

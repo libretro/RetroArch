@@ -1707,6 +1707,11 @@ int font_renderer_create_with_preload(
       NULL
    };
    unsigned i;
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+   /* Remember Ozone's title weight before a missing font request is
+    * reduced to the file-free path. Never override a real face index. */
+   bool bold = font_path && !strcmp(path_basename(font_path), "bold.ttf");
+#endif
 
    for (i = 0; font_backends[i]; i++)
    {
@@ -1777,6 +1782,10 @@ int font_renderer_create_with_preload(
          len  = (int64_t)entry->len;
       }
 
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      if (!entry && bold && font_backends[i] == &stb_font_rasterizer)
+         face = FONT_DRIVER_STROKE_BOLD_FACE;
+#endif
       if ((f = font_backends[i]->init(data, (size_t)len, entry, face,
                   (float)font_size)))
       {
