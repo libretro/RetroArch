@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <boolean.h>
+#include <libretro.h>
 #include <formats/image_yuv_blit.h>
 #define VULKAN_ANDROID_ONLY
 #define VULKAN_ANDROID_WITH_PIPELINE
