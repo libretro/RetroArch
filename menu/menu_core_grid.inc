@@ -439,7 +439,7 @@ static void core_grid_material_header(void *ctx, unsigned dims,
    int w = g->width;
    int bar = g->bar;
    int button = MIN(w / 8, bar);
-   int size = button * 2 / 3;
+   int size = button;
    int y = bar + bar / 2;
    int thumb = MAX(4, MIN(bar / 3, w / 20));
    int track = MAX(2, thumb / 4);
@@ -603,7 +603,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             : (category ? menu_system_platform(name) : core_grid_category_icon(name));
       int x = g.left + (i % g.columns) * g.pitch + gap;
       int y = g.top + (i / g.columns) * g.pitch + gap;
-      int h = MAX(12, side / (material ? 8 : 10));
+      int h = MAX(12, side / (material ? 5 : 10));
       int icon = material && !list ? side / 2 : side * 3 / 5;
       bool wrap = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8;
       int width = list ? g.width - 2 * x : side;

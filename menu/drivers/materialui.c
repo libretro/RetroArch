@@ -14328,7 +14328,7 @@ draw_viewer:
       menu_grid_palette_t palette;
       palette.background = mui->tile_theme.background;
       palette.text       = mui->tile_theme.text >> 8;
-      palette.accent     = mui->tile_theme.accent;
+      palette.accent     = menu_grid_rgb(mui->colors.list_icon);
       palette.data       = mui;
       palette.back       = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
       palette.search     = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
