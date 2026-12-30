@@ -389,6 +389,7 @@ enum pix16_flags
 struct pix16_art
 {
    bool custom;
+   bool generated_logo;
    struct pix16_art *next;    /* the cache key follows this struct */
    uint16_t *px;              /* converted pixels followed by the mask */
    uint8_t *mask;             /* 0 transparent, 1 opaque, 2 opaque with glint */
@@ -4194,6 +4195,7 @@ static struct pix16_art *pix16_art_alloc(const char *name, size_t len,
    if (!art)
       return NULL;
    memcpy(art + 1, name, len + 1);
+   art->generated_logo = false;
    art->w = width;
    art->h = height;
    art->px = pixels ? (uint16_t*)((uint8_t*)art + base) : NULL;
@@ -4345,6 +4347,79 @@ static struct pix16_art *pix16_dot_build(pix16_t *pix, size_t index,
    return art;
 }
 
+/* Pixel lettering and the main-menu emblem. Each row describes the
+ * left half of the symmetric emblem or one five-column letter. */
+static unsigned pix16_logo_ink(int x, int y)
+{
+   static const uint16_t emblem[] = {
+      0x020, 0x010, 0x27f, 0x2e7, 0x2e7,
+      0x3ff, 0x0ff, 0x030, 0x060
+   };
+   static const uint8_t letters[][7] = {
+      {30,17,17,30,20,18,17}, /* R */
+      {31,16,16,30,16,16,31}, /* E */
+      {31, 4, 4, 4, 4, 4, 4}, /* T */
+      {14,17,17,17,17,17,14}, /* O */
+      {14,17,17,31,17,17,17}, /* A */
+      {15,16,16,16,16,16,15}, /* C */
+      {17,17,17,31,17,17,17}  /* H */
+   };
+   static const uint8_t title[] = {0,1,2,0,3,4,0,5,6};
+   int dx = x < 112 ? 111 - x : x - 112;
+   if (y >= 6 && y < 51)
+   {
+      int row = (y - 6) / 5;
+      if (dx < 50 && (emblem[row] & (1 << (dx / 5))))
+         return y < 20 ? 1 : (y < 34 ? 2 : 3);
+      /* Three stepped wings on either side. */
+      if (y >= 21 && y < 41 && (y - 21) % 8 < 4
+            && dx >= 58 && dx < 102 - (y - 21) / 8 * 12)
+         return 4 + (y - 21) / 8;
+   }
+   if (y >= 62 && y < 90 && x >= 6 && x < 218)
+   {
+      int col = (x - 6) / 4;
+      int row = (y - 62) / 4;
+      if (letters[title[col / 6]][row] & (16 >> (col % 6)))
+         return row == 0 ? 1 : (row < 3 ? 4 : (row < 5 ? 5 : 6));
+   }
+   return 0;
+}
+
+static struct pix16_art *pix16_boot_logo(pix16_t *pix, const char *name, size_t len)
+{
+   static const uint32_t colors[] = {
+      0, 0xfffff8ce, 0xff81fff7, 0xff27c6f5,
+      0xffffea77, 0xffffbd38, 0xffff852b, 0xff932d45, 0xff10132f
+   };
+   uint16_t palette[ARRAY_SIZE(colors)];
+   struct pix16_art *art = pix16_sprite_alloc(pix, name, len, 224, 100);
+   unsigned i;
+   int x, y;
+   if (!art)
+      return NULL;
+   art->generated_logo = true;
+   for (i = 1; i < ARRAY_SIZE(colors); i++)
+      palette[i] = pix->conv(colors[i]);
+   for (y = 0; y < 100; y++)
+      for (x = 0; x < 224; x++)
+      {
+         unsigned ink = pix16_logo_ink(x, y);
+         if (!ink && pix16_logo_ink(x, y - 3))
+            ink = 7;
+         if (!ink && (pix16_logo_ink(x - 2, y) || pix16_logo_ink(x + 2, y)
+                  || pix16_logo_ink(x, y + 2) || pix16_logo_ink(x, y - 5)))
+            ink = 8;
+         if (ink)
+         {
+            i = y * art->w + x;
+            art->px[i] = palette[ink];
+            art->mask[i] = ink < 7 ? 2 : 1;
+         }
+      }
+   return art;
+}
+
 /* Tiles borrow entries until video reset. Inserting another icon must
  * never move them. A cached entry without pixels records a miss. */
 static const struct pix16_art *pix16_art_load(pix16_t *pix,
@@ -4461,6 +4536,9 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    if (!ok)
       return NULL;
 cache:
+   if (!art && !custom && string_is_equal(playlist_base, "@boot_logo"))
+      art = pix16_boot_logo(pix, playlist_base, n);
+
    /* Keep native Dot-Art and explicit overrides. The grouped Arcade tile
     * tries FBNeo next when Arcade.png is absent. */
    if (!art && !custom && playlist_base[0] != '@'
@@ -4498,6 +4576,9 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base)
    return pix16_art_load(pix, string_is_empty(icon) ? base : icon, !string_is_empty(icon));
 }
 
+static void pix16_art_blit(pix16_t *pix, const struct pix16_art *art,
+      int ox, int oy, unsigned dw, unsigned dh);
+
 /* Centre the cropped sprite in its box using nearest-neighbour sampling. */
 static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
       int bx, int by, int bw, int bh)
@@ -4507,8 +4588,7 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
     * set, whatever shape the console is; a very wide one is pulled back
     * in so it never spills out of the box */
    int zoom   = ((bh * 3 / 4) * 100) / (int)art->h;
-   int x, y, ox, oy, left, right, top, bottom;
-   unsigned step, remainder, first, phase;
+   int ox, oy;
 
    if (zoom < 1)
       zoom = 1;
@@ -4525,6 +4605,14 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
    ox = bx + (bw - (int)dw) / 2;
    oy = by + (bh - (int)dh) / 2;
 
+   pix16_art_blit(pix, art, ox, oy, dw, dh);
+}
+
+static void pix16_art_blit(pix16_t *pix, const struct pix16_art *art,
+      int ox, int oy, unsigned dw, unsigned dh)
+{
+   int x, y, left, right, top, bottom;
+   unsigned step, remainder, first, phase;
    left   = ox < pix->clip_x0 ? pix->clip_x0 - ox : 0;
    right  = ox + (int)dw > pix->clip_x1 ? pix->clip_x1 - ox : (int)dw;
    top    = oy < pix->clip_y0 ? pix->clip_y0 - oy : 0;
@@ -10567,7 +10655,8 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
 
    if (logo)
    {
-      pix16_art_draw(pix, logo, lx, ly, lw, lh);
+      /* The shine samples the mask in native logo coordinates. */
+      pix16_art_blit(pix, logo, lx, ly, lw, lh);
       if (ms >= PIX16_LOGO_DROP_MS)
          pix16_logo_shine(pix, logo, lx, ly, ms - PIX16_LOGO_DROP_MS);
    }
@@ -10588,14 +10677,20 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
          { 208, 18 }, { 40, 100 }, { 26, 200 }, { 175, 92 }, { 128, 190 },
          { 12, 10 }, { 128, 158 }, { 230, 205 }, { 243, 12 }, { 80, 196 }
       };
+      /* Native pixel positions on the built-in emblem and lettering. */
+      static const uint8_t highlights[][2] = {
+         {139,8}, {17,23}, {8,64}, {159,18}, {112,64},
+         {65,33}, {90,42}, {216,86}, {205,23}, {80,64}
+      };
       int since = ms - PIX16_LOGO_DROP_MS;
-      int k     = (since / 700) % (int)(sizeof(spots) / sizeof(spots[0]));
+      int k     = (since / 700) % (logo->generated_logo
+            ? (int)ARRAY_SIZE(highlights) : (int)ARRAY_SIZE(spots));
       int ph    = since % 700;
       if (ph < 320)
       {
          static const int8_t rs[8] = { 1, 2, 3, 3, 2, 2, 1, 1 };
-         int sx = lx + spots[k][0] * lw / 255;
-         int sy = ly + spots[k][1] * lh / 255;
+         int sx = lx + (logo->generated_logo ? highlights[k][0] : spots[k][0] * lw / 255);
+         int sy = ly + (logo->generated_logo ? highlights[k][1] : spots[k][1] * lh / 255);
          pix16_sparkle(pix, sx, sy, rs[ph / 40]);
       }
    }
