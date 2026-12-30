@@ -1046,6 +1046,7 @@ typedef struct menu_grid_palette
    uint32_t hint;
    void (*rounded)(void *, gfx_display_t *, void *, unsigned,
          int, int, unsigned, unsigned, unsigned, float *);
+   void (*core_tabs)(void *, void *, unsigned, int, int, int, int, bool);
 } menu_grid_palette_t;
 
 static INLINE uint32_t menu_grid_rgb(const float *rgb)

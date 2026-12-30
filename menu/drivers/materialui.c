@@ -9283,6 +9283,53 @@ static enum msg_file_type materialui_default_file_type(
 
 /* Used for standard, non-playlist entries
  * > MUI_LIST_VIEW_DEFAULT */
+/* The category grid and the first row of All Cores share one selector.
+ * The active half identifies the view independently of list focus. */
+static void materialui_core_tabs(void *data, void *userdata, unsigned dims,
+      int x, int y, int width, int height, bool all)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)data;
+   gfx_display_t *disp = disp_get_ptr();
+   font_data_t *font = mui->font_data.list.font;
+   int half = width / 3;
+   int h = MIN(height * 4 / 5, width / 8);
+   int inset = MAX(1, h / 12);
+   int center = x + width / 2;
+   int mid = y + height / 2;
+   float *accent = mui->colors.list_icon;
+   float light = 0.299f * accent[0] + 0.587f * accent[1] + 0.114f * accent[2];
+   uint32_t on_accent = light > 0.55f ? 0x000000ff : 0xffffffff;
+   int i;
+   if (!font || font->metrics.height <= 0 || h < 6)
+      return;
+   materialui_draw_indicator(mui, disp, userdata, dims, center - half,
+         mid - h / 2, 2 * half, h, h * MUI_CORNER / MUI_MASK_SIZE,
+         mui->colors.popup_surface);
+   materialui_draw_indicator(mui, disp, userdata, dims,
+         center - (all ? 0 : half) + inset, mid - h / 2 + inset,
+         half - 2 * inset, h - 2 * inset,
+         (h - 2 * inset) * MUI_CORNER / MUI_MASK_SIZE, accent);
+   for (i = 0; i < (width >= 360 ? 4 : 2); i++)
+   {
+      bool hint = i >= 2;
+      bool right = (i & 1) != 0;
+      const char *str = hint ? (right ? "R" : "L")
+            : msg_hash_to_str(right ? MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL
+                                    : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES);
+      size_t len = strlen(str);
+      int offset = hint ? half + width / 48 : half / 2;
+      int limit = hint ? width / 30 : half * 4 / 5;
+      float scale = MIN(1.0f, (hint ? 0.6f : 0.8f) * h / font->metrics.height);
+      int measured = font_driver_get_message_width(font, str, len, scale);
+      if (measured > limit)
+         scale *= (float)limit / measured;
+      gfx_display_draw_text_len(font, str, len, center + (right ? offset : -offset),
+            mid + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
+            dims, !hint && right == all ? on_accent : mui->colors.list_text,
+            TEXT_ALIGN_CENTER, scale, false, 0, false);
+   }
+}
+
 static void materialui_render_default_layout(
       materialui_handle_t *mui,
       void *userdata,
@@ -9336,6 +9383,13 @@ static void materialui_render_default_layout(
 
    entry_value = entry->value;
    entry_type              = entry->type;
+
+   if (entry_type == FILE_TYPE_CORE_VIEW)
+   {
+      materialui_core_tabs(mui, userdata, video_dims, entry_x, entry_y,
+            node->entry_width, node->entry_height, true);
+      return;
+   }
 
    entry_file_type         = materialui_default_file_type(entry, entry_value);
    entry_value_type        = entry->bind_key ? MUI_ENTRY_VALUE_TEXT
@@ -14335,6 +14389,7 @@ draw_viewer:
       palette.check      = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
       palette.hint       = mui->colors.list_hint_text >> 8;
       palette.rounded    = materialui_grid_rounded;
+      palette.core_tabs  = materialui_core_tabs;
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font, &palette);
    }
 
@@ -18353,6 +18408,11 @@ static int materialui_pointer_up(void *userdata,
 
                if (!materialui_press_on_row(mui, rows, ptr, x, y, header_height, had_press))
                   break;
+
+               /* Only the Categories half switches away from All Cores. */
+               if (rows->list[ptr].type == FILE_TYPE_CORE_VIEW
+                     && x >= (width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) / 2)
+                  return 0;
 
                /* Pointer input is valid - perform action */
                if (gesture == MENU_INPUT_GESTURE_TAP)

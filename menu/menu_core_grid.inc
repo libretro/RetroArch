@@ -522,22 +522,7 @@ static void core_grid_material_header(void *ctx, unsigned dims,
    if (empty)
       return;
    if (tabs)
-   {
-      int h = MIN(bar * 4 / 5, w / 8);
-      int width = w / 3;
-      if (w >= 360)
-      {
-         int hint = MIN(h * 2 / 3, w / 30);
-         label(ctx, dims, 7 * w / 48, bar / 2, hint, "L", text);
-         label(ctx, dims, 41 * w / 48, bar / 2, hint, "R", text);
-      }
-      core_grid_round(ctx, dims, p, w / 3 - width / 2, (bar - h) / 2,
-            width, h, h / 2, tile);
-      core_grid_fit_label(ctx, dims, label, w / 3, bar / 2, width * 4 / 5, h,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), text, false, true);
-      core_grid_fit_label(ctx, dims, label, 2 * w / 3, bar / 2, width * 4 / 5, h,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), text, false, true);
-   }
+      p->core_tabs(p->data, gpu->userdata, dims, 0, 0, w, bar, false);
    core_grid_round(ctx, dims, p, start, y - track / 2, end - start,
          track, track, tile);
    if (pos > start)
