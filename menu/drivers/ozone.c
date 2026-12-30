@@ -17884,6 +17884,7 @@ flush_first_layer:
       palette.background = menu_grid_rgb(ozone->theme->background);
       palette.text       = ozone->theme->text_rgba >> 8;
       palette.accent     = ozone->theme->text_selected_rgba >> 8;
+      palette.check      = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font, &palette);
    }
 

@@ -13503,6 +13503,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       palette.text       = FONT_COLOR_RGBA(video_info->menu.font_color_red,
             video_info->menu.font_color_green, video_info->menu.font_color_blue, 255) >> 8;
       palette.accent     = menu_grid_rgb(gradient);
+      palette.check      = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CHECKMARK]);
       menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font, &palette);
    }
 

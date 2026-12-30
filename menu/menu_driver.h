@@ -1040,7 +1040,7 @@ enum menu_meter_style
 typedef struct menu_grid_palette
 {
    uint32_t background, text, accent;
-   /* Only MENU_GRID_MATERIAL supplies native controls. */
+   /* GPU menus supply check. Other native controls are MaterialUI only. */
    void *data;
    uintptr_t back, search, check;
    uint32_t hint;

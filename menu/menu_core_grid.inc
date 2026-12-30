@@ -533,7 +533,7 @@ static void core_grid_round(void *ctx, unsigned dims,
 static void core_grid_list_row(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, size_t index,
       const char *name, int x, int y, int width, int side, uint32_t color,
-      uint32_t ink, bool software, const menu_grid_palette_t *material)
+      uint32_t ink, bool software, uintptr_t check, const menu_grid_palette_t *material)
 {
    struct menu_row_view entry;
    char value[NAME_MAX_LENGTH];
@@ -595,23 +595,25 @@ static void core_grid_list_row(void *ctx, unsigned dims,
       if (string_is_equal(entry.value, "[#]"))
       {
          int i, step = MAX(1, side / 24);
-         if (material && material->check)
+         if (check)
          {
             struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
-            uintptr_t check = material->check;
             int size = side / 2;
             float rgba[16];
-            core_grid_round(ctx, dims, material, right - size / 2,
-                  center - size / 2, size, size, size / 2, ink);
-            menu_grid_rgba(rgba, material->background | 0xff000000u);
+            if (material)
+               core_grid_round(ctx, dims, material, right - size / 2,
+                     center - size / 2, size, size, size / 2, ink);
+            menu_grid_rgba(rgba, material ? material->background | 0xff000000u : ink);
             gfx_display_draw_quad(gpu->disp, gpu->userdata, dims,
                   right - size / 2, center - size / 2,
                   VIDEO_SCALE_PACK(size, size), dims, rgba, &check);
             return;
          }
-         for (i = -3; i <= 6; i++)
-            rect(ctx, dims, right + (i - 2) * step,
-                  center + (1 - abs(i)) * step, step * 2, step * 2, ink);
+         /* Trace each diagonal at output resolution on software menus
+          * and when the driver has no checkmark texture. */
+         for (i = -3 * step; i <= 6 * step; i++)
+            rect(ctx, dims, right + i - step,
+                  center + step - abs(i), 1, 2 * step, ink);
       }
       else
          label(ctx, dims, right, center, detail_height, entry.value, ink);
@@ -833,7 +835,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
                y + (side - icon) / 2, icon, ink, software, &generated);
          core_grid_list_row(ctx, dims, rect, label, index, short_name,
                g.width / 2, y, width, side, text_color, ink, software,
-               material ? palette : NULL);
+               software ? 0 : palette->check, material ? palette : NULL);
          continue;
       }
       if (wrap)
