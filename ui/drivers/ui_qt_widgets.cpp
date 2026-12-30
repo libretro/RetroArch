@@ -9544,6 +9544,146 @@ static void qt_settings_group_add_displaylist(SettingsGroup *group,
    menu_rows_free(list);
 }
 
+DisplayPageGroup *DisplayPageGroup::s_groups[COMPANION_DISPLAYS_PAGES];
+GameLayoutsButton *GameLayoutsButton::s_button = NULL;
+
+DisplayPageGroup::DisplayPageGroup(const QString &title,
+      enum companion_displays_page page, QWidget *parent) :
+   SettingsGroup(title, parent)
+   ,m_page(page)
+   ,m_display(new QComboBox(this))
+   ,m_rows(new SettingsGroup(this))
+   ,m_clear(NULL)
+{
+   size_t i, count;
+   const enum msg_hash_enums *rows = companion_displays_rows(page, &count);
+
+   memset(&m_displays, 0, sizeof(m_displays));
+   addRow(QString("Display:"), m_display);
+   m_rows->setFlat(true);
+   for (i = 0; i < count; i++)
+      m_rows->add(rows[i]);
+   if (page == COMPANION_DISPLAYS_LAYOUT)
+   {
+      rarch_setting_t *clear = companion_msetting_find(
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR);
+      if (clear)
+      {
+         m_clear = new QPushButton(
+               QString::fromUtf8(clear->short_description), this);
+         connect(m_clear, SIGNAL(clicked()), this, SLOT(onClear()));
+         m_rows->addRow(m_clear);
+      }
+   }
+   addRow(m_rows);
+   /* A number is taken once it is finished: some of its first digits
+    * would be Default */
+   {
+      QList<QSpinBox*> numbers = m_rows->findChildren<QSpinBox*>();
+      int n;
+      for (n = 0; n < numbers.size(); n++)
+      {
+         numbers.at(n)->setKeyboardTracking(false);
+         /* 0, HDR's only */
+         numbers.at(n)->setSpecialValueText(QString::fromUtf8(
+                  msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT)));
+      }
+   }
+   connect(m_display, SIGNAL(activated(int)),
+         this, SLOT(onDisplayPicked(int)));
+   companion_displays_refresh(&m_displays, m_page);
+   load();
+   s_groups[page] = this;
+}
+
+DisplayPageGroup::~DisplayPageGroup()
+{
+   if (s_groups[m_page] == this)
+      s_groups[m_page] = NULL;
+}
+
+void DisplayPageGroup::load(void)
+{
+   unsigned i;
+   m_display->clear();
+   for (i = 0; i < m_displays.count; i++)
+      m_display->addItem(QString::fromUtf8(m_displays.name[i]));
+   m_display->setCurrentIndex(m_displays.selected);
+   m_rows->setEnabled(m_displays.selected >= 0);
+   if (m_clear)
+      m_clear->setEnabled(m_displays.own);
+   /* Shown before it has a parent, it would be a window */
+   if (!m_displays.count || parentWidget())
+      setVisible(m_displays.count > 0);
+   /* The widgets take their values as they paint */
+   update();
+}
+
+void DisplayPageGroup::onDisplayPicked(int index)
+{
+   if (index >= 0)
+      companion_displays_select(&m_displays, m_page, (unsigned)index);
+   load();
+}
+
+void DisplayPageGroup::onClear(void)
+{
+   rarch_setting_t *clear = companion_msetting_find(
+         MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR);
+   if (clear && clear->actions && clear->actions->ok)
+      clear->actions->ok(clear, 0, false);
+}
+
+void DisplayPageGroup::iterate(void)
+{
+   unsigned i;
+   for (i = 0; i < COMPANION_DISPLAYS_PAGES; i++)
+   {
+      DisplayPageGroup *group = s_groups[i];
+      if (     group && group->parentWidget()
+            && group->parentWidget()->isVisible()
+            && companion_displays_refresh(&group->m_displays, group->m_page))
+         group->load();
+   }
+   if (     GameLayoutsButton::s_button
+         && GameLayoutsButton::s_button->parentWidget()
+         && GameLayoutsButton::s_button->parentWidget()->isVisible())
+      GameLayoutsButton::s_button->load();
+}
+
+GameLayoutsButton::GameLayoutsButton(QWidget *parent) :
+   QPushButton(parent)
+   ,m_label(MSG_UNKNOWN)
+{
+   setVisible(false);
+   connect(this, SIGNAL(clicked()), this, SLOT(onClicked()));
+   s_button = this;
+}
+
+GameLayoutsButton::~GameLayoutsButton()
+{
+   if (s_button == this)
+      s_button = NULL;
+}
+
+void GameLayoutsButton::load(void)
+{
+   enum msg_hash_enums label = companion_game_layouts_label();
+   if (label == m_label)
+      return;
+   m_label = label;
+   if (label != MSG_UNKNOWN)
+      setText(QString::fromUtf8(msg_hash_to_str(label)));
+   setVisible(label != MSG_UNKNOWN);
+}
+
+void GameLayoutsButton::onClicked(void)
+{
+   companion_game_layouts_run();
+   load();
+}
+
 VideoCategory::VideoCategory(QWidget *parent) :
    OptionsCategory(parent)
 {
@@ -9866,6 +10006,8 @@ QWidget *VideoPage::widget()
             DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL, 0, NULL, 0);
       rightColumn->addWidget(hdrGroup);
    }
+   rightColumn->addWidget(new DisplayPageGroup("HDR by Display",
+            COMPANION_DISPLAYS_HDR));
    if (hasCrtSwitchres)
    {
       SettingsGroup *crtSwitchresGroup = new SettingsGroup(
@@ -9906,7 +10048,10 @@ QWidget *VideoPage::widget()
    }
 #endif
    rightColumn->addWidget(stereo3dGroup);
+   gameScreensGroup->addRow(new GameLayoutsButton);
    rightColumn->addWidget(gameScreensGroup);
+   rightColumn->addWidget(new DisplayPageGroup("Screen Layout by Display",
+            COMPANION_DISPLAYS_LAYOUT));
    rightColumn->addWidget(layoutNextGroup);
 #ifdef HAVE_OPENXR
    rightColumn->addWidget(headsetGroup);

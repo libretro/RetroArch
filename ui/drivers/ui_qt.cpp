@@ -7542,6 +7542,7 @@ static void ui_companion_qt_iterate(void *data)
       companion_core_iterate(handle->core, 2000);
 #ifdef HAVE_MENU
    BindButton::captureIterate();
+   DisplayPageGroup::iterate();
 #endif
    ControlsDialog::detectIterate();
 }

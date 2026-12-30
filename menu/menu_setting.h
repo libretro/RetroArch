@@ -181,6 +181,10 @@ unsigned menu_setting_video_screens(void);
  * a Display row holding what it last read follows. */
 void menu_setting_video_screens_shown(void);
 
+/* Gives the running game its own layouts, or removes them, and says how
+ * that went. App thread. */
+bool menu_setting_video_game_layouts(bool save);
+
 /* Any thread: Game Screen @screen's Display row as it reads */
 size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
       size_t len);
@@ -202,6 +206,18 @@ bool menu_setting_video_layout_draw_value(const rarch_setting_t *setting,
 size_t menu_setting_video_display_suffix(
       const video_window_display_t *displays, unsigned count,
       const char *key, char *s, size_t len);
+
+/* The displays Video > HDR has a row for, their keys to @keys: a lone
+ * one only with values of its own. App thread. */
+unsigned menu_setting_video_hdr_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE]);
+
+/* The same for Game Screens: none without a store, a lone one only with a
+ * layout of its own. With none listed that is the last one known. */
+unsigned menu_setting_video_layout_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE]);
 
 /* A display's HDR page follows @key, a listed display's, and keeps it if
  * that display goes; false, and "", for a key not listed. App thread. */

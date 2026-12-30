@@ -5904,10 +5904,7 @@ static void setting_video_layout_bind(rarch_setting_t *setting)
 }
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* The displays Game Screens has a row for, their keys to @keys: none
- * without a store, a lone one only with a layout of its own. With none
- * listed that is the last one known. */
-static unsigned setting_video_layout_displays(
+unsigned menu_setting_video_layout_displays(
       const video_window_display_t *displays, unsigned count,
       char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
 {
@@ -5975,7 +5972,7 @@ static bool setting_video_layout_displays_take(void)
       moved = true;
    if (setting_video_layout_instead_take())
       moved = true;
-   i = setting_video_layout_displays(displays, count, keys);
+   i = menu_setting_video_layout_displays(displays, count, keys);
    setting_video_layout_rows.stale = i != setting_video_layout_rows.count
       || setting_video_layout_instead.idle != setting_video_layout_rows.instead.idle
       || !string_is_equal(setting_video_layout_instead.key,
@@ -5998,7 +5995,7 @@ unsigned menu_setting_video_layout_displays_list(void)
    unsigned i, count;
    const video_window_display_t *displays =
       video_driver_borrow_window_displays(&count);
-   setting_video_layout_rows.count = setting_video_layout_displays(displays, count,
+   setting_video_layout_rows.count = menu_setting_video_layout_displays(displays, count,
          setting_video_layout_rows.key);
    for (i = 0; i < setting_video_layout_rows.count; i++)
    {
@@ -6074,7 +6071,7 @@ bool menu_setting_video_layout_display_open(const char *key)
    const video_window_display_t *displays = key
       ? video_driver_borrow_window_displays(&count) : NULL;
    unsigned listed = key
-      ? setting_video_layout_displays(displays, count, keys) : 0;
+      ? menu_setting_video_layout_displays(displays, count, keys) : 0;
    for (i = 0; i < listed; i++)
       if (string_is_equal(keys[i], key))
          break;
@@ -6137,6 +6134,21 @@ static void setting_video_layout_relist(void)
             MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST_STR)))
       menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                       | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+bool menu_setting_video_game_layouts(bool save)
+{
+   bool done        = save
+      ? video_driver_game_layouts_save() : video_driver_game_layouts_remove();
+   const char *_msg = msg_hash_to_str(save
+      ? (done ? MSG_GAME_LAYOUTS_SAVED   : MSG_GAME_LAYOUTS_SAVE_FAILED)
+      : (done ? MSG_GAME_LAYOUTS_REMOVED : MSG_GAME_LAYOUTS_REMOVE_FAILED));
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, done
+         ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
+   /* Refresh the published row values before the next frame */
+   menu_setting_video_screens_shown();
+   return done;
 }
 
 static bool setting_video_screen_xr_take(unsigned moved);
@@ -6243,6 +6255,22 @@ const char *menu_setting_video_hdr_display_key(void)
    return setting_video_hdr_display_key;
 }
 
+unsigned menu_setting_video_hdr_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
+{
+   unsigned i;
+   if (!video_driver_hdr_menu_offered())
+      return 0;
+   for (i = 0; i < count && i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      video_windows_display_key(displays, i, keys[i], sizeof(keys[i]));
+   if (     i == 1
+         && video_driver_hdr_display_slot(config_get_ptr(), keys[0],
+            NULL, 0, false) < 0)
+      return 0;
+   return i;
+}
+
 static void setting_video_hdr_display_read(rarch_setting_t *setting)
 {
    settings_t *settings = config_get_ptr();
@@ -6275,8 +6303,11 @@ static void setting_video_hdr_display_change(rarch_setting_t *setting)
       was = (row == 1)
          ? settings->floats.video_hdr_display_paper_white_nits[slot]
          : settings->floats.video_hdr_display_menu_nits[slot];
-   /* From Default: the value it followed, to tens */
-   if (row && value && was == 0.0f)
+   /* A step from Default: the value it followed, to tens. The companion
+    * can also enter one. */
+   if (     row && was == 0.0f
+         && (  value == (unsigned)setting->data.number.step
+            || value == (unsigned)setting->aux.range.max))
    {
       video_hdr_values_t followed;
       unsigned tens;
@@ -19869,6 +19900,7 @@ static void setting_append_video_hdr_controls(
    menu_settings_list_current_add_range(list, list_info,
          0, VIDEO_HDR_DISPLAY_MODE_OFF, 1, true, true);
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_mode)
+   (*list)[list_info->index - 1].ui_type = ST_UI_TYPE_UINT_COMBOBOX;
 
    CONFIG_UINT(
          list, list_info,

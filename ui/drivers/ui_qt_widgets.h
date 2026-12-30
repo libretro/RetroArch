@@ -39,6 +39,7 @@ extern "C" {
 #include "../../configuration.h"
 #include "../companion/companion_core.h"
 #include "../companion/companion_controls.h"
+#include "../companion/companion_displays.h"
 #include "../companion/companion_cheats.h"
 
 #ifndef CXX_BUILD
@@ -670,6 +671,44 @@ private:
    static unsigned s_captureWait;
    static bool s_captureSeen;
    static bool s_captureMenu;
+};
+
+/* A display's own settings: which display, then companion_displays_rows() */
+class DisplayPageGroup : public SettingsGroup
+{
+   Q_OBJECT
+public:
+   DisplayPageGroup(const QString &title, enum companion_displays_page page,
+         QWidget *parent = 0);
+   ~DisplayPageGroup();
+   /* Once a frame, for the groups and the button on screen */
+   static void iterate(void);
+private slots:
+   void onDisplayPicked(int index);
+   void onClear(void);
+private:
+   void load(void);
+   enum companion_displays_page m_page;
+   companion_displays_t m_displays;
+   QComboBox *m_display;
+   SettingsGroup *m_rows;
+   QPushButton *m_clear; /* NULL where the menu's page has none */
+   static DisplayPageGroup *s_groups[COMPANION_DISPLAYS_PAGES];
+};
+
+/* Saves or removes the running game's own layouts, as it stands */
+class GameLayoutsButton : public QPushButton
+{
+   Q_OBJECT
+public:
+   GameLayoutsButton(QWidget *parent = 0);
+   ~GameLayoutsButton();
+   void load(void);
+   static GameLayoutsButton *s_button;
+private slots:
+   void onClicked(void);
+private:
+   enum msg_hash_enums m_label;
 };
 
 class ColorButton : public QToolButton

@@ -57,6 +57,11 @@
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../ui/ui_companion_driver.h"
+#include "../../../ui/companion/companion_displays.h"
+#ifndef HAVE_COMPANION_WIMP
+/* Nothing links it without a companion */
+#include "../../../ui/companion/companion_displays.c"
+#endif
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
@@ -16101,6 +16106,59 @@ static void test_hdr_menu_list(void)
    hdr_menu_close();
 }
 
+/* The companion's HDR rows are the menu page's: it opens for RetroArch's
+ * display, and a display picked there is the one a page the menu shows is
+ * then for, by its title and values */
+static void test_hdr_companion_displays(void)
+{
+   static video_window_display_t displays[2];
+   static companion_displays_t d;
+   char s[64];
+   rarch_setting_t *nits;
+   load_fixture(
+         "video_hdr_display1_name = \"Screen-2\"\n"
+         "video_hdr_display1_paper_white_nits = \"300\"\n");
+   memset(&d, 0, sizeof(d));
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   menu_setting_video_hdr_display_open(NULL);
+   companion_displays_refresh(&d, COMPANION_DISPLAYS_HDR);
+   CHECK(!d.count);
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   CHECK(companion_displays_refresh(&d, COMPANION_DISPLAYS_HDR));
+   CHECK(d.count == 2 && d.selected == 0 && !d.own);
+   CHECK(string_is_equal(d.name[1], "Screen-2 (AYN 1240x1080)"));
+   CHECK(!companion_displays_refresh(&d, COMPANION_DISPLAYS_HDR));
+
+   hdr_menu_open();
+   window_menu_go("video_hdr_display1_settings");
+   window_menu_press(MENU_ACTION_OK);
+   menu_state_get_ptr()->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   CHECK(companion_displays_select(&d, COMPANION_DISPLAYS_HDR, 1));
+   CHECK(d.selected == 1 && d.own);
+   CHECK(menu_state_get_ptr()->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Screen-2"));
+   nits = menu_setting_find_enum(
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS);
+   CHECK(nits && *nits->value.target.unsigned_integer == 300);
+   CHECK(!companion_displays_select(&d, COMPANION_DISPLAYS_HDR, 2));
+   /* A number entered over Default is that number */
+   CHECK(companion_displays_select(&d, COMPANION_DISPLAYS_HDR, 0));
+   CHECK(nits && *nits->value.target.unsigned_integer == 0);
+   if (nits)
+   {
+      *nits->value.target.unsigned_integer = 420;
+      setting_generic_handle_change(nits);
+      CHECK(*nits->value.target.unsigned_integer == 420);
+   }
+
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_menu_close();
+   menu_setting_video_hdr_display_open(NULL);
+}
+
 /* OK on a display's row opens its page under its name: its HDR Mode and
  * brightness rows, kept while it is unplugged; none with no display
  * opened, and no page for a row whose display has gone */
@@ -22770,6 +22828,62 @@ static void test_layout_display_clear_persistence(void)
    layout_display_end();
 }
 
+/* The companion's screen layout rows, as displays come and go, are edited
+ * and are cleared; the menu's own rows are not listed again for it */
+static void test_layout_companion_displays(void)
+{
+   static video_window_display_t displays[2];
+   static companion_displays_t d;
+   video_layout_values_t values;
+   rarch_setting_t *layout;
+   layout_display_begin();
+   hdr_menu_displays(displays);
+   memset(&d, 0, sizeof(d));
+   menu_setting_video_layout_display_open(NULL);
+   video_driver_publish_window_displays(displays, 1);
+   layout_display_iterate();
+   companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT);
+   CHECK(!d.count);
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT));
+   CHECK(d.count == 2 && d.selected == 0 && !d.own);
+   CHECK(string_is_equal(d.name[0], "Built-in Screen (1920x1080)"));
+   CHECK(!companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT));
+
+   layout_display_set("Screen-2", VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(companion_displays_select(&d, COMPANION_DISPLAYS_LAYOUT, 1));
+   CHECK(d.selected == 1 && d.own);
+   layout = menu_setting_find_enum(
+         MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT);
+   CHECK(layout && *layout->value.target.unsigned_integer
+         == VIDEO_SCREEN_LAYOUT_HYBRID);
+   *layout->value.target.unsigned_integer = VIDEO_SCREEN_LAYOUT_SINGLE;
+   setting_generic_handle_change(layout);
+   CHECK(video_driver_screen_layout_get("Screen-2", &values)
+         && values.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+   CHECK(!video_driver_screen_layout_get("Built-in Screen", &values));
+   video_driver_screen_layout_clear("Screen-2");
+   CHECK(companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT));
+   CHECK(!d.own);
+
+   /* Another size, then the display it is open for goes */
+   displays[1].dims = VIDEO_SCALE_PACK(2560, 1440);
+   video_driver_publish_window_displays(displays, 2);
+   layout_display_iterate();
+   CHECK(companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT));
+   CHECK(string_is_equal(d.name[1], "Screen-2 (AYN 2560x1440)"));
+   layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   video_driver_publish_window_displays(displays, 1);
+   layout_display_iterate();
+   CHECK(companion_displays_refresh(&d, COMPANION_DISPLAYS_LAYOUT));
+   CHECK(d.count == 1 && d.selected == -1);
+   CHECK(string_is_equal(menu_setting_video_layout_display_key(),
+            "Screen-2"));
+   menu_setting_video_layout_display_open(NULL);
+   layout_display_end();
+}
+
 /* A display's page has the rows its layout uses, called and worded as
  * Game Screens has them. The first edit copies the default, Start takes
  * the default's value now, and Use the Default Layout is there while the
@@ -27241,6 +27355,7 @@ int main(int argc, char **argv)
       test_hdr_menu_rows();
       test_hdr_menu_list();
       test_hdr_menu_page();
+      test_hdr_companion_displays();
       test_hdr_menu_row_record();
       test_hdr_menu_row_ok();
       test_hdr_menu_sdr_main();
@@ -27512,6 +27627,7 @@ int main(int argc, char **argv)
    test_layout_display_rows();
    test_layout_display_rows_start();
    test_layout_display_rows_unlisted();
+   test_layout_companion_displays();
    test_layout_display_page();
    test_layout_display_clear_persistence();
    test_layout_dropdown_titles();

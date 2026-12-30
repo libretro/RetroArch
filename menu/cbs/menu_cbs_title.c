@@ -1252,13 +1252,25 @@ static int action_get_title_video_screen_settings_list(
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* A display's HDR or screen layout page: the display's key, its path */
+/* A display's HDR or screen layout page: the display it is open for now,
+ * which the companion can change, else the one its path has */
 static int action_get_title_video_hdr_display_settings_list(
       const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
 {
-   if (path)
-      strlcpy(s, path, len);
+   const char *key = menu_setting_video_hdr_display_key();
+   if (*key || path)
+      strlcpy(s, *key ? key : path, len);
+   return 0;
+}
+
+static int action_get_title_video_layout_display_settings_list(
+      const char *path, const char *label,
+      unsigned menu_type, char *s, size_t len)
+{
+   const char *key = menu_setting_video_layout_display_key();
+   if (*key || path)
+      strlcpy(s, *key ? key : path, len);
    return 0;
 }
 #endif
@@ -1345,7 +1357,7 @@ static int menu_cbs_init_bind_title_compare_label(menu_file_list_cbs_t *cbs,
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST,
          action_get_title_video_hdr_display_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST,
-         action_get_title_video_hdr_display_settings_list},
+         action_get_title_video_layout_display_settings_list},
 #endif
 #ifdef HAVE_CHEEVOS
       {MENU_ENUM_LABEL_DEFERRED_ACHIEVEMENTS_SUBMENU_LIST,

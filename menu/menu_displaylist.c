@@ -12742,7 +12742,8 @@ static unsigned menu_displaylist_video_game_layouts_row(menu_rows_t *list)
 
 /* Screen Layout, then the settings the layout in use has: the default's,
  * or @display's own for its page. The companion builds its pages once, so
- * its list has them all, and no display's or game's. */
+ * its list has them all, and no display's or game's, which
+ * companion_displays.h has. */
 static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
       menu_rows_t *list, settings_t *settings, const char *display,
       bool include_everything)
@@ -12879,24 +12880,23 @@ static unsigned menu_displaylist_video_screen_window_rows(
  * ordinal and own in entry_idx and its name in path: rows are drawn
  * where the list is not read. */
 static unsigned menu_displaylist_video_hdr_display_rows(
-      menu_rows_t *list, settings_t *settings)
+      menu_rows_t *list)
 {
-   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char keys[VIDEO_HDR_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    char name[NAME_MAX_LENGTH];
-   unsigned i, count;
+   unsigned i, count, listed;
    unsigned rows                          = 0;
    const video_window_display_t *displays =
       video_driver_borrow_window_displays(&count);
-   for (i = 0; i < count && i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   listed = menu_setting_video_hdr_displays(displays, count, keys);
+   for (i = 0; i < listed; i++)
    {
       size_t _len;
+      const char *key          = keys[i];
       enum msg_hash_enums row  = (enum msg_hash_enums)
          (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + i);
       rarch_setting_t *setting = menu_setting_find_enum(row);
-      video_windows_display_key(displays, i, key, sizeof(key));
-      if (     !setting
-            || (count < 2 && video_driver_hdr_display_slot(settings, key,
-                  NULL, 0, false) < 0))
+      if (!setting)
          continue;
       _len = strlcpy(name, key, sizeof(name));
       if (_len < sizeof(name))
@@ -16552,8 +16552,7 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_VIDEO_WINDOWS
                /* The companion has no submenus */
                if (!include_everything)
-                  count += menu_displaylist_video_hdr_display_rows(list,
-                        settings);
+                  count += menu_displaylist_video_hdr_display_rows(list);
 #endif
             }
          }
