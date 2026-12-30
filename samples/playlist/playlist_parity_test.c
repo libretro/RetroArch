@@ -109,6 +109,8 @@ static unsigned lookup_malloc_calls;
       } \
    } while (0)
 
+static char *slurp(const char *path, long *len);
+
 static bool write_whole(const char *path, const char *data)
 {
    FILE *f = fopen(path, "wb");
@@ -534,6 +536,159 @@ static void lane_capacity(void)
       fprintf(stderr, "[pass] capacity lane\n");
 }
 
+
+/* The settings after the entries are read, and written back, whether or
+ * not there are more entries than are kept */
+static void lane_old_format_settings(void)
+{
+   unsigned had = failures;
+   unsigned entries;
+
+   for (entries = 3; entries < 9; entries += 2)
+   {
+      unsigned i, pass;
+      char path[512];
+      playlist_config_t config;
+      FILE *f;
+
+      snprintf(path, sizeof(path), "%s/oldset.lpl", fixture_dir);
+      if (!(f = fopen(path, "wb")))
+      {
+         CHECK(false, "old settings: fixture");
+         return;
+      }
+      for (i = 0; i < entries; i++)
+         fprintf(f, "/games/%u.bin\nL%u\nDETECT\nDETECT\n0|crc\nx.lpl\n", i, i);
+      fputs("default_core_path = \"/cores/a.so\"\n"
+            "default_core_name = \"Core A\"\n"
+            "label_display_mode = \"3\"\n"
+            "thumbnail_mode = \"2|3\"\n"
+            "sort_mode = \"2\" view_sort_mode = \"1\" view_group_mode = \"1\""
+            " thumbnail_match_mode = \"1\"\n", f);
+      fclose(f);
+
+      config_defaults(&config, path);
+      config.capacity   = 5;
+      config.old_format = true;
+      for (pass = 0; pass < 2; pass++)
+      {
+         struct playlist_entry entry = {0};
+         playlist_t *pl              = playlist_init(&config);
+         CHECK(pl != NULL, "old settings: init failed");
+         if (!pl)
+            return;
+         CHECK(playlist_size(pl) == (entries + pass > 5 ? 5 : entries + pass),
+               "old settings, %u: size %u", entries,
+               (unsigned)playlist_size(pl));
+         CHECK(   streq(playlist_get_default_core_path(pl), "/cores/a.so")
+               && streq(playlist_get_default_core_name(pl), "Core A"),
+               "old settings, %u: default core", entries);
+         CHECK(playlist_get_label_display_mode(pl) == 3,
+               "old settings, %u: labels", entries);
+         CHECK(   playlist_get_thumbnail_mode(pl, PLAYLIST_THUMBNAIL_RIGHT) == 2
+               && playlist_get_thumbnail_mode(pl, PLAYLIST_THUMBNAIL_LEFT) == 3
+               && playlist_thumbnail_match_with_filename(pl),
+               "old settings, %u: thumbnails", entries);
+         CHECK(   playlist_get_sort_mode(pl) == PLAYLIST_SORT_MODE_OFF
+               && playlist_get_view_sort_mode(pl) == 1
+               && playlist_get_view_group_mode(pl) == 1,
+               "old settings, %u: order", entries);
+         entry.path      = (char*)"/games/new.bin";
+         entry.core_path = (char*)"DETECT";
+         entry.core_name = (char*)"DETECT";
+         playlist_push(pl, &entry);
+         playlist_write_file(pl);
+         playlist_free(pl);
+      }
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] old-format settings lane\n");
+}
+
+/* With portable paths, a file of the old format, which cannot record the
+ * directory, is not written by being read; one of the new format is, once */
+static void lane_portable_read(void)
+{
+   unsigned had = failures;
+   unsigned old;
+
+   for (old = 0; old < 2; old++)
+   {
+      unsigned pass;
+      long before, after;
+      char path[512];
+      playlist_config_t config;
+
+      snprintf(path, sizeof(path), "%s/port%u.lpl", fixture_dir, old);
+      CHECK(write_whole(path, old ? old_format
+               : "{\"version\":\"1.5\",\"items\":[{\"path\":\"/games/a.bin\"}]}"),
+            "fixture write");
+      config_defaults(&config, path);
+      config.old_format = old != 0;
+      playlist_config_set_base_content_directory(&config, "/games");
+      for (pass = 0; pass < 2; pass++)
+      {
+         char *a = slurp(path, &before);
+         playlist_t *pl = playlist_init(&config);
+         char *b = slurp(path, &after);
+         bool same = a && b && before == after && !memcmp(a, b, (size_t)after);
+         CHECK(pl != NULL, "portable: init failed");
+         CHECK(same == (old || pass), "portable, %s, read %u: %s",
+               old ? "old" : "new", pass, same ? "not written" : "written");
+         playlist_free(pl);
+         free(a);
+         free(b);
+      }
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] portable read lane\n");
+}
+
+/* No slot (-1) neither replaces one that is there nor is written */
+static void lane_entry_slot(void)
+{
+   static const int slots[]  = { -1, 5, -1, 0, 7 };
+   static const int wanted[] = { -1, 5,  5, 5, 7 };
+   unsigned had = failures;
+   unsigned i;
+   char path[512];
+   char num[32];
+   playlist_config_t config;
+
+   snprintf(path, sizeof(path), "%s/slot.lpl", fixture_dir);
+   remove(path);
+   config_defaults(&config, path);
+   for (i = 0; i < ARRAY_SIZE(slots); i++)
+   {
+      long len;
+      char *doc;
+      struct playlist_entry entry   = {0};
+      const struct playlist_entry *e = NULL;
+      playlist_t *pl                = playlist_init(&config);
+      CHECK(pl != NULL, "slot: init failed");
+      if (!pl)
+         return;
+      entry.path      = (char*)"/games/one.bin";
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      PLAYLIST_SET_ENTRY_SLOT(&entry, slots[i]);
+      playlist_push(pl, &entry);
+      playlist_get_index(pl, 0, &e);
+      CHECK(e && PLAYLIST_ENTRY_SLOT(e) == wanted[i],
+            "slot, launch %u: %d, wanted %d", i,
+            e ? PLAYLIST_ENTRY_SLOT(e) : 0, wanted[i]);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      doc = slurp(path, &len);
+      snprintf(num, sizeof(num), "\"entry_slot\": %d", wanted[i]);
+      CHECK(doc && (wanted[i] > 0 ? strstr(doc, num) != NULL
+               : strstr(doc, "entry_slot") == NULL),
+            "slot, launch %u: the file", i);
+      free(doc);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] entry slot lane\n");
+}
 
 /* ------------------------------------------------------------------ */
 /* Budgeted lanes: the resumable API must produce byte-identical      */
@@ -966,6 +1121,8 @@ static char *slurp(const char *path, long *len)
          free(buf);
          buf = NULL;
       }
+      else
+         buf[*len] = '\0';
    }
    fclose(f);
    return buf;
@@ -2224,15 +2381,6 @@ static bool order_matches(playlist_t *pl, const unsigned *model,
    return true;
 }
 
-static size_t order_find(const unsigned *model, size_t n, unsigned id)
-{
-   size_t i;
-   for (i = 0; i < n; i++)
-      if (model[i] == id)
-         return i;
-   return n;
-}
-
 /* the model's push: to the front, the last out when full */
 static size_t order_model_push(unsigned *model, size_t n, size_t cap,
       unsigned id)
@@ -3284,6 +3432,9 @@ int main(int argc, char *argv[])
    lane_missing();
    lane_share_unread();
    lane_capacity();
+   lane_old_format_settings();
+   lane_entry_slot();
+   lane_portable_read();
    lane_budgeted_json();
    lane_budgeted_old_format();
    lane_budgeted_autofix();

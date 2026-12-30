@@ -2069,7 +2069,7 @@ static bool playlist_push_new_entry(playlist_t *playlist,
          goto error;
    }
 
-   staged.attr = PLAYLIST_ENTRY_SLOT(entry);
+   PLAYLIST_SET_ENTRY_SLOT(&staged, PLAYLIST_ENTRY_SLOT(entry));
    PLAYLIST_SET_RUNTIME_STATUS(&staged, PLAYLIST_RUNTIME_UNKNOWN);
    /* Stage all input before row movement or capacity eviction. */
    if (!playlist_entries_push_front(playlist))
@@ -2238,7 +2238,7 @@ bool playlist_push(playlist_t *playlist,
 
       /* Only write non-redundant entry slot numbers */
       if (     PLAYLIST_ENTRY_SLOT(&playlist->entries[i]) != PLAYLIST_ENTRY_SLOT(entry)
-            && (int)PLAYLIST_ENTRY_SLOT(entry) > 0)
+            && PLAYLIST_ENTRY_SLOT(entry) > 0)
       {
          PLAYLIST_SET_ENTRY_SLOT(&playlist->entries[i],
                PLAYLIST_ENTRY_SLOT(entry));
@@ -2772,10 +2772,8 @@ static void playlist_write_json_entry(rjsonwriter_t *writer,
 
    /* Conditional rows must add "," first */
 
-   /* Typecast required because playlist_entry.entry_slot is unsigned,
-    * and 0 and -1 are redundant, but runloop.entry_state_slot is int16_t
-    * and must be able to be negative, because 0 is a valid slot */
-   if (     (int)PLAYLIST_ENTRY_SLOT(entry) > 0
+   /* 0 and -1 are redundant */
+   if (     PLAYLIST_ENTRY_SLOT(entry) > 0
          && !strstr(playlist->config.path, FILE_PATH_BUILTIN))
    {
       rjsonwriter_raw(writer, ",", 1);
@@ -2784,7 +2782,7 @@ static void playlist_write_json_entry(rjsonwriter_t *writer,
       rjsonwriter_add_string(writer, "entry_slot");
       rjsonwriter_raw(writer, ": ", 2);
       rjsonwriter_rawf(writer, "%d",
-            (int)PLAYLIST_ENTRY_SLOT(entry));
+            PLAYLIST_ENTRY_SLOT(entry));
    }
 
    if (entry->subsystem_ident && *entry->subsystem_ident)
@@ -3027,13 +3025,15 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
             "default_core_name = \"%s\"\n"
             "label_display_mode = \"%d\"\n"
             "thumbnail_mode = \"%d|%d\"\n"
-            "sort_mode = \"%d\" view_sort_mode = \"%d\" view_group_mode = \"%d\"\n",
+            "sort_mode = \"%d\" view_sort_mode = \"%d\" view_group_mode = \"%d\""
+            " thumbnail_match_mode = \"%d\"\n",
             playlist->default_core_path ? playlist->default_core_path : "",
             playlist->default_core_name ? playlist->default_core_name : "",
             playlist->label_display_mode,
             playlist->right_thumbnail_mode, playlist->left_thumbnail_mode,
             playlist->sort_mode,
-            playlist->view_sort_mode, playlist->view_group_mode);
+            playlist->view_sort_mode, playlist->view_group_mode,
+            playlist->thumbnail_match_mode);
 #endif
    if (w->writer)
    {
@@ -3796,19 +3796,22 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
    return true;
 }
 
-static size_t playlist_get_old_format_metadata_value(
-      char *metadata_line, char *s, size_t len)
+/* The value between the quotes of a line that starts with @key, or of
+ * the part of it that does: lent from the line, which is cut at its end.
+ * NULL if there is none. */
+static char *playlist_old_format_value(char *line, const char *key, size_t len)
 {
-   char *end   = NULL;
-   char *start = strchr(metadata_line, '\"');
-   if (!start)
-      return 0;
-   start++;
-   if (!(end = strchr(start, '\"')))
-      return 0;
-   *end        = '\0';
-   return strlcpy(s, start, len);
+   char *end, *start;
+   if (     strncmp(line, key, len)
+         || !(start = strchr(line, '\"'))
+         || !(end   = strchr(++start, '\"')))
+      return NULL;
+   *end = '\0';
+   return start;
 }
+
+#define PLAYLIST_OLD_VALUE(line, key) \
+   playlist_old_format_value(line, key, STRLEN_CONST(key))
 
 /* ------------------------------------------------------------------ */
 /* Resumable playlist parse                                            */
@@ -4148,9 +4151,6 @@ static int playlist_parse_step_old(playlist_parse_t *p,
       if (budget_cb && !budget_cb(budget_ud))
          return 0;
 
-      if (_len >= playlist->config.capacity)
-         break;
-
       /* Attempt to read the next 'PLAYLIST_ENTRIES'
        * lines from the file */
       for (i = 0; i < PLAYLIST_ENTRIES; i++)
@@ -4171,6 +4171,13 @@ static int playlist_parse_step_old(playlist_parse_t *p,
        * is a valid playlist entry */
       if (lines_read < PLAYLIST_ENTRIES)
          playlist_parse_check_end(p);
+      /* One too many: what comes after the entries is still to be read.
+       * The file has more than is kept, as with JSON. */
+      else if (_len >= playlist->config.capacity)
+      {
+         playlist->flags |= CNT_PLAYLIST_FLG_MOD;
+         continue;
+      }
       else
       {
          struct playlist_entry* entry;
@@ -4208,128 +4215,69 @@ static int playlist_parse_step_old(playlist_parse_t *p,
       /* If fewer than 'PLAYLIST_ENTRIES' lines were
        * read, then this is metadata */
       {
-            char default_core_path[PATH_MAX_LENGTH];
-            char default_core_name[NAME_MAX_LENGTH];
+         char *value, *name;
 
-            default_core_path[0] = '\0';
-            default_core_name[0] = '\0';
+         /* Default core. If one is empty, the other should be ignored. */
+         if (     lines_read > 1
+               && (value = PLAYLIST_OLD_VALUE(line_buf[0], "default_core_path"))
+               && (name  = PLAYLIST_OLD_VALUE(line_buf[1], "default_core_name"))
+               && *value && *name)
+         {
+            playlist->default_core_path = strdup(value);
+            playlist->default_core_name = strdup(name);
+         }
 
-            /* Get default_core_path */
-            if (lines_read < 1)
-               goto meta_done;
+         if (     lines_read > 2
+               && (value = PLAYLIST_OLD_VALUE(line_buf[2], "label_display_mode")))
+         {
+            unsigned mode = string_to_unsigned(value);
+            if (mode <= LABEL_DISPLAY_MODE_KEEP_REGION_AND_DISC_INDEX)
+               playlist->label_display_mode = (enum playlist_label_display_mode)mode;
+         }
 
-            if (strncmp("default_core_path",
-                     line_buf[0],
-                     STRLEN_CONST("default_core_path")) == 0)
-               playlist_get_old_format_metadata_value(
-                     line_buf[0], default_core_path, sizeof(default_core_path));
+         /* Right|left */
+         if (     lines_read > 3
+               && (value = PLAYLIST_OLD_VALUE(line_buf[3], "thumbnail_mode"))
+               && (name  = strchr(value, '|')))
+         {
+            unsigned mode;
+            *name++ = '\0';
+            mode    = string_to_unsigned(value);
+            if (mode <= PLAYLIST_THUMBNAIL_MODE_LOGOS)
+               playlist->right_thumbnail_mode = (enum playlist_thumbnail_mode)mode;
+            mode    = string_to_unsigned(name);
+            if (mode <= PLAYLIST_THUMBNAIL_MODE_LOGOS)
+               playlist->left_thumbnail_mode  = (enum playlist_thumbnail_mode)mode;
+         }
 
-            /* Get default_core_name */
-            if (lines_read < 2)
-               goto meta_done;
+         /* Five metadata lines are kept: older readers read only the
+          * first value of the last one. That one is cut off from the
+          * others when read, so they are found first. */
+         if (     lines_read > 4
+               && !strncmp(line_buf[4], "sort_mode", STRLEN_CONST("sort_mode")))
+         {
+            unsigned mode;
+            char *view_sort  = strstr(line_buf[4], "view_sort_mode");
+            char *view_group = strstr(line_buf[4], "view_group_mode");
+            char *match      = strstr(line_buf[4], "thumbnail_match_mode");
 
-            if (strncmp("default_core_name",
-                     line_buf[1],
-                     STRLEN_CONST("default_core_name")) == 0)
-               playlist_get_old_format_metadata_value(
-                     line_buf[1], default_core_name, sizeof(default_core_name));
-
-            /* > Populate default core path/name, if required
-             *   (if one is empty, the other should be ignored) */
-            if (   *default_core_path
-                && *default_core_name)
-            {
-               playlist->default_core_path = strdup(default_core_path);
-               playlist->default_core_name = strdup(default_core_name);
-            }
-
-            /* Get label_display_mode */
-            if (lines_read < 3)
-               goto meta_done;
-
-            if (strncmp("label_display_mode",
-                     line_buf[2],
-                     STRLEN_CONST("label_display_mode")) == 0)
-            {
-               char display_mode_str[4];
-               if (playlist_get_old_format_metadata_value(
-                     line_buf[2], display_mode_str, sizeof(display_mode_str)) > 0)
-               {
-                  unsigned display_mode = string_to_unsigned(display_mode_str);
-                  if (display_mode <= LABEL_DISPLAY_MODE_KEEP_REGION_AND_DISC_INDEX)
-                     playlist->label_display_mode = (enum playlist_label_display_mode)display_mode;
-               }
-            }
-
-            /* Get thumbnail modes */
-            if (lines_read < 4)
-               goto meta_done;
-
-            if (strncmp("thumbnail_mode",
-                     line_buf[3],
-                     STRLEN_CONST("thumbnail_mode")) == 0)
-            {
-               char thumbnail_mode_str[8];
-               if (playlist_get_old_format_metadata_value(
-                        line_buf[3], thumbnail_mode_str,
-                        sizeof(thumbnail_mode_str)) > 0)
-               {
-                  char *delim = strchr(thumbnail_mode_str, '|');
-                  if (delim)
-                  {
-                     unsigned thumbnail_mode;
-                     *delim = '\0';
-                     /* Right thumbnail mode */
-                     thumbnail_mode = string_to_unsigned(thumbnail_mode_str);
-                     if (thumbnail_mode <= PLAYLIST_THUMBNAIL_MODE_LOGOS)
-                        playlist->right_thumbnail_mode = (enum playlist_thumbnail_mode)thumbnail_mode;
-                     /* Left thumbnail mode */
-                     thumbnail_mode = string_to_unsigned(delim + 1);
-                     if (thumbnail_mode <= PLAYLIST_THUMBNAIL_MODE_LOGOS)
-                        playlist->left_thumbnail_mode = (enum playlist_thumbnail_mode)thumbnail_mode;
-                  }
-               }
-            }
-
-            /* Get sort_mode */
-            if (lines_read < 5)
-               goto meta_done;
-
-            if (strncmp("sort_mode",
-                     line_buf[4],
-                     STRLEN_CONST("sort_mode")) == 0)
-            {
-               char sort_mode_str[4];
-               char *view_sort = strstr(line_buf[4], "view_sort_mode");
-               char *view_group = strstr(line_buf[4], "view_group_mode");
-               char view_value[16];
-               /* Keep five metadata lines: older readers still read only
-                * the first quoted sort value. Cache the suffix pointers
-                * before the value reader terminates that first string. */
-               if (view_sort && playlist_get_old_format_metadata_value(
-                        view_sort, view_value, sizeof(view_value)))
-               {
-                  unsigned long value = strtoul(view_value, NULL, 10);
-                  if (value < PLAYLIST_VIEW_SORT_LAST)
-                     playlist->view_sort_mode = (enum playlist_view_sort_mode)value;
-               }
-               if (view_group && playlist_get_old_format_metadata_value(
-                        view_group, view_value, sizeof(view_value)))
-               {
-                  unsigned long value = strtoul(view_value, NULL, 10);
-                  if (value < PLAYLIST_VIEW_GROUP_LAST)
-                     playlist->view_group_mode = (enum playlist_view_group_mode)value;
-               }
-               if (playlist_get_old_format_metadata_value(
-                     line_buf[4], sort_mode_str, sizeof(sort_mode_str)) > 0)
-               {
-                  unsigned sort_mode = string_to_unsigned(sort_mode_str);
-                  if (sort_mode <= PLAYLIST_SORT_MODE_OFF)
-                     playlist->sort_mode = (enum playlist_sort_mode)sort_mode;
-               }
-            }
-
-meta_done: ;
+            if (     view_sort
+                  && (value = PLAYLIST_OLD_VALUE(view_sort, "view_sort_mode"))
+                  && (mode  = string_to_unsigned(value)) < PLAYLIST_VIEW_SORT_LAST)
+               playlist->view_sort_mode = (enum playlist_view_sort_mode)mode;
+            if (     view_group
+                  && (value = PLAYLIST_OLD_VALUE(view_group, "view_group_mode"))
+                  && (mode  = string_to_unsigned(value)) < PLAYLIST_VIEW_GROUP_LAST)
+               playlist->view_group_mode = (enum playlist_view_group_mode)mode;
+            if (     match
+                  && (value = PLAYLIST_OLD_VALUE(match, "thumbnail_match_mode"))
+                  && (mode  = string_to_unsigned(value))
+                        <= PLAYLIST_THUMBNAIL_MATCH_MODE_WITH_FILENAME)
+               playlist->thumbnail_match_mode = (enum playlist_thumbnail_match_mode)mode;
+            if (     (value = PLAYLIST_OLD_VALUE(line_buf[4], "sort_mode"))
+                  && (mode  = string_to_unsigned(value)) <= PLAYLIST_SORT_MODE_OFF)
+               playlist->sort_mode = (enum playlist_sort_mode)mode;
+         }
       }
       break;
    }
@@ -4347,6 +4295,7 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
 {
    playlist_t *playlist = p->playlist;
    size_t count         = playlist->entries_len;
+   bool save            = !playlist->config.old_format;
    char tmp_entry_path[PATH_MAX_LENGTH];
 
    if (     playlist->base_content_directory
@@ -4420,12 +4369,19 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
          /* Fix the scan record's content directory and DAT file */
          playlist_rebase_scan_record(playlist, p->oldref_len, p->newref_len);
       }
+      save = true;
    }
 
    /* Update playlist base content directory*/
    if (playlist->base_content_directory)
       free(playlist->base_content_directory);
    playlist->base_content_directory = strdup(playlist->config.base_content_directory);
+
+   p->phase = PLAYLIST_PARSE_PHASE_DONE;
+   /* The old format has no place for the directory: with no path
+    * changed, each load would write the file as it is */
+   if (!save)
+      return 1;
 
    /* Save playlist */
    playlist->flags   |=  CNT_PLAYLIST_FLG_MOD;
@@ -4436,8 +4392,6 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
     * playlist_cached_after_write() cannot refresh a playlist not
     * yet installed.  Left stale, the reuse check never matches. */
    playlist->file_size = path_get_size(playlist->config.path);
-
-   p->phase = PLAYLIST_PARSE_PHASE_DONE;
    return 1;
 }
 

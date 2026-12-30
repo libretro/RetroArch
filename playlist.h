@@ -169,7 +169,8 @@ struct playlist_entry
    uint32_t attr;               /* slot:16  | status:3  | thumbs:5  */
 };
 
-#define PLAYLIST_ENTRY_SLOT(e)         ((e)->attr & 0xffffu)
+/* Signed: -1, no slot, is what the runtime has for most content */
+#define PLAYLIST_ENTRY_SLOT(e)         ((int)(int16_t)((e)->attr & 0xffffu))
 #define PLAYLIST_RUNTIME_STATUS(e) \
    ((enum playlist_runtime_status)(((e)->attr >> 16) & 0x7u))
 #define PLAYLIST_THUMBNAIL_FLAGS(e)    ((int)(((e)->attr >> 19) & 0x1fu))
