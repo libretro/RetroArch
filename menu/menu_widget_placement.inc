@@ -54,7 +54,7 @@ static bool widget_palette_open(void)
 #define WIDGET_HOME_TARGET 0xf1
 #define WIDGET_GRID_TARGET 0xf2
 #define WIDGET_IMAGE_TARGET 0xf3
-static unsigned image_values[9];
+static unsigned image_values[10];
 static int grid_values;
 static retro_atomic_int_t grid_preview;
 static int home_scale;
@@ -66,7 +66,7 @@ struct widget_revision
    int style;
    unsigned panel, system;
 #ifdef HAVE_HOME_PLACEMENT
-   unsigned image[9];
+   unsigned image[10];
    int layout;
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];

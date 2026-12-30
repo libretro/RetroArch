@@ -1011,6 +1011,28 @@ static void menu_media_quad(gfx_display_t *display, void *userdata,
          VIDEO_SCALE_PACK(rect->w, rect->h), dims, color, NULL);
 }
 
+static void menu_media_button_fill(gfx_display_t *display, void *userdata,
+      unsigned dims, gfx_media_rect_t fill, int radius,
+      float red, float green, float blue, float alpha)
+{
+   int y;
+   gfx_media_rect_t line = fill;
+   line.h = 1;
+   for (y = 0; y < radius; y++)
+   {
+      int dx = menu_media_inset(radius, y);
+      line.x = fill.x + dx;
+      line.w = fill.w - dx*2;
+      line.y = fill.y + y;
+      menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
+      line.y = fill.y + fill.h - y - 1;
+      menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
+   }
+   fill.y += radius;
+   fill.h -= radius*2;
+   menu_media_quad(display, userdata, dims, &fill, red, green, blue, alpha);
+}
+
 /* Keep the handle inside the painted track even at either endpoint.
  * The existing seek hit box and pointer-to-time mapping stay unchanged. */
 bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
@@ -1793,6 +1815,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       {
          enum menu_media_icon icon = menu_media_icon_for(view,i);
          gfx_media_rect_t fill = *button;
+         int radius;
          float light = focused ? 1.0f : 0.0f;
          if (!view->layout.image_selected && media->animate_buttons && i < MEDIA_BUTTON_CAPACITY)
          {
@@ -1814,43 +1837,30 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
+         radius = view->image || (!active && !focused)
+               ? menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), &fill) : 0;
          if (view->layout.image_selected && i < 8 && (view->layout.image_hidden_buttons & (1u << i)))
          {
-            menu_media_quad(display, userdata, dims, &fill,
+            menu_media_button_fill(display, userdata, dims, fill, radius,
                   focused ? 0.6f : 0.25f, 0.16f, 0.16f, 0.75f);
             enabled = active = false;
          }
-         else if ((GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
+         else if (!view->image && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
          {
             uint32_t color = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
             float red = ((color >> 16) & 255)/255.0f;
             float green = ((color >> 8) & 255)/255.0f;
             float blue = (color & 255)/255.0f;
             float alpha = (color >> 24)/255.0f;
-            int radius = menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), &fill);
-            int y;
-            gfx_media_rect_t line = fill;
-            line.h = 1;
-            for (y = 0; y < radius; y++)
-            {
-               int dx = menu_media_inset(radius, y);
-               line.x = fill.x + dx;
-               line.w = fill.w - dx*2;
-               line.y = fill.y + y;
-               menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
-               line.y = fill.y + fill.h - y - 1;
-               menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
-            }
-            fill.y += radius;
-            fill.h -= radius*2;
-            menu_media_quad(display, userdata, dims, &fill, red, green, blue, alpha);
+            menu_media_button_fill(display, userdata, dims, fill, radius,
+                  red, green, blue, alpha);
          }
          else if (active)
-            menu_media_quad(display, userdata, dims, &fill,
+            menu_media_button_fill(display, userdata, dims, fill, radius,
                   0.65f + light * 0.35f, 0.94f + light * 0.06f,
                   0.92f + light * 0.08f, 1.0f);
          else
-            menu_media_quad(display, userdata, dims, &fill,
+            menu_media_button_fill(display, userdata, dims, fill, radius,
                   0.16f - light * 0.11f, 0.16f + light * 0.29f,
                   0.16f + light * 0.29f, 1.0f);
          if (menu_media_draw_icon(media,display,userdata,dims,font,i,icon,enabled,active,caption_text))

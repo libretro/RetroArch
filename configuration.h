@@ -410,7 +410,7 @@ typedef struct settings
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
       unsigned media_player_controls_scale;
-      unsigned ozone_image_layout[9];
+      unsigned ozone_image_layout[10];
       unsigned media_control_layout[MEDIA_SLOT_COUNT];
       unsigned media_control_appearance[MEDIA_SLOT_COUNT];
       unsigned media_control_shortcut[MEDIA_SHORTCUTS];

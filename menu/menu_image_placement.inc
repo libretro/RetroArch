@@ -24,6 +24,27 @@ static void image_publish(void)
          | ((image_values[8] & 3) << 10) | ((!!(value & MEDIA_SLOT_HIDDEN)) << 12));
 }
 
+/* Two bits per logical slot, independent of optional viewer actions.
+ * Keep the original rectangle for position and scale calculations. */
+enum image_button_shape
+{
+   IMAGE_WIDE, IMAGE_ROUNDED, IMAGE_SQUARE, IMAGE_CIRCLE
+};
+
+static unsigned image_shape(unsigned shapes, unsigned slot)
+{
+   return (shapes >> (2 * slot)) & 3;
+}
+
+static void image_shape_rect(gfx_media_rect_t *r, unsigned shape)
+{
+   if (shape && r->w > r->h)
+   {
+      r->x += (r->w - r->h) / 2;
+      r->w = r->h;
+   }
+}
+
 void menu_image_placement_layout(gfx_media_controls_t *c, int w, int h)
 {
    gfx_media_layout_t *layout = &c->layout;
@@ -42,6 +63,7 @@ void menu_image_placement_layout(gfx_media_controls_t *c, int w, int h)
       /* Optional spread and shader actions follow the page controls. */
       unsigned slot = i == end ? 7 : c->target.spread && i + 1 == end ? 6 : i;
       unsigned value = values[slot];
+      unsigned shape = image_shape(values[9], slot);
       image_slots[i] = slot;
       image_base[i] = layout->buttons[i];
       if (value)
@@ -51,6 +73,9 @@ void menu_image_placement_layout(gfx_media_controls_t *c, int w, int h)
             layout->image_hidden_buttons |= 1u << i;
          gfx_media_place(&layout->buttons[i], editing ? value & ~MEDIA_SLOT_HIDDEN : value, w, h);
       }
+      image_shape_rect(&layout->buttons[i], shape);
+      layout->button_style[i] = shape == IMAGE_CIRCLE ? 10 << 8
+            : shape == IMAGE_ROUNDED ? 5 << 8 : 0;
    }
    if (editing && image_count)
    {
@@ -128,9 +153,9 @@ static void image_placement_input(enum menu_action action, int w, int h,
       {
          static const enum menu_action buttons[] = {
             MENU_ACTION_LEFT, MENU_ACTION_RIGHT, MENU_ACTION_SCAN,
-            MENU_ACTION_INFO, MENU_ACTION_SEARCH, MENU_ACTION_START
+            MENU_ACTION_INFO, MENU_ACTION_SEARCH, MENU_ACTION_SCROLL_END, MENU_ACTION_START
          };
-         action = buttons[x * 6 / w];
+         action = buttons[x * 7 / w];
       }
       else
       {
@@ -140,6 +165,7 @@ static void image_placement_input(enum menu_action action, int w, int h,
             r = image_base[i];
             gfx_media_place(&r, image_values[image_slots[i]] & ~MEDIA_SLOT_HIDDEN,
                   image_width, image_height);
+            image_shape_rect(&r, image_shape(image_values[9], image_slots[i]));
             if (x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h)
             {
                image_focus = i;
@@ -192,6 +218,12 @@ static void image_placement_input(enum menu_action action, int w, int h,
    {
       if (action == MENU_ACTION_START)
          memset(image_values, 0, sizeof(image_values));
+      else if (action == MENU_ACTION_SCROLL_END)
+      {
+         unsigned slot = image_slots[image_focus];
+         unsigned shape = image_shape(image_values[9], slot);
+         image_values[9] ^= (shape ^ ((shape + 1) & 3)) << (2 * slot);
+      }
       else if (action == MENU_ACTION_SCAN)
          *value ^= MEDIA_SLOT_HIDDEN;
       else if (action == MENU_ACTION_INFO || action == MENU_ACTION_SEARCH)
@@ -214,10 +246,10 @@ static void image_placement_draw(void *ctx, unsigned dims,
    int snapshot = retro_atomic_load_acquire_int(&image_summary);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = MAX(12, h/16), y = h/10 + bar, i;
-   int size = MAX(1, MIN(bar*4/9, w/64));
+   int size = MAX(1, MIN(bar*4/9, w/78));
    char text[96];
    rect(ctx, dims, 0, y, w, bar, 0xff203a4c);
-   for (i = 0; i < 6; i++)
+   for (i = 0; i < 7; i++)
    {
       bool off = (snapshot & (1 << (i == 2 ? 12 : i == 3 ? 10 : 11))) != 0;
       const char *state = msg_hash_to_str(off ? MENU_ENUM_LABEL_VALUE_OFF : MENU_ENUM_LABEL_VALUE_ON);
@@ -231,9 +263,11 @@ static void image_placement_draw(void *ctx, unsigned dims,
       else if (i < 5)
          snprintf(text, sizeof(text), "%s  %s", msg_hash_to_str(i == 3
                ? MENU_ENUM_LABEL_VALUE_OZONE_IMAGE_HEADER : MENU_ENUM_LABEL_VALUE_OZONE_IMAGE_FOOTER), state);
+      else if (i == 5)
+         snprintf(text, sizeof(text), "%s (R3)", msg_hash_to_str(MSG_OVERLAY_EDIT_SHAPE));
       else
          strlcpy(text, msg_hash_to_str(MSG_RESET), sizeof(text));
-      label(ctx, dims, w*(2*i+1)/12, y+bar/2, size, text,
+      label(ctx, dims, w*(2*i+1)/14, y+bar/2, size, text,
             i == 2 ? 0xff48d8cc : i > 2 && i < 5 && off ? 0xff92a5af : 0xffffffff);
    }
 }

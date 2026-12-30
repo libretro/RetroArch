@@ -15776,6 +15776,20 @@ static uint64_t ozone_header_ticker_index(ozone_handle_t *ozone,
 }
 
 #ifdef HAVE_HOME_PLACEMENT
+static int ozone_image_edit_top(const ozone_handle_t *ozone,
+      const gfx_media_layout_t *layout)
+{
+   return (layout->image_hidden_bars & 1) ? 0
+         : ozone->dimensions.header_height + ozone->dimensions.spacer_1px;
+}
+
+static bool ozone_image_edit_hit(const ozone_handle_t *ozone, int x, int y)
+{
+   int top = ozone_image_edit_top(ozone, &ozone->media.controls.layout);
+   return x >= 0 && x < 120 * ozone->last_scale_factor
+         && y >= top && y < top + (int)ozone->dimensions.header_height;
+}
+
 static bool ozone_image_edit_visible(const ozone_handle_t *ozone)
 {
    const gfx_media_view_t *view = menu_media_view(&ozone->media);
@@ -15856,14 +15870,6 @@ OZONE_NOINLINE static void ozone_draw_header(
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
 
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
-#ifdef HAVE_HOME_PLACEMENT
-   /* Reserve the title inset for the floating pencil, even with no logo. */
-   if (ozone_image_edit_visible(ozone))
-   {
-      header_icon = 0;
-      logo_icon_size = 60 * scale_factor;
-   }
-#endif
    status_row_size                          = 160 * scale_factor;
    separator_margin                         = 30 * scale_factor;
    separator                                = video_info->menu.ozone_header_separator;
@@ -15921,7 +15927,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       gfx_display_blend_begin(dispctx, userdata);
 
    /* Icon */
-   if (dispctx && header_icon && logo_icon_size)
+   if (dispctx && logo_icon_size)
    {
       if (dispctx->draw)
       {
@@ -18023,7 +18029,9 @@ flush_first_layer:
          ozone_home_tint(tint, palette.accent);
          gfx_display_blend_begin(p_disp->dispctx, userdata);
          ozone_home_glyph(ozone, p_disp, userdata, video_info->dims, mymat,
-               OZ_HOME_EDIT, 60 * ozone->last_scale_factor, ozone->dimensions.header_height/2,
+               OZ_HOME_EDIT, 60 * ozone->last_scale_factor,
+               ozone_image_edit_top(ozone, &menu_media_view(&ozone->media)->layout)
+                  + ozone->dimensions.header_height / 2,
                60 * ozone->last_scale_factor, tint);
          gfx_display_blend_end(p_disp->dispctx, userdata);
       }
@@ -19599,7 +19607,7 @@ static int ozone_pointer_up(void *userdata,
          && !menu_media_controls_settings_active(&ozone->media)
          && !ozone->media.controls.statusbars_hidden
          && gesture == MENU_INPUT_GESTURE_TAP
-         && x < 120 * ozone->last_scale_factor && (int)y < ozone->dimensions.header_height)
+         && ozone_image_edit_hit(ozone, x, y))
    {
       gfx_media_controls_cancel(&ozone->media.controls);
       menu_image_placement_open();
