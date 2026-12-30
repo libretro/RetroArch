@@ -3542,6 +3542,82 @@ static void check_home_playlist_selection(ozone_handle_t *ozone)
    ozone_home_clear(h);
 }
 
+static void check_home_strip_drag(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   retro_time_t *now = &menu_state_get_ptr()->current_time_us;
+   retro_time_t saved = *now;
+   int x, y, pitch, start;
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->last_dims = VIDEO_SCALE_PACK(360, 800);
+   ozone->depth = 1;
+   ozone->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   h->active = true;
+   h->count = 9;
+   h->shortcuts = 5;
+   *now = 1000000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   pitch = h->pitch;
+   x = h->left + pitch + h->size / 2;
+   y = h->top + h->size / 2;
+   start = ozone_home_tile_x(h, 1);
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+   ozone->pointer.pos = VIDEO_POS_PACK(x - 2, y);
+   *now += 16000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   CHECK(!h->scroll && !h->dragged, "tap jitter moves Home");
+   ozone->pointer.pos = VIDEO_POS_PACK(x + 40, y);
+   *now += 16000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   CHECK(!h->scroll && h->dragged, "dragging past the first tile is clamped");
+   ozone->pointer.pos = VIDEO_POS_PACK(x + 30, y);
+   *now += 16000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   CHECK(ozone_home_tile_x(h, 1) == start - 10,
+         "reversing at an edge does not require retracing the overshoot");
+   ozone_home_release(ozone, x + 30, y, MENU_INPUT_GESTURE_SWIPE_RIGHT);
+   *now += 150000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone->pointer.pos = VIDEO_POS_PACK(x - pitch, y);
+   *now += 32000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   CHECK(ozone_home_tile_x(h, 1) == start - pitch && h->dragged,
+         "portrait tiles follow the finger before release");
+   ozone->pointer.pos = VIDEO_POS_PACK(x - pitch + 20, y);
+   *now += 16000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   CHECK(ozone_home_tile_x(h, 1) == start - pitch + 20 && h->browser.velocity < 0,
+         "a reversal immediately changes direction");
+   *now += 300000;
+   ozone_home_release(ozone, x - pitch + 20, y, MENU_INPUT_GESTURE_SWIPE_LEFT);
+   CHECK(h->first == 1 && h->tile == 1 && !h->browser.tracking,
+         "a paused drag snaps once without stale momentum");
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   CHECK(h->dragged, "stopping a snap must consume the tap");
+   ozone_home_release(ozone, x, y, MENU_INPUT_GESTURE_TAP);
+   *now += 100000;
+   ozone_home_layout(ozone, ozone->last_dims);
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   *now += 40000;
+   ozone_home_release(ozone, x - pitch, y, MENU_INPUT_GESTURE_SWIPE_LEFT);
+   CHECK(h->first > 2 && h->first <= 4, "a quick flick has bounded momentum");
+   ozone->reduce_motion = true;
+   ozone_home_layout(ozone, ozone->last_dims);
+   start = h->first;
+   ozone_pointer_down(ozone, x - pitch, y, 0, NULL, NULL, 0);
+   *now += 30000;
+   ozone_home_release(ozone, x, y, MENU_INPUT_GESTURE_SWIPE_RIGHT);
+   CHECK(h->first == (unsigned)start - 1, "reduced motion skips the glide");
+   *now = saved;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_grid_scroll(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
@@ -3891,6 +3967,7 @@ int main(void)
    check_home_shortcuts(ozone);
    check_home_game_context(ozone);
    check_home_playlist_selection(ozone);
+   check_home_strip_drag(ozone);
    check_home_grid_scroll(ozone);
    check_slider_focus(ozone);
    free(ozone);

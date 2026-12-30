@@ -506,6 +506,7 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
          ? g_defaults.content_history : NULL;
    size_t i, n = pl ? MIN(playlist_size(pl), OZONE_HOME_RECENT) : 0;
    const char *active = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
+   h->browser.tracking = h->browser.scrolling = false;
    h->count = h->shortcuts = 0;
    h->press = -1;
    h->pointer_pos = ozone->pointer.pos;
@@ -681,6 +682,46 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
    }
 }
 
+/* Home and All Games are mutually exclusive. Share their gesture
+ * samples, but keep the horizontal position in tile units. */
+static void ozone_home_snap(ozone_home_t *h, float glide)
+{
+   float end = (float)(h->count - h->columns);
+   h->first = (unsigned)roundf(MAX(0.0f, MIN(end, h->scroll + glide)));
+   h->tile = MAX(h->first, MIN(h->tile, h->first + h->columns - 1));
+}
+
+static void ozone_home_drag(ozone_home_t *h, int x, int y)
+{
+   ozone_grid_t *b = &h->browser;
+   int dx = VIDEO_POS_X(h->press_pos) - x;
+   int motion = dx - b->drag_pixels;
+   retro_time_t now = menu_driver_get_current_time();
+   float dt = MAX(1000, now - b->sample_time);
+   float end = (float)(h->count - h->columns);
+   float delta, speed;
+
+   if (!b->scrolling && (abs(dx) <= MAX(4, h->pitch / 40)
+         || abs(dx) <= abs(VIDEO_POS_Y(h->press_pos) - y)))
+      return;
+
+   h->lower = false;
+   h->dragged = b->scrolling = true;
+   /* Consume even the excess at an edge so reversing responds immediately. */
+   b->drag_pixels = dx;
+   delta = MAX(-h->scroll, MIN(end - h->scroll, (float)motion / h->pitch));
+   h->scroll += delta;
+   ozone_home_snap(h, 0.0f);
+
+   /* Filter in tiles per second. A pause drains momentum and a reversal
+    * discards the old direction without delaying the finger. */
+   speed = delta * 1000000.0f / dt;
+   if (speed * b->velocity < 0 || (motion && !delta))
+      b->velocity = 0;
+   b->velocity += (speed - b->velocity) * (1.0f - expf(-dt / 40000.0f));
+   b->sample_time = now;
+}
+
 static void ozone_home_layout(ozone_handle_t *ozone, unsigned dims)
 {
    ozone_home_t *h = &ozone->home;
@@ -731,6 +772,13 @@ static void ozone_home_layout(ozone_handle_t *ozone, unsigned dims)
    if (scale > 100)
       h->top = MAX(height * 17 / 100, MIN(h->top - (h->size - base) / 3,
                h->dock_y - 3 * gap - h->size));
+   if (h->browser.tracking)
+   {
+      h->scroll = MIN(h->scroll, (float)(h->count - h->columns));
+      if (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         ozone_home_drag(h, VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos));
+      return;
+   }
    h->first = MIN(h->first, MIN(h->tile, h->count - h->columns));
    if (h->tile >= h->first + h->columns)
       h->first = h->tile + 1 - h->columns;
@@ -1387,7 +1435,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       h->dragged = true;
    if (pointer && !h->dock_press_time && ozone->pointer.type == MENU_POINTER_MOUSE
          && h->pointer_pos != ozone->pointer.pos && h->press < 0
-         && !(h->grid && h->browser.tracking))
+         && !h->browser.tracking)
       ozone_home_focus(h, ozone_home_hit(h, VIDEO_POS_X(ozone->pointer.pos),
             VIDEO_POS_Y(ozone->pointer.pos)));
    h->pointer_pos = ozone->pointer.pos;
@@ -1416,7 +1464,10 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       memset(&png_batch, 0, sizeof(png_batch));
       batch.png_batch = &png_batch;
    }
-   for (i = h->first; i < (h->grid ? h->count : h->first + h->columns); i++)
+   /* Request covers for the visible strip, including partial tiles
+    * while the row is between snap points. */
+   for (i = h->grid ? h->first : (unsigned)h->scroll;
+         i < h->count && (h->grid || i < h->scroll + h->columns); i++)
    {
       ozone_home_item_t *item = &h->tiles[i];
       if (item->id != OZ_HOME_RECENT || item->index >= playlist_size(pl))
@@ -2189,6 +2240,19 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    {
       h->browser.tracking = false;
       return 0;
+   }
+   if (!h->grid && h->browser.tracking)
+   {
+      ozone_grid_t *b = &h->browser;
+      b->tracking = false;
+      ozone_home_drag(h, x, y);
+      if (b->scrolling)
+      {
+         float glide = ozone->reduce_motion ? 0.0f : b->velocity * 0.12f;
+         ozone_home_snap(h, MAX(-2.0f, MIN(2.0f, glide)));
+         b->scrolling = false;
+         return 0;
+      }
    }
    if (h->grid && h->browser.tracking)
    {

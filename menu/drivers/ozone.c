@@ -19234,12 +19234,19 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
          && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)
    {
       ozone_grid_t *b = &ozone->home.browser;
-      b->tracking = ozone->home.grid && !b->popup
+      ozone_home_t *h = &ozone->home;
+      b->tracking = !h->grid
+            ? h->count > h->columns && h->columns && (int)y >= h->top
+               && (int)y < h->top + h->size
+            : !b->popup
             && ((int)x >= b->source_w || (int)y < b->source_y)
             && (int)y >= ozone->home.top && (int)y < b->bottom;
       b->scrolling = false;
       /* A touch that stops a glide must not launch the tile underneath. */
-      ozone->home.dragged = b->tracking && b->destination != b->position;
+      h->dragged = b->tracking && (h->grid
+            ? b->destination != b->position : h->scroll != h->first);
+      if (!h->grid && h->dragged)
+         ozone_home_snap(h, 0.0f);
       b->drag_pixels = 0;
       b->sample_time = menu_driver_get_current_time();
       if (b->tracking)
