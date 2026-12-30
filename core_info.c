@@ -887,6 +887,7 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
    if (!file)
    {
       RARCH_ERR("[Core info] Failed to write core info cache file: \"%s\".\n", write_path);
+      filestream_delete(write_path);
       return false;
    }
 
@@ -1183,11 +1184,11 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
       goto end;
 
    /* Commit: only now does the new cache replace the old one. */
-   intfstream_close(file);
+   wrote_ok = intfstream_close(file) == 0;
    free(file);
    file    = NULL;
 
-   if (filestream_rename(write_path, file_path) != 0)
+   if (!wrote_ok || filestream_rename(write_path, file_path) != 0)
    {
       filestream_delete(write_path);
       RARCH_ERR("[Core info] Failed to write core info cache file: \"%s\".\n",

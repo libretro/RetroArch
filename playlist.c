@@ -127,7 +127,9 @@ enum content_playlist_flags
    /* there, and not known to be read whole: never written */
    CNT_PLAYLIST_FLG_UNREAD = (1 << 6),
    /* unread, and the list that waited for it is still to be built */
-   CNT_PLAYLIST_FLG_UNREAD_LIST = (1 << 7)
+   CNT_PLAYLIST_FLG_UNREAD_LIST = (1 << 7),
+   /* read up to where it is damaged: set aside when it is written */
+   CNT_PLAYLIST_FLG_DAMAGED = (1 << 8)
 };
 
 struct content_playlist
@@ -171,7 +173,7 @@ struct content_playlist
     * the cache explicitly. */
    int64_t file_size;
 
-   uint8_t flags;
+   uint16_t flags;
 };
 
 enum json_ctx_flags
@@ -2310,6 +2312,45 @@ error:
 }
 
 
+/* Closes the temporary @file, whose last bytes may only be written now,
+ * and moves it into the place of the playlist if all of it was. A damaged
+ * playlist is moved aside first, as "<name>.bad": it may have entries that
+ * could not be read. */
+static bool playlist_commit(playlist_t *playlist, intfstream_t *file,
+      const char *write_path, bool ok)
+{
+   char bad_path[PATH_MAX_LENGTH];
+   const char *path = playlist->config.path;
+   bool aside       = false;
+
+   if (intfstream_close(file) != 0)
+      ok = false;
+   free(file);
+
+   if (ok && (playlist->flags & CNT_PLAYLIST_FLG_DAMAGED))
+   {
+      size_t _len = strlcpy(bad_path, path, sizeof(bad_path));
+      if (_len + STRLEN_CONST(".bad") < sizeof(bad_path))
+      {
+         strlcpy_lit(bad_path + _len, ".bad", sizeof(bad_path) - _len);
+         aside = filestream_rename(path, bad_path) == 0;
+      }
+      if (aside)
+         RARCH_WARN("[Playlist] \"%s\" is damaged, and kept as \"%s\".\n",
+               path, bad_path);
+   }
+
+   if (ok && filestream_rename(write_path, path) == 0)
+   {
+      playlist->flags &= ~CNT_PLAYLIST_FLG_DAMAGED;
+      return true;
+   }
+   if (aside)
+      filestream_rename(bad_path, path);
+   filestream_delete(write_path);
+   return false;
+}
+
 void playlist_write_runtime_file(playlist_t *playlist)
 {
    size_t i, _len;
@@ -2456,13 +2497,10 @@ void playlist_write_runtime_file(playlist_t *playlist)
    writer                    = NULL;
 
 end:
-   intfstream_close(file);
-   free(file);
-
    /* Only now does the new content replace the old one.  If anything
     * above failed, the temporary is discarded and what is on disk is
     * exactly what it was. */
-   if (wrote_ok && filestream_rename(write_path, playlist->config.path) == 0)
+   if (playlist_commit(playlist, file, write_path, wrote_ok))
    {
       /* Cleared here rather than above, because the rename is what
        * puts the data on disk: a successful write followed by a
@@ -2474,11 +2512,8 @@ end:
             playlist->config.path);
    }
    else
-   {
-      filestream_delete(write_path);
       RARCH_ERR("[Playlist] Failed to write runtime file: \"%s\".\n",
             playlist->config.path);
-   }
 }
 
 /* What one write means for the cache: a write of the cached playlist
@@ -2854,14 +2889,15 @@ static void playlist_write_json_entry(rjsonwriter_t *writer,
 static void playlist_write_old_entry(playlist_write_t *w,
       const struct playlist_entry *entry)
 {
-   intfstream_printf(w->file, "%s\n%s\n%s\n%s\n%s\n%s\n",
+   if (intfstream_printf(w->file, "%s\n%s\n%s\n%s\n%s\n%s\n",
          entry->path      ? entry->path      : "",
          entry->label     ? entry->label     : "",
          entry->core_path ? entry->core_path : "",
          entry->core_name ? entry->core_name : "",
          entry->crc32     ? entry->crc32     : "",
          entry->db_name   ? entry->db_name   : ""
-         );
+         ) < PLAYLIST_ENTRIES)
+      w->write_ok = false;
 }
 #endif
 
@@ -2933,6 +2969,8 @@ playlist_write_t *playlist_write_begin(playlist_t *playlist)
    if (!w->file)
    {
       RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n", w->write_path);
+      /* A compressed one is there when its header could not be written */
+      filestream_delete(w->write_path);
       free(w);
       return NULL;
    }
@@ -3017,13 +3055,9 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
    /* Add metadata lines
     * > We add these at the end of the file to prevent
     *   breakage if the playlist is loaded with an older
-    *   version of RetroArch.
-    * intfstream_printf reports nothing useful per call here, so the
-    * old format's success is "we reached the end without bailing" -
-    * the same guarantee it gave before, now made explicit because
-    * the temporary is only moved into place on success. */
-   if (!w->writer && w->write_ok)
-      intfstream_printf(
+    *   version of RetroArch. */
+   if (     !w->writer && w->write_ok
+         && intfstream_printf(
             w->file,
             "default_core_path = \"%s\"\n"
             "default_core_name = \"%s\"\n"
@@ -3037,7 +3071,8 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
             playlist->right_thumbnail_mode, playlist->left_thumbnail_mode,
             playlist->sort_mode,
             playlist->view_sort_mode, playlist->view_group_mode,
-            playlist->thumbnail_match_mode);
+            playlist->thumbnail_match_mode) <= 0)
+      w->write_ok = false;
 #endif
    if (w->writer)
    {
@@ -3057,13 +3092,10 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
       w->writer = NULL;
    }
 
-   intfstream_close(w->file);
-   free(w->file);
-
    /* Only now does the new content replace the old one.  If anything
     * above failed, the temporary is discarded and the playlist on disk
     * is exactly what it was. */
-   if (w->write_ok && filestream_rename(w->write_path, playlist->config.path) == 0)
+   if (playlist_commit(playlist, w->file, w->write_path, w->write_ok))
    {
       /* These three are the whole reason this function runs at all:
        * the early return above skips the write unless the dirty bit
@@ -3093,11 +3125,8 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
       committed = true;
    }
    else
-   {
-      filestream_delete(w->write_path);
       RARCH_ERR("[Playlist] Failed to write to file: \"%s\".\n",
             playlist->config.path);
-   }
    free(w);
    return committed;
 }
@@ -4121,6 +4150,7 @@ stopped:
          }
          else
          {
+            playlist->flags |= CNT_PLAYLIST_FLG_DAMAGED;
             RARCH_WARN("[Playlist] Error parsing chunk:\n---snip---\n%.*s\n---snip---\n",
                   rjson_get_source_context_len(parser),
                   rjson_get_source_context_buf(parser));

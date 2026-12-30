@@ -377,6 +377,32 @@ static void lane_json_truncated(void)
    CHECK(e && streq(e->path, "/games/snes/Game One.sfc")
          && streq(e->label, "Game One"),
          "truncated: entry 0 contents");
+   {
+      /* What could not be read is not lost with the next write */
+      long len, bad_len;
+      char bad_path[520];
+      char *doc, *bad;
+      struct playlist_entry entry = {0};
+      entry.path      = (char*)"/games/new.bin";
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      snprintf(bad_path, sizeof(bad_path), "%s.bad", path);
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      bad = slurp(bad_path, &bad_len);
+      CHECK(bad && streq(bad, json_truncated), "truncated: kept beside it");
+      free(bad);
+      /* one that is whole now is not kept again */
+      remove(bad_path);
+      entry.path      = (char*)"/games/new2.bin";
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(!path_is_valid(bad_path), "truncated: kept once");
+      doc = slurp(path, &len);
+      CHECK(doc && strstr(doc, "new.bin") && strstr(doc, "new2.bin")
+            && strstr(doc, "Game One"), "truncated: written with the rest");
+      free(doc);
+   }
    playlist_free(pl);
    if (failures == had)
       fprintf(stderr, "[pass] json truncated lane\n");
@@ -1747,6 +1773,66 @@ static void lane_share_legacy_end(const char *path,
    playlist_free(pl);
    check_original_bytes(path, old_format, sizeof(old_format) - 1,
          "share legacy unknown size");
+}
+
+static int RETRO_CALLCONV full_disk_close(struct retro_vfs_file_handle *f)
+{
+   retro_vfs_file_close_impl((libretro_vfs_implementation_file*)f);
+   return -1;
+}
+
+/* A full disk may only say so at the close: what is there stays, and the
+ * change is written once there is room */
+static void lane_full_disk(void)
+{
+   unsigned had = failures;
+   unsigned format;
+   for (format = 0; format < 3; format++)
+   {
+      long len, was;
+      char path[512], tmp[520];
+      char *a, *b;
+      playlist_t *pl;
+      playlist_config_t config;
+      struct playlist_entry entry = {0};
+
+      snprintf(path, sizeof(path), "%s/full%u.lpl", fixture_dir, format);
+      snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+      config_defaults(&config, path);
+      config.old_format = format == 1;
+#ifdef HAVE_COMPRESSION
+      config.compress   = format == 2;
+#endif
+      entry.path        = (char*)"/games/one.bin";
+      entry.core_path   = (char*)"DETECT";
+      entry.core_name   = (char*)"DETECT";
+      pl = playlist_init(&config);
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      a  = slurp(path, &was);
+      entry.path        = (char*)"/games/two.bin";
+      playlist_push(pl, &entry);
+
+      saf_vfs_install();
+      saf_vfs.close     = full_disk_close;
+      filestream_vfs_init(&saf_vfs_info);
+      playlist_write_file(pl);
+      saf_vfs_remove();
+      b  = slurp(path, &len);
+      CHECK(a && b && was == len && !memcmp(a, b, (size_t)len),
+            "full disk, format %u: the file is as it was", format);
+      CHECK(!path_is_valid(tmp), "full disk, format %u: nothing left", format);
+      free(b);
+
+      playlist_write_file(pl);
+      playlist_free(pl);
+      pl = playlist_init(&config);
+      CHECK(playlist_size(pl) == 2, "full disk, format %u: written later", format);
+      playlist_free(pl);
+      free(a);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] full disk lane\n");
 }
 
 #ifdef HAVE_COMPRESSION
@@ -4025,6 +4111,7 @@ int main(int argc, char *argv[])
    lane_capacity();
    lane_old_format_settings();
    lane_entry_slot();
+   lane_full_disk();
    lane_portable_read();
    lane_budgeted_json();
    lane_budgeted_old_format();
