@@ -12896,6 +12896,14 @@ static int ozone_menu_entry_action(
          else if (ozone->depth == 2 && !playlist_init_cached_pending())
             return ozone_home_manager_ready(ozone);
       }
+      else if (ozone->home.return_count && action != MENU_ACTION_NOOP
+            && ozone->depth == 1 && !settings->uints.menu_ozone_main_menu_layout
+            && ozone->categories_selection_ptr == ozone->home.pending_tab)
+      {
+         /* Consume the interruption before it reaches the hidden playlist. */
+         ozone_home_restore_game(ozone);
+         return 0;
+      }
       else if (action != MENU_ACTION_NOOP || ozone->depth != 1
             || ozone->categories_selection_ptr != ozone->home.pending_tab
             || ozone->more_open || settings->uints.menu_ozone_main_menu_layout)

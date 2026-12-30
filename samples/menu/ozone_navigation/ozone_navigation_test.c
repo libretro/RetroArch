@@ -3377,7 +3377,13 @@ static void check_home_game_context(ozone_handle_t *ozone)
       CHECK(!h->active && !h->context.count && h->return_count == 5,
             "Native game details keep the Home panel suspended");
       ozone->depth = 1;
-      ozone_home_restore_game(ozone);
+      h->pending_path = strdup("Test.rom");
+      h->pending_action = MENU_ENUM_LABEL_INFORMATION;
+      {
+         struct menu_row_view pending_entry = {0};
+         ozone_menu_entry_action(ozone, &pending_entry, 0, MENU_ACTION_CANCEL);
+      }
+      CHECK(!h->pending_path, "Back cancels the pending game lookup");
       CHECK(h->active && h->grid && h->browser.filter && !h->return_count
             && h->context.count == 5 && h->context.selection == 3,
             "Back restores the selected game action over Favorites");

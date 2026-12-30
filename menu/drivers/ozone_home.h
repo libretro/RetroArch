@@ -1365,11 +1365,7 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
       if (!ret && (id == OZ_HOME_RECENT || id == OZ_HOME_RESUME))
          ret = ozone_home_native_action(ozone, action);
       if (ozone->home.return_count)
-      {
-         if (ozone->depth > 2)
-            ozone->home.return_depth = 3;
          ozone_home_restore_game(ozone);
-      }
       return ret;
    }
 }
@@ -1520,7 +1516,9 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
    if (id == OZ_HOME_RECENT && h->context.count && action != MENU_ENUM_LABEL_RUN)
    {
       h->return_count = h->context.count;
-      h->return_depth = 2;
+      /* Only Show More exposes the native list. Other actions may
+       * finish immediately without pushing a child screen. */
+      h->return_depth = action == MSG_UNKNOWN ? 2 : 3;
       h->context.count = 0;
    }
    else
