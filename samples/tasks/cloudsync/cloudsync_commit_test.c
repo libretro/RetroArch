@@ -4382,7 +4382,7 @@ static void lost_with_unlisted_lanes(void)
       {
          effects_only = true;
          next_sync("one of three found empty, all lost, keep server", 2);
-         CHECK(!*sent && !*deleted && fetches == 2);
+         CHECK(!*sent && !*deleted && fetches == 3 && strstr(title, "failures"));
          next_sync("one of three found empty, keep server, next", 0);
          CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "Cloud Sync finished"));
          effects_only = false;
@@ -4541,6 +4541,95 @@ static void begun_anew_unlisted_lanes(void)
    served = newer;
    go_on("back as it was, unlisted, next", 0);
    CHECK(!*sent && !*deleted && fetches == 1 && holds(path, "two"));
+   effects_only = false;
+   afresh();
+}
+
+/* Keep Server brings back what the server has of it, and lists it again */
+static void keep_server_unlisted_lanes(void)
+{
+   static const struct entry b_one[]    = { { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct entry a_none[]   = { { "saves/a.srm", NONE },
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE }, { NULL, NULL } };
+   static const struct stored files[][5] = {
+#define BCD { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" }
+      { BCD, { NULL, NULL } },
+      { { "saves/a.srm", "" }, BCD, { NULL, NULL } },
+      { { "saves/a.srm", NULL }, BCD, { NULL, NULL } },
+      { { "saves/a.srm", "new" }, BCD, { NULL, NULL } } };
+#undef BCD
+   static const struct stored empties[] = { { "saves/a.srm", "" }, { "saves/b.srm", "" },
+      { "saves/c.srm", "" }, { "saves/d.srm", "" }, { NULL, NULL } };
+   static const struct stored bare[]    = { { NULL, NULL } };
+   char path[160], path_d[160];
+   int  i;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   snprintf(path_d, sizeof(path_d), "%s/disk/d.srm", directory);
+
+   for (i = 0; i < 2; i++)
+   {
+      const struct entry *lists = i ? b_one : no_rows;
+      lose_unlisted(lists, four);
+      effects_only = false;
+      WANT(four, four, false);
+      diff("unlisted, lost, keep server", lists, NULL, 2);
+      CHECK(!*sent && !*deleted && fetches == 4 && manifest_writes == 1);
+      CHECK(holds(path, "one") && holds(path_d, "one") && !strcmp(title, "Cloud Sync finished"));
+      next_sync("unlisted, lost, keep server, next", 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "Cloud Sync finished"));
+   }
+
+   /* None there any more, or an empty one: said once, neither listed nor
+    * asked for again. No answer: held until there is one. Another's: taken. */
+   for (i = 0; i < 4; i++)
+   {
+      lose_unlisted(no_rows, four);
+      served = files[i];
+      diff("unlisted, lost, not all there, keep server", no_rows, NULL, 2);
+      CHECK(!*sent && !*deleted && fetches == 4 && holds(path_d, "one"));
+      CHECK(!strcmp(title, i < 3 ? "Cloud Sync finished with failures" : "Cloud Sync finished"));
+      CHECK(i < 3 ? !path_is_valid(path) : holds(path, "new"));
+      CHECK(wrote_server && (cloud_manifest_find(wrote_server, "saves/a.srm") != NULL) == (i == 3));
+      go_on("unlisted, lost, not all there, next", 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      CHECK(!strcmp(title, i == 2 ? "gone: saves" : "Cloud Sync finished"));
+      served = four_ones;
+      go_on("unlisted, lost, not all there, keep server again", 2);
+      CHECK(!*sent && !*deleted && fetches == (i == 2 ? 1u : 0u));
+      CHECK(!strcmp(title, "Cloud Sync finished"));
+      if (i == 2)
+         CHECK(holds(path, "one"));
+   }
+   for (i = 0; i < 4; i++)
+   {
+      lose_unlisted(no_rows, four);
+      served      = i & 1 ? empties : bare;
+      destructive = (i & 2) != 0;
+      diff("unlisted, lost, none there, keep server", no_rows, NULL, 2);
+      CHECK(!*sent && !*deleted && fetches == 4 && !path_is_valid(path));
+      CHECK(!strcmp(title, "Cloud Sync finished with failures"));
+      go_on("unlisted, lost, none there, next", 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "Cloud Sync finished"));
+      CHECK(!wrote_server || !wrote_server->size);
+   }
+
+   /* No save was lost of one that was empty here too */
+   lose_unlisted(no_rows, a_none);
+   served = files[1];
+   diff("unlisted, lost, was empty, keep server", no_rows, NULL, 2);
+   CHECK(!path_is_valid(path) && fetches == 4 && !strcmp(title, "Cloud Sync finished"));
+
+   /* The running content's is left for later */
+   lose_unlisted(no_rows, four);
+   pathname_conform_slashes_to_os(path);
+   live_path = path;
+   diff("unlisted, lost, one in use, keep server", no_rows, NULL, 2);
+   CHECK(fetches == 3 && !path_is_valid(path) && !*sent && !*deleted);
+   live_path = NULL;
+   go_on("unlisted, lost, one in use, next", 0);
+   CHECK(!*deleted && !strcmp(title, "gone: saves"));
+   go_on("unlisted, lost, one in use, keep server again", 2);
+   CHECK(fetches == 1 && holds(path, "one") && !strcmp(title, "Cloud Sync finished"));
    effects_only = false;
    afresh();
 }
@@ -6317,6 +6406,7 @@ int main(void)
    lost_with_unlisted_lanes();
    not_lost_with_unlisted_lanes();
    begun_anew_unlisted_lanes();
+   keep_server_unlisted_lanes();
    listed_whole_empty_there_lanes();
    look_lanes();
    full_disk_lanes();
