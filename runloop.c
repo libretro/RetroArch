@@ -8277,9 +8277,9 @@ bool core_options_remove_override(bool game_specific)
 
    /* Sanity check 2 - can only remove an override
     * if the specified type is currently active */
-   if (      game_specific
-         && !(runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE)
-      )
+   if (!(runloop_st->flags & (game_specific
+               ? RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+               : RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE)))
       goto error;
 
    /* Get current options file path */
@@ -8290,8 +8290,15 @@ bool core_options_remove_override(bool game_specific)
    /* Remove current options file, if required */
    if (path_is_valid(current_options_path))
       filestream_delete(current_options_path);
+
+   /* An option that the 'parent' file does not have is at its default
+    * there. What it was here is not to be saved as the core's. */
    for (i = 0; i < coreopts->size; i++)
+   {
+      coreopts->opts[i].index       = coreopts->opts[i].default_index;
       coreopts->opts[i].saved_index = coreopts->opts[i].default_index;
+   }
+   coreopts->updated = true;
 
    /* Reload any existing 'parent' options file
     * > If we have removed a game-specific config,
@@ -8366,12 +8373,15 @@ bool core_options_remove_override(bool game_specific)
          }
       }
 
-      coreopts->updated = true;
+   }
+   /* The object that goes with a file yet to be made: the one there is
+    * can be of the file that was removed */
+   else
+      conf = config_file_new_alloc();
 
 #ifdef HAVE_CHEEVOS
-      rcheevos_validate_config_settings();
+   rcheevos_validate_config_settings();
 #endif
-   }
 
    /* Update runloop status */
    if (folder_options_active)
