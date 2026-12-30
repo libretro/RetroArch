@@ -6,10 +6,11 @@ here = pathlib.Path(__file__).resolve().parent
 source = (here.parents[2] / 'gfx/drivers/d3d12.c').read_text()
 masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                 lambda m: ' ' * len(m[0]), source, flags=re.S)
-parts = [re.search(r'^#define D3D12_SAMPLER_BANK .*$', source, re.M)[0]]
-for name in ('d3d12_retired_release', 'd3d12_retired_tick',
+parts = [re.search(r'^#define D3D12_SAMPLER_TABLES .*$', source, re.M)[0]]
+for name in ('d3d12_retired_release', 'd3d12_retired_read',
+             'd3d12_retired_tick',
              'd3d12_retired_flush', 'd3d12_retired_push',
-             'd3d12_shader_preset_let_go', 'd3d12_shader_preset_drop'):
+             'd3d12_views_free_chains', 'd3d12_shader_preset_let_go', 'd3d12_shader_preset_drop'):
     match = re.search(r'^static (?:bool|void) ' + name + r'\([^;{]*\)\n\{',
                       source, re.M)
     end = match.end()

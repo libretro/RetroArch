@@ -46,7 +46,7 @@ typedef struct
    {
       d3d12_descriptor_heap_t rtv_heap, srv_heap, sampler_heap;
       D3D12_CPU_DESCRIPTOR_HANDLE pass_tables_alt;
-      unsigned sampler_bank;
+      unsigned sampler_base;
    } desc;
    struct { int renderTargets[2]; } chain;
    struct { pass_t pass[GFX_MAX_SHADERS]; } filter;
@@ -156,17 +156,16 @@ int main(void)
    for (i = 0; i < GFX_MAX_SHADERS; i++)
       install_deferred(&d3d12, i);
    check(&d3d12, "deferred install", GFX_MAX_SHADERS, 0);
-   /* One that takes over from a preset the GPU still draws with has the
-    * other bank: no sampler table of the first's passes, nor one of the
-    * upper half, which sample nearest */
-   assert(D3D12_SAMPLER_BANK * 2 <= GFX_MAX_SHADERS / 2);
+   /* One that takes over from a preset the GPU still draws with has
+    * tables past that one's, and none of the upper half, which sample
+    * nearest */
+   assert(D3D12_SAMPLER_TABLES <= GFX_MAX_SHADERS / 2);
    memset(d3d12.filter.pass, 0, sizeof(d3d12.filter.pass));
-   d3d12.desc.sampler_bank = 1;
-   for (i = 0; i < D3D12_SAMPLER_BANK; i++)
+   d3d12.desc.sampler_base = 5;
+   for (i = 0; i < D3D12_SAMPLER_TABLES - 5; i++)
       install_deferred(&d3d12, i);
-   check(&d3d12, "deferred install, second bank", D3D12_SAMPLER_BANK,
-         D3D12_SAMPLER_BANK);
-   d3d12.desc.sampler_bank = 0;
+   check(&d3d12, "deferred install, further on", D3D12_SAMPLER_TABLES - 5, 5);
+   d3d12.desc.sampler_base = 0;
    memset(d3d12.filter.pass, 0, sizeof(d3d12.filter.pass));
    for (i = 0; i < GFX_MAX_SHADERS; i++)
       install_set_shader(&d3d12, i);

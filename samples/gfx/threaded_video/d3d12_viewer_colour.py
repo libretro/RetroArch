@@ -230,7 +230,12 @@ struct fence_vtbl { UINT64 (*GetCompletedValue)(fence_t *); };
 struct fence { struct fence_vtbl *lpVtbl; };
 /* A screen's preset, as the main thread frees it */
 struct own_preset { int slot, gen; bool freed; };
-typedef struct d3d12_filter_chain { struct own_preset *lent; } d3d12_filter_chain_t;
+typedef struct d3d12_filter_chain
+{
+   struct own_preset *lent;
+   const void *shader_preset;
+   bool whole;
+} d3d12_filter_chain_t;
 @@RETIRED@@
 typedef struct
 {
@@ -368,7 +373,8 @@ def shared(signature):
 for placeholder, text in (
         ("@@RETIRED@@", struct("struct d3d12_retired")),
         ("@@RING@@", "".join(function(s) for s in (
-            "static void d3d12_retired_release(", "static void d3d12_retired_tick(",
+            "static void d3d12_retired_release(", "static bool d3d12_retired_read(",
+            "static void d3d12_retired_tick(",
             "static bool d3d12_retired_push("))),
         ("@@OWN_RETIRE@@", function("static bool d3d12_own_retire(")),
         ("@@OWN_RETIRE_DEFINE@@", re.search(r"^#define VV_OWN_RETIRE\(.*$", source, re.M)[0]),

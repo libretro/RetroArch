@@ -250,9 +250,9 @@ typedef ID3D12InfoQueue*                          D3D12InfoQueue;
  * unless Driver Pacing releases the frames, whose sleep keeps the
  * queue short in its place: then two. */
 #define D3D12_FRAMES 2
-/* A quarter of the passes' sampler tables: the upper half samples
- * nearest (d3d12_chain_bind_pass) */
-#define D3D12_SAMPLER_BANK (GFX_MAX_SHADERS / 4)
+/* The sampler tables presets take theirs from: as many above them
+ * sample nearest (d3d12_chain_bind_pass) */
+#define D3D12_SAMPLER_TABLES (GFX_MAX_SHADERS / 2)
 /* A constant buffer's slots lie this far apart: root views take
  * 256-byte aligned addresses */
 #define D3D12_CB_STRIDE(size) (((UINT)(size) + 255u) & ~255u)
@@ -891,12 +891,11 @@ typedef struct
       d3d12_descriptor_heap_t sampler_heap;
       /* The shader passes' second texture tables (D3D12_FRAMES) */
       D3D12_CPU_DESCRIPTOR_HANDLE pass_tables_alt;
-      /* The main chain's sampler tables start D3D12_SAMPLER_BANK passes
-       * times @bank into the heap: one that takes over while the last
-       * one's are still read has the other bank. When each was let go,
-       * by the fence, 0 for one that is free. */
-      unsigned                sampler_bank;
-      UINT64                  sampler_fence[2];
+      /* The table of the main chain's first pass, the others' after it:
+       * a preset that takes over while the last one's are still read has
+       * others. When each was last let go, by the fence. */
+      unsigned                sampler_base;
+      UINT64                  sampler_fence[D3D12_SAMPLER_TABLES];
    } desc;
 
    struct
@@ -2095,6 +2094,20 @@ static void d3d12_retired_release(d3d12_video_t *d3d12,
       r->object->lpVtbl->Release(r->object);
 }
 
+/* Whether retired @i is a main chain whose preset, or lookup textures,
+ * another that is retired still has: a view's, which goes first */
+static bool d3d12_retired_read(const d3d12_video_t *d3d12, unsigned i)
+{
+   unsigned j;
+   const d3d12_filter_chain_t *c = d3d12->retired[i].chain;
+   if (c && c->whole)
+      for (j = 0; j < d3d12->retired_count; j++)
+         if (     j != i && d3d12->retired[j].chain
+               && d3d12->retired[j].chain->shader_preset == c->shader_preset)
+            return true;
+   return false;
+}
+
 /* Releases what the fence has passed. Each leaves the ring before it is
  * released, which may retire more (a template's LUTs). */
 static void d3d12_retired_tick(d3d12_video_t *d3d12)
@@ -2107,24 +2120,40 @@ static void d3d12_retired_tick(d3d12_video_t *d3d12)
    done = d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence);
    for (i = 0; i < d3d12->retired_count; )
    {
-      if (done >= d3d12->retired[i].fence)
+      if (     done >= d3d12->retired[i].fence
+            && !d3d12_retired_read(d3d12, i))
       {
          struct d3d12_retired r = d3d12->retired[i];
          d3d12->retired[i]      = d3d12->retired[--d3d12->retired_count];
          d3d12_retired_release(d3d12, &r);
+         /* it may have been the last to read one that was passed over */
+         if (r.chain)
+            i = 0;
       }
       else
          i++;
    }
 }
 
-/* After a queue drain: everything retired is past */
-static void d3d12_retired_flush(d3d12_video_t *d3d12)
+/* After a queue drain: everything retired is past, or with @chains the
+ * chains alone. Views' read a main chain's preset, retired or not, and
+ * go before it does. */
+static void d3d12_retired_flush(d3d12_video_t *d3d12, bool chains)
 {
    unsigned i;
-   for (i = 0; i < d3d12->retired_count; i++)
-      d3d12_retired_release(d3d12, &d3d12->retired[i]);
-   d3d12->retired_count = 0;
+   for (i = 0; i < d3d12->retired_count; )
+   {
+      if (     (d3d12->retired[i].chain || !chains)
+            && !d3d12_retired_read(d3d12, i))
+      {
+         struct d3d12_retired r = d3d12->retired[i];
+         d3d12->retired[i]      = d3d12->retired[--d3d12->retired_count];
+         d3d12_retired_release(d3d12, &r);
+         i = 0;
+      }
+      else
+         i++;
+   }
 }
 
 /* Lets @texture or @object go behind the fence value @fence; without
@@ -2167,21 +2196,6 @@ static void d3d12_retire(d3d12_video_t *d3d12,
    if (d3d12->queue.handle && d3d12->queue.fence)
       d3d12_queue_drain(d3d12);
    d3d12_retired_release(d3d12, &r);
-}
-
-/* Views' chains retired behind the fence read the preset: after a
- * queue drain they go before it does. */
-static void d3d12_retired_drop_chains(d3d12_video_t *d3d12)
-{
-   unsigned i, kept;
-   for (i = 0, kept = 0; i < d3d12->retired_count; i++)
-   {
-      if (d3d12->retired[i].chain)
-         d3d12_retired_release(d3d12, &d3d12->retired[i]);
-      else
-         d3d12->retired[kept++] = d3d12->retired[i];
-   }
-   d3d12->retired_count = kept;
 }
 
 static DXGI_FORMAT d3d12_get_closest_match(D3D12Device device, D3D12_FEATURE_DATA_FORMAT_SUPPORT* desired)
@@ -5375,7 +5389,7 @@ static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
    if (!d3d12->filter.shader_preset)
       return;
    /* The views' chains read its preset; every caller has drained */
-   d3d12_retired_drop_chains(d3d12);
+   d3d12_retired_flush(d3d12, true);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       if (d3d12->views.chains.preset[i])
@@ -5439,23 +5453,35 @@ static void d3d12_init_pipeline(
    d3d12_create_pipeline(device, desc, out);
 }
 
+static void d3d12_views_free_chains(d3d12_video_t *d3d12, unsigned first);
+
 /* The main chain and its preset let go behind the fence, with nothing
- * waited for. False, untouched, where a chain made from it still reads
- * the preset, or it can't be remembered. */
+ * waited for, and the views' and the media viewer's made from it. False
+ * where one can't be remembered: it is still there, and reads the
+ * preset. */
 static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
 {
-   unsigned i;
+   unsigned i, passes;
    struct d3d12_retired r;
    d3d12_filter_chain_t *c   = &d3d12->filter;
    d3d12_filter_chain_t *old;
-   if (!c->shader_preset || d3d12->media_shader_chain)
+   if (!c->shader_preset)
       return false;
+   r.texture           = NULL;
+   r.object            = NULL;
+   r.fence             = d3d12->queue.fenceValue + 1;
+   r.slot              = 0;
+   r.gen               = 0;
+   d3d12_views_free_chains(d3d12, 0);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (d3d12->views.chains.preset[i])
          return false;
-   for (i = 0; i < d3d12->retired_count; i++)
-      if (d3d12->retired[i].chain)
+   if ((r.chain = d3d12->media_shader_chain))
+   {
+      if (!d3d12_retired_push(d3d12, &r))
          return false;
+      d3d12->media_shader_chain = NULL;
+   }
    if (!(old = (d3d12_filter_chain_t*)malloc(sizeof(*old))))
       return false;
    memcpy(old, c, sizeof(*old));
@@ -5467,20 +5493,15 @@ static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
    old->tables.ptr     = 0;
    old->sensor_readers = 0;
    old->whole          = true;
-   r.texture           = NULL;
-   r.object            = NULL;
    r.chain             = old;
-   r.fence             = d3d12->queue.fenceValue + 1;
-   r.slot              = 0;
-   r.gen               = 0;
    if (!d3d12_retired_push(d3d12, &r))
    {
       free(old);
       return false;
    }
-   d3d12->desc.sampler_fence[d3d12->desc.sampler_bank]    = r.fence;
-   if (c->shader_preset->passes > D3D12_SAMPLER_BANK)
-      d3d12->desc.sampler_fence[!d3d12->desc.sampler_bank] = r.fence;
+   passes              = MIN(c->shader_preset->passes, D3D12_SAMPLER_TABLES);
+   for (i = 0; i < passes; i++)
+      d3d12->desc.sampler_fence[d3d12->desc.sampler_base + i] = r.fence;
    /* as d3d12_chain_free() leaves it */
    memset(c->pass, 0, sizeof(c->pass));
    memset(&c->history[1], 0,
@@ -5505,27 +5526,26 @@ static void d3d12_shader_preset_drop(d3d12_video_t *d3d12, unsigned passes)
    if (gone && !passes)
       return;
    if (     gone
-         && passes <= D3D12_SAMPLER_BANK
          && d3d12->desc.pass_tables_alt.ptr
          && d3d12->queue.fence)
    {
-      unsigned i;
-      UINT64 done = d3d12->queue.fence->lpVtbl->GetCompletedValue(
+      unsigned i, run;
+      /* one with more passes has all of them, and those above */
+      unsigned want = MIN(passes, D3D12_SAMPLER_TABLES);
+      UINT64 done   = d3d12->queue.fence->lpVtbl->GetCompletedValue(
             d3d12->queue.fence);
-      for (i = 0; i < 2; i++)
+      for (i = 0, run = 0; i < D3D12_SAMPLER_TABLES; i++)
       {
-         unsigned bank = d3d12->desc.sampler_bank ^ i;
-         if (done < d3d12->desc.sampler_fence[bank])
+         run = done < d3d12->desc.sampler_fence[i] ? 0 : run + 1;
+         if (run < want)
             continue;
-         d3d12->desc.sampler_bank = bank;
+         d3d12->desc.sampler_base = i + 1 - want;
          return;
       }
    }
    d3d12_queue_drain(d3d12);
    d3d12_free_shader_preset(d3d12);
-   d3d12->desc.sampler_bank     = 0;
-   d3d12->desc.sampler_fence[0] = 0;
-   d3d12->desc.sampler_fence[1] = 0;
+   d3d12->desc.sampler_base = 0;
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D12 ---- */
@@ -6442,7 +6462,7 @@ static bool d3d12_shader_load_step(void *data,
             i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
          d3d12->filter.pass[i].samplers.ptr =
             d3d12->desc.sampler_heap.gpu.ptr +
-            (d3d12->desc.sampler_bank * D3D12_SAMPLER_BANK + i)
+            (d3d12->desc.sampler_base + i)
             * SLANG_NUM_BINDINGS * d3d12->desc.sampler_heap.stride;
          d3d12->filter.pass[i].textures_alt.ptr =
             d3d12->desc.pass_tables_alt.ptr
@@ -6494,9 +6514,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    {
       d3d12_queue_drain(d3d12);
       d3d12_free_shader_preset(d3d12);
-      d3d12->desc.sampler_bank     = 0;
-      d3d12->desc.sampler_fence[0] = 0;
-      d3d12->desc.sampler_fence[1] = 0;
+      d3d12->desc.sampler_base = 0;
    }
    d3d12->upload.held.held_src = NULL;
 
@@ -7334,7 +7352,7 @@ static void d3d12_gfx_free(void* data)
 #endif
    for (i = 0; i < D3D12_FRAME_MEM_MAX; i++)
       d3d12_frame_mem_free(d3d12, (uintptr_t)i + 1);
-   d3d12_retired_flush(d3d12);
+   d3d12_retired_flush(d3d12, false);
    free(d3d12->retired);
    d3d12->retired     = NULL;
    d3d12->retired_cap = 0;
