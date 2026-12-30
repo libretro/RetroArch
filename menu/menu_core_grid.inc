@@ -555,9 +555,17 @@ static void core_grid_icon_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    }
 }
 
+enum core_grid_label_kind
+{
+   CORE_GRID_CENTER,
+   CORE_GRID_TITLE,
+   CORE_GRID_NAME,
+   CORE_GRID_DETAIL
+};
+
 static void core_grid_fit_label(void *ctx, unsigned dims,
       menu_grid_label_t label, int x, int y, int width, int height,
-      const char *str, uint32_t color, bool software, bool centered)
+      const char *str, uint32_t color, bool software, enum core_grid_label_kind kind)
 {
    if (software)
    {
@@ -568,6 +576,8 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
    else
    {
       font_data_t *font = ((struct grid_gpu_ctx*)ctx)->font;
+      bool centered = kind == CORE_GRID_CENTER || kind == CORE_GRID_TITLE;
+      char clipped[MENU_LABEL_MAX_LENGTH];
       float scale;
       size_t len;
       int measured;
@@ -576,6 +586,69 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
       scale = MIN(1.0f, height * 0.88f / font->metrics.height);
       len = strlen(str);
       measured = font_driver_get_message_width(font, str, len, scale);
+#ifdef HAVE_MATERIALUI
+      if (kind == CORE_GRID_TITLE && measured > width)
+      {
+         gfx_animation_ctx_ticker_smooth_t ticker = {0};
+         unsigned offset = 0;
+         ticker.idx = anim_get_ptr()->ticker_pixel_idx;
+         ticker.font = font;
+         ticker.font_scale = scale;
+         ticker.field_width = width;
+         ticker.type_enum = (enum gfx_animation_ticker_type)config_get_ptr()->uints.menu_ticker_type;
+         ticker.selected = true;
+         ticker.spacer = TICKER_SPACER_DEFAULT;
+         ticker.x_offset = &offset;
+         ticker.src_str = str;
+         ticker.dst_str = clipped;
+         ticker.dst_str_len = sizeof(clipped);
+         gfx_animation_ticker_smooth_view(&ticker, &str);
+         gfx_display_draw_text_len(font, str, strlen(str), x - width / 2 + (int)offset,
+               y + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
+               dims, (color << 8) | 255, TEXT_ALIGN_LEFT, scale, false, 0, false);
+         return;
+      }
+#endif
+      /* Only core list rows are left aligned. Keep their type legible
+       * and retain the trailing core identifier on multi-system names. */
+      if (measured > width && !centered && string_is_equal(menu_driver_ident(), "glui"))
+      {
+         const char *suffix = kind == CORE_GRID_NAME && len && str[len - 1] == ')' ? strrchr(str, '(') : NULL;
+         size_t tail = 0;
+         int space = width - font_driver_get_message_width(font, "...", 3, scale);
+         if (suffix && suffix > str && suffix[-1] == ' ')
+         {
+            size_t bytes = len - (size_t)(suffix - str) + 1;
+            int pixels = font_driver_get_message_width(font, suffix - 1, bytes, scale);
+            if (pixels < space && bytes < sizeof(clipped) - 4)
+            {
+               tail = bytes;
+               space -= pixels;
+            }
+         }
+         len = menu_tile_fit(font, str, MIN(len - tail, sizeof(clipped) - tail - 4),
+               MAX(0, space), scale);
+         /* On narrow screens prefer the core name to a fragment of
+          * the vendor name. The footer still has the full title. */
+         if (tail > 3 && space < width / 2)
+         {
+            len = tail - 3;
+            memcpy(clipped, suffix + 1, len);
+         }
+         else
+         {
+            while (len && str[len - 1] == ' ')
+               len--;
+            memcpy(clipped, str, len);
+            memcpy(clipped + len, "...", 3);
+            if (tail)
+               memcpy(clipped + len + 3, suffix - 1, tail);
+            len += 3 + tail;
+         }
+         clipped[len] = '\0';
+         str = clipped;
+         measured = font_driver_get_message_width(font, str, len, scale);
+      }
       if (measured > width)
          scale *= (float)width / measured;
       gfx_display_draw_text_len(font, str, len, centered ? x : x - width / 2,
@@ -630,7 +703,7 @@ static void core_grid_list_row(void *ctx, unsigned dims,
    struct menu_row_view entry;
    char value[NAME_MAX_LENGTH];
    char details[MENU_LABEL_MAX_LENGTH];
-   char text[256];
+   char text[MENU_LABEL_MAX_LENGTH];
    char *line = NULL;
    uint32_t hint = color;
    int h = MAX(12, material ? side * 2 / 5 : side / 3);
@@ -672,14 +745,14 @@ static void core_grid_list_row(void *ctx, unsigned dims,
    }
    core_grid_fit_label(ctx, dims, label, x, !*entry.sublabel ? center
          : y + (material && !line ? side / 3 : side / 5),
-         available, h, name, color, software, false);
+         available, h, name, color, software, CORE_GRID_NAME);
    if (*entry.sublabel)
    {
       core_grid_fit_label(ctx, dims, label, x, material && !line ? y + side * 2 / 3 : center,
-            available, detail_height, text, hint, software, false);
+            available, detail_height, text, hint, software, CORE_GRID_DETAIL);
       if (line)
          core_grid_fit_label(ctx, dims, label, x, y + side * 4 / 5,
-               available, detail_height, line, hint, software, false);
+               available, detail_height, line, hint, software, CORE_GRID_DETAIL);
    }
    if (*entry.value)
    {
@@ -749,7 +822,7 @@ static void core_grid_material_header(void *ctx, unsigned dims,
       else
          core_grid_fit_label(ctx, dims, label, x, bar / 2, button, button,
                i ? "/" : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
-               color, false, true);
+               color, false, CORE_GRID_CENTER);
    }
    if (empty)
       return;
@@ -844,9 +917,9 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
                : MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST), sizeof(title));
       menu_entries_search_append_terms_string(title, sizeof(title));
       core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
-            g.width * 2 / 3, bar, title, ink, software, true);
+            g.width * 2 / 3, bar, title, ink, software, CORE_GRID_CENTER);
       core_grid_fit_label(ctx, dims, label, g.width / 2, g.height / 2,
-            g.width - 8, bar, rows->list[0].path, text_color, software, true);
+            g.width - 8, bar, rows->list[0].path, text_color, software, CORE_GRID_CENTER);
       return true;
    }
    if (!material && list && !selection)
@@ -854,7 +927,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    if (category)
    {
       core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
-            g.width * 2 / 3, bar, category, ink, software, true);
+            g.width * 2 / 3, bar, category, ink, software, CORE_GRID_CENTER);
    }
    else if (!material)
    {
@@ -969,12 +1042,13 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          core_grid_wrap_label(ctx, dims, label, x + side / 2, y, side, short_name, text_color);
       else
          core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
-               material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, true);
+               material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, CORE_GRID_CENTER);
    }
    if (clip)
       clip->disp->dispctx->scissor_end(clip->userdata, dims);
    core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2, g.width - 8, bar,
          list && rows->list[selection].alt ? rows->list[selection].alt
-               : rows->list[selection].path, text_color, software, true);
+               : rows->list[selection].path, text_color, software,
+         material && list ? CORE_GRID_TITLE : CORE_GRID_CENTER);
    return true;
 }

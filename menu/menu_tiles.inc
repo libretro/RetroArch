@@ -3306,7 +3306,7 @@ void menu_tiles_button(video_frame_info_t *info)
 }
 
 /* Measure in the driver's font and split only at UTF-8 boundaries. */
-static size_t menu_tile_fit(const font_data_t *font, const char *text,
+size_t menu_tile_fit(const font_data_t *font, const char *text,
       size_t n, int space, float scale)
 {
    size_t lo = 0, hi = n;

@@ -98,6 +98,8 @@ void menu_tile_icons_free(menu_tile_icon_set_t *icons);
 #endif
 
 bool menu_browser_archive_label(const char *label);
+size_t menu_tile_fit(const font_data_t *font, const char *text,
+      size_t n, int space, float scale);
 void menu_tiles_list_header(int x, int y, int width, int height,
       int bar_width, int bar_margin);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
