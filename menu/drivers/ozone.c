@@ -18040,6 +18040,10 @@ flush_first_layer:
       bool cursor_visible = (video_fullscreen || mouse_grabbed) && menu_mouse_enable;
 
       gfx_display_set_alpha(ozone->pure_white, 1.0f);
+#ifdef HAVE_HOME_PLACEMENT
+      if (menu_grid_placement_resize_cursor())
+         cursor_visible = false;
+#endif
       if (cursor_visible)
          gfx_display_draw_cursor(p_disp,
                userdata,

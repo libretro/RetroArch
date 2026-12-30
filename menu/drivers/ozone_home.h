@@ -602,13 +602,9 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    if (b->source_w && sidebar == 0.0f)
       b->source_w = 0;
    else if (b->source_w && sidebar >= 2.0f && sidebar <= 6.0f)
-      b->source_w = w * ((int)sidebar + 1) / 20;
+      b->source_w = w * (int)(sidebar * 5.0f + 5.5f) / 100;
    if (!b->source_w && b->focus == OZ_GRID_SOURCES)
       b->focus = OZ_GRID_TILES;
-#ifdef HAVE_HOME_PLACEMENT
-   if (!b->lists && menu_grid_placement_active())
-      menu_grid_placement_sidebar(b->source_w);
-#endif
    reserved = b->source_w;
    pitch = MIN((w - reserved - 4 * gap) / cols,
          (b->bottom - h->top) / (rows + 0.2f));
@@ -1431,6 +1427,11 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          }
       }
    }
+#ifdef HAVE_HOME_PLACEMENT
+   if (h->grid && menu_grid_placement_active())
+      menu_grid_placement_tiles(h->left, h->top - h->browser.offset,
+            h->pitch, h->size, h->columns, h->count, h->browser.source_w);
+#endif
    if (initial && !h->grid)
       ozone_home_build(ozone, rows, settings);
    h->active = true;
