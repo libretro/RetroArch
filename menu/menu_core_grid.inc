@@ -56,6 +56,18 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    g->columns = MAX(1, MIN(8, (g->width + target / 2) / target));
    g->rows    = MAX(1, MIN(6, (area + target / 2) / target));
    g->pitch   = MAX(1, MIN(area / g->rows, g->width / g->columns));
+   /* Balance short GLUI grids without changing the column stride while
+    * scrolling. Input and drawing both use this layout. */
+   if (rows->size < (size_t)(g->columns * g->rows)
+         && string_is_equal(menu_driver_ident(), "glui"))
+   {
+      int count = (int)rows->size;
+      g->rows = (count + g->columns - 1) / g->columns;
+      g->columns = (count + g->rows - 1) / g->rows;
+      /* Keep a single result close to the chosen zoom level. */
+      g->pitch = MIN(g->pitch * 6 / 5,
+            MIN(area / g->rows, g->width / g->columns));
+   }
    g->left    = (g->width - g->columns * g->pitch) / 2;
    g->top     = 2 * g->bar + (area - g->rows * g->pitch) / 2;
    cols       = g->columns;
@@ -495,8 +507,21 @@ static void core_grid_material_header(void *ctx, unsigned dims,
             track, track, ink);
    core_grid_round(ctx, dims, p, pos - thumb / 2, y - thumb / 2,
          thumb, thumb, thumb / 2, ink);
-   label(ctx, dims, w / 3, y, button, "-", text);
-   label(ctx, dims, 2 * w / 3, y, button, "+", text);
+   for (i = 0; i < 2; i++)
+   {
+      int x = (i + 1) * w / 3;
+      int diameter = button * 4 / 5;
+      int arm = diameter / 4;
+      int stroke = MAX(1, diameter / 12);
+      uint32_t color = core_grid.zoom == (i ? -1 : 2) ? text : ink;
+      core_grid_round(ctx, dims, p, x - diameter / 2, y - diameter / 2,
+            diameter, diameter, diameter / 2, tile);
+      core_grid_round(ctx, dims, p, x - arm, y - stroke / 2,
+            2 * arm, stroke, stroke, color);
+      if (i)
+         core_grid_round(ctx, dims, p, x - stroke / 2, y - arm,
+               stroke, 2 * arm, stroke, color);
+   }
 }
 
 static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
