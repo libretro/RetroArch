@@ -2040,7 +2040,8 @@ static void webdav_chunks_send(webdav_cb_state_t *st)
 /* What an earlier sync noted of @st's file. False when there is nothing. */
 static bool webdav_chunks_noted(webdav_cb_state_t *st)
 {
-   const char      *key, *text;
+   const char      *key  = NULL;
+   const char      *text = NULL;
    char             was[33], hex[33];
    char             id[40];
    unsigned long    size  = 0;
