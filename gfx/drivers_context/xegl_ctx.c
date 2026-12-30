@@ -841,11 +841,13 @@ static gfx_ctx_proc_t gfx_ctx_xegl_get_proc_address(const char *symbol)
 
 static uint32_t gfx_ctx_xegl_get_flags(void *data)
 {
+#ifdef HAVE_EGL
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+#endif
    uint32_t flags = 0;
    if (x11_fullscreen_in_place())
       BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 #ifdef HAVE_EGL
-   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
    if (xegl && egl_no_shared_context(&xegl->egl))
       BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
 #endif
