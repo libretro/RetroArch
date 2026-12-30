@@ -12119,6 +12119,15 @@ void retroarch_favorites_init(void)
    RARCH_LOG("[Playlist] %s: \"%s\".\n",
          msg_hash_to_str(MSG_LOADING_FAVORITES_FILE),
          path_content_favorites);
+   /* The folder of the built-in playlists. It is made as the config is
+    * read, but on a share only now, with the settings for it in use. */
+   if (path_is_share(path_content_favorites))
+   {
+      char dir[PATH_MAX_LENGTH];
+      fill_pathname_parent_dir(dir, path_content_favorites, sizeof(dir));
+      if (path_presence(dir) == 0 && !path_mkdir(dir))
+         RARCH_ERR("[Playlist] Failed to create \"%s\".\n", dir);
+   }
    playlist_config_set_path(&playlist_config, path_content_favorites);
    g_defaults.content_favorites = playlist_init(&playlist_config);
 
