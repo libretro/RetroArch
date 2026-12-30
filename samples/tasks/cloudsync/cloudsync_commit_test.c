@@ -311,6 +311,9 @@ static bool want_noted;
  * names for what it stored; and the save it refuses as not that version */
 static char asked[256];
 static const char *upload_tag, *refuse;
+/* What is in its place from that refusal on, another device's */
+struct stored;
+static const struct stored *there, *there_then;
 /* The MD5 its driver says a save was stored with, or none */
 static const char *upload_md5;
 /* How many deletes of it are refused */
@@ -344,6 +347,8 @@ bool cloud_sync_update(const char *path, RFILE *file,
       asked_for(asked, sizeof(asked), path, version);
       if (refuse && !strcmp(path, refuse))
       {
+         if (there_then)
+            there         = there_then;
          version->refused = true;
          cb(ud, path, false, file);
          return true;
@@ -756,9 +761,9 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 /* @md5: what the driver says the file's is, having taken it as it came */
 struct stored { const char *key, *text, *tag; bool same; const char *md5; };
 static const struct stored *unlisted;
-/* The same for a server with a manifest, and what one that refused an
- * upload has in the file's place */
-static const struct stored *served, *there;
+/* The same for a server with a manifest. What one that refused an upload
+ * has in the file's place is @there. */
+static const struct stored *served;
 static bool resume_wrong;
 
 static void answer(task_cloud_sync_fetch_state_t *fetch)
@@ -3632,7 +3637,7 @@ static void afresh(void)
    server           = SERVER_OK;
    manifest_again   = "";
    capture_manifest = wrote = finds = destructive = false;
-   unlisted         = served = there = NULL;
+   unlisted         = served = there = there_then = NULL;
    listing          = refuse = NULL;
    refusals         = 0;
 }
@@ -3751,6 +3756,77 @@ static void both_empty_lanes(void)
    WANT(a_empty, a_empty, false);
    diff("empty here, none there", NULL, no_rows, 0);
    CHECK(!strcmp(sent, "saves/a.srm ") && manifest_writes == 1);
+   afresh();
+}
+
+/* and then a game is saved: that is this device's change alone, sent over
+ * the very file that was read. Settled without the server's manifest or
+ * with one that has no such save, and sent with either. */
+static void both_empty_then_saved_lanes(void)
+{
+   static const struct stored tagged[] = { { "saves/a.srm", "", "\"e1\"" }, { NULL, NULL } };
+   static const struct stored theirs[] = { { "saves/a.srm", "two", "\"t2\"" }, { NULL, NULL } };
+   static const struct stored ours[]   = { { "saves/a.srm", "one" }, { NULL, NULL } };
+   static const struct entry a_theirs[] = { { "saves/a.srm", TWO, "\"t2\"" }, { NULL, NULL } };
+   char path[160];
+   int  i;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (i = 0; i < 32; i++)
+   {
+      /* A server that names no version has none to compare */
+      const struct stored *empty = i & 2 ? tagged : a_file_empty;
+      const char          *over  = i & 2 ? "saves/a.srm=\"e1\" " : "saves/a.srm=any ";
+      afresh();
+      put_empty("a.srm");
+      capture_manifest = wrote = true;
+      there    = served = empty;
+      WANT(no_rows, a_empty, false);
+      if (i & 1)
+         diff("both empty, not listed", no_rows, a_empty, 0);
+      else
+      {
+         unlisted = empty;
+         diff("both empty, no manifest", NULL, no_rows, 0);
+      }
+      CHECK(!*sent && !*deleted && !strstr(title, "conflicts"));
+      put("a.srm", "one");
+      unlisted = i & 4 ? empty : NULL;
+
+      if (i < 8 || i >= 24)
+      {
+         WANT(a_one, a_one, false);
+         diff("both empty, then saved", no_rows, NULL, i < 8 ? 0 : 2);
+         CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && !strcmp(asked, over));
+         CHECK(fetches == 1 && holds(path, "one") && !strstr(title, "conflicts"));
+         there    = served = ours;
+         next_sync("both empty, then saved, next", 0);
+         CHECK(!*sent && !*deleted && !fetches && !manifest_writes);
+         continue;
+      }
+      refuse      = "saves/a.srm";
+      if (i < 16)
+      {
+         /* Another device's whole one, there since it was read */
+         there_then = theirs;
+         WANT(a_theirs, a_empty, true);
+         diff("both empty, then saved here and there", no_rows, NULL, 0);
+         CHECK(!strcmp(sent, "saves/a.srm ") && !strcmp(asked, over));
+         CHECK(!*deleted && holds(path, "one") && strstr(title, "conflicts"));
+         refuse   = NULL;
+         there    = served = theirs;
+         WANT(a_theirs, no_rows, true);
+         next_sync("both empty, then saved here and there, next", 0);
+         CHECK(!*sent && !*deleted && holds(path, "one") && strstr(title, "conflicts"));
+      }
+      else
+      {
+         /* A server that refuses it each time is not asked for ever */
+         WANT(no_rows, a_empty, true);
+         diff("both empty, then saved, refused", no_rows, NULL, 0);
+         CHECK(strlen(sent) <= 2 * strlen("saves/a.srm ") && fetches <= 3);
+         CHECK(!*deleted && holds(path, "one") && strstr(title, "conflicts"));
+      }
+   }
    afresh();
 }
 
@@ -3993,6 +4069,38 @@ static void not_lost_with_unlisted_lanes(void)
    diff("three lost, two here not listed", x_yz, five, 0);
    CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/snes"));
    effects_only = false;
+   afresh();
+}
+
+/* The manifest has a whole save, and what is in its place is empty: a new
+ * one here does not end that by itself, had this device it as empty or not */
+static void listed_whole_empty_there_lanes(void)
+{
+   char path[160];
+   int  i;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (i = 0; i < 8; i++)
+   {
+      const struct entry *had = i & 1 ? a_empty : no_rows;
+      afresh();
+      put("a.srm", "one");
+      served = there = a_file_empty;
+      finds  = (i & 4) != 0;
+      wrote  = true;
+      WANT(a_two, no_rows, true);
+      if (i & 2)
+         memcpy(want_local, had, sizeof(a_empty[0]));
+      diff("listed whole, empty there, new here", a_two, had, i & 2 ? 2 : 0);
+      CHECK(!*sent && !*deleted && !manifest_writes && holds(path, "one")
+            && !strcmp(title, "Cloud Sync finished with conflicts"));
+      memset(want_local, 0, sizeof(want_local));
+      diff("listed whole, empty there, new here, next", a_two, NULL, 0);
+      CHECK(!*sent && !*deleted && !manifest_writes && holds(path, "one")
+            && !strcmp(title, "Cloud Sync finished with conflicts"));
+      WANT(a_one, a_one, false);
+      diff("listed whole, empty there, new here, keep local", a_two, NULL, 1);
+      CHECK(!strcmp(sent, "saves/a.srm ") && holds(path, "one"));
+   }
    afresh();
 }
 #undef TOP_FOUR
@@ -5723,11 +5831,13 @@ int main(void)
    found_empty_lanes();
    found_empty_not_here_lanes();
    both_empty_lanes();
+   both_empty_then_saved_lanes();
    found_empty_otherwise_lanes();
    empty_by_mistake_lanes();
    refused_empty_lanes();
    lost_with_unlisted_lanes();
    not_lost_with_unlisted_lanes();
+   listed_whole_empty_there_lanes();
    look_lanes();
    full_disk_lanes();
    recording_lane();

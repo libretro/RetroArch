@@ -3972,6 +3972,7 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    bool                     same       = hash
       && string_is_equal(hash, CS_FILE_HASH(rec->server_file));
    bool                     outdated   = false;
+   const struct cloud_file *synced;
    size_t                   idx;
 
    task_cloud_sync_large_end(rec);
@@ -3991,9 +3992,13 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
       return false;
    }
    /* This device's own, of a sync that was cut off before the manifest said
-    * so: replaced as the one just read, or as none, once */
+    * so, or empty as this device last had it: replaced as the one just read,
+    * or as none, once */
    if (     !rec->deleting && !same && !rec->again
-         && task_cloud_sync_journal_has(sync_state, key, hash))
+         && (  task_cloud_sync_journal_has(sync_state, key, hash)
+            || (  string_is_equal(hash, CS_HASH_EMPTY)
+               && (synced = cloud_manifest_find(sync_state->local_manifest, key))
+               && string_is_equal(synced->hash, hash))))
    {
       RFILE *file   = filestream_open(rec->server_file->path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
