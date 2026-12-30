@@ -65,7 +65,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <signal.h>
+#endif
 
 #include <boolean.h>
 #include <dynamic/dylib.h>
@@ -4372,8 +4376,14 @@ static void lane_session_menu_flow(void)
    session_menu_playlist_probe(p->lpl_path, p->sub_rom, p->nohw_core,
          p->nohw, p->sub_buf, sizeof(p->sub_buf));
 
-   session_menu_load_core_overlap(p->cores_dir, p->nohw_core, p->other_core,
-         p->sub_rom, p->fail_rom);
+   /* The overlap check selects a file directly from Load Core. */
+   {
+      bool categories = settings->bools.load_core_categories;
+      settings->bools.load_core_categories = false;
+      session_menu_load_core_overlap(p->cores_dir, p->nohw_core, p->other_core,
+            p->sub_rom, p->fail_rom);
+      settings->bools.load_core_categories = categories;
+   }
 
    /* 5. Failed session launch preserves staged ROMs and stays on Start Session;
     *    successful launch clears staged ROMs via completion callback. */
@@ -7680,9 +7690,16 @@ static void lane_config_replace_menu_input(void)
 /* Close Content walks the menu stack back to a known parent; an
  * entry without a label is stepped over, not walked forever.  The
  * alarm turns a walk that never ends into a failure. */
+#ifdef _WIN32
+static VOID CALLBACK close_walk_hung(PVOID data, BOOLEAN fired)
+{
+   (void)data;
+   (void)fired;
+#else
 static void close_walk_hung(int sig)
 {
    (void)sig;
+#endif
    fprintf(stderr, "FAIL %s: Close Content never left the menu stack "
          "walk on an entry without a label\n", __FILE__);
    _exit(1);
@@ -7707,11 +7724,25 @@ static void lane_close_unlabelled_stack(void)
    path_set(RARCH_PATH_CORE_LAST, core_path);
 
    menu_st->flags |= MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
+#ifdef _WIN32
+   {
+      HANDLE timer = NULL;
+      if (!CreateTimerQueueTimer(&timer, NULL, close_walk_hung,
+               NULL, 10000, 0, WT_EXECUTEONLYONCE))
+      {
+         CHECK(false, "could not start the close watchdog");
+         return;
+      }
+      pump(1);
+      DeleteTimerQueueTimer(NULL, timer, INVALID_HANDLE_VALUE);
+   }
+#else
    signal(SIGALRM, close_walk_hung);
    alarm(10);
    pump(1);
    alarm(0);
    signal(SIGALRM, SIG_DFL);
+#endif
    CHECK(!(menu_st->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT),
          "the close was not taken");
 
