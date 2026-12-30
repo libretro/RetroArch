@@ -130,6 +130,10 @@ void recording_gpu_poll(void)
       if (loop->quit_pending || loop->content_closing)
          command_event(CMD_EVENT_RECORD_DEINIT, NULL);
    }
+   else if (recording_state.data && recording_state.driver
+         && recording_state.driver->ended
+         && recording_state.driver->ended(recording_state.data))
+      command_event(CMD_EVENT_RECORD_DEINIT, NULL);
    record_nvenc_poll();
    record_metal_poll();
    record_mediacodec_poll();
@@ -421,7 +425,12 @@ bool recording_deinit(void)
    video_driver_gpu_record_deinit();
 
    if (!success)
-      RARCH_ERR("[Recording] Failed to finalize recording.\n");
+   {
+      const char *_msg = msg_hash_to_str(MSG_RECORDING_STOPPED_BY_ERROR);
+      RARCH_ERR("[Recording] %s\n", _msg);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 240, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
 
    /* Push recording to video history playlist */
 #ifdef HAVE_FFMPEG

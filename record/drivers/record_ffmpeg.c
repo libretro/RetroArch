@@ -257,6 +257,8 @@ typedef struct ffmpeg
    bool fifos_init;
    /* Encoder-owned until the thread is joined. */
    bool encode_failed;
+   /* The file or connection takes no more, for ffmpeg_ended() */
+   retro_atomic_int_t output_failed;
    sthread_t *thread;
 
    /* Set by init_thread(), cleared by deinit_thread(); the encoder
@@ -1830,6 +1832,8 @@ static void *ffmpeg_new(const struct record_params *params)
    avformat_network_init();
 #endif
 
+   retro_atomic_int_init(&handle->output_failed, 0);
+
    ffmpeg_av_log_init();
 
    ffmpeg_perf_init();
@@ -2328,6 +2332,17 @@ static enum record_audio_convert_result ffmpeg_push_audio_convert(void *data,
    return RECORD_CONVERT_HANDLED;
 }
 
+/* A packet the muxer would not have may be the only one. What the
+ * output could not take, a full disk or a lost connection, stays so:
+ * nothing after it is written either. */
+static void ffmpeg_write_failed(ffmpeg_t *handle)
+{
+   AVIOContext *pb       = handle->muxer.ctx->pb;
+   handle->encode_failed = true;
+   if (pb && pb->error < 0)
+      retro_atomic_store_release_int(&handle->output_failed, 1);
+}
+
 static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
 {
    int ret;
@@ -2370,7 +2385,7 @@ static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
          char msg[AV_ERROR_MAX_STRING_SIZE];
          av_make_error_string(msg, AV_ERROR_MAX_STRING_SIZE, ret);
          RARCH_ERR("[FFmpeg] Cannot write video packet to output file. Error code: %s.\n", msg);
-         handle->encode_failed = true;
+         ffmpeg_write_failed(handle);
          return false;
       }
 
@@ -2743,8 +2758,8 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
          char msg[AV_ERROR_MAX_STRING_SIZE];
 
          av_make_error_string(msg, AV_ERROR_MAX_STRING_SIZE, ret);
-         RARCH_ERR("[FFmpeg] Cannot write video packet to output file. Error code: %s.\n", msg);
-         handle->encode_failed = true;
+         RARCH_ERR("[FFmpeg] Cannot write audio packet to output file. Error code: %s.\n", msg);
+         ffmpeg_write_failed(handle);
          return false;
       }
 
@@ -3251,6 +3266,13 @@ static void ffmpeg_thread(void *data)
    av_free(audio_buf);
 }
 
+static bool ffmpeg_ended(void *data)
+{
+   ffmpeg_t *handle = (ffmpeg_t*)data;
+   return retro_atomic_load_acquire_int(&handle->output_failed)
+      || !retro_atomic_load_acquire_int(&handle->alive);
+}
+
 const record_driver_t record_ffmpeg = {
    ffmpeg_new,
    ffmpeg_free,
@@ -3258,5 +3280,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_audio,
    ffmpeg_finalize,
    "ffmpeg", ffmpeg_push_audio_convert, ffmpeg_push_video_readback,
-   ffmpeg_push_video_lend
+   ffmpeg_push_video_lend, ffmpeg_ended
 };
