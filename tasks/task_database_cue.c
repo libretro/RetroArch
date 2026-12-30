@@ -1025,6 +1025,19 @@ static size_t detect_gc_game(const struct serial_probe *probe, char *s, size_t l
       case 'H':
          _len += strlcpy_lit(s + _len, "-HOL", len - _len);
          break;
+      case 'K':
+      case 'W':
+         _len += strlcpy_lit(s + _len, "-KOR", len - _len);
+         break;
+      case 'U':
+         _len += strlcpy_lit(s + _len, "-AUS", len - _len);
+         break;
+      case 'M':
+         _len += strlcpy_lit(s + _len, "-SWE", len - _len);
+         break;
+      case 'Z':
+         _len += strlcpy_lit(s + _len, "-EUT", len - _len);
+         break;
       default:
          return 0;
    }
