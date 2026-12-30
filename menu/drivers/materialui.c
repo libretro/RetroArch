@@ -17386,7 +17386,8 @@ static enum menu_action materialui_parse_menu_entry_action(
       case MENU_ACTION_OK:
          /* An ignored activation must not arm the single-click
           * launch transition and consume the next navigation action. */
-         if (!menu_tiles_activation_visible(menu_st->selection_ptr,
+         if (!menu_core_grid_selection_visible()
+               && !menu_tiles_activation_visible(menu_st->selection_ptr,
                   materialui_entry_onscreen(mui, menu_st->selection_ptr)))
             return MENU_ACTION_NOOP;
 

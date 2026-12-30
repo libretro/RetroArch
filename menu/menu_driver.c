@@ -6450,6 +6450,15 @@ static const menu_rows_t *core_grid_rows(void)
    }
    return NULL;
 }
+
+/* The core grid scrolls independently of the driver's underlying list.
+ * Its layout always brings the current selection into view. */
+bool menu_core_grid_selection_visible(void)
+{
+   const menu_rows_t *rows = core_grid_rows();
+   return rows && menu_driver_state.selection_ptr < rows->size
+         && rows->list[0].type != FILE_TYPE_CORE_EMPTY;
+}
 #endif
 
 bool menu_grid_captures_pointer(void)

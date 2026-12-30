@@ -1089,6 +1089,7 @@ static INLINE bool menu_pad_binding(void) { return false; }
 bool menu_grid_open(unsigned *draft);
 unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
+bool menu_core_grid_selection_visible(void);
 bool menu_settings_take_redraw(void);
 void menu_picker_tracks_clear(void);
 void menu_picker_track(const struct menu_row_view *entry, int x, int y,
