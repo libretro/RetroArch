@@ -4705,7 +4705,6 @@ static const struct
    char s_e9eb2822[54];
    char s_ed159cd6[19];
    char s_fa458d88[43];
-   char s_f2f8ca3f[243];
    char s_7ccec78e[56];
    char s_308c47e4[41];
    char s_525bf430[24];
@@ -12074,10 +12073,6 @@ static const struct
    "S\303\272bor u\305\276 existuje. Uklad\303\241m do z\303\241lo\305\276n\303\251ho bufferu",
    "S\303\272bor nen\303\241jden\303\275",
    "Jeden alebo viac s\303\272borov firmv\303\251ru ch\303\275ba",
-   "Niektor\303\251 stiahnute\304\276n\303\251 s\303\272bory RetroArchu (s\303\272bory menu, profily"
-   " kontrolerov, inform\303\241cie o jadr\303\241ch, datab\303\241zy) ch\303\275baj\303\272.\n\nSti"
-   "ahnu\305\245 ich teraz? Vy\305\276aduje to pripojenie na internet.\n\nNesk\303\264r sa daj\303"
-   "\272 aktualizova\305\245 cez Online aktualiz\303\241cie.",
    "Mo\305\276nosti jadra \305\241pecifick\303\251 pre prie\304\215inok n\303\241jden\303\251 v",
    "N\303\241jden\303\251 automatick\303\251 ulo\305\276enie stavu v",
    "N\303\241jden\303\241 menovka disku",
@@ -12796,7 +12791,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (262882u
+      (sizeof(msg_hash_sk_blob) == (262639u
 #ifdef ANDROID
        + 389u
 #endif
@@ -14202,6 +14197,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST,
@@ -16158,6 +16154,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,
@@ -18427,7 +18424,6 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,

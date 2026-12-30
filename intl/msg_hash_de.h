@@ -4540,7 +4540,6 @@ static const struct
    char s_e9eb2822[52];
    char s_ed159cd6[21];
    char s_fa458d88[42];
-   char s_f2f8ca3f[264];
    char s_7ccec78e[44];
    char s_308c47e4[23];
    char s_525bf430[20];
@@ -11095,10 +11094,6 @@ static const struct
    "Datei existiert bereits. Speichere im Backup-Puffer",
    "Datei nicht gefunden",
    "Eine oder mehrere Firmware-Dateien fehlen",
-   "Einige herunterladbare Dateien von RetroArch (Men\303\274ressourcen, Controllerprofile, Core-Inf"
-   "ormationen, Datenbanken) fehlen.\n\nJetzt herunterladen? Hierf\303\274r ist eine Internetverbind"
-   "ung erforderlich.\n\nEine Aktualisierung ist sp\303\244ter \303\274ber den Online-Updater m\303"
-   "\266glich.",
    "Ordnerspezifische Core-Optionen gefunden in",
    "Spielstand gefunden in",
    "Disc-Label gefunden",
@@ -11675,7 +11670,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (274194u
+      (sizeof(msg_hash_de_blob) == (273930u
 #ifdef ANDROID
        + 358u
 #endif
@@ -13051,6 +13046,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
@@ -14928,6 +14924,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS),
    MSG_HASH_ALIAS(MSG_OPENXR_EDIT_TAG_SCREEN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
@@ -17106,7 +17103,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,

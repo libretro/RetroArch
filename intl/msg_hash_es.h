@@ -527,6 +527,8 @@ static const struct
    char s_97242f99[37];
    char s_8cefb843[17];
    char s_177845b3[28];
+   char s_fc25aac0[19];
+   char s_9d3d0d09[6];
    char s_8fe1a777[27];
    char s_f70695f9[36];
 #ifdef HAVE_GAME_AI
@@ -1235,6 +1237,7 @@ static const struct
    char s_e371b6a9[31];
    char s_02688604[16];
    char s_a55f4bdf[17];
+   char s_039e7590[25];
    char s_8a4b6038[42];
    char s_aa01ad12[12];
    char s_ea06344d[38];
@@ -2091,6 +2094,11 @@ static const struct
    char s_e2055017[9];
    char s_bb2de2c7[20];
    char s_52123aa1[8];
+   char s_57367752[12];
+   char s_575b65fa[7];
+   char s_9542b464[16];
+   char s_58546b1c[16];
+   char s_0eb4246e[30];
    char s_ce327e00[22];
    char s_b861d3d4[15];
    char s_f469be52[23];
@@ -2451,7 +2459,10 @@ static const struct
    char s_ec326380[7];
    char s_8a86d1de[15];
    char s_8fc1e4da[11];
+   char s_5dc87369[27];
+   char s_1edeb3df[29];
    char s_e7de97fc[17];
+   char s_bf9a4881[14];
    char s_5c87e95b[19];
    char s_fad361a0[36];
    char s_bb929824[23];
@@ -2462,6 +2473,9 @@ static const struct
    char s_60b84450[42];
    char s_782f95e3[40];
    char s_5081d7d8[41];
+   char s_37013d7b[9];
+   char s_0fbda63c[18];
+   char s_4f8eda7b[11];
    char s_a1a7717d[31];
    char s_e6ca3876[35];
    char s_c757f528[19];
@@ -2563,6 +2577,12 @@ static const struct
    char s_0356de68[13];
    char s_0356de69[13];
    char s_92c235ae[12];
+   char s_2e073b96[11];
+   char s_2e1aeba2[11];
+   char s_6542a308[20];
+   char s_5e038ac6[20];
+   char s_49ca95bb[18];
+   char s_baa24259[18];
    char s_03660a67[40];
    char s_9fd32b8d[28];
    char s_df1fb594[29];
@@ -2610,6 +2630,7 @@ static const struct
    char s_ef3d53d8[18];
    char s_6dcc2f9f[20];
    char s_a65bab3e[23];
+   char s_dfb2b7fa[13];
    char s_7a23be94[21];
    char s_07483307[21];
    char s_166f5c6e[12];
@@ -3848,6 +3869,13 @@ static const struct
 #ifdef HAVE_LAKKA
    char s_96ceb12a[48];
 #endif
+   char s_5abe160f[51];
+   char s_76b89f40[48];
+   char s_c58987a2[57];
+   char s_aa5409db[65];
+   char s_77de7b87[35];
+   char s_8d9a4eab[59];
+   char s_aff33f1c[70];
    char s_e8aee6c7[23];
    char s_9754ee6e[38];
    char s_59a0ee82[35];
@@ -4085,6 +4113,9 @@ static const struct
    char s_ef13be35[99];
    char s_f2687ca7[88];
    char s_698d5124[131];
+   char s_d86fcaf0[139];
+   char s_9a1a6523[109];
+   char s_7e3d52f3[122];
    char s_7e43d750[220];
    char s_87ca7bc6[197];
    char s_cfa51e8c[441];
@@ -4580,7 +4611,6 @@ static const struct
    char s_e9eb2822[60];
    char s_ed159cd6[22];
    char s_fa458d88[28];
-   char s_f2f8ca3f[294];
    char s_7ccec78e[63];
    char s_308c47e4[43];
    char s_525bf430[39];
@@ -5854,6 +5884,8 @@ static const struct
    "Hacer copia de seguridad del n\303\272cleo",
    "Eliminar n\303\272cleo",
    "Eliminar copia de seguridad",
+   "Todos los n\303\272cleos",
+   "Otros",
    "Mostrar nombre del n\303\272cleo",
    "Notificaciones de falta de firmware",
 #ifdef HAVE_GAME_AI
@@ -6569,6 +6601,7 @@ static const struct
    "Longitud de avances (segundos)",
    "Visor de medios",
    "Barras de estado",
+   "Ocultar autom\303\241ticamente",
    "Modo ventana: no mostrar barras de estado",
    "Subt\303\255tulos",
    "Retraso de subt\303\255tulos (milisegundos)",
@@ -7433,6 +7466,11 @@ static const struct
    "segundos",
    "Seleccionar archivo",
    "Consola",
+   "Borrar todo",
+   "Vac\303\255a",
+   "Sin seleccionar",
+   "Iniciar sesi\303\263n",
+   "Iniciar sesi\303\263n con contenido",
    "Mostrar Accesibilidad",
    "Mostrar Logros",
    "Mostrar Servicio de IA",
@@ -7794,7 +7832,10 @@ static const struct
    "Amplio",
    "Tope de brillo",
    "Desactivar",
+   "la pantalla no muestra HDR",
+   "manteniendo el HDR del juego",
    "%s no disponible",
+   "no compatible",
    "L\303\255neas de barrido",
    "Transmitir luminancia de fotogramas",
    "Disposici\303\263n subp\303\255xel",
@@ -7805,6 +7846,9 @@ static const struct
    "Margen izquierdo de pantalla (porcentaje)",
    "Margen derecho de pantalla (porcentaje)",
    "Margen superior de pantalla (porcentaje)",
+   "H\303\255brida",
+   "Grande + Peque\303\261a",
+   "Individual",
    "Latencia m\303\241xima de fotogramas",
    "M\303\241ximo de im\303\241genes en swap chain",
    "Pantalla del men\303\272",
@@ -7907,6 +7951,12 @@ static const struct
    "X de ventana",
    "Y de ventana",
    "Pantalla %u",
+   "Por encima",
+   "Por debajo",
+   "Izquierda, inferior",
+   "Izquierda, superior",
+   "Derecha, inferior",
+   "Derecha, superior",
    "Ventana de juego %u a pantalla completa",
    "Alto de ventana de juego %u",
    "Ancho de ventana de juego %u",
@@ -7954,6 +8004,7 @@ static const struct
    "Filtrado bilineal",
    "Filtro de suavizado",
    "Colocaci\303\263n horizontal",
+   "Arriba/Abajo",
    "Modo estereosc\303\263pico",
    "Anaglifo (rojo/cian)",
    "Entrelazado",
@@ -10076,6 +10127,13 @@ static const struct
 #ifdef HAVE_LAKKA
    "Administra los servicios del sistema operativo.",
 #endif
+   "Selecciona una ROM para esta posici\303\263n de consola.",
+   "Borra todas las posiciones de ROM configuradas.",
+   "Selecciona el n\303\272cleo que se ejecutar\303\241 en esta sesi\303\263n.",
+   "Selecciona una ROM para esta posici\303\263n de consola (obligatorio).",
+   "Comienza una sesi\303\263n multiconsola.",
+   "Debes seleccionar un n\303\272cleo antes de iniciar una sesi\303\263n.",
+   "Configura este contenido en la consola 1 de una sesi\303\263n multiconsola.",
    "Configura el programa.",
    "Muestra los ajustes de accesibilidad.",
    "Muestra los ajustes de los logros.",
@@ -10466,6 +10524,12 @@ static const struct
    "Fuerza la sincron\303\255a entre CPU y GPU. Reduce la latencia a costa de perder rendimiento.",
    "Establece la cantidad de fotogramas que puede utilizar la CPU para anticiparse a la GPU al utili"
    "zar la sincron\303\255a estricta de GPU.",
+   "El brillo HDR del men\303\272 en esta pantalla (en nits). El valor predeterminado respetar\303"
+   "\241 lo configurado en Interfaz de usuario > Apariencia.",
+   "La salida de imagen HDR de esta pantalla. El valor predeterminado respetar\303\241 lo configurad"
+   "o en V\303\255deo > HDR.",
+   "El brillo de la se\303\261al HDR de esta pantalla (en nits). El valor predeterminado respetar"
+   "\303\241 lo configurado en V\303\255deo > HDR.",
    "Establece el modo de salida HDR, si tu pantalla es compatible. Nota: el modo scRGB podr\303\255a"
    " aclarar las m\303\241scaras de shaders CRT porque el compositor del SO convierte la imagen a HD"
    "R10 una vez se ha aplicado la m\303\241scara.",
@@ -11306,10 +11370,6 @@ static const struct
    "El archivo ya existe. Guard\303\241ndolo en el b\303\272fer de respaldo",
    "Archivo no encontrado",
    "Faltan archivos de firmware",
-   "Faltan algunos de los archivos descargables (recursos del men\303\272, perfiles de mandos, infor"
-   "maci\303\263n de n\303\272cleos, bases de datos) de RetroArch.\n\n\302\277Quieres descargarlos a"
-   "hora? Es necesario tener una conexi\303\263n a Internet.\n\nPodr\303\241s actualizar estos archi"
-   "vos m\303\241s tarde con el actualizador en l\303\255nea.",
    "Se han encontrado opciones personalizadas seg\303\272n directorio en",
    "Guardado r\303\241pido autom\303\241tico localizado en",
    "Se ha localizado la etiqueta del disco",
@@ -11904,7 +11964,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (289136u
+      (sizeof(msg_hash_es_blob) == (289947u
 #ifdef ANDROID
        + 329u
 #endif
@@ -13105,6 +13165,8 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_CREATE_BACKUP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_FIRMWARE_NOTIFICATION_ENABLE,
 #ifdef HAVE_GAME_AI
@@ -13335,6 +13397,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
@@ -13927,6 +13990,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES),
@@ -14888,6 +14952,12 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SELECT_FILE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_ADD_ROM,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_LAYOUT_CONSOLE),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_CLEAR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_EMPTY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_SETUP,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_START),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_START_WITH_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_ACCESSIBILITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_ACHIEVEMENTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AI_SERVICE,
@@ -15265,7 +15335,10 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_OFF),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_OFF),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_OFF),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_DISPLAY_SDR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_KEPT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_SUPPORTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SEND_LUMINANCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT,
@@ -15276,6 +15349,12 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_IOS_MARGIN_RIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_IOS_MARGIN_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HYBRID,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_LARGE_SMALL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_SINGLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_FRAME_LATENCY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_SWAPCHAIN_IMAGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MENU_DISPLAY,
@@ -15397,6 +15476,12 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS,
    MSG_HASH_ALIAS(MSG_OPENXR_EDIT_TAG_SCREEN),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_ABOVE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_BELOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_TOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH,
@@ -15445,6 +15530,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_STACKED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,
@@ -16696,6 +16782,13 @@ static const msg_hash_id_t msg_hash_es_ids[] =
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SERVICES_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_ADD_ROM,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_CLEAR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_CORE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_SLOT_REQUIRED,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START_NO_CORE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START_WITH_CONTENT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACCESSIBILITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACHIEVEMENTS,
@@ -16930,6 +17023,9 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC,
    MSG_HASH_ALIAS(MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
@@ -17421,7 +17517,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,

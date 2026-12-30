@@ -4504,7 +4504,6 @@ static const struct
    char s_e9eb2822[63];
    char s_ed159cd6[20];
    char s_fa458d88[41];
-   char s_f2f8ca3f[263];
    char s_7ccec78e[55];
    char s_308c47e4[41];
    char s_525bf430[28];
@@ -10949,10 +10948,6 @@ static const struct
    "O ficheiro xa existe. Gardando no b\303\272fer de copia de seguranza",
    "Arquivo non atopado",
    "Faltan un ou m\303\241is ficheiros de firmware",
-   "Faltan alg\303\272ns ficheiros descargables de RetroArch (recursos do men\303\272, perf\303\255s"
-   " de mandos, informaci\303\263n dos n\303\272cleos e bases de datos).\n\nQueres descargalos agora"
-   "? C\303\263mpre unha conexi\303\263n a Internet.\n\nPoder\303\241s actualizalos m\303\241is tard"
-   "e desde o Actualizador en li\303\261a.",
    "Opci\303\263ns b\303\241sicas espec\303\255ficas do cartafol atopadas en",
    "Atopouse o estado de gardado autom\303\241tico",
    "Atopada a etiqueta do disco",
@@ -11416,7 +11411,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (272468u
+      (sizeof(msg_hash_gl_blob) == (272205u
 #ifdef ANDROID
        + 365u
 #endif
@@ -12833,6 +12828,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
@@ -16851,7 +16847,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,

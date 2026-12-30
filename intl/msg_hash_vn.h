@@ -533,6 +533,8 @@ static const struct
    char s_97242f99[28];
    char s_8cefb843[24];
    char s_177845b3[20];
+   char s_fc25aac0[30];
+   char s_9d3d0d09[6];
    char s_8fe1a777[29];
    char s_f70695f9[46];
    char s_881efe76[30];
@@ -591,6 +593,7 @@ static const struct
    char s_1d9a045d[65];
    char s_9ada0438[50];
    char s_eb66d46b[35];
+   char s_6e57672a[43];
    char s_145f5880[33];
    char s_b1b9fd35[44];
    char s_0cc72b4d[47];
@@ -861,6 +864,7 @@ static const struct
    char s_f9ee4a82[6];
    char s_7beff2c4[6];
    char s_df1031f3[27];
+   char s_e2cbd9d7[66];
    char s_0c841ecc[41];
    char s_b5083690[48];
    char s_9d0bdbfa[23];
@@ -930,6 +934,7 @@ static const struct
    char s_ea15eb78[21];
    char s_73bb2346[20];
    char s_97eb860c[17];
+   char s_98961f33[43];
    char s_7c68a1ee[25];
    char s_7febe11e[52];
    char s_da2acf5c[21];
@@ -1047,6 +1052,7 @@ static const struct
    char s_7785c81e[65];
    char s_2b64b4ba[54];
    char s_2c3e5e41[12];
+   char s_294b5a53[36];
    char s_4c280c7b[16];
    char s_48da9f69[23];
    char s_870768d7[18];
@@ -1055,6 +1061,10 @@ static const struct
    char s_7e9108fa[6];
    char s_f455cf63[7];
    char s_66adee66[16];
+   char s_f867144d[25];
+   char s_40f96f67[33];
+   char s_a37c695a[23];
+   char s_f6b260dc[35];
    char s_ce89e465[37];
    char s_88226df7[42];
    char s_4c92f60e[17];
@@ -3287,6 +3297,7 @@ static const struct
    char s_e85b309d[92];
    char s_cd94bb16[291];
    char s_a17a67e1[67];
+   char s_e89b4345[134];
    char s_1c4b447a[118];
    char s_df4225b9[76];
    char s_a5b7b768[64];
@@ -3323,6 +3334,7 @@ static const struct
 #endif
    MSG_HASH_CHUNK(s_bb6fb70d_0, 500);
    char s_bb6fb70d_1[11];
+   char s_a84712e1[106];
    char s_85147d5c[99];
    char s_0b56ad4c[57];
    char s_c312b1ca[46];
@@ -3437,6 +3449,7 @@ static const struct
    char s_f426bf8c[81];
    char s_cca3cf68[254];
    char s_8a9a6eda[64];
+   char s_e09ad741[109];
    char s_a1003f83[108];
    char s_91465929[200];
    char s_ba14f8e9[18];
@@ -3446,7 +3459,11 @@ static const struct
    char s_84959c2c[90];
    char s_e0a0379c[12];
    char s_f88b978c[196];
+   char s_db77833b[108];
    char s_15883ea0[113];
+   char s_8617bc15[122];
+   char s_b32d5d08[63];
+   char s_ae01ddca[122];
    char s_47df0525[57];
    char s_03e272fc[54];
    char s_5c2cc60f[116];
@@ -4713,6 +4730,7 @@ static const struct
    char s_12a68ed0[90];
    char s_d7065ee8[33];
    char s_d917ee0b[59];
+   char s_e393fc5f[75];
    char s_89aa2160[23];
    char s_76c4c7ce[51];
    char s_79eac1d9[30];
@@ -4910,7 +4928,6 @@ static const struct
    char s_e9eb2822[61];
    char s_ed159cd6[25];
    char s_fa458d88[44];
-   char s_f2f8ca3f[348];
    char s_7ccec78e[80];
    char s_308c47e4[40];
    char s_525bf430[24];
@@ -4966,6 +4983,7 @@ static const struct
    char s_51df877a[20];
    char s_0f44783d[26];
    char s_ae6be748[174];
+   char s_8891b9be[32];
    char s_136098cd[22];
    char s_f482576f[28];
    char s_d2b9475b[111];
@@ -5546,6 +5564,7 @@ static const struct
    char s_4a29b21e[52];
    char s_27becd12[90];
    char s_3189e5ab[22];
+   char s_318a65ca[51];
    char s_62de48ac[156];
    char s_8edd50dc[23];
    char s_bfe46ab9[42];
@@ -6982,6 +7001,8 @@ static const struct
    "Sao l\306\260u tr\303\254nh gi\341\272\243 l\341\272\255p",
    "X\303\263a tr\303\254nh gi\341\272\243 l\341\272\255p",
    "X\303\263a b\341\272\243n sao l\306\260u",
+   "T\341\272\245t c\341\272\243 tr\303\254nh gi\341\272\243 l\341\272\255p",
+   "Kh\303\241c",
    "Hi\341\273\203n th\341\273\213 t\303\252n c\341\273\247a core",
    "Th\303\264ng b\303\241o thi\341\272\277u ph\341\272\247n m\341\273\201m h\341\273\207 th\341\273"
    "\221ng",
@@ -7054,6 +7075,7 @@ static const struct
    "T\341\273\261 \304\221\341\273\231ng gi\341\272\243i n\303\251n t\341\273\207p \304\221\303\243 "
    "t\341\272\243i xu\341\273\221ng",
    "\304\220\306\260\341\273\235ng d\341\272\253n tr\303\254nh gi\341\272\243 l\341\272\255p",
+   "Duy\341\273\207t tr\303\254nh gi\341\272\243 l\341\272\255p theo danh m\341\273\245c",
    "T\341\272\243i xu\341\273\221ng tr\303\254nh gi\341\272\243 l\341\272\255p",
    "C\303\240i \304\221\341\272\267t c\341\272\255p nh\341\272\255t tr\303\254nh gi\341\272\243 l"
    "\341\272\255p",
@@ -7369,6 +7391,8 @@ static const struct
    "T\341\272\256T",
    "B\341\272\254T",
    "T\341\273\261 \304\221\341\273\231ng b\341\272\257t chu\341\273\231t",
+   "C\303\241ch ho\341\272\241t \304\221\341\273\231ng c\341\273\247a \304\221\341\272\247u v\303"
+   "\240o v\303\240 tr\303\254nh \304\221i\341\273\201u khi\341\273\203n",
    "Thi\341\272\277t l\341\272\255p T\341\272\245t c\341\272\243 \304\220i\341\273\201u khi\341\273"
    "\203n",
    "\304\220\341\272\267t l\341\272\241i v\341\273\201 \304\220i\341\273\201u khi\341\273\203n M\341"
@@ -7449,6 +7473,8 @@ static const struct
    "Ph\303\255m Select (s\303\272ng)",
    "Ph\303\255m Start (s\303\272ng)",
    "Ph\303\255m b\303\263p s\303\272ng",
+   "Ph\303\255m \304\221i\341\273\201u h\306\260\341\273\233ng v\303\240 g\303\241n l\341\272\241i n"
+   "\303\272t",
    "Ng\306\260\341\273\235i d\303\271ng t\341\273\221i \304\221a",
    "B\341\272\255t/T\341\272\257t Menu (B\341\273\231 \304\221i\341\273\201u khi\341\273\203n k\341"
    "\272\277t h\341\273\243p)",
@@ -7591,6 +7617,7 @@ static const struct
    "Hi\341\273\203n th\341\273\213 l\341\273\233p ph\341\273\247 tr\303\252n m\303\240n h\303\254nh "
    "c\341\272\243m \341\273\251ng",
    "\304\220\303\243 nh\341\272\245n",
+   "B\303\240n ph\303\255m, chu\341\273\231t v\303\240 c\341\272\243m \341\273\251ng",
    "Th\303\252m tay c\341\272\247m",
    "%s (Ng\306\260\341\273\235i ch\306\241i %u)",
    "T\341\273\261 \304\221\341\273\231ng (%u)",
@@ -7600,6 +7627,10 @@ static const struct
    "S\341\273\233m",
    "Mu\341\273\231n",
    "B\303\254nh th\306\260\341\273\235ng",
+   "C\303\240i \304\221\341\272\267t c\341\272\247n analog",
+   "C\303\240i \304\221\341\272\267t b\341\273\231 \304\221i\341\273\201u khi\341\273\203n",
+   "B\303\240n ph\303\255m v\303\240 chu\341\273\231t",
+   "Thi\341\272\277t l\341\272\255p c\341\273\225ng v\303\240 g\303\241n n\303\272t",
    "\306\257u ti\303\252n c\341\272\243m \341\273\251ng ph\303\255a tr\306\260\341\273\233c",
    "Tho\303\241t (B\341\273\231 \304\221i\341\273\201u khi\341\273\203n k\341\272\277t h\341\273\243"
    "p)",
@@ -11095,6 +11126,10 @@ static const struct
    "\341\272\241i b\303\240n ph\303\255m giao di\341\273\207n ng\306\260\341\273\235i d\303\271ng.",
    "B\341\272\255t t\303\255nh n\304\203ng b\341\272\257t chu\341\273\231t khi t\341\272\255p trung "
    "v\303\240o \341\273\251ng d\341\273\245ng.",
+   "Ch\341\273\215n tr\303\254nh \304\221i\341\273\201u khi\341\273\203n \304\221\341\272\247u v\303"
+   "\240o, t\341\272\247n su\341\272\245t ki\341\273\203m tra, nh\341\272\255n \304\221\341\272\247u"
+   " v\303\240o khi ch\341\272\241y n\341\273\201n v\303\240 l\341\273\235i nh\341\272\257c x\303"
+   "\241c nh\341\272\255n.",
    "Ch\341\273\211 \304\221\341\273\213nh t\341\272\245t c\341\272\243 c\303\241c h\306\260\341\273"
    "\233ng v\303\240 n\303\272t, l\341\272\247n l\306\260\341\273\243t, theo th\341\273\251 t\341"
    "\273\261 ch\303\272ng xu\341\272\245t hi\341\273\207n trong menu n\303\240y.",
@@ -11261,6 +11296,9 @@ static const struct
    "\272\257t v\303\240 Menu lu\303\264n nh\341\272\255n t\303\255n hi\341\273\207u t\341\273\253 m"
    "\341\273\215i b",
    "\303\240n ph\303\255m.",
+   "C\341\272\245u h\303\254nh xoay ph\303\255m \304\221i\341\273\201u h\306\260\341\273\233ng, h"
+   "\306\260\341\273\233ng \304\221\341\273\221i ngh\341\273\213ch (SOCD), g\303\241n l\341\272\241i"
+   " n\303\272t v\303\240 nh\303\243n n\303\272t.",
    "S\341\273\221 l\306\260\341\273\243ng ng\306\260\341\273\235i d\303\271ng t\341\273\221i \304"
    "\221a \304\221\306\260\341\273\243c RetroArch h\341\273\227 tr\341\273\243. (C\341\272\247n kh"
    "\341\273\237i \304\221\341\273\231ng l\341\272\241i)",
@@ -11630,6 +11668,9 @@ static const struct
    " th\341\273\213 \304\221\303\250 l\303\252n h\303\254nh \341\272\243nh tr\303\262 ch\306\241i.",
    "Nh\341\272\245n m\341\273\231t n\303\272t tr\303\252n tay c\341\272\247m \304\221\341\273\203 x"
    "\303\241c \304\221\341\273\213nh n\303\272t \304\221\303\263.",
+   "C\341\272\245u h\303\254nh thao t\303\241c nh\341\272\255p li\341\273\207u b\341\272\261ng b\303"
+   "\240n ph\303\255m, chu\341\273\231t, m\303\240n h\303\254nh c\341\272\243m \341\273\251ng v\303"
+   "\240 b\303\272t c\341\272\243m \341\273\251ng.",
    "V\306\260\341\273\243t qu\303\241 s\341\273\221 ng\306\260\341\273\235i ch\306\241i t\341\273"
    "\221i \304\221a: tham gia ch\306\241i v\341\273\233i t\306\260 c\303\241ch T\341\273\261 \304"
    "\221\341\273\231ng (Ng\306\260\341\273\235i ch\306\241i %u)",
@@ -11653,9 +11694,20 @@ static const struct
    "\220\341\272\267t th\303\240nh \"S\341\273\233m\" ho\341\272\267c \"Mu\341\273\231n\" c\303\263 "
    "th\341\273\203 gi\341\272\243m \304\221\341\273\231 tr\341\273\205, t\303\271y thu\341\273\231c "
    "v\303\240o c\341\272\245u h\303\254nh c\341\273\247a b\341\272\241n.",
+   "\304\220i\341\273\201u ch\341\273\211nh c\341\272\247n \304\221i\341\273\201u khi\341\273\203n, "
+   "c\303\262 b\341\272\245m v\303\240 thao t\303\241c chuy\341\273\203n t\341\273\253 analog sang k"
+   "\341\273\271 thu\341\272\255t s\341\273\221.",
    "Th\303\252m tay c\341\272\247m v\303\240o ng\306\260\341\273\235i ch\306\241i n\303\240y ho\341"
    "\272\267c ch\341\273\215n ng\306\260\341\273\235i ch\306\241i m\303\240 t\341\273\253ng tay c"
    "\341\272\247m s\341\272\275 \304\221i\341\273\201u khi\341\273\203n.",
+   "C\341\272\245u h\303\254nh gi\341\273\257 ch\341\273\227 thi\341\272\277t b\341\273\213, ng\341"
+   "\272\257m b\341\272\261ng c\341\272\247n \304\221i\341\273\201u khi\341\273\203n v\303\240 c\303"
+   "\241ch ho\341\272\241t \304\221\341\273\231ng c\341\273\247a b\303\240n di chu\341\273\231t.",
+   "Ch\341\273\215n b\303\240n ph\303\255m v\303\240 chu\341\273\231t cho c\341\273\225ng \304\221i"
+   "\341\273\201u khi\341\273\203n n\303\240y.",
+   "Thi\341\272\277t l\341\272\255p s\341\273\221 l\306\260\341\273\243ng c\341\273\225ng, t\341\273"
+   "\261 \304\221\341\273\231ng g\303\241n, c\303\241ch x\341\273\255 l\303\275 khi ng\341\272\257t "
+   "k\341\272\277t n\341\273\221i v\303\240 th\341\273\235i gian nh\341\272\255n n\303\272t.",
    "T\341\273\225 h\341\273\243p Ph\303\255m \304\221i\341\273\201u khi\341\273\203n \304\221\341"
    "\273\203 tho\303\241t RetroArch.",
    "G\303\241n l\341\272\241i ph\303\255m \304\221\306\260\341\273\243c l\306\260u trong th\306\260 "
@@ -16054,6 +16106,8 @@ static const struct
    "\304\220\303\243 t\341\272\243i ghi \304\221\303\250 c\341\272\245u h\303\254nh.",
    "X\303\241c nh\341\272\255n x\303\263a v\341\273\213 tr\303\255 l\306\260u tr\341\272\241ng th"
    "\303\241i \304\221\303\243 ch\341\273\215n.",
+   "\304\220\341\272\267t l\341\272\241i t\341\272\245t c\341\272\243 c\303\241c n\303\272t g\303"
+   "\241n cho c\341\273\225ng n\303\240y v\341\273\201 m\341\272\267c \304\221\341\273\213nh?",
    "\304\220\303\243 k\341\272\277t n\341\273\221i v\341\273\233i",
    "\304\220ang k\341\272\277t n\341\273\221i v\303\240o m\303\241y ch\341\273\247 ch\306\241i qua m"
    "\341\272\241ng",
@@ -16462,14 +16516,6 @@ static const struct
    " b\341\273\231 \304\221\341\273\207m sao l\306\260u",
    "Kh\303\264ng t\303\254m th\341\272\245y t\341\273\207p",
    "Thi\341\272\277u m\341\273\231t ho\341\272\267c nhi\341\273\201u t\341\273\207p firmware",
-   "M\341\273\231t s\341\273\221 t\341\273\207p c\303\263 th\341\273\203 t\341\272\243i xu\341\273"
-   "\221ng c\341\273\247a RetroArch (t\303\240i nguy\303\252n giao di\341\273\207n, c\341\272\245u h"
-   "\303\254nh tay c\341\272\247m, th\303\264ng tin tr\303\254nh gi\341\272\243 l\341\272\255p, c"
-   "\306\241 s\341\273\237 d\341\273\257 li\341\273\207u) \304\221ang b\341\273\213 thi\341\272\277u"
-   ".\n\nT\341\272\243i ch\303\272ng xu\341\273\221ng ngay b\303\242y gi\341\273\235? Thao t\303\241"
-   "c n\303\240y c\341\272\247n c\303\263 k\341\272\277t n\341\273\221i Internet.\n\nB\341\272\241n "
-   "c\303\263 th\341\273\203 c\341\272\255p nh\341\272\255t ch\303\272ng sau t\341\273\253 Tr\303"
-   "\254nh c\341\272\255p nh\341\272\255t tr\341\273\261c tuy\341\272\277n.",
    "T\303\271y ch\341\273\215n tr\303\254nh gi\341\272\243 l\341\272\255p ri\303\252ng cho th\306"
    "\260 m\341\273\245c \304\221\306\260\341\273\243c t\303\254m th\341\272\245y t\341\272\241i",
    "T\303\254m th\341\272\245y savestate t\341\273\261 \304\221\303\264ng trong",
@@ -16576,6 +16622,7 @@ static const struct
    "n\341\273\221i, \304\221\306\260\341\273\243c g\303\241n ng\306\260\341\273\235i ch\306\241i nh"
    "\306\260ng kh\303\264ng c\303\263 ph\303\255m t\341\272\257t ri\303\252ng, th\303\240nh T\341"
    "\273\261 \304\221\341\273\231ng",
+   "Ki\341\273\203m tra b\341\273\231 \304\221i\341\273\201u khi\341\273\203n",
    "T\303\252n t\341\273\207p C\303\240i S\341\272\265n",
    "T\303\252n t\341\273\207p g\303\241n l\341\272\241i ph\303\255m",
    "Nh\341\272\245n m\341\273\231t n\303\272t ho\341\272\267c di chuy\341\273\203n c\341\272\247n an"
@@ -17416,6 +17463,8 @@ static const struct
    "\304\221\341\272\277n %s. Ch\306\260a x\303\241c nh\341\272\255n thi\341\272\277t b\341\273\213 "
    "nh\341\272\255n.",
    "Ng\306\260\341\273\235i ch\306\241i %u: %s",
+   "Ki\341\273\203m tra b\341\273\231 \304\221i\341\273\201u khi\341\273\203n (Ng\306\260\341\273"
+   "\235i ch\306\241i 1)",
    "Ch\341\273\211 b\341\272\255t ng\306\260\341\273\235i ch\306\241i trong m\341\272\241ng \304\221"
    "\303\241ng tin c\341\272\255y. B\341\272\245t k\341\273\263 ai c\303\263 th\341\273\203 truy c"
    "\341\272\255p c\341\273\225ng UDP \304\221\341\273\201u c\303\263 th\341\273\203 g\341\273\255i "
@@ -17787,7 +17836,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (362281u
+      (sizeof(msg_hash_vn_blob) == (363195u
 #ifdef ANDROID
        + 373u
 #endif
@@ -19013,6 +19062,8 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_CREATE_BACKUP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_FIRMWARE_NOTIFICATION_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFORMATION,
@@ -19094,6 +19145,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_BUILDBOT_URL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_CATEGORIES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
@@ -19248,6 +19300,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
@@ -19411,6 +19464,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_ON),
    MSG_HASH_ALIAS(MSG_PIX16_ON),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_AUTO_MOUSE_GRAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BEHAVIOR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BIND_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BIND_DEFAULT_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_BIND_HOLD,
@@ -19487,6 +19541,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_SELECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_START,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_TRIGGER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MAPPING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MAX_USERS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MENU_SETTINGS,
@@ -19617,6 +19672,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_TOUCH_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PERIPHERAL_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD_ITEM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_AUTO_PLAYER,
@@ -19633,6 +19689,10 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NORMAL),
    MSG_HASH_ALIAS(MSG_CHEEVOS_CASUAL_MODE),
    MSG_HASH_ALIAS(MSG_RESAMPLER_QUALITY_NORMAL),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PORT_ANALOG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PORT_OPTIONS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PORT_PERIPHERALS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PORT_SETUP_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PREFER_FRONT_TOUCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_QUIT_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_REMAPPING_DIRECTORY,
@@ -21306,6 +21366,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS),
    MSG_HASH_ALIAS(MSG_OPENXR_EDIT_TAG_SCREEN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
@@ -22050,6 +22111,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_AUTODETECT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_AUTO_GAME_FOCUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_AUTO_MOUSE_GRAB,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BEHAVIOR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BIND_ALL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BIND_DEFAULTS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BIND_HOLD,
@@ -22083,6 +22145,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_KEYBOARD_BACKGROUND,
 #endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_KEYBOARD_INDEX,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MAPPING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MAX_USERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_SETTINGS,
@@ -22201,6 +22264,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_TOUCH_SCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PAD_FIND,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PERIPHERAL_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ABOVE_MAX_USERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ADD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_GONE,
@@ -22210,7 +22274,11 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARING,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_THIS_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_POLL_TYPE_BEHAVIOR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_ANALOG,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_CONTROLLERS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_OPTIONS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_PERIPHERALS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_SETUP_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_QUIT_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_REMAPPING_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_REMAP_BINDS_ENABLE,
@@ -23456,6 +23524,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_CONFIG_DIRECTORY_NOT_SET,
    (msg_hash_id_t)MSG_CONFIG_OVERRIDE_LOADED,
    (msg_hash_id_t)MSG_CONFIRM_DELETE_STATE,
+   (msg_hash_id_t)MSG_CONFIRM_PORT_RESET,
    (msg_hash_id_t)MSG_CONNECTED_TO,
    (msg_hash_id_t)MSG_CONNECTING_TO_NETPLAY_HOST,
    (msg_hash_id_t)MSG_CONNECTING_TO_PORT,
@@ -23654,7 +23723,6 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,
@@ -23713,6 +23781,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_INPUT_OVERRIDE_FILENAME,
    (msg_hash_id_t)MSG_INPUT_PAD_PRESS_TO_FIND,
    (msg_hash_id_t)MSG_INPUT_PLAYS_AS_FULL,
+   (msg_hash_id_t)MSG_INPUT_PORT_TEST,
    (msg_hash_id_t)MSG_INPUT_PRESET_FILENAME,
    (msg_hash_id_t)MSG_INPUT_REMAP_FILENAME,
    (msg_hash_id_t)MSG_INPUT_REMAP_FIND_PRESS,
@@ -24304,6 +24373,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_REMOTE_PAD_SEARCHING,
    (msg_hash_id_t)MSG_REMOTE_PAD_SENDING,
    (msg_hash_id_t)MSG_REMOTE_PAD_SHOW,
+   (msg_hash_id_t)MSG_REMOTE_PAD_TEST,
    (msg_hash_id_t)MSG_REMOTE_PAD_TRUST,
    (msg_hash_id_t)MSG_REMOVABLE_STORAGE,
    (msg_hash_id_t)MSG_REMOVED_DISK_FROM_TRAY,
