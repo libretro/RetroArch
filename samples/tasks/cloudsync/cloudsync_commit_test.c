@@ -4462,6 +4462,89 @@ static void not_lost_with_unlisted_lanes(void)
    afresh();
 }
 
+/* The next sync, by what the ones before left there */
+static void go_on(const char *name, int resolution)
+{
+   if (wrote_server)
+      next_sync(name, resolution);
+   else
+      diff(name, no_rows, NULL, resolution);
+}
+
+/* The server's manifest was lost, and made again by a device that has none
+ * of these */
+static const struct entry four[]       = { TOP_FOUR, { NULL, NULL } };
+static const struct stored four_ones[] = { { "saves/a.srm", "one" },
+   { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+   { NULL, NULL } };
+static void lose_unlisted(const struct entry *on_server, const struct entry *had)
+{
+   afresh();
+   capture_manifest = wrote = effects_only = true;
+   served           = there = four_ones;
+   diff("unlisted, lost", on_server, had, 0);
+   CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves"));
+}
+
+/* A save begun anew after such a loss is a conflict with the server's until
+ * the player chooses, whatever ended the hold and however often it syncs */
+static void begun_anew_unlisted_lanes(void)
+{
+   enum { KEEP_SERVER = 1, CUT = 2, CUT_NEXT = 4, NO_ANSWER = 8 };
+   static const struct stored no_word[] = { { "saves/a.srm", NULL },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+      { NULL, NULL } };
+   static const struct stored newer[]   = { { "saves/a.srm", "two" },
+      { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" },
+      { NULL, NULL } };
+   char path[160];
+   int  i, k;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (i = 0; i < 16; i++)
+   {
+      unsigned before = failures;
+      lose_unlisted(no_rows, four);
+      put("a.srm", "new");
+      if (!(i & KEEP_SERVER))
+      {
+         put("b.srm", "one");
+         put("c.srm", "one");
+         put("d.srm", "one");
+      }
+      if (i & CUT)
+         manifest_again = NULL;
+      if (i & NO_ANSWER)
+         there          = no_word;
+      diff("begun anew, unlisted", no_rows, NULL, i & KEEP_SERVER ? 2 : 0);
+      CHECK(!*sent && !*deleted && holds(path, "new"));
+      there             = four_ones;
+      for (k = 0; k < 4; k++)
+      {
+         manifest_again = k == 0 && (i & CUT_NEXT) ? NULL : "";
+         go_on("begun anew, unlisted, next", 0);
+         CHECK(!strstr(sent, "saves/a.srm") && !*deleted && holds(path, "new"));
+         CHECK(strcmp(title, "Cloud Sync finished") != 0);
+      }
+      go_on("begun anew, unlisted, keep local", 1);
+      CHECK(strstr(sent, "saves/a.srm ") && holds(path, "new"));
+      if (failures != before)
+         fprintf(stderr, "FAIL begun anew, unlisted: lane %d\n", i);
+   }
+
+   /* One that is back as it was is none: another device's newer one is
+    * downloaded */
+   lose_unlisted(no_rows, four);
+   PUT_TOP();
+   there  = newer;
+   diff("back as it was, unlisted", no_rows, NULL, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished"));
+   served = newer;
+   go_on("back as it was, unlisted, next", 0);
+   CHECK(!*sent && !*deleted && fetches == 1 && holds(path, "two"));
+   effects_only = false;
+   afresh();
+}
+
 /* The manifest has a whole save, and what is in its place is empty: a new
  * one here does not end that by itself, had this device it as empty or not */
 static void listed_whole_empty_there_lanes(void)
@@ -6233,6 +6316,7 @@ int main(void)
    refused_empty_lanes();
    lost_with_unlisted_lanes();
    not_lost_with_unlisted_lanes();
+   begun_anew_unlisted_lanes();
    listed_whole_empty_there_lanes();
    look_lanes();
    full_disk_lanes();

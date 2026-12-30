@@ -1682,6 +1682,30 @@ static bool task_cloud_sync_record_roots(
    return true;
 }
 
+/* Whether a file under @dir, held until this sync, is begun anew or missing
+ * and the server's manifest still has no word of it, as where the server did
+ * not answer: without the hold, the next sync would take it for this
+ * device's own change. */
+static bool task_cloud_sync_unsettled(const task_cloud_sync_state_t *sync_state,
+      const char *dir)
+{
+   const cloud_manifest_t *local = sync_state->updated_local_manifest;
+   size_t                  i;
+   for (i = 0; i < local->size; i++)
+   {
+      const struct cloud_file *row = &local->list[i];
+      const struct cloud_file *here;
+      if (     string_is_empty(row->hash)
+            || !string_starts_with_case_insensitive(row->key, dir)
+            || cloud_manifest_find(sync_state->updated_server_manifest, row->key))
+         continue;
+      here = cloud_manifest_find(sync_state->current_manifest, row->key);
+      if (!here || !string_is_equal(here->hash, row->hash))
+         return true;
+   }
+   return false;
+}
+
 /* Records what this sync leaves held in the manifest about to be written.
  * The roots it does not cover keep their records. False when out of
  * memory. */
@@ -1705,6 +1729,15 @@ static bool task_cloud_sync_record_held(task_cloud_sync_state_t *sync_state)
                   string_is_equal(dir->hash, CS_HELD_NEW)
                || string_is_equal(dir->hash, CS_HELD_TOLD)
                ? CS_HELD_TOLD : CS_HELD_NEW))
+         return false;
+   }
+   for (i = 0; sync_state->unheld && i < sync_state->unheld->size; i++)
+   {
+      const char *key = sync_state->unheld->list[i].key;
+      if (     task_cloud_sync_key_read(sync_state->unread, sync_state->unread->size, key)
+            && task_cloud_sync_unsettled(sync_state, key)
+            && !task_cloud_sync_add_held(sync_state->updated_local_manifest,
+               key, CS_HELD_TOLD))
          return false;
    }
    return true;
@@ -4096,9 +4129,12 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
       task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, true);
    if (cloud_manifest_search(sync_state->local_manifest, key, &idx))
    {
-      const char *was = CS_FILE_HASH(&sync_state->local_manifest->list[idx]);
-      outdated        = rec->look && string_is_equal(was, CS_FILE_HASH(rec->server_file));
-      task_cloud_sync_add_to_updated_manifest(sync_state, key, was, false);
+      const char *was  = CS_FILE_HASH(&sync_state->local_manifest->list[idx]);
+      bool        mine = string_is_equal(was, CS_FILE_HASH(rec->server_file));
+      outdated         = rec->look && mine;
+      /* Not beside one begun anew: the next sync would send that over it */
+      if (rec->deleting || mine || !task_cloud_sync_was_held(sync_state, key))
+         task_cloud_sync_add_to_updated_manifest(sync_state, key, was, false);
    }
    sync_state->need_manifest_uploaded = true;
    if (outdated)
