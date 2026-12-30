@@ -9826,9 +9826,7 @@ QWidget *VideoPage::widget()
    hasCrtSwitchres = qt_list_has_entry(videoList,
          MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS);
 #ifdef HAVE_TEMPORAL_UPSCALER
-   /* Only built where it can be shown: an unshown, unparented group
-    * would leak. */
-   SettingsGroup *dlssNrGroup = new SettingsGroup("DLSS Noise Reduction");
+   SettingsGroup *dlssNrGroup = new SettingsGroup("DLSS Noise Reduction", widget);
    /* Do not gate this group on the runtime-dependent display list. The
     * menu list is rebuilt only after a full restart when the DLSS runtime
     * becomes available, while Qt can expose the settings immediately. */
@@ -9997,7 +9995,10 @@ QWidget *VideoPage::widget()
    if (dlssNrGroup->layout()->count() > 0)
       rightColumn->addWidget(dlssNrGroup);
    else
-      delete dlssNrGroup;
+   {
+      dlssNrGroup->hide();
+      dlssNrGroup->deleteLater();
+   }
 #endif
    if (video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT)
    {
