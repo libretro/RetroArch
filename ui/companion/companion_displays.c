@@ -30,11 +30,11 @@
 #include "../../menu/menu_driver.h"
 #include "../../menu/menu_entries.h"
 #include "../../menu/menu_setting.h"
+#include "../../menu/menu_cbs.h"
+#include "../../runloop.h"
 #endif
 
 #if defined(HAVE_MENU) && defined(HAVE_VIDEO_WINDOWS)
-/* companion_live_screens_state() has eight bits for the screens */
-typedef char companion_screens_fit[RETRO_VIDEO_VIEWS_MAX <= 8 ? 1 : -1];
 typedef char companion_displays_fit[
       (  COMPANION_DISPLAYS_KEY_LEN == VIDEO_WINDOW_DISPLAY_NAME_SIZE
       && COMPANION_DISPLAYS_MAX >= VIDEO_LAYOUT_DISPLAYS_MAX
@@ -164,73 +164,53 @@ bool companion_displays_refresh(companion_displays_t *d,
 #endif
 
 #ifdef HAVE_MENU
-/* As menu_displaylist_build_list() picks the rows of
- * DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST */
-static uint64_t companion_live_screens_state(void)
+static uint32_t companion_mix(uint32_t sum, uint32_t value)
+{
+   return (sum ^ value) * 16777619u;
+}
+
+uint32_t companion_lists_generation(void)
 {
    unsigned i;
    video_driver_state_t *video_st = video_state_get_ptr();
-   settings_t *settings           = config_get_ptr();
-   unsigned screens               = menu_setting_video_screens();
-   uint64_t state                 = 1
-      | (settings->uints.video_split_screens ? 2 : 0)
-      | (video_st->screen_prefs.core_loaded  ? 4 : 0)
-      | (video_st->screen_prefs.in_use       ? 8 : 0)
-      | ((uint64_t)screens << 4)
-      | ((uint64_t)(video_st->screens_insets & 0xff) << 8);
-   for (i = 0; i < screens && i < video_st->views_screens.count; i++)
-      if (video_st->views_screens.screens[i].show
-            == RETRO_VIDEO_SCREEN_SHOW_LAYER)
-         state |= (uint64_t)1 << (16 + i);
+   uint32_t sum                   = 2166136261u;
+   sum = companion_mix(sum, menu_setting_changes());
+   sum = companion_mix(sum, video_driver_get_disp_flags());
+   sum = companion_mix(sum, runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING);
+   sum = companion_mix(sum, (uint32_t)(uintptr_t)video_st->data);
+   sum = companion_mix(sum, video_st->screens_insets);
+   sum = companion_mix(sum, menu_setting_video_screens()
+         | (video_st->screen_prefs.core_loaded ? 0x100 : 0)
+         | (video_st->screen_prefs.in_use      ? 0x200 : 0));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      sum = companion_mix(sum, (uint32_t)video_driver_screen_shown_stamp(i));
 #ifdef HAVE_VIDEO_WINDOWS
-   if (video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
-   {
-      char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-      unsigned count;
-      uint32_t names                         = 5381;
-      const video_window_display_t *displays =
-         video_driver_borrow_window_displays(&count);
-      /* The Display rows' choices */
-      for (i = 0; i < count; i++)
-      {
-         const char *c = key;
-         video_windows_display_key(displays, i, key, sizeof(key));
-         do
-            names = names * 33 + (unsigned char)*c;
-         while (*c++);
-      }
-      state |= (uint64_t)1 << 24
-             | (uint64_t)((names ^ (names >> 16)) & 0xffff) << 48;
-      if (settings->bools.video_windows_enable)
-      {
-         state |= (uint64_t)1 << 25;
-#ifndef VIDEO_WINDOWS_PLACED
-         for (i = 0; i < screens; i++)
-         {
-            video_screen_values_t values;
-            if (!menu_setting_video_screen_window_own(i))
-               continue;
-            video_driver_screen_get(i, &values);
-            state |= (uint64_t)(values.window_dims ? 3 : 1) << (32 + 2 * i);
-         }
+   sum = companion_mix(sum, video_driver_window_displays_taken());
 #endif
-      }
-   }
-#endif
-   return state;
+   return sum;
 }
 
-uint64_t companion_live_list_state(enum companion_live_list list)
+uint32_t companion_list_stamp(const menu_rows_t *list)
 {
-   if (list == COMPANION_LIVE_HDR)
+   size_t i;
+   uint32_t sum = 2166136261u;
+   for (i = 0; i < list->size; i++)
    {
-      if (!video_driver_hdr_menu_offered())
-         return 0;
-      return 1
-         | (video_driver_hdr_any_display_on() ? 2 : 0)
-         | (config_get_ptr()->bools.video_hdr_scanlines ? 4 : 0);
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+         list->list[i].actiondata;
+      const rarch_setting_t *setting  = cbs
+         ? menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx) : NULL;
+      if (!setting)
+         continue;
+      sum = companion_mix(sum, (uint32_t)cbs->enum_idx);
+      if (setting->type == ST_STRING_OPTIONS && setting->aux.values)
+      {
+         const char *c = setting->aux.values;
+         while (*c)
+            sum = companion_mix(sum, (unsigned char)*c++);
+      }
    }
-   return companion_live_screens_state();
+   return sum;
 }
 
 enum msg_hash_enums companion_game_layouts_label(void)
@@ -255,7 +235,8 @@ bool companion_game_layouts_run(void)
                 state == VIDEO_GAME_LAYOUTS_CAN_SAVE);
 }
 #else
-uint64_t companion_live_list_state(enum companion_live_list list)
+uint32_t companion_lists_generation(void) { return 0; }
+uint32_t companion_list_stamp(const struct menu_rows *list)
 { (void)list; return 0; }
 enum msg_hash_enums companion_game_layouts_label(void) { return MSG_UNKNOWN; }
 bool companion_game_layouts_run(void) { return false; }

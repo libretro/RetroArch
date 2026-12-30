@@ -62,18 +62,14 @@ bool companion_displays_refresh(companion_displays_t *d,
 bool companion_displays_select(companion_displays_t *d,
       enum companion_displays_page page, unsigned i);
 
-/* The menu's lists whose rows depend on what is running or on their own
- * settings, which a frontend that keeps its page builds again */
-enum companion_live_list
-{
-   COMPANION_LIVE_SCREENS = 0, /* Game Screens */
-   COMPANION_LIVE_HDR,
-   COMPANION_LIVE_LISTS
-};
-
-/* What @list's rows depend on, as one value: another one, other rows. 0
- * while it is not offered. App thread. */
-uint64_t companion_live_list_state(enum companion_live_list list);
+/* A frontend that keeps a page built from the menu's lists builds one again
+ * when its rows change: which rows a list has depends on the settings, the
+ * drivers and what is running. App thread. */
+struct menu_rows;
+/* Changes whenever a list may have other rows; cheap enough for each frame */
+uint32_t companion_lists_generation(void);
+/* @list's rows and their choices as one value */
+uint32_t companion_list_stamp(const struct menu_rows *list);
 
 /* The running game's own layouts: the label of what can be done, to save
  * or to remove them, MSG_UNKNOWN for neither, and doing it */

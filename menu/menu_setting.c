@@ -347,6 +347,7 @@ void win32_menubar_rebuild(void);
  * repeated builds reuse blocks. Keep spare capacity for builds
  * with additional drivers and platform settings. */
 static const setting_actions_t settings_actions_none = {0};
+static unsigned setting_changes;
 static setting_actions_t settings_actions_pool[512];
 static unsigned settings_actions_pool_n;
 
@@ -1936,9 +1937,15 @@ static int setting_generic_action_ok_default(
    return 0;
 }
 
+unsigned menu_setting_changes(void)
+{
+   return setting_changes;
+}
+
 void setting_generic_handle_change(rarch_setting_t *setting)
 {
    settings_t *settings  = config_get_ptr();
+   setting_changes++;
    settings->flags      |= SETTINGS_FLG_MODIFIED;
 
    if (setting->actions->change)

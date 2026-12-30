@@ -9529,19 +9529,112 @@ static void qt_settings_group_add_list(SettingsGroup *group,
    }
 }
 
+/* Its parent has the frame */
+class RowsGroup : public SettingsGroup
+{
+public:
+   RowsGroup(QWidget *parent) : SettingsGroup(parent)
+   {
+      setFlat(true);
+      setContentsMargins(0, 0, 0, 0);
+      layout()->setContentsMargins(0, 0, 0, 0);
+   }
+protected:
+   void paintEvent(QPaintEvent *event) { (void)event; }
+};
+
+QList<LiveRows*> LiveRows::s_live;
+
+LiveRows::LiveRows(enum menu_displaylist_ctl_state list,
+      const enum msg_hash_enums *skip, size_t skip_count,
+      const enum msg_hash_enums *only, size_t only_count,
+      QWidget *parent) :
+   QWidget(parent)
+   ,m_list(list)
+   ,m_generation(0)
+   ,m_stamp(0)
+   ,m_rows(NULL)
+{
+   size_t i;
+   QVBoxLayout *layout = new QVBoxLayout(this);
+   layout->setContentsMargins(0, 0, 0, 0);
+   for (i = 0; i < skip_count; i++)
+      m_skip.append(skip[i]);
+   for (i = 0; i < only_count; i++)
+      m_only.append(only[i]);
+   load();
+   s_live.append(this);
+}
+
+LiveRows::~LiveRows() { s_live.removeAll(this); }
+
+bool LiveRows::empty(void) const { return !m_rows->layout()->count(); }
+
+void LiveRows::load(void)
+{
+   uint32_t stamp;
+   menu_rows_t *list;
+   uint32_t generation = companion_lists_generation();
+
+   if (m_rows && generation == m_generation)
+      return;
+   if (m_rows)
+   {
+      /* Not under an open list or menu, or a value being entered */
+      QWidget *focus = QApplication::focusWidget();
+      if (     QApplication::activePopupWidget()
+            || (focus && m_rows->isAncestorOf(focus)
+               && (  qobject_cast<QAbstractSpinBox*>(focus)
+                  || qobject_cast<QLineEdit*>(focus))))
+         return;
+   }
+   if (!(list = qt_displaylist_build(m_list)) && m_rows)
+      return;
+   m_generation = generation;
+   stamp        = list ? companion_list_stamp(list) : 0;
+   if (!m_rows || stamp != m_stamp)
+   {
+      delete m_rows;
+      m_stamp = stamp;
+      m_rows  = new RowsGroup(this);
+      qt_settings_group_add_list(m_rows, list,
+            m_skip.constData(), (size_t)m_skip.size(),
+            m_only.constData(), (size_t)m_only.size());
+      layout()->addWidget(m_rows);
+   }
+   if (list)
+      menu_rows_free(list);
+}
+
+void LiveRows::iterate(void)
+{
+   int i;
+   for (i = 0; i < s_live.size(); i++)
+   {
+      LiveRows *rows = s_live.at(i);
+      QWidget *group = rows->parentWidget();
+      bool shown;
+      if (     !group || !group->parentWidget()
+            || !group->parentWidget()->isVisible())
+         continue;
+      rows->load();
+      /* A group is only there with something in it */
+      shown = !rows->empty() || group->layout()->count() > 1;
+      if (group->isHidden() == shown)
+         group->setVisible(shown);
+   }
+}
+
 static void qt_settings_group_add_displaylist(SettingsGroup *group,
       enum menu_displaylist_ctl_state state,
       const enum msg_hash_enums *skip_entries, size_t skip_count,
       const enum msg_hash_enums *only_entries, size_t only_count)
 {
-   menu_rows_t *list = qt_displaylist_build(state);
-
-   if (!list)
-      return;
-
-   qt_settings_group_add_list(group, list,
-         skip_entries, skip_count, only_entries, only_count);
-   menu_rows_free(list);
+   LiveRows *rows = new LiveRows(state, skip_entries, skip_count,
+         only_entries, only_count);
+   group->addRow(rows);
+   if (rows->empty())
+      group->hide();
 }
 
 DisplayPageGroup *DisplayPageGroup::s_groups[COMPANION_DISPLAYS_PAGES];
@@ -9646,9 +9739,6 @@ void DisplayPageGroup::iterate(void)
             && companion_displays_refresh(&group->m_displays, group->m_page))
          group->load();
    }
-   for (i = 0; i < COMPANION_LIVE_LISTS; i++)
-      if (LiveGroup::s_groups[i] && LiveGroup::s_groups[i]->isVisible())
-         LiveGroup::s_groups[i]->load();
    if (     GameLayoutsButton::s_button
          && GameLayoutsButton::s_button->parentWidget()
          && GameLayoutsButton::s_button->parentWidget()->isVisible())
@@ -9685,59 +9775,6 @@ void GameLayoutsButton::onClicked(void)
 {
    companion_game_layouts_run();
    load();
-}
-
-LiveGroup *LiveGroup::s_groups[COMPANION_LIVE_LISTS];
-
-LiveGroup::LiveGroup(const QString &title, enum companion_live_list list,
-      QWidget *parent) :
-   QWidget(parent)
-   ,m_title(title)
-   ,m_list(list)
-   ,m_state(0)
-   ,m_group(NULL)
-{
-   QVBoxLayout *layout = new QVBoxLayout(this);
-   layout->setContentsMargins(0, 0, 0, 0);
-   s_groups[list]      = this;
-   load();
-}
-
-LiveGroup::~LiveGroup()
-{
-   if (s_groups[m_list] == this)
-      s_groups[m_list] = NULL;
-}
-
-void LiveGroup::load(void)
-{
-   uint64_t state = companion_live_list_state(m_list);
-   if (state == m_state)
-      return;
-   if (m_group)
-   {
-      /* Not under an open list or menu, or a number being entered */
-      QWidget *focus = QApplication::focusWidget();
-      if (     QApplication::activePopupWidget()
-            || (focus && m_group->isAncestorOf(focus)
-               && (  qobject_cast<QAbstractSpinBox*>(focus)
-                  || qobject_cast<QLineEdit*>(focus))))
-         return;
-      delete m_group;
-      m_group = NULL;
-   }
-   m_state = state;
-   if (!state)
-      return;
-   m_group = new SettingsGroup(m_title);
-   qt_settings_group_add_displaylist(m_group,
-         m_list == COMPANION_LIVE_HDR
-         ? DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST
-         : DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST,
-         NULL, 0, NULL, 0);
-   if (m_list == COMPANION_LIVE_SCREENS)
-      m_group->addRow(new GameLayoutsButton);
-   layout()->addWidget(m_group);
 }
 
 VideoCategory::VideoCategory(QWidget *parent) :
@@ -9780,6 +9817,9 @@ QWidget *VideoPage::widget()
    SettingsGroup *miscGroup = new SettingsGroup("Miscellaneous");
    SettingsGroup *stereo3dGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_SETTINGS));
+   SettingsGroup *hdrGroup = new SettingsGroup("HDR");
+   SettingsGroup *gameScreensGroup = new SettingsGroup(
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS));
    SettingsGroup *layoutNextGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_SETTINGS));
 #ifdef HAVE_OPENXR
@@ -10052,7 +10092,9 @@ QWidget *VideoPage::widget()
       dlssNrGroup->deleteLater();
    }
 #endif
-   rightColumn->addWidget(new LiveGroup("HDR", COMPANION_LIVE_HDR));
+   qt_settings_group_add_displaylist(hdrGroup,
+         DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL, 0, NULL, 0);
+   rightColumn->addWidget(hdrGroup);
    rightColumn->addWidget(new DisplayPageGroup("HDR by Display",
             COMPANION_DISPLAYS_HDR));
    if (hasCrtSwitchres)
@@ -10095,9 +10137,10 @@ QWidget *VideoPage::widget()
    }
 #endif
    rightColumn->addWidget(stereo3dGroup);
-   rightColumn->addWidget(new LiveGroup(
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS),
-            COMPANION_LIVE_SCREENS));
+   qt_settings_group_add_displaylist(gameScreensGroup,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, NULL, 0, NULL, 0);
+   gameScreensGroup->addRow(new GameLayoutsButton);
+   rightColumn->addWidget(gameScreensGroup);
    rightColumn->addWidget(new DisplayPageGroup("Screen Layout by Display",
             COMPANION_DISPLAYS_LAYOUT));
    rightColumn->addWidget(layoutNextGroup);

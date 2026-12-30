@@ -16108,94 +16108,75 @@ static void test_hdr_menu_list(void)
 
 static uint32_t companion_list_rows(enum menu_displaylist_ctl_state list)
 {
+   uint32_t stamp;
    menu_rows_t rows;
-   uint32_t sum = 5381;
-   size_t i;
    memset(&rows, 0, sizeof(rows));
    menu_displaylist_build_list(&rows, config_get_ptr(), list, true);
-   for (i = 0; i < rows.size; i++)
-      sum = sum * 33 + (uint32_t)((const menu_file_list_cbs_t*)
-            rows.list[i].actiondata)->enum_idx;
+   stamp = companion_list_stamp(&rows);
    menu_rows_deinitialize(&rows);
-   return sum;
+   return stamp;
 }
 
-/* Whatever changes the rows the companion's Game Screens and HDR groups
- * have changes the state it builds them again by */
+/* The companion builds a page again by these two: the generation moves
+ * with each thing that can change a list, and the stamp with its rows and
+ * their choices */
 static void test_companion_live_lists(void)
 {
    static video_window_display_t displays[2];
-   static uint64_t state[1 << 9];
-   static uint32_t rows[1 << 9];
    static video_screen_prefs_t saved;
+   const enum menu_displaylist_ctl_state screens =
+      DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST;
    video_driver_state_t *video_st = video_state_get_ptr();
    settings_t *settings           = config_get_ptr();
-   unsigned i, j, stale           = 0;
-   unsigned lists                 = 0;
-   uint64_t was;
+   rarch_setting_t *split;
+   uint32_t gen, rows;
 
    window_test_begin();
    load_fixture("");
    saved = video_st->screen_prefs;
+   settings->bools.video_windows_enable = true;
    hdr_menu_displays(displays);
-   video_driver_publish_window_displays(displays, 2);
-   for (i = 0; i < ARRAY_SIZE(state); i++)
-   {
-      video_screen_values_t values;
-      window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
-      if (i & 1)
-         window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_WINDOWS;
-      settings->bools.video_windows_enable = (i & 2)   != 0;
-      settings->uints.video_split_screens  = (i & 4)   ? 1 : 0;
-      video_st->screen_prefs.core_loaded   = (i & 8)   != 0;
-      video_st->screen_prefs.in_use        = (i & 16)  != 0;
-      video_st->screens_insets             = (i & 32)  ? 2 : 0;
-      video_st->views_screens.count        = 2;
-      video_st->views_screens.screens[1].show = (i & 64)
-         ? RETRO_VIDEO_SCREEN_SHOW_LAYER : RETRO_VIDEO_SCREEN_SHOW_SHOWN;
-      video_driver_screen_get(1, &values);
-      strlcpy(values.display, (i & 128) ? "Screen-2" : "",
-            sizeof(values.display));
-      values.window_dims = (i & 256) ? VIDEO_SCALE_PACK(640, 480) : 0;
-      video_driver_screen_set(1,
-              VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
-            | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
-            | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT),
-            &values);
-      state[i] = companion_live_list_state(COMPANION_LIVE_SCREENS);
-      rows[i]  = companion_list_rows(
-            DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST);
-      for (j = 0; j < i; j++)
-         if (state[j] == state[i] && rows[j] != rows[i])
-            stale++;
-      for (j = 0; j < i && rows[j] != rows[i]; j++);
-      lists += j == i;
-   }
-   CHECK(!stale);
-   CHECK(lists >= 12);
-   /* The displays its Display rows offer */
-   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_WINDOWS;
-   was = companion_live_list_state(COMPANION_LIVE_SCREENS);
    video_driver_publish_window_displays(displays, 1);
-   CHECK(companion_live_list_state(COMPANION_LIVE_SCREENS) != was);
+   menu_setting_video_screens_shown();
+   gen  = companion_lists_generation();
+   rows = companion_list_rows(screens);
+   CHECK(companion_lists_generation() == gen);
+   CHECK(companion_list_rows(screens) == rows);
 
-   CHECK(!companion_live_list_state(COMPANION_LIVE_HDR));
+   /* A setting */
+   split = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS);
+   CHECK(split != NULL);
+   *split->value.target.unsigned_integer = 1;
+   setting_generic_handle_change(split);
+   CHECK(companion_lists_generation() != gen);
+   CHECK(companion_list_rows(screens) != rows);
+   gen  = companion_lists_generation();
+   rows = companion_list_rows(screens);
+
+   /* A display: the same rows, with another choice */
+   video_driver_publish_window_displays(displays, 2);
+   menu_setting_video_screens_shown();
+   CHECK(companion_lists_generation() != gen);
+   CHECK(companion_list_rows(screens) != rows);
+   gen  = companion_lists_generation();
+   rows = companion_list_rows(screens);
+
+   /* A core */
+   video_st->screen_prefs.core_loaded = !saved.core_loaded;
+   CHECK(companion_lists_generation() != gen);
+   video_st->screen_prefs.core_loaded = true;
+   video_st->screen_prefs.in_use      = true;
+   CHECK(companion_list_rows(screens) != rows);
+   gen = companion_lists_generation();
+
+   /* The driver */
+   rows = companion_list_rows(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST);
    video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
-   for (i = 0; i < 4; i++)
-   {
-      settings->uints.video_hdr_mode      = i & 1;
-      settings->bools.video_hdr_scanlines = (i & 2) != 0;
-      state[i] = companion_live_list_state(COMPANION_LIVE_HDR);
-      rows[i]  = companion_list_rows(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST);
-      for (j = 0; j < i; j++)
-         CHECK(state[j] != state[i] || rows[j] == rows[i]);
-   }
-   CHECK(rows[0] != rows[1] && rows[1] != rows[3]);
+   CHECK(companion_lists_generation() != gen);
+   CHECK(companion_list_rows(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST) != rows);
    video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
 
-   video_st->screen_prefs   = saved;
-   video_st->screens_insets = 0;
-   memset(&video_st->views_screens, 0, sizeof(video_st->views_screens));
+   video_st->screen_prefs = saved;
    video_driver_publish_window_displays(NULL, 0);
    load_fixture("");
    window_test_end();

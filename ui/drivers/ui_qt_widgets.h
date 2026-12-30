@@ -711,21 +711,27 @@ private:
    enum msg_hash_enums m_label;
 };
 
-/* A group built again when the rows of its list change */
-class LiveGroup : public QWidget
+/* The rows of a menu list, built again when the list has others */
+class LiveRows : public QWidget
 {
-   Q_OBJECT
 public:
-   LiveGroup(const QString &title, enum companion_live_list list,
+   LiveRows(enum menu_displaylist_ctl_state list,
+         const enum msg_hash_enums *skip, size_t skip_count,
+         const enum msg_hash_enums *only, size_t only_count,
          QWidget *parent = 0);
-   ~LiveGroup();
-   void load(void);
-   static LiveGroup *s_groups[COMPANION_LIVE_LISTS];
+   ~LiveRows();
+   bool empty(void) const;
+   /* Once a frame, for the rows on screen */
+   static void iterate(void);
 private:
-   QString m_title;
-   enum companion_live_list m_list;
-   uint64_t m_state;
-   SettingsGroup *m_group;
+   void load(void);
+   enum menu_displaylist_ctl_state m_list;
+   QVector<enum msg_hash_enums> m_skip;
+   QVector<enum msg_hash_enums> m_only;
+   uint32_t m_generation;
+   uint32_t m_stamp;
+   SettingsGroup *m_rows;
+   static QList<LiveRows*> s_live;
 };
 
 class ColorButton : public QToolButton
