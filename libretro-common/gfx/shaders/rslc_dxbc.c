@@ -1674,6 +1674,8 @@ static bool dx_interface(struct dx_emit *e)
             }
             break;
          case RSLC_BI_LAYER:
+            if (e->c->stage == RSLC_STAGE_VERTEX)
+               return dx_fail(e, "gl_Layer is written by a geometry stage alone", v->line);
             dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
             dv->has_home = true;
             if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_RTINDEX, 0, 1, 1, DX_GROUP_ALONE, &reg, &comp)

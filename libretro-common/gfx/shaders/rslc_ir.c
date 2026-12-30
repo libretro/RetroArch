@@ -1332,6 +1332,7 @@ struct spv_emit
    bool                 need_sampledcubearray;
    bool                 need_samplerateshading;   /* gl_SampleID, or a sample varying */
    bool                 need_geometry;   /* a pixel stage reading gl_Layer */
+   bool                 need_viewportindexlayer;   /* a vertex stage writing it, with its extension */
    bool                 need_clipdistance;
    bool                 writes_fragdepth;   /* the entry point declares DepthReplacing */
    bool                 need_float64;       /* Float64 */
@@ -5152,6 +5153,8 @@ static bool spv_builtin_var(struct spv_emit *e, const struct rslc_var *v)
     * reading the layer needs the geometry capability */
    if (v->builtin == RSLC_BI_LAYER && sc == SPV_SC_INPUT)
       e->need_geometry = true;
+   if (v->builtin == RSLC_BI_LAYER && e->c->stage == RSLC_STAGE_VERTEX)
+      e->need_viewportindexlayer = true;
    if ((v->builtin == RSLC_BI_SAMPLEID || (v->builtin == RSLC_BI_LAYER && sc == SPV_SC_INPUT))
          && !spv_decorate(e, id, SPV_DEC_FLAT))
       return false;
@@ -5473,7 +5476,7 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    const struct rslc_prog *pr = &c->prog;
    uint32_t i;
    uint32_t main_id;
-   uint32_t caps[20];      /* the capabilities below, and one to spare */
+   uint32_t caps[21];      /* the capabilities below, and one to spare */
    uint32_t ncaps = 0;
    uint8_t *reach;
    uint8_t *used;
@@ -5555,6 +5558,7 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    SPV_CAP_IF(e->need_clipdistance,      SPV_CAP_CLIPDISTANCE);
    SPV_CAP_IF(e->writes_stencilref,      5013u /* StencilExportEXT */);
    SPV_CAP_IF(e->need_barycentric,       5284u /* FragmentBarycentricKHR */);
+   SPV_CAP_IF(e->need_viewportindexlayer, 5254u /* ShaderViewportIndexLayerEXT */);
    SPV_CAP_IF(e->need_float64,           10u /* Float64 */);
    SPV_CAP_IF(e->need_culldistance,      SPV_CAP_CULLDISTANCE);
 #endif
@@ -5612,6 +5616,9 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
       return false;
    if (e->need_barycentric && !spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtension, NULL, 0,
             "SPV_KHR_fragment_shader_barycentric", NULL, 0))
+      return false;
+   if (e->need_viewportindexlayer && !spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtension, NULL, 0,
+            "SPV_EXT_shader_viewport_index_layer", NULL, 0))
       return false;
 #endif
    if (!spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtInstImport, &e->ext_id, 1, "GLSL.std.450", NULL, 0))

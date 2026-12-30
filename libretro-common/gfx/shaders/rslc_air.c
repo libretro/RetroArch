@@ -3934,6 +3934,10 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
       air_ns(e, &m, e->c->prog.depth_mode == RSLC_DEPTH_ANY ? "air.any"
             : e->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "air.greater" : "air.less");
    }
+#ifdef RSLC_EXTENDED
+   else if (v->storage == RSLC_ST_BUILTIN && v->builtin == RSLC_BI_LAYER)
+      air_ns(e, &m, "air.render_target_array_index");
+#endif
    else if (v->storage == RSLC_ST_BUILTIN)
       air_ns(e, &m, v->builtin == RSLC_BI_POSITION ? "air.position" : "air.point_size");
    else if (vertex)
@@ -3947,7 +3951,8 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
       air_ni(e, &m, *loc);
       air_ni(e, &m, v->index);
    }
-   air_named(e, &m, air_msl_name(e, t), v->name && (vertex || v->storage == RSLC_ST_BUILTIN)
+   air_named(e, &m, v->storage == RSLC_ST_BUILTIN && t->base == RSLC_BASE_INT ? "uint"
+         : air_msl_name(e, t), v->name && (vertex || v->storage == RSLC_ST_BUILTIN)
          ? v->name->str : NULL);
    if (io->n < AIR_MAX_ARGS)
    {
@@ -4201,6 +4206,10 @@ static bool air_written(const struct air_emit *e, const struct rslc_var *v)
       return false;
    if (e->c->stage == RSLC_STAGE_FRAGMENT)
       return v->builtin == RSLC_BI_FRAGDEPTH;
+#ifdef RSLC_EXTENDED
+   if (v->builtin == RSLC_BI_LAYER)
+      return v->dir == RSLC_DIR_OUT;
+#endif
    return e->c->stage == RSLC_STAGE_VERTEX && (v->builtin == RSLC_BI_POSITION
          || v->builtin == RSLC_BI_POINTSIZE || v->builtin == RSLC_BI_CLIPDISTANCE);
 }
@@ -4236,8 +4245,11 @@ static void air_builtin_params(struct air_emit *e, struct air_io *io)
             air_named(e, &m, "bool", v->name->str);
             break;
 #ifdef RSLC_EXTENDED
-         case RSLC_BI_SAMPLEID:
          case RSLC_BI_LAYER:
+            if (air_written(e, v))
+               continue;
+            /* fall through */
+         case RSLC_BI_SAMPLEID:
          case RSLC_BI_LOCALINVOCATIONINDEX:
             e->vars[i].ref = air_param(e, e->t_i32, 0, &m);
             air_ns(e, &m, v->builtin == RSLC_BI_SAMPLEID ? "air.sample_id"

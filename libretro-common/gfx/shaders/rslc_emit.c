@@ -5257,6 +5257,24 @@ static void pr_es_helpers(struct rslc_pr *p)
    }
 }
 
+#ifdef RSLC_EXTENDED
+/* The layer as a vertex stage's output */
+#define PR_IS_LAYER_OUT(v) ((v)->storage == RSLC_ST_BUILTIN \
+      && (v)->builtin == RSLC_BI_LAYER && (v)->dir == RSLC_DIR_OUT)
+
+static bool pr_vertex_layer(const struct rslc_pr *p)
+{
+   const struct rslc_prog *pr = &p->c->prog;
+   uint32_t i;
+   for (i = 1; i < pr->nvars && p->c->stage == RSLC_STAGE_VERTEX; i++)
+      if (PR_IS_LAYER_OUT(pr->vars[i]) && p->used[i])
+         return true;
+   return false;
+}
+#else
+#define PR_IS_LAYER_OUT(v) 0
+#endif
+
 static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
 {
    struct rslc_ctx        *c  = p->c;
@@ -5307,6 +5325,16 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
    {
       pr_s(p, p->es ? "#extension GL_EXT_conservative_depth : require"
             : "#extension GL_ARB_conservative_depth : require");
+      pr_nl(p);
+   }
+   if (pr_vertex_layer(p))
+   {
+      if (p->es)
+      {
+         rslc_err(c, "glsl: ES has no gl_Layer in a vertex stage", NULL, 0);
+         return false;
+      }
+      pr_s(p, "#extension GL_ARB_shader_viewport_layer_array : require");
       pr_nl(p);
    }
    if (pr->subgroup)
@@ -6118,6 +6146,13 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
    unsigned nin = 0, nout = 0;
    uint32_t i;
 
+#ifdef RSLC_EXTENDED
+   if (pr_vertex_layer(p))
+   {
+      rslc_err(c, "hlsl: gl_Layer is written by a geometry stage alone", NULL, 0);
+      return false;
+   }
+#endif
    if ((p->hl_uses & RSLC_HL_LOOP) && c->stage == RSLC_STAGE_FRAGMENT)
       pr_s(p, "#if RSLC_RETRY > 1\n"
             "#define RSLC_SAMPLE SampleLevel\n"
@@ -6824,7 +6859,10 @@ static void pr_msl_io_field(struct rslc_pr *p, const struct rslc_var *v, bool is
       return;
    }
    pr_nl(p);
-   pr_type(p, v->type);
+   if (PR_IS_LAYER_OUT(v))
+      pr_s(p, "uint");
+   else
+      pr_type(p, v->type);
    pr_c(p, ' ');
    pr_var_name(p, v);
    pr_msl_io_leaf(p, v, v->type, is_in,
@@ -6842,6 +6880,9 @@ static void pr_msl_io_leaf(struct rslc_pr *p, const struct rslc_var *v,
       {
          case RSLC_BI_POSITION:  pr_s(p, "position"); break;
          case RSLC_BI_POINTSIZE: pr_s(p, "point_size"); break;
+#ifdef RSLC_EXTENDED
+         case RSLC_BI_LAYER:     pr_s(p, "render_target_array_index"); break;
+#endif
          case RSLC_BI_FRAGDEPTH:
             pr_s(p, p->c->prog.depth_mode == RSLC_DEPTH_ANY ? "depth(any)"
                   : p->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "depth(greater)" : "depth(less)");
@@ -6979,7 +7020,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
       if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i])
          continue;
       if (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-            || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v))
+            || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v) || PR_IS_LAYER_OUT(v))
          nout++;
    }
    if (nin)
@@ -7011,7 +7052,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
          const struct rslc_var *v = pr->vars[i];
          if (v->global && v->storage == RSLC_ST_BUILTIN && p->used[i]
                && (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-                  || v->builtin == RSLC_BI_FRAGDEPTH))
+                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_IS_LAYER_OUT(v)))
             pr_msl_io_field(p, v, false);
 #ifdef RSLC_EXTENDED
          /* the distances as Metal takes them, and each as a varying, as
@@ -7176,7 +7217,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
    {
       const struct rslc_var *v = pr->vars[i];
       const char *attr;
-      if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i])
+      if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i] || PR_IS_LAYER_OUT(v))
          continue;
       switch (v->builtin)
       {
@@ -7245,7 +7286,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
             pr_s(p, " = {};");
             break;
          case RSLC_ST_BUILTIN:
-            if (RSLC_BI_IS_UINT_IN(v->builtin))
+            if (RSLC_BI_IS_UINT_IN(v->builtin) && !PR_IS_LAYER_OUT(v))
             {
                pr_nl(p);
                pr_s(p, "int ");
@@ -7255,7 +7296,8 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
                pr_s(p, "_in);");
             }
             else if (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v))
+                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v)
+                  || PR_IS_LAYER_OUT(v))
             {
                pr_nl(p);
                pr_type(p, v->type);
@@ -7349,7 +7391,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
       }
 #endif
       if (v->builtin != RSLC_BI_POSITION && v->builtin != RSLC_BI_POINTSIZE
-            && v->builtin != RSLC_BI_FRAGDEPTH)
+            && v->builtin != RSLC_BI_FRAGDEPTH && !PR_IS_LAYER_OUT(v))
          continue;
       pr_nl(p);
       pr_s(p, "out.");

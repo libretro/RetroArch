@@ -449,6 +449,18 @@ static const char fs_inline[] =
    "   o = vec4(find(c, 0.5), pick(c.x), find(c, pick(c.y)), 1.0);\n"
    "}\n";
 
+/* A vertex stage writing it, one instance a layer, and reading it back. */
+static const char vs_layer[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 rawpos;\n"
+   "layout(location = 0) flat out int layer;\n"
+   "void main()\n"
+   "{\n"
+   "   gl_Layer = gl_InstanceIndex;\n"
+   "   gl_Position = rawpos + vec4(float(gl_Layer), 0.0, 0.0, 0.0);\n"
+   "   layer = gl_Layer;\n"
+   "}\n";
+
 /* What a pixel stage may not do with it. */
 static const char fs_layer_write[] =
    "#version 450\n"
@@ -1611,6 +1623,9 @@ int main(int argc, char **argv)
          { "passthrough", gs_passthrough, RSLC_STAGE_GEOMETRY, "gl_in[", NULL, NULL },
          { "layer_frag", fs_layer, RSLC_STAGE_FRAGMENT, "int layer = gl_Layer;",
             ": SV_RenderTargetArrayIndex;", "uint gl_Layer_in [[render_target_array_index]]" },
+         { "layer_vert", vs_layer, RSLC_STAGE_VERTEX,
+            "#extension GL_ARB_shader_viewport_layer_array : require", NULL,
+            "uint gl_Layer [[render_target_array_index]]" },
          { "decode", cs_decode, RSLC_STAGE_COMPUTE,
             "layout(rgba8) uniform writeonly image2DArray output_image;",
             "[numthreads(64, 1, 1)]", "kernel void main0(" }
@@ -1632,6 +1647,8 @@ int main(int argc, char **argv)
              * the layer */
             if (cases[i].stage == RSLC_STAGE_GEOMETRY || cases[i].src == fs_layer)
                CHECK(has_capability(r.spirv, r.spirv_len, 2));
+            /* ShaderViewportIndexLayerEXT 5254: a vertex stage writing it */
+            CHECK(has_capability(r.spirv, r.spirv_len, 5254) == (cases[i].src == vs_layer));
             /* SampleRateShading 35: with a sample varying, not a centroid one */
             CHECK(has_capability(r.spirv, r.spirv_len, 35)
                   == (strncmp(cases[i].name, "per_sample", 10) == 0));
@@ -2189,6 +2206,13 @@ int main(int argc, char **argv)
          CHECK(!compile(fs_subgroup, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          /* a pixel stage reads the layer, never writes it */
          CHECK(!compile(fs_layer_write, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+         /* a vertex stage's is no Direct3D 11.0's, nor GLSL ES's */
+         cur_stage = RSLC_STAGE_VERTEX;
+         CHECK(!compile(vs_layer, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "geometry stage") != NULL);
+         CHECK(!compile(vs_layer, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err)));
+         CHECK(!compile(vs_layer, RSLC_DST_GLSL_ES, 320, &o, &r, err, sizeof(err)));
+         cur_stage = RSLC_STAGE_FRAGMENT;
          /* a compared lookup at a level, with a bias or with gradients,
           * and a compared gather */
          CHECK(!compile(fs_shadow, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));

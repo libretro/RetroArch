@@ -47,8 +47,9 @@
  * outputs (layout index), layout(early_fragment_tests), depth_less and
  * depth_greater on gl_FragDepth, and a vertex
  * stage's gl_ClipDistance / gl_CullDistance (sized by the highest
- * constant element written; HLSL and MSL refuse them yet), in / out
- * interface blocks, RSLC_STAGE_GEOMETRY (SPIR-V and GLSL only), and
+ * constant element written; HLSL and MSL refuse them yet) and gl_Layer
+ * (GL_ARB_shader_viewport_layer_array; Direct3D and GLSL ES refuse
+ * it), in / out interface blocks, RSLC_STAGE_GEOMETRY (SPIR-V and GLSL only), and
  * storage buffers with the atomic builtins (SPIR-V and GLSL only),
  * and what a generated stage says: #version 420 to 440 for the same
  * dialect, gl_WorkGroupSize, and a uniform block that says std430

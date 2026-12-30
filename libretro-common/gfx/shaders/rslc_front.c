@@ -7033,8 +7033,10 @@ static bool rslc_p_stage_builtins(struct rslc_parser *p)
             || !rslc_p_builtin_var(p, "gl_InstanceIndex", p->t_int, RSLC_BI_INSTANCEINDEX, RSLC_DIR_IN))
          return false;
 #ifdef RSLC_EXTENDED
-      /* sized to what is written once the stage is read */
-      if (     !rslc_p_builtin_var(p, "gl_ClipDistance",
+      /* sized to what is written once the stage is read; the layer is
+       * GL_ARB_shader_viewport_layer_array's */
+      if (     !rslc_p_builtin_var(p, "gl_Layer", p->t_int, RSLC_BI_LAYER, RSLC_DIR_OUT)
+            || !rslc_p_builtin_var(p, "gl_ClipDistance",
                   rslc_type_array(c, p->t_float, RSLC_MAX_CLIP), RSLC_BI_CLIPDISTANCE, RSLC_DIR_OUT)
             || !rslc_p_builtin_var(p, "gl_CullDistance",
                   rslc_type_array(c, p->t_float, RSLC_MAX_CLIP), RSLC_BI_CULLDISTANCE, RSLC_DIR_OUT))
