@@ -4221,6 +4221,43 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
    free(save);
 }
 
+/* A key taken away comes back with the file it was included from. Then
+ * the preset is written whole, without its includes. */
+static bool editor_detach_includes(void)
+{
+   const struct overlay_editor_change *change;
+   const struct config_entry_list *entry;
+   config_file_t *doc;
+
+   if (!editor_doc->includes)
+      return true;
+   for (change = editor_original; change; change = change->next)
+      if (change->value && !config_get_entry(editor_doc, change->key))
+         break;
+   if (!change)
+      return true;
+   if (!(doc = config_file_new_alloc()))
+      return false;
+   for (entry = editor_doc->entries; entry; entry = entry->next)
+   {
+      const struct config_entry_list *set;
+      /* The first of a key counts */
+      if (     !entry->key || !entry->value
+            || config_get_entry(editor_doc, entry->key) != entry)
+         continue;
+      config_set_string(doc, entry->key, entry->value);
+      if (     !(set = config_get_entry(doc, entry->key))
+            || strcmp(set->value, entry->value))
+      {
+         config_file_free(doc);
+         return false;
+      }
+   }
+   config_file_free(editor_doc);
+   editor_doc = doc;
+   return true;
+}
+
 static bool editor_queue_save(bool copy)
 {
    struct overlay_editor_write *save;
@@ -4255,7 +4292,7 @@ static bool editor_queue_save(bool copy)
    else
       strlcpy(save->path, editor_origin, sizeof(save->path));
    save->selection = strdup(editor_selection_path(save->remote));
-   if (!save->selection || !*save->path || !(task = task_init()))
+   if (!save->selection || !*save->path || !editor_detach_includes() || !(task = task_init()))
    {
       free(save->selection);
       free(save);

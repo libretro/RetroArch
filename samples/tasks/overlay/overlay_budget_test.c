@@ -1625,6 +1625,8 @@ static void lane_shape_style(void)
 }
 
 bool overlay_editor_test(const char *dir);
+bool overlay_editor_round_trip(const char *dir);
+bool overlay_editor_include(const char *dir);
 
 int main(void)
 {
@@ -1880,6 +1882,8 @@ int main(void)
             "blocking input resets held fader");
    }
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
+   CHECK(overlay_editor_round_trip(fixture_dir), "every value after a save");
+   CHECK(overlay_editor_include(fixture_dir), "a preset with an include after a save");
    editor_lane = false;
    sample_fixture_remove(fixture_dir);
 

@@ -1661,3 +1661,170 @@ bool overlay_editor_test(const char *dir)
    task_queue_deinit();
    return true;
 }
+
+/* Every setting an editor row shows, with the art and the place */
+static void editor_state(char *out, size_t size)
+{
+   size_t len = 0;
+   unsigned page, i, prop;
+   for (page = 0; page < overlay_editor_page_count(); page++)
+   {
+      if (!overlay_editor_select_page(page))
+         continue;
+      len += snprintf(out + len, size - len, "page %u %s %f %u\n", page,
+            overlay_editor_page_name(), overlay_editor_aspect(),
+            overlay_editor_rotation_partner());
+      for (i = 0; i < overlay_editor_count(); i++)
+      {
+         float x = 0, y = 0, w = 0, h = 0;
+         overlay_editor_bounds(i, false, &x, &y, &w, &h);
+         len += snprintf(out + len, size - len, "%u.%u %s %s %.7f %.7f %.7f %.7f %u",
+               page, i, overlay_editor_name(i), overlay_editor_art(i),
+               x, y, w, h, overlay_editor_group_parent(i));
+         for (prop = 0; prop <= OVERLAY_EDIT_GRIP_BUTTON; prop++)
+         {
+            char value[128];
+            const char *v = overlay_editor_value(i,
+                  (enum overlay_editor_property)prop, value, sizeof(value));
+            len += snprintf(out + len, size - len, " %u=%s", prop, v ? v : "-");
+         }
+         len += snprintf(out + len, size - len, "\n");
+      }
+   }
+}
+
+static bool editor_wait(unsigned was)
+{
+   unsigned n;
+   for (n = 0; (activated == was || overlay_editor_busy()) && n < 100000; n++)
+      task_queue_check();
+   return activated != was;
+}
+
+/* Change everything, save, load and compare, for each built-in pad */
+bool overlay_editor_round_trip(const char *dir)
+{
+   enum { STATE = 8 << 20 };
+   char *a = (char*)malloc(STATE);
+   char *b = (char*)malloc(STATE);
+   unsigned pad, changed = 0;
+   bool ok = a && b;
+   strlcpy(settings.paths.directory_overlay, dir, sizeof(settings.paths.directory_overlay));
+   task_queue_init(false, NULL);
+   for (pad = 0; ok && pad < sizeof(overlay_builtin_pads) / sizeof(overlay_builtin_pads[0]); pad++)
+   {
+      unsigned page, i, prop, was, n;
+      strlcpy(settings.paths.path_overlay, overlay_builtin_pads[pad].path,
+            sizeof(settings.paths.path_overlay));
+      REQUIRE(overlay_editor_open());
+      for (page = 0; page < overlay_editor_page_count(); page++)
+      {
+         REQUIRE(overlay_editor_select_page(page));
+         if (page == 1)
+         {
+            unsigned kind, added;
+            for (kind = OVERLAY_EDITOR_KNOB; kind <= OVERLAY_EDITOR_TWINS; kind++)
+               overlay_editor_add_control_at((enum overlay_editor_control)kind,
+                     0.1f + 0.07f * kind, 0.5f, &added);
+            overlay_editor_add_led_at(0.5f, 0.2f, &added);
+         }
+         for (i = 0; i < overlay_editor_count(); i++)
+            for (prop = 0; prop <= OVERLAY_EDIT_GRIP_BUTTON; prop++)
+            {
+               int delta = ((i + prop + page) & 1) ? 1 : -1;
+               if (!overlay_editor_can_adjust(i, (enum overlay_editor_property)prop))
+                  continue;
+               if (     overlay_editor_adjust(i, (enum overlay_editor_property)prop, delta)
+                     || overlay_editor_adjust(i, (enum overlay_editor_property)prop, -delta))
+                  changed++;
+            }
+      }
+      editor_state(a, STATE);
+      was = activated;
+      REQUIRE(overlay_editor_save() && editor_wait(was));
+      overlay_editor_close();
+      if (!overlay_editor_open())
+         for (n = 0; overlay_editor_loading() && n < 100000; n++)
+            task_queue_check();
+      REQUIRE(overlay_editor_open());
+      editor_state(b, STATE);
+      if (strcmp(a, b))
+      {
+         size_t at = 0, line;
+         while (a[at] && a[at] == b[at])
+            at++;
+         for (line = at; line && a[line - 1] != '\n'; line--);
+         fprintf(stderr, "%s differs after a save:\n had %.*s\n got %.*s\n",
+               overlay_builtin_pads[pad].path, (int)strcspn(a + line, "\n"), a + line,
+               (int)strcspn(b + line, "\n"), b + line);
+         ok = false;
+      }
+      overlay_editor_close();
+   }
+   printf("[%s] editor round trip, %u changes in %u pads\n", ok ? "pass" : "FAIL", changed, pad);
+   free(a);
+   free(b);
+   task_queue_deinit();
+   return ok;
+}
+
+/* A preset whose controls come from a file it includes: a value that is
+ * changed, and one that is taken away, are so after a load as well */
+bool overlay_editor_include(const char *dir)
+{
+   unsigned i, n, was;
+   char path[PATH_MAX_LENGTH], base[PATH_MAX_LENGTH], value[64];
+   char had[4][64], led[64];
+   FILE *f;
+   fill_pathname_join(base, dir, "inc-base.cfg", sizeof(base));
+   fill_pathname_join(path, dir, "inc.cfg", sizeof(path));
+   REQUIRE((f = fopen(base, "wb")) != NULL);
+   fputs("overlay_format_version = 2\noverlays = 1\n"
+         "overlay0_name = \"p\"\noverlay0_normalized = true\noverlay0_descs = 3\n"
+         "overlay0_aspect_ratio = 1.5\n", f);
+   fputs("overlay0_desc0_movable = true\noverlay0_desc0_led = 3\n", f);
+   for (i = 0; i < 3; i++)
+      fprintf(f, "overlay0_desc%u = \"%c,0.%u,0.5,radial,0.1,0.1\"\n"
+            "overlay0_desc%u_overlay = \"@shape/circle/%u82828ff/c0c0c0ff/4\"\n"
+            "overlay0_desc%u_alpha_mod = 0.5\n"
+            "overlay0_desc%u_anim = \"press\"\n",
+            i, "abx"[i], 2 + i * 2, i, i + 1, i, i);
+   fclose(f);
+   REQUIRE((f = fopen(path, "wb")) != NULL);
+   fputs("#include \"inc-base.cfg\"\n", f);
+   fclose(f);
+   strlcpy(settings.paths.directory_overlay, dir, sizeof(settings.paths.directory_overlay));
+   strlcpy(settings.paths.path_overlay, path, sizeof(settings.paths.path_overlay));
+   task_queue_init(false, NULL);
+   if (!overlay_editor_open())
+      for (n = 0; overlay_editor_loading() && n < 1000; n++)
+         task_queue_check();
+   REQUIRE(overlay_editor_open() && overlay_editor_count() == 3);
+   REQUIRE(overlay_editor_choose_color(1, OVERLAY_EDIT_FILL, 0x11223344u));
+   REQUIRE(overlay_editor_place(2, 0.7f, 0.8f));
+   REQUIRE(overlay_editor_remove(0) && overlay_editor_count() == 2);
+   for (i = 0; i < 2; i++)
+   {
+      strlcpy(had[i], overlay_editor_value(i, OVERLAY_EDIT_BINDING, value, sizeof(value)), sizeof(had[i]));
+      strlcpy(had[2 + i], overlay_editor_value(i, OVERLAY_EDIT_Y, value, sizeof(value)), sizeof(had[i]));
+   }
+   strlcpy(led, overlay_editor_value(0, OVERLAY_EDIT_LED, value, sizeof(value)), sizeof(led));
+   was = activated;
+   REQUIRE(overlay_editor_save() && editor_wait(was));
+   overlay_editor_close();
+   if (!overlay_editor_open())
+      for (n = 0; overlay_editor_loading() && n < 1000; n++)
+         task_queue_check();
+   REQUIRE(overlay_editor_open());
+   REQUIRE(overlay_editor_count() == 2);
+   REQUIRE(strstr(overlay_editor_art(0), "/11223344/"));
+   REQUIRE(!strcmp(led, overlay_editor_value(0, OVERLAY_EDIT_LED, value, sizeof(value))));
+   for (i = 0; i < 2; i++)
+   {
+      REQUIRE(!strcmp(had[i], overlay_editor_value(i, OVERLAY_EDIT_BINDING, value, sizeof(value))));
+      REQUIRE(!strcmp(had[2 + i], overlay_editor_value(i, OVERLAY_EDIT_Y, value, sizeof(value))));
+   }
+   overlay_editor_close();
+   task_queue_deinit();
+   return true;
+}
