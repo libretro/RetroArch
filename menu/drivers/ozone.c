@@ -3929,11 +3929,86 @@ static void ozone_entries_icon_path(unsigned i, void *ud, char *buf,
          ozone_entries_icon_texture_path(i), len);
 }
 
+/* The cursor slices use an 80px canvas, with an 8px transparent margin
+ * and a 3px rim. The list paints its animated rim separately, while
+ * the keyboard uses one complete texture. */
+static uint32_t ozone_theme_rgb(const float *color, bool rgba)
+{
+   unsigned r = (unsigned)(color[0] * 255 + 0.5f);
+   unsigned g = (unsigned)(color[1] * 255 + 0.5f);
+   unsigned b = (unsigned)(color[2] * 255 + 0.5f);
+   return rgba ? r | (g << 8) | (b << 16) : (r << 16) | (g << 8) | b;
+}
+
+static void ozone_theme_icon(uint32_t *pixels, const ozone_theme_t *theme,
+      unsigned icon, bool rgba)
+{
+   bool check = icon == OZONE_THEME_TEXTURE_CHECK;
+   bool rim = icon == OZONE_THEME_TEXTURE_CURSOR_STATIC;
+   int size = check ? 64 : 80;
+   uint32_t fill = ozone_theme_rgb(check ? theme->text_selected
+         : theme->selection, rgba);
+   int x, y;
+   for (y = 0; y < size; y++)
+   {
+      uint32_t border = 0;
+      if (rim)
+      {
+         float rgb[3];
+         float t = (float)y / (size - 1);
+         unsigned c;
+         for (c = 0; c < 3; c++)
+            rgb[c] = theme->cursor_border_0[c] * (1 - t)
+                  + theme->cursor_border_1[c] * t;
+         border = ozone_theme_rgb(rgb, rgba);
+      }
+      for (x = 0; x < size; x++)
+      {
+         /* Four samples per axis in eighth-pixel units. */
+         unsigned hits = 0;
+         uint32_t color = fill;
+         int i, j;
+         for (j = 1; j < 8; j += 2)
+            for (i = 1; i < 8; i += 2)
+            {
+               int u = x * 8 + i;
+               int v = y * 8 + j;
+               if (check)
+               {
+                  int dx = u - 32 * 8;
+                  int dy = v - 32 * 8;
+                  /* Cut the two square-ended strokes out of the disc. */
+                  bool tick = u < 24 * 8
+                        ? u + v >= 46 * 8 && v - u >= 20 * 8 && v - u <= 26 * 8
+                        : u - v <= 34 * 8 && u + v >= 68 * 8 && u + v <= 74 * 8;
+                  if (!tick && dx * dx + dy * dy <= 248 * 248)
+                     hits++;
+               }
+               else
+               {
+                  int dx = MAX(0, abs(u - 40 * 8) - 28 * 8);
+                  int dy = MAX(0, abs(v - 40 * 8) - 28 * 8);
+                  int d = dx * dx + dy * dy;
+                  if (d <= 8 * 8)
+                     hits++;
+                  else if (rim && d <= 32 * 32)
+                  {
+                     color = border;
+                     hits++;
+                  }
+               }
+            }
+         *pixels++ = color | (((hits * 255 + 8) / 16) << 24);
+      }
+   }
+}
+
 static void ozone_load_theme_textures(ozone_handle_t *ozone,
       ozone_theme_t *theme)
 {
    char theme_path[NAME_MAX_LENGTH];
-   unsigned count = OZONE_THEME_TEXTURE_LAST;
+   unsigned i;
+   struct texture_image img = {0};
    bool supports_rgba;
 #ifdef HAVE_THREADS
    ozone_theme_t *pending_theme = (ozone_theme_t*)ozone_exchange_ptr(
@@ -3947,16 +4022,29 @@ static void ozone_load_theme_textures(ozone_handle_t *ozone,
    theme->loaded = true;
    supports_rgba = gfx_surface_wants_rgba();
 
-   fill_pathname_join_special(theme_path, ozone->png_path,
-         theme->name, sizeof(theme_path));
+   if (config_get_ptr()->bools.ozone_custom_icons)
+   {
+      fill_pathname_join_special(theme_path, ozone->png_path,
+            theme->name, sizeof(theme_path));
+      gfx_surface_submit_named_now(theme->textures, OZONE_THEME_TEXTURE_LAST,
+            gfx_display_texture_filter(), ozone_theme_texture_path,
+            theme_path, supports_rgba);
+   }
 
-#ifdef HAVE_LIBNX
-   if (!config_get_ptr()->bools.ozone_custom_icons)
-      count = OZONE_THEME_TEXTURE_SWITCH;
-#endif
-   gfx_surface_submit_named_now(theme->textures, count,
-         gfx_display_texture_filter(), ozone_theme_texture_path,
-         theme_path, supports_rgba);
+   /* A partial custom pack can replace just one of the three. */
+   img.supports_rgba = supports_rgba;
+   for (i = 0; i <= OZONE_THEME_TEXTURE_CURSOR_STATIC; i++)
+   {
+      gfx_surface_t *surface = theme->textures[i];
+      if (!surface || surface->handle || surface->inflight)
+         continue;
+      if (!img.pixels && !(img.pixels = (uint32_t*)malloc(80 * 80 * sizeof(uint32_t))))
+         break;
+      img.width = img.height = i == OZONE_THEME_TEXTURE_CHECK ? 64 : 80;
+      ozone_theme_icon(img.pixels, theme, i, supports_rgba);
+      menu_icon_submit(surface, &img, 0);
+   }
+   free(img.pixels);
 }
 
 static void ozone_sidebar_collapse_end(void *userdata)

@@ -64,6 +64,8 @@
 #include "../../../menu/menu_displaylist.h"
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/video_driver.h"
+#include "../../../menu/drivers/ozone_color_themes.h"
+#include <formats/image.h>
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../sample_fixture.h"
@@ -151,6 +153,8 @@ static unsigned  unknown_unloads;
  * pass for one loaded since */
 static uintptr_t next_handle = 0x1000;
 
+static unsigned fixture_icons;
+
 static uintptr_t harness_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
@@ -158,6 +162,8 @@ static uintptr_t harness_load_texture(void *video_data, void *data,
    (void)data;
    (void)threaded;
    (void)filter_type;
+   if (data && ((struct texture_image*)data)->width == 1)
+      fixture_icons++;
    next_handle += 0x10;
    if (live_count < LIVE_MAX)
       live[live_count++] = next_handle;
@@ -391,6 +397,8 @@ static bool fixture_make(const char *menu_driver)
             return false;
          for (j = 0; j < sizeof(files) / sizeof(files[0]); j++)
          {
+            if (i == 1 && j == 3) /* Partial light theme */
+               continue;
             fill_pathname_join_special(path, theme_dir, files[j], sizeof(path));
             if (!write_file(path, png_1x1, sizeof(png_1x1)))
                return false;
@@ -584,11 +592,12 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
    settings_t *settings = config_get_ptr();
    unsigned i, pass;
    unsigned had_loads, had_unloads;
-#ifdef HAVE_LIBNX
-   const unsigned theme_icons = 4;
-#else
    const unsigned theme_icons = 3;
-#endif
+   char empty[768];
+   unsigned before;
+#define THEME_ID(id, theme, label) id,
+   static const char *all[] = { OZONE_COLOR_THEME_LIST(THEME_ID) };
+#undef THEME_ID
 
    for (i = 1; i < sizeof(themes) / sizeof(themes[0]); i++)
    {
@@ -630,6 +639,49 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
    one_frame();
    CHECK(loads == had_loads + theme_icons,
          "context reset did not invalidate cached theme textures");
+
+   settings->bools.ozone_custom_icons = true;
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   before = fixture_icons;
+   had_loads = loads;
+   configuration_set_string(settings,
+         settings->arrays.menu_ozone_color_theme, "basic_white");
+   one_frame();
+   one_frame();
+   CHECK(fixture_icons >= before + 2 && loads - had_loads ==
+         fixture_icons - before + 1, "partial theme did not generate missing cursor");
+
+   fill_pathname_join_special(empty, fixture_dir, "empty", sizeof(empty));
+   CHECK(path_mkdir(empty), "could not create empty assets directory");
+   configuration_set_string(settings, settings->paths.directory_assets, empty);
+   settings->bools.ozone_custom_icons = false;
+   configuration_set_string(settings,
+         settings->arrays.menu_ozone_color_theme, "omarchy");
+   one_frame();
+   one_frame();
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   for (i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+   {
+      /* Themes without a texture directory draw directly. */
+      unsigned expected = (string_is_equal(all[i], "omarchy")
+            || string_is_equal(all[i], "gray_dark")
+            || string_is_equal(all[i], "gray_light")
+            || string_is_equal(all[i], "selenium")) ? 0 : theme_icons;
+      had_loads = loads;
+      configuration_set_string(settings,
+            settings->arrays.menu_ozone_color_theme, all[i]);
+      one_frame();
+      one_frame();
+      CHECK(loads == had_loads + expected,
+            "%s without assets loaded %u icons, want %u", all[i],
+            loads - had_loads, expected);
+   }
 }
 
 int main(int argc, char *argv[])
