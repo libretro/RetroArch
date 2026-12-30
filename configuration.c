@@ -9163,8 +9163,6 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          config_file_t *credentials = config_file_new_present(
                credentials_path, &unread);
          bool result = credentials && config_file_append_conf(conf, credentials);
-         if (live)
-            config_credentials_unread = unread;
 #ifdef HAVE_KEYCHAIN
          bool     keychain_ok = result && config_keychain_init();
          /* Run whether or not the keychain is ready: with no key to
@@ -9174,6 +9172,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          unsigned unopened    = result
             ? config_keychain_open_entries(conf) : 0;
 #endif
+         if (live)
+            config_credentials_unread = unread;
          /* The first load runs before file logging is up; logging
           * here would go to the console. Same gate as the append
           * blocks below. */
