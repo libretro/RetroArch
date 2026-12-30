@@ -40,18 +40,29 @@ DEPS_DIR          := $(RARCH_DIR)/deps
 
 RA_ROOT := $(abspath $(LOCAL_PATH)/$(RARCH_DIR))
 
-# Ask git whether RA_ROOT is itself the repository root. An empty prefix
-# means it is; a non-empty one means we resolved an enclosing repository
-# and must not use its HEAD. Comparing paths is unreliable here because
-# make and git may disagree on path syntax.
+# Prefer an explicit build argument. Only use CI metadata for this
+# checkout: a parent project may also package RetroArch as a subdirectory.
 ifeq ($(GIT_VERSION),)
-GIT_PROBE := $(strip $(shell git -C "$(RA_ROOT)" rev-parse --show-prefix 2>/dev/null && echo GIT_OK))
-ifeq ($(GIT_PROBE),GIT_OK)
-   GIT_VERSION := $(shell git -C "$(RA_ROOT)" rev-parse --short HEAD 2>/dev/null)
-else
-ifneq ($(GIT_PROBE),)
-   $(warning RetroArch: $(RA_ROOT) is not a git toplevel, omitting git version)
+ifneq ($(strip $(CI_PROJECT_DIR)),)
+ifeq ($(abspath $(CI_PROJECT_DIR)),$(RA_ROOT))
+   GIT_VERSION := $(strip $(CI_COMMIT_SHORT_SHA))
 endif
+endif
+endif
+
+# A worktree has a .git file, a regular checkout has a directory.
+# Do not discover an enclosing repository when building a source copy.
+ifeq ($(GIT_VERSION),)
+ifneq ($(wildcard $(RA_ROOT)/.git),)
+   RA_GIT_NULL := $(if $(filter Windows_NT,$(OS)),NUL,/dev/null)
+   GIT_VERSION := $(shell git -C "$(RA_ROOT)" rev-parse --short HEAD 2>$(RA_GIT_NULL))
+endif
+endif
+
+# Source bundles staged by CI carry the revision in a generated header.
+ifeq ($(GIT_VERSION),)
+ifneq ($(wildcard $(RA_ROOT)/.git_version.h),)
+   GIT_VERSION := $(word 3,$(file <$(RA_ROOT)/.git_version.h))
 endif
 endif
 
