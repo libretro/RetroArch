@@ -896,7 +896,8 @@ bool midi_driver_set_all_sounds_off(void)
          result = false;
    }
 
-   if (!midi_drv->flush(rarch_midi_drv_data))
+   rarch_midi_drv_output_pending = !midi_drv->flush(rarch_midi_drv_data);
+   if (rarch_midi_drv_output_pending)
       result = false;
 
    if (!result)
@@ -931,7 +932,8 @@ bool midi_driver_set_volume(unsigned volume)
       return false;
    }
 
-   rarch_midi_drv_output_pending = true;
+   /* The core may not flush for a while: the menu is up. */
+   rarch_midi_drv_output_pending = !midi_drv->flush(rarch_midi_drv_data);
    return true;
 }
 
