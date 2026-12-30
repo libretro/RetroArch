@@ -1,12 +1,18 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
 /* Windows stat normalization contracts; native SDK calls are injected. */
 #include <assert.h>
-#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#if !defined(__cplusplus) \
+   && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L) \
+   && !defined(bool)
+typedef unsigned char bool;
+#define true 1
+#define false 0
+#endif
 #ifndef _WIN32
 #define _WIN32 1
 #endif
