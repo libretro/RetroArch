@@ -855,40 +855,6 @@ static void free_drm_resources(gfx_ctx_drm_data_t *drm, bool keep)
    g_drm_fd           = -1;
 }
 
-/* The connector property 'name': its id, 0 where it has none, with its
- * current value and, when asked for, its description. */
-static uint32_t gfx_ctx_drm_connector_prop(const char *name,
-      uint64_t *value, drmModePropertyRes **info)
-{
-   uint32_t i, id = 0;
-   drmModeObjectProperties *props = drmModeObjectGetProperties(g_drm_fd,
-         g_connector_id, DRM_MODE_OBJECT_CONNECTOR);
-
-   if (!props)
-      return 0;
-   for (i = 0; i < props->count_props && !id; i++)
-   {
-      drmModePropertyRes *p = drmModeGetProperty(g_drm_fd, props->props[i]);
-      if (!p)
-         continue;
-      if (string_is_equal(p->name, name))
-      {
-         id = p->prop_id;
-         if (value)
-            *value = props->prop_values[i];
-         if (info)
-         {
-            *info = p;
-            p     = NULL;
-         }
-      }
-      if (p)
-         drmModeFreeProperty(p);
-   }
-   drmModeFreeObjectProperties(props);
-   return id;
-}
-
 /* Puts back what HDR10 changed on the connector */
 static void gfx_ctx_drm_hdr_restore(gfx_ctx_drm_data_t *drm)
 {
@@ -912,41 +878,82 @@ static void gfx_ctx_drm_hdr_restore(gfx_ctx_drm_data_t *drm)
  * Colorspace property with BT2020_RGB. */
 static void gfx_ctx_drm_hdr_probe(gfx_ctx_drm_data_t *drm)
 {
-   uint64_t edid_id           = 0;
-   drmModePropertyRes *cs     = NULL;
-   drmModePropertyBlobRes *eb = NULL;
-   bool bt2020                = false;
-   int i;
+   drmModeObjectProperties *props;
+   uint32_t i;
+   int j;
+   uint32_t edid_id = 0;
+   bool sink        = false;
+   bool bt2020      = false;
 
    drm->hdr_capable = false;
-   if (     !gfx_ctx_drm_connector_prop("EDID", &edid_id, NULL)
-         || !edid_id
-         || !(eb = drmModeGetPropertyBlob(g_drm_fd, (uint32_t)edid_id)))
+   if (!(props = drmModeObjectGetProperties(g_drm_fd,
+               g_connector_id, DRM_MODE_OBJECT_CONNECTOR)))
       return;
-   if (!drm_hdr_parse_edid((const uint8_t*)eb->data, eb->length,
-            &drm->hdr_sink))
-   {
-      drmModeFreePropertyBlob(eb);
-      return;
-   }
-   drmModeFreePropertyBlob(eb);
 
-   drm->hdr_prop_metadata   = gfx_ctx_drm_connector_prop(
-         "HDR_OUTPUT_METADATA", &drm->hdr_orig_metadata, NULL);
-   drm->hdr_prop_colorspace = gfx_ctx_drm_connector_prop(
-         "Colorspace", &drm->hdr_orig_colorspace, &cs);
-   drm->hdr_prop_bpc        = gfx_ctx_drm_connector_prop(
-         "max bpc", &drm->hdr_orig_bpc, NULL);
-   if (cs)
+   /* The EDID first: without an HDR sink the rest is not asked for */
+   for (i = 0; i < props->count_props && !edid_id; i++)
    {
-      for (i = 0; i < cs->count_enums; i++)
-         if (string_is_equal(cs->enums[i].name, "BT2020_RGB"))
+      drmModePropertyRes *p = drmModeGetProperty(g_drm_fd, props->props[i]);
+      if (!p)
+         continue;
+      if (string_is_equal(p->name, "EDID"))
+      {
+         drmModePropertyBlobRes *eb;
+         edid_id = p->prop_id;
+         if (     props->prop_values[i]
+               && (eb = drmModeGetPropertyBlob(g_drm_fd,
+                     (uint32_t)props->prop_values[i])))
          {
-            drm->hdr_colorspace_bt2020 = cs->enums[i].value;
-            bt2020                     = true;
+            sink = drm_hdr_parse_edid((const uint8_t*)eb->data,
+                  eb->length, &drm->hdr_sink);
+            drmModeFreePropertyBlob(eb);
          }
-      drmModeFreeProperty(cs);
+      }
+      drmModeFreeProperty(p);
    }
+   if (!sink)
+   {
+      drmModeFreeObjectProperties(props);
+      return;
+   }
+
+   drm->hdr_prop_metadata   = 0;
+   drm->hdr_prop_colorspace = 0;
+   drm->hdr_prop_bpc        = 0;
+   for (i = 0; i < props->count_props
+         && !(     drm->hdr_prop_metadata
+                && drm->hdr_prop_colorspace
+                && drm->hdr_prop_bpc); i++)
+   {
+      drmModePropertyRes *p;
+      if (     props->props[i] == edid_id
+            || !(p = drmModeGetProperty(g_drm_fd, props->props[i])))
+         continue;
+      if (string_is_equal(p->name, "HDR_OUTPUT_METADATA"))
+      {
+         drm->hdr_prop_metadata = p->prop_id;
+         drm->hdr_orig_metadata = props->prop_values[i];
+      }
+      else if (string_is_equal(p->name, "max bpc"))
+      {
+         drm->hdr_prop_bpc = p->prop_id;
+         drm->hdr_orig_bpc = props->prop_values[i];
+      }
+      else if (string_is_equal(p->name, "Colorspace"))
+      {
+         drm->hdr_prop_colorspace = p->prop_id;
+         drm->hdr_orig_colorspace = props->prop_values[i];
+         for (j = 0; j < p->count_enums; j++)
+            if (string_is_equal(p->enums[j].name, "BT2020_RGB"))
+            {
+               drm->hdr_colorspace_bt2020 = p->enums[j].value;
+               bt2020                     = true;
+            }
+      }
+      drmModeFreeProperty(p);
+   }
+   drmModeFreeObjectProperties(props);
+
    drm->hdr_capable = drm->hdr_prop_metadata && drm->hdr_prop_colorspace
       && bt2020;
    if (drm->hdr_sink.max_nits > 0.0f)

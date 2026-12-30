@@ -417,6 +417,11 @@ static uint32_t android_gfx_ctx_get_flags(void *data)
 {
    uint32_t flags = 0;
 
+#ifdef HAVE_EGL
+   android_ctx_data_t *and = (android_ctx_data_t*)data;
+   if (egl_no_shared_context(&and->egl))
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
+#endif
 #ifdef HAVE_GLSL
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
 #endif

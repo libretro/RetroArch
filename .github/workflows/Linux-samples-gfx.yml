@@ -3194,6 +3194,9 @@ jobs:
              timeout 60 ./drm_hdr_test
           echo "[pass] drm_hdr_test"
 
+      - name: KMS GL context's HDR probe and mode switch
+        run: CFLAGS='-fsanitize=address,undefined' python3 samples/gfx/drm_ctx/run.py
+
       - name: Build and run drm_surface_lifetime_test (ASan + UBSan)
         shell: bash
         working-directory: samples/gfx/drm_surface_lifetime
