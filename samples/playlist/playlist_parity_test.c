@@ -1796,6 +1796,66 @@ static void lane_share_unread_compressed(const char *path,
    }
    free(before);
 }
+/* A chunk damaged on the share's disk fails every read. The menu's frame
+ * finishes the read and builds the list again: that must show what was
+ * read, and the next visit must read again. */
+static void lane_share_damaged_deferred(const char *path)
+{
+   const unsigned entries = 2000;
+   playlist_config_t config;
+   playlist_t *shown      = NULL;
+   unsigned char *raw;
+   long len;
+   long at                = 0;
+   int k                  = 2;
+   int r;
+   unsigned frames        = 0;
+   char *doc              = big_fixture_doc(entries, "/games/share");
+   bool written           = doc && rzipstream_write_file(path, doc, strlen(doc));
+
+   free(doc);
+   raw = written ? (unsigned char*)slurp(path, &len) : NULL;
+   if (raw && len > 24)
+      at = 24 + (long)raw[20] + ((long)raw[21] << 8)
+         + ((long)raw[22] << 16) + ((long)raw[23] << 24);
+   CHECK(at > 24 && at + 68 < len, "share damaged: a second chunk");
+   if (at > 24 && at + 68 < len)
+   {
+      FILE *f;
+      memset(raw + at + 4, 0xff, 64);
+      if ((f = fopen(path, "wb")))
+      {
+         CHECK(fwrite(raw, 1, (size_t)len, f) == (size_t)len, "share damaged: fixture");
+         fclose(f);
+      }
+      config_defaults(&config, path);
+      config.compress = true;
+      config.capacity = entries + 1;
+      playlist_free_cached();
+      saf_vfs_install();
+      r = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      CHECK(r == 0, "share damaged: the read takes more than a slice");
+      while (playlist_init_cached_pending() && frames++ < 10000)
+      {
+         k = 2;
+         if ((r = playlist_init_cached_continue(budget_countdown, &k)) > 0)
+            playlist_init_cached_finish();
+      }
+      k     = 2;
+      r     = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      shown = playlist_get_cached();
+      CHECK(r == 1 && !playlist_init_cached_pending() && shown
+            && playlist_size(shown) > 0 && playlist_size(shown) < entries,
+            "share damaged: the list shows what was read (r=%d)", r);
+      k     = 2;
+      r     = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      CHECK(r == 0, "share damaged: the next visit reads again (r=%d)", r);
+      playlist_init_cached_defer_abort();
+      saf_vfs_remove();
+      playlist_free_cached();
+   }
+   free(raw);
+}
 #endif
 #endif
 
@@ -2108,6 +2168,7 @@ static void lane_share_unread(void)
    }
 #ifdef HAVE_COMPRESSION
    lane_share_unread_compressed("smb://host/compressed.lpl", &entry);
+   lane_share_damaged_deferred("smb://host/damaged.lpl");
 #endif
    if (chdir(cwd) != 0)
       CHECK(false, "share: back to the folder");

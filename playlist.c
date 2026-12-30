@@ -125,7 +125,9 @@ enum content_playlist_flags
     * or ordinary pushes. Ownership checks are then required. */
    CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5),
    /* on a share, and not known to be read whole: never written */
-   CNT_PLAYLIST_FLG_UNREAD = (1 << 6)
+   CNT_PLAYLIST_FLG_UNREAD = (1 << 6),
+   /* unread, and the list that waited for it is still to be built */
+   CNT_PLAYLIST_FLG_UNREAD_LIST = (1 << 7)
 };
 
 struct content_playlist
@@ -3832,7 +3834,8 @@ static int playlist_parse_read(void *buf, int len, void *user)
  * was read must not take the place of the rest */
 static void playlist_parse_mark_unread(playlist_parse_t *p)
 {
-   if (!path_is_share(p->playlist->config.path))
+   if (     (p->playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+         || !path_is_share(p->playlist->config.path))
       return;
    RARCH_WARN("[Playlist] \"%s\" was not read whole, and is left as it is.\n",
          p->playlist->config.path);
@@ -3849,6 +3852,13 @@ static bool playlist_parse_at_end(playlist_parse_t *p)
    if (intfstream_error(p->file))
       return false;
    return size <= 0 || intfstream_tell(p->file) == size;
+}
+
+/* After a read that got nothing */
+static void playlist_parse_check_end(playlist_parse_t *p)
+{
+   if (!playlist_parse_at_end(p))
+      playlist_parse_mark_unread(p);
 }
 
 static void playlist_parse_close_io(playlist_parse_t *p)
@@ -3921,8 +3931,6 @@ static void playlist_parse_enter_autofix(playlist_parse_t *p)
    playlist_t *playlist = p->playlist;
 
    playlist_parse_close_io(p);
-   if (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
-      playlist->file_size = -1;
 
    if (!p->res)
    {
@@ -4061,8 +4069,8 @@ static int playlist_parse_step_json(playlist_parse_t *p,
 stopped:
    context = p->context;   /* the moved block below reads context.flags */
    /* Between two tokens a failed read passes for the end */
-   if (p->ended && !playlist_parse_at_end(p))
-      playlist_parse_mark_unread(p);
+   if (p->ended)
+      playlist_parse_check_end(p);
    if (stop != RJSON_DONE)
       {
          if (context.flags & JSON_CTX_FLG_OOM)
@@ -4130,11 +4138,7 @@ static int playlist_parse_step_old(playlist_parse_t *p,
          *line_buf[i] = '\0';
 
          if (!intfstream_gets(file, line_buf[i], sizeof(line_buf[i])))
-         {
-            if (share && !playlist_parse_at_end(p))
-               playlist_parse_mark_unread(p);
             break;
-         }
          /* A short last field may be a read failure that would go
           * unnoticed if accepting the entry reaches capacity. */
          if (share && i == PLAYLIST_ENTRIES - 1)
@@ -4143,10 +4147,7 @@ static int playlist_parse_step_old(playlist_parse_t *p,
             if (len < sizeof(line_buf[i]) - 1
                   && (!len || line_buf[i][len - 1] != '\n')
                   && !playlist_parse_at_end(p))
-            {
-               playlist_parse_mark_unread(p);
                break;
-            }
          }
          /* Ensure line is NULL terminated, regardless of
           * Windows or Unix line endings */
@@ -4158,7 +4159,9 @@ static int playlist_parse_step_old(playlist_parse_t *p,
 
       /* If a 'full set' of lines were read, then this
        * is a valid playlist entry */
-      if (lines_read == PLAYLIST_ENTRIES)
+      if (lines_read < PLAYLIST_ENTRIES)
+         playlist_parse_check_end(p);
+      else
       {
          struct playlist_entry* entry;
 
@@ -4422,8 +4425,7 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
     * as the format conversion in playlist_init_cached_install, and
     * playlist_cached_after_write() cannot refresh a playlist not
     * yet installed.  Left stale, the reuse check never matches. */
-   playlist->file_size = (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
-         ? -1 : path_get_size(playlist->config.path);
+   playlist->file_size = path_get_size(playlist->config.path);
 
    p->phase = PLAYLIST_PARSE_PHASE_DONE;
    return 1;
@@ -4547,8 +4549,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
       if ((test_char = intfstream_getc(p->file)) == EOF)
       {
          /* Empty file: an empty playlist, successfully. */
-         if (!playlist_parse_at_end(p))
-            playlist_parse_mark_unread(p);
+         playlist_parse_check_end(p);
          playlist_parse_enter_autofix(p);
          return p;
       }
@@ -4747,6 +4748,12 @@ static bool playlist_cached_is_reusable(const playlist_config_t *config)
             ? playlist_cached->base_content_directory : "",
             config->base_content_directory))
       return false;
+   /* The list that waited for the read, or it would read on without end */
+   if (playlist_cached->flags & CNT_PLAYLIST_FLG_UNREAD_LIST)
+   {
+      playlist_cached->flags &= ~CNT_PLAYLIST_FLG_UNREAD_LIST;
+      return true;
+   }
    /* Changed underneath us since it was read. */
    if (playlist_cached->file_size != path_get_size(config->path))
       return false;
@@ -4784,9 +4791,12 @@ static void playlist_init_cached_install(playlist_t *playlist)
        * itself here: it defers to playlist_cached_after_write(),
        * which only knows how to update the playlist that is already
        * installed as the cache, and this one is installed below. */
-      playlist->file_size = (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
-         ? -1 : path_get_size(playlist->config.path);
+      playlist->file_size = path_get_size(playlist->config.path);
    }
+
+   /* Read again once the share answers */
+   if (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+      playlist->file_size = -1;
 
    playlist_free_cached();
    playlist_cached       = playlist;
@@ -4904,6 +4914,8 @@ int playlist_init_cached_finish(void)
    playlist_cached_pending = NULL;
    if (!playlist)
       return -1;
+   if (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+      playlist->flags |= CNT_PLAYLIST_FLG_UNREAD_LIST;
    playlist_init_cached_install(playlist);
    return 1;
 }
@@ -4957,7 +4969,9 @@ int playlist_init_cached_deferred(const playlist_config_t *config,
       return 0;
    if (r < 0)
       return -1;
-   return playlist_init_cached_finish();
+   if ((r = playlist_init_cached_finish()) > 0)
+      playlist_cached->flags &= ~CNT_PLAYLIST_FLG_UNREAD_LIST;
+   return r;
 }
 
 /**
