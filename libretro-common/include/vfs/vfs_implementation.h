@@ -291,6 +291,10 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size);
 /* 1 when @path is there, 0 when it is not, -1 when the network share
  * it is on did not say. */
 int retro_vfs_presence_impl(const char *path);
+
+/* Whether the server of the share @path is on has gone quiet: a read
+ * then fails at once instead of waiting for it. */
+bool retro_vfs_quiet_impl(const char *path);
 #ifdef HAVE_ZIP_ASSETS
 bool retro_vfs_is_native_directory(const char *path);
 bool retro_vfs_native_path_missing(const char *path);

@@ -218,6 +218,12 @@ bool path_is_valid(const char *path)
    return (path_stat32_cb(path, NULL) & RETRO_VFS_STAT_IS_VALID) != 0;
 }
 
+bool path_is_quiet(const char *path)
+{
+   return     path_stat64_cb == retro_vfs_stat_64_impl
+         &&   retro_vfs_quiet_impl(path);
+}
+
 int path_presence(const char *path)
 {
    if (path_stat64_cb == retro_vfs_stat_64_impl)

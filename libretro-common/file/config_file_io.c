@@ -159,6 +159,9 @@ config_file_t *config_file_new_present(const char *path, bool *unread)
          retro_sleep(20);
       if ((conf = config_file_new(path)))
          return conf;
+      /* the server of a share is not waited for again and again */
+      if (path_is_quiet(path))
+         break;
       if (!path_presence(path) || path_is_directory(path))
          return NULL;
    }

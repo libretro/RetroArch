@@ -4543,7 +4543,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
       playlist->file_size = path_get_size(playlist->config.path);
       /* An empty file does not open either, and has nothing to keep */
       if (     playlist->file_size != 0
-            && path_presence(playlist->config.path) != 0)
+            && path_presence_soon(playlist->config.path) != 0)
       {
          RARCH_WARN("[Playlist] \"%s\" could not be read, and is left as it is.\n",
                playlist->config.path);

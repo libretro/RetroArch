@@ -117,6 +117,11 @@ static bool silent_share;
 static const char *silent_path;
 static unsigned presence_calls;
 static unsigned ram_calls;
+bool path_is_quiet(const char *path)
+{
+   (void)path;
+   return false;
+}
 int path_presence(const char *path)
 {
    presence_calls++;

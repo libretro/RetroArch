@@ -14,6 +14,7 @@
 #include <string.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <net/net_compat.h>
 #include <net/net_socket.h>
@@ -936,6 +937,55 @@ static int with_a_silent_presence(void)
 }
 #endif
 
+/* A server that answers nothing any more, as one switched off: reads
+ * wait for it a few times and then fail at once, but what writes, or
+ * asks before it does, waits every time. The first answer ends it. */
+static int with_a_quiet_server(void)
+{
+   struct relay r;
+   char save[600];
+   unsigned i, redials;
+   retro_time_t began;
+
+   CHECK(share_setup(false, false), "settings");
+   share_url(save, sizeof(save), false, "replace.srm");
+   CHECK(put(save, OLD_BYTE, old_len), "write a save");
+
+   share_timeout = 2;
+   CHECK(share_setup(true, false), "settings for the relay");
+   CHECK(relay_start(&r, 1, false, false, true), "relay");
+   CHECK(!path_is_quiet(save), "not quiet before it was asked");
+   for (i = 0; i < 6 && !path_is_quiet(save); i++)
+      CHECK(!path_is_valid(save), "a silent server has no file");
+   CHECK(i >= 1 && path_is_quiet(save), "a silent server is quiet after a few waits");
+
+   redials = r.redials;
+   began   = cpu_features_get_time_usec();
+   for (i = 0; i < 50; i++)
+   {
+      CHECK(!path_is_valid(save), "a quiet server has no file");
+      CHECK(!filestream_open(save, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE), "nor one to read");
+      CHECK(path_presence_soon(save) == -1, "nor says whether it is there");
+   }
+   CHECK(cpu_features_get_time_usec() - began < 1000000, "all told at once");
+   CHECK(r.redials == redials, "and not asked");
+   CHECK(path_presence(save) == -1, "asked before a write, it still says nothing");
+   relay_stop(&r);
+   CHECK(r.redials > redials, "but it was asked");
+
+   CHECK(path_is_quiet(save), "still quiet as it comes back");
+   CHECK(relay_start(&r, 0, false, false, false), "relay");
+   CHECK(put(save, NEW_BYTE, new_len), "a write reaches it at once");
+   CHECK(!path_is_quiet(save) && path_is_valid(save), "and reads do again");
+   share_timeout = 5;
+   CHECK(share_setup(false, false), "settings");
+   relay_stop(&r);
+   CHECK(filestream_delete(save) == 0, "delete it");
+   printf("ok:   a quiet server is not waited for by each read\n");
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    int i, size;
@@ -983,6 +1033,8 @@ int main(int argc, char **argv)
       for (i = 0; i < 4; i++)
          if (with_a_cut((i & 1) != 0, (i & 2) != 0))
             return 1;
+      if (!size && with_a_quiet_server())
+         return 1;
       /* Each takes seconds */
       if (with_a_silence(size ? 5 : 100))
          return 1;

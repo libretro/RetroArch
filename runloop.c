@@ -13584,7 +13584,7 @@ static void runloop_path_console_saves(const char *save_root,
  * not to be started elsewhere */
 static bool runloop_save_dir_kept(const char *dir)
 {
-   return path_is_share(dir) ? path_presence(dir) != 0
+   return path_is_share(dir) ? path_presence_soon(dir) != 0
                              : path_is_directory(dir);
 }
 

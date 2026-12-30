@@ -815,6 +815,23 @@ bool path_is_valid(const char *path);
  */
 int path_presence(const char *path);
 
+/**
+ * path_is_quiet:
+ * @path               : path
+ *
+ * Whether @path is on a network share whose server has left the last
+ * connections unanswered. For the next seconds reads of it fail at
+ * once; path_presence() and writes ask it all the same, and wait.
+ */
+bool path_is_quiet(const char *path);
+
+/* path_presence() for one that only loads: -1 at once for a server
+ * that has gone quiet. */
+static INLINE int path_presence_soon(const char *path)
+{
+   return path_is_quiet(path) ? -1 : path_presence(path);
+}
+
 /* A path on a share that RetroArch's own client reaches: a file there
  * that cannot be read may be sound. */
 static INLINE bool path_is_share(const char *path)

@@ -407,6 +407,11 @@ int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime)
    return RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
 }
 
+bool retro_vfs_quiet_smb(void)
+{
+   return false;
+}
+
 int retro_vfs_presence_smb(const char *path)
 {
    return retro_vfs_stat_smb(path, NULL, NULL) ? 1 : -1;

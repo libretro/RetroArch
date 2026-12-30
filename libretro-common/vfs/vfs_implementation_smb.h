@@ -155,6 +155,9 @@ int                 retro_vfs_closedir_smb(smb_dir_handle* dh);
 
 /* Stat */
 int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime);
+/* As retro_vfs_quiet_impl(), of the configured server. */
+bool retro_vfs_quiet_smb(void);
+
 /* As retro_vfs_presence_impl(). */
 int retro_vfs_presence_smb(const char *path);
 

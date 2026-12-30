@@ -1189,6 +1189,12 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    return ret;
 }
 
+bool retro_vfs_quiet_impl(const char *path)
+{
+   (void)path;
+   return false;
+}
+
 /* The stat above has no network schemes */
 int retro_vfs_presence_impl(const char *path)
 {

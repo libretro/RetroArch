@@ -12142,7 +12142,7 @@ void retroarch_favorites_init(void)
    {
       char dir[PATH_MAX_LENGTH];
       fill_pathname_parent_dir(dir, path_content_favorites, sizeof(dir));
-      if (path_presence(dir) == 0 && !path_mkdir(dir))
+      if (path_presence_soon(dir) == 0 && !path_mkdir(dir))
          RARCH_ERR("[Playlist] Failed to create \"%s\".\n", dir);
    }
    playlist_config_set_path(&playlist_config, path_content_favorites);

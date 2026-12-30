@@ -35,6 +35,7 @@
 #include <vfs/vfs_implementation_file.h>
 #include "vfs_implementation_nfs.h"
 #include "vfs_cfg_snapshot.h"
+#include "vfs_quiet.h"
 
 #define NFS_PREFIX "nfs://"
 #define NFS_MAX_SLOTS 16
@@ -80,6 +81,7 @@ struct nfs_pool
 static retro_atomic_ptr_t nfs_pool_ptr;           /* struct nfs_pool * */
 /* The last dial or call had no answer from the server */
 static retro_atomic_int_t nfs_silent;
+static vfs_quiet_t nfs_quiet;
 /* The settings as last handed over: a copy that never changes, held
  * between nfs_cfg_enter() and nfs_cfg_leave() (vfs_cfg_snapshot.h) */
 struct nfs_cfg_snap
@@ -243,6 +245,7 @@ bool nfs_init_cfg(const struct nfs_settings *new_cfg)
       snap->s.export_path    = snap->export_path;
    }
    vfs_cfg_publish(&nfs_cfg_slot, snap ? &snap->hdr : NULL);
+   vfs_quiet_clear(&nfs_quiet);
    if ((p = (struct nfs_pool*)retro_atomic_load_acquire_ptr(&nfs_pool_ptr)))
    {
       retro_atomic_store_release_int(&p->count, (int)n);
@@ -306,14 +309,16 @@ const char *nfs_get_last_error(void)
 
 /* A connection to @server:@export made with @want for one caller: a
  * free slot already there, else a free slot reconnected, else a
- * private connection. *slot is NULL for a private one. */
+ * private connection. *slot is NULL for a private one. With @reading,
+ * none is made to a server that has gone quiet. */
 static struct rnfs_ctx *nfs_take(const char *server, const char *export_path,
-      const struct nfs_params *want, struct nfs_slot **slot)
+      const struct nfs_params *want, struct nfs_slot **slot, bool reading)
 {
    struct nfs_pool *p;
    struct nfs_numbers num;
    struct rnfs_ctx *c = NULL;
    unsigned i, n, pass;
+   bool quiet;
 
    *slot = NULL;
    nfs_cfg_numbers(&num);
@@ -372,10 +377,16 @@ static struct rnfs_ctx *nfs_take(const char *server, const char *export_path,
       rnfs_set_timeout(c, num.timeout);
       rnfs_set_ports(c, (uint16_t)want->nfs_port, (uint16_t)want->mount_port);
       rnfs_set_version(c, want->version);
-      if (rnfs_connect(c, server, export_path) != 0)
+      quiet = reading && vfs_quiet_now(&nfs_quiet, server);
+      if (quiet || rnfs_connect(c, server, export_path) != 0)
       {
-         nfs_note_error(rnfs_get_error(c));
-         retro_atomic_store_release_int(&nfs_silent, rnfs_timed_out(c));
+         if (!quiet)
+         {
+            nfs_note_error(rnfs_get_error(c));
+            retro_atomic_store_release_int(&nfs_silent, rnfs_timed_out(c));
+            if (rnfs_timed_out(c))
+               vfs_quiet_add(&nfs_quiet, server);
+         }
          if (*slot)
          {
             (*slot)->export_path[0] = '\0';
@@ -403,6 +414,10 @@ static void nfs_give(struct rnfs_ctx *c, struct nfs_slot *slot)
    struct nfs_pool *p = (struct nfs_pool*)retro_atomic_load_acquire_ptr(&nfs_pool_ptr);
    unsigned i;
    retro_atomic_store_release_int(&nfs_silent, rnfs_timed_out(c));
+   if (!rnfs_timed_out(c))
+      vfs_quiet_clear(&nfs_quiet);
+   else if (slot)
+      vfs_quiet_add(&nfs_quiet, slot->server);
    if (!slot)
    {
       rnfs_free(c);
@@ -427,7 +442,8 @@ static void nfs_give(struct rnfs_ctx *c, struct nfs_slot *slot)
  * prefixes are tried shortest first until the server accepts one.
  * *rel points at the remainder of @path under the export. */
 static struct rnfs_ctx *nfs_take_url(const char *server, const char *path,
-      const struct nfs_params *want, const char **rel, struct nfs_slot **slot)
+      const struct nfs_params *want, const char **rel, struct nfs_slot **slot,
+      bool reading)
 {
    struct nfs_pool *p = (struct nfs_pool*)retro_atomic_load_acquire_ptr(&nfs_pool_ptr);
    char export_buf[512];
@@ -472,7 +488,7 @@ static struct rnfs_ctx *nfs_take_url(const char *server, const char *path,
       memcpy(export_buf, path, n);
       export_buf[n] = '\0';
       tried = true;
-      if ((c = nfs_take(server, export_buf, want, slot)))
+      if ((c = nfs_take(server, export_buf, want, slot, reading)))
       {
          *rel = path + n;
          return c;
@@ -491,13 +507,13 @@ static struct rnfs_ctx *nfs_take_url(const char *server, const char *path,
 /* nfs_take() for a resolved URL: the configured export, or the path's. */
 static struct rnfs_ctx *nfs_take_resolved(const char *server,
       const char *export_path, char *rel, const struct nfs_params *want,
-      struct nfs_slot **slot)
+      struct nfs_slot **slot, bool reading)
 {
    if (*export_path)
-      return nfs_take(server, export_path, want, slot);
+      return nfs_take(server, export_path, want, slot, reading);
    {
       const char *tail = NULL;
-      struct rnfs_ctx *c = nfs_take_url(server, rel, want, &tail, slot);
+      struct rnfs_ctx *c = nfs_take_url(server, rel, want, &tail, slot, reading);
       if (c)
          memmove(rel, tail, strlen(tail) + 1);
       return c;
@@ -524,7 +540,7 @@ bool nfs_probe_connection(void)
    nfs_cfg_leave(h);
    if (!ok || !nfs_resolve(url, server, sizeof(server), &export_path, path, sizeof(path), &want, &h))
       return false;
-   if ((c = nfs_take_resolved(server, export_path, path, &want, &slot)))
+   if ((c = nfs_take_resolved(server, export_path, path, &want, &slot, false)))
    {
       ok = rnfs_ping(c) == 0;
       nfs_give(c, slot);
@@ -550,7 +566,7 @@ struct nfs_stream
 
 static struct rnfs_ctx *nfs_stream_take(const struct nfs_stream *st, struct nfs_slot **slot)
 {
-   return nfs_take(st->server, st->export_path, &st->params, slot);
+   return nfs_take(st->server, st->export_path, &st->params, slot, false);
 }
 
 /* The background prefetcher of a read-only stream: a connection held
@@ -698,7 +714,8 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
    }
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return false;
-   if (!(c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   if (!(c = nfs_take_resolved(server, export_path, rel, &want, &slot,
+               flags == RNFS_O_RDONLY)))
    {
       nfs_cfg_leave(h);
       return false;
@@ -897,7 +914,7 @@ static int nfs_stat_path(const char *path, int64_t *size, int64_t *mtime,
    *missing = false;
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return 0;
-   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot, !anew)))
    {
       int ok;
       if (anew)
@@ -926,6 +943,20 @@ int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime)
 {
    bool missing;
    return nfs_stat_path(path, size, mtime, &missing, false);
+}
+
+bool retro_vfs_quiet_nfs(const char *path)
+{
+   char server[256], rel[PATH_MAX_LENGTH];
+   const char *export_path;
+   struct nfs_params want;
+   vfs_cfg_hdr_t *h;
+   bool ret;
+   if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
+      return false;
+   ret = vfs_quiet_now(&nfs_quiet, server);
+   nfs_cfg_leave(h);
+   return ret;
 }
 
 int retro_vfs_presence_nfs(const char *path)
@@ -963,7 +994,7 @@ static int nfs_change(const char *path, const char *new_path)
    }
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return -1;
-   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot, false)))
    {
       /* with no export set, the one the URL's path was mounted on */
       size_t export_len = strlen(rest) - strlen(rel);
@@ -1023,7 +1054,7 @@ static int nfs_change_dir(const char *path, bool make)
 
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return -1;
-   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot, false)))
    {
       rnfs_set_change(c, 1);
       ret = make ? rnfs_mkdir(c, rel) : rnfs_rmdir(c, rel);
@@ -1078,7 +1109,7 @@ nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden)
    (void)include_hidden;
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return NULL;
-   if (!(c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
+   if (!(c = nfs_take_resolved(server, export_path, rel, &want, &slot, false)))
    {
       nfs_cfg_leave(h);
       return NULL;
@@ -1119,7 +1150,7 @@ struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh)
    struct nfs_slot *slot;
    struct rnfs_ctx *c;
    const struct rnfs_dirent *e;
-   if (!ds || !(c = nfs_take(ds->server, ds->export_path, &ds->params, &slot)))
+   if (!ds || !(c = nfs_take(ds->server, ds->export_path, &ds->params, &slot, true)))
    {
       dh->error = true;
       return NULL;
