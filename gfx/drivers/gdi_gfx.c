@@ -560,6 +560,93 @@ static void gdi_menu_surface_clear(gdi_t *gdi, uint8_t r, uint8_t g, uint8_t b)
       FillRect(gdi->memDC, &rect, gdi->brush_cached);
 }
 
+/* gdi->temp_buf with room for @size bytes; NULL without */
+static uint16_t *gdi_temp(gdi_t *gdi, size_t size)
+{
+   if (size > gdi->temp_cap)
+   {
+      free(gdi->temp_buf);
+      gdi->temp_buf = (uint16_t*)malloc(size);
+      gdi->temp_cap = gdi->temp_buf ? size : 0;
+   }
+   return gdi->temp_buf;
+}
+
+/* @info for a core's frame, and the pixels it is then drawn from: the
+ * core's own. 16-bit ones are RGB565, whose masks every version of
+ * Windows takes. GDI has each row start on 4 bytes, so rows packed
+ * otherwise, as an odd width's may be, are copied apart first. */
+static const void *gdi_frame_format(gdi_t *gdi, struct bitmap_info *info,
+      const void *src, unsigned width, unsigned height, unsigned pitch,
+      unsigned bits)
+{
+   memset(info, 0, sizeof(*info));
+   info->header.biSize        = sizeof(BITMAPINFOHEADER);
+   info->header.biWidth       = (LONG)(pitch / (bits / 8));
+   info->header.biHeight      = -(LONG)height;
+   info->header.biPlanes      = 1;
+   info->header.biBitCount    = (WORD)bits;
+   info->header.biCompression = BI_RGB;
+   if (bits == 16)
+   {
+      info->header.biCompression = BI_BITFIELDS;
+      info->u.masks[0]           = 0xF800;
+      info->u.masks[1]           = 0x07E0;
+      info->u.masks[2]           = 0x001F;
+   }
+   if (pitch & 3)
+   {
+      size_t row    = (size_t)width * (bits / 8);
+      size_t stride = (row + 3) & ~(size_t)3;
+      uint8_t *out  = (uint8_t*)gdi_temp(gdi, stride * height);
+      if (out)
+      {
+         unsigned y;
+         for (y = 0; y < height; y++)
+            memcpy(out + y * stride, (const uint8_t*)src + (size_t)y * pitch,
+                  row);
+         info->header.biWidth = (LONG)(stride / (bits / 8));
+         return out;
+      }
+   }
+   return src;
+}
+
+/* The same for RGUI's RGBA4444: drawn as it is by its masks, which
+ * Windows 98 and before do not take, and there turned to RGB555 */
+static const void *gdi_menu_format(gdi_t *gdi, struct bitmap_info *info,
+      const void *src, unsigned width, unsigned height, unsigned pitch)
+{
+   size_t stride = ((size_t)width + 1) & ~(size_t)1;
+   uint16_t *tmp = NULL;
+
+   if (gdi->lte_win98)
+      tmp        = gdi_temp(gdi, stride * height * sizeof(uint16_t));
+   if (tmp)
+   {
+      unsigned x, y;
+      for (y = 0; y < height; y++)
+      {
+         const uint16_t *in = (const uint16_t*)((const uint8_t*)src
+               + (size_t)y * pitch);
+         uint16_t *out      = tmp + y * stride;
+         for (x = 0; x < width; x++)
+            out[x] = (uint16_t)(((in[x] & 0xF000) >> 1)
+                  | ((in[x] & 0x0F00) >> 2) | ((in[x] & 0x00F0) >> 3));
+      }
+      gdi_frame_format(gdi, info, tmp, width, height,
+            (unsigned)(stride * sizeof(uint16_t)), 16);
+      info->header.biCompression = BI_RGB;
+      return tmp;
+   }
+   src              = gdi_frame_format(gdi, info, src, width, height,
+         pitch, 16);
+   info->u.masks[0] = 0xF000;
+   info->u.masks[1] = 0x0F00;
+   info->u.masks[2] = 0x00F0;
+   return src;
+}
+
 #ifdef HAVE_MENU
 /* StretchDIBits-upscale a core frame into bmp_menu, scaling up to
  * the menu compositing surface size.  Used as a "background
@@ -569,11 +656,8 @@ static void gdi_menu_surface_clear(gdi_t *gdi, uint8_t r, uint8_t g, uint8_t b)
  *
  * bmp_menu must already be selected into gdi->memDC.  Caller must
  * have validated that frame_data is non-NULL and frame_w/frame_h
- * are reasonable (> 4, i.e. not the placeholder).  The 16-bit
- * format detection here mirrors Step 9's logic for the bmp path —
- * RGB565 for the core, RGB555 fallback for Win98 (no
- * BI_BITFIELDS-with-RGB444 support).  This helper is only ever
- * called with the *core* frame, not RGUI's menu_frame — RGUI
+ * are reasonable (> 4, i.e. not the placeholder).  This helper is
+ * only ever called with the *core* frame, not RGUI's menu_frame — RGUI
  * pixels are RGBA4444 and need an alpha-blend composite, handled
  * separately in Step 9. */
 static void gdi_upload_core_frame_to_menu(gdi_t *gdi,
@@ -581,60 +665,14 @@ static void gdi_upload_core_frame_to_menu(gdi_t *gdi,
       unsigned frame_pitch, unsigned frame_bits)
 {
    struct bitmap_info info;
-   const void *src = frame_data;
 
    if (!gdi || !gdi->memDC || !gdi->bmp_menu || !frame_data)
       return;
    if (frame_w == 0 || frame_h == 0 || frame_bits == 0)
       return;
 
-   memset(&info, 0, sizeof(info));
-   info.header.biSize         = sizeof(BITMAPINFOHEADER);
-   info.header.biWidth        = frame_pitch / (frame_bits / 8);
-   info.header.biHeight       = -(int)frame_h;
-   info.header.biPlanes       = 1;
-   info.header.biBitCount     = frame_bits;
-   info.header.biCompression  = 0;
-
-   if (frame_bits == 16)
-   {
-      if (gdi->lte_win98 && gdi->temp_buf)
-      {
-         /* Win98 and below: legacy fallback that mirrors what the
-          * non-textured path has always done — the bit pattern
-          * matches the original gdi_gfx code in Step 9.  This
-          * isn't a clean RGB565→RGB555 conversion and can produce
-          * subtly wrong colours on cores that emit RGB565, but
-          * preserving the existing behaviour avoids divergence
-          * between the two upload paths. */
-         unsigned x, y;
-         for (y = 0; y < frame_h; y++)
-         {
-            for (x = 0; x < frame_w; x++)
-            {
-               unsigned short pixel =
-                  ((const unsigned short*)frame_data)[frame_w * y + x];
-               gdi->temp_buf[frame_w * y + x] =
-                    (pixel & 0xF000) >> 1
-                  | (pixel & 0x0F00) >> 2
-                  | (pixel & 0x00F0) >> 3;
-            }
-         }
-         src = gdi->temp_buf;
-         info.header.biCompression = BI_RGB;
-      }
-      else
-      {
-         info.header.biCompression = BI_BITFIELDS;
-         /* Core always emits RGB565 here (RGUI's RGB444 frames go
-          * through the non-textured legacy path). */
-         info.u.masks[0] = 0xF800;
-         info.u.masks[1] = 0x07E0;
-         info.u.masks[2] = 0x001F;
-      }
-   }
-   else
-      info.header.biCompression = BI_RGB;
+   frame_data = gdi_frame_format(gdi, &info, frame_data, frame_w, frame_h,
+         frame_pitch, frame_bits);
 
    /* Destination rect is the viewport (game area), not the full
     * bmp_menu surface.  The surrounding pillarbox/letterbox area
@@ -643,7 +681,7 @@ static void gdi_upload_core_frame_to_menu(gdi_t *gdi,
    StretchDIBits(gdi->memDC,
          VIDEO_POS_X(gdi->vp.pos), VIDEO_POS_Y(gdi->vp.pos), VIDEO_SCALE_W(gdi->vp.dims), VIDEO_SCALE_H(gdi->vp.dims),
          0, 0, frame_w, frame_h,
-         src, (BITMAPINFO*)&info, DIB_RGB_COLORS, SRCCOPY);
+         frame_data, (BITMAPINFO*)&info, DIB_RGB_COLORS, SRCCOPY);
 }
 #endif
 
@@ -2601,22 +2639,11 @@ static void gdi_views_draw_direct(gdi_t *gdi,
    struct bitmap_info info;
    const struct retro_video_view *v = &d->map->views[view];
    int saved                        = SaveDC(d->dc);
+   const void *src;
 
-   memset(&info, 0, sizeof(info));
-   info.header.biSize      = sizeof(BITMAPINFOHEADER);
-   info.header.biWidth     = (LONG)(d->pitch / (d->bits / 8));
-   info.header.biHeight    = -(LONG)v->height;
-   info.header.biPlanes    = 1;
-   info.header.biBitCount  = (WORD)d->bits;
-   if (d->bits == 16)
-   {
-      info.header.biCompression = BI_BITFIELDS;
-      info.u.masks[0]           = 0xF800;
-      info.u.masks[1]           = 0x07E0;
-      info.u.masks[2]           = 0x001F;
-   }
-   else
-      info.header.biCompression = BI_RGB;
+   src = gdi_frame_format(gdi, &info,
+         (const uint8_t*)d->frame + (size_t)v->y * d->pitch,
+         v->x + v->width, v->height, d->pitch, d->bits);
 
    IntersectClipRect(d->dc, VIDEO_POS_X(cut->pos), VIDEO_POS_Y(cut->pos),
          VIDEO_POS_X(cut->pos) + (int)VIDEO_SCALE_W(cut->dims),
@@ -2625,8 +2652,7 @@ static void gdi_views_draw_direct(gdi_t *gdi,
    StretchDIBits(d->dc,
          VIDEO_POS_X(dst->pos), VIDEO_POS_Y(dst->pos),
          (int)VIDEO_SCALE_W(dst->dims), (int)VIDEO_SCALE_H(dst->dims),
-         (int)v->x, 0, (int)v->width, (int)v->height,
-         (const uint8_t*)d->frame + (size_t)v->y * d->pitch,
+         (int)v->x, 0, (int)v->width, (int)v->height, src,
          (BITMAPINFO*)&info, DIB_RGB_COLORS, SRCCOPY);
    RestoreDC(d->dc, saved);
 }
@@ -3222,17 +3248,6 @@ static bool gdi_frame(void *data, const void *frame,
 
       if (reselect_menu && gdi->bmp_menu)
          gdi->bmp_menu_old = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp_menu);
-
-      if (gdi->lte_win98)
-      {
-         unsigned short *tmp = NULL;
-         if (gdi->temp_buf)
-            free(gdi->temp_buf);
-         tmp = (unsigned short*)malloc(width * height
-               * sizeof(unsigned short));
-         if (tmp)
-            gdi->temp_buf = tmp;
-      }
    }
 
    /* --- Step 9: blit the frame data into the active target.
@@ -3267,58 +3282,12 @@ static bool gdi_frame(void *data, const void *frame,
       draw = false;
    if (draw)
    {
-      memset(&info, 0, sizeof(info));
-      info.header.biSize         = sizeof(BITMAPINFOHEADER);
-      info.header.biWidth        = pitch / (bits / 8);
-      info.header.biHeight       = -(int)height;
-      info.header.biPlanes       = 1;
-      info.header.biBitCount     = bits;
-      info.header.biCompression  = 0;
-
-      if (bits == 16)
-      {
-         if (gdi->lte_win98 && gdi->temp_buf)
-         {
-            /* Win98 and below cannot use BI_BITFIELDS with RGB444,
-             * so convert it to RGB555 first. */
-            unsigned x, y;
-            for (y = 0; y < height; y++)
-            {
-               for (x = 0; x < width; x++)
-               {
-                  unsigned short pixel =
-                     ((unsigned short*)frame_to_copy)[width * y + x];
-                  gdi->temp_buf[width * y + x] =
-                       (pixel & 0xF000) >> 1
-                     | (pixel & 0x0F00) >> 2
-                     | (pixel & 0x00F0) >> 3;
-               }
-            }
-            frame_to_copy = gdi->temp_buf;
-            info.header.biCompression = BI_RGB;
-         }
-         else
-         {
-            info.header.biCompression = BI_BITFIELDS;
-            /* default 16-bit format on Windows is XRGB1555 */
-            if (frame_to_copy == gdi->menu_source)
-            {
-               /* RGB444 for RGUI */
-               info.u.masks[0] = 0xF000;
-               info.u.masks[1] = 0x0F00;
-               info.u.masks[2] = 0x00F0;
-            }
-            else
-            {
-               /* RGB565 for core */
-               info.u.masks[0] = 0xF800;
-               info.u.masks[1] = 0x07E0;
-               info.u.masks[2] = 0x001F;
-            }
-         }
-      }
+      if (bits == 16 && !core_frame)
+         frame_to_copy = gdi_menu_format(gdi, &info, frame_to_copy,
+               width, height, pitch);
       else
-         info.header.biCompression = BI_RGB;
+         frame_to_copy = gdi_frame_format(gdi, &info, frame_to_copy,
+               width, height, pitch, bits);
 
       if (gdi->menu_textured_active && gdi->bmp_menu)
       {
@@ -3353,7 +3322,7 @@ static bool gdi_frame(void *data, const void *frame,
           *     becomes solid, which is the same behaviour
           *     non-transparency-capable backends give. */
 #if GDI_HAS_ALPHABLEND
-         if (frame_to_copy == gdi->menu_source && bits == 16)
+         if (!core_frame && bits == 16 && !gdi->lte_win98)
          {
             gdi_blit_rgui_alpha(gdi,
                   VIDEO_POS_X(gdi->vp.pos), VIDEO_POS_Y(gdi->vp.pos), VIDEO_SCALE_W(gdi->vp.dims), VIDEO_SCALE_H(gdi->vp.dims));
@@ -3654,6 +3623,7 @@ static void gdi_free(void *data)
    if (gdi->temp_buf)
       free(gdi->temp_buf);
    gdi->temp_buf = NULL;
+   gdi->temp_cap = 0;
 
    /* Tear down menu surface (DIB section + selection state) before
     * the DC it's selected into goes away. */

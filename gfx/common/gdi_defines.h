@@ -62,7 +62,9 @@ typedef struct gdi
    HDC texDC;
    HBITMAP bmp;
    HBITMAP bmp_old;
+   /* Pixels GDI does not take as they are (gdi_temp()) */
    uint16_t *temp_buf;
+   size_t temp_cap;
    uint8_t *menu_frame;
    size_t menu_frame_cap;
    const uint8_t *menu_source;
