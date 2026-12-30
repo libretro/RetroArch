@@ -141,7 +141,10 @@ typedef struct
    float    op_rel[FMSYNTH_OPS];   /* its level when the note was released  */
    float    op_out[FMSYNTH_OPS];   /* last per-operator output (matrix)     */
    int      op_stage[FMSYNTH_OPS]; /* per-operator FMSYNTH_ENV_* stage      */
-   float    op_amp[FMSYNTH_OPS];   /* control-rate effective amplitude      */
+   float    op_amp[FMSYNTH_OPS];   /* effective amplitude ...               */
+   float    op_amp_to[FMSYNTH_OPS];/* ... and at the end of this control step*/
+   float    gain_l[FMSYNTH_OPS];   /* per-carrier output gains, likewise led */
+   float    gain_r[FMSYNTH_OPS];   /* to their new values over a step        */
    uint32_t op_inc_c[FMSYNTH_OPS]; /* control-rate phase increment, likewise*/
    float    base_inc;     /* carrier phase increment/sample (note pitch)    */
    float    env;          /* primary-carrier env level (voice-steal metric) */
@@ -153,6 +156,7 @@ typedef struct
    uint32_t rng;          /* per-voice noise LCG state (percussion)         */
    uint32_t age;          /* note_counter at allocation (older = lower)     */
    uint8_t  is_noise;     /* percussion noise hit                           */
+   uint8_t  fresh;        /* no step rendered yet                           */
    uint8_t  held;         /* note-off deferred by the sustain pedal         */
    float    lfo_phase;    /* mod-wheel vibrato LFO phase, in cycles         */
    float    plfo_phase;   /* per-patch tremolo/vibrato LFO phase, in cycles */
@@ -166,9 +170,8 @@ typedef struct
  * runs at; a whole GM reset with 16 channels of controllers is 100-odd
  * messages. */
 #define FMSYNTH_EVENT_QUEUE  256
-/* Longest message applied verbatim. Channel messages are three bytes;
- * anything longer is system/sysex, which fmsynth_handle_message()
- * ignores past the status byte. */
+/* As much of a message as is kept. Channel messages are three bytes, and
+ * fmsynth_system() knows each SysEx it takes by this many. */
 #define FMSYNTH_EVENT_MAX    8
 
 typedef struct
@@ -189,6 +192,7 @@ typedef struct
    float    dec_rate;
    float    rel_rate;
    float    sustain_level;
+   float    master;                          /* the frontend's volume, 0..1  */
    uint32_t note_counter;                    /* monotonic, for voice age     */
 
    /* Schroeder reverb state (stereo: [0]=left, [1]=right). */
@@ -525,6 +529,7 @@ static void fmsynth_note_on(fmsynth_t *fm,
    v->rng        = 0x2545f491u ^ ((uint32_t)note * 2654435761u);
    v->is_noise   = 0;
    v->held       = 0;
+   v->fresh      = 1;
    v->lfo_phase  = 0.0f;
    v->plfo_phase = 0.0f;
    v->drum_dec   = 0.0f;
@@ -562,6 +567,7 @@ static void fmsynth_note_on(fmsynth_t *fm,
          v->op_phase[o] = 0;
          v->op_env[o]   = 0.0f;
          v->op_out[o]   = 0.0f;
+         v->op_amp[o]   = 0.0f;
          v->op_stage[o] = FMSYNTH_ENV_ATTACK;
       }
    }
@@ -574,6 +580,60 @@ static void fmsynth_all_notes_off(fmsynth_t *fm, uint8_t channel)
    {
       if (fm->voices[i].active && fm->voices[i].channel == channel)
          fm->voices[i].stage = FMSYNTH_ENV_RELEASE;
+   }
+}
+
+/* What a channel starts from, and goes back to at a reset. */
+static void fmsynth_channel_defaults(fmsynth_t *fm)
+{
+   unsigned i;
+   for (i = 0; i < FMSYNTH_NUM_CHANNELS; i++)
+   {
+      fm->program[i]    = 0;
+      fm->volume[i]     = 100;
+      fm->expression[i] = 127;
+      fm->pan[i]        = 64;
+      fm->pitch_bend[i] = 0x2000;
+      fm->sustain[i]    = 0;
+      fm->mod_wheel[i]  = 0;
+      fm->bend_range[i] = (uint8_t)FMSYNTH_PITCHBEND_SEMI; /* GM default +/-2 */
+      fm->rpn_msb[i]    = 0x7F;  /* null RPN until explicitly selected     */
+      fm->rpn_lsb[i]    = 0x7F;
+   }
+}
+
+/* System messages: the frontend's volume, and the resets a song opens
+ * with. A SysEx comes with FMSYNTH_EVENT_MAX bytes of it at most, which
+ * tell each of these from anything else. The second byte after the
+ * maker's is the device, and any will do. */
+static void fmsynth_system(fmsynth_t *fm, const uint8_t *data, size_t size)
+{
+   static const uint8_t gs[4] = { 0x12, 0x40, 0x00, 0x7F };
+   static const uint8_t xg[5] = { 0x4C, 0x00, 0x00, 0x7E, 0x00 };
+   bool reset = data[0] == 0xFF;
+
+   if (data[0] == 0xF0 && size >= 6)
+   {
+      /* Universal: GM on (GM1 or GM2), and master volume. */
+      if (data[1] == 0x7E)
+         reset = data[3] == 0x09 && (data[4] == 0x01 || data[4] == 0x03);
+      else if (data[1] == 0x7F && data[3] == 0x04 && data[4] == 0x01
+            && size >= 8)
+         fm->master = (float)((data[5] & 0x7F) | ((data[6] & 0x7F) << 7))
+            / 16383.0f;
+      /* Roland's GS reset and Yamaha's XG on. */
+      else if (data[1] == 0x41 && size >= 8)
+         reset = data[3] == 0x42 && !memcmp(data + 4, gs, sizeof(gs));
+      else if (data[1] == 0x43 && size >= 8)
+         reset = !memcmp(data + 3, xg, sizeof(xg));
+   }
+
+   if (reset)
+   {
+      unsigned i;
+      for (i = 0; i < FMSYNTH_NUM_CHANNELS; i++)
+         fmsynth_all_notes_off(fm, (uint8_t)i);
+      fmsynth_channel_defaults(fm);
    }
 }
 
@@ -593,7 +653,10 @@ static void fmsynth_handle_message(fmsynth_t *fm,
       return; /* expecting a status byte */
 
    if ((status & 0xF0) == MIDI_SYSTEM)
-      return; /* system/realtime messages are ignored by the synth */
+   {
+      fmsynth_system(fm, data, size);
+      return;
+   }
 
    channel = (uint8_t)(status & 0x0F);
 
@@ -682,13 +745,22 @@ static INLINE uint32_t fmsynth_push32(float cycles)
    return (uint32_t)(int32_t)(cycles * 16777216.0f) << 8;
 }
 
-/* One operator for a control step of n samples. mod is what the others
+/* How far into a control step each sample is, in samples. */
+static const float fmsynth_ramp[FMSYNTH_CONTROL] = {
+    1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16,
+   17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
+};
+
+/* One operator for a control step of n samples, its amplitude going from
+ * amp to amp_to in a straight line. mod is what the others
  * push its phase by, or NULL, and feedback what its own last output does.
  * Everything but the feedback is a loop of independent samples. */
 static void fmsynth_run_op(float *out, uint32_t phase, uint32_t inc,
-      float amp, const float *mod, float feedback, float last, unsigned n)
+      float amp, float amp_to, const float *mod, float feedback, float last,
+      unsigned n)
 {
    unsigned i;
+   const float rise     = (amp_to - amp) / (float)n;
    uint32_t at[FMSYNTH_CONTROL];
    const unsigned shift = 32 - FMSYNTH_SINE_BITS;
    const uint32_t mask  = ((uint32_t)1 << shift) - 1;
@@ -706,7 +778,8 @@ static void fmsynth_run_op(float *out, uint32_t phase, uint32_t inc,
          uint32_t x     = at[i] + fmsynth_push32(last * feedback);
          const float *t = fmsynth_sine_tbl + (x >> shift);
          last           = (t[0] + (t[1] - t[0])
-               * ((float)(int32_t)(x & mask) * unit)) * amp;
+               * ((float)(int32_t)(x & mask) * unit))
+               * (amp + rise * fmsynth_ramp[i]);
          out[i]         = last;
       }
    else
@@ -720,11 +793,13 @@ static void fmsynth_run_op(float *out, uint32_t phase, uint32_t inc,
       }
       for (i = 0; i < n; i++)
          out[i] = (a[i] + (b[i] - a[i])
-               * ((float)(int32_t)(at[i] & mask) * unit)) * amp;
+               * ((float)(int32_t)(at[i] & mask) * unit))
+               * (amp + rise * fmsynth_ramp[i]);
    }
 }
 
-/* A melodic voice for a control step of n samples, added to out.
+/* A melodic voice for a control step of n samples, added to out. Its
+ * amplitudes and gains move over the step to op_amp_to, gain_l and gain_r.
  *
  * This is phase modulation (the DX7 form): the matrix output is
  * added to each operator's phase at lookup, not integrated into
@@ -779,22 +854,29 @@ static void fmsynth_run_voice(fmsynth_voice_t *v, float *out,
 
       line[j][0]      = v->op_out[j];
       fmsynth_run_op(line[j] + 1, v->op_phase[j], v->op_inc_c[j],
-            v->op_amp[j], driven ? mod : NULL, feedback, v->op_out[j], n);
+            v->op_amp[j], v->op_amp_to[j], driven ? mod : NULL, feedback,
+            v->op_out[j], n);
       v->op_out[j]    = line[j][n];
       v->op_phase[j] += v->op_inc_c[j] * n;
+      v->op_amp[j]    = v->op_amp_to[j];
 
       if (pt->op[j].carrier)
       {
          const float *mine = line[j] + 1;
-         float l           = gain_l[j];
-         float r           = gain_r[j];
+         float l           = v->fresh ? gain_l[j] : v->gain_l[j];
+         float r           = v->fresh ? gain_r[j] : v->gain_r[j];
+         float dl          = (gain_l[j] - l) / (float)n;
+         float dr          = (gain_r[j] - r) / (float)n;
          for (i = 0; i < n; i++)
          {
-            out[2 * i]     += mine[i] * l;
-            out[2 * i + 1] += mine[i] * r;
+            out[2 * i]     += mine[i] * (l + dl * fmsynth_ramp[i]);
+            out[2 * i + 1] += mine[i] * (r + dr * fmsynth_ramp[i]);
          }
+         v->gain_l[j]      = gain_l[j];
+         v->gain_r[j]      = gain_r[j];
       }
    }
+   v->fresh = 0;
 }
 
 /* ---- render seam -------------------------------------------------------
@@ -923,7 +1005,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
       vgain = ((float)v->velocity      / 127.0f)
             * ((float)fm->volume[ch]    / 127.0f)
             * ((float)fm->expression[ch] / 127.0f)
-            * FMSYNTH_MASTER_GAIN;
+            * FMSYNTH_MASTER_GAIN * fm->master;
 
       /* Constant-power pan from CC10. */
       {
@@ -944,7 +1026,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
          float velf    = (float)v->velocity / 127.0f;
          float vg      = ((float)fm->volume[ch]     / 127.0f)
                        * ((float)fm->expression[ch] / 127.0f)
-                       * FMSYNTH_MASTER_GAIN;
+                       * FMSYNTH_MASTER_GAIN * fm->master;
          float pan01   = (float)fm->pan[ch] / 127.0f;
          float chpan   = pan01 * 2.0f - 1.0f;            /* -1..+1 channel pan */
          float lfo_rate= pt->lfo_rate > 0.0f ? pt->lfo_rate : FMSYNTH_VIBRATO_HZ;
@@ -1055,7 +1137,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                }
                v->op_env[o]   = env;
                v->op_stage[o] = stg;
-               v->op_amp[o]   = amp0[o] * env * (1.0f + op->lfo_amp * lfo);
+               v->op_amp_to[o] = amp0[o] * env * (1.0f + op->lfo_amp * lfo);
                fscale         = 1.0f
                   + (op->lfo_freq + op->mod_sens * mw_semi)
                   * FMSYNTH_SEMI_TO_RATE * lfo;
@@ -1063,15 +1145,14 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                if (op->carrier && stg != FMSYNTH_ENV_OFF)
                   alloff = 0;
             }
-            if (alloff)
+            fmsynth_run_voice(v, out + n * 2, cpanL, cpanR, (unsigned)step);
+            v->env = v->op_env[first_car];     /* voice-steal metric */
+            if (alloff)                        /* that step was its last */
             {
                v->active = 0;
                v->stage  = FMSYNTH_ENV_OFF;
                break;
             }
-
-            fmsynth_run_voice(v, out + n * 2, cpanL, cpanR, (unsigned)step);
-            v->env = v->op_env[first_car];     /* voice-steal metric */
          }
       }
       else
@@ -1171,7 +1252,9 @@ static bool fmsynth_midi_get_avail_outputs(struct midi_device_names *outputs)
 static void *fmsynth_midi_init(const char *input, const char *output)
 {
    fmsynth_t *fm;
+#ifdef HAVE_THREADS
    unsigned i;
+#endif
 
    /* Output-only software synth. 'input' is ignored, and 'output' must NOT
     * be required for construction: the selected output device only gates
@@ -1198,19 +1281,8 @@ static void *fmsynth_midi_init(const char *input, const char *output)
     * rate via fmsynth_set_rate in commit 3). */
    fmsynth_set_rate(fm, 44100);
 
-   for (i = 0; i < FMSYNTH_NUM_CHANNELS; i++)
-   {
-      fm->program[i]    = 0;
-      fm->volume[i]     = 100;
-      fm->expression[i] = 127;
-      fm->pan[i]        = 64;
-      fm->pitch_bend[i] = 0x2000;
-      fm->sustain[i]    = 0;
-      fm->mod_wheel[i]  = 0;
-      fm->bend_range[i] = (uint8_t)FMSYNTH_PITCHBEND_SEMI; /* GM default +/-2 */
-      fm->rpn_msb[i]    = 0x7F;  /* null RPN until explicitly selected     */
-      fm->rpn_lsb[i]    = 0x7F;
-   }
+   fmsynth_channel_defaults(fm);
+   fm->master = 1.0f;
 
    return fm;
 }
