@@ -49,11 +49,8 @@ def heap_size(name):
 
 libretro = (root / 'libretro-common/include/libretro.h').read_text()
 heaps = ''.join(re.search(r'^#define ' + n + r' .*$', text, re.M)[0] + '\n'
-                for n, text in (('RETRO_VIDEO_VIEWS_MAX', libretro),
-                                ('D3D12_SAMPLER_HEAP_SIZE', source),
-                                ('D3D12_SAMPLER_TABLES', source)))
-heaps += '#define SRV_SLOTS (%s)\n#define SAMPLER_SLOTS (%s)\n' % (
-    heap_size('srv_heap'), heap_size('sampler_heap'))
+                for n, text in (('RETRO_VIDEO_VIEWS_MAX', libretro),))
+heaps += '#define SRV_SLOTS (%s)\n' % heap_size('srv_heap')
 
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)

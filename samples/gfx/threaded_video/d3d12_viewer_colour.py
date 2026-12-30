@@ -64,7 +64,7 @@ typedef struct {
    float viewer_colour_rows[12];
    handle samplers,textures,textures_alt;
    texture rt,feedback;
-   bool samplers_valid;
+   handle samplers_nearest;
 } d3d12_pass_t;
 struct preset { unsigned passes; int hdr_mode; unsigned history_size; };
 typedef struct {
@@ -185,9 +185,11 @@ int main(void)
     * counts its pass reading sensors while it lives */
    { int lent;d3d12_filter_chain_t *c;src.lent=&lent;src.refs=1;
      src.pass[0].semantics.reads_sensors=true;
+     src.pass[0].samplers.ptr=5;src.pass[0].samplers_nearest.ptr=6;
      c=d3d12_chain_clone(&v,&src,false);
      assert(c && c->tpl==&src && src.refs==2 && c->lent==&lent);
-     assert(c->pass[0].samplers_valid && sensor_readers==1);
+     assert(c->pass[0].samplers.ptr==5 && c->pass[0].samplers_nearest.ptr==6
+         && sensor_readers==1);
      d3d12_views_chain_destroy(&v,c);assert(!sensor_readers);
      src.lent=NULL;src.pass[0].semantics.reads_sensors=false; }
    src.pass[0].semantics.format=SLANG_FORMAT_R16G16B16A16_SFLOAT;

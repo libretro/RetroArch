@@ -250,9 +250,6 @@ typedef ID3D12InfoQueue*                          D3D12InfoQueue;
  * unless Driver Pacing releases the frames, whose sleep keeps the
  * queue short in its place: then two. */
 #define D3D12_FRAMES 2
-/* The sampler tables presets take theirs from: as many above them
- * sample nearest (d3d12_chain_bind_pass) */
-#define D3D12_SAMPLER_TABLES (GFX_MAX_SHADERS / 2)
 /* A constant buffer's slots lie this far apart: root views take
  * 256-byte aligned addresses */
 #define D3D12_CB_STRIDE(size) (((UINT)(size) + 255u) & ~255u)
@@ -433,13 +430,14 @@ struct d3d12_media_version
 };
 
 
-/* The sampler heap: the passes' tables and the driver's samplers, the
- * rest the tables screens' own passes share (d3d12_own_sampler_table) */
+/* The sampler heap: the driver's samplers, the rest the tables presets'
+ * passes share (d3d12_sampler_table) */
 #define D3D12_SAMPLER_HEAP_SIZE 2048
 
-/* A sampler table own passes share: the sampler each binding takes, as
- * d3d12_own_samplers() keys it, and the passes holding it */
-struct d3d12_own_sampler_table
+/* A sampler table passes share: the sampler each binding takes, as
+ * d3d12_chain_samplers() keys it, and the passes holding it. Never
+ * written again while it is held. */
+struct d3d12_sampler_table
 {
    D3D12_CPU_DESCRIPTOR_HANDLE table;
    unsigned                    refs;
@@ -526,16 +524,16 @@ typedef struct d3d12_pass
    /* The texture tables, the first slot's and the second's
     * (D3D12_FRAMES): a frame rewrites its own while the GPU may still
     * read the last frame's. One sampler table serves both: what it
-    * holds is the preset's and does not change. What the smooth setting
-    * picks is in another table instead (d3d12_chain_bind_pass). */
+    * holds does not change. A main chain's pass has another that samples
+    * nearest what the preset leaves to the smooth setting. */
    D3D12_GPU_DESCRIPTOR_HANDLE     textures;
    D3D12_GPU_DESCRIPTOR_HANDLE     textures_alt;
    D3D12_GPU_DESCRIPTOR_HANDLE     samplers;
-   /* Descriptor cache: avoids recreating SRVs and samplers every
+   D3D12_GPU_DESCRIPTOR_HANDLE     samplers_nearest;
+   /* Descriptor cache: avoids recreating SRVs every
     * frame when the underlying resources have not changed; a cache of
     * the views each texture table holds. */
    struct d3d12_pass_desc_cache desc_cache[D3D12_FRAMES];
-   uint8_t                         samplers_valid; /* a bit a table */
 } d3d12_pass_t;
 
 /* A preset's chain: its passes, the frames and lookup textures they
@@ -547,14 +545,14 @@ typedef struct d3d12_filter_chain
    struct video_shader *shader_preset;
    /* A screen's own chain: what processing its lent preset made, which
     * the preset does not hold; a clone's template; a template's holders:
-    * its slot or load, and its clones; a template's shared sampler
-    * tables (own_samplers index + 1), two sets of one a pass, the
-    * second's passes that set no filter sampled nearest; whether a
-    * clone's view samples them nearest */
+    * its slot or load, and its clones; the shared sampler tables a
+    * main chain or a template holds (sampler_tables index + 1), two sets
+    * of one a pass, the second's passes that set no filter sampled
+    * nearest; whether a clone's view samples them nearest */
    slang_lent_t               *lent;
    struct d3d12_filter_chain  *tpl;
    unsigned                    refs;
-   uint8_t                     own_tables[2][GFX_MAX_SHADERS];
+   uint8_t                     samplers_held[2][GFX_MAX_SHADERS];
    bool                        nearest;
    d3d12_texture_t      history[GFX_MAX_FRAME_HISTORY + 1];
    d3d12_texture_t      luts[GFX_MAX_TEXTURES];
@@ -891,11 +889,6 @@ typedef struct
       d3d12_descriptor_heap_t sampler_heap;
       /* The shader passes' second texture tables (D3D12_FRAMES) */
       D3D12_CPU_DESCRIPTOR_HANDLE pass_tables_alt;
-      /* The table of the main chain's first pass, the others' after it:
-       * a preset that takes over while the last one's are still read has
-       * others. When each was last let go, by the fence. */
-      unsigned                sampler_base;
-      UINT64                  sampler_fence[D3D12_SAMPLER_TABLES];
    } desc;
 
    struct
@@ -1232,7 +1225,7 @@ typedef struct
    struct d3d12_retired           *retired;
    unsigned                        retired_count;
    unsigned                        retired_cap;
-   struct d3d12_own_sampler_table  own_samplers[
+   struct d3d12_sampler_table      sampler_tables[
       D3D12_SAMPLER_HEAP_SIZE / SLANG_NUM_BINDINGS];
    uint64_t                        mesh_draws;
 
@@ -5356,18 +5349,169 @@ static void d3d12_sensor_readers_sync(const d3d12_filter_chain_t *c,
    input_driver_shader_sensors_sync(counted, n);
 }
 
-/* Own passes' shared sampler table @id (own_samplers index + 1) let go
- * once; its slots freed with its last holder */
-static void d3d12_own_sampler_unref(d3d12_video_t *d3d12, unsigned id)
+/* The shared sampler tables @c holds let go; the slots of one freed
+ * with its last holder. No frame on the GPU reads @c's any more. */
+static void d3d12_chain_samplers_unref(d3d12_video_t *d3d12,
+      d3d12_filter_chain_t *c)
 {
-   struct d3d12_own_sampler_table *t;
-   if (!id)
-      return;
-   t = &d3d12->own_samplers[id - 1];
-   if (!--t->refs)
-      d3d12_descriptor_heap_range_free(&d3d12->desc.sampler_heap,
-            t->table, SLANG_NUM_BINDINGS);
+   unsigned set, i;
+   for (set = 0; set < 2; set++)
+      for (i = 0; i < GFX_MAX_SHADERS; i++)
+      {
+         struct d3d12_sampler_table *t;
+         if (!c->samplers_held[set][i])
+            continue;
+         t = &d3d12->sampler_tables[c->samplers_held[set][i] - 1];
+         c->samplers_held[set][i] = 0;
+         if (!--t->refs)
+            d3d12_descriptor_heap_range_free(&d3d12->desc.sampler_heap,
+                  t->table, SLANG_NUM_BINDINGS);
+      }
 }
+
+/* Where the GPU finds shared table @id (sampler_tables index + 1) */
+static UINT64 d3d12_sampler_table_gpu(const d3d12_video_t *d3d12, unsigned id)
+{
+   return d3d12->sampler_tables[id - 1].table.ptr
+      - d3d12->desc.sampler_heap.cpu.ptr + d3d12->desc.sampler_heap.gpu.ptr;
+}
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* A pass's sampler at @handle: nearest or linear, wrapped @wrap */
+static void d3d12_pass_sampler(d3d12_video_t *d3d12,
+      D3D12_CPU_DESCRIPTOR_HANDLE handle, bool nearest, unsigned wrap)
+{
+   D3D12_SAMPLER_DESC desc;
+   memset(&desc, 0, sizeof(desc));
+   desc.Filter = nearest ? D3D12_FILTER_MIN_MAG_MIP_POINT
+      : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+   switch (wrap)
+   {
+      case RARCH_WRAP_EDGE:
+         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+         break;
+      case RARCH_WRAP_REPEAT:
+         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+         break;
+      case RARCH_WRAP_MIRRORED_REPEAT:
+         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+         break;
+      default:
+         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+         break;
+   }
+   desc.AddressV       = desc.AddressU;
+   desc.AddressW       = desc.AddressU;
+   desc.MaxAnisotropy  = 1;
+   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+   desc.MinLOD         = -D3D12_FLOAT32_MAX;
+   desc.MaxLOD         =  D3D12_FLOAT32_MAX;
+   d3d12->device->lpVtbl->CreateSampler(d3d12->device, &desc, handle);
+}
+
+/* A pass's shared sampler table for @key, a sampler a binding (0: none
+ * sampled, else 1 + nearest * RARCH_WRAP_MAX + wrap): one whose bindings
+ * the pass samples match, held once more, or one made, its other
+ * bindings sampling as the first the pass samples. Its sampler_tables
+ * index + 1; 0 when there is no room. */
+static unsigned d3d12_sampler_table(d3d12_video_t *d3d12,
+      const uint8_t *key)
+{
+   unsigned i, b;
+   uint8_t fill                  = 0;
+   struct d3d12_sampler_table *t = NULL;
+   for (i = 0; i < countof(d3d12->sampler_tables); i++)
+   {
+      if (!d3d12->sampler_tables[i].refs)
+      {
+         if (!t)
+            t = &d3d12->sampler_tables[i];
+         continue;
+      }
+      for (b = 0; b < SLANG_NUM_BINDINGS; b++)
+         if (key[b] && key[b] != d3d12->sampler_tables[i].key[b])
+            break;
+      if (b == SLANG_NUM_BINDINGS)
+      {
+         d3d12->sampler_tables[i].refs++;
+         return i + 1;
+      }
+   }
+   if (!t || !(t->table = d3d12_descriptor_heap_range_alloc(
+               &d3d12->desc.sampler_heap, SLANG_NUM_BINDINGS)).ptr)
+      return 0;
+   for (b = 0; b < SLANG_NUM_BINDINGS && !fill; b++)
+      fill = key[b];
+   for (b = 0; b < SLANG_NUM_BINDINGS; b++)
+   {
+      unsigned code = (key[b] ? key[b] : fill ? fill : 1) - 1;
+      D3D12_CPU_DESCRIPTOR_HANDLE handle;
+      handle.ptr = t->table.ptr + b * d3d12->desc.sampler_heap.stride;
+      t->key[b]  = (uint8_t)(code + 1);
+      d3d12_pass_sampler(d3d12, handle, code >= RARCH_WRAP_MAX,
+            code % RARCH_WRAP_MAX);
+   }
+   t->refs = 1;
+   return (unsigned)(t - d3d12->sampler_tables) + 1;
+}
+
+/* @c's sampler tables, two sets of one a pass, shared: its passes that
+ * set no filter sample linearly in the first, nearest in the second.
+ * False, with none held, when there is no room. */
+static bool d3d12_chain_samplers(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+{
+   unsigned set, i;
+   for (set = 0; set < 2; set++)
+      for (i = 0; i < c->shader_preset->passes; i++)
+      {
+         uint8_t key[SLANG_NUM_BINDINGS];
+         const texture_sem_t *sem = c->pass[i].semantics.textures;
+         memset(key, 0, sizeof(key));
+         for (; sem && sem->stage_mask; sem++)
+            if (sem->binding < SLANG_NUM_BINDINGS)
+               key[sem->binding] = (uint8_t)(1
+                  + ((sem->filter == RARCH_FILTER_NEAREST
+                     || (set && sem->filter == RARCH_FILTER_UNSPEC))
+                     ? RARCH_WRAP_MAX : 0)
+                  + (sem->wrap < RARCH_WRAP_MAX ? sem->wrap
+                     : RARCH_WRAP_BORDER));
+         if (!(c->samplers_held[set][i] = (uint8_t)d3d12_sampler_table(
+                     d3d12, key)))
+         {
+            d3d12_chain_samplers_unref(d3d12, c);
+            return false;
+         }
+      }
+   return true;
+}
+
+/* The main chain's sampler tables, on its passes. False when there is no
+ * room for them. */
+static bool d3d12_main_samplers(d3d12_video_t *d3d12)
+{
+   unsigned i;
+   d3d12_filter_chain_t *c = &d3d12->filter;
+   if (!d3d12_chain_samplers(d3d12, c))
+   {
+      /* What was let go may hold them until the GPU is through */
+      d3d12_queue_drain(d3d12);
+      d3d12_retired_flush(d3d12, true);
+      if (!d3d12_chain_samplers(d3d12, c))
+      {
+         RARCH_ERR("[D3D12] The preset samples in too many ways.\n");
+         return false;
+      }
+   }
+   for (i = 0; i < c->shader_preset->passes; i++)
+   {
+      c->pass[i].samplers.ptr         = d3d12_sampler_table_gpu(d3d12,
+            c->samplers_held[0][i]);
+      c->pass[i].samplers_nearest.ptr = d3d12_sampler_table_gpu(d3d12,
+            c->samplers_held[1][i]);
+   }
+   return true;
+}
+#endif
 
 /* Template @c let go by a holder: freed with the last, its lookup
  * textures and sampler tables too. Its clones drew; it never did, but a
@@ -5379,11 +5523,7 @@ static void d3d12_own_unref(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
       return;
    for (i = 0; i < c->shader_preset->luts; i++)
       d3d12_release_texture(d3d12, &c->luts[i]);
-   for (i = 0; i < c->shader_preset->passes; i++)
-   {
-      d3d12_own_sampler_unref(d3d12, c->own_tables[0][i]);
-      d3d12_own_sampler_unref(d3d12, c->own_tables[1][i]);
-   }
+   d3d12_chain_samplers_unref(d3d12, c);
    d3d12_chain_free(c, true);
    slang_lent_free(c->lent);
    free(c);
@@ -5414,6 +5554,7 @@ static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
    d3d12->viewer_wanted = false;
    d3d12->viewer_tried  = false;
    d3d12->views.chains.preset_failed = false;
+   d3d12_chain_samplers_unref(d3d12, &d3d12->filter);
    d3d12_chain_free(&d3d12->filter, false);
    d3d12->flags &= ~(D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS);
    d3d12_sensor_readers_sync(&d3d12->filter, &d3d12->sensor_readers);
@@ -5489,7 +5630,7 @@ static bool d3d12_media_chain_let_go(d3d12_video_t *d3d12)
  * preset. */
 static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
 {
-   unsigned i, passes;
+   unsigned i;
    struct d3d12_retired r;
    d3d12_filter_chain_t *c   = &d3d12->filter;
    d3d12_filter_chain_t *old;
@@ -5523,10 +5664,9 @@ static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
       free(old);
       return false;
    }
-   passes              = MIN(c->shader_preset->passes, D3D12_SAMPLER_TABLES);
-   for (i = 0; i < passes; i++)
-      d3d12->desc.sampler_fence[d3d12->desc.sampler_base + i] = r.fence;
-   /* as d3d12_chain_free() leaves it */
+   /* Its sampler tables with it, and the rest as d3d12_chain_free()
+    * leaves it */
+   memset(c->samplers_held, 0, sizeof(c->samplers_held));
    memset(c->pass, 0, sizeof(c->pass));
    memset(&c->history[1], 0,
          sizeof(c->history[1]) * d3d12_chain_history(c));
@@ -5544,36 +5684,18 @@ static bool d3d12_shader_preset_let_go(d3d12_video_t *d3d12)
 }
 
 /* The preset gone, and the queue drained only where it has to be. With
- * @passes the next one has as many, and tables that no frame still on
- * the GPU reads: a texture table is its frame slot's, written once that
- * frame is through, but a pass has one sampler table. */
-static void d3d12_shader_preset_drop(d3d12_video_t *d3d12, unsigned passes)
+ * @next another comes, whose texture tables are its frame slot's, written
+ * once that frame is through; its sampler tables are written before they
+ * are first held (d3d12_sampler_table). */
+static void d3d12_shader_preset_drop(d3d12_video_t *d3d12, bool next)
 {
-   bool gone = !d3d12->filter.shader_preset
-      || d3d12_shader_preset_let_go(d3d12);
-   if (gone && !passes)
+   if (     (  !d3d12->filter.shader_preset
+            || d3d12_shader_preset_let_go(d3d12))
+         && (  !next
+            || (d3d12->desc.pass_tables_alt.ptr && d3d12->queue.fence)))
       return;
-   if (     gone
-         && d3d12->desc.pass_tables_alt.ptr
-         && d3d12->queue.fence)
-   {
-      unsigned i, run;
-      /* one with more passes has all of them, and those above */
-      unsigned want = MIN(passes, D3D12_SAMPLER_TABLES);
-      UINT64 done   = d3d12->queue.fence->lpVtbl->GetCompletedValue(
-            d3d12->queue.fence);
-      for (i = 0, run = 0; i < D3D12_SAMPLER_TABLES; i++)
-      {
-         run = done < d3d12->desc.sampler_fence[i] ? 0 : run + 1;
-         if (run < want)
-            continue;
-         d3d12->desc.sampler_base = i + 1 - want;
-         return;
-      }
-   }
    d3d12_queue_drain(d3d12);
    d3d12_free_shader_preset(d3d12);
-   d3d12->desc.sampler_base = 0;
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D12 ---- */
@@ -6576,12 +6698,20 @@ static bool d3d12_shader_load_step(void *data,
       return false;
    }
 
-   d3d12_shader_preset_drop(d3d12, deferred->total_passes);
+   d3d12_shader_preset_drop(d3d12, true);
 
    /* Install preset */
    d3d12->filter.shader_preset = ds->shader_preset;
    ds->shader_preset    = NULL; /* ownership transferred */
    d3d12_deferred_install(ds, &d3d12->filter, deferred->total_passes);
+   if (!d3d12_main_samplers(d3d12)) /* and drained */
+   {
+      d3d12_free_shader_preset(d3d12);
+      d3d12_deferred_state_free(d3d12, ds);
+      deferred->state       = SHADER_LOAD_FAILED;
+      deferred->driver_data = NULL;
+      return false;
+   }
 
    /* Install per-pass state */
    {
@@ -6609,10 +6739,6 @@ static bool d3d12_shader_load_step(void *data,
          d3d12->filter.pass[i].textures.ptr =
             d3d12->desc.srv_heap.gpu.ptr +
             i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
-         d3d12->filter.pass[i].samplers.ptr =
-            d3d12->desc.sampler_heap.gpu.ptr +
-            (d3d12->desc.sampler_base + i)
-            * SLANG_NUM_BINDINGS * d3d12->desc.sampler_heap.stride;
          d3d12->filter.pass[i].textures_alt.ptr =
             d3d12->desc.pass_tables_alt.ptr
             ? d3d12->desc.pass_tables_alt.ptr - d3d12->desc.srv_heap.cpu.ptr
@@ -6660,12 +6786,11 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       return false;
 
    if (!path || !*path || type != RARCH_SHADER_SLANG)
-      d3d12_shader_preset_drop(d3d12, 0);
+      d3d12_shader_preset_drop(d3d12, false);
    else
    {
       d3d12_queue_drain(d3d12);
       d3d12_free_shader_preset(d3d12);
-      d3d12->desc.sampler_base = 0;
    }
    d3d12->upload.held.held_src = NULL;
 
@@ -6822,8 +6947,6 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
           * d3d12_chain_free() forgot */
          d3d12->filter.pass[i].textures.ptr =
             d3d12->desc.srv_heap.gpu.ptr + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
-         d3d12->filter.pass[i].samplers.ptr = d3d12->desc.sampler_heap.gpu.ptr +
-            i * SLANG_NUM_BINDINGS * d3d12->desc.sampler_heap.stride;
          d3d12->filter.pass[i].textures_alt.ptr =
             d3d12->desc.pass_tables_alt.ptr
             ? d3d12->desc.pass_tables_alt.ptr - d3d12->desc.srv_heap.cpu.ptr
@@ -6872,7 +6995,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d12_hdr_apply_preset(d3d12);
 #endif /* HAVE_DXGI_HDR */
 
-   if (!d3d12_load_luts(d3d12))
+   if (!d3d12_main_samplers(d3d12) || !d3d12_load_luts(d3d12))
       goto error;
 
 #ifdef HAVE_DXGI_HDR
@@ -8202,15 +8325,9 @@ static void d3d12_init_descriptors(d3d12_video_t* d3d12)
 
       d3d12->filter.pass[i].textures.ptr         = d3d12_descriptor_heap_slot_alloc(&d3d12->desc.srv_heap).ptr -
          d3d12->desc.srv_heap.cpu.ptr + d3d12->desc.srv_heap.gpu.ptr;
-      d3d12->filter.pass[i].samplers.ptr         =
-         d3d12_descriptor_heap_slot_alloc(&d3d12->desc.sampler_heap).ptr -
-         d3d12->desc.sampler_heap.cpu.ptr + d3d12->desc.sampler_heap.gpu.ptr;
 
       for (j = 1; j < SLANG_NUM_BINDINGS; j++)
-      {
          d3d12_descriptor_heap_slot_alloc(&d3d12->desc.srv_heap);
-         d3d12_descriptor_heap_slot_alloc(&d3d12->desc.sampler_heap);
-      }
    }
 
    /* The passes' second texture tables, side by side after the first */
@@ -10506,38 +10623,6 @@ static const void *d3d12_chain_history_data(const d3d12_filter_chain_t *c,
          c->history, sizeof(*c->history), data);
 }
 
-/* A pass's sampler at @handle: nearest or linear, wrapped @wrap */
-static void d3d12_pass_sampler(d3d12_video_t *d3d12,
-      D3D12_CPU_DESCRIPTOR_HANDLE handle, bool nearest, unsigned wrap)
-{
-   D3D12_SAMPLER_DESC desc;
-   memset(&desc, 0, sizeof(desc));
-   desc.Filter = nearest ? D3D12_FILTER_MIN_MAG_MIP_POINT
-      : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-   switch (wrap)
-   {
-      case RARCH_WRAP_EDGE:
-         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-         break;
-      case RARCH_WRAP_REPEAT:
-         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-         break;
-      case RARCH_WRAP_MIRRORED_REPEAT:
-         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
-         break;
-      default:
-         desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-         break;
-   }
-   desc.AddressV       = desc.AddressU;
-   desc.AddressW       = desc.AddressU;
-   desc.MaxAnisotropy  = 1;
-   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-   desc.MinLOD         = -D3D12_FLOAT32_MAX;
-   desc.MaxLOD         =  D3D12_FLOAT32_MAX;
-   d3d12->device->lpVtbl->CreateSampler(d3d12->device, &desc, handle);
-}
-
 /* Pass @i's pipe, constants, textures and samplers, bound under the
  * preset root signature; with @frame_res, the frame read there in place
  * of history[0]. @draw: which of the frame's draws of a view's last
@@ -10616,16 +10701,10 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
       D3D12_GPU_DESCRIPTOR_HANDLE table = slot
          ? pass->textures_alt : pass->textures;
       struct d3d12_pass_desc_cache *cache = &pass->desc_cache[slot];
-      /* With smooth off, a filter the preset leaves unspecified is
-       * nearest. That is the table half the heap's passes further on, so
-       * the setting can change while a frame reads the other one. A
-       * preset with more passes than that keeps what it started with. */
-      unsigned nearest = !c->lent && !d3d12->smooth
-         && c->shader_preset->passes <= GFX_MAX_SHADERS / 2;
-      D3D12_GPU_DESCRIPTOR_HANDLE samplers = pass->samplers;
-      if (nearest)
-         samplers.ptr += (GFX_MAX_SHADERS / 2) * SLANG_NUM_BINDINGS
-            * d3d12->desc.sampler_heap.stride;
+      /* A filter the preset leaves to the setting; a lent one's is
+       * picked with the clone (d3d12_own_filter) */
+      D3D12_GPU_DESCRIPTOR_HANDLE samplers = (c->lent || d3d12->smooth)
+         ? pass->samplers : pass->samplers_nearest;
       while (texture_sem->stage_mask)
       {
          /* Reuse views with the same resource and interpretation. */
@@ -10685,31 +10764,8 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
             }
          }
 
-         /* Samplers: filter and wrap modes are static for the
-          * lifetime of a shader preset, so create them once and
-          * skip on subsequent frames. */
-         if (!(pass->samplers_valid & (1 << nearest)))
-         {
-            D3D12_CPU_DESCRIPTOR_HANDLE handle = {
-               samplers.ptr
-                  - d3d12->desc.sampler_heap.gpu.ptr
-                  + d3d12->desc.sampler_heap.cpu.ptr
-                  + texture_sem->binding
-                  * d3d12->desc.sampler_heap.stride
-            };
-            d3d12_pass_sampler(d3d12, handle,
-                  texture_sem->filter == RARCH_FILTER_NEAREST
-                     || (  texture_sem->filter == RARCH_FILTER_UNSPEC
-                        && !d3d12->smooth),
-                  texture_sem->wrap);
-         }
-
          texture_sem++;
       }
-
-      /* Mark samplers as cached after processing all bindings
-       * for this pass on the first frame. */
-      pass->samplers_valid |= 1 << nearest;
 
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(
             cmd, ROOT_ID_TEXTURE_T,
@@ -11833,6 +11889,7 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *c)
 {
    d3d12_filter_chain_t *tpl = c->tpl;
+   d3d12_chain_samplers_unref(d3d12, c);
    d3d12_chain_free(c, !c->whole);
    /* Retired behind its fence, or drained */
    d3d12_release_texture(NULL, &c->history[0]);
@@ -11901,10 +11958,8 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
          pass->alpha_pipe = sp->alpha_pipe;
          pass->alpha_pipe->lpVtbl->AddRef(pass->alpha_pipe);
       }
-      /* The sampler table is written the same by either chain; a
-       * template's are written */
       pass->samplers         = sp->samplers;
-      pass->samplers_valid   = src->lent ? 1 : 0;
+      pass->samplers_nearest = sp->samplers_nearest;
       pass->textures.ptr     = c->tables.ptr - d3d12->desc.srv_heap.cpu.ptr
          + d3d12->desc.srv_heap.gpu.ptr
          + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
@@ -12053,9 +12108,8 @@ static void d3d12_own_filter(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
    unsigned k;
    c->nearest = nearest;
    for (k = 0; k < c->shader_preset->passes; k++)
-      c->pass[k].samplers.ptr = d3d12->own_samplers[
-         c->tpl->own_tables[nearest][k] - 1].table.ptr
-         - d3d12->desc.sampler_heap.cpu.ptr + d3d12->desc.sampler_heap.gpu.ptr;
+      c->pass[k].samplers.ptr = d3d12_sampler_table_gpu(d3d12,
+            c->tpl->samplers_held[nearest][k]);
 }
 
 /* Own chains, pending ones and the templates they come from */
@@ -12067,79 +12121,6 @@ static void d3d12_views_own_free(d3d12_video_t *d3d12)
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-/* A pass's shared sampler table for @key, a sampler a binding (0: none
- * sampled, else 1 + nearest * RARCH_WRAP_MAX + wrap): one whose bindings
- * the pass samples match, held once more, or one made, its other
- * bindings sampling as the first the pass samples. Its own_samplers
- * index + 1; 0 when there is no room. */
-static unsigned d3d12_own_sampler_table(d3d12_video_t *d3d12,
-      const uint8_t *key)
-{
-   unsigned i, b;
-   uint8_t fill                      = 0;
-   struct d3d12_own_sampler_table *t = NULL;
-   for (i = 0; i < countof(d3d12->own_samplers); i++)
-   {
-      if (!d3d12->own_samplers[i].refs)
-      {
-         if (!t)
-            t = &d3d12->own_samplers[i];
-         continue;
-      }
-      for (b = 0; b < SLANG_NUM_BINDINGS; b++)
-         if (key[b] && key[b] != d3d12->own_samplers[i].key[b])
-            break;
-      if (b == SLANG_NUM_BINDINGS)
-      {
-         d3d12->own_samplers[i].refs++;
-         return i + 1;
-      }
-   }
-   if (!t || !(t->table = d3d12_descriptor_heap_range_alloc(
-               &d3d12->desc.sampler_heap, SLANG_NUM_BINDINGS)).ptr)
-      return 0;
-   for (b = 0; b < SLANG_NUM_BINDINGS && !fill; b++)
-      fill = key[b];
-   for (b = 0; b < SLANG_NUM_BINDINGS; b++)
-   {
-      unsigned code = (key[b] ? key[b] : fill ? fill : 1) - 1;
-      D3D12_CPU_DESCRIPTOR_HANDLE handle;
-      handle.ptr = t->table.ptr + b * d3d12->desc.sampler_heap.stride;
-      t->key[b]  = (uint8_t)(code + 1);
-      d3d12_pass_sampler(d3d12, handle, code >= RARCH_WRAP_MAX,
-            code % RARCH_WRAP_MAX);
-   }
-   t->refs = 1;
-   return (unsigned)(t - d3d12->own_samplers) + 1;
-}
-
-/* Template @c's sampler tables, two sets of one a pass, shared: its
- * passes that set no filter sample linearly in the first, nearest in
- * the second. False when there is no room. */
-static bool d3d12_own_samplers(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
-{
-   unsigned set, i;
-   for (set = 0; set < 2; set++)
-      for (i = 0; i < c->shader_preset->passes; i++)
-      {
-         uint8_t key[SLANG_NUM_BINDINGS];
-         const texture_sem_t *sem = c->pass[i].semantics.textures;
-         memset(key, 0, sizeof(key));
-         for (; sem && sem->stage_mask; sem++)
-            if (sem->binding < SLANG_NUM_BINDINGS)
-               key[sem->binding] = (uint8_t)(1
-                  + ((sem->filter == RARCH_FILTER_NEAREST
-                     || (set && sem->filter == RARCH_FILTER_UNSPEC))
-                     ? RARCH_WRAP_MAX : 0)
-                  + (sem->wrap < RARCH_WRAP_MAX ? sem->wrap
-                     : RARCH_WRAP_BORDER));
-         if (!(c->own_tables[set][i] = (uint8_t)d3d12_own_sampler_table(
-                     d3d12, key)))
-            return false;
-      }
-   return true;
-}
-
 /* Whether @c's last pass writes HDR: a screen's file draws only where
  * the views are SDR */
 static bool d3d12_own_writes_hdr(const d3d12_filter_chain_t *c)
@@ -12181,7 +12162,7 @@ static void d3d12_own_finalize(d3d12_video_t *d3d12,
    d3d12_luts_install(d3d12, tpl, ds->luts);
    deferred->state           = d3d12_vv_own_finalize(d3d12,
          &d3d12->views.own, tpl, deferred->screen_slot, deferred->screen_gen,
-         !d3d12_own_writes_hdr(tpl) && d3d12_own_samplers(d3d12, tpl))
+         !d3d12_own_writes_hdr(tpl) && d3d12_chain_samplers(d3d12, tpl))
       ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
 }
 

@@ -38,7 +38,8 @@ typedef struct
 } D3D12_SHADER_RESOURCE_VIEW_DESC;
 typedef struct
 {
-   D3D12_CPU_DESCRIPTOR_HANDLE textures, textures_alt, samplers;
+   D3D12_CPU_DESCRIPTOR_HANDLE textures, textures_alt, samplers,
+      samplers_nearest;
    struct d3d12_pass_desc_cache
    {
       D3D12Resource srv_resource[SLANG_NUM_BINDINGS];
@@ -281,23 +282,22 @@ int main(void)
       clear(&pass);assert(r[0].refs==1 && r[1].refs==1);
    }
    {
-      /* Unspecified filters are nearest with smooth off, in the table
-       * half the heap's passes on: a chain that is lent the main one's
-       * tables, and a preset with too many passes for it, keep theirs */
+      /* With smooth off a pass has the table that samples nearest what
+       * the preset leaves unspecified, however many passes there are */
       struct resource r = {1, 9};
       memset(&pass, 0, sizeof(pass));
       pass.textures.ptr = 200;
       pass.samplers.ptr = 1000;
-      driver.desc.sampler_heap.stride = 2;
+      pass.samplers_nearest.ptr = 2000;
       driver.smooth = true;
       bind(&driver, &pass, &r, 28, 1);
       assert(last_samplers == 1000);
       driver.smooth = false;
       bind(&driver, &pass, &r, 28, 1);
-      assert(last_samplers == 1000 + 32 * SLANG_NUM_BINDINGS * 2);
-      preset.passes = GFX_MAX_SHADERS / 2 + 1;
+      assert(last_samplers == 2000);
+      preset.passes = GFX_MAX_SHADERS;
       bind(&driver, &pass, &r, 28, 1);
-      assert(last_samplers == 1000);
+      assert(last_samplers == 2000);
       preset.passes = 1;
       clear(&pass);
       assert(r.refs == 1);
