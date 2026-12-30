@@ -11,7 +11,9 @@
  * And those with feedback:
  *
  * - echo and the reverbs give the same samples for any call sizes too;
- * - none is left circling denormals once the sound has stopped. */
+ * - none is left circling denormals once the sound has stopped.
+ *
+ * And those with a sweep or a curve: float and int16 come out alike. */
 
 #include <math.h>
 #include <stdio.h>
@@ -27,12 +29,15 @@ static void *count_realloc(void *p, size_t n) { allocs++; return realloc(p, n); 
 #define realloc count_realloc
 #include "eq.c"
 #include "wsolapitchtempo.c"
+#include "chorus.c"
 #include "echo.c"
 #include "iir.c"
 #include "overdrive.c"
 #include "phaser.c"
 #include "reverb.c"
 #include "reverb_early.c"
+#include "tremolo.c"
+#include "vibrato.c"
 #include "wahwah.c"
 #undef malloc
 #undef calloc
@@ -291,6 +296,34 @@ static void cuts(const struct dspfilter_implementation *impl)
    }
 }
 
+/* The float path, whose sines and curves come a cheaper way than from the
+ * C library, against the int16 path, whose tables do not. off is in steps
+ * of int16. */
+static void agree(const struct dspfilter_implementation *impl, double off)
+{
+   unsigned i, made;
+   double worst = 0.0;
+   void *f      = impl->init(&info, &config, NULL);
+   source(0);
+   for (i = 0; i < FRAMES * 2; i++)
+   {
+      src_i[i] /= 4;
+      src_f[i]  = src_i[i] / 32768.0f;
+   }
+   run(impl, f, 0, 0, out_f[0], &made);
+   CHECK(!made, "%s: %u allocations while running", impl->ident, made);
+   impl->free(f);
+   f = impl->init(&info, &config, NULL);
+   run(impl, f, 1, 0, out_i[0], &made);
+   impl->free(f);
+   for (i = 0; i < FRAMES * 2; i++)
+   {
+      double d = fabs(out_f[0][i] * 32768.0 - out_i[0][i]);
+      worst    = d > worst ? d : worst;
+   }
+   CHECK(worst < off, "%s: float and int16 are %g apart", impl->ident, worst);
+}
+
 static int denormal(float v)
 {
    return v != 0.0f && fabs(v) < 1.17549435e-38;
@@ -311,8 +344,8 @@ static void silence(const struct dspfilter_implementation *impl)
    /* The phaser's own cancel out before they are heard. */
    if (impl == phaser_dspfilter_get_implementation(0))
       for (i = 0; i < 24; i++)
-         found += denormal(((struct phaser_data*)f)->old[0][i])
-            + denormal(((struct phaser_data*)f)->old[1][i]);
+         found += denormal(((struct phaser_data*)f)->old[i][0])
+            + denormal(((struct phaser_data*)f)->old[i][1]);
    CHECK(!found, "%s: denormals after 40 seconds of silence", impl->ident);
    impl->free(f);
 }
@@ -334,6 +367,15 @@ int main(void)
    cuts(echo_dspfilter_get_implementation(0));
    cuts(reverb_dspfilter_get_implementation(0));
    cuts(earlyreverb_dspfilter_get_implementation(0));
+   cuts(tremolo_dspfilter_get_implementation(0));
+   cuts(phaser_dspfilter_get_implementation(0));
+   cuts(wahwah_dspfilter_get_implementation(0));
+   agree(chorus_dspfilter_get_implementation(0), 1.0);
+   agree(overdrive_dspfilter_get_implementation(0), 1.5);
+   agree(phaser_dspfilter_get_implementation(0), 1.0);
+   agree(tremolo_dspfilter_get_implementation(0), 1.0);
+   agree(vibrato_dspfilter_get_implementation(0), 1.0);
+   agree(wahwah_dspfilter_get_implementation(0), 1.0);
    silence(echo_dspfilter_get_implementation(0));
    silence(iir_dspfilter_get_implementation(0));
    silence(overdrive_dspfilter_get_implementation(0));
