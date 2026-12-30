@@ -478,7 +478,7 @@ static void rcheevos_client_download_task_callback(retro_task_t* task,
          return;
       }
    }
-   else if (!filestream_write_file(callback_data->badge_fullpath, http_data->data, http_data->len))
+   else if (!filestream_write_file_staged(callback_data->badge_fullpath, http_data->data, http_data->len))
    {
       CHEEVOS_LOG(RCHEEVOS_TAG "Error writing %s\n", callback_data->badge_fullpath);
    }

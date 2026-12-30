@@ -62,7 +62,8 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 -fno-omit-frame-pointer \
            -DHAVE_ZLIB -DHAVE_COMPRESSION -DRARCH_INTERNAL -DHAVE_THREADS
 LDFLAGS += -Wl,--wrap=cpu_features_get_time_usec \
            -Wl,--wrap=retro_vfs_file_read_impl \
-           -Wl,--wrap=retro_vfs_file_write_impl
+           -Wl,--wrap=retro_vfs_file_write_impl \
+           -Wl,--wrap=retro_vfs_file_close_impl
 LIBS    += -lz -lm
 
 ifneq ($(SANITIZER),)

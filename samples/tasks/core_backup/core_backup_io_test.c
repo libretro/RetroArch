@@ -163,6 +163,16 @@ int64_t __wrap_retro_vfs_file_write_impl(void *st, const void *s, uint64_t len)
    return r;
 }
 
+/* Every close fails while recording: a full disk may only say so then */
+static bool g_io_fail_close;
+int __real_retro_vfs_file_close_impl(void *st);
+
+int __wrap_retro_vfs_file_close_impl(void *st)
+{
+   int r = __real_retro_vfs_file_close_impl(st);
+   return (g_io_recording && g_io_fail_close) ? -1 : r;
+}
+
 static void io_reset(void)
 {
    g_io_read_bytes  = 0;
@@ -1035,9 +1045,60 @@ static void check_core_untouched(const uint8_t *installed, const char *lane)
          "%s: partial temporary left behind", lane);
 }
 
-static void test_restore_stopped_part_way(bool cancel)
+static size_t count_backups(void)
 {
-   const char *lane = cancel ? "cancelled" : "write error";
+   core_backup_list_t *list = core_backup_list_init(g_core_path, g_assets_dir);
+   size_t n                 = core_backup_list_size(list);
+   core_backup_list_free(list);
+   return n;
+}
+
+/* A backup that is not whole is not left to be restored one day, nor
+ * does it push out the ones before it */
+static void test_backup_full_disk(bool at_close)
+{
+   struct run_stats st;
+   size_t before;
+   uint8_t *payload = make_payload(INSTALLED_CORE_SIZE);
+
+   printf("  backup on a full disk, told %s\n",
+         at_close ? "at the close" : "by a write");
+   /* one that has no backup yet */
+   if (payload)
+      payload[0] ^= at_close ? 0x55 : 0xaa;
+   if (!payload || !write_file_bytes(g_core_path, payload, INSTALLED_CORE_SIZE))
+   {
+      CHECK(0, "backup, full disk: fixture");
+      free(payload);
+      return;
+   }
+   free(payload);
+   before = count_backups();
+   CHECK(before > 0, "backup, full disk: an earlier backup");
+
+   task_queue_init(false, NULL);
+   io_reset();
+   g_io_fail_close = at_close;
+   if (!at_close)
+      g_io_fail_writes_after = 1;
+   CHECK(task_push_core_backup(g_core_path, "Test Core", 0,
+            CORE_BACKUP_MODE_AUTO, 1, g_assets_dir, true, NULL, NULL) != NULL,
+         "backup, full disk: not started");
+   drive(&st, 4096);
+   io_stop();
+   CHECK(g_io_write_bytes > 0, "backup, full disk: nothing was written");
+   g_io_fail_close        = false;
+   g_io_fail_writes_after = 0;
+   task_queue_deinit();
+   CHECK(st.completed, "backup, full disk: did not retire");
+   CHECK(count_backups() == before,
+         "backup, full disk: %lu backups, %lu before",
+         (unsigned long)count_backups(), (unsigned long)before);
+}
+
+static void test_restore_stopped_part_way(bool cancel, bool at_close)
+{
+   const char *lane = cancel ? "cancelled" : at_close ? "close error" : "write error";
    retro_task_t *task = NULL;
    task_finder_data_t find_data;
    uint8_t *installed;
@@ -1046,7 +1107,8 @@ static void test_restore_stopped_part_way(bool cancel)
    long ticks;
 
    printf("  restore %s part-way leaves the installed core intact\n",
-         cancel ? "cancelled" : "failing to write");
+         cancel ? "cancelled" : at_close ? "failing at the close"
+         : "failing to write");
 
    if (!*g_last_backup)
    {
@@ -1079,7 +1141,9 @@ static void test_restore_stopped_part_way(bool cancel)
    }
 
    io_reset();
-   if (!cancel)
+   if (at_close)
+      g_io_fail_close        = true;
+   else if (!cancel)
       g_io_fail_writes_after = CORE_BACKUP_QUANTUM;
 
    find_data.func     = restore_finder;
@@ -1104,6 +1168,7 @@ static void test_restore_stopped_part_way(bool cancel)
 
    io_stop();
    g_io_fail_writes_after = 0;
+   g_io_fail_close        = false;
    task_queue_deinit();
 
    check_core_untouched(installed, lane);
@@ -1371,8 +1436,11 @@ int main(int argc, char **argv)
 
    printf("\n[restore]\n");
    test_restore_round_trip();
-   test_restore_stopped_part_way(true);
-   test_restore_stopped_part_way(false);
+   test_restore_stopped_part_way(true, false);
+   test_restore_stopped_part_way(false, false);
+   test_restore_stopped_part_way(false, true);
+   test_backup_full_disk(false);
+   test_backup_full_disk(true);
    test_restore_through_symlink();
 
    printf("\n[task lifetime]\n");

@@ -2611,9 +2611,14 @@ const char *companion_core_hidden_path(companion_core_t *core, size_t i)
 bool companion_core_playlist_new(companion_core_t *core, const char *name,
       char *out_path, size_t len)
 {
+   /* an empty playlist file, in the format playlist.c reads back */
+   static const char empty[] =
+         "{\n  \"version\": \"1.5\",\n  \"default_core_path\": \"\",\n"
+         "  \"default_core_name\": \"\",\n  \"label_display_mode\": 0,\n"
+         "  \"right_thumbnail_mode\": 0,\n  \"left_thumbnail_mode\": 0,\n"
+         "  \"sort_mode\": 0,\n  \"items\": [\n  ]\n}\n";
    settings_t *settings = config_get_ptr();
    char path[PATH_MAX_LENGTH];
-   RFILE *f;
    size_t l;
    if (!core || string_is_empty(name)
          || strchr(name, '/') || strchr(name, '\\'))
@@ -2630,16 +2635,8 @@ bool companion_core_playlist_new(companion_core_t *core, const char *name,
       strlcpy(path + l, ".lpl", sizeof(path) - l);
    if (path_is_valid(path))
       return false;                 /* one by that name exists */
-   /* an empty playlist file, in the format playlist.c reads back */
-   if (!(f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   if (!filestream_write_file_staged(path, empty, sizeof(empty) - 1))
       return false;
-   filestream_printf(f,
-         "{\n  \"version\": \"1.5\",\n  \"default_core_path\": \"\",\n"
-         "  \"default_core_name\": \"\",\n  \"label_display_mode\": 0,\n"
-         "  \"right_thumbnail_mode\": 0,\n  \"left_thumbnail_mode\": 0,\n"
-         "  \"sort_mode\": 0,\n  \"items\": [\n  ]\n}\n");
-   filestream_close(f);
    if (out_path)
       strlcpy(out_path, path, len);
    companion_core_refresh_playlists(core);

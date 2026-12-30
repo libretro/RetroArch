@@ -6815,7 +6815,7 @@ void cb_generic_download(retro_task_t *task,
       }
 #endif
 
-      if (!filestream_write_file(output_path, data->data, data->len))
+      if (!filestream_write_file_staged(output_path, data->data, data->len))
       {
          err = "Write failed.";
          goto finish;
