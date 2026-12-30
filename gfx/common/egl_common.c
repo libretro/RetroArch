@@ -568,7 +568,7 @@ static EGLSurface egl_create_hw_pbuffer(egl_ctx_data_t *egl)
  * it - and a pbuffer of its own where it does not. */
 static bool egl_bind_hw_offscreen(egl_ctx_data_t *egl, EGLContext ctx)
 {
-   if (     egl_display_has_extension(egl->dpy, "EGL_KHR_surfaceless_context")
+   if (     egl->surfaceless
          && _egl_make_current(egl->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
       return true;
 #ifndef __EMSCRIPTEN__
@@ -658,7 +658,7 @@ bool egl_shared_context_new(egl_ctx_data_t *egl, EGLenum api,
       egl_report_error();
       return false;
    }
-   if (!egl_display_has_extension(egl->dpy, "EGL_KHR_surfaceless_context"))
+   if (!egl->surfaceless)
    {
 #ifndef __EMSCRIPTEN__
       surf = egl_create_hw_pbuffer(egl);
@@ -1002,6 +1002,9 @@ bool egl_init_context(egl_ctx_data_t *egl,
       return false;
 
    RARCH_LOG("[EGL] EGL version: %d.%d.\n", *major, *minor);
+
+   egl->surfaceless = egl_display_has_extension(egl->dpy,
+         "EGL_KHR_surfaceless_context");
 
    if (!egl_init_context_common(egl, count, attrib_ptr, cb,
          display_data))

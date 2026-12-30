@@ -838,6 +838,15 @@ static void gfx_ctx_wl_bind_hw_render(void *data, bool enable)
 #endif
 }
 
+static void gfx_ctx_wl_release_current(void *data)
+{
+#ifdef HAVE_EGL
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   if (wl)
+      egl_release_current(&wl->egl);
+#endif
+}
+
 #ifdef HAVE_EGL
 static bool gfx_ctx_wl_shared_context_new(void *data,
       gfx_ctx_shared_context_t *out)
@@ -863,6 +872,10 @@ static uint32_t gfx_ctx_wl_get_flags(void *data)
       BIT32_SET(flags, GFX_CTX_FLAGS_GL_CORE_CONTEXT);
    if (wl->color.flags & WL_COLOR_FP16)
       BIT32_SET(flags, GFX_CTX_FLAGS_SCRGB_FRAMEBUFFER);
+#ifdef HAVE_EGL
+   if (egl_no_shared_context(&wl->egl))
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
+#endif
 
    if (string_is_equal(video_ident, "glcore"))
    {
@@ -965,7 +978,7 @@ const gfx_ctx_driver_t gfx_ctx_wayland = {
    gfx_ctx_wl_destroy_surface,
    gfx_ctx_wl_presentable,
    NULL, /* last_present_time */
-   NULL, /* release_current */
+   gfx_ctx_wl_release_current,
 #ifdef HAVE_EGL
    gfx_ctx_wl_shared_context_new,
    egl_shared_context_bind,

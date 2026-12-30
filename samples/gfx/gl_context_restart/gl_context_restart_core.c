@@ -4,7 +4,10 @@
  *
  * It fills one texture when it is given a context, and reads it back on
  * every frame. Kept, the contexts still hold it and context_reset was
- * called once; it says so on a line that starts with PASS or FAIL. */
+ * called once; it says so on a line that starts with PASS or FAIL.
+ *
+ * Built with DROP_CONTEXT it does not ask, and each restart must bring a
+ * working context of its own. */
 #include <stdio.h>
 #include <string.h>
 #include <libretro.h>
@@ -13,6 +16,16 @@
 #define H        48
 #define RESTARTS 4
 #define APART    30 /* frames */
+
+#ifdef DROP_CONTEXT
+#define KEEP     false
+#define RESETS   (RESTARTS + 1)
+#define DESTROYS RESTARTS
+#else
+#define KEEP     true
+#define RESETS   1
+#define DESTROYS 0
+#endif
 
 #define CORE_GL_FRAMEBUFFER       0x8D40
 #define CORE_GL_COLOR_ATTACHMENT0 0x8CE0
@@ -119,7 +132,7 @@ void retro_run(void)
       done = 1;
       printf("\n%s gl_context_restart: %u restarts, context_reset %u times, "
             "context_destroy %u times, the texture wrong on %u frames\n",
-            resets == 1 && !destroys && !wrong ? "PASS" : "FAIL",
+            resets == RESETS && destroys == DESTROYS && !wrong ? "PASS" : "FAIL",
             restarts, resets, destroys, wrong);
       fflush(stdout);
       environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
@@ -146,7 +159,7 @@ bool retro_load_game(const struct retro_game_info *game)
    hw.context_type    = RETRO_HW_CONTEXT_OPENGL_CORE;
    hw.version_major   = 3;
    hw.version_minor   = 2;
-   hw.cache_context   = true;
+   hw.cache_context   = KEEP;
    hw.context_reset   = context_reset;
    hw.context_destroy = context_destroy;
    return environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);

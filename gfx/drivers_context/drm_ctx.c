@@ -705,7 +705,6 @@ static void gfx_ctx_drm_swap_buffers(void *data)
 
       /* Creates an EGL surface and make it current */
       egl_create_surface(&drm->egl, (EGLNativeWindowType)drm->gbm_surface);
-      egl_bind_hw_render(&drm->egl, true);
    }
 
 #ifdef HAVE_EGL
@@ -1527,6 +1526,10 @@ static uint32_t gfx_ctx_drm_get_flags(void *data)
 
    BIT32_SET(flags, GFX_CTX_FLAGS_CUSTOMIZABLE_SWAPCHAIN_IMAGES);
 
+#ifdef HAVE_EGL
+   if (egl_no_shared_context(&drm->egl))
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
+#endif
    if (drm->core_hw_context_enable)
       BIT32_SET(flags, GFX_CTX_FLAGS_GL_CORE_CONTEXT);
    if (drm->hdr10)

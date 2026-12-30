@@ -10,12 +10,18 @@
 # DRM master has to come back. Each is run on gl and on glcore, with
 # threaded video and without; kms, which takes minutes where the VM is
 # emulated, on half of those. All draw with Mesa's llvmpipe.
+#
+# With threaded video on EGL, a core that does not ask restarts it too:
+# its context must be given up before it is destroyed, and where no
+# share context can be made the core must still be handed one.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 ra=$(realpath "$1")
 shift
 core=$here/gl_context_restart_libretro.so
+drop=$here/gl_context_restart_drop_libretro.so
+shim=$here/gl_context_restart_shim.so
 work=$(mktemp -d)
 comp=
 trap '[ -z "$comp" ] || kill $comp 2>/dev/null; rm -rf "$work"' EXIT
@@ -46,6 +52,18 @@ judge() {
       echo "PASS $1: $(sed -n 's/^PASS gl_context_restart: //p' "$2")"
    else
       echo "FAIL $1: kept $kept times of 4"
+      grep -v '^\[DEBUG\]\|\] Mode [0-9]' "$2" | tail -n 40
+      failed=1
+   fi
+}
+
+judge_drop() {
+   if grep -q '^PASS gl_context_restart' "$2" \
+         && ! grep -q 'destroyed a context current elsewhere' "$2" \
+         && ! grep -q 'could not be made current' "$2"; then
+      echo "PASS $1: $(sed -n 's/^PASS gl_context_restart: //p' "$2")"
+   else
+      echo "FAIL $1"
       grep -v '^\[DEBUG\]\|\] Mode [0-9]' "$2" | tail -n 40
       failed=1
    fi
@@ -124,5 +142,34 @@ for ctx in "$@"; do
          judge "$ctx $driver, threaded video $threaded" "$log"
       done
    done
+   log=$work/log
+   case $ctx in
+      kms)
+         config kms gl true true > "$work/vm/restart.cfg"
+         cp "$drop" "$work/vm/core.so"
+         VM_FILES=$work/vm VM_MEMORY=3000 \
+            "$here/../drm_vkms_live/run_vm.sh" "$ra" -v \
+            -c /restart.cfg -L /core.so > "$log" 2>&1 || true
+         judge_drop "kms gl, contexts dropped" "$log"
+         ;;
+      egl_x|wayland)
+         for driver in gl glcore; do
+            for hide in none noshare; do
+               config $ctx $driver true false > "$work/restart.cfg"
+               if [ $ctx = wayland ]; then
+                  env -u DISPLAY WAYLAND_DISPLAY=restart LD_PRELOAD="$shim" \
+                     EGL_HW_CORE_SHIM=$hide timeout 120 "$ra" -v \
+                     -c "$work/restart.cfg" -L "$drop" > "$log" 2>&1 || true
+               else
+                  env -u WAYLAND_DISPLAY timeout 120 xvfb-run -a \
+                     -s '-screen 0 640x480x24' \
+                     env LD_PRELOAD="$shim" EGL_HW_CORE_SHIM=$hide "$ra" -v \
+                     -c "$work/restart.cfg" -L "$drop" > "$log" 2>&1 || true
+               fi
+               judge_drop "$ctx $driver, contexts dropped, hiding $hide" "$log"
+            done
+         done
+         ;;
+   esac
 done
 exit $failed
