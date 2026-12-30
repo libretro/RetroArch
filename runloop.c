@@ -3586,6 +3586,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          break;
       }
 
+#ifdef HAVE_MENU
+      case RETRO_ENVIRONMENT_SET_TRANSFER_CALLBACK:
+         return inst == &runloop_state.current_core &&
+               menu_core_transfer_register((const struct retro_transfer_callback*)data);
+#endif
+
       case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK:
       {
          input_driver_state_t
@@ -6131,6 +6137,9 @@ void runloop_system_info_free(void)
    sys_info->info.need_fullpath                       = false;
    sys_info->info.block_extract                       = false;
 
+#ifdef HAVE_MENU
+   menu_core_transfer_register(NULL);
+#endif
    runloop_st->key_event                              = NULL;
    runloop_st->frontend_key_event                     = NULL;
    runloop_st->secondary_key_event                    = NULL;
@@ -11903,6 +11912,10 @@ int runloop_iterate(void)
 #ifdef HAVE_OPENXR
    if (runloop_st->core_vr_content)
       video_driver_vr_sample_tracking();
+#endif
+
+#ifdef HAVE_MENU
+   menu_core_transfer_poll();
 #endif
 
    /* Measure the time between core_run() and video_driver_frame() */

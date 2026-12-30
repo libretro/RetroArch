@@ -28,6 +28,7 @@
 #include <file/archive_mount.h>
 #include <vfs/vfs_mtp.h>
 #include <ctype.h>
+#include <limits.h>
 #include <string/stdstring.h>
 #include <compat/strcasestr.h>
 #include <encodings/utf.h>
@@ -11517,6 +11518,216 @@ static retro_atomic_int_t menu_drop_accept;
 
 static retro_atomic_int_t menu_osk_open;
 
+/* Native events may arrive on the video thread. Only the runloop owns
+ * the callback. Tag queued work with its registration to reject stale
+ * events after an unload, including a clipboard read still in flight. */
+#if defined(RETRO_ATOMIC_LOCK_FREE) && defined(RETRO_ATOMIC_HAS_PTR)
+#include <retro_mpsc.h>
+
+struct core_transfer_item
+{
+   retro_mpsc_node_t node;
+   struct retro_transfer event;
+   struct menu_file_drop *drop;
+   int registration;
+};
+
+static retro_mpsc_t transfer_queue;
+static retro_atomic_int_t transfer_registration;
+static retro_atomic_int_t transfer_count;
+static struct retro_transfer_callback transfer_cb;
+
+static int core_transfer_target(int action)
+{
+   int id = retro_atomic_load_acquire_int(&transfer_registration);
+   return (id & action) && !retro_atomic_load_acquire_int(&menu_drop_accept)
+         ? id : 0;
+}
+
+static void core_transfer_free(struct core_transfer_item *item)
+{
+   if (item->drop)
+      menu_driver_drop_discard(item->drop);
+   else if (item->event.action == RETRO_TRANSFER_PASTE)
+      free((void*)item->event.data);
+   free(item);
+   retro_atomic_fetch_add_int(&transfer_count, -1);
+}
+
+static struct core_transfer_item *core_transfer_new(int id, unsigned action)
+{
+   struct core_transfer_item *item;
+   if (retro_atomic_fetch_add_int(&transfer_count, 1) >= 8 ||
+         !(item = (struct core_transfer_item*)calloc(1, sizeof(*item))))
+   {
+      retro_atomic_fetch_add_int(&transfer_count, -1);
+      return NULL;
+   }
+   item->registration = id;
+   item->event.action = action;
+   item->event.x = item->event.y = -1;
+   return item;
+}
+
+bool menu_core_transfer_register(const struct retro_transfer_callback *cb)
+{
+   retro_mpsc_node_t *node;
+   int id = retro_atomic_load_acquire_int(&transfer_registration);
+   if (cb && (!cb->callback || !cb->actions ||
+         (cb->actions & ~(RETRO_TRANSFER_DROP | RETRO_TRANSFER_PASTE | RETRO_TRANSFER_COPY))))
+      return false;
+   /* Low three bits are subscriptions. Keep the generation on unregister. */
+   id &= ~7;
+   id = id > INT_MAX - 8 ? 0 : id + 8;
+   retro_atomic_store_release_int(&transfer_registration, id);
+   memset(&transfer_cb, 0, sizeof(transfer_cb));
+   node = retro_mpsc_take_all(&transfer_queue);
+   while (node)
+   {
+      retro_mpsc_node_t *next = node->next;
+      core_transfer_free((struct core_transfer_item*)node);
+      node = next;
+   }
+   if (cb)
+   {
+      transfer_cb = *cb;
+      retro_atomic_store_release_int(&transfer_registration, id | cb->actions);
+   }
+   return true;
+}
+
+static bool core_transfer_drop(struct menu_file_drop *drop, int id)
+{
+   struct core_transfer_item *item = core_transfer_new(id, RETRO_TRANSFER_DROP);
+   if (!item)
+      menu_driver_drop_discard(drop);
+   else
+   {
+      struct retro_transfer *event = &item->event;
+      item->drop = drop;
+      event->x = drop->x;
+      event->y = drop->y;
+      event->data = drop->data;
+      event->format = drop->image_size ? RETRO_TRANSFER_IMAGE :
+            (drop->text || drop->url) ? RETRO_TRANSFER_TEXT : RETRO_TRANSFER_FILES;
+      event->size = drop->image_size ? drop->image_size :
+            drop->paths_size ? drop->paths_size : strlen(drop->data) + 1;
+      retro_mpsc_push(&transfer_queue, &item->node);
+   }
+   /* Never turn queue pressure into a request to replace the core. */
+   return true;
+}
+
+bool menu_core_transfer_shortcut(bool paste)
+{
+   unsigned action = paste ? RETRO_TRANSFER_PASTE : RETRO_TRANSFER_COPY;
+   int id = core_transfer_target(action);
+   struct core_transfer_item *item;
+   if (!id)
+      return false;
+   if (!(item = core_transfer_new(id, action)))
+      return true;
+   if (paste)
+   {
+      struct retro_transfer *event = &item->event;
+#ifdef HAVE_CLIPBOARD_FILE_LIST
+      char *files = frontend_clipboard_get_files();
+#else
+      char *files = frontend_clipboard_get_file();
+#endif
+      if (files)
+      {
+#ifdef HAVE_CLIPBOARD_FILE_LIST
+         char *p;
+#endif
+         event->data = files;
+         event->size = strlen(files) + 1;
+         event->format = RETRO_TRANSFER_FILES;
+#ifdef HAVE_CLIPBOARD_FILE_LIST
+         for (p = files; *p; p++)
+            if (*p == '\n')
+               *p = 0;
+#endif
+      }
+      else if ((event->data = frontend_clipboard_get_text()) != NULL)
+      {
+         event->format = RETRO_TRANSFER_TEXT;
+         event->size = strlen((const char*)event->data) + 1;
+      }
+      else
+      {
+         struct clipboard_image image = {0};
+         if (!frontend_clipboard_get_image(&image))
+         {
+            core_transfer_free(item);
+            return true;
+         }
+         event->format = image.has_alpha ? RETRO_TRANSFER_ARGB8888 : RETRO_TRANSFER_XRGB8888;
+         event->data = image.pixels;
+         event->width = image.width;
+         event->height = image.height;
+         event->size = (size_t)image.width * image.height * sizeof(uint32_t);
+      }
+   }
+   retro_mpsc_push(&transfer_queue, &item->node);
+   return true;
+}
+
+static void core_transfer_copy(const struct retro_transfer *event)
+{
+   if (!event->data || !event->size)
+      return;
+   if (event->format == RETRO_TRANSFER_TEXT &&
+         !((const char*)event->data)[event->size - 1])
+      frontend_clipboard_set_text((const char*)event->data);
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+   else if (event->format == RETRO_TRANSFER_XRGB8888 && event->width &&
+         event->height && event->width <= CLIPBOARD_MAX_PIXELS / event->height &&
+         event->size == (size_t)event->width * event->height * sizeof(uint32_t))
+   {
+      struct texture_image image = {0};
+      image.width = event->width;
+      image.height = event->height;
+      image.pixels = (uint32_t*)event->data;
+      frontend_clipboard_set_image(&image);
+   }
+#endif
+}
+
+void menu_core_transfer_poll(void)
+{
+   retro_mpsc_node_t *node;
+   if (retro_mpsc_empty(&transfer_queue))
+      return;
+   node = retro_mpsc_take_all(&transfer_queue);
+   while (node)
+   {
+      struct core_transfer_item *item = (struct core_transfer_item*)node;
+      struct retro_transfer event = item->event;
+      node = node->next;
+      if (item->registration == core_transfer_target(event.action))
+      {
+         transfer_cb.callback(&event);
+         if (item->event.action == RETRO_TRANSFER_COPY &&
+               item->registration == core_transfer_target(RETRO_TRANSFER_COPY))
+            core_transfer_copy(&event);
+      }
+      core_transfer_free(item);
+   }
+}
+#else
+#define core_transfer_target(action) 0
+#define core_transfer_drop(drop, id) false
+bool menu_core_transfer_register(const struct retro_transfer_callback *cb)
+{
+   (void)cb;
+   return false;
+}
+bool menu_core_transfer_shortcut(bool paste) { (void)paste; return false; }
+void menu_core_transfer_poll(void) { }
+#endif
+
+
 /* Platform drop handlers can run on a different thread. Only the
  * packed RGB crosses threads, never a pointer into native text. */
 #define PICKER_DROP_READY 1
@@ -11924,6 +12135,7 @@ static struct menu_file_drop *menu_drop_alloc(size_t bytes, int x, int y)
    if (!drop)
       return NULL;
    memset(drop, 0, sizeof(*drop));
+   drop->transfer_id = core_transfer_target(RETRO_TRANSFER_DROP);
    if (bytes)
    {
       drop->data = (char*)(drop + 1);
@@ -11948,7 +12160,13 @@ bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
    /* Keep the first path at offset zero for existing drop handlers.
     * The overlay canvas can consume a bounded list of NUL-separated paths. */
 #if defined(HAVE_OVERLAY) && defined(HAVE_RPNG)
-   if (drop->count < OVERLAY_IMPORT_MAX)
+   size_t limit = OVERLAY_IMPORT_MAX;
+#else
+   size_t limit = 1;
+#endif
+   if (drop->transfer_id)
+      limit = 256;
+   if (drop->count < limit)
    {
       size_t len = strlen(path) + 1;
       char *paths;
@@ -11961,10 +12179,6 @@ bool menu_driver_drop_add_path(struct menu_file_drop *drop, const char *path)
       drop->data = paths;
       drop->paths_size += len;
    }
-#else
-   if (!drop->count && !(drop->data = strdup(path)))
-      return false;
-#endif
    drop->count++;
    return true;
 }
@@ -11986,6 +12200,8 @@ void menu_driver_drop_discard(struct menu_file_drop *drop)
 bool menu_driver_drop_files(struct menu_file_drop *drop)
 {
 #ifdef RETRO_ATOMIC_HAS_PTR
+   if (drop && drop->transfer_id && drop->count && drop->data)
+      return core_transfer_drop(drop, drop->transfer_id);
    if (drop && drop->count && retro_atomic_load_acquire_int(&menu_drop_accept))
    {
       menu_driver_drop_discard((struct menu_file_drop*)
@@ -12086,6 +12302,17 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    struct menu_file_drop *list;
    bool osk = retro_atomic_load_acquire_int(&menu_osk_open) != 0;
+   int id = core_transfer_target(RETRO_TRANSFER_DROP);
+   if (id)
+   {
+      if (!text || !len || len == SIZE_MAX || memchr(text, 0, len) ||
+            !(list = menu_drop_alloc(len + 1, x, y)))
+         return false;
+      memcpy(list->data, text, len);
+      list->transfer_id = id;
+      list->text = true;
+      return menu_driver_drop_files(list);
+   }
 #ifdef HAVE_RQR
    if (menu_qr_active() && !osk)
    {

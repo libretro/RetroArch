@@ -138,6 +138,7 @@ bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
 bool menu_picker_clipboard_shortcut(bool paste) { (void)paste; return false; }
 bool menu_path_clipboard_shortcut(bool paste) { (void)paste; return false; }
 bool menu_driver_paste_load_content(void) { return false; }
+bool menu_core_transfer_shortcut(bool paste) { (void)paste; return false; }
 bool menu_driver_copy_viewer_image(void) { return false; }
 /* input_keymaps.c is not linked: the keys the entries here name */
 const struct input_key_map input_config_key_map[] = {

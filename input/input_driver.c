@@ -24161,6 +24161,8 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
       if (down && (code == RETROK_c || code == RETROK_v)
             && input_keyboard_command_modifier(mod))
       {
+         if (!(mod & RETROKMOD_SHIFT) && menu_core_transfer_shortcut(code == RETROK_v))
+            return;
          if (code == RETROK_c && !(mod & RETROKMOD_SHIFT) && menu_driver_copy_viewer_image())
             return;
          if (code == RETROK_v && menu_driver_paste_load_content())

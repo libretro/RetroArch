@@ -4292,6 +4292,50 @@ struct retro_calendar_time_interface
  */
 #define RETRO_ENVIRONMENT_GET_NFC_INTERFACE (111 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 
+/**
+ * Registers a const struct retro_transfer_callback * for the active core.
+ * The frontend copies the registration. Pass NULL to unregister. Returns
+ * false if unsupported. Register on the main thread, e.g. in retro_init.
+ * Only explicitly requested user gestures are forwarded during gameplay.
+ * Native format availability varies by platform. Treat all input as untrusted.
+ * A frontend may bound the number of paths and queued events. RetroArch
+ * delivers up to 256 paths per drop and queues up to eight gestures.
+ */
+#define RETRO_ENVIRONMENT_SET_TRANSFER_CALLBACK (112 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+
+#define RETRO_TRANSFER_DROP  1
+#define RETRO_TRANSFER_PASTE 2
+#define RETRO_TRANSFER_COPY  4
+
+#define RETRO_TRANSFER_TEXT          1 /* NUL-terminated UTF-8, including URLs */
+#define RETRO_TRANSFER_FILES         2 /* consecutive NUL-terminated UTF-8 paths */
+#define RETRO_TRANSFER_IMAGE         3 /* encoded image, detect format by signature */
+#define RETRO_TRANSFER_XRGB8888      4 /* packed native words, top row first */
+#define RETRO_TRANSFER_ARGB8888      5 /* as above, straight alpha */
+
+struct retro_transfer
+{
+   unsigned action; /* one of DROP, PASTE or COPY */
+   unsigned format;
+   const void *data;
+   size_t size; /* bytes, including all string terminators */
+   int x, y; /* window client coordinates, -1 if unavailable */
+   unsigned width, height; /* raw pixels only */
+};
+
+struct retro_transfer_callback
+{
+   unsigned actions; /* OR of requested actions. A registered drop replaces
+                      * the frontend's normal open-file action. */
+   /* Called on the core thread before a frame. Drop/paste data is borrowed
+    * for this call only. For COPY, set format, data and size to offer TEXT
+    * or XRGB8888 (also set width and height), or leave data NULL to decline.
+    * Copy output must remain valid until the next call into the core.
+    * No clipboard polling or native object ownership is required. */
+   void (RETRO_CALLCONV *callback)(struct retro_transfer *event);
+};
+
+
 #define RETRO_NFC_INTERFACE_VERSION 2
 
 /**

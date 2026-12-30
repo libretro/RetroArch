@@ -1823,6 +1823,7 @@ struct menu_drop_row
 struct menu_file_drop
 {
    char *data; /* First path, text, or encoded image bytes. */
+   int transfer_id; /* Core registration at the start of this drop. */
    size_t count;
    int x, y;
    bool text;
@@ -1885,6 +1886,10 @@ bool menu_mixer_load_slot(unsigned slot, const char *source);
 #endif
 bool menu_webm_uri(const char *text);
 bool menu_driver_paste_load_content(void);
+struct retro_transfer_callback;
+bool menu_core_transfer_register(const struct retro_transfer_callback *cb);
+bool menu_core_transfer_shortcut(bool paste);
+void menu_core_transfer_poll(void);
 unsigned menu_http_directory_rows(menu_rows_t *list);
 bool menu_driver_copy_viewer_image(void);
 void menu_driver_release_viewer_image(void);
