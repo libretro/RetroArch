@@ -5855,6 +5855,19 @@ static void video_driver_frame_format(video_driver_state_t *video_st,
    *scale = MAX(s, 1);
 }
 
+/* Whether the driver is to be set up for a core's packed 10-bit frames.
+ * The CPU filters work on 8 bits a channel, and with one on it gets what
+ * they make. */
+static bool video_driver_wants_10bit(video_driver_state_t *video_st,
+      settings_t *settings)
+{
+   if (video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010)
+      return true;
+   return video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010
+      && !(video_st->state_filter && settings->bools.video_filter_enable)
+      && video_driver_supports_10bit_source();
+}
+
 void video_driver_filter_apply(void)
 {
    int reinit_flags = DRIVER_VIDEO_AND_INPUT_MASK;
@@ -5869,7 +5882,9 @@ void video_driver_filter_apply(void)
 
    video_driver_frame_format(video_st, settings, &rgb32, &scale);
    /* A smaller frame fits what the driver holds */
-   if (rgb32 == video_st->frame_rgb32 && scale <= video_st->frame_scale)
+   if (     rgb32 == video_st->frame_rgb32 && scale <= video_st->frame_scale
+         && video_driver_wants_10bit(video_st, settings)
+               == video_st->source_10bit)
       return;
    scale = MAX(scale, video_st->frame_scale);
 
@@ -5898,18 +5913,25 @@ void video_driver_init_filter(enum retro_pixel_format colfmt_int,
    struct retro_game_geometry *geom     = &video_st->av_info.geometry;
    unsigned dims                        = VIDEO_SCALE_PACK(
          geom->max_width, geom->max_height);
-   /* Deprecated format. Gets pre-converted. */
+   /* Neither 0RGB1555, which is deprecated, nor 10 bits a channel is
+    * known to the filters. Both get pre-converted. */
    enum retro_pixel_format colfmt       =
       (colfmt_int == RETRO_PIXEL_FORMAT_0RGB1555)
-      ? RETRO_PIXEL_FORMAT_RGB565 : colfmt_int;
+      ? RETRO_PIXEL_FORMAT_RGB565
+      : (colfmt_int == RETRO_PIXEL_FORMAT_XRGB2101010)
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : colfmt_int;
 
    /* Re-init (a new filter path, a new thread count) replaces the live
     * filter: release it and its output buffer rather than orphan them */
    if (video_st->state_filter)
       video_driver_filter_free();
 
-   if (colfmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
+   if (     colfmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F
+         || colfmt == RETRO_PIXEL_FORMAT_HDR10_2101010)
+   {
+      RARCH_WARN("[Video] Cannot use CPU filters on a core's HDR frames.\n");
       return;
+   }
 
    if (video_driver_is_hw_context()
          || video_driver_cached_frame_is_hw_render())
@@ -14361,10 +14383,15 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
     * only in how the samples are interpreted downstream.  HDR10 is refused
     * outright unless the driver can present it (see SET_PIXEL_FORMAT), so it
     * needs no capability test here. */
+#ifdef HAVE_VIDEO_FILTER
+   video.source_10bit                =
+         video_driver_wants_10bit(video_st, settings);
+#else
    video.source_10bit                =
          (   (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
           && video_driver_supports_10bit_source())
          || (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010);
+#endif
    video_st->source_10bit            = video.source_10bit;
    video.source_hdr10                =
          (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010);
@@ -14926,7 +14953,8 @@ static bool video_driver_filter_on_worker(video_driver_state_t *video_st,
          && recording_st->driver->push_video)
       return false;
    video_thread_defer_filter(
-         (video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888)
+         (     video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888
+            || video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
          ? sizeof(uint32_t) : sizeof(uint16_t));
    return true;
 }
@@ -15912,7 +15940,8 @@ static bool video_driver_frame_present(const void *data, unsigned width,
    /* XRGB2101010 fallback: if the active video driver cannot present a native
     * 10-bit source surface, transparently narrow to XRGB8888 before the driver
     * sees the frame. A driver that advertises GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE
-    * takes the packed 10-bit frame directly and this branch is skipped. */
+    * takes the packed 10-bit frame directly and this branch is skipped, but
+    * for a CPU filter, which has 8 bits a channel. */
    if (
             (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
          && data
