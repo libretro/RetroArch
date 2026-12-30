@@ -40,11 +40,7 @@ static const enum msg_hash_enums ozone_classic_ids[] = {
    MENU_ENUM_LABEL_SETTINGS,
    MENU_ENUM_LABEL_INFORMATION_LIST,
    MENU_ENUM_LABEL_CONFIGURATIONS_LIST,
-#ifdef HAVE_COMPANION_WIMP
    MENU_ENUM_LABEL_SHOW_WIMP,
-#else
-   MSG_UNKNOWN,
-#endif
    MENU_ENUM_LABEL_SWITCH_CPU_PROFILE,
    MENU_ENUM_LABEL_SWITCH_GPU_PROFILE,
    MENU_ENUM_LABEL_RESTART_RETROARCH,
@@ -104,9 +100,21 @@ static void ozone_classic_write(const ozone_classic_state_t *s, settings_t *sett
 
 /* Move whole rows with their callbacks and driver nodes. Keep unavailable
  * commands in the saved order and leave protected actions outside the editor. */
+static void ozone_classic_insert_before(menu_rows_t *rows, int pos, int before)
+{
+   if (pos > before && before >= 0)
+   {
+      struct menu_row row = rows->list[pos];
+      memmove(rows->list + before + 1, rows->list + before,
+            (pos - before) * sizeof(row));
+      rows->list[before] = row;
+   }
+}
+
 static void ozone_classic_arrange(ozone_classic_t *e, menu_rows_t *rows)
 {
    unsigned i, out = 0;
+   int power, desktop;
    const ozone_classic_state_t *s = &e->history[0];
    e->available = 0;
    for (i = 0; i < ARRAY_SIZE(s->order); i++)
@@ -131,11 +139,18 @@ static void ozone_classic_arrange(ozone_classic_t *e, menu_rows_t *rows)
       }
       else
       {
-         memmove(rows->list + out + 1, rows->list + out,
-               (pos - out) * sizeof(row));
-         rows->list[out++] = row;
+         ozone_classic_insert_before(rows, pos, out++);
       }
    }
+
+   /* Keep recovery accessible even when Restart or Quit is hidden. */
+   power = ozone_home_row(rows, MENU_ENUM_LABEL_RESTART_RETROARCH);
+   if (power < 0)
+      power = ozone_home_row(rows, MENU_ENUM_LABEL_QUIT_RETROARCH);
+   desktop = ozone_home_row(rows, MENU_ENUM_LABEL_SHOW_WIMP);
+   if (power >= 0 && desktop > power)
+      ozone_classic_insert_before(rows, desktop, power++);
+   ozone_classic_insert_before(rows, ozone_home_row(rows, OZ_CLASSIC_EDIT), power);
 }
 
 static void ozone_classic_index(ozone_classic_t *e)
@@ -149,9 +164,7 @@ static void ozone_classic_index(ozone_classic_t *e)
 
 static bool ozone_classic_marked(const menu_rows_t *rows)
 {
-   const menu_file_list_cbs_t *cbs = rows && rows->size
-         ? (const menu_file_list_cbs_t*)rows->list[rows->size - 1].actiondata : NULL;
-   return cbs && cbs->enum_idx == OZ_CLASSIC_EDIT;
+   return ozone_home_row(rows, OZ_CLASSIC_EDIT) >= 0;
 }
 
 /* Home dispatches against the complete main list. Rebuild that list before
@@ -195,7 +208,7 @@ static void ozone_classic_update(ozone_handle_t *ozone,
       marked = true;
       ozone_classic_index(e);
       if (e->refresh)
-         menu->selection_ptr = rows->size - 1;
+         menu->selection_ptr = ozone_home_row(rows, OZ_CLASSIC_EDIT);
       ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
    }
    e->refresh = false;

@@ -13069,7 +13069,7 @@ static int ozone_menu_entry_action(
          && !settings->bools.kiosk_mode_enable)
    {
       menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-      if (new_selection + 1 == rows->size && ozone_classic_marked(rows))
+      if (new_selection < rows->size && (int)new_selection == ozone_home_row(rows, OZ_CLASSIC_EDIT))
       {
          ozone_classic_t *e = &ozone->classic_editor;
          e->open = true;

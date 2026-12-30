@@ -3325,6 +3325,24 @@ static void check_classic_edit(ozone_handle_t *ozone)
    ozone_classic_input(e, MENU_ACTION_CANCEL);
    CHECK(!e->at && e->history[0].hidden == restored.hidden && e->history[0].scale[0] == 110,
          "Cancel discards the reset");
+   for (i = 0; i < 3; i++)
+   {
+      static const enum msg_hash_enums tail[] = {
+         MENU_ENUM_LABEL_RESTART_RETROARCH, MENU_ENUM_LABEL_QUIT_RETROARCH,
+         MENU_ENUM_LABEL_SHOW_WIMP
+      };
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+      cbs->enum_idx = tail[i];
+      menu_rows_append(&rows, "Row", "row", MENU_SETTING_ACTION, 0, i);
+      rows.list[rows.size - 1].actiondata = cbs;
+   }
+   ozone_classic_defaults(e->history);
+   ozone_classic_arrange(e, &rows);
+   CHECK(ozone_classic_marked(&rows) && ozone_home_row(&rows, OZ_CLASSIC_EDIT) + 1 ==
+         ozone_home_row(&rows, MENU_ENUM_LABEL_RESTART_RETROARCH),
+         "Classic editor precedes Restart and remains discoverable");
+   CHECK(ozone_home_row(&rows, MENU_ENUM_LABEL_SHOW_WIMP) + 1 ==
+         ozone_home_row(&rows, OZ_CLASSIC_EDIT), "Desktop precedes Classic editor");
    menu_rows_deinitialize(&rows);
    ozone_classic_write(&saved, settings);
    settings->bools.kiosk_mode_enable = kiosk;

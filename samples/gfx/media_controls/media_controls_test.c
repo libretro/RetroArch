@@ -4016,6 +4016,7 @@ int main(void)
    image_edits();
    home_edits();
    test_settings.floats.ozone_grid_layout[MENU_LAYOUT_GAMES][0] = 2.0f;
+   test_settings.floats.ozone_grid_layout[MENU_LAYOUT_GAMES][1] = 4.0f;
    test_settings.floats.ozone_grid_layout[MENU_LAYOUT_GAMES][2] = 1.0f;
    menu_grid_placement_open(MENU_LAYOUT_GAMES, 0);
    widget_action(MENU_ACTION_RIGHT, 0, 0, false);
@@ -4040,8 +4041,11 @@ int main(void)
    widget_action(MENU_ACTION_NOOP, 470, 45, false);
    CHECK(grid_focus == 2 && widget_cursor == 0);
    widget_action(MENU_ACTION_NOOP, 125, 200, true);
+   widget_action(MENU_ACTION_NOOP, 126, 200, true);
+   CHECK((int)(32 * (menu_grid_placement_value(MENU_LAYOUT_GAMES, 2) + 1) + 0.5f) == 129);
    widget_action(MENU_ACTION_NOOP, 131, 200, true);
-   CHECK(menu_grid_placement_value(MENU_LAYOUT_GAMES, 2) == 3.2f);
+   CHECK((int)(32 * (menu_grid_placement_value(MENU_LAYOUT_GAMES, 2) + 1) + 0.5f) == 134);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_GAMES, 1) == 4.0f);
    widget_action(MENU_ACTION_NOOP, 157, 200, true);
    CHECK(menu_grid_placement_value(MENU_LAYOUT_GAMES, 2) == 4.0f);
    widget_action(MENU_ACTION_NOOP, 500, 10, true);

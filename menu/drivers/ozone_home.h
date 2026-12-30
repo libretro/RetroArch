@@ -602,7 +602,7 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    if (b->source_w && sidebar == 0.0f)
       b->source_w = 0;
    else if (b->source_w && sidebar >= 2.0f && sidebar <= 6.0f)
-      b->source_w = w * (int)(sidebar * 5.0f + 5.5f) / 100;
+      b->source_w = (int)(w * (sidebar + 1.0f) / 20.0f + 0.5f);
    if (!b->source_w && b->focus == OZ_GRID_SOURCES)
       b->focus = OZ_GRID_TILES;
    reserved = b->source_w;

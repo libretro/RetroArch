@@ -1,4 +1,4 @@
-/* One byte per control, plus the screen and keyboard focus. Publish a
+/* Pack controls into 24 bits, plus the screen and keyboard focus. Publish a
  * single snapshot for the render thread. History excludes focus. */
 static unsigned grid_screen, grid_focus;
 static bool grid_list, grid_resizing;
@@ -18,12 +18,27 @@ void menu_grid_placement_tiles(int left, int top, int pitch, int size,
    retro_atomic_store_release_int(&grid_extent, VIDEO_SCALE_PACK(columns, count));
 }
 
-/* Sidebar values 0 and 1 retain Off and Auto. Store 15..35% as 2..22
- * in the draft and preserve the original 2..6 scale on disk. */
+/* Games need only four bits for spacing. Use the other twelve for
+ * hundredths of a percent so the divider tracks pixel motion up to 8K.
+ * Keep 0 and 1 for Off and Auto and the original 2..6 scale on disk. */
+static int grid_get(int packed, unsigned screen, unsigned field)
+{
+   if (screen == MENU_LAYOUT_GAMES && field == 2)
+      return (packed >> 12) & 4095;
+   return (packed >> (field * 8)) & (field == 1 && screen == MENU_LAYOUT_GAMES ? 15 : 255);
+}
+
+static void grid_set(unsigned field, int value)
+{
+   int shift = grid_screen == MENU_LAYOUT_GAMES && field == 2 ? 12 : field * 8;
+   int old = grid_get(grid_values, grid_screen, field);
+   grid_values = (grid_values & ~(old << shift)) | (value << shift);
+}
+
 static float grid_setting(unsigned screen, unsigned field, int value)
 {
    if (screen == MENU_LAYOUT_GAMES && field == 2 && value >= 2)
-      return 2.0f + (value - 2) / 5.0f;
+      return (value - 500) / 500.0f;
    return !field || (screen >= MENU_LAYOUT_DOWNLOADER && field == 2)
          ? value / 80.0f : (float)value;
 }
@@ -39,7 +54,7 @@ static int grid_field_limit(unsigned screen, unsigned field)
       return 240;
    if (screen >= MENU_LAYOUT_DOWNLOADER)
       return field == 1 ? 120 : 240;
-   return field == 1 ? 10 : 22;
+   return field == 1 ? 10 : 3500;
 }
 
 static int grid_field_default(unsigned screen, unsigned field)
@@ -56,7 +71,7 @@ static int grid_field_read(unsigned screen, unsigned field)
    float value = config_get_ptr()->floats.ozone_grid_layout[screen][field];
    int limit = grid_field_limit(screen, field);
    if (screen == MENU_LAYOUT_GAMES && field == 2 && value >= 2.0f)
-      value = value <= 6.0f ? 2.0f + (value - 2.0f) * 5.0f : 1.0f;
+      value = value <= 6.0f ? (value + 1.0f) * 500.0f : 1.0f;
    if (limit == 240)
       value *= 80.0f;
    return value >= (limit == 120 ? 60 : 0) && value <= limit
@@ -81,7 +96,7 @@ float menu_grid_placement_value(unsigned screen, unsigned field)
    if (active
          && ((unsigned)(snapshot >> 24) & 3) == screen)
    {
-      int value = (snapshot >> (field * 8)) & 255;
+      int value = grid_get(snapshot, screen, field);
       return grid_setting(screen, field, value);
    }
    return config_get_ptr()->floats.ozone_grid_layout[screen][field];
@@ -100,7 +115,7 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    grid_focus = 0;
    grid_values = 0;
    for (i = 0; i < (screen == MENU_LAYOUT_LISTS ? 2u : 3u); i++)
-      grid_values |= grid_field_read(screen, i) << (8 * i);
+      grid_set(i, grid_field_read(screen, i));
    grid_placement_publish();
    widget_history_begin(WIDGET_GRID_TARGET);
 }
@@ -214,11 +229,10 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          {
             int dx = VIDEO_POS_X(pos) - grid_grab_x;
             int dy = VIDEO_POS_Y(pos) - grid_grab_y;
-            int shift = grid_focus * 8;
             int value;
             if (grid_focus == 2)
-               value = dx ? MAX(2, ((VIDEO_POS_X(pos) - grid_grab_offset) * 100
-                     + w / 2) / w - 13) : grid_start;
+               value = dx ? MAX(1500, ((VIDEO_POS_X(pos) - grid_grab_offset) * 10000
+                     + w / 2) / w) : grid_start;
             else
             {
                int delta = axis == GRID_VERTICAL ? dy : axis == GRID_HORIZONTAL ?
@@ -227,7 +241,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
                value = grid_start + steps * (grid_focus ? 1 : 20);
             }
             value = MAX(0, MIN(grid_field_limit(grid_screen, grid_focus), value));
-            grid_values = (grid_values & ~(255 << shift)) | (value << shift);
+            grid_set(grid_focus, value);
             grid_placement_publish();
          }
          return;
@@ -237,7 +251,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          grid_grab_x = VIDEO_POS_X(pos);
          grid_grab_y = VIDEO_POS_Y(pos);
          grid_grab_offset = grid_grab_x - retro_atomic_load_acquire_int(&grid_sidebar_edge);
-         grid_start = (grid_values >> (8 * grid_focus)) & 255;
+         grid_start = grid_get(grid_values, grid_screen, grid_focus);
          grid_step = grid_focus ? MAX(3, bar / 10) : MAX(6, bar / 3);
          grid_drag_axis = axis;
          grid_resizing = true;
@@ -288,7 +302,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          for (i = 0; i < count; i++)
          {
             unsigned field = grid_field(i, grid_list);
-            int value = (grid_values >> (8 * field)) & 255;
+            int value = grid_get(grid_values, grid_screen, field);
             if (value != grid_field_read(grid_screen, field))
             {
                settings->floats.ozone_grid_layout[grid_screen][field] =
@@ -311,21 +325,27 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       for (i = 0; i < count; i++)
       {
          unsigned field = grid_field(i, grid_list);
-         int shift = 8 * field;
-         grid_values = (grid_values & ~(255 << shift))
-               | (grid_field_default(grid_screen, field) << shift);
+         grid_set(field, grid_field_default(grid_screen, field));
       }
       widget_history_record(WIDGET_GRID_TARGET);
    }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
    {
       unsigned field = grid_field(grid_focus, grid_list);
-      int shift = 8 * field;
       int limit = grid_field_limit(grid_screen, field);
       int step = limit == 240 ? 20 : limit == 120 ? 10 : 1;
-      int value = ((grid_values >> shift) & 255) + (action == MENU_ACTION_LEFT ? -step : step);
+      int value = grid_get(grid_values, grid_screen, field);
+      if (grid_screen == MENU_LAYOUT_GAMES && field == 2)
+      {
+         if (action == MENU_ACTION_LEFT)
+            value = value <= 1 ? 0 : value == 1500 ? 1 : (value - 1) / 100 * 100;
+         else
+            value = value == 0 ? 1 : value == 1 ? 1500 : (value / 100 + 1) * 100;
+      }
+      else
+         value += action == MENU_ACTION_LEFT ? -step : step;
       value = MAX(limit == 120 ? 60 : 0, MIN(limit, value));
-      grid_values = (grid_values & ~(255 << shift)) | (value << shift);
+      grid_set(field, value);
       widget_history_record(WIDGET_GRID_TARGET);
    }
    grid_placement_publish();
@@ -405,7 +425,7 @@ static void grid_placement_draw(void *ctx, unsigned dims,
    {
       int x = area * i / count, width = area / count;
       unsigned field = grid_field(i, (snapshot >> 28) != 0);
-      int value = (snapshot >> (8 * field)) & 255;
+      int value = grid_get(snapshot, screen, field);
       int y = bar + bar/2;
       enum msg_hash_enums name = core
             ? (field == 0 ? MENU_ENUM_LABEL_VALUE_OZONE_GRID_TILE_SIZE :
@@ -417,7 +437,12 @@ static void grid_placement_draw(void *ctx, unsigned dims,
       if (!core && i == 2 && value <= 1)
          strlcpy(number, msg_hash_to_str(value ? MENU_ENUM_LABEL_VALUE_AUTO : MENU_ENUM_LABEL_VALUE_OFF), sizeof(number));
       else if (!core && i == 2)
-         snprintf(number, sizeof(number), "%d%%", value + 13);
+      {
+         if (value % 100)
+            snprintf(number, sizeof(number), "%d.%02d%%", value / 100, value % 100);
+         else
+            snprintf(number, sizeof(number), "%d%%", value / 100);
+      }
       else if (i == 1)
          snprintf(number, sizeof(number), core ? "%d%%" : "%d", value);
       else
