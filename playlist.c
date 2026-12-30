@@ -3181,6 +3181,7 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
    size_t i;
    const struct menu_string_store *store;
    playlist_lend_t *lend;
+   const struct menu_string_store_block *hint[5] = {NULL};
    size_t count;
 
    if (!playlist)
@@ -3233,7 +3234,7 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
           * freed by the next update, so they are copied */
          if (s && !*s)
             s = "";
-         else if (s && !menu_string_store_has(store, s))
+         else if (s && !menu_string_store_has_cached(store, s, &hint[j]))
          {
             if (     !lend->own
                   && !(lend->own = menu_string_store_new(0)))
