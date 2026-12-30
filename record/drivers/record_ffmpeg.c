@@ -120,6 +120,7 @@ struct ff_video_info
     * one of the pool. */
    AVFrame *conv_frame;
    AVBufferPool *conv_pool;
+   size_t conv_size;
    int64_t frame_cnt;
 
    /* Output pixel format. */
@@ -805,6 +806,25 @@ static bool ffmpeg_open_hw_h264(ffmpeg_t *handle,
    return false;
 }
 
+/* What a repeat shows that comes before any picture, as when the first
+ * readback from the GPU is still under way: zeroes are green in YUV. */
+static void ffmpeg_video_black(struct ff_video_info *video)
+{
+   AVFrame *frame = video->conv_frame;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(56, 4, 100)
+   unsigned i;
+   ptrdiff_t linesize[4];
+   for (i = 0; i < 4; i++)
+      linesize[i] = frame->linesize[i];
+   av_image_fill_black(frame->data, linesize, video->pix_fmt,
+         AVCOL_RANGE_UNSPECIFIED, frame->width, frame->height);
+#else
+   if (video->direct_yuv)
+      memset(frame->data[1], 128, frame->buf[0]->data
+            + video->conv_size - frame->data[1]);
+#endif
+}
+
 static bool ffmpeg_init_video(ffmpeg_t *handle)
 {
    int size;
@@ -918,6 +938,7 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
    if ((size = av_image_get_buffer_size(video->pix_fmt, out_w,
                FFMPEG_FRAME_ROWS(out_h), FFMPEG_FRAME_ALIGN)) < 0)
       return false;
+   video->conv_size  = size;
    /* Zeroed, so padding pixels (from rounding odd dimensions up to
     * even) are black rather than uninitialized. */
    video->conv_pool  = av_buffer_pool_init(size + FFMPEG_FRAME_ALIGN,
@@ -929,7 +950,10 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
    frame->format     = video->pix_fmt;
    video->conv_frame = frame;
 
-   return ffmpeg_video_next_buffer(video);
+   if (!ffmpeg_video_next_buffer(video))
+      return false;
+   ffmpeg_video_black(video);
+   return true;
 }
 
 /* RTMP ingest (Twitch, YouTube, Facebook, Kick) wants H.264 + AAC-LC in

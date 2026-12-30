@@ -211,12 +211,66 @@ done:
    return failed;
 }
 
+/* A repeat before there is any picture is black, whatever the format. */
+static int first_frames_test(void)
+{
+   static const unsigned presets[] = {
+      RECORD_CONFIG_TYPE_RECORDING_LOW_QUALITY,
+      RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY,
+      RECORD_CONFIG_TYPE_RECORDING_GIF
+   };
+   unsigned i, k;
+   for (k = 0; k < 3; k++)
+   {
+      struct record_params params = {0};
+      struct record_video_data vid = {0};
+      ffmpeg_t *ff;
+      int failed = 0;
+      params.fps        = 60;
+      params.samplerate = 48000;
+      params.filename   = "first_frames.mkv";
+      params.audio_resampler = "sinc";
+      params.out_dims   = params.fb_dims = VIDEO_SCALE_PACK(32, 32);
+      params.channels   = 2;
+      params.video_record_scale_factor = params.video_stream_scale_factor = 1;
+      params.aspect_ratio = 1.0f;
+      params.preset     = presets[k];
+      params.pix_fmt    = FFEMU_PIX_ARGB8888;
+      params.video_fifo_frames = 8;
+      if (!(ff = (ffmpeg_t*)ffmpeg_new(&params)))
+         return 1;
+      vid.is_dupe = true;
+      ffmpeg_prepare_video_frame(ff, &vid);
+      for (i = 0; i < 32; i++)
+      {
+         AVFrame *f = ff->video.conv_frame;
+         if (ff->video.direct_yuv)
+         {
+            if (f->data[0][i] > 16 || f->data[1][i / 2] != 128
+                  || f->data[2][15 * f->linesize[2] + i / 2] != 128)
+               failed = 1;
+         }
+         else if (f->data[0][i])
+            failed = 1;
+      }
+      ffmpeg_finalize(ff);
+      ffmpeg_free(ff);
+      remove("first_frames.mkv");
+      if (failed)
+      {
+         fprintf(stderr, "first frames, preset %u: wrong\n", presets[k]);
+         return 1;
+      }
+   }
+   return 0;
+}
+
 int record_video_stride_test_run(void)
 {
    unsigned negative, padded, rows, offset;
    static const unsigned offsets[] = {0, 1, 19, 12};
    unsigned cases = 0;
-   if (direct_yuv_test() || direct_rotation_test() || rotation_strips_test() || readback_slots_test())
+   if (first_frames_test() || direct_yuv_test() || direct_rotation_test() || rotation_strips_test() || readback_slots_test())
       return 1;
    for (negative = 0; negative < 2; negative++)
       for (padded = 0; padded < 2; padded++)
