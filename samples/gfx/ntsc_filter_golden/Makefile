@@ -1,4 +1,6 @@
-TARGET := ntsc_filter_golden_test
+# The recorded hashes, with the vector code and without it, and the vector
+# code against the plain on what the hashes do not reach.
+TARGETS := ntsc_filter_golden_test ntsc_filter_golden_c_test ntsc_wide_test
 
 CFLAGS  += -Wall -std=gnu99 -O2 -I../../../libretro-common/include \
 	-I../../../gfx/video_filters
@@ -9,15 +11,28 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET)
+all: $(TARGETS)
 
-$(TARGET): ntsc_filter_golden_test.c golden.h ../../../gfx/video_filters/ntsc.c
+FILTER := ../../../gfx/video_filters/ntsc.c \
+	../../../gfx/video_filters/softfilter_simd.h
+
+ntsc_filter_golden_test: ntsc_filter_golden_test.c golden.h $(FILTER)
 	$(CC) $(CFLAGS) -o $@ ntsc_filter_golden_test.c $(LDFLAGS)
 
-check: $(TARGET)
-	./$(TARGET)
+ntsc_filter_golden_c_test: ntsc_filter_golden_test.c golden.h $(FILTER)
+	$(CC) $(CFLAGS) -DSOFTFILTER_NO_SIMD -o $@ ntsc_filter_golden_test.c $(LDFLAGS)
+
+ntsc_wide_test: ntsc_wide_test.c $(FILTER)
+	$(CC) $(CFLAGS) -o $@ ntsc_wide_test.c $(LDFLAGS)
+
+RUNS := $(addprefix run_,$(TARGETS))
+
+check: $(RUNS)
+
+$(RUNS): run_%: %
+	@$(RUNNER) ./$*
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGETS)
 
-.PHONY: all check clean
+.PHONY: all check clean $(RUNS)
