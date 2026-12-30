@@ -120,10 +120,6 @@ struct http_handle
 
 typedef struct http_handle http_handle_t;
 
-#define TASK_HTTP_ERR_WRITE "Download failed: cannot write the file."
-#define TASK_HTTP_ERR_TEMP  "Download failed: cannot create a " \
-   "temporary file beside the existing one."
-
 /* "Download failed." plus, when the transport never got as far as a
  * status, the stage that failed and the library's code for it, so a
  * log line reads "ssl_connect_failed (-0x7780)" instead of "HTTP -1". */
@@ -573,6 +569,10 @@ static bool task_http_sink_close(http_handle_t *http, bool keep)
       if (ret == 1)
       {
          ret = filestream_copy(http->sink_temp, http->sink_path);
+         /* A copy that failed took the old file with it, and then the
+          * temporary one may well have its name */
+         if (ret && !path_is_valid(http->sink_path))
+            ret = filestream_rename(http->sink_temp, http->sink_path);
          filestream_delete(http->sink_temp);
       }
       keep = (ret == 0);

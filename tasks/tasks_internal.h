@@ -122,6 +122,11 @@ typedef struct
    bool pieced;
 } http_transfer_data_t;
 
+/* The errors of a download that could not be put on the disk */
+#define TASK_HTTP_ERR_WRITE "Download failed: cannot write the file."
+#define TASK_HTTP_ERR_TEMP  "Download failed: cannot create a " \
+   "temporary file beside the existing one."
+
 /* Of the transfers to the server at @url from now on, and to others whose
  * name ends with its: task_http_quiet() is whether they have waited for so
  * long that the user is to know. NULL for none. Main thread. */

@@ -21,6 +21,9 @@
 
 #include <math.h>
 #include <compat/strl.h>
+#ifdef HAVE_COMPRESSION
+#include <file/archive_file.h>
+#endif
 #include <file/file_path.h>
 #include <file/archive_mount.h>
 #include <encodings/crc32.h>
@@ -6201,6 +6204,8 @@ static void refresh_downloaded_bundle(unsigned enum_idx)
 #endif
 
 #ifdef HAVE_COMPRESSION
+static bool download_skips_unchanged(enum msg_hash_enums enum_idx);
+
 static void cb_decompressed(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
@@ -6241,6 +6246,12 @@ static void cb_decompressed(retro_task_t *task,
       if (filestream_exists(dec->source_file))
          filestream_delete(dec->source_file);
    }
+   /* An updater bundle is downloaded anew the next time: one that did
+    * not fit the disk is not to go on filling it. Content is kept, as
+    * it can be of use as it is. */
+   else if (task && task->state
+         && download_skips_unchanged((enum msg_hash_enums)(uintptr_t)user_data))
+      filestream_delete(((decompress_state_t*)task->state)->source_file);
 }
 #endif
 

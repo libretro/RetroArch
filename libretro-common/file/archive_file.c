@@ -683,11 +683,37 @@ struct file_archive_paths *file_archive_read_paths(const char *path,
  * renamed onto, with the platform's copy primitive where there is one.
  * Only for filesystems that refuse the rename; an atomic replacement
  * is no longer possible there, which is what writing the member in
- * place always meant. */
+ * place always meant. A copy that failed took the target with it, and
+ * then the temporary file may well have its name. */
 static bool file_archive_pending_copy_in_place(const char *temp_path,
       const char *path)
 {
-   return filestream_copy(temp_path, path) == 0;
+   return filestream_copy(temp_path, path) == 0
+      || (!path_is_valid(path) && filestream_rename(temp_path, path) == 0);
+}
+
+/* Over the old file, where none can be made beside it. That is a folder
+ * which takes no new files, but a full disk as well: what was there is
+ * put back when the new contents do not fit, and no part of a new file
+ * is left. */
+static bool file_archive_pending_write_in_place(const char *path,
+      const void *data, int64_t size)
+{
+   void *old       = NULL;
+   int64_t old_len = 0;
+   bool there      = path_is_valid(path);
+   bool ok;
+   if (there && !filestream_read_file(path, &old, &old_len))
+      return false;
+   if (!(ok = filestream_write_file(path, data, size)))
+   {
+      if (there)
+         filestream_write_file(path, old, old_len);
+      else
+         filestream_delete(path);
+   }
+   free(old);
+   return ok;
 }
 
 /* Puts a completed member in place.  Written beside the file and
@@ -710,7 +736,7 @@ static int file_archive_pending_commit(file_archive_transfer_t *state)
          return -1;
       if (     !filestream_write_file_atomic(state->pending_path,
                   state->pending_handle.data, state->pending_size)
-            && !filestream_write_file(state->pending_path,
+            && !file_archive_pending_write_in_place(state->pending_path,
                   state->pending_handle.data, state->pending_size))
          return -1;
       return 1;

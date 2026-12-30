@@ -3732,9 +3732,10 @@ static void task_play_feature_delivery_core_install_handler(
                         pfd_install_handle->backup_core_path,
                         pfd_install_handle->local_core_path);
 
-                  /* If restore failed, all we can do is attempt
-                   * to delete the backup... */
-                  if (ret && path_is_valid(pfd_install_handle->backup_core_path))
+                  /* If restore failed, the backup may be the only copy
+                   * of the user's core: the next install puts it back.
+                   * It goes when there is a core after all. */
+                  if (ret && path_is_valid(pfd_install_handle->local_core_path))
                      filestream_delete(pfd_install_handle->backup_core_path);
                }
             }
