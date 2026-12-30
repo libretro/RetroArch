@@ -12776,9 +12776,9 @@ bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *vi
 
 void menu_driver_frame_stats(video_frame_info_t *video_info)
 {
-   font_driver_render_stats(video_info->userdata,
+   font_driver_render_msg(video_info->userdata,
          video_info->stat_text, video_info->stat_text_len,
-         (const struct font_params*)&video_info->osd_stat_params);
+         (const struct font_params*)&video_info->osd_stat_params, NULL);
 }
 
 void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)

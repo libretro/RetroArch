@@ -3697,8 +3697,8 @@ static bool gl1_frame(void *data, const void *frame,
       if (video_info->statistics_show)
       {
          if (osd_params)
-            font_driver_render_stats(gl1, video_info->stat_text, video_info->stat_text_len,
-                  osd_params);
+            font_driver_render_msg(gl1, video_info->stat_text, video_info->stat_text_len,
+                  osd_params, NULL);
       }
 
 #ifdef HAVE_GFX_WIDGETS

@@ -4695,9 +4695,9 @@ static bool nxg_frame(switch_video_t *sw, const void *frame,
    if (!menu_alive)
 #endif
    if (video_info->statistics_show)
-      font_driver_render_stats(sw, video_info->stat_text,
+      font_driver_render_msg(sw, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params);
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
 #ifdef HAVE_GFX_WIDGETS
    if (video_info->widgets_active)
       gfx_widgets_frame(video_info);
@@ -4870,9 +4870,9 @@ static void switch_frame_cpu_overdraw(switch_video_t *sw, const char *msg,
    if (!menu_alive)
 #endif
    if (video_info->statistics_show && full_window)
-      font_driver_render_stats(sw, video_info->stat_text,
+      font_driver_render_msg(sw, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params);
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
 #ifdef HAVE_GFX_WIDGETS
    if (video_info->widgets_active && full_window)
       gfx_widgets_frame(video_info);

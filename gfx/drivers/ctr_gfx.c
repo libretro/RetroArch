@@ -2520,9 +2520,9 @@ static void ctr_ui_layers(ctr_video_t *ctr, video_frame_info_t *video_info,
    else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
          && !ctr->menu_texture_enable
          && video_info->statistics_show)
-      font_driver_render_stats(ctr, video_info->stat_text,
+      font_driver_render_msg(ctr, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params);
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
 #endif
 
 #ifdef HAVE_OVERLAY

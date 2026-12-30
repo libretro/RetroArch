@@ -1060,8 +1060,7 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
    widgets_active = video_info->widgets_active;
 #endif
 
-   /* Statistics are suppressed while the menu is alive - the menu
-    * drivers own the screen. */
+   /* An active menu supplies its own visibility decision below. */
    show_stats = video_info->statistics_show
          && stat_text && stat_text[0] != '\0' && !menu_is_alive;
 
@@ -1085,7 +1084,7 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
 
 #ifdef HAVE_MENU
    if (menu_is_alive)
-      menu_driver_frame(true, video_info);
+      show_stats = menu_driver_frame_before_texture(true, video_info);
 #endif
 
    /* RGUI renders into vid->menu.tex; composite it over the game
@@ -1107,8 +1106,8 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
    /* "Display Statistics" overlay, between the menu composite and
     * widgets to match gdi/d3d8/d3d9 order. */
    if (show_stats)
-      font_driver_render_stats(vid, stat_text,
-            video_info->stat_text_len, osd_params);
+      font_driver_render_msg(vid, stat_text,
+            video_info->stat_text_len, osd_params, NULL);
 
 #ifdef HAVE_OVERLAY
    if (overlay_visible && !video_info->overlay_behind_menu)

@@ -14941,8 +14941,8 @@ recording_resize_deferred:;
             cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->chain.viewport);
             cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->chain.scissorRect);
             cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->sprites.vbo_view);
-            font_driver_render_stats(d3d12, stat_text, video_info->stat_text_len,
-                  (const struct font_params*)osd_params);
+            font_driver_render_msg(d3d12, stat_text, video_info->stat_text_len,
+                  (const struct font_params*)osd_params, NULL);
          }
       }
 #ifdef HAVE_OVERLAY

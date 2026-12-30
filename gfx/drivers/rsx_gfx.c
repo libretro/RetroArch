@@ -3314,9 +3314,9 @@ static bool rsx_frame(void* data, const void* frame,
 
    if (statistics_show)
       if (osd_params)
-         font_driver_render_stats(gcm,
+         font_driver_render_msg(gcm,
                video_info->stat_text, video_info->stat_text_len,
-               osd_params);
+               osd_params, NULL);
 #endif
 
 #ifdef HAVE_OVERLAY

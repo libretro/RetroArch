@@ -6349,9 +6349,9 @@ static bool d3d10_gfx_frame(
             context->lpVtbl->IASetVertexBuffers(
                   context, 0, 1, (D3D10Buffer* const)&d3d10->sprites.vbo,
                   &stride, &offset);
-            font_driver_render_stats(d3d10,
+            font_driver_render_msg(d3d10,
                   stat_text, video_info->stat_text_len,
-                  (const struct font_params*)osd_params);
+                  (const struct font_params*)osd_params, NULL);
          }
       }
 

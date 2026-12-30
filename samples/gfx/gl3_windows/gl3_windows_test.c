@@ -519,8 +519,6 @@ static void gl3_draw_menu_texture(gl3_t *gl, unsigned width,
    ui.ui_pass = gl->views.ui_pass;
    mark('M');
 }
-#define font_driver_render_stats(data,msg,len,params) \
-   font_driver_render_msg(data,msg,len,params,NULL)
 static void font_driver_render_msg(void *data, const char *msg,
       size_t len, const struct font_params *params, void *font)
 {

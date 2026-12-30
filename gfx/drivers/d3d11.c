@@ -12670,9 +12670,9 @@ pick_views:
             context->lpVtbl->IASetVertexBuffers(
                   context, 0, 1, &d3d11->sprites.vbo, &stride, &offset);
          }
-         font_driver_render_stats(d3d11,
+         font_driver_render_msg(d3d11,
                stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params);
+               (const struct font_params*)osd_params, NULL);
       }
    }
 

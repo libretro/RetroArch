@@ -2694,9 +2694,6 @@ typedef struct
     * creation and destruction on the owner so that a teardown running
     * out of order cannot strand or steal it. */
    struct font_data *osd_font;
-#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
-   struct font_data *stats_font;
-#endif
    void             *osd_font_owner;
    bool              movie_frame;
    bool              movie_refused;

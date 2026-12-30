@@ -15836,9 +15836,9 @@ static void vulkan_window_ui_layers(vk_t *vk, video_frame_info_t *video_info,
    else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
          && !(vk->flags & VK_FLAG_MENU_ENABLE)
          && video_info->statistics_show)
-      font_driver_render_stats(vk, video_info->stat_text,
+      font_driver_render_msg(vk, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params);
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
 #endif
    if (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
    {
@@ -21247,9 +21247,9 @@ pick_views:
       else if (statistics_show && notes_here)
       {
          if (osd_params)
-            font_driver_render_stats(vk,
+            font_driver_render_msg(vk,
                   stat_text, video_info->stat_text_len,
-                  osd_params);
+                  osd_params, NULL);
       }
 #endif
 

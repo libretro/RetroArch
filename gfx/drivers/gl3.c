@@ -7713,9 +7713,9 @@ static void gl3_window_ui_layers(gl3_t *gl, video_frame_info_t *video_info,
    }
    else if (notes && !(gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE)
          && video_info->statistics_show)
-      font_driver_render_stats(gl, video_info->stat_text,
+      font_driver_render_msg(gl, video_info->stat_text,
             video_info->stat_text_len,
-            (const struct font_params*)&video_info->osd_stat_params);
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
 #endif
    if (notes)
    {
@@ -11493,8 +11493,8 @@ pick_views:
    else if (statistics_show && notes_here)
    {
       if (osd_params)
-         font_driver_render_stats(gl, stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params);
+         font_driver_render_msg(gl, stat_text, video_info->stat_text_len,
+               (const struct font_params*)osd_params, NULL);
    }
 #endif
 

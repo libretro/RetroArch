@@ -146,7 +146,6 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
                   &self->line_metrics)))
       {
          self->strokes->bold = face_index == FONT_DRIVER_STROKE_BOLD_FACE;
-         self->strokes->mono = face_index == FONT_DRIVER_STATS_FACE;
          if (face_index == FONT_DRIVER_STROKE_GLUI_FACE)
          {
             /* glui/font.ttf uses 1000 units per em and a 90-unit

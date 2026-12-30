@@ -616,7 +616,7 @@ static void *sdl2_gfx_init(const video_info_t *video)
    /* Set up the global OSD font (video_font_driver) using our
     * sdl2_raster_font.  Required for the "Display Statistics"
     * overlay - the central video_driver_frame path renders that
-    * via font_driver_render_stats(), which uses the OSD font
+    * via font_driver_render_msg(), which uses the OSD font
     * backend and size. Without this, statistics never render.
     *
     * We also gain a working render_msg path for any other RA
@@ -1246,6 +1246,9 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
    const char *title;
    sdl2_video_t *vid  = (sdl2_video_t*)data;
 #ifdef HAVE_MENU
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+   bool menu_stats = false;
+#endif
    /* Not in a screenshot, which switches it off */
    bool menu_is_alive = vid->menu.active
       && (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE);
@@ -1362,7 +1365,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       screen_vp_menu.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
       SDL_RenderSetViewport(vid->renderer, &screen_vp_menu);
 
-      menu_driver_frame(menu_is_alive, video_info);
+      menu_stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
       SDL_RenderSetViewport(vid->renderer, &saved_vp_menu);
 #else
@@ -1401,12 +1404,8 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
     * and widgets, matching gdi/d3d8/d3d9 order so widget toasts can
     * still paint over the stats block in the rare case they overlap.
     *
-    * Suppressed while the menu is alive - the menu drivers
-    * (XMB/Ozone/MaterialUI) own the screen and the overlay would
-    * just bleed under their UI.  RGUI is software-rendered into
-    * vid->menu.tex which is composited above, so it would actually
-    * cover the stats; suppressing here keeps the behaviour
-    * symmetric across menu drivers.
+    * The menu decides whether to show Statistics. Wait until its
+    * software texture has been composited before drawing the report.
     *
     * Needs the full-window viewport for the same reason widgets do
     * - OSD font math is done against VIDEO_SCALE_W(video_info->dims)/height. */
@@ -1417,7 +1416,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       bool show_stats                = video_info->statistics_show
             && stat_text && stat_text[0] != '\0'
 #ifdef HAVE_MENU
-            && !menu_is_alive
+            && (!menu_is_alive || menu_stats)
 #endif
             ;
       if (show_stats)
@@ -1431,7 +1430,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          screen_vp_stats.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
          SDL_RenderSetViewport(vid->renderer, &screen_vp_stats);
 
-         font_driver_render_stats(vid, stat_text, video_info->stat_text_len, osd_params);
+         font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
 
          SDL_RenderSetViewport(vid->renderer, &saved_vp_stats);
       }
