@@ -75,6 +75,7 @@ typedef struct
 #define D3D11_RESOURCE_MISC_GENERATE_MIPS 1
 #define d3d11_chain_bind_pass(drv, c, i, view) (binds[i]++)
 #else
+#define D3D10_RESOURCE_MISC_GENERATE_MIPS 1
 typedef chain_t d3d10_chain_t;
 typedef pass_t d3d10_pass_t;
 typedef texture_t d3d10_texture_t;

@@ -372,6 +372,12 @@ bool d3d9_initialize_symbols(enum gfx_ctx_api api);
 
 void d3d9_deinitialize_symbols(void);
 
+#ifndef _XBOX
+/* Whether the window, @dims now, is not the size its back buffer was
+ * made: Present stretches it until a reset */
+bool d3d9_backbuffer_outgrown(d3d9_video_t *d3d, unsigned dims);
+#endif
+
 void d3d9_make_d3dpp(d3d9_video_t *d3d,
       const video_info_t *info, void *_d3dpp);
 

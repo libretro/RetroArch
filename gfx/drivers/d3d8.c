@@ -2533,18 +2533,16 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
 
          if ((ret = d3d8_init_base(d3d, info)))
             RARCH_LOG("[D3D8] Recovered from dead state.\n");
-      }
 
 #ifdef HAVE_MENU
-      /* With threaded video a restore runs on the video thread (the
-       * main thread forwards a nonblock change here), at the same time
-       * as the main thread's own menu_driver_init(): two menu inits
-       * building the settings list at once overran it. The menu is the
-       * main thread's, and the menu textures are managed, so they come
-       * through the reset without one. */
-      if (!info->is_threaded)
-         menu_driver_init(info->is_threaded);
+         /* Its textures went with the old device; a reset leaves them,
+          * managed as they are. With threaded video this runs on the
+          * video thread, beside the main thread's own menu init: two at
+          * once overran the settings list. */
+         if (!info->is_threaded)
+            menu_driver_init(info->is_threaded);
 #endif
+      }
    }
 
    if (!ret)
@@ -2684,6 +2682,30 @@ static void d3d8_set_resize(d3d8_video_t *d3d,
    d3d->vp.full_dims      = dims;
 }
 
+#ifndef _XBOX
+/* Whether the window, @dims now, is not the size its back buffer was
+ * made: Present stretches it until a reset */
+static bool d3d8_backbuffer_outgrown(d3d8_video_t *d3d, unsigned dims)
+{
+   D3DSURFACE_DESC desc;
+   LPDIRECT3DSURFACE8 surf = NULL;
+   bool ret                = false;
+
+   if (     !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || !d3d->dev
+         || !d3d8_is_windowed_enable(d3d->video_info.fullscreen)
+         || IsIconic(win32_get_window())
+         || FAILED(IDirect3DDevice8_GetBackBuffer(d3d->dev, 0,
+               D3DBACKBUFFER_TYPE_MONO, &surf))
+         || !surf)
+      return false;
+   if (SUCCEEDED(IDirect3DSurface8_GetDesc(surf, &desc)))
+      ret = (VIDEO_SCALE_PACK(desc.Width, desc.Height) != dims);
+   IDirect3DSurface8_Release(surf);
+   return ret;
+}
+#endif
+
 static bool d3d8_alive(void *data)
 {
    unsigned temp_dims  = 0;
@@ -2708,6 +2730,10 @@ static bool d3d8_alive(void *data)
    {
       d3d->should_resize = true;
       d3d8_set_resize(d3d, temp_dims);
+#ifndef _XBOX
+      if (d3d8_backbuffer_outgrown(d3d, temp_dims))
+         d3d->needs_restore = true;
+#endif
       d3d8_restore(d3d);
    }
 
@@ -4621,7 +4647,11 @@ static void d3d8_set_video_mode(void *data,
       bool fullscreen)
 {
 #ifndef _XBOX
-   win32_show_cursor(data, !fullscreen);
+   d3d8_video_t *d3d = (d3d8_video_t*)data;
+   if (!win32_window_set_fullscreen(dims, fullscreen))
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+   else
+      d3d->video_info.fullscreen = fullscreen;
 #endif
 }
 
@@ -4632,6 +4662,10 @@ static uint32_t d3d8_get_flags(void *data)
    d3d8_video_t *d3d          = (d3d8_video_t*)data;
 #endif
 
+#ifndef _XBOX
+   if (win32_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#endif
    BIT32_SET(flags, GFX_CTX_FLAGS_BLACK_FRAME_INSERTION);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
 #ifdef D3D8_VIEWS

@@ -3771,7 +3771,10 @@ static void gdi_set_texture_frame(void *data,
 static void gdi_set_video_mode(void *data, unsigned dims,
       bool fullscreen)
 {
-   gfx_ctx_gdi_set_video_mode(dims, fullscreen);
+   if (!win32_window_set_fullscreen(dims, fullscreen))
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+   else
+      win32_show_cursor(NULL, !fullscreen);
 }
 
 /* Source pixels arrive in BGRA byte order (PNG -> ARGB32 little-
@@ -3928,6 +3931,10 @@ static uint32_t gdi_get_flags(void *data)
 {
    uint32_t flags = 0;
    gdi_t *gdi     = (gdi_t*)data;
+   /* a borderless fullscreen toggle restyles the window; see
+    * gdi_set_video_mode() */
+   if (win32_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
    if (gdi && retro_atomic_load_acquire_int(&gdi->views.allowed))
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
    if (gdi && retro_atomic_load_acquire_int(&gdi->views.fallback))
