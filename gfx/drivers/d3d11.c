@@ -4403,6 +4403,8 @@ static bool d3d11_shader_load_begin(void *data,
 /* The last holder frees what the passes made: the load's, or a build
  * still running when the load ended. */
 
+/* False, and nothing in @sem, if the pass can't: the viewer draws with the
+ * pass's own then, as where a stage does not compile. */
 static bool d3d11_process_viewer(struct video_shader *preset, unsigned i,
       unsigned model, semantics_map_t *map, float *rows, pass_semantics_t *sem)
 {
@@ -4410,7 +4412,11 @@ static bool d3d11_process_viewer(struct video_shader *preset, unsigned i,
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR0] = rows;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR1] = rows + 4;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR2] = rows + 8;
-   return slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem);
+   if (slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem))
+      return true;
+   RARCH_WARN("[D3D11] Pass %u can't convert a viewer's HDR picture.\n", i);
+   d3d11_semantics_free(sem);
+   return false;
 }
 
 /* A pass's two stages in @out, compiled or taken from @codes, and the
@@ -4448,8 +4454,10 @@ static bool d3d11_pass_stages(D3D11Device device, d3d_pass_codes_t *codes,
 }
 
 /* The stages of a pass that reads the frame, for a viewer's; a vertex
- * stage no different from the pass's own, @same_vs, is that one. */
-static bool d3d11_compile_viewer(D3D11Device device,
+ * stage no different from the pass's own, @same_vs, is that one. None are
+ * left if one fails: the viewer draws with the pass's own, and an HDR
+ * picture without the preset (d3d11_viewer_built()). */
+static void d3d11_compile_viewer(D3D11Device device,
       d3d_pass_codes_t *codes, const char *vs,
       const char *ps, const char *path, d3d11_shader_t *out,
       d3d11_shader_t *original, bool same_vs,
@@ -4463,8 +4471,12 @@ static bool d3d11_compile_viewer(D3D11Device device,
    out->layout = original->layout;
    if (out->layout)
       out->layout->lpVtbl->AddRef(out->layout);
-   return d3d11_pass_stages(device, codes, out->vs ? NULL : vs, ps, path,
-         out, hint);
+   if (!d3d11_pass_stages(device, codes, out->vs ? NULL : vs, ps, path,
+         out, hint))
+   {
+      d3d11_release_shader(out);
+      memset(out, 0, sizeof(*out));
+   }
 }
 
 static void d3d11_deferred_state_unref(d3d11_deferred_state_t *ds)
@@ -4543,12 +4555,12 @@ static void d3d11_deferred_build_pass(D3D11Device device,
    d3d11_pass_stages(device, &ds->codes, p->vs_src, p->ps_src, p->path,
          &p->shader, ds->feat_level_hint);
 
-   if (p->viewer_vs_src && !d3d11_compile_viewer(device, &ds->codes,
+   if (p->viewer_vs_src)
+      d3d11_compile_viewer(device, &ds->codes,
             p->viewer_vs_src, p->viewer_ps_src, p->path,
             &p->viewer_shader, &p->shader,
             p->vs_src && !strcmp(p->viewer_vs_src, p->vs_src),
-            ds->feat_level_hint))
-      retro_atomic_store_release_int(&ds->failed, 1);
+            ds->feat_level_hint);
    free(p->viewer_vs_src);
    free(p->viewer_ps_src);
    p->viewer_vs_src = p->viewer_ps_src = NULL;
@@ -4963,17 +4975,11 @@ static bool d3d11_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
-         if (ds->viewer_colour && ds->passes[i].semantics.reads_frame)
+         if (     ds->viewer_colour && ds->passes[i].semantics.reads_frame
+               && d3d11_process_viewer(ds->shader_preset, i, ds->shader_model,
+                  &semantics_map, c->pass[i].viewer_colour_rows,
+                  &ds->passes[i].viewer_semantics))
          {
-            if (!d3d11_process_viewer(ds->shader_preset, i, ds->shader_model,
-                     &semantics_map, c->pass[i].viewer_colour_rows,
-                     &ds->passes[i].viewer_semantics))
-            {
-               d3d11_deferred_state_free(ds);
-               deferred->state = SHADER_LOAD_FAILED;
-               deferred->driver_data = NULL;
-               return false;
-            }
             ds->passes[i].viewer_vs_src = ds->shader_preset->pass[i].source.string.vertex;
             ds->passes[i].viewer_ps_src = ds->shader_preset->pass[i].source.string.fragment;
             ds->shader_preset->pass[i].source.string.vertex = NULL;
@@ -5206,13 +5212,12 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
 
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
    if (     (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
-         && d3d11->chain.pass[i].semantics.reads_frame)
-   {
-      bool built;
-      if (!d3d11_process_viewer(d3d11->chain.shader_preset, i, shader_model,
+         && d3d11->chain.pass[i].semantics.reads_frame
+         && d3d11_process_viewer(d3d11->chain.shader_preset, i, shader_model,
                &semantics_map, d3d11->chain.pass[i].viewer_colour_rows,
-               &d3d11->chain.pass[i].viewer_semantics)) return false;
-      built = d3d11_compile_viewer(d3d11->device, codes,
+               &d3d11->chain.pass[i].viewer_semantics))
+   {
+      d3d11_compile_viewer(d3d11->device, codes,
             d3d11->chain.shader_preset->pass[i].source.string.vertex,
             d3d11->chain.shader_preset->pass[i].source.string.fragment,
             d3d11->chain.shader_preset->pass[i].source.path,
@@ -5222,7 +5227,6 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
       free(d3d11->chain.shader_preset->pass[i].source.string.fragment);
       d3d11->chain.shader_preset->pass[i].source.string.vertex = NULL;
       d3d11->chain.shader_preset->pass[i].source.string.fragment = NULL;
-      if (!built) return false;
    }
 #endif
 

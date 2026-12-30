@@ -5892,14 +5892,25 @@ static bool d3d12_shader_load_begin(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* False, and nothing in @sem, if the pass can't: the viewer draws with the
+ * pass's own then, and an HDR picture without the preset
+ * (d3d12_viewer_built()), as where its pipeline can't be made. */
 static bool d3d12_process_viewer(struct video_shader *preset, unsigned i,
       semantics_map_t *map, float *rows, pass_semantics_t *sem)
 {
+   unsigned j;
    map->viewer_colour = true;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR0] = rows;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR1] = rows + 4;
    map->uniforms[SLANG_SEMANTIC_VIEWER_COLOUR2] = rows + 8;
-   return slang_process(preset, i, RARCH_SHADER_HLSL, 50, map, sem);
+   if (slang_process(preset, i, RARCH_SHADER_HLSL, 50, map, sem))
+      return true;
+   RARCH_WARN("[D3D12] Pass %u can't convert a viewer's HDR picture.\n", i);
+   free(sem->textures);
+   for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+      free(sem->cbuffers[j].uniforms);
+   memset(sem, 0, sizeof(*sem));
+   return false;
 }
 
 /* A pass's pipeline into @format, its two stages compiled or taken from
@@ -6030,10 +6041,10 @@ static void d3d12_deferred_build_pass(D3D12Device device,
          p->path, p->semantics.format, &p->pipe,
          p->last ? &p->alpha_pipe : NULL);
 
-   if (p->viewer_vs_src && !d3d12_pass_pipeline(device, root, &ds->codes,
+   if (p->viewer_vs_src)
+      d3d12_pass_pipeline(device, root, &ds->codes,
             p->viewer_vs_src, p->viewer_ps_src, p->path,
-            p->viewer_semantics.format, &p->viewer_pipe, NULL))
-      retro_atomic_store_release_int(&ds->failed, 1);
+            p->viewer_semantics.format, &p->viewer_pipe, NULL);
    free(p->viewer_vs_src);
    free(p->viewer_ps_src);
    p->viewer_vs_src = p->viewer_ps_src = NULL;
@@ -6352,17 +6363,11 @@ static bool d3d12_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
-         if (ds->viewer_colour && ds->passes[i].semantics.reads_frame)
+         if (     ds->viewer_colour && ds->passes[i].semantics.reads_frame
+               && d3d12_process_viewer(ds->shader_preset, i, &semantics_map,
+                  d3d12->filter.pass[i].viewer_colour_rows,
+                  &ds->passes[i].viewer_semantics))
          {
-            if (!d3d12_process_viewer(ds->shader_preset, i, &semantics_map,
-                     d3d12->filter.pass[i].viewer_colour_rows,
-                     &ds->passes[i].viewer_semantics))
-            {
-               d3d12_deferred_state_free(d3d12, ds);
-               deferred->state = SHADER_LOAD_FAILED;
-               deferred->driver_data = NULL;
-               return false;
-            }
             ds->passes[i].viewer_vs_src = ds->shader_preset->pass[i].source.string.vertex;
             ds->passes[i].viewer_ps_src = ds->shader_preset->pass[i].source.string.fragment;
             ds->shader_preset->pass[i].source.string.vertex = NULL;
@@ -6683,13 +6688,12 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
       if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
-            && d3d12->filter.pass[i].semantics.reads_frame)
-      {
-         bool built;
-         if (!d3d12_process_viewer(d3d12->filter.shader_preset, i,
+            && d3d12->filter.pass[i].semantics.reads_frame
+            && d3d12_process_viewer(d3d12->filter.shader_preset, i,
                   &semantics_map, d3d12->filter.pass[i].viewer_colour_rows,
-                  &d3d12->filter.pass[i].viewer_semantics)) goto error;
-         built = d3d12_pass_pipeline(d3d12->device,
+                  &d3d12->filter.pass[i].viewer_semantics))
+      {
+         d3d12_pass_pipeline(d3d12->device,
                d3d12->desc.sl_rootSignature, &codes,
                d3d12->filter.shader_preset->pass[i].source.string.vertex,
                d3d12->filter.shader_preset->pass[i].source.string.fragment,
@@ -6700,7 +6704,6 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          free(d3d12->filter.shader_preset->pass[i].source.string.fragment);
          d3d12->filter.shader_preset->pass[i].source.string.vertex = NULL;
          d3d12->filter.shader_preset->pass[i].source.string.fragment = NULL;
-         if (!built) goto error;
       }
 #endif
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
