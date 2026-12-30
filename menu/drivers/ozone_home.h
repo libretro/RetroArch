@@ -28,7 +28,8 @@ static const struct
    { OZONE_SHAPE_PLAYLIST, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, 0x368DE8 },
    { OZONE_SHAPE_CARD, MSG_UNKNOWN, 0 },
    { OZONE_SHAPE_GRID_FILTER, MENU_ENUM_LABEL_VALUE_FILTER, 0 },
-   { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 }
+   { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 },
+   { OZONE_SHAPE_RENAME, MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME, 0x53B7B0 }
 };
 
 /* The owning slot alone uploads and frees the mask. */
@@ -221,6 +222,7 @@ static void ozone_home_clear(ozone_home_t *h)
    h->return_count = h->return_depth = 0;
    h->grid_game_running = false;
    h->context.count = 0;
+   h->context.editing = false;
    h->dock_press_time = 0;
    if (h->collection)
       ozone_home_leave_collection(h);
@@ -388,6 +390,103 @@ static void ozone_home_return(ozone_handle_t *ozone)
    ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
 }
 
+/* The position in this table is the saved key, independent of which
+ * features this build includes. Digits follow the adaptive defaults,
+ * upper/lower case letters explicitly show/hide a shortcut. */
+static const enum ozone_home_id ozone_home_shortcut_ids[OZONE_HOME_SHORTCUTS] = {
+   OZ_HOME_LOAD, OZ_HOME_LIBRARY, OZ_HOME_HISTORY, OZ_HOME_FAVORITES,
+   OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_MENU, OZ_HOME_QUIT
+};
+
+static void ozone_home_apply_dock(ozone_home_t *h, bool kiosk)
+{
+   unsigned i;
+   h->shortcuts = 0;
+   for (i = 0; i < OZONE_HOME_SHORTCUTS; i++)
+   {
+      const ozone_home_shortcut_t *s = &h->shortcuts_order[i];
+      if (s->visible)
+         ozone_home_add(h, true, s->id, s->index < 0 ? INT_MAX : s->index, NULL);
+   }
+   if (!kiosk)
+      ozone_home_add(h, true, OZ_HOME_EDIT, 0, NULL);
+   h->button = MIN(h->button, h->shortcuts - 1);
+}
+
+static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows,
+      const settings_t *settings, bool games, bool recent)
+{
+   ozone_home_t *h = &ozone->home;
+   bool kiosk = settings->bools.kiosk_mode_enable;
+   const char *order = kiosk ? "" : settings->arrays.ozone_home_shortcuts;
+   unsigned used = 0, next = 0, count = 0;
+   /* -1 means the native action is available without a classic row.
+    * -2 excludes unavailable or restricted items from the editor. */
+   /* Ignore unknown and duplicate keys, then append missing defaults. */
+   while (count < OZONE_HOME_SHORTCUTS)
+   {
+      char key = *order ? *order++ : (char)('0' + next++);
+      unsigned slot = menu_home_slot(key);
+      ozone_home_shortcut_t *s;
+      if (slot >= OZONE_HOME_SHORTCUTS || (used & (1u << slot)))
+         continue;
+      used |= 1u << slot;
+      s = &h->shortcuts_order[count++];
+      s->id = ozone_home_shortcut_ids[slot];
+      s->key = key;
+      s->visible = true;
+      s->index = 0;
+      switch (s->id)
+      {
+         case OZ_HOME_LOAD:
+            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
+            s->visible = games && s->index >= 0;
+            break;
+         case OZ_HOME_LIBRARY:
+            s->visible = recent || ozone->horizontal_list.size;
+            break;
+         case OZ_HOME_HISTORY:
+            s->index = settings->bools.history_list_enable
+                  ? ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) : -2;
+            s->visible = !recent;
+            break;
+         case OZ_HOME_FAVORITES:
+            s->visible = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_FAVORITES) >= 0;
+            break;
+         case OZ_HOME_NETPLAY:
+#ifdef HAVE_NETWORKING
+            s->index = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_NETPLAY);
+#else
+            s->index = -2;
+#endif
+            break;
+         case OZ_HOME_UPDATE:
+#if defined(HAVE_NETWORKING) && defined(HAVE_ONLINE_UPDATER)
+            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_ONLINE_UPDATER);
+#else
+            s->index = -2;
+#endif
+            break;
+         case OZ_HOME_SETTINGS:
+            s->visible = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_SETTINGS) >= 0;
+            if (!s->visible && !string_is_empty(settings->paths.menu_content_show_settings_password))
+               s->index = -2;
+            break;
+         case OZ_HOME_QUIT:
+            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_QUIT_RETROARCH);
+            break;
+         default:
+            break;
+      }
+      if (s->index < 0)
+         s->visible = false;
+      s->default_visible = s->visible;
+      if (key >= 'A' && s->index != -2)
+         s->visible = key < 'a';
+   }
+   ozone_home_apply_dock(h, kiosk);
+}
+
 static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings)
 {
@@ -416,35 +515,20 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
       ozone_home_add(h, false, OZ_HOME_RECENT, (int)i,
             string_is_empty(e->label) ? path_basename(e->path) : e->label);
    }
+   ozone_home_build_dock(ozone, rows, settings, h->count != 0, n != 0);
    if (!h->count)
    {
       ozone_home_add(h, false, OZ_HOME_LOAD, load, NULL);
       ozone_home_add(h, false, OZ_HOME_CORE, ozone_home_row(rows, MENU_ENUM_LABEL_CORE_LIST), NULL);
       ozone_home_add(h, false, OZ_HOME_IMPORT, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_ADD), NULL);
    }
-   else
-      ozone_home_add(h, true, OZ_HOME_LOAD, load, NULL);
    if (n || ozone->horizontal_list.size)
       ozone_home_add(h, false, OZ_HOME_GRID, 0, NULL);
    else
       ozone_home_add(h, false, OZ_HOME_LIBRARY, library, NULL);
    if (!h->count)
       ozone_home_add(h, false, OZ_HOME_MENU, 0, NULL);
-   if (n || ozone->horizontal_list.size)
-      ozone_home_add(h, true, OZ_HOME_LIBRARY,
-            ozone->horizontal_list.size ? 0 : library, NULL);
-   if (!n)
-      ozone_home_add(h, true, OZ_HOME_HISTORY, history, NULL);
-   ozone_home_add(h, true, OZ_HOME_FAVORITES, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_FAVORITES), NULL);
-#ifdef HAVE_NETWORKING
-   ozone_home_add(h, true, OZ_HOME_NETPLAY, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_NETPLAY), NULL);
-#endif
-   ozone_home_add(h, true, OZ_HOME_UPDATE, ozone_home_row(rows, MENU_ENUM_LABEL_ONLINE_UPDATER), NULL);
-   ozone_home_add(h, true, OZ_HOME_SETTINGS, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_SETTINGS), NULL);
-   ozone_home_add(h, true, OZ_HOME_MENU, 0, NULL);
-   ozone_home_add(h, true, OZ_HOME_QUIT, ozone_home_row(rows, MENU_ENUM_LABEL_QUIT_RETROARCH), NULL);
    h->tile = MIN(h->tile, h->count - 1);
-   h->button = MIN(h->button, h->shortcuts - 1);
    h->last_time = 0;
 }
 
@@ -908,6 +992,110 @@ static const char *ozone_home_playlist_file(ozone_handle_t *ozone, unsigned hit)
    return file;
 }
 
+static bool ozone_home_edit(ozone_handle_t *ozone, unsigned button)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_context_t *p = &h->context;
+   unsigned i;
+   if (h->grid || button >= h->shortcuts || config_get_ptr()->bools.kiosk_mode_enable)
+      return false;
+   memset(p, 0, sizeof(*p));
+   p->editing = true;
+   p->opened = menu_driver_get_current_time();
+   p->pointer = ozone->pointer.pos;
+   p->press = h->press = -1;
+   h->lower = true;
+   h->button = button;
+   for (i = 0; i < OZONE_HOME_SHORTCUTS; i++)
+   {
+      if (h->shortcuts_order[i].index == -2)
+         continue;
+      if (h->shortcuts_order[i].id == h->dock[button].id)
+         p->selection = p->count;
+      p->items[p->count++] = i;
+   }
+   p->shortcuts = p->count;
+#ifdef HAVE_HOME_PLACEMENT
+   p->count++; /* Advanced Edit */
+#endif
+   p->count += 2; /* Reset and Back */
+   return true;
+}
+
+static void ozone_home_edit_input(ozone_handle_t *ozone, enum menu_action action)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_context_t *p = &h->context;
+   settings_t *settings = config_get_ptr();
+   char *order = settings->arrays.ozone_home_shortcuts;
+   unsigned i, row = p->selection;
+   if (settings->bools.kiosk_mode_enable || action == MENU_ACTION_CANCEL
+         || action == MENU_ACTION_SCAN || (action == MENU_ACTION_OK && row == p->count - 1))
+   {
+      p->editing = false;
+      p->count = 0;
+      h->active = false;
+      return;
+   }
+#ifdef HAVE_HOME_PLACEMENT
+   if (row == p->shortcuts && action == MENU_ACTION_OK)
+   {
+      menu_home_card_t cards[MENU_HOME_SHORTCUTS];
+      char keys[MENU_HOME_SHORTCUTS];
+      for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
+      {
+         const ozone_home_shortcut_t *s = &h->shortcuts_order[i];
+         menu_home_card_t *card = &cards[menu_home_slot(s->key)];
+         keys[i] = s->key;
+         card->label = s->index == -2 ? MSG_UNKNOWN : ozone_home_style[s->id].label;
+         card->color = ozone_home_style[s->id].color;
+         card->visible = s->default_visible;
+      }
+      p->editing = false;
+      p->count = 0;
+      h->editing_canvas = true;
+      menu_home_placement_open(cards, keys);
+      return;
+   }
+#endif
+   if (row == p->count - 2 && action == MENU_ACTION_OK)
+   {
+      *order = '\0';
+      ozone_home_build(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0), settings);
+   }
+   else if (row < p->shortcuts)
+   {
+      ozone_home_shortcut_t *s = &h->shortcuts_order[p->items[row]];
+      if (action == MENU_ACTION_OK)
+      {
+         i = menu_home_slot(s->key);
+         s->visible = !s->visible;
+         s->key = (char)((s->visible ? 'A' : 'a') + i);
+      }
+      else if ((action == MENU_ACTION_LEFT && row)
+            || (action == MENU_ACTION_RIGHT && row + 1 < p->shortcuts))
+      {
+         ozone_home_shortcut_t temp = *s;
+         ozone_home_shortcut_t *other;
+         p->selection = action == MENU_ACTION_LEFT ? row - 1 : row + 1;
+         other = &h->shortcuts_order[p->items[p->selection]];
+         *s = *other;
+         *other = temp;
+      }
+      else
+         return;
+      for (i = 0; i < OZONE_HOME_SHORTCUTS; i++)
+         order[i] = h->shortcuts_order[i].key;
+      order[i] = '\0';
+      ozone_home_apply_dock(h, false);
+   }
+   else
+      return;
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   h->button = h->shortcuts - 1;
+   ozone_home_layout(ozone, ozone->last_dims);
+}
+
 static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
       const settings_t *settings)
 {
@@ -915,6 +1103,8 @@ static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
    ozone_home_context_t *p = &h->context;
    const char *file = ozone_home_playlist_file(ozone, (unsigned)hit);
    bool resume;
+   if (!h->grid && hit >= 0 && (unsigned)hit >= h->count)
+      return ozone_home_edit(ozone, (unsigned)hit - h->count);
    if (hit < 0 || (unsigned)hit >= h->count || h->browser.popup)
       return false;
    resume = h->tiles[hit].id == OZ_HOME_RESUME;
@@ -969,6 +1159,14 @@ static int ozone_home_context_hit(const ozone_home_context_t *p, int x, int y)
    return (y - p->top) / p->row;
 }
 
+static int ozone_home_edit_arrow(const ozone_home_context_t *p, int x)
+{
+   if (!p->editing || x < p->arrows || p->press < 0
+         || (unsigned)p->press >= p->shortcuts)
+      return 0;
+   return x < p->arrows + p->row ? -1 : 1;
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -998,6 +1196,13 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       h->active = false;
       ozone_home_clear(h);
       return;
+   }
+   if (h->editing_canvas)
+   {
+      if (menu_grid_captures_pointer())
+         return;
+      h->editing_canvas = false;
+      initial = true;
    }
    if (h->context.count)
    {
@@ -1077,8 +1282,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
             pl = NULL;
          else
          {
-            b->pending_favorites = false;
             ozone_grid_choices(ozone, pl);
+            b->pending_favorites = false;
             for (i = 0; i < b->choice_count; i++)
                if (b->choices[i].kind == OZ_FILTER_FAVORITES)
                {
@@ -1473,6 +1678,43 @@ static void ozone_home_fade_out(ozone_home_t *h)
    h->settings_fading_out = true;
 }
 
+/* Bind a Home-only shortcut without adding a row to the classic menu. */
+static int ozone_home_shortcut_action(enum ozone_home_id id)
+{
+   menu_file_list_cbs_t cbs = {0};
+   const char *label;
+   size_t index = menu_state_get_ptr()->selection_ptr;
+   if (config_get_ptr()->bools.kiosk_mode_enable)
+      return 0;
+   switch (id)
+   {
+      case OZ_HOME_LOAD:
+         cbs.enum_idx = MENU_ENUM_LABEL_LOAD_CONTENT_LIST;
+         break;
+      case OZ_HOME_HISTORY:
+         cbs.enum_idx = MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY;
+         break;
+#ifdef HAVE_NETWORKING
+      case OZ_HOME_NETPLAY:
+         cbs.enum_idx = MENU_ENUM_LABEL_NETPLAY;
+         break;
+#endif
+      case OZ_HOME_UPDATE:
+         cbs.enum_idx = MENU_ENUM_LABEL_ONLINE_UPDATER;
+         break;
+      case OZ_HOME_QUIT:
+         cbs.enum_idx = MENU_ENUM_LABEL_QUIT_RETROARCH;
+         break;
+      default:
+         return 0;
+   }
+   label = msg_hash_to_str((enum msg_hash_enums)cbs.enum_idx);
+   if (menu_cbs_init_bind_ok(&cbs, "", label, MENU_SETTING_ACTION, index, "", 0) == 0
+         && cbs.action_ok)
+      return cbs.action_ok("", label, MENU_SETTING_ACTION, index, 0);
+   return 0;
+}
+
 static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums action)
 {
    ozone_home_t *h = &ozone->home;
@@ -1568,6 +1810,8 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
       h->grid = false;
       h->tile = h->saved_tile;
    }
+   if (row == INT_MAX)
+      return ozone_home_shortcut_action(id);
    switch (id)
    {
       case OZ_HOME_MENU:
@@ -1628,6 +1872,11 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
+   if (h->lower && h->button < h->shortcuts && h->dock[h->button].id == OZ_HOME_EDIT)
+   {
+      ozone_home_edit(ozone, h->button);
+      return 0;
+   }
    if (!h->lower || h->grid || ozone->reduce_motion || options)
       return ozone_home_activate_now(ozone, options ? MSG_UNKNOWN : MENU_ENUM_LABEL_RUN);
    if (!h->active || h->button >= h->shortcuts || !ozone_home_root(ozone))
@@ -1775,6 +2024,8 @@ static int ozone_home_context_input(ozone_handle_t *ozone, enum menu_action acti
       p->selection = p->selection ? p->selection - 1 : p->count - 1;
    else if (action == MENU_ACTION_DOWN)
       p->selection = (p->selection + 1) % p->count;
+   else if (p->editing)
+      ozone_home_edit_input(ozone, action);
    else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SCAN)
       p->count = 0;
    else if (action == MENU_ACTION_OK)
@@ -1813,6 +2064,11 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
                VIDEO_POS_X(hw->pos), VIDEO_POS_Y(hw->pos)), settings);
          return 0;
       }
+   }
+   if (action == MENU_ACTION_SCAN && h->lower && !h->grid)
+   {
+      ozone_home_edit(ozone, h->button);
+      return 0;
    }
    if (action == MENU_ACTION_SCAN && !h->lower && !h->browser.focus
          && ozone_home_context_open(ozone, (int)h->tile, settings))
@@ -2418,13 +2674,51 @@ static void ozone_home_draw_context(ozone_handle_t *ozone,
    gfx_display_draw_quad(disp, userdata, dims, 0, 0, dims, dims, shade, NULL);
    gfx_display_draw_quad(disp, userdata, dims, p->x, 0,
          VIDEO_SCALE_PACK(width, height), dims, panel, NULL);
-   ozone_home_text_aligned(ozone, dims, h->tiles[h->tile].label,
-         x, p->row, text_width, 0xffffffff, true, true);
+   if (p->editing)
+   {
+      p->arrows = p->x + width - 2 * p->row - pad;
+      ozone_home_text_aligned(ozone, dims, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME),
+            x, p->row / 2, text_width, 0xffffffff, true, true);
+      ozone_home_text_aligned(ozone, dims, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HINT),
+            x, p->row * 3 / 2, text_width, 0xccccccff, false, true);
+   }
+   else
+      ozone_home_text_aligned(ozone, dims, h->tiles[h->tile].label,
+            x, p->row, text_width, 0xffffffff, true, true);
    for (i = 0; i < p->count; i++)
    {
       unsigned id = p->items[i];
-      uintptr_t texture = GFX_SURFACE_HANDLE(ozone->icons_textures[ozone_home_commands[id].icon]);
       int y = p->top + (int)i * p->row;
+      uintptr_t texture;
+      enum msg_hash_enums label;
+      bool shortcut = p->editing && i < p->shortcuts;
+      unsigned icon_id;
+      if (shortcut)
+      {
+         const ozone_home_shortcut_t *s = &h->shortcuts_order[id];
+         label = ozone_home_style[s->id].label;
+         icon_id = s->visible ? OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK
+                              : OZONE_ENTRIES_ICONS_TEXTURE_CLOSE;
+      }
+#ifdef HAVE_HOME_PLACEMENT
+      else if (p->editing && i == p->shortcuts)
+      {
+         label = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+         icon_id = OZONE_ENTRIES_ICONS_TEXTURE_RENAME;
+      }
+#endif
+      else if (p->editing)
+      {
+         label = i + 1 == p->count ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK : MSG_RESET;
+         icon_id = i + 1 == p->count ? OZONE_ENTRIES_ICONS_TEXTURE_UNDO
+                                     : OZONE_ENTRIES_ICONS_TEXTURE_RELOAD;
+      }
+      else
+      {
+         label = ozone_home_commands[id].label;
+         icon_id = ozone_home_commands[id].icon;
+      }
+      texture = GFX_SURFACE_HANDLE(ozone->icons_textures[icon_id]);
       if (i == p->selection)
       {
          gfx_display_draw_quad(disp, userdata, dims, p->x, y,
@@ -2441,11 +2735,24 @@ static void ozone_home_draw_context(ozone_handle_t *ozone,
          gfx_display_blend_end(disp->dispctx, userdata);
       }
       ozone_home_text_aligned(ozone, dims,
-            msg_hash_to_str(ozone_home_commands[id].label),
-            x + icon + pad, y + p->row / 2, text_width - icon - pad,
-            (id == OZ_LIST_DELETE || id == OZ_LIST_CONFIRM)
+            msg_hash_to_str(label),
+            x + icon + pad, y + p->row / 2,
+            MAX(1, text_width - icon - pad - (shortcut ? 2 * p->row : 0)),
+            shortcut && !h->shortcuts_order[id].visible ? 0xaaaaaaff :
+            !p->editing && (id == OZ_LIST_DELETE || id == OZ_LIST_CONFIRM)
                ? 0xff8888ff : 0xffffffff, true, true);
+      if (shortcut)
+      {
+         if (i)
+            ozone_home_text(ozone, dims, "<", p->arrows + p->row / 2,
+                  y + p->row / 2, p->row, 0xffffffff, true);
+         if (i + 1 < p->shortcuts)
+            ozone_home_text(ozone, dims, ">", p->arrows + p->row * 3 / 2,
+                  y + p->row / 2, p->row, 0xffffffff, true);
+      }
    }
+   if (p->editing)
+      font_flush(dims, &ozone->fonts.footer);
    font_flush(dims, &ozone->fonts.entries_label);
 }
 

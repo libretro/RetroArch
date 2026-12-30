@@ -1,3 +1,4 @@
+#define HAVE_HOME_PLACEMENT 1
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3346,6 +3347,42 @@ static void widget_action(enum menu_action action, int x, int y, bool down)
    widget_placement_input(&test_menu, action, VIDEO_SCALE_PACK(640, 480), 0);
 }
 
+static void home_edits(void)
+{
+   menu_home_card_t cards[MENU_HOME_SHORTCUTS];
+   unsigned i;
+   memset(cards, 0, sizeof(cards));
+   for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
+   {
+      cards[i].label = MENU_ENUM_LABEL_VALUE_SETTINGS_TAB;
+      cards[i].visible = true;
+   }
+   test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   test_settings.arrays.ozone_home_shortcuts[0] = '\0';
+   menu_home_placement_open(cards, "012345678");
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 80, 120, true);
+   widget_action(MENU_ACTION_NOOP, 500, 120, true);
+   widget_action(MENU_ACTION_NOOP, 500, 120, false);
+   CHECK(!strcmp(home_order, "120345678") && widget_cursor == 1);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(!strcmp(home_order, "012345678"));
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   CHECK(!strcmp(home_order, "120345678"));
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(!test_settings.arrays.ozone_home_shortcuts[0]);
+   menu_home_placement_open(cards, "012345678");
+   widget_action(MENU_ACTION_SCAN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_SCAN, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 590, 12, true);
+   widget_action(MENU_ACTION_NOOP, 590, 12, false);
+   CHECK(!strcmp(test_settings.arrays.ozone_home_shortcuts, "1a2345678"));
+   color_grid.closing = false;
+   settings_redraw = false;
+}
+
 static void widget_edits(void)
 {
    unsigned i;
@@ -3882,6 +3919,7 @@ int main(void)
    edit_dynamic_shortcuts();
    media_edit_free();
    edit_history();
+   home_edits();
    widget_edits();
    edit_layout();
    short_movie_time();

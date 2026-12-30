@@ -1486,6 +1486,7 @@ typedef struct settings
       char cloud_sync_driver[32];
       char menu_driver[32];
       char menu_ozone_color_theme[32];
+      char ozone_home_shortcuts[32];
       char cheevos_username[32];
       char cheevos_token[32];
       char cheevos_leaderboards_enable[32];

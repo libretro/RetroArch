@@ -3,14 +3,15 @@
 #define OZONE_HOME_RECENT 12
 /* Allow partial rows at both edges during a swipe. */
 #define OZONE_HOME_PAGE 80
-#define OZONE_HOME_DOCK 9
+#define OZONE_HOME_SHORTCUTS MENU_HOME_SHORTCUTS
+#define OZONE_HOME_DOCK (OZONE_HOME_SHORTCUTS + 1)
 enum ozone_home_id
 {
    OZ_HOME_RECENT, OZ_HOME_RESUME, OZ_HOME_LOAD, OZ_HOME_CORE,
    OZ_HOME_IMPORT, OZ_HOME_LIBRARY, OZ_HOME_FAVORITES, OZ_HOME_HISTORY,
    OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_QUIT,
    OZ_HOME_MENU, OZ_HOME_CIRCLE, OZ_HOME_BACK, OZ_HOME_GRID, OZ_HOME_COLLECTION,
-   OZ_HOME_CARD, OZ_HOME_FILTER, OZ_HOME_SORT, OZ_HOME_COUNT
+   OZ_HOME_CARD, OZ_HOME_FILTER, OZ_HOME_SORT, OZ_HOME_EDIT, OZ_HOME_COUNT
 };
 
 typedef struct ozone_home_item
@@ -76,13 +77,25 @@ typedef struct ozone_settings_panes
 typedef struct ozone_home_context
 {
    retro_time_t opened;
-   unsigned items[7], count, selection, pointer;
+   unsigned items[OZONE_HOME_SHORTCUTS + 3], count, selection, pointer;
+   unsigned shortcuts;
+   int arrows, pressed_arrow;
+   bool editing;
    char playlist[NAME_MAX_LENGTH];
    int x, top, row, press;
 } ozone_home_context_t;
 
+typedef struct ozone_home_shortcut
+{
+   enum ozone_home_id id;
+   int index;
+   char key;
+   bool visible, default_visible;
+} ozone_home_shortcut_t;
+
 typedef struct ozone_home
 {
+   ozone_home_shortcut_t shortcuts_order[OZONE_HOME_SHORTCUTS];
    ozone_home_item_t tiles[OZONE_HOME_PAGE];
    ozone_home_item_t dock[OZONE_HOME_DOCK];
    gfx_surface_t *icons[OZ_HOME_COUNT];
@@ -99,7 +112,7 @@ typedef struct ozone_home
    enum msg_hash_enums pending_action;
    ozone_home_context_t context;
    unsigned page_start, total, page_size, saved_tile;
-   bool grid;
+   bool grid, editing_canvas;
    ozone_settings_panes_t panes;
    ozone_grid_t browser;
    ozone_grid_t parent;

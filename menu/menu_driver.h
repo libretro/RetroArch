@@ -1089,6 +1089,26 @@ static INLINE bool menu_pad_binding(void) { return false; }
 bool menu_grid_open(unsigned *draft);
 unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
+
+#define MENU_HOME_SHORTCUTS 9
+static INLINE unsigned menu_home_slot(char key)
+{
+   return key >= 'a' ? key - 'a' : key >= 'A' ? key - 'A' : key - '0';
+}
+
+#if defined(HAVE_OZONE) && defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS) && !defined(HAVE_HOME_PLACEMENT)
+#define HAVE_HOME_PLACEMENT 1
+#endif
+#ifdef HAVE_HOME_PLACEMENT
+typedef struct menu_home_card
+{
+   enum msg_hash_enums label;
+   unsigned color;
+   bool visible;
+} menu_home_card_t;
+
+void menu_home_placement_open(const menu_home_card_t *cards, const char *order);
+#endif
 bool menu_core_grid_selection_visible(void);
 bool menu_settings_take_redraw(void);
 void menu_picker_tracks_clear(void);

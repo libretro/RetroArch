@@ -62,7 +62,8 @@ static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
       choices[n].kind = OZ_FILTER_HISTORY;
       choices[n++].name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_RECENT);
    }
-   if (ozone_home_tab(ozone, OZONE_SYSTEM_TAB_FAVORITES) >= 0)
+   if (ozone_home_tab(ozone, OZONE_SYSTEM_TAB_FAVORITES) >= 0
+         || ozone->home.browser.pending_favorites)
    {
       choices[n].kind = OZ_FILTER_FAVORITES;
       choices[n++].name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB);

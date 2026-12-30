@@ -32409,6 +32409,22 @@ MSG_HASH(
    "Show More"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME,
+   "Edit Home"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HINT,
+   "Select to show or hide. Use < > to move."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT,
+   "Advanced Edit"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_MOVE_HINT,
+   "Drag to move or tap to toggle. Y picks up and drops."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES,
    "All Games"
    )

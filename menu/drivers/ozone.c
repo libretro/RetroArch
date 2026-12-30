@@ -19207,6 +19207,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    {
       ozone_home_context_t *p = &ozone->home.context;
       p->press = ozone_home_context_hit(p, x, y);
+      p->pressed_arrow = ozone_home_edit_arrow(p, x);
       if (p->press >= 0)
          p->selection = (unsigned)p->press;
       return 0;
@@ -19316,6 +19317,7 @@ static int ozone_pointer_up(void *userdata,
    {
       ozone_home_context_t *p = &ozone->home.context;
       int press = p->press;
+      int arrow = ozone_home_edit_arrow(p, x);
       p->press = -1;
       if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
             && press == ozone_home_context_hit(p, x, y))
@@ -19324,8 +19326,11 @@ static int ozone_pointer_up(void *userdata,
             return ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
          if (press >= 0)
          {
+            if (arrow != p->pressed_arrow)
+               return 0;
             p->selection = (unsigned)press;
-            return ozone_home_context_input(ozone, MENU_ACTION_OK);
+            return ozone_home_context_input(ozone, arrow < 0 ? MENU_ACTION_LEFT
+                  : arrow > 0 ? MENU_ACTION_RIGHT : MENU_ACTION_OK);
          }
       }
       return 0;

@@ -3246,6 +3246,54 @@ static void check_home_dock_press(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_home_shortcuts(ozone_handle_t *ozone)
+{
+   bool init = !config_get_ptr();
+   settings_t *settings;
+   ozone_home_t *h = &ozone->home;
+   menu_rows_t rows = {0};
+   char saved[sizeof(settings->arrays.ozone_home_shortcuts)];
+   bool kiosk;
+   if (init)
+      retroarch_config_init();
+   settings = config_get_ptr();
+   kiosk = settings->bools.kiosk_mode_enable;
+   settings->bools.kiosk_mode_enable = false;
+   memcpy(saved, settings->arrays.ozone_home_shortcuts, sizeof(saved));
+   settings->arrays.ozone_home_shortcuts[0] = '\0';
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->last_dims = VIDEO_SCALE_PACK(1280, 720);
+   ozone->horizontal_list.size = 1;
+   ozone_home_build(ozone, &rows, settings);
+   CHECK(h->dock[h->shortcuts - 1].id == OZ_HOME_EDIT, "Home keeps Edit available");
+   h->active = h->lower = true;
+   ozone_home_input(ozone, MENU_ACTION_SCAN, settings);
+   CHECK(h->context.editing && h->context.selection == 1, "Y edits the selected shortcut");
+   ozone_home_context_input(ozone, MENU_ACTION_LEFT);
+   ozone_home_context_input(ozone, MENU_ACTION_OK);
+   CHECK(h->dock[0].id != OZ_HOME_LIBRARY, "hide Playlists");
+   ozone_home_context_input(ozone, MENU_ACTION_DOWN);
+   ozone_home_context_input(ozone, MENU_ACTION_OK);
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   ozone_home_build(ozone, &rows, settings);
+   CHECK(h->dock[0].id == OZ_HOME_LOAD && h->dock[0].index == INT_MAX,
+         "saved order and visibility survive without a classic Load row");
+   strlcpy(settings->arrays.ozone_home_shortcuts, "aabbcdefghi!",
+         sizeof(settings->arrays.ozone_home_shortcuts));
+   ozone_home_build(ozone, &rows, settings);
+   CHECK(h->shortcuts == 1 && h->dock[0].id == OZ_HOME_EDIT,
+         "duplicates and hiding every shortcut cannot lock out Edit");
+   settings->bools.kiosk_mode_enable = true;
+   ozone_home_build(ozone, &rows, settings);
+   CHECK(h->dock[h->shortcuts - 1].id == OZ_HOME_MENU && !ozone_home_edit(ozone, 0),
+         "kiosk ignores overrides and disables editing");
+   settings->bools.kiosk_mode_enable = kiosk;
+   memcpy(settings->arrays.ozone_home_shortcuts, saved, sizeof(saved));
+   ozone->horizontal_list.size = 0;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_game_context(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -3816,6 +3864,7 @@ int main(void)
    check_button_icons(ozone);
    check_home_return(ozone);
    check_home_dock_press(ozone);
+   check_home_shortcuts(ozone);
    check_home_game_context(ozone);
    check_home_playlist_selection(ozone);
    check_home_grid_scroll(ozone);

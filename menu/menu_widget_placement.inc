@@ -50,10 +50,17 @@ static bool widget_palette_open(void)
 /* Menu-thread history. Only availability crosses to the toolbar.
  * Keep focus and preview samples independent of persistent edits. */
 #define WIDGET_HISTORY_SIZE 32
+#ifdef HAVE_HOME_PLACEMENT
+#define WIDGET_HOME_TARGET 0xf1
+static char home_order[MENU_HOME_SHORTCUTS + 1];
+#endif
 struct widget_revision
 {
    int style;
    unsigned panel, system;
+#ifdef HAVE_HOME_PLACEMENT
+   char order[MENU_HOME_SHORTCUTS + 1];
+#endif
 };
 static struct widget_revision widget_history[WIDGET_HISTORY_SIZE];
 static unsigned widget_cursor, widget_first, widget_last;
@@ -64,10 +71,19 @@ static void widget_history_record(int draft)
 {
    struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
    struct widget_revision current;
+#ifdef HAVE_HOME_PLACEMENT
+   memcpy(current.order, home_order, sizeof(home_order));
+   if (draft == WIDGET_HOME_TARGET && !memcmp(prev->order, current.order, sizeof(home_order)))
+      return;
+#endif
    current.style = draft & 0xffffff;
    current.panel = widget_panel_rgb;
    current.system = widget_system_rgb;
-   if (prev->style == current.style && prev->panel == current.panel
+   if (
+#ifdef HAVE_HOME_PLACEMENT
+         draft != WIDGET_HOME_TARGET &&
+#endif
+         prev->style == current.style && prev->panel == current.panel
          && prev->system == current.system)
       return;
    widget_last = ++widget_cursor;
@@ -80,6 +96,9 @@ static void widget_history_record(int draft)
 static void widget_history_begin(int draft)
 {
    widget_first = widget_cursor = widget_last = 0;
+#ifdef HAVE_HOME_PLACEMENT
+   memcpy(widget_history[0].order, home_order, sizeof(home_order));
+#endif
    widget_history[0].style = draft & 0xffffff;
    widget_history[0].panel = widget_panel_rgb;
    widget_history[0].system = widget_system_rgb;
@@ -99,6 +118,10 @@ static void widget_history_step(int draft, bool redo)
    else
       widget_cursor--;
    entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_HOME_TARGET)
+      memcpy(home_order, entry->order, sizeof(home_order));
+#endif
    widget_panel_rgb = entry->panel;
    widget_system_rgb = entry->system;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_display_rgb());
@@ -107,6 +130,10 @@ static void widget_history_step(int draft, bool redo)
    retro_atomic_store_release_int(&widget_history_actions,
          (widget_cursor != widget_first ? 1 : 0) | (widget_cursor != widget_last ? 2 : 0));
 }
+
+#ifdef HAVE_HOME_PLACEMENT
+#include "menu_home_placement.inc"
+#endif
 
 /* The canvas numbers its perimeter 1..8. Achievements use two rows
  * of three, with no middle-left or middle-right anchors. */
@@ -257,6 +284,10 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    int pos = retro_atomic_load_acquire_int(&widget_anchor);
    if (!pos)
       return false;
+#ifdef HAVE_HOME_PLACEMENT
+   if (pos == WIDGET_HOME_TARGET)
+      return true;
+#endif
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
       return true;
    if ((pos & WIDGET_TARGET_MASK) == WIDGET_PLAYBACK_TARGET)
@@ -585,6 +616,14 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_HOME_TARGET)
+   {
+      home_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else
+#endif
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       int edit = retro_atomic_load_acquire_int(&media_edit_view);
@@ -648,6 +687,13 @@ static void widget_placement_input(struct menu_state *menu_st,
    int x = cell % 3, y = cell / 3;
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_HOME_TARGET)
+   {
+      home_placement_input(action, w, h, down, hw->pos);
+      return;
+   }
+#endif
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       media_placement_input(action, w, h, down, hw->pos, draft, now,
