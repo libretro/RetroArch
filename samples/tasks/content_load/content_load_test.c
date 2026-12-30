@@ -8302,6 +8302,23 @@ static void lane_blocking_state_close(bool main_deinit)
 }
 #endif
 
+/* Folders on a share that does not answer: kept as the config is read,
+ * and the content's saves are named in them, not elsewhere. */
+static void lane_share_dirs(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVEFILE), "smb://127.0.0.1/saves"),
+         "the save folder on a share was dropped: \"%s\"",
+         dir_get_ptr(RARCH_DIR_SAVEFILE));
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVESTATE), "smb://127.0.0.1/states"),
+         "the state folder on a share was dropped: \"%s\"",
+         dir_get_ptr(RARCH_DIR_SAVESTATE));
+   CHECK(string_starts_with(runloop_st->name.savefile, "smb://127.0.0.1/saves/"),
+         "the save is named off its share: \"%s\"", runloop_st->name.savefile);
+   CHECK(string_starts_with(runloop_st->name.savestate, "smb://127.0.0.1/states/"),
+         "the state is named off its share: \"%s\"", runloop_st->name.savestate);
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -8345,7 +8362,9 @@ int main(int argc, char *argv[])
          fprintf(cfg, "pause_nonactive = \"false\"\n");
          fprintf(cfg, "core_options_path = \"%s/core-options.cfg\"\n", dir);
          fprintf(cfg, "rgui_config_directory = \"%s/config\"\n", dir);
-         fprintf(cfg, "savefile_directory = \"%s\"\n", dir);
+         fprintf(cfg, "savefile_directory = \"%s\"\n",
+               !strcmp(getenv("HARNESS_STATE_REVIEW"), "share-dirs")
+               ? "smb://127.0.0.1/saves" : dir);
       }
       fprintf(cfg, "savestate_auto_save = \"false\"\n");
       fprintf(cfg, "menu_show_load_content_animation = \"false\"\n");
@@ -8359,7 +8378,10 @@ int main(int argc, char *argv[])
       /* Where a contentless core's states go, named after the core:
        * the close-waits-for-save lane needs a save that can be
        * written, on every load */
-      fprintf(cfg, "savestate_directory = \"%s\"\n", dir);
+      fprintf(cfg, "savestate_directory = \"%s\"\n",
+               getenv("HARNESS_STATE_REVIEW")
+            && !strcmp(getenv("HARNESS_STATE_REVIEW"), "share-dirs")
+            ? "smb://127.0.0.1/states" : dir);
       fprintf(cfg, "playlist_directory = \"%s/playlists\"\n", dir);
       fclose(cfg);
    }
@@ -8444,6 +8466,8 @@ int main(int argc, char *argv[])
          lane_suspend_slot(!strcmp(which, "suspend-aggregate"));
       else if (!strcmp(which, "playlist"))
          lane_playlist_preselection();
+      else if (!strcmp(which, "share-dirs"))
+         lane_share_dirs();
        else if (!strcmp(which, "close-core") || !strcmp(which, "close-main"))
           lane_blocking_state_close(!strcmp(which, "close-main"));
        else if (!strcmp(which, "session-load"))

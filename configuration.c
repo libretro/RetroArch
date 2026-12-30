@@ -9935,7 +9935,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       if (string_is_equal(tmp_str, "default"))
          dir_set(RARCH_DIR_SAVEFILE, g_defaults.dirs[DEFAULT_DIR_SRAM]);
-      else if (path_is_directory(tmp_str))
+      /* A share is not reached yet, and may be away just now */
+      else if (path_is_share(tmp_str) || path_is_directory(tmp_str))
       {
          dir_set(RARCH_DIR_SAVEFILE, tmp_str);
 
@@ -9956,7 +9957,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       if (string_is_equal(tmp_str, "default"))
          dir_set(RARCH_DIR_SAVESTATE, g_defaults.dirs[DEFAULT_DIR_SAVESTATE]);
-      else if (path_is_directory(tmp_str))
+      else if (path_is_share(tmp_str) || path_is_directory(tmp_str))
       {
          dir_set(RARCH_DIR_SAVESTATE, tmp_str);
 

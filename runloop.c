@@ -13548,6 +13548,14 @@ static void runloop_path_console_saves(const char *save_root,
 }
 #endif
 
+/* One on a share that does not answer still has the saves: others are
+ * not to be started elsewhere */
+static bool runloop_save_dir_kept(const char *dir)
+{
+   return path_is_share(dir) ? path_presence(dir) != 0
+                             : path_is_directory(dir);
+}
+
 void runloop_savestate_name_for_content(settings_t *settings,
       const char *content_path, char *s, size_t len)
 {
@@ -13595,7 +13603,7 @@ void runloop_savestate_name_for_content(settings_t *settings,
     * state sits next to the content. */
    if (library_name && *library_name)
    {
-      if (!*dir || !(sorted || path_is_directory(dir)))
+      if (!*dir || !(sorted || runloop_save_dir_kept(dir)))
       {
          *dir = '\0';
          if (     retroarch_override_setting_is_set(
@@ -13712,7 +13720,7 @@ void runloop_path_set_redirect(settings_t *settings,
 
             /* If path doesn't exist, try to create it,
              * if everything fails revert to the original path. */
-            if (     !path_is_directory(new_savefile_dir)
+            if (     !runloop_save_dir_kept(new_savefile_dir)
                   && !path_mkdir(new_savefile_dir))
             {
                RARCH_LOG("[Override] %s %s\n",
@@ -13735,7 +13743,7 @@ void runloop_path_set_redirect(settings_t *settings,
 
             /* If path doesn't exist, try to create it.
              * If everything fails, revert to the original path. */
-            if (     !path_is_directory(new_savestate_dir)
+            if (     !runloop_save_dir_kept(new_savestate_dir)
                   && !path_mkdir(new_savestate_dir))
             {
                RARCH_LOG("[Override] %s %s\n",
@@ -13768,8 +13776,8 @@ void runloop_path_set_redirect(settings_t *settings,
 
    if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
    {
-      bool savefile_is_dir  = path_is_directory(new_savefile_dir);
-      bool savestate_is_dir = path_is_directory(new_savestate_dir);
+      bool savefile_is_dir  = runloop_save_dir_kept(new_savefile_dir);
+      bool savestate_is_dir = runloop_save_dir_kept(new_savestate_dir);
       if (savefile_is_dir)
          strlcpy(runloop_st->name.savefile, new_savefile_dir,
                  sizeof(runloop_st->name.savefile));
