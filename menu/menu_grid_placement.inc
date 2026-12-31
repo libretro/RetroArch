@@ -6,6 +6,7 @@ static int64_t grid_label_time;
 static unsigned grid_label_pos, grid_shift;
 static retro_atomic_int_t grid_number;
 static int grid_number_action;
+static enum menu_action grid_close_action;
 static bool grid_fine;
 #define GRID_NUMBER_EMPTY 99
 #define GRID_NUMBER_BASE 100
@@ -223,6 +224,7 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    menu_grid_placement_tiles(0, 0, 0, 0, 0, 0, 0);
    retro_atomic_store_release_int(&grid_axis_hint, GRID_NONE);
    grid_screen = screen;
+   grid_close_action = MENU_ACTION_NOOP;
    grid_slider_mode = false;
    grid_slider_drag = 0;
    grid_slider = config_get_ptr()->uints.ozone_grid_slider & 0x3fffffff;
@@ -409,6 +411,17 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       widget_latched = down;
       if (down)
          return;
+   }
+   /* Keep the editor modal through release so the underlying tabs
+    * cannot receive the held Apply or Cancel press. */
+   if (grid_close_action != MENU_ACTION_NOOP)
+   {
+      if (down)
+         return;
+      if (action != MENU_ACTION_CANCEL)
+         action = grid_close_action;
+      grid_close_action = MENU_ACTION_NOOP;
+      widget_dragging = false;
    }
    if (number && !settings->bools.kiosk_mode_enable)
    {
@@ -597,6 +610,11 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       return;
    if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK)
    {
+      if (down && widget_dragging && !settings->bools.kiosk_mode_enable)
+      {
+         grid_close_action = action;
+         return;
+      }
       if (action == MENU_ACTION_OK && grid_screen == MENU_LAYOUT_GAMES &&
             settings->uints.ozone_grid_slider != (unsigned)grid_slider)
       {

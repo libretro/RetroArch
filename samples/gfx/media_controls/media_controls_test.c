@@ -4172,7 +4172,12 @@ int main(void)
       widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
       menu_grid_slider_layout(640, 44, 440, 18, &x, &y, &length);
       CHECK(length == 162);
-      widget_action(MENU_ACTION_OK, 0, 0, false);
+      widget_action(MENU_ACTION_NOOP, 560, 15, true);
+      CHECK(menu_grid_placement_active() && !test_settings.uints.ozone_grid_slider);
+      widget_action(MENU_ACTION_NOOP, 560, 15, true);
+      CHECK(menu_grid_placement_active());
+      widget_action(MENU_ACTION_NOOP, 0, 0, false);
+      CHECK(!menu_grid_placement_active());
       saved = test_settings.uints.ozone_grid_slider;
       CHECK(saved != 0);
       menu_grid_placement_open(MENU_LAYOUT_GAMES, 0);
