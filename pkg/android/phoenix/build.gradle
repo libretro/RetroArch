@@ -30,11 +30,15 @@ apply from: 'gamepad-profiles.gradle'
 def menuAssetsDir = layout.buildDirectory.dir('filteredAssets').get().asFile
 def omitMenu = providers.gradleProperty('omitMenuAssets').getOrElse('true').toBoolean()
 def filterAssets = tasks.register('filterMenuAssets', Sync) {
-  from 'assets'
-  if (omitMenu)
-    exclude 'assets/**', 'assets.zip'
-  if (packGamepads)
-    exclude 'autoconfig/android/*.cfg'
+  from('assets') {
+    exclude 'autoconfig/**', 'autoconfig.zip'
+    if (omitMenu)
+      exclude 'assets/**', 'assets.zip'
+  }
+  if (!packGamepads) {
+    dependsOn 'packGamepadProfiles'
+    from(gamepadResourceDir) { into 'autoconfig' }
+  }
   into menuAssetsDir
 }
 tasks.named('preBuild').configure { dependsOn filterAssets, 'packGamepadProfiles' }
@@ -172,7 +176,8 @@ android {
       assets.srcDirs = [menuAssetsDir]
       // Keep the embedded bitmap font notices in the APK even without assets.
       resources.srcDir '../../../menu/drivers/rgui_licenses'
-      resources.srcDir gamepadResourceDir
+      if (packGamepads)
+        resources.srcDir gamepadResourceDir
       java.srcDirs = ['src', '../phoenix-common/src', '../../../libretro-common/vfs/saf/src']
       jniLibs.srcDir '../phoenix-common/libs'
       jni.srcDirs = []

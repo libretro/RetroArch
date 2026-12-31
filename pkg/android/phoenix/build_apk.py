@@ -399,6 +399,19 @@ def build_config(g, cfg, flavor, application_id, version_code, version_name, out
         f.write("}\n")
 
 
+def add_gamepad_profiles(apk, work):
+    """Use the same Java source launcher and profile precedence as Gradle."""
+    source = os.path.join(HERE, "assets", "autoconfig", "android")
+    if not os.path.isdir(source):
+        source = os.path.join(HERE, "../../../media/autoconfig/android")
+    if not os.path.isdir(source):
+        return
+    output = os.path.join(work, "gamepadResources")
+    run(["java", os.path.join(HERE, "PackGamepadProfiles.java"), source, output])
+    for name in sorted(os.listdir(output)):
+        apk.write(os.path.join(output, name), name)
+
+
 def build_flavor(g, flavor, sdk, bt, jar, ndk, jobs, native_cache):
     cfg = dict(g["default"])
     own = g["flavors"][flavor]
@@ -483,6 +496,7 @@ def build_flavor(g, flavor, sdk, bt, jar, ndk, jobs, native_cache):
     strip = os.path.join(ndk, "toolchains", "llvm", "prebuilt",
                          "linux-x86_64", "bin", "llvm-strip")
     with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as z:
+        add_gamepad_profiles(z, work)
         for name in sorted(os.listdir(dex)):
             z.write(os.path.join(dex, name), name)
         for abi in abis:

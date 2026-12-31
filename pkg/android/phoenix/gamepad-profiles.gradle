@@ -1,70 +1,27 @@
-// Only replace Android driver profiles. Leave other bundles and SDL databases alone.
+// Stage only validated Android profiles, even for loose-file builds.
 ext.packGamepads = providers.gradleProperty('packGamepads').getOrElse('true').toBoolean()
 ext.gamepadResourceDir = layout.buildDirectory.dir('gamepadResources').get().asFile
 def staged = file('assets/autoconfig/android')
 def source = staged.isDirectory() ? staged : file('../../../media/autoconfig/android')
 def profiles = fileTree(source) { include '*.cfg' }
-def dest = new File(gamepadResourceDir, 'retroarch-gamepads.bin')
+def packer = file('PackGamepadProfiles.java')
+def enabledProfiles = packGamepads
+def outputDir = gamepadResourceDir
 
-tasks.register('packGamepadProfiles') {
+tasks.register('packGamepadProfiles', Exec) {
+  inputs.file(packer)
   inputs.files(profiles).withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.files(fileTree(source.parentFile) { include 'COPYING' })
-  inputs.property('pack', packGamepads)
-  outputs.dir(gamepadResourceDir)
-  doLast {
-    def license = new File(gamepadResourceDir, 'retroarch-gamepads-LICENSE.txt')
-    license.delete()
-    dest.parentFile.mkdirs()
-    def files = profiles.files.sort { it.name }
-    if (!packGamepads || files.empty) {
-      dest.delete()
-      return
-    }
-    def notice = new File(source.parentFile, 'COPYING')
-    if (notice.isFile())
-      license.bytes = notice.bytes
-    // GamepadProfiles reads the keys. Native autoconfiguration ranks the
-    // candidates and parses their original UTF-8 assignments.
-    dest.withDataOutputStream { data ->
-      data.writeInt(0x52415031) // RAP1
-      data.writeInt(files.size())
-      files.each { cfg ->
-        def keys = [:]
-        def body = new StringBuilder()
-        def invalid = "Cannot index " + cfg.name + ". Use -PpackGamepads=false for loose profiles."
-        cfg.getText('UTF-8').replaceFirst(/^\uFEFF/, '').eachLine { line ->
-          def clean = line.trim()
-          if (clean.startsWith('#include') || clean.indexOf(0) >= 0)
-            throw new GradleException(invalid)
-          if (clean && !clean.startsWith('#')) {
-            body.append(line).append('\n')
-            def m = clean =~ /^(input_(?:vendor_id|product_id|device)(?:_alt[1-9])?)\s*=\s*(?:"([^"]*)"|([^#\s]+))\s*(?:#.*)?$/
-            if (m.matches())
-              keys.putIfAbsent(m.group(1), m.group(2) != null ? m.group(2) : m.group(3))
-            else if (clean ==~ /input_(vendor_id|product_id|device)(_alt[1-9])?\s*=.*/)
-              throw new GradleException(invalid)
-          }
-        }
-        def ids = []
-        (0..9).each { i ->
-          def suffix = i ? '_alt' + i : ''
-          def name = keys['input_device' + suffix] ?: ''
-          def vid = Integer.decode(keys['input_vendor_id' + suffix] ?: '0') & 65535
-          def pid = Integer.decode(keys['input_product_id' + suffix] ?: '0') & 65535
-          if (name || (vid && pid))
-            ids.add([name, vid, pid])
-        }
-        // Disabled duplicates have no active identity and stay unindexed.
-        data.writeByte(ids.size())
-        ids.each { id ->
-          data.writeUTF(id[0])
-          data.writeShort(id[1])
-          data.writeShort(id[2])
-        }
-        byte[] record = (cfg.name + '\u0000' + body.toString()).getBytes('UTF-8')
-        data.writeInt(record.length)
-        data.write(record)
-      }
-    }
+  inputs.property('pack', enabledProfiles)
+  outputs.dir(outputDir)
+  commandLine new File(System.getProperty('java.home'), 'bin/java'), packer, source, outputDir
+  if (!enabledProfiles)
+    args 'loose'
+  doFirst {
+    if (outputDir.exists() && !outputDir.deleteDir())
+      throw new GradleException("Cannot clear generated gamepad resources")
+    outputDir.mkdirs()
+    if (profiles.isEmpty())
+      throw new StopExecutionException()
   }
 }
