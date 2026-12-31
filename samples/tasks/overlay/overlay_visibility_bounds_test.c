@@ -447,6 +447,79 @@ static void test_key_feedback(void)
    stub_iface.vertex_geom = NULL;
 }
 
+static input_overlay_state_t *type_keys(unsigned first, unsigned second)
+{
+   input_overlay_state_t *prev = INPUT_OVERLAY_ST(&pack);
+   input_overlay_state_t *now;
+   pack.state_cur ^= 1;
+   now = INPUT_OVERLAY_ST(&pack);
+   memset(now, 0, sizeof(*now));
+   if (first)
+      OVERLAY_SET_KEY(now, first);
+   if (second)
+      OVERLAY_SET_KEY(now, second);
+   input_overlay_one_handed(&pack.chord, now, prev);
+   return now;
+}
+
+static void test_one_handed(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   input_overlay_state_t *keys;
+   unsigned k;
+   build(NULL);
+   pack.one_handed = true;
+   page.motions = motions;
+   motions[1].keycap = true;
+   descs[1].type = OVERLAY_TYPE_KEYBOARD;
+   descs[1].retro_key_idx = RETROK_LSHIFT;
+   descs[1].alpha_mod = 1.5f;
+   for (k = RETROK_RSHIFT; k <= RETROK_LALT; k++)
+   {
+      keys = type_keys(k, 0);
+      check(!OVERLAY_GET_KEY(keys, k), "modifier tap is local");
+      keys = type_keys(0, 0);
+      check(!OVERLAY_GET_KEY(keys, k) && pack.chord.pending == input_overlay_modifier_bit(k),
+            "waiting for a key leaves the core idle");
+      if (k == RETROK_LSHIFT)
+      {
+         input_overlay_key_feedback(&pack, &descs[1], &motions[1], 0, true);
+         pass(0.5f, false, 0, NULL);
+         check(alpha[1] == 0.75f, "selected Shift stays visible without a finger or motion");
+      }
+      keys = type_keys(RETROK_a, 0);
+      check(OVERLAY_GET_KEY(keys, k) && OVERLAY_GET_KEY(keys, RETROK_a), "modifier joins letter");
+      keys = type_keys(RETROK_a, 0);
+      check(OVERLAY_GET_KEY(keys, k), "modifier lasts through key repeat");
+      keys = type_keys(RETROK_b, 0);
+      check(!OVERLAY_GET_KEY(keys, k), "sliding to another key consumes the modifier");
+      type_keys(0, 0);
+   }
+   type_keys(RETROK_LSHIFT, 0);
+   type_keys(0, 0);
+   type_keys(RETROK_LSHIFT, 0);
+   type_keys(0, 0);
+   check(!pack.chord.pending, "a second Shift tap cancels selection");
+   type_keys(RETROK_LCTRL, 0);
+   type_keys(0, 0);
+   type_keys(RETROK_LALT, 0);
+   type_keys(0, 0);
+   keys = type_keys(RETROK_DELETE, 0);
+   check(OVERLAY_GET_KEY(keys, RETROK_LCTRL) && OVERLAY_GET_KEY(keys, RETROK_LALT)
+         && OVERLAY_GET_KEY(keys, RETROK_DELETE), "sequential Ctrl Alt Delete");
+   keys = type_keys(0, 0);
+   check(!OVERLAY_GET_KEY(keys, RETROK_LCTRL) && !OVERLAY_GET_KEY(keys, RETROK_LALT),
+         "chord releases together");
+   type_keys(RETROK_LSHIFT, 0);
+   keys = type_keys(RETROK_LSHIFT, RETROK_a);
+   check(OVERLAY_GET_KEY(keys, RETROK_LSHIFT), "two-finger Shift chord");
+   keys = type_keys(RETROK_LSHIFT, 0);
+   check(OVERLAY_GET_KEY(keys, RETROK_LSHIFT), "held Shift stays down between letters");
+   type_keys(0, 0);
+   check(!pack.chord.pending, "releasing a held chord does not arm Shift");
+   page.motions = NULL;
+}
+
 static void test_fixed_rim(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -521,6 +594,7 @@ int main(void)
    test_pressed_leds();
    test_alpha_no_cache();
    test_key_feedback();
+   test_one_handed();
    test_fixed_rim();
    test_rainbow();
 

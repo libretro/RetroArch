@@ -670,6 +670,12 @@ typedef struct input_overlay_pointer_state
 
 #define INPUT_OVERLAY_ST(ol) (&(ol)->overlay_states[(ol)->state_cur])
 
+/* Modifier bits follow the six consecutive libretro keys RSHIFT..LALT. */
+struct overlay_key_chord
+{
+   uint8_t down, unused, pending, applied;
+};
+
 struct input_overlay
 {
    struct overlay *overlays;
@@ -748,13 +754,57 @@ struct input_overlay
    unsigned next_index;
 
    uint16_t flags;
+   bool one_handed;
+   struct overlay_key_chord chord;
 };
+
+static INLINE unsigned input_overlay_modifier_bit(unsigned key)
+{
+   return key >= RETROK_RSHIFT && key <= RETROK_LALT
+         ? 1u << (key - RETROK_RSHIFT) : 0;
+}
+
+/* Tap to arm, tap again to cancel. Pending modifiers are purely visual:
+ * the core sees them only alongside the next key. A modifier held during
+ * a chord must not arm itself on release. */
+static INLINE void input_overlay_one_handed(struct overlay_key_chord *chord,
+      input_overlay_state_t *state, const input_overlay_state_t *prev)
+{
+   const unsigned word = RETROK_RSHIFT / 32;
+   const unsigned shift = RETROK_RSHIFT % 32;
+   const uint32_t mask = ((1u << (RETROK_LALT - RETROK_RSHIFT + 1)) - 1) << shift;
+   unsigned down = (state->keys[word] & mask) >> shift;
+   unsigned i;
+   bool typing = false, continuing = false;
+   state->keys[word] &= ~mask;
+   for (i = 0; i < sizeof(state->keys) / sizeof(*state->keys); i++)
+   {
+      if (state->keys[i])
+         typing = true;
+      if (state->keys[i] & prev->keys[i])
+         continuing = true;
+   }
+   chord->pending ^= chord->unused & ~down;
+   chord->unused = typing ? 0 : (chord->unused | (down & ~chord->down)) & down;
+   chord->down = down;
+   if (!continuing)
+      chord->applied = 0;
+   if (typing)
+   {
+      chord->applied |= chord->pending;
+      chord->pending = 0;
+   }
+   /* A real chord keeps its modifier down between letters until lift. */
+   state->keys[word] |= (uint32_t)(chord->applied | (down & ~chord->unused)) << shift;
+}
 
 static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
       struct overlay_desc *desc, struct overlay_v2_motion *m,
       int64_t now, bool show)
 {
-   uint8_t level = overlay_key_level(m, now, show && desc->touch_mask
+   bool armed = ol->one_handed && desc->type == OVERLAY_TYPE_KEYBOARD
+         && ((ol->chord.pending | ol->chord.applied) & input_overlay_modifier_bit(desc->retro_key_idx));
+   uint8_t level = overlay_key_level(m, now, show && (armed || desc->touch_mask)
          && !(ol->flags & INPUT_OVERLAY_BLOCKED));
    if (level == desc->sent_level || !(desc->flags & OVERLAY_DESC_HAS_IMAGE))
       return;

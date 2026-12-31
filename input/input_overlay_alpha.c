@@ -215,6 +215,10 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
          bool pressed = show_input && (m && m->toggle
                ? m->latched : desc->touch_mask != 0);
          float alpha;
+         /* A selected modifier stays visible between touches, including
+          * on drivers without per-key tint or motion. */
+         if (ol->one_handed && m && m->keycap)
+            pressed = m->pressed;
          if (     (!pressed && !(m && m->duration_ms))
                || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
                || desc->image_index >= n

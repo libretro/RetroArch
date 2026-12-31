@@ -796,7 +796,8 @@ const char *overlay_builtin_resolve(const char *path, bool osk)
 const struct overlay_builtin_keyboard overlay_builtin_keyboards[] = {
    { OVERLAY_V2_OSK_PATH, "QWERTY", 1.0f, 0 },
    { "builtin:keyboard-compact", "QWERTY Compact", 0.8f, 0 },
-   { "builtin:keyboard-split", "QWERTY Split", 1.0f, 2 }
+   { "builtin:keyboard-split", "QWERTY Split", 1.0f, 2 },
+   { OVERLAY_V2_OSK_ONE_HANDED, "QWERTY One-Handed", 1.0f, 0 }
 };
 
 const struct overlay_builtin_keyboard *overlay_builtin_keyboard_find(const char *path)

@@ -7465,7 +7465,10 @@ void input_overlay_next_move_touch_masks(input_overlay_t *ol)
    size_t i, j;
 
    if (active != next)
+   {
       input_overlay_reset_travel(ol->active);
+      memset(&ol->chord, 0, sizeof(ol->chord));
+   }
    for (i = 0; i < active->size; i++)
    {
       struct overlay_desc *desc = active->descs + i;
@@ -8425,6 +8428,8 @@ INPUT_NOINLINE static void input_poll_overlay(
    {
       uint16_t key_mod = 0;
       uint32_t changed = 0;
+      if (ol->one_handed)
+         input_overlay_one_handed(&ol->chord, ol_state, old_ol_state);
       i = (int)ARRAY_SIZE(ol_state->keys);
       while (i && !changed)
       {
@@ -14940,6 +14945,7 @@ static void input_overlay_enable_(bool enable)
 
       input_overlay_reset_travel(ol->active);
       memset(ol->overlay_states, 0, sizeof(ol->overlay_states));
+      memset(&ol->chord, 0, sizeof(ol->chord));
       memset(&ol->pointer_state, 0, sizeof(input_overlay_pointer_state_t));
    }
 }
@@ -15335,6 +15341,7 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->size        = data->size;
    ol->active      = data->active;
    ol->path        = data->overlay_path;
+   ol->one_handed  = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
    ol->editable_conf = data->editable_conf;
    ol->num_images  = data->image_count;
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
