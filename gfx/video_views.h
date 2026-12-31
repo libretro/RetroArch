@@ -72,6 +72,7 @@ typedef struct video_layout_values
    unsigned gap;              /* core pixels */
    unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
    unsigned small_size;       /* percent */
+   unsigned rotation;         /* quarter turns CCW, 0-3 */
    bool swap;
 } video_layout_values_t;
 
@@ -221,6 +222,7 @@ struct video_screen_shaders_report;
       | RETRO_VIDEO_VIEWS_STATUS_BLEND_ADD \
       | RETRO_VIDEO_VIEWS_STATUS_BLEND_MULTIPLY \
       | RETRO_VIDEO_VIEWS_STATUS_BLEND_NONE)
+#define VIDEO_VIEWS_CAP_ROTATION (1u << 30)
 #define VIDEO_VIEWS_CAP_UPRIGHT (1u << 31)
 
 typedef struct video_views_layer
@@ -522,6 +524,8 @@ typedef struct video_views_layout
    bool offscreen;
    /* The UI is drawn once and placed in each eye's area. */
    bool ui_per_eye;
+   uint8_t turn;
+   bool has_stacks;
    /* Last: a copy takes only those in use, and what follows them is
     * not defined */
    video_views_placement_t placements[VIDEO_VIEWS_MAX_PLACEMENTS];
@@ -557,6 +561,7 @@ typedef struct video_views_layout_settings
    unsigned screen_layout;
    unsigned rotation;
    unsigned core_rotation;    /* rotation minus this is the user's turn */
+   unsigned layout_rotation;  /* whole layout turn CCW, 0-3 */
    bool stretch;
    bool swap_eyes;
    bool swap_screens;    /* the map has the pairs; XVideo compares this */
@@ -586,6 +591,7 @@ typedef struct video_views_layout_params
    unsigned exclude_screens;
    unsigned rotation;
    unsigned core_rotation;
+   unsigned layout_rotation;  /* whole layout turn CCW, 0-3 */
    bool swap_eyes;
    /* The global Integer Scale, read only for a root sharing its area
     * whose On came from the core's INTEGER; the map's bits decide */
@@ -742,6 +748,7 @@ typedef struct video_views_touch
    unsigned no_input;   /* bit i: entry i takes no input */
    unsigned dims;
    unsigned frame_dims;
+   unsigned turn;       /* whole layout turn CCW, 0-3 */
    retro_atomic_int_t seq;
 } video_views_touch_t;
 

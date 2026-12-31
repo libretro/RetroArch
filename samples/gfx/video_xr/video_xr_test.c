@@ -9511,6 +9511,41 @@ static void test_stack_inset_quad(void)
    }
 }
 
+/* Headset layout has no layout_rotation input and is unaffected by
+ * VIDEO_VIEWS_CAP_ROTATION or 2D video_views_layout rotations. */
+static void test_layout_rot_ignored(void)
+{
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_layout_t base, lay;
+   video_xr_quad_set_t base_set, set;
+   video_views_layout_params_t lp;
+   video_views_layout_t vl;
+   unsigned t;
+
+   map_ds(&map);
+   params_init(&p, &map);
+   video_xr_layout(&p, &base);
+   video_xr_place(&p, &base_set);
+
+   for (t = 1; t <= 3; t++)
+   {
+      memset(&lp, 0, sizeof(lp));
+      lp.map             = &map;
+      lp.dims            = VIDEO_SCALE_PACK(1024, 768);
+      lp.layout_rotation = t;
+      video_views_layout(&lp, &vl);
+      CHECK(vl.turn == t);
+
+      map.stack.caps = VIDEO_VIEWS_CAP_ROTATION;
+      video_xr_layout(&p, &lay);
+      video_xr_place(&p, &set);
+      CHECK(memcmp(&lay, &base, sizeof(lay)) == 0);
+      CHECK(memcmp(&set, &base_set, sizeof(set)) == 0);
+      map.stack.caps = 0;
+   }
+}
+
 int main(void)
 {
    test_screen_defaults();
@@ -9694,6 +9729,7 @@ int main(void)
    test_xr_image_menu();
    test_stack_quad();
    test_stack_inset_quad();
+   test_layout_rot_ignored();
 
    if (failures)
    {
