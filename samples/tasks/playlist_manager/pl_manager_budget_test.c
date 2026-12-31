@@ -39,6 +39,7 @@
 #include <boolean.h>
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
+#include <streams/file_stream.h>
 #include <string/stdstring.h>
 
 #include "../../../playlist.h"
@@ -694,6 +695,79 @@ static void lane_nested_m3u(void)
    playlist_free(pl);
 }
 
+/* A share that has what is under there/, has not what is under gone/,
+ * and does not answer for silent/ */
+bool __real_path_is_valid(const char *path);
+int __real_path_presence(const char *path);
+
+bool __wrap_path_is_valid(const char *path)
+{
+   if (string_starts_with(path, "smb://"))
+      return string_starts_with(path, "smb://there/");
+   return __real_path_is_valid(path);
+}
+
+int __wrap_path_presence(const char *path)
+{
+   if (string_starts_with(path, "smb://"))
+      return string_starts_with(path, "smb://silent/") ? -1
+         : string_starts_with(path, "smb://there/");
+   return __real_path_presence(path);
+}
+
+static void lane_silent_share(void)
+{
+   static const char *const paths[] = {
+      "smb://there/a.bin", "smb://silent/b.bin", "smb://gone/c.bin",
+      "smb://silent/d.zip#d.bin", "smb://gone/e.zip#e.bin",
+      "/nowhere/f.bin"
+   };
+   static const char *const kept[] = {
+      "smb://there/a.bin", "smb://silent/b.bin", "smb://silent/d.zip#d.bin"
+   };
+   char path[PATH_MAX_LENGTH];
+   playlist_config_t config;
+   playlist_t *list;
+   size_t i;
+
+   snprintf(path, sizeof(path), "%s/share.lpl", fixture_dir);
+   memset(&config, 0, sizeof(config));
+   config.capacity = 100;
+   playlist_config_set_path(&config, path);
+   list = playlist_init(&config);
+   for (i = ARRAY_SIZE(paths); i-- > 0; )
+   {
+      struct playlist_entry entry;
+      memset(&entry, 0, sizeof(entry));
+      entry.path      = (char*)paths[i];
+      entry.label     = (char*)paths[i];
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      CHECK(playlist_push(list, &entry), "share: push %s", paths[i]);
+   }
+   playlist_write_file(list);
+   playlist_free(list);
+
+   clock_step = 0;
+   task_queue_init(false, NULL);
+   CHECK(task_push_pl_manager_clean_playlist(&config), "share: task");
+   for (i = 0; i < 100000 && queue_busy(); i++)
+      task_queue_check();
+   task_queue_deinit();
+
+   list = playlist_init(&config);
+   CHECK(playlist_size(list) == ARRAY_SIZE(kept), "share: %u entries left",
+         (unsigned)playlist_size(list));
+   for (i = 0; i < playlist_size(list) && i < ARRAY_SIZE(kept); i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(list, i, &entry);
+      CHECK(string_is_equal(entry->path, kept[i]), "share: %s instead of %s",
+            entry->path, kept[i]);
+   }
+   playlist_free(list);
+}
+
 int main(void)
 {
 
@@ -717,6 +791,7 @@ int main(void)
    lane_reset_cores();
    lane_nested_m3u();
    lane_unsaved();
+   lane_silent_share();
 
    sample_fixture_remove(fixture_dir);
 

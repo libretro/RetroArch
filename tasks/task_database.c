@@ -6885,13 +6885,19 @@ static bool manual_scan_clean_drop(manual_scan_handle_t *manual_scan,
    char *delim     = NULL;
    bool inside     = false;
    bool valid      = false;
+   int there       = 0;
 
    if (!path || !*path)
       return true;
 
    /* Nearly every entry stops here, with no copy of its path and no
     * look at the content folder. */
-   valid = playlist_content_path_is_valid(path);
+   if ((there = playlist_content_path_presence(path)) < 0)
+   {
+      RARCH_WARN("[Scanner] Kept, its share does not answer: \"%s\".\n", path);
+      return false;
+   }
+   valid = there > 0;
    if (   valid
        && (   !manual_scan->clean_exts
            || !(ext = path_get_extension(path))

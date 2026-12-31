@@ -33,6 +33,7 @@
 #include "../file_path_special.h"
 #include "../playlist.h"
 #include "../core_info.h"
+#include "../verbosity.h"
 
 enum pl_manager_status
 {
@@ -70,6 +71,8 @@ typedef struct pl_manager_handle
    enum pl_manager_status status;
    /* Its changes went to the file: the file is this playlist */
    bool pl_manager_written;
+   /* A share did not say whether an entry is there */
+   bool unchecked;
 } pl_manager_handle_t;
 
 /* Per-frame I/O window, consulted between batches of parse work.
@@ -503,7 +506,11 @@ static void pl_manager_validate_core_association(
    }
    /* Handle file path entries */
    else if (!path_is_valid(core_path))
+   {
+      if (path_is_share(core_path) && path_presence_soon(core_path))
+         return;
       goto reset_core;
+   }
    else
    {
       char core_display_name[NAME_MAX_LENGTH];
@@ -612,8 +619,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                if (entry)
                {
                   /* Check whether playlist content exists on
-                   * the filesystem */
-                  if (!playlist_content_path_is_valid(entry->path))
+                   * the filesystem. What its share does not say
+                   * stays. */
+                  int there = playlist_content_path_presence(entry->path);
+                  if (there < 0)
+                     pl_manager->unchecked = true;
+                  if (!there)
                   {
                      /* A valid playlist needs no marks or compaction here. */
                      if (!pl_manager_ensure_marks(pl_manager))
@@ -856,6 +867,14 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                      sizeof(task_title) - _len);
 
             task_set_title(task, strdup(task_title));
+            if (pl_manager->unchecked)
+            {
+               const char *msg = msg_hash_to_str(MSG_PLAYLIST_ENTRIES_UNCHECKED);
+               RARCH_WARN("[Playlist] \"%s\": %s\n",
+                     pl_manager->playlist_name, msg);
+               task_free_title(task);
+               task_set_title(task, strdup(msg));
+            }
             pl_manager_tell_unsaved(task, pl_manager);
          }
          /* fall-through */

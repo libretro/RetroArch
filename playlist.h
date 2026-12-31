@@ -500,6 +500,10 @@ void playlist_resolve_path(enum playlist_file_mode mode,
  **/
 bool playlist_content_path_is_valid(const char *path);
 
+/* The same, for removing what is gone: 1 when it is there, 0 when it is
+ * not, and -1 when it is on a share that does not say. */
+int playlist_content_path_presence(const char *path);
+
 /**
  * playlist_push:
  * @playlist        	   : Playlist handle.

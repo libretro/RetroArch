@@ -1977,6 +1977,33 @@ bool playlist_content_path_is_valid(const char *path)
    return path_is_valid(path);
 }
 
+int playlist_content_path_presence(const char *path)
+{
+   int there;
+   char archive_path[PATH_MAX_LENGTH];
+   const char *delim;
+
+   /* Most are there, and this is the one that can use what is known of
+    * their folder */
+   if (playlist_content_path_is_valid(path))
+      return 1;
+   if (!path || !path_is_share(path))
+      return 0;
+   if (     !path_contains_compressed_file(path)
+         || !(delim = path_get_archive_delim(path)))
+      return path_presence_soon(path);
+
+   strlcpy(archive_path, path,
+         (size_t)(delim - path) < sizeof(archive_path)
+         ? (size_t)(1 + delim - path) : sizeof(archive_path));
+   if ((there = path_presence_soon(archive_path)) <= 0)
+      return there;
+   /* It is there: does it not have the file, or was it cut short? */
+   if (playlist_content_path_is_valid(path))
+      return 1;
+   return path_presence_soon(archive_path) > 0 ? 0 : -1;
+}
+
 /**
  * playlist_push:
  * @playlist           : Playlist handle.

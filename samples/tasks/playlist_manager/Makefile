@@ -59,6 +59,8 @@ CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DHAVE_COMPRESSION \
            -DHAVE_ZLIB -DRARCH_INTERNAL \
            -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 LDFLAGS += -lz -lpthread -lm
+# A share that does not answer
+LDFLAGS += -Wl,--wrap=path_is_valid,--wrap=path_presence
 
 # The samples workflow passes SANITIZER=address,undefined; honour it.
 ifneq ($(SANITIZER),)

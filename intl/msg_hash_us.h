@@ -35047,6 +35047,10 @@ MSG_HASH(
    "Not saved: there may be a file that could not be read. Close the content and start it again first."
    )
 MSG_HASH(
+   MSG_PLAYLIST_ENTRIES_UNCHECKED,
+   "Some entries could not be checked and are kept: their share does not answer."
+   )
+MSG_HASH(
    MSG_SAVE_NAME_NOT_FOR_SMB,
    "Saves and states can't be stored on the SMB share under this content's name. Rename the content file."
    )
