@@ -238,7 +238,9 @@ void task_push_play_feature_delivery_switch_installed_cores(
       const char *path_libretro_info);
 #endif
 
-/* False while another visible cover is pending or downloads are paused. */
+bool task_visible_thumbnail_pending(void);
+
+/* False while another visible thumbnail is pending or downloads are paused. */
 bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
       unsigned idx, unsigned type);
 bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx);

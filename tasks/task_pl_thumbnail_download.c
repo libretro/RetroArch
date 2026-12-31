@@ -97,6 +97,7 @@ typedef struct pl_thumb_handle
    unsigned downloaded_types;
    bool grid;
    bool cover;
+   bool preview;
    unsigned existing_types;
    unsigned write_failures; /* as http_done, before which it is set */
 
@@ -1165,7 +1166,9 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    if (handle->name_flags & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
       pl_thumb_note_short_name(handle);
 
-   if (!handle->downloaded_types || !current || !menu_st->driver_data
+   /* Another view may have saved the cover since this row's local miss. */
+   if ((!handle->downloaded_types && !(handle->cover && handle->existing_types))
+         || !current || !menu_st->driver_data
          || !menu_st->driver_ctx || !menu_st->driver_ctx->refresh_thumbnail_image)
       return;
 
@@ -1173,10 +1176,11 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    if (!path || !*path || !string_is_equal(handle->playlist_path, path))
       return;
 
-   if (handle->cover && !strcmp(menu_st->driver_ctx->ident, "ozone"))
+   if ((handle->cover || handle->preview) && !strcmp(menu_st->driver_ctx->ident, "ozone"))
    {
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
-            handle->list_index, MENU_THUMBNAIL_REFRESH_COVER);
+            handle->list_index, handle->cover ? MENU_THUMBNAIL_REFRESH_COVER
+                                              : MENU_THUMBNAIL_REFRESH_PREVIEW);
       return;
    }
 
@@ -1342,6 +1346,7 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
 
    pl_thumb->grid = grid;
    pl_thumb->cover = grid || request == PL_THUMB_COVER;
+   pl_thumb->preview = request == PL_THUMB_PREVIEW;
    pl_thumb_capture_types(pl_thumb, settings);
    if (pl_thumb->cover)
    {
@@ -1457,18 +1462,27 @@ bool task_push_missing_previews(const char *system, playlist_t *playlist,
 static bool pl_thumb_cover_pending(retro_task_t *task, void *data)
 {
    (void)data;
-   return task && task->handler == task_pl_entry_thumbnail_download_handler
-         && task->state && ((pl_thumb_handle_t*)task->state)->cover;
+   if (task && task->handler == task_pl_entry_thumbnail_download_handler && task->state)
+   {
+      const pl_thumb_handle_t *h = (const pl_thumb_handle_t*)task->state;
+      return h->cover || h->preview;
+   }
+   return false;
+}
+
+bool task_visible_thumbnail_pending(void)
+{
+   task_finder_data_t query;
+   query.func = pl_thumb_cover_pending;
+   query.userdata = NULL;
+   return task_queue_find(&query);
 }
 
 bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
       unsigned idx, unsigned type)
 {
-   task_finder_data_t query;
-   query.func = pl_thumb_cover_pending;
-   query.userdata = NULL;
    /* Never queue a backlog for rows that may scroll out of view. */
-   if (pl_thumb_backoff(cpu_features_get_time_usec()) || task_queue_find(&query))
+   if (pl_thumb_backoff(cpu_features_get_time_usec()) || task_visible_thumbnail_pending())
       return false;
    if (pl_thumb_bit(type))
       pl_thumb_push_entry(system ? system : "history", playlist, idx,

@@ -522,6 +522,10 @@ static void lane_entry_key(void)
          "classic cover rejected");
    query.func = classic_cover_ready;
    CHECK(task_queue_find(&query), "classic cover requested unused artwork");
+   CHECK(task_visible_thumbnail_pending(), "preview missed a pending classic cover");
+   task_queue_reset();
+   task_queue_check();
+   CHECK(!task_visible_thumbnail_pending(), "cancelled cover blocked previews");
    {
       unsigned mask = pl_thumb_bit(1);
       query.func = preview_ready;
@@ -530,6 +534,11 @@ static void lane_entry_key(void)
             "local previews triggered a transfer");
       CHECK(task_push_missing_previews("Lane", playlist, 0, 0, 1)
             && task_queue_find(&query), "left miss requested local right artwork");
+      CHECK(!task_try_grid_thumbnail_download(playlist, 997)
+            && !task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+            "cover list bypassed a pending preview");
+      task_queue_reset();
+      task_queue_check();
       mask |= pl_thumb_bit(2);
       CHECK(task_push_missing_previews("Lane", playlist, 1, 2, 1)
             && task_queue_find(&query), "two misses did not share one task");

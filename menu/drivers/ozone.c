@@ -742,6 +742,7 @@ struct ozone_handle
       enum ozone_pending_thumbnail_type pending;
 #ifdef HAVE_NETWORKING
       retro_time_t preview_after;
+      bool preview_waiting;
 #endif
    } thumbnails;
    gfx_surface_t *textures[OZONE_TEXTURE_LAST];
@@ -13409,6 +13410,7 @@ static void ozone_update_thumbnail_image(void *data)
    ozone->thumbnails_right_status_prev = ozone->thumbnails.right.status;
    ozone->thumbnails.pending           = OZONE_PENDING_THUMBNAIL_NONE;
 #ifdef HAVE_NETWORKING
+   ozone->thumbnails.preview_waiting = false;
    ozone->thumbnails.preview_after = menu_driver_get_current_time() + 250000;
 #endif
    gfx_thumbnail_cancel_pending_requests();
@@ -13457,6 +13459,13 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i,
    struct menu_state   *menu_st = menu_state_get_ptr();
 
    if (!ozone || menu_media_controls_settings_active(&ozone->media))
+      return;
+
+   /* A preview may finish after navigation. Do not clear the new
+    * selection's textures or invalidate the entire cover list. */
+   if (reason == MENU_THUMBNAIL_REFRESH_PREVIEW
+         && (ozone->home.active || !menu_st->thumbnail_path_data
+            || menu_st->thumbnail_path_data->playlist_index != i))
       return;
 
    if (reason == MENU_THUMBNAIL_REFRESH_COVER)
@@ -15844,8 +15853,26 @@ static void ozone_render(void *data,
                   settings->uints.menu_left_thumbnails);
          if (right || left)
          {
-            if (menu_driver_get_current_time() < ozone->thumbnails.preview_after)
+            retro_time_t now = menu_driver_get_current_time();
+            if (now < ozone->thumbnails.preview_after)
                ozone->thumbnails.pending = pending;
+            else if (task_visible_thumbnail_pending())
+            {
+               ozone->thumbnails.preview_waiting = true;
+               ozone->thumbnails.preview_after = now + 100000;
+               ozone->thumbnails.pending = pending;
+            }
+            else if (ozone->thumbnails.preview_waiting)
+            {
+               /* A different view or playlist may have saved this same
+                * artwork. Recheck only missing panels once after it finishes. */
+               ozone->thumbnails.preview_waiting = false;
+               if (right)
+                  gfx_thumbnail_reset(&ozone->thumbnails.right);
+               if (left)
+                  gfx_thumbnail_reset(&ozone->thumbnails.left);
+               ozone->thumbnails.pending = pending;
+            }
             else if (selection < playlist_size(playlist))
                task_push_missing_previews(paths->system, playlist,
                      (unsigned)selection, right, left);
