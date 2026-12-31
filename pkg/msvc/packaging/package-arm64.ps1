@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$SourceDirectory,
     [Parameter(Mandatory)][string]$AssetsDirectory,
     [Parameter(Mandatory)][string]$InfoDirectory,
+    [string]$GamepadDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceRevision,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository,
@@ -51,12 +52,26 @@ foreach ($name in @('DejaVuSans.LICENSE.txt', 'mplus-1pLICENSE_E.txt', 'mplus-1p
 }
 Copy-Item -Path "$info/dist/info/*.info" -Destination "$stage/info"
 Copy-Item -LiteralPath "$info/COPYING" -Destination "$stage/licenses/core-info.txt"
+# The workflow can package older release tags without a RAP1 reader.
+$gamepadRevision = $null
+$profileNote = 'Controller profiles can be installed separately.'
+if ($GamepadDirectory -and (Test-Path -LiteralPath "$source/input/input_gamepad_db.h")) {
+    $profiles = (Resolve-Path -LiteralPath $GamepadDirectory).Path
+    $gamepadRevision = git -C $profiles rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the controller profile revision.' }
+    # Match Release|ARM64 in RetroArch-msvc2022.vcxproj.
+    $packer = Join-Path $PSScriptRoot '../../../tools/pack_gamepads.py'
+    python $packer $profiles "$stage/autoconfig" dinput xinput
+    if ($LASTEXITCODE -ne 0) { throw 'Controller profile packaging failed.' }
+    $profileNote = 'DirectInput and XInput profiles are included. See autoconfig/COPYING for notices.'
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FONT-LICENSES.txt') -Destination "$stage/licenses/FONT-LICENSES.txt"
 
 @'
 assets_directory = ":/assets"
 libretro_directory = ":/cores"
 libretro_info_path = ":/info"
+joypad_autoconfig_dir = ":/autoconfig"
 system_directory = ":/system"
 savefile_directory = ":/saves"
 savestate_directory = ":/states"
@@ -75,8 +90,9 @@ RetroArch for Windows ARM64
 
 Extract this directory to a writable location and run retroarch.exe.
 This portable package includes the Ozone menu assets and core metadata.
-Other menu themes, shaders, databases and controller profiles can be installed
-separately. No cores, game ROMs or BIOS files are included.
+$profileNote
+Other menu themes, shaders and databases can be installed separately.
+No cores, game ROMs or BIOS files are included.
 
 Only native Windows ARM64 cores can be loaded by this executable. x64 and x86
 core DLLs are incompatible. Core metadata does not imply that an ARM64 core is
@@ -104,6 +120,8 @@ package correspond to the pinned asset revision used by that workflow.
     assets_revision = $AssetsRevision
     core_info_repository = 'libretro/libretro-super'
     core_info_revision = $InfoRevision
+    gamepad_repository = 'libretro/retroarch-joypad-autoconfig'
+    gamepad_revision = $gamepadRevision
     executable_sha256 = (Get-FileHash -LiteralPath "$stage/retroarch.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
 } | ConvertTo-Json | Set-Content -LiteralPath "$stage/build-info.json" -Encoding utf8
 
@@ -129,6 +147,15 @@ $logText = Get-Content -LiteralPath $log -Raw
 if ($logText -notmatch '\[Video\] Found display server: "null"') { throw 'The menu smoke test did not initialize the null display server.' }
 
 Compress-Archive -LiteralPath $stage -DestinationPath $archive -CompressionLevel Optimal
+if ($gamepadRevision) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        foreach ($name in 'COPYING', 'dinput/gamepads.bin', 'xinput/gamepads.bin') {
+            $entry = $zip.GetEntry("RetroArch-WinARM64/autoconfig/$name")
+            if (!$entry -or !$entry.Length) { throw "Missing controller resource in ZIP: $name" }
+        }
+    } finally { $zip.Dispose() }
+}
 $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$digest  RetroArch-WinARM64.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
 Write-Output "Packaged native ARM64 frontend: $archive"
