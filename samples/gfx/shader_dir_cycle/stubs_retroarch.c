@@ -50,6 +50,14 @@ settings_t *config_get_ptr(void)
    return &settings;
 }
 
+/* No preset is on a share here */
+void config_missed_add(enum config_missed_kind kind, const char *path)
+{
+   (void)kind;
+   (void)path;
+}
+void config_missed_clear(enum config_missed_kind kind) { (void)kind; }
+
 static runloop_state_t runloop_st;
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 

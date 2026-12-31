@@ -4308,6 +4308,8 @@ static bool video_shader_load_shader_preset_internal(
 
       if (path_is_valid(s))
          return true;
+      if (path_is_unanswered(s))
+         config_missed_add(CONFIG_MISSED_PRESETS, s);
    }
 
    return false;
@@ -4362,6 +4364,7 @@ static size_t video_shader_load_auto_shader_preset(
    config_file_directory  = buf + DIR_MAX_LENGTH;
    old_presets_directory   = buf + 2 * DIR_MAX_LENGTH;
 
+   config_missed_clear(CONFIG_MISSED_PRESETS);
    content_dir_name[0]                = '\0';
    config_file_directory[0]           = '\0';
    old_presets_directory[0]           = '\0';

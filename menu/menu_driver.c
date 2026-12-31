@@ -4022,6 +4022,9 @@ static bool menu_shader_manager_save_preset_internal(
 
          fill_pathname_join(buffer, target_dirs[i],
                fullname, sizeof(buffer));
+         /* Nor beside it, where it would be found second */
+         if (config_file_is_missed(buffer))
+            return false;
 
          fill_pathname_basedir(basedir, buffer, sizeof(basedir));
 
