@@ -878,6 +878,17 @@ joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, con
    return NULL;
 }
 
+/* These handlers all decode into RetroPad order with L2/R2 on axes 4/5.
+ * Use the same device table as report dispatch, including third-party pads. */
+bool pad_connection_is_ps4_layout(uint16_t vid, uint16_t pid, const char *name)
+{
+   const joypad_connection_entry_t *entry = find_connection_entry(vid, pid, name);
+   return entry && (entry->iface == &pad_connection_ps4
+         || entry->iface == &pad_connection_ps4_third_party
+         || entry->iface == &pad_connection_ps4_razer
+         || entry->iface == &pad_connection_ps4_no_output);
+}
+
 static int joypad_to_slot(joypad_connection_t *haystack,
       joypad_connection_t *needle)
 {

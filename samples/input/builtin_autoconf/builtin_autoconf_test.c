@@ -185,11 +185,22 @@ int main(void)
          failed = 1;
       if (input_builtin_autoconfs[i].layout_driver)
       {
-         int hat = !strcmp(input_builtin_autoconfs[i].layout_driver, "udev");
+         const char *driver = input_builtin_autoconfs[i].layout_driver;
+         int di = !strcmp(driver, "dinput");
+         int hat = di || !strcmp(driver, "udev");
+         if (!strcmp(driver, "hid"))
+         {
+            if (!strstr(conf, "input_b_btn = 0\ninput_y_btn = 1\n") ||
+                  !strstr(conf, "input_a_btn = 8\ninput_x_btn = 9\n") ||
+                  !strstr(conf, "input_l2_axis = +4\ninput_r2_axis = +5\n"))
+               failed = 1;
+            failed |= check_profile(conf);
+            continue;
+         }
          if (!strstr(conf, "input_a_btn = 1\ninput_b_btn = 0\ninput_x_btn = 3\ninput_y_btn = 2\n"))
             failed = 1;
          if (!strstr(conf, hat ? "input_up_btn = h0up\n" : "input_up_axis = -7\n") ||
-               !strstr(conf, "input_l2_axis = +2\n") || !strstr(conf, "input_r2_axis = +5\n"))
+               !strstr(conf, "input_l2_axis = +2\n") || !strstr(conf, di ? "input_r2_axis = -2\n" : "input_r2_axis = +5\n"))
             failed = 1;
          failed |= check_profile(conf);
          continue;

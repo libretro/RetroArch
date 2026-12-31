@@ -50,6 +50,7 @@
 #include "../input_driver.h"
 #include "../include/input_pad_view.h"
 #include "../common/win_pad_ident.h"
+#include "../common/input_ignore_devices.h"
 
 /* For DIJOYSTATE2 struct, rgbButtons will always have 128 elements */
 #define ARRAY_SIZE_RGB_BUTTONS 128
@@ -78,6 +79,7 @@ struct dinput_joypad_data
    DICONSTANTFORCE      rumble_force;
    /* A DualShock 4's or DualSense's Bluetooth address; 0 for another */
    uint64_t             link_addr;
+   bool                 xinput_layout;
 };
 
 /* TODO/FIXME - globals referenced outside; candidate for context-struct refactor */
@@ -249,18 +251,25 @@ static INLINE bool dinput_pad_poll(struct dinput_joypad_data *pad)
 
 RETRO_END_DECLS
 
+/* Windows exposes an XInput pad to DirectInput with a shared trigger
+ * axis. Button counts alone cannot identify the face button order. */
+static INLINE bool dinput_xinput_layout(const char *path, const DIDEVCAPS *caps)
+{
+   return win_pad_path_is_xinput(path) && caps->dwButtons == 10
+         && caps->dwAxes == 5 && caps->dwPOVs == 1;
+}
+
 /* A DualShock 4's or DualSense's Bluetooth address, from the HID path
  * DirectInput gives for @dev; 0 for any other pad. A pad on cable and
  * Bluetooth at once is two devices to DirectInput and one pad. For the
  * enumeration's walk, off the frontend's thread: the pad answers. */
 static INLINE uint64_t dinput_pad_link_addr(LPDIRECTINPUTDEVICE8 dev,
-      int32_t vid, int32_t pid)
+      struct dinput_joypad_data *pad)
 {
    DIPROPGUIDANDPATH gp;
    char path[MAX_PATH];
 
-   if (vid != 0x054C)
-      return 0;
+   pad->xinput_layout = false;
    memset(&gp, 0, sizeof(gp));
    gp.diph.dwSize       = sizeof(gp);
    gp.diph.dwHeaderSize = sizeof(DIPROPHEADER);
@@ -270,7 +279,17 @@ static INLINE uint64_t dinput_pad_link_addr(LPDIRECTINPUTDEVICE8 dev,
          || WideCharToMultiByte(CP_ACP, 0, gp.wszPath, -1, path,
                   sizeof(path), NULL, NULL) <= 0)
       return 0;
-   return win_pad_sony_addr(path, (uint16_t)vid, (uint16_t)pid);
+   if (pad->vid == 0x054C)
+      return win_pad_sony_addr(path, (uint16_t)pad->vid, (uint16_t)pad->pid);
+   if (win_pad_path_is_xinput(path))
+   {
+      DIDEVCAPS caps;
+      memset(&caps, 0, sizeof(caps));
+      caps.dwSize = sizeof(caps);
+      if (SUCCEEDED(IDirectInputDevice8_GetCapabilities(dev, &caps)))
+         pad->xinput_layout = dinput_xinput_layout(path, &caps);
+   }
+   return 0;
 }
 
 /* Whether one of the first @cnt pads has Bluetooth address @addr: this
@@ -284,6 +303,17 @@ static INLINE bool dinput_pad_is_link(const struct dinput_joypad_data *pads,
          if (pads[i].link_addr == addr)
             return true;
    return false;
+}
+
+/* Skip Steam Input exclusions before probing the device, then deduplicate
+ * pads connected over both USB and Bluetooth. */
+static INLINE bool dinput_pad_skip(const struct dinput_enum_job *job,
+      struct dinput_joypad_data *pad, LPDIRECTINPUTDEVICE8 dev)
+{
+   if (input_device_ignored((uint16_t)pad->vid, (uint16_t)pad->pid))
+      return true;
+   pad->link_addr = dinput_pad_link_addr(dev, pad);
+   return dinput_pad_is_link(job->pads, job->cnt, pad->link_addr);
 }
 
 #endif

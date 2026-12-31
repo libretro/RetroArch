@@ -227,6 +227,12 @@ void dinput_enum_job_start(struct dinput_enum_job *job,
    task_queue_push(task);
 }
 
+/* Also used on a profile reload, when there is no new enumeration. */
+bool dinput_joypad_is_xpad(unsigned port)
+{
+   return port < g_joypad_cnt && g_pads[port].joypad && g_pads[port].xinput_layout;
+}
+
 #ifndef __DINPUT_JOYPAD_INL_H
 #define __DINPUT_JOYPAD_INL_H
 
@@ -455,7 +461,6 @@ static const char *dinput_joypad_name(unsigned port)
 #include <dinput.h>
 #include <mmsystem.h>
 
-#include "../common/input_ignore_devices.h"
 
 /* ---------------------------------------------------------------------------
  * dinput_joypad_cleanup_pad
@@ -560,13 +565,7 @@ static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
    pad->vid = (int32_t)(inst->guidProduct.Data1 & 0xFFFFu);
    pad->pid = (int32_t)(inst->guidProduct.Data1 >> 16);
 
-   /* Another program reads it and stands in for it (Steam Input) */
-   if (input_device_ignored((uint16_t)pad->vid, (uint16_t)pad->pid))
-      goto cfg_failed;
-
-   /* A pad already listed, on its other link */
-   pad->link_addr = dinput_pad_link_addr(dev, pad->vid, pad->pid);
-   if (dinput_pad_is_link(job->pads, job->cnt, pad->link_addr))
+   if (dinput_pad_skip(job, pad, dev))
       goto cfg_failed;
 
    /* Set data format to extended joystick state.

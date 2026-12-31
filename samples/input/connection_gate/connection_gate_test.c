@@ -169,6 +169,13 @@ static void check_registration(void)
 {
    pad_connection_interface_t iface = {0};
    joypad_connection_t *list = pad_connection_init(2);
+   CHECK(pad_connection_is_ps4_layout(VID_SONY, PID_SONY_DS4, "Wireless Controller"),
+         "DualShock 4 layout missing");
+   CHECK(pad_connection_is_ps4_layout(SWAP_IF_BIG(0x0079), SWAP_IF_BIG(0x181b), NULL),
+         "third party PS4 layout missing");
+   CHECK(!pad_connection_is_ps4_layout(VID_SONY, PID_SONY_DS5, "Wireless Controller")
+         && !pad_connection_is_ps4_layout(0, 0, "Wireless Controller"),
+         "name alone selected PS4 layout");
    CHECK(list, "registration list allocation failed");
    iface.set_player = remember_player;
    pad_connection_set_player(list, 3);

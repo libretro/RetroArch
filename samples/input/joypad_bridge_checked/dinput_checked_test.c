@@ -50,6 +50,7 @@ static unsigned check_pad_handoff(void)
    dinput_pad_copy_names(&job->pads[0], &inst);
    memset(&inst, 0, sizeof(inst));
    dinput_pad_rebind_rumble(&job->pads[0]);
+   job->pads[0].xinput_layout = true;
    job->cnt         = 1;
    job->done        = pad_handoff_done;
    job->pads[1].vid = 123; /* mark the unused tail */
@@ -66,6 +67,10 @@ static unsigned check_pad_handoff(void)
       || !pad->joy_name || strcmp(pad->joy_name, "Pad\xc3\xa9")
       || pad->joy_friendly_name != pad->joy_name + sizeof("Pad\xc3\xa9")
       || strcmp(pad->joy_friendly_name, "player");
+   pad->joypad = (LPDIRECTINPUTDEVICE8)&inst;
+   bad += !dinput_joypad_is_xpad(0) || dinput_joypad_is_xpad(1);
+   pad->joypad = NULL;
+   bad += dinput_joypad_is_xpad(0);
    dinput_pad_release(pad);
    g_joypad_cnt = 0;
    return bad || pad->joy_name || pad->joy_friendly_name;
@@ -97,6 +102,16 @@ int main(void)
       100, 36000 };
    unsigned n, i, bad = 0;
 
+   {
+      DIDEVCAPS caps = {0};
+      caps.dwButtons = 10;
+      caps.dwAxes = 5;
+      caps.dwPOVs = 1;
+      bad += !dinput_xinput_layout("HID#VID_045E&PID_02EA&IG_00", &caps);
+      bad += dinput_xinput_layout("HID#VID_045E&PID_02EA", &caps);
+      caps.dwAxes++;
+      bad += dinput_xinput_layout("HID#VID_045E&PID_02EA&IG_00", &caps);
+   }
    bad += check_pad_handoff();
    bad += check_ignored_pad(enum_joypad_cb);
    bad += check_abandoned_walk();

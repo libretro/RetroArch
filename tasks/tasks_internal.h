@@ -784,6 +784,10 @@ struct input_builtin_autoconf
 };
 extern const struct input_builtin_autoconf input_builtin_autoconfs[];
 
+#ifdef HAVE_DINPUT
+bool dinput_joypad_is_xpad(unsigned port);
+#endif
+
 #if defined(__linux__) && !defined(ANDROID)
 /* Snapshot the driver's layout on the main thread before a profile scan. */
 bool linuxraw_joypad_is_xpad(unsigned port);

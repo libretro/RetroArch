@@ -38,6 +38,9 @@
 #include "../input/input_pad_tag.h"
 
 #include "tasks_internal.h"
+#ifdef HAVE_HID
+#include "../input/connect/joypad_connection.h"
+#endif
 #ifdef ANDROID
 #include "../input/drivers/android_input.h"
 #endif
@@ -2029,6 +2032,16 @@ static bool input_autoconfigure_connect_main(
       flags |= AUTOCONF_FLAG_AUTOCONFIG_ENABLED;
       if (driver && string_is_equal(driver, "xinput"))
          flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#ifdef HAVE_HID
+      if (driver && string_is_equal(driver, "hid")
+            && pad_connection_is_ps4_layout(vid, pid, name))
+         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#endif
+#ifdef HAVE_DINPUT
+      if (driver && string_is_equal(driver, "dinput")
+            && dinput_joypad_is_xpad(port))
+         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#endif
 #if defined(__linux__) && !defined(ANDROID)
       if (driver && string_is_equal(driver, "linuxraw") &&
           linuxraw_joypad_is_xpad(port))

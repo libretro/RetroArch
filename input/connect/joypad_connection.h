@@ -285,6 +285,7 @@ const struct input_pad_view *pad_connection_view(
 const char* pad_connection_get_name(joypad_connection_t *joyconn,
    unsigned idx);
 
+bool pad_connection_is_ps4_layout(uint16_t vid, uint16_t pid, const char *name);
 joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, const char *name);
 bool pad_connection_has_ids(uint16_t vid, uint16_t pid);
 int32_t pad_connection_pad_init_entry(joypad_connection_t *joyconn, joypad_connection_entry_t *entry, void *data, hid_driver_t *driver);

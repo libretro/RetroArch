@@ -58,6 +58,30 @@ DECL_BTN(b, 0) \
 DECL_BTN(x, 3) \
 DECL_BTN(y, 2)
 
+/* DirectInput exposes both triggers as opposite halves of Z. */
+#define DINPUT_XPAD_BINDS \
+POSITIONAL_FACE_BINDS \
+DECL_BTN(l, 4) \
+DECL_BTN(r, 5) \
+DECL_BTN(select, 6) \
+DECL_BTN(start, 7) \
+DECL_BTN(l3, 8) \
+DECL_BTN(r3, 9) \
+DECL_BTN(up, h0up) \
+DECL_BTN(down, h0down) \
+DECL_BTN(left, h0left) \
+DECL_BTN(right, h0right) \
+DECL_AXIS(l_x_plus, +0) \
+DECL_AXIS(l_x_minus, -0) \
+DECL_AXIS(l_y_plus, +1) \
+DECL_AXIS(l_y_minus, -1) \
+DECL_AXIS(l2, +2) \
+DECL_AXIS(r2, -2) \
+DECL_AXIS(r_x_plus, +3) \
+DECL_AXIS(r_x_minus, -3) \
+DECL_AXIS(r_y_plus, +4) \
+DECL_AXIS(r_y_minus, -4)
+
 #define LINUX_XPAD_BINDS \
 POSITIONAL_FACE_BINDS \
 DECL_BTN(l, 4) \
@@ -949,7 +973,12 @@ const struct input_builtin_autoconf input_builtin_autoconfs[] =
          DECL_BTN(up, h0up) DECL_BTN(down, h0down)),
 #endif
 #endif
+#ifdef HAVE_DINPUT
+   DECL_AUTOCONF_LAYOUT("dinput", DINPUT_XPAD_BINDS),
+#endif
 #ifdef HAVE_HID
+   DECL_AUTOCONF_LAYOUT("hid", HID_RETROPAD_BINDS
+         DECL_AXIS(l2, +4) DECL_AXIS(r2, +5)),
    DECL_AUTOCONF_DEVICE("8BitDo Pro 2", "hid", HID_8BITDO_BINDS),
    DECL_AUTOCONF_DEVICE("8BitDo Pro 3", "hid", HID_8BITDO_BINDS),
    DECL_AUTOCONF_DEVICE("8BitDo Ultimate 2 Wireless", "hid", HID_8BITDO_BINDS),
