@@ -80,6 +80,31 @@ bool dxgi_swapchain_waitable(DXGISwapChain chain)
    return dxgi_swapchain_implements(chain, &libretro_IID_IDXGISwapChain2);
 }
 
+void dxgi_latency_wait(HANDLE turn, int *owed, int spare)
+{
+   if (!turn)
+      return;
+   if (*owed < DXGI_LATENCY_OWED_MAX)
+      (*owed)++;
+   while (*owed > 0)
+   {
+      DWORD wait = (*owed > spare) ? 1000 : 0;
+      switch (WaitForSingleObjectEx(turn, wait, wait != 0))
+      {
+         case WAIT_OBJECT_0:
+            (*owed)--;
+            break;
+         case WAIT_IO_COMPLETION:
+            break;
+         default:
+            /* presents that will never give theirs */
+            if (wait)
+               *owed = 0;
+            return;
+      }
+   }
+}
+
 #ifdef HAVE_DXGI_HDR
 typedef enum hdr_root_constants
 {

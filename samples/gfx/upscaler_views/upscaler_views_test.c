@@ -625,6 +625,9 @@ typedef void *HANDLE;
 #define D3D12_ST_FLAG_WAITABLE_SWAPCHAINS 1
 #define WAIT_OBJECT_0 0
 #define WAIT_TIMEOUT 258
+#define WAIT_IO_COMPLETION 0xC0
+#define DXGI_LATENCY_OWED_MAX 16
+typedef unsigned DWORD;
 #ifndef countof
 #define countof(a) (sizeof(a) / sizeof(*(a)))
 #endif
@@ -660,7 +663,7 @@ typedef struct
    struct
    {
       HANDLE   frameLatencyWaitableObject;
-      unsigned latency_owed;
+      int latency_owed;
    } chain;
    struct { unsigned dims; } vp;
    math_matrix_4x4        mvp;

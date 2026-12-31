@@ -4018,6 +4018,15 @@ jobs:
           python3 samples/gfx/dxgi_present/run.py
           CC=x86_64-w64-mingw32-gcc TEST_RUNNER=wine WINEDEBUG=-all python3 samples/gfx/dxgi_present/run.py
 
+      - name: D3D11 and D3D12 take one turn of the latency object a present
+        shell: bash
+        run: |
+          set -eu
+          # dxgi_latency_wait() cut from its source, and each present of
+          # both drivers held to a turn before it.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/dxgi_latency/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/dxgi_latency/run.py
+
       - name: D3D11 and D3D12 report a present as immediate only past the compositor
         shell: bash
         run: |

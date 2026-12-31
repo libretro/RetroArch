@@ -594,6 +594,8 @@ typedef struct
 {
    unsigned              cur_mon_id;
    HANDLE                frameLatencyWaitableObject;
+   /* Turns on it frames took ahead of it (dxgi_latency_wait) */
+   int                   latency_owed;
    /* Copy of the last presented backbuffer, taken before the present of
     * a frame() that asked for it (retain_output), and the group that
     * frame put on screen for present_last() to replay. */
@@ -7565,6 +7567,19 @@ static void d3d11_present(d3d11_video_t *d3d11, unsigned sync_interval,
    d3d_driver_pacing_present_end(&d3d11->driver_pacing, d3d11->device);
 }
 
+/* A frame's turn on the latency object (dxgi_latency_wait). @block waits
+ * for the last frame to be off the GPU; a fast-forward stays one ahead
+ * of it, which has the CPU and the GPU at work on different frames. */
+static void d3d11_latency_wait(d3d11_video_t *d3d11, bool block)
+{
+   if (!(d3d11->flags & D3D11_ST_FLAG_WAITABLE_SWAPCHAINS))
+      return;
+   d3d11_hw_v2_yield_begin(d3d11);
+   dxgi_latency_wait(d3d11->frameLatencyWaitableObject,
+         &d3d11->latency_owed, block ? 0 : 1);
+   d3d11_hw_v2_yield_end(d3d11);
+}
+
 static unsigned d3d11_present_last_body(void *data);
 
 static unsigned d3d11_present_last(void *data)
@@ -7599,22 +7614,21 @@ static unsigned d3d11_present_last_body(void *data)
       D3D11Texture2D back_buffer = NULL;
       D3D11_TEXTURE2D_DESC desc;
 
-      if (d3d11->flags & D3D11_ST_FLAG_WAITABLE_SWAPCHAINS)
-      {
-         d3d11_hw_v2_yield_begin(d3d11);
-         WaitForSingleObjectEx(d3d11->frameLatencyWaitableObject, 1000, true);
-         d3d11_hw_v2_yield_end(d3d11);
-      }
+      d3d11_latency_wait(d3d11, true);
 
       d3d11->swapChain->lpVtbl->GetBuffer(d3d11->swapChain, 0,
             uuidof(ID3D11Texture2D), (void**)&back_buffer);
       if (!back_buffer)
+      {
+         DXGI_LATENCY_UNUSED(d3d11->latency_owed);
          return done;
+      }
       back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
       if (d3d11->retained_dims != VIDEO_SCALE_PACK(desc.Width,
                desc.Height))
       {
          Release(back_buffer);
+         DXGI_LATENCY_UNUSED(d3d11->latency_owed);
          return done;
       }
       context->lpVtbl->CopyResource(context,
@@ -7633,22 +7647,23 @@ static unsigned d3d11_present_last_body(void *data)
       D3D11Texture2D back_buffer  = NULL;
       D3D11RenderTargetView rtv   = NULL;
 
-      if (d3d11->flags & D3D11_ST_FLAG_WAITABLE_SWAPCHAINS)
-      {
-         d3d11_hw_v2_yield_begin(d3d11);
-         WaitForSingleObjectEx(d3d11->frameLatencyWaitableObject, 1000, true);
-         d3d11_hw_v2_yield_end(d3d11);
-      }
+      d3d11_latency_wait(d3d11, true);
 
       d3d11->swapChain->lpVtbl->GetBuffer(d3d11->swapChain, 0,
             uuidof(ID3D11Texture2D), (void**)&back_buffer);
       if (!back_buffer)
+      {
+         DXGI_LATENCY_UNUSED(d3d11->latency_owed);
          return done;
+      }
       d3d11->device->lpVtbl->CreateRenderTargetView(d3d11->device,
             (D3D11Resource)back_buffer, NULL, &rtv);
       Release(back_buffer);
       if (!rtv)
+      {
+         DXGI_LATENCY_UNUSED(d3d11->latency_owed);
          return done;
+      }
       context->lpVtbl->OMSetRenderTargets(context, 1, &rtv, NULL);
       context->lpVtbl->ClearRenderTargetView(context, rtv, d3d11->clearcolor);
       if (d3d11->hw_v2.present_unlocked)
@@ -11833,15 +11848,7 @@ static bool d3d11_gfx_frame_body(
    d3d_driver_pacing_frame_begin(&d3d11->driver_pacing, d3d11->device,
          video_info->driver_pacing_id, video_info->driver_pacing_interval_us);
 
-   if (d3d11->flags & D3D11_ST_FLAG_WAITABLE_SWAPCHAINS)
-   {
-      d3d11_hw_v2_yield_begin(d3d11);
-      WaitForSingleObjectEx(
-            d3d11->frameLatencyWaitableObject,
-            1000,
-            true);
-      d3d11_hw_v2_yield_end(d3d11);
-   }
+   d3d11_latency_wait(d3d11, !nonblock_state);
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    if (d3d11->chain.frame_rect.rebuild)
@@ -13093,6 +13100,7 @@ pick_views:
       {
          if (!(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
          {
+            d3d11_latency_wait(d3d11, true);
             context->lpVtbl->OMSetRenderTargets(context, 1, &rtv, NULL);
             context->lpVtbl->ClearRenderTargetView(context, rtv, d3d11->clearcolor);
             d3d11_present(d3d11, d3d11->swap_interval, present_flags);

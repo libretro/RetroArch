@@ -895,7 +895,7 @@ typedef struct
    {
       HANDLE                      frameLatencyWaitableObject;
       /* Turns on it frames took ahead of it (d3d12_latency_wait) */
-      unsigned                    latency_owed;
+      int                         latency_owed;
       DXGISwapChain               handle;
       D3D12Resource               renderTargets[2];
       /* Copy of the last presented backbuffer, taken before the present
@@ -1339,37 +1339,18 @@ static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_factor_desc = {
    D3D12_COLOR_WRITE_ENABLE_ALL,
 };
 
-/* Every present of the swapchain, with Driver Pacing's markers
- * around it: the frame's own, or one out of band on the same frame */
-/* A frame's turn on the swap chain's latency object, which each present
- * that leaves the queue gives one of. @block waits for it, so the last
- * frame is off the GPU before this one starts. A fast-forward goes on
- * without, which has the CPU and the GPU at work on different frames,
- * and owes the turn: it is taken as soon as it is there, and what is
- * still owed at the first frame that waits is waited for then, or the
- * queue, and the latency, would stay that much longer for good. */
+/* A frame's turn on the latency object (dxgi_latency_wait). @block waits
+ * for the last frame to be off the GPU; a fast-forward goes on without,
+ * which has the CPU and the GPU at work on different frames. */
 static void d3d12_latency_wait(d3d12_video_t *d3d12, bool block)
 {
-   HANDLE turn = d3d12->chain.frameLatencyWaitableObject;
-   if (!(d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS) || !turn)
-      return;
-   /* (the most DXGI has a chain queue: past it they are presents the
-    * window did not take, which give none back) */
-   if (d3d12->chain.latency_owed < 16)
-      d3d12->chain.latency_owed++;
-   while (d3d12->chain.latency_owed)
-   {
-      if (WaitForSingleObjectEx(turn, block ? 1000 : 0, block)
-            == WAIT_TIMEOUT)
-      {
-         if (block)
-            d3d12->chain.latency_owed = 0;
-         return;
-      }
-      d3d12->chain.latency_owed--;
-   }
+   if (d3d12->flags & D3D12_ST_FLAG_WAITABLE_SWAPCHAINS)
+      dxgi_latency_wait(d3d12->chain.frameLatencyWaitableObject,
+            &d3d12->chain.latency_owed, block ? 0 : DXGI_LATENCY_OWED_MAX);
 }
 
+/* Every present of the swapchain, with Driver Pacing's markers
+ * around it: the frame's own, or one out of band on the same frame */
 static void d3d12_present(d3d12_video_t *d3d12, unsigned sync_interval,
       unsigned flags)
 {
@@ -10091,6 +10072,7 @@ static bool d3d12_present_retained_once(d3d12_video_t *d3d12)
    if (!backbuffer)
    {
       cmd->lpVtbl->Close(cmd);
+      DXGI_LATENCY_UNUSED(d3d12->chain.latency_owed);
       return false;
    }
 
@@ -15359,7 +15341,11 @@ recording_resize_deferred:;
    if (video_info->recording_pyrowave)
    {
       if (!d3d12_pyrowave_execute(d3d12, video_info->recording_pyrowave_receive
-               ? video_info->recording_gpu : NULL)) return true;
+               ? video_info->recording_gpu : NULL))
+      {
+         DXGI_LATENCY_UNUSED(d3d12->chain.latency_owed);
+         return true;
+      }
    }
    else
 #endif
@@ -15441,6 +15427,7 @@ recording_resize_deferred:;
       {
          if (!(d3d12->flags & D3D12_ST_FLAG_FRAME_DUPE_LOCK))
          {
+            d3d12_latency_wait(d3d12, true);
             dx12_inject_black_frame(d3d12);
          }
       }

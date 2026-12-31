@@ -1,4 +1,6 @@
 # Future
+- D3D11/D3D12: Black Frame Insertion with waitable swapchains no longer turns Maximum Frame Latency off: each black frame was presented without waiting for its turn, so after a few frames nothing waited any more and the picture could come later than set
+- D3D11: Fast-forward with waitable swapchains no longer waits for each frame to leave the GPU, as with D3D12: it stays one frame ahead. A paused picture whose window changes size no longer costs the next frame a wait of up to a second
 - AUDIO: A damaged Ogg Vorbis file can no longer make the decoder write past the end of a codebook while it is opened
 - AUDIO: Seeking in a .weba file, or in an Ogg Vorbis file that also carries another stream, no longer writes past a buffer on the stack, and lands exactly on the frame asked for
 - CDROM: Games that are read from a CD or DVD in the drive (Load Disc) load several times faster with cores that search the disc in small steps. The drive is read by blocks of 64 KiB, which all files open on it share (32 MiB at most), where each sector of a CD was a command of its own; its table of contents is asked for once per disc, and not twice for each track opened. Audio tracks are read ahead by a thread, so music does not hold up a frame. A disc that is changed is noticed by all files open on it, and not only by the one the drive told.

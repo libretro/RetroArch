@@ -25,7 +25,8 @@ endif
 
 all: $(TARGET)
 
-$(BUILD_DIR)/driver_code.inc: extract.py $(REPO_ROOT)/gfx/drivers/vulkan.c $(REPO_ROOT)/gfx/drivers/d3d12.c
+$(BUILD_DIR)/driver_code.inc: extract.py $(REPO_ROOT)/gfx/drivers/vulkan.c $(REPO_ROOT)/gfx/drivers/d3d12.c \
+		$(REPO_ROOT)/gfx/common/dxgi_common.c
 	@mkdir -p $(BUILD_DIR)
 	$(PYTHON) extract.py $@
 
