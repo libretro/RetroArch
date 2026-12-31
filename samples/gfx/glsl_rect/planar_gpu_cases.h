@@ -120,14 +120,14 @@ static void test_planar_steps(void)
    glUseProgram(glsl->prg[1].id);
    for(i=1;i<3;i++)
    {
-      CHECK(!gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar_active
+      CHECK(!gl_glsl_set_media_planar(glsl,&sample,true) && !glsl->planar_active
             && glsl->planar && glsl->planar->made==i,"one planar program a draw");
       glGetIntegerv(GL_CURRENT_PROGRAM,&current);
       CHECK((GLuint)current==glsl->prg[1].id,"the program in use stays");
    }
-   CHECK(gl_glsl_set_media_planar(glsl,&sample) && glsl->planar_active
+   CHECK(gl_glsl_set_media_planar(glsl,&sample,true) && glsl->planar_active
          && glsl->planar->made==3,"the last one's draw has them all");
-   CHECK(gl_glsl_set_media_planar(glsl,NULL) && glsl_media_used==GLSL_MEDIA_PLANES,"a movie was drawn");
+   CHECK(gl_glsl_set_media_planar(glsl,NULL,true) && glsl_media_used==GLSL_MEDIA_PLANES,"a movie was drawn");
    free_glsl(glsl);
    /* freed half made, and one that can't, asked for once */
    src[1]=shader_prev;
@@ -138,8 +138,8 @@ static void test_planar_steps(void)
       glsl->shader->flags |= SHDR_FLAG_MODERN;
       glsl->shader->feedback_pass=-1;glsl->shader->pass[0].wrap=RARCH_WRAP_EDGE;
       if(i==2)glsl->shader->pass[0].mipmap=true;
-      CHECK(!gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar && glsl->planar_tried
-            && !gl_glsl_set_media_planar(glsl,&sample) && !glsl->planar,"a preset that can't keeps RGB");
+      CHECK(!gl_glsl_set_media_planar(glsl,&sample,true) && !glsl->planar && glsl->planar_tried
+            && !gl_glsl_set_media_planar(glsl,&sample,true) && !glsl->planar,"a preset that can't keeps RGB");
       free_glsl(glsl);
    }
    glsl_media_used=0;
@@ -334,7 +334,7 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
       planes.yuv=(frame&1?IMAGE_YUV_FLAG_FULL_RANGE:0)|(frame&2?IMAGE_YUV_FLAG_BT709:0);
       CHECK(gl_planar_update_deferred(&planar,source,&image,true),"upload next shader input planes");
       CHECK(gl_planar_update(&planar,reference,&image),"convert comparison input using the shipping RGB path");
-      CHECK(gl_media_shader_draw(&chain,NULL,&gl_glsl_backend,glsl,reference,VIDEO_SCALE_PACK(5,3),0,VIDEO_SCALE_PACK(9,7),frame,NULL,false),"draw original preset from RGB");
+      CHECK(gl_media_shader_draw(&chain,NULL,&gl_glsl_backend,glsl,reference,VIDEO_SCALE_PACK(5,3),0,VIDEO_SCALE_PACK(9,7),frame,NULL,false,NULL),"draw original preset from RGB");
       if(hdr)
       {
          unsigned opaque=0;
@@ -369,7 +369,7 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
       {
          glActiveTexture(GL_TEXTURE1+i);glBindTexture(GL_TEXTURE_2D,sentinel[0]);
       }
-      CHECK(gl_glsl_set_media_planar(glsl,&sample),"select the precompiled sampling variant");
+      CHECK(gl_glsl_set_media_planar(glsl,&sample,true),"select the precompiled sampling variant");
       CHECK(glsl->planar->unit==unit,"plane units follow the preset's lookup bindings");
       if(original)
       {
@@ -382,7 +382,7 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
       }
       if(frame==3){glDeleteTextures(1,&sentinel[2]);sentinel[2]=0;}
       before=fusion_draws;allocated=fusion_allocations;
-      CHECK(gl_media_shader_draw(&chain,NULL,&gl_glsl_backend,glsl,source,VIDEO_SCALE_PACK(5,3),0,VIDEO_SCALE_PACK(9,7),frame,NULL,false),"run the shipping viewer chain directly from planes");
+      CHECK(gl_media_shader_draw(&chain,NULL,&gl_glsl_backend,glsl,source,VIDEO_SCALE_PACK(5,3),0,VIDEO_SCALE_PACK(9,7),frame,NULL,false,NULL),"run the shipping viewer chain directly from planes");
       CHECK(fusion_draws==before+passes && fusion_allocations==allocated,"only preset draws, no input RGB conversion or allocation");
       if(zero_final)
       {
@@ -417,7 +417,7 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
          CHECK(same_linear(first_actual,first_expected,sizeof(first_actual)),"first-pass pixels match RGB input within one rounding step");
          glBindFramebuffer(GL_FRAMEBUFFER,fbo);
       }
-      CHECK(gl_glsl_set_media_planar(glsl,NULL),"restore the core shader metadata");
+      CHECK(gl_glsl_set_media_planar(glsl,NULL,true),"restore the core shader metadata");
       for(i=0;i<3;i++)
       {
          GLint bound;glActiveTexture(GL_TEXTURE0+unit+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&bound);
@@ -443,16 +443,16 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
    }
    if(hdr)CHECK(negative && over_one,"HDR oracle exercised negative and over-white shader pixels");
    glsl->shader->luts++;
-   CHECK(!gl_glsl_set_media_planar(glsl,&sample),"live lookup count changes decline stale plane bindings");
+   CHECK(!gl_glsl_set_media_planar(glsl,&sample,true),"live lookup count changes decline stale plane bindings");
    glsl->shader->luts--;
    glsl->shader->pass[0].wrap=RARCH_WRAP_REPEAT;
-   CHECK(!gl_glsl_set_media_planar(glsl,&sample),"live wrap changes decline fusion without recompiling");
+   CHECK(!gl_glsl_set_media_planar(glsl,&sample,true),"live wrap changes decline fusion without recompiling");
    glsl->shader->pass[0].wrap=RARCH_WRAP_EDGE;
    glsl->shader->pass[0].fbo.flags |= FBO_SCALE_FLAG_SRGB_FBO;
-   CHECK(!gl_glsl_set_media_planar(glsl,&sample),"first-pass sRGB targets retain their existing RGB fallback");
+   CHECK(!gl_glsl_set_media_planar(glsl,&sample,true),"first-pass sRGB targets retain their existing RGB fallback");
    glsl->shader->pass[0].fbo.flags &= ~FBO_SCALE_FLAG_SRGB_FBO;
    glsl->shader->pass[0].mipmap=true;gl_glsl_planar_prepare(glsl);
-   CHECK(!glsl->planar && !gl_glsl_set_media_planar(glsl,&sample),"mipmapped sampling retains the RGB fallback");
+   CHECK(!glsl->planar && !gl_glsl_set_media_planar(glsl,&sample,true),"mipmapped sampling retains the RGB fallback");
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
    for(i=0;i<unit+3;i++)glBindSampler(i,0);
 #endif

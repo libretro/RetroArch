@@ -290,7 +290,7 @@ void gl_glsl_set_media_aspect(void *data, float aspect)
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 
 struct gl_planar_sample;
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample, bool ask)
 { (void)data; (void)sample; return false; }
 bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
 { (void)data; (void)source_dims; (void)dims; return false; }

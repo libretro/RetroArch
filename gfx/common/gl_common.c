@@ -1478,10 +1478,10 @@ static void gl_planar_plane(GLenum fmt, unsigned bpp, unsigned w,
 
 /* Upload @ti when supplied, then convert the resident planes into @target.
  * A zero target uploads only; NULL @ti materializes an earlier upload.
- * Restore the driver state, unless !@ask of an upload alone (see
- * gl_planar_update_deferred()). */
+ * Restore the driver state, unless !@ask (see gl_planar_update_deferred()
+ * and gl_planar_resolve_target(), whose @into it is). */
 static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
-      const struct texture_image *ti, GLuint target, bool ask)
+      const struct texture_image *ti, GLuint target, bool ask, int into)
 {
    const struct texture_planar *tp = ti ? ti->planar : NULL;
    bool core   = (p->flags & GL_PLANAR_CORE) != 0;
@@ -1490,7 +1490,7 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
    unsigned cw = (t->w + 1) / 2;
    unsigned ch = (t->h + 1) / 2;
    const uint8_t *c0;
-   GLint fbo = 0, prog = 0, active = 0, align = 4, abuf = 0;
+   GLint fbo = 0, prog = 0, active = GL_TEXTURE0, align = 4, abuf = 0;
    GLint attr_on = 0, row_length = 0;
 #ifdef GL_PLANAR_HAVE_VAO
    GLint vao = 0;
@@ -1498,7 +1498,7 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
 #ifdef GL_PLANAR_HAVE_UNPACK_BUFFER
    GLint unpack = 0;
 #endif
-   GLint bound[3] = {0}, vp[4];
+   GLint bound[3] = {0}, vp[4] = {0};
    GLboolean blend = 0, scissor = 0, depth = 0, cull = 0, stencil = 0;
    float size[4], coef[8], k[6];
    bool interleaved, swap;
@@ -1542,7 +1542,9 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
    }
 
    /* An upload alone draws nothing: what a draw changes is not asked for */
-   if (target)
+   if (!ask)
+      fbo = into;
+   else if (target)
    {
       glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
       glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
@@ -1644,8 +1646,9 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
    else
 #endif
    {
-      glGetVertexAttribiv(GL_PLANAR_ATTR, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
-            &attr_on);
+      if (ask)
+         glGetVertexAttribiv(GL_PLANAR_ATTR, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
+               &attr_on);
       glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
       glEnableVertexAttribArray(GL_PLANAR_ATTR);
       glVertexAttribPointer(GL_PLANAR_ATTR, 2, GL_FLOAT, GL_FALSE, 0, NULL);
@@ -1666,7 +1669,8 @@ restore:
       glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
       glUseProgram((GLuint)prog);
       glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
-      glViewport(vp[0], vp[1], vp[2], vp[3]);
+      if (ask)
+         glViewport(vp[0], vp[1], vp[2], vp[3]);
       if (blend)
          glEnable(GL_BLEND);
       if (scissor)
@@ -1683,7 +1687,7 @@ restore:
       glActiveTexture(GL_TEXTURE0 + i);
       glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
    }
-   if (ask)
+   if (ask || target)
       glActiveTexture((GLenum)active);
    if (ti)
    {
@@ -1795,7 +1799,7 @@ static unsigned gl_planar_load_internal(gl_planar_t *p, const struct texture_ima
    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
    glActiveTexture((GLenum)active);
 
-   if (!ok || !t->tex || !gl_planar_draw(p, t, ti, deferred ? 0 : t->tex, true))
+   if (!ok || !t->tex || !gl_planar_draw(p, t, ti, deferred ? 0 : t->tex, true, -1))
    {
       if (t->tex)
          glDeleteTextures(1, &t->tex);
@@ -1830,7 +1834,7 @@ bool gl_planar_convert_packed(gl_planar_t *p, unsigned source, unsigned target,
    memcpy(borrowed.coef, k, sizeof(k));
    borrowed.coef[6] = pixfmt == IMAGE_PIXFMT_YUV10_FP16 ? 3.0f : 2.0f;
    borrowed.coef[7] = (yuv & IMAGE_YUV_FLAG_FULL_RANGE) ? 1.0f : 0.0f;
-   return gl_planar_draw(p, &borrowed, NULL, target, true);
+   return gl_planar_draw(p, &borrowed, NULL, target, true, -1);
 #endif
 }
 
@@ -1847,7 +1851,7 @@ bool gl_planar_update_deferred(gl_planar_t *p, unsigned tex,
 {
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    return t && t->deferred && ti
-      && gl_planar_draw(p, t, ti, 0, ask);
+      && gl_planar_draw(p, t, ti, 0, ask, -1);
 }
 
 unsigned gl_planar_prepare_rgb(gl_planar_t *p, unsigned tex)
@@ -1911,19 +1915,20 @@ bool gl_planar_pending(gl_planar_t *p, unsigned tex,
    return true;
 }
 
-bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target)
+bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target,
+      int into)
 {
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    if (!t || !t->deferred || !t->materialized || !target) return false;
    if (!t->rgb_dirty && t->target == target) return true;
-   return gl_planar_draw(p, t, NULL, (GLuint)target, true);
+   return gl_planar_draw(p, t, NULL, (GLuint)target, into < 0, into);
 }
 
 unsigned gl_planar_resolve(gl_planar_t *p, unsigned tex)
 {
    if (!gl_planar_pending(p, tex, NULL, NULL)) return tex;
    if (!gl_planar_prepare_rgb(p, tex)
-         || !gl_planar_resolve_target(p, tex, tex)) return 0;
+         || !gl_planar_resolve_target(p, tex, tex, -1)) return 0;
    return tex;
 }
 
@@ -1933,7 +1938,7 @@ bool gl_planar_update_target(gl_planar_t *p, unsigned tex, unsigned target,
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    if (!t || !ti || !target)
       return false;
-   return gl_planar_draw(p, t, ti, (GLuint)target, true);
+   return gl_planar_draw(p, t, ti, (GLuint)target, true, -1);
 }
 
 bool gl_planar_update(gl_planar_t *p, unsigned tex,

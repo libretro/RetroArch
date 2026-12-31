@@ -3132,7 +3132,7 @@ static void gl_glsl_planar_dispose(struct glsl_planar_state *state)
 static void gl_glsl_planar_free(glsl_shader_data_t *glsl)
 {
    if (!glsl->planar) return;
-   gl_glsl_set_media_planar(glsl, NULL);
+   gl_glsl_set_media_planar(glsl, NULL, true);
    gl_glsl_planar_dispose(glsl->planar);
    glsl->planar = NULL;
 }
@@ -3383,11 +3383,12 @@ bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
    return true;
 }
 
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample,
+      bool ask)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
    struct glsl_planar_state *state;
-   GLint program, active;
+   GLint program = 0, active = GL_TEXTURE0;
    unsigned i;
    bool smooth = true;
    if (!glsl) return false;
@@ -3397,7 +3398,7 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
       if (!glsl->planar_active) return true;
       glsl->planar_active = false;
       glsl->mvp_program = 0;
-      glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+      if (ask) glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
       for (i = 0; i < 3; i++)
       {
          glActiveTexture(GL_TEXTURE0 + state->unit + i);
@@ -3427,16 +3428,25 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
          || state->count != glsl->shader->passes || glsl->planar_active
          || glsl->viewer_active || glsl->in_place.swapped
          || !sample->planes[0] || !sample->planes[1] || !sample->planes[2]) return false;
-   glGetIntegerv(GL_ACTIVE_TEXTURE, &state->active);
-   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   state->active = GL_TEXTURE0;
+   if (ask)
+   {
+      glGetIntegerv(GL_ACTIVE_TEXTURE, &state->active);
+      glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   }
+   else /* the one use() bound last */
+      program = (GLint)gl_glsl_program(glsl, glsl->active_idx)->id;
    for (i = 0; i < 3; i++)
    {
       glActiveTexture(GL_TEXTURE0 + state->unit + i);
-      glGetIntegerv(GL_TEXTURE_BINDING_2D, &state->binding[i]);
+      state->binding[i] = 0;
+      if (ask) glGetIntegerv(GL_TEXTURE_BINDING_2D, &state->binding[i]);
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
       if (state->sampler_objects)
       {
-         glGetIntegerv(GL_SAMPLER_BINDING, &state->sampler[i]); glBindSampler(state->unit + i, 0);
+         state->sampler[i] = 0;
+         if (ask) glGetIntegerv(GL_SAMPLER_BINDING, &state->sampler[i]);
+         glBindSampler(state->unit + i, 0);
       }
 #endif
       glBindTexture(GL_TEXTURE_2D, sample->planes[i]);

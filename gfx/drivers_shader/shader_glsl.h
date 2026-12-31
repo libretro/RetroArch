@@ -37,7 +37,10 @@ bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims);
  * all are there, or by the load of a preset that follows one movies were
  * drawn with. */
 struct gl_planar_sample;
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample);
+/* @ask: the texture units it uses are put back after as they were found.
+ * Else they are left empty, unit 0 active, and GL is asked nothing. */
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample,
+      bool ask);
 
 /* An instance beside the one that draws, made in steps: of the preset at
  * @path, or a screen's own preset @lent, which the main thread parsed and

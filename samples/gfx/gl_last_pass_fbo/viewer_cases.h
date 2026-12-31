@@ -118,7 +118,7 @@ static int viewer_cases(void)
    scale_source(&scales[0], 2.0f);
    scale_viewport(&scales[1], 0.5f, 1.0f);
    CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false),
+         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false,NULL),
          "multipass viewer rendered");
    CHECK(viewer_calls == 2 && !viewer_dims, "core semantics restored");
    CHECK(state->pass[0].dims == VIDEO_SCALE_PACK(640, 480), "input scaling");
@@ -127,7 +127,7 @@ static int viewer_cases(void)
    feedback = viewer_feedback;
    previous = viewer_previous;
    CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false),
+         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false,NULL),
          "second viewer frame rendered");
    CHECK(state->pass[0].texture == first, "stable frame reuses resources");
    CHECK(feedback != viewer_feedback, "feedback advances independently");
@@ -135,7 +135,7 @@ static int viewer_cases(void)
    feedback_pass = -1;
    scale_viewport(&scales[1], 1.0f, 1.0f);
    CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false),
+         VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, NULL, false,NULL),
          "unscaled final pass rendered directly");
    CHECK(!state->pass[1].texture && !state->pass[1].fbo,
          "direct final pass needs no texture copy or framebuffer");
@@ -143,7 +143,7 @@ static int viewer_cases(void)
       static const float rows[12] = {1, 0, 0, 1, 0, 1, 0, 0.4166667f, 0, 0, 1, 0};
       backend.set_media_colour = viewer_colour;
       CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-            VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, rows, false),
+            VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, rows, false,NULL),
             "HDR viewer borrows the same source");
       CHECK(viewer_colour_calls == 3, "private colour programs restored after the draw");
       CHECK((state->history[0].flags & GL_MEDIA_LINEAR_HDR)
@@ -153,7 +153,7 @@ static int viewer_cases(void)
             "HDR normalization adds no final target or colour conversion draw");
       backend.set_media_colour = NULL;
       CHECK(!VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-            VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, rows, false),
+            VIDEO_SCALE_PACK(320, 240), 0, VIDEO_SCALE_PACK(800, 600), 42, rows, false,NULL),
             "unsupported colour variants leave the plain HDR viewer available");
    }
    {
@@ -166,7 +166,7 @@ static int viewer_cases(void)
          names = gl11_next_name;
          viewer_frame++;
          CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true),
+               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true,NULL),
                "unchanged managed image rendered");
          CHECK(gl11_draws - draws == (i == 0 ? 3u : 2u),
                "one immutable snapshot serves repeated presentations");
@@ -178,7 +178,7 @@ static int viewer_cases(void)
       CHECK(!state->history_copies, "in-place upload invalidates the cached source");
       draws = gl11_draws;
       CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-            viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true),
+            viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true,NULL),
             "updated image rendered");
       CHECK(gl11_draws - draws == 3, "changed content takes a new history snapshot");
       {
@@ -202,7 +202,7 @@ static int viewer_cases(void)
                viewer_frame++;
                CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
                      viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600),
-                     viewer_frame, NULL, true), "moving frame and repeated presentations rendered");
+                     viewer_frame, NULL, true,NULL), "moving frame and repeated presentations rendered");
                snapshot = state->history[state->history_order[0]].texture;
                CHECK(gl11_draws - draws == (repeat ? 2u : 3u),
                      "each upload takes exactly one snapshot regardless of display cadence");
@@ -225,7 +225,7 @@ static int viewer_cases(void)
       {
          draws = gl11_draws;
          CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, false),
+               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, false,NULL),
                "external source rendered");
          CHECK(gl11_draws - draws == 3, "unknown owners always snapshot their texture");
       }
@@ -237,7 +237,7 @@ static int viewer_cases(void)
          previous = viewer_previous;
          feedback = viewer_feedback;
          CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, rows, true),
+               viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, rows, true,NULL),
                "unchanged HDR image rendered with feedback");
          CHECK(gl11_draws - draws == (i == 0 ? 4u : 3u), "HDR history also stops copying");
          CHECK(feedback != viewer_feedback, "shader feedback continues");
@@ -249,13 +249,13 @@ static int viewer_cases(void)
          draws = gl11_draws;
          CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
                viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame,
-               changed_rows, true), "HDR colour settings changed without an upload");
+               changed_rows, true,NULL), "HDR colour settings changed without an upload");
          CHECK(gl11_draws - draws == 4, "colour changes restart history snapshots");
       }
       viewer_source_dims = VIDEO_SCALE_PACK(160, 120);
       draws = gl11_draws;
       CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
-            viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true),
+            viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame, NULL, true,NULL),
             "resized image rendered");
       CHECK(gl11_draws - draws == 4, "resize or colour-format changes restart snapshots");
    }
@@ -269,7 +269,7 @@ static int viewer_cases(void)
          names = gl11_next_name;
          CHECK(VIEWER_DRAW(&state, NULL, &backend, &backend, 999,
                viewer_source_dims, 0, VIDEO_SCALE_PACK(800, 600), viewer_frame,
-               NULL, true), "changed history depth rendered");
+               NULL, true,NULL), "changed history depth rendered");
          CHECK(gl11_draws - draw == (repeat ? 3u : 4u),
                "every supported history depth shares repeated snapshots");
          if (repeat)
@@ -331,7 +331,7 @@ static int viewer_borrow_cases(void)
    {
       before=gl11_draws;
       CHECK(VIEWER_DRAW(&state,&backend,&backend,&backend,999,
-            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),i,NULL,true),"borrowed viewer rendered");
+            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),i,NULL,true,NULL),"borrowed viewer rendered");
       CHECK(gl11_draws==before+1,"immutable history needs no snapshot draw");
       CHECK(state->history[state->history_order[0]].source != NULL,"history retains producer texture");
       glBindTexture(GL_TEXTURE_2D,999);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&filter);
@@ -351,13 +351,13 @@ static int viewer_borrow_cases(void)
    {
       viewer_pixels[999]=100+i;
       CHECK(VIEWER_DRAW(&state,&backend,&backend,&backend,999,
-            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),40+i,NULL,true),"mutable source rendered");
+            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),40+i,NULL,true,NULL),"mutable source rendered");
       before=viewer_raw_copies;viewer_uploaded(state);
       CHECK(viewer_raw_copies==before+1,"mutable source snapshots once per upload");
       CHECK(gl11_next_name==names,"mutable fallback reuses owned snapshot targets");
    }
    CHECK(VIEWER_DRAW(&state,&backend,&backend,&backend,999,
-         VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),70,NULL,true),"source borrowed before failure");
+         VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),70,NULL,true,NULL),"source borrowed before failure");
    __rglgen_glCheckFramebufferStatus=viewer_lease_incomplete;
    CHECK(!VIEWER_PRESERVE(state,999),"failed materialization refuses mutation");
    CHECK(state->history[state->history_order[0]].source != NULL,"failure keeps source lease");
@@ -367,7 +367,7 @@ static int viewer_borrow_cases(void)
    viewer_pixels[998]=900;
    for(i=0;i<3;i++)
       CHECK(VIEWER_DRAW(&state,&backend,&backend,&backend,998,
-            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),80+i,NULL,true),"navigation retains prior image");
+            VIDEO_SCALE_PACK(320,240),0,VIDEO_SCALE_PACK(800,600),80+i,NULL,true,NULL),"navigation retains prior image");
    CHECK(viewer_deleted_999==1,"history eviction deletes retired source exactly once");
    VIEWER_FREE(&state);
    CHECK(!viewer_deleted_998,"shader teardown leaves a live producer alone");

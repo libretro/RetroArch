@@ -810,9 +810,25 @@ static void gl2_draw_cg_effect(gl2_t *gl, const struct gl2_effect *fx,
 #endif
 
 #ifdef HAVE_GL_PLANAR
+/* What the menu's draws lean on, after gl_planar_resolve_target() */
+static void gl2_ui_restore(gl2_t *gl)
+{
+#ifndef HAVE_OPENGLES
+   if (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE)
+      glBindVertexArray(((gl2_renderchain_data_t*)gl->renderchain_data)->vao);
+#endif
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   if (gl->ui_blend)
+      glEnable(GL_BLEND);
+   if (gl->ui_scissor)
+      glEnable(GL_SCISSOR_TEST);
+   gl->shader->use(gl, gl->shader_data, VIDEO_SHADER_STOCK_BLEND, true);
+}
+
 static bool gl2_media_referenced(void *context, GLuint image);
 #endif
-static GLuint gl2_media_resolve(gl2_t *gl, GLuint texture)
+static GLuint gl2_media_resolve_into(gl2_t *gl, GLuint texture, int into)
 {
 #ifdef HAVE_GL_PLANAR
    unsigned width, height;
@@ -826,11 +842,20 @@ static GLuint gl2_media_resolve(gl2_t *gl, GLuint texture)
 #if defined(HAVE_GLSL) || defined(HAVE_CG)
       if (!gl2_media_shader_preserve(gl->media_shader, destination)) return 0;
 #endif
-      if (!gl_planar_resolve_target(&gl->planar, texture, destination)) return 0;
+      if (!gl_planar_resolve_target(&gl->planar, texture,
+               destination, into)) return 0;
+      if (into >= 0)
+         gl2_ui_restore(gl);
       gl_media_pool_publish(gl->media_pool, texture, destination);
    }
 #endif
+   (void)into;
    return gl_media_pool_resolve(gl->media_pool, texture);
+}
+
+static GLuint gl2_media_resolve(gl2_t *gl, GLuint texture)
+{
+   return gl2_media_resolve_into(gl, texture, -1);
 }
 
 static void gfx_display_gl2_draw(gfx_display_ctx_draw_t *draw,
@@ -2610,7 +2635,10 @@ static void gl2_renderchain_recompute_pass_sizes(
    unsigned orig_dims      = last_dims;
    unsigned orig_max_dims  = last_max_dims;
 
-   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
+   /* Every frame comes by here: asked once */
+   if (!gl->max_texture_size)
+      glGetIntegerv(GL_MAX_TEXTURE_SIZE, &gl->max_texture_size);
+   max_size                = gl->max_texture_size;
 
    /* Calculate viewports for FBOs. */
    for (i = 0; i < (size_t)chain->fbo_pass; i++)
@@ -13438,11 +13466,22 @@ static bool gfx_display_gl2_media_shader_draw(void *data, uintptr_t image,
 {
    gl2_t *gl = (gl2_t*)data;
    float rows[12];
+   gl_media_keep_t keep;
+   gl_media_pool_t *pool;
    bool hdr = false;
 #if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
    hdr = gl && gl->scrgb.active && gl2_fp16_is((GLuint)image);
 #endif
    (void)video_dims;
+   if (!gl)
+      return false;
+   pool         = gl_media_pool_find(gl->media_pool, (GLuint)image);
+   keep.filter  = pool ? pool->filter : NULL;
+   keep.target  = gl->ui_fbo;
+   keep.vp_pos  = gl->vp.pos;
+   keep.vp_dims = gl->vp.dims;
+   keep.blend   = gl->ui_blend;
+   keep.scissor = gl->ui_scissor;
    if (hdr) hdr_viewer_colour_rows(rows, true, gl->scrgb.menu_nits,
          gl->scrgb.expand_gamut);
 #if defined(HAVE_GLSL) && defined(HAVE_GL_PLANAR)
@@ -13454,12 +13493,12 @@ static bool gfx_display_gl2_media_shader_draw(void *data, uintptr_t image,
       if (     gl_planar_pending(&gl->planar, (unsigned)image, NULL, NULL)
             && gl_glsl_media_planar_pays(gl->shader_data, source_dims, dims)
             && gl_planar_sample_info(&gl->planar, (unsigned)image, &sample)
-            && gl_glsl_set_media_planar(gl->shader_data, &sample))
+            && gl_glsl_set_media_planar(gl->shader_data, &sample, false))
       {
          bool drawn = gl2_media_shader_draw(&gl->media_shader, gl, gl->shader,
                gl->shader_data, image, source_dims, pos, dims,
-               gl->media_shader_frame, NULL, false);
-         gl_glsl_set_media_planar(gl->shader_data, NULL);
+               gl->media_shader_frame, NULL, false, &keep);
+         gl_glsl_set_media_planar(gl->shader_data, NULL, false);
          if (drawn) return true;
       }
    }
@@ -13468,9 +13507,9 @@ static bool gfx_display_gl2_media_shader_draw(void *data, uintptr_t image,
       && gl->shader->num_shaders(gl->shader_data)
       && (gl->flags & GL2_FLAG_HAVE_FBO) && gl->media_shader_enabled &&
       gl2_media_shader_draw(&gl->media_shader, gl, gl->shader, gl->shader_data,
-            gl2_media_resolve(gl, (GLuint)image), source_dims, pos, dims,
+            gl2_media_resolve_into(gl, (GLuint)image, gl->ui_fbo), source_dims, pos, dims,
             gl->media_shader_frame, hdr ? rows : NULL,
-            gl->media_last_texture == image);
+            gl->media_last_texture == image, &keep);
 }
 #endif
 

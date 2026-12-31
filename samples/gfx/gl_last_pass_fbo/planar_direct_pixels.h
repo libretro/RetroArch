@@ -128,6 +128,32 @@ static void run_planar_direct(bool core, unsigned layout, bool linear, GLint for
 #endif
       gl_planar_forget(&planar,reference);glDeleteTextures(1,&reference);
    }
+   /* Converted for a driver that puts its own state back: as when all is
+    * left as it was, but GL is asked nothing */
+   {
+      uint8_t left[60],told[60];GLint value;
+      for(i=0;i<2;i++)
+      {
+         assert(gl_planar_update_deferred(&planar,handle,&image,true));
+         assert(gl_planar_prepare_rgb(&planar,handle)==handle);
+         glEnable(GL_BLEND);before=draws;asked=asks;
+         assert(gl_planar_resolve_target(&planar,handle,handle,i?(int)fbo:-1));assert(draws==before+1);
+         assert(!i||asks==asked);assert(!!glIsEnabled(GL_BLEND)==!i);glDisable(GL_BLEND);
+         glGetIntegerv(GL_FRAMEBUFFER_BINDING,&value);assert((GLuint)value==fbo);
+         if(i){glGetIntegerv(GL_ACTIVE_TEXTURE,&value);assert(value==GL_TEXTURE0);
+            glGetIntegerv(GL_CURRENT_PROGRAM,&value);assert(!value);
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&value);assert(!value);}
+         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,handle,0);
+         glReadPixels(0,0,5,3,GL_RGBA,GL_UNSIGNED_BYTE,i?told:left);
+         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+      }
+      assert(!memcmp(left,told,sizeof(told)));
+#ifdef GL_PLANAR_HAVE_VAO
+      if(core)glBindVertexArray(vao);
+#endif
+      glViewport(0,0,4,3);
+      assert(gl_planar_update_deferred(&planar,handle,&image,true));
+   }
    before=draws;assert(gl_planar_resolve(&planar,handle)==handle);assert(draws==before+1);
    assert(gl_planar_resolve(&planar,handle)==handle && draws==before+1);
    glBindTexture(GL_TEXTURE_2D,handle);

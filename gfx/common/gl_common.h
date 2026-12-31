@@ -269,7 +269,12 @@ bool gl_planar_update_deferred(gl_planar_t *p, unsigned tex,
 bool gl_planar_pending(gl_planar_t *p, unsigned tex,
       unsigned *width, unsigned *height);
 unsigned gl_planar_prepare_rgb(gl_planar_t *p, unsigned tex);
-bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target);
+/* @into: -1, and all is left as it was. Else GL is asked nothing: that
+ * framebuffer is bound after, unit 0 is active, no program, vertex array,
+ * buffer or texture on units 0 to 2 is bound, blending and the scissor,
+ * depth, stencil and cull tests are off, and the viewport is the image's. */
+bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target,
+      int into);
 /* Standalone resolve for an owner with exclusive access to the base RGB. */
 unsigned gl_planar_resolve(gl_planar_t *p, unsigned tex);
 /* A four-vertex strip, uniform tint, arbitrary MVP and source UVs. Returns

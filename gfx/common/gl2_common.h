@@ -226,6 +226,7 @@ struct gl2
    GLint ui_fbo;
    bool ui_blend;
    bool ui_scissor;
+   GLint max_texture_size; /* GL_MAX_TEXTURE_SIZE; 0 until asked */
    const shader_backend_t *shader;
    void *shader_data;
    void *renderchain_data;
