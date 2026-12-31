@@ -8226,6 +8226,10 @@ void command_event_save_current_config(enum override_type type)
                   msg_cat = MESSAGE_QUEUE_CATEGORY_WARNING;
                   _len    = strlcpy(msg, msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED), sizeof(msg));
                   break;
+               case -2:
+                  msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
+                  _len    = strlcpy(msg, msg_hash_to_str(MSG_FILE_UNREAD_NOT_SAVED), sizeof(msg));
+                  break;
                default:
                case 0:
                   msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;

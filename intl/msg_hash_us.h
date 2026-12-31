@@ -35031,6 +35031,18 @@ MSG_HASH(
    "The share doesn't answer. State kept on this device for now."
    )
 MSG_HASH(
+   MSG_OVERRIDES_UNREAD,
+   "The overrides could not be read: their share does not answer. Running without them."
+   )
+MSG_HASH(
+   MSG_REMAPS_UNREAD,
+   "The remap file could not be read: its share does not answer."
+   )
+MSG_HASH(
+   MSG_FILE_UNREAD_NOT_SAVED,
+   "Not saved: there may be a file that could not be read. Close the content and start it again first."
+   )
+MSG_HASH(
    MSG_SAVE_NAME_NOT_FOR_SMB,
    "Saves and states can't be stored on the SMB share under this content's name. Rename the content file."
    )

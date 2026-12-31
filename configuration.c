@@ -1277,6 +1277,103 @@ static void config_baseline_deinit(void);
  * are not the user's, and are not saved over it. The credentials' file is
  * by its side. */
 static char *config_unread;
+
+/* The files that go with a core and its content, of each kind, which
+ * could not be read as it was started: settings made without them do not
+ * replace them */
+enum config_missed_kind
+{
+   CONFIG_MISSED_OVERRIDES = 0,
+   CONFIG_MISSED_REMAPS,
+   CONFIG_MISSED_SCREENS,
+   CONFIG_MISSED_KINDS
+};
+/* The core's, its folder's and the content's own */
+#define CONFIG_MISSED_FILES 3
+static char *config_missed[CONFIG_MISSED_KINDS][CONFIG_MISSED_FILES];
+
+static void config_missed_clear(enum config_missed_kind kind)
+{
+   unsigned i;
+   for (i = 0; i < CONFIG_MISSED_FILES; i++)
+   {
+      free(config_missed[kind][i]);
+      config_missed[kind][i] = NULL;
+   }
+}
+
+static char **config_missed_find(const char *path)
+{
+   unsigned i;
+   char **files = config_missed[0];
+   for (i = 0; i < CONFIG_MISSED_KINDS * CONFIG_MISSED_FILES; i++)
+      if (files[i] && string_is_equal(files[i], path))
+         return &files[i];
+   return NULL;
+}
+
+static void config_missed_add(enum config_missed_kind kind, const char *path)
+{
+   unsigned i;
+   RARCH_WARN("[Config] Not read, its share does not answer: \"%s\".\n", path);
+   if (config_missed_find(path))
+      return;
+   for (i = 0; i < CONFIG_MISSED_FILES; i++)
+   {
+      if (!config_missed[kind][i])
+      {
+         config_missed[kind][i] = strdup(path);
+         break;
+      }
+   }
+}
+
+/* Reads one of them. A share that does not answer is not waited for by
+ * each. */
+static config_file_t *config_missed_open(enum config_missed_kind kind,
+      const char *path)
+{
+   bool unread         = path_is_unanswered(path);
+   config_file_t *conf = unread ? NULL : config_file_new_present(path, &unread);
+   char **missed;
+   if (!conf && unread)
+      config_missed_add(kind, path);
+   else if ((missed = config_missed_find(path)))
+   {
+      free(*missed);
+      *missed = NULL;
+   }
+   return conf;
+}
+
+bool config_file_is_missed(const char *path)
+{
+   char **missed = config_missed_find(path);
+   if (!missed)
+      return false;
+   /* There is none, after all */
+   if (!path_presence(path))
+   {
+      free(*missed);
+      *missed = NULL;
+      return false;
+   }
+   RARCH_ERR("[Config] \"%s\" could not be read when the content was started, and is left as it is.\n",
+         path);
+   return true;
+}
+
+/* Says so on the screen, if there are any of @kind */
+static void config_missed_notify(enum config_missed_kind kind,
+      enum msg_hash_enums label)
+{
+   const char *msg;
+   if (!config_missed[kind][0])
+      return;
+   msg = msg_hash_to_str(label);
+   runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
 static bool config_credentials_unread;
 static size_t config_get_credentials_path(char *s, size_t len);
 static bool config_save_credentials(
@@ -9267,8 +9364,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
          {
             bool result          = false;
-            config_file_t *extra =
-               config_file_new_from_path_to_string(extra_path);
+            config_file_t *extra = config_missed_open(
+                  CONFIG_MISSED_OVERRIDES, extra_path);
             if (extra)
             {
                input_plays_as_merge(extra);
@@ -10355,14 +10452,16 @@ bool config_load_video_game_layouts(const char *library_name,
 #ifdef HAVE_ASSET_MOUNTS
       void *data;
       int64_t len;
+      if (path_is_share(path))
+         conf = config_missed_open(CONFIG_MISSED_SCREENS, path);
       /* Only loose game layouts can be removed. */
-      if (filestream_read_file_or_map(path, &data, &len,
+      else if (filestream_read_file_or_map(path, &data, &len,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK
                   | RETRO_VFS_FILE_ACCESS_HINT_IMPL_NO_ARCHIVE, NULL))
          conf = config_file_new_take_string_with_io((char*)data, (size_t)len,
                path, config_file_io_filestream());
 #else
-      conf = config_file_new_from_path_to_string(path);
+      conf = config_missed_open(CONFIG_MISSED_SCREENS, path);
 #endif
    }
    free(path);
@@ -10381,12 +10480,12 @@ bool config_load_video_screen_prefs(const char *library_name,
    config_file_t *conf;
    char *path;
    bool per_screen = false;
+   config_missed_clear(CONFIG_MISSED_SCREENS);
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
             library_name, library_name, ".screens.cfg", false)
-       || path_is_unanswered(path)
-       || !(conf = config_file_new_from_path_to_string(path)))
+       || !(conf = config_missed_open(CONFIG_MISSED_SCREENS, path)))
    {
       free(path);
       return false;
@@ -10529,14 +10628,12 @@ bool config_load_video_screen_prefs(const char *library_name,
 static bool config_add_override(const char *path, const char *kind)
 {
    char *list;
-   /* A share that does not answer is not waited for by each of them */
-   if (path_is_unanswered(path) || !path_is_valid(path))
-   {
-      if (path_is_unanswered(path))
-         RARCH_WARN("[Override] %s-specific overrides not looked for, the share does not answer: \"%s\".\n",
-               kind, path);
+   int there = path_is_share(path) ? path_presence_soon(path)
+         : path_is_valid(path);
+   if (there < 0)
+      config_missed_add(CONFIG_MISSED_OVERRIDES, path);
+   if (there <= 0)
       return false;
-   }
 
    RARCH_LOG("[Override] %s-specific overrides found at \"%s\".\n", kind, path);
    list = path_get_ptr(RARCH_PATH_CONFIG_OVERRIDE);
@@ -10595,6 +10692,7 @@ bool config_load_override(void *data)
    config_directory[0] = '\0';
 
    path_clear(RARCH_PATH_CONFIG_OVERRIDE);
+   config_missed_clear(CONFIG_MISSED_OVERRIDES);
 
    /* Cannot load an override if we have no core */
    if (!core_name || !*core_name)
@@ -10631,7 +10729,10 @@ bool config_load_override(void *data)
    }
 
    if (!should_append)
+   {
+      config_missed_notify(CONFIG_MISSED_OVERRIDES, MSG_OVERRIDES_UNREAD);
       return false;
+   }
 
    /* Re-load the configuration with any overrides
     * that might have been found */
@@ -10649,6 +10750,7 @@ bool config_load_override(void *data)
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
          settings);
 #endif
+   config_missed_notify(CONFIG_MISSED_OVERRIDES, MSG_OVERRIDES_UNREAD);
    if (!loaded)
       return false;
 
@@ -10838,6 +10940,7 @@ bool config_load_remap(const char *directory_input_remapping,
        || (!directory_input_remapping || !*directory_input_remapping))
       return false;
 
+   config_missed_clear(CONFIG_MISSED_REMAPS);
    fill_pathname_join_sanitized(remap_path, core_name,
          sort_remaps_by_controller
             ? input_config_get_device_display_name(joypad_port) : NULL,
@@ -10854,7 +10957,8 @@ bool config_load_remap(const char *directory_input_remapping,
             sizeof(file_path));
 
       /* If a game remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(file_path)))
+      if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
       {
          bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
@@ -10878,7 +10982,8 @@ bool config_load_remap(const char *directory_input_remapping,
             sizeof(file_path));
 
       /* If a content-dir remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(file_path)))
+      if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
       {
          bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
@@ -10899,7 +11004,8 @@ bool config_load_remap(const char *directory_input_remapping,
          sizeof(file_path));
 
    /* If a core remap file exists, load it. */
-   if ((new_conf = config_file_new_from_path_to_string(file_path)))
+   if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
    {
       bool ret = input_remapping_load_file(new_conf, file_path);
       config_file_free(new_conf);
@@ -10912,9 +11018,12 @@ bool config_load_remap(const char *directory_input_remapping,
       }
    }
 
+   config_missed_notify(CONFIG_MISSED_REMAPS, MSG_REMAPS_UNREAD);
    return false;
 
 success:
+   /* One that goes before it */
+   config_missed_notify(CONFIG_MISSED_REMAPS, MSG_REMAPS_UNREAD);
    if (notification_show_remap_load)
    {
       char msg[128];
@@ -12785,6 +12894,11 @@ bool config_save_video_screen_prefs(const char *library_name,
       free(path);
       return false;
    }
+   if (config_file_is_missed(path))
+   {
+      free(path);
+      return false;
+   }
    if (!any)
    {
       if ((ret = retro_vfs_file_remove_if_exists_impl(path)))
@@ -12894,7 +13008,8 @@ bool config_save_video_game_layouts(const char *library_name,
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (config_video_game_layouts_path(path, PATH_MAX_LENGTH,
-            library_name, game, any))
+            library_name, game, any)
+         && !config_file_is_missed(path))
    {
       if (!any)
          ret = retro_vfs_file_remove_if_exists_impl(path);
@@ -13686,7 +13801,9 @@ int8_t config_save_overrides(enum override_type type,
       if (!(conf->flags & CONF_FILE_FLG_MODIFIED) && !remove)
          ret = -1;
 
-      if (*override_path)
+      if (*override_path && !remove && config_file_is_missed(override_path))
+         ret = -2;
+      else if (*override_path)
       {
          if (!(conf->flags & CONF_FILE_FLG_MODIFIED) && !remove)
             if (path_is_valid(override_path))
@@ -13990,7 +14107,7 @@ bool input_remapping_save_file(const char *path)
    settings_t        *settings = config_st;
    unsigned          max_users = settings->uints.input_max_users;
 
-   if (!path || !*path)
+   if (!path || !*path || config_file_is_missed(path))
       return false;
 
    /* Create output directory, if required */
@@ -14628,6 +14745,9 @@ void retroarch_config_deinit(void)
 #ifdef HAVE_CONFIGFILE
    free(config_unread);
    config_unread = NULL;
+   config_missed_clear(CONFIG_MISSED_OVERRIDES);
+   config_missed_clear(CONFIG_MISSED_REMAPS);
+   config_missed_clear(CONFIG_MISSED_SCREENS);
 #endif
    if (config_st)
    {

@@ -1965,10 +1965,17 @@ unsigned config_keychain_reapply(void);
  *
  * Writes a config file override to disk.
  *
- * Returns: true (1) on success, (-1) if nothing to write, otherwise returns false (0).
+ * Returns: true (1) on success, (-1) if nothing to write, (-2) if there may
+ * be one that could not be read as the content was started, which is left
+ * as it is, otherwise returns false (0).
  **/
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path);
+
+/* Whether the override, remap or screen settings file at @path is not to
+ * be written over: its share did not answer as the content was started, so
+ * what is in it is not among the settings in use. */
+bool config_file_is_missed(const char *path);
 
 /* Replaces currently loaded configuration file with
  * another one. Will load a dummy core to flush state

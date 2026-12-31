@@ -4718,7 +4718,8 @@ static int generic_action_ok_remap_file_operation(const char *path,
    if (action_type < ACTION_OK_REMAP_FILE_REMOVE_CORE)
    {
       const char *_msg;
-      if (  *remap_file_path
+      bool missed = config_file_is_missed(remap_file_path);
+      if (  *remap_file_path && !missed
           && input_remapping_save_file(remap_file_path))
       {
          switch (action_type)
@@ -4741,7 +4742,8 @@ static int generic_action_ok_remap_file_operation(const char *path,
       }
       else
       {
-         _msg = msg_hash_to_str(MSG_ERROR_SAVING_REMAP_FILE);
+         _msg = msg_hash_to_str(missed
+               ? MSG_FILE_UNREAD_NOT_SAVED : MSG_ERROR_SAVING_REMAP_FILE);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
          RARCH_ERR("[Remap] %s: \"%s\".\n", _msg, remap_file_path);
@@ -5001,6 +5003,10 @@ static void menu_override_file_report(int ret)
       case -1:
          msg_str = msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED);
          msg_cat = MESSAGE_QUEUE_CATEGORY_WARNING;
+         break;
+      case -2:
+         msg_str = msg_hash_to_str(MSG_FILE_UNREAD_NOT_SAVED);
+         msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
          break;
       default:
          msg_str = msg_hash_to_str(MSG_OVERRIDES_ERROR_SAVING);
