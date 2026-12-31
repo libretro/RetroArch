@@ -991,7 +991,7 @@ static bool ozone_home_art_path(playlist_t *pl, size_t index, char *out)
          && fill_pathname_join(out, root, name, PATH_MAX_LENGTH);
 }
 
-/* PS3 puts artwork beside USRDIR, PS4 in sce_sys beside the executable.
+/* PS3 artwork sits beside PARAM.SFO and USRDIR, PS4 in sce_sys.
  * PS3_DISC.SFB points to the disc root, one level above PS3_GAME. */
 static bool ozone_home_playstation_art(playlist_t *pl, size_t index,
       bool icon, char *out)
@@ -999,19 +999,22 @@ static bool ozone_home_playstation_art(playlist_t *pl, size_t index,
    const char *name = icon ? "sce_sys/icon0.png" : "sce_sys/pic1.png";
    const struct playlist_entry *entry = NULL;
    const char *base;
-   bool disc;
+   bool disc, sfo;
    size_t prefix;
    playlist_get_index(pl, index, &entry);
    if (!entry || string_is_empty(entry->path))
       return false;
    base = path_basename(entry->path);
    disc = string_is_equal_case_insensitive(base, "PS3_DISC.SFB");
-   if ((!disc && !string_is_equal_case_insensitive(base, "EBOOT.BIN"))
+   sfo = string_is_equal_case_insensitive(base, "PARAM.SFO");
+   if ((!disc && !sfo && !string_is_equal_case_insensitive(base, "EBOOT.BIN"))
          || strstr(entry->path, "://") || path_contains_compressed_file(entry->path))
       return false;
    prefix = base - entry->path;
    if (disc)
       name = icon ? "PS3_GAME/ICON0.PNG" : "PS3_GAME/PIC1.PNG";
+   else if (sfo)
+      name = icon ? "ICON0.PNG" : "PIC1.PNG";
    else if (prefix >= STRLEN_CONST("USRDIR/"))
    {
       size_t parent = prefix - STRLEN_CONST("USRDIR/");
