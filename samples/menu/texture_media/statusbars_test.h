@@ -49,14 +49,14 @@ static bool media_statusbars_check(struct menu_state *menu_st,
    media->statusbars_activity = menu_st->current_time_us - 3000000;
    draw(menu_st);
    ok = media_statusbars_state(media, true) && ok;
-   /* Info records activity without issuing a transport command. */
-   menu_media_controls_action(media, MENU_ACTION_INFO, menu_st->current_time_us);
+   /* Search records activity without opening the controls editor as Info does. */
+   menu_media_controls_action(media, MENU_ACTION_SEARCH, menu_st->current_time_us);
    draw(menu_st);
    ok = media_statusbars_state(media, false) && ok;
    config_get_ptr()->bools.media_player_statusbars_windowed_hide = true;
    draw(menu_st);
    ok = media_statusbars_state(media, windowed) && ok;
-   menu_media_controls_action(media, MENU_ACTION_INFO, menu_st->current_time_us);
+   menu_media_controls_action(media, MENU_ACTION_SEARCH, menu_st->current_time_us);
    draw(menu_st);
    ok = media_statusbars_state(media, windowed) && ok;
    config_get_ptr()->bools.media_player_statusbars_windowed_hide = windowed_hide;
