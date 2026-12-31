@@ -30,8 +30,12 @@ VFS_SRC = vfs_test.c $(COMMON)/vfs/vfs_implementation_nfs.c $(COMMON)/vfs/vfs_im
       $(COMMON)/streams/file_stream.c $(COMMON)/file/retro_dirent.c $(COMMON)/file/file_path.c \
       $(COMMON)/file/file_path_io.c $(COMMON)/string/rstrtod.c $(COMMON)/compat/fopen_utf8.c \
       $(filter-out nfs_test.c,$(SRC))
+# GNU linkers can count requests without changing the client.
+ifneq (,$(findstring Linux,$(shell uname -s))$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM)))
+STAT_COUNT_FLAGS = -DNFS_TEST_STAT_COUNT -Wl,--wrap=rnfs_stat
+endif
 vfs_test: $(VFS_SRC)
-	$(CC) $(CPPFLAGS) -DHAVE_NFSCLIENT -I$(ROOT) $(CFLAGS) $(VFS_SRC) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) -DHAVE_NFSCLIENT -I$(ROOT) $(STAT_COUNT_FLAGS) $(CFLAGS) $(VFS_SRC) $(LDLIBS) -o $@
 ERR_SRC = nfs_error_test.c $(filter-out vfs_test.c,$(VFS_SRC)) $(COMMON)/rthreads/rthreads.c $(COMMON)/rthreads/retro_eventcount.c
 nfs_error_test: $(ERR_SRC)
 	$(CC) $(CPPFLAGS) -DHAVE_NFSCLIENT -DHAVE_THREADS -I$(ROOT) $(CFLAGS) $(ERR_SRC) $(LDLIBS) -lpthread -o $@

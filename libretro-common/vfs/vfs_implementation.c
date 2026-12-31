@@ -6732,7 +6732,7 @@ int retro_vfs_rmdir_impl(const char *dir)
 #define VFS_WIN32_NAME_UTF8_MAX (MAX_PATH * 3 + 1)
 #endif
 
-#if defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
+#if (defined(ANDROID) && defined(HAVE_SAF)) \
       || !(defined(_WIN32) || defined(VITA) \
             || defined(VFS_HAVE_FSTATAT))
 #define VFS_NEED_DIRENT_PATH
@@ -8569,7 +8569,8 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
 #endif
 #ifdef HAVE_NFSCLIENT
    if (rdir->nfs_handle)
-      return retro_vfs_dirent_stat_slow(rdir, size, mtime);
+      return retro_vfs_dirent_stat_nfs(rdir->nfs_handle, rdir->orig_path,
+            size, mtime);
 #endif
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (rdir->saf_directory != NULL)

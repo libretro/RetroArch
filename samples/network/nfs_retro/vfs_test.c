@@ -6,11 +6,23 @@
 #include <string.h>
 #include <time.h>
 #include <net/net_compat.h>
+#include <net/net_nfs3.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
 #include <vfs/vfs_implementation.h>
 #include "../../../libretro-common/vfs/vfs_implementation_nfs.h"
+
+#ifdef NFS_TEST_STAT_COUNT
+/* Requests for one file's details */
+static unsigned stats;
+int __real_rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st);
+int __wrap_rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
+{
+   stats++;
+   return __real_rnfs_stat(c, path, st);
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -95,9 +107,30 @@ int main(int argc, char **argv)
       fprintf(stderr, "FAIL: opendir\n");
       return 1;
    }
+#ifdef NFS_TEST_STAT_COUNT
+   stats = 0;
+#endif
    while (retro_readdir(d))
-      if (strcmp(retro_dirent_get_name(d), "vfs.bin") == 0 && !retro_dirent_is_dir(d, NULL))
-         found = 1;
+   {
+      int64_t size = -1, listed = -1;
+      if (strcmp(retro_dirent_get_name(d), "vfs.bin") || retro_dirent_is_dir(d, NULL))
+         continue;
+      found = 1;
+      if (     retro_dirent_stat(d, &size, &listed) != RETRO_VFS_STAT_IS_VALID
+            || size != (int64_t)sizeof(buf) || listed != mtime)
+      {
+         fprintf(stderr, "FAIL: a listed file's details\n");
+         return 1;
+      }
+   }
+#ifdef NFS_TEST_STAT_COUNT
+   /* the listing has them */
+   if (stats)
+   {
+      fprintf(stderr, "FAIL: %u requests for a listed file's details\n", stats);
+      return 1;
+   }
+#endif
    retro_closedir(d);
    if (!found)
    {

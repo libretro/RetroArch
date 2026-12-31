@@ -59,11 +59,13 @@ typedef struct nfs_settings nfs_settings_t;
  * from here; the one before. */
 vfs_cancel_t *nfs_cancel_scope(vfs_cancel_t *scope);
 
+/* @name is the listing's own, lent until the next readdir or closedir */
 struct nfs_dirent
 {
-   char    name[256];
-   int     type;                /* RETRO_NFS_DIRENT_* */
-   int64_t size;
+   int64_t     size;
+   int64_t     mtime;           /* 0: the server listed no details */
+   const char *name;
+   int         type;            /* RETRO_NFS_DIRENT_* */
 };
 
 typedef struct
@@ -102,6 +104,10 @@ int retro_vfs_rmdir_nfs(const char *path);
 /* Directory operations */
 nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden);
 struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh);
+/* From the listing of @dir, or where the server listed no details for
+ * the entry, from a request. Valid until readdir/close. */
+int retro_vfs_dirent_stat_nfs(nfs_dir_handle *dh, const char *dir,
+      int64_t *size, int64_t *mtime);
 int retro_vfs_closedir_nfs(nfs_dir_handle *dh);
 
 /* Stat / error / lifecycle */

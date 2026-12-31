@@ -40,10 +40,11 @@ typedef struct smb_settings smb_settings_t;
 #define RETRO_SMB_DIRENT_FILE 0
 #define RETRO_SMB_DIRENT_DIR  1
 
+/* @name is the listing's own, lent until the next readdir or closedir */
 struct smbc_dirent {
-   char name[256];
-   int  type;     /* RETRO_SMB_DIRENT_* */
    int64_t size;  /* file size */
+   const char *name;
+   int  type;     /* RETRO_SMB_DIRENT_* */
 };
 
 /* 'dir' is NULL and 'shares' is populated when the handle enumerates the

@@ -1172,6 +1172,7 @@ struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh)
       dh->error = true;
       return NULL;
    }
+   dh->ent.name = NULL;
    e = rnfs_readdir(c, ds->d);
    nfs_give(c, slot);
    if (!e)
@@ -1180,10 +1181,41 @@ struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh)
          dh->error = true;
       return NULL;
    }
-   strlcpy(dh->ent.name, e->name, sizeof(dh->ent.name));
-   dh->ent.type = e->st.is_dir ? RETRO_NFS_DIRENT_DIR : RETRO_NFS_DIRENT_FILE;
-   dh->ent.size = (int64_t)e->st.size;
+   dh->ent.name  = e->name;
+   dh->ent.type  = e->st.is_dir ? RETRO_NFS_DIRENT_DIR : RETRO_NFS_DIRENT_FILE;
+   dh->ent.size  = (int64_t)e->st.size;
+   dh->ent.mtime = e->st.mtime <= (uint64_t)INT64_MAX ? (int64_t)e->st.mtime : 0;
    return &dh->ent;
+}
+
+int retro_vfs_dirent_stat_nfs(nfs_dir_handle *dh, const char *dir,
+      int64_t *size, int64_t *mtime)
+{
+   if (!dh || !dh->ent.name)
+      return 0;
+   if (!dh->ent.mtime)
+   {
+      size_t dir_len  = strlen(dir);
+      size_t name_len = strlen(dh->ent.name);
+      char *path      = (char*)malloc(dir_len + name_len + 2);
+      int ret         = 0;
+      if (path)
+      {
+         memcpy(path, dir, dir_len);
+         if (dir_len && dir[dir_len - 1] != '/')
+            path[dir_len++] = '/';
+         memcpy(path + dir_len, dh->ent.name, name_len + 1);
+         ret = retro_vfs_stat_nfs(path, size, mtime);
+         free(path);
+      }
+      return ret;
+   }
+   if (size)
+      *size  = dh->ent.size;
+   if (mtime)
+      *mtime = dh->ent.mtime;
+   return RETRO_VFS_STAT_IS_VALID
+         | (dh->ent.type == RETRO_NFS_DIRENT_DIR ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
 }
 
 int retro_vfs_closedir_nfs(nfs_dir_handle *dh)

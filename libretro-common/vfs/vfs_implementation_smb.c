@@ -2055,9 +2055,7 @@ struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh)
       if (dh->share_index >= dh->share_count)
          return NULL;
 
-      memset(result, 0, sizeof(*result));
-      strlcpy(result->name, dh->shares[dh->share_index++],
-            sizeof(result->name));
+      result->name = dh->shares[dh->share_index++];
       result->type = RETRO_SMB_DIRENT_DIR;
       result->size = 0;
       dh->entry_valid = true;
@@ -2082,9 +2080,7 @@ struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh)
       return NULL;
    }
 
-   memset(result, 0, sizeof(*result));
-   strlcpy(result->name, ent->name ? ent->name : "", sizeof(result->name));
-
+   result->name = ent->name ? ent->name : "";
    result->type = (ent->st.smb2_type == SMB2_TYPE_DIRECTORY)
       ? RETRO_SMB_DIRENT_DIR
       : RETRO_SMB_DIRENT_FILE;
