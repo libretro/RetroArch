@@ -2975,6 +2975,10 @@ static void menu_entries_settings_deinit(struct menu_state *menu_st)
    menu_st->entries.list_settings = NULL;
 }
 
+#if defined(_MSC_VER) && _MSC_VER == 1400 && defined(HAVE_GRIFFIN)
+/* VC8 P2 hits C1001 at the playlist label assignment under /O2. */
+#pragma optimize("", off)
+#endif
 static bool menu_driver_displaylist_push_internal(
       const char *path, const char *label,
       menu_displaylist_info_t *info,
@@ -3040,6 +3044,9 @@ static bool menu_driver_displaylist_push_internal(
       return menu_displaylist_ctl(DISPLAYLIST_HORIZONTAL, info, settings);
    return false;
 }
+#if defined(_MSC_VER) && _MSC_VER == 1400 && defined(HAVE_GRIFFIN)
+#pragma optimize("", on)
+#endif
 
 static bool menu_playlist_within_budget(void *ud)
 {
