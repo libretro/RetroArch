@@ -510,6 +510,115 @@ static int task_image_art_ogg(task_image_art_t *art,
    return 2;
 }
 
+/* Xbox 360 title resources. Only read directly addressable bytes from
+ * plain or basic (zero-filled) images. Never execute the image. */
+static int task_image_art_xex(task_image_art_t *art,
+      const uint8_t *data, size_t len, size_t avail)
+{
+   size_t i, at, size, table, used, free_slots;
+   const uint8_t *db;
+   if (!art->offset)
+   {
+      size_t head, count, resources = 0, format = 0, bytes, info;
+      uint32_t base = 0;
+      if (len < 24) return -1;
+      if (avail < 24) return 0;
+      head = task_image_art_u32(data + 8);
+      count = task_image_art_u32(data + 20);
+      if (head < 24 || head > len || head > 1048576 ||
+            count > 256 || count > (head - 24) / 8) return -1;
+      if (avail < head) return 0;
+      for (i = 24; i < 24 + count * 8; i += 8)
+      {
+         uint32_t value = task_image_art_u32(data + i + 4);
+         switch (task_image_art_u32(data + i))
+         {
+            case 0x2ff: resources = value; break;
+            case 0x3ff: format = value; break;
+            case 0x10201: base = value; break;
+         }
+      }
+      if (!base || !resources || resources > head - 4 ||
+            !format || format > head - 8) return -1;
+      bytes = task_image_art_u32(data + resources);
+      info = task_image_art_u32(data + format);
+      if (bytes < 20 || bytes > head - resources || (bytes - 4) % 16 ||
+            bytes > 4 + 128 * 16 || info < 8 || info > head - format ||
+            task_image_art_u32(data + format + 4) > 1) return -1;
+      /* Title resources are named with eight hexadecimal digits. */
+      for (i = resources + 4; i < resources + bytes; i += 16)
+      {
+         size_t j;
+         uint32_t address = task_image_art_u32(data + i + 8);
+         for (j = 0; j < 8; j++)
+         {
+            unsigned c = data[i + j];
+            if (!(c >= '0' && c <= '9') &&
+                  !((c | 32) >= 'a' && (c | 32) <= 'f')) break;
+         }
+         if (j == 8 && address >= base) break;
+      }
+      if (i == resources + bytes) return -1;
+      at = task_image_art_u32(data + i + 8) - base;
+      size = task_image_art_u32(data + i + 12);
+      if (size < 24 || size > 16777216) return -1;
+      if (data[format + 7] == 1)
+      {
+         size_t pos = 0;
+         if (info % 8 || info > 65536) return -1;
+         for (i = format + 8; i < format + info; i += 8)
+         {
+            size_t raw = task_image_art_u32(data + i);
+            size_t zeros = task_image_art_u32(data + i + 4);
+            if (raw > len - head - pos) return -1;
+            if (at < raw)
+            {
+               if (size > raw - at) return -1;
+               at += pos;
+               break;
+            }
+            pos += raw;
+            at -= raw;
+            if (at < zeros) return -1;
+            at -= zeros;
+         }
+         if (i == format + info) return -1;
+      }
+      if (at > len - head || size > len - head - at) return -1;
+      art->offset = head + at;
+      art->end = art->offset + size;
+      art->skip_from = head;
+      art->skip_to = art->offset;
+   }
+   at = art->offset;
+   size = art->end - at;
+   if (avail < at + 24) return 0;
+   db = data + at;
+   if (memcmp(db, "XDBF", 4)) return -1;
+   table = task_image_art_u32(db + 8);
+   used = task_image_art_u32(db + 12);
+   free_slots = task_image_art_u32(db + 16);
+   if (used > table || used > 16384 || table > (size - 24) / 18 ||
+         free_slots > (size - 24 - table * 18) / 8) return -1;
+   if (avail < at + 24 + used * 18) return 0;
+   for (i = 0; i < used; i++)
+   {
+      const uint8_t *entry = db + 24 + i * 18;
+      /* Image section 2, title icon ID 0x8000, not achievement art. */
+      if (!memcmp(entry, "\0\2\0\0\0\0\0\0\x80\0", 10))
+      {
+         size_t start = 24 + table * 18 + free_slots * 8;
+         size_t off = task_image_art_u32(entry + 10);
+         size_t n = task_image_art_u32(entry + 14);
+         if (off > size - start || n > size - start - off || n > 1048576)
+            return -1;
+         if (avail < at + start + off + n) return 0;
+         return task_image_art_select(art, db + start + off, n, 3) == 1 ? 1 : -1;
+      }
+   }
+   return -1;
+}
+
 /* 0 needs bytes, 2 made bounded progress, 1 found artwork, -1 absent/invalid.
  * skip ranges are permanently unreferenced container payloads. */
 static int task_image_art_scan(task_image_art_t *art,
@@ -520,7 +629,8 @@ static int task_image_art_scan(task_image_art_t *art,
    {
       if (len < 4) return -1;
       if (avail < 4) return 0;
-      if (!memcmp(data, "fLaC", 4)) art->format = 1;
+      if (!memcmp(data, "XEX2", 4)) art->format = 5;
+      else if (!memcmp(data, "fLaC", 4)) art->format = 1;
       else if (!memcmp(data, "ID3", 3)) art->format = 2;
       else if (!memcmp(data, "OggS", 4)) art->format = 3;
       else
@@ -531,6 +641,7 @@ static int task_image_art_scan(task_image_art_t *art,
          art->format = 4;
       }
    }
+   if (art->format == 5) return task_image_art_xex(art, data, len, avail);
    if (art->format == 1) return task_image_art_flac(art, data, len, avail);
    if (art->format == 2)
    {

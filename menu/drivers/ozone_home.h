@@ -1523,7 +1523,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          unsigned slot = ozone_cover_slot(h, i);
          unsigned char *attempt = &h->attempts[slot];
          gfx_thumbnail_t *cover = &h->covers[slot];
-         enum { HOME_OVERRIDE, HOME_ICON, HOME_PICTURE, HOME_PLAYLIST };
+         enum { HOME_OVERRIDE, HOME_ICON, HOME_PICTURE, HOME_PLAYLIST,
+                HOME_EMBEDDED = HOME_PLAYLIST + ARRAY_SIZE(types) };
          /* Advance only on a miss, including asynchronous decode failures.
           * Keep the final miss cached until this slot is recycled. */
          while (cover->status == GFX_THUMBNAIL_STATUS_UNKNOWN
@@ -1563,8 +1564,23 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                break;
          }
          ozone->cover_path->playlist_right_mode = types[
-               *attempt >= HOME_PLAYLIST ? *attempt - HOME_PLAYLIST : 0];
+               *attempt >= HOME_PLAYLIST && *attempt < HOME_EMBEDDED
+                  ? *attempt - HOME_PLAYLIST : 0];
          gfx_thumbnail_process_cover(&batch, item->index, cover, true);
+         /* Prefer full-size playlist artwork. Probe the Xbox 360 title
+          * icon asynchronously only once after the last local miss. */
+         if (*attempt + 1u == HOME_EMBEDDED
+               && cover->status == GFX_THUMBNAIL_STATUS_MISSING)
+         {
+            const struct playlist_entry *entry = NULL;
+            playlist_get_index(pl, item->index, &entry);
+            *attempt = HOME_EMBEDDED;
+            if (entry && !string_is_empty(entry->path)
+                  && string_is_equal_noncase(path_get_extension(entry->path), "xex")
+                  && !strstr(entry->path, "://")
+                  && !path_contains_compressed_file(entry->path))
+               gfx_thumbnail_request_file(entry->path, cover, batch.upscale_threshold);
+         }
 #ifdef HAVE_NETWORKING
          /* Give the focused game first choice. Let the rest of the page
           * dwell longer so a brief pause skips background requests. */
@@ -1572,7 +1588,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                && ((i == h->tile && !h->browser.focus)
                   || (candidate == OZONE_HOME_PAGE && batch.frame_time - h->grid_settled >= 500000))
                && cover->status == GFX_THUMBNAIL_STATUS_MISSING
-               && *attempt + 1u == HOME_PLAYLIST + ARRAY_SIZE(types)
+               && *attempt == HOME_EMBEDDED
                && h->top + (int)(i / h->columns) * h->pitch - h->browser.offset < h->browser.bottom)
             candidate = i;
 #endif

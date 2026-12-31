@@ -14,6 +14,8 @@ static bool task_image_art_path(const char *path)
    /* Fold ASCII letters for comparison. Match digits exactly. */
    switch (ext[1] | 0x20)
    {
+      case 'x':
+         return (ext[2] | 0x20) == 'e' && (ext[3] | 0x20) == 'x' && !ext[4];
       case 'f':
          return (ext[2] | 0x20) == 'l' && (ext[3] | 0x20) == 'a'
              && (ext[4] | 0x20) == 'c' && !ext[5];
