@@ -1042,6 +1042,33 @@ static void test_dcache(void)
 }
 #endif
 
+/* A file read twice over: the same one, from its start, each closed on
+ * its own */
+static void test_dup(void)
+{
+   struct rnfs_file *d, *f = (struct rnfs_file*)calloc(1, sizeof(*f));
+   memcpy(f->fh.data, "file", 4);
+   f->fh.len   = 4;
+   f->offset   = 7;
+   f->size     = 9;
+   f->st.size  = 9;
+   f->st.mtime = 77;
+   f->ra       = (uint8_t*)calloc(1, 16);
+   f->ra_len   = f->ra_cap = 16;
+   CHECK((d = rnfs_dup(f)) != NULL, "a file open to be read");
+   if (d)
+   {
+      CHECK(d->fh.len == 4 && !memcmp(d->fh.data, "file", 4), "it is the same file");
+      CHECK(d->size == 9 && d->st.size == 9 && d->st.mtime == 77, "and what it is");
+      CHECK(rnfs_tell(d) == 0 && rnfs_tell(f) == 7, "read from its start");
+      CHECK(!d->ra && !d->ra_len, "with a window of its own");
+      rnfs_close(NULL, d);
+   }
+   f->opened = 1;
+   CHECK(!rnfs_dup(f), "not one that holds open state");
+   rnfs_close(NULL, f);
+}
+
 int main(void)
 {
 #ifndef _WIN32
@@ -1052,6 +1079,7 @@ int main(void)
    test_dcache();
    test_write_ahead();
 #endif
+   test_dup();
    test_first_request();
    test_nfs4_res();
    test_fattr();

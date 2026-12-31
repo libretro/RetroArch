@@ -630,7 +630,7 @@ static int64_t nfs_prefetch_fetch(void *user, uint64_t off, uint8_t *buf, size_t
 #endif
 
 static void nfs_prefetch_start(libretro_vfs_implementation_file *stream,
-      const struct nfs_stream *ns, const char *rel)
+      const struct nfs_stream *ns)
 {
 #ifdef HAVE_THREADS
    struct nfs_numbers num;
@@ -651,7 +651,8 @@ static void nfs_prefetch_start(libretro_vfs_implementation_file *stream,
    /* windows are fetched whole and pipelined; the client's own window
     * would only copy them once more */
    rnfs_set_readahead(np->c, 0);
-   if (!(np->f = rnfs_open(np->c, rel, RNFS_O_RDONLY)))
+   /* the stream's file, not whatever has its name by now */
+   if (!(np->f = rnfs_dup(ns->f)))
    {
       rnfs_set_readahead(np->c, (uint32_t)window);
       nfs_give(np->c, np->slot);
@@ -668,7 +669,7 @@ static void nfs_prefetch_start(libretro_vfs_implementation_file *stream,
    }
    stream->nfs_prefetch = (intptr_t)(uintptr_t)np;
 #else
-   (void)stream; (void)ns; (void)rel;
+   (void)stream; (void)ns;
 #endif
 }
 
@@ -776,7 +777,7 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
    stream->nfs_ctx = 0;
    stream->nfs_prefetch = 0;
    if (flags == RNFS_O_RDONLY)
-      nfs_prefetch_start(stream, ns, rel);
+      nfs_prefetch_start(stream, ns);
    return true;
 }
 

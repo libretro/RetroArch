@@ -138,6 +138,16 @@ int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
 struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
       struct rnfs_stat *st, const uint8_t **data, size_t *len);
 /**
+ * rnfs_dup:
+ * @f       : a file opened to be read
+ *
+ * The same file once more, from its start, to be read over any connection
+ * to its export. No request is made: its name may be another file's by
+ * now. Closed on its own. NULL when out of memory, or when @f is open to
+ * be written over NFSv4.
+ **/
+struct rnfs_file *rnfs_dup(const struct rnfs_file *f);
+/**
  * rnfs_put_begin:
  * @path    : the file, made or replaced
  * @len     : its size, up to RNFS_PUT_MAX

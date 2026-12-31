@@ -656,23 +656,116 @@ static void test_dead_connection_probed(void)
       filestream_close(f);
    }
 }
+
+/* The connection that knew the moved folder comes free while the save is
+ * opened over the other one, and read-ahead takes it. */
+static void test_stale_readahead(void)
+{
+   const char *name = "read-ahead on another connection";
+   const uint8_t *data;
+   int64_t got;
+   bool    ok;
+   RFILE  *f;
+   /* Two windows hold the save. Were it longer, the open's seek to its
+    * end and back could have read-ahead fetch the first window twice, and
+    * then ask for no other. */
+   stale_connections(name, 2);
+   CHECK(hold_begin(), "keep one connection busy");
+   CHECK(path_presence(SAVE_URL) == 1, "the save is present");
+   slock_lock(srv.lock);
+   srv.on_open = hold_end;
+   slock_unlock(srv.lock);
+   f = open_save();
+   CHECK(hold_ended(), "the save's name was looked up");
+   CHECK(f != NULL, "open");
+   if (!f)
+      return;
+   /* it has its first window ready by the time it asks for the next */
+   slock_lock(srv.lock);
+   ok = wait_for(&srv.read_on);
+   slock_unlock(srv.lock);
+   CHECK(ok, "read-ahead goes on to its next window");
+   /* what read-ahead has, and nothing the stream reads itself */
+   got = retro_vfs_file_view_nfs(filestream_get_vfs_handle(f), OLD_LEN, &data);
+   CHECK(server_get(&srv.read_conn) != server_get(&srv.open_conn), "over another connection");
+   CHECK(all_new(data, got, 2048), "and it is the new save");
+   check_file(name, f);
+   filestream_close(f);
+}
+
+static void refuse_more(void)
+{
+   server_set(&srv.refuse, 1);
+   configure(1, 64);
+}
+
+/* The connection the save was opened over is closed for new settings, and
+ * the server takes no other: the save is read without read-ahead. */
+static void test_no_readahead_connection(void)
+{
+   const char *name = "no connection for read-ahead";
+   RFILE *f;
+   stale_connections(name, 64);
+   CHECK(hold_begin(), "keep one connection busy");
+   slock_lock(srv.lock);
+   srv.on_open = refuse_more;
+   slock_unlock(srv.lock);
+   CHECK((f = open_save()) != NULL, "open");
+   server_set(&srv.refuse, 0);
+   hold_end();
+   if (!f)
+      return;
+   CHECK(!filestream_get_vfs_handle(f)->nfs_prefetch, "there is no read-ahead");
+   check_file(name, f);
+   filestream_close(f);
+}
+
+/* Read-ahead's own reads fail: the save is read past it. */
+static void test_failed_readahead(void)
+{
+   const char *name = "read-ahead fails";
+   bool   ok;
+   RFILE *f;
+   stale_connections(name, 64);
+   server_set(&srv.break_reads, 1);
+   CHECK((f = open_save()) != NULL, "open");
+   if (f)
+   {
+      slock_lock(srv.lock);
+      ok = wait_for(&srv.broken);
+      slock_unlock(srv.lock);
+      CHECK(ok, "read-ahead was refused a read");
+      check_file(name, f);
+      filestream_close(f);
+   }
+   slock_lock(srv.lock);
+   srv.break_reads = 0;
+   srv.broken      = 0;
+   slock_unlock(srv.lock);
+}
 #endif
 
 int main(void)
 {
    const char *name = "at the end";
+   unsigned i;
    network_init();
    if (!server_start())
    {
       printf("[FAIL] no server\n");
       return 1;
    }
-   test_same_connection(0);
+   for (i = 0; i < 2; i++)
+      test_same_connection(i * 64);
    test_dead_connection();
    test_dead_connection_write();
 #ifdef HAVE_THREADS
-   test_other_connection(0);
+   for (i = 0; i < 2; i++)
+      test_other_connection(i * 64);
    test_dead_connection_probed();
+   test_stale_readahead();
+   test_no_readahead_connection();
+   test_failed_readahead();
 #endif
    nfs_shutdown();
    server_stop();

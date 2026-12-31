@@ -3295,6 +3295,18 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
       ? rnfs_open_once(c, path, flags) : f;
 }
 
+struct rnfs_file *rnfs_dup(const struct rnfs_file *f)
+{
+   struct rnfs_file *d;
+   /* NFSv4: open state is one connection's, to close once */
+   if (f->opened || !(d = (struct rnfs_file*)calloc(1, sizeof(*d))))
+      return NULL;
+   d->fh   = f->fh;
+   d->size = f->size;
+   d->st   = f->st;
+   return d;
+}
+
 /* A small file in one COMPOUND: OPEN, WRITE and CLOSE, the last two by
  * the state that the first leaves (NFSv4.1's current stateid) */
 static const uint8_t NFS4_CURRENT_STATE[16] = { 0, 0, 0, 1 };
