@@ -2567,6 +2567,7 @@ void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
    c->cancelled   = cancelled;
    c->cancel_data = userdata;
 }
+void rnfs_forget_dirs(struct rnfs_ctx *c) { rnfs_dcache_flush(c); }
 void rnfs_set_change(struct rnfs_ctx *c, int on)
 {
    if (on)

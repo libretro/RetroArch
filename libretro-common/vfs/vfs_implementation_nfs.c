@@ -744,10 +744,13 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
       nfs_cfg_leave(h);
       return false;
    }
-   /* Not in a folder that has been moved: the rename of a temporary
-    * would look for it in the one there is now */
+   /* Not in a folder that has been moved: what is read there would be
+    * saved over the file in the one there is now, and the rename of a
+    * temporary would look for it in that one */
    if (flags & RNFS_O_CREAT)
       rnfs_set_change(c, 1);
+   else
+      rnfs_forget_dirs(c);
    f = rnfs_open(c, rel, flags);
    /* Made or not, it is to be there, and empty, all the same */
    if (!f && (flags & RNFS_O_CREAT) && nfs_was_cut(c))

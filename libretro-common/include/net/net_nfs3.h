@@ -233,10 +233,12 @@ int rnfs_timed_out(const struct rnfs_ctx *c);
  * then fails. NULL: it waits out its timeout. */
 void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
       void *userdata);
+/* The directories known so far are looked up again when next needed, as
+ * another computer may have moved them. */
+void rnfs_forget_dirs(struct rnfs_ctx *c);
 /* Around a create, presence check, rename or delete, on and off again:
- * the directories known so far are forgotten, as another computer may
- * have moved them, and one whose lookup had no answer in time is not
- * looked up again. */
+ * they are forgotten as well, and one whose lookup had no answer in time
+ * is not looked up again over a new connection. */
 void rnfs_set_change(struct rnfs_ctx *c, int on);
 /* The export as rnfs_connect() was given it. */
 const char *rnfs_get_export(const struct rnfs_ctx *c);
