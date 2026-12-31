@@ -134,7 +134,9 @@ enum content_playlist_flags
    /* unread, and the list that waited for it is still to be built */
    CNT_PLAYLIST_FLG_UNREAD_LIST = (1 << 7),
    /* read up to where it is damaged: set aside when it is written */
-   CNT_PLAYLIST_FLG_DAMAGED = (1 << 8)
+   CNT_PLAYLIST_FLG_DAMAGED = (1 << 8),
+   /* a file here has what was added to it */
+   CNT_PLAYLIST_FLG_KEPT = (1 << 9)
 };
 
 struct content_playlist
@@ -2330,6 +2332,7 @@ success:
    if (path_id)
       playlist_path_id_free(path_id);
    playlist->flags   |= CNT_PLAYLIST_FLG_MOD;
+   playlist->entries[0].attr |= PLAYLIST_ENTRY_ADDED;
    return true;
 
 error:
@@ -2338,6 +2341,24 @@ error:
    return false;
 }
 
+
+/* Set once, by the main thread */
+static playlist_kept_path_t playlist_kept_path;
+
+void playlist_late_set_kept_path(playlist_kept_path_t kept_path)
+{
+   playlist_kept_path = kept_path;
+}
+
+/* The share has what was kept, or there is no more of it */
+static void playlist_late_drop_kept(playlist_t *playlist)
+{
+   char path[PATH_MAX_LENGTH];
+   playlist->flags &= ~CNT_PLAYLIST_FLG_KEPT;
+   if (     playlist_kept_path
+         && playlist_kept_path(path, sizeof(path), playlist->config.path))
+      filestream_delete(path);
+}
 
 /* Closes the temporary @file, whose last bytes may only be written now,
  * and moves it into the place of the playlist if all of it was. A damaged
@@ -3067,6 +3088,7 @@ void playlist_write_abort(playlist_write_t *w)
 
 bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
 {
+   size_t i;
    bool committed = false;
 
    if (!w)
@@ -3148,6 +3170,10 @@ bool playlist_write_end(playlist_write_t *w, playlist_t *playlist)
 
       RARCH_LOG("[Playlist] Written to file: \"%s\".\n",
             playlist->config.path);
+      for (i = 0; i < playlist->entries_len; i++)
+         playlist->entries[i].attr &= ~PLAYLIST_ENTRY_ADDED;
+      if (playlist->flags & CNT_PLAYLIST_FLG_KEPT)
+         playlist_late_drop_kept(playlist);
       playlist_cached_after_write(playlist);
       committed = true;
    }
@@ -3170,16 +3196,6 @@ void playlist_write_file(playlist_t *playlist)
       return;
    playlist_write_step(w, playlist, NULL, NULL);
    playlist_write_end(w, playlist);
-}
-
-void playlist_write_last(playlist_t *playlist)
-{
-   if (!playlist || !path_is_unanswered(playlist->config.path))
-      playlist_write_file(playlist);
-   else if (   playlist_is_modified(playlist)
-            && !(playlist->flags & CNT_PLAYLIST_FLG_UNREAD))
-      RARCH_ERR("[Playlist] Not saved, its share does not answer: \"%s\".\n",
-            playlist->config.path);
 }
 
 /* Frees what @playlist holds */
@@ -5058,6 +5074,107 @@ playlist_t *playlist_init(const playlist_config_t *config)
    return playlist_parse_end(p);
 }
 
+/* Adds what @from has to @list, the last first */
+static void playlist_late_merge(playlist_t *list, const playlist_t *from,
+      bool favorites)
+{
+   size_t i;
+   for (i = from->entries_len; i-- > 0; )
+   {
+      /* The history lets go of its oldest, the favorites of none */
+      if (favorites && list->entries_len >= list->config.capacity)
+      {
+         RARCH_WARN("[Playlist] \"%s\" is full.\n", list->config.path);
+         break;
+      }
+      playlist_push(list, &from->entries[i]);
+   }
+}
+
+/* A list with the file its entries are kept in, or NULL without one */
+static playlist_config_t *playlist_late_kept_config(const playlist_t *playlist)
+{
+   playlist_config_t *config = NULL;
+   if (     playlist_kept_path
+         && path_is_share(playlist->config.path)
+         && (config = (playlist_config_t*)calloc(1, sizeof(*config))))
+   {
+      if (playlist_kept_path(config->path, sizeof(config->path),
+               playlist->config.path))
+      {
+         config->capacity            = playlist->config.capacity;
+         config->fuzzy_archive_match = playlist->config.fuzzy_archive_match;
+         return config;
+      }
+      free(config);
+   }
+   return NULL;
+}
+
+bool playlist_late_keep(playlist_t *playlist)
+{
+   size_t i;
+   bool ret                  = false;
+   playlist_t *kept          = NULL;
+   playlist_config_t *config = playlist
+         ? playlist_late_kept_config(playlist) : NULL;
+
+   if (!config)
+      return false;
+   if ((kept = playlist_new(config)))
+   {
+      for (i = playlist->entries_len; i-- > 0; )
+      {
+         if (playlist->entries[i].attr & PLAYLIST_ENTRY_ADDED)
+            playlist_push(kept, &playlist->entries[i]);
+      }
+      if (kept->entries_len)
+      {
+         char dir[PATH_MAX_LENGTH];
+         fill_pathname_parent_dir(dir, config->path, sizeof(dir));
+         if (!path_is_directory(dir))
+            path_mkdir(dir);
+         playlist_write_file(kept);
+         if ((ret = playlist_is_saved(kept)))
+         {
+            playlist->flags |= CNT_PLAYLIST_FLG_KEPT;
+            RARCH_WARN("[Playlist] What was added to \"%s\" is kept in \"%s\".\n",
+                  playlist->config.path, config->path);
+         }
+      }
+      else if (playlist->flags & CNT_PLAYLIST_FLG_KEPT)
+         playlist_late_drop_kept(playlist);
+      playlist_free(kept);
+   }
+   free(config);
+   return ret;
+}
+
+/* Adds to @playlist what was kept for it, and writes it if it was read */
+static void playlist_late_load_kept(playlist_t *playlist, bool favorites)
+{
+   playlist_t *kept          = NULL;
+   playlist_config_t *config = playlist_late_kept_config(playlist);
+
+   if (     config && path_is_valid(config->path)
+         && (kept = playlist_init(config)))
+   {
+      bool unread = (playlist->flags & CNT_PLAYLIST_FLG_UNREAD) != 0;
+      if (kept->entries_len)
+      {
+         playlist_late_merge(playlist, kept, favorites);
+         playlist->flags |= CNT_PLAYLIST_FLG_KEPT;
+         if (!unread && playlist_is_modified(playlist))
+            playlist_write_file(playlist);
+         /* The share had it all */
+         else if (!unread)
+            playlist_late_drop_kept(playlist);
+      }
+      playlist_free(kept);
+   }
+   free(config);
+}
+
 /* A list on a share: the folder it is in is made for the favorites, which
  * are the first there. @again when its share has not answered before. */
 static playlist_t *playlist_late_read(const playlist_config_t *config,
@@ -5073,6 +5190,16 @@ static playlist_t *playlist_late_read(const playlist_config_t *config,
          RARCH_ERR("[Playlist] Failed to create \"%s\".\n", dir);
    }
    return playlist_init(config);
+}
+
+/* The same, with what was kept for it, here and now */
+static playlist_t *playlist_late_read_kept(const playlist_config_t *config,
+      bool favorites)
+{
+   playlist_t *list = playlist_late_read(config, favorites, false);
+   if (list)
+      playlist_late_load_kept(list, favorites);
+   return list;
 }
 
 #ifdef HAVE_THREADS
@@ -5247,7 +5374,6 @@ static struct playlist_reader *playlist_reader_get(void)
 static playlist_t *playlist_late_take(struct playlist_reader *st,
       struct playlist_late *l)
 {
-   size_t i;
    struct playlist_late **at;
    playlist_t *list = l->list;
    playlist_t *read = l->read;
@@ -5257,16 +5383,12 @@ static playlist_t *playlist_late_take(struct playlist_reader *st,
    *at = l->next;
    slock_unlock(st->lock);
 
-   for (i = list->entries_len; i-- > 0; )
+   playlist_late_merge(read, list, l->favorites);
+   if (list->flags & CNT_PLAYLIST_FLG_KEPT)
    {
-      /* The history lets go of its oldest, the favorites of none */
-      if (     l->favorites
-            && read->entries_len >= read->config.capacity)
-      {
-         RARCH_WARN("[Playlist] \"%s\" is full.\n", read->config.path);
-         break;
-      }
-      playlist_push(read, &list->entries[i]);
+      read->flags |= CNT_PLAYLIST_FLG_KEPT;
+      if (!playlist_is_modified(read))
+         playlist_late_drop_kept(read);
    }
 
    playlist_release(list);
@@ -5283,12 +5405,13 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
    static retro_time_t grace_left;
    struct playlist_late *l, **at;
    retro_time_t start;
-   bool is_read;
+   bool is_read, again;
+   playlist_t *list;
    struct playlist_reader *st = path_is_share(config->path)
          ? playlist_reader_get() : NULL;
 
    if (!st)
-      return playlist_late_read(config, favorites, false);
+      return playlist_late_read_kept(config, favorites);
 
    start = cpu_features_get_time_usec();
    if (start - grace_last > 1000000)
@@ -5298,7 +5421,7 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
    for (at = &st->lists; (l = *at); at = &l->next)
       if (l->unused && string_is_equal(l->config.path, config->path))
          break;
-   if (l)
+   if ((again = l != NULL))
    {
       /* It may have been written since it was read */
       playlist_free(l->read);
@@ -5345,10 +5468,17 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
    slock_unlock(st->lock);
 
    if (is_read)
-      return playlist_late_take(st, l);
-   RARCH_WARN("[Playlist] \"%s\" is not here yet, and is read in the background.\n",
-         config->path);
-   return l->list;
+      list = playlist_late_take(st, l);
+   else
+   {
+      RARCH_WARN("[Playlist] \"%s\" is not here yet, and is read in the background.\n",
+            config->path);
+      list = l->list;
+   }
+   /* One taken back has it */
+   if (!again)
+      playlist_late_load_kept(list, favorites);
+   return list;
 }
 
 playlist_t *playlist_late_next(void)
@@ -5382,7 +5512,7 @@ void playlist_late_retry(bool retry)
    slock_unlock(st->lock);
 }
 
-void playlist_late_free(playlist_t *playlist)
+static void playlist_late_free(playlist_t *playlist)
 {
    struct playlist_late *l    = NULL;
    struct playlist_reader *st = playlist ? playlist_reader_st : NULL;
@@ -5417,9 +5547,6 @@ void playlist_late_stop(void)
    while ((l = st->lists))
    {
       st->lists = l->next;
-      if (l->list->entries_len)
-         RARCH_ERR("[Playlist] Not saved, its share does not answer: \"%s\".\n",
-               l->config.path);
       if (l->unused)
          playlist_free(l->list);
       playlist_free(l->read);
@@ -5431,13 +5558,26 @@ void playlist_late_stop(void)
 playlist_t *playlist_init_late(const playlist_config_t *config,
       bool favorites)
 {
-   return playlist_late_read(config, favorites, false);
+   return playlist_late_read_kept(config, favorites);
 }
-playlist_t *playlist_late_next(void)          { return NULL; }
-void playlist_late_retry(bool retry)          { }
-void playlist_late_free(playlist_t *playlist) { playlist_free(playlist); }
-void playlist_late_stop(void)                 { }
+playlist_t *playlist_late_next(void) { return NULL; }
+void playlist_late_retry(bool retry) { }
+void playlist_late_stop(void)        { }
+#define playlist_late_free(playlist) playlist_free(playlist)
 #endif
+
+void playlist_late_close(playlist_t *playlist)
+{
+   if (!playlist)
+      return;
+   if (!path_is_unanswered(playlist->config.path))
+      playlist_write_file(playlist);
+   if (     !playlist_is_saved(playlist)
+         && !playlist_late_keep(playlist)
+         && !(playlist->flags & CNT_PLAYLIST_FLG_UNREAD))
+      RARCH_ERR("[Playlist] Not saved: \"%s\".\n", playlist->config.path);
+   playlist_late_free(playlist);
+}
 
 static int playlist_qsort_func(const void *a_ptr,
       const void *b_ptr)
@@ -5532,7 +5672,11 @@ void command_playlist_push_write(
       const struct playlist_entry *entry)
 {
    if (playlist && playlist_push(playlist, entry))
+   {
       playlist_write_file(playlist);
+      if (!playlist_is_saved(playlist))
+         playlist_late_keep(playlist);
+   }
 }
 
 void command_playlist_update_write(

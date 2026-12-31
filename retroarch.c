@@ -5505,35 +5505,19 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_HISTORY_DEINIT:
-         if (g_defaults.content_history)
-         {
-            playlist_write_last(g_defaults.content_history);
-            playlist_late_free(g_defaults.content_history);
-         }
+         playlist_late_close(g_defaults.content_history);
          g_defaults.content_history = NULL;
 
-         if (g_defaults.music_history)
-         {
-            playlist_write_last(g_defaults.music_history);
-            playlist_late_free(g_defaults.music_history);
-         }
+         playlist_late_close(g_defaults.music_history);
          g_defaults.music_history = NULL;
 
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
-         if (g_defaults.video_history)
-         {
-            playlist_write_last(g_defaults.video_history);
-            playlist_late_free(g_defaults.video_history);
-         }
+         playlist_late_close(g_defaults.video_history);
          g_defaults.video_history = NULL;
 #endif
 
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-         if (g_defaults.image_history)
-         {
-            playlist_write_last(g_defaults.image_history);
-            playlist_late_free(g_defaults.image_history);
-         }
+         playlist_late_close(g_defaults.image_history);
          g_defaults.image_history = NULL;
 #endif
          break;
@@ -5922,7 +5906,8 @@ bool command_event(enum event_command cmd, void *data)
                      playlist_qsort(g_defaults.content_favorites);
 
                   playlist_write_file(g_defaults.content_favorites);
-                  if (playlist_is_saved(g_defaults.content_favorites))
+                  if (     playlist_is_saved(g_defaults.content_favorites)
+                        || playlist_late_keep(g_defaults.content_favorites))
                   {
                      _msg = msg_hash_to_str(MSG_ADDED_TO_FAVORITES);
                      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
@@ -12155,6 +12140,12 @@ void retroarch_late_lists_poll(bool in_game)
 }
 #endif
 
+static bool retroarch_kept_list_path(char *s, size_t len, const char *path)
+{
+   return fill_pathname_local_note(s, len, path_get(RARCH_PATH_CONFIG),
+         "playlists_unsaved", path, FILE_PATH_LPL_EXTENSION);
+}
+
 void retroarch_favorites_init(void)
 {
    settings_t *settings                = config_get_ptr();
@@ -12163,6 +12154,7 @@ void retroarch_favorites_init(void)
    bool playlist_sort_alphabetical     = settings ? settings->bools.playlist_sort_alphabetical : false;
    playlist_config_t playlist_config;
 
+   playlist_late_set_kept_path(retroarch_kept_list_path);
    playlist_config.capacity            = COLLECTION_SIZE;
    playlist_config.old_format          = settings ? settings->bools.playlist_use_old_format : false;
    playlist_config.compress            = settings ? settings->bools.playlist_compression : false;
@@ -12192,11 +12184,7 @@ void retroarch_favorites_init(void)
 
 void retroarch_favorites_deinit(void)
 {
-   if (!g_defaults.content_favorites)
-      return;
-
-   playlist_write_last(g_defaults.content_favorites);
-   playlist_late_free(g_defaults.content_favorites);
+   playlist_late_close(g_defaults.content_favorites);
    g_defaults.content_favorites = NULL;
 }
 

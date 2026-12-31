@@ -37,11 +37,16 @@ static retro_atomic_int_t slow_ms;
 static bool (*given_up)(void*);   /* the thread's, as is what it is for */
 static void *given_up_data;
 
+static bool is_kept(const char *path)
+{
+   return strstr(path, "/kept/") != NULL;
+}
+
 static bool share_answers(void);
 static intfstream_t *share_open(const char *path, unsigned mode);
 static int share_presence(const char *path);
 
-#define path_is_share(path)               (true)
+#define path_is_share(path)               (!is_kept(path))
 #define path_is_unanswered(path)          (retro_atomic_load_acquire_int(&silent) != 0)
 #define path_presence(path)               share_presence(path)
 #define path_presence_soon(path)          share_presence(path)
@@ -71,7 +76,8 @@ static bool share_answers(void)
 
 static intfstream_t *share_open(const char *path, unsigned mode)
 {
-   return share_answers() ? intfstream_open_rzip_file(path, mode) : NULL;
+   return is_kept(path) || share_answers()
+         ? intfstream_open_rzip_file(path, mode) : NULL;
 }
 
 static int share_presence(const char *path)
@@ -82,6 +88,13 @@ static int share_presence(const char *path)
 #define DIR_LATE "late_tmp"
 #define HIST DIR_LATE "/hist.lpl"
 #define FAV  DIR_LATE "/new/fav.lpl"
+
+#define KEPT DIR_LATE "/kept/"
+
+static bool kept_path(char *s, size_t len, const char *path)
+{
+   return fill_pathname_join(s, KEPT, path_basename(path), len) < len;
+}
 
 static void config_for(playlist_config_t *config, const char *path,
       size_t capacity)
@@ -177,9 +190,12 @@ int main(void)
    retro_atomic_int_init(&asked, 0);
    retro_atomic_int_init(&slow_ms, 0);
    filestream_delete(FAV);
+   filestream_delete(KEPT "hist.lpl");
+   filestream_delete(KEPT "fav.lpl");
    rmdir(DIR_LATE "/new");
    path_mkdir(DIR_LATE);
    file_set(HIST, "abc");
+   playlist_late_set_kept_path(kept_path);
    config_for(&config, HIST, 4);
    config_for(&fav_config, FAV, 4);
 
@@ -193,8 +209,8 @@ int main(void)
    push(fav, "z");
    playlist_write_file(fav);
    assert(file_has(FAV, "z"));
-   playlist_late_free(list);
-   playlist_late_free(fav);
+   playlist_late_close(list);
+   playlist_late_close(fav);
 
    /* One that takes its time: read later, and nothing is written */
    retro_atomic_store_release_int(&slow_ms, 200);
@@ -210,8 +226,8 @@ int main(void)
    assert(has(list, "abc") && has(fav, "z") && !playlist_is_modified(fav));
 
    /* Silent: at once for both, and what is added comes to what is read */
-   playlist_late_free(list);
-   playlist_late_free(fav);
+   playlist_late_close(list);
+   playlist_late_close(fav);
    retro_atomic_store_release_int(&silent, 1);
    retro_sleep(1100);
    t    = cpu_features_get_time_usec();
@@ -222,12 +238,11 @@ int main(void)
    push(list, "e");
    push(fav, "a");
    playlist_write_file(list);
-   playlist_write_last(list);
    assert(has(list, "ed") && !playlist_late_next());
 
    /* The game that was started and left takes them back */
-   playlist_late_free(list);
-   playlist_late_free(fav);
+   playlist_late_close(list);
+   playlist_late_close(fav);
    playlist_late_retry(false);
    assert(list == playlist_init_late(&config, false) && has(list, "ed"));
    assert(fav == playlist_init_late(&fav_config, true) && has(fav, "a"));
@@ -255,8 +270,8 @@ int main(void)
    assert(file_has(HIST, "edab") && file_has(FAV, "az"));
 
    /* The favorites let go of none that is there: the first has the room */
-   playlist_late_free(list);
-   playlist_late_free(fav);
+   playlist_late_close(list);
+   playlist_late_close(fav);
    file_set(FAV, "stu");
    retro_atomic_store_release_int(&silent, 1);
    retro_sleep(1100);
@@ -268,21 +283,76 @@ int main(void)
 
    /* Left behind while it is silent: its thread does not hold that up,
     * and the list in use stays */
-   playlist_late_free(fav);
+   playlist_late_close(fav);
    retro_atomic_store_release_int(&silent, 1);
    list = playlist_init_late(&config, false);
    fav  = playlist_init_late(&fav_config, true);
    push(list, "f");
-   playlist_late_free(fav);
+   playlist_late_close(fav);
    retro_sleep(100);
    t    = cpu_features_get_time_usec();
    playlist_late_stop();
    assert(ms_since(t) < 500);
    assert(has(list, "f"));
-   playlist_late_free(list);
-   retro_atomic_store_release_int(&silent, 0);
-   assert(file_has(HIST, "edab") && file_has(FAV, "stu"));
+   playlist_late_close(list);
+   assert(file_has(KEPT "hist.lpl", "f") && !path_is_valid(KEPT "fav.lpl"));
 
+   /* The next start has it, silent or not, and keeps what is added at
+    * once: the core of the game may crash */
+   list = playlist_init_late(&config, false);
+   assert(has(list, "f"));
+   push(list, "g");
+   assert(playlist_late_keep(list));
+   assert(file_has(KEPT "hist.lpl", "gf"));
+   playlist_late_close(list);
+   playlist_late_stop();
+   retro_atomic_store_release_int(&silent, 0);
+   assert(file_has(HIST, "edab"));
+   retro_sleep(1100);
+   list = playlist_init_late(&config, false);
+   assert(has(list, "gfed") && file_has(HIST, "gfed"));
+   assert(!path_is_valid(KEPT "hist.lpl") && playlist_is_saved(list));
+
+   /* Read, then silent: what was added alone is kept, and goes to what
+    * another has made of the list meanwhile */
+   retro_atomic_store_release_int(&silent, 1);
+   push(list, "h");
+   push(list, "e");
+   playlist_late_close(list);
+   assert(file_has(KEPT "hist.lpl", "eh"));
+   retro_atomic_store_release_int(&silent, 0);
+   file_set(HIST, "xy");
+   retro_sleep(1100);
+   list = playlist_init_late(&config, false);
+   assert(has(list, "ehxy") && file_has(HIST, "ehxy"));
+   assert(!path_is_valid(KEPT "hist.lpl"));
+
+   /* Late: it is there until the list is written */
+   retro_atomic_store_release_int(&silent, 1);
+   push(list, "k");
+   playlist_late_close(list);
+   retro_sleep(1100);
+   list = playlist_init_late(&config, false);
+   assert(has(list, "k"));
+   retro_atomic_store_release_int(&silent, 0);
+   assert(next_within(8000) == list && has(list, "kehx"));
+   assert(playlist_is_modified(list) && path_is_valid(KEPT "hist.lpl"));
+   playlist_write_file(list);
+   assert(!path_is_valid(KEPT "hist.lpl") && file_has(HIST, "kehx"));
+
+   /* The share did take it, and only its answer was lost */
+   retro_atomic_store_release_int(&silent, 1);
+   push(list, "m");
+   playlist_late_close(list);
+   retro_atomic_store_release_int(&silent, 0);
+   file_set(HIST, "mkeh");
+   retro_sleep(1100);
+   list = playlist_init_late(&config, false);
+   assert(has(list, "mkeh") && !path_is_valid(KEPT "hist.lpl"));
+   playlist_late_close(list);
+   playlist_late_stop();
+
+   rmdir(DIR_LATE "/kept");
    filestream_delete(HIST);
    filestream_delete(FAV);
    rmdir(DIR_LATE "/new");

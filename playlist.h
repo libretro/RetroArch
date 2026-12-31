@@ -166,7 +166,7 @@ struct playlist_entry
    /* Packed, for the same reason as the timestamps above: the slot
     * index is a subsystem content slot, the runtime status has three
     * values and the thumbnail flags are five bits. */
-   uint32_t attr;               /* slot:16  | status:3  | thumbs:5  */
+   uint32_t attr;               /* slot:16 | status:3 | thumbs:5 | added:1 */
 };
 
 /* Signed: -1, no slot, is what the runtime has for most content */
@@ -185,6 +185,8 @@ struct playlist_entry
 #define PLAYLIST_OR_THUMBNAIL_FLAGS(e, v) \
    PLAYLIST_SET_THUMBNAIL_FLAGS((e), PLAYLIST_THUMBNAIL_FLAGS(e) | (int)(v))
 
+/* Pushed, and not in the file yet */
+#define PLAYLIST_ENTRY_ADDED           (1u << 24)
 #define PLAYLIST_RUNTIME_HOURS(e)      ((e)->runtime >> 12)
 #define PLAYLIST_RUNTIME_MINUTES(e)    (((e)->runtime >> 6) & 0x3fu)
 #define PLAYLIST_RUNTIME_SECONDS(e)    ((e)->runtime & 0x3fu)
@@ -267,12 +269,26 @@ playlist_t *playlist_init(const playlist_config_t *config);
  * for as long as that takes; entries can be added to it meanwhile. The
  * folder of the @favorites is made when it is missing.
  *
- * Such lists are freed with playlist_late_free(). One still being read is
+ * Such lists are ended with playlist_late_close(). One still being read is
  * kept with what was added to it, for the next playlist_init_late() of the
  * same file. All of these are for the main thread. */
 playlist_t *playlist_init_late(const playlist_config_t *config,
       bool favorites);
-void playlist_late_free(playlist_t *playlist);
+
+/* Writes @playlist, unless the share it is on has just not answered, and
+ * frees it. What was added and could not be written is kept. */
+void playlist_late_close(playlist_t *playlist);
+
+/* Keeps what was added to @playlist and could not be written to its share
+ * in a file here, in place of what was kept before. The next
+ * playlist_init_late() takes it from there, and it goes once the share has
+ * it. False when nothing is kept. */
+bool playlist_late_keep(playlist_t *playlist);
+
+/* Names the file to keep the entries of the list at @path in. Without it
+ * nothing is kept. */
+typedef bool (*playlist_kept_path_t)(char *s, size_t len, const char *path);
+void playlist_late_set_kept_path(playlist_kept_path_t kept_path);
 
 /* A list that has now been read, filled in where it is, with what was
  * added to it: playlist_is_modified() says whether anything was. NULL when
@@ -590,10 +606,6 @@ char *playlist_get_conf_path(playlist_t *playlist);
 uint32_t playlist_get_size(playlist_t *playlist);
 
 void playlist_write_file(playlist_t *playlist);
-
-/* playlist_write_file() as RetroArch is left, one list of several: not
- * when the share it is on has just not answered. */
-void playlist_write_last(playlist_t *playlist);
 
 /* Whether the file has all that was changed. It has not when the write
  * failed, the disk being full, say; the next one takes it along. */
