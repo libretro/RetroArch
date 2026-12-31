@@ -3414,6 +3414,36 @@ static void check_home_shortcuts(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+#ifdef HAVE_HOME_PLACEMENT
+static void check_media_edit_pencil(ozone_handle_t *ozone)
+{
+   bool init = !config_get_ptr();
+   bool kiosk;
+   if (init)
+      retroarch_config_init();
+   kiosk = config_get_ptr()->bools.kiosk_mode_enable;
+   config_get_ptr()->bools.kiosk_mode_enable = false;
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->flags2 = OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
+   ozone->dimensions.header_height = 48;
+   ozone->dimensions.spacer_1px = 1;
+   ozone->last_scale_factor = 1.0f;
+   CHECK(!ozone_media_edit_visible(ozone), "no editor on an empty thumbnail");
+   ozone->media.controls.target.user = ozone;
+   ozone->media.controls.visible = true;
+   gfx_media_controls_publish(&ozone->media.controls, &ozone->media.mailbox);
+   gfx_media_receive_slot(&ozone->media.mailbox.slots);
+   CHECK(ozone_media_edit_visible(ozone) && ozone_media_edit_hit(ozone, 30, 72)
+         && !ozone_media_edit_hit(ozone, 30, 24), "playback pencil sits below the header");
+   config_get_ptr()->bools.kiosk_mode_enable = true;
+   CHECK(!ozone_media_edit_visible(ozone) && !ozone_media_edit_open(ozone),
+         "kiosk mode disables media editing");
+   config_get_ptr()->bools.kiosk_mode_enable = kiosk;
+   if (init)
+      retroarch_config_deinit();
+}
+#endif
+
 static void check_home_game_context(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -4098,6 +4128,9 @@ int main(void)
    check_home_dock_press(ozone);
    check_classic_edit(ozone);
    check_home_shortcuts(ozone);
+#ifdef HAVE_HOME_PLACEMENT
+   check_media_edit_pencil(ozone);
+#endif
    check_home_game_context(ozone);
    check_home_playlist_selection(ozone);
    check_home_strip_drag(ozone);
