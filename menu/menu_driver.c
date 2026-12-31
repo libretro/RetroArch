@@ -518,6 +518,10 @@ static struct
    const char *prompt;
    bool testing;
    bool closing;
+   bool sensors;
+   unsigned sensor_slot;
+   bool sensor_enabled[3];
+   char sensor_text[3][64];
 } pad_preview;
 #endif
 static bool menu_pointer_outside_press;
@@ -10848,6 +10852,64 @@ end:
 }
 
 #ifdef HAVE_REMOTE_RETROPAD
+static void menu_pad_stop_sensors(void)
+{
+   unsigned slot = pad_preview.sensor_slot;
+   if (!pad_preview.sensors)
+      return;
+   if (pad_preview.sensor_enabled[0])
+      input_driver_set_sensor(slot, false, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   if (pad_preview.sensor_enabled[1])
+      input_driver_set_sensor(slot, false, RETRO_SENSOR_GYROSCOPE_DISABLE, 0);
+   if (pad_preview.sensor_enabled[2])
+      input_driver_set_sensor(slot, false, RETRO_SENSOR_ILLUMINANCE_DISABLE, 0);
+   pad_preview.sensors = false;
+}
+
+static void menu_pad_sensors(unsigned slot, bool enabled)
+{
+   unsigned i;
+   /* Leave a running core's sensor requests alone. */
+   if (!pad_preview.testing || !enabled || slot >= MAX_INPUT_DEVICES
+         || ((runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING)
+            && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)))
+   {
+      menu_pad_stop_sensors();
+      return;
+   }
+   if (!pad_preview.sensors || slot != pad_preview.sensor_slot)
+   {
+      menu_pad_stop_sensors();
+      pad_preview.sensor_slot = slot;
+      pad_preview.sensor_enabled[0] = input_driver_set_sensor(slot, true,
+            RETRO_SENSOR_ACCELEROMETER_ENABLE, 60);
+      pad_preview.sensor_enabled[1] = input_driver_set_sensor(slot, true,
+            RETRO_SENSOR_GYROSCOPE_ENABLE, 60);
+      pad_preview.sensor_enabled[2] = input_driver_set_sensor(slot, true,
+            RETRO_SENSOR_ILLUMINANCE_ENABLE, 60);
+      pad_preview.sensors = true;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = i ? RETRO_SENSOR_GYROSCOPE_X : RETRO_SENSOR_ACCELEROMETER_X;
+      const char *name = i ? "Gyro" : "Accel";
+      char *text = pad_preview.sensor_text[i];
+      if (pad_preview.sensor_enabled[i])
+         snprintf(text, sizeof(pad_preview.sensor_text[i]),
+               "%s  X %+.3f  Y %+.3f  Z %+.3f", name,
+               input_driver_get_sensor(slot, true, id),
+               input_driver_get_sensor(slot, true, id + 1),
+               input_driver_get_sensor(slot, true, id + 2));
+      else
+         snprintf(text, sizeof(pad_preview.sensor_text[i]), "%s  --", name);
+   }
+   if (pad_preview.sensor_enabled[2])
+      snprintf(pad_preview.sensor_text[2], sizeof(pad_preview.sensor_text[2]),
+            "%.1f lx", input_driver_get_sensor(slot, true, RETRO_SENSOR_ILLUMINANCE));
+   else
+      strlcpy(pad_preview.sensor_text[2], "-- lx", sizeof(pad_preview.sensor_text[2]));
+}
+
 static bool menu_pad_action(const struct menu_row_view *entry, enum menu_action action)
 {
    if (pad_preview.testing)
@@ -13234,6 +13296,7 @@ void menu_driver_destroy(
       struct menu_state *menu_st)
 {
 #ifdef HAVE_REMOTE_RETROPAD
+   menu_pad_stop_sensors();
    free(pad_preview.mask);
    pad_preview.mask = NULL;
    pad_preview.visible = pad_preview.testing = false;
@@ -16230,6 +16293,7 @@ void menu_driver_toggle(
 #ifdef HAVE_RQR
       remote_pad_qr_close();
 #endif
+      menu_pad_stop_sensors();
       pad_preview.visible = pad_preview.testing = false;
       input_remote_pad_find_close();
       input_remote_pad_stop(false);
@@ -20875,6 +20939,9 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
    }
    else
       pad_preview.testing = false;
+   if (pad_preview.testing || pad_preview.sensors)
+      menu_pad_sensors(settings->uints.input_joypad_index[port],
+            settings->bools.input_sensors_enable);
 }
 #endif
 
