@@ -32,6 +32,7 @@
 #include <linux/types.h>
 #include <linux/input.h>
 #include <linux/hidraw.h>
+#include "../common/linux_gamepad.h"
 #elif defined(__FreeBSD__)
 #include <dev/evdev/input.h>
 #else
@@ -115,6 +116,9 @@ struct udev_joypad
    int32_t pid;
    /* Maps keycodes to buttons. */
    uint8_t button_bind[KEY_MAX];
+#if defined(__linux__) && !defined(ANDROID)
+   bool xpad_layout;
+#endif
    /* what the frontend last asked for; what has been written is the
     * writer's to know (udev_rumble_out) */
    uint16_t strength[2];
@@ -166,6 +170,14 @@ struct joypad_udev_entry
 static struct udev *udev_joypad_fd             = NULL;
 static struct udev_monitor *udev_joypad_mon    = NULL;
 static struct udev_joypad udev_pads[MAX_USERS];
+
+#if defined(__linux__) && !defined(ANDROID)
+bool udev_joypad_is_xpad(unsigned port)
+{
+   return port < MAX_USERS && udev_pads[port].fd >= 0 &&
+          udev_pads[port].xpad_layout;
+}
+#endif
 /* One bit per slot with an open descriptor, kept in step with fd by
  * udev_pad_set_fd(); the poll walks only these instead of reading fd
  * out of all MAX_USERS slots - a cache line apiece - every frame. */
@@ -1291,6 +1303,33 @@ static void udev_open_members(struct udev_joypad *pad,
    }
 }
 
+#if defined(__linux__) && !defined(ANDROID)
+static bool udev_matches_xpad(const struct udev_joypad *pad,
+      unsigned buttons, unsigned axes,
+      const unsigned long *keybit, const unsigned long *absbit)
+{
+   unsigned i;
+   if (buttons != ARRAY_SIZE(linux_xpad_buttons)
+         || axes + 2 != ARRAY_SIZE(linux_xpad_axes)
+         || !test_bit(ABS_HAT0X, absbit) || !test_bit(ABS_HAT0Y, absbit))
+      return false;
+   for (i = 0; i < buttons; i++)
+   {
+      unsigned code = linux_xpad_buttons[i];
+      if (!test_bit(code, keybit) || pad->button_bind[code] != i)
+         return false;
+   }
+   for (i = 0; i < axes; i++)
+   {
+      unsigned code = linux_xpad_axes[i];
+      if (!test_bit(code, absbit) || !pad->axis_map[code].range
+            || pad->axis_map[code].index != i)
+         return false;
+   }
+   return true;
+}
+#endif
+
 static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char *path)
 {
    int i;
@@ -1383,6 +1422,9 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
       }
    }
 
+#if defined(__linux__) && !defined(ANDROID)
+   pad->xpad_layout = udev_matches_xpad(pad, buttons, axes, keybit, absbit);
+#endif
    udev_find_members(dev, pad, (uint64_t)st.st_rdev, &nodes);
    udev_open_reports(&nodes, p, &axes);
 

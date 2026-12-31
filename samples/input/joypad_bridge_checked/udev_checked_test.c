@@ -10,9 +10,42 @@ bool input_device_ignored(uint16_t vid, uint16_t pid)
 
 #include "bridge_view.h"
 
+static int check_layout(void)
+{
+   struct udev_joypad pad = {0};
+   unsigned long keys[NBITS(KEY_MAX)] = {0};
+   unsigned long axes[NBITS(ABS_MAX)] = {0};
+   unsigned i, bits = CHAR_BIT * sizeof(unsigned long);
+   for (i = 0; i < ARRAY_SIZE(linux_xpad_buttons); i++)
+   {
+      unsigned code = linux_xpad_buttons[i];
+      keys[code / bits] |= 1UL << (code % bits);
+      pad.button_bind[code] = i;
+   }
+   for (i = 0; i < ARRAY_SIZE(linux_xpad_axes); i++)
+   {
+      unsigned code = linux_xpad_axes[i];
+      axes[code / bits] |= 1UL << (code % bits);
+      if (i < 6)
+      {
+         pad.axis_map[code].range = 1;
+         pad.axis_map[code].index = i;
+      }
+   }
+   if (!udev_matches_xpad(&pad, 11, 6, keys, axes)
+         || udev_matches_xpad(&pad, 12, 6, keys, axes))
+      return 1;
+   pad.button_bind[BTN_X] = 3;
+   if (udev_matches_xpad(&pad, 11, 6, keys, axes))
+      return 1;
+   pad.button_bind[BTN_X] = 2;
+   axes[0] &= ~(1UL << ABS_HAT0Y);
+   return udev_matches_xpad(&pad, 11, 6, keys, axes);
+}
+
 int main(void)
 {
-   unsigned n, i, bad = 0;
+   unsigned n, i, bad = check_layout();
 
    for (n = 0; n < 4000; n++)
    {

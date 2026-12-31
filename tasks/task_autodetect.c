@@ -1069,13 +1069,20 @@ static bool input_autoconfigure_scan_config_files_internal(
 {
    const struct input_builtin_autoconf *profile;
 
-   /* Built-ins have one identity and no alternatives or physical location.
+   /* Built-ins match a verified driver layout or a single device identity.
     * The definition supplies both the lookup fields and the config text. */
    for (profile = input_builtin_autoconfs; profile->text; profile++)
    {
       config_file_t *config;
       char *buf;
-      if (!input_autoconfigure_tuple_affinity(autoconfig_handle,
+      if (profile->layout_driver)
+      {
+         if (!(autoconfig_handle->flags & AUTOCONF_FLAG_HAS_STANDARD_MAPPING)
+               || !string_is_equal(profile->layout_driver,
+                     autoconfig_handle->device_info.joypad_driver))
+            continue;
+      }
+      else if (!input_autoconfigure_tuple_affinity(autoconfig_handle,
                profile->vid, profile->pid,
                profile->name && string_is_equal(profile->name, match_name),
                NULL, 0))
@@ -2001,7 +2008,21 @@ static bool input_autoconfigure_connect_main(
    }
 
    if (autoconfig_enabled)
+   {
       flags |= AUTOCONF_FLAG_AUTOCONFIG_ENABLED;
+      if (driver && string_is_equal(driver, "xinput"))
+         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#if defined(__linux__) && !defined(ANDROID)
+      if (driver && string_is_equal(driver, "linuxraw") &&
+          linuxraw_joypad_is_xpad(port))
+         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#ifdef HAVE_UDEV
+      if (driver && string_is_equal(driver, "udev") &&
+          udev_joypad_is_xpad(port))
+         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+#endif
+#endif
+   }
 
    /* Snapshot both paths in the handle for the entire asynchronous scan. */
    if (     (flags & AUTOCONF_FLAG_AUTOCONFIG_ENABLED)

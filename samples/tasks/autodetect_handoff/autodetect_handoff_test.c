@@ -36,6 +36,13 @@
 #include "tasks/tasks_internal.h"
 #include "verbosity.h"
 
+#if defined(__linux__) && !defined(ANDROID)
+bool linuxraw_joypad_is_xpad(unsigned port) { return false; }
+#ifdef HAVE_UDEV
+bool udev_joypad_is_xpad(unsigned port) { return false; }
+#endif
+#endif
+
 #define LIMIT_US 2000000
 
 static unsigned failures;
@@ -57,7 +64,7 @@ static void check(bool cond, const char *what)
 /* Written by the autoconfig callbacks, on the main thread. */
 static char port_names[MAX_INPUT_DEVICES][128];
 
-const struct input_builtin_autoconf input_builtin_autoconfs[] = {{NULL, NULL, 0, 0, 0}};
+const struct input_builtin_autoconf input_builtin_autoconfs[] = {{NULL, NULL, 0, 0, 0, NULL}};
 
 uint32_t djb2_calculate(const char *str)
 {

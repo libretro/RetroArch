@@ -775,8 +775,17 @@ struct input_builtin_autoconf
    const char *name;
    size_t size; /* includes the terminator */
    uint16_t vid, pid;
+   const char *layout_driver; /* capability match only, no device identity */
 };
 extern const struct input_builtin_autoconf input_builtin_autoconfs[];
+
+#if defined(__linux__) && !defined(ANDROID)
+/* Snapshot the driver's layout on the main thread before a profile scan. */
+bool linuxraw_joypad_is_xpad(unsigned port);
+#ifdef HAVE_UDEV
+bool udev_joypad_is_xpad(unsigned port);
+#endif
+#endif
 
 /* cloud sync tasks */
 void task_push_cloud_sync_update_driver(void);

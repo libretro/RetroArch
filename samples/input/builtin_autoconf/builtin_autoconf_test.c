@@ -183,6 +183,17 @@ int main(void)
             found[j]++;
       if (input_builtin_autoconfs[i].size != strlen(conf) + 1)
          failed = 1;
+      if (input_builtin_autoconfs[i].layout_driver)
+      {
+         int hat = !strcmp(input_builtin_autoconfs[i].layout_driver, "udev");
+         if (!strstr(conf, "input_a_btn = 1\ninput_b_btn = 0\ninput_x_btn = 3\ninput_y_btn = 2\n"))
+            failed = 1;
+         if (!strstr(conf, hat ? "input_up_btn = h0up\n" : "input_up_axis = -7\n") ||
+               !strstr(conf, "input_l2_axis = +2\n") || !strstr(conf, "input_r2_axis = +5\n"))
+            failed = 1;
+         failed |= check_profile(conf);
+         continue;
+      }
       if (input_builtin_autoconfs[i].name)
       {
          const char *name = input_builtin_autoconfs[i].name;

@@ -42,17 +42,44 @@
 #define DECL_AXIS_EX(axis, bind, name) "input_" #axis "_axis = " #bind "\ninput_" #axis "_axis_label = \"" name "\"\n"
 #define DECL_MENU(btn) "input_menu_toggle_btn = " #btn "\n"
 #define DECL_MENU_EX(btn, name) "input_menu_toggle_btn = " #btn "\ninput_menu_toggle_btn_label = \"" name "\"\n"
-#define BUILTIN_PROFILE(text, name, vid, pid) {text, name, sizeof(text), vid, pid}
+#define BUILTIN_PROFILE(text, name, vid, pid) {text, name, sizeof(text), vid, pid, NULL}
+#define DECL_AUTOCONF_LAYOUT(driver, binds) \
+   {binds, NULL, sizeof(binds), 0, 0, driver}
 #define DECL_AUTOCONF_DEVICE(device, driver, binds) \
    BUILTIN_PROFILE("input_device = \"" device "\"\ninput_driver = \"" driver "\"\n" binds, device, 0, 0)
 #define DECL_AUTOCONF_PID(pid, vid, driver, binds) \
    BUILTIN_PROFILE("input_product_id = " #pid "\ninput_vendor_id = " #vid "\ninput_driver = \"" driver "\"\n" binds, NULL, vid, pid)
 
-#define SDL2_DEFAULT_BINDS \
+/* Numbered south, east, west, north. RetroPad follows position
+ * regardless of the letters printed on the controller. */
+#define POSITIONAL_FACE_BINDS \
 DECL_BTN(a, 1) \
 DECL_BTN(b, 0) \
 DECL_BTN(x, 3) \
-DECL_BTN(y, 2) \
+DECL_BTN(y, 2)
+
+#define LINUX_XPAD_BINDS \
+POSITIONAL_FACE_BINDS \
+DECL_BTN(l, 4) \
+DECL_BTN(r, 5) \
+DECL_BTN(select, 6) \
+DECL_BTN(start, 7) \
+DECL_MENU(8) \
+DECL_BTN(l3, 9) \
+DECL_BTN(r3, 10) \
+DECL_AXIS(l_x_plus, +0) \
+DECL_AXIS(l_x_minus, -0) \
+DECL_AXIS(l_y_plus, +1) \
+DECL_AXIS(l_y_minus, -1) \
+DECL_AXIS(l2, +2) \
+DECL_AXIS(r_x_plus, +3) \
+DECL_AXIS(r_x_minus, -3) \
+DECL_AXIS(r_y_plus, +4) \
+DECL_AXIS(r_y_minus, -4) \
+DECL_AXIS(r2, +5)
+
+#define SDL2_DEFAULT_BINDS \
+POSITIONAL_FACE_BINDS \
 DECL_BTN(start, 6) \
 DECL_BTN(select, 4) \
 DECL_BTN(up, 11) \
@@ -648,10 +675,7 @@ DECL_AXIS(r_y_minus, -3)
 
 #ifndef _XBOX
 #define XINPUT_DEFAULT_BINDS \
-DECL_BTN(a, 1) \
-DECL_BTN(b, 0) \
-DECL_BTN(x, 3) \
-DECL_BTN(y, 2) \
+POSITIONAL_FACE_BINDS \
 DECL_BTN(start, 6) \
 DECL_BTN(select, 7) \
 DECL_BTN(up, h0up) \
@@ -728,10 +752,7 @@ DECL_AXIS_EX(r_y_plus,  +3, "R-Stick down") \
 DECL_AXIS_EX(r_y_minus, -3, "R-Stick up")
 
 #define EMSCRIPTEN_DEFAULT_BINDS \
-DECL_BTN(a, 1) \
-DECL_BTN(b, 0) \
-DECL_BTN(x, 3) \
-DECL_BTN(y, 2) \
+POSITIONAL_FACE_BINDS \
 DECL_BTN(start, 9) \
 DECL_BTN(select, 8) \
 DECL_BTN(up, 12) \
@@ -849,10 +870,7 @@ DECL_AXIS(r_y_minus, -5)
 /* An Xbox pad on Windows' HID driver, as winusb reads it: A, B, X, Y,
  * LB, RB, View, Menu, LS, RS; the triggers on 4 and 5 */
 #define HID_XBOX_BINDS \
-DECL_BTN(a, 1) \
-DECL_BTN(b, 0) \
-DECL_BTN(x, 3) \
-DECL_BTN(y, 2) \
+POSITIONAL_FACE_BINDS \
 DECL_BTN(l, 4) \
 DECL_BTN(r, 5) \
 DECL_BTN(select, 6) \
@@ -921,6 +939,16 @@ DECL_MENU_EX(16, "PS")
 
 const struct input_builtin_autoconf input_builtin_autoconfs[] =
 {
+#if defined(__linux__) && !defined(ANDROID)
+   DECL_AUTOCONF_LAYOUT("linuxraw", LINUX_XPAD_BINDS
+         DECL_AXIS(left, -6) DECL_AXIS(right, +6)
+         DECL_AXIS(up, -7) DECL_AXIS(down, +7)),
+#ifdef HAVE_UDEV
+   DECL_AUTOCONF_LAYOUT("udev", LINUX_XPAD_BINDS
+         DECL_BTN(left, h0left) DECL_BTN(right, h0right)
+         DECL_BTN(up, h0up) DECL_BTN(down, h0down)),
+#endif
+#endif
 #ifdef HAVE_HID
    DECL_AUTOCONF_DEVICE("8BitDo Pro 2", "hid", HID_8BITDO_BINDS),
    DECL_AUTOCONF_DEVICE("8BitDo Pro 3", "hid", HID_8BITDO_BINDS),
@@ -1026,5 +1054,5 @@ const struct input_builtin_autoconf input_builtin_autoconfs[] =
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_LEFT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_RIGHT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
 #endif
-   {NULL, NULL, 0, 0, 0}
+   {NULL, NULL, 0, 0, 0, NULL}
 };
