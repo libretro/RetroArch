@@ -1482,6 +1482,11 @@ jobs:
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$T/gles_lend"
           rm -rf "$T"
 
+      - name: glcore's ring of menu, text and overlay vertices
+        run: |
+          set -eu
+          CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/gl_vertex_ring/run.sh
+
       - name: GL2 and GL3 persistent menu uploads (desktop GL and GLES3)
         run: |
           set -eu

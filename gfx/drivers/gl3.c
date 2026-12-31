@@ -563,6 +563,9 @@ typedef struct gl3
    unsigned menu_texture_dims;
    GLuint unit_quad_vbo;
    GLuint scratch_vbos[GL_CORE_NUM_VBOS];
+#ifdef HAVE_GL_FRAME_MEM
+   gl_vertex_ring_t *vertex_ring;
+#endif
    /* gfx_display meshes kept on the GPU, by mesh id: vertices, and
     * indices where the mesh has them. GL retires a deleted buffer once
     * nothing in flight reads it, so the one drawn longest ago simply
@@ -999,11 +1002,12 @@ void gl3_framebuffer_copy(
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-/* @vbo: written with the quad each call, made once by the caller */
+/* @vbo: the quad of the last call, whose @vbo_rect is that call's rect:
+ * a frame has the rect of the one before it, and the quad stands. */
 void gl3_framebuffer_copy_partial(
       GLuint fb_id,
       GLuint quad_program,
-      GLuint vbo,
+      GLuint vbo, float *vbo_rect,
       unsigned size_width, unsigned size_height,
       GLuint image,
       float ox, float oy, float rx, float ry)
@@ -1043,7 +1047,17 @@ void gl3_framebuffer_copy_partial(
    glEnableVertexAttribArray(1);
 
    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-   glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(quad_data), quad_data);
+   if (     vbo_rect[0] != ox || vbo_rect[1] != oy
+         || vbo_rect[2] != rx || vbo_rect[3] != ry)
+   {
+      vbo_rect[0] = ox;
+      vbo_rect[1] = oy;
+      vbo_rect[2] = rx;
+      vbo_rect[3] = ry;
+      /* All of it, which gets fresh memory and waits for no draw */
+      glBufferData(GL_ARRAY_BUFFER, sizeof(quad_data), quad_data,
+            GL_DYNAMIC_DRAW);
+   }
    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
                          (void *)((uintptr_t)(0)));
    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
@@ -1351,6 +1365,52 @@ static void gl3_bind_scratch_vbo(gl3_t *gl, const void *data, size_t len)
    gl->scratch_vbo_index++;
    if (gl->scratch_vbo_index >= GL_CORE_NUM_VBOS)
       gl->scratch_vbo_index = 0;
+}
+
+/* The position, texture coordinates and colour of @vertices as
+ * attributes 0, 1 and 2, from the ring, or else from one buffer for a
+ * draw of a few quads and one each for a longer one. A colour is four
+ * floats, or with @color16 four 16-bit integers. */
+static void gl3_bind_coords(gl3_t *gl, const float *vertex,
+      const float *tex_coord, const void *color, bool color16,
+      unsigned vertices)
+{
+   uint8_t packed[32 * 4 * 8];
+   const void *src[3];
+   size_t len[3], at[3];
+   GLenum color_type = color16 ? GL_UNSIGNED_SHORT : GL_FLOAT;
+
+   src[0] = vertex;
+   src[1] = tex_coord;
+   src[2] = color;
+   len[0] = len[1] = 2 * sizeof(float) * vertices;
+   len[2] = (color16 ? 4 * sizeof(uint16_t) : 4 * sizeof(float)) * vertices;
+   at[0]  = at[1]  = at[2] = 0;
+
+#ifdef HAVE_GL_FRAME_MEM
+   if (!gl_vertex_ring_put(&gl->vertex_ring, src, len, at))
+#endif
+   {
+      if (len[0] + len[1] + len[2] > sizeof(packed))
+      {
+         gl3_bind_scratch_vbo(gl, src[0], len[0]);
+         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+         gl3_bind_scratch_vbo(gl, src[1], len[1]);
+         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+         gl3_bind_scratch_vbo(gl, src[2], len[2]);
+         glVertexAttribPointer(2, 4, color_type, color16, 0, NULL);
+         return;
+      }
+      at[1] = len[0];
+      at[2] = len[0] + len[1];
+      memcpy(packed,         src[0], len[0]);
+      memcpy(packed + at[1], src[1], len[1]);
+      memcpy(packed + at[2], src[2], len[2]);
+      gl3_bind_scratch_vbo(gl, packed, at[2] + len[2]);
+   }
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void*)(uintptr_t)at[0]);
+   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, (void*)(uintptr_t)at[1]);
+   glVertexAttribPointer(2, 4, color_type, color16, 0, (void*)(uintptr_t)at[2]);
 }
 #endif
 
@@ -1793,18 +1853,8 @@ static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
          glEnableVertexAttribArray(1);
          glEnableVertexAttribArray(2);
 
-         gl3_bind_scratch_vbo(gl, coords.vertex,
-               2 * sizeof(float) * coords.vertices);
-         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
-               2 * sizeof(float), (void *)(uintptr_t)0);
-         gl3_bind_scratch_vbo(gl, coords.tex_coord,
-               2 * sizeof(float) * coords.vertices);
-         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
-               2 * sizeof(float), (void *)(uintptr_t)0);
-         gl3_bind_scratch_vbo(gl, coords.color,
-               4 * sizeof(float) * coords.vertices);
-         glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE,
-               4 * sizeof(float), (void *)(uintptr_t)0);
+         gl3_bind_coords(gl, coords.vertex, coords.tex_coord, coords.color,
+               false, coords.vertices);
 
          /* See the matching comment in the chain.active branch above:
           * every caller passes TRIANGLESTRIP. */
@@ -2055,6 +2105,9 @@ typedef struct
    GLuint tex;
    /* The atlas size the texture was made at; the atlas may grow */
    unsigned tex_dims;
+   /* The texture is read as white with the glyph as its alpha, as the
+    * shader chain's programs want it; a new one is read as it is */
+   bool tex_as_alpha;
 
    const font_renderer_driver_t *font_driver;
    void *font_data;
@@ -2107,6 +2160,7 @@ static void gl3_raster_font_upload_atlas(gl3_raster_t *font)
    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, font->atlas->width, font->atlas->height);
    font->tex_dims = VIDEO_SCALE_PACK(font->atlas->width,
          font->atlas->height);
+   font->tex_as_alpha = false;
    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
                    font->atlas->width, font->atlas->height, GL_RED, GL_UNSIGNED_BYTE, font->atlas->buffer);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2196,6 +2250,18 @@ static int gl3_raster_font_get_message_width(void *data, const char *msg,
          font->font_data, msg, msg_len, scale);
 }
 
+/* The bound font texture's, set where it is another than the last draw's */
+static void gl3_raster_font_swizzle(gl3_raster_t *font, bool as_alpha)
+{
+   if (font->tex_as_alpha == as_alpha)
+      return;
+   font->tex_as_alpha = as_alpha;
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, as_alpha ? GL_ONE : GL_RED);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, as_alpha ? GL_ONE : GL_GREEN);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, as_alpha ? GL_ONE : GL_BLUE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, as_alpha ? GL_RED : GL_ALPHA);
+}
+
 static void gl3_raster_font_draw_vertices(gl3_t *gl,
       gl3_raster_t *font,
       const video_coords_t *coords)
@@ -2218,10 +2284,7 @@ static void gl3_raster_font_draw_vertices(gl3_t *gl,
    {
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, font->tex);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+      gl3_raster_font_swizzle(font, true);
 
       if (font->block && font->block->xmb_plastic)
          gl->chain.shader->use(gl, gl->chain.shader_data,
@@ -2248,10 +2311,7 @@ static void gl3_raster_font_draw_vertices(gl3_t *gl,
          glUseProgram(gl->pipelines.font);
       glActiveTexture(GL_TEXTURE1);
       glBindTexture(GL_TEXTURE_2D, font->tex);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+      gl3_raster_font_swizzle(font, false);
 
       if (loc->flat_ubo_vertex >= 0)
          glUniform4fv(loc->flat_ubo_vertex,
@@ -2261,18 +2321,8 @@ static void gl3_raster_font_draw_vertices(gl3_t *gl,
       glEnableVertexAttribArray(1);
       glEnableVertexAttribArray(2);
 
-      gl3_bind_scratch_vbo(gl, coords->vertex,
-            2 * sizeof(float)  * coords->vertices);
-      glVertexAttribPointer(0, 2,
-            GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)(uintptr_t)0);
-      gl3_bind_scratch_vbo(gl, coords->tex_coord,
-            2 * sizeof(float)  * coords->vertices);
-      glVertexAttribPointer(1, 2,
-            GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)(uintptr_t)0);
-      gl3_bind_scratch_vbo(gl, coords->color,
-            4 * sizeof(float) * coords->vertices);
-      glVertexAttribPointer(2, 4,
-            GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(uintptr_t)0);
+      gl3_bind_coords(gl, coords->vertex, coords->tex_coord, coords->color,
+            false, coords->vertices);
 
       glDrawArrays(GL_TRIANGLES, 0, coords->vertices);
       glDisableVertexAttribArray(0);
@@ -2645,6 +2695,9 @@ static void gl3_free_scratch_vbos(gl3_t *gl)
       if (gl->mesh_stream[i].vbo) glDeleteBuffers(1, &gl->mesh_stream[i].vbo);
       memset(&gl->mesh_stream[i], 0, sizeof(gl->mesh_stream[i]));
    }
+#ifdef HAVE_GL_FRAME_MEM
+   gl_vertex_ring_free(&gl->vertex_ring);
+#endif
    for (i = 0; i < GL_CORE_NUM_VBOS; i++)
       if (gl->scratch_vbos[i])
          glDeleteBuffers(1, &gl->scratch_vbos[i]);
@@ -2776,18 +2829,8 @@ static void gl3_render_overlay(gl3_t *gl,
    glEnableVertexAttribArray(1);
    glEnableVertexAttribArray(2);
 
-   gl3_bind_scratch_vbo(gl, gl->overlay_vertex_coord,
-         8 * sizeof(float) * gl->overlays);
-   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
-         2 * sizeof(float), (void *)(uintptr_t)0);
-   gl3_bind_scratch_vbo(gl, gl->overlay_tex_coord,
-         8 * sizeof(float) * gl->overlays);
-   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
-         2 * sizeof(float), (void *)(uintptr_t)0);
-   gl3_bind_scratch_vbo(gl, gl->overlay_color_coord,
-         16 * sizeof(uint16_t) * gl->overlays);
-   glVertexAttribPointer(2, 4, GL_UNSIGNED_SHORT, GL_TRUE,
-         4 * sizeof(uint16_t), (void *)(uintptr_t)0);
+   gl3_bind_coords(gl, gl->overlay_vertex_coord, gl->overlay_tex_coord,
+         gl->overlay_color_coord, true, 4 * gl->overlays);
 
    for (i = 0; i < gl->overlays; i++)
    {

@@ -94,10 +94,11 @@ struct test_partial_copy
 };
 struct test_partial_copy test_partial_copy;
 void gl3_framebuffer_copy_partial(unsigned fb_id, unsigned program,
-      unsigned vbo, unsigned w, unsigned h, unsigned image,
+      unsigned vbo, float *vbo_rect, unsigned w, unsigned h, unsigned image,
       float ox, float oy, float rx, float ry)
 {
    (void)program;
+   (void)vbo_rect;
    test_partial_copy.fb_id = fb_id;
    test_partial_copy.vbo   = vbo;
    test_partial_copy.w     = w;

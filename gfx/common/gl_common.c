@@ -1140,6 +1140,102 @@ void gl_frame_mem_destroy(gl_frame_mem_t **fm)
    free(*fm);
    *fm = NULL;
 }
+
+/* A fence for each part: the GPU is past all of a part's draws before it
+ * is written again. A frame of menu text is tens of kilobytes. */
+#define GL_VERTEX_RING_PARTS 4
+#define GL_VERTEX_RING_PART  (128 * 1024)
+
+struct gl_vertex_ring
+{
+   uint8_t *mapped;
+   GLsync   fence[GL_VERTEX_RING_PARTS];
+   size_t   used;                /* bytes of the part written to */
+   GLuint   vbo;
+   unsigned part;
+};
+
+static gl_vertex_ring_t *gl_vertex_ring_new(void)
+{
+   GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT
+      | GL_MAP_COHERENT_BIT;
+   gl_vertex_ring_t *ring = (gl_vertex_ring_t*)calloc(1, sizeof(*ring));
+   if (!ring || !gl_buffer_storage_supported())
+      return ring;
+   glGenBuffers(1, &ring->vbo);
+   glBindBuffer(GL_ARRAY_BUFFER, ring->vbo);
+   gl_buffer_storage(GL_ARRAY_BUFFER,
+         GL_VERTEX_RING_PARTS * GL_VERTEX_RING_PART, NULL, flags);
+   ring->mapped = (uint8_t*)glMapBufferRange(GL_ARRAY_BUFFER, 0,
+         GL_VERTEX_RING_PARTS * GL_VERTEX_RING_PART, flags);
+   glBindBuffer(GL_ARRAY_BUFFER, 0);
+   return ring;
+}
+
+bool gl_vertex_ring_put(gl_vertex_ring_t **ring, const void *const *src,
+      const size_t *len, size_t *at)
+{
+   unsigned i;
+   size_t to, total    = 0;
+   gl_vertex_ring_t *r = *ring;
+
+   if (!r && !(r = *ring = gl_vertex_ring_new()))
+      return false;
+   for (i = 0; i < 3; i++)
+      total += len[i];
+   if (!r->mapped || !total || total > GL_VERTEX_RING_PART)
+      return false;
+
+   if (total > GL_VERTEX_RING_PART - r->used)
+   {
+      unsigned next = (r->part + 1) % GL_VERTEX_RING_PARTS;
+      /* Nothing more goes into this part: the fence is for all of it */
+      if (!r->fence[r->part])
+      {
+         if (!(r->fence[r->part] = glFenceSync(
+                     GL_SYNC_GPU_COMMANDS_COMPLETE, 0)))
+            return false;
+         r->used = GL_VERTEX_RING_PART;
+      }
+      if (r->fence[next])
+      {
+         GLenum ready = glClientWaitSync(r->fence[next], 0, 0);
+         if (ready != GL_ALREADY_SIGNALED && ready != GL_CONDITION_SATISFIED)
+            return false;
+         glDeleteSync(r->fence[next]);
+         r->fence[next] = 0;
+      }
+      r->part = next;
+      r->used = 0;
+   }
+
+   to = r->part * (size_t)GL_VERTEX_RING_PART + r->used;
+   for (i = 0; i < 3; i++)
+   {
+      memcpy(r->mapped + to, src[i], len[i]);
+      at[i] = to;
+      to   += len[i];
+   }
+   r->used += total;
+   glBindBuffer(GL_ARRAY_BUFFER, r->vbo);
+   return true;
+}
+
+void gl_vertex_ring_free(gl_vertex_ring_t **ring)
+{
+   unsigned i;
+   gl_vertex_ring_t *r = *ring;
+   if (!r)
+      return;
+   for (i = 0; i < GL_VERTEX_RING_PARTS; i++)
+      if (r->fence[i])
+         glDeleteSync(r->fence[i]);
+   /* Deleting a mapped buffer unmaps it */
+   if (r->vbo)
+      glDeleteBuffers(1, &r->vbo);
+   free(r);
+   *ring = NULL;
+}
 #endif
 
 #ifdef HAVE_GL_PLANAR

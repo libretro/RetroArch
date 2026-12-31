@@ -96,7 +96,7 @@ struct chain {
    size_t num_original_history,num_history;
    unsigned current_sync_index;
    struct deferred_disposes deferred_calls[1];
-   struct { unsigned quad_program,partial_vbo,quad_vbo;
+   struct { float partial_rect[4]; unsigned quad_program,partial_vbo,quad_vbo;
       Texture original_history[3];size_t num_original_history; } common;
 };
 typedef struct chain gl3_filter_chain_t;
@@ -114,10 +114,10 @@ static struct framebuffer *gl3_framebuffer_new(unsigned format,unsigned levels)
 }
 static void gl3_framebuffer_set_size(struct framebuffer *f,unsigned dims,unsigned format)
 { resize(f,dims,format); }
-static void gl3_framebuffer_copy_partial(unsigned f,unsigned p,unsigned b,
+static void gl3_framebuffer_copy_partial(unsigned f,unsigned p,unsigned b,float *br,
       unsigned w,unsigned h,unsigned from,float x,float y,float sx,float sy)
 {
-   (void)p;(void)b;(void)sx;(void)sy;
+   (void)p;(void)b;(void)br;(void)sx;(void)sy;
    copy_pixels(f,from,w,h,(unsigned)(x*VIDEO_SCALE_W(images[from].dims)),
          (unsigned)(y*VIDEO_SCALE_H(images[from].dims)));
 }

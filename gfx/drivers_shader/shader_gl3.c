@@ -105,7 +105,7 @@ RETRO_BEGIN_DECLS
    void gl3_framebuffer_copy_partial(
          GLuint fb_id,
          GLuint quad_program,
-         GLuint vbo,
+         GLuint vbo, float *vbo_rect,
          unsigned size_width, unsigned size_height,
          GLuint image,
          float ox, float oy, float rx, float ry);
@@ -995,6 +995,7 @@ struct gl3_common_resources
    GLuint quad_vbo;
    /* The quad of a copy out of part of a texture, written each copy */
    GLuint partial_vbo;
+   float  partial_rect[4];       /* what it holds; none is all zeros */
    unsigned source_hdr;
    unsigned passthrough;
    unsigned hdr_mode;
@@ -3999,7 +4000,7 @@ static void gl3_chain_end_frame(struct gl3_filter_chain *chain)
             gl3_framebuffer_copy_partial(
                   tmp->framebuffer,
                   chain->common.quad_program,
-                  chain->common.partial_vbo,
+                  chain->common.partial_vbo, chain->common.partial_rect,
                   VIDEO_SCALE_W(tmp->size_dims), VIDEO_SCALE_H(tmp->size_dims),
                   in->image,
                   (float)VIDEO_SCALE_W(in->origin) / pw,
@@ -4891,7 +4892,7 @@ static void gl3_chain_set_input_texture(struct gl3_filter_chain *chain, const gl
          gl3_framebuffer_copy_partial(
                chain->copy_framebuffer->framebuffer,
                chain->common.quad_program,
-               chain->common.partial_vbo,
+               chain->common.partial_vbo, chain->common.partial_rect,
                VIDEO_SCALE_W(chain->copy_framebuffer->size_dims),
                VIDEO_SCALE_H(chain->copy_framebuffer->size_dims),
                chain->input_texture.image,

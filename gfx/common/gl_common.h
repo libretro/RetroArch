@@ -108,6 +108,20 @@ void gl_texture_lend_free(gl_texture_lend_t **list);
  * thread that owns the context. */
 typedef struct gl_frame_mem gl_frame_mem_t;
 
+/* Vertices of the draws of a frame, one after the other in a buffer
+ * mapped for good: no draw makes, renames or copies a buffer of its own.
+ * Made on first use, for the thread and the context that draw. */
+typedef struct gl_vertex_ring gl_vertex_ring_t;
+
+/* Writes the three arrays @src, of @len bytes, where the GPU reads them
+ * from and binds that buffer: they start at @at in it. False, with
+ * nothing bound, where the driver maps no buffers for good, where it is
+ * still reading what would be written over - it never waits - or where
+ * they are too many; the draw brings a buffer of its own then. */
+bool gl_vertex_ring_put(gl_vertex_ring_t **ring, const void *const *src,
+      const size_t *len, size_t *at);
+void gl_vertex_ring_free(gl_vertex_ring_t **ring);
+
 void *gl_frame_mem_alloc(gl_frame_mem_t **fm, size_t size, uintptr_t *id);
 bool gl_frame_mem_ready(gl_frame_mem_t *fm, uintptr_t id);
 /* GL keeps a buffer a queued upload reads until the upload has run */
