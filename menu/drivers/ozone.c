@@ -11930,7 +11930,7 @@ static bool ozone_media_edit_open(ozone_handle_t *ozone)
    if (controls->target.image)
       menu_image_placement_open();
    else
-      return menu_media_placement_open(NULL, NULL, 0, 0, 0) == 0;
+      return menu_media_placement_start(true) == 0;
    return true;
 }
 #endif

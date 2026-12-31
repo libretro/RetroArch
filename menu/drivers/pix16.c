@@ -496,6 +496,8 @@ typedef struct pix16_media_view
    unsigned dims;
    uint8_t flags;
    bool active, available, missing, missing_image, retained_picture;
+   bool editor_mouse;
+   unsigned editor_pointer;
    pix16_rect_t preview;
    unsigned preview_dims, aspect;
    char title[NAME_MAX_LENGTH];
@@ -12928,6 +12930,17 @@ static void pix16_media_publish(pix16_t *pix)
    unsigned slot, i;
    memset(&view, 0, sizeof(view));
    view.active = pix->media_active;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (view.active && menu_media_placement_active())
+   {
+      menu_input_pointer_t pointer;
+      menu_input_get_pointer_state(&pointer);
+      view.editor_mouse = pointer.type == MENU_POINTER_MOUSE;
+      view.editor_pointer = VIDEO_POS_PACK(
+            VIDEO_POS_X(pointer.pos) * VIDEO_SCALE_W(pix->media_dims) / PIX16_FB_WIDTH,
+            VIDEO_POS_Y(pointer.pos) * VIDEO_SCALE_H(pix->media_dims) / PIX16_FB_HEIGHT);
+   }
+#endif
    view.available = retro_atomic_load_acquire_int(&pix->media_image.status)
       == GFX_THUMBNAIL_STATUS_AVAILABLE;
    view.missing = retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_MISSING;
@@ -13336,6 +13349,27 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
                false, 0.0f, false);
    }
    menu_media_controls_draw(&pix->media, display, info->userdata, dims, font);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (menu_media_placement_active())
+   {
+      /* Composite after the movie, using the editor's input coordinates. */
+      int scale = MAX(1, (int)h / 300);
+      menu_grid_gpu(display, info->userdata, dims, MENU_GRID_PIX16, font, NULL);
+      if (view->editor_mouse)
+         for (i = 0; i < ARRAY_SIZE(pix16_glove_rects); i++)
+         {
+            const pix16_glove_rect_t *r = &pix16_glove_rects[i];
+            float tint[16];
+            unsigned j;
+            for (j = 0; j < 16; j++)
+               tint[j] = j % 4 == 3 || r->color != PIX16_C_J_EDGE ? 1.0f : 0.0f;
+            gfx_display_draw_quad(display, info->userdata, dims,
+                  VIDEO_POS_X(view->editor_pointer) + (r->y - 2) * scale,
+                  VIDEO_POS_Y(view->editor_pointer) + (13 - r->x - r->w) * scale,
+                  VIDEO_SCALE_PACK(r->h * scale, r->w * scale), dims, tint, NULL);
+         }
+   }
+#endif
    gfx_display_blend_end(display->dispctx, info->userdata);
    if (video->current_video && video->current_video->set_viewport)
       video->current_video->set_viewport(video->data, dims, false, true);
@@ -13565,20 +13599,6 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
       if (pix->media_wait_image) return;
       pix->view_x = pix->view_y = 0;
       pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
-#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
-      /* The transport normally bypasses the software menu. Keep the
-       * editor on the same framebuffer and coordinates as its input. */
-      if (menu_media_placement_active())
-      {
-         pix16_clip_reset(pix);
-         pix->frame_published = false;
-         pix->launch_fx_in_upload = false;
-         menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16,
-               pix16_grid_rect, pix16_grid_label, pix16_canvas_span, &pix->grid_palette);
-         pix16_mouse_draw(pix);
-         pix16_finish_view(pix, p_disp, NULL);
-      }
-#endif
       return;
    }
    pix16_load_settings(pix);
@@ -14165,11 +14185,7 @@ static void pix16_set_texture(void *data)
    if (!pix || !pix->fb)
       return;
 
-   if (pix->tiles_active || (pix->media_active
-#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
-         && !menu_media_placement_active()
-#endif
-         ))
+   if (pix->tiles_active || pix->media_active)
    {
       if (pix->tiles_active || !pix->media_wait_image)
          pix16_media_clear_browser(pix);
@@ -14250,9 +14266,6 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
             font ? &pix->browser_icons.theme : NULL))
       return;
    fullscreen = pix16_menu_fullscreen(pix->wide_cfg);
-#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
-   if (!menu_media_placement_active())
-#endif
    if (pix16_media_frame(pix, video_info, fullscreen, font))
       return;
    if (fullscreen)

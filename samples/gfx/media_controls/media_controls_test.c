@@ -3357,6 +3357,13 @@ static void playback_pencil_rect(void *ctx, unsigned dims, int x, int y,
    CHECK(color == 0xff00ffff);
 }
 
+static void playback_editor_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   if (w == VIDEO_SCALE_W(dims) && h > VIDEO_SCALE_H(dims)/2)
+      *(bool*)ctx = true;
+}
+
 static void playback_editor_shortcuts(void)
 {
    static menu_media_controls_t media;
@@ -3402,7 +3409,18 @@ static void playback_editor_shortcuts(void)
    CHECK(!menu_media_placement_active());
    CHECK(menu_media_controls_action(&media, MENU_ACTION_INFO, 1040));
    CHECK(menu_media_placement_active() && !player.pauses && !player.seeks);
-   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   {
+      bool covered = false;
+      unsigned dims = VIDEO_SCALE_PACK(640, 480);
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+      CHECK(widget_placement_draw(&covered, dims, playback_editor_rect, edit_label, NULL));
+      CHECK(!covered);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      CHECK(menu_media_placement_open(NULL, NULL, 0, 0, 0) == 0);
+      CHECK(widget_placement_draw(&covered, dims, playback_editor_rect, edit_label, NULL));
+      CHECK(covered);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   }
    menu_media_controls_cancel(&media);
    menu_media_controls_free_extras(&media);
 }

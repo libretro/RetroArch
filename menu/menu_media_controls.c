@@ -854,7 +854,7 @@ bool menu_media_controls_action(
    if (action == MENU_ACTION_INFO && menu_media_editable(media))
    {
       gfx_media_controls_cancel(&media->controls);
-      return menu_media_placement_open(NULL, NULL, 0, 0, 0) == 0;
+      return menu_media_placement_start(true) == 0;
    }
 #endif
    /* The browser may change selection before the next viewer update.
@@ -960,7 +960,7 @@ bool menu_media_controls_release(menu_media_controls_t *media,
       media->edit_pressed = false;
       gfx_media_controls_cancel(&media->controls);
       if (menu_media_editable(media) && menu_media_edit_hit(&media->controls.layout.edit, x, y))
-         menu_media_placement_open(NULL, NULL, 0, 0, 0);
+         menu_media_placement_start(true);
       return true;
    }
 #endif
@@ -1848,6 +1848,11 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    float scale;
    view = menu_media_view(media);
    menu_media_subtitle_draw(media, display, userdata, dims, font);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   /* The editor draws the draft transport over the live frame. */
+   if (menu_media_placement_active())
+      return;
+#endif
    if (media->animate_buttons && view->visible && view->layout.unit)
    {
       int64_t dt = display->frame_time - media->button_time;

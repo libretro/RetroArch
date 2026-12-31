@@ -657,6 +657,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
       bar = MAX(12, h / 16);
    else if (draft != WIDGET_HOME_TARGET)
 #endif
+   if (!(draft & MEDIA_PLACEMENT_BIT) || !(draft & MEDIA_LIVE_BIT))
       rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_IMAGE_TARGET)
@@ -770,7 +771,23 @@ static void widget_placement_input(struct menu_state *menu_st,
 #endif
    if (draft & MEDIA_PLACEMENT_BIT)
    {
-      media_placement_input(action, w, h, down, hw->pos, draft, now,
+      unsigned pos = hw->pos;
+#ifdef HAVE_PIX16
+      /* Pix16 composites live controls in the video viewport, but its
+       * pointer samples arrive in software framebuffer coordinates. */
+      if ((draft & MEDIA_LIVE_BIT) && menu_st->driver_ctx == &menu_ctx_pix16 && w && h)
+      {
+         unsigned ui = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+         int width = VIDEO_SCALE_W(ui), height = VIDEO_SCALE_H(ui);
+         if (width && height)
+         {
+            pos = VIDEO_POS_PACK(VIDEO_POS_X(pos) * width / w, VIDEO_POS_Y(pos) * height / h);
+            w = width;
+            h = height;
+         }
+      }
+#endif
+      media_placement_input(action, w, h, down, pos, draft, now,
             menu_st->input_state.pointer.type == MENU_POINTER_MOUSE,
             menu_st->input_state.pointer.type == MENU_POINTER_MOUSE &&
             (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) != 0,

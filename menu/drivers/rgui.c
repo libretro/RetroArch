@@ -6874,6 +6874,11 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    gfx_media_receive_slot(&rgui->media.mailbox.slots);
    view = menu_media_view(&rgui->media);
    rgui_media_subtitle_draw(rgui, dims);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   /* The editor draws the draft transport over the live frame. */
+   if (menu_media_placement_active())
+      return;
+#endif
    if (!view->visible || !view->layout.unit) return;
    bar = view->layout.panel;
    if ((menu_media_fill(view->layout.style, true) >> 24) != 0)
