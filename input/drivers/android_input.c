@@ -73,6 +73,7 @@
 #include "../input_driver.h"
 #include "android_pointers.h"
 #include "android_input.h"
+#include <file/config_file.h>
 
 #if MAX_TOUCH != ANDROID_MAIN_SLOTS
 #error Android main and secondary pointer capacities must match MAX_TOUCH
@@ -591,6 +592,38 @@ static bool android_input_device_present(int id)
       return false;
    }
    return present == JNI_TRUE;
+}
+
+/* Called on the main thread once the external profile search has failed.
+ * Keep digital trigger keys usable alongside analog trigger axes. */
+void android_input_configure_gamepad(unsigned port, struct config_file *config)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env = jni_thread_getenv();
+   jint layout;
+   if (!env || !app || !app->activity || !app->getGamepadLayout
+         || port >= DEFAULT_MAX_PADS || !config)
+      return;
+   layout = (*env)->CallIntMethod(env, app->activity->clazz,
+         app->getGamepadLayout, (jint)app->id[port]);
+   if ((*env)->ExceptionCheck(env))
+   {
+      JNI_EXCEPTION(env);
+      return;
+   }
+   if (layout & 1)
+   {
+      config_set_int(config, "input_up_btn", AKEYCODE_DPAD_UP);
+      config_set_int(config, "input_down_btn", AKEYCODE_DPAD_DOWN);
+      config_set_int(config, "input_left_btn", AKEYCODE_DPAD_LEFT);
+      config_set_int(config, "input_right_btn", AKEYCODE_DPAD_RIGHT);
+   }
+   /* Indices in android_input_fields_t.axes, copied to the pad view. */
+   if (layout & (2 | 4))
+   {
+      config_set_string(config, "input_l2_axis", (layout & 2) ? "+6" : "+8");
+      config_set_string(config, "input_r2_axis", (layout & 2) ? "+7" : "+9");
+   }
 }
 
 static bool android_input_lookup_name(char *s,

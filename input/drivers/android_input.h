@@ -21,6 +21,9 @@
 
 #include <boolean.h>
 
+struct config_file;
+void android_input_configure_gamepad(unsigned port, struct config_file *config);
+
 /* True for ~2s after the last stylus event. */
 bool android_input_stylus_recently_active(void);
 

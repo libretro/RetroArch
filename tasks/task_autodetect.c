@@ -38,6 +38,9 @@
 #include "../input/input_pad_tag.h"
 
 #include "tasks_internal.h"
+#ifdef ANDROID
+#include "../input/drivers/android_input.h"
+#endif
 #include "../input/drivers_hid/winusb_bind.h"
 #ifdef HAVE_BLISSBOX
 #include "../input/include/blissbox.h"
@@ -110,6 +113,9 @@ typedef struct
    input_device_info_t device_info; /* unsigned alignment */
    uint8_t flags;
    uint8_t scan_done;
+#ifdef ANDROID
+   bool android_gamepad_fallback;
+#endif
    /* A tuple did not fit its index value buffer, so this
     * directory's index would be incomplete: abandon the build (see
     * input_autoconfigure_index_collect). */
@@ -1094,6 +1100,11 @@ static bool input_autoconfigure_scan_config_files_internal(
       memcpy(buf, profile->text, profile->size);
       if (!(config = config_file_new_take_string(buf, profile->size - 1, NULL)))
          continue;
+#ifdef ANDROID
+      autoconfig_handle->android_gamepad_fallback = profile->name
+            && string_is_equal(profile->name, "Android Gamepad")
+            && string_is_equal(autoconfig_handle->device_info.joypad_driver, "android");
+#endif
       input_autoconfigure_set_config_file(autoconfig_handle, config, 0);
       return true;
    }
@@ -1468,8 +1479,14 @@ static void cb_input_autoconfigure_connect(
    /* If an autoconfig file is available, load its
     * bind mappings */
    if (autoconfig_handle->device_info.autoconfigured)
+   {
+#ifdef ANDROID
+      if (autoconfig_handle->android_gamepad_fallback)
+         android_input_configure_gamepad(port, autoconfig_handle->autoconfig_file);
+#endif
       input_config_set_autoconfig_binds(port,
             autoconfig_handle->autoconfig_file);
+   }
 
 #ifdef HAVE_CONFIGFILE
    /* 'Sort Remaps by Gamepad' must reload remaps after
