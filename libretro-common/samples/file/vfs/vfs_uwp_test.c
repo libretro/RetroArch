@@ -1,5 +1,6 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
-/* The UWP backend: smb:// and nfs:// paths on a share kept in memory, where each call has to reach
+/* The UWP backend: files and copies on this machine, and smb:// and
+ * nfs:// paths on a share kept in memory, where each call has to reach
  * the client of its scheme, and what that answers the caller. Windows
  * only: mingw-w64, run on Windows or under Wine. */
 #include <stdio.h>
@@ -16,11 +17,14 @@
 #include <sddl.h>
 
 /* Nothing in the backend may count on what a new allocation holds */
+static size_t largest_malloc;
 static void *dirty_malloc(size_t len)
 {
    void *p = malloc(len);
    if (p)
       memset(p, 0xA5, len);
+   if (len > largest_malloc)
+      largest_malloc = len;
    return p;
 }
 #define malloc(len) dirty_malloc(len)
@@ -49,9 +53,11 @@ static const char *scheme = "local";
 static int     failures;
 static int     closes;
 static int     asked;
+static int     reads;
 static bool    silent;      /* the server answers nothing */
 static bool    close_fails;
 static bool    no_time;
+static bool    lends;       /* the client has read ahead */
 
 /* @rel on the share, by the scheme under test. Four may be in use. */
 static const char *U(const char *rel)
@@ -149,6 +155,8 @@ static int64_t share_view(struct node *n, intptr_t *pos, uint64_t len,
       const uint8_t **ptr)
 {
    int64_t left = n->size - *pos;
+   if (!lends)
+      return -1;
    if ((int64_t)len > left)
       len = (uint64_t)left;
    *ptr  = n->data + *pos;
@@ -159,6 +167,7 @@ static int64_t share_view(struct node *n, intptr_t *pos, uint64_t len,
 static int64_t share_read(struct node *n, intptr_t *pos, void *s, uint64_t len)
 {
    int64_t left = n->size - *pos;
+   reads++;
    if ((int64_t)len > left)
       len = (uint64_t)left;
    memcpy(s, n->data + *pos, (size_t)len);
@@ -447,7 +456,7 @@ int retro_vfs_closedir_nfs(nfs_dir_handle *dh)
 static void share_reset(void)
 {
    memset(nodes, 0, sizeof(nodes));
-   silent = close_fails = no_time = false;
+   silent = close_fails = no_time = lends = false;
    node_add(U(""), NULL, true);
    node_add(U("/dir"), NULL, true);
    node_add(U("/file"), "contents", false);
@@ -607,8 +616,15 @@ static void check_copy(void)
    CHECK(copy(U("/file"), U("/old"), RETRO_VFS_COPY_OVERWRITE)
          == RETRO_VFS_COPY_DONE);
    CHECK(node_holds(U("/old"), "contents"));
+   /* What the client has read ahead is written from there: no buffer is
+    * made and nothing read into one */
+   lends          = true;
+   reads          = 0;
+   largest_malloc = 0;
    CHECK(copy(U("/file"), local, RETRO_VFS_COPY_OVERWRITE)
          == RETRO_VFS_COPY_DONE);
+   CHECK(!reads);
+   CHECK(largest_malloc < UWP_COPY_BUF_MIN);
    CHECK(path_get_size(local) == 8);
    /* A silent server is not asked about each directory in turn: the
     * destination, then its parent */
@@ -619,10 +635,91 @@ static void check_copy(void)
    CHECK(retro_vfs_file_remove_impl(local) == 0);
 }
 
+/* A file of this machine: position, size and errors are the stream's */
+static void check_local(void)
+{
+   libretro_vfs_implementation_file *f;
+   char path[MAX_PATH + 32], twin[MAX_PATH + 32];
+   uint8_t *big = (uint8_t*)calloc(1, 300000);
+   void *back   = NULL;
+   int64_t len  = 0;
+   char buf[16];
+   int i;
+   scheme = "local";
+   if (!big)
+      abort();
+   for (i = 0; i < 300000; i++)
+      big[i] = (uint8_t)(i * 7 + (i >> 8));
+   local_path(path, sizeof(path), "vfs_uwp_local.bin");
+   local_path(twin, sizeof(twin), "vfs_uwp_twin.bin");
+   f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ_WRITE, 0);
+   CHECK(f);
+   if (f)
+   {
+      CHECK(retro_vfs_file_size_impl(f) == 0);
+      CHECK(retro_vfs_file_write_impl(f, "0123456789", 10) == 10);
+      CHECK(retro_vfs_file_size_impl(f) == 10);
+      CHECK(retro_vfs_file_tell_impl(f) == 10);
+      CHECK(retro_vfs_file_seek_impl(f, 2, SEEK_SET) == 0);
+      CHECK(retro_vfs_file_seek_impl(f, 1, SEEK_CUR) == 0);
+      CHECK(retro_vfs_file_read_impl(f, buf, 4) == 4 && !memcmp(buf, "3456", 4));
+      CHECK(retro_vfs_file_write_impl(f, "xy", 2) == 2);
+      CHECK(retro_vfs_file_size_impl(f) == 10);
+      CHECK(retro_vfs_file_seek_impl(f, -4, SEEK_END) == 0);
+      CHECK(retro_vfs_file_read_impl(f, buf, 16) == 4 && !memcmp(buf, "6xy9", 4));
+      CHECK(retro_vfs_file_read_impl(f, buf, 16) == 0);
+      CHECK(retro_vfs_file_seek_impl(f, -1, SEEK_SET) == -1);
+      CHECK(retro_vfs_file_seek_impl(f, 0, 9) == -1);
+      CHECK(retro_vfs_file_tell_impl(f) == 10);
+      CHECK(retro_vfs_file_truncate_impl(f, 5) == 0);
+      CHECK(retro_vfs_file_size_impl(f) == 5);
+      CHECK(retro_vfs_file_tell_impl(f) == 10);
+      CHECK(retro_vfs_file_seek_impl(f, 0, SEEK_END) == 0);
+      CHECK(retro_vfs_file_tell_impl(f) == 5);
+      CHECK(retro_vfs_file_flush_impl(f) == 0);
+      CHECK(retro_vfs_file_error_impl(f) == 0);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+   CHECK(path_get_size(path) == 5);
+   f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(f);
+   if (f)
+   {
+      CHECK(!strcmp(retro_vfs_file_get_path_impl(f), path));
+      CHECK(retro_vfs_file_write_impl(f, "no", 2) == -1);
+      CHECK(retro_vfs_file_error_impl(f) != 0);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+   f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+   CHECK(f && retro_vfs_file_size_impl(f) == 5);
+   if (f)
+   {
+      CHECK(retro_vfs_file_write_impl(f, "9", 1) == 1);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+   CHECK(filestream_read_file(path, &back, &len) && len == 5
+         && !memcmp(back, "91234", 5));
+   free(back);
+   back = NULL;
+   CHECK(filestream_write_file_atomic(path, big, 300000));
+   CHECK(copy(path, twin, RETRO_VFS_COPY_OVERWRITE) == RETRO_VFS_COPY_DONE);
+   CHECK(filestream_read_file(twin, &back, &len) && len == 300000
+         && !memcmp(back, big, 300000));
+   free(back);
+   CHECK(retro_vfs_file_remove_impl(twin) == 0);
+   CHECK(retro_vfs_file_remove_impl(path) == 0);
+   CHECK(!retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0));
+   CHECK(!retro_vfs_file_open_impl("", RETRO_VFS_FILE_ACCESS_READ, 0));
+   CHECK(!retro_vfs_file_open_impl(NULL, RETRO_VFS_FILE_ACCESS_READ, 0));
+   free(big);
+}
+
 int main(void)
 {
    static const char *const schemes[] = { "smb", "nfs" };
    int i;
+   check_local();
    for (i = 0; i < 2; i++)
    {
       scheme = schemes[i];
@@ -634,6 +731,6 @@ int main(void)
    }
    if (failures)
       return 1;
-   puts("PASS UWP backend: smb:// and nfs:// paths");
+   puts("PASS UWP backend: local files, smb:// and nfs:// paths");
    return 0;
 }
