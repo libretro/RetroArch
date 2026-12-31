@@ -4964,11 +4964,11 @@ static void lane_history_system(void)
       rows[i].path = i < 2 ? "First/game.zip" :
             (i == 2 ? "bare.zip" : "Second/game.zip");
       rows[i].core_path = (i == 1 || i == 4) ? "named" : "folder";
-      m->name[0] = '\0';
+      m->path[0] = '\0';
       pl_thumb_match_key(m);
    }
    CHECK(m->folder_core == &cores[1] && m->resolved_core == &cores[0]
-         && !*m->name && m->entry_count == 4 && m->system_count == 3
+         && !*m->path && m->entry_count == 4 && m->system_count == 3
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
          && string_is_equal(m->systems[0], "First")
@@ -4978,7 +4978,7 @@ static void lane_history_system(void)
 #ifdef HAVE_LIBRETRODB
    CHECK(!m->system_art, "no database directory needs no artwork flags");
 #endif
-   for (i = 0; i < m->system_count; i++)
+   for (i = m->inline_systems; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);
 #ifdef HAVE_LIBRETRODB
@@ -4991,9 +4991,9 @@ static void lane_collection_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
    char repeated[] = "Third.rdb";
-   playlist_lend_row_t rows[6] = {0};
+   playlist_lend_row_t rows[7] = {0};
    playlist_lend_t lend = {0};
-   pl_thumb_match_entry_t entries[6] = {0};
+   pl_thumb_match_entry_t entries[7] = {0};
    size_t i;
    CHECK(m != NULL, "collection matcher allocation");
    if (!m)
@@ -5003,26 +5003,28 @@ static void lane_collection_system(void)
    m->entries = entries;
    m->lend    = &lend;
    lend.rows  = rows;
-   lend.count = 6;
+   lend.count = 7;
    rows[0].db_name = "Other.rdb";
    rows[2].db_name = "Third.rdb";
    rows[3].db_name = "";
    rows[4].db_name = repeated;
-   rows[5].db_name = "Other.rdb";
+   rows[5].db_name = "Third.rdb";
+   rows[6].db_name = "Other.rdb";
 #ifdef HAVE_LIBRETRODB
    strlcpy(m->dir_database, "db", sizeof(m->dir_database));
    m->dir_thumbnails = FIX "/missing-art";
    rows[2].crc32 = "00000000|crc";
-   rows[4].crc32 = "12345678|crc";
+   rows[5].crc32 = "12345678|crc";
 #endif
    for (i = 0; i < lend.count; i++)
    {
       rows[i].path = "game.zip";
-      m->name[0] = '\0';
+      m->path[0] = '\0';
       pl_thumb_match_key(m);
       if (!i)
       {
          CHECK(m->systems == &m->first_system
+               && m->first_system == m->name
                && string_is_equal(m->first_system, "Other"),
                "first system uses task storage");
 #ifdef HAVE_LIBRETRODB
@@ -5030,12 +5032,13 @@ static void lane_collection_system(void)
 #endif
       }
       if (i == 4)
-         CHECK(!*m->name, "repeat skips system name extraction");
+         CHECK(!*m->path, "repeat skips system name extraction");
    }
-   CHECK(m->system_count == 3 && m->entry_count == 6
+   CHECK(m->system_count == 3 && m->entry_count == 7
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
-         && entries[4].system == 2 && entries[5].system == 0
+         && entries[4].system == 2 && entries[5].system == 2 && entries[6].system == 0
+         && m->systems[1] == m->name + sizeof("Other")
          && string_is_equal(m->systems[1], "MAME")
          && string_is_equal(m->collection_db, "MAME 2003.lpl"),
          "collection fallback survives explicit systems");
@@ -5044,10 +5047,10 @@ static void lane_collection_system(void)
          && m->system_art[0] == PL_THUMB_ART_UNKNOWN
          && m->system_art[1] == PL_THUMB_ART_UNKNOWN
          && m->system_art[2] == PL_THUMB_ART_MISSING
-         && !entries[4].anchor.crc && !m->want_count,
+         && !entries[5].anchor.crc && !m->want_count,
          "probe only systems with usable anchors and discard missing artwork anchors");
 #endif
-   for (i = 0; i < m->system_count; i++)
+   for (i = m->inline_systems; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);
 #ifdef HAVE_LIBRETRODB

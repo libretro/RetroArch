@@ -221,6 +221,8 @@ typedef struct pl_thumb_match
    unsigned cur_system;
    unsigned cur_type;
    unsigned folder_offset;
+   uint16_t name_used;
+   uint16_t inline_systems;
    unsigned depth;
    int member;
    enum pl_thumb_match_status status;
@@ -669,8 +671,12 @@ static char **pl_thumb_match_grow_names(char **items, char **first,
    bool promote = items == first;
    if (!count)
       return first;
+   /* After the inline slot, double at powers of two. Both name
+    * counts are bounded by the larger playlist entry allocation. */
+   if (count & (count - 1))
+      return items;
    grown = (char**)realloc(promote ? NULL : items,
-         (count + 1) * sizeof(*grown));
+         2 * count * sizeof(*grown));
    if (grown && promote)
       grown[0] = *first;
    return grown;
@@ -778,7 +784,6 @@ static bool pl_thumb_match_sort_done(pl_thumb_match_t *m)
 
 enum { PL_THUMB_ART_UNKNOWN, PL_THUMB_ART_MISSING, PL_THUMB_ART_PRESENT };
 
-/* A cached system hit may leave m->name pointing at another system. */
 static bool pl_thumb_match_has_art(pl_thumb_match_t *m, const char *name)
 {
    unsigned t;
@@ -1239,6 +1244,8 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    const playlist_lend_row_t *entry;
    const pl_thumb_match_core_t *core = NULL;
    bool explicit_system;
+   char *name;
+   size_t len;
 
    if (m->pos >= m->lend->count)
    {
@@ -1296,6 +1303,7 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
       if (m->folder_core && string_is_equal(m->folder_core->core_path, path))
       {
          db_name = m->folder_core->db_name;
+         name = m->system_count ? m->path : m->name;
          goto resolve_folder;
       }
       for (j = 0; j < m->core_count; j++)
@@ -1308,19 +1316,21 @@ static void pl_thumb_match_key(pl_thumb_match_t *m)
    }
    /* Only history/favourites without an explicit database can fall
     * back to the content folder. That result depends on the row. */
-   if (!gfx_thumbnail_system_name(m->name, sizeof(m->name), db_name))
+   name = m->system_count ? m->path : m->name;
+   len = gfx_thumbnail_system_name(name, sizeof(m->name), db_name);
+   if (!len)
    {
       if (!core)
          return;
       m->folder_core = core;
 resolve_folder:
-      if (!fill_pathname_parent_dir_name(m->name, entry->path,
-               sizeof(m->name)))
+      len = fill_pathname_parent_dir_name(name, entry->path, sizeof(m->name));
+      if (!len)
          return;
       core = NULL;
    }
    for (i = 0; i < m->system_count; i++)
-      if (string_is_equal(m->systems[i], m->name))
+      if (string_is_equal(m->systems[i], name))
          break;
    if (i == m->system_count)
    {
@@ -1335,11 +1345,11 @@ resolve_folder:
       {
          if (!m->system_count)
             m->system_art = &m->first_art;
-         else
+         else if (!(m->system_count & (m->system_count - 1)))
          {
             bool first = m->system_art == &m->first_art;
             uint8_t *art = (uint8_t*)realloc(first ? NULL : m->system_art,
-                  (m->system_count + 1) * sizeof(*art));
+                  2 * m->system_count * sizeof(*art));
             if (!art)
                return;
             if (first)
@@ -1349,8 +1359,19 @@ resolve_folder:
          m->system_art[m->system_count] = PL_THUMB_ART_UNKNOWN;
       }
 #endif
-      if (!(copy = strdup(m->name)))
+      /* The first name is already in place. Keep a prefix of the
+       * system list here until the writer takes over this buffer. */
+      if (m->system_count == m->inline_systems
+            && len < sizeof(m->name) - m->name_used)
+      {
+         copy = m->name + m->name_used;
+         m->name_used += (uint16_t)(len + 1);
+         m->inline_systems++;
+      }
+      else if (!(copy = (char*)malloc(len + 1)))
          return;
+      if (copy != name)
+         memcpy(copy, name, len + 1);
       m->systems[m->system_count++] = copy;
    }
    if (explicit_system)
@@ -1949,7 +1970,7 @@ static void pl_thumb_match_deinit(pl_thumb_match_t *m)
       rjson_free(m->json);
    pl_thumb_match_drop_writer(m);
    pl_thumb_match_drop_playlist(m);
-   for (i = 0; i < m->system_count; i++)
+   for (i = m->inline_systems; i < m->system_count; i++)
       free(m->systems[i]);
    if (m->systems != &m->first_system)
       free(m->systems);
