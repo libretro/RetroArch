@@ -262,7 +262,7 @@ struct vk_texture
 {
    VkDeviceSize memory_size;     /* uint64_t alignment */
    uint64_t planar_draw_serial;
-   retro_time_t planar_since;    /* vulkan_media_planes_come() */
+   cpu_features_bound_t planar_bound; /* vulkan_media_planes_come() */
    unsigned *mask_refs;
 
    struct vk_texture *media_owner;
@@ -302,6 +302,7 @@ struct vk_texture
    uint8_t flags;
    bool immutable;
    bool planar_source;
+   bool planar_waits;            /* planar_bound is begun */
 #ifdef HAVE_VAAPI
    vaapi_hevc_vulkan_cache_t *vaapi_cache;
    struct vk_texture *vaapi_next;
@@ -26569,16 +26570,18 @@ static void vulkan_media_history_release(void *owner)
 static bool vulkan_media_planes_come(vk_t *vk, struct vk_texture *texture,
       bool sdr)
 {
-   retro_time_t now;
    if (     vk->media_shader_tried[sdr ? 1 : 0]
          || vk->context->current_frame_index >= 64
          || (     texture->planar_atlas && texture->planar_atlas->tried
                && !texture->planar_atlas->ready))
       return false;
-   now = cpu_features_get_time_usec();
-   if (!texture->planar_since)
-      texture->planar_since = now;
-   return now - texture->planar_since < VK_MEDIA_PLANES_WAIT_USEC;
+   if (!texture->planar_waits)
+   {
+      texture->planar_waits = true;
+      cpu_features_bound_begin(&texture->planar_bound,
+            VK_MEDIA_PLANES_WAIT_USEC);
+   }
+   return cpu_features_bound_left(&texture->planar_bound) > 0;
 }
 
 static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
@@ -26638,7 +26641,7 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    if (planar)
    {
       texture->planar_draw_serial = vk->media_submit_serial + 1;
-      texture->planar_since       = 0;
+      texture->planar_waits       = false;
    }
    if (!chain || !(sdr ? vk->bloom.keep_sdr_pass : vk->keep_render_pass))
       return false;

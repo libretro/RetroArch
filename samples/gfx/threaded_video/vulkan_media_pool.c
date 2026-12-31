@@ -32,6 +32,7 @@ typedef struct opaque_cache vulkan_android_cache_t;
 typedef struct opaque_cache vaapi_hevc_vulkan_cache_t;
 enum vk_texture_type { VULKAN_TEXTURE_STREAMED, VULKAN_TEXTURE_STATIC, VULKAN_TEXTURE_DYNAMIC };
 typedef int64_t retro_time_t;
+typedef struct { retro_time_t end; } cpu_features_bound_t;
 #include "pool_types.inc"
 struct context { VkDevice device; VkPhysicalDeviceMemoryProperties memory_properties;
    unsigned num_swapchain_images,current_frame_index;VkPhysicalDevice gpu;
