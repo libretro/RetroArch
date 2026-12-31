@@ -758,8 +758,50 @@ struct input_overlay
    bool builtin_keyboard;
    bool one_handed;
    uint8_t keyboard_locks;
+   unsigned edit_repeat_key;
+   int64_t edit_repeat_due;
    struct overlay_key_chord chord;
 };
+
+/* Arm only on a fresh, single-key press. A stalled frame may produce
+ * one edit, never a burst of missed repeats. */
+static INLINE unsigned input_overlay_edit_repeat(struct input_overlay *ol,
+      const input_overlay_state_t *now, const input_overlay_state_t *prev,
+      bool focus, int64_t usec)
+{
+   unsigned i, key = 0;
+   if (now->touch_count == 1)
+   {
+      if (OVERLAY_GET_KEY(now, RETROK_BACKSPACE))
+         key = RETROK_BACKSPACE;
+      else if (focus && OVERLAY_GET_KEY(now, RETROK_LEFT))
+         key = RETROK_LEFT;
+      else if (focus && OVERLAY_GET_KEY(now, RETROK_RIGHT))
+         key = RETROK_RIGHT;
+   }
+   /* A latched one-handed modifier can accompany a single touch. */
+   if (key)
+      for (i = 0; i < sizeof(now->keys) / sizeof(now->keys[0]); i++)
+         if (now->keys[i] != (i == key / 32 ? 1u << (key % 32) : 0))
+         {
+            key = 0;
+            break;
+         }
+
+   if (key && !OVERLAY_GET_KEY(prev, key))
+   {
+      ol->edit_repeat_key = key;
+      ol->edit_repeat_due = usec + 400000;
+   }
+   else if (key != ol->edit_repeat_key)
+      ol->edit_repeat_key = 0;
+   else if (key && usec >= ol->edit_repeat_due)
+   {
+      ol->edit_repeat_due = usec + 60000;
+      return key;
+   }
+   return 0;
+}
 
 static INLINE unsigned input_overlay_lock_bit(unsigned key)
 {

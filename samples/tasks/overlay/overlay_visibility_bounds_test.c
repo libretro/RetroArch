@@ -520,6 +520,54 @@ static void test_one_handed(void)
    page.motions = NULL;
 }
 
+static void test_keyboard_repeat(void)
+{
+   input_overlay_state_t *prev, *now;
+   build(NULL);
+   prev = &pack.overlay_states[0];
+   now  = &pack.overlay_states[1];
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_BACKSPACE);
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 0),
+         "initial Backspace does not double");
+   *prev = *now;
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 399999)
+         && input_overlay_edit_repeat(&pack, now, prev, false, 400000) == RETROK_BACKSPACE
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 459999)
+         && input_overlay_edit_repeat(&pack, now, prev, false, 460000) == RETROK_BACKSPACE,
+         "Backspace repeat delay and cadence");
+   check(input_overlay_edit_repeat(&pack, now, prev, false, 900000) == RETROK_BACKSPACE
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 900001),
+         "no repeat burst after a stall");
+   now->touch_count = 2;
+   input_overlay_edit_repeat(&pack, now, prev, false, 960000);
+   now->touch_count = 1;
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 1500000),
+         "second touch cancels repeat until release");
+   memset(prev, 0, sizeof(*prev));
+   OVERLAY_SET_KEY(now, RETROK_LCTRL);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   check(!pack.edit_repeat_key, "latched modifier blocks repeat");
+   memset(now, 0, sizeof(*now));
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_LEFT);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   *prev = *now;
+   check(input_overlay_edit_repeat(&pack, now, prev, true, 400000) == RETROK_LEFT
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 500000)
+         && !input_overlay_edit_repeat(&pack, now, prev, true, 1000000),
+         "cursor repeat stops on focus loss");
+   memset(now, 0, sizeof(*now));
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_RIGHT);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   *prev = *now;
+   memset(now, 0, sizeof(*now));
+   check(pack.edit_repeat_key == RETROK_RIGHT
+         && !input_overlay_edit_repeat(&pack, now, prev, true, 400000)
+         && !pack.edit_repeat_key, "release cancels pending repeat");
+}
+
 static void test_keyboard_locks(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -629,6 +677,7 @@ int main(void)
    test_alpha_no_cache();
    test_key_feedback();
    test_one_handed();
+   test_keyboard_repeat();
    test_keyboard_locks();
    test_fixed_rim();
    test_rainbow();

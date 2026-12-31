@@ -4182,6 +4182,10 @@ void input_keyboard_line_clear(input_driver_state_t *input_st)
  * Vita look every poll - and are to be told from here as well. */
 static void input_text_entry_changed(bool active)
 {
+#ifdef HAVE_OVERLAY
+   if (input_driver_st.overlay_ptr)
+      input_driver_st.overlay_ptr->edit_repeat_key = 0;
+#endif
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
    win32_text_entry(active);
 #else
@@ -7467,6 +7471,7 @@ void input_overlay_next_move_touch_masks(input_overlay_t *ol)
    if (active != next)
    {
       input_overlay_reset_travel(ol->active);
+      ol->edit_repeat_key = 0;
       memset(&ol->chord, 0, sizeof(ol->chord));
    }
    for (i = 0; i < active->size; i++)
@@ -8104,6 +8109,10 @@ static void input_overlay_update_pointer_coords(
          BIT256_SET((state)->buttons, down); \
    } while (0)
 
+static void input_overlay_repeat_edit(input_driver_state_t *input_st,
+      input_overlay_t *ol, const input_overlay_state_t *now,
+      const input_overlay_state_t *prev);
+
 /*
  * input_poll_overlay:
  *
@@ -8499,6 +8508,9 @@ INPUT_NOINLINE static void input_poll_overlay(
                ol_state->analog[j] -= 0x7fff;
          }
    }
+
+   if (ol->builtin_keyboard && (ol_state->touch_count || ol->edit_repeat_key))
+      input_overlay_repeat_edit(input_st, ol, ol_state, old_ol_state);
 
    /* Check for analog_dpad_mode.
     * Map analogs to d-pad buttons when configured: the sticks the mode
@@ -14952,6 +14964,7 @@ static void input_overlay_enable_(bool enable)
       memset(ol->overlay_states, 0, sizeof(ol->overlay_states));
       if (ol->builtin_keyboard)
          ol->keyboard_locks = RETROKMOD_NUMLOCK;
+      ol->edit_repeat_key = 0;
       memset(&ol->chord, 0, sizeof(ol->chord));
       memset(&ol->pointer_state, 0, sizeof(input_overlay_pointer_state_t));
    }
@@ -23756,6 +23769,39 @@ void input_keyboard_event(bool down, unsigned code,
 
 static void input_keyboard_event_now_act(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device);
+
+#ifdef HAVE_OVERLAY
+/* Handle repeats synchronously while the frontend owns the line. A
+ * queued key could otherwise reach the core after the dialog closes. */
+static void input_overlay_repeat_edit(input_driver_state_t *input_st,
+      input_overlay_t *ol, const input_overlay_state_t *now,
+      const input_overlay_state_t *prev)
+{
+   unsigned key;
+#ifdef HAVE_THREADS
+   if (!task_is_on_main_thread())
+   {
+      ol->edit_repeat_key = 0;
+      return;
+   }
+#endif
+   if (   !input_st->keyboard_line.enabled
+       || input_st->keyboard_line.fixed
+       || input_st->keyboard_press_cb
+       || (input_st->flags & INP_FLAG_DEFERRED_WAIT_KEYS)
+       || input_osk_native_active())
+   {
+      ol->edit_repeat_key = 0;
+      return;
+   }
+   key = input_overlay_edit_repeat(ol, now, prev,
+         input_st->osk_textbox_focus, cpu_features_get_time_usec());
+   if (key)
+      input_keyboard_event_now_act(true, key,
+            key == RETROK_BACKSPACE ? '\b' : 0,
+            ol->keyboard_locks, RETRO_DEVICE_POINTER);
+}
+#endif
 
 static void input_keyboard_text_take(uint32_t mark);
 
