@@ -508,6 +508,7 @@ typedef struct ozone_cover
    char sublabel[NAME_MAX_LENGTH];
    bool current_content;
    bool ticker_selected;
+   bool requested;
 } ozone_cover_t;
 
 /* If you change this struct, also change ozone_alloc_node.
@@ -739,6 +740,9 @@ struct ozone_handle
       gfx_thumbnail_t camera;  /* Settings > Camera > Preview */
       float stream_delay;
       enum ozone_pending_thumbnail_type pending;
+#ifdef HAVE_NETWORKING
+      retro_time_t preview_after;
+#endif
    } thumbnails;
    gfx_surface_t *textures[OZONE_TEXTURE_LAST];
    gfx_surface_t *icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
@@ -1010,6 +1014,10 @@ struct ozone_handle
    unsigned cover_thumbnail_type;
    size_t cover_first;
    size_t cover_end;
+#ifdef HAVE_NETWORKING
+   retro_time_t cover_settled, cover_download_after;
+   float cover_scroll_y;
+#endif
    ozone_home_t home;
    ozone_classic_t classic_editor;
    gfx_thumbnail_path_data_t *cover_path;
@@ -5918,6 +5926,7 @@ static ozone_cover_t *ozone_alloc_cover(void)
    /* The ticker establishes its starting position on first selection. */
    cover->ticker_selected = false;
    cover->current_content = false;
+   cover->requested = false;
    cover->sublabel[0] = '\0';
    return cover;
 }
@@ -13399,6 +13408,9 @@ static void ozone_update_thumbnail_image(void *data)
    ozone->thumbnails_left_status_prev  = ozone->thumbnails.left.status;
    ozone->thumbnails_right_status_prev = ozone->thumbnails.right.status;
    ozone->thumbnails.pending           = OZONE_PENDING_THUMBNAIL_NONE;
+#ifdef HAVE_NETWORKING
+   ozone->thumbnails.preview_after = menu_driver_get_current_time() + 250000;
+#endif
    gfx_thumbnail_cancel_pending_requests();
 
    if (!(ozone->flags & OZONE_FLAG_SKIP_THUMBNAIL_RESET))
@@ -13446,6 +13458,20 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i,
 
    if (!ozone || menu_media_controls_settings_active(&ozone->media))
       return;
+
+   if (reason == MENU_THUMBNAIL_REFRESH_COVER)
+   {
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      size_t j;
+      for (j = ozone->cover_first; list && j < ozone->cover_end && j < list->size; j++)
+         if (list->list[j].entry_idx == i)
+         {
+            ozone_node_t *node = (ozone_node_t*)list->list[j].userdata;
+            if (node && node->cover && node->cover->image.status == GFX_THUMBNAIL_STATUS_MISSING)
+               gfx_thumbnail_reset(&node->cover->image);
+         }
+      return;
+   }
 
    if (reason == MENU_THUMBNAIL_REFRESH_GRID)
    {
@@ -14639,6 +14665,10 @@ static void ozone_update_covers(ozone_handle_t *ozone,
    gfx_thumbnail_cover_batch_t batch;
    struct image_png_batch png_batch;
    bool refresh;
+#ifdef HAVE_NETWORKING
+   size_t candidate = list->size;
+   bool download = false;
+#endif
    bool initial_range = ozone->cover_load_visible
          || ozone->cover_first == ozone->cover_end;
    bool requests_cancelled = false;
@@ -14695,6 +14725,21 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       memset(&png_batch, 0, sizeof(png_batch));
       batch.png_batch = &png_batch;
    }
+#ifdef HAVE_NETWORKING
+   /* Local streams include prefetch rows. Only schedule transfers once
+    * the viewport has settled and a visible row has missed locally. */
+   if (batch.network_on_demand)
+   {
+      if (initial_range || refresh || ozone->cover_scroll_y != ozone->animations.scroll_y)
+         ozone->cover_settled = batch.frame_time + 250000;
+      ozone->cover_scroll_y = ozone->animations.scroll_y;
+      download = thumbnail_type && batch.frame_time >= ozone->cover_settled &&
+            batch.frame_time >= ozone->cover_download_after;
+      batch.network_on_demand = false;
+      if (!batch.load_now)
+         batch.initial = false;
+   }
+#endif
    selection      = ozone_cover_selection(ozone, list);
    for (i = first; i < end; i++)
    {
@@ -14707,10 +14752,12 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       if (!node)
          continue;
       if (node->cover && refresh)
+      {
          gfx_thumbnail_reset(&node->cover->image);
+         node->cover->requested = false;
+      }
       if (!node->cover && !(node->cover = ozone_alloc_cover()))
          continue;
-      if (initial_range || refresh)
       {
          float y = top + node->position_y + ozone->animations.scroll_y;
          visible = y < bottom
@@ -14724,7 +14771,23 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             active_content, active_core, default_core);
       gfx_thumbnail_process_cover(&batch, list->list[i].entry_idx,
             &node->cover->image, visible);
+#ifdef HAVE_NETWORKING
+      if (download && visible && !node->cover->requested
+            && node->cover->image.status == GFX_THUMBNAIL_STATUS_MISSING
+            && ((i == selection && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+               || (candidate == list->size && batch.frame_time - ozone->cover_settled >= 500000)))
+         candidate = i;
+#endif
    }
+#ifdef HAVE_NETWORKING
+   if (candidate < list->size)
+   {
+      ozone_node_t *node = (ozone_node_t*)list->list[candidate].userdata;
+      node->cover->requested = task_try_cover_thumbnail_download(ozone->cover_path->system,
+            playlist, list->list[candidate].entry_idx, thumbnail_type);
+      ozone->cover_download_after = batch.frame_time + 100000;
+   }
+#endif
    if (batch.png_batch)
       image_png_batch_release(batch.png_batch);
 }
@@ -15696,6 +15759,18 @@ static void ozone_render(void *data,
       unsigned gfx_thumbnail_upscale_threshold = settings->uints.gfx_thumbnail_upscale_threshold;
       bool network_on_demand_thumbnails        = settings->bools.network_on_demand_thumbnails;
 
+#ifdef HAVE_NETWORKING
+      enum ozone_pending_thumbnail_type pending = ozone->thumbnails.pending;
+      bool defer = network_on_demand_thumbnails && playlist && menu_st->thumbnail_path_data
+            && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            && !(ozone->flags2 & (OZONE_FLAG2_SELECTION_CORE_IS_VIEWER |
+                  OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS));
+      /* Keep the normal local stream delay. Only a settled selection
+       * needs a network task, even when both previews are missing. */
+      if (defer)
+         network_on_demand_thumbnails = false;
+#endif
+
       /* Search and temporary ordering can move a game to another row. */
       if (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
          selection = menu_st->thumbnail_path_data
@@ -15754,6 +15829,20 @@ static void ozone_render(void *data,
             break;
       }
 
+#ifdef HAVE_NETWORKING
+      if (defer && ozone->thumbnails.pending == OZONE_PENDING_THUMBNAIL_NONE
+            && (((pending & OZONE_PENDING_THUMBNAIL_LEFT)
+                  && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_MISSING)
+               || ((pending & OZONE_PENDING_THUMBNAIL_RIGHT)
+                  && ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_MISSING)))
+      {
+         if (menu_driver_get_current_time() < ozone->thumbnails.preview_after)
+            ozone->thumbnails.pending = pending;
+         else if (selection < playlist_size(playlist))
+            task_push_pl_entry_thumbnail_download(menu_st->thumbnail_path_data->system,
+                  playlist, (unsigned)selection, false, true);
+      }
+#endif
       if (ozone->thumbnails.left.status  != GFX_THUMBNAIL_STATUS_UNKNOWN)
          ozone->thumbnails_left_status_prev  = ozone->thumbnails.left.status;
       if (ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_UNKNOWN)

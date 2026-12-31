@@ -96,6 +96,7 @@ typedef struct pl_thumb_handle
    unsigned http_type;
    unsigned downloaded_types;
    bool grid;
+   bool cover;
    unsigned existing_types;
    unsigned write_failures; /* as http_done, before which it is set */
 
@@ -1130,6 +1131,13 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    if (!path || !*path || !string_is_equal(handle->playlist_path, path))
       return;
 
+   if (handle->cover && !strcmp(menu_st->driver_ctx->ident, "ozone"))
+   {
+      menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
+            handle->list_index, MENU_THUMBNAIL_REFRESH_COVER);
+      return;
+   }
+
    if ((handle->downloaded_types & handle->icon_types)
          && !strcmp(menu_st->driver_ctx->ident, "xmb"))
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
@@ -1220,7 +1228,7 @@ static bool task_pl_entry_thumbnail_finder(retro_task_t *task, void *user_data)
 }
 
 static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
-      unsigned idx, bool overwrite, bool mute, bool grid)
+      unsigned idx, bool overwrite, bool mute, bool grid, unsigned cover_type)
 {
    task_finder_data_t find_data;
    const char *a = NULL;
@@ -1284,17 +1292,20 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
       goto error;
 
    pl_thumb->grid = grid;
+   pl_thumb->cover = cover_type != 0;
    pl_thumb_capture_types(pl_thumb, settings);
-   if (grid)
+   if (cover_type)
    {
-      /* Grid tiles use box art regardless of sidebar preview settings.
-       * Do not mutate the source playlist's naming cursor. */
-      if (!*thumbnail_path_data->content_db_name ||
-            pl_thumb_remote(thumbnail_path_data->content_db_name,
-               thumbnail_path_data->content_path))
+      /* Visible covers request only the displayed type. Re-entering the
+       * viewport must not advance the playlist's thumbnail naming cursor. */
+      const char *resolved = pl_thumb_system_name(thumbnail_path_data);
+      if ((grid && !*thumbnail_path_data->content_db_name) ||
+            !resolved || pl_thumb_remote(resolved, thumbnail_path_data->content_path))
          goto error;
-      pl_thumb->requested_types = pl_thumb_bit(3);
-      next_flag = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+      pl_thumb->requested_types = pl_thumb_bit(cover_type);
+      next_flag = !grid && *thumbnail_path_data->content_img_full &&
+            (settings->bools.playlist_use_filename || thumbnail_path_data->playlist_use_filename)
+            ? PLAYLIST_THUMBNAIL_FLAG_FULL_NAME : PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
    }
    else if (!overwrite)
    {
@@ -1308,7 +1319,7 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
          goto error;
    }
 
-   if (!grid)
+   if (!cover_type)
    {
       /* Apply flexible thumbnail naming: ROM file name - database name - short name */
       next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
@@ -1381,24 +1392,32 @@ error:
 bool task_push_pl_entry_thumbnail_download(const char *system,
       playlist_t *playlist, unsigned idx, bool overwrite, bool mute)
 {
-   return pl_thumb_push_entry(system, playlist, idx, overwrite, mute, false);
+   return pl_thumb_push_entry(system, playlist, idx, overwrite, mute, false, 0);
 }
 
-static bool pl_thumb_grid_pending(retro_task_t *task, void *data)
+static bool pl_thumb_cover_pending(retro_task_t *task, void *data)
 {
    (void)data;
    return task && task->handler == task_pl_entry_thumbnail_download_handler
-         && task->state && ((pl_thumb_handle_t*)task->state)->grid;
+         && task->state && ((pl_thumb_handle_t*)task->state)->cover;
 }
 
-bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx)
+bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
+      unsigned idx, unsigned type)
 {
    task_finder_data_t query;
-   query.func = pl_thumb_grid_pending;
+   query.func = pl_thumb_cover_pending;
    query.userdata = NULL;
    /* Never queue a backlog for rows that may scroll out of view. */
    if (task_queue_find(&query) || pl_thumb_backoff(cpu_features_get_time_usec()))
       return false;
-   pl_thumb_push_entry("history", playlist, idx, false, true, true);
+   if (pl_thumb_bit(type))
+      pl_thumb_push_entry(system ? system : "history", playlist, idx,
+            false, true, !system, type);
    return true;
+}
+
+bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx)
+{
+   return task_try_cover_thumbnail_download(NULL, playlist, idx, 3);
 }

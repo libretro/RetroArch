@@ -2245,7 +2245,7 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
    {
       /* Leave the stream timer in charge of on-demand downloads.
        * Otherwise finish the miss now so this frame does not probe twice. */
-      if (!settings->bools.network_on_demand_thumbnails)
+      if (!batch->network_on_demand)
       {
          gfx_thumbnail_reset(thumbnail);
          GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);

@@ -445,6 +445,15 @@ static bool entry_ready(retro_task_t *task, void *data)
                    : task->title && !strcmp(task->title, "Entry"));
 }
 
+static bool classic_cover_ready(retro_task_t *task, void *data)
+{
+   pl_thumb_handle_t *h = (pl_thumb_handle_t*)task->state;
+   (void)data;
+   return task->handler == task_pl_entry_thumbnail_download_handler
+         && h && h->cover && !h->grid && h->requested_types == pl_thumb_bit(2)
+         && h->name_flags == PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+}
+
 static void lane_entry_key(void)
 {
    bool muted = true;
@@ -495,6 +504,19 @@ static void lane_entry_key(void)
          "grid rejected a view without a playlist path");
    CHECK(!task_try_grid_thumbnail_download(playlist, 0),
          "grid allowed a backlog while a cover was pending");
+   CHECK(!task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+         "classic list bypassed a pending grid cover");
+   task_queue_reset();
+   task_queue_check();
+   strlcpy(stub_entry_path, "Lane.lpl", sizeof(stub_entry_path));
+   settings->uints.gfx_thumbnails = 2;
+   settings->uints.menu_left_thumbnails = 1;
+   CHECK(task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+         "classic cover rejected");
+   query.func = classic_cover_ready;
+   CHECK(task_queue_find(&query), "classic cover requested unused artwork");
+   settings->uints.gfx_thumbnails = settings->uints.menu_left_thumbnails = 0;
+   stub_entry_path[0] = 0;
    settings->paths.directory_thumbnails[0] = '\0';
    stub_playlist_entries = 1;
    playlist_free(playlist);
