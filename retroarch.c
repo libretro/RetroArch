@@ -4807,6 +4807,7 @@ bool command_event(enum event_command cmd, void *data)
          bool res                       = true;
          input_driver_state_t *input_st = input_state_get_ptr();
          int replay_slot                = settings->ints.replay_slot;
+         int there;
          if (core_session_pending())
             return false;
          if (settings->bools.replay_auto_index)
@@ -4818,6 +4819,21 @@ bool command_event(enum event_command cmd, void *data)
             res = movie_stop(input_st);
          if (!runloop_get_replay_path(replay_path, sizeof(replay_path), replay_slot))
             res = false;
+         /* A share may have been away as the last slot was looked for: a
+          * replay in this one is not recorded over */
+         if (     res && settings->bools.replay_auto_index
+               && path_is_share(replay_path)
+               && (there = path_presence(replay_path)) != 0)
+         {
+            res = false;
+            if (there > 0)
+            {
+               command_event_set_replay_auto_index(settings);
+               replay_slot = settings->ints.replay_slot + 1;
+               res = runloop_get_replay_path(replay_path, sizeof(replay_path), replay_slot)
+                  && !path_presence(replay_path);
+            }
+         }
          if (res)
          {
             const task_notify_t *n = (const task_notify_t*)data;
