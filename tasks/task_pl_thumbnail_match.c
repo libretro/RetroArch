@@ -139,9 +139,10 @@ typedef struct pl_thumb_match_core
 typedef struct pl_thumb_match
 {
    playlist_config_t playlist_config;
-   char dir_thumbnails[DIR_MAX_LENGTH];
+   /* Both paths follow the task state in its allocation. */
+   const char *dir_thumbnails;
+   const char *cache_path;
    char dir_database[DIR_MAX_LENGTH];
-   char cache_path[PATH_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
@@ -2148,6 +2149,39 @@ static void task_pl_thumbnail_match_cleanup(retro_task_t *task)
       pl_thumb_match_deinit((pl_thumb_match_t*)task->state);
 }
 
+static retro_task_t *pl_thumb_match_task_new(const char *path,
+      const char *dir_thumbnails)
+{
+   size_t path_len = strlen(path);
+   size_t dir_len  = strlen(dir_thumbnails);
+   retro_task_t *task;
+   pl_thumb_match_t *m;
+   char *cache, *dir;
+
+   if (path_len > PATH_MAX_LENGTH - sizeof(FILE_PATH_THUMBS_EXTENSION))
+      return NULL;
+   if (dir_len >= DIR_MAX_LENGTH)
+      dir_len = DIR_MAX_LENGTH - 1;
+
+   task = task_init_with_state(sizeof(*m) + path_len
+         + sizeof(FILE_PATH_THUMBS_EXTENSION) + dir_len + 1);
+   if (!task)
+      return NULL;
+
+   m = (pl_thumb_match_t*)task->state;
+   memset(m, 0, sizeof(*m));
+   cache = (char*)(m + 1);
+   dir   = cache + path_len + sizeof(FILE_PATH_THUMBS_EXTENSION);
+   memcpy(cache, path, path_len);
+   memcpy(cache + path_len, FILE_PATH_THUMBS_EXTENSION,
+         sizeof(FILE_PATH_THUMBS_EXTENSION));
+   memcpy(dir, dir_thumbnails, dir_len);
+   dir[dir_len] = '\0';
+   m->cache_path     = cache;
+   m->dir_thumbnails = dir;
+   return task;
+}
+
 /* Takes @cores, @lend and @save's contents over, also on failure. A
  * save needs no @config: it never reads the playlist. */
 static bool pl_thumb_match_push(const playlist_config_t *config,
@@ -2155,12 +2189,9 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
       const pl_thumb_match_t *load, pl_thumb_match_core_t *cores, size_t core_count,
       playlist_lend_t *lend, gfx_thumbnail_results_save_t *save)
 {
-   size_t _len;
-   retro_task_t *task = task_init_with_state(sizeof(pl_thumb_match_t));
+   retro_task_t *task = pl_thumb_match_task_new(
+         save ? save->playlist_path : config->path, dir_thumbnails);
    pl_thumb_match_t *m = task ? (pl_thumb_match_t*)task->state : NULL;
-
-   if (m)
-      memset(m, 0, sizeof(*m));
 
    if (save)
    {
@@ -2183,13 +2214,6 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
       goto error;
    /* An autofix write would race the main thread's playlist writes */
    m->playlist_config.autofix_paths = false;
-   _len = strlcpy(m->cache_path, m->playlist_config.path,
-         sizeof(m->cache_path));
-   if (_len + STRLEN_CONST(FILE_PATH_THUMBS_EXTENSION) >= sizeof(m->cache_path))
-      goto error;
-   strlcpy(m->cache_path + _len, FILE_PATH_THUMBS_EXTENSION,
-         sizeof(m->cache_path) - _len);
-   strlcpy(m->dir_thumbnails, dir_thumbnails, sizeof(m->dir_thumbnails));
    strlcpy(m->dir_database, dir_database ? dir_database : "",
          sizeof(m->dir_database));
    m->item_rec    = PL_THUMB_MATCH_NONE;

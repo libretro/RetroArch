@@ -2244,7 +2244,7 @@ static void lane_cache_prefix(void)
       if (!m)
          break;
       playlist_config_set_path(&m->playlist_config, pl_path);
-      strlcpy(m->cache_path, cache_path, sizeof(m->cache_path));
+      m->cache_path = cache_path;
       m->flags = PL_THUMB_MATCH_FLAG_RESOLVE;
       if (pass)
       {
@@ -2316,7 +2316,7 @@ static void lane_cancel_batch(void)
    fixture_init();
    CHECK(write_text(cache_path, "original"), "seed cache before save");
    playlist_config_set_path(&m->playlist_config, pl_path);
-   strlcpy(m->cache_path, cache_path, sizeof(m->cache_path));
+   m->cache_path = cache_path;
    filestream_atomic_temp_name(m->path, sizeof(m->path), cache_path);
    m->flags = PL_THUMB_MATCH_FLAG_SAVE;
    m->status = PL_THUMB_MATCH_SERIALIZE;
@@ -4138,7 +4138,7 @@ static void lane_cache_pages(void)
          break;
       retired_bytes = 0;
       refuse_reserve = pass != 0;
-      strlcpy(m->cache_path, FIX "/pages.thumbs", sizeof(m->cache_path));
+      m->cache_path = FIX "/pages.thumbs";
       m->results = gfx_thumbnail_results_new();
       pl_thumb_match_cache_open(m);
       while (m->status == PL_THUMB_MATCH_CACHE_READ)
@@ -4174,7 +4174,7 @@ static void lane_cache_lend(void)
    if (!m)
       return;
    path_mkdir(FIX);
-   strlcpy(m->cache_path, FIX "/lent.lpl.thumbs", sizeof(m->cache_path));
+   m->cache_path = FIX "/lent.lpl.thumbs";
    CHECK(write_text(m->cache_path, data), "write lent cache");
    m->results = gfx_thumbnail_results_new();
    pl_thumb_match_cache_open(m);
@@ -4928,7 +4928,7 @@ static void lane_folder_paths(void)
    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
    {
       unsigned t;
-      strlcpy(m->dir_thumbnails, i ? "thumbs/" : "", sizeof(m->dir_thumbnails));
+      m->dir_thumbnails = i ? "thumbs/" : "";
       for (t = 0; t < GFX_THUMBNAIL_RESULT_TYPES; t++)
       {
          fill_pathname_join_special(expected, m->dir_thumbnails, names[i],
@@ -5011,7 +5011,7 @@ static void lane_collection_system(void)
    rows[5].db_name = "Other.rdb";
 #ifdef HAVE_LIBRETRODB
    strlcpy(m->dir_database, "db", sizeof(m->dir_database));
-   strlcpy(m->dir_thumbnails, FIX "/missing-art", sizeof(m->dir_thumbnails));
+   m->dir_thumbnails = FIX "/missing-art";
    rows[2].crc32 = "00000000|crc";
    rows[4].crc32 = "12345678|crc";
 #endif
