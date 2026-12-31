@@ -5507,14 +5507,14 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_HISTORY_DEINIT:
          if (g_defaults.content_history)
          {
-            playlist_write_file(g_defaults.content_history);
+            playlist_write_last(g_defaults.content_history);
             playlist_free(g_defaults.content_history);
          }
          g_defaults.content_history = NULL;
 
          if (g_defaults.music_history)
          {
-            playlist_write_file(g_defaults.music_history);
+            playlist_write_last(g_defaults.music_history);
             playlist_free(g_defaults.music_history);
          }
          g_defaults.music_history = NULL;
@@ -5522,7 +5522,7 @@ bool command_event(enum event_command cmd, void *data)
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
          if (g_defaults.video_history)
          {
-            playlist_write_file(g_defaults.video_history);
+            playlist_write_last(g_defaults.video_history);
             playlist_free(g_defaults.video_history);
          }
          g_defaults.video_history = NULL;
@@ -5531,7 +5531,7 @@ bool command_event(enum event_command cmd, void *data)
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
          if (g_defaults.image_history)
          {
-            playlist_write_file(g_defaults.image_history);
+            playlist_write_last(g_defaults.image_history);
             playlist_free(g_defaults.image_history);
          }
          g_defaults.image_history = NULL;
@@ -12163,7 +12163,7 @@ void retroarch_favorites_deinit(void)
    if (!g_defaults.content_favorites)
       return;
 
-   playlist_write_file(g_defaults.content_favorites);
+   playlist_write_last(g_defaults.content_favorites);
    playlist_free(g_defaults.content_favorites);
    g_defaults.content_favorites = NULL;
 }

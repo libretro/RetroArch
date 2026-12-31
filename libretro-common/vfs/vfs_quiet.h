@@ -82,11 +82,14 @@ static INLINE void vfs_quiet_add(vfs_quiet_t *q, const char *server)
    retro_atomic_fetch_add_int(&q->count, 1);
 }
 
-/* Whether a connection to @server is not worth its wait now */
-static INLINE bool vfs_quiet_now(vfs_quiet_t *q, const char *server)
+/* The waits after which reads are not worth another */
+#define VFS_QUIET_WAITS 3
+
+/* Whether the last @waits waits for @server, just now, were for nothing */
+static INLINE bool vfs_quiet_now(vfs_quiet_t *q, const char *server, int waits)
 {
    int age;
-   if (retro_atomic_load_acquire_int(&q->count) < 3)
+   if (retro_atomic_load_acquire_int(&q->count) < waits)
       return false;
    /* the clock may have been set back */
    age = vfs_quiet_time() - retro_atomic_load_acquire_int(&q->since);

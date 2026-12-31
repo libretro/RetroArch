@@ -377,7 +377,7 @@ static struct rnfs_ctx *nfs_take(const char *server, const char *export_path,
       rnfs_set_timeout(c, num.timeout);
       rnfs_set_ports(c, (uint16_t)want->nfs_port, (uint16_t)want->mount_port);
       rnfs_set_version(c, want->version);
-      quiet = reading && vfs_quiet_now(&nfs_quiet, server);
+      quiet = reading && vfs_quiet_now(&nfs_quiet, server, VFS_QUIET_WAITS);
       if (quiet || rnfs_connect(c, server, export_path) != 0)
       {
          if (!quiet)
@@ -945,7 +945,7 @@ int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime)
    return nfs_stat_path(path, size, mtime, &missing, false);
 }
 
-bool retro_vfs_quiet_nfs(const char *path)
+bool retro_vfs_quiet_nfs(const char *path, int waits)
 {
    char server[256], rel[PATH_MAX_LENGTH];
    const char *export_path;
@@ -954,7 +954,7 @@ bool retro_vfs_quiet_nfs(const char *path)
    bool ret;
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return false;
-   ret = vfs_quiet_now(&nfs_quiet, server);
+   ret = vfs_quiet_now(&nfs_quiet, server, waits);
    nfs_cfg_leave(h);
    return ret;
 }

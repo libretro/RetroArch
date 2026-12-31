@@ -1030,19 +1030,21 @@ bool event_save_files(bool is_sram_used, bool compress_files,
    unsigned i;
    unsigned console;
    struct savefile_list **files;
-   bool ret = true;
+   bool saved = true;
+   bool ret   = task_save_files && is_sram_used;
+   for (console = 0; console < save_console_end(); console++)
+      if (     ret
+            && (files = save_console_files(console))
+            && *files)
+         for (i = 0; i < (*files)->count; i++)
+            if (!content_save_ram_file_locked(console, i, compress_files))
+               saved = false;
 #ifdef HAVE_CHEATS
+   /* Last: they can do without a wait for a share that is gone */
    cheat_manager_save_game_specific_cheats(path_cheat_database,
          path_cheat_user);
 #endif
-   if (!task_save_files || !is_sram_used)
-      return false;
-   for (console = 0; console < save_console_end(); console++)
-      if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->count; i++)
-            if (!content_save_ram_file_locked(console, i, compress_files))
-               ret = false;
-   return ret;
+   return ret && saved;
 }
 
 bool event_load_save_files_console(unsigned console,

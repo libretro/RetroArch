@@ -65,6 +65,7 @@ const char *path_basename_nocompression(const char *p) { return p; }
 bool path_is_valid(const char *p) { (void)p; return false; }
 int path_presence(const char *p) { (void)p; return 0; }
 bool path_is_quiet(const char *p) { (void)p; return false; }
+bool path_is_unanswered(const char *p) { (void)p; return false; }
 bool path_mkdir(const char *p) { (void)p; return false; }
 bool path_is_directory(const char *p) { (void)p; return false; }
 

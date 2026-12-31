@@ -2266,6 +2266,11 @@ void rsmb_disconnect(struct rsmb_ctx *c)
    rsmb_drop(c);
 }
 
+void rsmb_hang_up(struct rsmb_ctx *c)
+{
+   rsmb_drop(c);
+}
+
 void rsmb_free(struct rsmb_ctx *c)
 {
    if (!c)

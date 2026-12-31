@@ -128,6 +128,9 @@ void rsmb_set_cancel(struct rsmb_ctx *c, bool (*cancelled)(void *),
  **/
 int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share);
 void rsmb_disconnect(struct rsmb_ctx *c);
+/* Closes the connection without the calls that end the session, which
+ * a server that has stopped answering would let run out. */
+void rsmb_hang_up(struct rsmb_ctx *c);
 
 struct rsmb_file *rsmb_open(struct rsmb_ctx *c, const char *path, int flags);
 int64_t rsmb_read(struct rsmb_ctx *c, struct rsmb_file *f, void *buf, size_t len);

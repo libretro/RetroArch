@@ -1189,9 +1189,10 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    return ret;
 }
 
-bool retro_vfs_quiet_impl(const char *path)
+bool retro_vfs_quiet_impl(const char *path, int waits)
 {
    (void)path;
+   (void)waits;
    return false;
 }
 

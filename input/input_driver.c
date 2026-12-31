@@ -22513,7 +22513,9 @@ void input_remapping_deinit(bool save_remap)
    runloop_state_t *runloop_st  = runloop_state_get_ptr();
    if (runloop_st->name.remapfile)
    {
-      if (save_remap && !input_remapping_save_file(runloop_st->name.remapfile))
+      if (     save_remap
+            && (  path_is_unanswered(runloop_st->name.remapfile)
+               || !input_remapping_save_file(runloop_st->name.remapfile)))
          runloop_msg_save_failed(runloop_st->name.remapfile);
 
       free(runloop_st->name.remapfile);

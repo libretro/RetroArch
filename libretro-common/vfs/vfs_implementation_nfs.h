@@ -102,7 +102,7 @@ int retro_vfs_closedir_nfs(nfs_dir_handle *dh);
 /* Stat / error / lifecycle */
 int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime);
 /* As retro_vfs_quiet_impl(). */
-bool retro_vfs_quiet_nfs(const char *path);
+bool retro_vfs_quiet_nfs(const char *path, int waits);
 
 /* As retro_vfs_presence_impl(). */
 int retro_vfs_presence_nfs(const char *path);

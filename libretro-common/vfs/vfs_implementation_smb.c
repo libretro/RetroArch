@@ -119,6 +119,7 @@ static vfs_quiet_t smb_quiet;
 #ifdef HAVE_RETROSMB
 #define smb_ctx_active(ctx)  smb2_context_active(ctx)
 #define smb_timed_out(ctx, rc) rsmb_timed_out(SMB2_CTX(ctx))
+#define smb_hang_up(ctx)     rsmb_hang_up(SMB2_CTX(ctx))
 #if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
 static sthread_tls_once_t smb_cancel_key;
 #elif !defined(HAVE_THREADS)
@@ -176,6 +177,8 @@ static void smb_bind_cancel(struct smb2_context *ctx)
 #define smb_ctx_active(ctx)  ((intptr_t)smb2_get_fd(ctx) != -1)
 #define smb_timed_out(ctx, rc) ((rc) == -ETIMEDOUT)
 #define smb_given_up() false
+/* libsmb2 frees one without a word to the server */
+#define smb_hang_up(ctx) ((void)0)
 #endif
 
 /* The connection pools, without a lock. A pool serves one connection
@@ -533,7 +536,16 @@ static void smb_pool_reclaim(struct smb_pool *p)
    for (i = 0; i < SMB_MAX_SLOTS; i++)
       if (p->slots[i].ctx)
       {
-         smb2_disconnect_share(p->slots[i].ctx);
+         /* No goodbye to a server that leaves calls unanswered: each
+          * connection would wait for one */
+         if (retro_atomic_load_acquire_int(&smb_silent))
+            smb_hang_up(p->slots[i].ctx);
+         else
+         {
+            smb2_disconnect_share(p->slots[i].ctx);
+            if (smb_timed_out(p->slots[i].ctx, 0))
+               retro_atomic_store_release_int(&smb_silent, 1);
+         }
          smb_ctx_free(p->slots[i].ctx);
          p->slots[i].ctx = NULL;
       }
@@ -843,7 +855,8 @@ static struct smb2_context *smb_take(const char *want_share, struct smb_slot **s
       smb_note_error("no SMB server set", NULL);
       return NULL;
    }
-   reading = reading && vfs_quiet_now(&smb_quiet, snap->server_address);
+   reading = reading && vfs_quiet_now(&smb_quiet, snap->server_address,
+         VFS_QUIET_WAITS);
    /* the pool this copy of the settings already found: nothing to
     * build or compare; else the key, and the pool it names */
    if (!(pool = smb_pool_find_gen(snap->gen, want_share)))
@@ -2230,11 +2243,11 @@ int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime)
    return smb_stat_path(path, size, mtime, &missing, true);
 }
 
-bool retro_vfs_quiet_smb(void)
+bool retro_vfs_quiet_smb(int waits)
 {
    vfs_cfg_hdr_t *h;
    const struct smb_cfg_snap *snap = smb_cfg_enter(&h);
-   bool ret = snap && vfs_quiet_now(&smb_quiet, snap->server_address);
+   bool ret = snap && vfs_quiet_now(&smb_quiet, snap->server_address, waits);
    smb_cfg_leave(h);
    return ret;
 }

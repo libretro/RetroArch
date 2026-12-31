@@ -3167,6 +3167,15 @@ void playlist_write_file(playlist_t *playlist)
    playlist_write_end(w, playlist);
 }
 
+void playlist_write_last(playlist_t *playlist)
+{
+   if (!playlist || !path_is_unanswered(playlist->config.path))
+      playlist_write_file(playlist);
+   else if (playlist_is_modified(playlist))
+      RARCH_ERR("[Playlist] Not saved, its share does not answer: \"%s\".\n",
+            playlist->config.path);
+}
+
 /**
  * playlist_free:
  * @playlist            : Playlist handle.

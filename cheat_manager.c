@@ -1070,6 +1070,16 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
       cheat_manager_state.game_read = false;
 }
 
+/* Whether the share of @cheat_file has just not answered: it is not
+ * waited for again. */
+static bool cheat_manager_no_answer(const char *cheat_file)
+{
+   if (!path_is_unanswered(cheat_file))
+      return false;
+   runloop_msg_save_failed(cheat_file);
+   return true;
+}
+
 void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
       const char *path_cheat_user)
 {
@@ -1099,7 +1109,8 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
    {
       /* Back to Cheat Files only when the game's file is there alone */
       if (!cheat_manager_get_game_specific_filename(
-               cheat_file, sizeof(cheat_file), path_cheat_user))
+               cheat_file, sizeof(cheat_file), path_cheat_user)
+            || cheat_manager_no_answer(cheat_file))
          return;
       if (     !path_presence(cheat_file)
             && cheat_manager_get_game_specific_filename(
@@ -1111,6 +1122,9 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
    }
    else if (!cheat_manager_get_game_specific_filename(
             cheat_file, sizeof(cheat_file), path_cheat_database))
+      return;
+
+   if (cheat_manager_no_answer(cheat_file))
       return;
 
    /* Made without the file having been read, as in netplay: the list

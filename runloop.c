@@ -1485,7 +1485,8 @@ int runloop_runtime_log_state_slot(settings_t *settings,
          settings->paths.directory_playlist,
          settings->bools.content_runtime_log)))
       return -1;
-   if (     runtime_log->state_slot < 1000
+   if (     !runtime_log->unread
+         && runtime_log->state_slot < 1000
          && path_is_valid(runtime_log->path)
          && (     !settings->bools.savestate_auto_index
                || runloop_savestate_name_exists(name_savestate,
@@ -1904,7 +1905,10 @@ static void runloop_deinit_core_options(
        *   if config values change)
        * > Otherwise, create a new, empty config_file_t
        *   object */
-      if (!core_options->values_unread)
+      if (path_is_unanswered(path_core_options))
+         RARCH_ERR("[Core] Failed to save %s-specific core options to \"%s\".\n",
+               game_options_active ? "game" : "folder", path_core_options);
+      else if (!core_options->values_unread)
       {
          conf_tmp = config_file_new_present(path_core_options, &unread);
          if (!conf_tmp && !unread)
@@ -1934,12 +1938,16 @@ static void runloop_deinit_core_options(
    else
    {
       const char *path = core_options->conf_path;
-      bool unread      = core_options->conf_unread || core_options->values_unread;
+      bool unread      = core_options->conf_unread
+            || core_options->values_unread;
       if (!unread)
          core_option_manager_flush(
                core_options,
                core_options->conf);
-      if (!unread && config_file_write(core_options->conf, path, true))
+      /* Just tried by runloop_core_options_save(), perhaps */
+      if (     !unread
+            && !path_is_unanswered(path)
+            && config_file_write(core_options->conf, path, true))
          RARCH_LOG("[Core] Saved core options file to \"%s\".\n", path);
       else
          RARCH_ERR("[Core] Failed to save core options file to \"%s\".\n",
@@ -8638,9 +8646,13 @@ static bool runloop_core_options_write(const char **out_path)
  * the flag once it has. */
 void runloop_core_options_save(void)
 {
-   const char *path = NULL;
+   core_option_manager_t *opt = runloop_state.core_options;
+   const char *path           = path_get(RARCH_PATH_CORE_OPTIONS);
 
-   if (!runloop_core_options_write(&path))
+   if ((!path || !*path) && opt)
+      path = opt->conf_path;
+   if (     (path && path_is_unanswered(path))
+         || !runloop_core_options_write(&path))
       RARCH_ERR("[Core] Failed to save core options to \"%s\".\n",
             path ? path : "UNKNOWN");
 }

@@ -179,6 +179,12 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
     * fstat).  A missing log - the first-run case - is silent, as
     * it always was; the stat runs only when there is a failure to
     * classify. */
+   if (path_is_unanswered(runtime_log->path))
+   {
+      RARCH_ERR("[Runtime] Not read, its share does not answer: \"%s\".\n", runtime_log->path);
+      runtime_log->unread = true;
+      return;
+   }
    if (!filestream_read_file(runtime_log->path,
          (void**)&file_buf, &file_len))
    {

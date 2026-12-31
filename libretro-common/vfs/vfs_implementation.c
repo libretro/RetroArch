@@ -6493,15 +6493,15 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    return flags;
 }
 
-bool retro_vfs_quiet_impl(const char *path)
+bool retro_vfs_quiet_impl(const char *path, int waits)
 {
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(path))
-      return retro_vfs_quiet_smb();
+      return retro_vfs_quiet_smb(waits);
 #endif
 #ifdef HAVE_NFSCLIENT
    if (path_is_nfs(path))
-      return retro_vfs_quiet_nfs(path);
+      return retro_vfs_quiet_nfs(path, waits);
 #endif
    return false;
 }

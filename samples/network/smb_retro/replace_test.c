@@ -954,11 +954,14 @@ static int with_a_quiet_server(void)
    share_timeout = 2;
    CHECK(share_setup(true, false), "settings for the relay");
    CHECK(relay_start(&r, 1, false, false, true), "relay");
-   CHECK(!path_is_quiet(save), "not quiet before it was asked");
+   CHECK(!path_is_quiet(save) && !path_is_unanswered(save),
+         "not quiet before it was asked");
    for (i = 0; i < 6 && !path_is_quiet(save); i++)
       CHECK(!path_is_valid(save), "a silent server has no file");
+   CHECK(path_is_unanswered(save), "a silent server does not answer");
    CHECK(i >= 1 && path_is_quiet(save), "a silent server is quiet after a few waits");
 
+   retro_sleep(100);   /* the relay counts one once it is hung up */
    redials = r.redials;
    began   = cpu_features_get_time_usec();
    for (i = 0; i < 50; i++)
@@ -978,6 +981,7 @@ static int with_a_quiet_server(void)
    CHECK(relay_start(&r, 0, false, false, false), "relay");
    CHECK(put(save, NEW_BYTE, new_len), "a write reaches it at once");
    CHECK(!path_is_quiet(save) && path_is_valid(save), "and reads do again");
+   CHECK(!path_is_unanswered(save), "the answer counts");
    share_timeout = 5;
    CHECK(share_setup(false, false), "settings");
    relay_stop(&r);

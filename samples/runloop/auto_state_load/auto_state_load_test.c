@@ -122,6 +122,11 @@ bool path_is_quiet(const char *path)
    (void)path;
    return false;
 }
+bool path_is_unanswered(const char *path)
+{
+   (void)path;
+   return false;
+}
 int path_presence(const char *path)
 {
    presence_calls++;

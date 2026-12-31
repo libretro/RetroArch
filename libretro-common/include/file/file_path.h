@@ -825,11 +825,22 @@ int path_presence(const char *path);
  */
 bool path_is_quiet(const char *path);
 
-/* path_presence() for one that only loads: -1 at once for a server
- * that has gone quiet. */
+/**
+ * path_is_unanswered:
+ * @path               : path
+ *
+ * Whether the server of the share @path is on let the last two waits
+ * for it run out, seconds ago: one alone may have been a connection
+ * that broke. For one of many that is not worth a wait of its own: the
+ * logs, lists and settings written as a game is left.
+ */
+bool path_is_unanswered(const char *path);
+
+/* path_presence() for one that only loads, and could not: -1 at once
+ * for a server that has just not answered. */
 static INLINE int path_presence_soon(const char *path)
 {
-   return path_is_quiet(path) ? -1 : path_presence(path);
+   return path_is_unanswered(path) ? -1 : path_presence(path);
 }
 
 /* A path on a share that RetroArch's own client reaches: a file there
