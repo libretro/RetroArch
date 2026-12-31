@@ -15,7 +15,7 @@ def function(source, name):
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                     lambda m: ' ' * len(m[0]), source, flags=re.S)
     match = re.search(r'(?:static )?(?:VIDEO_NOINLINE )?'
-                      r'(?:const math_matrix_4x4 \*|bool|void|int|unsigned|uint32_t|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
+                      r'(?:const math_matrix_4x4 \*|bool|void|int|unsigned|uint32_t|float|VkFormat|VkRenderPass|VkPipeline|vulkan_filter_chain_t \*) *'
                       + re.escape(name)
                       + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -80,6 +80,10 @@ parts.append(function(driver, 'vulkan_set_projection'))
 parts.append(function(driver, 'vulkan_set_rotation'))
 parts.append(function(driver, 'vulkan_views_turn_mvp'))
 parts.append(function(driver, 'vulkan_views_member_mvp'))
+parts.append(function(driver, 'vulkan_views_offscreen'))
+parts.append(function(driver, 'vulkan_views_draw_final'))
+parts.append(function(driver, 'vulkan_views_draw_pass'))
+parts.append(function(driver, 'vulkan_views_shade_members_for'))
 parts.append(function(driver, 'vulkan_xr_stack_chain'))
 parts.append(function(driver, 'vulkan_xr_stage_member'))
 parts.append(function(driver, 'vulkan_xr_draw_member'))
@@ -113,6 +117,7 @@ parts.append(function(driver, 'vulkan_window_wanted'))
 parts.append(function(driver, 'vulkan_windows_hdr_seen'))
 parts.append(function(driver, 'vulkan_window_repeat'))
 parts.append(function(driver, 'vulkan_windows_drop_view'))
+parts.append(function(driver, 'vulkan_windows_view_peak'))
 parts.append(function(driver, 'vulkan_views_stock'))
 parts.append(function(driver, 'vulkan_views_direct_ok'))
 parts.append(function(driver, 'vulkan_views_hdr_drawable'))

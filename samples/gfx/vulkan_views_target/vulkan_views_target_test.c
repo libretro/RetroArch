@@ -22,6 +22,7 @@
 #include "gfx/video_defines.h"
 #include "gfx/video_xr.h"
 #include "gfx/common/vulkan_surface_format.h"
+#include <retro_assert.h>
 #include <retro_atomic.h>
 
 #define VULKAN_OPENXR_MAX_IMAGES 4
@@ -225,6 +226,7 @@ struct vk_window
    video_views_picks_t picks;
    unsigned imaged;
    unsigned shaded_members;
+   unsigned shared;
 };
 
 typedef struct
@@ -317,6 +319,7 @@ typedef struct
       video_views_own_t own;
       unsigned image_stock;
       unsigned image_drawn;
+      unsigned view_drawn;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
    struct
@@ -387,6 +390,7 @@ typedef struct
       struct vk_window win[RETRO_VIDEO_VIEWS_MAX];
       video_windows_held_t held;
       unsigned copy;
+      unsigned direct_views;
       bool hdr_seen;
    } windows;
    unsigned loads_open;
@@ -1582,6 +1586,16 @@ static const gfx_ctx_window_driver_t win_ctx_windows = {
    NULL
 };
 static const gfx_ctx_driver_t win_ctx_driver = { &win_ctx_windows };
+
+struct vulkan_views_draw_ctx
+{
+   const video_frame_info_t *video_info;
+   const video_views_layout_t *layout;
+   vulkan_filter_chain_t *const *chains;
+   struct vk_texture *direct;
+   unsigned shaded_members;
+   bool compose_ready;
+};
 
 #include "driver_code.inc"
 
@@ -4942,6 +4956,293 @@ static void test_windows_prepare_mapping_close(void)
    win_close_tag_check = false;
 }
 
+static void test_windows_prepare_shared_views(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_windows_frame_t f;
+   vulkan_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   vulkan_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
+   vulkan_filter_chain_t *stock0  = (vulkan_filter_chain_t*)(uintptr_t)0x301;
+   vulkan_filter_chain_t *stock1  = (vulkan_filter_chain_t*)(uintptr_t)0x302;
+   vulkan_filter_chain_t *preset0 = (vulkan_filter_chain_t*)(uintptr_t)0x401;
+   vulkan_filter_chain_t *preset1 = (vulkan_filter_chain_t*)(uintptr_t)0x402;
+   video_views_rect_t main_rect;
+   unsigned direct, imaged;
+
+   main_rect.pos  = VIDEO_POS_PACK(10, 20);
+   main_rect.dims = VIDEO_SCALE_PACK(160, 120);
+
+   /* Case 1: Display = Both with stock/direct views (Android Presentation
+    * and desktop multi-window default). Main owns view 1; secondary window
+    * must keep win->chains[1] so it draws instead of staying black. */
+   init(&vk, &context, &chain);
+   vk.ctx_driver = &win_ctx_driver;
+   vk.views.chains.count    = 2;
+   vk.views.chains.stock[0] = stock0;
+   vk.views.chains.stock[1] = stock1;
+   win_creates = win_retired = win_closed = win_updates = 0;
+   win_event_count = 0;
+   memset(&info, 0, sizeof(info));
+   memset(&f, 0, sizeof(f));
+   info.views.num_views       = 2;
+   info.views.views[0].screen = 0;
+   info.views.views[0].width  = 256;
+   info.views.views[0].height = 192;
+   info.views.views[1].screen = 1;
+   info.views.views[1].width  = 256;
+   info.views.views[1].height = 192;
+   f.core                     = info.views;
+   f.monitors                 = true;
+   f.monitors_present         = 3u;
+   f.settings[1].mode         = VIDEO_WINDOW_SEPARATE;
+   f.window_places[1]         = 1u << 1;
+   f.window_screens[1]        = 1u << 1;
+   info.windows               = &f;
+
+   memset(&win_laid, 0, sizeof(win_laid));
+   win_laid.num_areas              = 1;
+   win_laid.areas[0].dims          = VIDEO_SCALE_PACK(320, 240);
+   win_laid.num_placements         = 1;
+   win_laid.placements[0].view     = 1;
+   win_laid.placements[0].dst.dims = VIDEO_SCALE_PACK(320, 240);
+
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   memset(image_chains, 0, sizeof(image_chains));
+   memset(image_rects, 0, sizeof(image_rects));
+   view_chains[0] = stock0;
+   view_chains[1] = stock1;
+   view_rects[1]  = main_rect;
+   direct         = (1u << 0) | (1u << 1);
+   imaged         = 0;
+
+   vulkan_windows_prepare(&vk, &info, true, true, true, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_SCREENS) != 0);
+   CHECK(vk.windows.win[1].chains[1] == stock1);
+   CHECK(vulkan_window_shown(&vk.windows.win[1]) == (1u << 1));
+   CHECK(view_chains[1] == stock1 && view_rects[1].dims == main_rect.dims);
+   CHECK(direct == ((1u << 0) | (1u << 1)));
+
+   /* Case 2: Display = Both with a shared preset chain (non-direct).
+    * Secondary window keeps the chain so it draws from main's offscreen
+    * run, main keeps ownership of view_rects[1] and HDR peak, and
+    * vulkan_windows_drop_view does not drop a main-owned view. */
+   vk.views.chains.preset[0]       = preset0;
+   vk.views.chains.preset[1]       = preset1;
+   vk.windows.win[1].output.peak_nits = 800.0f;
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   view_chains[0] = preset0;
+   view_chains[1] = preset1;
+   view_rects[1]  = main_rect;
+   direct         = 0;
+   imaged         = 0;
+
+   vulkan_windows_prepare(&vk, &info, true, true, false, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_SCREENS) != 0);
+   CHECK(vk.windows.win[1].chains[1] == preset1);
+   CHECK(view_chains[1] == preset1 && view_rects[1].dims == main_rect.dims);
+   CHECK(direct == 0);
+   CHECK(vulkan_windows_view_peak(&vk, 1) == 0.0f);
+   CHECK(!vulkan_windows_drop_view(&vk, 1, preset1));
+   CHECK(vk.windows.win[1].chains[1] == preset1);
+
+   /* Case 3: Display = Both with a stacked screen (win_stack). Both stock
+    * direct and shaded preset stack members stay non-NULL and shaded
+    * members record their placement slot. */
+   vk.views.compose_ready        = true;
+   vk.views.compose_direct       = true;
+   vk.views.compose_pass         = (VkRenderPass)(uintptr_t)0x901;
+   f.core.stack.count            = 1;
+   f.core.layer                  = 1u << 1;
+   info.views.stack.count        = 1;
+   info.views.layer              = 1u << 1;
+   win_laid.placements[0].flags  = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   view_chains[1] = preset1;
+   view_rects[1]  = main_rect;
+   direct         = 0;
+   imaged         = 0;
+   vulkan_windows_prepare(&vk, &info, true, true, false, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_STACK) != 0);
+   CHECK(vk.windows.win[1].chains[1] == preset1);
+   CHECK(vk.windows.win[1].shaded_members == (1u << 0));
+
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   view_chains[1] = stock1;
+   view_rects[1]  = main_rect;
+   direct         = 1u << 1;
+   imaged         = 0;
+   vulkan_windows_prepare(&vk, &info, true, true, true, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_STACK) != 0);
+   CHECK(vk.windows.win[1].chains[1] == stock1);
+   CHECK(vk.windows.win[1].shared == (1u << 1));
+   CHECK(vk.windows.win[1].shaded_members == 0);
+   CHECK(vk.windows.direct_views == (1u << 1));
+
+   /* Case 4: Main owns HDR preset (chained) while secondary forces stock
+    * direct (own_stock): secondary keeps stock1 without setting *direct
+    * for view 1 (so main stays chained), and records windows.direct_views.
+    * Without direct_ok (rolling scanline), mismatched stock1 != preset1
+    * is dropped safely. */
+   f.core.stack.count           = 0;
+   f.core.layer                 = 0;
+   info.views.stack.count       = 0;
+   info.views.layer             = 0;
+   win_laid.placements[0].flags = 0;
+   vk.filter_chain              = preset0;
+   emits_hdr10                  = true;
+   vk.pipelines.alpha_premult   = (VkPipeline)(uintptr_t)0x501;
+   vk.pipelines.stock_rect      = (VkPipeline)(uintptr_t)0x502;
+   strcpy(vk.views.preset, "hdr.slangp");
+   context.flags               |= VK_CTX_FLAG_HDR_ENABLE;
+
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   view_chains[1] = preset1;
+   view_rects[1]  = main_rect;
+   direct         = 0;
+   imaged         = 0;
+   vulkan_windows_prepare(&vk, &info, true, true, false, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK(vk.windows.win[1].chains[1] == stock1);
+   CHECK((vk.windows.win[1].shared & (1u << 1)) != 0);
+   CHECK(view_chains[1] == preset1);
+   CHECK((direct & (1u << 1)) == 0);
+   CHECK(vk.windows.direct_views == (1u << 1));
+
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   view_chains[1] = preset1;
+   view_rects[1]  = main_rect;
+   direct         = 0;
+   imaged         = 0;
+   vulkan_windows_prepare(&vk, &info, true, true, false, false,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   CHECK(vk.windows.win[1].chains[1] == NULL);
+   CHECK(view_chains[1] == preset1);
+   CHECK(vk.windows.direct_views == 0);
+
+   /* Case 5: Two secondary windows share view 1 while main omits it:
+    * window 1 owns view 1 (peak and rect), window 2 shares it, and
+    * vulkan_windows_drop_view clears both windows. */
+   emits_hdr10            = false;
+   vk.views.preset[0]     = '\0';
+   context.flags         &= ~VK_CTX_FLAG_HDR_ENABLE;
+   f.settings[2].mode     = VIDEO_WINDOW_SEPARATE;
+   f.window_places[2]     = 1u << 1;
+   f.window_screens[2]    = 1u << 1;
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   direct                 = 0;
+   imaged                 = 0;
+   vulkan_windows_prepare(&vk, &info, true, true, false, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+   vk.windows.win[1].output.peak_nits = 500.0f;
+   vk.windows.win[2].output.peak_nits = 900.0f;
+   CHECK(view_chains[1] == preset1);
+   CHECK(vk.windows.win[1].chains[1] == preset1);
+   CHECK(vk.windows.win[2].chains[1] == preset1);
+   CHECK(vk.windows.win[1].shared == 0);
+   CHECK(vk.windows.win[2].shared == (1u << 1));
+   CHECK(vulkan_windows_view_peak(&vk, 1) == 500.0f);
+   CHECK(vulkan_windows_drop_view(&vk, 1, preset1));
+   CHECK(vk.windows.win[1].chains[1] == NULL);
+   CHECK(vk.windows.win[2].chains[1] == NULL);
+
+   vulkan_window_retire(&vk, 1, false);
+   vulkan_window_retire(&vk, 2, false);
+}
+
+static void test_views_draw_shared_again(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_layout_t win_layout;
+   video_views_picks_t picks;
+   struct vulkan_views_draw_ctx d_main, d_win;
+   vulkan_filter_chain_t *fc0 = (vulkan_filter_chain_t*)(uintptr_t)0x601;
+   vulkan_filter_chain_t *fc1 = (vulkan_filter_chain_t*)(uintptr_t)0x602;
+   video_views_rect_t dst;
+
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   memset(&win_layout, 0, sizeof(win_layout));
+   memset(&picks, 0, sizeof(picks));
+   memset(&d_main, 0, sizeof(d_main));
+   memset(&d_win, 0, sizeof(d_win));
+
+   info.views.num_views = 2;
+   chains[0]            = fc0;
+   chains[1]            = fc1;
+   dst.pos              = 0;
+   dst.dims             = VIDEO_SCALE_PACK(320, 240);
+   rects[0]             = dst;
+   rects[1]             = dst;
+
+   /* Offscreen runs once per chained view and resets view_drawn. */
+   vk.views.view_drawn = 0xffu;
+   vulkan_views_offscreen(&vk, &info, chains, rects, 0);
+   CHECK(offscreen_passes == 2 && vk.views.view_drawn == 0);
+
+   /* First draw (main window) runs the primary viewport pass; second draw
+    * (secondary window) uses _again even when its local again flag is false. */
+   d_main.video_info = &info;
+   d_main.chains     = chains;
+   d_win.video_info  = &info;
+   d_win.chains      = chains;
+
+   vulkan_views_draw_pass(&vk, &d_main, fc1, &dst, &dst, false);
+   CHECK(viewport_passes == 1 && agains == 0);
+   CHECK(vk.views.view_drawn == (1u << 1));
+
+   vulkan_views_draw_pass(&vk, &d_win, fc1, &dst, &dst, false);
+   CHECK(viewport_passes == 1 && agains == 1);
+   CHECK(vk.views.view_drawn == (1u << 1));
+
+   /* Shaded stack members share view_drawn across main and secondary
+    * windows too: first shade runs viewport pass, second uses _again. */
+   vk.views.compose_pass                = (VkRenderPass)(uintptr_t)0x902;
+   win_layout.num_placements            = 1;
+   win_layout.placements[0].view        = 0;
+   win_layout.placements[0].dst         = dst;
+   win_layout.placements[0].flags       = VIDEO_VIEWS_PLACEMENT_STACK_ROOT;
+
+   vulkan_views_shade_members_for(&vk, &info, &win_layout, chains, &picks,
+         1u << 0);
+   CHECK(viewport_passes == 2 && agains == 1);
+   CHECK(vk.views.view_drawn == ((1u << 0) | (1u << 1)));
+
+   vulkan_views_shade_members_for(&vk, &info, &win_layout, chains, &picks,
+         1u << 0);
+   CHECK(viewport_passes == 2 && agains == 2);
+}
+
 int main(void)
 {
    test_member_projection();
@@ -5011,6 +5312,8 @@ int main(void)
    test_xr_stack_stereo_preset_gen_and_gate();
    test_xr_warm_compose();
    test_windows_prepare_mapping_close();
-   printf("%u failed (65 Vulkan target cases)\n", failures);
+   test_windows_prepare_shared_views();
+   test_views_draw_shared_again();
+   printf("%u failed (67 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
