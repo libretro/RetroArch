@@ -292,6 +292,8 @@ void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 struct gl_planar_sample;
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
 { (void)data; (void)sample; return false; }
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
+{ (void)data; (void)source_dims; (void)dims; return false; }
 
 /* presets loaded beside the frames: no tasks here */
 bool task_queue_is_threaded(void) { return false; }
