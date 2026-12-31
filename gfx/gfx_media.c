@@ -1337,9 +1337,10 @@ static int gfx_media_cpu_start(void *user, unsigned width,
          || !gfx_anim_preview_mem_ok(p->session, pixels))
       return -1;
    /* Wanted within a box smaller than the frame, from a source that
-    * gives its planes: those into the slots, made into pixels at the
-    * box's size when presented - the decode converts no pixel the
-    * caller does not keep */
+    * gives its planes: those, read where the decoder keeps them or
+    * packed into the slots, made into pixels at the box's size when
+    * presented - the decode converts no pixel the caller does not
+    * keep */
    if (     cw && chh && (width > cw || height > chh)
          && image_transfer_anim_stream_can_planar(p->session->stream,
                p->session->type))
@@ -1373,7 +1374,8 @@ static int gfx_media_cpu_start(void *user, unsigned width,
       p->downscale_src_dims = VIDEO_SCALE_PACK(width, height);
       p->downscale_out_dims = VIDEO_SCALE_PACK(dw, dh);
       p->num_slots  = num_slots;
-      return VIDEO_PLAYER_I420;
+      return VIDEO_PLAYER_I420 | VIDEO_PLAYER_BORROW_PLANES
+           | VIDEO_PLAYER_BORROW_STRIDED;
    }
    p->downscale_src_dims = 0;
    for (i = 0; i < num_slots; i++)

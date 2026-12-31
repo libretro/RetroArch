@@ -122,6 +122,16 @@ UUT_CFLAGS += $(EXTRA_CFLAGS)
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
+# The two sinks that make a frame smaller call the scaler through the
+# test, and the player hands it the slots, so it sees whether the planes
+# lie in one.
+SCALE_TAP := -Dimage_yuv_420_scale_rgb32=preview_scale_rgb32 \
+             -Dimage_yuv_420_scale_i420=preview_scale_i420
+$(call sample_objs,$(REPO_ROOT)/gfx/gfx_media.o $(REPO_ROOT)/gfx/gfx_media.t.o): CFLAGS += $(SCALE_TAP)
+$(SURFACE_OBJ) gfx_surface_uut.t.o: UUT_CFLAGS += $(SCALE_TAP)
+$(call sample_objs,$(LIBRETRO_COMM_DIR)/formats/video_player.o $(LIBRETRO_COMM_DIR)/formats/video_player.t.o): \
+   CFLAGS += -Dimage_transfer_anim_stream_set_output_stride=preview_set_output_stride
+
 # The decode test drives the real mixer directly (no gfx UUT, no
 # driver stubs), so it builds from its own leaner source list.  The
 # -norwebm build is the same test compiled without HAVE_RWEBM: the

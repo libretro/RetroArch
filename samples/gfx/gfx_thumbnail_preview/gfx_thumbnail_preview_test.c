@@ -17,8 +17,11 @@
  */
 #include <features/features_cpu.h>
 #include <audio/audio_mixer.h>
+#include <retro_atomic.h>
 #include <retro_timers.h>
 #include <stdio.h>
+#include <formats/image.h>
+#include <formats/image_yuv_blit.h>
 #include <formats/video_player.h>
 #include <math.h>
 #include <stdlib.h>
@@ -62,6 +65,83 @@ static void check(const char *tag, const char *what, int ok)
    (void)tag;
 }
 
+/* The scaler as gfx_media.c and gfx_surface.c call it, and the slots as
+ * video_player.c hands them to the decoder (the Makefile's SCALE_TAP):
+ * how many frames were read from a slot, and how many where the decoder
+ * keeps them. The decoding thread writes the slots. */
+static unsigned scaled_packed, scaled_borrowed;
+static retro_atomic_ptr_t scale_slots[4];
+
+bool preview_set_output_stride(void *stream, enum image_type_enum type,
+      uint32_t *out, unsigned stride);
+
+bool preview_set_output_stride(void *stream, enum image_type_enum type,
+      uint32_t *out, unsigned stride)
+{
+   unsigned i;
+   for (i = 0; out && i < 4; i++)
+   {
+      void *p = retro_atomic_load_acquire_ptr(&scale_slots[i]);
+      if (!p)
+         retro_atomic_store_release_ptr(&scale_slots[i], out);
+      if (!p || p == (void*)out)
+         break;
+   }
+   return image_transfer_anim_stream_set_output_stride(stream, type, out,
+         stride);
+}
+
+static void scale_count_reset(void)
+{
+   unsigned i;
+   scaled_packed = scaled_borrowed = 0;
+   for (i = 0; i < 4; i++)
+      retro_atomic_store_release_ptr(&scale_slots[i], NULL);
+}
+
+static void scale_count(const uint8_t *y)
+{
+   unsigned i;
+   for (i = 0; i < 4; i++)
+      if (retro_atomic_load_acquire_ptr(&scale_slots[i]) == (const void*)y)
+      {
+         scaled_packed++;
+         return;
+      }
+   scaled_borrowed++;
+}
+
+void preview_scale_rgb32(uint32_t *dst, unsigned dst_stride,
+      unsigned dw, unsigned dh, const uint8_t *y, unsigned ys,
+      const uint8_t *cb, unsigned cbs, const uint8_t *cr, unsigned crs,
+      unsigned step, unsigned w, unsigned h, unsigned flags,
+      uint8_t *scratch);
+void preview_scale_i420(uint8_t *dst, unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned ys, const uint8_t *cb, unsigned cbs,
+      const uint8_t *cr, unsigned crs, unsigned step,
+      unsigned w, unsigned h);
+
+void preview_scale_rgb32(uint32_t *dst, unsigned dst_stride,
+      unsigned dw, unsigned dh, const uint8_t *y, unsigned ys,
+      const uint8_t *cb, unsigned cbs, const uint8_t *cr, unsigned crs,
+      unsigned step, unsigned w, unsigned h, unsigned flags,
+      uint8_t *scratch)
+{
+   scale_count(y);
+   image_yuv_420_scale_rgb32(dst, dst_stride, dw, dh, y, ys, cb, cbs,
+         cr, crs, step, w, h, flags, scratch);
+}
+
+void preview_scale_i420(uint8_t *dst, unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned ys, const uint8_t *cb, unsigned cbs,
+      const uint8_t *cr, unsigned crs, unsigned step,
+      unsigned w, unsigned h)
+{
+   scale_count(y);
+   image_yuv_420_scale_i420(dst, dw, dh, y, ys, cb, cbs, cr, crs, step,
+         w, h);
+}
+
 /* expect_video: 1 = must play; 2 = reservation is off, so a file too
  * large for a whole-file mapping may fall back to a still - what is
  * checked then is only that RSS stays bounded and the flag is honest. */
@@ -91,6 +171,7 @@ static void run(const char *path, const char *label, int expect_video)
    hp.hdr_output = getenv("HDR_OUTPUT") ? 1 : 0;
    hp.force_preview_audio = getenv("NOAUDIO") ? 0 : 1;
    gfx_thumbnail_reset(&th);
+   scale_count_reset();
 
    rss0 = rss_mib();
    printf("  %s\n", label);
@@ -251,6 +332,8 @@ static void run(const char *path, const char *label, int expect_video)
             check(label, "C2 its frames are uploaded at the display's size",
                   hp.last_tex_w <= cap && hp.last_tex_h <= cap
                   && (hp.last_tex_w == cap || hp.last_tex_h == cap));
+            check(label, "C3 from the planes where the decoder keeps them",
+                  scaled_borrowed && !scaled_packed);
             printf("      [capped] %ux%u frames made %ux%u\n",
                   VIDEO_SCALE_W(gp->downscale_src_dims), VIDEO_SCALE_H(gp->downscale_src_dims),
                   hp.last_tex_w, hp.last_tex_h);
@@ -1000,6 +1083,7 @@ static void lane_cpu_cap(const char *path)
    cpu_cap_capture_t whole, capped;
    const unsigned bw = 64, bh = 48;
    cpu_cap_run(path, 0, &whole);
+   scale_count_reset();
    cpu_cap_run(path, VIDEO_SCALE_PACK(bw, bh), &capped);
    printf("      [cpu cap] frames %u uncapped, %u capped (%s)\n",
          whole.frames, capped.frames, path);
@@ -1046,6 +1130,8 @@ static void lane_cpu_cap(const char *path)
          check(path, "CAP4 in the whole one's colours",
                bias[0] > -3 && bias[0] < 3 && bias[1] > -3 && bias[1] < 3
                && bias[2] > -3 && bias[2] < 3);
+         check(path, "CAP5 from the planes where the decoder keeps them",
+               scaled_borrowed >= capped.frames && !scaled_packed);
       }
    }
    free(whole.first);
