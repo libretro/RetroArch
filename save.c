@@ -1006,10 +1006,13 @@ static bool savefile_is_expected(const struct savefile_slot *slot,
  * content_load_ram_file:
  * @console          : session console, 0 without a session
  * @slot             : index into its save list
+ * @asked            : whether the share was asked for one before, which
+ *                     each start of a game does once, silent or not
  *
  * Load a RAM state from disk to memory.
  */
-static bool content_load_ram_file(unsigned console, unsigned slot)
+static bool content_load_ram_file(unsigned console, unsigned slot,
+      bool *asked)
 {
    int64_t rc;
    int there;
@@ -1031,7 +1034,9 @@ static bool content_load_ram_file(unsigned console, unsigned slot)
       return false;
    s        = savefile_slot_get(console, slot);
    s->noted = false;
-   if ((there = path_presence(ram.path)) <= 0)
+   there    = *asked ? path_presence_soon(ram.path) : path_presence(ram.path);
+   *asked   = true;
+   if (there <= 0)
    {
       if (there < 0)
          savefile_unread(console, slot, ram.path, there);
@@ -1361,13 +1366,14 @@ bool event_load_save_files_console(unsigned console,
 {
    unsigned i;
    bool ret                   = false;
+   bool asked                 = false;
    struct savefile_list **files = save_console_files(console);
 
    if (!files || !*files || is_sram_load_disabled)
       return false;
 
    for (i = 0; i < (*files)->count; i++)
-      ret |= content_load_ram_file(console, i);
+      ret |= content_load_ram_file(console, i, &asked);
 
    return ret;
 }

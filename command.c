@@ -7338,7 +7338,7 @@ bool command_event_load_auto_state(void)
       there                         = 1;
    else
    {
-      there                         = path_presence(savestate_name_auto);
+      there                         = path_presence_soon(savestate_name_auto);
       runloop_st->auto_state_unread = there < 0;
    }
    if (there <= 0)
@@ -7786,8 +7786,10 @@ void command_event_set_savestate_auto_index(settings_t *settings)
    if (savestate_auto_index)
    {
       int prev_slot          = settings->ints.state_slot;
-      unsigned max_idx       = command_event_get_savestate_auto_index(
-            settings, runloop_state_get_ptr()->name.savestate);
+      const char *name       = runloop_state_get_ptr()->name.savestate;
+      /* Whether the slot is free is asked as a state goes to it */
+      unsigned max_idx       = path_is_unanswered(name) ? 0
+            : command_event_get_savestate_auto_index(settings, name);
       configuration_set_int(settings, settings->ints.state_slot, max_idx);
       RARCH_LOG("[State] %s: #%d (slot reset %d -> %u from on-disk scan, "
             "max_keep %u). If the previous slot was higher, earlier saves "
@@ -7900,9 +7902,11 @@ void command_event_set_replay_auto_index(settings_t *settings)
 
    if (!settings->bools.replay_auto_index || !*name_replay)
       return;
-   /* The highest slot of <name.replay><N> in its folder */
-   command_scan_states(name_replay, strlen(name_replay), true,
-         settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
+   /* The highest slot of <name.replay><N> in its folder. On a share that
+    * does not answer, that is found out as one is recorded. */
+   if (!path_is_unanswered(name_replay))
+      command_scan_states(name_replay, strlen(name_replay), true,
+            settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
    configuration_set_int(settings, settings->ints.replay_slot, max_idx);
 
    if (max_idx)

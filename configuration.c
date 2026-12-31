@@ -10385,6 +10385,7 @@ bool config_load_video_screen_prefs(const char *library_name,
       return false;
    if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
             library_name, library_name, ".screens.cfg", false)
+       || path_is_unanswered(path)
        || !(conf = config_file_new_from_path_to_string(path)))
    {
       free(path);
@@ -10528,8 +10529,14 @@ bool config_load_video_screen_prefs(const char *library_name,
 static bool config_add_override(const char *path, const char *kind)
 {
    char *list;
-   if (!path_is_valid(path))
+   /* A share that does not answer is not waited for by each of them */
+   if (path_is_unanswered(path) || !path_is_valid(path))
+   {
+      if (path_is_unanswered(path))
+         RARCH_WARN("[Override] %s-specific overrides not looked for, the share does not answer: \"%s\".\n",
+               kind, path);
       return false;
+   }
 
    RARCH_LOG("[Override] %s-specific overrides found at \"%s\".\n", kind, path);
    list = path_get_ptr(RARCH_PATH_CONFIG_OVERRIDE);
