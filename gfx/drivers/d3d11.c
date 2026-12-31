@@ -13656,6 +13656,7 @@ static void d3d11_planar_forget(d3d11_video_t *d3d11, uintptr_t handle)
    }
 }
 
+/* A plane the conversion reads from where it is written */
 static bool d3d11_planar_plane(D3D11Device device, unsigned w, unsigned h,
       DXGI_FORMAT fmt, D3D11Texture2D *tex, D3D11ShaderResourceView *view)
 {
@@ -13666,15 +13667,37 @@ static bool d3d11_planar_plane(D3D11Device device, unsigned w, unsigned h,
    desc.ArraySize          = 1;
    desc.Format             = fmt;
    desc.SampleDesc.Count   = 1;
-   desc.Usage              = D3D11_USAGE_DEFAULT;
+   desc.Usage              = D3D11_USAGE_DYNAMIC;
    desc.BindFlags          = D3D11_BIND_SHADER_RESOURCE;
    desc.SampleDesc.Quality = 0;
-   desc.CPUAccessFlags     = 0;
+   desc.CPUAccessFlags     = D3D11_CPU_ACCESS_WRITE;
    desc.MiscFlags          = 0;
    return SUCCEEDED(device->lpVtbl->CreateTexture2D(device, &desc, NULL,
             tex))
       && SUCCEEDED(device->lpVtbl->CreateShaderResourceView(device,
             (D3D11Resource)*tex, NULL, view));
+}
+
+/* @h rows of @w bytes, @stride apart, into @plane. The last ones may still
+ * be the GPU's to read: they are left to it, and this never waits. */
+static bool d3d11_planar_write(D3D11DeviceContext ctx, D3D11Texture2D plane,
+      const uint8_t *src, unsigned stride, unsigned w, unsigned h)
+{
+   D3D11_MAPPED_SUBRESOURCE mapped;
+   uint8_t *dst;
+   unsigned y;
+   if (FAILED(ctx->lpVtbl->Map(ctx, (D3D11Resource)plane, 0,
+               D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+      return false;
+   dst = (uint8_t*)mapped.pData;
+   if (mapped.RowPitch == stride)
+      memcpy(dst, src, (size_t)stride * (h - 1) + w);
+   else
+      for (y = 0; y < h; y++)
+         memcpy(dst + (size_t)y * mapped.RowPitch,
+               src + (size_t)y * stride, w);
+   ctx->lpVtbl->Unmap(ctx, (D3D11Resource)plane, 0);
+   return true;
 }
 
 /* The dispatch that converts @views' planes into @uav's texture */
@@ -13781,6 +13804,8 @@ static enum video_texture_update d3d11_planar_update(d3d11_video_t *d3d11,
    D3D11DeviceContext ctx          = d3d11->context;
    const uint8_t *c0;
    unsigned c0_stride;
+   unsigned cw = (image->width  + 1) / 2;
+   unsigned ch = (image->height + 1) / 2;
    D3D11ShaderResourceView destination;
    D3D11UnorderedAccessView uav;
    bool swap;
@@ -13814,13 +13839,13 @@ static enum video_texture_update d3d11_planar_update(d3d11_video_t *d3d11,
 
    if (!(uav = d3d11_planar_writable(d3d11, p, &destination)))
       return VIDEO_TEXTURE_UPDATE_REFUSED;
-   ctx->lpVtbl->UpdateSubresource(ctx, (D3D11Resource)p->plane[0], 0, NULL,
-         tp->planes[0], tp->strides[0], 0);
-   ctx->lpVtbl->UpdateSubresource(ctx, (D3D11Resource)p->plane[1], 0, NULL,
-         c0, c0_stride, 0);
-   if (!p->interleaved)
-      ctx->lpVtbl->UpdateSubresource(ctx, (D3D11Resource)p->plane[2], 0,
-            NULL, tp->planes[2], tp->strides[2], 0);
+   if (     !d3d11_planar_write(ctx, p->plane[0], tp->planes[0],
+               tp->strides[0], image->width, image->height)
+         || !d3d11_planar_write(ctx, p->plane[1], c0, c0_stride,
+               p->interleaved ? cw * 2 : cw, ch)
+         || (!p->interleaved && !d3d11_planar_write(ctx, p->plane[2],
+               tp->planes[2], tp->strides[2], cw, ch)))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
    if (!d3d11_planar_convert(d3d11, uav, p->plane_view, image->width,
             image->height, tp->yuv, p->interleaved, swap, false, NULL, false, NULL))
       return VIDEO_TEXTURE_UPDATE_REFUSED;
