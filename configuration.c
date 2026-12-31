@@ -1265,34 +1265,13 @@ static unsigned config_##kind##_rows_add( \
    SETTING_PATH(key, configval, default_enable, default_setting, handle_setting) \
    SETTING_SENSITIVE()
 
-/* Forward declarations */
-#ifdef HAVE_CONFIGFILE
-static void config_parse_file(void);
-#ifdef HAVE_MENU
-static void config_baseline_capture_defaults(void);
-static void config_baseline_global_changed(config_file_t *conf);
-static void config_baseline_deinit(void);
-#endif
-/* The main config when it is there and could not be read: the settings
- * are not the user's, and are not saved over it. The credentials' file is
- * by its side. */
-static char *config_unread;
-
 /* The files that go with a core and its content, of each kind, which
  * could not be read as it was started: settings made without them do not
- * replace them */
-enum config_missed_kind
-{
-   CONFIG_MISSED_OVERRIDES = 0,
-   CONFIG_MISSED_REMAPS,
-   CONFIG_MISSED_SCREENS,
-   CONFIG_MISSED_KINDS
-};
-/* The core's, its folder's and the content's own */
-#define CONFIG_MISSED_FILES 3
+ * replace them. Of the presets, there is one to each place and type. */
+#define CONFIG_MISSED_FILES 24
 static char *config_missed[CONFIG_MISSED_KINDS][CONFIG_MISSED_FILES];
 
-static void config_missed_clear(enum config_missed_kind kind)
+void config_missed_clear(enum config_missed_kind kind)
 {
    unsigned i;
    for (i = 0; i < CONFIG_MISSED_FILES; i++)
@@ -1312,7 +1291,7 @@ static char **config_missed_find(const char *path)
    return NULL;
 }
 
-static void config_missed_add(enum config_missed_kind kind, const char *path)
+void config_missed_add(enum config_missed_kind kind, const char *path)
 {
    unsigned i;
    RARCH_WARN("[Config] Not read, its share does not answer: \"%s\".\n", path);
@@ -1328,22 +1307,13 @@ static void config_missed_add(enum config_missed_kind kind, const char *path)
    }
 }
 
-/* Reads one of them. A share that does not answer is not waited for by
- * each. */
-static config_file_t *config_missed_open(enum config_missed_kind kind,
-      const char *path)
+int config_missed_presence(enum config_missed_kind kind, const char *path)
 {
-   bool unread         = path_is_unanswered(path);
-   config_file_t *conf = unread ? NULL : config_file_new_present(path, &unread);
-   char **missed;
-   if (!conf && unread)
+   int there = path_is_share(path) ? path_presence_soon(path)
+         : path_is_valid(path);
+   if (there < 0)
       config_missed_add(kind, path);
-   else if ((missed = config_missed_find(path)))
-   {
-      free(*missed);
-      *missed = NULL;
-   }
-   return conf;
+   return there;
 }
 
 bool config_file_is_missed(const char *path)
@@ -1363,17 +1333,51 @@ bool config_file_is_missed(const char *path)
    return true;
 }
 
-/* Says so on the screen, if there are any of @kind */
-static void config_missed_notify(enum config_missed_kind kind,
+bool config_missed_notify(enum config_missed_kind kind,
       enum msg_hash_enums label)
 {
    const char *msg;
-   if (!config_missed[kind][0])
-      return;
+   unsigned i;
+   for (i = 0; !config_missed[kind][i]; i++)
+      if (i == CONFIG_MISSED_FILES - 1)
+         return false;
    msg = msg_hash_to_str(label);
    runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return true;
 }
+
+/* Forward declarations */
+#ifdef HAVE_CONFIGFILE
+static void config_parse_file(void);
+#ifdef HAVE_MENU
+static void config_baseline_capture_defaults(void);
+static void config_baseline_global_changed(config_file_t *conf);
+static void config_baseline_deinit(void);
+#endif
+/* The main config when it is there and could not be read: the settings
+ * are not the user's, and are not saved over it. The credentials' file is
+ * by its side. */
+static char *config_unread;
+
+/* Reads one of them. A share that does not answer is not waited for by
+ * each. */
+static config_file_t *config_missed_open(enum config_missed_kind kind,
+      const char *path)
+{
+   bool unread         = path_is_unanswered(path);
+   config_file_t *conf = unread ? NULL : config_file_new_present(path, &unread);
+   char **missed;
+   if (!conf && unread)
+      config_missed_add(kind, path);
+   else if ((missed = config_missed_find(path)))
+   {
+      free(*missed);
+      *missed = NULL;
+   }
+   return conf;
+}
+
 static bool config_credentials_unread;
 static size_t config_get_credentials_path(char *s, size_t len);
 static bool config_save_credentials(
@@ -10628,11 +10632,7 @@ bool config_load_video_screen_prefs(const char *library_name,
 static bool config_add_override(const char *path, const char *kind)
 {
    char *list;
-   int there = path_is_share(path) ? path_presence_soon(path)
-         : path_is_valid(path);
-   if (there < 0)
-      config_missed_add(CONFIG_MISSED_OVERRIDES, path);
-   if (there <= 0)
+   if (config_missed_presence(CONFIG_MISSED_OVERRIDES, path) <= 0)
       return false;
 
    RARCH_LOG("[Override] %s-specific overrides found at \"%s\".\n", kind, path);
@@ -14745,10 +14745,12 @@ void retroarch_config_deinit(void)
 #ifdef HAVE_CONFIGFILE
    free(config_unread);
    config_unread = NULL;
-   config_missed_clear(CONFIG_MISSED_OVERRIDES);
-   config_missed_clear(CONFIG_MISSED_REMAPS);
-   config_missed_clear(CONFIG_MISSED_SCREENS);
 #endif
+   {
+      int kind;
+      for (kind = 0; kind < CONFIG_MISSED_KINDS; kind++)
+         config_missed_clear((enum config_missed_kind)kind);
+   }
    if (config_st)
    {
       free(config_st->media_extra);

@@ -35039,6 +35039,10 @@ MSG_HASH(
    "The remap file could not be read: its share does not answer."
    )
 MSG_HASH(
+   MSG_CORE_OPTIONS_UNREAD,
+   "The core options could not be read: their share does not answer. Changes to them are not saved."
+   )
+MSG_HASH(
    MSG_FILE_UNREAD_NOT_SAVED,
    "Not saved: there may be a file that could not be read. Close the content and start it again first."
    )

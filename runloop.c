@@ -2033,12 +2033,14 @@ static void runloop_init_core_options_path(
 {
    runloop_state_t *runloop_st    = &runloop_state;
 
+   config_missed_clear(CONFIG_MISSED_OPTIONS);
+
    /* Check whether game-specific options exist */
    if (   game_specific_options
        && validate_per_core_options(s, len, false,
          runloop_st->system.info.library_name,
          path_basename_nocompression(path_get(RARCH_PATH_BASENAME)))
-       && path_is_valid(s))
+       && config_missed_presence(CONFIG_MISSED_OPTIONS, s) > 0)
    {
       RARCH_LOG("[Core] %s \"%s\".\n",
             msg_hash_to_str(MSG_GAME_SPECIFIC_CORE_OPTIONS_FOUND_AT),
@@ -2052,7 +2054,7 @@ static void runloop_init_core_options_path(
    /* Check whether folder-specific options exist */
    else if (   game_specific_options
             && validate_folder_options(s, len, false)
-            && path_is_valid(s))
+            && config_missed_presence(CONFIG_MISSED_OPTIONS, s) > 0)
    {
       RARCH_LOG("[Core] %s \"%s\".\n",
             msg_hash_to_str(MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT),
@@ -2083,9 +2085,11 @@ static void runloop_init_core_options_path(
                core_name, core_name);
 
          /* If we can use per-core options, check whether an options
-          * file already exists */
+          * file already exists. When its share does not say, there may
+          * be one: the values of the global one are not for it. */
          if (per_core_options)
-            per_core_options_exist = path_is_valid(per_core_options_path);
+            per_core_options_exist = config_missed_presence(
+                  CONFIG_MISSED_OPTIONS, per_core_options_path) != 0;
       }
 
       /* If not using per-core options, or if a per-core options
@@ -2142,7 +2146,13 @@ static core_option_manager_t *runloop_init_core_options(
    if (*options_path && (opt = core_option_manager_new(options_path,
                src_options_path, options_v2,
                categories_enabled)))
+   {
+      /* What the content has of its own may differ from these: they are
+       * not saved as the core's */
+      if (config_missed_notify(CONFIG_MISSED_OPTIONS, MSG_CORE_OPTIONS_UNREAD))
+         opt->values_unread = true;
       ui_companion_driver_notify_core_options();
+   }
    return opt;
 }
 
@@ -2170,7 +2180,11 @@ static core_option_manager_t *runloop_init_core_variables(
 
    if (*options_path && (opt = core_option_manager_new_vars(options_path,
                src_options_path, vars)))
+   {
+      if (config_missed_notify(CONFIG_MISSED_OPTIONS, MSG_CORE_OPTIONS_UNREAD))
+         opt->values_unread = true;
       ui_companion_driver_notify_core_options();
+   }
    return opt;
 }
 
@@ -8234,6 +8248,7 @@ bool core_options_create_override(bool game_specific)
    runloop_state_t *runloop_st = &runloop_state;
    const char *_msg            = NULL;
    config_file_t *conf         = NULL;
+   enum msg_hash_enums err     = MSG_ERROR_SAVING_CORE_OPTIONS_FILE;
 
    options_path[0]             = '\0';
 
@@ -8260,6 +8275,17 @@ bool core_options_create_override(bool game_specific)
                options_path,
                sizeof(options_path), true))
          goto error;
+   }
+
+   /* Neither from values that are not the user's, nor over a file that
+    * has them */
+   if (     !runloop_st->core_options
+         || runloop_st->core_options->conf_unread
+         || runloop_st->core_options->values_unread
+         || config_file_is_missed(options_path))
+   {
+      err = MSG_FILE_UNREAD_NOT_SAVED;
+      goto error;
    }
 
    /* Open config file */
@@ -8296,7 +8322,7 @@ bool core_options_create_override(bool game_specific)
    return true;
 
 error:
-   _msg = msg_hash_to_str(MSG_ERROR_SAVING_CORE_OPTIONS_FILE);
+   _msg = msg_hash_to_str(err);
    runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 
@@ -8317,6 +8343,8 @@ bool core_options_remove_override(bool game_specific)
    const char *current_options_path = NULL;
    config_file_t *conf              = NULL;
    bool folder_options_active       = false;
+   bool unread                      = false;
+   int there;
    size_t i;
 
    new_options_path[0]              = '\0';
@@ -8342,8 +8370,9 @@ bool core_options_remove_override(bool game_specific)
       goto error;
 
    /* Remove current options file, if required */
-   if (path_is_valid(current_options_path))
-      filestream_delete(current_options_path);
+   if (     (there = path_presence(current_options_path)) < 0
+         || (there && filestream_delete(current_options_path) != 0))
+      goto error;
 
    /* An option that the 'parent' file does not have is at its default
     * there. What it was here is not to be saved as the core's. */
@@ -8362,7 +8391,7 @@ bool core_options_remove_override(bool game_specific)
        && validate_folder_options(
           new_options_path,
           sizeof(new_options_path), false)
-       && path_is_valid(new_options_path))
+       && path_presence(new_options_path) != 0)
       folder_options_active = true;
 
    /* > If a folder-specific config does not exist,
@@ -8396,13 +8425,9 @@ bool core_options_remove_override(bool game_specific)
       goto error;
 
    /* > If we have a valid file, load it */
-   if (   folder_options_active
-       || path_is_valid(new_options_path))
+   if ((conf = config_file_new_present(new_options_path, &unread)))
    {
       size_t j;
-
-      if (!(conf = config_file_new_from_path_to_string(new_options_path)))
-         goto error;
 
       for (i = 0; i < coreopts->size; i++)
       {
@@ -8432,6 +8457,8 @@ bool core_options_remove_override(bool game_specific)
     * can be of the file that was removed */
    else
       conf = config_file_new_alloc();
+   /* One that could not be read is not written over with the defaults */
+   coreopts->values_unread = unread;
 
 #ifdef HAVE_CHEEVOS
    rcheevos_validate_config_settings();
@@ -8458,8 +8485,9 @@ bool core_options_remove_override(bool game_specific)
       if (conf)
       {
          config_file_free(coreopts->conf);
-         coreopts->conf = conf;
-         conf           = NULL;
+         coreopts->conf        = conf;
+         coreopts->conf_unread = unread;
+         conf                  = NULL;
       }
    }
 

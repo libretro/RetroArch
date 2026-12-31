@@ -103,6 +103,35 @@ enum video_sdl_display_server_mode
    VIDEO_SDL_DISPLAY_SERVER_ALWAYS
 };
 
+/* Files that go with a core and its content, on a share that did not
+ * answer as the content was started */
+enum config_missed_kind
+{
+   CONFIG_MISSED_OVERRIDES = 0,
+   CONFIG_MISSED_REMAPS,
+   CONFIG_MISSED_SCREENS,
+   CONFIG_MISSED_OPTIONS,
+   CONFIG_MISSED_PRESETS,
+   CONFIG_MISSED_KINDS
+};
+
+/* Whether the one at @path is not to be written over: what is in it is not
+ * among the settings in use. */
+bool config_file_is_missed(const char *path);
+
+void config_missed_add(enum config_missed_kind kind, const char *path);
+
+/* Before those of @kind are looked for again */
+void config_missed_clear(enum config_missed_kind kind);
+
+/* path_presence_soon() for one of them, which is missed when that is not
+ * known */
+int config_missed_presence(enum config_missed_kind kind, const char *path);
+
+/* Whether any of @kind are missed, which it says on the screen */
+bool config_missed_notify(enum config_missed_kind kind,
+      enum msg_hash_enums label);
+
 enum override_type
 {
    OVERRIDE_NONE = 0,
@@ -1971,11 +2000,6 @@ unsigned config_keychain_reapply(void);
  **/
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path);
-
-/* Whether the override, remap or screen settings file at @path is not to
- * be written over: its share did not answer as the content was started, so
- * what is in it is not among the settings in use. */
-bool config_file_is_missed(const char *path);
 
 /* Replaces currently loaded configuration file with
  * another one. Will load a dummy core to flush state
