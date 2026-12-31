@@ -81,6 +81,7 @@
 #ifdef HAVE_CHEEVOS
 #include "../../cheevos/cheevos_menu.h"
 #include <compat/strl.h>
+#include <compat/strcasestr.h>
 #endif
 
 /* Without threads the theme producer and consumer run serially. */
@@ -13000,6 +13001,13 @@ static int ozone_menu_entry_action(
       if (action == MENU_ACTION_CANCEL && !ozone->home.active
             && !ozone->home.classic && ozone_home_root(ozone))
          return 0;
+      if (action == MENU_ACTION_SEARCH && ozone->home.active
+            && ozone->home.grid && !ozone->home.browser.lists && ozone_home_root(ozone))
+      {
+         if (!settings->bools.menu_disable_search_button && !ozone->home.browser.popup)
+            ozone_grid_search(&ozone->home.browser);
+         return 0;
+      }
       if (ozone->home.active && ozone_home_root(ozone)
             && action != MENU_ACTION_NOOP && action != MENU_ACTION_SEARCH && action != MENU_ACTION_RESUME)
          return ozone_home_input(ozone, action, settings);

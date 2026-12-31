@@ -63,6 +63,7 @@ typedef struct ozone_grid
    int scroll_rows, drag_pixels, offset;
    float position, destination, velocity;
    retro_time_t scroll_time, sample_time;
+   char query[256];
    bool lists, dirty, reading, tracking, scrolling, pending_favorites;
 } ozone_grid_t;
 

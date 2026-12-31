@@ -3665,6 +3665,21 @@ static void check_home_playlist_selection(ozone_handle_t *ozone)
       CHECK(order && order[0] == 0 && order[1] == 2 && order[2] == 1,
             "explicit descending order overrides the merged default");
       b->sort = 0;
+      strlcpy(b->query, "sOuLs", sizeof(b->query));
+      ozone_grid_rebuild(h, view);
+      CHECK(b->matches == 1 && ((unsigned*)b->order)[0] == 2,
+            "search matches displayed titles and keeps the original index");
+      strlcpy(b->query, "halo", sizeof(b->query));
+      ozone_grid_rebuild(h, view);
+      CHECK(b->matches == 1 && ((unsigned*)b->order)[0] == 0,
+            "search falls back to filenames");
+      strlcpy(b->query, "absent", sizeof(b->query));
+      ozone_grid_rebuild(h, view);
+      CHECK(b->order && !b->matches, "empty search results stay empty");
+      ozone_grid_back(h);
+      CHECK(!*b->query && b->dirty && b->selected == 2,
+            "Back clears search and keeps selected playlists");
+      ozone_grid_rebuild(h, view);
       playlist_free(view);
    }
    ozone_grid_input(ozone, MENU_ACTION_OK);

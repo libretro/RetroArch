@@ -358,7 +358,7 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
    } while (ozone_catalog_budget(&deadline));
    return c->view;
 finish:
-   h->browser.dirty = ozone_grid_effective_sort(&h->browser) != 0;
+   h->browser.dirty = *h->browser.query || ozone_grid_effective_sort(&h->browser) != 0;
    ozone_home_catalog_stop(c);
    return c->view;
 }
@@ -1373,7 +1373,9 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          pl = ozone_home_catalog_step(ozone, settings, pl);
          if (h->catalog && h->catalog->view && !b->lists && before != playlist_size(pl))
          {
-            if (h->count < h->page_size + 2 * h->columns)
+            if (*b->query)
+               b->dirty = true;
+            else if (h->count < h->page_size + 2 * h->columns)
                initial = true;
             else
                h->total = (unsigned)playlist_size(pl);
@@ -2566,7 +2568,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
    uint32_t normal = ozone->theme->text_rgba;
    uint32_t selected = ozone->theme->text_selected_rgba;
    unsigned i;
-   char buf[NAME_MAX_LENGTH];
+   char buf[NAME_MAX_LENGTH + 16];
    float ring[16], panel[16], rule[16];
    bool clip_sources = b->source_w && b->source_offset && disp->dispctx &&
          disp->dispctx->scissor_begin && disp->dispctx->scissor_end;
@@ -2741,6 +2743,11 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
          if (!string_is_empty(name))
             filter = name;
       }
+      if (*b->query)
+      {
+         snprintf(buf, sizeof(buf), "%s (%u)", b->query, b->matches);
+         filter = buf;
+      }
       gfx_display_blend_begin(disp->dispctx, userdata);
       for (i = 0; i < 2; i++)
       {
@@ -2749,7 +2756,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
                      ? MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE_DEFAULT
                      : ozone_grid_sorts[b->sort]);
          bool focused = b->focus == OZ_GRID_FILTER + i || b->popup == OZ_GRID_FILTER + i;
-         bool active = i ? b->sort != 0 : b->filter != 0;
+         bool active = i ? b->sort != 0 : b->filter != 0 || *b->query;
          int icon = MAX(1, MIN((h->top - b->tab_y) / 2, span / 4));
          int measured = font_driver_get_message_width(ozone->fonts.footer.font,
                value, strlen(value), 1.0f);
@@ -2776,6 +2783,9 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       int height = (int)MIN(6u, n) * b->line + 2 * inset;
       int cx = b->menu_x + b->menu_w - b->line * 3 / 4;
       int radius = MAX(3, b->line / 5);
+      /* Stationary sidebar rows have no scissor pass to flush their
+       * labels. Submit them before the popup covers the sidebar. */
+      font_flush(dims, &ozone->fonts.footer);
       gfx_display_blend_begin(disp->dispctx, userdata);
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, b->menu_x - 1,
             b->menu_y - 1, b->menu_w + 2, height + 2, rule);

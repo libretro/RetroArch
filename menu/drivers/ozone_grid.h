@@ -176,7 +176,7 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
    b->dirty = b->reading = false;
    b->next = b->matches = 0;
    h->page_start = h->tile = 0;
-   if (!count || (!b->filter && !sort))
+   if (!count || (!b->filter && !sort && !*b->query))
       return;
    if (choice && choice->kind == OZ_FILTER_HISTORY && h->catalog
          && h->catalog->view && count > h->catalog->ends[0])
@@ -200,6 +200,9 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
       ozone_grid_row_t *row;
       playlist_get_index(pl, i, &e);
       if (!e)
+         continue;
+      if (*b->query && !compat_strcasestr(!string_is_empty(e->label) ? e->label :
+               e->path ? path_basename(e->path) : "", b->query))
          continue;
       if (choice)
       {
@@ -502,8 +505,40 @@ static void ozone_grid_tab(ozone_home_t *h, bool lists)
    b->focus = b->popup = 0;
 }
 
+static void ozone_grid_search_cb(void *userdata, const char *text)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   ozone_handle_t *ozone = (ozone_handle_t*)menu_st->userdata;
+   if (text && ozone && menu_st->driver_ctx == &menu_ctx_ozone &&
+         ozone->home.grid && !ozone->home.browser.lists)
+   {
+      ozone_grid_t *b = &ozone->home.browser;
+      strlcpy(b->query, text, sizeof(b->query));
+      b->focus = 0;
+      b->dirty = true;
+   }
+   menu_input_dialog_end();
+}
+
+static void ozone_grid_search(ozone_grid_t *b)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH);
+   line.label_setting = "no_setting";
+   line.cb = ozone_grid_search_cb;
+   line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+   line.initial_text = b->query;
+   menu_input_dialog_start(&line);
+}
+
 static void ozone_grid_back(ozone_home_t *h)
 {
+   if (!h->browser.lists && *h->browser.query)
+   {
+      h->browser.query[0] = '\0';
+      h->browser.dirty = true;
+      return;
+   }
    if (h->collection)
    {
       ozone_grid_tab(h, true);
