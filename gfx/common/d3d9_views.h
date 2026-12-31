@@ -133,8 +133,10 @@ static bool D3D9V_FN(views_allowed)(const d3d9_video_t *d3d)
 
 static void D3D9V_FN(views_publish)(d3d9_video_t *d3d)
 {
+   bool allowed = D3D9V_FN(views_allowed)(d3d);
    retro_atomic_store_release_int(&d3d->views.allowed,
-         D3D9V_FN(views_allowed)(d3d) ? 1 : 0);
+         allowed ? 1 : 0);
+   video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
 }
 
 /* Whether a refresh without a frame, of @dims, draws the stock chain's

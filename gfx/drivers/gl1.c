@@ -2739,8 +2739,10 @@ static bool gl1_views_allowed(const gl1_t *gl1)
 
 static void gl1_views_publish(gl1_t *gl1)
 {
+   bool allowed = gl1_views_allowed(gl1);
    retro_atomic_store_release_int(&gl1->views.allowed,
-         gl1_views_allowed(gl1) ? 1 : 0);
+         allowed ? 1 : 0);
+   video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
 }
 
 /* Anaglyph and interlaced, the canvas's halves blended into the window:
@@ -2895,9 +2897,9 @@ static void gl1_views_release(gl1_t *gl1)
 /* @tex over the whole viewport at vertex alpha @alpha, or with no @tex
  * black: s and t to @s1 and @t1, with @flip its first row at the top,
  * as a frame's is uploaded, else at the bottom, as a framebuffer's is
- * drawn. @rotate: as the frame is. */
+ * drawn. @rotation: quarter turns CCW. */
 static void gl1_views_quad(gl1_t *gl1, GLuint tex, float s1, float t1,
-      bool flip, bool rotate, float alpha)
+      bool flip, unsigned rotation, float alpha)
 {
    unsigned i;
    static const float vertices[] = {
@@ -2936,8 +2938,8 @@ static void gl1_views_quad(gl1_t *gl1, GLuint tex, float s1, float t1,
    glMatrixMode(GL_MODELVIEW);
    glPushMatrix();
    glLoadIdentity();
-   if (rotate && gl1->rotation)
-      glRotatef(gl1->rotation, 0.0f, 0.0f, 1.0f);
+   if (rotation & 3u)
+      glRotatef((float)((rotation & 3u) * 90u), 0.0f, 0.0f, 1.0f);
 
    glEnableClientState(GL_COLOR_ARRAY);
    glEnableClientState(GL_VERTEX_ARRAY);
@@ -2987,7 +2989,9 @@ static void gl1_views_draw_direct(gl1_t *gl1,
    glEnable(GL_SCISSOR_TEST);
    glScissor(sc[0], sc[1], sc[2], sc[3]);
    gl1_views_quad(gl1, gl1->views.tex[view], (float)v->width / pot_w,
-         (float)v->height / pot_h, true, true, gl1->views.alpha);
+         (float)v->height / pot_h, true,
+         ((gl1->rotation / 90u) + d->video_info->views_layout.turn) & 3u,
+         gl1->views.alpha);
    glDisable(GL_SCISSOR_TEST);
 }
 
@@ -3020,7 +3024,7 @@ static void gl1_views_fill(gl1_t *gl1, const struct gl1_views_draw *d,
    else
    {
       glViewport(sc[0], sc[1], sc[2], sc[3]);
-      gl1_views_quad(gl1, 0, 1.0f, 1.0f, false, false, gl1->views.alpha);
+      gl1_views_quad(gl1, 0, 1.0f, 1.0f, false, 0, gl1->views.alpha);
    }
    glDisable(GL_SCISSOR_TEST);
 }
@@ -3158,7 +3162,7 @@ static void gl1_views_render(gl1_t *gl1, const video_frame_info_t *video_info,
       if (gl1->views.loc_height >= 0)
          gl1->scrgb.Uniform1f(gl1->views.loc_height,
                (float)VIDEO_SCALE_H(layout->canvas_dims));
-      gl1_views_quad(gl1, gl1->views.canvas.tex, 1.0f, 1.0f, false, false,
+      gl1_views_quad(gl1, gl1->views.canvas.tex, 1.0f, 1.0f, false, 0,
             1.0f);
       gl1->scrgb.UseProgram(0);
    }
@@ -3214,7 +3218,7 @@ static void gl1_views_ui_end(gl1_t *gl1, video_frame_info_t *video_info)
       gl1_views_gl_rect(&layout->areas[a], VIDEO_SCALE_H(video_info->dims),
             vp);
       glViewport(vp[0], vp[1], vp[2], vp[3]);
-      gl1_views_quad(gl1, gl1->views.ui.tex, 1.0f, 1.0f, false, false,
+      gl1_views_quad(gl1, gl1->views.ui.tex, 1.0f, 1.0f, false, 0,
             1.0f);
    }
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
