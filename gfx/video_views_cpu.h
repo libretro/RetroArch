@@ -188,34 +188,45 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
 }
 
 /* The scale a driver whose display hardware scales a surface to the
- * screen composes the views at: the most any drawn placement shrinks its
- * view by, so that no view is drawn larger than it is and the hardware
- * does the enlarging; at most 1, and 1 for interlaced, whose rows are the
+ * screen composes the views at, with each view drawn turned by @rot
+ * quarter turns CCW: the most any drawn placement shrinks its view by,
+ * so that no view is drawn larger than it is and the hardware does the
+ * enlarging; at most 1, and 1 for interlaced, whose rows are the
  * screen's, or with nothing drawn. */
-static INLINE float video_views_cpu_scale(const video_views_map_t *map,
-      const video_views_layout_t *layout)
+static INLINE float video_views_cpu_scale_rot(const video_views_map_t *map,
+      const video_views_layout_t *layout, unsigned rot)
 {
    unsigned i;
    float scale = 0.0f;
+   bool odd    = (rot & 1u) != 0;
    if (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED)
       return 1.0f;
    for (i = 0; i < layout->num_placements; i++)
    {
       const video_views_placement_t *p  = &layout->placements[i];
       const struct retro_video_view *v = &map->views[p->view];
+      unsigned vw, vh;
       float sw, sh;
       if (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
          continue;
+      vw = odd ? v->height : v->width;
+      vh = odd ? v->width  : v->height;
       sw = VIDEO_SCALE_W(p->dst.dims)
-         ? (float)v->width  / VIDEO_SCALE_W(p->dst.dims) : 1.0f;
+         ? (float)vw / VIDEO_SCALE_W(p->dst.dims) : 1.0f;
       sh = VIDEO_SCALE_H(p->dst.dims)
-         ? (float)v->height / VIDEO_SCALE_H(p->dst.dims) : 1.0f;
+         ? (float)vh / VIDEO_SCALE_H(p->dst.dims) : 1.0f;
       if (sw > scale)
          scale = sw;
       if (sh > scale)
          scale = sh;
    }
    return (scale <= 0.0f || scale > 1.0f) ? 1.0f : scale;
+}
+
+static INLINE float video_views_cpu_scale(const video_views_map_t *map,
+      const video_views_layout_t *layout)
+{
+   return video_views_cpu_scale_rot(map, layout, layout->turn);
 }
 
 /* @dims scaled by @scale, at least 1x1 */

@@ -51,6 +51,7 @@ static video_driver_state_t video_st;
 video_driver_state_t *video_state_get_ptr(void) { return &video_st; }
 void video_driver_cached_frame_retire(void) { }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
 void video_driver_display_type_set(enum rarch_display_type t) { (void)t; }
 static settings_t settings;
 settings_t *config_get_ptr(void) { return &settings; }

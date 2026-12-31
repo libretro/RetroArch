@@ -49,6 +49,7 @@ typedef struct
       SDL_Surface *canvas;
       SDL_Surface *ui;
       video_views_target_t ui_target;
+      struct { unsigned rot; } cpu;
       unsigned frame_dims;
    } views;
    struct { bool active; SDL_Surface *frame; } menu;
@@ -77,6 +78,7 @@ static void sdl_vv_draw_placements(sdl_video_t *vid,
 }
 /* The anaglyph and interlaced blend into the window: not under test */
 #define video_views_blend_xrgb8888(c, cs, o, os, d, m) ((void)0)
+static unsigned video_driver_get_rotation_snapshot(void) { return 0; }
 
 #include "views_clear.inc"
 

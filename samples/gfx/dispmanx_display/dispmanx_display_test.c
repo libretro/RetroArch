@@ -81,6 +81,7 @@ settings_t *config_get_ptr(void) { return &settings; }
 bool video_driver_thread_wrapper_active(void) { return false; }
 void video_driver_display_type_set(enum rarch_display_type t) { (void)t; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
 
 /* The frontend's layout, as a test sets it: the whole screen when no
  * place is set */

@@ -735,6 +735,7 @@ static void *gx_init(const video_info_t *video)
    /* Read before the first frame */
    retro_atomic_store_release_int(&gx->views_fallback,
          gx_views_whole(settings->uints.video_stereo_mode) ? 1 : 0);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    return gx;
 }
 
@@ -1640,6 +1641,8 @@ static void gx_views_draw(gx_video_t *gx, const video_frame_info_t *info,
    float th = (float)VIDEO_SCALE_H(frame_dims);
    const video_views_layout_t *layout = &info->views_layout;
 
+   /* GX_PNMTX1 is unrotated; turn each view's UVs by orientation + layout turn */
+   GX_SetCurrentMtx(GX_PNMTX1);
    GX_SetVtxDesc(GX_VA_POS,  GX_DIRECT);
    GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
@@ -1651,6 +1654,8 @@ static void gx_views_draw(gx_video_t *gx, const video_frame_info_t *info,
       float v0 = (float)rv->y / th;
       float u1 = (float)(rv->x + rv->width)  / tw;
       float v1 = (float)(rv->y + rv->height) / th;
+      float cu[4], cv[4], u[4], v[4];
+      unsigned c_idx, eff_rot;
       u8 a     = (u8)VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags);
       u8 c     = (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK) ? 0 : 255;
       if (!c)
@@ -1660,24 +1665,33 @@ static void gx_views_draw(gx_video_t *gx, const video_frame_info_t *info,
          /* A blank inset: black over its base, the colour alone */
          GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
       }
+      cu[0]   = u0; cu[1] = u1; cu[2] = u1; cu[3] = u0;
+      cv[0]   = v0; cv[1] = v0; cv[2] = v1; cv[3] = v1;
+      eff_rot = (gx->orientation + layout->turn) & 3u;
+      for (c_idx = 0; c_idx < 4; c_idx++)
+      {
+         u[c_idx] = cu[(c_idx + eff_rot) & 3u];
+         v[c_idx] = cv[(c_idx + eff_rot) & 3u];
+      }
       gx_views_viewport(gx, &p->dst);
       GX_Begin(GX_TRIANGLESTRIP, GX_VTXFMT0, 4);
       GX_Position3f32(-1,  1, -0.5);
       GX_Color4u8(c, c, c, a);
-      GX_TexCoord2f32(u0, v0);
+      GX_TexCoord2f32(u[0], v[0]);
       GX_Position3f32( 1,  1, -0.5);
       GX_Color4u8(c, c, c, a);
-      GX_TexCoord2f32(u1, v0);
+      GX_TexCoord2f32(u[1], v[1]);
       GX_Position3f32(-1, -1, -0.5);
       GX_Color4u8(c, c, c, a);
-      GX_TexCoord2f32(u0, v1);
+      GX_TexCoord2f32(u[3], v[3]);
       GX_Position3f32( 1, -1, -0.5);
       GX_Color4u8(c, c, c, a);
-      GX_TexCoord2f32(u1, v1);
+      GX_TexCoord2f32(u[2], v[2]);
       GX_End();
       if (!c)
          GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
    }
+   GX_SetCurrentMtx(GX_PNMTX0);
    GX_SetVtxDesc(GX_VA_POS,  GX_INDEX8);
    GX_SetVtxDesc(GX_VA_TEX0, GX_INDEX8);
    GX_SetVtxDesc(GX_VA_CLR0, GX_INDEX8);

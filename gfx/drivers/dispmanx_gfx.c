@@ -1405,6 +1405,7 @@ static void *dispmanx_init(const video_info_t *video)
    video_driver_display_type_set(RARCH_DISPLAY_VIDEOCORE);
    /* What views are laid out on */
    video_driver_set_output_dims(_dispvars->disp_dims);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 
    return _dispvars;
 }
@@ -1431,7 +1432,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
       const video_frame_info_t *info)
 {
    float scale;
-   unsigned cdims;
+   unsigned cdims, rot;
    unsigned cpitch;
    const video_views_layout_t *layout;
    bool views = info && frame && info->views.num_views
@@ -1451,7 +1452,8 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
    }
 
    layout = &info->views_layout;
-   scale  = video_views_cpu_scale(&info->views, layout);
+   rot    = (_dispvars->rotation + layout->turn) & 3u;
+   scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
    cdims  = video_views_cpu_dims(info->dims, scale);
    cpitch = dispmanx_pitch(VIDEO_SCALE_W(cdims), 4);
    if (!_dispvars->views_surface || _dispvars->views_dims != cdims)
@@ -1493,7 +1495,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
    }
 
    /* Each view turned in its own place, as the layout laid them out */
-   _dispvars->views_cpu.rot = _dispvars->rotation;
+   _dispvars->views_cpu.rot = rot;
    video_views_cpu_compose(&_dispvars->views_cpu, &info->views, layout,
          frame, pitch,
          _dispvars->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,

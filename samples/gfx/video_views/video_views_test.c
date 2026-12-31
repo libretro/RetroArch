@@ -3140,6 +3140,125 @@ static void test_cpu_scale_none(void)
          == VIDEO_SCALE_PACK(1600, 960));
 }
 
+/* Odd-rotated non-square view picks the 1:1 composed scale, not the
+ * unswapped source axis. */
+static void test_views_cpu_odd_rot_scale(void)
+{
+   unsigned x, y;
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_cpu_t cpu;
+   static uint32_t frame[320 * 240];
+   static uint32_t out[240 * 320];
+   float scale;
+   unsigned dims;
+   bool ok = true;
+
+   memset(&cpu, 0, sizeof(cpu));
+   memset(&map, 0, sizeof(map));
+   map.num_views      = 1;
+   map.num_screens    = 1;
+   map.views[0].width  = 320;
+   map.views[0].height = 240;
+   map.views[0].screen = 0;
+
+   for (y = 0; y < 240; y++)
+      for (x = 0; x < 320; x++)
+         frame[y * 320 + x] = (y << 12) | (x << 1);
+
+   memset(&p, 0, sizeof(p));
+   p.map             = &map;
+   p.dims            = VIDEO_SCALE_PACK(480, 640);
+   p.stereo_mode     = VIDEO_STEREO_MODE_2D;
+   p.layout_rotation = 1;
+   video_views_layout(&p, &l);
+   CHECK(l.turn == 1);
+   CHECK(l.num_placements == 1);
+   CHECK(l.placements[0].dst.dims == VIDEO_SCALE_PACK(480, 640));
+
+   scale = video_views_cpu_scale(&map, &l);
+   CHECK(scale == 0.5f);
+   dims  = video_views_cpu_dims(p.dims, scale);
+   CHECK(dims == VIDEO_SCALE_PACK(240, 320));
+
+   cpu.rot = l.turn;
+   memset(out, 0, sizeof(out));
+   if (dims == VIDEO_SCALE_PACK(240, 320))
+   {
+      video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240,
+            NULL);
+      for (y = 0; y < 320; y++)
+         for (x = 0; x < 240; x++)
+            if ((out[y * 240 + x] & 0xffffff)
+                  != (frame[x * 320 + (319 - y)] & 0xffffff))
+               ok = false;
+      CHECK(ok);
+   }
+
+   /* Base rotation without layout turn, and net-0 cancellation */
+   p.dims            = VIDEO_SCALE_PACK(480, 640);
+   p.rotation        = 1;
+   p.layout_rotation = 0;
+   video_views_layout(&p, &l);
+   CHECK(l.turn == 0);
+   scale = video_views_cpu_scale_rot(&map, &l, 1);
+   CHECK(scale == 0.5f);
+   dims  = video_views_cpu_dims(p.dims, scale);
+   CHECK(dims == VIDEO_SCALE_PACK(240, 320));
+   cpu.rot = 1;
+   memset(out, 0, sizeof(out));
+   ok = true;
+   if (dims == VIDEO_SCALE_PACK(240, 320))
+   {
+      video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240,
+            NULL);
+      for (y = 0; y < 320; y++)
+         for (x = 0; x < 240; x++)
+            if ((out[y * 240 + x] & 0xffffff)
+                  != (frame[x * 320 + (319 - y)] & 0xffffff))
+               ok = false;
+      CHECK(ok);
+   }
+
+   p.dims            = VIDEO_SCALE_PACK(640, 480);
+   p.rotation        = 1;
+   p.layout_rotation = 3;
+   video_views_layout(&p, &l);
+   CHECK(l.turn == 3);
+   scale = video_views_cpu_scale_rot(&map, &l, (1 + l.turn) & 3u);
+   CHECK(scale == 0.5f);
+   dims  = video_views_cpu_dims(p.dims, scale);
+   CHECK(dims == VIDEO_SCALE_PACK(320, 240));
+   cpu.rot = (1 + l.turn) & 3u;
+   memset(out, 0, sizeof(out));
+   ok = true;
+   if (dims == VIDEO_SCALE_PACK(320, 240))
+   {
+      video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 320,
+            NULL);
+      for (y = 0; y < 240; y++)
+         for (x = 0; x < 320; x++)
+            if ((out[y * 320 + x] & 0xffffff)
+                  != (frame[y * 320 + x] & 0xffffff))
+               ok = false;
+      CHECK(ok);
+   }
+
+   p.rotation        = 0;
+   p.layout_rotation = 1;
+   p.dims            = VIDEO_SCALE_PACK(240, 320);
+   video_views_layout(&p, &l);
+   scale  = video_views_cpu_scale(&map, &l);
+   CHECK(scale == 1.0f);
+   dims   = video_views_cpu_dims(p.dims, scale);
+   CHECK(dims == VIDEO_SCALE_PACK(240, 320));
+   video_views_cpu_free(&cpu);
+}
+
 /* The CPU drivers' blend of a canvas's halves. */
 static void test_blend(void)
 {
@@ -11827,6 +11946,7 @@ int main(void)
    test_cpu_compose_over();
    test_layout_copy();
    test_cpu_scale_none();
+   test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();
    test_layout_screens();

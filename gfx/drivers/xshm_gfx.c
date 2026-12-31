@@ -565,7 +565,8 @@ static void xshm_views_render(xshm_t *xshm,
       unsigned pitch)
 {
    /* Each view turned in its own place, as the layout laid them out */
-   xshm->cpu.rot = video_driver_get_rotation_snapshot();
+   xshm->cpu.rot = (video_driver_get_rotation_snapshot()
+         + video_info->views_layout.turn) & 3u;
    video_views_cpu_compose(&xshm->cpu, &video_info->views,
          &video_info->views_layout, frame, pitch, xshm->fmt,
          xshm->smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT, 1.0f,
@@ -685,6 +686,7 @@ static void *xshm_init(const video_info_t *video)
     * one that goes with an X11 window */
    input_driver_video_window(INPUT_WINDOW_X11, NULL);
    x11_fullscreen_window_made(dims, video->fullscreen, false);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 
    return xshm;
 

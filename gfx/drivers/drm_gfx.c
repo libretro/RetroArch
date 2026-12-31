@@ -2382,6 +2382,7 @@ static void *drm_init(const video_info_t *video)
          drm.current_mode->vdisplay);
    /* What views are laid out on */
    video_driver_set_output_dims(_drmvars->kms_dims);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 
    return _drmvars;
 }
@@ -2394,7 +2395,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
       unsigned dims, unsigned pitch, const video_frame_info_t *info)
 {
    float scale;
-   unsigned cdims;
+   unsigned cdims, rot;
    struct drm_page *page;
    const video_views_layout_t *layout;
    bool views = info && frame && info->views.num_views
@@ -2415,7 +2416,8 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    }
 
    layout = &info->views_layout;
-   scale  = video_views_cpu_scale(&info->views, layout);
+   rot    = (v->rotation + layout->turn) & 3u;
+   scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
    cdims  = video_views_cpu_dims(info->dims, scale);
    if (!v->views_surface || v->views_surface->src_dims != cdims)
    {
@@ -2459,7 +2461,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    page = &v->views_surface->pages[v->views_surface->flip_page];
    /* Each view turned in its own place, as the layout laid them out:
     * the views surface itself is never turned */
-   v->views_cpu.rot = v->rotation & 3;
+   v->views_cpu.rot = rot;
    video_views_cpu_compose(&v->views_cpu, &info->views, layout, frame,
          pitch, v->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
