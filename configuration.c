@@ -516,8 +516,11 @@ const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
 
 #if defined(HAVE_METAL)
 #if defined(HAVE_VULKAN)
-/* Default to Vulkan/MoltenVK when available */
+#if defined(__APPLE__)
+static const enum video_driver_enum VIDEO_DEFAULT_DRIVER = VIDEO_METAL;
+#else
 static const enum video_driver_enum VIDEO_DEFAULT_DRIVER = VIDEO_VULKAN;
+#endif
 #else
 /* iOS supports both the OpenGL and Metal video drivers; default to OpenGL since Metal support is preliminary */
 #if defined(HAVE_COCOATOUCH) && defined(HAVE_OPENGL)
