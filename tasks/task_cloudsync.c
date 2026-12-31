@@ -3688,7 +3688,9 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
       if (rec->version.md5[0])
       {
          strlcpy(hash, rec->version.md5, sizeof(hash));
-         filestream_close(rec->file);
+         /* The last of it may not have been written */
+         if (filestream_close(rec->file) != 0)
+            hash[0] = '\0';
          task_cloud_sync_fetched_hashed(sync_state, rec, hash);
          continue;
       }

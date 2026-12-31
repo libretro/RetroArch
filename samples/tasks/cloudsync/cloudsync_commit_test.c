@@ -6456,6 +6456,31 @@ static void lost_backup_lane(void)
    afresh();
 }
 
+/* A download is not whole where the last of it could not be written, by
+ * its driver's hash or not */
+static void unfinished_download_lane(void)
+{
+   static const struct entry a_new[]    = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct stored hashed[]  = {
+      { "saves/a.srm", "ne", NULL, false, NEW }, { NULL, NULL } };
+   char path[160];
+   int  i;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (i = 0; i < 2; i++)
+   {
+      afresh();
+      put("a.srm", "one");
+      served       = hashed;
+      destructive  = i != 0;
+      no_close     = ".rafetching";
+      WANT(a_new, a_one, true);
+      diff("a download that its close cut short", a_new, a_one, 0);
+      no_close     = NULL;
+      CHECK(holds(path, "one") && !drop_backups() && !count_beside());
+   }
+   afresh();
+}
+
 /* One question that had no answer about the place of a file that is new
  * here is no conflict */
 static void silent_new_file_lane(void)
@@ -6802,6 +6827,7 @@ int main(void)
    list_lanes();
    silent_fetch_lanes();
    lost_backup_lane();
+   unfinished_download_lane();
    silent_new_file_lane();
    silent_records_lanes();
    empty_root_lane();
