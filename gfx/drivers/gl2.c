@@ -866,7 +866,8 @@ static void gfx_display_gl2_draw(gfx_display_ctx_draw_t *draw,
          && coords.vertices == 4 && draw->texture
          && gl_planar_render(&gl->planar, (unsigned)draw->texture,
             coords.vertex, coords.tex_coord, coords.color,
-            draw->matrix_data ? (const float*)draw->matrix_data : gl->mvp_no_rot.data))
+            draw->matrix_data ? (const float*)draw->matrix_data : gl->mvp_no_rot.data,
+            NULL))
       return;
 #endif
 
@@ -12390,7 +12391,8 @@ static enum video_texture_update gl2_update_texture_internal(gl2_t *gl,
    int lent           = -1;
 #endif
 #ifdef HAVE_GL_PLANAR
-   if (gl && ti->planar && gl_planar_update_deferred(&gl->planar, (unsigned)id, ti))
+   if (gl && ti->planar && gl_planar_update_deferred(&gl->planar,
+            (unsigned)id, ti, true))
    {
       gl2_media_texture_changed(gl, id, true);
       return VIDEO_TEXTURE_UPDATE_DONE;

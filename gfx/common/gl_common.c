@@ -1511,9 +1511,10 @@ static void gl_planar_plane(GLenum fmt, unsigned bpp, unsigned w,
 
 /* Upload @ti when supplied, then convert the resident planes into @target.
  * A zero target uploads only; NULL @ti materializes an earlier upload.
- * Restore the driver state, including the upload-only case. */
+ * Restore the driver state, unless !@ask of an upload alone (see
+ * gl_planar_update_deferred()). */
 static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
-      const struct texture_image *ti, GLuint target)
+      const struct texture_image *ti, GLuint target, bool ask)
 {
    const struct texture_planar *tp = ti ? ti->planar : NULL;
    bool core   = (p->flags & GL_PLANAR_CORE) != 0;
@@ -1530,8 +1531,8 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
 #ifdef GL_PLANAR_HAVE_UNPACK_BUFFER
    GLint unpack = 0;
 #endif
-   GLint bound[3], vp[4];
-   GLboolean blend, scissor, depth, cull, stencil;
+   GLint bound[3] = {0}, vp[4];
+   GLboolean blend = 0, scissor = 0, depth = 0, cull = 0, stencil = 0;
    float size[4], coef[8], k[6];
    bool interleaved, swap;
    unsigned i;
@@ -1573,34 +1574,43 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
       c0          = NULL;
    }
 
-   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
-   glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
-   glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-   glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
-   if (GL_PLANAR_ROW_LENGTH)
-      glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
-   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &abuf);
-   glGetIntegerv(GL_VIEWPORT, vp);
+   /* An upload alone draws nothing: what a draw changes is not asked for */
+   if (target)
+   {
+      glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+      glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+      glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &abuf);
+      glGetIntegerv(GL_VIEWPORT, vp);
 #ifdef GL_PLANAR_HAVE_VAO
-   if (core)
-      glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+      if (core)
+         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
 #endif
+      blend   = glIsEnabled(GL_BLEND);
+      scissor = glIsEnabled(GL_SCISSOR_TEST);
+      depth   = glIsEnabled(GL_DEPTH_TEST);
+      cull    = glIsEnabled(GL_CULL_FACE);
+      stencil = glIsEnabled(GL_STENCIL_TEST);
+   }
+   if (ask)
+      glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+   if (ti && ask)
+   {
+      glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+      if (GL_PLANAR_ROW_LENGTH)
+         glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
+   }
 #ifdef GL_PLANAR_HAVE_UNPACK_BUFFER
    /* A lent texture's buffer may be bound: the planes are host memory */
-   glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
-   if (unpack)
+   if (ti && ask)
+      glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
+   if (unpack || !ask)
       glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 #endif
-   for (i = 0; i < 3; i++)
+   for (i = 0; ask && i < 3; i++)
    {
       glActiveTexture(GL_TEXTURE0 + i);
       glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound[i]);
    }
-   blend   = glIsEnabled(GL_BLEND);
-   scissor = glIsEnabled(GL_SCISSOR_TEST);
-   depth   = glIsEnabled(GL_DEPTH_TEST);
-   cull    = glIsEnabled(GL_CULL_FACE);
-   stencil = glIsEnabled(GL_STENCIL_TEST);
 
    size[0] = (float)t->w; size[1] = (float)t->h;
    size[2] = (float)cw; size[3] = (float)ch;
@@ -1677,36 +1687,43 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
 
 restore:
    /* The driver's state as it was */
+   if (target)
+   {
 #ifdef GL_PLANAR_HAVE_VAO
-   if (core)
-      glBindVertexArray((GLuint)vao);
-   else
+      if (core)
+         glBindVertexArray((GLuint)vao);
+      else
 #endif
-   if (target && !attr_on)
-      glDisableVertexAttribArray(GL_PLANAR_ATTR);
-   glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
-   glUseProgram((GLuint)prog);
-   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
-   glViewport(vp[0], vp[1], vp[2], vp[3]);
-   if (blend)
-      glEnable(GL_BLEND);
-   if (scissor)
-      glEnable(GL_SCISSOR_TEST);
-   if (depth)
-      glEnable(GL_DEPTH_TEST);
-   if (cull)
-      glEnable(GL_CULL_FACE);
-   if (stencil)
-      glEnable(GL_STENCIL_TEST);
+      if (!attr_on)
+         glDisableVertexAttribArray(GL_PLANAR_ATTR);
+      glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
+      glUseProgram((GLuint)prog);
+      glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+      glViewport(vp[0], vp[1], vp[2], vp[3]);
+      if (blend)
+         glEnable(GL_BLEND);
+      if (scissor)
+         glEnable(GL_SCISSOR_TEST);
+      if (depth)
+         glEnable(GL_DEPTH_TEST);
+      if (cull)
+         glEnable(GL_CULL_FACE);
+      if (stencil)
+         glEnable(GL_STENCIL_TEST);
+   }
    for (i = 0; i < 3; i++)
    {
       glActiveTexture(GL_TEXTURE0 + i);
       glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
    }
-   glActiveTexture((GLenum)active);
-   glPixelStorei(GL_UNPACK_ALIGNMENT, align);
-   if (GL_PLANAR_ROW_LENGTH)
-      glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+   if (ask)
+      glActiveTexture((GLenum)active);
+   if (ti)
+   {
+      glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+      if (GL_PLANAR_ROW_LENGTH)
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+   }
 #ifdef GL_PLANAR_HAVE_UNPACK_BUFFER
    if (unpack)
       glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpack);
@@ -1811,7 +1828,7 @@ static unsigned gl_planar_load_internal(gl_planar_t *p, const struct texture_ima
    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
    glActiveTexture((GLenum)active);
 
-   if (!ok || !t->tex || !gl_planar_draw(p, t, ti, deferred ? 0 : t->tex))
+   if (!ok || !t->tex || !gl_planar_draw(p, t, ti, deferred ? 0 : t->tex, true))
    {
       if (t->tex)
          glDeleteTextures(1, &t->tex);
@@ -1846,7 +1863,7 @@ bool gl_planar_convert_packed(gl_planar_t *p, unsigned source, unsigned target,
    memcpy(borrowed.coef, k, sizeof(k));
    borrowed.coef[6] = pixfmt == IMAGE_PIXFMT_YUV10_FP16 ? 3.0f : 2.0f;
    borrowed.coef[7] = (yuv & IMAGE_YUV_FLAG_FULL_RANGE) ? 1.0f : 0.0f;
-   return gl_planar_draw(p, &borrowed, NULL, target);
+   return gl_planar_draw(p, &borrowed, NULL, target, true);
 #endif
 }
 
@@ -1859,11 +1876,11 @@ unsigned gl_planar_load_deferred(gl_planar_t *p, const struct texture_image *ti,
 { return gl_planar_load_internal(p, ti, linear, core, true); }
 
 bool gl_planar_update_deferred(gl_planar_t *p, unsigned tex,
-      const struct texture_image *ti)
+      const struct texture_image *ti, bool ask)
 {
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    return t && t->deferred && ti
-      && gl_planar_draw(p, t, ti, 0);
+      && gl_planar_draw(p, t, ti, 0, ask);
 }
 
 unsigned gl_planar_prepare_rgb(gl_planar_t *p, unsigned tex)
@@ -1932,7 +1949,7 @@ bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target)
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    if (!t || !t->deferred || !t->materialized || !target) return false;
    if (!t->rgb_dirty && t->target == target) return true;
-   return gl_planar_draw(p, t, NULL, (GLuint)target);
+   return gl_planar_draw(p, t, NULL, (GLuint)target, true);
 }
 
 unsigned gl_planar_resolve(gl_planar_t *p, unsigned tex)
@@ -1949,7 +1966,7 @@ bool gl_planar_update_target(gl_planar_t *p, unsigned tex, unsigned target,
    gl_planar_tex_t *t = gl_planar_find(p, tex);
    if (!t || !ti || !target)
       return false;
-   return gl_planar_draw(p, t, ti, (GLuint)target);
+   return gl_planar_draw(p, t, ti, (GLuint)target, true);
 }
 
 bool gl_planar_update(gl_planar_t *p, unsigned tex,
@@ -2018,10 +2035,12 @@ static bool gl_planar_sample_init(gl_planar_t *p)
 }
 
 bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
-      const float *uv, const float *colour, const float *mvp)
+      const float *uv, const float *colour, const float *mvp,
+      const unsigned *own_vao)
 {
    gl_planar_tex_t *t = gl_planar_find(p, tex);
-   GLint program, active, bound[3], buffer, attr[6] = {0};
+   GLint program = 0, active = 0, bound[3] = {0}, buffer = 0, attr[6] = {0};
+   bool ask;
 #ifdef GL_PLANAR_HAVE_VAO
    GLint vao = 0;
    bool core = (p->flags & GL_PLANAR_CORE) != 0;
@@ -2043,13 +2062,20 @@ bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
    }
    size[0] = (float)t->w; size[1] = (float)t->h;
    size[2] = (float)((t->w+1)/2); size[3] = (float)((t->h+1)/2);
-   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
-   glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buffer);
+   ask = !own_vao || !(p->flags & GL_PLANAR_CORE);
+   if (ask)
+   {
+      glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+      glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+      glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buffer);
+   }
 #ifdef GL_PLANAR_HAVE_VAO
    if (core)
    {
-      glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+      if (ask)
+         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+      else
+         vao = (GLint)*own_vao;
       glBindVertexArray(p->draw_vao);
    }
    else
@@ -2066,7 +2092,8 @@ bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
    for (i = 0; i < 3; i++)
    {
       glActiveTexture(GL_TEXTURE0 + i);
-      glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound[i]);
+      if (ask)
+         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound[i]);
       glBindTexture(GL_TEXTURE_2D, t->plane[i == 2 && t->interleaved ? 1 : i]);
    }
    glUseProgram(p->draw_prog);
@@ -2099,7 +2126,8 @@ bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
       glActiveTexture(GL_TEXTURE0 + i);
       glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
    }
-   glActiveTexture((GLenum)active);
+   if (ask)
+      glActiveTexture((GLenum)active);
    return true;
 }
 

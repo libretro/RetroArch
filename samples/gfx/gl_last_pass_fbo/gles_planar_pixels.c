@@ -14,14 +14,22 @@
 #include <string.h>
 #include <formats/image.h>
 #include <formats/image_yuv_blit.h>
-static unsigned draws;
+static unsigned draws, asks;
 static GLuint program;
 static void counted_draw(GLenum mode, GLint first, GLsizei count)
 { draws++; glDrawArrays(mode,first,count); }
+static void counted_ask(GLenum name, GLint *value)
+{ asks++; glGetIntegerv(name,value); }
+static GLboolean counted_enabled(GLenum name)
+{ asks++; return glIsEnabled(name); }
 #define HAVE_GL_PLANAR 1
 #define glDrawArrays counted_draw
+#define glGetIntegerv counted_ask
+#define glIsEnabled counted_enabled
 #include "planar.inc"
 #undef glDrawArrays
+#undef glGetIntegerv
+#undef glIsEnabled
 static GLuint compile(GLenum stage,const char *source)
 {
    GLuint shader=glCreateShader(stage);GLint ok;

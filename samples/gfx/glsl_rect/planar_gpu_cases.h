@@ -332,7 +332,7 @@ static void test_planar_fusion(unsigned layout,bool smooth,bool hdr,unsigned pas
 #endif
       for(i=0;i<24;i++)y[i]=(uint8_t)(frame*17+i*11);
       planes.yuv=(frame&1?IMAGE_YUV_FLAG_FULL_RANGE:0)|(frame&2?IMAGE_YUV_FLAG_BT709:0);
-      CHECK(gl_planar_update_deferred(&planar,source,&image),"upload next shader input planes");
+      CHECK(gl_planar_update_deferred(&planar,source,&image,true),"upload next shader input planes");
       CHECK(gl_planar_update(&planar,reference,&image),"convert comparison input using the shipping RGB path");
       CHECK(gl_media_shader_draw(&chain,NULL,&gl_glsl_backend,glsl,reference,VIDEO_SCALE_PACK(5,3),0,VIDEO_SCALE_PACK(9,7),frame,NULL,false),"draw original preset from RGB");
       if(hdr)

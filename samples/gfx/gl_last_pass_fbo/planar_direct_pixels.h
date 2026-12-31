@@ -17,11 +17,16 @@ static void run_planar_direct(bool core, unsigned layout, bool linear, GLint for
 #endif
    float tint[16];
    GLuint handle,reference,target,fbo;
+   const unsigned *own=NULL; /* the caller's vertex array, if it says */
+#ifdef GL_PLANAR_HAVE_VAO
+   GLuint vao=0;
+#endif
+   GLboolean blended;
    GLint previous_fbo,prog,binding,active,buffer;
 #ifndef HAVE_OPENGLES
    GLint width;
 #endif
-   unsigned frame,i,before;
+   unsigned frame,i,before,asked;
    memset(&planar,0,sizeof(planar));memset(&planes,0,sizeof(planes));
    memset(&image,0,sizeof(image));
    for(i=0;i<8;i++){u[i]=(uint8_t)(i*31);v[i]=(uint8_t)(255-i*27);}
@@ -45,14 +50,26 @@ static void run_planar_direct(bool core, unsigned layout, bool linear, GLint for
    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
    glViewport(0,0,4,3);glDisable(GL_BLEND);
-   image.width=4;assert(!gl_planar_update_deferred(&planar,handle,&image));image.width=5;
+   image.width=4;assert(!gl_planar_update_deferred(&planar,handle,&image,true));image.width=5;
    for(frame=0;frame<4;frame++)
    {
       for(i=0;i<24;i++)y[i]=(uint8_t)(frame*17+i*11);
       planes.yuv=(frame&1?IMAGE_YUV_FLAG_FULL_RANGE:0)|(frame&2?IMAGE_YUV_FLAG_BT709:0);
       memcpy(tint,white,sizeof(tint));
       if(frame==1)for(i=0;i<4;i++){tint[i*4]=0.75f;tint[i*4+1]=0.5f;tint[i*4+3]=0.5f;}
-      before=draws;assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==before);
+      /* An upload asks for what it changes: three textures, their unit and
+       * how pixels are unpacked. It draws nothing. */
+      glEnable(GL_SCISSOR_TEST);
+      before=draws;asked=asks;assert(gl_planar_update_deferred(&planar,handle,&image,!(frame&1)));assert(draws==before);
+      assert(asks-asked<=((frame&1)?0u:7u));assert(glIsEnabled(GL_SCISSOR_TEST));glDisable(GL_SCISSOR_TEST);
+      if(frame&1)
+      {
+         GLint value;glGetIntegerv(GL_ACTIVE_TEXTURE,&value);assert(value==GL_TEXTURE2);
+         glGetIntegerv(GL_UNPACK_ALIGNMENT,&value);assert(value==4);
+         if(GL_PLANAR_ROW_LENGTH){glGetIntegerv(GL_UNPACK_ROW_LENGTH,&value);assert(!value);}
+         for(i=3;i--;){glActiveTexture(GL_TEXTURE0+i);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&value);assert(!value);}
+      }
       reference=gl_planar_load(&planar,&image,linear,core);assert(reference);
       glUseProgram(program);glUniform1i(glGetUniformLocation(program,"image"),0);
       glUniform1i(glGetUniformLocation(program,"pick"),0);
@@ -70,12 +87,31 @@ static void run_planar_direct(bool core, unsigned layout, bool linear, GLint for
       memset(y,0x11,sizeof(y));
       glGetIntegerv(GL_CURRENT_PROGRAM,&prog);glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
       glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding);glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);
-      before=draws;
+#ifdef GL_PLANAR_HAVE_VAO
+      if(core)glGetIntegerv(GL_VERTEX_ARRAY_BINDING,(GLint*)&vao);
+      own=core&&(frame&1)?&vao:NULL;
+#endif
+      blended=glIsEnabled(GL_BLEND);
+      before=draws;asked=asks;
       tint[5]+=0.25f;
-      assert(!gl_planar_render(&planar,handle,vertex,uv,tint,transform));assert(draws==before);
+      assert(!gl_planar_render(&planar,handle,vertex,uv,tint,transform,own));assert(draws==before);
       tint[5]-=0.25f;
-      assert(gl_planar_render(&planar,handle,vertex,uv,tint,transform));assert(draws==before+1);
-      {GLint value;glGetIntegerv(GL_CURRENT_PROGRAM,&value);assert(value==prog);
+      assert(gl_planar_render(&planar,handle,vertex,uv,tint,transform,own));assert(draws==before+1);
+#ifdef GL_PLANAR_HAVE_VAO
+      if(core){GLint value;glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&value);assert((GLuint)value==vao);}
+#endif
+      assert(glIsEnabled(GL_BLEND)==blended);
+      if(own)
+      {
+         /* Not one question, and what it leaves is what it says */
+         GLint value;assert(asks==asked);
+         glGetIntegerv(GL_CURRENT_PROGRAM,&value);assert(!value);
+         glGetIntegerv(GL_ACTIVE_TEXTURE,&value);assert(value==GL_TEXTURE2);
+         glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&value);assert(!value);
+         for(i=3;i--;){glActiveTexture(GL_TEXTURE0+i);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&value);assert(!value);}
+      }
+      else {GLint value;glGetIntegerv(GL_CURRENT_PROGRAM,&value);assert(value==prog);
        glGetIntegerv(GL_ACTIVE_TEXTURE,&value);assert(value==active);
        glGetIntegerv(GL_TEXTURE_BINDING_2D,&value);assert(value==binding);
        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&value);assert(value==buffer);}
@@ -99,9 +135,9 @@ static void run_planar_direct(bool core, unsigned layout, bool linear, GLint for
    glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&width);assert(width==5);
 #endif
    before=draws;
-   assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==before);
+   assert(gl_planar_update_deferred(&planar,handle,&image,true));assert(draws==before);
    assert(gl_planar_pending(&planar,handle,NULL,NULL));
-   assert(gl_planar_render(&planar,handle,vertex,uv,tint,transform));assert(draws==before+1);
+   assert(gl_planar_render(&planar,handle,vertex,uv,tint,transform,own));assert(draws==before+1);
    assert(gl_planar_resolve(&planar,handle)==handle);assert(draws==before+2);
    assert(!gl_planar_pending(&planar,handle,NULL,NULL));
    assert(gl_planar_update(&planar,handle,&image));

@@ -1662,6 +1662,19 @@ static GLuint gl3_media_resolve(gl3_t *gl, GLuint texture)
    return gl_media_pool_resolve(gl->media_pool, texture);
 }
 
+/* The program the menu's draws lean on, bound by blend_begin and again
+ * after a draw with one of its own */
+static void gl3_menu_program(gl3_t *gl)
+{
+   if (gl->chain.active)
+      gl->chain.shader->use(gl, gl->chain.shader_data,
+            VIDEO_SHADER_STOCK_BLEND, true);
+#ifdef HAVE_SLANG
+   else
+      glUseProgram(gl->pipelines.alpha_blend);
+#endif
+}
+
 static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
       void *data, unsigned video_dims)
 {
@@ -1692,8 +1705,12 @@ static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
          && coords.vertices == 4 && draw->texture
          && gl_planar_render(&gl->planar, (unsigned)draw->texture,
             coords.vertex, coords.tex_coord, coords.color,
-            draw->matrix_data ? (const float*)draw->matrix_data : gl->mvp_no_rot.data))
+            draw->matrix_data ? (const float*)draw->matrix_data : gl->mvp_no_rot.data,
+            &gl->vao))
+   {
+      gl3_menu_program(gl);
       return;
+   }
 #endif
 
 
@@ -1883,13 +1900,7 @@ static void gfx_display_gl3_blend_begin(void *data)
 
    glEnable(GL_BLEND);
    gl3_blend_alpha(gl);
-
-   if (gl->chain.active)
-      gl->chain.shader->use(gl, gl->chain.shader_data, VIDEO_SHADER_STOCK_BLEND, true);
-#ifdef HAVE_SLANG
-   else
-      glUseProgram(gl->pipelines.alpha_blend);
-#endif
+   gl3_menu_program(gl);
 }
 
 static void gfx_display_gl3_blend_end(void *data)
@@ -2051,13 +2062,7 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
 
    if (!blend)
       glDisable(GL_BLEND);
-   /* The draws after this one may lean on the program blend_begin
-    * bound */
-   if (gl->chain.active)
-      gl->chain.shader->use(gl, gl->chain.shader_data,
-            VIDEO_SHADER_STOCK_BLEND, true);
-   else
-      glUseProgram(gl->pipelines.alpha_blend);
+   gl3_menu_program(gl);
    return true;
 }
 static bool gfx_display_gl3_mesh_draw(void *data, unsigned video_dims,
@@ -12144,7 +12149,8 @@ static enum video_texture_update gl3_update_texture_internal(gl3_t *gl,
    int lent           = -1;
    GLuint destination = gl ? gl_media_pool_resolve(gl->media_pool,(GLuint)id) : (GLuint)id;
 #ifdef HAVE_GL_PLANAR
-   if (gl && ti->planar && gl_planar_update_deferred(&gl->planar, (unsigned)id, ti))
+   if (gl && ti->planar && gl_planar_update_deferred(&gl->planar,
+            (unsigned)id, ti, false))
    {
       gl3_media_texture_changed(gl, id, true);
       return VIDEO_TEXTURE_UPDATE_DONE;

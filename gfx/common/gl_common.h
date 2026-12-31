@@ -248,11 +248,15 @@ bool gl_planar_sample_info(gl_planar_t *p, unsigned tex,
       struct gl_planar_sample *sample);
 
 /* Viewer uploads keep the planes and defer RGB storage/conversion until an
- * RGB-only consumer asks for resolve. The context owner makes every call. */
+ * RGB-only consumer asks for resolve. The context owner makes every call.
+ * @ask: an update leaves all as it was. Else nothing is asked of GL, which
+ * its own thread would have to catch up to answer: textures on units 0 to
+ * 2 and the unpack buffer are unbound, unit 2 is active, and rows are
+ * unpacked four bytes aligned and packed tight. */
 unsigned gl_planar_load_deferred(gl_planar_t *p, const struct texture_image *ti,
       bool linear, bool core);
 bool gl_planar_update_deferred(gl_planar_t *p, unsigned tex,
-      const struct texture_image *ti);
+      const struct texture_image *ti, bool ask);
 /* A renderer reserves unreferenced RGB storage before converting a pending
  * upload, then publishes that version. Plane updates never overwrite RGB
  * held by history; ordinary draws keep reading the resident planes. */
@@ -263,9 +267,13 @@ bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target);
 /* Standalone resolve for an owner with exclusive access to the base RGB. */
 unsigned gl_planar_resolve(gl_planar_t *p, unsigned tex);
 /* A four-vertex strip, uniform tint, arbitrary MVP and source UVs. Returns
- * false for non-planar sources so the existing draw can run. */
+ * false for non-planar sources so the existing draw can run.
+ * @vao: the vertex array the caller draws with in a core context. Nothing
+ * is asked of GL then, and no buffer, no program and no texture on units
+ * 0 to 2 is left bound; unit 2 is active. NULL: all is left as it was. */
 bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
-      const float *uv, const float *colour, const float *mvp);
+      const float *uv, const float *colour, const float *mvp,
+      const unsigned *vao);
 
 /* Before @tex is deleted: its planes and framebuffer go. Any texture. */
 void gl_planar_forget(gl_planar_t *p, unsigned tex);

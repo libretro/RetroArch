@@ -15,7 +15,7 @@
 #include <string.h>
 #include <gfx/math/matrix_types.h>
 #include "../../../gfx/video_driver.h"
-static unsigned draws, copies, program, show_previous, previous_index;
+static unsigned draws, asks, copies, program, show_previous, previous_index;
 static bool smooth_mode = true;
 static bool mipmap_mode;
 static void counted_draw(GLenum mode, GLint first, GLsizei count)
@@ -58,13 +58,21 @@ static void legacy_pool_buffer(GLenum target,GLuint buffer)
 #undef glCopyTexSubImage2D
 #include <formats/image.h>
 #include <formats/image_yuv_blit.h>
+static void counted_ask(GLenum name, GLint *value)
+{ asks++; glGetIntegerv(name,value); }
+static GLboolean counted_enabled(GLenum name)
+{ asks++; return glIsEnabled(name); }
 #define HAVE_GL_PLANAR 1
 #define HAVE_GL_NVDEC 1
 #include "../../../gfx/common/video_import_color.h"
 #include "../d3d_p010_import/fp16_reference.h"
 #define glDrawArrays counted_draw
+#define glGetIntegerv counted_ask
+#define glIsEnabled counted_enabled
 #include "planar.inc"
 #undef glDrawArrays
+#undef glGetIntegerv
+#undef glIsEnabled
 static GLuint compile(GLenum type,const char *source)
 {
    GLint ok;GLuint shader=glCreateShader(type);glShaderSource(shader,1,&source,NULL);glCompileShader(shader);
@@ -318,9 +326,9 @@ static void run_planar(bool core, bool interleaved, bool deferred)
          {
             for(i=0;i<12;i++)y[i]=(uint8_t)(frame+skip+i);
             draw_before=draws;
-            assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==draw_before);
+            assert(gl_planar_update_deferred(&planar,handle,&image,true));assert(draws==draw_before);
             assert(gl_planar_pending(&planar,handle,&width,&height)&&width==4&&height==3);
-            assert(gl_planar_render(&planar,handle,vertex,uv,NULL,transform));
+            assert(gl_planar_render(&planar,handle,vertex,uv,NULL,transform,NULL));
             assert(draws==draw_before+1);
             for(i=0;i<12;i++){expected[i*4]=expected[i*4+1]=expected[i*4+2]=(float)y[i]/255;expected[i*4+3]=1;}
             expect(expected);assert((pool?pool->count:0)==count);
@@ -340,7 +348,7 @@ static void run_planar(bool core, bool interleaved, bool deferred)
       if(deferred)
       {
          draw_before=draws;
-         assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==draw_before);
+         assert(gl_planar_update_deferred(&planar,handle,&image,true));assert(draws==draw_before);
          assert(gl_planar_resolve_target(&planar,handle,target));assert(draws==draw_before+1);
          assert(!gl_planar_pending(&planar,handle,NULL,NULL));
          assert(gl_planar_resolve_target(&planar,handle,target));assert(draws==draw_before+1);
