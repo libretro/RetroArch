@@ -18544,12 +18544,16 @@ static void lane_record_game_only(bool full_read_has_ui)
    {
       uint8_t *g0 = buf, *n0 = buf + len, *g1 = buf + 2 * len,
               *n1 = buf + 3 * len;
+      size_t saved_size = video_st->record_gpu_size;
+      /* Metal and GL1 capture only when a GPU recording has a frame size. */
+      video_st->record_gpu_size = len;
       rec_st->enable = true;
       ok             = game_only_read(g0, true) && game_only_read(n0, false);
       runloop_msg_queue_push(msg, sizeof(msg) - 1, 1, 600, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       run_frames(30);
       ok             = ok && game_only_read(g1, true) && game_only_read(n1, false);
+      video_st->record_gpu_size = saved_size;
       rec_st->enable = saved_enable;
       settings->bools.video_record_game_only = saved_game_only;
 
