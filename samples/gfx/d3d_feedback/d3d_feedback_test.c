@@ -102,12 +102,19 @@ typedef struct video
    struct { int srv_heap; } desc;
    struct { int mvp; } ubo_values;
    struct { D3D12GraphicsCommandList cmd; } queue;
-   int mvp, samplers[3][3];
+   int mvp, unit_mvp, samplers[3][3];
+   d3d11_chain_t filter;
    unsigned flags;
    void *device;
    struct context *context;
 } d3d11_video_t;
 typedef d3d11_video_t d3d12_video_t;
+
+static const int *video_views_turn_mvp(const int *base, unsigned turn)
+{
+   (void)turn;
+   return base;
+}
 
 static struct resource resources[256];
 static unsigned created;
@@ -161,7 +168,6 @@ static void release_texture(d3d11_texture_t *t)
 /* D3D12's takes the driver too, to wait for frames in flight */
 #define d3d12_release_texture(d, t) ((void)(d), release_texture(t))
 static unsigned glslang_format_to_dxgi(unsigned format) { return format; }
-static int video_driver_get_rotation_snapshot(void) { return 0; }
 
 static void d3d12_generate_mipmaps(struct context *cmd,
       d3d12_texture_t *texture, d3d12_video_t *video)

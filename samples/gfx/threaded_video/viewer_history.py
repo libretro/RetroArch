@@ -121,7 +121,7 @@ typedef struct {
    bool history_shared;
    bool history_made;
    gpu *frame_res;
-   unsigned rt_frame_dims,rt_vp_dims;
+   unsigned rt_frame_dims,rt_vp_dims,rot,rt_rot;
    float4 output_size;
    struct { float values[16]; } frame_rect;
 } d3d12_filter_chain_t;
@@ -598,6 +598,7 @@ typedef struct { unsigned passes,history_size; } preset;
 typedef struct { int history_size; } slang_lent_t;
 typedef struct {
    bool media;
+   unsigned rot;
    gfx_media_history_ring_t *history_ring;
    struct { bool valid; texture_t texture[4];float4 output_size; } frame;
    struct { float viewer_colour_rows[12]; } pass[1];
@@ -612,7 +613,7 @@ typedef struct {
    uintptr_t media_source;
    gfx_media_history_ring_t history_ring;
    bool history_made;
-   unsigned rt_frame_dims,rt_vp_dims;
+   unsigned rt_frame_dims,rt_vp_dims,rt_rot;
 } metal_view_chain_t;
 typedef struct { bool hdr_enabled;float menuNits;Command *blitCommandBuffer; } metal_context_t;
 typedef struct {

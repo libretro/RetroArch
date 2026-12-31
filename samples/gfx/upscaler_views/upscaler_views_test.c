@@ -598,6 +598,7 @@ typedef struct
    d3d12_texture_t        history[4];
    D3D12Resource          frame_res;
    d3d12_texture_t       *final;
+   uint8_t                rot;
 } d3d12_filter_chain_t;
 
 struct d3d12_sw_src { int dummy; };
@@ -605,9 +606,11 @@ struct d3d12_sw_src { int dummy; };
 struct d3d12_views_draw
 {
    const video_frame_info_t   *video_info;
+   const video_views_layout_t *layout;
    D3D12_GPU_DESCRIPTOR_HANDLE src;
    D3D12_CPU_DESCRIPTOR_HANDLE target;
    unsigned                    src_dims;
+   unsigned                    base_rot;
 };
 
 struct d3d12_views_src
@@ -671,6 +674,7 @@ typedef struct
    struct { unsigned dims; } vp;
    math_matrix_4x4        mvp;
    math_matrix_4x4        mvp_no_rot;
+   math_matrix_4x4        unit_mvp;
    d3d12_filter_chain_t   filter;
    struct
    {
@@ -1021,6 +1025,12 @@ static const math_matrix_4x4 *vulkan_views_turn_mvp(const vk_t *vk,
       unsigned turn)
 {
    return video_views_turn_mvp(&vk->mvp_no_rot, turn);
+}
+
+static unsigned d3d12_base_rot(const d3d12_video_t *d3d12)
+{
+   (void)d3d12;
+   return 0;
 }
 
 #include "driver_code.inc"

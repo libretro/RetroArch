@@ -19,7 +19,7 @@ while depth:
     end += 1
 binding = source[match.start():end]
 assert "if (!metal_main_view_chain_bind(view, e, i, rce))" in source
-assert re.search(r"else if \(!metal_main_view_chain_bind_last\(vs->frameView, c, dst->dims,\s+d->rce\)\)", source)
+assert re.search(r"bound = metal_main_view_chain_bind_last\(vs->frameView, c,\s+dst->dims, d->rce\)", source)
 assert source.index("if (!data || buffer.length < buffer_sem->size)") < source.index("while (uniform->size)", source.index("static BOOL metal_main_view_chain_bind("))
 assert "commandBufferWithUnretainedReferences" not in source
 
@@ -118,13 +118,14 @@ typedef struct
 {
    struct { unsigned passes; } *shader;
    int media;
+   unsigned rot;
    struct { int valid; float4_t output_size; } frame;
    struct { struct { float4_t size_data; } rt; } pass[2];
 } engine_t;
 typedef struct { engine_t engine; } metal_view_chain_t;
 static float4_t seen_output, seen_viewport;
 static int rotation;
-static int retroarch_get_rotation(void) { return rotation; }
+static int retroarch_get_rotation(void) { return (rotation + 1) & 3; }
 static BOOL chain_bind(engine_t *e, size_t pass)
 {
    seen_output   = e->pass[pass].rt.size_data;
@@ -153,6 +154,7 @@ static int check_last_pass(void)
          float h = 200.0f;
          int turned = !media && (rotation & 1);
          c.engine.media = media;
+         c.engine.rot = (unsigned)rotation;
          CHECK(bind_last(&c, (200u << 16) | 320u));
          CHECK(seen_viewport.x == w && seen_viewport.y == h);
          CHECK(seen_viewport.z == 1.0f / w && seen_viewport.w == 1.0f / h);
