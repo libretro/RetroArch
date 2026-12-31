@@ -70,6 +70,10 @@
 #include <retro_timers.h>
 #include <encodings/utf.h>
 
+#ifdef __SWITCH2__
+#include <dlfcn.h>
+#endif
+
 #include <libretro.h>
 #ifdef HAVE_RMP4
 #include <formats/rh264.h>
@@ -6216,6 +6220,17 @@ void runloop_state_free(runloop_state_t *runloop_st)
    runloop_st->video_swap_interval_auto             = 1;
 }
 
+#ifdef __SWITCH2__
+// prevent segmentation fault due to __once_functor being left in an inconsistent state
+// on c++ cores
+static void clear_once_functor(void)
+{
+   uintptr_t *f = (uintptr_t*)dlsym(RTLD_DEFAULT, "_ZSt14__once_functor");
+   if (f)
+      f[2] = f[3] = 0;
+}
+#endif
+
 /**
  * uninit_libretro_symbols:
  *
@@ -6249,6 +6264,10 @@ static void uninit_libretro_symbols(
     * pointer check and then jump into unmapped memory. Zeroing first
     * degrades that race to a benign NULL check instead of a SIGSEGV. */
    memset(inst, 0, sizeof(struct retro_core_t));
+
+#ifdef __SWITCH2__
+   clear_once_functor();
+#endif
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
