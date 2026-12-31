@@ -452,6 +452,23 @@ printf 'trailing data' >> "$AUTOCONF/test/gamepads.bin"
 run
 assert_absent 'device name D configured in port 1' "P11 invalid database drops tentative winner"
 
+if [ "$(uname -s)" = Linux ]; then
+   say "-- P12: AppImage profiles follow writable user overrides"
+   setup test_input_autoconf_cycle.ratst
+   rm "$AUTOCONF"/*.cfg
+   export APPDIR="$WORK/Test AppDir"
+   bundled="$APPDIR/usr/share/libretro/autoconfig"
+   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$bundled" test \
+      || fail "P12 pack failed"
+   run
+   assert_seen 'device name D configured in port 1' "P12 AppDir match"
+   cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/manual.cfg"
+   run
+   assert_seen 'device A configured in port 1' "P12 local profile takes priority"
+   [ ! -e "$bundled/test/.autoconfig_index" ] || fail "P12 wrote to AppDir"
+   unset APPDIR
+fi
+
 rm -rf "$WORK"
 if [ "$FAILED" -eq 0 ]; then
    say "== autoconf regression suite: ALL PASS"; exit 0

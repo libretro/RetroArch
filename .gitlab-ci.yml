@@ -47,6 +47,7 @@ build-retroarch-windows-x64:
     - "cp -f gfx/video_filters/*.dll ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f retroarch.cfg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/retroarch.default.cfg"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/autoconfig"
     - "echo -e '[Paths]\nPlugins = ./' > ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/qt.conf"
     - "/bin/bash /usr/lib/mxe/tools/copydlldeps.sh
         --infile retroarch.exe
@@ -90,6 +91,7 @@ build-retroarch-windows-i686:
     - "cp -f gfx/video_filters/*.dll ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f retroarch.cfg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/retroarch.default.cfg"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/autoconfig"
     - "echo -e '[Paths]\nPlugins = ./' > ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/qt.conf"
     - "/bin/bash /usr/lib/mxe/tools/copydlldeps.sh
         --infile retroarch.exe
@@ -276,6 +278,7 @@ build-retroarch-linux-x64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -286,6 +289,7 @@ build-retroarch-linux-x64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters
@@ -319,6 +323,7 @@ build-retroarch-linux-i686:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -329,6 +334,7 @@ build-retroarch-linux-i686:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters
@@ -365,6 +371,7 @@ build-retroarch-linux-aarch64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -375,6 +382,7 @@ build-retroarch-linux-aarch64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters

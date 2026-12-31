@@ -29,9 +29,12 @@ def record(path, driver):
         if key:
             match = VALUE.fullmatch(clean[key.end():])
             if not match:
-                raise ValueError("invalid " + key[1])
-            keys.setdefault(key[1], match[1] if match[1] is not None else match[2])
-    if keys.get("input_driver") != driver:
+                raise ValueError("invalid " + key.group(1))
+            keys.setdefault(key.group(1), match.group(1) if match.group(1) is not None else match.group(2))
+    # IOHIDManager is a backend of the hid joypad driver. Its connect
+    # callback reports "hid", including for older 8BitDo Pro 2 profiles.
+    declared = keys.get("input_driver")
+    if declared != driver and (driver, declared) != ("hid", "iohidmanager"):
         raise ValueError("driver mismatch")
     ids = []
     for i in range(10):

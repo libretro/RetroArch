@@ -95,7 +95,9 @@ typedef struct
 typedef struct
 {
    autoconfig_port_event_t event;
-   const char *scan_dirs[2]; /* Base directory, then driver fallback. */
+   /* User base, user driver subdirectory, optional read-only AppDir. */
+   const char *scan_dirs[3];
+   const char *gamepad_db_dir;
    config_file_t *autoconfig_file;
    /* External scan, carried between ticks.  The directory listing is
     * walked a slice at a time rather than in one go: on a cold cache
@@ -117,7 +119,6 @@ typedef struct
    input_device_info_t device_info; /* unsigned alignment */
    uint8_t flags;
    uint8_t scan_done;
-   bool has_gamepad_db;
    enum input_autoconfig_layout layout;
 #ifdef ANDROID
    bool android_gamepad_fallback;
@@ -889,8 +890,7 @@ static bool input_autoconfigure_scan_config_files_external(
       autoconfig_handle_t *autoconfig_handle)
 {
    unsigned budget = AUTOCONFIG_SCAN_ENTRIES_PER_TICK;
-   const unsigned num_dirs = sizeof(autoconfig_handle->scan_dirs) /
-         sizeof(autoconfig_handle->scan_dirs[0]);
+   const unsigned num_dirs = autoconfig_handle->scan_dirs[2] ? 3 : 2;
 
    while (budget > 0 && autoconfig_handle->scan_dir_idx < num_dirs)
    {
@@ -954,7 +954,7 @@ static bool input_autoconfigure_scan_config_files_external(
          autoconfig_handle->scan_dir_idx++;
          /* A directory that produced a match ends the search; the
           * later directory is only a fallback. */
-         if (autoconfig_handle->scan_best)
+         if (autoconfig_handle->scan_best || autoconfig_handle->gamepad_db_dir)
             autoconfig_handle->scan_dir_idx = num_dirs;
          continue;
       }
@@ -963,10 +963,10 @@ static bool input_autoconfigure_scan_config_files_external(
 
       entry_name = retro_dirent_get_name(autoconfig_handle->scan_rdir);
       /* Only probe databases in the active driver's own directory. */
-      if (autoconfig_handle->scan_dir_idx == 1 && entry_name &&
+      if (autoconfig_handle->scan_dir_idx > 0 && entry_name &&
             string_is_equal(entry_name, GAMEPAD_DB_FILE))
       {
-         autoconfig_handle->has_gamepad_db = true;
+         autoconfig_handle->gamepad_db_dir = dir;
          continue;
       }
       if (     (!entry_name || !*entry_name)
@@ -1001,7 +1001,8 @@ static bool input_autoconfigure_scan_config_files_external(
                config_file_path)))
             continue;
 
-         collect = !autoconfig_handle->index_fresh_no_candidate
+         collect = autoconfig_handle->scan_dir_idx != 2
+               && !autoconfig_handle->index_fresh_no_candidate
                && input_autoconfigure_index_begin(autoconfig_handle,
                entry_name, buf_len);
          affinity = input_autoconfigure_get_config_file_affinity(
@@ -1114,7 +1115,7 @@ static void input_autoconfigure_read_gamepad_db(autoconfig_handle_t *handle)
    int64_t len;
    uint8_t *data;
 
-   fill_pathname_join_special(path, handle->scan_dirs[1],
+   fill_pathname_join_special(path, handle->gamepad_db_dir,
          GAMEPAD_DB_FILE, sizeof(path));
    file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -1143,7 +1144,7 @@ static void input_autoconfigure_scan_gamepad_profiles(autoconfig_handle_t *handl
 {
    if (handle->autoconfig_file)
       return;
-   if (handle->has_gamepad_db)
+   if (handle->gamepad_db_dir)
       input_autoconfigure_read_gamepad_db(handle);
 #ifdef ANDROID
    if (!handle->scan_best && string_is_equal(
@@ -2064,6 +2065,10 @@ static bool input_autoconfigure_connect_main(
    autoconfig_handle_t *autoconfig_handle = NULL;
    size_t base_size                       = 0;
    size_t driver_size                     = 0;
+   size_t bundle_size                     = 0;
+#if defined(__linux__) && !defined(ANDROID)
+   const char *appdir                     = getenv("APPDIR");
+#endif
    enum input_autoconfig_layout layout    = INPUT_LAYOUT_NONE;
    bool replaces                          = false;
    settings_t *settings                   = config_get_ptr();
@@ -2129,7 +2134,7 @@ static bool input_autoconfigure_connect_main(
 #endif
    }
 
-   /* Snapshot both paths in the handle for the entire asynchronous scan. */
+   /* Snapshot paths in the handle for the entire asynchronous scan. */
    if (     (flags & AUTOCONF_FLAG_AUTOCONFIG_ENABLED)
          && dir_autoconfig && *dir_autoconfig)
    {
@@ -2143,8 +2148,19 @@ static bool input_autoconfigure_connect_main(
       }
    }
 
+#if defined(__linux__) && !defined(ANDROID)
+   /* AppImage mounts are read-only. Keep profile saves in the configured
+    * directory and only consult the bundle after local overrides. */
+   if (autoconfig_enabled && appdir && appdir[0] == '/' && driver && *driver)
+   {
+      bundle_size = strlen(appdir) + sizeof("/usr/share/libretro/autoconfig/")
+                  + sizeof(autoconfig_handle->device_info.joypad_driver);
+      if (bundle_size > DIR_MAX_LENGTH)
+         bundle_size = 0;
+   }
+#endif
    if (!(task = task_init_with_state(sizeof(*autoconfig_handle)
-               + base_size + driver_size)))
+               + base_size + driver_size + bundle_size)))
       return false;
    autoconfig_handle = (autoconfig_handle_t*)task->state;
    memset(autoconfig_handle, 0, sizeof(*autoconfig_handle));
@@ -2200,6 +2216,15 @@ static bool input_autoconfigure_connect_main(
          autoconfig_handle->scan_dirs[1] = joined;
       }
    }
+#if defined(__linux__) && !defined(ANDROID)
+   if (bundle_size)
+   {
+      char *bundle = (char*)(autoconfig_handle + 1) + base_size + driver_size;
+      snprintf(bundle, bundle_size, "%s/usr/share/libretro/autoconfig/%s",
+            appdir, autoconfig_handle->device_info.joypad_driver);
+      autoconfig_handle->scan_dirs[2] = bundle;
+   }
+#endif
 
 #ifdef HAVE_BLISSBOX
    /* Bliss-Box shenanigans... */

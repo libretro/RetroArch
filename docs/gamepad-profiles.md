@@ -24,6 +24,13 @@ and the collection's license notice. The tool refuses to replace existing
 driver directories. Leave user files alone on upgrades. Existing loose
 profiles, including profiles from the Online Updater, retain priority.
 
+The MSYS2 artifact and the GitLab MinGW and Linux AppDir jobs use
+`tools/stage_gamepads.sh`. A local collection in media/autoconfig or
+GAMEPAD_SOURCE takes priority over the pinned CI snapshot. If the snapshot
+download fails, CI warns and continues with the built-in mappings. Linux AppImages
+look under $APPDIR/usr/share/libretro/autoconfig after the configured
+directory, leaving profile saves in the configured location.
+
 Apple's asset builder stages HID and MFi when controller profiles are
 requested. Android Phoenix uses its own APK resource. SDL3 continues to
 use its separate gamecontrollerdb.cfg.
