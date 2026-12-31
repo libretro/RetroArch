@@ -173,7 +173,7 @@ typedef struct
    bool media_compute;
    D3D12Resource handle, mask_heap, upload_buffer, upload_buffer2;
    d3d12_descriptor_heap_t *srv_heap;
-   struct { unsigned Width, Height; unsigned short MipLevels; } desc;
+   struct { unsigned Width, Height; unsigned short MipLevels; int Format; } desc;
    struct { struct { UINT RowPitch; } Footprint; } layout;
    D3D12_CPU_DESCRIPTOR_HANDLE cpu_descriptor[4];
    d3d12_planar_t *planar;
@@ -324,6 +324,24 @@ static bool d3d12_retired_push(d3d12_video_t *video, struct d3d12_retired *old)
    previous = *old;
    return true;
 }
+/* The upload a texture's update writes */
+#define DXGI_FORMAT_R16G16B16A16_FLOAT 10
+#define DXGI_FORMAT_R10G10B10A2_UNORM  24
+#define DXGI_FORMAT_B8G8R8A8_UNORM     87
+enum video_texture_update { VIDEO_TEXTURE_UPDATE_REFUSED, VIDEO_TEXTURE_UPDATE_DONE, VIDEO_TEXTURE_UPDATE_DROPPED };
+struct texture_image { const void *planar; const uint32_t *pixels; unsigned width, height; bool fp16, pix10; };
+static unsigned planes_written;
+static D3D12Resource planes_buffer;
+static bool d3d12_planar_write(d3d12_texture_t *t, const struct texture_image *image)
+{
+   (void)image;
+   planes_written++;
+   planes_buffer = t->upload_buffer;
+   t->dirty      = true;
+   return true;
+}
+#define d3d12_update_texture(w, h, pitch, fmt, px, t) ((void)(px))
+#define d3d12_update_texture_into(w, h, pitch, fmt, px, t, buf) ((void)(px))
 #include "ring.inc"
 
 static d3d12_video_t d3d12;
@@ -556,6 +574,55 @@ int main(void)
       second_fails    = true;
       assert(!d3d12_texture_upload_turn(&d3d12, &t, false));
       second_fails    = false;
+   }
+   /* A movie's planes: the next frame's go into the second buffer while
+    * the first is read, and only with both in flight does one drop */
+   {
+      resource_t first;
+      d3d12_texture_t t;
+      d3d12_planar_t planar;
+      struct texture_image image;
+      unsigned i;
+      setup();
+      frame(1, 0);
+      frame(1, 0);
+      memset(&t, 0, sizeof(t));
+      memset(&image, 0, sizeof(image));
+      image.width     = t.desc.Width  = 16;
+      image.height    = t.desc.Height = 8;
+      t.desc.MipLevels = 1;
+      t.upload_buffer = &first;
+      t.planar        = &planar;
+      /* a picture is not planes */
+      assert(d3d12_gfx_update_texture_internal(&d3d12, (uintptr_t)&t, &image)
+            == VIDEO_TEXTURE_UPDATE_REFUSED);
+      image.planar    = &image;
+      planes_written  = 0;
+      waits           = 0;
+      d3d12.queue.depth = 2;
+      completed       = signalled - 1;
+      t.upload_fence  = t.lend_fence[0] = signalled;
+      assert(d3d12_gfx_update_texture_internal(&d3d12, (uintptr_t)&t, &image)
+            == VIDEO_TEXTURE_UPDATE_DONE);
+      assert(planes_written == 1 && planes_buffer == &second_buffer);
+      /* drawn by a frame that is still to finish */
+      t.dirty         = false;
+      t.upload_fence  = t.lend_fence[0] = signalled + 1;
+      assert(d3d12_gfx_update_texture_internal(&d3d12, (uintptr_t)&t, &image)
+            == VIDEO_TEXTURE_UPDATE_DROPPED);
+      assert(planes_written == 1);
+      /* and from then on in turns, none dropped */
+      for (i = 0; i < 4; i++)
+      {
+         D3D12Resource was = t.upload_buffer;
+         completed++;
+         signalled++;
+         assert(d3d12_gfx_update_texture_internal(&d3d12, (uintptr_t)&t, &image)
+               == VIDEO_TEXTURE_UPDATE_DONE);
+         assert(planes_written == i + 2 && planes_buffer != was && !waits);
+         t.dirty        = false;
+         t.upload_fence = t.lend_fence[0] = signalled + 1;
+      }
    }
    /* Font atlas staging: several strings in one frame bring new
     * glyphs, each one's copy recorded in the frame being recorded. No

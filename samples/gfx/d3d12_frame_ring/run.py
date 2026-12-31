@@ -52,7 +52,7 @@ for f in ('d3d12_descriptor_heap_range_free(', 'd3d12_cb_slot(', 'd3d12_effect_s
           'd3d12_frame_mvp(', 'd3d12_hdr_init_slots(', 'd3d12_hdr_write(', 'd3d12_cmd_begin(',
           'd3d12_execute_frame_lists(', 'd3d12_cmd_execute(', 'd3d12_queue_settle(', 'd3d12_slot_begin(',
           'd3d12_sprite_grow(', 'd3d12_sprite_reserve(', 'd3d12_queue_busy(', 'd3d12_release_texture(', 'd3d12_media_version_release(',
-          'd3d12_texture_upload_turn(', 'd3d12_font_map(',
+          'd3d12_texture_upload_turn(', 'd3d12_gfx_update_texture_internal(', 'd3d12_font_map(',
           'd3d12_font_update_atlas_region(',
           'd3d12_font_stage_dirty('):
     code += function(f)

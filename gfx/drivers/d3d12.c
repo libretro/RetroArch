@@ -16439,7 +16439,8 @@ static uintptr_t d3d12_planar_load(d3d12_video_t *d3d12,
             &p->footprint, NULL, NULL, &total);
 
       /* The upload buffer the texture was made with is laid out for
-       * RGBA: one for the planes instead */
+       * RGBA: one for the planes instead, and a second to match */
+      texture->total_bytes   = total;
       Release(texture->upload_buffer);
       texture->upload_buffer = NULL;
       heap_props.Type        = D3D12_HEAP_TYPE_UPLOAD;
@@ -17263,11 +17264,8 @@ static enum video_texture_update d3d12_gfx_update_texture_internal(
    {
       if (!texture->planar || !image->planar)
          return VIDEO_TEXTURE_UPDATE_REFUSED;
-      /* The conversion of the last frame reads the planes where this
-       * one would go until its frame is done: dropped meanwhile */
-      if (     !texture->dirty && texture->upload_fence && d3d12
-            && d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence)
-               < texture->upload_fence)
+      /* as below: the copy reads the last frame's planes until then */
+      if (!d3d12_texture_upload_turn(d3d12, texture, false))
          return VIDEO_TEXTURE_UPDATE_DROPPED;
       return d3d12_planar_write(texture, image)
          ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
