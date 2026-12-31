@@ -2091,6 +2091,7 @@ typedef struct video_window_layout_key
    unsigned screen_layout;
    unsigned rotation;
    unsigned core_rotation;
+   unsigned layout_rotation;
    bool stretch;
    bool swap_eyes;
    bool scale_integer;
@@ -3342,6 +3343,8 @@ bool video_driver_set_views(struct retro_video_views *views);
 /* The active inner driver's complete mask for the current configuration.
  * Publish no blend bits when an active preset writes HDR10 or scRGB. */
 void video_driver_views_publish_caps(unsigned caps);
+/* Whether the active views driver supports layout rotation. */
+bool video_driver_views_has_rotation(void);
 
 /* A headset is showing the core's own stereo views. */
 bool video_driver_vr_content_active(void);
@@ -3463,6 +3466,17 @@ int video_driver_screen_names_stamp(void);
 int video_driver_screen_shown_read(unsigned screen, video_screen_shown_t *out);
 /* Any thread: moves when screen @screen's published values do. */
 int video_driver_screen_shown_stamp(unsigned screen);
+enum video_rotation_unseen
+{
+   VIDEO_ROTATION_UNSEEN_NONE = 0,
+   VIDEO_ROTATION_UNSEEN_IDLE,     /* display has no RetroArch or placed screen */
+   VIDEO_ROTATION_UNSEEN_IGNORED   /* headset or local multiplayer forces 0 deg */
+};
+
+/* Main thread. Why an edit of @display's layout rotation would have
+ * changed nothing in the last frame; an enum video_rotation_unseen. */
+unsigned video_driver_screen_rotation_unseen(const char *display);
+
 /* RETRO_VIDEO_VIEWS_STATUS_ flags for the current driver and settings. */
 unsigned video_driver_views_status(void);
 /* Restrict a driver-owned frame after its compositor setup fails. */

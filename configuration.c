@@ -8255,6 +8255,8 @@ static const void *config_baseline_field(const struct settings *current,
          return &current->uints.video_screen_small_size;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
          return &current->uints.video_screen_gap;
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION:
+         return &current->uints.video_screen_rotation;
       default:
          break;
    }
@@ -10265,6 +10267,7 @@ static void config_video_layout_key(int slot, unsigned pref,
       "gap",
       "small_position",
       "small_size",
+      "rotation",
       "name"
    };
    if (slot < 0)
@@ -10311,6 +10314,9 @@ static bool config_load_video_layouts(config_file_t *conf,
                break;
             case VIDEO_LAYOUT_PREF_SMALL_SIZE:
                found = config_get_uint(conf, key, &values.small_size);
+               break;
+            case VIDEO_LAYOUT_PREF_ROTATION:
+               found = config_get_uint(conf, key, &values.rotation);
                break;
             default:
                break;
@@ -12749,6 +12755,9 @@ static void config_save_video_layouts(config_file_t *conf,
                break;
             case VIDEO_LAYOUT_PREF_SMALL_SIZE:
                config_set_uint(conf, key, values->small_size);
+               break;
+            case VIDEO_LAYOUT_PREF_ROTATION:
+               config_set_uint(conf, key, values->rotation);
                break;
             default:
                break;

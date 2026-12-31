@@ -8300,6 +8300,7 @@ static void screens_layout_values(video_layout_values_t *values)
    values->gap            = 12;
    values->small_position = VIDEO_SMALL_POSITION_LEFT_BOTTOM;
    values->small_size     = 65;
+   values->rotation       = 1;
 }
 
 static bool screens_layout_is(const video_layout_values_t *a,
@@ -8310,7 +8311,8 @@ static bool screens_layout_is(const video_layout_values_t *a,
            && a->ratio          == b->ratio
            && a->gap            == b->gap
            && a->small_position == b->small_position
-           && a->small_size     == b->small_size;
+           && a->small_size     == b->small_size
+           && a->rotation       == b->rotation;
 }
 
 /* @name's own layout at @slot */
@@ -8331,7 +8333,8 @@ static void test_layout_prefs_file(void)
       { "video_screen_ratio",          "2.500000" },
       { "video_screen_gap",            "12" },
       { "video_screen_small_position", "5" },
-      { "video_screen_small_size",     "65" }
+      { "video_screen_small_size",     "65" },
+      { "video_screen_rotation",       "1" }
    };
    static video_screen_prefs_t prefs, got;
    const unsigned all = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
@@ -8526,6 +8529,7 @@ static void test_layout_displays_file(void)
       { "video_layout_display1_gap",            "16" },
       { "video_layout_display1_small_position", "4" },
       { "video_layout_display1_small_size",     "75" },
+      { "video_layout_display1_rotation",       "2" },
       { "video_layout_display2_name",           "Built-in Screen" },
       { "video_layout_display2_layout",         "5" }
    };
@@ -8547,6 +8551,7 @@ static void test_layout_displays_file(void)
    dp.gap            = 16;
    dp.small_position = VIDEO_SMALL_POSITION_LEFT;
    dp.small_size     = 75;
+   dp.rotation       = 2;
    memset(&single, 0, sizeof(single));
    single.layout     = VIDEO_SCREEN_LAYOUT_SINGLE;
    memset(&prefs, 0, sizeof(prefs));
@@ -8619,8 +8624,8 @@ static void test_layout_displays_file(void)
    {
       CHECK(!screens_file_layout_keys(conf) && !screens_file_keys(conf));
       CHECK(screens_file_display_keys(conf) == 2);
-      CHECK(config_get_entry(conf, keys[6][0]) != NULL);
       CHECK(config_get_entry(conf, keys[7][0]) != NULL);
+      CHECK(config_get_entry(conf, keys[8][0]) != NULL);
       config_file_free(conf);
    }
    video_layout_set_free(&got.layouts, 1);
@@ -8720,11 +8725,13 @@ static void test_layout_file_pr1(void)
    screens_file_begin("video_views test", path, sizeof(path));
    screens_file_write(path, text);
    screens_layout_values(&values);
+   values.rotation = 0;
    memset(&prefs, 0, sizeof(prefs));
    CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(prefs.in_use && !prefs.dirty && !prefs.layouts.dirty);
    CHECK(prefs.layouts.set
-         == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1);
+         == ((VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1)
+            & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION)));
    CHECK(screens_layout_is(&prefs.layouts.values, &values));
    CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE));
    for (i = 0; i < VIDEO_LAYOUT_DISPLAYS_MAX; i++)
@@ -17086,7 +17093,7 @@ static void test_layout_rows_reset(void)
    {
       const char *name;
       unsigned pref;
-   } rows[VIDEO_LAYOUT_PREF_COUNT] = {
+   } rows[VIDEO_LAYOUT_PREF_COUNT - 1] = {
       { "video_screen_layout", VIDEO_LAYOUT_PREF_LAYOUT },
       { "video_screen_swap", VIDEO_LAYOUT_PREF_SWAP },
       { "video_screen_ratio", VIDEO_LAYOUT_PREF_RATIO },
@@ -17101,8 +17108,10 @@ static void test_layout_rows_reset(void)
    const menu_rows_t *shown    = &window_menu_shown;
    settings_t *settings        = config_get_ptr();
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
-   unsigned left               =
-      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   const unsigned menu_all     =
+      (VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1)
+      & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   unsigned left               = menu_all;
    unsigned hinted             = 0;
    unsigned i, l;
    screen_menu_begin(&map, views, screens);
@@ -17120,6 +17129,7 @@ static void test_layout_rows_reset(void)
    own.small_position = VIDEO_SMALL_POSITION_LEFT;
    own.small_size     = 80;
    own.gap            = 8;
+   own.rotation       = 0;
    video_driver_screen_layout_set(NULL, left, &own);
    CHECK(prefs->layouts.set == left);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
@@ -17149,7 +17159,7 @@ static void test_layout_rows_reset(void)
       }
       hdr_menu_close();
    }
-   CHECK(hinted == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1);
+   CHECK(hinted == menu_all);
    settings->uints.video_split_screens = 2;
    CHECK(menu_setting_reset_to_default(
             menu_setting_find("video_split_screens")));
@@ -19890,8 +19900,9 @@ static void layout_placed_want(const video_layout_values_t *values,
    settings.screen_layout  = values->layout;
    settings.ratio          = values->ratio;
    settings.gap            = values->gap;
-   settings.small_position = values->small_position;
-   settings.small_size     = values->small_size;
+   settings.small_position  = values->small_position;
+   settings.small_size      = values->small_size;
+   settings.layout_rotation = values->rotation;
    video_driver_views_layout_flat(&window_test_seen.core, &settings, dims,
          false, out);
 }
@@ -19941,6 +19952,7 @@ static void test_layout_two_displays(void)
    video_views_layout_t *lent;
    unsigned c, d, gen;
    layout_placed_begin();
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    gen = video_driver_window_generation();
    memset(&global, 0, sizeof(global));
    global.layout         = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
@@ -19992,6 +20004,7 @@ static void test_layout_two_displays(void)
    CHECK(video_views_layout_same(&window_test_seen_layout, &want[0]));
    CHECK(lent && video_views_layout_same(lent, &want[1]));
    CHECK(!video_views_layout_same(&want[0], &want[1]));
+   video_driver_views_publish_caps(0);
    layout_placed_end();
 }
 
@@ -22155,7 +22168,7 @@ static void test_layout_game_start(void)
    static const char *const rows[VIDEO_LAYOUT_PREF_COUNT] = {
       "video_screen_layout", "video_screen_swap", "video_screen_ratio",
       "video_screen_gap", "video_screen_small_position",
-      "video_screen_small_size" };
+      "video_screen_small_size", NULL };
    const unsigned all          = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    settings_t *settings        = config_get_ptr();
@@ -22184,11 +22197,12 @@ static void test_layout_game_start(void)
       {
          CHECK(video_driver_game_layouts_save());
          screens_layout_values(&values);
+         values.rotation = 0;
          video_driver_screen_layout_set(NULL, all, &values);
       }
       CHECK(prefs->game.set == bits);
       for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-         if (bits & VIDEO_LAYOUT_PREF_BIT(p))
+         if (rows[p] && (bits & VIDEO_LAYOUT_PREF_BIT(p)))
             menu_action(rows[p], MENU_ACTION_START);
       CHECK(prefs->game.set == bits);
       layout_game_stop();
@@ -23938,9 +23952,9 @@ static void test_layout_menu_publication(void)
    };
    static const video_layout_values_t defaults[2] = {
       { 2.0f, VIDEO_SCREEN_LAYOUT_VERTICAL, 4, VIDEO_SMALL_POSITION_RIGHT,
-         50, false },
+         50, 0, false },
       { 3.0f, VIDEO_SCREEN_LAYOUT_HORIZONTAL, 8, VIDEO_SMALL_POSITION_LEFT,
-         75, true }
+         75, 0, true }
    };
    const unsigned all = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
    layout_menu_reader_t reader;
@@ -24508,6 +24522,331 @@ static void test_layout_moved_relisted(void)
    CHECK(layout_why_page(NULL));
    hdr_menu_close();
    layout_display_end();
+}
+
+static void test_layout_rot_store(void)
+{
+   static const char bad_text[] =
+      "video_screen_gap = \"7\"\n"
+      "video_screen_rotation = \"4\"\n"
+      "video_layout_display1_name = \"DP Screen\"\n"
+      "video_layout_display1_rotation = \"-1\"\n"
+      "video_layout_display1_gap = \"11\"\n"
+      "video_layout_display2_name = \"HDMI Screen\"\n"
+      "video_layout_display2_rotation = \"2\"\n";
+   static video_screen_prefs_t prefs, got;
+   static video_layout_set_t game, game_got;
+   const unsigned rot = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   const unsigned gap = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP);
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_layout_values_t values, out;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   config_file_t *conf;
+
+   screens_file_begin("Rot Store Core", path, sizeof(path));
+   memset(&prefs, 0, sizeof(prefs));
+   prefs.core_loaded = prefs.in_use = true;
+   memset(&values, 0, sizeof(values));
+   values.rotation = 3;
+   video_layout_set_put(&prefs.layouts, -1, rot, &values);
+   values.rotation = 1;
+   screens_layout_display(&prefs.layouts, 0, "DP Screen", rot, &values);
+   CHECK(config_save_video_screen_prefs("Rot Store Core", &prefs, NULL));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_array(conf, "video_screen_rotation", text,
+               sizeof(text)) && string_is_equal(text, "3"));
+      CHECK(config_get_array(conf, "video_layout_display1_rotation", text,
+               sizeof(text)) && string_is_equal(text, "1"));
+      config_file_free(conf);
+   }
+   memset(&got, 0, sizeof(got));
+   CHECK(config_load_video_screen_prefs("Rot Store Core", &got, NULL));
+   CHECK(got.layouts.set == rot && got.layouts.values.rotation == 3);
+   CHECK(got.layouts.display[0].set == rot
+         && got.layouts.display[0].values.rotation == 1
+         && string_is_equal(got.layouts.display[0].name, "DP Screen"));
+
+   /* Bad values dropped alone; Rotation-only slot kept as own layout */
+   screens_file_write(path, bad_text);
+   memset(&got, 0, sizeof(got));
+   CHECK(config_load_video_screen_prefs("Rot Store Core", &got, NULL));
+   CHECK(got.layouts.set == gap && got.layouts.values.gap == 7);
+   CHECK(got.layouts.display[0].set == gap
+         && got.layouts.display[0].values.gap == 11);
+   CHECK(got.layouts.display[1].set == rot
+         && got.layouts.display[1].values.rotation == 2
+         && string_is_equal(got.layouts.display[1].name, "HDMI Screen"));
+
+   screens_test_core();
+   video_st->screen_prefs = got;
+   video_st->screen_prefs.core_loaded = video_st->screen_prefs.in_use = true;
+   CHECK(video_driver_screen_layout_get("HDMI Screen", &out));
+   CHECK(out.rotation == 2);
+   CHECK(video_driver_screen_layout_get("DP Screen", &out));
+   CHECK(out.rotation == 0);
+
+   /* <game>.layouts.cfg round-trip and Save/Remove preserving rotation */
+   memset(&game, 0, sizeof(game));
+   values.rotation = 2;
+   video_layout_set_put(&game, -1, rot, &values);
+   values.rotation = 3;
+   screens_layout_display(&game, 1, "HDMI Screen", rot, &values);
+   game.dirty = true;
+   CHECK(config_save_video_game_layouts("Rot Store Core", "Rot Game", &game));
+   memset(&game_got, 0, sizeof(game_got));
+   CHECK(config_load_video_game_layouts("Rot Store Core", "Rot Game",
+            &game_got));
+   CHECK(game_got.set == rot && game_got.values.rotation == 2);
+   CHECK(game_got.display[1].set == rot
+         && game_got.display[1].values.rotation == 3);
+   memset(&game, 0, sizeof(game));
+   game.dirty = true;
+   CHECK(config_save_video_game_layouts("Rot Store Core", "Rot Game", &game));
+
+   strlcpy(video_st->screen_prefs.library_name, "Rot Store Core",
+         sizeof(video_st->screen_prefs.library_name));
+   strlcpy(video_st->screen_prefs.game_name, "Rot Game",
+         sizeof(video_st->screen_prefs.game_name));
+   values.rotation = 1;
+   video_driver_screen_layout_set(NULL, rot, &values);
+   CHECK(config_save_video_screen_prefs("Rot Store Core",
+            &video_st->screen_prefs, NULL));
+   CHECK(video_driver_game_layouts_save());
+   CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_IN_USE);
+   CHECK(video_driver_screen_layout_get(NULL, &out) == false
+         && out.rotation == 1);
+   CHECK(video_driver_screen_layout_get("HDMI Screen", &out)
+         && out.rotation == 2);
+   values.rotation = 3;
+   video_driver_screen_layout_set(NULL, rot, &values);
+   CHECK(video_driver_screen_layout_get(NULL, &out) == false
+         && out.rotation == 3);
+   CHECK(video_driver_game_layouts_remove());
+   CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_CAN_SAVE);
+   CHECK(video_driver_screen_layout_get(NULL, &out) == false
+         && out.rotation == 1);
+   CHECK(video_driver_screen_layout_get("HDMI Screen", &out)
+         && out.rotation == 2);
+   memset(&got, 0, sizeof(got));
+   CHECK(config_load_video_screen_prefs("Rot Store Core", &got, NULL));
+   CHECK(got.layouts.values.rotation == 1
+         && got.layouts.display[1].values.rotation == 2);
+   screens_test_core_done();
+   screens_file_end();
+}
+
+static void test_layout_rot_unsupported_driver(void)
+{
+   const unsigned rot = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_layout_values_t values, got;
+   video_screen_prefs_t disk;
+   char path[PATH_MAX_LENGTH];
+   bool had_images;
+
+   screens_file_begin("Rot Caps Core", path, sizeof(path));
+   layout_placed_begin();
+   had_images = video_st->views_images;
+   strlcpy(video_st->screen_prefs.library_name, "Rot Caps Core",
+         sizeof(video_st->screen_prefs.library_name));
+   memset(&values, 0, sizeof(values));
+   values.rotation = 1;
+   video_driver_screen_layout_set(NULL, rot, &values);
+   values.rotation = 2;
+   video_driver_screen_layout_set("DP Screen", rot, &values);
+   CHECK(config_save_video_screen_prefs("Rot Caps Core",
+            &video_st->screen_prefs, NULL));
+
+   video_st->views_images = true;
+   video_driver_views_publish_caps(
+         VIDEO_VIEWS_CAP_BLENDS | VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(!video_driver_views_has_rotation());
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 0);
+   CHECK(window_test_seen_layout.turn == 0);
+   CHECK(window_test_seen.layout.rotation == 0);
+   video_driver_screen_layout_get(NULL, &got);
+   CHECK(got.rotation == 1);
+   CHECK(video_driver_screen_layout_get("DP Screen", &got)
+         && got.rotation == 2);
+   memset(&disk, 0, sizeof(disk));
+   CHECK(config_load_video_screen_prefs("Rot Caps Core", &disk, NULL));
+   CHECK(disk.layouts.values.rotation == 1
+         && disk.layouts.display[0].values.rotation == 2);
+
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_BLENDS
+         | VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_ROTATION);
+   CHECK(video_driver_views_has_rotation());
+   CHECK(!(video_driver_views_status()
+            & (VIDEO_VIEWS_CAP_ROTATION | VIDEO_VIEWS_CAP_UPRIGHT)));
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 1);
+   CHECK(window_test_seen_layout.turn == 1);
+   CHECK(window_test_seen.layout.rotation == 2);
+
+   video_driver_views_publish_caps(0);
+   video_st->views_images = had_images;
+   layout_placed_end();
+   screens_file_end();
+}
+
+static void test_layout_rot_window_isolation(void)
+{
+   static video_windows_frame_t desk;
+   const unsigned rot = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   const unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_layout_values_t values;
+   video_views_layout_t *lent;
+#ifdef HAVE_OPENXR
+   unsigned xr_state = VIDEO_XR_HEADSET_PRESENTING;
+   video_xr_host_t host;
+#endif
+
+   layout_placed_begin();
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   memset(&values, 0, sizeof(values));
+   values.rotation = 1;
+   video_driver_screen_layout_set("Built-in Screen", rot, &values);
+   values.rotation = 3;
+   video_driver_screen_layout_set("DP Screen", rot, &values);
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 1);
+   CHECK(window_test_seen_layout.turn == 1);
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.layout.rotation == 3);
+   lent = layout_placed_lent(dims);
+   CHECK(lent && lent->turn == 3);
+
+   /* Desktop separate window (display == 0) never inherits main's turn */
+   desk = window_test_seen;
+   desk.display = 0;
+   desk.core_gen++;
+   lent = video_driver_window_layout_lent(&desk, &window_test_settings,
+         VIDEO_WINDOWS_PRESENTATION,
+         desk.window_screens[VIDEO_WINDOWS_PRESENTATION], dims);
+   CHECK(lent && lent->turn == 0);
+
+   /* Local multiplayer session forces 0 deg on both */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 0);
+   CHECK(window_test_seen_layout.turn == 0);
+   CHECK(window_test_seen.layout.rotation == 0);
+   video_st->views.num_units = 1;
+   video_st->views.unit[1]   = 0;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 1);
+   CHECK(window_test_seen.layout.rotation == 3);
+
+#ifdef HAVE_OPENXR
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &xr_state;
+   video_driver_set_xr_host(&host);
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 1);
+   CHECK(window_test_seen.layout.rotation == 3);
+   xr_state |= VIDEO_XR_HEADSET_VISIBLE;
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 0);
+   CHECK(window_test_seen_layout.turn == 0);
+   CHECK(window_test_seen.layout.rotation == 0);
+   video_driver_set_xr_host(NULL);
+   layout_display_frame();
+   CHECK(window_test_settings.layout_rotation == 1);
+   CHECK(window_test_seen.layout.rotation == 3);
+#endif
+   video_driver_views_publish_caps(0);
+   layout_placed_end();
+}
+
+static void test_layout_rot_unseen(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned shown0, shown1;
+#ifdef HAVE_OPENXR
+   unsigned xr_state = VIDEO_XR_HEADSET_PRESENTING | VIDEO_XR_HEADSET_VISIBLE;
+   video_xr_host_t host;
+#endif
+
+   layout_placed_begin();
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   layout_display_frame();
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_NONE);
+   CHECK(video_driver_screen_rotation_unseen("DP Screen")
+         == VIDEO_ROTATION_UNSEEN_NONE);
+   CHECK(video_driver_screen_rotation_unseen("HDMI Screen")
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+   CHECK(video_driver_screen_rotation_unseen(NULL)
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+   CHECK(video_driver_screen_rotation_unseen("")
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+   shown0 = video_driver_layouts_shown();
+
+   video_st->views_presented = false;
+   shown1 = video_driver_layouts_shown();
+   CHECK(shown0 != shown1);
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+   CHECK(video_driver_screen_rotation_unseen("DP Screen")
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+
+   /* 1 screen on main only: main is NONE, placed is IDLE */
+   video_st->views_presented = true;
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[1]));
+   layout_display_frame();
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_NONE);
+   CHECK(video_driver_screen_rotation_unseen("DP Screen")
+         == VIDEO_ROTATION_UNSEEN_IDLE);
+
+   /* Session forces IGNORED everywhere */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_IGNORED);
+   CHECK(video_driver_screen_rotation_unseen("DP Screen")
+         == VIDEO_ROTATION_UNSEEN_IGNORED);
+   CHECK(video_driver_screen_rotation_unseen("HDMI Screen")
+         == VIDEO_ROTATION_UNSEEN_IGNORED);
+   video_st->views.num_units = 1;
+   video_st->views.unit[1]   = 0;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_NONE);
+
+#ifdef HAVE_OPENXR
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &xr_state;
+   video_driver_set_xr_host(&host);
+   layout_display_frame();
+   CHECK(video_driver_screen_rotation_unseen("Built-in Screen")
+         == VIDEO_ROTATION_UNSEEN_IGNORED);
+   CHECK(video_driver_screen_rotation_unseen("HDMI Screen")
+         == VIDEO_ROTATION_UNSEEN_IGNORED);
+   video_driver_set_xr_host(NULL);
+#endif
+   video_driver_views_publish_caps(0);
+   layout_placed_end();
 }
 
 /* The rows for a game's own layouts */
@@ -27949,6 +28288,10 @@ int main(int argc, char **argv)
    test_plays_as_override_unplugged();
    test_layout_emphasis_core_init();
    test_companion_menu_replaced();
+   test_layout_rot_store();
+   test_layout_rot_unsupported_driver();
+   test_layout_rot_window_isolation();
+   test_layout_rot_unseen();
    menu_setting_free(menu_state_get_ptr()->entries.list_settings);
    free(menu_state_get_ptr()->entries.list_settings);
    menu_state_get_ptr()->entries.list_settings = NULL;

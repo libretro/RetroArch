@@ -5525,7 +5525,7 @@ static void test_prefs_set_new_bits(void)
 
 #define T_LAYOUT(p) VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_##p)
 
-/* Whether @a and @b hold the same six values */
+/* Whether @a and @b hold the same layout values */
 static bool t_layout_is(const video_layout_values_t *a,
       const video_layout_values_t *b)
 {
@@ -5534,7 +5534,8 @@ static bool t_layout_is(const video_layout_values_t *a,
            && a->ratio          == b->ratio
            && a->gap            == b->gap
            && a->small_position == b->small_position
-           && a->small_size     == b->small_size;
+           && a->small_size     == b->small_size
+           && a->rotation       == b->rotation;
 }
 
 static void test_layout_prefs(void)
@@ -5604,6 +5605,7 @@ static void test_layout_prefs(void)
    mine.gap            = 40;
    mine.small_position = VIDEO_SMALL_POSITION_LEFT_TOP;
    mine.small_size     = 50;
+   mine.rotation       = 2;
    for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
    {
       memset(&prefs, 0, sizeof(prefs));
@@ -5625,6 +5627,9 @@ static void test_layout_prefs(void)
             break;
          case VIDEO_LAYOUT_PREF_SMALL_POSITION:
             want.small_position = mine.small_position;
+            break;
+         case VIDEO_LAYOUT_PREF_ROTATION:
+            want.rotation       = mine.rotation;
             break;
          default:
             want.small_size     = mine.small_size;
@@ -5660,6 +5665,9 @@ static void test_layout_pref_valid(void)
       { VIDEO_LAYOUT_PREF_SMALL_SIZE,     100,  true  },
       { VIDEO_LAYOUT_PREF_SMALL_SIZE,     49,   false },
       { VIDEO_LAYOUT_PREF_SMALL_SIZE,     101,  false },
+      { VIDEO_LAYOUT_PREF_ROTATION,       0,    true  },
+      { VIDEO_LAYOUT_PREF_ROTATION,       3,    true  },
+      { VIDEO_LAYOUT_PREF_ROTATION,       4,    false },
       { VIDEO_LAYOUT_PREF_COUNT,          0,    false }
    };
    unsigned i;
@@ -5669,6 +5677,7 @@ static void test_layout_pref_valid(void)
       video_layout_values_t v;
       unsigned value   = (unsigned)cases[i].value;
       v.layout         = v.gap = v.small_position = v.small_size = 9999;
+      v.rotation       = 9999;
       v.ratio          = 0.0f;
       v.swap           = false;
       switch (cases[i].pref)
@@ -5690,6 +5699,9 @@ static void test_layout_pref_valid(void)
             break;
          case VIDEO_LAYOUT_PREF_SMALL_SIZE:
             v.small_size     = value;
+            break;
+         case VIDEO_LAYOUT_PREF_ROTATION:
+            v.rotation       = value;
             break;
          default:
             break;

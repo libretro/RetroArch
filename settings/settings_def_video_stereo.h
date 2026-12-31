@@ -52,6 +52,11 @@ S_UINT_EX(video_screen_gap, VIDEO_SCREEN_GAP,
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, VIDEO_SCREEN_GAP_MAX, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Screen Gap",
       "Space between screens, in the game's pixels.")
+S_UINT_EX(video_screen_rotation, VIDEO_SCREEN_ROTATION,
+      "video_screen_rotation",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 3, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_video_rotation, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Rotation",
+      "Turn the whole screen layout counter-clockwise, including image screens, without turning the menu or floating headset screens.")
 S_ACTION(VIDEO_LAYOUT_NEXT_SETTINGS,
       "video_layout_next_settings",
       "Next Layout Includes",
