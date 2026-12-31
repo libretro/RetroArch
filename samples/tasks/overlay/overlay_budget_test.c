@@ -1461,7 +1461,18 @@ static void lane_preferred_gamepad(void)
    static const char *const cases[][4] = {
       { "Nintendo - Game Boy Color.lpl", sega, "md", "builtin:game-boy" },
       { "Sony - PlayStation", NULL, "bin", "builtin:playstation" },
-      { NULL, "Sony - PlayStation 2", "bin", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, "Atari - 8-bit", "bin", "builtin:computer" },
+      { NULL, "Atari - Jaguar", "bin", "builtin:jaguar" },
+      { NULL, "Casio - Loopy", "bin", "builtin:loopy" },
+      { NULL, "Cave Story", "bin", "builtin:cave-story" },
+      { NULL, "Hartung - Game Master", "bin", "builtin:game-master" },
+      { NULL, "Sega - SG-1000", "bin", "builtin:sg1000" },
+      { NULL, "Vircon32", "bin", "builtin:vircon32" },
+      { NULL, "Nintendo - Wii", "bin", "builtin:wii" },
+      { NULL, "Sony - PlayStation 2", "bin", "builtin:playstation" },
+      { NULL, "Nintendo - Wii U", "bin", "builtin:dual-analog" },
+      { NULL, "retropad", "bin", "builtin:neo-retropad" },
+      { NULL, "Nintendo - GameCube|Nintendo - Wii", "wbfs", "builtin:wii" },
       { NULL, gb, "zip", "builtin:game-boy" },
       { NULL, snes, NULL, "builtin:snes" },
       { "Custom.lpl", sega, "MD", "builtin:genesis" },
@@ -1757,7 +1768,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
@@ -1770,7 +1781,8 @@ int main(void)
             task_queue_check();
          task_queue_deinit();
          CHECK(loaded_overlays == 2 && loaded_descs == expected[pad]
-               && !images_loaded, "gamepad pages incomplete or required external images");
+               && !images_loaded, "%s pages incomplete or required external images",
+               overlay_builtin_pads[pad].path);
       }
    }
    loaded_overlays = loaded_descs = images_loaded = 0;

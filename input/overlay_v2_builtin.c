@@ -282,6 +282,69 @@ static const struct pad_control pad_gp32[] = {
    { "r", "button_r/33465aff/ffffffff/4", 209, -302, 130, 61 }
 };
 
+/* Named_Overlays bindings from libretro/common-overlays. Keep the
+ * Jaguar keypad visible alongside the three action buttons. */
+static const struct pad_control pad_jaguar[] = {
+   { "y", "button_c", 395, 96, 72, 72 },
+   { "b", "button_b", 250, 33, 72, 72 },
+   { "a", "button_a", 100, -12, 72, 72 },
+   { "retrok_num1", "label_1", 380, -524, 62, 46 },
+   { "retrok_num2", "label_2", 240, -524, 62, 46 },
+   { "retrok_num3", "label_3", 100, -524, 62, 46 },
+   { "retrok_num4", "label_4", 380, -418, 62, 46 },
+   { "retrok_num5", "label_5", 240, -418, 62, 46 },
+   { "retrok_num6", "label_6", 100, -418, 62, 46 },
+   { "retrok_num7", "label_7", 380, -312, 62, 46 },
+   { "retrok_num8", "label_8", 240, -312, 62, 46 },
+   { "retrok_num9", "label_9", 100, -312, 62, 46 },
+   { "retrok_minus", "label_SUB", 380, -206, 62, 46 },
+   { "retrok_num0", "label_0", 240, -206, 62, 46 },
+   { "retrok_equals", "label_EQ", 100, -206, 62, 46 }
+};
+
+static const struct pad_control pad_loopy[] = {
+   { "b", "button_a", 502, 110, 72, 72 },
+   { "a", "button_b", 378, 10, 72, 72 },
+   { "y", "button_c", 232, -46, 72, 72 },
+   { "x", "button_d", 80, -46, 72, 72 }
+};
+
+static const struct pad_control pad_hartung[] = {
+   { "b", "button_a", 312, 52, 94, 94 },
+   { "a", "button_b", 118, -24, 94, 94 }
+};
+
+static const struct pad_control pad_cave[] = {
+   { "b", "button_z", 320, 52, 94, 94 },
+   { "a", "button_x", 120, -24, 94, 94 },
+   { "x", "label_W", -150, -438, 85, 60 },
+   { "y", "label_Y", -150, -296, 85, 60 },
+   { "l", "label_A", 150, -438, 85, 60 },
+   { "r", "label_S", 150, -296, 85, 60 }
+};
+
+/* Keep the keyboard and fast-forward keys clear of both stick clicks. */
+static const struct pad_control pad_computer[] = {
+   { "select", "button_select", -110, 0, 50, 36 },
+   { "start", "button_start", 110, 0, 50, 36 },
+   { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 },
+   { "osk_toggle", "label_KB", 0, -146, 70, 50 },
+   { "hold_fast_forward", "label_FF", 0, -266, 70, 50 }
+};
+
+static const struct pad_control pad_wii[] = {
+   { "a", "button_a", 212, -40, 100, 100 },
+   { "b", "button_b", -209, -260, 82, 82 },
+   { "x", "button_1", 302, 142, 64, 64 },
+   { "y", "button_2", 140, 142, 64, 64 },
+   { "r2", "label_SHAKE", 210, -348, 116, 52 },
+   { "r3", "label_HOME", 210, -220, 100, 48 },
+   { "l", "button_l", -315, -414, 72, 52 },
+   { "l2", "button_l2", -118, -414, 72, 52 },
+   { "l3", "button_l3", -353, 266, 54, 46 },
+   { "r", "button_r", 363, 278, 54, 46 }
+};
+
 #define PAD_DUAL_EXTRAS \
    { "l", "button_l1", -280, -300, 75, 58 }, \
    { "r", "button_r1", 280, -300, 75, 58 }, \
@@ -541,7 +604,15 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD_N("leverless-arcade-color", "Leverless Arcade - Color", "Leverless-Arcade-Color",
          pad_center, pad_leverless, 12, 0),
    BUILTIN_PAD("control-panel", "Control Panel", "Control-Panel",
-         pad_center, pad_panel, 0)
+         pad_center, pad_panel, 0),
+   BUILTIN_PAD("computer", "Computer / Keyboard", "Computer", pad_computer, pad_dual, 2),
+   BUILTIN_PAD("jaguar", "Atari Jaguar", "Atari-Jaguar", pad_center, pad_jaguar, 0),
+   BUILTIN_PAD("loopy", "Casio Loopy", "Casio-Loopy", pad_center, pad_loopy, 0),
+   BUILTIN_PAD("cave-story", "Cave Story", "Cave-Story", pad_center, pad_cave, 0),
+   BUILTIN_PAD("game-master", "Hartung Game Master", "Game-Master", pad_center, pad_hartung, 0),
+   BUILTIN_PAD("sg1000", "SG-1000", "SG-1000", pad_menu, pad_sms, 1),
+   BUILTIN_PAD("vircon32", "Vircon32", "Vircon32", pad_start, pad_snes, 0),
+   BUILTIN_PAD("wii", "Wii", "Wii", pad_center, pad_wii, 2)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -610,6 +681,32 @@ static const struct pad_system pad_systems[] = {
    { "SNK - Neo Geo CD", "builtin:neogeo", "" },
    { "NEC - PC-FX", "builtin:pcfx", "" },
    { "The 3DO Company - 3DO", "builtin:3do", "" },
+   { "Atari - 8-bit", "builtin:computer", "" },
+   { "Commodore - 64", "builtin:computer", "" },
+   { "Commodore - Amiga", "builtin:computer", "" },
+   { "Commodore - PET", "builtin:computer", "" },
+   { "Commodore - Plus-4", "builtin:computer", "" },
+   { "Commodore - VIC-20", "builtin:computer", "" },
+   { "DOS", "builtin:computer", "" },
+   { "Enterprise - 128", "builtin:computer", "" },
+   { "Infocom - Z-Machine", "builtin:computer", "" },
+   { "Microsoft - MSX", "builtin:computer", "" },
+   { "Microsoft - MSX2", "builtin:computer", "" },
+   { "NEC - PC-8001", "builtin:computer", "" },
+   { "NEC - PC-98", "builtin:computer", "" },
+   { "Atari - Jaguar", "builtin:jaguar", "jag" },
+   { "Casio - Loopy", "builtin:loopy", "" },
+   { "Cave Story", "builtin:cave-story", "" },
+   { "Hartung - Game Master", "builtin:game-master", "" },
+   { "Sega - SG-1000", "builtin:sg1000", "sg" },
+   { "Vircon32", "builtin:vircon32", "v32" },
+   { "Nintendo - Wii", "builtin:wii", "wbfs" },
+   { "Nintendo - Wii (Digital)", "builtin:wii", "wbfs" },
+   { "Sony - PlayStation 2", "builtin:playstation", "" },
+   { "Sony - PlayStation 3", "builtin:playstation", "" },
+   { "Sony - PlayStation 3 (PSN)", "builtin:playstation", "" },
+   { "Nintendo - Wii U", "builtin:dual-analog", "" },
+   { "retropad", "builtin:neo-retropad", "" },
    { "GamePark - GP32", "builtin:gp32", "gxb|fxe" }
 };
 

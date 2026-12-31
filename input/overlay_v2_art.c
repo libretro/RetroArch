@@ -162,7 +162,7 @@ static const char *const primitives[] = {
    "label_SUB", "label_EQ", "label_LB", "label_RB", "label_BSL", "label_SEM",
    "label_INS", "label_HOME", "label_PGU", "label_END", "label_PGD",
    "label_PRT", "label_SCR", "label_NUM", "label_MUL", "label_ADD",
-   "label_RSH", "label_RCT", "label_ABC", "label_SL",
+   "label_RSH", "label_RCT", "label_ABC", "label_SL", "label_KB", "label_FF",
    "stick-rings", "stick-dome", "stick-cup",
    "stick-grip", "stick-rim", "stick-notched",
    "pad-classic", "pad-split", "pad-disc",

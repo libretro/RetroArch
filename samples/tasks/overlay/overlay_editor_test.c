@@ -1399,6 +1399,10 @@ bool overlay_editor_test(const char *dir)
                const char *binds;
                const char *shapes[6];
             } layouts[] = {
+               { "builtin:loopy", "bayx", {"button_a", "button_b", "button_c", "button_d"} },
+               { "builtin:game-master", "ba", {"button_a", "button_b"} },
+               { "builtin:cave-story", "baxylr", {"button_z", "button_x", "label_W",
+                     "label_Y", "label_A", "label_S"} },
                { "builtin:neogeo", "bayx", {"button_a", "button_b", "button_c", "button_d"} },
                { "builtin:pcfx", "ybaxlr", {"button_iii", "button_ii", "button_i",
                      "button_iv", "button_v", "button_vi"} },
@@ -1589,6 +1593,30 @@ bool overlay_editor_test(const char *dir)
             REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
             REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_z"));
             REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:jaguar"))
+         {
+            static const char *const keys[] = {
+               "y", "b", "a", "retrok_num1", "retrok_num2", "retrok_num3",
+               "retrok_num4", "retrok_num5", "retrok_num6", "retrok_num7",
+               "retrok_num8", "retrok_num9", "retrok_minus", "retrok_num0", "retrok_equals"
+            };
+            unsigned k;
+            for (k = 0; k < ARRAY_SIZE(keys); k++)
+               REQUIRE(!strcmp(overlay_editor_value(8 + k, OVERLAY_EDIT_BINDING,
+                           value, sizeof(value)), keys[k]));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:computer"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(8, OVERLAY_EDIT_BINDING, value, sizeof(value)), "osk_toggle"));
+            REQUIRE(!strcmp(overlay_editor_value(9, OVERLAY_EDIT_BINDING, value, sizeof(value)), "hold_fast_forward"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:wii"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(12, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r2"));
+            REQUIRE(!strcmp(overlay_editor_value(12, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_SHAKE"));
+            REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r3"));
+            REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_HOME"));
          }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:playstation"))
          {
