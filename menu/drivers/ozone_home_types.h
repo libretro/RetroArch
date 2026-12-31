@@ -104,6 +104,10 @@ typedef struct ozone_home
    gfx_surface_t *icons[OZ_HOME_COUNT];
    gfx_thumbnail_t *covers;
    unsigned char attempts[OZONE_HOME_PAGE];
+#ifdef HAVE_NETWORKING
+   bool requested[OZONE_HOME_PAGE];
+   retro_time_t download_after;
+#endif
    gfx_surface_t *scenes[4];
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
    struct ozone_home_catalog *catalog;

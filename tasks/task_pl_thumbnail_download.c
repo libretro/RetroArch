@@ -95,6 +95,7 @@ typedef struct pl_thumb_handle
    unsigned requested_types; /* zero for explicit downloads */
    unsigned http_type;
    unsigned downloaded_types;
+   bool grid;
    unsigned existing_types;
    unsigned write_failures; /* as http_done, before which it is set */
 
@@ -1070,6 +1071,19 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    if (!handle)
       return;
 
+   /* The combined grid has no cached playlist. Never retain its view or
+    * pass its row to a different menu driver. */
+   if (handle->grid)
+   {
+      if ((handle->downloaded_types || handle->existing_types)
+            && menu_st->driver_data && menu_st->driver_ctx
+            && menu_st->driver_ctx->refresh_thumbnail_image
+            && !strcmp(menu_st->driver_ctx->ident, "ozone"))
+         menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
+               handle->list_index, MENU_THUMBNAIL_REFRESH_GRID);
+      return;
+   }
+
    if (handle->name_flags & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
       pl_thumb_note_short_name(handle);
 
@@ -1170,12 +1184,8 @@ static bool task_pl_entry_thumbnail_finder(retro_task_t *task, void *user_data)
    return false;
 }
 
-bool task_push_pl_entry_thumbnail_download(
-      const char *system,
-      playlist_t *playlist,
-      unsigned idx,
-      bool overwrite,
-      bool mute)
+static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
+      unsigned idx, bool overwrite, bool mute, bool grid)
 {
    task_finder_data_t find_data;
    const char *a = NULL;
@@ -1196,10 +1206,10 @@ bool task_push_pl_entry_thumbnail_download(
 
    dir_thumbnails                = settings->paths.directory_thumbnails;
 
-   a = playlist_get_conf_path(playlist);
+   a = grid ? "" : playlist_get_conf_path(playlist);
    if (   (!system || !*system)
        || (!dir_thumbnails || !*dir_thumbnails)
-       || (!a || !*a))
+       || (!grid && (!a || !*a)))
       goto error;
 
    if (idx >= playlist_size(playlist))
@@ -1218,7 +1228,7 @@ bool task_push_pl_entry_thumbnail_download(
    find_data.func         = task_pl_entry_thumbnail_finder;
    find_data.userdata     = &entry_id;
 
-   if (task_queue_find(&find_data))
+   if (!grid && task_queue_find(&find_data))
       return false;
 
    if (!(task = pl_thumb_task_new(dir_thumbnails, a, NULL)))
@@ -1238,8 +1248,20 @@ bool task_push_pl_entry_thumbnail_download(
          thumbnail_path_data, playlist, idx))
       goto error;
 
+   pl_thumb->grid = grid;
    pl_thumb_capture_types(pl_thumb, settings);
-   if (!overwrite)
+   if (grid)
+   {
+      /* Grid tiles use box art regardless of sidebar preview settings.
+       * Do not mutate the source playlist's naming cursor. */
+      if (!*thumbnail_path_data->content_db_name ||
+            pl_thumb_remote(thumbnail_path_data->content_db_name,
+               thumbnail_path_data->content_path))
+         goto error;
+      pl_thumb->requested_types = pl_thumb_bit(3);
+      next_flag = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+   }
+   else if (!overwrite)
    {
       const char *resolved = pl_thumb_system_name(thumbnail_path_data);
       if (pl_thumb_remote(resolved, thumbnail_path_data->content_path))
@@ -1251,16 +1273,19 @@ bool task_push_pl_entry_thumbnail_download(
          goto error;
    }
 
-   /* Apply flexible thumbnail naming: ROM file name - database name - short name */
-   next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
-   playlist_update_thumbnail_name_flag(playlist, idx, next_flag);
-   /* Skip over full name if not enabled. */
-   if (next_flag == PLAYLIST_THUMBNAIL_FLAG_FULL_NAME
-         && !settings->bools.playlist_use_filename
-         && !thumbnail_path_data->playlist_use_filename)
+   if (!grid)
    {
+      /* Apply flexible thumbnail naming: ROM file name - database name - short name */
       next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
       playlist_update_thumbnail_name_flag(playlist, idx, next_flag);
+      /* Skip over full name if not enabled. */
+      if (next_flag == PLAYLIST_THUMBNAIL_FLAG_FULL_NAME
+            && !settings->bools.playlist_use_filename
+            && !thumbnail_path_data->playlist_use_filename)
+      {
+         next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
+         playlist_update_thumbnail_name_flag(playlist, idx, next_flag);
+      }
    }
    if (next_flag == PLAYLIST_THUMBNAIL_FLAG_NONE)
    {
@@ -1316,4 +1341,29 @@ error:
 
    free(task);
    return false;
+}
+
+bool task_push_pl_entry_thumbnail_download(const char *system,
+      playlist_t *playlist, unsigned idx, bool overwrite, bool mute)
+{
+   return pl_thumb_push_entry(system, playlist, idx, overwrite, mute, false);
+}
+
+static bool pl_thumb_grid_pending(retro_task_t *task, void *data)
+{
+   (void)data;
+   return task && task->handler == task_pl_entry_thumbnail_download_handler
+         && task->state && ((pl_thumb_handle_t*)task->state)->grid;
+}
+
+bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx)
+{
+   task_finder_data_t query;
+   query.func = pl_thumb_grid_pending;
+   query.userdata = NULL;
+   /* Never queue a backlog for rows that may scroll out of view. */
+   if (task_queue_find(&query) || pl_thumb_backoff(cpu_features_get_time_usec()))
+      return false;
+   pl_thumb_push_entry("history", playlist, idx, false, true, true);
+   return true;
 }

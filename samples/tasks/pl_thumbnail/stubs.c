@@ -33,6 +33,8 @@ bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
 {
    (void)playlist;
    path_data->playlist_use_filename = stub_use_filename;
+   if (idx == 997)
+      memcpy(path_data->content_db_name, "Grid", sizeof("Grid"));
    /* The batched lane ends with a broken row that clears the label. */
    if (idx == 999)
    {

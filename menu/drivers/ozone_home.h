@@ -1415,6 +1415,9 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                      continue;
                   gfx_thumbnail_reset(&h->covers[slot]);
                   h->attempts[slot] = 0;
+#ifdef HAVE_NETWORKING
+                  h->requested[slot] = false;
+#endif
                }
             ozone_home_grid_page(ozone, pl, rows);
          }
@@ -1463,10 +1466,21 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       for (i = 0; i < OZONE_HOME_PAGE; i++)
          gfx_thumbnail_init_blank(&h->covers[i]);
       memset(h->attempts, 0, sizeof(h->attempts));
+#ifdef HAVE_NETWORKING
+      memset(h->requested, 0, sizeof(h->requested));
+#endif
       gfx_thumbnail_set_system(ozone->cover_path, "history", pl);
    }
    gfx_thumbnail_cover_batch_init(&batch, ozone->cover_path, pl,
          menu_driver_get_current_time(), initial);
+   /* The local stream also includes two prefetch rows. Schedule network
+    * work separately, only after all local fallback types have missed. */
+#ifdef HAVE_NETWORKING
+   if (initial || h->browser.tracking || h->browser.reading ||
+         fabsf(h->browser.destination - h->browser.position) > 0.5f ||
+         h->press == OZ_GRID_ZOOM)
+      h->download_after = batch.frame_time + 250000;
+#endif
    batch.network_on_demand = false;
    if (!h->grid && batch.load_now)
    {
@@ -1531,6 +1545,17 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          ozone->cover_path->playlist_right_mode = types[
                *attempt >= HOME_PLAYLIST ? *attempt - HOME_PLAYLIST : 0];
          gfx_thumbnail_process_cover(&batch, item->index, cover, true);
+#ifdef HAVE_NETWORKING
+         if (h->grid && !h->browser.lists && settings->bools.network_on_demand_thumbnails
+               && batch.frame_time >= h->download_after && !h->requested[slot]
+               && cover->status == GFX_THUMBNAIL_STATUS_MISSING
+               && *attempt + 1u == HOME_PLAYLIST + ARRAY_SIZE(types)
+               && h->top + (int)(i / h->columns) * h->pitch - h->browser.offset < h->browser.bottom)
+         {
+            h->requested[slot] = task_try_grid_thumbnail_download(pl, item->index);
+            h->download_after = batch.frame_time + 100000;
+         }
+#endif
       }
       if (i == h->tile)
       {

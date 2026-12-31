@@ -12851,6 +12851,9 @@ static enum menu_action ozone_parse_menu_entry_action(
 }
 
 /* Menu entry action callback */
+#ifdef HAVE_NETWORKING
+#include "../../tasks/tasks_internal.h"
+#endif
 #include "ozone_home.h"
 #include "ozone_classic.h"
 
@@ -13443,6 +13446,25 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i,
 
    if (!ozone || menu_media_controls_settings_active(&ozone->media))
       return;
+
+   if (reason == MENU_THUMBNAIL_REFRESH_GRID)
+   {
+      ozone_home_t *h = &ozone->home;
+      unsigned j;
+      if (h->active && h->grid && !h->browser.lists && h->covers)
+         for (j = 0; j < h->count; j++)
+            if (h->tiles[j].id == OZ_HOME_RECENT && h->tiles[j].index == i)
+            {
+               unsigned slot = ozone_cover_slot(h, j);
+               if (h->covers[slot].status == GFX_THUMBNAIL_STATUS_MISSING)
+               {
+                  gfx_thumbnail_reset(&h->covers[slot]);
+                  h->attempts[slot] = 0;
+               }
+               break;
+            }
+      return;
+   }
 
    if (ozone->home.active && reason == MENU_THUMBNAIL_REFRESH_CONTENT)
    {

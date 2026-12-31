@@ -487,8 +487,17 @@ static void lane_entry_key(void)
    muted = false;
    CHECK(task_queue_find(&query), "manual entry missing initial content label");
    pl_thumb_resume = 0;
-   playlist_free(playlist);
    stub_entry_path[0] = '\0';
+   stub_playlist_entries = 998;
+   strlcpy(settings->paths.directory_thumbnails, "/thumbs",
+         sizeof(settings->paths.directory_thumbnails));
+   CHECK(task_try_grid_thumbnail_download(playlist, 997),
+         "grid rejected a view without a playlist path");
+   CHECK(!task_try_grid_thumbnail_download(playlist, 0),
+         "grid allowed a backlog while a cover was pending");
+   settings->paths.directory_thumbnails[0] = '\0';
+   stub_playlist_entries = 1;
+   playlist_free(playlist);
    task_queue_reset();
    task_queue_check();
    task_queue_deinit();
