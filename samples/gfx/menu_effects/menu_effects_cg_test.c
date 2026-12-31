@@ -221,7 +221,7 @@ static void check_glow(void)
    gl_menu_bloom_t *bloom = NULL;
    GLint prog = -1;
    unsigned dims = VIDEO_SCALE_PACK(FB_SIZE, FB_SIZE);
-   if (!gl_menu_bloom_begin(&bloom, dims, false, false, false))
+   if (!gl_menu_bloom_begin(&bloom, dims, 0, false, false, false))
    {
       printf("  [skip] the glow does not run here\n");
       gl_menu_bloom_free(&bloom);

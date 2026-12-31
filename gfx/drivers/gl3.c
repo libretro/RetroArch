@@ -263,6 +263,12 @@ typedef struct gl3
 #ifdef HAVE_GL_MENU_BLOOM
    gl_menu_bloom_t *menu_bloom;
 #endif
+   /* Put back after a draw with states of its own, without asking GL:
+    * the framebuffer the UI is drawn into, and whether the menu has
+    * blending and the scissor test on */
+   GLint ui_fbo;
+   bool ui_blend;
+   bool ui_scissor;
    const gfx_ctx_driver_t *ctx_driver;
 #ifdef HAVE_RECORD_PYROWAVE_GL
    retro_atomic_int_t pyrowave_format;
@@ -1899,13 +1905,17 @@ static void gfx_display_gl3_blend_begin(void *data)
    gl3_t *gl = (gl3_t*)data;
 
    glEnable(GL_BLEND);
+   gl->ui_blend = true;
    gl3_blend_alpha(gl);
    gl3_menu_program(gl);
 }
 
 static void gfx_display_gl3_blend_end(void *data)
 {
+   gl3_t *gl = (gl3_t*)data;
+
    glDisable(GL_BLEND);
+   gl->ui_blend = false;
 }
 
 #ifdef HAVE_SLANG
@@ -1980,7 +1990,6 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
    /* The vertex stage's UBO, flattened: a mat4, then a vec4 */
    float ubo[28];
    gl3_t *gl = (gl3_t*)data;
-   GLboolean blend;
    int slot = -1, stream_slot = -1;
    GLuint vbo, ibo = 0;
    GLuint program;
@@ -2015,7 +2024,6 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
    /* The whole display, as draw() sets it for a strip at the origin */
    glViewport(0, 0, VIDEO_SCALE_W(video_dims), VIDEO_SCALE_H(video_dims));
    /* Meshes are drawn blended, as every driver draws them */
-   blend = glIsEnabled(GL_BLEND);
    glEnable(GL_BLEND);
    gl3_blend_alpha(gl);
 
@@ -2060,7 +2068,7 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       gl->mesh_stream[stream_slot].fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
    }
 
-   if (!blend)
+   if (!gl->ui_blend)
       glDisable(GL_BLEND);
    gl3_menu_program(gl);
    return true;
@@ -2083,11 +2091,13 @@ static void gfx_display_gl3_scissor_begin(void *data, unsigned video_dims,
    unsigned height       = VIDEO_SCALE_H(dims);
    glScissor(x, video_height - y - height, width, height);
    glEnable(GL_SCISSOR_TEST);
+   ((gl3_t*)data)->ui_scissor = true;
 }
 
 static void gfx_display_gl3_scissor_end(void *data, unsigned video_dims)
 {
    glDisable(GL_SCISSOR_TEST);
+   ((gl3_t*)data)->ui_scissor = false;
 }
 
 /**
@@ -7808,6 +7818,7 @@ static void gl3_window_ui_draw(gl3_t *gl, video_frame_info_t *video_info,
          && !gl3_vv_target_ensure(gl, &gl->windows.ui_target,
             &gl->windows.ui, dims))
       return;
+   gl->ui_fbo = (GLint)(image ? gl->windows.ui.fbo : target);
    glDisable(GL_SCISSOR_TEST);
    if (image)
    {
@@ -8740,6 +8751,7 @@ static void gl3_views_ui_begin(gl3_t *gl, video_frame_info_t *video_info,
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
    glBindTexture(GL_TEXTURE_2D, 0);
 
+   gl->ui_fbo = (GLint)gl->views.ui.fbo;
    glBindFramebuffer(GL_FRAMEBUFFER, gl->views.ui.fbo);
    glDisable(GL_SCISSOR_TEST);
    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -8769,8 +8781,8 @@ static void gl3_views_ui_end(gl3_t *gl, video_frame_info_t *video_info,
    video_views_ui_leave(&gl->views.saved, &video_info->dims,
          &gl->video_dims);
 
-   glBindFramebuffer(GL_FRAMEBUFFER,
-         gl3_frame_target_fbo(gl, video_info->dims));
+   gl->ui_fbo = (GLint)gl3_frame_target_fbo(gl, video_info->dims);
+   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)gl->ui_fbo);
    glDisable(GL_SCISSOR_TEST);
    glEnable(GL_BLEND);
    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -10535,10 +10547,6 @@ static void gl3_game_preview(void *data, void *chain,
 {
    gl3_t *gl = (gl3_t*)data;
    struct gl3_viewport vp = gl->filter_chain_vp;
-   GLint viewport[4];
-   GLboolean blend = glIsEnabled(GL_BLEND);
-   GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-   glGetIntegerv(GL_VIEWPORT, viewport);
    glDisable(GL_BLEND);
    glDisable(GL_SCISSOR_TEST);
    vp.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), VIDEO_SCALE_H(video_dims)
@@ -10547,9 +10555,10 @@ static void gl3_game_preview(void *data, void *chain,
    gl3_filter_chain_build_viewport_pass_again((gl3_filter_chain_t*)chain, &vp,
          (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
          ? gl->mvp->data : gl->mvp_yflip.data);
-   glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-   if (blend) glEnable(GL_BLEND);
-   if (scissor) glEnable(GL_SCISSOR_TEST);
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   if (gl->ui_blend) glEnable(GL_BLEND);
+   if (gl->ui_scissor) glEnable(GL_SCISSOR_TEST);
 }
 #endif
 
@@ -11458,9 +11467,12 @@ pick_views:
     * screen with only the core frame's offscreen content). One
     * re-bind at this choke point keeps the everything-in-one-target
     * invariant without chasing every restore site. No-op in SDR. */
+   gl->ui_fbo = 0;
    if (gl->scrgb.active)
-      glBindFramebuffer(GL_FRAMEBUFFER,
-            gl3_ui_target_fbo(gl, video_info->dims));
+   {
+      gl->ui_fbo = (GLint)gl3_ui_target_fbo(gl, video_info->dims);
+      glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)gl->ui_fbo);
+   }
    else
    {
       /* Convert the PQ frame to SDR now, straight into the backbuffer,
@@ -13413,19 +13425,25 @@ static unsigned gfx_display_gl3_bloom_begin(void *data, unsigned dims,
    gl3_t *gl = (gl3_t*)data;
    if (!gl)
       return 0;
-   return gl_menu_bloom_begin(&gl->menu_bloom, dims, true,
+   if ((dims = gl_menu_bloom_begin(&gl->menu_bloom, dims, gl->ui_fbo, true,
 #ifdef HAVE_OPENGLES
          true,
 #else
          false,
 #endif
-         defer);
+         defer)))
+      return dims;
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   return 0;
 }
 
 static void gfx_display_gl3_bloom_end(void *data, unsigned dims, bool defer)
 {
    gl3_t *gl = (gl3_t*)data;
    gl_menu_bloom_end(gl->menu_bloom, dims, defer);
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
 }
 
 static void gfx_display_gl3_bloom_composite(void *data, unsigned dims)
@@ -13439,17 +13457,23 @@ static void gfx_display_gl3_bloom_composite(void *data, unsigned dims)
 static bool gfx_display_gl3_blur_rect(void *data, unsigned video_dims,
       int x, int y, unsigned dims, float alpha, float dim)
 {
+   bool blurred;
    gl3_t *gl = (gl3_t*)data;
    if (!gl)
       return false;
-   return gl_menu_blur(&gl->menu_bloom, video_dims, x, y, dims, alpha, dim,
-         true,
+   blurred = gl_menu_blur(&gl->menu_bloom, video_dims, gl->ui_fbo,
+         x, y, dims, alpha, dim, true,
 #ifdef HAVE_OPENGLES
          true
 #else
          false
 #endif
          );
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   if (gl->ui_scissor)
+      glEnable(GL_SCISSOR_TEST);
+   return blurred;
 }
 #endif
 

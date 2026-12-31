@@ -643,11 +643,14 @@ static void gl2_set_viewport(gl2_t *gl,
 /* There is no default frame buffer on iOS. */
 void glkitview_bind_fbo(void);
 #define gl2_renderchain_bind_backbuffer() glkitview_bind_fbo()
+#define GL2_BACKBUFFER -1 /* the view's own, asked for */
 #else
 #if defined(HAVE_OPENXR) && defined(ANDROID)
 #define gl2_renderchain_bind_backbuffer() gl2_bind_fb(gl_android_openxr_get_framebuffer())
+#define GL2_BACKBUFFER ((GLint)gl_android_openxr_get_framebuffer())
 #else
 #define gl2_renderchain_bind_backbuffer() gl2_bind_fb(0)
+#define GL2_BACKBUFFER 0
 #endif
 #endif
 
@@ -729,6 +732,7 @@ static void gfx_display_gl2_blend_begin(void *data)
    gl2_t             *gl          = (gl2_t*)data;
 
    glEnable(GL_BLEND);
+   gl->ui_blend = true;
    gl2_blend_alpha(gl);
 
    gl->shader->use(gl, gl->shader_data, VIDEO_SHADER_STOCK_BLEND,
@@ -737,7 +741,10 @@ static void gfx_display_gl2_blend_begin(void *data)
 
 static void gfx_display_gl2_blend_end(void *data)
 {
+   gl2_t *gl = (gl2_t*)data;
+
    glDisable(GL_BLEND);
+   gl->ui_blend = false;
 }
 
 #ifdef MALI_BUG
@@ -1280,7 +1287,6 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
 {
    math_matrix_4x4 out;
    gl2_t *gl = (gl2_t*)data;
-   GLboolean blend;
    bool drawn;
    int slot = -1, stream_slot = -1;
    GLuint vbo, ibo = 0;
@@ -1308,7 +1314,6 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
    if (mesh->music) glActiveTexture(GL_TEXTURE0);
    glBindTexture(GL_TEXTURE_2D, texture ? gl2_media_resolve(gl, (GLuint)texture) : gl->white_texture);
    /* Meshes are drawn blended, as every driver draws them */
-   blend = glIsEnabled(GL_BLEND);
    glEnable(GL_BLEND);
    gl2_blend_alpha(gl);
 
@@ -1327,7 +1332,7 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
    }
 #endif
 
-   if (!blend)
+   if (!gl->ui_blend)
       glDisable(GL_BLEND);
    return drawn;
 }
@@ -1349,6 +1354,7 @@ static void gfx_display_gl2_scissor_begin(void *data, unsigned video_dims,
    unsigned height       = VIDEO_SCALE_H(dims);
    glScissor(x, video_height - y - height, width, height);
    glEnable(GL_SCISSOR_TEST);
+   ((gl2_t*)data)->ui_scissor = true;
 #ifdef MALI_BUG
    /* TODO/FIXME: If video width/height changes between
     * a call of gfx_display_gl2_scissor_begin() and the
@@ -1368,6 +1374,7 @@ static void gfx_display_gl2_scissor_end(void *data, unsigned video_dims)
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    glScissor(0, 0, video_width, video_height);
    glDisable(GL_SCISSOR_TEST);
+   ((gl2_t*)data)->ui_scissor = false;
 #ifdef MALI_BUG
    scissor_set_rectangle(0, video_width - 1, 0, video_height - 1, 0);
 #endif
@@ -8379,6 +8386,7 @@ static void gl2_views_ui_begin(gl2_t *gl, video_frame_info_t *video_info)
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
    glBindTexture(GL_TEXTURE_2D, 0);
 
+   gl->ui_fbo = (GLint)gl->views.ui.fbo;
    gl2_bind_fb(gl->views.ui.fbo);
    glDisable(GL_SCISSOR_TEST);
    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -8403,6 +8411,7 @@ static void gl2_views_ui_end(gl2_t *gl, video_frame_info_t *video_info)
    video_views_ui_leave(&gl->views.saved, &video_info->dims,
          &gl->video_dims);
 
+   gl->ui_fbo = GL2_BACKBUFFER;
    gl2_renderchain_bind_backbuffer();
    glDisable(GL_SCISSOR_TEST);
    glEnable(GL_BLEND);
@@ -8636,6 +8645,7 @@ static void gl2_window_ui_direct(gl2_t *gl, video_frame_info_t *video_info,
    struct video_viewport vp    = gl->vp;
    const math_matrix_4x4 *mvp  = gl->mvp;
    unsigned out_vp_dims        = gl->out_vp_dims;
+   gl->ui_fbo                  = GL2_BACKBUFFER;
    glDisable(GL_SCISSOR_TEST);
    video_views_ui_enter(&saved, &video_info->dims, &gl->video_dims, dims);
    gl2_set_viewport(gl, video_info->dims, false, true);
@@ -8658,6 +8668,7 @@ static void gl2_window_ui_begin(gl2_t *gl, video_frame_info_t *video_info,
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
    glBindTexture(GL_TEXTURE_2D, 0);
 
+   gl->ui_fbo = (GLint)gl->windows.ui.fbo;
    gl2_bind_fb(gl->windows.ui.fbo);
    glDisable(GL_SCISSOR_TEST);
    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -8677,6 +8688,7 @@ static void gl2_window_ui_end(gl2_t *gl, video_frame_info_t *video_info,
 {
    gl->views.ui_pass = false;
    video_views_ui_leave(saved, &video_info->dims, &gl->video_dims);
+   gl->ui_fbo = GL2_BACKBUFFER;
    gl2_renderchain_bind_backbuffer();
    if (in_main)
       gl2_window_ui_quad(gl, video_info->dims);
@@ -9650,8 +9662,12 @@ pick_views:
     * separate UI layer when the content is PQ. On an SDR output with
     * PQ content, convert here instead so the UI below draws over a
     * displayable image. Same choke-point pattern as glcore. */
+   gl->ui_fbo = GL2_BACKBUFFER;
    if (gl->scrgb.active)
-      gl2_bind_fb(gl2_ui_target_fbo(gl));
+   {
+      gl->ui_fbo = (GLint)gl2_ui_target_fbo(gl);
+      gl2_bind_fb((GLuint)gl->ui_fbo);
+   }
    else
    {
       if (gl2_needs_pq_downconvert(gl))
@@ -13361,36 +13377,49 @@ static unsigned gfx_display_gl2_bloom_begin(void *data, unsigned dims,
    gl2_t *gl = (gl2_t*)data;
    if (!gl || !(gl->flags & GL2_FLAG_HAVE_FBO))
       return 0;
-   return gl_menu_bloom_begin(&gl->menu_bloom, dims, gl_query_core_context_in_use(),
+   if ((dims = gl_menu_bloom_begin(&gl->menu_bloom, dims, gl->ui_fbo,
+         gl_query_core_context_in_use(),
 #ifdef HAVE_OPENGLES
          true,
 #else
          false,
 #endif
-         defer);
+         defer)))
+      return dims;
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   return 0;
 }
 
 static void gfx_display_gl2_bloom_end(void *data, unsigned dims, bool defer)
 {
    gl2_t *gl = (gl2_t*)data;
    gl_menu_bloom_end(gl->menu_bloom, dims, defer);
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
 }
 
 #ifdef HAVE_GL_MENU_BLUR
 static bool gfx_display_gl2_blur_rect(void *data, unsigned video_dims,
       int x, int y, unsigned dims, float alpha, float dim)
 {
+   bool blurred;
    gl2_t *gl = (gl2_t*)data;
    if (!gl || !(gl->flags & GL2_FLAG_HAVE_FBO))
       return false;
-   return gl_menu_blur(&gl->menu_bloom, video_dims, x, y, dims, alpha, dim,
-         gl_query_core_context_in_use(),
+   blurred = gl_menu_blur(&gl->menu_bloom, video_dims, gl->ui_fbo,
+         x, y, dims, alpha, dim, gl_query_core_context_in_use(),
 #ifdef HAVE_OPENGLES
          true
 #else
          false
 #endif
          );
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+   if (gl->ui_scissor)
+      glEnable(GL_SCISSOR_TEST);
+   return blurred;
 }
 #endif
 

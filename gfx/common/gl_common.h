@@ -34,8 +34,14 @@ void gl_flush(void);
 #define HAVE_GL_MENU_BLOOM
 #include <boolean.h>
 typedef struct gl_menu_bloom gl_menu_bloom_t;
+/* @target: the framebuffer the menu is drawn into, bound again after; -1
+ * where the driver cannot name it, and GL is asked. What the driver knows
+ * it does not ask GL for, as GL's own thread would have to catch up to
+ * answer. The viewport is the driver's to set after bloom_end, after a
+ * bloom_begin that returns 0 and after gl_menu_blur; the scissor test is
+ * left off. */
 unsigned gl_menu_bloom_begin(gl_menu_bloom_t **bloom,
-      unsigned dims, bool core, bool es, bool defer);
+      unsigned dims, int target, bool core, bool es, bool defer);
 void gl_menu_bloom_end(gl_menu_bloom_t *bloom, unsigned dims, bool defer);
 void gl_menu_bloom_composite(gl_menu_bloom_t *bloom, unsigned dims);
 void gl_menu_bloom_free(gl_menu_bloom_t **bloom);
@@ -44,7 +50,7 @@ void gl_menu_bloom_free(gl_menu_bloom_t **bloom);
  * blit (GLES 2) or the images cannot be made */
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
 #define HAVE_GL_MENU_BLUR
-bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
+bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims, int target,
       int x, int y, unsigned dims, float alpha, float dim,
       bool core, bool es);
 #endif

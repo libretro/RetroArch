@@ -92,7 +92,6 @@ void gl_finish(void)
 #define GL_MENU_BLOOM_FRAMEBUFFER_COMPLETE     GL_FRAMEBUFFER_COMPLETE_EXT
 #define GL_MENU_BLOOM_COLOR_ATTACHMENT0        GL_COLOR_ATTACHMENT0_EXT
 #define GL_MENU_BLOOM_READ_FRAMEBUFFER         GL_READ_FRAMEBUFFER_EXT
-#define GL_MENU_BLOOM_READ_FRAMEBUFFER_BINDING GL_READ_FRAMEBUFFER_BINDING_EXT
 #define GL_MENU_BLOOM_DRAW_FRAMEBUFFER         GL_DRAW_FRAMEBUFFER_EXT
 /* 10.4's OpenGL framework exports no framebuffer blit: a build that
  * runs on 10.4, against whichever SDK, has no backdrop blur */
@@ -106,7 +105,6 @@ void gl_finish(void)
 #define GL_MENU_BLOOM_FRAMEBUFFER_COMPLETE     GL_FRAMEBUFFER_COMPLETE
 #define GL_MENU_BLOOM_COLOR_ATTACHMENT0        GL_COLOR_ATTACHMENT0
 #define GL_MENU_BLOOM_READ_FRAMEBUFFER         GL_READ_FRAMEBUFFER
-#define GL_MENU_BLOOM_READ_FRAMEBUFFER_BINDING GL_READ_FRAMEBUFFER_BINDING
 #define GL_MENU_BLOOM_DRAW_FRAMEBUFFER         GL_DRAW_FRAMEBUFFER
 /* GLES 2 has no framebuffer blit: the backdrop blur is GLES 3 and up */
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
@@ -139,8 +137,6 @@ struct gl_menu_bloom
    GLint gain;
    /* Inline only: the target the menu draws into, put back after */
    GLint target;
-   GLint read_target;
-   GLint viewport[4];
    unsigned dims;
    unsigned passes;
    /* The backdrop blur: its two small images and the copy
@@ -245,23 +241,21 @@ void gl_menu_bloom_free(gl_menu_bloom_t **bloom)
    *bloom = NULL;
 }
 
+/* The framebuffer the menu is drawn into: @target, or what is bound */
+static GLint gl_menu_bloom_target(int target)
+{
+   GLint bound = target;
+   if (target < 0)
+      glGetIntegerv(GL_MENU_BLOOM_FRAMEBUFFER_BINDING, &bound);
+   return bound;
+}
+
 /* The drivers bind their own program, textures and buffers for each
- * draw. Deferred, the frame has drawn nothing yet: only the default
- * framebuffer and the viewport carry over to it. */
+ * draw, and set their viewport. Deferred, the frame has drawn nothing
+ * yet: only the default framebuffer carries over to it. */
 static void gl_menu_bloom_restore(gl_menu_bloom_t *b)
 {
-   if (b->defer)
-      glBindFramebuffer(GL_MENU_BLOOM_FRAMEBUFFER, 0);
-   else
-   {
-      glBindFramebuffer(GL_MENU_BLOOM_FRAMEBUFFER, b->target);
-#ifndef HAVE_OPENGLES2
-      if (b->core)
-         glBindFramebuffer(GL_MENU_BLOOM_READ_FRAMEBUFFER, b->read_target);
-#endif
-   }
-   glViewport(b->viewport[0], b->viewport[1],
-         b->viewport[2], b->viewport[3]);
+   glBindFramebuffer(GL_MENU_BLOOM_FRAMEBUFFER, b->defer ? 0 : b->target);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -329,7 +323,7 @@ static bool gl_menu_bloom_targets(gl_menu_bloom_t *b, unsigned small_dims,
 }
 
 unsigned gl_menu_bloom_begin(gl_menu_bloom_t **bloom,
-      unsigned dims, bool core, bool es, bool defer)
+      unsigned dims, int target, bool core, bool es, bool defer)
 {
    static const GLfloat clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    gl_menu_bloom_t *b = *bloom;
@@ -347,15 +341,8 @@ unsigned gl_menu_bloom_begin(gl_menu_bloom_t **bloom,
    small_dims    = menu_bloom_dims(dims);
    b->core  = core;
    b->defer = defer;
-   glGetIntegerv(GL_VIEWPORT, b->viewport);
    if (!defer)
-   {
-      glGetIntegerv(GL_MENU_BLOOM_FRAMEBUFFER_BINDING, &b->target);
-#ifndef HAVE_OPENGLES2
-      if (core)
-         glGetIntegerv(GL_MENU_BLOOM_READ_FRAMEBUFFER_BINDING, &b->read_target);
-#endif
-   }
+      b->target = gl_menu_bloom_target(target);
    glActiveTexture(GL_TEXTURE0);
    glDisable(GL_SCISSOR_TEST);
    if (     (!b->prog && !gl_menu_bloom_program(b, core, es))
@@ -512,15 +499,13 @@ static bool gl_menu_blur_targets(gl_menu_bloom_t *b, unsigned small_dims,
    return false;
 }
 
-bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
+bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims, int into,
       int x, int y, unsigned dims, float alpha, float dim,
       bool core, bool es)
 {
    menu_bloom_pass_t plan[MENU_BLUR_PASSES];
    gl_menu_bloom_t *b = *bloom;
-   GLint target, read_target = 0, viewport[4];
-   GLint scissor_box[4] = { 0, 0, 0, 0 };
-   GLboolean scissor;
+   GLint target;
    unsigned i, blur_size, copy_dims;
    int vh = (int)VIDEO_SCALE_H(video_dims);
    int x0 = x < 0 ? 0 : x;
@@ -554,14 +539,7 @@ bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
    blur_size     = menu_blur_dims(VIDEO_SCALE_PACK(x1 - x0, y1 - y0));
    copy_dims = MENU_BLUR_COPY_DIMS(blur_size);
 
-   glGetIntegerv(GL_MENU_BLOOM_FRAMEBUFFER_BINDING, &target);
-#ifndef HAVE_OPENGLES2
-   if (core)
-      glGetIntegerv(GL_MENU_BLOOM_READ_FRAMEBUFFER_BINDING, &read_target);
-#endif
-   glGetIntegerv(GL_VIEWPORT, viewport);
-   if ((scissor = glIsEnabled(GL_SCISSOR_TEST)))
-      glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+   target = gl_menu_bloom_target(into);
    glDisable(GL_SCISSOR_TEST);
    glActiveTexture(GL_TEXTURE0);
    b->core = core;
@@ -627,17 +605,6 @@ bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
    glUseProgram(0);
 
 restore:
-#ifndef HAVE_OPENGLES2
-   if (core)
-      glBindFramebuffer(GL_MENU_BLOOM_READ_FRAMEBUFFER, read_target);
-#endif
-   glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-   if (scissor)
-   {
-      glEnable(GL_SCISSOR_TEST);
-      glScissor(scissor_box[0], scissor_box[1],
-            scissor_box[2], scissor_box[3]);
-   }
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
    return !b->blur_failed;
@@ -645,11 +612,11 @@ restore:
 #elif defined(HAVE_GL_MENU_BLUR)
 /* No framebuffer blit to read the backdrop with (10.4's framework):
  * dialogs are drawn over the plain dim */
-bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
+bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims, int into,
       int x, int y, unsigned dims, float alpha, float dim,
       bool core, bool es)
 {
-   (void)bloom; (void)video_dims; (void)x; (void)y; (void)dims;
+   (void)bloom; (void)video_dims; (void)into; (void)x; (void)y; (void)dims;
    (void)alpha; (void)dim; (void)core; (void)es;
    return false;
 }

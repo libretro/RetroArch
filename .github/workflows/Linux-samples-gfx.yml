@@ -1487,6 +1487,11 @@ jobs:
           set -eu
           CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/gl_vertex_ring/run.sh
 
+      - name: Menu glow and backdrop blur ask nothing of GL (surfaceless OpenGL)
+        run: |
+          set -eu
+          ASAN_OPTIONS=detect_leaks=0 CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/gl_menu_glow/run.sh
+
       - name: GL2 and GL3 persistent menu uploads (desktop GL and GLES3)
         run: |
           set -eu
