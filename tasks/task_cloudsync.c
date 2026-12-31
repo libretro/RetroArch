@@ -3259,6 +3259,7 @@ static bool task_cloud_sync_fetch_commit(
    bool        empty       = string_is_equal(hash, CS_HASH_EMPTY);
    const struct cloud_file *here;
    int         there;
+   bool        ok          = true;
 
    if (task_cloud_sync_is_live(fetch_state->local))
    {
@@ -3345,14 +3346,8 @@ static bool task_cloud_sync_fetch_commit(
       struct cloud_file local_file = {0};
       local_file.key  = (char*)key;
       local_file.path = fetch_state->local;
-      if (!task_cloud_sync_backup_file(&local_file,
-               sync_state->dir_core_assets, &kept, &moved))
-      {
-         filestream_delete(tmp);
-         task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
-         sync_state->failures = true;
-         return false;
-      }
+      ok = task_cloud_sync_backup_file(&local_file,
+            sync_state->dir_core_assets, &kept, &moved);
    }
    /* On the disk ahead of the local manifest, which says that it is here.
     * What can be fetched again is not waited for, there may be thousands. */
@@ -3360,9 +3355,10 @@ static bool task_cloud_sync_fetch_commit(
       path_sync(tmp);
    /* Nothing else takes the download from where it is: when it is gone, it
     * was moved, and only the answer was lost */
-   if (     filestream_rename(tmp, fetch_state->local) != 0
-         && (  (there = path_presence(tmp)) != 0
-            || path_presence(fetch_state->local) <= 0))
+   if (     !ok
+         || (  filestream_rename(tmp, fetch_state->local) != 0
+            && (  (there = path_presence(tmp)) != 0
+               || path_presence(fetch_state->local) <= 0)))
    {
       RARCH_WARN(CSPFX "Could not move the download of \"%s\" into place.\n", key);
       filestream_delete(tmp);
@@ -3372,8 +3368,8 @@ static bool task_cloud_sync_fetch_commit(
       else if (kept && there > 0)
          filestream_delete(kept);
       free(kept);
-      /* Where it is gone, it must not look deleted by the player, which one
-       * that is held (task_cloud_sync_unsettled()) does not */
+      /* Where it is gone, or may be, it must not look deleted by the player,
+       * which one that is held (task_cloud_sync_unsettled()) does not */
       if (path_is_valid(fetch_state->local) || fetch_state->unlisted)
          task_cloud_sync_keep_records(sync_state, key);
       else

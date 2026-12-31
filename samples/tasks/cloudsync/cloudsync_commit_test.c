@@ -54,6 +54,10 @@ static bool lost_answers, no_telling;
  * be read. */
 static const char *silent, *silent_part, *silent_after, *unread_after;
 static unsigned silent_for;
+/* One that moves the file, and from then on answers nothing and makes no
+ * change, by part of the paths on it */
+static const char *lost_rename;
+static bool silent_to_all;
 /* The part of the paths on a share */
 static const char *on_share;
 static bool unanswered(const char *path)
@@ -64,10 +68,14 @@ static bool unanswered(const char *path)
       silent = NULL;
    return true;
 }
-static void ask_for_change(const char *path)
+static bool ask_for_change(const char *path)
 {
-   if (unanswered(path))
-      silent = NULL;
+   if (!unanswered(path))
+      return true;
+   if (silent_to_all)
+      return false;
+   silent = NULL;
+   return true;
 }
 static bool test_is_valid(const char *path)
 {
@@ -91,19 +99,28 @@ static int64_t test_read_file(const char *path, void **buf, int64_t *len)
 }
 static int test_rename(const char *old_path, const char *new_path)
 {
-   ask_for_change(old_path);
-   ask_for_change(new_path);
+   if (!ask_for_change(old_path) || !ask_for_change(new_path))
+      return -1;
    if (across_volumes && (strstr(new_path, "cloud_backups")
             || strstr(old_path, "cloud_backups")))
       return -1;
    if (no_swap && strstr(old_path, ".rafetching"))
       return -1;
+   if (lost_rename && strstr(old_path, lost_rename))
+   {
+      silent        = lost_rename;
+      lost_rename   = NULL;
+      silent_to_all = true;
+      filestream_rename(old_path, new_path);
+      return -1;
+   }
    return filestream_rename(old_path, new_path) != 0
       || (lost_answers && strstr(old_path, "save.srm")) ? -1 : 0;
 }
 static int test_delete(const char *path)
 {
-   ask_for_change(path);
+   if (!ask_for_change(path))
+      return -1;
    return filestream_delete(path) != 0 || lost_answers ? -1 : 0;
 }
 static int test_presence(const char *path)
@@ -6413,6 +6430,32 @@ static void silent_fetch_lanes(void)
    afresh();
 }
 
+/* A save that was moved to the backups, where its share answers nothing from
+ * then on: no record is left by which the next sync would delete the
+ * server's */
+static void lost_backup_lane(void)
+{
+   static const struct entry a_new[]  = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct stored whole[] = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   char path[160];
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   afresh();
+   put("a.srm", "two");
+   served        = whole;
+   wrote         = capture_manifest = true;
+   lost_rename   = "disk";
+   WANT(a_new, no_rows, true);
+   diff("moved to the backups, no answer", a_new, a_one, 2);
+   CHECK(!lost_rename && !path_is_valid(path) && drop_backups() == 1);
+   CHECK(!*sent && !*deleted);
+   silent        = NULL;
+   silent_to_all = false;
+   WANT(a_new, a_new, false);
+   diff("moved to the backups, keep local", a_new, NULL, 1);
+   CHECK(!*sent && !*deleted && !count_beside() && holds(path, "new"));
+   afresh();
+}
+
 /* One question that had no answer about the place of a file that is new
  * here is no conflict */
 static void silent_new_file_lane(void)
@@ -6758,6 +6801,7 @@ int main(void)
    delete_lanes();
    list_lanes();
    silent_fetch_lanes();
+   lost_backup_lane();
    silent_new_file_lane();
    silent_records_lanes();
    empty_root_lane();
