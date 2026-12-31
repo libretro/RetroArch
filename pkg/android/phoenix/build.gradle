@@ -27,7 +27,7 @@ apply from: 'native-build-jobs.gradle'
 
 // The APK's assets/ tree also contains independent first-run bundles.
 def menuAssetsDir = file('assets')
-if (providers.gradleProperty('omitMenuAssets').getOrElse('false').toBoolean()) {
+if (providers.gradleProperty('omitMenuAssets').getOrElse('true').toBoolean()) {
   menuAssetsDir = layout.buildDirectory.dir('filteredAssets').get().asFile
   def filterAssets = tasks.register('filterMenuAssets', Sync) {
     from 'assets'
