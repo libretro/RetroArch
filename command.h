@@ -867,6 +867,14 @@ bool command_replay(command_t *cmd, const char *arg);
 bool command_input(command_t *cmd, const char *arg);
 bool command_option(command_t *cmd, const char *arg);
 bool command_core_option(command_t *cmd, const char *arg);
+#ifdef HAVE_CHEATS
+/* CHEAT <action> ...: the cheat list, the core kept to what it says
+ * is on. */
+#define COMMAND_CHEAT_ACTIONS  "show|load|append|set|add|apply|clear"
+/* the cheats CHEAT show answers with at once */
+#define COMMAND_CHEAT_PAGE     100
+bool command_cheat(command_t *cmd, const char *arg);
+#endif
 
 /* The parameters of the commands that take any. Several commands take
  * the same ones; what tells READ_CORE_RAM from READ_CORE_MEMORY is the
@@ -1125,6 +1133,26 @@ static const struct cmd_param cmd_params_disk[] = {
       NULL, COMMAND_DISK_ACTIONS, NULL },
    { NULL }
 };
+#ifdef HAVE_CHEATS
+static const struct cmd_param cmd_params_cheat[] = {
+   { "action", "load replaces the list, append adds to it, clear empties "
+      "it; add adds a code, on; apply gives the core the list again.",
+      CMD_PARAM_STRING, true, NULL, COMMAND_CHEAT_ACTIONS, NULL },
+   { "index", "set: the cheat. show: the first listed.", CMD_PARAM_INT,
+      false, NULL, NULL, NULL },
+   { "state", "For set.", CMD_PARAM_STRING, false, NULL, "on|off", NULL },
+   { "path", "load, append: a cheat file, absolute or under OPTION "
+      "cheat_database_path: <system>/<game>.cht.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "code", "add: as the core reads it, parts joined by +.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "description", "add: its name.", CMD_PARAM_STRING, false, "|", NULL,
+      NULL },
+   { "search", "show: cheats whose description holds this, in any case.",
+      CMD_PARAM_STRING, false, "|", NULL, NULL },
+   { NULL }
+};
+#endif
 static const struct cmd_param cmd_params_reinit[] = {
    { "driver", "Which driver, or all of them.", CMD_PARAM_STRING, true,
       NULL, COMMAND_REINIT_DRIVERS, NULL },
@@ -1376,6 +1404,23 @@ static const struct cmd_trailer cmd_trailers_menu[] = {
    { NULL }
 };
 static const struct cmd_rows cmd_rows_menu      = { cmd_cols_menu, cmd_trailers_menu, 1, 0, NULL };
+#ifdef HAVE_CHEATS
+static const struct cmd_column cmd_cols_cheat[] = {
+   { "index", NULL },
+   { "state", "on or off." },
+   { "description", NULL },
+   { "code", "Empty for a cheat RetroArch runs itself." },
+   { NULL }
+};
+static const struct cmd_trailer cmd_trailers_cheat[] = {
+   { "FILE", NULL, "file", "The cheat file listed.", false, true },
+   { "COUNT", NULL, "count", "The cheats in the list." },
+   { "ON", NULL, "on", "How many are on." },
+   { "MORE", "more", "next", "index for the next page." },
+   { NULL }
+};
+static const struct cmd_rows cmd_rows_cheat     = { cmd_cols_cheat, cmd_trailers_cheat, 2, 0, NULL };
+#endif
 
 static const struct cmd_action_map action_map[] = {
    /* HELP and VERSION are not tools: a structured interface lists the
@@ -1453,6 +1498,9 @@ static const struct cmd_action_map action_map[] = {
    { "REINIT",       command_reinit,       "<video|audio|all>", "Restart the video or audio driver, or all drivers.", 0, cmd_params_reinit },
    { "MENU",         command_menu,         "<action> [index] [from <entry>]", "RetroArch's own menu, not a game's. Answers with what it shows after the action: title, a page of entries, the selection. Ozone: left reaches the tabs, up and down pick one, right returns. XMB: left and right switch tabs.", CMD_INFO_DESTRUCTIVE, cmd_params_menu, &cmd_rows_menu },
    { "DISK",         command_disk,         "<eject|next|prev>", "Eject or insert the virtual disc, or select the next or previous disc image; answers ejected or inserted, or the image now selected of how many.", 0, cmd_params_disk },
+#ifdef HAVE_CHEATS
+   { "CHEAT",        command_cheat,        "<show [first][|<search>]|load <path>|append <path>|set <index> <on|off>|add <code>[|<description>]|apply|clear>", "The running game's cheats. A change applies at once. A cheat can spoil a save.", CMD_INFO_DESTRUCTIVE, cmd_params_cheat, &cmd_rows_cheat },
+#endif
 };
 
 static const struct cmd_map map[] = {

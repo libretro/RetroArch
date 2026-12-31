@@ -187,7 +187,7 @@ over.
 The replies that are lines of tab-separated fields - `OPTION`,
 `LIST_CORES`, `LIST_PLAYLISTS`, `GET_PLAYLIST`, `CORE_OPTION`,
 `GET_MEMORY_MAP`, `INPUT`, `WATCH`, `RUN_FRAMES`, `PRESS`,
-`RUN_UNTIL`, `STEPS` and `MENU` - come
+`RUN_UNTIL`, `STEPS`, `MENU` and `CHEAT` - come
 with `structuredContent` beside the text, so a client is handed the
 rows rather than splitting them itself. Each of those tools declares an
 `outputSchema` naming its columns, described by the first tool in the
@@ -670,6 +670,47 @@ answers with the option's line; asking for the value it already has
 changes nothing. Whether a change applies at once or on the next start
 of the content is the core's to say.
 
+The running game's cheats are `CHEAT`, the list Quick Menu > Cheats
+shows. `CHEAT show` lists them a hundred at a time, each a row of
+index, `on` or `off`, description and code, tab separated; a number
+after it is the first cheat listed, and `|` then some text keeps only
+the cheats whose description holds it, in any case - `CHEAT show|lives`
+- since a game's file in the cheat database can hold hundreds. `MORE
+<next>` ends a page that has more after it. `CHEAT load <path>` puts a
+cheat file's cheats in place of the list and `CHEAT append <path>` puts
+them after it; a path that is not absolute is under the cheat
+directory, which `OPTION show cheat_database_path` gives, where the
+database keeps `<system>/<game>.cht`. A file with no cheats in it is
+refused and the list left as it was. `CHEAT set <index> on` or `off`
+turns one cheat on or off, and answers with its row; asking for the
+state it is already in changes nothing. `CHEAT add
+<code>[|<description>]` puts a code at the end of the list, on, as one
+typed into the menu is: the code is what the core reads - a Game Genie
+code or an `address:value` pair, whichever it takes - with `+` between
+its parts. `CHEAT clear` empties the list, as Delete All Cheats does.
+Every reply ends with `COUNT`, the cheats in the list, and
+`ON`, how many of them are on.
+
+Each of these but `show` gives the core the list as it then is, so what
+a reply says is on is what runs from the next frame: the menu leaves
+that to Apply Changes, and a client would have to know to ask. `CHEAT apply` does it with
+nothing changed, for a list no request here has touched yet.
+
+That is the list a game starts with. RetroArch keeps each game's list
+as `<cheat directory>/<core>/<game>.cht`, written with the game's saves
+when the content closes and read back when it next loads, whether the
+list was made here or in the menu. So a file loaded here is that game's
+list from then on, a hundred cheats or seven hundred, and a cheat left
+on is listed as on next time - but runs only once something applies it,
+unless Auto-Apply Cheats During Game Load is on. A list cleared here is
+gone from then on too: its file is deleted when the content closes.
+
+What a code does is the core's to say, and memory may not show it.
+FCEUmm writes a zero-page `address:value` into RAM every frame, where
+`READ_CORE_MEMORY` sees it held; for an address above the zero page it
+answers the game's own reads with the value and leaves the RAM as it
+was, as a Game Genie does with ROM.
+
 `GET_MEMORY_MAP` lists the regions of the core's memory map, one per
 line: the start address `READ_CORE_MEMORY` and `WRITE_CORE_MEMORY` take,
 the length, the select and disconnect masks (hexadecimal), what the
@@ -848,7 +889,8 @@ Every tool carries hints for the client:
   `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
   (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`,
-  `DUMP_CORE_MEMORY`, `CORE`, `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
+  `DUMP_CORE_MEMORY`, `CHEAT`, `CORE`, `LOAD_CONTENT`, `CLOSE_CONTENT`,
+  `MENU`).
 
 A tool that is not read-only states `destructiveHint`, true or false,
 since its default is true; a read-only one leaves it out, as it means

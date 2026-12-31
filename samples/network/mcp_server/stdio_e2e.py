@@ -47,6 +47,19 @@ with open(os.path.join(listdir, 'search.lpl'), 'w') as f:
         {'path': os.path.join(cfgdir, 'Metroid Prime.bin'), 'label': '',
          'core_path': 'DETECT', 'core_name': 'DETECT', 'crc32': 'DETECT',
          'db_name': 'search.lpl'}]}, f)
+# a cheat directory for CHEAT load, as the database lays one out
+chtdir = os.path.join(cfgdir, 'cht')
+os.makedirs(os.path.join(chtdir, 'e2e'))
+with open(os.path.join(chtdir, 'e2e', 'Blank.cht'), 'w') as f:
+    f.write('cheats = 3\n'
+            'cheat0_desc = "Always Big"\ncheat0_code = "0754:00"\n'
+            'cheat0_enable = false\n'
+            'cheat1_desc = "Infinite Lives"\ncheat1_code = "075A:09"\n'
+            'cheat1_enable = false\n'
+            'cheat2_desc = "Start Big"\ncheat2_code = "AAAAAA+BBBBBB"\n'
+            'cheat2_enable = true\n')
+with open(os.path.join(chtdir, 'e2e', 'Empty.cht'), 'w') as f:
+    f.write('cheats = 0\n')
 # the history beside the configuration, the favourites never written
 history = os.path.join(cfgdir, 'content_history.lpl')
 favorites = os.path.join(cfgdir, 'content_favorites.lpl')
@@ -61,7 +74,8 @@ with open(cfg, 'w') as f:
             'screenshot_directory = "%s"\n'
             'history_list_enable = "true"\ncontent_history_path = "%s"\n'
             'content_favorites_path = "%s"\n'
-            % (coredir, listdir, shotdir, history, favorites))
+            'cheat_database_path = "%s"\n'
+            % (coredir, listdir, shotdir, history, favorites, chtdir))
 p = subprocess.Popen([ra, '--mcp-stdio', '-v', '-c', cfg, '-L', core],
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(os.path.join(cfgdir, 'stderr.log'), 'wb'))
@@ -171,7 +185,7 @@ check('a tool has a title for people: %s' % titles.get('RUN_FRAMES'),
 for n in ('RUN_FRAMES', 'INPUT', 'OPTION', 'GET_LOG',
           'CORE_OPTION', 'GET_MEMORY_MAP', 'PRESS', 'RUN_UNTIL',
           'WATCH', 'MENU', 'DISK', 'REINIT', 'STATE', 'GET_FRAME',
-          'REPLAY', 'STEPS', 'CORE'):
+          'REPLAY', 'STEPS', 'CORE', 'CHEAT'):
     check('tool %s listed' % n, n in names)
 # Reading memory writes nothing, so it stays read-only; the tool that
 # writes a file of it is another, and is destructive, as it replaces a
@@ -211,9 +225,9 @@ check('the rows commands declare an outputSchema: %d' % len(schemas),
 check('GET_LOG declares no outputSchema', 'GET_LOG' not in schemas)
 # What a model is handed of each tool is its name, description and
 # input schema: that is context a client pays for before it does
-# anything, 12462 bytes at 30 tools, held under 15000. Titles,
+# anything, 15395 bytes at 32 tools, held under 15500. Titles,
 # annotations and output schemas are for the client and cost the model
-# nothing, so the whole list has a looser ceiling, 25000 (24972 now),
+# nothing, so the whole list has a looser ceiling, 27000 (26498 now),
 # and the 1800 on each tool catches prose an average would not.
 seen = sum(len(json.dumps({'name': t['name'],
                            'description': t.get('description', ''),
@@ -221,9 +235,9 @@ seen = sum(len(json.dumps({'name': t['name'],
                           separators=(',', ':')))
            for t in msg['result']['tools'])
 check('what a model sees of the tools stays within budget: %d bytes, '
-      '%d tools' % (seen, len(names)), seen < 15000)
+      '%d tools' % (seen, len(names)), seen < 15500)
 size = len(json.dumps(msg, separators=(',', ':')))
-check('and the whole list: %d bytes' % size, size < 25000)
+check('and the whole list: %d bytes' % size, size < 27000)
 biggest = max(msg['result']['tools'],
               key=lambda t: len(json.dumps(t, separators=(',', ':'))))
 check('and no one tool is over 1800 bytes: %s is %d' % (biggest['name'],
@@ -670,6 +684,89 @@ msg, t, _ = call(274, 'LOAD_CONTENT', {'core': mem_core, 'content': rom,
                                        'paused': 'on'})
 check('a core that maps memory loads: ' + (t or '').strip(),
       t and t.startswith('LOAD_CONTENT') and not msg['result']['isError'])
+# CHEAT: the list a cheat file gives, searched, a cheat turned on and a
+# code added, each answering with what the list then holds.
+def cheat(i, args):
+    msg, t, _ = call(i, 'CHEAT', args)
+    return msg, t, (msg and msg['result'].get('structuredContent') or {})
+
+msg, t, sc = cheat(900, {'action': 'show'})
+check('CHEAT show with no cheats lists none: %s' % sc,
+      msg and not msg['result']['isError']
+      and sc == {'rows': [], 'count': 0, 'on': 0})
+msg, t, sc = cheat(901, {'action': 'load', 'path': 'e2e/Blank.cht'})
+check('CHEAT load takes a path under the cheat directory: %s' % sc,
+      sc.get('count') == 3 and sc.get('on') == 1
+      and sc.get('file', '').endswith('Blank.cht') and sc.get('rows') == [])
+msg, t, sc = cheat(902, {'action': 'show'})
+check('CHEAT show lists the file\'s cheats',
+      [r['description'] for r in sc.get('rows', [])]
+      == ['Always Big', 'Infinite Lives', 'Start Big']
+      and sc['rows'][2] == {'index': '2', 'state': 'on',
+                            'description': 'Start Big',
+                            'code': 'AAAAAA+BBBBBB'})
+msg, t, sc = cheat(903, {'action': 'show', 'search': 'LIVES'})
+check('CHEAT show searches the descriptions in any case: %s'
+      % sc.get('rows'),
+      sc.get('rows') == [{'index': '1', 'state': 'off',
+                          'description': 'Infinite Lives',
+                          'code': '075A:09'}] and sc.get('count') == 3)
+msg, t, sc = cheat(904, {'action': 'show', 'index': 1, 'search': 'big'})
+check('and from an index on: %s' % sc.get('rows'),
+      [r['index'] for r in sc.get('rows', [])] == ['2'])
+msg, t, sc = cheat(905, {'action': 'set', 'index': 1, 'state': 'on'})
+check('CHEAT set turns a cheat on and answers with it: %s' % sc,
+      sc.get('rows') == [{'index': '1', 'state': 'on',
+                          'description': 'Infinite Lives',
+                          'code': '075A:09'}] and sc.get('on') == 2)
+msg, t, sc = cheat(906, {'action': 'set', 'index': 1, 'state': 'on'})
+check('asking for the state it has changes nothing',
+      msg and not msg['result']['isError'] and sc.get('on') == 2)
+msg, t, sc = cheat(907, {'action': 'set', 'index': 2, 'state': 'off'})
+check('CHEAT set turns one off: %s' % sc.get('rows'),
+      sc.get('rows', [{}])[0].get('state') == 'off' and sc.get('on') == 1)
+msg, t, sc = cheat(908, {'action': 'set', 'index': 9, 'state': 'on'})
+check('a cheat the list does not have is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and 'no cheat 9' in t)
+msg, t, sc = cheat(909, {'action': 'set', 'index': 1})
+check('CHEAT set with no state is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'])
+msg, t, sc = cheat(910, {'action': 'add', 'code': '00FF:01',
+                         'description': 'Made\there'})
+check('CHEAT add puts a code at the end, on: %s' % sc,
+      sc.get('rows') == [{'index': '3', 'state': 'on',
+                          'description': 'Made here', 'code': '00FF:01'}]
+      and sc.get('count') == 4 and sc.get('on') == 2)
+msg, t, sc = cheat(911, {'action': 'add', 'code': 'CCCCCC'})
+check('one with no description goes by its code: %s' % sc.get('rows'),
+      sc.get('rows', [{}])[0].get('description') == 'CCCCCC')
+msg, t, sc = cheat(912, {'action': 'load', 'path': 'e2e/Empty.cht'})
+check('a file with no cheats is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and 'holds no cheats' in t)
+msg, t, sc = cheat(913, {'action': 'load', 'path': 'e2e/Missing.cht'})
+check('and so is one that is not there: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and 'no cheat file' in t)
+msg, t, sc = cheat(914, {'action': 'apply'})
+check('and the list is as it was: %s' % sc,
+      sc == {'rows': [], 'count': 5, 'on': 3})
+msg, t, sc = cheat(915, {'action': 'append',
+                         'path': os.path.join(chtdir, 'e2e', 'Blank.cht')})
+check('CHEAT append takes an absolute path and keeps the list: %s'
+      % sc.get('count'), sc.get('count') == 8 and sc.get('on') == 4)
+msg, t, sc = cheat(916, {'action': 'load', 'path': 'e2e/Blank.cht'})
+check('CHEAT load puts the file in its place: %s' % sc.get('count'),
+      sc.get('count') == 3 and sc.get('on') == 1)
+msg, t, sc = cheat(917, {'action': 'set', 'index': 2, 'state': 'on'})
+msg, t, sc = cheat(919, {'action': 'clear'})
+check('CHEAT clear empties the list: %s' % sc,
+      msg and not msg['result']['isError']
+      and sc == {'rows': [], 'count': 0, 'on': 0})
+msg, t, sc = cheat(920, {'action': 'clear'})
+check('and an empty list clears to an empty one',
+      msg and not msg['result']['isError'] and sc.get('count') == 0)
+msg, t, sc = cheat(921, {'action': 'show'})
+check('with no file behind it any more: %s' % sc,
+      sc == {'rows': [], 'count': 0, 'on': 0})
 msg, t, _ = call(275, 'GET_MEMORY_MAP', {})
 check('GET_MEMORY_MAP lists its regions',
       len((msg and msg['result'].get('structuredContent') or {})
@@ -971,6 +1068,9 @@ check('MENU close with no content says the menu stays open: '
       msg and msg['result']['isError'] and 'stays open' in t)
 msg, t, _ = call(8, 'CORE_OPTION', {'action': 'show'})
 check('CORE_OPTION with no core running says so: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and 'no core is running' in t)
+msg, t, _ = call(918, 'CHEAT', {'action': 'show'})
+check('CHEAT with no core running says so: ' + (t or '').strip(),
       msg and msg['result']['isError'] and 'no core is running' in t)
 msg, t, _ = call(2, 'LOAD_CONTENT', {'core': core, 'content': rom,
                                      'paused': 'on'})

@@ -5891,6 +5891,379 @@ bool command_set_core_option(command_t *cmd, const char *arg)
    return true;
 }
 
+#ifdef HAVE_CHEATS
+/* CHEAT's actions, in the order of COMMAND_CHEAT_ACTIONS */
+enum cmd_cheat_action
+{
+   CMD_CHEAT_SHOW = 0,
+   CMD_CHEAT_LOAD,
+   CMD_CHEAT_APPEND,
+   CMD_CHEAT_SET,
+   CMD_CHEAT_ADD,
+   CMD_CHEAT_APPLY,
+   CMD_CHEAT_CLEAR,
+   CMD_CHEAT_ACTIONS
+};
+
+/* @src onto @s at *@len, a tab or line end in it as a space: either
+ * would split the row. False where @s has no room. */
+static bool command_cheat_field(char *s, size_t size, size_t *len,
+      const char *src)
+{
+   for (; src && *src; src++)
+   {
+      if (*len + 1 >= size)
+         return false;
+      s[(*len)++] = (unsigned char)*src < ' ' ? ' ' : *src;
+   }
+   return true;
+}
+
+/* Cheat @i's row onto @s at *@len, its code left empty without @code.
+ * False, with nothing added, where it did not fit. */
+static bool command_cheat_row(char *s, size_t size, size_t *len,
+      unsigned i, bool code)
+{
+   const struct item_cheat *c = &cheat_manager_state.cheats[i];
+   size_t at                  = *len;
+   int    n                   = snprintf(s + at, size - at, "%u\t%s\t", i,
+         c->state ? "on" : "off");
+
+   if (n > 0 && (size_t)n < size - at)
+   {
+      *len += (size_t)n;
+      if (     command_cheat_field(s, size, len, c->desc)
+            && *len + 1 < size)
+      {
+         s[(*len)++] = '\t';
+         if (     command_cheat_field(s, size, len, code ? c->code : NULL)
+               && *len + 1 < size)
+         {
+            s[(*len)++] = '\n';
+            s[*len]     = '\0';
+            return true;
+         }
+      }
+   }
+   *len  = at;
+   s[at] = '\0';
+   return false;
+}
+
+/* Gives the core the list from a main-thread task, outside the core's
+ * run: a command can arrive from the core's own input poll. */
+static void command_cheat_apply_handler(retro_task_t *task)
+{
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      return;
+   /* cheat_manager_apply_cheats() does nothing without a list */
+   if (cheat_manager_state.cheats)
+      cheat_manager_apply_cheats(
+            config_get_ptr()->bools.notification_show_cheats_applied);
+   else
+      core_reset_cheat();
+}
+
+static bool command_cheat_apply_push(void)
+{
+   retro_task_t *task = task_init();
+   if (!task)
+      return false;
+   task->handler = command_cheat_apply_handler;
+   task->flags  |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(task))
+   {
+      free(task);
+      return false;
+   }
+   return true;
+}
+
+/* CHEAT <show|load|append|set|add|apply|clear> ...
+ *
+ * A cheat is a row: index, on or off, description, code, tab separated.
+ * Every reply ends "COUNT <cheats>" and "ON <those on>"; show adds
+ * "FILE <path>" and "MORE <next>".
+ *
+ * All but show give the core the list as it then is, once the frame the
+ * command came in has run: the menu leaves that to Apply Changes, which
+ * a client would have to know to ask for. */
+bool command_cheat(command_t *cmd, const char *arg)
+{
+   static const char *const words[CMD_CHEAT_ACTIONS] = {
+      "show", "load", "append", "set", "add", "apply", "clear"
+   };
+   char             path[PATH_MAX_LENGTH];
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+   settings_t      *settings = config_get_ptr();
+   bool             notify   = settings->bools.notification_show_cheats_applied;
+   const char      *search   = NULL;
+   const char      *rest;
+   char            *reply;
+   char            *end      = NULL;
+   size_t           size     = COMMAND_LIST_REPLY_MAX + PATH_MAX_LENGTH + 64;
+   size_t           _len     = 0;
+   size_t           n;
+   unsigned         w;
+   unsigned         i;
+   unsigned         index    = 0;
+   unsigned         rows     = 0;
+   unsigned         on       = 0;
+   unsigned         next     = 0;
+   bool             more     = false;
+   bool             lent;
+   int              tail;
+
+   while (arg && *arg == ' ')
+      arg++;
+   if (!arg)
+      arg = "";
+   /* "show|lives": a search follows the word with no space */
+   for (rest = arg; *rest && *rest != ' ' && *rest != '|'; rest++)
+      ;
+   n = (size_t)(rest - arg);
+   for (w = 0; w < CMD_CHEAT_ACTIONS; w++)
+      if (!strncmp(arg, words[w], n) && !words[w][n])
+         break;
+   if (w == CMD_CHEAT_ACTIONS)
+   {
+      command_reply_error(cmd, "CHEAT", "one of %s", COMMAND_CHEAT_ACTIONS);
+      return false;
+   }
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+   {
+      command_reply_error(cmd, "CHEAT", "no core is running: LOAD_CONTENT "
+            "starts one");
+      return false;
+   }
+   while (*rest == ' ')
+      rest++;
+
+   switch (w)
+   {
+      case CMD_CHEAT_SHOW:
+         if (*rest >= '0' && *rest <= '9')
+         {
+            unsigned long v;
+            errno = 0;
+            v     = strtoul(rest, &end, 10);
+            /* past any list there is: no cheats, rather than the first */
+            index = (errno == ERANGE || v > UINT_MAX) ? UINT_MAX : (unsigned)v;
+            for (rest = end; *rest == ' '; rest++)
+               ;
+         }
+         if (*rest == '|')
+            search = rest + 1;
+         else if (*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "show [first][|<search>], "
+                  "not %s", rest);
+            return false;
+         }
+         break;
+      case CMD_CHEAT_LOAD:
+      case CMD_CHEAT_APPEND:
+         if (!*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "%s takes a cheat file's path, "
+                  "absolute or under the cheat directory", words[w]);
+            return false;
+         }
+         if (path_is_absolute(rest))
+            strlcpy(path, rest, sizeof(path));
+         else
+            fill_pathname_join_special(path,
+                  settings->paths.path_cheat_database, rest, sizeof(path));
+         /* blanks ending the line are not the file's name, unless a
+          * file is named so */
+         if (!path_is_valid(path))
+            path[command_path_unblanked(path)] = '\0';
+         if (!path_is_valid(path))
+         {
+            command_reply_error(cmd, "CHEAT", "no cheat file at %s", path);
+            return false;
+         }
+         /* a file with no cheats to give leaves the list as it was */
+         if (!cheat_manager_load(path, w == CMD_CHEAT_APPEND))
+         {
+            command_reply_error(cmd, "CHEAT", "%s holds no cheats", path);
+            return false;
+         }
+         break;
+      case CMD_CHEAT_SET:
+      {
+         bool state = false;
+         bool valid = *rest >= '0' && *rest <= '9';
+         if (valid)
+         {
+            unsigned long v;
+            errno = 0;
+            v     = strtoul(rest, &end, 10);
+            index = (unsigned)v;
+            valid = errno != ERANGE && v <= UINT_MAX && *end == ' ';
+            while (*end == ' ')
+               end++;
+            n     = command_path_unblanked(end);
+            state = n == 2 && !strncmp(end, "on", 2);
+            valid = valid && (state || (n == 3 && !strncmp(end, "off", 3)));
+         }
+         if (!valid)
+         {
+            command_reply_error(cmd, "CHEAT", "set takes a cheat's index, "
+                  "as show numbers it, then on or off");
+            return false;
+         }
+         if (!cheat_st->cheats || index >= cheat_st->size)
+         {
+            command_reply_error(cmd, "CHEAT", "no cheat %u: the list has %u",
+                  index, cheat_st->cheats ? cheat_st->size : 0);
+            return false;
+         }
+         /* one already as asked is still given to the core: a file's
+          * cheat may be on in the list and never have been applied */
+         if (cheat_st->cheats[index].state != state)
+            cheat_manager_toggle_index(false, notify, index);
+         break;
+      }
+      case CMD_CHEAT_ADD:
+      {
+         const char *bar  = strchr(rest, '|');
+         const char *desc = bar ? bar + 1 : NULL;
+         char       *code;
+         char       *name;
+         n = bar ? (size_t)(bar - rest) : strlen(rest);
+         while (n && (rest[n - 1] == ' ' || rest[n - 1] == '\t'))
+            n--;
+         if (!n || n >= CHEAT_CODE_SCRATCH_SIZE)
+         {
+            command_reply_error(cmd, "CHEAT", "add takes a code, as the "
+                  "core reads it, of under %u characters",
+                  (unsigned)CHEAT_CODE_SCRATCH_SIZE);
+            return false;
+         }
+         while (desc && *desc == ' ')
+            desc++;
+         if (!(code = (char*)malloc(n + 1)))
+         {
+            command_reply_error(cmd, "CHEAT", "out of memory");
+            return false;
+         }
+         memcpy(code, rest, n);
+         code[n] = '\0';
+         /* a description is one line, in the list and in a cheat file */
+         if ((name = strdup(desc && *desc ? desc : code)))
+         {
+            char *p;
+            for (p = name; *p; p++)
+               if ((unsigned char)*p < ' ')
+                  *p = ' ';
+         }
+         index = cheat_st->cheats ? cheat_st->size : 0;
+         if (!name || !cheat_manager_insert(index, (unsigned)-1,
+                  CHEAT_HANDLER_TYPE_EMU))
+         {
+            free(code);
+            free(name);
+            command_reply_error(cmd, "CHEAT", "out of memory");
+            return false;
+         }
+         cheat_st->cheats[index].code  = code;
+         cheat_st->cheats[index].desc  = name;
+         cheat_st->cheats[index].state = true;
+         cheat_st->gen++;
+         break;
+      }
+      default:
+         if (*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "nothing after %s", words[w]);
+            return false;
+         }
+         if (w == CMD_CHEAT_CLEAR && cheat_manager_get_size())
+            cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
+         break;
+   }
+
+   if (w != CMD_CHEAT_SHOW && !command_cheat_apply_push())
+   {
+      command_reply_error(cmd, "CHEAT", "out of memory");
+      return false;
+   }
+
+   if (!(reply = command_reply_alloc(cmd, size, &lent)))
+   {
+      command_reply_error(cmd, "CHEAT", "out of memory");
+      return false;
+   }
+   reply[0] = '\0';
+
+   switch (w)
+   {
+      case CMD_CHEAT_SHOW:
+         for (i = index; cheat_st->cheats && i < cheat_st->size; i++)
+         {
+            const char *desc = cheat_st->cheats[i].desc;
+            if (     search && *search
+                  && !(desc && compat_strcasestr(desc, search)))
+               continue;
+            if (     rows == COMMAND_CHEAT_PAGE
+                  || !command_cheat_row(reply, COMMAND_LIST_REPLY_MAX,
+                     &_len, i, true))
+            {
+               if (rows)
+               {
+                  more = true;
+                  next = i;
+                  break;
+               }
+               /* a code no reply holds: the cheat is listed without it
+                * rather than ending every page at it */
+               command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, i,
+                     false);
+            }
+            rows++;
+         }
+         break;
+      case CMD_CHEAT_SET:
+      case CMD_CHEAT_ADD:
+         if (!command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, index,
+                  true))
+            command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, index,
+                  false);
+         break;
+      default:
+         break;
+   }
+
+   for (i = 0; cheat_st->cheats && i < cheat_st->size; i++)
+      if (cheat_st->cheats[i].state)
+         on++;
+   if (w <= CMD_CHEAT_APPEND && cheat_st->current_file[0])
+   {
+      tail = snprintf(reply + _len, size - _len, "FILE %s\n",
+            cheat_st->current_file);
+      if (tail > 0 && (size_t)tail < size - _len)
+         _len += (size_t)tail;
+   }
+   tail = snprintf(reply + _len, size - _len, "COUNT %u\nON %u\n",
+         cheat_st->cheats ? cheat_st->size : 0, on);
+   if (tail > 0 && (size_t)tail < size - _len)
+      _len += (size_t)tail;
+   if (more)
+   {
+      tail = snprintf(reply + _len, size - _len, "MORE %u\n", next);
+      if (tail > 0 && (size_t)tail < size - _len)
+         _len += (size_t)tail;
+   }
+
+   cmd->replier(cmd, reply, _len);
+   if (!lent)
+      free(reply);
+   return true;
+}
+#endif
+
 /* GET_CONFIG_PARAM <param name>
  *
  * The option that goes by this name, which GET_OPTION also reports;
