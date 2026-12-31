@@ -1324,6 +1324,12 @@ dylib_t runloop_core_dylib_load(const char *path, bool quiet);
 /* As above, unchecked, on any thread.
  * @quiet: a worker's open, whose refusal the main thread's open logs */
 dylib_t runloop_core_dylib_open(const char *path, bool quiet);
+/* dylib_close() for a core, on any thread */
+#ifdef __SWITCH2__
+void runloop_core_dylib_close(dylib_t lib);
+#else
+#define runloop_core_dylib_close(lib) dylib_close(lib)
+#endif
 
 /* Frees the records libretro_get_system_info() keeps of the cores it
  * has asked; the next question reads them back from disk. */

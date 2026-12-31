@@ -469,7 +469,7 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    memset(rec, 0, sizeof(*rec));
    video_driver_session_drop(k);
    if (lib)
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
    if (library_path)
    {
       filestream_delete(library_path);

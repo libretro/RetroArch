@@ -72,6 +72,7 @@
 
 #if defined(__SWITCH2__) && defined(HAVE_DYNAMIC)
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 #include <libretro.h>
@@ -1163,7 +1164,7 @@ static void core_preload_task_cb(retro_task_t *task,
    if (h->generation != core_preload_generation)
    {
       if (h->lib)
-         dylib_close(h->lib);
+         runloop_core_dylib_close(h->lib);
       h->lib = NULL;
       return;
    }
@@ -1178,7 +1179,7 @@ static void core_preload_task_free(retro_task_t *task)
    if (!h)
       return;
    if (h->lib)
-      dylib_close(h->lib);
+      runloop_core_dylib_close(h->lib);
    if (h->path)
       free(h->path);
    free(h);
@@ -1191,7 +1192,7 @@ static void core_preload_reset(void)
 {
    if (core_preload_slot_lib)
    {
-      dylib_close(core_preload_slot_lib);
+      runloop_core_dylib_close(core_preload_slot_lib);
       core_preload_slot_lib = NULL;
    }
    if (core_preload_slot_path)
@@ -1355,7 +1356,7 @@ static dylib_t libretro_get_system_info_lib(const char *path,
 
    if (!proc)
    {
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
       return NULL;
    }
 
@@ -5985,7 +5986,7 @@ bool libretro_get_system_info(
 
 #ifdef HAVE_DYNAMIC
    if (lib)
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
 #endif
    return true;
 }
@@ -6236,14 +6237,24 @@ void runloop_state_free(runloop_state_t *runloop_st)
 
 #if defined(__SWITCH2__) && defined(HAVE_DYNAMIC)
 /* libounce's libstdc++ has no TLS: std::call_once() keeps its last
- * callable in a global std::function, whose destructor at exit calls
- * into the core that set it. Emptied before that core is unmapped:
- * [2] is the manager, [3] the invoker. */
-static void clear_once_functor(void)
+ * callable in a global std::function, and the next call_once() or the
+ * exit calls into the core that set it. Emptied before that core is
+ * unmapped: [2] is the manager, [3] the invoker. Under the lock that
+ * call_once() fills it with, as another core or the graphics library
+ * can be in one; it lets go before the callable runs. */
+void runloop_core_dylib_close(dylib_t lib)
 {
    uintptr_t *f = (uintptr_t*)dlsym(RTLD_DEFAULT, "_ZSt14__once_functor");
-   if (f)
+   pthread_mutex_t *(*once_mutex)(void) = (pthread_mutex_t *(*)(void))
+      dlsym(RTLD_DEFAULT, "_ZSt16__get_once_mutexv");
+   if (f && once_mutex)
+   {
+      pthread_mutex_t *lock = once_mutex();
+      pthread_mutex_lock(lock);
       f[2] = f[3] = 0;
+      pthread_mutex_unlock(lock);
+   }
+   dylib_close(lib);
 }
 #endif
 
@@ -6282,11 +6293,8 @@ static void uninit_libretro_symbols(
    memset(inst, 0, sizeof(struct retro_core_t));
 
 #ifdef HAVE_DYNAMIC
-#ifdef __SWITCH2__
-   clear_once_functor();
-#endif
    if (lib_handle_local)
-      dylib_close(lib_handle_local);
+      runloop_core_dylib_close(lib_handle_local);
 #ifdef HAVE_CORE_LOAD_CHECK
    core_load_check_unloaded();
 #endif
