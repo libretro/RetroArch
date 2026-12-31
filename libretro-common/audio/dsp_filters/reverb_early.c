@@ -35,7 +35,7 @@
 #define EARLYREVERB_ALLPASS    2
 #define EARLYREVERB_TAPS       8
 /* Frames worked on at a time. */
-#define EARLYREVERB_RUN        64
+#define EARLYREVERB_RUN        48
 /* int16 path: delay lines hold Q8 samples (1 LSB of s16 = 256), gains
  * are Q16 and recirculating coefficients Q30. Stored state saturates
  * far above full scale, so it can never wrap. */

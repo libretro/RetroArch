@@ -44,7 +44,7 @@
 #define OVERDRIVE_CLIP       12.0f
 #define OVERDRIVE_POINTS     128
 #define OVERDRIVE_CURVE_MID  (12 * OVERDRIVE_POINTS)
-#define OVERDRIVE_RUN        64
+#define OVERDRIVE_RUN        48
 
 struct overdrive_data
 {
