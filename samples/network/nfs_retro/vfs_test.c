@@ -86,6 +86,30 @@ int main(int argc, char **argv)
       return 1;
    }
    filestream_close(f);
+   /* opened to change what is there: the rest stays */
+   snprintf(url, sizeof(url), "nfs://%s/rnfs_dir/update.bin", argv[1]);
+   filestream_write_file(url, "01234567", 8);
+   f = filestream_open(url, RETRO_VFS_FILE_ACCESS_READ_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (     !f || filestream_get_size(f) != 8
+         || filestream_write(f, "xy", 2) != 2
+         || filestream_read(f, buf, 2) != 2 || memcmp(buf, "23", 2)
+         || filestream_seek(f, 0, RETRO_VFS_SEEK_POSITION_START) != 0
+         || filestream_read(f, buf, 3) != 3 || memcmp(buf, "xy2", 3)
+         || filestream_close(f) != 0)
+   {
+      fprintf(stderr, "FAIL: open for update\n");
+      return 1;
+   }
+   snprintf(url, sizeof(url), "nfs://%s/rnfs_dir/none.bin", argv[1]);
+   if (     filestream_open(url, RETRO_VFS_FILE_ACCESS_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, RETRO_VFS_FILE_ACCESS_HINT_NONE)
+         || path_is_valid(url))
+   {
+      fprintf(stderr, "FAIL: an update made a file\n");
+      return 1;
+   }
+   snprintf(url, sizeof(url), "nfs://%s/rnfs_dir/vfs.bin", argv[1]);
    if (!path_is_valid(url) || path_is_directory(url))
    {
       fprintf(stderr, "FAIL: stat\n");

@@ -713,22 +713,23 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
    int flags = 0;
    (void)hints;
 
-   switch (mode & 0xf)
+   switch (mode & RETRO_VFS_FILE_ACCESS_READ_WRITE)
    {
       case RETRO_VFS_FILE_ACCESS_READ:
          flags = RNFS_O_RDONLY;
          break;
       case RETRO_VFS_FILE_ACCESS_WRITE:
-         flags = RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC;
+         flags = RNFS_O_WRONLY;
          break;
       case RETRO_VFS_FILE_ACCESS_READ_WRITE:
-         flags = RNFS_O_RDWR | RNFS_O_CREAT;
-         if (!(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING))
-            flags |= RNFS_O_TRUNC;
+         flags = RNFS_O_RDWR;
          break;
       default:
          return false;
    }
+   /* An update opens what is there, and creates nothing */
+   if (flags != RNFS_O_RDONLY && !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING))
+      flags |= RNFS_O_CREAT | RNFS_O_TRUNC;
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return false;
    if (!(c = nfs_take_resolved(server, export_path, rel, &want, &slot,
