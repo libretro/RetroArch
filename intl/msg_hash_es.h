@@ -1622,6 +1622,8 @@ static const struct
    char s_25fdba71[9];
    char s_9fcdb5e7[20];
    char s_6799135b[46];
+   char s_4452d554[9];
+   char s_6a37c0d3[9];
    char s_1cdff4ac[22];
    char s_9c6cf201[89];
    char s_a747cdc9[66];
@@ -4249,8 +4251,6 @@ static const struct
    char s_d62ed5dc_1[42];
    char s_2e69508b[433];
    char s_7e96b5ce[49];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[268];
    MSG_HASH_CHUNK(s_5233fa60_0, 500);
    char s_5233fa60_1[202];
    char s_ec60d5b6[469];
@@ -6986,6 +6986,8 @@ static const struct
    "Cl\303\241sico",
    "Factor de espaciado",
    "Mostrar metadatos de contenidos en movimiento",
+   "C\303\255rculo",
+   "Cuadrada",
    "Mostrar barra lateral",
    "Ordenar listas de reproducci\303\263n despu\303\251s de truncar los nombres (es necesario reinic"
    "iar)",
@@ -10848,16 +10850,6 @@ static const struct
    "otogramas que indique el n\303\272cleo, mejorando el ritmo de fotogramas al ejecutar, por ejempl"
    "o, contenidos a 30 FPS en una pantalla a 60 Hz, o contenidos a 60 FPS en una pantalla de 120 Hz.",
    "Cambia los ajustes de sincronizaci\303\263n de v\303\255deo.",
-   "Reescala los contenidos renderizados por hardware con un escalador temporal en los controladores"
-   " para Vulkan y Direct3D 12 utilizando los vectores de profundidad y movimiento exportados por el"
-   " n\303\272cleo, aquellos n\303\272cleos que no exporten dichos vectores se seguir\303\241n mostr"
-   "ando tal cual. Todos los reescaladores utilizan las bibliotecas de sus fabricantes y no vienen i"
-   "ncluidas: DLSS necesita el paquete de tiempo de ejecuci\303\263n oficial de DLSS en el directori"
-   "o de DLSS y un controlador de NVIDIA; FSR ne",
-   "cesita la biblioteca del SDK de FidelityFX en el directorio de FSR (FSR\302\2404 para aquellas G"
-   "PU compatibles, en caso contrario, FSR\302\2403.1), XeSS necesita libxess en el directorio de Xe"
-   "SS para cualquier GPU. Para ver su estado, ve a Estad\303\255sticas/Informaci\303\263n del siste"
-   "ma.",
    "El modelo de DLSS que utilizar\303\241 el reescalador (solo para DLSS usando OptiScaler, sea cua"
    "l sea el reescalador sustituido). El valor predeterminado dejar\303\241 elegir al paquete de tie"
    "mpo de ejecuci\303\263n. Los preajustes de la A a la G son los modelos CNN de DLSS\302\2402 y 3;"
@@ -11964,7 +11956,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (289947u
+      (sizeof(msg_hash_es_blob) == (289197u
 #ifdef ANDROID
        + 329u
 #endif
@@ -14428,6 +14420,8 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_TRUNCATE_PLAYLIST_NAME,
@@ -17159,7 +17153,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,

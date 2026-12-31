@@ -1626,6 +1626,8 @@ static const struct
    char s_1c6c753d[24];
    char s_1d9d181f[31];
    char s_6799135b[44];
+   char s_4452d554[5];
+   char s_6a37c0d3[12];
    char s_1cdff4ac[24];
    char s_9c6cf201[59];
    char s_a747cdc9[47];
@@ -4324,8 +4326,6 @@ static const struct
    char s_d62ed5dc[423];
    char s_2e69508b[316];
    char s_7e96b5ce[40];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[41];
    char s_5233fa60[456];
    char s_ec60d5b6[393];
    char s_800838c4[280];
@@ -7238,6 +7238,8 @@ static const struct
    "Zoznam hier s ob\303\241lkami",
    "Obmedzi\305\245 pohyb pri navig\303\241cii",
    "Pou\305\276i\305\245 posuvn\303\275 text pre metad\303\241ta obsahu",
+   "Kruh",
+   "\305\240tvorcov\303\275",
    "Zobrazi\305\245 bo\304\215n\303\275 panel",
    "Triedi\305\245 zoznamy po skr\303\241ten\303\255 n\303\241zvu (vy\305\276aduje re\305\241tart)",
    "Skr\303\241ti\305\245 n\303\241zvy zoznamov (vy\305\276aduje re\305\241tart)",
@@ -11492,15 +11494,6 @@ static const struct
    "\305\241ie tempo sn\303\255mok pri spusten\303\255 napr. 30 fps obsahu na 60 Hz displeji alebo 6"
    "0 fps obsahu na 120 Hz displeji.",
    "Zmena nastavenia synchroniz\303\241cie videa.",
-   "Zv\303\244\304\215\305\241uje hardv\303\251rovo vykres\304\276ovan\303\275 obsah \304\215asov"
-   "\303\275m upscalerom na ovl\303\241da\304\215och Vulkan a Direct3D 12, z h\304\272bky a vektorov"
-   " pohybu, ktor\303\251 jadro poskytuje; obsah jadier, ktor\303\251 ich neposkytuj\303\272, sa zob"
-   "raz\303\255 tak, ako je. Ka\305\276d\303\275 be\305\276\303\255 na kni\305\276nici svojho v\303"
-   "\275robcu, ktor\303\241 nie je pribalen\303\241: DLSS potrebuje runtime DLSS v Prie\304\215inku "
-   "DLSS a ovl\303\241da\304\215 NVIDIA; FSR kni\305\276nicu FidelityFX SDK v Prie\304\215inku FSR ("
-   "FSR 4 na GPU, ktor\303\251 ho maj\303\272, inak FSR 3.1); XeSS libxess v Prie\304\215inku XeSS, "
-   "na akomko\304\276vek GPU",
-   ". Stav ukazuj\303\272 Syst\303\251mov\303\251 inform\303\241cie.",
    "Model DLSS, ktor\303\275 upscaler pou\305\276\303\255va (iba DLSS; pod OptiScalerom ten upscaler"
    ", ktor\303\275 nahr\303\241dza). Predvolen\303\251 nech\303\241 v\303\275ber na runtime. A a\305"
    "\276 G s\303\272 CNN modely DLSS 2 a 3; K je transformer model DLSS 4, najlep\305\241\303\255 ob"
@@ -12791,7 +12784,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (262639u
+      (sizeof(msg_hash_sk_blob) == (262115u
 #ifdef ANDROID
        + 389u
 #endif
@@ -15246,6 +15239,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PLAYLIST_COVER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_REDUCE_MOTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_TRUNCATE_PLAYLIST_NAME,
@@ -18047,7 +18042,6 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,

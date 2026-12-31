@@ -1577,6 +1577,8 @@ static const struct
    char s_25fdba71[10];
    char s_9fcdb5e7[15];
    char s_6799135b[41];
+   char s_4452d554[6];
+   char s_6a37c0d3[12];
    char s_1cdff4ac[22];
    char s_9c6cf201[71];
    char s_a747cdc9[54];
@@ -4166,8 +4168,6 @@ static const struct
    char s_d62ed5dc_1[11];
    char s_2e69508b[389];
    char s_7e96b5ce[44];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[193];
    MSG_HASH_CHUNK(s_5233fa60_0, 500);
    char s_5233fa60_1[102];
    MSG_HASH_CHUNK(s_ec60d5b6_0, 500);
@@ -6844,6 +6844,8 @@ static const struct
    "Klassisch",
    "Auff\303\274llfaktor",
    "Lauftext f\303\274r Inhaltsmetadaten verwenden",
+   "Kreis",
+   "Quadratisch",
    "Seitenleiste anzeigen",
    "Wiedergabelisten nach Namensk\303\274rzung sortieren (Neustart erforderlich)",
    "Wiedergabelistennamen k\303\274rzen (Neustart erforderlich)",
@@ -10562,15 +10564,6 @@ static const struct
    "n z.\302\240B. Inhalte mit 30 FPS auf einem 60-Hz-Bildschirm oder 60 FPS auf einem 120-Hz-Bildsc"
    "hirm ausgef\303\274hrt werden.",
    "Videosynchronisationseinstellungen \303\244ndern.",
-   "Skaliert hardwaregerenderte Inhalte mit einem temporalen Upscaler \303\274ber die Vulkan- und Di"
-   "rect3D-12-Treiber anhand der Tiefen- und Bewegungsvektoren, die der Core bereitstellt. Cores, di"
-   "e keine solchen Daten bereitstellen, werden unver\303\244ndert angezeigt. Jeder Upscaler verwend"
-   "et die Bibliothek des jeweiligen Herstellers, die nicht mitgeliefert wird: DLSS ben\303\266tigt "
-   "die DLSS-Laufzeitumgebung im DLSS-Verzeichnis und einen NVIDIA-Treiber; FSR ben\303\266tigt die "
-   "Bibliothek des FidelityFX SDK im FSR-Verzeic",
-   "hnis (FSR 4 auf GPUs, die es unterst\303\274tzen, andernfalls FSR 3.1); XeSS ben\303\266tigt lib"
-   "xess im XeSS-Verzeichnis und funktioniert auf jeder GPU. Den Status unter \342\200\236Systeminfo"
-   "rmationen\342\200\234 pr\303\274fen.",
    "Das DLSS-Modell, das der Upscaler verwendet (nur DLSS; unter OptiScaler das Modell des ersetzten"
    " Upscalers). Bei \342\200\236Standard\342\200\234 w\303\244hlt die Laufzeitumgebung das Modell s"
    "elbst. A bis G sind die CNN-Modelle von DLSS 2 und 3; K ist das Transformer-Modell von DLSS 4, d"
@@ -11670,7 +11663,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (273930u
+      (sizeof(msg_hash_de_blob) == (273255u
 #ifdef ANDROID
        + 358u
 #endif
@@ -14063,6 +14056,8 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_TRUNCATE_PLAYLIST_NAME,
@@ -16735,7 +16730,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,

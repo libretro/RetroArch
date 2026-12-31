@@ -4132,8 +4132,6 @@ static const struct
    char s_d62ed5dc[495];
    char s_2e69508b[409];
    char s_7e96b5ce[57];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[167];
    MSG_HASH_CHUNK(s_5233fa60_0, 500);
    char s_5233fa60_1[90];
    MSG_HASH_CHUNK(s_ec60d5b6_0, 500);
@@ -10416,14 +10414,6 @@ static const struct
    "mo de fotogramas mellorado cando se executa, por exemplo. Contido de 30 fps nunha pantalla de 60"
    " Hz ou contido de 60 fps nunha pantalla de 120 Hz.",
    "Cambiar as configuraci\303\263ns de sincronizaci\303\263n de v\303\255deo.",
-   "Ampl\303\255a o contido renderizado por soporte f\303\255sico mediante un ampliador temporal nos"
-   " controladores Vulkan e Direct3D 12, utilizando os vectores de profundidade e movemento que expo"
-   "rta o n\303\272cleo. Os n\303\272cleos que non exportan estes datos m\303\263stranse tal como es"
-   "t\303\241n. Cada ampliador utiliza a biblioteca do seu fabricante, que non se incl\303\272e co p"
-   "rograma: DLSS require o tempo de execuci\303\263n de DLSS no directorio DLSS e un controlador NV"
-   "IDIA; FSR require a biblioteca do SDK FidelityFX no directorio FSR (",
-   "FSR 4 nas GPU compatibles e, noutro caso, FSR 3.1); XeSS require libxess no directorio XeSS e fu"
-   "nciona con calquera GPU. Consulta o estado en Informaci\303\263n do sistema.",
    "Modelo de DLSS que utiliza o ampliador (s\303\263 DLSS; con OptiScaler, o que utilice o ampliado"
    "r substituto). \302\253Default\302\273 permite que o tempo de execuci\303\263n escolla. De A a G"
    " son os modelos CNN de DLSS 2 e 3; K \303\251 o modelo Transformer de DLSS 4, que ofrece a mello"
@@ -11411,7 +11401,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (272205u
+      (sizeof(msg_hash_gl_blob) == (271538u
 #ifdef ANDROID
        + 365u
 #endif
@@ -16482,7 +16472,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
