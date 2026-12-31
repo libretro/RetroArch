@@ -2166,6 +2166,169 @@ static bool slang_stage_samples(const uint32_t *words, size_t n,
    return !named;
 }
 
+/* The parameter @arg of function @func is what a call gives it: marked in
+ * @kind. True if it was not. */
+static bool slang_reads_param(const uint32_t *words, size_t n, size_t at,
+      uint32_t func, unsigned arg, uint8_t *kind)
+{
+   bool in = false;
+   while (at < n)
+   {
+      unsigned count = words[at] >> 16;
+      unsigned op    = words[at] & 0xffffu;
+      if (!count || count > n - at)
+         break;
+      if (op == 54 && count > 2)       /* OpFunction */
+         in = words[at + 2] == func;
+      else if (in && op == 55 && count > 2 && !arg--)
+      {
+         uint32_t id = words[at + 2];
+         if (id >= words[3] || kind[id])
+            return false;
+         kind[id]    = 1;
+         return true;
+      }
+      else if (in && op == 248)        /* OpLabel: they were before it */
+         break;
+      at += count;
+   }
+   return false;
+}
+
+unsigned slang_stage_frame_reads(const uint32_t *words, size_t n, bool source)
+{
+   uint32_t merge[16];
+   uint8_t *kind;                      /* by id: 1 the frame, its loads too */
+   uint8_t *reads;                     /* by id: a function's */
+   size_t   at, body = 0;
+   uint32_t bound, entry = 0;
+   unsigned names = source ? 3 : 2, most = SLANG_FRAME_READS_MAX, round;
+   bool     named = false, more = true;
+
+   /* every id is some instruction's */
+   if (!words || n < 6 || (bound = words[3]) > n || !bound)
+      return most;
+   if (!(kind = (uint8_t*)calloc(bound, 2)))
+      return most;
+   reads = kind + bound;
+   for (at = 5; at < n && !body; )
+   {
+      unsigned count = words[at] >> 16;
+      unsigned op    = words[at] & 0xffffu;
+      if (!count || count > n - at)
+         goto done;
+      if (op == 54)
+         body = at;
+      else if (op == 15 && count > 2)  /* OpEntryPoint */
+         entry = words[at + 2];
+      else if (op == 5 && count > 2)   /* OpName */
+      {
+         char name[32];
+         size_t i;
+         size_t len = (count - 2) * 4;
+         named      = true;
+         if (len > sizeof(name))
+            len = sizeof(name);
+         for (i = 0; i < len; i++)
+            name[i] = (char)(words[at + 2 + i / 4] >> (8 * (i & 3)));
+         name[len - 1] = '\0';
+         for (i = 0; i < names; i++)
+            if (!strcmp(name, slang_frame_names[i]) && words[at + 1] < bound)
+               kind[words[at + 1]] = 1;
+      }
+      at += count;
+   }
+   if (!body || !named || entry >= bound)
+      goto done;
+
+   /* What is called may come after what calls it */
+   for (round = 0; more && round < 32; round++)
+   {
+      uint32_t func  = 0;
+      unsigned total = 0, loops = 0, times = 1;
+      more           = false;
+      for (at = body; at < n; )
+      {
+         const uint32_t *w = &words[at];
+         unsigned count    = w[0] >> 16;
+         unsigned op       = w[0] & 0xffffu;
+         unsigned here     = 0;
+         if (!count || count > n - at)
+            goto done;
+         switch (op)
+         {
+            case 54:                   /* OpFunction */
+               func  = count > 2 && w[2] < bound ? w[2] : 0;
+               total = loops = 0;
+               times = 1;
+               break;
+            case 56:                   /* OpFunctionEnd */
+               if (reads[func] != total)
+               {
+                  reads[func] = (uint8_t)total;
+                  more        = true;
+               }
+               break;
+            case 246:                  /* OpLoopMerge */
+               if (loops == ARRAY_SIZE(merge) || count < 2)
+                  goto done;
+               merge[loops++] = w[1];
+               if (times < SLANG_FRAME_READS_MAX)
+                  times      *= SLANG_FRAME_READS_LOOP;
+               break;
+            case 248:                  /* OpLabel */
+               while (loops && count > 1 && merge[loops - 1] == w[1])
+               {
+                  unsigned i;
+                  loops--;
+                  for (i = 0, times = 1; i < loops
+                        && times < SLANG_FRAME_READS_MAX; i++)
+                     times *= SLANG_FRAME_READS_LOOP;
+               }
+               break;
+            case 57:                   /* OpFunctionCall */
+               if (count > 3 && w[3] < bound)
+               {
+                  unsigned i;
+                  here = reads[w[3]];
+                  for (i = 4; i < count; i++)
+                     if (     w[i] < bound && kind[w[i]]
+                           && slang_reads_param(words, n, body, w[3], i - 4,
+                              kind))
+                        more = true;
+               }
+               break;
+            case 61:                   /* OpLoad */
+            case 83:                   /* OpCopyObject */
+            case 86:                   /* OpSampledImage */
+            case 100:                  /* OpImage */
+               if (     count > 3 && w[2] < bound && w[3] < bound
+                     && kind[w[3]] && !kind[w[2]])
+               {
+                  kind[w[2]] = 1;
+                  more       = true;
+               }
+               break;
+            default:
+               /* OpImageSample*, OpImageFetch, OpImageGather */
+               if (     op >= 87 && op <= 97 && count > 3 && w[3] < bound
+                     && kind[w[3]])
+                  here = 1;
+               break;
+         }
+         total += here * times;
+         if (total > SLANG_FRAME_READS_MAX)
+            total = SLANG_FRAME_READS_MAX;
+         at += count;
+      }
+   }
+   if (!more)
+      most = reads[entry];
+done:
+   free(kind);
+   return most;
+}
+
 static bool slang_colour_binding_used(const uint32_t *words, size_t n,
       unsigned binding)
 {

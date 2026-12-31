@@ -276,6 +276,58 @@ static void test_scanline_band(struct vulkan_filter_chain *chain)
 /* A pass whose fragment stage can discard draws to a target cleared to
  * transparent black, as glcore and D3D clear theirs; one that writes
  * every pixel keeps the cheaper don't-care load. */
+/* A movie's planes are read where that is less work than its conversion,
+ * for the reads of each pass at the size it draws */
+static void test_planes_pay(const struct vulkan_filter_chain_create_info *info)
+{
+   extern unsigned test_frame_reads[2], test_frame_counts;
+   static const struct { unsigned first, later, linear, source, shown, pays; } at[] = {
+      { 1, 0, 0,  640,  640, 1 }, { 1, 0, 1,  640,  640, 0 },
+      { 1, 0, 1, 1280,  640, 1 }, { 1, 0, 0,  640, 1920, 0 },
+      { 4, 0, 0,  640,  640, 0 }, { 4, 0, 0, 1280,  640, 1 },
+      { 0, 1, 0, 1280, 1920, 0 }, { 0, 0, 1,  640, 1920, 1 } };
+   static struct video_shader preset;
+   unsigned i, j, counted;
+   struct vulkan_filter_chain *chain = slang_chain_new(info);
+   CHECK(chain != NULL, "a chain for a movie");
+   if (!chain)
+      return;
+   preset.passes               = PASSES;
+   chain->common.shader_preset = &preset;
+   for (i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+   {
+      unsigned source = VIDEO_SCALE_PACK(at[i].source, at[i].source * 9 / 16);
+      unsigned shown  = VIDEO_SCALE_PACK(at[i].shown, at[i].shown * 9 / 16);
+      chain->common.frame_linear = at[i].linear != 0;
+      chain->common.frame_wrap   = SLANG_RECT_WRAP_EDGE;
+      preset.pass[0].mipmap      = false;
+      test_frame_reads[0]        = at[i].first;
+      test_frame_reads[1]        = at[i].later;
+      for (j = 0; j < chain->pass_count; j++)
+      {
+         chain->passes[j]->frame_counted = false;
+         chain->pass_info[j].scale_type_x = chain->pass_info[j].scale_type_y
+            = GLSLANG_FILTER_CHAIN_SCALE_VIEWPORT;
+         chain->pass_info[j].scale_x      = chain->pass_info[j].scale_y = 1.0f;
+      }
+      counted = test_frame_counts;
+      CHECK(vulkan_filter_chain_planes_pay(chain, source, shown)
+            == (at[i].pays != 0), "movie %u read the dearer way", i);
+      vulkan_filter_chain_planes_pay(chain, shown, source);
+      CHECK(test_frame_counts == counted + PASSES,
+            "a pass's reads counted more than once");
+      chain->common.frame_wrap   = SLANG_RECT_WRAP_BORDER;
+      CHECK(!vulkan_filter_chain_planes_pay(chain, source, shown),
+            "planes for a wrap they are not read with");
+      chain->common.frame_wrap   = SLANG_RECT_WRAP_EDGE;
+      preset.pass[0].mipmap      = true;
+      CHECK(!vulkan_filter_chain_planes_pay(chain, source, shown),
+            "planes for a pass that wants mipmaps");
+   }
+   chain->common.shader_preset = NULL;
+   slang_chain_free(chain);
+}
+
 static void test_discard_clears(void)
 {
    /* header; OpConstant %t %c 252 (an operand that looks like OpKill);
@@ -2030,6 +2082,7 @@ int main(void)
    CHECK(submission_waits == k + 1, "used planar cleanup skipped submission retirement");
    info.frame_planar = false;
 
+   test_planes_pay(&info);
    test_discard_clears();
    test_share_targets();
    chain = slang_chain_new(&info);

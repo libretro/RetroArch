@@ -912,6 +912,8 @@ struct slang_pass
     * serves. */
    bool frame_tried;
    bool colour_tried;
+   bool frame_counted;
+   uint8_t frame_reads; /* the fragment stage's, once frame_counted */
    bool colour_missing; /* ... and these can't convert the viewer's */
    bool frame_copy;
 
@@ -3785,6 +3787,7 @@ static void slang_pass_set_blob(struct slang_pass *pass,
    pass->frame_tried = false;
    pass->colour_tried = false;
    pass->colour_missing = false;
+   pass->frame_counted = false;
    switch (stage)
    {
       case VK_SHADER_STAGE_VERTEX_BIT:
@@ -6767,6 +6770,81 @@ void vulkan_filter_chain_set_passthrough(
       vulkan_filter_chain_t *chain, unsigned passthrough)
 {
    chain->common.passthrough = passthrough ? 1 : 0;
+}
+
+/* As measured: a read of the planes beyond one of an RGB image, to what the
+ * conversion costs for each of the movie's pixels; a linear one takes four */
+#define SLANG_PLANES_COST_NEAREST 0.65f
+#define SLANG_PLANES_COST_LINEAR  2.2f
+
+bool vulkan_filter_chain_planes_pay(vulkan_filter_chain_t *chain,
+      unsigned source_dims, unsigned dims)
+{
+   unsigned i;
+   float cost = 0.0f;
+   float sw   = (float)VIDEO_SCALE_W(source_dims);
+   float sh   = (float)VIDEO_SCALE_H(source_dims);
+   float w    = sw, h = sh;
+   const struct video_shader *preset = chain->common.shader_preset;
+   /* what slang_pass_planar_in_place() asks */
+   if (     !preset || preset->pass[0].mipmap
+         || chain->common.frame_wrap != SLANG_RECT_WRAP_EDGE)
+      return false;
+   for (i = 0; i < chain->pass_count; i++)
+   {
+      struct slang_pass *pass                   = chain->passes[i];
+      const vulkan_filter_chain_pass_info *info = &chain->pass_info[i];
+      if (i + 1 == chain->pass_count)
+      {
+         w = (float)VIDEO_SCALE_W(dims);
+         h = (float)VIDEO_SCALE_H(dims);
+      }
+      else
+      {
+         switch (info->scale_type_x)
+         {
+            case GLSLANG_FILTER_CHAIN_SCALE_ORIGINAL:
+               w = sw * info->scale_x;
+               break;
+            case GLSLANG_FILTER_CHAIN_SCALE_VIEWPORT:
+               w = VIDEO_SCALE_W(dims) * info->scale_x;
+               break;
+            case GLSLANG_FILTER_CHAIN_SCALE_ABSOLUTE:
+               w = info->scale_x;
+               break;
+            default:
+               w *= info->scale_x;
+               break;
+         }
+         switch (info->scale_type_y)
+         {
+            case GLSLANG_FILTER_CHAIN_SCALE_ORIGINAL:
+               h = sh * info->scale_y;
+               break;
+            case GLSLANG_FILTER_CHAIN_SCALE_VIEWPORT:
+               h = VIDEO_SCALE_H(dims) * info->scale_y;
+               break;
+            case GLSLANG_FILTER_CHAIN_SCALE_ABSOLUTE:
+               h = info->scale_y;
+               break;
+            default:
+               h *= info->scale_y;
+               break;
+         }
+      }
+      if (i >= preset->passes)
+         continue;
+      if (!pass->frame_counted)
+      {
+         pass->frame_reads   = (uint8_t)slang_stage_frame_reads(
+               pass->fragment_shader, pass->num_fragment_shader, i == 0);
+         pass->frame_counted = true;
+      }
+      cost += w * h * pass->frame_reads;
+   }
+   cost *= chain->common.frame_linear
+      ? SLANG_PLANES_COST_LINEAR : SLANG_PLANES_COST_NEAREST;
+   return cost <= sw * sh;
 }
 
 bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *chain)

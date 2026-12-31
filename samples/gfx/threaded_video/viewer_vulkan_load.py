@@ -50,7 +50,7 @@ typedef struct { vulkan_filter_chain_t *chain[4]; unsigned count; } vulkan_views
 typedef struct {
    vulkan_filter_chain_t *media_shader_chain[2], *media_planar_chain[2];
    bool media_shader_tried[2], media_planar_tried[2];
-   unsigned media_used;
+   unsigned media_used, media_movie[2];
    int target;
 } vk_t;
 typedef struct {
@@ -72,6 +72,10 @@ static bool vulkan_media_chain_info(vk_t *vk, unsigned kind,
    info->swapchain.render_pass = vk->target;
    return true;
 }
+static bool pays = true;
+static bool vulkan_filter_chain_planes_pay(vulkan_filter_chain_t *c,
+      unsigned source_dims, unsigned dims)
+{ (void)source_dims; (void)dims; return c && pays; }
 static vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
       vulkan_filter_chain_t *from, struct vulkan_filter_chain_create_info *info,
       struct glslang_last_pass *last, enum glslang_filter_chain_filter filter,
@@ -158,6 +162,14 @@ int main(void)
    assert(load(&vk, 0, false) == 0 && !created && !errors);
    assert(load(&vk, 5, false) == 1 && !errors);
    assert(vk.media_shader_chain[0] && vk.media_planar_chain[0]);
+   /* A preset that reads a movie too often for its planes: RGB's only */
+   pays = false;
+   assert(load(&vk, 4, false) == 1 && !errors && created == 1);
+   assert(vk.media_shader_chain[0] && !vk.media_planar_tried[0]);
+   assert(load(&vk, 8, false) == 1 && !errors && created == 1);
+   assert(vk.media_shader_chain[1] && !vk.media_planar_tried[1]);
+   assert(load(&vk, 1, false) == 1 && !errors && created == 1);
+   pays = true;
    /* The planes refused: the stills' stays, and is made if none was asked */
    refused = 4 | 8;
    assert(load(&vk, 5, false) == 1 && !errors);

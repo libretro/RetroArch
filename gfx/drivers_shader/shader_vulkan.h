@@ -161,6 +161,12 @@ bool vulkan_filter_chain_init(vulkan_filter_chain_t *chain);
 void vulkan_filter_chain_set_passthrough(
       vulkan_filter_chain_t *chain, unsigned passthrough);
 
+/* Whether a movie of @source_dims shown at @dims is drawn faster from its
+ * planes than converted to RGB first, with @chain's preset: each read of it
+ * costs more then, so not where the preset has many or it is enlarged. */
+bool vulkan_filter_chain_planes_pay(vulkan_filter_chain_t *chain,
+      unsigned source_dims, unsigned dims);
+
 /* Whether a chain made with viewer_colour draws HDR pictures: where a pass
  * can't convert what it reads, it has only the others for */
 bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *chain);

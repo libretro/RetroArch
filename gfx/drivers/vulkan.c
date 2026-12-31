@@ -1220,6 +1220,7 @@ typedef struct vk
    bool media_planar_tried[2];
    bool media_shader_tried[2]; /* built, or failed, for views.preset */
    unsigned media_wanted;      /* 1u << kind: a load is to build it */
+   unsigned media_movie[2];    /* the last movie drawn: its size, and shown */
    unsigned media_used;        /* 1u << kind: drawn since the preset is on,
                                 * so the next one's load builds it too */
    uint64_t media_shader_frame;
@@ -11666,7 +11667,14 @@ static bool vulkan_deferred_want_media(vk_t *vk,
       shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
 {
    if (!ds->media_asked)
-      return vulkan_deferred_make_media(vk, deferred, ds, vk->media_used);
+   {
+      unsigned used = vk->media_used;
+      /* The last movie, with this preset */
+      if (     (used & 12) && !vulkan_filter_chain_planes_pay(ds->new_chain,
+               vk->media_movie[0], vk->media_movie[1]))
+         used       = (used & 3) | (used >> 2);
+      return vulkan_deferred_make_media(vk, deferred, ds, used);
+   }
    return ds->media_builds
       && vulkan_deferred_keep_media(vk, deferred, ds);
 }
@@ -26584,6 +26592,7 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    VkViewport vp, saved_vp;
    VkRect2D saved_scissor;
    bool sdr, planar = false, waits = false;
+   bool pays = false; /* a movie, drawn from its planes */
    struct vk_planar_atlas_slot *atlas_slot = NULL;
    unsigned history_index;
    if (texture && texture->media_owner)
@@ -26592,10 +26601,24 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
          || (texture->immutable && !texture->history_view))
       return false;
    sdr = (vk->flags & VK_FLAG_SDR_PIPELINE) != 0;
-   chain = texture->planar_source
-      ? vulkan_media_chain(vk, sdr ? 3 : 2, &waits) : NULL;
-   if (waits)
+   if (texture->planar_source && vk->filter_chain)
+   {
+      vk->media_movie[0] = source_dims;
+      vk->media_movie[1] = dims;
+      pays  = vulkan_filter_chain_planes_pay(vk->filter_chain, source_dims,
+            dims);
+      /* One that was drawn from them is until there is a chain for RGB */
+      if (     !pays && texture->planar_atlas && texture->planar_atlas->pending
+            && vk->media_planar_chain[sdr ? 1 : 0]
+            && !vulkan_media_chain(vk, sdr ? 1 : 0, &waits) && waits)
+         pays = true;
+      waits = false;
+   }
+   chain = pays ? vulkan_media_chain(vk, sdr ? 3 : 2, &waits) : NULL;
+   /* RGB's is there while a load builds the planes' */
+   if (waits && !vk->media_shader_chain[sdr ? 1 : 0])
       return false;
+   waits = false;
    if (chain && texture->planar_atlas && texture->planar_atlas->pending
          && vk->context->current_frame_index < 64)
    {

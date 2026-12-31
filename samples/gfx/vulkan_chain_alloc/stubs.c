@@ -64,6 +64,9 @@ void vulkan_debug_mark_memory(void) { }
 int  vulkan_is_hdr10_format(int f) { (void)f; return 0; }
 
 int slang_compile_planar(void) { return 0; }
+unsigned test_frame_reads[2], test_frame_counts; /* of the first pass, and the rest */
+unsigned slang_stage_frame_reads(const unsigned *words, size_t n, _Bool source)
+{ (void)words; (void)n; test_frame_counts++; return test_frame_reads[source ? 0 : 1]; }
 
 /* features/features_cpu.h: threads enough for builds to overlap */
 unsigned cpu_features_get_core_amount(void) { return 4; }
