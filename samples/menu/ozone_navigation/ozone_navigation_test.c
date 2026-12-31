@@ -3434,7 +3434,7 @@ static void check_home_game_context(ozone_handle_t *ozone)
          "Home offers installed playlists independently of the classic row");
    h->lower = true;
    ozone_home_enter_grid(h);
-   CHECK(h->browser.lists, "Playlists opens the playlist grid directly");
+   CHECK(!h->browser.lists, "Playlists opens All Games");
    h->lower = h->grid = false;
    ozone_home_enter_grid(h);
    CHECK(!h->browser.lists, "Show More opens All Games");
@@ -3614,9 +3614,33 @@ static void check_home_playlist_selection(ozone_handle_t *ozone)
    ozone_grid_control(ozone, ozone_grid_hit(h, 50, 225));
    CHECK(b->selected == 2 && b->sources[0] && b->sources[1],
          "a pointer can add a second playlist");
+   {
+      playlist_t *view = playlist_view_new();
+      struct playlist_entry entry = {0};
+      unsigned *order;
+      entry.path = (char*)"Halo";
+      CHECK(playlist_view_append(view, &entry, "Xbox"), "append first system");
+      entry.path = (char*)"Bayonetta";
+      CHECK(playlist_view_append(view, &entry, "Xbox 360"), "append second system");
+      entry.path = (char*)"Z";
+      entry.label = (char*)"Dark Souls";
+      CHECK(playlist_view_append(view, &entry, "Xbox 360"), "append labelled title");
+      ozone_grid_rebuild(h, view);
+      order = (unsigned*)b->order;
+      CHECK(!b->sort && order && b->matches == 3 && order[0] == 1
+            && order[1] == 2 && order[2] == 0, "system default merges selected titles A-Z");
+      b->sort = 2;
+      ozone_grid_rebuild(h, view);
+      order = (unsigned*)b->order;
+      CHECK(order && order[0] == 0 && order[1] == 2 && order[2] == 1,
+            "explicit descending order overrides the merged default");
+      b->sort = 0;
+      playlist_free(view);
+   }
    ozone_grid_input(ozone, MENU_ACTION_OK);
    CHECK(b->selected == 1 && b->sources[0] && !b->sources[1],
          "OK removes only the focused playlist");
+   CHECK(!ozone_grid_effective_sort(b), "one playlist retains its native default");
    ozone_grid_input(ozone, MENU_ACTION_DOWN);
    ozone_source_tick(b, 100000, true);
    CHECK(b->first_source == 1 && b->cursor == 3,

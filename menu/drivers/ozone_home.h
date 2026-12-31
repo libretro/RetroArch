@@ -246,6 +246,13 @@ static bool ozone_catalog_budget(void *data)
    return cpu_features_get_time_usec() < *(retro_time_t*)data;
 }
 
+/* A single playlist has a native order. Multiple selected playlists
+ * share one alphabetical view. Leave the saved sort choice untouched. */
+static unsigned ozone_grid_effective_sort(const ozone_grid_t *b)
+{
+   return !b->sort && b->selected > 1 ? 1 : b->sort;
+}
+
 static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
       const settings_t *settings, playlist_t *history)
 {
@@ -351,7 +358,7 @@ static playlist_t *ozone_home_catalog_step(ozone_handle_t *ozone,
    } while (ozone_catalog_budget(&deadline));
    return c->view;
 finish:
-   h->browser.dirty = h->browser.sort != 0;
+   h->browser.dirty = ozone_grid_effective_sort(&h->browser) != 0;
    ozone_home_catalog_stop(c);
    return c->view;
 }
