@@ -755,9 +755,40 @@ struct input_overlay
    unsigned next_index;
 
    uint16_t flags;
+   bool builtin_keyboard;
    bool one_handed;
+   uint8_t keyboard_locks;
    struct overlay_key_chord chord;
 };
+
+static INLINE unsigned input_overlay_lock_bit(unsigned key)
+{
+   switch (key)
+   {
+      case RETROK_CAPSLOCK:
+         return RETROKMOD_CAPSLOCK;
+      case RETROK_NUMLOCK:
+         return RETROKMOD_NUMLOCK;
+      case RETROK_SCROLLOCK:
+         return RETROKMOD_SCROLLOCK;
+   }
+   return 0;
+}
+
+/* Lock only on the down edge. Leave the key bits untouched so the
+ * core still receives an ordinary press and release for each lock. */
+static INLINE void input_overlay_update_locks(struct input_overlay *ol,
+      const input_overlay_state_t *state, const input_overlay_state_t *prev)
+{
+   static const unsigned locks[] = { RETROK_CAPSLOCK, RETROK_NUMLOCK, RETROK_SCROLLOCK };
+   unsigned i;
+   for (i = 0; i < sizeof(locks) / sizeof(*locks); i++)
+   {
+      unsigned key = locks[i];
+      if (OVERLAY_GET_KEY(state, key) && !OVERLAY_GET_KEY(prev, key))
+         ol->keyboard_locks ^= input_overlay_lock_bit(key);
+   }
+}
 
 static INLINE unsigned input_overlay_modifier_bit(unsigned key)
 {
@@ -805,7 +836,9 @@ static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
 {
    bool armed = ol->one_handed && desc->type == OVERLAY_TYPE_KEYBOARD
          && ((ol->chord.pending | ol->chord.applied) & input_overlay_modifier_bit(desc->retro_key_idx));
-   uint8_t level = overlay_key_level(m, now, show && (armed || desc->touch_mask)
+   bool locked = ol->keyboard_locks && desc->type == OVERLAY_TYPE_KEYBOARD
+         && (ol->keyboard_locks & input_overlay_lock_bit(desc->retro_key_idx));
+   uint8_t level = overlay_key_level(m, now, show && (locked || armed || desc->touch_mask)
          && !(ol->flags & INPUT_OVERLAY_BLOCKED));
    if (level == desc->sent_level || !(desc->flags & OVERLAY_DESC_HAS_IMAGE))
       return;

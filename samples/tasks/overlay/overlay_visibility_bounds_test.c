@@ -520,6 +520,40 @@ static void test_one_handed(void)
    page.motions = NULL;
 }
 
+static void test_keyboard_locks(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   input_overlay_state_t *prev, *now;
+   unsigned all = RETROKMOD_CAPSLOCK | RETROKMOD_NUMLOCK | RETROKMOD_SCROLLOCK;
+   build(NULL);
+   pack.builtin_keyboard = true;
+   pack.keyboard_locks = RETROKMOD_NUMLOCK;
+   page.motions = motions;
+   motions[1].keycap = true;
+   descs[1].type = OVERLAY_TYPE_KEYBOARD;
+   descs[1].retro_key_idx = RETROK_CAPSLOCK;
+   descs[1].alpha_mod = 1.5f;
+   prev = &pack.overlay_states[0];
+   now = &pack.overlay_states[1];
+   OVERLAY_SET_KEY(now, RETROK_CAPSLOCK);
+   OVERLAY_SET_KEY(now, RETROK_SCROLLOCK);
+   input_overlay_update_locks(&pack, now, prev);
+   check(pack.keyboard_locks == all, "independent lock presses combine");
+   input_overlay_update_locks(&pack, now, now);
+   input_overlay_update_locks(&pack, prev, now);
+   check(pack.keyboard_locks == all && OVERLAY_GET_KEY(now, RETROK_CAPSLOCK),
+         "holding and releasing locks preserves state and raw keys");
+   input_overlay_key_feedback(&pack, &descs[1], &motions[1], 0, true);
+   pass(0.5f, false, 0, NULL);
+   check(alpha[1] == 0.75f, "Caps Lock stays lit between taps without motion");
+   OVERLAY_SET_KEY(now, RETROK_NUMLOCK);
+   input_overlay_update_locks(&pack, now, prev);
+   input_overlay_key_feedback(&pack, &descs[1], &motions[1], 1, true);
+   pass(0.5f, false, 0, NULL);
+   check(!pack.keyboard_locks && alpha[1] == 0.5f, "second tap clears locks and lighting");
+   page.motions = NULL;
+}
+
 static void test_fixed_rim(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -595,6 +629,7 @@ int main(void)
    test_alpha_no_cache();
    test_key_feedback();
    test_one_handed();
+   test_keyboard_locks();
    test_fixed_rim();
    test_rainbow();
 

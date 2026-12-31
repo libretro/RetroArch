@@ -8440,6 +8440,11 @@ INPUT_NOINLINE static void input_poll_overlay(
       if (changed)
       {
          osk_state_changed = true;
+         if (ol->builtin_keyboard)
+         {
+            input_overlay_update_locks(ol, ol_state, old_ol_state);
+            key_mod = ol->keyboard_locks;
+         }
          if (     OVERLAY_GET_KEY(ol_state, RETROK_LSHIFT)
                || OVERLAY_GET_KEY(ol_state, RETROK_RSHIFT))
             key_mod |= RETROKMOD_SHIFT;
@@ -14945,6 +14950,8 @@ static void input_overlay_enable_(bool enable)
 
       input_overlay_reset_travel(ol->active);
       memset(ol->overlay_states, 0, sizeof(ol->overlay_states));
+      if (ol->builtin_keyboard)
+         ol->keyboard_locks = RETROKMOD_NUMLOCK;
       memset(&ol->chord, 0, sizeof(ol->chord));
       memset(&ol->pointer_state, 0, sizeof(input_overlay_pointer_state_t));
    }
@@ -15341,7 +15348,12 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->size        = data->size;
    ol->active      = data->active;
    ol->path        = data->overlay_path;
-   ol->one_handed  = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
+   ol->builtin_keyboard = overlay_builtin_keyboard_find(ol->path) != NULL;
+   if (ol->builtin_keyboard)
+   {
+      ol->one_handed = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
+      ol->keyboard_locks = RETROKMOD_NUMLOCK;
+   }
    ol->editable_conf = data->editable_conf;
    ol->num_images  = data->image_count;
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
