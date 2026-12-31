@@ -133,8 +133,15 @@
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
 #include <retro_timers.h>
+#include <retro_dirent.h>
+#include <file/file_path.h>
+#include <vfs/vfs_implementation.h>
+#include <time.h>
+#include <utime.h>
 
 #include "../../../content.h"
+#include "../../../command.h"
+#include "../../../paths.h"
 #include "../../../configuration.h"
 #include "../../../runloop.h"
 #include "../../../core.h"
@@ -462,6 +469,35 @@ bool runloop_get_savestate_path(char *path, size_t len, int slot)
    else
       snprintf(path, len, "save_state_io_test_%d.state", slot);
    return true;
+}
+
+size_t runloop_savestate_name_slot_path(char *s, size_t len,
+      const char *name, int slot)
+{
+   return (size_t)(slot > 0 ? snprintf(s, len, "%s%d", name, slot)
+         : snprintf(s, len, "%s%s", name, slot < 0 ? ".auto" : ""));
+}
+
+/* The last slot with a state, as the listing of the share has it */
+static unsigned last_slot;
+unsigned command_event_get_savestate_auto_index(settings_t *settings,
+      const char *state_path)
+{
+   (void)settings; (void)state_path;
+   return last_slot;
+}
+
+const char *path_get(enum rarch_path_type type) { (void)type; return ""; }
+
+/* file_path_special.c's, with a plainer name */
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext)
+{
+   unsigned sum = 0;
+   (void)config;
+   for (; *path; path++)
+      sum = sum * 31 + (unsigned char)*path;
+   return snprintf(s, len, "sst_kept/%s/%u%s", dir, sum, ext) > 0;
 }
 
 const char *msg_hash_to_str(enum msg_hash_enums msg)
@@ -2170,11 +2206,211 @@ static void test_automatic_save_waits(void)
 }
 
 static bool silent_share;
+/* While it is up, "smb://share/" is the folder sst_share */
+static bool share_up;
+static const char *on_share(const char *path, char *s, size_t len)
+{
+   if (!share_up || strncmp(path, "smb://share/", 12))
+      return path;
+   snprintf(s, len, "%s/%s", silent_share ? "sst_gone" : "sst_share",
+         path + 12);
+   return s;
+}
 int __real_path_presence(const char *path);
 int __wrap_path_presence(const char *path);
 int __wrap_path_presence(const char *path)
 {
-   return silent_share ? -1 : __real_path_presence(path);
+   char s[256];
+   return silent_share ? -1 : __real_path_presence(on_share(path, s, sizeof(s)));
+}
+libretro_vfs_implementation_file *__real_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints);
+libretro_vfs_implementation_file *__wrap_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints);
+libretro_vfs_implementation_file *__wrap_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints)
+{
+   char s[256];
+   return __real_retro_vfs_file_open_impl(on_share(path, s, sizeof(s)), mode, hints);
+}
+int __real_retro_vfs_file_rename_impl(const char *from, const char *to);
+int __wrap_retro_vfs_file_rename_impl(const char *from, const char *to);
+int __wrap_retro_vfs_file_rename_impl(const char *from, const char *to)
+{
+   char s[256], t[256];
+   return __real_retro_vfs_file_rename_impl(on_share(from, s, sizeof(s)),
+         on_share(to, t, sizeof(t)));
+}
+int __real_retro_vfs_file_remove_impl(const char *path);
+int __wrap_retro_vfs_file_remove_impl(const char *path);
+int __wrap_retro_vfs_file_remove_impl(const char *path)
+{
+   char s[256];
+   return __real_retro_vfs_file_remove_impl(on_share(path, s, sizeof(s)));
+}
+int __real_retro_vfs_stat_64_impl(const char *path, int64_t *size);
+int __wrap_retro_vfs_stat_64_impl(const char *path, int64_t *size);
+int __wrap_retro_vfs_stat_64_impl(const char *path, int64_t *size)
+{
+   char s[256];
+   return __real_retro_vfs_stat_64_impl(on_share(path, s, sizeof(s)), size);
+}
+int __real_retro_vfs_get_mtime_impl(const char *path, int64_t *mtime);
+int __wrap_retro_vfs_get_mtime_impl(const char *path, int64_t *mtime);
+int __wrap_retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
+{
+   char s[256];
+   return __real_retro_vfs_get_mtime_impl(on_share(path, s, sizeof(s)), mtime);
+}
+
+#define SHARE "smb://share/game.state"
+
+static void set_age(const char *path, int seconds)
+{
+   struct utimbuf t;
+   t.actime = t.modtime = time(NULL) - seconds;
+   okf(utime(path, &t) == 0, "kept: the file is there");
+}
+
+/* The byte the state at @path has the core at, -1 for none */
+static int state_of(const char *path)
+{
+   memset(core_mem, 0, core_len);
+   if (!path_is_valid(path))
+      return -1;
+   content_load_state(path, false, false);
+   drain_states(false);
+   return core_mem[0] == core_mem[core_len - 1] ? core_mem[0] : -2;
+}
+
+static int kept_files(void)
+{
+   int count = 0;
+   struct RDIR *dir = retro_opendir("sst_kept/states_unsaved");
+   while (dir && retro_readdir(dir))
+      if (*retro_dirent_get_name(dir) != '.')
+         count++;
+   if (dir)
+      retro_closedir(dir);
+   return count;
+}
+
+static void save_as(const char *path, int value)
+{
+   memset(core_mem, value, core_len);
+   content_save_state(path, true);
+   drain_states(false);
+}
+
+/* A state its share did not take is kept, is what a load of it gives, and
+ * goes to the share later; never over one that is newer there, or that
+ * was never seen. */
+static void test_kept_states(void)
+{
+   bool aside = true;
+   frontend_reset();
+   content_reset_savestate_backups();
+   share_up = true;
+   path_mkdir("sst_share");
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+
+   save_as(SHARE, 0x11);
+   okf(state_of("sst_share/game.state") == 0x11 && !kept_files(),
+         "kept: none for a share that takes it");
+   set_age("sst_share/game.state", 100);
+
+   silent_share = true;
+   save_as(SHARE, 0x12);
+   okf(kept_files() == 2 && content_state_is_kept(SHARE, &aside) && !aside,
+         "kept: when the share does not");
+   memset(core_mem, 0, core_len);
+   content_load_state(SHARE, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x12 && core_mem[core_len - 1] == 0x12,
+         "kept: and loaded from here");
+   content_send_kept_states(SHARE);
+   okf(kept_files() == 2, "kept: until the share answers");
+   silent_share = false;
+   memset(core_mem, 0, core_len);
+   content_load_state(SHARE, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x12, "kept: an older one there is not loaded for it");
+   content_send_kept_states("smb://share/game.stat");
+   okf(kept_files() == 2, "kept: not another game's");
+   okf(filestream_write_file("sst_share/game.state.png", "x", 1), "picture");
+   content_send_kept_states(SHARE);
+   okf(!kept_files() && state_of("sst_share/game.state") == 0x12
+         && !path_is_valid("sst_share/game.state.png"),
+         "kept: then it takes the older one's place");
+
+   /* A save the share takes is the last word */
+   silent_share = true;
+   save_as(SHARE, 0x13);
+   silent_share = false;
+   save_as(SHARE, 0x14);
+   okf(!kept_files() && state_of("sst_share/game.state") == 0x14,
+         "kept: gone with a later save");
+
+   /* Newer on the share */
+   silent_share = true;
+   save_as(SHARE "3", 0x15);
+   silent_share = false;
+   save_as("sst_share/game.state3", 0x21);
+   set_age("sst_share/game.state3", -100);
+   memset(core_mem, 0, core_len);
+   content_load_state(SHARE "3", false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x21, "kept: a newer one there is what is loaded");
+   last_slot = 3;
+   content_send_kept_states(SHARE);
+   okf(!kept_files() && state_of("sst_share/game.state3") == 0x21
+         && state_of("sst_share/game.state4") == 0x15,
+         "kept: a newer one there stays, and it gets the next slot");
+
+   /* An auto state that was never seen */
+   save_as("sst_share/game.state.auto", 0x31);
+   set_age("sst_share/game.state.auto", 100);
+   silent_share = true;
+   stub_runloop.auto_state_unread = true;
+   memset(core_mem, 0x32, core_len);
+   okf(!content_auto_save_state(SHARE ".auto")
+         && content_state_is_kept(SHARE ".auto", &aside) && aside,
+         "kept: an auto state beside one that was not seen");
+   memset(core_mem, 0, core_len);
+   content_load_state(SHARE ".auto", false, true);
+   drain_states(false);
+   okf(core_mem[0] == 0x32 && stub_runloop.auto_state_unread,
+         "kept: loading it does not make the other one seen");
+   silent_share = false;
+   last_slot = 4;
+   content_send_kept_states(SHARE);
+   okf(!kept_files() && state_of("sst_share/game.state.auto") == 0x31
+         && state_of("sst_share/game.state5") == 0x32,
+         "kept: it gets a slot, whatever its age");
+
+   /* A slot the share did not tell of, and is back for */
+   save_as("sst_share/game.state6", 0x41);
+   stub_runloop.state_slot_unsure = true;
+   save_as(SHARE "6", 0x42);
+   okf(state_of("sst_share/game.state6") == 0x41
+         && content_state_is_kept(SHARE "6", &aside) && aside,
+         "kept: not over a state that was there after all");
+   last_slot = 6;
+   content_send_kept_states(SHARE);
+   okf(state_of("sst_share/game.state7") == 0x42, "kept: beside it");
+
+   filestream_delete("sst_share/game.state");
+   filestream_delete("sst_share/game.state3");
+   filestream_delete("sst_share/game.state4");
+   filestream_delete("sst_share/game.state5");
+   filestream_delete("sst_share/game.state6");
+   filestream_delete("sst_share/game.state7");
+   filestream_delete("sst_share/game.state.auto");
+   filestream_delete("sst_share");
+   filestream_delete("sst_kept/states_unsaved");
+   filestream_delete("sst_kept");
+   share_up = false;
+   content_reset_savestate_backups();
 }
 
 /* The share of the auto state gave no answer when the game started: no
@@ -2813,6 +3049,7 @@ static int run_default_lane(void)
    test_ram_load_keeps_sram();
    test_automatic_save_waits();
    test_unread_auto_state();
+   test_kept_states();
    test_state_sized_once();
 #ifdef HAVE_COMPRESSION
    test_undo_save_restores_file(false);

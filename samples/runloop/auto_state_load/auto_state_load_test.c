@@ -201,6 +201,13 @@ bool content_save_state_to_ram(void)
    ram_calls++;
    return accept_ram_save;
 }
+static const char *kept_state;
+bool content_state_is_kept(const char *path, bool *aside)
+{
+   *aside = false;
+   return kept_state && !strcmp(path, kept_state);
+}
+void content_send_kept_states(const char *name) { (void)name; }
 bool content_state_file_in_use(const char *path)
 {
    return pending_path && !strcmp(pending_path, path);
@@ -468,7 +475,8 @@ static void test_suspend_slot(void)
 }
 
 /* States on a share that was away, or broke off, when its folder was
- * listed: the auto index takes none of their slots. */
+ * listed: the auto index takes none of their slots, or says that it does
+ * not know. */
 static void test_auto_index_on_share(void)
 {
    unsigned i;
@@ -483,8 +491,11 @@ static void test_auto_index_on_share(void)
       silent_share = true;
       command_event_set_savestate_auto_index(&test_settings);
       CHECK_ROLLING(test_settings.ints.state_slot == 0);
-      CHECK_ROLLING(!command_event_advance_savestate_auto_index(&test_settings));
-      CHECK_ROLLING(test_settings.ints.state_slot == 0);
+      CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 1
+            && runloop_state.state_slot_unsure);
+      test_settings.ints.state_slot    = 0;
+      runloop_state.state_slot_unsure  = false;
       silent_share = false;
       CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
       CHECK_ROLLING(test_settings.ints.state_slot == 2);
@@ -552,10 +563,23 @@ static void test_auto_index_on_share(void)
    test_settings.ints.state_slot = 0;
    silent_path = "smb://host/share/test.state3";
    presence_calls = 0;
-   CHECK_ROLLING(!command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
-   CHECK_ROLLING(presence_calls == 2 && !save_done);
-   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+   CHECK_ROLLING(command_event_save_state(CMD_EVENT_SAVE_STATE, &test_settings));
+   CHECK_ROLLING(presence_calls == 2 && save_done
+         && runloop_state.state_slot_unsure);
+   CHECK_ROLLING(test_settings.ints.state_slot == 3);
    silent_path = NULL;
+   /* It is kept, and has the slot: the next one goes elsewhere */
+   {
+      retro_task_callback_t first = save_done;
+      save_done  = NULL;
+      kept_state = "smb://host/share/test.state3";
+      first(NULL, saved_path, save_userdata, "kept");
+      CHECK_ROLLING(test_settings.ints.state_slot == 3);
+      test_settings.ints.state_slot = 0;
+      CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 4);
+      kept_state = NULL;
+   }
 
    rolling_reset();
    strcpy(runloop_state.name.savestate, "smb://host/share/test.state");

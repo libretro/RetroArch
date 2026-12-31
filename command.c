@@ -7332,8 +7332,15 @@ bool command_event_load_auto_state(void)
    strlcpy_lit(savestate_name_auto + _len, ".auto",
          sizeof(savestate_name_auto) - _len);
 
-   there                         = path_presence(savestate_name_auto);
-   runloop_st->auto_state_unread = there < 0;
+   /* The one of the last time, which its share did not take */
+   if (content_state_is_kept(savestate_name_auto,
+            &runloop_st->auto_state_unread))
+      there                         = 1;
+   else
+   {
+      there                         = path_presence(savestate_name_auto);
+      runloop_st->auto_state_unread = there < 0;
+   }
    if (there <= 0)
    {
       if (there < 0)
@@ -7690,6 +7697,7 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
    const char *name = runloop_state_get_ptr()->name.savestate;
    int slot         = command_event_get_next_savestate_auto_index(settings);
    int full         = -1;
+   unsigned kept    = 0;
 
    /* A share may have been away when the folder was listed: a state in
     * the slot is then one the listing missed */
@@ -7697,10 +7705,29 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
    while (path_is_share(name))
    {
       unsigned last = 0;
-      int there     = runloop_savestate_name_slot_path(path, sizeof(path),
-            name, slot) ? path_presence(path) : -1;
+      bool aside;
+      bool named    = runloop_savestate_name_slot_path(path, sizeof(path),
+            name, slot) != 0;
+      int there;
+      /* Nor over one that is still to go to the share */
+      if (     named && content_state_is_kept(path, &aside)
+            && kept <= settings->uints.savestate_max_keep)
+      {
+         if (settings->uints.savestate_max_keep)
+            kept++;
+         slot       = command_next_savestate_auto_index(slot,
+               settings->uints.savestate_max_keep);
+         continue;
+      }
+      there         = named ? path_presence(path) : -1;
       if (!there || (there > 0 && full > 0))
          break;
+      /* It is kept here then, and gets a slot of its own later */
+      if (there < 0 && named)
+      {
+         runloop_state_get_ptr()->state_slot_unsure = true;
+         break;
+      }
       if (     there < 0
             || full >= 0
             || (full = command_scan_states(name, strlen(name), false,
@@ -7821,6 +7848,7 @@ static void command_save_state_cb(retro_task_t *task,
    static int failed_slot = INT_MIN;
    static int failed_prev = INT_MIN;
    struct command_save_state *save = (struct command_save_state*)user_data;
+   bool aside;
    (void)task;
    if (!error && task_data)
    {
@@ -7832,7 +7860,10 @@ static void command_save_state_cb(retro_task_t *task,
          runloop_savestate_files_changed();
       }
    }
-   else if (error && save->prev_slot != save->slot)
+   /* One that is kept here has its slot all the same */
+   else if (error && save->prev_slot != save->slot
+         && !(task_data && content_state_is_kept((const char*)task_data,
+               &aside)))
    {
       /* Nothing was written to the slot moved to, on a full disk say:
        * back to the last state there is, for the next load. The save
@@ -8276,6 +8307,7 @@ bool command_event_save_state(unsigned cmd, settings_t *settings)
    int  prev_slot = settings->ints.state_slot;
    bool advanced  = false;
    bool ret;
+   runloop_state_get_ptr()->state_slot_unsure = false;
    if (     cmd == CMD_EVENT_SAVE_STATE
          && settings->bools.savestate_auto_index)
    {

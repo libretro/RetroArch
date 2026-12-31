@@ -24,6 +24,7 @@
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
 #include <file/file_path.h>
+#include <retro_dirent.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
@@ -39,6 +40,7 @@
 #endif
 
 #include "../content.h"
+#include "../command.h"
 #include "../core.h"
 #include "../core_info.h"
 #include "../core_session.h"
@@ -48,6 +50,7 @@
 #include "../audio/audio_driver.h"
 #include "../gfx/video_driver.h"
 #include "../msg_hash.h"
+#include "../paths.h"
 #include "../runloop.h"
 #include "../verbosity.h"
 #include "../autosave.h"
@@ -288,6 +291,9 @@ typedef struct save_task_state
     * monotonic counter. */
    retro_task_callback_t done_cb; /* the caller's */
    char *path; /* owned by the task, directly after this state */
+   char *kept; /* and after that, for a share: see state_keep() */
+   /* The share may have a state at path that was never seen */
+   bool aside;
 } save_task_state_t;
 
 typedef save_task_state_t load_task_data_t;
@@ -343,15 +349,25 @@ static save_task_state_t *state_tasks_pending;
 
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
+/* The local file that stands in for the state at @path, on a share, and
+ * with ".txt" the note of what it is for */
+static bool state_kept_path(char *s, size_t len, const char *path)
+{
+   return fill_pathname_local_note(s, len, path_get(RARCH_PATH_CONFIG),
+         "states_unsaved", path, ".state");
+}
+
 static retro_task_t *state_task_new(const char *path)
 {
    save_task_state_t *state;
    size_t len = strlen(path);
+   bool share = path_is_share(path);
    retro_task_t *task;
 
    if (len >= PATH_MAX_LENGTH)
       len = PATH_MAX_LENGTH - 1;
-   task = task_init_with_state(sizeof(*state) + len + 1);
+   task = task_init_with_state(sizeof(*state) + len + 1
+         + (share ? PATH_MAX_LENGTH : 0));
    if (!task)
       return NULL;
    state = (save_task_state_t*)task->state;
@@ -359,6 +375,8 @@ static retro_task_t *state_task_new(const char *path)
    state->path = (char*)(state + 1);
    memcpy(state->path, path, len);
    state->path[len] = '\0';
+   if (share && state_kept_path(state->path + len + 1, PATH_MAX_LENGTH, path))
+      state->kept = state->path + len + 1;
    return task;
 }
 
@@ -734,6 +752,225 @@ static int64_t state_file_write(save_task_state_t *state,
    return filestream_write(state->file, data, len);
 }
 
+/* Reads the note of @kept: the path it is for into @s, and @aside */
+static bool state_note_read(const char *kept, char *s, size_t len, bool *aside)
+{
+   char note[PATH_MAX_LENGTH];
+   int64_t size = 0;
+   void *buf    = NULL;
+   char *text, *end;
+   bool ret     = false;
+
+   if (     strlcpy(note, kept, sizeof(note)) < sizeof(note) - 4
+         && strlcat(note, ".txt", sizeof(note))
+         && path_is_valid(kept)
+         && filestream_read_file(note, &buf, &size))
+   {
+      text = (char*)buf;
+      if (     (*text == '0' || *text == '1') && text[1] == '\n'
+            && (end = strchr(text + 2, '\n')))
+      {
+         *end   = '\0';
+         *aside = *text == '1';
+         ret    = strlcpy(s, text + 2, len) < len;
+      }
+   }
+   free(buf);
+   return ret;
+}
+
+static void state_kept_delete(const char *kept)
+{
+   char note[PATH_MAX_LENGTH];
+   /* The note first: a state without one is nobody's */
+   if (     strlcpy(note, kept, sizeof(note)) < sizeof(note) - 4
+         && strlcat(note, ".txt", sizeof(note))
+         && path_is_valid(note))
+      filestream_delete(note);
+   if (path_is_valid(kept))
+      filestream_delete(kept);
+}
+
+/* Keeps the state in @data, which its share did not take, in the local
+ * file @kept until content_send_kept_states(). */
+static bool state_keep(const char *kept, const char *path,
+      const void *data, size_t len, bool compress, bool aside)
+{
+   char note[PATH_MAX_LENGTH];
+   bool ret  = false;
+   char *dir = NULL;
+   char *text;
+   size_t size;
+
+   if (!kept || !data || !len)
+      return false;
+   strlcpy(note, kept, sizeof(note));
+   if ((dir = find_last_slash(note)))
+   {
+      *dir = '\0';
+      if (!path_is_directory(note) && !path_mkdir(note))
+         return false;
+   }
+   /* Never a new state under the note of an old one, or half a state */
+   state_kept_delete(kept);
+   if (     strlcpy(note, kept, sizeof(note)) >= sizeof(note) - 4
+         || !(text = (char*)malloc(size = strlen(path) + 4)))
+      return false;
+   strlcat(note, ".txt", sizeof(note));
+#ifdef HAVE_COMPRESSION
+   if (compress)
+      ret = rzipstream_write_file(kept, data, (int64_t)len);
+   else
+#endif
+      ret = filestream_write_file(kept, data, (int64_t)len);
+   if (ret)
+   {
+      size = snprintf(text, size, "%d\n%s\n", aside ? 1 : 0, path);
+      ret  = filestream_write_file_atomic(note, text, (int64_t)size);
+   }
+   free(text);
+   if (ret)
+      RARCH_WARN("[State] \"%s\" is kept as \"%s\" until its share answers.\n",
+            path, kept);
+   else
+      state_kept_delete(kept);
+   return ret;
+}
+
+/* Whether the share has a later state at @path than the one in @kept */
+static bool state_newer_than_kept(const char *path, const char *kept)
+{
+   int64_t there, here;
+   return   path_get_mtime(path, &there)
+         && (!path_get_mtime(kept, &here) || there > here);
+}
+
+bool content_state_is_kept(const char *path, bool *aside)
+{
+   char *of;
+   char *kept;
+   bool mark = false;
+   bool ret;
+   if (     !path_is_share(path)
+         || !(of = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return false;
+   kept = of + PATH_MAX_LENGTH;
+   if ((ret =  state_kept_path(kept, PATH_MAX_LENGTH, path)
+            && state_note_read(kept, of, PATH_MAX_LENGTH, &mark)
+            && string_is_equal(of, path)))
+      *aside = mark;
+   free(of);
+   return ret;
+}
+
+/* Gives the state in @kept to its share, at @path. False when the share
+ * does not answer, or takes nothing. */
+static bool state_send_kept(const char *kept, const char *path,
+      const char *name, bool aside)
+{
+   char to[PATH_MAX_LENGTH];
+   int64_t len = 0;
+   void *buf   = NULL;
+   int there   = path_presence(path);
+   int slot    = -1;
+   bool ret    = false;
+
+   if (there < 0)
+      return false;
+   strlcpy(to, path, sizeof(to));
+   if (there && (aside || state_newer_than_kept(path, kept)))
+   {
+      /* The next slot after the last */
+      settings_t *settings = config_get_ptr();
+      unsigned last        = command_event_get_savestate_auto_index(
+            settings, name);
+      unsigned tries;
+      if (last >= INT_MAX - 1000)
+         return false;
+      slot                 = (int)last;
+      for (tries = 0; there && tries < 1000; tries++)
+      {
+         slot++;
+         if (     !runloop_savestate_name_slot_path(to, sizeof(to), name, slot)
+               || (there = path_presence(to)) < 0)
+            return false;
+      }
+      if (there)
+         return false;
+   }
+
+   if (     filestream_read_file(kept, &buf, &len)
+         && filestream_write_file_atomic(to, buf, len))
+   {
+      RARCH_LOG("[State] The state kept for \"%s\" is now \"%s\".\n",
+            path, to);
+      /* A picture of the state before it */
+      if (there && strlcat(to, FILE_PATH_PNG_EXTENSION, sizeof(to)) < sizeof(to)
+            && path_is_valid(to))
+         filestream_delete(to);
+      state_kept_delete(kept);
+      if (slot >= 0)
+      {
+         char msg[128];
+         size_t _len = snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVED_STATE_TO_SLOT), slot);
+         if (_len >= sizeof(msg))
+            _len     = sizeof(msg) - 1;
+         runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+      ret = true;
+   }
+   free(buf);
+   return ret;
+}
+
+void content_send_kept_states(const char *name_savestate)
+{
+   char *path, *kept;
+   struct RDIR *dir = NULL;
+   size_t dir_len   = 0;
+   size_t name_len  = name_savestate ? strlen(name_savestate) : 0;
+
+   if (     !name_len || !path_is_share(name_savestate)
+         || !(path = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return;
+   kept = path + PATH_MAX_LENGTH;
+   if (state_kept_path(kept, PATH_MAX_LENGTH, name_savestate))
+   {
+      dir_len = path_basedir(kept);
+      if (path_is_directory(kept))
+         dir  = retro_opendir(kept);
+   }
+   while (dir && retro_readdir(dir))
+   {
+      const char *at   = retro_dirent_get_name(dir);
+      size_t _len      = strlen(at);
+      bool aside       = false;
+      /* the notes */
+      if (     _len <= STRLEN_CONST(".txt")
+            || !string_ends_with(at, ".txt")
+            || _len >= PATH_MAX_LENGTH - dir_len)
+         continue;
+      memcpy(kept + dir_len, at, _len);
+      kept[dir_len + _len - STRLEN_CONST(".txt")] = '\0';
+      /* This game's: its name, and a slot or ".auto" */
+      if (     !state_note_read(kept, path, PATH_MAX_LENGTH, &aside)
+            || strncmp(path, name_savestate, name_len))
+         continue;
+      at = path + name_len;
+      if (string_is_equal(at, ".auto"))
+         at = "";
+      while (*at >= '0' && *at <= '9')
+         at++;
+      if (!*at && !state_send_kept(kept, path, name_savestate, aside))
+         break;
+   }
+   if (dir)
+      retro_closedir(dir);
+   free(path);
+}
+
 /**
  * task_save_handler_finished:
  * @task : the task to finish
@@ -790,6 +1027,22 @@ static void task_save_handler_finished(retro_task_t *task,
    if (task_get_error(task) && !failed)
       RARCH_ERR("[State] Save task FAILED to put \"%s\" in place: %s.\n",
             state->path, task_get_error(task));
+
+   if (state->kept)
+   {
+      if (!task_get_error(task))
+         state_kept_delete(state->kept);
+      else if (  !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+               && !(state->flags & SAVE_TASK_FLAG_UNDO_SAVE)
+               && state_keep(state->kept, state->path, state->data,
+                  (size_t)state->size,
+                  (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES) != 0,
+                  state->aside))
+      {
+         task_free_error(task);
+         task_set_error(task, strdup(msg_hash_to_str(MSG_STATE_KEPT)));
+      }
+   }
 
    /* The file is in place, or the old one still is: either way the
     * dates read before this are read again */
@@ -1273,7 +1526,9 @@ static void task_save_handler(retro_task_t *task)
        * into place on success or deletes it on failure or cancel.
        * A path too long to take the suffix is refused rather than
        * written in place. */
-      if (filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      if (     filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path)
+            /* Not over one that may be there after all */
+            && (!state->aside || path_presence(state->path) == 0))
       {
 #ifdef HAVE_COMPRESSION
          if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
@@ -1520,17 +1775,35 @@ static void task_load_handler(retro_task_t *task)
    {
       int64_t size;
       size_t capacity;
+      const char *path = state->path;
+      /* The last one saved may still be on its way to the share */
+      if (     state->kept
+            && !(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
+            && path_is_valid(state->kept)
+            && !state_newer_than_kept(path, state->kept))
+      {
+         char of[PATH_MAX_LENGTH];
+         bool aside = false;
+         if (     state_note_read(state->kept, of, sizeof(of), &aside)
+               && string_is_equal(of, path))
+         {
+            RARCH_LOG("[State] \"%s\" is loaded from \"%s\".\n",
+                  path, state->kept);
+            path         = state->kept;
+            state->aside = aside;
+         }
+      }
 #ifdef HAVE_COMPRESSION
       if (!(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
       {
-         if (!(state->rzip = rzipstream_open(state->path, RETRO_VFS_FILE_ACCESS_READ)))
+         if (!(state->rzip = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ)))
             goto not_found;
          size = rzipstream_get_size(state->rzip);
       }
       else
 #endif
       {
-         if (!(state->file = filestream_open(state->path,
+         if (!(state->file = filestream_open(path,
                      RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
             goto not_found;
          size = filestream_get_size(state->file);
@@ -2069,7 +2342,8 @@ static void content_load_state_apply(retro_task_t *task,
    if (!ret)
       goto error;
 
-   auto_state_seen(load_data->path);
+   if (!load_data->aside)
+      auto_state_seen(load_data->path);
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
    /* The caller can change the held queue in done_cb. Only hand off
@@ -2262,6 +2536,9 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       state->flags               |= SAVE_TASK_FLAG_THUMBNAIL_ENABLE;
    }
    state->state_slot             = slot;
+   state->aside                  = runloop_state_get_ptr()->state_slot_unsure
+         && slot >= 0;
+   runloop_state_get_ptr()->state_slot_unsure = false;
    if (video_driver_cached_frame_is_hw_render())
       state->flags              |= SAVE_TASK_FLAG_HAS_VALID_FB;
 #if defined(HAVE_COMPRESSION)
@@ -2443,6 +2720,8 @@ bool content_auto_save_state(const char *path)
 {
    size_t _len;
    bool written;
+   bool aside           = false;
+   bool compress        = false;
 #if defined(HAVE_COMPRESSION) || defined(HAVE_SCREENSHOTS)
    settings_t *settings = config_get_ptr();
 #endif
@@ -2460,15 +2739,22 @@ bool content_auto_save_state(const char *path)
       return false;
    }
 
+#ifdef HAVE_COMPRESSION
+   compress = settings->bools.savestate_file_compression;
+#endif
+
    if (runloop_st->auto_state_unread)
    {
       if (path_presence(path) != 0)
       {
          RARCH_WARN("[State] \"%s\" was not read, and is left as it is.\n",
                path);
-         return false;
+         aside = true;
+         if (!path_is_share(path))
+            return false;
       }
-      runloop_st->auto_state_unread = false;
+      else
+         runloop_st->auto_state_unread = false;
    }
 
    /* sized as it is written: the core is asked for its size once */
@@ -2478,33 +2764,37 @@ bool content_auto_save_state(const char *path)
 
    /* Write to "<path>.tmp" and move it into place, so a crash or power
     * loss mid-save leaves the previous state intact. */
-   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
-   {
-      free(serial_data);
-      return false;
-   }
-
+   if (aside || !filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+      written = false;
 #ifdef HAVE_COMPRESSION
-   if (settings->bools.savestate_file_compression)
+   else if (compress)
    {
       rzipstream_t *file = rzipstream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
-      if (!file)
+      if ((written = file != NULL))
       {
-         free(serial_data);
-         return false;
+         written = rzipstream_write(file, serial_data, _len) == (int64_t)_len;
+         if (rzipstream_close(file) != 0)
+            written = false;
+         if (!written)
+            filestream_delete(tmp_path);
       }
-      written = rzipstream_write(file, serial_data, _len) == (int64_t)_len;
-      if (rzipstream_close(file) != 0)
-         written = false;
-      if (!written)
-         filestream_delete(tmp_path);
    }
-   else
 #endif
+   else
       written = filestream_write_file_staged(tmp_path, serial_data, _len);
+
+   if (written)
+      written = content_finish_tmp(path, true);
+   if (path_is_share(path) && state_kept_path(tmp_path, sizeof(tmp_path), path))
+   {
+      if (written)
+         state_kept_delete(tmp_path);
+      else
+         state_keep(tmp_path, path, serial_data, _len, compress, aside);
+   }
    free(serial_data);
 
-   if (!written || !content_finish_tmp(path, true))
+   if (!written)
       return false;
 
 #ifdef HAVE_SCREENSHOTS

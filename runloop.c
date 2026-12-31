@@ -6418,6 +6418,7 @@ static void runloop_reset_auto_state_load(runloop_state_t *runloop_st)
    runloop_st->auto_state_load_core_ran  = false;
    runloop_st->auto_state_load_asked     = false;
    runloop_st->auto_state_unread         = false;
+   runloop_st->state_slot_unsure         = false;
 }
 
 static void runloop_apply_fastmotion_override(runloop_state_t *runloop_st,
@@ -6912,6 +6913,8 @@ static bool event_init_content(
       return false;
    }
 
+   /* Before the slots are looked at: those kept here go to theirs */
+   content_send_kept_states(runloop_st->name.savestate);
    command_event_set_savestate_auto_index(settings);
    command_event_set_replay_auto_index(settings);
 

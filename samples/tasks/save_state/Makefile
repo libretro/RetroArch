@@ -34,6 +34,7 @@ SOURCES := $(REPO_ROOT)/tasks/task_save.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
+           $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
@@ -75,6 +76,12 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 # would make, to show the notified caller is told regardless.
 # --wrap=path_presence so a lane can have a share that gives no answer.
 LDFLAGS += -Wl,--wrap=task_init_with_state -Wl,--wrap=path_presence
+# ... or one that is a folder
+LDFLAGS += -Wl,--wrap=retro_vfs_file_open_impl \
+           -Wl,--wrap=retro_vfs_file_rename_impl \
+           -Wl,--wrap=retro_vfs_file_remove_impl \
+           -Wl,--wrap=retro_vfs_get_mtime_impl \
+           -Wl,--wrap=retro_vfs_stat_64_impl
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
 
 # Extra flags for the caller; CFLAGS= on the command line would replace

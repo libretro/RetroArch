@@ -506,6 +506,8 @@ struct runloop
    /* The auto state's share did not say whether one is there: none is
     * written over it until it does. */
    bool auto_state_unread;
+   /* The share did not say whether the slot of the next save is free */
+   bool state_slot_unsure;
 #ifdef HAVE_RUNAHEAD
    bool runahead_state_owned;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)

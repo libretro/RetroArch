@@ -35011,6 +35011,10 @@ MSG_HASH(
    "%s has changed since. The progress that couldn't be saved is still in %s."
    )
 MSG_HASH(
+   MSG_STATE_KEPT,
+   "The share doesn't answer. State kept on this device for now."
+   )
+MSG_HASH(
    MSG_SAVE_NAME_NOT_FOR_SMB,
    "Saves and states can't be stored on the SMB share under this content's name. Rename the content file."
    )
