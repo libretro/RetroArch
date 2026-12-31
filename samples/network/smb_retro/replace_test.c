@@ -1001,6 +1001,10 @@ static int with_a_quiet_server(void)
    CHECK(relay_start(&r, 1, false, false, true), "relay");
    CHECK(!path_is_quiet(save) && !path_is_unanswered(save),
          "not quiet before it was asked");
+   began = cpu_features_get_time_usec();
+   CHECK(!path_is_valid(save), "a silent server has no file");
+   CHECK(cpu_features_get_time_usec() - began < 3500000,
+         "it is waited for once by each");
    for (i = 0; i < 6 && !path_is_quiet(save); i++)
       CHECK(!path_is_valid(save), "a silent server has no file");
    CHECK(path_is_unanswered(save), "a silent server does not answer");

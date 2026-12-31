@@ -2664,8 +2664,14 @@ int rnfs_connect(struct rnfs_ctx *c, const char *server, const char *export_path
       struct rnfs_stat st;
       x.p = fargs; x.end = fargs + sizeof(fargs); x.fail = 0;
       xdr_fh(&x, &c->root);
-      if (rnfs_call(c, NFS_FSINFO, fargs, (size_t)(x.p - fargs), &reply) == 0
-            && c->status == NFS3_OK)
+      if (rnfs_call(c, NFS_FSINFO, fargs, (size_t)(x.p - fargs), &reply) != 0)
+      {
+         /* Waited for in vain: the call this is for would dial and wait
+          * once more. After a cut it dials, and is answered. */
+         if (c->fd < 0 && rnfs_timed_out(c))
+            return -1;
+      }
+      else if (c->status == NFS3_OK)
       {
          uint32_t rtmax, wtmax, io;
          xdr_get_post_op_attr(&reply, &st);
