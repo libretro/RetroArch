@@ -46,8 +46,53 @@ static bool no_swap;
 static bool lost_answers, no_telling;
 #include <streams/file_stream.h>
 #include <file/file_path.h>
+#include <string/stdstring.h>
+/* A share that does not answer, by part of the paths on it: until it is
+ * asked for a change, for which it is always waited, or for the next
+ * @silent_for questions. It goes silent as the sync closes the file
+ * @silent_after, once it has fetched one. From then on @unread_after cannot
+ * be read. */
+static const char *silent, *silent_part, *silent_after, *unread_after;
+static unsigned silent_for;
+/* The part of the paths on a share */
+static const char *on_share;
+static bool unanswered(const char *path)
+{
+   if (!silent || !strstr(path, silent))
+      return false;
+   if (silent_for && !--silent_for)
+      silent = NULL;
+   return true;
+}
+static void ask_for_change(const char *path)
+{
+   if (unanswered(path))
+      silent = NULL;
+}
+static bool test_is_valid(const char *path)
+{
+   return !unanswered(path) && path_is_valid(path);
+}
+static int64_t test_get_size(const char *path)
+{
+   return unanswered(path) ? -1 : path_get_size(path);
+}
+static bool test_get_mtime(const char *path, int64_t *mtime)
+{
+   return !unanswered(path) && path_get_mtime(path, mtime);
+}
+static bool test_is_share(const char *path)
+{
+   return on_share && strstr(path, on_share);
+}
+static int64_t test_read_file(const char *path, void **buf, int64_t *len)
+{
+   return unanswered(path) ? 0 : filestream_read_file(path, buf, len);
+}
 static int test_rename(const char *old_path, const char *new_path)
 {
+   ask_for_change(old_path);
+   ask_for_change(new_path);
    if (across_volumes && (strstr(new_path, "cloud_backups")
             || strstr(old_path, "cloud_backups")))
       return -1;
@@ -58,11 +103,12 @@ static int test_rename(const char *old_path, const char *new_path)
 }
 static int test_delete(const char *path)
 {
+   ask_for_change(path);
    return filestream_delete(path) != 0 || lost_answers ? -1 : 0;
 }
 static int test_presence(const char *path)
 {
-   return no_telling ? -1 : path_presence(path);
+   return no_telling || unanswered(path) ? -1 : path_presence(path);
 }
 
 /* A directory that cannot be opened, a file that cannot be, and one that
@@ -77,6 +123,8 @@ static struct RDIR *test_opendir(const char *path, bool hidden)
 }
 static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
 {
+   if (mode == RETRO_VFS_FILE_ACCESS_READ && unanswered(path))
+      return NULL;
    return no_file && strstr(path, no_file) ? NULL
       : filestream_open(path, mode, hints);
 }
@@ -96,6 +144,7 @@ static int64_t test_read(RFILE *f, void *s, int64_t len)
 /* A file that what is written to it does not fit, as its flush or only its
  * close finds */
 static const char *no_flush, *no_close;
+static unsigned fetches;
 static int test_flush(RFILE *f)
 {
    const char *path = filestream_get_path(f);
@@ -105,6 +154,14 @@ static int test_close(RFILE *f)
 {
    const char *path = filestream_get_path(f);
    bool        fails = no_close && path && strstr(path, no_close);
+   /* fetches is the main thread's: a worker closes files too */
+   if (silent_after && fetches && path && string_ends_with(path, silent_after))
+   {
+      silent       = silent_part;
+      silent_after = NULL;
+      if (unread_after)
+         no_read   = unread_after;
+   }
    return filestream_close(f) != 0 || fails ? -1 : 0;
 }
 
@@ -124,6 +181,12 @@ static int test_close(RFILE *f)
 #define filestream_rename test_rename
 #define filestream_delete test_delete
 #define path_presence test_presence
+#define filestream_read_file test_read_file
+#define path_is_valid test_is_valid
+#define path_get_size test_get_size
+#define path_get_mtime test_get_mtime
+#define path_presence_soon test_presence
+#define path_is_share test_is_share
 #ifndef HAVE_BSV_MOVIE
 #define HAVE_BSV_MOVIE
 #endif
@@ -141,6 +204,12 @@ static int test_close(RFILE *f)
 #undef filestream_rename
 #undef filestream_delete
 #undef path_presence
+#undef filestream_read_file
+#undef path_is_valid
+#undef path_get_size
+#undef path_get_mtime
+#undef path_presence_soon
+#undef path_is_share
 #undef malloc
 #undef calloc
 #undef realloc
@@ -161,7 +230,7 @@ static int live, retired, failures, expect_old, expect_failure, wait_checks;
 static unsigned polls;
 /* The downloads asked for and not yet answered */
 static void *pending[8];
-static unsigned pending_count, fetches;
+static unsigned pending_count;
 
 #define CHECK(c) do { if (!(c)) { \
    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
@@ -555,7 +624,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    retired = 0;
    live = 0;
    expect_old = owned || no_swap || save_since || no_telling;
-   expect_failure = no_swap || (save_since && !deletion) || no_telling;
+   expect_failure = no_swap || silent || (save_since && !deletion) || no_telling;
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
@@ -815,6 +884,10 @@ static const struct stored *unlisted;
 static const struct stored *served;
 static bool resume_wrong;
 
+/* a.srm is written to while its download is on the way */
+static bool own_since;
+static void put(const char *name, const char *text);
+
 static void answer(task_cloud_sync_fetch_state_t *fetch)
 {
    const char          *key  = CS_FILE_KEY(fetch->server_file);
@@ -850,6 +923,8 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
          fetch->version.resumed = true;
          text = "bad";
       }
+      if (own_since)
+         put("a.srm", "own");
       CHECK(filestream_write_file(fetch->fetching, text, strlen(text)));
       file = filestream_open(fetch->fetching, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -6243,6 +6318,162 @@ static void list_lanes(void)
    }
 }
 
+/* A download is not put where a share does not say what there is, and an
+ * answer that comes later is not one to that */
+static void silent_fetch_lanes(void)
+{
+   static const struct entry a_new[]    = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct stored whole[]   = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   static const char *const after[]     = { ".rafetching", "a.srm" };
+   static const struct
+   {
+      const char *name;
+      const struct entry *on_server;
+      const struct stored *file;
+      int resolution;
+      bool destructive;
+      /* "one" was synced, "two" is a change, and "own" one since the fetch */
+      const char *mine;
+   } c[] = {
+      { "silent share, written since",   a_new,   whole,        0, false, "own" },
+      { "silent share, no backup",       a_new,   whole,        0, true,  "own" },
+      { "silent share, empty by the manifest", a_empty, a_file_empty, 0, true, "one" }
+   };
+   char     path[160];
+   unsigned i, k;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+      for (k = 0; k < 2; k++)
+      {
+         int before   = failures;
+         afresh();
+         own_since    = !strcmp(c[i].mine, "own");
+         put("a.srm", own_since ? "one" : c[i].mine);
+         served       = c[i].file;
+         destructive  = c[i].destructive;
+         silent_part  = "disk";
+         silent_after = after[k];
+         /* Tried again by the next sync, as nothing was noted */
+         WANT(a_one, a_one, true);
+         memcpy(want_server, c[i].on_server, 2 * sizeof(*want_server));
+         diff(c[i].name, c[i].on_server, a_one, c[i].resolution);
+         own_since    = false;
+         CHECK(fetches == 1 && !silent_after);
+         silent       = silent_after = NULL;
+         CHECK(holds(path, c[i].mine) && !drop_backups() && !count_beside());
+         CHECK(!*sent && !strcmp(title, "Cloud Sync finished with failures"));
+         if (failures != before)
+            fprintf(stderr, "  in \"%s\", silent after %s\n", c[i].name, after[k]);
+      }
+   /* An answer that comes in time counts for all that is asked */
+   afresh();
+   put("a.srm", "one");
+   served       = whole;
+   destructive  = own_since = true;
+   silent_part  = "disk";
+   silent_after = ".rafetching";
+   silent_for   = 1;
+   WANT(a_new, a_one, true);
+   diff("silent share, for a moment", a_new, a_one, 0);
+   own_since    = false;
+   CHECK(!silent && holds(path, "own") && !strcmp(title, "Cloud Sync finished with conflicts"));
+   /* One that comes after two that did not says nothing of a change */
+   afresh();
+   put("a.srm", "one");
+   served       = whole;
+   destructive  = true;
+   silent_part  = on_share = "disk";
+   silent_after = ".rafetching";
+   silent_for   = 2;
+   WANT(a_new, a_one, true);
+   diff("silent share, for two questions", a_new, a_one, 0);
+   on_share     = NULL;
+   CHECK(!silent && holds(path, "one") && !strcmp(title, "Cloud Sync finished with failures"));
+   /* Nor does one that opens the save and fails as it is read */
+   afresh();
+   put("a.srm", "one");
+   served       = whole;
+   destructive  = true;
+   on_share     = "disk";
+   silent_part  = NULL;
+   silent_after = ".rafetching";
+   unread_after = "a.srm";
+   WANT(a_new, a_one, true);
+   diff("a share fails as the save is read", a_new, a_one, 0);
+   CHECK(fetches == 1 && no_read);
+   on_share     = no_read = unread_after = NULL;
+   CHECK(holds(path, "one") && !*sent && !count_beside());
+   CHECK(!strcmp(title, "Cloud Sync finished with failures"));
+   afresh();
+   put("a.srm", "two");
+   served = whole;
+   WANT(a_new, a_new, false);
+   diff("the share answers", a_new, a_one, 2);
+   CHECK(holds(path, "new") && drop_backups() == 1);
+   afresh();
+}
+
+/* One question that had no answer about the place of a file that is new
+ * here is no conflict */
+static void silent_new_file_lane(void)
+{
+   static const struct entry a_new[]  = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct stored whole[] = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   char path[160];
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   afresh();
+   served       = whole;
+   silent_part  = "disk";
+   silent_after = ".rafetching";
+   silent_for   = 1;
+   WANT(a_new, a_new, false);
+   diff("silent share, a new file", a_new, no_rows, 0);
+   CHECK(!silent && !silent_after && holds(path, "new"));
+   afresh();
+}
+
+/* Where the last sync's manifest or the notes of one cut off cannot be
+ * asked for, it is not the first, nor one with nothing noted */
+static void silent_records_lanes(void)
+{
+   static const struct stored files[] = { { "saves/a.srm", "one" }, { NULL, NULL } };
+   struct entry known[4];
+   char         path[160], disk[33];
+   int          notes;
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   task_cloud_sync_dir_id(disk, path);
+   memset(known, 0, sizeof(known));
+   known[0]      = a_one[0];
+   known[1].key  = "sync-server";
+   known[1].hash = ONE;
+   known[2].key  = "sync-root/saves";
+   known[2].hash = disk;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (notes = 0; notes < 2; notes++)
+   {
+      afresh();
+      server_id    = ONE;
+      served       = files;
+      destructive  = wrote = true;
+      effects_only = true;
+      want_failure = true;
+      /* A change since the last sync, or what one with another server left */
+      put("a.srm", "two");
+      leave_files(known, notes ? TWO " sync-server\n" : NULL);
+      silent       = on_share = notes ? CS_JOURNAL_FILENAME : "manifest.local";
+      diff("silent records", a_one, NULL, notes ? 0 : 2);
+      silent       = on_share = NULL;
+      CHECK(!*sent && !*deleted && !fetches && holds(path, "two"));
+      CHECK(!strcmp(title, "Cannot read local manifest"));
+      /* They are as they were */
+      diff("records that are there again", a_one, NULL, 0);
+      CHECK(!strcmp(sent, notes ? "" : "saves/a.srm ") && !fetches && holds(path, "two"));
+      effects_only = false;
+      server_id    = "";
+   }
+   afresh();
+}
+
 static void empty_root_lane(void)
 {
    struct tcs_root roots[2] = { { "saves", "" }, { "states", "x" } };
@@ -6419,6 +6650,21 @@ int main(void)
       save_since = 1;
       lane(t != 0, true, false, false);
       lane(t != 0, true, false, true);
+      /* nor where its share does not say when it was written to, whatever
+       * it answers after that */
+      on_share = "save.srm";
+      for (silent_for = 0; silent_for < 2; silent_for++)
+      {
+         unsigned asked_for = silent_for;
+         silent     = "save.srm";
+         lane(t != 0, true, false, true);
+         silent     = "save.srm";
+         silent_for = asked_for;
+         lane(t != 0, true, false, false);
+         silent_for = asked_for;
+      }
+      silent     = on_share = NULL;
+      silent_for = 0;
       save_since = 0;
       no_swap = true;
       lane(t != 0, false, false, false);
@@ -6511,6 +6757,9 @@ int main(void)
    version_lanes();
    delete_lanes();
    list_lanes();
+   silent_fetch_lanes();
+   silent_new_file_lane();
+   silent_records_lanes();
    empty_root_lane();
    title_lanes();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");

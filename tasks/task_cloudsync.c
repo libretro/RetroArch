@@ -686,21 +686,26 @@ static char *task_cloud_sync_journal_path(const task_cloud_sync_state_t *sync_st
    return s;
 }
 
-/* What a sync that did not get to its end has left */
-static void task_cloud_sync_journal_read(task_cloud_sync_state_t *sync_state)
+/* What a sync that did not get to its end has left. False when its share
+ * did not say. */
+static bool task_cloud_sync_journal_read(task_cloud_sync_state_t *sync_state)
 {
    char   *path;
    void   *buf = NULL;
    int64_t len = 0;
    char   *line, *end;
+   bool    ok  = true;
 
    if (sync_state->journal || !(path = task_cloud_sync_journal_path(sync_state)))
-      return;
-   if (path_is_valid(path) && !filestream_read_file(path, &buf, &len))
+      return true;
+   if (path_presence_soon(path) && !filestream_read_file(path, &buf, &len))
+   {
       buf = NULL;
+      ok  = !path_is_share(path);
+   }
    free(path);
    if (!buf)
-      return;
+      return ok;
    sync_state->journal = (cloud_manifest_t*)calloc(1, sizeof(*sync_state->journal));
    /* A line without its end was cut off in its name */
    for (line = (char*)buf; sync_state->journal && (end = strchr(line, '\n')); line = end + 1)
@@ -720,6 +725,7 @@ static void task_cloud_sync_journal_read(task_cloud_sync_state_t *sync_state)
       cloud_manifest_sort(sync_state->journal);
       sync_state->journal_was = sync_state->journal->size;
    }
+   return true;
 }
 
 /* Whether the server's file at @key with this @hash, or none without, is
@@ -865,7 +871,7 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
          sync_state->dir_core_assets);
 
    /* it is valid for there not to be a local manifest, if we have never done a sync before */
-   if (path_is_valid(manifest_path))
+   if (path_presence_soon(manifest_path))
    {
       RFILE *rfile = filestream_open(manifest_path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -906,7 +912,13 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
          }
       }
    }
-   task_cloud_sync_journal_read(sync_state);
+   if (!task_cloud_sync_journal_read(sync_state))
+   {
+      sync_state->failures    = true;
+      sync_state->fatal_error = "Cannot read local manifest";
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
+   }
 
    /* A sync with another server was cut off since: what it put here is no
     * change to the files of this one */
@@ -3182,6 +3194,8 @@ typedef struct tcs_fetch
    bool                     large;
    /* That one is not what the diff saw: written since */
    bool                     written;
+   /* Its share did not say what that one is now */
+   bool                     untold;
    /* The upload is of a file the server's manifest has no word of, and
     * waits for a look at whether the server has it (CS_LOOK_*) */
    uint8_t                  look;
@@ -3231,15 +3245,19 @@ static bool task_cloud_sync_send(task_cloud_sync_fetch_state_t *rec, RFILE *file
 
 /* Moves a whole download into place. A core that has taken the file
  * since the fetch began keeps it, and the download goes, as at the
- * start of the fetch. False when the download did not land. */
+ * start of the fetch. @hash is the download's. False when it did not
+ * land. */
 static bool task_cloud_sync_fetch_commit(
-      task_cloud_sync_fetch_state_t *fetch_state, const char *key)
+      task_cloud_sync_fetch_state_t *fetch_state, const char *key,
+      const char *hash)
 {
    task_cloud_sync_state_t *sync_state = fetch_state->sync_state;
    const char *server_hash = CS_FILE_HASH(fetch_state->server_file);
    const char *tmp         = fetch_state->fetching;
    char       *kept        = NULL;
    bool        moved       = false;
+   bool        empty       = string_is_equal(hash, CS_HASH_EMPTY);
+   const struct cloud_file *here;
    int         there;
 
    if (task_cloud_sync_is_live(fetch_state->local))
@@ -3249,7 +3267,19 @@ static bool task_cloud_sync_fetch_commit(
       task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
       return false;
    }
-   if (fetch_state->written)
+   /* Its share does not answer: there may be a save */
+   if (     fetch_state->untold
+         || (there = path_presence_soon(fetch_state->local)) < 0)
+   {
+      RARCH_WARN(CSPFX "Could not tell whether there is a \"%s\" to replace.\n", key);
+      filestream_delete(tmp);
+      task_cloud_sync_keep_records(sync_state, key);
+      sync_state->failures = true;
+      return false;
+   }
+   here = cloud_manifest_find(sync_state->current_manifest, key);
+   /* Of a file that is new here, one question had no answer */
+   if (fetch_state->written && (there || here))
    {
       /* Both sides have a change of their own */
       RARCH_WARN(CSPFX "Conflicting change of %s: it was written to during the fetch.\n", key);
@@ -3260,13 +3290,14 @@ static bool task_cloud_sync_fetch_commit(
    }
    /* Another device's upload cut short, say: a conflict until a whole one
     * is there. The player can keep this device's file, or the server's if
-    * its manifest has it as empty. */
-   if (     path_get_size(tmp) == 0 && path_get_size(fetch_state->local) > 0
+    * its manifest has it as empty. This device's is as the diff saw it, whose
+    * hash tells without asking for its size. */
+   if (     empty && there && !(here && string_is_equal(here->hash, CS_HASH_EMPTY))
          && (  sync_state->conflict_resolution != 2
             || !task_cloud_sync_confirmed_empty(sync_state, fetch_state->server_file)))
    {
       const struct cloud_file *mine = sync_state->conflict_resolution == 1
-         ? cloud_manifest_find(sync_state->current_manifest, key) : NULL;
+         ? here : NULL;
       RARCH_WARN(CSPFX "The server's \"%s\" is empty, keeping this device's.\n", key);
       filestream_delete(tmp);
       if (mine)
@@ -3283,13 +3314,13 @@ static bool task_cloud_sync_fetch_commit(
    }
    /* Nor is it put where there is nothing to lose: a later sync would send
     * it as this device's own */
-   if (     path_get_size(tmp) == 0
+   if (     empty
          && (  fetch_state->unlisted
             || !task_cloud_sync_confirmed_empty(sync_state, fetch_state->server_file)))
    {
       const struct cloud_file *had = cloud_manifest_find(sync_state->local_manifest, key);
       filestream_delete(tmp);
-      if (path_is_valid(fetch_state->local))
+      if (there)
       {
          /* Empty here too */
          task_cloud_sync_add_to_updated_manifest(sync_state, key, server_hash, true);
@@ -3309,15 +3340,12 @@ static bool task_cloud_sync_fetch_commit(
          sync_state->failures = true;
       return false;
    }
-   /* One that there is no telling of is not replaced without a backup */
-   if (     !sync_state->destructive
-         && (there = path_presence(fetch_state->local)) != 0)
+   if (!sync_state->destructive && there)
    {
       struct cloud_file local_file = {0};
       local_file.key  = (char*)key;
       local_file.path = fetch_state->local;
-      if (     there < 0
-            || !task_cloud_sync_backup_file(&local_file,
+      if (!task_cloud_sync_backup_file(&local_file,
                sync_state->dir_core_assets, &kept, &moved))
       {
          filestream_delete(tmp);
@@ -3529,7 +3557,7 @@ static void task_cloud_sync_fetched_done(task_cloud_sync_state_t *sync_state,
       task_cloud_sync_keep_records(sync_state, key);
       sync_state->failures = true;
    }
-   else if (task_cloud_sync_fetch_commit(rec, key))
+   else if (task_cloud_sync_fetch_commit(rec, key, hash))
    {
       task_cloud_sync_journal_add(sync_state, key, hash);
       task_cloud_sync_fetched(sync_state, rec->server_file, key, hash,
@@ -3578,7 +3606,7 @@ static void task_cloud_sync_fetched_hashed(task_cloud_sync_state_t *sync_state,
       return;
    }
    if (     hash[0] && !rec->upload && !rec->find
-         && path_is_valid(rec->local))
+         && path_presence_soon(rec->local))
    {
       if (     sync_state->hash_buf
             && task_cloud_sync_fetched_expects(sync_state, rec)
@@ -3592,6 +3620,8 @@ static void task_cloud_sync_fetched_hashed(task_cloud_sync_state_t *sync_state,
       }
       /* None was there, or it cannot be told what is */
       rec->written = true;
+      rec->untold  = task_cloud_sync_fetched_expects(sync_state, rec)
+            && path_is_share(rec->local);
    }
    sync_state->fetched = rec->next;
    task_cloud_sync_fetched_done(sync_state, rec, hash);
@@ -3619,6 +3649,8 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          rec->file           = NULL;
          rec->written        = !string_is_equal(hash,
                task_cloud_sync_fetched_expects(sync_state, rec));
+         /* Not read: an empty one has a hash */
+         rec->untold         = !hash[0] && path_is_share(rec->local);
          sync_state->fetched = rec->next;
          task_cloud_sync_fetched_done(sync_state, rec, rec->hash);
          continue;
@@ -4374,6 +4406,7 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
    struct cloud_file *item        = &sync_state->current_manifest->list[sync_state->current_idx];
    struct cloud_file *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
    bool cloud_sync_destructive   = sync_state->destructive;
+   bool dated;
    int64_t written;
 
    if (task_cloud_sync_defer_live_savefile(sync_state, CS_FILE_KEY(item),
@@ -4382,7 +4415,8 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
 
    /* Written since this sync began, it need not be what was hashed: the
     * next one tells. A date to come tells nothing. */
-   if (     path_get_mtime(item->path, &written)
+   dated = path_get_mtime(item->path, &written);
+   if (     dated
          && written > sync_state->start_date
          && written <= (int64_t)time(NULL))
    {
@@ -4395,9 +4429,12 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
 
    RARCH_WARN(CSPFX "Server has deleted \"%s\", so shall we.\n", CS_FILE_KEY(item));
 
-   if (cloud_sync_destructive
-         ? (filestream_delete(item->path) != 0)
-         : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets, NULL, NULL))
+   /* Without its date, nothing says that it was not written to: on a share,
+    * where asking for that can fail, it stays */
+   if (     (!dated && path_is_share(item->path))
+         || (cloud_sync_destructive
+            ? (filestream_delete(item->path) != 0)
+            : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets, NULL, NULL)))
    {
       RARCH_ERR(CSPFX "Keeping \"%s\", the local file could not be removed.\n",
             CS_FILE_KEY(item));
