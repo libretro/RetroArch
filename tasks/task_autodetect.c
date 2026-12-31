@@ -36,6 +36,7 @@
 #include "../input/input_driver.h"
 #include "../input/input_remapping.h"
 #include "../input/input_pad_tag.h"
+#include "../input/input_gamepad_db.h"
 
 #include "tasks_internal.h"
 #ifdef HAVE_HID
@@ -116,6 +117,7 @@ typedef struct
    input_device_info_t device_info; /* unsigned alignment */
    uint8_t flags;
    uint8_t scan_done;
+   bool has_gamepad_db;
    enum input_autoconfig_layout layout;
 #ifdef ANDROID
    bool android_gamepad_fallback;
@@ -960,6 +962,13 @@ static bool input_autoconfigure_scan_config_files_external(
       budget--;
 
       entry_name = retro_dirent_get_name(autoconfig_handle->scan_rdir);
+      /* Only probe databases in the active driver's own directory. */
+      if (autoconfig_handle->scan_dir_idx == 1 && entry_name &&
+            string_is_equal(entry_name, GAMEPAD_DB_FILE))
+      {
+         autoconfig_handle->has_gamepad_db = true;
+         continue;
+      }
       if (     (!entry_name || !*entry_name)
             || !string_is_equal_noncase(
                   path_get_extension(entry_name), "cfg"))
@@ -1074,7 +1083,6 @@ static bool input_autoconfigure_scan_config_files_external(
    return true;
 }
 
-#ifdef ANDROID
 static void input_autoconfigure_visit_gamepad(void *userdata,
       char *record, size_t size)
 {
@@ -1099,14 +1107,51 @@ static void input_autoconfigure_visit_gamepad(void *userdata,
       config_file_free(config);
 }
 
+static void input_autoconfigure_read_gamepad_db(autoconfig_handle_t *handle)
+{
+   char path[PATH_MAX_LENGTH];
+   RFILE *file;
+   int64_t len;
+   uint8_t *data;
+
+   fill_pathname_join_special(path, handle->scan_dirs[1],
+         GAMEPAD_DB_FILE, sizeof(path));
+   file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!file)
+      return;
+   len = filestream_get_size(file);
+   if (len >= 8 && len <= GAMEPAD_DB_LIMIT && (data = (uint8_t*)malloc((size_t)len)))
+   {
+      if (filestream_read(file, data, len) == len &&
+            !gamepad_db_visit(data, (size_t)len, handle->device_info.name,
+               handle->device_info.vid, handle->device_info.pid,
+               input_autoconfigure_visit_gamepad, handle))
+      {
+         /* A truncated database must not leave a partial winner. */
+         if (handle->scan_best)
+            config_file_free(handle->scan_best);
+         handle->scan_best = NULL;
+         handle->scan_max_affinity = 0;
+      }
+      free(data);
+   }
+   filestream_close(file);
+}
+
 static void input_autoconfigure_scan_gamepad_profiles(autoconfig_handle_t *handle)
 {
-   if (handle->autoconfig_file ||
-         !string_is_equal(handle->device_info.joypad_driver, "android"))
+   if (handle->autoconfig_file)
       return;
-   android_input_gamepad_profiles(handle->device_info.name,
-         handle->device_info.vid, handle->device_info.pid,
-         input_autoconfigure_visit_gamepad, handle);
+   if (handle->has_gamepad_db)
+      input_autoconfigure_read_gamepad_db(handle);
+#ifdef ANDROID
+   if (!handle->scan_best && string_is_equal(
+            handle->device_info.joypad_driver, "android"))
+      android_input_gamepad_profiles(handle->device_info.name,
+            handle->device_info.vid, handle->device_info.pid,
+            input_autoconfigure_visit_gamepad, handle);
+#endif
    if (handle->scan_best)
    {
       input_autoconfigure_set_config_file(handle, handle->scan_best,
@@ -1114,7 +1159,6 @@ static void input_autoconfigure_scan_gamepad_profiles(autoconfig_handle_t *handl
       handle->scan_best = NULL;
    }
 }
-#endif
 
 static bool input_autoconfigure_scan_config_files_internal(
       autoconfig_handle_t *autoconfig_handle, const char *match_name)
@@ -1600,9 +1644,7 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
    {
       if (!input_autoconfigure_scan_config_files_external(autoconfig_handle))
          return;
-#ifdef ANDROID
       input_autoconfigure_scan_gamepad_profiles(autoconfig_handle);
-#endif
       autoconfig_handle->scan_done = 1;
    }
 

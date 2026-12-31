@@ -435,6 +435,23 @@ assert_seen 'Save profile for port 1: saved' "P10 save creates a missing autocon
    || fail "P10 profile missing from the created directory"
 
 # ---------------------------------------------------------------
+say "-- P11: packaged driver database, loose override and corrupt fallback"
+setup test_input_autoconf_cycle.ratst
+mkdir -p "$WORK/source/test"
+mv "$AUTOCONF"/*.cfg "$WORK/source/test/"
+python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$AUTOCONF" test \
+   || fail "P11 pack failed"
+run
+assert_seen 'device name D configured in port 1' "P11 packed ID beats name"
+assert_seen 'device B configured in port 2' "P11 packed name match"
+cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/test/override.cfg"
+run
+assert_seen 'device A configured in port 1' "P11 loose name overrides packed ID"
+rm "$AUTOCONF/test/override.cfg"
+printf 'trailing data' >> "$AUTOCONF/test/gamepads.bin"
+run
+assert_absent 'device name D configured in port 1' "P11 invalid database drops tentative winner"
+
 rm -rf "$WORK"
 if [ "$FAILED" -eq 0 ]; then
    say "== autoconf regression suite: ALL PASS"; exit 0

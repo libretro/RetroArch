@@ -24,6 +24,7 @@
 #include <file/file_path.h>
 #include <queues/task_queue.h>
 #include <retro_dirent.h>
+#include <streams/file_stream.h>
 #include <rthreads/rthreads.h>
 #include <streams/file_stream.h>
 
@@ -98,6 +99,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg) { return ""; }
 void config_file_free(config_file_t *conf) { }
 config_file_t *config_file_new(const char *path) { return NULL; }
 config_file_t *config_file_new_alloc(void) { return NULL; }
+config_file_t *config_file_new_from_string(char *text, const char *path) { return NULL; }
 config_file_t *config_file_new_take_string(char *from_string, size_t s_len,
       const char *path)
 {
@@ -128,6 +130,10 @@ bool config_get_int(config_file_t *conf, const char *entry, int *in)
 }
 void config_set_string(config_file_t *conf, const char *entry,
       const char *val) { }
+RFILE *filestream_open(const char *path, unsigned mode, unsigned hints) { return NULL; }
+int64_t filestream_get_size(RFILE *file) { return -1; }
+int64_t filestream_read(RFILE *file, void *data, int64_t len) { return -1; }
+int filestream_close(RFILE *file) { return 0; }
 int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
 {
    return 0;

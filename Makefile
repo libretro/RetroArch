@@ -603,6 +603,19 @@ pyrowave-assets:
 	$(PYTHON) tools/pyrowave_shaders.py --output $(OBJDIR)/pyrowave/exported/rpyrowave_shaders.h --export-glsl $(PYROWAVE_ASSET_DIR) --export-spirv $(PYROWAVE_ASSET_DIR) --export-hlsl $(PYROWAVE_ASSET_DIR)
 .PHONY: pyrowave-assets
 
+# Package only the compiled native joypad drivers into a fresh staging
+# directory. Keep this separate from install to preserve user overrides.
+GAMEPAD_SOURCE ?= media/autoconfig
+GAMEPAD_DEST ?= $(OBJDIR)/autoconfig
+GAMEPAD_BACKENDS := $(patsubst input/drivers_joypad/%_joypad.o,%,\
+   $(filter input/drivers_joypad/%_joypad.o,$(OBJ)))
+GAMEPAD_DRIVERS ?= $(sort $(filter dinput hid linuxraw mfi parport qnx sdl2 udev winraw x xinput,\
+   $(subst xinput_hybrid,xinput,$(GAMEPAD_BACKENDS))))
+.PHONY: pack-gamepads
+pack-gamepads:
+	$(PYTHON) tools/pack_gamepads.py "$(GAMEPAD_SOURCE)" "$(GAMEPAD_DEST)" $(GAMEPAD_DRIVERS)
+
+
 ifeq ($(HAVE_PYROWAVE),1)
 include Makefile.pyrowave
 $(OBJDIR)/record/record_pyrowave_source.o: $(PYROWAVE_GENERATED_HEADER)
