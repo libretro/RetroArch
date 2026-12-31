@@ -39,6 +39,7 @@
 #endif
 
 #include "../playlist.h"
+#include "../input/input_autoconfig_layout.h"
 
 /* Required for task_push_core_backup() */
 #include "../core_backup.h"
@@ -784,7 +785,7 @@ struct input_builtin_autoconf
    const char *name;
    size_t size; /* includes the terminator */
    uint16_t vid, pid;
-   const char *layout_driver; /* capability match only, no device identity */
+   enum input_autoconfig_layout layout;
 };
 extern const struct input_builtin_autoconf input_builtin_autoconfs[];
 

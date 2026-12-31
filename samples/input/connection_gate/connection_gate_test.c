@@ -169,13 +169,33 @@ static void check_registration(void)
 {
    pad_connection_interface_t iface = {0};
    joypad_connection_t *list = pad_connection_init(2);
-   CHECK(pad_connection_is_ps4_layout(VID_SONY, PID_SONY_DS4, "Wireless Controller"),
-         "DualShock 4 layout missing");
-   CHECK(pad_connection_is_ps4_layout(SWAP_IF_BIG(0x0079), SWAP_IF_BIG(0x181b), NULL),
-         "third party PS4 layout missing");
-   CHECK(!pad_connection_is_ps4_layout(VID_SONY, PID_SONY_DS5, "Wireless Controller")
-         && !pad_connection_is_ps4_layout(0, 0, "Wireless Controller"),
-         "name alone selected PS4 layout");
+   CHECK(pad_connection_layout(VID_SONY, PID_SONY_DS4, "Wireless Controller")
+         == INPUT_LAYOUT_HID_PS4, "DualShock 4 layout missing");
+   CHECK(pad_connection_layout(SWAP_IF_BIG(0x0079), SWAP_IF_BIG(0x181b), NULL)
+         == INPUT_LAYOUT_HID_PS4, "third party PS4 layout missing");
+   CHECK(pad_connection_layout(VID_SONY, PID_SONY_DS3, NULL) == INPUT_LAYOUT_HID_PS3
+         && pad_connection_layout(VID_SONY, PID_SONY_DS3, "ShanWan") == INPUT_LAYOUT_HID_PS3,
+         "DS3 pressure layout missing");
+   CHECK(pad_connection_layout(VID_SONY, PID_SONY_DS5, "Wireless Controller") == INPUT_LAYOUT_HID_PS5
+         && pad_connection_layout(VID_SONY, PID_SONY_DS5_EDGE, NULL) == INPUT_LAYOUT_HID_PS5
+         && pad_connection_layout(SWAP_IF_BIG(0x0e6f), SWAP_IF_BIG(0x0209), NULL)
+            == INPUT_LAYOUT_HID_PS5, "DualSense layout missing");
+   CHECK(pad_connection_layout(VID_HORI_1, PID_HORI_MINI_WIRED_PS4, NULL)
+         == INPUT_LAYOUT_HID_HORI_MINI, "HORI Mini layout missing");
+   CHECK(pad_connection_layout(VID_NINTENDO, PID_NINTENDO_SWITCH_PRO, NULL) == INPUT_LAYOUT_HID_SWITCH
+         && pad_connection_layout(VID_NINTENDO, PID_NINTENDO_SWITCH2_PRO, NULL) == INPUT_LAYOUT_HID_SWITCH
+         && pad_connection_layout(VID_NINTENDO, SWAP_IF_BIG(0x2019), NULL) == INPUT_LAYOUT_HID_SWITCH,
+         "Switch layout missing");
+   CHECK(pad_connection_layout(VID_8BITDO, PID_8BITDO_SN30_PRO_BT, NULL) == INPUT_LAYOUT_HID_8BITDO
+         && pad_connection_layout(VID_8BITDO, PID_8BITDO_PRO_2, NULL) == INPUT_LAYOUT_HID_8BITDO,
+         "8BitDo layout missing");
+   CHECK(pad_connection_layout(SWAP_IF_BIG(0x0079), SWAP_IF_BIG(0x1843), NULL) == INPUT_LAYOUT_HID_RETROPAD
+         && pad_connection_layout(VID_PCS, PID_PCS_PS2PSX, NULL) == INPUT_LAYOUT_HID_RETROPAD
+         && pad_connection_layout(VID_PCS, PID_PCS_PSX2PS3, NULL) == INPUT_LAYOUT_HID_RETROPAD,
+         "adapter layout missing");
+   CHECK(pad_connection_layout(0, 0, "Wireless Controller") == INPUT_LAYOUT_NONE
+         && pad_connection_layout(VID_NINTENDO, SWAP_IF_BIG(0x2007), "Joy-Con (R)")
+            == INPUT_LAYOUT_NONE, "unrecognized controller acquired a layout");
    CHECK(list, "registration list allocation failed");
    iface.set_player = remember_player;
    pad_connection_set_player(list, 3);

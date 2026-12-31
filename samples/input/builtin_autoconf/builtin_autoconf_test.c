@@ -183,16 +183,32 @@ int main(void)
             found[j]++;
       if (input_builtin_autoconfs[i].size != strlen(conf) + 1)
          failed = 1;
-      if (input_builtin_autoconfs[i].layout_driver)
+      if (input_builtin_autoconfs[i].layout != INPUT_LAYOUT_NONE)
       {
-         const char *driver = input_builtin_autoconfs[i].layout_driver;
-         int di = !strcmp(driver, "dinput");
-         int hat = di || !strcmp(driver, "udev");
-         if (!strcmp(driver, "hid"))
+         enum input_autoconfig_layout layout = input_builtin_autoconfs[i].layout;
+         int di = layout == INPUT_LAYOUT_DINPUT_XPAD;
+         int hat = di || layout == INPUT_LAYOUT_UDEV_XPAD;
+         if (layout == INPUT_LAYOUT_HID_8BITDO)
          {
+            if (!strstr(conf, "input_a_btn = 0\ninput_b_btn = 1\ninput_x_btn = 3\ninput_y_btn = 4\n") ||
+                  !strstr(conf, "input_up_btn = h0up\n") ||
+                  !strstr(conf, "input_l2_axis = +2\ninput_r2_axis = +3\n") ||
+                  !strstr(conf, "input_menu_toggle_btn = 12\n"))
+               failed = 1;
+            failed |= check_profile(conf);
+            continue;
+         }
+         if (layout >= INPUT_LAYOUT_HID_RETROPAD)
+         {
+            int analog = layout == INPUT_LAYOUT_HID_PS3 ||
+                  layout == INPUT_LAYOUT_HID_PS4 || layout == INPUT_LAYOUT_HID_PS5;
+            int menu = layout != INPUT_LAYOUT_HID_PS4 && layout != INPUT_LAYOUT_HID_RETROPAD;
             if (!strstr(conf, "input_b_btn = 0\ninput_y_btn = 1\n") ||
                   !strstr(conf, "input_a_btn = 8\ninput_x_btn = 9\n") ||
-                  !strstr(conf, "input_l2_axis = +4\ninput_r2_axis = +5\n"))
+                  !strstr(conf, "input_l2_btn = 12\ninput_r2_btn = 13\n") ||
+                  !!strstr(conf, "input_l2_axis = +4\ninput_r2_axis = +5\n") != analog ||
+                  !!strstr(conf, "input_menu_toggle_btn = 16\n") != menu ||
+                  !!strstr(conf, "input_right_axis = +15\n") != (layout == INPUT_LAYOUT_HID_PS3))
                failed = 1;
             failed |= check_profile(conf);
             continue;

@@ -27,6 +27,7 @@
 #include <retro_atomic.h>
 #include "../input_driver.h"
 #include "../input_defines.h"
+#include "../input_autoconfig_layout.h"
 
 /* Gekko (NGC/Wii) has PID/VID already swapped by USB_GetDescriptors from libogc, so skip bigendian byteswap */
 #if defined(MSB_FIRST) && !defined(GEKKO)
@@ -285,7 +286,8 @@ const struct input_pad_view *pad_connection_view(
 const char* pad_connection_get_name(joypad_connection_t *joyconn,
    unsigned idx);
 
-bool pad_connection_is_ps4_layout(uint16_t vid, uint16_t pid, const char *name);
+enum input_autoconfig_layout pad_connection_layout(
+      uint16_t vid, uint16_t pid, const char *name);
 joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, const char *name);
 bool pad_connection_has_ids(uint16_t vid, uint16_t pid);
 int32_t pad_connection_pad_init_entry(joypad_connection_t *joyconn, joypad_connection_entry_t *entry, void *data, hid_driver_t *driver);

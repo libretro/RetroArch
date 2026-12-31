@@ -116,6 +116,7 @@ typedef struct
    input_device_info_t device_info; /* unsigned alignment */
    uint8_t flags;
    uint8_t scan_done;
+   enum input_autoconfig_layout layout;
 #ifdef ANDROID
    bool android_gamepad_fallback;
 #endif
@@ -1084,11 +1085,9 @@ static bool input_autoconfigure_scan_config_files_internal(
    {
       config_file_t *config;
       char *buf;
-      if (profile->layout_driver)
+      if (profile->layout != INPUT_LAYOUT_NONE)
       {
-         if (!(autoconfig_handle->flags & AUTOCONF_FLAG_HAS_STANDARD_MAPPING)
-               || !string_is_equal(profile->layout_driver,
-                     autoconfig_handle->device_info.joypad_driver))
+         if (profile->layout != autoconfig_handle->layout)
             continue;
       }
       else if (!input_autoconfigure_tuple_affinity(autoconfig_handle,
@@ -1989,6 +1988,7 @@ static bool input_autoconfigure_connect_main(
    autoconfig_handle_t *autoconfig_handle = NULL;
    size_t base_size                       = 0;
    size_t driver_size                     = 0;
+   enum input_autoconfig_layout layout    = INPUT_LAYOUT_NONE;
    bool replaces                          = false;
    settings_t *settings                   = config_get_ptr();
    bool autoconfig_enabled                = settings ?
@@ -2033,23 +2033,22 @@ static bool input_autoconfigure_connect_main(
       if (driver && string_is_equal(driver, "xinput"))
          flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
 #ifdef HAVE_HID
-      if (driver && string_is_equal(driver, "hid")
-            && pad_connection_is_ps4_layout(vid, pid, name))
-         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+      if (driver && string_is_equal(driver, "hid"))
+         layout = pad_connection_layout(vid, pid, name);
 #endif
 #ifdef HAVE_DINPUT
       if (driver && string_is_equal(driver, "dinput")
             && dinput_joypad_is_xpad(port))
-         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+         layout = INPUT_LAYOUT_DINPUT_XPAD;
 #endif
 #if defined(__linux__) && !defined(ANDROID)
       if (driver && string_is_equal(driver, "linuxraw") &&
           linuxraw_joypad_is_xpad(port))
-         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+         layout = INPUT_LAYOUT_LINUXRAW_XPAD;
 #ifdef HAVE_UDEV
       if (driver && string_is_equal(driver, "udev") &&
           udev_joypad_is_xpad(port))
-         flags |= AUTOCONF_FLAG_HAS_STANDARD_MAPPING;
+         layout = INPUT_LAYOUT_UDEV_XPAD;
 #endif
 #endif
    }
@@ -2088,6 +2087,7 @@ static bool input_autoconfigure_connect_main(
    autoconfig_handle->device_info.ident            = ident;
    strlcpy(autoconfig_handle->device_info.tag, tag ? tag : "",
          sizeof(autoconfig_handle->device_info.tag));
+   autoconfig_handle->layout                       = layout;
    autoconfig_handle->flags                        = flags;
    if (!notification_show_autoconfig)
       autoconfig_handle->flags |= AUTOCONF_FLAG_SUPPRESS_NOTIFICATIONS;

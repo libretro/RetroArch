@@ -42,9 +42,9 @@
 #define DECL_AXIS_EX(axis, bind, name) "input_" #axis "_axis = " #bind "\ninput_" #axis "_axis_label = \"" name "\"\n"
 #define DECL_MENU(btn) "input_menu_toggle_btn = " #btn "\n"
 #define DECL_MENU_EX(btn, name) "input_menu_toggle_btn = " #btn "\ninput_menu_toggle_btn_label = \"" name "\"\n"
-#define BUILTIN_PROFILE(text, name, vid, pid) {text, name, sizeof(text), vid, pid, NULL}
-#define DECL_AUTOCONF_LAYOUT(driver, binds) \
-   {binds, NULL, sizeof(binds), 0, 0, driver}
+#define BUILTIN_PROFILE(text, name, vid, pid) {text, name, sizeof(text), vid, pid, INPUT_LAYOUT_NONE}
+#define DECL_AUTOCONF_LAYOUT(layout, binds) \
+   {binds, NULL, sizeof(binds), 0, 0, layout}
 #define DECL_AUTOCONF_DEVICE(device, driver, binds) \
    BUILTIN_PROFILE("input_device = \"" device "\"\ninput_driver = \"" driver "\"\n" binds, device, 0, 0)
 #define DECL_AUTOCONF_PID(pid, vid, driver, binds) \
@@ -182,14 +182,14 @@ DECL_AXIS_EX(r_y_plus,  +3, "Right Thumbstick Y+") /* SDL_GAMEPAD_AXIS_RIGHTY   
 DECL_AXIS_EX(r_y_minus, -3, "Right Thumbstick Y-") /* SDL_GAMEPAD_AXIS_RIGHTY           */ \
 DECL_MENU_EX(5, "Guide")                           /* SDL_GAMEPAD_BUTTON_GUIDE          */
 
-/* A PS3 controller under SDL's own driver for it (SDL_JOYSTICK_HIDAPI_PS3)
+/* The HID DualShock 3 decoder uses the same pressure order as SDL3.
+ * A PS3 controller under SDL's own driver for it (SDL_JOYSTICK_HIDAPI_PS3)
  * reports how hard ten of its buttons are pressed, on axes after the
  * gamepad's six, in the order SDL lists the buttons: the four face
  * buttons, the shoulders, the D-Pad. Each is bound beside its button:
  * the button says pressed, the axis says how hard. Without that
  * driver the pad has six axes and these read nothing. */
-#define SDL3_PS3_BINDS \
-SDL3_DEFAULT_BINDS \
+#define PS3_PRESSURE_BINDS \
 DECL_AXIS(b,     +6)  /* Cross    */ \
 DECL_AXIS(a,     +7)  /* Circle   */ \
 DECL_AXIS(y,     +8)  /* Square   */ \
@@ -200,6 +200,8 @@ DECL_AXIS(up,    +12) \
 DECL_AXIS(down,  +13) \
 DECL_AXIS(left,  +14) \
 DECL_AXIS(right, +15)
+
+#define SDL3_PS3_BINDS SDL3_DEFAULT_BINDS PS3_PRESSURE_BINDS
 
 #if defined(DINGUX) && defined(HAVE_SDL_DINGUX)
 #define DINGUX_SDL_DEFAULT_BINDS \
@@ -964,21 +966,32 @@ DECL_MENU_EX(16, "PS")
 const struct input_builtin_autoconf input_builtin_autoconfs[] =
 {
 #if defined(__linux__) && !defined(ANDROID)
-   DECL_AUTOCONF_LAYOUT("linuxraw", LINUX_XPAD_BINDS
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_LINUXRAW_XPAD, LINUX_XPAD_BINDS
          DECL_AXIS(left, -6) DECL_AXIS(right, +6)
          DECL_AXIS(up, -7) DECL_AXIS(down, +7)),
 #ifdef HAVE_UDEV
-   DECL_AUTOCONF_LAYOUT("udev", LINUX_XPAD_BINDS
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_UDEV_XPAD, LINUX_XPAD_BINDS
          DECL_BTN(left, h0left) DECL_BTN(right, h0right)
          DECL_BTN(up, h0up) DECL_BTN(down, h0down)),
 #endif
 #endif
 #ifdef HAVE_DINPUT
-   DECL_AUTOCONF_LAYOUT("dinput", DINPUT_XPAD_BINDS),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_DINPUT_XPAD, DINPUT_XPAD_BINDS),
 #endif
 #ifdef HAVE_HID
-   DECL_AUTOCONF_LAYOUT("hid", HID_RETROPAD_BINDS
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_8BITDO, HID_8BITDO_BINDS
+         DECL_AXIS(l2, +2) DECL_AXIS(r2, +3) DECL_MENU_EX(12, "Home")),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_RETROPAD, HID_RETROPAD_BINDS),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_PS3, HID_RETROPAD_BINDS
+         DECL_AXIS(l2, +4) DECL_AXIS(r2, +5) PS3_PRESSURE_BINDS DECL_MENU_EX(16, "PS")),
+   /* The DS4 handler sets the menu bit directly. */
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_PS4, HID_RETROPAD_BINDS
          DECL_AXIS(l2, +4) DECL_AXIS(r2, +5)),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_PS5, HID_DUALSENSE_BINDS
+         DECL_AXIS(l2, +4) DECL_AXIS(r2, +5)),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_HORI_MINI, HID_DUALSENSE_BINDS),
+   DECL_AUTOCONF_LAYOUT(INPUT_LAYOUT_HID_SWITCH, HID_RETROPAD_BINDS
+         DECL_MENU_EX(16, "Home")),
    DECL_AUTOCONF_DEVICE("8BitDo Pro 2", "hid", HID_8BITDO_BINDS),
    DECL_AUTOCONF_DEVICE("8BitDo Pro 3", "hid", HID_8BITDO_BINDS),
    DECL_AUTOCONF_DEVICE("8BitDo Ultimate 2 Wireless", "hid", HID_8BITDO_BINDS),
@@ -1083,5 +1096,5 @@ const struct input_builtin_autoconf input_builtin_autoconfs[] =
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_LEFT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_RIGHT, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),
 #endif
-   {NULL, NULL, 0, 0, 0, NULL}
+   {NULL, NULL, 0, 0, 0, INPUT_LAYOUT_NONE}
 };
