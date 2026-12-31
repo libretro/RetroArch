@@ -29,6 +29,7 @@
 #include <time.h>
 #include <boolean.h>
 
+#include "content.h"
 #include "playlist.h"
 #include "runtime_file_defines.h"
 
@@ -126,6 +127,10 @@ bool runtime_log_has_runtime(runtime_log_t *runtime_log);
  * was read is put aside beside the config when the file is on a share
  * that does not take it, and added by a later runtime_log_init(). */
 void runtime_log_save(runtime_log_t *runtime_log);
+
+/* Adds what is put aside in the local file @file to its log, from any
+ * thread */
+enum kept_result runtime_log_send_aside(const char *file);
 
 /* Utility functions */
 

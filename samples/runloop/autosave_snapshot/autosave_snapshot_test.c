@@ -202,6 +202,21 @@ bool fill_pathname_application_data(char *s, size_t len)
    return app_data;
 }
 
+static settings_t test_settings;
+settings_t *config_get_ptr(void) { return &test_settings; }
+/* The other two kinds that are kept have tests of their own */
+enum kept_result content_send_kept_state(const char *kept,
+      bool show_hidden_files, unsigned savestate_max_keep)
+{
+   (void)kept; (void)show_hidden_files; (void)savestate_max_keep;
+   return KEPT_LEFT;
+}
+enum kept_result runtime_log_send_aside(const char *file)
+{
+   (void)file;
+   return KEPT_LEFT;
+}
+
 /* file_path_special.c's, with a plainer name */
 bool fill_pathname_local_note(char *s, size_t len, const char *config,
       const char *dir, const char *path, const char *ext)
@@ -849,6 +864,50 @@ static void test_recovery_loaded(void)
    silent = NULL;
    assert(started_with(0x17) && told_load == '<');
    assert(event_save_files(true, false, NULL, NULL));
+
+   /* In the background, with no game running */
+   {
+      char note[256];
+      savefile_note_path(note, sizeof(note), T "/a.srm");
+      session_not_saved(0x11, 0x12);
+      silent = ".srm";
+      assert(savefile_send_kept(note, false) == KEPT_NO_ANSWER
+            && path_is_valid(told_path));
+      silent = NULL;
+      assert(savefile_send_kept(note, false) == KEPT_SENT
+            && file_is(T "/a.srm", 0x12) && !path_is_valid(told_path)
+            && started_with(0x12) && !told_load);
+      assert(savefile_send_kept(note, false) == KEPT_LEFT);
+
+      session_not_saved(0x11, 0x12);
+      memset(mem0, 0x21, sizeof(mem0));
+      assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+      assert(savefile_send_kept(note, false) == KEPT_LEFT
+            && file_is(T "/a.srm", 0x21) && path_is_valid(told_path)
+            && "the background took a newer save's place");
+      assert(started_with(0x21) && told_load == '!');
+      filestream_delete(told_path);
+
+      /* and by the thread itself, which ends when all is sent, or at once */
+      session_not_saved(0x11, 0x12);
+      kept_sender_start();
+      assert(kept_sender_st);
+      for (i = 0; i < 5000 && path_is_valid(told_path); i++)
+         retro_sleep(1);
+      kept_sender_stop();
+      assert(file_is(T "/a.srm", 0x12) && !kept_sender_st);
+      session_not_saved(0x11, 0x12);
+      silent = ".srm";
+      kept_sender_start();
+      retro_sleep(20);
+      kept_sender_stop();
+      silent = NULL;
+      assert(file_is(T "/a.srm", 0x11) && path_is_valid(told_path));
+      assert(started_with(0x12) && told_load == '<');
+      assert(event_save_files(true, false, NULL, NULL));
+      kept_sender_start();
+      kept_sender_stop();
+   }
 
    path_deinit_savefile();
    on_share = app_data = false;

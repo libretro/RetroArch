@@ -7794,6 +7794,9 @@ bool runloop_event_init_core(
    rarch_system_info_t *sys_info   = core_instance_system(
          &runloop_st->current_core);
 
+   /* A game's files are its own from here */
+   kept_sender_stop();
+
    /* Init core info files */
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
    {
@@ -8048,6 +8051,9 @@ bool runloop_event_init_core(
 
    if (runloop_st->entry_state_slot > -1)
       configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
+
+   if (type == CORE_TYPE_DUMMY)
+      kept_sender_start();
 
    return true;
 }

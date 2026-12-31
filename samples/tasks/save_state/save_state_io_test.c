@@ -480,10 +480,12 @@ size_t runloop_savestate_name_slot_path(char *s, size_t len,
 
 /* The last slot with a state, as the listing of the share has it */
 static unsigned last_slot;
-unsigned command_event_get_savestate_auto_index(settings_t *settings,
-      const char *state_path)
+static char last_slot_of[256];
+unsigned command_event_last_state_slot(const char *state_path,
+      bool show_hidden_files, unsigned savestate_max_keep, int state_slot)
 {
-   (void)settings; (void)state_path;
+   (void)show_hidden_files; (void)savestate_max_keep; (void)state_slot;
+   strlcpy(last_slot_of, state_path, sizeof(last_slot_of));
    return last_slot;
 }
 
@@ -2398,6 +2400,32 @@ static void test_kept_states(void)
    last_slot = 6;
    content_send_kept_states(SHARE);
    okf(state_of("sst_share/game.state7") == 0x42, "kept: beside it");
+
+   /* From the background, any game's */
+   silent_share = true;
+   save_as("smb://share/b.state12", 0x51);
+   silent_share = false;
+   save_as("sst_share/b.state12", 0x52);
+   set_age("sst_share/b.state12", -100);
+   last_slot = 12;
+   {
+      char kept[256];
+      fill_pathname_local_note(kept, sizeof(kept), "", "states_unsaved",
+            "smb://share/b.state12", ".state");
+      silent_share = true;
+      okf(content_send_kept_state(kept, false, 0) == KEPT_NO_ANSWER
+            && kept_files() == 2, "kept: the background tries again");
+      silent_share = false;
+      okf(content_send_kept_state(kept, false, 0) == KEPT_SENT
+            && !strcmp(last_slot_of, "smb://share/b.state") && !kept_files()
+            && state_of("sst_share/b.state12") == 0x52
+            && state_of("sst_share/b.state13") == 0x51,
+            "kept: the background gives it the next slot of its game");
+      okf(content_send_kept_state(kept, false, 0) == KEPT_LEFT,
+            "kept: and then there is nothing to do");
+   }
+   filestream_delete("sst_share/b.state12");
+   filestream_delete("sst_share/b.state13");
 
    filestream_delete("sst_share/game.state");
    filestream_delete("sst_share/game.state3");

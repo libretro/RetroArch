@@ -863,40 +863,40 @@ bool content_state_is_kept(const char *path, bool *aside)
    return ret;
 }
 
-/* Gives the state in @kept to its share, at @path. False when the share
- * does not answer, or takes nothing. */
-static bool state_send_kept(const char *kept, const char *path,
-      const char *name, bool aside)
+/* Gives the state in @kept to its share, at @path. The slot it gets when
+ * that is taken is in @slot, else -1. */
+static enum kept_result state_send_kept(const char *kept, const char *path,
+      const char *name, bool aside, bool show_hidden_files,
+      unsigned savestate_max_keep, int *slot)
 {
    char to[PATH_MAX_LENGTH];
    int64_t len = 0;
    void *buf   = NULL;
    int there   = path_presence(path);
-   int slot    = -1;
-   bool ret    = false;
+   enum kept_result ret = KEPT_NO_ANSWER;
 
+   *slot       = -1;
    if (there < 0)
-      return false;
+      return ret;
    strlcpy(to, path, sizeof(to));
    if (there && (aside || state_newer_than_kept(path, kept)))
    {
       /* The next slot after the last */
-      settings_t *settings = config_get_ptr();
-      unsigned last        = command_event_get_savestate_auto_index(
-            settings, name);
       unsigned tries;
+      unsigned last = command_event_last_state_slot(name,
+            show_hidden_files, savestate_max_keep, 0);
       if (last >= INT_MAX - 1000)
-         return false;
-      slot                 = (int)last;
+         return KEPT_LEFT;
+      *slot         = (int)last;
       for (tries = 0; there && tries < 1000; tries++)
       {
-         slot++;
-         if (     !runloop_savestate_name_slot_path(to, sizeof(to), name, slot)
+         ++*slot;
+         if (     !runloop_savestate_name_slot_path(to, sizeof(to), name, *slot)
                || (there = path_presence(to)) < 0)
-            return false;
+            return ret;
       }
       if (there)
-         return false;
+         return KEPT_LEFT;
    }
 
    if (     filestream_read_file(kept, &buf, &len)
@@ -909,19 +909,34 @@ static bool state_send_kept(const char *kept, const char *path,
             && path_is_valid(to))
          filestream_delete(to);
       state_kept_delete(kept);
-      if (slot >= 0)
-      {
-         char msg[128];
-         size_t _len = snprintf(msg, sizeof(msg),
-               msg_hash_to_str(MSG_SAVED_STATE_TO_SLOT), slot);
-         if (_len >= sizeof(msg))
-            _len     = sizeof(msg) - 1;
-         runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-      }
-      ret = true;
+      ret = KEPT_SENT;
    }
    free(buf);
+   return ret;
+}
+
+enum kept_result content_send_kept_state(const char *kept,
+      bool show_hidden_files, unsigned savestate_max_keep)
+{
+   char path[PATH_MAX_LENGTH];
+   int slot;
+   char *name           = NULL;
+   char *at, *ext       = NULL;
+   bool aside           = false;
+   enum kept_result ret = KEPT_LEFT;
+
+   if (!state_note_read(kept, path, sizeof(path), &aside) || !path_is_share(path))
+      return ret;
+   /* The name its slots are numbered after */
+   for (at = path; (at = strstr(at, FILE_PATH_STATE_EXTENSION)); at++)
+      ext = at;
+   if (ext && (name = strdup(path)))
+   {
+      name[ext - path + STRLEN_CONST(FILE_PATH_STATE_EXTENSION)] = '\0';
+      ret = state_send_kept(kept, path, name, aside, show_hidden_files,
+            savestate_max_keep, &slot);
+   }
+   free(name);
    return ret;
 }
 
@@ -963,8 +978,25 @@ void content_send_kept_states(const char *name_savestate)
          at = "";
       while (*at >= '0' && *at <= '9')
          at++;
-      if (!*at && !state_send_kept(kept, path, name_savestate, aside))
-         break;
+      if (!*at)
+      {
+         int slot;
+         settings_t *settings = config_get_ptr();
+         if (state_send_kept(kept, path, name_savestate, aside,
+                  settings->bools.show_hidden_files,
+                  settings->uints.savestate_max_keep, &slot) != KEPT_SENT)
+            break;
+         if (slot >= 0)
+         {
+            char msg[128];
+            size_t n = snprintf(msg, sizeof(msg),
+                  msg_hash_to_str(MSG_SAVED_STATE_TO_SLOT), slot);
+            if (n >= sizeof(msg))
+               n     = sizeof(msg) - 1;
+            runloop_msg_queue_push(msg, n, 2, 360, false, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+      }
    }
    if (dir)
       retro_closedir(dir);

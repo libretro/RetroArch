@@ -9,6 +9,7 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c 
            $(ROOT)/libretro-common/vfs/vfs_implementation.c \
            $(ROOT)/libretro-common/file/file_path.c \
            $(ROOT)/libretro-common/file/file_path_io.c \
+           $(ROOT)/libretro-common/file/retro_dirent.c \
            $(ROOT)/libretro-common/lists/string_list.c \
            $(ROOT)/libretro-common/string/stdstring.c \
            $(ROOT)/libretro-common/string/rstrtod.c \

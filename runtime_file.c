@@ -56,6 +56,9 @@
  * for its slot can only be malformed and reads back as invalid. */
 #define RTL_JSON_VALUE_SIZE 32
 
+/* Before the path of the log, in a file put aside for it */
+#define RTL_JSON_LOG ",\n  \"log\": \""
+
 typedef struct
 {
    char *current_entry_val;
@@ -1195,29 +1198,52 @@ bool runtime_log_has_runtime(runtime_log_t *runtime_log)
 
 /* Saving */
 
-static bool runtime_log_write(const runtime_log_t *runtime_log)
+/* With @log, names that as the log it was put aside for */
+static bool runtime_log_write(const runtime_log_t *runtime_log,
+      const char *log)
 {
    /* Fixed text and eleven numbers of at most ten digits */
-   char buf[384];
+   char local[384];
+   bool ret;
+   /* An octet of @log takes two at most */
+   size_t size = sizeof(local) + (log ? 2 * strlen(log) : 0);
+   char *buf   = log ? (char*)malloc(size) : local;
+   int _len;
+
+   if (!buf)
+      return false;
    /* Every value is a number, so nothing needs escaping. */
-   int _len = snprintf(buf, sizeof(buf),
+   _len = snprintf(buf, size,
          "{\n"
          "  \"version\": \"1.0\",\n"
          "  \"runtime\": \"%u:%02u:%02u\",\n"
          "  \"last_played\": \"%04u-%02u-%02u %02u:%02u:%02u\",\n"
          "  \"play_count\": \"%u\",\n"
-         "  \"state_slot\": \"%u\"\n"
-         "}\n",
+         "  \"state_slot\": \"%u\"%s",
          runtime_log->runtime.hours, runtime_log->runtime.minutes,
          runtime_log->runtime.seconds,
          runtime_log->last_played.year, runtime_log->last_played.month,
          runtime_log->last_played.day,
          runtime_log->last_played.hour, runtime_log->last_played.minute,
          runtime_log->last_played.second,
-         runtime_log->play_count, runtime_log->state_slot);
+         runtime_log->play_count, runtime_log->state_slot,
+         log ? RTL_JSON_LOG : "\n}\n");
+   if (log && _len > 0)
+   {
+      for (; *log; log++)
+      {
+         if (*log == '"' || *log == '\\')
+            buf[_len++] = '\\';
+         buf[_len++]    = *log;
+      }
+      _len += (int)strlcpy(buf + _len, "\"\n}\n", size - _len);
+   }
 
-   return   _len >= 0 && (size_t)_len < sizeof(buf)
+   ret = _len > 0 && (size_t)_len < size
          && filestream_write_file_atomic(runtime_log->path, buf, _len);
+   if (buf != local)
+      free(buf);
+   return ret;
 }
 
 /* Makes the directory of @runtime_log. The path stands in for it, cut
@@ -1269,7 +1295,7 @@ static void runtime_log_put_aside(const runtime_log_t *runtime_log)
    if (     runtime_log_aside_path(aside->path, sizeof(aside->path),
                runtime_log->path)
          && runtime_log_mkdir(aside)
-         && runtime_log_write(aside))
+         && runtime_log_write(aside, runtime_log->path))
       RARCH_LOG("[Runtime] Put aside until its share answers: \"%s\".\n",
             aside->path);
    else
@@ -1301,7 +1327,7 @@ void runtime_log_save(runtime_log_t *runtime_log)
    if (!runtime_log_mkdir(runtime_log))
       RARCH_ERR("[Runtime] Failed to create directory for"
             " runtime log: \"%s\".\n", runtime_log->path);
-   else if (!runtime_log_write(runtime_log))
+   else if (!runtime_log_write(runtime_log, NULL))
       RARCH_ERR("[Runtime] Error writing runtime log file: \"%s\".\n", runtime_log->path);
    else
    {
@@ -1314,6 +1340,74 @@ void runtime_log_save(runtime_log_t *runtime_log)
       return;
    }
    runtime_log_put_aside(runtime_log);
+}
+
+/* The path of the log that @file is put aside for */
+static bool runtime_log_aside_of(const char *file, char *s, size_t len)
+{
+   int64_t size = 0;
+   void *buf    = NULL;
+   size_t _len  = 0;
+   const char *at;
+   bool ret     = false;
+   if (     filestream_read_file(file, &buf, &size)
+         && (at = strstr((const char*)buf, RTL_JSON_LOG)))
+   {
+      for (at += STRLEN_CONST(RTL_JSON_LOG); *at && *at != '"'; at++)
+      {
+         if (*at == '\\' && at[1])
+            at++;
+         if (_len + 1 >= len)
+            break;
+         s[_len++] = *at;
+      }
+      s[_len] = '\0';
+      ret     = *at == '"' && _len;
+   }
+   free(buf);
+   return ret;
+}
+
+enum kept_result runtime_log_send_aside(const char *file)
+{
+   int there;
+   enum kept_result ret = KEPT_LEFT;
+   runtime_log_t *aside = (runtime_log_t*)calloc(2, sizeof(*aside));
+   runtime_log_t *log   = aside + 1;
+
+   if (!aside)
+      return ret;
+   if (     runtime_log_aside_of(file, log->path, sizeof(log->path))
+         && path_is_share(log->path)
+         && strlcpy(aside->path, file, sizeof(aside->path)) < sizeof(aside->path))
+   {
+      ret               = KEPT_NO_ANSWER;
+      log->state_slot   = UINT_MAX;
+      aside->state_slot = UINT_MAX;
+      if ((there = path_presence(log->path)) > 0)
+         runtime_log_read_file(log);
+      runtime_log_read_file(aside);
+      if (there >= 0 && !log->unread && !aside->unread)
+      {
+         /* The share did take it, and only its answer was lost */
+         bool done = there && !memcmp(&aside->last_played, &log->last_played,
+               sizeof(aside->last_played));
+         if (!done)
+         {
+            runtime_log_add(log, aside);
+            done   = runtime_log_mkdir(log) && runtime_log_write(log, NULL);
+         }
+         if (done)
+         {
+            RARCH_LOG("[Runtime] What was put aside is in \"%s\".\n",
+                  log->path);
+            filestream_delete(file);
+            ret    = KEPT_SENT;
+         }
+      }
+   }
+   free(aside);
+   return ret;
 }
 
 /* Utility functions */

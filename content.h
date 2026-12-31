@@ -87,6 +87,18 @@ bool content_state_is_kept(const char *path, bool *aside);
  * own. Waits for the writes. */
 void content_send_kept_states(const char *name_savestate);
 
+/* What became of something kept on this device for its share */
+enum kept_result
+{
+   KEPT_NO_ANSWER = -1, /* it is still to go there */
+   KEPT_LEFT,           /* it is not for its share as things are */
+   KEPT_SENT
+};
+
+/* Gives the state in the local file @kept to its share, from any thread */
+enum kept_result content_send_kept_state(const char *kept,
+      bool show_hidden_files, unsigned savestate_max_keep);
+
 /* Check a ram state write to disk. */
 bool content_ram_state_pending(void);
 

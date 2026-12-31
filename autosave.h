@@ -35,6 +35,15 @@ bool autosave_init(bool compress_files, unsigned autosave_interval);
 
 void autosave_deinit(void);
 
+/* While no game runs, what is kept on this device for a share that did
+ * not answer - saves, states and play time - goes there in the
+ * background as soon as it does. Main thread. */
+void kept_sender_start(void);
+
+/* Returns once nothing more is written. What a game that starts is going
+ * to read or write is its own from then on. */
+void kept_sender_stop(void);
+
 /* A session's consoles 1+; console 0's saves are the functions without
  * _console. */
 struct save_console;

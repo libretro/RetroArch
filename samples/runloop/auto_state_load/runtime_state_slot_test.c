@@ -355,6 +355,24 @@ static void test_log_aside(void)
    CHECK_SLOT(log->runtime.minutes == 3 && log->play_count == 10 && !*aside);
    free(log);
 
+   /* Given to the share without the game */
+   share_takes = false;
+   fixture     = five_hours;
+   free(played("smb://server/a \"b\" \\c", 4, 16));
+   CHECK_SLOT(*aside && runtime_log_send_aside(aside_path) == KEPT_NO_ANSWER
+         && *aside);
+   share_takes = true;
+   *written    = '\0';
+   CHECK_SLOT(runtime_log_send_aside(aside_path) == KEPT_SENT && !*aside
+         && strstr(written, "\"5:04:00\"") && !strstr(written, "\"log\""));
+   CHECK_SLOT(!strcmp(written_path, "smb://server/a \"b\" \\c/game.lrtl"));
+   /* One that does not say for which log it is */
+   strcpy(aside, "{\n  \"runtime\": \"0:01:00\",\n  \"play_count\": \"1\"\n}\n");
+   *written    = '\0';
+   CHECK_SLOT(runtime_log_send_aside(aside_path) == KEPT_LEFT
+         && *aside && !*written);
+   *aside      = '\0';
+
    /* Another game's is its own */
    share_takes = false;
    fixture     = five_hours;

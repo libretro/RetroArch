@@ -11234,6 +11234,7 @@ bool retroarch_main_deinit_begin(void)
    input_driver_state_t *input_st  = input_state_get_ptr();
    if (!runloop_is_inited())
    return false;
+   kept_sender_stop();
    command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 #ifdef HAVE_NETWORKING
    /* Free netplay lobby state at shutdown. room_list and

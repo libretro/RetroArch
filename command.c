@@ -7755,6 +7755,17 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
    return true;
 }
 
+unsigned command_event_last_state_slot(const char *state_path,
+      bool show_hidden_files, unsigned savestate_max_keep, int state_slot)
+{
+   unsigned max_idx          = 0;
+   if (state_path)
+      command_scan_states(state_path, strlen(state_path), false,
+            show_hidden_files, savestate_max_keep, state_slot,
+            &max_idx, NULL, 0);
+   return max_idx;
+}
+
 /**
  * Determines most recent savestate slot in case of content load.
  *
@@ -7764,13 +7775,9 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path)
 {
-   unsigned max_idx          = 0;
-   if (state_path)
-      command_scan_states(state_path, strlen(state_path), false,
-            settings->bools.show_hidden_files,
-            settings->uints.savestate_max_keep, settings->ints.state_slot,
-            &max_idx, NULL, 0);
-   return max_idx;
+   return command_event_last_state_slot(state_path,
+         settings->bools.show_hidden_files,
+         settings->uints.savestate_max_keep, settings->ints.state_slot);
 }
 
 void command_event_set_savestate_auto_index(settings_t *settings)
