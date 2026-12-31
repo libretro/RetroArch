@@ -29,12 +29,13 @@ readback = '\n'.join(block(source.rindex('static bool d3d9_hlsl_read_viewport' +
 source = (root / 'gfx/common/d3d_common.h').read_text()
 readback = block(source.index('static INLINE bool d3d_read_locked_pixels(')) + '\n' + readback
 source = (root / 'gfx/common/d3d9_common.h').read_text()
+pass_vbuf = block(source.index('static INLINE bool d3d9_pass_vbuf_write('))
 readback = (block(source.index('static INLINE void d3d9_read_surface_free(')) + '\n' +
             block(source.index('static INLINE LPDIRECT3DSURFACE9 d3d9_read_surface_take(')) +
             '\n' + readback)
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
-    for name, text in [('vertex', vertex), ('menu', menu),
+    for name, text in [('vertex', vertex), ('pass_vbuf', pass_vbuf), ('menu', menu),
                        ('texture', texture), ('readback', readback)]:
         (tmp / (name + '.inc')).write_text(text)
     cc = shlex.split(os.environ.get('CC', 'cc'))

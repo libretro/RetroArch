@@ -1,4 +1,5 @@
 # Future
+- D3D9: A frame of another size no longer waits for the GPU to be done with the shader passes' vertices, as games that switch resolution have it do, and the menu's vertex ring is started over when it is full instead of with each frame
 - D3D8: The menu and widgets no longer wait for the GPU for each thing they draw, dozens of times a frame, and a screen of more than 256 of them no longer loses the rest
 - D3D10: Uploads of the menu image, new letters of a font, overlays, and frames for presets that keep earlier ones no longer wait for the GPU when it still reads the last upload, as D3D11's do not
 - D3D11/D3D12: Black Frame Insertion with waitable swapchains no longer turns Maximum Frame Latency off: each black frame was presented without waiting for its turn, so after a few frames nothing waited any more and the picture could come later than set

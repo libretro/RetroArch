@@ -58,6 +58,7 @@ static IDirect3DVertexBuffer9Vtbl vb_vtbl;
 static IDirect3DDevice9Vtbl       dev_vtbl;
 
 static unsigned draws, appends, restarts, overwrites, static_hints;
+static unsigned waits; /* locks of a buffer draws read, with no hint */
 
 static void trap(void)
 {
@@ -87,6 +88,8 @@ static HRESULT STDMETHODCALLTYPE vb_lock(IDirect3DVertexBuffer9 *p,
    else
    {
       /* DISCARD: fresh memory; no hint: the lock waits for the GPU */
+      if (     !(flags & D3DLOCK_DISCARD) || !(vb.usage & D3DUSAGE_DYNAMIC))
+         waits += memchr(vb.in_use, 1, sizeof(vb.in_use)) != NULL;
       memset(vb.in_use, 0, sizeof(vb.in_use));
       if (flags & D3DLOCK_DISCARD)
       {
@@ -226,8 +229,6 @@ static int run_cases(void (*draw_fn)(gfx_display_ctx_draw_t*, void*,
    for (frame = 0; frame < 4; frame++)
    {
       unsigned total = 0;
-      /* Where each frame's menu draw starts the ring over */
-      d3d.menu_display.offset = 0;
       while (total < (unsigned)d3d.menu_display.size * 5 / 2)
       {
          gfx_display_ctx_draw_t draw;
@@ -275,6 +276,24 @@ static int run_cases(void (*draw_fn)(gfx_display_ctx_draw_t*, void*,
       printf("  [FAIL] %u NOOVERWRITE locks of a static buffer\n",
             static_hints);
       fails++;
+   }
+   /* A pass's vertices, made again for a frame of another size while the
+    * last frames are still to be drawn from them */
+   {
+      static const Vertex quad[4];
+      LPDIRECT3DVERTEXBUFFER9 buf = NULL;
+      bool ok;
+      waits = 0;
+      memset(vb.in_use, 0, sizeof(vb.in_use));
+      ok    = d3d9_pass_vbuf_create(d3d.dev, sizeof(quad), &buf) && buf
+         && d3d9_pass_vbuf_write(buf, quad, sizeof(quad));
+      mark(0, 4);
+      ok    = ok && d3d9_pass_vbuf_write(buf, quad, sizeof(quad)) && !waits
+         && !memcmp(vb.mem, quad, sizeof(quad));
+      printf("  [%s a pass's vertices are rewritten without a wait\n",
+            ok ? "ok]  " : "FAIL]");
+      if (!ok)
+         fails++;
    }
    free(d3d.renderchain_data);
    return fails ? 1 : 0;

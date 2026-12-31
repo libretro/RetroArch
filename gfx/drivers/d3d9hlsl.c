@@ -2472,13 +2472,8 @@ static bool hlsl_d3d9_renderchain_create_first_pass(
       {
          chain->prev.last_dims[i]   = 0;
          chain->prev.vertex_buf[i]  = NULL;
-            if (!SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-                        chain->dev,
-                        4 * sizeof(struct Vertex),
-                        D3DUSAGE_WRITEONLY, 0,
-                        D3DPOOL_DEFAULT,
-                        (LPDIRECT3DVERTEXBUFFER9*)&chain->prev.vertex_buf[i], NULL)))
-               chain->prev.vertex_buf[i] = NULL;
+         d3d9_pass_vbuf_create(chain->dev, 4 * sizeof(struct Vertex),
+               &chain->prev.vertex_buf[i]);
 
          if (!chain->prev.vertex_buf[i])
             return false;
@@ -2574,7 +2569,6 @@ static void d3d9_hlsl_renderchain_render_pass(
    if (pass->last_dims != VIDEO_SCALE_PACK(width, height))
    {
       struct Vertex vert[4];
-      void *verts       = NULL;
       float _u          = (float)(width)
          / VIDEO_SCALE_W(pass->info.tex_dims);
       float _v          = (float)(height)
@@ -2610,11 +2604,8 @@ static void d3d9_hlsl_renderchain_render_pass(
       vert[2].color    = 0xFFFFFFFF;
       vert[3].color    = 0xFFFFFFFF;
 
-      if (FAILED(IDirect3DVertexBuffer9_Lock(pass->vertex_buf,
-                  0, 0, &verts, 0)))
+      if (!d3d9_pass_vbuf_write(pass->vertex_buf, vert, sizeof(vert)))
          return;
-      memcpy(verts, vert, sizeof(vert));
-      IDirect3DVertexBuffer9_Unlock(pass->vertex_buf);
       pass->last_dims = VIDEO_SCALE_PACK(width, height);
    }
 
@@ -3440,12 +3431,8 @@ static bool hlsl_d3d9_renderchain_add_pass(
    if (!hlsl_d3d9_renderchain_init_shader_fvf(&chain->chain, &pass))
       return false;
 
-   if (!SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-               chain->chain.dev,
-               4 * sizeof(struct Vertex),
-               D3DUSAGE_WRITEONLY, 0,
-               D3DPOOL_DEFAULT,
-               (LPDIRECT3DVERTEXBUFFER9*)&vertbuf, NULL)))
+   if (!d3d9_pass_vbuf_create(chain->chain.dev, 4 * sizeof(struct Vertex),
+               &vertbuf))
       return false;
 
    pass.vertex_buf = vertbuf;
@@ -6979,10 +6966,9 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
          IDirect3DVertexShader9_AddRef((LPDIRECT3DVERTEXSHADER9)pass.vprg);
       if (pass.fprg)
          IDirect3DPixelShader9_AddRef((LPDIRECT3DPIXELSHADER9)pass.fprg);
-      if (i && FAILED(IDirect3DDevice9_CreateVertexBuffer(c->chain.dev,
-                  4 * sizeof(struct Vertex), D3DUSAGE_WRITEONLY, 0,
-                  D3DPOOL_DEFAULT, &pass.vertex_buf, NULL)))
-         pass.vertex_buf = NULL;
+      if (i)
+         d3d9_pass_vbuf_create(c->chain.dev, 4 * sizeof(struct Vertex),
+               &pass.vertex_buf);
       c->chain.passes[c->chain.pass_count++] = pass;
       if (i && !pass.vertex_buf)
          goto error;
@@ -7016,9 +7002,8 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
 #endif
    for (i = 0; i < TEXTURES; i++)
    {
-      if (FAILED(IDirect3DDevice9_CreateVertexBuffer(c->chain.dev,
-                  4 * sizeof(struct Vertex), D3DUSAGE_WRITEONLY, 0,
-                  D3DPOOL_DEFAULT, &c->chain.prev.vertex_buf[i], NULL)))
+      if (!d3d9_pass_vbuf_create(c->chain.dev, 4 * sizeof(struct Vertex),
+               &c->chain.prev.vertex_buf[i]))
          goto error;
       if (c->hw)
       {
@@ -9364,7 +9349,6 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 #endif
       d3d9_hlsl_overlay_render(d3d, width, height, d3d->menu, false);
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev, (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
             (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
@@ -9403,7 +9387,6 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
       RECT scissor_rect;
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev,
             (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,

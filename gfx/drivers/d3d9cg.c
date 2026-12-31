@@ -2718,17 +2718,8 @@ static bool d3d9_cg_renderchain_create_first_pass(
       {
          chain->prev.last_dims[i]   = 0;
          chain->prev.vertex_buf[i]  = NULL;
-            {
-               void *_vbuf = NULL;
-               if (SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-                           chain->dev, 4 * sizeof(struct D3D9CGVertex),
-                           D3DUSAGE_WRITEONLY, 0,
-                           D3DPOOL_DEFAULT,
-                           (LPDIRECT3DVERTEXBUFFER9*)&_vbuf, NULL)))
-                  chain->prev.vertex_buf[i] = (LPDIRECT3DVERTEXBUFFER9)_vbuf;
-            }
-
-         if (!chain->prev.vertex_buf[i])
+         if (!d3d9_pass_vbuf_create(chain->dev,
+                  4 * sizeof(struct D3D9CGVertex), &chain->prev.vertex_buf[i]))
             return false;
 
          chain->prev.tex[i] = NULL;
@@ -2869,14 +2860,8 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
    if (!d3d9_cg_renderchain_init_shader_fvf(_chain, &pass))
       goto error;
 
-   if (!SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-               _chain->dev, 4 * sizeof(struct D3D9CGVertex),
-               D3DUSAGE_WRITEONLY, 0,
-               D3DPOOL_DEFAULT,
-               (LPDIRECT3DVERTEXBUFFER9*)&vertbuf, NULL)))
-      vertbuf = NULL;
-
-   if (!vertbuf)
+   if (!d3d9_pass_vbuf_create(_chain->dev,
+            4 * sizeof(struct D3D9CGVertex), &vertbuf))
       goto error;
 
    pass.vertex_buf = vertbuf;
@@ -2982,7 +2967,6 @@ static void d3d9_cg_renderchain_render_pass(
    if (pass->last_dims != VIDEO_SCALE_PACK(width, height))
    {
       struct D3D9CGVertex vert[4];
-      void *verts        = NULL;
       float          _u  = (float)(width)
          / VIDEO_SCALE_W(pass->info.tex_dims);
       float          _v  = (float)(height)
@@ -3049,12 +3033,7 @@ static void d3d9_cg_renderchain_render_pass(
          vert[i].y += 0.5f;
       }
 
-      IDirect3DVertexBuffer9_Lock(pass->vertex_buf, 0, 0, &verts, D3DLOCK_DISCARD);
-      if (verts)
-      {
-         memcpy(verts, vert, sizeof(vert));
-         IDirect3DVertexBuffer9_Unlock(pass->vertex_buf);
-      }
+      d3d9_pass_vbuf_write(pass->vertex_buf, vert, sizeof(vert));
    }
 
    d3d9_cg_renderchain_calc_and_set_shader_mvp(vprg, vp_width, vp_height, rotation);
@@ -5184,7 +5163,6 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
 #endif
       d3d9_cg_overlay_render(d3d, width, height, d3d->menu, false);
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev, (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
             (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
@@ -5230,7 +5208,6 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
       RECT scissor_rect;
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev,
             (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
