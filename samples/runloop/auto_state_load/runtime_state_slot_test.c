@@ -12,18 +12,49 @@ static unsigned failures;
    } \
 } while (0)
 
+/* The file beside the config, "" for none, and whether the share that
+ * all others are on takes a write */
+static char aside[512];
+static char aside_path[PATH_MAX_LENGTH];
+static bool share_takes = true;
+
+static bool is_aside(const char *path)
+{
+   return !strncmp(path, "conf", 4);
+}
+
 int64_t filestream_read_file(const char *path, void **data, int64_t *len)
 {
-   (void)path;
-   if (!fixture)
+   const char *text = is_aside(path) ? (*aside ? aside : NULL) : fixture;
+   if (!text)
       return false;
-   *len = (int64_t)strlen(fixture);
-   *data = strdup(fixture);
+   *len = (int64_t)strlen(text);
+   *data = strdup(text);
    return *data != NULL;
 }
 
+int filestream_delete(const char *path)
+{
+   if (is_aside(path))
+      *aside = '\0';
+   return 0;
+}
+
+const char *path_get(enum rarch_path_type type)
+{
+   (void)type;
+   return "conf/retroarch.cfg";
+}
+
+bool fill_pathname_application_data(char *s, size_t len)
+{
+   (void)s;
+   (void)len;
+   return 0;
+}
+
 bool path_is_valid(const char *path) { (void)path; return true; }
-int path_presence(const char *path) { (void)path; return 1; }
+int path_presence(const char *path) { return !is_aside(path) || *aside; }
 bool path_is_quiet(const char *path) { (void)path; return false; }
 bool path_is_unanswered(const char *path) { (void)path; return false; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors++; }
@@ -42,11 +73,17 @@ bool path_mkdir(const char *dir)
 
 bool filestream_write_file_atomic(const char *path, const void *data, int64_t size)
 {
-   strlcpy(written_path, path, sizeof(written_path));
+   char *to = is_aside(path) ? aside : written;
    if (size < 0 || size >= (int64_t)sizeof(written))
       return false;
-   memcpy(written, data, (size_t)size);
-   written[size] = '\0';
+   if (to == aside)
+      strlcpy(aside_path, path, sizeof(aside_path));
+   else if (!share_takes)
+      return false;
+   else
+      strlcpy(written_path, path, sizeof(written_path));
+   memcpy(to, data, (size_t)size);
+   to[size] = '\0';
    return true;
 }
 
@@ -246,6 +283,84 @@ static void test_log_damaged(void)
    free(log);
 }
 
+/* A game of @minutes that ends on the @day of a month, as the exit logs
+ * it; the log as it was then */
+static runtime_log_t *played(const char *dir, unsigned minutes, unsigned day)
+{
+   runtime_log_t *log = runtime_log_init("game.gb", "gambatte_libretro.so",
+         dir, "", false);
+   runtime_log_add_runtime_usec(log, (retro_time_t)minutes * 60 * 1000000);
+   runtime_log_set_last_played(log, 2026, 12, day, 1, 2, 3);
+   log->play_count++;
+   log->state_slot = day;
+   runtime_log_save(log);
+   return log;
+}
+
+/* What a share does not take is added once it answers, and only once */
+static void test_log_aside(void)
+{
+   static const char five_hours[] = "{\"runtime\":\"5:00:00\","
+      "\"last_played\":\"2026-12-10 00:00:00\",\"play_count\":\"9\"}";
+   static const char share[]      = "smb://server/share/logs";
+   char first[PATH_MAX_LENGTH];
+   runtime_log_t *log;
+
+   *written = *aside = '\0';
+
+   /* A local file that cannot be read: nothing beside the config */
+   fixture = NULL;
+   free(played("logs", 10, 11));
+   CHECK_SLOT(!*written && !*aside);
+
+   /* The share answers neither game */
+   free(played(share, 10, 11));
+   CHECK_SLOT(!*written && strstr(aside, "\"0:10:00\"")
+         && strstr(aside, "\"play_count\": \"1\""));
+   strlcpy(first, aside_path, sizeof(first));
+   CHECK_SLOT(strstr(first, "runtime_unsaved") != NULL);
+   free(played(share, 5, 12));
+   CHECK_SLOT(!*written && strstr(aside, "\"0:15:00\"")
+         && strstr(aside, "2026-12-12") && strstr(aside, "\"play_count\": \"2\"")
+         && !strcmp(first, aside_path));
+
+   /* It is read, and shown whole, but takes nothing */
+   fixture     = five_hours;
+   log         = runtime_log_init("game.gb", "gambatte_libretro.so", share, "", false);
+   CHECK_SLOT(log->runtime.hours == 5 && log->runtime.minutes == 15
+         && log->play_count == 11 && log->last_played.day == 12
+         && log->state_slot == 12 && *aside);
+   free(log);
+   share_takes = false;
+   free(played(share, 1, 13));
+   CHECK_SLOT(!*written && strstr(aside, "\"0:16:00\"")
+         && strstr(aside, "\"play_count\": \"3\""));
+
+   /* It takes all of it */
+   share_takes = true;
+   free(played(share, 2, 14));
+   CHECK_SLOT(strstr(written, "\"5:18:00\"")
+         && strstr(written, "\"play_count\": \"13\"") && !*aside);
+
+   /* A write that was done, and only its answer lost */
+   share_takes = false;
+   free(played(share, 3, 15));
+   CHECK_SLOT(*aside != '\0');
+   fixture     = "{\"runtime\":\"5:03:00\",\"last_played\":\"2026-12-15 01:02:03\","
+         "\"play_count\":\"10\"}";
+   log         = runtime_log_init("game.gb", "gambatte_libretro.so", share, "", false);
+   CHECK_SLOT(log->runtime.minutes == 3 && log->play_count == 10 && !*aside);
+   free(log);
+
+   /* Another game's is its own */
+   share_takes = false;
+   fixture     = five_hours;
+   free(played("smb://server/share/other", 3, 15));
+   CHECK_SLOT(strcmp(first, aside_path));
+   *aside      = '\0';
+   share_takes = true;
+}
+
 int main(void)
 {
    runtime_log_t log;
@@ -325,6 +440,7 @@ int main(void)
    CHECK_SLOT(errors == 0);
    test_log_save();
    test_log_damaged();
+   test_log_aside();
 
    puts(failures ? "runtime state-slot failures" : "runtime state-slot tests passed");
    return failures ? 1 : 0;

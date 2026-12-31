@@ -59,7 +59,10 @@ typedef struct
    rtl_last_played_t last_played;   /* unsigned alignment */
    unsigned play_count;
    unsigned state_slot; /* UINT_MAX when no slot was recorded. */
+   rtl_runtime_t file_runtime;      /* The two as its file has them */
+   unsigned file_play_count;
    bool unread;         /* The file is there and could not be read */
+   bool aside;          /* Has what was put aside, still to be saved */
    char path[PATH_MAX_LENGTH];
 } runtime_log_t;
 
@@ -119,7 +122,9 @@ bool runtime_log_has_runtime(runtime_log_t *runtime_log);
 
 /* Saving */
 
-/* Saves specified runtime log to disk */
+/* Saves specified runtime log to disk. What was played since its file
+ * was read is put aside beside the config when the file is on a share
+ * that does not take it, and added by a later runtime_log_init(). */
 void runtime_log_save(runtime_log_t *runtime_log);
 
 /* Utility functions */
