@@ -49,13 +49,8 @@
 #include "paths.h"
 #include "runloop.h"
 #include "runtime_file.h"
+#include "share_cancel.h"
 #include "verbosity.h"
-#ifdef HAVE_SMBCLIENT
-#include "libretro-common/vfs/vfs_implementation_smb.h"
-#endif
-#ifdef HAVE_NFSCLIENT
-#include "libretro-common/vfs/vfs_implementation_nfs.h"
-#endif
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
 #endif
@@ -1666,17 +1661,9 @@ static void kept_sender_thread(void *data)
    struct kept_sender *st = (struct kept_sender*)data;
    unsigned secs          = 30;
    /* A game that starts does not wait for a share that is silent */
-#if defined(HAVE_NFSCLIENT) || (defined(HAVE_SMBCLIENT) && defined(HAVE_RETROSMB))
    vfs_cancel_t scope;
-   scope.cancelled        = kept_sender_quitting;
-   scope.userdata         = st;
-#endif
-#if defined(HAVE_SMBCLIENT) && defined(HAVE_RETROSMB)
-   smb_cancel_scope(&scope);
-#endif
-#ifdef HAVE_NFSCLIENT
-   nfs_cancel_scope(&scope);
-#endif
+
+   share_cancel_begin(&scope, kept_sender_quitting, st);
 
    while (!kept_sender_quitting(st) && !kept_sender_round(st))
    {
@@ -1695,12 +1682,7 @@ static void kept_sender_thread(void *data)
       if (secs < 480)
          secs *= 2;
    }
-#ifdef HAVE_NFSCLIENT
-   nfs_cancel_scope(NULL);
-#endif
-#if defined(HAVE_SMBCLIENT) && defined(HAVE_RETROSMB)
-   smb_cancel_scope(NULL);
-#endif
+   share_cancel_end();
 }
 
 void kept_sender_start(void)

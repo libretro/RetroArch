@@ -5508,14 +5508,14 @@ bool command_event(enum event_command cmd, void *data)
          if (g_defaults.content_history)
          {
             playlist_write_last(g_defaults.content_history);
-            playlist_free(g_defaults.content_history);
+            playlist_late_free(g_defaults.content_history);
          }
          g_defaults.content_history = NULL;
 
          if (g_defaults.music_history)
          {
             playlist_write_last(g_defaults.music_history);
-            playlist_free(g_defaults.music_history);
+            playlist_late_free(g_defaults.music_history);
          }
          g_defaults.music_history = NULL;
 
@@ -5523,7 +5523,7 @@ bool command_event(enum event_command cmd, void *data)
          if (g_defaults.video_history)
          {
             playlist_write_last(g_defaults.video_history);
-            playlist_free(g_defaults.video_history);
+            playlist_late_free(g_defaults.video_history);
          }
          g_defaults.video_history = NULL;
 #endif
@@ -5532,7 +5532,7 @@ bool command_event(enum event_command cmd, void *data)
          if (g_defaults.image_history)
          {
             playlist_write_last(g_defaults.image_history);
-            playlist_free(g_defaults.image_history);
+            playlist_late_free(g_defaults.image_history);
          }
          g_defaults.image_history = NULL;
 #endif
@@ -5573,7 +5573,8 @@ bool command_event(enum event_command cmd, void *data)
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
                      path_content_history);
                playlist_config_set_path(&playlist_config, path_content_history);
-               g_defaults.content_history = playlist_init(&playlist_config);
+               g_defaults.content_history = playlist_init_late(
+                     &playlist_config, false);
                playlist_set_sort_mode(
                      g_defaults.content_history, PLAYLIST_SORT_MODE_OFF);
             }
@@ -5584,7 +5585,8 @@ bool command_event(enum event_command cmd, void *data)
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
                      path_content_image_history);
                playlist_config_set_path(&playlist_config, path_content_image_history);
-               g_defaults.image_history = playlist_init(&playlist_config);
+               g_defaults.image_history = playlist_init_late(
+                     &playlist_config, false);
                playlist_set_sort_mode(
                      g_defaults.image_history, PLAYLIST_SORT_MODE_OFF);
             }
@@ -5595,7 +5597,8 @@ bool command_event(enum event_command cmd, void *data)
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
                      path_content_music_history);
                playlist_config_set_path(&playlist_config, path_content_music_history);
-               g_defaults.music_history = playlist_init(&playlist_config);
+               g_defaults.music_history = playlist_init_late(
+                     &playlist_config, false);
                playlist_set_sort_mode(
                      g_defaults.music_history, PLAYLIST_SORT_MODE_OFF);
             }
@@ -5606,7 +5609,8 @@ bool command_event(enum event_command cmd, void *data)
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
                      path_content_video_history);
                playlist_config_set_path(&playlist_config, path_content_video_history);
-               g_defaults.video_history = playlist_init(&playlist_config);
+               g_defaults.video_history = playlist_init_late(
+                     &playlist_config, false);
                playlist_set_sort_mode(
                      g_defaults.video_history, PLAYLIST_SORT_MODE_OFF);
             }
@@ -11235,6 +11239,7 @@ bool retroarch_main_deinit_begin(void)
    if (!runloop_is_inited())
    return false;
    kept_sender_stop();
+   playlist_late_stop();
    command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 #ifdef HAVE_NETWORKING
    /* Free netplay lobby state at shutdown. room_list and
@@ -12108,6 +12113,48 @@ enum retro_language retroarch_get_language_from_iso(const char *iso639)
    return lang;
 }
 
+/* Sorted alphabetically when the list, or else @alphabetical, says so */
+static void retroarch_favorites_sort(bool alphabetical)
+{
+   enum playlist_sort_mode mode =
+      playlist_get_sort_mode(g_defaults.content_favorites);
+   if (     (alphabetical && mode == PLAYLIST_SORT_MODE_DEFAULT)
+         || mode == PLAYLIST_SORT_MODE_ALPHABETICAL)
+      playlist_qsort(g_defaults.content_favorites);
+}
+
+#ifdef HAVE_MENU
+void retroarch_late_lists_poll(bool in_game)
+{
+   playlist_t *list = playlist_late_next();
+
+   if (!list)
+      return;
+   do
+   {
+      bool added = playlist_is_modified(list);
+      RARCH_LOG("[Playlist] \"%s\" has now been read.\n",
+            playlist_get_conf_path(list));
+      if (list == g_defaults.content_favorites)
+      {
+         retroarch_favorites_sort(
+               config_get_ptr()->bools.playlist_sort_alphabetical);
+#if TARGET_OS_TV
+         update_topshelf();
+#endif
+      }
+      else
+         playlist_set_sort_mode(list, PLAYLIST_SORT_MODE_OFF);
+      /* What was added is written as a game is left, not amid it */
+      if (!in_game && added)
+         playlist_write_file(list);
+   } while ((list = playlist_late_next()));
+
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                | MENU_ST_FLAG_PREVENT_POPULATE;
+}
+#endif
+
 void retroarch_favorites_init(void)
 {
    settings_t *settings                = config_get_ptr();
@@ -12115,7 +12162,6 @@ void retroarch_favorites_init(void)
    const char *path_content_favorites  = settings ? settings->paths.path_content_favorites : NULL;
    bool playlist_sort_alphabetical     = settings ? settings->bools.playlist_sort_alphabetical : false;
    playlist_config_t playlist_config;
-   enum playlist_sort_mode current_sort_mode;
 
    playlist_config.capacity            = COLLECTION_SIZE;
    playlist_config.old_format          = settings ? settings->bools.playlist_use_old_format : false;
@@ -12137,26 +12183,11 @@ void retroarch_favorites_init(void)
    RARCH_LOG("[Playlist] %s: \"%s\".\n",
          msg_hash_to_str(MSG_LOADING_FAVORITES_FILE),
          path_content_favorites);
-   /* The folder of the built-in playlists. It is made as the config is
-    * read, but on a share only now, with the settings for it in use. */
-   if (path_is_share(path_content_favorites))
-   {
-      char dir[PATH_MAX_LENGTH];
-      fill_pathname_parent_dir(dir, path_content_favorites, sizeof(dir));
-      if (path_presence_soon(dir) == 0 && !path_mkdir(dir))
-         RARCH_ERR("[Playlist] Failed to create \"%s\".\n", dir);
-   }
    playlist_config_set_path(&playlist_config, path_content_favorites);
-   g_defaults.content_favorites = playlist_init(&playlist_config);
-
-   /* Get current per-playlist sort mode */
-   current_sort_mode = playlist_get_sort_mode(g_defaults.content_favorites);
-
-   /* Ensure that playlist is sorted alphabetically,
-    * if required */
-   if (   (playlist_sort_alphabetical && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
-       || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL))
-      playlist_qsort(g_defaults.content_favorites);
+   /* The folder of the built-in playlists is made as the config is read,
+    * but on a share only here, with the settings for it in use. */
+   g_defaults.content_favorites = playlist_init_late(&playlist_config, true);
+   retroarch_favorites_sort(playlist_sort_alphabetical);
 }
 
 void retroarch_favorites_deinit(void)
@@ -12165,7 +12196,7 @@ void retroarch_favorites_deinit(void)
       return;
 
    playlist_write_last(g_defaults.content_favorites);
-   playlist_free(g_defaults.content_favorites);
+   playlist_late_free(g_defaults.content_favorites);
    g_defaults.content_favorites = NULL;
 }
 

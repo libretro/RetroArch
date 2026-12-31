@@ -261,6 +261,31 @@ playlist_config_t *playlist_get_config(playlist_t *playlist);
  **/
 playlist_t *playlist_init(const playlist_config_t *config);
 
+/* playlist_init() for a list the main thread keeps, the favorites and the
+ * histories, which may be on a share that does not answer. It then comes
+ * back with nothing in it and is never written, while a thread reads it
+ * for as long as that takes; entries can be added to it meanwhile. The
+ * folder of the @favorites is made when it is missing.
+ *
+ * Such lists are freed with playlist_late_free(). One still being read is
+ * kept with what was added to it, for the next playlist_init_late() of the
+ * same file. All of these are for the main thread. */
+playlist_t *playlist_init_late(const playlist_config_t *config,
+      bool favorites);
+void playlist_late_free(playlist_t *playlist);
+
+/* A list that has now been read, filled in where it is, with what was
+ * added to it: playlist_is_modified() says whether anything was. NULL when
+ * there is none. */
+playlist_t *playlist_late_next(void);
+
+/* Whether a share that has not answered is asked again: not during a game,
+ * which each starts with one try. What is being read is given up. */
+void playlist_late_retry(bool retry);
+
+/* Ends the thread. The lists in use stay, as they are. */
+void playlist_late_stop(void);
+
 /* In-memory thumbnail metadata for mixed-source views. Never saved.
  * Entries own copies of the strings and are released by playlist_free(). */
 playlist_t *playlist_view_new(void);

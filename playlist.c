@@ -34,9 +34,14 @@
 #include <formats/rjson_stream.h>
 #include <retro_atomic.h>
 #include <queues/mpsc_stack.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#include <features/features_cpu.h>
+#endif
 
 #include "playlist.h"
 #include "verbosity.h"
+#include "share_cancel.h"
 #include "file_path_special.h"
 #include "core_info.h"
 
@@ -3171,22 +3176,15 @@ void playlist_write_last(playlist_t *playlist)
 {
    if (!playlist || !path_is_unanswered(playlist->config.path))
       playlist_write_file(playlist);
-   else if (playlist_is_modified(playlist))
+   else if (   playlist_is_modified(playlist)
+            && !(playlist->flags & CNT_PLAYLIST_FLG_UNREAD))
       RARCH_ERR("[Playlist] Not saved, its share does not answer: \"%s\".\n",
             playlist->config.path);
 }
 
-/**
- * playlist_free:
- * @playlist            : Playlist handle.
- *
- * Frees playlist handle.
- */
-void playlist_free(playlist_t *playlist)
+/* Frees what @playlist holds */
+static void playlist_release(playlist_t *playlist)
 {
-   if (!playlist)
-      return;
-
    if (playlist->default_core_path)
       free(playlist->default_core_path);
    playlist->default_core_path = NULL;
@@ -3217,6 +3215,19 @@ void playlist_free(playlist_t *playlist)
 
    playlist_clear(playlist);
    free(playlist->entries_mem);
+}
+
+/**
+ * playlist_free:
+ * @playlist            : Playlist handle.
+ *
+ * Frees playlist handle.
+ */
+void playlist_free(playlist_t *playlist)
+{
+   if (!playlist)
+      return;
+   playlist_release(playlist);
    free(playlist);
 }
 
@@ -4475,12 +4486,10 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
    return 1;
 }
 
-static playlist_parse_t *playlist_parse_begin_ex(
-      const playlist_config_t *config, bool header_only)
+/* A list with nothing in it, for @config */
+static playlist_t *playlist_new(const playlist_config_t *config)
 {
-   playlist_parse_t *p  = NULL;
    playlist_t *playlist = (playlist_t*)malloc(sizeof(*playlist));
-   int test_char;
 
    if (!playlist)
       return NULL;
@@ -4515,8 +4524,21 @@ static playlist_parse_t *playlist_parse_begin_ex(
    playlist->scan_record.db_usage           = 4; /*MANUAL_CONTENT_SCAN_USE_DB_NONE*/
 
    /* Cache configuration parameters */
-   if (!playlist_config_copy(config, &playlist->config))
-      goto error;
+   if (playlist_config_copy(config, &playlist->config))
+      return playlist;
+   playlist_free(playlist);
+   return NULL;
+}
+
+static playlist_parse_t *playlist_parse_begin_ex(
+      const playlist_config_t *config, bool header_only)
+{
+   playlist_parse_t *p  = NULL;
+   playlist_t *playlist = playlist_new(config);
+   int test_char;
+
+   if (!playlist)
+      return NULL;
    if (!(p = (playlist_parse_t*)calloc(1, sizeof(*p))))
       goto error;
 
@@ -5035,6 +5057,387 @@ playlist_t *playlist_init(const playlist_config_t *config)
    playlist_parse_step(p, NULL, NULL);
    return playlist_parse_end(p);
 }
+
+/* A list on a share: the folder it is in is made for the favorites, which
+ * are the first there. @again when its share has not answered before. */
+static playlist_t *playlist_late_read(const playlist_config_t *config,
+      bool favorites, bool again)
+{
+   if (again && path_presence(config->path) < 0)
+      return NULL;
+   if (favorites && path_is_share(config->path))
+   {
+      char dir[PATH_MAX_LENGTH];
+      fill_pathname_parent_dir(dir, config->path, sizeof(dir));
+      if (path_presence_soon(dir) == 0 && !path_mkdir(dir))
+         RARCH_ERR("[Playlist] Failed to create \"%s\".\n", dir);
+   }
+   return playlist_init(config);
+}
+
+#ifdef HAVE_THREADS
+/* How long the first of several lists may hold up the main thread, in
+ * microseconds, with those that follow it */
+#define PLAYLIST_LATE_GRACE 250000
+
+enum playlist_late_state
+{
+   PLAYLIST_LATE_DUE = 0,
+   PLAYLIST_LATE_READING,
+   PLAYLIST_LATE_READ
+};
+
+/* A list that is in use with nothing in it, its share not having given
+ * it yet. Under the reader's lock, but for what @list has: that is the
+ * main thread's. */
+struct playlist_late
+{
+   struct playlist_late *next;
+   playlist_t *list;
+   playlist_t *read;          /* what the share gave */
+   retro_time_t due;
+   unsigned secs;
+   unsigned tries;
+   enum playlist_late_state state;
+   bool favorites;
+   bool unused;               /* let go of; kept for what was added */
+   bool again;                /* what is being read is of no use */
+   playlist_config_t config;
+};
+
+struct playlist_reader
+{
+   sthread_t *thread;
+   slock_t *lock;
+   scond_t *work;
+   scond_t *done;
+   struct playlist_late *lists;
+   retro_atomic_int_t ready;  /* one may have been read */
+   retro_atomic_int_t cancel; /* what is being read is to be given up */
+   bool quit;
+   bool retry;
+   playlist_config_t config;  /* the thread's own */
+};
+
+/* The main thread's */
+static struct playlist_reader *playlist_reader_st;
+static bool playlist_reader_retry = true;
+
+static bool playlist_reader_cancelled(void *data)
+{
+   return retro_atomic_load_acquire_int(
+         &((struct playlist_reader*)data)->cancel) != 0;
+}
+
+static void playlist_reader_thread(void *data)
+{
+   struct playlist_reader *st = (struct playlist_reader*)data;
+   vfs_cancel_t scope;
+
+   share_cancel_begin(&scope, playlist_reader_cancelled, st);
+
+   slock_lock(st->lock);
+   while (!st->quit)
+   {
+      playlist_t *read;
+      bool favorites, again;
+      retro_time_t now        = cpu_features_get_time_usec();
+      retro_time_t wait       = 0;
+      struct playlist_late *l = st->lists;
+
+      for (; l; l = l->next)
+      {
+         if (     l->state != PLAYLIST_LATE_DUE || l->unused
+               || (l->tries && !st->retry))
+            continue;
+         if (l->due <= now)
+            break;
+         if (!wait || l->due - now < wait)
+            wait = l->due - now;
+      }
+      if (!l)
+      {
+         if (wait)
+            scond_wait_timeout(st->work, st->lock, wait);
+         else
+            scond_wait(st->work, st->lock);
+         continue;
+      }
+
+      l->state  = PLAYLIST_LATE_READING;
+      favorites = l->favorites;
+      again     = l->tries++ > 0;
+      playlist_config_copy(&l->config, &st->config);
+      retro_atomic_store_release_int(&st->cancel, 0);
+      slock_unlock(st->lock);
+
+      read      = playlist_late_read(&st->config, favorites, again);
+      if (read && (read->flags & CNT_PLAYLIST_FLG_UNREAD))
+      {
+         playlist_free(read);
+         read   = NULL;
+      }
+
+      slock_lock(st->lock);
+      if (l->again)
+      {
+         playlist_free(read);
+         l->again = false;
+         l->state = PLAYLIST_LATE_DUE;
+      }
+      else if (read)
+      {
+         struct playlist_late *o;
+         l->read  = read;
+         l->state = PLAYLIST_LATE_READ;
+         /* The share answers: the others need not wait any longer */
+         for (o = st->lists; o; o = o->next)
+         {
+            if (o->secs)
+               o->due = 0;
+         }
+         retro_atomic_store_release_int(&st->ready, 1);
+      }
+      else
+      {
+         /* From 5 seconds to 80: a share that is off for the night is
+          * not asked all the time */
+         l->secs  = !l->secs ? 5 : l->secs < 80 ? l->secs * 2 : l->secs;
+         l->due   = cpu_features_get_time_usec()
+                  + (retro_time_t)l->secs * 1000000;
+         l->state = PLAYLIST_LATE_DUE;
+      }
+      scond_signal(st->done);
+   }
+   slock_unlock(st->lock);
+
+   share_cancel_end();
+}
+
+static void playlist_reader_free(struct playlist_reader *st)
+{
+   if (st->done)
+      scond_free(st->done);
+   if (st->work)
+      scond_free(st->work);
+   if (st->lock)
+      slock_free(st->lock);
+   free(st);
+}
+
+static struct playlist_reader *playlist_reader_get(void)
+{
+   struct playlist_reader *st = playlist_reader_st;
+   if (st || !(st = (struct playlist_reader*)calloc(1, sizeof(*st))))
+      return st;
+   retro_atomic_int_init(&st->ready, 0);
+   retro_atomic_int_init(&st->cancel, 0);
+   st->retry = playlist_reader_retry;
+   if (     (st->lock   = slock_new())
+         && (st->work   = scond_new())
+         && (st->done   = scond_new())
+         && (st->thread = sthread_create(playlist_reader_thread, st)))
+      return (playlist_reader_st = st);
+   playlist_reader_free(st);
+   return NULL;
+}
+
+/* Gives the list of @l what was read for it, with what was added to it
+ * meanwhile, and is done with @l. */
+static playlist_t *playlist_late_take(struct playlist_reader *st,
+      struct playlist_late *l)
+{
+   size_t i;
+   struct playlist_late **at;
+   playlist_t *list = l->list;
+   playlist_t *read = l->read;
+
+   slock_lock(st->lock);
+   for (at = &st->lists; *at != l; at = &(*at)->next);
+   *at = l->next;
+   slock_unlock(st->lock);
+
+   for (i = list->entries_len; i-- > 0; )
+   {
+      /* The history lets go of its oldest, the favorites of none */
+      if (     l->favorites
+            && read->entries_len >= read->config.capacity)
+      {
+         RARCH_WARN("[Playlist] \"%s\" is full.\n", read->config.path);
+         break;
+      }
+      playlist_push(read, &list->entries[i]);
+   }
+
+   playlist_release(list);
+   *list = *read;
+   free(read);
+   free(l);
+   return list;
+}
+
+playlist_t *playlist_init_late(const playlist_config_t *config,
+      bool favorites)
+{
+   static retro_time_t grace_last;
+   static retro_time_t grace_left;
+   struct playlist_late *l, **at;
+   retro_time_t start;
+   bool is_read;
+   struct playlist_reader *st = path_is_share(config->path)
+         ? playlist_reader_get() : NULL;
+
+   if (!st)
+      return playlist_late_read(config, favorites, false);
+
+   start = cpu_features_get_time_usec();
+   if (start - grace_last > 1000000)
+      grace_left = PLAYLIST_LATE_GRACE;
+
+   slock_lock(st->lock);
+   for (at = &st->lists; (l = *at); at = &l->next)
+      if (l->unused && string_is_equal(l->config.path, config->path))
+         break;
+   if (l)
+   {
+      /* It may have been written since it was read */
+      playlist_free(l->read);
+      l->read = NULL;
+      if (l->state == PLAYLIST_LATE_READING)
+         l->again = true;
+      else
+         l->state = PLAYLIST_LATE_DUE;
+      playlist_config_copy(config, &l->list->config);
+   }
+   else if (  (l       = (struct playlist_late*)calloc(1, sizeof(*l)))
+           && (l->list = playlist_new(config)))
+   {
+      l->list->flags |= CNT_PLAYLIST_FLG_UNREAD;
+      *at             = l;
+   }
+   else
+   {
+      slock_unlock(st->lock);
+      free(l);
+      return NULL;
+   }
+   playlist_config_copy(config, &l->config);
+   l->favorites = favorites;
+   l->unused    = false;
+   l->due       = 0;
+   l->secs      = 0;
+   l->tries     = 0;
+   scond_signal(st->work);
+
+   /* One that answers gives it here and now */
+   while (     l->state != PLAYLIST_LATE_READ
+            && (l->state != PLAYLIST_LATE_DUE || !l->tries)
+            && grace_left > 0)
+   {
+      retro_time_t now;
+      scond_wait_timeout(st->done, st->lock, grace_left);
+      now         = cpu_features_get_time_usec();
+      grace_left -= now - start;
+      start       = now;
+   }
+   grace_last = start;
+   is_read    = l->state == PLAYLIST_LATE_READ;
+   slock_unlock(st->lock);
+
+   if (is_read)
+      return playlist_late_take(st, l);
+   RARCH_WARN("[Playlist] \"%s\" is not here yet, and is read in the background.\n",
+         config->path);
+   return l->list;
+}
+
+playlist_t *playlist_late_next(void)
+{
+   struct playlist_late *l;
+   struct playlist_reader *st = playlist_reader_st;
+
+   if (!st || !retro_atomic_load_acquire_int(&st->ready))
+      return NULL;
+   slock_lock(st->lock);
+   for (l = st->lists; l; l = l->next)
+      if (l->state == PLAYLIST_LATE_READ && !l->unused)
+         break;
+   if (!l)
+      retro_atomic_store_release_int(&st->ready, 0);
+   slock_unlock(st->lock);
+   return l ? playlist_late_take(st, l) : NULL;
+}
+
+void playlist_late_retry(bool retry)
+{
+   struct playlist_reader *st = playlist_reader_st;
+   playlist_reader_retry      = retry;
+   if (!st)
+      return;
+   slock_lock(st->lock);
+   st->retry = retry;
+   if (!retry)
+      retro_atomic_store_release_int(&st->cancel, 1);
+   scond_signal(st->work);
+   slock_unlock(st->lock);
+}
+
+void playlist_late_free(playlist_t *playlist)
+{
+   struct playlist_late *l    = NULL;
+   struct playlist_reader *st = playlist ? playlist_reader_st : NULL;
+
+   if (st)
+   {
+      slock_lock(st->lock);
+      for (l = st->lists; l && l->list != playlist; l = l->next);
+      if (l)
+         l->unused = true;
+      slock_unlock(st->lock);
+   }
+   if (!l)
+      playlist_free(playlist);
+}
+
+void playlist_late_stop(void)
+{
+   struct playlist_late *l;
+   struct playlist_reader *st = playlist_reader_st;
+
+   if (!st)
+      return;
+   playlist_reader_st = NULL;
+   slock_lock(st->lock);
+   st->quit           = true;
+   retro_atomic_store_release_int(&st->cancel, 1);
+   scond_signal(st->work);
+   slock_unlock(st->lock);
+   sthread_join(st->thread);
+
+   while ((l = st->lists))
+   {
+      st->lists = l->next;
+      if (l->list->entries_len)
+         RARCH_ERR("[Playlist] Not saved, its share does not answer: \"%s\".\n",
+               l->config.path);
+      if (l->unused)
+         playlist_free(l->list);
+      playlist_free(l->read);
+      free(l);
+   }
+   playlist_reader_free(st);
+}
+#else
+playlist_t *playlist_init_late(const playlist_config_t *config,
+      bool favorites)
+{
+   return playlist_late_read(config, favorites, false);
+}
+playlist_t *playlist_late_next(void)          { return NULL; }
+void playlist_late_retry(bool retry)          { }
+void playlist_late_free(playlist_t *playlist) { playlist_free(playlist); }
+void playlist_late_stop(void)                 { }
+#endif
 
 static int playlist_qsort_func(const void *a_ptr,
       const void *b_ptr)

@@ -230,6 +230,7 @@ bool android_get_vfs_authorized_locations(
 #include "defaults.h"
 #include "msg_hash.h"
 #include "paths.h"
+#include "playlist.h"
 #include "file_path_special.h"
 #include "ui/ui_companion_driver.h"
 #include "verbosity.h"
@@ -7796,6 +7797,7 @@ bool runloop_event_init_core(
 
    /* A game's files are its own from here */
    kept_sender_stop();
+   playlist_late_retry(false);
 
    /* Init core info files */
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
@@ -8053,7 +8055,10 @@ bool runloop_event_init_core(
       configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
 
    if (type == CORE_TYPE_DUMMY)
+   {
       kept_sender_start();
+      playlist_late_retry(true);
+   }
 
    return true;
 }
@@ -11548,6 +11553,10 @@ int runloop_iterate(void)
 
    recording_gpu_poll();
    runloop_msg_queue_drain_deferred();
+#ifdef HAVE_MENU
+   retroarch_late_lists_poll(
+         runloop_st->current_core_type != CORE_TYPE_DUMMY);
+#endif
 #ifdef HAVE_CORE_LOAD_CHECK
    if (     (runloop_st->frame_work & RUNLOOP_WORK_CORE_PARK)
          && !runloop_st->quit_pending)

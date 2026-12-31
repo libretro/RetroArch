@@ -221,6 +221,9 @@ enum retro_language retroarch_get_language_from_iso(const char *lang);
 
 void retroarch_favorites_init(void);
 
+/* Once a frame: puts to use a list whose share took its time */
+void retroarch_late_lists_poll(bool in_game);
+
 void retroarch_favorites_deinit(void);
 
 /* Hand the network clients the current settings. */
