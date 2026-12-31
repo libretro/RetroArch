@@ -9002,7 +9002,7 @@ static const char *menu_core_system_label(const char *name)
  * category against the current installed or downloadable core. */
 static bool menu_core_categories(menu_rows_t *rows,
       const char *cursor, bool systems,
-      const char *selected, const menu_search_terms_t *search)
+      const char *selected, const menu_search_terms_t *search, size_t sidebar_index)
 {
    const char *p;
    size_t len;
@@ -9032,6 +9032,14 @@ static bool menu_core_categories(menu_rows_t *rows,
          else if (string_is_equal_noncase(name, "Nintendo - Nintendo DSi (Digital)"))
             strlcpy(name, "Nintendo - Nintendo DSi", sizeof(name));
       }
+#ifdef HAVE_OZONE
+      if (!rows)
+      {
+         menu_core_sidebar_add(name, systems ? menu_core_system_label(name) : name,
+               systems, sidebar_index);
+         continue;
+      }
+#endif
       if (selected)
       {
          if (string_is_equal_noncase(name, selected))
@@ -9058,6 +9066,43 @@ static bool menu_core_categories(menu_rows_t *rows,
       }
    }
    return false;
+}
+
+#ifdef HAVE_OZONE
+static void menu_core_sidebar_index(size_t index, const char *categories, const char *systems)
+{
+   menu_core_categories(NULL, categories, false, NULL, NULL, index);
+   if (!string_is_empty(systems) && !string_is_equal_noncase(systems, "N/A"))
+      menu_core_categories(NULL, systems, true, NULL, NULL, index);
+}
+#endif
+
+/* Index native rows only after sorting. Category changes can then use
+ * the original callbacks without rebuilding the list or fetching data. */
+static void menu_core_sidebar_build(menu_rows_t *rows)
+{
+#ifdef HAVE_OZONE
+   size_t i;
+   menu_core_sidebar_begin();
+   for (i = 1; i < rows->size; i++)
+   {
+      const char *categories = NULL;
+      const char *systems = NULL;
+      const char *path = rows->list[i].path;
+      if (rows->list[i].type == FILE_TYPE_CORE)
+      {
+         core_info_t *core = NULL;
+         if (core_info_find(path, &core) && core)
+         {
+            categories = core->categories;
+            systems = string_is_empty(core->databases) ? core->systemname : core->databases;
+         }
+      }
+      else
+         continue;
+      menu_core_sidebar_index(i, categories, systems);
+   }
+#endif
 }
 
 #if defined(HAVE_XMB) || defined(HAVE_OZONE)
@@ -9159,7 +9204,9 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    const char *category = browse && top && top->type == FILE_TYPE_CORE_CATEGORY
          ? top->alt : NULL;
    const char *system_name = NULL;
-   bool categories = browse && !category && settings->bools.load_core_categories;
+   bool split = browse && !category && settings->bools.load_core_categories
+         && string_is_equal(menu_driver_ident(), "ozone");
+   bool categories = browse && !category && settings->bools.load_core_categories && !split;
    bool systems;
    unsigned count               = 0;
    const char *path             = info->path;
@@ -9301,11 +9348,11 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       {
          core_info_find(path, &core);
          if ((categories || category) && !menu_core_categories(info->list,
-                  core ? core->categories : NULL, false, category, search))
+                  core ? core->categories : NULL, false, category, search, 0))
             continue;
          if (systems && core && !menu_core_categories(info->list,
                   string_is_empty(core->databases) ? core->systemname : core->databases,
-                  true, system_name, search))
+                  true, system_name, search, 0))
             continue;
       }
       else if (category || categories)
@@ -9337,15 +9384,18 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
 
    free(cores.rows);
    count = (unsigned)info->list->size;
-   if (count)
+   if (count || (split && !search))
    {
-      menu_rows_sort_on_alt(info->list);
+      if (count)
+         menu_rows_sort_on_alt(info->list);
       if (browse && !categories && (!systems || system_name))
       {
-         menu_entries_prepend(info->list, msg_hash_to_str(category
+         menu_entries_prepend(info->list, msg_hash_to_str(category || split
                   ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
                   : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
-               "", MSG_UNKNOWN, category ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW, 0, 0);
+               "", MSG_UNKNOWN, (category || split) ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW, 0, 0);
+         if (split)
+            menu_core_sidebar_build(info->list);
          count = (unsigned)info->list->size;
       }
    }
@@ -20493,7 +20543,7 @@ static bool menu_displaylist_ctl_internal(
                const char *system_name          = NULL;
                bool browse                      = !category && menu_grid_supported();
                bool systems;
-               bool categories;
+               bool categories, split;
                char content_ext[32];
                size_t content_ext_len           = 0;
 
@@ -20530,12 +20580,18 @@ static bool menu_displaylist_ctl_internal(
                   category    = parent->path;
                }
                systems    = category && string_is_equal_noncase(category, "Emulator");
-               categories = browse && settings->bools.core_updater_categories;
+               split = browse && settings->bools.core_updater_categories
+                     && string_is_equal(menu_driver_ident(), "ozone");
+               categories = browse && settings->bools.core_updater_categories && !split;
                if (core_list)
                {
                   size_t list_size  = core_updater_list_size(core_list);
                   size_t i;
 
+#ifdef HAVE_OZONE
+                  if (split)
+                     menu_core_sidebar_begin();
+#endif
                   /* The cache can be replaced while these rows are visible.
                    * Keep filenames and display names in the menu's store. */
                   if (list_size)
@@ -20557,11 +20613,11 @@ static bool menu_displaylist_ctl_internal(
                            continue;
 
                         if ((categories || category) &&
-                              !menu_core_categories(info->list, entry->categories, false, category, search_terms))
+                              !menu_core_categories(info->list, entry->categories, false, category, search_terms, 0))
                            continue;
                         if (systems &&
                               !menu_core_categories(info->list, string_is_empty(entry->databases)
-                                    ? entry->system_name : entry->databases, true, system_name, search_terms))
+                                    ? entry->system_name : entry->databases, true, system_name, search_terms, 0))
                            continue;
 
                         if (search_terms)
@@ -20601,10 +20657,10 @@ static bool menu_displaylist_ctl_internal(
                         if (!count && (category || browse))
                         {
                            if (menu_entries_append(info->list,
-                                 msg_hash_to_str(category
+                                 msg_hash_to_str(category || split
                                        ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
                                        : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
-                                 "", MSG_UNKNOWN, category
+                                 "", MSG_UNKNOWN, (category || split)
                                        ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW,
                                  0, 0, NULL))
                               count++;
@@ -20618,10 +20674,16 @@ static bool menu_displaylist_ctl_internal(
                         {
                            menu_rows_set_alt_at_offset(
                                  info->list, count, entry->display_name);
+#ifdef HAVE_OZONE
+                           if (split)
+                              menu_core_sidebar_index(count, entry->categories,
+                                    string_is_empty(entry->databases) ? entry->system_name : entry->databases);
+#endif
                            count++;
                         }
                      }
                   }
+
                   if (categories || (systems && !system_name))
                   {
                      menu_rows_sort_on_alt(info->list);

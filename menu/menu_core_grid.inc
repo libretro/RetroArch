@@ -1,4 +1,113 @@
 /* Category tiles share the menu's selection, stack and search terms. */
+/* Group indices are one-based. Zero displays all native rows including
+ * Load Core actions. Keep the menu selection in native coordinates. */
+struct core_group
+{
+   char name[256], label[256];
+   size_t *indices;
+   size_t count, capacity;
+   bool system;
+};
+
+static struct
+{
+   struct core_group *groups;
+   size_t count, active, focus, top;
+   bool focused;
+} core_sidebar;
+
+static void core_sidebar_clear(void)
+{
+   size_t i;
+   for (i = 0; i < core_sidebar.count; i++)
+      free(core_sidebar.groups[i].indices);
+   free(core_sidebar.groups);
+   memset(&core_sidebar, 0, sizeof(core_sidebar));
+}
+
+#ifdef HAVE_OZONE
+void menu_core_sidebar_begin(void)
+{
+   core_sidebar_clear();
+   menu_driver_state.selection_ptr = 0;
+   core_grid.first[2] = 1;
+   core_grid.scroll_offset = 0;
+}
+
+void menu_core_sidebar_add(const char *name, const char *label, bool system, size_t index)
+{
+   size_t i;
+   struct core_group *group;
+   for (i = 0; i < core_sidebar.count; i++)
+   {
+      int order;
+      group = &core_sidebar.groups[i];
+      order = (int)group->system - (int)system;
+      if (!order)
+         order = strcasecmp(group->name, name);
+      if (order >= 0)
+         break;
+   }
+   if (i == core_sidebar.count || core_sidebar.groups[i].system != system
+         || !string_is_equal_noncase(core_sidebar.groups[i].name, name))
+   {
+      struct core_group *groups = (struct core_group*)realloc(core_sidebar.groups,
+            (core_sidebar.count + 1) * sizeof(*groups));
+      if (!groups)
+         return;
+      core_sidebar.groups = groups;
+      group = &groups[i];
+      memmove(group + 1, group, (core_sidebar.count - i) * sizeof(*group));
+      core_sidebar.count++;
+      memset(group, 0, sizeof(*group));
+      strlcpy(group->name, name, sizeof(group->name));
+      strlcpy(group->label, label, sizeof(group->label));
+      group->system = system;
+   }
+   group = &core_sidebar.groups[i];
+   if (group->count && group->indices[group->count - 1] == index)
+      return;
+   if (group->count == group->capacity)
+   {
+      size_t capacity = group->capacity ? group->capacity * 2 : 4;
+      size_t *indices = (size_t*)realloc(group->indices, capacity * sizeof(size_t));
+      if (!indices)
+         return;
+      group->indices = indices;
+      group->capacity = capacity;
+   }
+   group->indices[group->count++] = index;
+}
+#endif
+
+static const char *core_sidebar_label(size_t id)
+{
+   return id ? core_sidebar.groups[id - 1].label
+         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL);
+}
+
+static size_t core_native_index(const struct core_group *group, size_t index)
+{
+   return group && index ? group->indices[index - 1] : index;
+}
+
+static size_t core_visible_index(const struct core_group *group, size_t index)
+{
+   size_t lo = 0, hi;
+   if (!group || !index)
+      return index;
+   hi = group->count;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (group->indices[mid] < index)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo < group->count ? lo + 1 : 0;
+}
+
 static void core_grid_reset(void)
 {
    unsigned i;
@@ -90,7 +199,7 @@ static void core_grid_scrollbar(struct core_grid_layout *g, size_t count)
    int total = (int)((count + g->columns - 1) / g->columns);
    int height;
    g->rail = 0;
-   if (total <= g->rows || !string_is_equal(menu_driver_ident(), "glui"))
+   if (total <= g->rows || (!g->split && !string_is_equal(menu_driver_ident(), "glui")))
       return;
    g->rail = MAX(2, MIN(g->bar / 6, g->width / 64));
    if (g->columns * g->pitch > g->width - 3 * g->rail)
@@ -102,7 +211,7 @@ static void core_grid_scrollbar(struct core_grid_layout *g, size_t count)
 }
 
 static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
-      size_t selection, const menu_rows_t *rows)
+      size_t selection, const menu_rows_t *rows, size_t count)
 {
    int area, target;
    size_t cols, last, row;
@@ -116,7 +225,21 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    g->width   = VIDEO_SCALE_W(dims);
    g->height  = VIDEO_SCALE_H(dims);
    g->bar     = MAX(12, g->height / 16);
+   g->split = list && !core_grid_category() && string_is_equal(menu_driver_ident(), "ozone");
+   g->portrait = g->split && g->height > g->width;
+
    area       = MAX(1, g->height - 3 * g->bar);
+   g->sidebar = !g->split ? 0 : g->portrait ? g->width
+         : MIN(g->width / 3, MAX(g->width / 5, g->height * 2 / 5));
+   g->step = MAX(1, area / (g->portrait ? 10 : 9));
+   g->slots = area / g->step;
+   if (g->split)
+   {
+      if (core_sidebar.focus < core_sidebar.top)
+         core_sidebar.top = core_sidebar.focus;
+      if (core_sidebar.focus >= core_sidebar.top + g->slots)
+         core_sidebar.top = core_sidebar.focus + 1 - g->slots;
+   }
    if (list)
    {
       /* Row zero is the Back button in the header. */
@@ -124,14 +247,19 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       g->pitch   = MIN(MAX(48, (int)(area / (6.0f + zoom))),
             MIN(area, MAX(40, g->width / 4)));
       g->rows    = MIN(8, area / g->pitch);
-      core_grid_scrollbar(g, rows->size - 1);
-      g->left    = g->width / 32;
+      if (g->split)
+      {
+         g->pitch = MAX(1, (int)(area / ((g->portrait ? 8.0f : 6.0f) + zoom)));
+         g->rows = MAX(1, (area + 1) / g->pitch);
+      }
+      core_grid_scrollbar(g, count - 1);
+      g->left    = g->split ? g->width / 64 : g->width / 32;
       g->top     = 2 * g->bar;
       *first     = MAX((size_t)1, MIN(*first, selection));
       if (selection >= *first + g->rows)
          *first = selection + 1 - g->rows;
-      if (*first + g->rows > rows->size)
-         *first = rows->size > (size_t)g->rows ? rows->size - g->rows : 1;
+      if (*first + g->rows > count)
+         *first = count > (size_t)g->rows ? count - g->rows : 1;
       g->first = *first;
       return;
    }
@@ -240,7 +368,7 @@ static size_t core_grid_hit(const struct core_grid_layout *g, bool list,
 {
    int dy = y - g->top;
    size_t first = g->first;
-   if (x < g->left || x >= g->width - 3 * g->rail
+   if (x < g->left + (g->portrait ? 0 : g->sidebar) || x >= g->width - 3 * g->rail
          || x >= (list ? g->width - g->left : g->left + g->columns * g->pitch)
          || dy < 0 || dy >= g->rows * g->pitch)
       return SIZE_MAX;
@@ -290,6 +418,28 @@ static int core_grid_zoom_hover(const struct core_grid_layout *g)
          VIDEO_POS_Y(core_grid.pointer));
 }
 
+static const struct core_group *core_active_group(bool list, size_t count)
+{
+   if (list && core_sidebar.active && !core_grid_category())
+   {
+      const struct core_group *group = &core_sidebar.groups[core_sidebar.active - 1];
+      if (group->count && group->indices[group->count - 1] < count)
+         return group;
+   }
+   return NULL;
+}
+
+static void core_sidebar_select(struct menu_state *st)
+{
+   const menu_rows_t *rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   core_sidebar.active = core_sidebar.focus;
+   core_sidebar.focused = false;
+   core_grid.first[2] = 1;
+   core_grid.scroll_offset = 0;
+   st->selection_ptr = rows->size > 1
+         ? core_native_index(core_active_group(true, rows->size), 1) : 0;
+}
+
 static enum menu_action core_grid_input(struct menu_state *st,
       enum menu_action action, unsigned dims)
 {
@@ -327,21 +477,23 @@ static enum menu_action core_grid_input(struct menu_state *st,
             ? core_grid.pointer : hw->pos;
       int x = VIDEO_POS_X(pos);
       int y = VIDEO_POS_Y(pos);
+      const struct core_group *group = core_active_group(list, rows->size);
+      size_t count = group ? group->count + 1 : rows->size;
       bool hover = st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != core_grid.pointer && action == MENU_ACTION_NOOP;
       bool wheel_up = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_UP);
       bool wheel_down = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_DOWN);
       /* The generic input path can derive OK from the previous pointer
        * poll. Only a completed grid tap may activate a pointer selection. */
-      if (core_grid.pressed && action == MENU_ACTION_OK)
+      if ((core_grid.pressed || (pressed && list && !core_grid_category())) && action == MENU_ACTION_OK)
          action = MENU_ACTION_NOOP;
-      index = MIN(st->selection_ptr, rows->size - 1);
+      index = core_visible_index(group, MIN(st->selection_ptr, rows->size - 1));
 #ifdef HAVE_HOME_PLACEMENT
       if (string_is_equal(menu_driver_ident(), "ozone"))
          core_grid.zoom_target = core_grid_level(list);
 #endif
       core_grid_update_zoom();
-      core_grid_layout_init(&g, dims, index, rows);
+      core_grid_layout_init(&g, dims, index, rows, count);
       core_grid_scroll_tick(&g, pressed);
       cols = g.columns;
       core_grid.pointer = hw->pos;
@@ -353,7 +505,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
          core_grid.press_x = x;
          core_grid.press_y = y;
          core_grid.dragged = false;
-         core_grid.scrolling = g.rail && x >= g.width - 3 * g.rail
+         core_grid.scrolling = g.rail && !(g.portrait && core_sidebar.focused)
+               && x >= g.width - 3 * g.rail
                && x < g.width && y >= g.top && y < g.top + g.rows * g.pitch;
          if (core_grid.scrolling)
          {
@@ -376,8 +529,86 @@ static enum menu_action core_grid_input(struct menu_state *st,
          if (!(hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
             st->input_state.select_inhibit = false;
       }
-      /* Capture the track until release, even outside the zoom bar.
-       * Touch drivers may clear their coordinates on the release frame. */
+      /* A sidebar drag owns the contact through release. */
+      if (g.split && !core_grid.sliding && !core_grid.scrolling)
+      {
+         bool open = !g.portrait || core_sidebar.focused;
+         bool inside = open && x < g.sidebar && y >= g.top && y < g.top + g.step * g.slots;
+         bool capture = open && (pressed || core_grid.pressed)
+               && core_grid.press_x < g.sidebar && core_grid.press_y >= g.top
+               && core_grid.press_y < g.top + g.step * g.slots;
+         bool release = !pressed && core_grid.pressed && !core_grid.dragged;
+         size_t hit = inside ? core_sidebar.top + (y - g.top) / g.step : SIZE_MAX;
+         if (release && g.portrait && y < g.bar && core_grid.press_y < g.bar
+               && core_grid.press_x >= g.width / 8 && core_grid.press_x < g.width / 2
+               && x >= g.width / 8 && x < g.width / 2)
+         {
+            core_sidebar.focused = !core_sidebar.focused;
+            core_sidebar.focus = core_sidebar.active;
+            core_grid.pressed = false;
+            return MENU_ACTION_NOOP;
+         }
+         if ((inside && (wheel_up || wheel_down)) || capture)
+         {
+            int delta = wheel_down ? 1 : wheel_up ? -1 : 0;
+            if (capture && abs(y - core_grid.press_y) >= g.step)
+            {
+               delta = (core_grid.press_y - y) / g.step;
+               core_grid.press_y -= delta * g.step;
+            }
+            if (delta)
+            {
+               int limit = MAX(0, (int)core_sidebar.count + 1 - g.slots);
+               core_sidebar.top = MAX(0, MIN(limit, (int)core_sidebar.top + delta));
+               core_sidebar.focus = MAX(core_sidebar.top,
+                     MIN(core_sidebar.focus, core_sidebar.top + g.slots - 1));
+               core_grid.dragged = true;
+            }
+            else if (release && hit <= core_sidebar.count
+                  && abs(y - core_grid.press_y) < g.step / 2)
+            {
+               core_sidebar.focus = hit;
+               core_sidebar_select(st);
+            }
+            core_grid.pressed = pressed;
+            if (!pressed)
+               core_grid.dragged = false;
+            return MENU_ACTION_NOOP;
+         }
+         if (hover && hit <= core_sidebar.count)
+         {
+            core_sidebar.focus = hit;
+            core_sidebar.focused = true;
+         }
+         if (!g.portrait && (hover || pressed) && x >= g.sidebar && y >= g.top)
+            core_sidebar.focused = false;
+         if (!core_sidebar.focused && action == MENU_ACTION_LEFT)
+         {
+            core_sidebar.focused = true;
+            core_sidebar.focus = core_sidebar.active;
+            return MENU_ACTION_NOOP;
+         }
+         if (core_sidebar.focused && (action == MENU_ACTION_OK
+               || action == MENU_ACTION_RIGHT || action == MENU_ACTION_LEFT
+               || action == MENU_ACTION_CANCEL || action == MENU_ACTION_UP
+               || action == MENU_ACTION_DOWN || scroll))
+         {
+            if (action == MENU_ACTION_OK)
+               core_sidebar_select(st);
+            else if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_CANCEL)
+               core_sidebar.focused = false;
+            else if (action == MENU_ACTION_UP || action == MENU_ACTION_SCROLL_UP)
+            {
+               size_t step = scroll ? g.slots : 1;
+               core_sidebar.focus = core_sidebar.focus > step ? core_sidebar.focus - step : 0;
+            }
+            else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_SCROLL_DOWN)
+               core_sidebar.focus = MIN(core_sidebar.count, core_sidebar.focus + (scroll ? g.slots : 1));
+
+            return MENU_ACTION_NOOP;
+         }
+      }
+      /* Keep the scroll or zoom track captured through release. */
       if (core_grid.scrolling)
       {
          if (pressed)
@@ -385,7 +616,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
             int dy = y - g.top - core_grid.grip_offset;
             float row = (float)MAX(0, MIN(dy, g.travel)) * g.limit / g.travel;
             int target = (int)roundf(row);
-            index = core_grid_scroll_to(&g, rows->size, index, list,
+            index = core_grid_scroll_to(&g, count, index, list,
                   (list ? 1 : 0) + target * cols);
             core_grid.scroll_offset = core_grid_can_clip() ? row - target : 0;
          }
@@ -417,21 +648,31 @@ static enum menu_action core_grid_input(struct menu_state *st,
             core_grid.dragged = true;
          if (wheel_up != wheel_down && action == MENU_ACTION_NOOP)
          {
-            if (wheel_down ? g.first + cols * g.rows < rows->size
+            if (wheel_down ? g.first + cols * g.rows < count
                            : g.first > (list ? 1u : 0u))
             {
                size_t first = wheel_down ? g.first + cols : g.first - cols;
                if (g.rail && core_grid_can_clip())
                   core_grid.scroll_offset += wheel_down ? -1.0f : 1.0f;
-               index = core_grid_scroll_to(&g, rows->size, index, list, first);
+               index = core_grid_scroll_to(&g, count, index, list, first);
             }
             hover = true;
          }
       }
       else if (pressed && abs(y - core_grid.press_y) >= g.pitch / 2 + 1)
       {
-         action = y < core_grid.press_y ? MENU_ACTION_DOWN : MENU_ACTION_UP;
-         core_grid.press_y = y;
+         if (g.split && core_grid.press_y >= g.top)
+         {
+            int delta = (core_grid.press_y - y) / g.pitch;
+            int first = MAX(1, MIN((int)count - g.rows, (int)g.first + delta));
+            index = core_grid_scroll_to(&g, count, index, list, first);
+            core_grid.press_y -= delta * g.pitch;
+         }
+         else
+         {
+            action = y < core_grid.press_y ? MENU_ACTION_DOWN : MENU_ACTION_UP;
+            core_grid.press_y = y;
+         }
          core_grid.dragged = true;
       }
       if (scroll && !toggle)
@@ -440,7 +681,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
          if (action == MENU_ACTION_SCROLL_UP)
             index = index > page ? index - page : 0;
          else
-            index = MIN(index + page, rows->size - 1);
+            index = MIN(index + page, count - 1);
          action = MENU_ACTION_NOOP;
       }
       if (!pressed && (hover || core_grid.pressed) && !core_grid.dragged)
@@ -479,7 +720,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
          else
          {
             size_t hit = core_grid_hit(&g, list, x, y, tap);
-            if ((tap || hover) && hit < rows->size)
+            if ((tap || hover) && hit < count)
             {
                index = hit;
                if (tap)
@@ -514,6 +755,11 @@ static enum menu_action core_grid_input(struct menu_state *st,
 #endif
       if (action != MENU_ACTION_NOOP || toggle)
          core_grid.scroll_offset = 0;
+      if (g.portrait && core_sidebar.focused && action == MENU_ACTION_CANCEL)
+      {
+         core_sidebar.focused = false;
+         return MENU_ACTION_NOOP;
+      }
       switch (action)
       {
          case MENU_ACTION_LEFT:
@@ -521,22 +767,22 @@ static enum menu_action core_grid_input(struct menu_state *st,
                index--;
             break;
          case MENU_ACTION_RIGHT:
-            if (index + 1 < rows->size)
+            if (!g.split && index + 1 < count)
                index++;
             break;
          case MENU_ACTION_UP:
-            if (index >= cols)
+            if (index >= cols && (!g.split || index > 1))
                index -= cols;
             break;
          case MENU_ACTION_DOWN:
-            index = MIN(index + cols, rows->size - 1);
+            index = MIN(index + cols, count - 1);
             break;
          case MENU_ACTION_START:
             core_grid_set_zoom(list, core_grid.zoom_target <= -1.0f
                   ? 2.0f : MAX(-1.0f, core_grid.zoom_target - 1.0f));
             break;
          default:
-            st->selection_ptr = index;
+            st->selection_ptr = core_native_index(group, index);
             if (!toggle)
             {
                core_grid.closing = action == MENU_ACTION_OK || action == MENU_ACTION_CANCEL;
@@ -544,7 +790,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
             }
             break;
       }
-      st->selection_ptr = index;
+      st->selection_ptr = core_native_index(group, index);
       action = MENU_ACTION_NOOP;
    }
    if (toggle && (!grid || !core_grid_category()))
@@ -658,7 +904,9 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
       int measured;
       if (!font || font->metrics.height <= 0)
          return;
-      scale = MIN(1.0f, height * 0.88f / font->metrics.height);
+      scale = MIN(VIDEO_SCALE_H(dims) > VIDEO_SCALE_W(dims)
+            && string_is_equal(menu_driver_ident(), "ozone") ? 2.6f : 1.0f,
+            height * 0.88f / font->metrics.height);
       len = strlen(str);
       measured = font_driver_get_message_width(font, str, len, scale);
 #ifdef HAVE_MATERIALUI
@@ -686,7 +934,8 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
 #endif
       /* Only core list rows are left aligned. Keep their type legible
        * and retain the trailing core identifier on multi-system names. */
-      if (measured > width && !centered && string_is_equal(menu_driver_ident(), "glui"))
+      if (measured > width && !centered && (string_is_equal(menu_driver_ident(), "glui")
+               || string_is_equal(menu_driver_ident(), "ozone")))
       {
          const char *suffix = kind == CORE_GRID_NAME && len && str[len - 1] == ')' ? strrchr(str, '(') : NULL;
          size_t tail = 0;
@@ -940,7 +1189,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    int luma;
    unsigned shift;
    struct core_grid_layout g;
-   size_t selection, i;
+   const struct core_group *group;
+   size_t selection, i, count;
    int bar, gap, side;
    bool generated = false;
    struct grid_gpu_ctx *clip = NULL;
@@ -967,13 +1217,24 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       surface |= ((15 * bg + accent) / 16) << shift;
    }
 
-   selection = MIN(menu_driver_state.selection_ptr, rows->size - 1);
-   core_grid_layout_init(&g, dims, selection, rows);
+   group = core_active_group(list, rows->size);
+   count = group ? group->count + 1 : rows->size;
+   selection = core_visible_index(group, MIN(menu_driver_state.selection_ptr, rows->size - 1));
+   core_grid_layout_init(&g, dims, selection, rows, count);
    bar = g.bar;
    gap = MAX(1, g.pitch / (material && !list ? 24 : 40));
    side = g.pitch - 2 * gap;
    rect(ctx, dims, 0, 0, g.width, g.height, background);
-   if (material)
+   if (g.portrait)
+   {
+      rect(ctx, dims, 0, 0, g.width / 8, bar, tile);
+      core_grid_fit_label(ctx, dims, label, g.width / 16, bar / 2, g.width / 9,
+            bar / 2, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
+            text_color, false, CORE_GRID_CENTER);
+      core_grid_fit_label(ctx, dims, label, g.width - bar / 2, bar / 2, bar,
+            bar / 2, "/", text_color, false, CORE_GRID_CENTER);
+   }
+   else if (material)
       core_grid_material_header(ctx, dims, palette, &g, label, tile,
             text_color, ink, list && !selection, !category,
             rows->list[0].type == FILE_TYPE_CORE_EMPTY);
@@ -1004,6 +1265,23 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
             g.width * 2 / 3, bar, category, ink, software, CORE_GRID_CENTER);
    }
+   else if (g.split)
+   {
+      int w = g.width;
+      const char *title = g.portrait ? (core_sidebar.active ? core_sidebar_label(core_sidebar.active)
+               : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES))
+            : msg_hash_to_str(core_grid_is_load() ? MENU_ENUM_LABEL_VALUE_CORE_LIST
+               : MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST);
+      core_grid_fit_label(ctx, dims, label, w * 5 / 16, bar / 2,
+            w / 3, bar * 2 / 3, title, ink, false, CORE_GRID_CENTER);
+      if (g.portrait)
+         core_grid_fit_label(ctx, dims, label, w / 2, bar / 2, w / 16,
+               bar / 2, core_sidebar.focused ? "^" : "v", ink, false, CORE_GRID_CENTER);
+      core_grid_fit_label(ctx, dims, label, w * 11 / 16, bar / 2,
+            w / 4, bar * 2 / 3, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL),
+            text_color, false, CORE_GRID_CENTER);
+      rect(ctx, dims, w / 8, bar - 2, w * 3 / 8, 2, ink);
+   }
    else if (!material)
    {
       if (g.width >= 360)
@@ -1031,20 +1309,73 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             rect(ctx, dims, x - size / 2, y - size / 2, size, size, ink);
             color = background;
          }
-         label(ctx, dims, x, y, bar, i ? "+" : "-", color);
+         if (g.portrait)
+            core_grid_fit_label(ctx, dims, label, x, y, g.width / 10, bar,
+                  i ? "+" : "-", color, false, CORE_GRID_CENTER);
+         else
+            label(ctx, dims, x, y, bar, i ? "+" : "-", color);
       }
-      rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, text_color);
+      rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5,
+            g.split ? MAX(2, bar / 14) : 1, text_color);
       rect(ctx, dims, core_grid_thumb(g.width) - bar / 8,
             bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
    }
 
-   if (material && g.rail)
+   if (g.split && (!g.portrait || core_sidebar.focused))
+   {
+      int pad = MAX(2, g.step / 6);
+      int size = MIN(g.step * 3 / 5, g.sidebar / 6);
+      int w = g.sidebar - 4 * pad - size;
+      int height = g.step * g.slots;
+      for (i = 0; i < (size_t)g.slots && core_sidebar.top + i <= core_sidebar.count; i++)
+      {
+         size_t id = core_sidebar.top + i;
+         int y = g.top + (int)i * g.step;
+         bool focus = core_sidebar.focused && core_sidebar.focus == id;
+         const struct core_group *item = id ? &core_sidebar.groups[id - 1] : NULL;
+         unsigned platform = !item ? MENU_PLATFORM_F_MULTI
+               : item->system ? menu_system_platform(item->name) : core_grid_category_icon(item->name);
+         if (focus || id == core_sidebar.active)
+            rect(ctx, dims, 0, y, g.sidebar - pad, g.step, focus ? tile : surface);
+         if (id == core_sidebar.active)
+            rect(ctx, dims, 0, y, MAX(2, pad / 3), g.step, ink);
+         core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[32 + id % 16],
+               platform ? platform : MENU_PLATFORM_F_PAD, pad, y + (g.step - size) / 2,
+               size, id == core_sidebar.active ? ink : text_color, false, &generated);
+         core_grid_fit_label(ctx, dims, label, 2 * pad + size + w / 2, y + g.step / 2, w,
+               g.step / 2, core_sidebar_label(id), focus || id == core_sidebar.active
+               ? ink : text_color, false, CORE_GRID_DETAIL);
+      }
+      rect(ctx, dims, g.sidebar - pad, g.top, 2, height, tile);
+      if (core_sidebar.count + 1 > (size_t)g.slots)
+      {
+         int grip = MAX(pad, height * g.slots / (int)(core_sidebar.count + 1));
+         int offset = (int)core_sidebar.top * (height - grip)
+               / ((int)core_sidebar.count + 1 - g.slots);
+         rect(ctx, dims, g.sidebar - pad, g.top + offset, 2, grip, ink);
+      }
+      if (g.portrait)
+      {
+         core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2,
+               g.width - 8, bar, core_sidebar_label(core_sidebar.focus), ink, false, CORE_GRID_CENTER);
+         return true;
+      }
+   }
+   if ((material || g.split) && g.rail)
    {
       int x = g.width - 2 * g.rail;
       int height = g.rows * g.pitch;
-      core_grid_round(ctx, dims, palette, x, g.top, g.rail, height, g.rail, tile);
-      core_grid_round(ctx, dims, palette, x, core_grid_grip_y(&g, list),
-            g.rail, g.grip, g.rail, ink);
+      if (g.split)
+      {
+         rect(ctx, dims, x, g.top, g.rail, height, tile);
+         rect(ctx, dims, x, core_grid_grip_y(&g, list), g.rail, g.grip, ink);
+      }
+      else
+      {
+         core_grid_round(ctx, dims, palette, x, g.top, g.rail, height, g.rail, tile);
+         core_grid_round(ctx, dims, palette, x, core_grid_grip_y(&g, list),
+               g.rail, g.grip, g.rail, ink);
+      }
       if (core_grid.scroll_offset != 0 && core_grid_can_clip())
       {
          int pixels = (int)roundf(core_grid_position(&g, list) * g.pitch);
@@ -1052,7 +1383,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          {
             size_t hit = core_grid_hit(&g, list, VIDEO_POS_X(core_grid.pointer),
                   VIDEO_POS_Y(core_grid.pointer), true);
-            if (hit < rows->size)
+            if (hit < count)
                selection = hit;
          }
          clip = (struct grid_gpu_ctx*)ctx;
@@ -1064,9 +1395,9 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             g.rows++;
       }
    }
-   for (i = 0; i < (size_t)(g.columns * g.rows) && g.first + i < rows->size; i++)
+   for (i = 0; i < (size_t)(g.columns * g.rows) && g.first + i < count; i++)
    {
-      size_t index = g.first + i;
+      size_t index = core_native_index(group, g.first + i);
       const char *name = rows->list[index].path;
       const char *short_name = rows->list[index].alt ? rows->list[index].alt : name;
       unsigned id = list ? menu_core_art_platform(short_name)
@@ -1077,6 +1408,12 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       int icon = material && !list ? side / 2 : side * 3 / 5;
       bool wrap = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8;
       int width = list ? g.width - 2 * x : side;
+      if (g.split)
+      {
+         int inset = g.portrait ? 0 : g.sidebar;
+         x += inset;
+         width -= inset + 3 * g.rail;
+      }
 #ifdef HAVE_HOME_PLACEMENT
       if (style == MENU_GRID_OZONE)
       {
@@ -1099,17 +1436,18 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       }
       else
       {
-         if (index == selection)
+         if (g.first + i == selection && !(g.split && core_sidebar.focused))
             rect(ctx, dims, x - gap, y - gap, width + gap * 2, g.pitch, ink);
          rect(ctx, dims, x, y, width, side, tile);
       }
       if (list)
       {
-         core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[index % ARRAY_SIZE(core_grid.icons)],
+         core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[g.split
+               ? (g.first + i) % 32 : index % ARRAY_SIZE(core_grid.icons)],
                id ? id : MENU_PLATFORM_F_PAD, x + (side - icon) / 2,
                y + (side - icon) / 2, icon, ink, software, &generated);
          core_grid_list_row(ctx, dims, rect, label, index, short_name,
-               g.width / 2, y, width, side, text_color, ink, software,
+               x + width / 2, y, width, side, text_color, ink, software,
                software ? 0 : palette->check, material ? palette : NULL);
          continue;
       }
@@ -1129,9 +1467,11 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
                material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, CORE_GRID_CENTER);
    }
+   selection = core_native_index(group, selection);
    if (clip)
       clip->disp->dispctx->scissor_end(clip->userdata, dims);
    core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2, g.width - 8, bar,
+         g.split && core_sidebar.focused ? core_sidebar_label(core_sidebar.focus) :
          list && rows->list[selection].alt ? rows->list[selection].alt
                : rows->list[selection].path, text_color, software,
          material && list ? CORE_GRID_TITLE : CORE_GRID_CENTER);

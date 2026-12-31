@@ -1866,6 +1866,10 @@ void menu_picker_drop_begin(void);
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
 bool menu_grid_supported(void);
+#ifdef HAVE_OZONE
+void menu_core_sidebar_begin(void);
+void menu_core_sidebar_add(const char *name, const char *label, bool system, size_t index);
+#endif
 bool menu_volume_preview(video_frame_info_t *frame);
 #ifdef HAVE_OVERLAY
 bool menu_widget_placement_preview(video_frame_info_t *frame);

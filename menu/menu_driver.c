@@ -450,6 +450,8 @@ struct core_grid_layout
 {
    int width, height, bar, columns, rows, pitch, left, top;
    int rail, grip, travel, limit;
+   int sidebar, step, slots;
+   bool split, portrait;
    size_t first;
 };
 
@@ -16618,6 +16620,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          menu_tiles_reset();
 #ifdef HAVE_CORE_GRID
          core_grid_reset();
+         core_sidebar_clear();
 #endif
          if (     menu_st->driver_ctx
                && menu_st->driver_ctx->context_destroy)
