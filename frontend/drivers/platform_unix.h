@@ -334,6 +334,7 @@ struct android_app
    jmethodID lookupInputDeviceName;
    jmethodID keyboardIdsDiffer;
    jmethodID getInputDeviceHardwareIds;
+   jmethodID getGamepadProfiles;
    jmethodID getGamepadLayout;
    jmethodID readClipboardText;
    jmethodID readClipboardFile;

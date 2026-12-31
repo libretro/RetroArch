@@ -1074,6 +1074,48 @@ static bool input_autoconfigure_scan_config_files_external(
    return true;
 }
 
+#ifdef ANDROID
+static void input_autoconfigure_visit_gamepad(void *userdata,
+      char *record, size_t size)
+{
+   autoconfig_handle_t *handle = (autoconfig_handle_t*)userdata;
+   char *sep = (char*)memchr(record, '\0', size);
+   config_file_t *config;
+   unsigned affinity;
+   if (!sep || sep == record || sep + 1 >= record + size)
+      return;
+   if (!(config = config_file_new_from_string(sep + 1, record)))
+      return;
+   affinity = input_autoconfigure_get_config_file_affinity(handle, config,
+         handle->device_info.name, false, 0x3ff);
+   if (affinity > handle->scan_max_affinity)
+   {
+      if (handle->scan_best)
+         config_file_free(handle->scan_best);
+      handle->scan_best         = config;
+      handle->scan_max_affinity = affinity;
+   }
+   else
+      config_file_free(config);
+}
+
+static void input_autoconfigure_scan_gamepad_profiles(autoconfig_handle_t *handle)
+{
+   if (handle->autoconfig_file ||
+         !string_is_equal(handle->device_info.joypad_driver, "android"))
+      return;
+   android_input_gamepad_profiles(handle->device_info.name,
+         handle->device_info.vid, handle->device_info.pid,
+         input_autoconfigure_visit_gamepad, handle);
+   if (handle->scan_best)
+   {
+      input_autoconfigure_set_config_file(handle, handle->scan_best,
+            handle->scan_max_affinity % 10);
+      handle->scan_best = NULL;
+   }
+}
+#endif
+
 static bool input_autoconfigure_scan_config_files_internal(
       autoconfig_handle_t *autoconfig_handle, const char *match_name)
 {
@@ -1552,23 +1594,15 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
       return;
    }
 
-   /* Annoyingly, we have to scan all the autoconfig
-    * files (and in-built configs) in a single shot
-    * > Would prefer to scan one config per iteration
-    *   of the task, but this would render the gamepad
-    *   unusable for multiple frames after loading
-    *   content... */
-
-   /* Scan in order of preference:
-    * - External autoconfig files
-    * - Internal autoconfig definitions */
-   /* The external scan walks the profile directory a slice at a time;
-    * until it reports itself finished there is nothing else to do this
-    * tick.  Everything below runs once, on the tick that completes it. */
+   /* Finish the sliced external scan first. User profiles take
+    * precedence over packaged mappings and generic fallbacks. */
    if (!autoconfig_handle->scan_done)
    {
       if (!input_autoconfigure_scan_config_files_external(autoconfig_handle))
          return;
+#ifdef ANDROID
+      input_autoconfigure_scan_gamepad_profiles(autoconfig_handle);
+#endif
       autoconfig_handle->scan_done = 1;
    }
 

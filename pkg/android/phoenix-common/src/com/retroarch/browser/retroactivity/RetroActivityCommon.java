@@ -2411,6 +2411,11 @@ public class RetroActivityCommon extends NativeActivity
     return device.getName();
   }
 
+  public byte[][] getGamepadProfiles(byte[] name, int vendor, int product)
+  {
+    return GamepadProfiles.lookup(name, vendor, product);
+  }
+
   /** Only queried for the built-in Android Gamepad fallback. */
   @TargetApi(19)
   public int getGamepadLayout(int id)

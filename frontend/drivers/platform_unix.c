@@ -3802,6 +3802,8 @@ static void frontend_unix_init(void *data)
          "lookupInputDeviceName", "(I)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInputDeviceName, class,
          "getInputDeviceName", "(Landroid/view/InputDevice;)Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->getGamepadProfiles, class,
+         "getGamepadProfiles", "([BII)[[B");
    GET_METHOD_ID(env, android_app->getGamepadLayout, class,
          "getGamepadLayout", "(I)I");
    GET_METHOD_ID(env, android_app->getInputDeviceHardwareIds, class,
