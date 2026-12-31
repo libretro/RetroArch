@@ -13419,7 +13419,10 @@ static bool gfx_display_gl2_media_shader_draw(void *data, uintptr_t image,
          && (gl->flags & GL2_FLAG_HAVE_FBO))
    {
       struct gl_planar_sample sample;
-      if (gl_planar_sample_info(&gl->planar, (unsigned)image, &sample)
+      /* what has been converted already is there to read */
+      if (     gl_planar_pending(&gl->planar, (unsigned)image, NULL, NULL)
+            && gl_glsl_media_planar_pays(gl->shader_data, source_dims, dims)
+            && gl_planar_sample_info(&gl->planar, (unsigned)image, &sample)
             && gl_glsl_set_media_planar(gl->shader_data, &sample))
       {
          bool drawn = gl2_media_shader_draw(&gl->media_shader, gl, gl->shader,

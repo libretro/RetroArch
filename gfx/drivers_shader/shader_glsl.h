@@ -26,6 +26,11 @@ void gl_glsl_set_context_type(bool core_profile, unsigned major, unsigned minor)
  * bring what HDR pictures are drawn with. */
 void gl_glsl_set_viewer_hdr(bool enabled);
 
+/* Whether a movie of @source_dims shown at @dims is drawn faster from its
+ * planes than converted to RGB first: each read of it costs more then, so
+ * not where the preset has many or it is enlarged. */
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims);
+
 /* Select the preset's programs that read a movie's planes; NULL restores
  * its own and the texture bindings borrowed for the viewer draw. False
  * where there are none: they are compiled here, one a call at most, until

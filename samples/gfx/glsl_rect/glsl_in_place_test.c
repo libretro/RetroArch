@@ -1134,6 +1134,7 @@ int main(int argc,char **argv)
 #ifdef GLSL_PLANAR_ORACLE
    test_planar_dependencies();
    test_planar_steps();
+   test_planar_pays();
    {unsigned layout,linear,passes,lookups,original;for(original=0;original<2;original++)
     for(lookups=0;lookups<=2;lookups+=2)
     for(passes=1;passes<=3;passes++)

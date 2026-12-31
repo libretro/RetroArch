@@ -11,6 +11,174 @@ static int glsl_planar_order(const void *a,const void *b)
    const struct glsl_planar_edit *y=(const struct glsl_planar_edit*)b;
    return x->at<y->at?-1:x->at>y->at?1:0;
 }
+/* How often a fragment stage reads the frame, up to GLSL_PLANAR_READS_MAX:
+ * its reads and those of the functions and defines it uses, a loop's
+ * GLSL_PLANAR_LOOP times over. Both sides of an #if count. */
+#define GLSL_PLANAR_READS_MAX 255
+#define GLSL_PLANAR_LOOP      8
+
+/* A function or a define: its name and its tokens */
+struct glsl_planar_unit
+{
+   size_t name, len, first, end;
+   unsigned reads;
+   unsigned char state;    /* 1 being counted, 2 counted */
+};
+
+struct glsl_planar_count
+{
+   const struct glsl_rect_scan *s;
+   const char *const *frame;
+   unsigned num_frame;
+   struct glsl_planar_unit *unit;
+   size_t num;
+};
+
+static unsigned glsl_planar_unit_reads(struct glsl_planar_count *c, size_t u)
+{
+   static const char *const reads[] = { "texture2D", "texture" };
+   const struct glsl_rect_scan *s   = c->s;
+   struct glsl_planar_unit *unit    = &c->unit[u];
+   unsigned region                  = s->tok[unit->first].region;
+   size_t i, k, loop_end            = 0;
+   unsigned total                   = 0;
+   if (unit->state)
+      return unit->state == 2 ? unit->reads : 0;
+   unit->state = 1;
+   for (i = unit->first; i < unit->end && total < GLSL_PLANAR_READS_MAX; i++)
+   {
+      const struct glsl_rect_token *t = &s->tok[i];
+      unsigned here                   = 0;
+      if (     t->type != GLSL_RECT_TOK_IDENT || t->region != region
+            || t->alias_body || (t->flags & GLSL_RECT_FLAG_SKIP))
+         continue;
+      if (     glsl_rect_span_is(s->src, t->start, t->len, "for")
+            || glsl_rect_span_is(s->src, t->start, t->len, "while")
+            || glsl_rect_span_is(s->src, t->start, t->len, "do"))
+      {
+         k = i + 1;
+         if (k < unit->end && glsl_rect_tok_is(s, k, "("))
+            k = glsl_rect_match(s, k, '(', ')') + 1;
+         if (k < unit->end && glsl_rect_tok_is(s, k, "{"))
+            k = glsl_rect_match(s, k, '{', '}');
+         else
+            while (k < unit->end && !glsl_rect_tok_is(s, k, ";"))
+               k++;
+         if (k > loop_end)
+            loop_end = k;
+         continue;
+      }
+      if (     (t->flags & GLSL_RECT_FLAG_FRAME)
+            || glsl_rect_resolves_to(s, t->start, t->len, c->frame,
+               c->num_frame, 0) == 1)
+         here = i >= 2 && glsl_rect_tok_is(s, i - 1, "(")
+            && glsl_rect_resolves_to(s, s->tok[i - 2].start,
+                  s->tok[i - 2].len, reads, 2, 0) == 1;
+      else
+         for (k = 0; k < c->num; k++)
+            if (     c->unit[k].len == t->len
+                  && !memcmp(s->src + c->unit[k].name, s->src + t->start,
+                     t->len))
+            {
+               unsigned r = glsl_planar_unit_reads(c, k);
+               if (r > here)
+                  here = r;
+            }
+      total += i < loop_end ? here * GLSL_PLANAR_LOOP : here;
+   }
+   unit->reads = total < GLSL_PLANAR_READS_MAX ? total : GLSL_PLANAR_READS_MAX;
+   unit->state = 2;
+   return unit->reads;
+}
+
+static unsigned glsl_planar_reads(const char *src, const char *const *frame,
+      unsigned num_frame)
+{
+   struct glsl_rect_scan s;
+   struct glsl_planar_count c;
+   size_t i, k, len;
+   unsigned most = GLSL_PLANAR_READS_MAX;
+   char *buf     = NULL;
+   if (!src || !(buf = (char*)malloc((len = strlen(src)) + 1)))
+      return most;
+   memcpy(buf, src, len + 1);
+   glsl_rect_blank_comments(buf);
+   memset(&s, 0, sizeof(s));
+   memset(&c, 0, sizeof(c));
+   s.src = buf;
+   glsl_rect_scan_source(&s);
+   if (!s.failed)
+      glsl_rect_frame_params(&s, frame, num_frame);
+   if (     s.failed || !s.num_tok
+         || !(c.unit = (struct glsl_planar_unit*)calloc(s.num_tok,
+               sizeof(*c.unit))))
+      goto done;
+   c.s         = &s;
+   c.frame     = frame;
+   c.num_frame = num_frame;
+   for (i = 0; i < s.num_tok; i++)
+   {
+      struct glsl_planar_unit *unit = &c.unit[c.num];
+      if (s.tok[i].region)
+      {
+         /* the body of a define, whose name is before it */
+         size_t at = s.tok[i].start;
+         if (i && s.tok[i - 1].region == s.tok[i].region)
+            continue;
+         while (at && buf[at] != '#')
+            at--;
+         at++;
+         while (buf[at] == ' ' || buf[at] == '\t')
+            at++;
+         at += sizeof("define") - 1;
+         while (buf[at] == ' ' || buf[at] == '\t')
+            at++;
+         unit->name = at;
+         while (glsl_rect_is_ident(buf[at]))
+            at++;
+         unit->len   = at - unit->name;
+         unit->first = i;
+         for (k = i; k < s.num_tok && s.tok[k].region == s.tok[i].region; k++);
+         unit->end   = k;
+         c.num++;
+      }
+      else if (!s.tok[i].brace && i && glsl_rect_tok_is(&s, i, "{")
+            && !s.tok[i - 1].region && glsl_rect_tok_is(&s, i - 1, ")"))
+      {
+         int depth = 1;
+         for (k = i - 1; k && depth; )
+         {
+            k--;
+            if (glsl_rect_tok_is(&s, k, ")"))
+               depth++;
+            else if (glsl_rect_tok_is(&s, k, "("))
+               depth--;
+         }
+         if (!k)
+            continue;
+         unit->name  = s.tok[k - 1].start;
+         unit->len   = s.tok[k - 1].len;
+         unit->first = i;
+         unit->end   = glsl_rect_match(&s, i, '{', '}');
+         c.num++;
+      }
+   }
+   /* a file has the vertex stage's too */
+   for (i = 0, k = 0; i < c.num; i++)
+      if (glsl_rect_span_is(buf, c.unit[i].name, c.unit[i].len, "main"))
+      {
+         unsigned r = glsl_planar_unit_reads(&c, i);
+         if (!k++ || r > most)
+            most = r;
+      }
+done:
+   free(c.unit);
+   free(s.tok);
+   free(s.alias);
+   free(buf);
+   return most;
+}
+
 static char *glsl_planar_rewrite(const char *src,const char *const *frame,
       unsigned num_frame,bool *changed)
 {

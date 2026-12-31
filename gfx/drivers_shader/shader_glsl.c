@@ -255,6 +255,8 @@ typedef struct glsl_shader_data
 #ifdef HAVE_GL_PLANAR
    struct glsl_planar_state *planar;
    bool planar_tried;
+   bool planar_counted;
+   uint8_t planar_reads[GFX_MAX_SHADERS]; /* of the movie, by each pass */
    bool planar_active;
 #endif
    /* Compiling something that may fail, with the copy to fall back on */
@@ -394,6 +396,8 @@ static bool glsl_viewer_hdr;
 #define GLSL_MEDIA_PLANES 2
 /* What was drawn since the last preset was loaded */
 static unsigned glsl_media_used;
+/* A movie last drawn from its planes: its size and the size shown at */
+static unsigned glsl_media_dims[2];
 static unsigned glsl_major;
 static unsigned glsl_minor;
 
@@ -1329,7 +1333,9 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
       if (glsl_viewer_hdr && (glsl->media_ahead & GLSL_MEDIA_HDR))
          gl_glsl_viewer_prepare(glsl);
 #ifdef HAVE_GL_PLANAR
-      if (glsl->media_ahead & GLSL_MEDIA_PLANES)
+      if (     (glsl->media_ahead & GLSL_MEDIA_PLANES)
+            && gl_glsl_media_planar_pays(glsl, glsl_media_dims[0],
+               glsl_media_dims[1]))
          gl_glsl_planar_prepare(glsl);
 #endif
    }
@@ -3287,6 +3293,94 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
    gl_glsl_planar_free(glsl);
    do gl_glsl_planar_step(glsl);
    while (glsl->planar && !glsl->planar->ready);
+}
+
+static unsigned gl_glsl_planar_size(unsigned input, unsigned viewport,
+      unsigned original, enum gfx_scale_type type, float scale, unsigned absolute)
+{
+   switch (type)
+   {
+      case RARCH_SCALE_ABSOLUTE: return absolute;
+      case RARCH_SCALE_VIEWPORT: return (unsigned)(viewport * scale);
+      case RARCH_SCALE_ORIGINAL: return (unsigned)(original * scale);
+      default: break;
+   }
+   return (unsigned)(input * scale);
+}
+
+/* How often each pass reads the movie, found once */
+static void gl_glsl_planar_count(glsl_shader_data_t *glsl)
+{
+   unsigned p;
+   glsl->planar_counted = true;
+   for (p = 1; p <= glsl->shader->passes; p++)
+   {
+      GLint count           = 0;
+      char (*names)[64]     = NULL;
+      const char **list     = NULL;
+      unsigned reads        = GLSL_PLANAR_READS_MAX;
+      glGetProgramiv(glsl->prg[p].id, GL_ACTIVE_UNIFORMS, &count);
+      if (count <= 0)
+         reads              = 0;
+      else if (  (names = (char (*)[64])calloc((size_t)count, sizeof(*names)))
+              && (list  = (const char**)calloc((size_t)count, sizeof(*list))))
+      {
+         int i, num         = gl_glsl_viewer_names(glsl, p, names, (unsigned)count);
+         for (i = 0; i < num; i++)
+            list[i]         = names[i];
+         if (num >= 0)
+            reads           = num ? glsl_planar_reads(
+                  gl_glsl_pass_fragment(glsl, p - 1), list, (unsigned)num) : 0;
+      }
+      free(names);
+      free((void*)list);
+      glsl->planar_reads[p - 1] = (uint8_t)reads;
+   }
+}
+
+/* As measured: what the conversion costs for each of the movie's pixels, and
+ * what a read of the planes does beyond one of an RGB texture, where a linear
+ * one takes four pixels */
+#define GLSL_PLANAR_COST_CONVERT 6.0f
+#define GLSL_PLANAR_COST_NEAREST 3.0f
+#define GLSL_PLANAR_COST_LINEAR  10.0f
+
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
+{
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
+   unsigned p, sw = VIDEO_SCALE_W(source_dims), sh = VIDEO_SCALE_H(source_dims);
+   unsigned w  = sw, h = sh;
+   bool smooth = true;
+   float cost  = 0.0f;
+   if (     !glsl || glsl->lent || glsl->in_place.swapped
+         || !gl_glsl_planar_eligible(glsl))
+      return false;
+   if (!glsl->planar_counted)
+      gl_glsl_planar_count(glsl);
+   gl_glsl_filter_type(glsl, 1, &smooth);
+   for (p = 0; p < glsl->shader->passes; p++)
+   {
+      const struct gfx_fbo_scale *scale = &glsl->shader->pass[p].fbo;
+      if (scale->flags & FBO_SCALE_FLAG_VALID)
+      {
+         w = gl_glsl_planar_size(w, VIDEO_SCALE_W(dims), sw, scale->type_x,
+               scale->scale_x, scale->abs_x);
+         h = gl_glsl_planar_size(h, VIDEO_SCALE_H(dims), sh, scale->type_y,
+               scale->scale_y, scale->abs_y);
+      }
+      else if (p + 1 == glsl->shader->passes)
+      {
+         w = VIDEO_SCALE_W(dims);
+         h = VIDEO_SCALE_H(dims);
+      }
+      cost += (float)w * h * glsl->planar_reads[p];
+   }
+   cost *= smooth ? GLSL_PLANAR_COST_LINEAR : GLSL_PLANAR_COST_NEAREST;
+   if (cost > GLSL_PLANAR_COST_CONVERT * sw * sh)
+      return false;
+   glsl_media_dims[0] = source_dims;
+   glsl_media_dims[1] = dims;
+   return true;
 }
 
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
