@@ -1099,12 +1099,24 @@ static void pl_thumb_match_rdb(pl_thumb_match_t *m)
    pl_thumb_match_rdb_ctx_t c;
    if (m->cur_rdb >= m->rdb_count)
    {
-      pl_thumb_match_drop_rdbs(m);
       m->status = PL_THUMB_MATCH_LIST;
       if (m->hit_count)
+      {
          pl_thumb_match_sort_begin(m, m->hits, m->hit_count,
                m->hit_cap, sizeof(*m->hits), pl_thumb_match_hit_cmp,
                PL_THUMB_MATCH_HIT_SORT);
+         /* Hits point into the entries, not the lookup array. When the
+          * unused tails are too small, give its allocation to the sort. */
+         if (!m->sort.dst && m->want && m->want != m->pending.anchors
+               && m->lend && m->hit_count * sizeof(*m->hits)
+                  <= m->lend->count * sizeof(*m->want))
+         {
+            m->scratch  = (void*)m->want;
+            m->sort.dst = (char*)m->scratch;
+            m->want     = NULL;
+         }
+      }
+      pl_thumb_match_drop_rdbs(m);
       return;
    }
    if (!m->scan)

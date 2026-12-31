@@ -5204,6 +5204,51 @@ static void lane_borrow_hit_anchor(void)
    pl_thumb_match_drop_playlist(&m);
 }
 
+/* Once the scan ends, two lookup pointers can hold one hit. */
+static void lane_hit_workspace(void)
+{
+   size_t n;
+   for (n = 31; n <= 33; n++)
+   {
+      pl_thumb_match_t m = {0};
+      size_t i;
+      m.lend = (playlist_lend_t*)calloc(1, sizeof(*m.lend));
+      m.entries = (pl_thumb_match_entry_t*)calloc(64, sizeof(*m.entries));
+      m.want = (const pl_thumb_match_anchor_t**)malloc(64 * sizeof(*m.want));
+      m.hits = (pl_thumb_match_hit_t*)calloc(n, sizeof(*m.hits));
+      if (!m.lend || !m.entries || !m.want || !m.hits)
+      {
+         CHECK(false, "allocate hit workspace fixture");
+         pl_thumb_match_drop_playlist(&m);
+         return;
+      }
+      m.lend->count = m.entry_count = m.want_count = 64;
+      m.hit_cap = m.hit_count = n;
+      for (i = 0; i < n; i++)
+      {
+         m.entries[i].anchor.crc = (uint32_t)(n - i);
+         m.hits[i].anchor = &m.entries[i].anchor;
+         m.hits[i].name = "hit";
+      }
+      pl_thumb_match_rdb(&m);
+      CHECK(!m.want && (n <= 32 ? m.scratch && m.sort.dst == m.scratch
+                                : !m.scratch && !m.sort.dst),
+            "reuse the lookup array only when all hits fit");
+      if (n == 31)
+      {
+         pl_thumb_match_hit_sort(&m);
+         pl_thumb_match_drop_playlist(&m);
+         continue;
+      }
+      while (m.status == PL_THUMB_MATCH_HIT_SORT)
+         pl_thumb_match_hit_sort(&m);
+      CHECK(m.status == PL_THUMB_MATCH_LIST && !m.scratch
+            && m.hits[0].anchor->crc == 1 && m.hits[n - 1].anchor->crc == n,
+            "release the workspace after sorting hits");
+      pl_thumb_match_drop_playlist(&m);
+   }
+}
+
 static void lane_cancel_hit_merge(void)
 {
    pl_thumb_match_t m;
@@ -5249,6 +5294,7 @@ int main(void)
    lane_lazy_crc_sort();
    lane_spare_entries();
    lane_borrow_hit_anchor();
+   lane_hit_workspace();
    lane_cancel_hit_merge();
 #endif
    lane_collection_system();
