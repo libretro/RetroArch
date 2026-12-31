@@ -648,6 +648,10 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
    unsigned games = b->order ? b->matches : (unsigned)playlist_size(pl);
    unsigned i, absolute = h->page_start + h->tile;
    int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
+#ifdef HAVE_NETWORKING
+   /* Instant page changes (including reduced motion) have no glide. */
+   h->grid_settled = menu_driver_get_current_time() + 250000;
+#endif
    h->total = b->lists ? (unsigned)ozone->horizontal_list.size + (library >= 0) : games;
    absolute = MIN(absolute, h->total ? h->total - 1 : 0);
    h->page_start -= h->page_start % h->columns;
@@ -1260,6 +1264,10 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    gfx_thumbnail_cover_batch_t batch;
    struct image_png_batch png_batch;
    bool initial = !h->active;
+#ifdef HAVE_NETWORKING
+   unsigned candidate = OZONE_HOME_PAGE;
+   bool download = false;
+#endif
    /* The native action temporarily owns the screen, not the grid. */
    if (h->return_depth && !settings->uints.menu_ozone_main_menu_layout
          && ozone->categories_selection_ptr == h->pending_tab)
@@ -1476,10 +1484,15 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    /* The local stream also includes two prefetch rows. Schedule network
     * work separately, only after all local fallback types have missed. */
 #ifdef HAVE_NETWORKING
-   if (initial || h->browser.tracking || h->browser.reading ||
-         fabsf(h->browser.destination - h->browser.position) > 0.5f ||
-         h->press == OZ_GRID_ZOOM)
-      h->download_after = batch.frame_time + 250000;
+   if (h->grid && !h->browser.lists && batch.network_on_demand)
+   {
+      ozone_grid_t *b = &h->browser;
+      if (initial || b->tracking || b->reading || b->popup || b->source_drag ||
+            b->position != b->destination || h->press == OZ_GRID_ZOOM)
+         h->grid_settled = batch.frame_time + 250000;
+      download = batch.frame_time >= h->grid_settled &&
+            batch.frame_time >= h->download_after;
+   }
 #endif
    batch.network_on_demand = false;
    if (!h->grid && batch.load_now)
@@ -1546,15 +1559,15 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                *attempt >= HOME_PLAYLIST ? *attempt - HOME_PLAYLIST : 0];
          gfx_thumbnail_process_cover(&batch, item->index, cover, true);
 #ifdef HAVE_NETWORKING
-         if (h->grid && !h->browser.lists && settings->bools.network_on_demand_thumbnails
-               && batch.frame_time >= h->download_after && !h->requested[slot]
+         /* Give the focused game first choice. Let the rest of the page
+          * dwell longer so a brief pause skips background requests. */
+         if (download && !h->requested[slot]
+               && ((i == h->tile && !h->browser.focus)
+                  || (candidate == OZONE_HOME_PAGE && batch.frame_time - h->grid_settled >= 500000))
                && cover->status == GFX_THUMBNAIL_STATUS_MISSING
                && *attempt + 1u == HOME_PLAYLIST + ARRAY_SIZE(types)
                && h->top + (int)(i / h->columns) * h->pitch - h->browser.offset < h->browser.bottom)
-         {
-            h->requested[slot] = task_try_grid_thumbnail_download(pl, item->index);
-            h->download_after = batch.frame_time + 100000;
-         }
+            candidate = i;
 #endif
       }
       if (i == h->tile)
@@ -1570,6 +1583,14 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
             strlcpy(h->subtitle, e->core_name, sizeof(h->subtitle));
       }
    }
+#ifdef HAVE_NETWORKING
+   if (candidate < OZONE_HOME_PAGE)
+   {
+      unsigned slot = ozone_cover_slot(h, candidate);
+      h->requested[slot] = task_try_grid_thumbnail_download(pl, h->tiles[candidate].index);
+      h->download_after = batch.frame_time + 100000;
+   }
+#endif
    if (batch.png_batch)
       image_png_batch_release(batch.png_batch);
 }

@@ -503,6 +503,30 @@ static void lane_entry_key(void)
    task_queue_deinit();
 }
 
+static void lane_colliding_misses(void)
+{
+   static pl_thumb_handle_t h;
+   unsigned i;
+   retro_time_t now = cpu_features_get_time_usec();
+   h.requested_types = pl_thumb_bit(3);
+   h.http_type = 3;
+   strlcpy(h.paths.system, "Grid", sizeof(h.paths.system));
+   for (i = 0; i <= PL_THUMB_MISS_WAYS; i++)
+   {
+      h.miss_keys[2] = 17 + i * PL_THUMB_MISS_SLOTS;
+      pl_thumb_result(&h, 404, now + i);
+   }
+   CHECK(pl_thumb_find_miss(17) == PL_THUMB_MISS_SLOTS,
+         "full bucket did not replace its oldest miss");
+   for (i = 1; i <= PL_THUMB_MISS_WAYS; i++)
+   {
+      h.miss_keys[2] = 17 + i * PL_THUMB_MISS_SLOTS;
+      CHECK(pl_thumb_find_miss(h.miss_keys[2]) < PL_THUMB_MISS_SLOTS,
+            "colliding cover would be requested again");
+      pl_thumb_result(&h, 200, now + PL_THUMB_MISS_WAYS);
+   }
+}
+
 static void lane_automatic(void)
 {
    static pl_thumb_handle_t handle;
@@ -666,6 +690,7 @@ int main(void)
    lane_finished_unthreaded();
    lane_batched();
    lane_entry_key();
+   lane_colliding_misses();
    lane_automatic();
    lane_disk_full();
 

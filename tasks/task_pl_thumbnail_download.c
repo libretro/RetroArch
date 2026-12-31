@@ -238,6 +238,7 @@ static const char *pl_thumb_system_name(
  * Where 64-bit atomics are available a queued worker can also see
  * a miss reported after its row was queued, without reading the time. */
 #define PL_THUMB_MISS_SLOTS 2048
+#define PL_THUMB_MISS_WAYS 4
 #define PL_THUMB_DAY_US (INT64_C(86400) * 1000000)
 #define PL_THUMB_PAUSE_US (300 * 1000000)
 static struct
@@ -262,6 +263,38 @@ static uint64_t pl_thumb_miss_key(unsigned slot)
 #else
    return pl_thumb_misses[slot].key;
 #endif
+}
+
+/* Keep colliding names together rather than evicting the previous 404.
+ * Workers read only atomic keys. Only the main thread chooses a victim. */
+static unsigned pl_thumb_miss_bucket(uint64_t key)
+{
+   return (unsigned)(key % (PL_THUMB_MISS_SLOTS / PL_THUMB_MISS_WAYS))
+         * PL_THUMB_MISS_WAYS;
+}
+
+static unsigned pl_thumb_find_miss(uint64_t key)
+{
+   unsigned first = pl_thumb_miss_bucket(key);
+   unsigned i;
+   for (i = first; i < first + PL_THUMB_MISS_WAYS; i++)
+      if (pl_thumb_miss_key(i) == key)
+         return i;
+   return PL_THUMB_MISS_SLOTS;
+}
+
+static unsigned pl_thumb_miss_victim(uint64_t key)
+{
+   unsigned first = pl_thumb_miss_bucket(key);
+   unsigned i, oldest = first;
+   for (i = first; i < first + PL_THUMB_MISS_WAYS; i++)
+   {
+      if (!pl_thumb_miss_key(i))
+         return i;
+      if (pl_thumb_misses[i].until < pl_thumb_misses[oldest].until)
+         oldest = i;
+   }
+   return oldest;
 }
 
 static void pl_thumb_set_miss(unsigned slot, uint64_t key)
@@ -350,8 +383,8 @@ static unsigned pl_thumb_uncached(pl_thumb_handle_t *handle,
             continue;
          key = pl_thumb_key(handle, system, type);
          handle->miss_keys[type - 1] = key;
-         slot = (unsigned)(key % PL_THUMB_MISS_SLOTS);
-         if (key && pl_thumb_miss_key(slot) == key)
+         slot = pl_thumb_find_miss(key);
+         if (key && slot < PL_THUMB_MISS_SLOTS)
          {
             if (now < pl_thumb_misses[slot].until)
                mask &= ~pl_thumb_bit(type);
@@ -376,10 +409,10 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
    key = handle->requested_types && pl_thumb_bit(handle->http_type)
          ? handle->miss_keys[handle->http_type - 1]
          : pl_thumb_key(handle, system, handle->http_type);
-   slot = (unsigned)(key % PL_THUMB_MISS_SLOTS);
+   slot = pl_thumb_find_miss(key);
    if (status == 200)
    {
-      if (key && pl_thumb_miss_key(slot) == key)
+      if (key && slot < PL_THUMB_MISS_SLOTS)
          pl_thumb_set_miss(slot, 0);
       pl_thumb_failures  = 0;
       pl_thumb_unwritten = 0;
@@ -388,6 +421,8 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
    {
       if (status == 404)
       {
+         if (slot == PL_THUMB_MISS_SLOTS)
+            slot = pl_thumb_miss_victim(key);
          pl_thumb_set_miss(slot, key);
          pl_thumb_misses[slot].until = now + PL_THUMB_DAY_US;
          pl_thumb_missing++;
@@ -597,7 +632,7 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
    if (pl_thumb->requested_types)
    {
       uint64_t key = pl_thumb->miss_keys[pl_thumb->type_idx - 1];
-      if (key && pl_thumb_miss_key((unsigned)(key % PL_THUMB_MISS_SLOTS)) == key)
+      if (key && pl_thumb_find_miss(key) < PL_THUMB_MISS_SLOTS)
          return;
    }
 #endif

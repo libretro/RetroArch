@@ -106,7 +106,7 @@ typedef struct ozone_home
    unsigned char attempts[OZONE_HOME_PAGE];
 #ifdef HAVE_NETWORKING
    bool requested[OZONE_HOME_PAGE];
-   retro_time_t download_after;
+   retro_time_t download_after, grid_settled;
 #endif
    gfx_surface_t *scenes[4];
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
