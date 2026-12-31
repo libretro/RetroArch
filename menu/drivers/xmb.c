@@ -14369,8 +14369,8 @@ static int xmb_pointer_down(void *userdata,
 
    if (xmb->show_fullscreen_thumbnails && xmb->media.controls.target.user)
    {
-      gfx_media_controls_pointer(&xmb->media.controls, (int)x, (int)y,
-            true, true, menu_driver_get_current_time());
+      menu_media_controls_press(&xmb->media, (int)x, (int)y,
+            menu_driver_get_current_time());
       return 0;
    }
 

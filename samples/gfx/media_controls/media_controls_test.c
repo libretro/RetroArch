@@ -3347,6 +3347,67 @@ static void widget_action(enum menu_action action, int x, int y, bool down)
    widget_placement_input(&test_menu, action, VIDEO_SCALE_PACK(640, 480), 0);
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static void playback_pencil_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   const gfx_media_rect_t *r = (const gfx_media_rect_t*)ctx;
+   CHECK(x >= r->x && y >= r->y && x + (int)w <= r->x + r->w
+         && y + (int)h <= r->y + r->h);
+   CHECK(color == 0xff00ffff);
+}
+
+static void playback_editor_shortcuts(void)
+{
+   static menu_media_controls_t media;
+   fake_player_t player = {0};
+   gfx_media_target_t target = {0};
+   menu_input_pointer_t pointer = {0};
+   gfx_media_rect_t *edit = &media.controls.layout.edit;
+   unsigned i;
+   player.available = player.state.seekable = true;
+   player.state.duration_us = 100000000;
+   target.user = &player;
+   target.identity = &player;
+   target.state = fake_state;
+   target.pause = fake_pause;
+   target.seek = fake_seek;
+   media.fullscreen = true;
+   for (i = 0; i < 2; i++)
+   {
+      int x, y;
+      pointer.type = i ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+      pointer.flags = 0;
+      menu_media_controls_update(&media, &target, 640, 480, &pointer, 1000 + i * 10);
+      CHECK(edit->w > 0 && edit->y > 0);
+      menu_media_controls_frame(&media, false);
+      CHECK(menu_media_view(&media)->layout.edit.w == edit->w);
+      menu_media_draw_edit(menu_media_view(&media), edit, VIDEO_SCALE_PACK(640, 480),
+            playback_pencil_rect);
+      x = edit->x + edit->w / 2;
+      y = edit->y + edit->h / 2;
+      pointer.pos = VIDEO_POS_PACK(x, y);
+      pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+      if (i)
+         menu_media_controls_press(&media, x, y, 1010);
+      menu_media_controls_update(&media, &target, 640, 480, &pointer, 1001 + i * 10);
+      CHECK(menu_media_controls_release(&media, x, y, 1002 + i * 10));
+      CHECK(menu_media_placement_active());
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      CHECK(!menu_media_placement_active());
+   }
+   pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+   menu_media_controls_update(&media, &target, 640, 480, &pointer, 1030);
+   menu_media_controls_release(&media, VIDEO_POS_X(pointer.pos), VIDEO_POS_Y(pointer.pos), 1031);
+   CHECK(!menu_media_placement_active());
+   CHECK(menu_media_controls_action(&media, MENU_ACTION_INFO, 1040));
+   CHECK(menu_media_placement_active() && !player.pauses && !player.seeks);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   menu_media_controls_cancel(&media);
+   menu_media_controls_free_extras(&media);
+}
+#endif
+
 static void image_edits(void)
 {
    static gfx_media_controls_t c;
@@ -4065,6 +4126,9 @@ static void edit_layout(void)
 
 int main(void)
 {
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   playback_editor_shortcuts();
+#endif
    edit_software_opacity();
    edit_context();
    edit_extra_controls();

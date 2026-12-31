@@ -13565,6 +13565,20 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
       if (pix->media_wait_image) return;
       pix->view_x = pix->view_y = 0;
       pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      /* The transport normally bypasses the software menu. Keep the
+       * editor on the same framebuffer and coordinates as its input. */
+      if (menu_media_placement_active())
+      {
+         pix16_clip_reset(pix);
+         pix->frame_published = false;
+         pix->launch_fx_in_upload = false;
+         menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16,
+               pix16_grid_rect, pix16_grid_label, pix16_canvas_span, &pix->grid_palette);
+         pix16_mouse_draw(pix);
+         pix16_finish_view(pix, p_disp, NULL);
+      }
+#endif
       return;
    }
    pix16_load_settings(pix);
@@ -14151,7 +14165,11 @@ static void pix16_set_texture(void *data)
    if (!pix || !pix->fb)
       return;
 
-   if (pix->tiles_active || pix->media_active)
+   if (pix->tiles_active || (pix->media_active
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+         && !menu_media_placement_active()
+#endif
+         ))
    {
       if (pix->tiles_active || !pix->media_wait_image)
          pix16_media_clear_browser(pix);
@@ -14232,6 +14250,9 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
             font ? &pix->browser_icons.theme : NULL))
       return;
    fullscreen = pix16_menu_fullscreen(pix->wide_cfg);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (!menu_media_placement_active())
+#endif
    if (pix16_media_frame(pix, video_info, fullscreen, font))
       return;
    if (fullscreen)

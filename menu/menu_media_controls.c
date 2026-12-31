@@ -380,6 +380,65 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    return true;
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static bool menu_media_editable(const menu_media_controls_t *media)
+{
+   return media->fullscreen && media->controls.target.user
+         && !media->controls.target.image && !media->controls.settings_preview
+         && !menu_media_controls_settings_active(media)
+         && !config_get_ptr()->bools.kiosk_mode_enable
+         && !menu_media_placement_active();
+}
+
+static bool menu_media_edit_hit(const gfx_media_rect_t *r, int x, int y)
+{
+   return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+}
+
+/* Publish exactly the target used by input. A top-docked transport
+ * needs room for its timeline before the pencil. */
+static void menu_media_edit_layout(menu_media_controls_t *media,
+      int width, int height, const menu_input_pointer_t *pointer)
+{
+   gfx_media_controls_t *c = &media->controls;
+   gfx_media_rect_t *r = &c->layout.edit;
+   int size = MIN(width / 6, MAX(16, height / 12));
+   r->w = r->h = 0;
+   if (media->native_edit_button || !menu_media_editable(media)
+         || c->statusbars_hidden || !c->visible || !c->layout.unit)
+   {
+      media->edit_pressed = false;
+      return;
+   }
+   r->x = size / 4;
+   r->y = MAX((int)media->edit_header_height, size + size / 4);
+   if (c->layout.top)
+      r->y = MAX(r->y, c->layout.panel.y + c->layout.panel.h);
+   if (r->y + size > height)
+   {
+      media->edit_pressed = false;
+      return;
+   }
+   r->w = r->h = size;
+   if (!pointer || pointer->type == MENU_POINTER_DISABLED ||
+         (pointer->flags & (MENU_INP_PTR_FLG_RESET | MENU_INP_PTR_FLG_DRAGGED)))
+      media->edit_pressed = false;
+}
+#endif
+
+/* Some drivers report down before their next frame poll. Capture the
+ * same target in both paths and never start a seek under the pencil. */
+void menu_media_controls_press(menu_media_controls_t *media, int x, int y, int64_t now)
+{
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (!media->controls.held && !media->edit_pressed)
+      media->edit_pressed = menu_media_edit_hit(&media->controls.layout.edit, x, y);
+   if (media->edit_pressed)
+      return;
+#endif
+   gfx_media_controls_pointer(&media->controls, x, y, true, true, now);
+}
+
 bool menu_media_controls_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, unsigned width, unsigned height,
       const menu_input_pointer_t *pointer, int64_t now)
@@ -404,6 +463,10 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    }
    bars_changed = menu_media_statusbars_update(media, target, pointer, now,
          menu->external_image_row != 0);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (menu_media_placement_active())
+      pointer = NULL;
+#endif
    if (media->image_editing)
    {
       media->statusbars_activity = now;
@@ -461,6 +524,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    {
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
          && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      menu_media_edit_layout(media, width, height, pointer);
+#endif
       media->controls.layout.image_hidden_bars = 0;
       media->controls.layout.image_selected = 0;
       media->controls.layout.image_hidden_buttons = 0;
@@ -468,14 +534,20 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          media->image_layout(&media->controls, width, height);
       if (pointer && (pointer->flags & MENU_INP_PTR_FLG_RESET))
          gfx_media_controls_cancel(&media->controls);
-      gfx_media_controls_pointer(&media->controls,
-            pointer ? VIDEO_POS_X(pointer->pos) : 0,
-            pointer ? VIDEO_POS_Y(pointer->pos) : 0,
-            pointer && (pointer->flags & MENU_INP_PTR_FLG_PRESSED), valid, now);
+      if (valid && (pointer->flags & MENU_INP_PTR_FLG_PRESSED))
+         menu_media_controls_press(media, VIDEO_POS_X(pointer->pos),
+               VIDEO_POS_Y(pointer->pos), now);
+      else
+         gfx_media_controls_pointer(&media->controls,
+               pointer ? VIDEO_POS_X(pointer->pos) : 0,
+               pointer ? VIDEO_POS_Y(pointer->pos) : 0, false, valid, now);
       /* A drag cancels a button even if the pointer returns before
        * release. Keep the held gesture for timeline scrubs and pans. */
       if (valid && (pointer->flags & MENU_INP_PTR_FLG_DRAGGED))
+      {
+         media->edit_pressed = false;
          media->controls.press_target = -1;
+      }
    }
    {
       bool changed = false;
@@ -778,6 +850,13 @@ bool menu_media_controls_action(
       media->statusbars_activity = now;
    if (menu_input_dialog_get_display_kb())
       return false;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (action == MENU_ACTION_INFO && menu_media_editable(media))
+   {
+      gfx_media_controls_cancel(&media->controls);
+      return menu_media_placement_open(NULL, NULL, 0, 0, 0) == 0;
+   }
+#endif
    /* The browser may change selection before the next viewer update.
     * Do not dispatch a held control against the outgoing file. */
    if ((file_navigation || image_navigation) && media->controls.held)
@@ -875,6 +954,16 @@ bool menu_media_controls_release(menu_media_controls_t *media,
 {
    const gfx_media_rect_t *panel = &media->controls.layout.panel;
    if (!media->controls.target.user) return false;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (media->edit_pressed)
+   {
+      media->edit_pressed = false;
+      gfx_media_controls_cancel(&media->controls);
+      if (menu_media_editable(media) && menu_media_edit_hit(&media->controls.layout.edit, x, y))
+         menu_media_placement_open(NULL, NULL, 0, 0, 0);
+      return true;
+   }
+#endif
    /* Off a picture's toolbar the click is the viewer's. */
    if (media->controls.pan_capture || media->controls.pan_moved)
    {
@@ -966,6 +1055,7 @@ void menu_media_controls_cancel(menu_media_controls_t *media)
    media->context_reset = false;
    media->settings_open = media->settings_returning = false;
    media->viewer_origin_known = media->viewer_opened_on_movie = false;
+   media->edit_pressed = false;
    media->fullscreen = media->statusbars_active = false;
    media->statusbars_pointer_valid = false;
    media->subtitle_seeking = false;
@@ -1674,6 +1764,55 @@ static void menu_media_draw_counter(menu_media_controls_t *media,
          0xffffffffU, TEXT_ALIGN_LEFT, cache->fitted_scale, false, 0.0f, false);
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+/* A small scanline mask works on both software and GPU menus without
+ * requiring a driver-specific icon texture. */
+void menu_media_draw_edit(const gfx_media_view_t *view, void *ctx,
+      unsigned dims, menu_grid_rect_t rect)
+{
+   static const unsigned char spans[][2] = {
+      {11,13}, {10,14}, {9,15}, {8,16}, {7,16}, {6,13}, {5,12}, {4,11},
+      {3,10}, {2,9}, {1,8}, {1,7}, {1,6}, {1,5}, {0,4}, {0,2}
+   };
+   const gfx_media_rect_t *r = &view->layout.edit;
+   int y, size = r->w * 3 / 4;
+   int x = r->x + (r->w - size) / 2;
+   int top = r->y + (r->h - size) / 2;
+   if (!size || !view->visible || view->settings_preview || view->statusbars_hidden
+         || view->image || menu_media_placement_active())
+      return;
+   for (y = 0; y < 16; y++)
+   {
+      int left = spans[y][0] * size / 16;
+      int right = spans[y][1] * size / 16;
+      int start = y * size / 16;
+      int end = (y + 1) * size / 16;
+      if (end > start && right > left)
+         rect(ctx, dims, x + left, top + start, right - left, end - start, 0xff00ffff);
+   }
+}
+
+struct menu_media_edit_gpu
+{
+   gfx_display_t *display;
+   void *userdata;
+};
+
+static void menu_media_edit_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   struct menu_media_edit_gpu *gpu = (struct menu_media_edit_gpu*)ctx;
+   gfx_media_rect_t r;
+   r.x = x;
+   r.y = y;
+   r.w = w;
+   r.h = h;
+   menu_media_quad(gpu->display, gpu->userdata, dims, &r,
+         ((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+         (color & 255) / 255.0f, (color >> 24) / 255.0f);
+}
+#endif
+
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font, menu_media_button_t draw_button,
@@ -1706,6 +1845,15 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    else
       media->button_time = 0;
    if (!view->visible || !view->layout.unit) return;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (view->layout.edit.w)
+   {
+      struct menu_media_edit_gpu gpu;
+      gpu.display = display;
+      gpu.userdata = userdata;
+      menu_media_draw_edit(view, &gpu, dims, menu_media_edit_rect);
+   }
+#endif
    if (!view->image || !view->layout.custom)
       menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f,
          (view->layout.style & 0xf000) ? (menu_media_fill(view->layout.style, true) >> 24)/255.0f : 0.92f);

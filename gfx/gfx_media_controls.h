@@ -28,7 +28,7 @@ typedef struct gfx_media_extra_buffer
 typedef struct gfx_media_layout
 {
    gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
-   gfx_media_rect_t clock, track;
+   gfx_media_rect_t clock, track, edit;
    unsigned style;
    unsigned short button_style[MEDIA_BUTTON_CAPACITY];
    unsigned char image_hidden_bars, image_selected, image_hidden_buttons;

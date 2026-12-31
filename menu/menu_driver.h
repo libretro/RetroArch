@@ -1873,6 +1873,7 @@ void menu_core_sidebar_add(const char *name, const char *label, bool system, siz
 bool menu_volume_preview(video_frame_info_t *frame);
 #ifdef HAVE_OVERLAY
 bool menu_widget_placement_preview(video_frame_info_t *frame);
+bool menu_media_placement_active(void);
 int menu_media_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_tracker_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_unlock_placement_open(const char *, const char *, unsigned, size_t, size_t);

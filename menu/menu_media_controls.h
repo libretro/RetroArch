@@ -53,6 +53,8 @@ typedef struct menu_media_controls
    struct menu_media_label_cache labels;
    void (*image_layout)(gfx_media_controls_t *controls, int width, int height);
    bool image_editing;
+   bool native_edit_button;
+   bool edit_pressed;
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;
@@ -61,6 +63,7 @@ typedef struct menu_media_controls
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
+   unsigned edit_header_height;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
    bool dock_media_controls;
    int64_t tip_deadline;
@@ -128,6 +131,8 @@ bool menu_media_controls_action(menu_media_controls_t *media,
  * there is neither. */
 bool menu_media_controls_preset_applied(menu_media_controls_t *media);
 bool menu_media_controls_toggle_shaders(menu_media_controls_t *media);
+void menu_media_controls_press(menu_media_controls_t *media,
+      int x, int y, int64_t now);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);
 void menu_media_controls_free_extras(menu_media_controls_t *media);
@@ -150,6 +155,10 @@ typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       bool primary, bool paused, bool focused, bool enabled, unsigned index);
 typedef void (*menu_media_timeline_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+void menu_media_draw_edit(const gfx_media_view_t *view, void *ctx,
+      unsigned dims, menu_grid_rect_t rect);
+#endif
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font, menu_media_button_t draw_button,

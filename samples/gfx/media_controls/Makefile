@@ -7,7 +7,7 @@ ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
 CFLAGS += -Wno-c99-extensions -Wno-c11-extensions
 endif
 ifeq ($(MIXER),1)
-CFLAGS += -DHAVE_MENU -DHAVE_AUDIOMIXER
+CFLAGS += -DHAVE_MENU -DHAVE_AUDIOMIXER -DHAVE_OVERLAY -DHAVE_GFX_WIDGETS
 endif
 LRC := ../../../libretro-common
 # The display and controls pieces of gfx_media.c

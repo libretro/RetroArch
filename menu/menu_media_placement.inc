@@ -304,6 +304,11 @@ bool menu_media_placement_delete(bool down)
    return true;
 }
 
+bool menu_media_placement_active(void)
+{
+   return (retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT) != 0;
+}
+
 int menu_media_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {

@@ -11970,7 +11970,8 @@ static enum menu_action ozone_parse_menu_entry_action(
    }
 
 #ifdef HAVE_HOME_PLACEMENT
-   if (action == MENU_ACTION_INFO && ozone_media_edit_open(ozone))
+   if (action == MENU_ACTION_INFO && ozone->media.controls.target.image
+         && ozone_media_edit_open(ozone))
       return MENU_ACTION_NOOP;
 #endif
    if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
@@ -15191,6 +15192,7 @@ static void ozone_render(void *data,
    ozone->media.settings_hide = ozone_media_settings_hide;
    ozone->media.settings_show = ozone_media_settings_show;
 #ifdef HAVE_HOME_PLACEMENT
+   ozone->media.native_edit_button = true;
    ozone->media.image_layout = menu_image_placement_layout;
    ozone->media.image_editing = menu_image_placement_active();
    menu_grid_sidebar_capture(ozone->home.active && ozone->home.grid &&

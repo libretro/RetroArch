@@ -8507,6 +8507,7 @@ static void materialui_render(void *data,
       mui->media.settings_show = materialui_media_settings_show;
       mui->media.picture_path  = mui->browser_path;
       mui->media.dock_media_controls = true;
+      mui->media.edit_header_height = mui->sys_bar_height + mui->icon_size;
       mui->media.statusbar_width = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
       mui->media.statusbar_height = VIDEO_SCALE_H(materialui_visible_nav_dims(mui));
       if (mui->pointer_blocked)
@@ -17853,8 +17854,8 @@ static int materialui_pointer_down(void *userdata,
       if (mui->media.controls.target.user)
       {
          gfx_media_controls_t *controls = &mui->media.controls;
-         gfx_media_controls_pointer(controls, (int)x, (int)y,
-               true, true, menu_driver_get_current_time());
+         menu_media_controls_press(&mui->media, (int)x, (int)y,
+               menu_driver_get_current_time());
          /* Only a timeline scrub should commit on drag release.
           * Capture toolbar buttons and padding before hover changes. */
          mui->viewer_toolbar_pressed = controls->held

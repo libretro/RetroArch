@@ -7651,6 +7651,10 @@ static void rgui_render(void *data, unsigned dims,
             && menu_media_selected_is_image(menu_st);
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
       rgui_media_draw(rgui, p_disp->framebuf_dims);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      menu_media_draw_edit(menu_media_view(&rgui->media), rgui,
+            p_disp->framebuf_dims, rgui_grid_rect);
+#endif
 
       /* Get thumbnail title */
       if (!menu_media_view(&rgui->media)->statusbars_hidden
