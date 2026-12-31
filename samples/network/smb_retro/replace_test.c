@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <compat/strl.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
 #include <features/features_cpu.h>
