@@ -8,7 +8,10 @@
  *     transfer is refused with nothing written;
  *   - HLG through the SDR paths (_hbd, _10bit) is tone-mapped as HDR:
  *     a grey ramp rises monotonically to white, where taking it as SDR
- *     would leave it at the signal's own code values. */
+ *     would leave it at the signal's own code values;
+ *   - SDR rows, made eight pixels at a time where the CPU can, are to
+ *     the bit the integer formula worked a pixel at a time here: every
+ *     width from 1 to 41, matrix, range and word order. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -441,12 +444,115 @@ static void lane_metadata_peak(void)
    CHECK(video_color_tonemap_peak_nits(16, 0, NULL) == 1000, "absent peak metadata");
 }
 
+static int clamp_to(int v, int top)
+{
+   return v < 0 ? 0 : v > top ? top : v;
+}
+
+/* one SDR pixel by the formula, in the word each blit packs */
+static uint32_t sdr_pixel(int yc, int cb, int cr, unsigned matrix,
+      int full, int abgr, int ten)
+{
+   int re = 459, gd = 55, ge = 136, bd = 541;
+   int c = yc - 64, d = cb - 512, e = cr - 512;
+   int r, g, b;
+   if (matrix == 5 || matrix == 6)
+   {
+      re = 409; gd = 100; ge = 208; bd = 517;
+   }
+   else if (matrix == 9 || matrix == 10)
+   {
+      re = 431; gd = 48; ge = 167; bd = 548;
+   }
+   if (full)
+   {
+      c = (yc * 877) >> 10;
+      d = (d * 897) >> 10;
+      e = (e * 897) >> 10;
+   }
+   r = clamp_to((298 * c + re * e + 128) >> 8, 1023);
+   g = clamp_to((298 * c - gd * d - ge * e + 128) >> 8, 1023);
+   b = clamp_to((298 * c + bd * d + 128) >> 8, 1023);
+   if (ten)
+      return 0xC0000000u | ((uint32_t)r << 20) | ((uint32_t)g << 10)
+         | (uint32_t)b;
+   r = clamp_to((r + 2) >> 2, 255);
+   g = clamp_to((g + 2) >> 2, 255);
+   b = clamp_to((b + 2) >> 2, 255);
+   return 0xFF000000u | ((uint32_t)g << 8)
+      | ((uint32_t)(abgr ? b : r) << 16) | (uint32_t)(abgr ? r : b);
+}
+
+static void lane_sdr_exact(void)
+{
+   static const unsigned matrices[] = { 0, 1, 5, 9 };
+   enum { MW = 41, MH = 4, ST = 44 };
+   unsigned w, m, full, mode, pass, seed = 1;
+   unsigned long wrong = 0, past = 0, pixels = 0;
+   for (w = 1; w <= MW; w++)
+      for (m = 0; m < 4; m++)
+         for (full = 0; full < 2; full++)
+            for (mode = 0; mode < 3; mode++)
+               for (pass = 0; pass < 6; pass++)
+   {
+      /* the planes to the size, so that reading past one is seen */
+      unsigned  cw = (w + 1) / 2, i, j;
+      uint16_t *y  = (uint16_t*)malloc((size_t)w * MH * 2);
+      uint16_t *u  = (uint16_t*)malloc((size_t)cw * (MH / 2) * 2);
+      uint16_t *v  = (uint16_t*)malloc((size_t)cw * (MH / 2) * 2);
+      uint32_t  out[ST * MH];
+      if (!y || !u || !v)
+         abort();
+#define SAMPLE() (seed = seed * 1103515245u + 12345u, \
+      (uint16_t)(pass & 1 ? ((seed >> 16) & 1 ? 1023 : 0) \
+                          : (seed >> 16) & 1023))
+      for (i = 0; i < w * MH; i++)
+         y[i] = SAMPLE();
+      for (i = 0; i < cw * (MH / 2); i++)
+      {
+         u[i] = SAMPLE();
+         v[i] = SAMPLE();
+      }
+#undef SAMPLE
+      for (i = 0; i < ST * MH; i++)
+         out[i] = 0x12345678u;
+      if (mode == 2)
+         rwebm_video_blit_i420_10bit(out, ST, w, MH, y, (int)w, u, v,
+               (int)cw, matrices[m], 1, full ? 2 : 1, 0);
+      else
+         rwebm_video_blit_i420_hbd(out, ST, w, MH, y, (int)w, u, v,
+               (int)cw, matrices[m], 1, full ? 2 : 1, 0, (int)mode);
+      for (j = 0; j < MH; j++)
+         for (i = 0; i < ST; i++)
+         {
+            uint32_t got = out[j * ST + i];
+            if (i >= w)
+               past += got != 0x12345678u;
+            else
+            {
+               unsigned c = (j / 2) * cw + i / 2;
+               pixels++;
+               wrong += got != sdr_pixel(y[j * w + i], u[c], v[c],
+                     matrices[m], (int)full, mode == 1, mode == 2);
+            }
+         }
+      free(y);
+      free(u);
+      free(v);
+   }
+   CHECK(!wrong, "%lu of %lu SDR pixels are not the formula's", wrong, pixels);
+   CHECK(!past, "%lu words written past a row", past);
+   if (!wrong && !past)
+      printf("[ok]   SDR rows: %lu pixels as the formula makes them\n", pixels);
+}
+
 int main(void)
 {
    lane_fp16_ramp(16, "PQ");
    lane_fp16_ramp(18, "HLG");
    lane_fp16_gamut();
    lane_fp16_refuses_sdr();
+   lane_sdr_exact();
    lane_hlg_tonemapped();
    lane_sdr_color_precision();
    lane_source_primaries();

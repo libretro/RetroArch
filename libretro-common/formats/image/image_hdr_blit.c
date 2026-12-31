@@ -45,6 +45,14 @@
 
 #include <formats/rwebm_video.h>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define IMAGE_HDR_SSE2 1
+#elif (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(__ARM_BIG_ENDIAN) && !defined(__ARMEB__)
+#include <arm_neon.h>
+#define IMAGE_HDR_NEON 1
+#endif
+
 /* ------------------------------------------------------------------ */
 /* 10-bit (HDR10 / SDR10) 4:2:0 -> 8-bit RGB conversion.               */
 /*                                                                     */
@@ -718,6 +726,170 @@ static int rwebm_hbd_hdr_lookup(const uint16_t *lut, int encoded,
    return (int)first + (int)(((next - first) * fraction + 32768u) >> 16);
 }
 
+/* SDR rows, eight pixels at a time, to the bit what the loops of
+ * rwebm_video_blit_i420_hbd_tone (@ten 0) and _10bit_tone (@ten 1)
+ * make of them. Returns how many pixels it made; the rest of the row is
+ * the loop's. The loop's clamp to 0..1023 is the narrowing's where 8
+ * bits are kept: past either end rounds to 0 or 255 as well. */
+#if defined(IMAGE_HDR_SSE2)
+#define IMAGE_HDR_PAIR(a, b) _mm_set_epi16((short)(b), (short)(a), \
+      (short)(b), (short)(a), (short)(b), (short)(a), (short)(b), (short)(a))
+static unsigned rwebm_hbd_sdr_row(uint32_t *dst, const uint16_t *y,
+      const uint16_t *u, const uint16_t *v, unsigned w, int full,
+      int re, int gd, int ge, int bd, int abgr, int ten)
+{
+   const __m128i zero  = _mm_setzero_si128();
+   const __m128i one   = _mm_set1_epi16(1);
+   const __m128i mid   = _mm_set1_epi16(512);
+   const __m128i black = _mm_set1_epi16(64);
+   const __m128i fy    = IMAGE_HDR_PAIR(877, 0);
+   const __m128i fc    = IMAGE_HDR_PAIR(897, 0);
+   const __m128i ky    = IMAGE_HDR_PAIR(298, 128);
+   const __m128i kr    = IMAGE_HDR_PAIR(0, re);
+   const __m128i kg    = IMAGE_HDR_PAIR(-gd, -ge);
+   const __m128i kb    = IMAGE_HDR_PAIR(bd, 0);
+   unsigned x;
+
+   for (x = 0; x + 8 <= w; x += 8)
+   {
+      __m128i c  = _mm_loadu_si128((const __m128i*)(y + x));
+      __m128i d  = _mm_sub_epi16(
+            _mm_loadl_epi64((const __m128i*)(u + (x >> 1))), mid);
+      __m128i e  = _mm_sub_epi16(
+            _mm_loadl_epi64((const __m128i*)(v + (x >> 1))), mid);
+      __m128i de, rr, gg, bb, ylo, yhi, r, g, b;
+      if (full)
+      {
+         c = _mm_packs_epi32(
+               _mm_srai_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(c, zero), fy), 10),
+               _mm_srai_epi32(_mm_madd_epi16(_mm_unpackhi_epi16(c, zero), fy), 10));
+         d = _mm_packs_epi32(_mm_srai_epi32(
+                  _mm_madd_epi16(_mm_unpacklo_epi16(d, zero), fc), 10), zero);
+         e = _mm_packs_epi32(_mm_srai_epi32(
+                  _mm_madd_epi16(_mm_unpacklo_epi16(e, zero), fc), 10), zero);
+      }
+      else
+         c = _mm_sub_epi16(c, black);
+      de  = _mm_unpacklo_epi16(d, e);
+      rr  = _mm_madd_epi16(de, kr);
+      gg  = _mm_madd_epi16(de, kg);
+      bb  = _mm_madd_epi16(de, kb);
+      ylo = _mm_madd_epi16(_mm_unpacklo_epi16(c, one), ky);
+      yhi = _mm_madd_epi16(_mm_unpackhi_epi16(c, one), ky);
+#define IMAGE_HDR_CH(t) _mm_packs_epi32( \
+         _mm_srai_epi32(_mm_add_epi32(ylo, _mm_unpacklo_epi32(t, t)), 8), \
+         _mm_srai_epi32(_mm_add_epi32(yhi, _mm_unpackhi_epi32(t, t)), 8))
+      r = IMAGE_HDR_CH(rr);
+      g = IMAGE_HDR_CH(gg);
+      b = IMAGE_HDR_CH(bb);
+#undef IMAGE_HDR_CH
+      if (ten)
+      {
+         /* B and the low six bits of G; the rest of G, R and the top
+          * two bits */
+         const __m128i top = _mm_set1_epi16(1023);
+         __m128i lo, hi;
+         r  = _mm_max_epi16(_mm_min_epi16(r, top), zero);
+         g  = _mm_max_epi16(_mm_min_epi16(g, top), zero);
+         b  = _mm_max_epi16(_mm_min_epi16(b, top), zero);
+         lo = _mm_or_si128(b, _mm_slli_epi16(g, 10));
+         hi = _mm_or_si128(_mm_or_si128(_mm_srli_epi16(g, 6),
+                  _mm_slli_epi16(r, 4)), _mm_set1_epi16((short)0xC000));
+         _mm_storeu_si128((__m128i*)(dst + x),     _mm_unpacklo_epi16(lo, hi));
+         _mm_storeu_si128((__m128i*)(dst + x + 4), _mm_unpackhi_epi16(lo, hi));
+      }
+      else
+      {
+         const __m128i two = _mm_set1_epi16(2);
+         __m128i lo, hi;
+         r  = _mm_srai_epi16(_mm_adds_epi16(r, two), 2);
+         g  = _mm_srai_epi16(_mm_adds_epi16(g, two), 2);
+         b  = _mm_srai_epi16(_mm_adds_epi16(b, two), 2);
+         lo = _mm_packus_epi16(abgr ? r : b, zero);
+         hi = _mm_packus_epi16(abgr ? b : r, zero);
+         lo = _mm_unpacklo_epi8(lo, _mm_packus_epi16(g, zero));
+         hi = _mm_unpacklo_epi8(hi, _mm_set1_epi8(-1));
+         _mm_storeu_si128((__m128i*)(dst + x),     _mm_unpacklo_epi16(lo, hi));
+         _mm_storeu_si128((__m128i*)(dst + x + 4), _mm_unpackhi_epi16(lo, hi));
+      }
+   }
+   return x;
+}
+#undef IMAGE_HDR_PAIR
+#elif defined(IMAGE_HDR_NEON)
+static unsigned rwebm_hbd_sdr_row(uint32_t *dst, const uint16_t *y,
+      const uint16_t *u, const uint16_t *v, unsigned w, int full,
+      int re, int gd, int ge, int bd, int abgr, int ten)
+{
+   const int16x4_t mid = vdup_n_s16(512);
+   unsigned x;
+
+   for (x = 0; x + 8 <= w; x += 8)
+   {
+      int16x8_t c = vreinterpretq_s16_u16(vld1q_u16(y + x));
+      int16x4_t d = vsub_s16(vreinterpret_s16_u16(vld1_u16(u + (x >> 1))), mid);
+      int16x4_t e = vsub_s16(vreinterpret_s16_u16(vld1_u16(v + (x >> 1))), mid);
+      int32x4_t ylo, yhi;
+      int32x4x2_t rr, gg, bb;
+      int16x8_t r, g, b;
+      if (full)
+      {
+         c = vcombine_s16(
+               vshrn_n_s32(vmull_n_s16(vget_low_s16(c),  877), 10),
+               vshrn_n_s32(vmull_n_s16(vget_high_s16(c), 877), 10));
+         d = vshrn_n_s32(vmull_n_s16(d, 897), 10);
+         e = vshrn_n_s32(vmull_n_s16(e, 897), 10);
+      }
+      else
+         c = vsubq_s16(c, vdupq_n_s16(64));
+      ylo = vmlal_n_s16(vdupq_n_s32(128), vget_low_s16(c),  298);
+      yhi = vmlal_n_s16(vdupq_n_s32(128), vget_high_s16(c), 298);
+      {
+         int32x4_t t = vmull_n_s16(e, (int16_t)re);
+         rr = vzipq_s32(t, t);
+         t  = vmlsl_n_s16(vmull_n_s16(d, (int16_t)-gd), e, (int16_t)ge);
+         gg = vzipq_s32(t, t);
+         t  = vmull_n_s16(d, (int16_t)bd);
+         bb = vzipq_s32(t, t);
+      }
+#define IMAGE_HDR_CH(t) vcombine_s16( \
+         vqmovn_s32(vshrq_n_s32(vaddq_s32(ylo, (t).val[0]), 8)), \
+         vqmovn_s32(vshrq_n_s32(vaddq_s32(yhi, (t).val[1]), 8)))
+      r = IMAGE_HDR_CH(rr);
+      g = IMAGE_HDR_CH(gg);
+      b = IMAGE_HDR_CH(bb);
+#undef IMAGE_HDR_CH
+      if (ten)
+      {
+         const int16x8_t zero = vdupq_n_s16(0);
+         const int16x8_t top  = vdupq_n_s16(1023);
+         uint16x8x2_t px;
+         uint16x8_t r1 = vreinterpretq_u16_s16(vmaxq_s16(vminq_s16(r, top), zero));
+         uint16x8_t g1 = vreinterpretq_u16_s16(vmaxq_s16(vminq_s16(g, top), zero));
+         uint16x8_t b1 = vreinterpretq_u16_s16(vmaxq_s16(vminq_s16(b, top), zero));
+         px.val[0] = vorrq_u16(b1, vshlq_n_u16(g1, 10));
+         px.val[1] = vorrq_u16(vorrq_u16(vshrq_n_u16(g1, 6),
+                  vshlq_n_u16(r1, 4)), vdupq_n_u16(0xC000));
+         px        = vzipq_u16(px.val[0], px.val[1]);
+         vst1q_u32(dst + x,     vreinterpretq_u32_u16(px.val[0]));
+         vst1q_u32(dst + x + 4, vreinterpretq_u32_u16(px.val[1]));
+      }
+      else
+      {
+         uint8x8x4_t px;
+         uint8x8_t r1 = vqrshrun_n_s16(r, 2);
+         uint8x8_t b1 = vqrshrun_n_s16(b, 2);
+         px.val[0] = abgr ? r1 : b1;
+         px.val[1] = vqrshrun_n_s16(g, 2);
+         px.val[2] = abgr ? b1 : r1;
+         px.val[3] = vdup_n_u8(0xFF);
+         vst4_u8((uint8_t*)(dst + x), px);
+      }
+   }
+   return x;
+}
+#endif
+
 void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
       unsigned w, unsigned h, const uint16_t *y, int ys,
       const uint16_t *u, const uint16_t *v, int uvs,
@@ -744,7 +916,12 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
       const uint16_t *ur = u + (size_t)(j >> 1) * uvs;
       const uint16_t *vr = v + (size_t)(j >> 1) * uvs;
       uint32_t       *dr = dst + (size_t)j * dst_stride;
-      for (i = 0; i < w; i++)
+      i = 0;
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+      if (!is_hdr)
+         i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, abgr, 0);
+#endif
+      for (; i < w; i++)
       {
          int c, d, e, r, g, b;
          if (full)
@@ -837,7 +1014,12 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
       const uint16_t *ur = u + (size_t)(j >> 1) * uvs;
       const uint16_t *vr = v + (size_t)(j >> 1) * uvs;
       uint32_t       *dr = dst + (size_t)j * dst_stride;
-      for (i = 0; i < w; i++)
+      i = 0;
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+      if (!is_hdr)
+         i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, 0, 1);
+#endif
+      for (; i < w; i++)
       {
          int c, d, e, r, g, b;
          if (full)
