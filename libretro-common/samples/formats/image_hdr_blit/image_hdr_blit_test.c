@@ -11,7 +11,11 @@
  *     would leave it at the signal's own code values;
  *   - SDR rows, made eight pixels at a time where the CPU can, are to
  *     the bit the integer formula worked a pixel at a time here: every
- *     width from 1 to 41, matrix, range and word order. */
+ *     width from 1 to 41, matrix, range and word order;
+ *   - tone-mapped and scRGB rows, made in blocks where the CPU can, are
+ *     what the same pixels come out as two at a time, which is under the
+ *     width of a vector: 8-bit in both word orders and 10-bit, PQ at the
+ *     default and at other peaks, prepared or not, and HLG. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -546,6 +550,108 @@ static void lane_sdr_exact(void)
       printf("[ok]   SDR rows: %lu pixels as the formula makes them\n", pixels);
 }
 
+/* mode 0 and 1 are the 8-bit word orders, 2 is 10-bit, 3 is scRGB */
+static void hdr_blit(uint32_t *out, unsigned w, const uint16_t *y,
+      const uint16_t *u, const uint16_t *v, unsigned matrix,
+      unsigned transfer, unsigned range, unsigned cll, unsigned primaries,
+      unsigned mode, const rwebm_video_hdr_tone_t *tone)
+{
+   if (mode == 3)
+      rwebm_video_blit_i420_fp16_color((uint16_t*)out, w, w, 1, y, (int)w,
+            u, v, (int)w, matrix, transfer, range, primaries);
+   else if (mode == 2)
+      rwebm_video_blit_i420_10bit_tone(out, w, w, 1, y, (int)w, u, v,
+            (int)w, matrix, transfer, range, cll, primaries, tone);
+   else
+      rwebm_video_blit_i420_hbd_tone(out, w, w, 1, y, (int)w, u, v,
+            (int)w, matrix, transfer, range, cll, primaries, (int)mode, tone);
+}
+
+static void lane_hdr_rows(void)
+{
+   static const unsigned widths[]   = { 1, 2, 7, 8, 9, 15, 16, 63, 64, 65,
+      72, 127, 128, 136, 203 };
+   static const unsigned matrices[] = { 0, 1, 5, 9 };
+   static const unsigned peaks[]    = { 0, 400, 4000 };
+   static rwebm_video_hdr_tone_t tones[3];
+   unsigned a, m, k, mode, x, i, seed = 7;
+   unsigned long wrong = 0, past = 0, pixels = 0;
+   for (k = 0; k < 3; k++)
+      rwebm_video_hdr_tone_init(&tones[k], peaks[k]);
+   for (a = 0; a < sizeof(widths) / sizeof(widths[0]); a++)
+      for (m = 0; m < 4; m++)
+         for (k = 0; k < 4 * 2 * 2 * 3; k++)
+            for (mode = 0; mode < 4; mode++)
+   {
+      unsigned w      = widths[a], cw = (w + 1) / 2;
+      unsigned hlg    = (k & 3) == 3;
+      unsigned cll    = peaks[hlg ? 0 : k & 3];
+      unsigned range  = (k >> 2) & 1 ? 2 : 1;
+      unsigned prim   = (k >> 3) & 1 ? 1 : 9;
+      unsigned kind   = k >> 4;
+      unsigned words  = mode == 3 ? 2 : 1;
+      const rwebm_video_hdr_tone_t *tone = &tones[hlg ? 0 : k & 3];
+      uint16_t *y     = (uint16_t*)malloc((size_t)w * 2);
+      uint16_t *u     = (uint16_t*)malloc((size_t)cw * 2);
+      uint16_t *v     = (uint16_t*)malloc((size_t)cw * 2);
+      uint32_t *out   = (uint32_t*)malloc(((size_t)w * words + 4) * 4);
+      if (!y || !u || !v || !out)
+         abort();
+      /* any code, the two ends alone, or dark and close to grey */
+#define SAMPLE(mid) (seed = seed * 1103515245u + 12345u, (uint16_t)( \
+      kind == 0 ? (seed >> 16) & 1023 \
+      : kind == 1 ? ((seed >> 16) & 1 ? 1023 : 0) \
+      : (mid) + ((seed >> 16) & 31)))
+      for (i = 0; i < w; i++)
+         y[i] = SAMPLE(50);
+      for (i = 0; i < cw; i++)
+      {
+         u[i] = SAMPLE(496);
+         v[i] = SAMPLE(496);
+      }
+#undef SAMPLE
+      for (i = 0; i < w * words + 4; i++)
+         out[i] = 0x12345678u;
+      /* unprepared, the table is made on the way: once is enough */
+      hdr_blit(out, w, y, u, v, matrices[m], hlg ? 18 : 16, range, cll,
+            prim, mode, a == 14 && m == 3 ? NULL : tone);
+      for (i = 0; i < 4; i++)
+         past += out[w * words + i] != 0x12345678u;
+      for (x = 0; x < w; x += 2)
+      {
+         uint32_t ref[4];
+         unsigned n = w - x < 2 ? 1 : 2;
+         hdr_blit(ref, n, y + x, u + x / 2, v + x / 2, matrices[m],
+               hlg ? 18 : 16, range, cll, prim, mode, tone);
+         pixels += n;
+#if defined(__x86_64__) || defined(_M_X64)
+         wrong  += memcmp(ref, out + x * words, n * words * 4) != 0;
+#else
+         /* elsewhere a compiler may fuse a multiply and an add in one
+          * path and not the other: a half apart in its last place */
+         if (mode != 3)
+            wrong += memcmp(ref, out + x, n * 4) != 0;
+         else
+            for (i = 0; i < n * 4; i++)
+            {
+               int d = (int)((const uint16_t*)ref)[i]
+                     - (int)((const uint16_t*)(out + x * 2))[i];
+               wrong += d < -1 || d > 1;
+            }
+#endif
+      }
+      free(y);
+      free(u);
+      free(v);
+      free(out);
+   }
+   CHECK(!wrong, "%lu pairs of %lu HDR pixels differ in a long row",
+         wrong, pixels);
+   CHECK(!past, "%lu words written past an HDR row", past);
+   if (!wrong && !past)
+      printf("[ok]   HDR rows: %lu pixels as made two at a time\n", pixels);
+}
+
 int main(void)
 {
    lane_fp16_ramp(16, "PQ");
@@ -553,6 +659,7 @@ int main(void)
    lane_fp16_gamut();
    lane_fp16_refuses_sdr();
    lane_sdr_exact();
+   lane_hdr_rows();
    lane_hlg_tonemapped();
    lane_sdr_color_precision();
    lane_source_primaries();

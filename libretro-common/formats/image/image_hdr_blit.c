@@ -43,6 +43,7 @@
 #include <string.h>
 #include <math.h>
 
+#include <retro_inline.h>
 #include <formats/rwebm_video.h>
 
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -666,17 +667,21 @@ void rwebm_video_hdr_tone_init(rwebm_video_hdr_tone_t *tone, unsigned max_cll)
    tone->ready = 1;
 }
 
+/* The tone map's table for @transfer; NULL if it is not HDR. @own, 1024
+ * entries, is filled where the caller has prepared none for the peak. */
 static const uint16_t *rwebm_hbd_tone_lut(unsigned transfer, unsigned max_cll,
-      const rwebm_video_hdr_tone_t *tone, rwebm_hdr_curve_t *curve)
+      const rwebm_video_hdr_tone_t *tone, uint16_t *own)
 {
+   rwebm_hdr_curve_t curve;
+   unsigned i;
    if (transfer == 18) return image_hdr_hlg_default;
    if (transfer != 16) return NULL;
    if (tone && tone->ready && tone->peak == max_cll) return tone->pq;
    if (rwebm_hbd_peak(max_cll) == 1000) return image_hdr_pq_default;
-   /* Compatibility calls without a prepared table evaluate the same
-    * samples locally. Stream renderers prepare their own table once. */
-   rwebm_hbd_curve(curve, max_cll);
-   return NULL;
+   rwebm_hbd_curve(&curve, max_cll);
+   for (i = 0; i < 1024; i++)
+      own[i] = rwebm_hbd_pq_sample(&curve, i);
+   return own;
 }
 
 /* limited-range 10-bit YCbCr coefficients, <<8 */
@@ -711,18 +716,17 @@ static const int *rwebm_hbd_hdr_matrix(unsigned matrix, int full)
    return coefficients[row][full ? 1 : 0];
 }
 
-static int rwebm_hbd_hdr_lookup(const uint16_t *lut, int encoded,
-      const rwebm_hdr_curve_t *curve)
+static int rwebm_hbd_hdr_lookup(const uint16_t *lut, int encoded)
 {
    unsigned index, fraction, first, next;
    if (encoded <= 0)
-      return lut ? lut[0] : rwebm_hbd_pq_sample(curve, 0);
+      return lut[0];
    if (encoded >= 1023 * 65536)
-      return lut ? lut[1023] : rwebm_hbd_pq_sample(curve, 1023);
+      return lut[1023];
    index = (unsigned)encoded >> 16;
    fraction = (unsigned)encoded & 65535u;
-   first = lut ? lut[index] : rwebm_hbd_pq_sample(curve, index);
-   next = lut ? lut[index + 1] : rwebm_hbd_pq_sample(curve, index + 1);
+   first = lut[index];
+   next = lut[index + 1];
    return (int)first + (int)(((next - first) * fraction + 32768u) >> 16);
 }
 
@@ -890,6 +894,301 @@ static unsigned rwebm_hbd_sdr_row(uint32_t *dst, const uint16_t *y,
 }
 #endif
 
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+/* Rows whose pixels go through a table are made in blocks, a step at a
+ * time over the whole block: vectors for the arithmetic, plain loads for
+ * the lookups between. */
+#define IMAGE_HDR_BLOCK 64
+
+/* Encoded R', G' and B' in Q16, held inside the table: the last value
+ * below 1023.0 interpolates to the table's end, as 1023.0 itself reads. */
+#define IMAGE_HDR_ENC_TOP (1023 * 65536 - 1)
+
+#if defined(IMAGE_HDR_SSE2)
+/* A coefficient of up to 18 bits in two signed 16-bit parts, for a
+ * sample and eight times that sample beside it. */
+#define IMAGE_HDR_K(k) _mm_set1_epi32( \
+      (int)(((uint32_t)((k) >> 3) << 16) | (uint32_t)((k) & 7)))
+
+static INLINE void rwebm_hbd_hdr_store(uint32_t *out, __m128i v)
+{
+   const __m128i top = _mm_set1_epi32(IMAGE_HDR_ENC_TOP);
+   __m128i over;
+   v    = _mm_andnot_si128(_mm_srai_epi32(v, 31), v);
+   over = _mm_cmpgt_epi32(v, top);
+   v    = _mm_or_si128(_mm_and_si128(over, top), _mm_andnot_si128(over, v));
+   _mm_storeu_si128((__m128i*)out, v);
+}
+
+static void rwebm_hbd_hdr_encode(uint32_t enc[3][IMAGE_HDR_BLOCK],
+      const uint16_t *y, const uint16_t *u, const uint16_t *v, unsigned n,
+      int black, const int *k)
+{
+   const __m128i mid = _mm_set1_epi16(512);
+   const __m128i blk = _mm_set1_epi16((short)black);
+   const __m128i k0  = IMAGE_HDR_K(k[0]);
+   const __m128i k1  = IMAGE_HDR_K(k[1]);
+   const __m128i k2  = IMAGE_HDR_K(k[2]);
+   const __m128i k3  = IMAGE_HDR_K(k[3]);
+   const __m128i k4  = IMAGE_HDR_K(k[4]);
+   unsigned x;
+   for (x = 0; x < n; x += 8)
+   {
+      __m128i c  = _mm_sub_epi16(_mm_loadu_si128((const __m128i*)(y + x)), blk);
+      __m128i d  = _mm_sub_epi16(
+            _mm_loadl_epi64((const __m128i*)(u + (x >> 1))), mid);
+      __m128i e  = _mm_sub_epi16(
+            _mm_loadl_epi64((const __m128i*)(v + (x >> 1))), mid);
+      __m128i c8 = _mm_slli_epi16(c, 3);
+      __m128i dd = _mm_unpacklo_epi16(d, _mm_slli_epi16(d, 3));
+      __m128i ee = _mm_unpacklo_epi16(e, _mm_slli_epi16(e, 3));
+      __m128i lo = _mm_madd_epi16(_mm_unpacklo_epi16(c, c8), k0);
+      __m128i hi = _mm_madd_epi16(_mm_unpackhi_epi16(c, c8), k0);
+      __m128i rr = _mm_madd_epi16(ee, k1);
+      __m128i gg = _mm_add_epi32(_mm_madd_epi16(dd, k2),
+            _mm_madd_epi16(ee, k3));
+      __m128i bb = _mm_madd_epi16(dd, k4);
+      rwebm_hbd_hdr_store(enc[0] + x,
+            _mm_add_epi32(lo, _mm_unpacklo_epi32(rr, rr)));
+      rwebm_hbd_hdr_store(enc[0] + x + 4,
+            _mm_add_epi32(hi, _mm_unpackhi_epi32(rr, rr)));
+      rwebm_hbd_hdr_store(enc[1] + x,
+            _mm_sub_epi32(lo, _mm_unpacklo_epi32(gg, gg)));
+      rwebm_hbd_hdr_store(enc[1] + x + 4,
+            _mm_sub_epi32(hi, _mm_unpackhi_epi32(gg, gg)));
+      rwebm_hbd_hdr_store(enc[2] + x,
+            _mm_add_epi32(lo, _mm_unpacklo_epi32(bb, bb)));
+      rwebm_hbd_hdr_store(enc[2] + x + 4,
+            _mm_add_epi32(hi, _mm_unpackhi_epi32(bb, bb)));
+   }
+}
+#undef IMAGE_HDR_K
+
+/* the low halves of eight 32-bit lanes */
+static INLINE __m128i rwebm_hbd_low16(__m128i a, __m128i b)
+{
+   return _mm_packs_epi32(_mm_srai_epi32(_mm_slli_epi32(a, 16), 16),
+         _mm_srai_epi32(_mm_slli_epi32(b, 16), 16));
+}
+
+/* Eight interpolated table values, less 32768 to fit a signed lane. */
+static INLINE __m128i rwebm_hbd_hdr_lerp(const uint32_t *enc,
+      const uint32_t *pair)
+{
+   __m128i e0    = _mm_loadu_si128((const __m128i*)enc);
+   __m128i e1    = _mm_loadu_si128((const __m128i*)(enc + 4));
+   __m128i p0    = _mm_loadu_si128((const __m128i*)pair);
+   __m128i p1    = _mm_loadu_si128((const __m128i*)(pair + 4));
+   __m128i frac  = rwebm_hbd_low16(e0, e1);
+   __m128i first = rwebm_hbd_low16(p0, p1);
+   __m128i next  = _mm_packs_epi32(_mm_srai_epi32(p0, 16),
+         _mm_srai_epi32(p1, 16));
+   __m128i diff  = _mm_sub_epi16(next, first);
+   __m128i up    = _mm_add_epi16(_mm_mulhi_epu16(diff, frac),
+         _mm_srli_epi16(_mm_mullo_epi16(diff, frac), 15));
+   return _mm_xor_si128(_mm_add_epi16(first, up),
+         _mm_set1_epi16((short)0x8000));
+}
+
+/* One row of the gamut matrix. Each row's coefficients add up to 4096,
+ * so what was taken off the inputs is off the output as well, where the
+ * narrowing's saturation is the clamp to 0..65535. */
+static INLINE void rwebm_hbd_hdr_gamut(uint16_t *out, __m128i rg_lo,
+      __m128i rg_hi, __m128i b_lo, __m128i b_hi, int kr, int kg, int kb)
+{
+   const __m128i krg = _mm_set1_epi32(
+         (int)(((uint32_t)(uint16_t)kg << 16) | (uint16_t)kr));
+   const __m128i kbb = _mm_set1_epi32((int)(uint32_t)(uint16_t)kb);
+   __m128i v = _mm_packs_epi32(
+         _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(rg_lo, krg),
+               _mm_madd_epi16(b_lo, kbb)), 12),
+         _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(rg_hi, krg),
+               _mm_madd_epi16(b_hi, kbb)), 12));
+   _mm_storeu_si128((__m128i*)out, _mm_srli_epi16(
+            _mm_xor_si128(v, _mm_set1_epi16((short)0x8000)), 3));
+}
+
+static void rwebm_hbd_hdr_linear(uint16_t idx[3][IMAGE_HDR_BLOCK],
+      uint32_t enc[3][IMAGE_HDR_BLOCK], uint32_t pair[3][IMAGE_HDR_BLOCK],
+      unsigned n, int same_gamut)
+{
+   const __m128i zero = _mm_setzero_si128();
+   const __m128i flip = _mm_set1_epi16((short)0x8000);
+   unsigned x;
+   for (x = 0; x < n; x += 8)
+   {
+      __m128i r = rwebm_hbd_hdr_lerp(enc[0] + x, pair[0] + x);
+      __m128i g = rwebm_hbd_hdr_lerp(enc[1] + x, pair[1] + x);
+      __m128i b = rwebm_hbd_hdr_lerp(enc[2] + x, pair[2] + x);
+      if (same_gamut)
+      {
+         _mm_storeu_si128((__m128i*)(idx[0] + x),
+               _mm_srli_epi16(_mm_xor_si128(r, flip), 3));
+         _mm_storeu_si128((__m128i*)(idx[1] + x),
+               _mm_srli_epi16(_mm_xor_si128(g, flip), 3));
+         _mm_storeu_si128((__m128i*)(idx[2] + x),
+               _mm_srli_epi16(_mm_xor_si128(b, flip), 3));
+      }
+      else
+      {
+         __m128i rg_lo = _mm_unpacklo_epi16(r, g);
+         __m128i rg_hi = _mm_unpackhi_epi16(r, g);
+         __m128i b_lo  = _mm_unpacklo_epi16(b, zero);
+         __m128i b_hi  = _mm_unpackhi_epi16(b, zero);
+         rwebm_hbd_hdr_gamut(idx[0] + x, rg_lo, rg_hi, b_lo, b_hi,
+               6801, -2407, -298);
+         rwebm_hbd_hdr_gamut(idx[1] + x, rg_lo, rg_hi, b_lo, b_hi,
+               -510, 4640, -34);
+         rwebm_hbd_hdr_gamut(idx[2] + x, rg_lo, rg_hi, b_lo, b_hi,
+               -75, -412, 4583);
+      }
+   }
+}
+#else
+static INLINE void rwebm_hbd_hdr_store(uint32_t *out, int32x4_t v)
+{
+   v = vminq_s32(vmaxq_s32(v, vdupq_n_s32(0)), vdupq_n_s32(IMAGE_HDR_ENC_TOP));
+   vst1q_u32(out, vreinterpretq_u32_s32(v));
+}
+
+static void rwebm_hbd_hdr_encode(uint32_t enc[3][IMAGE_HDR_BLOCK],
+      const uint16_t *y, const uint16_t *u, const uint16_t *v, unsigned n,
+      int black, const int *k)
+{
+   const int16x4_t mid = vdup_n_s16(512);
+   const int16x8_t blk = vdupq_n_s16((int16_t)black);
+   unsigned x;
+   for (x = 0; x < n; x += 8)
+   {
+      int16x8_t c    = vsubq_s16(vreinterpretq_s16_u16(vld1q_u16(y + x)), blk);
+      int32x4_t d    = vsubl_s16(
+            vreinterpret_s16_u16(vld1_u16(u + (x >> 1))), mid);
+      int32x4_t e    = vsubl_s16(
+            vreinterpret_s16_u16(vld1_u16(v + (x >> 1))), mid);
+      int32x4_t lo   = vmulq_n_s32(vmovl_s16(vget_low_s16(c)),  k[0]);
+      int32x4_t hi   = vmulq_n_s32(vmovl_s16(vget_high_s16(c)), k[0]);
+      int32x4_t t    = vmulq_n_s32(e, k[1]);
+      int32x4x2_t rr = vzipq_s32(t, t);
+      int32x4x2_t gg, bb;
+      t  = vmlaq_n_s32(vmulq_n_s32(d, k[2]), e, k[3]);
+      gg = vzipq_s32(t, t);
+      t  = vmulq_n_s32(d, k[4]);
+      bb = vzipq_s32(t, t);
+      rwebm_hbd_hdr_store(enc[0] + x,     vaddq_s32(lo, rr.val[0]));
+      rwebm_hbd_hdr_store(enc[0] + x + 4, vaddq_s32(hi, rr.val[1]));
+      rwebm_hbd_hdr_store(enc[1] + x,     vsubq_s32(lo, gg.val[0]));
+      rwebm_hbd_hdr_store(enc[1] + x + 4, vsubq_s32(hi, gg.val[1]));
+      rwebm_hbd_hdr_store(enc[2] + x,     vaddq_s32(lo, bb.val[0]));
+      rwebm_hbd_hdr_store(enc[2] + x + 4, vaddq_s32(hi, bb.val[1]));
+   }
+}
+
+/* Eight interpolated table values, less 32768 to fit a signed lane. */
+static INLINE int16x8_t rwebm_hbd_hdr_lerp(const uint32_t *enc,
+      const uint32_t *pair)
+{
+   uint16x8_t   frac = vuzpq_u16(vreinterpretq_u16_u32(vld1q_u32(enc)),
+         vreinterpretq_u16_u32(vld1q_u32(enc + 4))).val[0];
+   uint16x8x2_t p    = vuzpq_u16(vreinterpretq_u16_u32(vld1q_u32(pair)),
+         vreinterpretq_u16_u32(vld1q_u32(pair + 4)));
+   uint16x8_t   diff = vsubq_u16(p.val[1], p.val[0]);
+   uint16x8_t   up   = vcombine_u16(
+         vrshrn_n_u32(vmull_u16(vget_low_u16(diff),  vget_low_u16(frac)),  16),
+         vrshrn_n_u32(vmull_u16(vget_high_u16(diff), vget_high_u16(frac)), 16));
+   return vreinterpretq_s16_u16(veorq_u16(vaddq_u16(p.val[0], up),
+            vdupq_n_u16(0x8000)));
+}
+
+/* One row of the gamut matrix. Each row's coefficients add up to 4096,
+ * so what was taken off the inputs is off the output as well, where the
+ * narrowing's saturation is the clamp to 0..65535. */
+static INLINE void rwebm_hbd_hdr_gamut(uint16_t *out, int16x8_t r,
+      int16x8_t g, int16x8_t b, int kr, int kg, int kb)
+{
+   int32x4_t lo = vmull_n_s16(vget_low_s16(r),  (int16_t)kr);
+   int32x4_t hi = vmull_n_s16(vget_high_s16(r), (int16_t)kr);
+   lo = vmlal_n_s16(lo, vget_low_s16(g),  (int16_t)kg);
+   hi = vmlal_n_s16(hi, vget_high_s16(g), (int16_t)kg);
+   lo = vmlal_n_s16(lo, vget_low_s16(b),  (int16_t)kb);
+   hi = vmlal_n_s16(hi, vget_high_s16(b), (int16_t)kb);
+   vst1q_u16(out, vshrq_n_u16(veorq_u16(vreinterpretq_u16_s16(
+               vcombine_s16(vqshrn_n_s32(lo, 12), vqshrn_n_s32(hi, 12))),
+               vdupq_n_u16(0x8000)), 3));
+}
+
+static void rwebm_hbd_hdr_linear(uint16_t idx[3][IMAGE_HDR_BLOCK],
+      uint32_t enc[3][IMAGE_HDR_BLOCK], uint32_t pair[3][IMAGE_HDR_BLOCK],
+      unsigned n, int same_gamut)
+{
+   unsigned x;
+   for (x = 0; x < n; x += 8)
+   {
+      int16x8_t r = rwebm_hbd_hdr_lerp(enc[0] + x, pair[0] + x);
+      int16x8_t g = rwebm_hbd_hdr_lerp(enc[1] + x, pair[1] + x);
+      int16x8_t b = rwebm_hbd_hdr_lerp(enc[2] + x, pair[2] + x);
+      if (same_gamut)
+      {
+         const uint16x8_t flip = vdupq_n_u16(0x8000);
+         vst1q_u16(idx[0] + x, vshrq_n_u16(
+                  veorq_u16(vreinterpretq_u16_s16(r), flip), 3));
+         vst1q_u16(idx[1] + x, vshrq_n_u16(
+                  veorq_u16(vreinterpretq_u16_s16(g), flip), 3));
+         vst1q_u16(idx[2] + x, vshrq_n_u16(
+                  veorq_u16(vreinterpretq_u16_s16(b), flip), 3));
+      }
+      else
+      {
+         rwebm_hbd_hdr_gamut(idx[0] + x, r, g, b, 6801, -2407, -298);
+         rwebm_hbd_hdr_gamut(idx[1] + x, r, g, b, -510, 4640, -34);
+         rwebm_hbd_hdr_gamut(idx[2] + x, r, g, b, -75, -412, 4583);
+      }
+   }
+}
+#endif
+
+/* rwebm_hbd_sdr_row()'s contract, for rows that are tone-mapped. */
+static unsigned rwebm_hbd_hdr_row(uint32_t *dst, const uint16_t *y,
+      const uint16_t *u, const uint16_t *v, unsigned w, int full,
+      const int *k, const uint16_t *lut, unsigned primaries, int abgr,
+      int ten)
+{
+   uint32_t enc[3][IMAGE_HDR_BLOCK];
+   uint32_t pair[3][IMAGE_HDR_BLOCK];
+   uint16_t idx[3][IMAGE_HDR_BLOCK];
+   unsigned x, i, p, n;
+
+   for (x = 0; (n = (w - x) & ~7u) != 0; x += n)
+   {
+      if (n > IMAGE_HDR_BLOCK)
+         n = IMAGE_HDR_BLOCK;
+      rwebm_hbd_hdr_encode(enc, y + x, u + (x >> 1), v + (x >> 1), n,
+            full ? 0 : 64, k);
+      /* the entry a value falls on and the next, in one load */
+      for (p = 0; p < 3; p++)
+         for (i = 0; i < n; i++)
+            memcpy(&pair[p][i], lut + (enc[p][i] >> 16), sizeof(uint32_t));
+      rwebm_hbd_hdr_linear(idx, enc, pair, n, primaries == 1);
+      if (ten)
+         for (i = 0; i < n; i++)
+            dst[x + i] = ((uint32_t)image_hdr_out10[idx[0][i]] << 20)
+                       | ((uint32_t)image_hdr_out10[idx[1][i]] << 10)
+                       |  (uint32_t)image_hdr_out10[idx[2][i]]
+                       | 0xC0000000u;
+      else
+      {
+         const uint16_t *lo = idx[abgr ? 0 : 2];
+         const uint16_t *hi = idx[abgr ? 2 : 0];
+         for (i = 0; i < n; i++)
+            dst[x + i] = (uint32_t)image_hdr_out8[lo[i]]
+                       | ((uint32_t)image_hdr_out8[idx[1][i]] << 8)
+                       | ((uint32_t)image_hdr_out8[hi[i]] << 16)
+                       | 0xFF000000u;
+      }
+   }
+   return x;
+}
+#endif
+
 void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
       unsigned w, unsigned h, const uint16_t *y, int ys,
       const uint16_t *u, const uint16_t *v, int uvs,
@@ -899,8 +1198,8 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
 {
    int re, gd, ge, bd;
    /* PQ and HLG are HDR, tone-mapped to SDR; anything else is SDR */
-   rwebm_hdr_curve_t curve;
-   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, &curve);
+   uint16_t own[1024];
+   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, own);
    int is_hdr  = transfer == 16 || transfer == 18;
    int full    = (range == 2);
    const int *hdr_coefficients = rwebm_hbd_hdr_matrix(
@@ -918,7 +1217,10 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
       uint32_t       *dr = dst + (size_t)j * dst_stride;
       i = 0;
 #if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
-      if (!is_hdr)
+      if (is_hdr)
+         i = rwebm_hbd_hdr_row(dr, yr, ur, vr, w, full, hdr_coefficients,
+               hdr_lut, primaries, abgr, 0);
+      else
          i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, abgr, 0);
 #endif
       for (; i < w; i++)
@@ -949,11 +1251,11 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
             int cb = (int)ur[i >> 1] - 512;
             int cr = (int)vr[i >> 1] - 512;
             int lr = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy + hdr_coefficients[1] * cr, &curve);
+                  yy + hdr_coefficients[1] * cr);
             int lg = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr, &curve);
+                  yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr);
             int lb = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy + hdr_coefficients[4] * cb, &curve);
+                  yy + hdr_coefficients[4] * cb);
             int xr = primaries == 1 ? lr : (6801 * lr - 2407 * lg -  298 * lb) >> 12;
             int xg = primaries == 1 ? lg : ( -510 * lr + 4640 * lg -   34 * lb) >> 12;
             int xb = primaries == 1 ? lb : (  -75 * lr -  412 * lg + 4583 * lb) >> 12;
@@ -998,8 +1300,8 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
 {
    int re, gd, ge, bd;
    /* PQ and HLG are HDR, tone-mapped to SDR; anything else is SDR */
-   rwebm_hdr_curve_t curve;
-   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, &curve);
+   uint16_t own[1024];
+   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, own);
    int is_hdr  = transfer == 16 || transfer == 18;
    int full    = (range == 2);
    const int *hdr_coefficients = rwebm_hbd_hdr_matrix(
@@ -1016,7 +1318,10 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
       uint32_t       *dr = dst + (size_t)j * dst_stride;
       i = 0;
 #if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
-      if (!is_hdr)
+      if (is_hdr)
+         i = rwebm_hbd_hdr_row(dr, yr, ur, vr, w, full, hdr_coefficients,
+               hdr_lut, primaries, 0, 1);
+      else
          i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, 0, 1);
 #endif
       for (; i < w; i++)
@@ -1048,11 +1353,11 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
             int cb = (int)ur[i >> 1] - 512;
             int cr = (int)vr[i >> 1] - 512;
             int lr = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy + hdr_coefficients[1] * cr, &curve);
+                  yy + hdr_coefficients[1] * cr);
             int lg = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr, &curve);
+                  yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr);
             int lb = rwebm_hbd_hdr_lookup(hdr_lut,
-                  yy + hdr_coefficients[4] * cb, &curve);
+                  yy + hdr_coefficients[4] * cb);
             int xr = primaries == 1 ? lr : (6801 * lr - 2407 * lg -  298 * lb) >> 12;
             int xg = primaries == 1 ? lg : ( -510 * lr + 4640 * lg -   34 * lb) >> 12;
             int xb = primaries == 1 ? lb : (  -75 * lr -  412 * lg + 4583 * lb) >> 12;
@@ -1115,6 +1420,218 @@ static uint16_t image_hdr_half(float f)
    return (uint16_t)(sign | h);
 }
 
+/* The BT.2100 OOTF's gain for a 1000-nit display, in scRGB units:
+ * 1000 / 80 * @ys to the power 0.2, for a scene luminance of 0 to 1. The
+ * exponent's part is read from a table and the mantissa's is a
+ * polynomial; together they are within 3e-7 of the power. */
+static const float image_hdr_hlg_exp[32] =
+{
+   0.0f,         0.1953125f,   0.224355147f, 0.257716389f,
+   0.296038392f, 0.340058814f, 0.390625f,    0.448710295f,
+   0.515432778f, 0.592076784f, 0.680117628f, 0.78125f,
+   0.89742059f,  1.03086556f,  1.18415357f,  1.36023526f,
+   1.5625f,      1.79484118f,  2.06173111f,  2.36830714f,
+   2.72047051f,  3.125f,       3.58968236f,  4.12346222f,
+   4.73661427f,  5.44094102f,  6.25f,        7.17936472f,
+   8.24692444f,  9.47322854f,  10.881882f,   12.5f
+};
+static const float image_hdr_hlg_poly[7] =
+{
+   1.08447182f, 0.144598395f, -0.0385643877f, 0.015355722f,
+   -0.00711460132f, 0.00417130301f, -0.00236182869f
+};
+
+/* image_hdr_hlg_exp's entry for a luminance's exponent: 31 for 1 and up,
+ * 0 for none. The dimmest colour there is lies near 2^-26. */
+static INLINE unsigned image_hdr_hlg_exp_of(uint32_t bits)
+{
+   unsigned e = bits >> 23;
+   return e <= 96 ? 0 : e >= 127 ? 31 : e - 96;
+}
+
+static float image_hdr_hlg_gain(float ys)
+{
+   union { float f; uint32_t u; } v;
+   float scale, t, p;
+   int i;
+   v.f   = ys;
+   scale = image_hdr_hlg_exp[image_hdr_hlg_exp_of(v.u)];
+   v.u   = (v.u & 0x7fffffu) | 0x3f800000u;
+   t     = v.f - 1.5f;
+   p     = image_hdr_hlg_poly[6];
+   for (i = 5; i >= 0; i--)
+      p = p * t + image_hdr_hlg_poly[i];
+   return p * scale;
+}
+
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+#if defined(IMAGE_HDR_SSE2)
+typedef __m128 image_hdr_f4;
+#define IMAGE_HDR_FLOAD(p)     _mm_loadu_ps(p)
+#define IMAGE_HDR_FSTORE(p, v) _mm_storeu_ps(p, v)
+#define IMAGE_HDR_FSET(f)      _mm_set1_ps(f)
+#define IMAGE_HDR_FMUL(a, b)   _mm_mul_ps(a, b)
+#define IMAGE_HDR_FADD(a, b)   _mm_add_ps(a, b)
+#define IMAGE_HDR_FMANT(v)     _mm_or_ps(_mm_and_ps(v, \
+         _mm_castsi128_ps(_mm_set1_epi32(0x7fffff))), _mm_set1_ps(1.0f))
+
+/* image_hdr_half() of four values, in the low half of each lane. What is
+ * made here is at most a few hundred, far from a half's limit. */
+static INLINE __m128i image_hdr_half4(__m128 f)
+{
+   __m128i bits  = _mm_castps_si128(f);
+   __m128i sign  = _mm_and_si128(_mm_srli_epi32(bits, 16),
+         _mm_set1_epi32(0x8000));
+   __m128i mag   = _mm_and_si128(bits, _mm_set1_epi32(0x7fffffff));
+   __m128i norm  = _mm_srli_epi32(_mm_sub_epi32(mag,
+            _mm_set1_epi32((112 << 23) - 0x1000)), 13);
+   /* below 2^-14 a half counts in steps of 2^-24 */
+   __m128i tiny  = _mm_srli_epi32(_mm_add_epi32(_mm_cvttps_epi32(
+               _mm_mul_ps(_mm_castsi128_ps(mag), _mm_set1_ps(33554432.0f))),
+            _mm_set1_epi32(1)), 1);
+   __m128i small_ = _mm_cmpgt_epi32(_mm_set1_epi32(113 << 23), mag);
+   return _mm_or_si128(sign, _mm_or_si128(_mm_and_si128(small_, tiny),
+            _mm_andnot_si128(small_, norm)));
+}
+
+static INLINE void image_hdr_half_store(uint16_t *dst, __m128 r, __m128 g,
+      __m128 b)
+{
+   __m128i rg = _mm_or_si128(image_hdr_half4(r),
+         _mm_slli_epi32(image_hdr_half4(g), 16));
+   __m128i ba = _mm_or_si128(image_hdr_half4(b),
+         _mm_set1_epi32(0x3c000000));
+   _mm_storeu_si128((__m128i*)dst,       _mm_unpacklo_epi32(rg, ba));
+   _mm_storeu_si128((__m128i*)(dst + 8), _mm_unpackhi_epi32(rg, ba));
+}
+#else
+typedef float32x4_t image_hdr_f4;
+#define IMAGE_HDR_FLOAD(p)     vld1q_f32(p)
+#define IMAGE_HDR_FSTORE(p, v) vst1q_f32(p, v)
+#define IMAGE_HDR_FSET(f)      vdupq_n_f32(f)
+#define IMAGE_HDR_FMUL(a, b)   vmulq_f32(a, b)
+#define IMAGE_HDR_FADD(a, b)   vaddq_f32(a, b)
+#define IMAGE_HDR_FMANT(v)     vreinterpretq_f32_u32(vorrq_u32(vandq_u32( \
+         vreinterpretq_u32_f32(v), vdupq_n_u32(0x7fffff)), \
+         vdupq_n_u32(0x3f800000)))
+
+/* image_hdr_half() of four values. What is made here is at most a few
+ * hundred, far from a half's limit. */
+static INLINE uint16x4_t image_hdr_half4(float32x4_t f)
+{
+   uint32x4_t bits = vreinterpretq_u32_f32(f);
+   uint32x4_t sign = vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(0x8000));
+   uint32x4_t mag  = vandq_u32(bits, vdupq_n_u32(0x7fffffff));
+   uint32x4_t norm = vrshrq_n_u32(vsubq_u32(mag, vdupq_n_u32(112 << 23)), 13);
+   /* below 2^-14 a half counts in steps of 2^-24 */
+   uint32x4_t tiny = vrshrq_n_u32(vcvtq_u32_f32(vmulq_n_f32(
+               vreinterpretq_f32_u32(mag), 33554432.0f)), 1);
+   uint32x4_t low  = vcltq_u32(mag, vdupq_n_u32(113 << 23));
+   return vmovn_u32(vorrq_u32(sign, vbslq_u32(low, tiny, norm)));
+}
+
+static INLINE void image_hdr_half_store(uint16_t *dst, float32x4_t r,
+      float32x4_t g, float32x4_t b)
+{
+   uint16x4x4_t px;
+   px.val[0] = image_hdr_half4(r);
+   px.val[1] = image_hdr_half4(g);
+   px.val[2] = image_hdr_half4(b);
+   px.val[3] = vdup_n_u16(0x3c00);
+   vst4_u16(dst, px);
+}
+#endif
+
+/* The light of a block's pixels times the OOTF's gain at each. */
+static void image_hdr_hlg_ootf(float light[3][IMAGE_HDR_BLOCK], unsigned n,
+      int same_gamut)
+{
+   const image_hdr_f4 wr = IMAGE_HDR_FSET(same_gamut ? 0.2126f : 0.2627f);
+   const image_hdr_f4 wg = IMAGE_HDR_FSET(same_gamut ? 0.7152f : 0.6780f);
+   const image_hdr_f4 wb = IMAGE_HDR_FSET(same_gamut ? 0.0722f : 0.0593f);
+   union { float f[IMAGE_HDR_BLOCK]; uint32_t u[IMAGE_HDR_BLOCK]; } ys;
+   float poly[IMAGE_HDR_BLOCK];
+   float scale[IMAGE_HDR_BLOCK];
+   unsigned x, i;
+   for (x = 0; x < n; x += 4)
+   {
+      image_hdr_f4 v = IMAGE_HDR_FADD(IMAGE_HDR_FADD(
+               IMAGE_HDR_FMUL(wr, IMAGE_HDR_FLOAD(light[0] + x)),
+               IMAGE_HDR_FMUL(wg, IMAGE_HDR_FLOAD(light[1] + x))),
+            IMAGE_HDR_FMUL(wb, IMAGE_HDR_FLOAD(light[2] + x)));
+      image_hdr_f4 t = IMAGE_HDR_FADD(IMAGE_HDR_FMANT(v),
+            IMAGE_HDR_FSET(-1.5f));
+      image_hdr_f4 p = IMAGE_HDR_FSET(image_hdr_hlg_poly[6]);
+      for (i = 6; i-- > 0;)
+         p = IMAGE_HDR_FADD(IMAGE_HDR_FMUL(p, t),
+               IMAGE_HDR_FSET(image_hdr_hlg_poly[i]));
+      IMAGE_HDR_FSTORE(ys.f + x, v);
+      IMAGE_HDR_FSTORE(poly + x, p);
+   }
+   for (x = 0; x < n; x++)
+      scale[x] = image_hdr_hlg_exp[image_hdr_hlg_exp_of(ys.u[x])];
+   for (x = 0; x < n; x += 4)
+   {
+      image_hdr_f4 k = IMAGE_HDR_FMUL(IMAGE_HDR_FLOAD(poly + x),
+            IMAGE_HDR_FLOAD(scale + x));
+      for (i = 0; i < 3; i++)
+         IMAGE_HDR_FSTORE(light[i] + x,
+               IMAGE_HDR_FMUL(IMAGE_HDR_FLOAD(light[i] + x), k));
+   }
+}
+
+/* The pixels of an HDR row made linear scRGB a block at a time; returns
+ * how many, a multiple of eight. */
+static unsigned rwebm_fp16_row(uint16_t *dst, const uint16_t *y,
+      const uint16_t *u, const uint16_t *v, unsigned w, int full,
+      int re, int gd, int ge, int bd, int is_hlg, int same_gamut)
+{
+   const float *lut = is_hlg ? image_hdr_hlg_scene : image_hdr_pq_scrgb;
+   uint32_t rgb[IMAGE_HDR_BLOCK];
+   float light[3][IMAGE_HDR_BLOCK];
+   unsigned x, i, n;
+
+   for (x = 0; (n = (w - x) & ~7u) != 0; x += n)
+   {
+      uint16_t *d = dst + (size_t)x * 4;
+      if (n > IMAGE_HDR_BLOCK)
+         n = IMAGE_HDR_BLOCK;
+      /* the coded colour, ten bits a channel */
+      rwebm_hbd_sdr_row(rgb, y + x, u + (x >> 1), v + (x >> 1), n, full,
+            re, gd, ge, bd, 0, 1);
+      for (i = 0; i < n; i++)
+      {
+         light[0][i] = lut[(rgb[i] >> 20) & 1023];
+         light[1][i] = lut[(rgb[i] >> 10) & 1023];
+         light[2][i] = lut[ rgb[i]        & 1023];
+      }
+      if (is_hlg)
+         image_hdr_hlg_ootf(light, n, same_gamut);
+      for (i = 0; i < n; i += 4)
+      {
+         image_hdr_f4 r = IMAGE_HDR_FLOAD(light[0] + i);
+         image_hdr_f4 g = IMAGE_HDR_FLOAD(light[1] + i);
+         image_hdr_f4 b = IMAGE_HDR_FLOAD(light[2] + i);
+         if (same_gamut)
+            image_hdr_half_store(d + i * 4, r, g, b);
+         else
+         {
+#define IMAGE_HDR_ROW(kr, kg, kb) IMAGE_HDR_FADD(IMAGE_HDR_FADD( \
+               IMAGE_HDR_FMUL(IMAGE_HDR_FSET(kr), r), \
+               IMAGE_HDR_FMUL(IMAGE_HDR_FSET(kg), g)), \
+               IMAGE_HDR_FMUL(IMAGE_HDR_FSET(kb), b))
+            image_hdr_f4 r9 = IMAGE_HDR_ROW( 1.660491f, -0.587641f, -0.072850f);
+            image_hdr_f4 g9 = IMAGE_HDR_ROW(-0.124550f,  1.132900f, -0.008349f);
+            image_hdr_f4 b9 = IMAGE_HDR_ROW(-0.018151f, -0.100579f,  1.118730f);
+#undef IMAGE_HDR_ROW
+            image_hdr_half_store(d + i * 4, r9, g9, b9);
+         }
+      }
+   }
+   return x;
+}
+#endif
+
 int rwebm_video_blit_i420_fp16_color(uint16_t *dst, unsigned dst_stride,
       unsigned w, unsigned h, const uint16_t *y, int ys,
       const uint16_t *u, const uint16_t *v, int uvs,
@@ -1137,7 +1654,12 @@ int rwebm_video_blit_i420_fp16_color(uint16_t *dst, unsigned dst_stride,
       const uint16_t *ur = u + (size_t)(j >> 1) * uvs;
       const uint16_t *vr = v + (size_t)(j >> 1) * uvs;
       uint16_t       *dr = dst + (size_t)j * dst_stride * 4;
-      for (i = 0; i < w; i++)
+      i = 0;
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+      i = rwebm_fp16_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, is_hlg,
+            primaries == 1);
+#endif
+      for (; i < w; i++)
       {
          int c, d, e, r, g, b;
          float lr, lg, lb;
@@ -1169,8 +1691,7 @@ int rwebm_video_blit_i420_fp16_color(uint16_t *dst, unsigned dst_stride,
             float ys_ = primaries == 1
                ? 0.2126f * er + 0.7152f * eg + 0.0722f * eb
                : 0.2627f * er + 0.6780f * eg + 0.0593f * eb;
-            float k   = ys_ > 0.0f
-               ? (float)(1000.0 / 80.0 * pow((double)ys_, 0.2)) : 0.0f;
+            float k   = image_hdr_hlg_gain(ys_);
             lr = er * k;
             lg = eg * k;
             lb = eb * k;
