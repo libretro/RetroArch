@@ -454,6 +454,13 @@ static bool classic_cover_ready(retro_task_t *task, void *data)
          && h->name_flags == PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
 }
 
+static bool preview_ready(retro_task_t *task, void *data)
+{
+   pl_thumb_handle_t *h = (pl_thumb_handle_t*)task->state;
+   return task->handler == task_pl_entry_thumbnail_download_handler
+         && h && !h->cover && h->requested_types == *(unsigned*)data;
+}
+
 static void lane_entry_key(void)
 {
    bool muted = true;
@@ -515,6 +522,18 @@ static void lane_entry_key(void)
          "classic cover rejected");
    query.func = classic_cover_ready;
    CHECK(task_queue_find(&query), "classic cover requested unused artwork");
+   {
+      unsigned mask = pl_thumb_bit(1);
+      query.func = preview_ready;
+      query.userdata = &mask;
+      CHECK(!task_push_missing_previews("Lane", playlist, 0, 0, 0),
+            "local previews triggered a transfer");
+      CHECK(task_push_missing_previews("Lane", playlist, 0, 0, 1)
+            && task_queue_find(&query), "left miss requested local right artwork");
+      mask |= pl_thumb_bit(2);
+      CHECK(task_push_missing_previews("Lane", playlist, 1, 2, 1)
+            && task_queue_find(&query), "two misses did not share one task");
+   }
    settings->uints.gfx_thumbnails = settings->uints.menu_left_thumbnails = 0;
    stub_entry_path[0] = 0;
    settings->paths.directory_thumbnails[0] = '\0';

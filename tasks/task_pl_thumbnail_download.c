@@ -1227,9 +1227,16 @@ static bool task_pl_entry_thumbnail_finder(retro_task_t *task, void *user_data)
    return false;
 }
 
-static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
-      unsigned idx, bool overwrite, bool mute, bool grid, unsigned cover_type)
+enum pl_thumb_request
 {
+   PL_THUMB_ENTRY, PL_THUMB_GRID, PL_THUMB_COVER, PL_THUMB_PREVIEW
+};
+
+static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
+      unsigned idx, bool overwrite, bool mute, enum pl_thumb_request request,
+      unsigned types)
+{
+   bool grid = request == PL_THUMB_GRID;
    task_finder_data_t find_data;
    const char *a = NULL;
    settings_t *settings          = config_get_ptr();
@@ -1292,9 +1299,9 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
       goto error;
 
    pl_thumb->grid = grid;
-   pl_thumb->cover = cover_type != 0;
+   pl_thumb->cover = grid || request == PL_THUMB_COVER;
    pl_thumb_capture_types(pl_thumb, settings);
-   if (cover_type)
+   if (pl_thumb->cover)
    {
       /* Visible covers request only the displayed type. Re-entering the
        * viewport must not advance the playlist's thumbnail naming cursor. */
@@ -1302,7 +1309,7 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
       if ((grid && !*thumbnail_path_data->content_db_name) ||
             !resolved || pl_thumb_remote(resolved, thumbnail_path_data->content_path))
          goto error;
-      pl_thumb->requested_types = pl_thumb_bit(cover_type);
+      pl_thumb->requested_types = types;
       next_flag = !grid && *thumbnail_path_data->content_img_full &&
             (settings->bools.playlist_use_filename || thumbnail_path_data->playlist_use_filename)
             ? PLAYLIST_THUMBNAIL_FLAG_FULL_NAME : PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
@@ -1313,13 +1320,15 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
       if (pl_thumb_remote(resolved, thumbnail_path_data->content_path))
          goto error;
       pl_thumb->requested_types = pl_thumb->preview_types;
-      if (!strcmp(settings->arrays.menu_driver, "xmb"))
+      if (request == PL_THUMB_PREVIEW)
+         pl_thumb->requested_types &= types;
+      else if (!strcmp(settings->arrays.menu_driver, "xmb"))
          pl_thumb->requested_types |= pl_thumb->icon_types;
       if (!pl_thumb->requested_types)
          goto error;
    }
 
-   if (!cover_type)
+   if (!pl_thumb->cover)
    {
       /* Apply flexible thumbnail naming: ROM file name - database name - short name */
       next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
@@ -1392,7 +1401,15 @@ error:
 bool task_push_pl_entry_thumbnail_download(const char *system,
       playlist_t *playlist, unsigned idx, bool overwrite, bool mute)
 {
-   return pl_thumb_push_entry(system, playlist, idx, overwrite, mute, false, 0);
+   return pl_thumb_push_entry(system, playlist, idx, overwrite, mute, PL_THUMB_ENTRY, 0);
+}
+
+bool task_push_missing_previews(const char *system, playlist_t *playlist,
+      unsigned idx, unsigned right_type, unsigned left_type)
+{
+   unsigned types = pl_thumb_bit(right_type) | pl_thumb_bit(left_type);
+   return types && pl_thumb_push_entry(system, playlist, idx, false, true,
+         PL_THUMB_PREVIEW, types);
 }
 
 static bool pl_thumb_cover_pending(retro_task_t *task, void *data)
@@ -1413,7 +1430,7 @@ bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
       return false;
    if (pl_thumb_bit(type))
       pl_thumb_push_entry(system ? system : "history", playlist, idx,
-            false, true, !system, type);
+            false, true, system ? PL_THUMB_COVER : PL_THUMB_GRID, pl_thumb_bit(type));
    return true;
 }
 

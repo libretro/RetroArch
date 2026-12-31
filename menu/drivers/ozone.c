@@ -15830,17 +15830,26 @@ static void ozone_render(void *data,
       }
 
 #ifdef HAVE_NETWORKING
-      if (defer && ozone->thumbnails.pending == OZONE_PENDING_THUMBNAIL_NONE
-            && (((pending & OZONE_PENDING_THUMBNAIL_LEFT)
-                  && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_MISSING)
-               || ((pending & OZONE_PENDING_THUMBNAIL_RIGHT)
-                  && ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_MISSING)))
+      if (defer && ozone->thumbnails.pending == OZONE_PENDING_THUMBNAIL_NONE)
       {
-         if (menu_driver_get_current_time() < ozone->thumbnails.preview_after)
-            ozone->thumbnails.pending = pending;
-         else if (selection < playlist_size(playlist))
-            task_push_pl_entry_thumbnail_download(menu_st->thumbnail_path_data->system,
-                  playlist, (unsigned)selection, false, true);
+         const gfx_thumbnail_path_data_t *paths = menu_st->thumbnail_path_data;
+         unsigned right = 0, left = 0;
+         if ((pending & OZONE_PENDING_THUMBNAIL_RIGHT)
+               && ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_MISSING)
+            right = gfx_thumbnail_resolve_type(paths->playlist_right_mode,
+                  settings->uints.gfx_thumbnails);
+         if ((pending & OZONE_PENDING_THUMBNAIL_LEFT)
+               && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_MISSING)
+            left = gfx_thumbnail_resolve_type(paths->playlist_left_mode,
+                  settings->uints.menu_left_thumbnails);
+         if (right || left)
+         {
+            if (menu_driver_get_current_time() < ozone->thumbnails.preview_after)
+               ozone->thumbnails.pending = pending;
+            else if (selection < playlist_size(playlist))
+               task_push_missing_previews(paths->system, playlist,
+                     (unsigned)selection, right, left);
+         }
       }
 #endif
       if (ozone->thumbnails.left.status  != GFX_THUMBNAIL_STATUS_UNKNOWN)

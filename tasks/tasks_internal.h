@@ -242,6 +242,10 @@ bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
       unsigned idx, unsigned type);
 bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx);
 
+/* Pass zero for each preview that already has local artwork. */
+bool task_push_missing_previews(const char *system, playlist_t *playlist,
+      unsigned idx, unsigned right_type, unsigned left_type);
+
 bool task_push_pl_entry_thumbnail_download(
       const char *system,
       playlist_t *playlist,
