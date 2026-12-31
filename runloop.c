@@ -70,6 +70,10 @@
 #include <retro_timers.h>
 #include <encodings/utf.h>
 
+#if defined(__SWITCH2__) && defined(HAVE_DYNAMIC)
+#include <dlfcn.h>
+#endif
+
 #include <libretro.h>
 #ifdef HAVE_RMP4
 #include <formats/rh264.h>
@@ -6230,6 +6234,19 @@ void runloop_state_free(runloop_state_t *runloop_st)
    runloop_st->video_swap_interval_auto             = 1;
 }
 
+#if defined(__SWITCH2__) && defined(HAVE_DYNAMIC)
+/* libounce's libstdc++ has no TLS: std::call_once() keeps its last
+ * callable in a global std::function, whose destructor at exit calls
+ * into the core that set it. Emptied before that core is unmapped:
+ * [2] is the manager, [3] the invoker. */
+static void clear_once_functor(void)
+{
+   uintptr_t *f = (uintptr_t*)dlsym(RTLD_DEFAULT, "_ZSt14__once_functor");
+   if (f)
+      f[2] = f[3] = 0;
+}
+#endif
+
 /**
  * uninit_libretro_symbols:
  *
@@ -6265,6 +6282,9 @@ static void uninit_libretro_symbols(
    memset(inst, 0, sizeof(struct retro_core_t));
 
 #ifdef HAVE_DYNAMIC
+#ifdef __SWITCH2__
+   clear_once_functor();
+#endif
    if (lib_handle_local)
       dylib_close(lib_handle_local);
 #ifdef HAVE_CORE_LOAD_CHECK
