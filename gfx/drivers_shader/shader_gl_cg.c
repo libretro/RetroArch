@@ -187,6 +187,7 @@ typedef struct cg_shader_data
    size_t attribs_index;
    GLuint lut_textures[GFX_MAX_TEXTURES];
    unsigned media_source_dims;
+   unsigned rotation_override; /* 0: none, 1..4: rot + 1 */
    unsigned active_idx;
    unsigned plastic_tried;
    char alias_define[GFX_MAX_SHADERS][128];
@@ -432,10 +433,12 @@ static void gl_cg_set_params(void *dat, void *shader_data)
       cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_f, 1.0);
       cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_v, 1.0);
    }
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_f, (float)(cg->media_source_dims
-            ? 0 : video_driver_get_rotation_snapshot()));
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_v, (float)(cg->media_source_dims
-            ? 0 : video_driver_get_rotation_snapshot()));
+   rot = (int)(cg->rotation_override
+            ? (cg->rotation_override - 1)
+            : (cg->media_source_dims
+               ? 0u : video_driver_get_rotation_snapshot()));
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_f, (float)rot);
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_v, (float)rot);
 
    cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspect_f, (float)(cg->media_source_dims
             ? (float)VIDEO_SCALE_W(cg->media_source_dims) / VIDEO_SCALE_H(cg->media_source_dims)
@@ -445,8 +448,6 @@ static void gl_cg_set_params(void *dat, void *shader_data)
             : video_driver_get_core_aspect()));
 
    /* OriginalAspectRotated: return 1/aspect for 90 and 270 rotated content */
-   rot = (cg->media_source_dims
-            ? 0 : video_driver_get_rotation_snapshot());
    originalaspectrotated = (cg->media_source_dims
             ? (float)VIDEO_SCALE_W(cg->media_source_dims) / VIDEO_SCALE_H(cg->media_source_dims)
             : video_driver_get_core_aspect());
@@ -1368,6 +1369,12 @@ void gl_cg_effect_free(gl_cg_effect_t *fx)
 static void gl_cg_set_media_source(void *data, unsigned dims)
 {
    ((cg_shader_data_t*)data)->media_source_dims = dims;
+}
+
+void gl_cg_set_rotation_override(void *data, int rot)
+{
+   ((cg_shader_data_t*)data)->rotation_override = (rot < 0)
+      ? 0 : (unsigned)((rot & 3) + 1);
 }
 
 const shader_backend_t gl_cg_backend = {

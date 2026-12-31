@@ -971,7 +971,7 @@ static struct context context={&context_vtbl};
 typedef struct {gpu *handle,*view,*rt_view;D3D11ShaderResourceView *media_versions;unsigned media_version_count;bool media_borrowable;D3D11_TEXTURE2D_DESC desc;float4 size_data;gfx_media_history_t media_history;} d3d11_texture_t;
 typedef struct {int history_size;} preset;
 typedef struct {int history_size;} slang_lent_t;
-typedef struct {preset *shader_preset;slang_lent_t *lent;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,frame_format;float4 output_size;} d3d11_chain_t;
+typedef struct {preset *shader_preset;slang_lent_t *lent;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,rot,rt_rot,frame_format;float4 output_size;} d3d11_chain_t;
 struct device;
 struct device_vtbl { int (*CreateUnorderedAccessView)(struct device*,gpu*,const void*,gpu**); };
 struct device { struct device_vtbl *lpVtbl; };

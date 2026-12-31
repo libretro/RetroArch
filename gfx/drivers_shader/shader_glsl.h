@@ -89,6 +89,10 @@ void gl_glsl_first_draw(void *data, unsigned draw,
  * declared it, in place of its size's; 0 for its size's. */
 void gl_glsl_set_media_aspect(void *data, float aspect);
 
+/* Per-draw Rotation / OriginalAspectRotated override (0..3 CCW), or -1
+ * to clear and return to the global snapshot. */
+void gl_glsl_set_rotation_override(void *data, int rot);
+
 #ifdef HAVE_SHADERPIPELINE
 #include "../gfx_display.h"
 

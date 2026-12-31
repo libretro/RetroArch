@@ -172,6 +172,8 @@ struct gl3_window
    video_views_picks_t   picks;
    /* A bit a view whose chain another window, or the main one, runs */
    unsigned              shared;
+   /* Image screens whose chains this window owns this frame */
+   unsigned              imaged;
    bool                  blend;
    bool                  compose;
    bool                  prepared;
@@ -694,6 +696,7 @@ struct gl3_views_draw
    const float *mvp;
    GLuint target;
    unsigned target_height;
+   unsigned img_turn;
    bool bottom_up;
    bool compose_ready;
 };
@@ -713,6 +716,8 @@ static void gl3_views_draw_image(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
       bool nearest, gl3_filter_chain_t *fc);
+static const float *gl3_views_turn_mvp(const gl3_t *gl, unsigned turn,
+      bool bottom_up);
 static void gl3_views_draw_pass(gl3_t *gl, const struct gl3_views_draw *d,
       gl3_filter_chain_t *fc, const video_views_rect_t *dst,
       const video_views_rect_t *cut, bool again);
@@ -919,7 +924,7 @@ static void gl3_publish_flags(gl3_t *gl)
             gl3_views_allowed(gl) ? 1 : 0);
       if (gl3_views_allowed(gl) && gl->pipelines.stock_rect)
       {
-         caps = VIDEO_VIEWS_CAP_UPRIGHT;
+         caps = VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_ROTATION;
          if (gl3_views_blends_ready(gl))
             caps |= VIDEO_VIEWS_CAP_BLENDS;
       }
@@ -7540,6 +7545,7 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
       bool all_areas;
       win->prepared          = false;
       win->compose           = false;
+      win->imaged            = 0;
       if (     !f->window_screens[w]
             || !gl3_window_ready(gl, f, w)
             /* Laid out in the slot it is published in: no copy of it,
@@ -7595,7 +7601,8 @@ static unsigned gl3_windows_imaged(gl3_t *gl,
       unsigned found;
       gl3_filter_chain_t *win_chains[RETRO_VIDEO_SCREENS_MAX];
       video_views_rect_t win_rects[RETRO_VIDEO_SCREENS_MAX];
-      const struct gl3_window *win = &gl->windows.win[w];
+      struct gl3_window *win = &gl->windows.win[w];
+      win->imaged = 0;
       if (!win->prepared)
          continue;
       found = gl3_vv_imaged(win->layout, &video_info->views,
@@ -7608,9 +7615,41 @@ static unsigned gl3_windows_imaged(gl3_t *gl,
             chains[s] = win_chains[s];
             rects[s]  = win_rects[s];
          }
+      win->imaged = found;
       imaged |= found;
    }
    return imaged;
+}
+
+/* Layout turn of the window that owns view @view this frame;
+ * @fallback when the main window owns or shares it. */
+static unsigned gl3_windows_view_turn(const gl3_t *gl, unsigned view,
+      unsigned fallback)
+{
+   unsigned w;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      const struct gl3_window *win = &gl->windows.win[w];
+      if (     win->prepared && win->layout && win->chains[view]
+            && !(win->shared & (1u << view)))
+         return win->layout->turn;
+   }
+   return fallback;
+}
+
+/* Likewise for image screen @s's chain owned by a window. */
+static unsigned gl3_windows_image_turn(const gl3_t *gl, unsigned s,
+      unsigned fallback)
+{
+   unsigned w;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      const struct gl3_window *win = &gl->windows.win[w];
+      if (     win->prepared && win->layout
+            && (win->imaged & (1u << s)))
+         return win->layout->turn;
+   }
+   return fallback;
 }
 
 /* This frame's UI layers that go to another window, as
@@ -7894,6 +7933,10 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
       bound            = true;
       target_dims      = win->blend ? win->layout->canvas_dims : dims;
       wd               = *d;
+      wd.mvp           = gl3_views_turn_mvp(gl,
+            (gl->rotation_raw + win->layout->turn) & 3u,
+            (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT) != 0);
+      wd.img_turn      = win->layout->turn & 3u;
       wd.target        = win->blend ? win->canvas.fbo : 0;
       wd.target_height = VIDEO_SCALE_H(target_dims);
       wd.compose_ready = win->compose;
@@ -8813,10 +8856,10 @@ static void gl3_views_draw_direct(gl3_t *gl,
 }
 
 /* A map's image_tex, of image_dims, whole over vp in target, cut to sc,
- * its first row at the top and never turned. */
+ * turned by @turn. */
 static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
       unsigned image_dims, const struct gl3_viewport *vp,
-      const struct gl3_viewport *sc, bool blend, bool nearest)
+      const struct gl3_viewport *sc, bool blend, bool nearest, unsigned turn)
 {
    struct retro_video_view whole;
    struct gl3_filter_chain_texture tex;
@@ -8844,7 +8887,7 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
    else
       glDisable(GL_BLEND);
    gl3_stock_rect_draw(gl, &tex, &whole, false, vp, sc,
-         gl->mvp_no_rot_yflip.data, !nearest);
+         gl3_views_turn_mvp(gl, turn, false), !nearest);
 }
 
 /* Screen @screen's picture over @dst, cut to @cut, or chain @fc's final
@@ -8863,20 +8906,20 @@ static void gl3_views_draw_image(gl3_t *gl,
    gl3_views_vp(cut, d->target_height, &sc);
    if (fc)
    {
+      const float *mvp = gl3_views_turn_mvp(gl, d->img_turn, false);
       glBindFramebuffer(GL_FRAMEBUFFER, d->target);
       gl3_filter_chain_set_scissor(fc, &sc);
       if (gl->views.image_drawn & (1u << screen))
-         gl3_filter_chain_build_viewport_pass_again(fc, &vp,
-               gl->mvp_no_rot_yflip.data);
+         gl3_filter_chain_build_viewport_pass_again(fc, &vp, mvp);
       else
-         gl3_filter_chain_build_viewport_pass(fc, &vp,
-               gl->mvp_no_rot_yflip.data);
+         gl3_filter_chain_build_viewport_pass(fc, &vp, mvp);
       gl3_filter_chain_set_scissor(fc, NULL);
       gl->views.image_drawn |= 1u << screen;
       return;
    }
    gl3_picture_draw(gl, d->target, map->image_tex[screen],
-         map->image_dims[screen], &vp, &sc, gl->views.alpha_blend, nearest);
+         map->image_dims[screen], &vp, &sc, gl->views.alpha_blend, nearest,
+         d->img_turn);
 }
 
 /* A placement through its view's chain */
@@ -9233,9 +9276,10 @@ static void gl3_views_render(gl3_t *gl,
    GLuint target;
    struct gl3_views_draw d;
    const video_views_layout_t *layout = &video_info->views_layout;
-   /* View textures keep the frame's orientation, so its mvp. */
-   const float *mvp = (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
-      ? gl->mvp->data : gl->mvp_yflip.data;
+   /* View textures keep the frame's orientation, turned with the layout. */
+   const float *mvp = gl3_views_turn_mvp(gl,
+         (gl->rotation_raw + layout->turn) & 3u,
+         (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT) != 0);
    unsigned target_dims   = blend ? layout->canvas_dims : dims;
    unsigned target_height = VIDEO_SCALE_H(target_dims);
    bool views_stack       = gl3_views_blends_ready(gl)
@@ -9298,6 +9342,7 @@ static void gl3_views_render(gl3_t *gl,
    d.mvp           = mvp;
    d.target        = target;
    d.target_height = target_height;
+   d.img_turn      = layout->turn & 3u;
    d.bottom_up     = bottom_up;
    d.compose_ready = views_stack;
    gl3_vv_draw_placements(gl, &d, layout, chains,
@@ -9948,7 +9993,7 @@ static VIDEO_NOINLINE void gl3_xr_draw_stack(gl3_t *gl, unsigned s,
                   if (e->image_tex)
                      gl3_picture_draw(gl, gl->xr.fbo, e->image_tex,
                            map->image_dims[e->screen], &ivp, &ivp, false,
-                           (gl->xr.nearest & (1u << e->screen)) != 0);
+                           (gl->xr.nearest & (1u << e->screen)) != 0, 0);
                   continue;
                }
                if (!again)
@@ -10098,7 +10143,7 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
       else if (plan->image && !plan->blank && plan->image_tex)
          gl3_picture_draw(gl, gl->xr.fbo, plan->image_tex,
                map->image_dims[s], &vp, &vp, false,
-               (gl->xr.nearest & (1u << s)) != 0);
+               (gl->xr.nearest & (1u << s)) != 0, 0);
       for (i = 0; i < set->num_insets; i++)
       {
          video_views_rect_t cut;
@@ -10125,7 +10170,7 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
                if (e->image_tex)
                   gl3_picture_draw(gl, gl->xr.fbo, e->image_tex,
                         map->image_dims[e->screen], &ivp, &ivp, false,
-                        (gl->xr.nearest & (1u << e->screen)) != 0);
+                        (gl->xr.nearest & (1u << e->screen)) != 0, 0);
                continue;
             }
             if (!again)
@@ -11274,8 +11319,8 @@ pick_views:
                gl->scrgb.active ? video_info->hdr_max_nits : 0.0f);
 
          {
-            /* A picture is never turned */
-            uint32_t rot          = (image < 0) ? gl->rotation_raw : 0;
+            uint32_t layout_turn  = views ? video_info->views_layout.turn : 0;
+            uint32_t rot;
             /* A view's chain sees that view's display aspect, a
              * picture's its own. */
             float core_aspect     = (image >= 0)
@@ -11284,6 +11329,16 @@ pick_views:
                ? (float)video_views_aspect(&video_info->views.views[c])
                : video_driver_get_core_aspect();
             float core_aspect_rot = core_aspect;
+
+#ifdef GL3_WINDOWS
+            if (views)
+               layout_turn = (image >= 0)
+                  ? gl3_windows_image_turn(gl, (unsigned)image, layout_turn)
+                  : gl3_windows_view_turn(gl, c, layout_turn);
+#endif
+            rot = (image < 0)
+               ? ((gl->rotation_raw + layout_turn) & 3u)
+               : (layout_turn & 3u);
 
             gl3_filter_chain_set_rotation(fc, rot);
 

@@ -93,6 +93,10 @@ static bool gl2_core_context_is_mains(gl2_t *gl);
 #include "../drivers_shader/shader_glsl.h"
 #endif
 
+#ifdef HAVE_CG
+#include "../drivers_shader/shader_gl_cg.h"
+#endif
+
 #ifdef GL_DEBUG
 
 #if defined(HAVE_OPENGLES2) || defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3_1) || defined(HAVE_OPENGLES_3_2)
@@ -5892,6 +5896,7 @@ struct gl2_views_draw
    GLuint target;
    unsigned target_height;
    unsigned frame_count;
+   unsigned base_rot;
    unsigned views;          /* view placements drawn by this call */
    unsigned images;         /* screens whose image placements are drawn */
    unsigned fills;          /* blank insets filled, bit i placement i */
@@ -5911,7 +5916,7 @@ static void gl2_views_draw_image(gl2_t *gl,
 static GL2_NOINLINE void gl2_views_draw_pass(gl2_t *gl,
       const struct gl2_views_draw *d,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      const math_matrix_4x4 *mvp);
+      const math_matrix_4x4 *mvp, unsigned rot);
 static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
       const struct gl2_views_draw *d, const video_views_placement_t *p,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -5961,7 +5966,11 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_DRAW                         struct gl2_views_draw
 #define VV_DIRECT(p, d, v, r, c, n)     gl2_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       gl2_views_draw_pass(p, d, r, c, \
-      (p)->mvp)
+      video_views_turn_mvp(&(p)->mvp_no_rot, \
+         (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) \
+         : (d)->base_rot), \
+      (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) \
+      : (d)->base_rot)
 #define VV_COMPOSE(p, d, pl, r, c, ch, n, a) \
    gl2_views_compose(p, d, pl, r, c, ch, n, a)
 #define VV_ALPHA(p, d, a)               gl2_views_alpha(p, a)
@@ -6016,7 +6025,7 @@ static void gl2_views_publish(gl2_t *gl)
    retro_atomic_store_release_int(&gl->views.allowed, allowed ? 1 : 0);
    if (allowed && gl->views.rect.prog)
    {
-      caps = VIDEO_VIEWS_CAP_UPRIGHT;
+      caps = VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_ROTATION;
       if (gl2_views_blends_ready(gl))
          caps |= VIDEO_VIEWS_CAP_BLENDS;
    }
@@ -6755,7 +6764,11 @@ static void gl2_views_draw_direct(gl2_t *gl,
       glUniform4f(gl->views.rect.loc_clamp,
             s0 + 0.5f / tw, MIN(t0, t1) + 0.5f / th,
             s1 - 0.5f / tw, MAX(t0, t1) - 0.5f / th);
-   gl2_views_quad(gl, &gl->views.rect, gl->mvp, coords);
+   gl2_views_quad(gl, &gl->views.rect,
+         video_views_turn_mvp(&gl->mvp_no_rot,
+            d->layout ? ((d->base_rot + d->layout->turn) & 3u)
+            : d->base_rot),
+         coords);
    glDisable(GL_SCISSOR_TEST);
    /* The frame's own, which a preset's first pass reads */
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
@@ -6775,13 +6788,15 @@ static void gl2_views_draw_image(gl2_t *gl,
    float w = (float)VIDEO_SCALE_W(map->image_dims[screen]);
    float h = (float)VIDEO_SCALE_H(map->image_dims[screen]);
 
+   unsigned turn              = d->layout ? (d->layout->turn & 3u) : 0u;
+   const math_matrix_4x4 *mvp = video_views_turn_mvp(&gl->mvp_no_rot, turn);
+
    if (!(d->images & (1u << screen)))
       return;
-   /* Its passes were drawn for its picture last (gl2_views_image_draw);
-    * a picture is never turned */
+   /* Its passes were drawn for its picture last (gl2_views_image_draw) */
    if (chain)
    {
-      gl2_views_draw_pass(gl, d, dst, cut, &gl->mvp_no_rot);
+      gl2_views_draw_pass(gl, d, dst, cut, mvp, turn);
       return;
    }
    if (d->target)
@@ -6801,7 +6816,7 @@ static void gl2_views_draw_image(gl2_t *gl,
    if (gl->views.rect.loc_clamp >= 0)
       glUniform4f(gl->views.rect.loc_clamp, 0.5f / w, 0.5f / h,
             1.0f - 0.5f / w, 1.0f - 0.5f / h);
-   gl2_views_quad(gl, &gl->views.rect, &gl->mvp_no_rot, gl2_views_uv_flip);
+   gl2_views_quad(gl, &gl->views.rect, mvp, gl2_views_uv_flip);
    glDisable(GL_SCISSOR_TEST);
    glBindTexture(GL_TEXTURE_2D, gl->tex_info.tex);
 }
@@ -7133,10 +7148,25 @@ static void gl2_views_feedback(gl2_t *gl, unsigned i)
 /* The preset's last pass, or its only one, over @dst, cut to @cut,
  * through @mvp, for the view whose passes were drawn last
  * (gl2_views_preset_view) */
+static void gl2_views_set_rot_override(gl2_t *gl, int rot)
+{
+#ifdef HAVE_GLSL
+   if (gl->shader == &gl_glsl_backend)
+   {
+      gl_glsl_set_rotation_override(gl->shader_data, rot);
+      return;
+   }
+#endif
+#ifdef HAVE_CG
+   if (gl->shader == &gl_cg_backend)
+      gl_cg_set_rotation_override(gl->shader_data, rot);
+#endif
+}
+
 static GL2_NOINLINE void gl2_views_draw_pass(gl2_t *gl,
       const struct gl2_views_draw *d,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      const math_matrix_4x4 *mvp)
+      const math_matrix_4x4 *mvp, unsigned rot)
 {
    GLint vp[4], sc[4];
    video_shader_ctx_params_t params;
@@ -7207,7 +7237,9 @@ static GL2_NOINLINE void gl2_views_draw_pass(gl2_t *gl,
    params.swap_counter  = (unsigned int)d->video_info->swap_count;
    params.prev_info     = gl->views.prev_cur;
    params.feedback_info = &gl->views.feedback_cur;
+   gl2_views_set_rot_override(gl, (int)(rot & 3u));
    gl->shader->set_params(&params, gl->shader_data);
+   gl2_views_set_rot_override(gl, -1);
    /* The copy's top row first, as a software frame's */
    gl->coords.vertex    = vertexes_flipped;
    gl->coords.color     = gl->white_color_ptr;
@@ -7354,7 +7386,8 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
 #endif
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
          }
-         gl2_views_draw_pass(gl, d, dst, cut, mvp);
+         gl2_views_draw_pass(gl, d, dst, cut, mvp,
+               VIDEO_VIEWS_PLACEMENT_TURN(flags));
          if (member)
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
          return;
@@ -7383,7 +7416,8 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
          glDisable(GL_SCISSOR_TEST);
-         gl2_views_draw_pass(gl, &md, &mv, &mv, mvp);
+         gl2_views_draw_pass(gl, &md, &mv, &mv, mvp,
+               VIDEO_VIEWS_PLACEMENT_TURN(flags));
 
          coords[0]   = 0.0f;
          coords[1]   = 0.0f;
@@ -7527,7 +7561,7 @@ static GL2_NOINLINE void gl2_views_compose(gl2_t *gl,
  * copy's until the caller puts the frame's back. */
 static void gl2_views_preset_view(gl2_t *gl,
       const video_frame_info_t *video_info, unsigned i, unsigned vp_dims,
-      unsigned frame_count)
+      unsigned frame_count, unsigned rot)
 {
    static const GLfloat fbo_vertexes[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
    static GLfloat fbo_coords[8]         = { 0.0f, 0.0f, 0.0f, 0.0f,
@@ -7540,6 +7574,7 @@ static void gl2_views_preset_view(gl2_t *gl,
       ? VIDEO_SCALE_PACK(video_info->views.views[i].width,
             video_info->views.views[i].height)
       : video_info->views.image_dims[i - RETRO_VIDEO_VIEWS_MAX];
+   unsigned saved_rot;
    int p;
 
    gl->tex_info.tex           = gl->views.in_place_tex
@@ -7569,7 +7604,11 @@ static void gl2_views_preset_view(gl2_t *gl,
    if (!(gl->flags & GL2_FLAG_FBO_INITED))
       return;
 
+   rot        &= 3u;
+   saved_rot   = gl->rotation;
+   gl->rotation = rot * 90u;
    gl2_renderchain_recompute_pass_sizes(gl, chain, dims, vp_dims);
+   gl2_views_set_rot_override(gl, (int)rot);
    if (gl->flags & GL2_FLAG_FBO_FEEDBACK_ENABLE)
       gl2_views_feedback(gl, i);
 #if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
@@ -7637,6 +7676,8 @@ static void gl2_views_preset_view(gl2_t *gl,
       glBindTexture(GL_TEXTURE_2D, chain->fbo_texture[chain->fbo_pass - 1]);
       glGenerateMipmap(GL_TEXTURE_2D);
    }
+   gl2_views_set_rot_override(gl, -1);
+   gl->rotation = saved_rot;
 #if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
    if (chain->flags & GL2_CHAIN_FLAG_HAS_SRGB_FBO)
       glDisable(GL_FRAMEBUFFER_SRGB);
@@ -7888,6 +7929,7 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    const video_views_map_t *map = &d->video_info->views;
    unsigned i                   = RETRO_VIDEO_VIEWS_MAX + s;
    unsigned rotation            = gl->rotation;
+   unsigned img_rot             = d->layout ? (d->layout->turn & 3u) : 0u;
    struct video_tex_info frame  = gl->tex_info;
    GLuint picture               = (GLuint)map->image_tex[s];
    gl2_views_own_t *own         = (chain != (void*)gl)
@@ -7897,7 +7939,7 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    memset(&v, 0, sizeof(v));
    v.width      = VIDEO_SCALE_W(map->image_dims[s]);
    v.height     = VIDEO_SCALE_H(map->image_dims[s]);
-   gl->rotation = 0;
+   gl->rotation = img_rot * 90u;
    if (own)
       gl2_views_own_begin(gl, own, &v, vp_dims,
             (map->nearest & (1u << s)) != 0);
@@ -7957,7 +7999,8 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    }
    if (ready)
    {
-      gl2_views_preset_view(gl, d->video_info, i, vp_dims, d->frame_count);
+      gl2_views_preset_view(gl, d->video_info, i, vp_dims, d->frame_count,
+            img_rot);
       d->images = 1u << s;
       gl2_vv_draw_placements(gl, d, layout, NULL, all_areas, target_dims,
             picks, 0, blend);
@@ -8042,6 +8085,7 @@ static void gl2_views_render(gl2_t *gl,
       : views_unorm ? gl->views.stack_canvas.fbo : 0;
    d.target_height  = VIDEO_SCALE_H(target_dims);
    d.frame_count    = frame_count;
+   d.base_rot       = gl->rotation / 90u;
    d.views          = ~0u;
    d.images         = chained ? 0 : ~0u;
    d.fills          = chained ? 0 : ~0u;
@@ -8113,7 +8157,8 @@ static void gl2_views_render(gl2_t *gl,
             bool is_compose = ((p->flags & (VIDEO_VIEWS_PLACEMENT_LAYER
                         | VIDEO_VIEWS_PLACEMENT_STACK_ROOT)) != 0
                   || (!(p->flags & VIDEO_VIEWS_PLACEMENT_INSET)
-                     && VIDEO_VIEWS_PLACEMENT_TURN(p->flags) != 0));
+                     && (VIDEO_VIEWS_PLACEMENT_TURN(p->flags) != 0
+                        || (p->flags & VIDEO_VIEWS_PLACEMENT_CUT) != 0)));
             if ((k < n) == inset_pass || !is_compose
                   || (!all_areas && p->area != 0))
                continue;
@@ -8153,7 +8198,8 @@ static void gl2_views_render(gl2_t *gl,
             && ((p->flags & (VIDEO_VIEWS_PLACEMENT_LAYER
                      | VIDEO_VIEWS_PLACEMENT_STACK_ROOT)) != 0
                || (!(p->flags & VIDEO_VIEWS_PLACEMENT_INSET)
-                  && VIDEO_VIEWS_PLACEMENT_TURN(p->flags) != 0));
+                  && (VIDEO_VIEWS_PLACEMENT_TURN(p->flags) != 0
+                     || (p->flags & VIDEO_VIEWS_PLACEMENT_CUT) != 0)));
          i = p->view;
          if ((k < n) == inset_pass)
             continue;
@@ -8211,7 +8257,8 @@ static void gl2_views_render(gl2_t *gl,
             continue;
          }
          {
-            bool seen = (started & (1u << i)) != 0;
+            bool seen        = (started & (1u << i)) != 0;
+            unsigned eff_rot = (d.base_rot + layout->turn) & 3u;
             if (     i >= video_info->views.num_views || !chains[i]
                   || (seen && !is_compose))
                continue;
@@ -8229,8 +8276,13 @@ static void gl2_views_render(gl2_t *gl,
              * reading copies */
             own = chains[i] != (void*)gl ? (gl2_views_own_t*)chains[i] : NULL;
             if (own)
+            {
+               unsigned saved_rot = gl->rotation;
+               gl->rotation       = eff_rot * 90u;
                gl2_views_own_begin(gl, own, &video_info->views.views[i],
                      rects[i].dims, (picks->nearest & (1u << i)) != 0);
+               gl->rotation       = saved_rot;
+            }
             vdepth        = gl->shader->get_prev_textures(gl->shader_data) + 1;
             view_in_place = own ? gl2_views_own_in_place(gl, own, vdepth, sw,
                      (picks->nearest & (1u << i)) != 0, frame_count)
@@ -8273,7 +8325,7 @@ static void gl2_views_render(gl2_t *gl,
             if (ready)
             {
                gl2_views_preset_view(gl, video_info, i, rects[i].dims,
-                     frame_count);
+                     frame_count, eff_rot);
                gl2_vv_draw_placements(gl, &d, layout, chains,
                      all_areas, target_dims, picks, 0, blend);
 #ifdef HAVE_GLSL
@@ -8940,7 +8992,12 @@ static bool gl2_window_draw(gl2_t *gl,
    if (screens)
    {
       if (!stock)
+      {
+         unsigned saved_rot = gl->rotation;
+         gl->rotation       = (((saved_rot / 90u) + layout->turn) & 3u) * 90u;
          gl2_windows_fit_chain(gl, video_info, chains, rects, picks.stocked);
+         gl->rotation       = saved_rot;
+      }
       if (picks.stocked && !gl->windows.direct_seen)
       {
          gl->windows.direct_seen = true;

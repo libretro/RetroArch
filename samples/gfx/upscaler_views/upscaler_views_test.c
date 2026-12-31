@@ -248,8 +248,9 @@ typedef struct
 
 struct vulkan_views_draw_ctx
 {
-   const video_frame_info_t *video_info;
-   struct vk_texture        *direct;
+   const video_frame_info_t   *video_info;
+   const video_views_layout_t *layout;
+   struct vk_texture          *direct;
 };
 
 typedef struct
@@ -262,7 +263,9 @@ typedef struct
    void                *movie_texture;
    unsigned             tex_swizzle; /* only its address is looked at */
    uint32_t             flags;
+   unsigned             rotation_raw;
    math_matrix_4x4      mvp;
+   math_matrix_4x4      mvp_no_rot;
    struct { unsigned dims; } vp;
    VkViewport           vk_vp;
    struct
@@ -1007,6 +1010,19 @@ static void d3d12_init_texture(void *device, d3d12_texture_t *t)
    t->handle = t;
 }
 
+static const math_matrix_4x4 *video_views_turn_mvp(
+      const math_matrix_4x4 *base, unsigned turn)
+{
+   (void)turn;
+   return base;
+}
+
+static const math_matrix_4x4 *vulkan_views_turn_mvp(const vk_t *vk,
+      unsigned turn)
+{
+   return video_views_turn_mvp(&vk->mvp_no_rot, turn);
+}
+
 #include "driver_code.inc"
 
 static void test_frame_storage(void)
@@ -1292,6 +1308,7 @@ static void test_vulkan_upscaled_views(void)
    direct_tex.dims   = input.dims;
    direct_tex.view   = input.view;
    direct_tex.layout = input.layout;
+   memset(&dctx, 0, sizeof(dctx));
    dctx.video_info   = &info;
    dctx.direct       = &direct_tex;
    dst.pos           = 0;

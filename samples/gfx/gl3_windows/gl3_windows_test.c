@@ -104,7 +104,8 @@ typedef struct gl3
    GLuint menu_texture;
    unsigned video_dims;
    unsigned out_vp_dims;
-   struct { float data[16]; } mvp_rotated, mvp_yflip, mvp_no_rot, *mvp;
+   unsigned rotation_raw;
+   struct { float data[16]; } mvp_rotated, mvp_yflip, mvp_no_rot, mvp_no_rot_yflip, *mvp;
    struct video_viewport vp;
    struct gl3_viewport filter_chain_vp;
    struct { bool active; bool tex_fp16; unsigned content_hdr_mode; } scrgb;

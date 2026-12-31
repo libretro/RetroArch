@@ -22,6 +22,10 @@
 
 RETRO_BEGIN_DECLS
 
+/* Per-draw Rotation / OriginalAspectRotated override (0..3 CCW), or -1
+ * to clear and return to the global snapshot. */
+void gl_cg_set_rotation_override(void *shader_data, int rot);
+
 #ifdef HAVE_SHADERPIPELINE
 /* A menu effect made from its Cg in the Cg backend's context, with the
  * parameters it reads found once; 0 where it does not read one */

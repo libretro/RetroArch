@@ -192,6 +192,8 @@ void gl_glsl_first_draw(void *data, unsigned draw,
 { (void)data; (void)draw; (void)targets; }
 void gl_glsl_set_media_aspect(void *data, float aspect)
 { (void)data; (void)aspect; }
+void gl_glsl_set_rotation_override(void *data, int rot)
+{ (void)data; (void)rot; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 
 struct gl_planar_sample;
