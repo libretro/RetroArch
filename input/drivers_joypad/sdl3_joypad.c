@@ -447,12 +447,31 @@ static int sdl3_joypad_load_gamecontrollerdb(void)
    int num_mappings = 0;
    SDL_IOStream *io;
 
-   if (!autoconfig_dir)
-      return 0;
-
-   fill_pathname_join_special(path, autoconfig_dir, "sdl3/gamecontrollerdb.cfg", sizeof(path));
-   if (filestream_read_file(path, &buf, &len) == 0 || len == 0)
+   path[0] = '\0';
+   if (autoconfig_dir && *autoconfig_dir)
    {
+      fill_pathname_join_special(path, autoconfig_dir,
+            "sdl3/gamecontrollerdb.cfg", sizeof(path));
+      filestream_read_file(path, &buf, &len);
+   }
+#if defined(__linux__) && !defined(ANDROID)
+   /* A local mapping file takes precedence over the AppImage copy. */
+   if (!buf)
+   {
+      const char *appdir = getenv("APPDIR");
+      if (appdir && *appdir)
+      {
+         fill_pathname_join_special(path, appdir,
+               "usr/share/libretro/autoconfig/sdl3/gamecontrollerdb.cfg", sizeof(path));
+         filestream_read_file(path, &buf, &len);
+      }
+   }
+#endif
+   if (!path[0])
+      return 0;
+   if (!buf || len <= 0)
+   {
+      free(buf);
       RARCH_WARN("[SDL3] Failed to load gamepad mappings from \"%s\".\n", path);
       return 0;
    }

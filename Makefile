@@ -609,7 +609,7 @@ GAMEPAD_SOURCE ?= media/autoconfig
 GAMEPAD_DEST ?= $(OBJDIR)/autoconfig
 GAMEPAD_BACKENDS := $(patsubst input/drivers_joypad/%_joypad.o,%,\
    $(filter input/drivers_joypad/%_joypad.o,$(OBJ)))
-GAMEPAD_DRIVERS ?= $(sort $(filter dinput hid linuxraw mfi parport qnx sdl2 udev winraw x xinput,\
+GAMEPAD_DRIVERS ?= $(sort $(filter dinput hid linuxraw mfi parport qnx sdl2 sdl3 udev winraw x xinput,\
    $(subst xinput_hybrid,xinput,$(GAMEPAD_BACKENDS))))
 .PHONY: pack-gamepads
 pack-gamepads:

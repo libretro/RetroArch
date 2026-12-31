@@ -55,7 +55,14 @@ def record(path, driver):
 
 
 def stage(source, dest, driver):
-    if not re.fullmatch(r"[a-z0-9_]+", driver) or driver in ("android", "sdl3"):
+    if driver == "sdl3":
+        # SDL consumes this single mapping database directly.
+        name = "gamecontrollerdb.cfg"
+        out = dest / driver
+        out.mkdir(parents=True, exist_ok=False)
+        shutil.copyfile(source / driver / name, out / name)
+        return
+    if not re.fullmatch(r"[a-z0-9_]+", driver) or driver == "android":
         raise ValueError("expected native profile directory: " + driver)
     # The first equal-affinity candidate wins. Use Windows-style
     # case-insensitive ordering with a deterministic case tie-breaker.

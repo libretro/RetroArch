@@ -458,8 +458,12 @@ if [ "$(uname -s)" = Linux ]; then
    rm "$AUTOCONF"/*.cfg
    export APPDIR="$WORK/Test AppDir"
    bundled="$APPDIR/usr/share/libretro/autoconfig"
-   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$bundled" test \
+   mkdir -p "$WORK/source/sdl3"
+   printf '03000000000000000000000000000000,Test,a:b0,\n' > "$WORK/source/sdl3/gamecontrollerdb.cfg"
+   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$bundled" test sdl3 \
       || fail "P12 pack failed"
+   cmp "$WORK/source/sdl3/gamecontrollerdb.cfg" "$bundled/sdl3/gamecontrollerdb.cfg" \
+      || fail "P12 SDL3 mapping database changed"
    run
    assert_seen 'device name D configured in port 1' "P12 AppDir match"
    cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/manual.cfg"
