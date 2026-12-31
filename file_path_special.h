@@ -141,6 +141,12 @@ enum application_special_type
 
 bool fill_pathname_application_data(char *s, size_t len);
 
+/* The local file in @dir for what has to do with the one at @path, under
+ * a hash of it and with extension @ext: beside @config, or else in the
+ * application's data folder. */
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext);
+
 /* NULL theme selects MaterialUI. Explicit user paths bypass this resolver. */
 size_t fill_pathname_menu_font(char *s, size_t len,
       const char *assets, const char *theme);

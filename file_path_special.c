@@ -192,6 +192,29 @@ bool fill_pathname_application_data(char *s, size_t len)
    return false;
 }
 
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext)
+{
+   int n;
+   size_t _len;
+   uint32_t a = 2166136261U;
+   uint32_t b = 5381;
+
+   for (; *path; path++)
+   {
+      a = (a ^ (uint8_t)*path) * 16777619U;
+      b = b * 33 + (uint8_t)*path;
+   }
+   if (config && *config && !path_is_share(config))
+      fill_pathname_basedir(s, config, len);
+   else if (!fill_pathname_application_data(s, len))
+      return false;
+   _len = fill_pathname_slash(s, len);
+   n    = snprintf(s + _len, len - _len, "%s/%08x%08x%s", dir,
+         (unsigned)a, (unsigned)b, ext);
+   return n > 0 && (size_t)n < len - _len;
+}
+
 #ifdef HAVE_XMB
 const char* xmb_theme_ident(void);
 #endif

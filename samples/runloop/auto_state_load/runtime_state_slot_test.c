@@ -46,11 +46,14 @@ const char *path_get(enum rarch_path_type type)
    return "conf/retroarch.cfg";
 }
 
-bool fill_pathname_application_data(char *s, size_t len)
+/* file_path_special.c's, with a plainer name */
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext)
 {
-   (void)s;
-   (void)len;
-   return 0;
+   unsigned sum = 0;
+   for (; *path; path++)
+      sum = sum * 31 + (unsigned char)*path;
+   return snprintf(s, len, "%s/%s/%u%s", *config ? "conf" : "", dir, sum, ext) > 0;
 }
 
 bool path_is_valid(const char *path) { (void)path; return true; }

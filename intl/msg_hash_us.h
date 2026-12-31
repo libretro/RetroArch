@@ -35003,6 +35003,14 @@ MSG_HASH(
    "Couldn't save %s; your progress is in %s."
    )
 MSG_HASH(
+   MSG_SAVE_RECOVERED_FROM,
+   "%s continues from the progress that couldn't be saved last time."
+   )
+MSG_HASH(
+   MSG_SAVE_RECOVERED_NOT_USED,
+   "%s has changed since. The progress that couldn't be saved is still in %s."
+   )
+MSG_HASH(
    MSG_SAVE_NAME_NOT_FOR_SMB,
    "Saves and states can't be stored on the SMB share under this content's name. Rename the content file."
    )

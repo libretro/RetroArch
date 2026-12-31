@@ -288,29 +288,11 @@ static retro_time_t runtime_log_convert_hms2usec(unsigned hours,
 }
 
 /* The local file for what the log at @path, on a share, could not be
- * given: beside the config, or else in the application's data folder,
- * under a hash of @path. */
+ * given */
 static bool runtime_log_aside_path(char *s, size_t len, const char *path)
 {
-   char name[48];
-   size_t _len;
-   uint32_t a         = 2166136261U;
-   uint32_t b         = 5381;
-   const char *config = path_get(RARCH_PATH_CONFIG);
-
-   for (; *path; path++)
-   {
-      a = (a ^ (uint8_t)*path) * 16777619U;
-      b = b * 33 + (uint8_t)*path;
-   }
-   if (config && *config && !path_is_share(config))
-      fill_pathname_basedir(s, config, len);
-   else if (!fill_pathname_application_data(s, len))
-      return false;
-   _len = fill_pathname_slash(s, len);
-   snprintf(name, sizeof(name), "runtime_unsaved/%08x%08x" FILE_PATH_RUNTIME_EXTENSION,
-         (unsigned)a, (unsigned)b);
-   return strlcpy(s + _len, name, len - _len) < len - _len;
+   return fill_pathname_local_note(s, len, path_get(RARCH_PATH_CONFIG),
+         "runtime_unsaved", path, FILE_PATH_RUNTIME_EXTENSION);
 }
 
 /* What was put aside for the log at @path, or NULL */

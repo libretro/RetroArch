@@ -22,10 +22,28 @@
 #include <string.h>
 #include <boolean.h>
 
+enum savefile_file_state
+{
+   SAVEFILE_FILE_UNKNOWN = 0,
+   SAVEFILE_FILE_NONE,
+   SAVEFILE_FILE_HELD
+};
+
+/* What a save's file was last known to hold */
+struct savefile_file
+{
+   uint32_t crc;
+   uint32_t size;
+   enum savefile_file_state state;
+};
+
 struct savefile_slot
 {
+   struct savefile_file file;
    unsigned type;
    uint32_t offset;
+   /* There is a note of a recovery file with what this session has */
+   bool noted;
    /* The file there could not be read, nor moved out of the way */
    bool unread;
 };
@@ -101,6 +119,10 @@ static char *savefile_list_push(struct savefile_list *list, unsigned type, size_
    size_t offset = list->bytes;
    slots[list->count].offset = (uint32_t)offset;
    slots[list->count].unread = false;
+   slots[list->count].noted  = false;
+   slots[list->count].file.crc   = 0;
+   slots[list->count].file.size  = 0;
+   slots[list->count].file.state = SAVEFILE_FILE_UNKNOWN;
    slots[list->count++].type = type;
    list->bytes += bytes;
    return (char*)(slots + list->slot_capacity) + offset;
