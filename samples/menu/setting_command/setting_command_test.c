@@ -187,26 +187,15 @@ static void lane_start_picks(enum msg_hash_enums idx, const char *name)
 #ifdef HAVE_OVERLAY
 #define OVERLAY_DEFAULT OVERLAY_V2_BUILTIN_PATH
 #ifdef RARCH_MOBILE
-#define OSK_OVERLAY_DEFAULT FILE_PATH_DEFAULT_OSK_OVERLAY
+#define OSK_OVERLAY_DEFAULT OVERLAY_V2_OSK_PATH
 #else
-#define OSK_OVERLAY_DEFAULT NULL
+#define OSK_OVERLAY_DEFAULT ""
 #endif
 
 static void lane_overlay_preset_start(enum msg_hash_enums idx,
-      const char *name, const char *preset_default)
+      const char *name, const char *want)
 {
-   char want[PATH_MAX_LENGTH];
    rarch_setting_t *s = menu_setting_find_enum(idx);
-
-   want[0] = '\0';
-   if (idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
-      strlcpy(want, preset_default, sizeof(want));
-#ifdef RARCH_MOBILE
-   else
-      fill_pathname_join_special(want,
-            config_get_ptr()->paths.directory_overlay, preset_default,
-            sizeof(want));
-#endif
 
    CHECK(s != NULL, "fixture: %s is not a setting", name);
    if (!s)

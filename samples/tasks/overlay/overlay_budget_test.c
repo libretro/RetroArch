@@ -259,6 +259,8 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
+   if (!strcmp(str, "osk_toggle"))
+      return RARCH_OSK;
    if (!strcmp(str, "overlay_next"))
       return RARCH_OVERLAY_NEXT;
    if (!strcmp(str, "a"))
@@ -480,7 +482,23 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
-   if (overlay_builtin_find(data->overlay_path))
+   if (!strcmp(data->overlay_path, OVERLAY_V2_OSK_PATH))
+   {
+      CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
+            && data->image_count == 90, "keyboard pages %u flags %u images %u",
+            (unsigned)data->size, (unsigned)data->flags, (unsigned)data->image_count);
+      for (i = 0; i < data->size; i++)
+      {
+         struct overlay *ol = data->overlays + i;
+         struct overlay_desc *d = ol->descs;
+         CHECK(ol->size == 56 && (ol->flags & OVERLAY_HAS_SHAPES)
+               && d[51].type == OVERLAY_TYPE_KEYBOARD && d[51].retro_key_idx == RETROK_SPACE
+               && BIT256_GET(d[48].button_mask, RARCH_OVERLAY_NEXT)
+               && d[48].next_index == 1 - i && BIT256_GET(d[55].button_mask, RARCH_OSK),
+               "keyboard controls missing");
+      }
+   }
+   else if (overlay_builtin_find(data->overlay_path))
    {
       bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
@@ -658,6 +676,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && ol->descs[n-3].reach_right == 1.75f
                   && ol->descs[n-1].reach_up == 1.75f, "invalid stick layout");
          }
+   }
+   if (overlay_builtin_find(data->overlay_path) || !strcmp(data->overlay_path, OVERLAY_V2_OSK_PATH))
+   {
       for (i = 0; i < data->image_count; i++)
       {
          struct texture_image *img = (struct texture_image*)
@@ -1490,6 +1511,28 @@ static void lane_preferred_gamepad(void)
       CHECK(path && overlay_builtin_find(path) && !strcmp(path, cases[i][3]),
             "incorrect automatic gamepad");
    }
+   {
+      char archive[320], member[384];
+      FILE *file;
+      snprintf(archive, sizeof(archive), "%s/overlays.zip", fixture_dir);
+      snprintf(member, sizeof(member), "%s#gamepads/neo-retropad/neo-retropad.cfg", archive);
+      CHECK(!strcmp(overlay_builtin_resolve(member, false), OVERLAY_V2_BUILTIN_PATH),
+            "missing legacy gamepad archive");
+      /* Resolution only probes the container. Member reads belong to the loader. */
+      file = fopen(archive, "wb");
+      CHECK(file != NULL, "archive fixture unavailable");
+      if (file)
+      {
+         fclose(file);
+         CHECK(overlay_builtin_resolve(member, false) == member,
+               "installed archive was replaced");
+         remove(archive);
+      }
+   }
+   CHECK(!strcmp(overlay_builtin_resolve("missing\\keyboards\\US-101\\US-101.cfg", true),
+            OVERLAY_V2_OSK_PATH), "missing legacy keyboard");
+   CHECK(!strcmp(overlay_builtin_resolve("custom.zip#keyboard.cfg", true),
+            "custom.zip#keyboard.cfg"), "custom keyboard replaced");
    CHECK(!overlay_builtin_preferred("custom.cfg", NULL, gb, "gb"),
          "file preset lost named overlay lookup");
    CHECK(!strcmp(overlay_builtin_preferred("builtin:dual-analog", NULL, gb, "gb"),
@@ -1730,6 +1773,15 @@ int main(void)
                && !images_loaded, "gamepad pages incomplete or required external images");
       }
    }
+   loaded_overlays = loaded_descs = images_loaded = 0;
+   task_queue_init(false, NULL);
+   CHECK(task_push_overlay_load_default(overlay_cb, OVERLAY_V2_OSK_PATH,
+            OVERLAY_LOADER_IS_OSK, NULL), "built-in keyboard unavailable");
+   while (queue_busy())
+      task_queue_check();
+   task_queue_deinit();
+   CHECK(loaded_overlays == 2 && loaded_descs == 112 && !images_loaded,
+         "keyboard incomplete or required external images");
    editor_lane = true;
    {
       uint8_t state = 0;

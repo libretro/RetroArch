@@ -15411,6 +15411,7 @@ static const char *input_overlay_path(bool want_osk)
 {
    const struct playlist_entry *entry = NULL;
    const char *preferred;
+   const char *preset;
    static char   system_overlay_path[PATH_MAX_LENGTH] = {0};
    char          overlay_directory[PATH_MAX_LENGTH];
    const char *a = NULL;
@@ -15425,21 +15426,22 @@ static const char *input_overlay_path(bool want_osk)
          ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
 #endif
    if (want_osk)
-      return settings->paths.path_osk_overlay;
+      return overlay_builtin_resolve(settings->paths.path_osk_overlay, true);
+   preset = overlay_builtin_resolve(settings->paths.path_overlay, false);
    /* If the option is set to turn this off, just return default */
    if (!settings->bools.input_overlay_enable_autopreferred)
-       return settings->paths.path_overlay;
+       return preset;
    /* If there's an override, use it */
    if (retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL))
-       return settings->paths.path_overlay;
+       return preset;
    /* If there's no core, just return the default */
    a = path_get(RARCH_PATH_CORE);
    if (!a || !*a)
-      return settings->paths.path_overlay;
+      return preset;
    if (playlist && content_path && *content_path)
       playlist_get_index_by_path(playlist, content_path, &entry);
    core_info_get_current_core(&core_info);
-   preferred = overlay_builtin_preferred(settings->paths.path_overlay,
+   preferred = overlay_builtin_preferred(preset,
          entry ? entry->db_name : NULL, core_info ? core_info->databases : NULL,
          content_path ? path_get_extension(content_path) : NULL);
    if (preferred)
@@ -15501,7 +15503,7 @@ static const char *input_overlay_path(bool want_osk)
    }
 
    /* I give up */
-   return settings->paths.path_overlay;
+   return preset;
 }
 
 void input_overlay_init(void)

@@ -8,6 +8,8 @@
 #include <string.h>
 #include <compat/msvc.h>
 #include <string/stdstring.h>
+#include <file/file_path.h>
+#include <retro_miscellaneous.h>
 #include "../core_info.h"
 #include "overlay_v2_builtin.h"
 
@@ -668,6 +670,200 @@ const char *overlay_builtin_preferred(const char *preset, const char *playlist_d
    return common && !ambiguous ? common : preset;
 }
 
+const char *overlay_builtin_resolve(const char *path, bool osk)
+{
+   const char *legacy = osk ? "keyboards/US-101/US-101.cfg"
+         : "gamepads/neo-retropad/neo-retropad.cfg";
+   size_t len = strlen(path), n = strlen(legacy);
+   char expanded[PATH_MAX_LENGTH];
+   const char *member;
+   size_t i;
+   if (len < n || (len > n && !strchr("/\\#", path[len - n - 1])))
+      return path;
+   for (i = 0; i < n; i++)
+   {
+      char c = path[len - n + i];
+      if ((c == '\\' ? '/' : c) != legacy[i])
+         return path;
+   }
+
+   /* For an archive member, test the container, not the virtual path. */
+   fill_pathname_expand_special(expanded, path, sizeof(expanded));
+   if ((member = path_get_archive_delim(expanded)))
+      expanded[member - expanded] = '\0';
+   if (path_is_valid(expanded))
+      return path;
+   return osk ? OVERLAY_V2_OSK_PATH : OVERLAY_V2_BUILTIN_PATH;
+}
+
+/* The keyboard is separate from the gamepad picker. Both pages use
+ * twelve equal columns with a wide space bar and a fixed hide key. */
+static config_file_t *overlay_builtin_keyboard(void)
+{
+   static const struct
+   {
+      const char *bind;
+      const char *legend;
+      unsigned span;
+   } rows[10][12] = {
+      {
+         {"retrok_escape", "ESC", 1},
+         {"retrok_num1", "1", 1},
+         {"retrok_num2", "2", 1},
+         {"retrok_num3", "3", 1},
+         {"retrok_num4", "4", 1},
+         {"retrok_num5", "5", 1},
+         {"retrok_num6", "6", 1},
+         {"retrok_num7", "7", 1},
+         {"retrok_num8", "8", 1},
+         {"retrok_num9", "9", 1},
+         {"retrok_num0", "0", 1},
+         {"retrok_backspace", "BS", 1}
+      }, {
+         {"retrok_tab", "TAB", 1},
+         {"retrok_q", "Q", 1},
+         {"retrok_w", "W", 1},
+         {"retrok_e", "E", 1},
+         {"retrok_r", "R", 1},
+         {"retrok_t", "T", 1},
+         {"retrok_y", "Y", 1},
+         {"retrok_u", "U", 1},
+         {"retrok_i", "I", 1},
+         {"retrok_o", "O", 1},
+         {"retrok_p", "P", 1},
+         {"retrok_del", "DEL", 1}
+      }, {
+         {"retrok_capslock", "CAP", 1},
+         {"retrok_a", "A", 1},
+         {"retrok_s", "S", 1},
+         {"retrok_d", "D", 1},
+         {"retrok_f", "F", 1},
+         {"retrok_g", "G", 1},
+         {"retrok_h", "H", 1},
+         {"retrok_j", "J", 1},
+         {"retrok_k", "K", 1},
+         {"retrok_l", "L", 1},
+         {"retrok_quote", "QUO", 1},
+         {"retrok_enter", "RET", 1}
+      }, {
+         {"retrok_shift", "SH", 1},
+         {"retrok_z", "Z", 1},
+         {"retrok_x", "X", 1},
+         {"retrok_c", "C", 1},
+         {"retrok_v", "V", 1},
+         {"retrok_b", "B", 1},
+         {"retrok_n", "N", 1},
+         {"retrok_m", "M", 1},
+         {"retrok_comma", "COM", 1},
+         {"retrok_period", "DOT", 1},
+         {"retrok_up", "UP", 1},
+         {"retrok_slash", "SL", 1}
+      }, {
+         {"overlay_next", "FN", 1},
+         {"retrok_ctrl", "CTRL", 1},
+         {"retrok_alt", "ALT", 1},
+         {"retrok_space", "SPACE", 4},
+         {"retrok_left", "LEFT", 1},
+         {"retrok_down", "DOWN", 1},
+         {"retrok_right", "RIGHT", 1},
+         {"osk_toggle", "HIDE", 2}
+      }, {
+         {"retrok_f1", "F1", 1},
+         {"retrok_f2", "F2", 1},
+         {"retrok_f3", "F3", 1},
+         {"retrok_f4", "F4", 1},
+         {"retrok_f5", "F5", 1},
+         {"retrok_f6", "F6", 1},
+         {"retrok_f7", "F7", 1},
+         {"retrok_f8", "F8", 1},
+         {"retrok_f9", "F9", 1},
+         {"retrok_f10", "F10", 1},
+         {"retrok_f11", "F11", 1},
+         {"retrok_f12", "F12", 1}
+      }, {
+         {"retrok_backquote", "TIL", 1},
+         {"retrok_minus", "SUB", 1},
+         {"retrok_equals", "EQ", 1},
+         {"retrok_leftbracket", "LB", 1},
+         {"retrok_rightbracket", "RB", 1},
+         {"retrok_backslash", "BSL", 1},
+         {"retrok_semicolon", "SEM", 1},
+         {"retrok_insert", "INS", 1},
+         {"retrok_home", "HOME", 1},
+         {"retrok_pageup", "PGU", 1},
+         {"retrok_end", "END", 1},
+         {"retrok_pagedown", "PGD", 1}
+      }, {
+         {"retrok_print_screen", "PRT", 1},
+         {"retrok_scroll_lock", "SCR", 1},
+         {"retrok_pause", "PAUSE", 1},
+         {"retrok_numlock", "NUM", 1},
+         {"retrok_divide", "DIV", 1},
+         {"retrok_multiply", "MUL", 1},
+         {"retrok_subtract", "SUB", 1},
+         {"retrok_keypad7", "7", 1},
+         {"retrok_keypad8", "8", 1},
+         {"retrok_keypad9", "9", 1},
+         {"retrok_add", "ADD", 1},
+         {"retrok_kp_enter", "RET", 1}
+      }, {
+         {"retrok_rshift", "RSH", 1},
+         {"retrok_rctrl", "RCT", 1},
+         {"retrok_ralt", "ALT", 1},
+         {"retrok_keypad0", "0", 1},
+         {"retrok_keypad1", "1", 1},
+         {"retrok_keypad2", "2", 1},
+         {"retrok_keypad3", "3", 1},
+         {"retrok_keypad4", "4", 1},
+         {"retrok_keypad5", "5", 1},
+         {"retrok_keypad6", "6", 1},
+         {"retrok_kp_period", "DOT", 1},
+         {"retrok_backspace", "BS", 1}
+      }, {
+         {"overlay_next", "ABC", 1},
+         {"retrok_ctrl", "CTRL", 1},
+         {"retrok_alt", "ALT", 1},
+         {"retrok_space", "SPACE", 4},
+         {"retrok_left", "LEFT", 1},
+         {"retrok_down", "DOWN", 1},
+         {"retrok_right", "RIGHT", 1},
+         {"osk_toggle", "HIDE", 2}
+      }
+   };
+   unsigned page;
+   config_file_t *conf = config_file_new_alloc();
+   if (!conf)
+      return NULL;
+   config_set_uint(conf, "overlay_format_version", 2);
+   config_set_uint(conf, "overlays", 2);
+   for (page = 0; page < 2; page++)
+   {
+      unsigned row, count = 0;
+      char key[64], value[128];
+      config_set_string(conf, page ? "overlay1_normalized" : "overlay0_normalized", "true");
+      config_set_string(conf, page ? "overlay1_full_screen" : "overlay0_full_screen", "true");
+      for (row = 0; row < 5; row++)
+      {
+         unsigned i, col = 0, r = page * 5 + row;
+         for (i = 0; i < 12 && rows[r][i].bind; i++, count++)
+         {
+            unsigned span = rows[r][i].span;
+            snprintf(key, sizeof(key), "overlay%u_desc%u", page, count);
+            snprintf(value, sizeof(value), "%s,%.8f,%.8f,rect,%.8f,0.049",
+                  rows[r][i].bind, (col + span * 0.5) / 12, 0.55 + row * 0.1,
+                  (span - 0.02) / 24);
+            config_set_string(conf, key, value);
+            snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, count);
+            snprintf(value, sizeof(value), "@shape/label_%s", rows[r][i].legend);
+            config_set_string(conf, key, value);
+            col += span;
+         }
+      }
+      config_set_uint(conf, page ? "overlay1_descs" : "overlay0_descs", count);
+   }
+   return conf;
+}
+
 config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
@@ -684,6 +880,8 @@ config_file_t *overlay_builtin_load(const char *path)
    unsigned common, stick_start;
    unsigned page, count;
    config_file_t *conf;
+   if (path && !strcmp(path, OVERLAY_V2_OSK_PATH))
+      return overlay_builtin_keyboard();
    if (!pad)
       return NULL;
    if (pad == overlay_builtin_pads)

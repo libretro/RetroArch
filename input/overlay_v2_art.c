@@ -147,6 +147,22 @@ static const char *const primitives[] = {
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE", "knob", "fader-h", "fader-v",
+   "label_ESC", "label_1", "label_2", "label_3", "label_4", "label_5",
+   "label_6", "label_7", "label_8", "label_9", "label_0", "label_BS",
+   "label_TAB", "label_Q", "label_W", "label_E", "label_R", "label_T",
+   "label_Y", "label_U", "label_I", "label_O", "label_P", "label_DEL",
+   "label_CAP", "label_A", "label_S", "label_D", "label_F", "label_G",
+   "label_H", "label_J", "label_K", "label_L", "label_QUO", "label_RET",
+   "label_SH", "label_Z", "label_X", "label_C", "label_V", "label_B",
+   "label_N", "label_M", "label_COM", "label_DOT", "label_UP", "label_DIV",
+   "label_FN", "label_CTRL", "label_ALT", "label_SPACE", "label_LEFT",
+   "label_DOWN", "label_RIGHT", "label_HIDE", "label_F1", "label_F2",
+   "label_F3", "label_F4", "label_F5", "label_F6", "label_F7", "label_F8",
+   "label_F9", "label_F10", "label_F11", "label_F12", "label_TIL",
+   "label_SUB", "label_EQ", "label_LB", "label_RB", "label_BSL", "label_SEM",
+   "label_INS", "label_HOME", "label_PGU", "label_END", "label_PGD",
+   "label_PRT", "label_SCR", "label_NUM", "label_MUL", "label_ADD",
+   "label_RSH", "label_RCT", "label_ABC", "label_SL",
    "stick-rings", "stick-dome", "stick-cup",
    "stick-grip", "stick-rim", "stick-notched",
    "pad-classic", "pad-split", "pad-disc",
@@ -748,7 +764,7 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
 static void overlay_art_legend(const char *text, uint32_t *pixels,
       unsigned width, unsigned height)
 {
-   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWKDN";
+   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWKDNJMQZ056789";
    static const uint8_t columns[][5] = {
       {63,72,72,72,63}, {127,73,73,73,54}, {62,65,65,65,34},
       {127,73,73,73,65}, {127,72,72,72,64}, {62,65,73,73,46},
@@ -758,11 +774,14 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
       {16,32,127,32,16}, {4,2,127,2,4},
       {0,33,127,1,0}, {33,67,69,73,49}, {34,65,73,73,54}, {12,20,36,127,4},
       {99,20,8,20,99}, {96,16,15,16,96}, {126,1,14,1,126}, {127,8,20,34,65},
-      {127,65,65,34,28}, {127,48,8,6,127}
+      {127,65,65,34,28}, {127,48,8,6,127},
+      {2,1,1,126,64}, {127,32,16,32,127}, {62,65,69,66,61}, {67,69,73,81,97},
+      {62,69,73,81,62}, {114,81,81,81,78}, {62,73,73,73,6},
+      {64,67,68,72,112}, {54,73,73,73,54}, {48,73,73,73,62}
    };
    const char *suffix = strchr(text, '_');
    int cells = (int)(suffix ? (size_t)(suffix - text) + 1 : strlen(text)) * 6 - 1;
-   int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
+   int step = cells == 5 ? 320 : cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
    int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ||
          !strcmp(text, "THROTTLE") ? 100 :
          !strcmp(text, "HANDBRAKE") ? 216 : 300;

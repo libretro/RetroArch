@@ -7130,14 +7130,11 @@ static void config_set_defaults_with_rows(settings_t *target,
       fill_pathname_expand_special(settings->paths.directory_overlay,
             g_defaults.dirs[DEFAULT_DIR_OVERLAY],
             sizeof(settings->paths.directory_overlay));
-#ifdef RARCH_MOBILE
-      if (!*settings->paths.path_osk_overlay)
-         fill_pathname_join_special(settings->paths.path_osk_overlay,
-               settings->paths.directory_overlay,
-               FILE_PATH_DEFAULT_OSK_OVERLAY,
-               sizeof(settings->paths.path_osk_overlay));
-#endif
    }
+#ifdef RARCH_MOBILE
+   strlcpy(settings->paths.path_osk_overlay, OVERLAY_V2_OSK_PATH,
+         sizeof(settings->paths.path_osk_overlay));
+#endif
    if (*g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY])
       fill_pathname_expand_special(settings->paths.directory_osk_overlay,
             g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY],

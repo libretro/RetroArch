@@ -21329,13 +21329,9 @@ static void settings_build_onscreen_notifications(
 }
 
 #ifdef HAVE_OVERLAY
-/* Reset to the built-in gamepad. Only mobile bundles an OSK preset. */
 static int setting_overlay_preset_action_start(rarch_setting_t *setting)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-#ifdef RARCH_MOBILE
-   settings_t *settings       = config_get_ptr();
-#endif
 
    if (!setting || !setting->value.target.string)
       return -1;
@@ -21343,10 +21339,8 @@ static int setting_overlay_preset_action_start(rarch_setting_t *setting)
    if (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
       strlcpy(setting->value.target.string, OVERLAY_V2_BUILTIN_PATH, setting->size);
 #ifdef RARCH_MOBILE
-   else if (*settings->paths.directory_overlay)
-      fill_pathname_join_special(setting->value.target.string,
-            settings->paths.directory_overlay, FILE_PATH_DEFAULT_OSK_OVERLAY,
-            setting->size);
+   else
+      strlcpy(setting->value.target.string, OVERLAY_V2_OSK_PATH, setting->size);
 #endif
    menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                   |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
