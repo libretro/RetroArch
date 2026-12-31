@@ -2665,6 +2665,9 @@ jobs:
           make -C samples/gfx/d3d8_cleanup clean check SANITIZER=address,undefined
           make -C samples/gfx/d3d8_cleanup clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/gfx/d3d8_cleanup clean
+          # Its menu's vertices: a ring that never waits for the GPU
+          CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/d3d8_menu_ring/run.sh
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all sh samples/gfx/d3d8_menu_ring/run.sh
 
       - name: D3D11/12 shader feedback lifecycle (Linux and mingw + Wine)
         shell: bash

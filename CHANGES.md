@@ -1,4 +1,5 @@
 # Future
+- D3D8: The menu and widgets no longer wait for the GPU for each thing they draw, dozens of times a frame, and a screen of more than 256 of them no longer loses the rest
 - D3D10: Uploads of the menu image, new letters of a font, overlays, and frames for presets that keep earlier ones no longer wait for the GPU when it still reads the last upload, as D3D11's do not
 - D3D11/D3D12: Black Frame Insertion with waitable swapchains no longer turns Maximum Frame Latency off: each black frame was presented without waiting for its turn, so after a few frames nothing waited any more and the picture could come later than set
 - D3D11: Fast-forward with waitable swapchains no longer waits for each frame to leave the GPU, as with D3D12: it stays one frame ahead. A paused picture whose window changes size no longer costs the next frame a wait of up to a second
