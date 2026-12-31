@@ -1913,6 +1913,18 @@ static bool task_cloud_sync_close_emptied(const task_cloud_sync_state_t *sync_st
    return true;
 }
 
+/* What is kept on this device until its share takes it, and deleted then
+ * (kept_sender_start(), playlist_late_keep()) */
+static bool task_cloud_sync_is_kept(const char *key)
+{
+   return   strstr(key, "/saves_unsaved/")
+         || strstr(key, "/states_unsaved/")
+         || strstr(key, "/runtime_unsaved/")
+         || strstr(key, "/playlists_unsaved/")
+         || string_starts_with(path_basename_nocompression(key),
+               "RetroArch-recovery-");
+}
+
 /* Counts which of @rows are here, in the root that @dirs[0] is set to and
  * the directories in it, and appends to @out each that has lost its files:
  * with CS_GONE_DIR or more gone and at most a quarter left, and the root
@@ -1924,7 +1936,8 @@ static bool task_cloud_sync_close_emptied(const task_cloud_sync_state_t *sync_st
  * its own manifest does not list can be there still (a file only found empty
  * is left out), and counts where it is gone, with the others lost beside it.
  * Where it is here it counts as left while fewer than CS_GONE_DIR are gone.
- * All are sorted. False when out of memory. */
+ * What is kept for a share (task_cloud_sync_is_kept()) never counts. All
+ * are sorted. False when out of memory. */
 static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_state,
       const cloud_manifest_t *rows, const cloud_manifest_t *server,
       size_t unread_dirs, const char *root, struct tcs_emptied *dirs,
@@ -1954,6 +1967,7 @@ static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_sta
             || string_is_equal(row->hash, CS_JOURNAL_GONE)
             || !string_starts_with(row->key, root)
             || task_cloud_sync_should_ignore_file(row->key)
+            || task_cloud_sync_is_kept(row->key)
             || (last && cloud_manifest_compare(last, row) == 0))
          continue;
       while (     server && s < server->size

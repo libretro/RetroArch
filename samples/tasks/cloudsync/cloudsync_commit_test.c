@@ -316,9 +316,11 @@ bool content_savefile_is_live(const char *path)
       || (live_path && !strcmp(path, live_path));
 }
 void task_window_progress_cb(retro_task_t *task) { (void)task; }
+/* Where "config" is, for the lane that syncs it */
+static const char *config_dir;
 size_t fill_pathname_application_special(char *s, size_t len,
       enum application_special_type type)
-{ (void)s; (void)len; (void)type; return 0; }
+{ (void)type; return config_dir ? strlcpy(s, config_dir, len) : 0; }
 /* The driver selected, and that and the address as a sync was queued */
 static char selected[32], captured[32], captured_url[64];
 void cloud_sync_find_driver(const char *drv, const char *prefix, bool verbose)
@@ -980,6 +982,7 @@ static void diff(const char *name, const struct entry *on_server,
    snprintf(root_path, sizeof(root_path), "%s/%s", directory, synced);
    save_dir                = root_path;
    settings.bools.cloud_sync_sync_save_files = true;
+   settings.bools.cloud_sync_sync_configs    = config_dir != NULL;
    settings.bools.cloud_sync_sync_thumbs     = thumbs != NULL;
    snprintf(settings.paths.directory_thumbnails, sizeof(settings.paths.directory_thumbnails),
          "%s/%s", directory, thumbs ? thumbs : "");
@@ -6542,6 +6545,67 @@ static void silent_records_lanes(void)
    afresh();
 }
 
+static void put_config(const char *name, const char *text)
+{
+   synced = "config";
+   put(name, text);
+   synced = "disk";
+}
+
+/* What was kept beside the config for a share is deleted once it is there.
+ * The server's goes as well, and nothing is held; nor does what is still
+ * kept hide that the rest is lost. */
+static void kept_for_share_lane(void)
+{
+   static const struct entry sent_on[] = {
+      { "config/a.opt", ONE },
+      { "config/playlists_unsaved/1.lpl", ONE },
+      { "config/playlists_unsaved/2.lpl", ONE },
+      { "config/playlists_unsaved/3.lpl", ONE },
+      { "config/RetroArch-recovery-0-1.srm", ONE },
+      { "config/RetroArch-recovery-0-2.srm", ONE },
+      { "config/RetroArch-recovery-0-3.srm", ONE },
+      { "config/runtime_unsaved/1.lrtl", ONE },
+      { "config/runtime_unsaved/2.lrtl", ONE },
+      { "config/runtime_unsaved/3.lrtl", ONE },
+      { "config/saves_unsaved/1.txt", ONE },
+      { "config/saves_unsaved/2.txt", ONE },
+      { "config/saves_unsaved/3.txt", ONE },
+      { "config/states_unsaved/1.state", ONE },
+      { "config/states_unsaved/1.state.txt", ONE },
+      { "config/states_unsaved/2.state", ONE },
+      { "config/states_unsaved/2.state.txt", ONE }, { NULL, NULL } };
+   static const struct entry lost[] = {
+      { "config/a.opt", ONE }, { "config/b.opt", ONE }, { "config/c.opt", ONE },
+      { "config/states_unsaved/1.state", ONE },
+      { "config/states_unsaved/1.state.txt", ONE }, { NULL, NULL } };
+   struct entry gone[sizeof(sent_on) / sizeof(sent_on[0])];
+   char         path[160];
+   unsigned     i;
+
+   afresh();
+   snprintf(path, sizeof(path), "%s/config", directory);
+   config_dir = path;
+   memcpy(gone, sent_on, sizeof(gone));
+   for (i = 1; gone[i].key; i++)
+      gone[i].hash = "";
+   put_config("a.opt", "one");
+   WANT(gone, gone, false);
+   diff("kept files, sent", sent_on, sent_on, 0);
+   CHECK(!*sent && !fetches && strstr(deleted, "config/RetroArch-recovery-0-1.srm "));
+
+   put_config("a.opt", NULL);
+   put_config("states_unsaved/1.state", "one");
+   put_config("states_unsaved/1.state.txt", "one");
+   WANT(lost, lost, true);
+   diff("kept files, the others lost", lost, lost, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   put_config("states_unsaved/1.state", NULL);
+   put_config("states_unsaved/1.state.txt", NULL);
+   config_dir = NULL;
+   afresh();
+}
+
 static void empty_root_lane(void)
 {
    struct tcs_root roots[2] = { { "saves", "" }, { "states", "x" } };
@@ -6830,6 +6894,7 @@ int main(void)
    unfinished_download_lane();
    silent_new_file_lane();
    silent_records_lanes();
+   kept_for_share_lane();
    empty_root_lane();
    title_lanes();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
