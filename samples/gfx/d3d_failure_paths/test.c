@@ -8,6 +8,8 @@
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) (!FAILED(hr))
 #define D3D10_MAP_WRITE 1
+#define D3D10_MAP_FLAG_DO_NOT_WAIT 0x100000
+#define DXGI_ERROR_WAS_STILL_DRAWING (-2)
 #define D3D10_MAP_WRITE_DISCARD 2
 #define D3D11_MAP_WRITE_DISCARD 2
 #define D3D10_RESOURCE_MISC_GENERATE_MIPS 1
@@ -27,6 +29,7 @@
 #define VIDEO_SCALE_PACK(w,h) (((w) << 16) | (h))
 #define uuidof(t) 0
 typedef unsigned UINT;
+typedef int HRESULT;
 typedef unsigned DXGI_FORMAT;
 typedef int math_matrix_4x4;
 /* The fixed projection, then what the draws change; an int in all, as
@@ -86,6 +89,8 @@ struct device
       void (*Flush)(device*);
       int (*Map)(device*, object*, unsigned, unsigned, unsigned, D3D11_MAPPED_SUBRESOURCE*);
       void (*Unmap)(device*, object*, unsigned);
+      void (*UpdateSubresource)(device*, object*, unsigned, const D3D10_BOX*,
+            const void*, unsigned, unsigned);
    } *lpVtbl;
 };
 typedef device *D3D10Device;
@@ -99,6 +104,8 @@ typedef struct
    staging *staging;
    object *handle, *view;
    struct { unsigned Format, MiscFlags; } desc;
+   void *upload_data;
+   size_t upload_size;
 } d3d10_texture_t;
 typedef struct
 {
@@ -161,6 +168,13 @@ static void video_driver_modify_disp_flags(unsigned set, unsigned clear) { (void
 static void video_driver_set_output_dims(unsigned dims) { (void)dims; output_dims++; }
 static void dxgi_copy(int w, int h, DXGI_FORMAT f, int pitch, const void *src, unsigned fmt, unsigned row, void *dst)
 { (void)w; (void)h; (void)f; (void)pitch; (void)src; (void)fmt; (void)row; assert(dst==&memory); memory=7; }
+static void update(device *d, object *a, unsigned b, const D3D10_BOX *box,
+      const void *p, unsigned pitch, unsigned slice)
+{ (void)d; (void)a; (void)b; (void)box; (void)p; (void)pitch; (void)slice; assert(0); }
+/* A map that fails for good is no reason to convert */
+static const void *dxgi_upload_rows(unsigned w, unsigned h, unsigned *pitch, DXGI_FORMAT src,
+      const void *data, DXGI_FORMAT dst, void **buf, size_t *size)
+{ (void)w; (void)h; (void)pitch; (void)src; (void)data; (void)dst; (void)buf; (void)size; assert(0); return NULL; }
 #include "upload.inc"
 #ifdef HAVE_DXGI_HDR
 /* The mode the frame asks and what DXGI reports for the window's display */
@@ -204,7 +218,7 @@ static bool buffer11(d3d11_video_t *d3d11)
 }
 int main(void)
 {
-   struct device_vtable dv={copy,generate,create_view,bind,flush,context_map,context_unmap};
+   struct device_vtable dv={copy,generate,create_view,bind,flush,context_map,context_unmap,update};
    struct staging_vtable sv={stage_map,stage_unmap};
    struct buffer_vtable bv={buffer_map,buffer_unmap};
    struct swap_vtable swv={get_buffer};

@@ -14,6 +14,7 @@
  */
 
 #include <stdlib.h>
+#include <limits.h>
 
 #include <compat/strl.h>
 #include <retro_environment.h>
@@ -2501,6 +2502,66 @@ void dxgi_copy(
 #ifdef _MSC_VER
 #pragma warning(default : 4293)
 #endif
+
+unsigned dxgi_format_bytes(DXGI_FORMAT format)
+{
+   switch (format)
+   {
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8X8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R10G10B10A2_UNORM:
+         return 4;
+      case DXGI_FORMAT_B5G6R5_UNORM:
+      case DXGI_FORMAT_B4G4R4A4_UNORM:
+      case DXGI_FORMAT_B5G5R5A1_UNORM:
+         return 2;
+      case DXGI_FORMAT_A8_UNORM:
+      case DXGI_FORMAT_R8_UNORM:
+         return 1;
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+         return 8;
+      default:
+         break;
+   }
+   return 0;
+}
+
+const void *dxgi_upload_rows(unsigned width, unsigned height,
+      unsigned *pitch, DXGI_FORMAT src, const void *data,
+      DXGI_FORMAT dst, void **buf, size_t *buf_size)
+{
+   size_t size;
+   unsigned row;
+   unsigned bytes = dxgi_format_bytes(dst);
+
+   if (     !bytes || !width || !height
+         || width > INT_MAX / bytes || height > INT_MAX
+         || *pitch > INT_MAX)
+      return NULL;
+   row = width * bytes;
+   /* R10G10B10A2 has its channels the other way round in a frame */
+   if (src == dst && src != DXGI_FORMAT_R10G10B10A2_UNORM)
+   {
+      if (!*pitch)
+         *pitch = row;
+      return data;
+   }
+   if (height > (size_t)-1 / row)
+      return NULL;
+   size = (size_t)row * height;
+   if (size > *buf_size)
+   {
+      void *grown = realloc(*buf, size);
+      if (!grown)
+         return NULL;
+      *buf      = grown;
+      *buf_size = size;
+   }
+   dxgi_copy(width, height, src, *pitch, data, dst, row, *buf);
+   *pitch = row;
+   return *buf;
+}
 
 DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt)
 {

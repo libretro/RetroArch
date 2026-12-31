@@ -45,6 +45,8 @@ typedef struct {
    resource_t *handle,*staging,*view,*rt_view;
    D3D10_TEXTURE2D_DESC desc;
    d3d10_texture_lend_t *lend;
+   void *upload_data;
+   size_t upload_size;
 } d3d10_texture_t;
 typedef struct { device_t *device; } d3d10_video_t;
 struct texture_image { unsigned width,height; uint32_t *pixels; bool pix10,supports_rgba; };

@@ -170,6 +170,9 @@ typedef struct
    D3D10ShaderResourceView view;
    D3D10SamplerStateRef    sampler;
    float4_t                size_data;
+   /* An update converted while the GPU still reads staging */
+   void                   *upload_data;
+   size_t                  upload_size;
 } d3d10_texture_t;
 
 typedef struct
@@ -624,6 +627,9 @@ static INLINE void d3d10_release_texture(d3d10_texture_t* texture)
    Release(texture->staging);
    Release(texture->view);
    Release(texture->rt_view);
+   free(texture->upload_data);
+   texture->upload_data = NULL;
+   texture->upload_size = 0;
 }
 
 static INLINE void d3d10_release_shader(d3d10_shader_t* shader)
@@ -740,35 +746,51 @@ static void d3d10_init_texture(D3D10Device device, d3d10_texture_t* texture)
 
 static void d3d10_update_texture(
       D3D10Device      ctx,
-      int              width,
-      int              height,
-      int              pitch,
+      unsigned         width,
+      unsigned         height,
+      unsigned         pitch,
       DXGI_FORMAT      format,
       const void*      data,
       d3d10_texture_t* texture)
 {
    D3D10_MAPPED_TEXTURE2D mapped_texture;
-   D3D10_BOX                frame_box;
+   D3D10_BOX              frame_box;
+   HRESULT                hr;
 
-   if (FAILED(texture->staging->lpVtbl->Map(texture->staging,
-               0, D3D10_MAP_WRITE, 0, &mapped_texture)))
+   if (!texture->staging)
       return;
 
-   dxgi_copy(
-         width, height, format, pitch, data, texture->desc.Format,
-         mapped_texture.RowPitch,
-         mapped_texture.pData);
-
-   texture->staging->lpVtbl->Unmap(texture->staging, 0);
    frame_box.left   = 0;
    frame_box.top    = 0;
    frame_box.front  = 0;
-   frame_box.right  = (UINT)width;
-   frame_box.bottom = (UINT)height;
+   frame_box.right  = width;
+   frame_box.bottom = height;
    frame_box.back   = 1;
-   ctx->lpVtbl->CopySubresourceRegion(
-         ctx, (D3D10Resource)texture->handle, 0, 0, 0, 0,
-         (D3D10Resource)texture->staging, 0, &frame_box);
+
+   /* The GPU may still read what the last update left in staging: then
+    * this one goes in through the driver, which never waits */
+   hr = texture->staging->lpVtbl->Map(texture->staging, 0,
+         D3D10_MAP_WRITE, D3D10_MAP_FLAG_DO_NOT_WAIT, &mapped_texture);
+   if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+   {
+      if (!(data = dxgi_upload_rows(width, height, &pitch, format, data,
+                  texture->desc.Format, &texture->upload_data,
+                  &texture->upload_size)))
+         return;
+      ctx->lpVtbl->UpdateSubresource(ctx, (D3D10Resource)texture->handle,
+            0, &frame_box, data, pitch, 0);
+   }
+   else if (FAILED(hr))
+      return;
+   else
+   {
+      dxgi_copy(width, height, format, pitch, data, texture->desc.Format,
+            mapped_texture.RowPitch, mapped_texture.pData);
+      texture->staging->lpVtbl->Unmap(texture->staging, 0);
+      ctx->lpVtbl->CopySubresourceRegion(
+            ctx, (D3D10Resource)texture->handle, 0, 0, 0, 0,
+            (D3D10Resource)texture->staging, 0, &frame_box);
+   }
 
    if (texture->desc.MiscFlags & D3D10_RESOURCE_MISC_GENERATE_MIPS)
       ctx->lpVtbl->GenerateMips(ctx, texture->view);
@@ -2350,9 +2372,7 @@ static void d3d10_font_free(void* data, bool is_threaded)
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
 
-   Release(font->texture.handle);
-   Release(font->texture.staging);
-   Release(font->texture.view);
+   d3d10_release_texture(&font->texture);
    free(font);
 }
 
@@ -2376,6 +2396,7 @@ static void d3d10_font_update_atlas_rects(D3D10Device ctx,
    unsigned i, y, kept = 0;
    D3D10_BOX box[FONT_ATLAS_DIRTY_MAX];
    D3D10_MAPPED_TEXTURE2D mapped;
+   HRESULT hr;
 
    if (n > FONT_ATLAS_DIRTY_MAX)
       n = FONT_ATLAS_DIRTY_MAX;
@@ -2400,8 +2421,20 @@ static void d3d10_font_update_atlas_rects(D3D10Device ctx,
    if (!kept)
       return;
 
-   if (FAILED(font->texture.staging->lpVtbl->Map(
-         font->texture.staging, 0, D3D10_MAP_WRITE, 0, &mapped)))
+   /* As d3d10_update_texture(): never waited for */
+   hr = font->texture.staging->lpVtbl->Map(font->texture.staging, 0,
+         D3D10_MAP_WRITE, D3D10_MAP_FLAG_DO_NOT_WAIT, &mapped);
+   if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+   {
+      for (i = 0; i < kept; i++)
+         ctx->lpVtbl->UpdateSubresource(ctx,
+               (D3D10Resource)font->texture.handle, 0, &box[i],
+               font->atlas->buffer
+                  + (size_t)box[i].top * font->atlas->width + box[i].left,
+               font->atlas->width, 0);
+      return;
+   }
+   if (FAILED(hr))
       return;
 
    for (i = 0; i < kept; i++)

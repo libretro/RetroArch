@@ -645,6 +645,18 @@ void dxgi_hdr_meta_fill(
       float        min_luminance);
 #endif
 
+/* Bytes a pixel of @format takes, for the formats a frame or a texture
+ * update arrives in; 0 for any other */
+unsigned dxgi_format_bytes(DXGI_FORMAT format);
+
+/* @data as UpdateSubresource() can take it for a texture of @dst: as it
+ * is, or converted into @buf, grown to need, where @src is another
+ * format. @pitch may be 0 for packed rows and is the row pitch after.
+ * NULL where it can't be. */
+const void *dxgi_upload_rows(unsigned width, unsigned height,
+      unsigned *pitch, DXGI_FORMAT src, const void *data,
+      DXGI_FORMAT dst, void **buf, size_t *buf_size);
+
 DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt);
 
 RETRO_END_DECLS

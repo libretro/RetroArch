@@ -11,6 +11,8 @@ def function(source, signature):
     start = source.index(signature)
     return source[start:source.index('\n}', start) + 2]
 
+upload = function(copy, 'unsigned dxgi_format_bytes(') + '\n' \
+    + function(copy, 'const void *dxgi_upload_rows(') + '\n'
 copy = function(copy, 'void dxgi_copy(')
 formats = sorted(set(re.findall(r'DXGI_FORMAT[_A-Z0-9]+', copy)))
 with tempfile.TemporaryDirectory() as tmp:
@@ -31,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
         'static void d3d10_update_texture(',
         'static uintptr_t d3d10_gfx_load_texture_internal(',
         'static enum video_texture_update d3d10_gfx_update_texture_internal(')]
-    (tmp / 'driver.inc').write_text('\n'.join(bodies))
+    (tmp / 'driver.inc').write_text(upload + '\n'.join(bodies))
     cc = shlex.split(os.environ.get('CC', 'cc'))
     exe = tmp / ('test.exe' if 'mingw' in cc[0] or os.name == 'nt' else 'test')
     flags = shlex.split(os.environ.get('CFLAGS', '-O1 -g -std=c89 -Wall -Wextra'))

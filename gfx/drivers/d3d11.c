@@ -1498,32 +1498,6 @@ static bool d3d11_init_texture(D3D11Device device, d3d11_texture_t* texture)
    return d3d11_init_texture_ex(device, texture, true);
 }
 
-/* Bytes a pixel of @format takes, for the formats a frame or a texture
- * update arrives in; 0 for any other */
-static unsigned d3d11_format_bytes(DXGI_FORMAT format)
-{
-   switch (format)
-   {
-      case DXGI_FORMAT_B8G8R8A8_UNORM:
-      case DXGI_FORMAT_B8G8R8X8_UNORM:
-      case DXGI_FORMAT_R8G8B8A8_UNORM:
-      case DXGI_FORMAT_R10G10B10A2_UNORM:
-         return 4;
-      case DXGI_FORMAT_B5G6R5_UNORM:
-      case DXGI_FORMAT_B4G4R4A4_UNORM:
-      case DXGI_FORMAT_B5G5R5A1_UNORM:
-         return 2;
-      case DXGI_FORMAT_A8_UNORM:
-      case DXGI_FORMAT_R8_UNORM:
-         return 1;
-      case DXGI_FORMAT_R16G16B16A16_FLOAT:
-         return 8;
-      default:
-         break;
-   }
-   return 0;
-}
-
 /* SRVs retain their resources independently of the producer's handle.
  * History owns its SRV references; the producer reuses only versions the
  * active viewer chain no longer names. Staging textures never rotate. */
@@ -1612,36 +1586,14 @@ static void d3d11_update_texture(
          D3D11_MAP_WRITE, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped_texture);
    if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
    {
-      unsigned bytes = d3d11_format_bytes(texture->desc.Format);
-      if (     !bytes || !width || !height
-            || width > INT_MAX / bytes || height > INT_MAX
-            || pitch > INT_MAX)
+      if (!(data = dxgi_upload_rows(width, height, &pitch, format, data,
+                  texture->desc.Format, &texture->upload_data,
+                  &texture->upload_size)))
          return;
-      if (     format != texture->desc.Format
-            || format == DXGI_FORMAT_R10G10B10A2_UNORM)
-      {
-         unsigned row_pitch = width * bytes;
-         size_t size;
-         if (height > (size_t)-1 / row_pitch)
-            return;
-         size = (size_t)row_pitch * height;
-         if (size > texture->upload_size)
-         {
-            void *grown = realloc(texture->upload_data, size);
-            if (!grown)
-               return;
-            texture->upload_data = grown;
-            texture->upload_size = size;
-         }
-         dxgi_copy(width, height, format, pitch, data,
-               texture->desc.Format, row_pitch, texture->upload_data);
-         data  = texture->upload_data;
-         pitch = row_pitch;
-      }
       texture->media_history.copies = 0;
       ctx->lpVtbl->UpdateSubresource(ctx,
             (D3D11Resource)texture->handle, 0, &frame_box, data,
-            pitch ? pitch : width * bytes, 0);
+            pitch, 0);
       if (texture->desc.MiscFlags & D3D11_RESOURCE_MISC_GENERATE_MIPS)
          ctx->lpVtbl->GenerateMips(ctx, texture->view);
       return;
@@ -7807,7 +7759,7 @@ static void *d3d11_frame_mem_alloc(void *data, size_t size, uintptr_t *id,
          || (d3d11->format != DXGI_FORMAT_B8G8R8X8_UNORM
             && d3d11->format != DXGI_FORMAT_B5G6R5_UNORM))
       return NULL;
-   bpp = d3d11_format_bytes(d3d11->format);
+   bpp = dxgi_format_bytes(d3d11->format);
    while ((uint64_t)edge * edge * bpp < size && edge < 16384)
       edge <<= 1;
    if ((uint64_t)edge * edge * bpp < size)
@@ -7895,7 +7847,7 @@ static bool d3d11_frame_mem_map(void *data, uintptr_t id,
    if (mapping->pitch > (size_t)-1 / mapping->height)
       return false;
    mapping->size = mapping->pitch * (mapping->height - 1)
-      + (size_t)mapping->width * d3d11_format_bytes(d3d11->frame_mem[i].format);
+      + (size_t)mapping->width * dxgi_format_bytes(d3d11->frame_mem[i].format);
    mapping->format = d3d11->frame_mem[i].format == DXGI_FORMAT_B8G8R8X8_UNORM
       ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
    return mapping->data && !((uintptr_t)mapping->data & 15);
@@ -7924,7 +7876,7 @@ static bool d3d11_frame_mem_push(d3d11_video_t *d3d11,
             || d3d11->frame_mem[i].mapped.RowPitch != pitch)
          continue;
       base = (uintptr_t)d3d11->frame_mem[i].mapped.pData;
-      bpp = d3d11_format_bytes(d3d11->format);
+      bpp = dxgi_format_bytes(d3d11->format);
       size = (size_t)pitch * (d3d11->frame_mem[i].height - 1)
          + (size_t)d3d11->frame_mem[i].width * bpp;
       if (src < base || src - base >= size)
@@ -8036,7 +7988,7 @@ static bool d3d11_get_current_software_framebuffer(void *data,
                && d3d11->format != DXGI_FORMAT_B5G6R5_UNORM))
       return false;
    hist = &d3d11->chain.history[0];
-   bpp  = d3d11_format_bytes(d3d11->format);
+   bpp  = dxgi_format_bytes(d3d11->format);
    dims = VIDEO_SCALE_PACK(fb->width, fb->height);
    /* The loan is the size asked for, which history[0] need not be: a
     * core may push a window inside it, history[0] at the window's size */
@@ -8110,7 +8062,7 @@ static int d3d11_sw_lend_find(d3d11_video_t *d3d11, const void *frame,
    unsigned k;
    unsigned lend_w = VIDEO_SCALE_W(d3d11->sw_lend.dims);
    unsigned lend_h = VIDEO_SCALE_H(d3d11->sw_lend.dims);
-   unsigned bpp    = d3d11_format_bytes(d3d11->sw_lend.format);
+   unsigned bpp    = dxgi_format_bytes(d3d11->sw_lend.format);
    if (!d3d11->sw_lend.mapped_bits || !width || !height || !bpp)
       return -1;
    for (k = 0; k < D3D11_SW_LEND_SLOTS; k++)

@@ -356,6 +356,8 @@ static struct ctx_vtbl ctx_vtbl = { ctx_map, ctx_unmap, ctx_update, ctx_copy };
 
 /* ---- D3D10 -------------------------------------------------------- */
 #define D3D10_MAP_WRITE 2
+#define D3D10_MAP_FLAG_DO_NOT_WAIT 0x100000
+static HRESULT staging10_result;
 typedef object *D3D10Resource;
 typedef struct { void *pData; UINT RowPitch; } D3D10_MAPPED_TEXTURE2D;
 typedef struct { UINT left, top, front, right, bottom, back; } D3D10_BOX;
@@ -373,11 +375,12 @@ struct staging10
 static HRESULT staging10_map(staging10_t *t, UINT s, int type, UINT f,
       D3D10_MAPPED_TEXTURE2D *m)
 {
-   (void)t; (void)s; (void)type; (void)f;
+   (void)t; (void)s; (void)type;
+   assert(f == D3D10_MAP_FLAG_DO_NOT_WAIT);
    maps++;
    m->pData    = staging_px;
    m->RowPitch = 32;
-   return 0;
+   return staging10_result;
 }
 static void staging10_unmap(staging10_t *t, UINT s) { (void)t; (void)s; }
 static struct staging10_vtbl staging10_vtbl = { staging10_map, staging10_unmap };
@@ -388,6 +391,8 @@ struct dev10
    {
       void (*CopySubresourceRegion)(dev10_t*, D3D10Resource, UINT, UINT,
             UINT, UINT, D3D10Resource, UINT, const D3D10_BOX*);
+      void (*UpdateSubresource)(dev10_t*, D3D10Resource, UINT,
+            const D3D10_BOX*, const void*, UINT, UINT);
    } *lpVtbl;
 };
 typedef dev10_t *D3D10Device;
@@ -401,7 +406,18 @@ static void dev10_copy(dev10_t *d, D3D10Resource dst, UINT ds, UINT x,
       memcpy(tex_px + (y + row) * 32 + x,
             staging_px + (b->top + row) * 32 + b->left, b->right - b->left);
 }
-static struct dev10_vtbl dev10_vtbl = { dev10_copy };
+static unsigned updates10;
+static void dev10_update(dev10_t *d, D3D10Resource dst, UINT ds,
+      const D3D10_BOX *b, const void *data, UINT pitch, UINT slice)
+{
+   UINT row;
+   (void)d; (void)dst; (void)ds; (void)slice;
+   updates10++;
+   for (row = 0; row < b->bottom - b->top; row++)
+      memcpy(tex_px + (b->top + row) * 32 + b->left,
+            (const uint8_t*)data + row * pitch, b->right - b->left);
+}
+static struct dev10_vtbl dev10_vtbl = { dev10_copy, dev10_update };
 typedef struct
 {
    struct { object *handle; staging10_t *staging; } texture;
@@ -656,6 +672,12 @@ int main(void)
       d3d10_font_update_atlas_rects(&dev, &font, (const unsigned (*)[2])r, n);
       check_two_cells(tex_px, 32);
       assert(maps == 1 && copies == 2);
+      /* The GPU still reads the last glyphs: not waited for */
+      staging10_result = DXGI_ERROR_WAS_STILL_DRAWING;
+      memset(tex_px, 0xEE, sizeof(tex_px));
+      d3d10_font_update_atlas_rects(&dev, &font, (const unsigned (*)[2])r, n);
+      check_two_cells(tex_px, 32);
+      assert(maps == 2 && copies == 2 && updates10 == 2);
    }
 
    puts("font atlas uploads: GX2, GXM and RSX clamped to a texture the"
