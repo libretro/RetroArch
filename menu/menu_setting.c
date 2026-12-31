@@ -18123,6 +18123,50 @@ static int lakka_datetime_action_right(rarch_setting_t *setting,
    return 0;
 }
 
+/* Start resets a row to the current time; the generic reset
+ * would use the build-time default of 0. */
+static int lakka_datetime_action_start(rarch_setting_t *setting)
+{
+   struct menu_state      *menu_st = menu_state_get_ptr();
+   struct timedate_fields *f       = &lakka_datetime_pending;
+   struct timedate_fields  now;
+
+   if (!setting)
+      return -1;
+
+   timedate_get_local(&now);
+
+   switch (setting->enum_idx)
+   {
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_YEAR:
+         f->year   = now.year;
+         break;
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_MONTH:
+         f->month  = now.month;
+         break;
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_DAY:
+         f->day    = now.day;
+         break;
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_HOUR:
+         f->hour   = now.hour;
+         break;
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_MINUTE:
+         f->minute = now.minute;
+         break;
+      case MENU_ENUM_LABEL_LAKKA_DATETIME_AMPM:
+         f->hour   = (f->hour % 12) + ((now.hour >= 12) ? 12 : 0);
+         break;
+      default:
+         return 0;
+   }
+
+   timedate_normalize(f);
+
+   menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
+                  |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
 static size_t lakka_datetime_get_string_representation(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -18182,6 +18226,7 @@ static void lakka_datetime_add_row(
    SETTINGS_ACTION_SET(ok,    &(*list)[list_info->index - 1], lakka_datetime_action_right)
    SETTINGS_ACTION_SET(left,  &(*list)[list_info->index - 1], lakka_datetime_action_left)
    SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], lakka_datetime_action_right)
+   SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], lakka_datetime_action_start)
    SETTINGS_ACTION_SET(repr,  &(*list)[list_info->index - 1], lakka_datetime_get_string_representation)
 }
 #endif

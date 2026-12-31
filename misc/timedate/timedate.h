@@ -51,6 +51,7 @@ enum timedate_set_result
    TIMEDATE_SET_OK = 0,
    TIMEDATE_SET_OK_RTC_FAILED, /* system clock set, RTC write failed */
    TIMEDATE_SET_INVALID,       /* fields do not name a real local time */
+   TIMEDATE_SET_SKIPPED,       /* skipped by a daylight saving change */
    TIMEDATE_SET_NO_PERMISSION, /* process lacks CAP_SYS_TIME */
    TIMEDATE_SET_FAILED         /* clock_settime refused otherwise */
 };

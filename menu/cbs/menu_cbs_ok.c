@@ -9683,6 +9683,10 @@ static int action_ok_lakka_datetime_apply(const char *path,
          msg      = MSG_LAKKA_DATETIME_SET_NO_PERMISSION;
          category = MESSAGE_QUEUE_CATEGORY_ERROR;
          break;
+      case TIMEDATE_SET_SKIPPED:
+         msg      = MSG_LAKKA_DATETIME_SET_SKIPPED;
+         category = MESSAGE_QUEUE_CATEGORY_ERROR;
+         break;
       case TIMEDATE_SET_INVALID:
       case TIMEDATE_SET_FAILED:
       default:

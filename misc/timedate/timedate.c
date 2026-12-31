@@ -244,13 +244,25 @@ static enum timedate_rtc_result timedate_rtc_write_utc(time_t t)
 
 /* System clock */
 
+static bool timedate_tm_matches(const struct tm *tm,
+      const struct timedate_fields *f)
+{
+   return tm->tm_year == (int)f->year - 1900
+       && tm->tm_mon  == (int)f->month - 1
+       && tm->tm_mday == (int)f->day
+       && tm->tm_hour == (int)f->hour
+       && tm->tm_min  == (int)f->minute;
+}
+
 enum timedate_set_result timedate_set_local(
       const struct timedate_fields *f, bool write_rtc)
 {
    struct timedate_fields chk = *f;
    struct timespec        ts;
    struct tm              tm_in;
+   struct tm              tm_alt;
    time_t                 t;
+   time_t                 t_alt;
 
    timedate_normalize(&chk);
    if (memcmp(&chk, f, sizeof(chk)))
@@ -264,6 +276,7 @@ enum timedate_set_result timedate_set_local(
    tm_in.tm_min   = (int)f->minute;
    tm_in.tm_sec   = 0;
    tm_in.tm_isdst = -1;
+   tm_alt         = tm_in;
 
    /* Local wall-clock time to seconds since the epoch; the RTC
     * then gets UTC whatever the system time zone is. */
@@ -271,6 +284,19 @@ enum timedate_set_result timedate_set_local(
     * cannot be set */
    if ((t = mktime(&tm_in)) == (time_t)-1 || t < 0)
       return TIMEDATE_SET_INVALID;
+
+   /* mktime moves a time in the spring-forward gap */
+   if (!timedate_tm_matches(&tm_in, f))
+      return TIMEDATE_SET_SKIPPED;
+
+   /* A time repeated by the autumn change: take its first
+    * occurrence instead of whichever the C library picks. */
+   tm_alt.tm_isdst = !tm_in.tm_isdst;
+   if (     (t_alt = mktime(&tm_alt)) != (time_t)-1
+         && t_alt >= 0
+         && t_alt <  t
+         && timedate_tm_matches(&tm_alt, f))
+      t = t_alt;
 
    ts.tv_sec  = t;
    ts.tv_nsec = 0;

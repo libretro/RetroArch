@@ -35736,6 +35736,10 @@ MSG_HASH(
    "Could not set the date and time: RetroArch lacks the CAP_SYS_TIME capability."
    )
 MSG_HASH(
+   MSG_LAKKA_DATETIME_SET_SKIPPED,
+   "Could not set the date and time: the clock skips that time for daylight saving. Choose another time."
+   )
+MSG_HASH(
    MSG_LAKKA_DATETIME_APPLY_PREVIEW,
    "Set the clock to %s."
    )
