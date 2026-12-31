@@ -1403,18 +1403,23 @@ int generic_action_ok_displaylist_push(
          break;
       case ACTION_OK_DL_OSK_OVERLAY_PRESET:
          filebrowser_clear_type();
-            info.directory_ptr = idx;
-            info_label         = MENU_ENUM_LABEL_OSK_OVERLAY_PRESET_STR;
-            info.enum_idx      = MENU_ENUM_LABEL_OSK_OVERLAY_PRESET;
-            dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
-
-            action_ok_get_file_browser_start_path(
-                  settings->paths.path_osk_overlay,
-                  settings->paths.directory_osk_overlay,
-                  parent_dir, sizeof(parent_dir), true);
-
-            info_path       = parent_dir;
+         info.directory_ptr = idx;
+         info_label         = MENU_ENUM_LABEL_OSK_OVERLAY_PRESET_STR;
+         info.enum_idx      = MENU_ENUM_LABEL_OSK_OVERLAY_PRESET;
+         dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
+#ifdef HAVE_OVERLAY
+         if (type != FILE_TYPE_OSK_BROWSE)
+         {
+            info_path = OVERLAY_V2_OSK_PICKER_PATH;
             break;
+         }
+#endif
+         action_ok_get_file_browser_start_path(
+               settings->paths.path_osk_overlay,
+               settings->paths.directory_osk_overlay,
+               parent_dir, sizeof(parent_dir), true);
+         info_path = parent_dir;
+         break;
       case ACTION_OK_DL_VIDEO_FONT:
          filebrowser_set_type(FILEBROWSER_SELECT_VIDEO_FONT);
          info.directory_ptr = idx;
@@ -3224,6 +3229,15 @@ static int action_ok_builtin_overlay(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
    int ret;
+   if (type == FILE_TYPE_OSK_BUILTIN)
+   {
+      if (entry_idx >= ARRAY_SIZE(overlay_builtin_keyboards))
+         return -1;
+      ret = set_path_generic(MENU_ENUM_LABEL_OSK_OVERLAY_PRESET_STR,
+            overlay_builtin_keyboards[entry_idx].path);
+      menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_OSK_OVERLAY_SETTINGS_LIST_STR, 0);
+      return ret;
+   }
    if (entry_idx >= ARRAY_SIZE(overlay_builtin_pads))
       return -1;
    retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
@@ -11858,6 +11872,10 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             BIND_ACTION_OK(cbs, action_ok_set_path_video_font);
             break;
 #ifdef HAVE_OVERLAY
+         case FILE_TYPE_OSK_BROWSE:
+            BIND_ACTION_OK(cbs, action_ok_osk_overlay_preset);
+            break;
+         case FILE_TYPE_OSK_BUILTIN:
          case FILE_TYPE_OVERLAY_BUILTIN:
             BIND_ACTION_OK(cbs, action_ok_builtin_overlay);
             break;

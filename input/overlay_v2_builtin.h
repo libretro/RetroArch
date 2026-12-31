@@ -6,7 +6,21 @@
 #define OVERLAY_V2_BUILTIN_PATH "builtin:neo-retropad"
 
 #define OVERLAY_V2_OSK_PATH "builtin:keyboard"
+#define OVERLAY_V2_OSK_PICKER_PATH "builtin:keyboards"
 #define OVERLAY_V2_PICKER_PATH "builtin:gamepads"
+
+struct overlay_builtin_keyboard
+{
+   const char *path;
+   const char *name;
+   float scale;
+   unsigned gap;
+};
+
+extern const struct overlay_builtin_keyboard overlay_builtin_keyboards[3];
+const struct overlay_builtin_keyboard *overlay_builtin_keyboard_find(const char *path);
+void overlay_builtin_keyboard_size(const struct overlay_builtin_keyboard *keyboard,
+      float aspect, float *width, float *height);
 
 struct pad_control;
 

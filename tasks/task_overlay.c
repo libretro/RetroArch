@@ -2050,7 +2050,7 @@ static void task_overlay_handler(retro_task_t *task)
        * Archive configs have an IO context owned by this loader. */
       if (loader->format_version == 2 && !loader->conf_archive
             && !overlay_builtin_find(loader->overlay_path)
-            && strcmp(loader->overlay_path, OVERLAY_V2_OSK_PATH))
+            && !overlay_builtin_keyboard_find(loader->overlay_path))
       {
          data->editable_conf = loader->conf;
          loader->conf = NULL;
@@ -2144,7 +2144,7 @@ bool task_push_overlay_load_default(
       }
    }
 
-   if (!strcmp(overlay_path, OVERLAY_V2_OSK_PATH) || overlay_builtin_find(overlay_path))
+   if (overlay_builtin_keyboard_find(overlay_path) || overlay_builtin_find(overlay_path))
       conf = overlay_builtin_load(overlay_path);
    else
 #ifdef HAVE_COMPRESSION

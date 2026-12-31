@@ -22839,14 +22839,20 @@ static bool menu_displaylist_ctl_internal(
             menu_entries_clear(info->list);
             filebrowser_clear_type();
 #ifdef HAVE_OVERLAY
-            if (type == DISPLAYLIST_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_PICKER_PATH))
+            if ((type == DISPLAYLIST_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_PICKER_PATH))
+                  || (type == DISPLAYLIST_OSK_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_OSK_PICKER_PATH)))
             {
+               bool osk = type == DISPLAYLIST_OSK_OVERLAYS;
+               unsigned presets = osk ? ARRAY_SIZE(overlay_builtin_keyboards) : ARRAY_SIZE(overlay_builtin_pads);
+               const char *selected = osk ? settings->paths.path_osk_overlay : settings->paths.path_overlay;
                unsigned pad;
-               for (pad = 0; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
-                  if (menu_entries_append(info->list, overlay_builtin_pads[pad].name,
-                           "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BUILTIN, 0, pad, NULL))
+               for (pad = 0; pad < presets; pad++)
+                  if (menu_entries_append(info->list,
+                           osk ? overlay_builtin_keyboards[pad].name : overlay_builtin_pads[pad].name,
+                           "", MSG_UNKNOWN, osk ? FILE_TYPE_OSK_BUILTIN : FILE_TYPE_OVERLAY_BUILTIN, 0, pad, NULL))
                   {
-                     if (string_is_equal(settings->paths.path_overlay, overlay_builtin_pads[pad].path))
+                     if (string_is_equal(selected,
+                              osk ? overlay_builtin_keyboards[pad].path : overlay_builtin_pads[pad].path))
                      {
                         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
                               info->list->list[count].actiondata;
@@ -22857,7 +22863,7 @@ static bool menu_displaylist_ctl_internal(
                      count++;
                   }
                if (menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
-                        "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL))
+                        "", MSG_UNKNOWN, osk ? FILE_TYPE_OSK_BROWSE : FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL))
                   count++;
                info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
                break;

@@ -482,20 +482,49 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
-   if (!strcmp(data->overlay_path, OVERLAY_V2_OSK_PATH))
+   if (overlay_builtin_keyboard_find(data->overlay_path))
    {
+      const struct overlay_builtin_keyboard *keyboard = overlay_builtin_keyboard_find(data->overlay_path);
+      static const unsigned displays[][2] = {
+         {390, 844}, {844, 390}, {768, 1024}, {1920, 1080}, {3440, 1440}
+      };
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
-            && data->image_count == 90, "keyboard pages %u flags %u images %u",
-            (unsigned)data->size, (unsigned)data->flags, (unsigned)data->image_count);
+            && data->image_count == 90, "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
       {
          struct overlay *ol = data->overlays + i;
          struct overlay_desc *d = ol->descs;
-         CHECK(ol->size == 56 && (ol->flags & OVERLAY_HAS_SHAPES)
-               && d[51].type == OVERLAY_TYPE_KEYBOARD && d[51].retro_key_idx == RETROK_SPACE
-               && BIT256_GET(d[48].button_mask, RARCH_OVERLAY_NEXT)
-               && d[48].next_index == 1 - i && BIT256_GET(d[55].button_mask, RARCH_OSK),
+         unsigned j;
+         CHECK(ol->size == 56 + i && (ol->flags & OVERLAY_HAS_SHAPES)
+               && d[i ? 53 : 51].retro_key_idx == RETROK_SPACE
+               && BIT256_GET(d[49].button_mask, RARCH_OVERLAY_NEXT)
+               && d[49].next_index == 1 - i && BIT256_GET(d[55 + i].button_mask, RARCH_OSK),
                "keyboard controls missing");
+         for (j = 0; j < ol->size; j++)
+         {
+            unsigned k;
+            const struct overlay_desc *key = d + j;
+            CHECK(key->hitbox == OVERLAY_HITBOX_RECT && key->x >= key->range_x - 0.00001f
+                  && key->x + key->range_x <= 1.00001f && key->y >= key->range_y - 0.00001f
+                  && key->y + key->range_y <= 1.00001f, "key outside keyboard");
+            for (k = 0; k < j; k++)
+               CHECK(fabsf(key->x - d[k].x) + 0.000001f >= key->range_x + d[k].range_x
+                     || fabsf(key->y - d[k].y) + 0.000001f >= key->range_y + d[k].range_y,
+                     "overlapping keys");
+         }
+         CHECK((d[5].x - d[4].x > 0.2f) == (keyboard->gap != 0), "keyboard split");
+         for (j = 0; j < ARRAY_SIZE(displays); j++)
+         {
+            float w, h, x, y;
+            overlay_builtin_keyboard_size(keyboard,
+                  (float)displays[j][0] / displays[j][1], &w, &h);
+            x = 2 * d[0].range_x * w * displays[j][0];
+            y = 2 * d[0].range_y * h * displays[j][1];
+            CHECK(w <= 1 && h <= 0.701f && x >= 0.79f * y && x <= 1.41f * y,
+                  "squashed keyboard");
+            if (keyboard == overlay_builtin_keyboards)
+               CHECK(x >= 38 && y >= 44, "small default key target");
+         }
       }
    }
    else if (overlay_builtin_find(data->overlay_path))
@@ -677,7 +706,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && ol->descs[n-1].reach_up == 1.75f, "invalid stick layout");
          }
    }
-   if (overlay_builtin_find(data->overlay_path) || !strcmp(data->overlay_path, OVERLAY_V2_OSK_PATH))
+   if (overlay_builtin_find(data->overlay_path) || overlay_builtin_keyboard_find(data->overlay_path))
    {
       for (i = 0; i < data->image_count; i++)
       {
@@ -1785,15 +1814,21 @@ int main(void)
                overlay_builtin_pads[pad].path);
       }
    }
-   loaded_overlays = loaded_descs = images_loaded = 0;
-   task_queue_init(false, NULL);
-   CHECK(task_push_overlay_load_default(overlay_cb, OVERLAY_V2_OSK_PATH,
-            OVERLAY_LOADER_IS_OSK, NULL), "built-in keyboard unavailable");
-   while (queue_busy())
-      task_queue_check();
-   task_queue_deinit();
-   CHECK(loaded_overlays == 2 && loaded_descs == 112 && !images_loaded,
-         "keyboard incomplete or required external images");
+   {
+      unsigned key;
+      for (key = 0; key < ARRAY_SIZE(overlay_builtin_keyboards); key++)
+      {
+         loaded_overlays = loaded_descs = images_loaded = 0;
+         task_queue_init(false, NULL);
+         CHECK(task_push_overlay_load_default(overlay_cb, overlay_builtin_keyboards[key].path,
+                  OVERLAY_LOADER_IS_OSK, NULL), "built-in keyboard unavailable");
+         while (queue_busy())
+            task_queue_check();
+         task_queue_deinit();
+         CHECK(loaded_overlays == 2 && loaded_descs == 113 && !images_loaded,
+               "keyboard incomplete or required external images");
+      }
+   }
    editor_lane = true;
    {
       uint8_t state = 0;

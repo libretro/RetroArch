@@ -7377,10 +7377,12 @@ void input_overlay_set_scale_factor(
 {
    size_t i;
    float display_aspect_ratio = 0.0f;
+   const struct overlay_builtin_keyboard *keyboard;
 
    if (!ol || !layout_desc)
       return;
 
+   keyboard = overlay_builtin_keyboard_find(ol->path);
    if (VIDEO_SCALE_H(output_dims) > 0)
       display_aspect_ratio = (float)VIDEO_SCALE_W(output_dims) /
          (float)VIDEO_SCALE_H(output_dims);
@@ -7392,6 +7394,13 @@ void input_overlay_set_scale_factor(
 
       input_overlay_parse_layout(current_overlay,
             layout_desc, display_aspect_ratio, &overlay_layout);
+      if (keyboard && display_aspect_ratio > 0.0f)
+      {
+         /* Apply one transform to artwork and pointer coordinates. */
+         overlay_builtin_keyboard_size(keyboard, display_aspect_ratio,
+               &overlay_layout.x_scale, &overlay_layout.y_scale);
+         overlay_layout.y_offset = (1.0f - overlay_layout.y_scale) * 0.5f - 0.015f;
+      }
       input_overlay_scale(current_overlay, &overlay_layout);
    }
 
