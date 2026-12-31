@@ -337,7 +337,7 @@ static bool task_http_open_output(http_handle_t *http)
       if (http->sink_file)
          return true;
       /* A direct write is safe only when there is no file to replace. */
-      if (path_is_valid(http->sink_path))
+      if (path_presence(http->sink_path) != 0)
          return false;
       http->sink_temp = NULL;
    }

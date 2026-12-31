@@ -3139,6 +3139,7 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
       char dst[PATH_MAX_LENGTH], temp[PATH_MAX_LENGTH];
       struct texture_image *img = &a->image;
       bool ok;
+      int there;
       for (entry = doc->entries; entry; entry = entry->next)
          if (entry->value && !strcmp(entry->value, a->name))
             break;
@@ -3147,7 +3148,9 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
       if (strlen(dir) + strlen(a->name) + 2 > sizeof(dst))
          return false;
       fill_pathname_join_special(dst, dir, a->name, sizeof(dst));
-      if (path_is_valid(dst))
+      if ((there = path_presence(dst)) < 0)
+         return false;
+      if (there)
       {
          struct texture_image existing = {0};
          ok = image_texture_load(&existing, dst) && existing.pixels
@@ -4165,7 +4168,9 @@ static void editor_write(retro_task_t *task)
       fill_pathname_basedir(dir, save->path, PATH_MAX_LENGTH);
       if (path_is_directory(dir) || path_mkdir(dir))
       {
-         if (save->copy && path_is_valid(save->path))
+         /* A copy goes to a name that is known to be free */
+         int there = save->copy ? path_presence(save->path) : 0;
+         if (there > 0)
          {
             unsigned serial;
             size_t base = strlen(save->path) - 4;
@@ -4174,11 +4179,11 @@ static void editor_write(retro_task_t *task)
                {
                   snprintf(save->path + base, sizeof(save->path) - base,
                         "-%u.cfg", serial);
-                  if (!path_is_valid(save->path))
+                  if ((there = path_presence(save->path)) <= 0)
                      break;
                }
          }
-         if (!save->copy || !path_is_valid(save->path))
+         if (!there)
          {
 #ifdef HAVE_RPNG
             if (editor_write_assets(save->doc, dir))

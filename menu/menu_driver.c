@@ -20326,10 +20326,11 @@ static int menu_download_local_open(const char *path, const char *label,
    if (*dir && strlen(dir) + strlen(path) + 2 <= sizeof(dst)
          && (path_is_directory(dir) || path_mkdir(dir)))
    {
+      int there;
       fill_pathname_join(dst, dir, path, sizeof(dst));
-      if (path_is_valid(dst))
+      if ((there = path_presence(dst)) > 0)
          msg = msg_hash_to_str(MSG_TILES_FILE_EXISTS);
-      else
+      else if (!there)
       {
          struct retro_vfs_copy_handle *copy = filestream_copy_begin(label, dst, 0);
          if (copy)
