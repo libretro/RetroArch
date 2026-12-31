@@ -51,6 +51,11 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
    (void)title; (void)icon; (void)category;
 }
 
+void runloop_msg_save_failed(const char *path)
+{
+   (void)path;
+}
+
 void runloop_frame_work_set(unsigned work, bool on)
 {
    (void)work;
