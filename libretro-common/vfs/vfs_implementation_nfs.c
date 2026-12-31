@@ -938,13 +938,9 @@ static int nfs_stat_path(const char *path, int64_t *size, int64_t *mtime,
       return 0;
    if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot, !anew)))
    {
-      int ok;
       if (anew)
-         rnfs_set_change(c, 1);
-      ok = rnfs_stat(c, rel, &st) == 0;
-      if (anew)
-         rnfs_set_change(c, 0);
-      if (ok)
+         rnfs_forget_dirs(c);
+      if (rnfs_stat(c, rel, &st) == 0)
       {
          if (size)
             *size = (int64_t)st.size;

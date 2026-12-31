@@ -401,6 +401,14 @@ static bool rnfs_cancelled(void *data)
    return c->cancelled && c->cancelled(c->cancel_data);
 }
 
+/* A second try that is given up says nothing of the server. That the wait
+ * of the first ran out, as @silent, still does. */
+static void rnfs_keep_silence(struct rnfs_ctx *c, uint8_t silent)
+{
+   if (silent && rnfs_cancelled(c))
+      c->timed_out = 1;
+}
+
 /* A connect to @port that failed with @err after @waited usec. */
 static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       retro_time_t waited)
@@ -1997,13 +2005,18 @@ done:
 static int nfs4_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return nfs4_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* With @st, what the file is then as well */
@@ -3018,13 +3031,18 @@ unsigned rnfs_get_minor_version(const struct rnfs_ctx *c)
 static int rnfs_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return rnfs_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* Octets of RPC replies this connection has received: for tests that

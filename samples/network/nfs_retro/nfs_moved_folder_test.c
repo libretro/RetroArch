@@ -589,6 +589,106 @@ static void test_dead_connection(void)
    }
 }
 
+/* The only connection of the pool knows the folder of the saves, which is
+ * then moved, and @dead gets no answer from then on: that connection with
+ * 0, or EVERY_CONN. The number of that connection. */
+static int only_connection_dead(const char *name, int dead)
+{
+   int first;
+   server_set(&srv.moved, 0);
+   configure(1, 64);
+   cfg.timeout = 2;
+   nfs_init_cfg(&cfg);
+   CHECK(path_is_valid(SAVE_URL), "the connection works");
+   slock_lock(srv.lock);
+   first     = srv.save_conn;
+   srv.moved = 1;
+   srv.dead  = dead ? dead : first;
+   memset(srv.reads, 0, sizeof(srv.reads));
+   slock_unlock(srv.lock);
+   return first;
+}
+
+/* The presence of a save is asked before it is loaded or written, and so
+ * it is this that finds the connection dead. */
+static void test_dead_connection_presence(void)
+{
+   const char *name = "presence on the only connection, dead";
+   int first        = only_connection_dead(name, 0);
+   int asked        = server_get(&srv.lookups);
+   CHECK(path_presence(SAVE_URL) == 1, "the save is present");
+   CHECK(server_get(&srv.save_conn) != first, "over a new connection");
+   /* in vain, and then the folder and the save */
+   CHECK(server_get(&srv.lookups) - asked == 3, "nothing is looked up twice there");
+   server_set(&srv.dead, 0);
+}
+
+/* As content_load_ram_file() does it */
+static void test_dead_connection_load(void)
+{
+   const char *name = "load on the only connection, dead";
+   void   *data     = NULL;
+   int64_t len      = 0;
+   only_connection_dead(name, 0);
+   CHECK(path_presence(SAVE_URL) > 0
+         && filestream_read_file(SAVE_URL, &data, &len), "the save is loaded");
+   CHECK(data && all_new((const uint8_t*)data, len, NEW_LEN),
+         "it is the one there now");
+   CHECK(server_get(&srv.reads[FH_OLD_SAVE]) == 0,
+         "nothing is read from the save that was moved away");
+   free(data);
+   server_set(&srv.dead, 0);
+}
+
+static void test_silent_server_presence(void)
+{
+   const char *name = "presence on a silent server";
+   int asked;
+   only_connection_dead(name, EVERY_CONN);
+   asked = server_get(&srv.lookups);
+   CHECK(path_presence(SAVE_URL) == -1, "it is not known");
+   CHECK(server_get(&srv.lookups) - asked == 2, "it is asked twice, and no more");
+   server_set(&srv.dead, 0);
+}
+
+/* @data: the number of lookups to give up at */
+static bool given_up(void *data)
+{
+   return server_get(&srv.lookups) >= *(int*)data;
+}
+
+/* The presence of the save, given up once it was asked for @tries times */
+static int presence_given_up(int tries)
+{
+   vfs_cancel_t scope;
+   int ret;
+   int at          = server_get(&srv.lookups) + tries;
+   scope.cancelled = given_up;
+   scope.userdata  = &at;
+   nfs_cancel_scope(&scope);
+   ret             = path_presence(SAVE_URL);
+   nfs_cancel_scope(NULL);
+   return ret;
+}
+
+/* As when a game is started while its save is asked for in the background */
+static void test_presence_given_up(void)
+{
+   const char *name = "presence given up on a silent server";
+   int asked;
+   only_connection_dead(name, EVERY_CONN);
+   asked = server_get(&srv.lookups);
+   CHECK(presence_given_up(1) == -1, "it is not known");
+   CHECK(server_get(&srv.lookups) - asked == 1, "it is not asked again");
+   CHECK(presence_given_up(1) == -1 && !path_is_unanswered(SAVE_URL),
+         "that is not the server's silence");
+   /* Each of these waited once before that */
+   CHECK(presence_given_up(2) == -1 && presence_given_up(2) == -1,
+         "nor is it known when the second try is given up");
+   CHECK(path_is_unanswered(SAVE_URL), "but the first had no answer in time");
+   server_set(&srv.dead, 0);
+}
+
 /* As when more states are kept than wanted: the folder is listed, and one
  * of those in it is deleted by its name. A state of that name in the one
  * there now must not go for what was in the one moved away. */
@@ -830,6 +930,10 @@ int main(void)
       test_same_connection(i * 64);
    test_dead_connection();
    test_dead_connection_write();
+   test_dead_connection_presence();
+   test_dead_connection_load();
+   test_silent_server_presence();
+   test_presence_given_up();
    test_listing();
    test_nested_listing();
 #ifdef HAVE_THREADS
