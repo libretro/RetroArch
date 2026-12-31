@@ -2565,6 +2565,7 @@ static void xmb_path_dynamic_wallpaper(xmb_handle_t *xmb, char *s, size_t len)
    const char *path_menu_wallpaper    = settings->paths.path_menu_wallpaper;
    const char *dir_dynamic_wallpapers = settings->paths.directory_dynamic_wallpapers;
    unsigned depth                     = (unsigned)xmb_list_get_size(xmb, MENU_LIST_PLAIN);
+   bool dynamic_found                 = false;
 
    /* Dynamic wallpaper takes precedence as reset background,
     * then comes 'menu_wallpaper', and then iconset 'bg.png' */
@@ -2578,7 +2579,7 @@ static void xmb_path_dynamic_wallpaper(xmb_handle_t *xmb, char *s, size_t len)
    }
 
    if (s && *s && path_is_valid(s))
-      ;/* no-op */
+      dynamic_found = true;
    else if (path_menu_wallpaper && *path_menu_wallpaper)
       strlcpy(s, path_menu_wallpaper, len);
    else if (xmb_color_theme == XMB_THEME_WALLPAPER)
@@ -2594,7 +2595,9 @@ static void xmb_path_dynamic_wallpaper(xmb_handle_t *xmb, char *s, size_t len)
 #endif
       )
    {
-      if ((xmb->bg_file_path && *xmb->bg_file_path) && !path_is_valid(s))
+      /* Also when 'menu_wallpaper' or the theme background
+       * was picked above as the fallback */
+      if ((xmb->bg_file_path && *xmb->bg_file_path) && !dynamic_found)
          strlcpy(s, xmb->bg_file_path, len);
    }
 }
