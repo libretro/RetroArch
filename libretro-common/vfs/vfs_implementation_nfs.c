@@ -1136,6 +1136,9 @@ nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden)
       nfs_cfg_leave(h);
       return NULL;
    }
+   /* A file is deleted in the folder of that name there is now, so what is
+    * picked for it is not to come from one that has been moved */
+   rnfs_forget_dirs(c);
    if (!(d = rnfs_opendir(c, rel)))
    {
       nfs_note_error(rnfs_get_error(c));

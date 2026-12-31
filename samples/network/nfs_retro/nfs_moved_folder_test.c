@@ -589,6 +589,62 @@ static void test_dead_connection(void)
    }
 }
 
+/* As when more states are kept than wanted: the folder is listed, and one
+ * of those in it is deleted by its name. A state of that name in the one
+ * there now must not go for what was in the one moved away. */
+static void list_and_delete(const char *name)
+{
+   char url[128];
+   struct RDIR *dir;
+   url[0] = '\0';
+   server_set(&srv.listed, 0);
+   server_set(&srv.removed_in, 0);
+   CHECK((dir = retro_opendir(DIR_URL)) != NULL, "list the folder");
+   if (!dir)
+      return;
+   while (retro_readdir(dir))
+      snprintf(url, sizeof(url), "%s/%s", DIR_URL, retro_dirent_get_name(dir));
+   CHECK(!retro_dirent_error(dir), "all of it");
+   retro_closedir(dir);
+   CHECK(string_is_equal(url, DIR_URL "/" STATE), "a state is in it");
+   CHECK(server_get(&srv.listed) == FH_NEW_DIR, "it is the one there now that is listed");
+   CHECK(filestream_delete(url) == 0, "delete the state");
+   CHECK(server_get(&srv.removed_in) == FH_NEW_DIR, "and that it is deleted in");
+}
+
+static void test_listing(void)
+{
+   const char *name = "list a moved folder";
+   stale_connections(name, 0);
+   list_and_delete(name);
+}
+
+/* A listing looks up the folders on its way, each once, and none more
+ * while it is read. */
+static void test_nested_listing(void)
+{
+   const char *name = "list a folder in a folder";
+   struct RDIR *dir, *sub;
+   int asked;
+   stale_connections(name, 0);
+   asked = server_get(&srv.lookups);
+   CHECK((dir = retro_opendir(DIR_URL)) != NULL, "list the outer one");
+   CHECK((sub = retro_opendir(DIR_URL "/sub")) != NULL, "and the inner one");
+   if (sub)
+   {
+      CHECK(retro_readdir(sub), "read it");
+      CHECK(server_get(&srv.listed) == FH_NEW_SUBDIR, "which it is");
+      retro_closedir(sub);
+   }
+   if (dir)
+   {
+      CHECK(retro_readdir(dir) && !retro_readdir(dir), "go on with the outer one");
+      CHECK(server_get(&srv.listed) == FH_NEW_DIR, "which that is");
+      retro_closedir(dir);
+   }
+   CHECK(server_get(&srv.lookups) - asked <= 1 + 2, "no folder is looked up twice for a listing");
+}
+
 /* An open to write is not asked again: that would be another timeout to
  * wait for, in the middle of a save. */
 static void test_dead_connection_write(void)
@@ -610,6 +666,21 @@ static void test_dead_connection_write(void)
 }
 
 #ifdef HAVE_THREADS
+/* The connection that knows where the folder is now is busy, and it is
+ * listed over another. */
+static void test_listing_other_connection(void)
+{
+   const char *name = "probe and list apart";
+   int probed;
+   stale_connections(name, 0);
+   CHECK(path_presence(SAVE_URL) == 1, "the save is present");
+   probed = server_get(&srv.save_conn);
+   CHECK(hold_begin(), "keep the connection of the probe busy");
+   list_and_delete(name);
+   CHECK(server_get(&srv.list_conn) != probed, "over another connection");
+   hold_end();
+}
+
 /* The presence of the save is asked over one connection, and the save is
  * opened over another. */
 static void test_other_connection(unsigned readahead)
@@ -759,9 +830,12 @@ int main(void)
       test_same_connection(i * 64);
    test_dead_connection();
    test_dead_connection_write();
+   test_listing();
+   test_nested_listing();
 #ifdef HAVE_THREADS
    for (i = 0; i < 2; i++)
       test_other_connection(i * 64);
+   test_listing_other_connection();
    test_dead_connection_probed();
    test_stale_readahead();
    test_no_readahead_connection();
