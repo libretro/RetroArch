@@ -4726,7 +4726,6 @@ static void lane_borrowed_stem(void)
       return;
    row.path = "roms/Game.zip";
    entry.row = &row;
-   entry.rec = PL_THUMB_MATCH_NONE;
    m->entries = &entry;
    m->entry_count = 1;
    m->systems = systems;
@@ -4747,7 +4746,6 @@ static void lane_borrowed_stem(void)
       long_path[sizeof(long_path) - 1] = 0;
       row.path = long_path;
       row.label = "Game";
-      entry.rec = PL_THUMB_MATCH_NONE;
       m->pos = 0;
       pl_thumb_match_resolve(m);
       found = gfx_thumbnail_results_find(m->results, row.path, "Game", "Sys", 0);

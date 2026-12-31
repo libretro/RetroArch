@@ -125,7 +125,6 @@ typedef struct pl_thumb_match_entry
 #ifdef HAVE_LIBRETRODB
    pl_thumb_match_anchor_t anchor; /* a serial borrows crc32 */
 #endif
-   size_t rec;
    unsigned system;
 } pl_thumb_match_entry_t;
 
@@ -651,7 +650,7 @@ static void pl_thumb_match_playlist(pl_thumb_match_t *m, nbio_budget_t *b)
    }
    if (     !m->lend
          || !(m->entries = (pl_thumb_match_entry_t*)calloc(
-               m->lend->count + 1, sizeof(*m->entries))))
+               m->lend->count ? m->lend->count : 1, sizeof(*m->entries))))
    {
       pl_thumb_match_fail(m);
       return;
@@ -1359,7 +1358,6 @@ resolve_folder:
 system_ready:
    e         = &m->entries[m->entry_count++];
    e->row    = entry;
-   e->rec    = PL_THUMB_MATCH_NONE;
    e->system = i;
 #ifdef HAVE_LIBRETRODB
    if (!pl_thumb_match_anchor(m, e, db_name))
@@ -1511,7 +1509,8 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    unsigned query_count;
    unsigned type;
    const char *matches[GFX_THUMBNAIL_MATCH_TYPES];
-   pl_thumb_match_entry_t *e;
+   const pl_thumb_match_entry_t *e;
+   size_t rec = PL_THUMB_MATCH_NONE;
 
    if (m->pos >= m->entry_count)
    {
@@ -1570,20 +1569,20 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
             || (stem_idx != label_idx &&
                 gfx_thumbnail_match_query_is_exact(m->query, stem_idx, found)))
          continue;
-      if (e->rec == PL_THUMB_MATCH_NONE)
+      if (rec == PL_THUMB_MATCH_NONE)
       {
          if (path_len >= sizeof(m->path))
             path_len = sizeof(m->path) - 1;
-         e->rec = gfx_thumbnail_results_add_prefixes(m->results,
+         rec = gfx_thumbnail_results_add_prefixes(m->results,
                e->row->path, path_len, label, label_len,
                e->row->crc32, m->systems[e->system]);
-         if (e->rec == PL_THUMB_MATCH_NONE)
+         if (rec == PL_THUMB_MATCH_NONE)
          {
             pl_thumb_match_fail(m);
             return;
          }
       }
-      if (!gfx_thumbnail_results_set(m->results, e->rec, type, found))
+      if (!gfx_thumbnail_results_set(m->results, rec, type, found))
       {
          pl_thumb_match_fail(m);
          return;
