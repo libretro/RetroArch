@@ -1714,6 +1714,230 @@ int rwebm_video_blit_i420_fp16_color(uint16_t *dst, unsigned dst_stride,
    return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* YCbCr of any subsampling and depth -> 8-bit RGB, for SDR frames the  */
+/* 4:2:0 paths do not take: each sample is scaled down to eight bits    */
+/* and converted as an 8-bit one is.                                    */
+/* ------------------------------------------------------------------ */
+#if defined(IMAGE_HDR_SSE2)
+/* Eight samples as 16-bit lanes, or four, each of them twice (@half) */
+static INLINE __m128i image_yuv_any_load(const void *p, size_t at, int wide,
+      int half, __m128i shift)
+{
+   __m128i v;
+   if (wide)
+   {
+      const uint16_t *s = (const uint16_t*)p + at;
+      if (!half)
+         return _mm_srl_epi16(_mm_loadu_si128((const __m128i*)s), shift);
+      v = _mm_srl_epi16(_mm_loadl_epi64((const __m128i*)s), shift);
+   }
+   else
+   {
+      const uint8_t *s = (const uint8_t*)p + at;
+      int32_t four;
+      if (!half)
+         return _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)s),
+               _mm_setzero_si128());
+      memcpy(&four, s, sizeof(four));
+      v = _mm_unpacklo_epi8(_mm_cvtsi32_si128(four), _mm_setzero_si128());
+   }
+   return _mm_unpacklo_epi16(v, v);
+}
+
+static unsigned image_yuv_any_row(uint32_t *dst, const void *y,
+      const void *u, const void *v, unsigned w, int wide, int chsh,
+      int bd, int cbd, const int16_t *k, int full, int argb, int gbr)
+{
+#define IMAGE_YUV_PAIR(lo, hi) _mm_set1_epi32((int)( \
+      ((uint32_t)(uint16_t)(int16_t)(hi) << 16) \
+      | (uint32_t)(uint16_t)(int16_t)(lo)))
+   const __m128i ysh   = _mm_cvtsi32_si128(bd  - 8);
+   const __m128i csh   = _mm_cvtsi32_si128(cbd - 8);
+   const __m128i black = _mm_set1_epi16(full ? 0 : 16);
+   const __m128i mid   = _mm_set1_epi16(128);
+   const __m128i one   = _mm_set1_epi16(1);
+   const __m128i ky    = IMAGE_YUV_PAIR(full ? 256 : 298, 128);
+   const __m128i kr    = IMAGE_YUV_PAIR(0, k[0]);
+   const __m128i kg    = IMAGE_YUV_PAIR(-k[1], -k[2]);
+   const __m128i kb    = IMAGE_YUV_PAIR(k[3], 0);
+#undef IMAGE_YUV_PAIR
+   unsigned x;
+
+   for (x = 0; x + 8 <= w; x += 8)
+   {
+      __m128i c = image_yuv_any_load(y, x, wide, 0, ysh);
+      __m128i d = image_yuv_any_load(u, x >> chsh, wide, chsh, csh);
+      __m128i e = image_yuv_any_load(v, x >> chsh, wide, chsh, csh);
+      __m128i r, g, b, lo, hi;
+      if (gbr)
+      {
+         r = e;
+         g = c;
+         b = d;
+      }
+      else
+      {
+         __m128i ylo, yhi, delo, dehi;
+         c    = _mm_sub_epi16(c, black);
+         d    = _mm_sub_epi16(d, mid);
+         e    = _mm_sub_epi16(e, mid);
+         ylo  = _mm_madd_epi16(_mm_unpacklo_epi16(c, one), ky);
+         yhi  = _mm_madd_epi16(_mm_unpackhi_epi16(c, one), ky);
+         delo = _mm_unpacklo_epi16(d, e);
+         dehi = _mm_unpackhi_epi16(d, e);
+#define IMAGE_YUV_CH(kc) _mm_packs_epi32( \
+         _mm_srai_epi32(_mm_add_epi32(ylo, _mm_madd_epi16(delo, kc)), 8), \
+         _mm_srai_epi32(_mm_add_epi32(yhi, _mm_madd_epi16(dehi, kc)), 8))
+         r = IMAGE_YUV_CH(kr);
+         g = IMAGE_YUV_CH(kg);
+         b = IMAGE_YUV_CH(kb);
+#undef IMAGE_YUV_CH
+      }
+      lo = _mm_packus_epi16(argb ? b : r, _mm_setzero_si128());
+      hi = _mm_packus_epi16(argb ? r : b, _mm_setzero_si128());
+      lo = _mm_unpacklo_epi8(lo, _mm_packus_epi16(g, _mm_setzero_si128()));
+      hi = _mm_unpacklo_epi8(hi, _mm_set1_epi8(-1));
+      _mm_storeu_si128((__m128i*)(dst + x),     _mm_unpacklo_epi16(lo, hi));
+      _mm_storeu_si128((__m128i*)(dst + x + 4), _mm_unpackhi_epi16(lo, hi));
+   }
+   return x;
+}
+#elif defined(IMAGE_HDR_NEON)
+/* Eight samples as 16-bit lanes, or four, each of them twice (@half) */
+static INLINE int16x8_t image_yuv_any_load(const void *p, size_t at,
+      int wide, int half, int16x8_t shift)
+{
+   uint16x8_t v;
+   if (wide)
+   {
+      const uint16_t *s = (const uint16_t*)p + at;
+      v = half ? vcombine_u16(vld1_u16(s), vdup_n_u16(0)) : vld1q_u16(s);
+      v = vshlq_u16(v, shift);
+   }
+   else
+   {
+      const uint8_t *s = (const uint8_t*)p + at;
+      if (half)
+      {
+         uint8_t four[8];
+         memcpy(four, s, 4);
+         memset(four + 4, 0, 4);
+         v = vmovl_u8(vld1_u8(four));
+      }
+      else
+         v = vmovl_u8(vld1_u8(s));
+   }
+   if (half)
+      v = vzipq_u16(v, v).val[0];
+   return vreinterpretq_s16_u16(v);
+}
+
+static unsigned image_yuv_any_row(uint32_t *dst, const void *y,
+      const void *u, const void *v, unsigned w, int wide, int chsh,
+      int bd, int cbd, const int16_t *k, int full, int argb, int gbr)
+{
+   const int16x8_t ysh   = vdupq_n_s16((int16_t)(8 - bd));
+   const int16x8_t csh   = vdupq_n_s16((int16_t)(8 - cbd));
+   const int16x8_t black = vdupq_n_s16(full ? 0 : 16);
+   const int16x8_t mid   = vdupq_n_s16(128);
+   const int16_t gain    = full ? 256 : 298;
+   unsigned x;
+
+   for (x = 0; x + 8 <= w; x += 8)
+   {
+      int16x8_t c = image_yuv_any_load(y, x, wide, 0, ysh);
+      int16x8_t d = image_yuv_any_load(u, x >> chsh, wide, chsh, csh);
+      int16x8_t e = image_yuv_any_load(v, x >> chsh, wide, chsh, csh);
+      int16x8_t r, g, b;
+      uint8x8x4_t px;
+      if (gbr)
+      {
+         r = e;
+         g = c;
+         b = d;
+      }
+      else
+      {
+         int32x4_t ylo, yhi;
+         c   = vsubq_s16(c, black);
+         d   = vsubq_s16(d, mid);
+         e   = vsubq_s16(e, mid);
+         ylo = vmlal_n_s16(vdupq_n_s32(128), vget_low_s16(c),  gain);
+         yhi = vmlal_n_s16(vdupq_n_s32(128), vget_high_s16(c), gain);
+         r   = vcombine_s16(
+               vqmovn_s32(vshrq_n_s32(vmlal_n_s16(ylo, vget_low_s16(e),  k[0]), 8)),
+               vqmovn_s32(vshrq_n_s32(vmlal_n_s16(yhi, vget_high_s16(e), k[0]), 8)));
+         g   = vcombine_s16(
+               vqmovn_s32(vshrq_n_s32(vmlsl_n_s16(vmlsl_n_s16(ylo,
+                           vget_low_s16(d),  k[1]), vget_low_s16(e),  k[2]), 8)),
+               vqmovn_s32(vshrq_n_s32(vmlsl_n_s16(vmlsl_n_s16(yhi,
+                           vget_high_s16(d), k[1]), vget_high_s16(e), k[2]), 8)));
+         b   = vcombine_s16(
+               vqmovn_s32(vshrq_n_s32(vmlal_n_s16(ylo, vget_low_s16(d),  k[3]), 8)),
+               vqmovn_s32(vshrq_n_s32(vmlal_n_s16(yhi, vget_high_s16(d), k[3]), 8)));
+      }
+      px.val[0] = vqmovun_s16(argb ? b : r);
+      px.val[1] = vqmovun_s16(g);
+      px.val[2] = vqmovun_s16(argb ? r : b);
+      px.val[3] = vdup_n_u8(0xFF);
+      vst4_u8((uint8_t*)(dst + x), px);
+   }
+   return x;
+}
+#endif
+
+void rwebm_video_blit_yuv_any(uint32_t *dst, unsigned dst_stride,
+      unsigned w, unsigned h, const void *y, int ys,
+      const void *u, const void *v, int uvs, int wide, int chsh, int cvsh,
+      int bd, int cbd, const int16_t *k, int full, int argb, int gbr)
+{
+   size_t sample = wide ? sizeof(uint16_t) : sizeof(uint8_t);
+   unsigned j, i;
+   if (!wide)
+      bd = cbd = 8;
+   for (j = 0; j < h; j++)
+   {
+      const uint8_t *yr = (const uint8_t*)y + (size_t)j * ys * sample;
+      const uint8_t *ur = (const uint8_t*)u + (size_t)(j >> cvsh) * uvs * sample;
+      const uint8_t *vr = (const uint8_t*)v + (size_t)(j >> cvsh) * uvs * sample;
+      uint32_t      *dr = dst + (size_t)j * dst_stride;
+      i = 0;
+#if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
+      i = image_yuv_any_row(dr, yr, ur, vr, w, wide, chsh, bd, cbd, k, full,
+            argb, gbr);
+#endif
+      for (; i < w; i++)
+      {
+         unsigned at = i >> chsh;
+         int r, g, b;
+         int c = wide ? ((const uint16_t*)yr)[i]  >> (bd - 8)  : yr[i];
+         int d = wide ? ((const uint16_t*)ur)[at] >> (cbd - 8) : ur[at];
+         int e = wide ? ((const uint16_t*)vr)[at] >> (cbd - 8) : vr[at];
+         if (gbr)
+         {
+            r = e;
+            g = c;
+            b = d;
+         }
+         else
+         {
+            c = (full ? 256 : 298) * (c - (full ? 0 : 16)) + 128;
+            d = d - 128;
+            e = e - 128;
+            r = (c + k[0] * e) >> 8;
+            g = (c - k[1] * d - k[2] * e) >> 8;
+            b = (c + k[3] * d) >> 8;
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+         }
+         dr[i] = 0xFF000000u | ((uint32_t)(argb ? r : b) << 16)
+               | ((uint32_t)g << 8) | (uint32_t)(argb ? b : r);
+      }
+   }
+}
+
 /* Legacy entry points assume BT.2020 for HDR, as before. New callers
  * with explicit source primaries use the color-aware variants above. */
 /* Compatibility entry points are stateless. Prepared stream tables avoid

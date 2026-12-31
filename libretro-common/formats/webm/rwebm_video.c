@@ -1397,37 +1397,17 @@ static void rwebm_video_blit_generic_rows(const rwebm_blit_ctx_t *c,
    static const int16_t full709[4] = {403, 48, 120, 475};
    static const int16_t full2020[4] = {377, 42, 146, 482};
    const int16_t *k = rwebm_video_coefs(c->matrix, 0);
-   unsigned j, i;
-   int full = c->range == 2, shift = c->depth - 8;
+   int full    = c->range == 2, wide = c->depth > 8;
+   size_t at   = wide ? sizeof(uint16_t) : sizeof(uint8_t);
+   size_t crow = (size_t)(row0 >> c->cvsh) * c->uvs * at;
    if (full)
       k = c->matrix == 1 ? full709
          : (c->matrix == 9 || c->matrix == 10 ? full2020 : full601);
-   for (j = row0; j < row0 + rows; j++)
-   {
-      uint32_t *dst = c->dst + (size_t)j * c->dst_stride;
-      size_t luma = (size_t)j * c->ys;
-      size_t chroma = (size_t)(j >> c->cvsh) * c->uvs;
-      for (i = 0; i < c->w; i++)
-      {
-         size_t at = chroma + (i >> c->chsh);
-         int y, u, v;
-         if (c->depth == 8)
-         {
-            y = c->y[luma + i]; u = c->u[at]; v = c->v[at];
-         }
-         else
-         {
-            y = ((const uint16_t*)c->y)[luma + i] >> shift;
-            u = ((const uint16_t*)c->u)[at] >> shift;
-            v = ((const uint16_t*)c->v)[at] >> shift;
-         }
-         if (c->kind == 5)
-            dst[i] = 0xff000000u | ((uint32_t)(c->argb ? v : u) << 16)
-                  | ((uint32_t)y << 8) | (uint32_t)(c->argb ? u : v);
-         else
-            dst[i] = rwebm_video_yuv_range_px(y, u, v, k, c->argb, full);
-      }
-   }
+   rwebm_video_blit_yuv_any(c->dst + (size_t)row0 * c->dst_stride,
+         c->dst_stride, c->w, rows,
+         c->y + (size_t)row0 * c->ys * at, c->ys,
+         c->u + crow, c->v + crow, c->uvs, wide, c->chsh, c->cvsh,
+         c->depth, c->depth, k, full, c->argb, c->kind == 5);
 }
 
 static void rwebm_video_blit_rows(void *arg, unsigned row0, unsigned rows)

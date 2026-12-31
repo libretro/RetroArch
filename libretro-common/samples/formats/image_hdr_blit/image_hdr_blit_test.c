@@ -15,7 +15,10 @@
  *   - tone-mapped and scRGB rows, made in blocks where the CPU can, are
  *     what the same pixels come out as two at a time, which is under the
  *     width of a vector: 8-bit in both word orders and 10-bit, PQ at the
- *     default and at other peaks, prepared or not, and HLG. */
+ *     default and at other peaks, prepared or not, and HLG;
+ *   - every subsampling, depth from 8 to 16 bits, mixed depths, range
+ *     and word order the 4:2:0 paths do not take, against the eight-bit
+ *     formula. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -652,6 +655,97 @@ static void lane_hdr_rows(void)
       printf("[ok]   HDR rows: %lu pixels as made two at a time\n", pixels);
 }
 
+static void lane_any(void)
+{
+   static const int16_t k[4] = { 459, 55, 136, 541 };
+   static const unsigned widths[] = { 1, 2, 7, 8, 9, 17, 64, 77 };
+   static const int depths[][2]   = { { 8, 8 }, { 9, 9 }, { 10, 10 },
+      { 12, 12 }, { 14, 14 }, { 8, 10 }, { 12, 8 }, { 16, 16 } };
+   enum { ROWS = 4, PAD = 3 };
+   unsigned a, q, n, i, j, seed = 3;
+   unsigned long wrong = 0, past = 0, pixels = 0;
+   for (a = 0; a < sizeof(widths) / sizeof(widths[0]); a++)
+      for (q = 0; q < sizeof(depths) / sizeof(depths[0]); q++)
+         for (n = 0; n < 64; n++)
+   {
+      unsigned w  = widths[a];
+      int chsh    = n & 1, cvsh = (n >> 1) & 1, full = (n >> 2) & 1;
+      int argb    = (n >> 3) & 1, gbr = (n >> 4) & 1;
+      /* eight-bit samples come both as bytes and in words */
+      int wide    = q || (n >> 5);
+      int bd      = depths[q][0], cbd = depths[q][1];
+      unsigned cw = chsh ? (w + 1) / 2 : w, ch = cvsh ? ROWS / 2 : ROWS;
+      size_t at   = wide ? 2 : 1;
+      uint8_t *p[3];
+      uint32_t *out = (uint32_t*)malloc((size_t)(w + PAD) * ROWS * 4);
+      p[0] = (uint8_t*)malloc((size_t)w * ROWS * at);
+      p[1] = (uint8_t*)malloc((size_t)cw * ch * at);
+      p[2] = (uint8_t*)malloc((size_t)cw * ch * at);
+      if (!out || !p[0] || !p[1] || !p[2])
+         abort();
+      for (j = 0; j < 3; j++)
+         for (i = 0; i < (j ? cw * ch : w * ROWS); i++)
+         {
+            unsigned v = (seed = seed * 1103515245u + 12345u) >> 15;
+            v &= (1u << (j ? cbd : bd)) - 1;
+            if (wide)
+               ((uint16_t*)p[j])[i] = (uint16_t)v;
+            else
+               p[j][i] = (uint8_t)v;
+         }
+      for (i = 0; i < (w + PAD) * ROWS; i++)
+         out[i] = 0x12345678u;
+      rwebm_video_blit_yuv_any(out, w + PAD, w, ROWS, p[0], (int)w, p[1], p[2],
+            (int)cw, wide, chsh, cvsh, bd, cbd, k, full, argb, gbr);
+      for (j = 0; j < ROWS; j++)
+         for (i = 0; i < w + PAD; i++)
+         {
+            uint32_t got = out[j * (w + PAD) + i];
+            int s[3], c, r, g, b;
+            unsigned at_c = (j >> cvsh) * cw + (i >> chsh);
+            if (i >= w)
+            {
+               past += got != 0x12345678u;
+               continue;
+            }
+            for (c = 0; c < 3; c++)
+            {
+               unsigned o = c ? at_c : j * w + i;
+               s[c] = wide ? ((uint16_t*)p[c])[o] >> ((c ? cbd : bd) - 8)
+                  : p[c][o];
+            }
+            if (gbr)
+            {
+               g = s[0];
+               b = s[1];
+               r = s[2];
+            }
+            else
+            {
+               c = full ? 256 * s[0] : 298 * (s[0] - 16);
+               r = clamp_to((c + k[0] * (s[2] - 128) + 128) >> 8, 255);
+               g = clamp_to((c - k[1] * (s[1] - 128) - k[2] * (s[2] - 128)
+                        + 128) >> 8, 255);
+               b = clamp_to((c + k[3] * (s[1] - 128) + 128) >> 8, 255);
+            }
+            pixels++;
+            wrong += got != (0xFF000000u | ((uint32_t)g << 8)
+                  | ((uint32_t)(argb ? r : b) << 16)
+                  | (uint32_t)(argb ? b : r));
+         }
+      free(p[0]);
+      free(p[1]);
+      free(p[2]);
+      free(out);
+   }
+   CHECK(!wrong, "%lu of %lu pixels of other layouts are not the formula's",
+         wrong, pixels);
+   CHECK(!past, "%lu words written past a row of another layout", past);
+   if (!wrong && !past)
+      printf("[ok]   other layouts: %lu pixels as the formula makes them\n",
+            pixels);
+}
+
 int main(void)
 {
    lane_fp16_ramp(16, "PQ");
@@ -660,6 +754,7 @@ int main(void)
    lane_fp16_refuses_sdr();
    lane_sdr_exact();
    lane_hdr_rows();
+   lane_any();
    lane_hlg_tonemapped();
    lane_sdr_color_precision();
    lane_source_primaries();
