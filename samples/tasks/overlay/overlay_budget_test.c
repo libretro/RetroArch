@@ -489,7 +489,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {390, 844}, {844, 390}, {768, 1024}, {1920, 1080}, {3440, 1440}
       };
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
-            && data->image_count == 90, "missing keyboard pages or caps");
+            && data->image_count == 93, "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
       {
          struct overlay *ol = data->overlays + i;
@@ -1587,6 +1587,33 @@ static void lane_shape_style(void)
    char round_trip[64];
    unsigned i;
    memset(&image, 0, sizeof(image));
+   {
+      struct texture_image a = {0}, b = {0};
+      b.supports_rgba = true;
+      CHECK(!input_overlay_v2_render_art(&a, "keyboard/0/A")
+            && !input_overlay_v2_render_art(&a, "keyboard/4/A")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/")
+            && !input_overlay_v2_render_art(&a, "keyboard/2/A?"),
+            "invalid keyboard artwork accepted");
+      CHECK(input_overlay_v2_render_art(&a, "keyboard/2/RET")
+            && input_overlay_v2_render_art(&b, "keyboard/2/RET"),
+            "wide Return key missing");
+      if (a.pixels && b.pixels)
+      {
+         CHECK(a.width == 2 * a.height && a.width == b.width && a.height == b.height
+               && !a.pixels[0] && (a.pixels[a.width * (a.height / 2) + a.width / 2] >> 24) == 255,
+               "keycap size or coverage");
+         for (i = 0; i < a.width * a.height; i++)
+         {
+            uint32_t c = a.pixels[i];
+            if (b.pixels[i] != ((c & 0xff00ff00u) | ((c & 255) << 16) | ((c >> 16) & 255)))
+               break;
+         }
+         CHECK(i == a.width * a.height, "keyboard channel order");
+      }
+      free(a.pixels);
+      free(b.pixels);
+   }
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");

@@ -996,11 +996,6 @@ static config_file_t *overlay_builtin_keyboard_config(
          {
             unsigned span = rows[r][i].span;
             const char *bind = rows[r][i].bind;
-            const char *color = "";
-            if (!strcmp(bind, "retrok_enter") || !strcmp(bind, "retrok_kp_enter"))
-               color = "/155589ff/ffffffff/3";
-            else if (!strcmp(bind, "osk_toggle") || !strcmp(bind, "overlay_next"))
-               color = "/414e62ff/ffffffff/3";
             if (col == 5)
                col += keyboard->gap;
             /* The rounded caps have their own inset. Hit regions tile the
@@ -1011,7 +1006,7 @@ static config_file_t *overlay_builtin_keyboard_config(
                   (span - 0.000001) / (2 * columns));
             config_set_string(conf, key, value);
             snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, count);
-            snprintf(value, sizeof(value), "@shape/label_%s%s", rows[r][i].legend, color);
+            snprintf(value, sizeof(value), "@shape/keyboard/%u/%s", span, rows[r][i].legend);
             config_set_string(conf, key, value);
             col += span;
          }

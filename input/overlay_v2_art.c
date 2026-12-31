@@ -1285,6 +1285,8 @@ static void overlay_art_cap(struct texture_image *image,
    }
 }
 
+#include "overlay_v2_keyboard.inc"
+
 static bool overlay_art_render(struct texture_image *image, const char *name,
       unsigned width, unsigned height, uint32_t *tile, enum overlay_art_layer layer)
 {
@@ -1295,6 +1297,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       return false;
    if (!strncmp(name, "@shape/", 7))
       name += 7;
+   if (!strncmp(name, "keyboard/", 9))
+      return overlay_keyboard_render(image, name + 9, width, height, tile);
    if (!strncmp(name, "path/", 5))
    {
       uint32_t colors[OVERLAY_PATH_COLORS] = {0};

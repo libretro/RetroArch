@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Built-in keyboard artwork. Each pair is an x,y point on a hexadecimal
+ * design grid. A space lifts the pen and q adds a quadratic control point.
+ * Letters are 8 by 10 units. */
+static const struct keyboard_glyph
+{
+   const char *path;
+   char letter;
+} keyboard_glyphs[] = {
+   { "0A408A 2666", 'A' },
+   { "000A5Aq8A88q855505 0050q8082q8555", 'B' },
+   { "81q6040q0005q0A4Aq6A89", 'C' },
+   { "000A3Aq8A85q803000", 'D' },
+   { "80000A8A 0565", 'E' },
+   { "80000A 0565", 'F' },
+   { "81q6040q0005q0A4Aq7A898545", 'G' },
+   { "000A 808A 0585", 'H' },
+   { "1070 404A 1A7A", 'I' },
+   { "208086q8A4Aq0A07", 'J' },
+   { "000A 8007 348A", 'K' },
+   { "000A8A", 'L' },
+   { "0A0046808A", 'M' },
+   { "0A008A80", 'N' },
+   { "40q8085q8A4Aq0A05q0040", 'O' },
+   { "0A0050q8083q865606", 'P' },
+   { "40q8085q8A4Aq0A05q0040 568B", 'Q' },
+   { "0A0050q8083q855505 458A", 'R' },
+   { "81q6040q0002q042445q8688q8A4Aq1A09", 'S' },
+   { "0080 404A", 'T' },
+   { "0006q0A4Aq8A8680", 'U' },
+   { "004A80", 'V' },
+   { "002A446A80", 'W' },
+   { "008A 800A", 'X' },
+   { "004580 454A", 'Y' },
+   { "00800A8A", 'Z' },
+   { "40q8085q8A4Aq0A05q0040 4545", '0' },
+   { "12404A 1A7A", '1' },
+   { "02q0040q8083q85760A8A", '2' },
+   { "008044q8487q8A4Aq1A09", '3' },
+   { "6A600787", '4' },
+   { "801005q2444q8487q8A4Aq1A09", '5' },
+   { "70q0006q0A4Aq8A87q8444q1406", '6' },
+   { "00802A", '7' },
+   { "45q1512q1040q7072q7545q8588q8A4Aq0A08q0545", '8' },
+   { "1Aq8A84q8040q0003q0646q7684", '9' }
+};
+
+/* Icons use a wider 14 by 10 grid. */
+static const struct
+{
+   const char *name;
+   const char *path;
+} keyboard_icons[] = {
+   { "PAUSE", "505A 909A" },
+   { "LEFT",  "D515 511559" }, { "RIGHT", "15D5 91D599" },
+   { "UP",    "7971 3571B5" }, { "DOWN",  "7179 3579B5" },
+   { "BS",    "0550D0E1E9DA5A05 63A7 A367" },
+   { "RET",   "D1D4qD6B616 52165A" },
+   { "SH",    "1670D6A6AA4A4616" },
+   { "CAP",   "1670D6A6A7474616 4AAA" },
+   { "TAB",   "05A5 61A569 D0DA" },
+   { "HIDE",  "0110D0E1E5D6160501 2222 5252 8282 B2B2 44A4 587AA8" },
+   { "SPACE", "2428C8C4" },
+   { "QUO",   "7174" }, { "COM", "7778q796A" }, { "DOT", "7879" },
+   { "SL",    "4AA0" }, { "DIV", "4AA0" }, { "BSL", "40AA" },
+   { "TIL",   "5193" }, { "SEM", "7273 77886A" },
+   { "LB",    "90505A9A" }, { "RB", "50909A5A" },
+   { "EQ",    "33B3 37B7" }, { "SUB", "35B5" },
+   { "ADD",   "25C5 707A" }, { "MUL", "7179 33B7 B337" }
+};
+
+static unsigned keyboard_coordinate(char c)
+{
+   return c <= '9' ? c - '0' : c - 'A' + 10;
+}
+
+/* Blend just the pixels under each round-ended stroke. */
+static void keyboard_segment(struct texture_image *image, float x, float y,
+      float u, float v, float radius, uint32_t ink)
+{
+   float dx = u - x, dy = v - y;
+   float len = dx*dx + dy*dy;
+   int x0 = (int)((x < u ? x : u) - radius - 1);
+   int y0 = (int)((y < v ? y : v) - radius - 1);
+   int x1 = (int)((x > u ? x : u) + radius + 1);
+   int y1 = (int)((y > v ? y : v) + radius + 1);
+   int i, j;
+   for (j = y0 < 0 ? 0 : y0; j <= y1 && j < (int)image->height; j++)
+      for (i = x0 < 0 ? 0 : x0; i <= x1 && i < (int)image->width; i++)
+      {
+         float a = i + 0.5f - x, b = j + 0.5f - y;
+         float t = len ? overlay_cap_unit((a*dx + b*dy)/len) : 0;
+         uint32_t *p = image->pixels + j*image->width + i;
+         a -= t*dx;
+         b -= t*dy;
+         *p = overlay_art_tint(*p, ink, (unsigned)(256 *
+                  overlay_cap_unit(radius + 0.5f - sqrtf(a*a + b*b))));
+      }
+}
+
+static void keyboard_stroke(struct texture_image *image, const char *path,
+      float left, float top, float unit, float stretch, float radius, uint32_t ink)
+{
+   float x = 0, y = 0;
+   bool move = true;
+   while (*path)
+   {
+      float u, v;
+      if (*path == ' ')
+      {
+         move = true;
+         path++;
+         continue;
+      }
+      {
+         bool curve = *path == 'q';
+         unsigned step, steps = curve ? 8 : 1;
+         float ox = x, oy = y, cx = 0, cy = 0;
+         if (curve)
+         {
+            path++;
+            cx = left + unit * keyboard_coordinate(*path++);
+            cy = top + unit * stretch * keyboard_coordinate(*path++);
+         }
+         u = left + unit * keyboard_coordinate(*path++);
+         v = top + unit * stretch * keyboard_coordinate(*path++);
+         for (step = 1; step <= steps; step++)
+         {
+            float t = (float)step / steps;
+            float a = curve ? (1-t)*(1-t)*ox + 2*t*(1-t)*cx + t*t*u : u;
+            float b = curve ? (1-t)*(1-t)*oy + 2*t*(1-t)*cy + t*t*v : v;
+            if (!move)
+               keyboard_segment(image, x, y, a, b, radius, ink);
+            x = a;
+            y = b;
+         }
+      }
+      move = false;
+   }
+}
+
+static uint32_t keyboard_rgb(uint32_t color, bool rgba)
+{
+   return rgba ? (color >> 16) | (color & 0xff00) | ((color & 255) << 16) : color;
+}
+
+static bool overlay_keyboard_render(struct texture_image *image, const char *name,
+      unsigned width, unsigned height, uint32_t *tile)
+{
+   const char *icon = NULL;
+   const char *glyphs[5];
+   unsigned row, col, span, n, i;
+   uint32_t base, ink;
+   bool light, enter;
+   float unit, radius, length, left, stretch;
+   if (*name < '1' || *name > '3' || name[1] != '/')
+      return false;
+   span = *name - '0';
+   name += 2;
+   n = (unsigned)strlen(name);
+   if (!n || n > ARRAY_SIZE(glyphs))
+      return false;
+   for (i = 0; i < ARRAY_SIZE(keyboard_icons); i++)
+      if (!strcmp(name, keyboard_icons[i].name))
+      {
+         icon = keyboard_icons[i].path;
+         break;
+      }
+   if (!icon)
+      for (i = 0; i < n; i++)
+      {
+         unsigned j;
+         for (j = 0; j < ARRAY_SIZE(keyboard_glyphs); j++)
+            if (keyboard_glyphs[j].letter == name[i])
+               break;
+         if (j == ARRAY_SIZE(keyboard_glyphs))
+            return false;
+         glyphs[i] = keyboard_glyphs[j].path;
+      }
+   if (!width)
+   {
+      width = 128 * span;
+      height = 128;
+   }
+   image->pixels = tile ? tile : (uint32_t*)malloc(width * height * sizeof(uint32_t));
+   if (!image->pixels)
+      return false;
+   image->width = width;
+   image->height = height;
+   image->pix10 = false;
+   enter = !strcmp(name, "RET");
+   light = n == 1 || !strcmp(name, "SPACE") || !strcmp(name, "COM")
+         || !strcmp(name, "DOT") || !strcmp(name, "QUO") || !strcmp(name, "SL");
+   base = light ? 0xeeeae0 : enter ? 0x087977 : !strcmp(name, "ESC") ? 0xc54330
+         : !strcmp(name, "FN") || !strcmp(name, "ABC") ? 0x225d72 : 0x344256;
+   ink = keyboard_rgb(light ? 0x172333 : 0xffffff, image->supports_rgba);
+   base = keyboard_rgb(base, image->supports_rgba);
+   /* Broad concave face over a recessed skirt. Measure the two side
+    * bevels in single-key units even on Return and Space. */
+   for (row = 0; row < height; row++)
+   {
+      float y = (row + 0.5f) / height - 0.5f;
+      for (col = 0; col < width; col++)
+      {
+         float x = (col + 0.5f) / width - 0.5f;
+         float side = (fabsf(x) - 0.5f) * span;
+         float shell = overlay_cap_box(side + 0.012f, fabsf(y) - 0.488f, 0.13f);
+         float face = overlay_cap_box(side + 0.048f, fabsf(y + 0.041f) - 0.402f, 0.103f);
+         float edge = overlay_cap_unit(0.5f - shell * height);
+         float top = overlay_cap_unit(0.5f - face * height);
+         float shine = overlay_cap_band(face + 0.014f, 45);
+         float glow = (light ? -0.032f : 0.012f) + 0.27f*(y + 0.18f) + 0.46f*y*y
+               + 0.38f*x*x + shine*(0.22f - y*0.40f);
+         uint32_t cap = overlay_art_tint(base, glow > 0 ? 0xffffff : 0,
+               (unsigned)(256*fabsf(glow)));
+         uint32_t skirt = overlay_art_tint(base, 0,
+               (unsigned)(256*(0.23f + 0.18f*y + 0.45f*overlay_cap_unit((shell + 0.03f)*40))));
+         uint32_t rgb = overlay_art_tint(skirt, cap, (unsigned)(top*256));
+         if (n == 1 && (*name == 'F' || *name == 'J'))
+         {
+            float mark = overlay_cap_box(fabsf(x)-0.115f, fabsf(y-0.266f)-0.016f, 0.016f);
+            rgb = overlay_art_tint(rgb, y < 0.266f ? 0xffffff : ink,
+                  (unsigned)(overlay_cap_unit(0.5f - mark*height)*95));
+         }
+         image->pixels[row*width + col] = edge > 0 ?
+               rgb | ((uint32_t)(edge*255 + 0.5f) << 24) : 0;
+      }
+   }
+   length = icon ? 14.0f : 12.0f*n - 4;
+   unit = height * (icon ? 0.035f : n == 1 ? 0.036f : 0.026f);
+   if (unit*(length+3) > width * 0.72f)
+      unit = width * 0.72f / (length + 3);
+   stretch = icon ? 1.0f : n == 1 ? 1.08f : 1.24f;
+   radius = unit * (n == 1 ? 0.78f : 0.94f);
+   left = (width - length*unit)*0.5f;
+   if (icon)
+      keyboard_stroke(image, icon, left, height*0.46f - 5*unit*stretch, unit, stretch, radius, ink);
+   else
+      for (i = 0; i < n; i++)
+      {
+         keyboard_stroke(image, glyphs[i], left + 12*i*unit,
+               height*0.46f - 5*unit*stretch, unit, stretch, radius, ink);
+      }
+   return true;
+}
