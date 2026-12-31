@@ -989,6 +989,7 @@ static config_file_t *overlay_builtin_keyboard_config(
       char key[64], value[128];
       config_set_string(conf, page ? "overlay1_normalized" : "overlay0_normalized", "true");
       config_set_string(conf, page ? "overlay1_full_screen" : "overlay0_full_screen", "true");
+      config_set_float(conf, page ? "overlay1_alpha_mod" : "overlay0_alpha_mod", 1.5f);
       for (row = 0; row < 6; row++)
       {
          unsigned i, col = 0, r = page * 6 + row;

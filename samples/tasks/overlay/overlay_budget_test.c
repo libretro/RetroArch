@@ -504,6 +504,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned k;
             const struct overlay_desc *key = d + j;
+            CHECK(ol->motions && ol->motions[j].keycap && key->alpha_mod > 1.0f &&
+                  ol->motions[j].duration_ms == (disable_motion ? 0 : 90),
+                  "keyboard press settings");
             CHECK(key->hitbox == OVERLAY_HITBOX_RECT && key->x >= key->range_x - 0.00001f
                   && key->x + key->range_x <= 1.00001f && key->y >= key->range_y - 0.00001f
                   && key->y + key->range_y <= 1.00001f, "key outside keyboard");
@@ -1843,12 +1846,14 @@ int main(void)
    }
    {
       unsigned key;
-      for (key = 0; key < ARRAY_SIZE(overlay_builtin_keyboards); key++)
+      for (key = 0; key <= ARRAY_SIZE(overlay_builtin_keyboards); key++)
       {
+         disable_motion = key == ARRAY_SIZE(overlay_builtin_keyboards);
          loaded_overlays = loaded_descs = images_loaded = 0;
          task_queue_init(false, NULL);
-         CHECK(task_push_overlay_load_default(overlay_cb, overlay_builtin_keyboards[key].path,
-                  OVERLAY_LOADER_IS_OSK, NULL), "built-in keyboard unavailable");
+         CHECK(task_push_overlay_load_default(overlay_cb,
+                  overlay_builtin_keyboards[disable_motion ? 0 : key].path,
+                  OVERLAY_LOADER_IS_OSK | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0), NULL), "built-in keyboard unavailable");
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
@@ -1856,6 +1861,7 @@ int main(void)
                "keyboard incomplete or required external images");
       }
    }
+   disable_motion = false;
    editor_lane = true;
    {
       uint8_t state = 0;

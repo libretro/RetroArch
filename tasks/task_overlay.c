@@ -1732,6 +1732,22 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       overlay->descs = overlay_desc;
       overlay->size  = desc_count;
 
+      if (desc_count && overlay_builtin_keyboard_find(loader->overlay_path))
+      {
+         unsigned k;
+         overlay->motions = (struct overlay_v2_motion*)calloc(desc_count,
+               sizeof(*overlay->motions));
+         if (!overlay->motions)
+            goto error;
+         for (k = 0; k < desc_count; k++)
+         {
+            struct overlay_v2_motion *m = &overlay->motions[k];
+            m->keycap = true;
+            m->duration_ms = (loader->flags & OVERLAY_LOADER_NO_ANIM) ? 0 : 90;
+            m->visual_scale = m->visual_opacity = m->sent_scale = 1.0f;
+         }
+      }
+
       strlcpy_lit(conf_key + _len, "_alpha_mod", sizeof(conf_key) - _len);
       if (config_get_float(conf, conf_key, &tmp_float))
          overlay->config.alpha_mod = tmp_float;

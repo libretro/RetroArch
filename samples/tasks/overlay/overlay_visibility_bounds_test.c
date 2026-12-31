@@ -394,6 +394,59 @@ static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
    last_tint = rgb;
 }
 
+static unsigned key_moves;
+static float key_top;
+
+static void stub_key_geom(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   key_moves++;
+   key_top = y;
+   check(image == 1 && x == 0.25f && w == 0.5f && y+h == 1.0f,
+         "key keeps its width and bottom edge");
+}
+
+static void test_key_feedback(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   stub_iface.set_tint = stub_set_tint;
+   stub_iface.vertex_geom = stub_key_geom;
+   key->mod_x = 0.25f;
+   key->mod_y = key->mod_h = key->mod_w = 0.5f;
+   key->y_hitbox = 0.75f;
+   m.keycap = true;
+   m.duration_ms = 90;
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 0, false);
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 1, true);
+   check(!key_moves && !key->sent_level, "hidden and blocked keys stay at rest");
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 1000, true);
+   check(key_moves == 1 && key_top == 0.55f && last_tint == 0x67e7ff,
+         "immediate press feedback");
+   input_overlay_key_feedback(&pack, key, &m, 2000, true);
+   check(key_moves == 1, "holding a key does not resubmit geometry");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 47000, true);
+   check(key_top > 0.5f && key_top < 0.55f && key->y_hitbox == 0.75f,
+         "release eases without moving the hitbox");
+   input_overlay_key_feedback(&pack, key, &m, 92000, true);
+   check(key_top == 0.5f && last_tint == 0xffffff, "release restores the key");
+   m.duration_ms = 0;
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 93000, true);
+   check(last_tint == 0x67e7ff && key_moves == 3, "static highlight with motion off");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 94000, true);
+   check(last_tint == 0xffffff && key_moves == 3, "static highlight clears immediately");
+   stub_iface.set_tint = NULL;
+   stub_iface.vertex_geom = NULL;
+}
+
 static void test_fixed_rim(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -467,6 +520,7 @@ int main(void)
    test_alpha_cache_leds();
    test_pressed_leds();
    test_alpha_no_cache();
+   test_key_feedback();
    test_fixed_rim();
    test_rainbow();
 

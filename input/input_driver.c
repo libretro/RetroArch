@@ -6818,7 +6818,7 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    struct overlay_v2_motion *m = ol->active->motions
       ? &ol->active->motions[desc - ol->active->descs] : NULL;
    float scale = (m && m->duration_ms) ? m->visual_scale : 1.0f;
-   if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE)
+   if ((m && m->keycap) || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
          || (!(desc->flags & OVERLAY_DESC_MOVABLE) && !(m && m->duration_ms)))
       return;
    if (desc->stick.reactive && ol->iface->set_tint)
@@ -7334,6 +7334,13 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
          ? input_overlay_switch_offset(m, desc, ol->active->mod_w) : 0.0f;
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
       {
+         if (m && m->keycap)
+         {
+            m->pressed = false;
+            desc->sent_level = 0;
+            if (ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index, 0xffffffu);
+         }
          if (desc->stick.reactive && ol->iface->set_tint)
          {
             desc->sent_level = 0;
@@ -8602,6 +8609,12 @@ INPUT_NOINLINE static void input_poll_overlay(
          struct overlay_v2_motion *m = &ol->active->motions[d];
          struct overlay_desc *desc = &ol->active->descs[d];
          enum overlay_type type = desc->type;
+         if (m->keycap)
+         {
+            input_overlay_key_feedback(ol, desc, m, now,
+                  input_overlay_show_inputs != OVERLAY_SHOW_INPUT_NONE);
+            continue;
+         }
          if (desc->stick.spring)
          {
             float bx = desc->floating_ring ? desc[-1].delta_x : 0;

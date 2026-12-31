@@ -750,6 +750,26 @@ struct input_overlay
    uint16_t flags;
 };
 
+static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
+      struct overlay_desc *desc, struct overlay_v2_motion *m,
+      int64_t now, bool show)
+{
+   uint8_t level = overlay_key_level(m, now, show && desc->touch_mask
+         && !(ol->flags & INPUT_OVERLAY_BLOCKED));
+   if (level == desc->sent_level || !(desc->flags & OVERLAY_DESC_HAS_IMAGE))
+      return;
+   if (ol->iface->set_tint)
+      ol->iface->set_tint(ol->iface_data, desc->image_index, overlay_key_tint(level));
+   if (m->duration_ms && ol->iface->vertex_geom)
+   {
+      /* Sink the top edge into the skirt. The hitbox stays put. */
+      float drop = desc->mod_h * (0.10f / 255.0f) * level;
+      ol->iface->vertex_geom(ol->iface_data, desc->image_index,
+            desc->mod_x, desc->mod_y + drop, desc->mod_w, desc->mod_h - drop);
+   }
+   desc->sent_level = level;
+}
+
 /* Holds general layout information for an
  * overlay (overall scaling + positional
  * offset factors) */
