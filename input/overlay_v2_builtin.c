@@ -767,30 +767,39 @@ const char *overlay_builtin_preferred(const char *preset, const char *playlist_d
    return common && !ambiguous ? common : preset;
 }
 
-const char *overlay_builtin_resolve(const char *path, bool osk)
+const char *overlay_builtin_stand_in(const char *path, bool osk)
 {
    const char *legacy = osk ? "keyboards/US-101/US-101.cfg"
          : "gamepads/neo-retropad/neo-retropad.cfg";
    size_t len = strlen(path), n = strlen(legacy);
-   char expanded[PATH_MAX_LENGTH];
-   const char *member;
    size_t i;
    if (len < n || (len > n && !strchr("/\\#", path[len - n - 1])))
-      return path;
+      return NULL;
    for (i = 0; i < n; i++)
    {
       char c = path[len - n + i];
       if ((c == '\\' ? '/' : c) != legacy[i])
-         return path;
+         return NULL;
    }
+   return osk ? OVERLAY_V2_OSK_PATH : OVERLAY_V2_BUILTIN_PATH;
+}
+
+const char *overlay_builtin_resolve(const char *path, bool osk)
+{
+   char expanded[PATH_MAX_LENGTH];
+   const char *member;
+   const char *stand_in = overlay_builtin_stand_in(path, osk);
+   if (!stand_in)
+      return path;
 
    /* For an archive member, test the container, not the virtual path. */
    fill_pathname_expand_special(expanded, path, sizeof(expanded));
    if ((member = path_get_archive_delim(expanded)))
       expanded[member - expanded] = '\0';
-   if (path_is_valid(expanded))
+   /* A share may take its time to say: its loader finds out */
+   if (path_is_share(expanded) || path_is_valid(expanded))
       return path;
-   return osk ? OVERLAY_V2_OSK_PATH : OVERLAY_V2_BUILTIN_PATH;
+   return stand_in;
 }
 
 const struct overlay_builtin_keyboard overlay_builtin_keyboards[] = {

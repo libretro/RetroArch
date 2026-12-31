@@ -44,6 +44,7 @@
 #include "../input/overlay_v2_art.h"
 #include "../input/input_remapping.h"
 #include "../led/led_defines.h"
+#include "../share_cancel.h"
 #include "../verbosity.h"
 #include <string/rstrtod.h>
 
@@ -141,6 +142,7 @@ struct overlay_loader
    config_file_io_t conf_io;
    char *conf_archive;
    char *overlay_path;
+   char *missing_path;   /* what overlay_path stands in for */
    struct overlay *overlays;
    struct overlay *active;
    struct overlay_loaded_image *image_list;
@@ -1998,23 +2000,135 @@ static void task_overlay_free(retro_task_t *task)
    }
 
    free(loader->overlay_path);
+   free(loader->missing_path);
 
    if (loader->conf)
       config_file_free(loader->conf);
 }
 
+static config_file_t *task_overlay_read_config(overlay_loader_t *loader,
+      const char *overlay_path)
+{
+   if (     overlay_builtin_keyboard_find(overlay_path)
+         || overlay_builtin_find(overlay_path))
+      return overlay_builtin_load(overlay_path);
+#ifdef HAVE_COMPRESSION
+   if (loader->conf_archive)
+   {
+      void *buf           = NULL;
+      int64_t buf_len     = 0;
+      config_file_t *conf = NULL;
+      RARCH_LOG("[Overlay] Loading config from archive: \"%s\"\n",
+            overlay_path);
+      if (file_archive_compressed_read(
+               overlay_path, &buf, NULL, &buf_len) != 1)
+      {
+         RARCH_ERR("[Overlay] Failed to read config from archive.\n");
+         return NULL;
+      }
+      RARCH_DBG("[Overlay] Read %lld bytes from archive.\n",
+            (long long)buf_len);
+      {
+         char *str = (char*)realloc(buf, (size_t)(buf_len + 1));
+         if (!str)
+         {
+            free(buf);
+            return NULL;
+         }
+         str[buf_len] = '\0';
+         {
+            /* Serve the config's '#include' chain from the archive
+             * too; without this the includes resolve to paths the
+             * file system cannot satisfy and are silently dropped. */
+            loader->conf_io.read_file = task_overlay_conf_read_file;
+            loader->conf_io.free_file = task_overlay_conf_free_file;
+            loader->conf_io.ud        = loader->conf_archive;
+         }
+         /* Hand the buffer over: the conf adopts it and entries
+          * borrow from it - no per-entry copies. */
+         conf = config_file_new_take_string_with_io(str, (size_t)buf_len,
+               overlay_path, &loader->conf_io);
+      }
+      if (conf)
+         RARCH_DBG("[Overlay] Config parsed successfully from archive.\n");
+      else
+         RARCH_ERR("[Overlay] Failed to parse config from archive.\n");
+      return conf;
+   }
+#endif
+   return config_file_new_from_path_to_string(overlay_path);
+}
+
+/* What @conf says of the overlays, whose loading starts with it */
+static bool task_overlay_set_config(overlay_loader_t *loader,
+      config_file_t *conf)
+{
+   if (!conf)
+      return false;
+   loader->conf             = conf;
+
+   /* Error - overlays variable not defined in config. */
+   if (!config_get_uint(conf, "overlays", &loader->size))
+      return false;
+
+   if (!(loader->overlays   = (struct overlay*)
+            calloc(loader->size, sizeof(*loader->overlays))))
+      return false;
+
+   config_get_uint(conf, "overlay_format_version", &loader->format_version);
+   loader->state            = OVERLAY_STATUS_DEFERRED_LOAD;
+   return true;
+}
+
+/* The config of one on a share */
+static void task_overlay_load_config(retro_task_t *task)
+{
+   overlay_loader_t *loader = (overlay_loader_t*)task->state;
+   config_file_t *conf      = task_overlay_read_config(loader,
+         loader->overlay_path);
+
+   if (!conf && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   {
+      const char *stand_in = overlay_builtin_stand_in(loader->overlay_path,
+            (loader->flags & OVERLAY_LOADER_IS_OSK) != 0);
+      char *path           = stand_in ? strdup(stand_in) : NULL;
+
+      RARCH_ERR("[Overlay] Failed to load \"%s\".\n", loader->overlay_path);
+      if (path)
+      {
+         /* The main thread may be comparing it */
+         loader->missing_path = loader->overlay_path;
+         loader->overlay_path = path;
+         conf                 = overlay_builtin_load(path);
+      }
+   }
+   if (!task_overlay_set_config(loader, conf))
+      loader->state = OVERLAY_STATUS_DEFERRED_ERROR;
+}
+
+static bool task_overlay_cancelled(void *data)
+{
+   return (task_get_flags((retro_task_t*)data)
+         & RETRO_TASK_FLG_CANCELLED) != 0;
+}
+
 static void task_overlay_handler(retro_task_t *task)
 {
    uint8_t flg;
+   vfs_cancel_t scope;
    nbio_budget_t budget;
    overlay_loader_t *loader  = (overlay_loader_t*)task->state;
 
    /* Claim this invocation's share of the shared per-frame I/O
     * window; the loading phases consult it between items. */
    task_nbio_slice_open(&budget);
+   share_cancel_begin(&scope, task_overlay_cancelled, task);
 
    switch (loader->state)
    {
+      case OVERLAY_STATUS_DEFERRED_CONFIG:
+         task_overlay_load_config(task);
+         break;
       case OVERLAY_STATUS_DEFERRED_LOADING:
          task_overlay_deferred_loading(task, &budget);
          break;
@@ -2033,6 +2147,7 @@ static void task_overlay_handler(retro_task_t *task)
          break;
    }
 
+   share_cancel_end();
    task_nbio_slice_close(&budget);
 
    flg = task_get_flags(task);
@@ -2121,7 +2236,6 @@ bool task_push_overlay_load_default(
    task_finder_data_t find_data;
    struct overlay_load_request request;
    retro_task_t *t                = NULL;
-   config_file_t *conf            = NULL;
    overlay_loader_t *loader       = NULL;
 
    if (!overlay_path || !*overlay_path)
@@ -2160,84 +2274,6 @@ bool task_push_overlay_load_default(
       }
    }
 
-   if (overlay_builtin_keyboard_find(overlay_path) || overlay_builtin_find(overlay_path))
-      conf = overlay_builtin_load(overlay_path);
-   else
-#ifdef HAVE_COMPRESSION
-   if (loader->conf_archive)
-   {
-      void *buf       = NULL;
-      int64_t buf_len = 0;
-      RARCH_LOG("[Overlay] Loading config from archive: \"%s\"\n",
-            overlay_path);
-      if (file_archive_compressed_read(
-               overlay_path, &buf, NULL, &buf_len) != 1)
-      {
-         RARCH_ERR("[Overlay] Failed to read config from archive.\n");
-         free(t);
-         return false;
-      }
-      RARCH_DBG("[Overlay] Read %lld bytes from archive.\n",
-            (long long)buf_len);
-      {
-         char *str = (char*)realloc(buf, (size_t)(buf_len + 1));
-         if (!str)
-         {
-            free(buf);
-            free(t);
-            return false;
-         }
-         str[buf_len] = '\0';
-         {
-            /* Serve the config's '#include' chain from the archive
-             * too; without this the includes resolve to paths the
-             * file system cannot satisfy and are silently dropped. */
-            loader->conf_io.read_file = task_overlay_conf_read_file;
-            loader->conf_io.free_file = task_overlay_conf_free_file;
-            loader->conf_io.ud        = loader->conf_archive;
-         }
-         /* Hand the buffer over: the conf adopts it and entries
-          * borrow from it - no per-entry copies. */
-         conf = config_file_new_take_string_with_io(str, (size_t)buf_len,
-               overlay_path, &loader->conf_io);
-      }
-      if (conf)
-         RARCH_DBG("[Overlay] Config parsed successfully from archive.\n");
-      else
-         RARCH_ERR("[Overlay] Failed to parse config from archive.\n");
-   }
-   else
-#endif
-   conf = config_file_new_from_path_to_string(overlay_path);
-
-   if (!conf)
-   {
-      free(t);
-      return false;
-   }
-
-   if (!config_get_uint(conf, "overlays", &loader->size))
-   {
-      /* Error - overlays variable not defined in config. */
-      config_file_free(conf);
-      free(t);
-      return false;
-   }
-
-   loader->overlays         = (struct overlay*)
-      calloc(loader->size, sizeof(*loader->overlays));
-
-   if (!loader->overlays)
-   {
-      config_file_free(conf);
-      free(t);
-      return false;
-   }
-
-   config_get_uint(conf, "overlay_format_version", &loader->format_version);
-   loader->conf             = conf;
-   loader->state            = OVERLAY_STATUS_DEFERRED_LOAD;
-
    loader->flags           |= (uint8_t)(flags
          & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM));
 #ifdef RARCH_INTERNAL
@@ -2249,8 +2285,17 @@ bool task_push_overlay_load_default(
 
    if (!(loader->overlay_path = strdup(overlay_path)))
    {
-      config_file_free(conf);
-      free(loader->overlays);
+      free(t);
+      return false;
+   }
+
+   /* A share may take its time to answer */
+   if (path_is_share(overlay_path))
+      loader->state         = OVERLAY_STATUS_DEFERRED_CONFIG;
+   else if (!task_overlay_set_config(loader,
+            task_overlay_read_config(loader, overlay_path)))
+   {
+      task_overlay_free(t);
       free(t);
       return false;
    }

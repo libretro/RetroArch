@@ -42,7 +42,11 @@ const struct overlay_builtin_pad *overlay_builtin_find(const char *path);
 /* Borrowed preset path, or NULL for file-based autoloading. */
 const char *overlay_builtin_preferred(const char *preset, const char *playlist_db,
       const char *core_dbs, const char *extension);
-/* Use a compiled preset only for a missing legacy default. */
+/* The compiled preset for a legacy default that is missing, or NULL when
+ * @path is not one. */
+const char *overlay_builtin_stand_in(const char *path, bool osk);
+/* Use a compiled preset only for a missing legacy default. One on a share
+ * is not looked for: that is up to its load. */
 const char *overlay_builtin_resolve(const char *path, bool osk);
 config_file_t *overlay_builtin_load(const char *path);
 config_file_t *overlay_v2_builtin_config(void);

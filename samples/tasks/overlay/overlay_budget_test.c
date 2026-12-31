@@ -1827,6 +1827,28 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
+      /* No share is within reach here. Its config is the task's to read,
+       * and only the default has something to stand in for it. */
+      static const char *const paths[] = {
+         "smb://nas/overlays/gamepads/neo-retropad/neo-retropad.cfg",
+         "smb://nas/overlays/gamepads/other/other.cfg"
+      };
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(paths); j++)
+      {
+         CHECK(overlay_builtin_resolve(paths[j], false) == paths[j],
+               "a share was asked for its overlay");
+         loaded_overlays = loaded_descs = images_loaded = 0;
+         task_queue_init(false, NULL);
+         CHECK(task_push_overlay_load_default(overlay_cb, paths[j], 0, NULL),
+               "config of a share was read before its task");
+         while (queue_busy())
+            task_queue_check();
+         task_queue_deinit();
+         CHECK(loaded_overlays == (j ? 0 : 12), "wrong stand-in");
+      }
+   }
+   {
       static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
