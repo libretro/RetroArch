@@ -253,11 +253,20 @@ bool menu_media_placement_history(bool down, unsigned code, bool command, bool s
  * without keyboard events. Ignore key repeats until release. */
 static bool media_delete_pending, media_delete_key_down;
 static retro_atomic_int_t media_press_pos;
+#ifdef HAVE_HOME_PLACEMENT
+static retro_atomic_int_t grid_sidebar_capture;
+
+/* A quick drag can cross several rows before the first mouse poll. */
+void menu_grid_sidebar_capture(bool enabled)
+{
+   retro_atomic_store_release_int(&grid_sidebar_capture, enabled);
+}
+#endif
 
 void menu_media_placement_press(unsigned pos)
 {
 #ifdef HAVE_HOME_PLACEMENT
-   if (menu_grid_placement_active())
+   if (menu_grid_placement_active() || retro_atomic_load_acquire_int(&grid_sidebar_capture))
       retro_atomic_store_release_int(&media_press_pos, (int)pos);
    else
 #endif
@@ -272,7 +281,7 @@ static unsigned media_mouse_position(unsigned pos, bool down)
 {
    if ((retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT)
 #ifdef HAVE_HOME_PLACEMENT
-         || menu_grid_placement_active()
+         || menu_grid_placement_active() || retro_atomic_load_acquire_int(&grid_sidebar_capture)
 #endif
       )
    {

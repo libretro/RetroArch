@@ -15087,6 +15087,8 @@ static void ozone_render(void *data,
 #ifdef HAVE_HOME_PLACEMENT
    ozone->media.image_layout = menu_image_placement_layout;
    ozone->media.image_editing = menu_image_placement_active();
+   menu_grid_sidebar_capture(ozone->home.active && ozone->home.grid &&
+         ozone->home.browser.source_w && !ozone->home.browser.popup);
 #endif
    ozone->media.statusbar_height = ozone->dimensions.footer_height;
    menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
@@ -19391,6 +19393,25 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
          b->destination = b->position;
       }
       ozone->home.press = ozone_home_hit(&ozone->home, x, y);
+      b->source_drag = h->grid && !b->popup && b->source_w &&
+            h->press >= OZ_GRID_CHOICE;
+      if (b->source_drag)
+      {
+         int height = b->source_h * (int)b->visible_sources;
+         int thumb = ozone_source_thumb(b);
+         int travel = height - thumb;
+         int local = (int)y - b->source_y;
+         int start = (int)(travel * b->source_pos / MAX(1, ozone_source_limit(b)));
+         b->source_thumb = ozone_source_limit(b) && (int)x >= b->source_w - MAX(6, b->source_h / 5);
+         h->dragged = b->source_thumb || fabsf(b->source_target - b->source_pos) > 0.02f;
+         if (b->source_thumb && travel > 0 && (local < start || local >= start + thumb))
+         {
+            float pos = (local - thumb / 2) * (float)ozone_source_limit(b) / travel;
+            b->source_pos = MAX(0.0f, MIN((float)ozone_source_limit(b), pos));
+         }
+         b->source_start = b->source_target = b->source_pos;
+         b->source_speed = 0.0f;
+      }
       ozone->home.press_pos = VIDEO_POS_PACK(x, y);
       return 0;
    }
@@ -19500,7 +19521,7 @@ static int ozone_pointer_up(void *userdata,
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
    if (ozone->home.active && ozone_home_root(ozone)
-         && (ozone->home.browser.tracking || ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
+         && (ozone->home.browser.source_drag || ozone->home.browser.tracking || ozone->home.press >= 0 || ((ozone->home.grid || y >= (unsigned)ozone->dimensions.header_height)
                && y < height - ozone->dimensions.footer_height)))
       return ozone_home_release(ozone, x, y, gesture);
 

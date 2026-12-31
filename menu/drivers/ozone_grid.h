@@ -320,23 +320,88 @@ static void ozone_grid_zoom_at(const ozone_grid_t *b, int x, bool drag)
       ozone_grid_zoom(b, 3.0f * dx / b->zoom_w);
 }
 
+/* Work in fractional rows so changing the UI scale preserves the view. */
+static int ozone_source_limit(const ozone_grid_t *b)
+{
+   return MAX(0, (int)b->source_count + 1 - (int)b->visible_sources);
+}
+
+static int ozone_source_thumb(const ozone_grid_t *b)
+{
+   int height = b->source_h * (int)b->visible_sources;
+   return MIN(height, MAX(b->source_h / 2,
+         (int)(height * (float)b->visible_sources / (b->source_count + 1))));
+}
+
 static void ozone_grid_source_move(ozone_grid_t *b, int delta)
 {
    int pos = (int)b->cursor + delta;
    b->cursor = (unsigned)MAX(0, MIN((int)b->source_count, pos));
    b->focus = OZ_GRID_SOURCES;
-   if (b->cursor < b->first_source)
-      b->first_source = b->cursor;
-   if (b->visible_sources && b->cursor >= b->first_source + b->visible_sources)
-      b->first_source = b->cursor + 1 - b->visible_sources;
+   if (b->cursor < b->source_target)
+      b->source_target = (float)b->cursor;
+   else if (b->visible_sources && b->cursor + 1 > b->source_target + b->visible_sources)
+      b->source_target = (float)(b->cursor + 1 - b->visible_sources);
 }
 
 static void ozone_grid_source_scroll(ozone_grid_t *b, int delta)
 {
-   int limit = MAX(0, (int)b->source_count + 1 - (int)b->visible_sources);
-   int first = MAX(0, MIN(limit, (int)b->first_source + delta));
-   ozone_grid_source_move(b, first - (int)b->first_source);
-   b->first_source = (unsigned)first;
+   if (!b->source_drag)
+   {
+      float old = b->source_target;
+      b->source_target = MAX(0.0f, MIN((float)ozone_source_limit(b), old + delta));
+      if (b->focus == OZ_GRID_SOURCES && b->visible_sources)
+      {
+         int first = (int)roundf(b->source_target);
+         int last = MIN((int)b->source_count, first + (int)b->visible_sources - 1);
+         int cursor = (int)b->cursor + first - (int)roundf(old);
+         b->cursor = (unsigned)MAX(first, MIN(last, cursor));
+      }
+   }
+}
+
+static void ozone_source_tick(ozone_grid_t *b, retro_time_t now, bool reduced)
+{
+   float limit = (float)ozone_source_limit(b);
+   float dt = now > b->source_time ? (float)(now - b->source_time) : 0.0f;
+   int pixels;
+   b->source_time = now;
+   b->source_target = MAX(0.0f, MIN(limit, b->source_target));
+   if (reduced || b->source_drag || fabsf(b->source_target - b->source_pos) < 0.001f)
+      b->source_pos = b->source_target;
+   else
+      b->source_pos += (b->source_target - b->source_pos) * (1.0f - expf(-dt / 85000.0f));
+   b->source_pos = MAX(0.0f, MIN(limit, b->source_pos));
+   pixels = (int)roundf(b->source_pos * b->source_h);
+   b->first_source = pixels / b->source_h;
+   b->source_offset = pixels % b->source_h;
+}
+
+static void ozone_source_drag(ozone_home_t *h, int y, retro_time_t now)
+{
+   ozone_grid_t *b = &h->browser;
+   int dy = VIDEO_POS_Y(h->press_pos) - y;
+   int limit = ozone_source_limit(b);
+   float next;
+   if (!b->scrolling && abs(dy) <= MAX(4, b->source_h / 12))
+      return;
+   b->scrolling = h->dragged = true;
+   if (b->source_thumb)
+   {
+      int travel = b->source_h * (int)b->visible_sources - ozone_source_thumb(b);
+      next = b->source_start - dy * (float)limit / MAX(1, travel);
+   }
+   else
+      next = b->source_start + (float)dy / b->source_h;
+   next = MAX(0.0f, MIN((float)limit, next));
+   if (next != b->source_target)
+   {
+      float dt = (float)MAX(1000, now - b->sample_time);
+      float speed = (next - b->source_target) * 1000000.0f / dt;
+      b->source_speed += (speed - b->source_speed) * (1.0f - expf(-dt / 40000.0f));
+      b->sample_time = now;
+      b->source_target = next;
+   }
 }
 
 static void ozone_grid_source_toggle(ozone_home_t *h, unsigned index)
@@ -406,8 +471,8 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
       return x < b->tab_x + b->tab_w ? OZ_GRID_GAMES : OZ_GRID_LISTS;
    if (x >= 0 && x < b->source_w && y >= b->source_y)
    {
-      unsigned row = (y - b->source_y) / b->source_h;
-      if (row < b->visible_sources && b->first_source + row <= b->source_count)
+      unsigned row = (y - b->source_y + b->source_offset) / b->source_h;
+      if (y - b->source_y < (int)b->visible_sources * b->source_h && b->first_source + row <= b->source_count)
          return OZ_GRID_CHOICE + b->first_source + row;
    }
    if (!b->lists && y >= b->tab_y && y < h->top && x >= 0)

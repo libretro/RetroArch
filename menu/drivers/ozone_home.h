@@ -506,7 +506,7 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
          ? g_defaults.content_history : NULL;
    size_t i, n = pl ? MIN(playlist_size(pl), OZONE_HOME_RECENT) : 0;
    const char *active = runloop_content_loaded() ? path_get(RARCH_PATH_CONTENT) : NULL;
-   h->browser.tracking = h->browser.scrolling = false;
+   h->browser.source_drag = h->browser.tracking = h->browser.scrolling = false;
    h->count = h->shortcuts = 0;
    h->press = -1;
    h->pointer_pos = ozone->pointer.pos;
@@ -589,14 +589,9 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    b->visible_sources = MAX(0, b->bottom - b->source_y) / b->source_h;
    b->source_count = !h->collection && ozone->horizontal_list.size
          ? (unsigned)ozone->horizontal_list.size : 0;
-   if (b->visible_sources)
-   {
-      unsigned limit = b->source_count + 1 > b->visible_sources
-            ? b->source_count + 1 - b->visible_sources : 0;
-      b->first_source = MIN(b->first_source, limit);
-      if (b->focus == OZ_GRID_SOURCES)
-         ozone_grid_source_move(b, 0);
-   }
+   if (b->source_drag && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+      ozone_source_drag(h, VIDEO_POS_Y(ozone->pointer.pos), now);
+   ozone_source_tick(b, now, ozone->reduce_motion);
    b->source_w = b->source_count && b->visible_sources && !b->lists
          ? MIN(w / 3, MAX(w / 5, start * 3)) : 0;
    if (b->source_w && sidebar == 0.0f)
@@ -1203,7 +1198,7 @@ static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
    h->tile = (unsigned)hit;
    h->press = -1;
    h->browser.focus = 0;
-   h->browser.tracking = h->browser.scrolling = false;
+   h->browser.source_drag = h->browser.tracking = h->browser.scrolling = false;
    h->browser.destination = h->browser.position;
    h->browser.scroll_rows = 0;
    memset(p, 0, sizeof(*p));
@@ -2252,7 +2247,7 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    h->press = -1;
    if (h->grid_open_time)
    {
-      h->browser.tracking = false;
+      h->browser.source_drag = h->browser.tracking = false;
       return 0;
    }
    if (!h->grid && h->browser.tracking)
@@ -2264,6 +2259,22 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
       {
          float glide = ozone->reduce_motion ? 0.0f : b->velocity * 0.12f;
          ozone_home_snap(h, MAX(-2.0f, MIN(2.0f, glide)));
+         b->scrolling = false;
+         return 0;
+      }
+   }
+   if (h->grid && h->browser.source_drag)
+   {
+      ozone_grid_t *b = &h->browser;
+      retro_time_t now = menu_driver_get_current_time();
+      if (x || y)
+         ozone_source_drag(h, y, now);
+      b->source_drag = false;
+      if (b->scrolling || h->dragged)
+      {
+         if (b->scrolling && !b->source_thumb && !ozone->reduce_motion &&
+               now - b->sample_time < 80000)
+            b->source_target += MAX(-6.0f, MIN(6.0f, b->source_speed * 0.12f));
          b->scrolling = false;
          return 0;
       }
@@ -2485,6 +2496,8 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
    unsigned i;
    char buf[NAME_MAX_LENGTH];
    float ring[16], panel[16], rule[16];
+   bool clip_sources = b->source_w && b->source_offset && disp->dispctx &&
+         disp->dispctx->scissor_begin && disp->dispctx->scissor_end;
    memcpy(panel, ozone->theme->selection, sizeof(panel));
    gfx_display_set_alpha(panel, 1.0f);
    memcpy(rule, ink, sizeof(rule));
@@ -2564,22 +2577,32 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       ozone_grid_draw_slider(ozone, disp, userdata, dims, matrix, ink, accent, surface);
    if (b->lists)
       return;
+   /* Keep hit testing aligned on drivers that only draw whole rows. */
+   if (!clip_sources)
+      b->source_offset = 0;
+   if (clip_sources)
+   {
+      font_flush(dims, &ozone->fonts.entries_label);
+      font_flush(dims, &ozone->fonts.footer);
+      gfx_display_scissor_begin(disp, userdata, dims, 0, b->source_y,
+            VIDEO_SCALE_PACK(b->source_w, b->source_h * b->visible_sources));
+   }
    gfx_display_blend_begin(disp->dispctx, userdata);
    if (b->source_w && b->visible_sources <= b->source_count)
    {
       int height = b->source_h * (int)b->visible_sources;
-      int thumb = MAX(pad, height * (int)b->visible_sources / (int)(b->source_count + 1));
-      int y = b->source_y + (int)((height - thumb) * (float)b->first_source
+      int thumb = ozone_source_thumb(b);
+      int y = b->source_y + (int)((height - thumb) * b->source_pos
             / (b->source_count + 1 - b->visible_sources));
       gfx_display_draw_quad(disp, userdata, dims, b->source_w - pad, b->source_y,
             VIDEO_SCALE_PACK(MAX(1, pad / 2), height), dims, rule, NULL);
       gfx_display_draw_quad(disp, userdata, dims, b->source_w - pad, y,
             VIDEO_SCALE_PACK(MAX(1, pad / 2), thumb), dims, accent, NULL);
    }
-   for (i = 0; b->source_w && i < b->visible_sources; i++)
+   for (i = 0; b->source_w && i < b->visible_sources + (unsigned)clip_sources; i++)
    {
       unsigned index = b->first_source + i;
-      int y = b->source_y + (int)i * b->source_h;
+      int y = b->source_y + (int)i * b->source_h - (clip_sources ? b->source_offset : 0);
       int cy = y + b->source_h / 2;
       int icon = b->source_h * 2 / 3;
       int x = icon + 4 * pad;
@@ -2622,6 +2645,11 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
                b->source_w - icon - 3 * pad, cy - icon / 2, 0, 1, accent, matrix);
    }
    gfx_display_blend_end(disp->dispctx, userdata);
+   if (clip_sources)
+   {
+      font_flush(dims, &ozone->fonts.footer);
+      disp->dispctx->scissor_end(userdata, dims);
+   }
    {
       int cy = (b->tab_y + h->top) / 2;
       int span = MAX(1, b->zoom_margin - pad * 2);

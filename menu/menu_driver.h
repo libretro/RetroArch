@@ -1143,6 +1143,7 @@ struct gfx_media_controls;
 bool menu_image_placement_active(void);
 void menu_image_placement_open(void);
 void menu_image_placement_layout(struct gfx_media_controls *controls, int w, int h);
+void menu_grid_sidebar_capture(bool enabled);
 bool menu_grid_placement_active(void);
 bool menu_grid_placement_resize_cursor(void);
 bool menu_grid_placement_key(bool down, unsigned code);

@@ -3618,9 +3618,21 @@ static void check_home_playlist_selection(ozone_handle_t *ozone)
    CHECK(b->selected == 1 && b->sources[0] && !b->sources[1],
          "OK removes only the focused playlist");
    ozone_grid_input(ozone, MENU_ACTION_DOWN);
+   ozone_source_tick(b, 100000, true);
    CHECK(b->first_source == 1 && b->cursor == 3,
          "the playlist cursor scrolls past the last visible row");
    ozone_grid_source_scroll(b, -1);
+   ozone_source_tick(b, 150000, true);
+   h->press_pos = VIDEO_POS_PACK(50, 225);
+   b->source_drag = true;
+   b->sample_time = 150000;
+   ozone_source_drag(h, 210, 170000);
+   ozone_source_tick(b, 170000, false);
+   CHECK(b->source_offset == 15 && ozone_grid_hit(h, 50, 166) == OZ_GRID_CHOICE + 1
+         && b->selected == 1, "dragging moves hit regions without selecting a system");
+   ozone_source_drag(h, 225, 190000);
+   ozone_source_tick(b, 190000, false);
+   b->source_drag = b->scrolling = h->dragged = false;
    ozone_grid_control(ozone, ozone_grid_hit(h, 50, 151));
    CHECK(!b->selected && !b->sources, "All clears the playlist selection");
    ozone_grid_input(ozone, MENU_ACTION_RIGHT);

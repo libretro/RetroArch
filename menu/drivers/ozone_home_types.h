@@ -51,7 +51,10 @@ typedef struct ozone_grid
    unsigned saved[2];
    bool *sources;
    unsigned source_count, selected, cursor, first_source, visible_sources;
-   int source_y, source_h, source_w;
+   int source_y, source_h, source_w, source_offset;
+   float source_pos, source_target, source_start, source_speed;
+   retro_time_t source_time;
+   bool source_drag, source_thumb;
    unsigned matches, next, choice_count, choice, filter, sort, focus, popup;
    float zoom, grid_left;
    retro_time_t zoom_time;
