@@ -624,9 +624,19 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    b->zoom_w = MAX(1, MIN(w / 5, b->zoom_pad * 6));
    b->zoom_x = (w - b->zoom_w) / 2;
    b->zoom_y = (h->top + b->tab_y) / 2;
+   b->zoom_margin = b->zoom_x - 2 * b->zoom_pad;
+#ifdef HAVE_HOME_PLACEMENT
+   if (!b->lists)
+   {
+      menu_grid_slider_layout(w, b->tab_y, b->bottom, b->zoom_pad,
+            &b->zoom_x, &b->zoom_y, &b->zoom_w);
+      if (!b->zoom_w && b->focus == OZ_GRID_ZOOM)
+         b->focus = OZ_GRID_FILTER;
+   }
+#endif
    b->line = MAX(1, MIN(b->tab_y, body / 8));
    b->menu_w = MAX(1, MIN(w - 2 * gap, b->line * 9));
-   b->menu_x = MAX(gap, (b->zoom_x - 2 * b->zoom_pad - b->menu_w) / 2);
+   b->menu_x = MAX(gap, (b->zoom_margin - b->menu_w) / 2);
    if (b->popup == OZ_GRID_SORT)
       b->menu_x = w - b->menu_x - b->menu_w;
    b->menu_y = MAX(start, MIN(h->top, b->bottom - 7 * b->line));
@@ -887,8 +897,7 @@ static void ozone_home_enter_grid(ozone_home_t *h)
    h->active = false;
    ozone_home_clear(h);
    h->grid = true;
-   h->browser.lists = (h->lower ? h->dock[h->button].id
-         : h->tiles[h->tile].id) == OZ_HOME_LIBRARY;
+   h->browser.lists = false;
    h->browser.pending_favorites = h->lower && h->dock[h->button].id == OZ_HOME_FAVORITES;
    h->saved_tile = h->tile;
    h->saved_lower = h->lower;
@@ -2425,6 +2434,44 @@ static void ozone_grid_panel(ozone_handle_t *ozone, gfx_display_t *disp,
             x, y, 0, 1, color, matrix);
 }
 
+static void ozone_grid_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix,
+      float *ink, float *accent, float *surface)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_grid_t *b = &h->browser;
+   unsigned i;
+   if (b->zoom_w)
+   {
+      int x = b->zoom_x, y = b->zoom_y, len = b->zoom_w;
+      int r = MAX(3, b->zoom_pad / 2);
+      int mark = MAX(1, r / 4);
+      int knob = x + (int)roundf(len * (h->press == OZ_GRID_ZOOM
+               ? ozone_grid_target(b) : b->zoom) / 3.0f);
+      float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
+      if (y + b->zoom_pad > h->top)
+         gfx_display_draw_quad(disp, userdata, dims, x - 2 * b->zoom_pad, y - b->zoom_pad,
+               VIDEO_SCALE_PACK(len + 4 * b->zoom_pad, 2 * b->zoom_pad), dims, surface, NULL);
+      gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
+            VIDEO_SCALE_PACK(len, mark), dims, color, NULL);
+      for (i = 0; i < 2; i++)
+      {
+         int cx = i ? x + len + b->zoom_pad : x - b->zoom_pad;
+         gfx_display_draw_quad(disp, userdata, dims, cx - r / 2, y - mark / 2,
+               VIDEO_SCALE_PACK(r + 1, mark), dims, color, NULL);
+         if (i)
+            gfx_display_draw_quad(disp, userdata, dims, cx - mark / 2, y - r / 2,
+                  VIDEO_SCALE_PACK(mark, r + 1), dims, color, NULL);
+      }
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            knob, y, 2 * r, color);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            knob, y, 2 * r - 2 * mark, ozone->theme->selection);
+      gfx_display_blend_end(disp->dispctx, userdata);
+   }
+}
+
 static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix,
       float *ink, float *accent, float *surface)
@@ -2513,31 +2560,8 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
          ozone_home_text(ozone, dims, i ? "R" : "L", cx, cy, side, normal, false);
       }
    }
-   {
-      int x = b->zoom_x, y = b->zoom_y, len = b->zoom_w;
-      int r = MAX(3, b->zoom_pad / 2);
-      int mark = MAX(1, r / 4);
-      int knob = x + (int)roundf(len * (h->press == OZ_GRID_ZOOM
-               ? ozone_grid_target(b) : b->zoom) / 3.0f);
-      float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
-      gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
-            VIDEO_SCALE_PACK(len, mark), dims, color, NULL);
-      for (i = 0; i < 2; i++)
-      {
-         int cx = i ? x + len + b->zoom_pad : x - b->zoom_pad;
-         gfx_display_draw_quad(disp, userdata, dims, cx - r / 2, y - mark / 2,
-               VIDEO_SCALE_PACK(r + 1, mark), dims, color, NULL);
-         if (i)
-            gfx_display_draw_quad(disp, userdata, dims, cx - mark / 2, y - r / 2,
-                  VIDEO_SCALE_PACK(mark, r + 1), dims, color, NULL);
-      }
-      gfx_display_blend_begin(disp->dispctx, userdata);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
-            knob, y, 2 * r, color);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
-            knob, y, 2 * r - 2 * mark, ozone->theme->selection);
-      gfx_display_blend_end(disp->dispctx, userdata);
-   }
+   if (b->lists)
+      ozone_grid_draw_slider(ozone, disp, userdata, dims, matrix, ink, accent, surface);
    if (b->lists)
       return;
    gfx_display_blend_begin(disp->dispctx, userdata);
@@ -2600,7 +2624,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
    gfx_display_blend_end(disp->dispctx, userdata);
    {
       int cy = (b->tab_y + h->top) / 2;
-      int span = MAX(1, b->zoom_x - 2 * b->zoom_pad - pad * 2);
+      int span = MAX(1, b->zoom_margin - pad * 2);
       bool busy = b->reading || (h->catalog && !h->catalog->done);
       const char *filter = ozone_grid_filter_text(b, b->filter, buf, sizeof(buf));
       if (b->selected && !b->filter)
@@ -2642,6 +2666,7 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       gfx_display_blend_end(disp->dispctx, userdata);
    }
+   ozone_grid_draw_slider(ozone, disp, userdata, dims, matrix, ink, accent, surface);
    if (b->popup)
    {
       unsigned first = ozone_grid_first(b);

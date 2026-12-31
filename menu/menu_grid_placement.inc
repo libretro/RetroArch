@@ -87,10 +87,62 @@ static int grid_field_read(unsigned screen, unsigned field)
          ? (int)(value + 0.5f) : grid_field_default(screen, field);
 }
 
+/* Store the slider origin in thousandths of available travel, and the
+ * track length as a percentage of its normal width. Zero keeps defaults. */
+#define GRID_SLIDER_HIDDEN (1 << 29)
+static retro_atomic_int_t grid_slider_preview, grid_slider_bounds, grid_slider_pad;
+static bool grid_slider_mode;
+static int grid_slider_drag, grid_slider_dx, grid_slider_dy;
+
+static int grid_slider_scale(int value)
+{
+   int scale = (value >> 20) & 511;
+   return scale ? MAX(40, MIN(400, scale)) : 100;
+}
+
+static int grid_slider_width(int w, int pad, int scale)
+{
+   return MAX(1, MIN(w - 4 * pad, MIN(w / 5, pad * 6) * scale / 100));
+}
+
+static gfx_media_rect_t grid_slider_rect(int value, int w, int top, int bottom, int pad)
+{
+   gfx_media_rect_t r;
+   int x = (value >> 20) & 511 ? value & 1023 : 500;
+   r.w = grid_slider_width(w, pad, grid_slider_scale(value)) + 4 * pad;
+   r.h = 2 * pad;
+   r.x = (MAX(0, w - r.w) * MIN(1000, x) + 500) / 1000;
+   r.y = top + (MAX(0, bottom - top - r.h) * MIN(1000, (value >> 10) & 1023) + 500) / 1000;
+   return r;
+}
+
+void menu_grid_slider_layout(int w, int top, int bottom, int pad,
+      int *x, int *y, int *length)
+{
+   int value = config_get_ptr()->uints.ozone_grid_slider;
+   if (menu_grid_placement_active())
+   {
+      retro_atomic_store_release_int(&grid_slider_bounds, VIDEO_POS_PACK(top, bottom));
+      retro_atomic_store_release_int(&grid_slider_pad, pad);
+      value = retro_atomic_load_acquire_int(&grid_slider_preview);
+   }
+   if (value & GRID_SLIDER_HIDDEN)
+      *length = 0;
+   else if (value)
+   {
+      gfx_media_rect_t r = grid_slider_rect(value, w, top, bottom, pad);
+      *x = r.x + 2 * pad;
+      *y = r.y + pad;
+      *length = r.w - 4 * pad;
+   }
+}
+
 static void grid_placement_publish(void)
 {
+   retro_atomic_store_release_int(&grid_slider_preview, grid_slider);
    retro_atomic_store_release_int(&grid_preview,
-         grid_values | (grid_screen << 24) | (grid_focus << 26) | ((unsigned)grid_list << 28));
+         grid_values | (grid_screen << 24) | (grid_focus << 26) | ((unsigned)grid_list << 28)
+         | ((unsigned)grid_slider_mode << 29));
 }
 
 bool menu_grid_placement_active(void)
@@ -105,6 +157,16 @@ bool menu_grid_placement_key(bool down, unsigned code)
    int number, digit = -1;
    if (!menu_grid_placement_active())
       return false;
+   if (grid_slider_mode && code == RETROK_DELETE && !grid_slider_drag)
+   {
+      if (down && !(grid_slider & GRID_SLIDER_HIDDEN))
+      {
+         grid_slider |= GRID_SLIDER_HIDDEN;
+         widget_history_record(WIDGET_GRID_TARGET);
+         grid_placement_publish();
+      }
+      return true;
+   }
    if (code == RETROK_LSHIFT || code == RETROK_RSHIFT)
    {
       unsigned bit = code == RETROK_LSHIFT ? 1 : 2;
@@ -161,6 +223,9 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    menu_grid_placement_tiles(0, 0, 0, 0, 0, 0, 0);
    retro_atomic_store_release_int(&grid_axis_hint, GRID_NONE);
    grid_screen = screen;
+   grid_slider_mode = false;
+   grid_slider_drag = 0;
+   grid_slider = config_get_ptr()->uints.ozone_grid_slider & 0x3fffffff;
    grid_list = screen >= MENU_LAYOUT_DOWNLOADER && focus == 2;
    grid_focus = 0;
    grid_values = 0;
@@ -244,6 +309,88 @@ static enum grid_axis grid_handles(unsigned focus, int x, int y, int bar,
    return axis;
 }
 
+static void grid_slider_input(enum menu_action action, int w, int h,
+      int bar, bool down, unsigned pos)
+{
+   unsigned bounds = retro_atomic_load_acquire_int(&grid_slider_bounds);
+   int top = VIDEO_POS_X(bounds), bottom = VIDEO_POS_Y(bounds);
+   int pad = MAX(1, retro_atomic_load_acquire_int(&grid_slider_pad));
+   int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
+   int scale = grid_slider_scale(grid_slider), step = MAX(1, bar / 6);
+   int base = grid_slider_width(w, pad, 100);
+   gfx_media_rect_t r = grid_slider_rect(grid_slider, w, top, bottom, pad);
+   int left = r.x, py = r.y;
+   if (grid_slider_drag)
+   {
+      if (!down)
+      {
+         grid_slider_drag = 0;
+         widget_history_record(WIDGET_GRID_TARGET);
+         return;
+      }
+      if (grid_slider_drag == 2)
+         scale = ((x + grid_slider_dx - left - 4 * pad) * 100 + base / 2) / base;
+      else
+      {
+         left = x + grid_slider_dx;
+         py = y + grid_slider_dy;
+      }
+   }
+   else if (down)
+   {
+      if (widget_dragging || w < 8)
+         return;
+      widget_dragging = true;
+      if (y >= h - bar)
+      {
+         static const enum menu_action keys[] = {
+            MENU_ACTION_SCROLL_END, MENU_ACTION_INFO, MENU_ACTION_SEARCH,
+            MENU_ACTION_SCAN, MENU_ACTION_START
+         };
+         action = keys[MAX(0, MIN(4, x * 5 / w))];
+      }
+      else
+      {
+         if (!(grid_slider & GRID_SLIDER_HIDDEN) && x >= left && x < left + r.w
+               && y >= py && y < py + r.h)
+         {
+            grid_slider_drag = x >= left + r.w - pad ? 2 : 1;
+            grid_slider_dx = left - x + (grid_slider_drag == 2 ? r.w : 0);
+            grid_slider_dy = py - y;
+         }
+         return;
+      }
+   }
+   else if (action == MENU_ACTION_NOOP)
+      return;
+
+   if (action == MENU_ACTION_SCROLL_END)
+      grid_slider_mode = false;
+   else if (action == MENU_ACTION_SCAN)
+      grid_slider ^= GRID_SLIDER_HIDDEN;
+   else if (action == MENU_ACTION_START)
+      grid_slider = 0;
+   else if (!(grid_slider & GRID_SLIDER_HIDDEN) && bottom > top)
+   {
+      int dx, dy;
+      if (action == MENU_ACTION_LEFT) left -= step;
+      else if (action == MENU_ACTION_RIGHT) left += step;
+      else if (action == MENU_ACTION_UP) py -= step;
+      else if (action == MENU_ACTION_DOWN) py += step;
+      else if (action == MENU_ACTION_INFO) scale -= 10;
+      else if (action == MENU_ACTION_SEARCH) scale += 10;
+      else if (!grid_slider_drag) return;
+      scale = MAX(40, MIN(MIN(400, (w - 4 * pad) * 100 / base), scale));
+      dx = MAX(1, w - grid_slider_width(w, pad, scale) - 4 * pad);
+      dy = MAX(1, bottom - top - 2 * pad);
+      grid_slider = (scale << 20) | ((MAX(0, MIN(dx, left)) * 1000 + dx/2) / dx)
+            | (((MAX(0, MIN(dy, py-top)) * 1000 + dy/2) / dy) << 10);
+   }
+   if (!grid_slider_drag)
+      widget_history_record(WIDGET_GRID_TARGET);
+   grid_placement_publish();
+}
+
 static void grid_placement_input(enum menu_action action, int w, int h,
       bool down, unsigned pos, int64_t now, bool right)
 {
@@ -252,6 +399,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
    unsigned i;
    int bar = MAX(12, h / 16);
    int number = retro_atomic_load_acquire_int(&grid_number);
+   int area = grid_screen == MENU_LAYOUT_GAMES ? w * 13 / 16 : w * 7 / 8;
    bool reset = right && !grid_right_held;
    grid_right_held = right;
    if (settings->bools.kiosk_mode_enable)
@@ -285,14 +433,43 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       widget_latched = down;
       return;
    }
+   if (grid_screen == MENU_LAYOUT_GAMES && !grid_resizing && action != MENU_ACTION_CANCEL)
+   {
+      int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
+      if (!grid_slider_mode && (action == MENU_ACTION_SCROLL_END ||
+            (down && !widget_dragging && y >= bar && y < 2 * bar &&
+             x >= area && x < (area + w) / 2)))
+      {
+         grid_slider_mode = true;
+         widget_latched = down;
+         grid_label_time = 0;
+         retro_atomic_store_release_int(&grid_axis_hint, GRID_NONE);
+         grid_placement_publish();
+         return;
+      }
+      if (grid_slider_mode)
+      {
+         if (!down)
+            widget_dragging = false;
+         else if (widget_dragging && !grid_slider_drag)
+            return;
+         if (grid_slider_drag || (down && y >= bar) ||
+               (!down && action != MENU_ACTION_OK && action != MENU_ACTION_SCROLL_UP &&
+                action != MENU_ACTION_SCROLL_DOWN))
+         {
+            grid_slider_input(action, w, h, bar, down, pos);
+            return;
+         }
+      }
+   }
    if (right && !grid_resizing && !settings->bools.kiosk_mode_enable &&
          VIDEO_POS_Y(pos) >= bar && VIDEO_POS_Y(pos) < 2 * bar &&
-         VIDEO_POS_X(pos) >= 0 && VIDEO_POS_X(pos) < w * 7 / 8)
+         VIDEO_POS_X(pos) >= 0 && VIDEO_POS_X(pos) < area)
    {
       if (reset)
       {
          unsigned field;
-         grid_focus = VIDEO_POS_X(pos) * count / (w * 7 / 8);
+         grid_focus = VIDEO_POS_X(pos) * count / area;
          field = grid_field(grid_focus, grid_list);
          grid_set(field, grid_field_default(grid_screen, field));
          grid_label_time = 0;
@@ -301,7 +478,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       }
       return;
    }
-   if (grid_screen <= MENU_LAYOUT_LISTS)
+   if (!grid_slider_mode && grid_screen <= MENU_LAYOUT_LISTS)
    {
       enum grid_axis axis = grid_resizing ? grid_drag_axis :
             grid_handles(grid_focus, VIDEO_POS_X(pos), VIDEO_POS_Y(pos),
@@ -377,7 +554,6 @@ static void grid_placement_input(enum menu_action action, int w, int h,
                : x < 3*w/4 ? MENU_ACTION_SCROLL_DOWN : MENU_ACTION_OK;
       else if (y < 2 * bar && x >= 0 && x < w)
       {
-         int area = w * 7 / 8;
          if (x >= area)
             action = MENU_ACTION_START;
          else
@@ -421,6 +597,12 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       return;
    if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK)
    {
+      if (action == MENU_ACTION_OK && grid_screen == MENU_LAYOUT_GAMES &&
+            settings->uints.ozone_grid_slider != (unsigned)grid_slider)
+      {
+         settings->uints.ozone_grid_slider = grid_slider;
+         settings->flags |= SETTINGS_FLG_MODIFIED;
+      }
       if (action == MENU_ACTION_OK)
          for (i = 0; i < count; i++)
          {
@@ -445,6 +627,8 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       grid_focus = (grid_focus + (action == MENU_ACTION_UP ? count - 1 : 1)) % count;
    else if (action == MENU_ACTION_START)
    {
+      if (grid_screen == MENU_LAYOUT_GAMES)
+         grid_slider = 0;
       for (i = 0; i < count; i++)
       {
          unsigned field = grid_field(i, grid_list);
@@ -524,11 +708,39 @@ static void grid_placement_draw(void *ctx, unsigned dims,
    int screen = (snapshot >> 24) & 3;
    int count = screen == MENU_LAYOUT_GAMES ? 3 : 2;
    int w = VIDEO_SCALE_W(dims), bar = MAX(12, VIDEO_SCALE_H(dims) / 16);
-   int area = w * 7 / 8, i;
+   int area = screen == MENU_LAYOUT_GAMES ? w * 13 / 16 : w * 7 / 8, i;
    bool core = screen >= MENU_LAYOUT_DOWNLOADER;
    int size = MAX(1, MIN(bar / 2, area / (count * 16)));
    unsigned pointer = retro_atomic_load_acquire_int(&grid_pointer);
    int axis = retro_atomic_load_acquire_int(&grid_axis_hint);
+   if (snapshot & (1 << 29))
+   {
+      unsigned bounds = retro_atomic_load_acquire_int(&grid_slider_bounds);
+      int pad = MAX(1, retro_atomic_load_acquire_int(&grid_slider_pad));
+      int value = retro_atomic_load_acquire_int(&grid_slider_preview);
+      int h = VIDEO_SCALE_H(dims), y = h - bar / 2;
+      char scale[32];
+      gfx_media_rect_t r = grid_slider_rect(value, w, VIDEO_POS_X(bounds), VIDEO_POS_Y(bounds), pad);
+      if (!(value & GRID_SLIDER_HIDDEN) && r.y >= 0 && r.y+r.h <= h && r.x+r.w <= w)
+      {
+         int line = MAX(1, pad / 10);
+         rect(ctx, dims, r.x, r.y, r.w, line, 0xff48d8cc);
+         rect(ctx, dims, r.x, r.y+r.h-line, r.w, line, 0xff48d8cc);
+         rect(ctx, dims, r.x, r.y, line, r.h, 0xff48d8cc);
+         rect(ctx, dims, r.x+r.w-line*2, r.y, line*2, r.h, 0xff48d8cc);
+      }
+      rect(ctx, dims, 0, h-bar, w, bar, 0xff203a4c);
+      snprintf(scale, sizeof(scale), "%s %d%%", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER),
+            grid_slider_scale(value));
+      label(ctx, dims, w/10, y, size, msg_hash_to_str(MSG_MEDIA_LAYOUT_BACK), 0xffffffff);
+      label(ctx, dims, 3*w/10, y, size, "-", 0xffffffff);
+      label(ctx, dims, 4*w/10, y, size, scale, 0xff48d8cc);
+      label(ctx, dims, 5*w/10, y, size, "+", 0xffffffff);
+      label(ctx, dims, 7*w/10, y, size, msg_hash_to_str(value & GRID_SLIDER_HIDDEN ?
+            MSG_MEDIA_LAYOUT_ADD : MSG_MEDIA_LAYOUT_REMOVE), 0xffffffff);
+      label(ctx, dims, 9*w/10, y, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
+      return;
+   }
    if (!core)
       grid_handles((snapshot >> 26) & 3, VIDEO_POS_X(pointer), VIDEO_POS_Y(pointer),
             bar, dims, ctx, rect);
@@ -586,6 +798,12 @@ static void grid_placement_draw(void *ctx, unsigned dims,
       label(ctx, dims, x + width/14, y, size, "-", color);
       label(ctx, dims, x + width/2, y, size, text, color);
       label(ctx, dims, x + width - width/14, y, size, "+", color);
+   }
+   if (screen == MENU_LAYOUT_GAMES)
+   {
+      label(ctx, dims, (3*area+w)/4, bar+bar/2, size,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER), 0xffffffff);
+      area = (area+w)/2;
    }
    label(ctx, dims, (area+w)/2, bar+bar/2, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
    if (axis)

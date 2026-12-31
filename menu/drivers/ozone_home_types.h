@@ -55,7 +55,7 @@ typedef struct ozone_grid
    unsigned matches, next, choice_count, choice, filter, sort, focus, popup;
    float zoom, grid_left;
    retro_time_t zoom_time;
-   int zoom_x, zoom_y, zoom_w, zoom_pad;
+   int zoom_x, zoom_y, zoom_w, zoom_pad, zoom_margin;
    int tab_x, tab_y, tab_w, bottom, menu_x, menu_y, menu_w, line;
    int scroll_rows, drag_pixels, offset;
    float position, destination, velocity;

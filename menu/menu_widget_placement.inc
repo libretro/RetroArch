@@ -55,7 +55,7 @@ static bool widget_palette_open(void)
 #define WIDGET_GRID_TARGET 0xf2
 #define WIDGET_IMAGE_TARGET 0xf3
 static unsigned image_values[10];
-static int grid_values;
+static int grid_values, grid_slider;
 static retro_atomic_int_t grid_preview;
 static int home_scale;
 static unsigned home_shapes;
@@ -67,7 +67,7 @@ struct widget_revision
    unsigned panel, system;
 #ifdef HAVE_HOME_PLACEMENT
    unsigned image[10];
-   int layout;
+   int layout, slider;
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
    unsigned shapes;
@@ -87,7 +87,8 @@ static void widget_history_record(int draft)
    if (draft == WIDGET_IMAGE_TARGET && !memcmp(prev->image, image_values, sizeof(image_values)))
       return;
    current.layout = grid_values;
-   if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values)
+   current.slider = grid_slider;
+   if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values && prev->slider == grid_slider)
       return;
    current.scale = home_scale;
    current.shapes = home_shapes;
@@ -120,6 +121,7 @@ static void widget_history_begin(int draft)
 #ifdef HAVE_HOME_PLACEMENT
    memcpy(widget_history[0].image, image_values, sizeof(image_values));
    widget_history[0].layout = grid_values;
+   widget_history[0].slider = grid_slider;
    widget_history[0].scale = home_scale;
    widget_history[0].shapes = home_shapes;
    memcpy(widget_history[0].order, home_order, sizeof(home_order));
@@ -145,7 +147,10 @@ static void widget_history_step(int draft, bool redo)
    entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
 #ifdef HAVE_HOME_PLACEMENT
    if (draft == WIDGET_GRID_TARGET)
+   {
       grid_values = entry->layout;
+      grid_slider = entry->slider;
+   }
    if (draft == WIDGET_IMAGE_TARGET)
       memcpy(image_values, entry->image, sizeof(image_values));
    if (draft == WIDGET_HOME_TARGET)
