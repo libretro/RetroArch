@@ -568,6 +568,39 @@ static void lane_colliding_misses(void)
    }
 }
 
+static void lane_transport(void)
+{
+   retro_time_t now = cpu_features_get_time_usec();
+   unsigned i;
+   static const unsigned delays[] = {5, 10, 20, 40, 60, 60};
+   pl_thumb_transport_result(200, now);
+   pl_thumb_transport_result(0, now);
+   pl_thumb_transport_result(-1, now);
+   CHECK(!pl_thumb_backoff(now), "isolated network failures paused previews");
+   for (i = 0; i < sizeof(delays) / sizeof(delays[0]); i++)
+   {
+      pl_thumb_transport_result(-1, now);
+      CHECK(retro_atomic_load_acquire_int(&pl_thumb_paused),
+            "queued workers did not see network pause");
+      now += delays[i] * 1000000;
+      CHECK(pl_thumb_backoff(now - 1) && !pl_thumb_backoff(now),
+            "wrong network retry interval");
+   }
+   pl_thumb_transport_result(404, now);
+   pl_thumb_transport_result(-1, now);
+   CHECK(!pl_thumb_backoff(now), "valid HTTP response did not reset network failures");
+   pl_thumb_transport_result(429, now);
+   CHECK(pl_thumb_backoff(now + 59999999) && !pl_thumb_backoff(now + 60000000),
+         "rate limit did not pause automatic downloads");
+   now += 60000000;
+   for (i = 0; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      pl_thumb_write_failed(now);
+   pl_thumb_transport_result(429, now);
+   CHECK(pl_thumb_backoff(now + PL_THUMB_PAUSE_US - 1)
+         && !pl_thumb_backoff(now + PL_THUMB_PAUSE_US),
+         "rate limit shortened a disk error pause");
+}
+
 static void lane_automatic(void)
 {
    static pl_thumb_handle_t handle;
@@ -733,6 +766,7 @@ int main(void)
    lane_entry_key();
    lane_colliding_misses();
    lane_automatic();
+   lane_transport();
    lane_disk_full();
 
    if (failures)

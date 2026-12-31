@@ -397,6 +397,40 @@ static unsigned pl_thumb_uncached(pl_thumb_handle_t *handle,
    return mask;
 }
 
+/* Shared by automatic previews and covers across playlists. Only the
+ * main thread updates deadlines. Workers observe the existing pause flag. */
+static void pl_thumb_transport_result(int status, retro_time_t now)
+{
+   static unsigned failures;
+   unsigned seconds;
+   if (status > 0)
+   {
+      failures = 0;
+      if (status != 429)
+         return;
+      seconds = 60;
+   }
+   else
+   {
+      /* Ignore transfers already in flight when the pause started. */
+      if (pl_thumb_backoff(now))
+         return;
+      if (failures < 7)
+         failures++;
+      if (failures < 3)
+         return;
+      seconds = failures == 7 ? 60 : 5u << (failures - 3);
+   }
+   /* Never shorten an existing disk or server error pause. */
+   if (pl_thumb_resume < now + seconds * 1000000)
+   {
+      pl_thumb_resume = now + seconds * 1000000;
+      retro_atomic_store_release_int(&pl_thumb_paused, 1);
+      RARCH_LOG("[Thumbnail] Automatic downloads paused for %u seconds (%s).\n",
+            seconds, status == 429 ? "rate limited" : "no response");
+   }
+}
+
 static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
       retro_time_t now)
 {
@@ -560,9 +594,12 @@ void cb_http_task_download_pl_thumbnail(
    http_transfer_data_t *data  = (http_transfer_data_t*)task_data;
    pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)user_data;
    uint32_t ident;
+   retro_time_t now;
+   bool write_error;
 
    if (!pl_thumb)
       return;
+   now = cpu_features_get_time_usec();
 
    /* data->data is NULL by design: the body was streamed to the file
     * as it arrived, and task_push_http_download_file() replaces it only
@@ -577,15 +614,20 @@ void cb_http_task_download_pl_thumbnail(
          err = "File not found.";
    }
 
+   write_error = err && (string_is_equal(err, TASK_HTTP_ERR_WRITE)
+         || string_is_equal(err, TASK_HTTP_ERR_TEMP));
    if (!err || !*err)
       pl_thumb->write_failures = 0;
-   else if (string_is_equal(err, TASK_HTTP_ERR_WRITE)
-         || string_is_equal(err, TASK_HTTP_ERR_TEMP))
+   else if (write_error)
    {
       pl_thumb->write_failures++;
       if (pl_thumb->requested_types)
-         pl_thumb_write_failed(cpu_features_get_time_usec());
+         pl_thumb_write_failed(now);
    }
+
+   if (pl_thumb->requested_types && pl_thumb->http_type && !write_error
+         && (!task || !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)))
+      pl_thumb_transport_result(data ? data->status : 0, now);
 
    /* Logged from the handle's path while the task still waits on this
     * callback, so the path is still this transfer's */
@@ -595,7 +637,7 @@ void cb_http_task_download_pl_thumbnail(
    if (!err || !*err)
       pl_thumb->downloaded_types |= pl_thumb_bit(pl_thumb->http_type);
    if (data && pl_thumb->http_type && (data->status != 200 || !err || !*err))
-      pl_thumb_result(pl_thumb, data->status, cpu_features_get_time_usec());
+      pl_thumb_result(pl_thumb, data->status, now);
    if (pl_thumb->requested_types && data && data->status == 404)
       RARCH_DBG("[Thumbnail] Missing \"%s\" (HTTP 404).\n", pl_thumb->paths.icon_path);
    else if (err && *err)
@@ -1426,7 +1468,7 @@ bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
    query.func = pl_thumb_cover_pending;
    query.userdata = NULL;
    /* Never queue a backlog for rows that may scroll out of view. */
-   if (task_queue_find(&query) || pl_thumb_backoff(cpu_features_get_time_usec()))
+   if (pl_thumb_backoff(cpu_features_get_time_usec()) || task_queue_find(&query))
       return false;
    if (pl_thumb_bit(type))
       pl_thumb_push_entry(system ? system : "history", playlist, idx,
