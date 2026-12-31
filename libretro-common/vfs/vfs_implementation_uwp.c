@@ -125,6 +125,28 @@ static bool uwp_path_is_smb(const char *path)
 {
    return path && !strncmp(path, "smb://", 6);
 }
+
+/* Creates the directory @dir and those missing above it. @dir is cut
+ * and restored on the way. A share that does not answer is asked once. */
+static bool uwp_smb_make_dirs(char *dir)
+{
+   int there = retro_vfs_presence_smb(dir);
+   if (!there)
+   {
+      char *sep = find_last_slash(dir);
+      if (sep)
+      {
+         char saved = *sep;
+         bool ok;
+         *sep = '\0';
+         ok   = uwp_smb_make_dirs(dir);
+         *sep = saved;
+         if (ok && retro_vfs_mkdir_smb(dir) != -1)
+            return true;
+      }
+   }
+   return there > 0;
+}
 #endif
 
 /* UWP deals with paths containing / instead of
@@ -220,16 +242,19 @@ static wchar_t *uwp_wide_path_join(const wchar_t *a, const wchar_t *b)
 
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file* stream)
 {
+    int ret = 0;
+
     if (!stream)
         return -1;
 
 #ifdef HAVE_SMBCLIENT
+    /* A failed write may be told of only here */
     if (stream->scheme == VFS_SCHEME_SMB)
-        retro_vfs_file_close_smb(stream);
+        ret = retro_vfs_file_close_smb(stream);
 #endif
 
-    if (stream->fp)
-        fclose(stream->fp);
+    if (stream->fp && fclose(stream->fp) != 0)
+        ret = -1;
 
     if (stream->buf != NULL)
     {
@@ -241,7 +266,7 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file* stream)
 
     free(stream);
 
-    return 0;
+    return ret;
 }
 
 int retro_vfs_file_error_impl(libretro_vfs_implementation_file* stream)
@@ -263,7 +288,7 @@ int64_t retro_vfs_file_size_impl(libretro_vfs_implementation_file* stream)
 
 int64_t retro_vfs_file_truncate_impl(libretro_vfs_implementation_file* stream, int64_t length)
 {
-   if (stream && _chsize(_fileno(stream->fp), length) == 0)
+   if (stream && stream->fp && _chsize(_fileno(stream->fp), length) == 0)
       return 0;
    return -1;
 }
@@ -436,7 +461,14 @@ int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
 
 int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
 {
-    if (stream && fflush(stream->fp) == 0)
+    if (!stream)
+        return -1;
+#ifdef HAVE_SMBCLIENT
+    /* Nothing is held back */
+    if (stream->scheme == VFS_SCHEME_SMB)
+        return 0;
+#endif
+    if (stream->fp && fflush(stream->fp) == 0)
        return 0;
     return -1;
 }
@@ -458,13 +490,17 @@ static DWORD uwp_vfs_file_remove(const char *path)
 
 int retro_vfs_file_remove_impl(const char *path)
 {
+#ifdef HAVE_SMBCLIENT
+   if (uwp_path_is_smb(path))
+      return retro_vfs_file_remove_smb(path);
+#endif
    return uwp_vfs_file_remove(path) == ERROR_SUCCESS ? 0 : -1;
 }
 
 bool retro_vfs_file_remove_if_exists_impl(const char *path)
 {
 #ifdef HAVE_SMBCLIENT
-   if (path && !strncmp(path, "smb://", 6))
+   if (uwp_path_is_smb(path))
       return false;
 #endif
    {
@@ -516,6 +552,7 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     stream->scheme    = VFS_SCHEME_NONE;
 #ifdef HAVE_SMBCLIENT
     stream->smb_fh    = 0;
+    stream->smb_ctx   = 0;
 #endif
 
 #ifdef VFS_FRONTEND
@@ -762,10 +799,15 @@ static int uwp_mkdir_wide(wchar_t *dir)
 int retro_vfs_mkdir_impl(const char* dir)
 {
     wchar_t local[MAX_PATH];
-    wchar_t *wide = uwp_wide_path(dir, local, true);
+    wchar_t *wide;
     int ret;
 
-    if (!wide)
+#ifdef HAVE_SMBCLIENT
+    if (uwp_path_is_smb(dir))
+        return retro_vfs_mkdir_smb(dir);
+#endif
+
+    if (!(wide = uwp_wide_path(dir, local, true)))
         return -1;
 
     ret = uwp_mkdir_wide(wide);
@@ -778,10 +820,15 @@ int retro_vfs_mkdir_impl(const char* dir)
 int retro_vfs_rmdir_impl(const char *dir)
 {
    wchar_t local[MAX_PATH];
-   wchar_t *wide = uwp_wide_path(dir, local, true);
+   wchar_t *wide;
    BOOL ret;
 
-   if (!wide)
+#ifdef HAVE_SMBCLIENT
+   if (uwp_path_is_smb(dir))
+      return retro_vfs_rmdir_smb(dir);
+#endif
+
+   if (!(wide = uwp_wide_path(dir, local, true)))
       return -1;
 
    ret = RemoveDirectoryFromAppW(wide);
@@ -956,6 +1003,11 @@ int retro_vfs_file_rename_impl(const char* old_path, const char* new_path)
      * which would delete the destination - and the source with it. */
     if (strcmp(old_path, new_path) == 0)
         return 0;
+
+#ifdef HAVE_SMBCLIENT
+    if (uwp_path_is_smb(old_path) || uwp_path_is_smb(new_path))
+        return retro_vfs_file_rename_smb(old_path, new_path);
+#endif
 
     if (!(old_wide = uwp_wide_path(old_path, old_local, true)))
         return -1;
@@ -1403,6 +1455,22 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
                 return NULL;
         }
     }
+#ifdef HAVE_SMBCLIENT
+    else if (uwp_path_is_smb(dst))
+    {
+        char *dir = strdup(dst);
+        char *sep = dir ? find_last_slash(dir) : NULL;
+        bool ok   = false;
+        if (sep)
+        {
+            *sep  = '\0';
+            ok    = uwp_smb_make_dirs(dir);
+        }
+        free(dir);
+        if (!ok)
+            return NULL;
+    }
+#endif
     else
     {
         wchar_t local[MAX_PATH];
