@@ -473,6 +473,14 @@ bool glslang_compile_shader_text(const char *shader_path,
       glslang_output *output, void *include_cache,
       const struct slang_text_target *text);
 
+/* How often a stage reads the frame, up to SLANG_FRAME_READS_MAX, going by
+ * its module: the reads of the functions it calls are in it, and a loop's
+ * count SLANG_FRAME_READS_LOOP times. @source: of the first pass, whose
+ * Source is the frame too. */
+#define SLANG_FRAME_READS_MAX  255
+#define SLANG_FRAME_READS_LOOP 8
+unsigned slang_stage_frame_reads(const uint32_t *words, size_t n, bool source);
+
 #ifdef HAVE_RSLC
 /* One stage of GLSL source - include-expanded, as a driver embeds its
  * own shaders - printed for @t by rslc; malloc'd, NULL with the reason
@@ -502,14 +510,6 @@ bool slang_compile_colour(const char *shader_path,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text);
-
-/* How often a stage reads the frame, up to SLANG_FRAME_READS_MAX, going by
- * its module: the reads of the functions it calls are in it, and a loop's
- * count SLANG_FRAME_READS_LOOP times. @source: of the first pass, whose
- * Source is the frame too. */
-#define SLANG_FRAME_READS_MAX  255
-#define SLANG_FRAME_READS_LOOP 8
-unsigned slang_stage_frame_reads(const uint32_t *words, size_t n, bool source);
 
 /* R8 Y/Cb/Cr atlas input, sampled without an RGB intermediate. */
 bool slang_compile_planar(const char *shader_path,

@@ -2050,121 +2050,8 @@ bool slang_compile_pass_detached(const char *shader_path,
 #endif
 }
 
-#if defined(HAVE_RSLC)
 static const char *const slang_frame_names[3] = {
    "Original", "OriginalHistory0", "Source" };
-
-/* The frame's samplers and its history's, Source last: the first
- * pass's is the frame too */
-static const char *const slang_colour_names[] = {
-   "OriginalHistory0", "OriginalHistory1", "OriginalHistory2",
-   "OriginalHistory3", "OriginalHistory4", "OriginalHistory5",
-   "OriginalHistory6", "OriginalHistory7", "OriginalHistory8",
-   "OriginalHistory9", "OriginalHistory10", "OriginalHistory11",
-   "OriginalHistory12", "OriginalHistory13", "OriginalHistory14",
-   "OriginalHistory15", "OriginalHistory16", "OriginalHistory17",
-   "OriginalHistory18", "OriginalHistory19", "OriginalHistory20",
-   "OriginalHistory21", "OriginalHistory22", "OriginalHistory23",
-   "OriginalHistory24", "OriginalHistory25", "OriginalHistory26",
-   "OriginalHistory27", "OriginalHistory28", "OriginalHistory29",
-   "OriginalHistory30", "OriginalHistory31", "OriginalHistory32",
-   "OriginalHistory33", "OriginalHistory34", "OriginalHistory35",
-   "OriginalHistory36", "OriginalHistory37", "OriginalHistory38",
-   "OriginalHistory39", "OriginalHistory40", "OriginalHistory41",
-   "OriginalHistory42", "OriginalHistory43", "OriginalHistory44",
-   "OriginalHistory45", "OriginalHistory46", "OriginalHistory47",
-   "OriginalHistory48", "OriginalHistory49", "OriginalHistory50",
-   "OriginalHistory51", "OriginalHistory52", "OriginalHistory53",
-   "OriginalHistory54", "OriginalHistory55", "OriginalHistory56",
-   "OriginalHistory57", "OriginalHistory58", "OriginalHistory59",
-   "OriginalHistory60", "OriginalHistory61", "OriginalHistory62",
-   "OriginalHistory63", "OriginalHistory64", "OriginalHistory65",
-   "OriginalHistory66", "OriginalHistory67", "OriginalHistory68",
-   "OriginalHistory69", "OriginalHistory70", "OriginalHistory71",
-   "OriginalHistory72", "OriginalHistory73", "OriginalHistory74",
-   "OriginalHistory75", "OriginalHistory76", "OriginalHistory77",
-   "OriginalHistory78", "OriginalHistory79", "OriginalHistory80",
-   "OriginalHistory81", "OriginalHistory82", "OriginalHistory83",
-   "OriginalHistory84", "OriginalHistory85", "OriginalHistory86",
-   "OriginalHistory87", "OriginalHistory88", "OriginalHistory89",
-   "OriginalHistory90", "OriginalHistory91", "OriginalHistory92",
-   "OriginalHistory93", "OriginalHistory94", "OriginalHistory95",
-   "OriginalHistory96", "OriginalHistory97", "OriginalHistory98",
-   "OriginalHistory99", "OriginalHistory100", "OriginalHistory101",
-   "OriginalHistory102", "OriginalHistory103", "OriginalHistory104",
-   "OriginalHistory105", "OriginalHistory106", "OriginalHistory107",
-   "OriginalHistory108", "OriginalHistory109", "OriginalHistory110",
-   "OriginalHistory111", "OriginalHistory112", "OriginalHistory113",
-   "OriginalHistory114", "OriginalHistory115", "OriginalHistory116",
-   "OriginalHistory117", "OriginalHistory118", "OriginalHistory119",
-   "OriginalHistory120", "OriginalHistory121", "OriginalHistory122",
-   "OriginalHistory123", "OriginalHistory124", "OriginalHistory125",
-   "OriginalHistory126", "OriginalHistory127", "Original",
-   "Source" };
-
-/* One stage of a pass compiled with @rm: when rewritten, its blob and,
- * for @text, its text; false when rslc cannot. */
-static bool slang_remap_stage(const char *source,
-      enum glslang_compile_stage stage, const struct rslc_remap *rm,
-      const struct slang_text_target *text, enum rslc_remap_result *verdict,
-      struct slang_blob **blob, char **printed)
-{
-   char err[256];
-
-   /* a stage left as it was keeps its own module and text */
-   if (!slang_rslc_compile_stage(source, stage, rm, text, blob, printed,
-            verdict, err))
-   {
-      RARCH_WARN("[Slang] Frame rectangle: %s\n", err);
-      return false;
-   }
-   if (!*blob || !text)
-      return true;
-   if (text->air)
-      return slang_rslc_air_stage(source, stage, text, rm, *blob);
-   if (     !*printed
-         && !(*printed = slang_rslc_print_stage(source, stage, text, rm)))
-      return false;
-   if (text->stays)
-      slang_blob_hang_text(*blob, printed, text);
-   return true;
-}
-
-/* Whether a stage as compiled holds one of @samplers, going by the
- * names in the module: one that holds none comes out of a remap of them
- * as it went in. A module that names nothing may hold one. */
-static bool slang_stage_samples(const uint32_t *words, size_t n,
-      const char *const *samplers, unsigned count_samplers)
-{
-   size_t at    = 5;
-   bool   named = false;
-   while (at < n)
-   {
-      unsigned count = words[at] >> 16;
-      unsigned op    = words[at] & 0xffffu;
-      if (!count || count > n - at)
-         return true;
-      if (op == 54) /* OpFunction: the names are behind */
-         break;
-      if (op == 5 && count > 2) /* OpName */
-      {
-         char name[32];
-         size_t i;
-         size_t len = (count - 2) * 4;
-         named      = true;
-         if (len > sizeof(name))
-            len = sizeof(name);
-         for (i = 0; i < len; i++)
-            name[i] = (char)(words[at + 2 + i / 4] >> (8 * (i & 3)));
-         name[len - 1] = '\0';
-         for (i = 0; i < count_samplers; i++)
-            if (*name == *samplers[i] && !strcmp(name, samplers[i]))
-               return true;
-      }
-      at += count;
-   }
-   return !named;
-}
 
 /* The parameter @arg of function @func is what a call gives it: marked in
  * @kind. True if it was not. */
@@ -2327,6 +2214,119 @@ unsigned slang_stage_frame_reads(const uint32_t *words, size_t n, bool source)
 done:
    free(kind);
    return most;
+}
+
+#if defined(HAVE_RSLC)
+/* The frame's samplers and its history's, Source last: the first
+ * pass's is the frame too */
+static const char *const slang_colour_names[] = {
+   "OriginalHistory0", "OriginalHistory1", "OriginalHistory2",
+   "OriginalHistory3", "OriginalHistory4", "OriginalHistory5",
+   "OriginalHistory6", "OriginalHistory7", "OriginalHistory8",
+   "OriginalHistory9", "OriginalHistory10", "OriginalHistory11",
+   "OriginalHistory12", "OriginalHistory13", "OriginalHistory14",
+   "OriginalHistory15", "OriginalHistory16", "OriginalHistory17",
+   "OriginalHistory18", "OriginalHistory19", "OriginalHistory20",
+   "OriginalHistory21", "OriginalHistory22", "OriginalHistory23",
+   "OriginalHistory24", "OriginalHistory25", "OriginalHistory26",
+   "OriginalHistory27", "OriginalHistory28", "OriginalHistory29",
+   "OriginalHistory30", "OriginalHistory31", "OriginalHistory32",
+   "OriginalHistory33", "OriginalHistory34", "OriginalHistory35",
+   "OriginalHistory36", "OriginalHistory37", "OriginalHistory38",
+   "OriginalHistory39", "OriginalHistory40", "OriginalHistory41",
+   "OriginalHistory42", "OriginalHistory43", "OriginalHistory44",
+   "OriginalHistory45", "OriginalHistory46", "OriginalHistory47",
+   "OriginalHistory48", "OriginalHistory49", "OriginalHistory50",
+   "OriginalHistory51", "OriginalHistory52", "OriginalHistory53",
+   "OriginalHistory54", "OriginalHistory55", "OriginalHistory56",
+   "OriginalHistory57", "OriginalHistory58", "OriginalHistory59",
+   "OriginalHistory60", "OriginalHistory61", "OriginalHistory62",
+   "OriginalHistory63", "OriginalHistory64", "OriginalHistory65",
+   "OriginalHistory66", "OriginalHistory67", "OriginalHistory68",
+   "OriginalHistory69", "OriginalHistory70", "OriginalHistory71",
+   "OriginalHistory72", "OriginalHistory73", "OriginalHistory74",
+   "OriginalHistory75", "OriginalHistory76", "OriginalHistory77",
+   "OriginalHistory78", "OriginalHistory79", "OriginalHistory80",
+   "OriginalHistory81", "OriginalHistory82", "OriginalHistory83",
+   "OriginalHistory84", "OriginalHistory85", "OriginalHistory86",
+   "OriginalHistory87", "OriginalHistory88", "OriginalHistory89",
+   "OriginalHistory90", "OriginalHistory91", "OriginalHistory92",
+   "OriginalHistory93", "OriginalHistory94", "OriginalHistory95",
+   "OriginalHistory96", "OriginalHistory97", "OriginalHistory98",
+   "OriginalHistory99", "OriginalHistory100", "OriginalHistory101",
+   "OriginalHistory102", "OriginalHistory103", "OriginalHistory104",
+   "OriginalHistory105", "OriginalHistory106", "OriginalHistory107",
+   "OriginalHistory108", "OriginalHistory109", "OriginalHistory110",
+   "OriginalHistory111", "OriginalHistory112", "OriginalHistory113",
+   "OriginalHistory114", "OriginalHistory115", "OriginalHistory116",
+   "OriginalHistory117", "OriginalHistory118", "OriginalHistory119",
+   "OriginalHistory120", "OriginalHistory121", "OriginalHistory122",
+   "OriginalHistory123", "OriginalHistory124", "OriginalHistory125",
+   "OriginalHistory126", "OriginalHistory127", "Original",
+   "Source" };
+
+/* One stage of a pass compiled with @rm: when rewritten, its blob and,
+ * for @text, its text; false when rslc cannot. */
+static bool slang_remap_stage(const char *source,
+      enum glslang_compile_stage stage, const struct rslc_remap *rm,
+      const struct slang_text_target *text, enum rslc_remap_result *verdict,
+      struct slang_blob **blob, char **printed)
+{
+   char err[256];
+
+   /* a stage left as it was keeps its own module and text */
+   if (!slang_rslc_compile_stage(source, stage, rm, text, blob, printed,
+            verdict, err))
+   {
+      RARCH_WARN("[Slang] Frame rectangle: %s\n", err);
+      return false;
+   }
+   if (!*blob || !text)
+      return true;
+   if (text->air)
+      return slang_rslc_air_stage(source, stage, text, rm, *blob);
+   if (     !*printed
+         && !(*printed = slang_rslc_print_stage(source, stage, text, rm)))
+      return false;
+   if (text->stays)
+      slang_blob_hang_text(*blob, printed, text);
+   return true;
+}
+
+/* Whether a stage as compiled holds one of @samplers, going by the
+ * names in the module: one that holds none comes out of a remap of them
+ * as it went in. A module that names nothing may hold one. */
+static bool slang_stage_samples(const uint32_t *words, size_t n,
+      const char *const *samplers, unsigned count_samplers)
+{
+   size_t at    = 5;
+   bool   named = false;
+   while (at < n)
+   {
+      unsigned count = words[at] >> 16;
+      unsigned op    = words[at] & 0xffffu;
+      if (!count || count > n - at)
+         return true;
+      if (op == 54) /* OpFunction: the names are behind */
+         break;
+      if (op == 5 && count > 2) /* OpName */
+      {
+         char name[32];
+         size_t i;
+         size_t len = (count - 2) * 4;
+         named      = true;
+         if (len > sizeof(name))
+            len = sizeof(name);
+         for (i = 0; i < len; i++)
+            name[i] = (char)(words[at + 2 + i / 4] >> (8 * (i & 3)));
+         name[len - 1] = '\0';
+         for (i = 0; i < count_samplers; i++)
+            if (*name == *samplers[i] && !strcmp(name, samplers[i]))
+               return true;
+      }
+      at += count;
+   }
+   return !named;
 }
 
 static bool slang_colour_binding_used(const uint32_t *words, size_t n,
