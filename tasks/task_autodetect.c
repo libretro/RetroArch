@@ -880,6 +880,8 @@ miss:
  * walked in one go. */
 #define AUTOCONFIG_SCAN_ENTRIES_PER_TICK 48
 
+static void input_autoconfigure_read_gamepad_db(autoconfig_handle_t *handle);
+
 /* Advance the external scan by one slice.
  *
  * Returns false while there is more to do, in which case the caller
@@ -954,7 +956,13 @@ static bool input_autoconfigure_scan_config_files_external(
          autoconfig_handle->scan_dir_idx++;
          /* A directory that produced a match ends the search; the
           * later directory is only a fallback. */
-         if (autoconfig_handle->scan_best || autoconfig_handle->gamepad_db_dir)
+         if (!autoconfig_handle->scan_best && autoconfig_handle->gamepad_db_dir)
+         {
+            /* A local database miss must still allow the AppImage fallback. */
+            input_autoconfigure_read_gamepad_db(autoconfig_handle);
+            autoconfig_handle->gamepad_db_dir = NULL;
+         }
+         if (autoconfig_handle->scan_best)
             autoconfig_handle->scan_dir_idx = num_dirs;
          continue;
       }
@@ -1144,8 +1152,6 @@ static void input_autoconfigure_scan_gamepad_profiles(autoconfig_handle_t *handl
 {
    if (handle->autoconfig_file)
       return;
-   if (handle->gamepad_db_dir)
-      input_autoconfigure_read_gamepad_db(handle);
 #ifdef ANDROID
    if (!handle->scan_best && string_is_equal(
             handle->device_info.joypad_driver, "android"))

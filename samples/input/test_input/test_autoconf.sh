@@ -466,6 +466,16 @@ if [ "$(uname -s)" = Linux ]; then
       || fail "P12 SDL3 mapping database changed"
    run
    assert_seen 'device name D configured in port 1' "P12 AppDir match"
+   mkdir -p "$WORK/local/test"
+   cp "$WORK/source/test/TestpadA.cfg" "$WORK/local/test/"
+   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/local" "$AUTOCONF" test \
+      || fail "P12 local pack failed"
+   run
+   assert_seen 'device A configured in port 1' "P12 local database takes priority"
+   assert_seen 'device B configured in port 2' "P12 local miss falls through to AppDir"
+   printf 'trailing data' >> "$AUTOCONF/test/gamepads.bin"
+   run
+   assert_seen 'device name D configured in port 1' "P12 corrupt local database falls through to AppDir"
    cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/manual.cfg"
    run
    assert_seen 'device A configured in port 1' "P12 local profile takes priority"
