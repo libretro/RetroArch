@@ -2025,24 +2025,37 @@ done:
 
 /* ---- tree connect ------------------------------------------------- */
 
+/* \\server\share in UTF-16LE at @out: its octets, or 0 when it does not
+ * go whole, as what is left of it can name another share */
+static size_t rsmb_put_unc(struct rsmb_ctx *c, const char *share, uint8_t *out)
+{
+   char path[512];
+
+   strlcpy(path, "\\\\", sizeof(path));
+   strlcat(path, c->server, sizeof(path));
+   strlcat(path, "\\", sizeof(path));
+   if (strlcat(path, share, sizeof(path)) >= sizeof(path))
+   {
+      rsmb_err(c, "name too long");
+      c->status = 0;
+      return 0;
+   }
+   if (!rsmb_name_fits(c, path))
+      return 0;
+   return rsmb_utf16(path, out, 1024, 0);
+}
+
 static int rsmb_tree_connect(struct rsmb_ctx *c, const char *share)
 {
    uint8_t *b = rsmb_begin(c, SMB2_TREE_CONNECT);
    uint8_t *r;
    size_t   rlen, plen;
-   char     path[512];
-   size_t   pl;
 
-   /* \\server\share */
-   pl = strlcpy(path, "\\\\", sizeof(path));
-   pl = strlcat(path, c->server, sizeof(path));
-   pl = strlcat(path, "\\", sizeof(path));
-   pl = strlcat(path, share, sizeof(path));
-   (void)pl;
    memset(b, 0, 8);
    smb_put16(b, 9);
    smb_put16(b + 4, SMB2_HDR_SIZE + 8);
-   plen = rsmb_utf16(path, b + 8, 1024, 0);
+   if (!(plen = rsmb_put_unc(c, share, b + 8)))
+      return -1;
    smb_put16(b + 6, (unsigned)plen);
    if (rsmb_call(c, 8 + plen, &r, &rlen, 0) != 0)
       return -1;
@@ -2152,15 +2165,23 @@ void rsmb_set_cancel(struct rsmb_ctx *c, bool (*cancelled)(void *),
 int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
 {
    struct addrinfo *addr = NULL;
+   bool whole;
    int fd;
 
    if (rsmb_cancelled(c))
       return -1;
-   rsmb_disconnect(c);
    strlcpy(c->server, server, sizeof(c->server));
+   whole = rsmb_put_unc(c, share, c->tx) != 0;
+   /* A share that cannot be asked for: nothing is sent, not even a goodbye */
+   if (whole)
+      rsmb_disconnect(c);
+   else
+      rsmb_drop(c);
    c->cut       = 0;
    c->timed_out = 0;
-   c->phase = RSMB_PHASE_RESOLVE;
+   c->phase     = whole ? RSMB_PHASE_RESOLVE : RSMB_PHASE_TREE;
+   if (!whole)
+      return -1;
    fd = socket_init((void**)&addr, c->port ? c->port : SMB2_PORT, server, SOCKET_TYPE_STREAM, AF_UNSPEC);
    if (fd < 0 || !addr)
    {

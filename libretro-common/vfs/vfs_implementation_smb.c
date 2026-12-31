@@ -233,6 +233,7 @@ struct smb_cfg_snap
    char                subdir[PATH_MAX_LENGTH];
    char                realm[128];
    char                kdc[256];
+   bool                share_fits;  /* share is all of it, and can be sent */
 };
 static vfs_cfg_slot_t     smb_cfg_slot;
 static retro_atomic_int_t smb_cfg_gen;
@@ -293,9 +294,45 @@ const char *smb_get_last_error(void)
    return smb_err_ring[slot & (SMB_ERR_SLOTS - 1)];
 }
 
+#ifdef HAVE_RETROSMB
+/* The built-in client cuts a longer path, which then names another file */
+#define smb_path_fits(path) rsmb_path_fits(path)
+#else
+/* Whether @path is UTF-8 throughout. libsmb2 has no bound on its length. */
+static bool smb_path_fits(const char *path)
+{
+   const uint8_t *p = (const uint8_t*)path;
+   while (*p)
+   {
+      unsigned more;
+      if (*p < 0x80)
+         more = 0;
+      else if (*p >= 0xc2 && *p <= 0xdf)
+         more = 1;
+      else if (*p >= 0xe0 && *p <= 0xef)
+         more = 2;
+      else if (*p >= 0xf0 && *p <= 0xf4)
+         more = 3;
+      else
+         return false;
+      /* overlong, a surrogate, or past U+10FFFF */
+      if (     (*p == 0xe0 && p[1] < 0xa0)
+            || (*p == 0xed && p[1] > 0x9f)
+            || (*p == 0xf0 && p[1] < 0x90)
+            || (*p == 0xf4 && p[1] > 0x8f))
+         return false;
+      for (p++; more; more--, p++)
+         if ((*p & 0xc0) != 0x80)
+            return false;
+   }
+   return true;
+}
+#endif
+
 /* Extracts the first path component after the server from an smb:// URL.
- * Returns false when the URL names a server and nothing else. */
-static bool smb_url_share(const char *path, char *s, size_t len)
+ * Returns its length, 0 when the URL names a server and nothing else; one
+ * that is not under @len is not copied. */
+static size_t smb_url_share(const char *path, char *s, size_t len)
 {
    const char *p;
    const char *end;
@@ -304,47 +341,49 @@ static bool smb_url_share(const char *path, char *s, size_t len)
    s[0] = '\0';
 
    if (!path || !string_starts_with(path, SMB_PREFIX))
-      return false;
+      return 0;
 
    p = path + STRLEN_CONST(SMB_PREFIX);
 
    while (*p && *p != '/')
       p++;
    if (*p != '/')
-      return false;
+      return 0;
    p++;
 
    end = p;
    while (*end && *end != '/')
       end++;
 
-   if (end == p)
-      return false;
-
    _len = (size_t)(end - p);
-   if (_len >= len)
-      return false;
-
-   memcpy(s, p, _len);
-   s[_len] = '\0';
-   return true;
+   if (_len < len)
+   {
+      memcpy(s, p, _len);
+      s[_len] = '\0';
+   }
+   return _len;
 }
 
 /* The share a path resolves to: a configured share covers every path, and
- * otherwise the share is the leading component of the URL itself. */
-static void smb_effective_share(const char *path, char *s, size_t len)
+ * otherwise the share is the leading component of the URL itself, "" when
+ * it has none. False for a share that cannot be asked for whole: what is
+ * left of its name can be another share's. */
+static bool smb_effective_share(const char *path, char *s, size_t len)
 {
    vfs_cfg_hdr_t *h;
    const struct smb_cfg_snap *snap = smb_cfg_enter(&h);
    bool set = snap && *snap->share;
-   if (set)
+   bool ok  = set && snap->share_fits;
+   if (ok)
       strlcpy(s, snap->share, len);
    smb_cfg_leave(h);
-   if (set)
-      return;
-
-   if (!smb_url_share(path, s, len))
-      s[0] = '\0';
+   if (!set)
+      ok = smb_url_share(path, s, len) < len && smb_path_fits(s);
+   if (ok)
+      return true;
+   s[0] = '\0';
+   smb_note_error("the share's name is too long or not UTF-8", NULL);
+   return false;
 }
 
 /* @key for @share from the settings copy @cfg (NULL: none). */
@@ -714,6 +753,9 @@ bool smb_init_cfg(const struct smb_settings *new_cfg)
       SMB_SNAP_STR(subdir);
       SMB_SNAP_STR(realm);
       SMB_SNAP_STR(kdc);
+      snap->share_fits = !new_cfg->share
+            || (   strlen(new_cfg->share) < sizeof(snap->share)
+                && smb_path_fits(new_cfg->share));
       snap->gen = retro_atomic_fetch_add_int(&smb_cfg_gen, 1) + 1;
       if (!snap->gen)           /* past a wrap: 0 means none */
          snap->gen = retro_atomic_fetch_add_int(&smb_cfg_gen, 1) + 1;
@@ -740,7 +782,8 @@ enum smb_failure smb_url_failure(const char *url)
    unsigned            i;
    int                 sum;
    smb_conn_key_fill(&key, NULL);
-   smb_effective_share(url, key.share, sizeof(key.share));
+   if (!smb_effective_share(url, key.share, sizeof(key.share)))
+      return SMB_FAILURE_SHARE;
    sum = smb_key_sum(&key);
    for (i = 0; i < SMB_MAX_POOLS; i++)
    {
@@ -1516,13 +1559,6 @@ static bool smb_enum_shares(char ***out, unsigned *out_count)
    return ok;
 }
 
-#ifdef HAVE_RETROSMB
-/* The built-in client cuts a longer path, which then names another file */
-#define smb_path_fits(path) rsmb_path_fits(path)
-#else
-#define smb_path_fits(path) true
-#endif
-
 /* The path under the share, on the settings as they are now. */
 static bool smb_build_path(char *dest, size_t dest_size, const char *relative_path)
 {
@@ -1560,8 +1596,7 @@ bool retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
    stream->smb_reopen = (intptr_t)0;
    stream->smb_writes = 0;
 
-   smb_effective_share(path, share, sizeof(share));
-   if (!*share)
+   if (!smb_effective_share(path, share, sizeof(share)) || !*share)
       return false;
 
    if (!smb_build_path(full_path, sizeof(full_path), path))
@@ -1951,7 +1986,9 @@ smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden)
 
    (void)include_hidden;
 
-   smb_effective_share(path, share, sizeof(share));
+   if (     !smb_effective_share(path, share, sizeof(share))
+         && !string_is_equal(path, SMB_PREFIX))
+      return NULL;
 
    /* Nothing to resolve a path against: the listing is the set of shares
     * the server exports. */
@@ -2143,7 +2180,9 @@ static int smb_stat_path(const char *path, int64_t *size, int64_t *mtime,
 
    *missing = false;
 
-   smb_effective_share(path, share, sizeof(share));
+   if (     !smb_effective_share(path, share, sizeof(share))
+         && !string_is_equal(path, SMB_PREFIX))
+      return 0;
 
    /* The discovery root, server root and shares are directories. */
    if (!*share || string_is_equal(path, SMB_PREFIX))
@@ -2303,8 +2342,8 @@ static int smb_change(const char *path, const char *from, const char *to)
    bool dead   = false;
    int rc;
 
-   smb_effective_share(path, share, sizeof(share));
-   if (     !*share || !smb_path_fits(from) || (to && !smb_path_fits(to))
+   if (     !smb_effective_share(path, share, sizeof(share))
+         || !*share || !smb_path_fits(from) || (to && !smb_path_fits(to))
          || !(ctx = smb_take(share, &slot, false)))
       return -1;
    rc = to ? smb_replace(ctx, from, to, &aside) : smb2_unlink(ctx, from);
@@ -2377,8 +2416,8 @@ static int smb_change_dir(const char *path, bool make)
       return -1;
    while (_len && dir[_len - 1] == '/')
       dir[--_len] = '\0';
-   smb_effective_share(path, share, sizeof(share));
-   if (     !_len || !*share || !smb_path_fits(dir)
+   if (     !smb_effective_share(path, share, sizeof(share))
+         || !_len || !*share || !smb_path_fits(dir)
          || !(ctx = smb_take(share, &slot, false)))
       return -1;
    rc = make ? smb2_mkdir(ctx, dir) : smb2_rmdir(ctx, dir);

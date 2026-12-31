@@ -121,7 +121,8 @@ void rsmb_set_cancel(struct rsmb_ctx *c, bool (*cancelled)(void *),
 /**
  * rsmb_connect:
  * @server            : host name or address; port 445.
- * @share             : share name without slashes.
+ * @share             : share name without slashes. One that is not UTF-8
+ *                      or is too long is refused before anything is sent.
  *
  * Returns: 0 on success, -1 with rsmb_get_error() and
  * rsmb_get_phase() set.
