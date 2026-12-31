@@ -36,6 +36,7 @@
 #include "vfs_implementation_nfs.h"
 #include "vfs_cfg_snapshot.h"
 #include "vfs_quiet.h"
+#include "vfs_cancel_scope.h"
 
 #define NFS_PREFIX "nfs://"
 #define NFS_MAX_SLOTS 16
@@ -307,6 +308,19 @@ const char *nfs_get_last_error(void)
    return nfs_err_ring[slot & (NFS_ERR_SLOTS - 1)];
 }
 
+vfs_cancel_t *nfs_cancel_scope(vfs_cancel_t *scope)
+{
+   return vfs_cancel_set(scope);
+}
+
+/* Until nfs_give() */
+static void nfs_bind_cancel(struct rnfs_ctx *c)
+{
+   vfs_cancel_t *scope = vfs_cancel_now();
+   rnfs_set_cancel(c, scope ? scope->cancelled : NULL,
+         scope ? scope->userdata : NULL);
+}
+
 /* A connection to @server:@export made with @want for one caller: a
  * free slot already there, else a free slot reconnected, else a
  * private connection. *slot is NULL for a private one. With @reading,
@@ -369,6 +383,7 @@ static struct rnfs_ctx *nfs_take(const char *server, const char *export_path,
       nfs_note_error("out of memory");
       return NULL;
    }
+   nfs_bind_cancel(c);
    if (     rnfs_get_fd(c) < 0 || !*slot
          || memcmp(&(*slot)->params, want, sizeof(*want)) != 0
          || strcmp((*slot)->server, server) != 0
@@ -414,6 +429,7 @@ static void nfs_give(struct rnfs_ctx *c, struct nfs_slot *slot)
    struct nfs_pool *p = (struct nfs_pool*)retro_atomic_load_acquire_ptr(&nfs_pool_ptr);
    unsigned i;
    retro_atomic_store_release_int(&nfs_silent, rnfs_timed_out(c));
+   rnfs_set_cancel(c, NULL, NULL);
    if (!rnfs_timed_out(c))
       vfs_quiet_clear(&nfs_quiet);
    else if (slot)
@@ -467,6 +483,7 @@ static struct rnfs_ctx *nfs_take_url(const char *server, const char *path,
       {
          *rel  = path + el;
          *slot = s;
+         nfs_bind_cancel(s->ctx);
          return s->ctx;
       }
       retro_atomic_store_release_int(&s->busy, 0);

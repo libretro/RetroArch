@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <vfs/vfs.h>
 #include <retro_common_api.h>
+#include "vfs_cancel.h"
 
 RETRO_BEGIN_DECLS
 
@@ -53,6 +54,10 @@ struct nfs_settings
    unsigned    readahead;       /* KiB per open file; 0: the client's default */
 };
 typedef struct nfs_settings nfs_settings_t;
+
+/* As smb_cancel_scope(): @scope, or NULL, for the calling thread's calls
+ * from here; the one before. */
+vfs_cancel_t *nfs_cancel_scope(vfs_cancel_t *scope);
 
 struct nfs_dirent
 {

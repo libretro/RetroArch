@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <boolean.h>
 
 #include <retro_common_api.h>
 
@@ -228,6 +229,10 @@ unsigned rnfs_get_unanswered(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);
 /* The last dial or call had no answer in time. */
 int rnfs_timed_out(const struct rnfs_ctx *c);
+/* While it waits, @c asks @cancelled whether to give the call up, which
+ * then fails. NULL: it waits out its timeout. */
+void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
+      void *userdata);
 /* Around a create, presence check, rename or delete, on and off again:
  * the directories known so far are forgotten, as another computer may
  * have moved them, and one whose lookup had no answer in time is not

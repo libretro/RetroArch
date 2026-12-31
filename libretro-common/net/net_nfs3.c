@@ -244,6 +244,8 @@ struct rnfs_ctx
    uint8_t  reclaiming;
    uint8_t  redialing;
    uint8_t  timed_out;          /* the last dial or call had no answer */
+   bool   (*cancelled)(void *); /* rnfs_set_cancel() */
+   void    *cancel_data;
    size_t   sent;               /* about the largest call on its way */
    uint8_t  one_try;            /* a walk is not walked again after that */
    /* why the last READ or WRITE failed, for its one retry */
@@ -393,6 +395,12 @@ static int rnfs_socket_error(void)
 #endif
 }
 
+static bool rnfs_cancelled(void *data)
+{
+   const struct rnfs_ctx *c = (const struct rnfs_ctx*)data;
+   return c->cancelled && c->cancelled(c->cancel_data);
+}
+
 /* A connect to @port that failed with @err after @waited usec. */
 static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       retro_time_t waited)
@@ -413,7 +421,9 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       why = "unreachable";
 #endif
 #endif
-   if (!why && waited >= (retro_time_t)c->timeout * 900000)
+   if (rnfs_cancelled(c))
+      snprintf(c->error, sizeof(c->error), "connect cancelled");
+   else if (!why && waited >= (retro_time_t)c->timeout * 900000)
    {
       c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "connect to %.64s:%u timed out after %us",
@@ -427,12 +437,14 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
             c->server, (unsigned)port, why);
 }
 
-/* The timeout is of silence: a WRITE of 1 MiB takes a slow link longer */
+/* The timeout is of silence: a WRITE of 1 MiB takes a slow link longer.
+ * Only a call that can be cancelled waits in short turns. */
 static bool rnfs_transfer(struct rnfs_ctx *c, int fd, void *data, size_t len,
       bool send)
 {
    return socket_transfer_moving(fd, data, len, send,
-         (int)c->timeout * 1000, c->sent, NULL, NULL);
+         (int)c->timeout * 1000, c->sent,
+         c->cancelled ? rnfs_cancelled : NULL, c);
 }
 
 /* A reply that did not come: silence for the whole timeout, or the
@@ -440,7 +452,9 @@ static bool rnfs_transfer(struct rnfs_ctx *c, int fd, void *data, size_t len,
 static void rnfs_err_recv(struct rnfs_ctx *c, int fd)
 {
    bool ready = true;
-   if (socket_wait(fd, &ready, NULL, 0) && !ready)
+   if (rnfs_cancelled(c))
+      snprintf(c->error, sizeof(c->error), "request cancelled");
+   else if (socket_wait(fd, &ready, NULL, 0) && !ready)
    {
       c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "no reply from %.64s in %us",
@@ -601,6 +615,30 @@ static int xdr_get_wcc_data(struct xdr *x, struct rnfs_stat *st)
 
 /* ---- transport ---------------------------------------------------- */
 
+/* Within the timeout, or until it is cancelled */
+static bool rnfs_socket_connect(struct rnfs_ctx *c, int fd,
+      struct addrinfo *addr, retro_time_t start)
+{
+   int result;
+   if (!c->cancelled)
+      return socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000);
+   if (rnfs_cancelled(c))
+      return false;
+   result = socket_connect_begin(fd, addr);
+   while (result == SOCKET_CONNECT_PENDING && !rnfs_cancelled(c))
+   {
+      bool ready    = true;
+      int remaining = (int)c->timeout * 1000
+            - (int)((cpu_features_get_time_usec() - start) / 1000);
+      if (remaining <= 0)
+         break;
+      if (!socket_wait(fd, NULL, &ready, remaining > 50 ? 50 : remaining))
+         break;
+      result = socket_connect_step(fd, addr);
+   }
+   return result == SOCKET_CONNECT_READY;
+}
+
 static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
 {
    struct addrinfo *addr = NULL;
@@ -615,7 +653,7 @@ static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
       return -1;
    }
    start = cpu_features_get_time_usec();
-   if (!socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000))
+   if (!rnfs_socket_connect(c, fd, addr, start))
    {
       int err = rnfs_socket_error();
       rnfs_err_connect(c, port, err, cpu_features_get_time_usec() - start);
@@ -699,7 +737,8 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    if (!rnfs_transfer(c, fd, msg, 4 + len, true))
    {
       /* still no room for it, where one that was closed would say so */
-      c->timed_out = socket_wait(fd, NULL, &ready, 0) && !ready;
+      c->timed_out = !rnfs_cancelled(c)
+            && socket_wait(fd, NULL, &ready, 0) && !ready;
       rnfs_err(c, "send failed or timed out");
       return -1;
    }
@@ -2522,6 +2561,12 @@ void rnfs_free(struct rnfs_ctx *c)
 
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { c->timeout = seconds ? seconds : 10; }
 int  rnfs_timed_out(const struct rnfs_ctx *c) { return c->timed_out; }
+void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
+      void *userdata)
+{
+   c->cancelled   = cancelled;
+   c->cancel_data = userdata;
+}
 void rnfs_set_change(struct rnfs_ctx *c, int on)
 {
    if (on)

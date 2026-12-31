@@ -40,6 +40,9 @@
 #include "vfs_implementation_smb.h"
 #include "vfs_cfg_snapshot.h"
 #include "vfs_quiet.h"
+#ifdef HAVE_RETROSMB
+#include "vfs_cancel_scope.h"
+#endif
 
 
 #define SMB_PREFIX "smb://"
@@ -120,55 +123,21 @@ static vfs_quiet_t smb_quiet;
 #define smb_ctx_active(ctx)  smb2_context_active(ctx)
 #define smb_timed_out(ctx, rc) rsmb_timed_out(SMB2_CTX(ctx))
 #define smb_hang_up(ctx)     rsmb_hang_up(SMB2_CTX(ctx))
-#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
-static sthread_tls_once_t smb_cancel_key;
-#elif !defined(HAVE_THREADS)
-static smb_cancel_t *smb_scope;
-#elif defined(RTHREADS_COMPILER_TLS)
-static RTHREADS_COMPILER_TLS smb_cancel_t *smb_scope;
-#else
-#define SMB_NO_CANCEL_SCOPE
-#endif
 
 smb_cancel_t *smb_cancel_scope(smb_cancel_t *scope)
 {
-#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
-   sthread_tls_t *key = sthread_tls_get_key(&smb_cancel_key);
-   smb_cancel_t *previous = key ? (smb_cancel_t*)sthread_tls_get(key) : NULL;
-   if (key)
-      sthread_tls_set(key, scope);
-   return previous;
-#elif defined(SMB_NO_CANCEL_SCOPE)
-   (void)scope;
-   return NULL;
-#else
-   smb_cancel_t *previous = smb_scope;
-   smb_scope = scope;
-   return previous;
-#endif
-}
-
-static smb_cancel_t *smb_scope_now(void)
-{
-#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
-   sthread_tls_t *key = sthread_tls_get_key(&smb_cancel_key);
-   return key ? (smb_cancel_t*)sthread_tls_get(key) : NULL;
-#elif defined(SMB_NO_CANCEL_SCOPE)
-   return NULL;
-#else
-   return smb_scope;
-#endif
+   return vfs_cancel_set(scope);
 }
 
 static bool smb_given_up(void)
 {
-   smb_cancel_t *scope = smb_scope_now();
+   smb_cancel_t *scope = vfs_cancel_now();
    return scope && scope->cancelled && scope->cancelled(scope->userdata);
 }
 
 static void smb_bind_cancel(struct smb2_context *ctx)
 {
-   smb_cancel_t *scope = smb_scope_now();
+   smb_cancel_t *scope = vfs_cancel_now();
    rsmb_set_cancel(SMB2_CTX(ctx), scope ? scope->cancelled : NULL,
          scope ? scope->userdata : NULL);
 }

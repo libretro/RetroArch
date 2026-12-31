@@ -937,6 +937,51 @@ static int with_a_silent_presence(void)
 }
 #endif
 
+#if defined(HAVE_NFSCLIENT) || defined(HAVE_RETROSMB)
+#ifdef HAVE_NFSCLIENT
+#define cancel_scope(scope) nfs_cancel_scope(scope)
+#else
+#define cancel_scope(scope) smb_cancel_scope(scope)
+#endif
+static bool given_up(void *data)
+{
+   return cpu_features_get_time_usec() > *(retro_time_t*)data;
+}
+
+/* A thread that has something else to do does not wait for the timeout,
+ * and says nothing of the server by that. */
+static int with_a_wait_given_up(void)
+{
+   struct relay r;
+   vfs_cancel_t scope;
+   retro_time_t until, began;
+   char save[600];
+   unsigned i;
+
+   share_url(save, sizeof(save), false, "replace.srm");
+   for (i = 1; i < 5; i++)
+   {
+      CHECK(share_setup(true, false), "settings for the relay");
+      CHECK(relay_start(&r, i, false, false, true), "relay");
+      began           = cpu_features_get_time_usec();
+      until           = began + 200000;
+      scope.cancelled = given_up;
+      scope.userdata  = &until;
+      cancel_scope(&scope);
+      CHECK(path_presence(save) <= 0, "a silent server has no file");
+      cancel_scope(NULL);
+      CHECK(cpu_features_get_time_usec() - began < 1000000,
+            "a wait is given up when asked to");
+      CHECK(!path_is_unanswered(save), "which is not the server's silence");
+      CHECK(share_setup(false, false), "settings");
+      relay_stop(&r);
+   }
+   CHECK(path_presence(save) == 0, "and the next one asks");
+   printf("ok:   a wait is given up when asked to\n");
+   return 0;
+}
+#endif
+
 /* A server that answers nothing any more, as one switched off: reads
  * wait for it a few times and then fail at once, but what writes, or
  * asks before it does, waits every time. The first answer ends it. */
@@ -1039,6 +1084,10 @@ int main(int argc, char **argv)
             return 1;
       if (!size && with_a_quiet_server())
          return 1;
+#if defined(HAVE_NFSCLIENT) || defined(HAVE_RETROSMB)
+      if (!size && with_a_wait_given_up())
+         return 1;
+#endif
       /* Each takes seconds */
       if (with_a_silence(size ? 5 : 100))
          return 1;

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <vfs/vfs.h>
+#include "vfs_cancel.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -72,11 +73,7 @@ unsigned smb_settings_generation(void);
 #ifdef HAVE_RETROSMB
 /* Borrow a caller-owned scope until restored. Contexts copy the pair,
  * so userdata must outlive the handles opened within the scope. */
-typedef struct smb_cancel
-{
-   bool (*cancelled)(void *);
-   void *userdata;
-} smb_cancel_t;
+typedef vfs_cancel_t smb_cancel_t;
 
 smb_cancel_t *smb_cancel_scope(smb_cancel_t *scope);
 #endif
