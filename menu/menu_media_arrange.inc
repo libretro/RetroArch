@@ -351,7 +351,7 @@ static void media_edit_move(int state, int x, int y, int w, int h)
 
 enum media_property
 {
-   MP_WIDTH, MP_HEIGHT, MP_X, MP_Y, MP_GROUP, MP_SNAP, MP_SHAPE, MP_COLOR,
+   MP_WIDTH, MP_HEIGHT, MP_X, MP_Y, MP_GROUP, MP_SNAP, MP_SHAPE, MP_ICON, MP_COLOR,
    MP_OPACITY, MP_RADIUS, MP_PANEL, MP_ALL_COLOR, MP_ALL_OPACITY, MP_ALL_RADIUS,
    MP_RESET, MP_ACTION, MP_INTERVAL, MP_COUNT
 };
@@ -716,12 +716,13 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          else
             value ^= MEDIA_SLOT_HIDDEN;
       }
-      else if (prop == MP_SHAPE)
+      else if (prop == MP_SHAPE || prop == MP_ICON)
       {
          retro_atomic_int_t *field = &media_element(slot)->appearance;
          unsigned look = retro_atomic_load_acquire_int(field);
-         unsigned shape = (MEDIA_SHAPE(look) + 4 + step) % 4;
-         retro_atomic_store_release_int(field, (look & 0xfff) | (shape << 12));
+         unsigned shift = prop == MP_ICON ? 14 : 12;
+         unsigned next = ((look >> shift) + 4 + step) & 3;
+         retro_atomic_store_release_int(field, (look & ~(3u << shift)) | (next << shift));
       }
       else if (prop == MP_GROUP)
          retro_atomic_store_release_int(&media_element(slot)->group, !media_grouped(slot));
@@ -797,6 +798,7 @@ static void media_edit_label(char *text, size_t len, int row, int state)
       MSG_MEDIA_LAYOUT_MOVE_AS_GROUP,
       MSG_MEDIA_LAYOUT_SNAP_TO_GRID,
       MSG_OVERLAY_EDIT_SHAPE,
+      MSG_MEDIA_LAYOUT_ICON_STYLE,
       MSG_MEDIA_LAYOUT_BUTTON_COLOR,
       MSG_MEDIA_LAYOUT_BUTTON_OPACITY,
       MSG_MEDIA_LAYOUT_CORNER_RADIUS,
@@ -839,6 +841,15 @@ static void media_edit_label(char *text, size_t len, int row, int state)
       name = (value & MEDIA_SLOT_HIDDEN) || (!value && optional) ? msg_hash_to_str(MSG_MEDIA_LAYOUT_ADD) : msg_hash_to_str(MSG_MEDIA_LAYOUT_REMOVE);
    else if (row == 4)
       name = msg_hash_to_str(MSG_MEDIA_LAYOUT_BACK);
+   else if (prop == MP_ICON)
+   {
+      static const enum msg_hash_enums icons[] = {
+         MSG_MEDIA_LAYOUT_DEFAULT, MSG_MEDIA_LAYOUT_ICON_RING,
+         MSG_MEDIA_LAYOUT_ICON_DISC, MSG_MEDIA_LAYOUT_ICON_TILE
+      };
+      unsigned look = retro_atomic_load_acquire_int(&media_element(slot)->appearance);
+      name = msg_hash_to_str(icons[MEDIA_ICON_STYLE(look)]);
+   }
    else if (prop == MP_SHAPE)
    {
       static const enum msg_hash_enums shapes[] = {
@@ -1014,7 +1025,8 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             }
          }
          if (side)
-            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side, icon, blend);
+            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side,
+                  icon + MEDIA_ICON_STYLE(look)*MEDIA_ICON_BASE_COUNT, blend);
       }
       if ((state & MEDIA_EDIT_ACTIVE) && (item == MEDIA_EDIT_SLOT(state) ||
             media_grouped(item)))

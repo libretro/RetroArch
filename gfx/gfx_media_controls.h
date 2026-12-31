@@ -192,6 +192,7 @@ enum gfx_media_shape
 {
    MEDIA_SHAPE_DEFAULT, MEDIA_SHAPE_ROUNDED, MEDIA_SHAPE_SQUARE, MEDIA_SHAPE_CIRCLE
 };
+#define MEDIA_ICON_STYLE(style) (((style) >> 14) & 3)
 #define MEDIA_SHAPE(style) (((style) >> 12) & 3)
 void gfx_media_place_button(gfx_media_rect_t *rect, unsigned value,
       int width, int height, unsigned appearance);

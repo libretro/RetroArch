@@ -6819,6 +6819,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    if (left < 0 || top < 0 || left+size > (int)VIDEO_SCALE_W(dims) ||
          top+size > (int)VIDEO_SCALE_H(dims))
       return false;
+   icon += MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index))*MEDIA_ICON_BASE_COUNT;
    rows = rgui->media_icon_rows[icon];
    if (rgui->media_icon_size[icon] != size)
    {

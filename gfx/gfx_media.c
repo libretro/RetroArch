@@ -627,6 +627,7 @@ void gfx_media_place_button(gfx_media_rect_t *r, unsigned value,
 unsigned gfx_media_button_style(unsigned shared, unsigned local)
 {
    unsigned shape = MEDIA_SHAPE(local);
+   unsigned icon = local & 0xc000;
    unsigned shift;
    for (shift = 0; shift < 12 && local; shift += 4, local >>= 4)
    {
@@ -638,9 +639,9 @@ unsigned gfx_media_button_style(unsigned shared, unsigned local)
    {
       unsigned radius = shape == MEDIA_SHAPE_CIRCLE ? 10 :
             shape == MEDIA_SHAPE_ROUNDED ? 5 : 0;
-      return (shape << 12) | (radius << 8) | (shared & 255);
+      return icon | (shape << 12) | (radius << 8) | (shared & 255);
    }
-   return shared & 0xfff;
+   return icon | (shared & 0xfff);
 }
 
 static gfx_media_extra_button_t *gfx_media_reserve(gfx_media_extra_buffer_t *buffer,

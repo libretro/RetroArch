@@ -1398,7 +1398,7 @@ double menu_media_wedge(double x, double y, double width, double radius, double 
 
 /* Centred coordinates on a 96px grid. The transport pairs share
  * geometry so their weights and antialiasing mirror exactly. */
-double menu_media_icon_distance(unsigned icon, double x, double y)
+static double menu_media_glyph_distance(unsigned icon, double x, double y)
 {
    double a, b;
    double u = fabs(x);
@@ -1465,8 +1465,26 @@ double menu_media_icon_distance(unsigned icon, double x, double y)
    }
 }
 
+/* Keep transport state and labels tied to the action. Only the mask
+ * changes, including the cutout on solid discs and rounded tiles. */
+double menu_media_icon_distance(unsigned icon, double x, double y)
+{
+   unsigned style = icon / MEDIA_ICON_BASE_COUNT;
+   double glyph, edge;
+   if (!style)
+      return menu_media_glyph_distance(icon, x, y);
+   glyph = menu_media_glyph_distance(icon % MEDIA_ICON_BASE_COUNT,
+         x * 1.5, y * 1.5) / 1.5;
+   edge = style == 3 ? menu_media_box(x, y, 42, 42, 12)
+                     : sqrt(x*x + y*y) - 44;
+   if (style == 1)
+      return MIN(glyph, fabs(edge + 3) - 3);
+   return MAX(edge, -glyph);
+}
+
 static bool menu_media_icon_mirrors_x(unsigned icon)
 {
+   icon %= MEDIA_ICON_BASE_COUNT;
    return icon == MEDIA_ICON_PAUSE || icon == MEDIA_ICON_STOP
          || icon == MEDIA_ICON_SHADER || icon == MEDIA_ICON_SPREAD;
 }
@@ -1478,7 +1496,7 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 {
    unsigned x, y;
    /* The slider positions differ above and below the centre. */
-   bool mirror_y = icon != MEDIA_ICON_SETTINGS;
+   bool mirror_y = icon % MEDIA_ICON_BASE_COUNT != MEDIA_ICON_SETTINGS;
    bool mirror_x = menu_media_icon_mirrors_x(icon);
    unsigned limit = mirror_y ? (size + 1) / 2 : size;
    unsigned cols = mirror_x ? (size + 1) / 2 : size;
@@ -1546,7 +1564,7 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { side = 192 };
+   enum { max_side = 192 };
    /* Transparent margins on the 96-unit grid, allowing for antialiasing.
     * An unlisted trailing icon gets zero inset and renders in full. */
    static const uint8_t inset[MEDIA_ICON_COUNT][2] = {
@@ -1555,17 +1573,18 @@ void menu_media_icons_init(menu_media_controls_t *media)
       {6, 5}, {5, 15}, {5, 5}, {6, 15}  /* audio, captions, shader, spread */
    };
    enum texture_filter_type filter = gfx_display_texture_filter();
-   uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
+   uint32_t *pixels = (uint32_t*)malloc(max_side * max_side * sizeof(*pixels));
    unsigned i, x, y;
    if (!pixels)
       return;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      /* Only the sliders have different upper and lower halves. */
+      /* Smaller decorated masks keep the additional texture budget bounded. */
+      unsigned side = i < MEDIA_ICON_BASE_COUNT ? max_side : 96;
       unsigned pad_x = inset[i][0] * (side / 96);
       unsigned pad_y = inset[i][1] * (side / 96);
-      unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
+      unsigned rows = i % MEDIA_ICON_BASE_COUNT == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
       bool mirror = menu_media_icon_mirrors_x(i);
       unsigned cols = mirror ? side / 2 : side - pad_x;
       img.width = img.height = side;
@@ -1619,7 +1638,8 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
    uintptr_t texture;
    float tint[16];
    unsigned i;
-   if (icon == MEDIA_ICON_COUNT || !(texture = GFX_SURFACE_HANDLE(media->icons[icon])))
+   unsigned mask = icon + MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index))*MEDIA_ICON_BASE_COUNT;
+   if (icon == MEDIA_ICON_COUNT || !(texture = GFX_SURFACE_HANDLE(media->icons[mask])))
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
@@ -1952,7 +1972,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          snprintf(jump, sizeof(jump), "%c%u", action == MEDIA_SLOT_BACK ? '-' : '+', seconds);
          caption_text = jump;
       }
-      if (draw_button)
+      if (draw_button && !(GFX_MEDIA_STYLE(view->layout, i) & 0xf000))
       {
          /* On pictures the first button is Shaders, never Play/Pause. */
          if (draw_button(driver, display, userdata, dims, button,

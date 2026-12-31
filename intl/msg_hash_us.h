@@ -29972,6 +29972,22 @@ MSG_HASH(
    "Snap to Grid"
    )
 MSG_HASH(
+   MSG_MEDIA_LAYOUT_ICON_STYLE,
+   "Icon Style"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ICON_RING,
+   "Ring"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ICON_DISC,
+   "Disc"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ICON_TILE,
+   "Rounded Tile"
+   )
+MSG_HASH(
    MSG_MEDIA_LAYOUT_BUTTON_COLOR,
    "Button Color"
    )

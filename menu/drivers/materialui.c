@@ -15591,6 +15591,7 @@ static void materialui_free(void *data)
    materialui_popup_close(mui);
    menu_media_controls_cancel(&mui->media);
    menu_media_controls_free_extras(&mui->media);
+   menu_media_icons_free(&mui->media);
    materialui_release_previous_picture(mui);
    gfx_thumbnail_reset(mui->browser_thumbnail);
    materialui_free_textures(mui);
@@ -15660,6 +15661,7 @@ static void materialui_context_destroy(void *data)
    materialui_reset_media_context(mui);
    mui->context_generation++;
    menu_button_textures_free();
+   menu_media_icons_free(&mui->media);
    materialui_release_previous_picture(mui);
    gfx_thumbnail_reset(mui->browser_thumbnail);
 
@@ -16524,6 +16526,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
    if (!mui)
       return;
    menu_button_textures_init();
+   menu_media_icons_init(&mui->media);
    work.mui         = mui;
    work.is_threaded = is_threaded;
    work.icon_scratch = NULL;

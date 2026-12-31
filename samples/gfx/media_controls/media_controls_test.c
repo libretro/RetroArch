@@ -772,7 +772,7 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
    if (image && image->pixels)
    {
       unsigned i, partial = 0, solid = 0;
-      CHECK(image->width == 192 && image->height == 192);
+      CHECK(image->width == (icon_attempts < MEDIA_ICON_BASE_COUNT ? 192 : 96) && image->height == image->width);
       for (i = 0; i < image->width * image->height; i++)
       {
          unsigned alpha = image->pixels[i] >> 24;
@@ -782,7 +782,7 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
          else if (alpha)
             partial++;
       }
-      CHECK(partial && solid && solid < image->width * image->height / 2);
+      CHECK(partial && solid && solid < image->width * image->height * (icon_attempts < MEDIA_ICON_BASE_COUNT ? 2 : 3) / 4);
    }
    icon_attempts++;
    return false;
@@ -3924,11 +3924,22 @@ static void edit_extra_controls(void)
    CHECK(media_demo.layout.button_style[index] == 0x3a20);
    CHECK(media_demo.layout.buttons[index].w == media_demo.layout.buttons[index].h);
    CHECK(media_demo.layout.button_style[0] == 0x321);
+   /* Move from Shape to Icon Style and cycle to Disc without losing Circle. */
+   edit_pointer(420, first+48, true);
+   edit_pointer(0, 0, false);
+   CHECK(MEDIA_EDIT_PROP(retro_atomic_load_acquire_int(&media_edit_view)) == MP_ICON);
+   edit_pointer(420, first+80, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0x7a20);
+   edit_pointer(420, first+80, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.button_style[index] == 0xba20);
+   CHECK(media_demo.layout.button_style[0] == 0x321);
    edit_pointer(610, 15, true);
-   CHECK(test_settings.uints.media_control_appearance[last] == 0x3001);
+   CHECK(test_settings.uints.media_control_appearance[last] == 0xb001);
    menu_media_placement_open(NULL, NULL, 0, 0, 0);
    edit_pointer(0, 0, false);
-   CHECK(media_demo.layout.button_style[index] == 0x3a20);
+   CHECK(media_demo.layout.button_style[index] == 0xba20);
    button = media_demo.layout.buttons[index];
    media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
          VIDEO_POS_PACK(button.x+2,button.y+2), retro_atomic_load_acquire_int(&widget_anchor),
@@ -3941,7 +3952,7 @@ static void edit_extra_controls(void)
    edit_pointer(0, 0, false);
    CHECK(media_edit_spare() == last && !retro_atomic_load_acquire_int(&media_element(last)->appearance));
    edit_pointer(10, 15, true);
-   CHECK(test_settings.uints.media_control_appearance[last] == 0x3001);
+   CHECK(test_settings.uints.media_control_appearance[last] == 0xb001);
    memset(&test_settings, 0, sizeof(test_settings));
 }
 
