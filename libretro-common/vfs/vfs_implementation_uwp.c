@@ -50,6 +50,9 @@
 #ifdef HAVE_SMBCLIENT
 #include "vfs_implementation_smb.h"
 #endif
+#ifdef HAVE_NFSCLIENT
+#include "vfs_implementation_nfs.h"
+#endif
 
 #define RFILE_HINT_UNBUFFERED (1 << 8)
 
@@ -109,6 +112,9 @@ struct libretro_vfs_implementation_dir
 #ifdef HAVE_SMBCLIENT
     smb_dir_handle* smb_handle;
 #endif
+#ifdef HAVE_NFSCLIENT
+    nfs_dir_handle* nfs_handle;
+#endif
     WIN32_FIND_DATAW entry;
     /* A UTF-16 filename needs at most three UTF-8 bytes per code unit. */
     char name_utf8[3 * (MAX_PATH - 1) + 1];
@@ -125,12 +131,35 @@ static bool uwp_path_is_smb(const char *path)
 {
    return path && !strncmp(path, "smb://", 6);
 }
+#endif
 
-/* Creates the directory @dir and those missing above it. @dir is cut
- * and restored on the way. A share that does not answer is asked once. */
-static bool uwp_smb_make_dirs(char *dir)
+#ifdef HAVE_NFSCLIENT
+static bool uwp_path_is_nfs(const char *path)
 {
-   int there = retro_vfs_presence_smb(dir);
+   return path && !strncmp(path, "nfs://", 6) && path[6];
+}
+#endif
+
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+static bool uwp_path_is_share(const char *path)
+{
+#ifdef HAVE_SMBCLIENT
+   if (uwp_path_is_smb(path))
+      return true;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+      return true;
+#endif
+   return false;
+}
+
+/* Creates the directory @dir of a share and those missing above it.
+ * @dir is cut and restored on the way. A share that does not answer is
+ * asked once. */
+static bool uwp_share_make_dirs(char *dir)
+{
+   int there = retro_vfs_presence_impl(dir);
    if (!there)
    {
       char *sep = find_last_slash(dir);
@@ -139,9 +168,9 @@ static bool uwp_smb_make_dirs(char *dir)
          char saved = *sep;
          bool ok;
          *sep = '\0';
-         ok   = uwp_smb_make_dirs(dir);
+         ok   = uwp_share_make_dirs(dir);
          *sep = saved;
-         if (ok && retro_vfs_mkdir_smb(dir) != -1)
+         if (ok && retro_vfs_mkdir_impl(dir) != -1)
             return true;
       }
    }
@@ -252,6 +281,10 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file* stream)
     if (stream->scheme == VFS_SCHEME_SMB)
         ret = retro_vfs_file_close_smb(stream);
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+        ret = retro_vfs_file_close_nfs(stream);
+#endif
 
     if (stream->fp && fclose(stream->fp) != 0)
         ret = -1;
@@ -274,6 +307,10 @@ int retro_vfs_file_error_impl(libretro_vfs_implementation_file* stream)
 #ifdef HAVE_SMBCLIENT
     if (stream->scheme == VFS_SCHEME_SMB)
         return retro_vfs_file_error_smb(stream);
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+        return retro_vfs_file_error_nfs(stream);
 #endif
 
     return ferror(stream->fp);
@@ -304,6 +341,10 @@ int64_t retro_vfs_file_tell_impl(libretro_vfs_implementation_file* stream)
         if (stream->scheme == VFS_SCHEME_SMB)
            return retro_vfs_file_tell_smb(stream);
 #endif
+#ifdef HAVE_NFSCLIENT
+        if (stream->scheme == VFS_SCHEME_NFS)
+           return retro_vfs_file_tell_nfs(stream);
+#endif
         return _ftelli64(stream->fp);
     }
     return lseek(stream->fd, 0, SEEK_CUR);
@@ -322,6 +363,10 @@ int64_t retro_vfs_file_seek_internal(
         if (stream->scheme == VFS_SCHEME_SMB)
             return retro_vfs_file_seek_smb(stream, offset, whence);
 #endif
+#ifdef HAVE_NFSCLIENT
+        if (stream->scheme == VFS_SCHEME_NFS)
+            return retro_vfs_file_seek_nfs(stream, offset, whence);
+#endif
         return _fseeki64(stream->fp, offset, whence);
     }
     return lseek(stream->fd, (off_t)offset, whence) == -1 ? -1 : 0;
@@ -337,14 +382,18 @@ int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
       uint64_t len, const uint8_t **ptr)
 {
    /* Local files are never mapped here (see
-    * retro_vfs_file_get_mapped_ptr_impl), so only an smb:// stream's
-    * read-ahead window can be lent; anything else answers -1 and the
-    * caller reads. */
+    * retro_vfs_file_get_mapped_ptr_impl), so only a share's read-ahead
+    * window can be lent; anything else answers -1 and the caller
+    * reads. */
    if (!stream || !ptr)
       return -1;
 #ifdef HAVE_SMBCLIENT
    if (stream->scheme == VFS_SCHEME_SMB)
       return retro_vfs_file_view_smb(stream, len, ptr);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (stream->scheme == VFS_SCHEME_NFS)
+      return retro_vfs_file_view_nfs(stream, len, ptr);
 #endif
    return -1;
 }
@@ -358,6 +407,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file* stream,
 #ifdef HAVE_SMBCLIENT
     if (stream->scheme == VFS_SCHEME_SMB)
         return retro_vfs_file_read_smb(stream, s, len);
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+        return retro_vfs_file_read_nfs(stream, s, len);
 #endif
 
     if ((!stream->fp && stream->fh == INVALID_HANDLE_VALUE) || !s)
@@ -382,14 +435,20 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file* stream, cons
         return -1;
 
 #ifdef HAVE_SMBCLIENT
-    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0 &&
-        stream->scheme == VFS_SCHEME_SMB)
+    if (stream->scheme == VFS_SCHEME_SMB)
     {
-        int64_t pos = 0;
-        ssize_t ret = -1;
-
-        pos = retro_vfs_file_tell_smb(stream);
-        ret = retro_vfs_file_write_smb(stream, s, len);
+        int64_t pos = retro_vfs_file_tell_smb(stream);
+        int64_t ret = retro_vfs_file_write_smb(stream, s, len);
+        if (ret != -1 && pos + ret > stream->size)
+            stream->size = pos + ret;
+        return ret;
+    }
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+    {
+        int64_t pos = retro_vfs_file_tell_nfs(stream);
+        int64_t ret = retro_vfs_file_write_nfs(stream, s, len);
         if (ret != -1 && pos + ret > stream->size)
             stream->size = pos + ret;
         return ret;
@@ -468,6 +527,10 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
     if (stream->scheme == VFS_SCHEME_SMB)
         return 0;
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+        return 0;
+#endif
     if (stream->fp && fflush(stream->fp) == 0)
        return 0;
     return -1;
@@ -494,6 +557,10 @@ int retro_vfs_file_remove_impl(const char *path)
    if (uwp_path_is_smb(path))
       return retro_vfs_file_remove_smb(path);
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+      return retro_vfs_file_remove_nfs(path);
+#endif
    return uwp_vfs_file_remove(path) == ERROR_SUCCESS ? 0 : -1;
 }
 
@@ -501,6 +568,10 @@ bool retro_vfs_file_remove_if_exists_impl(const char *path)
 {
 #ifdef HAVE_SMBCLIENT
    if (uwp_path_is_smb(path))
+      return false;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
       return false;
 #endif
    {
@@ -554,6 +625,9 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     stream->smb_fh    = 0;
     stream->smb_ctx   = 0;
 #endif
+#ifdef HAVE_NFSCLIENT
+    stream->nfs_fh    = 0;
+#endif
 
 #ifdef VFS_FRONTEND
    if (     path
@@ -571,17 +645,12 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
 #endif
 
 #ifdef HAVE_SMBCLIENT
-   if (     path
-         && path[0] == 's'
-         && path[1] == 'm'
-         && path[2] == 'b'
-         && path[3] == ':'
-         && path[4] == '/'
-         && path[5] == '/'
-         && path[6] != '\0')
-   {
+   if (uwp_path_is_smb(path))
         stream->scheme    = VFS_SCHEME_SMB;
-   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+        stream->scheme    = VFS_SCHEME_NFS;
 #endif
 
     /* The path is converted behind the room its prefix takes, so the
@@ -672,11 +741,19 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
            ? OPEN_ALWAYS
            : CREATE_ALWAYS;
 
-#ifdef HAVE_SMBCLIENT
-    if (stream->scheme == VFS_SCHEME_SMB)
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+    if (stream->scheme != VFS_SCHEME_NONE)
     {
-        if (!retro_vfs_file_open_smb(stream, path, mode, hints))
+#ifdef HAVE_SMBCLIENT
+        if (     stream->scheme == VFS_SCHEME_SMB
+              && !retro_vfs_file_open_smb(stream, path, mode, hints))
             goto error;
+#endif
+#ifdef HAVE_NFSCLIENT
+        if (     stream->scheme == VFS_SCHEME_NFS
+              && !retro_vfs_file_open_nfs(stream, path, mode, hints))
+            goto error;
+#endif
 
         /* A truncating open leaves nothing to measure */
         if (     mode != RETRO_VFS_FILE_ACCESS_WRITE
@@ -806,6 +883,10 @@ int retro_vfs_mkdir_impl(const char* dir)
     if (uwp_path_is_smb(dir))
         return retro_vfs_mkdir_smb(dir);
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (uwp_path_is_nfs(dir))
+        return retro_vfs_mkdir_nfs(dir);
+#endif
 
     if (!(wide = uwp_wide_path(dir, local, true)))
         return -1;
@@ -826,6 +907,10 @@ int retro_vfs_rmdir_impl(const char *dir)
 #ifdef HAVE_SMBCLIENT
    if (uwp_path_is_smb(dir))
       return retro_vfs_rmdir_smb(dir);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(dir))
+      return retro_vfs_rmdir_nfs(dir);
 #endif
 
    if (!(wide = uwp_wide_path(dir, local, true)))
@@ -1007,6 +1092,10 @@ int retro_vfs_file_rename_impl(const char* old_path, const char* new_path)
 #ifdef HAVE_SMBCLIENT
     if (uwp_path_is_smb(old_path) || uwp_path_is_smb(new_path))
         return retro_vfs_file_rename_smb(old_path, new_path);
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (uwp_path_is_nfs(old_path) || uwp_path_is_nfs(new_path))
+        return retro_vfs_file_rename_nfs(old_path, new_path);
 #endif
 
     if (!(old_wide = uwp_wide_path(old_path, old_local, true)))
@@ -1238,6 +1327,10 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    if (uwp_path_is_smb(path))
       return retro_vfs_stat_smb(path, size, NULL);
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+      return retro_vfs_stat_nfs(path, size, NULL);
+#endif
 
    if (!(wide = uwp_wide_path(path, local, true)))
       return 0;
@@ -1273,6 +1366,10 @@ bool retro_vfs_quiet_impl(const char *path, int waits)
    if (uwp_path_is_smb(path))
       return retro_vfs_quiet_smb(waits);
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+      return retro_vfs_quiet_nfs(path, waits);
+#endif
    (void)path;
    (void)waits;
    return false;
@@ -1280,10 +1377,14 @@ bool retro_vfs_quiet_impl(const char *path, int waits)
 
 int retro_vfs_presence_impl(const char *path)
 {
-#ifdef HAVE_SMBCLIENT
    /* An unreachable share is not a missing file */
+#ifdef HAVE_SMBCLIENT
    if (uwp_path_is_smb(path))
       return retro_vfs_presence_smb(path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (uwp_path_is_nfs(path))
+      return retro_vfs_presence_nfs(path);
 #endif
    return (retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID) ? 1 : 0;
 }
@@ -1354,12 +1455,22 @@ int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
     if (!mtime)
         return -1;
 
+    /* Left as it is when the server reports no time */
 #ifdef HAVE_SMBCLIENT
     if (uwp_path_is_smb(path))
     {
-        /* Left as it is when the server reports no time */
         int64_t t = 0;
         if (!retro_vfs_stat_smb(path, NULL, &t) || !t)
+            return -1;
+        *mtime = t;
+        return 0;
+    }
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (uwp_path_is_nfs(path))
+    {
+        int64_t t = 0;
+        if (!retro_vfs_stat_nfs(path, NULL, &t) || !t)
             return -1;
         *mtime = t;
         return 0;
@@ -1455,8 +1566,8 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
                 return NULL;
         }
     }
-#ifdef HAVE_SMBCLIENT
-    else if (uwp_path_is_smb(dst))
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+    else if (uwp_path_is_share(dst))
     {
         char *dir = strdup(dst);
         char *sep = dir ? find_last_slash(dir) : NULL;
@@ -1464,7 +1575,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
         if (sep)
         {
             *sep  = '\0';
-            ok    = uwp_smb_make_dirs(dir);
+            ok    = uwp_share_make_dirs(dir);
         }
         free(dir);
         if (!ok)
@@ -1629,14 +1740,28 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     rdir->next       = false;
     rdir->read_error = false;
     rdir->name_valid = false;
+#ifdef HAVE_NFSCLIENT
+    rdir->nfs_handle = NULL;
+#endif
 #ifdef HAVE_SMBCLIENT
     rdir->smb_handle = NULL;
     rdir->smb_is_dir = false;
 
-    if (name[0]=='s' && name[1]=='m' && name[2]=='b' &&
-        name[3]==':' && name[4]=='/' && name[5]=='/' && name[6] != '\0')
+    if (uwp_path_is_smb(name))
     {
         if (!(rdir->smb_handle = retro_vfs_opendir_smb(name, include_hidden)))
+        {
+            free(rdir->orig_path);
+            free(rdir);
+            return NULL;
+        }
+        return rdir;
+    }
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (uwp_path_is_nfs(name))
+    {
+        if (!(rdir->nfs_handle = retro_vfs_opendir_nfs(name, include_hidden)))
         {
             free(rdir->orig_path);
             free(rdir);
@@ -1705,13 +1830,17 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
         }
 
         rdir->smb_is_dir = (de->type == RETRO_SMB_DIRENT_DIR);
-       return true;
+        return true;
     }
-    /* If we opened an SMB path but failed, do not fall through to native readdir */
-    if (rdir->orig_path &&
-        rdir->orig_path[0] == 's' && rdir->orig_path[1] == 'm' && rdir->orig_path[2] == 'b' &&
-        rdir->orig_path[3] == ':' && rdir->orig_path[4] == '/' && rdir->orig_path[5] == '/')
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (rdir && rdir->nfs_handle)
+    {
+        if (retro_vfs_readdir_nfs(rdir->nfs_handle))
+            return true;
+        rdir->read_error = rdir->nfs_handle->error;
         return false;
+    }
 #endif
 
     rdir->name_valid = false;
@@ -1743,6 +1872,10 @@ const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir
        return rdir->smb_handle->entry_valid
           ? rdir->smb_handle->ent.name : NULL;
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (rdir->nfs_handle)
+       return rdir->nfs_handle->ent.name;
+#endif
     /* Converted once an entry, however often it is asked for */
     if (!rdir->name_valid)
     {
@@ -1760,6 +1893,10 @@ bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir* rdir)
     if (rdir && rdir->smb_handle)
        return rdir->smb_is_dir;
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (rdir && rdir->nfs_handle)
+       return rdir->nfs_handle->ent.type == RETRO_NFS_DIRENT_DIR;
+#endif
     return (rdir->entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
@@ -1769,6 +1906,10 @@ bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *rdir)
       return false;
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
+      return false;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
       return false;
 #endif
    return UWP_FIND_DATA_IS_LINK(&rdir->entry);
@@ -1817,6 +1958,11 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,
     if (rdir->smb_handle)
        return retro_vfs_dirent_stat_smb(rdir->smb_handle, size, mtime);
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (rdir->nfs_handle)
+       return retro_vfs_dirent_stat_nfs(rdir->nfs_handle, rdir->orig_path,
+             size, mtime);
+#endif
     /* All of it is already in the find data: no I/O. */
     if (size)
         *size = (int64_t)(((uint64_t)rdir->entry.nFileSizeHigh << 32)
@@ -1840,6 +1986,13 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir* rdir)
     {
         retro_vfs_closedir_smb(rdir->smb_handle);
         rdir->smb_handle = NULL;
+    }
+#endif
+#ifdef HAVE_NFSCLIENT
+    if (rdir->nfs_handle)
+    {
+        retro_vfs_closedir_nfs(rdir->nfs_handle);
+        rdir->nfs_handle = NULL;
     }
 #endif
 

@@ -474,19 +474,19 @@ $(TARGET_TEST31): vfs_readdir_error_test_ps2.o \
 		$(LIBRETRO_COMM_DIR)/lists/string_list.o)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-# vfs_uwp_smb_test compiles vfs_implementation_uwp.c into itself, on
-# desktop calls standing in for the app container's and an SMB client
+# vfs_uwp_test compiles vfs_implementation_uwp.c into itself, on
+# desktop calls standing in for the app container's and SMB and NFS clients
 # of its own. Windows only: from Linux, CC=x86_64-w64-mingw32-gcc.
-vfs_uwp_smb_test: vfs_uwp_smb_test.c uwp_sim/fileapifromapp.h \
+vfs_uwp_test: vfs_uwp_test.c uwp_sim/fileapifromapp.h \
 		$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation_uwp.c \
 		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
 	$(CC) $(CFLAGS) -std=gnu89 -Wdeclaration-after-statement -Werror \
 		-Wno-long-long -Wno-overlength-strings -Wno-unknown-pragmas \
-		-D__WINRT__ -DHAVE_SMBCLIENT -DHAVE_RETROSMB -Iuwp_sim -o $@ \
+		-D__WINRT__ -DHAVE_SMBCLIENT -DHAVE_RETROSMB -DHAVE_NFSCLIENT -Iuwp_sim -o $@ \
 		$(filter-out %.h %_uwp.c,$^) $(LDFLAGS) -ladvapi32
 
 clean:
-	rm -f vfs_eintr_test vfs_uwp_smb_test
+	rm -f vfs_eintr_test vfs_uwp_test
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) \
 		$(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) \
