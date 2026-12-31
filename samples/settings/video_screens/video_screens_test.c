@@ -16648,11 +16648,14 @@ static const unsigned layout_menu_listed[VIDEO_SCREEN_LAYOUT_LAST] = {
    0x19u, 0x19u, 0x11u, 0x17u, 0x17u, 0x01u };
 
 /* @list has the rows of the bits @listed directly under Screen Layout,
- * each once, and none of the others; Next Layout Includes ends them */
-static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
+ * each once, and none of the others; Rotation follows iff @rot; Next
+ * Layout Includes ends them */
+static bool layout_menu_lists_rot(const menu_rows_t *list, unsigned listed,
+      bool rot)
 {
    size_t i;
    unsigned r;
+   unsigned rot_count = 0;
    size_t next = window_menu_index(list, "video_screen_layout") + 1;
    for (r = 0; r < ARRAY_SIZE(layout_menu_rows); r++)
    {
@@ -16665,8 +16668,21 @@ static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
       if (count && window_menu_index(list, layout_menu_rows[r]) != next++)
          return false;
    }
+   for (i = 0; i < list->size; i++)
+      if (string_is_equal(list->list[i].label, "video_screen_rotation"))
+         rot_count++;
+   if (rot_count != (rot ? 1u : 0u))
+      return false;
+   if (rot && window_menu_index(list, "video_screen_rotation") != next++)
+      return false;
    return window_menu_index(list, "video_layout_next_settings") == next
       && window_menu_index(list, "video_split_screens") == next + 1;
+}
+
+static bool layout_menu_lists(const menu_rows_t *list, unsigned listed)
+{
+   return layout_menu_lists_rot(list, listed,
+         video_driver_views_has_rotation());
 }
 
 /* Whether the last list built was the one shown, its rows changed in
@@ -16742,7 +16758,7 @@ static void test_layout_rows(void)
       memset(&list, 0, sizeof(list));
       menu_displaylist_build_list(&list, settings,
             DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
-      CHECK(layout_menu_lists(&list, 0x1fu));
+      CHECK(layout_menu_lists_rot(&list, 0x1fu, true));
       menu_rows_deinitialize(&list);
    }
    settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_VERTICAL;
@@ -17093,13 +17109,14 @@ static void test_layout_rows_reset(void)
    {
       const char *name;
       unsigned pref;
-   } rows[VIDEO_LAYOUT_PREF_COUNT - 1] = {
+   } rows[VIDEO_LAYOUT_PREF_COUNT] = {
       { "video_screen_layout", VIDEO_LAYOUT_PREF_LAYOUT },
       { "video_screen_swap", VIDEO_LAYOUT_PREF_SWAP },
       { "video_screen_ratio", VIDEO_LAYOUT_PREF_RATIO },
       { "video_screen_small_position", VIDEO_LAYOUT_PREF_SMALL_POSITION },
       { "video_screen_small_size", VIDEO_LAYOUT_PREF_SMALL_SIZE },
-      { "video_screen_gap", VIDEO_LAYOUT_PREF_GAP }
+      { "video_screen_gap", VIDEO_LAYOUT_PREF_GAP },
+      { "video_screen_rotation", VIDEO_LAYOUT_PREF_ROTATION }
    };
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
@@ -17109,8 +17126,7 @@ static void test_layout_rows_reset(void)
    settings_t *settings        = config_get_ptr();
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    const unsigned menu_all     =
-      (VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1)
-      & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
    unsigned left               = menu_all;
    unsigned hinted             = 0;
    unsigned i, l;
@@ -17122,6 +17138,7 @@ static void test_layout_rows_reset(void)
       VIDEO_SMALL_POSITION_LEFT_TOP;
    settings->uints.video_screen_small_size     = 70;
    settings->uints.video_screen_gap            = 4;
+   settings->uints.video_screen_rotation       = 2;
    video_driver_screen_layout_get(NULL, &global);
    own.layout         = VIDEO_SCREEN_LAYOUT_SINGLE;
    own.swap           = false;
@@ -17129,7 +17146,7 @@ static void test_layout_rows_reset(void)
    own.small_position = VIDEO_SMALL_POSITION_LEFT;
    own.small_size     = 80;
    own.gap            = 8;
-   own.rotation       = 0;
+   own.rotation       = 1;
    video_driver_screen_layout_set(NULL, left, &own);
    CHECK(prefs->layouts.set == left);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
@@ -17142,6 +17159,7 @@ static void test_layout_rows_reset(void)
    video_driver_screen_layout_get(NULL, &now);
    CHECK(screens_layout_is(&now, &global));
    /* Hybrid lists every row but Small Screen Size, Vertical that one too */
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    for (l = VIDEO_SCREEN_LAYOUT_VERTICAL; l <= VIDEO_SCREEN_LAYOUT_HYBRID;
          l += VIDEO_SCREEN_LAYOUT_HYBRID)
    {
@@ -17159,6 +17177,7 @@ static void test_layout_rows_reset(void)
       }
       hdr_menu_close();
    }
+   video_driver_views_publish_caps(0);
    CHECK(hinted == menu_all);
    settings->uints.video_split_screens = 2;
    CHECK(menu_setting_reset_to_default(
@@ -17180,6 +17199,7 @@ static void test_layout_rows_reset(void)
    CHECK(!now.swap && now.ratio == VIDEO_SCREEN_RATIO_DEFAULT && !now.gap);
    CHECK(now.small_position == VIDEO_SMALL_POSITION_RIGHT);
    CHECK(now.small_size == VIDEO_SMALL_SIZE_MAX);
+   CHECK(!now.rotation);
    screens_test_core_done();
    load_fixture("");
 }
@@ -22168,7 +22188,7 @@ static void test_layout_game_start(void)
    static const char *const rows[VIDEO_LAYOUT_PREF_COUNT] = {
       "video_screen_layout", "video_screen_swap", "video_screen_ratio",
       "video_screen_gap", "video_screen_small_position",
-      "video_screen_small_size", NULL };
+      "video_screen_small_size", "video_screen_rotation" };
    const unsigned all          = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    settings_t *settings        = config_get_ptr();
@@ -22186,18 +22206,19 @@ static void test_layout_game_start(void)
       settings->uints.video_screen_gap            = 6;
       settings->uints.video_screen_small_position = VIDEO_SMALL_POSITION_ABOVE;
       settings->uints.video_screen_small_size     = 75;
+      settings->uints.video_screen_rotation       = 2;
       memset(&global, 0, sizeof(global));
       global.layout         = VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
       global.ratio          = 3.0f;
       global.gap            = 6;
       global.small_position = VIDEO_SMALL_POSITION_ABOVE;
       global.small_size     = 75;
+      global.rotation       = 2;
       layout_game_run(layout_game_a);
       if (!c)
       {
          CHECK(video_driver_game_layouts_save());
          screens_layout_values(&values);
-         values.rotation = 0;
          video_driver_screen_layout_set(NULL, all, &values);
       }
       CHECK(prefs->game.set == bits);
@@ -22809,7 +22830,7 @@ static void test_layout_display_rows(void)
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, config_get_ptr(),
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
-   CHECK(layout_menu_lists(&list, 0x1fu));
+   CHECK(layout_menu_lists_rot(&list, 0x1fu, true));
    menu_rows_deinitialize(&list);
    layout_display_set("Screen-2", VIDEO_SCREEN_LAYOUT_SINGLE);
    layout_display_iterate();
@@ -22898,9 +22919,11 @@ static bool layout_display_page(unsigned layout, bool own)
       "video_layout_display_layout", "video_layout_display_ratio",
       "video_layout_display_small_position",
       "video_layout_display_small_size", "video_layout_display_gap",
-      "video_layout_display_clear" };
+      "video_layout_display_rotation", "video_layout_display_clear" };
+   bool has_rot    = video_driver_views_has_rotation();
    /* Swap Screens' bit is Screen Layout's here: always listed */
-   unsigned listed = layout_menu_listed[layout] | (own ? 0x20u : 0);
+   unsigned listed = layout_menu_listed[layout]
+      | (has_rot ? 0x20u : 0) | (own ? 0x40u : 0);
    size_t next     = 0;
    unsigned r;
    for (r = 0; r < ARRAY_SIZE(rows); r++)
@@ -24849,6 +24872,432 @@ static void test_layout_rot_unseen(void)
    layout_placed_end();
 }
 
+static void test_layout_rot_menu_visibility(void)
+{
+   const uint32_t refresh = MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                          | MENU_ST_FLAG_PREVENT_POPULATE;
+   const enum msg_hash_enums *comp_rows;
+   size_t comp_count = 0;
+   size_t i;
+   bool found_comp = false;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   menu_rows_t list;
+   unsigned l;
+
+   layout_display_begin();
+   video_driver_publish_window_displays(NULL, 0);
+   layout_display_frame();
+
+   /* Companion row list always includes Rotation right after Gap */
+   comp_rows = companion_displays_rows(COMPANION_DISPLAYS_LAYOUT, &comp_count);
+   for (i = 0; i < comp_count; i++)
+      if (comp_rows[i] == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION)
+      {
+         found_comp = i > 0
+            && comp_rows[i - 1] == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP;
+         break;
+      }
+   CHECK(found_comp);
+
+   /* Without cap: hidden on Game Screens and display page, kept in include_everything */
+   video_driver_views_publish_caps(0);
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      layout_display_set(NULL, l);
+      screen_menu_list(&list);
+      CHECK(layout_menu_lists_rot(&list, layout_menu_listed[l], false));
+      menu_rows_deinitialize(&list);
+      memset(&list, 0, sizeof(list));
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+      CHECK(layout_menu_lists_rot(&list, 0x1fu, true));
+      menu_rows_deinitialize(&list);
+   }
+
+   /* With cap: right after Gap (and Swap on SINGLE) on every layout */
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   for (l = 0; l < VIDEO_SCREEN_LAYOUT_LAST; l++)
+   {
+      layout_display_set(NULL, l);
+      screen_menu_list(&list);
+      CHECK(layout_menu_lists_rot(&list, layout_menu_listed[l], true));
+      menu_rows_deinitialize(&list);
+   }
+
+   /* Game Screens live refresh on cap change */
+   video_driver_views_publish_caps(0);
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_menu_open();
+   menu_st->flags |= MENU_ST_FLAG_ALIVE;
+   CHECK(layout_menu_lists_rot(&window_menu_shown,
+            layout_menu_listed[VIDEO_SCREEN_LAYOUT_SINGLE], false));
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   menu_setting_video_screens_shown();
+   CHECK((menu_st->flags & refresh) == refresh);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(layout_menu_lists_rot(&window_menu_shown,
+            layout_menu_listed[VIDEO_SCREEN_LAYOUT_SINGLE], true));
+   CHECK(window_menu_index(&window_menu_shown, "video_screen_rotation")
+         == window_menu_index(&window_menu_shown, "video_screen_swap") + 1);
+   layout_menu_titled("video_screen_rotation",
+         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_ROTATION);
+
+   /* Display page visibility and live refresh on cap change */
+   layout_display_list(1);
+   layout_display_frame();
+   layout_display_iterate();
+   layout_display_open(2, "DP-2");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_SINGLE, false));
+   CHECK(window_menu_index(&window_menu_shown, "video_layout_display_rotation")
+         == window_menu_index(&window_menu_shown,
+            "video_layout_display_layout") + 1);
+   layout_menu_titled("video_layout_display_rotation",
+         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_ROTATION);
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_iterate();
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   CHECK(window_menu_index(&window_menu_shown, "video_layout_display_rotation")
+         == window_menu_index(&window_menu_shown,
+            "video_layout_display_gap") + 1);
+   video_driver_views_publish_caps(0);
+   menu_setting_video_screens_shown();
+   CHECK((menu_st->flags & refresh) == refresh);
+   window_menu_press(MENU_ACTION_NOOP);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   CHECK(window_menu_index(&window_menu_shown, "video_layout_display_rotation")
+         == window_menu_shown.size);
+   hdr_menu_close();
+
+   /* Opening a display page initially with cap unset omits Rotation */
+   layout_menu_open();
+   layout_display_open(2, "DP-2");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   CHECK(window_menu_index(&window_menu_shown, "video_layout_display_rotation")
+         == window_menu_shown.size);
+   hdr_menu_close();
+   layout_display_end();
+}
+
+static void test_layout_rot_menu_actions(void)
+{
+   static const char *const rot_names[4] = {
+      "Normal", "90 deg", "180 deg", "270 deg" };
+   const unsigned rot = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   const unsigned all = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   video_window_display_t one_display;
+   char keys[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   struct menu_state *menu_st = menu_state_get_ptr();
+   video_layout_values_t defaults, values, expect;
+   char text[64];
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+
+   screens_file_begin("Rot Menu Core", path, sizeof(path));
+   layout_display_begin();
+   strlcpy(video_state_get_ptr()->screen_prefs.library_name,
+         "Rot Menu Core",
+         sizeof(video_state_get_ptr()->screen_prefs.library_name));
+   strlcpy(video_state_get_ptr()->screen_prefs.game_name,
+         "Rot Menu Game",
+         sizeof(video_state_get_ptr()->screen_prefs.game_name));
+   layout_display_list(1);
+   layout_display_frame();
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   screens_layout_values(&defaults);
+   defaults.layout   = VIDEO_SCREEN_LAYOUT_HYBRID;
+   defaults.rotation = 0;
+   video_driver_screen_layout_set(NULL, all, &defaults);
+
+   layout_menu_open();
+   window_menu_ctx.navigation_set = layout_menu_navigation_set;
+   menu_st->flags |= MENU_ST_FLAG_ALIVE;
+   window_menu_go("video_screen_rotation");
+   for (i = 0; i < 4; i++)
+   {
+      layout_display_text("video_screen_rotation", text, sizeof(text));
+      CHECK(string_is_equal(text, rot_names[i]));
+      if (i < 3)
+         window_menu_press(MENU_ACTION_RIGHT);
+   }
+   layout_display_text("video_screen_rotation", text, sizeof(text));
+   CHECK(string_is_equal(text, rot_names[3]));
+   window_menu_press(MENU_ACTION_RIGHT);
+   layout_display_text("video_screen_rotation", text, sizeof(text));
+   CHECK(string_is_equal(text, rot_names[0]));
+   window_menu_press(MENU_ACTION_LEFT);
+   layout_display_text("video_screen_rotation", text, sizeof(text));
+   CHECK(string_is_equal(text, rot_names[3]));
+   window_menu_press(MENU_ACTION_START);
+   layout_display_text("video_screen_rotation", text, sizeof(text));
+   CHECK(string_is_equal(text, rot_names[0]));
+
+   /* R19a: cursor stays on video_screen_rotation when layout shrinks */
+   window_menu_go("video_screen_rotation");
+   layout_menu_navigated = 0;
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(window_menu_on("video_screen_rotation"));
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(window_menu_on("video_screen_rotation"));
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(window_menu_on("video_screen_rotation"));
+
+   /* Display page: first edit copies default + sets rotation */
+   layout_display_open(2, "DP-2");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, false));
+   window_menu_go("video_layout_display_rotation");
+   for (i = 0; i < 4; i++)
+   {
+      layout_display_text("video_layout_display_rotation", text, sizeof(text));
+      CHECK(string_is_equal(text, rot_names[i]));
+      if (i == 0)
+         CHECK(!video_driver_screen_layout_get("DP-2", &values));
+      if (i < 3)
+         window_menu_press(MENU_ACTION_RIGHT);
+   }
+   CHECK(video_driver_screen_layout_get("DP-2", &values));
+   expect = defaults;
+   expect.rotation = 3;
+   CHECK(screens_layout_is(&values, &expect));
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_HYBRID, true));
+   CHECK(window_menu_on("video_layout_display_rotation"));
+
+   /* R19a on display page */
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_SINGLE, true));
+   CHECK(window_menu_on("video_layout_display_rotation"));
+
+   /* Start resets display rotation to default's current value */
+   defaults.rotation = 2;
+   video_driver_screen_layout_set(NULL, rot, &defaults);
+   layout_display_iterate();
+   CHECK(video_driver_screen_layout_get("DP-2", &values)
+         && values.rotation == 3);
+   window_menu_press(MENU_ACTION_START);
+   CHECK(video_driver_screen_layout_get("DP-2", &values)
+         && values.rotation == 2);
+
+   /* Save Layout for This Game copies default and display rotation */
+   defaults.rotation = 1;
+   video_driver_screen_layout_set(NULL, rot, &defaults);
+   values.rotation = 3;
+   video_driver_screen_layout_set("DP-2", rot, &values);
+   CHECK(menu_setting_video_game_layouts(true));
+   CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_IN_USE);
+   video_driver_screen_layout_get(NULL, &values);
+   CHECK(values.rotation == 1);
+   CHECK(video_driver_screen_layout_get("DP-2", &values)
+         && values.rotation == 3);
+   CHECK(menu_setting_video_game_layouts(false));
+
+   /* Use the Default Layout clears rotation too */
+   window_menu_go("video_layout_display_clear");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(!video_driver_screen_layout_get("DP-2", &values));
+   CHECK(values.rotation == 1);
+   hdr_menu_close();
+
+   /* Rotation-only display slot lists display row on a 1-display system */
+   video_driver_screen_layout_clear("DP-1");
+   video_driver_screen_layout_clear("DP-2");
+   window_test_display(&one_display, 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "DP-1");
+   video_driver_publish_window_displays(&one_display, 1);
+   memset(&values, 0, sizeof(values));
+   values.rotation = 2;
+   video_driver_screen_layout_set("DP-1", rot, &values);
+   CHECK(menu_setting_video_layout_displays(&one_display, 1, keys) == 1);
+   layout_display_frame();
+   layout_menu_open();
+   CHECK(layout_display_row(1, "DP-1", "Hybrid"));
+   hdr_menu_close();
+
+   video_driver_views_publish_caps(0);
+   layout_display_end();
+   screens_file_end();
+}
+
+static void test_layout_rot_menu_sublabels(void)
+{
+   static const char rot_ignored[] =
+      "Layout rotation is not used while a headset or local multiplayer is "
+      "running.";
+   static const char rot_idle[] =
+      "Shows while RetroArch or a placed game screen is on this display.";
+   static const char rot_own[] =
+      "Built-in Screen has its own layout. This one is for the other "
+      "displays.";
+   static const char *const names[3] = {
+      "Built-in Screen", "DP Screen", "HDMI Screen" };
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_window_display_t displays[3];
+   char path[PATH_MAX_LENGTH];
+   char text[256];
+   unsigned i;
+#ifdef HAVE_OPENXR
+   unsigned xr_state = VIDEO_XR_HEADSET_PRESENTING | VIDEO_XR_HEADSET_VISIBLE;
+   video_xr_host_t host;
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &xr_state;
+#endif
+
+   layout_placed_begin();
+   screens_file_begin("Rot Sublabel Core", path, sizeof(path));
+   for (i = 0; i < 3; i++)
+      window_test_display(&displays[i], i + 1,
+            VIDEO_WINDOW_CONNECTION_UNKNOWN, i == 0, names[i]);
+   video_driver_publish_window_displays(displays, 3);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   layout_display_frame();
+   layout_menu_open();
+   layout_why_frame();
+
+   /* Active default page: static fallback */
+   CHECK(layout_why_is("video_screen_rotation", NULL,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(false, text, sizeof(text)) == 0);
+
+   /* Hand-edited layout-only slot on main display: default Rotation stays static */
+   screens_file_write(path,
+         "video_layout_display1_name = \"Built-in Screen\"\n"
+         "video_layout_display1_layout = \"4\"\n");
+   screens_layout_load("Rot Sublabel Core");
+   layout_why_frame();
+   CHECK(layout_why_main("Built-in Screen"));
+   CHECK(layout_why_is("video_screen_rotation", NULL,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(false, text, sizeof(text)) == 0);
+
+   /* Hand-edited rotation-only slot on main display: triggers own-layout notice */
+   screens_file_write(path,
+         "video_layout_display1_name = \"Built-in Screen\"\n"
+         "video_layout_display1_rotation = \"1\"\n");
+   screens_layout_load("Rot Sublabel Core");
+   layout_why_frame();
+   CHECK(layout_why_main(NULL));
+   CHECK(layout_why_is("video_screen_rotation", rot_own,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(false, text, sizeof(text)) > 0
+         && string_is_equal(text, rot_own));
+
+   /* Ignored notice wins over rot_key during a local multiplayer session */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_why_frame();
+   CHECK(layout_why_is("video_screen_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(false, text, sizeof(text)) > 0
+         && string_is_equal(text, rot_ignored));
+   video_st->views.num_units = 1;
+   video_st->views.unit[1]   = 0;
+   video_st->views_gen++;
+   layout_why_frame();
+   CHECK(layout_why_is("video_screen_rotation", rot_own,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+#ifdef HAVE_OPENXR
+   video_driver_set_xr_host(&host);
+   layout_why_frame();
+   CHECK(layout_why_is("video_screen_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   video_driver_set_xr_host(NULL);
+   layout_why_frame();
+#endif
+   video_driver_screen_layout_clear("Built-in Screen");
+
+   /* Active display page on placed display (DP Screen): static fallback */
+   layout_display_open(2, "DP Screen");
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", NULL,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(true, text, sizeof(text)) == 0);
+
+   /* Idle / desktop separate-window display (HDMI Screen): idle notice */
+   window_menu_press(MENU_ACTION_CANCEL);
+   layout_display_open(3, "HDMI Screen");
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", rot_idle,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(true, text, sizeof(text)) > 0
+         && string_is_equal(text, rot_idle));
+
+   /* 1 screen only on main: placed display becomes idle */
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_menu_press(MENU_ACTION_CANCEL);
+   layout_display_open(2, "DP Screen");
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", rot_idle,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+
+   /* Local multiplayer session: ignored notice on both default and display page */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   CHECK(menu_setting_video_rotation_unseen(false, text, sizeof(text)) > 0
+         && string_is_equal(text, rot_ignored));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(layout_why_is("video_screen_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   video_st->views.num_units = 1;
+   video_st->views.unit[1]   = 0;
+   video_st->views_gen++;
+   layout_why_frame();
+   CHECK(layout_why_is("video_screen_rotation", NULL,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+
+#ifdef HAVE_OPENXR
+   video_driver_set_xr_host(&host);
+   layout_why_frame();
+   CHECK(layout_why_is("video_screen_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   layout_display_open(1, "Built-in Screen");
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", rot_ignored,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+   video_driver_set_xr_host(NULL);
+   layout_why_frame();
+   CHECK(layout_why_is("video_layout_display_rotation", NULL,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION));
+#endif
+   video_driver_views_publish_caps(0);
+   hdr_menu_close();
+   screens_file_end();
+   layout_placed_end();
+}
+
 /* The rows for a game's own layouts */
 static const char layout_game_save_row[]   = "video_game_layouts_save";
 static const char layout_game_remove_row[] = "video_game_layouts_remove";
@@ -25055,7 +25504,7 @@ static void test_layout_game_rows(void)
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
-   CHECK(layout_menu_lists(&list, 0x1fu));
+   CHECK(layout_menu_lists_rot(&list, 0x1fu, true));
    menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    memset(&terms, 0, sizeof(terms));
@@ -28292,6 +28741,9 @@ int main(int argc, char **argv)
    test_layout_rot_unsupported_driver();
    test_layout_rot_window_isolation();
    test_layout_rot_unseen();
+   test_layout_rot_menu_visibility();
+   test_layout_rot_menu_actions();
+   test_layout_rot_menu_sublabels();
    menu_setting_free(menu_state_get_ptr()->entries.list_settings);
    free(menu_state_get_ptr()->entries.list_settings);
    menu_state_get_ptr()->entries.list_settings = NULL;

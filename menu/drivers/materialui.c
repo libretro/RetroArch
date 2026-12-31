@@ -4775,6 +4775,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE:
       case MENU_ENUM_LABEL_VIDEO_ROTATION:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION:
       case MENU_ENUM_LABEL_SCREEN_ORIENTATION:
          return MUI_TEXTURE_RESTART;
       case MENU_ENUM_LABEL_VIDEO_SOFT_FILTER:

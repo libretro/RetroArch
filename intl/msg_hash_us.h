@@ -8238,6 +8238,14 @@ MSG_HASH(
    "Shows once a display has two game screens."
    )
 MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION_IGNORED,
+   "Layout rotation is not used while a headset or local multiplayer is running."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_ROTATION_IDLE,
+   "Shows while RetroArch or a placed game screen is on this display."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_SAVE,
    "Save Layout for This Game"
    )

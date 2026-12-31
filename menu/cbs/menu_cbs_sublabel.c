@@ -1889,6 +1889,21 @@ static int action_bind_sublabel_video_layout(
 }
 #endif
 
+static int action_bind_sublabel_video_rotation(
+      menu_rows_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   const menu_file_list_cbs_t *cbs =
+      (const menu_file_list_cbs_t *)menu_rows_get_actiondata_at_offset(list, i);
+   if (cbs && menu_setting_video_rotation_unseen(
+            cbs->enum_idx == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION,
+            s, len))
+      return 1;
+   return action_bind_sublabel_from_enum(list, type, i, label, path, s, len);
+}
+
 const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
       const struct core_option *option)
 {
@@ -2779,6 +2794,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_POSITION },
       { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_SIZE },
       { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_GAP },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_ROTATION },
       { MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE, MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_SAVE },
       { MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE, MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_REMOVE },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_CORNER },
@@ -3673,6 +3689,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
                || key == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT)
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_layout);
 #endif
+         if (     key == MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION
+               || key == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION)
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_rotation);
          return 0;
       }
       for (m = 0; m < (unsigned)ARRAY_SIZE(sublabel_func_map); m++)

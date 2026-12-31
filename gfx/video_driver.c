@@ -7733,9 +7733,10 @@ static const char *video_driver_layout_next_display(
 }
 
 #ifdef HAVE_VIDEO_WINDOWS
-const char *video_driver_screen_layout_instead(void)
+static const char *video_driver_screen_pref_instead(unsigned pref,
+      bool single_ok)
 {
-   const unsigned layout          = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   const unsigned bit             = VIDEO_LAYOUT_PREF_BIT(pref);
    video_driver_state_t *video_st = &video_driver_st;
    const video_layout_set_t *set  = video_driver_layouts_stored(video_st);
    const char *main_display       = video_st->layout_main.key;
@@ -7744,19 +7745,31 @@ const char *video_driver_screen_layout_instead(void)
    if (!set || video_st->layout_default_only)
       return "";
    slot = video_driver_layout_slot(set, main_display);
-   if (slot >= 0 && (set->display[slot].set & layout))
+   if (slot >= 0 && (set->display[slot].set & bit))
       return main_display;
-   if (video_driver_layout_window_shows(video_st, 0))
+   if (single_ok
+         ? video_driver_layout_window_roots(video_st, 0) != 0
+         : video_driver_layout_window_shows(video_st, 0))
       return "";
    /* One written since shows with the next frame */
    w = video_driver_layout_window_last(video_st);
    if (w && w->slot >= 0)
    {
       slot = video_driver_layout_slot_now(video_st, w);
-      if (slot >= 0 && (set->display[slot].set & layout))
+      if (slot >= 0 && (set->display[slot].set & bit))
          return w->key;
    }
    return "";
+}
+
+const char *video_driver_screen_layout_instead(void)
+{
+   return video_driver_screen_pref_instead(VIDEO_LAYOUT_PREF_LAYOUT, false);
+}
+
+const char *video_driver_screen_rotation_instead(void)
+{
+   return video_driver_screen_pref_instead(VIDEO_LAYOUT_PREF_ROTATION, true);
 }
 
 bool video_driver_screen_layouts_idle(void)

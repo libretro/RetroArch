@@ -210,6 +210,10 @@ size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
 bool menu_setting_video_layout_draw_value(const rarch_setting_t *setting,
       rarch_setting_t *draw, video_layout_values_t *values);
 
+/* Any thread. Why an edit of Rotation would show nothing now, of the one
+ * on that page or the default's, for its description; 0 when one would. */
+size_t menu_setting_video_rotation_unseen(bool page, char *s, size_t len);
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* " (model WxH)", or what of it is known, for the display @displays
  * lists under @key; nothing for one not listed */

@@ -12808,7 +12808,8 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
       count += menu_displaylist_add_setting(list, settings,
             MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
    if (!display && !include_everything)
-      menu_state_get_ptr()->screen_layout_listed = values.layout;
+      menu_state_get_ptr()->screen_layout_listed = values.layout
+         | (video_driver_views_has_rotation() ? 0x100u : 0);
    if (     include_everything
          || values.layout == VIDEO_SCREEN_LAYOUT_LARGE_SMALL
          || values.layout == VIDEO_SCREEN_LAYOUT_HYBRID)
@@ -12832,6 +12833,11 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
       count += menu_displaylist_add_setting(list, settings, display
             ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP
             : MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, PARSE_ONLY_UINT, false);
+   if (     include_everything
+         || video_driver_views_has_rotation())
+      count += menu_displaylist_add_setting(list, settings, display
+            ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION
+            : MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION, PARSE_ONLY_UINT, false);
    if (display)
    {
       if (own)

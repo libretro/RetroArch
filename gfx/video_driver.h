@@ -3421,6 +3421,9 @@ unsigned video_driver_screen_layout_unseen(const char *display);
  * RetroArch's display, or the one with the most screens. Copy it: the
  * next frame or write of a layout can change it. */
 const char *video_driver_screen_layout_instead(void);
+/* Main thread. The same for Rotation: the key of the display whose own
+ * rotation was used instead, "" when an edit would have shown. */
+const char *video_driver_screen_rotation_instead(void);
 /* Main thread. Whether the core has two screens or more and no display had
  * two to lay out in the last frame, so that no layout showed. */
 bool video_driver_screen_layouts_idle(void);
