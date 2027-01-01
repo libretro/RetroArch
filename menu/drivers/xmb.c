@@ -6880,6 +6880,7 @@ typedef struct
     * VIDEO_SCALE_PACK's layout. */
    unsigned                  video_dims;
    unsigned                  content_height;
+   float                     artwork_inset;
    bool                      shadows_enable;
    bool                      settings_page;
    size_t                    group_begin;
@@ -7056,6 +7057,26 @@ static bool xmb_left_thumbnail_visible(const xmb_handle_t *xmb, gfx_thumbnail_pa
 {
    return xmb_thumbnail_visible(xmb->thumbnails.left.status, xmb->thumbnails_left_status_prev)
       && (xmb->thumbnails.left.http_movie || gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_LEFT));
+}
+
+/* Resolve the panel once for the whole list. A stale thumbnail can
+ * still be available after the selection has left the preview pane. */
+static float xmb_playlist_artwork_inset(const xmb_handle_t *xmb,
+      gfx_thumbnail_path_data_t *path, float width, unsigned scale, bool stacked)
+{
+   float box;
+   if (!(xmb->is_playlist || xmb->is_explore_list)
+         || xmb->is_playlist_information || !xmb->use_ps3_layout
+         || !xmb->show_thumbnails || !xmb->fullscreen_thumbnails_available
+         || (!xmb_right_thumbnail_visible(xmb, path)
+            && !(stacked && xmb_left_thumbnail_visible(xmb, path))))
+      return 0;
+
+   /* The panel is centred in its box with a quarter-icon outer margin
+    * and a half-icon gutter between the artwork and the text. */
+   box = width - xmb->icon_size * 0.25f - xmb->margins_screen_left * xmb->scale_mod[5]
+         - xmb->icon_spacing_horizontal * 5;
+   return box > 0 && scale ? xmb->icon_size * 0.75f + box * (100 + scale) / 200.0f : 0;
 }
 
 XMB_NOINLINE static int xmb_draw_item(
@@ -7278,18 +7299,7 @@ XMB_NOINLINE static int xmb_draw_item(
       if (texture_switch)
          value_x = MIN(value_x, text_right - xmb->icon_size);
    }
-   if ((xmb->is_playlist || xmb->is_explore_list)
-         && !xmb->is_playlist_information && xmb->use_ps3_layout
-         && xmb->show_thumbnails
-         && (xmb_right_thumbnail_visible(xmb, ctx->menu_st->thumbnail_path_data)
-            || (vertical_thumbnails && xmb_left_thumbnail_visible(xmb, ctx->menu_st->thumbnail_path_data))))
-   {
-      float edge = xmb->margins_screen_left * xmb->scale_mod[5]
-            + xmb->icon_spacing_horizontal * 5;
-      float box = width - xmb->icon_size / 4.0f - edge;
-      float scale = video_info->menu.xmb_thumbnail_scale_factor / 100.0f;
-      text_right = MIN(text_right, edge + box * (1.0f - scale) / 2 - xmb->icon_size / 2.0f);
-   }
+   text_right = MIN(text_right, width - ctx->artwork_inset);
 
    if (vertical_fade_factor && i != current)
    {
@@ -8012,6 +8022,9 @@ static void xmb_draw_items(
    ctx.color             = color;
    ctx.video_dims        = video_dims;
    ctx.content_height    = bar_visible ? (unsigned)bar_y : 0;
+   ctx.artwork_inset     = xmb_playlist_artwork_inset(xmb, menu_st->thumbnail_path_data,
+         VIDEO_SCALE_W(video_dims), video_info->menu.xmb_thumbnail_scale_factor,
+         (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_VERTICAL_THUMBNAILS) != 0);
    ctx.shadows_enable    = shadows_enable;
    ctx.settings_page     = menu_st->entries.list && menu_has_settings_groups(
          MENU_LIST_GET(menu_st->entries.list, 0), MENU_SETTINGS_TAB);

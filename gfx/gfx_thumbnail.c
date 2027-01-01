@@ -172,6 +172,7 @@ typedef struct gfx_thumbnail_tag
    const char *path;
    unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
+   bool still_webp;              /* header ruled out animation */
    uint8_t index;                /* tag within its allocation */
    uint8_t refs;                 /* live tags, in the first tag only */
 } gfx_thumbnail_tag_t;
@@ -949,7 +950,8 @@ static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
  * whole-file still decode, which keeps small files on exotic
  * platforms working exactly as before. */
 static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
-      const char *path, enum image_type_enum ptype, bool *audio_only)
+      const char *path, enum image_type_enum ptype, bool *audio_only,
+      bool *still_webp)
 {
    if (   !gfx_thumbnail_is_video(ptype)
        && (ptype != IMAGE_TYPE_WEBP)
@@ -963,8 +965,14 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
     * PNGs, and that task supplies the APNG verdict from the bytes it
     * reads anyway, where a probe here would be an extra open per
     * thumbnail. */
-   if (ptype == IMAGE_TYPE_WEBP && gfx_anim_preview_probe(path) != 1)
-      return false;
+   if (ptype == IMAGE_TYPE_WEBP)
+   {
+      int probe = gfx_anim_preview_probe(path);
+      if (still_webp)
+         *still_webp = probe == 0;
+      if (probe != 1)
+         return false;
+   }
 
    gfx_thumbnail_anim_open_probed(thumbnail, path, -1, audio_only);
    if (!thumbnail->anim)
@@ -1770,7 +1778,7 @@ open_anim:
     * at the second displayed frame, which the static texture just
     * uploaded precedes.  The path-based open remains for animated
     * WEBP and any load where no stream was held. */
-   if (thumbnail_tag->path)
+   if (thumbnail_tag->path && !thumbnail_tag->still_webp)
    {
       void *vstream               = NULL;
       struct data_transfer *vxfer = NULL;
@@ -1890,6 +1898,7 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
       tag.list_id           = gfx_thumb_st.list_id;
       tag.parked            = p;
       tag.park              = false;
+      tag.still_webp        = p->owner->still_webp;
       tag.path              = path;
       tag.upscale_threshold = upscale_threshold;
       thumbnail->list_id    = tag.list_id;
@@ -2361,6 +2370,7 @@ void gfx_thumbnail_request(
       gfx_thumbnail_tag_t *thumbnail_tag;
       enum image_type_enum type;
       unsigned width;
+      bool still_webp = false;
       size_t path_len;
 
       thumbnail->file_hash = gfx_thumbnail_file_hash(
@@ -2378,7 +2388,8 @@ void gfx_thumbnail_request(
       /* A WebM or MP4 that serves as its own thumbnail takes
        * the sliding window rather than the whole-file still
        * decode; see gfx_thumbnail_try_video_open. */
-      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type, NULL))
+      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type,
+               NULL, &still_webp))
          goto end;
 
       if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
@@ -2401,6 +2412,7 @@ void gfx_thumbnail_request(
       thumbnail_tag->list_id   = p_gfx_thumb->list_id;
       thumbnail_tag->park      = gfx_thumb_parking;
       thumbnail_tag->parked    = NULL;
+      thumbnail_tag->still_webp = still_webp;
       thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
       if (width > 1)
          gfx_thumb_pending[gfx_thumb_pending_n++] = thumbnail_tag;
@@ -2897,6 +2909,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    tag->list_id = thumbnail->list_id = gfx_thumb_st.list_id;
    tag->upscale_threshold = 0;
    tag->park = false;
+   tag->still_webp = false;
    tag->parked = NULL;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    if (!duration_us && !bytes)
@@ -3925,7 +3938,7 @@ bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnai
    thumbnail->http_movie = gfx_web_movie_open(thumbnail, url);
 #else
    thumbnail->http_movie = gfx_thumbnail_try_video_open(thumbnail, url,
-         gfx_anim_preview_path_type(url), NULL);
+         gfx_anim_preview_path_type(url), NULL, NULL);
 #endif
    return thumbnail->http_movie;
 }
@@ -3946,6 +3959,7 @@ void gfx_thumbnail_request_file_ex(
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
    bool audio_only = false;
+   bool still_webp = false;
    size_t path_len;
    enum image_type_enum type;
 
@@ -3976,7 +3990,7 @@ void gfx_thumbnail_request_file_ex(
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
-            type, allow_music ? &audio_only : NULL))
+            type, allow_music ? &audio_only : NULL, &still_webp))
       return;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (audio_only && gfx_thumbnail_request_music_file(file_path, thumbnail))
@@ -4011,6 +4025,7 @@ void gfx_thumbnail_request_file_ex(
    thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
+   thumbnail_tag->still_webp = still_webp;
 
    if (gfx_thumbnail_push_single(thumbnail_tag))
    {

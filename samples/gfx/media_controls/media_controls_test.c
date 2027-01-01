@@ -4271,6 +4271,16 @@ int main(void)
       CHECK(grid_shape_choice == MENU_HOME_CIRCLE && !grid_slider_drag);
       widget_action(MENU_ACTION_NOOP, 0, 0, false);
       widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      /* A tap on Shape opens the picker. Its release cannot select a
+       * row, and releasing the next touch with cleared coordinates works. */
+      widget_action(MENU_ACTION_NOOP, 374, 465, true);
+      widget_action(MENU_ACTION_NOOP, 0, 0, false);
+      CHECK(grid_shape_choice == MENU_HOME_CIRCLE);
+      widget_action(MENU_ACTION_NOOP, 320, 184, true);
+      widget_action(MENU_ACTION_NOOP, 0, 0, false);
+      CHECK(grid_shape_choice < 0 && grid_slider_shape(grid_slider) == MENU_HOME_ROUNDED);
+      widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+      CHECK(!grid_slider);
       test_menu.input_state.pointer.type = MENU_POINTER_MOUSE;
       widget_action(MENU_ACTION_NOOP, 320, 62, true);
       widget_action(MENU_ACTION_NOOP, 400, 180, true);

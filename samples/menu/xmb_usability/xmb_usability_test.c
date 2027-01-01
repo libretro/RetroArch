@@ -2321,6 +2321,37 @@ static void xmb_test_selection_motion(void)
    free(xmb);
 }
 
+static void xmb_test_playlist_artwork_inset(void)
+{
+   static gfx_thumbnail_path_data_t paths;
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   if (!xmb)
+      return;
+   CHECK(!xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_MISSING, GFX_THUMBNAIL_STATUS_AVAILABLE)
+         && !xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_UNKNOWN, GFX_THUMBNAIL_STATUS_MISSING),
+         "missing artwork frees the right side for playlist text");
+   CHECK(xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_AVAILABLE, GFX_THUMBNAIL_STATUS_UNKNOWN)
+         && xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_PENDING, GFX_THUMBNAIL_STATUS_AVAILABLE),
+         "visible or transitioning artwork reserves its column");
+   paths.playlist_right_mode = paths.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_BOXARTS;
+   xmb->is_playlist = xmb->use_ps3_layout = xmb->show_thumbnails = true;
+   xmb->icon_size = 64;
+   xmb->icon_spacing_horizontal = 160;
+   xmb->thumbnails.right.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 0,
+         "unavailable panels reserve no space for stale artwork");
+   xmb->fullscreen_thumbnails_available = true;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 512
+         && xmb_playlist_artwork_inset(xmb, &paths, 1280, 50, false) == 396,
+         "playlist text follows the scaled panel and keeps its gutter");
+   xmb->thumbnails.right.status = GFX_THUMBNAIL_STATUS_MISSING;
+   xmb->thumbnails.left.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 0
+         && xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, true) == 512,
+         "only a stacked left image occupies the right side");
+   free(xmb);
+}
+
 static void xmb_test_same_depth_refresh(void)
 {
    static xmb_node_t nodes[1800];
@@ -2335,12 +2366,6 @@ static void xmb_test_same_depth_refresh(void)
    unsigned saved_remember = settings->uints.menu_remember_selection;
    if (!xmb)
       return;
-   CHECK(!xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_MISSING, GFX_THUMBNAIL_STATUS_AVAILABLE)
-         && !xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_UNKNOWN, GFX_THUMBNAIL_STATUS_MISSING),
-         "missing artwork frees the right side for playlist text");
-   CHECK(xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_AVAILABLE, GFX_THUMBNAIL_STATUS_UNKNOWN)
-         && xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_PENDING, GFX_THUMBNAIL_STATUS_AVAILABLE),
-         "visible or transitioning artwork reserves its column");
    xmb->depth = xmb->old_depth = (int)MENU_LIST_GET(menu->entries.list, 0)->size;
    xmb->last_dims = VIDEO_SCALE_PACK(1280,720);
    xmb->icon_size = 64;
@@ -5853,6 +5878,7 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
+   xmb_test_playlist_artwork_inset();
    xmb_test_same_depth_refresh();
    xmb_test_category_motion();
    xmb_test_context_navigation(xmb);

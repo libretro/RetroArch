@@ -328,6 +328,17 @@ static enum grid_axis grid_handles(unsigned focus, int x, int y, int bar,
    return axis;
 }
 
+static void grid_slider_open_shape(bool down)
+{
+   grid_shape_choice = grid_slider_shape(grid_slider);
+   grid_slider_mode = true;
+   grid_slider_contact = -1;
+   grid_slider_drag = 0;
+   widget_dragging = false;
+   widget_latched = down;
+   grid_placement_publish();
+}
+
 static void grid_slider_input(enum menu_action action, int w, int h,
       int bar, bool down, unsigned pos)
 {
@@ -364,9 +375,15 @@ static void grid_slider_input(enum menu_action action, int w, int h,
       {
          static const enum menu_action keys[] = {
             MENU_ACTION_SCROLL_END, MENU_ACTION_INFO, MENU_ACTION_SEARCH,
-            MENU_ACTION_SCAN, MENU_ACTION_START
+            MENU_ACTION_SCROLL_HOME, MENU_ACTION_SCAN, MENU_ACTION_START
          };
-         action = keys[MAX(0, MIN(4, x * 5 / w))];
+         action = keys[MAX(0, MIN(5, x * 6 / w))];
+         if (action == MENU_ACTION_SCROLL_HOME)
+         {
+            if (!(grid_slider & GRID_SLIDER_HIDDEN))
+               grid_slider_open_shape(down);
+            return;
+         }
       }
       else
       {
@@ -505,13 +522,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
       if ((reset && hit) || hold || (grid_slider_mode && action == MENU_ACTION_SCROLL_HOME
                && !(grid_slider & GRID_SLIDER_HIDDEN)))
       {
-         grid_shape_choice = grid_slider_shape(grid_slider);
-         grid_slider_mode = true;
-         grid_slider_contact = -1;
-         grid_slider_drag = 0;
-         widget_dragging = false;
-         widget_latched = down;
-         grid_placement_publish();
+         grid_slider_open_shape(down);
          return;
       }
    }
@@ -806,7 +817,7 @@ static void grid_placement_draw(void *ctx, unsigned dims,
       int pad = MAX(1, retro_atomic_load_acquire_int(&grid_slider_pad));
       int value = retro_atomic_load_acquire_int(&grid_slider_preview);
       int h = VIDEO_SCALE_H(dims), y = h - bar / 2;
-      char scale[32];
+      char scale[32], shape[96];
       gfx_media_rect_t r = grid_slider_rect(value, w, VIDEO_POS_X(bounds), VIDEO_POS_Y(bounds), pad);
       if (!(value & GRID_SLIDER_HIDDEN) && r.y >= 0 && r.y+r.h <= h && r.x+r.w <= w)
       {
@@ -819,13 +830,16 @@ static void grid_placement_draw(void *ctx, unsigned dims,
       rect(ctx, dims, 0, h-bar, w, bar, 0xff203a4c);
       snprintf(scale, sizeof(scale), "%s %d%%", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER),
             grid_slider_scale(value));
-      label(ctx, dims, w/10, y, size, msg_hash_to_str(MSG_MEDIA_LAYOUT_BACK), 0xffffffff);
-      label(ctx, dims, 3*w/10, y, size, "-", 0xffffffff);
-      label(ctx, dims, 4*w/10, y, size, scale, 0xff48d8cc);
-      label(ctx, dims, 5*w/10, y, size, "+", 0xffffffff);
-      label(ctx, dims, 7*w/10, y, size, msg_hash_to_str(value & GRID_SLIDER_HIDDEN ?
+      snprintf(shape, sizeof(shape), "L3  %s", msg_hash_to_str(MSG_OVERLAY_EDIT_SHAPE));
+      label(ctx, dims, w/12, y, size, msg_hash_to_str(MSG_MEDIA_LAYOUT_BACK), 0xffffffff);
+      label(ctx, dims, 3*w/12, y, size, "-", 0xffffffff);
+      label(ctx, dims, 4*w/12, y, size, scale, 0xff48d8cc);
+      label(ctx, dims, 5*w/12, y, size, "+", 0xffffffff);
+      label(ctx, dims, 7*w/12, y, size, shape,
+            value & GRID_SLIDER_HIDDEN ? 0xff81919d : 0xffffffff);
+      label(ctx, dims, 9*w/12, y, size, msg_hash_to_str(value & GRID_SLIDER_HIDDEN ?
             MSG_MEDIA_LAYOUT_ADD : MSG_MEDIA_LAYOUT_REMOVE), 0xffffffff);
-      label(ctx, dims, 9*w/10, y, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
+      label(ctx, dims, 11*w/12, y, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
       if (snapshot & (1 << 30))
          placement_shape_draw(ctx, dims, rect, label, size,
                grid_slider_shape(value), MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER);
@@ -891,8 +905,9 @@ static void grid_placement_draw(void *ctx, unsigned dims,
    }
    if (screen == MENU_LAYOUT_GAMES)
    {
-      label(ctx, dims, (3*area+w)/4, bar+bar/2, size,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER), 0xffffffff);
+      char slider[96];
+      snprintf(slider, sizeof(slider), "R3  %s", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER));
+      label(ctx, dims, (3*area+w)/4, bar+bar/2, size, slider, 0xffffffff);
       area = (area+w)/2;
    }
    label(ctx, dims, (area+w)/2, bar+bar/2, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
