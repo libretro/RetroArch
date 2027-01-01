@@ -17026,6 +17026,29 @@ void menu_driver_toggle(
       video_state_get_ptr()->frame_delay_pause = true;
 }
 
+/* A playlist's action page doubles as the Quick Menu only for the
+ * running entry. Row order and visibility are user configurable. */
+bool menu_quick_playlist_running(const menu_handle_t *menu)
+{
+   return menu && *menu->deferred_path &&
+         !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL) &&
+         string_is_equal(menu->deferred_path, path_get(RARCH_PATH_CONTENT));
+}
+
+size_t menu_quick_stack_root(const menu_rows_t *stack, const menu_handle_t *menu)
+{
+   size_t depth = stack ? stack->size : 0;
+   for (; depth; depth--)
+   {
+      const char *label = stack->list[depth-1].label;
+      if (string_is_equal(label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR) ||
+            (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR) &&
+             menu_quick_playlist_running(menu)))
+         return depth;
+   }
+   return 0;
+}
+
 /* Shared by the menu hotkey and CMD_EVENT_MENU_TOGGLE. Other callers
  * of retroarch_menu_running() may be opening a specific page. */
 void menu_driver_open_from_game(void)
@@ -17047,11 +17070,7 @@ void menu_driver_open_from_game(void)
    {
       /* Back may have left the Quick Menu. Push it over that page
        * without duplicating an existing Quick Menu or its children. */
-      size_t i;
-      for (i = 0; i < stack->size; i++)
-         if (string_is_equal(stack->list[i].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
-            break;
-      if (i == stack->size)
+      if (!menu_quick_stack_root(stack, st->driver_data))
          st->flags |= MENU_ST_FLAG_PENDING_QUICK_MENU;
    }
    retroarch_menu_running();

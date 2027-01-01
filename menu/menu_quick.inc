@@ -682,14 +682,9 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          && !config_get_ptr()->bools.kiosk_mode_enable)
       goto inactive;
 #endif
-   if (string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
-      quick_root_depth = depth;
-   else if (!quick_root_depth || depth <= quick_root_depth ||
-         !string_is_equal(stack->list[quick_root_depth-1].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
-   {
-      quick_root_depth = 0;
+   quick_root_depth = menu_quick_stack_root(stack, st->driver_data);
+   if (!quick_root_depth)
       goto inactive;
-   }
    level = depth - quick_root_depth;
    presets = level >= 2 && string_is_equal(stack->list[depth-1].label,
          MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR);

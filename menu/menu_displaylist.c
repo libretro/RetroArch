@@ -8367,21 +8367,27 @@ void menu_displaylist_quick_sort_rows(menu_rows_t *list, settings_t *settings)
    quick_apply_order(list, settings->arrays.menu_quick_order);
 }
 
-static int menu_displaylist_parse_horizontal_content_actions(
-      menu_handle_t *menu, settings_t *settings, menu_rows_t *list)
+static unsigned quick_finish_rows(menu_rows_t *list, const settings_t *settings)
 {
-   bool content_loaded                 = false;
+   if (settings->bools.menu_quick_classic || settings->bools.kiosk_mode_enable)
+      return 0;
+   quick_apply_order(list, settings->arrays.menu_quick_order);
+   return menu_entries_append_action(list, MSG_REMOTE_PAD_EDIT,
+         MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR,
+         MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS);
+}
+
+static int menu_displaylist_parse_horizontal_content_actions(
+      menu_handle_t *menu, settings_t *settings, menu_rows_t *list,
+      bool content_loaded)
+{
    playlist_t *playlist                = playlist_get_cached();
-   const char *fullpath                = path_get(RARCH_PATH_CONTENT);
    struct menu_state *menu_st          = menu_state_get_ptr();
    unsigned idx                        = menu->rpl_entry_selection_ptr;
    const struct playlist_entry *entry  = NULL;
 
    if (playlist)
       playlist_get_index(playlist, idx, &entry);
-
-   content_loaded = !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
-         && string_is_equal(menu->deferred_path, fullpath);
 
    if (content_loaded)
    {
@@ -14502,13 +14508,7 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_CONTENT_SETTINGS:
          count = menu_displaylist_parse_load_content_settings(list,
                settings, false);
-         if (!settings->bools.menu_quick_classic && !settings->bools.kiosk_mode_enable)
-         {
-            quick_apply_order(list, settings->arrays.menu_quick_order);
-            count += menu_entries_append_action(list, MSG_REMOTE_PAD_EDIT,
-                  MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR,
-                  MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS);
-         }
+         count += quick_finish_rows(list, settings);
 
          if (count == 0)
             if (menu_displaylist_append_message(list,
@@ -22720,10 +22720,13 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_PLAYLIST_VIEW_OPTIONS:
          case DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS:
+         {
+            bool running = type == DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS &&
+                  menu_quick_playlist_running(menu);
             menu_entries_clear(info->list);
             ret = type == DISPLAYLIST_PLAYLIST_VIEW_OPTIONS ? 0
                   : menu_displaylist_parse_horizontal_content_actions(menu,
-                        settings, info->list);
+                        settings, info->list, running);
             if (string_is_equal(menu_driver_ident(), "xmb"))
             {
                menu_entries_append(info->list,
@@ -22739,9 +22742,12 @@ static bool menu_displaylist_ctl_internal(
                         MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT_STR,
                         MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT, MENU_SETTING_ACTION, 0, 0, NULL);
             }
+            if (running)
+               quick_finish_rows(info->list, settings);
             info->flags       |=  MD_FLAG_NEED_REFRESH
                                |  MD_FLAG_NEED_PUSH;
             break;
+         }
          case DISPLAYLIST_OPTIONS:
             menu_entries_clear(info->list);
             count = menu_displaylist_parse_online_updater(
