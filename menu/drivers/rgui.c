@@ -7399,6 +7399,40 @@ static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
          x, y, w, h, argb32_to_pixel_platform_format(argb));
 }
 
+static void rgui_update_savestate_thumbnail_image(void *data);
+
+static void rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   thumbnail_t *thumb = &rgui->mini_left_thumbnail;
+   int sw, sh, width, height, i, j;
+   if (menu_savestate_thumbnail_path_update(rgui->savestate_thumbnail_file_path,
+            sizeof(rgui->savestate_thumbnail_file_path), &rgui->savestate_thumbnail_key,
+            slot, false))
+   {
+      rgui_reset_savestate_thumbnail(rgui);
+      rgui_update_savestate_thumbnail_image(rgui);
+   }
+   if (!thumb->is_valid || !thumb->data ||
+         !string_is_equal(thumb->path, rgui->savestate_thumbnail_file_path))
+      return;
+   sw = VIDEO_SCALE_W(thumb->dims);
+   sh = VIDEO_SCALE_H(thumb->dims);
+   if (!sw || !sh)
+      return;
+   width  = MIN(w, h*sw/sh);
+   height = MIN(h, w*sh/sw);
+   x += (w-width)/2;
+   y += (h-height)/2;
+   for (j = 0; j < height; j++)
+   {
+      const uint16_t *src = thumb->data + (j*sh/height)*sw;
+      uint16_t *dst = rgui->frame_buf.data + (y+j)*rgui->frame_buf.stride + x;
+      for (i = 0; i < width; i++)
+         dst[i] = src[i*sw/width];
+   }
+}
+
 static void rgui_quick_rect(void *data, int x, int y, int w, int h, unsigned role)
 {
    rgui_t *rgui = (rgui_t*)data;
@@ -7687,6 +7721,7 @@ static void rgui_render(void *data, unsigned dims,
       canvas.data = rgui;
       canvas.rect = rgui_quick_rect;
       canvas.text = rgui_quick_text;
+      canvas.preview = rgui_quick_preview;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
             p_disp->framebuf_dims, 0, 0, fb_width, VIDEO_SCALE_H(p_disp->framebuf_dims), 0);
       menu_quick_software_draw(&canvas);

@@ -10,6 +10,8 @@ static unsigned quick_glyph(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_RESTART_CONTENT:
       case MENU_ENUM_LABEL_UNDO_LOAD_STATE:
       case MENU_ENUM_LABEL_UNDO_SAVE_STATE: return QUICK_ICON_RESET;
+      case MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST: return QUICK_ICON_SAVE;
+      case MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS: return QUICK_ICON_CLOCK;
       case MENU_ENUM_LABEL_CORE_OPTIONS:
       case MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS: return QUICK_ICON_OPTIONS;
       case MENU_ENUM_LABEL_ADD_TO_FAVORITES: return QUICK_ICON_HEART;
@@ -193,18 +195,26 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    for (pass = 0; pass < 2; pass++)
    {
       if (q->level)
-         quick_column_draw(info,font,theme,&q->root,0,q->left,false,pass != 0);
+         quick_column_draw(info,font,theme,&q->root,0,q->rail,false,pass != 0);
+      if (q->left > q->rail)
+         quick_column_draw(info,font,theme,&q->middle,q->rail,q->left-q->rail,false,pass != 0);
       if (q->width >= u)
          quick_column_draw(info,font,theme,q->level ? &q->child : &q->root,
                x,q->width,true,pass != 0);
       if (!pass)
          gfx_display_flush_batch(disp_get_ptr());
    }
+   if (q->preview_width && q->preview_slot == retro_atomic_load_acquire_int(&quick_preview_slot)
+         && retro_atomic_load_acquire_int(&quick_preview.status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
+      gfx_thumbnail_draw_rounded(info->userdata, info->dims, &quick_preview,
+            q->preview_x, q->preview_y, VIDEO_SCALE_PACK(q->preview_width, q->preview_height),
+            MAX(1,u/8));
    if (q->left > u)
    {
-      strlcpy(title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),sizeof(title));
-      menu_tile_clip(font,title,sizeof(title),q->left-u,scale);
-      gfx_display_draw_text(font,title,u/2,u*2/3,info->dims,theme->header_text,
+      int start = q->left > q->rail ? q->rail : 0;
+      strlcpy(title,start ? q->middle_title : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),sizeof(title));
+      menu_tile_clip(font,title,sizeof(title),q->left-start-u,scale);
+      gfx_display_draw_text(font,title,start+u/2,u*2/3,info->dims,theme->header_text,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
    if (q->width >= 2*u)
@@ -251,18 +261,24 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    int n, i;
    void *data = canvas->data;
    canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
-   if (q->left > u)
+   if (q->left > q->rail)
+      canvas->text(data,q->rail+u/2,0,q->left-q->rail-u,q->middle_title,QUICK_ACCENT);
+   else if (q->left > u)
       canvas->text(data,u/2,0,q->left-u,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),QUICK_ACCENT);
    if (q->width >= 2*u)
       canvas->text(data,q->left+slide+u/2,0,q->width-u,q->title,QUICK_ACCENT);
    if (*q->hint)
       canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,q->hint,QUICK_TEXT);
-   for (n = 0; n <= (q->level ? 1 : 0); n++)
+   if (q->preview_width)
+      canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
+            q->preview_width,q->preview_height);
+   for (n = 0; n < 3; n++)
    {
-      const struct quick_column *col = n ? &q->child : &q->root;
-      bool active = n || !q->level;
-      int x = active ? q->left+slide : 0;
-      int width = active ? q->width : q->left;
+      bool active = n == 2;
+      const struct quick_column *col = active ? (q->level ? &q->child : &q->root)
+            : n ? &q->middle : &q->root;
+      int x = active ? q->left+slide : n ? q->rail : 0;
+      int width = active ? q->width : n ? q->left-q->rail : q->rail;
       if (width < u)
          continue;
       for (i = 0; i < col->count; i++)

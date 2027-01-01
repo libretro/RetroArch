@@ -16,10 +16,12 @@ struct quick_column
 
 struct quick_page
 {
-   struct quick_column root, child;
+   struct quick_column root, middle, child;
+   char middle_title[192];
    char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
    unsigned dims;
-   int row, left, slide, width, mouse_x, mouse_y;
+   int row, left, rail, slide, width, mouse_x, mouse_y;
+   int preview_slot, preview_x, preview_y, preview_width, preview_height;
    float focus;
    size_t level;
    bool xmb, pix16;
@@ -31,6 +33,44 @@ static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
 static int quick_start_edge;
+static gfx_thumbnail_t quick_preview;
+static uint64_t quick_preview_key;
+static retro_atomic_int_t quick_preview_slot;
+
+void menu_quick_preview_reset(void)
+{
+   if (quick_preview_key)
+   {
+      retro_atomic_store_release_int(&quick_preview_slot, MENU_SAVESTATE_ROW_NONE);
+      gfx_thumbnail_reset(&quick_preview);
+      quick_preview_key = 0;
+   }
+}
+
+static void quick_preview_request(int slot)
+{
+   static char path[PATH_MAX_LENGTH];
+   if (slot == MENU_SAVESTATE_ROW_NONE)
+   {
+      menu_quick_preview_reset();
+      return;
+   }
+   if (!quick_preview_key)
+      gfx_thumbnail_init_blank(&quick_preview);
+   if (menu_savestate_thumbnail_path_update(path, sizeof(path),
+            &quick_preview_key, slot, false) || gfx_thumbnail_reset_if_orphaned(&quick_preview))
+   {
+      retro_atomic_store_release_int(&quick_preview_slot, MENU_SAVESTATE_ROW_NONE);
+      if (menu_savestate_thumbnail_known_missing(quick_preview_key))
+         gfx_thumbnail_reset(&quick_preview);
+      else
+      {
+         gfx_thumbnail_request_file(path, &quick_preview, 0);
+         quick_preview.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
+         retro_atomic_store_release_int(&quick_preview_slot, slot);
+      }
+   }
+}
 
 bool menu_quick_active(void)
 {
@@ -39,6 +79,7 @@ bool menu_quick_active(void)
 
 void menu_quick_hide(void)
 {
+   menu_quick_preview_reset();
    quick_press = -1;
    retro_atomic_store_release_int(&quick_visible, 0);
 }
@@ -56,7 +97,9 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    menu_entry_get(&entry, 0, index, NULL, true);
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
-   item->id = entry.enum_idx;
+   item->id = entry.type >= MENU_SETTINGS_REMAPPING_PORT_BEGIN
+         && entry.type < MENU_SETTINGS_REMAPPING_PORT_END
+         ? MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS : entry.enum_idx;
    strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
    strlcpy(item->value, (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? "[x]" :
          entry.value, sizeof(item->value));
@@ -81,6 +124,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    bool changed;
    float expand;
    int root_width, panel_limit, target;
+   int rows = QUICK_ROWS;
+   bool dropdown = false;
    retro_time_t now = menu_driver_get_current_time();
    unsigned pos = st->input_state.pointer.pos;
    if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
@@ -115,6 +160,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    if (changed || col->start + col->focus != selected)
       quick_selected = now;
+   if (level < 2)
+      q->middle.count = 0;
+   else if (q->level == 1 && level == 2)
+   {
+      size_t parent = stack->list[quick_root_depth+1].directory_ptr;
+      q->middle = q->child;
+      if (parent >= q->middle.start && parent - q->middle.start < (size_t)q->middle.count)
+         q->middle.focus = (int)(parent - q->middle.start);
+      strlcpy(q->middle_title, q->title, sizeof(q->middle_title));
+   }
    if (level && changed)
    {
       size_t parent = stack->list[quick_root_depth].directory_ptr;
@@ -135,7 +190,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    panel_limit = w*4/5;
    q->left = level ? (level == 1 && panel_limit >= root_width + 6*q->row
          ? root_width : q->row) : 0;
+   q->rail = q->left;
    target = level ? MIN(panel_limit, q->left + 9*q->row) : root_width;
+   if (level >= 2)
+   {
+      /* Keep the first submenu beside the active list when there is
+       * enough room for both labels and values. */
+      target = MIN(panel_limit, 17*q->row);
+      if (q->middle.count && target >= 13*q->row)
+         q->left += MIN(7*q->row, target - 8*q->row);
+   }
    q->slide = 0;
    if (quick_start_edge)
    {
@@ -149,9 +213,35 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    q->mouse_x = VIDEO_POS_X(pos);
    q->mouse_y = VIDEO_POS_Y(pos);
+   q->preview_slot = MENU_SAVESTATE_ROW_NONE;
+   q->preview_width = 0;
+   if (level && config_get_ptr()->bools.savestate_thumbnail_enable)
+   {
+      int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
+      if (slot != MENU_SAVESTATE_ROW_NONE)
+      {
+         /* A wide picker leaves the Save States actions in the middle.
+          * Otherwise reserve a stable space below the active rows. */
+         bool beside = dropdown && q->left > q->rail && q->middle.count <= 6;
+         int width = beside ? q->left - q->rail : q->width;
+         int start = beside ? q->rail : q->left + q->slide;
+         if (dropdown && !beside)
+            rows = 6;
+         if ((beside || dropdown || list->size <= 6) && width >= 3*q->row)
+         {
+            q->preview_slot = slot;
+            q->preview_width = MIN(width - q->row/2, 5*q->row);
+            q->preview_height = 3*q->row;
+            q->preview_x = start + (width-q->preview_width)/2;
+            q->preview_y = 7*q->row + q->row/2;
+         }
+      }
+   }
+   if (!software)
+      quick_preview_request(q->preview_slot);
    col->total = list->size;
-   col->count = (int)MIN(list->size, QUICK_ROWS);
-   col->start = selected > QUICK_ROWS/2 ? MIN(selected-QUICK_ROWS/2, list->size-col->count) : 0;
+   col->count = (int)MIN(list->size, (size_t)rows);
+   col->start = selected > (size_t)rows/2 ? MIN(selected-rows/2, list->size-col->count) : 0;
    col->focus = (int)(selected - col->start);
    q->hint[0] = 0;
    for (i = 0; i < col->count; i++)
@@ -171,7 +261,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    return true;
 inactive:
-   retro_atomic_store_release_int(&quick_visible, 0);
+   menu_quick_hide();
    return false;
 }
 

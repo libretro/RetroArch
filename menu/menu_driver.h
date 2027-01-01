@@ -2061,6 +2061,7 @@ bool menu_savestate_thumbnail_path_update(char *s, size_t len,
  * last walk, still current, saw no thumbnail for its slot. A driver
  * treats it as a missing file without asking the disk. */
 bool menu_savestate_thumbnail_known_missing(uint64_t key);
+void menu_quick_preview_reset(void);
 
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,

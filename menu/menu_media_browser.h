@@ -173,6 +173,7 @@ typedef struct menu_quick_canvas
    void *data;
    void (*rect)(void *, int, int, int, int, unsigned);
    void (*text)(void *, int, int, int, const char *, unsigned);
+   void (*preview)(void *, int, int, int, int, int);
 } menu_quick_canvas_t;
 bool menu_quick_software_update(unsigned dims, bool blocked);
 void menu_quick_software_draw(const menu_quick_canvas_t *canvas);

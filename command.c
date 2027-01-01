@@ -7101,6 +7101,7 @@ void command_event_refresh_savestate_thumbnail(void)
       menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                       |  MENU_ST_FLAG_PREVENT_POPULATE;
 
+      menu_quick_preview_reset();
       /* The selected row's path is unchanged while the file under it
        * is not, so the reload is forced */
       if (menu_st->driver_ctx && settings->bools.savestate_thumbnail_enable)
