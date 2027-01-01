@@ -429,7 +429,11 @@ static const enum msg_hash_enums ozone_system_tabs_value[OZONE_SYSTEM_TAB_LAST] 
    MENU_ENUM_LABEL_VALUE_VIDEO_TAB,
 #endif
 #ifdef HAVE_NETWORKING
+#if defined(HAVE_PYROWAVE) || defined(HAVE_FFMPEG) || defined(HAVE_RECORD_MEDIACODEC)
+   MSG_OZONE_NETPLAY_STREAMING,
+#else
    MENU_ENUM_LABEL_VALUE_NETPLAY_TAB,
+#endif
 #endif
    MENU_ENUM_LABEL_VALUE_ADD_TAB,
    MENU_ENUM_LABEL_VALUE_CONTENTLESS_CORES_TAB,
@@ -2879,6 +2883,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_INPUT_USER_14_BINDS:
       case MENU_ENUM_LABEL_INPUT_USER_15_BINDS:
       case MENU_ENUM_LABEL_INPUT_USER_16_BINDS:
+      case MSG_REMOTE_PAD_RECEIVE:
       case MENU_ENUM_LABEL_START_NET_RETROPAD:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
       case MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS:
@@ -2936,6 +2941,9 @@ static uintptr_t ozone_entries_icon_get_texture(
 #ifdef HAVE_PYROWAVE
       case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_PYROWAVE_DEVICES:
+      case MENU_ENUM_LABEL_PYROWAVE_ACCEPT:
+      case MENU_ENUM_LABEL_PYROWAVE_DECLINE:
+      case MENU_ENUM_LABEL_PYROWAVE_STOP:
       case MENU_ENUM_LABEL_PYROWAVE_SEND:
 #endif
       case MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING:
@@ -8290,6 +8298,27 @@ static void ozone_draw_entries(
          last_border_alpha = alpha;
       }
 
+#ifdef HAVE_NETWORKING
+      /* Use Home's procedural card mask without changing row hit boxes. */
+      if (!old_list && ozone->depth == 1
+            && ozone->categories_selection_ptr <= ozone->system_tab_end
+            && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_NETPLAY
+            && GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]))
+      {
+         int gap = ozone->dimensions.spacer_1px * 2;
+         int height = (int)OZONE_NODE_HEIGHT(node) - 2 * gap;
+         if (height > 0)
+         {
+            float tint[16];
+            memcpy(tint, ozone->theme->selection, sizeof(tint));
+            gfx_display_set_alpha(tint, alpha * 0.32f);
+            ozone_draw_icon(p_disp, userdata, video_dims, entry_width, height,
+                  GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]),
+                  border_start_x, border_start_y + gap, 0, 1, tint, mymat);
+            goto border_iterate;
+         }
+      }
+#endif
       /* Keep full-width rules between groups, leaving the icon column
        * clear between related settings. */
       if (grouped)

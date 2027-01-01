@@ -43663,6 +43663,14 @@ MSG_HASH(
    "Scan QR with Camera"
    )
 MSG_HASH(
+   MSG_OZONE_NETPLAY_STREAMING,
+   "Netplay & Streaming"
+   )
+MSG_HASH(
+   MSG_OZONE_BROWSE_ROOMS,
+   "Browse Rooms"
+   )
+MSG_HASH(
    MSG_PROFILE_QR_INVITE,
    "Share Netplay Invitation via QR"
    )

@@ -1074,6 +1074,7 @@ typedef struct settings
       bool menu_timedate_12hour;
       bool menu_battery_level_enable;
       bool menu_core_enable;
+      bool qr_code_enable;
       bool menu_show_sublabels;
       bool menu_show_sublabels_current_selection_only;
       bool menu_show_confirm;

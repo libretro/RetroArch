@@ -1438,7 +1438,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
 #ifdef HAVE_RQR
-   rows++;
+   if (config_get_ptr()->bools.qr_code_enable)
+      rows++;
 #endif
    if (ctx->pages)
       rows = ctx->new_page ? 3u + ctx->can_fit + ctx->can_pair
@@ -1607,10 +1608,13 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    if (focus >= 5 && !ctx->history)
       focus++;
 #ifdef HAVE_RQR
-   if (focus == 8)
-      return MSG_OVERLAY_QR_OPTIONS;
-   if (focus > 8)
-      focus--;
+   if (config_get_ptr()->bools.qr_code_enable)
+   {
+      if (focus == 8)
+         return MSG_OVERLAY_QR_OPTIONS;
+      if (focus > 8)
+         focus--;
+   }
 #endif
    if (focus >= 8 && (!ctx->target || !ctx->preview))
       focus++;

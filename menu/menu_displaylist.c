@@ -5724,6 +5724,8 @@ static unsigned menu_profile_qr_rows(menu_rows_t *list, unsigned profile)
    static const enum msg_hash_enums labels[] = {
       MSG_PROFILE_QR_SHARE, MSG_PROFILE_QR_PASTE, MSG_PROFILE_QR_SCAN };
    unsigned i, count = 0;
+   if (!config_get_ptr()->bools.qr_code_enable)
+      return 0;
    for (i = 0; i < ARRAY_SIZE(labels); i++)
       if (menu_entries_append(list, msg_hash_to_str(labels[i]), "", labels[i],
                MENU_SETTING_QR_SHARE + i, 0, profile, NULL))
@@ -11601,6 +11603,123 @@ static unsigned menu_displaylist_parse_session_core_list(menu_rows_t *list)
 }
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_PYROWAVE
+static unsigned menu_displaylist_pyrowave_actions(menu_rows_t *list)
+{
+   unsigned count = 0;
+   size_t peer_index;
+   if (record_pyrowave_receiver_incoming())
+   {
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT,
+            MENU_ENUM_LABEL_PYROWAVE_ACCEPT_STR,
+            MENU_ENUM_LABEL_PYROWAVE_ACCEPT);
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE,
+            MENU_ENUM_LABEL_PYROWAVE_DECLINE_STR,
+            MENU_ENUM_LABEL_PYROWAVE_DECLINE);
+   }
+   if (record_pyrowave_receiver_active() || record_pyrowave_lan_sending())
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP,
+            MENU_ENUM_LABEL_PYROWAVE_STOP_STR,
+            MENU_ENUM_LABEL_PYROWAVE_STOP);
+   for (peer_index = 0; peer_index < record_pyrowave_lan_count(); peer_index++)
+   {
+      const record_pyrowave_lan_peer_t *peer = record_pyrowave_lan_peer(peer_index);
+      char text[160];
+      if (!peer) continue;
+      snprintf(text, sizeof(text), "%s %s", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_SEND), peer->name);
+      if (menu_entries_append(list, text, peer->key, MENU_ENUM_LABEL_PYROWAVE_SEND,
+               MENU_SETTING_ACTION, 0, 0, NULL)) count++;
+   }
+   return count;
+}
+#endif
+
+static unsigned menu_displaylist_netplay_controls(menu_rows_t *list)
+{
+   unsigned count = 0;
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS,
+         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS_STR,
+         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS);
+
+   if (      netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
+         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_CONNECTED, NULL))
+   {
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETPLAY_DISCONNECT,
+            MENU_ENUM_LABEL_NETPLAY_DISCONNECT_STR,
+            MENU_ENUM_LABEL_NETPLAY_DISCONNECT);
+   }
+
+   count += menu_entries_append_action(list,
+         MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_CLIENT,
+         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT_STR,
+         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT);
+   return count;
+}
+
+static unsigned menu_displaylist_netplay_hub(menu_rows_t *list,
+      settings_t *settings, uint32_t flags)
+{
+   unsigned count = 0;
+   bool running = (flags & RUNLOOP_FLAG_CORE_RUNNING)
+         && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
+
+   count += menu_entries_append_action(list, MSG_OZONE_BROWSE_ROOMS,
+         MENU_ENUM_LABEL_NETPLAY_STR, MENU_ENUM_LABEL_NETPLAY);
+   count += menu_displaylist_netplay_controls(list);
+#ifdef HAVE_RQR
+   if (settings->bools.qr_code_enable
+         && networking_state_get_ptr()->host_room.id > 0
+         && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+      count += menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
+            MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL) ? 1 : 0;
+#endif
+#ifdef HAVE_REMOTE_RETROPAD
+   if (!settings->bools.kiosk_mode_enable)
+   {
+      if (!running && settings->bools.menu_show_load_core)
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_MENU,
+               MENU_ENUM_LABEL_START_NET_RETROPAD_STR, MENU_ENUM_LABEL_START_NET_RETROPAD);
+      count += menu_entries_append_action(list, MSG_REMOTE_PAD_RECEIVE,
+            msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE), MSG_REMOTE_PAD_RECEIVE);
+   }
+#endif
+#ifdef HAVE_PYROWAVE
+   if (!settings->bools.kiosk_mode_enable)
+   {
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
+            MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR, MENU_ENUM_LABEL_PYROWAVE_DEVICES);
+      count += menu_displaylist_pyrowave_actions(list);
+   }
+#endif
+   if (running && recording_state_get_ptr()->enable)
+   {
+      if (recording_state_get_ptr()->streaming_enable)
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+               MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING_STR,
+               MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING);
+   }
+   else if (running && !settings->bools.kiosk_mode_enable
+         && settings->bools.quick_menu_show_start_streaming
+         && recording_driver_can_stream(settings->arrays.record_driver))
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
+            MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING_STR,
+            MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING);
+   if (!settings->bools.kiosk_mode_enable)
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
+            MENU_ENUM_LABEL_NETWORK_SETTINGS_STR, MENU_ENUM_LABEL_NETWORK_SETTINGS);
+   return count;
+}
+
 static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 {
    int i, j;
@@ -11624,25 +11743,7 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 
    menu_entries_clear(list);
 
-   count += menu_entries_append_action(list,
-         MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS,
-         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS_STR,
-         MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS);
-
-   if (      netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_CONNECTED, NULL))
-   {
-      count += menu_entries_append_action(list,
-            MENU_ENUM_LABEL_VALUE_NETPLAY_DISCONNECT,
-            MENU_ENUM_LABEL_NETPLAY_DISCONNECT_STR,
-            MENU_ENUM_LABEL_NETPLAY_DISCONNECT);
-   }
-
-   count += menu_entries_append_action(list,
-         MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_CLIENT,
-         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT_STR,
-         MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT);
+   count += menu_displaylist_netplay_controls(list);
 
    count += menu_entries_append_action(list,
          MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
@@ -11669,7 +11770,8 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 #ifdef HAVE_RQR
    if (net_st->host_room.id > 0 && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
    {
-      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
+      if (settings->bools.qr_code_enable &&
+            menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
                MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL))
          count++;
    }
@@ -11678,7 +11780,8 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
       if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_PASTE), "",
                MSG_PROFILE_QR_JOIN_PASTE, MENU_SETTING_QR_PASTE, 0, MSG_PROFILE_QR_INVITE, NULL))
          count++;
-      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_SCAN), "",
+      if (settings->bools.qr_code_enable &&
+            menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_SCAN), "",
                MSG_PROFILE_QR_JOIN_SCAN, MENU_SETTING_QR_SCAN, 0, MSG_PROFILE_QR_INVITE, NULL))
          count++;
    }
@@ -13604,7 +13707,8 @@ unsigned menu_displaylist_build_list(
          count += menu_entries_append_action(list, MSG_REMOTE_PAD_ADDRESS,
                "remote_pad_address", MSG_REMOTE_PAD_ADDRESS);
 #ifdef HAVE_RQR
-         if (menu_entries_append(list, msg_hash_to_str(MSG_REMOTE_PAD_SCAN),
+         if (settings->bools.qr_code_enable &&
+               menu_entries_append(list, msg_hash_to_str(MSG_REMOTE_PAD_SCAN),
                   "remote_pad_scan", MSG_REMOTE_PAD_SCAN, MENU_SETTING_QR_SCAN, 0, 0, NULL))
             count++;
 #endif
@@ -13706,13 +13810,16 @@ unsigned menu_displaylist_build_list(
                   snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_SHOW),
                         i + 1, endpoint);
 #ifdef HAVE_RQR
-                  strlcat(text, " (QR)", sizeof(text));
-                  if (menu_entries_append(list, text, endpoint, MSG_REMOTE_PAD_SHOW,
-                           MENU_SETTING_QR_SHARE, 0, i, NULL))
-                     count++;
-#else
-                  count += menu_entries_append_info(list, text, MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, i);
+                  if (settings->bools.qr_code_enable)
+                  {
+                     strlcat(text, " (QR)", sizeof(text));
+                     if (menu_entries_append(list, text, endpoint, MSG_REMOTE_PAD_SHOW,
+                              MENU_SETTING_QR_SHARE, 0, i, NULL))
+                        count++;
+                     continue;
+                  }
 #endif
+                  count += menu_entries_append_info(list, text, MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, i);
                }
             }
 #endif
@@ -13965,6 +14072,11 @@ unsigned menu_displaylist_build_list(
 #endif
          }
          break;
+      case DISPLAYLIST_NETPLAY_HUB:
+#ifdef HAVE_NETWORKING
+         count = menu_displaylist_netplay_hub(list, settings, flags);
+#endif
+         break;
       case DISPLAYLIST_NETPLAY_ROOM_LIST:
 #ifdef HAVE_NETWORKING
          count = menu_displaylist_netplay_refresh_rooms(list);
@@ -14090,7 +14202,8 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_SYSTEM_INFO:
          count              = menu_displaylist_parse_system_info(list);
 #ifdef HAVE_RQR
-         if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_DIAG), "",
+         if (settings->bools.qr_code_enable &&
+               menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_DIAG), "",
                   MSG_PROFILE_QR_DIAG, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_DIAG, NULL))
             count++;
 #endif
@@ -15885,31 +15998,7 @@ unsigned menu_displaylist_build_list(
                for (peer_index = 0; peer_index < ARRAY_SIZE(lan_settings); peer_index++)
                   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, lan_settings[peer_index].enum_idx,
                            lan_settings[peer_index].parse_type, false) == 0) count++;
-               if (record_pyrowave_receiver_incoming())
-               {
-                  count += menu_entries_append_action(list,
-                        MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT,
-                        MENU_ENUM_LABEL_PYROWAVE_ACCEPT_STR,
-                        MENU_ENUM_LABEL_PYROWAVE_ACCEPT);
-                  count += menu_entries_append_action(list,
-                        MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE,
-                        MENU_ENUM_LABEL_PYROWAVE_DECLINE_STR,
-                        MENU_ENUM_LABEL_PYROWAVE_DECLINE);
-               }
-               if (record_pyrowave_receiver_active() || record_pyrowave_lan_sending())
-                  count += menu_entries_append_action(list,
-                        MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP,
-                        MENU_ENUM_LABEL_PYROWAVE_STOP_STR,
-                        MENU_ENUM_LABEL_PYROWAVE_STOP);
-               for (peer_index = 0; peer_index < record_pyrowave_lan_count(); peer_index++)
-               {
-                  const record_pyrowave_lan_peer_t *peer = record_pyrowave_lan_peer(peer_index);
-                  char text[160];
-                  if (!peer) continue;
-                  snprintf(text, sizeof(text), "%s %s", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_SEND), peer->name);
-                  if (menu_entries_append(list, text, peer->key, MENU_ENUM_LABEL_PYROWAVE_SEND,
-                           MENU_SETTING_ACTION, 0, 0, NULL)) count++;
-               }
+               count += menu_displaylist_pyrowave_actions(list);
             }
 #endif
          }
@@ -17075,6 +17164,9 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_TIMEDATE_ENABLE,                                       PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_BATTERY_LEVEL_ENABLE,                                  PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_CORE_ENABLE,                                           PARSE_ONLY_BOOL, true  },
+#ifdef HAVE_RQR
+               {MENU_ENUM_LABEL_QR_CODE_ENABLE,                                        PARSE_ONLY_BOOL, true  },
+#endif
                {MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS,                                   PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_MENU_SHOW_CONFIRM,                                     PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN,                                PARSE_ONLY_BOOL, true  },
@@ -21897,6 +21989,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_AUDIO_MIXER_SETTINGS_LIST:
          case DISPLAYLIST_BROWSE_URL_START:
          case DISPLAYLIST_CONTENT_SETTINGS:
+         case DISPLAYLIST_NETPLAY_HUB:
          case DISPLAYLIST_NETPLAY_ROOM_LIST:
          case DISPLAYLIST_SHADER_PRESET_MANAGER:
          case DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST:
