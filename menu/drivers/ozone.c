@@ -16750,6 +16750,8 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       MENU_ACTION_START, MENU_ACTION_START, MENU_ACTION_INFO
    };
    bool wanted[14];
+   bool single_artwork = ozone->media.artwork
+         && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS);
    bool game_options = (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && (ozone->confirm_action == OZONE_CONFIRM_RUN
                || ozone->confirm_action == OZONE_CONFIRM_RESUME)
@@ -16796,6 +16798,13 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    labels[12] = &ozone->footer_labels.manage;
    labels[13] = &ozone->footer_labels.metadata_override;
 
+   for (i = 0; i < ARRAY_SIZE(labels); i++)
+   {
+      wanted[i] = labels[i]->show;
+      if (wanted[i])
+         total += labels[i]->width + icon_spacer;
+   }
+
    ozone->footer_labels.text_offset = icon_size + icon_padding_small;
    /* Keep cached label widths intact; constrain only their visible text. */
    ozone->footer_labels.primary_width = show_ok && left->width > right->width
@@ -16806,11 +16815,18 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       x -= left->width + icon_spacer;
    if (x - ozone->footer_labels.more.width - icon_spacer < footer_margin)
    {
-      float cap = ((float)video_width - footer_margin * 2
-            - icon_size - icon_padding_small - (primary_count - 1) * icon_spacer)
-            / primary_count;
-      if (cap * primary_count >= ozone->footer_labels.more.width + icon_spacer)
-         cap -= (ozone->footer_labels.more.width + icon_spacer) / primary_count;
+      float available = (float)video_width - footer_margin * 2
+            - icon_size - icon_padding_small - (primary_count - 1) * icon_spacer;
+      float cap;
+      if ((game_options || total > 0 || ozone->footer_labels.sort_by_title.show
+               || ozone->footer_labels.restore_playlist_order.show)
+            && !single_artwork
+            && available >= ozone->footer_labels.more.width + icon_spacer)
+         available -= ozone->footer_labels.more.width + icon_spacer;
+      /* Give unused space from the shorter action to the longer one. */
+      cap = available / primary_count;
+      if (show_ok && MIN(left->width, right->width) < cap)
+         cap = available - MIN(left->width, right->width);
       ozone->footer_labels.primary_width = cap > 0 ? (int)cap : 0;
    }
    right->x = (float)video_width - footer_margin
@@ -16833,7 +16849,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    ozone->footer_labels.back.show = true;
    /* Single artwork accepts OK and Back but no playlist commands.
     * Clear cached hit targets as well as the overflow actions. */
-   if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+   if (single_artwork)
    {
       for (i = 0; i < ARRAY_SIZE(labels); i++)
          labels[i]->show = false;
@@ -16849,9 +16865,6 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    {
       labels[i]->action = (labels[i] == &ozone->footer_labels.fullscreen_thumbnails
             && *ozone->savestate_thumbnail_file_path) ? MENU_ACTION_SEARCH : actions[i];
-      wanted[i] = labels[i]->show;
-      if (wanted[i])
-         total += labels[i]->width + icon_spacer;
    }
    /* Keep Start discoverable when a shorter Reset label lets every
     * requested action fit in the footer. */

@@ -2349,6 +2349,16 @@ static void check_primary_fit(ozone_handle_t *ozone)
             "footer offers an empty overflow panel");
       CHECK(ozone->footer_labels.ok.x >= 40 && ozone->footer_labels.back.x >= 40,
             "primary-only footer is not constrained");
+      CHECK(ozone->footer_labels.primary_width == 236,
+            "primary labels reserve space for an empty More panel");
+      ozone->footer_labels.back.width = 32;
+      ozone->footer_labels.search.show = true;
+      ozone_layout_footer(ozone, 640, 40, 35, 1.6f, 51, swap != 0, false);
+      CHECK(ozone->footer_labels.primary_width == 299
+            && ozone->footer_labels.more.show && ozone->footer_labels.more.x >= 40,
+            "long confirm label cannot use space left by short Back label");
+      CHECK(ozone_footer_action(ozone, (unsigned)(ozone->footer_labels.ok.x + 334))
+            == MENU_ACTION_OK, "extended confirm label is not clickable");
    }
 }
 
