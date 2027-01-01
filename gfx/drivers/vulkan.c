@@ -47,6 +47,7 @@
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#include "../../menu/menu_media_browser.h"
 #endif
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
@@ -562,6 +563,10 @@ typedef struct vk
 #endif
    vulkan_filter_chain_t *filter_chain;
    vulkan_filter_chain_t *filter_chain_default;
+#if defined(HAVE_MENU)
+   char *preview_path;
+   vulkan_filter_chain_t *preview_chain;
+#endif
    /* Views: one chain per view for the preset, one for the stock
     * shader, and the preset they were made from. canvas holds both
     * eyes for a blend, ui the UI drawn once for both eyes. count is
@@ -9260,6 +9265,45 @@ static void vulkan_chain_target(vk_t *vk, vulkan_filter_chain_t *chain,
 #endif
 }
 
+#ifdef HAVE_MENU
+/* Called after the frame slot is available. Retire a replaced preview
+ * with this frame so earlier submissions can finish sampling it. */
+static void vulkan_quick_preview(vk_t *vk, bool enabled)
+{
+   struct vulkan_filter_chain_create_info info = {0};
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      enabled = false;
+#endif
+   if (!menu_quick_slang_preview_changed(&vk->preview_path, enabled))
+      return;
+   vulkan_chain_let_go(vk, vk->preview_chain);
+   vk->preview_chain = NULL;
+   if (!vk->preview_path)
+      return;
+
+   vulkan_filter_chain_info_init(vk, &info);
+   vk->preview_chain = vulkan_filter_chain_create_from_preset(&info,
+         vk->preview_path, vk->video.smooth ? GLSLANG_FILTER_CHAIN_LINEAR :
+         GLSLANG_FILTER_CHAIN_NEAREST);
+   if (vk->preview_chain && !vulkan_shader_hdr_compatible(vk, vk->preview_chain))
+   {
+      vulkan_filter_chain_free(vk->preview_chain);
+      vk->preview_chain = NULL;
+   }
+   menu_quick_shader_preview_set_active(vk->preview_chain != NULL);
+}
+
+/* Swapchain rebuild and teardown have already waited for submissions. */
+static void vulkan_preview_reset(vk_t *vk)
+{
+   vulkan_filter_chain_free(vk->preview_chain);
+   vk->preview_chain = NULL;
+   free(vk->preview_path);
+   vk->preview_path = NULL;
+}
+#endif
+
 static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
 {
    struct vulkan_filter_chain_swapchain_info target;
@@ -10009,6 +10053,9 @@ static void vulkan_free(void *data)
    {
       vulkan_import_movie_frame(vk, NULL);
       vulkan_wait_own_submissions(vk);
+#ifdef HAVE_MENU
+      vulkan_preview_reset(vk);
+#endif
 #ifdef HAVE_TEMPORAL_UPSCALER
       if (vk->ngx)
       {
@@ -11089,6 +11136,9 @@ static void vulkan_check_swapchain(vk_t *vk)
    }
 
    vulkan_wait_own_submissions(vk);
+#ifdef HAVE_MENU
+   vulkan_preview_reset(vk);
+#endif
    /* With what the last frames copied for a recording there, and to be
     * read yet */
    for (v = 0; v < RECORD_RING_SLOTS; v++)
@@ -19978,6 +20028,15 @@ static bool vulkan_frame(void *data, const void *frame,
          vulkan_destroy_hdr_buffer(vk->context->device,
                &chain->view_retired[j]);
    vulkan_views_free_retired(chain->chain_retired);
+#ifdef HAVE_MENU
+   if (!video_driver_thread_wrapper_active())
+   {
+      vulkan_quick_preview(vk, menu_is_alive && video_info->shader_active &&
+            !video_info->views.num_views && !(vk->flags & VK_FLAG_HW_ENABLE));
+      if (vk->preview_chain)
+         filter_chain = vk->preview_chain;
+   }
+#endif
    memset(chain->own_retired_gen, 0, sizeof(chain->own_retired_gen));
    if (chain->hw_level_view != VK_NULL_HANDLE)
    {

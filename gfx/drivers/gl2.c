@@ -9387,7 +9387,7 @@ static bool gl2_frame(void *data, const void *frame,
    if (gl->shader == &gl_glsl_backend && !video_driver_thread_wrapper_active() &&
          !(gl->flags & GL2_FLAG_HW_RENDER_USE))
       gl2_quick_preview(gl, menu_is_alive && !video_info->views.num_views
-            ? menu_quick_shader_preview() : NULL);
+            ? menu_quick_shader_preview("glslp") : NULL);
 #endif
 #ifdef HAVE_GL_MENU_BLOOM
    /* Before the frame draws into any framebuffer of its own */

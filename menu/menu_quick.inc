@@ -49,12 +49,30 @@ void menu_quick_shader_preview_set_active(bool active)
 
 /* Borrowed on the menu thread only. Wait for navigation to settle
  * before asking the driver to compile anything. */
-const char *menu_quick_shader_preview(void)
+const char *menu_quick_shader_preview(const char *extension)
 {
+   shader_load_deferred_t *load = &video_state_get_ptr()->shader_deferred;
    return *quick_candidate && menu_quick_active() &&
-         menu_driver_get_current_time() - quick_candidate_since >= 650000
+         load->state != SHADER_LOAD_COMPILING &&
+         !SHADER_LOAD_IS_BEGINNING(load) &&
+         menu_driver_get_current_time() - quick_candidate_since >= 650000 &&
+         string_is_equal_noncase(path_get_extension(quick_candidate), extension)
          ? quick_candidate : NULL;
 }
+
+/* Cache unsuccessful attempts too. Drivers keep the compiled preview
+ * separate from the chain that owns the user's settings. */
+bool menu_quick_slang_preview_changed(char **last, bool enabled)
+{
+   const char *path = enabled ? menu_quick_shader_preview("slangp") : NULL;
+   if (string_is_equal(*last, path))
+      return false;
+   free(*last);
+   *last = path ? strdup(path) : NULL;
+   quick_preview_active = false;
+   return true;
+}
+
 static int quick_start_edge;
 static gfx_thumbnail_t quick_preview;
 static uint64_t quick_preview_key;
@@ -807,8 +825,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             continue;
          item->running = string_is_equal(running,full);
          if (i == col->focus && !item->running &&
-               settings->bools.video_shader_enable &&
-               string_is_equal_noncase(path_get_extension(name),"glslp"))
+               settings->bools.video_shader_enable)
          {
             candidate = true;
             if (!string_is_equal(quick_candidate,full))

@@ -106,6 +106,7 @@
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#include "../../menu/menu_media_browser.h"
 #endif
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
@@ -283,6 +284,10 @@ typedef struct gl3
    bool present_vsynced;
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
+#if defined(HAVE_MENU) && defined(HAVE_SLANG)
+   char *preview_path;
+   gl3_filter_chain_t *preview_chain;
+#endif
    gl3_filter_chain_t *media_shader_chain;
 #if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
    /* A context of the window's share group that a preset's passes are
@@ -2959,6 +2964,13 @@ static void gl3_destroy_resources(gl3_t *gl)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
 #ifdef HAVE_SLANG
+#ifdef HAVE_MENU
+   if (gl->preview_chain)
+      gl3_filter_chain_free(gl->preview_chain);
+   free(gl->preview_path);
+   gl->preview_chain = NULL;
+   gl->preview_path = NULL;
+#endif
    if (gl->filter_chain)
       gl3_filter_chain_free(gl->filter_chain);
 #endif
@@ -10587,6 +10599,30 @@ static void gl3_game_preview(void *data, void *chain,
 }
 #endif
 
+#if defined(HAVE_MENU) && defined(HAVE_SLANG)
+static void gl3_quick_preview(gl3_t *gl, bool enabled)
+{
+   if (!menu_quick_slang_preview_changed(&gl->preview_path, enabled))
+      return;
+   if (gl->preview_chain)
+      gl3_filter_chain_free(gl->preview_chain);
+   gl->preview_chain = NULL;
+   if (!gl->preview_path)
+      return;
+
+   gl->preview_chain = gl3_filter_chain_create_from_preset(gl->preview_path,
+         gl->video_info.smooth ? GLSLANG_FILTER_CHAIN_LINEAR :
+         GLSLANG_FILTER_CHAIN_NEAREST, false, false, false, NULL, NULL);
+   if (gl->preview_chain && !video_shader_check_hdr_output(
+            gl3_filter_chain_get_preset(gl->preview_chain), 0))
+   {
+      gl3_filter_chain_free(gl->preview_chain);
+      gl->preview_chain = NULL;
+   }
+   menu_quick_shader_preview_set_active(gl->preview_chain != NULL);
+}
+#endif
+
 static bool gl3_frame(void *data, const void *frame,
       unsigned dims,
       uint64_t frame_count,
@@ -10750,6 +10786,12 @@ static bool gl3_frame(void *data, const void *frame,
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+#if defined(HAVE_MENU) && defined(HAVE_SLANG)
+   if (!video_driver_thread_wrapper_active())
+      gl3_quick_preview(gl, menu_is_alive && video_info->shader_active &&
+            !video_info->views.num_views && !gl->scrgb.active &&
+            !gl->chain.active && !(gl->flags & GL3_FLAG_HW_RENDER_ENABLE));
+#endif
    glBindVertexArray(gl->vao);
 #ifdef HAVE_GL_MENU_BLOOM
    /* Before the frame draws into any framebuffer of its own */
@@ -11299,6 +11341,10 @@ pick_views:
    {
       /* Fast toggle shader filter chain logic */
       filter_chain = gl->filter_chain;
+#ifdef HAVE_MENU
+      if (gl->preview_chain)
+         filter_chain = gl->preview_chain;
+#endif
 
       if (!video_info->shader_active && gl->filter_chain != gl->filter_chain_default)
       {
