@@ -18,6 +18,7 @@ make -s smb_test vfs_test vfs_threads_test smb_idle_test cloud_sync_test replace
 # --enable-libsmb build), on every case the built-in client passes
 [ -n "${WITH_LIBSMB2:-}" ] && make -s vfs_test_libsmb2 vfs_threads_test_libsmb2 smb_idle_test_libsmb2 cloud_sync_test_libsmb2 replace_test_libsmb2
 RUN=${RUNNER:-}
+[ -z "${WITH_LIBSMB2:-}" ] || SMB_DISCOVERY_TEST=1 $RUN ./vfs_test_libsmb2
 EXE=${EXE:-}
 D=$(mktemp -d); chmod 755 $D; mkdir -p $D/share $D/priv $D/run /run/samba
 # smbd and samba-dcerpcd each lead a session; notifyd, cleanupd and

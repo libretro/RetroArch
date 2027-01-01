@@ -7,6 +7,7 @@
 #include "../../../libretro-common/net/net_smb2.c"
 
 #include <stdio.h>
+#include <retro_miscellaneous.h>
 
 static int failures;
 
@@ -293,6 +294,70 @@ static void test_span(void)
    CHECK(!rsmb_span_ok(4, (size_t)-2, 100), "length whose sum would wrap");
 }
 
+/* Share names that start as "Saves" and go on in malformed UTF-8 */
+static const char * const bad_shares[] = {
+   "Saves\x81",
+   "Saves\xc3",
+   "Saves\xe4\xb8",
+   "Saves\xf0\x9f\x98",
+   "Saves\xff/2",
+   "Saves\xc0\xaf",
+   "Saves\xe0\x80\xaf",
+   "Saves\xed\xa0\x80",
+   "Saves\xf4\x90\x80\x80"
+};
+
+/* A share name that cannot be sent whole is refused without a word to the
+ * server. */
+static void test_share_names(void)
+{
+   struct sockaddr_in addr;
+   socklen_t addrlen = sizeof(addr);
+   struct rsmb_ctx *c = rsmb_new();
+   char longest[600];
+   unsigned i;
+   int peer;
+   int listener = socket_create("shares", SOCKET_DOMAIN_INET,
+         SOCKET_TYPE_STREAM, SOCKET_PROTOCOL_TCP);
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family      = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   if (!c || listener < 0 || bind(listener, (struct sockaddr*)&addr, addrlen) < 0
+         || listen(listener, 16) < 0 || !socket_nonblock(listener)
+         || getsockname(listener, (struct sockaddr*)&addr, &addrlen) < 0)
+   {
+      CHECK(false, "share name fixture opens");
+      goto done;
+   }
+   rsmb_set_port(c, ntohs(addr.sin_port));
+   rsmb_set_timeout(c, 1);
+   memset(longest, 'a', sizeof(longest));
+   longest[sizeof(longest) - 1] = '\0';
+   for (i = 0; i <= ARRAY_SIZE(bad_shares); i++)
+   {
+      bool cut = i == ARRAY_SIZE(bad_shares);
+      CHECK(rsmb_connect(c, "127.0.0.1", cut ? longest : bad_shares[i]) != 0,
+            "a share name that is not whole does not connect");
+      CHECK(!strcmp(rsmb_get_error(c), cut ? "name too long" : "bad utf-8"),
+            "and the error says so");
+      CHECK(rsmb_get_phase(c) == RSMB_PHASE_TREE, "as one of the share");
+      CHECK((peer = (int)accept(listener, NULL, NULL)) < 0,
+            "and the server is not dialed");
+      if (peer >= 0)
+         socket_close(peer);
+   }
+   CHECK(rsmb_connect(c, "127.0.0.1", "S\xc3\xa4ves \xe4\xb8\xad \xf0\x9f\x98\x80") != 0,
+         "no answer is a failure");
+   CHECK((peer = (int)accept(listener, NULL, NULL)) >= 0,
+         "a whole multibyte share name dials");
+   if (peer >= 0)
+      socket_close(peer);
+done:
+   if (listener >= 0)
+      socket_close(listener);
+   rsmb_free(c);
+}
+
 static void test_page_size(void)
 {
    struct rsmb_ctx c;
@@ -507,6 +572,74 @@ static const char *script_sent(struct script *s)
 
 #define SENT(s, what) do { const char *t_ = script_sent(s); \
    if (strcmp(t_, what)) { printf("[FAIL] sent %s, not %s (line %d)\n", t_, what, __LINE__); failures++; } } while (0)
+
+/* What a TREE_CONNECT asks for, from a server that has any share */
+static void test_tree_connect(void)
+{
+   static const char * const whole[] = {
+      "Saves", "Saves$", "My Saves", "S\xc3\xa4ves",
+      "\xe3\x82\xbb\xe3\x83\xbc\xe3\x83\x96", "\xf0\x9f\x98\x80"
+   };
+   struct script s;
+   char          asked[1024], want[1024], name[600];
+   unsigned      i;
+
+   for (i = 0; i <= ARRAY_SIZE(bad_shares); i++)
+   {
+      if (i < ARRAY_SIZE(bad_shares))
+         strlcpy(name, bad_shares[i], sizeof(name));
+      else
+      {
+         memset(name, 'a', sizeof(name));
+         name[sizeof(name) - 1] = '\0';
+      }
+      script_open(&s, 10);
+      strlcpy(s.c->server, "nas", sizeof(s.c->server));
+      script_reply(&s, SMB2_TREE_CONNECT, 7, 0, 16);
+      script_send(&s);
+      CHECK(rsmb_tree_connect(s.c, name) != 0, "a cut share name is no share");
+      if (*script_sent(&s))
+      {
+         rsmb_utf8(s.got + 4 + 64 + 8, smb_get16(s.got + 4 + 64 + 6), asked, sizeof(asked));
+         printf("[FAIL] share %u asked for as %.40s (%u octets)\n", i, asked,
+               smb_get16(s.got + 4 + 64 + 6));
+         failures++;
+      }
+      script_close(&s);
+   }
+   /* nor is the share that was connected kept in its place, or told */
+   script_open(&s, 10);
+   s.c->connected = 1;
+   shutdown(s.fd, SHUT_WR);
+   CHECK(rsmb_connect(s.c, "127.0.0.1", bad_shares[0]) != 0, "refused");
+   CHECK(rsmb_get_fd(s.c) < 0 && !s.c->connected, "and nothing left connected");
+   SENT(&s, "");
+   script_close(&s);
+
+   for (i = 0; i <= ARRAY_SIZE(whole); i++)
+   {
+      if (i < ARRAY_SIZE(whole))
+         strlcpy(name, whole[i], sizeof(name));
+      else
+      {
+         /* the longest a setting or the VFS holds */
+         size_t n;
+         for (n = 0; n < 255; n += 3)
+            memcpy(name + n, "\xe4\xb8\xad", 3);
+         name[n] = '\0';
+      }
+      script_open(&s, 10);
+      strlcpy(s.c->server, "nas", sizeof(s.c->server));
+      script_reply(&s, SMB2_TREE_CONNECT, 7, 0, 16);
+      script_send(&s);
+      CHECK(rsmb_tree_connect(s.c, name) == 0, "a whole share name connects");
+      SENT(&s, "?");
+      rsmb_utf8(s.got + 4 + 64 + 8, smb_get16(s.got + 4 + 64 + 6), asked, sizeof(asked));
+      snprintf(want, sizeof(want), "\\\\nas\\%s", name);
+      CHECK(!strcmp(asked, want), "and is asked for whole");
+      script_close(&s);
+   }
+}
 
 static void test_chains(void)
 {
@@ -949,7 +1082,9 @@ int main(void)
    test_utf16();
    test_span();
    test_page_size();
+   test_share_names();
 #ifndef _WIN32
+   test_tree_connect();
    test_chains();
    test_write_ahead();
    test_dropped();

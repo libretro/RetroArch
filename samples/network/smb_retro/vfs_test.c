@@ -8,6 +8,7 @@
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
 #include <time.h>
+#include <compat/strl.h>
 #include <net/net_compat.h>
 #include <file/file_path.h>
 #include <vfs/vfs.h>
@@ -35,11 +36,16 @@ int __wrap_rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
 
 #ifdef SMB_TEST_CONNECT_COUNT
 static unsigned share_connect_calls;
+static char share_connected[512];     /* the last one asked for */
+static bool share_connect_none;       /* only note it: no server is dialed */
 #ifdef HAVE_RETROSMB
 int __real_rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share);
 int __wrap_rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
 {
    share_connect_calls++;
+   strlcpy(share_connected, share, sizeof(share_connected));
+   if (share_connect_none)
+      return -1;
    return __real_rsmb_connect(c, server, share);
 }
 #else
@@ -49,6 +55,9 @@ int __wrap_smb2_connect_share(struct smb2_context *c, const char *server,
       const char *share, const char *user)
 {
    share_connect_calls++;
+   strlcpy(share_connected, share, sizeof(share_connected));
+   if (share_connect_none)
+      return -1;
    return __real_smb2_connect_share(c, server, share, user);
 }
 #endif
@@ -280,13 +289,11 @@ static int check_urls(void)
       fprintf(stderr, "FAIL: a name that can be asked for is refused\n");
       bad++;
    }
-#ifdef HAVE_RETROSMB
    if (smb_url_path_fits("smb://127.0.0.1/share/Pok\xe9mon.srm"))
    {
       fprintf(stderr, "FAIL: a name that is not UTF-8 is not told\n");
       bad++;
    }
-#endif
    bad += check_menu(&cfg, "127.0.0.1", "share", "roms");
    bad += check_menu(&cfg, "127.0.0.1", "share", "/roms/nes");
    bad += check_menu(&cfg, "127.0.0.1", "", "");
@@ -561,12 +568,140 @@ static int check_close_and_paths(void)
    return bad;
 }
 
+#ifdef SMB_TEST_CONNECT_COUNT
+/* Nothing can be done under @share, taken from the settings or from the
+ * URL, and the server is not asked. */
+static int check_share_refused(const char *share, bool configured)
+{
+   struct smb_settings cfg;
+   libretro_vfs_implementation_file s;
+   char url[600];
+   char to[610];
+   smb_dir_handle *dh;
+   unsigned before = share_connect_calls;
+   int bad         = 0;
+
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.server_address = "127.0.0.1";
+   cfg.share          = configured ? share : "";
+   cfg.auth_mode      = RETRO_SMB2_SEC_NTLMSSP;
+   cfg.timeout        = 1;
+   if (!smb_init_cfg(&cfg))
+      return 1;
+   snprintf(url, sizeof(url), "smb://127.0.0.1/%s/game.srm", configured ? "Saves" : share);
+   snprintf(to, sizeof(to), "%s.bak", url);
+#define REFUSED(cond, what) do { if (!(cond)) { \
+   fprintf(stderr, "FAIL: %s share %.16s (%u octets): %s\n", \
+         configured ? "configured" : "URL", share, (unsigned)strlen(share), what); \
+   bad = 1; } } while (0)
+   REFUSED(retro_vfs_stat_smb(url, NULL, NULL) == 0, "stat finds something");
+   REFUSED(retro_vfs_presence_smb(url) == -1, "presence is known");
+   memset(&s, 0, sizeof(s));
+   REFUSED(!retro_vfs_file_open_smb(&s, url, RETRO_VFS_FILE_ACCESS_READ, 0), "opened to read");
+   memset(&s, 0, sizeof(s));
+   REFUSED(!retro_vfs_file_open_smb(&s, url, RETRO_VFS_FILE_ACCESS_WRITE, 0), "opened to write");
+   REFUSED(retro_vfs_file_remove_smb(url) != 0, "removed");
+   REFUSED(retro_vfs_file_rename_smb(url, to) != 0, "renamed");
+   REFUSED(retro_vfs_mkdir_smb(url) == -1, "a folder made");
+   REFUSED(retro_vfs_rmdir_smb(url) == -1, "a folder removed");
+   *strrchr(url, '/') = '\0';
+   REFUSED(!(dh = retro_vfs_opendir_smb(url, false)), "listed");
+   if (dh)
+      retro_vfs_closedir_smb(dh);
+   REFUSED(smb_url_failure(url) == SMB_FAILURE_SHARE, "the share is not blamed");
+   REFUSED(retro_vfs_stat_smb("smb://", NULL, NULL)
+         == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY), "the discovery root is gone");
+   if (share_connect_calls != before)
+   {
+      fprintf(stderr, "FAIL: %s share %.16s (%u octets): dialed %u times, last for %.16s (%u octets)\n",
+            configured ? "configured" : "URL", share, (unsigned)strlen(share),
+            share_connect_calls - before, share_connected, (unsigned)strlen(share_connected));
+      bad = 1;
+   }
+#undef REFUSED
+   return bad;
+}
+
+/* The server is asked for @share, whole */
+static int check_share_asked(const char *share, bool configured)
+{
+   struct smb_settings cfg;
+   char url[600];
+   unsigned before = share_connect_calls;
+
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.server_address = "127.0.0.1";
+   cfg.share          = configured ? share : "";
+   cfg.auth_mode      = RETRO_SMB2_SEC_NTLMSSP;
+   cfg.timeout        = 1;
+   if (!smb_init_cfg(&cfg))
+      return 1;
+   snprintf(url, sizeof(url), "smb://127.0.0.1/%s/game.srm", share);
+   share_connected[0] = '\0';
+   retro_vfs_stat_smb(url, NULL, NULL);
+   if (share_connect_calls != before && !strcmp(share_connected, share))
+      return 0;
+   fprintf(stderr, "FAIL: %s share %.16s (%u octets): dialed %u times, last for %.16s\n",
+         configured ? "configured" : "URL", share, (unsigned)strlen(share),
+         share_connect_calls - before, share_connected);
+   return 1;
+}
+
+static int check_share_names(void)
+{
+   static const char * const refused[] = {
+      "Saves\x81", "Saves\xff", "Saves\xc3", "Saves\xe4\xb8", "Saves\xf0\x9f\x98",
+      "Saves\x81more", "\x81Saves", "Saves\xc1\xbf", "Saves\xe0\x9f\xbf",
+      "Saves\xed\xa0\x80", "Saves\xed\xbf\xbf", "Saves\xf0\x8f\xbf\xbf",
+      "Saves\xf4\x90\x80\x80", "Saves\xf5\x80\x80\x80"
+   };
+   static const char * const asked[] = {
+      "Saves", "Saves$", "My Saves", "S\xc3\xa4ves",
+      "\xe3\x82\xbb\xe3\x83\xbc\xe3\x83\x96", "\xf0\x9f\x98\x80",
+      "\xc2\x80\xdf\xbf", "\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xef\xbf\xbf",
+      "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"
+   };
+   char name[301];
+   unsigned i, k;
+   int bad = 0;
+
+   share_connect_none = true;
+   for (k = 0; k < 2; k++)
+   {
+      for (i = 0; i < sizeof(refused) / sizeof(*refused); i++)
+         bad |= check_share_refused(refused[i], k != 0);
+      for (i = 0; i < sizeof(asked) / sizeof(*asked); i++)
+         bad |= check_share_asked(asked[i], k != 0);
+      /* 255 octets are the most that are kept of a share */
+      for (i = 0; i < 255; i += 3)
+         memcpy(name + i, "\xe4\xb8\xad", 3);
+      name[255] = '\0';
+      bad |= check_share_asked(name, k != 0);
+      memset(name, 'a', sizeof(name));
+      name[256] = '\0';
+      bad |= check_share_refused(name, k != 0);
+      name[256] = 'a';
+      name[300] = '\0';
+      bad |= check_share_refused(name, k != 0);
+   }
+   share_connect_none = false;
+   smb_shutdown();
+   if (!bad)
+      printf("ok: SMB share names go whole or not at all\n");
+   return bad;
+}
+#endif
+
 /* Reach discovery through the same VFS dispatch as the file browser. */
 static int discovery_root(void)
 {
    libretro_vfs_implementation_dir *dir;
    if (check_close_and_paths() != 0)
       return 1;
+#ifdef SMB_TEST_CONNECT_COUNT
+   if (check_share_names() != 0)
+      return 1;
+#endif
    dir = retro_vfs_opendir_impl("smb://", false);
    if (!dir)
    {

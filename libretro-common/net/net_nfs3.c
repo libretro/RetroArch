@@ -401,6 +401,14 @@ static bool rnfs_cancelled(void *data)
    return c->cancelled && c->cancelled(c->cancel_data);
 }
 
+/* A second try that is given up says nothing of the server. That the wait
+ * of the first ran out, as @silent, still does. */
+static void rnfs_keep_silence(struct rnfs_ctx *c, uint8_t silent)
+{
+   if (silent && rnfs_cancelled(c))
+      c->timed_out = 1;
+}
+
 /* A connect to @port that failed with @err after @waited usec. */
 static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       retro_time_t waited)
@@ -1997,13 +2005,18 @@ done:
 static int nfs4_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return nfs4_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* With @st, what the file is then as well */
@@ -2567,6 +2580,7 @@ void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
    c->cancelled   = cancelled;
    c->cancel_data = userdata;
 }
+void rnfs_forget_dirs(struct rnfs_ctx *c) { rnfs_dcache_flush(c); }
 void rnfs_set_change(struct rnfs_ctx *c, int on)
 {
    if (on)
@@ -3017,13 +3031,18 @@ unsigned rnfs_get_minor_version(const struct rnfs_ctx *c)
 static int rnfs_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return rnfs_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* Octets of RPC replies this connection has received: for tests that
@@ -3292,6 +3311,18 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
    struct rnfs_file *f = rnfs_open_once(c, path, flags);
    return !f && (flags & RNFS_O_CREAT) && rnfs_dcache_stale(c)
       ? rnfs_open_once(c, path, flags) : f;
+}
+
+struct rnfs_file *rnfs_dup(const struct rnfs_file *f)
+{
+   struct rnfs_file *d;
+   /* NFSv4: open state is one connection's, to close once */
+   if (f->opened || !(d = (struct rnfs_file*)calloc(1, sizeof(*d))))
+      return NULL;
+   d->fh   = f->fh;
+   d->size = f->size;
+   d->st   = f->st;
+   return d;
 }
 
 /* A small file in one COMPOUND: OPEN, WRITE and CLOSE, the last two by

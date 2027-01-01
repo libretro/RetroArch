@@ -138,6 +138,16 @@ int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
 struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
       struct rnfs_stat *st, const uint8_t **data, size_t *len);
 /**
+ * rnfs_dup:
+ * @f       : a file opened to be read
+ *
+ * The same file once more, from its start, to be read over any connection
+ * to its export. No request is made: its name may be another file's by
+ * now. Closed on its own. NULL when out of memory, or when @f is open to
+ * be written over NFSv4.
+ **/
+struct rnfs_file *rnfs_dup(const struct rnfs_file *f);
+/**
  * rnfs_put_begin:
  * @path    : the file, made or replaced
  * @len     : its size, up to RNFS_PUT_MAX
@@ -233,10 +243,12 @@ int rnfs_timed_out(const struct rnfs_ctx *c);
  * then fails. NULL: it waits out its timeout. */
 void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
       void *userdata);
-/* Around a create, presence check, rename or delete, on and off again:
- * the directories known so far are forgotten, as another computer may
- * have moved them, and one whose lookup had no answer in time is not
- * looked up again. */
+/* The directories known so far are looked up again when next needed, as
+ * another computer may have moved them. */
+void rnfs_forget_dirs(struct rnfs_ctx *c);
+/* Around a create, rename or delete, on and off again: they are forgotten
+ * as well, and one whose lookup had no answer in time is not looked up
+ * again over a new connection. */
 void rnfs_set_change(struct rnfs_ctx *c, int on);
 /* The export as rnfs_connect() was given it. */
 const char *rnfs_get_export(const struct rnfs_ctx *c);
