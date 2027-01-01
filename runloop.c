@@ -6965,6 +6965,7 @@ static bool event_init_content(
 
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
+   content_saves_elsewhere_check();
 
 #ifdef HAVE_SMBCLIENT
    if (     !smb_url_path_fits(runloop_st->name.savefile)

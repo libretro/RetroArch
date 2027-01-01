@@ -4,6 +4,12 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <time.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
 #include <retro_timers.h>
 #include <file/file_path.h>
 
@@ -250,6 +256,9 @@ static unsigned osd_errors;
 static char told_load;
 /* Where the player was last told a save went */
 static char told_path[PATH_MAX_LENGTH];
+/* and of newer saves that are not used */
+static unsigned told;
+static char told_last[PATH_MAX_LENGTH];
 static bool told_flush; /* taking the place of what was told before */
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -266,6 +275,11 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    }
    else if (!strncmp(msg, "a.srm<", 6) || !strncmp(msg, "a.srm!", 6))
       told_load = msg[5];
+   else if (!strncmp(msg, " \"", 2))
+   {
+      told++;
+      strlcpy(told_last, msg, sizeof(told_last));
+   }
 }
 
 /* A file that is there and cannot be read, or cannot be moved */
@@ -986,6 +1000,84 @@ static void test_save_stays_on_share(void)
    remove_save_files();
 }
 
+/* The folders in use and the default ones, and what is told */
+struct defaults g_defaults;
+static char test_dir[2][256];
+char *dir_get_ptr(enum rarch_dir_type type)
+{
+   return test_dir[type == RARCH_DIR_SAVESTATE];
+}
+
+static void dated(const char *path, int64_t age)
+{
+   struct utimbuf t;
+   FILE *f = fopen(path, "wb");
+   assert(f);
+   fputs("x", f);
+   fclose(f);
+   t.actime = t.modtime = time(NULL) - (time_t)age;
+   assert(!utime(path, &t));
+}
+
+static void test_saves_elsewhere(void)
+{
+   static const char *const files[] = {
+      "elsewhere_def/c/g.srm", "elsewhere_def/c/g.state",
+      "elsewhere_def/c/g.state2", "elsewhere_def/c/g.state.auto",
+      "elsewhere_def/c/g.state2.png", "elsewhere_def/c/g2.state",
+      "elsewhere_use/c/g.srm", "elsewhere_use/c/g.state2" };
+   unsigned i;
+   bool was_share = on_share;
+   on_share       = false;
+   assert(path_mkdir("elsewhere_def/c") && path_mkdir("elsewhere_use/c"));
+   strcpy(test_dir[0], "elsewhere_use/");
+   strcpy(test_dir[1], "elsewhere_use");
+   strcpy(g_defaults.dirs[DEFAULT_DIR_SRAM],      "elsewhere_def");
+   strcpy(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], "elsewhere_def/");
+   strcpy(test_runloop.name.savefile,  "elsewhere_use/c/g.srm");
+   strcpy(test_runloop.name.savestate, "elsewhere_use/c/g.state");
+
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 0);
+
+   /* none in use, and other files than a state of it that are newer */
+   dated(files[0], 50);
+   dated(files[1], 40);
+   dated(files[2], 30);
+   dated(files[3], 35);
+   dated(files[4], 1);
+   dated(files[5], 1);
+   content_saves_elsewhere_check();
+   assert(told == 2);
+   assert(strstr(told_last, "elsewhere_def/c/g.state2\""));
+
+   /* older ones in use, then newer, then the same */
+   dated(files[6], 60);
+   dated(files[7], 60);
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 2);
+   dated(files[6], 10);
+   dated(files[7], 10);
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 0);
+   dated(files[0], 0);
+   strcpy(test_dir[0], "elsewhere_def/");
+   strcpy(test_runloop.name.savefile, "elsewhere_def/c/g.srm");
+   content_saves_elsewhere_check();
+   assert(told == 0);
+
+   for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+      remove(files[i]);
+   remove("elsewhere_def/c");
+   remove("elsewhere_use/c");
+   remove("elsewhere_def");
+   remove("elsewhere_use");
+   on_share = was_share;
+}
+
 int main(void)
 {
    unsigned i;
@@ -1106,6 +1198,7 @@ int main(void)
    test_save_stays_on_share();
    test_recovery_loaded();
    test_larger_save();
+   test_saves_elsewhere();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");

@@ -44,6 +44,7 @@
 #include "core.h"
 #include "core_info.h"
 #include "core_instance.h"
+#include "defaults.h"
 #include "file_path_special.h"
 #include "msg_hash.h"
 #include "paths.h"
@@ -1393,6 +1394,133 @@ bool event_load_save_files(bool is_sram_load_disabled)
       ret |= event_load_save_files_console(console, false);
 
    return ret;
+}
+
+/* Whether @name is a state of @base: its slots, and the automatic one */
+static bool savestate_name_is_of(const char *name, const char *base, size_t len)
+{
+   if (strncmp(name, base, len))
+      return false;
+   name += len;
+   if (string_is_equal(name, ".auto"))
+      return true;
+   while (*name >= '0' && *name <= '9')
+      name++;
+   return !*name;
+}
+
+/* Puts the newest state of the one at @path, in the same folder, there
+ * instead. False when there is none. */
+static bool savestate_newest(char *path, size_t len, int64_t *date)
+{
+   char base[NAME_MAX_LENGTH];
+   char best[NAME_MAX_LENGTH];
+   char slash;
+   struct RDIR *dir;
+   char *name      = (char*)path_basename_nocompression(path);
+   size_t base_len = strlcpy(base, name, sizeof(base));
+
+   *date   = 0;
+   *best   = '\0';
+   if (base_len >= sizeof(base) || name == path)
+      return false;
+   slash    = name[-1];
+   name[-1] = '\0';
+   dir      = retro_opendir_include_hidden(path, true);
+   name[-1] = slash;
+   if (!dir)
+      return false;
+   while (retro_readdir(dir))
+   {
+      int64_t     when;
+      const char *entry = retro_dirent_get_name(dir);
+      if (     savestate_name_is_of(entry, base, base_len)
+            && strlcpy(name, entry, len - (name - path)) < len - (name - path)
+            && path_get_mtime(path, &when) && when > *date)
+      {
+         *date = when;
+         strlcpy(best, entry, sizeof(best));
+      }
+   }
+   retro_closedir(dir);
+   strlcpy(name, best, len - (name - path));
+   return *best != '\0';
+}
+
+void content_saves_elsewhere_check(void)
+{
+   unsigned i;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   size_t size                 = PATH_MAX_LENGTH;
+   char *paths                 = (char*)malloc(3 * PATH_MAX_LENGTH);
+   if (!paths)
+      return;
+
+   for (i = 0; i < 2; i++)
+   {
+      int64_t date, used_date;
+      size_t _len;
+      int there;
+      char *other           = paths;
+      char *used            = paths + size;
+      char *msg             = paths + 2 * size;
+      const char *path      = i ? runloop_st->name.savestate
+                                : runloop_st->name.savefile;
+      const char *dir       = dir_get_ptr(i ? RARCH_DIR_SAVESTATE
+                                            : RARCH_DIR_SAVEFILE);
+      const char *def       = g_defaults.dirs[i ? DEFAULT_DIR_SAVESTATE
+                                                : DEFAULT_DIR_SRAM];
+      size_t dir_len        = dir ? strlen(dir) : 0;
+
+      while (dir_len && PATH_CHAR_IS_SLASH(dir[dir_len - 1]))
+         dir_len--;
+      if (     !dir_len || strncmp(path, dir, dir_len)
+            || !PATH_CHAR_IS_SLASH(path[dir_len]))
+         continue;
+
+      /* Without a default they are with the content */
+      if (def && *def)
+         strlcpy(other, def, size);
+      else
+         fill_pathname_basedir(other,
+               runloop_st->runtime_content_path_basename, size);
+      if (!*other || path_is_share(other))
+         continue;
+      _len = strlen(other);
+      while (_len && PATH_CHAR_IS_SLASH(other[_len - 1]))
+         _len--;
+      if (_len == dir_len && !strncmp(other, dir, _len))
+         continue;
+      if (_len + strlen(path + dir_len) >= size)
+         continue;
+      strlcpy(other + _len, path + dir_len, size - _len);
+
+      if (i ? !savestate_newest(other, size, &date)
+            : !path_get_mtime(other, &date))
+         continue;
+
+      /* The one of that name in the folder in use */
+      fill_pathname_basedir(used, path, size);
+      _len  = strlen(used);
+      strlcpy(used + _len, path_basename_nocompression(other), size - _len);
+      there = path_presence_soon(used);
+      if (     there < 0
+            || (there && (!path_get_mtime(used, &used_date)
+                  || date <= used_date)))
+         continue;
+
+      RARCH_WARN("[Content] \"%s\" is newer than \"%s\", which is used.\n",
+            other, used);
+      strlcpy(msg, msg_hash_to_str(i ? MSG_SAVESTATE_NEWER_ELSEWHERE
+               : MSG_SAVEFILE_NEWER_ELSEWHERE), size);
+      strlcat(msg, " \"", size);
+      strlcat(msg, other, size);
+      strlcat(msg, "\"", size);
+      _len = strlen(msg);
+      runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+   free(paths);
 }
 
 /**

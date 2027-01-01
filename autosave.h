@@ -44,6 +44,11 @@ void kept_sender_start(void);
  * to read or write is its own from then on. */
 void kept_sender_stop(void);
 
+/* Tells of a save file and a save state of the content in the default
+ * folders that are newer than those in the folders in use, which are left
+ * as they are: they were made while the drive with those was away. */
+void content_saves_elsewhere_check(void);
+
 /* A session's consoles 1+; console 0's saves are the functions without
  * _console. */
 struct save_console;

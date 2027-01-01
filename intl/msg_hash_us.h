@@ -35063,6 +35063,14 @@ MSG_HASH(
    "The save states' folder is not there. Another one is used until it is back:"
    )
 MSG_HASH(
+   MSG_SAVEFILE_NEWER_ELSEWHERE,
+   "There is a newer save file in the default folder. It is not used:"
+   )
+MSG_HASH(
+   MSG_SAVESTATE_NEWER_ELSEWHERE,
+   "There is a newer save state in the default folder. It is not used:"
+   )
+MSG_HASH(
    MSG_OVERRIDES_UNREAD,
    "The overrides could not be read: their share does not answer. Running without them."
    )
