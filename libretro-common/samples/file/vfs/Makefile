@@ -482,6 +482,7 @@ vfs_uwp_test: vfs_uwp_test.c uwp_sim/fileapifromapp.h \
 		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
 	$(CC) $(CFLAGS) -std=gnu89 -Wdeclaration-after-statement -Werror \
 		-Wno-long-long -Wno-overlength-strings -Wno-unknown-pragmas \
+		-U_WIN32_WINNT -D_WIN32_WINNT=0x0A00 \
 		-D__WINRT__ -DHAVE_SMBCLIENT -DHAVE_RETROSMB -DHAVE_NFSCLIENT -Iuwp_sim -o $@ \
 		$(filter-out %.h %_uwp.c,$^) $(LDFLAGS) -ladvapi32
 
