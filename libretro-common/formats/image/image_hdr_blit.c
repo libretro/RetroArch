@@ -667,21 +667,43 @@ void rwebm_video_hdr_tone_init(rwebm_video_hdr_tone_t *tone, unsigned max_cll)
    tone->ready = 1;
 }
 
-/* The tone map's table for @transfer; NULL if it is not HDR. @own, 1024
- * entries, is filled where the caller has prepared none for the peak. */
-static const uint16_t *rwebm_hbd_tone_lut(unsigned transfer, unsigned max_cll,
-      const rwebm_video_hdr_tone_t *tone, uint16_t *own)
+/* Only a custom PQ peak without a prepared table needs scratch space.
+ * Store each odd sample as a delta from the preceding even sample to
+ * save 512 bytes without rounding or allocating on the playback path. */
+typedef struct
 {
+   uint16_t even[512];
+   uint8_t delta[512];
    rwebm_hdr_curve_t curve;
+} rwebm_pq_scratch_t;
+
+static const uint16_t *rwebm_hbd_tone_lut(unsigned transfer, unsigned max_cll,
+      const rwebm_video_hdr_tone_t *tone, rwebm_pq_scratch_t *own)
+{
    unsigned i;
    if (transfer == 18) return image_hdr_hlg_default;
    if (transfer != 16) return NULL;
    if (tone && tone->ready && tone->peak == max_cll) return tone->pq;
    if (rwebm_hbd_peak(max_cll) == 1000) return image_hdr_pq_default;
-   rwebm_hbd_curve(&curve, max_cll);
-   for (i = 0; i < 1024; i++)
-      own[i] = rwebm_hbd_pq_sample(&curve, i);
-   return own;
+   rwebm_hbd_curve(&own->curve, max_cll);
+   for (i = 0; i < 512; i++)
+   {
+      unsigned first = rwebm_hbd_pq_sample(&own->curve, 2 * i);
+      unsigned delta = rwebm_hbd_pq_sample(&own->curve, 2 * i + 1) - first;
+      own->even[i]   = (uint16_t)first;
+      own->delta[i]  = (uint8_t)(delta < 255 ? delta : 255);
+   }
+   return NULL;
+}
+
+static INLINE uint16_t rwebm_pq_unpack(const rwebm_pq_scratch_t *own, unsigned i)
+{
+   unsigned base = own->even[i >> 1];
+   unsigned d    = own->delta[i >> 1];
+   if (!(i & 1))
+      return (uint16_t)base;
+   /* Keep the exact value even if a future curve exceeds the delta range. */
+   return d == 255 ? rwebm_hbd_pq_sample(&own->curve, i) : (uint16_t)(base + d);
 }
 
 /* limited-range 10-bit YCbCr coefficients, <<8 */
@@ -716,17 +738,18 @@ static const int *rwebm_hbd_hdr_matrix(unsigned matrix, int full)
    return coefficients[row][full ? 1 : 0];
 }
 
-static int rwebm_hbd_hdr_lookup(const uint16_t *lut, int encoded)
+static int rwebm_hbd_hdr_lookup(const uint16_t *lut,
+      const rwebm_pq_scratch_t *own, int encoded)
 {
    unsigned index, fraction, first, next;
    if (encoded <= 0)
-      return lut[0];
+      return lut ? lut[0] : rwebm_pq_unpack(own, 0);
    if (encoded >= 1023 * 65536)
-      return lut[1023];
+      return lut ? lut[1023] : rwebm_pq_unpack(own, 1023);
    index = (unsigned)encoded >> 16;
    fraction = (unsigned)encoded & 65535u;
-   first = lut[index];
-   next = lut[index + 1];
+   first = lut ? lut[index] : rwebm_pq_unpack(own, index);
+   next = lut ? lut[index + 1] : rwebm_pq_unpack(own, index + 1);
    return (int)first + (int)(((next - first) * fraction + 32768u) >> 16);
 }
 
@@ -898,7 +921,7 @@ static unsigned rwebm_hbd_sdr_row(uint32_t *dst, const uint16_t *y,
 /* Rows whose pixels go through a table are made in blocks, a step at a
  * time over the whole block: vectors for the arithmetic, plain loads for
  * the lookups between. */
-#define IMAGE_HDR_BLOCK 64
+#define IMAGE_HDR_BLOCK 48
 
 /* Encoded R', G' and B' in Q16, held inside the table: the last value
  * below 1023.0 interpolates to the table's end, as 1023.0 itself reads. */
@@ -1149,7 +1172,8 @@ static void rwebm_hbd_hdr_linear(uint16_t idx[3][IMAGE_HDR_BLOCK],
 /* rwebm_hbd_sdr_row()'s contract, for rows that are tone-mapped. */
 static unsigned rwebm_hbd_hdr_row(uint32_t *dst, const uint16_t *y,
       const uint16_t *u, const uint16_t *v, unsigned w, int full,
-      const int *k, const uint16_t *lut, unsigned primaries, int abgr,
+      const int *k, const uint16_t *lut, const rwebm_pq_scratch_t *own,
+      unsigned primaries, int abgr,
       int ten)
 {
    uint32_t enc[3][IMAGE_HDR_BLOCK];
@@ -1165,8 +1189,20 @@ static unsigned rwebm_hbd_hdr_row(uint32_t *dst, const uint16_t *y,
             full ? 0 : 64, k);
       /* the entry a value falls on and the next, in one load */
       for (p = 0; p < 3; p++)
-         for (i = 0; i < n; i++)
-            memcpy(&pair[p][i], lut + (enc[p][i] >> 16), sizeof(uint32_t));
+      {
+         if (lut)
+            for (i = 0; i < n; i++)
+               memcpy(&pair[p][i], lut + (enc[p][i] >> 16), sizeof(uint32_t));
+         else
+            for (i = 0; i < n; i++)
+            {
+               unsigned at = enc[p][i] >> 16;
+               uint16_t values[2];
+               values[0] = rwebm_pq_unpack(own, at);
+               values[1] = rwebm_pq_unpack(own, at + 1);
+               memcpy(&pair[p][i], values, sizeof(values));
+            }
+      }
       rwebm_hbd_hdr_linear(idx, enc, pair, n, primaries == 1);
       if (ten)
          for (i = 0; i < n; i++)
@@ -1198,8 +1234,8 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
 {
    int re, gd, ge, bd;
    /* PQ and HLG are HDR, tone-mapped to SDR; anything else is SDR */
-   uint16_t own[1024];
-   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, own);
+   rwebm_pq_scratch_t own;
+   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, &own);
    int is_hdr  = transfer == 16 || transfer == 18;
    int full    = (range == 2);
    const int *hdr_coefficients = rwebm_hbd_hdr_matrix(
@@ -1219,7 +1255,7 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
 #if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
       if (is_hdr)
          i = rwebm_hbd_hdr_row(dr, yr, ur, vr, w, full, hdr_coefficients,
-               hdr_lut, primaries, abgr, 0);
+               hdr_lut, &own, primaries, abgr, 0);
       else
          i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, abgr, 0);
 #endif
@@ -1250,11 +1286,11 @@ void rwebm_video_blit_i420_hbd_tone(uint32_t *dst, unsigned dst_stride,
             int yy = ((int)yr[i] - (full ? 0 : 64)) * hdr_coefficients[0];
             int cb = (int)ur[i >> 1] - 512;
             int cr = (int)vr[i >> 1] - 512;
-            int lr = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lr = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy + hdr_coefficients[1] * cr);
-            int lg = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lg = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr);
-            int lb = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lb = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy + hdr_coefficients[4] * cb);
             int xr = primaries == 1 ? lr : (6801 * lr - 2407 * lg -  298 * lb) >> 12;
             int xg = primaries == 1 ? lg : ( -510 * lr + 4640 * lg -   34 * lb) >> 12;
@@ -1300,8 +1336,8 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
 {
    int re, gd, ge, bd;
    /* PQ and HLG are HDR, tone-mapped to SDR; anything else is SDR */
-   uint16_t own[1024];
-   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, own);
+   rwebm_pq_scratch_t own;
+   const uint16_t *hdr_lut = rwebm_hbd_tone_lut(transfer, max_cll, tone, &own);
    int is_hdr  = transfer == 16 || transfer == 18;
    int full    = (range == 2);
    const int *hdr_coefficients = rwebm_hbd_hdr_matrix(
@@ -1320,7 +1356,7 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
 #if defined(IMAGE_HDR_SSE2) || defined(IMAGE_HDR_NEON)
       if (is_hdr)
          i = rwebm_hbd_hdr_row(dr, yr, ur, vr, w, full, hdr_coefficients,
-               hdr_lut, primaries, 0, 1);
+               hdr_lut, &own, primaries, 0, 1);
       else
          i = rwebm_hbd_sdr_row(dr, yr, ur, vr, w, full, re, gd, ge, bd, 0, 1);
 #endif
@@ -1352,11 +1388,11 @@ void rwebm_video_blit_i420_10bit_tone(uint32_t *dst, unsigned dst_stride,
             int yy = ((int)yr[i] - (full ? 0 : 64)) * hdr_coefficients[0];
             int cb = (int)ur[i >> 1] - 512;
             int cr = (int)vr[i >> 1] - 512;
-            int lr = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lr = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy + hdr_coefficients[1] * cr);
-            int lg = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lg = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy - hdr_coefficients[2] * cb - hdr_coefficients[3] * cr);
-            int lb = rwebm_hbd_hdr_lookup(hdr_lut,
+            int lb = rwebm_hbd_hdr_lookup(hdr_lut, &own,
                   yy + hdr_coefficients[4] * cb);
             int xr = primaries == 1 ? lr : (6801 * lr - 2407 * lg -  298 * lb) >> 12;
             int xg = primaries == 1 ? lg : ( -510 * lr + 4640 * lg -   34 * lb) >> 12;

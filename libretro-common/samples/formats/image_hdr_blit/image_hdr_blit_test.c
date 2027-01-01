@@ -572,7 +572,7 @@ static void hdr_blit(uint32_t *out, unsigned w, const uint16_t *y,
 
 static void lane_hdr_rows(void)
 {
-   static const unsigned widths[]   = { 1, 2, 7, 8, 9, 15, 16, 63, 64, 65,
+   static const unsigned widths[]   = { 1, 2, 7, 8, 9, 15, 16, 47, 48, 49, 63, 64, 65,
       72, 127, 128, 136, 203 };
    static const unsigned matrices[] = { 0, 1, 5, 9 };
    static const unsigned peaks[]    = { 0, 400, 4000 };
@@ -617,7 +617,7 @@ static void lane_hdr_rows(void)
          out[i] = 0x12345678u;
       /* unprepared, the table is made on the way: once is enough */
       hdr_blit(out, w, y, u, v, matrices[m], hlg ? 18 : 16, range, cll,
-            prim, mode, a == 14 && m == 3 ? NULL : tone);
+            prim, mode, w == 203 && m == 3 ? NULL : tone);
       for (i = 0; i < 4; i++)
          past += out[w * words + i] != 0x12345678u;
       for (x = 0; x < w; x += 2)
