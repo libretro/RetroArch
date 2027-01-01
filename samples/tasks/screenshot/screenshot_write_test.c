@@ -24,6 +24,8 @@ static unsigned failures, checks;
 static settings_t settings_none;
 static video_driver_state_t video_none;
 static runloop_state_t runloop_none;
+struct defaults g_defaults;
+void RARCH_WARN(const char *fmt, ...) { }
 static unsigned files_changed;
 settings_t *config_get_ptr(void) { return &settings_none; }
 video_driver_state_t *video_state_get_ptr(void) { return &video_none; }
@@ -238,6 +240,44 @@ static void formats(void)
       }
 }
 
+/* A picture for the folder @dir, of the content @name */
+static bool shot_to(const char *dir, const char *name)
+{
+   return screenshot_dump(dir, name, frame, VIDEO_SCALE_PACK(W, H),
+         W * (int)sizeof(uint32_t), false, NULL, NULL, false, 0, false,
+         false, RETRO_PIXEL_FORMAT_XRGB8888, NULL, 0, false, NULL, NULL);
+}
+
+/* The folder is gone with its drive: it is not made again, and the picture
+ * goes to the default one, or to the content's */
+static void folders(void)
+{
+   CHECK(path_mkdir("ss_drive/shots"));
+   CHECK(shot_to("ss_drive/shots", "ss_game/g.bin"));
+   CHECK(path_is_valid("ss_drive/shots/g.bin.png"));
+   remove("ss_drive/shots/g.bin.png");
+   remove("ss_drive/shots");
+   remove("ss_drive");
+
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SCREENSHOT], "ss_default",
+         sizeof(g_defaults.dirs[0]));
+   CHECK(shot_to("ss_drive/shots", "ss_game/g.bin"));
+   CHECK(path_is_valid("ss_default/g.bin.png"));
+   CHECK(!path_is_directory("ss_drive"));
+   remove("ss_default/g.bin.png");
+   remove("ss_default");
+
+   *g_defaults.dirs[DEFAULT_DIR_SCREENSHOT] = '\0';
+   CHECK(!shot_to("ss_drive/shots", "ss_game/g.bin"));
+   CHECK(!path_is_directory("ss_game") && !path_is_directory("ss_drive"));
+   CHECK(path_mkdir("ss_game"));
+   CHECK(shot_to("ss_drive/shots", "ss_game/g.bin"));
+   CHECK(path_is_valid("ss_game/g.bin.png"));
+   CHECK(!path_is_directory("ss_drive"));
+   remove("ss_game/g.bin.png");
+   remove("ss_game");
+}
+
 int main(void)
 {
    static const uint16_t kinds[] = { 0, SS_TASK_FLAG_SAVESTATE };
@@ -289,6 +329,7 @@ int main(void)
 #endif
 
    formats();
+   folders();
 
    /* a path with no room for the suffix is not written, nor changed */
    state = shot(0);

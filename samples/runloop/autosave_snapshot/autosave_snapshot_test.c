@@ -1161,7 +1161,22 @@ int main(void)
       capture_and_wait();
       assert(opens == before + 2);
       assert(memcmp(current->buffer, ram, SRAM_SIZE) == 0);
+      assert(osd_errors == i && "a failed autosave was not told of");
    }
+   /* once, however often it fails until it works again */
+   memset(ram, 0x31, SRAM_SIZE);
+   slock_lock(io_lock);
+   fail_stage = 1;
+   slock_unlock(io_lock);
+   for (i = 0; i < 4; i++)
+      capture_and_wait();
+   assert(osd_errors == 6);
+   slock_lock(io_lock);
+   fail_stage = 0;
+   slock_unlock(io_lock);
+   capture_and_wait();
+   capture_and_wait();
+   assert(osd_errors == 6 && memcmp(disk_image, ram, SRAM_SIZE) == 0);
    /* A partial write also needs repair if SRAM reverts to the last
     * successfully saved image before the next request. */
    memset(ram, 9, SRAM_SIZE);

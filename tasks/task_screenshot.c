@@ -60,6 +60,7 @@
 #include "../paths.h"
 #include "../msg_hash.h"
 #include "../runloop.h"
+#include "../verbosity.h"
 
 #include "tasks_internal.h"
 
@@ -1030,9 +1031,25 @@ static bool screenshot_dump(
       else
       {
          char new_screenshot_dir[DIR_MAX_LENGTH];
+         bool in_content_dir   = false;
 
          /* Read below whether or not screenshot_dir was set. */
          new_screenshot_dir[0] = '\0';
+
+         /* One that is gone may be on a drive that is, and is not made
+          * again in its place: the default one is used meanwhile */
+         if (     screenshot_dir && *screenshot_dir
+               && !settings->bools.screenshots_in_content_dir
+               && !path_is_directory(screenshot_dir))
+         {
+            const char *def = g_defaults.dirs[DEFAULT_DIR_SCREENSHOT];
+            if (!string_is_equal(screenshot_dir, def))
+            {
+               RARCH_WARN("[Screenshot] \"%s\" is not there, using \"%s\".\n",
+                     screenshot_dir, *def ? def : "the content's folder");
+               screenshot_dir = def;
+            }
+         }
 
          if (screenshot_dir && *screenshot_dir)
          {
@@ -1093,15 +1110,18 @@ static bool screenshot_dump(
 
          if (     !*new_screenshot_dir
                || settings->bools.screenshots_in_content_dir)
+         {
             fill_pathname_basedir(new_screenshot_dir, name_base,
                   sizeof(new_screenshot_dir));
+            in_content_dir = true;
+         }
 
          fill_pathname_join_special(state->filename, new_screenshot_dir,
                state->shotname, sizeof(state->filename));
 
          /* Create screenshot directory, if required */
          if (!path_is_directory(new_screenshot_dir))
-            if (!path_mkdir(new_screenshot_dir))
+            if (in_content_dir || !path_mkdir(new_screenshot_dir))
             {
                free(allocation);
                return false;

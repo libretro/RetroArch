@@ -291,7 +291,7 @@ typedef struct save_task_state
     * monotonic counter. */
    retro_task_callback_t done_cb; /* the caller's */
    char *path; /* owned by the task, directly after this state */
-   char *kept; /* and after that, for a share: see state_keep() */
+   char *kept; /* and after that: see state_keep() */
    /* The share may have a state at path that was never seen */
    bool aside;
 } save_task_state_t;
@@ -349,8 +349,8 @@ static save_task_state_t *state_tasks_pending;
 
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
-/* The local file that stands in for the state at @path, on a share, and
- * with ".txt" the note of what it is for */
+/* The local file that stands in for the state at @path, on a share or a
+ * drive that is not there, and with ".txt" the note of what it is for */
 static bool state_kept_path(char *s, size_t len, const char *path)
 {
    return fill_pathname_local_note(s, len, path_get(RARCH_PATH_CONFIG),
@@ -359,15 +359,17 @@ static bool state_kept_path(char *s, size_t len, const char *path)
 
 static retro_task_t *state_task_new(const char *path)
 {
+   char kept[PATH_MAX_LENGTH];
    save_task_state_t *state;
-   size_t len = strlen(path);
-   bool share = path_is_share(path);
+   size_t kept_len = 0;
+   size_t len      = strlen(path);
    retro_task_t *task;
 
    if (len >= PATH_MAX_LENGTH)
       len = PATH_MAX_LENGTH - 1;
-   task = task_init_with_state(sizeof(*state) + len + 1
-         + (share ? PATH_MAX_LENGTH : 0));
+   if (state_kept_path(kept, sizeof(kept), path))
+      kept_len = strlen(kept) + 1;
+   task = task_init_with_state(sizeof(*state) + len + 1 + kept_len);
    if (!task)
       return NULL;
    state = (save_task_state_t*)task->state;
@@ -375,8 +377,11 @@ static retro_task_t *state_task_new(const char *path)
    state->path = (char*)(state + 1);
    memcpy(state->path, path, len);
    state->path[len] = '\0';
-   if (share && state_kept_path(state->path + len + 1, PATH_MAX_LENGTH, path))
+   if (kept_len)
+   {
       state->kept = state->path + len + 1;
+      memcpy(state->kept, kept, kept_len);
+   }
    return task;
 }
 
@@ -791,8 +796,20 @@ static void state_kept_delete(const char *kept)
       filestream_delete(kept);
 }
 
-/* Keeps the state in @data, which its share did not take, in the local
- * file @kept until content_send_kept_states(). */
+/* Whether a state that could not be written to @path may be later: it is
+ * on a share, or its folder is gone, as with a drive that was pulled out.
+ * Where a local one is there, its disk is full or may not be written. */
+static bool state_path_is_away(const char *path)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (path_is_share(path))
+      return true;
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   return *dir && !path_is_directory(dir);
+}
+
+/* Keeps the state in @data, which could not be put where it belongs, in
+ * the local file @kept until content_send_kept_states(). */
 static bool state_keep(const char *kept, const char *path,
       const void *data, size_t len, bool compress, bool aside)
 {
@@ -830,7 +847,7 @@ static bool state_keep(const char *kept, const char *path,
    }
    free(text);
    if (ret)
-      RARCH_WARN("[State] \"%s\" is kept as \"%s\" until its share answers.\n",
+      RARCH_WARN("[State] \"%s\" is kept as \"%s\" until it can be put there.\n",
             path, kept);
    else
       state_kept_delete(kept);
@@ -851,8 +868,7 @@ bool content_state_is_kept(const char *path, bool *aside)
    char *kept;
    bool mark = false;
    bool ret;
-   if (     !path_is_share(path)
-         || !(of = (char*)malloc(2 * PATH_MAX_LENGTH)))
+   if (!(of = (char*)malloc(2 * PATH_MAX_LENGTH)))
       return false;
    kept = of + PATH_MAX_LENGTH;
    if ((ret =  state_kept_path(kept, PATH_MAX_LENGTH, path)
@@ -947,7 +963,7 @@ void content_send_kept_states(const char *name_savestate)
    size_t dir_len   = 0;
    size_t name_len  = name_savestate ? strlen(name_savestate) : 0;
 
-   if (     !name_len || !path_is_share(name_savestate)
+   if (     !name_len
          || !(path = (char*)malloc(2 * PATH_MAX_LENGTH)))
       return;
    kept = path + PATH_MAX_LENGTH;
@@ -1066,13 +1082,16 @@ static void task_save_handler_finished(retro_task_t *task,
          state_kept_delete(state->kept);
       else if (  !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
                && !(state->flags & SAVE_TASK_FLAG_UNDO_SAVE)
+               && state_path_is_away(state->path)
                && state_keep(state->kept, state->path, state->data,
                   (size_t)state->size,
                   (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES) != 0,
                   state->aside))
       {
          task_free_error(task);
-         task_set_error(task, strdup(msg_hash_to_str(MSG_STATE_KEPT)));
+         task_set_error(task, strdup(msg_hash_to_str(
+                     path_is_share(state->path)
+                     ? MSG_STATE_KEPT : MSG_STATE_KEPT_DRIVE_AWAY)));
       }
    }
 
@@ -2817,11 +2836,11 @@ bool content_auto_save_state(const char *path)
 
    if (written)
       written = content_finish_tmp(path, true);
-   if (path_is_share(path) && state_kept_path(tmp_path, sizeof(tmp_path), path))
+   if (state_kept_path(tmp_path, sizeof(tmp_path), path))
    {
       if (written)
          state_kept_delete(tmp_path);
-      else
+      else if (state_path_is_away(path))
          state_keep(tmp_path, path, serial_data, _len, compress, aside);
    }
    free(serial_data);

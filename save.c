@@ -106,6 +106,8 @@ struct autosave
     * and waits until autosave_check() has made it and cleared this. */
    retro_atomic_int_t snapshot_requested;
    retro_atomic_int_t quit;
+   /* Set as the first of a run of writes fails, until the player is told */
+   retro_atomic_int_t failed;
    bool compress;
    bool write_due;      /* the file may not hold buffer; under io_lock */
    bool superseded;     /* the file is newer than snapshot; under io_lock,
@@ -334,6 +336,7 @@ static void autosave_thread(void *data)
    autosave_t *save = (autosave_t*)data;
    /* Until its own is there, the save may be another's */
    bool own_save    = false;
+   bool failing     = false;
 
    while (!autosave_quitting(save))
    {
@@ -411,6 +414,9 @@ static void autosave_thread(void *data)
             save->snapshot  = previous;
             save->write_due = false;
          }
+         if (holds <= 0 && !failing)
+            retro_atomic_store_release_int(&save->failed, 1);
+         failing            = holds <= 0;
       }
       slock_unlock(save->io_lock);
 
@@ -478,6 +484,7 @@ static autosave_t *autosave_new(const char *path,
    filestream_atomic_temp_name(handle->temp_path, temp_bytes, path);
    memcpy(handle->buffer, data, len);
    retro_atomic_int_init(&handle->quit, 0);
+   retro_atomic_int_init(&handle->failed, 0);
    retro_atomic_int_init(&handle->snapshot_requested, 0);
 
    if (!(handle->io_lock = slock_new()))
@@ -697,6 +704,20 @@ static void autosave_capture(unsigned console, autosave_t **slot)
    retro_eventcount_notify(&handle->ec);
 }
 
+static void autosave_failed(autosave_t *handle)
+{
+   char msg[NAME_MAX_LENGTH + 128];
+   size_t _len = snprintf(msg, sizeof(msg),
+         msg_hash_to_str(MSG_AUTOSAVE_NOT_WRITTEN),
+         path_basename_nocompression(handle->path));
+   if (_len >= sizeof(msg))
+      _len = sizeof(msg) - 1;
+   retro_atomic_store_release_int(&handle->failed, 0);
+   RARCH_ERR("[SRAM] Autosave could not write \"%s\".\n", handle->path);
+   runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
 static void autosave_check_console(unsigned console, struct autosave_st *st)
 {
    unsigned i;
@@ -710,6 +731,8 @@ static void autosave_check_console(unsigned console, struct autosave_st *st)
       autosave_t *handle = st->list[i];
       if (!handle)
          continue;
+      if (retro_atomic_load_acquire_int(&handle->failed))
+         autosave_failed(handle);
       /* The load that found the save unread came after the worker, which
        * has no copy to put in its place until the close has dealt with it */
       if (     files && i < files->count

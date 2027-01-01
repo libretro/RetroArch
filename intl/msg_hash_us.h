@@ -35051,6 +35051,14 @@ MSG_HASH(
    "%s has changed since. The progress that couldn't be saved is still in %s."
    )
 MSG_HASH(
+   MSG_STATE_KEPT_DRIVE_AWAY,
+   "The save states' folder is gone. State kept on this device for now."
+   )
+MSG_HASH(
+   MSG_AUTOSAVE_NOT_WRITTEN,
+   "Autosave couldn't write %s. It will keep trying."
+   )
+MSG_HASH(
    MSG_STATE_KEPT,
    "The share doesn't answer. State kept on this device for now."
    )

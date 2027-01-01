@@ -887,6 +887,17 @@ static void test_background_serialize_timing(void)
    filestream_delete(path);
 }
 
+/* Without its folder, a state is kept aside: see test_kept_states_drive() */
+static void drop_kept(const char *path)
+{
+   char kept[256];
+   fill_pathname_local_note(kept, sizeof(kept) - 4, "", "states_unsaved",
+         path, ".state");
+   filestream_delete(kept);
+   strlcat(kept, ".txt", sizeof(kept));
+   filestream_delete(kept);
+}
+
 /* -----------------------------------------------------------------
  * 5. A failed open must terminate the task, not retry forever.  Save
  *    tasks are blocking, so a task that never finishes takes the
@@ -910,6 +921,7 @@ static void test_open_failure(void)
    if (ticks >= 500)
       printf("       (task still queued after 500 ticks - it is "
              "retrying the open, and it is blocking)\n");
+   drop_kept(path);
 }
 
 /* -----------------------------------------------------------------
@@ -2091,6 +2103,7 @@ static void test_failed_save_keeps_thumbnail(void)
    content_save_state("sst_absent_review_directory/state", true);
    drain_states(false);
    okf(!thumbnails, "thumbnail: a failed save takes none");
+   drop_kept("sst_absent_review_directory/state");
    content_save_state("sst_thumbnail.state", true);
    drain_states(false);
    okf(thumbnails == 1, "thumbnail: a save takes one");
@@ -2302,6 +2315,48 @@ static void save_as(const char *path, int value)
    memset(core_mem, value, core_len);
    content_save_state(path, true);
    drain_states(false);
+}
+
+/* The same of a local one whose folder is gone, as with a drive that was
+ * pulled out. It is not made again in its place. */
+static void test_kept_states_drive(void)
+{
+   bool aside = true;
+   frontend_reset();
+   content_reset_savestate_backups();
+   path_mkdir("sst_drive");
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   save_as("sst_drive/game.state", 0x11);
+   set_age("sst_drive/game.state", 100);
+   okf(!kept_files(), "drive: nothing is kept while it is there");
+
+   okf(!rename("sst_drive", "sst_pulled"), "drive: pulled out");
+   save_as("sst_drive/game.state", 0x12);
+   okf(kept_files() == 2 && !path_is_directory("sst_drive")
+         && content_state_is_kept("sst_drive/game.state", &aside) && !aside,
+         "drive: a state is kept, and the folder not made again");
+   memset(core_mem, 0, core_len);
+   content_load_state("sst_drive/game.state", false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x12 && core_mem[core_len - 1] == 0x12,
+         "drive: and loaded from here");
+   memset(core_mem, 0x13, core_len);
+   okf(!content_auto_save_state("sst_drive/game.state.auto")
+         && kept_files() == 4, "drive: so is the one made at the end");
+   content_send_kept_states("sst_drive/game.state");
+   okf(kept_files() == 4, "drive: until it is back");
+
+   okf(!rename("sst_pulled", "sst_drive"), "drive: back");
+   content_send_kept_states("sst_drive/game.state");
+   okf(!kept_files() && state_of("sst_drive/game.state") == 0x12
+         && state_of("sst_drive/game.state.auto") == 0x13,
+         "drive: then they go there");
+
+   filestream_delete("sst_drive/game.state");
+   filestream_delete("sst_drive/game.state.auto");
+   filestream_delete("sst_drive");
+   filestream_delete("sst_kept/states_unsaved");
+   filestream_delete("sst_kept");
 }
 
 /* A state its share did not take is kept, is what a load of it gives, and
@@ -3078,6 +3133,7 @@ static int run_default_lane(void)
    test_automatic_save_waits();
    test_unread_auto_state();
    test_kept_states();
+   test_kept_states_drive();
    test_state_sized_once();
 #ifdef HAVE_COMPRESSION
    test_undo_save_restores_file(false);
