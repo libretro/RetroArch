@@ -1109,6 +1109,7 @@ typedef struct settings
       bool menu_show_core_updater;
       bool menu_show_load_core;
       bool menu_show_load_content;
+      bool menu_show_start_session;
       bool menu_show_load_disc;
       bool menu_show_dump_disc;
 #ifdef HAVE_LAKKA
@@ -1150,6 +1151,7 @@ typedef struct settings
       bool menu_rgui_particle_effect_screensaver;
       bool menu_xmb_controls_auto;
       bool menu_xmb_shadows_enable;
+      bool menu_xmb_selection_glow;
       bool menu_xmb_plastic_effect_enable;
       bool menu_xmb_ribbon_bloom_enable;
       bool menu_xmb_ribbon_particles_enable;

@@ -823,7 +823,6 @@ typedef struct
 typedef struct
 {
    const char *playlist_file;
-   bool generated;
    gfx_surface_t *image;
 } materialui_playlist_icon_t;
 
@@ -2912,7 +2911,6 @@ static void materialui_context_destroy_playlist_icons(materialui_handle_t *mui)
    {
       gfx_surface_free(mui->textures.playlist.icons[i].image);
       mui->textures.playlist.icons[i].image = NULL;
-      mui->textures.playlist.icons[i].generated = false;
    }
 }
 
@@ -2958,15 +2956,15 @@ static void materialui_submit_playlist_icons(
          gfx_surface_free(icon->image);
          icon->image = NULL;
       }
-      icon->generated = false;
       if (len < sizeof(name))
       {
          memcpy(name, icon->playlist_file, len);
          name[len] = '\0';
-         icon->generated = menu_core_art_upload(&icon->image,
-               menu_playlist_icon_id(name), MENU_ART_MATERIAL, &scratch,
-               mui->textures.playlist.size);
-         if (icon->generated)
+         /* Playlist rows use the theme's icon tint for both generated
+          * masks and external artwork. Keep platform colours for tiles. */
+         if (menu_core_art_upload(&icon->image,
+               menu_playlist_icon_id(name), MENU_ART_MONO, &scratch,
+               mui->textures.playlist.size))
             continue;
       }
       if (prefix && prefix < capacity - 1
@@ -5365,6 +5363,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
          return MUI_TEXTURE_CORES;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+      case MENU_ENUM_LABEL_MENU_SHOW_START_SESSION:
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION:
          return MUI_TEXTURE_LOAD_CONTENT;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
@@ -9442,8 +9441,6 @@ static void materialui_render_default_layout(
          icon_texture = menu_contentless_cores_get_entry_icon(entry->label);
          break;
       case MUI_ICON_TYPE_PLAYLIST:
-         system_art = node->icon_texture_index < mui->textures.playlist.size
-               && mui->textures.playlist.icons[node->icon_texture_index].generated;
          icon_texture = materialui_get_playlist_icon(
                mui, node->icon_texture_index);
          break;

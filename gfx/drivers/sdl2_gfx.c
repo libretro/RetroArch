@@ -1250,7 +1250,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
    sdl2_video_t *vid  = (sdl2_video_t*)data;
 #ifdef HAVE_MENU
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-   bool menu_stats = false;
+   bool post_menu = false;
 #endif
    /* Not in a screenshot, which switches it off */
    bool menu_is_alive = vid->menu.active
@@ -1368,7 +1368,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       screen_vp_menu.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
       SDL_RenderSetViewport(vid->renderer, &screen_vp_menu);
 
-      menu_stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
+      post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
       SDL_RenderSetViewport(vid->renderer, &saved_vp_menu);
 #else
@@ -1419,10 +1419,14 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       bool show_stats                = video_info->statistics_show
             && stat_text && stat_text[0] != '\0'
 #ifdef HAVE_MENU
-            && (!menu_is_alive || menu_stats)
+            && !menu_is_alive
 #endif
             ;
-      if (show_stats)
+      if (show_stats
+#ifdef HAVE_MENU
+            || post_menu
+#endif
+         )
       {
          SDL_Rect screen_vp_stats;
          SDL_Rect saved_vp_stats;
@@ -1433,7 +1437,12 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          screen_vp_stats.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
          SDL_RenderSetViewport(vid->renderer, &screen_vp_stats);
 
-         font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
+#ifdef HAVE_MENU
+         if (post_menu)
+            menu_driver_frame_after_texture(video_info);
+         else
+#endif
+            font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
 
          SDL_RenderSetViewport(vid->renderer, &saved_vp_stats);
       }

@@ -102,6 +102,7 @@ typedef struct gl3
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
    GLuint menu_texture;
+   GLint ui_fbo;
    unsigned video_dims;
    unsigned out_vp_dims;
    struct { float data[16]; } mvp_rotated, mvp_yflip, mvp_no_rot, *mvp;
@@ -493,7 +494,7 @@ static struct
    unsigned bound;
    unsigned dims;
    unsigned width;
-   unsigned menus, msgs;
+   unsigned menus, msgs, menus_at_overlay;
    bool ui_pass;
 } ui;
 static void gl3_set_viewport(gl3_t *gl, unsigned dims, bool force_full,
@@ -506,9 +507,13 @@ static void gl3_set_viewport(gl3_t *gl, unsigned dims, bool force_full,
 static bool menu_driver_frame_before_texture(bool alive, video_frame_info_t *video_info)
 {
    ui.dims = video_info->dims;
-   return false;
+   return true;
 }
-static void menu_driver_frame_stats(video_frame_info_t *info) { (void)info; }
+static void menu_driver_frame_after_texture(video_frame_info_t *info)
+{
+   /* A QR overlay must see the software menu already composited. */
+   ui.menus_at_overlay = ui.menus;
+}
 static void gl3_draw_menu_texture(gl3_t *gl, unsigned width,
       unsigned height)
 {
@@ -792,6 +797,7 @@ int main(void)
    CHECK(!strcmp(order, "oombwMsnee"));
    CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
    CHECK(ui.menus == 1 && ui.fbo == 0 && ui.bound != CX_MAIN);
+   CHECK(ui.menus_at_overlay == 1);
    CHECK(ui.dims == VIDEO_SCALE_PACK(320, 240) && ui.width == 320);
    CHECK(!ui.ui_pass && !gl.windows.ui_target.made);
    CHECK(info.dims == VIDEO_SCALE_PACK(640, 480)

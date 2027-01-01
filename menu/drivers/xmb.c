@@ -1531,6 +1531,12 @@ static INLINE bool xmb_text_is_light(unsigned red, unsigned green, unsigned blue
    return red * 299 + green * 587 + blue * 114 >= 128000;
 }
 
+/* The built-in bitmap font substitutes '?' for Unicode arrows. */
+static bool xmb_bitmap_font(const xmb_handle_t *xmb)
+{
+   return string_is_equal(xmb->last_font_path, FILE_PATH_UNKNOWN);
+}
+
 /* One frame clock keeps the selected title and back cue in phase. */
 static float xmb_focus_pulse(retro_time_t frame_time)
 {
@@ -1605,7 +1611,7 @@ static void xmb_draw_text_internal(
             (color >> 24) & 0xff, (color >> 16) & 0xff, (color >> 8) & 0xff))
       shadows_enable = false;
 
-   if (selected && xmb->use_ps3_layout)
+   if (selected && xmb->use_ps3_layout && !video_info->menu.xmb_hide_selection_glow)
    {
       float foreground_alpha = color_hp[3];
       float bloom = xmb_focus_pulse(video_info->frame_time);
@@ -1749,7 +1755,8 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
             && VIDEO_POS_Y(xmb->pointer.pos) < y + line_height * 0.5f;
       if (pointed)
          hover = i;
-      if (xmb->font_bloom && ((int)i == buttons->highlight || pointed))
+      if (xmb->font_bloom && !video->menu.xmb_hide_selection_glow
+            && ((int)i == buttons->highlight || pointed))
          gfx_display_draw_text(xmb->font_bloom, label, x, y,
                video->dims, 0xffffff00 | (unsigned)(255 * xmb_focus_pulse(video->frame_time)),
                TEXT_ALIGN_CENTER, scale, false, 0, false);
@@ -6221,6 +6228,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
                return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CHECKMARK]);
          break;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+      case MENU_ENUM_LABEL_MENU_SHOW_START_SESSION:
       case MENU_ENUM_LABEL_LOAD_CONTENT_LIST:
       case MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS:
       case MENU_ENUM_LABEL_SCAN_FILE:
@@ -7554,11 +7562,12 @@ XMB_NOINLINE static int xmb_draw_item(
    if (draw_text_value && *entry->value)
    {
       unsigned value_pixels = 0;
+      bool use_chevron = settings_link && !xmb_bitmap_font(xmb);
       tmp[0]                       = '\0';
       draw_text = tmp;
 
       if (settings_link)
-         draw_text = "\xe2\x80\xba";
+         draw_text = use_chevron ? "\xe2\x80\xba" : ">";
       else if (use_smooth_ticker)
       {
          ticker_smooth.selected    = (i == current);
@@ -7631,8 +7640,8 @@ XMB_NOINLINE static int xmb_draw_item(
             (float)ticker_x_offset + value_x,
             xmb->margins_screen_top
                   + node->y
-                  + value_offset + (settings_link ? xmb->font_size * 0.2f : 0.0f),
-            settings_link ? 1.6f : 1.0f, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+                  + value_offset + (use_chevron ? xmb->font_size * 0.2f : 0.0f),
+            use_chevron ? 1.6f : 1.0f, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
             video_dims, xmb->font,
             (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0, false);
    }
@@ -9071,7 +9080,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
       if (cbs && (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT
                || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP
                || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT))
-         xmb_draw_text(shadows, xmb, video_info, "\xe2\x96\xb6",
+         xmb_draw_text(shadows, xmb, video_info, xmb_bitmap_font(xmb) ? ">" : "\xe2\x96\xb6",
                layout.x + layout.width - padding,
                y + (layout.row_height + xmb->font_size * layout.font_scale * 0.6f) * 0.5f,
                layout.font_scale * 0.6f,
@@ -9095,8 +9104,8 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
             float y = direction
                   ? layout.y + (end - layout.first) * layout.row_height + padding * 0.65f
                   : layout.y - padding * 0.65f;
-            if (xmb->use_ps3_layout && xmb->font && xmb->font->renderer
-                  && xmb->font->renderer->get_glyph)
+            if (xmb->use_ps3_layout && !xmb_bitmap_font(xmb) && xmb->font
+                  && xmb->font->renderer && xmb->font->renderer->get_glyph)
             {
                const struct font_glyph *glyph = xmb->font->renderer->get_glyph(
                      xmb->font->renderer_data, direction ? 0x25bc : 0x25b2);
@@ -12570,7 +12579,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
          const xmb_parent_icon_t *row = &parent->icons[i];
          bool selected = i == parent->selected;
          float opacity = selected ? motion.selected_alpha : motion.passive_alpha;
-         float x = centre + distance * motion.shift * (selected ? 1 : 0.4f);
+         float x = centre + distance * motion.shift * (selected ? 1 : 0.5f);
          float row_y = xmb->margins_screen_top
                + xmb_parent_item_y(xmb, parent, i, slot + 1);
          if (selected == backdrop || opacity <= 0
@@ -12593,7 +12602,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
 
    if (backdrop || alpha <= 0)
       return true;
-   if (xmb->font && xmb->font->renderer && xmb->font->renderer->get_glyph)
+   if (!xmb_bitmap_font(xmb) && xmb->font && xmb->font->renderer
+         && xmb->font->renderer->get_glyph)
    {
       const struct font_glyph *glyph = xmb->font->renderer->get_glyph(
             xmb->font->renderer_data, 0x25c0);
@@ -12611,14 +12621,15 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       }
    }
    icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ARROW]);
-   bloom = xmb_focus_pulse(video->frame_time);
+   bloom = video->menu.xmb_hide_selection_glow ? 0 : xmb_focus_pulse(video->frame_time);
    for (i = 0; i < 4; i++)
    {
       color[i * 4] = video->menu.font_color_red / 255.0f;
       color[i * 4 + 1] = video->menu.font_color_green / 255.0f;
       color[i * 4 + 2] = video->menu.font_color_blue / 255.0f;
    }
-   for (i = 0; i <= ARRAY_SIZE(xmb_selection_halo); i++)
+   for (i = bloom ? 0 : ARRAY_SIZE(xmb_selection_halo);
+         i <= ARRAY_SIZE(xmb_selection_halo); i++)
    {
       float radius = MAX(1.0f, xmb->last_scale_factor);
       float dx = i < ARRAY_SIZE(xmb_selection_halo) ? xmb_selection_halo[i][0] * radius : 0;
@@ -12999,8 +13010,13 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    /* Parent rows, list icons and tabs share the same blend state. */
    gfx_display_blend_begin(dispctx, userdata);
+   /* A choice list has a checkmark column of its own. Keep the
+    * selected parent and back cue, without the unrelated sibling rows. */
    if (!xmb->assets_missing && current_menu_icon == XMB_CURRENT_MENU_ICON_NORMAL
-         && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS))
+         && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS)
+         && !(selection_buf && selection_buf->size
+            && selection_buf->list[0].type >= MENU_SETTING_DROPDOWN_ITEM
+            && selection_buf->list[0].type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL))
       xmb_draw_settings_parent(xmb, video_info, p_disp, userdata, NULL, true);
 
    selection = menu_st->selection_ptr;

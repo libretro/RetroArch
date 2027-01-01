@@ -4044,8 +4044,8 @@ static void xmb_test_settings_parent(void)
       CHECK(parent_icon_draws == 1 && passive_icon_draws == 1,
             "entry icons stay single crisp draws with no glow");
       CHECK(fabsf(parent_icon_x - (400 - 220 * progress)) <= 1
-            && fabsf(passive_icon_x - (400 - 88 * progress)) <= 1,
-            "selected parent slides further left while neighboring icons keep their column");
+            && fabsf(passive_icon_x - (400 - 110 * progress)) <= 1,
+            "neighboring icons slide into the back arrow column");
       CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
             "back arrow has a bounded halo and crisp fading foreground");
    }
@@ -4197,6 +4197,14 @@ static void xmb_test_settings_parent(void)
                && fabsf(triangle_alpha[0] - handle.alpha * xmb_focus_pulse(video.frame_time)) < 0.001f,
                "triangle glow repeats in phase with the title without fading its foreground");
       }
+      strlcpy(handle.last_font_path, FILE_PATH_UNKNOWN, sizeof(handle.last_font_path));
+      video.menu.xmb_hide_selection_glow = true;
+      triangle_draws = back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(!triangle_draws && back_arrow_draws == 1,
+            "bitmap font uses a single themed arrow when glow is disabled");
+      video.menu.xmb_hide_selection_glow = false;
+      handle.last_font_path[0] = 0;
       triangle_missing = true;
       back_arrow_draws = 0;
       xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
@@ -4915,6 +4923,13 @@ static void xmb_test_selection_glow(void)
          100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
    CHECK(glow_total == 1 && glow_last_shadow,
          "passive titles retain their single ordinary shadowed draw");
+   video.menu.xmb_hide_selection_glow = true;
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+   CHECK(glow_total == 1 && glow_last_shadow,
+         "disabling selection glow leaves the configured text shadow");
+   video.menu.xmb_hide_selection_glow = false;
    handle.font_bloom = NULL;
    glow_total = 0;
    xmb_draw_text_internal(true, &handle, &video, glow_title,

@@ -574,6 +574,7 @@ typedef struct video_frame_menu_settings
    bool     backdrop_blur;
    bool     disable_search_button;
    bool     xmb_hide_submenu_background_icons;
+   bool     xmb_hide_selection_glow;
    /* Derived: whether path_menu_xmb_font is the FILE_PATH_UNKNOWN
     * placeholder, i.e. no custom menu font is configured. The path
     * itself stays out of the per-frame snapshot; the one frame-path

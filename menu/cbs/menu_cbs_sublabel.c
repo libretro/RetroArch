@@ -628,6 +628,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_title_icons,                    
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_entry_icons,                       MENU_ENUM_SUBLABEL_XMB_ENTRY_ICONS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_switch_icons,                      MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_shadows_enable,                    MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_selection_glow,                    MENU_ENUM_SUBLABEL_XMB_SELECTION_GLOW)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_plastic_effect_enable,             MENU_ENUM_SUBLABEL_XMB_PLASTIC_EFFECT_ENABLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_ribbon_bloom_enable,               MENU_ENUM_SUBLABEL_XMB_RIBBON_BLOOM_ENABLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_ribbon_particles_enable,           MENU_ENUM_SUBLABEL_XMB_RIBBON_PARTICLES_ENABLE)
@@ -2800,6 +2801,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_FILE_BROWSER_OPEN_PICKER, MENU_ENUM_SUBLABEL_FILE_BROWSER_OPEN_PICKER },
       { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CORE },
       { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT },
+      { MENU_ENUM_LABEL_MENU_SHOW_START_SESSION, MENU_ENUM_SUBLABEL_MENU_SHOW_START_SESSION },
       { MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_DISC },
       { MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_DUMP_DISC },
       { MENU_ENUM_LABEL_MENU_SHOW_INFORMATION, MENU_ENUM_SUBLABEL_MENU_SHOW_INFORMATION },
@@ -4040,6 +4042,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE:
 #ifdef HAVE_XMB
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_shadows_enable);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_SELECTION_GLOW:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_selection_glow);
 #endif
             break;
          case MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE:

@@ -126,6 +126,11 @@ S_BOOL(menu_xmb_shadows_enable, XMB_SHADOWS_ENABLE,
       DEFAULT_XMB_SHADOWS_ENABLE, SD_FLAG_NONE, 0, 0,
       "Shadow Effects",
       "Draw drop shadows for icons, thumbnails and letters. This will have a minor performance hit.")
+S_BOOL(menu_xmb_selection_glow, XMB_SELECTION_GLOW,
+      "xmb_selection_glow",
+      true, SD_FLAG_NONE, 0, 0,
+      "Selection Glow",
+      "Add a pulsing glow to selected text and the back arrow in the PS3 layout.")
 S_BOOL(menu_xmb_plastic_effect_enable, XMB_PLASTIC_EFFECT_ENABLE,
       "xmb_plastic_effect_enable",
       DEFAULT_XMB_PLASTIC_EFFECT_ENABLE, SD_FLAG_NONE, 0, 0,

@@ -19472,7 +19472,7 @@ static VkResult vulkan_record_submit(vk_t *vk, const VkSubmitInfo *submit,
 static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
       bool menu_is_alive, unsigned dims)
 {
-   bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
+   bool post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
    if (vk->menu.textures[vk->menu.last_index].image  != VK_NULL_HANDLE ||
        vk->menu.textures[vk->menu.last_index].buffer != VK_NULL_HANDLE
@@ -19508,8 +19508,8 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
       quad.color      = rgba16_white(vk->menu.alpha);
       vulkan_draw_quad(vk, &quad);
    }
-   if (stats)
-      menu_driver_frame_stats(video_info);
+   if (post_menu)
+      menu_driver_frame_after_texture(video_info);
 }
 #endif
 

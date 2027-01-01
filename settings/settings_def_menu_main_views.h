@@ -14,6 +14,11 @@ S_BOOL(menu_show_load_content, MENU_SHOW_LOAD_CONTENT,
       DEFAULT_MENU_SHOW_LOAD_CONTENT, SD_FLAG_NONE, 0, 0,
       "Show 'Load Content'",
       "Show the 'Load Content' option in the Main Menu.")
+S_BOOL(menu_show_start_session, MENU_SHOW_START_SESSION,
+      "menu_show_start_session",
+      true, SD_FLAG_NONE, 0, 0,
+      "Show 'Start Session'",
+      "Show 'Start Session' in the Main Menu when 'Load Content' is visible.")
 /* Descriptor and configuration rows are #ifdef HAVE_CDROM; the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_CDROM) || defined(SETTINGS_DEF_STRINGS_PASS)

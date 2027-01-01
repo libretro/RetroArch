@@ -64,7 +64,7 @@ bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *vi
    (void)menu_is_alive; (void)video_info;
    return false;
 }
-void menu_driver_frame_stats(video_frame_info_t *info) { (void)info; }
+void menu_driver_frame_after_texture(video_frame_info_t *info) { (void)info; }
 
 void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 

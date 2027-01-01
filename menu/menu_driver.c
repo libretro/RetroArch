@@ -519,8 +519,9 @@ static struct
    char step[32];
    const char *target;
    const char *prompt;
+   retro_time_t back_start_us;
    bool testing;
-   bool closing;
+   bool back_held;
    bool sensors;
    unsigned sensor_slot;
    bool sensor_enabled[3];
@@ -5556,6 +5557,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
          return 155;
       case MENU_ENUM_LABEL_MENU_RGUI_SHADOWS:
       case MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE:
+      case MENU_ENUM_LABEL_XMB_SELECTION_GLOW:
       case MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE:
       case MENU_ENUM_LABEL_MENU_BACKDROP_BLUR:
       case MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING:
@@ -5657,6 +5659,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
          return 172;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE:
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+      case MENU_ENUM_LABEL_MENU_SHOW_START_SESSION:
          return 342;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
       case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
@@ -10924,20 +10927,12 @@ static void menu_pad_sensors(unsigned slot, bool enabled)
 static bool menu_pad_action(const struct menu_row_view *entry, enum menu_action action)
 {
    if (pad_preview.testing)
-   {
-      if (action == MENU_ACTION_CANCEL)
-      {
-         pad_preview.closing = true;
-         if (!pad_preview.buttons)
-            pad_preview.testing = false;
-      }
       return true;
-   }
    if (action != MENU_ACTION_OK || !entry
          || (entry->enum_idx != MSG_REMOTE_PAD_TEST && entry->enum_idx != MSG_INPUT_PORT_TEST))
       return false;
    pad_preview.testing = true;
-   pad_preview.closing = false;
+   pad_preview.back_held = false;
    return true;
 }
 #endif
@@ -13645,8 +13640,14 @@ void menu_display_handle_wallpaper_upload(
          MENU_IMAGE_WALLPAPER);
 }
 
-/* Drivers that composite a software menu texture after the frame
- * callback must wait until that texture is visible to draw Statistics. */
+static bool menu_driver_frame_wants_stats(const video_frame_info_t *info)
+{
+   return info->statistics_show && !info->statistics_hide_in_menu
+         && info->stat_text_len;
+}
+
+/* Software menu drivers upload a texture that the video driver composites
+ * after this callback. Defer foreground overlays until that step is done. */
 bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info)
 {
    struct menu_state    *menu_st = &menu_driver_state;
@@ -13724,28 +13725,32 @@ bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *vi
          gfx_display_stats_latch(p_disp);
          return false;
       }
-#ifdef HAVE_RQR
-      menu_qr_draw(video_info);
-#endif
       gfx_display_stats_latch(p_disp);
-      return video_info->statistics_show
-            && !video_info->statistics_hide_in_menu
-            && video_info->stat_text_len;
+#ifdef HAVE_RQR
+      if (menu_qr_active())
+         return true;
+#endif
+      return menu_driver_frame_wants_stats(video_info);
    }
    return false;
 }
 
-void menu_driver_frame_stats(video_frame_info_t *video_info)
+void menu_driver_frame_after_texture(video_frame_info_t *video_info)
 {
-   font_driver_render_msg(video_info->userdata,
-         video_info->stat_text, video_info->stat_text_len,
-         (const struct font_params*)&video_info->osd_stat_params, NULL);
+   if (menu_driver_frame_wants_stats(video_info))
+      font_driver_render_msg(video_info->userdata,
+            video_info->stat_text, video_info->stat_text_len,
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
+#ifdef HAVE_RQR
+   /* Keep the symbol and its quiet zone clear of menu and status text. */
+   menu_qr_draw(video_info);
+#endif
 }
 
 void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 {
    if (menu_driver_frame_before_texture(menu_is_alive, video_info))
-      menu_driver_frame_stats(video_info);
+      menu_driver_frame_after_texture(video_info);
 }
 
 /* Teardown function for the menu driver. */
@@ -14982,8 +14987,31 @@ unsigned menu_event(
       menu_st->scroll.acceleration                 = 0;
       menu_st->scroll.steps                        = 0;
       menu_st->action_press_time                   = 0;
+#ifdef HAVE_REMOTE_RETROPAD
+      pad_preview.back_held = false;
+#endif
       return MENU_ACTION_NOOP;
    }
+
+#ifdef HAVE_REMOTE_RETROPAD
+   /* Back is a testable button too. Time the actual menu binding so the
+    * keyboard and the navigation pad can exit even when testing port 2. */
+   if (pad_preview.testing)
+   {
+      if (!BIT256_GET_PTR(p_input, menu_cancel_btn))
+         pad_preview.back_held = false;
+      else if (!pad_preview.back_held)
+      {
+         pad_preview.back_held = true;
+         pad_preview.back_start_us = menu_st->input_time_us;
+      }
+      else if (menu_st->input_time_us - pad_preview.back_start_us >= 1000000)
+      {
+         pad_preview.testing = false;
+         return MENU_ACTION_NOOP;
+      }
+   }
+#endif
 
    /* Disabled devices skip post-iterate release handling. Drop stale
     * drag state before it can suppress keyboard or controller OK. */
@@ -16418,6 +16446,10 @@ MENU_NOINLINE static int menu_input_post_iterate(
       else if (osk_active)
          input_keyboard_event(true, '\x7f', '\x7f',
                0, RETRO_DEVICE_KEYBOARD);
+#ifdef HAVE_REMOTE_RETROPAD
+      else if (pad_preview.testing)
+         pad_preview.testing = false;
+#endif
       /* A right click on a file browser tile opens its actions. */
       else if (menu_input->pointer.type != MENU_POINTER_MOUSE ||
             !menu_tiles_right_click(pointer_hw_state->pos,
@@ -21504,11 +21536,6 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
             target = selected->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
          menu_pad_mapping(port, pad, target);
       }
-      /* Show the Back binding until release, too. */
-      if (pad_preview.closing && !(pad_preview.buttons &
-            (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
-               ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B))))
-         pad_preview.testing = false;
    }
    else
       pad_preview.testing = false;
@@ -21531,11 +21558,7 @@ bool menu_driver_iterate(
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
    if (pad_preview.testing)
-   {
-      if (action == MENU_ACTION_CANCEL)
-         pad_preview.closing = true;
       action = MENU_ACTION_NOOP;
-   }
    input_remote_pad_find_poll(current_time, action == MENU_ACTION_NOOP);
 #endif
 #ifdef HAVE_RQR

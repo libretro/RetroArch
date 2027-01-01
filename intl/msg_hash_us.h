@@ -33999,6 +33999,10 @@ MSG_HASH(
    "Test Controller"
    )
 MSG_HASH(
+   MSG_INPUT_TEST_EXIT_HINT,
+   "Hold Back 1s or tap to exit"
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_TEST,
    "Test Controller (Player 1)"
    )

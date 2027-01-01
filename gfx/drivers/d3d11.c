@@ -12763,10 +12763,10 @@ pick_views:
 #ifdef HAVE_MENU
    if (d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE)
    {
-      bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
+      bool post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
       d3d11_menu_texture_draw(d3d11);
-      if (stats)
-         menu_driver_frame_stats(video_info);
+      if (post_menu)
+         menu_driver_frame_after_texture(video_info);
    }
    else
 #endif

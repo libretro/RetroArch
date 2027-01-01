@@ -8217,7 +8217,11 @@ static void rgui_render(void *data, unsigned dims,
          switch (entry_value_type)
          {
             case RGUI_ENTRY_VALUE_TEXT:
-               if (menu_entry_is_settings_link(entry) && entry_title_max_len >= 3
+               /* Direct Quick Menu actions and settings links both use
+                * the localized More value. Give them one marker. */
+               if (!badge && !entry->file_metadata &&
+                     string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)) &&
+                     entry_title_max_len >= 3
                      && value_end_x >= 2 * rgui->font_width_stride)
                {
                   unsigned i;

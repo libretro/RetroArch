@@ -17392,6 +17392,9 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS,                               PARSE_ACTION, true     },
                {MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE,                                   PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT,                                PARSE_ONLY_BOOL, true  },
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+               {MENU_ENUM_LABEL_MENU_SHOW_START_SESSION,                               PARSE_ONLY_BOOL, true  },
+#endif
                {MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC,                                   PARSE_ONLY_BOOL, true  },
                {MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC,                                   PARSE_ONLY_BOOL, true  },
 #if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
@@ -19043,6 +19046,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_XMB_LAYOUT,                                   PARSE_ONLY_UINT,   true},
                {MENU_ENUM_LABEL_MENU_RGUI_SHADOWS,                            PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE,                           PARSE_ONLY_BOOL,   true},
+               {MENU_ENUM_LABEL_XMB_SELECTION_GLOW,                           PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE,                    PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_MENU_BACKDROP_BLUR,                           PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING,                      PARSE_ONLY_BOOL,   true},
@@ -19959,12 +19963,6 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_OPTIONS_REMAPPINGS_PORT:
             {
-#ifdef HAVE_RGUI
-               const char *port_label = settings->uints.input_max_users > 1
-                     && !settings->bools.menu_show_sublabels
-                     && !strcmp(menu_driver_ident(), "rgui")
-                     ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT) : NULL;
-#endif
                menu_rows_t *list           = info->list;
                unsigned port               = string_to_unsigned(info->path);
                unsigned mapped_port        = input_remapping_user_port(port);
@@ -20057,11 +20055,6 @@ static bool menu_displaylist_ctl_internal(
                            descriptor = labeled;
                         }
 
-#ifdef HAVE_RGUI
-                        if (port_label)
-                           snprintf(descriptor + desc_len, sizeof(bind) - desc_len,
-                                 " [ %s %u]", port_label, port + 1);
-#endif
                         strlcpy(suffix, input_config_bind_map_get_base(retro_id), room);
                         if (menu_entries_append(list, descriptor, name,
                               MSG_UNKNOWN, base + retro_id, 0, 0, NULL))
@@ -22661,7 +22654,8 @@ static bool menu_displaylist_ctl_internal(
                   }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                  if (settings->bools.menu_show_start_session &&
+                        MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
                            MENU_ENUM_LABEL_SESSION_SETUP,
                            PARSE_ACTION, false) == 0)
                      count++;

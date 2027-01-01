@@ -7799,13 +7799,13 @@ static void gl3_window_ui_layers(gl3_t *gl, video_frame_info_t *video_info,
    if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
          && (gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE))
    {
-      bool stats = menu_driver_frame_before_texture(
+      bool post_menu = menu_driver_frame_before_texture(
             (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false,
             video_info);
       if (gl->menu_texture)
          gl3_draw_menu_texture(gl, width, height);
-      if (stats)
-         menu_driver_frame_stats(video_info);
+      if (post_menu)
+         menu_driver_frame_after_texture(video_info);
    }
    else if (notes && !(gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE)
          && video_info->statistics_show)
@@ -11564,7 +11564,7 @@ pick_views:
    {
       if (menu_here)
       {
-         bool stats;
+         bool post_menu;
 #ifdef HAVE_SLANG
          gfx_display_t *disp = disp_get_ptr();
          gfx_game_preview_t preview;
@@ -11578,14 +11578,14 @@ pick_views:
             disp->game_preview = &preview;
          }
 #endif
-         stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
+         post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
 #ifdef HAVE_SLANG
          disp->game_preview = NULL;
 #endif
          if (gl->menu_texture)
             gl3_draw_menu_texture(gl, width, height);
-         if (stats)
-            menu_driver_frame_stats(video_info);
+         if (post_menu)
+            menu_driver_frame_after_texture(video_info);
       }
    }
    else if (statistics_show && notes_here)

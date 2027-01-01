@@ -1334,7 +1334,7 @@ static void check_compact_reset(ozone_handle_t *ozone)
 {
    ozone_footer_label_t *reset = &ozone->footer_labels.reset_to_default;
    ozone->last_scale_factor = 1.0f;
-   ozone->footer_labels.ok.width = ozone->footer_labels.back.width = 30;
+   ozone->footer_labels.confirm[OZONE_CONFIRM_OK].width = ozone->footer_labels.back.width = 30;
    ozone->footer_labels.reset_short.width = 45;
    reset->width = 210;
    reset->show = true;
@@ -1674,26 +1674,26 @@ static void check_confirmation(ozone_handle_t *ozone)
          == OZONE_CONFIRM_OK, "stale selection reads an entry past the list");
 
    ozone->last_scale_factor = 1.0f;
-   ozone->footer_labels.ok.width = 100;
    ozone->footer_labels.back.width = 60;
    for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
       ozone->footer_labels.confirm[kind].width = 20 + kind * 20;
    for (swap = 0; swap < 2; swap++)
    {
-      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
-      ok_x = ozone->footer_labels.ok.x;
-      back_x = ozone->footer_labels.back.x;
       for (kind = 0; kind < OZONE_CONFIRM_LAST; kind++)
       {
          ozone->confirm_action = (enum ozone_confirm_action)kind;
          ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
-         CHECK(ozone->footer_labels.ok.x == ok_x
-               && ozone->footer_labels.back.x == back_x,
-               "changing the action verb moves primary controls");
+         ok_x = ozone->footer_labels.ok.x;
+         back_x = ozone->footer_labels.back.x;
+         CHECK((swap ? back_x - ok_x : ok_x - back_x) ==
+               51 + (swap ? ozone->footer_labels.confirm[kind].width : 60),
+               "primary controls reserve space for a hidden verb");
          CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 5)) == MENU_ACTION_OK,
                "changing the action verb changes pointer dispatch");
       }
       ozone->confirm_action = OZONE_CONFIRM_OK;
+      ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, false);
+      ok_x = ozone->footer_labels.ok.x;
       CHECK(ozone_footer_action(ozone, (unsigned)(ok_x + 62)) == MENU_ACTION_NOOP,
             "reserved space beyond a short label triggers confirmation");
       ozone_layout_footer(ozone, 1280, 40, 35, 1.6f, 51, swap != 0, true);
@@ -1865,7 +1865,7 @@ static void check_more(ozone_handle_t *ozone)
    ozone->dimensions.entry_icon_padding = 15;
    ozone->fonts.footer.line_height = 30;
    ozone->fonts.entries_label.line_height = 30;
-   ozone->footer_labels.ok.width = 60;
+   ozone->footer_labels.confirm[OZONE_CONFIRM_OK].width = 60;
    ozone->footer_labels.back.width = 60;
    ozone->footer_labels.more.width = 60;
    ozone->footer_labels.search.show = true;
@@ -4276,7 +4276,45 @@ int main(void)
       CHECK(menu_pad_testing(),
             "test consumes navigation and confirm");
       menu_entry_action(&entry, 0, MENU_ACTION_CANCEL);
-      CHECK(!menu_pad_testing(), "Back ends testing on release");
+      CHECK(menu_pad_testing(), "a Back tap is test input");
+      {
+         struct menu_state *menu = menu_state_get_ptr();
+         retro_time_t saved_time = menu->input_time_us;
+         bool init = !config_get_ptr();
+         settings_t *settings;
+         unsigned swap;
+         bool old_swap;
+         if (init) retroarch_config_init();
+         settings = config_get_ptr();
+         old_swap = settings->bools.input_menu_swap_ok_cancel_buttons;
+         for (swap = 0; swap < 2; swap++)
+         {
+            unsigned back = swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+            input_bits_t held = {{0}};
+            input_bits_t pressed = {{0}};
+            if (swap) menu_entry_action(&entry, 0, MENU_ACTION_OK);
+            settings->bools.input_menu_swap_ok_cancel_buttons = swap != 0;
+            menu->input_time_us = 100;
+            BIT256_SET(held, back);
+            menu_event(settings, &held, &pressed, false);
+            menu->input_time_us += 500000;
+            BIT256_CLEAR(held, back);
+            menu_event(settings, &held, &pressed, false);
+            CHECK(menu_pad_testing(), "short Back press and release keep testing");
+            menu->input_time_us += 100000;
+            BIT256_SET(held, back);
+            menu_event(settings, &held, &pressed, false);
+            menu->input_time_us += 999999;
+            menu_event(settings, &held, &pressed, false);
+            CHECK(menu_pad_testing(), "separate Back holds do not accumulate");
+            menu->input_time_us++;
+            CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_NOOP
+                  && !menu_pad_testing(), "one second of Back ends only the test");
+         }
+         settings->bools.input_menu_swap_ok_cancel_buttons = old_swap;
+         menu->input_time_us = saved_time;
+         if (init) retroarch_config_deinit();
+      }
       memset(ozone, 0, sizeof(*ozone));
       CHECK(string_is_equal(menu_button_default_label(RETRO_DEVICE_ID_JOYPAD_B,
                   MENU_BUTTONS_XBOX), "A")

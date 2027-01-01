@@ -8633,13 +8633,13 @@ static void gl2_window_ui_layers(gl2_t *gl, video_frame_info_t *video_info,
    if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
          && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
    {
-      bool stats = menu_driver_frame_before_texture(
+      bool post_menu = menu_driver_frame_before_texture(
             (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false,
             video_info);
       if (gl->menu_texture)
          gl2_draw_texture(gl);
-      if (stats)
-         menu_driver_frame_stats(video_info);
+      if (post_menu)
+         menu_driver_frame_after_texture(video_info);
    }
    else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
          && !(gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE)
@@ -9773,12 +9773,12 @@ pick_views:
    {
       if (menu_here)
       {
-         bool stats = menu_driver_frame_before_texture(menu_is_alive, video_info);
+         bool post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
          if (gl->menu_texture)
             gl2_draw_texture(gl);
-         if (stats)
-            menu_driver_frame_stats(video_info);
+         if (post_menu)
+            menu_driver_frame_after_texture(video_info);
       }
    }
    else if (statistics_show && notes_here)
