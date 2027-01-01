@@ -8,7 +8,8 @@ struct quick_item
    enum menu_button_symbol button;
    float fraction;
    unsigned slider_type;
-   bool checked;
+   bool checked, favorite, recent, running;
+   unsigned file_type;
 };
 
 struct quick_column
@@ -29,7 +30,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    float focus;
    size_t level;
-   bool pix16, shader_picker, slot_picker;
+   bool pix16, shader_picker, slot_picker, preset_browser;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -128,6 +129,8 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    menu_entry_get(&entry, 0, index, NULL, true);
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
+   item->file_type = entry.type;
+   item->favorite = item->recent = item->running = false;
    item->slider_type = menu_shader_slider(&entry) ? entry.type : 0;
    item->fraction = item->slider_type ? entry.shader_fraction : 0.0f;
    item->button = quick_binding_symbol(entry.type);
@@ -247,6 +250,136 @@ static void quick_edit_select(int index)
    quick_editor.index = index;
 }
 
+/* Paths here are identifiers only. The browser always opens a real row
+ * from the current directory, never a path taken from configuration. */
+static char quick_recent[4096];
+static char quick_requested[PATH_MAX_LENGTH];
+
+static void quick_normalize(char *path)
+{
+#ifdef _WIN32
+   for (; *path; path++)
+      if (*path == '\\')
+         *path = '/';
+#else
+   (void)path;
+#endif
+}
+
+static bool quick_preset_path(char *out, const char *directory, const char *name)
+{
+   if (!directory || !name || !*name ||
+         fill_pathname_join_special(out,directory,name,PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+      return false;
+   quick_normalize(out);
+   return !strchr(out,'|');
+}
+
+static const char *quick_saved(const char *paths, const char *path)
+{
+   size_t len = strlen(path);
+   while (*paths)
+   {
+      size_t n = strcspn(paths,"|");
+      if (n == len && !memcmp(paths,path,n))
+         return paths;
+      paths += n;
+      if (*paths)
+         paths++;
+   }
+   return NULL;
+}
+
+static bool quick_bookmark(char *paths, size_t capacity, const char *path, bool favorite)
+{
+   const char *match = quick_saved(paths,path);
+   size_t len = strlen(path);
+   size_t used;
+   if (match)
+   {
+      size_t offset = match-paths;
+      const char *next = match+len;
+      if (*next)
+         next++;
+      else if (offset)
+         offset--;
+      memmove(paths+offset,next,strlen(next)+1);
+      if (favorite)
+         return true;
+   }
+   used = strlen(paths);
+   if (!favorite)
+   {
+      /* Keep at most five recently applied presets in this session. */
+      unsigned count = 0;
+      size_t i;
+      for (i = 0; i < used; i++)
+         if (paths[i] == '|' && ++count == 4)
+            used = i;
+      while (used && len+used+2 > capacity)
+      {
+         while (used && paths[used-1] != '|')
+            used--;
+         if (used)
+            used--;
+      }
+   }
+   if (len + !!used + used >= capacity)
+      return false;
+   if (used)
+   {
+      memmove(paths+len+1,paths,used);
+      paths[len] = '|';
+   }
+   memcpy(paths,path,len);
+   paths[len+!!used+used] = 0;
+   return true;
+}
+
+/* Place pins, then recent presets, after the directory entries. */
+void menu_quick_preset_order(menu_rows_t *list, const char *directory)
+{
+   settings_t *settings = config_get_ptr();
+   size_t dst = 0;
+   unsigned group;
+   static char prefix[PATH_MAX_LENGTH];
+   size_t prefix_len;
+   if (!menu_quick_active() || !quick_preset_path(prefix,directory,"_"))
+      return;
+   prefix_len = strlen(prefix)-1;
+   while (dst < list->size && list->list[dst].type != FILE_TYPE_SHADER_PRESET)
+      dst++;
+   for (group = 0; group < 2 && dst < list->size; group++)
+   {
+      const char *paths = group ? quick_recent : settings->arrays.menu_shader_favorites;
+      if (group && !settings->bools.history_list_enable)
+         break;
+      while (*paths)
+      {
+         size_t i, n = strcspn(paths,"|");
+         if (n > prefix_len && !memcmp(paths,prefix,prefix_len))
+         {
+            const char *name = paths+prefix_len;
+            size_t len = n-prefix_len;
+            for (i = dst; i < list->size; i++)
+            {
+               struct menu_row row = list->list[i];
+               if (row.type != FILE_TYPE_SHADER_PRESET || !row.path ||
+                     strlen(row.path) != len || memcmp(row.path,name,len))
+                  continue;
+               if (i > dst)
+                  memmove(list->list+dst+1,list->list+dst,(i-dst)*sizeof(row));
+               list->list[dst++] = row;
+               break;
+            }
+         }
+         paths += n;
+         if (*paths)
+            paths++;
+      }
+   }
+}
+
 bool menu_quick_edit_action(enum menu_action *input)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -257,6 +390,31 @@ bool menu_quick_edit_action(enum menu_action *input)
    int index = quick_editor.index;
    if (!stack || !list || !stack->size || !list->size)
       return false;
+   if ((action == MENU_ACTION_START || action == MENU_ACTION_OK) &&
+         st->selection_ptr < list->size &&
+         list->list[st->selection_ptr].type == FILE_TYPE_SHADER_PRESET &&
+         string_is_equal(stack->list[stack->size-1].label,MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR))
+   {
+      static char full[PATH_MAX_LENGTH];
+      settings_t *settings = config_get_ptr();
+      if (!settings->bools.kiosk_mode_enable && quick_preset_path(full,
+               stack->list[stack->size-1].path,list->list[st->selection_ptr].path))
+      {
+         if (action == MENU_ACTION_START)
+         {
+            if (!quick_bookmark(settings->arrays.menu_shader_favorites,
+                     sizeof(settings->arrays.menu_shader_favorites),full,true))
+            {
+               const char *msg = msg_hash_to_str(MSG_ADD_TO_FAVORITES_FAILED);
+               runloop_msg_queue_push(msg,strlen(msg),1,120,true,NULL,
+                     MESSAGE_QUEUE_ICON_DEFAULT,MESSAGE_QUEUE_CATEGORY_INFO);
+            }
+            return true;
+         }
+         if (settings->bools.history_list_enable)
+            strlcpy(quick_requested,full,sizeof(quick_requested));
+      }
+   }
    if (stack->size == quick_root_depth && action == MENU_ACTION_OK &&
          st->selection_ptr == list->size-1 &&
          string_is_equal(list->list[list->size-1].label,MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR))
@@ -392,7 +550,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    int root_width, panel_limit, target;
    int rows = QUICK_ROWS;
    bool dropdown = false;
-   bool tuning;
+   bool tuning, presets;
+   static char running[PATH_MAX_LENGTH];
    bool parameter_title = false;
    retro_time_t now = menu_driver_get_current_time();
    unsigned pos = st->input_state.pointer.pos;
@@ -411,6 +570,9 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       goto inactive;
    }
    level = depth - quick_root_depth;
+   presets = level >= 2 && string_is_equal(stack->list[depth-1].label,
+         MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR);
+   q->preset_browser = presets;
    q->shader_picker = level >= 2 &&
          (list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM ||
           list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM);
@@ -479,7 +641,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    target = level ? MIN(panel_limit, q->left + 9*q->row) : root_width;
    /* Leave the game visible for live shader comparisons. Keep the
     * root rail and full parameter width, including in the value picker. */
-   if (level >= 2 && !tuning)
+   if (level >= 2 && !tuning && !presets)
    {
       /* Keep the first submenu beside the active list when there is
        * enough room for both labels and values. */
@@ -503,10 +665,11 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    q->preview_slot = MENU_SAVESTATE_ROW_NONE;
    q->preview_width = 0;
    q->preset[0] = 0;
+   running[0] = 0;
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Show the running preset, even when the pass list has pending edits. */
    if (level && config_get_ptr()->bools.video_shader_enable &&
-         (tuning || string_is_equal(list->list[0].label,MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE_STR)))
+         (presets || tuning || string_is_equal(list->list[0].label,MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE_STR)))
    {
       video_shader_ctx_t live = {0};
       video_shader_driver_get_current_shader(&live);
@@ -523,7 +686,17 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          }
       }
       if (live.data && *live.data->loaded_preset_path)
-         strlcpy(q->preset,path_basename(live.data->loaded_preset_path),sizeof(q->preset));
+      {
+         strlcpy(running,live.data->loaded_preset_path,sizeof(running));
+         quick_normalize(running);
+         strlcpy(q->preset,path_basename(running),sizeof(q->preset));
+         if (*quick_requested && string_is_equal(quick_requested,running))
+         {
+            if (config_get_ptr()->bools.history_list_enable)
+               quick_bookmark(quick_recent,sizeof(quick_recent),running,false);
+            quick_requested[0] = 0;
+         }
+      }
    }
 #endif
    q->slot_picker = false;
@@ -590,6 +763,50 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       strlcpy(col->items[col->count].title, msg_hash_to_str(MSG_REMOTE_PAD_EDIT),
             sizeof(col->items[col->count].title));
       col->count++;
+   }
+   if (presets)
+   {
+      static char full[PATH_MAX_LENGTH];
+      const char *folder = stack->list[depth-1].path;
+      settings_t *settings = config_get_ptr();
+      for (i = 0; i < col->count; i++)
+      {
+         struct quick_item *item = &col->items[i];
+         const char *name = list->list[col->start+i].path;
+         if (item->file_type == FILE_TYPE_DIRECTORY ||
+               item->file_type == FILE_TYPE_PARENT_DIRECTORY)
+            item->value[0] = 0;
+         if (item->file_type != FILE_TYPE_SHADER_PRESET || !name)
+            continue;
+         strlcpy(item->title,name,sizeof(item->title));
+         path_remove_extension(item->title);
+         strlcpy(item->value,path_get_extension(name),sizeof(item->value));
+         string_to_upper(item->value);
+         if (string_is_equal(item->value,"GLSLP") || string_is_equal(item->value,"SLANGP") ||
+               string_is_equal(item->value,"CGP") || string_is_equal(item->value,"HLSLP"))
+            item->value[strlen(item->value)-1] = 0;
+         if (!quick_preset_path(full,folder,name))
+            continue;
+         item->running = string_is_equal(running,full);
+         if (settings->bools.kiosk_mode_enable)
+            continue;
+         item->favorite = quick_saved(settings->arrays.menu_shader_favorites,full) != NULL;
+         item->recent = settings->bools.history_list_enable && quick_saved(quick_recent,full);
+         if (i == col->focus && settings->bools.menu_show_sublabels)
+            snprintf(q->hint,sizeof(q->hint),"%s  -  %s",
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),
+                  msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
+                     MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES));
+      }
+      strlcpy(q->title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),sizeof(q->title));
+      if (folder && *folder)
+      {
+         size_t len = strlcpy(full,folder,sizeof(full));
+         if (len && len < sizeof(full) && (full[len-1] == '/' || full[len-1] == '\\'))
+            full[len-1] = 0;
+         strlcpy(q->preset,path_basename(full),sizeof(q->preset));
+      }
+      goto publish;
    }
    if (tuning && software)
    {
@@ -675,6 +892,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    menu_entry_keep_label(&entry, label);
    *result = menu_entry_action(&entry, st->selection_ptr,
-         hit < 0 ? MENU_ACTION_CANCEL : MENU_ACTION_OK);
+         hit < 0 ? MENU_ACTION_CANCEL :
+         (gesture == MENU_INPUT_GESTURE_LONG_PRESS && q->preset_browser &&
+          entry.type == FILE_TYPE_SHADER_PRESET &&
+          !config_get_ptr()->bools.kiosk_mode_enable) ? MENU_ACTION_START : MENU_ACTION_OK);
    return true;
 }

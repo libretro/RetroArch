@@ -114,6 +114,7 @@
 #include "menu_entries.h"
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 #include "menu_shader.h"
+#include "menu_media_browser.h"
 #endif
 #if defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)
 #include "menu_screensaver.h"
@@ -24035,6 +24036,10 @@ parse_browser:
                   multimedia_builtin_imageviewer_enable,
                   filter_supported_extensions_enable
                   );
+
+            if (type == DISPLAYLIST_SHADER_PRESET && !settings->bools.menu_quick_classic
+                  && !settings->bools.kiosk_mode_enable)
+               menu_quick_preset_order(info->list,info->path);
 
             /* Apply pending selection */
             if (pending_selection && *pending_selection)

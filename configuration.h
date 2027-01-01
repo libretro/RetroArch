@@ -1554,6 +1554,7 @@ typedef struct settings
       char ozone_classic_order[33];
       char xmb_main_order[33];
       char menu_quick_order[2048];
+      char menu_shader_favorites[4096];
       char cheevos_username[32];
       char cheevos_token[32];
       char cheevos_leaderboards_enable[32];

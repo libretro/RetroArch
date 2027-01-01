@@ -1,5 +1,11 @@
-static unsigned quick_glyph(enum msg_hash_enums id)
+static unsigned quick_glyph(const struct quick_item *item)
 {
+   enum msg_hash_enums id = item->id;
+   if (item->file_type == FILE_TYPE_DIRECTORY || item->file_type == FILE_TYPE_PARENT_DIRECTORY)
+      return QUICK_ICON_FOLDER;
+   if (item->file_type == FILE_TYPE_SHADER_PRESET)
+      return item->favorite ? QUICK_ICON_HEART :
+            item->recent ? QUICK_ICON_CLOCK : QUICK_ICON_SHADER;
    switch (id)
    {
       case MSG_QUICK_EDIT_SORT: return QUICK_ICON_SORT;
@@ -231,7 +237,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
       bool choice = active && (quick_view.shader_picker || quick_view.slot_picker);
-      unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item->id);
+      unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
       bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
       int padding = metadata ? u/3 : u;
       bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
@@ -239,7 +245,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS ||
             item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS;
       int left = origin, width = span;
-      int end = left + width - 4*gap;
+      int end = left + width - 4*gap - (item->running ? u*2/3 : 0);
       unsigned ink = selected ? theme->selected_text : theme->text;
       float caption_scale = scale;
       char text[sizeof(item->title)];
@@ -258,6 +264,12 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             inset = gap;
          menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
                selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
+         if (item->running && width >= 2*u)
+         {
+            uintptr_t check = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_CHECK]);
+            if (check)
+               menu_tile_quad(info,end+gap,y+u/5,u*3/5,u*3/5,tint,1.0f,&check);
+         }
          if (pass && width >= 2*u)
             menu_tile_rect(info,left+inset,y+inset,width-2*inset,MAX(1,gap/2),theme->accent);
          if (item->slider_type && active && width >= 3*u)
@@ -591,6 +603,12 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             canvas->rect(data,x+padding,y+u-4,track,1,QUICK_TEXT);
             canvas->rect(data,x+padding+fill-1,y+u-5,2,3,QUICK_ACCENT);
          }
+         if (item->running && width >= 2*u)
+         {
+            value = 0;
+            quick_icon(data,canvas->rect,QUICK_ICON_CHECK,
+                  x+width-u+(u-icon)/2,y+(u-icon)/2,icon,QUICK_ACCENT);
+         }
          if (focus && col->moving)
          {
             canvas->rect(data,x+gap,y+gap,width-2*gap,1,QUICK_ACCENT);
@@ -599,10 +617,10 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(data,canvas->rect,item->button,x+(u-icon)/2,y+(u-icon)/2,icon,color);
          else if (!meter && !metadata && (!choice || item->checked))
-            quick_icon(data,canvas->rect,choice ? QUICK_ICON_CHECK : quick_glyph(item->id),
+            quick_icon(data,canvas->rect,choice ? QUICK_ICON_CHECK : quick_glyph(item),
                   x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
-            canvas->text(data,x+padding,y,width-padding-value-gap,caption,color);
+            canvas->text(data,x+padding,y,width-padding-value-gap-(item->running ? u : 0),caption,color);
          if (value && width >= 2*u)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
