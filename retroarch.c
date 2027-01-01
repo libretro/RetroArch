@@ -2703,7 +2703,8 @@ void retroarch_user_dirs_release(void)
       fill_pathname_join_special(new_path,
             settings->paths.directory_playlist,
             FILE_PATH_BUILTIN, sizeof(new_path));
-      if (!path_is_directory(new_path))
+      if (     !path_is_directory(new_path)
+            && !path_dir_is_away(settings->paths.directory_playlist))
          path_mkdir(new_path);
    }
 

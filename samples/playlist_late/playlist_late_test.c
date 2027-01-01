@@ -46,7 +46,8 @@ static bool share_answers(void);
 static intfstream_t *share_open(const char *path, unsigned mode);
 static int share_presence(const char *path);
 
-#define path_is_share(path)               (!is_kept(path))
+/* "usb" is a drive of this device */
+#define path_is_share(path)               (!is_kept(path) && !strstr(path, "/usb/"))
 #define path_is_unanswered(path)          (retro_atomic_load_acquire_int(&silent) != 0)
 #define path_presence(path)               share_presence(path)
 #define path_presence_soon(path)          share_presence(path)
@@ -177,6 +178,61 @@ static playlist_t *next_within(int ms)
 static int ms_since(retro_time_t t)
 {
    return (int)((cpu_features_get_time_usec() - t) / 1000);
+}
+
+#define USB   DIR_LATE "/usb/pl"
+#define U_FAV USB "/ufav.lpl"
+
+/* A drive that is not there: its list is not one with nothing in it, which
+ * would be written over the real one when it is back */
+static void test_drive(void)
+{
+   playlist_config_t config;
+   playlist_t *list;
+   path_mkdir(USB);
+   file_set(U_FAV, "abc");
+   config_for(&config, U_FAV, 100);
+   assert(!rename(DIR_LATE "/usb", DIR_LATE "/pulled"));
+
+   list = playlist_init_late(&config, true);
+   assert(has(list, "") && (list->flags & CNT_PLAYLIST_FLG_UNREAD));
+   push(list, "d");
+   playlist_write_file(list);
+   assert(!playlist_is_saved(list) && playlist_late_keep(list));
+   assert(!path_is_directory(DIR_LATE "/usb") && path_is_valid(KEPT "ufav.lpl"));
+   playlist_late_close(list);
+   playlist_late_stop();
+
+   /* the next session, and it is plugged in meanwhile */
+   list = playlist_init_late(&config, true);
+   assert(has(list, "d"));
+   assert(!rename(DIR_LATE "/pulled", DIR_LATE "/usb"));
+   push(list, "e");
+   playlist_write_file(list);
+   assert(file_has(U_FAV, "abc"));
+   assert(next_within(8000) == list && has(list, "edabc"));
+   playlist_write_file(list);
+   assert(file_has(U_FAV, "edabc") && !path_is_valid(KEPT "ufav.lpl"));
+
+   /* pulled out with the list read */
+   assert(!rename(DIR_LATE "/usb", DIR_LATE "/pulled"));
+   push(list, "f");
+   playlist_late_close(list);
+   assert(path_is_valid(KEPT "ufav.lpl"));
+   playlist_late_stop();
+   /* as without threads */
+   list = playlist_late_read_kept(&config, true);
+   assert(has(list, "f") && (list->flags & CNT_PLAYLIST_FLG_UNREAD));
+   playlist_free(list);
+   assert(!rename(DIR_LATE "/pulled", DIR_LATE "/usb"));
+   list = playlist_init_late(&config, true);
+   assert(has(list, "fedabc") && file_has(U_FAV, "fedabc")
+         && !path_is_valid(KEPT "ufav.lpl"));
+   playlist_late_close(list);
+
+   filestream_delete(U_FAV);
+   rmdir(USB);
+   rmdir(DIR_LATE "/usb");
 }
 
 int main(void)
@@ -351,6 +407,7 @@ int main(void)
    assert(has(list, "mkeh") && !path_is_valid(KEPT "hist.lpl"));
    playlist_late_close(list);
    playlist_late_stop();
+   test_drive();
 
    rmdir(DIR_LATE "/kept");
    filestream_delete(HIST);

@@ -264,10 +264,11 @@ playlist_config_t *playlist_get_config(playlist_t *playlist);
 playlist_t *playlist_init(const playlist_config_t *config);
 
 /* playlist_init() for a list the main thread keeps, the favorites and the
- * histories, which may be on a share that does not answer. It then comes
- * back with nothing in it and is never written, while a thread reads it
- * for as long as that takes; entries can be added to it meanwhile. The
- * folder of the @favorites is made when it is missing.
+ * histories, which may be on a share that does not answer, or on a drive
+ * that is not there. It then comes back with nothing in it and is never
+ * written, while a thread reads it for as long as that takes; entries can
+ * be added to it meanwhile. On a share, the folder of the @favorites is
+ * made when it is missing.
  *
  * Such lists are ended with playlist_late_close(). One still being read is
  * kept with what was added to it, for the next playlist_init_late() of the
@@ -280,8 +281,8 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
 void playlist_late_close(playlist_t *playlist);
 
 /* Keeps what was added to @playlist and could not be written to its share
- * in a file here, in place of what was kept before. The next
- * playlist_init_late() takes it from there, and it goes once the share has
+ * or drive in a file here, in place of what was kept before. The next
+ * playlist_init_late() takes it from there, and it goes once the list has
  * it. False when nothing is kept. */
 bool playlist_late_keep(playlist_t *playlist);
 

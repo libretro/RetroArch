@@ -33,6 +33,8 @@ recording_state_t *recording_state_get_ptr(void)
    static recording_state_t st;
    return &st;
 }
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+void input_entries_read(void *data) { (void)data; }
 char *dir_get_ptr(enum rarch_dir_type type)
 {
    static char dir[PATH_MAX_LENGTH];

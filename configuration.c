@@ -7435,7 +7435,8 @@ static void config_set_defaults_with_rows(settings_t *target,
             sizeof(new_path));
 
       if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            && !path_is_directory(new_path))
+            && !path_is_directory(new_path)
+            && !path_dir_is_away(settings->paths.directory_playlist))
          path_mkdir(new_path);
 
       config_init_builtin_playlist(settings->paths.path_content_favorites,
@@ -9915,7 +9916,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             sizeof(new_path));
 
       if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            && !path_is_directory(new_path))
+            && !path_is_directory(new_path)
+            && !path_dir_is_away(settings->paths.directory_playlist))
          path_mkdir(new_path);
 
       config_set_builtin_playlist(settings->paths.path_content_favorites,

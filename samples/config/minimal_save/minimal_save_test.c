@@ -104,6 +104,7 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 { fe_notices++; }
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 bool path_mkdir(const char *dir) { (void)dir; return true; }
 
 /* Input: nothing of it is under test */

@@ -5243,12 +5243,22 @@ static void playlist_late_merge(playlist_t *list, const playlist_t *from,
    }
 }
 
+/* Whether the folder of a local list is gone, as with its drive. That of
+ * a share does not say when it is asked. */
+static bool playlist_late_is_away(const char *path)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (path_is_share(path))
+      return false;
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   return *dir && !path_is_directory(dir);
+}
+
 /* A list with the file its entries are kept in, or NULL without one */
 static playlist_config_t *playlist_late_kept_config(const playlist_t *playlist)
 {
    playlist_config_t *config = NULL;
    if (     playlist_kept_path
-         && path_is_share(playlist->config.path)
          && (config = (playlist_config_t*)calloc(1, sizeof(*config))))
    {
       if (playlist_kept_path(config->path, sizeof(config->path),
@@ -5273,7 +5283,10 @@ bool playlist_late_keep(playlist_t *playlist)
 
    if (!config)
       return false;
-   if ((kept = playlist_new(config)))
+   if (     (  path_is_share(playlist->config.path)
+            || (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+            || playlist_late_is_away(playlist->config.path))
+         && (kept = playlist_new(config)))
    {
       for (i = playlist->entries_len; i-- > 0; )
       {
@@ -5328,11 +5341,13 @@ static void playlist_late_load_kept(playlist_t *playlist, bool favorites)
 }
 
 /* A list on a share: the folder it is in is made for the favorites, which
- * are the first there. @again when its share has not answered before. */
+ * are the first there. @again when its share has not answered before. NULL
+ * for one whose drive is gone: it is not one with nothing in it. */
 static playlist_t *playlist_late_read(const playlist_config_t *config,
       bool favorites, bool again)
 {
-   if (again && path_presence(config->path) < 0)
+   if (     (again && path_presence(config->path) < 0)
+         || playlist_late_is_away(config->path))
       return NULL;
    if (favorites && path_is_share(config->path))
    {
@@ -5349,6 +5364,9 @@ static playlist_t *playlist_late_read_kept(const playlist_config_t *config,
       bool favorites)
 {
    playlist_t *list = playlist_late_read(config, favorites, false);
+   /* Never written, then */
+   if (!list && (list = playlist_new(config)))
+      list->flags |= CNT_PLAYLIST_FLG_UNREAD;
    if (list)
       playlist_late_load_kept(list, favorites);
    return list;
@@ -5559,7 +5577,8 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
    retro_time_t start;
    bool is_read, again;
    playlist_t *list;
-   struct playlist_reader *st = path_is_share(config->path)
+   struct playlist_reader *st = (  path_is_share(config->path)
+                                || playlist_late_is_away(config->path))
          ? playlist_reader_get() : NULL;
 
    if (!st)
