@@ -91,7 +91,7 @@ static int grid_field_read(unsigned screen, unsigned field)
 /* Store the slider origin in thousandths of available travel, and the
  * track length as a percentage of its normal width. Zero keeps defaults. */
 #define GRID_SLIDER_HIDDEN (1 << 29)
-static retro_atomic_int_t grid_slider_preview, grid_slider_bounds, grid_slider_pad;
+static retro_atomic_int_t grid_track_preview, grid_slider_preview, grid_slider_bounds, grid_slider_pad;
 /* Bits 30-31 hold the same three shapes used by the home buttons. */
 static int grid_shape_choice, grid_shape_press;
 static int64_t grid_slider_contact;
@@ -128,14 +128,16 @@ static gfx_media_rect_t grid_slider_rect(int value, int w, int top, int bottom, 
 }
 
 unsigned menu_grid_slider_layout(int w, int top, int bottom, int pad,
-      int *x, int *y, int *length)
+      int *x, int *y, int *length, unsigned *track)
 {
    int value = config_get_ptr()->uints.ozone_grid_slider;
+   unsigned style = config_get_ptr()->uints.ozone_grid_slider_track;
    if (menu_grid_placement_active())
    {
       retro_atomic_store_release_int(&grid_slider_bounds, VIDEO_POS_PACK(top, bottom));
       retro_atomic_store_release_int(&grid_slider_pad, pad);
       value = retro_atomic_load_acquire_int(&grid_slider_preview);
+      style = retro_atomic_load_acquire_int(&grid_track_preview) & 3;
    }
    if (value & GRID_SLIDER_HIDDEN)
       *length = 0;
@@ -146,13 +148,17 @@ unsigned menu_grid_slider_layout(int w, int top, int bottom, int pad,
       *y = r.y + pad;
       *length = r.w - 4 * pad;
    }
+   *track = style < MENU_HOME_SHAPES ? style : 0;
    return grid_slider_shape(value);
 }
 
 static void grid_placement_publish(void)
 {
-   unsigned preview = grid_shape_choice < 0 ? (unsigned)grid_slider
+   bool track = grid_shape_choice >= MENU_HOME_SHAPES;
+   unsigned preview = grid_shape_choice < 0 || track ? (unsigned)grid_slider
          : (grid_slider & 0x3fffffff) | ((unsigned)grid_shape_choice << 30);
+   retro_atomic_store_release_int(&grid_track_preview,
+         track ? (grid_shape_choice - MENU_HOME_SHAPES) | 4 : grid_track);
    retro_atomic_store_release_int(&grid_slider_preview, preview);
    retro_atomic_store_release_int(&grid_preview,
          grid_values | (grid_screen << 24) | (grid_focus << 26) | ((unsigned)grid_list << 28)
@@ -245,6 +251,8 @@ void menu_grid_placement_open(unsigned screen, unsigned focus)
    grid_shape_choice = grid_shape_press = -1;
    grid_slider_contact = -1;
    grid_slider = config_get_ptr()->uints.ozone_grid_slider;
+   grid_track = config_get_ptr()->uints.ozone_grid_slider_track < MENU_HOME_SHAPES
+      ? config_get_ptr()->uints.ozone_grid_slider_track : 0;
    grid_list = screen >= MENU_LAYOUT_DOWNLOADER && focus == 2;
    grid_focus = 0;
    grid_values = 0;
@@ -405,7 +413,7 @@ static void grid_slider_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_SCAN)
       grid_slider ^= GRID_SLIDER_HIDDEN;
    else if (action == MENU_ACTION_START)
-      grid_slider = 0;
+      grid_slider = grid_track = 0;
    else if (!(grid_slider & GRID_SLIDER_HIDDEN) && bottom > top)
    {
       int dx, dy;
@@ -696,9 +704,11 @@ static void grid_placement_input(enum menu_action action, int w, int h,
          return;
       }
       if (action == MENU_ACTION_OK && grid_screen == MENU_LAYOUT_GAMES &&
-            settings->uints.ozone_grid_slider != (unsigned)grid_slider)
+            (settings->uints.ozone_grid_slider != (unsigned)grid_slider ||
+             settings->uints.ozone_grid_slider_track != (unsigned)grid_track))
       {
          settings->uints.ozone_grid_slider = grid_slider;
+         settings->uints.ozone_grid_slider_track = grid_track;
          settings->flags |= SETTINGS_FLG_MODIFIED;
       }
       if (action == MENU_ACTION_OK)
@@ -726,7 +736,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_START)
    {
       if (grid_screen == MENU_LAYOUT_GAMES)
-         grid_slider = 0;
+         grid_slider = grid_track = 0;
       for (i = 0; i < count; i++)
       {
          unsigned field = grid_field(i, grid_list);
@@ -842,7 +852,8 @@ static void grid_placement_draw(void *ctx, unsigned dims,
       label(ctx, dims, 11*w/12, y, size, msg_hash_to_str(MSG_RESET), 0xffffffff);
       if (snapshot & (1 << 30))
          placement_shape_draw(ctx, dims, rect, label, size,
-               grid_slider_shape(value), MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER);
+               grid_slider_shape(value), MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER,
+               retro_atomic_load_acquire_int(&grid_track_preview));
       return;
    }
    if (!core)

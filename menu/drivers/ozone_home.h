@@ -627,12 +627,13 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    b->zoom_x = (w - b->zoom_w) / 2;
    b->zoom_y = (h->top + b->tab_y) / 2;
    b->zoom_shape = MENU_HOME_CIRCLE;
+   b->zoom_track = 0;
    b->zoom_margin = b->zoom_x - 2 * b->zoom_pad;
 #ifdef HAVE_HOME_PLACEMENT
    if (!b->lists)
    {
       b->zoom_shape = menu_grid_slider_layout(w, b->tab_y, b->bottom, b->zoom_pad,
-            &b->zoom_x, &b->zoom_y, &b->zoom_w);
+            &b->zoom_x, &b->zoom_y, &b->zoom_w, &b->zoom_track);
       if (!b->zoom_w && b->focus == OZ_GRID_ZOOM)
          b->focus = OZ_GRID_FILTER;
    }
@@ -2535,11 +2536,13 @@ static void ozone_grid_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
       int knob = x + (int)roundf(len * (h->press == OZ_GRID_ZOOM
                ? ozone_grid_target(b) : b->zoom) / 3.0f);
       float *color = b->focus == OZ_GRID_ZOOM ? accent : ink;
+      /* Keep the same travel and hit area for all three tracks. */
+      int thickness = b->zoom_track ? MAX(2, r * 2 / 3) : mark;
       if (y + b->zoom_pad > h->top)
          gfx_display_draw_quad(disp, userdata, dims, x - 2 * b->zoom_pad, y - b->zoom_pad,
                VIDEO_SCALE_PACK(len + 4 * b->zoom_pad, 2 * b->zoom_pad), dims, surface, NULL);
-      gfx_display_draw_quad(disp, userdata, dims, x, y - mark / 2,
-            VIDEO_SCALE_PACK(len, mark), dims, color, NULL);
+      gfx_display_draw_quad(disp, userdata, dims, x, y - thickness / 2,
+            VIDEO_SCALE_PACK(len, thickness), dims, color, NULL);
       for (i = 0; i < 2; i++)
       {
          int cx = i ? x + len + b->zoom_pad : x - b->zoom_pad;
@@ -2550,6 +2553,13 @@ static void ozone_grid_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
                   VIDEO_SCALE_PACK(mark, r + 1), dims, color, NULL);
       }
       gfx_display_blend_begin(disp->dispctx, userdata);
+      if (b->zoom_track == MENU_HOME_ROUNDED)
+      {
+         ozone_home_button_face(ozone, disp, userdata, dims, matrix, MENU_HOME_CIRCLE,
+               x, y, thickness, color);
+         ozone_home_button_face(ozone, disp, userdata, dims, matrix, MENU_HOME_CIRCLE,
+               x + len, y, thickness, color);
+      }
       ozone_home_button_face(ozone, disp, userdata, dims, matrix, b->zoom_shape,
             knob, y, 2 * r, color);
       ozone_home_button_face(ozone, disp, userdata, dims, matrix, b->zoom_shape,

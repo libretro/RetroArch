@@ -1154,7 +1154,7 @@ void menu_grid_placement_tiles(int left, int top, int pitch, int size,
       unsigned columns, unsigned count, int sidebar);
 void menu_grid_placement_open(unsigned screen, unsigned focus);
 unsigned menu_grid_slider_layout(int w, int top, int bottom, int pad,
-      int *x, int *y, int *length);
+      int *x, int *y, int *length, unsigned *track);
 float menu_grid_placement_value(unsigned screen, unsigned field);
 typedef struct menu_home_card
 {
