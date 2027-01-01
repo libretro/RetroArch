@@ -8078,6 +8078,7 @@ static int action_ok_session_start_with_content(const char *path,
    playlist_t *playlist_curr          = playlist_get_cached();
    const struct playlist_entry *entry = NULL;
    const char *core_path              = NULL;
+   core_info_t *core_info             = NULL;
    menu_handle_t *menu                = menu_state_get_ptr()->driver_data;
 
    if (!menu || !playlist_curr)
@@ -8095,6 +8096,9 @@ static int action_ok_session_start_with_content(const char *path,
             && !string_is_equal(default_core, FILE_PATH_DETECT))
          core_path = default_core;
    }
+   if (     config_get_ptr()->bools.playlist_portable_paths
+         && core_info_find(core_path, &core_info))
+      core_path = core_info->path;
 
    if (!menu_session_setup_seed_from_playlist(entry->path, core_path))
       return -1;
@@ -10639,6 +10643,10 @@ static int action_ok_pl_content_thumbnails(const char *path,
          playlist_config.old_format          = settings->bools.playlist_use_old_format;
          playlist_config.compress            = settings->bools.playlist_compression;
          playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+         playlist_config_set_base_content_directory(&playlist_config,
+               settings->bools.playlist_portable_paths
+               ? settings->paths.directory_menu_content : NULL);
+         playlist_config.autofix_paths       = false;
 
          fill_pathname_join_special(
                playlist_path, path_dir_playlist, label,

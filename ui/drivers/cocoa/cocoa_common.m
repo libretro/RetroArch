@@ -2503,11 +2503,15 @@ bool cocoa_launch_game_by_filename(NSString *filename)
 
    if (game && game.corePath && game.fullPath) {
       char core_path[PATH_MAX_LENGTH] = {0};
+      core_info_t *playlist_core = NULL;
 
       RARCH_LOG("Found game '%s' in playlist with core '%s'\n",
                 [game.fullPath UTF8String], [game.corePath UTF8String]);
 
       fill_pathname_expand_special(core_path, [game.corePath UTF8String], sizeof(core_path));
+      if (     config_get_ptr()->bools.playlist_portable_paths
+            && core_info_find(core_path, &playlist_core))
+         strlcpy(core_path, playlist_core->path, sizeof(core_path));
       fill_pathname_expand_special(full_path, [game.fullPath UTF8String], sizeof(full_path));
 
       bool success = task_push_load_content_with_new_core_from_companion_ui(core_path, full_path,

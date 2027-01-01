@@ -350,8 +350,11 @@ static void path_replace_base_path_and_convert_to_local_file_system(
       const char *in_refpath,    size_t in_refpath_length,
       size_t len)
 {
-   if (  in_oldrefpath_length > 0
-      && memcmp(in_path, in_oldrefpath, in_oldrefpath_length) == 0)
+   if (in_oldrefpath_length && strchr("/\\", in_oldrefpath[in_oldrefpath_length - 1]))
+      in_oldrefpath_length--;
+
+   if (  strncmp(in_path, in_oldrefpath, in_oldrefpath_length) == 0
+      && strchr("/\\", in_path[in_oldrefpath_length]))
    {
       const char *suffix        = in_path + in_oldrefpath_length;
       size_t      suffix_length = strlen(suffix);
@@ -366,6 +369,9 @@ static void path_replace_base_path_and_convert_to_local_file_system(
          s[copy_len] = '\0';
          return;
       }
+
+      if (*suffix && in_refpath_length && PATH_CHAR_IS_SLASH(in_refpath[in_refpath_length - 1]))
+         in_refpath_length--;
 
       /* Copy new base path prefix (already in local format) */
       memcpy(s, in_refpath, in_refpath_length);
@@ -795,7 +801,7 @@ static bool playlist_core_path_equal(const char *real_core_path,
       if (string_is_equal(real_core_path, entry_real_core_path))
          return true;
 #endif
-      if (     config->autofix_paths
+      if (     *config->base_content_directory
             && core_info_core_file_id_is_equal(real_core_path, entry_core_path))
          return true;
    }
@@ -4227,7 +4233,7 @@ static void playlist_parse_enter_autofix(playlist_parse_t *p)
       return;
    }
 
-   if (    playlist->config.autofix_paths
+   if (    *playlist->config.base_content_directory
        && !string_is_equal(playlist->base_content_directory,
             playlist->config.base_content_directory)
        && playlist->base_content_directory
@@ -4242,7 +4248,7 @@ static void playlist_parse_enter_autofix(playlist_parse_t *p)
    /* No fixing applies; but when autofix is on the base content
     * directory record must still be refreshed and the file saved -
     * the tail playlist_init always ran. */
-   if (    playlist->config.autofix_paths
+   if (    *playlist->config.base_content_directory
        && !string_is_equal(playlist->base_content_directory,
             playlist->config.base_content_directory))
    {
@@ -4639,7 +4645,7 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
    p->phase = PLAYLIST_PARSE_PHASE_DONE;
    /* The old format has no place for the directory: with no path
     * changed, each load would write the file as it is */
-   if (!save)
+   if (!save || p->oldref_len || !playlist->config.autofix_paths)
       return 1;
 
    /* Save playlist */
@@ -5876,8 +5882,11 @@ bool playlist_index_is_valid(playlist_t *playlist, size_t idx,
    if (!playlist || idx >= playlist->entries_len)
       return false;
    return    playlist_path_equal(path, playlist->entries[idx].path, &playlist->config)
-          && string_is_equal(path_basename_nocompression(playlist->entries[idx].core_path),
-                path_basename_nocompression(core_path));
+          && (string_is_equal(path_basename_nocompression(playlist->entries[idx].core_path),
+                path_basename_nocompression(core_path))
+             || (*playlist->config.base_content_directory
+                && core_info_core_file_id_is_equal(core_path,
+                      playlist->entries[idx].core_path)));
 }
 
 /* Returns true if entries at specified indices

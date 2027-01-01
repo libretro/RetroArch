@@ -121,9 +121,11 @@ typedef void (^PlaylistEntryBlock)(const struct playlist_entry *entry, playlist_
         config.old_format = false;
         config.compress = false;
         config.fuzzy_archive_match = false;
+        playlist_config_set_base_content_directory(&config,
+                settings->bools.playlist_portable_paths
+                ? settings->paths.directory_menu_content : NULL);
         config.autofix_paths = false;
         strlcpy(config.path, playlist_path, sizeof(config.path));
-        strlcpy_lit(config.base_content_directory, "", sizeof(config.base_content_directory));
 
         playlist_t *playlist = playlist_init(&config);
         if (!playlist)
