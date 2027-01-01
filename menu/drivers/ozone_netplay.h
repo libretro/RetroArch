@@ -8,8 +8,19 @@ typedef struct ozone_net_grid
 static bool ozone_net_root(const ozone_handle_t *ozone)
 {
 #ifdef HAVE_NETWORKING
-   return ozone->depth == 1
-         && ozone->categories_selection_ptr <= ozone->system_tab_end
+   if (ozone->depth == 2)
+   {
+      menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      const menu_file_list_cbs_t *first = rows && rows->size
+            ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
+      /* Only Link Play starts with Link Cable. A running session can
+       * replace the controls with a single status message. */
+      if (!first || first->enum_idx != MENU_ENUM_LABEL_NETPLAY_LINK)
+         return false;
+   }
+   else if (ozone->depth != 1)
+      return false;
+   return ozone->categories_selection_ptr <= ozone->system_tab_end
          && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_NETPLAY
          && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !config_get_ptr()->uints.menu_ozone_main_menu_layout
@@ -39,8 +50,9 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    g.page = down * g.columns;
    g.first = (int)st->selection_ptr / g.page * g.page;
    n = MAX(1, MIN(down, (g.count + g.columns - 1) / g.columns));
-   g.stride = MAX(1, MIN((height - 2 * line) / n, w / across));
-   g.pitch = MAX(1, MIN(w * 9 / (10 * across), g.stride * 3 / 2));
+   g.stride = MAX(1, MIN((height - 2 * line) / n, w / (g.count <= 2 ? 3 : across)));
+   g.pitch = MAX(1, MIN(w * 9 / (10 * across),
+            g.count <= 2 ? g.stride : g.stride * 3 / 2));
    g.gap = MAX(1, MIN(g.pitch, g.stride) / 18);
    g.x = (w - across * g.pitch) / 2;
    g.y = top + MAX(0, (height - 2 * line - n * g.stride) / 2);
@@ -133,6 +145,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
       enum msg_hash_enums id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
       const char *label = rows->list[i].path;
+      char state_label[128];
       enum msg_hash_enums help = MSG_UNKNOWN;
       int x = g.x + (i % g.columns) * g.pitch + g.gap;
       int y = g.y + ((i - g.first) / g.columns) * g.stride + g.gap;
@@ -144,6 +157,27 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             label, rows->list[i].label, rows->list[i].type, false);
       switch (id)
       {
+         case MENU_ENUM_LABEL_NETPLAY_LINK:
+            snprintf(state_label, sizeof(state_label), "%s  ·  %s",
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_LINK),
+                  msg_hash_to_str(config_get_ptr()->bools.netplay_link
+                     ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF));
+            label = state_label;
+            help = MSG_OZONE_LINK_TOGGLE;
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            rgb = config_get_ptr()->bools.netplay_link ? 0x32C99D : 0x41B6FF;
+            break;
+         case MENU_ENUM_LABEL_LOAD_CONTENT_LIST:
+            label = msg_hash_to_str(MSG_OZONE_LINK_LOAD);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER];
+            rgb = 0xFFAB54;
+            break;
+         case MENU_ENUM_LABEL_SESSION_SETUP:
+            label = msg_hash_to_str(MSG_OZONE_LINK_LOCAL);
+            help = MSG_OZONE_LINK_LOCAL_HELP;
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+            rgb = 0xA882FF;
+            break;
          case MENU_ENUM_LABEL_NETPLAY:
             label = msg_hash_to_str(MSG_OZONE_BROWSE_ROOMS);
             icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ROOM];
@@ -208,7 +242,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       if (icon && size > 0)
       {
          int d = size * (focused ? 60 : 54) / 100;
-         if (id == MSG_LINK_PLAY)
+         if (id == MSG_LINK_PLAY || id == MENU_ENUM_LABEL_SESSION_SETUP)
          {
             int side = size / 3;
             ozone_draw_icon(disp, userdata, dims, side, side, icon,
@@ -224,6 +258,16 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       ozone_home_text(ozone, dims, label, cx, y + height - MAX(line, height / 6),
             width - 2 * g.gap, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, true);
+   }
+   if (ozone->depth == 2)
+   {
+      int top = ozone->dimensions.header_height;
+      const char *hint = menu_link_play_hint();
+      if (g.y - top >= line * 2)
+         ozone_home_text(ozone, dims, hint, w / 2, (top + g.y) / 2,
+               w - 4 * g.gap, ozone->theme->text_rgba, true);
+      else
+         caption = hint;
    }
    ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 4,
          ozone->theme->text_rgba, false);

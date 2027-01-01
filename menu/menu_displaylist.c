@@ -11675,12 +11675,22 @@ static unsigned menu_displaylist_netplay_actions(menu_rows_t *list)
    return count;
 }
 
+const char *menu_link_play_hint(void)
+{
+   if (netplay_link_active())
+      return msg_hash_to_str(MSG_LINK_PLAY_READY);
+   if (!config_get_ptr()->bools.netplay_link)
+      return msg_hash_to_str(MSG_LINK_PLAY_HELP);
+   if ((runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
+         && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL))
+      return msg_hash_to_str(MSG_LINK_PLAY_RELOAD);
+   return msg_hash_to_str(MSG_OZONE_LINK_ENABLED);
+}
+
 static unsigned menu_displaylist_link_play(menu_rows_t *list,
-      settings_t *settings, uint32_t flags)
+      settings_t *settings)
 {
    unsigned count = 0;
-   bool running = (flags & RUNLOOP_FLAG_CORE_RUNNING)
-         && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
    bool online = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
    bool ready = netplay_link_active();
 
@@ -11699,10 +11709,13 @@ static unsigned menu_displaylist_link_play(menu_rows_t *list,
    if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
             MENU_ENUM_LABEL_NETPLAY_LINK, PARSE_ONLY_BOOL, false) == 0)
       count++;
-   count += menu_entries_append_info(list, msg_hash_to_str(ready
-            ? MSG_LINK_PLAY_READY : running && settings->bools.netplay_link
-            ? MSG_LINK_PLAY_RELOAD : MSG_LINK_PLAY_HELP),
-         MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+   /* Home draws the instructions above the actions. */
+#ifdef HAVE_OZONE
+   if (settings->uints.menu_ozone_main_menu_layout
+         || !string_is_equal(menu_driver_ident(), "ozone"))
+#endif
+      count += menu_entries_append_info(list, menu_link_play_hint(),
+            MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
    if (ready)
    {
       count += menu_displaylist_netplay_actions(list);
@@ -14129,7 +14142,7 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_LINK_PLAY:
 #ifdef HAVE_NETWORKING
-         count = menu_displaylist_link_play(list, settings, flags);
+         count = menu_displaylist_link_play(list, settings);
 #endif
          break;
       case DISPLAYLIST_NETPLAY_HUB:

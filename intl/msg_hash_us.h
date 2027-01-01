@@ -43688,7 +43688,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_LINK_PLAY_HELP,
-   "Enable Link Cable on each device before loading a compatible game."
+   "For online play, enable Link Cable on each device before loading a game."
    )
 MSG_HASH(
    MSG_LINK_PLAY_RELOAD,
@@ -43745,6 +43745,26 @@ MSG_HASH(
 MSG_HASH(
    MSG_OZONE_NET_STREAM,
    "Discover nearby devices and manage PyroWave streaming."
+   )
+MSG_HASH(
+   MSG_OZONE_LINK_LOAD,
+   "Load Game"
+   )
+MSG_HASH(
+   MSG_OZONE_LINK_LOCAL,
+   "Local Link Play"
+   )
+MSG_HASH(
+   MSG_OZONE_LINK_LOCAL_HELP,
+   "Choose a core and two to four games on this device."
+   )
+MSG_HASH(
+   MSG_OZONE_LINK_TOGGLE,
+   "Turn Link Cable on or off for games loaded on this device."
+   )
+MSG_HASH(
+   MSG_OZONE_LINK_ENABLED,
+   "Load a compatible game on each device, then return here to host or join."
    )
 MSG_HASH(
    MSG_OZONE_BROWSE_ROOMS,

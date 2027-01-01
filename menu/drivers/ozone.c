@@ -13241,6 +13241,8 @@ static int ozone_menu_entry_action(
       switch (action)
       {
          case MENU_ACTION_CANCEL:
+            if (ozone->depth != 1)
+               break;
             ozone_home_return(ozone);
             return 0;
          case MENU_ACTION_LEFT:
@@ -16399,7 +16401,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       header_icon = fallback_logo;
 
    if (video_info->menu.ozone_header_icon != OZONE_HEADER_ICON_NONE
-         && (ozone_net_root(ozone) || ozone_home_link_visible(ozone)) && ozone->home.icons[OZ_HOME_BACK])
+         && ((ozone->depth == 1 && ozone_net_root(ozone)) || ozone_home_link_visible(ozone)) && ozone->home.icons[OZ_HOME_BACK])
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
 
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
@@ -16439,7 +16441,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       title_source = msg_hash_to_str(ozone->home.grid
             ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
 #ifdef HAVE_NETWORKING
-   else if (ozone_net_root(ozone))
+   else if (ozone->depth == 1 && ozone_net_root(ozone))
       title_source = msg_hash_to_str(ozone_system_tabs_value[OZONE_SYSTEM_TAB_NETPLAY]);
 #endif
    if (separator && !ozone->home.active && !ozone_net_root(ozone))
@@ -20436,7 +20438,7 @@ static int ozone_pointer_up(void *userdata,
          if ((int)y < ozone->dimensions.header_height
                && (int)x < ozone->dimensions.header_height * 3 / 2
                && config_get_ptr()->uints.menu_ozone_header_icon != OZONE_HEADER_ICON_NONE
-               && ozone->home.icons[OZ_HOME_BACK] && (ozone_net_root(ozone) || ozone_home_link_visible(ozone)))
+               && ozone->home.icons[OZ_HOME_BACK] && ((ozone->depth == 1 && ozone_net_root(ozone)) || ozone_home_link_visible(ozone)))
          {
             ozone_home_return(ozone);
             return 0;

@@ -436,6 +436,10 @@ void menu_displaylist_info_free(menu_displaylist_info_t *info);
 void menu_displaylist_validation_dump(rarch_setting_t *list_settings);
 #endif
 
+#ifdef HAVE_NETWORKING
+const char *menu_link_play_hint(void);
+#endif
+
 unsigned menu_displaylist_build_list(
       menu_rows_t *list,
       settings_t *settings,
