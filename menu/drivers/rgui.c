@@ -6899,6 +6899,30 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    gfx_media_receive_slot(&rgui->media.mailbox.slots);
    view = menu_media_view(&rgui->media);
    rgui_media_subtitle_draw(rgui, dims);
+   gfx_media_receive_slot(&rgui->media.pick_slots);
+   {
+      const menu_media_pick_view_t *p = &rgui->media.pick_views[
+            gfx_media_read_slot(&rgui->media.pick_slots)];
+      if (p->rows)
+      {
+         bar = p->panel;
+         bar.h /= (int)p->rows + 1;
+         limit = (bar.w - 6) / MAX(1, rgui->font_width_stride);
+         for (i = 0; i <= p->rows; i++, bar.y += bar.h)
+         {
+            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+                  bar.x, bar.y, bar.w, bar.h, i == p->focus + 1 ?
+                  rgui->colors.bg_light_color : rgui->colors.shadow_color);
+            strlcpy(caption, p->label[i], sizeof(caption));
+            if (utf8len(caption) > limit)
+               *(char*)utf8skip(caption, limit) = 0;
+            if (bar.h >= (int)rgui->font_height_stride)
+               rgui_blit_line(rgui, bar.x + 3, bar.y + (bar.h - rgui->font_height_stride) / 2,
+                     caption, rgui->colors.normal_color, rgui->colors.shadow_color);
+         }
+         return;
+      }
+   }
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
    /* The editor draws the draft transport over the live frame. */
    if (menu_media_placement_active())

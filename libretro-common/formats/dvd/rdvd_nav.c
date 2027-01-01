@@ -430,12 +430,14 @@ static bool rdvd_nav_enter_pgc(rdvd_nav_session_t *n, unsigned domain,
    }
    n->pc = 0;
    n->vobu_uops = n->title_uops = 0;
+   n->view.chapter_count = 0;
    if (domain == RDVD_NAV_TITLE)
    {
       rdvd_title_t title;
       if (!rdvd_ifo_title_read(&n->vmg, n->view.location.title, &title)
             || title.chapters > 1023)
          return false;
+      n->view.chapter_count = title.chapters;
       n->title_uops = title.playback_flags & 3;
    }
    n->mode_remaining = pgc.data[162] & 127;
@@ -1058,6 +1060,9 @@ bool rdvd_nav_control(rdvd_nav_session_t *n, enum rdvd_nav_control command,
    case RDVD_NAV_RESUME:
       prohibited = 16;
       break;
+   case RDVD_NAV_SELECT_CHAPTER:
+      prohibited = 5;
+      break;
    case RDVD_NAV_NEXT_CHAPTER:
       prohibited = 7;
       break;
@@ -1117,6 +1122,7 @@ bool rdvd_nav_control(rdvd_nav_session_t *n, enum rdvd_nav_control command,
          return false;
       success = rdvd_nav_restore_resume(n);
       break;
+   case RDVD_NAV_SELECT_CHAPTER:
    case RDVD_NAV_NEXT_CHAPTER:
    case RDVD_NAV_PREV_CHAPTER:
       if (n->view.location.domain != RDVD_NAV_TITLE ||
@@ -1124,7 +1130,13 @@ bool rdvd_nav_control(rdvd_nav_session_t *n, enum rdvd_nav_control command,
           (n->view.prohibited & (1u << 1)))
          return false;
       global = n->view.location.chapter;
-      if (command == RDVD_NAV_NEXT_CHAPTER)
+      if (command == RDVD_NAV_SELECT_CHAPTER)
+      {
+         if (!value || value > title.chapters)
+            return false;
+         global = value;
+      }
+      else if (command == RDVD_NAV_NEXT_CHAPTER)
       {
          if (global >= title.chapters)
             return false;

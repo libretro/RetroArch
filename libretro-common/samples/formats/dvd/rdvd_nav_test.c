@@ -481,6 +481,17 @@ static void continuous(void)
    CHECK(rdvd_nav_control(n, RDVD_NAV_PREV_CHAPTER, 0, 0));
    CHECK(rdvd_nav_service(n, 0, &a) == RDVD_NAV_ROUTE &&
          a.location.discontinuity && a.location.epoch == epoch + 1);
+   CHECK(rdvd_nav_view(n)->chapter_count == 2);
+   CHECK(!rdvd_nav_control(n, RDVD_NAV_SELECT_CHAPTER, 0, 0));
+   CHECK(!rdvd_nav_control(n, RDVD_NAV_SELECT_CHAPTER, 3, 0));
+   rdvd_nav_vobu_uops(n, 1u << 5);
+   CHECK(!rdvd_nav_control(n, RDVD_NAV_SELECT_CHAPTER, 2, 0));
+   rdvd_nav_vobu_uops(n, 1u << 1);
+   CHECK(!rdvd_nav_control(n, RDVD_NAV_SELECT_CHAPTER, 2, 0));
+   rdvd_nav_vobu_uops(n, 0);
+   CHECK(rdvd_nav_control(n, RDVD_NAV_SELECT_CHAPTER, 2, 0));
+   CHECK(rdvd_nav_service(n, 0, &a) == RDVD_NAV_ROUTE &&
+         a.location.chapter == 2 && a.location.discontinuity);
    rdvd_nav_free(n);
 }
 static void timer_and_streams(void)

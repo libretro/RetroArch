@@ -8,6 +8,10 @@
 #include "gfx_media_layout.h"
 
 struct gfx_anim_preview;
+enum gfx_media_picker
+{
+   GFX_PICK_NONE, GFX_PICK_AUDIO, GFX_PICK_SUBTITLE, GFX_PICK_CHAPTER, GFX_PICK_DVD
+};
 struct gfx_anim_preview_audio_track;
 
 typedef struct gfx_media_rect { int x, y, w, h; } gfx_media_rect_t;
@@ -83,6 +87,7 @@ typedef struct gfx_media_target
    const char *source_path; /* main thread, immutable session path */
    const struct gfx_anim_preview_audio_track *audio_tracks;
    bool (*select_audio)(void *user, int index, int64_t now);
+   bool (*open_picker)(void *settings_user, enum gfx_media_picker kind);
    bool (*request_audio)(void *user, int index);
    unsigned audio_track_count;
    int audio_track_index;

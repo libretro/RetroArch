@@ -34,7 +34,8 @@ enum rdvd_nav_control
    RDVD_NAV_SUBPICTURE,
    RDVD_NAV_ANGLE,
    RDVD_NAV_SELECT_BUTTON,
-   RDVD_NAV_ACTIVATE_BUTTON
+   RDVD_NAV_ACTIVATE_BUTTON,
+   RDVD_NAV_SELECT_CHAPTER
 };
 typedef struct rdvd_nav_location
 {
@@ -62,6 +63,7 @@ typedef struct rdvd_nav_view
    rdvd_pgc_t pgc;
    rdvd_ifo_t ifo;
    uint32_t palette[16], prohibited;
+   unsigned chapter_count;
    unsigned audio_kind, audio_index, subpicture_index, angle, button;
    bool audio_enabled, subpicture_enabled, subpicture_available;
 } rdvd_nav_view_t;

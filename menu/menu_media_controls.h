@@ -31,9 +31,27 @@ struct menu_media_label_cache
    char caption[128], seek_back[16], seek_forward[16], audio[16];
 };
 
+#define MEDIA_PICK_ROWS 7
+typedef struct menu_media_pick_view
+{
+   gfx_media_rect_t panel;
+   unsigned rows, focus;
+   char label[MEDIA_PICK_ROWS + 1][128];
+} menu_media_pick_view_t;
+
 struct texture_image;
 typedef struct menu_media_controls
 {
+   /* Only the visible page crosses to the rendering thread. */
+   menu_media_pick_view_t pick_views[3];
+   gfx_media_slots_t pick_slots;
+   enum gfx_media_picker picker;
+   const void *pick_identity;
+   unsigned pick_focus, pick_count, pick_selected, pick_first;
+   unsigned pick_pos, pick_revision;
+   int pick_pressed;
+   bool pick_wait, pick_dirty;
+   gfx_media_rect_t pick_panel;
    gfx_media_playback_state_t resume;
    char *resume_path;
    /* The file a driver's own browser shows, where it keeps one apart

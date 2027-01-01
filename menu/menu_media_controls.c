@@ -32,6 +32,7 @@
 
 #include "../frontend/clipboard.h"
 #include <streams/image_texture_file.h>
+#include "menu_media_picker.inc"
 
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
@@ -219,6 +220,7 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    }
    media->statusbars_active = false;
    menu_media_display_publish(media, true);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    media->controls.settings_preview = true;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
@@ -430,6 +432,12 @@ static void menu_media_edit_layout(menu_media_controls_t *media,
  * same target in both paths and never start a seek under the pencil. */
 void menu_media_controls_press(menu_media_controls_t *media, int x, int y, int64_t now)
 {
+   if (media->picker)
+   {
+      if (media->pick_pressed == -1)
+         media->pick_pressed = media_pick_hit(media, x, y);
+      return;
+   }
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
    if (!media->controls.held && !media->edit_pressed)
       media->edit_pressed = menu_media_edit_hit(&media->controls.layout.edit, x, y);
@@ -496,6 +504,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          active.compact_captions = !sub || !sub->track_count;
       }
       active.settings_user = media;
+      active.open_picker = media_pick_open;
       active.settings = active.user ? menu_media_controls_settings : NULL;
       active.shaders = active.user && disp_get_ptr()->dispctx
          && disp_get_ptr()->dispctx->media_shader_draw
@@ -525,7 +534,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
          && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
-      menu_media_edit_layout(media, width, height, pointer);
+      if (!media->picker) menu_media_edit_layout(media, width, height, pointer);
 #endif
       media->controls.layout.image_hidden_bars = 0;
       media->controls.layout.image_selected = 0;
@@ -537,7 +546,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       if (valid && (pointer->flags & MENU_INP_PTR_FLG_PRESSED))
          menu_media_controls_press(media, VIDEO_POS_X(pointer->pos),
                VIDEO_POS_Y(pointer->pos), now);
-      else
+      else if (!media->picker)
          gfx_media_controls_pointer(&media->controls,
                pointer ? VIDEO_POS_X(pointer->pos) : 0,
                pointer ? VIDEO_POS_Y(pointer->pos) : 0, false, valid, now);
@@ -545,6 +554,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
        * release. Keep the held gesture for timeline scrubs and pans. */
       if (valid && (pointer->flags & MENU_INP_PTR_FLG_DRAGGED))
       {
+         if (media->picker) media->pick_pressed = -5;
          media->edit_pressed = false;
          media->controls.press_target = -1;
       }
@@ -613,7 +623,8 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       media->tip_deadline = 0;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
-   return (media->controls.pan_capture && (old_x != media->controls.last_x || old_y != media->controls.last_y)) ||
+   return media_pick_update(media, width, height, pointer, now) ||
+         (media->controls.pan_capture && (old_x != media->controls.last_x || old_y != media->controls.last_y)) ||
          bars_changed || subtitle_changed || old_dragging != media->controls.dragging ||
          old_tip != media->controls.mouse_tip ||
          (media->controls.mouse_tip && (old_x != media->controls.last_x ||
@@ -744,6 +755,11 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   if (media->picker)
+   {
+      media_pick_action(media, action, now);
+      return true;
+   }
    /* Home belongs to the spread reader. Browser row zero may be "..".
     * Documents already have their own page boundary handler. */
    if (action == MENU_ACTION_SCROLL_HOME && media->fullscreen
@@ -953,6 +969,11 @@ bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now)
 {
    const gfx_media_rect_t *panel = &media->controls.layout.panel;
+   if (media->picker)
+   {
+      media_pick_release(media, x, y, now);
+      return true;
+   }
    if (!media->controls.target.user) return false;
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
    if (media->edit_pressed)
@@ -1012,6 +1033,7 @@ void menu_media_controls_context_reset(menu_media_controls_t *media, bool preser
    media->context_reset = true;
    media->subtitle_seeking = false;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    media->controls.settings_preview = media->settings_open;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
@@ -1060,6 +1082,7 @@ void menu_media_controls_cancel(menu_media_controls_t *media)
    media->statusbars_pointer_valid = false;
    media->subtitle_seeking = false;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    gfx_media_controls_publish(NULL, &media->mailbox);
 }
@@ -1698,7 +1721,7 @@ enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view,
       return view->spread_active ? MENU_ENUM_LABEL_VALUE_MEDIA_SINGLE_VIEW : MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW;
    if (view->pages && (i == 2 || i == 3))
       return i == 2 ? MENU_ENUM_LABEL_VALUE_MEDIA_PREV_PAGE : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_PAGE;
-   if (view->chapters && (i == 4 || i == 5))
+   if ((view->chapters || view->dvd) && (i == 4 || i == 5))
       return i == 4 ? MENU_ENUM_LABEL_VALUE_MEDIA_PREV_CHAPTER : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_CHAPTER;
    if (view->image && i < 2)
       return i ? MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_IN : MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_OUT;
@@ -1875,6 +1898,29 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    float scale;
    view = menu_media_view(media);
    menu_media_subtitle_draw(media, display, userdata, dims, font);
+   gfx_media_receive_slot(&media->pick_slots);
+   {
+      const menu_media_pick_view_t *p = &media->pick_views[gfx_media_read_slot(&media->pick_slots)];
+      if (p->rows && font && font->size > 0.0f)
+      {
+         gfx_media_rect_t row = p->panel;
+         row.h /= (int)p->rows + 1;
+         menu_media_button_fill(display, userdata, dims, p->panel, row.h / 5,
+               0.07f, 0.08f, 0.11f, 0.98f);
+         for (i = 0; i <= p->rows; i++, row.y += row.h)
+         {
+            if (i == p->focus + 1)
+               menu_media_button_fill(display, userdata, dims, row, row.h / 6,
+                     0.10f, 0.36f, 0.55f, 1.0f);
+            scale = menu_media_fit_text(font, p->label[i], row.h * 0.48f / font->size,
+                  row.w - row.h);
+            gfx_display_draw_text(font, p->label[i], row.x + (i ? row.h / 3 : row.w / 2),
+                  row.y + row.h * 0.5f + font->size * scale * 0.36f, dims,
+                  0xffffffffU, i ? TEXT_ALIGN_LEFT : TEXT_ALIGN_CENTER, scale, false, 0.0f, false);
+         }
+         return;
+      }
+   }
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
    /* The editor draws the draft transport over the live frame. */
    if (menu_media_placement_active())

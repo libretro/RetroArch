@@ -893,6 +893,8 @@ static bool gfx_media_dispatch(gfx_media_controls_t *c, unsigned button, unsigne
       unsigned i, current;
       if (!c->playback.seekable || gfx_media_audio_count(&c->target) < 2)
          return false;
+      if (c->target.open_picker)
+         return c->target.open_picker(c->target.settings_user, GFX_PICK_AUDIO);
       current = gfx_media_audio_current(&c->target);
       for (i = 0; i < c->target.audio_track_count; i++)
       {
@@ -909,6 +911,8 @@ static bool gfx_media_dispatch(gfx_media_controls_t *c, unsigned button, unsigne
    }
    if (c->target.subtitle_tracks && button + 1 + (c->target.shaders ? 1 : 0) == c->layout.button_count)
    {
+      if (c->target.open_picker)
+         return c->target.open_picker(c->target.settings_user, GFX_PICK_SUBTITLE);
       c->subtitle_requested = true;
       return true;
    }
@@ -944,6 +948,8 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
 static bool gfx_media_activate_slot(gfx_media_controls_t *c, unsigned index, int64_t now)
 {
    unsigned interval = GFX_MEDIA_INTERVAL(c->layout, index);
+   if (GFX_MEDIA_BINDING(c->layout, index) == 3 && c->target.dvd_command && c->target.open_picker)
+      return c->target.open_picker(c->target.settings_user, GFX_PICK_DVD);
    return gfx_media_dispatch(c, GFX_MEDIA_BINDING(c->layout, index),
          interval ? interval : c->seek_seconds, now);
 }

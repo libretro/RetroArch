@@ -187,6 +187,24 @@ bool gfx_thumbnail_seek(gfx_thumbnail_t *t, int64_t p, retro_time_t n)
 bool gfx_dvd_player_candidate(const char *path) { (void)path; return false; }
 bool gfx_dvd_player_open(gfx_thumbnail_t *t, const char *path)
 { (void)t; (void)path; abort(); return false; }
+#include <media/dvd_media.h>
+static unsigned selected_chapter, choice_revision;
+unsigned dvd_media_choice_revision(void) { return choice_revision; }
+unsigned dvd_media_choices(enum dvd_media_choice kind, unsigned *selected)
+{
+   if (selected) *selected = 2;
+   return kind == DVD_MEDIA_CHAPTER ? 12 : 3;
+}
+bool dvd_media_select(enum dvd_media_choice kind, unsigned index)
+{
+   if (kind == DVD_MEDIA_CHAPTER) selected_chapter = index + 1;
+   return true;
+}
+bool dvd_media_choice_label(enum dvd_media_choice kind, unsigned index, char *out, size_t size)
+{
+   snprintf(out, size, "%u", index + 1);
+   return true;
+}
 void gfx_dvd_player_target(gfx_thumbnail_t *t, struct gfx_media_target *target)
 { (void)t; (void)target; abort(); }
 #endif
@@ -648,6 +666,26 @@ static void dvd_transport(void)
    CHECK(f.state.paused);
    CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_NEXT, 1004));
    CHECK(m->controls.focus == 3); /* DVD menu remains available without seeking. */
+#ifdef HAVE_MENU_DVD
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_ACTIVATE, 1004));
+   CHECK(m->picker == GFX_PICK_DVD);
+   CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 1004));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_OK, 1004));
+   CHECK(m->picker == GFX_PICK_CHAPTER && m->pick_focus == 2);
+   CHECK(menu_media_controls_action(m, MENU_ACTION_RIGHT, 1004));
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1004);
+   CHECK(m->pick_first == 7 && m->pick_panel.w > 0);
+   menu_media_controls_press(m, 320, 240, 1004);
+   CHECK(menu_media_controls_release(m, 320, 240, 1004));
+   CHECK(selected_chapter == 10 && !m->picker);
+   CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_ACTIVATE, 1004));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 1004));
+   CHECK(menu_media_controls_action(m, MENU_ACTION_OK, 1004));
+   CHECK(m->picker == GFX_PICK_CHAPTER);
+   choice_revision++;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1004);
+   CHECK(!m->picker && selected_chapter == 10);
+#endif
    CHECK(menu_media_controls_action(m, MENU_ACTION_START, 1005) && !m->controls.row_focus);
    CHECK(gfx_media_controls_action(&m->controls, GFX_MEDIA_STOP, 1006));
    CHECK(f.dvd_buttons == (1u << RETRO_DEVICE_ID_JOYPAD_Y));
@@ -2096,6 +2134,16 @@ static void audio_context_resume(void)
    target.audio_track_index = 6;
    target.request_audio = fake_audio_request;
    target.select_audio = fake_audio_select;
+   test_settings.bools.menu_thumbnail_preview_audio = true;
+   audio_refused = false;
+   menu_media_controls_update(media, &target, 640, 480, NULL, 1);
+   media->controls.row_focus = true;
+   media->controls.focus = 7;
+   CHECK(gfx_media_controls_action(&media->controls, GFX_MEDIA_ACTIVATE, 1));
+   CHECK(media->picker == GFX_PICK_AUDIO && media->pick_focus == 1);
+   CHECK(menu_media_controls_action(media, MENU_ACTION_UP, 1));
+   CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 1));
+   CHECK(!media->picker && audio_selected == 1);
    CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 1));
    menu_media_controls_context_reset(media, true);
    CHECK(media->resume_path && media->resume_audio_track == 7);

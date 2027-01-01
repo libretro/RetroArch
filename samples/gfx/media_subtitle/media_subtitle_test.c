@@ -300,7 +300,7 @@ static void catalog_discovery(bool threaded)
 static void track_selection(bool threaded)
 {
    gfx_media_subtitle_t *owner;
-   char english[80], japanese[80];
+   char english[80], japanese[80], label[80];
    unsigned i;
    FILE *file;
    sprintf(english, "subtitle-view-%lu.en.srt", (unsigned long)sample_getpid());
@@ -317,6 +317,33 @@ static void track_selection(bool threaded)
    task_queue_init(threaded, NULL);
    owner = gfx_media_subtitle_new();
    assert(owner);
+   await(owner, &source_a, 1000000, "default");
+   assert(!gfx_media_subtitle_select(owner, 1));
+   assert(gfx_media_subtitle_discover(owner) >= 0);
+   drain();
+   assert(gfx_media_subtitle_status(owner) == 1);
+   assert(gfx_media_subtitle_count(owner) == 3);
+   assert(gfx_media_subtitle_selected(owner) == 3);
+   assert(!gfx_media_subtitle_label(owner, 0, label, sizeof(label)));
+   assert(!gfx_media_subtitle_label(owner, 4, label, sizeof(label)));
+   assert(gfx_media_subtitle_label(owner, 1, label, sizeof(label)));
+   assert(!strcmp(label, english));
+   assert(gfx_media_subtitle_label(owner, 2, label, sizeof(label)));
+   assert(!strcmp(label, japanese));
+   assert(!gfx_media_subtitle_select(owner, 4));
+   assert(gfx_media_subtitle_select(owner, 3));
+   gfx_media_subtitle_update(owner, &source_a, media_path, 1000000, 0, true);
+   assert(!strcmp(gfx_media_subtitle_view(owner)->text, "default"));
+   assert(gfx_media_subtitle_select(owner, 1));
+   assert(gfx_media_subtitle_select(owner, 2));
+   await(owner, &source_a, 1000000, "Japanese");
+   assert(gfx_media_subtitle_selected(owner) == 2);
+   assert(gfx_media_subtitle_select(owner, 0));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 1000000, 0, true));
+   gfx_media_subtitle_publish_current(&mailbox, owner);
+   assert(gfx_media_subtitle_consume(&mailbox, &received));
+   assert(received.off && !*received.text && !gfx_media_subtitle_selected(owner));
+   assert(gfx_media_subtitle_select(owner, 3));
    await(owner, &source_a, 1000000, "default");
    gfx_media_subtitle_next(owner);
    drain();
@@ -339,7 +366,7 @@ static void track_selection(bool threaded)
    for (i = 0; i < 7; i++)
       gfx_media_subtitle_next(owner);
    await(owner, &source_b, 1000000, "English");
-   gfx_media_subtitle_next(owner);
+   assert(gfx_media_subtitle_select(owner, 2));
    gfx_media_subtitle_update(owner, &source_a, other_path, 1000000, 0, true);
    drain();
    gfx_media_subtitle_update(owner, &source_a, other_path, 1000000, 0, true);
@@ -358,6 +385,8 @@ static void embedded_selection(const char *path, bool threaded)
    gfx_media_subtitle_t *owner;
    int64_t until;
    unsigned choice;
+   char label[128];
+   const char *language = getenv("SUBTITLE_EXPECT_LANGUAGE");
    const char *first = getenv("SUBTITLE_EXPECT_UTF16")
       ? "Z\360\237\230\200" : "first caf\303\251";
    task_queue_init(threaded, NULL);
@@ -367,7 +396,10 @@ static void embedded_selection(const char *path, bool threaded)
    for (choice = 0; choice < 4; choice++)
    {
       const gfx_media_subtitle_view_t *view;
-      gfx_media_subtitle_next(owner);
+      if (choice == 1)
+         assert(gfx_media_subtitle_select(owner, 2));
+      else
+         gfx_media_subtitle_next(owner);
       until = cpu_features_get_time_usec() + 10000000;
       do
       {
@@ -381,6 +413,14 @@ static void embedded_selection(const char *path, bool threaded)
          retro_sleep(1);
       } while (cpu_features_get_time_usec() < until);
       assert(view->track_count == 2);
+      assert(gfx_media_subtitle_selected(owner) == (choice + 1) % 3);
+      assert(gfx_media_subtitle_label(owner, 1, label, sizeof(label)));
+      assert(strstr(label, " [1]"));
+      if (language && *language)
+      {
+         assert(!strncmp(label, language, strlen(language)));
+         assert(!strcmp(label + strlen(language), " [1]"));
+      }
       if (choice == 2) assert(view->off && !*view->text);
       else
       {

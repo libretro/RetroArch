@@ -241,7 +241,8 @@ static void stale_commands(void)
 static bool journey(const char *path)
 {
    dvd_media_state_t state;
-   unsigned epoch, route, before, i;
+   unsigned epoch, route, before, i, selected;
+   char label[32];
    unsigned initial_failures = failures;
    uint64_t clock;
    pictures = messages = 0;
@@ -255,6 +256,8 @@ static bool journey(const char *path)
    REQUIRE(wait_domain(RDVD_NAV_VMGM, 0, true));
    REQUIRE(wait_border(RDVD_NAV_VMGM, 1));
    CHECK(!dvd_media_seek(0));
+   CHECK(!dvd_media_choices(DVD_MEDIA_CHAPTER, NULL));
+   CHECK(!dvd_media_select(DVD_MEDIA_CHAPTER, 0));
    CHECK(vmgm_border[1] == 0x808080u);
    stale_commands();
    epoch = observed_epoch; route = observed_route; before = pictures;
@@ -271,6 +274,10 @@ static bool journey(const char *path)
    press(RETRO_DEVICE_ID_JOYPAD_B);
    REQUIRE(wait_domain(RDVD_NAV_TITLE, 2, false));
    CHECK(dvd_media_state(&state));
+   CHECK(dvd_media_choices(DVD_MEDIA_CHAPTER, &selected) == 2 && selected == 1);
+   CHECK(dvd_media_choice_label(DVD_MEDIA_CHAPTER, 1, label, sizeof(label))
+         && !strcmp(label, "2"));
+   CHECK(!dvd_media_select(DVD_MEDIA_CHAPTER, 2));
    CHECK(state.duration_ticks == 4 * 90000 + 3600); /* Authored PAL tail frame. */
    CHECK(state.position_ticks >= 2 * 90000 && state.position_ticks <= state.duration_ticks);
    CHECK(((corner >> 0) & 255) > ((corner >> 16) & 255) + 60);
@@ -333,6 +340,9 @@ static bool journey(const char *path)
    REQUIRE(wait_domain(RDVD_NAV_TITLE, 2, false));
    CHECK((corner & 255) > ((corner >> 16) & 255) + 60);
    CHECK(!messages);
+   CHECK(dvd_media_select(DVD_MEDIA_CHAPTER, 0));
+   REQUIRE(wait_domain(RDVD_NAV_TITLE, 1, false));
+   CHECK(dvd_media_choices(DVD_MEDIA_CHAPTER, &selected) == 2 && !selected);
 stop:
    retire();
    if (failures != initial_failures)
@@ -345,9 +355,66 @@ stop:
    return true;
 }
 
+/* Exercise sparse logical stream IDs without requiring an authored disc. */
+static void track_choices(void)
+{
+   static dvd_media_t player;
+   rdvd_nav_view_t view;
+   rdvd_vm_t vm;
+   unsigned selected;
+   char label[32];
+   uint8_t ifo[1024] = {0}, pgc[236] = {0};
+   memset(&view, 0, sizeof(view));
+   memset(&vm, 0, sizeof(vm));
+   view.ifo.data = ifo;
+   view.ifo.size = sizeof(ifo);
+   view.pgc.data = pgc;
+   view.pgc.size = sizeof(pgc);
+   view.location.domain = player.presented_domain = RDVD_NAV_TITLE;
+   view.chapter_count = 2;
+   ifo[0x203] = 3;
+   ifo[0x214] = 4 << 5;
+   memcpy(ifo + 0x216, "en", 2);
+   pgc[12] = pgc[16] = 128;
+   ifo[0x255] = 2;
+   memcpy(ifo + 0x25e, "fr", 2);
+   pgc[32] = 128;
+   vm.sprm[1] = 2;
+   vm.sprm[2] = 65;
+   view.subpicture_enabled = true;
+   dvd_navigation_choices(&view, &vm, &player.choices);
+   if (!retro_eventcount_init_lock_free(&player.wake))
+   {
+      CHECK(false);
+      return;
+   }
+   dvd_current = &player;
+   retro_atomic_store_release_int(&player.navigation, 1);
+   CHECK(dvd_media_choices(DVD_MEDIA_AUDIO, &selected) == 2 && selected == 1);
+   CHECK(dvd_media_choice_label(DVD_MEDIA_AUDIO, 1, label, sizeof(label))
+         && !strcmp(label, "3 en LPCM"));
+   CHECK(dvd_media_choices(DVD_MEDIA_SUBTITLE, &selected) == 2 && selected == 1);
+   CHECK(dvd_media_choice_label(DVD_MEDIA_SUBTITLE, 1, label, sizeof(label))
+         && !strcmp(label, "2 fr"));
+   CHECK(dvd_media_select(DVD_MEDIA_AUDIO, 1) && player.commands[0].target == 2);
+   CHECK(dvd_media_select(DVD_MEDIA_SUBTITLE, 1) && player.commands[1].target == 65);
+   CHECK(dvd_media_select(DVD_MEDIA_SUBTITLE, 0) && !player.commands[2].target);
+   CHECK(!dvd_media_select(DVD_MEDIA_SUBTITLE, 2));
+   view.prohibited = (1u << 20) | (1u << 21) | (1u << 5);
+   dvd_navigation_choices(&view, &vm, &player.choices);
+   CHECK(!dvd_media_choices(DVD_MEDIA_AUDIO, NULL));
+   CHECK(!dvd_media_choices(DVD_MEDIA_SUBTITLE, NULL));
+   CHECK(!dvd_media_choices(DVD_MEDIA_CHAPTER, NULL));
+   dvd_current = NULL;
+   retro_eventcount_free(&player.wake);
+}
+
 int main(int argc, char **argv)
 {
    int i;
+   track_choices();
+   if (argc == 2 && !strcmp(argv[1], "--choices-only"))
+      return failures ? 1 : 0;
    if (argc < 2)
    {
       fprintf(stderr, "Usage: dvdnavigation_test authored.iso [VIDEO_TS ...]\n");
