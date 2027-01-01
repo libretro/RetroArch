@@ -5255,6 +5255,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
       unsigned dims, int8_t swap_interval)
 {
    unsigned i;
+   VkResult query_result;
    uint32_t format_count;
    uint32_t desired_swapchain_images;
    VkSurfaceCapabilitiesKHR surface_properties;
@@ -5266,7 +5267,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
    VkSwapchainCreateInfoKHR info;
    VkSwapchainLatencyCreateInfoNV latency_info;
    VkSurfaceTransformFlagBitsKHR pre_transform;
-   uint32_t present_mode_count             = 0;
+   uint32_t present_mode_count             = ARRAY_SIZE(present_modes);
    VkPresentModeKHR swapchain_present_mode = VK_PRESENT_MODE_FIFO_KHR;
    VkCompositeAlphaFlagBitsKHR composite   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
    /* Never the settings: this can run on the thread that draws */
@@ -5344,17 +5345,16 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
     * that offers FIFO alone every interval resolves to FIFO, and
     * intervals above 1 are emulated by frame duplication in the video
     * driver, never by the swapchain. */
-   vkGetPhysicalDeviceSurfacePresentModesKHR(
-         vk->context.gpu, vk->vk_surface,
-         &present_mode_count, NULL);
-   if (present_mode_count < 1 || present_mode_count > 16)
+   /* Supply the fixed capacities directly to avoid count-only WSI
+    * calls. Mode selection needs the full list, unlike the bounded
+    * format and hybrid GPU scans below. */
+   if (vkGetPhysicalDeviceSurfacePresentModesKHR(vk->context.gpu,
+            vk->vk_surface, &present_mode_count, present_modes) != VK_SUCCESS
+         || !present_mode_count)
    {
       RARCH_ERR("[Vulkan] Bogus present modes found.\n");
       return false;
    }
-   vkGetPhysicalDeviceSurfacePresentModesKHR(
-         vk->context.gpu, vk->vk_surface,
-         &present_mode_count, present_modes);
 
    for (i = 0; i < present_mode_count; i++)
       vk->context.present_modes[i] = present_modes[i];
@@ -5551,12 +5551,14 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
       }
    }
 
-   vkGetPhysicalDeviceSurfaceFormatsKHR(vk->context.gpu,
-         vk->vk_surface, &format_count, NULL);
-   if (format_count > ARRAY_SIZE(formats))
-      format_count = ARRAY_SIZE(formats);
-   vkGetPhysicalDeviceSurfaceFormatsKHR(vk->context.gpu,
+   format_count = ARRAY_SIZE(formats);
+   query_result = vkGetPhysicalDeviceSurfaceFormatsKHR(vk->context.gpu,
          vk->vk_surface, &format_count, formats);
+   if (query_result != VK_SUCCESS && query_result != VK_INCOMPLETE)
+   {
+      RARCH_ERR("[Vulkan] Failed to query surface formats (%d).\n", (int)query_result);
+      return false;
+   }
 
 #if defined(VK_USE_PLATFORM_WIN32_KHR) && defined(VULKAN_HDR_SWAPCHAIN)
    /* Hybrid GPU workaround (e.g. Nvidia Optimus / AMD switchable).
@@ -5580,33 +5582,27 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
 
       if (!have_hdr)
       {
-         uint32_t gpu_count = 0;
          VkPhysicalDevice gpus_all[8];
+         uint32_t gpu_count = ARRAY_SIZE(gpus_all);
 
-         vkEnumeratePhysicalDevices(vk->context.instance, &gpu_count, NULL);
-         if (gpu_count > ARRAY_SIZE(gpus_all))
-            gpu_count = ARRAY_SIZE(gpus_all);
-         vkEnumeratePhysicalDevices(vk->context.instance, &gpu_count, gpus_all);
+         query_result = vkEnumeratePhysicalDevices(vk->context.instance,
+               &gpu_count, gpus_all);
+         if (query_result != VK_SUCCESS && query_result != VK_INCOMPLETE)
+            gpu_count = 0;
 
          for (i = 0; i < gpu_count; i++)
          {
-            uint32_t j, other_count = 0;
             VkSurfaceFormatKHR other_formats[256];
+            uint32_t j, other_count = ARRAY_SIZE(other_formats);
             VkPhysicalDeviceProperties props;
 
             if (gpus_all[i] == vk->context.gpu)
                continue;
 
-            vkGetPhysicalDeviceSurfaceFormatsKHR(
-                  gpus_all[i], vk->vk_surface, &other_count, NULL);
-            if (other_count == 0)
-               continue;
-            if (other_count > ARRAY_SIZE(other_formats))
-               other_count = ARRAY_SIZE(other_formats);
-            vkGetPhysicalDeviceSurfaceFormatsKHR(
+            query_result = vkGetPhysicalDeviceSurfaceFormatsKHR(
                   gpus_all[i], vk->vk_surface, &other_count, other_formats);
-
-            vkGetPhysicalDeviceProperties(gpus_all[i], &props);
+            if (query_result != VK_SUCCESS && query_result != VK_INCOMPLETE)
+               continue;
 
             for (j = 0; j < other_count; j++)
             {
@@ -5618,6 +5614,8 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
 
                if (is_hdr_fmt && format_count < ARRAY_SIZE(formats))
                {
+                  if (!have_hdr)
+                     vkGetPhysicalDeviceProperties(gpus_all[i], &props);
                   RARCH_LOG("[Vulkan] HDR format %u/colorspace %u found on GPU \"%s\", "
                         "merging into surface format list.\n",
                         other_formats[j].format,
