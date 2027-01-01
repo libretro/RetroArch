@@ -2535,6 +2535,17 @@ static void content_firmware_download_start(struct content_firmware *firmware,
 }
 #endif
 
+/* Why none of it is there: the folder is gone with its drive */
+static void content_firmware_add_away(char *s, size_t len,
+      const char *system_dir)
+{
+   strlcat(s, "\n", len);
+   strlcat(s, msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY), len);
+   strlcat(s, " \"", len);
+   strlcat(s, system_dir, len);
+   strlcat(s, "\"", len);
+}
+
 static void content_firmware_system_dir(char *s, size_t len,
       const char *content)
 {
@@ -2680,6 +2691,7 @@ static bool content_load_firmware(struct content_load_job *job)
    }
 
    if (!string_is_empty(firmware->system_dir)
+         && !path_dir_is_away(firmware->system_dir)
          && content_firmware_path_valid(entry->path)
          && !string_is_empty(download_url)
          && (string_starts_with_size(download_url, "https://", 8)
@@ -2730,8 +2742,13 @@ static bool content_load_firmware(struct content_load_job *job)
    }
 
    if (!firmware->missing_count)
+   {
       strlcpy(firmware->message, msg_hash_to_str(MSG_CORE_FIRMWARE_MISSING),
             sizeof(firmware->message));
+      if (path_dir_is_away(firmware->system_dir))
+         content_firmware_add_away(firmware->message,
+               sizeof(firmware->message), firmware->system_dir);
+   }
 
    strlcat(firmware->message, "\n\n", sizeof(firmware->message));
    {
@@ -2809,6 +2826,9 @@ static void content_firmware_tell(bool session)
       strlcat(content_firmware_tell_msg, number,
             sizeof(content_firmware_tell_msg));
    }
+   if (path_dir_is_away(system_dir))
+      content_firmware_add_away(content_firmware_tell_msg,
+            sizeof(content_firmware_tell_msg), system_dir);
    runloop_msg_queue_push(content_firmware_tell_msg,
          strlen(content_firmware_tell_msg), 2, 360, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
@@ -3874,11 +3894,7 @@ static void content_load_core_open(const char *core_path,
                CORE_TYPE_PLAIN, NULL, NULL)
          && !content_load_park_core(core_path, rerun)
          && !core_load_check_refused(core_path))
-   {
-      const char *_msg = msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE);
-      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-   }
+      runloop_core_open_failed_tell(core_path);
 #ifdef HAVE_MENU
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                |  MENU_ST_FLAG_PREVENT_POPULATE;
@@ -6242,6 +6258,33 @@ void content_set_subsystem_info(void)
          p_content->pending_subsystem_rom_num);
 }
 
+/* A load that failed as its file is not there says so, and which one: the
+ * core could only say that it failed */
+static void content_file_tell_missing(const struct content_load_paths *content,
+      enum msg_hash_enums *error_enum, char **err_string)
+{
+   size_t i;
+   for (i = 0; i < content->size; i++)
+   {
+      const char *why;
+      const char *path = content->elems[i].path;
+      size_t _len;
+      char *msg;
+      if (     !path || !*path || strstr(path, "://")
+            || playlist_content_path_is_valid(path))
+         continue;
+      why  = msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY);
+      _len = strlen(why) + strlen(path) + 4;
+      if (!(msg = (char*)malloc(_len)))
+         return;
+      snprintf(msg, _len, "%s \"%s\"", why, path);
+      free(*err_string);
+      *err_string = msg;
+      *error_enum = MSG_UNKNOWN;
+      return;
+   }
+}
+
 /* Initializes and loads a content file for the currently
  * selected libretro core. */
 bool content_init(void)
@@ -6287,6 +6330,7 @@ bool content_init(void)
       if (!content_file_init(&content_ctx, p_content,
             &content, &error_enum, &err_string))
       {
+         content_file_tell_missing(&content, &error_enum, &err_string);
          content_deinit();
          ret = false;
       }

@@ -35138,6 +35138,14 @@ MSG_HASH(
    "There is a newer save state in the default folder. It is not used:"
    )
 MSG_HASH(
+   MSG_CONFIG_DIRECTORY_AWAY,
+   "This folder is not there. The core options, overrides and remaps in it are not used or changed until it is back:"
+   )
+MSG_HASH(
+   MSG_NOT_FOUND_OR_DRIVE_AWAY,
+   "Not found, or its drive is not connected:"
+   )
+MSG_HASH(
    MSG_OVERRIDES_UNREAD,
    "The overrides could not be read: their share does not answer. Running without them."
    )

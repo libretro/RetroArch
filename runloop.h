@@ -152,6 +152,10 @@ enum runloop_consoles_wrapped
 void runloop_is_inited_set(void);
 
 void runloop_core_options_save(void);
+
+/* Says on the screen that the core at @path was not opened, and whether
+ * it is that there is none, as with its drive */
+void runloop_core_open_failed_tell(const char *path);
 #ifdef HAVE_CONFIGFILE
 /* The running core's screen choices, and its game's own layouts, each to
  * its file where changed; one that cannot be written stays changed. */

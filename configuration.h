@@ -104,7 +104,8 @@ enum video_sdl_display_server_mode
 };
 
 /* Files that go with a core and its content, on a share that did not
- * answer as the content was started */
+ * answer as the content was started, or in a folder that is gone with its
+ * drive */
 enum config_missed_kind
 {
    CONFIG_MISSED_OVERRIDES = 0,

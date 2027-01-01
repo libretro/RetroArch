@@ -34,6 +34,14 @@ recording_state_t *recording_state_get_ptr(void)
    return &st;
 }
 bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+size_t fill_pathname_application_special(char *s, size_t len,
+      enum application_special_type type)
+{
+   (void)len;
+   (void)type;
+   *s = '\0';
+   return 0;
+}
 void input_entries_read(void *data) { (void)data; }
 char *dir_get_ptr(enum rarch_dir_type type)
 {

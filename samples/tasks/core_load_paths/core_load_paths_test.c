@@ -1281,6 +1281,8 @@ static void mode_fw_twice(void)
    CHECK(fw_boxes == 1, "the firmware box was asked more than once");
 }
 
+static char fw_told_msg[PATH_MAX_LENGTH];
+
 /* Drains the queue: whether it said harness/fw.bin is missing */
 static bool fw_told(void)
 {
@@ -1291,7 +1293,10 @@ static bool fw_told(void)
    while ((entry = runloop_notice_take(&runloop_st->notices, true)))
       if (     string_starts_with(entry->msg, missing)
             && strstr(entry->msg, "harness/fw.bin"))
+      {
+         strlcpy(fw_told_msg, entry->msg, sizeof(fw_told_msg));
          found = true;
+      }
    return found;
 }
 
@@ -1326,6 +1331,72 @@ static bool fw_null_load(const char *content)
    return fw_told();
 }
 
+/* Takes the queue: how many of its messages have both in them */
+static unsigned told_with(enum msg_hash_enums label, const char *path)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const struct runloop_notice *entry;
+   unsigned n = 0;
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (     strstr(entry->msg, msg_hash_to_str(label))
+            && strstr(entry->msg, path))
+         n++;
+   return n;
+}
+
+/* The folders and the core that went with a drive, whose mount point is
+ * gone too */
+static void drive_away_checks(void)
+{
+   settings_t *settings = config_get_ptr();
+   char usb[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   char was[DIR_MAX_LENGTH];
+   snprintf(usb, sizeof(usb), "%s/usb/config", dir);
+   fill_pathname_join(path, usb, "core/core.cfg", sizeof(path));
+   strlcpy(was, settings->paths.directory_menu_config, sizeof(was));
+   strlcpy(settings->paths.directory_menu_config, usb,
+         sizeof(settings->paths.directory_menu_config));
+   config_missed_clear(CONFIG_MISSED_OVERRIDES);
+   config_missed_clear(CONFIG_MISSED_OPTIONS);
+   told_with(MSG_CONFIG_DIRECTORY_AWAY, usb);
+
+   CHECK(config_missed_presence(CONFIG_MISSED_OVERRIDES, path) < 0,
+         "an override on a drive that is gone counts as not there");
+   CHECK(config_file_is_missed(path), "and could be written over");
+   CHECK(config_missed_notify(CONFIG_MISSED_OVERRIDES, MSG_OVERRIDES_UNREAD),
+         "the overrides of a drive that is gone were not missed");
+   CHECK(told_with(MSG_CONFIG_DIRECTORY_AWAY, usb) == 1,
+         "the folder that is gone was not told");
+   fill_pathname_join(path, usb, "core/core.opt", sizeof(path));
+   CHECK(config_missed_presence(CONFIG_MISSED_OPTIONS, path) < 0
+         && config_missed_notify(CONFIG_MISSED_OPTIONS, MSG_CORE_OPTIONS_UNREAD),
+         "the options of a drive that is gone were not missed");
+   CHECK(told_with(MSG_CONFIG_DIRECTORY_AWAY, usb) == 0,
+         "one folder was told of twice");
+
+   /* Back, without the file: there is none, and it can be made */
+   CHECK(path_mkdir(usb), "no folder to come back");
+   CHECK(!config_file_is_missed(path), "a file that is not there is kept");
+   CHECK(config_missed_presence(CONFIG_MISSED_OPTIONS, path) == 0,
+         "a file that is not in a folder that is there is missed");
+   remove(usb);
+   snprintf(usb, sizeof(usb), "%s/usb", dir);
+   remove(usb);
+   config_missed_clear(CONFIG_MISSED_OVERRIDES);
+   config_missed_clear(CONFIG_MISSED_OPTIONS);
+   strlcpy(settings->paths.directory_menu_config, was,
+         sizeof(settings->paths.directory_menu_config));
+
+   snprintf(path, sizeof(path), "%s/usb/core.so", dir);
+   runloop_core_open_failed_tell(path);
+   CHECK(told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, path) == 1,
+         "a core that is not there was not named");
+   runloop_core_open_failed_tell(game);
+   CHECK(told_with(MSG_FAILED_TO_OPEN_LIBRETRO_CORE, "") == 1,
+         "a core that is there was said not to be");
+}
+
 /* With menu_driver "null" nothing can ask: a load whose core's
  * firmware is missing runs, and says so */
 static void mode_fw_null(void)
@@ -1333,6 +1404,7 @@ static void mode_fw_null(void)
    settings_t *settings = config_get_ptr();
    char other[300];
    char fw[PATH_MAX_LENGTH];
+   char was[DIR_MAX_LENGTH];
    bool raised          = false;
    unsigned i;
    for (i = 0; i < 1200 && !is_plain() && !quitting(); i++)
@@ -1351,17 +1423,28 @@ static void mode_fw_null(void)
    CHECK(fw_null_load(other),
          "missing firmware was not told for the companion load");
 
+   /* Its folder is gone with the drive: that is told with it */
+   snprintf(fw, sizeof(fw), "%s/usb/system", dir);
+   strlcpy(was, settings->paths.directory_system, sizeof(was));
+   strlcpy(settings->paths.directory_system, fw,
+         sizeof(settings->paths.directory_system));
+   CHECK(fw_null_load(game) && strstr(fw_told_msg, fw),
+         "the system folder that is gone was not told");
+   strlcpy(settings->paths.directory_system, was,
+         sizeof(settings->paths.directory_system));
+   drive_away_checks();
+
    /* The file is there, or the notification is off: nothing to tell.
     * Each load runs other content than the one before it. */
    snprintf(fw, sizeof(fw), "%s/system/harness", dir);
    path_mkdir(fw);
    strlcat(fw, "/fw.bin", sizeof(fw));
    write_file(fw);
-   CHECK(!fw_null_load(game), "firmware on disk was told missing");
+   CHECK(!fw_null_load(other), "firmware on disk was told missing");
    remove(fw);
    configuration_set_bool(settings,
          settings->bools.core_firmware_notification_enable, false);
-   CHECK(!fw_null_load(other),
+   CHECK(!fw_null_load(game),
          "missing firmware was told with its notification off");
 }
 

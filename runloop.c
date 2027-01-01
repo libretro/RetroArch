@@ -1991,7 +1991,7 @@ static bool validate_per_core_options(char *s,
       char new_path[PATH_MAX_LENGTH];
       fill_pathname_join_special(new_path,
             config_directory, core_name, sizeof(new_path));
-      if (!path_is_directory(new_path))
+      if (!path_is_directory(new_path) && !path_dir_is_away(config_directory))
          path_mkdir(new_path);
    }
 
@@ -6040,8 +6040,7 @@ bool runloop_init_libretro_symbols(
                      RARCH_ERR("[Core] %s: \"%s\"\nError(s): %s\n", _msg, path, err);
                   else
                      RARCH_ERR("[Core] %s: \"%s\"\n", _msg, path);
-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  runloop_core_open_failed_tell(path);
                   return false;
                }
                lib_handle_local = *lib_handle_p;
@@ -6257,6 +6256,20 @@ void runloop_core_dylib_close(dylib_t lib)
    dylib_close(lib);
 }
 #endif
+
+void runloop_core_open_failed_tell(const char *path)
+{
+   char msg[PATH_MAX_LENGTH];
+   size_t _len = strlcpy(msg,
+         msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE), sizeof(msg));
+   if (path && *path && !path_is_share(path) && !path_is_valid(path))
+      _len = snprintf(msg, sizeof(msg), "%s \"%s\"",
+            msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY), path);
+   if (_len >= sizeof(msg))
+      _len = sizeof(msg) - 1;
+   runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
 
 /**
  * uninit_libretro_symbols:

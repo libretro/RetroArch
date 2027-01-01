@@ -1294,10 +1294,40 @@ static char **config_missed_find(const char *path)
    return NULL;
 }
 
+/* The folder these files are kept in, when it went with its drive, in
+ * @dir: that of the config files, or of the remaps. 0 when it did not. */
+static unsigned config_missed_folder_away(const char *path,
+      char *dir, size_t len)
+{
+   unsigned i;
+   for (i = 1; i < 3; i++)
+   {
+      size_t _len;
+      *dir = '\0';
+      if (i == 1)
+         fill_pathname_application_special(dir, len,
+               APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+      else
+         strlcpy(dir, config_get_ptr()->paths.directory_input_remapping, len);
+      _len = strlen(dir);
+      if (     _len && string_starts_with_size(path, dir, _len)
+            && path_dir_is_away(dir))
+         return i;
+   }
+   return 0;
+}
+
+static bool config_missed_is_away(const char *path)
+{
+   char dir[DIR_MAX_LENGTH];
+   return config_missed_folder_away(path, dir, sizeof(dir)) != 0;
+}
+
 void config_missed_add(enum config_missed_kind kind, const char *path)
 {
    unsigned i;
-   RARCH_WARN("[Config] Not read, its share does not answer: \"%s\".\n", path);
+   RARCH_WARN("[Config] Not read, its %s: \"%s\".\n", path_is_share(path)
+         ? "share does not answer" : "folder is not there", path);
    if (config_missed_find(path))
       return;
    for (i = 0; i < CONFIG_MISSED_FILES; i++)
@@ -1314,6 +1344,8 @@ int config_missed_presence(enum config_missed_kind kind, const char *path)
 {
    int there = path_is_share(path) ? path_presence_soon(path)
          : path_is_valid(path);
+   if (!there && config_missed_is_away(path))
+      there = -1;
    if (there < 0)
       config_missed_add(kind, path);
    return there;
@@ -1325,7 +1357,7 @@ bool config_file_is_missed(const char *path)
    if (!missed)
       return false;
    /* There is none, after all */
-   if (!path_presence(path))
+   if (!path_presence(path) && !config_missed_is_away(path))
    {
       free(*missed);
       *missed = NULL;
@@ -1339,12 +1371,33 @@ bool config_file_is_missed(const char *path)
 bool config_missed_notify(enum config_missed_kind kind,
       enum msg_hash_enums label)
 {
+   /* The folders that are gone and were told of: it is one cause for all
+    * that is kept in them */
+   static uint8_t told;
+   char dir[DIR_MAX_LENGTH];
+   char away[DIR_MAX_LENGTH + 256];
    const char *msg;
-   unsigned i;
+   unsigned i, folder;
    for (i = 0; !config_missed[kind][i]; i++)
       if (i == CONFIG_MISSED_FILES - 1)
+      {
+         if (kind == CONFIG_MISSED_OVERRIDES)
+            told &= ~1;
+         else if (kind == CONFIG_MISSED_REMAPS)
+            told &= ~2;
          return false;
+      }
    msg = msg_hash_to_str(label);
+   if ((folder = config_missed_folder_away(config_missed[kind][i],
+               dir, sizeof(dir))))
+   {
+      if (told & folder)
+         return true;
+      told |= folder;
+      snprintf(away, sizeof(away), "%s \"%s\"",
+            msg_hash_to_str(MSG_CONFIG_DIRECTORY_AWAY), dir);
+      msg   = away;
+   }
    runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    return true;
@@ -1477,7 +1530,7 @@ static config_file_t *config_missed_open(enum config_missed_kind kind,
    bool unread         = path_is_unanswered(path);
    config_file_t *conf = unread ? NULL : config_file_new_present(path, &unread);
    char **missed;
-   if (!conf && unread)
+   if (!conf && (unread || config_missed_is_away(path)))
       config_missed_add(kind, path);
    else if ((missed = config_missed_find(path)))
    {
@@ -10404,6 +10457,7 @@ static bool config_video_screen_prefs_path(char *s, size_t len,
       bool make_dir)
 {
    size_t used;
+   bool away;
    if (     !library_name || !*library_name
          || !name || !*name || !len)
       return false;
@@ -10413,8 +10467,9 @@ static bool config_video_screen_prefs_path(char *s, size_t len,
    fill_pathname_application_special(s,
          len < DIR_MAX_LENGTH ? len : DIR_MAX_LENGTH,
          APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+   away = make_dir && path_dir_is_away(s);
    fill_pathname_join(s, s, library_name, len);
-   if (make_dir && !path_is_directory(s))
+   if (make_dir && !away && !path_is_directory(s))
       path_mkdir(s);
    used = fill_pathname_join(s, s, name, len);
    return used < len && strlcpy(s + used, ext, len - used) < len - used;
@@ -10456,6 +10511,7 @@ static bool config_video_game_layouts_path(char *s, size_t len,
          APPLICATION_SPECIAL_DIRECTORY_CONFIG);
    if (     !used
          || used >= len
+         || (make_dir && path_dir_is_away(s))
          || fill_pathname_join(s, s, library_name, len) >= len)
       return false;
    dir_len = fill_pathname_join(s, s, "layouts", len);
@@ -13377,7 +13433,8 @@ int8_t config_save_overrides(enum override_type type,
       sizeof(override_directory));
 
    /* Ensure base config directory exists */
-   if (!path_is_directory(override_directory))
+   if (     !path_is_directory(override_directory)
+         && !path_dir_is_away(config_directory))
       path_mkdir(override_directory);
 
    /* Store current binds as override binds */
