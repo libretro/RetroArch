@@ -3,10 +3,36 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST, OZ_NET_FILTERS, OZ_NET_PICKER, OZ_OVERLAY_PICKER };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST, OZ_NET_FILTERS, OZ_NET_PICKER, OZ_OVERLAY_PICKER, OZ_OVERLAY_HOME };
 
 #ifdef HAVE_OVERLAY
 #include "../input/overlay_v2_builtin.h"
+
+#define OZ_OVERLAY_HOME_PATH "builtin:overlay-home"
+
+/* These positions are saved as letters. Keep unavailable actions in
+ * their original slots so a build without QR preserves the user's order. */
+static const enum msg_hash_enums ozone_overlay_actions[] = {
+   MSG_OZONE_OVERLAY_LIBRARY, MSG_OZONE_LAYOUT_CREATE, MSG_OZONE_OVERLAY_EDIT,
+   MSG_OZONE_LAYOUT_ASSIGN, MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_ENABLE,
+   MSG_OZONE_OVERLAY_APPEARANCE, MSG_OVERLAY_QR_SHARE_PAGE, MSG_OVERLAY_QR_IMPORT
+};
+
+static bool ozone_overlay_available(unsigned key)
+{
+   if (key >= ARRAY_SIZE(ozone_overlay_actions))
+      return false;
+   if (ozone_overlay_actions[key] == MSG_OVERLAY_QR_SHARE_PAGE ||
+         ozone_overlay_actions[key] == MSG_OVERLAY_QR_IMPORT)
+   {
+#ifdef HAVE_RQR
+      return config_get_ptr()->bools.qr_code_enable;
+#else
+      return false;
+#endif
+   }
+   return true;
+}
 
 /* Stable group keys, independent of translations and preset indices. */
 enum ozone_pad_group

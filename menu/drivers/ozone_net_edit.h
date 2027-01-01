@@ -2,6 +2,13 @@
 #include "../ozone_net_layout.h"
 
 #ifdef HAVE_OVERLAY
+static bool ozone_overlay_home(void)
+{
+   const char *path = NULL;
+   menu_entries_get_last_stack(&path, NULL, NULL, NULL, NULL);
+   return string_is_equal(path, OZ_OVERLAY_HOME_PATH);
+}
+
 static bool ozone_overlay_picker(void)
 {
    const char *path = NULL;
@@ -15,6 +22,8 @@ static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
 #ifdef HAVE_NETWORKING
    const char *label = NULL;
 #ifdef HAVE_OVERLAY
+   if (ozone_overlay_home())
+      return OZ_OVERLAY_HOME;
    if (ozone_overlay_picker())
       return OZ_OVERLAY_PICKER;
 #endif
@@ -41,7 +50,7 @@ static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
 #endif
    return ozone_room_browser() ? OZ_NET_ROOMS : OZ_NET_LINK;
 #else
-   return OZ_OVERLAY_PICKER;
+   return ozone_overlay_home() ? OZ_OVERLAY_HOME : OZ_OVERLAY_PICKER;
 #endif
 }
 
@@ -94,6 +103,18 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    ozone_net_order(e->page, e->history->order, &e->history->hidden);
    ozone_net_scale(e->page, e->history->scale);
 #ifdef HAVE_OVERLAY
+   if (e->page == OZ_OVERLAY_HOME)
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(ozone_overlay_actions); i++)
+         if (ozone_overlay_available(i))
+         {
+            e->available |= 1u << i;
+            strlcpy(e->labels[i], msg_hash_to_str(ozone_overlay_actions[i]), sizeof(e->labels[i]));
+         }
+      menu_main_index(e);
+      return;
+   }
    if (e->page == OZ_NET_PICKER || e->page == OZ_OVERLAY_PICKER)
    {
       unsigned i;

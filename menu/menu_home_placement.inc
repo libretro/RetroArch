@@ -349,7 +349,7 @@ static void home_placement_input(enum menu_action action, int w, int h,
       home_shapes = 0;
       home_scale = 100;
       for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
-         home_order[i] = (char)('0' + i);
+         home_order[i] = MENU_HOME_DEFAULT_ORDER[i];
       widget_history_record(WIDGET_HOME_TARGET);
    }
    else if (focus == count + 2)

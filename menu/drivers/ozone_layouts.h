@@ -135,6 +135,12 @@ static void ozone_layout_edit(ozone_handle_t *ozone, struct menu_state *st,
       ozone_layout_error();
 }
 
+static void ozone_layout_library(struct menu_state *st)
+{
+   generic_action_ok_displaylist_push("", NULL, MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
+         MENU_SETTING_ACTION, st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
+}
+
 static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
 {
    enum msg_hash_enums choice = ozone->layout_actions[ozone->more_selection];
@@ -158,7 +164,9 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
          {
             snprintf(ozone->layout_prompt, sizeof(ozone->layout_prompt),
                   msg_hash_to_str(MSG_OZONE_LAYOUT_PICK), msg_hash_to_str(choice));
-            if (st->selection_ptr + 1 < ozone->more_target_list->size)
+            if (ozone_overlay_home())
+               ozone_layout_library(st);
+            else if (st->selection_ptr + 1 < ozone->more_target_list->size)
                ozone_net_focus(ozone, (int)st->selection_ptr + 1);
          }
          return;
@@ -166,11 +174,15 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
       case MSG_OZONE_LAYOUT_CANCEL:
          return;
       case MSG_OZONE_LAYOUT_TEMPLATE:
-         ozone->layout_template = true;
-         if (st->selection_ptr + 1 < ozone->more_target_list->size)
+         if (ozone_overlay_home())
+            ozone_layout_library(st);
+         else if (st->selection_ptr + 1 < ozone->more_target_list->size)
             ozone_net_focus(ozone, (int)st->selection_ptr + 1);
+         ozone->layout_template = true;
          return;
       case MSG_OZONE_LAYOUT_FILE:
+         if (ozone_overlay_home())
+            ozone_layout_library(st);
          st->overlay_template_depth = MENU_LIST_GET(st->entries.list, 0)->size;
          generic_action_ok_displaylist_push("", NULL, MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
                FILE_TYPE_OVERLAY_BROWSE, st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
@@ -233,7 +245,7 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
    if (action != MENU_ACTION_OK && action != MENU_ACTION_CANCEL)
       return false;
    page = ozone_net_page_id(ozone);
-   if (page != OZ_NET_PICKER && page != OZ_OVERLAY_PICKER)
+   if (page != OZ_NET_PICKER && page != OZ_OVERLAY_PICKER && page != OZ_OVERLAY_HOME)
       return false;
    if (action == MENU_ACTION_CANCEL)
    {
@@ -247,6 +259,38 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       return false;
    row = &rows->list[st->selection_ptr];
    cbs = (const menu_file_list_cbs_t*)row->actiondata;
+   if (page == OZ_OVERLAY_HOME && cbs)
+   {
+      switch (cbs->enum_idx)
+      {
+         case MSG_OZONE_OVERLAY_LIBRARY:
+            ozone_layout_library(st);
+            return true;
+         case MSG_OZONE_OVERLAY_APPEARANCE:
+            generic_action_ok_displaylist_push("", NULL, MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
+                  MENU_SETTING_ACTION, st->selection_ptr, 0, ACTION_OK_DL_ONSCREEN_OVERLAY_SETTINGS_LIST);
+            return true;
+         case MSG_OZONE_OVERLAY_EDIT:
+         case MSG_OVERLAY_QR_SHARE_PAGE:
+         {
+            ozone_layout_edit(ozone, st, ozone_overlay_current(),
+                  cbs->enum_idx == MSG_OVERLAY_QR_SHARE_PAGE ? MSG_OVERLAY_QR_SHARE_PAGE : 0);
+            return true;
+         }
+         case MSG_OVERLAY_QR_IMPORT:
+            ozone_layout_edit(ozone, st, "builtin:blank", MSG_OVERLAY_QR_IMPORT);
+            return true;
+         case MSG_OZONE_LAYOUT_ASSIGN:
+            if (path_is_empty(RARCH_PATH_CORE))
+            {
+               const char *msg = msg_hash_to_str(MSG_OZONE_OVERLAY_NEED_CORE);
+               runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
+                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+               return true;
+            }
+            break;
+      }
+   }
    if (cbs && cbs->enum_idx == MSG_OZONE_LAYOUT_ASSIGN)
    {
       ozone->layout_template = false;

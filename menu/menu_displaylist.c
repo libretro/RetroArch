@@ -11659,6 +11659,31 @@ static unsigned menu_displaylist_parse_session_core_list(menu_rows_t *list)
 #if defined(HAVE_OZONE) && (defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY))
 #include "ozone_net_layout.h"
 #ifdef HAVE_OVERLAY
+static unsigned ozone_overlay_home_rows(menu_rows_t *list)
+{
+   unsigned char order[OZ_NET_KEYS];
+   unsigned hidden, i;
+   ozone_net_order(OZ_OVERLAY_HOME, order, &hidden);
+   for (i = 0; i < OZ_NET_KEYS; i++)
+   {
+      unsigned key = order[i];
+      enum msg_hash_enums id;
+      if ((hidden & (1u << key)) || !ozone_overlay_available(key))
+         continue;
+      id = ozone_overlay_actions[key];
+      if (id == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_ENABLE)
+         menu_displaylist_parse_settings_enum(list, PARSE_ONLY_BOOL, false,
+               menu_setting_find_enum(MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE),
+               MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE, true, true);
+      else
+         menu_entries_append(list, msg_hash_to_str(id), "", id, MENU_SETTING_ACTION, 0, 0, NULL);
+   }
+   if (!list->size)
+      menu_entries_append(list, msg_hash_to_str(MSG_OZONE_OVERLAY_LIBRARY), "",
+            MSG_OZONE_OVERLAY_LIBRARY, MENU_SETTING_ACTION, 0, 0, NULL);
+   return (unsigned)list->size;
+}
+
 /* Preserve the native preset ID across sorting and hidden groups.
  * The selected preset stays reachable even when its group is hidden. */
 static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *selected,
@@ -22490,6 +22515,13 @@ static bool menu_displaylist_ctl_internal(
                const menu_search_terms_t *terms = menu_entries_search_get_terms();
                if (terms && terms->settings_scope)
                   count = menu_settings_search_build(info->list, settings, terms);
+#if defined(HAVE_OZONE) && defined(HAVE_OVERLAY)
+               else if (type == DISPLAYLIST_ONSCREEN_OVERLAY_SETTINGS_LIST
+                     && string_is_equal(info->path, OZ_OVERLAY_HOME_PATH)
+                     && !settings->bools.kiosk_mode_enable && !settings->uints.menu_ozone_main_menu_layout
+                     && string_is_equal(menu_driver_ident(), "ozone"))
+                  count = ozone_overlay_home_rows(info->list);
+#endif
                else
                   count = menu_displaylist_build_list(info->list, settings, type, false);
             }

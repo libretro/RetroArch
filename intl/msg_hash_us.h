@@ -44082,6 +44082,50 @@ MSG_HASH(
    "Start from Overlay File"
    )
 MSG_HASH(
+   MSG_OZONE_OVERLAY_HOME,
+   "Overlays"
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_LIBRARY,
+   "Layout Library"
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_EDIT,
+   "Edit Current Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_APPEARANCE,
+   "Appearance & Settings"
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_LIBRARY_HELP,
+   "Choose a built-in controller or manage your saved layouts."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_CREATE_HELP,
+   "Start with a blank canvas, a template or an overlay file."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_APPEARANCE_HELP,
+   "Adjust opacity, scale, placement and touch behavior."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_DISPLAY_HELP,
+   "Show or hide the overlay during gameplay."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_NEED_CORE,
+   "Load a core or game to assign a layout."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_SHARE_HELP,
+   "Show a QR code for the current overlay page."
+   )
+MSG_HASH(
+   MSG_OZONE_OVERLAY_IMPORT_HELP,
+   "Scan or paste a QR code to create a layout."
+   )
+MSG_HASH(
    MSG_OZONE_LAYOUT_ASSIGN,
    "Layout Assignments"
    )

@@ -1013,6 +1013,7 @@ struct ozone_handle
    unsigned char layout_scope[2 * OVERLAY_ASSIGN_COUNT];
    char layout_rule_text[2 * OVERLAY_ASSIGN_COUNT][544];
    char layout_prompt[384];
+   char overlay_home_name[NAME_MAX_LENGTH];
 #endif
    size_t more_count;
    size_t more_selection;
@@ -15806,8 +15807,13 @@ static void ozone_render(void *data,
       pointer_enabled = false;
    }
 #ifdef HAVE_OVERLAY
-   if (ozone_net_root(ozone) && (ozone_overlay_picker() || ozone_net_page_id(ozone) == OZ_NET_PICKER))
-      ozone_pad_preview_prepare(ozone, ozone->last_dims);
+   if (ozone_net_root(ozone))
+   {
+      if (ozone_overlay_home())
+         ozone_overlay_home_preview(ozone, ozone->last_dims);
+      else if (ozone_overlay_picker() || ozone_net_page_id(ozone) == OZ_NET_PICKER)
+         ozone_pad_preview_prepare(ozone, ozone->last_dims);
+   }
 #endif
    if (pointer_enabled && ozone_net_root(ozone))
    {
@@ -16548,6 +16554,8 @@ OZONE_NOINLINE static void ozone_draw_header(
       title_source = msg_hash_to_str(ozone->home.grid
             ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
 #ifdef HAVE_OVERLAY
+   else if (ozone_overlay_home() && ozone_net_root(ozone))
+      title_source = msg_hash_to_str(MSG_OZONE_OVERLAY_HOME);
    else if (ozone_overlay_picker() && ozone_net_root(ozone))
       title_source = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERLAY_PRESET);
 #endif
@@ -19293,8 +19301,13 @@ static void ozone_populate_entries(
 #ifdef HAVE_OVERLAY
    {
       unsigned cell;
-      ozone->layout_template = false;
-      ozone->layout_assign = 0;
+      /* Opening the library from Overlays can carry a pending copy
+       * or assignment. Clear it when leaving that picker. */
+      if (!ozone_overlay_picker())
+      {
+         ozone->layout_template = false;
+         ozone->layout_assign = 0;
+      }
       for (cell = 0; cell < ARRAY_SIZE(ozone->pad_previews); cell++)
          ozone->pad_previews[cell].key = 0;
    }

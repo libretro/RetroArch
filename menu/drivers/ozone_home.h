@@ -1,3 +1,7 @@
+#ifdef HAVE_OVERLAY
+#include "../ozone_net_layout.h"
+#endif
+
 /* Included by ozone.c. The launcher owns no playlist or navigation stack. */
 static const struct
 {
@@ -34,7 +38,8 @@ static const struct
    { OZONE_SHAPE_GRID_FILTER, MENU_ENUM_LABEL_VALUE_FILTER, 0 },
    { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 },
    { OZONE_SHAPE_RENAME, MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME, 0x53B7B0 },
-   { OZONE_SHAPE_HOME_ROUNDED, MSG_UNKNOWN, 0 }
+   { OZONE_SHAPE_HOME_ROUNDED, MSG_UNKNOWN, 0 },
+   { OZONE_SHAPE_OVERLAY, MSG_OZONE_OVERLAY_HOME, 0x28B8A4 }
 };
 
 /* The owning slot alone uploads and frees the mask. */
@@ -395,7 +400,8 @@ static void ozone_home_return(ozone_handle_t *ozone)
  * upper/lower case letters explicitly show/hide a shortcut. */
 static const enum ozone_home_id ozone_home_shortcut_ids[OZONE_HOME_SHORTCUTS] = {
    OZ_HOME_LOAD, OZ_HOME_LIBRARY, OZ_HOME_HISTORY, OZ_HOME_FAVORITES,
-   OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_MENU, OZ_HOME_QUIT
+   OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_MENU, OZ_HOME_QUIT,
+   OZ_HOME_OVERLAYS
 };
 
 static void ozone_home_apply_dock(ozone_home_t *h, bool kiosk)
@@ -429,6 +435,8 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
    unsigned used = 0, next = 0, count = 0;
    /* -1 means the native action is available without a classic row.
     * -2 excludes unavailable or restricted items from the editor. */
+   if (!*order)
+      order = MENU_HOME_DEFAULT_ORDER;
    /* Ignore unknown and duplicate keys, then append missing defaults. */
    while (count < OZONE_HOME_SHORTCUTS)
    {
@@ -470,6 +478,20 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
          case OZ_HOME_UPDATE:
 #if defined(HAVE_NETWORKING) && defined(HAVE_ONLINE_UPDATER)
             s->index = menu_main_row(rows, MENU_ENUM_LABEL_ONLINE_UPDATER);
+#else
+            s->index = -2;
+#endif
+            break;
+         case OZ_HOME_OVERLAYS:
+#ifdef HAVE_OVERLAY
+            if (kiosk || (ozone_home_tab(ozone, OZONE_SYSTEM_TAB_SETTINGS) < 0
+                     && !string_is_empty(settings->paths.menu_content_show_settings_password)))
+               s->index = -2;
+            /* A saved nine-button dock predates Overlays. Keep it
+             * unchanged until this shortcut is explicitly enabled. */
+            if (*settings->arrays.ozone_home_shortcuts && key == '9'
+                  && !strchr(settings->arrays.ozone_home_shortcuts, key))
+               s->key = key = 'j';
 #else
             s->index = -2;
 #endif
@@ -1996,6 +2018,12 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
          else if (action == MENU_ENUM_LABEL_ADD_TO_PLAYLIST)
             action = MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU;
          break;
+#ifdef HAVE_OVERLAY
+      case OZ_HOME_OVERLAYS:
+         return generic_action_ok_displaylist_push(OZ_OVERLAY_HOME_PATH, NULL,
+               MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR, MENU_SETTING_ACTION,
+               menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_ONSCREEN_OVERLAY_SETTINGS_LIST);
+#endif
       case OZ_HOME_SETTINGS:
          return ozone_home_open_settings(ozone);
       case OZ_HOME_HISTORY:
