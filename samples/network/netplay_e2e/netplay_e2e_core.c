@@ -141,7 +141,16 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    }
 }
 
-void retro_reset(void) { memset(ram, 0, sizeof(ram)); frame = 0; }
+void retro_reset(void)
+{
+   memset(ram, 0, sizeof(ram));
+   frame = 0;
+   if (log_file)
+   {
+      fprintf(log_file, "reset\n");
+      fflush(log_file);
+   }
+}
 
 void retro_run(void)
 {
