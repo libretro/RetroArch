@@ -75,7 +75,7 @@
     "gfx/drivers/d3d_sm5_shaders/nv12_d3d12.hlsl.h": "aa51c183b66e85663ff25490c1d5e5d1a39752d8b11f63784abbd4a0c78e8e72",
     "gfx/drivers/d3d_sm5_shaders/opaque_sm5.hlsl.h": "2eb60e8daad6f64dfd7c4573b586316c3c503e39b0c1b2309c3b960b7ca645b7",
     "gfx/drivers/d3d_sm5_shaders/planar_d3d11.hlsl.h": "a11e883be6fb6cfd03a692bb6723be6f182596101e712e3646d33b5d6ddbd217",
-    "gfx/drivers/d3d_sm5_shaders/planar_d3d12.hlsl.h": "9f650f8c092b69abc5d9313958c06f9fb5b930e9e077d986f8b5b6301b073848",
+    "gfx/drivers/d3d_sm5_shaders/planar_d3d12.hlsl.h": "2467b1c6bb3964e8a020fc17f5926c5945ca91635d5734546e86fd84c24553ba",
     "gfx/drivers/d3d_sm5_shaders/sprite_sm5.hlsl.h": "a0031b8f48a844f891770d88ee406cda809486dc8b213e82b135f3680a75c3de",
     "gfx/drivers/d3d_sm5_shaders/views_sm5.hlsl.h": "4e0b5a71b976be22d0f2bea91a8324224dd27836f58bd1a0a9db7e52243a7d31",
     "gfx/drivers/d3d_sm5_shaders/effects/bloom_sm5.hlsl.h": "b4cb6e337828216a66272bab1b9468ea1cb47a55ade8d4d2db98fc7415f8ee3e",

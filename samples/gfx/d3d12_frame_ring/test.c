@@ -154,8 +154,7 @@ typedef struct
 } d3d12_descriptor_heap_t;
 typedef struct
 {
-   D3D12_CPU_DESCRIPTOR_HANDLE cpu_uav, cpu_src;
-   D3D12Resource planes;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu_uav, cpu_src[2];
 } d3d12_planar_t;
 #define D3D12_FRAME_IMPORT 1
 #define D3D12_IMPORT_TEXTURES 2

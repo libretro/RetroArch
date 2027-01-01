@@ -308,18 +308,17 @@ typedef struct
 } d3d12_sprite_t;
 
 
-/* What a planar texture's conversion reads: the texture the planes are
- * copied into and its footprint in the upload buffer, the views of it
- * and of the texture written, and the constants that say where the
- * chroma is */
+/* What a planar texture's conversion reads: the planes where they were
+ * written, in either of the texture's upload buffers, a view of each
+ * (@src is the buffer a view is of) and of the texture written, and the
+ * constants that say where in it the planes are */
 typedef struct d3d12_planar
 {
-   D3D12Resource               planes;
-   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+   D3D12Resource               src[2]; /* not held: the texture's */
    D3D12_CPU_DESCRIPTOR_HANDLE cpu_uav;
-   D3D12_CPU_DESCRIPTOR_HANDLE cpu_src;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu_src[2];
    D3D12_GPU_DESCRIPTOR_HANDLE gpu_uav;
-   D3D12_GPU_DESCRIPTOR_HANDLE gpu_src;
+   UINT                        pitch;
    UINT32                      constants[16];
 } d3d12_planar_t;
 
@@ -354,8 +353,8 @@ static const char d3d12_nv12_cs_src[] =
 ;
 #endif
 
-/* 8-bit 4:2:0 in, RGBA out: luma above the chroma in one R8 texture,
- * each pixel taking the chroma its 2x2 block shares, at a step and an
+/* 8-bit 4:2:0 in, RGBA out: luma above the chroma in one buffer, each
+ * pixel taking the chroma its 2x2 block shares, at a step and an
  * offset per channel that serve either layout and order */
 static const char d3d12_planar_cs_src[] =
 "planar12"
@@ -2039,11 +2038,12 @@ static void d3d12_release_texture(d3d12_video_t *d3d12,
    if (texture->planar)
    {
       d3d12_descriptor_heap_t *heap = texture->srv_heap;
-      D3D12_CPU_DESCRIPTOR_HANDLE h[2];
+      D3D12_CPU_DESCRIPTOR_HANDLE h[3];
       int i;
       h[0] = texture->planar->cpu_uav;
-      h[1] = texture->planar->cpu_src;
-      for (i = 0; i < 2; i++)
+      h[1] = texture->planar->cpu_src[0];
+      h[2] = texture->planar->cpu_src[1];
+      for (i = 0; i < 3; i++)
          if (heap && h[i].ptr)
          {
             unsigned _i = (unsigned)((h[i].ptr - heap->cpu.ptr) / heap->stride);
@@ -2051,7 +2051,6 @@ static void d3d12_release_texture(d3d12_video_t *d3d12,
             if (heap->start > (int)_i)
                heap->start = _i;
          }
-      Release(texture->planar->planes);
       free(texture->planar);
       texture->planar = NULL;
    }
@@ -16310,12 +16309,12 @@ typedef struct
 } d3d12_texture_cmd_t;
 #endif
 
-/* The planes of @image into @texture's upload buffer, laid out as the
- * planes texture's footprint: luma rows, then under them the chroma -
- * Cb and Cr side by side, or the interleaved plane as it is - and the
- * constants that say where the conversion finds them. The draw that
- * next samples the texture records the copy and the conversion
- * (d3d12_planar_record). False when they cannot be written. */
+/* The planes of @image into @texture's upload buffer: luma rows, then
+ * under them the chroma - Cb and Cr a half of the row each, or the
+ * interleaved plane as it is - and the constants that say where the
+ * conversion finds them. The draw that next samples the texture records
+ * the conversion (d3d12_planar_record). False when they cannot be
+ * written. */
 static bool d3d12_planar_write(d3d12_texture_t *texture,
       const struct texture_image *image)
 {
@@ -16325,7 +16324,7 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
    unsigned h     = image->height;
    unsigned cw    = (w + 1) / 2;
    unsigned ch    = (h + 1) / 2;
-   UINT     pitch = p->footprint.Footprint.RowPitch;
+   UINT     pitch = p->pitch;
    const uint8_t *c;
    unsigned c_stride, y;
    uint8_t *dst;
@@ -16358,7 +16357,7 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
       c        = NULL;
       c_stride = 0;
       cb_x     = 0;
-      cr_x     = cw;
+      cr_x     = pitch / 2;
       step     = 1;
    }
    else
@@ -16370,7 +16369,6 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
                0, &read_range, (void**)&dst))
          || !dst)
       return false;
-   dst += p->footprint.Offset;
    for (y = 0; y < h; y++)
       memcpy(dst + (size_t)y * pitch,
             tp->planes[0] + (size_t)y * tp->strides[0], w);
@@ -16381,8 +16379,8 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
          memcpy(row, c + (size_t)y * c_stride, (size_t)cw * 2);
       else
       {
-         memcpy(row,      tp->planes[1] + (size_t)y * tp->strides[1], cw);
-         memcpy(row + cw, tp->planes[2] + (size_t)y * tp->strides[2], cw);
+         memcpy(row, tp->planes[1] + (size_t)y * tp->strides[1], cw);
+         memcpy(row + cr_x, tp->planes[2] + (size_t)y * tp->strides[2], cw);
       }
    }
    texture->upload_buffer->lpVtbl->Unmap(texture->upload_buffer, 0, NULL);
@@ -16391,7 +16389,7 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
    p->constants[0] = w;
    p->constants[1] = h;
    p->constants[2] = step;
-   p->constants[3] = 0;
+   p->constants[3] = pitch;
    p->constants[4] = cb_x;
    p->constants[5] = cr_x;
    p->constants[6] = 0;
@@ -16404,41 +16402,52 @@ static bool d3d12_planar_write(d3d12_texture_t *texture,
 }
 
 /* In the frame's command list, where the texture is about to be drawn:
- * the planes into their texture, and converted from it into this one */
+ * the planes converted into it from the upload buffer they are in,
+ * which its heap keeps readable by a shader */
 static void d3d12_planar_record(D3D12GraphicsCommandList cmd,
       d3d12_texture_t *texture, d3d12_video_t *d3d12)
 {
-   D3D12_TEXTURE_COPY_LOCATION src, dst;
+   D3D12_GPU_DESCRIPTOR_HANDLE gpu_src;
+   d3d12_descriptor_heap_t *heap = texture->srv_heap;
    d3d12_planar_t *p = texture->planar;
+   /* The buffers trade places (d3d12_texture_upload_turn), and the
+    * second is made when it is first needed: each keeps the view it was
+    * first given, which a frame in flight may be reading */
+   unsigned k        = (!p->src[0] || p->src[0] == texture->upload_buffer)
+         ? 0 : 1;
+
+   if (p->src[k] != texture->upload_buffer)
+   {
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+      srv.Format                     = DXGI_FORMAT_R32_TYPELESS;
+      srv.ViewDimension              = D3D12_SRV_DIMENSION_BUFFER;
+      srv.Shader4ComponentMapping    = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Buffer.FirstElement        = 0;
+      srv.Buffer.NumElements         = (UINT)(texture->total_bytes / 4);
+      srv.Buffer.StructureByteStride = 0;
+      srv.Buffer.Flags               = D3D12_BUFFER_SRV_FLAG_RAW;
+      d3d12->device->lpVtbl->CreateShaderResourceView(d3d12->device,
+            texture->upload_buffer, &srv, p->cpu_src[k]);
+      p->src[k] = texture->upload_buffer;
+   }
+   gpu_src.ptr = p->cpu_src[k].ptr - heap->cpu.ptr + heap->gpu.ptr;
 
    texture->upload_fence = d3d12->queue.fenceValue + 1;
-   src.pResource         = texture->upload_buffer;
-   src.Type              = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-   src.PlacedFootprint   = p->footprint;
-   dst.pResource         = p->planes;
-   dst.Type              = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-   dst.SubresourceIndex  = 0;
-   D3D12_RESOURCE_TRANSITION(cmd, p->planes,
-         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-         D3D12_RESOURCE_STATE_COPY_DEST);
-   cmd->lpVtbl->CopyTextureRegion(cmd, &dst, 0, 0, 0, &src, NULL);
-   D3D12_RESOURCE_TRANSITION(cmd, p->planes,
-         D3D12_RESOURCE_STATE_COPY_DEST,
-         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
    D3D12_RESOURCE_TRANSITION(cmd, texture->handle,
          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
          D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
    cmd->lpVtbl->SetComputeRootSignature(cmd, d3d12->desc.cs_rootSignature);
    cmd->lpVtbl->SetPipelineState(cmd, d3d12->planar_pipe);
    cmd->lpVtbl->SetComputeRootDescriptorTable(cmd, CS_ROOT_ID_TEXTURE_T,
-         p->gpu_src);
+         gpu_src);
    cmd->lpVtbl->SetComputeRootDescriptorTable(cmd, CS_ROOT_ID_UAV_T,
          texture->media_version
             ? texture->media_version->texture.gpu_descriptor[1] : p->gpu_uav);
    cmd->lpVtbl->SetComputeRoot32BitConstants(cmd, CS_ROOT_ID_CONSTANTS,
          16, p->constants, 0);
-   cmd->lpVtbl->Dispatch(cmd, (UINT)((texture->desc.Width + 7) / 8),
-         (texture->desc.Height + 7) / 8, 1);
+   /* A thread makes four pixels of two rows, a group 32x16 */
+   cmd->lpVtbl->Dispatch(cmd, (UINT)((texture->desc.Width + 31) / 32),
+         (texture->desc.Height + 15) / 16, 1);
    D3D12_RESOURCE_TRANSITION(cmd, texture->handle,
          D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -16446,10 +16455,9 @@ static void d3d12_planar_record(D3D12GraphicsCommandList cmd,
    texture->dirty         = false;
 }
 
-/* A texture for planar frames: RGBA8 a compute shader writes; an R8
- * texture beside it the planes are copied into, luma above chroma;
- * the upload buffer laid out as that one; and the first frame written
- * there */
+/* A texture for planar frames: RGBA8 a compute shader writes, out of an
+ * upload buffer laid out for the planes, luma above chroma; and the
+ * first frame written there */
 static uintptr_t d3d12_planar_load(d3d12_video_t *d3d12,
       const struct texture_image *image, enum texture_filter_type filter)
 {
@@ -16487,42 +16495,21 @@ static uintptr_t d3d12_planar_load(d3d12_video_t *d3d12,
    {
       D3D12_HEAP_PROPERTIES heap_props;
       D3D12_RESOURCE_DESC   desc;
-      UINT64 total = 0;
-      heap_props.Type                 = D3D12_HEAP_TYPE_DEFAULT;
+      heap_props.Type                 = D3D12_HEAP_TYPE_UPLOAD;
       heap_props.CreationNodeMask     = 1;
       heap_props.VisibleNodeMask      = 1;
       heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
       heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-      desc.Dimension          = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-      desc.Width              = MAX(image->width, cw * 2);
-      desc.Height             = image->height + ch;
-      desc.DepthOrArraySize   = 1;
-      desc.MipLevels          = 1;
-      desc.Format             = DXGI_FORMAT_R8_UNORM;
-      desc.SampleDesc.Count   = 1;
-      desc.Alignment          = 0;
-      desc.SampleDesc.Quality = 0;
-      desc.Layout             = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-      desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
-      if (FAILED(device->lpVtbl->CreateCommittedResource(device,
-               &heap_props, D3D12_HEAP_FLAG_NONE, &desc,
-               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, NULL,
-               uuidof(ID3D12Resource), (void**)&p->planes)))
-      {
-         p->planes = NULL;
-         goto error;
-      }
-      device->lpVtbl->GetCopyableFootprints(device, &desc, 0, 1, 0,
-            &p->footprint, NULL, NULL, &total);
+      /* words apart, either half of a chroma row too */
+      p->pitch = (MAX(image->width, cw * 2) + 255) & ~255u;
 
       /* The upload buffer the texture was made with is laid out for
        * RGBA: one for the planes instead, and a second to match */
-      texture->total_bytes   = total;
+      texture->total_bytes   = (UINT64)p->pitch * (image->height + ch);
       Release(texture->upload_buffer);
       texture->upload_buffer = NULL;
-      heap_props.Type        = D3D12_HEAP_TYPE_UPLOAD;
       desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
-      desc.Width              = total;
+      desc.Width              = texture->total_bytes;
       desc.Height             = 1;
       desc.DepthOrArraySize   = 1;
       desc.MipLevels          = 1;
@@ -16545,8 +16532,9 @@ static uintptr_t d3d12_planar_load(d3d12_video_t *d3d12,
    {
       D3D12_UNORDERED_ACCESS_VIEW_DESC uav;
       p->cpu_uav = d3d12_descriptor_heap_slot_alloc(heap);
-      p->cpu_src = d3d12_descriptor_heap_slot_alloc(heap);
-      if (!p->cpu_uav.ptr || !p->cpu_src.ptr)
+      p->cpu_src[0] = d3d12_descriptor_heap_slot_alloc(heap);
+      p->cpu_src[1] = d3d12_descriptor_heap_slot_alloc(heap);
+      if (!p->cpu_uav.ptr || !p->cpu_src[0].ptr || !p->cpu_src[1].ptr)
          goto error;
       uav.Format               = DXGI_FORMAT_R8G8B8A8_UNORM;
       uav.ViewDimension        = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -16554,10 +16542,7 @@ static uintptr_t d3d12_planar_load(d3d12_video_t *d3d12,
       uav.Texture2D.PlaneSlice = 0;
       device->lpVtbl->CreateUnorderedAccessView(device, texture->handle,
             NULL, &uav, p->cpu_uav);
-      device->lpVtbl->CreateShaderResourceView(device, p->planes, NULL,
-            p->cpu_src);
       p->gpu_uav.ptr = p->cpu_uav.ptr - heap->cpu.ptr + heap->gpu.ptr;
-      p->gpu_src.ptr = p->cpu_src.ptr - heap->cpu.ptr + heap->gpu.ptr;
    }
    if (d3d12_planar_write(texture, image))
    {

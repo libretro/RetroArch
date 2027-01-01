@@ -62,6 +62,42 @@ typedef struct command *D3D12GraphicsCommandList;
 #define CS_ROOT_ID_UAV_T 1
 #define CS_ROOT_ID_CONSTANTS 2
 typedef struct { gpu *pResource;unsigned Type,SubresourceIndex,PlacedFootprint; } D3D12_TEXTURE_COPY_LOCATION;
+typedef descriptor D3D12_CPU_DESCRIPTOR_HANDLE;
+typedef struct {descriptor cpu,gpu;} d3d12_descriptor_heap_t;
+#define DXGI_FORMAT_R32_TYPELESS 39
+#define D3D12_SRV_DIMENSION_BUFFER 1
+#define D3D12_BUFFER_SRV_FLAG_RAW 1
+typedef struct
+{
+   unsigned Format,ViewDimension,Shader4ComponentMapping;
+   struct {UINT64 FirstElement;UINT NumElements,StructureByteStride,Flags;} Buffer;
+} D3D12_SHADER_RESOURCE_VIEW_DESC;
+struct device
+{
+   struct device_vtable
+   {
+      void (*CreateShaderResourceView)(struct device*,gpu*,
+            const D3D12_SHADER_RESOURCE_VIEW_DESC*,descriptor);
+   } *lpVtbl;
+};
+/* The heap's slots 1 and 2, which a shader sees 1000 further on: a view
+ * is of the buffer it was last made of. */
+static gpu *buffer_view[3];
+static unsigned buffer_views;
+static void make_buffer_view(struct device *device,gpu *buffer,
+      const D3D12_SHADER_RESOURCE_VIEW_DESC *desc,descriptor at)
+{
+   (void)device;
+   assert(at.ptr==1 || at.ptr==2);
+   assert(desc->Buffer.Flags==D3D12_BUFFER_SRV_FLAG_RAW && desc->Format==DXGI_FORMAT_R32_TYPELESS
+         && desc->Buffer.NumElements*4==buffer->width*buffer->height);
+   buffer_view[at.ptr]=buffer;buffer_views++;
+}
+static struct device_vtable device_api={make_buffer_view};
+static struct device device_object={&device_api};
+static d3d12_descriptor_heap_t heap_object={{0},{1000}};
+static void planar_views(D3D12_CPU_DESCRIPTOR_HANDLE *at)
+{ at[0].ptr=1;at[1].ptr=2;buffer_view[1]=buffer_view[2]=NULL;buffer_views=0; }
 static unsigned barriers,plane_uploads,dispatches;
 static descriptor compute_uav,compute_source;
 static void transition(gpu *p,unsigned from,unsigned to)
@@ -85,14 +121,14 @@ static void compute_table(D3D12GraphicsCommandList c,unsigned slot,descriptor d)
 static void compute_constants(D3D12GraphicsCommandList c,unsigned slot,unsigned count,const void *data,unsigned offset)
 {(void)c;(void)data;assert(slot==CS_ROOT_ID_CONSTANTS && count==16 && !offset);}
 static void dispatch(D3D12GraphicsCommandList c,unsigned w,unsigned h,unsigned depth)
-{gpu *destination=(gpu*)(compute_uav.ptr-1),*source=(gpu*)compute_source.ptr;(void)c;assert(w && h && depth==1 && destination->layout==D3D12_RESOURCE_STATE_UNORDERED_ACCESS);destination->value=source->value;dispatches++;}
+{gpu *destination=(gpu*)(compute_uav.ptr-1),*source=buffer_view[compute_source.ptr-1000];(void)c;assert(w && h && depth==1 && destination->layout==D3D12_RESOURCE_STATE_UNORDERED_ACCESS);destination->value=source->value;dispatches++;}
 static struct command_vtable command_api={copy_region,compute_object,compute_object,compute_table,compute_constants,dispatch};
 static struct command command={&command_api};
 typedef unsigned DXGI_FORMAT;
 #define D3D12_FRAME_MAPPING_2101010 23
 typedef struct d3d12_media_version d3d12_media_version_t;
 
-typedef struct {descriptor cpu_uav,gpu_uav,gpu_src;gpu *planes;unsigned footprint,constants[16];} d3d12_planar_t;
+typedef struct {gpu *src[2];descriptor cpu_uav,cpu_src[2],gpu_uav;unsigned pitch,constants[16];} d3d12_planar_t;
 typedef struct {
    d3d12_media_version_t **media_versions,*media_version;
    unsigned media_version_count;
@@ -102,7 +138,7 @@ typedef struct {
    gpu *handle,*upload_buffer,*upload_buffer2;
    struct { unsigned Width,Height,Format,MipLevels; } desc;
    unsigned srv_mapping,pending,upload_fence,lend_fence[2],layout;
-   void *srv_heap;d3d12_planar_t *planar;d3d12_import_t *import;
+   d3d12_descriptor_heap_t *srv_heap;UINT64 total_bytes;d3d12_planar_t *planar;d3d12_import_t *import;
    float4 size_data;
 } d3d12_texture_t;
 struct d3d12_media_version {d3d12_texture_t texture;unsigned refs;uint64_t read_serial;};
@@ -126,9 +162,9 @@ typedef struct {
    struct { float values[16]; } frame_rect;
 } d3d12_filter_chain_t;
 typedef struct {
-   void *device;
+   struct device *device;
    struct { D3D12GraphicsCommandList cmd;unsigned fenceValue; } queue;
-   struct { void *srv_heap,*cs_rootSignature; } desc;
+   struct { d3d12_descriptor_heap_t srv_heap;void *cs_rootSignature; } desc;
    void *planar_pipe;
    bool movie_importing;
    uint64_t media_submit_serial;
@@ -199,19 +235,21 @@ static void test_planar_pool(void)
    gfx_media_history_ring_init(&chain.history_ring,storage,3);
    t.desc.Width=8;t.desc.Height=4;t.desc.Format=1;t.desc.MipLevels=1;
    d3d12_init_texture(NULL,&t);t.media_history.managed=true;t.media_borrowable=true;
-   t.planar=&planar;t.upload_buffer=new_texture(8,6,1);
-   planar.planes=new_texture(8,6,1);planar.planes->layout=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-   planar.gpu_src.ptr=(uintptr_t)planar.planes;
+   video.device=&device_object;t.srv_heap=&heap_object;t.total_bytes=8*6;
+   t.planar=&planar;t.upload_buffer=new_texture(8,6,1);t.upload_buffer2=new_texture(8,6,1);
+   planar_views(planar.cpu_src);
    planar.cpu_uav.ptr=planar.gpu_uav.ptr=(uintptr_t)t.handle+1;
    for(frame=1;frame<=32;frame++)
    {
-      gpu *readers[3];unsigned values[3],before=copies,writes=plane_uploads,runs=dispatches;
+      gpu *readers[3],*turned=t.upload_buffer;unsigned values[3],before=copies,runs=dispatches;
       uintptr_t descriptors[3];
       if(frame>1)for(j=0;j<3;j++)
       {
          const d3d12_texture_t *h=(const d3d12_texture_t*)d3d12_chain_history_data(&chain,&chain.history[j]);
          readers[j]=h->handle;values[j]=h->handle->value;descriptors[j]=h->gpu_descriptor[1].ptr;
       }
+      /* the frame goes into the other buffer than the last one did */
+      t.upload_buffer=t.upload_buffer2;t.upload_buffer2=turned;
       t.upload_buffer->value=frame;t.dirty=true;
       if(frame==2)
       {
@@ -219,11 +257,14 @@ static void test_planar_pool(void)
          fail_compute_view=true;
          d3d12_upload_texture(&command,&t,&video);
          assert(t.dirty && t.handle==previous && t.handle->value==1
-               && plane_uploads==writes && dispatches==runs);
+               && dispatches==runs);
          fail_compute_view=false;
       }
       d3d12_upload_texture(&command,&t,&video);
-      assert(!t.dirty && t.handle->value==frame && plane_uploads==writes+1 && dispatches==runs+1);
+      /* made from the buffer it was written to: no copy of the planes,
+       * and a view of each buffer made once */
+      assert(!t.dirty && t.handle->value==frame && !plane_uploads && dispatches==runs+1);
+      assert(buffer_views==(frame==1?1u:2u));
       assert(t.upload_fence==18 && t.lend_fence[0]==18);
       if(frame>1)for(j=0;j<3;j++)
       {
@@ -390,9 +431,8 @@ int main(void)
    for(i=0;i<5;i++)assert(draw(&v,&c,&t)==(i==0));
    assert(copies==before+1);
    for(i=0;i<3;i++)assert(((const d3d12_texture_t*)d3d12_chain_history_data(&c,&c.history[i]))->handle->value==20);
-   memset(&planar,0,sizeof(planar));planar.planes=new_texture(t.desc.Width,t.desc.Height,1);
-   planar.planes->layout=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-   planar.gpu_src.ptr=(uintptr_t)planar.planes;planar.gpu_uav.ptr=(uintptr_t)t.handle+1;
+   memset(&planar,0,sizeof(planar));planar_views(planar.cpu_src);
+   v.device=&device_object;t.srv_heap=&heap_object;t.total_bytes=t.desc.Width*t.desc.Height;planar.gpu_uav.ptr=(uintptr_t)t.handle+1;
    t.upload_buffer=new_texture(t.desc.Width,t.desc.Height,1);
    t.planar=&planar;d3d12_upload_texture(&command,&t,&v);t.planar=NULL;t.upload_buffer=NULL;
    assert(t.media_history.copies==0 && draw(&v,&c,&t));

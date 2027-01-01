@@ -1,5 +1,6 @@
 # Future
 - H.264: Interlaced video plays. Its frames are coded in pairs of macroblocks, each pair as a frame or as two fields (MBAFF), and most field pairs were refused, so a movie stopped after a few frames or showed half-decoded ones. Macroblocks stored as raw samples no longer have the blocks next to them smoothed too much
+- D3D12: A movie's frames take less time and memory to show. They are converted straight from where the decoder's planes were written, without being copied into a texture first
 - VULKAN: A frame after repeats, as in 20 and 30 fps games, no longer waits for the GPU to be done with the last repeat, and a frame a core draws into RetroArch's memory is shown from there, not copied by the GPU first, on devices that sample frames where they are written
 - D3D12: The menu no longer waits for the GPU for every font it makes again when its size or layout changes, nor does a frame when a hardware core moves to new textures
 - GL/GLCORE: Movies and pictures shown with a shader preset no longer have OpenGL asked for its state a dozen times or more a frame, which can make its driver thread catch up each time, nor is it asked once a frame while a game runs with a GLSL preset
