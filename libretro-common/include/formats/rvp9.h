@@ -239,7 +239,9 @@ typedef struct
 
    int      mi_cols, mi_rows;
    int      tile_col_start, tile_col_end;  /* current tile, mi units */
-   rvp9_mi *mi;                      /* mi_rows * mi_cols           */
+   rvp9_mi *mi;                      /* mi_rows * mi_cols, a block's at
+                                      * its top left cell            */
+   rvp9_mi **mi_grid;                /* each cell's block           */
 
    /* partition context (per mi col / row-within-SB) */
    uint8_t *above_seg;               /* mi_cols aligned to 8        */
@@ -270,20 +272,9 @@ typedef struct
    /* Coded sample depth (8/10/12), fixed for this decoder's sequence. */
    int      fb_bit_depth;
 
-   rvp9_tran dqcoeff[32 * 32];
-
-   /* Reconstruction scratch, kept in the (heap-recommended) decoder
-    * state rather than on the stack: several targets run decode on
-    * 8 KiB thread stacks.  mc_scratch is the motion-compensation
-    * edge-emulation buffer (worst case is a high-bit-depth path: a
-    * 160x160 block of uint16 pixels, 50 KiB); iht_scratch holds the
-    * inverse-transform row-pass output for the largest transform;
-    * coefficient decoding reuses it before each inverse transform. */
-   uint16_t  mc_scratch[80 * 2 * 80 * 2];
-   rvp9_tran iht_scratch[32 * 32];
-   /* rvp9_convolve8's horizontal-pass intermediate; separate from
-    * mc_scratch because both are live during edge-emulated MC. */
-   uint16_t  convolve_scratch[64 * 135];
+   /* Of the transform block being read: its coefficients' places, or'ed
+    * together, and the sum of their sizes */
+   unsigned coef_seen, coef_sum;
    int      max_blocks_wide, max_blocks_high;  /* token ctx trunc  */
    int      mb_to_right_edge, mb_to_bottom_edge; /* in 1/8 pel *8  */
    int      mb_to_left_edge, mb_to_top_edge;
@@ -316,6 +307,23 @@ typedef struct
    unsigned tile_threads;
    void    *shadows;                 /* (tile_threads - 1) rvp9_dec  */
    unsigned num_shadows;
+
+   /* What is from here on is worked in within a block: a tile job's copy
+    * of the decoder ends before it. dqcoeff is zero between blocks. */
+   rvp9_tran dqcoeff[32 * 32];
+
+   /* Reconstruction scratch, kept in the (heap-recommended) decoder
+    * state rather than on the stack: several targets run decode on
+    * 8 KiB thread stacks.  mc_scratch is the motion-compensation
+    * edge-emulation buffer (worst case is a high-bit-depth path: a
+    * 160x160 block of uint16 pixels, 50 KiB); iht_scratch holds the
+    * inverse transform's row-pass output, and the residual;
+    * coefficient decoding reuses it before each inverse transform. */
+   uint16_t  mc_scratch[80 * 2 * 80 * 2];
+   rvp9_tran iht_scratch[32 * 32];
+   /* rvp9_convolve8's horizontal-pass intermediate; separate from
+    * mc_scratch because both are live during edge-emulated MC. */
+   uint16_t  convolve_scratch[64 * 135];
 } rvp9_dec;
 
 /* Decode one coded VP9 frame (one WebM block / IVF frame payload).

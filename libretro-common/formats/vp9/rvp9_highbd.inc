@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT */
 #define RVP9_RECON_HBD   1
 #define RVP9_PIXEL       uint16_t
-#define RVP9_TRAN_STEP   int32_t
 #define RVP9_PXMAX       ((1 << RVP9_RECON_DEPTH) - 1)
 #define RVP9_PXMID       (1 << (RVP9_RECON_DEPTH - 1))
 #define RVP9_PXFILL(d, v, n) \
@@ -20,6 +19,7 @@
 #define rvp9_above_pred_mask_uv RVP9_DEPTH_FN(rvp9_above_pred_mask_uv)
 #define rvp9_above_txf_mask RVP9_DEPTH_FN(rvp9_above_txf_mask)
 #define rvp9_above_txf_mask_uv RVP9_DEPTH_FN(rvp9_above_txf_mask_uv)
+#define rvp9_add_residual RVP9_DEPTH_FN(rvp9_add_residual)
 #define rvp9_adjust_mask RVP9_DEPTH_FN(rvp9_adjust_mask)
 #define rvp9_assign_mv RVP9_DEPTH_FN(rvp9_assign_mv)
 #define rvp9_average_split_mvs RVP9_DEPTH_FN(rvp9_average_split_mvs)
@@ -31,13 +31,10 @@
 #define rvp9_clamp RVP9_DEPTH_FN(rvp9_clamp)
 #define rvp9_clip8 RVP9_DEPTH_FN(rvp9_clip8)
 #define rvp9_convolve8 RVP9_DEPTH_FN(rvp9_convolve8)
+#define rvp9_convolve_hbd RVP9_DEPTH_FN(rvp9_convolve_hbd)
+#define rvp9_convolve_hbd_row RVP9_DEPTH_FN(rvp9_convolve_hbd_row)
 #define rvp9_convolve_horiz RVP9_DEPTH_FN(rvp9_convolve_horiz)
-#define rvp9_convolve_horiz_neon RVP9_DEPTH_FN(rvp9_convolve_horiz_neon)
-#define rvp9_convolve_horiz_sse2 RVP9_DEPTH_FN(rvp9_convolve_horiz_sse2)
 #define rvp9_convolve_vert RVP9_DEPTH_FN(rvp9_convolve_vert)
-#define rvp9_convolve_vert_neon RVP9_DEPTH_FN(rvp9_convolve_vert_neon)
-#define rvp9_convolve_vert_sse2 RVP9_DEPTH_FN(rvp9_convolve_vert_sse2)
-#define rvp9_cospi64 RVP9_DEPTH_FN(rvp9_cospi64)
 #define rvp9_d117_predictor RVP9_DEPTH_FN(rvp9_d117_predictor)
 #define rvp9_d117_predictor_4x4 RVP9_DEPTH_FN(rvp9_d117_predictor_4x4)
 #define rvp9_d135_predictor RVP9_DEPTH_FN(rvp9_d135_predictor)
@@ -74,13 +71,6 @@
 #define rvp9_get_y_mode RVP9_DEPTH_FN(rvp9_get_y_mode)
 #define rvp9_h_predictor RVP9_DEPTH_FN(rvp9_h_predictor)
 #define rvp9_hev_mask RVP9_DEPTH_FN(rvp9_hev_mask)
-#define rvp9_iadst16 RVP9_DEPTH_FN(rvp9_iadst16)
-#define rvp9_iadst4 RVP9_DEPTH_FN(rvp9_iadst4)
-#define rvp9_iadst8 RVP9_DEPTH_FN(rvp9_iadst8)
-#define rvp9_idct16 RVP9_DEPTH_FN(rvp9_idct16)
-#define rvp9_idct32 RVP9_DEPTH_FN(rvp9_idct32)
-#define rvp9_idct4 RVP9_DEPTH_FN(rvp9_idct4)
-#define rvp9_idct8 RVP9_DEPTH_FN(rvp9_idct8)
 #define rvp9_iht_add RVP9_DEPTH_FN(rvp9_iht_add)
 #define rvp9_inter_predict RVP9_DEPTH_FN(rvp9_inter_predict)
 #define rvp9_iwht4x4_add RVP9_DEPTH_FN(rvp9_iwht4x4_add)
@@ -136,11 +126,8 @@
 #define rvp9_read_intra_mode RVP9_DEPTH_FN(rvp9_read_intra_mode)
 #define rvp9_read_ref_frames RVP9_DEPTH_FN(rvp9_read_ref_frames)
 #define rvp9_read_tx_size RVP9_DEPTH_FN(rvp9_read_tx_size)
-#define rvp9_round_shift RVP9_DEPTH_FN(rvp9_round_shift)
-#define rvp9_rp2 RVP9_DEPTH_FN(rvp9_rp2)
 #define rvp9_setup_mask RVP9_DEPTH_FN(rvp9_setup_mask)
 #define rvp9_signed_char_clamp RVP9_DEPTH_FN(rvp9_signed_char_clamp)
-#define rvp9_sinpi RVP9_DEPTH_FN(rvp9_sinpi)
 #define rvp9_size_group RVP9_DEPTH_FN(rvp9_size_group)
 #define rvp9_size_mask RVP9_DEPTH_FN(rvp9_size_mask)
 #define rvp9_size_mask_uv RVP9_DEPTH_FN(rvp9_size_mask_uv)
@@ -163,6 +150,7 @@
 #undef rvp9_above_pred_mask_uv
 #undef rvp9_above_txf_mask
 #undef rvp9_above_txf_mask_uv
+#undef rvp9_add_residual
 #undef rvp9_adjust_mask
 #undef rvp9_assign_mv
 #undef rvp9_average_split_mvs
@@ -174,13 +162,10 @@
 #undef rvp9_clamp
 #undef rvp9_clip8
 #undef rvp9_convolve8
+#undef rvp9_convolve_hbd
+#undef rvp9_convolve_hbd_row
 #undef rvp9_convolve_horiz
-#undef rvp9_convolve_horiz_neon
-#undef rvp9_convolve_horiz_sse2
 #undef rvp9_convolve_vert
-#undef rvp9_convolve_vert_neon
-#undef rvp9_convolve_vert_sse2
-#undef rvp9_cospi64
 #undef rvp9_d117_predictor
 #undef rvp9_d117_predictor_4x4
 #undef rvp9_d135_predictor
@@ -217,13 +202,6 @@
 #undef rvp9_get_y_mode
 #undef rvp9_h_predictor
 #undef rvp9_hev_mask
-#undef rvp9_iadst16
-#undef rvp9_iadst4
-#undef rvp9_iadst8
-#undef rvp9_idct16
-#undef rvp9_idct32
-#undef rvp9_idct4
-#undef rvp9_idct8
 #undef rvp9_iht_add
 #undef rvp9_inter_predict
 #undef rvp9_iwht4x4_add
@@ -279,11 +257,8 @@
 #undef rvp9_read_intra_mode
 #undef rvp9_read_ref_frames
 #undef rvp9_read_tx_size
-#undef rvp9_round_shift
-#undef rvp9_rp2
 #undef rvp9_setup_mask
 #undef rvp9_signed_char_clamp
-#undef rvp9_sinpi
 #undef rvp9_size_group
 #undef rvp9_size_mask
 #undef rvp9_size_mask_uv
@@ -291,7 +266,6 @@
 #undef rvp9_v_predictor
 #undef RVP9_RECON_HBD
 #undef RVP9_PIXEL
-#undef RVP9_TRAN_STEP
 #undef RVP9_PXMAX
 #undef RVP9_PXMID
 #undef RVP9_PXFILL

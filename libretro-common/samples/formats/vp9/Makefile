@@ -6,7 +6,7 @@ ifeq ($(shell uname -s),Darwin)
 CFLAGS += -D_DARWIN_C_SOURCE
 GC_SECTIONS := -Wl,-dead_strip
 endif
-TARGETS := rmp4_vp9_hw_stream_test rwebm_language_test rwebm_lacing_test rmp4_vp9_config_test rvp9_config_test rvp9_reference_test rvp9_hw_session_test rvp9_hw_segments_test rwebm_hw_stream_test
+TARGETS := rmp4_vp9_hw_stream_test rwebm_language_test rwebm_lacing_test rmp4_vp9_config_test rvp9_config_test rvp9_reference_test rvp9_hw_session_test rvp9_hw_segments_test rwebm_hw_stream_test rvp9_kernels_test
 THREADS ?= 1
 PIXEL_FLAGS :=
 PIXEL_SOURCES :=
@@ -32,7 +32,7 @@ all: $(TARGETS)
 rmp4_vp9_hw_stream_test rmp4_vp9_config_test rwebm_hw_stream_test \
 rwebm_h26x_stream_test rwebm_h26x_hw_test rmp4_h26x_stream_test \
 rmp4_h26x_hw_test video_planar_test: ../../../formats/vp9/rvp9_recon.inc \
- ../../../formats/vp9/rvp9_highbd.inc ../../../include/formats/rvp9.h \
+ ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h \
  ../../../include/formats/rvp9_color.h
 
 rwebm_h26x_stream_test: rwebm_h26x_stream_test.c $(WEBM_SOURCES) ../../../formats/webm/rwebm_video.c
@@ -73,13 +73,16 @@ rmp4_vp9_config_test: rmp4_vp9_config_test.c rvp9_mp4_fixture.h $(MP4_SOURCES) \
 rvp9_config_test: rvp9_config_test.c ../../../include/formats/rvp9_config.h ../../../include/formats/rvp9_color.h
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
-rvp9_reference_test: rvp9_reference_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../include/formats/rvp9.h
+rvp9_reference_test: rvp9_reference_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h
 	$(CC) $(CFLAGS) rvp9_reference_test.c -o $@ $(LDFLAGS)
 
-rvp9_hw_segments_test: rvp9_hw_segments_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../include/formats/rvp9.h ../../../include/formats/rvp9_hw.h
+rvp9_kernels_test: rvp9_kernels_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h
+	$(CC) $(CFLAGS) rvp9_kernels_test.c -o $@ $(LDFLAGS) -lm
+
+rvp9_hw_segments_test: rvp9_hw_segments_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h ../../../include/formats/rvp9_hw.h
 	$(CC) $(CFLAGS) rvp9_hw_segments_test.c ../../../formats/vp9/rvp9.c -o $@ $(LDFLAGS)
 
-rvp9_hw_session_test: rvp9_hw_session_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../include/formats/rvp9.h ../../../include/formats/rvp9_hw.h
+rvp9_hw_session_test: rvp9_hw_session_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h ../../../include/formats/rvp9_hw.h
 	$(CC) $(CFLAGS) rvp9_hw_session_test.c ../../../formats/vp9/rvp9.c -o $@ $(LDFLAGS)
 
 rwebm_hw_stream_test: rwebm_hw_stream_test.c $(WEBM_SOURCES) ../../../formats/webm/rwebm_video.c \
@@ -103,6 +106,7 @@ check: $(TARGETS)
 	./rvp9_hw_session_test
 	./rvp9_hw_segments_test
 	./rwebm_hw_stream_test
+	./rvp9_kernels_test
 
 stream-check: rvp9_hw_session_test
 	python3 check_streams.py ./rvp9_hw_session_test
@@ -150,7 +154,7 @@ planar-check: video_planar_test check_planar.py
 	python3 check_planar.py ./video_planar_test
 
 rvp9_stream_test: rvp9_stream_test.c $(filter-out video_planar_test.c,$(PLANAR_SOURCES)) \
- ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_recon.inc \
+ ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../formats/vp9/rvp9_recon.inc \
  ../../../include/formats/rvp9.h ../../../include/formats/rvp9_color.h
 	$(CC) $(CFLAGS) $(PIXEL_FLAGS) -D_POSIX_C_SOURCE=200809L -DHAVE_RMP4 -DHAVE_RWEBM -DHAVE_RVP9 \
 	 rvp9_stream_test.c $(filter-out video_planar_test.c,$(PLANAR_SOURCES)) $(PIXEL_SOURCES) -o $@ $(LDFLAGS) -lm
@@ -158,7 +162,7 @@ rvp9_stream_test: rvp9_stream_test.c $(filter-out video_planar_test.c,$(PLANAR_S
 vp9-stream-check: rvp9_stream_test
 	python3 check_vp9_stream.py ./rvp9_stream_test
 
-rvp9_pixel_test: rvp9_pixel_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../include/formats/rvp9.h \
+rvp9_pixel_test: rvp9_pixel_test.c ../../../formats/vp9/rvp9.c ../../../formats/vp9/rvp9_recon.inc ../../../formats/vp9/rvp9_highbd.inc ../../../formats/vp9/rvp9_txfm.inc ../../../include/formats/rvp9.h \
  ../../../formats/vp8/rvp8.c ../../../include/formats/rvp8.h ../../../formats/image/image_blit_bands.c $(PIXEL_SOURCES)
 	$(CC) $(CFLAGS) $(PIXEL_FLAGS) rvp9_pixel_test.c ../../../formats/vp9/rvp9.c \
 	 ../../../formats/vp8/rvp8.c ../../../formats/image/image_blit_bands.c $(PIXEL_SOURCES) -o $@ $(LDFLAGS)

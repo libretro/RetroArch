@@ -126,12 +126,27 @@ static int highbd_transform_test(void)
 {
    static const rvp9_tran expected[8] =
          {668616, 225767, 139029, 103303, 84783, 74316, 68472, 65848};
-   rvp9_tran input[8], output[8];
-   unsigned i;
+#if defined(RVP9_TX_SSE2)
+   __m128i lanes[8];
+#elif defined(RVP9_TX_NEON)
+   int32x4_t lanes[8];
+#else
+   int32_t lanes[8];
+#endif
+   const unsigned count = sizeof(lanes[0]) / sizeof(int32_t);
+   int32_t values[4];
+   unsigned i, j;
    /* libvpx oracle: the ADST8 products exceed the signed 32-bit range. */
-   for (i = 0; i < 8; i++) input[i] = 131072;
-   rvp9_iadst8_12(input, output);
-   return memcmp(output, expected, sizeof(expected)) != 0;
+   for (i = 0; i < 4; i++) values[i] = 131072;
+   for (i = 0; i < 8; i++) memcpy(&lanes[i], values, sizeof(lanes[i]));
+   rvp9_iadst8_w32(lanes);
+   for (i = 0; i < 8; i++)
+   {
+      memcpy(values, &lanes[i], sizeof(lanes[i]));
+      for (j = 0; j < count; j++)
+         if (values[j] != expected[i]) return 1;
+   }
+   return 0;
 }
 
 int main(void)

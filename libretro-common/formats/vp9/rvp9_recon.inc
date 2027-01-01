@@ -1,29 +1,18 @@
 /* rvp9_recon.inc -- pixel-path reconstruction layer of rvp9.
  *
- * Included by rvp9.c in four parts (RVP9_RECON_PART 1-4) at the exact
- * positions the code originally occupied, so the translation-unit
- * definition order -- and therefore GCC's order-sensitive inlining of
- * static functions -- is unchanged and the 8-bit build stays
- * instruction-identical to the pre-split decoder (verified by
- * normalized objdump comparison).  Parts:
- *   1: intra predictors + IHT/IWHT add stages
+ * Included by rvp9.c in four parts (RVP9_RECON_PART 1-4), each where the
+ * code around it needs what it defines.  Parts:
+ *   1: intra predictors + the residual's add stages
  *   2: intra edge assembly/dispatch, mode decode, block decode,
  *      partition recursion
  *   3: frame decode body (rvp9_decode_frame_impl)
  *   4: loop filter kernels + convolve/inter prediction + LF frame walk
  * rvp9.c also instantiates these parts with uint16 pixels for 10/12-bit
- * reconstruction; the 10-bit instantiation has SSE2/NEON kernels. */
+ * reconstruction. Residuals and interpolation have SSE2/NEON kernels at
+ * every depth, the loop filter at 8 and 10 bits. */
 
 #if RVP9_RECON_PART == 1
 
-/* ==================================================================== */
-/* Inverse transforms, ported from vpx_dsp/inv_txfm.c (generic C).      */
-/* ==================================================================== */
-#define RVP9_DCT_CONST_BITS 14
-static INLINE int rvp9_round_shift(int64_t in)
-{
-   return (int)((in + (1 << (RVP9_DCT_CONST_BITS - 1))) >> RVP9_DCT_CONST_BITS);
-}
 static INLINE int rvp9_clamp(int v, int lo, int hi)
 {
    return v < lo ? lo : v > hi ? hi : v;
@@ -32,879 +21,6 @@ static INLINE int rvp9_clamp(int v, int lo, int hi)
 static INLINE RVP9_PIXEL rvp9_clip8(int v)
 {
    return (RVP9_PIXEL)(v < 0 ? 0 : v > RVP9_PXMAX ? RVP9_PXMAX : v);
-}
-/* cospi/sinpi constants (vpx_dsp/txfm_common.h) */
-#define c1_p64  16364
-#define RVP9_WRAP(x) (x)
-static const int64_t rvp9_cospi64[32] = {
-   16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426,
-   15137, 14811, 14449, 14053, 13623, 13160, 12665, 12140,
-   11585, 11003, 10394,  9760,  9102,  8423,  7723,  7005,
-    6270,  5520,  4756,  3981,  3196,  2404,  1606,   804
-};
-static const int64_t rvp9_sinpi[5] = { 0, 5283, 9929, 13377, 15212 };
-
-
-static void rvp9_idct4(const rvp9_tran *input, rvp9_tran *output)
-{
-   RVP9_TRAN_STEP step[4];
-   int64_t temp1, temp2;
-   temp1 = ((int)input[0] + input[2]) * rvp9_cospi64[16];
-   temp2 = ((int)input[0] - input[2]) * rvp9_cospi64[16];
-   step[0] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step[1] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   temp1 = (int)input[1] * rvp9_cospi64[24] - (int)input[3] * rvp9_cospi64[8];
-   temp2 = (int)input[1] * rvp9_cospi64[8]  + (int)input[3] * rvp9_cospi64[24];
-   step[2] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step[3] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   output[0] = step[0] + step[3];
-   output[1] = step[1] + step[2];
-   output[2] = step[1] - step[2];
-   output[3] = step[0] - step[3];
-}
-
-static void rvp9_iadst4(const rvp9_tran *input, rvp9_tran *output)
-{
-   int64_t s0, s1, s2, s3, s4, s5, s6, s7;
-   int64_t x0 = input[0], x1 = input[1], x2 = input[2], x3 = input[3];
-   if (!(x0 | x1 | x2 | x3))
-   {
-      output[0] = output[1] = output[2] = output[3] = 0;
-      return;
-   }
-   s0 = rvp9_sinpi[1] * x0;
-   s1 = rvp9_sinpi[2] * x0;
-   s2 = rvp9_sinpi[3] * x1;
-   s3 = rvp9_sinpi[4] * x2;
-   s4 = rvp9_sinpi[1] * x2;
-   s5 = rvp9_sinpi[2] * x3;
-   s6 = rvp9_sinpi[4] * x3;
-   s7 = (int)(x0 - x2 + x3);
-   x0 = s0 + s3 + s5;
-   x1 = s1 - s4 - s6;
-   x2 = rvp9_sinpi[3] * s7;
-   x3 = s2;
-   s0 = x0 + x3;
-   s1 = x1 + x3;
-   s2 = x2;
-   s3 = x0 + x1 - x3;
-   output[0] = rvp9_round_shift(s0);
-   output[1] = rvp9_round_shift(s1);
-   output[2] = rvp9_round_shift(s2);
-   output[3] = rvp9_round_shift(s3);
-}
-
-static void rvp9_idct8(const rvp9_tran *input, rvp9_tran *output)
-{
-   RVP9_TRAN_STEP step1[8], step2[8];
-   int64_t temp1, temp2;
-   step1[0] = (RVP9_TRAN_STEP)input[0];
-   step1[2] = (RVP9_TRAN_STEP)input[4];
-   step1[1] = (RVP9_TRAN_STEP)input[2];
-   step1[3] = (RVP9_TRAN_STEP)input[6];
-   temp1 = (int)input[1] * rvp9_cospi64[28] - (int)input[7] * rvp9_cospi64[4];
-   temp2 = (int)input[1] * rvp9_cospi64[4]  + (int)input[7] * rvp9_cospi64[28];
-   step1[4] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step1[7] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   temp1 = (int)input[5] * rvp9_cospi64[12] - (int)input[3] * rvp9_cospi64[20];
-   temp2 = (int)input[5] * rvp9_cospi64[20] + (int)input[3] * rvp9_cospi64[12];
-   step1[5] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step1[6] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-
-   /* stage 2: 4-point idct on evens */
-   temp1 = (step1[0] + step1[2]) * rvp9_cospi64[16];
-   temp2 = (step1[0] - step1[2]) * rvp9_cospi64[16];
-   step2[0] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step2[1] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   temp1 = step1[1] * rvp9_cospi64[24] - step1[3] * rvp9_cospi64[8];
-   temp2 = step1[1] * rvp9_cospi64[8]  + step1[3] * rvp9_cospi64[24];
-   step2[2] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step2[3] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   step2[4] = (RVP9_TRAN_STEP)(step1[4] + step1[5]);
-   step2[5] = (RVP9_TRAN_STEP)(step1[4] - step1[5]);
-   step2[6] = (RVP9_TRAN_STEP)(-step1[6] + step1[7]);
-   step2[7] = (RVP9_TRAN_STEP)(step1[6] + step1[7]);
-
-   /* stage 3 */
-   step1[0] = (RVP9_TRAN_STEP)(step2[0] + step2[3]);
-   step1[1] = (RVP9_TRAN_STEP)(step2[1] + step2[2]);
-   step1[2] = (RVP9_TRAN_STEP)(step2[1] - step2[2]);
-   step1[3] = (RVP9_TRAN_STEP)(step2[0] - step2[3]);
-   step1[4] = step2[4];
-   temp1 = (step2[6] - step2[5]) * rvp9_cospi64[16];
-   temp2 = (step2[5] + step2[6]) * rvp9_cospi64[16];
-   step1[5] = (RVP9_TRAN_STEP)rvp9_round_shift(temp1);
-   step1[6] = (RVP9_TRAN_STEP)rvp9_round_shift(temp2);
-   step1[7] = step2[7];
-
-   output[0] = step1[0] + step1[7];
-   output[1] = step1[1] + step1[6];
-   output[2] = step1[2] + step1[5];
-   output[3] = step1[3] + step1[4];
-   output[4] = step1[3] - step1[4];
-   output[5] = step1[2] - step1[5];
-   output[6] = step1[1] - step1[6];
-   output[7] = step1[0] - step1[7];
-}
-
-static void rvp9_iadst8(const rvp9_tran *input, rvp9_tran *output)
-{
-   int64_t s0,s1,s2,s3,s4,s5,s6,s7;
-   int64_t x0 = input[7], x1 = input[0], x2 = input[5], x3 = input[2];
-   int64_t x4 = input[3], x5 = input[4], x6 = input[1], x7 = input[6];
-   if (!(x0|x1|x2|x3|x4|x5|x6|x7))
-   {
-      memset(output, 0, 8 * sizeof(*output));
-      return;
-   }
-   /* stage 1 */
-   s0 = (rvp9_cospi64[2]  * x0 + rvp9_cospi64[30] * x1);
-   s1 = (rvp9_cospi64[30] * x0 - rvp9_cospi64[2]  * x1);
-   s2 = (rvp9_cospi64[10] * x2 + rvp9_cospi64[22] * x3);
-   s3 = (rvp9_cospi64[22] * x2 - rvp9_cospi64[10] * x3);
-   s4 = (rvp9_cospi64[18] * x4 + rvp9_cospi64[14] * x5);
-   s5 = (rvp9_cospi64[14] * x4 - rvp9_cospi64[18] * x5);
-   s6 = (rvp9_cospi64[26] * x6 + rvp9_cospi64[6]  * x7);
-   s7 = (rvp9_cospi64[6]  * x6 - rvp9_cospi64[26] * x7);
-   x0 = rvp9_round_shift(s0 + s4);
-   x1 = rvp9_round_shift(s1 + s5);
-   x2 = rvp9_round_shift(s2 + s6);
-   x3 = rvp9_round_shift(s3 + s7);
-   x4 = rvp9_round_shift(s0 - s4);
-   x5 = rvp9_round_shift(s1 - s5);
-   x6 = rvp9_round_shift(s2 - s6);
-   x7 = rvp9_round_shift(s3 - s7);
-   /* stage 2 */
-   s0 = x0; s1 = x1; s2 = x2; s3 = x3;
-   s4 = ( rvp9_cospi64[8]  * x4 + rvp9_cospi64[24] * x5);
-   s5 = ( rvp9_cospi64[24] * x4 - rvp9_cospi64[8]  * x5);
-   s6 = (-rvp9_cospi64[24] * x6 + rvp9_cospi64[8]  * x7);
-   s7 = ( rvp9_cospi64[8]  * x6 + rvp9_cospi64[24] * x7);
-   x0 = s0 + s2;
-   x1 = s1 + s3;
-   x2 = s0 - s2;
-   x3 = s1 - s3;
-   x4 = rvp9_round_shift(s4 + s6);
-   x5 = rvp9_round_shift(s5 + s7);
-   x6 = rvp9_round_shift(s4 - s6);
-   x7 = rvp9_round_shift(s5 - s7);
-   /* stage 3 */
-   s2 = (rvp9_cospi64[16] * (x2 + x3));
-   s3 = (rvp9_cospi64[16] * (x2 - x3));
-   s6 = (rvp9_cospi64[16] * (x6 + x7));
-   s7 = (rvp9_cospi64[16] * (x6 - x7));
-   x2 = rvp9_round_shift(s2);
-   x3 = rvp9_round_shift(s3);
-   x6 = rvp9_round_shift(s6);
-   x7 = rvp9_round_shift(s7);
-   output[0] = (rvp9_tran)(x0);
-   output[1] = (rvp9_tran)(-x4);
-   output[2] = (rvp9_tran)(x6);
-   output[3] = (rvp9_tran)(-x2);
-   output[4] = (rvp9_tran)(x3);
-   output[5] = (rvp9_tran)(-x7);
-   output[6] = (rvp9_tran)(x5);
-   output[7] = (rvp9_tran)(-x1);
-}
-
-static void rvp9_idct16(const rvp9_tran *input, rvp9_tran *output) {
-  RVP9_TRAN_STEP step1[16], step2[16];
-  int64_t temp1, temp2;
-
-/* stage 1 */
-  step1[0] = input[0 / 2];
-  step1[1] = input[16 / 2];
-  step1[2] = input[8 / 2];
-  step1[3] = input[24 / 2];
-  step1[4] = input[4 / 2];
-  step1[5] = input[20 / 2];
-  step1[6] = input[12 / 2];
-  step1[7] = input[28 / 2];
-  step1[8] = input[2 / 2];
-  step1[9] = input[18 / 2];
-  step1[10] = input[10 / 2];
-  step1[11] = input[26 / 2];
-  step1[12] = input[6 / 2];
-  step1[13] = input[22 / 2];
-  step1[14] = input[14 / 2];
-  step1[15] = input[30 / 2];
-
-/* stage 2 */
-  step2[0] = step1[0];
-  step2[1] = step1[1];
-  step2[2] = step1[2];
-  step2[3] = step1[3];
-  step2[4] = step1[4];
-  step2[5] = step1[5];
-  step2[6] = step1[6];
-  step2[7] = step1[7];
-
-  temp1 = step1[8] * rvp9_cospi64[30] - step1[15] * rvp9_cospi64[2];
-  temp2 = step1[8] * rvp9_cospi64[2] + step1[15] * rvp9_cospi64[30];
-  step2[8] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[15] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[9] * rvp9_cospi64[14] - step1[14] * rvp9_cospi64[18];
-  temp2 = step1[9] * rvp9_cospi64[18] + step1[14] * rvp9_cospi64[14];
-  step2[9] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[14] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[10] * rvp9_cospi64[22] - step1[13] * rvp9_cospi64[10];
-  temp2 = step1[10] * rvp9_cospi64[10] + step1[13] * rvp9_cospi64[22];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[11] * rvp9_cospi64[6] - step1[12] * rvp9_cospi64[26];
-  temp2 = step1[11] * rvp9_cospi64[26] + step1[12] * rvp9_cospi64[6];
-  step2[11] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[12] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-/* stage 3 */
-  step1[0] = step2[0];
-  step1[1] = step2[1];
-  step1[2] = step2[2];
-  step1[3] = step2[3];
-
-  temp1 = step2[4] * rvp9_cospi64[28] - step2[7] * rvp9_cospi64[4];
-  temp2 = step2[4] * rvp9_cospi64[4] + step2[7] * rvp9_cospi64[28];
-  step1[4] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[7] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = step2[5] * rvp9_cospi64[12] - step2[6] * rvp9_cospi64[20];
-  temp2 = step2[5] * rvp9_cospi64[20] + step2[6] * rvp9_cospi64[12];
-  step1[5] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[6] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  step1[8] = RVP9_WRAP(step2[8] + step2[9]);
-  step1[9] = RVP9_WRAP(step2[8] - step2[9]);
-  step1[10] = RVP9_WRAP(-step2[10] + step2[11]);
-  step1[11] = RVP9_WRAP(step2[10] + step2[11]);
-  step1[12] = RVP9_WRAP(step2[12] + step2[13]);
-  step1[13] = RVP9_WRAP(step2[12] - step2[13]);
-  step1[14] = RVP9_WRAP(-step2[14] + step2[15]);
-  step1[15] = RVP9_WRAP(step2[14] + step2[15]);
-
-/* stage 4 */
-  temp1 = (step1[0] + step1[1]) * rvp9_cospi64[16];
-  temp2 = (step1[0] - step1[1]) * rvp9_cospi64[16];
-  step2[0] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[1] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = step1[2] * rvp9_cospi64[24] - step1[3] * rvp9_cospi64[8];
-  temp2 = step1[2] * rvp9_cospi64[8] + step1[3] * rvp9_cospi64[24];
-  step2[2] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[3] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[4] = RVP9_WRAP(step1[4] + step1[5]);
-  step2[5] = RVP9_WRAP(step1[4] - step1[5]);
-  step2[6] = RVP9_WRAP(-step1[6] + step1[7]);
-  step2[7] = RVP9_WRAP(step1[6] + step1[7]);
-
-  step2[8] = step1[8];
-  step2[15] = step1[15];
-  temp1 = -step1[9] * rvp9_cospi64[8] + step1[14] * rvp9_cospi64[24];
-  temp2 = step1[9] * rvp9_cospi64[24] + step1[14] * rvp9_cospi64[8];
-  step2[9] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[14] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step1[10] * rvp9_cospi64[24] - step1[13] * rvp9_cospi64[8];
-  temp2 = -step1[10] * rvp9_cospi64[8] + step1[13] * rvp9_cospi64[24];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[11] = step1[11];
-  step2[12] = step1[12];
-
-/* stage 5 */
-  step1[0] = RVP9_WRAP(step2[0] + step2[3]);
-  step1[1] = RVP9_WRAP(step2[1] + step2[2]);
-  step1[2] = RVP9_WRAP(step2[1] - step2[2]);
-  step1[3] = RVP9_WRAP(step2[0] - step2[3]);
-  step1[4] = step2[4];
-  temp1 = (step2[6] - step2[5]) * rvp9_cospi64[16];
-  temp2 = (step2[5] + step2[6]) * rvp9_cospi64[16];
-  step1[5] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[6] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[7] = step2[7];
-
-  step1[8] = RVP9_WRAP(step2[8] + step2[11]);
-  step1[9] = RVP9_WRAP(step2[9] + step2[10]);
-  step1[10] = RVP9_WRAP(step2[9] - step2[10]);
-  step1[11] = RVP9_WRAP(step2[8] - step2[11]);
-  step1[12] = RVP9_WRAP(-step2[12] + step2[15]);
-  step1[13] = RVP9_WRAP(-step2[13] + step2[14]);
-  step1[14] = RVP9_WRAP(step2[13] + step2[14]);
-  step1[15] = RVP9_WRAP(step2[12] + step2[15]);
-
-/* stage 6 */
-  step2[0] = RVP9_WRAP(step1[0] + step1[7]);
-  step2[1] = RVP9_WRAP(step1[1] + step1[6]);
-  step2[2] = RVP9_WRAP(step1[2] + step1[5]);
-  step2[3] = RVP9_WRAP(step1[3] + step1[4]);
-  step2[4] = RVP9_WRAP(step1[3] - step1[4]);
-  step2[5] = RVP9_WRAP(step1[2] - step1[5]);
-  step2[6] = RVP9_WRAP(step1[1] - step1[6]);
-  step2[7] = RVP9_WRAP(step1[0] - step1[7]);
-  step2[8] = step1[8];
-  step2[9] = step1[9];
-  temp1 = (-step1[10] + step1[13]) * rvp9_cospi64[16];
-  temp2 = (step1[10] + step1[13]) * rvp9_cospi64[16];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = (-step1[11] + step1[12]) * rvp9_cospi64[16];
-  temp2 = (step1[11] + step1[12]) * rvp9_cospi64[16];
-  step2[11] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[12] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[14] = step1[14];
-  step2[15] = step1[15];
-
-/* stage 7 */
-  output[0] = (rvp9_tran)RVP9_WRAP(step2[0] + step2[15]);
-  output[1] = (rvp9_tran)RVP9_WRAP(step2[1] + step2[14]);
-  output[2] = (rvp9_tran)RVP9_WRAP(step2[2] + step2[13]);
-  output[3] = (rvp9_tran)RVP9_WRAP(step2[3] + step2[12]);
-  output[4] = (rvp9_tran)RVP9_WRAP(step2[4] + step2[11]);
-  output[5] = (rvp9_tran)RVP9_WRAP(step2[5] + step2[10]);
-  output[6] = (rvp9_tran)RVP9_WRAP(step2[6] + step2[9]);
-  output[7] = (rvp9_tran)RVP9_WRAP(step2[7] + step2[8]);
-  output[8] = (rvp9_tran)RVP9_WRAP(step2[7] - step2[8]);
-  output[9] = (rvp9_tran)RVP9_WRAP(step2[6] - step2[9]);
-  output[10] = (rvp9_tran)RVP9_WRAP(step2[5] - step2[10]);
-  output[11] = (rvp9_tran)RVP9_WRAP(step2[4] - step2[11]);
-  output[12] = (rvp9_tran)RVP9_WRAP(step2[3] - step2[12]);
-  output[13] = (rvp9_tran)RVP9_WRAP(step2[2] - step2[13]);
-  output[14] = (rvp9_tran)RVP9_WRAP(step2[1] - step2[14]);
-  output[15] = (rvp9_tran)RVP9_WRAP(step2[0] - step2[15]);
-}
-
-static void rvp9_iadst16(const rvp9_tran *input, rvp9_tran *output) {
-  int64_t s0, s1, s2, s3, s4, s5, s6, s7, s8;
-  int64_t s9, s10, s11, s12, s13, s14, s15;
-  int64_t x0 = input[15];
-  int64_t x1 = input[0];
-  int64_t x2 = input[13];
-  int64_t x3 = input[2];
-  int64_t x4 = input[11];
-  int64_t x5 = input[4];
-  int64_t x6 = input[9];
-  int64_t x7 = input[6];
-  int64_t x8 = input[7];
-  int64_t x9 = input[8];
-  int64_t x10 = input[5];
-  int64_t x11 = input[10];
-  int64_t x12 = input[3];
-  int64_t x13 = input[12];
-  int64_t x14 = input[1];
-  int64_t x15 = input[14];
-
-  if (!(x0 | x1 | x2 | x3 | x4 | x5 | x6 | x7 | x8 | x9 | x10 | x11 | x12 |
-        x13 | x14 | x15)) {
-    memset(output, 0, 16 * sizeof(*output));
-    return;
-  }
-
-/* stage 1 */
-  s0 = x0 * rvp9_cospi64[1] + x1 * rvp9_cospi64[31];
-  s1 = x0 * rvp9_cospi64[31] - x1 * rvp9_cospi64[1];
-  s2 = x2 * rvp9_cospi64[5] + x3 * rvp9_cospi64[27];
-  s3 = x2 * rvp9_cospi64[27] - x3 * rvp9_cospi64[5];
-  s4 = x4 * rvp9_cospi64[9] + x5 * rvp9_cospi64[23];
-  s5 = x4 * rvp9_cospi64[23] - x5 * rvp9_cospi64[9];
-  s6 = x6 * rvp9_cospi64[13] + x7 * rvp9_cospi64[19];
-  s7 = x6 * rvp9_cospi64[19] - x7 * rvp9_cospi64[13];
-  s8 = x8 * rvp9_cospi64[17] + x9 * rvp9_cospi64[15];
-  s9 = x8 * rvp9_cospi64[15] - x9 * rvp9_cospi64[17];
-  s10 = x10 * rvp9_cospi64[21] + x11 * rvp9_cospi64[11];
-  s11 = x10 * rvp9_cospi64[11] - x11 * rvp9_cospi64[21];
-  s12 = x12 * rvp9_cospi64[25] + x13 * rvp9_cospi64[7];
-  s13 = x12 * rvp9_cospi64[7] - x13 * rvp9_cospi64[25];
-  s14 = x14 * rvp9_cospi64[29] + x15 * rvp9_cospi64[3];
-  s15 = x14 * rvp9_cospi64[3] - x15 * rvp9_cospi64[29];
-
-  x0 = RVP9_WRAP(rvp9_round_shift(s0 + s8));
-  x1 = RVP9_WRAP(rvp9_round_shift(s1 + s9));
-  x2 = RVP9_WRAP(rvp9_round_shift(s2 + s10));
-  x3 = RVP9_WRAP(rvp9_round_shift(s3 + s11));
-  x4 = RVP9_WRAP(rvp9_round_shift(s4 + s12));
-  x5 = RVP9_WRAP(rvp9_round_shift(s5 + s13));
-  x6 = RVP9_WRAP(rvp9_round_shift(s6 + s14));
-  x7 = RVP9_WRAP(rvp9_round_shift(s7 + s15));
-  x8 = RVP9_WRAP(rvp9_round_shift(s0 - s8));
-  x9 = RVP9_WRAP(rvp9_round_shift(s1 - s9));
-  x10 = RVP9_WRAP(rvp9_round_shift(s2 - s10));
-  x11 = RVP9_WRAP(rvp9_round_shift(s3 - s11));
-  x12 = RVP9_WRAP(rvp9_round_shift(s4 - s12));
-  x13 = RVP9_WRAP(rvp9_round_shift(s5 - s13));
-  x14 = RVP9_WRAP(rvp9_round_shift(s6 - s14));
-  x15 = RVP9_WRAP(rvp9_round_shift(s7 - s15));
-
-/* stage 2 */
-  s0 = x0;
-  s1 = x1;
-  s2 = x2;
-  s3 = x3;
-  s4 = x4;
-  s5 = x5;
-  s6 = x6;
-  s7 = x7;
-  s8 = x8 * rvp9_cospi64[4] + x9 * rvp9_cospi64[28];
-  s9 = x8 * rvp9_cospi64[28] - x9 * rvp9_cospi64[4];
-  s10 = x10 * rvp9_cospi64[20] + x11 * rvp9_cospi64[12];
-  s11 = x10 * rvp9_cospi64[12] - x11 * rvp9_cospi64[20];
-  s12 = -x12 * rvp9_cospi64[28] + x13 * rvp9_cospi64[4];
-  s13 = x12 * rvp9_cospi64[4] + x13 * rvp9_cospi64[28];
-  s14 = -x14 * rvp9_cospi64[12] + x15 * rvp9_cospi64[20];
-  s15 = x14 * rvp9_cospi64[20] + x15 * rvp9_cospi64[12];
-
-  x0 = RVP9_WRAP(s0 + s4);
-  x1 = RVP9_WRAP(s1 + s5);
-  x2 = RVP9_WRAP(s2 + s6);
-  x3 = RVP9_WRAP(s3 + s7);
-  x4 = RVP9_WRAP(s0 - s4);
-  x5 = RVP9_WRAP(s1 - s5);
-  x6 = RVP9_WRAP(s2 - s6);
-  x7 = RVP9_WRAP(s3 - s7);
-  x8 = RVP9_WRAP(rvp9_round_shift(s8 + s12));
-  x9 = RVP9_WRAP(rvp9_round_shift(s9 + s13));
-  x10 = RVP9_WRAP(rvp9_round_shift(s10 + s14));
-  x11 = RVP9_WRAP(rvp9_round_shift(s11 + s15));
-  x12 = RVP9_WRAP(rvp9_round_shift(s8 - s12));
-  x13 = RVP9_WRAP(rvp9_round_shift(s9 - s13));
-  x14 = RVP9_WRAP(rvp9_round_shift(s10 - s14));
-  x15 = RVP9_WRAP(rvp9_round_shift(s11 - s15));
-
-/* stage 3 */
-  s0 = x0;
-  s1 = x1;
-  s2 = x2;
-  s3 = x3;
-  s4 = x4 * rvp9_cospi64[8] + x5 * rvp9_cospi64[24];
-  s5 = x4 * rvp9_cospi64[24] - x5 * rvp9_cospi64[8];
-  s6 = -x6 * rvp9_cospi64[24] + x7 * rvp9_cospi64[8];
-  s7 = x6 * rvp9_cospi64[8] + x7 * rvp9_cospi64[24];
-  s8 = x8;
-  s9 = x9;
-  s10 = x10;
-  s11 = x11;
-  s12 = x12 * rvp9_cospi64[8] + x13 * rvp9_cospi64[24];
-  s13 = x12 * rvp9_cospi64[24] - x13 * rvp9_cospi64[8];
-  s14 = -x14 * rvp9_cospi64[24] + x15 * rvp9_cospi64[8];
-  s15 = x14 * rvp9_cospi64[8] + x15 * rvp9_cospi64[24];
-
-  x0 = RVP9_WRAP(s0 + s2);
-  x1 = RVP9_WRAP(s1 + s3);
-  x2 = RVP9_WRAP(s0 - s2);
-  x3 = RVP9_WRAP(s1 - s3);
-  x4 = RVP9_WRAP(rvp9_round_shift(s4 + s6));
-  x5 = RVP9_WRAP(rvp9_round_shift(s5 + s7));
-  x6 = RVP9_WRAP(rvp9_round_shift(s4 - s6));
-  x7 = RVP9_WRAP(rvp9_round_shift(s5 - s7));
-  x8 = RVP9_WRAP(s8 + s10);
-  x9 = RVP9_WRAP(s9 + s11);
-  x10 = RVP9_WRAP(s8 - s10);
-  x11 = RVP9_WRAP(s9 - s11);
-  x12 = RVP9_WRAP(rvp9_round_shift(s12 + s14));
-  x13 = RVP9_WRAP(rvp9_round_shift(s13 + s15));
-  x14 = RVP9_WRAP(rvp9_round_shift(s12 - s14));
-  x15 = RVP9_WRAP(rvp9_round_shift(s13 - s15));
-
-/* stage 4 */
-  s2 = (-rvp9_cospi64[16]) * (x2 + x3);
-  s3 = rvp9_cospi64[16] * (x2 - x3);
-  s6 = rvp9_cospi64[16] * (x6 + x7);
-  s7 = rvp9_cospi64[16] * (-x6 + x7);
-  s10 = rvp9_cospi64[16] * (x10 + x11);
-  s11 = rvp9_cospi64[16] * (-x10 + x11);
-  s14 = (-rvp9_cospi64[16]) * (x14 + x15);
-  s15 = rvp9_cospi64[16] * (x14 - x15);
-
-  x2 = RVP9_WRAP(rvp9_round_shift(s2));
-  x3 = RVP9_WRAP(rvp9_round_shift(s3));
-  x6 = RVP9_WRAP(rvp9_round_shift(s6));
-  x7 = RVP9_WRAP(rvp9_round_shift(s7));
-  x10 = RVP9_WRAP(rvp9_round_shift(s10));
-  x11 = RVP9_WRAP(rvp9_round_shift(s11));
-  x14 = RVP9_WRAP(rvp9_round_shift(s14));
-  x15 = RVP9_WRAP(rvp9_round_shift(s15));
-
-  output[0] = (rvp9_tran)(x0);
-  output[1] = (rvp9_tran)(-x8);
-  output[2] = (rvp9_tran)(x12);
-  output[3] = (rvp9_tran)(-x4);
-  output[4] = (rvp9_tran)(x6);
-  output[5] = (rvp9_tran)(x14);
-  output[6] = (rvp9_tran)(x10);
-  output[7] = (rvp9_tran)(x2);
-  output[8] = (rvp9_tran)(x3);
-  output[9] = (rvp9_tran)(x11);
-  output[10] = (rvp9_tran)(x15);
-  output[11] = (rvp9_tran)(x7);
-  output[12] = (rvp9_tran)(x5);
-  output[13] = (rvp9_tran)(-x13);
-  output[14] = (rvp9_tran)(x9);
-  output[15] = (rvp9_tran)(-x1);
-}
-
-static void rvp9_idct32(const rvp9_tran *input, rvp9_tran *output) {
-  RVP9_TRAN_STEP step1[32], step2[32];
-  int64_t temp1, temp2;
-
-/* stage 1 */
-  step1[0] = input[0];
-  step1[1] = input[16];
-  step1[2] = input[8];
-  step1[3] = input[24];
-  step1[4] = input[4];
-  step1[5] = input[20];
-  step1[6] = input[12];
-  step1[7] = input[28];
-  step1[8] = input[2];
-  step1[9] = input[18];
-  step1[10] = input[10];
-  step1[11] = input[26];
-  step1[12] = input[6];
-  step1[13] = input[22];
-  step1[14] = input[14];
-  step1[15] = input[30];
-
-  temp1 = input[1] * rvp9_cospi64[31] - input[31] * rvp9_cospi64[1];
-  temp2 = input[1] * rvp9_cospi64[1] + input[31] * rvp9_cospi64[31];
-  step1[16] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[31] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[17] * rvp9_cospi64[15] - input[15] * rvp9_cospi64[17];
-  temp2 = input[17] * rvp9_cospi64[17] + input[15] * rvp9_cospi64[15];
-  step1[17] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[30] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[9] * rvp9_cospi64[23] - input[23] * rvp9_cospi64[9];
-  temp2 = input[9] * rvp9_cospi64[9] + input[23] * rvp9_cospi64[23];
-  step1[18] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[29] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[25] * rvp9_cospi64[7] - input[7] * rvp9_cospi64[25];
-  temp2 = input[25] * rvp9_cospi64[25] + input[7] * rvp9_cospi64[7];
-  step1[19] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[28] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[5] * rvp9_cospi64[27] - input[27] * rvp9_cospi64[5];
-  temp2 = input[5] * rvp9_cospi64[5] + input[27] * rvp9_cospi64[27];
-  step1[20] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[27] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[21] * rvp9_cospi64[11] - input[11] * rvp9_cospi64[21];
-  temp2 = input[21] * rvp9_cospi64[21] + input[11] * rvp9_cospi64[11];
-  step1[21] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[26] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[13] * rvp9_cospi64[19] - input[19] * rvp9_cospi64[13];
-  temp2 = input[13] * rvp9_cospi64[13] + input[19] * rvp9_cospi64[19];
-  step1[22] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[25] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = input[29] * rvp9_cospi64[3] - input[3] * rvp9_cospi64[29];
-  temp2 = input[29] * rvp9_cospi64[29] + input[3] * rvp9_cospi64[3];
-  step1[23] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[24] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-/* stage 2 */
-  step2[0] = step1[0];
-  step2[1] = step1[1];
-  step2[2] = step1[2];
-  step2[3] = step1[3];
-  step2[4] = step1[4];
-  step2[5] = step1[5];
-  step2[6] = step1[6];
-  step2[7] = step1[7];
-
-  temp1 = step1[8] * rvp9_cospi64[30] - step1[15] * rvp9_cospi64[2];
-  temp2 = step1[8] * rvp9_cospi64[2] + step1[15] * rvp9_cospi64[30];
-  step2[8] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[15] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[9] * rvp9_cospi64[14] - step1[14] * rvp9_cospi64[18];
-  temp2 = step1[9] * rvp9_cospi64[18] + step1[14] * rvp9_cospi64[14];
-  step2[9] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[14] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[10] * rvp9_cospi64[22] - step1[13] * rvp9_cospi64[10];
-  temp2 = step1[10] * rvp9_cospi64[10] + step1[13] * rvp9_cospi64[22];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  temp1 = step1[11] * rvp9_cospi64[6] - step1[12] * rvp9_cospi64[26];
-  temp2 = step1[11] * rvp9_cospi64[26] + step1[12] * rvp9_cospi64[6];
-  step2[11] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[12] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  step2[16] = RVP9_WRAP(step1[16] + step1[17]);
-  step2[17] = RVP9_WRAP(step1[16] - step1[17]);
-  step2[18] = RVP9_WRAP(-step1[18] + step1[19]);
-  step2[19] = RVP9_WRAP(step1[18] + step1[19]);
-  step2[20] = RVP9_WRAP(step1[20] + step1[21]);
-  step2[21] = RVP9_WRAP(step1[20] - step1[21]);
-  step2[22] = RVP9_WRAP(-step1[22] + step1[23]);
-  step2[23] = RVP9_WRAP(step1[22] + step1[23]);
-  step2[24] = RVP9_WRAP(step1[24] + step1[25]);
-  step2[25] = RVP9_WRAP(step1[24] - step1[25]);
-  step2[26] = RVP9_WRAP(-step1[26] + step1[27]);
-  step2[27] = RVP9_WRAP(step1[26] + step1[27]);
-  step2[28] = RVP9_WRAP(step1[28] + step1[29]);
-  step2[29] = RVP9_WRAP(step1[28] - step1[29]);
-  step2[30] = RVP9_WRAP(-step1[30] + step1[31]);
-  step2[31] = RVP9_WRAP(step1[30] + step1[31]);
-
-/* stage 3 */
-  step1[0] = step2[0];
-  step1[1] = step2[1];
-  step1[2] = step2[2];
-  step1[3] = step2[3];
-
-  temp1 = step2[4] * rvp9_cospi64[28] - step2[7] * rvp9_cospi64[4];
-  temp2 = step2[4] * rvp9_cospi64[4] + step2[7] * rvp9_cospi64[28];
-  step1[4] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[7] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = step2[5] * rvp9_cospi64[12] - step2[6] * rvp9_cospi64[20];
-  temp2 = step2[5] * rvp9_cospi64[20] + step2[6] * rvp9_cospi64[12];
-  step1[5] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[6] = RVP9_WRAP(rvp9_round_shift(temp2));
-
-  step1[8] = RVP9_WRAP(step2[8] + step2[9]);
-  step1[9] = RVP9_WRAP(step2[8] - step2[9]);
-  step1[10] = RVP9_WRAP(-step2[10] + step2[11]);
-  step1[11] = RVP9_WRAP(step2[10] + step2[11]);
-  step1[12] = RVP9_WRAP(step2[12] + step2[13]);
-  step1[13] = RVP9_WRAP(step2[12] - step2[13]);
-  step1[14] = RVP9_WRAP(-step2[14] + step2[15]);
-  step1[15] = RVP9_WRAP(step2[14] + step2[15]);
-
-  step1[16] = step2[16];
-  step1[31] = step2[31];
-  temp1 = -step2[17] * rvp9_cospi64[4] + step2[30] * rvp9_cospi64[28];
-  temp2 = step2[17] * rvp9_cospi64[28] + step2[30] * rvp9_cospi64[4];
-  step1[17] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[30] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step2[18] * rvp9_cospi64[28] - step2[29] * rvp9_cospi64[4];
-  temp2 = -step2[18] * rvp9_cospi64[4] + step2[29] * rvp9_cospi64[28];
-  step1[18] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[29] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[19] = step2[19];
-  step1[20] = step2[20];
-  temp1 = -step2[21] * rvp9_cospi64[20] + step2[26] * rvp9_cospi64[12];
-  temp2 = step2[21] * rvp9_cospi64[12] + step2[26] * rvp9_cospi64[20];
-  step1[21] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[26] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step2[22] * rvp9_cospi64[12] - step2[25] * rvp9_cospi64[20];
-  temp2 = -step2[22] * rvp9_cospi64[20] + step2[25] * rvp9_cospi64[12];
-  step1[22] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[25] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[23] = step2[23];
-  step1[24] = step2[24];
-  step1[27] = step2[27];
-  step1[28] = step2[28];
-
-/* stage 4 */
-  temp1 = (step1[0] + step1[1]) * rvp9_cospi64[16];
-  temp2 = (step1[0] - step1[1]) * rvp9_cospi64[16];
-  step2[0] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[1] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = step1[2] * rvp9_cospi64[24] - step1[3] * rvp9_cospi64[8];
-  temp2 = step1[2] * rvp9_cospi64[8] + step1[3] * rvp9_cospi64[24];
-  step2[2] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[3] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[4] = RVP9_WRAP(step1[4] + step1[5]);
-  step2[5] = RVP9_WRAP(step1[4] - step1[5]);
-  step2[6] = RVP9_WRAP(-step1[6] + step1[7]);
-  step2[7] = RVP9_WRAP(step1[6] + step1[7]);
-
-  step2[8] = step1[8];
-  step2[15] = step1[15];
-  temp1 = -step1[9] * rvp9_cospi64[8] + step1[14] * rvp9_cospi64[24];
-  temp2 = step1[9] * rvp9_cospi64[24] + step1[14] * rvp9_cospi64[8];
-  step2[9] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[14] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step1[10] * rvp9_cospi64[24] - step1[13] * rvp9_cospi64[8];
-  temp2 = -step1[10] * rvp9_cospi64[8] + step1[13] * rvp9_cospi64[24];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[11] = step1[11];
-  step2[12] = step1[12];
-
-  step2[16] = RVP9_WRAP(step1[16] + step1[19]);
-  step2[17] = RVP9_WRAP(step1[17] + step1[18]);
-  step2[18] = RVP9_WRAP(step1[17] - step1[18]);
-  step2[19] = RVP9_WRAP(step1[16] - step1[19]);
-  step2[20] = RVP9_WRAP(-step1[20] + step1[23]);
-  step2[21] = RVP9_WRAP(-step1[21] + step1[22]);
-  step2[22] = RVP9_WRAP(step1[21] + step1[22]);
-  step2[23] = RVP9_WRAP(step1[20] + step1[23]);
-
-  step2[24] = RVP9_WRAP(step1[24] + step1[27]);
-  step2[25] = RVP9_WRAP(step1[25] + step1[26]);
-  step2[26] = RVP9_WRAP(step1[25] - step1[26]);
-  step2[27] = RVP9_WRAP(step1[24] - step1[27]);
-  step2[28] = RVP9_WRAP(-step1[28] + step1[31]);
-  step2[29] = RVP9_WRAP(-step1[29] + step1[30]);
-  step2[30] = RVP9_WRAP(step1[29] + step1[30]);
-  step2[31] = RVP9_WRAP(step1[28] + step1[31]);
-
-/* stage 5 */
-  step1[0] = RVP9_WRAP(step2[0] + step2[3]);
-  step1[1] = RVP9_WRAP(step2[1] + step2[2]);
-  step1[2] = RVP9_WRAP(step2[1] - step2[2]);
-  step1[3] = RVP9_WRAP(step2[0] - step2[3]);
-  step1[4] = step2[4];
-  temp1 = (step2[6] - step2[5]) * rvp9_cospi64[16];
-  temp2 = (step2[5] + step2[6]) * rvp9_cospi64[16];
-  step1[5] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[6] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[7] = step2[7];
-
-  step1[8] = RVP9_WRAP(step2[8] + step2[11]);
-  step1[9] = RVP9_WRAP(step2[9] + step2[10]);
-  step1[10] = RVP9_WRAP(step2[9] - step2[10]);
-  step1[11] = RVP9_WRAP(step2[8] - step2[11]);
-  step1[12] = RVP9_WRAP(-step2[12] + step2[15]);
-  step1[13] = RVP9_WRAP(-step2[13] + step2[14]);
-  step1[14] = RVP9_WRAP(step2[13] + step2[14]);
-  step1[15] = RVP9_WRAP(step2[12] + step2[15]);
-
-  step1[16] = step2[16];
-  step1[17] = step2[17];
-  temp1 = -step2[18] * rvp9_cospi64[8] + step2[29] * rvp9_cospi64[24];
-  temp2 = step2[18] * rvp9_cospi64[24] + step2[29] * rvp9_cospi64[8];
-  step1[18] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[29] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step2[19] * rvp9_cospi64[8] + step2[28] * rvp9_cospi64[24];
-  temp2 = step2[19] * rvp9_cospi64[24] + step2[28] * rvp9_cospi64[8];
-  step1[19] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[28] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step2[20] * rvp9_cospi64[24] - step2[27] * rvp9_cospi64[8];
-  temp2 = -step2[20] * rvp9_cospi64[8] + step2[27] * rvp9_cospi64[24];
-  step1[20] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[27] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = -step2[21] * rvp9_cospi64[24] - step2[26] * rvp9_cospi64[8];
-  temp2 = -step2[21] * rvp9_cospi64[8] + step2[26] * rvp9_cospi64[24];
-  step1[21] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[26] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[22] = step2[22];
-  step1[23] = step2[23];
-  step1[24] = step2[24];
-  step1[25] = step2[25];
-  step1[30] = step2[30];
-  step1[31] = step2[31];
-
-/* stage 6 */
-  step2[0] = RVP9_WRAP(step1[0] + step1[7]);
-  step2[1] = RVP9_WRAP(step1[1] + step1[6]);
-  step2[2] = RVP9_WRAP(step1[2] + step1[5]);
-  step2[3] = RVP9_WRAP(step1[3] + step1[4]);
-  step2[4] = RVP9_WRAP(step1[3] - step1[4]);
-  step2[5] = RVP9_WRAP(step1[2] - step1[5]);
-  step2[6] = RVP9_WRAP(step1[1] - step1[6]);
-  step2[7] = RVP9_WRAP(step1[0] - step1[7]);
-  step2[8] = step1[8];
-  step2[9] = step1[9];
-  temp1 = (-step1[10] + step1[13]) * rvp9_cospi64[16];
-  temp2 = (step1[10] + step1[13]) * rvp9_cospi64[16];
-  step2[10] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[13] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = (-step1[11] + step1[12]) * rvp9_cospi64[16];
-  temp2 = (step1[11] + step1[12]) * rvp9_cospi64[16];
-  step2[11] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step2[12] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step2[14] = step1[14];
-  step2[15] = step1[15];
-
-  step2[16] = RVP9_WRAP(step1[16] + step1[23]);
-  step2[17] = RVP9_WRAP(step1[17] + step1[22]);
-  step2[18] = RVP9_WRAP(step1[18] + step1[21]);
-  step2[19] = RVP9_WRAP(step1[19] + step1[20]);
-  step2[20] = RVP9_WRAP(step1[19] - step1[20]);
-  step2[21] = RVP9_WRAP(step1[18] - step1[21]);
-  step2[22] = RVP9_WRAP(step1[17] - step1[22]);
-  step2[23] = RVP9_WRAP(step1[16] - step1[23]);
-
-  step2[24] = RVP9_WRAP(-step1[24] + step1[31]);
-  step2[25] = RVP9_WRAP(-step1[25] + step1[30]);
-  step2[26] = RVP9_WRAP(-step1[26] + step1[29]);
-  step2[27] = RVP9_WRAP(-step1[27] + step1[28]);
-  step2[28] = RVP9_WRAP(step1[27] + step1[28]);
-  step2[29] = RVP9_WRAP(step1[26] + step1[29]);
-  step2[30] = RVP9_WRAP(step1[25] + step1[30]);
-  step2[31] = RVP9_WRAP(step1[24] + step1[31]);
-
-/* stage 7 */
-  step1[0] = RVP9_WRAP(step2[0] + step2[15]);
-  step1[1] = RVP9_WRAP(step2[1] + step2[14]);
-  step1[2] = RVP9_WRAP(step2[2] + step2[13]);
-  step1[3] = RVP9_WRAP(step2[3] + step2[12]);
-  step1[4] = RVP9_WRAP(step2[4] + step2[11]);
-  step1[5] = RVP9_WRAP(step2[5] + step2[10]);
-  step1[6] = RVP9_WRAP(step2[6] + step2[9]);
-  step1[7] = RVP9_WRAP(step2[7] + step2[8]);
-  step1[8] = RVP9_WRAP(step2[7] - step2[8]);
-  step1[9] = RVP9_WRAP(step2[6] - step2[9]);
-  step1[10] = RVP9_WRAP(step2[5] - step2[10]);
-  step1[11] = RVP9_WRAP(step2[4] - step2[11]);
-  step1[12] = RVP9_WRAP(step2[3] - step2[12]);
-  step1[13] = RVP9_WRAP(step2[2] - step2[13]);
-  step1[14] = RVP9_WRAP(step2[1] - step2[14]);
-  step1[15] = RVP9_WRAP(step2[0] - step2[15]);
-
-  step1[16] = step2[16];
-  step1[17] = step2[17];
-  step1[18] = step2[18];
-  step1[19] = step2[19];
-  temp1 = (-step2[20] + step2[27]) * rvp9_cospi64[16];
-  temp2 = (step2[20] + step2[27]) * rvp9_cospi64[16];
-  step1[20] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[27] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = (-step2[21] + step2[26]) * rvp9_cospi64[16];
-  temp2 = (step2[21] + step2[26]) * rvp9_cospi64[16];
-  step1[21] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[26] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = (-step2[22] + step2[25]) * rvp9_cospi64[16];
-  temp2 = (step2[22] + step2[25]) * rvp9_cospi64[16];
-  step1[22] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[25] = RVP9_WRAP(rvp9_round_shift(temp2));
-  temp1 = (-step2[23] + step2[24]) * rvp9_cospi64[16];
-  temp2 = (step2[23] + step2[24]) * rvp9_cospi64[16];
-  step1[23] = RVP9_WRAP(rvp9_round_shift(temp1));
-  step1[24] = RVP9_WRAP(rvp9_round_shift(temp2));
-  step1[28] = step2[28];
-  step1[29] = step2[29];
-  step1[30] = step2[30];
-  step1[31] = step2[31];
-
-/* final stage */
-  output[0] = RVP9_WRAP(step1[0] + step1[31]);
-  output[1] = RVP9_WRAP(step1[1] + step1[30]);
-  output[2] = RVP9_WRAP(step1[2] + step1[29]);
-  output[3] = RVP9_WRAP(step1[3] + step1[28]);
-  output[4] = RVP9_WRAP(step1[4] + step1[27]);
-  output[5] = RVP9_WRAP(step1[5] + step1[26]);
-  output[6] = RVP9_WRAP(step1[6] + step1[25]);
-  output[7] = RVP9_WRAP(step1[7] + step1[24]);
-  output[8] = RVP9_WRAP(step1[8] + step1[23]);
-  output[9] = RVP9_WRAP(step1[9] + step1[22]);
-  output[10] = RVP9_WRAP(step1[10] + step1[21]);
-  output[11] = RVP9_WRAP(step1[11] + step1[20]);
-  output[12] = RVP9_WRAP(step1[12] + step1[19]);
-  output[13] = RVP9_WRAP(step1[13] + step1[18]);
-  output[14] = RVP9_WRAP(step1[14] + step1[17]);
-  output[15] = RVP9_WRAP(step1[15] + step1[16]);
-  output[16] = RVP9_WRAP(step1[15] - step1[16]);
-  output[17] = RVP9_WRAP(step1[14] - step1[17]);
-  output[18] = RVP9_WRAP(step1[13] - step1[18]);
-  output[19] = RVP9_WRAP(step1[12] - step1[19]);
-  output[20] = RVP9_WRAP(step1[11] - step1[20]);
-  output[21] = RVP9_WRAP(step1[10] - step1[21]);
-  output[22] = RVP9_WRAP(step1[9] - step1[22]);
-  output[23] = RVP9_WRAP(step1[8] - step1[23]);
-  output[24] = RVP9_WRAP(step1[7] - step1[24]);
-  output[25] = RVP9_WRAP(step1[6] - step1[25]);
-  output[26] = RVP9_WRAP(step1[5] - step1[26]);
-  output[27] = RVP9_WRAP(step1[4] - step1[27]);
-  output[28] = RVP9_WRAP(step1[3] - step1[28]);
-  output[29] = RVP9_WRAP(step1[2] - step1[29]);
-  output[30] = RVP9_WRAP(step1[1] - step1[30]);
-  output[31] = RVP9_WRAP(step1[0] - step1[31]);
 }
 
 
@@ -1283,54 +399,129 @@ static void rvp9_d153_predictor_4x4(RVP9_PIXEL *dst, int stride,
 }
 #undef DST
 
-/* ==================================================================== */
-/* IHT wrappers: row pass, column pass, shift + add to destination.     */
-/* Ported from vpx_dsp inv_txfm.c vpx_iht/idct *_add functions.         */
-/* tx_type: 0=DCT_DCT 1=ADST_DCT 2=DCT_ADST 3=ADST_ADST                 */
-/* ==================================================================== */
-#if !RVP9_RECON_HBD  /* rvp9_tran is shared; typedef once */
-typedef void (*rvp9_tx1d)(const rvp9_tran *, rvp9_tran *);
-#endif
-
-static INLINE int rvp9_rp2(int v, int n)   /* ROUND_POWER_OF_TWO */
+/* @res, in rows of @width, onto the @n by @n block at @dst */
+static void rvp9_add_residual(const int16_t *res, int width,
+      RVP9_PIXEL *dst, int stride, int n)
 {
-   return (v + (1 << (n - 1))) >> n;
+   int x, y;
+   for (y = 0; y < n; y++, res += width, dst += stride)
+   {
+#if defined(RVP9_TX_SSE2)
+      const __m128i zero = _mm_setzero_si128();
+      if (n == 4)
+      {
+         __m128i v = _mm_loadl_epi64((const __m128i*)res);
+#if RVP9_RECON_HBD
+         v = _mm_adds_epi16(v, _mm_loadl_epi64((const __m128i*)dst));
+         v = _mm_max_epi16(_mm_min_epi16(v, _mm_set1_epi16(RVP9_PXMAX)), zero);
+         _mm_storel_epi64((__m128i*)dst, v);
+#else
+         int32_t px;
+         memcpy(&px, dst, 4);
+         v  = _mm_adds_epi16(v, _mm_unpacklo_epi8(_mm_cvtsi32_si128(px), zero));
+         px = _mm_cvtsi128_si32(_mm_packus_epi16(v, v));
+         memcpy(dst, &px, 4);
+#endif
+         continue;
+      }
+      for (x = 0; x < n; x += 8)
+      {
+         __m128i v = _mm_loadu_si128((const __m128i*)(res + x));
+#if RVP9_RECON_HBD
+         v = _mm_adds_epi16(v, _mm_loadu_si128((const __m128i*)(dst + x)));
+         v = _mm_max_epi16(_mm_min_epi16(v, _mm_set1_epi16(RVP9_PXMAX)), zero);
+         _mm_storeu_si128((__m128i*)(dst + x), v);
+#else
+         v = _mm_adds_epi16(v, _mm_unpacklo_epi8(
+                  _mm_loadl_epi64((const __m128i*)(dst + x)), zero));
+         _mm_storel_epi64((__m128i*)(dst + x), _mm_packus_epi16(v, v));
+#endif
+      }
+#elif defined(RVP9_TX_NEON)
+      if (n == 4)
+      {
+         int16x4_t v = vld1_s16(res);
+#if RVP9_RECON_HBD
+         v = vqadd_s16(v, vreinterpret_s16_u16(vld1_u16(dst)));
+         v = vmax_s16(vmin_s16(v, vdup_n_s16(RVP9_PXMAX)), vdup_n_s16(0));
+         vst1_u16(dst, vreinterpret_u16_s16(v));
+#else
+         uint8_t px[8];
+         memcpy(px, dst, 4);
+         memcpy(px + 4, dst, 4);
+         vst1_u8(px, vqmovun_s16(vqaddq_s16(vcombine_s16(v, v),
+                        vreinterpretq_s16_u16(vmovl_u8(vld1_u8(px))))));
+         memcpy(dst, px, 4);
+#endif
+         continue;
+      }
+      for (x = 0; x < n; x += 8)
+      {
+         int16x8_t v = vld1q_s16(res + x);
+#if RVP9_RECON_HBD
+         v = vqaddq_s16(v, vreinterpretq_s16_u16(vld1q_u16(dst + x)));
+         v = vmaxq_s16(vminq_s16(v, vdupq_n_s16(RVP9_PXMAX)), vdupq_n_s16(0));
+         vst1q_u16(dst + x, vreinterpretq_u16_s16(v));
+#else
+         vst1_u8(dst + x, vqmovun_s16(vqaddq_s16(v,
+                        vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dst + x))))));
+#endif
+      }
+#else
+      for (x = 0; x < n; x++)
+         dst[x] = rvp9_clip8(dst[x] + res[x]);
+#endif
+   }
 }
 
-static void rvp9_iht_add(rvp9_dec *d, const rvp9_tran *input,
-      RVP9_PIXEL *dst, int stride, int tx_size, int tx_type, int eob)
+/* Add the inverse transform of d->dqcoeff to the block at @dst, and
+ * clear it for the next one.
+ * @tx_type: 0 = DCT both ways, 1 = ADST down, 2 = ADST across, 3 = ADST */
+static void rvp9_iht_add(rvp9_dec *d, RVP9_PIXEL *dst, int stride,
+      int tx_size, int tx_type)
 {
-   static const rvp9_tx1d row1d[4][4] = {
-      { rvp9_idct4, rvp9_idct4, rvp9_iadst4, rvp9_iadst4 },
-      { rvp9_idct8, rvp9_idct8, rvp9_iadst8, rvp9_iadst8 },
-      { rvp9_idct16, rvp9_idct16, rvp9_iadst16, rvp9_iadst16 },
-      { rvp9_idct32, rvp9_idct32, rvp9_idct32, rvp9_idct32 }
-   };
-   static const rvp9_tx1d col1d[4][4] = {
-      { rvp9_idct4, rvp9_iadst4, rvp9_idct4, rvp9_iadst4 },
-      { rvp9_idct8, rvp9_iadst8, rvp9_idct8, rvp9_iadst8 },
-      { rvp9_idct16, rvp9_iadst16, rvp9_idct16, rvp9_iadst16 },
-      { rvp9_idct32, rvp9_idct32, rvp9_idct32, rvp9_idct32 }
-   };
-   /* 4 KiB at 32x32: held in rvp9_dec, not on the stack. */
-   rvp9_tran *out = d->iht_scratch;
-   rvp9_tran tmpi[32], tmpo[32];
-   int n = 4 << tx_size;
-   int shift = (tx_size == 0) ? 4 : (tx_size == 1) ? 5 : 6;
-   int i, j;
-   (void)eob;
-   /* rows */
-   for (i = 0; i < n; i++)
-      row1d[tx_size][tx_type](input + i * n, out + i * n);
-   /* columns */
-   for (i = 0; i < n; i++)
+   const int n  = 4 << tx_size;
+   int rows     = 1, cols = 1;
+   int16_t *res = (int16_t*)d->iht_scratch;
+   size_t used;
+
+   while (rows * n <= (int)d->coef_seen)
+      rows <<= 1;
+   while (cols <= (int)(d->coef_seen & (n - 1)))
+      cols <<= 1;
+   used = (size_t)rows * n * sizeof(*d->dqcoeff);
+
+   if (!d->coef_seen && !tx_type)
    {
-      for (j = 0; j < n; j++) tmpi[j] = out[j * n + i];
-      col1d[tx_size][tx_type](tmpi, tmpo);
-      for (j = 0; j < n; j++)
-         dst[j * stride + i] =
-            rvp9_clip8(dst[j * stride + i] + rvp9_rp2(tmpo[j], shift));
+      /* one value all over */
+      const int shift = tx_size > 1 ? 6 : 4 + tx_size;
+      int x, y, v     = rvp9_idct_dc(d->dqcoeff[0], RVP9_RECON_HBD);
+      v               = (v + (1 << (shift - 1))) >> shift;
+      v               = rvp9_clamp(v, -32768, 32767);
+      for (y = 0; y < (n < 8 ? 1 : n); y++)
+         for (x = 0; x < (n < 8 ? 8 : n); x++)
+            res[x] = (int16_t)v;
+      rvp9_add_residual(res, 0, dst, stride, n);
+      d->dqcoeff[0]   = 0;
+      return;
    }
+#if RVP9_RECON_HBD
+   if (d->coef_sum > RVP9_TX_16BIT_SUM)
+   {
+      /* the rows' sums take all of the scratch; the residual goes where
+       * the coefficients no longer are needed */
+      res = (int16_t*)d->dqcoeff;
+      rvp9_inverse_w32(d->dqcoeff, tx_size, tx_type, rows, cols,
+            d->iht_scratch, res);
+      if (used < (size_t)n * (n < 8 ? 8 : n) * sizeof(*res))
+         used = (size_t)n * (n < 8 ? 8 : n) * sizeof(*res);
+   }
+   else
+#endif
+      rvp9_inverse_w16(d->dqcoeff, tx_size, tx_type, rows, cols,
+            (int16_t*)d->iht_scratch + 32 * 32, res);
+   rvp9_add_residual(res, n < 8 ? 8 : n, dst, stride, n);
+   memset(d->dqcoeff, 0, used);
 }
 
 /* Lossless 4x4 inverse Walsh-Hadamard (vpx iwht4x4_16_add). */
@@ -1735,8 +926,8 @@ static int rvp9_get_mode_context(const rvp9_dec *d, const int8_t (*search)[2],
       const int8_t *pos = search[i];
       if (rvp9_is_inside(d, mi_col, mi_row, pos))
       {
-         const rvp9_mi *cand = d->mi +
-            (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1]);
+         const rvp9_mi *cand = d->mi_grid[
+            (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1])];
          counter += mode_2_counter[cand->mode];
       }
    }
@@ -1958,17 +1149,25 @@ static int rvp9_read_inter_block_mode(rvp9_dec *d, rvp9_mi *mi,
 static void rvp9_decode_block(rvp9_dec *d, int mi_row, int mi_col,
       int bsize, int bwl, int bhl)
 {
-   rvp9_mi *mi = d->mi + mi_row * d->mi_cols + mi_col;
-   const rvp9_mi *above = mi_row > 0 ? mi - d->mi_cols : NULL;
+   rvp9_mi **cell = d->mi_grid + mi_row * d->mi_cols + mi_col;
+   rvp9_mi *mi    = d->mi      + mi_row * d->mi_cols + mi_col;
+   const rvp9_mi *above = mi_row > 0 ? cell[-d->mi_cols] : NULL;
    /* The left neighbour never crosses a vertical tile edge (libvpx
     * set_mi_row_col: left_mi is gated on tile->mi_col_start); the above
     * neighbour is frame-based even with tile rows. */
-   const rvp9_mi *left  = mi_col > d->tile_col_start ? mi - 1 : NULL;
+   const rvp9_mi *left  = mi_col > d->tile_col_start ? cell[-1] : NULL;
    int bw = 1 << rvp9_mi_w_l2[bsize];
    int bh = 1 << rvp9_mi_h_l2[bsize];
    int x_mis = bw < d->mi_cols - mi_col ? bw : d->mi_cols - mi_col;
    int y_mis = bh < d->mi_rows - mi_row ? bh : d->mi_rows - mi_row;
    int i, j, plane;
+
+   /* One record for the block, and every cell it covers leads to it:
+    * each cell of the frame is in exactly one block, so the grid needs
+    * no clearing between frames. */
+   for (j = 0; j < y_mis; j++)
+      for (i = 0; i < x_mis; i++)
+         cell[j * d->mi_cols + i] = mi;
 
    if (bsize >= 3 && ((d->hd.subsampling_x && !d->hd.subsampling_y
                && rvp9_mi_h_l2[bsize] > rvp9_mi_w_l2[bsize])
@@ -2201,11 +1400,8 @@ static void rvp9_decode_block(rvp9_dec *d, int mi_row, int mi_col,
       rvp9_kf_uv_mode_prob + mi->mode * 9);
 
 modes_done:
-   /* Replicate mi into the covered grid (context for later blocks),
-    * and store the block's references and MVs for the next frame's
-    * prediction in the same pass: they are final here, and every cell
-    * of the frame is covered by exactly one block, so the grid needs no
-    * clearing each frame and no second pass over it at the end. */
+   /* Store the block's references and MVs for the next frame's
+    * prediction: they are final here. */
    {
       rvp9_mv_ref  mr;
       rvp9_mv_ref *cm = d->cur_mvs + mi_row * d->mi_cols + mi_col;
@@ -2215,11 +1411,7 @@ modes_done:
       mr.mv[1]        = mi->mv[1];
       for (j = 0; j < y_mis; j++)
          for (i = 0; i < x_mis; i++)
-         {
-            if (i || j)
-               mi[j * d->mi_cols + i] = *mi;
             cm[j * d->mi_cols + i] = mr;
-         }
    }
 
    /* --- inter blocks: motion compensation over whole block first --- */
@@ -2351,9 +1543,8 @@ modes_done:
                for (k = 0; k < blocks; k++) if (a[k]) { ctx = 1; break; }
                for (k = 0; k < blocks; k++) if (l[k]) { ctx++; break; }
 
-               memset(d->dqcoeff, 0, sizeof(rvp9_tran) << (4 + 2 * tx_size));
                eob = rvp9_decode_coefs(d, plane ? 1 : 0,
-                  rvp9_is_inter(mi), d->dqcoeff,
+                  rvp9_is_inter(mi),
                   tx_size, dq, ctx, scan, nb, &d->r);
 
                for (k = 0; k < blocks; k++)
@@ -2364,10 +1555,12 @@ modes_done:
                if (eob > 0)
                {
                   if (d->hd.lossless)
+                  {
                      rvp9_iwht4x4_add(d->dqcoeff, dst, stride);
+                     memset(d->dqcoeff, 0, 16 * sizeof(*d->dqcoeff));
+                  }
                   else
-                     rvp9_iht_add(d, d->dqcoeff, dst, stride, tx_size,
-                        tx_type, eob);
+                     rvp9_iht_add(d, dst, stride, tx_size, tx_type);
                }
             }
             else
@@ -2481,6 +1674,7 @@ static int rvp9_decode_tile_cols(rvp9_dec *d, const uint8_t *tp,
    int tile_rows      = 1 << hd->log2_tile_rows;
    int tr, tc, sb_row, sb_col;
 
+   memset(d->dqcoeff, 0, sizeof(d->dqcoeff));
    for (tr = 0; tr < tile_rows; tr++)
    {
       int row_start = rvp9_tile_offset(tr,     d->mi_rows, hd->log2_tile_rows);
@@ -2580,7 +1774,9 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
          || d->alloc_sx != hd->subsampling_x || d->alloc_sy != hd->subsampling_y)
    {
       int first = !d->buf_y;
+      d->alloc_mi_cols = 0;            /* until all of them are there */
       free(d->mi);        d->mi = NULL;
+      free(d->mi_grid);   d->mi_grid = NULL;
       free(d->prev_mvs);  d->prev_mvs = NULL;
       free(d->cur_mvs);   d->cur_mvs = NULL;
       free(d->above_seg); d->above_seg = NULL;
@@ -2590,6 +1786,8 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       { free(d->above_ctx[i]); d->above_ctx[i] = NULL; }
       d->mi = (rvp9_mi*)calloc((size_t)d->mi_cols * d->mi_rows,
          sizeof(rvp9_mi));
+      d->mi_grid = (rvp9_mi**)malloc((size_t)d->mi_cols * d->mi_rows
+         * sizeof(*d->mi_grid));
       d->prev_mvs = (rvp9_mv_ref*)calloc((size_t)d->mi_cols * d->mi_rows,
          sizeof(rvp9_mv_ref));
       d->cur_mvs = (rvp9_mv_ref*)calloc((size_t)d->mi_cols * d->mi_rows,
@@ -2602,10 +1800,12 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       d->seg_map_prev = (uint8_t*)calloc((size_t)d->mi_cols * d->mi_rows, 1);
       for (i = 0; i < 3; i++)
          d->above_ctx[i] = (uint8_t*)calloc(d->mi_cols * 2 + 16, 1);
-      if (!d->mi || !d->prev_mvs || !d->cur_mvs || !d->above_seg ||
+      if (!d->mi || !d->mi_grid || !d->prev_mvs || !d->cur_mvs || !d->above_seg ||
           !d->seg_map || !d->seg_map_prev ||
           !d->above_ctx[0] || !d->above_ctx[1] || !d->above_ctx[2])
          return -7;
+      for (i = 0; i < d->mi_cols * d->mi_rows; i++)
+         d->mi_grid[i] = &d->mi[i];
       if (first)
       {
          for (i = 0; i < 8; i++) d->ref_frame_map[i] = -1;
@@ -2801,7 +2001,7 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
    memset(d->above_seg, 0, d->mi_cols + 8);
    for (i = 0; i < 3; i++)
       memset(d->above_ctx[i], 0, d->mi_cols * 2 + 16);
-   /* d->mi is not cleared: every block writes its whole footprint
+   /* d->mi_grid is not cleared: every block writes its whole footprint
     * before anything later reads it (rvp9_decode_block), and the
     * neighbours a block reads were decoded earlier in this frame. */
 
@@ -2856,7 +2056,7 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
             jobs[w].group     = w ? &group : NULL;
             col              += n;
             if (w)
-               memcpy(&shadow[w - 1], d, sizeof(*d));
+               memcpy(&shadow[w - 1], d, offsetof(rvp9_dec, dqcoeff));
          }
          for (w = 1; w < workers; w++)
             if (!tpool_add_work((tpool_t*)d->tile_pool, rvp9_tile_job_run,
@@ -4971,170 +4171,92 @@ static void rvp9_lpf_vertical_16(RVP9_PIXEL *s, int pitch, const uint8_t *blimit
 #define RVP9_FILTER_BITS  7
 #define RVP9_INTERP_EXTEND 4
 
-#if RVP9_RECON_HBD && defined(RVP9_SSE2)
+#if RVP9_RECON_HBD && defined(RVP9_TX_SSE2)
 /* ---- 10/12-bit SSE2 8-tap convolve (unscaled, step_q4 == 16) ----
- * Width-major: 8 adjacent output columns per iteration.  For each of
- * the 8 taps a single contiguous 8-wide row load is multiplied by the
- * broadcast tap and accumulated (mullo/mulhi -> unpack to int32), so
- * there are no per-pixel gathers and no horizontal reductions - the
- * source of the ~2x win over the scalar loop.  +64, arithmetic >>7,
- * then clamp to [0, RVP9_PXMAX].  Columns past the last multiple of 8
- * fall to the scalar tail.  Bit-exact with the scalar path. */
-static void rvp9_convolve_hbd_row8(const RVP9_PIXEL *s, int step,
-      const int16_t *f, RVP9_PIXEL *dst, int avg)
+ * Eight columns at a time, or four: the samples @step apart that two
+ * taps go with, interleaved, take one multiply-add. */
+#define RVP9_CONVOLVE_HBD 1
+static INLINE void rvp9_convolve_hbd_row(const RVP9_PIXEL *s, int step,
+      const int16_t *f, RVP9_PIXEL *dst, int avg, int n)
 {
-   __m128i acc_lo = _mm_set1_epi32(64);
-   __m128i acc_hi = _mm_set1_epi32(64);
+   __m128i lo = _mm_set1_epi32(64), hi = lo;
+   int k;
+   for (k = 0; k < RVP9_SUBPEL_TAPS; k += 2)
+   {
+      const __m128i taps = _mm_set1_epi32((int)(
+               ((uint32_t)(uint16_t)f[k + 1] << 16) | (uint16_t)f[k]));
+      const __m128i *p0  = (const __m128i*)(s + k * step);
+      const __m128i *p1  = (const __m128i*)(s + (k + 1) * step);
+      const __m128i a    = n == 8 ? _mm_loadu_si128(p0) : _mm_loadl_epi64(p0);
+      const __m128i b    = n == 8 ? _mm_loadu_si128(p1) : _mm_loadl_epi64(p1);
+      lo = _mm_add_epi32(lo, _mm_madd_epi16(_mm_unpacklo_epi16(a, b), taps));
+      if (n == 8)
+         hi = _mm_add_epi32(hi, _mm_madd_epi16(_mm_unpackhi_epi16(a, b), taps));
+   }
+   lo = _mm_packs_epi32(_mm_srai_epi32(lo, 7), _mm_srai_epi32(hi, 7));
+   lo = _mm_min_epi16(_mm_max_epi16(lo, _mm_setzero_si128()),
+         _mm_set1_epi16(RVP9_PXMAX));
+   if (n == 8)
+   {
+      if (avg)
+         lo = _mm_avg_epu16(lo, _mm_loadu_si128((const __m128i*)dst));
+      _mm_storeu_si128((__m128i*)dst, lo);
+   }
+   else
+   {
+      if (avg)
+         lo = _mm_avg_epu16(lo, _mm_loadl_epi64((const __m128i*)dst));
+      _mm_storel_epi64((__m128i*)dst, lo);
+   }
+}
+#elif RVP9_RECON_HBD && defined(RVP9_TX_NEON)
+/* ---- 10/12-bit NEON 8-tap convolve (unscaled, step_q4 == 16) ---- */
+#define RVP9_CONVOLVE_HBD 1
+static INLINE void rvp9_convolve_hbd_row(const RVP9_PIXEL *s, int step,
+      const int16_t *f, RVP9_PIXEL *dst, int avg, int n)
+{
+   const uint16x8_t top = vdupq_n_u16((uint16_t)RVP9_PXMAX);
+   int32x4_t lo = vdupq_n_s32(0), hi = lo;
    int k;
    for (k = 0; k < RVP9_SUBPEL_TAPS; k++)
    {
-      __m128i row = _mm_loadu_si128((const __m128i*)(s + k * step));
-      __m128i tap = _mm_set1_epi16(f[k]);
-      __m128i lo  = _mm_mullo_epi16(row, tap);
-      __m128i hi  = _mm_mulhi_epi16(row, tap);   /* signed: taps signed */
-      acc_lo = _mm_add_epi32(acc_lo, _mm_unpacklo_epi16(lo, hi));
-      acc_hi = _mm_add_epi32(acc_hi, _mm_unpackhi_epi16(lo, hi));
+      const uint16_t *p = s + k * step;
+      lo    = vmlal_n_s16(lo, vreinterpret_s16_u16(vld1_u16(p)), f[k]);
+      if (n == 8)
+         hi = vmlal_n_s16(hi, vreinterpret_s16_u16(vld1_u16(p + 4)), f[k]);
    }
-   acc_lo = _mm_srai_epi32(acc_lo, 7);
-   acc_hi = _mm_srai_epi32(acc_hi, 7);
    {
-      uint32_t t[8]; int q;
-      _mm_storeu_si128((__m128i*)t,     acc_lo);
-      _mm_storeu_si128((__m128i*)(t+4), acc_hi);
-      for (q = 0; q < 8; q++)
-      {
-         int r = (int)t[q];
-         if (r < 0) r = 0; else if (r > RVP9_PXMAX) r = RVP9_PXMAX;
-         if (avg) dst[q] = (RVP9_PIXEL)((dst[q] + r + 1) >> 1);
-         else     dst[q] = (RVP9_PIXEL)r;
-      }
+      uint16x8_t v = vminq_u16(vcombine_u16(vqrshrun_n_s32(lo, 7),
+               vqrshrun_n_s32(hi, 7)), top);
+      if (n == 8)
+         vst1q_u16(dst, avg ? vrhaddq_u16(v, vld1q_u16(dst)) : v);
+      else
+         vst1_u16(dst, avg ? vrhadd_u16(vget_low_u16(v), vld1_u16(dst))
+               : vget_low_u16(v));
    }
 }
+#endif
 
-static void rvp9_convolve_horiz_hbd_sse2(const RVP9_PIXEL *src,
-      int src_stride, RVP9_PIXEL *dst, int dst_stride,
-      const int16_t *f, int w, int h, int avg)
+#ifdef RVP9_CONVOLVE_HBD
+/* @step is between the samples of a tap and the next: 1 across, or the
+ * stride down. Blocks are four wide or a multiple of eight. */
+static void rvp9_convolve_hbd(const RVP9_PIXEL *src, int src_stride,
+      RVP9_PIXEL *dst, int dst_stride, int step, const int16_t *f,
+      int w, int h, int avg)
 {
-   int x, y, k;
-   for (y = 0; y < h; y++)
+   int x, y;
+   for (y = 0; y < h; y++, src += src_stride, dst += dst_stride)
    {
-      for (x = 0; x + 8 <= w; x += 8)
-         rvp9_convolve_hbd_row8(src + x, 1, f, dst + x, avg);
-      for (; x < w; x++)
-      {
-         const RVP9_PIXEL *s = src + x; int sum = 0;
-         for (k = 0; k < RVP9_SUBPEL_TAPS; k++) sum += s[k] * f[k];
-         { int r = (sum + 64) >> 7;
-           if (r < 0) r = 0; else if (r > RVP9_PXMAX) r = RVP9_PXMAX;
-           if (avg) dst[x] = (RVP9_PIXEL)((dst[x] + r + 1) >> 1);
-           else     dst[x] = (RVP9_PIXEL)r; }
-      }
-      src += src_stride; dst += dst_stride;
+      if (w == 4)
+         rvp9_convolve_hbd_row(src, step, f, dst, avg, 4);
+      else
+         for (x = 0; x < w; x += 8)
+            rvp9_convolve_hbd_row(src + x, step, f, dst + x, avg, 8);
    }
 }
-
-static void rvp9_convolve_vert_hbd_sse2(const RVP9_PIXEL *src,
-      int src_stride, RVP9_PIXEL *dst, int dst_stride,
-      const int16_t *f, int w, int h, int avg)
-{
-   int x, y, k;
-   for (y = 0; y < h; y++)
-   {
-      const RVP9_PIXEL *s = src;
-      for (x = 0; x + 8 <= w; x += 8)
-         rvp9_convolve_hbd_row8(s + x, src_stride, f, dst + x, avg);
-      for (; x < w; x++)
-      {
-         const RVP9_PIXEL *sc = s + x; int sum = 0;
-         for (k = 0; k < RVP9_SUBPEL_TAPS; k++) sum += sc[k * src_stride] * f[k];
-         { int r = (sum + 64) >> 7;
-           if (r < 0) r = 0; else if (r > RVP9_PXMAX) r = RVP9_PXMAX;
-           if (avg) dst[x] = (RVP9_PIXEL)((dst[x] + r + 1) >> 1);
-           else     dst[x] = (RVP9_PIXEL)r; }
-      }
-      src += src_stride; dst += dst_stride;
-   }
-}
-#endif /* RVP9_RECON_HBD && RVP9_SSE2 */
+#endif
 
 #if RVP9_RECON_HBD && defined(RVP9_NEON)
-/* ---- 10/12-bit NEON 8-tap convolve (unscaled, step_q4 == 16) ----
- * Same width-major scheme as the SSE2 path: 8 output columns/iter, one
- * contiguous 8-wide uint16 row load per tap widened via vmull/vmlal to
- * two int32x4 accumulators, +64, >>7, saturating narrow to the pixel
- * range.  Bit-exact with the scalar path. */
-static void rvp9_convolve_hbd_row8_neon(const RVP9_PIXEL *s, int step,
-      const int16_t *f, RVP9_PIXEL *dst, int avg)
-{
-   int32x4_t acc_lo = vdupq_n_s32(64);
-   int32x4_t acc_hi = vdupq_n_s32(64);
-   int k;
-   for (k = 0; k < RVP9_SUBPEL_TAPS; k++)
-   {
-      int16x8_t row = vreinterpretq_s16_u16(vld1q_u16(s + k * step));
-      acc_lo = vmlal_n_s16(acc_lo, vget_low_s16(row),  f[k]);
-      acc_hi = vmlal_n_s16(acc_hi, vget_high_s16(row), f[k]);
-   }
-   acc_lo = vshrq_n_s32(acc_lo, 7);
-   acc_hi = vshrq_n_s32(acc_hi, 7);
-   {
-      /* clamp [0, RVP9_PXMAX]: saturate to u16 at 0, then min with max */
-      uint16x8_t res = vcombine_u16(vqmovun_s32(acc_lo), vqmovun_s32(acc_hi));
-      res = vminq_u16(res, vdupq_n_u16((uint16_t)RVP9_PXMAX));
-      if (avg)
-      {
-         uint16x8_t old = vld1q_u16(dst);
-         res = vrhaddq_u16(old, res);
-      }
-      vst1q_u16(dst, res);
-   }
-}
-
-static void rvp9_convolve_horiz_hbd_neon(const RVP9_PIXEL *src,
-      int src_stride, RVP9_PIXEL *dst, int dst_stride,
-      const int16_t *f, int w, int h, int avg)
-{
-   int x, y, k;
-   for (y = 0; y < h; y++)
-   {
-      for (x = 0; x + 8 <= w; x += 8)
-         rvp9_convolve_hbd_row8_neon(src + x, 1, f, dst + x, avg);
-      for (; x < w; x++)
-      {
-         const RVP9_PIXEL *s = src + x; int sum = 0;
-         for (k = 0; k < RVP9_SUBPEL_TAPS; k++) sum += s[k] * f[k];
-         { int r = (sum + 64) >> 7;
-           if (r < 0) r = 0; else if (r > RVP9_PXMAX) r = RVP9_PXMAX;
-           if (avg) dst[x] = (RVP9_PIXEL)((dst[x] + r + 1) >> 1);
-           else     dst[x] = (RVP9_PIXEL)r; }
-      }
-      src += src_stride; dst += dst_stride;
-   }
-}
-
-static void rvp9_convolve_vert_hbd_neon(const RVP9_PIXEL *src,
-      int src_stride, RVP9_PIXEL *dst, int dst_stride,
-      const int16_t *f, int w, int h, int avg)
-{
-   int x, y, k;
-   for (y = 0; y < h; y++)
-   {
-      const RVP9_PIXEL *s = src;
-      for (x = 0; x + 8 <= w; x += 8)
-         rvp9_convolve_hbd_row8_neon(s + x, src_stride, f, dst + x, avg);
-      for (; x < w; x++)
-      {
-         const RVP9_PIXEL *sc = s + x; int sum = 0;
-         for (k = 0; k < RVP9_SUBPEL_TAPS; k++) sum += sc[k * src_stride] * f[k];
-         { int r = (sum + 64) >> 7;
-           if (r < 0) r = 0; else if (r > RVP9_PXMAX) r = RVP9_PXMAX;
-           if (avg) dst[x] = (RVP9_PIXEL)((dst[x] + r + 1) >> 1);
-           else     dst[x] = (RVP9_PIXEL)r; }
-      }
-      src += src_stride; dst += dst_stride;
-   }
-}
-
 /* ---- 10/12-bit NEON loop filter ----
  * The 4/8/16 edge kernels are the byte-exact SSE2 kernels compiled through
  * a thin intrinsic shim (int16x8 lanes), so the filter logic is identical
@@ -6419,19 +5541,11 @@ static void rvp9_convolve_horiz(const RVP9_PIXEL *src, int src_stride,
       return;
    }
 #endif
-#if RVP9_RECON_HBD && defined(RVP9_SSE2)
+#ifdef RVP9_CONVOLVE_HBD
    if (x_step_q4 == 16)
    {
-      rvp9_convolve_horiz_hbd_sse2(src + (x0_q4 >> RVP9_SUBPEL_BITS),
-            src_stride, dst, dst_stride,
-            xf[x0_q4 & RVP9_SUBPEL_MASK], w, h, avg);
-      return;
-   }
-#elif RVP9_RECON_HBD && defined(RVP9_NEON)
-   if (x_step_q4 == 16)
-   {
-      rvp9_convolve_horiz_hbd_neon(src + (x0_q4 >> RVP9_SUBPEL_BITS),
-            src_stride, dst, dst_stride,
+      rvp9_convolve_hbd(src + (x0_q4 >> RVP9_SUBPEL_BITS),
+            src_stride, dst, dst_stride, 1,
             xf[x0_q4 & RVP9_SUBPEL_MASK], w, h, avg);
       return;
    }
@@ -6482,21 +5596,11 @@ static void rvp9_convolve_vert(const RVP9_PIXEL *src, int src_stride,
       return;
    }
 #endif
-#if RVP9_RECON_HBD && defined(RVP9_SSE2)
+#ifdef RVP9_CONVOLVE_HBD
    if (y_step_q4 == 16)
    {
-      rvp9_convolve_vert_hbd_sse2(src +
-            (y0_q4 >> RVP9_SUBPEL_BITS) * src_stride,
-            src_stride, dst, dst_stride,
-            yf[y0_q4 & RVP9_SUBPEL_MASK], w, h, avg);
-      return;
-   }
-#elif RVP9_RECON_HBD && defined(RVP9_NEON)
-   if (y_step_q4 == 16)
-   {
-      rvp9_convolve_vert_hbd_neon(src +
-            (y0_q4 >> RVP9_SUBPEL_BITS) * src_stride,
-            src_stride, dst, dst_stride,
+      rvp9_convolve_hbd(src + (y0_q4 >> RVP9_SUBPEL_BITS) * src_stride,
+            src_stride, dst, dst_stride, src_stride,
             yf[y0_q4 & RVP9_SUBPEL_MASK], w, h, avg);
       return;
    }
@@ -6562,10 +5666,38 @@ static void rvp9_inter_predict(rvp9_dec *d, const RVP9_PIXEL *src,
    else if (ref)
    {
       int x, y;
-      for (y = 0; y < h; y++)
-         for (x = 0; x < w; x++)
-            dst[y * dst_stride + x] = (RVP9_PIXEL)ROUND_POWER_OF_TWO(
-               dst[y * dst_stride + x] + src[y * src_stride + x], 1);
+      for (y = 0; y < h; y++, dst += dst_stride, src += src_stride)
+      {
+         const int bytes = w * (int)sizeof(*dst);
+         uint8_t *to     = (uint8_t*)dst;
+         const uint8_t *from = (const uint8_t*)src;
+         x = 0;
+#if defined(RVP9_TX_SSE2)
+         for (; x + 16 <= bytes; x += 16)
+         {
+            const __m128i a = _mm_loadu_si128((const __m128i*)(to + x));
+            const __m128i b = _mm_loadu_si128((const __m128i*)(from + x));
+            _mm_storeu_si128((__m128i*)(to + x),
+                  RVP9_RECON_HBD ? _mm_avg_epu16(a, b) : _mm_avg_epu8(a, b));
+         }
+#elif defined(RVP9_TX_NEON)
+         for (; x + 16 <= bytes; x += 16)
+         {
+#if RVP9_RECON_HBD
+            vst1q_u16((uint16_t*)(to + x), vrhaddq_u16(
+                     vld1q_u16((const uint16_t*)(to + x)),
+                     vld1q_u16((const uint16_t*)(from + x))));
+#else
+            vst1q_u8(to + x, vrhaddq_u8(vld1q_u8(to + x), vld1q_u8(from + x)));
+#endif
+         }
+#endif
+         (void)to;
+         (void)from;
+         (void)bytes;
+         for (x /= (int)sizeof(*dst); x < w; x++)
+            dst[x] = (RVP9_PIXEL)ROUND_POWER_OF_TWO(dst[x] + src[x], 1);
+      }
    }
    else
    {
@@ -6639,10 +5771,10 @@ static void rvp9_build_inter_pred(rvp9_dec *d, int plane, int x, int y,
    scaled_col = (int16_t)(mv->col * (1 << (1 - sx)));
    if (is_scaled)
    {
-      int bw = (d->mi[mi_row * d->mi_cols + mi_col].sb_type < 3 ? 8
-            : 8 << rvp9_mi_w_l2[d->mi[mi_row * d->mi_cols + mi_col].sb_type]) >> sx;
-      int bh = (d->mi[mi_row * d->mi_cols + mi_col].sb_type < 3 ? 8
-            : 8 << rvp9_mi_h_l2[d->mi[mi_row * d->mi_cols + mi_col].sb_type]) >> sy;
+      int bw = (d->mi_grid[mi_row * d->mi_cols + mi_col]->sb_type < 3 ? 8
+            : 8 << rvp9_mi_w_l2[d->mi_grid[mi_row * d->mi_cols + mi_col]->sb_type]) >> sx;
+      int bh = (d->mi_grid[mi_row * d->mi_cols + mi_col]->sb_type < 3 ? 8
+            : 8 << rvp9_mi_h_l2[d->mi_grid[mi_row * d->mi_cols + mi_col]->sb_type]) >> sy;
       int fx = (ref_fb->w << 14) / d->hd.w;
       int fy = (ref_fb->h << 14) / d->hd.h;
       int left = (RVP9_INTERP_EXTEND + bw) * 16;
@@ -6945,8 +6077,8 @@ static void rvp9_setup_mask(rvp9_dec *d, const rvp9_lf_info *lfi,
       int mi_row, int mi_col, rvp9_lfm *lfm)
 {
    int idx_32, idx_16, idx_8;
-   const rvp9_mi *mip = d->mi + mi_row * d->mi_cols + mi_col;
-   const rvp9_mi *mip2;
+   rvp9_mi **mip = d->mi_grid + mi_row * d->mi_cols + mi_col;
+   rvp9_mi **mip2;
    const int stride = d->mi_cols;
    int offset_32[4];
    int offset_16[4];
@@ -6968,20 +6100,20 @@ static void rvp9_setup_mask(rvp9_dec *d, const rvp9_lf_info *lfi,
 
    memset(lfm, 0, sizeof *lfm);
 
-   switch (mip->sb_type)
+   switch ((*mip)->sb_type)
    {
-      case 12: rvp9_build_masks(lfi, mip, 0, 0, lfm); break;
+      case 12: rvp9_build_masks(lfi, *mip, 0, 0, lfm); break;
       case 11:
-         rvp9_build_masks(lfi, mip, 0, 0, lfm);
+         rvp9_build_masks(lfi, *mip, 0, 0, lfm);
          if (4 >= max_rows) break;
          mip2 = mip + stride * 4;
-         rvp9_build_masks(lfi, mip2, 32, 8, lfm);
+         rvp9_build_masks(lfi, *mip2, 32, 8, lfm);
          break;
       case 10:
-         rvp9_build_masks(lfi, mip, 0, 0, lfm);
+         rvp9_build_masks(lfi, *mip, 0, 0, lfm);
          if (4 >= max_cols) break;
          mip2 = mip + 4;
-         rvp9_build_masks(lfi, mip2, 4, 2, lfm);
+         rvp9_build_masks(lfi, *mip2, 4, 2, lfm);
          break;
       default:
          for (idx_32 = 0; idx_32 < 4; mip += offset_32[idx_32], ++idx_32)
@@ -6992,20 +6124,20 @@ static void rvp9_setup_mask(rvp9_dec *d, const rvp9_lf_info *lfi,
             const int mi_32_row_offset = (idx_32 >> 1) << 2;
             if (mi_32_col_offset >= max_cols || mi_32_row_offset >= max_rows)
                continue;
-            switch (mip->sb_type)
+            switch ((*mip)->sb_type)
             {
-               case 9: rvp9_build_masks(lfi, mip, shift_y_32, shift_uv_32, lfm); break;
+               case 9: rvp9_build_masks(lfi, *mip, shift_y_32, shift_uv_32, lfm); break;
                case 8:
-                  rvp9_build_masks(lfi, mip, shift_y_32, shift_uv_32, lfm);
+                  rvp9_build_masks(lfi, *mip, shift_y_32, shift_uv_32, lfm);
                   if (mi_32_row_offset + 2 >= max_rows) continue;
                   mip2 = mip + stride * 2;
-                  rvp9_build_masks(lfi, mip2, shift_y_32 + 16, shift_uv_32 + 4, lfm);
+                  rvp9_build_masks(lfi, *mip2, shift_y_32 + 16, shift_uv_32 + 4, lfm);
                   break;
                case 7:
-                  rvp9_build_masks(lfi, mip, shift_y_32, shift_uv_32, lfm);
+                  rvp9_build_masks(lfi, *mip, shift_y_32, shift_uv_32, lfm);
                   if (mi_32_col_offset + 2 >= max_cols) continue;
                   mip2 = mip + 2;
-                  rvp9_build_masks(lfi, mip2, shift_y_32 + 2, shift_uv_32 + 1, lfm);
+                  rvp9_build_masks(lfi, *mip2, shift_y_32 + 2, shift_uv_32 + 1, lfm);
                   break;
                default:
                   for (idx_16 = 0; idx_16 < 4; mip += offset_16[idx_16], ++idx_16)
@@ -7016,25 +6148,25 @@ static void rvp9_setup_mask(rvp9_dec *d, const rvp9_lf_info *lfi,
                      const int mi_16_row_offset = mi_32_row_offset + ((idx_16 >> 1) << 1);
                      if (mi_16_col_offset >= max_cols || mi_16_row_offset >= max_rows)
                         continue;
-                     switch (mip->sb_type)
+                     switch ((*mip)->sb_type)
                      {
-                        case 6: rvp9_build_masks(lfi, mip, shift_y_16, shift_uv_16, lfm); break;
+                        case 6: rvp9_build_masks(lfi, *mip, shift_y_16, shift_uv_16, lfm); break;
                         case 5:
-                           rvp9_build_masks(lfi, mip, shift_y_16, shift_uv_16, lfm);
+                           rvp9_build_masks(lfi, *mip, shift_y_16, shift_uv_16, lfm);
                            if (mi_16_row_offset + 1 >= max_rows) continue;
                            mip2 = mip + stride;
-                           rvp9_build_y_mask(lfi, mip2, shift_y_16 + 8, lfm);
+                           rvp9_build_y_mask(lfi, *mip2, shift_y_16 + 8, lfm);
                            break;
                         case 4:
-                           rvp9_build_masks(lfi, mip, shift_y_16, shift_uv_16, lfm);
+                           rvp9_build_masks(lfi, *mip, shift_y_16, shift_uv_16, lfm);
                            if (mi_16_col_offset + 1 >= max_cols) continue;
                            mip2 = mip + 1;
-                           rvp9_build_y_mask(lfi, mip2, shift_y_16 + 1, lfm);
+                           rvp9_build_y_mask(lfi, *mip2, shift_y_16 + 1, lfm);
                            break;
                         default:
                         {
                            const int shift_y_8_0 = shift_y_16 + shift_8_y[0];
-                           rvp9_build_masks(lfi, mip, shift_y_8_0, shift_uv_16, lfm);
+                           rvp9_build_masks(lfi, *mip, shift_y_8_0, shift_uv_16, lfm);
                            mip += offset_8[0];
                            for (idx_8 = 1; idx_8 < 4; mip += offset_8[idx_8], ++idx_8)
                            {
@@ -7044,7 +6176,7 @@ static void rvp9_setup_mask(rvp9_dec *d, const rvp9_lf_info *lfi,
                               if (mi_8_col_offset >= max_cols ||
                                   mi_8_row_offset >= max_rows)
                                  continue;
-                              rvp9_build_y_mask(lfi, mip, shift_y_8, lfm);
+                              rvp9_build_y_mask(lfi, *mip, shift_y_8, lfm);
                            }
                            break;
                         }
@@ -7203,7 +6335,8 @@ static void rvp9_filter_chroma(rvp9_dec *d, const rvp9_lf_info *lfi,
          for (r = 0; r < 8 && mi_row + r < d->mi_rows; r += 1 << sy)
             for (c = 0; c < 8 && mi_col + c < d->mi_cols; c += 1 << sx)
             {
-               const rvp9_mi *mi = d->mi + (mi_row + r) * d->mi_cols + mi_col + c;
+               const rvp9_mi *mi = d->mi_grid[
+                  (mi_row + r) * d->mi_cols + mi_col + c];
                int tx = rvp9_chroma_tx(&d->hd, mi->sb_type, mi->tx_size);
                int level = lfi->lvl[mi->segment_id][mi->ref_frame[0]]
                      [rvp9_mode_lf_lut[mi->mode]];
@@ -7352,4 +6485,5 @@ static void rvp9_loop_filter_frame(rvp9_dec *d)
 
 
 
+#undef RVP9_CONVOLVE_HBD
 #endif /* RVP9_RECON_PART == 4 */

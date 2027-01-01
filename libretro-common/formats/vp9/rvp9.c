@@ -34,6 +34,13 @@
 #else
 #define RVP9_NOINLINE
 #endif
+#if defined(__GNUC__)
+#define RVP9_FORCEINLINE INLINE __attribute__((always_inline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1200
+#define RVP9_FORCEINLINE __forceinline
+#else
+#define RVP9_FORCEINLINE INLINE
+#endif
 #ifdef HAVE_THREADS
 #include <rthreads/tpool.h>
 #include <rthreads/rthreads.h>
@@ -1648,6 +1655,58 @@ static int rvp9_br_read(rvp9_br *b, int prob)
    return bit;
 }
 
+/* rvp9_br_read() for a run of reads: what one changes is the caller's
+ * own in between, and need not go through memory. */
+typedef struct
+{
+   uint64_t value;
+   int      count;
+   unsigned range;
+} rvp9_br_run;
+
+static RVP9_FORCEINLINE void rvp9_br_begin(const rvp9_br *b, rvp9_br_run *s)
+{
+   s->value = b->value;
+   s->count = b->count;
+   s->range = b->range;
+}
+
+static RVP9_FORCEINLINE void rvp9_br_end(rvp9_br *b, const rvp9_br_run *s)
+{
+   b->value = s->value;
+   b->count = s->count;
+   b->range = s->range;
+}
+
+static RVP9_FORCEINLINE int rvp9_br_next(rvp9_br *b, rvp9_br_run *s,
+      unsigned prob)
+{
+   const unsigned split    = (s->range * prob + (256 - prob)) >> 8;
+   const uint64_t bigsplit = (uint64_t)split << (64 - 8);
+   int bit = 0, shift;
+   if (s->count < 0)
+   {
+      b->value = s->value;
+      b->count = s->count;
+      rvp9_br_fill(b);
+      s->value = b->value;
+      s->count = b->count;
+   }
+   if (s->value >= bigsplit)
+   {
+      s->range -= split;
+      s->value -= bigsplit;
+      bit       = 1;
+   }
+   else
+      s->range  = split;
+   shift       = rvp9_norm[s->range];
+   s->range  <<= shift;
+   s->value  <<= shift;
+   s->count   -= shift;
+   return bit;
+}
+
 static int rvp9_br_bit(rvp9_br *b)          { return rvp9_br_read(b, 128); }
 static int rvp9_br_lit(rvp9_br *b, int n)
 {
@@ -2004,12 +2063,220 @@ void *rvp9_retain_planes(const rvp9_dec *d, const uint8_t *y)
    return NULL;
 }
 
-/* Reconstruction-layer instantiation parameters: 8-bit build.
- * These expand to the decoder's original tokens/semantics, keeping the
- * 8-bit object code instruction-identical (objdump-verified). */
+/* ==================================================================== */
+/* Inverse transforms                                                   */
+/* ==================================================================== */
+/* cos(n * pi / 64) in 14 bits, and the 4-point ADST's sines */
+#define RVP9_C1  16364
+#define RVP9_C2  16305
+#define RVP9_C3  16207
+#define RVP9_C4  16069
+#define RVP9_C5  15893
+#define RVP9_C6  15679
+#define RVP9_C7  15426
+#define RVP9_C8  15137
+#define RVP9_C9  14811
+#define RVP9_C10 14449
+#define RVP9_C11 14053
+#define RVP9_C12 13623
+#define RVP9_C13 13160
+#define RVP9_C14 12665
+#define RVP9_C15 12140
+#define RVP9_C16 11585
+#define RVP9_C17 11003
+#define RVP9_C18 10394
+#define RVP9_C19 9760
+#define RVP9_C20 9102
+#define RVP9_C21 8423
+#define RVP9_C22 7723
+#define RVP9_C23 7005
+#define RVP9_C24 6270
+#define RVP9_C25 5520
+#define RVP9_C26 4756
+#define RVP9_C27 3981
+#define RVP9_C28 3196
+#define RVP9_C29 2404
+#define RVP9_C30 1606
+#define RVP9_C31 804
+#define RVP9_S1  5283
+#define RVP9_S2  9929
+#define RVP9_S3  13377
+#define RVP9_S4  15212
+
+/* No step of a transform comes to more than the sum of its coefficients'
+ * sizes, and roundings: below this, all of them fit 16 bits. */
+#define RVP9_TX_16BIT_SUM 32000
+/* Coefficients that 10 and 12-bit video may hold (8 + 12 bits) */
+#define RVP9_COEF_MAX     ((1 << 19) - 1)
+
+/* Vectors at every depth; RVP9_SSE2 and RVP9_NEON are 8 and 10-bit's */
+#if defined(RVP9_SSE2)
+#define RVP9_TX_SSE2 1
+static INLINE __m128i rvp9_tx_load4(const int32_t *p)
+{
+   return _mm_loadu_si128((const __m128i*)p);
+}
+
+static INLINE void rvp9_tx_store4(int32_t *p, __m128i v)
+{
+   _mm_storeu_si128((__m128i*)p, v);
+}
+
+static INLINE __m128i rvp9_tx_get8(const int16_t *p)
+{
+   return _mm_loadu_si128((const __m128i*)p);
+}
+
+static INLINE void rvp9_tx_store8(int16_t *p, __m128i v)
+{
+   _mm_storeu_si128((__m128i*)p, v);
+}
+
+/* eight coefficients, or a row of four, twice */
+static INLINE __m128i rvp9_tx_load8(const rvp9_tran *c, int n)
+{
+   return _mm_packs_epi32(rvp9_tx_load4(c), rvp9_tx_load4(n < 8 ? c : c + 4));
+}
+
+static INLINE __m128i rvp9_tx_scale8(__m128i v, int shift)
+{
+   return _mm_sra_epi16(_mm_adds_epi16(v, _mm_set1_epi16(
+               (int16_t)(1 << (shift - 1)))), _mm_cvtsi32_si128(shift));
+}
+
+static INLINE void rvp9_tx_keep4(int16_t *p, __m128i v, int shift)
+{
+   v = _mm_sra_epi32(_mm_add_epi32(v, _mm_set1_epi32(1 << (shift - 1))),
+         _mm_cvtsi32_si128(shift));
+   _mm_storel_epi64((__m128i*)p, _mm_packs_epi32(v, v));
+}
+
+static INLINE void rvp9_tx_turn4(__m128i *r)
+{
+   const __m128i a = _mm_unpacklo_epi32(r[0], r[1]);
+   const __m128i b = _mm_unpackhi_epi32(r[0], r[1]);
+   const __m128i c = _mm_unpacklo_epi32(r[2], r[3]);
+   const __m128i d = _mm_unpackhi_epi32(r[2], r[3]);
+   r[0] = _mm_unpacklo_epi64(a, c);
+   r[1] = _mm_unpackhi_epi64(a, c);
+   r[2] = _mm_unpacklo_epi64(b, d);
+   r[3] = _mm_unpackhi_epi64(b, d);
+}
+
+static INLINE void rvp9_tx_turn8(__m128i *r)
+{
+   __m128i a[8], b[8];
+   int i;
+   for (i = 0; i < 4; i++)
+   {
+      a[2 * i]     = _mm_unpacklo_epi16(r[i], r[i + 4]);
+      a[2 * i + 1] = _mm_unpackhi_epi16(r[i], r[i + 4]);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      b[2 * i]     = _mm_unpacklo_epi16(a[i], a[i + 4]);
+      b[2 * i + 1] = _mm_unpackhi_epi16(a[i], a[i + 4]);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      r[2 * i]     = _mm_unpacklo_epi16(b[i], b[i + 4]);
+      r[2 * i + 1] = _mm_unpackhi_epi16(b[i], b[i + 4]);
+   }
+}
+#elif defined(RVP9_NEON)
+#define RVP9_TX_NEON 1
+static INLINE int32x4_t rvp9_tx_load4(const int32_t *p)
+{
+   return vld1q_s32(p);
+}
+
+static INLINE void rvp9_tx_store4(int32_t *p, int32x4_t v)
+{
+   vst1q_s32(p, v);
+}
+
+static INLINE int16x8_t rvp9_tx_get8(const int16_t *p)
+{
+   return vld1q_s16(p);
+}
+
+static INLINE void rvp9_tx_store8(int16_t *p, int16x8_t v)
+{
+   vst1q_s16(p, v);
+}
+
+/* eight coefficients, or a row of four, twice */
+static INLINE int16x8_t rvp9_tx_load8(const rvp9_tran *c, int n)
+{
+   return vcombine_s16(vmovn_s32(vld1q_s32(c)),
+         vmovn_s32(vld1q_s32(n < 8 ? c : c + 4)));
+}
+
+static INLINE int16x8_t rvp9_tx_scale8(int16x8_t v, int shift)
+{
+   return vshlq_s16(vqaddq_s16(v, vdupq_n_s16((int16_t)(1 << (shift - 1)))),
+         vdupq_n_s16((int16_t)-shift));
+}
+
+static INLINE void rvp9_tx_keep4(int16_t *p, int32x4_t v, int shift)
+{
+   vst1_s16(p, vqmovn_s32(vrshlq_s32(v, vdupq_n_s32(-shift))));
+}
+
+static INLINE void rvp9_tx_turn4(int32x4_t *r)
+{
+   const int32x4x2_t a = vtrnq_s32(r[0], r[1]);
+   const int32x4x2_t b = vtrnq_s32(r[2], r[3]);
+   r[0] = vcombine_s32(vget_low_s32(a.val[0]),  vget_low_s32(b.val[0]));
+   r[1] = vcombine_s32(vget_low_s32(a.val[1]),  vget_low_s32(b.val[1]));
+   r[2] = vcombine_s32(vget_high_s32(a.val[0]), vget_high_s32(b.val[0]));
+   r[3] = vcombine_s32(vget_high_s32(a.val[1]), vget_high_s32(b.val[1]));
+}
+
+static INLINE void rvp9_tx_turn8(int16x8_t *r)
+{
+   int32x4_t t[2][4];
+   int i;
+   for (i = 0; i < 4; i++)
+   {
+      const int16x8x2_t a = vtrnq_s16(r[2 * i], r[2 * i + 1]);
+      t[0][i] = vreinterpretq_s32_s16(a.val[0]);
+      t[1][i] = vreinterpretq_s32_s16(a.val[1]);
+   }
+   for (i = 0; i < 2; i++)
+   {
+      rvp9_tx_turn4(t[i]);
+      r[i]     = vreinterpretq_s16_s32(t[i][0]);
+      r[i + 2] = vreinterpretq_s16_s32(t[i][1]);
+      r[i + 4] = vreinterpretq_s16_s32(t[i][2]);
+      r[i + 6] = vreinterpretq_s16_s32(t[i][3]);
+   }
+}
+#endif
+
+#define TX_BITS 16
+#include "rvp9_txfm.inc"
+#undef TX_BITS
+#define TX_BITS 32
+#include "rvp9_txfm.inc"
+#undef TX_BITS
+
+/* Both passes over a block that has nothing but its first coefficient */
+static INLINE int rvp9_idct_dc(int v, int deep)
+{
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      v = (int)(((int64_t)v * RVP9_C16 + (1 << 13)) >> 14);
+      if (!deep)
+         v = (int16_t)v;
+   }
+   return v;
+}
+
+/* Reconstruction-layer instantiation parameters: 8-bit build. */
 #define RVP9_RECON_HBD   0
 #define RVP9_PIXEL       uint8_t
-#define RVP9_TRAN_STEP   int16_t   /* WRAPLOW: int16 wrap per 8-bit spec */
 #define RVP9_PXMAX       255
 #define RVP9_PXMID       128
 #define RVP9_PXFILL(d, v, n) memset((d), (v), (n))
@@ -2590,8 +2857,8 @@ static int rvp9_find_mv_refs(const rvp9_dec *d, const rvp9_mi *mi,
          const int8_t *pos = search[i];
          if (rvp9_is_inside(d, mi_col, mi_row, pos))
          {
-            const rvp9_mi *cand = d->mi +
-               (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1]);
+            const rvp9_mi *cand = d->mi_grid[
+               (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1])];
             different_ref_found = 1;
             if (cand->ref_frame[0] == ref_frame)
                RVP9_ADD_EB(rvp9_get_sub_block_mv(cand, 0, pos[1], block));
@@ -2606,8 +2873,8 @@ static int rvp9_find_mv_refs(const rvp9_dec *d, const rvp9_mi *mi,
       const int8_t *pos = search[i];
       if (rvp9_is_inside(d, mi_col, mi_row, pos))
       {
-         const rvp9_mi *cand = d->mi +
-            (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1]);
+         const rvp9_mi *cand = d->mi_grid[
+            (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1])];
          different_ref_found = 1;
          if (cand->ref_frame[0] == ref_frame)
             RVP9_ADD_EB(cand->mv[0]);
@@ -2631,8 +2898,8 @@ static int rvp9_find_mv_refs(const rvp9_dec *d, const rvp9_mi *mi,
          const int8_t *pos = search[i];
          if (rvp9_is_inside(d, mi_col, mi_row, pos))
          {
-            const rvp9_mi *cand = d->mi +
-               (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1]);
+            const rvp9_mi *cand = d->mi_grid[
+               (mi_row + pos[0]) * d->mi_cols + (mi_col + pos[1])];
             if (rvp9_is_inter(cand))
             {
                if (cand->ref_frame[0] != ref_frame)
@@ -2814,16 +3081,8 @@ static INLINE int rvp9_coef_ctx(const int16_t *nb, const uint8_t *cache, int c)
    return (1 + cache[nb[2 * c + 0]] + cache[nb[2 * c + 1]]) >> 1;
 }
 
-static int rvp9_read_coeff_bits(rvp9_br *r, const uint8_t *probs, int n)
-{
-   int i, val = 0;
-   for (i = 0; i < n; i++)
-      val = (val << 1) | rvp9_br_read(r, probs[i]);
-   return val;
-}
-
 static int rvp9_decode_coefs(rvp9_dec *d, int plane_type, int is_inter,
-      rvp9_tran *dqcoeff, int tx_size, const int16_t *dq,
+      int tx_size, const int16_t *dq,
       int ctx, const int16_t *scan, const int16_t *nb, rvp9_br *r)
 {
    const int max_eob = 16 << (tx_size << 1);
@@ -2834,13 +3093,20 @@ static int rvp9_decode_coefs(rvp9_dec *d, int plane_type, int is_inter,
    unsigned (*eob_counts)[RVP9_COEFF_CONTEXTS] =
       d->cnt.eob_branch[tx_size][plane_type][is_inter];
    const uint8_t *prob;
+   rvp9_tran *dqcoeff = d->dqcoeff;
    /* Entropy decode finishes before inverse transforms use this workspace. */
    uint8_t *token_cache = (uint8_t*)d->iht_scratch;
    const uint8_t *band_translate =
       (tx_size == RVP9_TX_4X4) ? rvp9_coefband_4x4 : rvp9_coefband_8x8p;
    const int dq_shift = (tx_size == RVP9_TX_32X32);
+   const int deep = d->cat6_bits > 14;
+   /* what the inverse transform makes do with */
+   unsigned seen = 0, sum = 0;
+   rvp9_br_run s;
    int band, c = 0, v;
    int16_t dqv = dq[0];
+
+   rvp9_br_begin(r, &s);
 
    while (c < max_eob)
    {
@@ -2848,61 +3114,90 @@ static int rvp9_decode_coefs(rvp9_dec *d, int plane_type, int is_inter,
       band = *band_translate++;
       prob = coef_probs[band][ctx];
       eob_counts[band][ctx]++;
-      if (!rvp9_br_read(r, prob[0]))          /* EOB */
+      if (!rvp9_br_next(r, &s, prob[0]))          /* EOB */
       {
          coef_counts[band][ctx][3]++;         /* EOB_MODEL_TOKEN */
          break;
       }
 
-      while (!rvp9_br_read(r, prob[1]))       /* ZERO */
+      while (!rvp9_br_next(r, &s, prob[1]))       /* ZERO */
       {
          coef_counts[band][ctx][0]++;
          dqv = dq[1];
          token_cache[scan[c]] = 0;
          c++;
-         if (c >= max_eob) return c;
+         if (c >= max_eob)
+            goto done;
          ctx = rvp9_coef_ctx(nb, token_cache, c);
          band = *band_translate++;
          prob = coef_probs[band][ctx];
       }
 
-      if (rvp9_br_read(r, prob[2]))           /* > ONE */
+      if (rvp9_br_next(r, &s, prob[2]))           /* > ONE */
       {
          const uint8_t *p = rvp9_pareto8 + (prob[2] - 1) * 8;
          coef_counts[band][ctx][2]++;         /* TWO_TOKEN */
-         if (rvp9_br_read(r, p[0]))
+         if (rvp9_br_next(r, &s, p[0]))
          {
-            if (rvp9_br_read(r, p[3]))
+            if (rvp9_br_next(r, &s, p[3]))
             {
+               const uint8_t *more;
+               int bits;
                token_cache[scan[c]] = 5;
-               if (rvp9_br_read(r, p[5]))
+               if (rvp9_br_next(r, &s, p[5]))
                {
-                  if (rvp9_br_read(r, p[7]))
-                     val = 67 + rvp9_read_coeff_bits(r, d->cat6_prob, d->cat6_bits);
+                  if (rvp9_br_next(r, &s, p[7]))
+                  {
+                     val  = 67;
+                     more = d->cat6_prob;
+                     bits = d->cat6_bits;
+                  }
                   else
-                     val = 35 + rvp9_read_coeff_bits(r, rvp9_cat5_prob, 5);
+                  {
+                     val  = 35;
+                     more = rvp9_cat5_prob;
+                     bits = 5;
+                  }
                }
-               else if (rvp9_br_read(r, p[6]))
-                  val = 19 + rvp9_read_coeff_bits(r, rvp9_cat4_prob, 4);
+               else if (rvp9_br_next(r, &s, p[6]))
+               {
+                  val  = 19;
+                  more = rvp9_cat4_prob;
+                  bits = 4;
+               }
                else
-                  val = 11 + rvp9_read_coeff_bits(r, rvp9_cat3_prob, 3);
+               {
+                  val  = 11;
+                  more = rvp9_cat3_prob;
+                  bits = 3;
+               }
+               for (v = 0; bits > 0; bits--)
+                  v = (v << 1) | rvp9_br_next(r, &s, *more++);
+               val += v;
             }
             else
             {
                token_cache[scan[c]] = 4;
-               if (rvp9_br_read(r, p[4]))
-                  val = 7 + rvp9_read_coeff_bits(r, rvp9_cat2_prob, 2);
+               if (rvp9_br_next(r, &s, p[4]))
+               {
+                  val  = 7 + 2 * rvp9_br_next(r, &s, rvp9_cat2_prob[0]);
+                  val += rvp9_br_next(r, &s, rvp9_cat2_prob[1]);
+               }
                else
-                  val = 5 + rvp9_read_coeff_bits(r, rvp9_cat1_prob, 1);
+                  val = 5 + rvp9_br_next(r, &s, rvp9_cat1_prob[0]);
             }
-            v = (int)(((int64_t)val * dqv) >> dq_shift);
+            {
+               /* no more than the format allows, whatever is coded */
+               const int64_t big = ((int64_t)val * dqv) >> dq_shift;
+               v = big > RVP9_COEF_MAX ? RVP9_COEF_MAX : (int)big;
+            }
          }
          else
          {
-            if (rvp9_br_read(r, p[1]))
+            if (rvp9_br_next(r, &s, p[1]))
             {
                token_cache[scan[c]] = 3;
-               v = ((3 + rvp9_br_read(r, p[2])) * dqv) >> dq_shift;
+               v = ((3 + rvp9_br_next(r, &s, p[2])) * dqv) >> dq_shift;
             }
             else
             {
@@ -2917,11 +3212,20 @@ static int rvp9_decode_coefs(rvp9_dec *d, int plane_type, int is_inter,
          token_cache[scan[c]] = 1;
          v = dqv >> dq_shift;
       }
-      dqcoeff[scan[c]] = rvp9_br_read(r, 128) ? -v : v;
+      sum  += v;
+      if (rvp9_br_next(r, &s, 128))
+         v  = -v;
+      /* 8-bit video's wrap, as its transforms do */
+      dqcoeff[scan[c]] = deep ? v : (int16_t)v;
+      seen |= scan[c];
       c++;
       ctx = rvp9_coef_ctx(nb, token_cache, c);
       dqv = dq[1];
    }
+done:
+   rvp9_br_end(r, &s);
+   d->coef_seen = seen;
+   d->coef_sum  = sum;
    return c;
 }
 
@@ -3237,7 +3541,6 @@ int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
 #undef RVP9_RECON_PART
 #undef RVP9_RECON_HBD
 #undef RVP9_PIXEL
-#undef RVP9_TRAN_STEP
 #undef RVP9_PXMAX
 #undef RVP9_PXMID
 #undef RVP9_PXFILL
@@ -3250,7 +3553,7 @@ int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
 #undef RVP9_LF_UNPS
 
 /* ==================================================================== */
-/* High-bit-depth reconstruction: 10-bit SIMD and 12-bit scalar.       */
+/* High-bit-depth reconstruction; 12-bit has a scalar loop filter.      */
 /* ==================================================================== */
 #define RVP9_RECON_DEPTH 10
 #define RVP9_DEPTH_FN(name) name##_hbd
@@ -3341,6 +3644,7 @@ void rvp9_free(rvp9_dec *d)
       d->fbs[i].y = d->fbs[i].u = d->fbs[i].v = NULL;
    }
    free(d->mi);
+   free(d->mi_grid);
    free(d->prev_mvs);
    free(d->cur_mvs);
    free(d->above_seg);
@@ -3352,6 +3656,7 @@ void rvp9_free(rvp9_dec *d)
       d->above_ctx[i] = NULL;
    }
    d->mi = NULL;
+   d->mi_grid = NULL;
    d->prev_mvs = d->cur_mvs = NULL;
    d->above_seg = NULL;
    d->seg_map = d->seg_map_prev = NULL;
