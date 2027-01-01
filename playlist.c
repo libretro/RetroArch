@@ -4698,6 +4698,17 @@ static playlist_t *playlist_new(const playlist_config_t *config)
    return NULL;
 }
 
+/* Whether the folder of a local list is gone, as with its drive. That of
+ * a share does not say when it is asked. */
+static bool playlist_folder_is_away(const char *path)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (path_is_share(path))
+      return false;
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   return *dir && !path_is_directory(dir);
+}
+
 static playlist_parse_t *playlist_parse_begin_ex(
       const playlist_config_t *config, bool header_only)
 {
@@ -4740,9 +4751,11 @@ static playlist_parse_t *playlist_parse_begin_ex(
       /* Records -1, exactly as the stat did for a missing file, so
        * a later reuse check compares like with like. */
       playlist->file_size = path_get_size(playlist->config.path);
-      /* An empty file does not open either, and has nothing to keep */
+      /* An empty file does not open either, and has nothing to keep. One
+       * whose folder is gone with its drive may be there when it is back */
       if (     playlist->file_size != 0
-            && path_presence_soon(playlist->config.path) != 0)
+            && (  path_presence_soon(playlist->config.path) != 0
+               || playlist_folder_is_away(playlist->config.path)))
       {
          RARCH_WARN("[Playlist] \"%s\" could not be read, and is left as it is.\n",
                playlist->config.path);
@@ -5243,17 +5256,6 @@ static void playlist_late_merge(playlist_t *list, const playlist_t *from,
    }
 }
 
-/* Whether the folder of a local list is gone, as with its drive. That of
- * a share does not say when it is asked. */
-static bool playlist_late_is_away(const char *path)
-{
-   char dir[PATH_MAX_LENGTH];
-   if (path_is_share(path))
-      return false;
-   fill_pathname_basedir(dir, path, sizeof(dir));
-   return *dir && !path_is_directory(dir);
-}
-
 /* A list with the file its entries are kept in, or NULL without one */
 static playlist_config_t *playlist_late_kept_config(const playlist_t *playlist)
 {
@@ -5285,7 +5287,7 @@ bool playlist_late_keep(playlist_t *playlist)
       return false;
    if (     (  path_is_share(playlist->config.path)
             || (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
-            || playlist_late_is_away(playlist->config.path))
+            || playlist_folder_is_away(playlist->config.path))
          && (kept = playlist_new(config)))
    {
       for (i = playlist->entries_len; i-- > 0; )
@@ -5347,7 +5349,7 @@ static playlist_t *playlist_late_read(const playlist_config_t *config,
       bool favorites, bool again)
 {
    if (     (again && path_presence(config->path) < 0)
-         || playlist_late_is_away(config->path))
+         || playlist_folder_is_away(config->path))
       return NULL;
    if (favorites && path_is_share(config->path))
    {
@@ -5578,7 +5580,7 @@ playlist_t *playlist_init_late(const playlist_config_t *config,
    bool is_read, again;
    playlist_t *list;
    struct playlist_reader *st = (  path_is_share(config->path)
-                                || playlist_late_is_away(config->path))
+                                || playlist_folder_is_away(config->path))
          ? playlist_reader_get() : NULL;
 
    if (!st)

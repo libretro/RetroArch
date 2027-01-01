@@ -2097,6 +2097,62 @@ static void lane_share_damaged_deferred(const char *path)
 #endif
 #endif
 
+/* A playlist whose folder is gone with its drive is not one with nothing
+ * in it: what is added to that is not written over it when it is back. */
+static void lane_drive_away(void)
+{
+   static const char path[] = "drive/pl/a.lpl";
+   char cwd[PATH_MAX_LENGTH];
+   playlist_t *pl;
+   playlist_config_t config;
+   struct playlist_entry entry;
+   unsigned was, had = failures;
+
+   memset(&entry, 0, sizeof(entry));
+   entry.path      = (char*)"/games/b.sfc";
+   entry.core_path = (char*)"DETECT";
+   entry.core_name = (char*)"DETECT";
+   if (     !getcwd(cwd, sizeof(cwd)) || chdir(fixture_dir) != 0
+         || !path_mkdir("drive/pl"))
+   {
+      CHECK(false, "drive: fixture folder");
+      return;
+   }
+   config_defaults(&config, path);
+   for (was = 0; was < 2; was++)
+   {
+      /* with one that is there, and none yet */
+      if (was)
+      {
+         char *doc = big_fixture_doc(20, "/games/drive");
+         CHECK(doc && write_whole(path, doc), "drive: fixture");
+         free(doc);
+      }
+      CHECK(!rename("drive/pl", "drive/away"), "drive: gone");
+      pl = playlist_init(&config);
+      CHECK(pl && !playlist_size(pl), "drive: nothing is read");
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(!playlist_is_saved(pl), "drive: nothing is written");
+      CHECK(!rename("drive/away", "drive/pl"), "drive: back");
+      playlist_write_file(pl);
+      CHECK(!playlist_is_saved(pl), "drive: nor over the one that is back");
+      playlist_free(pl);
+      pl = playlist_init(&config);
+      CHECK(playlist_size(pl) == (was ? 20 : 0), "drive: which has its entries");
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(playlist_is_saved(pl), "drive: and is written once it was read");
+      playlist_free(pl);
+      filestream_delete(path);
+   }
+   rmdir("drive/pl");
+   rmdir("drive");
+   CHECK(chdir(cwd) == 0, "drive: back in %s", cwd);
+   if (had == failures)
+      printf("  [pass] a playlist whose drive is gone is not written over\n");
+}
+
 /* A playlist on a share that was not read whole is never written. The
  * share is a folder that the URL names as a relative path, which
  * Windows does not allow. */
@@ -4106,6 +4162,7 @@ int main(int argc, char *argv[])
    lane_compressed();
    lane_missing();
    lane_share_unread("smb://host/a.lpl", "./smb:/host");
+   lane_drive_away();
    share_asked = 0;
    lane_share_unread("local/a.lpl", "./local");
    lane_capacity();
