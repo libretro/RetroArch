@@ -132,16 +132,6 @@ struct core_updater_trust;
 /* Why a download was refused, for its message */
 #define CORE_UPDATER_REFUSED_SIGNATURE 1
 #define CORE_UPDATER_REFUSED_OLDER     2
-
-/* What a download's callback records or tells, on the main thread */
-typedef struct
-{
-   struct core_check c;
-   char msg[256];
-   bool installed;
-   /* Only a .sig was fetched: no core file changed */
-   bool sig_only;
-} core_updater_result_t;
 #endif
 
 /* Download core */
@@ -1034,6 +1024,21 @@ void *task_push_get_core_updater_list(
 /* Download core */
 /*****************/
 
+#ifdef HAVE_CORE_SIGNATURES
+static void core_updater_refusal_message(
+      const core_updater_download_handle_t *handle, char *msg, size_t size)
+{
+   size_t len = 0;
+   msg[0] = '\0';
+   strlcpy_append(msg, size, &len, handle->display_name);
+   strlcpy_append(msg, size, &len, ": ");
+   strlcpy_append(msg, size, &len, msg_hash_to_str(
+         (handle->refusal == CORE_UPDATER_REFUSED_OLDER)
+         ? MSG_CORE_SIGNATURE_DOWNLOAD_OLDER
+         : MSG_CORE_SIGNATURE_DOWNLOAD_FAILED));
+}
+#endif
+
 static void cb_task_core_updater_download(
       retro_task_t *task, void *task_data,
       void *user_data, const char *err)
@@ -1046,7 +1051,8 @@ static void cb_task_core_updater_download(
    core_updater_sub_task_done_t *download_done =
          (core_updater_sub_task_done_t*)user_data;
 #ifdef HAVE_CORE_SIGNATURES
-   core_updater_result_t *result = (core_updater_result_t*)task_data;
+   const core_updater_download_handle_t *result =
+         (const core_updater_download_handle_t*)task_data;
 
    /* Recorded before the parent goes on */
    if (result)
@@ -1054,14 +1060,22 @@ static void cb_task_core_updater_download(
       /* Only a .sig was placed: no core file changed */
       rescan = !result->sig_only;
       if (result->installed)
-         core_trust_runtime_apply(&result->c);
+         core_trust_runtime_apply(&result->check.c);
       /* Update Installed Cores mutes its downloads: each refusal is
        * told here */
-      if (*result->msg && (task_get_flags(task) & RETRO_TASK_FLG_MUTE))
-         runloop_msg_queue_push(result->msg, strlen(result->msg), 1, 180,
+      if (result->refusal && (task_get_flags(task) & RETRO_TASK_FLG_MUTE))
+      {
+         char fallback[256];
+         const char *msg = task->title;
+         if (!msg)
+         {
+            core_updater_refusal_message(result, fallback, sizeof(fallback));
+            msg = fallback;
+         }
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180,
                false, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
                MESSAGE_QUEUE_CATEGORY_WARNING);
-      free(result);
+      }
    }
 #endif
 
@@ -1445,27 +1459,6 @@ error:
 }
 
 #ifdef HAVE_CORE_SIGNATURES
-/* <core>.sig beside the listed file: an archive's name loses its
- * extension */
-static char *core_updater_sig_url(const char *remote_core_path,
-      const char *remote_filename)
-{
-   size_t _len = strlen(remote_core_path);
-   char *url;
-   if (path_is_compressed_file(remote_filename))
-   {
-      const char *dot = strrchr(remote_core_path, '.');
-      if (dot)
-         _len = (size_t)(dot - remote_core_path);
-   }
-   if ((url = (char*)malloc(_len + sizeof(".sig"))))
-   {
-      memcpy(url, remote_core_path, _len);
-      memcpy(url + _len, ".sig", sizeof(".sig"));
-   }
-   return url;
-}
-
 /* Nothing but the archive, the core and its .sig: any other member of
  * the archive would stay in the cores folder unchecked */
 static bool core_updater_staging_only_core(
@@ -1552,22 +1545,35 @@ static enum core_updater_download_status core_updater_checked(
    return CORE_UPDATER_DOWNLOAD_ERROR;
 }
 
-/* For the callback: what to record, or the refusal to tell */
-static void core_updater_set_result(retro_task_t *task,
-      core_updater_download_handle_t *download_handle, const char *msg)
+/* HTTP copies the URL during push. Borrow the worker's private URL
+ * until then, restoring the archive extension before START_TRANSFER. */
+static bool core_updater_push_sig(core_updater_download_handle_t *handle,
+      const char *sig_path)
 {
-   core_updater_result_t *result;
-   if (     !download_handle->trust
-         || (     !download_handle->installed && !msg
-               && !download_handle->sig_only)
-         || !(result = (core_updater_result_t*)calloc(1, sizeof(*result))))
-      return;
-   result->c         = download_handle->check.c;
-   result->installed = download_handle->installed;
-   result->sig_only  = download_handle->sig_only;
-   if (msg)
-      strlcpy(result->msg, msg, sizeof(result->msg));
-   task_set_data(task, result);
+   char saved[sizeof(".sig")];
+   char *url    = handle->remote_core_path;
+   char *suffix = path_is_compressed_file(handle->remote_filename)
+         ? strrchr(url, '.') : NULL;
+   bool pushed;
+
+   if (!suffix)
+      suffix = url + strlen(url);
+   memcpy(saved, suffix, sizeof(saved));
+   memcpy(suffix, ".sig", sizeof(saved));
+   pushed = task_push_http_download_file(url, sig_path, true,
+         sig_path, cb_http_task_core_updater_sig, handle) != NULL;
+   memcpy(suffix, saved, sizeof(saved));
+   return pushed;
+}
+
+/* The task holds the handle through callback and cleanup. Closing
+ * the install check leaves its embedded verdict intact. */
+static void core_updater_set_result(retro_task_t *task,
+      core_updater_download_handle_t *handle)
+{
+   if (     handle->trust
+         && (handle->installed || handle->refusal || handle->sig_only))
+      task_set_data(task, handle);
 }
 
 /* A .sig fetched for an up-to-date core: placed and recorded when it
@@ -1659,7 +1665,7 @@ static void task_core_updater_download_handler(retro_task_t *task)
             && !download_handle->backup_done->error)
          core_updater_installed(download_handle);
       if (download_handle->installed)
-         core_updater_set_result(task, download_handle, NULL);
+         core_updater_set_result(task, download_handle);
 #endif
       goto task_finished;
    }
@@ -1768,7 +1774,6 @@ static void task_core_updater_download_handler(retro_task_t *task)
       case CORE_UPDATER_DOWNLOAD_START_SIG:
          {
             char *sig_path = download_handle->output_dir;
-            char *url;
             size_t core_len;
 
             /* What an interrupted run left would be placed, or refused:
@@ -1782,30 +1787,24 @@ static void task_core_updater_download_handler(retro_task_t *task)
             core_len = strlen(download_handle->staged_core_path);
             memcpy(sig_path, download_handle->staged_core_path, core_len);
             memcpy(sig_path + core_len, ".sig", sizeof(".sig"));
-            url      = core_updater_sig_url(
-                  download_handle->remote_core_path,
-                  download_handle->remote_filename);
 
             /* Into staging, beside where the core will be checked */
             retro_atomic_store_release_int(&download_handle->sig_state,
                   CORE_UPDATER_SIG_FAILED);
             download_handle->status = CORE_UPDATER_DOWNLOAD_WAIT_SIG;
-            if (url && path_mkdir(download_handle->staging_dir))
+            if (path_mkdir(download_handle->staging_dir))
             {
                retro_atomic_store_release_int(&download_handle->sig_state,
                      CORE_UPDATER_SIG_PENDING);
                /* The callback's reference, taken before the push */
                retro_atomic_fetch_add_int(&download_handle->refs, 1);
-               if (!task_push_http_download_file(url, sig_path, true,
-                        sig_path, cb_http_task_core_updater_sig,
-                        download_handle))
+               if (!core_updater_push_sig(download_handle, sig_path))
                {
                   retro_atomic_fetch_sub_int(&download_handle->refs, 1);
                   retro_atomic_store_release_int(&download_handle->sig_state,
                         CORE_UPDATER_SIG_FAILED);
                }
             }
-            free(url);
          }
          break;
       case CORE_UPDATER_DOWNLOAD_WAIT_SIG:
@@ -2315,18 +2314,10 @@ static void task_core_updater_download_handler(retro_task_t *task)
 #ifdef HAVE_CORE_SIGNATURES
             if (download_handle->refusal)
             {
-               _len           = 0;
-               refusal_msg[0] = '\0';
-               strlcpy_append(refusal_msg, sizeof(refusal_msg), &_len,
-                     download_handle->display_name);
-               strlcpy_append(refusal_msg, sizeof(refusal_msg), &_len, ": ");
-               strlcpy_append(refusal_msg, sizeof(refusal_msg), &_len,
-                     msg_hash_to_str(
-                        (download_handle->refusal == CORE_UPDATER_REFUSED_OLDER)
-                        ? MSG_CORE_SIGNATURE_DOWNLOAD_OLDER
-                        : MSG_CORE_SIGNATURE_DOWNLOAD_FAILED));
+               core_updater_refusal_message(download_handle,
+                     refusal_msg, sizeof(refusal_msg));
                task_set_title(task, strdup(refusal_msg));
-               core_updater_set_result(task, download_handle, refusal_msg);
+               core_updater_set_result(task, download_handle);
                task_set_progress(task, 100);
                goto task_finished;
             }
@@ -2352,7 +2343,7 @@ static void task_core_updater_download_handler(retro_task_t *task)
             /* Set final task title */
             task_free_title(task);
 #ifdef HAVE_CORE_SIGNATURES
-            core_updater_set_result(task, download_handle, NULL);
+            core_updater_set_result(task, download_handle);
 #endif
 
             _len = strlcpy(
@@ -2422,12 +2413,16 @@ static core_updater_download_handle_t *core_updater_download_handle_new(
    char *tail;
    unsigned i;
 
+#ifdef HAVE_CORE_SIGNATURES
+   /* Room for core_updater_push_sig() after the last packed string. */
+   size += STRLEN_CONST(".sig");
+#endif
    input[0] = core_dir;
    input[1] = assets_dir && *assets_dir ? assets_dir : NULL;
    input[2] = entry->remote_filename;
-   input[3] = entry->remote_core_path;
+   input[3] = entry->display_name;
    input[4] = entry->local_core_path;
-   input[5] = entry->display_name;
+   input[5] = entry->remote_core_path;
    for (i = 0; i < ARRAY_SIZE(input); i++)
    {
       lengths[i] = input[i] ? strlen(input[i]) + 1 : 0;
@@ -2449,12 +2444,15 @@ static core_updater_download_handle_t *core_updater_download_handle_new(
          tail += lengths[i];
       }
    }
+#ifdef HAVE_CORE_SIGNATURES
+   memset(tail, 0, STRLEN_CONST(".sig"));
+#endif
    handle->path_dir_libretro = stored[0];
    handle->path_dir_core_assets = stored[1];
    handle->remote_filename = stored[2];
-   handle->remote_core_path = stored[3];
+   handle->remote_core_path = stored[5];
    handle->local_core_path = stored[4];
-   handle->display_name = stored[5];
+   handle->display_name = stored[3];
    retro_atomic_int_init(&handle->refs, 1);
    retro_atomic_int_init(&handle->holds, 1);
    return handle;
