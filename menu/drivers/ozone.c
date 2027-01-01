@@ -80,9 +80,10 @@
 
 #ifdef HAVE_CHEEVOS
 #include "../../cheevos/cheevos_menu.h"
+#endif
+
 #include <compat/strl.h>
 #include <compat/strcasestr.h>
-#endif
 
 /* Without threads the theme producer and consumer run serially. */
 #if !defined(RETRO_ATOMIC_HAS_PTR) && !defined(HAVE_THREADS)
