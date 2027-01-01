@@ -2317,16 +2317,17 @@ void gfx_display_d3d10_scissor_end(void *data, unsigned video_dims)
  */
 
 /* (Re)makes the font texture at the atlas's size and uploads all of
- * it: at init, and when the atlas has grown. The device keeps a
+ * it on first draw and when the atlas has grown. The device keeps a
  * released texture alive for draws already issued against it. */
 static void d3d10_font_make_texture(d3d10_video_t *d3d10,
       d3d10_font_t *font)
 {
+   d3d10_release_texture(&font->texture);
+   memset(&font->texture, 0, sizeof(font->texture));
    font->texture.sampler     = d3d10->samplers[RARCH_FILTER_LINEAR][RARCH_WRAP_BORDER];
    font->texture.desc.Width  = font->atlas->width;
    font->texture.desc.Height = font->atlas->height;
    font->texture.desc.Format = DXGI_FORMAT_A8_UNORM;
-   d3d10_release_texture(&font->texture);
    d3d10_init_texture(d3d10->device, &font->texture);
    if (font->texture.staging)
       d3d10_update_texture(
@@ -2339,14 +2340,15 @@ static void d3d10_font_make_texture(d3d10_video_t *d3d10,
 static void *d3d10_font_init(void* data, const char* font_path,
       float font_size, bool is_threaded)
 {
-   d3d10_video_t* d3d10 = (d3d10_video_t*)data;
-   d3d10_font_t*  font  = (d3d10_font_t*)calloc(1, sizeof(*font));
+   d3d10_font_t* font = (d3d10_font_t*)calloc(1, sizeof(*font));
 
+   (void)data;
    if (!font)
       return NULL;
 
-   if (!font_renderer_create_default(
-             &font->font_driver, &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+   if (!font_renderer_create_with_preload(
+            &font->font_driver, &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -2357,8 +2359,7 @@ static void *d3d10_font_init(void* data, const char* font_path,
    font->atlas->max_dims = VIDEO_SCALE_PACK(
          D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION,
          D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-   d3d10_font_make_texture(d3d10, font);
-
+   /* Measuring text needs only the CPU atlas. */
    return font;
 }
 
@@ -2503,10 +2504,13 @@ static void d3d10_font_render_msg(
    if (font->font_driver && font->font_data)
    {
       font->atlas = font->font_driver->get_atlas(font->font_data);
-      if (     font->texture.desc.Width  != font->atlas->width
+      if (     !font->texture.view || !font->texture.staging
+            || font->texture.desc.Width  != font->atlas->width
             || font->texture.desc.Height != font->atlas->height)
          d3d10_font_make_texture(d3d10, font);
    }
+   if (!font->texture.view || !font->texture.staging)
+      return;
 
    font_driver_resolve_params(params, &rp);
    x          = rp.x;
@@ -2673,7 +2677,13 @@ static void d3d10_font_render_msg(
 
    if (font->atlas->dirty)
    {
-      if (font->texture.staging)
+      /* The rectangle uploader copies A8 bytes verbatim. Keep the
+       * initial upload's conversion for a fallback texture format. */
+      if (font->texture.desc.Format != DXGI_FORMAT_A8_UNORM)
+         d3d10_update_texture(d3d10->device, font->atlas->width,
+               font->atlas->height, font->atlas->width, DXGI_FORMAT_A8_UNORM,
+               font->atlas->buffer, &font->texture);
+      else
       {
          unsigned i, n = font_atlas_dirty_rects(font->atlas);
          unsigned r[FONT_ATLAS_DIRTY_MAX][2];

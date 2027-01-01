@@ -2248,9 +2248,9 @@ static void *gl3_raster_font_init(void *data,
 
    font->gl = (gl3_t*)data;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -2273,9 +2273,7 @@ static void *gl3_raster_font_init(void *data,
                (unsigned)max_tex, (unsigned)max_tex);
    }
 
-   gl3_raster_font_upload_atlas(font);
-
-   font->atlas->dirty = false;
+   /* The first draw uploads the glyphs requested during layout. */
    return font;
 }
 
@@ -2305,7 +2303,7 @@ static void gl3_raster_font_draw_vertices(gl3_t *gl,
       gl3_raster_t *font,
       const video_coords_t *coords)
 {
-   if (font->atlas->dirty)
+   if (!font->tex || font->atlas->dirty)
    {
       /* Immutable storage: an atlas that grew needs a texture of its
        * own size */
