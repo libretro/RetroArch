@@ -99,8 +99,7 @@ static void ozone_layout_panel(ozone_handle_t *ozone, struct menu_state *st,
    {
       ozone_layout_add(ozone, MSG_OZONE_LAYOUT_BLANK);
       ozone_layout_add(ozone, MSG_OZONE_LAYOUT_TEMPLATE);
-      if (*config_overlay_path())
-         ozone_layout_add(ozone, MSG_OZONE_LAYOUT_CURRENT);
+      ozone_layout_add(ozone, MSG_OZONE_LAYOUT_CURRENT);
       ozone_layout_add(ozone, MSG_OZONE_LAYOUT_FILE);
 #ifdef HAVE_RQR
       if (config_get_ptr()->bools.qr_code_enable)
@@ -188,7 +187,7 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
                FILE_TYPE_OVERLAY_BROWSE, st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
          return;
       case MSG_OZONE_LAYOUT_CURRENT:
-         ozone_layout_edit(ozone, st, config_overlay_path(), MSG_OZONE_LAYOUT_COPY);
+         ozone_layout_edit(ozone, st, ozone_overlay_current(), MSG_OZONE_LAYOUT_COPY);
          return;
       case MSG_OZONE_LAYOUT_BLANK:
       case MSG_OVERLAY_QR_IMPORT:
@@ -324,7 +323,7 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
          if (!ozone->layout_template)
             return false;
          if (!key)
-            ozone_layout_edit(ozone, st, config_overlay_path(), MSG_OZONE_LAYOUT_COPY);
+            ozone_layout_edit(ozone, st, ozone_overlay_current(), MSG_OZONE_LAYOUT_COPY);
          return true;
       }
       key -= 2;

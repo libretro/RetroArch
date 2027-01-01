@@ -2627,6 +2627,8 @@ struct overlay_assignment_info
 bool input_overlay_assignments(struct overlay_assignment_info *info);
 bool input_overlay_assign(unsigned scope, const char *preset);
 const char *input_overlay_assigned(void);
+/* Resolve gameplay independently of transient keyboard and remote pad modes. */
+const char *input_overlay_gameplay_path(void);
 
 void input_overlay_init(void);
 

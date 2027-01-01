@@ -23484,9 +23484,7 @@ static bool menu_displaylist_ctl_internal(
                      && !settings->bools.kiosk_mode_enable && string_is_equal(menu_driver_ident(), "ozone");
                if (picker)
                {
-                  const char *assigned = input_overlay_assigned();
-                  if (assigned)
-                     selected = assigned;
+                  selected = input_overlay_gameplay_path();
                   presets = ozone_pad_indices(indices, OZ_OVERLAY_PICKER, selected, &mine, &hide_mine);
                   browse_first = menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
                         "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL);

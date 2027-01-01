@@ -15622,7 +15622,7 @@ bool input_overlay_assign(unsigned scope, const char *preset)
    return true;
 }
 
-static const char *input_overlay_path(bool want_osk)
+const char *input_overlay_gameplay_path(void)
 {
    const struct playlist_entry *entry = NULL;
    const char *preferred;
@@ -15635,13 +15635,6 @@ static const char *input_overlay_path(bool want_osk)
    core_info_t  *core_info                            = NULL;
    const char   *content_path                         = path_get(RARCH_PATH_CONTENT);
 
-#ifdef HAVE_REMOTE_RETROPAD
-   if (input_remote_pad_active())
-      return *settings->paths.remote_pad_overlay
-         ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
-#endif
-   if (want_osk)
-      return overlay_builtin_resolve(settings->paths.path_osk_overlay, true);
    /* Explicit assignments outrank the global preset and heuristic matching. */
    preset = input_overlay_assigned();
    if (preset)
@@ -15723,6 +15716,19 @@ static const char *input_overlay_path(bool want_osk)
 
    /* I give up */
    return preset;
+}
+
+static const char *input_overlay_path(bool want_osk)
+{
+   settings_t *settings = config_get_ptr();
+#ifdef HAVE_REMOTE_RETROPAD
+   if (input_remote_pad_active())
+      return *settings->paths.remote_pad_overlay
+         ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
+#endif
+   if (want_osk)
+      return overlay_builtin_resolve(settings->paths.path_osk_overlay, true);
+   return input_overlay_gameplay_path();
 }
 
 void input_overlay_init(void)

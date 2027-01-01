@@ -198,9 +198,7 @@ static void ozone_net_move(ozone_handle_t *ozone, enum menu_action action)
 
 static const char *ozone_overlay_current(void)
 {
-   const char *path = input_overlay_assigned();
-   if (!path)
-      path = overlay_builtin_resolve(config_overlay_path(), false);
+   const char *path = input_overlay_gameplay_path();
    return string_is_empty(path) ? OVERLAY_V2_BUILTIN_PATH : path;
 }
 
