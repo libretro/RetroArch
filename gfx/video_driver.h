@@ -2696,6 +2696,10 @@ typedef struct
 
    bool threaded;
 
+   /* Main thread. SET_HW_RENDER can precede a failed content load.
+    * Only a context handed to the core has a teardown to run. */
+   bool hw_context_live;
+
    /* Deferred shader loading state */
    shader_load_deferred_t shader_deferred;
 

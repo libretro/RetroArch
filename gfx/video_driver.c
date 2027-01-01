@@ -6040,8 +6040,8 @@ static int video_hw_context_shared = -1;
 void video_driver_free_hw_context(void)
 {
    video_driver_state_t *video_st       = &video_driver_st;
-   bool had_context                     =
-      video_st->hw_render.context_type != RETRO_HW_CONTEXT_NONE;
+   bool had_context                     = video_st->hw_context_live;
+   video_st->hw_context_live            = false;
 
    /* The driver can outlive this: a staged content close keeps it up
     * and presenting dupes of the last frame until the next session's
@@ -6063,7 +6063,7 @@ void video_driver_free_hw_context(void)
             && video_st->poke->hw_context_destroying)
          video_st->poke->hw_context_destroying(video_st->data);
    }
-   if (     video_st->hw_render.context_destroy
+   if (     (had_context && video_st->hw_render.context_destroy)
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
          || video_session_hw_active()
 #endif
@@ -6076,7 +6076,7 @@ void video_driver_free_hw_context(void)
       if (had_context)
          video_session_hw_context_destroy();
 #endif
-      if (video_st->hw_render.context_destroy)
+      if (had_context && video_st->hw_render.context_destroy)
          video_st->hw_render.context_destroy();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();

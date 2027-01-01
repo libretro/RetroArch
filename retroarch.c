@@ -1983,9 +1983,10 @@ void drivers_init(
 #ifdef HAVE_RUNAHEAD
             serialization_clear_history();
 #endif
-            if (hwr->context_destroy)
+            if (video_st->hw_context_live && hwr->context_destroy)
                hwr->context_destroy();
             video_driver_hw_render_interface_note(NULL);
+            video_st->hw_context_live = hwr->context_type != RETRO_HW_CONTEXT_NONE;
             if (hwr->context_reset)
                hwr->context_reset();
          }
@@ -1995,6 +1996,7 @@ void drivers_init(
       }
       else
       {
+         video_st->hw_context_live = hwr->context_type != RETRO_HW_CONTEXT_NONE;
          if (hwr->context_reset)
             hwr->context_reset();
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
