@@ -2505,6 +2505,7 @@ static struct config_array_setting *populate_settings_array_into(
    }
 
 #ifdef HAVE_MENU
+   SETTING_ARRAY("menu_quick_order", settings->arrays.menu_quick_order, true, "", true);
    SETTING_ARRAY("menu_driver",                  settings->arrays.menu_driver, false, NULL, true);
 #ifdef HAVE_XMB
    SETTING_ARRAY("xmb_main_order", settings->arrays.xmb_main_order, true, "", true);

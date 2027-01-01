@@ -166,6 +166,12 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
                selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
          if (selected && active)
             menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
+         if (selected && col->moving)
+         {
+            menu_tile_rect(info,left+inset,y+inset,width-2*inset,gap,theme->accent);
+            menu_tile_rect(info,left+inset,y+u-inset-gap,width-2*inset,gap,theme->accent);
+            menu_tile_rect(info,left+width-inset-gap,y+inset,gap,u-2*inset,theme->accent);
+         }
          if (texture)
             menu_tile_quad(info,left+(u-icon)/2,y+(u-icon)/2,icon,icon,
                   tint,1.0f,&texture);
@@ -175,9 +181,10 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       }
       if (width < 2*u)
          continue;
-      if (!strcmp(item->value,"...") && active)
+      if (active && ((selected && col->moving) || !strcmp(item->value,"...")))
       {
-         uintptr_t arrow = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_NEXT]);
+         unsigned shape = col->moving ? QUICK_ICON_MOVE : QUICK_ICON_NEXT;
+         uintptr_t arrow = GFX_SURFACE_HANDLE(theme->quick[shape]);
          int side = u/3;
          if (!labels && arrow)
             menu_tile_quad(info,end-side/2,y+(u-side)/2,side,side,ink>>8,1.0f,&arrow);
@@ -342,6 +349,11 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
+         if (focus && col->moving)
+         {
+            canvas->rect(data,x+gap,y+gap,width-2*gap,1,QUICK_ACCENT);
+            canvas->rect(data,x+gap,y+u-gap-1,width-2*gap,1,QUICK_ACCENT);
+         }
          if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(data,canvas->rect,item->button,x+(u-icon)/2,y+(u-icon)/2,icon,color);
          else

@@ -13,7 +13,7 @@ struct quick_column
    struct quick_item items[QUICK_ROWS];
    size_t start, total;
    int count, focus;
-   bool pinned;
+   bool pinned, moving;
 };
 
 struct quick_page
@@ -134,6 +134,225 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
          entry.value, sizeof(item->value));
 }
 
+/* The visibility page owns the actual settings and Back stack. Keep a
+ * snapshot of the root while that page replaces its selection buffer. */
+enum quick_mode { QUICK_CLOSED, QUICK_EDIT, QUICK_ITEMS, QUICK_SORT, QUICK_RESET };
+struct quick_sort_row
+{
+   char key[96], title[192];
+   enum msg_hash_enums id;
+};
+static struct
+{
+   struct quick_sort_row rows[48];
+   int count, index, picked;
+   enum quick_mode mode;
+} quick_editor;
+
+static const enum msg_hash_enums quick_choices[] = {
+   MSG_QUICK_EDIT_ITEMS, MSG_QUICK_EDIT_SORT, MSG_QUICK_EDIT_RESET
+};
+
+static void quick_move(int from, int to)
+{
+   struct quick_sort_row row = quick_editor.rows[from];
+   if (from < to)
+      memmove(quick_editor.rows+from, quick_editor.rows+from+1, (to-from)*sizeof(row));
+   else if (from > to)
+      memmove(quick_editor.rows+to+1, quick_editor.rows+to, (from-to)*sizeof(row));
+   quick_editor.rows[to] = row;
+}
+
+/* Refill only visible positions in the saved sequence. Hidden and
+ * core-specific items keep their positions across edits. */
+static void quick_save_order(void)
+{
+   settings_t *settings = config_get_ptr();
+   static char result[sizeof(settings->arrays.menu_quick_order)];
+   const char *old = settings->arrays.menu_quick_order;
+   int next = 0;
+   size_t used = 0;
+   while (*old || next < quick_editor.count)
+   {
+      int i;
+      const char *key = old;
+      size_t len = strcspn(old, ",");
+      old += len;
+      if (*old)
+         old++;
+      for (i = 0; i < quick_editor.count; i++)
+         if (strlen(quick_editor.rows[i].key) == len &&
+               !memcmp(key, quick_editor.rows[i].key, len))
+            break;
+      if (!len || i < quick_editor.count)
+      {
+         if (next >= quick_editor.count)
+            continue;
+         key = quick_editor.rows[next++].key;
+         len = strlen(key);
+      }
+      if (used + len + 1 >= sizeof(result))
+         return;
+      if (used)
+         result[used++] = ',';
+      memcpy(result+used,key,len);
+      used += len;
+   }
+   result[used] = 0;
+   strlcpy(settings->arrays.menu_quick_order,result,sizeof(result));
+}
+
+static int quick_edit_count(void)
+{
+   return quick_editor.mode == QUICK_EDIT ? 3 :
+         quick_editor.mode == QUICK_RESET ? 2 : quick_editor.count;
+}
+
+static void quick_edit_select(int index)
+{
+   if (quick_editor.picked >= 0)
+      quick_move(quick_editor.index,index);
+   quick_editor.index = index;
+}
+
+bool menu_quick_edit_action(enum menu_action *input)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_rows_t *stack = MENU_LIST_GET(st->entries.list,0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(st->entries.list,0);
+   enum menu_action action = *input;
+   size_t i;
+   int index = quick_editor.index;
+   if (!stack || !list || !stack->size || !list->size)
+      return false;
+   if (stack->size == quick_root_depth && action == MENU_ACTION_OK &&
+         st->selection_ptr == list->size-1 &&
+         string_is_equal(list->list[list->size-1].label,MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR))
+   {
+      quick_editor.mode = QUICK_EDIT;
+      quick_editor.index = 0;
+      quick_editor.picked = -1;
+      quick_editor.count = 0;
+      for (i = 0; i+1 < list->size && i < ARRAY_SIZE(quick_editor.rows); i++)
+      {
+         struct quick_item item;
+         struct quick_sort_row *row = &quick_editor.rows[i];
+         const char *key = list->list[i].label;
+         if (!key || !*key || strlen(key) >= sizeof(row->key))
+            break;
+         quick_capture(&item,i,NULL);
+         row->id = item.id;
+         strlcpy(row->title,item.title,sizeof(row->title));
+         strlcpy(row->key,key,sizeof(row->key));
+         quick_editor.count++;
+      }
+      return false;
+   }
+   if (!quick_editor.mode || stack->size != quick_root_depth+1 ||
+         !string_is_equal(stack->list[stack->size-1].label,
+            MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))
+      return false;
+   if (action == MENU_ACTION_CANCEL)
+   {
+      if (quick_editor.mode == QUICK_EDIT)
+      {
+         quick_editor.mode = QUICK_CLOSED;
+         return false;
+      }
+      if (quick_editor.picked >= 0)
+      {
+         quick_edit_select(quick_editor.picked);
+         quick_editor.picked = -1;
+      }
+      else
+      {
+         quick_editor.index = quick_editor.mode - QUICK_ITEMS;
+         quick_editor.mode = QUICK_EDIT;
+      }
+      return true;
+   }
+   if (quick_editor.mode == QUICK_ITEMS)
+      return false;
+   if (action == MENU_ACTION_UP && index > 0)
+      quick_edit_select(index-1);
+   else if (action == MENU_ACTION_DOWN && index+1 < quick_edit_count())
+      quick_edit_select(index+1);
+   else if (action == MENU_ACTION_OK)
+   {
+      if (quick_editor.mode == QUICK_EDIT)
+      {
+         if (index == 1 && !quick_editor.count)
+            return true;
+         quick_editor.mode = (enum quick_mode)(QUICK_ITEMS+index);
+         quick_editor.index = 0;
+         menu_tiles_select(0);
+      }
+      else if (quick_editor.mode == QUICK_SORT)
+      {
+         if (quick_editor.picked < 0)
+            quick_editor.picked = index;
+         else
+         {
+            quick_save_order();
+            quick_editor.picked = -1;
+         }
+      }
+      else if (index == 0)
+      {
+         quick_editor.mode = QUICK_EDIT;
+         quick_editor.index = 2;
+      }
+      else
+      {
+         for (i = 0; i < list->size; i++)
+         {
+            const menu_file_list_cbs_t *cb = (const menu_file_list_cbs_t*)list->list[i].actiondata;
+            if (cb && cb->setting && cb->setting->type == ST_BOOL)
+               menu_setting_reset_to_default(cb->setting);
+         }
+         config_get_ptr()->arrays.menu_quick_order[0] = 0;
+         quick_editor.mode = QUICK_CLOSED;
+         *input = MENU_ACTION_CANCEL;
+         return false;
+      }
+   }
+   return true;
+}
+
+static void quick_edit_column(struct quick_column *col, enum quick_mode mode, int index)
+{
+   int i;
+   col->pinned = false;
+   col->moving = mode == QUICK_SORT && quick_editor.picked >= 0;
+   col->total = mode == QUICK_EDIT ? 3 : quick_edit_count();
+   col->count = (int)MIN(col->total,QUICK_ROWS);
+   col->start = MIN(MAX(index-QUICK_ROWS/2,0),(int)col->total-col->count);
+   col->focus = index-(int)col->start;
+   for (i = 0; i < col->count; i++)
+   {
+      struct quick_item *item = &col->items[i];
+      int n = (int)col->start+i;
+      const char *title;
+      memset(item,0,sizeof(*item));
+      item->button = MENU_SYMBOL_NONE;
+      if (mode == QUICK_SORT)
+      {
+         item->id = quick_editor.rows[n].id;
+         title = quick_editor.rows[n].title;
+      }
+      else if (mode == QUICK_RESET)
+         title = msg_hash_to_str(n ? MENU_ENUM_LABEL_VALUE_YES : MENU_ENUM_LABEL_VALUE_NO);
+      else
+      {
+         item->id = n == 2 ? MENU_ENUM_LABEL_RESTART_CONTENT :
+               n == 0 ? MENU_ENUM_LABEL_CORE_OPTIONS : MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS;
+         title = msg_hash_to_str(quick_choices[n]);
+         strlcpy(item->value,"...",sizeof(item->value));
+      }
+      strlcpy(item->title,title,sizeof(item->title));
+   }
+}
+
 static float quick_progress(retro_time_t elapsed)
 {
    float t = elapsed <= 0 ? 0.0f : elapsed >= 180000 ? 1.0f : elapsed / 180000.0f;
@@ -172,6 +391,13 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       goto inactive;
    }
    level = depth - quick_root_depth;
+   if (level != 1 || !string_is_equal(stack->list[depth-1].label,
+            MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))
+      quick_editor.mode = QUICK_CLOSED;
+   if (quick_editor.mode > QUICK_EDIT)
+      level = 2;
+   if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
+      selected = quick_editor.index;
    if (list->browser_sortable || list->browser_preview ||
          string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CUSTOM_BIND_STR) ||
          string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CUSTOM_BIND_ALL_STR) ||
@@ -191,6 +417,11 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       quick_selected = now;
    if (level < 2)
       q->middle.count = 0;
+   else if (quick_editor.mode)
+   {
+      quick_edit_column(&q->middle,QUICK_EDIT,quick_editor.mode-QUICK_ITEMS);
+      strlcpy(q->middle_title,msg_hash_to_str(MSG_REMOTE_PAD_EDIT),sizeof(q->middle_title));
+   }
    else if (q->level == 1 && level == 2)
    {
       size_t parent = stack->list[quick_root_depth+1].directory_ptr;
@@ -246,7 +477,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    q->mouse_y = VIDEO_POS_Y(pos);
    q->preview_slot = MENU_SAVESTATE_ROW_NONE;
    q->preview_width = 0;
-   if (level && config_get_ptr()->bools.savestate_thumbnail_enable)
+   if (level && !quick_editor.mode && config_get_ptr()->bools.savestate_thumbnail_enable)
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
       if (slot != MENU_SAVESTATE_ROW_NONE)
@@ -270,6 +501,20 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    if (!software)
       quick_preview_request(q->preview_slot);
+   if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
+   {
+      quick_edit_column(col,quick_editor.mode,quick_editor.index);
+      strlcpy(q->title,msg_hash_to_str(quick_editor.mode == QUICK_EDIT ?
+               MSG_REMOTE_PAD_EDIT : quick_choices[quick_editor.mode-QUICK_ITEMS]),sizeof(q->title));
+      q->hint[0] = 0;
+      if (quick_editor.mode == QUICK_SORT)
+         strlcpy(q->hint,msg_hash_to_str(quick_editor.picked < 0 ?
+                  MSG_QUICK_EDIT_PICK : MSG_QUICK_EDIT_MOVE),sizeof(q->hint));
+      else if (quick_editor.mode == QUICK_RESET)
+         strlcpy(q->hint,msg_hash_to_str(MSG_QUICK_EDIT_CONFIRM),sizeof(q->hint));
+      goto publish;
+   }
+   col->moving = false;
    col->total = list->size;
    /* Edit stays last in the actual list for normal navigation, but
     * occupies a fixed row outside the scrolling viewport. */
@@ -295,13 +540,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             sizeof(col->items[col->count].title));
       col->count++;
    }
-   if (level && string_is_equal(stack->list[depth-1].label,
+   if (quick_editor.mode == QUICK_ITEMS)
+      strlcpy(q->title,msg_hash_to_str(MSG_QUICK_EDIT_ITEMS),sizeof(q->title));
+   else if (level && string_is_equal(stack->list[depth-1].label,
             MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))
       strlcpy(q->title, msg_hash_to_str(MSG_REMOTE_PAD_EDIT), sizeof(q->title));
    else if (level)
       menu_entries_get_title(q->title, sizeof(q->title));
    else
       strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
+publish:
    if (software)
       retro_atomic_store_release_int(&quick_visible, 1);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
@@ -326,8 +574,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    struct menu_row_view entry;
    static char path[NAME_MAX_LENGTH], label[MENU_LABEL_MAX_LENGTH];
    int hit, press = quick_press;
+   bool custom = quick_editor.mode && quick_editor.mode != QUICK_ITEMS;
    *result = 0;
-   if (!list || list->size != col->total || q->width < 2*q->row ||
+   if (!list || (!custom && list->size != col->total) || q->width < 2*q->row ||
          !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
    x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
@@ -343,7 +592,13 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    quick_press = -1;
    if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
    {
-      size_t index = st->selection_ptr;
+      size_t index = custom ? (size_t)quick_editor.index : st->selection_ptr;
+      if (custom)
+      {
+         quick_edit_select(gesture == MENU_INPUT_GESTURE_SWIPE_UP ?
+               MIN((int)index+4,quick_edit_count()-1) : MAX((int)index-4,0));
+         return true;
+      }
       menu_tiles_select(gesture == MENU_INPUT_GESTURE_SWIPE_UP ?
             MIN(index + 4, list->size - 1) : index > 4 ? index - 4 : 0);
       return true;
@@ -351,7 +606,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
-   if (hit >= 0)
+   if (custom && hit >= 0)
+      quick_edit_select((int)col->start+hit);
+   else if (hit >= 0)
       menu_tiles_select(col->pinned && hit == col->count-1 ? list->size-1 : col->start + hit);
    MENU_ENTRY_INITIALIZE(entry);
    entry.path_buffer = path;

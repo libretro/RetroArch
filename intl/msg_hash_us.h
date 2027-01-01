@@ -34027,6 +34027,30 @@ MSG_HASH(
    "Edit"
    )
 MSG_HASH(
+   MSG_QUICK_EDIT_ITEMS,
+   "Menu Items"
+   )
+MSG_HASH(
+   MSG_QUICK_EDIT_SORT,
+   "Sort"
+   )
+MSG_HASH(
+   MSG_QUICK_EDIT_RESET,
+   "Reset to Default"
+   )
+MSG_HASH(
+   MSG_QUICK_EDIT_CONFIRM,
+   "Reset Quick Menu order and visibility?"
+   )
+MSG_HASH(
+   MSG_QUICK_EDIT_PICK,
+   "Select an item to move it."
+   )
+MSG_HASH(
+   MSG_QUICK_EDIT_MOVE,
+   "Move up or down. Select to place, or go back to cancel."
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_EXIT,
    "Disconnect"
    )

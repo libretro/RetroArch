@@ -10956,7 +10956,11 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
          return 0;
 #endif
    if (menu_quick_active())
+   {
+      if (menu_quick_edit_action(&action))
+         return 0;
       return generic_menu_entry_action(menu_st->userdata, entry, i, action);
+   }
    if (menu_tiles_action(action))
       return 0;
    /* A filtered archive can have no rows at all. Back still belongs

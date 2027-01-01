@@ -152,6 +152,12 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_LINE(54,24,57,27,3);
          QM_DISC(26,54,3,false);
          break;
+      case QUICK_ICON_MOVE:
+         QM_LINE(15,24,32,8,4);
+         QM_LINE(32,8,49,24,4);
+         QM_LINE(15,40,32,56,4);
+         QM_LINE(32,56,49,40,4);
+         break;
       case QUICK_ICON_NEXT:
          QM_LINE(23,12,43,32,5);
          QM_LINE(43,32,23,52,5);

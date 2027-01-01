@@ -59,6 +59,7 @@ enum menu_quick_glyph
    QUICK_ICON_DISPLAY,
    QUICK_ICON_ADD,
    QUICK_ICON_EDIT,
+   QUICK_ICON_MOVE,
    QUICK_ICON_NEXT,
    QUICK_ICON_COUNT
 };
@@ -146,6 +147,7 @@ void menu_tiles_button(video_frame_info_t *info);
 void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
 bool menu_quick_active(void);
+bool menu_quick_edit_action(enum menu_action *input);
 void menu_quick_hide(void);
 bool menu_tiles_sort_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);

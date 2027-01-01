@@ -23,6 +23,7 @@
 #include "menu_cbs.h"
 #include "menu_dirwalk.h"
 #include "menu_displaylist.h"
+#include "menu_setting.h"
 #include "../frontend/frontend_driver.h"
 #include "../frontend/clipboard.h"
 #include "../runloop.h"

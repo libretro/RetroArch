@@ -7935,6 +7935,32 @@ static int menu_displaylist_parse_horizontal_list(
    return 0;
 }
 
+/* Move complete rows so each action keeps its callbacks. Unavailable
+ * actions stay in the saved order and new actions follow known ones. */
+static void quick_apply_order(menu_rows_t *list, const char *order)
+{
+   size_t dst = 0;
+   while (*order && dst < list->size)
+   {
+      size_t i, len = strcspn(order, ",");
+      for (i = dst; len && i < list->size; i++)
+      {
+         const char *label = list->list[i].label;
+         if (label && strlen(label) == len && !memcmp(label, order, len))
+         {
+            struct menu_row row = list->list[i];
+            if (i > dst)
+               memmove(list->list+dst+1, list->list+dst, (i-dst)*sizeof(row));
+            list->list[dst++] = row;
+            break;
+         }
+      }
+      order += len;
+      if (*order)
+         order++;
+   }
+}
+
 static int menu_displaylist_parse_load_content_settings(
       menu_rows_t *list, settings_t *settings,
       bool horizontal)
@@ -14298,9 +14324,12 @@ unsigned menu_displaylist_build_list(
          count = menu_displaylist_parse_load_content_settings(list,
                settings, false);
          if (!settings->bools.menu_quick_classic && !settings->bools.kiosk_mode_enable)
+         {
+            quick_apply_order(list, settings->arrays.menu_quick_order);
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_EDIT,
                   MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR,
                   MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS);
+         }
 
          if (count == 0)
             if (menu_displaylist_append_message(list,
