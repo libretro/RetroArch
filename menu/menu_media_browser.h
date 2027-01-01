@@ -181,6 +181,7 @@ enum menu_quick_color
 typedef struct menu_quick_canvas
 {
    void *data;
+   int cell_width;
    void (*rect)(void *, int, int, int, int, unsigned);
    void (*text)(void *, int, int, int, const char *, unsigned);
    void (*preview)(void *, int, int, int, int, int);

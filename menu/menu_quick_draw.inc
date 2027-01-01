@@ -452,6 +452,25 @@ bool menu_quick_software_update(unsigned dims, bool blocked)
    return quick_update(menu_state_get_ptr(), dims, blocked, true);
 }
 
+/* Several shader controls can share a long prefix. Elide the middle
+ * instead of cutting off the word that identifies each control. */
+static const char *quick_bitmap_label(const char *title, int cells,
+      char *out, size_t capacity)
+{
+   size_t length, keep, head;
+   if (cells < 7)
+      return title;
+   length = utf8len(title);
+   if (length <= (size_t)cells)
+      return title;
+   keep = (size_t)cells - 3;
+   head = keep / 2;
+   utf8cpy(out,capacity,title,head);
+   strlcat(out,"...",capacity);
+   strlcat(out,utf8skip(title,length-(keep-head)),capacity);
+   return out;
+}
+
 void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
 {
    const struct quick_page *q = &quick_main;
@@ -459,6 +478,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    int slide = q->slide;
    int n, i;
    void *data = canvas->data;
+   const char *footer = q->hint;
    canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
    if (q->left > q->rail)
       canvas->text(data,q->rail+u/2,0,q->left-q->rail-u,q->middle_title,QUICK_ACCENT);
@@ -475,8 +495,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
       }
       canvas->text(data,start,0,room,q->title,QUICK_ACCENT);
    }
-   if (*q->hint)
-      canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,q->hint,QUICK_TEXT);
+
    if (q->preview_width)
       canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
             q->preview_width,q->preview_height);
@@ -497,10 +516,12 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          int gap = focus && active && q->focus > 0.5f ? 1 : 2;
          int icon = MAX(9,u/2-gap+1);
          bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
+         char compact[sizeof(item->title)];
          const char *caption = item->title;
          bool choice = active && q->shader_picker;
          bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
-         int padding = metadata ? u/3 : u;
+         bool meter = item->slider_type && active && width >= 3*u;
+         int padding = meter ? MAX(3,u/4) : metadata ? u/3 : u;
          int value = active && !choice && *item->value && strcmp(item->value,"...") ? width/3 : 0;
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
@@ -522,14 +543,25 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER);
          else if (item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS)
             caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCALE);
-         if (item->slider_type && active && width >= 3*u)
+         if (meter)
          {
-            int track = width-u-2*gap;
+            int track = width-padding-4;
             int fill = (int)(track*item->fraction);
-            quick_shader_track(q,item,col->start+i,x+u,y+u-gap-2,track,
+            if (canvas->cell_width > 0)
+            {
+               int cell = canvas->cell_width;
+               int available;
+               /* Keep both columns steady when the focus border grows. */
+               value = MIN(width/2,(int)strlen(item->value)*cell+4);
+               available = (width-padding-value-2)/cell;
+               caption = quick_bitmap_label(caption,available,compact,sizeof(compact));
+               if (focus && caption == compact)
+                  footer = item->title;
+            }
+            quick_shader_track(q,item,col->start+i,x+padding,y+u-4,track,
                   MAX(1,u/7),fill,2);
-            canvas->rect(data,x+u,y+u-gap-2,track,1,QUICK_TEXT);
-            canvas->rect(data,x+u+fill-1,y+u-gap-3,2,3,QUICK_ACCENT);
+            canvas->rect(data,x+padding,y+u-4,track,1,QUICK_TEXT);
+            canvas->rect(data,x+padding+fill-1,y+u-5,2,3,QUICK_ACCENT);
          }
          if (focus && col->moving)
          {
@@ -538,7 +570,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          }
          if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(data,canvas->rect,item->button,x+(u-icon)/2,y+(u-icon)/2,icon,color);
-         else if (!metadata && (!choice || item->checked))
+         else if (!meter && !metadata && (!choice || item->checked))
             quick_icon(data,canvas->rect,choice ? QUICK_ICON_CHECK : quick_glyph(item->id),
                   x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
@@ -547,5 +579,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
    }
+   if (*footer)
+      canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,footer,QUICK_TEXT);
 }
 #endif

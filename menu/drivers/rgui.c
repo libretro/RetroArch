@@ -7724,6 +7724,7 @@ static void rgui_render(void *data, unsigned dims,
       menu_quick_canvas_t canvas;
       canvas.data = rgui;
       canvas.rect = rgui_quick_rect;
+      canvas.cell_width = rgui->font_width_stride;
       canvas.text = rgui_quick_text;
       canvas.preview = rgui_quick_preview;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
