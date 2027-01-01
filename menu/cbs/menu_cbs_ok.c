@@ -71,6 +71,7 @@
 #include "../../configuration.h"
 #include "../../input/overlay_v2_builtin.h"
 #include "../../input/overlay_editor.h"
+#include "../../input/input_driver.h"
 #include "../../core_info.h"
 #include "../../core_session.h"
 #include "../../audio/audio_driver.h"
@@ -813,6 +814,19 @@ static int menu_session_stage_rom(const char *path, size_t len)
    menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR, 0);
    return 0;
 }
+
+#ifdef HAVE_OVERLAY
+void menu_overlay_apply_assignment(unsigned scope, const char *path)
+{
+   bool ok = input_overlay_assign(scope, path);
+   const char *msg = msg_hash_to_str(!ok ? MSG_OZONE_LAYOUT_ASSIGN_ERROR :
+         path ? MSG_OZONE_LAYOUT_ASSIGNED : MSG_OZONE_LAYOUT_CLEARED);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, ok ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
+   if (ok)
+      menu_driver_request_entries_refresh();
+}
+#endif
 
 int generic_action_ok_displaylist_push(
       const char *path, const char *new_path,
@@ -3179,11 +3193,13 @@ static int generic_action_ok(const char *path,
          break;
       case ACTION_OK_SET_PATH_OVERLAY:
 #ifdef HAVE_OVERLAY
-         if (menu_st->overlay_template_depth)
+         if (menu_st->overlay_picker_depth)
          {
             menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-            size_t depth = menu_st->overlay_template_depth;
-            menu_st->overlay_template_depth = 0;
+            size_t depth = menu_st->overlay_picker_depth;
+            unsigned assignment = menu_st->overlay_picker_assignment;
+            menu_st->overlay_picker_depth = 0;
+            menu_st->overlay_picker_assignment = 0;
             if (depth < stack->size)
             {
                const struct menu_row *picker = &stack->list[depth - 1];
@@ -3197,12 +3213,20 @@ static int generic_action_ok(const char *path,
                      if (stack->size >= before)
                         return -1;
                   }
+                  if (assignment)
+                  {
+                     menu_overlay_apply_assignment(assignment - 1, action_path);
+                     return 0;
+                  }
                   return generic_action_ok_displaylist_push(action_path, NULL,
                         remote ? "remote_pad_editor_from" : "overlay_editor_from",
                         MENU_SETTING_ACTION, menu_st->selection_ptr, MSG_OZONE_LAYOUT_COPY,
                         ACTION_OK_DL_OVERLAY_EDITOR_LIST);
                }
             }
+            /* A stale picker must never replace the global overlay. */
+            if (assignment)
+               return -1;
          }
 #endif
          flush_char = MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR;

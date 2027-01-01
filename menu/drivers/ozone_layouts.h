@@ -33,14 +33,9 @@ static void ozone_layout_add(ozone_handle_t *ozone, enum msg_hash_enums id)
 
 static void ozone_layout_apply_rule(ozone_handle_t *ozone, const char *path)
 {
-   bool ok = input_overlay_assign(ozone->layout_assign - 1, path);
-   const char *msg = msg_hash_to_str(!ok ? MSG_OZONE_LAYOUT_ASSIGN_ERROR :
-         path ? MSG_OZONE_LAYOUT_ASSIGNED : MSG_OZONE_LAYOUT_CLEARED);
+   unsigned scope = ozone->layout_assign - 1;
    ozone->layout_assign = 0;
-   runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, ok ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
-   if (ok)
-      menu_driver_request_entries_refresh();
+   menu_overlay_apply_assignment(scope, path);
 }
 
 static void ozone_layout_rules(ozone_handle_t *ozone)
@@ -182,7 +177,8 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
       case MSG_OZONE_LAYOUT_FILE:
          if (ozone_overlay_home())
             ozone_layout_library(st);
-         st->overlay_template_depth = MENU_LIST_GET(st->entries.list, 0)->size;
+         st->overlay_picker_assignment = 0;
+         st->overlay_picker_depth = MENU_LIST_GET(st->entries.list, 0)->size;
          generic_action_ok_displaylist_push("", NULL, MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
                FILE_TYPE_OVERLAY_BROWSE, st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
          return;
@@ -299,6 +295,13 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
    }
    if (ozone->layout_assign)
    {
+      if (page == OZ_OVERLAY_PICKER && row->type == FILE_TYPE_OVERLAY_BROWSE)
+      {
+         st->overlay_picker_depth = MENU_LIST_GET(st->entries.list, 0)->size;
+         st->overlay_picker_assignment = ozone->layout_assign;
+         ozone->layout_assign = 0;
+         return false;
+      }
       if (row->type == FILE_TYPE_OVERLAY_BUILTIN ||
             (cbs && cbs->enum_idx == MSG_REMOTE_PAD_CURRENT && row->entry_idx >= 2))
       {
@@ -333,7 +336,8 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       if (ozone->layout_template && row->type == FILE_TYPE_OVERLAY_BROWSE)
       {
          ozone->layout_template = false;
-         st->overlay_template_depth = MENU_LIST_GET(st->entries.list, 0)->size;
+         st->overlay_picker_assignment = 0;
+         st->overlay_picker_depth = MENU_LIST_GET(st->entries.list, 0)->size;
       }
       return false;
    }

@@ -348,6 +348,10 @@ int action_cancel_pop_default(const char *path,
 int action_cancel_pop_with_new_pos(const char *path,
       const char *label, unsigned type, size_t idx, size_t new_idx);
 
+#ifdef HAVE_OVERLAY
+void menu_overlay_apply_assignment(unsigned scope, const char *path);
+#endif
+
 int generic_action_ok_displaylist_push(const char *path, const char *new_path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       unsigned action_type);
