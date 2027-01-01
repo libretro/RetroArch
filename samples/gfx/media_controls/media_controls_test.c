@@ -3774,6 +3774,73 @@ static void widget_edits(void)
    test_menu.input_state.pointer.type = MENU_POINTER_DISABLED;
 }
 
+static void edit_timeline(void)
+{
+   gfx_media_rect_t bar, box, thumb, painted;
+   int state, draft;
+   unsigned style;
+   int64_t now = 100000;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   bar = media_demo.layout.timeline;
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+         VIDEO_POS_PACK(bar.x + bar.w/2, bar.y + bar.h/2), draft, now, true, true, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_TIMELINE);
+   box = media_popup_box(640, 480, 32, MEDIA_SLOT_TIMELINE);
+   edit_pointer(0, 0, false);
+   edit_pointer(box.x + 5, box.y + 48, true);
+   edit_pointer(0, 0, false);
+   CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_SLIDER);
+   box = media_slider_box(640, 480, 32);
+   edit_pointer(box.x + 5, box.y + 144, true);
+   edit_pointer(0, 0, false);
+   CHECK(MEDIA_SHAPE(media_slider_style(0)) == MEDIA_SHAPE_CIRCLE);
+   CHECK(test_settings.uints.media_control_appearance[MEDIA_SLOT_TIMELINE] == 0);
+   widget_action(MENU_ACTION_SCROLL_HOME, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK(MEDIA_ICON_STYLE(media_slider_style(state)) == MEDIA_TRACK_ROUNDED);
+   CHECK(!MEDIA_ICON_STYLE(media_slider_style(0)));
+   media_placement_draw(NULL, dims, edit_rect, edit_label, draft, NULL);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   edit_pointer(0, 0, false);
+   style = media_slider_style(0);
+   CHECK(MEDIA_ICON_STYLE(style) == MEDIA_TRACK_ROUNDED && MEDIA_SHAPE(style) == MEDIA_SHAPE_CIRCLE);
+   CHECK(media_demo.layout.timeline_style == style);
+   CHECK(!memcmp(&bar, &media_demo.layout.timeline, sizeof(bar)));
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(!MEDIA_ICON_STYLE(media_slider_style(0)));
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   CHECK(media_slider_style(0) == style);
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   edit_pointer(bar.x + bar.w/2, bar.y + bar.h/2, true);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, true,
+         VIDEO_POS_PACK(bar.x + bar.w/2, bar.y + bar.h/2), draft,
+         now + MENU_INPUT_PRESS_TIME_LONG, false, false, false);
+   CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_SLIDER);
+   edit_pointer(0, 0, false);
+   widget_action(MENU_ACTION_UP, 0, 0, false);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(media_slider_style(0) == style);
+   CHECK(media_edit_apply(&test_settings));
+   CHECK(test_settings.uints.media_control_appearance[MEDIA_SLOT_TIMELINE] == style);
+   painted = bar;
+   CHECK(menu_media_track_rect(&painted, style) == bar.h/2);
+   CHECK(menu_media_track_rect(&painted, MEDIA_TRACK_THIN << 14) == 0 && painted.h < bar.h);
+   thumb.h = bar.h + 2;
+   CHECK(menu_media_thumb_rect(&thumb, &bar, bar.w, style) == (bar.h+2)/2);
+   CHECK(thumb.w == thumb.h && thumb.x + thumb.w == bar.x + bar.w);
+   CHECK(menu_media_thumb_rect(&thumb, &bar, 0, style) > 0 && thumb.x == bar.x);
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_TIMELINE] = 0;
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   color_grid.closing = settings_redraw = false;
+}
+
 static void edit_context(void)
 {
    gfx_media_rect_t source, popup;
@@ -4161,6 +4228,7 @@ int main(void)
    playback_editor_shortcuts();
 #endif
    edit_software_opacity();
+   edit_timeline();
    edit_context();
    edit_extra_controls();
    edit_dynamic_shortcuts();

@@ -103,6 +103,10 @@ enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned 
 uint32_t menu_media_fill(unsigned style, bool panel);
 int menu_media_radius(unsigned style, const gfx_media_rect_t *r);
 int menu_media_inset(int radius, int y);
+/* Only the painted geometry changes. Keep seeking in the original rectangle. */
+int menu_media_track_rect(gfx_media_rect_t *bar, unsigned style);
+int menu_media_thumb_rect(gfx_media_rect_t *thumb, const gfx_media_rect_t *track,
+      int progress, unsigned style);
 double menu_media_icon_distance(unsigned icon, double x, double y);
 double menu_media_wedge(double x, double y, double width, double radius, double slope);
 #if defined(HAVE_RGUI) || (defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY))

@@ -692,7 +692,8 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    {
       int edit = retro_atomic_load_acquire_int(&media_edit_view);
       media_placement_draw(ctx, dims, rect, label, draft, blend);
-      name = (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
+      name = (edit & MEDIA_EDIT_SLIDER) ? MSG_OVERLAY_EDIT_SHAPE :
+            (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
             (edit & MEDIA_EDIT_ACTIVE) ? MSG_MEDIA_LAYOUT_DRAG : MSG_EDIT_MEDIA_CONTROLS;
    }
    else

@@ -1085,6 +1085,33 @@ int menu_media_inset(int radius, int y)
    return radius - (int)(sqrt(radius*(double)radius - d*d) + 0.5);
 }
 
+int menu_media_track_rect(gfx_media_rect_t *bar, unsigned style)
+{
+   unsigned shape = MEDIA_ICON_STYLE(style);
+   if (shape == MEDIA_TRACK_THIN && bar->h > 0)
+   {
+      int height = MAX(1, bar->h / 4);
+      bar->y += (bar->h - height) / 2;
+      bar->h = height;
+   }
+   return shape == MEDIA_TRACK_ROUNDED ? MIN(bar->w, bar->h) / 2 : 0;
+}
+
+int menu_media_thumb_rect(gfx_media_rect_t *thumb, const gfx_media_rect_t *track,
+      int progress, unsigned style)
+{
+   unsigned shape = MEDIA_SHAPE(style);
+   int size;
+   if (!shape)
+      return 0;
+   size = MIN(track->w, thumb->h);
+   thumb->x = track->x + MAX(0, MIN(progress - size / 2, track->w - size));
+   thumb->y = track->y - (size - track->h) / 2;
+   thumb->w = thumb->h = size;
+   return shape == MEDIA_SHAPE_CIRCLE ? size / 2 :
+         shape == MEDIA_SHAPE_ROUNDED ? size / 4 : 0;
+}
+
 static void menu_media_quad(gfx_display_t *display, void *userdata,
       unsigned dims, const gfx_media_rect_t *rect, float r, float g,
       float b, float a)
@@ -1896,12 +1923,19 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       timeline(driver, display, userdata, dims, view, bar.w);
    else if (!view->image && view->layout.timeline.w)
    {
-      gfx_media_rect_t thumb;
-      menu_media_quad(display, userdata, dims, &view->layout.timeline, 0.3f, 0.3f, 0.3f, 1.0f);
+      gfx_media_rect_t thumb, track = view->layout.timeline;
+      unsigned style = view->layout.timeline_style;
+      int radius = menu_media_track_rect(&track, style);
+      menu_media_button_fill(display, userdata, dims, track, radius, 0.3f, 0.3f, 0.3f, 1.0f);
+      track.w = bar.w;
       if (bar.w > 0)
-         menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
-      if (menu_media_timeline_thumb(view,bar.w,&thumb))
-         menu_media_quad(display,userdata,dims,&thumb,1.0f,1.0f,1.0f,1.0f);
+         menu_media_button_fill(display, userdata, dims, track, MIN(radius, bar.w / 2),
+               0.1f, 0.8f, 0.8f, 1.0f);
+      if (menu_media_timeline_thumb(view, bar.w, &thumb))
+      {
+         radius = menu_media_thumb_rect(&thumb, &view->layout.timeline, bar.w, style);
+         menu_media_button_fill(display, userdata, dims, thumb, radius, 1.0f, 1.0f, 1.0f, 1.0f);
+      }
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;

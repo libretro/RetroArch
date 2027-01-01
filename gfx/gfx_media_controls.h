@@ -31,6 +31,7 @@ typedef struct gfx_media_layout
    gfx_media_rect_t clock, track, edit;
    unsigned style;
    unsigned short button_style[MEDIA_BUTTON_CAPACITY];
+   unsigned short timeline_style;
    unsigned char image_hidden_bars, image_selected, image_hidden_buttons;
    bool custom;
    int unit;
@@ -186,6 +187,13 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
+/* Timeline appearance uses the same two independent two-bit fields
+ * as button shape and icon style. Zero preserves the native renderer. */
+enum gfx_media_track_shape
+{
+   MEDIA_TRACK_DEFAULT, MEDIA_TRACK_THIN, MEDIA_TRACK_ROUNDED, MEDIA_TRACK_SQUARE
+};
+
 /* Local appearance bits 12-13 select the footprint. The shared style
  * uses those bits for panel opacity, so only decode them from local data. */
 enum gfx_media_shape

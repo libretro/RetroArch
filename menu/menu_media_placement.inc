@@ -382,7 +382,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
    media_delete_pending = false;
    changed = (down && !widget_latched) || del || action != MENU_ACTION_NOOP ||
          (state & MEDIA_EDIT_DRAG);
-   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, mouse, right, del))
+   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, mouse, right, del, now))
    {
       media_demo.visible = true;
       media_demo_publish();
@@ -556,7 +556,10 @@ static void media_placement_draw(void *ctx, unsigned dims,
       media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit, blend);
    if (ready && (edit & MEDIA_EDIT_POPUP))
    {
-      media_popup_draw(ctx, dims, rect, label, edit, row, blend);
+      if (edit & MEDIA_EDIT_SLIDER)
+         media_slider_draw(ctx, dims, rect, label, edit, row, blend);
+      else
+         media_popup_draw(ctx, dims, rect, label, edit, row, blend);
       return;
    }
    if (ready && (edit & (MEDIA_EDIT_DRAG | MEDIA_EDIT_CLEAR)))

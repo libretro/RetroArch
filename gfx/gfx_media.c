@@ -551,6 +551,7 @@ static bool gfx_media_build_layout(gfx_media_layout_t *layout,
    layout->extra = NULL;
    layout->custom = false;
    layout->style = 0;
+   layout->timeline_style = 0;
    memset(layout->button_style, 0, sizeof(layout->button_style));
    layout->clock = layout->timeline;
    layout->clock.y = layout->panel.y;
@@ -671,6 +672,7 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       return;
    memset(native, 0xff, sizeof(native));
    l->style = t->style;
+   l->timeline_style = (unsigned short)t->appearance[MEDIA_SLOT_TIMELINE];
    for (i = 0; i < l->button_count; i++)
    {
       unsigned slot = i < base ? i : i == end ? MEDIA_SLOT_SHADER :

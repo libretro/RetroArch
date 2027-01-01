@@ -6862,6 +6862,23 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    return true;
 }
 
+static void rgui_media_slider_fill(rgui_t *rgui, unsigned dims,
+      gfx_media_rect_t r, int radius, uint16_t color)
+{
+   int i;
+   for (i = 0; i < radius; i++)
+   {
+      int dx = menu_media_inset(radius, i);
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x + dx, r.y + i, r.w - 2*dx, 1, color);
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x + dx, r.y + r.h - 1 - i, r.w - 2*dx, 1, color);
+   }
+   if (r.h > 2*radius)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x, r.y + radius, r.w, r.h - 2*radius, color);
+}
+
 RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
 {
    const gfx_media_view_t *view;
@@ -6889,8 +6906,10 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             rgui->colors.shadow_color);
    bar = view->layout.timeline;
    if (!view->image)
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-            rgui->colors.bg_light_color);
+   {
+      int radius = menu_media_track_rect(&bar, view->layout.timeline_style);
+      rgui_media_slider_fill(rgui, dims, bar, radius, rgui->colors.bg_light_color);
+   }
    position = view->dragging ? view->drag_us : view->playback.position_us;
    if (!view->image && view->playback.duration_us > 0)
    {
@@ -6899,11 +6918,15 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       if (fraction < 0.0) fraction = 0.0;
       if (fraction > 1.0) fraction = 1.0;
       bar.w = (int)(bar.w * fraction);
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-            rgui->colors.hover_color);
-      if (menu_media_timeline_thumb(view,bar.w,&thumb))
-         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-               thumb.x, thumb.y, thumb.w, thumb.h, rgui->colors.normal_color);
+      rgui_media_slider_fill(rgui, dims, bar,
+            MEDIA_ICON_STYLE(view->layout.timeline_style) == MEDIA_TRACK_ROUNDED
+            ? MIN(bar.w, bar.h) / 2 : 0, rgui->colors.hover_color);
+      if (menu_media_timeline_thumb(view, bar.w, &thumb))
+      {
+         int radius = menu_media_thumb_rect(&thumb, &view->layout.timeline, bar.w,
+               view->layout.timeline_style);
+         rgui_media_slider_fill(rgui, dims, thumb, radius, rgui->colors.normal_color);
+      }
    }
    menu_media_controls_time(elapsed, sizeof(elapsed), position, view->playback.duration_us);
    menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us,

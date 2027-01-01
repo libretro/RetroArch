@@ -5022,6 +5022,7 @@ static struct config_uint_setting *populate_settings_uint_into(
    MEDIA_APPEARANCE("audio", 7);
    MEDIA_APPEARANCE("subtitles", 8);
    MEDIA_APPEARANCE("shaders", 9);
+   MEDIA_APPEARANCE("timeline", 10);
 #define MEDIA_SHORTCUT(n) \
    SETTING_UINT("media_control_shortcut_" #n "_layout", &settings->uints.media_control_layout[12+n], true, 0, false); \
    SETTING_UINT("media_control_shortcut_" #n, &settings->uints.media_control_shortcut[n-1], true, 0, false); \

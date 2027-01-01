@@ -13441,8 +13441,11 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress)
 {
    materialui_handle_t *mui = (materialui_handle_t*)driver;
-   const gfx_media_rect_t *bar = &view->layout.timeline;
-   int radius = bar->h * MUI_CORNER / MUI_MASK_SIZE;
+   gfx_media_rect_t painted = view->layout.timeline;
+   const gfx_media_rect_t *bar = &painted;
+   unsigned style = view->layout.timeline_style;
+   int radius = MEDIA_ICON_STYLE(style) ? menu_media_track_rect(&painted, style)
+         : bar->h * MUI_CORNER / MUI_MASK_SIZE;
    float fill[16];
    if (bar->w <= 0 || bar->h <= 0)
       return;
@@ -13460,16 +13463,21 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
       float expansion = materialui_control_position(&mui->scrub_progress,
             view->dragging, view->dragging ? MUI_ANIM_DURATION_TOUCH_IN
                                           : MUI_ANIM_DURATION_TOUCH_OUT);
-      int idle = MAX(2, bar->h / 3);
-      int extra = idle + (int)(MAX(0, bar->h - idle) * expansion + 0.5f);
-      int size = MIN(bar->w, bar->h + extra);
-      int x = MAX(0, MIN(progress - size / 2, bar->w - size));
+      gfx_media_rect_t thumb;
+      int thumb_radius;
+      const gfx_media_rect_t *hit = &view->layout.timeline;
+      int idle = MAX(2, hit->h / 3);
+      int extra = idle + (int)(MAX(0, hit->h - idle) * expansion + 0.5f);
+      thumb.h = MIN(hit->w, hit->h + extra);
+      thumb_radius = menu_media_thumb_rect(&thumb, hit, progress,
+            MEDIA_SHAPE(style) ? style : (MEDIA_SHAPE_CIRCLE << 12));
+      if (!MEDIA_SHAPE(style))
+         thumb_radius = thumb.h * MUI_CORNER / MUI_MASK_SIZE;
       if (view->dragging)
-         mui->media_tip.drag_center = bar->x + x + size / 2;
+         mui->media_tip.drag_center = thumb.x + thumb.w / 2;
       hex32_to_rgba_normalized(0xFFFFFF, fill, 1.0f);
-      materialui_draw_indicator(mui, disp, userdata, dims, bar->x + x,
-            bar->y - (size - bar->h) / 2, size, size,
-            size * MUI_CORNER / MUI_MASK_SIZE, fill);
+      materialui_draw_indicator(mui, disp, userdata, dims, thumb.x, thumb.y,
+            thumb.w, thumb.h, thumb_radius, fill);
    }
 }
 
