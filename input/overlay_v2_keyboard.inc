@@ -69,6 +69,18 @@ static const struct
    { "ADD",   "25C5 707A" }, { "MUL", "7179 33B7 B337" }
 };
 
+/* US number row, indexed by the unshifted digit. Keypad digits
+ * use the plain legend even when Shift is held. */
+static const char *const keyboard_shift_digits[] = {
+   "30qA53A", "5056 595A",
+   "7367q2735q3373 67qA8A4qA050q0005q0A5Aq7A99",
+   "402A 806A 1393 0787",
+   "82q6113q0455qA687q7918 505A",
+   "901A 20q0002q0424q4442q4020 86q6668q6A8AqAAA8qA686",
+   "155095", "A943q0160qA264q075Aq8885",
+   "505A 1288 8218", "70q057A"
+};
+
 static unsigned keyboard_coordinate(char c)
 {
    return c <= '9' ? c - '0' : c - 'A' + 10;
@@ -148,6 +160,7 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
       unsigned width, unsigned height, uint32_t *tile)
 {
    const char *icon = NULL;
+   const char *shift = NULL;
    const char *glyphs[5];
    unsigned row, col, span, n, i;
    uint32_t base, ink;
@@ -157,6 +170,13 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
       return false;
    span = *name - '0';
    name += 2;
+   if (!strncmp(name, "shift/", 6))
+   {
+      name += 6;
+      if (*name < '0' || *name > '9' || name[1])
+         return false;
+      shift = keyboard_shift_digits[*name - '0'];
+   }
    n = (unsigned)strlen(name);
    if (!n || n > ARRAY_SIZE(glyphs))
       return false;
@@ -208,13 +228,17 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
          float face = overlay_cap_box(side + 0.048f, fabsf(y + 0.041f) - 0.402f, 0.103f);
          float edge = overlay_cap_unit(0.5f - shell * height);
          float top = overlay_cap_unit(0.5f - face * height);
-         float shine = overlay_cap_band(face + 0.014f, 45);
-         float glow = (light ? -0.032f : 0.012f) + 0.27f*(y + 0.18f) + 0.46f*y*y
-               + 0.38f*x*x + shine*(0.22f - y*0.40f);
+         float rim = overlay_cap_band(face + 0.015f, 35);
+         float lip = overlay_cap_band(shell + 0.033f, 38);
+         float bowl = overlay_cap_unit(4.0f*x*x + 4.0f*(y + 0.04f)*(y + 0.04f));
+         float glow = (light ? -0.035f : -0.08f) + 0.18f*y + 0.32f*y*y
+               + bowl*(light ? 0.16f : 0.13f) + rim*(0.32f - y*0.52f);
          uint32_t cap = overlay_art_tint(base, glow > 0 ? 0xffffff : 0,
                (unsigned)(256*fabsf(glow)));
+         float shade = 0.24f + 0.21f*y + 0.42f*overlay_cap_unit((shell + 0.024f)*50)
+               + 0.16f*overlay_cap_band(face - 0.012f, 24) - 0.11f*lip;
          uint32_t skirt = overlay_art_tint(base, 0,
-               (unsigned)(256*(0.23f + 0.18f*y + 0.45f*overlay_cap_unit((shell + 0.03f)*40))));
+               (unsigned)(256*overlay_cap_unit(shade)));
          uint32_t rgb = overlay_art_tint(skirt, cap, (unsigned)(top*256));
          if (n == 1 && (*name == 'F' || *name == 'J'))
          {
@@ -233,6 +257,14 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
    stretch = icon ? 1.0f : n == 1 ? 1.08f : 1.24f;
    radius = unit * (n == 1 ? 0.78f : 0.94f);
    left = (width - length*unit)*0.5f;
+   if (shift)
+   {
+      float symbol_unit = unit * 0.57f;
+      keyboard_stroke(image, shift, width*0.74f - 5*symbol_unit,
+            height*0.17f, symbol_unit, 1.0f, symbol_unit*0.73f,
+            keyboard_rgb(0x235c71, image->supports_rgba));
+      left -= 0.12f*width;
+   }
    if (icon)
       keyboard_stroke(image, icon, left, height*0.46f - 5*unit*stretch, unit, stretch, radius, ink);
    else

@@ -849,16 +849,16 @@ static config_file_t *overlay_builtin_keyboard_config(
       unsigned span;
    } rows[12][10] = {
       {
-         { "retrok_num1", "1", 1 },
-         { "retrok_num2", "2", 1 },
-         { "retrok_num3", "3", 1 },
-         { "retrok_num4", "4", 1 },
-         { "retrok_num5", "5", 1 },
-         { "retrok_num6", "6", 1 },
-         { "retrok_num7", "7", 1 },
-         { "retrok_num8", "8", 1 },
-         { "retrok_num9", "9", 1 },
-         { "retrok_num0", "0", 1 }
+         { "retrok_num1", "shift/1", 1 },
+         { "retrok_num2", "shift/2", 1 },
+         { "retrok_num3", "shift/3", 1 },
+         { "retrok_num4", "shift/4", 1 },
+         { "retrok_num5", "shift/5", 1 },
+         { "retrok_num6", "shift/6", 1 },
+         { "retrok_num7", "shift/7", 1 },
+         { "retrok_num8", "shift/8", 1 },
+         { "retrok_num9", "shift/9", 1 },
+         { "retrok_num0", "shift/0", 1 }
       },
       {
          { "retrok_q", "Q", 1 },
@@ -1016,6 +1016,12 @@ static config_file_t *overlay_builtin_keyboard_config(
                   bind, (col + span * 0.5) / columns, (row + 0.5) / 6,
                   (span - 0.000001) / (2 * columns));
             config_set_string(conf, key, value);
+            /* Keep the original key through small slips across a seam.
+             * Limit wide keys to the same horizontal tolerance per side. */
+            snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, count);
+            config_set_float(conf, key, 1.0f + 0.24f / span);
+            snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, count);
+            config_set_string(conf, key, "true");
             snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, count);
             snprintf(value, sizeof(value), "@shape/keyboard/%u/%s", span, rows[r][i].legend);
             config_set_string(conf, key, value);

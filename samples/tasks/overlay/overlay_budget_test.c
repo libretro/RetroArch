@@ -489,7 +489,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {390, 844}, {844, 390}, {768, 1024}, {1920, 1080}, {3440, 1440}
       };
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
-            && data->image_count == 93, "missing keyboard pages or caps");
+            && data->image_count == 102, "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
       {
          struct overlay *ol = data->overlays + i;
@@ -507,6 +507,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             CHECK(ol->motions && ol->motions[j].keycap && key->alpha_mod > 1.0f &&
                   ol->motions[j].duration_ms == (disable_motion ? 0 : 90),
                   "keyboard press settings");
+            CHECK((key->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE)
+                  && fabsf((key->range_mod - 1.0f) * key->range_x
+                     * (10 + keyboard->gap) - 0.12f) < 0.0001f,
+                  "held key lacks exclusive drift margin");
             CHECK(key->hitbox == OVERLAY_HITBOX_RECT && key->x >= key->range_x - 0.00001f
                   && key->x + key->range_x <= 1.00001f && key->y >= key->range_y - 0.00001f
                   && key->y + key->range_y <= 1.00001f, "key outside keyboard");
@@ -1596,6 +1600,9 @@ static void lane_shape_style(void)
       CHECK(!input_overlay_v2_render_art(&a, "keyboard/0/A")
             && !input_overlay_v2_render_art(&a, "keyboard/4/A")
             && !input_overlay_v2_render_art(&a, "keyboard/1/")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/11")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/A")
             && !input_overlay_v2_render_art(&a, "keyboard/2/A?"),
             "invalid keyboard artwork accepted");
       CHECK(input_overlay_v2_render_art(&a, "keyboard/2/RET")
@@ -1614,6 +1621,20 @@ static void lane_shape_style(void)
          }
          CHECK(i == a.width * a.height, "keyboard channel order");
       }
+      free(a.pixels);
+      free(b.pixels);
+   }
+   for (i = 0; i < 10; i++)
+   {
+      struct texture_image a = {0}, b = {0};
+      char shifted[32], plain[32];
+      snprintf(shifted, sizeof(shifted), "keyboard/1/shift/%u", i);
+      snprintf(plain, sizeof(plain), "keyboard/1/%u", i);
+      CHECK(input_overlay_v2_render_art(&a, shifted)
+            && input_overlay_v2_render_art(&b, plain)
+            && a.width == b.width && a.height == b.height
+            && memcmp(a.pixels, b.pixels, a.width * a.height * sizeof(uint32_t)),
+            "number row and keypad must have distinct legends");
       free(a.pixels);
       free(b.pixels);
    }
