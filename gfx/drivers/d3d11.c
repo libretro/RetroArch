@@ -2795,9 +2795,11 @@ static void * d3d11_font_init(void* data, const char* font_path,
    want_a16 = (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) ? true : false;
 #endif
 
-   if (!font_renderer_create_default(
+   /* Layout and drawing populate the atlas on demand. Upload dirty
+    * glyphs before drawing instead of rasterizing all ASCII at init. */
+   if (!font_renderer_create_with_preload(
              &font->font_driver, &font->font_data, font_path, font_size,
-             want_a16 ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
+             want_a16 ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
