@@ -29,6 +29,7 @@
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
+#include <retro_dirent.h>
 #include "menu/menu_rows.h"
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
@@ -2002,6 +2003,127 @@ int playlist_content_path_presence(const char *path)
    if (playlist_content_path_is_valid(path))
       return 1;
    return path_presence_soon(archive_path) > 0 ? 0 : -1;
+}
+
+/* Whether @dir, which ends in a slash, is one that drives and shares come
+ * and go in: that one of them is missing there does not mean that it was
+ * deleted. */
+static bool playlist_dir_has_mounts(const char *dir)
+{
+   static const char *const names[] = {
+      "media", "mnt", "run", "net", "Volumes", "storage", "media_rw"
+   };
+   unsigned level;
+   const char *end    = dir + strlen(dir) - 1;
+   const char *scheme = strstr(dir, "://");
+
+   /* The root. Of a server, only what is in one of its shares. */
+   if (end == dir)
+      return true;
+   if (scheme)
+      return end <= scheme + 3 + strcspn(scheme + 3, "/\\");
+
+   /* The folder itself, and one for each user in it */
+   for (level = 0; level < 2 && end > dir; level++)
+   {
+      unsigned i;
+      const char *name = end;
+      while (name > dir && !PATH_CHAR_IS_SLASH(name[-1]))
+         name--;
+      for (i = 0; i < ARRAY_SIZE(names); i++)
+         if (     strlen(names[i]) == (size_t)(end - name)
+               && !strncmp(names[i], name, end - name))
+            return true;
+      end = name > dir ? name - 1 : dir;
+   }
+   return false;
+}
+
+/* What is in the folder of @s, which ends as its name begins: -1 when it
+ * does not open, 0 when it is empty, 2 when @name is listed there, and 1
+ * when it has something else. Without a @name the first one will do. */
+static int playlist_look_in(const char *s, const char *name)
+{
+   int ret           = 0;
+   struct RDIR *rdir = retro_opendir_include_hidden(s, true);
+
+   if (!rdir)
+      return -1;
+   if (!retro_dirent_error(rdir))
+   {
+      while (ret < 2 && retro_readdir(rdir))
+      {
+         const char *found = retro_dirent_get_name(rdir);
+         if (     !found || !*found
+               || string_is_equal(found, ".")
+               || string_is_equal(found, ".."))
+            continue;
+         ret = 1;
+         if (!name)
+            break;
+         if (string_is_equal_noncase(found, name))
+            ret = 2;
+      }
+   }
+   retro_closedir(rdir);
+   return ret;
+}
+
+bool playlist_content_is_gone(playlist_look_t *look, const char *path,
+      const char *root)
+{
+   char *s, *slash, *delim;
+   int found;
+   bool gone = false;
+
+   if (!path || !*path)
+      return true;
+   if (!look->buf && !(look->buf = (char*)calloc(2, PATH_MAX_LENGTH)))
+      return false;
+   s = look->buf;
+   strlcpy(s, path, PATH_MAX_LENGTH);
+   if ((delim = (char*)path_get_archive_delim(s)))
+   {
+      *delim = '\0';
+      /* The archive is there, without this file in it */
+      if (path_is_valid(s))
+         return true;
+   }
+   if (!(slash = find_last_slash(s)))
+      return true;
+   slash[1] = '\0';
+
+   /* Entries of a folder mostly follow each other */
+   if (string_is_equal(s, s + PATH_MAX_LENGTH))
+      return look->gone;
+   strlcpy(s + PATH_MAX_LENGTH, s, PATH_MAX_LENGTH);
+
+   if ((found = playlist_look_in(s, NULL)) >= 0)
+      gone = found > 0;
+   else
+   {
+      for (;;)
+      {
+         char name[NAME_MAX_LENGTH];
+         /* The folder that does not open, and the one it is in */
+         *slash   = '\0';
+         if (!(slash = find_last_slash(s)))
+            break;
+         strlcpy(name, slash + 1, sizeof(name));
+         slash[1] = '\0';
+         if (!*name)
+            break;
+         /* Listed, it is a link to what is not there, or closed to us */
+         if ((found = playlist_look_in(s, name)) >= 0)
+         {
+            gone = found == 1
+               && (   (root && string_starts_with(s, root))
+                   || !playlist_dir_has_mounts(s));
+            break;
+         }
+      }
+   }
+   return (look->gone = gone);
 }
 
 /**

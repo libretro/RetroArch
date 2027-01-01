@@ -838,6 +838,7 @@ typedef struct manual_scan_handle
     * symlinks resolved ("" if that fails or changes nothing) and the
     * last folder outside it looked in. NULL until an entry needs it. */
    char *clean_buf;
+   playlist_look_t clean_look;
    playlist_config_t playlist_config; /* size_t alignment */
    size_t playlist_size;
    size_t playlist_index;
@@ -5863,6 +5864,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
       free(manual_scan->clean_buf);
       manual_scan->clean_buf = NULL;
    }
+   free(manual_scan->clean_look.buf);
+   manual_scan->clean_look.buf = NULL;
 
    /* A cancelled task can die mid-walk or mid-DAT-read; the
     * iterator closes any directory handles still open, and the
@@ -6934,7 +6937,15 @@ static bool manual_scan_clean_drop(manual_scan_handle_t *manual_scan,
    {
       if (manual_scan->clean_content_state == MANUAL_SCAN_DIR_UNKNOWN)
          manual_scan->clean_content_state = manual_scan_probe_dir(dir);
-      return manual_scan->clean_content_state == MANUAL_SCAN_DIR_FILLED;
+      if (manual_scan->clean_content_state != MANUAL_SCAN_DIR_FILLED)
+         return false;
+      /* A folder in it may still be a drive's or a share's */
+      if (playlist_content_is_gone(&manual_scan->clean_look, s,
+               manual_scan_path_in_dir(s, dir) ? dir : root))
+         return true;
+      RARCH_WARN("[Scanner] Kept, its drive or share is not available: \"%s\".\n",
+            path);
+      return false;
    }
    path_basedir(s);
    if (!string_is_equal(s, last_dir))

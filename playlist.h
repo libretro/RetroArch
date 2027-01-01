@@ -504,6 +504,22 @@ bool playlist_content_path_is_valid(const char *path);
  * not, and -1 when it is on a share that does not say. */
 int playlist_content_path_presence(const char *path);
 
+/* What playlist_content_is_gone() found last, for the entries that follow
+ * in the same folder. Starts zeroed; @buf is freed by its owner. */
+typedef struct
+{
+   char *buf;
+   bool gone;
+} playlist_look_t;
+
+/* Whether the content at @path, which is not there, was deleted. It is
+ * not known to be when its folder is empty, as one a drive or share is
+ * mounted on is without it, or when that is missing along with the drive.
+ * A folder that was deleted is missing from one that has others. @root is
+ * a folder that is known to be in place, or NULL. */
+bool playlist_content_is_gone(playlist_look_t *look, const char *path,
+      const char *root);
+
 /**
  * playlist_push:
  * @playlist        	   : Playlist handle.

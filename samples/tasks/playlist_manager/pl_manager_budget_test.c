@@ -40,6 +40,7 @@
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
+#include <file/file_path.h>
 #include <string/stdstring.h>
 
 #include "../../../playlist.h"
@@ -715,20 +716,57 @@ int __wrap_path_presence(const char *path)
    return __real_path_presence(path);
 }
 
-static void lane_silent_share(void)
+static void lane_what_is_gone(void)
 {
+   /* What is on a line with + stays */
    static const char *const paths[] = {
-      "smb://there/a.bin", "smb://silent/b.bin", "smb://gone/c.bin",
-      "smb://silent/d.zip#d.bin", "smb://gone/e.zip#e.bin",
-      "/nowhere/f.bin"
-   };
-   static const char *const kept[] = {
-      "smb://there/a.bin", "smb://silent/b.bin", "smb://silent/d.zip#d.bin"
+      "+smb://there/a.bin",
+      "+smb://silent/b.bin",
+      "+smb://silent/d.zip#d.bin",
+      /* A share that is not there, or has nothing in it */
+      "+smb://gone/c.bin",
+      /* A folder a drive is mounted on, without it */
+      "+$/empty/a.bin",
+      "+$/empty/roms/sub/b.bin",
+      "+$/empty/roms/e.zip#e.bin",
+      /* A link to a drive that is not there */
+      "+$/filled/link/a.bin",
+      "+$/filled/link/sub/b.bin",
+      /* A drive that has gone with its folder */
+      "+/nowhere/f.bin",
+      "+/media/nobody/drive/roms/g.bin",
+      "+$/media/drive/h.bin",
+      "+$/media/me/drive/roms/i.bin",
+      "+Q:/roms/j.bin",
+      /* Deleted, alone or with its folder */
+      "-$/filled/k.bin",
+      "-$/filled/l.zip#l.bin",
+      "-$/filled/deleted/m.bin",
+      "-$/filled/deleted/sub/n.bin",
+      "-$/filled/deleted/sub/o.bin",
+      "-$/media/me/other/roms/p.bin"
    };
    char path[PATH_MAX_LENGTH];
    playlist_config_t config;
    playlist_t *list;
-   size_t i;
+   size_t i, next = 0;
+
+   static const char *const dirs[] = {
+      "empty", "filled", "media", "media/me", "media/me/other"
+   };
+   for (i = 0; i < ARRAY_SIZE(dirs); i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", fixture_dir, dirs[i]);
+      CHECK(path_mkdir(path), "gone: %s", path);
+   }
+   snprintf(path, sizeof(path), "%s/filled/there.txt", fixture_dir);
+   CHECK(filestream_write_file(path, "x", 1), "gone: %s", path);
+   snprintf(path, sizeof(path), "%s/media/me/other/there.txt", fixture_dir);
+   CHECK(filestream_write_file(path, "x", 1), "gone: %s", path);
+#ifndef _WIN32
+   snprintf(path, sizeof(path), "%s/filled/link", fixture_dir);
+   CHECK(!symlink("/nowhere/drive", path), "gone: %s", path);
+#endif
 
    snprintf(path, sizeof(path), "%s/share.lpl", fixture_dir);
    memset(&config, 0, sizeof(config));
@@ -739,32 +777,39 @@ static void lane_silent_share(void)
    {
       struct playlist_entry entry;
       memset(&entry, 0, sizeof(entry));
-      entry.path      = (char*)paths[i];
+      snprintf(path, sizeof(path), "%s%s",
+            paths[i][1] == '$' ? fixture_dir : "",
+            paths[i] + (paths[i][1] == '$' ? 2 : 1));
+      entry.path      = path;
       entry.label     = (char*)paths[i];
       entry.core_path = (char*)"DETECT";
       entry.core_name = (char*)"DETECT";
-      CHECK(playlist_push(list, &entry), "share: push %s", paths[i]);
+      CHECK(playlist_push(list, &entry), "gone: push %s", paths[i]);
    }
    playlist_write_file(list);
    playlist_free(list);
 
    clock_step = 0;
    task_queue_init(false, NULL);
-   CHECK(task_push_pl_manager_clean_playlist(&config), "share: task");
+   CHECK(task_push_pl_manager_clean_playlist(&config), "gone: task");
    for (i = 0; i < 100000 && queue_busy(); i++)
       task_queue_check();
    task_queue_deinit();
 
    list = playlist_init(&config);
-   CHECK(playlist_size(list) == ARRAY_SIZE(kept), "share: %u entries left",
-         (unsigned)playlist_size(list));
-   for (i = 0; i < playlist_size(list) && i < ARRAY_SIZE(kept); i++)
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
    {
       const struct playlist_entry *entry = NULL;
-      playlist_get_index(list, i, &entry);
-      CHECK(string_is_equal(entry->path, kept[i]), "share: %s instead of %s",
-            entry->path, kept[i]);
+      bool kept;
+      if (next < playlist_size(list))
+         playlist_get_index(list, next, &entry);
+      if ((kept = entry && string_is_equal(entry->label, paths[i])))
+         next++;
+      CHECK(kept == (paths[i][0] == '+'), "gone: %s was %s", paths[i],
+            kept ? "kept" : "removed");
    }
+   CHECK(next == playlist_size(list), "gone: %u entries, not %u",
+         (unsigned)playlist_size(list), (unsigned)next);
    playlist_free(list);
 }
 
@@ -791,7 +836,7 @@ int main(void)
    lane_reset_cores();
    lane_nested_m3u();
    lane_unsaved();
-   lane_silent_share();
+   lane_what_is_gone();
 
    sample_fixture_remove(fixture_dir);
 

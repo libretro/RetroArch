@@ -35048,7 +35048,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_PLAYLIST_ENTRIES_UNCHECKED,
-   "Some entries could not be checked and are kept: their share does not answer."
+   "Some entries could not be checked and are kept: their drive or share is not available."
    )
 MSG_HASH(
    MSG_SAVE_NAME_NOT_FOR_SMB,

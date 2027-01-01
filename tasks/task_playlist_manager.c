@@ -71,7 +71,8 @@ typedef struct pl_manager_handle
    enum pl_manager_status status;
    /* Its changes went to the file: the file is this playlist */
    bool pl_manager_written;
-   /* A share did not say whether an entry is there */
+   playlist_look_t look;
+   /* It is not known whether an entry that is not there was deleted */
    bool unchecked;
 } pl_manager_handle_t;
 
@@ -197,6 +198,8 @@ static void task_pl_manager_free(retro_task_t *task)
       pl_manager->playlist = NULL;
    }
 
+   free(pl_manager->look.buf);
+   pl_manager->look.buf         = NULL;
    free(pl_manager->pl_manager_marks);
    pl_manager->pl_manager_marks = NULL;
    playlist_dup_scan_free(pl_manager->pl_manager_dup_scan);
@@ -619,9 +622,12 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                if (entry)
                {
                   /* Check whether playlist content exists on
-                   * the filesystem. What its share does not say
-                   * stays. */
+                   * the filesystem. What its share does not say,
+                   * or went with its drive, stays. */
                   int there = playlist_content_path_presence(entry->path);
+                  if (!there && !playlist_content_is_gone(&pl_manager->look,
+                           entry->path, NULL))
+                     there = -1;
                   if (there < 0)
                      pl_manager->unchecked = true;
                   if (!there)

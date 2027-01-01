@@ -11807,7 +11807,8 @@ end:
 
 /* A refresh drops a missing entry only when the folder it is judged
  * by - the content folder for an entry inside it, else its own or its
- * archive's - holds something; extensions count only inside. */
+ * archive's - holds something; extensions count only inside. A folder
+ * inside that may be a drive's, without it, keeps its entries. */
 struct anchor_case
 {
    const char *path;
@@ -11883,6 +11884,14 @@ static void anchor_lane(const char *root, const char *pl_dir)
         "validate: inside, missing: dropped" },
       { "anchor_saved/in_here.img",      "in_here.img",     false,
         "validate: inside, extension not saved: dropped" },
+      { "anchor_saved/deleted/sub_gone.bin", "sub_gone.bin", false,
+        "validate: inside, missing with its folder: dropped" },
+      { "anchor_saved/void/sub_void.bin",  "sub_void.bin",  true,
+        "validate: inside, missing, folder empty: kept" },
+#ifndef _WIN32
+      { "anchor_saved/drive/sub_link.bin", "sub_link.bin",  true,
+        "validate: inside, link to a drive that is gone: kept" },
+#endif
       { "anchor_full/full_gone.bin",     "full_gone.bin",   false,
         "validate: outside, missing, folder there: dropped" },
       { "anchor_absent/absent_gone.bin", "absent_gone.bin", true,
@@ -11925,6 +11934,13 @@ static void anchor_lane(const char *root, const char *pl_dir)
    path_mkdir(plist);
    sprintf(p, "%s/anchor_void", root);
    path_mkdir(p);
+   sprintf(p, "%s/void", saved);
+   path_mkdir(p);
+#ifndef _WIN32
+   sprintf(p, "%s/drive", saved);
+   if (symlink("/nowhere/drive", p) != 0)
+      goto fixture;
+#endif
    sprintf(p, "%s/in_here.bin", saved);
    if (!filestream_write_file(p, "bin", 3))
       goto fixture;
