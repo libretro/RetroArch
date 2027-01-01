@@ -837,6 +837,12 @@ unsigned menu_overlay_picker_scope(const char *path)
    return 0;
 }
 
+bool menu_overlay_is_chooser(const char *path)
+{
+   return string_is_equal(path, OZ_OVERLAY_TEMPLATE_PATH)
+         || menu_overlay_picker_scope(path) != 0;
+}
+
 bool menu_overlay_apply_assignment(unsigned scope, const char *path)
 {
    bool ok = input_overlay_assign(scope, path);
@@ -1431,7 +1437,7 @@ int generic_action_ok_displaylist_push(
 #ifdef HAVE_OVERLAY
          if (type != FILE_TYPE_OVERLAY_BROWSE)
          {
-            info_path = menu_overlay_picker_scope(path) ? path : OVERLAY_V2_PICKER_PATH;
+            info_path = menu_overlay_is_chooser(path) ? path : OVERLAY_V2_PICKER_PATH;
             break;
          }
 #endif
@@ -3228,6 +3234,8 @@ static int generic_action_ok(const char *path,
                bool remote = string_is_equal(picker->label, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT));
                unsigned scope = menu_overlay_picker_scope(picker->path);
                if (remote || string_is_equal(picker->path, OVERLAY_V2_PICKER_PATH)
+                     || (!assignment && (string_is_equal(picker->path, OZ_OVERLAY_HOME_PATH)
+                           || string_is_equal(picker->path, OZ_OVERLAY_TEMPLATE_PATH)))
                      || (scope && scope == assignment))
                {
                   while (stack->size > depth)
@@ -3250,8 +3258,7 @@ static int generic_action_ok(const char *path,
                }
             }
             /* A stale picker must never replace the global overlay. */
-            if (assignment)
-               return -1;
+            return -1;
          }
 #endif
          flush_char = MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR;

@@ -19304,8 +19304,11 @@ static void ozone_populate_entries(
       /* Opening the library from Overlays can carry a pending copy
        * or assignment. Clear it when leaving that picker. */
       unsigned assignment = ozone_assignment_picker();
-      if (assignment)
+      if (assignment || ozone_template_picker())
+      {
          ozone->layout_assign = assignment;
+         ozone->layout_template = !assignment;
+      }
       else if (!ozone_overlay_picker())
       {
          ozone->layout_template = false;

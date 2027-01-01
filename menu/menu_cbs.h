@@ -349,6 +349,9 @@ int action_cancel_pop_with_new_pos(const char *path,
       const char *label, unsigned type, size_t idx, size_t new_idx);
 
 #ifdef HAVE_OVERLAY
+#define OZ_OVERLAY_HOME_PATH "builtin:overlay-home"
+#define OZ_OVERLAY_TEMPLATE_PATH "builtin:overlay-template"
+bool menu_overlay_is_chooser(const char *path);
 const char *menu_overlay_picker_path(unsigned scope);
 unsigned menu_overlay_picker_scope(const char *path);
 bool menu_overlay_apply_assignment(unsigned scope, const char *path);

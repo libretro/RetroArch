@@ -8,8 +8,6 @@ enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_
 #ifdef HAVE_OVERLAY
 #include "../input/overlay_v2_builtin.h"
 
-#define OZ_OVERLAY_HOME_PATH "builtin:overlay-home"
-
 /* These positions are saved as letters. Keep unavailable actions in
  * their original slots so a build without QR preserves the user's order. */
 static const enum msg_hash_enums ozone_overlay_actions[] = {

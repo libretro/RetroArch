@@ -175,14 +175,17 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
          return;
       case MSG_OZONE_LAYOUT_TEMPLATE:
          if (ozone_overlay_home())
-            ozone_layout_library(st);
+         {
+            generic_action_ok_displaylist_push(OZ_OVERLAY_TEMPLATE_PATH, NULL,
+                  MENU_ENUM_LABEL_OVERLAY_PRESET_STR, MENU_SETTING_ACTION,
+                  st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
+            return;
+         }
          else if (st->selection_ptr + 1 < ozone->more_target_list->size)
             ozone_net_focus(ozone, (int)st->selection_ptr + 1);
          ozone->layout_template = true;
          return;
       case MSG_OZONE_LAYOUT_FILE:
-         if (ozone_overlay_home())
-            ozone_layout_library(st);
          st->overlay_picker_assignment = 0;
          st->overlay_picker_depth = MENU_LIST_GET(st->entries.list, 0)->size;
          generic_action_ok_displaylist_push("", NULL, MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
@@ -253,7 +256,7 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       bool choosing = ozone->layout_template || ozone->layout_assign;
       ozone->layout_assign = 0;
       ozone->layout_template = false;
-      return choosing && !ozone_assignment_picker();
+      return choosing && !ozone_assignment_picker() && !ozone_template_picker();
    }
    rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
    if (st->selection_ptr >= rows->size)

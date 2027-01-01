@@ -11669,6 +11669,8 @@ static unsigned ozone_overlay_home_rows(menu_rows_t *list)
 {
    unsigned char order[OZ_NET_KEYS];
    unsigned hidden, i;
+   menu_state_get_ptr()->overlay_picker_depth = 0;
+   menu_state_get_ptr()->overlay_picker_assignment = 0;
    ozone_net_order(OZ_OVERLAY_HOME, order, &hidden);
    for (i = 0; i < OZ_NET_KEYS; i++)
    {
@@ -23477,7 +23479,7 @@ static bool menu_displaylist_ctl_internal(
             filebrowser_clear_type();
 #ifdef HAVE_OVERLAY
             if ((type == DISPLAYLIST_OVERLAYS && (string_is_equal(info->path, OVERLAY_V2_PICKER_PATH)
-                        || menu_overlay_picker_scope(info->path)))
+                        || menu_overlay_is_chooser(info->path)))
                   || (type == DISPLAYLIST_OSK_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_OSK_PICKER_PATH)))
             {
                bool osk = type == DISPLAYLIST_OSK_OVERLAYS;
@@ -23505,7 +23507,7 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_OZONE
                   if (picker && position == mine)
                      count += ozone_saved_layouts(info->list, selected, hide_mine, false,
-                           menu_overlay_picker_scope(info->path) != 0);
+                           menu_overlay_is_chooser(info->path));
 #endif
                   if (position == presets)
                      break;
