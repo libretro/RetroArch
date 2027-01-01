@@ -417,6 +417,17 @@ int main(void)
       nodes[i].layout.y = i * 100;
    }
 
+   {
+      gfx_thumbnail_t *primary = NULL, *secondary = NULL;
+      mui.flags |= MUI_FLAG_IS_SAVESTATE_LIST;
+      if (!materialui_get_selected_thumbnails(&mui, 1, &primary, &secondary)
+            || primary != &mui.thumbnails.savestate || nodes[1].thumbnails)
+      {
+         fprintf(stderr, "slot preview depends on native list layout\n");
+         return 1;
+      }
+      mui.flags &= ~MUI_FLAG_IS_SAVESTATE_LIST;
+   }
    if (!test_popup_text(&mui, &results, &cbs))
    {
       fprintf(stderr, "popup text storage failed\n");

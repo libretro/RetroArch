@@ -29,7 +29,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    float focus;
    size_t level;
-   bool pix16, shader_picker;
+   bool pix16, shader_picker, slot_picker;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -526,10 +526,12 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          strlcpy(q->preset,path_basename(live.data->loaded_preset_path),sizeof(q->preset));
    }
 #endif
-   if (level && !quick_editor.mode && config_get_ptr()->bools.savestate_thumbnail_enable)
+   q->slot_picker = false;
+   if (level && !quick_editor.mode)
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
-      if (slot != MENU_SAVESTATE_ROW_NONE)
+      q->slot_picker = dropdown;
+      if (slot != MENU_SAVESTATE_ROW_NONE && config_get_ptr()->bools.savestate_thumbnail_enable)
       {
          /* A wide picker leaves the Save States actions in the middle.
           * Otherwise reserve a stable space below the active rows. */

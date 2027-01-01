@@ -12598,6 +12598,14 @@ static bool materialui_get_selected_thumbnails(
       return true;
    }
 
+   /* The compact Quick Menu can show a slot before the native list
+    * has a visible range. The preview belongs to the driver, not a row. */
+   if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
+   {
+      *primary_thumbnail = *secondary_thumbnail = &mui->thumbnails.savestate;
+      return true;
+   }
+
    /* Ensure selection is on screen
     * > Special case: When viewing 'desktop'-layout
     *   playlists skip this check, since thumbnails
@@ -12620,9 +12628,6 @@ static bool materialui_get_selected_thumbnails(
    /* Assign thumbnails */
    *primary_thumbnail   = &node->thumbnails->primary;
    *secondary_thumbnail = &node->thumbnails->secondary;
-
-   if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
-      *primary_thumbnail = &mui->thumbnails.savestate;
 
    return true;
 }
@@ -12718,6 +12723,7 @@ static void materialui_show_fullscreen_thumbnails(
    /* Sanity check: Return immediately if this is a view
     * mode without thumbnails */
    if (!*mui->browser_path
+         && !(mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
          && ((mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
             || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST)))
       return;
@@ -12932,6 +12938,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
        * > Note: Baring inexplicable internal errors, this
        *   can never happen... */
       if (!mui->clipboard_image_open && !*mui->browser_path
+         && !(mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
          && ((mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
             || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST)))
          goto error;
@@ -12955,7 +12962,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       show_primary_thumbnail =
             (primary_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING);
       show_secondary_thumbnail = !mui->clipboard_image_open
-            && !(mui->flags & MUI_FLAG_IS_FILE_LIST)
+            && !(mui->flags & (MUI_FLAG_IS_FILE_LIST | MUI_FLAG_IS_SAVESTATE_LIST))
             && !*mui->browser_path
             && !(mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_BLOCKED)
             && (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
@@ -17351,7 +17358,10 @@ static enum menu_action materialui_parse_menu_entry_action(
             if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
                materialui_hide_fullscreen_thumbnails(mui, true);
             else
+            {
+               materialui_update_savestate_thumbnail_image(mui);
                materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
+            }
             new_action = MENU_ACTION_NOOP;
          }
          /* Playlist thumbnail cycle */
