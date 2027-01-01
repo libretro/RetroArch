@@ -4282,7 +4282,7 @@ static void lane_repeated_database(void)
    lend.count = sizeof(names) / sizeof(names[0]);
    m->system_art = &art;
    memset(long_name, 'x', sizeof(long_name) - 1);
-   strlcpy(m->dir_database, "db.v1", sizeof(m->dir_database));
+   pl_thumb_match_database_dir(m, "db.v1");
    for (i = 0; i < lend.count; i++)
    {
       entries[i].row = &rows[i];
@@ -4336,6 +4336,7 @@ static void lane_repeated_database(void)
    }
    CHECK(m->rdb_count == 4 && m->want_count == 8
          && m->rdbs != &m->first_rdb && m->rdbs[0] == m->stem
+         && m->rdbs[1] == m->stem + strlen(m->stem) + 1
          && entries[6].anchor.rdb == 0
          && entries[4].anchor.rdb == 0 && !entries[5].anchor.crc
          && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
@@ -4942,6 +4943,53 @@ static void lane_folder_paths(void)
    free(m);
 }
 
+/* Fill the name buffer, then the last eight bytes after the playlist
+ * path. A third name must stay valid outside both buffers. */
+static void lane_system_storage(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char first[NAME_MAX_LENGTH];
+   playlist_lend_row_t rows[3] = {0};
+   playlist_lend_t lend = {0};
+   pl_thumb_match_entry_t entries[3] = {0};
+   retro_task_t *task;
+   pl_thumb_match_t *m;
+   size_t i;
+   memset(path, 'p', sizeof(path));
+   path[sizeof(path) - 9] = 0;
+   memset(first, 'A', sizeof(first) - 1);
+   first[sizeof(first) - 1] = 0;
+   task = pl_thumb_match_task_new(path, "thumbs");
+   CHECK(task, "create a task with eight spare path bytes");
+   if (!task)
+      return;
+   m = (pl_thumb_match_t*)task->state;
+   playlist_config_set_path(&m->playlist_config, path);
+   lend.rows = rows;
+   lend.count = ARRAY_SIZE(rows);
+   m->lend = &lend;
+   m->entries = entries;
+   rows[0].db_name = first;
+   rows[1].db_name = "Console.rdb";
+   rows[2].db_name = "Extra.rdb";
+   for (i = 0; i < lend.count; i++)
+   {
+      rows[i].path = "game.zip";
+      pl_thumb_match_key(m);
+   }
+   CHECK(m->system_count == 3 && m->inline_systems == 2
+         && m->systems[0] == m->name
+         && m->systems[1] == m->playlist_config.path + sizeof(path) - 8
+         && !strcmp(m->systems[1], "Console")
+         && !strcmp(m->systems[2], "Extra")
+         && !strcmp(m->playlist_config.path, path),
+         "system names preserve the playlist path at the exact fit");
+   m->entries = NULL;
+   m->lend = NULL;
+   pl_thumb_match_deinit(m);
+   free(task);
+}
+
 static void lane_history_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -5011,7 +5059,7 @@ static void lane_collection_system(void)
    rows[5].db_name = "Third.rdb";
    rows[6].db_name = "Other.rdb";
 #ifdef HAVE_LIBRETRODB
-   strlcpy(m->dir_database, "db", sizeof(m->dir_database));
+   pl_thumb_match_database_dir(m, "db");
    m->dir_thumbnails = FIX "/missing-art";
    rows[2].crc32 = "00000000|crc";
    rows[5].crc32 = "12345678|crc";
@@ -5170,7 +5218,7 @@ static void lane_borrow_hit_anchor(void)
    pl_thumb_match_select_rdb(&m);
    ctx.m = &m;
    ctx.oom = false;
-   strlcpy(m.dir_database, "db", sizeof(m.dir_database));
+   pl_thumb_match_database_dir(&m, "db");
    oom_hits = 0;
    oom_size = sizeof(pl_thumb_title_block_t);
    CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, serial, 3, name, 5, 0, NULL)
@@ -5311,6 +5359,7 @@ int main(void)
    lane_lazy_results_sort();
    lane_indirect_results();
    lane_query_growth();
+   lane_system_storage();
    lane_history_system();
    lane_cache_lend();
    lane_cache_pages();

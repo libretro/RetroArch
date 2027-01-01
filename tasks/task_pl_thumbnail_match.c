@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <stddef.h>
 #include <boolean.h>
 #include <compat/strl.h>
 #include <encodings/crc32.h>
@@ -142,10 +143,6 @@ typedef struct pl_thumb_match
    /* Both paths follow the task state in its allocation. */
    const char *dir_thumbnails;
    const char *cache_path;
-   char dir_database[DIR_MAX_LENGTH];
-   char path[PATH_MAX_LENGTH];
-   char name[NAME_MAX_LENGTH];
-   char stem[NAME_MAX_LENGTH];
    RFILE *file;
    char *buf;
    const char *out;
@@ -191,8 +188,11 @@ typedef struct pl_thumb_match
    char *first_rdb;
    const char *last_db_name; /* Borrowed during the key pass */
    unsigned last_db_index;
+   unsigned cur_rdb;
    uint8_t *system_art; /* PL_THUMB_ART_* during the key pass */
    uint8_t first_art;
+   uint16_t stem_used;
+   uint16_t inline_rdbs;
    void *scratch;
    libretrodb_scan_t *scan;
    gfx_thumbnail_match_sort_t sort;
@@ -204,7 +204,6 @@ typedef struct pl_thumb_match
    size_t hit_cap;
    size_t rdb_count;
    size_t rdb_first;   /* the first hit of the current rdb */
-   unsigned cur_rdb;
 #endif
    size_t buf_len;
    size_t buf_pos;
@@ -226,6 +225,7 @@ typedef struct pl_thumb_match
    unsigned depth;
    int member;
    enum pl_thumb_match_status status;
+   uint16_t path_used;
    uint16_t flags;
    uint8_t item_keys;
    uint8_t prefix_count;
@@ -233,6 +233,11 @@ typedef struct pl_thumb_match
    bool version_ok;
    bool regions_ok;
    bool listed;        /* a record is serialized */
+   /* Written before use. Task creation clears only the fields above. */
+   char dir_database[DIR_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   char name[NAME_MAX_LENGTH];
+   char stem[NAME_MAX_LENGTH];
 } pl_thumb_match_t;
 
 /* Both the availability check and directory listing visit types from
@@ -304,9 +309,10 @@ static void pl_thumb_match_drop_rdbs(pl_thumb_match_t *m)
    size_t i;
    libretrodb_scan_end(m->scan);
    m->scan       = NULL;
-   for (i = 0; i < m->rdb_count; i++)
-      if (m->rdbs[i] != m->stem)
-         free(m->rdbs[i]);
+   for (i = m->inline_rdbs; i < m->rdb_count; i++)
+      free(m->rdbs[i]);
+   m->inline_rdbs = 0;
+   m->stem_used   = 0;
    if (m->rdbs != &m->first_rdb)
       free(m->rdbs);
    m->first_rdb  = NULL;
@@ -890,8 +896,13 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
          return false;
       m->rdbs = rdbs;
       /* Resolution only starts using stem after the database pass. */
-      if (!m->rdb_count && path_len < sizeof(m->stem))
-         copy = m->stem;
+      if (m->rdb_count == m->inline_rdbs
+            && path_len < sizeof(m->stem) - m->stem_used)
+      {
+         copy = m->stem + m->stem_used;
+         m->stem_used += (uint16_t)(path_len + 1);
+         m->inline_rdbs++;
+      }
       else if (!(copy = (char*)malloc(path_len + 1)))
          return false;
       memcpy(copy, m->path, path_len + 1);
@@ -1036,8 +1047,6 @@ static bool pl_thumb_match_add_hit(pl_thumb_match_t *m, const char *name,
          return false;
       /* Database paths are fixed before scanning. Keep the directory
        * intact for rematches and lend only the bytes past its NUL. */
-      if (!block && !m->title_offset)
-         m->title_offset = strlen(m->dir_database) + 1;
       if (!block && len < sizeof(m->dir_database) - m->title_offset)
       {
          dst = m->dir_database + m->title_offset;
@@ -1368,6 +1377,15 @@ resolve_folder:
          m->name_used += (uint16_t)(len + 1);
          m->inline_systems++;
       }
+      /* The task owns this path through the last artwork pass. Its
+       * terminator stays in place for cache writes and rematches. */
+      else if (m->system_count == m->inline_systems && m->path_used
+            && len < sizeof(m->playlist_config.path) - m->path_used)
+      {
+         copy = m->playlist_config.path + m->path_used;
+         m->path_used += (uint16_t)(len + 1);
+         m->inline_systems++;
+      }
       else if (!(copy = (char*)malloc(len + 1)))
          return;
       if (copy != name)
@@ -1394,7 +1412,7 @@ system_ready:
    e->row    = entry;
    e->system = i;
 #ifdef HAVE_LIBRETRODB
-   if (!pl_thumb_match_anchor(m, e, db_name))
+   if (entry->crc32 && !pl_thumb_match_anchor(m, e, db_name))
       pl_thumb_match_fail(m);
 #endif
 }
@@ -2190,7 +2208,8 @@ static retro_task_t *pl_thumb_match_task_new(const char *path,
       return NULL;
 
    m = (pl_thumb_match_t*)task->state;
-   memset(m, 0, sizeof(*m));
+   memset(m, 0, offsetof(pl_thumb_match_t, dir_database));
+   m->dir_database[0] = m->path[0] = m->name[0] = m->stem[0] = 0;
    cache = (char*)(m + 1);
    dir   = cache + path_len + sizeof(FILE_PATH_THUMBS_EXTENSION);
    memcpy(cache, path, path_len);
@@ -2198,9 +2217,21 @@ static retro_task_t *pl_thumb_match_task_new(const char *path,
          sizeof(FILE_PATH_THUMBS_EXTENSION));
    memcpy(dir, dir_thumbnails, dir_len);
    dir[dir_len] = '\0';
+   m->path_used      = (uint16_t)(path_len + 1);
    m->cache_path     = cache;
    m->dir_thumbnails = dir;
    return task;
+}
+
+static void pl_thumb_match_database_dir(pl_thumb_match_t *m, const char *dir)
+{
+   size_t len = strlcpy(m->dir_database, dir ? dir : "", sizeof(m->dir_database));
+#ifdef HAVE_LIBRETRODB
+   m->title_offset = len < sizeof(m->dir_database)
+         ? len + 1 : sizeof(m->dir_database);
+#else
+   (void)len;
+#endif
 }
 
 /* Takes @cores, @lend and @save's contents over, also on failure. A
@@ -2235,8 +2266,7 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
       goto error;
    /* An autofix write would race the main thread's playlist writes */
    m->playlist_config.autofix_paths = false;
-   strlcpy(m->dir_database, dir_database ? dir_database : "",
-         sizeof(m->dir_database));
+   pl_thumb_match_database_dir(m, dir_database);
    m->item_rec    = PL_THUMB_MATCH_NONE;
    m->member      = -1;
    if (save)
