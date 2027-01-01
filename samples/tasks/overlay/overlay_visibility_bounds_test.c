@@ -473,6 +473,39 @@ static void test_key_legends(void)
    stub_iface.tex_geom = NULL;
 }
 
+static void test_key_click(void)
+{
+   input_overlay_state_t now = {0}, prev = {0};
+   const uint32_t highlight = 1u << OVERLAY_MAX_TOUCH;
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   key->touch_mask = 1;
+   check(input_overlay_key_click(&pack, key), "first touch clicks before key dispatch");
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   check(!input_overlay_key_click(&pack, key), "blocked touch is silent");
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   key->old_touch_mask = 1;
+   check(!input_overlay_key_click(&pack, key), "hold and editing repeats are silent");
+   key->touch_mask = 2 | highlight;
+   check(!input_overlay_key_click(&pack, key), "pointer renumbering is silent");
+   key->touch_mask = 0;
+   check(!input_overlay_key_click(&pack, key), "sliding off a key is silent");
+   key->old_touch_mask = 0;
+   key->touch_mask = highlight;
+   check(!input_overlay_key_click(&pack, key), "synthesized modifier is silent");
+   key->old_touch_mask = highlight;
+   key->touch_mask = highlight | (1u << (OVERLAY_MAX_TOUCH - 1));
+   check(input_overlay_key_click(&pack, key), "highlight does not mask a fresh touch");
+   BIT256_SET(now.buttons, RARCH_OVERLAY_NEXT);
+   check(input_overlay_keyboard_command_click(&now, &prev), "page switch clicks");
+   prev = now;
+   check(!input_overlay_keyboard_command_click(&now, &prev), "held page key is silent");
+   BIT256_SET(now.buttons, RARCH_OSK);
+   check(input_overlay_keyboard_command_click(&now, &prev), "hide key clicks");
+   memset(&now, 0, sizeof(now));
+   check(!input_overlay_keyboard_command_click(&now, &prev), "command release is silent");
+}
+
 static void test_key_preview(void)
 {
    struct overlay_v2_motion m = {0};
@@ -785,6 +818,7 @@ int main(void)
    test_alpha_no_cache();
    test_key_feedback();
    test_key_preview();
+   test_key_click();
    test_key_legends();
    test_one_handed();
    test_keyboard_repeat();

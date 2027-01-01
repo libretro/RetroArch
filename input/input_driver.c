@@ -8139,6 +8139,7 @@ INPUT_NOINLINE static void input_poll_overlay(
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
    bool travel_click                        = false;
+   bool key_click                           = false;
    const input_bits_t *slide_released       = NULL;
    input_bits_t combined_releases;
    uint32_t pedal_released                  = 0;
@@ -8641,6 +8642,8 @@ INPUT_NOINLINE static void input_poll_overlay(
          enum overlay_type type = desc->type;
          if (m->keycap)
          {
+            if (desc->type == OVERLAY_TYPE_KEYBOARD && input_overlay_key_click(ol, desc))
+               key_click = true;
             input_overlay_key_legend(ol, desc, m, shift, false);
             input_overlay_key_feedback(ol, desc, m, now,
                   input_overlay_show_inputs != OVERLAY_SHOW_INPUT_NONE);
@@ -8667,12 +8670,18 @@ INPUT_NOINLINE static void input_poll_overlay(
    else
       input_overlay_poll_clear(ol, opacity);
 
+   /* The page and hide keys are commands. Showing physical controls
+    * can clear their visual touch masks, so use the actual button bits. */
+   if (ol->builtin_keyboard && !key_click)
+      key_click = input_overlay_keyboard_command_click(ol_state, old_ol_state);
+
    /* A deliberate threshold crossing still counts when a different
     * finger lifts in the same poll. Coalesce both stages into one tick. */
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && (travel_click || (ol_state->touch_count >= old_ol_state->touch_count
+         && (ol->builtin_keyboard ? key_click
+            : travel_click || (ol_state->touch_count >= old_ol_state->touch_count
                && (osk_state_changed || input_overlay_feedback_changed(
                      ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();

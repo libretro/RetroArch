@@ -903,6 +903,30 @@ static INLINE bool input_overlay_shift_active(const struct input_overlay *ol,
          || ((ol->chord.pending | ol->chord.down) & shifts);
 }
 
+/* The extra bit for a physical or synthesized key is only a highlight.
+ * One-handed modifiers should click on contact, before a chord is sent. */
+static INLINE bool input_overlay_key_contact(uint32_t mask)
+{
+   return (mask & ((1u << OVERLAY_MAX_TOUCH) - 1)) != 0;
+}
+
+static INLINE bool input_overlay_key_click(const struct input_overlay *ol,
+      const struct overlay_desc *desc)
+{
+   return !(ol->flags & INPUT_OVERLAY_BLOCKED)
+         && input_overlay_key_contact(desc->touch_mask)
+         && !input_overlay_key_contact(desc->old_touch_mask);
+}
+
+static INLINE bool input_overlay_keyboard_command_click(
+      const input_overlay_state_t *now, const input_overlay_state_t *prev)
+{
+   return (BIT256_GET(now->buttons, RARCH_OVERLAY_NEXT)
+         && !BIT256_GET(prev->buttons, RARCH_OVERLAY_NEXT))
+      || (BIT256_GET(now->buttons, RARCH_OSK)
+         && !BIT256_GET(prev->buttons, RARCH_OSK));
+}
+
 /* Keep the preview independent of the key's release animation. Never
  * move a hitbox or cover the touched key if there is no space above. */
 static INLINE void input_overlay_key_preview(struct input_overlay *ol,
@@ -912,8 +936,7 @@ static INLINE void input_overlay_key_preview(struct input_overlay *ol,
    float h = desc->mod_h * 1.45f;
    float y = desc->mod_y - h - desc->mod_h * 0.12f;
    float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
-   /* The extra bit for a physical keyboard is only a highlight. */
-   bool visible = show && (desc->touch_mask & ((1u << OVERLAY_MAX_TOUCH) - 1))
+   bool visible = show && input_overlay_key_contact(desc->touch_mask)
          && !(ol->flags & INPUT_OVERLAY_BLOCKED)
          && y >= 0 && w <= 1.0f && y + h <= 1.0f;
    if (visible == m->preview_visible || !ol->iface->vertex_geom)
