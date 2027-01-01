@@ -642,22 +642,7 @@ enum ozone_handle_flags2
 
 #include "ozone_home_types.h"
 
-typedef struct ozone_classic_state
-{
-   unsigned hidden, scale[3];
-   unsigned char order[32];
-} ozone_classic_state_t;
-
-typedef struct ozone_classic
-{
-   ozone_classic_state_t history[24];
-   unsigned at, last, available, count, selection, first, pointer;
-   unsigned char slots[32];
-   char labels[32][96];
-   int base_icon, base_height, base_spacing;
-   int x, top, row, width, visible, press, arrow;
-   bool open, advanced, dragged, refresh;
-} ozone_classic_t;
+#include "menu_main_editor.h"
 
 typedef struct ozone_dropdown
 {
@@ -1032,7 +1017,7 @@ struct ozone_handle
    float cover_scroll_y;
 #endif
    ozone_home_t home;
-   ozone_classic_t classic_editor;
+   menu_main_editor_t classic_editor;
    gfx_thumbnail_path_data_t *cover_path;
    bool font_unicode;
    /* frame() drew a message box or the keyboard last time: frame()'s
@@ -13104,7 +13089,7 @@ static int ozone_menu_entry_action(
    }
    if (ozone->classic_editor.open)
    {
-      ozone_classic_input(&ozone->classic_editor, action);
+      menu_main_input(&ozone->classic_editor, action);
       return 0;
    }
    /* Commit a dock press once, only while the same shortcut is selected. */
@@ -13309,16 +13294,16 @@ static int ozone_menu_entry_action(
          && !settings->bools.kiosk_mode_enable)
    {
       menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-      if (new_selection < rows->size && (int)new_selection == ozone_home_row(rows, OZ_CLASSIC_EDIT))
+      if (new_selection < rows->size && (int)new_selection == menu_main_row(rows, OZ_CLASSIC_EDIT))
       {
-         ozone_classic_t *e = &ozone->classic_editor;
+         menu_main_editor_t *e = &ozone->classic_editor;
          e->open = true;
          e->advanced = false;
          e->at = e->last = e->selection = e->first = 0;
          e->press = -1;
          e->pointer = ozone->pointer.pos;
-         ozone_classic_read(e->history, settings);
-         ozone_classic_index(e);
+         menu_main_read(e->history, settings, false);
+         menu_main_index(e);
          return 0;
       }
    }
@@ -14819,7 +14804,7 @@ static bool ozone_wheel_scroll(void *data, int notches)
    }
    if (ozone->classic_editor.open)
    {
-      ozone_classic_input(&ozone->classic_editor, notches > 0 ? MENU_ACTION_DOWN : MENU_ACTION_UP);
+      menu_main_input(&ozone->classic_editor, notches > 0 ? MENU_ACTION_DOWN : MENU_ACTION_UP);
       return true;
    }
    if (ozone->home.active && ozone_home_root(ozone))
@@ -15655,7 +15640,7 @@ static void ozone_render(void *data,
    /* Process pointer input, if required */
    if (ozone->classic_editor.open)
    {
-      ozone_classic_pointer(ozone);
+      menu_main_pointer(&ozone->classic_editor, &ozone->pointer);
       pointer_enabled = false;
    }
    if (pointer_enabled && !ozone->home.active)
@@ -19988,9 +19973,9 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    }
    if (ozone->classic_editor.open)
    {
-      ozone_classic_t *e = &ozone->classic_editor;
-      e->press = ozone_classic_hit(e, x, y);
-      e->arrow = ozone_classic_arrow(e, x);
+      menu_main_editor_t *e = &ozone->classic_editor;
+      e->press = menu_main_hit(e, x, y);
+      e->arrow = menu_main_arrow(e, x);
       e->dragged = false;
       return 0;
    }
@@ -20149,7 +20134,7 @@ static int ozone_pointer_up(void *userdata,
    }
    if (ozone->classic_editor.open)
    {
-      ozone_classic_release(&ozone->classic_editor, x, y);
+      menu_main_release(&ozone->classic_editor, x, y);
       return 0;
    }
    if (ozone->home.context.count)

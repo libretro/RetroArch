@@ -2506,6 +2506,9 @@ static struct config_array_setting *populate_settings_array_into(
 
 #ifdef HAVE_MENU
    SETTING_ARRAY("menu_driver",                  settings->arrays.menu_driver, false, NULL, true);
+#ifdef HAVE_XMB
+   SETTING_ARRAY("xmb_main_order", settings->arrays.xmb_main_order, true, "", true);
+#endif
 #ifdef HAVE_OZONE
    SETTING_ARRAY("ozone_classic_order", settings->arrays.ozone_classic_order, true, "", true);
    SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
@@ -4956,6 +4959,10 @@ static struct config_uint_setting *populate_settings_uint_into(
       return NULL;
 
 #ifdef HAVE_XMB
+   SETTING_UINT("xmb_main_hidden", &settings->uints.xmb_main_hidden, true, 0, false);
+   SETTING_UINT("xmb_main_icon_size", &settings->uints.xmb_main_icon_size, true, 100, false);
+   SETTING_UINT("xmb_main_row_height", &settings->uints.xmb_main_row_height, true, 100, false);
+   SETTING_UINT("xmb_main_spacing", &settings->uints.xmb_main_spacing, true, 100, false);
    SETTING_UINT("xmb_playlist_layout", &settings->uints.xmb_playlist_layout, true, 0, false);
 #endif
 #ifdef HAVE_OZONE

@@ -463,6 +463,10 @@ typedef struct settings
       unsigned menu_xmb_animation_move_up_down;
       unsigned menu_xmb_layout;
       unsigned xmb_playlist_layout;
+      unsigned xmb_main_hidden;
+      unsigned xmb_main_icon_size;
+      unsigned xmb_main_row_height;
+      unsigned xmb_main_spacing;
       unsigned menu_xmb_controls;
       unsigned menu_xmb_shader_pipeline;
       unsigned menu_xmb_alpha_factor;
@@ -1536,6 +1540,7 @@ typedef struct settings
       char menu_ozone_color_theme[32];
       char ozone_home_shortcuts[32];
       char ozone_classic_order[33];
+      char xmb_main_order[33];
       char cheevos_username[32];
       char cheevos_token[32];
       char cheevos_leaderboards_enable[32];

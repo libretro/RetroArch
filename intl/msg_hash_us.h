@@ -43907,6 +43907,10 @@ MSG_HASH(
    "Show Options"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_XMB_EDIT_MAIN,
+   "Edit Main Menu"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_DEFAULT,
    "Use Playlist Settings"
    )

@@ -5838,6 +5838,62 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
    free(work);
 }
 
+static void test_main_editor(xmb_handle_t *xmb)
+{
+   static const enum msg_hash_enums ids[] = {
+      MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_LOAD_CONTENT_LIST,
+      MENU_ENUM_LABEL_VALUE_XMB_EDIT_MAIN
+   };
+   menu_main_editor_t *e = &xmb->main_editor;
+   settings_t *settings = config_get_ptr();
+   menu_main_state_t ozone, check, saved;
+   menu_rows_t rows = {0};
+   unsigned i;
+   bool kiosk = settings->bools.kiosk_mode_enable;
+   settings->bools.kiosk_mode_enable = false;
+   menu_main_read(&ozone, settings, false);
+   menu_main_read(&saved, settings, true);
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+      cbs->enum_idx = ids[i];
+      menu_rows_append(&rows, "Row", "row", MENU_SETTING_ACTION, 0, i);
+      rows.list[i].actiondata = cbs;
+   }
+   e->xmb = e->open = true;
+   menu_main_defaults(e->history);
+   menu_main_arrange(e, &rows);
+   menu_main_index(e);
+   CHECK(e->count == 2, "XMB recovery command cannot be hidden");
+   menu_main_input(e, MENU_ACTION_RIGHT);
+   menu_main_input(e, MENU_ACTION_OK);
+   menu_main_input(e, MENU_ACTION_SCAN);
+   menu_main_input(e, MENU_ACTION_RIGHT);
+   e->selection = menu_main_fields(e) + MENU_MAIN_APPLY;
+   menu_main_input(e, MENU_ACTION_OK);
+   menu_main_read(e->history, settings, true);
+   menu_main_read(&check, settings, false);
+   CHECK(!memcmp(&check, &ozone, sizeof(check)), "XMB edits leave Ozone unchanged");
+   CHECK(e->history[0].scale[0] == 110 && !e->open && e->refresh,
+         "XMB advanced edit saves icon size");
+   menu_main_arrange(e, &rows);
+   menu_main_index(e);
+   CHECK(rows.size == 2 && menu_main_row(&rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST) == 0
+         && menu_main_row(&rows, MENU_ENUM_LABEL_VALUE_XMB_EDIT_MAIN) == 1
+         && e->count == 2, "hidden entries remain editable after Apply");
+   e->at = e->last = 0;
+   e->advanced = false;
+   e->selection = 1;
+   menu_main_input(e, MENU_ACTION_OK);
+   CHECK(!e->history[e->at].hidden, "hidden command can be restored");
+   menu_main_input(e, MENU_ACTION_CANCEL);
+   CHECK(e->history[0].hidden != 0, "Cancel restores saved visibility");
+   menu_main_write(&saved, settings, true);
+   settings->bools.kiosk_mode_enable = kiosk;
+   memset(e, 0, sizeof(*e));
+   menu_rows_deinitialize(&rows);
+}
+
 static unsigned launch_count;
 
 static int test_playlist_run(const char *path, const char *label, unsigned type,
@@ -5935,6 +5991,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   test_main_editor(xmb);
    test_playlist_action(xmb);
    xmb_test_icon_resolution();
    xmb_test_translated_edges();

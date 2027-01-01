@@ -103,18 +103,6 @@ static int ozone_home_tab(const ozone_handle_t *ozone, unsigned tab)
    return -1;
 }
 
-static int ozone_home_row(const menu_rows_t *rows, enum msg_hash_enums id)
-{
-   size_t i;
-   for (i = 0; rows && i < rows->size; i++)
-   {
-      const menu_file_list_cbs_t *cbs =
-            (const menu_file_list_cbs_t*)rows->list[i].actiondata;
-      if (cbs && cbs->enum_idx == id)
-         return (int)i;
-   }
-   return -1;
-}
 
 static void ozone_home_add(ozone_home_t *h, bool lower, enum ozone_home_id id,
       int index, const char *label)
@@ -454,7 +442,7 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
       switch (s->id)
       {
          case OZ_HOME_LOAD:
-            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
+            s->index = menu_main_row(rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
             s->visible = games && s->index >= 0;
             break;
          case OZ_HOME_LIBRARY:
@@ -477,7 +465,7 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
             break;
          case OZ_HOME_UPDATE:
 #if defined(HAVE_NETWORKING) && defined(HAVE_ONLINE_UPDATER)
-            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_ONLINE_UPDATER);
+            s->index = menu_main_row(rows, MENU_ENUM_LABEL_ONLINE_UPDATER);
 #else
             s->index = -2;
 #endif
@@ -488,7 +476,7 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
                s->index = -2;
             break;
          case OZ_HOME_QUIT:
-            s->index = ozone_home_row(rows, MENU_ENUM_LABEL_QUIT_RETROARCH);
+            s->index = menu_main_row(rows, MENU_ENUM_LABEL_QUIT_RETROARCH);
             break;
          default:
             break;
@@ -506,8 +494,8 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings)
 {
    ozone_home_t *h = &ozone->home;
-   int load = ozone_home_row(rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
-   int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
+   int load = menu_main_row(rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
+   int library = menu_main_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
    int history = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY);
    playlist_t *pl = history >= 0 && settings->bools.history_list_enable
          ? g_defaults.content_history : NULL;
@@ -519,7 +507,7 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
    h->pointer_pos = ozone->pointer.pos;
    if (!string_is_empty(active) && settings->bools.quick_menu_show_resume_content)
       ozone_home_add(h, false, OZ_HOME_RESUME,
-            ozone_home_row(rows, MENU_ENUM_LABEL_CONTENT_SETTINGS), path_basename(active));
+            menu_main_row(rows, MENU_ENUM_LABEL_CONTENT_SETTINGS), path_basename(active));
    for (i = 0; i < n; i++)
    {
       const struct playlist_entry *e = NULL;
@@ -535,7 +523,7 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
    if (!h->count)
    {
       ozone_home_add(h, false, OZ_HOME_LOAD, load, NULL);
-      ozone_home_add(h, false, OZ_HOME_CORE, ozone_home_row(rows, MENU_ENUM_LABEL_CORE_LIST), NULL);
+      ozone_home_add(h, false, OZ_HOME_CORE, menu_main_row(rows, MENU_ENUM_LABEL_CORE_LIST), NULL);
       ozone_home_add(h, false, OZ_HOME_IMPORT, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_ADD), NULL);
    }
    if (n || ozone->horizontal_list.size)
@@ -656,7 +644,7 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
    ozone_grid_t *b = &h->browser;
    unsigned games = b->order ? b->matches : (unsigned)playlist_size(pl);
    unsigned i, absolute = h->page_start + h->tile;
-   int library = ozone_home_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
+   int library = menu_main_row(rows, MENU_ENUM_LABEL_PLAYLISTS_TAB);
 #ifdef HAVE_NETWORKING
    /* Instant page changes (including reduced motion) have no glide. */
    h->grid_settled = menu_driver_get_current_time() + 250000;
@@ -1700,7 +1688,7 @@ static int ozone_home_native_action(ozone_handle_t *ozone, enum msg_hash_enums a
    if (action == MSG_UNKNOWN || menu->userdata != ozone
          || !menu->entries.list || ozone->depth != 2)
       return 0;
-   target = ozone_home_row(MENU_LIST_GET_SELECTION(menu->entries.list, 0), action);
+   target = menu_main_row(MENU_LIST_GET_SELECTION(menu->entries.list, 0), action);
    if (target < 0)
       return 0;
    menu->selection_ptr = (size_t)target;
