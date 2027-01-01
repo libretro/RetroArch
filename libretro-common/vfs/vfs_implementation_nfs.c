@@ -708,7 +708,6 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
    struct nfs_slot *slot;
    struct rnfs_ctx *c;
    struct rnfs_file *f;
-   struct rnfs_stat st;
    struct nfs_stream *ns;
    vfs_cfg_hdr_t *h;
    int flags = 0;
@@ -765,7 +764,9 @@ bool retro_vfs_file_open_nfs(libretro_vfs_implementation_file *stream,
       free(ns);
       return false;
    }
-   stream->size = rnfs_stat(c, rel, &st) == 0 ? (int64_t)st.size : 0;
+   /* The open was answered with it */
+   stream->size = rnfs_seek(NULL, f, 0, 2);
+   rnfs_seek(NULL, f, 0, 0);
    ns->f      = f;
    ns->params = want;
    strlcpy(ns->server, server, sizeof(ns->server));

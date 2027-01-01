@@ -487,7 +487,7 @@ static void configure(unsigned contexts, unsigned readahead)
    cfg.version        = 3;
    cfg.num_contexts   = contexts;
    cfg.readahead      = readahead;
-   cfg.timeout        = 5;
+   cfg.timeout        = 1;
    nfs_init_cfg(&cfg);
 }
 
@@ -553,8 +553,8 @@ static void test_same_connection(unsigned readahead)
    stale_connections(name, readahead);
    asked = server_get(&srv.lookups);
    CHECK((f = open_save()) != NULL, "open");
-   /* the folder and the save, and the save once more for its size */
-   CHECK(server_get(&srv.lookups) - asked == 3, "the folder is looked up, and nothing twice");
+   /* the folder and the save */
+   CHECK(server_get(&srv.lookups) - asked == 2, "the folder is looked up, and nothing twice");
    if (f)
    {
       check_file(name, f);
@@ -597,8 +597,6 @@ static int only_connection_dead(const char *name, int dead)
    int first;
    server_set(&srv.moved, 0);
    configure(1, 64);
-   cfg.timeout = 2;
-   nfs_init_cfg(&cfg);
    CHECK(path_is_valid(SAVE_URL), "the connection works");
    slock_lock(srv.lock);
    first     = srv.save_conn;
