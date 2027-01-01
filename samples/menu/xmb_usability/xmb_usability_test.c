@@ -5838,6 +5838,74 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
    free(work);
 }
 
+static unsigned launch_count;
+
+static int test_playlist_run(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   CHECK(idx == 1 && entry_idx == 42, "launch uses the source playlist index");
+   launch_count++;
+   return 0;
+}
+
+static int test_playlist_open(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   menu_rows_append(lists->menu_stack[0], "Options", "", 0, 0, 0);
+   lists->selection_buf[0] = lists->selection_buf[1];
+   return 0;
+}
+
+static void test_playlist_action(xmb_handle_t *xmb)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_list_t lists = *st->entries.list;
+   menu_list_t *saved = st->entries.list;
+   const menu_ctx_driver_t *driver = st->driver_ctx;
+   menu_rows_t games = {0}, actions = {0}, stack = {0};
+   menu_rows_t *selection[] = {&games, &actions};
+   menu_rows_t *stacks[] = {&stack};
+   menu_file_list_cbs_t open = {0}, run = {0};
+   struct menu_row_view entry;
+   unsigned pass;
+   MENU_ENTRY_INITIALIZE(entry);
+   lists.selection_buf = selection;
+   lists.menu_stack = stacks;
+   st->entries.list = &lists;
+   st->driver_ctx = &menu_ctx_xmb;
+   xmb->is_playlist = true;
+   menu_rows_append(&games, "Game", "", FILE_TYPE_RPL_ENTRY, 0, 42);
+   menu_rows_append(&actions, "Other", "", FILE_TYPE_PLAYLIST_ENTRY, 0, 42);
+   menu_rows_append(&actions, "Run", "", FILE_TYPE_PLAYLIST_ENTRY, 0, 42);
+   games.list[0].actiondata = &open;
+   actions.list[1].actiondata = &run;
+   open.action_ok = test_playlist_open;
+   open.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
+   run.action_ok = test_playlist_run;
+   CHECK(menu_playlist_direct_launch(config_get_ptr()), "XMB defaults to Run Content");
+   for (pass = 0; pass < 5; pass++)
+   {
+      selection[0] = &games;
+      st->selection_ptr = 0;
+      launch_count = 0;
+      config_get_ptr()->uints.playlist_entry_action = pass == 2;
+      run.enum_idx = pass == 3 ? MENU_ENUM_LABEL_RESUME_CONTENT
+            : pass == 4 ? MSG_UNKNOWN : MENU_ENUM_LABEL_RUN;
+      xmb_menu_entry_action(xmb, &entry, 0, pass == 1 ? MENU_ACTION_SELECT : MENU_ACTION_OK);
+      CHECK(selection[0] == &actions && launch_count == (pass == 0 || pass == 3),
+            "confirm runs or resumes once, explicit Options and missing Run stay open");
+   }
+   games.list[0].actiondata = actions.list[1].actiondata = NULL;
+   st->entries.list = saved;
+   st->driver_ctx = driver;
+   st->selection_ptr = 0;
+   xmb->is_playlist = false;
+   menu_rows_deinitialize(&games);
+   menu_rows_deinitialize(&actions);
+   menu_rows_deinitialize(&stack);
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -5867,6 +5935,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   test_playlist_action(xmb);
    xmb_test_icon_resolution();
    xmb_test_translated_edges();
    xmb_test_shared_icons(xmb);

@@ -6946,7 +6946,7 @@ static bool event_init_content(
    {
 #ifdef HAVE_MENU
       /* Single-click playlist return */
-      if (settings->bools.input_menu_singleclick_playlists)
+      if (menu_playlist_direct_launch(settings))
          menu_state_get_ptr()->flags |= MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
 
       /* Return from empty Quick Menu if core is manually loaded and needs reloading */
@@ -10364,7 +10364,7 @@ static enum runloop_state_enum runloop_check_state(
          menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
 
          /* Single-click playlist return */
-         if (settings->bools.input_menu_singleclick_playlists && reset_navigation)
+         if (menu_playlist_direct_launch(settings) && reset_navigation)
          {
             size_t new_selection = menu_st->selection_ptr;
             menu_entries_pop_stack(&new_selection, 0, 0);

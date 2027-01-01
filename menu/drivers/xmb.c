@@ -9621,7 +9621,7 @@ static enum menu_action xmb_parse_menu_entry_action(
 
          /* Make transition smoother for single-click playlist launching */
          if (     config_get_ptr()->bools.input_menu_singleclick_playlists
-               && (xmb->is_playlist || xmb->is_explore_list))
+               && xmb->is_explore_list)
          {
             if (xmb->is_explore_list)
             {
@@ -9761,7 +9761,11 @@ static int xmb_menu_entry_action(
    xmb_handle_t *xmb           = (xmb_handle_t*)userdata;
    /* Process input action */
    enum menu_action new_action = xmb_parse_menu_entry_action(xmb, action);
-   int ret = generic_menu_entry_action(userdata, entry, i, new_action);
+   int ret = (new_action == MENU_ACTION_OK || new_action == MENU_ACTION_SELECT)
+         && xmb->is_playlist && menu_entries_get_type(i) == FILE_TYPE_RPL_ENTRY
+         ? menu_playlist_entry_action(userdata, i, new_action == MENU_ACTION_OK
+               && !config_get_ptr()->uints.playlist_entry_action)
+         : generic_menu_entry_action(userdata, entry, i, new_action);
    if (xmb->context_rows
          && xmb_list_get_size(xmb, MENU_LIST_PLAIN) <= xmb->context_depth)
       xmb_context_clear(xmb);
@@ -14803,7 +14807,9 @@ static int xmb_pointer_up(void *userdata,
             }
             menu_st->selection_ptr = ptr;
             xmb_navigation_set(xmb, false);
-            return xmb_pointer_entry_action(xmb, entry, ptr, MENU_ACTION_SELECT);
+            return xmb_pointer_entry_action(xmb, entry, ptr,
+                  xmb->is_playlist && menu_entries_get_type(ptr) == FILE_TYPE_RPL_ENTRY
+                  ? MENU_ACTION_OK : MENU_ACTION_SELECT);
          }
          break;
       case MENU_INPUT_GESTURE_LONG_PRESS:

@@ -534,6 +534,7 @@ typedef struct settings
       unsigned menu_file_browser_extension_display;
 
       unsigned playlist_entry_remove_enable;
+      unsigned playlist_entry_action;
       unsigned playlist_show_inline_core_name;
       unsigned playlist_show_history_icons;
       unsigned playlist_sublabel_runtime_type;

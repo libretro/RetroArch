@@ -25,6 +25,11 @@ S_UINT_EX(playlist_sublabel_last_played_style, PLAYLIST_SUBLABEL_LAST_PLAYED_STY
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_UINT_EX(playlist_entry_action, PLAYLIST_ENTRY_ACTION,
+      "playlist_entry_action",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_playlist_entry_action, NULL, NULL, NULL, NULL, 0,
+      "Playlist Entry Action",
+      "Choose what happens when you select a game in XMB or Ozone. Run or resume it immediately, or show its options first. You can always open Options separately.")
 S_UINT_EX(playlist_show_inline_core_name, PLAYLIST_SHOW_INLINE_CORE_NAME,
       "playlist_show_inline_core_name",
       DEFAULT_PLAYLIST_SHOW_INLINE_CORE_NAME, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, PLAYLIST_INLINE_CORE_DISPLAY_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_playlist_inline_core_display_type, NULL, NULL, NULL, NULL, 0,

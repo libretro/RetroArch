@@ -997,7 +997,7 @@ struct ozone_handle
    {
       const char *label;
       enum menu_action action;
-   } more_items[15];
+   } more_items[16];
    size_t more_count;
    size_t more_selection;
    size_t more_ticker_selection;
@@ -12568,8 +12568,7 @@ static enum menu_action ozone_parse_menu_entry_action(
 
          /* Make transition smoother for single-click playlist launching */
          if (     settings->bools.input_menu_singleclick_playlists
-               && (  ozone->flags & OZONE_FLAG_IS_PLAYLIST
-                  || ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST))
+               && (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST))
          {
             if (ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)
             {
@@ -13339,7 +13338,12 @@ static int ozone_menu_entry_action(
       bool check_right = new_action == MENU_ACTION_RIGHT && ozone->home.panes.width
             && !ozone->home.panes.focus && !menu_settings_search_active()
             && !ozone_is_current_entry_settings(new_selection);
-      int result = generic_menu_entry_action(userdata, entry_ptr,
+      int result = (new_action == MENU_ACTION_OK || new_action == MENU_ACTION_SELECT)
+            && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            && menu_entries_get_type(new_selection) == FILE_TYPE_RPL_ENTRY
+            ? menu_playlist_entry_action(userdata, new_selection, new_action == MENU_ACTION_OK
+                  && !config_get_ptr()->uints.playlist_entry_action)
+            : generic_menu_entry_action(userdata, entry_ptr,
             new_selection, new_action);
       if (ozone->home.return_depth && !ozone->home.pending_path)
          ozone_home_restore_game(ozone);
@@ -16040,7 +16044,7 @@ static void ozone_render(void *data,
       ozone->flags2                   &= ~OZONE_FLAG2_POINTER_ON_CATEGORY;
    }
 
-   if (settings->bools.input_menu_singleclick_playlists
+   if (!settings->uints.playlist_entry_action
          && (ozone->flags & OZONE_FLAG_IS_PLAYLIST) && runloop_content_loaded()
          && menu_st->selection_ptr < MENU_LIST_GET_SELECTION(menu_list, 0)->size
          && MENU_LIST_GET_SELECTION(menu_list, 0)->list[menu_st->selection_ptr].type
@@ -16050,7 +16054,7 @@ static void ozone_render(void *data,
             &confirm_entry);
    ozone->confirm_action = ozone_confirm_for_selection(ozone,
          MENU_LIST_GET_SELECTION(menu_list, 0), menu_st->selection_ptr,
-         settings->bools.input_menu_singleclick_playlists
+         !settings->uints.playlist_entry_action
                ? ozone_playlist_confirm_action(confirm_entry,
                      confirm_entry ? path_get(RARCH_PATH_CONTENT) : NULL,
                      settings->bools.quick_menu_show_resume_content)
@@ -16652,6 +16656,10 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       MENU_ACTION_START, MENU_ACTION_START, MENU_ACTION_INFO
    };
    bool wanted[14];
+   bool game_options = (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         && (ozone->confirm_action == OZONE_CONFIRM_RUN
+               || ozone->confirm_action == OZONE_CONFIRM_RESUME)
+         && !ozone->home.active && ozone->depth == 1;
    float total = 0;
    bool combo_hidden = false;
    bool prioritize_manage = (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -16762,7 +16770,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       }
    }
 
-   ozone->footer_labels.more.show = (total > x - footer_margin
+   ozone->footer_labels.more.show = (game_options || total > x - footer_margin
          || ozone->footer_labels.sort_by_title.show
          || ozone->footer_labels.restore_playlist_order.show
          || (group_cover_actions && (ozone->footer_labels.random_select.show
@@ -16810,6 +16818,15 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
          ozone->more_items[idx].action = (enum menu_action)label->action;
       }
       label->x = x;
+   }
+   if (!ozone->more_open && game_options)
+   {
+      const ozone_footer_label_t *options = &ozone->footer_labels.confirm[OZONE_CONFIRM_OPTIONS];
+      size_t idx = ozone->more_count++;
+      ozone->more_items[idx].label = options->str;
+      ozone->more_items[idx].action = MENU_ACTION_SELECT;
+      if (ozone->more_label_width < options->width)
+         ozone->more_label_width = options->width;
    }
    if (!ozone->more_open && (ozone->footer_labels.sort_by_title.show
             || ozone->footer_labels.restore_playlist_order.show))
@@ -20365,7 +20382,9 @@ static int ozone_pointer_up(void *userdata,
                         MENU_REMEMBER_SELECTION_OFF);
                if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
                   return ozone_menu_entry_action(ozone, entry,
-                        selection, MENU_ACTION_SELECT);
+                        selection, (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+                        && menu_entries_get_type(ptr) == FILE_TYPE_RPL_ENTRY
+                        ? MENU_ACTION_OK : MENU_ACTION_SELECT);
 
                /* If we currently in the sidebar, leave it */
                if (!(ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST))
@@ -20448,8 +20467,10 @@ static int ozone_pointer_up(void *userdata,
                && ozone_entry_hit(ozone, selection_buf, ptr, x, y)
                && (!menu_settings_search_active() ||
                      press_node == (uintptr_t)selection_buf->list[ptr].userdata))
-            return ozone_menu_entry_action(ozone,
-                  entry, selection, MENU_ACTION_START);
+            return ozone_menu_entry_action(ozone, entry, selection,
+                  (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+                  && menu_entries_get_type(selection) == FILE_TYPE_RPL_ENTRY
+                  ? MENU_ACTION_SELECT : MENU_ACTION_START);
          break;
       case MENU_INPUT_GESTURE_SWIPE_LEFT:
          /* If this is a playlist, descend alphabet

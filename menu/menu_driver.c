@@ -5017,6 +5017,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_PLAYLIST_ALLOW_NON_PNG:
       case MENU_ENUM_LABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS:
          return 47;
+      case MENU_ENUM_LABEL_PLAYLIST_ENTRY_ACTION:
       case MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS:
       case MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK:
          return 48;
@@ -13610,6 +13611,57 @@ void menu_driver_context_rebuild(void)
             video_driver_is_threaded());
 }
 
+bool menu_driver_has_playlist_actions(void)
+{
+   const char *ident = menu_driver_ident();
+   return ident && (!strcmp(ident, "xmb") || !strcmp(ident, "ozone"));
+}
+
+bool menu_playlist_direct_launch(const settings_t *settings)
+{
+   return menu_driver_has_playlist_actions()
+         ? !settings->uints.playlist_entry_action
+         : settings->bools.input_menu_singleclick_playlists;
+}
+
+/* Follow the same native action list as Ozone Home. Never assume
+ * Run is first (e.g. audio mixer actions), or even available. */
+int menu_playlist_entry_action(void *userdata, size_t i, bool run)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   size_t depth = MENU_LIST_GET_STACK_SIZE(st->entries.list, 0);
+   struct menu_row_view target;
+   menu_rows_t *rows;
+   int ret;
+   /* Pointer views may contain only the formatted title. */
+   MENU_ENTRY_INITIALIZE(target);
+   target.path_buffer = st->iterate_path;
+   target.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&target, 0, i, NULL, false);
+   menu_entry_keep_label(&target, st->iterate_label);
+   ret = generic_menu_entry_action(userdata, &target, i, MENU_ACTION_OK);
+   if (!run || ret || !st->entries.list ||
+         MENU_LIST_GET_STACK_SIZE(st->entries.list, 0) != depth + 1)
+      return ret;
+   rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   for (i = 0; rows && i < rows->size; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
+      if (cbs && (cbs->enum_idx == MENU_ENUM_LABEL_RUN ||
+                  cbs->enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT))
+      {
+         st->selection_ptr = i;
+         MENU_ENTRY_INITIALIZE(target);
+         target.path_buffer = st->iterate_path;
+         target.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(&target, 0, i, NULL, false);
+         menu_entry_keep_label(&target, st->iterate_label);
+         return generic_menu_entry_action(userdata, &target, i, MENU_ACTION_OK);
+      }
+   }
+   return ret;
+}
+
 const char *menu_driver_ident(void)
 {
    struct menu_state    *menu_st  = &menu_driver_state;
@@ -15086,6 +15138,7 @@ unsigned menu_event(
 
          /* Single-click playlist entries */
          if (     settings->bools.input_menu_singleclick_playlists
+               && (ok_enum_idx == MENU_ENUM_LABEL_EXPLORE_ITEM || !menu_driver_has_playlist_actions())
                && (  entry.enum_idx == MENU_ENUM_LABEL_RUN
                   || entry.enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT)
                && (  ok_enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY

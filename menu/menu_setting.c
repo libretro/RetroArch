@@ -9046,6 +9046,14 @@ static size_t setting_get_string_representation_uint_playlist_sublabel_last_play
    return _len;
 }
 
+static size_t setting_get_string_representation_uint_playlist_entry_action(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   return setting ? setting_copy_message(*setting->value.target.unsigned_integer
+         ? MENU_ENUM_LABEL_VALUE_PLAYLIST_SHOW_OPTIONS
+         : MENU_ENUM_LABEL_VALUE_PLAYLIST_RUN_CONTENT, s, len) : 0;
+}
+
 static size_t setting_get_string_representation_uint_playlist_inline_core_display_type(
       rarch_setting_t *setting, char *s, size_t len)
 {

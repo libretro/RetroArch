@@ -3766,7 +3766,7 @@ refused:
 #endif
 
    /* Single-click playlist return */
-   if (settings->bools.input_menu_singleclick_playlists)
+   if (menu_playlist_direct_launch(settings))
       menu_state_get_ptr()->flags |= MENU_ST_FLAG_PENDING_CLOSE_CONTENT;
 
    if (playlist_initialized && tmp_playlist)

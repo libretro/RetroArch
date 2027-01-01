@@ -13442,6 +13442,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_PLAYLIST_USE_FILENAME,               PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_PLAYLIST_ALLOW_NON_PNG,              PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS,    PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_PLAYLIST_ENTRY_ACTION,             PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS,          PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_HISTORY_LIST_ENABLE,                 PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE,                PARSE_ONLY_UINT, false},
@@ -13471,6 +13472,12 @@ unsigned menu_displaylist_build_list(
             {
                switch (build_list[i].enum_idx)
                {
+                  case MENU_ENUM_LABEL_PLAYLIST_ENTRY_ACTION:
+                     build_list[i].checked = menu_driver_has_playlist_actions();
+                     break;
+                  case MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS:
+                     build_list[i].checked = !menu_driver_has_playlist_actions();
+                     break;
                   case MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE:
                   case MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE:
                      build_list[i].checked = playlist_show_sublabels;
@@ -14579,6 +14586,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL,             PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS,        PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU,       PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_PLAYLIST_ENTRY_ACTION,             PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS,         PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK,               PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_MENU_SCROLL_QUICK,                  PARSE_ONLY_BOOL, true},
@@ -14594,6 +14602,12 @@ unsigned menu_displaylist_build_list(
             {
                switch (build_list[i].enum_idx)
                {
+                  case MENU_ENUM_LABEL_PLAYLIST_ENTRY_ACTION:
+                     build_list[i].checked = menu_driver_has_playlist_actions();
+                     break;
+                  case MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS:
+                     build_list[i].checked = !menu_driver_has_playlist_actions();
+                     break;
                   case MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK:
                      build_list[i].checked = (!strcmp(menu_driver, "rgui"));
                      break;

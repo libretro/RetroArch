@@ -963,6 +963,8 @@ void menu_explore_free(void);
 void menu_explore_set_state(explore_state_t *state);
 #endif
 
+bool menu_driver_has_playlist_actions(void);
+bool menu_playlist_direct_launch(const settings_t *settings);
 const char *menu_driver_ident(void);
 
 /* Two connected controllers came to show one name, or no longer do. */
@@ -1940,6 +1942,7 @@ bool menu_remote_pad_qr(const char *target);
 #endif
 #endif
 
+int menu_playlist_entry_action(void *userdata, size_t i, bool run);
 int generic_menu_entry_action(void *userdata, struct menu_row_view *entry, size_t i, enum menu_action action);
 
 void menu_entries_build_scroll_indices(
