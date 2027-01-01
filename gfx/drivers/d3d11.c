@@ -6572,10 +6572,12 @@ static void *d3d11_gfx_init(const video_info_t* video)
                countof(desc), &d3d11->sprites.shader,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          goto error;
+      /* Font and linear draws switch only the pixel shader. Keep the
+       * active sprite layout, vertex shader and geometry shader. */
       if (!d3d11_init_shader(
                d3d11->device, shader,
-               sizeof(shader), NULL, "VSMain", "PSMainA8", "GSMain", desc,
-               countof(desc), &d3d11->sprites.shader_font,
+               sizeof(shader), NULL, NULL, "PSMainA8", NULL,
+               NULL, 0, &d3d11->sprites.shader_font,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          goto error;
 #ifdef HAVE_DXGI_HDR
@@ -6587,20 +6589,20 @@ static void *d3d11_gfx_init(const video_info_t* video)
          goto error;
       if (!d3d11_init_shader(
                d3d11->device, shader,
-               sizeof(shader), NULL, "VSMain", "PSMainA8HDR", "GSMain", desc,
-               countof(desc), &d3d11->sprites.shader_font_hdr,
+               sizeof(shader), NULL, NULL, "PSMainA8HDR", NULL,
+               NULL, 0, &d3d11->sprites.shader_font_hdr,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          goto error;
       if (!d3d11_init_shader(
                d3d11->device, shader,
-               sizeof(shader), NULL, "VSMain", "PSMainA16HDR", "GSMain", desc,
-               countof(desc), &d3d11->sprites.shader_font_a16_hdr,
+               sizeof(shader), NULL, NULL, "PSMainA16HDR", NULL,
+               NULL, 0, &d3d11->sprites.shader_font_a16_hdr,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          goto error;
       if (!d3d11_init_shader(
                d3d11->device, shader,
-               sizeof(shader), NULL, "VSMain", "PSMainLinearHDR", "GSMain",
-               desc, countof(desc), &d3d11->sprites.shader_linear_hdr,
+               sizeof(shader), NULL, NULL, "PSMainLinearHDR", NULL,
+               NULL, 0, &d3d11->sprites.shader_linear_hdr,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          goto error;
 
