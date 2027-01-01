@@ -868,6 +868,9 @@ typedef struct
       D3D12GraphicsCommandList cmd;
       D3D12Fence               fence;
       HANDLE                   fenceEvent;
+      /* A fence wait gave up with the device not lost
+       * (d3d12_fence_event_wait): the next gives up after one span */
+      bool                     fenceStalled;
       UINT64                   fenceValue;
       /* fenceValue signalled once the frame's command list has
        * executed, before its Present: the latest list's */
@@ -1712,16 +1715,31 @@ static void d3d12_descriptor_heap_range_free(d3d12_descriptor_heap_t *heap,
       heap->start = (int)i;
 }
 
-/* Waits on the queue fence, bounded.
+/* Waits on a fence, in spans of this long.
  *
  * The GPU signals the fence when the work submitted before the signal
- * has retired. A GPU that has been reset or removed never signals, and
- * waiting without a bound here freezes the frontend thread rather than
- * the renderer - so the wait gives up, says so once, and returns. The
- * caller then proceeds on the assumption the work is done, which is
- * wrong, but a device in that state is not going to read the resources
- * either. */
+ * has retired. A device that has been reset or removed never signals,
+ * and waiting without a bound for that one freezes the frontend thread
+ * rather than the renderer - so after each span the device is asked
+ * whether it is lost (d3d12_fence_event_wait), and for a lost one the
+ * wait gives up: it is not going to read the resources either.
+ *
+ * A device that is not lost is waited for through D3D12_FENCE_WAIT_SPANS
+ * of them. The GPU can stand still for several seconds with this device
+ * intact - held up by another process's work, a hardware core's own
+ * device among them, until Windows resets that one, which it takes its
+ * time to notice and to do - and then goes on to run what was queued
+ * here. Giving up at the first span and freeing what those lists use
+ * handed the GPU freed memory when it resumed: a corrupt picture, or a
+ * break in the debug layer at the final release.
+ *
+ * After all the spans the wait gives up as it did, on the old
+ * assumption; a queue that is held for good (behind a core's fence
+ * that never comes, say) must not freeze the frontend for good. Once
+ * one wait has given up so, those after it give up after one span,
+ * until a fence is reached in time again. */
 #define D3D12_FENCE_WAIT_MS 2000
+#define D3D12_FENCE_WAIT_SPANS 5
 
 /* Waits, bounded, for the queue fence to reach @value: one of this
  * driver's own signals, so work queued behind it - a hardware core's
@@ -1758,6 +1776,46 @@ static VIDEO_NOINLINE void d3d12_device_removed(d3d12_video_t *d3d12,
    }
 }
 
+/* Waits on @event, which @fence sets when it reaches @value, until it
+ * does, the device is lost, or the spans are over: see
+ * D3D12_FENCE_WAIT_MS. */
+static VIDEO_NOINLINE void d3d12_fence_event_wait(d3d12_video_t *d3d12,
+      D3D12Fence fence, UINT64 value, HANDLE event)
+{
+   unsigned span;
+   unsigned spans = d3d12->queue.fenceStalled ? 1 : D3D12_FENCE_WAIT_SPANS;
+   for (span = 0; span < spans; span++)
+   {
+      if (WaitForSingleObject(event, D3D12_FENCE_WAIT_MS) != WAIT_TIMEOUT)
+      {
+         d3d12->queue.fenceStalled = false;
+         return;
+      }
+      if (fence->lpVtbl->GetCompletedValue(fence) >= value)
+      {
+         d3d12->queue.fenceStalled = false;
+         return;
+      }
+      if (FAILED(d3d12->device->lpVtbl->GetDeviceRemovedReason(
+                  d3d12->device)))
+      {
+         d3d12_device_removed(d3d12, DXGI_ERROR_DEVICE_REMOVED);
+         return;
+      }
+      if (span == 0 && !d3d12->queue.fenceStalled)
+         RARCH_WARN("[D3D12] The GPU has not finished its work after"
+               " %u ms and the device is not lost: waiting on, as what"
+               " it works with cannot be freed under it.\n",
+               (unsigned)D3D12_FENCE_WAIT_MS);
+   }
+   if (!d3d12->queue.fenceStalled)
+      RARCH_ERR("[D3D12] The GPU did not signal its fence within %u ms"
+            " and the device does not say it is lost; going on without"
+            " it.\n",
+            (unsigned)(D3D12_FENCE_WAIT_MS * D3D12_FENCE_WAIT_SPANS));
+   d3d12->queue.fenceStalled = true;
+}
+
 static void d3d12_fence_wait(d3d12_video_t *d3d12, UINT64 value)
 {
    UINT64     done;
@@ -1776,11 +1834,7 @@ static void d3d12_fence_wait(d3d12_video_t *d3d12, UINT64 value)
    fence->lpVtbl->SetEventOnCompletion(fence, value,
          d3d12->queue.fenceEvent);
 
-   if (WaitForSingleObject(d3d12->queue.fenceEvent, D3D12_FENCE_WAIT_MS)
-         != WAIT_OBJECT_0)
-      RARCH_ERR("[D3D12] The GPU did not signal its fence within %u ms;"
-            " the device is most likely lost.\n",
-            (unsigned)D3D12_FENCE_WAIT_MS);
+   d3d12_fence_event_wait(d3d12, fence, value, d3d12->queue.fenceEvent);
 }
 
 static void d3d12_frame_mem_free(void *data, uintptr_t id);
@@ -8882,11 +8936,7 @@ static void d3d12_hw_v2_wait_sync_index(void *data)
       return;
    fence->lpVtbl->SetEventOnCompletion(fence, value,
          d3d12->hw_v2.done_event);
-   if (WaitForSingleObject(d3d12->hw_v2.done_event, D3D12_FENCE_WAIT_MS)
-         != WAIT_OBJECT_0)
-      RARCH_ERR("[D3D12] The frame that read the core's texture did not"
-            " finish within %u ms; the device is most likely lost.\n",
-            (unsigned)D3D12_FENCE_WAIT_MS);
+   d3d12_fence_event_wait(d3d12, fence, value, d3d12->hw_v2.done_event);
 }
 
 /* The wait for the core's work goes onto the queue here, ahead of the
@@ -17537,11 +17587,8 @@ static bool d3d12_hw_ring_capture(void *data, unsigned slot,
       d3d12->hw_ring.capture_fence->lpVtbl->SetEventOnCompletion(
             d3d12->hw_ring.capture_fence, d3d12->hw_ring.capture_value,
             d3d12->hw_ring.capture_event);
-      if (WaitForSingleObject(d3d12->hw_ring.capture_event,
-               D3D12_FENCE_WAIT_MS) != WAIT_OBJECT_0)
-         RARCH_ERR("[D3D12] The capture fence did not signal within"
-               " %u ms; the device is most likely lost.\n",
-               (unsigned)D3D12_FENCE_WAIT_MS);
+      d3d12_fence_event_wait(d3d12, d3d12->hw_ring.capture_fence,
+            d3d12->hw_ring.capture_value, d3d12->hw_ring.capture_event);
    }
 
    cmd = d3d12->hw_ring.cmd;
@@ -17614,11 +17661,8 @@ static void d3d12_hw_ring_free(d3d12_video_t *d3d12)
       d3d12->hw_ring.capture_fence->lpVtbl->SetEventOnCompletion(
             d3d12->hw_ring.capture_fence, d3d12->hw_ring.capture_value,
             d3d12->hw_ring.capture_event);
-      if (WaitForSingleObject(d3d12->hw_ring.capture_event,
-               D3D12_FENCE_WAIT_MS) != WAIT_OBJECT_0)
-         RARCH_ERR("[D3D12] The capture fence did not signal within"
-               " %u ms; the device is most likely lost.\n",
-               (unsigned)D3D12_FENCE_WAIT_MS);
+      d3d12_fence_event_wait(d3d12, d3d12->hw_ring.capture_fence,
+            d3d12->hw_ring.capture_value, d3d12->hw_ring.capture_event);
    }
    for (i = 0; i < 3; i++)
    {
