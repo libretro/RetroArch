@@ -1916,6 +1916,25 @@ bool overlay_editor_include(const char *dir)
       REQUIRE(!strcmp(had[2 + i], overlay_editor_value(i, OVERLAY_EDIT_Y, value, sizeof(value))));
    }
    overlay_editor_close();
+   strlcpy(path, config_overlay_path(), sizeof(path));
+   REQUIRE(!overlay_editor_manage(path, "My Layout"));
+   REQUIRE(!overlay_editor_manage(path, "../bad"));
+   REQUIRE(!overlay_editor_manage(base, NULL));
+   REQUIRE(overlay_editor_manage(path, "Renamed"));
+   REQUIRE(!path_is_valid(path));
+   strlcpy(path, config_overlay_path(), sizeof(path));
+   REQUIRE(!strcmp(path_basename(path), "Renamed.cfg"));
+   REQUIRE(overlay_editor_target("builtin:blank", true));
+   REQUIRE(overlay_editor_open() && overlay_editor_draft());
+   REQUIRE(!overlay_editor_count() && overlay_editor_add(&i));
+   REQUIRE(!overlay_editor_save() && !strcmp(path, config_overlay_path()));
+   was = activated;
+   REQUIRE(overlay_editor_save_as("New Layout") && editor_wait(was));
+   REQUIRE(!overlay_editor_draft() && overlay_editor_open() && overlay_editor_count() == 1);
+   REQUIRE(overlay_editor_target(NULL, false));
+   REQUIRE(overlay_editor_manage(path, NULL) && !path_is_valid(path));
+   REQUIRE(!overlay_editor_manage(path, NULL));
+   REQUIRE(path_is_valid(config_overlay_path()));
    task_queue_deinit();
    return true;
 }

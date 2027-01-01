@@ -247,6 +247,7 @@ bool overlay_editor_save(void)
    saving = true;
    return true;
 }
+bool overlay_editor_draft(void) { return false; }
 bool overlay_editor_busy(void) { return saving; }
 bool overlay_editor_save_as(const char *name)
 {

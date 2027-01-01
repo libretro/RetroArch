@@ -44014,6 +44014,66 @@ MSG_HASH(
    "My Layouts"
    )
 MSG_HASH(
+   MSG_OZONE_LAYOUT_CREATE,
+   "Create Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_BLANK,
+   "Blank Canvas"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_TEMPLATE,
+   "Choose a Template"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CHOOSE,
+   "Select a layout to copy"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CURRENT,
+   "Copy Current Gameplay Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_USE,
+   "Use Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_COPY,
+   "Duplicate Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_RENAME,
+   "Rename Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_DELETE,
+   "Delete Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CONFIRM,
+   "Delete this layout file?"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CANCEL,
+   "Cancel"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_DEFAULT,
+   "Set as Gameplay Default"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_MANAGE,
+   "Manage Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_ERROR,
+   "Unable to change layout. Check the name and file permissions."
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_FILE,
+   "Start from Overlay File"
+   )
+MSG_HASH(
    MSG_OZONE_PICK_AUTO,
    "Choose a controller layout automatically."
    )

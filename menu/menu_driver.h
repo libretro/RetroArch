@@ -701,6 +701,8 @@ struct menu_state
    uint8_t overlay_clip_held;
    bool overlay_parameter_left; /* Scoped to pointer-up dispatch. */
    bool overlay_canvas_direct; /* Skip the underlying parameter list on Back. */
+   size_t overlay_template_depth;
+   unsigned overlay_canvas_qr;
    bool overlay_canvas_pending; /* Enter once, after the preset loads. */
    bool overlay_reload_pending; /* Apply the editor preset on menu exit. */
 #endif

@@ -238,7 +238,12 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       uintptr_t icon = ozone_entries_icon_get_texture(ozone, icons, id,
             label, rows->list[i].label, rows->list[i].type, false);
 #ifdef HAVE_OVERLAY
-      if (id == MSG_REMOTE_PAD_CURRENT || rows->list[i].type == FILE_TYPE_OVERLAY_BUILTIN)
+      if (id == MSG_OZONE_LAYOUT_CREATE)
+      {
+         icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ADD];
+         rgb = 0x32C99D;
+      }
+      else if (id == MSG_REMOTE_PAD_CURRENT || rows->list[i].type == FILE_TYPE_OVERLAY_BUILTIN)
       {
          static const uint32_t colors[] = {
             0x41B6FF, 0xA882FF, 0xF57B59, 0xFFAB54, 0xEC759D, 0x50CADB, 0x84CD80
@@ -660,6 +665,8 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
          group = msg_hash_to_str(MSG_OZONE_PICK_MINE);
       if (cbs && cbs->checked)
          group = msg_hash_to_str(MSG_OZONE_PICK_ACTIVE);
+      if (ozone->layout_template)
+         group = msg_hash_to_str(MSG_OZONE_LAYOUT_CHOOSE);
       ozone_home_text(ozone, dims, group, w / 2, ozone->dimensions.header_height + line,
             w * 9 / 10, ozone->theme->text_rgba, false);
    }

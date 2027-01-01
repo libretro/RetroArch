@@ -102,6 +102,25 @@ static void editor_page_swap(struct editor_page_state *state)
 static bool editor_saving, editor_reading;
 static char *editor_failed_path;
 static char editor_origin[PATH_MAX_LENGTH];
+static char editor_target[PATH_MAX_LENGTH];
+static bool editor_draft;
+
+bool overlay_editor_draft(void)
+{
+   return editor_draft;
+}
+
+bool overlay_editor_target(const char *path, bool draft)
+{
+   if (overlay_editor_busy() || overlay_editor_loading()
+         || (path && strlen(path) >= sizeof(editor_target)))
+      return false;
+   if (*editor_target || path)
+      overlay_editor_close();
+   strlcpy(editor_target, path ? path : "", sizeof(editor_target));
+   editor_draft = draft;
+   return true;
+}
 struct overlay_editor_write
 {
    config_file_t *doc;
@@ -400,7 +419,7 @@ void overlay_editor_close(void)
    {
       input_overlay_t *ol = input_driver_editor_overlay(editor_origin);
       overlay_editor_discard();
-      if (ol && ol->path && !overlay_builtin_find(editor_origin)
+      if (!*editor_target && ol && ol->path && !overlay_builtin_find(editor_origin)
             && !strcmp(editor_origin, ol->path) && !ol->editable_conf)
          ol->editable_conf = editor_doc;
       else
@@ -568,11 +587,11 @@ static void editor_queue_open(const char *path)
 
 bool overlay_editor_open(void)
 {
-   input_overlay_t *ol = editor_remote ? NULL : input_driver_editor_overlay(NULL);
+   input_overlay_t *ol = editor_remote || *editor_target ? NULL : input_driver_editor_overlay(NULL);
    const char *path;
    if (ol && (ol->flags & INPUT_OVERLAY_IS_OSK))
       ol = NULL;
-   path = ol && ol->path ? ol->path : editor_selection_path(editor_remote);
+   path = *editor_target ? editor_target : ol && ol->path ? ol->path : editor_selection_path(editor_remote);
 #ifdef HAVE_REMOTE_RETROPAD
    if (editor_remote && editor_automatic && (!path || !*path))
       path = editor_automatic->path;
@@ -600,6 +619,17 @@ bool overlay_editor_open(void)
       editor_doc = ol->editable_conf;
       ol->editable_conf = NULL;
       editor_page = (unsigned)ol->index;
+   }
+   else if (!strcmp(path, "builtin:blank"))
+   {
+      if (!(editor_doc = config_file_new_alloc()))
+         return false;
+      config_set_uint(editor_doc, "overlay_format_version", 2);
+      config_set_uint(editor_doc, "overlays", 1);
+      config_set_string(editor_doc, "overlay0_name", "landscape");
+      config_set_string(editor_doc, "overlay0_normalized", "true");
+      config_set_uint(editor_doc, "overlay0_descs", 0);
+      config_set_float(editor_doc, "overlay0_aspect_ratio", 16.0f / 9.0f);
    }
    else if (!overlay_builtin_find(path))
    {
@@ -1774,14 +1804,14 @@ static void editor_record_layout(const char *library, const char *path)
 {
    struct string_list *list;
    RFILE *out;
-   if (!*library || strpbrk(path, "\r\n") || !(list = editor_read_library(library)))
+   if (!*library || (path && strpbrk(path, "\r\n")) || !(list = editor_read_library(library)))
       return;
    if ((out = filestream_open_atomic(library)))
    {
       size_t i;
-      bool ok = filestream_printf(out, "%s\n", path) > 0;
+      bool ok = !path || filestream_printf(out, "%s\n", path) > 0;
       for (i = 0; ok && i < list->size; i++)
-         if (strcmp(path, list->elems[i].data))
+         if (!path || strcmp(path, list->elems[i].data))
             ok = filestream_printf(out, "%s\n", list->elems[i].data) > 0;
       filestream_commit_atomic(out, library, ok);
    }
@@ -4209,6 +4239,12 @@ bool overlay_editor_reset(void)
    overlay_editor_close();
    editor_doc = defaults;
    config_get_uint(editor_doc, "overlays", &editor_pages);
+   if (editor_draft)
+   {
+      strlcpy(editor_origin, editor_target, sizeof(editor_origin));
+      return true;
+   }
+   editor_target[0] = 0;
    strlcpy(editor_origin, OVERLAY_V2_BUILTIN_PATH, sizeof(editor_origin));
    editor_activate(editor_origin, editor_remote);
    return true;
@@ -4276,6 +4312,9 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
       editor_release_assets(NULL);
 #endif
       strlcpy(editor_origin, save->path, sizeof(editor_origin));
+      if (*editor_target)
+         strlcpy(editor_target, save->path, sizeof(editor_target));
+      editor_draft = false;
       if (!strcmp(editor_selection_path(save->remote), save->selection))
          editor_activate(editor_origin, save->remote);
    }
@@ -4323,6 +4362,75 @@ static bool editor_detach_includes(void)
    return true;
 }
 
+static bool editor_named_path(char *path, const char *name)
+{
+   size_t base = fill_pathname_basedir(path, path, PATH_MAX_LENGTH);
+   size_t len = strlen(name);
+   size_t i;
+   if (len >= 4 && !strcasecmp(name + len - 4, ".cfg"))
+      len -= 4;
+   /* Keep artwork references relative to the original directory.
+    * Accept a filename stem only, never a path. */
+   for (i = 0; i < len; i++)
+      if ((unsigned char)name[i] < 32 || strchr("/\\:*?\"<>|", name[i]))
+         break;
+   if (!len || i != len || name[0] == '.' || name[0] == ' '
+         || name[len - 1] == '.' || name[len - 1] == ' '
+         || base + len + 5 > PATH_MAX_LENGTH)
+   {
+      return false;
+   }
+   memcpy(path + base, name, len);
+   memcpy(path + base + len, ".cfg", 5);
+   return true;
+}
+
+bool overlay_editor_use(const char *path, bool remote)
+{
+   if (editor_reading || editor_saving || !path || !path_is_valid(path))
+      return false;
+   editor_activate(path, remote);
+   return true;
+}
+
+bool overlay_editor_manage(const char *path, const char *new_name)
+{
+   char dest[PATH_MAX_LENGTH], library[PATH_MAX_LENGTH];
+   struct string_list *layouts;
+   size_t i;
+   bool found = false;
+   if (editor_reading || editor_saving || !path || strlen(path) >= sizeof(dest)
+         || !editor_data_path(library, sizeof(library), EDITOR_LIBRARY)
+         || !(layouts = editor_read_library(library)))
+      return false;
+   for (i = 0; i < layouts->size; i++)
+      if (!strcmp(layouts->elems[i].data, path))
+         found = true;
+   string_list_free(layouts);
+   if (!found)
+      return false;
+   if (new_name)
+   {
+      strlcpy(dest, path, sizeof(dest));
+      if (!editor_named_path(dest, new_name) || path_presence(dest) != 0
+            || filestream_rename(path, dest) != 0)
+         return false;
+   }
+   else if (filestream_delete(path) != 0)
+      return false;
+   /* Rebuild after removal, before another file can reuse the old name. */
+   editor_record_layout(library, new_name ? dest : NULL);
+   if (!strcmp(editor_origin, path))
+      overlay_editor_close();
+   if (!strcmp(config_overlay_path(), path))
+      editor_activate(new_name ? dest : OVERLAY_V2_BUILTIN_PATH, false);
+#ifdef HAVE_REMOTE_RETROPAD
+   if (!strcmp(config_remote_overlay_path(), path))
+      editor_activate(new_name ? dest : "", true);
+#endif
+   return true;
+}
+
 static bool editor_queue_save(bool copy, const char *name)
 {
    struct overlay_editor_write *save;
@@ -4335,7 +4443,8 @@ static bool editor_queue_save(bool copy, const char *name)
    save->remote = editor_remote;
    if (editor_remote && !strcmp(editor_origin, config_overlay_path()))
       copy = true;
-   if ((pad = overlay_builtin_find(editor_origin)))
+   if ((pad = overlay_builtin_find(!strcmp(editor_origin, "builtin:blank")
+               ? OVERLAY_V2_BUILTIN_PATH : editor_origin)))
    {
       const char *filename = pad->filename;
       const char *dir = config_overlay_directory();
@@ -4358,25 +4467,11 @@ static bool editor_queue_save(bool copy, const char *name)
       strlcpy(save->path, editor_origin, sizeof(save->path));
    if (name && *save->path)
    {
-      size_t base = fill_pathname_basedir(save->path, save->path, sizeof(save->path));
-      size_t len = strlen(name);
-      size_t i;
-      if (len >= 4 && !strcasecmp(name + len - 4, ".cfg"))
-         len -= 4;
-      /* Keep artwork references relative to the original directory.
-       * Accept a filename stem only, never a path. */
-      for (i = 0; i < len; i++)
-         if ((unsigned char)name[i] < 32 || strchr("/\\:*?\"<>|", name[i]))
-            break;
-      if (!len || i != len || name[0] == '.' || name[0] == ' '
-            || name[len - 1] == '.' || name[len - 1] == ' '
-            || base + len + 5 > sizeof(save->path))
+      if (!editor_named_path(save->path, name))
       {
          free(save);
          return false;
       }
-      memcpy(save->path + base, name, len);
-      memcpy(save->path + base + len, ".cfg", 5);
    }
    editor_data_path(save->library, sizeof(save->library), EDITOR_LIBRARY);
    save->selection = strdup(editor_selection_path(save->remote));
@@ -4400,7 +4495,7 @@ static bool editor_queue_save(bool copy, const char *name)
 
 bool overlay_editor_save(void)
 {
-   return editor_queue_save(false, NULL);
+   return !editor_draft && editor_queue_save(false, NULL);
 }
 
 bool overlay_editor_save_copy(void)

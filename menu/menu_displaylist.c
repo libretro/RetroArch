@@ -482,7 +482,7 @@ static int overlay_editor_apply_row(unsigned row, int delta)
          ok = menu_overlay_save_as();
          break;
       case EDIT_SAVE:
-         ok = overlay_editor_save();
+         ok = overlay_editor_draft() ? menu_overlay_save_as() : overlay_editor_save();
          break;
       case EDIT_RESET:
          ok = overlay_editor_reset();
@@ -11692,8 +11692,12 @@ static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
 {
    struct string_list *layouts = overlay_editor_layouts();
    size_t i, start = list->size;
+   menu_state_get_ptr()->overlay_template_depth = 0;
+   if (!hidden)
+      menu_entries_append(list, msg_hash_to_str(MSG_OZONE_LAYOUT_CREATE), "",
+            MSG_OZONE_LAYOUT_CREATE, MENU_SETTING_ACTION, 0, 0, NULL);
    if (!layouts)
-      return 0;
+      return (unsigned)(list->size - start);
    for (i = 0; i < layouts->size; i++)
    {
       const char *path = layouts->elems[i].data;

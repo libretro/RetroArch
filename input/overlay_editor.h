@@ -50,6 +50,10 @@ bool overlay_editor_choose_shape(unsigned index, const char *name);
 void overlay_editor_remote(bool remote, const char *automatic);
 #endif
 bool overlay_editor_open(void);
+bool overlay_editor_target(const char *path, bool draft);
+bool overlay_editor_draft(void);
+bool overlay_editor_manage(const char *path, const char *new_name);
+bool overlay_editor_use(const char *path, bool remote);
 bool overlay_editor_busy(void);
 bool overlay_editor_loading(void);
 const char *overlay_editor_source(void);

@@ -870,9 +870,19 @@ int generic_action_ok_displaylist_push(
    {
 #ifdef HAVE_REMOTE_RETROPAD
       bool toolbar = string_is_equal(label, "remote_pad_toolbar");
-      overlay_editor_remote(toolbar || string_is_equal(label, "remote_pad_editor"),
+      overlay_editor_remote(toolbar || string_is_equal(label, "remote_pad_editor")
+            || string_is_equal(label, "remote_pad_editor_from"),
             toolbar ? path : NULL);
 #endif
+      menu_st->overlay_canvas_qr = 0;
+      if (string_is_equal(label, "remote_pad_editor_from") || string_is_equal(label, "overlay_editor_from"))
+      {
+         if (!overlay_editor_target(path, entry_idx != 0 && entry_idx != MSG_OVERLAY_QR_SHARE_PAGE))
+            return -1;
+         menu_st->overlay_canvas_qr = (unsigned)entry_idx;
+      }
+      else if (!overlay_editor_target(NULL, false))
+         return -1;
       menu_st->overlay_canvas_pending = action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST;
    }
 #endif
@@ -1405,7 +1415,7 @@ int generic_action_ok_displaylist_push(
             }
 #endif
             action_ok_get_file_browser_start_path(
-                  expanded,
+                  !strncmp(expanded, "builtin:", 8) ? NULL : expanded,
                   settings->paths.directory_overlay,
                   parent_dir, sizeof(parent_dir), true);
          }
@@ -3168,6 +3178,33 @@ static int generic_action_ok(const char *path,
          ret        = set_path_generic(menu_label, action_path);
          break;
       case ACTION_OK_SET_PATH_OVERLAY:
+#ifdef HAVE_OVERLAY
+         if (menu_st->overlay_template_depth)
+         {
+            menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+            size_t depth = menu_st->overlay_template_depth;
+            menu_st->overlay_template_depth = 0;
+            if (depth < stack->size)
+            {
+               const struct menu_row *picker = &stack->list[depth - 1];
+               bool remote = string_is_equal(picker->label, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT));
+               if (remote || string_is_equal(picker->path, OVERLAY_V2_PICKER_PATH))
+               {
+                  while (stack->size > depth)
+                  {
+                     size_t before = stack->size;
+                     menu_entries_pop_stack(&menu_st->selection_ptr, 0, false);
+                     if (stack->size >= before)
+                        return -1;
+                  }
+                  return generic_action_ok_displaylist_push(action_path, NULL,
+                        remote ? "remote_pad_editor_from" : "overlay_editor_from",
+                        MENU_SETTING_ACTION, menu_st->selection_ptr, MSG_OZONE_LAYOUT_COPY,
+                        ACTION_OK_DL_OVERLAY_EDITOR_LIST);
+               }
+            }
+         }
+#endif
          flush_char = MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR;
          retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
          ret        = set_path_generic(menu_label, action_path);

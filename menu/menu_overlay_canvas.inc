@@ -850,6 +850,9 @@ static void overlay_canvas_prepare(bool software)
    }
 }
 
+#ifdef HAVE_RQR
+static void overlay_canvas_qr_open(enum msg_hash_enums choice);
+#endif
 bool menu_overlay_canvas_open(unsigned *selection)
 {
    unsigned count = overlay_editor_count();
@@ -889,6 +892,15 @@ bool menu_overlay_canvas_open(unsigned *selection)
    input_overlay_editor_suspend(true);
    overlay_canvas.bank = bank;
    overlay_canvas.selection = selection;
+#ifdef HAVE_RQR
+   {
+      unsigned qr = menu_state_get_ptr()->overlay_canvas_qr;
+      menu_state_get_ptr()->overlay_canvas_qr = 0;
+      if ((qr == MSG_OVERLAY_QR_IMPORT || qr == MSG_OVERLAY_QR_SHARE_PAGE)
+            && config_get_ptr()->bools.qr_code_enable)
+         overlay_canvas_qr_open((enum msg_hash_enums)qr);
+   }
+#endif
    overlay_canvas.delete_held = true;
    overlay_canvas.test_press = false;
    overlay_canvas.dragging = false;
@@ -1425,7 +1437,7 @@ static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
    MSG_OVERLAY_EDIT_ADD_SELECTOR, MSG_OVERLAY_EDIT_ADD_DPAD,
    MSG_OVERLAY_EDIT_ADD_ARCADE_STICK, MSG_OVERLAY_EDIT_ADD_TWINS,
-   MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
+   MSG_OVERLAY_EDIT_ADD, MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
 };
 
 static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx,
@@ -2122,7 +2134,9 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
 
 static void overlay_canvas_save(bool copy)
 {
-   bool ok = !copy && overlay_editor_save();
+   bool ok;
+   copy = copy || overlay_editor_draft();
+   ok = !copy && overlay_editor_save();
    if (copy && menu_overlay_save_as())
    {
       overlay_canvas.renaming = true;
@@ -2947,8 +2961,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    if (right && touch)
       action = MENU_ACTION_CANCEL;
+   if (!n && (action == MENU_ACTION_OK || (down && !overlay_canvas.pressed
+            && !toolbar_down && x >= 0.30f && x <= 0.70f && y >= 0.42f && y <= 0.58f)))
+   {
+      overlay_canvas.touching = false;
+      tool = 5;
+   }
    if ((right && !touch) || held || action == MENU_ACTION_SEARCH ||
-         tool == 4)
+         tool == 4 || tool == 5)
    {
       float cx, cy, rw, rh;
       overlay_canvas_stop_drag();
@@ -2970,7 +2990,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->gallery = ctx->style = ctx->bindings = false;
       ctx->multi = overlay_canvas.bank->marked_count > 1;
       overlay_canvas.tap_time = 0;
-      ctx->adding = false;
+      ctx->adding = tool == 5;
       ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
       ctx->picker = MSG_UNKNOWN;
       ctx->confirm_discard = false;
@@ -3639,6 +3659,16 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    rect(ctx, dims, 0, 0, w, h, 0xff101418);
    rect(ctx, dims, view.x, view.y, view.w, view.h,
          frame->light ? 0xffe6e2d7u : 0xff191e24u);
+   if (!n && !frame->lab && !frame->context.open)
+   {
+      int width = view.w * 2 / 5;
+      int height = view.h * 4 / 25;
+      int cx = view.x + view.w / 2;
+      int cy = view.y + view.h / 2;
+      rect(ctx, dims, cx - width / 2, cy - height / 2, width, height, 0xff48dacc);
+      label(ctx, dims, cx, cy, MAX(1, MIN(height / 3, width / 12)),
+            msg_hash_to_str(MSG_OVERLAY_EDIT_ADD_CONTROL), 0xff101418);
+   }
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
    label(ctx, dims, w / 10, bar / 2, bar, "<", 0xffffffff);
    if (!frame->lab)

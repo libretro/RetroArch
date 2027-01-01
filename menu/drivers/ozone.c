@@ -1001,6 +1001,12 @@ struct ozone_handle
       const char *label;
       enum menu_action action;
    } more_items[16];
+#ifdef HAVE_OVERLAY
+   enum msg_hash_enums layout_actions[16];
+   enum msg_hash_enums layout_menu;
+   char layout_path[PATH_MAX_LENGTH];
+   bool layout_template;
+#endif
    size_t more_count;
    size_t more_selection;
    size_t more_ticker_selection;
@@ -11735,7 +11741,12 @@ static void ozone_more_speak(ozone_handle_t *ozone, bool opening)
       return;
    if (opening)
    {
-      snprintf(text, sizeof(text), "%s. %s", ozone->footer_labels.more.str, label);
+      const char *title = ozone->footer_labels.more.str;
+#ifdef HAVE_OVERLAY
+      if (ozone->layout_menu != MSG_UNKNOWN)
+         title = msg_hash_to_str(ozone->layout_menu);
+#endif
+      snprintf(text, sizeof(text), "%s. %s", title, label);
       label = text;
    }
    accessibility_speak_priority(settings->bools.accessibility_enable,
@@ -11807,9 +11818,9 @@ static void ozone_more_pointer(ozone_handle_t *ozone)
    }
 }
 
-static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
+static bool ozone_begin_more(ozone_handle_t *ozone, struct menu_state *menu_st)
 {
-   if (!ozone->footer_labels.more.show || !ozone->more_count
+   if (!ozone->more_count
          || menu_media_view(&ozone->media)->statusbars_hidden
          || menu_input_dialog_get_display_kb() || !menu_st->entries.list)
       return false;
@@ -11832,6 +11843,18 @@ static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
    ozone_more_speak(ozone, true);
    return true;
 }
+
+static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
+{
+#ifdef HAVE_OVERLAY
+   ozone->layout_menu = MSG_UNKNOWN;
+#endif
+   return ozone->footer_labels.more.show && ozone_begin_more(ozone, menu_st);
+}
+
+#ifdef HAVE_OVERLAY
+static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st);
+#endif
 
 static bool ozone_can_sort_playlist_view(const ozone_handle_t *ozone,
       const menu_rows_t *list)
@@ -11931,6 +11954,13 @@ static enum menu_action ozone_more_input(ozone_handle_t *ozone,
       case MENU_ACTION_OK:
       case MENU_ACTION_SELECT:
          ozone->more_open = false;
+#ifdef HAVE_OVERLAY
+         if (ozone->layout_menu != MSG_UNKNOWN)
+         {
+            ozone_layout_choose(ozone, menu_st);
+            return MENU_ACTION_NOOP;
+         }
+#endif
          if (ozone->more_items[ozone->more_selection].action == MENU_ACTION_NOOP)
          {
             ozone_sort_playlist_view(ozone, menu_st);
@@ -12926,6 +12956,9 @@ static enum menu_action ozone_parse_menu_entry_action(
 #endif
 #include "ozone_home.h"
 #include "ozone_netplay.h"
+#ifdef HAVE_OVERLAY
+#include "ozone_layouts.h"
+#endif
 
 /* Try local game artwork once when a playlist lookup misses. Prefer
  * ICON0 for the cover and PIC1 for a second Classic preview. */
@@ -13264,6 +13297,10 @@ static int ozone_menu_entry_action(
    if (ozone_net_root(ozone) && !ozone->more_open
          && !menu_input_dialog_get_display_kb())
    {
+#ifdef HAVE_OVERLAY
+      if (ozone_layout_input(ozone, menu_st, action))
+         return 0;
+#endif
       switch (action)
       {
          case MENU_ACTION_SCAN:
@@ -18073,6 +18110,10 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    ticker.field_width = ozone->more_width - padding * 2 - ozone->more_header_height
          - (range_width ? range_width + padding : 0);
    ticker.src_str = ozone->footer_labels.more.str;
+#ifdef HAVE_OVERLAY
+   if (ozone->layout_menu != MSG_UNKNOWN)
+      ticker.src_str = msg_hash_to_str(ozone->layout_menu);
+#endif
    ticker.dst_str = ozone->draw_entry.rich_label;
    ticker.dst_str_len = sizeof(ozone->draw_entry.rich_label);
    gfx_animation_ticker_smooth_view(&ticker, &text);
@@ -19234,6 +19275,7 @@ static void ozone_populate_entries(
       return;
 
 #ifdef HAVE_OVERLAY
+   ozone->layout_template = false;
    memset(ozone->pad_previews, 0, sizeof(ozone->pad_previews));
 #endif
    if (ozone->dropdown.depth)
