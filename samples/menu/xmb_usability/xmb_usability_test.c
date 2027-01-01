@@ -5989,6 +5989,36 @@ static void test_playlist_action(xmb_handle_t *xmb)
    menu_rows_deinitialize(&stack);
 }
 
+static void test_quick_menu_detection(menu_rows_t *stack, menu_rows_t *list,
+      menu_handle_t *driver)
+{
+   const char *saved = list->list[0].label;
+   list->list[0].label = (char*)MENU_ENUM_LABEL_RESTART_CONTENT_STR;
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, 0, 0, 0);
+   CHECK(!menu_is_running_quick_menu() && !menu_quick_stack_root(stack, driver),
+         "Back to Main leaves no Quick Menu ancestor");
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_CONTENT_SETTINGS_STR, 0, 0, 0);
+   CHECK(menu_is_running_quick_menu() && menu_quick_stack_root(stack, driver) == 2,
+         "Quick Menu with Resume hidden or moved");
+#ifdef HAVE_LIBRETRODB
+   CHECK(menu_entries_explore_is_quick_menu(), "Explore recognizes reordered Quick Menu");
+#endif
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_SAVESTATE_LIST_STR, 0, 0, 0);
+   CHECK(!menu_is_running_quick_menu() && menu_quick_stack_root(stack, driver) == 2,
+         "F1 finds the parent without treating a child as the root");
+   list->list[0].label = (char*)MENU_ENUM_LABEL_STATE_SLOT_STR;
+   CHECK(menu_is_running_quick_menu(), "State Slot retains driver Quick Menu handling");
+   menu_rows_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 0, 0);
+   list->list[0].label = (char*)MENU_ENUM_LABEL_RUN_STR;
+   CHECK(!menu_is_running_quick_menu() && !menu_quick_stack_root(stack, driver),
+         "Inactive playlist actions are separate from the running game");
+   menu_rows_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
+   list->list[0].label = (char*)saved;
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -6018,6 +6048,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   test_quick_menu_detection(&stack, &list, &driver);
    test_main_editor(xmb);
    test_playlist_action(xmb);
    xmb_test_icon_resolution();

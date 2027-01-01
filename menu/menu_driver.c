@@ -782,8 +782,7 @@ bool menu_entries_explore_is_quick_menu(void)
    const menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
    const char *label = list && list->size ? list->list[0].label : NULL;
    return label && (string_is_equal(label, MENU_ENUM_LABEL_RUN_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR));
+         || menu_is_running_quick_menu());
 }
 #endif
 
@@ -17035,17 +17034,19 @@ bool menu_quick_playlist_running(const menu_handle_t *menu)
          string_is_equal(menu->deferred_path, path_get(RARCH_PATH_CONTENT));
 }
 
+static bool menu_quick_root_label(const char *label, const menu_handle_t *menu)
+{
+   return string_is_equal(label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR) ||
+         (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR) &&
+          menu_quick_playlist_running(menu));
+}
+
 size_t menu_quick_stack_root(const menu_rows_t *stack, const menu_handle_t *menu)
 {
    size_t depth = stack ? stack->size : 0;
    for (; depth; depth--)
-   {
-      const char *label = stack->list[depth-1].label;
-      if (string_is_equal(label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR) ||
-            (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR) &&
-             menu_quick_playlist_running(menu)))
+      if (menu_quick_root_label(stack->list[depth-1].label, menu))
          return depth;
-   }
    return 0;
 }
 
@@ -22036,8 +22037,20 @@ bool menu_is_running_quick_menu(void)
    struct menu_state *menu_st = &menu_driver_state;
    const menu_rows_t *list = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
    const char *label = list && list->size ? list->list[0].label : NULL;
-   return label && (string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
-         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR));
+   const menu_rows_t *stack;
+
+   if (!label)
+      return false;
+   if (string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR))
+      return true;
+
+   /* Resume may be hidden or reordered. Only check the current page
+    * here, since children have their own driver input and thumbnails. */
+   stack = menu_st->entries.list && menu_st->entries.list->menu_stack
+         ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   return stack && stack->size && menu_quick_root_label(
+         stack->list[stack->size - 1].label, menu_st->driver_data);
 }
 
 #ifdef HAVE_RUNAHEAD
