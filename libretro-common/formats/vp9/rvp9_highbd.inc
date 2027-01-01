@@ -14,6 +14,24 @@
 #define RVP9_LF_CLAMP_MAX ((1 << (RVP9_RECON_DEPTH - 1)) - 1)
 #define RVP9_LF_PS(v)    ((RVP9_LF_F)((int)(v) - (1 << (RVP9_RECON_DEPTH - 1))))
 #define RVP9_LF_UNPS(x)  ((RVP9_PIXEL)(rvp9_signed_char_clamp(x) + (1 << (RVP9_RECON_DEPTH - 1))))
+#define rvp9_lf_absdiff RVP9_DEPTH_FN(rvp9_lf_absdiff)
+#define rvp9_lf_absdiff_n RVP9_DEPTH_FN(rvp9_lf_absdiff_n)
+#define rvp9_lf_clampv RVP9_DEPTH_FN(rvp9_lf_clampv)
+#define rvp9_lf_clampv_n RVP9_DEPTH_FN(rvp9_lf_clampv_n)
+#define rvp9_lf_transpose8x8_hbd RVP9_DEPTH_FN(rvp9_lf_transpose8x8_hbd)
+#define rvp9_lf_transpose8x8_hbd_n RVP9_DEPTH_FN(rvp9_lf_transpose8x8_hbd_n)
+#define rvp9_lpf_horizontal_16_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_horizontal_16_hbd_neon)
+#define rvp9_lpf_horizontal_16_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_horizontal_16_hbd_sse2)
+#define rvp9_lpf_horizontal_4_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_horizontal_4_hbd_neon)
+#define rvp9_lpf_horizontal_4_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_horizontal_4_hbd_sse2)
+#define rvp9_lpf_horizontal_8_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_horizontal_8_hbd_neon)
+#define rvp9_lpf_horizontal_8_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_horizontal_8_hbd_sse2)
+#define rvp9_lpf_vertical_16_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_vertical_16_hbd_neon)
+#define rvp9_lpf_vertical_16_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_vertical_16_hbd_sse2)
+#define rvp9_lpf_vertical_4_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_vertical_4_hbd_neon)
+#define rvp9_lpf_vertical_4_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_vertical_4_hbd_sse2)
+#define rvp9_lpf_vertical_8_hbd_neon RVP9_DEPTH_FN(rvp9_lpf_vertical_8_hbd_neon)
+#define rvp9_lpf_vertical_8_hbd_sse2 RVP9_DEPTH_FN(rvp9_lpf_vertical_8_hbd_sse2)
 #define rvp9_above_block_mode RVP9_DEPTH_FN(rvp9_above_block_mode)
 #define rvp9_above_pred_mask RVP9_DEPTH_FN(rvp9_above_pred_mask)
 #define rvp9_above_pred_mask_uv RVP9_DEPTH_FN(rvp9_above_pred_mask_uv)
@@ -145,6 +163,24 @@
 #define RVP9_RECON_PART 4
 #include "rvp9_recon.inc"
 #undef RVP9_RECON_PART
+#undef rvp9_lf_absdiff
+#undef rvp9_lf_absdiff_n
+#undef rvp9_lf_clampv
+#undef rvp9_lf_clampv_n
+#undef rvp9_lf_transpose8x8_hbd
+#undef rvp9_lf_transpose8x8_hbd_n
+#undef rvp9_lpf_horizontal_16_hbd_neon
+#undef rvp9_lpf_horizontal_16_hbd_sse2
+#undef rvp9_lpf_horizontal_4_hbd_neon
+#undef rvp9_lpf_horizontal_4_hbd_sse2
+#undef rvp9_lpf_horizontal_8_hbd_neon
+#undef rvp9_lpf_horizontal_8_hbd_sse2
+#undef rvp9_lpf_vertical_16_hbd_neon
+#undef rvp9_lpf_vertical_16_hbd_sse2
+#undef rvp9_lpf_vertical_4_hbd_neon
+#undef rvp9_lpf_vertical_4_hbd_sse2
+#undef rvp9_lpf_vertical_8_hbd_neon
+#undef rvp9_lpf_vertical_8_hbd_sse2
 #undef rvp9_above_block_mode
 #undef rvp9_above_pred_mask
 #undef rvp9_above_pred_mask_uv

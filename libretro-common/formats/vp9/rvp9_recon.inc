@@ -8,8 +8,7 @@
  *   3: frame decode body (rvp9_decode_frame_impl)
  *   4: loop filter kernels + convolve/inter prediction + LF frame walk
  * rvp9.c also instantiates these parts with uint16 pixels for 10/12-bit
- * reconstruction. Residuals and interpolation have SSE2/NEON kernels at
- * every depth, the loop filter at 8 and 10 bits. */
+ * reconstruction, with SSE2/NEON kernels at every depth. */
 
 #if RVP9_RECON_PART == 1
 
@@ -2166,14 +2165,14 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
 #if RVP9_RECON_HBD && defined(RVP9_SSE2)
 /* SSE2 8-wide 4-tap loop filter for the 10/12-bit horizontal edge.
  * horizontal_4 filters 8 unit-stride columns, so all 8 map to one
- * vector; the hbd LF domain (int16 offset samples, thresholds << 2,
- * clamp [-512,511]) fits int16 lanes exactly, so this is bit-identical
+ * vector; the hbd LF domain (int16 offset samples, thresholds and
+ * clamp scaled to the depth) fits int16 lanes, so this is bit-identical
  * to the scalar filter_mask + hev + filter4 path (verified offline
  * over 200k randomized edges). */
 static __m128i rvp9_lf_clampv(__m128i x)
 {
-   return _mm_min_epi16(_mm_max_epi16(x, _mm_set1_epi16(-512)),
-                        _mm_set1_epi16(511));
+   return _mm_min_epi16(_mm_max_epi16(x, _mm_set1_epi16(-RVP9_LF_T(0x80))),
+                        _mm_set1_epi16(RVP9_LF_T(0x80) - 1));
 }
 static __m128i rvp9_lf_absdiff(__m128i a, __m128i b)
 {
@@ -2191,10 +2190,10 @@ static void rvp9_lpf_horizontal_4_hbd_sse2(RVP9_PIXEL *s, int pitch,
    __m128i q1 = _mm_loadu_si128((const __m128i*)(s + 1 * pitch));
    __m128i q2 = _mm_loadu_si128((const __m128i*)(s + 2 * pitch));
    __m128i q3 = _mm_loadu_si128((const __m128i*)(s + 3 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i ps1, ps0, qs0, qs1, filter, f1, f2, outer, t;
@@ -2244,11 +2243,11 @@ static void rvp9_lpf_horizontal_8_hbd_sse2(RVP9_PIXEL *s, int pitch,
    __m128i q1 = _mm_loadu_si128((const __m128i*)(s + 1 * pitch));
    __m128i q2 = _mm_loadu_si128((const __m128i*)(s + 2 * pitch));
    __m128i q3 = _mm_loadu_si128((const __m128i*)(s + 3 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);   /* flat_mask4 thresh = 1, LF_T(1) = 4 */
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));   /* flat_mask4 thresh = 1, LF_T(1) = 4 */
    __m128i m = _mm_setzero_si128(), hev = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
    __m128i ps1, ps0, qs0, qs1, filter, f1, f2, outer, t;
@@ -2343,11 +2342,11 @@ static void rvp9_lpf_horizontal_16_hbd_sse2(RVP9_PIXEL *s, int pitch,
    __m128i q5 = _mm_loadu_si128((const __m128i*)(s + 5 * pitch));
    __m128i q6 = _mm_loadu_si128((const __m128i*)(s + 6 * pitch));
    __m128i q7 = _mm_loadu_si128((const __m128i*)(s + 7 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);   /* flat/flat2 thresh 1 -> 4 */
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));   /* flat/flat2 thresh 1 -> 4 */
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
@@ -2446,7 +2445,8 @@ static void rvp9_lpf_horizontal_16_hbd_sse2(RVP9_PIXEL *s, int pitch,
    /* filter16 15-tap, blended by flat2 into p6..q6 */
    {
       __m128i c8 = _mm_set1_epi16(8);
-#define RVP9_LF16_A4(x) _mm_srai_epi16(_mm_add_epi16((x), c8), 4)
+/* sixteen samples of 12 bits fill all 16, so the shift has no sign */
+#define RVP9_LF16_A4(x) _mm_srli_epi16(_mm_add_epi16((x), c8), 4)
 #define RVP9_MUL(v, n) _mm_mullo_epi16((v), _mm_set1_epi16(n))
       __m128i op6 = RVP9_LF16_A4(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
          _mm_add_epi16(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
@@ -2574,10 +2574,10 @@ static void rvp9_lpf_vertical_4_hbd_sse2(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i r[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i p3, p2, p1, p0, q0, q1, q2, q3, t;
@@ -2628,11 +2628,11 @@ static void rvp9_lpf_vertical_8_hbd_sse2(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i r[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));
    __m128i m = _mm_setzero_si128(), hev = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
    __m128i p3, p2, p1, p0, q0, q1, q2, q3, t;
@@ -2725,11 +2725,11 @@ static void rvp9_lpf_vertical_16_hbd_sse2(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i lo[8], hi[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
@@ -2841,7 +2841,8 @@ static void rvp9_lpf_vertical_16_hbd_sse2(RVP9_PIXEL *s, int pitch,
    /* filter16 15-tap, blended by flat2 into p6..q6 */
    {
       __m128i c8 = _mm_set1_epi16(8);
-#define RVP9_LF16_A4(x) _mm_srai_epi16(_mm_add_epi16((x), c8), 4)
+/* sixteen samples of 12 bits fill all 16, so the shift has no sign */
+#define RVP9_LF16_A4(x) _mm_srli_epi16(_mm_add_epi16((x), c8), 4)
 #define RVP9_MUL(v, n) _mm_mullo_epi16((v), _mm_set1_epi16(n))
       __m128i op6 = RVP9_LF16_A4(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
          _mm_add_epi16(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
@@ -4305,8 +4306,8 @@ static void rvp9_lf_transpose8x8_hbd_n(int16x8_t *r)
 
 static __m128i rvp9_lf_clampv_n(__m128i x)
 {
-   return _mm_min_epi16(_mm_max_epi16(x, _mm_set1_epi16(-512)),
-                        _mm_set1_epi16(511));
+   return _mm_min_epi16(_mm_max_epi16(x, _mm_set1_epi16(-RVP9_LF_T(0x80))),
+                        _mm_set1_epi16(RVP9_LF_T(0x80) - 1));
 }
 static __m128i rvp9_lf_absdiff_n(__m128i a, __m128i b)
 {
@@ -4324,10 +4325,10 @@ static void rvp9_lpf_horizontal_4_hbd_neon(RVP9_PIXEL *s, int pitch,
    __m128i q1 = _mm_loadu_si128((const __m128i*)(s + 1 * pitch));
    __m128i q2 = _mm_loadu_si128((const __m128i*)(s + 2 * pitch));
    __m128i q3 = _mm_loadu_si128((const __m128i*)(s + 3 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i ps1, ps0, qs0, qs1, filter, f1, f2, outer, t;
@@ -4377,11 +4378,11 @@ static void rvp9_lpf_horizontal_8_hbd_neon(RVP9_PIXEL *s, int pitch,
    __m128i q1 = _mm_loadu_si128((const __m128i*)(s + 1 * pitch));
    __m128i q2 = _mm_loadu_si128((const __m128i*)(s + 2 * pitch));
    __m128i q3 = _mm_loadu_si128((const __m128i*)(s + 3 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);   /* flat_mask4 thresh = 1, LF_T(1) = 4 */
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));   /* flat_mask4 thresh = 1, LF_T(1) = 4 */
    __m128i m = _mm_setzero_si128(), hev = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
    __m128i ps1, ps0, qs0, qs1, filter, f1, f2, outer, t;
@@ -4476,11 +4477,11 @@ static void rvp9_lpf_horizontal_16_hbd_neon(RVP9_PIXEL *s, int pitch,
    __m128i q5 = _mm_loadu_si128((const __m128i*)(s + 5 * pitch));
    __m128i q6 = _mm_loadu_si128((const __m128i*)(s + 6 * pitch));
    __m128i q7 = _mm_loadu_si128((const __m128i*)(s + 7 * pitch));
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);   /* flat/flat2 thresh 1 -> 4 */
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));   /* flat/flat2 thresh 1 -> 4 */
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
@@ -4579,7 +4580,8 @@ static void rvp9_lpf_horizontal_16_hbd_neon(RVP9_PIXEL *s, int pitch,
    /* filter16 15-tap, blended by flat2 into p6..q6 */
    {
       __m128i c8 = _mm_set1_epi16(8);
-#define RVP9_LF16_A4(x) _mm_srai_epi16(_mm_add_epi16((x), c8), 4)
+/* sixteen samples of 12 bits fill all 16, so the shift has no sign */
+#define RVP9_LF16_A4(x) _mm_srli_epi16(_mm_add_epi16((x), c8), 4)
 #define RVP9_MUL(v, n) _mm_mullo_epi16((v), _mm_set1_epi16(n))
       __m128i op6 = RVP9_LF16_A4(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
          _mm_add_epi16(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
@@ -4682,10 +4684,10 @@ static void rvp9_lpf_vertical_4_hbd_neon(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i r[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i p3, p2, p1, p0, q0, q1, q2, q3, t;
@@ -4736,11 +4738,11 @@ static void rvp9_lpf_vertical_8_hbd_neon(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i r[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));
    __m128i m = _mm_setzero_si128(), hev = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
    __m128i p3, p2, p1, p0, q0, q1, q2, q3, t;
@@ -4833,11 +4835,11 @@ static void rvp9_lpf_vertical_16_hbd_neon(RVP9_PIXEL *s, int pitch,
       int blimit, int limit, int thresh)
 {
    __m128i lo[8], hi[8];
-   __m128i limv = _mm_set1_epi16((short)(limit << 2));
-   __m128i blv  = _mm_set1_epi16((short)(blimit << 2));
-   __m128i thv  = _mm_set1_epi16((short)(thresh << 2));
-   __m128i off  = _mm_set1_epi16(0x200);
-   __m128i four = _mm_set1_epi16(1 << 2);
+   __m128i limv = _mm_set1_epi16((short)RVP9_LF_T(limit));
+   __m128i blv  = _mm_set1_epi16((short)RVP9_LF_T(blimit));
+   __m128i thv  = _mm_set1_epi16((short)RVP9_LF_T(thresh));
+   __m128i off  = _mm_set1_epi16(RVP9_LF_T(0x80));
+   __m128i four = _mm_set1_epi16(RVP9_LF_T(1));
    __m128i m    = _mm_setzero_si128();
    __m128i hev  = _mm_setzero_si128();
    __m128i flat = _mm_setzero_si128();
@@ -4949,7 +4951,8 @@ static void rvp9_lpf_vertical_16_hbd_neon(RVP9_PIXEL *s, int pitch,
    /* filter16 15-tap, blended by flat2 into p6..q6 */
    {
       __m128i c8 = _mm_set1_epi16(8);
-#define RVP9_LF16_A4(x) _mm_srai_epi16(_mm_add_epi16((x), c8), 4)
+/* sixteen samples of 12 bits fill all 16, so the shift has no sign */
+#define RVP9_LF16_A4(x) _mm_srli_epi16(_mm_add_epi16((x), c8), 4)
 #define RVP9_MUL(v, n) _mm_mullo_epi16((v), _mm_set1_epi16(n))
       __m128i op6 = RVP9_LF16_A4(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(
          _mm_add_epi16(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(

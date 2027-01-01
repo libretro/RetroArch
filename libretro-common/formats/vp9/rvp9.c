@@ -2109,7 +2109,7 @@ void *rvp9_retain_planes(const rvp9_dec *d, const uint8_t *y)
 /* Coefficients that 10 and 12-bit video may hold (8 + 12 bits) */
 #define RVP9_COEF_MAX     ((1 << 19) - 1)
 
-/* Vectors at every depth; RVP9_SSE2 and RVP9_NEON are 8 and 10-bit's */
+/* RVP9_TX_* names the vectors the transforms are built for */
 #if defined(RVP9_SSE2)
 #define RVP9_TX_SSE2 1
 static INLINE __m128i rvp9_tx_load4(const int32_t *p)
@@ -3553,7 +3553,7 @@ int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
 #undef RVP9_LF_UNPS
 
 /* ==================================================================== */
-/* High-bit-depth reconstruction; 12-bit has a scalar loop filter.      */
+/* High-bit-depth reconstruction                                        */
 /* ==================================================================== */
 #define RVP9_RECON_DEPTH 10
 #define RVP9_DEPTH_FN(name) name##_hbd
@@ -3561,29 +3561,11 @@ int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
 #undef RVP9_DEPTH_FN
 #undef RVP9_RECON_DEPTH
 
-/* The SIMD loop filters use the 10-bit offset domain. */
-#ifdef RVP9_SSE2
-#define RVP9_RESTORE_SSE2
-#undef RVP9_SSE2
-#endif
-#ifdef RVP9_NEON
-#define RVP9_RESTORE_NEON
-#undef RVP9_NEON
-#endif
 #define RVP9_RECON_DEPTH 12
 #define RVP9_DEPTH_FN(name) name##_12
 #include "rvp9_highbd.inc"
 #undef RVP9_DEPTH_FN
 #undef RVP9_RECON_DEPTH
-#ifdef RVP9_RESTORE_SSE2
-#define RVP9_SSE2 1
-#undef RVP9_RESTORE_SSE2
-#endif
-#ifdef RVP9_RESTORE_NEON
-#define RVP9_NEON 1
-#undef RVP9_RESTORE_NEON
-#endif
-
 /* ==================================================================== */
 /* Public teardown.                                                     */
 /* ==================================================================== */

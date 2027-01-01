@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* The VP9 decoder's transforms, residuals and interpolation against the
- * same done a sample at a time: every size and type of transform, with
- * coefficients in every corner of the block, and one or two references,
- * at 8, 10 and 12 bits. The transforms themselves are checked against
- * the cosines and sines they stand for. Blocks are allocated to the size
- * they have, so that a sanitizer sees a read or a write past one. */
+/* The VP9 decoder's transforms, residuals, interpolation and, for deep
+ * video, loop filters against the same done a sample at a time: every
+ * size and type of transform, with coefficients in every corner of the
+ * block, and one or two references, at 8, 10 and 12 bits. The transforms
+ * themselves are checked against the cosines and sines they stand for.
+ * Blocks are allocated to the size they have, so that a sanitizer sees a
+ * read or a write past one. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,21 @@
 #undef rvp9_inverse_w16
 #undef rvp9_transform_w32
 #undef rvp9_inverse_w32
+
+
+/* and the reconstruction of deep video, for its loop filters */
+#undef RVP9_SSE2
+#undef RVP9_NEON
+#define RVP9_RECON_DEPTH 10
+#define RVP9_DEPTH_FN(name) name##_plain10
+#include "../../../formats/vp9/rvp9_highbd.inc"
+#undef RVP9_DEPTH_FN
+#undef RVP9_RECON_DEPTH
+#define RVP9_RECON_DEPTH 12
+#define RVP9_DEPTH_FN(name) name##_plain12
+#include "../../../formats/vp9/rvp9_highbd.inc"
+#undef RVP9_DEPTH_FN
+#undef RVP9_RECON_DEPTH
 
 static unsigned failures;
 
@@ -302,6 +318,74 @@ KERNELS(8,  uint8_t,  rvp9_add_residual,     rvp9_inter_predict)
 KERNELS(10, uint16_t, rvp9_add_residual_hbd, rvp9_inter_predict_hbd)
 KERNELS(12, uint16_t, rvp9_add_residual_12,  rvp9_inter_predict_12)
 
+typedef void (*edge_fn)(uint16_t *s, int pitch, const uint8_t *blimit,
+      const uint8_t *limit, const uint8_t *thresh);
+
+/* An edge through the middle of 16x8 samples or 8x16, filtered by both */
+static void edges(int bd, const edge_fn *ours, const edge_fn *plain)
+{
+   int n, i;
+   for (n = 0; n < 60000; n++)
+   {
+      const int which = n % 6, down = which & 1, kind = (int)(rnd() % 5);
+      const int w = down ? 16 : 8, max = (1 << bd) - 1, s = 1 << (bd - 8);
+      const int base = (int)(rnd() & max), rise = ((int)(rnd() % 13) - 6) * s;
+      uint8_t blimit[16], limit[16], thresh[16];
+      uint16_t *got  = (uint16_t*)need(128 * sizeof(*got));
+      uint16_t *want = (uint16_t*)need(128 * sizeof(*want));
+      const int level = 1 + (int)(rnd() % 63);
+      memset(limit,  level, sizeof(limit));
+      memset(blimit, 2 * (level + 2) + level, sizeof(blimit));
+      memset(thresh, level >> 4, sizeof(thresh));
+      for (i = 0; i < 128; i++)
+      {
+         const int across = down ? i % 16 : i / 8;
+         /* flat enough for each filter, and not */
+         int v = base + (across >= 8 ? rise : 0)
+            + (int)(rnd() % (unsigned)(kind ? 1 + kind * s : 1));
+         if (kind == 4)
+            v = n % 3 ? (int)(rnd() & max)
+               : (rnd() % 16 == 0) != (across >= 8) ? max : 0;
+         want[i] = got[i] = (uint16_t)clip(v, 0, max);
+      }
+      ours[which](got + (down ? 8 : 64), w, blimit, limit, thresh);
+      plain[which](want + (down ? 8 : 64), w, blimit, limit, thresh);
+      for (i = 0; i < 128; i++)
+         if (got[i] != want[i])
+         {
+            failed("an edge", bd, which, kind, level, i, got[i], want[i]);
+            break;
+         }
+      free(want);
+      free(got);
+   }
+}
+
+static void loop_filters(void)
+{
+   static const edge_fn deep10[6] = {
+      rvp9_lpf_horizontal_4_hbd,      rvp9_lpf_vertical_4_hbd,
+      rvp9_lpf_horizontal_8_hbd,      rvp9_lpf_vertical_8_hbd,
+      rvp9_lpf_horizontal_16_hbd,     rvp9_lpf_vertical_16_hbd };
+   static const edge_fn plain10[6] = {
+      rvp9_lpf_horizontal_4_plain10,  rvp9_lpf_vertical_4_plain10,
+      rvp9_lpf_horizontal_8_plain10,  rvp9_lpf_vertical_8_plain10,
+      rvp9_lpf_horizontal_16_plain10, rvp9_lpf_vertical_16_plain10 };
+   static const edge_fn deep12[6] = {
+      rvp9_lpf_horizontal_4_12,       rvp9_lpf_vertical_4_12,
+      rvp9_lpf_horizontal_8_12,       rvp9_lpf_vertical_8_12,
+      rvp9_lpf_horizontal_16_12,      rvp9_lpf_vertical_16_12 };
+   static const edge_fn plain12[6] = {
+      rvp9_lpf_horizontal_4_plain12,  rvp9_lpf_vertical_4_plain12,
+      rvp9_lpf_horizontal_8_plain12,  rvp9_lpf_vertical_8_plain12,
+      rvp9_lpf_horizontal_16_plain12, rvp9_lpf_vertical_16_plain12 };
+   /* the rest of each is not for here */
+   (void)rvp9_decode_frame_impl_plain10;
+   (void)rvp9_decode_frame_impl_plain12;
+   edges(10, deep10, plain10);
+   edges(12, deep12, plain12);
+}
+
 int main(void)
 {
    rvp9_dec *d = (rvp9_dec*)calloc(1, sizeof(*d));
@@ -314,12 +398,13 @@ int main(void)
    kernels_8(d);
    kernels_10(d);
    kernels_12(d);
+   loop_filters();
    free(d);
    if (failures)
    {
       printf("%u failures\n", failures);
       return 1;
    }
-   printf("PASS: VP9 transforms, residuals and interpolation\n");
+   printf("PASS: VP9 transforms, residuals, interpolation and deep loop filters\n");
    return 0;
 }
