@@ -50,8 +50,8 @@ ssize_t socket_send_all_nonblocking(int fd, const void *data, size_t len,
    return sent;
 }
 
-bool socket_send_all_blocking(int fd, const void *data, size_t len,
-      bool no_signal)
+bool socket_send_all_blocking_with_timeout(int fd, const void *data, size_t len,
+      int timeout, bool no_signal)
 {
    return test_send(data, len, (size_t)-1) == (ssize_t)len;
 }
