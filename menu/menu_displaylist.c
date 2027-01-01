@@ -14672,6 +14672,10 @@ unsigned menu_displaylist_build_list(
          }
          break;
 #endif
+      case DISPLAYLIST_MANAGE_DRIVES:
+         if (!settings->bools.kiosk_mode_enable)
+            count += menu_content_drives_append(list, true);
+         break;
       case DISPLAYLIST_LOAD_CONTENT_LIST:
       case DISPLAYLIST_LOAD_CONTENT_SPECIAL:
       case DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST:
@@ -14709,7 +14713,15 @@ unsigned menu_displaylist_build_list(
                   MENU_SETTING_ACTION))
                count++;
 
-         if (!settings->bools.kiosk_mode_enable)
+         if (!settings->bools.kiosk_mode_enable &&
+               type != DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST)
+         {
+            count += menu_content_drives_append(list, false);
+            count += menu_content_bookmarks_append(list);
+            count += menu_entries_append_action(list, MSG_MANAGE_DRIVES,
+                  msg_hash_to_str(MSG_MANAGE_DRIVES), MSG_MANAGE_DRIVES);
+         }
+         else if (!settings->bools.kiosk_mode_enable)
          {
             size_t previous_size = list->size;
             if (frontend_driver_parse_drive_list(list, true) != 0)
@@ -14718,8 +14730,6 @@ unsigned menu_displaylist_build_list(
                      MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR,
                      MENU_SETTING_ACTION, 0, 0, NULL);
             count += (unsigned)(list->size - previous_size);
-            if (type != DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST)
-               count += menu_content_bookmarks_append(list);
          }
 #ifdef HAVE_SMBCLIENT
          {
@@ -22038,6 +22048,7 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_LAKKA
          case DISPLAYLIST_EJECT_DISC:
 #endif
+         case DISPLAYLIST_MANAGE_DRIVES:
          case DISPLAYLIST_LOAD_CONTENT_LIST:
          case DISPLAYLIST_LOAD_CONTENT_SPECIAL:
          case DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST:
@@ -22126,6 +22137,7 @@ static bool menu_displaylist_ctl_internal(
                   case DISPLAYLIST_MENU_BOTTOM_SETTINGS_LIST:
 #endif
                   case DISPLAYLIST_ADD_CONTENT_LIST:
+                  case DISPLAYLIST_MANAGE_DRIVES:
                   case DISPLAYLIST_LOAD_CONTENT_LIST:
                   case DISPLAYLIST_LOAD_CONTENT_SPECIAL:
                   case DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST:

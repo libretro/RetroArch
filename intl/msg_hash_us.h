@@ -33976,6 +33976,14 @@ MSG_HASH( /* An entry of Information > Input Information: the number of a connec
    "Keyboard %d: %s"
    )
 MSG_HASH(
+   MSG_MANAGE_DRIVES,
+   "Manage Drives"
+   )
+MSG_HASH(
+   MSG_MANAGE_DRIVE_HINT,
+   "OK shows or hides the drive. Start renames it. Clear the name to restore the original."
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_MENU,
    "Remote RetroPad"
    )

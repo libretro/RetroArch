@@ -11491,6 +11491,9 @@ static bool ozone_entry_is_settings(const struct menu_row_view *last_entry)
 
    switch (last_entry->enum_idx)
    {
+   case MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR:
+      /* Start renames a managed drive. */
+      return false;
    case MENU_ENUM_LABEL_CHEEVOS_MENU_ENTRY:
    case MENU_ENUM_LABEL_CHEEVOS_MENU_SUBMENU:
       /* don't display Reset to Defaults for Locked/Unlocked achievement status messages */

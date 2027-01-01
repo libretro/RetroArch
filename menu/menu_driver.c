@@ -11468,9 +11468,9 @@ static bool menu_bookmark_screen(void)
          string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR);
 }
 
-/* One UTF-8 path per line. Never probe saved paths when building the
+/* Never probe saved paths when building the
  * menu: a disconnected share must still be removable. */
-static bool menu_bookmark_read(char *file, char **data, size_t *size)
+static bool menu_content_list_read(const char *filename, char *file, char **data, size_t *size)
 {
    size_t n;
    int64_t len;
@@ -11481,7 +11481,7 @@ static bool menu_bookmark_read(char *file, char **data, size_t *size)
    if (path_is_empty(RARCH_PATH_CONFIG))
       return false;
    n = fill_pathname_basedir(file, path_get(RARCH_PATH_CONFIG), PATH_MAX_LENGTH);
-   if (n >= PATH_MAX_LENGTH || strlcpy(file + n, "retroarch-content-bookmarks.txt",
+   if (n >= PATH_MAX_LENGTH || strlcpy(file + n, filename,
             PATH_MAX_LENGTH - n) >= PATH_MAX_LENGTH - n)
       return false;
    stream = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
@@ -11517,12 +11517,214 @@ static bool menu_bookmark_equal(const char *a, const char *b)
 #endif
 }
 
+/* Collect platform rows before binding callbacks, so hidden drives never
+ * reach the menu driver. Other file browsers use their normal lists. */
+static menu_rows_t drive_scan;
+static char drive_edit_path[PATH_MAX_LENGTH];
+
+/* Records are visibility, display name and original path, tab separated.
+ * Keep records for disconnected devices when editing another drive. */
+static char *menu_drive_find(char *data, const char *path, bool *hidden,
+      char *name, size_t capacity)
+{
+   char *line = data;
+   *hidden = false;
+   name[0] = '\0';
+   while (line && *line)
+   {
+      char *end = strchr(line, '\n');
+      char *sep;
+      bool match = false;
+      if (end)
+         *end = '\0';
+      if ((*line == '0' || *line == '1') && line[1] == '\t' &&
+            (sep = strchr(line + 2, '\t')) &&
+            menu_bookmark_equal(sep + 1, path))
+      {
+         *hidden = *line == '0';
+         *sep = '\0';
+         strlcpy(name, line + 2, capacity);
+         *sep = '\t';
+         match = true;
+      }
+      if (end)
+         *end++ = '\n';
+      if (match)
+         return line;
+      line = end;
+   }
+   return NULL;
+}
+
+static void menu_drive_update(const char *path, const char *rename_to)
+{
+   char file[PATH_MAX_LENGTH], name[256];
+   char *data, *row, *grown;
+   size_t size, total;
+   bool hidden;
+   if (!path || !*path || strpbrk(path, "\t\r\n") ||
+         (rename_to && (strlen(rename_to) >= sizeof(name) ||
+          strpbrk(rename_to, "\t\r\n"))) ||
+         !menu_content_list_read("retroarch-content-drives.txt", file, &data, &size))
+      goto error;
+   row = menu_drive_find(data, path, &hidden, name, sizeof(name));
+   if (row)
+   {
+      char *end = strchr(row, '\n');
+      end = end ? end + 1 : data + size;
+      memmove(row, end, size - (end - data) + 1);
+      size -= end - row;
+   }
+   if (rename_to)
+      strlcpy(name, rename_to, sizeof(name));
+   else
+      hidden = !hidden;
+   if (hidden || *name)
+   {
+      bool newline = size && data[size-1] != '\n';
+      total = size + newline + strlen(name) + strlen(path) + 4;
+      if (total > 1024 * 1024 || !(grown = (char*)realloc(data, total + 1)))
+         goto fail;
+      data = grown;
+      if (newline)
+         data[size++] = '\n';
+      snprintf(data + size, total + 1 - size, "%d\t%s\t%s\n",
+            hidden ? 0 : 1, name, path);
+      size = total;
+   }
+   if (!filestream_write_file_atomic(file, data ? data : "", size))
+      goto fail;
+   free(data);
+   menu_driver_request_entries_refresh();
+   return;
+fail:
+   free(data);
+error:
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_SAVE);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+}
+
+static int menu_drive_toggle(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_drive_update(path, NULL);
+   return 0;
+}
+
+static void menu_drive_rename_cb(void *userdata, const char *line)
+{
+   if (line)
+      menu_drive_update(drive_edit_path, line);
+   menu_input_dialog_end();
+}
+
+static int menu_drive_rename(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   menu_input_ctx_line_t line = {0};
+   if (!list || idx >= list->size ||
+         strlcpy(drive_edit_path, list->list[idx].path,
+            sizeof(drive_edit_path)) >= sizeof(drive_edit_path))
+      return -1;
+   line.label = msg_hash_to_str(MSG_INPUT_RENAME_ENTRY);
+   line.label_setting = "no_setting";
+   line.cb = menu_drive_rename_cb;
+   line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+   line.initial_text = list->list[idx].alt ? list->list[idx].alt : "";
+   return menu_input_dialog_start(&line) ? 0 : -1;
+}
+
+static int menu_drive_hint(menu_rows_t *list, unsigned type, unsigned i,
+      const char *label, const char *path, char *s, size_t len)
+{
+   const char *hint = msg_hash_to_str(MSG_MANAGE_DRIVE_HINT);
+   if (list->list[i].alt)
+      snprintf(s, len, "%s  %s", list->list[i].path, hint);
+   else
+      strlcpy(s, hint, len);
+   return 1;
+}
+
+static size_t menu_drive_value(menu_rows_t *list, unsigned *w,
+      unsigned type, unsigned i, const char *label, char *s, size_t len,
+      const char *path, char *s2, size_t len2)
+{
+   const char *name = list->list[i].alt;
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+   *w = 19;
+   if (len2)
+      strlcpy(s2, name && *name ? name : path, len2);
+   if (len && cbs->action_ok == menu_drive_toggle)
+      return strlcpy(s, msg_hash_to_str(list->list[i].entry_idx ?
+               MENU_ENUM_LABEL_VALUE_OFF : MENU_ENUM_LABEL_VALUE_ON), len);
+   if (len)
+      *s = '\0';
+   return 0;
+}
+
+unsigned menu_content_drives_append(menu_rows_t *list, bool manage)
+{
+   char file[PATH_MAX_LENGTH], name[256];
+   char *data;
+   size_t i, size, before = list->size;
+   menu_rows_t *target;
+   menu_content_list_read("retroarch-content-drives.txt", file, &data, &size);
+   target = (manage || size) ? &drive_scan : list;
+   if (frontend_driver_parse_drive_list(target, true) != 0)
+      menu_entries_append(target, "/",
+            MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
+            MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR,
+            MENU_SETTING_ACTION, 0, 0, NULL);
+   if (target == list)
+   {
+      free(data);
+      return (unsigned)(list->size - before);
+   }
+   for (i = 0; i < drive_scan.size; i++)
+   {
+      const char *path = drive_scan.list[i].path;
+      enum msg_hash_enums id = (enum msg_hash_enums)drive_scan.list[i].entry_idx;
+      menu_file_list_cbs_t *cbs;
+      bool hidden = false;
+      name[0] = '\0';
+      if (id == MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR && path && *path)
+         menu_drive_find(data, path, &hidden, name, sizeof(name));
+      else if (manage)
+         continue;
+      if ((!manage && hidden) ||
+            !menu_entries_append(list, path, drive_scan.list[i].label, id,
+               drive_scan.list[i].type, 0, hidden, NULL))
+         continue;
+      cbs = (menu_file_list_cbs_t*)list->list[list->size-1].actiondata;
+      if (*name)
+         menu_rows_set_alt_at_offset(list, list->size-1, name);
+      if (manage || *name)
+      {
+         cbs->action_ok_full_path = true;
+         cbs->action_get_value = menu_drive_value;
+      }
+      if (manage)
+      {
+         cbs->action_ok = menu_drive_toggle;
+         cbs->action_start = menu_drive_rename;
+         cbs->action_sublabel = menu_drive_hint;
+      }
+   }
+   menu_rows_deinitialize(&drive_scan);
+   free(data);
+   return (unsigned)(list->size - before);
+}
+
 static void menu_bookmark_update(const char *folder, bool remove)
 {
    char file[PATH_MAX_LENGTH];
    char *data = NULL, *line;
    size_t size, len = strlen(folder);
-   if (!menu_bookmark_read(file, &data, &size))
+   if (!menu_content_list_read("retroarch-content-bookmarks.txt", file, &data, &size))
       goto error;
    for (line = data; line && *line; )
    {
@@ -11606,7 +11808,7 @@ unsigned menu_content_bookmarks_append(menu_rows_t *list)
    char *data, *line;
    size_t size;
    unsigned count = 0;
-   if (!menu_bookmark_read(file, &data, &size))
+   if (!menu_content_list_read("retroarch-content-bookmarks.txt", file, &data, &size))
       return 0;
    for (line = data; line && *line; )
    {
@@ -12979,6 +13181,8 @@ bool menu_entries_append(
       size_t entry_idx,
       rarch_setting_t *setting)
 {
+   if (list == &drive_scan)
+      return menu_rows_append(list, path, label, type, 0, (size_t)enum_idx);
    return menu_entries_append_internal(list, path, NULL, label, enum_idx,
          type, directory_ptr, entry_idx, setting, false, 0, 0);
 }
