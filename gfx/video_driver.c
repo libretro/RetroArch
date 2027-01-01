@@ -15742,7 +15742,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
    bool convert_deferred          = false;
    bool convert_lent              = false;
    retro_time_t new_time;
-   retro_time_t render_frame_time;
+   retro_time_t render_frame_time = 0;
    retro_perf_tick_t new_mark;
    video_frame_info_t video_info;
    size_t _len                    = 0;
