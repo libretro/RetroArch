@@ -1373,6 +1373,18 @@ bool overlay_editor_test(const char *dir)
                REQUIRE(overlay_editor_undo());
             }
          }
+         else if (!strncmp(overlay_builtin_pads[pad].path, "builtin:one-handed-", 19))
+         {
+            unsigned page;
+            REQUIRE(overlay_editor_page_count() == 8);
+            for (page = 0; page < 8; page++)
+            {
+               REQUIRE(overlay_editor_select_page(page) && overlay_editor_rotation_partner() == (page ^ 1));
+               REQUIRE(overlay_editor_count() == (page < 4 ? 25 : 29));
+               REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_BINDING,
+                           value, sizeof(value)), "overlay_next"));
+            }
+         }
          else if (!strcmp(overlay_builtin_pads[pad].path, "builtin:palm") ||
                !strcmp(overlay_builtin_pads[pad].path, "builtin:scummvm-mouse"))
          {

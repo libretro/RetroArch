@@ -602,6 +602,46 @@ static const struct pad_control pad_reveal[] = {
    { "overlay_next", "hotkey_show", 0, 0, 57, 57 }
 };
 
+/* One-handed controls use offsets from the middle of the bank and
+ * distances from the bottom. Keep save/load apart from the play area. */
+static const struct pad_control pad_hand_bar[] = {
+   { "save_state", "label_SAVE/20394aff/abdfffff/4", -340, 905, 62, 49 },
+   { "l2", "button_l2", -204, 905, 62, 49 },
+   { "l", "button_l1", -68, 905, 62, 49 },
+   { "r", "button_r1", 68, 905, 62, 49 },
+   { "r2", "button_r2", 204, 905, 62, 49 },
+   { "load_state", "label_LOAD/492826ff/ffad95ff/4", 340, 905, 62, 49 },
+   { "select", "label_SELECT", -340, 75, 62, 49 },
+   { "toggle_fast_forward", "hotkey_fast_forward", -204, 75, 54, 54 },
+   { "overlay_next", "label_NEXT/123d40ff/86fff0ff/4", -68, 75, 62, 49 },
+   { "menu_toggle", "menu_hamburger", 68, 75, 54, 54 },
+   { "toggle_slowmotion", "label_SLOW", 204, 75, 62, 49 },
+   { "start", "label_START", 340, 75, 62, 49 }
+};
+
+static const struct pad_control pad_hand[] = {
+   { "a", "button_a/123d40ff/86fff0ff/4", 247, 575, 85, 85 },
+   { "b", "button_b/492826ff/ffad95ff/4", 0, 380, 63, 63 },
+   { "x", "button_x/34314fff/d9ceffff/4", 0, 770, 63, 63 },
+   { "y", "button_y/20394aff/abdfffff/4", -247, 575, 85, 85 }
+};
+
+static const struct pad_control pad_hand_double[] = {
+   { "a|left", "label_LEFT_A/123d40ff/86fff0ff/4", -210, 649, 62, 62 },
+   { "b|left", "label_LEFT_B/492826ff/ffad95ff/4", -350, 649, 62, 62 },
+   { "x|left", "label_LEFT_X/34314fff/d9ceffff/4", -350, 501, 62, 62 },
+   { "y|left", "label_LEFT_Y/20394aff/abdfffff/4", -210, 501, 62, 62 },
+   { "a|right", "label_RIGHT_A/123d40ff/86fff0ff/4", 210, 649, 62, 62 },
+   { "b|right", "label_RIGHT_B/492826ff/ffad95ff/4", 350, 649, 62, 62 },
+   { "x|right", "label_RIGHT_X/34314fff/d9ceffff/4", 350, 501, 62, 62 },
+   { "y|right", "label_RIGHT_Y/20394aff/abdfffff/4", 210, 501, 62, 62 }
+};
+
+static const char *const pad_hand_pages[] = {
+   "landscape-dpad", "portrait-dpad", "landscape-analog", "portrait-analog",
+   "landscape-double", "portrait-double", "landscape-analog-double", "portrait-analog-double"
+};
+
 #define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, count, sticks }
@@ -680,7 +720,11 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("flip-phone", "Flip Phone", "Flip-Phone", pad_phone_center, pad_phone, 0),
    BUILTIN_PAD("palm", "Palm", "Palm", pad_reveal, pad_palm, 0),
    BUILTIN_PAD("scummvm-mouse", "ScummVM - Mouse Mode", "ScummVM-Mouse",
-         pad_reveal, pad_scummvm, 0)
+         pad_reveal, pad_scummvm, 0),
+   BUILTIN_PAD("one-handed-right", "One-Handed - Right", "One-Handed-Right",
+         pad_hand_bar, pad_hand, 2),
+   BUILTIN_PAD("one-handed-left", "One-Handed - Left", "One-Handed-Left",
+         pad_hand_bar, pad_hand, 2)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -847,7 +891,9 @@ const char *overlay_builtin_stand_in(const char *path, bool osk)
       { "gamepads/cdi_anim_portrait/cdi.cfg", "builtin:cdi" },
       { "gamepads/flip_phone/flip_phone.cfg", "builtin:flip-phone" },
       { "gamepads/flat/palm.cfg", "builtin:palm" },
-      { "gamepads/scummvm/scummvm_mousemode.cfg", "builtin:scummvm-mouse" }
+      { "gamepads/scummvm/scummvm_mousemode.cfg", "builtin:scummvm-mouse" },
+      { "gamepads/flat/one-handed-v2.cfg", "builtin:one-handed-right" },
+      { "gamepads/flat/one-handed-v2-left.cfg", "builtin:one-handed-left" }
    };
    size_t len = strlen(path), j;
    size_t end = osk ? 1 : sizeof(legacy) / sizeof(*legacy);
@@ -1121,6 +1167,24 @@ static config_file_t *overlay_builtin_keyboard_config(
    return conf;
 }
 
+static void overlay_builtin_page(config_file_t *conf, unsigned page,
+      const char *const *names, float width, float height, unsigned count)
+{
+   char key[64];
+   snprintf(key, sizeof(key), "overlay%u_name", page);
+   config_set_string(conf, key, names[page]);
+   snprintf(key, sizeof(key), "overlay%u_rotation_target", page);
+   config_set_string(conf, key, names[page ^ 1]);
+   snprintf(key, sizeof(key), "overlay%u_aspect_ratio", page);
+   config_set_float(conf, key, width / height);
+   snprintf(key, sizeof(key), "overlay%u_normalized", page);
+   config_set_string(conf, key, "true");
+   snprintf(key, sizeof(key), "overlay%u_full_screen", page);
+   config_set_string(conf, key, "true");
+   snprintf(key, sizeof(key), "overlay%u_descs", page);
+   config_set_uint(conf, key, count);
+}
+
 /* Bit zero selects orientation and bit one toggles the controls.
  * Rotation never reveals a hidden toolbar or hides a visible one. */
 static config_file_t *overlay_builtin_pointer_config(const struct overlay_builtin_pad *pad)
@@ -1143,18 +1207,7 @@ static config_file_t *overlay_builtin_pointer_config(const struct overlay_builti
       float width = portrait ? 1000 : 1778;
       float height = portrait ? 1778 : 1000;
       char key[64], value[128];
-      snprintf(key, sizeof(key), "overlay%u_name", page);
-      config_set_string(conf, key, names[page]);
-      snprintf(key, sizeof(key), "overlay%u_rotation_target", page);
-      config_set_string(conf, key, names[page ^ 1]);
-      snprintf(key, sizeof(key), "overlay%u_aspect_ratio", page);
-      config_set_float(conf, key, width / height);
-      snprintf(key, sizeof(key), "overlay%u_normalized", page);
-      config_set_string(conf, key, "true");
-      snprintf(key, sizeof(key), "overlay%u_full_screen", page);
-      config_set_string(conf, key, "true");
-      snprintf(key, sizeof(key), "overlay%u_descs", page);
-      config_set_uint(conf, key, count);
+      overlay_builtin_page(conf, page, names, width, height, count);
       for (i = 0; i < count; i++)
       {
          const struct pad_control *c = (shown ? pad->face : pad->center) + i;
@@ -1187,6 +1240,9 @@ config_file_t *overlay_builtin_load(const char *path)
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
+   bool hand_left = pad && !strcmp(pad->path, "builtin:one-handed-left");
+   bool hand = pad && pad->face == pad_hand;
+   unsigned pages = hand ? sizeof(pad_hand_pages) / sizeof(*pad_hand_pages) : 2;
    bool phone = pad && pad->face == pad_phone;
    bool panel = pad && pad->face == pad_panel;
    bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
@@ -1209,33 +1265,33 @@ config_file_t *overlay_builtin_load(const char *path)
       return overlay_builtin_pointer_config(pad);
    primary = pad->face == pad_ws ? pad_ws_x : pad_dpad;
    common = directions + pad->center_count;
-   stick_start = common + pad->face_count;
-   count = stick_start + 2 * pad->sticks;
    if (!(conf = config_file_new_alloc()))
       return NULL;
    config_set_uint(conf, "overlay_format_version", 2);
-   config_set_uint(conf, "overlays", 2);
-   for (page = 0; page < 2; page++)
+   config_set_uint(conf, "overlays", pages);
+   for (page = 0; page < pages; page++)
    {
+      static const char *const standard[] = { "landscape-gamepad", "portrait-gamepad" };
+      const char *const *names = hand ? pad_hand_pages : standard;
+      bool portrait = (page & 1) != 0;
+      bool analog = (page & 2) != 0;
+      bool doubled = (page & 4) != 0;
       unsigned i;
       char key[64], value[128];
-      float width = page ? 1000 : 1778;
-      float height = page ? 1778 : 1000;
-      float bank_scale = !page ? 1.3f : split ? 0.95f : 1.0f;
-      config_set_string(conf, page ? "overlay1_name" : "overlay0_name",
-            page ? "portrait-gamepad" : "landscape-gamepad");
-      config_set_string(conf, page ? "overlay1_rotation_target" : "overlay0_rotation_target",
-            page ? "landscape-gamepad" : "portrait-gamepad");
-      config_set_float(conf, page ? "overlay1_aspect_ratio" : "overlay0_aspect_ratio", width / height);
-      config_set_string(conf, page ? "overlay1_normalized" : "overlay0_normalized", "true");
-      config_set_string(conf, page ? "overlay1_full_screen" : "overlay0_full_screen", "true");
-      config_set_uint(conf, page ? "overlay1_descs" : "overlay0_descs", count);
+      float width = portrait ? 1000 : 1778;
+      float height = portrait ? 1778 : 1000;
+      float bank_scale = !portrait ? 1.3f : split ? 0.95f : 1.0f;
+      stick_start = common + (doubled ? sizeof(pad_hand_double) / sizeof(*pad_hand_double) : pad->face_count);
+      count = stick_start + 2 * pad->sticks;
+      overlay_builtin_page(conf, page, names, width, height, count);
       for (i = 0; i < count; i++)
       {
          const struct pad_control *c = i < directions ? primary + i :
                i < common ? pad->center + (i - directions) :
-               i < stick_start ? pad->face + (i - common) :
+               i < stick_start ? (doubled ? pad_hand_double : pad->face) + (i - common) :
                pad_sticks + (i - stick_start);
+         const char *bind = c->bind;
+         const char *art = c->shape;
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
          float size = phone || ((leverless || panel) && i >= common) ? bank_scale : 1.0f;
@@ -1245,8 +1301,36 @@ config_file_t *overlay_builtin_load(const char *path)
             half_w = 84;
          if (pad->face == pad_racing && i < directions)
             y -= 395;
-         /* Negative face-cluster offsets anchor controls to the left edge. */
-         if (phone)
+         if (hand)
+         {
+            float anchor = hand_left ? 435 : width - 435;
+            if (i < directions)
+            {
+               size = analog ? 0.60f : 0.74f;
+               x = (c->x - pad_dpad[0].x) * size - (analog ? 175 : 0);
+               y = height - (analog ? 250 : 575) + c->y * size;
+            }
+            else if (i >= stick_start)
+            {
+               bool main_stick = analog && i < stick_start + 2;
+               size = main_stick ? 1.02f : 0.84f;
+               x = main_stick ? 0 : i < stick_start + 2 ? -175 : 175;
+               y = height - (main_stick ? 575 : 250);
+            }
+            else
+            {
+               y = height - c->y;
+               if (analog && doubled && i >= common)
+               {
+                  /* Same positions as the direction chords, plain actions. */
+                  const struct pad_control *button = pad_hand + (i - common) % 4;
+                  bind = button->bind;
+                  art = button->shape;
+               }
+            }
+            x += anchor;
+         }
+         else if (phone)
          {
             x += width / 2;
             y = height - (page ? 400 : 500) + c->y * size;
@@ -1262,6 +1346,7 @@ config_file_t *overlay_builtin_load(const char *path)
                y += page ? 55 : 20;
             }
          }
+         /* Negative face-cluster offsets anchor controls to the left edge. */
          else if (i >= common)
             x = x < 0 ? -x : width - x;
          else if (i >= directions)
@@ -1280,15 +1365,20 @@ config_file_t *overlay_builtin_load(const char *path)
          }
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
-               c->bind, x / width, y / height,
+               bind, x / width, y / height,
                i < directions || secondary || (panel && i >= common + 4 && i < common + 8) ||
-               (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
+               (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (art && !strncmp(art, "label_", 6))
                   ? "rect" : "radial",
                half_w * size / width, c->h * size / height);
          config_set_string(conf, key, value);
-         if (c->shape)
+         if (hand && !strcmp(bind, "overlay_next"))
          {
-            const char *shape = c->shape;
+            snprintf(key, sizeof(key), "overlay%u_desc%u_next_target", page, i);
+            config_set_string(conf, key, names[(page + 2) % pages]);
+         }
+         if (art)
+         {
+            const char *shape = art;
             if (colored && i >= common)
             {
                static const char *const caps[] = {

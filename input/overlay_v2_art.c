@@ -169,7 +169,10 @@ static const char *const primitives[] = {
    "pad-classic", "pad-split", "pad-disc",
    "pad-fight", "pad-square", "pad-sectors",
    "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft",
-   "label_MENU", "label_START", "label_L2", "label_R2"
+   "label_MENU", "label_START", "label_L2", "label_R2",
+   "label_SAVE", "label_LOAD", "label_NEXT", "label_SLOW",
+   "label_LEFT_A", "label_LEFT_B", "label_LEFT_X", "label_LEFT_Y",
+   "label_RIGHT_A", "label_RIGHT_B", "label_RIGHT_X", "label_RIGHT_Y"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -766,6 +769,8 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
 static const char *overlay_art_key_legend(const char *text)
 {
    static const struct { const char *name, *glyph; } keys[] = {
+      { "LEFT_A", "<A" }, { "LEFT_B", "<B" }, { "LEFT_X", "<X" }, { "LEFT_Y", "<Y" },
+      { "RIGHT_A", "A>" }, { "RIGHT_B", "B>" }, { "RIGHT_X", "X>" }, { "RIGHT_Y", "Y>" },
       { "LEFT", "<" }, { "RIGHT", ">" }, { "UP", "^" }, { "DOWN", "v" },
       { "QUO", "'" }, { "COM", "," }, { "DOT", "." }, { "SL", "/" },
       { "DIV", "/" }, { "MUL", "*" }, { "SUB", "-" }, { "ADD", "+" },

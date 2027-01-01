@@ -259,6 +259,12 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
+   if (!strcmp(str, "left")) return RETRO_DEVICE_ID_JOYPAD_LEFT;
+   if (!strcmp(str, "right")) return RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   if (!strcmp(str, "save_state")) return RARCH_SAVE_STATE_KEY;
+   if (!strcmp(str, "load_state")) return RARCH_LOAD_STATE_KEY;
+   if (!strcmp(str, "toggle_fast_forward")) return RARCH_FAST_FORWARD_KEY;
+   if (!strcmp(str, "toggle_slowmotion")) return RARCH_SLOWMOTION_KEY;
    if (!strcmp(str, "hold_fast_forward"))
       return RARCH_FAST_FORWARD_HOLD_KEY;
    if (!strcmp(str, "osk_toggle"))
@@ -625,6 +631,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool hand = !strncmp(data->overlay_path, "builtin:one-handed-", 19);
       bool palm = !strcmp(data->overlay_path, "builtin:palm");
       bool pointer = palm || !strcmp(data->overlay_path, "builtin:scummvm-mouse");
       bool phone = !strcmp(data->overlay_path, "builtin:flip-phone");
@@ -640,6 +647,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
+            hand ? data->size == 8 && data->image_count == 30 :
             pointer ? data->size == 4 && data->image_count == (palm ? 13 : 5) :
             data->size == 2 && data->image_count == (phone ? 15 : panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
@@ -652,6 +660,39 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (hand)
+            {
+               const struct overlay_desc *d = ol->descs;
+               bool left = !strcmp(data->overlay_path, "builtin:one-handed-left");
+               unsigned end = i >= 4 ? 25 : 21;
+               CHECK(ol->size == end + 4 && ol->rotation_target == (i ^ 1) + 1
+                     && BIT256_GET(d[13].button_mask, RARCH_OVERLAY_NEXT)
+                     && d[13].next_index == (i + 2) % 8, "one-handed page cycle");
+               CHECK((d[7].x + d[8].x < 1.0f) == left && d[1].x < d[2].x
+                     && d[3].y < d[4].y && d[0].eightway_config,
+                     "one-handed anchor or directions");
+               CHECK(BIT256_GET(d[5].button_mask, RARCH_SAVE_STATE_KEY)
+                     && BIT256_GET(d[10].button_mask, RARCH_LOAD_STATE_KEY)
+                     && BIT256_GET(d[12].button_mask, RARCH_FAST_FORWARD_KEY)
+                     && BIT256_GET(d[15].button_mask, RARCH_SLOWMOTION_KEY),
+                     "one-handed shortcuts");
+               CHECK(d[end + 1].type == OVERLAY_TYPE_ANALOG_LEFT
+                     && d[end + 3].type == OVERLAY_TYPE_ANALOG_RIGHT
+                     && ((d[end].y < d[0].y) == ((i & 2) != 0)), "one-handed stick placement");
+               if (i >= 4)
+               {
+                  static const unsigned actions[] = { RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
+                     RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y };
+                  for (j = 0; j < 8; j++)
+                  {
+                     const struct overlay_desc *key = d + 17 + j;
+                     CHECK(BIT256_GET(key->button_mask, actions[j % 4])
+                           && !!BIT256_GET(key->button_mask, j < 4 ? RETRO_DEVICE_ID_JOYPAD_LEFT
+                              : RETRO_DEVICE_ID_JOYPAD_RIGHT) == (i < 6),
+                           "one-handed direction chord or duplicate button");
+                  }
+               }
+            }
             if (pointer)
             {
                bool shown = (i < 2) == palm;
@@ -720,6 +761,20 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;
+               if (hand && d->hitbox != OVERLAY_HITBOX_NONE)
+               {
+                  unsigned k;
+                  for (k = 0; k < j; k++)
+                  {
+                     const struct overlay_desc *other = ol->descs + k;
+                     if (other->hitbox != OVERLAY_HITBOX_NONE)
+                        CHECK(fabsf(d->x - other->x) >= d->range_x * d->reach_right
+                              + other->range_x * other->reach_right ||
+                              fabsf(d->y - other->y) >= d->range_y * d->reach_up
+                              + other->range_y * other->reach_up,
+                              "one-handed controls %u and %u overlap on page %u", j, k, i);
+                  }
+               }
                if (phone || pointer)
                {
                   unsigned k;
@@ -1704,6 +1759,12 @@ static void lane_preferred_gamepad(void)
                "builtin:palm"), "missing Palm archive");
       CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\scummvm\\scummvm_mousemode.cfg",
                   false), "builtin:scummvm-mouse"), "missing ScummVM preset");
+      CHECK(!strcmp(overlay_builtin_resolve("missing.zip#gamepads/flat/one-handed-v2.cfg", false),
+               "builtin:one-handed-right"), "missing right hand preset");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\flat\\one-handed-v2-left.cfg", false),
+               "builtin:one-handed-left"), "missing left hand preset");
+      CHECK(!overlay_builtin_stand_in("gamepads/flat/one-handed-v1.cfg", false),
+            "different v1 shortcuts must not be remapped");
       /* Resolution only probes the container. Member reads belong to the loader. */
       file = fopen(archive, "wb");
       CHECK(file != NULL, "archive fixture unavailable");
@@ -2032,7 +2093,7 @@ int main(void)
       }
    }
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30, 26, 10};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30, 26, 10, 216, 216};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
@@ -2044,7 +2105,8 @@ int main(void)
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
-         CHECK(loaded_overlays == ((!strcmp(overlay_builtin_pads[pad].path, "builtin:palm")
+         CHECK(loaded_overlays == (!strncmp(overlay_builtin_pads[pad].path, "builtin:one-handed-", 19)
+                  ? 8 : (!strcmp(overlay_builtin_pads[pad].path, "builtin:palm")
                   || !strcmp(overlay_builtin_pads[pad].path, "builtin:scummvm-mouse")) ? 4 : 2)
                && loaded_descs == expected[pad]
                && !images_loaded, "%s pages incomplete or required external images",
