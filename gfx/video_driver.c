@@ -16485,6 +16485,14 @@ status_done:
                &video_info))
       {
          consumed = !video_info.frame_not_consumed;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+         if (consumed
+#ifdef HAVE_THREADS
+               && !video_st->thread_wrapper_active
+#endif
+            )
+            win32_window_reveal();
+#endif
          if (!worker_redraw)
             video_st->main_flags |= VIDEO_FLAG_ACTIVE;
          if (repeat == true && !video_info.frame_repeat && consumed

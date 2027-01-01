@@ -1904,10 +1904,66 @@ void win32_text_entry(bool active)
       win32_ime_post(main_window.hwnd);
 }
 
+/* Let ShowWindow establish the client size and focus as usual, but
+ * keep the empty window out of the compositor until a frame is ready.
+ * The timer also lets a paused or stalled renderer show its window. */
+#define WIN32_REVEAL_TIMER_ID 0x5243
+#define WIN32_DWMWA_CLOAK     13
+typedef HRESULT (WINAPI *win32_dwm_set_attr_t)(HWND, DWORD, LPCVOID, DWORD);
+static win32_dwm_set_attr_t win32_dwm_set_attr;
+static HWND win32_cloaked_hwnd;
+
+static void win32_window_cloak(HWND hwnd)
+{
+   BOOL cloak = TRUE;
+   if (!win32_dwm_set_attr)
+   {
+      HMODULE dwm = LoadLibraryA("dwmapi.dll");
+      if (!dwm)
+         return;
+      win32_dwm_set_attr = (win32_dwm_set_attr_t)GetProcAddress(
+            dwm, "DwmSetWindowAttribute");
+      if (!win32_dwm_set_attr)
+      {
+         FreeLibrary(dwm);
+         return;
+      }
+   }
+   if (!SetTimer(hwnd, WIN32_REVEAL_TIMER_ID, 1000, NULL))
+      return;
+   if (SUCCEEDED(win32_dwm_set_attr(hwnd, WIN32_DWMWA_CLOAK,
+               &cloak, sizeof(cloak))))
+      win32_cloaked_hwnd = hwnd;
+   else
+      KillTimer(hwnd, WIN32_REVEAL_TIMER_ID);
+}
+
+void win32_window_reveal(void)
+{
+   HWND hwnd = win32_cloaked_hwnd;
+   BOOL cloak = FALSE;
+   if (hwnd && SUCCEEDED(win32_dwm_set_attr(hwnd, WIN32_DWMWA_CLOAK,
+               &cloak, sizeof(cloak))))
+   {
+      win32_cloaked_hwnd = NULL;
+      KillTimer(hwnd, WIN32_REVEAL_TIMER_ID);
+   }
+}
+
 LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
       WPARAM wparam, LPARAM lparam)
 {
    win32_foreground_message(&win32_foreground, message);
+   if (hwnd == win32_cloaked_hwnd)
+   {
+      if (message == WM_DESTROY)
+         win32_cloaked_hwnd = NULL;
+      else if (message == WM_TIMER && wparam == WIN32_REVEAL_TIMER_ID)
+      {
+         win32_window_reveal();
+         return 0;
+      }
+   }
 
    /* A window left up for a driver that did not take it, being taken
     * down: the main window's state, the input driver and the video
@@ -2451,6 +2507,9 @@ static bool win32_window_create(void *data, unsigned style,
    video_driver_display_set(0);
    video_driver_display_userdata_set((uintptr_t)&main_window);
    video_driver_window_set((uintptr_t)main_window.hwnd);
+
+   if (!fullscreen && !reused)
+      win32_window_cloak(main_window.hwnd);
 
 #ifdef HAVE_WINDOW_TRANSP
    win32_window_set_opacity(main_window.hwnd, settings->uints.video_window_opacity,

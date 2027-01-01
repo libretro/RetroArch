@@ -290,6 +290,7 @@ unsigned win32_window_client_dims(unsigned dims);
 /* A window left up that the next driver did not take goes. Called
  * once that driver is up, or has failed to come up. */
 void win32_window_release_kept(void);
+void win32_window_reveal(void);
 
 /* Called after win32_window_proc_setup() by a Direct3D driver whose
  * window may be left up for the next driver of the same tag, and taken

@@ -122,6 +122,7 @@ static void video_thread_read_vp(thread_video_t *thr,
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 /* gfx/common/win32_common.c */
 void win32_window_release_kept(void);
+void win32_window_reveal(void);
 #endif
 
 /* The reply carries one command's answer, so at most one thread may
@@ -3830,6 +3831,10 @@ static void video_thread_loop(void *data)
                /* A refused frame did not replace the drawn geometry. */
                if (!ret || video_info->frame_not_consumed)
                   thr->video_st->windows_drawn = drawn;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+               if (ret && !video_info->frame_not_consumed)
+                  win32_window_reveal();
 #endif
                ret_frame  = ret;
                render_took = CPU_FEATURES_MARK_TO_USEC(
