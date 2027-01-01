@@ -830,14 +830,29 @@ static bool gl1_raster_font_scratch(gl1_raster_t *font, size_t size)
    return true;
 }
 
-/* Converts atlas texels to LUMINANCE_ALPHA, opaque white with the
- * coverage as alpha inside the atlas and clear past it, and uploads
- * them: the whole texture, its storage made anew, when @respecify is
- * set, otherwise the atlas region @xy0..@xy1 in place. The region is
- * widened to whole groups of four texels, so each row is a multiple of
- * eight bytes and reads the same under any GL_UNPACK_ALIGNMENT, and is
- * packed tightly, which OpenGL ES 2 needs for want of
- * GL_UNPACK_ROW_LENGTH. */
+/* Desktop GL 2 supports non-power-of-two textures. With fixed-function
+ * modulation GL_ALPHA preserves the vertex RGB and scales its alpha,
+ * so the A8 atlas can be uploaded directly at its native size. */
+static INLINE bool gl1_raster_font_direct(const gl1_raster_t *font)
+{
+#ifdef VITA
+   (void)font;
+   return false;
+#else
+   return font->gl->version_major >= 2;
+#endif
+}
+
+static unsigned gl1_raster_font_tex_dims(const gl1_raster_t *font)
+{
+   if (gl1_raster_font_direct(font))
+      return VIDEO_SCALE_PACK(font->atlas->width, font->atlas->height);
+   return VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
+         next_pow2(font->atlas->height));
+}
+
+/* Upload the whole atlas on first draw or growth, otherwise just
+ * the dirty region. Older contexts and Vita use padded LUMINANCE_ALPHA. */
 static bool gl1_raster_font_upload_atlas(gl1_raster_t *font,
       unsigned xy0, unsigned xy1, bool respecify)
 {
@@ -865,6 +880,30 @@ static bool gl1_raster_font_upload_atlas(gl1_raster_t *font,
       y1 = VIDEO_SCALE_H(xy1);
       if (x1 <= x0 || y1 <= y0 || x1 > aw || y1 > ah)
          return true;
+   }
+
+#ifndef VITA
+   if (gl1_raster_font_direct(font))
+   {
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, respecify ? 0 : (GLint)aw);
+      if (respecify)
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, aw, ah, 0,
+               GL_ALPHA, GL_UNSIGNED_BYTE, font->atlas->buffer);
+      else
+      {
+         glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0,
+               GL_ALPHA, GL_UNSIGNED_BYTE,
+               font->atlas->buffer + (size_t)y0 * aw + x0);
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      }
+      return true;
+   }
+#endif
+
+   if (!respecify)
+   {
+      /* Four texels make eight bytes under any unpack alignment. */
       x0 &= ~3u;
       x1  = (x1 + 3) & ~3u;
       /* Within the texture: an atlas it has not yet followed is larger
@@ -962,8 +1001,7 @@ static void *gl1_raster_font_init(void *data,
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 
    font->atlas      = font->font_driver->get_atlas(font->font_data);
-   font->tex_dims   = VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
-         next_pow2(font->atlas->height));
+   font->tex_dims   = gl1_raster_font_tex_dims(font);
    /* The atlas may grow, up to the largest texture there is */
    {
       GLint max_tex = 0;
@@ -1165,19 +1203,19 @@ static void gl1_raster_font_setup_viewport(
 }
 
 /* Asked for before anything is laid out: the atlas may have grown,
- * and the texture coordinates are taken from the texture's size. The
- * texture takes the new size only with the scratch to fill it in hand,
- * sent by the next draw's respecify. */
+ * and the texture coordinates are taken from the texture's size.
+ * Reserve any conversion buffer before adopting the new size. */
 static void gl1_raster_font_follow_atlas(gl1_raster_t *font)
 {
    unsigned tex_dims;
    font->atlas = font->font_driver->get_atlas(font->font_data);
-   tex_dims    = VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
-         next_pow2(font->atlas->height));
-   if (     tex_dims != font->tex_dims
-         && gl1_raster_font_scratch(font, (size_t)VIDEO_SCALE_W(tex_dims)
-            * VIDEO_SCALE_H(tex_dims) * 2))
+   tex_dims    = gl1_raster_font_tex_dims(font);
+   if (tex_dims != font->tex_dims)
    {
+      if (     !gl1_raster_font_direct(font)
+            && !gl1_raster_font_scratch(font, (size_t)VIDEO_SCALE_W(tex_dims)
+                  * VIDEO_SCALE_H(tex_dims) * 2))
+         return;
       font->tex_dims  = tex_dims;
       font->respecify = true;
    }

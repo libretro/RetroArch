@@ -29,6 +29,7 @@ typedef struct {
    unsigned flags,menu_dims,menu_pitch,menu_bits,rotation;
    unsigned tex_store_dims,tex_store_fmt,menu_tex_store_dims,menu_tex_store_fmt;
    GLuint tex,menu_tex;
+   int version_major;
    struct {unsigned pos,dims;} vp;
    bool frame_menu_linear_filter;
 } gl1_t;
@@ -37,6 +38,59 @@ static bool gl1_source_10bit_native(gl1_t *gl1){(void)gl1;return false;}
 #define GET_POT(x) next_pow2(x)
 #include "memory.inc"
 #include "upload.inc"
+typedef struct {
+   gl1_t *gl;
+   struct font_atlas *atlas;
+   uint8_t *scratch;
+   size_t scratch_size;
+   unsigned tex_dims;
+} gl1_raster_t;
+#include "font.inc"
+
+static void check_font(int major)
+{
+   gl1_t gl;
+   gl1_raster_t font;
+   struct font_atlas atlas;
+   uint8_t coverage[13 * 9], result[16 * 16 * 4];
+   GLuint texture;
+   GLint row;
+   unsigned x, y;
+   memset(&font, 0, sizeof(font));
+   gl.version_major = major;
+   font.gl = &gl;
+   font.atlas = &atlas;
+   font.atlas->buffer = coverage;
+   font.atlas->width = 13;
+   font.atlas->height = 9;
+   font.tex_dims = gl1_raster_font_tex_dims(&font);
+   memset(coverage, 37, sizeof(coverage));
+   glGenTextures(1, &texture);
+   glBindTexture(GL_TEXTURE_2D, texture);
+   glPixelStorei(GL_UNPACK_ROW_LENGTH, 21);
+   assert(gl1_raster_font_upload_atlas(&font, 0, 0, true));
+   if (major >= 2)
+      assert(!font.scratch && font.tex_dims == VIDEO_SCALE_PACK(13, 9));
+   else
+      assert(font.scratch && font.tex_dims == VIDEO_SCALE_PACK(16, 16));
+   for (y = 3; y < 7; y++)
+      for (x = 3; x < 10; x++)
+         coverage[y * 13 + x] = (uint8_t)(y * 13 + x);
+   assert(gl1_raster_font_upload_atlas(&font, VIDEO_SCALE_PACK(3, 3),
+            VIDEO_SCALE_PACK(10, 7), false));
+   glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
+   assert(!row);
+   glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, result);
+   assert(glGetError() == GL_NO_ERROR);
+   for (y = 0; y < 9; y++)
+      for (x = 0; x < 13; x++)
+         assert(result[(y * VIDEO_SCALE_W(font.tex_dims) + x) * 4 + 3]
+               == coverage[y * 13 + x]);
+   glDeleteTextures(1, &texture);
+   free(font.scratch);
+   printf("PASS GL1 font atlas and unaligned update (GL %d path)\n", major);
+}
+
 static void draw(gl1_t *gl1)
 {
    const void *frame_to_copy=NULL;
@@ -85,6 +139,9 @@ int main(void)
    assert(eglMakeCurrent(display,surface,surface,context));
 #endif
    printf("GL1 menu GPU: %s\n",glGetString(GL_RENDERER));
+   check_font(1);
+   if (atoi((const char*)glGetString(GL_VERSION)) >= 2)
+      check_font(2);
    for(mode=0;mode<3;mode++)
    {
       memset(&gl,0,sizeof(gl));gl.vp.dims=VIDEO_SCALE_PACK(8,8);
