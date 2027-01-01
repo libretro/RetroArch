@@ -2747,6 +2747,7 @@ static void vulkan_wait_own_submissions(vk_t *vk)
  * textures alive until the batch finishes or aborts. */
 struct vk_mask_batch
 {
+   struct vk_buffer_range *upload;
    VkDeviceMemory memory;
    VkDeviceSize stride;
    unsigned *refs;
@@ -3245,7 +3246,12 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
 
                /* Small packed images share coherent transfer storage until
                 * this batch retires. Larger uploads keep their own buffer. */
-               if (     vk->upload_batch
+               if (batch && batch->upload)
+               {
+                  staging = vk->upload_batch->cmd;
+                  range   = *batch->upload;
+               }
+               else if (vk->upload_batch
                      && (format == VK_FORMAT_B8G8R8A8_UNORM
                         || (format == VK_FORMAT_R8_UNORM && !(width & 3)))
                      && width <= 256 && height <= 256
@@ -25313,6 +25319,7 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
    };
    vk_t *vk = (vk_t*)data;
    struct vk_mask_batch batch = {0};
+   struct vk_buffer_range range;
    uint8_t *coverage;
    unsigned i, size;
    bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR
@@ -25325,9 +25332,21 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
       vk->mask_supported = vulkan_mask_supported(vk->mask_gpu);
    }
    if (!vk->mask_supported || (images[0].width & 3)
-         || !(coverage = gfx_menu_mask_pack(images, count)))
+         || !(size = gfx_menu_mask_size(images, count)))
       return false;
-   size = images[0].width;
+
+   /* Pack directly into coherent storage owned by the open batch.
+    * Four-pixel widths keep each R8 slice aligned for buffer copies. */
+   if (vk->upload_batch && vulkan_buffer_chain_alloc(vk->context,
+            &vk->upload_batch->uploads, count * size * size, &range))
+   {
+      coverage = (uint8_t*)range.data;
+      if (!gfx_menu_mask_write(images, count, size, coverage, size))
+         return false;
+      batch.upload = &range;
+   }
+   else if (!(coverage = gfx_menu_mask_pack(images, count)))
+      return false;
    batch.count = count;
    for (i = 0; i < count; i++)
    {
@@ -25341,11 +25360,14 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
          free(texture);
          break;
       }
+      if (batch.upload)
+         range.offset += size * size;
       vulkan_set_texture_filter(texture, filter);
       ids[i] = (uintptr_t)texture;
       vulkan_media_texture_changed(vk, ids[i], true);
    }
-   free(coverage);
+   if (!batch.upload)
+      free(coverage);
    if (i == count)
       return true;
    /* Earlier copies are already recorded. Retire them with the same

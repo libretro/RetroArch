@@ -1131,6 +1131,12 @@ int main(void)
       CHECK(coverage && coverage[0] == 0 && coverage[1] == 127
             && pixels[1] == 0x7fffffffu, "pack white coverage in slot order");
       free(coverage);
+      {
+         uint8_t padded[4] = {1, 2, 3, 4};
+         CHECK(gfx_menu_mask_write(imgs, 2, 1, padded, 2)
+               && !padded[0] && padded[1] == 2 && padded[2] == 127
+               && padded[3] == 4, "preserve upload pitch padding");
+      }
       pixels[0] = 0;
       coverage = gfx_menu_mask_pack(imgs, 2);
       CHECK(!coverage, "transparent RGB matters when filtering a mask");

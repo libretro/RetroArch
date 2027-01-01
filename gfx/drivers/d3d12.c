@@ -18457,7 +18457,6 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    d3d12_texture_t *first;
    d3d12_mask_batch_t batch = {0};
    D3D12_RANGE read_range = {0, 0};
-   uint8_t *coverage = NULL;
    uint8_t *dst = NULL;
    unsigned i, size, pitch;
    bool linear = filter == TEXTURE_FILTER_LINEAR || filter == TEXTURE_FILTER_MIPMAP_LINEAR;
@@ -18465,14 +18464,8 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    if (!video || !video->device || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST)
          || !images || !count || (images[0].width & 1))
       return false;
-   if (mip)
-   {
-      if (!gfx_menu_mask_size(images, count))
-         return false;
-   }
-   else if (!(coverage = gfx_menu_mask_pack(images, count)))
+   if (!(size = gfx_menu_mask_size(images, count)))
       return false;
-   size = images[0].width;
    batch.count = count;
 
    memset(ids, 0, count * sizeof(*ids));
@@ -18507,6 +18500,11 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    /* Even height and the 256-byte pitch give each copy a 512-byte
     * aligned offset. */
    pitch = first->layout.Footprint.RowPitch;
+   if (!mip && !gfx_menu_mask_write(images, count, size, dst, pitch))
+   {
+      first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
+      goto fail;
+   }
    for (i = 0; i < count; i++)
    {
       d3d12_texture_t *t = (d3d12_texture_t*)ids[i];
@@ -18521,20 +18519,13 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
          t->row_size_in_bytes = first->row_size_in_bytes;
          t->total_bytes = first->total_bytes;
       }
-      if (coverage)
-      {
-         unsigned y;
-         for (y = 0; y < size; y++)
-            memcpy(base + y * pitch, coverage + (i * size + y) * size, size);
-      }
-      else
+      if (mip)
          dxgi_copy(size, size, DXGI_FORMAT_B8G8R8A8_UNORM, size * 4,
                images[i].pixels, t->desc.Format, pitch, base);
       t->dirty = true;
    }
    first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
    Release(batch.heap);
-   free(coverage);
    return true;
 
 fail:
@@ -18546,7 +18537,6 @@ fail:
          d3d12_release_texture(NULL, (d3d12_texture_t*)ids[i]);
          free((void*)ids[i]);
       }
-   free(coverage);
    return false;
 }
 

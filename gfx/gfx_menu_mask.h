@@ -2,6 +2,7 @@
 #define GFX_MENU_MASK_H
 
 #include <stdlib.h>
+#include <retro_inline.h>
 #include <formats/image.h>
 
 /* Immutable menu sprites only. A single channel can reproduce white
@@ -25,32 +26,44 @@ static unsigned gfx_menu_mask_size(const struct texture_image *images,
    return size;
 }
 
-static uint8_t *gfx_menu_mask_pack(const struct texture_image *images,
-      unsigned count)
+/* Size is validated by gfx_menu_mask_size(). Only commit the upload
+ * if every slot is white. Pitch may include GPU row padding. */
+static bool gfx_menu_mask_write(const struct texture_image *images,
+      unsigned count, unsigned size, uint8_t *coverage, unsigned pitch)
 {
-   unsigned i, j, pixels, size;
-   uint8_t *coverage;
-   if (!(size = gfx_menu_mask_size(images, count)))
-      return NULL;
-   pixels = size * size;
-   coverage = (uint8_t*)malloc(count * pixels);
-   if (!coverage)
-      return NULL;
+   unsigned i, y, j;
+   unsigned rows = pitch == size ? 1 : size;
+   unsigned span = pitch == size ? size * size : size;
    for (i = 0; i < count; i++)
    {
       uint32_t white = 0xffffff;
       const uint32_t *src = images[i].pixels;
-      uint8_t *dst = coverage + i * pixels;
-      for (j = 0; j < pixels; j++)
+      for (y = 0; y < rows; y++, src += span)
       {
-         white &= src[j];
-         dst[j] = (uint8_t)(src[j] >> 24);
+         uint8_t *dst = coverage + (i * size + y) * pitch;
+         for (j = 0; j < span; j++)
+         {
+            white &= src[j];
+            dst[j] = (uint8_t)(src[j] >> 24);
+         }
       }
       if (white != 0xffffff)
-      {
-         free(coverage);
-         return NULL;
-      }
+         return false;
+   }
+   return true;
+}
+
+static INLINE uint8_t *gfx_menu_mask_pack(const struct texture_image *images,
+      unsigned count)
+{
+   unsigned size = gfx_menu_mask_size(images, count);
+   uint8_t *coverage;
+   if (!size || !(coverage = (uint8_t*)malloc(count * size * size)))
+      return NULL;
+   if (!gfx_menu_mask_write(images, count, size, coverage, size))
+   {
+      free(coverage);
+      return NULL;
    }
    return coverage;
 }
