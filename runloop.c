@@ -13627,7 +13627,8 @@ __attribute__((noinline))
 __declspec(noinline)
 #endif
 static void runloop_path_console_saves(const char *save_root,
-      bool root_is_content, bool sort_by_content, bool sort_by_core)
+      bool root_is_content, const char *content_subdir,
+      bool sort_by_content, bool sort_by_core)
 {
    unsigned k;
    runloop_state_t *runloop_st = &runloop_state;
@@ -13654,6 +13655,8 @@ static void runloop_path_console_saves(const char *save_root,
                sizeof(tmp->out.savefile), rom);
          fill_pathname_basedir(tmp->content_root, tmp->out.savefile,
                sizeof(tmp->content_root));
+         path_append_subdir(tmp->content_root,
+               sizeof(tmp->content_root), content_subdir);
          root = tmp->content_root;
       }
       if (tmp && runloop_path_console_save(k, rom, root, sort_by_content,
@@ -13695,7 +13698,12 @@ void runloop_savestate_name_for_content(settings_t *settings,
 
    if (     !dir_savestate || !*dir_savestate
          || settings->bools.savestates_in_content_dir)
+   {
       fill_pathname_basedir(dir, basename, sizeof(dir));
+      /* as for a sorted one, a missing folder holds no states */
+      sorted = path_append_subdir(dir, sizeof(dir),
+            settings->arrays.savestate_content_subdir);
+   }
    else
       strlcpy(dir, dir_savestate, sizeof(dir));
 
@@ -13749,6 +13757,36 @@ void runloop_savestate_name_for_content(settings_t *settings,
       fill_pathname(s, basename, FILE_PATH_STATE_EXTENSION, len);
 }
 
+/* @s: the running content's folder, or @subdir in it, made if a core is
+ * to use it. A subdirectory that cannot be had leaves the folder itself. */
+static void runloop_path_content_dir(char *s, size_t len, const char *subdir)
+{
+   size_t _len;
+   runloop_state_t *runloop_st = &runloop_state;
+   const char *library_name    = runloop_st->system.info.library_name;
+
+   _len = fill_pathname_basedir(s,
+         runloop_st->runtime_content_path_basename, len);
+
+   if (!*s || !*subdir)
+      return;
+   if (!path_append_subdir(s, len, subdir))
+      RARCH_LOG("[Override] Not a subdirectory of the content directory,"
+            " ignored: \"%s\".\n", subdir);
+   else if (library_name && *library_name
+#ifdef HAVE_MENU
+         && !string_is_equal(library_name,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
+#endif
+         && !path_is_directory(s)
+         && !path_mkdir(s))
+   {
+      RARCH_LOG("[Override] Cannot create \"%s\", using the content"
+            " directory.\n", s);
+      s[_len] = '\0';
+   }
+}
+
 void runloop_path_set_redirect(settings_t *settings,
       const char *old_savefile_dir,
       const char *old_savestate_dir)
@@ -13786,10 +13824,9 @@ void runloop_path_set_redirect(settings_t *settings,
    if (     !*intermediate_savefile_dir
          || savefiles_in_content_dir)
    {
-      fill_pathname_basedir(
-            intermediate_savefile_dir,
-            runloop_st->runtime_content_path_basename,
-            sizeof(intermediate_savefile_dir));
+      runloop_path_content_dir(intermediate_savefile_dir,
+            sizeof(intermediate_savefile_dir),
+            settings->arrays.savefile_content_subdir);
 
       if (!*intermediate_savefile_dir)
          RARCH_LOG("[Override] Cannot resolve save file path.\n");
@@ -13799,9 +13836,9 @@ void runloop_path_set_redirect(settings_t *settings,
    if (     !*intermediate_savestate_dir
          || savestates_in_content_dir)
    {
-      fill_pathname_basedir(intermediate_savestate_dir,
-            runloop_st->runtime_content_path_basename,
-            sizeof(intermediate_savestate_dir));
+      runloop_path_content_dir(intermediate_savestate_dir,
+            sizeof(intermediate_savestate_dir),
+            settings->arrays.savestate_content_subdir);
 
       if (!*intermediate_savestate_dir)
          RARCH_LOG("[Override] Cannot resolve save state file path.\n");
@@ -13966,6 +14003,7 @@ void runloop_path_set_redirect(settings_t *settings,
       if (core_session_pending() >= 2)
          runloop_path_console_saves(intermediate_savefile_dir,
                !*old_savefile_dir || savefiles_in_content_dir,
+               settings->arrays.savefile_content_subdir,
                sort_savefiles_by_content, sort_savefiles);
 #endif
    }

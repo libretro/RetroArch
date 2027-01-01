@@ -537,6 +537,17 @@ size_t fill_pathname_join(char *s, const char *dir,
       const char *path, size_t len);
 
 /**
+ * path_append_subdir:
+ * @s                  : directory, extended in place
+ * @len                : size of @s
+ * @subdir             : relative path of a directory inside it
+ *
+ * Returns: false, with @s as it was, if either is empty, or @subdir is
+ * absolute, has a ".." part, or does not fit.
+ **/
+bool path_append_subdir(char *s, size_t len, const char *subdir);
+
+/**
  * fill_pathname_join_special:
  * @s                  : output path
  * @dir                : directory

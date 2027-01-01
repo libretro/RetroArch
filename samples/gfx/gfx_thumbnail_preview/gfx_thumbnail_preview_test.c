@@ -503,6 +503,7 @@ extern int stub_playlist_entry_set(const char *savestate_dir,
       const char *entry_path);
 extern void stub_dir_savestate_set(const char *d);
 extern void layout_savestate_options(bool block, bool by_folder, bool by_core);
+extern void layout_savestate_subdir(const char *subdir);
 static void lane_savestate_thumbnail_path(void)
 {
    int  i;
@@ -585,6 +586,26 @@ static void lane_savestate_thumbnail_path(void)
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
    check("savestate path", "blocked extraction beside the archive",
          ok && !strcmp(path, "/roms/System/Game.v2.state4.png"));
+   layout_savestate_subdir("my/states");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
+   check("savestate path", "in the content folder's subdirectory",
+         ok && !strcmp(path, "/roms/System/my/states/Game.v2.state4.png"));
+   layout_savestate_options(true, true, true);
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
+   check("savestate path", "sorted inside the content subdirectory",
+         ok && !strcmp(path,
+            "/roms/System/my/states/System/TestCore/Game.v2.state4.png"));
+   layout_savestate_options(true, false, false);
+   layout_savestate_subdir("../states");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
+   check("savestate path", "a subdirectory that climbs out is ignored",
+         ok && !strcmp(path, "/roms/System/Game.v2.state4.png"));
+   layout_savestate_subdir("states");
+   stub_dir_savestate_set(".");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 4);
+   check("savestate path", "a configured folder takes no content subdirectory",
+         ok && !strcmp(path, "./Game.v2.state4.png"));
+   layout_savestate_subdir("");
    stub_dir_savestate_set(".");
    ok = stub_playlist_entry_set(".", "/roms/System/Game.zip#Disc.bin");
    layout_savestate_options(false, true, false);

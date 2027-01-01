@@ -6035,6 +6035,7 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
    need_dir = capacity < PATH_MAX_LENGTH
          && (expand || capacity < 3 || path_len >= capacity
             || strlen(configured) >= capacity
+            || *settings->arrays.savestate_content_subdir
             || settings->bools.sort_savestates_enable
             || settings->bools.sort_savestates_by_content_enable);
    if (expand || need_dir)
@@ -6071,7 +6072,11 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
 
    /* Use the configured folder, not the last content's redirection. */
    if (settings->bools.savestates_in_content_dir || !*configured)
+   {
       gfx_savestate_content_dir(dir, capacity, path, member, base);
+      path_append_subdir(dir, capacity,
+            settings->arrays.savestate_content_subdir);
+   }
    else
       strlcpy(dir, configured, capacity);
 

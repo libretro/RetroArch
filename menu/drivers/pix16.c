@@ -14760,6 +14760,8 @@ static int pix16_find_last_state(const char *content, const char *core_path)
    if (string_is_empty(base_dir))
    {
       fill_pathname_basedir(dir + PATH_MAX_LENGTH, content, PATH_MAX_LENGTH);
+      path_append_subdir(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH,
+            settings->arrays.savestate_content_subdir);
       base_dir = dir + PATH_MAX_LENGTH;
    }
    fill_pathname_parent_dir_name(content_dir_name, content,
