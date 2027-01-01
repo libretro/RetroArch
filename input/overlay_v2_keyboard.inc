@@ -52,6 +52,9 @@ static const struct
    const char *path;
 } keyboard_icons[] = {
    { "PAUSE", "505A 909A" },
+   { "RSHFT", "0A0040q6062q654505 356A B9B1 85B1E5" },
+   { "KDIV", "25C5 7171 7979" }, { "KMUL", "31B9 B139" },
+   { "KSUB", "25C5" }, { "KADD", "25C5 707A" },
    { "LEFT",  "D515 511559" }, { "RIGHT", "15D5 91D599" },
    { "UP",    "7971 3571B5" }, { "DOWN",  "7179 3579B5" },
    { "BS",    "0550D0E1E9DA5A05 63A7 A367" },
@@ -206,12 +209,15 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
    const char *glyphs[5];
    unsigned row, col, span, n, i;
    uint32_t base, ink;
-   bool light, enter;
+   bool light, enter, keypad_five;
    float unit, radius, length, left, stretch;
    if (*name < '1' || *name > '3' || name[1] != '/')
       return false;
    span = *name - '0';
    name += 2;
+   keypad_five = !strcmp(name, "pad/5");
+   if (keypad_five)
+      name += 4;
    if (!strncmp(name, "shift/", 6))
    {
       name += 6;
@@ -283,6 +289,14 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
          || !strcmp(name, "DOT") || !strcmp(name, "QUO") || !strcmp(name, "SL");
    base = light ? 0xeeeae0 : enter ? 0x087977 : !strcmp(name, "ESC") ? 0xc54330
          : !strcmp(name, "FN") || !strcmp(name, "ABC") ? 0x225d72 : 0x344256;
+   /* Group the function strip in fours and separate keypad operations
+    * from the punctuation keys that send different key codes. */
+   if (n == 2 && *name == 'F' && name[1] >= '5' && name[1] <= '8')
+      base = 0x455b76;
+   else if (icon && *name == 'K')
+      base = 0x235970;
+   else if (!strcmp(name, "NUM"))
+      base = 0x745a37;
    ink = keyboard_rgb(light ? 0x172333 : 0xffffff, image->supports_rgba);
    base = keyboard_rgb(base, image->supports_rgba);
    /* Broad concave face over a recessed skirt. Measure the two side
@@ -310,7 +324,7 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
          uint32_t skirt = overlay_art_tint(base, 0,
                (unsigned)(256*overlay_cap_unit(shade)));
          uint32_t rgb = overlay_art_tint(skirt, cap, (unsigned)(top*256));
-         if (n == 1 && (*name == 'F' || *name == 'J'))
+         if (keypad_five || (n == 1 && (*name == 'F' || *name == 'J')))
          {
             float mark = overlay_cap_box(fabsf(x)-0.115f, fabsf(y-0.266f)-0.016f, 0.016f);
             rgb = overlay_art_tint(rgb, y < 0.266f ? 0xffffff : ink,

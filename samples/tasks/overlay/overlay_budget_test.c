@@ -280,7 +280,14 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
-   static const struct { const char *name; unsigned key; } punctuation[] = {
+   static const struct { const char *name; unsigned key; } key_names[] = {
+      { "up", RETROK_UP }, { "down", RETROK_DOWN },
+      { "left", RETROK_LEFT }, { "right", RETROK_RIGHT },
+      { "home", RETROK_HOME }, { "end", RETROK_END },
+      { "pageup", RETROK_PAGEUP }, { "pagedown", RETROK_PAGEDOWN },
+      { "numlock", RETROK_NUMLOCK }, { "kp_enter", RETROK_KP_ENTER },
+      { "divide", RETROK_KP_DIVIDE }, { "multiply", RETROK_KP_MULTIPLY },
+      { "subtract", RETROK_KP_MINUS }, { "add", RETROK_KP_PLUS },
       { "period", RETROK_PERIOD }, { "comma", RETROK_COMMA },
       { "slash", RETROK_SLASH }, { "quote", RETROK_QUOTE },
       { "minus", RETROK_MINUS }, { "equals", RETROK_EQUALS },
@@ -289,9 +296,9 @@ unsigned input_config_translate_str_to_rk(const char *str, size_t len)
       { "backslash", RETROK_BACKSLASH }
    };
    unsigned i;
-   for (i = 0; i < ARRAY_SIZE(punctuation); i++)
-      if (len == strlen(punctuation[i].name) && !strncmp(str, punctuation[i].name, len))
-         return punctuation[i].key;
+   for (i = 0; i < ARRAY_SIZE(key_names); i++)
+      if (len == strlen(key_names[i].name) && !strncmp(str, key_names[i].name, len))
+         return key_names[i].key;
    if (len == 1 && *str >= 'a' && *str <= 'z')
       return RETROK_a + *str - 'a';
    if (len == 4 && !strncmp(str, "num", 3) && str[3] >= '0' && str[3] <= '9')
@@ -509,7 +516,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {1024, 768}, {1920, 1080}, {3440, 1440}, {5120, 1440}
       };
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
-            && data->image_count == (paired ? 104 : 102), "missing keyboard pages or caps");
+            && data->image_count == (paired ? 105 : 104), "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
       {
          struct overlay *ol = data->overlays + i;
@@ -522,6 +529,25 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                && BIT256_GET(d[49].button_mask, RARCH_OVERLAY_NEXT)
                && d[49].next_index == 1 - i && BIT256_GET(d[55 + i].button_mask, RARCH_OSK),
                "keyboard controls missing");
+         if (i && ol->size == 57)
+         {
+            CHECK(d[42].retro_key_idx == RETROK_UP && d[51].retro_key_idx == RETROK_DOWN
+                  && d[50].retro_key_idx == RETROK_LEFT && d[52].retro_key_idx == RETROK_RIGHT
+                  && d[42].x == d[51].x && d[42].y < d[51].y,
+                  "inverted T arrow cluster");
+            CHECK(d[21].retro_key_idx == RETROK_HOME && d[31].retro_key_idx == RETROK_END
+                  && d[22].retro_key_idx == RETROK_PAGEUP && d[32].retro_key_idx == RETROK_PAGEDOWN
+                  && d[21].x == d[31].x && d[22].x == d[32].x,
+                  "paired navigation columns");
+            CHECK(d[24].retro_key_idx == RETROK_NUMLOCK && d[25].retro_key_idx == RETROK_KP7
+                  && d[36].retro_key_idx == RETROK_KP5 && d[47].retro_key_idx == RETROK_KP3
+                  && d[54].retro_key_idx == RETROK_KP0 && d[48].retro_key_idx == RETROK_KP_ENTER
+                  && d[54].range_x > 1.99f*d[36].range_x && d[48].range_x == d[54].range_x,
+                  "number pad and double-width zero and Enter");
+            CHECK(d[28].retro_key_idx == RETROK_KP_DIVIDE && d[29].retro_key_idx == RETROK_KP_MULTIPLY
+                  && d[38].retro_key_idx == RETROK_KP_MINUS && d[39].retro_key_idx == RETROK_KP_PLUS,
+                  "keypad operators retain their own bindings");
+         }
          for (j = 0; j < ol->size; j++)
          {
             unsigned k;
@@ -546,6 +572,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && fabsf((key->range_mod - 1.0f) * key->range_x
                      * (10 + keyboard->gap) - 0.12f) < 0.0001f,
                   "held key lacks exclusive drift margin");
+            if (keyboard->gap)
+               CHECK(key->x + key->range_x <= 5.0f / (10 + keyboard->gap) + 0.00001f
+                     || key->x - key->range_x >= (5.0f + keyboard->gap) / (10 + keyboard->gap) - 0.00001f,
+                     "touch target crosses the split keyboard gap");
             CHECK(key->hitbox == OVERLAY_HITBOX_RECT && key->x >= key->range_x - 0.00001f
                   && key->x + key->range_x <= 1.00001f && key->y >= key->range_y - 0.00001f
                   && key->y + key->range_y <= 1.00001f, "key outside keyboard");
