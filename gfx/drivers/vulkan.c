@@ -9275,11 +9275,12 @@ static void vulkan_quick_preview(vk_t *vk, bool enabled)
    if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
       enabled = false;
 #endif
-   if (!menu_quick_slang_preview_changed(&vk->preview_path, enabled))
+   if (!menu_quick_shader_preview_changed(&vk->preview_path,
+            enabled ? "slangp" : NULL))
       return;
    vulkan_chain_let_go(vk, vk->preview_chain);
    vk->preview_chain = NULL;
-   if (!vk->preview_path)
+   if (!vk->preview_path || video_shader_preview_start(vk->preview_path))
       return;
 
    vulkan_filter_chain_info_init(vk, &info);
@@ -12269,8 +12270,8 @@ static bool vulkan_shader_load_step(void *data,
       goto cleanup;
    }
 
-   if (     vulkan_deferred_want_media(vk, deferred, ds)
-         || vulkan_deferred_want_views(vk, deferred, ds)
+   if (     (!deferred->preview && (vulkan_deferred_want_media(vk, deferred, ds)
+               || vulkan_deferred_want_views(vk, deferred, ds)))
          || vulkan_deferred_warm(vk, deferred, ds))
       return true;
    /* those that failed are made again below, and say why */
@@ -12282,6 +12283,20 @@ static bool vulkan_shader_load_step(void *data,
 
    if (vulkan_filter_chain_finalize(ds->new_chain))
    {
+#ifdef HAVE_MENU
+      if (deferred->preview)
+      {
+         if (string_is_equal(vk->preview_path, deferred->preset_path))
+         {
+            vk->preview_chain = ds->new_chain;
+            menu_quick_shader_preview_set_active(true);
+         }
+         else
+            vulkan_filter_chain_free(ds->new_chain);
+         deferred->state = SHADER_LOAD_DONE;
+         goto cleanup;
+      }
+#endif
       vulkan_chain_let_go(vk, ds->old_chain);
 
       vk->filter_chain = ds->new_chain;

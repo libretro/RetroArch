@@ -2596,7 +2596,7 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data)
          && d->state != SHADER_LOAD_COMPILING)
       return false;
    /* the preset itself is up */
-   if (d->views && !d->next)
+   if ((d->views || d->preview) && !d->next)
       return false;
    task_notify_set(&d->done, cb, user_data);
    return true;
@@ -2742,11 +2742,13 @@ void video_driver_shader_deferred_cancel(const char *why)
    video_driver_t *vid             = video_st->current_video;
 
 #ifdef SHADER_LOAD_STEPPER
+   d->preview = false;
    /* waited for after all, and nothing follows it */
    shader_load_next_free(d);
    if (d->read || d->begin == SHADER_LOAD_BEGIN_WANTED)
    {
       /* The driver has not heard of it yet */
+      retro_atomic_store_relaxed_int(&d->cancel, 0);
       video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
       shader_precompile_stop(d);
@@ -2865,7 +2867,7 @@ static bool shader_load_drop_main(video_driver_state_t *video_st,
          return false;
    }
    /* or it was through before it was told */
-   else if (d->state == SHADER_LOAD_DONE && !d->views)
+   else if (d->state == SHADER_LOAD_DONE && !d->views && !d->preview)
       video_screen_shaders_main_changed(&video_st->screen_shaders);
    if (!wrapped)
       video_driver_shader_deferred_take(d, true);
@@ -2875,6 +2877,7 @@ static bool shader_load_drop_main(video_driver_state_t *video_st,
    video_driver_shader_stepper_held = false;
    retro_atomic_store_relaxed_int(&d->cancel, 0);
    shader_load_views_left(video_st, d);
+   d->preview     = false;
    d->driver_data = NULL;
    d->state       = SHADER_LOAD_IDLE;
    return true;
@@ -2898,6 +2901,18 @@ void video_driver_shader_deferred_tick(void)
    {
       if (shader_load_drop_main(video_st, d))
          video_shader_load_follow(d);
+      return;
+   }
+   /* A selection change drops work without waiting for a compiler.
+    * An explicit load in d->next always takes precedence above. */
+   if (d->preview && retro_atomic_load_acquire_int(&d->cancel))
+   {
+      if (d->read || d->begin == SHADER_LOAD_BEGIN_WANTED)
+      {
+         video_driver_shader_deferred_cancel("Preview ended.");
+      }
+      else
+         shader_load_drop_main(video_st, d);
       return;
    }
    video_driver_views_load_may(video_st);
@@ -2933,7 +2948,7 @@ void video_driver_shader_deferred_tick(void)
 #ifdef SHADER_LOAD_STEPPER
    if (d->read)
    {
-      if (!video_driver_shader_read_take(&d->read, true, &d->parsed,
+      if (!video_driver_shader_read_take(&d->read, !d->preview, &d->parsed,
                &d->last_pass, &d->include_cache))
          return;
       if (d->parsed)
@@ -3008,7 +3023,7 @@ void video_driver_shader_deferred_tick(void)
          pass   = d->current_pass;
          passes = d->total_passes;
       }
-      if (dispwidget_get_ptr()->active && passes > 0 && !d->views)
+      if (dispwidget_get_ptr()->active && passes > 0 && !d->views && !d->preview)
       {
          char label[32];
          snprintf(label, sizeof(label), "%s %u/%u",
@@ -3028,8 +3043,10 @@ void video_driver_shader_deferred_tick(void)
       shader_precompile_stop(d);
       shader_stepper_stop(d);
 #endif
-      /* Not the preset's: nothing to tell */
-      if (d->views)
+      /* Temporary chains have no menu, history or configuration commit. */
+      if (d->preview)
+         d->preview = false;
+      else if (d->views)
          d->views = false;
       else if (d->state == SHADER_LOAD_DONE)
       {

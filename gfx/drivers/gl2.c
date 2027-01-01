@@ -9230,14 +9230,12 @@ static bool gl2_get_device(void *data, video_device_info_t *info)
 #endif
 
 #ifdef GL2_QUICK_PREVIEW
-static void gl2_quick_preview(gl2_t *gl, const char *path);
+static void gl2_quick_preview(gl2_t *gl, bool enabled);
 
 /* Keep main_shader_data pointing at the editable instance throughout.
  * A normal load or teardown must release both instances exactly once. */
-static void gl2_preview_clear(gl2_t *gl)
+static void gl2_preview_release(gl2_t *gl)
 {
-   free(gl->preview_path);
-   gl->preview_path = NULL;
    if (gl->preview_active)
    {
       gl->shader->deinit(gl->shader_data);
@@ -9245,6 +9243,13 @@ static void gl2_preview_clear(gl2_t *gl)
       gl->preview_active = false;
       menu_quick_shader_preview_set_active(false);
    }
+}
+
+static void gl2_preview_clear(gl2_t *gl)
+{
+   free(gl->preview_path);
+   gl->preview_path = NULL;
+   gl2_preview_release(gl);
 }
 #endif
 
@@ -9386,8 +9391,7 @@ static bool gl2_frame(void *data, const void *frame,
 #ifdef GL2_QUICK_PREVIEW
    if (gl->shader == &gl_glsl_backend && !video_driver_thread_wrapper_active() &&
          !(gl->flags & GL2_FLAG_HW_RENDER_USE))
-      gl2_quick_preview(gl, menu_is_alive && !video_info->views.num_views
-            ? menu_quick_shader_preview("glslp") : NULL);
+      gl2_quick_preview(gl, menu_is_alive && !video_info->views.num_views);
 #endif
 #ifdef HAVE_GL_MENU_BLOOM
    /* Before the frame draws into any framebuffer of its own */
@@ -11517,34 +11521,34 @@ static void gl2_shader_refit(gl2_t *gl)
 #endif
 
 #ifdef GL2_QUICK_PREVIEW
-static void gl2_quick_preview(gl2_t *gl, const char *path)
+static void gl2_preview_refit(gl2_t *gl, void *instance)
 {
-   bool refit = gl->preview_active;
-   if (path ? string_is_equal(gl->preview_path, path) : !gl->preview_path)
-      return;
+   if (instance)
+   {
+      gl->shader_data = instance;
+      gl->preview_active = true;
+      menu_quick_shader_preview_set_active(true);
+   }
+   gl2_media_shader_free(&gl->media_shader);
+   if (gl->flags & GL2_FLAG_FBO_INITED)
+      gl2_renderchain_deinit_fbo(gl,
+            (gl2_renderchain_data_t*)gl->renderchain_data);
+   glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
+   gl2_shader_refit(gl);
+}
 
-   gl2_preview_clear(gl);
-   /* Remember a failed attempt too, so it isn't retried every frame. */
-   if (path && (gl->preview_path = strdup(path)))
-   {
-      void *instance = gl->shader->init(gl, path);
-      if (instance)
-      {
-         gl->shader_data = instance;
-         gl->preview_active = true;
-         menu_quick_shader_preview_set_active(true);
-         refit = true;
-      }
-   }
-   if (refit)
-   {
-      gl2_media_shader_free(&gl->media_shader);
-      if (gl->flags & GL2_FLAG_FBO_INITED)
-         gl2_renderchain_deinit_fbo(gl,
-               (gl2_renderchain_data_t*)gl->renderchain_data);
-      glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
-      gl2_shader_refit(gl);
-   }
+static void gl2_quick_preview(gl2_t *gl, bool enabled)
+{
+   void *instance = NULL;
+   bool refit = gl->preview_active;
+   if (!menu_quick_shader_preview_changed(&gl->preview_path,
+            enabled ? "glslp" : NULL))
+      return;
+   gl2_preview_release(gl);
+   if (gl->preview_path && !video_shader_preview_start(gl->preview_path))
+      instance = gl->shader->init(gl, gl->preview_path);
+   if (refit || instance)
+      gl2_preview_refit(gl, instance);
 }
 #endif
 
@@ -11686,6 +11690,16 @@ static bool gl2_shader_load_finalize(gl2_t *gl, shader_load_deferred_t *d,
       return own && gl2_vv_own_finalize(gl, &gl->views.own, own,
             d->screen_slot, d->screen_gen, gl2_views_own_ok(gl, own));
    }
+#ifdef GL2_QUICK_PREVIEW
+   if (d->preview)
+   {
+      if (string_is_equal(gl->preview_path, d->preset_path))
+         gl2_preview_refit(gl, build);
+      else
+         gl_glsl_backend.deinit(build);
+      return true;
+   }
+#endif
    gl2_shader_drop(gl);
    gl->shader                 = &gl_glsl_backend;
    gl->shader_data            = build;

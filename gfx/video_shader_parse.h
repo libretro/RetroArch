@@ -379,6 +379,8 @@ void video_shader_read_free(video_shader_read_t *read);
 struct shader_load_deferred;
 struct video_shader *video_shader_deferred_preset(
       struct shader_load_deferred *d);
+/* Queue a temporary shader chain on an idle, unwrapped driver. */
+bool video_shader_preview_start(const char *path);
 /* Sets @d, which is idle, out for the filter chains that views lack */
 void video_shader_load_views(struct shader_load_deferred *d);
 /* What d->next asks for, once the load before it has ended */

@@ -6116,7 +6116,7 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    /* The media viewer's chain beside it, where there is media to draw
     * with it; made by the first draw otherwise. A screen's has none. */
    ds->core_passes = deferred->total_passes;
-   if (     gl->media_shader_used && !deferred->lent
+   if (     gl->media_shader_used && !deferred->lent && !deferred->preview
          && !(ds->media_chain = gl3_filter_chain_create_deferred_beside(
                ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
                gl->scrgb.active)))
@@ -6248,7 +6248,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
       goto cleanup;
    }
 
-   if (gl3_deferred_want_views(gl, deferred, ds))
+   if (!deferred->preview && gl3_deferred_want_views(gl, deferred, ds))
    {
       if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
             && !gl3_core_context_is_mains(gl))
@@ -6302,6 +6302,20 @@ static bool gl3_slang_load_step(gl3_t *gl,
 
    if (gl3_filter_chain_finalize(ds->new_chain, NULL))
    {
+#ifdef HAVE_MENU
+      if (deferred->preview)
+      {
+         if (string_is_equal(gl->preview_path, deferred->preset_path))
+         {
+            gl->preview_chain = ds->new_chain;
+            menu_quick_shader_preview_set_active(true);
+         }
+         else
+            gl3_filter_chain_free(ds->new_chain);
+         deferred->state = SHADER_LOAD_DONE;
+         goto cleanup;
+      }
+#endif
       if (     ds->media_chain && !ds->media_failed
             && !gl3_filter_chain_finalize(ds->media_chain, ds->new_chain))
          ds->media_failed = true;
@@ -10602,12 +10616,13 @@ static void gl3_game_preview(void *data, void *chain,
 #if defined(HAVE_MENU) && defined(HAVE_SLANG)
 static void gl3_quick_preview(gl3_t *gl, bool enabled)
 {
-   if (!menu_quick_slang_preview_changed(&gl->preview_path, enabled))
+   if (!menu_quick_shader_preview_changed(&gl->preview_path,
+            enabled ? "slangp" : NULL))
       return;
    if (gl->preview_chain)
       gl3_filter_chain_free(gl->preview_chain);
    gl->preview_chain = NULL;
-   if (!gl->preview_path)
+   if (!gl->preview_path || video_shader_preview_start(gl->preview_path))
       return;
 
    gl->preview_chain = gl3_filter_chain_create_from_preset(gl->preview_path,

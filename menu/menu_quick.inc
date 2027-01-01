@@ -47,24 +47,25 @@ void menu_quick_shader_preview_set_active(bool active)
    quick_preview_active = active;
 }
 
-/* Borrowed on the menu thread only. Wait for navigation to settle
- * before asking the driver to compile anything. */
-const char *menu_quick_shader_preview(const char *extension)
+/* Only the unwrapped driver on the menu thread asks for previews.
+ * Cache failed attempts too. Let a superseded build drain before
+ * requesting another one, and never interrupt an explicit load. */
+bool menu_quick_shader_preview_changed(char **last, const char *extension)
 {
    shader_load_deferred_t *load = &video_state_get_ptr()->shader_deferred;
-   return *quick_candidate && menu_quick_active() &&
-         load->state != SHADER_LOAD_COMPILING &&
-         !SHADER_LOAD_IS_BEGINNING(load) &&
+   const char *path = extension && *quick_candidate && menu_quick_active() &&
          menu_driver_get_current_time() - quick_candidate_since >= 650000 &&
          string_is_equal_noncase(path_get_extension(quick_candidate), extension)
          ? quick_candidate : NULL;
-}
-
-/* Cache unsuccessful attempts too. Drivers keep the compiled preview
- * separate from the chain that owns the user's settings. */
-bool menu_quick_slang_preview_changed(char **last, bool enabled)
-{
-   const char *path = enabled ? menu_quick_shader_preview("slangp") : NULL;
+   if (load->preview && !load->next)
+   {
+      if (!*last || !string_is_equal(path, load->preset_path))
+         retro_atomic_store_release_int(&load->cancel, 1);
+      if (retro_atomic_load_acquire_int(&load->cancel))
+         path = NULL;
+   }
+   else if (load->state != SHADER_LOAD_IDLE || SHADER_LOAD_IS_BEGINNING(load))
+      path = NULL;
    if (string_is_equal(*last, path))
       return false;
    free(*last);

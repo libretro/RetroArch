@@ -4732,6 +4732,12 @@ void video_shader_deferred_begin(shader_load_deferred_t *d)
       return;
    }
    d->fill = NULL;
+   /* A failed preview must never fall back to applying the preset. */
+   if (d->preview)
+   {
+      d->preview = false;
+      return;
+   }
    /* No view lacks one */
    if (d->views)
    {
@@ -4792,8 +4798,26 @@ static void video_shader_load_init(shader_load_deferred_t *d,
    d->preset          = NULL;
    d->finish_waits    = false;
    d->views           = false;
+   d->preview         = false;
    d->message         = message;
    strlcpy(d->preset_path, path, sizeof(d->preset_path));
+}
+
+bool video_shader_preview_start(const char *path)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   shader_load_deferred_t *d = &video_st->shader_deferred;
+   if (     d->state != SHADER_LOAD_IDLE || d->next
+         || !config_get_ptr()->bools.video_shader_deferred_loading
+         || !video_st->current_video->shader_load_begin
+         || !video_st->current_video->shader_load_step
+         || !(d->read = video_driver_shader_read_start(path)))
+      return false;
+   video_shader_load_init(d, video_shader_parse_type(path), path, false);
+   d->fill    = NULL;
+   d->preview = true;
+   d->state   = SHADER_LOAD_COMPILING;
+   return true;
 }
 
 void video_shader_load_views(shader_load_deferred_t *d)

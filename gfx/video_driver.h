@@ -1805,6 +1805,7 @@ typedef struct shader_load_deferred
    /* Set by the driver's steps: the finalizing one hands work to the
     * thread that posts it (video_thread_call_on_waiter), which waits. */
    bool                   finish_waits;
+   bool                   preview; /* build for Quick Menu, never replace the preset */
    bool                   ahead; /* a screen's: its passes were started compiling */
    /* The main load, but of no new preset: the filter chains of the one on
     * screen that views were counted without (grow_view_count). The
