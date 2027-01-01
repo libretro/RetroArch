@@ -8212,8 +8212,10 @@ static void video_driver_views_params(const settings_t *settings,
    /* The redraw compares and publishes the whole value. */
    memset(out, 0, sizeof(*out));
    video_driver_layout_params(&layout, out);
-   if (     video_driver_layout_default_only_now(&video_driver_st)
-         || !video_driver_views_has_rotation())
+   /* The driver's flags are asked for only with a turn to check */
+   if (     out->layout_rotation
+         && (   video_driver_layout_default_only_now(&video_driver_st)
+             || !video_driver_views_has_rotation()))
       out->layout_rotation = 0;
    out->stereo_mode    = settings->uints.video_stereo_mode;
    out->rotation       = retroarch_get_rotation() % 4;
@@ -8900,8 +8902,9 @@ static bool video_driver_windows_layout(video_driver_state_t *video_st,
          video_layout_set_own(video_driver_layouts_stored(video_st),
                video_driver_layout_slot_placed(video_st, list, count,
                   route->display), &layout);
-      if (     video_st->layout_default_only
-            || !video_driver_views_has_rotation())
+      if (     layout.rotation
+            && (   video_st->layout_default_only
+                || !video_driver_views_has_rotation()))
          layout.rotation = 0;
    }
    if (!memcmp(&layout, &route->layout, sizeof(layout)))

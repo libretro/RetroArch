@@ -1631,9 +1631,12 @@ static void window_test_viewport(void *data, struct video_viewport *vp)
    vp->full_dims = VIDEO_SCALE_PACK(800, 480);
 }
 
+static unsigned window_test_flags_asked;
+
 static uint32_t window_test_get_flags(void *data)
 {
    (void)data;
+   window_test_flags_asked++;
    return window_test_flags;
 }
 
@@ -24717,6 +24720,37 @@ static void test_layout_rot_unsupported_driver(void)
    screens_file_end();
 }
 
+/* Only a turned layout asks the driver for its flags on the rotation's
+ * account: one time more than a frame without a turn */
+static void test_layout_rot_flags_unasked(void)
+{
+   const unsigned rot = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_ROTATION);
+   video_layout_values_t values;
+   video_frame_info_t info;
+   unsigned unturned;
+
+   layout_placed_begin();
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   memset(&values, 0, sizeof(values));
+   video_driver_screen_layout_set(NULL, rot, &values);
+   window_test_flags_asked = 0;
+   memset(&info, 0, sizeof(info));
+   video_driver_build_info(&info);
+   unturned = window_test_flags_asked;
+   CHECK(info.views_settings.layout_rotation == 0);
+
+   values.rotation = 1;
+   video_driver_screen_layout_set(NULL, rot, &values);
+   window_test_flags_asked = 0;
+   memset(&info, 0, sizeof(info));
+   video_driver_build_info(&info);
+   CHECK(window_test_flags_asked == unturned + 1);
+   CHECK(info.views_settings.layout_rotation == 1);
+
+   video_driver_views_publish_caps(0);
+   layout_placed_end();
+}
+
 static void test_layout_rot_window_isolation(void)
 {
    static video_windows_frame_t desk;
@@ -28739,6 +28773,7 @@ int main(int argc, char **argv)
    test_companion_menu_replaced();
    test_layout_rot_store();
    test_layout_rot_unsupported_driver();
+   test_layout_rot_flags_unasked();
    test_layout_rot_window_isolation();
    test_layout_rot_unseen();
    test_layout_rot_menu_visibility();

@@ -7145,9 +7145,7 @@ static void gl2_views_feedback(gl2_t *gl, unsigned i)
          (GLfloat)VIDEO_SCALE_H(r->img_dims) / VIDEO_SCALE_H(r->dims));
 }
 
-/* The preset's last pass, or its only one, over @dst, cut to @cut,
- * through @mvp, for the view whose passes were drawn last
- * (gl2_views_preset_view) */
+/* The quarter turns a preset's Rotation reads, -1 for the frame's own */
 static void gl2_views_set_rot_override(gl2_t *gl, int rot)
 {
 #ifdef HAVE_GLSL
@@ -7163,6 +7161,9 @@ static void gl2_views_set_rot_override(gl2_t *gl, int rot)
 #endif
 }
 
+/* The preset's last pass, or its only one, over @dst, cut to @cut,
+ * through @mvp, for the view whose passes were drawn last
+ * (gl2_views_preset_view) */
 static GL2_NOINLINE void gl2_views_draw_pass(gl2_t *gl,
       const struct gl2_views_draw *d,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
