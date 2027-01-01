@@ -6408,6 +6408,7 @@ static struct
    bool released;
    struct picker_track drag;
    int grab_x;
+   int shader_x;
    float overlay_start;
    bool on_thumb;
    unsigned row;
@@ -18343,6 +18344,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          picker_tracks.device = device;
          picker_tracks.drag = *track;
          picker_tracks.grab_x = x;
+         picker_tracks.shader_x = x;
          picker_tracks.on_thumb = x - track->x >= track->marker
                && x - track->x < track->marker + track->thumb;
          if (!picker)
@@ -18431,6 +18433,25 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       if (!pressed)
          picker_tracks.row = 0;
       return true;
+   }
+   /* The Quick Menu panel can still be expanding on press. Follow
+    * its drawn bounds on horizontal movement only, so a held pointer
+    * or a tap released after the animation keeps its original value. */
+   if (!picker && slider->shader_type && menu_quick_active()
+         && x != picker_tracks.shader_x)
+   {
+      unsigned i;
+      for (i = 0; i < picker_tracks.track_count; i++)
+      {
+         const struct picker_track *current = &picker_tracks.visible_tracks[i];
+         if (current->shader_type == slider->shader_type &&
+               current->track_row == slider->track_row)
+         {
+            picker_tracks.drag = *current;
+            break;
+         }
+      }
+      picker_tracks.shader_x = x;
    }
    picker_tracks.on_thumb = false;
    span = picker_tracks.drag.width - 1;

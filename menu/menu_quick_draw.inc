@@ -180,11 +180,28 @@ static void quick_icon(void *ctx,
 /* Register only the visible rail, leaving the label available for
  * opening the value picker. Native slider input validates the captured
  * row and shader type again before changing a live parameter. */
-static void quick_shader_track(const struct quick_item *item, size_t index,
+static void quick_shader_track(const struct quick_page *page,
+      const struct quick_item *item, size_t index,
       int x, int y, int width, int radius, int marker, int thumb)
 {
    struct menu_row_view entry;
    MENU_ENTRY_INITIALIZE(entry);
+   /* Pix16 draws the overlay at UI resolution, but native slider
+    * input, like normal list input, is in framebuffer coordinates. */
+   if (page->pix16)
+   {
+      unsigned fb = disp_get_ptr()->framebuf_dims;
+      int w = VIDEO_SCALE_W(page->dims), h = VIDEO_SCALE_H(page->dims);
+      int fw = VIDEO_SCALE_W(fb), fh = VIDEO_SCALE_H(fb);
+      if (!fw || !fh || !w || !h)
+         return;
+      x = x*fw/w;
+      y = y*fh/h;
+      width = MAX(1,width*fw/w);
+      radius = MAX(1,radius*fh/h);
+      marker = (int)(item->fraction*width);
+      thumb = MAX(1,thumb*fw/w);
+   }
    entry.type = item->slider_type;
    entry.idx = index;
    entry.enum_idx = item->id;
@@ -237,7 +254,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
             int track = end-left-u;
             int fill = (int)(item->fraction*track);
             int bar = y+u-3*gap;
-            quick_shader_track(item,col->start+i,left+u,bar,track,
+            quick_shader_track(&quick_view,item,col->start+i,left+u,bar,track,
                   MAX(2,u/7),fill,2*gap);
             menu_tile_quad(info,left+u,bar,track,gap,ink>>8,0.28f,NULL);
             if (fill)
@@ -497,7 +514,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          {
             int track = width-u-2*gap;
             int fill = (int)(track*item->fraction);
-            quick_shader_track(item,col->start+i,x+u,y+u-gap-2,track,
+            quick_shader_track(q,item,col->start+i,x+u,y+u-gap-2,track,
                   MAX(1,u/7),fill,2);
             canvas->rect(data,x+u,y+u-gap-2,track,1,QUICK_TEXT);
             canvas->rect(data,x+u+fill-1,y+u-gap-3,2,3,QUICK_ACCENT);
