@@ -10163,6 +10163,19 @@ static int action_ok_manual_content_scan_start(const char *path,
 }
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_OZONE
+static int action_ok_clear_room_filters(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+   configuration_set_bool(settings, settings->bools.netplay_show_only_connectable, false);
+   configuration_set_bool(settings, settings->bools.netplay_show_only_installed_cores, false);
+   configuration_set_bool(settings, settings->bools.netplay_show_passworded, true);
+   menu_driver_request_entries_refresh();
+   return 0;
+}
+#endif
+
 static int action_ok_netplay_enable_host(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11176,6 +11189,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_UPDATE_DATABASES,                    action_ok_update_databases},
          {MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES,          action_ok_update_autoconfig_profiles},
          {MENU_ENUM_LABEL_UPDATE_ASSETS,                       action_ok_update_assets},
+#ifdef HAVE_OZONE
+         {MSG_OZONE_FILTER_CLEAR,                              action_ok_clear_room_filters},
+#endif
          {MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST,                 action_ok_netplay_enable_host},
          {MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT,               action_ok_netplay_enable_client},
          {MENU_ENUM_LABEL_NETPLAY_DISCONNECT,                  action_ok_netplay_disconnect},

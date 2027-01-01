@@ -11938,6 +11938,9 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
    bool browser = false;
 #ifdef HAVE_OZONE
    browser = ozone_net_home(settings);
+   if (browser)
+      memset(menu_state_get_ptr()->ozone_room_counts, 0,
+            sizeof(menu_state_get_ptr()->ozone_room_counts));
 #endif
 
    menu_entries_clear(list);
@@ -12021,24 +12024,11 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
       if (!netplay_compatible_version(room->retroarch_version))
          continue;
 
-      /* Get rid of any room that is not connectable,
-         if the user opt-in. */
-      if (!room->connectable)
-      {
-         if (show_only_connectable)
-            continue;
-
-         room_type = msg_int_nc;
-      }
-      else if (room->lan)
-         room_type = msg_local;
-      else if (room->host_method == NETPLAY_HOST_METHOD_MITM)
-         room_type = msg_int_relay;
-      else
-         room_type = msg_int;
-
-      /* Get rid of any room running a core that we don't have installed,
-         if the user opt-in. */
+      /* Classify the complete compatible list once. The filter screen
+       * can preview any combination without polling the lobby or doing
+       * core lookups while drawing. */
+      if (!browser && show_only_connectable && !room->connectable)
+         continue;
       if (show_only_installed_cores || browser)
       {
          for (j = 0; coreinfos && j < (int)coreinfos->count; j++)
@@ -12050,9 +12040,27 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
                break;
             }
          }
-         if (show_only_installed_cores && !installed)
-            continue;
       }
+#ifdef HAVE_OZONE
+      if (browser)
+      {
+         unsigned mask = (room->connectable ? 0 : OZ_ROOM_UNREACHABLE)
+               | (installed ? 0 : OZ_ROOM_MISSING_CORE)
+               | (room->has_password || room->has_spectate_password ? OZ_ROOM_LOCKED : 0);
+         menu_state_get_ptr()->ozone_room_counts[mask]++;
+      }
+#endif
+      if ((show_only_installed_cores && !installed)
+            || (show_only_connectable && !room->connectable))
+         continue;
+      if (!room->connectable)
+         room_type = msg_int_nc;
+      else if (room->lan)
+         room_type = msg_local;
+      else if (room->host_method == NETPLAY_HOST_METHOD_MITM)
+         room_type = msg_int_relay;
+      else
+         room_type = msg_int;
 
       /* Get rid of any room that is passworded,
          if the user opt-in. */
@@ -16027,6 +16035,14 @@ unsigned menu_displaylist_build_list(
 
             count += menu_displaylist_parse_selective_list(list, settings,
                   build_list, ARRAY_SIZE(build_list), include_everything);
+#if defined(HAVE_OZONE) && defined(HAVE_NETWORKING)
+            if (!include_everything && ozone_net_home(settings) && !settings->bools.kiosk_mode_enable)
+            {
+               count = ozone_net_arrange(list, OZ_NET_FILTERS);
+               count += menu_entries_append_action(list, MSG_OZONE_FILTER_CLEAR,
+                     "ozone_clear_room_filters", MSG_OZONE_FILTER_CLEAR);
+            }
+#endif
          }
          break;
       case DISPLAYLIST_CHEAT_SEARCH_SETTINGS_LIST:

@@ -114,6 +114,24 @@ static int ozone_room_move(ozone_handle_t *ozone, int i, enum menu_action action
 }
 
 #ifdef HAVE_NETWORKING
+static unsigned ozone_room_matches(unsigned *total)
+{
+   const settings_t *settings = config_get_ptr();
+   const unsigned *counts = menu_state_get_ptr()->ozone_room_counts;
+   unsigned mask = (settings->bools.netplay_show_only_connectable ? OZ_ROOM_UNREACHABLE : 0)
+         | (settings->bools.netplay_show_only_installed_cores ? OZ_ROOM_MISSING_CORE : 0)
+         | (settings->bools.netplay_show_passworded ? 0 : OZ_ROOM_LOCKED);
+   unsigned i, matches = 0;
+   *total = 0;
+   for (i = 0; i < ARRAY_SIZE(menu_state_get_ptr()->ozone_room_counts); i++)
+   {
+      *total += counts[i];
+      if (!(i & mask))
+         matches += counts[i];
+   }
+   return matches;
+}
+
 static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
       gfx_display_t *disp, void *userdata, unsigned dims, math_matrix_4x4 *matrix)
 {
@@ -130,7 +148,11 @@ static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
    uint32_t selected = ozone->theme->text_selected_rgba;
    float ink[16], accent[16], base[16];
    const char *hint = NULL;
-   char details[256], page[48];
+   char details[256], page[48], filters[96];
+   const settings_t *settings = config_get_ptr();
+   unsigned active = settings->bools.netplay_show_only_connectable
+         + settings->bools.netplay_show_only_installed_cores
+         + !settings->bools.netplay_show_passworded;
    if (pitch <= 2 * r.gap || r.button <= 2 * r.gap || r.stride <= 2 * r.gap)
       return;
    memcpy(ink, ozone->theme->text, sizeof(ink));
@@ -171,6 +193,11 @@ static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
 #endif
          case MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS:
             label = msg_hash_to_str(MSG_OZONE_ROOM_FILTER);
+            if (active)
+            {
+               snprintf(filters, sizeof(filters), msg_hash_to_str(MSG_OZONE_FILTER_ACTIVE), active);
+               label = filters;
+            }
             icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_SETTINGS];
             color = 0xFFAB54;
             break;
@@ -208,7 +235,9 @@ static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
    if (r.count == r.actions)
    {
       int cy = (r.body + bottom) / 2;
-      ozone_home_text(ozone, dims, msg_hash_to_str(MSG_OZONE_ROOM_EMPTY),
+      unsigned total;
+      ozone_room_matches(&total);
+      ozone_home_text(ozone, dims, msg_hash_to_str(total ? MSG_OZONE_FILTER_HIDDEN : MSG_OZONE_ROOM_EMPTY),
             w / 2, cy - line, r.width, normal, true);
       ozone_home_text(ozone, dims, msg_hash_to_str(MSG_OZONE_ROOM_HELP),
             w / 2, cy + line, r.width, normal, false);

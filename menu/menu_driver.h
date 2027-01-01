@@ -837,6 +837,10 @@ struct menu_state
       int16_t output[2][2];
       bool clicked[2];
    } stick_preview;
+#if defined(HAVE_NETWORKING) && defined(HAVE_OZONE)
+   /* Compatible rooms grouped by the filters that would exclude them. */
+   unsigned ozone_room_counts[8];
+#endif
    /* The list on screen lists the controllers: kept while two of them
     * show one name (menu_driver_pads_list_made()) */
    bool pads_listed;

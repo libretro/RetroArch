@@ -2518,6 +2518,7 @@ static struct config_array_setting *populate_settings_array_into(
    SETTING_ARRAY("ozone_receiver_layout", settings->arrays.ozone_net_layout[4], true, "", true);
    SETTING_ARRAY("ozone_pyrowave_layout", settings->arrays.ozone_net_layout[5], true, "", true);
    SETTING_ARRAY("ozone_host_layout", settings->arrays.ozone_net_layout[6], true, "", true);
+   SETTING_ARRAY("ozone_room_filters_layout", settings->arrays.ozone_net_layout[7], true, "", true);
    SETTING_ARRAY("ozone_rooms_layout", settings->arrays.ozone_net_layout[2], true, "", true);
    SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
    SETTING_ARRAY("ozone_menu_color_theme",       settings->arrays.menu_ozone_color_theme, false, NULL, false);

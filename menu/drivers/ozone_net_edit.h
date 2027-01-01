@@ -9,6 +9,8 @@ static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
    if (ozone_net_host_page())
       return OZ_NET_HOST;
    menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_NETPLAY_LOBBY_FILTERS_LIST_STR))
+      return OZ_NET_FILTERS;
 #ifdef HAVE_PYROWAVE
    if (ozone->depth == 2 && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
       return OZ_NET_PYRO;

@@ -3,7 +3,14 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST, OZ_NET_FILTERS };
+
+enum ozone_room_filter
+{
+   OZ_ROOM_UNREACHABLE = 1,
+   OZ_ROOM_MISSING_CORE = 2,
+   OZ_ROOM_LOCKED = 4
+};
 
 /* Host can be reached directly or through Link Play. Its settings tile
  * opens the same native list one level deeper. */
@@ -26,6 +33,12 @@ struct ozone_net_slot
 
 static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 {
+   static const struct ozone_net_slot filters[] = {
+      {'A', MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_CONNECTABLE, MSG_OZONE_FILTER_CONNECT},
+      {'B', MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_INSTALLED_CORES, MSG_OZONE_FILTER_CORES},
+      {'C', MENU_ENUM_LABEL_NETPLAY_SHOW_PASSWORDED, MSG_OZONE_FILTER_LOCKED},
+      {0}
+   };
    static const struct ozone_net_slot host[] = {
       {'A', MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE, MSG_OZONE_HOST_PUBLIC},
       {'B', MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER, MSG_OZONE_HOST_RELAY},
@@ -108,6 +121,8 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
    if (page == OZ_NET_PYRO)
       return pyro;
 #endif
+   if (page == OZ_NET_FILTERS)
+      return filters;
    if (page == OZ_NET_HOST)
       return host;
    return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;

@@ -43910,6 +43910,54 @@ MSG_HASH(
    "List this room in the public lobby so other players can find it."
    )
 MSG_HASH(
+   MSG_OZONE_FILTER_CLEAR,
+   "Clear Filters"
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_CONNECT,
+   "Connectable Only"
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_CORES,
+   "Installed Cores Only"
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_LOCKED,
+   "Include Locked Rooms"
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_CONNECT_HELP,
+   "Hide rooms that report they cannot accept connections."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_CORES_HELP,
+   "Show only rooms that use a core installed on this device."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_LOCKED_HELP,
+   "Include rooms that require a password to play or spectate."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_CLEAR_HELP,
+   "Show all compatible rooms without changing your layout."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_MATCH,
+   "Matching rooms  %u / %u"
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_SEARCH,
+   "Search for online or LAN rooms in Browse Rooms."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_HIDDEN,
+   "Your filters hide all compatible rooms."
+   )
+MSG_HASH(
+   MSG_OZONE_FILTER_ACTIVE,
+   "Filters (%u)"
+   )
+MSG_HASH(
    MSG_OZONE_EDIT_LAYOUT,
    "Edit Layout"
    )

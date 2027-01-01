@@ -23,6 +23,9 @@ static bool ozone_net_root(const ozone_handle_t *ozone)
       return false;
    if (ozone->depth == 1)
       return true;
+   /* Filters can also be opened from Link Play > Browse Rooms. */
+   if (ozone->depth >= 3 && ozone->depth <= 4 && ozone_net_page_id(ozone) == OZ_NET_FILTERS)
+      return !config_get_ptr()->bools.kiosk_mode_enable;
    if (ozone->depth == 2 || ozone->depth == 3)
    {
       unsigned page = ozone_net_page_id(ozone);
@@ -82,7 +85,8 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    int n, across, down;
 #ifdef HAVE_NETWORKING
    unsigned page = ozone_net_page_id(ozone);
-   if (page == OZ_NET_RECEIVER || page == OZ_NET_PYRO || page == OZ_NET_HOST)
+   if (page == OZ_NET_RECEIVER || page == OZ_NET_PYRO || page == OZ_NET_HOST
+         || page == OZ_NET_FILTERS)
    {
       top += 2 * line;
       height -= 2 * line;
@@ -91,7 +95,7 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    g.count = rows ? (int)rows->size : 0;
    g.columns = w < height ? 2 : g.count <= 6 ? 3 : 4;
 #ifdef HAVE_NETWORKING
-   if (page == OZ_NET_PYRO && g.count == 4)
+   if ((page == OZ_NET_PYRO || page == OZ_NET_FILTERS) && g.count == 4)
       g.columns = 2;
 #endif
    if (w < 12 * line)
@@ -250,6 +254,45 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
             help = MSG_OZONE_NET_LINK;
             rgb = 0xA882FF;
+            break;
+         case MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_CONNECTABLE:
+         case MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_INSTALLED_CORES:
+         case MENU_ENUM_LABEL_NETPLAY_SHOW_PASSWORDED:
+         {
+            const settings_t *settings = config_get_ptr();
+            enum msg_hash_enums title;
+            bool enabled;
+            if (id == MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_CONNECTABLE)
+            {
+               enabled = settings->bools.netplay_show_only_connectable;
+               title = MSG_OZONE_FILTER_CONNECT;
+               help = MSG_OZONE_FILTER_CONNECT_HELP;
+               icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            }
+            else if (id == MENU_ENUM_LABEL_NETPLAY_SHOW_ONLY_INSTALLED_CORES)
+            {
+               enabled = settings->bools.netplay_show_only_installed_cores;
+               title = MSG_OZONE_FILTER_CORES;
+               help = MSG_OZONE_FILTER_CORES_HELP;
+               icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_CORE];
+            }
+            else
+            {
+               enabled = settings->bools.netplay_show_passworded;
+               title = MSG_OZONE_FILTER_LOCKED;
+               help = MSG_OZONE_FILTER_LOCKED_HELP;
+               icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_PRIVACY];
+            }
+            snprintf(state_label, sizeof(state_label), "%s · %s", msg_hash_to_str(title),
+                  msg_hash_to_str(enabled ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF));
+            label = state_label;
+            rgb = enabled ? 0x32C99D : 0x94A7BC;
+            break;
+         }
+         case MSG_OZONE_FILTER_CLEAR:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_RELOAD];
+            help = MSG_OZONE_FILTER_CLEAR_HELP;
+            rgb = 0xFFAB54;
             break;
          case MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST:
             icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ADD];
@@ -532,6 +575,17 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             ozone->theme->text_rgba, false);
    }
 #endif
+   else if (ozone_net_page_id(ozone) == OZ_NET_FILTERS)
+   {
+      unsigned total;
+      unsigned matches = ozone_room_matches(&total);
+      char summary[128];
+      if (total)
+         snprintf(summary, sizeof(summary), msg_hash_to_str(MSG_OZONE_FILTER_MATCH), matches, total);
+      ozone_home_text(ozone, dims, total ? summary : msg_hash_to_str(MSG_OZONE_FILTER_SEARCH),
+            w / 2, ozone->dimensions.header_height + line, w * 9 / 10,
+            ozone->theme->text_rgba, false);
+   }
    else if (ozone_net_page_id(ozone) == OZ_NET_HOST)
    {
       enum msg_hash_enums status = menu_main_row(rows, MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST) >= 0
