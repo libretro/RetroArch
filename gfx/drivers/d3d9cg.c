@@ -1420,9 +1420,9 @@ static void *d3d9_cg_font_init(void *data,
    if (!font)
       return NULL;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver, &font->font_data,
-            font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            font_path, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -1548,125 +1548,12 @@ static INLINE Vertex *d3d9_cg_font_get_scratch(
       font->scratch_verts    = tmp;
       font->scratch_capacity = new_cap;
    }
-   memset(font->scratch_verts, 0, needed * sizeof(Vertex));
    return font->scratch_verts;
 }
 
 
-static void d3d9_cg_font_bind_atlas(d3d9_video_t *d3d, d3d9_cg_font_t *font)
+static bool d3d9_cg_font_bind_atlas(d3d9_video_t *d3d, d3d9_cg_font_t *font)
 {
-   IDirect3DDevice9_SetTexture(d3d->dev, 0,
-         (IDirect3DBaseTexture9*)font->texture);
-   IDirect3DDevice9_SetSamplerState(d3d->dev,
-         0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-   IDirect3DDevice9_SetSamplerState(d3d->dev,
-         0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-   IDirect3DDevice9_SetSamplerState(d3d->dev,
-         0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-   IDirect3DDevice9_SetSamplerState(d3d->dev,
-         0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-}
-
-/* A line's glyphs, @vs shadow vertices at @start and @vf foreground
- * ones @fg_off further, drawn where they were written in the menu's
- * vertex buffer */
-static void d3d9_cg_font_draw_vbuf(d3d9_video_t *d3d, d3d9_cg_font_t *font,
-      unsigned start, unsigned fg_off, unsigned vs, unsigned vf)
-{
-   d3d9_menu_vbuf_unmap(d3d);
-   if (!vs && !vf)
-      return;
-   d3d9_cg_font_bind_atlas(d3d, font);
-   IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
-         (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
-         0, sizeof(Vertex));
-   if (vs)
-      IDirect3DDevice9_DrawPrimitive(d3d->dev, D3DPT_TRIANGLELIST,
-            start, vs / 3);
-   if (vf)
-      IDirect3DDevice9_DrawPrimitive(d3d->dev, D3DPT_TRIANGLELIST,
-            start + fg_off, vf / 3);
-}
-
-/* Draws @vert_count glyph vertices from @verts with the atlas bound,
- * and puts the menu's vertex stream back. */
-static void d3d9_cg_font_draw_verts(d3d9_video_t *d3d, d3d9_cg_font_t *font,
-      Vertex *verts, unsigned vert_count)
-{
-   d3d9_cg_font_bind_atlas(d3d, font);
-
-   IDirect3DDevice9_DrawPrimitiveUP(d3d->dev,
-         D3DPT_TRIANGLELIST,
-         vert_count / 3,
-         verts,
-         sizeof(Vertex));
-
-   /* DrawPrimitiveUP unbinds stream source, re-bind for
-    * subsequent display draws in the same frame */
-   IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
-         (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
-         0, sizeof(Vertex));
-}
-
-static void d3d9_cg_font_bind_block(void *data, void *userdata)
-{
-   d3d9_cg_font_t *font = (d3d9_cg_font_t*)data;
-   video_font_raster_block_t *block = (video_font_raster_block_t*)userdata;
-   if (font)
-      font->xmb_plastic = block && block->xmb_plastic;
-}
-
-static void d3d9_cg_font_render_msg(
-      void *userdata, void *data,
-      const char *msg, size_t msg_len,
-      const struct font_params *params)
-{
-   font_params_resolved_t rp;
-   float x, y, scale, drop_mod, drop_alpha;
-   enum text_alignment text_align;
-   int drop_x, drop_y;
-   unsigned r, g, b, alpha;
-   D3DCOLOR color, color_dark = 0;
-   struct font_line_metrics *line_metrics = NULL;
-   float line_height;
-   d3d9_cg_font_t *font  = (d3d9_cg_font_t*)data;
-   d3d9_video_t     *d3d   = (d3d9_video_t*)userdata;
-   float             width  = 0.0f;
-   unsigned          height = 0;
-
-   if (!d3d || !font || !msg || !*msg)
-      return;
-
-   width  = VIDEO_SCALE_W(d3d->vp.full_dims);
-   height = VIDEO_SCALE_H(d3d->vp.full_dims);
-   if (!width || !height)
-      return;
-
-   font_driver_resolve_params(params, &rp);
-   width      = width / rp.x_scale;
-   x          = rp.x;
-   y          = rp.y;
-   scale      = rp.scale;
-   text_align = rp.text_align;
-   drop_x     = rp.drop_x;
-   drop_y     = rp.drop_y;
-   drop_mod   = rp.drop_mod;
-   drop_alpha = rp.drop_alpha;
-   r          = rp.rgba[0];
-   g          = rp.rgba[1];
-   b          = rp.rgba[2];
-   alpha           = rp.rgba[3];
-   color      = D3DCOLOR_ARGB(alpha, r, g, b);
-
-
-   font->font_driver->get_line_metrics(font->font_data, &line_metrics);
-   line_height = line_metrics->height * scale / height;
-
-   /* Allocate only for fonts that draw. Upload the full atlas on
-    * first use or growth before changing render state. */
-   if (font->font_driver && font->font_data)
-      font->atlas = font->font_driver->get_atlas(font->font_data);
-
    if (!font->texture || font->atlas->dirty)
    {
       bool respecified = false;
@@ -1746,14 +1633,129 @@ static void d3d9_cg_font_render_msg(
             {
                d3d9_tex_release(font->texture);
                font->texture = NULL;
-               return;
+               return false;
             }
          }
       }
       else
-         return;
+         return false;
       font->atlas->dirty = false;
    }
+
+   IDirect3DDevice9_SetTexture(d3d->dev, 0,
+         (IDirect3DBaseTexture9*)font->texture);
+   IDirect3DDevice9_SetSamplerState(d3d->dev,
+         0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+   IDirect3DDevice9_SetSamplerState(d3d->dev,
+         0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+   IDirect3DDevice9_SetSamplerState(d3d->dev,
+         0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+   IDirect3DDevice9_SetSamplerState(d3d->dev,
+         0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+   return true;
+}
+
+/* A line's glyphs, @vs shadow vertices at @start and @vf foreground
+ * ones @fg_off further, drawn where they were written in the menu's
+ * vertex buffer */
+static void d3d9_cg_font_draw_vbuf(d3d9_video_t *d3d, d3d9_cg_font_t *font,
+      unsigned start, unsigned fg_off, unsigned vs, unsigned vf)
+{
+   d3d9_menu_vbuf_unmap(d3d);
+   if (!vs && !vf)
+      return;
+   if (!d3d9_cg_font_bind_atlas(d3d, font))
+      return;
+   IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
+         (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
+         0, sizeof(Vertex));
+   if (vs)
+      IDirect3DDevice9_DrawPrimitive(d3d->dev, D3DPT_TRIANGLELIST,
+            start, vs / 3);
+   if (vf)
+      IDirect3DDevice9_DrawPrimitive(d3d->dev, D3DPT_TRIANGLELIST,
+            start + fg_off, vf / 3);
+}
+
+/* Draws @vert_count glyph vertices from @verts with the atlas bound,
+ * and puts the menu's vertex stream back. */
+static void d3d9_cg_font_draw_verts(d3d9_video_t *d3d, d3d9_cg_font_t *font,
+      Vertex *verts, unsigned vert_count)
+{
+   if (!d3d9_cg_font_bind_atlas(d3d, font))
+      return;
+
+   IDirect3DDevice9_DrawPrimitiveUP(d3d->dev,
+         D3DPT_TRIANGLELIST,
+         vert_count / 3,
+         verts,
+         sizeof(Vertex));
+
+   /* DrawPrimitiveUP unbinds stream source, re-bind for
+    * subsequent display draws in the same frame */
+   IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
+         (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
+         0, sizeof(Vertex));
+}
+
+static void d3d9_cg_font_bind_block(void *data, void *userdata)
+{
+   d3d9_cg_font_t *font = (d3d9_cg_font_t*)data;
+   video_font_raster_block_t *block = (video_font_raster_block_t*)userdata;
+   if (font)
+      font->xmb_plastic = block && block->xmb_plastic;
+}
+
+static void d3d9_cg_font_render_msg(
+      void *userdata, void *data,
+      const char *msg, size_t msg_len,
+      const struct font_params *params)
+{
+   font_params_resolved_t rp;
+   float x, y, scale, drop_mod, drop_alpha;
+   enum text_alignment text_align;
+   int drop_x, drop_y;
+   unsigned r, g, b, alpha;
+   D3DCOLOR color, color_dark = 0;
+   struct font_line_metrics *line_metrics = NULL;
+   float line_height;
+   d3d9_cg_font_t *font  = (d3d9_cg_font_t*)data;
+   d3d9_video_t     *d3d   = (d3d9_video_t*)userdata;
+   float             width  = 0.0f;
+   unsigned          height = 0;
+
+   if (!d3d || !font || !msg || !*msg)
+      return;
+
+   width  = VIDEO_SCALE_W(d3d->vp.full_dims);
+   height = VIDEO_SCALE_H(d3d->vp.full_dims);
+   if (!width || !height)
+      return;
+
+   font_driver_resolve_params(params, &rp);
+   width      = width / rp.x_scale;
+   x          = rp.x;
+   y          = rp.y;
+   scale      = rp.scale;
+   text_align = rp.text_align;
+   drop_x     = rp.drop_x;
+   drop_y     = rp.drop_y;
+   drop_mod   = rp.drop_mod;
+   drop_alpha = rp.drop_alpha;
+   r          = rp.rgba[0];
+   g          = rp.rgba[1];
+   b          = rp.rgba[2];
+   alpha           = rp.rgba[3];
+   color      = D3DCOLOR_ARGB(alpha, r, g, b);
+
+
+   font->font_driver->get_line_metrics(font->font_data, &line_metrics);
+   line_height = line_metrics->height * scale / height;
+
+   /* Growth happens here, before layout. The matching texture is
+    * created at bind time, after layout has cached the line's glyphs. */
+   if (font->font_driver && font->font_data)
+      font->atlas = font->font_driver->get_atlas(font->font_data);
 
    /* Enable alpha blending for font rendering */
    IDirect3DDevice9_SetRenderState(d3d->dev,
@@ -1845,20 +1847,23 @@ static void d3d9_cg_font_render_msg(
       { \
          float line_y = y - (float)(line) * line_height; \
          float fx     = x; \
+         unsigned needed; \
          (void)(count); \
          vs = vf = 0; \
-         fg_off    = (unsigned)(bytes) * 6; \
+         needed = (unsigned)(bytes) * 6; \
+         fg_off = has_drop ? needed : 0; \
+         needed += fg_off; \
          line_vbuf = !!(verts_s = d3d9_menu_vbuf_map(d3d, \
-                  (unsigned)(bytes) * 12, &vb_start)); \
+                  needed, &vb_start)); \
          if (!line_vbuf) \
-            verts_s = d3d9_cg_font_get_scratch(font, (bytes) * 12); \
+            verts_s = d3d9_cg_font_get_scratch(font, needed); \
          if (!(line_ok = !!verts_s)) \
             break; \
          verts_f   = verts_s + fg_off; \
          inv_vp_w  = 1.0f / (float)width; \
          inv_vp_h  = 1.0f / (float)height; \
-         inv_tex_w = 1.0f / (float)VIDEO_SCALE_W(font->tex_dims); \
-         inv_tex_h = 1.0f / (float)VIDEO_SCALE_H(font->tex_dims); \
+         inv_tex_w = 1.0f / (float)font->atlas->width; \
+         inv_tex_h = 1.0f / (float)font->atlas->height; \
          if (text_align == TEXT_ALIGN_RIGHT) \
             fx -= (float)((line_width) * scale) / (float)width; \
          else if (text_align == TEXT_ALIGN_CENTER) \

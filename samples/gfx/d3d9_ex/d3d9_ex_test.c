@@ -926,10 +926,11 @@ static void test_font_free(void *data) { (void)data; }
 
 static font_renderer_driver_t test_font_driver;
 
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *font_path, unsigned font_size,
-      enum font_atlas_format format)
+      enum font_atlas_format format, bool preload_ascii)
 {
+   CHECK(!preload_ascii, "font requests glyphs on demand");
    (void)font_path; (void)font_size; (void)format;
    memset(&test_atlas, 0, sizeof(test_atlas));
    test_atlas.buffer        = test_atlas_pixels;
@@ -998,7 +999,7 @@ static DWORD WINAPI outside_use_thread(void *data)
    {
       case OUTSIDE_FONT_INIT:
          t->font    = d3d9_font_init(t->video, NULL, 12.0f, false);
-         t->worked  = t->font && ((d3d9_font_t*)t->font)->texture;
+         t->worked  = t->font && !((d3d9_font_t*)t->font)->texture;
          break;
       case OUTSIDE_FONT_FREE:
          d3d9_font_free(t->font, false);
@@ -1104,6 +1105,19 @@ static void outside_frame_run(HWND w, bool ex)
             "and the core told that it was used");
       if (!early)
          d3d9_hw_unlock_context(&d3d);
+      if (i == OUTSIDE_FONT_INIT && t.font)
+      {
+         d3d9_font_t *font = (d3d9_font_t*)t.font;
+         /* Layout supplies a glyph before the first bind. Give the
+          * free test a real texture to release on its device turn. */
+         test_atlas_pixels[0] = 255;
+         test_atlas.dirty     = true;
+         d3d9_device_begin(&d3d);
+         CHECK(d3d9_font_bind_atlas(&d3d, font) && font->texture
+               && !test_atlas.dirty, "first bind uploads the font");
+         IDirect3DDevice9_SetTexture(d3d.dev, 0, NULL);
+         d3d9_device_end(&d3d);
+      }
    }
    if (menu.tex)
       d3d9_tex_release((LPDIRECT3DTEXTURE9)menu.tex);
