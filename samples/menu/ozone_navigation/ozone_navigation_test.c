@@ -4003,6 +4003,122 @@ static void check_pad_label(void *ctx, unsigned dims, int x, int y,
 }
 #endif
 
+static size_t dropdown_choice;
+static unsigned dropdown_cancelled;
+
+static int dropdown_ok(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   CHECK(string_is_equal(label, "123") && string_is_equal(path, "choice"),
+         "dropdown confirmation passes the original setting label and path");
+   dropdown_choice = idx;
+   return 0;
+}
+
+static int dropdown_cancel(const char *path, const char *label, unsigned type, size_t idx)
+{
+   dropdown_cancelled++;
+   return 0;
+}
+
+static void check_dropdown(ozone_handle_t *ozone)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_list_t *saved = st->entries.list;
+   const menu_ctx_driver_t *driver = st->driver_ctx;
+   void *userdata = st->userdata;
+   size_t selection = st->selection_ptr;
+   menu_input_pointer_t pointer = st->input_state.pointer;
+   settings_t *settings = config_get_ptr();
+   menu_list_t lists = {0};
+   menu_rows_t rows = {0};
+   menu_rows_t *ptr = &rows;
+   struct menu_row items[20] = {{0}};
+   menu_file_list_cbs_t cbs = {0};
+   ozone_dropdown_t *d = &ozone->dropdown;
+   size_t i;
+   int x, y;
+   if (!settings)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   lists.menu_stack = lists.selection_buf = &ptr;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   rows.list = items;
+   rows.size = ARRAY_SIZE(items);
+   cbs.action_ok = dropdown_ok;
+   cbs.action_cancel = dropdown_cancel;
+   for (i = 0; i < rows.size; i++)
+   {
+      items[i].path = "choice";
+      items[i].label = "123";
+      items[i].actiondata = &cbs;
+   }
+   st->entries.list = &lists;
+   st->driver_ctx = &menu_ctx_ozone;
+   st->userdata = ozone;
+   st->selection_ptr = 0;
+   ozone->last_dims = VIDEO_SCALE_PACK(800, 400);
+   ozone->dimensions.header_height = ozone->dimensions.footer_height = 40;
+   ozone->dimensions.entry_height = 32;
+   d->depth = 2;
+   d->anchor = 340;
+   ozone_dropdown_layout(ozone, rows.size, 0);
+   CHECK(d->y >= 40 && d->y + d->visible * d->row <= 360,
+         "dropdown stays between the header and footer");
+   x = d->x + 10;
+   y = d->y + 10;
+   st->input_state.pointer.type = MENU_POINTER_MOUSE;
+   st->input_state.pointer.flags = 0;
+   st->input_state.pointer.pos = VIDEO_POS_PACK(x, y + d->row);
+   ozone_dropdown_pointer(ozone);
+   CHECK(st->selection_ptr == 1, "mouse hover moves choice focus");
+   ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_DOWN);
+   ozone_dropdown_pointer(ozone);
+   CHECK(st->selection_ptr == 2, "stationary pointer leaves gamepad focus alone");
+   CHECK(ozone_wheel_scroll(ozone, 30) && st->selection_ptr == rows.size - 1
+         && d->first + d->visible == rows.size, "wheel stops at last choice");
+   ozone_wheel_scroll(ozone, -30);
+   CHECK(!st->selection_ptr && !d->first, "wheel returns to first choice");
+   dropdown_choice = OZONE_ENTRY_NONE;
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   st->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   st->input_state.pointer.flags = MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED;
+   st->input_state.pointer.pos = VIDEO_POS_PACK(x, y - d->row);
+   ozone_dropdown_pointer(ozone);
+   ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(d->first == 1 && dropdown_choice == OZONE_ENTRY_NONE,
+         "touch drag scrolls without activating the release row");
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone_pointer_up(ozone, x, y + d->row, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_choice == OZONE_ENTRY_NONE, "press and release must match");
+   ozone_pointer_down(ozone, x, y + d->row, 0, NULL, NULL, 0);
+   ozone_pointer_up(ozone, x, y + d->row, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_choice == 2, "tap commits the displayed row after scrolling");
+   st->input_state.pointer.type = MENU_POINTER_MOUSE;
+   st->input_state.pointer.flags = 0;
+   x = d->x + d->width - 1;
+   y = d->y + d->visible * d->row - 1;
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(d->first + d->visible == rows.size && dropdown_choice == 2,
+         "scrollbar press reaches the bottom without choosing an item");
+   x = d->x + 10;
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_choice == rows.size - 1, "mouse click commits the last row");
+   ozone_pointer_down(ozone, 5, y, 0, NULL, NULL, 0);
+   ozone_pointer_up(ozone, 5, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_cancelled == 1 && dropdown_choice == rows.size - 1, "outside click only cancels");
+   st->input_state.pointer = pointer;
+   st->entries.list = saved;
+   st->driver_ctx = driver;
+   st->userdata = userdata;
+   st->selection_ptr = selection;
+   memset(ozone, 0, sizeof(*ozone));
+   if (!settings)
+      retroarch_config_deinit();
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -4010,6 +4126,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_dropdown(ozone);
 #ifdef HAVE_REMOTE_RETROPAD
    {
       struct menu_row_view entry;
