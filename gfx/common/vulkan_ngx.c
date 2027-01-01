@@ -627,38 +627,27 @@ static bool vulkan_ngx_mode_takes(const vulkan_ngx_t *ngx, unsigned q, unsigned 
         && VIDEO_SCALE_H(dims) <= VIDEO_SCALE_H(ngx->opt_max_dims[q]);
 }
 
-/* The size @quality's mode wants, and the range DLSS takes over all its
- * modes: a core that renders in coarse steps (a factor of the console's
- * resolution) may land outside the one mode's range, and then gets the
- * mode whose range it is in (vulkan_ngx_mode_for) */
+/* The frontend advertises one rectangle of accepted input sizes.
+ * Only expand it to a mode that accepts the entire previous range.
+ * In particular, a fixed Ultra Performance size below the dynamic
+ * range does not make the sizes in between valid DLSS inputs. */
 bool vulkan_ngx_optimal(vulkan_ngx_t *ngx, unsigned quality,
       unsigned out_dims, unsigned *render_dims,
       unsigned *min_dims, unsigned *max_dims)
 {
-   unsigned q, mnw = 0, mnh = 0, mxw = 0, mxh = 0;
+   unsigned q, best = NGX_MODE_QUALITY(quality);
    if (!ngx || !VIDEO_SCALE_W(out_dims) || !VIDEO_SCALE_H(out_dims))
       return false;
-   if (!vulkan_ngx_mode_sizes(ngx, NGX_MODE_QUALITY(quality), out_dims))
+   if (!vulkan_ngx_mode_sizes(ngx, best, out_dims))
       return false;
+   *render_dims = ngx->opt_render_dims[best];
    for (q = 0; q < VULKAN_NGX_MODES; q++)
-   {
-      unsigned mn, mx;
-      if (!vulkan_ngx_mode_sizes(ngx, q, out_dims))
-         continue;
-      mn = ngx->opt_min_dims[q];
-      mx = ngx->opt_max_dims[q];
-      if (!mnw || VIDEO_SCALE_W(mn) < mnw)
-         mnw = VIDEO_SCALE_W(mn);
-      if (!mnh || VIDEO_SCALE_H(mn) < mnh)
-         mnh = VIDEO_SCALE_H(mn);
-      if (VIDEO_SCALE_W(mx) > mxw)
-         mxw = VIDEO_SCALE_W(mx);
-      if (VIDEO_SCALE_H(mx) > mxh)
-         mxh = VIDEO_SCALE_H(mx);
-   }
-   *render_dims = ngx->opt_render_dims[NGX_MODE_QUALITY(quality)];
-   *min_dims    = VIDEO_SCALE_PACK(mnw, mnh);
-   *max_dims    = VIDEO_SCALE_PACK(mxw, mxh);
+      if (     vulkan_ngx_mode_sizes(ngx, q, out_dims)
+            && vulkan_ngx_mode_takes(ngx, q, ngx->opt_min_dims[best])
+            && vulkan_ngx_mode_takes(ngx, q, ngx->opt_max_dims[best]))
+         best = q;
+   *min_dims = ngx->opt_min_dims[best];
+   *max_dims = ngx->opt_max_dims[best];
    return true;
 }
 
