@@ -716,6 +716,7 @@ typedef struct
    size_t slider_choice; /* One-based, zero until the anchor slider changes. */
    bool opens_above;
    bool parent_settings;
+   bool parent_grouped;
    size_t press_first;
    float parent_scroll;
    char title[NAME_MAX_LENGTH];
@@ -11704,21 +11705,23 @@ static void materialui_render_selection_highlight(
       float *shadow_top_colour, float *shadow_bottom_colour)
 {
    /* Only draw highlight if selection is onscreen */
-   if (materialui_entry_onscreen(mui, selection))
+   if (mui->popup.rows ? selection < mui->popup.count : materialui_entry_onscreen(mui, selection))
    {
       int highlight_x;
       int highlight_y;
       int highlight_width;
       int highlight_height;
-      materialui_node_t *node    = NULL;
-      struct menu_state *menu_st = menu_state_get_ptr();
-      menu_list_t *menu_list     = menu_st->entries.list;
-      menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-      if (!list || selection >= list->size)
-         return;
-
-      if (!(node = (materialui_node_t*)list->list[selection].userdata))
-         return;
+      const materialui_row_layout_t *layout;
+      if (mui->popup.rows)
+         layout = &mui->popup.rows[selection].node;
+      else
+      {
+         menu_list_t *menu_list = menu_state_get_ptr()->entries.list;
+         menu_rows_t *list = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+         if (!list || selection >= list->size || !list->list[selection].userdata)
+            return;
+         layout = &((materialui_node_t*)list->list[selection].userdata)->layout;
+      }
 
       /* Now we have a valid node, can determine
        * highlight position and size...
@@ -11726,10 +11729,10 @@ static void materialui_render_selection_highlight(
        *   the height in order to avoid obvious 'seams'
        *   when entries have dividers (rounding errors
        *   would otherwise cause 1px vertical gaps) */
-      highlight_x      = (int)(x_offset + node->layout.x);
-      highlight_width  = (int)(node->layout.entry_width + 0.5f);
-      highlight_y      = (int)((float)header_height - mui->scroll_y + node->layout.y);
-      highlight_height = (int)(node->layout.entry_height + 1.5f);
+      highlight_x      = (int)(x_offset + layout->x);
+      highlight_width  = (int)(layout->entry_width + 0.5f);
+      highlight_y      = (int)((float)header_height - mui->scroll_y + layout->y);
+      highlight_height = (int)(layout->entry_height + 1.5f);
 
       /* Inset the paint only. The whole row remains a touch target. */
       if ((grouped || !(mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW))
@@ -11746,7 +11749,7 @@ static void materialui_render_selection_highlight(
             float ink[16];
             hex32_to_rgba_normalized(mui->colors.list_text_highlighted >> 8,
                   ink, mui->transition_alpha);
-            if (materialui_setting_pressed(mui, selection))
+            if (!mui->popup.rows && materialui_setting_pressed(mui, selection))
             {
                gfx_display_set_alpha(ink, 0.10f * mui->transition_alpha);
                materialui_draw_indicator(mui, p_disp, userdata, video_dims,
@@ -14076,7 +14079,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       rarch_setting_t *dropdown_setting = NULL;
       float scroll = mui->scroll_y;
       int inset = (int)mui->margin / 4;
-      hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint, 0.085f);
+      hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint, 0.065f * mui->transition_alpha);
       mui->scroll_y = 0;
       for (j = 0; j < mui->popup.count; j++)
       {
@@ -14085,12 +14088,13 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
                   (int)row->node.x + inset, (int)(header_height + row->group_top) + inset,
                   (int)row->node.entry_width - 2 * inset, (int)row->group_height - 2 * inset,
-                  mui->margin, tint);
+                  mui->margin * 5 / 4, tint);
          if (j == mui->popup.anchor)
-            materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
-                  (int)row->node.x, (int)(header_height + row->node.y),
-                  (int)row->node.entry_width, (int)row->node.entry_height,
-                  mui->margin * 3 / 4, mui->colors.list_highlighted_background);
+            materialui_render_selection_highlight(mui, p_disp, userdata, video_info->dims,
+                  header_height, 0, j, mui->popup.parent_grouped,
+                  mui->colors.list_highlighted_background,
+                  mui->colors.selection_marker_shadow_top,
+                  mui->colors.selection_marker_shadow_bottom);
          materialui_render_default_layout(mui, userdata, video_info->dims,
                &row->node, &row->entry, !string_is_empty(row->entry.rich_label)
                   ? row->entry.rich_label : row->entry.path,
@@ -17652,6 +17656,8 @@ static int materialui_list_push(void *data, void *userdata,
    popup->dims = mui->last_dims;
    popup->parent_scroll = mui->scroll_y;
    popup->parent_settings = mui->settings_page && !mui->settings_results;
+   popup->parent_grouped = menu_has_settings_groups(
+         MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0), MENU_SETTINGS);
    popup->row_height = row;
    popup->slots = MIN(8U, (unsigned)MAX(above, below) / row);
    popup->max_width = right - left;
@@ -17687,7 +17693,7 @@ static int materialui_list_push(void *data, void *userdata,
    /* Bind the entire tail before running callbacks on the source list. */
    for (i = begin; i < end; i++)
       menu_entry_get(&popup->rows[i - begin].entry, 0, i, list, true);
-   if (popup->rows)
+   if (popup->parent_grouped)
    {
       menu_settings_span_t span = {0};
       for (i = begin; i < end; i = span.end)
