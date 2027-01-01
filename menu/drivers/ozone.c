@@ -658,6 +658,9 @@ struct ozone_pad_button
 typedef struct ozone_pad_preview
 {
    unsigned key, count;
+   float aspect;
+   bool portrait, rendered;
+   gfx_surface_t *surface;
    struct ozone_pad_button buttons[48];
 } ozone_pad_preview_t;
 #endif
@@ -3764,6 +3767,11 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
    ozone_detach_icons(ozone);
+#ifdef HAVE_OVERLAY
+   for (i = 0; i < ARRAY_SIZE(ozone->pad_previews); i++)
+      gfx_surface_free(ozone->pad_previews[i].surface);
+   memset(ozone->pad_previews, 0, sizeof(ozone->pad_previews));
+#endif
    menu_tile_icons_free(&ozone->browser_icons);
    ozone->header_icon = 0;
    for (i = 0; i < ARRAY_SIZE(ozone->system_icons); i++)
@@ -15793,6 +15801,10 @@ static void ozone_render(void *data,
       menu_main_pointer(&ozone->classic_editor, &ozone->pointer);
       pointer_enabled = false;
    }
+#ifdef HAVE_OVERLAY
+   if (ozone_net_root(ozone) && (ozone_overlay_picker() || ozone_net_page_id(ozone) == OZ_NET_PICKER))
+      ozone_pad_preview_prepare(ozone, ozone->last_dims);
+#endif
    if (pointer_enabled && ozone_net_root(ozone))
    {
       ozone_net_focus(ozone, ozone_net_hit(ozone,
@@ -19275,8 +19287,12 @@ static void ozone_populate_entries(
       return;
 
 #ifdef HAVE_OVERLAY
-   ozone->layout_template = false;
-   memset(ozone->pad_previews, 0, sizeof(ozone->pad_previews));
+   {
+      unsigned cell;
+      ozone->layout_template = false;
+      for (cell = 0; cell < ARRAY_SIZE(ozone->pad_previews); cell++)
+         ozone->pad_previews[cell].key = 0;
+   }
 #endif
    if (ozone->dropdown.depth)
    {

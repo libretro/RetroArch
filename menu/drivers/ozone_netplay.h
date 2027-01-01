@@ -259,8 +259,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             {
                bool saved = key == ARRAY_SIZE(overlay_builtin_pads);
                preview = &ozone->pad_previews[i - g.first];
-               ozone_pad_preview_load(preview, (unsigned)key + (saved ? i : 0), saved ? label : NULL);
-               if (!preview->count)
+               if (preview->key != (unsigned)key + (saved ? i : 0) + 1 || !preview->count)
                   preview = NULL;
             }
             if (key == ARRAY_SIZE(overlay_builtin_pads))
@@ -611,9 +610,11 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
 #ifdef HAVE_OVERLAY
       if (preview && preview->count)
       {
+         int label_y = height - MAX(line, height / 6);
+         int area = MAX(1, label_y - line / 2);
          gfx_display_set_alpha(tint, 1.0f);
          ozone_pad_preview_draw(ozone, preview, disp, userdata, dims, matrix,
-               cx, cy - line / 4, width, MAX(1, height - 3 * line), tint);
+               cx, y + area / 2, width, MAX(1, area - line), tint);
       }
       else
 #endif
