@@ -167,6 +167,14 @@ static void core_grid_set_zoom(bool list, float target)
 #endif
 }
 
+static void core_grid_slide(bool list, int width, int x)
+{
+   int start = width * 2 / 5;
+   int travel = MAX(1, width * 3 / 5 - start);
+   int dx = x - core_grid.thumb_offset - start;
+   core_grid_set_zoom(list, 2.0f - 3.0f * MAX(0, MIN(dx, travel)) / travel);
+}
+
 static int core_grid_thumb(int width)
 {
    int start = width * 2 / 5;
@@ -523,6 +531,11 @@ static enum menu_action core_grid_input(struct menu_state *st,
                && (on_thumb || (x >= g.width * 2 / 5 && x <= g.width * 3 / 5))
                && rows->list[0].type != FILE_TYPE_CORE_EMPTY;
          core_grid.thumb_offset = on_thumb ? offset : 0;
+#ifdef HAVE_HOME_PLACEMENT
+         core_grid.slider_contact = core_grid.sliding && core_grid_has_layout()
+               && core_grid.press_device == MENU_POINTER_TOUCHSCREEN
+               && !config_get_ptr()->bools.kiosk_mode_enable ? menu_driver_get_current_time() : 0;
+#endif
       }
       /* The grid bypasses menu_input_post_iterate(). Discard interrupted
        * contacts through lift and release the generic inhibit here. */
@@ -535,6 +548,42 @@ static enum menu_action core_grid_input(struct menu_state *st,
          if (!(hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
             st->input_state.select_inhibit = false;
       }
+#ifdef HAVE_HOME_PLACEMENT
+      if (rows->list[0].type != FILE_TYPE_CORE_EMPTY && core_grid_has_layout()
+            && !config_get_ptr()->bools.kiosk_mode_enable)
+      {
+         bool right = enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+               && !menu_pointer_cancel_held && !st->input_state.cancel_inhibit
+               && y >= g.bar && y < 2 * g.bar && x >= g.width * 2 / 5 && x <= g.width * 3 / 5;
+         bool hold = false;
+         if (core_grid.sliding && core_grid.slider_contact)
+         {
+            if (abs(x - core_grid.press_x) > MAX(3, g.bar / 8) ||
+                abs(y - core_grid.press_y) > MAX(3, g.bar / 8))
+               core_grid.slider_contact = 0;
+            else if (pressed)
+            {
+               if (menu_driver_get_current_time() - core_grid.slider_contact < MENU_INPUT_PRESS_TIME_LONG)
+               {
+                  core_grid.pressed = true;
+                  return MENU_ACTION_NOOP;
+               }
+               hold = true;
+            }
+            else
+               core_grid_slide(list, g.width, x);
+         }
+         if (right || hold || action == MENU_ACTION_SCROLL_HOME)
+         {
+            core_grid.pressed = core_grid.sliding = core_grid.scrolling = false;
+            menu_pointer_cancel_held = right;
+            menu_grid_placement_open(core_grid_screen(), list ? 2 : 0);
+            grid_right_held = right;
+            grid_slider_open_shape(pressed);
+            return MENU_ACTION_NOOP;
+         }
+      }
+#endif
       /* A sidebar drag owns the contact through release. */
       if (g.split && !core_grid.sliding && !core_grid.scrolling)
       {
@@ -635,12 +684,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
       {
          core_grid.scroll_offset = 0;
          if (pressed)
-         {
-            int start = g.width * 2 / 5;
-            int travel = MAX(1, g.width * 3 / 5 - start);
-            int dx = x - core_grid.thumb_offset - start;
-            core_grid_set_zoom(list, 2.0f - 3.0f * MAX(0, MIN(dx, travel)) / travel);
-         }
+            core_grid_slide(list, g.width, x);
          core_grid.dragged = true;
          core_grid.sliding = pressed;
          action = MENU_ACTION_NOOP;
@@ -1202,7 +1246,7 @@ static void core_grid_xmb_edit_label(void *ctx, unsigned dims, int x, int y,
 {
    int w = VIDEO_SCALE_W(dims);
    int bar = MAX(12, VIDEO_SCALE_H(dims) / 16);
-   int width = y < bar ? w * 7 / 32 : x >= w * 7 / 8 ? w / 9 : w / 3;
+   int width = y < bar ? w * 7 / 32 : y < 2 * bar && x >= w * 3 / 4 ? w / 9 : w / 3;
    core_grid_fit_label(ctx, dims, NULL, x, y, MAX(1, width), MAX(height, bar * 4 / 5),
          text, color, false, CORE_GRID_CENTER);
 }
@@ -1351,10 +1395,19 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          else
             label(ctx, dims, x, y, bar, i ? "+" : "-", color);
       }
-      rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5,
-            g.split ? MAX(2, bar / 14) : 1, text_color);
-      rect(ctx, dims, core_grid_thumb(g.width) - bar / 8,
-            bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
+#ifdef HAVE_HOME_PLACEMENT
+      if (style == MENU_GRID_XMB || style == MENU_GRID_OZONE)
+         grid_core_slider(ctx, dims, rect, g.width * 2 / 5, bar + bar / 2,
+               g.width / 5, core_grid_thumb(g.width), MAX(6, bar / 4),
+               g.split ? MAX(2, bar / 14) : 1, text_color, ink, false);
+      else
+#endif
+      {
+         rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5,
+               g.split ? MAX(2, bar / 14) : 1, text_color);
+         rect(ctx, dims, core_grid_thumb(g.width) - bar / 8,
+               bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
+      }
    }
 
 #ifdef HAVE_HOME_PLACEMENT

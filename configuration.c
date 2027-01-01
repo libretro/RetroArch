@@ -4967,6 +4967,8 @@ static struct config_uint_setting *populate_settings_uint_into(
       return NULL;
 
 #ifdef HAVE_XMB
+   SETTING_UINT("xmb_core_slider_thumb", &settings->uints.xmb_core_slider_thumb, true, 2, false);
+   SETTING_UINT("xmb_core_slider_track", &settings->uints.xmb_core_slider_track, true, 0, false);
    SETTING_UINT("xmb_main_hidden", &settings->uints.xmb_main_hidden, true, 0, false);
    SETTING_UINT("xmb_main_icon_size", &settings->uints.xmb_main_icon_size, true, 100, false);
    SETTING_UINT("xmb_main_row_height", &settings->uints.xmb_main_row_height, true, 100, false);
@@ -4990,6 +4992,8 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("ozone_image_spread", &settings->uints.ozone_image_layout[6], true, 0, false);
    SETTING_UINT("ozone_image_shaders", &settings->uints.ozone_image_layout[7], true, 0, false);
    SETTING_UINT("ozone_image_hidden_bars", &settings->uints.ozone_image_layout[8], true, 0, false);
+   SETTING_UINT("ozone_core_slider_thumb", &settings->uints.ozone_core_slider_thumb, true, 2, false);
+   SETTING_UINT("ozone_core_slider_track", &settings->uints.ozone_core_slider_track, true, 0, false);
    SETTING_UINT("ozone_grid_slider_track", &settings->uints.ozone_grid_slider_track, true, 0, false);
    SETTING_UINT("ozone_grid_slider", &settings->uints.ozone_grid_slider, true, 0, false);
    SETTING_UINT("ozone_image_button_shapes", &settings->uints.ozone_image_layout[9], true, 0, false);

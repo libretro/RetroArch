@@ -474,6 +474,9 @@ static struct
    retro_time_t zoom_time;
    float zoom, zoom_target;
    int thumb_offset;
+#ifdef HAVE_HOME_PLACEMENT
+   retro_time_t slider_contact;
+#endif
    int press_x, press_y;
    uint32_t pointer;
    enum menu_pointer_type press_device;

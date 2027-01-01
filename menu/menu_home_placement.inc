@@ -407,6 +407,11 @@ static void placement_shape_draw(void *ctx, unsigned dims,
       MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
       MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE
    };
+   static const enum msg_hash_enums tracks[MENU_HOME_SHAPES] = {
+      MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER_THIN,
+      MENU_ENUM_LABEL_VALUE_GRID_TRACK_ROUNDED,
+      MENU_ENUM_LABEL_VALUE_GRID_TRACK_SQUARE
+   };
    int width, top, row, left, edge;
    home_shape_layout(w, h, &width, &top, &row);
    left = (w - width) / 2;
@@ -431,8 +436,7 @@ static void placement_shape_draw(void *ctx, unsigned dims,
          int y = top + row * (j+1);
          if (j == selected)
             rect(ctx, dims, x, y, span, row, focused ? 0xff216859 : 0xff354956);
-         label(ctx, dims, x+span/2, y+row/2, size, msg_hash_to_str(i && !j
-               ? MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER_THIN : names[j]), 0xffffffff);
+         label(ctx, dims, x+span/2, y+row/2, size, msg_hash_to_str(i ? tracks[j] : names[j]), 0xffffffff);
       }
    }
 }

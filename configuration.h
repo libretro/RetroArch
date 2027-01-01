@@ -447,6 +447,10 @@ typedef struct settings
       unsigned media_player_controls_scale;
       unsigned ozone_grid_slider;
       unsigned ozone_grid_slider_track;
+      unsigned xmb_core_slider_thumb;
+      unsigned xmb_core_slider_track;
+      unsigned ozone_core_slider_thumb;
+      unsigned ozone_core_slider_track;
       unsigned ozone_image_layout[10];
       unsigned media_control_layout[MEDIA_SLOT_COUNT];
       unsigned media_control_appearance[MEDIA_SLOT_COUNT];
