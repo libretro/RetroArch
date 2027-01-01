@@ -3,7 +3,19 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST };
+
+/* Host can be reached directly or through Link Play. Its settings tile
+ * opens the same native list one level deeper. */
+static bool ozone_net_host_page(void)
+{
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+   return stack && (stack->size == 2 || (stack->size == 3 &&
+            string_is_equal(stack->list[1].label, msg_hash_to_str(MSG_LINK_PLAY))))
+         && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_NETWORK_HOSTING_SETTINGS_LIST_STR);
+}
 
 /* Keys are persistent across builds. Lowercase hides a shortcut. */
 struct ozone_net_slot
@@ -14,6 +26,16 @@ struct ozone_net_slot
 
 static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 {
+   static const struct ozone_net_slot host[] = {
+      {'A', MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE, MSG_OZONE_HOST_PUBLIC},
+      {'B', MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER, MSG_OZONE_HOST_RELAY},
+      {'C', MENU_ENUM_LABEL_NETPLAY_PASSWORD, MSG_OZONE_HOST_PLAY},
+      {'D', MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD, MSG_OZONE_HOST_WATCH},
+      {'E', MENU_ENUM_LABEL_NETPLAY_ALLOW_PAUSING, MENU_ENUM_LABEL_VALUE_NETPLAY_ALLOW_PAUSING},
+      {'F', MENU_ENUM_LABEL_NETPLAY_LINK, MENU_ENUM_LABEL_VALUE_NETPLAY_LINK},
+      {'G', MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS, MSG_OZONE_HOST_SETTINGS},
+      {0}
+   };
    static const struct ozone_net_slot hub[] = {
       {'A', MENU_ENUM_LABEL_NETPLAY, MSG_OZONE_BROWSE_ROOMS},
       {'B', MSG_LINK_PLAY, MSG_LINK_PLAY},
@@ -86,6 +108,8 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
    if (page == OZ_NET_PYRO)
       return pyro;
 #endif
+   if (page == OZ_NET_HOST)
+      return host;
    return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;
 }
 

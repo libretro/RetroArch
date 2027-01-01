@@ -43874,6 +43874,42 @@ MSG_HASH(
    "Stop Streaming"
    )
 MSG_HASH(
+   MSG_OZONE_HOST_SETTINGS,
+   "Host Settings"
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_PUBLIC,
+   "Public Lobby"
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_RELAY,
+   "Use Relay"
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_PLAY,
+   "Player Password"
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_WATCH,
+   "Spectator Password"
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_READY,
+   "Choose who can join, then start hosting."
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_ACTIVE,
+   "Hosting is enabled."
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_CLIENT,
+   "Disconnect from the current session before hosting."
+   )
+MSG_HASH(
+   MSG_OZONE_HOST_LISTED,
+   "List this room in the public lobby so other players can find it."
+   )
+MSG_HASH(
    MSG_OZONE_EDIT_LAYOUT,
    "Edit Layout"
    )

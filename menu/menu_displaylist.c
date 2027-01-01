@@ -11698,9 +11698,9 @@ static unsigned menu_displaylist_netplay_controls(menu_rows_t *list)
    return count;
 }
 
-static unsigned menu_displaylist_netplay_actions(menu_rows_t *list)
+static unsigned menu_displaylist_netplay_invite(menu_rows_t *list)
 {
-   unsigned count = menu_displaylist_netplay_controls(list);
+   unsigned count = 0;
 #ifdef HAVE_RQR
    if (config_get_ptr()->bools.qr_code_enable
          && networking_state_get_ptr()->host_room.id > 0
@@ -11709,6 +11709,12 @@ static unsigned menu_displaylist_netplay_actions(menu_rows_t *list)
             MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL) ? 1 : 0;
 #endif
    return count;
+}
+
+static unsigned menu_displaylist_netplay_actions(menu_rows_t *list)
+{
+   unsigned count = menu_displaylist_netplay_controls(list);
+   return count + menu_displaylist_netplay_invite(list);
 }
 
 const char *menu_link_play_hint(void)
@@ -19941,24 +19947,49 @@ static bool menu_displaylist_ctl_internal(
                         MENU_SETTING_ACTION);
                }
 
-               for (i = 0; i < ARRAY_SIZE(build_list); i++)
+#ifdef HAVE_OZONE
+               if (ozone_net_home(settings) && ozone_net_host_page()
+                     && !settings->bools.kiosk_mode_enable)
                {
-                  switch (build_list[i].enum_idx)
+                  const struct ozone_net_slot *slot = ozone_net_slots(OZ_NET_HOST);
+                  menu_displaylist_netplay_invite(list);
+                  /* Keep session commands pinned. Reuse native setting
+                   * callbacks, including the masked password dialogs. */
+                  for (; slot->key; slot++)
                   {
-                     case MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES:
-                        build_list[i].checked = netplay_allow_slaves;
-                        break;
-                     case MENU_ENUM_LABEL_NETPLAY_MITM_SERVER:
-                     case MENU_ENUM_LABEL_NETPLAY_CUSTOM_MITM_SERVER:
-                        build_list[i].checked = netplay_use_mitm_server;
-                        break;
-                     default:
-                        break;
+                     if (slot->id == MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS)
+                        menu_entries_append_action(list, slot->label,
+                              MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS_STR, slot->id);
+                     else
+                        MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, slot->id,
+                              (slot->id == MENU_ENUM_LABEL_NETPLAY_PASSWORD ||
+                               slot->id == MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD)
+                              ? PARSE_ONLY_STRING : PARSE_ONLY_BOOL, false);
                   }
+                  count = ozone_net_arrange(list, OZ_NET_HOST);
                }
+               else
+#endif
+               {
+                  for (i = 0; i < ARRAY_SIZE(build_list); i++)
+                  {
+                     switch (build_list[i].enum_idx)
+                     {
+                        case MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES:
+                           build_list[i].checked = netplay_allow_slaves;
+                           break;
+                        case MENU_ENUM_LABEL_NETPLAY_MITM_SERVER:
+                        case MENU_ENUM_LABEL_NETPLAY_CUSTOM_MITM_SERVER:
+                           build_list[i].checked = netplay_use_mitm_server;
+                           break;
+                        default:
+                           break;
+                     }
+                  }
 
-               count += menu_displaylist_parse_selective_list(list, settings,
-                     build_list, ARRAY_SIZE(build_list), false);
+                  count += menu_displaylist_parse_selective_list(list, settings,
+                        build_list, ARRAY_SIZE(build_list), false);
+               }
             }
 #endif
             info->flags       |= MD_FLAG_NEED_REFRESH

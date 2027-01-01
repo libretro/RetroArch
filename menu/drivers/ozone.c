@@ -15449,7 +15449,16 @@ static void ozone_render(void *data,
 
 #ifdef HAVE_NETWORKING
    if (ozone_net_root(ozone))
-      ozone_net_scale(ozone_net_page_id(ozone), ozone->net_scale);
+   {
+      unsigned page = ozone_net_page_id(ozone);
+      ozone_net_scale(page, ozone->net_scale);
+      if (page == OZ_NET_HOST && !ozone->classic_editor.open
+            && ozone_net_host_changed(MENU_LIST_GET_SELECTION(menu_list, 0)))
+      {
+         menu_st->selection_ptr = 0;
+         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      }
+   }
 #endif
    if (ozone->classic_editor.save_layout &&
          (!ozone->classic_editor.open || !ozone_net_root(ozone)))
