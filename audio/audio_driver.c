@@ -15529,6 +15529,9 @@ static const char *audio_device_step(const struct audio_device_list *devices,
 
 const char *audio_driver_step_device(const char *current, bool next)
 {
+   /* Left/right can select a device without opening the Device list. */
+   if (!audio_driver_st.devices_list)
+      audio_driver_refresh_devices_list();
    return audio_device_step(audio_driver_st.devices_list, current, next);
 }
 
@@ -19877,6 +19880,9 @@ bool microphone_driver_deinit(bool is_reset)
 
 const char *microphone_driver_step_device(const char *current, bool next)
 {
+   /* Left/right can select a device without opening the Device list. */
+   if (!mic_driver_st.devices_list)
+      microphone_driver_refresh_devices_list();
    return audio_device_step(mic_driver_st.devices_list, current, next);
 }
 

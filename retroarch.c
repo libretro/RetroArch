@@ -2079,19 +2079,11 @@ void drivers_init(
             settings,
             audio_driver_has_callback());
       audio_driver_drop_kept();
-      /* Whether or not init succeeded: the list is how the user gets
-       * out of a failed device choice. */
-      audio_driver_refresh_devices_list();
    }
 
 #ifdef HAVE_MICROPHONE
    if (flags & DRIVER_MICROPHONE_MASK)
-   {
       microphone_driver_init_internal(settings);
-      /* Whether or not init succeeded, as for audio: the list is how
-       * the user gets out of a failed device choice. */
-      microphone_driver_refresh_devices_list();
-   }
 #endif
 
    if (flags & DRIVER_CAMERA_MASK)

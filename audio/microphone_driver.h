@@ -789,8 +789,7 @@ bool microphone_driver_get_devices_list(void **ptr);
  * through the running instance when that is the driver configured,
  * from the configured driver with no context otherwise - a driver the
  * user has picked in the menu, or one that failed to open. Called
- * after init whether or not it succeeded, and each time the Device
- * screen opens. */
+ * when opening the Device screen or stepping without a cached list. */
 void microphone_driver_refresh_devices_list(void);
 
 #endif /* RETROARCH_MICROPHONE_DRIVER_H */
