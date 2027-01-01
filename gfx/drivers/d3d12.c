@@ -9503,7 +9503,9 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
-   unsigned rot         = c->rot;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp->dims) : VIDEO_SCALE_W(vp->dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp->dims) : VIDEO_SCALE_H(vp->dims);
    d3d12_share_plan_t share_plan;
    c->mvp_last_pass     = d3d12->unit_mvp;
    c->rt_rot            = c->rot;
@@ -9536,8 +9538,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = ((rot & 1u) ? VIDEO_SCALE_H(vp->dims)
-                     : VIDEO_SCALE_W(vp->dims)) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9562,8 +9563,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = ((rot & 1u) ? VIDEO_SCALE_W(vp->dims)
-                     : VIDEO_SCALE_H(vp->dims)) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9583,8 +9583,8 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = (rot & 1u) ? VIDEO_SCALE_H(vp->dims) : VIDEO_SCALE_W(vp->dims);
-         height = (rot & 1u) ? VIDEO_SCALE_W(vp->dims) : VIDEO_SCALE_H(vp->dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_DBG("[D3D12] Updating framebuffer size %ux%u.\n", width, height);
@@ -9593,21 +9593,23 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
          bool has_rt = (i != (c->shader_preset->passes - 1))
             || d3d12_chain_feedback(c, i)
             || media_target
-            || (width  != VIDEO_SCALE_W(vp->dims))
-            || (height != VIDEO_SCALE_H(vp->dims));
+            || width  != turned_w
+            || height != turned_h;
 
          if (!has_rt)
          {
             c->pass[i].viewport.TopLeftX    = VIDEO_POS_X(vp->pos);
             c->pass[i].viewport.TopLeftY    = VIDEO_POS_Y(vp->pos);
-            c->pass[i].viewport.Width       = width;
-            c->pass[i].viewport.Height      = height;
+            c->pass[i].viewport.Width       = VIDEO_SCALE_W(vp->dims);
+            c->pass[i].viewport.Height      = VIDEO_SCALE_H(vp->dims);
             c->pass[i].viewport.MinDepth    = 0.0f;
             c->pass[i].viewport.MaxDepth    = 1.0f;
             c->pass[i].scissorRect.left     = VIDEO_POS_X(vp->pos);
             c->pass[i].scissorRect.top      = VIDEO_POS_Y(vp->pos);
-            c->pass[i].scissorRect.right    = VIDEO_POS_X(vp->pos) + width;
-            c->pass[i].scissorRect.bottom   = VIDEO_POS_Y(vp->pos) + height;
+            c->pass[i].scissorRect.right    = VIDEO_POS_X(vp->pos)
+               + VIDEO_SCALE_W(vp->dims);
+            c->pass[i].scissorRect.bottom   = VIDEO_POS_Y(vp->pos)
+               + VIDEO_SCALE_H(vp->dims);
          }
          else
          {
@@ -9659,13 +9661,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                c->pass[i].rt.rt_view = rt_view;
             }
             c->mvp_last_pass = (c == &d3d12->filter)
-               ? d3d12->mvp : *video_views_turn_mvp(&d3d12->unit_mvp, rot);
-            if (rot & 1u)
-            {
-               unsigned tmp = width;
-               width        = height;
-               height       = tmp;
-            }
+               ? d3d12->mvp : *video_views_turn_mvp(&d3d12->unit_mvp, c->rot);
 
             c->pass[i].rt.size_data.x = width;
             c->pass[i].rt.size_data.y = height;

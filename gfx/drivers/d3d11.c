@@ -4049,6 +4049,10 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
    sine                    = sinf(radians);
    video_mvp_affine(d3d11->mvp.data, d3d11->ubo_values.mvp.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
+   if (     d3d11->chain.shader_preset
+         && d3d11->chain.shader_preset->passes
+         && !d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].rt.handle)
+      d3d11->chain.mvp_last_pass = d3d11->mvp;
 
    /* Retry after a failed upload, even if the caller switches back. */
    d3d11->frame.rotation_valid = false;
@@ -6991,13 +6995,15 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       d3d11_chain_t *c, unsigned width, unsigned height, unsigned vp_dims)
 {
    size_t i;
-   int rot;
    bool last_pass;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
    d3d11_share_plan_t share_plan;
-   c->mvp_last_pass = d3d11->ubo_values.mvp;
-   rot              = c->rot;
+   c->mvp_last_pass     = d3d11->ubo_values.mvp;
+   c->rt_rot            = c->rot;
 
    /* Each pass's target made or borrowed in turn: a borrowed one let
     * go first, the plan worked out before any is made. */
@@ -7020,7 +7026,7 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = (rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims)) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -7045,7 +7051,7 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = (rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims)) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -7065,8 +7071,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
-         height = rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_DBG("[D3D11] Updating framebuffer size %ux%u.\n", width, height);
@@ -7076,8 +7082,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
 
       if (     !last_pass
 			|| d3d11_chain_feedback(c, i)
-            || (width  != VIDEO_SCALE_W(vp_dims))
-            || (height != VIDEO_SCALE_H(vp_dims)))
+            || width  != turned_w
+            || height != turned_h)
       {
          c->pass[i].viewport.Width    = width;
          c->pass[i].viewport.Height   = height;
@@ -7119,15 +7125,9 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       }
       else
       {
-         c->mvp_last_pass = d3d11->mvp;
-
-		 if (rot % 2)
-		 {
-			unsigned tmp = width;
-			width = height;
-			height = tmp;
-		 }
-
+         d3d11_release_texture(&c->pass[i].rt);
+         memset(&c->pass[i].rt, 0, sizeof(c->pass[i].rt));
+         c->mvp_last_pass          = d3d11->mvp;
          c->pass[i].rt.size_data.x = width;
          c->pass[i].rt.size_data.y = height;
          c->pass[i].rt.size_data.z = 1.0f / width;
@@ -12207,9 +12207,11 @@ static bool d3d11_gfx_frame_body(
          d3d11_init_texture(d3d11->device, &d3d11->chain.history[0]);
       }
 
-      if (d3d11->flags & D3D11_ST_FLAG_RESIZE_RTS)
+      d3d11->chain.rot = (uint8_t)video_driver_get_rotation_snapshot();
+      if (     (d3d11->flags & D3D11_ST_FLAG_RESIZE_RTS)
+            || (   d3d11->chain.shader_preset
+                && (d3d11->chain.rt_rot & 1u) != (d3d11->chain.rot & 1u)))
       {
-         d3d11->chain.rot = (uint8_t)video_driver_get_rotation_snapshot();
          d3d11_chain_init_render_targets(d3d11, &d3d11->chain, width, height,
                d3d11->vp.dims);
          d3d11->flags &= ~D3D11_ST_FLAG_RESIZE_RTS;

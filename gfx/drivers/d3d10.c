@@ -4674,7 +4674,9 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
    size_t i;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
-   unsigned rot         = c->rot;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
    c->mvp_last_pass     = d3d10->ubo_values.mvp;
    c->rt_rot            = c->rot;
    for (i = 0; i < c->shader_preset->passes; i++)
@@ -4690,8 +4692,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = ((rot & 1u) ? VIDEO_SCALE_H(vp_dims)
-                     : VIDEO_SCALE_W(vp_dims)) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -4716,8 +4717,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = ((rot & 1u) ? VIDEO_SCALE_W(vp_dims)
-                     : VIDEO_SCALE_H(vp_dims)) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -4737,8 +4737,8 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = (rot & 1u) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
-         height = (rot & 1u) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_LOG("[D3D10] Updating framebuffer size %ux%u.\n", width, height);
@@ -4746,8 +4746,8 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
       /* A last pass reading its own feedback needs a target to keep */
       if (     (i != (c->shader_preset->passes - 1))
             || d3d10_chain_feedback(c, i)
-            || (width  != VIDEO_SCALE_W(vp_dims))
-            || (height != VIDEO_SCALE_H(vp_dims)))
+            || width  != turned_w
+            || height != turned_h)
       {
          c->pass[i].viewport.Width    = width;
          c->pass[i].viewport.Height   = height;
@@ -4788,13 +4788,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
          d3d10_release_texture(&c->pass[i].rt);
          memset(&c->pass[i].rt, 0, sizeof(c->pass[i].rt));
          c->mvp_last_pass = (c == &d3d10->chain)
-            ? d3d10->mvp : *video_views_turn_mvp(&d3d10->ubo_values.mvp, rot);
-         if (rot & 1u)
-         {
-            unsigned tmp = width;
-            width        = height;
-            height       = tmp;
-         }
+            ? d3d10->mvp : *video_views_turn_mvp(&d3d10->ubo_values.mvp, c->rot);
          c->pass[i].rt.size_data.x = width;
          c->pass[i].rt.size_data.y = height;
          c->pass[i].rt.size_data.z = 1.0f / width;
