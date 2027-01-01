@@ -2334,9 +2334,8 @@ static void sdl3_raster_font_prepare_texture(sdl3_raster_t *font)
          font->tex = NULL;
          return;
       }
-      /* Keep allocation failure visible at init, but expand and upload
-       * pixels only if the font is drawn. Further glyphs leave this
-       * full dirty rectangle intact until the first upload. */
+      /* A new texture needs the whole atlas, including glyphs
+       * cached while measuring the first line. */
       font->atlas->dirty       = true;
       font->atlas->dirty_rects = 0;
       font->atlas->dirty_xy0   = 0;
@@ -2427,11 +2426,11 @@ static void *sdl3_raster_font_init(void *data, const char *font_path,
 
    font->vid = vid;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver, &font->font_data,
-            font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            font_path, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
-      RARCH_WARN("[SDL3] sdl3_raster_font_init: font_renderer_create_default "
+      RARCH_WARN("[SDL3] sdl3_raster_font_init: font_renderer_create_with_preload "
             "failed for path \"%s\" size %.1f.\n",
             font_path ? font_path : "(default)", font_size);
       free(font);
@@ -2449,17 +2448,6 @@ static void *sdl3_raster_font_init(void *data, const char *font_path,
          font->atlas->max_dims = VIDEO_SCALE_PACK(
                (unsigned)max_tex, (unsigned)max_tex);
    }
-   sdl3_raster_font_prepare_texture(font);
-
-   if (!font->tex)
-   {
-      RARCH_WARN("[SDL3] sdl3_raster_font_init: atlas allocation failed: %s.\n",
-            SDL_GetError());
-      font->font_driver->free(font->font_data);
-      free(font);
-      return NULL;
-   }
-
    return font;
 }
 
@@ -2525,7 +2513,9 @@ static void sdl3_raster_font_render_message(
     * before its first glyph is drawn, and the stand-in counts there */
    glyph_q = get_glyph(font_data, '?');
 
-#define FONT_LAYOUT_ALIGNED (align == TEXT_ALIGN_RIGHT \
+/* Collect the first line's glyphs before allocating and uploading
+ * the texture. Subsequent left-aligned lines keep their single pass. */
+#define FONT_LAYOUT_ALIGNED (!font->tex || align == TEXT_ALIGN_RIGHT \
       || align == TEXT_ALIGN_CENTER)
 /* A glyph cached mid-line lands in the atlas after the line's upload:
  * what is batched goes out first, on the texture it was laid out for. */
@@ -2533,14 +2523,15 @@ static void sdl3_raster_font_render_message(
    do \
    { \
       (void)(glyph); \
-      if (font->atlas->dirty) \
+      if (line_ok && font->atlas->dirty) \
       { \
-         if (line_ok && n_glyphs > 0) \
+         if (n_glyphs > 0) \
             SDL_RenderGeometry(font->vid->renderer, font->tex, \
                   verts, n_glyphs * 4, idx, n_glyphs * 6); \
          n_glyphs = 0; \
          sdl3_raster_font_upload_atlas(font); \
-         line_ok  = line_ok && font->tex; \
+         if (!font->tex) \
+            return; \
          inv_w    = 1.0f / (float)VIDEO_SCALE_W(font->tex_dims); \
          inv_h    = 1.0f / (float)VIDEO_SCALE_H(font->tex_dims); \
       } \
@@ -2549,11 +2540,13 @@ static void sdl3_raster_font_render_message(
    do \
    { \
       (void)(count); \
-      line_ok = ((bytes) > 0 && font->tex); \
-      if (!line_ok) \
+      if (!(bytes)) \
          break; \
-      if (font->atlas->dirty) \
+      if (!font->tex || font->atlas->dirty) \
          sdl3_raster_font_upload_atlas(font); \
+      if (!font->tex) \
+         return; \
+      line_ok = true; \
       x = pos_x * (float)width; \
       y = (1.0f - (pos_y - (float)(line) * line_height_norm)) \
          * (float)height; \
@@ -2624,6 +2617,7 @@ static void sdl3_raster_font_render_message(
       if (line_ok && n_glyphs > 0) \
          SDL_RenderGeometry(font->vid->renderer, font->tex, \
                verts, n_glyphs * 4, idx, n_glyphs * 6); \
+      line_ok = false; \
       n_glyphs = 0; \
    } while (0)
 #include "../font_layout.h"

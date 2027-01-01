@@ -16,7 +16,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "SDL.h"
+
+static unsigned texture_updates;
+
+static int count_texture_update(SDL_Texture *tex, const SDL_Rect *rect,
+      const void *pixels, int pitch)
+{
+   texture_updates++;
+   return SDL_UpdateTexture(tex, rect, pixels, pitch);
+}
+
+#define SDL_UpdateTexture count_texture_update
 #include "../../../gfx/drivers/sdl2_gfx.c"
+#undef SDL_UpdateTexture
 
 int read_should_fail = 0;
 extern int read_real_files;
@@ -215,22 +228,23 @@ int main(void)
    {
       sdl2_raster_t *rf = (sdl2_raster_t*)sdl2_raster_font_init(&vid_st,
             dejavu, 16, false);
-      CHECK(rf && rf->tex, "the raster font and its texture");
-      if (rf && rf->tex)
+      CHECK(rf && !rf->tex && !rf->staging, "raster: defer texture and staging");
+      if (rf)
       {
          static const uint32_t first[2] = { 0x0391, 0x0410 };
          struct font_atlas *a = rf->atlas;
          uint32_t cp;
          int i;
          SDL_Color ink = { 255, 255, 255, 255 };
-         CHECK(a->dirty && !a->dirty_rects && a->dirty_xy0 == 0
-               && a->dirty_xy1 == rf->tex_dims, "raster: first upload pending");
          font_driver_frame_begin();
          rf->font_driver->get_glyph(rf->font_data, 0x00E9);
          clear_surface();
-         sdl2_raster_font_render_message(rf, "T", 1, 1.0f,
+         texture_updates = 0;
+         sdl2_raster_font_render_message(rf, "Test", 4, 1.0f,
                ink, 0.1f, 0.5f, TEXT_ALIGN_LEFT, SURF_W, SURF_H, 1.0f);
-         CHECK(!a->dirty && surface_ink() > 0, "raster: first draw uploads the atlas");
+         CHECK(texture_updates == 1, "raster: first line needs one upload");
+         CHECK(rf->tex && rf->staging && !a->dirty && surface_ink() > 0,
+               "raster: first draw creates and uploads the atlas");
          CHECK(tex_matches(rf->tex, rf->atlas), "raster: the texture made whole");
          /* The second batch takes cells clear of the atlas's corner */
          for (i = 0; i < 2; i++)
