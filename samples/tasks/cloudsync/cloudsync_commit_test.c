@@ -1151,9 +1151,13 @@ static void emptied_folder_lanes(void)
    static const struct entry sub_gone[] = {
       { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
       { "saves/sub/d.srm", "" }, { "saves/sub/e.srm", "" }, { NULL, NULL } };
+   static const struct entry all_gone[] = {
+      { "saves/a.srm", "" }, { "saves/b.srm", "" }, { "saves/c.srm", "" },
+      { "saves/sub/d.srm", "" }, { "saves/sub/e.srm", "" }, { NULL, NULL } };
    static const struct entry three[] = {
       { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
       { NULL, NULL } };
+   char    sub[160];
    int64_t now = (int64_t)time(NULL);
    server      = SERVER_OK;
    put("a.srm", "one");
@@ -1174,9 +1178,36 @@ static void emptied_folder_lanes(void)
    WANT(five, three, true);
    diff("emptied folder, keep server", five, five, 2);
    CHECK(!*sent && !*deleted && fetches == 2);
-   WANT(sub_gone, sub_gone, false);
+   /* Deleted there too, which is for when it is back */
+   WANT(sub_gone, five, false);
    diff("emptied folder, gone there too", sub_gone, five, 0);
    CHECK(!*sent && !*deleted);
+   put("sub/d.srm", "one");
+   put("sub/e.srm", "one");
+   WANT(sub_gone, sub_gone, false);
+   destructive = true;
+   diff("emptied folder, back", sub_gone, five, 0);
+   destructive = false;
+   CHECK(!*sent && !*deleted);
+   snprintf(sub, sizeof(sub), "%s/disk/sub", directory);
+   CHECK(!filestream_delete(sub) || !remove(sub));
+   /* another lane's */
+   snprintf(sub, sizeof(sub), "%s/disk/gone", directory);
+   if (path_is_directory(sub))
+      CHECK(!filestream_delete(sub) || !remove(sub));
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+   synced_at = now + 120;
+   WANT(all_gone, five, false);
+   diff("emptied root, gone there too", all_gone, five, 0);
+   CHECK(!*sent && !*deleted);
+   put("a.srm", "one");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   put("sub/d.srm", "one");
+   put("sub/d.srm", NULL);
+   WANT(sub_gone, sub_gone, false);
 
    /* and since after it */
    synced_at = now - 60;

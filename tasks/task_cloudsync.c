@@ -941,8 +941,10 @@ static bool task_cloud_sync_walk_empty(task_cloud_sync_state_t *sync_state)
       return true;
    task_cloud_sync_walk_key(sync_state);
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
-   return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
-            < PATH_MAX_LENGTH
+   /* A root's may have its slash */
+   return (  string_ends_with(CS_WALK_ALT(sync_state), "/")
+          || strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
+            < PATH_MAX_LENGTH)
          && cloud_manifest_append(sync_state->emptied, NULL,
                CS_WALK_ALT(sync_state), NULL);
 }
@@ -1061,10 +1063,9 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
       bool cut = retro_dirent_error(top->dir);
       retro_closedir(top->dir);
       sync_state->walk_depth--;
-      /* The root's are looked at with what the others have left */
-      if (!cut && (top->any || !sync_state->walk_depth))
+      if (!cut && top->any)
          return true;
-      if (!sync_state->walk_depth)
+      if (cut && !sync_state->walk_depth)
          return false;
       path[top->len] = '\0';
       if (!cut)
@@ -1252,14 +1253,19 @@ static void task_cloud_sync_forget_root(cloud_manifest_t *list,
  * server's. With less than a quarter left it is a conflict: left alone on
  * both sides until the player keeps the local side, which deletes them,
  * or the server's, which brings them back. @key is the directory's, with
- * its slash, and @path what to call it. False when out of memory. */
+ * its slash, and @path what to call it. One that is empty and @away is no
+ * conflict where the server has lost what was in it too, but is left alone
+ * as well: taken for known here, those deletes would not be followed when
+ * it is back, and its files sent again. False when out of memory. */
 static bool task_cloud_sync_check_emptied_dir(
-      task_cloud_sync_state_t *sync_state, const char *key, const char *path)
+      task_cloud_sync_state_t *sync_state, const char *key, const char *path,
+      bool away)
 {
    const cloud_manifest_t *server  = sync_state->server_manifest;
    const cloud_manifest_t *current = sync_state->current_manifest;
    cloud_manifest_t       *local   = sync_state->local_manifest;
    size_t i, s = 0, c = 0, known = 0, left = 0;
+   bool   gone = false;
 
    /* All three are sorted */
    for (i = 0; i < local->size; i++)
@@ -1276,9 +1282,13 @@ static bool task_cloud_sync_check_emptied_dir(
          s++;
       /* only what the server could lose */
       if (     s >= server->size
-            || cloud_manifest_compare(&server->list[s], row) != 0
-            || string_is_empty(server->list[s].hash))
+            || cloud_manifest_compare(&server->list[s], row) != 0)
          continue;
+      if (string_is_empty(server->list[s].hash))
+      {
+         gone = true;
+         continue;
+      }
       known++;
       while (     c < current->size
             && cloud_manifest_compare(&current->list[c], row) < 0)
@@ -1289,7 +1299,13 @@ static bool task_cloud_sync_check_emptied_dir(
    }
 
    if (left * 4 >= known)
-      return true;
+   {
+      if (known || !gone || !away)
+         return true;
+      RARCH_LOG(CSPFX "The server has deleted what was in \"%s\", which is empty here. Is it mounted?\n",
+            path);
+      return cloud_manifest_append(sync_state->unread, NULL, key, NULL);
+   }
 
    if (sync_state->conflict_resolution == 2)
    {
@@ -1320,14 +1336,14 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
       char   key[32];
       size_t _len = strlcpy(key, root->name, sizeof(key));
       strlcpy_lit(key + _len, "/", sizeof(key) - _len);
-      if (!task_cloud_sync_check_emptied_dir(sync_state, key, root->path))
+      if (!task_cloud_sync_check_emptied_dir(sync_state, key, root->path, false))
          return false;
    }
 
    for (i = 0; i < sync_state->emptied->size; i++)
    {
       const char *key = CS_FILE_KEY(&sync_state->emptied->list[i]);
-      if (!task_cloud_sync_check_emptied_dir(sync_state, key, key))
+      if (!task_cloud_sync_check_emptied_dir(sync_state, key, key, true))
          return false;
    }
    return true;

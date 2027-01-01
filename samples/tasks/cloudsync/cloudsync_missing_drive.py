@@ -7,6 +7,7 @@ is deleted from the server.
     python3 cloudsync_missing_drive.py ./retroarch
 """
 
+import copy
 import http.server
 import os
 import shutil
@@ -68,7 +69,30 @@ DELETED = (
 )
 
 
+# The same, of what another device deletes meanwhile: none of it comes back
+DELETED_THERE = (
+    ("the saves folder", lambda c: c.saves, True, ROOT),
+    ("a linked folder", lambda c: c.drive, False, SUB + DEEP),
+    ("a folder", lambda c: c.drive, True, SUB + DEEP),
+    ("some of a folder", lambda c: c.drive, True, SUB[:1]),
+    ("a folder in a folder", lambda c: os.path.join(c.drive, "deep"), True, DEEP),
+    ("a linked file", lambda c: c.file, False, LINK),
+)
+
+
 class Case:
+    def second(self):
+        """Another device that syncs with the same server."""
+        other = copy.copy(self)
+        base = self.away + ".other"
+        other.saves = os.path.join(base, "saves")
+        for d in ("saves", "states", "assets"):
+            os.makedirs(os.path.join(base, d))
+        other.cfg = os.path.join(base, "retroarch.cfg")
+        with open(self.cfg) as f, open(other.cfg, "w") as t:
+            t.write(f.read().replace(os.path.dirname(self.saves), base))
+        return other
+
     def __init__(self, retroarch, root, port, n, threaded):
         self.tag = "%d%s" % (n, "t" if threaded else "")
         self.retroarch = retroarch
@@ -153,6 +177,35 @@ def run(case, name, change, want, drive, threaded):
     return True
 
 
+def run_deleted_there(case, name, drive, mount, gone, threaded):
+    name = "%s is away, and another device deletes it" % name
+    want = set(ALL) - set(gone)
+    case.sync()
+    other = case.second()
+    other.sync()
+    time.sleep(1.1)
+    away(drive, case.away, mount)
+    delete(other, gone)
+    other.sync()
+    if not tell(other, name, threaded, case.server(), want, "the other device"):
+        return False
+    for _ in range(2):
+        case.sync()
+        if not tell(case, name, threaded, case.server(), want, "without the drive"):
+            return False
+    back(drive, case.away)
+    for _ in range(2):
+        case.sync()
+        if not tell(case, name, threaded, case.server(), want, "with the drive back"):
+            return False
+    here = set(n for n in ALL if os.path.exists(os.path.join(case.saves, n)))
+    if here != want:
+        print("FAIL %s: here are %s" % (name, sorted(here)))
+        return False
+    print("ok   %s%s" % (name, ", threaded" if threaded else ""))
+    return True
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -175,6 +228,11 @@ def main():
                 n += 1
                 ok = run(case, name, lambda: change(case),
                          set(ALL) - set(lost), None, threaded) and ok
+            for name, path, mount, gone in DELETED_THERE:
+                case = Case(retroarch, root, server.server_address[1], n, threaded)
+                n += 1
+                ok = run_deleted_there(case, name, path(case), mount, gone,
+                                       threaded) and ok
     finally:
         server.shutdown()
         shutil.rmtree(root, ignore_errors=True)
