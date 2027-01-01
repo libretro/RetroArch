@@ -880,7 +880,7 @@ static bool gfx_media_dispatch(gfx_media_controls_t *c, unsigned button, unsigne
    if (c->target.image) return false;
    if (button == 0)
    {
-      if (c->playback.paused && c->playback.duration_us > 0
+      if (c->playback.paused && c->playback.seekable && c->playback.duration_us > 0
             && c->playback.position_us >= c->playback.duration_us
             && !gfx_media_button_seek(c, 0, now)) return false;
       return c->target.pause(c->target.user, !c->playback.paused, now);
@@ -1509,6 +1509,11 @@ enum video_player_state gfx_media_cpu_poll(gfx_media_cpu_t *p, int64_t wall_us)
    {
       unsigned width = VIDEO_SCALE_W(p->music_dims), height = VIDEO_SCALE_H(p->music_dims);
       size_t bytes = (size_t)width * height * sizeof(uint32_t);
+      if (gfx_music_player_take_completed(p->music))
+      {
+         p->ended = p->completed_pending = true;
+         return VIDEO_PLAYER_ENDED;
+      }
       if (bytes > p->music_capacity)
       {
          free(p->slots[0]);
@@ -1564,7 +1569,12 @@ bool gfx_media_cpu_take_completed(gfx_media_cpu_t *p)
 bool gfx_media_cpu_pause(gfx_media_cpu_t *p, bool paused, int64_t wall_us)
 {
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
-   if (p && p->music) return gfx_music_player_pause(p->music, paused);
+   if (p && p->music)
+   {
+      if (!gfx_music_player_pause(p->music, paused)) return false;
+      if (!paused) p->ended = p->completed_pending = false;
+      return true;
+   }
 #endif
    return p && gfx_media_player_set_paused(p->session, p->player,
          paused, true, wall_us);
@@ -1575,7 +1585,12 @@ bool gfx_media_cpu_seek(gfx_media_cpu_t *p, int64_t target_us,
 {
    bool result;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
-   if (p && p->music) return gfx_music_player_seek(p->music, target_us);
+   if (p && p->music)
+   {
+      if (!gfx_music_player_seek(p->music, target_us)) return false;
+      p->ended = p->completed_pending = false;
+      return true;
+   }
 #endif
    result = p && gfx_media_player_seek(p->session, p->player, target_us,
          mix_rate, s16, wall_us);

@@ -3096,6 +3096,8 @@ again:
          goto again;
       }
 
+      if (voice->sound->observer.finished)
+         voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3288,6 +3290,8 @@ again:
          goto again;
       }
 
+      if (voice->sound->observer.finished)
+         voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3394,6 +3398,8 @@ again:
             goto again;
          }
 
+         if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
+            voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3542,6 +3548,8 @@ again:
                voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_REPEATED);
             goto again;
          }
+         if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
+            voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
          audio_mixer_release(voice);

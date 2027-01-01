@@ -84,6 +84,8 @@ typedef struct audio_mixer_observer
    /* Stream format during play setup, before the caller gets the voice.
     * Source PCM frames and Hz; frames is zero for unknown duration. */
    void (*format)(void *user, unsigned rate, uint64_t frames);
+   /* Mixer thread, natural end only. Never called on stop or decode error. */
+   void (*finished)(void *user);
 } audio_mixer_observer_t;
 
 /* Before play only. PCM is borrowed read-only before gain/mixing;

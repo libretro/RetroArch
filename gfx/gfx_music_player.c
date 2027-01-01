@@ -28,7 +28,7 @@ struct gfx_music_player
    size_t mixed_frames;
    size_t last_published;
    retro_atomic_size_t published_frames;
-   retro_atomic_int_t references, active, bound;
+   retro_atomic_int_t references, active, bound, finished;
    unsigned slot, rate, dims;
    bool paused, rgba, seekable, seek_failed, gpu_disabled;
 };
@@ -79,6 +79,24 @@ static void gfx_music_player_format(void *user, unsigned rate, uint64_t frames)
    duration = seconds > maximum / 1000000 ? maximum
       : seconds * 1000000 + (frames % rate) * 1000000 / rate;
    p->duration_us = (int64_t)(duration > maximum ? maximum : duration);
+}
+
+static void gfx_music_player_finished(void *user)
+{
+   gfx_music_player_t *p = (gfx_music_player_t*)user;
+   retro_atomic_store_release_int(&p->finished, 1);
+}
+
+/* Consume once on the main thread. A replacement seek owns the next end. */
+bool gfx_music_player_take_completed(gfx_music_player_t *p)
+{
+   gfx_music_player_t *active;
+   if (!p || p->pending) return false;
+   active = p->current ? p->current : p;
+   if (retro_atomic_load_acquire_int(&active->finished) != 1) return false;
+   retro_atomic_store_release_int(&active->finished, 2);
+   p->paused = active->paused = true;
+   return true;
 }
 
 static void gfx_music_player_started(void *user, unsigned slot,
@@ -141,6 +159,7 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
    retro_atomic_int_init(&p->references, 1);
    retro_atomic_int_init(&p->active, 1);
    retro_atomic_int_init(&p->bound, 0);
+   retro_atomic_int_init(&p->finished, 0);
    retro_atomic_size_init(&p->published_frames, 0);
    p->rate = rate;
    p->dims = VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
@@ -165,6 +184,7 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
    memcpy(p->path, path, strlen(path) + 1);
    memset(&viewer, 0, sizeof(viewer));
    viewer.observer.user = p;
+   viewer.observer.finished = gfx_music_player_finished;
    viewer.observer.samples = gfx_music_player_samples;
    viewer.observer.format = gfx_music_player_format;
    viewer.observer.retain = gfx_music_player_retain;
@@ -201,7 +221,10 @@ static void gfx_music_player_adopt(gfx_music_player_t *p)
          p->pending = NULL;
          gfx_music_player_close(next);
          p->seek_failed = true;
-         gfx_music_player_pause(p, p->paused);
+         if (retro_atomic_load_acquire_int(&(p->current ? p->current : p)->finished))
+            p->paused = true;
+         else
+            gfx_music_player_pause(p, p->paused);
       }
       return;
    }
@@ -246,6 +269,14 @@ bool gfx_music_player_pause(gfx_music_player_t *p, bool paused)
 {
    size_t serial;
    if (p && p->pending) { p->paused = paused; return true; }
+   if (p && !paused && retro_atomic_load_acquire_int(
+            &(p->current ? p->current : p)->finished) == 2)
+   {
+      p->pending = gfx_music_player_open(p->path, 0, false);
+      if (!p->pending) return false;
+      p->paused = false;
+      return true;
+   }
    if (p && p->current)
    {
       bool result = gfx_music_player_pause(p->current, paused);

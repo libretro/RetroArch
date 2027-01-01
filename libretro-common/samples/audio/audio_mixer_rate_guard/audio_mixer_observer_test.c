@@ -5,7 +5,8 @@
 #include "../../../audio/audio_mixer.c"
 
 static audio_mixer_voice_t *observed;
-static unsigned callbacks, retains, releases, formats;
+static unsigned callbacks, retains, releases, formats, finished;
+static void observer_finished(void *user) { assert(user == &callbacks); finished++; }
 static bool expect_s16, expect_stream;
 static float output_f[64];
 static int16_t output_i[64];
@@ -72,7 +73,8 @@ static void observer_mix(void)
 
 int main(void)
 {
-   unsigned s16, stream;
+   unsigned s16, stream, natural;
+   for (natural = 0; natural < 2; natural++)
    for (s16 = 0; s16 < 2; s16++)
       for (stream = 0; stream < 2; stream++)
       {
@@ -82,7 +84,7 @@ int main(void)
          audio_mixer_observer_t observer;
          expect_s16 = s16 != 0;
          expect_stream = stream != 0;
-         callbacks = retains = releases = formats = 0;
+         callbacks = retains = releases = formats = finished = 0;
          audio_mixer_init(48000);
          sound = stream ? audio_mixer_load_wav_stream(first, 2092)
             : audio_mixer_load_wav(first, 2092, "sinc", RESAMPLER_QUALITY_NORMAL, expect_s16);
@@ -95,6 +97,7 @@ int main(void)
          observer.retain = observer_retain;
          observer.release = observer_release;
          observer.format = observer_format;
+         observer.finished = observer_finished;
          audio_mixer_sound_set_observer(sound, &observer);
          assert(retains == 1 && !releases);
          observed = s16 ? audio_mixer_play_s16(sound, false, AUDIO_MIXER_GAIN_UNITY / 4,
@@ -113,9 +116,19 @@ int main(void)
          audio_mixer_voice_set_paused(observed, false);
          observer_mix();
          assert(callbacks == 2);
-         audio_mixer_stop(observed);
-         observer_mix();
-         assert(callbacks == 2 && !releases);
+         assert(!finished);
+         if (natural)
+         {
+            unsigned i;
+            for (i = 0; i < 20; i++) observer_mix();
+            assert(finished == 1 && !releases);
+         }
+         else
+         {
+            audio_mixer_stop(observed);
+            observer_mix();
+            assert(callbacks == 2 && !releases && !finished);
+         }
          audio_mixer_destroy(sound);
          assert(releases == 1);
          audio_mixer_stop(other);

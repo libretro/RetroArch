@@ -424,9 +424,11 @@ static void music_folder_queue(void)
    CHECK(queue && menu_media_queue_directions(queue) == 3);
    if (queue)
    {
+      CHECK(menu_media_queue_step(queue, &test_menu, 1) && test_menu.selection_ptr == 3);
       CHECK(menu_media_queue_step(queue, &test_menu, 1) && test_menu.selection_ptr == 0);
       CHECK(menu_media_queue_directions(queue) == 1);
       CHECK(!menu_media_queue_step(queue, &test_menu, 1));
+      CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 3);
       CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 1);
       CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 2);
       CHECK(menu_media_queue_directions(queue) == 2);
