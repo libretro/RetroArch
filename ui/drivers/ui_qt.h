@@ -524,6 +524,7 @@ public:
    QToolButton* stopPushButton();
    QTabWidget* browserAndPlaylistTabWidget();
    QWidget* updaterHomeWidget();
+   QScrollArea* updaterHomeScrollArea();
    QTableWidget* coreUpdaterTable();
    QWidget* updaterNavigationWidget();
    QWidget* updaterContentWidget();
@@ -795,6 +796,7 @@ private:
    QToolButton *m_stopPushButton;
    QTabWidget *m_browserAndPlaylistTabWidget;
    QWidget *m_updaterHomeWidget;
+   QScrollArea *m_updaterHomeScrollArea;
    QWidget *m_updaterEmptyWidget;
    QWidget *m_updaterNavigationWidget;
    QWidget *m_updaterContentWidget;
