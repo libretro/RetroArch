@@ -1393,6 +1393,25 @@ void config_dirs_away_check(void)
             ? settings->paths.directory_screenshot
             : dir_get_ptr((i == CONFIG_DIR_AWAY_SAVEFILE)
                   ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE);
+      /* One that went since: a folder for the core is not to be made where
+       * its drive was mounted, with the saves in it */
+      if (     i != CONFIG_DIR_AWAY_SCREENSHOT && used && *used
+            && !config_dir_away_is_used((enum config_dir_away_type)i, used)
+            && !path_is_share(used) && !path_is_directory(used))
+      {
+         char def[DIR_MAX_LENGTH];
+         fill_pathname_expand_special(def, g_defaults.dirs[
+               (i == CONFIG_DIR_AWAY_SAVEFILE)
+               ? DEFAULT_DIR_SRAM : DEFAULT_DIR_SAVESTATE], sizeof(def));
+         if (!string_is_equal(used, def))
+         {
+            RARCH_WARN("[Config] \"%s\" is gone, using \"%s\".\n", used, def);
+            config_dir_away_set((enum config_dir_away_type)i, used, def);
+            path = config_dirs_away[i].path;
+            dir_set((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE, def);
+         }
+      }
       if (!config_dir_away_is_used((enum config_dir_away_type)i, used))
          continue;
       if (path_is_directory(path))
@@ -14229,7 +14248,8 @@ bool input_remapping_save_file(const char *path)
 
    if (   *remap_file_dir
        && !path_is_directory(remap_file_dir)
-       && !path_mkdir(remap_file_dir))
+       && (   path_dir_is_away(settings->paths.directory_input_remapping)
+           || !path_mkdir(remap_file_dir)))
       return false;
 
    if (!(conf = config_file_new_alloc()))

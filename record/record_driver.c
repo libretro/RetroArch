@@ -37,6 +37,7 @@
 
 #include "../verbosity.h"
 #include "../defaults.h"
+#include "../file_path_special.h"
 
 #include "record_driver.h"
 #include "../audio/audio_upmix.h"
@@ -617,8 +618,16 @@ bool recording_init(void)
       else
       {
          const char *game_name = path_basename(path_get(RARCH_PATH_BASENAME));
-         if (!path_is_directory(recording_st->output_dir))
-            path_mkdir(recording_st->output_dir);
+         const char *output_dir = recording_st->output_dir;
+         /* Not where a drive is mounted, when it is gone with that */
+         if (path_dir_is_away(output_dir))
+         {
+            RARCH_WARN("[Recording] \"%s\" is not there, using \"%s\".\n",
+                  output_dir, g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT]);
+            output_dir          = g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT];
+         }
+         if (!path_is_directory(output_dir) && !path_dir_is_away(output_dir))
+            path_mkdir(output_dir);
          /* Fallback to core name if started without content */
          if (!game_name || !*game_name)
             game_name = runloop_st->system.info.library_name;
@@ -647,7 +656,7 @@ bool recording_init(void)
 
             fill_str_dated_filename(buf, game_name, ext, sizeof(buf));
             fill_pathname_join_special(output,
-                  recording_st->output_dir, buf, sizeof(output));
+                  output_dir, buf, sizeof(output));
          }
 
          /* Cache path for playlist saving */

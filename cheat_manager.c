@@ -47,6 +47,7 @@
 
 #include "msg_hash.h"
 #include "retroarch.h"
+#include "file_path_special.h"
 #include "runloop.h"
 #include "dynamic.h"
 #include "core.h"
@@ -982,8 +983,8 @@ static size_t cheat_manager_get_game_specific_filename(
          core_name, game_name, "", len);
 }
 
-/* Creates the <core> folder holding @s, in place */
-static void cheat_manager_game_specific_mkdir(char *s)
+/* Creates the <core> folder in @root holding @s, in place */
+static void cheat_manager_game_specific_mkdir(char *s, const char *root)
 {
    char *slash = find_last_slash(s);
    char c;
@@ -991,7 +992,7 @@ static void cheat_manager_game_specific_mkdir(char *s)
       return;
    c      = *slash;
    *slash = '\0';
-   if (!path_is_valid(s))
+   if (!path_is_valid(s) && !path_dir_is_away(root))
       path_mkdir(s);
    *slash = c;
 }
@@ -1036,7 +1037,7 @@ const char *cheat_manager_browse_dir(const char *path_cheat_database,
       const char *path_cheat_user, bool user)
 {
    const char *dir = user ? path_cheat_user : path_cheat_database;
-   if (dir && *dir && !path_is_directory(dir))
+   if (dir && *dir && !path_is_directory(dir) && !path_dir_is_away(dir))
       path_mkdir(dir);
    return dir;
 }
@@ -1133,7 +1134,8 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
    if (!cheat_st->game_read && path_presence(cheat_file) != 0)
       return;
 
-   cheat_manager_game_specific_mkdir(cheat_file);
+   cheat_manager_game_specific_mkdir(cheat_file,
+         user ? path_cheat_user : path_cheat_database);
    if (cheat_manager_save(cheat_file, NULL, true))
       RARCH_LOG("[Cheats] Save game-specific cheatfile: \"%s\".\n", cheat_file);
 }
@@ -1143,7 +1145,7 @@ bool cheat_manager_save_as(const char *name,
 {
    if (!cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
       return cheat_manager_save(name, path_cheat_database, false);
-   if (!path_is_directory(path_cheat_user))
+   if (!path_is_directory(path_cheat_user) && !path_dir_is_away(path_cheat_user))
       path_mkdir(path_cheat_user);
    return cheat_manager_save(name, path_cheat_user, false);
 }

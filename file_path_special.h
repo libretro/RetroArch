@@ -143,6 +143,11 @@ bool fill_pathname_application_data(char *s, size_t len);
 bool fill_pathname_local_note(char *s, size_t len, const char *config,
       const char *dir, const char *path, const char *ext);
 
+/* Whether @dir, a folder of the config, is gone together with the drive it
+ * is on: so is the one it is in, or that is the empty one that a drive is
+ * mounted at. One that is only not there yet can be made. */
+bool path_dir_is_away(const char *dir);
+
 /* NULL theme selects MaterialUI. Explicit user paths bypass this resolver. */
 size_t fill_pathname_menu_font(char *s, size_t len,
       const char *assets, const char *theme);

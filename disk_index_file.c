@@ -380,7 +380,7 @@ bool disk_index_file_save(disk_index_file_t *disk_index_file)
    fill_pathname_basedir(dir, file_path, sizeof(dir));
 
    if (     !path_is_directory(dir)
-         && !path_mkdir(dir))
+         && (path_dir_is_away(dir) || !path_mkdir(dir)))
    {
       RARCH_ERR(
             "[Disk index file] Failed to create directory for disk index file: \"%s\".\n",

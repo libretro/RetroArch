@@ -14,6 +14,7 @@
 #include <streams/file_stream.h>
 
 #include "cheat_manager.h"
+#include "file_path_special.h"
 #include "runloop.h"
 #include "core.h"
 #include "msg_hash.h"
@@ -212,6 +213,8 @@ static void test_browse_dir(void)
 {
    reset("test_browse_dir", false);
    path_remove_tree(DB);
+   /* Alone in an empty folder, they would be on a drive that is gone */
+   path_mkdir(TMP "/other");
    CHECK(!strcmp(cheat_manager_browse_dir(DB, USER, true), USER));
    CHECK(path_is_directory(USER));
    CHECK(!path_is_directory(DB));
@@ -515,6 +518,34 @@ static void test_edit_keeps_long_text(void)
    free(code);
 }
 
+/* The folders are on a drive: with that gone, none is made where it was
+ * mounted. One that is only not there yet is made. */
+static void test_drive_away(void)
+{
+   reset("test_drive_away", false);
+   path_remove_tree(TMP);
+   add_new("mine");
+   CHECK(path_dir_is_away(TMP "/usb/cheats"));
+   cheat_manager_state.game_read = true;
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(!path_is_directory(TMP));
+   /* the mount point that it leaves */
+   CHECK(path_mkdir(TMP "/usb"));
+   CHECK(path_dir_is_away(TMP "/usb/cheats"));
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(!cheat_manager_save_as("Mine", TMP "/usb/cheats", TMP "/usb/user"));
+   cheat_manager_browse_dir(TMP "/usb/cheats", "", false);
+   CHECK(!path_is_directory(TMP "/usb/cheats")
+         && !path_is_directory(TMP "/usb/user"));
+
+   CHECK(path_mkdir(TMP "/usb/saves"));
+   CHECK(!path_dir_is_away(TMP "/usb/cheats"));
+   CHECK(!path_dir_is_away(TMP "/usb/saves"));
+   CHECK(!path_dir_is_away("smb://server/share/cheats") && !path_dir_is_away(""));
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(path_is_valid(TMP "/usb/cheats/TestCore/Game.cht"));
+}
+
 int main(void)
 {
    strlcpy(test_runloop.name.cheatfile, "Game.cht",
@@ -537,6 +568,7 @@ int main(void)
    test_delete_all("");
    test_delete_all(USER);
    test_edit_keeps_long_text();
+   test_drive_away();
    cheat_manager_state_free();
    path_remove_tree(TMP);
    printf("cheat_user_dir: %s (%d failures)\n",

@@ -1263,6 +1263,16 @@ static bool runtime_log_mkdir(runtime_log_t *runtime_log)
    return ret;
 }
 
+/* Whether the folder that the logs are in is gone with its drive */
+static bool runtime_log_is_away(const runtime_log_t *runtime_log)
+{
+   settings_t *settings = config_get_ptr();
+   const char *dir      = settings->paths.directory_runtime_log;
+   if (!*dir)
+      dir               = settings->paths.directory_playlist;
+   return !path_is_share(runtime_log->path) && path_dir_is_away(dir);
+}
+
 /* Puts what @runtime_log has beyond its file aside, the file being on a
  * share that does not take it. */
 static void runtime_log_put_aside(const runtime_log_t *runtime_log)
@@ -1275,8 +1285,7 @@ static void runtime_log_put_aside(const runtime_log_t *runtime_log)
             runtime_log->file_runtime.hours, runtime_log->file_runtime.minutes,
             runtime_log->file_runtime.seconds);
 
-   if (     !path_is_share(runtime_log->path)
-         || runtime_log->play_count <= runtime_log->file_play_count
+   if (     runtime_log->play_count <= runtime_log->file_play_count
          || usec < 0
          || !(aside = (runtime_log_t*)malloc(sizeof(*aside))))
       return;
@@ -1296,7 +1305,7 @@ static void runtime_log_put_aside(const runtime_log_t *runtime_log)
                runtime_log->path)
          && runtime_log_mkdir(aside)
          && runtime_log_write(aside, runtime_log->path))
-      RARCH_LOG("[Runtime] Put aside until its share answers: \"%s\".\n",
+      RARCH_LOG("[Runtime] Put aside until it can be written: \"%s\".\n",
             aside->path);
    else
       RARCH_ERR("[Runtime] Could not put the play time aside: \"%s\".\n",
@@ -1315,6 +1324,18 @@ void runtime_log_save(runtime_log_t *runtime_log)
    {
       RARCH_WARN("[Runtime] Not saved, the runtime log file could not be read: \"%s\".\n",
             runtime_log->path);
+      if (path_is_share(runtime_log->path))
+         runtime_log_put_aside(runtime_log);
+      return;
+   }
+
+   /* One whose folder was gone: its log is read with each entry that is
+    * shown, and this is not looked for there */
+   if (!path_is_share(runtime_log->path))
+      runtime_log_take_aside(runtime_log);
+   if (runtime_log_is_away(runtime_log))
+   {
+      RARCH_WARN("[Runtime] Its folder is gone: \"%s\".\n", runtime_log->path);
       runtime_log_put_aside(runtime_log);
       return;
    }
@@ -1339,7 +1360,8 @@ void runtime_log_save(runtime_log_t *runtime_log)
       runtime_log->aside   = false;
       return;
    }
-   runtime_log_put_aside(runtime_log);
+   if (path_is_share(runtime_log->path))
+      runtime_log_put_aside(runtime_log);
 }
 
 /* The path of the log that @file is put aside for */

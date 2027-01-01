@@ -41,6 +41,7 @@ static runloop_state_t test_runloop;
 static settings_t test_settings;
 static unsigned msg_pushes;
 static unsigned applies;
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 runloop_state_t *runloop_state_get_ptr(void)
 {
    return &test_runloop;

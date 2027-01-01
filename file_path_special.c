@@ -52,6 +52,7 @@
 #include <time.h>
 
 #include <file/file_path.h>
+#include <retro_dirent.h>
 #include <string/stdstring.h>
 
 #include <compat/strl.h>
@@ -190,6 +191,30 @@ bool fill_pathname_application_data(char *s, size_t len)
 #endif
 
    return false;
+}
+
+bool path_dir_is_away(const char *dir)
+{
+   char parent[DIR_MAX_LENGTH];
+   struct RDIR *entries;
+   bool ret = true;
+   if (!dir || !*dir || path_is_share(dir) || path_is_directory(dir))
+      return false;
+   fill_pathname_parent_dir(parent, dir, sizeof(parent));
+   if (!*parent)
+      return false;
+   if (!(entries = retro_opendir_include_hidden(parent, true)))
+      return true;
+   if (retro_dirent_error(entries))
+      ret = false;
+   while (ret && retro_readdir(entries))
+   {
+      const char *name = retro_dirent_get_name(entries);
+      if (strcmp(name, ".") && strcmp(name, ".."))
+         ret = false;
+   }
+   retro_closedir(entries);
+   return ret;
 }
 
 bool fill_pathname_local_note(char *s, size_t len, const char *config,

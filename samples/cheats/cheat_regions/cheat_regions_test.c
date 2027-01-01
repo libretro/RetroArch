@@ -17,6 +17,7 @@
 
 /* What cheat_manager.c calls outside itself */
 static runloop_state_t test_runloop;
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
 void runloop_msg_save_failed(const char *path) { (void)path; }
 

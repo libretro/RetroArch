@@ -97,7 +97,7 @@ size_t fill_pathname_basedir(char *s, const char *in_path, size_t len)
 /* The drive that is not plugged in, or is */
 static bool fe_plugged;
 bool path_is_directory(const char *path)
-{ return fe_plugged && !strncmp(path, "/drive/", 7); }
+{ return strncmp(path, "/drive/", 7) ? *path == '/' : fe_plugged; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 static unsigned fe_notices;
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
@@ -388,6 +388,21 @@ int main(void)
          expect(config_save_file("minimal.cfg"), "the save with folders back failed");
          expect_key("savefile_directory", "/drive/saves");
          expect_key("savestate_directory", "/mine");
+
+         /* pulled out since the config was loaded */
+         fe_plugged = false;
+         fe_notices = 0;
+         strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], "/else", sizeof(fe_dirs[0]));
+         config_dirs_away_check();
+         expect(fe_notices == 1 && !strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else")
+               && !strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
+               "a folder that went is used");
+         expect(config_save_file("minimal.cfg"), "the save with a folder gone failed");
+         expect_key("savefile_directory", "/drive/saves");
+         fe_plugged = true;
+         config_dirs_away_check();
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/drive/saves"),
+               "a folder that went and is back is not used");
       }
    }
 

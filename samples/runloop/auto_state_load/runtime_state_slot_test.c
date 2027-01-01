@@ -56,11 +56,24 @@ bool fill_pathname_local_note(char *s, size_t len, const char *config,
    return snprintf(s, len, "%s/%s/%u%s", *config ? "conf" : "", dir, sum, ext) > 0;
 }
 
-bool path_is_valid(const char *path) { (void)path; return true; }
-int path_presence(const char *path) { return !is_aside(path) || *aside; }
 bool path_is_quiet(const char *path) { (void)path; return false; }
 bool path_is_unanswered(const char *path) { (void)path; return false; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors++; }
+
+/* Whether the drive with the logs is gone */
+static bool logs_away;
+static settings_t test_settings;
+settings_t *config_get_ptr(void) { return &test_settings; }
+bool path_dir_is_away(const char *dir)
+{
+   return logs_away && !strcmp(dir, "logs");
+}
+
+bool path_is_valid(const char *path) { (void)path; return !logs_away; }
+int path_presence(const char *path)
+{
+   return is_aside(path) ? *aside != '\0' : !logs_away;
+}
 
 static char made_dir[PATH_MAX_LENGTH];
 static char written_path[PATH_MAX_LENGTH];
@@ -372,6 +385,24 @@ static void test_log_aside(void)
    CHECK_SLOT(runtime_log_send_aside(aside_path) == KEPT_LEFT
          && *aside && !*written);
    *aside      = '\0';
+
+   /* A local one whose drive is gone: nothing is made where it was, and
+    * each time is in the log once it is back */
+   strlcpy(test_settings.paths.directory_playlist, "logs",
+         sizeof(test_settings.paths.directory_playlist));
+   fixture   = NULL;
+   logs_away = true;
+   *written  = *made_dir = '\0';
+   free(played("logs", 10, 11));
+   free(played("logs", 5, 12));
+   CHECK_SLOT(!*written && !strncmp(made_dir, "conf", 4)
+         && strstr(aside, "\"0:15:00\"")
+         && strstr(aside, "\"play_count\": \"2\""));
+   fixture   = five_hours;
+   logs_away = false;
+   free(played("logs", 1, 13));
+   CHECK_SLOT(strstr(written, "\"5:16:00\"")
+         && strstr(written, "\"play_count\": \"12\"") && !*aside);
 
    /* Another game's is its own */
    share_takes = false;
