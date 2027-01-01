@@ -41,7 +41,11 @@ static char *test_strdup(const char *s)
 static int across_volumes;
 /* Whether a download cannot be moved into place */
 static bool no_swap;
+/* A share that does as it is asked and whose answer to that is lost, and
+ * one that does not say what is there either */
+static bool lost_answers, no_telling;
 #include <streams/file_stream.h>
+#include <file/file_path.h>
 static int test_rename(const char *old_path, const char *new_path)
 {
    if (across_volumes && (strstr(new_path, "cloud_backups")
@@ -49,7 +53,16 @@ static int test_rename(const char *old_path, const char *new_path)
       return -1;
    if (no_swap && strstr(old_path, ".rafetching"))
       return -1;
-   return filestream_rename(old_path, new_path);
+   return filestream_rename(old_path, new_path) != 0
+      || (lost_answers && strstr(old_path, "save.srm")) ? -1 : 0;
+}
+static int test_delete(const char *path)
+{
+   return filestream_delete(path) != 0 || lost_answers ? -1 : 0;
+}
+static int test_presence(const char *path)
+{
+   return no_telling ? -1 : path_presence(path);
 }
 
 /* A directory that cannot be opened, a file that cannot be, and one that
@@ -109,11 +122,15 @@ static int test_close(RFILE *f)
 #define filestream_close test_close
 #define filestream_flush test_flush
 #define filestream_rename test_rename
+#define filestream_delete test_delete
+#define path_presence test_presence
 #ifndef HAVE_BSV_MOVIE
 #define HAVE_BSV_MOVIE
 #endif
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
+#undef filestream_delete
+#undef path_presence
 #undef malloc
 #undef calloc
 #undef realloc
@@ -423,8 +440,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
-   expect_old = owned || no_swap || save_since;
-   expect_failure = no_swap || (save_since && !deletion);
+   expect_old = owned || no_swap || save_since || no_telling;
+   expect_failure = no_swap || (save_since && !deletion) || no_telling;
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
@@ -2609,7 +2626,7 @@ static void backup_names_lane(void)
       char text[4];
       snprintf(text, sizeof(text), "%03u", i);
       CHECK(filestream_write_file(local_path, text, 3));
-      made += task_cloud_sync_backup_file(&file, directory, NULL);
+      made += task_cloud_sync_backup_file(&file, directory, NULL, NULL);
       CHECK(!path_is_valid(local_path));
    }
    CHECK(made == 6);
@@ -2629,6 +2646,31 @@ static void backup_names_lane(void)
       filestream_delete(backups->entries[i].name);
    }
    CHECK(seen == 0x3f);
+   dir_listing_free(backups);
+}
+
+/* A file deleted after it was backed up, where neither that nor what is
+ * there now gets an answer: the backup is all there is of it */
+static void lost_delete_lane(void)
+{
+   char                backup_dir[128];
+   struct dir_listing *backups;
+   struct cloud_file   file;
+   memset(&file, 0, sizeof(file));
+   file.path = local_path;
+   file.key  = "saves/save.srm";
+   CHECK(filestream_write_file(local_path, "old", 3));
+   across_volumes = 1;
+   lost_answers   = no_telling = true;
+   CHECK(!task_cloud_sync_backup_file(&file, directory, NULL, NULL));
+   across_volumes = 0;
+   lost_answers   = no_telling = false;
+   CHECK(!path_is_valid(local_path));
+   snprintf(backup_dir, sizeof(backup_dir), "%s/cloud_backups/saves", directory);
+   backups = dir_paths_new(backup_dir, NULL, false, false, true, true);
+   CHECK(backups && backups->size == 1 && holds(backups->entries[0].name, "old"));
+   if (backups && backups->size)
+      filestream_delete(backups->entries[0].name);
    dir_listing_free(backups);
 }
 
@@ -2731,7 +2773,25 @@ int main(void)
       lane(t != 0, false, false, false);
       lane(t != 0, true, false, false);
       across_volumes = 0;
+      /* A change whose answer is lost was made all the same */
+      lost_answers = true;
+      for (across_volumes = 0; across_volumes < 2; across_volumes++)
+      {
+         lane(t != 0, false, false, false);
+         lane(t != 0, true, false, false);
+         no_swap = true;
+         lane(t != 0, false, false, false);
+         no_swap = false;
+      }
+      across_volumes = 0;
+      lane(t != 0, false, false, true);
+      lost_answers = false;
+      /* What cannot be told to have a backup or none is not replaced */
+      no_telling = true;
+      lane(t != 0, false, false, false);
+      no_telling = false;
    }
+   lost_delete_lane();
    backup_names_lane();
    across_volumes = 1;
    backup_names_lane();

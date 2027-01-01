@@ -2093,9 +2093,11 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
  * the caller holding a file it must not replace or remove: non-destructive
  * mode promises a local copy of anything it displaces, and without the
  * backup there is nothing to fall back on. Where it is now is put in
- * @kept, if not NULL, to be freed. */
+ * @kept, if not NULL, to be freed. With @moved the caller replaces the
+ * file, which is then left in place where it has to be copied: @moved is
+ * set when it is gone from there. */
 static bool task_cloud_sync_backup_file(struct cloud_file *file,
-      const char *dir_core_assets, char **kept)
+      const char *dir_core_assets, char **kept, bool *moved)
 {
    struct tm   tm_;
    size_t      len;
@@ -2135,23 +2137,45 @@ static bool task_cloud_sync_backup_file(struct cloud_file *file,
    else if (!path_mkdir(new_dir))
       RARCH_ERR(CSPFX "Could not create backup directory \"%s\".\n", new_dir);
    else if (filestream_rename(file->path, new_path) == 0)
+   {
       ok = true;
+      if (moved)
+         *moved = true;
+   }
    /* A rename cannot cross volumes, or leave a SAF tree on Android, and
     * the backups live under the assets directory wherever saves are.
     * This runs on the task thread, so a blocking copy holds up nothing. */
    else if (filestream_copy(file->path, new_path) != 0)
-      RARCH_ERR(CSPFX "Could not back \"%s\" up to \"%s\".\n",
-            file->path, new_path);
-   /* The caller needs the local file gone; a backup of a file that is
-    * still there would only pile up. */
-   else if (filestream_delete(file->path) != 0)
    {
-      filestream_delete(new_path);
-      RARCH_ERR(CSPFX "Could not remove \"%s\" after backing it up.\n",
-            file->path);
+      /* The rename may have been done, and only its answer lost */
+      if (path_presence(new_path) > 0 && path_presence(file->path) == 0)
+      {
+         ok = true;
+         if (moved)
+            *moved = true;
+      }
+      else
+         RARCH_ERR(CSPFX "Could not back \"%s\" up to \"%s\".\n",
+               file->path, new_path);
    }
-   else
+   /* What is to take its place replaces it in one step */
+   else if (moved || filestream_delete(file->path) == 0)
       ok = true;
+   else
+   {
+      /* So may the delete have been, and then the backup is all there is.
+       * One of a file that is still there would only pile up. */
+      int there = path_presence(file->path);
+      if (there == 0)
+         ok = true;
+      else
+      {
+         if (there > 0)
+            filestream_delete(new_path);
+         RARCH_ERR(CSPFX "Could not remove \"%s\" after backing it up.\n",
+               file->path);
+      }
+   }
 
    if (ok && kept)
    {
@@ -2171,11 +2195,9 @@ static void task_cloud_sync_restore_file(const char *kept, const char *path)
       return;
    if (filestream_copy(kept, path) == 0)
       filestream_delete(kept);
-   else
-   {
-      filestream_delete(path);
+   /* It is back, when the rename was done and its answer lost */
+   else if (path_presence(kept) != 0)
       RARCH_ERR(CSPFX "Could not put \"%s\" back, it is in \"%s\".\n", path, kept);
-   }
 }
 
 /**
@@ -2295,6 +2317,8 @@ static bool task_cloud_sync_fetch_commit(
    const char *server_hash = CS_FILE_HASH(fetch_state->server_file);
    const char *tmp         = fetch_state->fetching;
    char       *kept        = NULL;
+   bool        moved       = false;
+   int         there;
 
    if (task_cloud_sync_is_live(fetch_state->local))
    {
@@ -2312,12 +2336,16 @@ static bool task_cloud_sync_fetch_commit(
       sync_state->conflicts = true;
       return false;
    }
-   if (!sync_state->destructive && path_is_valid(fetch_state->local))
+   /* One that there is no telling of is not replaced without a backup */
+   if (     !sync_state->destructive
+         && (there = path_presence(fetch_state->local)) != 0)
    {
       struct cloud_file local_file = {0};
       local_file.key  = (char*)key;
       local_file.path = fetch_state->local;
-      if (!task_cloud_sync_backup_file(&local_file, sync_state->dir_core_assets, &kept))
+      if (     there < 0
+            || !task_cloud_sync_backup_file(&local_file,
+               sync_state->dir_core_assets, &kept, &moved))
       {
          filestream_delete(tmp);
          task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
@@ -2325,12 +2353,19 @@ static bool task_cloud_sync_fetch_commit(
          return false;
       }
    }
-   if (filestream_rename(tmp, fetch_state->local) != 0)
+   /* Nothing else takes the download from where it is: when it is gone, it
+    * was moved, and only the answer was lost */
+   if (     filestream_rename(tmp, fetch_state->local) != 0
+         && (  (there = path_presence(tmp)) != 0
+            || path_presence(fetch_state->local) <= 0))
    {
       RARCH_WARN(CSPFX "Could not move the download of \"%s\" into place.\n", key);
       filestream_delete(tmp);
-      if (kept)
+      if (kept && moved)
          task_cloud_sync_restore_file(kept, fetch_state->local);
+      /* The file that it is of was not touched */
+      else if (kept && there > 0)
+         filestream_delete(kept);
       free(kept);
       /* Where it is gone, it must not look deleted by the player */
       if (path_is_valid(fetch_state->local))
@@ -3270,7 +3305,7 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
 
    if (cloud_sync_destructive
          ? (filestream_delete(item->path) != 0)
-         : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets, NULL))
+         : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets, NULL, NULL))
    {
       RARCH_ERR(CSPFX "Keeping \"%s\", the local file could not be removed.\n",
             CS_FILE_KEY(item));
