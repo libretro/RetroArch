@@ -102,6 +102,10 @@ static bool gl2_core_context_is_mains(gl2_t *gl);
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#ifdef HAVE_GLSL
+#include "../../menu/menu_media_browser.h"
+#define GL2_QUICK_PREVIEW
+#endif
 #endif
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
@@ -9225,6 +9229,25 @@ static bool gl2_get_device(void *data, video_device_info_t *info)
 }
 #endif
 
+#ifdef GL2_QUICK_PREVIEW
+static void gl2_quick_preview(gl2_t *gl, const char *path);
+
+/* Keep main_shader_data pointing at the editable instance throughout.
+ * A normal load or teardown must release both instances exactly once. */
+static void gl2_preview_clear(gl2_t *gl)
+{
+   free(gl->preview_path);
+   gl->preview_path = NULL;
+   if (gl->preview_active)
+   {
+      gl->shader->deinit(gl->shader_data);
+      gl->shader_data = gl->views.main_shader_data;
+      gl->preview_active = false;
+      menu_quick_shader_preview_set_active(false);
+   }
+}
+#endif
+
 static bool gl2_frame(void *data, const void *frame,
       unsigned dims,
       uint64_t frame_count,
@@ -9359,6 +9382,12 @@ static bool gl2_frame(void *data, const void *frame,
 #ifndef HAVE_OPENGLES
    if (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE)
       glBindVertexArray(chain->vao);
+#endif
+#ifdef GL2_QUICK_PREVIEW
+   if (gl->shader == &gl_glsl_backend && !video_driver_thread_wrapper_active() &&
+         !(gl->flags & GL2_FLAG_HW_RENDER_USE))
+      gl2_quick_preview(gl, menu_is_alive && !video_info->views.num_views
+            ? menu_quick_shader_preview() : NULL);
 #endif
 #ifdef HAVE_GL_MENU_BLOOM
    /* Before the frame draws into any framebuffer of its own */
@@ -10184,6 +10213,9 @@ static void gl2_free(void *data)
    gl2_media_shader_free(&gl->media_shader);
 #endif
    gl_media_pool_free(&gl->media_pool);
+#ifdef GL2_QUICK_PREVIEW
+   gl2_preview_clear(gl);
+#endif
    gl->shader->deinit(gl->shader_data);
 
    gl2_scrgb_deinit(gl);
@@ -11395,6 +11427,9 @@ static void gl2_views_shader_changed(gl2_t *gl)
 /* The preset that draws, and the targets of its passes, let go */
 static void gl2_shader_drop(gl2_t *gl)
 {
+#ifdef GL2_QUICK_PREVIEW
+   gl2_preview_clear(gl);
+#endif
    gl2_media_shader_free(&gl->media_shader);
    gl->shader->deinit(gl->shader_data);
    gl->shader_data            = NULL;
@@ -11478,6 +11513,38 @@ static void gl2_shader_refit(gl2_t *gl)
 
    /* Apparently need to set viewport for passes when we aren't using FBOs. */
    gl2_set_shader_viewports(gl, video_scale_integer);
+}
+#endif
+
+#ifdef GL2_QUICK_PREVIEW
+static void gl2_quick_preview(gl2_t *gl, const char *path)
+{
+   bool refit = gl->preview_active;
+   if (path ? string_is_equal(gl->preview_path, path) : !gl->preview_path)
+      return;
+
+   gl2_preview_clear(gl);
+   /* Remember a failed attempt too, so it isn't retried every frame. */
+   if (path && (gl->preview_path = strdup(path)))
+   {
+      void *instance = gl->shader->init(gl, path);
+      if (instance)
+      {
+         gl->shader_data = instance;
+         gl->preview_active = true;
+         menu_quick_shader_preview_set_active(true);
+         refit = true;
+      }
+   }
+   if (refit)
+   {
+      gl2_media_shader_free(&gl->media_shader);
+      if (gl->flags & GL2_FLAG_FBO_INITED)
+         gl2_renderchain_deinit_fbo(gl,
+               (gl2_renderchain_data_t*)gl->renderchain_data);
+      glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
+      gl2_shader_refit(gl);
+   }
 }
 #endif
 

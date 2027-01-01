@@ -38,6 +38,23 @@ static retro_atomic_int_t quick_lock, quick_visible;
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
+static char quick_candidate[PATH_MAX_LENGTH];
+static retro_time_t quick_candidate_since;
+static bool quick_preview_active;
+
+void menu_quick_shader_preview_set_active(bool active)
+{
+   quick_preview_active = active;
+}
+
+/* Borrowed on the menu thread only. Wait for navigation to settle
+ * before asking the driver to compile anything. */
+const char *menu_quick_shader_preview(void)
+{
+   return *quick_candidate && menu_quick_active() &&
+         menu_driver_get_current_time() - quick_candidate_since >= 650000
+         ? quick_candidate : NULL;
+}
 static int quick_start_edge;
 static gfx_thumbnail_t quick_preview;
 static uint64_t quick_preview_key;
@@ -85,6 +102,7 @@ bool menu_quick_active(void)
 
 void menu_quick_hide(void)
 {
+   quick_candidate[0] = 0;
    menu_quick_preview_reset();
    quick_press = -1;
    retro_atomic_store_release_int(&quick_visible, 0);
@@ -550,7 +568,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    int root_width, panel_limit, target;
    int rows = QUICK_ROWS;
    bool dropdown = false;
-   bool tuning, presets;
+   bool tuning, presets, candidate = false;
    static char running[PATH_MAX_LENGTH];
    bool parameter_title = false;
    retro_time_t now = menu_driver_get_current_time();
@@ -788,6 +806,20 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          if (!quick_preset_path(full,folder,name))
             continue;
          item->running = string_is_equal(running,full);
+         if (i == col->focus && !item->running &&
+               settings->bools.video_shader_enable &&
+               string_is_equal_noncase(path_get_extension(name),"glslp"))
+         {
+            candidate = true;
+            if (!string_is_equal(quick_candidate,full))
+            {
+               strlcpy(quick_candidate,full,sizeof(quick_candidate));
+               quick_candidate_since = now;
+               quick_preview_active = false;
+            }
+            if (quick_preview_active)
+               strlcpy(item->value,msg_hash_to_str(MSG_WIDGET_PREVIEW),sizeof(item->value));
+         }
          if (settings->bools.kiosk_mode_enable)
             continue;
          item->favorite = quick_saved(settings->arrays.menu_shader_favorites,full) != NULL;
@@ -826,6 +858,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    else
       strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
 publish:
+   if (!candidate)
+      quick_candidate[0] = 0;
    if (software)
       retro_atomic_store_release_int(&quick_visible, 1);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))

@@ -229,6 +229,10 @@ struct gl2
    GLint max_texture_size; /* GL_MAX_TEXTURE_SIZE; 0 until asked */
    const shader_backend_t *shader;
    void *shader_data;
+#if defined(HAVE_MENU) && defined(HAVE_GLSL)
+   char *preview_path;
+   bool preview_active;
+#endif
    void *renderchain_data;
    void *ctx_data;
    const gfx_ctx_driver_t *ctx_driver;

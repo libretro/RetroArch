@@ -154,6 +154,8 @@ void menu_tiles_button(video_frame_info_t *info);
 void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
 bool menu_quick_active(void);
+const char *menu_quick_shader_preview(void);
+void menu_quick_shader_preview_set_active(bool active);
 void menu_quick_preset_order(menu_rows_t *list, const char *directory);
 bool menu_quick_edit_action(enum menu_action *input);
 void menu_quick_hide(void);
