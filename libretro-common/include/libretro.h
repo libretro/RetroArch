@@ -9665,7 +9665,7 @@ enum retro_execution_phase
  * every version from 1 to the newest it knows; later versions only append
  * members.
  */
-#define RETRO_SAVESTATE_LIFETIME_VERSION 1
+#define RETRO_SAVESTATE_LIFETIME_VERSION 2
 
 /**
  * Releases a managed state.
@@ -9680,7 +9680,9 @@ typedef void (RETRO_CALLCONV *retro_savestate_release_t)(const void *data, size_
  *
  * - The callbacks run on the core thread. Release has the core's hardware
  *   context when there is one.
- * - The frontend keeps at most 16 managed states at a time.
+ * - The frontend keeps at most 16 managed states at a time, or as many as
+ *   \c max_states says. Rewind uses those past 16: with fewer it saves
+ *   in RETRO_SAVESTATE_CONTEXT_NORMAL. It releases a state it goes past.
  * - A state may be loaded any number of times, in any order, until its
  *   release. A buffer's state is released before another is saved into it.
  * - Every managed state is released before the frontend calls the core's
@@ -9693,7 +9695,8 @@ typedef void (RETRO_CALLCONV *retro_savestate_release_t)(const void *data, size_
  * - A refused save or load leaves the live state unchanged. The frontend
  *   may try a refused load again; otherwise it turns prediction off, and
  *   left with no kept state to go on from, it resets the core. A core that
- *   cannot continue at all calls RETRO_ENVIRONMENT_SHUTDOWN.
+ *   cannot continue at all calls RETRO_ENVIRONMENT_SHUTDOWN. Where rewind
+ *   is refused one, that is released and it takes the one before it.
  */
 struct retro_savestate_lifetime
 {
@@ -9706,6 +9709,13 @@ struct retro_savestate_lifetime
     * released. A state the core can no longer load is still released.
     */
    retro_savestate_release_t release;
+
+   /**
+    * Since version 2: how many states the core keeps at a time. Fewer than
+    * 16 is 16. It may let go of the oldest before that, and refuse to load
+    * them, when what it keeps for them takes too much.
+    */
+   unsigned max_states;
 };
 
 /** @} */

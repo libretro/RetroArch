@@ -79,6 +79,7 @@ const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size)
 {
    if (len < core_state_size + rewind_core_offset) return NULL;
+   if (rewind_core_offset && !*(const uint8_t*)state) return NULL;
    *core_size = core_state_size;
    return (const uint8_t*)state + rewind_core_offset;
 }
@@ -1259,6 +1260,120 @@ static void t_preempt_declined(void)
    state_manager_event_deinit(&loop.rewind_st, NULL);
 }
 
+/* A core that keeps its states: what it saved is a number, good until it is
+ * released, and each is to be released once. */
+static unsigned kept_next, kept_live, kept_bad, kept_depth;
+static uint8_t  kept_state[4096];
+static void kept_begin(void) { kept_depth++; }
+static void kept_end(void)   { kept_depth--; }
+static void kept_release(const void *data, size_t size)
+{
+   unsigned number;
+   memcpy(&number, data, sizeof(number));
+   if (size != core_state_size || number >= sizeof(kept_state)
+         || kept_state[number] != 1)
+      kept_bad++;
+   else
+      kept_live--;
+   kept_state[number % sizeof(kept_state)] = 2;
+}
+static void kept_core_runs(void)
+{
+   memcpy(core_state, &kept_next, sizeof(kept_next));
+   kept_state[kept_next++] = 1;
+   kept_live++;
+}
+static unsigned kept_core_at(void)
+{
+   unsigned number;
+   memcpy(&number, core_state, sizeof(number));
+   if (kept_state[number] != 1)
+      kept_bad++;
+   return number;
+}
+
+static void t_kept_states(void)
+{
+   static struct state_manager_keeper keeper;
+   struct state_manager_rewind_state rs;
+   char msg[64];
+   unsigned t, i, prior = 0;
+   uint8_t token[64];
+
+   printf("   kept_states: of a core that keeps its states each is released once\n");
+   keeper.begin       = kept_begin;
+   keeper.end         = kept_end;
+   keeper.release     = kept_release;
+   keeper.max_states  = 10;
+   core_state_size    = 16;
+   rewind_core_offset = CONTENT_REWIND_CORE_OFFSET;
+   memset(core_state, 0, sizeof(core_state));
+   memset(&rs, 0, sizeof(rs));
+   rs.keeper          = &keeper;
+   kept_core_runs();
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state && rs.state->kept_slots == 10, "not as many as the core keeps");
+   CHECK(!state_manager_reserve_leases(&rs, 2, core_state_size), "a kept state was lent");
+   state_manager_check_rewind(&rs, NULL, false, 1, false, msg, sizeof(msg), &t);
+   for (i = 0; i < 30; i++)
+   {
+      kept_core_runs();
+      state_manager_check_rewind(&rs, NULL, false, 1, false, msg, sizeof(msg), &t);
+   }
+   CHECK(rs.state->entries == 10 && kept_live == 10, "%u entries, %u live", rs.state->entries, kept_live);
+   for (i = 0; i < 9; i++)
+   {
+      state_manager_check_rewind(&rs, NULL, true, 1, false, msg, sizeof(msg), &t);
+      CHECK(!i || kept_core_at() == prior - 1, "step %u went to %u", i, kept_core_at());
+      prior = kept_core_at();
+   }
+   for (i = 0; i < 3; i++)
+      state_manager_check_rewind(&rs, NULL, true, 1, false, msg, sizeof(msg), &t);
+   CHECK(kept_core_at() == prior - 1 && rs.state->entries == 1, "the oldest was not stayed at");
+   CHECK(kept_live == 1, "%u live at the oldest", kept_live);
+   for (i = 0; i < 5; i++)
+   {
+      kept_core_runs();
+      state_manager_check_rewind(&rs, NULL, false, 1, false, msg, sizeof(msg), &t);
+   }
+   CHECK(rs.state->entries == 6 && kept_live == 6, "did not go on from the oldest");
+
+   /* one that Preemptive Frames have, and hand over */
+   kept_core_runs();
+   memcpy(token, core_state, core_state_size);
+   CHECK(!state_manager_push_kept(&rs, token, core_state_size, 4), "taken with no push pending");
+   rs.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   CHECK(state_manager_push_kept(&rs, token, core_state_size, 4), "not taken");
+   CHECK(rs.state->entries == 7 && kept_live == 7, "taken, and not there");
+   rs.flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   CHECK(!state_manager_push_kept(&rs, NULL, core_state_size, 4)
+         && !(rs.flags & STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING), "a push of nothing");
+
+   /* the core has let go of them all */
+   core_refuses_state = true;
+   state_manager_check_rewind(&rs, NULL, true, 1, false, msg, sizeof(msg), &t);
+   core_refuses_state = false;
+   CHECK(rs.state->entries == 0 && kept_live == 0, "%u refused are left", rs.state->entries);
+   state_manager_check_rewind(&rs, NULL, true, 1, false, msg, sizeof(msg), &t);
+
+   for (i = 0; i < 4; i++)
+   {
+      kept_core_runs();
+      state_manager_check_rewind(&rs, NULL, false, 1, false, msg, sizeof(msg), &t);
+   }
+   state_manager_check_rewind(&rs, NULL, true, 1, false, msg, sizeof(msg), &t);
+   state_manager_release_kept(&rs);
+   CHECK(rs.state && !rs.state->entries && !kept_live, "%u live after all were released", kept_live);
+   kept_core_runs();
+   state_manager_check_rewind(&rs, NULL, false, 1, false, msg, sizeof(msg), &t);
+   CHECK(rs.state->entries == 1, "did not go on from empty");
+   state_manager_event_deinit(&rs, NULL);
+   CHECK(!kept_live && !kept_bad && !kept_depth, "%u live, %u released or loaded wrongly",
+         kept_live, kept_bad);
+   core_state_size    = sizeof(core_state);
+   rewind_core_offset = 0;
+}
+
 int main(void)
 {
    printf("state_rewind:\n");
@@ -1282,6 +1397,7 @@ int main(void)
    t_preempt_leases();
    t_live_push();
    t_lease_fallbacks();
+   t_kept_states();
    t_preempt_declined();
    t_pathological_state_size();
    t_decompress_oob();

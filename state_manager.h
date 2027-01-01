@@ -56,9 +56,28 @@ struct state_manager_lease
    unsigned slot;
 };
 
+/* States the core keeps itself, and releases when it is told to: what it
+ * saves is small, and changes from one to the next throughout. They are kept
+ * as they are, in place of one and what it takes to get to the others. */
+struct state_manager_keeper
+{
+   /* around a size, a save or a load */
+   void (*begin)(void);
+   void (*end)(void);
+   /* @data: what the core saved */
+   void (*release)(const void *data, size_t size);
+   unsigned max_states;
+};
+
 struct state_manager
 {
    struct state_manager_pool *pool;
+   /* NULL for states that are the core's whole. Else data has kept_slots
+    * of blocksize, a ring with entries of them from kept_first on. */
+   const struct state_manager_keeper *keeper;
+   unsigned kept_slots;
+   unsigned kept_first;
+   bool kept_popped;    /* the one behind those is not released yet */
    uint8_t *data;
    /* Reading and writing is done here here. */
    uint8_t *head;
@@ -105,6 +124,8 @@ struct state_manager_rewind_state
     * push takes that block in place of a serialize. NULL when there is
     * none, or the core moved on: see core_state_changed(). */
    struct state_manager_lease *live;
+   /* NULL, or how the core keeps its states: for the next init */
+   const struct state_manager_keeper *keeper;
    size_t live_size;
    int live_context;
 };
@@ -117,6 +138,15 @@ void state_manager_event_deinit(
 
 void state_manager_event_init(struct state_manager_rewind_state *rewind_st,
       unsigned rewind_buffer_size);
+
+/* Makes the pending push of a state that the core keeps and was asked for
+ * before, in @context: @core is what it saved. Returns whether it is rewind's
+ * to release now. With NULL there is none, and no push. */
+bool state_manager_push_kept(struct state_manager_rewind_state *rewind_st,
+      const void *core, size_t core_size, int context);
+
+/* Releases the states that the core keeps. Rewind goes on from empty. */
+void state_manager_release_kept(struct state_manager_rewind_state *rewind_st);
 
 /**
  * check_rewind:

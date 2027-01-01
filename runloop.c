@@ -12051,7 +12051,7 @@ int runloop_iterate(void)
        * each frame and Preemptive Frames cannot build a replay window. */
       if ((!want_runahead && runloop_st->runahead_state_owned) ||
           (runloop_st->core_options && runloop_st->core_options->updated))
-         serialization_clear_history();
+         serialization_clear_prediction();
 
       if (!want_runahead)
          video_screen_images_show_main();
@@ -12830,7 +12830,7 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
          sizeof(input_st->touchpad_requested));
 
 #if defined(HAVE_RUNAHEAD)
-   serialization_clear_history();
+   serialization_clear_prediction();
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    runahead_remember_controller_port_device(runloop_st, pad->port, pad->device);
 #endif
@@ -13005,7 +13005,7 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
       return false;
 
 #ifdef HAVE_RUNAHEAD
-   serialization_clear_history();
+   serialization_clear_prediction();
 #endif
 #ifdef HAVE_NETWORKING
    netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, info);
@@ -13156,7 +13156,7 @@ void core_reset(void)
    runloop_state_t *runloop_st    = &runloop_state;
 
 #ifdef HAVE_RUNAHEAD
-   serialization_clear_history();
+   serialization_clear_prediction();
 #endif
 
    /* Drop video-driver caches of core-owned GPU resources before

@@ -5296,6 +5296,10 @@ bool command_event(enum event_command cmd, void *data)
                         RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
 #endif
                {
+#ifdef HAVE_RUNAHEAD
+                  runloop_st->rewind_st.keeper = core_session_pending()
+                        ? NULL : serialization_rewind_keeper();
+#endif
                   state_manager_event_init(&runloop_st->rewind_st,
                         (unsigned)rewind_buf_size);
 #ifdef HAVE_RUNAHEAD

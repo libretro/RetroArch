@@ -73,6 +73,9 @@
       | (((uint32_t)retro_atomic_load_relaxed_int(&(video_st)->flags) \
             & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE) ? VIDEO_FLAG_ACTIVE : 0))
 
+/* What run-ahead and Preemptive Frames may have of the states a core keeps */
+#define SERIALIZATION_PREDICTION_STATES 16
+
 static struct retro_savestate_lifetime serialization_interface;
 static enum retro_execution_phase serialization_phase_value;
 static bool serialization_managed;
@@ -97,14 +100,16 @@ bool serialization_owned_context(void)
 
 bool serialization_register(const struct retro_savestate_lifetime *iface)
 {
-   /* Version 1 is all there is: a later one copies only its own members. */
    if (!iface || iface->version < 1
          || iface->version > RETRO_SAVESTATE_LIFETIME_VERSION
          || !iface->release
          || serialization_interface.release
          || (runloop_state_get_ptr()->current_core.flags & RETRO_CORE_FLAG_INITED))
       return false;
-   serialization_interface = *iface;
+   serialization_interface.version    = iface->version;
+   serialization_interface.release    = iface->release;
+   serialization_interface.max_states = iface->version >= 2
+         ? iface->max_states : 0;
    return true;
 }
 
@@ -122,7 +127,9 @@ static void serialization_release_buffer(void *data, size_t size, bool *owned)
 #endif
 }
 
-void serialization_clear_history(void)
+/* What run-ahead and Preemptive Frames have: of a run that is over, where
+ * the frontend went somewhere else. Rewind's are still to be gone back to. */
+void serialization_clear_prediction(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    preempt_t *preempt = runloop_st->preempt_data;
@@ -139,6 +146,15 @@ void serialization_clear_history(void)
    preempt->frame_count = 0;
    preempt->start_ptr = 0;
    preempt->replay_ptr = 0;
+}
+
+/* All of them: the core, or what its states may hold, is about to go */
+void serialization_clear_history(void)
+{
+#ifdef HAVE_REWIND
+   state_manager_release_kept(&runloop_state_get_ptr()->rewind_st);
+#endif
+   serialization_clear_prediction();
 }
 
 void serialization_close(void)
@@ -180,6 +196,48 @@ static bool serialization_save(void *data, size_t size, bool *owned)
       runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
    return ret;
 }
+
+#ifdef HAVE_REWIND
+static void serialization_rewind_begin(void)
+{
+#ifdef HAVE_THREADS
+   video_thread_core_context_take();
+#endif
+   serialization_managed = true;
+}
+
+static void serialization_rewind_end(void)
+{
+   serialization_managed = false;
+#ifdef HAVE_THREADS
+   video_thread_core_context_release();
+#endif
+}
+
+static void serialization_rewind_release(const void *data, size_t size)
+{
+#ifdef HAVE_THREADS
+   video_thread_core_context_take();
+#endif
+   serialization_interface.release(data, size);
+#ifdef HAVE_THREADS
+   video_thread_core_context_release();
+#endif
+}
+
+const struct state_manager_keeper *serialization_rewind_keeper(void)
+{
+   static struct state_manager_keeper keeper;
+   if (serialization_interface.max_states < SERIALIZATION_PREDICTION_STATES + 2)
+      return NULL;
+   keeper.begin      = serialization_rewind_begin;
+   keeper.end        = serialization_rewind_end;
+   keeper.release    = serialization_rewind_release;
+   keeper.max_states = serialization_interface.max_states
+         - SERIALIZATION_PREDICTION_STATES;
+   return &keeper;
+}
+#endif
 
 static void runahead_lease_release(runloop_state_t *runloop_st)
 {
@@ -2584,6 +2642,12 @@ static bool preempt_save_state(preempt_t *preempt, runloop_state_t *runloop_st)
       if (saved && preempt->rewind_pool)
          preempt->buffer[slot] = preempt->rewind_lease[slot].data;
    }
+   /* The oldest is not run again from now on, and so rewind's: one of a
+    * frame that is would be of a run that did not last. */
+   else if (state_manager_push_kept(&runloop_st->rewind_st,
+            preempt->state_owned[slot] ? preempt->buffer[slot] : NULL,
+            preempt->state_size, RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED))
+      preempt->state_owned[slot] = false;
 #else
    (void)runloop_st;
 #endif
@@ -2937,9 +3001,8 @@ static bool preempt_run_impl(preempt_t *preempt, void *data)
 run:
    serialization_phase_value = RETRO_EXECUTION_PHASE_RETAINED;
    /* Save current state and set start_ptr to oldest state. A rewind
-    * push left for this point serializes it for both; a managed state
-    * is no rewind state, so a core that registered lifetime callbacks
-    * has its push made after the frame. */
+    * push left for this point serializes it for both; of managed states
+    * it takes the one that this replaces. */
    if (!preempt_save_state(preempt, runloop_st))
    {
       _msg = msg_hash_to_str(MSG_PREEMPT_FAILED_TO_SAVE_STATE);

@@ -854,7 +854,7 @@ struct state_manager_pool *state_manager_reserve_leases(
 {
    state_manager_t *state;
    struct state_manager_pool *pool, *old;
-   if (!rewind_st || !(state = rewind_st->state) || !count
+   if (!rewind_st || !(state = rewind_st->state) || state->keeper || !count
          || count > UINT16_MAX - 2 || !core_size
          || core_size > state->blocksize)
       return NULL;
@@ -877,11 +877,93 @@ struct state_manager_pool *state_manager_reserve_leases(
    return state->pool;
 }
 
+static uint8_t *state_manager_kept_slot(const state_manager_t *state, unsigned i)
+{
+   return state->data + ((state->kept_first + i) % state->kept_slots)
+         * state->blocksize;
+}
+
+static void state_manager_kept_release(state_manager_t *state, unsigned i)
+{
+   size_t size      = 0;
+   uint8_t *slot    = state_manager_kept_slot(state, i);
+   const void *core = content_rewind_state_core(slot, state->blocksize, &size);
+   if (core)
+      state->keeper->release(core, size);
+   memset(slot, 0, 8);
+}
+
+static void state_manager_kept_settle(state_manager_t *state)
+{
+   if (state->kept_popped)
+      state_manager_kept_release(state, state->entries);
+   state->kept_popped = false;
+}
+
+static void state_manager_kept_clear(state_manager_t *state)
+{
+   state_manager_kept_settle(state);
+   while (state->entries)
+      state_manager_kept_release(state, --state->entries);
+}
+
+/* The newest goes when the next is asked for: it is loaded until then. The
+ * oldest stays, and is gone back to again and again. */
+static bool state_manager_kept_pop(state_manager_t *state, const void **data)
+{
+   state_manager_kept_settle(state);
+   *data = state->entries
+         ? state_manager_kept_slot(state, state->entries - 1) : NULL;
+   if (state->entries < 2)
+      return false;
+   state->entries--;
+   state->kept_popped = true;
+   return true;
+}
+
+static void *state_manager_kept_next(state_manager_t *state)
+{
+   state_manager_kept_settle(state);
+   if (state->entries == state->kept_slots)
+   {
+      state_manager_kept_release(state, 0);
+      state->kept_first = (state->kept_first + 1) % state->kept_slots;
+      state->entries--;
+   }
+   return state_manager_kept_slot(state, state->entries);
+}
+
+static state_manager_t *state_manager_new_kept(size_t state_size,
+      size_t buffer_size, const struct state_manager_keeper *keeper)
+{
+   state_manager_t *state;
+   size_t stride, slots;
+   if (!state_manager_size_add(state_size, 15, &stride))
+      return NULL;
+   stride &= ~(size_t)15;
+   slots   = buffer_size / stride;
+   if (slots > keeper->max_states)
+      slots = keeper->max_states;
+   if (slots < 2 || !(state = (state_manager_t*)calloc(1, sizeof(*state))))
+      return NULL;
+   if (!(state->data = (uint8_t*)calloc(slots, stride)))
+   {
+      free(state);
+      return NULL;
+   }
+   state->keeper     = keeper;
+   state->blocksize  = stride;
+   state->kept_slots = (unsigned)slots;
+   return state;
+}
+
 static void state_manager_free(state_manager_t *state)
 {
    if (!state)
       return;
 
+   if (state->keeper)
+      state_manager_kept_clear(state);
    if (state->data)
       free(state->data);
    if (state->pool)
@@ -993,6 +1075,9 @@ static bool state_manager_pop(state_manager_t *state, const void **data)
    uint8_t *out                 = NULL;
    const uint8_t *compressed    = NULL;
 
+   if (state->keeper)
+      return state_manager_kept_pop(state, data);
+
    *data                        = NULL;
 
    if (!state->thisblock_initialized)
@@ -1041,6 +1126,12 @@ static bool state_manager_pop(state_manager_t *state, const void **data)
 
 static bool state_manager_push_where(state_manager_t *state, void **data)
 {
+   if (state->keeper)
+   {
+      *data = state_manager_kept_next(state);
+      return true;
+   }
+
    /* We need to ensure we have an uncompressed copy of the last
     * pushed state, or we could end up applying a 'patch' to wrong
     * savestate, and that'd blow up rather quickly. */
@@ -1071,6 +1162,16 @@ static bool state_manager_push_where(state_manager_t *state, void **data)
 static void state_manager_push_do(state_manager_t *state, bool repeat)
 {
    uint8_t *swap = NULL;
+
+   if (state->keeper)
+   {
+      /* a repeat has nothing in it, so that it changes nothing */
+      if (repeat)
+         memset(state_manager_kept_slot(state, state->entries), 0, 8);
+      if (!repeat || state->entries)
+         state->entries++;
+      return;
+   }
 
    if (repeat && !state->thisblock_valid)
       return;
@@ -1150,6 +1251,79 @@ recheckcapacity:;
    state->entries++;
 }
 
+static bool state_manager_core_save(
+      struct state_manager_rewind_state *rewind_st, void *state)
+{
+   const struct state_manager_keeper *keeper = rewind_st->state->keeper;
+   bool ret;
+   if (!keeper)
+      return content_serialize_state_rewind(state, rewind_st->size);
+   keeper->begin();
+   ret = content_serialize_state_rewind(state, rewind_st->size);
+   keeper->end();
+   return ret;
+}
+
+static bool state_manager_core_load(
+      struct state_manager_rewind_state *rewind_st, const void *state)
+{
+   state_manager_t *kept                     = rewind_st->state;
+   const struct state_manager_keeper *keeper = kept->keeper;
+   size_t size;
+   bool ret;
+   if (!keeper)
+      return content_deserialize_state_rewind(state, rewind_st->size);
+   for (;;)
+   {
+      if (!content_rewind_state_core(state, rewind_st->size, &size))
+         return true;
+      keeper->begin();
+      ret = content_deserialize_state_rewind(state, rewind_st->size);
+      keeper->end();
+      if (ret)
+         return true;
+      /* It has let go of that one. Then it is the one before it. */
+      if (!kept->kept_popped)
+         state_manager_kept_release(kept, --kept->entries);
+      state_manager_kept_pop(kept, &state);
+      if (!state)
+         return false;
+   }
+}
+
+bool state_manager_push_kept(struct state_manager_rewind_state *rewind_st,
+      const void *core, size_t core_size, int context)
+{
+   uint8_t *slot;
+   bool ret;
+   state_manager_t *kept = rewind_st->state;
+   if (!kept || !kept->keeper
+         || !(rewind_st->flags & STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING))
+      return false;
+   rewind_st->flags &= ~STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
+   if (!core || core_size > kept->blocksize
+         || CONTENT_REWIND_CORE_OFFSET > kept->blocksize - core_size)
+      return false;
+   slot = (uint8_t*)state_manager_kept_next(kept);
+   memcpy(slot + CONTENT_REWIND_CORE_OFFSET, core, core_size);
+   kept->keeper->begin();
+   ret  = content_wrap_state_rewind(slot, rewind_st->size, core_size, context);
+   kept->keeper->end();
+   if (!ret)
+   {
+      memset(slot, 0, 8);
+      return false;
+   }
+   kept->entries++;
+   return true;
+}
+
+void state_manager_release_kept(struct state_manager_rewind_state *rewind_st)
+{
+   if (rewind_st->state && rewind_st->state->keeper)
+      state_manager_kept_clear(rewind_st->state);
+}
+
 void state_manager_event_init(
       struct state_manager_rewind_state *rewind_st,
       unsigned rewind_buffer_size)
@@ -1196,7 +1370,11 @@ void state_manager_event_init(
       return;
    }
 
+   if (rewind_st->keeper)
+      rewind_st->keeper->begin();
    rewind_st->size = content_get_serialized_size_rewind();
+   if (rewind_st->keeper)
+      rewind_st->keeper->end();
 
    if (!rewind_st->size)
    {
@@ -1209,8 +1387,10 @@ void state_manager_event_init(
          msg_hash_to_str(MSG_REWIND_INIT),
          (unsigned)(rewind_buffer_size / 1000000));
 
-   rewind_st->state = state_manager_new(rewind_st->size,
-         rewind_buffer_size);
+   rewind_st->state = rewind_st->keeper
+         ? state_manager_new_kept(rewind_st->size, rewind_buffer_size,
+               rewind_st->keeper)
+         : state_manager_new(rewind_st->size, rewind_buffer_size);
 
    if (!rewind_st->state)
    {
@@ -1220,7 +1400,7 @@ void state_manager_event_init(
    }
 
    if (state_manager_push_where(rewind_st->state, &state)
-         && content_serialize_state_rewind(state, rewind_st->size))
+         && state_manager_core_save(rewind_st, state))
       state_manager_push_do(rewind_st->state, false);
 }
 
@@ -1292,7 +1472,7 @@ bool state_manager_push_deferred_lend(
 
    if (!state_manager_push_where(rewind_st->state, &state))
       return false;
-   if (!content_serialize_state_rewind(state, rewind_st->size))
+   if (!state_manager_core_save(rewind_st, state))
    {
       if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
          state_manager_push_do(rewind_st->state, true);
@@ -1301,7 +1481,9 @@ bool state_manager_push_deferred_lend(
    /* The pushed block stays as it was written until the next push */
    state_manager_push_do(rewind_st->state, false);
 
+   /* One that the core keeps has one owner */
    if (     !core
+         || rewind_st->state->keeper
          || !(block = content_rewind_state_core(state, rewind_st->size,
                &block_size))
          || block_size != core_size)
@@ -1415,7 +1597,7 @@ int state_manager_rewind_steps(
    if (!n)
       return 0;
    /* the states stepped over are gone from the buffer either way */
-   if (!content_deserialize_state_rewind(buf, rewind_st->size))
+   if (!state_manager_core_load(rewind_st, buf))
       return -1;
    return (int)n;
 }
@@ -1498,7 +1680,7 @@ bool state_manager_check_rewind(
          *time                  = is_paused ? 1 : 30;
          ret                    = true;
 
-         content_deserialize_state_rewind(buf, rewind_st->size);
+         state_manager_core_load(rewind_st, buf);
 
 #ifdef HAVE_BSV_MOVIE
          bsv_movie_frame_rewind(input_state_get_ptr());
@@ -1519,7 +1701,7 @@ bool state_manager_check_rewind(
          else
 #endif
             if (buf)
-               content_deserialize_state_rewind(buf, rewind_st->size);
+               state_manager_core_load(rewind_st, buf);
 
 #ifdef HAVE_NETWORKING
          /* Tell netplay we're done */
@@ -1557,7 +1739,7 @@ bool state_manager_check_rewind(
          {
             void *state = NULL;
             if (state_manager_push_where(rewind_st->state, &state)
-                  && content_serialize_state_rewind(state, rewind_st->size))
+                  && state_manager_core_save(rewind_st, state))
                state_manager_push_do(rewind_st->state, false);
             else if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
                state_manager_push_do(rewind_st->state, true);

@@ -68,7 +68,12 @@ enum retro_execution_phase runahead_get_execution_phase(void);
 bool serialization_register(const struct retro_savestate_lifetime *iface);
 bool serialization_owned_context(void);
 bool serialization_lifetime_active(void);
+void serialization_clear_prediction(void);
 void serialization_clear_history(void);
+#ifdef HAVE_REWIND
+/* For rewind: NULL unless the core keeps enough states for it */
+const struct state_manager_keeper *serialization_rewind_keeper(void);
+#endif
 void serialization_close(void);
 
 typedef bool(*runahead_load_state_function)(const void*, size_t);
