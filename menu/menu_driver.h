@@ -1901,6 +1901,7 @@ bool menu_mixer_load_slot(unsigned slot, const char *source);
 #endif
 bool menu_webm_uri(const char *text);
 bool menu_driver_paste_load_content(void);
+unsigned menu_content_bookmarks_append(menu_rows_t *list);
 struct retro_transfer_callback;
 bool menu_core_transfer_register(const struct retro_transfer_callback *cb);
 bool menu_core_transfer_shortcut(bool paste);

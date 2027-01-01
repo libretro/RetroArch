@@ -11193,18 +11193,6 @@ static struct menu_row *menu_selected_load_content(void)
    return menu_load_content_row(menu_content_focus_index());
 }
 
-#if defined(HAVE_NETWORKING)
-static void menu_http_movie_deinit(void);
-static retro_task_t *menu_content_download;
-static size_t menu_content_download_row;
-static bool menu_content_download_viewer;
-
-static bool menu_content_url(const char *text, size_t len)
-{
-   return (len > 7 && string_starts_with_case_insensitive(text, "http://"))
-       || (len > 8 && string_starts_with_case_insensitive(text, "https://"));
-}
-
 static bool menu_file_uri_path(char *out, const char *uri)
 {
    const char *path = uri + STRLEN_CONST("file://");
@@ -11220,6 +11208,18 @@ static bool menu_file_uri_path(char *out, const char *uri)
    if (len >= 4 && out[2] == ':' && out[3] == '/' && path_is_absolute(out + 1))
       memmove(out, out + 1, len);
    return true;
+}
+
+#if defined(HAVE_NETWORKING)
+static void menu_http_movie_deinit(void);
+static retro_task_t *menu_content_download;
+static size_t menu_content_download_row;
+static bool menu_content_download_viewer;
+
+static bool menu_content_url(const char *text, size_t len)
+{
+   return (len > 7 && string_starts_with_case_insensitive(text, "http://"))
+       || (len > 8 && string_starts_with_case_insensitive(text, "https://"));
 }
 
 static void menu_downloader_source(const char *source, size_t row);
@@ -11450,6 +11450,221 @@ bool menu_webm_uri(const char *text)
 #endif
 }
 
+/* Load Content's drive list is a screen-wide target. Do not intercept
+ * drops in subdirectories, directory pickers or the manual scanner. */
+static bool menu_bookmark_screen(void)
+{
+   const char *label = NULL;
+   enum msg_hash_enums id = MSG_UNKNOWN;
+   if (!(menu_driver_state.flags & MENU_ST_FLAG_ALIVE) ||
+         menu_input_dialog_get_display_kb() || config_get_ptr()->bools.kiosk_mode_enable)
+      return false;
+   menu_entries_get_last_stack(NULL, &label, NULL, &id, NULL);
+   return id == MENU_ENUM_LABEL_LOAD_CONTENT_LIST ||
+         id == MENU_ENUM_LABEL_LOAD_CONTENT_SPECIAL ||
+         string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR);
+}
+
+/* One UTF-8 path per line. Never probe saved paths when building the
+ * menu: a disconnected share must still be removable. */
+static bool menu_bookmark_read(char *file, char **data, size_t *size)
+{
+   size_t n;
+   int64_t len;
+   RFILE *stream;
+   char *buf;
+   *data = NULL;
+   *size = 0;
+   if (path_is_empty(RARCH_PATH_CONFIG))
+      return false;
+   n = fill_pathname_basedir(file, path_get(RARCH_PATH_CONFIG), PATH_MAX_LENGTH);
+   if (n >= PATH_MAX_LENGTH || strlcpy(file + n, "retroarch-content-bookmarks.txt",
+            PATH_MAX_LENGTH - n) >= PATH_MAX_LENGTH - n)
+      return false;
+   stream = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!stream)
+      return path_presence(file) == 0;
+   len = filestream_get_size(stream);
+   if (len < 0 || len > 1024 * 1024 ||
+         !(buf = (char*)malloc((size_t)len + 1)))
+   {
+      filestream_close(stream);
+      return false;
+   }
+   if (len && (filestream_read(stream, buf, len) != len || memchr(buf, 0, (size_t)len)))
+   {
+      filestream_close(stream);
+      free(buf);
+      return false;
+   }
+   filestream_close(stream);
+   buf[len] = 0;
+   *data = buf;
+   *size = (size_t)len;
+   return true;
+}
+
+static bool menu_bookmark_equal(const char *a, const char *b)
+{
+#ifdef _WIN32
+   return string_is_equal_noncase(a, b);
+#else
+   return string_is_equal(a, b);
+#endif
+}
+
+static void menu_bookmark_update(const char *folder, bool remove)
+{
+   char file[PATH_MAX_LENGTH];
+   char *data = NULL, *line;
+   size_t size, len = strlen(folder);
+   if (!menu_bookmark_read(file, &data, &size))
+      goto error;
+   for (line = data; line && *line; )
+   {
+      char *next = strchr(line, '\n');
+      size_t n = next ? (size_t)(next - line) : strlen(line);
+      char end;
+      if (n && line[n-1] == '\r')
+         n--;
+      end = line[n];
+      line[n] = 0;
+      if (menu_bookmark_equal(line, folder))
+      {
+         if (!remove)
+            goto done;
+         if (next)
+         {
+            memmove(line, next + 1, size - (next + 1 - data));
+            size -= next + 1 - line;
+         }
+         else
+            size = line - data;
+         goto save;
+      }
+      line[n] = end;
+      line = next ? next + 1 : NULL;
+   }
+   if (remove)
+      goto done;
+   {
+      bool newline = size && data[size-1] != '\n';
+      size_t total = size + newline + len + 1;
+      char *grown;
+      if (total > 1024 * 1024 || !(grown = (char*)realloc(data, total)))
+         goto error;
+      data = grown;
+      if (newline)
+         data[size++] = '\n';
+      memcpy(data + size, folder, len);
+      data[total-1] = '\n';
+      size = total;
+   }
+save:
+   if (!filestream_write_file_atomic(file, data, size))
+      goto error;
+   menu_driver_request_entries_refresh();
+done:
+   free(data);
+   return;
+error:
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_SAVE);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      free(data);
+   }
+}
+
+static int menu_bookmark_remove(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   if (menu_bookmark_screen())
+   {
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+      if (list && idx < list->size)
+         menu_bookmark_update(list->list[idx].path, true);
+   }
+   return 0;
+}
+
+static int menu_bookmark_hint(menu_rows_t *list, unsigned type, unsigned i,
+      const char *label, const char *path, char *s, size_t len)
+{
+   snprintf(s, len, "%s: %s", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DELETE_ENTRY));
+   return 1;
+}
+
+unsigned menu_content_bookmarks_append(menu_rows_t *list)
+{
+   char file[PATH_MAX_LENGTH];
+   char *data, *line;
+   size_t size;
+   unsigned count = 0;
+   if (!menu_bookmark_read(file, &data, &size))
+      return 0;
+   for (line = data; line && *line; )
+   {
+      char *next = strchr(line, '\n');
+      if (next)
+         *next++ = 0;
+      line[strcspn(line, "\r")] = 0;
+      if (path_is_absolute(line) && strlen(line) < PATH_MAX_LENGTH &&
+            menu_entries_append(list, line, MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR_STR,
+               MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR, FILE_TYPE_DIRECTORY, 0, 0, NULL))
+      {
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[list->size-1].actiondata;
+         if (cbs)
+         {
+            cbs->action_start = menu_bookmark_remove;
+            cbs->action_sublabel = menu_bookmark_hint;
+         }
+         count++;
+      }
+      line = next;
+   }
+   free(data);
+   return count;
+}
+
+static bool menu_bookmark_pin(char *folder)
+{
+   size_t n;
+   if (!folder || !menu_bookmark_screen())
+      return false;
+   if (string_starts_with_case_insensitive(folder, "file://") &&
+         !menu_file_uri_path(folder, folder))
+      return false;
+   n = strlen(folder);
+   if (!n || n >= PATH_MAX_LENGTH || strpbrk(folder, "\r\n") ||
+         !path_is_absolute(folder) || !path_is_directory(folder))
+      return false;
+#ifdef _WIN32
+   if (!strstr(folder, "://"))
+   {
+      char *p;
+      for (p = folder; *p; p++)
+         if (*p == '/')
+            *p = '\\';
+   }
+#endif
+   while (n > 1 && folder[n-2] != ':' && folder[n-1] == PATH_DEFAULT_SLASH_C())
+      folder[--n] = 0;
+   /* Already listed roots do not need a second, removable row. */
+   {
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+      size_t i;
+      for (i = 0; list && i < list->size; i++)
+         if (list->list[i].type == FILE_TYPE_DIRECTORY && list->list[i].path &&
+               menu_bookmark_equal(list->list[i].path, folder))
+            return true;
+   }
+   menu_bookmark_update(folder, false);
+   return true;
+}
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -11505,6 +11720,14 @@ bool menu_driver_paste_load_content(void)
       return true;
    }
 #endif
+   if (!viewer && menu_bookmark_screen())
+   {
+      char *file = frontend_clipboard_get_file();
+      bool pinned = (file || menu_driver_read_clipboard_path(path)) &&
+            menu_bookmark_pin(file ? file : path);
+      free(file);
+      return pinned;
+   }
    if (!viewer && !menu_selected_load_content())
       return false;
    {
@@ -20703,6 +20926,9 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    const char *first_path = drop->count ? drop->data : NULL;
    menu_rows_t *list;
    struct menu_drop_row row;
+   if (!drop->image_size && !drop->url && drop->count == 1 &&
+         menu_bookmark_pin(drop->data))
+      return;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
 #ifdef HAVE_NETWORKING

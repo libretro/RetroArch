@@ -14705,6 +14705,8 @@ unsigned menu_displaylist_build_list(
                      MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR,
                      MENU_SETTING_ACTION, 0, 0, NULL);
             count += (unsigned)(list->size - previous_size);
+            if (type != DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST)
+               count += menu_content_bookmarks_append(list);
          }
 #ifdef HAVE_SMBCLIENT
          {
