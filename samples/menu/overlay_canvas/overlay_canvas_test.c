@@ -248,8 +248,9 @@ bool overlay_editor_save(void)
    return true;
 }
 bool overlay_editor_busy(void) { return saving; }
-bool overlay_editor_save_copy(void)
+bool overlay_editor_save_as(const char *name)
 {
+   assert(!strcmp(name, "Custom"));
    assert(!saving);
    saving = true;
    return true;
@@ -715,7 +716,7 @@ static bool renamed;
 bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 {
    assert(line->dialog_type == MENU_INPUT_DIALOG_TYPE_EDIT);
-   assert(!strcmp(line->initial_text, "landscape-digital"));
+   assert(!*line->initial_text || !strcmp(line->initial_text, "landscape-digital"));
    rename_done = line->cb;
    return true;
 }
@@ -1196,6 +1197,9 @@ static void check_context_menu(unsigned dims)
    for (x = 0; x < 8; x++)
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(rename_done && !saving);
+   rename_done(NULL, "Custom");
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    assert(saving && saves == 1 && suspended && !overlay_canvas.context.open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
    assert(!overlay_canvas.context.open && selected == 2);

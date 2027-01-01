@@ -1884,6 +1884,16 @@ bool overlay_editor_include(const char *dir)
    strlcpy(led, overlay_editor_value(0, OVERLAY_EDIT_LED, value, sizeof(value)), sizeof(led));
    was = activated;
    REQUIRE(overlay_editor_save() && editor_wait(was));
+   REQUIRE(!overlay_editor_save_as("../outside"));
+   REQUIRE(!overlay_editor_save_as("bad\\name"));
+   REQUIRE(!overlay_editor_save_as(".cfg"));
+   was = activated;
+   REQUIRE(overlay_editor_save_as("My Layout.cfg") && editor_wait(was));
+   REQUIRE(!strcmp(path_basename(config_overlay_path()), "My Layout.cfg"));
+   REQUIRE(path_is_valid(path));
+   was = activated;
+   REQUIRE(overlay_editor_save_as("My Layout") && editor_wait(was));
+   REQUIRE(!strcmp(path_basename(config_overlay_path()), "My Layout-2.cfg"));
    overlay_editor_close();
    if (!overlay_editor_open())
       for (n = 0; overlay_editor_loading() && n < 1000; n++)

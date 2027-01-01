@@ -4263,7 +4263,7 @@ static bool editor_detach_includes(void)
    return true;
 }
 
-static bool editor_queue_save(bool copy)
+static bool editor_queue_save(bool copy, const char *name)
 {
    struct overlay_editor_write *save;
    const struct overlay_builtin_pad *pad;
@@ -4296,6 +4296,28 @@ static bool editor_queue_save(bool copy)
    }
    else
       strlcpy(save->path, editor_origin, sizeof(save->path));
+   if (name && *save->path)
+   {
+      size_t base = fill_pathname_basedir(save->path, save->path, sizeof(save->path));
+      size_t len = strlen(name);
+      size_t i;
+      if (len >= 4 && !strcasecmp(name + len - 4, ".cfg"))
+         len -= 4;
+      /* Keep artwork references relative to the original directory.
+       * Accept a filename stem only, never a path. */
+      for (i = 0; i < len; i++)
+         if ((unsigned char)name[i] < 32 || strchr("/\\:*?\"<>|", name[i]))
+            break;
+      if (!len || i != len || name[0] == '.' || name[0] == ' '
+            || name[len - 1] == '.' || name[len - 1] == ' '
+            || base + len + 5 > sizeof(save->path))
+      {
+         free(save);
+         return false;
+      }
+      memcpy(save->path + base, name, len);
+      memcpy(save->path + base + len, ".cfg", 5);
+   }
    save->selection = strdup(editor_selection_path(save->remote));
    if (!save->selection || !*save->path || !editor_detach_includes() || !(task = task_init()))
    {
@@ -4317,10 +4339,15 @@ static bool editor_queue_save(bool copy)
 
 bool overlay_editor_save(void)
 {
-   return editor_queue_save(false);
+   return editor_queue_save(false, NULL);
 }
 
 bool overlay_editor_save_copy(void)
 {
-   return editor_queue_save(true);
+   return editor_queue_save(true, NULL);
+}
+
+bool overlay_editor_save_as(const char *name)
+{
+   return name && editor_queue_save(true, name);
 }

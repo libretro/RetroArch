@@ -2118,9 +2118,17 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    return MSG_UNKNOWN;
 }
 
+#include "menu_overlay_save.h"
+
 static void overlay_canvas_save(bool copy)
 {
-   bool ok = copy ? overlay_editor_save_copy() : overlay_editor_save();
+   bool ok = !copy && overlay_editor_save();
+   if (copy && menu_overlay_save_as())
+   {
+      overlay_canvas.renaming = true;
+      retro_atomic_fetch_and_int(&canvas_visible, ~1);
+      return;
+   }
    const char *msg = msg_hash_to_str(ok
          ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_ERROR);
    runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,

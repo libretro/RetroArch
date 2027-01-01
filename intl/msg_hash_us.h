@@ -43526,7 +43526,7 @@ MSG_HASH(
 
 MSG_HASH(
    MSG_OVERLAY_EDIT_SAVE_COPY,
-   "Save Overlay Copy"
+   "Save Layout As..."
    )
 
 MSG_HASH(

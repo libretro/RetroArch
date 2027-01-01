@@ -432,6 +432,8 @@ static VIDEO_NOINLINE bool menu_displaylist_append_message(menu_rows_t *list,
  * to the editor so every input path applies the same edit. */
 static unsigned overlay_editor_selection;
 
+#include "menu_overlay_save.h"
+
 enum overlay_editor_row
 {
    EDIT_PAGE, EDIT_CONTROL, EDIT_X, EDIT_Y, EDIT_WIDTH, EDIT_HEIGHT,
@@ -476,7 +478,7 @@ static int overlay_editor_apply_row(unsigned row, int delta)
                : (overlay_editor_selection + n - 1) % n;
          break;
       case EDIT_SAVE_COPY:
-         ok = overlay_editor_save_copy();
+         ok = menu_overlay_save_as();
          break;
       case EDIT_SAVE:
          ok = overlay_editor_save();
