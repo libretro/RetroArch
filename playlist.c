@@ -2072,7 +2072,7 @@ static int playlist_look_in(const char *s, const char *name)
 bool playlist_content_is_gone(playlist_look_t *look, const char *path,
       const char *root)
 {
-   char *s, *slash, *delim;
+   char *s, *last, *slash, *delim;
    int found;
    bool gone = false;
 
@@ -2080,7 +2080,9 @@ bool playlist_content_is_gone(playlist_look_t *look, const char *path,
       return true;
    if (!look->buf && !(look->buf = (char*)calloc(2, PATH_MAX_LENGTH)))
       return false;
-   s = look->buf;
+   /* The path, and the folder looked in last, in a half each */
+   s    = look->buf;
+   last = s + PATH_MAX_LENGTH;
    strlcpy(s, path, PATH_MAX_LENGTH);
    if ((delim = (char*)path_get_archive_delim(s)))
    {
@@ -2094,9 +2096,9 @@ bool playlist_content_is_gone(playlist_look_t *look, const char *path,
    slash[1] = '\0';
 
    /* Entries of a folder mostly follow each other */
-   if (string_is_equal(s, s + PATH_MAX_LENGTH))
+   if (string_is_equal(s, last))
       return look->gone;
-   strlcpy(s + PATH_MAX_LENGTH, s, PATH_MAX_LENGTH);
+   strlcpy(last, s, PATH_MAX_LENGTH);
 
    if ((found = playlist_look_in(s, NULL)) >= 0)
       gone = found > 0;
