@@ -11662,6 +11662,65 @@ static unsigned menu_displaylist_netplay_controls(menu_rows_t *list)
    return count;
 }
 
+static unsigned menu_displaylist_netplay_actions(menu_rows_t *list)
+{
+   unsigned count = menu_displaylist_netplay_controls(list);
+#ifdef HAVE_RQR
+   if (config_get_ptr()->bools.qr_code_enable
+         && networking_state_get_ptr()->host_room.id > 0
+         && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+      count += menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
+            MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL) ? 1 : 0;
+#endif
+   return count;
+}
+
+static unsigned menu_displaylist_link_play(menu_rows_t *list,
+      settings_t *settings, uint32_t flags)
+{
+   unsigned count = 0;
+   bool running = (flags & RUNLOOP_FLAG_CORE_RUNNING)
+         && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
+   bool online = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
+   bool ready = netplay_link_active();
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (core_session_pending())
+      return menu_entries_append_info(list, msg_hash_to_str(core_session_linked()
+               ? MSG_SESSION_LINKED : MSG_LINK_PLAY_LOCAL_ACTIVE),
+            MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+#endif
+   if (online && !ready)
+      return menu_entries_append_info(list, msg_hash_to_str(MSG_LINK_PLAY_BUSY),
+            MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+
+   /* The setting is sampled when the core requests its link interface.
+    * Only an actual interface makes the current game ready to host. */
+   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+            MENU_ENUM_LABEL_NETPLAY_LINK, PARSE_ONLY_BOOL, false) == 0)
+      count++;
+   count += menu_entries_append_info(list, msg_hash_to_str(ready
+            ? MSG_LINK_PLAY_READY : running && settings->bools.netplay_link
+            ? MSG_LINK_PLAY_RELOAD : MSG_LINK_PLAY_HELP),
+         MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+   if (ready)
+   {
+      count += menu_displaylist_netplay_actions(list);
+      count += menu_entries_append_action(list, MSG_OZONE_BROWSE_ROOMS,
+            MENU_ENUM_LABEL_NETPLAY_STR, MENU_ENUM_LABEL_NETPLAY);
+   }
+   else if (settings->bools.netplay_link && settings->bools.menu_show_load_content)
+      count += menu_entries_append_action(list, MSG_LINK_PLAY_LOAD,
+            MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   if (!online && settings->bools.menu_show_load_content)
+      count += menu_entries_append_action(list, MSG_LINK_PLAY_LOCAL,
+            MENU_ENUM_LABEL_SESSION_SETUP_STR, MENU_ENUM_LABEL_SESSION_SETUP);
+#endif
+   return count;
+}
+
 static unsigned menu_displaylist_netplay_hub(menu_rows_t *list,
       settings_t *settings, uint32_t flags)
 {
@@ -11671,14 +11730,10 @@ static unsigned menu_displaylist_netplay_hub(menu_rows_t *list,
 
    count += menu_entries_append_action(list, MSG_OZONE_BROWSE_ROOMS,
          MENU_ENUM_LABEL_NETPLAY_STR, MENU_ENUM_LABEL_NETPLAY);
-   count += menu_displaylist_netplay_controls(list);
-#ifdef HAVE_RQR
-   if (settings->bools.qr_code_enable
-         && networking_state_get_ptr()->host_room.id > 0
-         && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
-      count += menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
-            MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL) ? 1 : 0;
-#endif
+   if (!settings->bools.kiosk_mode_enable)
+      count += menu_entries_append_action(list, MSG_LINK_PLAY,
+            msg_hash_to_str(MSG_LINK_PLAY), MSG_LINK_PLAY);
+   count += menu_displaylist_netplay_actions(list);
 #ifdef HAVE_REMOTE_RETROPAD
    if (!settings->bools.kiosk_mode_enable)
    {
@@ -14071,6 +14126,11 @@ unsigned menu_displaylist_build_list(
             }
 #endif
          }
+         break;
+      case DISPLAYLIST_LINK_PLAY:
+#ifdef HAVE_NETWORKING
+         count = menu_displaylist_link_play(list, settings, flags);
+#endif
          break;
       case DISPLAYLIST_NETPLAY_HUB:
 #ifdef HAVE_NETWORKING
@@ -21989,6 +22049,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_AUDIO_MIXER_SETTINGS_LIST:
          case DISPLAYLIST_BROWSE_URL_START:
          case DISPLAYLIST_CONTENT_SETTINGS:
+         case DISPLAYLIST_LINK_PLAY:
          case DISPLAYLIST_NETPLAY_HUB:
          case DISPLAYLIST_NETPLAY_ROOM_LIST:
          case DISPLAYLIST_SHADER_PRESET_MANAGER:

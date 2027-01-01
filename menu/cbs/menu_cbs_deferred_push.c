@@ -256,6 +256,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_input_peripheral_settings_list,         DISP
 GENERIC_DEFERRED_PUSH(deferred_push_input_behavior_settings_list,         DISPLAYLIST_INPUT_BEHAVIOR_SETTINGS_LIST)
 #ifdef HAVE_NETWORKING
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_request_devices_list,       DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_link_play, DISPLAYLIST_LINK_PLAY)
 GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_menu, DISPLAYLIST_REMOTE_PAD_MENU)
 GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_layout, DISPLAYLIST_REMOTE_PAD_LAYOUT)
 GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_receive, DISPLAYLIST_REMOTE_PAD_RECEIVE)
@@ -848,6 +849,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_INPUT_BEHAVIOR_SETTINGS_LIST, deferred_push_input_behavior_settings_list},
 #ifdef HAVE_NETWORKING
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST, deferred_push_netplay_request_devices_list},
+      {MSG_LINK_PLAY, deferred_push_link_play},
       {MSG_REMOTE_PAD_MENU, deferred_push_remote_pad_menu},
       {MSG_REMOTE_PAD_LAYOUT, deferred_push_remote_pad_layout},
       {MSG_REMOTE_PAD_RECEIVE, deferred_push_remote_pad_receive},

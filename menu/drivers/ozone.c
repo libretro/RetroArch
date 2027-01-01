@@ -3065,6 +3065,8 @@ static uintptr_t ozone_entries_icon_get_texture(
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_NOTIFICATIONS];
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY:
+      case MSG_LINK_PLAY:
+      case MENU_ENUM_LABEL_NETPLAY_LINK:
       case MENU_ENUM_LABEL_NETPLAY:
             return GFX_SURFACE_HANDLE(ozone->tab_textures[OZONE_TAB_TEXTURE_NETWORK]);
       case MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST:

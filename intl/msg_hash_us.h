@@ -43667,6 +43667,38 @@ MSG_HASH(
    "Netplay & Streaming"
    )
 MSG_HASH(
+   MSG_LINK_PLAY,
+   "Link Play"
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_LOCAL,
+   "Local Link Play (2–4 Consoles)"
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_LOAD,
+   "Load Game for Link Play"
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_HELP,
+   "Enable Link Cable on each device before loading a compatible game."
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_RELOAD,
+   "No link interface. Reload with Link Cable on or try a compatible core."
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_BUSY,
+   "End the current Netplay session before starting Link Play."
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_READY,
+   "Link interface ready. Host a game or join a room."
+   )
+MSG_HASH(
+   MSG_LINK_PLAY_LOCAL_ACTIVE,
+   "Local session running. Use the in-game link feature to connect."
+   )
+MSG_HASH(
    MSG_OZONE_BROWSE_ROOMS,
    "Browse Rooms"
    )
