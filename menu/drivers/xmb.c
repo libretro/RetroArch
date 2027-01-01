@@ -6326,6 +6326,10 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_DRIVERS]);
       case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
       case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
+         {
+            uintptr_t monitor = GFX_SURFACE_HANDLE(xmb->browser_icons.theme.quick[QUICK_ICON_DISPLAY]);
+            return monitor ? monitor : GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_VIDEO]);
+         }
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:

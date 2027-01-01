@@ -2823,6 +2823,10 @@ static uintptr_t ozone_entries_icon_get_texture(
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_DRIVERS];
       case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
       case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
+         {
+            uintptr_t monitor = GFX_SURFACE_HANDLE(ozone->browser_icons.theme.quick[QUICK_ICON_DISPLAY]);
+            return monitor ? monitor : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_VIDEO];
+         }
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
