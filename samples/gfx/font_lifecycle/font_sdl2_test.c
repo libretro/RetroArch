@@ -153,8 +153,9 @@ int main(void)
    config_get_ptr()->floats.video_msg_color_g = 1.0f;
    config_get_ptr()->floats.video_msg_color_b = 1.0f;
    sdl2_init_font(&vid_st, dejavu, 16);
-   CHECK(vid_st.font_data && vid_st.font.tex, "the OSD font and its texture");
-   if (!vid_st.font_data || !vid_st.font.tex)
+   CHECK(vid_st.font_data && !vid_st.font.tex && !vid_st.font_staging,
+         "OSD: defer texture and staging until the first message");
+   if (!vid_st.font_data)
       return 1;
    vid_st.font_driver->get_line_metrics(vid_st.font_data, &lm);
    line_h = (int)(lm->height + 0.5f);
@@ -163,12 +164,14 @@ int main(void)
    font_driver_frame_begin();
    clear_surface();
    sdl2_render_msg(&vid_st, "T", 0.1f, 0.5f);
+   CHECK(vid_st.font.tex && vid_st.font_staging, "OSD: first message creates the texture");
+   if (!vid_st.font.tex)
+      return 1;
    found = glyph_lands('T', pen_x, pen_y, &missing);
    CHECK(found > 0 && missing == 0, "'T' lands texel for texel");
    CHECK(surface_ink() == found, "nothing drawn but 'T'");
 
-   /* UTF-8: two bytes, one glyph - and, ASCII being rasterized when
-    * the font is made, a glyph new to the atlas since the texture was */
+   /* UTF-8: two bytes, one glyph new to the atlas */
    font_driver_frame_begin();
    clear_surface();
    sdl2_render_msg(&vid_st, "\xC3\xA9", 0.1f, 0.5f);
@@ -219,6 +222,15 @@ int main(void)
          struct font_atlas *a = rf->atlas;
          uint32_t cp;
          int i;
+         SDL_Color ink = { 255, 255, 255, 255 };
+         CHECK(a->dirty && !a->dirty_rects && a->dirty_xy0 == 0
+               && a->dirty_xy1 == rf->tex_dims, "raster: first upload pending");
+         font_driver_frame_begin();
+         rf->font_driver->get_glyph(rf->font_data, 0x00E9);
+         clear_surface();
+         sdl2_raster_font_render_message(rf, "T", 1, 1.0f,
+               ink, 0.1f, 0.5f, TEXT_ALIGN_LEFT, SURF_W, SURF_H, 1.0f);
+         CHECK(!a->dirty && surface_ink() > 0, "raster: first draw uploads the atlas");
          CHECK(tex_matches(rf->tex, rf->atlas), "raster: the texture made whole");
          /* The second batch takes cells clear of the atlas's corner */
          for (i = 0; i < 2; i++)

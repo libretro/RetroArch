@@ -164,7 +164,6 @@ static void sdl2_init_font(sdl2_video_t *vid, const char *font_path,
       unsigned font_size)
 {
    int r, g, b;
-   struct font_atlas      *atlas = NULL;
    settings_t           *settings = config_get_ptr();
    bool video_font_enable         = settings->bools.video_font_enable;
    float msg_color_r              = settings->floats.video_msg_color_r;
@@ -174,9 +173,9 @@ static void sdl2_init_font(sdl2_video_t *vid, const char *font_path,
    if (!video_font_enable)
       return;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &vid->font_driver, &vid->font_data,
-            *font_path ? font_path : NULL, font_size, FONT_ATLAS_FORMAT_A8))
+            *font_path ? font_path : NULL, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       RARCH_WARN("[SDL2] Could not initialize fonts.\n");
       return;
@@ -193,9 +192,6 @@ static void sdl2_init_font(sdl2_video_t *vid, const char *font_path,
    vid->font_r = r;
    vid->font_g = g;
    vid->font_b = b;
-
-   if ((atlas = vid->font_driver->get_atlas(vid->font_data)))
-      sdl2_font_upload(vid, atlas);
 }
 
 /* The caller supplies the message position: frame() takes it from the
@@ -222,7 +218,7 @@ static void sdl2_render_msg(sdl2_video_t *vid, const char *msg,
     * sdl2_raster_font.  Anything else (menu / widget text, OSD
     * with widgets enabled) goes through the proper render_msg
     * dispatch in sdl2_poke_set_osd_msg. */
-   if (!msg || !*msg || !vid->font_data || !vid->font.tex)
+   if (!msg || !*msg || !vid->font_data)
       return;
 
    get_glyph = vid->font_driver->get_glyph;
@@ -249,7 +245,7 @@ static void sdl2_render_msg(sdl2_video_t *vid, const char *msg,
     * atlas is in the texture by the time it is */
 #define FONT_LAYOUT_ALIGNED 1
 #define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
-   if (     atlas->dirty \
+   if (     !vid->font.tex || atlas->dirty \
          || VIDEO_SCALE_PACK(atlas->width, atlas->height) != vid->font.dims) \
       sdl2_font_upload(vid, atlas); \
    line_x = x; \
@@ -2592,15 +2588,10 @@ typedef struct
    int                            idx[SDL2_FONT_MAX_GLYPHS * 6];
 } sdl2_raster_t;
 
-static void sdl2_raster_font_upload_atlas(sdl2_raster_t *font)
+static void sdl2_raster_font_prepare_texture(sdl2_raster_t *font)
 {
-   unsigned x, y, x0, y0, x1, y1, tex_w, tex_h, r, rects, xy0, xy1;
-   SDL_Rect rect;
-   bool     whole = false;
-
-   if (!font || !font->atlas)
+   if (!font->atlas)
       return;
-
    if (  !font->tex
        || font->tex_dims != VIDEO_SCALE_PACK(font->atlas->width,
           font->atlas->height))
@@ -2633,15 +2624,33 @@ static void sdl2_raster_font_upload_atlas(sdl2_raster_t *font)
          font->tex = NULL;
          return;
       }
-      whole = true;
+      /* Keep allocation failure visible at init, but expand and upload
+       * pixels only if the font is drawn. Further glyphs leave this
+       * full dirty rectangle intact until the first upload. */
+      font->atlas->dirty       = true;
+      font->atlas->dirty_rects = 0;
+      font->atlas->dirty_xy0   = 0;
+      font->atlas->dirty_xy1   = font->tex_dims;
    }
+}
+
+static void sdl2_raster_font_upload_atlas(sdl2_raster_t *font)
+{
+   unsigned x, y, x0, y0, x1, y1, tex_w, tex_h, r, rects, xy0, xy1;
+   SDL_Rect rect;
+
+   if (!font || !font->atlas)
+      return;
+
+   sdl2_raster_font_prepare_texture(font);
+   if (!font->tex)
+      return;
 
    /* A texture just made takes all of the atlas; otherwise only the
     * rectangles drawn into since the last upload change */
    tex_w = VIDEO_SCALE_W(font->tex_dims);
    tex_h = VIDEO_SCALE_H(font->tex_dims);
-   rects = (whole || !font->atlas->dirty)
-      ? 1 : font_atlas_dirty_rects(font->atlas);
+   rects = font->atlas->dirty ? font_atlas_dirty_rects(font->atlas) : 1;
    for (r = 0; r < rects; r++)
    {
       font_atlas_dirty_rect(font->atlas, r, &xy0, &xy1);
@@ -2649,8 +2658,7 @@ static void sdl2_raster_font_upload_atlas(sdl2_raster_t *font)
       y0    = VIDEO_SCALE_H(xy0);
       x1    = VIDEO_SCALE_W(xy1);
       y1    = VIDEO_SCALE_H(xy1);
-      if (     whole
-            || !font->atlas->dirty
+      if (     !font->atlas->dirty
             || x1 <= x0 || y1 <= y0 || x1 > tex_w || y1 > tex_h)
       {
          x0 = 0;
@@ -2726,11 +2734,11 @@ static void *sdl2_raster_font_init(void *data, const char *font_path,
                (unsigned)info.max_texture_width,
                (unsigned)info.max_texture_height);
    }
-   sdl2_raster_font_upload_atlas(font);
+   sdl2_raster_font_prepare_texture(font);
 
    if (!font->tex)
    {
-      RARCH_WARN("[SDL2] sdl2_raster_font_init: atlas upload failed: %s\n",
+      RARCH_WARN("[SDL2] sdl2_raster_font_init: atlas allocation failed: %s\n",
             SDL_GetError());
       font->font_driver->free(font->font_data);
       free(font);
