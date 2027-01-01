@@ -2321,7 +2321,7 @@ static void xmb_test_selection_motion(void)
    free(xmb);
 }
 
-static void xmb_test_sorted_playlist_refresh(void)
+static void xmb_test_same_depth_refresh(void)
 {
    static xmb_node_t nodes[1800];
    static const unsigned counts[] = {2, 11, 113, 320, 1800};
@@ -2345,6 +2345,28 @@ static void xmb_test_sorted_playlist_refresh(void)
    xmb->above_subitem_offset = -1;
    xmb->items_active_zoom = xmb->items_active_alpha = 1;
    xmb->items_passive_zoom = xmb->items_passive_alpha = 0.5f;
+   /* Load Core sorts the cores and then prepends Categories or Back.
+    * Both the new row and the original first core start at slot zero. */
+   for (mode = 0; mode < 2; mode++)
+   {
+      menu_rows_t list = {0};
+      menu->entries.list->selection_buf[0] = &list;
+      menu->selection_ptr = 0;
+      menu_rows_append(&list, "2048", "", FILE_TYPE_CORE, 0, 0);
+      list.list[0].userdata = &nodes[0];
+      menu_rows_insert(&list, mode ? "Back" : "Categories", "",
+            mode ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW, 0, 0, 0);
+      list.list[0].userdata = &nodes[1];
+      nodes[0].y = nodes[1].y = xmb_item_y(xmb, 0, 0);
+      nodes[0].zoom = nodes[1].zoom = xmb->items_active_zoom;
+      xmb_list_open(xmb, 0, false, false);
+      CHECK(nodes[1].y == xmb_item_y(xmb, 0, 0)
+            && nodes[0].y == xmb_item_y(xmb, 1, 0)
+            && nodes[0].zoom == xmb->items_passive_zoom,
+            "returning from the core grid separates navigation and the first core");
+      list.list[0].userdata = list.list[1].userdata = NULL;
+      menu_rows_deinitialize(&list);
+   }
    xmb->is_playlist = true;
    xmb->skip_thumbnail_reset = true;
    for (count = 0; count < ARRAY_SIZE(counts); count++)
@@ -5825,7 +5847,7 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
-   xmb_test_sorted_playlist_refresh();
+   xmb_test_same_depth_refresh();
    xmb_test_category_motion();
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);

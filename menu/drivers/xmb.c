@@ -5448,9 +5448,12 @@ static void xmb_list_open(xmb_handle_t *xmb,
       dir = -1;
    else
    {
-      /* A playlist view can reorder rows without changing menu depth.
-       * Their nodes still carry the positions from insertion order. */
-      if (xmb->is_playlist)
+      /* Playlists can reorder rows at the same depth. Load Core also
+       * sorts its rows and prepends Categories or Back after insertion,
+       * leaving two nodes at slot zero when returning from the grid. */
+      if (xmb->is_playlist || (selection_buf && selection_buf->size
+               && (selection_buf->list[0].type == FILE_TYPE_CORE_VIEW
+                  || selection_buf->list[0].type == FILE_TYPE_CORE_BACK)))
          xmb_selection_pointer_changed(xmb, false);
       return;
    }
