@@ -130,21 +130,61 @@ static bool task_image_art_syncsafe(const uint8_t *p, size_t *n)
    return true;
 }
 
-/* Strip unsynchronisation a slice at a time. The tag owns this scratch. */
+/* A flagged tag or frame can still be byte-for-byte usable. Borrow
+ * the stable transfer until an escape requires private storage. Restart
+ * on the next slice so a late escape never causes an unbounded copy. */
 static int task_image_art_unsync(task_image_art_t *art, const uint8_t *p,
-      uint8_t *out)
+      uint8_t **storage, size_t start)
 {
-   size_t stop = art->decode_end - art->decode_at;
+   uint8_t *out = *storage;
+   size_t at = art->decode_at, used = art->decode_out;
+   size_t stop = art->decode_end - at;
    if (stop > 65536) stop = 65536;
-   stop += art->decode_at;
-   while (art->decode_at < stop)
+   stop += at;
+
+   while (at < stop)
    {
-      uint8_t c = p[art->decode_at++];
-      out[art->decode_out++] = c;
-      if (c == 255 && art->decode_at < art->decode_end
-            && !p[art->decode_at]) art->decode_at++;
+      const uint8_t *ff = (const uint8_t*)memchr(p + at, 255, stop - at);
+      size_t next = ff ? (size_t)(ff - p) + 1 : stop;
+      bool escape;
+      while (next < stop && p[next] == 255) next++;
+      escape = ff && next < art->decode_end && !p[next];
+      if (!out && escape)
+      {
+         out = (uint8_t*)malloc(art->decode_end);
+         if (!out) return -1;
+         *storage = out;
+         if (art->decode_at != start)
+         {
+            art->decode_at = art->decode_out = start;
+            return 2;
+         }
+         at = used = start;
+      }
+      if (out)
+      {
+         /* Dense escapes cost less in the byte loop below. */
+         if (next - at < 16)
+         {
+            size_t limit = stop - at > 32 ? at + 32 : stop;
+            while (at < limit)
+            {
+               uint8_t c = p[at++];
+               out[used++] = c;
+               if (c == 255 && at < art->decode_end && !p[at]) at++;
+            }
+            continue;
+         }
+         memcpy(out + used, p + at, next - at);
+         used += next - at;
+      }
+      else
+         used = next;
+      at = next + (escape ? 1 : 0);
    }
-   return art->decode_at == art->decode_end ? 1 : 2;
+   art->decode_at = at;
+   art->decode_out = used;
+   return at == art->decode_end ? 1 : 2;
 }
 
 static int task_image_art_apic(task_image_art_t *art,
@@ -223,19 +263,19 @@ static int task_image_art_id3(task_image_art_t *art,
    if (art->version < 4 && (art->flags & 128))
    {
       if (avail < art->end) return 0;
-      if (!art->buffer)
-      {
-         if (!(art->buffer = (uint8_t*)malloc(art->end))) return -1;
-         memcpy(art->buffer, data, 10);
-         art->decode_at = art->decode_out = 10;
-         art->decode_end = art->end;
-      }
       if (!art->tags)
       {
-         if (task_image_art_unsync(art, data, art->buffer) == 2) return 2;
+         if (!art->decode_end)
+         {
+            art->decode_at = art->decode_out = 10;
+            art->decode_end = art->end;
+         }
+         result = task_image_art_unsync(art, data, &art->buffer, 10);
+         if (result != 1) return result;
          art->end = art->decode_out; art->tags = true;
       }
-      tag = art->buffer; avail = art->end;
+      if (art->buffer) tag = art->buffer;
+      avail = art->end;
    }
    if ((art->flags & 64) && art->cursor == 10)
    {
@@ -284,11 +324,7 @@ static int task_image_art_id3(task_image_art_t *art,
    art->frame_flags = flags;
    if (art->version == 4 && ((flags & 2) || (art->flags & 128)))
    {
-      uint8_t *decoded = (uint8_t*)malloc(bytes ? bytes : 1);
-      if (!decoded) return -1;
-      /* Frame scratch is retained only if it becomes the selected picture. */
       art->decode_at = art->decode_out = 0; art->decode_end = bytes;
-      art->scratch = decoded;
       art->field = (size_t)(p - data);
       art->decoding = true;
       return 2;
@@ -648,10 +684,12 @@ static int task_image_art_scan(task_image_art_t *art,
       if (art->decoding)
       {
          const uint8_t *old = art->payload;
-         int result = task_image_art_unsync(art, data + art->field, art->scratch);
+         const uint8_t *frame = data + art->field;
+         int result = task_image_art_unsync(art, frame, &art->scratch, 0);
          if (result != 1) return result;
          art->decoding = false;
-         result = task_image_art_frame(art, art->scratch, art->decode_out);
+         result = task_image_art_frame(art, art->scratch ? art->scratch : frame,
+               art->decode_out);
          if (old != art->payload)
          {
             free(art->picture); art->picture = art->scratch;

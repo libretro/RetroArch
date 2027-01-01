@@ -766,6 +766,43 @@ static void art_parser_edges(void)
       task_image_art_free(&art);
    }
    CHECK(frontier, "ID3 never reads beyond the resident prefix");
+   memcpy(data + 49, "\x89PNG\r\n\x1a\n", 8);
+   memset(&art, 0, sizeof(art));
+   do { result = task_image_art_scan(&art, data, 58, 58); } while (result == 2);
+   CHECK(result == 1 && art.payload == data + 49 && !art.picture && !art.scratch,
+         "unchanged front APIC borrows the transfer and releases the owned fallback");
+   task_image_art_free(&art);
+   data[3] = 3; data[5] = 128; data[19] = data[43] = 0;
+   memmove(data + 25, data + 49, 8);
+   memset(&art, 0, sizeof(art));
+   do { result = task_image_art_scan(&art, data, 58, 58); } while (result == 2);
+   CHECK(result == 1 && art.payload == data + 49 && !art.buffer,
+         "unchanged unsynchronised tag borrows the transfer");
+   task_image_art_free(&art);
+   {
+      uint8_t *frame = (uint8_t*)malloc(65540);
+      CHECK(frame != NULL, "allocate APIC boundary fixture");
+      if (frame)
+      {
+         for (i = 65535; i <= 65536; i++)
+         {
+            memset(frame, 7, 65540);
+            frame[i] = 255;
+            frame[i + 1] = 0;
+            memset(&art, 0, sizeof(art));
+            art.decode_end = 65540;
+            do { result = task_image_art_unsync(&art, frame, &art.scratch, 0); }
+            while (result == 2);
+            CHECK(result == 1 && art.decode_out == 65539 && art.scratch
+                  && !memcmp(art.scratch, frame, i + 1)
+                  && !memcmp(art.scratch + i + 1, frame + i + 2, 65538 - i),
+                  "APIC escape at or after a slice boundary");
+            task_image_art_free(&art);
+         }
+         free(frame);
+      }
+   }
+   data[3] = 4; data[5] = 0;
    memset(&art, 0, sizeof(art)); data[14] = 128;
    CHECK(task_image_art_scan(&art, data, 58, 58) == -1, "invalid syncsafe frame length rejected");
    task_image_art_free(&art);
