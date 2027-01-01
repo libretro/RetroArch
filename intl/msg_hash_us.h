@@ -43778,6 +43778,58 @@ MSG_HASH(
    "Load a compatible game on each device, then return here to host or join."
    )
 MSG_HASH(
+   MSG_OZONE_EDIT_LAYOUT,
+   "Edit Layout"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_FIND,
+   "Find Online Rooms"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_LAN,
+   "Find LAN Rooms"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_FILTER,
+   "Filters"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_PASTE,
+   "Paste Invite"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_SCAN,
+   "Scan Invite"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_EMPTY,
+   "No rooms to show"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_HELP,
+   "Search for rooms or change your filters."
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_CORE,
+   "Core installed"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_MISSING,
+   "Core not found"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_LOCK,
+   "Password required"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_WATCH,
+   "Spectator password"
+   )
+MSG_HASH(
+   MSG_OZONE_ROOM_UNREACHABLE,
+   "Not connectable"
+   )
+MSG_HASH(
    MSG_OZONE_BROWSE_ROOMS,
    "Browse Rooms"
    )

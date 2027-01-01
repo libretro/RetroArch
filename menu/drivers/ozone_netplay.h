@@ -1,3 +1,5 @@
+#include "ozone_rooms.h"
+
 /* Netplay uses the Home renderer over the actual menu rows. Keep the
  * indices intact so dynamic peers and QR rows retain their callbacks. */
 typedef struct ozone_net_grid
@@ -8,24 +10,31 @@ typedef struct ozone_net_grid
 static bool ozone_net_root(const ozone_handle_t *ozone)
 {
 #ifdef HAVE_NETWORKING
+   if (ozone->categories_selection_ptr > ozone->system_tab_end
+         || ozone_selected_system_tab(ozone) != OZONE_SYSTEM_TAB_NETPLAY
+         || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         || config_get_ptr()->uints.menu_ozone_main_menu_layout
+         || menu_entries_search_get_terms() || menu_settings_search_active()
+         || !GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]))
+      return false;
+   if (ozone->depth == 1)
+      return true;
+   /* Browse Rooms can be opened from the hub or a linked game. */
+   if (ozone->depth == 3)
+      return ozone_room_browser();
    if (ozone->depth == 2)
    {
       menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       const menu_file_list_cbs_t *first = rows && rows->size
             ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
-      /* Only Link Play starts with Link Cable. A running session can
-       * replace the controls with a single status message. */
-      if (!first || first->enum_idx != MENU_ENUM_LABEL_NETPLAY_LINK)
-         return false;
+      /* A running Link Play session may only have a status message. */
+      const char *label = NULL;
+      menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+      return first && (ozone_room_browser() ||
+            (first->enum_idx != MENU_ENUM_LABEL_NETWORK_INFO_ENTRY
+               && string_is_equal(label, msg_hash_to_str(MSG_LINK_PLAY))));
    }
-   else if (ozone->depth != 1)
-      return false;
-   return ozone->categories_selection_ptr <= ozone->system_tab_end
-         && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_NETPLAY
-         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-         && !config_get_ptr()->uints.menu_ozone_main_menu_layout
-         && !menu_entries_search_get_terms() && !menu_settings_search_active()
-         && GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]);
+   return false;
 #else
    return false;
 #endif
@@ -46,14 +55,16 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    if (w < 12 * line)
       g.columns = 2;
    across = MIN(g.columns, MAX(1, g.count));
-   down = MAX(1, MIN(w < height ? 4 : 3, (height - 2 * line) / (4 * line)));
+   down = MAX(1, MIN(w < height ? 4 : 3, (height - 2 * line) / MAX(1, 4 * line * (int)ozone->net_scale[1] / 100)));
    g.page = down * g.columns;
    g.first = (int)st->selection_ptr / g.page * g.page;
    n = MAX(1, MIN(down, (g.count + g.columns - 1) / g.columns));
    g.stride = MAX(1, MIN((height - 2 * line) / n, w / (g.count <= 2 ? 3 : across)));
+   g.stride = MAX(1, MIN((height - 2 * line) / n,
+            g.stride * (int)ozone->net_scale[1] / 100));
    g.pitch = MAX(1, MIN(w * 9 / (10 * across),
             g.count <= 2 ? g.stride : g.stride * 3 / 2));
-   g.gap = MAX(1, MIN(g.pitch, g.stride) / 18);
+   g.gap = MAX(1, MIN(g.pitch, g.stride) * (int)ozone->net_scale[2] / 1800);
    g.x = (w - across * g.pitch) / 2;
    g.y = top + MAX(0, (height - 2 * line - n * g.stride) / 2);
    return g;
@@ -63,6 +74,10 @@ static int ozone_net_hit(ozone_handle_t *ozone, int x, int y)
 {
    ozone_net_grid_t g = ozone_net_layout(ozone, ozone->last_dims);
    int hit;
+   if (ozone_net_edit_hit(ozone, x, y))
+      return -2;
+   if (ozone_room_browser())
+      return ozone_room_hit(ozone, x, y);
    x -= g.x;
    y -= g.y;
    if (x < 0 || y < 0 || x / g.pitch >= g.columns
@@ -89,6 +104,11 @@ static void ozone_net_move(ozone_handle_t *ozone, enum menu_action action)
    int i = (int)menu_state_get_ptr()->selection_ptr;
    int col = i % g.columns;
    ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+   if (ozone_room_browser())
+   {
+      ozone_net_focus(ozone, ozone_room_move(ozone, i, action));
+      return;
+   }
    switch (action)
    {
       case MENU_ACTION_LEFT:
@@ -241,7 +261,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       gfx_display_set_alpha(tint, 1.0f);
       if (icon && size > 0)
       {
-         int d = size * (focused ? 60 : 54) / 100;
+         int d = size * (focused ? 60 : 54) * (int)ozone->net_scale[0] / 10000;
          if (id == MSG_LINK_PLAY || id == MENU_ENUM_LABEL_SESSION_SETUP)
          {
             int side = size / 3;
@@ -269,7 +289,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       else
          caption = hint;
    }
-   ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 4,
+   ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 5,
          ozone->theme->text_rgba, false);
    if (g.count > g.page)
    {

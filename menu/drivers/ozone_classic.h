@@ -85,6 +85,7 @@ static void ozone_classic_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    };
    menu_main_editor_t *e = &ozone->classic_editor;
    const menu_main_state_t *s = &e->history[e->at];
+   enum msg_hash_enums title = e->save_layout ? MSG_OZONE_EDIT_LAYOUT : OZ_CLASSIC_EDIT;
    unsigned i, n = menu_main_fields(e);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int row = MAX(1, MIN(ozone->dimensions.header_height * 3 / 5,
@@ -113,7 +114,7 @@ static void ozone_classic_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    gfx_display_draw_quad(disp, userdata, dims, e->x, e->top,
          VIDEO_SCALE_PACK(e->width, (5 + e->visible) * row), dims, panel, NULL);
    ozone_home_text_aligned(ozone, dims, msg_hash_to_str(e->advanced
-            ? MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT : OZ_CLASSIC_EDIT),
+            ? MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT : title),
          e->x + pad, e->top + row / 2, e->width - 2 * pad - 2 * row, 0xffffffff, true, true);
    if ((unsigned)e->visible < n)
    {
@@ -192,7 +193,7 @@ static void ozone_classic_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       else
          ozone_home_text(ozone, dims, msg_hash_to_str(i == n && e->advanced
-                  ? OZ_CLASSIC_EDIT : actions[i - n]), x + width / 2, y, width - 2 * pad, color, portrait);
+                  ? title : actions[i - n]), x + width / 2, y, width - 2 * pad, color, portrait);
    }
    font_flush(dims, &ozone->fonts.footer);
    font_flush(dims, &ozone->fonts.entries_label);

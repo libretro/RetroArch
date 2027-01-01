@@ -1,0 +1,80 @@
+#ifndef OZONE_NET_LAYOUT_H
+#define OZONE_NET_LAYOUT_H
+
+#include "../core_instance.h"
+
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS };
+
+/* Keys are persistent across builds. Lowercase hides a shortcut. */
+struct ozone_net_slot
+{
+   char key;
+   enum msg_hash_enums id, label;
+};
+
+static const struct ozone_net_slot *ozone_net_slots(unsigned page)
+{
+   static const struct ozone_net_slot hub[] = {
+      {'A', MENU_ENUM_LABEL_NETPLAY, MSG_OZONE_BROWSE_ROOMS},
+      {'B', MSG_LINK_PLAY, MSG_LINK_PLAY},
+      {'C', MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS, MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS},
+      {'D', MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, MSG_OZONE_DIRECT_CONNECT},
+#ifdef HAVE_REMOTE_RETROPAD
+      {'E', MENU_ENUM_LABEL_START_NET_RETROPAD, MSG_REMOTE_PAD_MENU},
+      {'F', MSG_REMOTE_PAD_RECEIVE, MSG_OZONE_PAIR_PAD},
+#endif
+#ifdef HAVE_PYROWAVE
+      {'G', MENU_ENUM_LABEL_PYROWAVE_DEVICES, MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES},
+#endif
+      {'H', MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING, MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING},
+      {'I', MENU_ENUM_LABEL_NETWORK_SETTINGS, MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS},
+      {0}
+   };
+   static const struct ozone_net_slot link[] = {
+      {'A', MENU_ENUM_LABEL_NETPLAY_LINK, MENU_ENUM_LABEL_VALUE_NETPLAY_LINK},
+      {'B', MENU_ENUM_LABEL_LOAD_CONTENT_LIST, MSG_OZONE_LINK_LOAD},
+      {'C', MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS, MENU_ENUM_LABEL_VALUE_NETWORK_HOSTING_SETTINGS},
+      {'D', MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, MSG_OZONE_DIRECT_CONNECT},
+      {'E', MENU_ENUM_LABEL_NETPLAY, MSG_OZONE_BROWSE_ROOMS},
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+      {'F', MENU_ENUM_LABEL_SESSION_SETUP, MSG_OZONE_LINK_LOCAL},
+#endif
+      {0}
+   };
+   static const struct ozone_net_slot rooms[] = {
+      {'A', MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS, MSG_OZONE_ROOM_FIND},
+#ifdef HAVE_NETPLAYDISCOVERY
+      {'B', MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN, MSG_OZONE_ROOM_LAN},
+#endif
+      {'C', MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS, MSG_OZONE_ROOM_FILTER},
+#ifdef HAVE_RQR
+      {'D', MSG_PROFILE_QR_JOIN_PASTE, MSG_OZONE_ROOM_PASTE},
+      {'E', MSG_PROFILE_QR_JOIN_SCAN, MSG_OZONE_ROOM_SCAN},
+#endif
+      {0}
+   };
+   return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;
+}
+
+#define OZ_NET_KEYS 16
+
+static void ozone_net_order(unsigned page, unsigned char *order, unsigned *hidden)
+{
+   const char *p = config_get_ptr()->arrays.ozone_net_layout[page];
+   unsigned seen = 0, n = 0, i;
+   *hidden = 0;
+   for (; *p && *p != ','; p++)
+   {
+      unsigned key = (*p & ~32) - 'A';
+      if (key >= OZ_NET_KEYS || (seen & (1u << key)))
+         continue;
+      seen |= 1u << key;
+      if (*p >= 'a')
+         *hidden |= 1u << key;
+      order[n++] = key;
+   }
+   for (i = 0; i < OZ_NET_KEYS; i++)
+      if (!(seen & (1u << i)))
+         order[n++] = i;
+}
+#endif

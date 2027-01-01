@@ -1022,6 +1022,7 @@ struct ozone_handle
 #endif
    ozone_home_t home;
    int net_press;
+   unsigned net_scale[3];
    menu_main_editor_t classic_editor;
    gfx_thumbnail_path_data_t *cover_path;
    bool font_unicode;
@@ -13243,6 +13244,9 @@ static int ozone_menu_entry_action(
    {
       switch (action)
       {
+         case MENU_ACTION_SCAN:
+            ozone_net_edit(ozone);
+            return 0;
          case MENU_ACTION_CANCEL:
             if (ozone->depth != 1)
                break;
@@ -15449,7 +15453,25 @@ static void ozone_render(void *data,
       return;
    }
 
-   ozone_classic_update(ozone, menu_st, settings);
+#ifdef HAVE_NETWORKING
+   if (ozone_net_root(ozone))
+      ozone_net_scale(ozone_room_browser() ? OZ_NET_ROOMS :
+            ozone->depth == 1 ? OZ_NET_HUB : OZ_NET_LINK, ozone->net_scale);
+#endif
+   if (ozone->classic_editor.save_layout &&
+         (!ozone->classic_editor.open || !ozone_net_root(ozone)))
+   {
+      menu_main_editor_t *editor = &ozone->classic_editor;
+      if (editor->refresh)
+      {
+         menu_st->selection_ptr = 0;
+         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      }
+      editor->refresh = editor->open = false;
+      editor->save_layout = NULL;
+   }
+   if (!ozone->classic_editor.save_layout)
+      ozone_classic_update(ozone, menu_st, settings);
    entries_end = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
 
    /* Reset thumbnail bar when starting/closing content */
@@ -16444,6 +16466,8 @@ OZONE_NOINLINE static void ozone_draw_header(
       title_source = msg_hash_to_str(ozone->home.grid
             ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
 #ifdef HAVE_NETWORKING
+   else if (ozone_net_root(ozone) && ozone_room_browser())
+      title_source = msg_hash_to_str(MSG_OZONE_BROWSE_ROOMS);
    else if (ozone->depth == 1 && ozone_net_root(ozone))
       title_source = msg_hash_to_str(ozone_system_tabs_value[OZONE_SYSTEM_TAB_NETPLAY]);
 #endif
@@ -18442,8 +18466,17 @@ setup_transform:
 #ifdef HAVE_NETWORKING
    if (ozone_net_root(ozone))
    {
-      ozone_draw_net_grid(ozone, icons_tex, p_disp, userdata,
-            VIDEO_SCALE_PACK(video_width, video_height), mymat);
+      if (ozone_room_browser())
+         ozone_draw_rooms(ozone, icons_tex, p_disp, userdata,
+               VIDEO_SCALE_PACK(video_width, video_height), mymat);
+      else
+         ozone_draw_net_grid(ozone, icons_tex, p_disp, userdata,
+               VIDEO_SCALE_PACK(video_width, video_height), mymat);
+      if (!config_get_ptr()->bools.kiosk_mode_enable)
+         ozone_home_text(ozone, video_info->dims, msg_hash_to_str(MSG_OZONE_EDIT_LAYOUT),
+               video_width / 10, video_height - ozone->dimensions.footer_height
+               - ozone->fonts.entries_label.line_height, video_width / 6,
+               ozone->theme->text_selected_rgba, false);
       goto flush_first_layer;
    }
 #endif
@@ -20272,7 +20305,10 @@ static int ozone_pointer_up(void *userdata,
       int hit = ozone_net_hit(ozone, x, y);
       int press = ozone->net_press - 1;
       ozone->net_press = 0;
-      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+      if (hit == press && (hit == -2 ||
+            (hit >= 0 && gesture == MENU_INPUT_GESTURE_LONG_PRESS)))
+         ozone_net_edit(ozone);
+      else if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
          ozone_net_move(ozone, gesture == MENU_INPUT_GESTURE_SWIPE_UP
                ? MENU_ACTION_SCROLL_DOWN : MENU_ACTION_SCROLL_UP);
       else if (hit >= 0 && hit == press && (gesture == MENU_INPUT_GESTURE_TAP

@@ -2511,6 +2511,9 @@ static struct config_array_setting *populate_settings_array_into(
 #endif
 #ifdef HAVE_OZONE
    SETTING_ARRAY("ozone_classic_order", settings->arrays.ozone_classic_order, true, "", true);
+   SETTING_ARRAY("ozone_netplay_layout", settings->arrays.ozone_net_layout[0], true, "", true);
+   SETTING_ARRAY("ozone_link_play_layout", settings->arrays.ozone_net_layout[1], true, "", true);
+   SETTING_ARRAY("ozone_rooms_layout", settings->arrays.ozone_net_layout[2], true, "", true);
    SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
    SETTING_ARRAY("ozone_menu_color_theme",       settings->arrays.menu_ozone_color_theme, false, NULL, false);
 #endif

@@ -15,6 +15,9 @@ typedef struct menu_main_editor
    char labels[32][96];
    int base_icon, base_height, base_spacing;
    int x, top, row, width, visible, press, arrow;
+   /* Optional per-screen settings backend. */
+   void (*save_layout)(unsigned page, const menu_main_state_t *state);
+   unsigned page;
    bool open, advanced, dragged, refresh, xmb;
 } menu_main_editor_t;
 
@@ -294,7 +297,8 @@ static void menu_main_input(menu_main_editor_t *e, enum menu_action action)
       else
       {
          e->open = false;
-         menu_main_read(e->history, config_get_ptr(), e->xmb);
+         if (!e->save_layout)
+            menu_main_read(e->history, config_get_ptr(), e->xmb);
          e->at = 0;
       }
    }
@@ -321,7 +325,10 @@ static void menu_main_input(menu_main_editor_t *e, enum menu_action action)
          case MENU_MAIN_APPLY:
             if (!config_get_ptr()->bools.kiosk_mode_enable)
             {
-               menu_main_write(&next, config_get_ptr(), e->xmb);
+               if (e->save_layout)
+                  e->save_layout(e->page, &next);
+               else
+                  menu_main_write(&next, config_get_ptr(), e->xmb);
                e->refresh = true;
             }
             e->open = false;

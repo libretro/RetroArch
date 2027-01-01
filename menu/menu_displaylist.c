@@ -11687,6 +11687,75 @@ const char *menu_link_play_hint(void)
    return msg_hash_to_str(MSG_OZONE_LINK_ENABLED);
 }
 
+#ifdef HAVE_OZONE
+#include "ozone_net_layout.h"
+
+/* Arrange only shortcut positions. Never hide session controls or peers.
+ * Always retain a way into the editor if all present shortcuts are hidden. */
+static unsigned ozone_net_arrange(menu_rows_t *rows, unsigned page)
+{
+   unsigned char order[OZ_NET_KEYS];
+   unsigned i, j, hidden, count = 0, visible = 0;
+   unsigned rank[OZ_NET_KEYS], pos[OZ_NET_KEYS];
+   const struct ozone_net_slot *slots = ozone_net_slots(page);
+   settings_t *settings = config_get_ptr();
+   if (settings->bools.kiosk_mode_enable || settings->uints.menu_ozone_main_menu_layout
+         || !settings->arrays.ozone_net_layout[page][0]
+         || !string_is_equal(menu_driver_ident(), "ozone"))
+      return rows->size;
+   ozone_net_order(page, order, &hidden);
+   for (i = 0; i < rows->size && count < OZ_NET_KEYS; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
+      const struct ozone_net_slot *slot = slots;
+      if (!cbs)
+         continue;
+      while (slot->key && slot->id != cbs->enum_idx)
+         slot++;
+      if (!slot->key)
+         continue;
+      for (j = 0; j < OZ_NET_KEYS; j++)
+         if (order[j] == slot->key - 'A')
+            break;
+      pos[count] = i;
+      rank[count++] = j;
+      if (!(hidden & (1u << (slot->key - 'A'))))
+         visible++;
+   }
+   for (i = count; i > 0; i--)
+   {
+      unsigned index = pos[i - 1];
+      if (hidden & (1u << order[rank[i - 1]]) && (visible || i > 1))
+      {
+         struct menu_row row = rows->list[index];
+         memmove(rows->list + index, rows->list + index + 1,
+               (rows->size - index - 1) * sizeof(row));
+         rows->list[rows->size - 1] = row;
+         menu_rows_pop(rows, NULL);
+         for (j = i; j < count; j++)
+         {
+            pos[j - 1] = pos[j] - 1;
+            rank[j - 1] = rank[j];
+         }
+         count--;
+      }
+   }
+   for (i = 1; i < count; i++)
+   {
+      struct menu_row row = rows->list[pos[i]];
+      unsigned target = rank[i];
+      for (j = i; j && rank[j - 1] > target; j--)
+      {
+         rows->list[pos[j]] = rows->list[pos[j - 1]];
+         rank[j] = rank[j - 1];
+      }
+      rows->list[pos[j]] = row;
+      rank[j] = target;
+   }
+   return rows->size;
+}
+#endif
+
 static unsigned menu_displaylist_link_play(menu_rows_t *list,
       settings_t *settings)
 {
@@ -11730,6 +11799,9 @@ static unsigned menu_displaylist_link_play(menu_rows_t *list,
    if (!online && settings->bools.menu_show_load_content)
       count += menu_entries_append_action(list, MSG_LINK_PLAY_LOCAL,
             MENU_ENUM_LABEL_SESSION_SETUP_STR, MENU_ENUM_LABEL_SESSION_SETUP);
+#endif
+#ifdef HAVE_OZONE
+   count = ozone_net_arrange(list, OZ_NET_LINK);
 #endif
    return count;
 }
@@ -11785,6 +11857,9 @@ static unsigned menu_displaylist_netplay_hub(menu_rows_t *list,
       count += menu_entries_append_action(list,
             MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
             MENU_ENUM_LABEL_NETWORK_SETTINGS_STR, MENU_ENUM_LABEL_NETWORK_SETTINGS);
+#ifdef HAVE_OZONE
+   count = ozone_net_arrange(list, OZ_NET_HUB);
+#endif
    return count;
 }
 
@@ -11809,19 +11884,31 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
       settings->bools.netplay_show_only_installed_cores;
    bool show_passworded           = settings->bools.netplay_show_passworded;
 
+   bool browser = false;
+#ifdef HAVE_OZONE
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+   browser = !settings->uints.menu_ozone_main_menu_layout
+         && string_is_equal(menu_driver_ident(), "ozone")
+         && stack && stack->size > 1 && stack->list[0].type == MENU_NETPLAY_TAB;
+#endif
+
    menu_entries_clear(list);
 
-   count += menu_displaylist_netplay_controls(list);
-
-   count += menu_entries_append_action(list,
-         MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
-         MENU_ENUM_LABEL_NETWORK_SETTINGS_STR,
-         MENU_ENUM_LABEL_NETWORK_SETTINGS);
-
-   count += menu_entries_append_action(list,
-         MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS,
-         MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS_STR,
-         MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS);
+   /* Home already offers hosting, direct connect and settings one
+    * level up. Put room discovery first in its browser. */
+   if (!browser)
+   {
+      count += menu_displaylist_netplay_controls(list);
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
+            MENU_ENUM_LABEL_NETWORK_SETTINGS_STR,
+            MENU_ENUM_LABEL_NETWORK_SETTINGS);
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS,
+            MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS_STR,
+            MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS);
+   }
 
    count += menu_entries_append_action(list,
          MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_ROOMS,
@@ -11834,6 +11921,12 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
          MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN_STR,
          MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN);
 #endif
+
+   if (browser)
+      count += menu_entries_append_action(list,
+            MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS,
+            MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS_STR,
+            MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS);
 
 #ifdef HAVE_RQR
    if (net_st->host_room.id > 0 && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
@@ -11854,6 +11947,10 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
          count++;
    }
 #endif
+#ifdef HAVE_OZONE
+   if (browser)
+      count = ozone_net_arrange(list, OZ_NET_ROOMS);
+#endif
    core_info_get_list(&coreinfos);
 
    msg_int_nc       = msg_hash_to_str(MSG_INTERNET_NOT_CONNECTABLE);
@@ -11867,6 +11964,7 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
    {
       size_t _len = 0;
       struct netplay_room *room = &net_st->room_list[i];
+      bool installed = false;
 
       /* Get rid of any room that is not running RetroArch. */
       if (!room->is_retroarch)
@@ -11894,15 +11992,18 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 
       /* Get rid of any room running a core that we don't have installed,
          if the user opt-in. */
-      if (show_only_installed_cores)
+      if (show_only_installed_cores || browser)
       {
-         for (j = 0; j < (int)coreinfos->count; j++)
+         for (j = 0; coreinfos && j < (int)coreinfos->count; j++)
          {
             if (string_is_equal_case_insensitive(coreinfos->list[j].core_name,
                   room->corename))
+            {
+               installed = true;
                break;
+            }
          }
-         if (j >= (int)coreinfos->count)
+         if (show_only_installed_cores && !installed)
             continue;
       }
 
@@ -11928,9 +12029,11 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
          strlcpy_lit(s + _len, ")", sizeof(s) - _len);
       }
 
+      /* Keep the original room index in type for joining and QR
+       * matching. Cache the core lookup for the Ozone card in entry_idx. */
       if (menu_entries_append(list, s, cnc_netplay_room,
             MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM,
-            (unsigned)MENU_SETTINGS_NETPLAY_ROOMS_START + i, 0, 0, NULL))
+            (unsigned)MENU_SETTINGS_NETPLAY_ROOMS_START + i, 0, browser && installed, NULL))
          count++;
    }
 
