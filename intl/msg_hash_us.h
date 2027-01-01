@@ -43699,6 +43699,46 @@ MSG_HASH(
    "Local session running. Use the in-game link feature to connect."
    )
 MSG_HASH(
+   MSG_OZONE_DIRECT_CONNECT,
+   "Direct Connect"
+   )
+MSG_HASH(
+   MSG_OZONE_PAIR_PAD,
+   "Connect Controller"
+   )
+MSG_HASH(
+   MSG_OZONE_NET_ROOMS,
+   "Find games on the internet or your local network."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_LINK,
+   "Connect separate consoles locally or over Netplay."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_HOST,
+   "Set up a room and invite other players."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_CONNECT,
+   "Enter a host address to join directly."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_SEND,
+   "Use this device as a controller for another system."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_RECEIVE,
+   "Allow another device to control a player on this system."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_CONFIG,
+   "Change connection and server settings."
+   )
+MSG_HASH(
+   MSG_OZONE_NET_STREAM,
+   "Discover nearby devices and manage PyroWave streaming."
+   )
+MSG_HASH(
    MSG_OZONE_BROWSE_ROOMS,
    "Browse Rooms"
    )

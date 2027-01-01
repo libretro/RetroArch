@@ -1,0 +1,239 @@
+/* Netplay uses the Home renderer over the actual menu rows. Keep the
+ * indices intact so dynamic peers and QR rows retain their callbacks. */
+typedef struct ozone_net_grid
+{
+   int x, y, pitch, stride, gap, columns, page, first, count;
+} ozone_net_grid_t;
+
+static bool ozone_net_root(const ozone_handle_t *ozone)
+{
+#ifdef HAVE_NETWORKING
+   return ozone->depth == 1
+         && ozone->categories_selection_ptr <= ozone->system_tab_end
+         && ozone_selected_system_tab(ozone) == OZONE_SYSTEM_TAB_NETPLAY
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !config_get_ptr()->uints.menu_ozone_main_menu_layout
+         && !menu_entries_search_get_terms() && !menu_settings_search_active()
+         && GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]);
+#else
+   return false;
+#endif
+}
+
+static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   ozone_net_grid_t g;
+   int w = VIDEO_SCALE_W(dims);
+   int top = ozone->dimensions.header_height;
+   int height = (int)VIDEO_SCALE_H(dims) - top - ozone->dimensions.footer_height;
+   int line = MAX(1, (int)ozone->fonts.entries_label.line_height);
+   int n, across, down;
+   g.count = rows ? (int)rows->size : 0;
+   g.columns = w < height ? 2 : g.count <= 6 ? 3 : 4;
+   if (w < 12 * line)
+      g.columns = 2;
+   across = MIN(g.columns, MAX(1, g.count));
+   down = MAX(1, MIN(w < height ? 4 : 3, (height - 2 * line) / (4 * line)));
+   g.page = down * g.columns;
+   g.first = (int)st->selection_ptr / g.page * g.page;
+   n = MAX(1, MIN(down, (g.count + g.columns - 1) / g.columns));
+   g.stride = MAX(1, MIN((height - 2 * line) / n, w / across));
+   g.pitch = MAX(1, MIN(w * 9 / (10 * across), g.stride * 3 / 2));
+   g.gap = MAX(1, MIN(g.pitch, g.stride) / 18);
+   g.x = (w - across * g.pitch) / 2;
+   g.y = top + MAX(0, (height - 2 * line - n * g.stride) / 2);
+   return g;
+}
+
+static int ozone_net_hit(ozone_handle_t *ozone, int x, int y)
+{
+   ozone_net_grid_t g = ozone_net_layout(ozone, ozone->last_dims);
+   int hit;
+   x -= g.x;
+   y -= g.y;
+   if (x < 0 || y < 0 || x / g.pitch >= g.columns
+         || x % g.pitch < g.gap || x % g.pitch >= g.pitch - g.gap
+         || y % g.stride < g.gap || y % g.stride >= g.stride - g.gap)
+      return -1;
+   hit = g.first + y / g.stride * g.columns + x / g.pitch;
+   return hit < g.count && hit < g.first + g.page ? hit : -1;
+}
+
+static void ozone_net_focus(ozone_handle_t *ozone, int index)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   if (index >= 0 && (size_t)index != st->selection_ptr)
+   {
+      st->selection_ptr = index;
+      ozone_selection_changed(ozone, false);
+   }
+}
+
+static void ozone_net_move(ozone_handle_t *ozone, enum menu_action action)
+{
+   ozone_net_grid_t g = ozone_net_layout(ozone, ozone->last_dims);
+   int i = (int)menu_state_get_ptr()->selection_ptr;
+   int col = i % g.columns;
+   ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+   switch (action)
+   {
+      case MENU_ACTION_LEFT:
+         if (col) i--;
+         break;
+      case MENU_ACTION_RIGHT:
+         if (col + 1 < g.columns && i + 1 < g.count) i++;
+         break;
+      case MENU_ACTION_UP:
+         if (i >= g.columns) i -= g.columns;
+         break;
+      case MENU_ACTION_DOWN:
+         if (i - col + g.columns < g.count)
+            i = MIN(i + g.columns, g.count - 1);
+         break;
+      case MENU_ACTION_SCROLL_UP:
+         i = MAX(0, i - g.page);
+         break;
+      case MENU_ACTION_SCROLL_DOWN:
+         i = MIN(g.count - 1, i + g.page);
+         break;
+      default:
+         return;
+   }
+   ozone_net_focus(ozone, i);
+}
+
+#ifdef HAVE_NETWORKING
+static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
+      gfx_display_t *disp, void *userdata, unsigned dims, math_matrix_4x4 *matrix)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   ozone_net_grid_t g = ozone_net_layout(ozone, dims);
+   int w = VIDEO_SCALE_W(dims);
+   int line = ozone->fonts.entries_label.line_height;
+   int bottom = VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height;
+   int i, pad = MAX(1, g.gap / 3);
+   int width = g.pitch - 2 * g.gap, height = g.stride - 2 * g.gap;
+   int size = MIN(width * 3 / 5, (height - line) * 2 / 3);
+   bool light = ozone->theme == &ozone_theme_light;
+   const char *caption = NULL;
+   float ink[16], accent[16], base[16];
+   if (width <= 0 || height <= 0)
+      return;
+   memcpy(ink, ozone->theme->text, sizeof(ink));
+   memcpy(accent, ozone->theme_dynamic.cursor_border, sizeof(accent));
+   memcpy(base, ozone->theme->selection, sizeof(base));
+   gfx_display_set_alpha(ink, 1.0f);
+   gfx_display_set_alpha(accent, 1.0f);
+   gfx_display_set_alpha(base, 1.0f);
+   for (i = g.first; i < g.count && i < g.first + g.page; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
+      enum msg_hash_enums id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
+      const char *label = rows->list[i].path;
+      enum msg_hash_enums help = MSG_UNKNOWN;
+      int x = g.x + (i % g.columns) * g.pitch + g.gap;
+      int y = g.y + ((i - g.first) / g.columns) * g.stride + g.gap;
+      int cx = x + width / 2, cy = y + (height - line) / 2;
+      bool focused = (size_t)i == st->selection_ptr;
+      uint32_t rgb = 0xA882FF;
+      float tint[16];
+      uintptr_t icon = ozone_entries_icon_get_texture(ozone, icons, id,
+            label, rows->list[i].label, rows->list[i].type, false);
+      switch (id)
+      {
+         case MENU_ENUM_LABEL_NETPLAY:
+            label = msg_hash_to_str(MSG_OZONE_BROWSE_ROOMS);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ROOM];
+            help = MSG_OZONE_NET_ROOMS;
+            rgb = 0x41B6FF;
+            break;
+         case MSG_LINK_PLAY:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+            help = MSG_OZONE_NET_LINK;
+            rgb = 0xA882FF;
+            break;
+         case MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ADD];
+            help = MSG_OZONE_NET_HOST;
+            rgb = 0x32C99D;
+            break;
+         case MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT:
+            label = msg_hash_to_str(MSG_OZONE_DIRECT_CONNECT);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            help = MSG_OZONE_NET_CONNECT;
+            rgb = 0xFFAB54;
+            break;
+         case MENU_ENUM_LABEL_START_NET_RETROPAD:
+            label = msg_hash_to_str(MSG_REMOTE_PAD_MENU);
+            help = MSG_OZONE_NET_SEND;
+            rgb = 0xEC759D;
+            break;
+         case MSG_REMOTE_PAD_RECEIVE:
+            label = msg_hash_to_str(MSG_OZONE_PAIR_PAD);
+            help = MSG_OZONE_NET_RECEIVE;
+            rgb = 0x50CADB;
+            break;
+         case MENU_ENUM_LABEL_NETWORK_SETTINGS:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_SETTINGS];
+            help = MSG_OZONE_NET_CONFIG;
+            rgb = 0x94A7BC;
+            break;
+#ifdef HAVE_PYROWAVE
+         case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
+            help = MSG_OZONE_NET_STREAM;
+            rgb = 0xF57B59;
+            break;
+#endif
+         default:
+            rgb = 0xF57B59;
+            break;
+      }
+      if (focused)
+         caption = help != MSG_UNKNOWN ? msg_hash_to_str(help) : rows->list[i].path;
+      ozone_home_tint(tint, rgb);
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      if (focused)
+         ozone_grid_panel(ozone, disp, userdata, dims, matrix,
+               x - pad, y - pad, width + 2 * pad, height + 2 * pad, accent);
+      ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, width, height, base);
+      gfx_display_set_alpha(tint, focused ? 0.26f : 0.12f);
+      ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, width, height, tint);
+      gfx_display_set_alpha(tint, light ? 0.55f : 0.30f);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+            cx, cy, size, tint);
+      gfx_display_set_alpha(tint, 1.0f);
+      if (icon && size > 0)
+      {
+         int d = size * (focused ? 60 : 54) / 100;
+         if (id == MSG_LINK_PLAY)
+         {
+            int side = size / 3;
+            ozone_draw_icon(disp, userdata, dims, side, side, icon,
+                  cx - side, cy - side / 2, 0, 1, light ? ink : tint, matrix);
+            ozone_draw_icon(disp, userdata, dims, side, side, icon,
+                  cx, cy - side / 2, 0, 1, light ? ink : tint, matrix);
+         }
+         else
+            ozone_draw_icon(disp, userdata, dims, d, d, icon,
+                  cx - d / 2, cy - d / 2, 0, 1, light ? ink : tint, matrix);
+      }
+      gfx_display_blend_end(disp->dispctx, userdata);
+      ozone_home_text(ozone, dims, label, cx, y + height - MAX(line, height / 6),
+            width - 2 * g.gap, focused ? ozone->theme->text_selected_rgba
+            : ozone->theme->text_rgba, true);
+   }
+   ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 4,
+         ozone->theme->text_rgba, false);
+   if (g.count > g.page)
+   {
+      char page[32];
+      snprintf(page, sizeof(page), "%d / %d", 1 + g.first / g.page,
+            (g.count + g.page - 1) / g.page);
+      ozone_home_text(ozone, dims, page, w * 9 / 10, bottom - line,
+            w / 6, ozone->theme->text_rgba, false);
+   }
+}
+#endif
