@@ -23300,7 +23300,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                {
                   bool playlist = false;
 
-                  /* Replace right analog stick navigation in playlists to thumbnail cycling. */
+                  /* Keep the right stick separate for thumbnail cycling and grid zoom. */
                   if (s == RETRO_DEVICE_INDEX_ANALOG_RIGHT)
                   {
                      /* the list's first entry says what list it is */
@@ -23316,6 +23316,12 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                         case FILE_TYPE_RDB:
                            playlist = true;
                            break;
+#if defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+                        case FILE_TYPE_CORE_CATEGORY:
+                        case FILE_TYPE_CORE_BACK:
+                           playlist = menu_core_grid_selection_visible();
+                           break;
+#endif
                         default:
                            break;
                      }

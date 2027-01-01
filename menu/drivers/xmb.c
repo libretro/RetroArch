@@ -7036,6 +7036,28 @@ static const char *xmb_content_entry_path(struct menu_row_view *entry)
    return entry->path;
 }
 
+/* Text and artwork must agree on whether a panel occupies the row.
+ * Keep its space during a transition, release it on a confirmed miss. */
+static bool xmb_thumbnail_visible(unsigned status, unsigned previous)
+{
+   return status == GFX_THUMBNAIL_STATUS_AVAILABLE
+      || (status < GFX_THUMBNAIL_STATUS_AVAILABLE
+            && previous <= GFX_THUMBNAIL_STATUS_AVAILABLE
+            && previous != GFX_THUMBNAIL_STATUS_UNKNOWN);
+}
+
+static bool xmb_right_thumbnail_visible(const xmb_handle_t *xmb, gfx_thumbnail_path_data_t *path)
+{
+   return xmb->show_thumbnails && xmb_thumbnail_visible(xmb->thumbnails.right.status,
+         xmb->thumbnails_right_status_prev) && gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_RIGHT);
+}
+
+static bool xmb_left_thumbnail_visible(const xmb_handle_t *xmb, gfx_thumbnail_path_data_t *path)
+{
+   return xmb_thumbnail_visible(xmb->thumbnails.left.status, xmb->thumbnails_left_status_prev)
+      && (xmb->thumbnails.left.http_movie || gfx_thumbnail_is_enabled(path, GFX_THUMBNAIL_LEFT));
+}
+
 XMB_NOINLINE static int xmb_draw_item(
       xmb_draw_ctx_t *ctx,
       size_t i,
@@ -7259,12 +7281,15 @@ XMB_NOINLINE static int xmb_draw_item(
    if ((xmb->is_playlist || xmb->is_explore_list)
          && !xmb->is_playlist_information && xmb->use_ps3_layout
          && xmb->show_thumbnails
-         && (gfx_thumbnail_is_enabled(ctx->menu_st->thumbnail_path_data,
-                  GFX_THUMBNAIL_RIGHT)
-            || (vertical_thumbnails && gfx_thumbnail_is_enabled(
-                  ctx->menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT))))
-      text_right = MIN(text_right, xmb->margins_screen_left * xmb->scale_mod[5]
-            + xmb->icon_spacing_horizontal * 5 - xmb->icon_size / 2.0f);
+         && (xmb_right_thumbnail_visible(xmb, ctx->menu_st->thumbnail_path_data)
+            || (vertical_thumbnails && xmb_left_thumbnail_visible(xmb, ctx->menu_st->thumbnail_path_data))))
+   {
+      float edge = xmb->margins_screen_left * xmb->scale_mod[5]
+            + xmb->icon_spacing_horizontal * 5;
+      float box = width - xmb->icon_size / 4.0f - edge;
+      float scale = video_info->menu.xmb_thumbnail_scale_factor / 100.0f;
+      text_right = MIN(text_right, edge + box * (1.0f - scale) / 2 - xmb->icon_size / 2.0f);
+   }
 
    if (vertical_fade_factor && i != current)
    {
@@ -13002,20 +13027,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       };
       float right_artwork_alpha = xmb_context_artwork_alpha(xmb, false);
       bool thumbnail_background = ((video_info->menu.flags & VIDEO_MENU_FLAG_THUMBNAIL_BACKGROUND_ENABLE) ? true : false);
-      bool show_right_thumbnail =
-               (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT))
-            && xmb->show_thumbnails
-            && (  (xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-               || (  xmb->thumbnails.right.status       < GFX_THUMBNAIL_STATUS_AVAILABLE
-                  && xmb->thumbnails_right_status_prev <= GFX_THUMBNAIL_STATUS_AVAILABLE
-                  && xmb->thumbnails_right_status_prev != GFX_THUMBNAIL_STATUS_UNKNOWN));
-      bool show_left_thumbnail  =
-               (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)
-                || xmb->thumbnails.left.http_movie)
-            && (  (xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-               || (  xmb->thumbnails.left.status       < GFX_THUMBNAIL_STATUS_AVAILABLE
-                  && xmb->thumbnails_left_status_prev <= GFX_THUMBNAIL_STATUS_AVAILABLE
-                  && xmb->thumbnails_left_status_prev != GFX_THUMBNAIL_STATUS_UNKNOWN));
+      bool show_right_thumbnail = xmb_right_thumbnail_visible(xmb, menu_st->thumbnail_path_data);
+      bool show_left_thumbnail = xmb_left_thumbnail_visible(xmb, menu_st->thumbnail_path_data);
 
       gfx_display_set_alpha(background_color, right_artwork_alpha);
 

@@ -15180,6 +15180,14 @@ unsigned menu_event(
          keydown[RETRO_DEVICE_ID_JOYPAD_RIGHT] = true;
       }
 
+#ifdef HAVE_CORE_GRID
+      if ((BIT256_GET_PTR(p_trigger_input, RARCH_ANALOG_RIGHT_X_MINUS)
+               || BIT256_GET_PTR(p_trigger_input, RARCH_ANALOG_RIGHT_X_PLUS))
+            && core_grid_rows())
+         ret = BIT256_GET_PTR(p_trigger_input, RARCH_ANALOG_RIGHT_X_MINUS)
+               ? MENU_ACTION_CYCLE_THUMBNAIL_SECONDARY : MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY;
+      else
+#endif
       if (BIT256_GET_PTR(p_trigger_input, RARCH_ANALOG_RIGHT_Y_MINUS))
          ret = MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY;
       else if (BIT256_GET_PTR(p_trigger_input, RARCH_ANALOG_RIGHT_Y_PLUS))

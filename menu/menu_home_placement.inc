@@ -162,8 +162,8 @@ static void home_shape_layout(int w, int h, int *width, int *top, int *row)
          h / 3 - *row * (MENU_HOME_SHAPES + 1) / 2);
 }
 
-static void home_shape_input(enum menu_action action, int w, int h,
-      bool down, unsigned pos)
+static bool placement_shape_input(enum menu_action action, int w, int h,
+      bool down, unsigned pos, int *choice, int *press, bool slider)
 {
    int width, top, row;
    int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
@@ -171,30 +171,38 @@ static void home_shape_input(enum menu_action action, int w, int h,
    if (down && action != MENU_ACTION_CANCEL)
    {
       /* Release may clear the coordinates. Use the last contact. */
-      home_shape_press = -1;
+      *press = -1;
       if (x >= (w-width)/2 && x < (w-width)/2 + width
             && y >= top + row && y < top + (MENU_HOME_SHAPES+1)*row)
-         home_view.shape_choice = home_shape_press = (y-top)/row - 1;
+         *choice = *press = (y-top)/row - 1;
       widget_dragging = true;
    }
    else if (widget_dragging || action == MENU_ACTION_OK || action == MENU_ACTION_CANCEL)
    {
-      if (action != MENU_ACTION_CANCEL && (!widget_dragging || home_shape_press >= 0))
+      if (action != MENU_ACTION_CANCEL && (!widget_dragging || *press >= 0))
       {
-         home_shapes = home_shape_preview();
-         widget_history_record(WIDGET_HOME_TARGET);
+         if (slider)
+         {
+            grid_slider = (grid_slider & 0x3fffffff) | ((unsigned)*choice << 30);
+            widget_history_record(WIDGET_GRID_TARGET);
+         }
+         else
+         {
+            home_shapes = home_shape_preview();
+            widget_history_record(WIDGET_HOME_TARGET);
+         }
       }
       widget_dragging = false;
       widget_latched = down;
-      home_view.shape_choice = home_shape_press = -1;
+      *choice = *press = -1;
    }
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_LEFT)
-      home_view.shape_choice = (home_view.shape_choice + MENU_HOME_SHAPES - 1) % MENU_HOME_SHAPES;
+      *choice = (*choice + MENU_HOME_SHAPES - 1) % MENU_HOME_SHAPES;
    else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_RIGHT)
-      home_view.shape_choice = (home_view.shape_choice + 1) % MENU_HOME_SHAPES;
+      *choice = (*choice + 1) % MENU_HOME_SHAPES;
    else
-      return;
-   home_publish();
+      return false;
+   return true;
 }
 
 static void home_placement_input(enum menu_action action, int w, int h,
@@ -220,7 +228,9 @@ static void home_placement_input(enum menu_action action, int w, int h,
    }
    if (home_view.shape_choice >= 0)
    {
-      home_shape_input(right_click ? MENU_ACTION_CANCEL : action, w, h, down, pos);
+      if (placement_shape_input(right_click ? MENU_ACTION_CANCEL : action, w, h,
+               down, pos, &home_view.shape_choice, &home_shape_press, false))
+         home_publish();
       return;
    }
    if (!settings->bools.kiosk_mode_enable)
@@ -377,6 +387,34 @@ static void home_placement_input(enum menu_action action, int w, int h,
    home_publish();
 }
 
+static void placement_shape_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, int size, int choice,
+      enum msg_hash_enums title)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims), i;
+   static const enum msg_hash_enums names[MENU_HOME_SHAPES] = {
+      MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+      MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
+      MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE
+   };
+   int width, top, row, left, edge;
+   home_shape_layout(w, h, &width, &top, &row);
+   left = (w - width) / 2;
+   edge = MAX(1, row / 24);
+   rect(ctx, dims, left-edge, top-edge, width+2*edge,
+         row*(MENU_HOME_SHAPES+1)+2*edge, 0xff48d8cc);
+   rect(ctx, dims, left, top, width, row*(MENU_HOME_SHAPES+1), 0xff20303e);
+   label(ctx, dims, w/2, top+row/2, size,
+         msg_hash_to_str(title), 0xff48d8cc);
+   for (i = 0; i < MENU_HOME_SHAPES; i++)
+   {
+      int y = top + row * (i+1);
+      if (i == choice)
+         rect(ctx, dims, left, y, width, row, 0xff216859);
+      label(ctx, dims, w/2, y+row/2, size, msg_hash_to_str(names[i]), 0xffffffff);
+   }
+}
+
 static void home_placement_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label)
 {
@@ -404,27 +442,6 @@ static void home_placement_draw(void *ctx, unsigned dims,
             selected ? 0xff48d8cc : 0xffffffff);
    }
    if (view->shape_choice >= 0)
-   {
-      static const enum msg_hash_enums names[MENU_HOME_SHAPES] = {
-         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
-         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_ROUNDED,
-         MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE
-      };
-      int width, top, row, left, edge;
-      home_shape_layout(w, h, &width, &top, &row);
-      left = (w - width) / 2;
-      edge = MAX(1, row / 24);
-      rect(ctx, dims, left-edge, top-edge, width+2*edge,
-            row*(MENU_HOME_SHAPES+1)+2*edge, 0xff48d8cc);
-      rect(ctx, dims, left, top, width, row*(MENU_HOME_SHAPES+1), 0xff20303e);
-      label(ctx, dims, w/2, top+row/2, size,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_BUTTON_SHAPE), 0xff48d8cc);
-      for (i = 0; i < MENU_HOME_SHAPES; i++)
-      {
-         int y = top + row * (i+1);
-         if (i == view->shape_choice)
-            rect(ctx, dims, left, y, width, row, 0xff216859);
-         label(ctx, dims, w/2, y+row/2, size, msg_hash_to_str(names[i]), 0xffffffff);
-      }
-   }
+      placement_shape_draw(ctx, dims, rect, label, size, view->shape_choice,
+            MENU_ENUM_LABEL_VALUE_OZONE_BUTTON_SHAPE);
 }

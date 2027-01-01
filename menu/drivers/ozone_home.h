@@ -626,11 +626,12 @@ static void ozone_home_grid_layout(ozone_handle_t *ozone, unsigned dims)
    b->zoom_w = MAX(1, MIN(w / 5, b->zoom_pad * 6));
    b->zoom_x = (w - b->zoom_w) / 2;
    b->zoom_y = (h->top + b->tab_y) / 2;
+   b->zoom_shape = MENU_HOME_CIRCLE;
    b->zoom_margin = b->zoom_x - 2 * b->zoom_pad;
 #ifdef HAVE_HOME_PLACEMENT
    if (!b->lists)
    {
-      menu_grid_slider_layout(w, b->tab_y, b->bottom, b->zoom_pad,
+      b->zoom_shape = menu_grid_slider_layout(w, b->tab_y, b->bottom, b->zoom_pad,
             &b->zoom_x, &b->zoom_y, &b->zoom_w);
       if (!b->zoom_w && b->focus == OZ_GRID_ZOOM)
          b->focus = OZ_GRID_FILTER;
@@ -2549,9 +2550,9 @@ static void ozone_grid_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
                   VIDEO_SCALE_PACK(mark, r + 1), dims, color, NULL);
       }
       gfx_display_blend_begin(disp->dispctx, userdata);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+      ozone_home_button_face(ozone, disp, userdata, dims, matrix, b->zoom_shape,
             knob, y, 2 * r, color);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+      ozone_home_button_face(ozone, disp, userdata, dims, matrix, b->zoom_shape,
             knob, y, 2 * r - 2 * mark, ozone->theme->selection);
       gfx_display_blend_end(disp->dispctx, userdata);
    }

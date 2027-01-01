@@ -4248,6 +4248,30 @@ int main(void)
       widget_action(MENU_ACTION_NOOP, 550, 45, true);
       widget_action(MENU_ACTION_NOOP, 0, 0, false);
       CHECK(grid_slider_mode);
+      /* Right click is normally Cancel. Over the slider it opens a
+       * shape picker, and cancelling it leaves the draft unchanged. */
+      grid_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+            VIDEO_POS_PACK(320,62), 10000, true);
+      CHECK(grid_shape_choice == MENU_HOME_CIRCLE);
+      widget_action(MENU_ACTION_DOWN, 0, 0, false);
+      CHECK(menu_grid_slider_layout(640, 44, 440, 18, &x, &y, &length) == MENU_HOME_ROUNDED);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      CHECK(grid_shape_choice < 0 && !grid_slider && menu_grid_placement_active());
+      widget_action(MENU_ACTION_SCROLL_HOME, 0, 0, false);
+      widget_action(MENU_ACTION_UP, 0, 0, false);
+      widget_action(MENU_ACTION_OK, 0, 0, false);
+      CHECK(menu_grid_slider_layout(640, 44, 440, 18, &x, &y, &length) == MENU_HOME_SQUARE);
+      CHECK(!test_settings.uints.ozone_grid_slider);
+      widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+      CHECK(!grid_slider);
+      test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+      grid_placement_input(MENU_ACTION_NOOP, 640, 480, true, VIDEO_POS_PACK(320,62), 10000, false);
+      grid_placement_input(MENU_ACTION_NOOP, 640, 480, true, VIDEO_POS_PACK(320,62),
+            10001 + MENU_INPUT_PRESS_TIME_LONG, false);
+      CHECK(grid_shape_choice == MENU_HOME_CIRCLE && !grid_slider_drag);
+      widget_action(MENU_ACTION_NOOP, 0, 0, false);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      test_menu.input_state.pointer.type = MENU_POINTER_MOUSE;
       widget_action(MENU_ACTION_NOOP, 320, 62, true);
       widget_action(MENU_ACTION_NOOP, 400, 180, true);
       widget_action(MENU_ACTION_NOOP, 0, 0, false);
@@ -4265,6 +4289,9 @@ int main(void)
       widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
       menu_grid_slider_layout(640, 44, 440, 18, &x, &y, &length);
       CHECK(length == 162);
+      widget_action(MENU_ACTION_SCROLL_HOME, 0, 0, false);
+      widget_action(MENU_ACTION_UP, 0, 0, false);
+      widget_action(MENU_ACTION_OK, 0, 0, false);
       widget_action(MENU_ACTION_NOOP, 560, 15, true);
       CHECK(menu_grid_placement_active() && !test_settings.uints.ozone_grid_slider);
       widget_action(MENU_ACTION_NOOP, 560, 15, true);
@@ -4272,13 +4299,13 @@ int main(void)
       widget_action(MENU_ACTION_NOOP, 0, 0, false);
       CHECK(!menu_grid_placement_active());
       saved = test_settings.uints.ozone_grid_slider;
-      CHECK(saved != 0);
+      CHECK(grid_slider_shape(saved) == MENU_HOME_SQUARE);
       menu_grid_placement_open(MENU_LAYOUT_GAMES, 0);
       widget_action(MENU_ACTION_SCROLL_END, 0, 0, false);
       widget_action(MENU_ACTION_LEFT, 0, 0, false);
       widget_action(MENU_ACTION_SEARCH, 0, 0, false);
       menu_grid_slider_layout(640, 44, 440, 18, &x, &y, &length);
-      CHECK(x < 346 && length > 162);
+      CHECK(x < 346 && length > 162 && grid_slider_shape(grid_slider) == MENU_HOME_SQUARE);
       widget_action(MENU_ACTION_NOOP, 445, 465, true);
       widget_action(MENU_ACTION_NOOP, 0, 0, false);
       CHECK(grid_slider & GRID_SLIDER_HIDDEN);

@@ -2469,6 +2469,14 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
    ozone->thumbnails.left.status = ozone->thumbnails.right.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
    ozone->thumbnails.left.alpha = ozone->thumbnails.right.alpha = 1.0f;
    ozone->thumbnails.left.dims = ozone->thumbnails.right.dims = VIDEO_SCALE_PACK(100, 150);
+   ozone->thumbnails.stream_delay = OZONE_THUMBNAIL_STREAM_DELAY;
+   ozone_update_thumbnail_image(ozone);
+   CHECK(ozone->thumbnails.right.delay_timer == OZONE_THUMBNAIL_STREAM_DELAY
+         && ozone->thumbnails.left.delay_timer == OZONE_THUMBNAIL_STREAM_DELAY,
+         "playlist previews can start on the first frame after selection changes");
+   ozone->thumbnails.left.status = ozone->thumbnails.right.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   ozone->thumbnails.left.alpha = ozone->thumbnails.right.alpha = 1.0f;
+   ozone->thumbnails.left.dims = ozone->thumbnails.right.dims = VIDEO_SCALE_PACK(100, 150);
    for (i = 0; i < 2; i++)
    {
       gfx_thumbnail_t *thumb = i ? &ozone->thumbnails.left : &ozone->thumbnails.right;

@@ -5611,18 +5611,11 @@ void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
    cfg->menu_icon_thumbnails   = settings->uints.menu_icon_thumbnails;
 }
 
-/* Try the generated name first. On a miss, reuse the extension
- * position for every alternate format in repository order. */
-static bool gfx_thumbnail_find_local(char *path, char *extension,
-      bool allow_non_png, bool known_missing)
+/* Reuse the slot's extension for alternate formats in repository order. */
+static bool gfx_thumbnail_find_alternate(char *path, char *extension,
+      bool known_missing)
 {
-   size_t i, capacity;
-   if (!known_missing && path_is_valid(path))
-      return true;
-   if (!allow_non_png)
-      return false;
-   if (!extension)
-      extension = path_get_extension_mutable(path);
+   size_t i, capacity, last = 0;
    if (!extension)
       return false;
 
@@ -5632,10 +5625,18 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
       size_t len = gfx_thumbnail_image_exts[i].len;
       if (len >= capacity)
          continue;
+      if (known_missing)
+      {
+         last = i;
+         continue;
+      }
       memcpy(extension, gfx_thumbnail_image_exts[i].suffix, len + 1);
-      if (!known_missing && path_is_valid(path))
+      if (path_is_valid(path))
          return true;
    }
+   if (last)
+      memcpy(extension, gfx_thumbnail_image_exts[last].suffix,
+            gfx_thumbnail_image_exts[last].len + 1);
    return false;
 }
 
@@ -5784,13 +5785,34 @@ static const char *gfx_thumbnail_update_path_values(
       capacity = PATH_MAX_LENGTH - dir_len;
 
       strlcpy(name, path_data->content_img, capacity);
-      thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-            playlist_allow_non_png, false);
+      thumbnail_found = path_is_valid(thumbnail_path);
+      if (!thumbnail_found && playlist_allow_non_png)
+      {
+         /* On demand, check a missing directory once per request instead
+          * of probing every suffix for every name. Keep the PNG hit fast
+          * and let explicit path updates retain their final candidate. */
+         if (lookup && dir_len)
+         {
+            char first = *name;
+            bool exists;
+            *name = '\0';
+            exists = path_is_directory(thumbnail_path);
+            *name = first;
+            if (!exists)
+            {
+               *lookup = GFX_THUMB_PATH_MISSING;
+               return thumbnail_path;
+            }
+         }
+         thumbnail_found = gfx_thumbnail_find_alternate(thumbnail_path,
+               path_get_extension_mutable(name), false);
+      }
       if (!thumbnail_found && *path_data->content_img_full)
       {
          strlcpy(name, path_data->content_img_full, capacity);
-         thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-               playlist_allow_non_png, false);
+         thumbnail_found = path_is_valid(thumbnail_path)
+            || (playlist_allow_non_png && gfx_thumbnail_find_alternate(
+                     thumbnail_path, path_get_extension_mutable(name), false));
       }
 
       /* Explicit filename matching also accepts a title-only local image. */
@@ -5805,13 +5827,16 @@ static const char *gfx_thumbnail_update_path_values(
             size_t title_len = bracket - filename;
             if (title_len + sizeof(".png") <= capacity)
             {
-               memcpy(name, filename, title_len);
+               /* The last probe only changed the suffix in this slot. */
                memcpy(name + title_len, ".png", sizeof(".png"));
                /* The untagged filename often equals the label we just
                 * missed. Preserve the final suffix without probing again. */
-               thumbnail_found = gfx_thumbnail_find_local(thumbnail_path,
-                     name + title_len, playlist_allow_non_png,
-                     string_is_equal(name, path_data->content_img));
+               if (!string_is_equal(name, path_data->content_img))
+                  thumbnail_found = path_is_valid(thumbnail_path)
+                     || (playlist_allow_non_png && gfx_thumbnail_find_alternate(
+                              thumbnail_path, name + title_len, false));
+               else if (playlist_allow_non_png && !lookup)
+                  gfx_thumbnail_find_alternate(thumbnail_path, name + title_len, true);
             }
             else
                *name = '\0';

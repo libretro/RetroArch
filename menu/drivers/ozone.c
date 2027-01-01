@@ -13647,6 +13647,16 @@ static void ozone_update_thumbnail_image(void *data)
    {
       gfx_thumbnail_reset(&ozone->thumbnails.right);
       gfx_thumbnail_reset(&ozone->thumbnails.left);
+
+      /* The sidebar follows a single selection. Start local artwork on
+       * its first frame even when key repeat beats the stream delay.
+       * Network previews still wait for a settled selection. */
+      if ((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            && !(ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER))
+      {
+         ozone->thumbnails.right.delay_timer = ozone->thumbnails.stream_delay;
+         ozone->thumbnails.left.delay_timer  = ozone->thumbnails.stream_delay;
+      }
    }
 
    /* Right thumbnail */
@@ -16079,7 +16089,7 @@ static void ozone_render(void *data,
             && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
             && !(ozone->flags2 & (OZONE_FLAG2_SELECTION_CORE_IS_VIEWER |
                   OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS));
-      /* Keep the normal local stream delay. Only a settled selection
+      /* Only a settled selection
        * needs a network task, even when both previews are missing. */
       if (defer)
          network_on_demand_thumbnails = false;

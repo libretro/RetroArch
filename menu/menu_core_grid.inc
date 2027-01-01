@@ -777,6 +777,14 @@ static enum menu_action core_grid_input(struct menu_state *st,
          case MENU_ACTION_DOWN:
             index = MIN(index + cols, count - 1);
             break;
+         /* Right stick left/down shrinks the tiles, right/up enlarges them.
+          * Consume both actions here so they never cycle playlist artwork. */
+         case MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY:
+            core_grid_set_zoom(list, MIN(2.0f, core_grid.zoom_target + 0.15f));
+            break;
+         case MENU_ACTION_CYCLE_THUMBNAIL_SECONDARY:
+            core_grid_set_zoom(list, MAX(-1.0f, core_grid.zoom_target - 0.15f));
+            break;
          case MENU_ACTION_START:
             core_grid_set_zoom(list, core_grid.zoom_target <= -1.0f
                   ? 2.0f : MAX(-1.0f, core_grid.zoom_target - 1.0f));

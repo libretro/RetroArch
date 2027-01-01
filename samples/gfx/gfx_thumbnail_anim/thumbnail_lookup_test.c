@@ -407,6 +407,28 @@ int gt_thumbnail_lookup_test(void)
          bad = 1;
       }
       gfx_thumbnail_reset(&th);
+      settings.bools.playlist_allow_non_png = true;
+      lk_file("Absent.jpg", true);
+      lk_probes = 0;
+      gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);
+      if (lk_probes != 2 || !string_is_equal(path_basename(pd->right_path), "Absent.jpg"))
+      {
+         printf("[FAIL] lookup: expected JPEG after PNG miss\n");
+         bad = 1;
+      }
+      gfx_thumbnail_reset(&th);
+      lk_file("Absent.jpg", false);
+      strlcpy(settings.paths.directory_thumbnails, LK_ROOT "/absent",
+            sizeof(settings.paths.directory_thumbnails));
+      lk_probes = 0;
+      gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);
+      if (lk_probes != 1)
+      {
+         printf("[FAIL] lookup: %u file checks in absent directory\n", lk_probes);
+         bad = 1;
+      }
+      gfx_thumbnail_reset(&th);
+      settings.bools.playlist_allow_non_png = false;
       lk_entry(pd, "Tetris", "/roms/t.nes");
       settings.paths.directory_thumbnails[0] = '\0';
       if (gfx_thumbnail_update_path(pd, GFX_THUMBNAIL_RIGHT))
@@ -428,7 +450,7 @@ int gt_thumbnail_lookup_test(void)
    lk_file("Game.v2.jpeg", true);
    lk_file("Game.v2.bmp", true);
    lk_entry(pd, "Game.v2", "/roms/test.nes");
-   bad |= lk_case(pd, &cfg, "alternate formats stay opt-in", NULL);
+   bad |= lk_case(pd, &cfg, "alternate formats can be disabled", NULL);
    cfg.playlist_allow_non_png = true;
    bad |= lk_case(pd, &cfg, "dotted label prefers JPEG over BMP", "Game.v2.jpeg");
    lk_entry(pd, "Other", "/roms/Game.v2.nes");

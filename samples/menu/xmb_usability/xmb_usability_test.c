@@ -2335,6 +2335,12 @@ static void xmb_test_same_depth_refresh(void)
    unsigned saved_remember = settings->uints.menu_remember_selection;
    if (!xmb)
       return;
+   CHECK(!xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_MISSING, GFX_THUMBNAIL_STATUS_AVAILABLE)
+         && !xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_UNKNOWN, GFX_THUMBNAIL_STATUS_MISSING),
+         "missing artwork frees the right side for playlist text");
+   CHECK(xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_AVAILABLE, GFX_THUMBNAIL_STATUS_UNKNOWN)
+         && xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_PENDING, GFX_THUMBNAIL_STATUS_AVAILABLE),
+         "visible or transitioning artwork reserves its column");
    xmb->depth = xmb->old_depth = (int)MENU_LIST_GET(menu->entries.list, 0)->size;
    xmb->last_dims = VIDEO_SCALE_PACK(1280,720);
    xmb->icon_size = 64;
