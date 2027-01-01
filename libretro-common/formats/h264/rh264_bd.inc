@@ -99,7 +99,8 @@ static void RH264_FN(intra16x16)(RH264_PEL *dst,int stride,int mode,int have_up,
  * 4:2:0, 16 for 4:2:2, where chroma keeps the luma height.  DC works
  * per 4x4 block, so 4:2:2 simply has twice as many of them down the
  * macroblock; the plane mode's vertical term is built from sixteen
- * neighbours rather than eight and scaled to match. */
+ * neighbours rather than eight and scaled to match.  have_left has a
+ * bit for the upper and one for the lower half of the left column. */
 static void RH264_FN(intra_chroma_h)(RH264_PEL *dst,int stride,int mode,
       int have_up,int have_left,int ch, RH264_BDPARAM){
    int x,y; const RH264_PEL *up=dst-stride;
@@ -107,7 +108,7 @@ static void RH264_FN(intra_chroma_h)(RH264_PEL *dst,int stride,int mode,
     * A conformant stream never signals them when unavailable, but arbitrary
     * (e.g. thumbnail) input might; fall back to DC rather than read out of
     * bounds. */
-   if((mode==1&&!have_left)||(mode==2&&!have_up)||(mode==3&&!(have_up&&have_left)))
+   if((mode==1&&have_left!=3)||(mode==2&&!have_up)||(mode==3&&!(have_up&&have_left==3)))
       mode=0;
    switch(mode){
    case 1: for(y=0;y<ch;y++)for(x=0;x<8;x++)dst[y*stride+x]=dst[y*stride-1]; break;
@@ -126,12 +127,13 @@ static void RH264_FN(intra_chroma_h)(RH264_PEL *dst,int stride,int mode,
       break;}
    default:{int bx,by;
       for(by=0;by<ch/4;by++)for(bx=0;bx<2;bx++){
-         int sum=0,cnt=0,dc,i,ux=bx*4,uy=by*4,use_up=have_up,use_left=have_left;
+         int sum=0,cnt=0,dc,i,ux=bx*4,uy=by*4,use_up=have_up;
+         int left=(have_left>>(by*8>=ch))&1,use_left=left;
          /* 8.3.4.1-3: a block on the top row away from the left edge
           * prefers the row above; one on the left column below the top
           * prefers the left column. */
-         if(bx==1&&by==0){use_left=use_up?0:have_left;}
-         else if(bx==0&&by>0){use_up=have_left?0:have_up;}
+         if(bx==1&&by==0){use_left=use_up?0:left;}
+         else if(bx==0&&by>0){use_up=left?0:have_up;}
          if(use_up){for(i=0;i<4;i++)sum+=up[ux+i];cnt+=4;}
          if(use_left){for(i=0;i<4;i++)sum+=dst[(uy+i)*stride-1];cnt+=4;}
          dc=(cnt==8)?(sum+4)>>3:(cnt==4)?(sum+2)>>2:RH264_PHALF;

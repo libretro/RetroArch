@@ -41,14 +41,9 @@
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
- * redundant pictures; field-coded B and CABAC pictures and field-coded
- * macroblock pairs outside CAVLC I pictures
- * (mixed pictures allow filtering within uniform-mode slices; a slice
- * mixing field and frame pairs requires disabled deblocking). Prediction
- * may cross a mode switch when neighbouring pairs from earlier runs
- * are PCM or Intra16 with uniform per-plane AC counts within each pair.
- * Otherwise the current pair must use PCM. Frame-coded
- * MBAFF pairs decode, as do CAVLC I/P field pictures.
+ * redundant pictures; field-coded B and CABAC pictures. Interlaced
+ * video coded as frames of macroblock pairs, each pair frame or field
+ * coded (MBAFF), decodes in full, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
  * libopenh264 (verified prefix-free); no table is hand-transcribed.

@@ -67,17 +67,13 @@
  * modifications), weighted and implicit bi-prediction, spatial and
  * temporal direct; the in-loop deblocking filter; POC types 0/1/2
  * with display-order output; Annex-B and length-prefixed AVCC input.
- * Frame-coded MBAFF pairs decode, as do CAVLC I/P field pictures.
+ * Frames of macroblock pairs, each frame or field coded (MBAFF), decode,
+ * as do CAVLC I/P field pictures.
  *
  * Jointly coded pictures support unequal component depths. Separate colour
  * planes all use the luma depth. Unsupported syntax includes SP/SI switching
- * slices, FMO/ASO, redundant pictures, field-coded B and CABAC pictures, and
- * field-coded macroblock pairs outside CAVLC I
- * pictures. Mixed pictures support deblocking within uniform-mode slices.
- * In an unfiltered mixed slice, prediction may cross a pair-mode switch
- * when the neighbouring pairs needed from earlier runs are PCM or
- * Intra16 with uniform per-plane AC counts within each pair. A pair
- * outside that neighbourhood does not constrain prediction.
+ * slices, FMO/ASO, redundant pictures, and field-coded B and CABAC
+ * pictures.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -349,11 +345,6 @@ static int rh264_parse_sps(const uint8_t *rbsp,size_t size,rh264_sps *s){
    s->frame_mbs_only_flag=rh264_u1(&b);
    if(!s->frame_mbs_only_flag)
       s->mb_adaptive_frame_field_flag=rh264_u1(&b);
-   /* Macroblock-adaptive frame/field coding is accepted only so far as
-    * the slice header check below allows: the macroblocks arrive in
-    * vertical pairs, which changes their scan order, and a pair may be
-    * field coded, which changes every neighbour derivation.  Only the
-    * scan order is handled. */
    s->direct_8x8_inference_flag=rh264_u1(&b);
    { uint32_t cl=0,cr=0,ct=0,cb=0;
      int mbh=(2-s->frame_mbs_only_flag)*s->pic_height_in_map_units;
@@ -1408,6 +1399,7 @@ typedef struct rh264_cbf_s {
     * its four 4x4 entries, as luma[] does. */
    uint8_t cbDC, crDC;
    uint8_t cb[16], cr[16];
+   uint8_t mix;        /* a left column put together from two MBs */
 } rh264_cbf;
 
 typedef struct {
@@ -1419,12 +1411,15 @@ typedef struct {
     * pointers when a frame swaps its planes into an output slot. */
    uint8_t *planes, *meta;
    /* Slice-reader scratch for the working frame only (carved into meta
-    * by rh264_frame_alloc when requested): the coded-block-flag rows,
-    * the skip and type rows for the current and, under macroblock
-    * pairs, the top row, and the two motion-vector-difference grids.
-    * Each reader zeroes what it uses at slice start. */
-   struct rh264_cbf_s *scr_row, *scr_toprow;
-   uint8_t *scr_skiprow, *scr_topskip, *scr_typerow, *scr_toptype;
+    * by rh264_frame_alloc when requested): the coded-block-flag, skip
+    * and type rows, and the two motion-vector-difference grids. Each
+    * reader zeroes what it uses at slice start. scr_mbaff is what
+    * macroblock pairs need besides, scr_view_nz and scr_view_i4 their
+    * views' coefficient-count and mode grids; NULL for a sequence
+    * without pairs. */
+   struct rh264_cbf_s *scr_row;
+   struct rh264_mbaff_s *scr_mbaff;
+   uint8_t *scr_skiprow, *scr_view_nz, *scr_typerow, *scr_view_i4;
    int16_t *scr_am0, *scr_am1;
    /* bi-prediction temporaries (two lists x three planes, 16x16 each):
     * off the stack because the B slice reader inlines the block
@@ -1438,7 +1433,9 @@ typedef struct {
    struct rh264_tb_save_s *scr_tbsave;
    uint8_t *Yb,*Ub,*Vb;
    int ysb,csb,mbh_frame,field;
-   int mbaff;             /* macroblock pairs, scanned two rows at a time */
+   int mbaff;             /* macroblock pairs, scanned two rows at a time;
+                           * in a pair macroblock's view, its neighbours
+                           * (RH264_NB_*) */
    size_t plane_len;      /* the plane block's length, for a fresh one */
    struct rh264_mv_s *mvg_meta, *mvg2_meta; /* the grids carved out of meta */
    int mvg_shared;        /* mvg/mvg2 are one counted block, not meta's */
@@ -1654,15 +1651,48 @@ static void rh264_avg_block(const rh264_frame *f, uint8_t *d, int dstride,
  * addresses 2p and 2p+1 are the top and bottom macroblock of pair p,
  * and the pairs run in raster order.  A frame-coded pair puts its two
  * macroblocks on consecutive rows. */
-/* Address of the macroblock at (mbx,mby): the inverse of rh264_mb_pos.
- * Neighbour availability compares addresses against the slice's first
- * macroblock, and under pair scanning the neighbour above is not
- * simply one row of addresses back. */
-static int rh264_mb_addr(int mbx, int mby, int mbw, int mbaff)
+/* Which neighbours a macroblock has. In a picture of macroblock pairs
+ * the neighbours depend on how each pair is coded (6.4.12.2), so there
+ * a macroblock is decoded through a view of the picture that holds
+ * them where a plain picture has them, and names the ones it has in
+ * rh264_frame.mbaff; elsewhere the addresses say.
+ * RH264_NB_LEFT0/1 say whether the upper and the lower half of the
+ * left column may be predicted from: the halves can belong to two
+ * macroblocks, and only one of them be intra (8.3.1.2). */
+#define RH264_NB_LEFT  1
+#define RH264_NB_UP    2
+#define RH264_NB_UR    4
+#define RH264_NB_UL    8
+#define RH264_NB_LEFT0 16
+#define RH264_NB_LEFT1 32
+#define RH264_NB_VIEW  64
+#define RH264_IS_VIEW(f) ((f)->mbaff & RH264_NB_VIEW)
+/* a field macroblock of a frame picture: two reference indices share
+ * one weight (8.4.3) */
+#define RH264_WPIDX(f, r) ((r) >> (RH264_IS_VIEW(f) && (f)->field))
+/* left-column availability masks: the bit for 4x4 row 'by' */
+#define RH264_LEFT_AT(mask, by) (((mask) >> ((by) >> 1)) & 1)
+
+/* A neighbouring macroblock only exists within the current slice
+ * (6.4.8): with raster slices, at or past the slice's first address. */
+static int rh264_mb_neighbours(const rh264_frame *f, int mbx, int mby,
+      int slice_first)
 {
-   if (mbaff)
-      return ((mby >> 1) * mbw + mbx) * 2 + (mby & 1);
-   return mby * mbw + mbx;
+   int a = mby * f->mbw + mbx, nb = 0;
+   if (RH264_IS_VIEW(f))
+      return f->mbaff;
+   if (mbx > 0 && a - 1 >= slice_first)
+      nb |= RH264_NB_LEFT | RH264_NB_LEFT0 | RH264_NB_LEFT1;
+   if (mby > 0)
+   {
+      if (a - f->mbw >= slice_first)
+         nb |= RH264_NB_UP;
+      if (mbx + 1 < f->mbw && a - f->mbw + 1 >= slice_first)
+         nb |= RH264_NB_UR;
+      if (mbx > 0 && a - f->mbw - 1 >= slice_first)
+         nb |= RH264_NB_UL;
+   }
+   return nb;
 }
 
 static void rh264_mb_pos(int mbaddr, int mbw, int mbaff,
@@ -1723,8 +1753,10 @@ static const uint8_t rh264_cbp_inter_noc[16]={
 static int rh264_nC(const uint8_t *nz,int gw,int mbaff,int gx,int gy,
       int slice_first){
    int mbw=gw>>2;
-   int have_l=gx>0 && (rh264_mb_addr((gx-1)>>2, gy>>2, mbw, mbaff) >= slice_first);
-   int have_t=gy>0 && (rh264_mb_addr(gx>>2, (gy-1)>>2, mbw, mbaff) >= slice_first);
+   int have_l=mbaff ? (gx&3) || (mbaff&RH264_NB_LEFT)
+      : gx>0 && (gy>>2)*mbw+((gx-1)>>2) >= slice_first;
+   int have_t=mbaff ? (gy&3) || (mbaff&RH264_NB_UP)
+      : gy>0 && ((gy-1)>>2)*mbw+(gx>>2) >= slice_first;
    int nA=0,nB=0,n=0,cnt=0;
    if(have_l){nA=nz[gy*gw+(gx-1)];cnt++;}
    if(have_t){nB=nz[(gy-1)*gw+gx];cnt++;}
@@ -1927,8 +1959,8 @@ static int rh264_cavlc_intra_plane444(rh264_bits *b, rh264_frame *f,
       {
          int bx8 = (b8 & 1), by8 = (b8 >> 1);
          uint8_t *d = P + RH264_OFF(f, by8*8*stride + bx8*8);
-         int hu = by8 || have_up, hl = bx8 || have_left;
-         int hul = (bx8 && by8) ? 1 : (bx8 ? have_up : (by8 ? have_left : have_ul));
+         int hu = by8 || have_up, hl = bx8 || ((have_left >> by8) & 1);
+         int hul = (bx8 && by8) ? 1 : (bx8 ? have_up : (by8 ? have_left & 1 : have_ul));
          int hur = (b8 == 0) ? have_up : (b8 == 1) ? have_ur : (b8 == 2) ? 1 : 0;
          rh264_intra8x8(f, RH264_BDC(f), d, stride, modes[b8], hu, hl, hul, hur);
          if (cbp_luma & (1 << b8))
@@ -1954,7 +1986,7 @@ static int rh264_cavlc_intra_plane444(rh264_bits *b, rh264_frame *f,
          int bx = rh264_blk_x[i], by = rh264_blk_y[i];
          int gx = gx0 + bx, gy = gy0 + by;
          uint8_t *d = P + RH264_OFF(f, by*4*stride + bx*4);
-         int hu = (by > 0) || have_up, hl = (bx > 0) || have_left;
+         int hu = (by > 0) || have_up, hl = (bx > 0) || RH264_LEFT_AT(have_left, by);
          int hur, hulb, nzc = 0;
          switch (i)
          {
@@ -1969,7 +2001,7 @@ static int rh264_cavlc_intra_plane444(rh264_bits *b, rh264_frame *f,
             default:
                hur = 0; break;
          }
-         hulb = (bx && by) ? 1 : (bx ? hu : (by ? hl : have_ul));
+         hulb = (bx && by) ? 1 : (bx ? hu : (by ? RH264_LEFT_AT(have_left, by - 1) : have_ul));
          rh264_intra4x4(f, RH264_BDC(f), d, stride, modes[i], hu, hl, hur, hulb);
          if (cbp_luma & (1 << (i >> 2)))
          {
@@ -2000,7 +2032,7 @@ static int rh264_cavlc_intra_plane444(rh264_bits *b, rh264_frame *f,
    /* I_16x16 */
    {
       int32_t dc[16], tmp[16], tbres[256];
-      rh264_intra16x16(f, RH264_BDC(f), P, stride, pred16, have_up, have_left);
+      rh264_intra16x16(f, RH264_BDC(f), P, stride, pred16, have_up, have_left == 3);
       {
          int nC = rh264_nC(nz, gw, f->mbaff, gx0, gy0, slice_first);
          int32_t scan[16];
@@ -2129,6 +2161,7 @@ static int rh264_decode_chroma_residual(rh264_bits *b, rh264_frame *f,
    /* 4:2:0 has four chroma blocks per component in a 2x2 arrangement,
     * 4:2:2 has eight in a 2x4 - chroma there keeps the luma height. */
    int nblk = (f->cmbh == 16) ? 8 : 4;
+   int nb = rh264_mb_neighbours(f, mbx, mby, slice_first);
    planes[0]=u; planes[1]=v;
    /* chroma DC blocks (both components), nC == -1 or -2 */
    for (comp=0; comp<2; comp++)
@@ -2191,13 +2224,8 @@ static int rh264_decode_chroma_residual(rh264_bits *b, rh264_frame *f,
          {
             /* chroma AC nC from left/top chroma-block nonzero counts */
             int nA=0,nB=0,cnt=0,nC;
-            /* the slice test needs the neighbour's macroblock ADDRESS,
-             * so the chroma block row has to be divided by the block
-             * rows a macroblock holds - two for 4:2:0, four for 4:2:2,
-             * which keeps the luma height */
-            int cmbw=cgw>>1, csh=(cbh==4)?2:1;
-            int hA=cgx>0 && (rh264_mb_addr((cgx-1)>>1, cgy>>csh, cmbw, f->mbaff) >= slice_first);
-            int hB=cgy>0 && (rh264_mb_addr(cgx>>1, (cgy-1)>>csh, cmbw, f->mbaff) >= slice_first);
+            int hA=bx || (nb&RH264_NB_LEFT);
+            int hB=by || (nb&RH264_NB_UP);
             if (hA){ nA=f->nzC[comp][cgy*cgw+(cgx-1)]; cnt++; }
             if (hB){ nB=f->nzC[comp][(cgy-1)*cgw+cgx]; cnt++; }
             nC=(cnt==2)?((nA+nB+1)>>1):(cnt==1?(hA?nA:nB):0);
@@ -2232,7 +2260,6 @@ static int rh264_decode_chroma_residual(rh264_bits *b, rh264_frame *f,
          rh264_add_bypass(f, RH264_BDC(f), p, f->cstride, tbres, 8, 8, f->cmbh);
       }
    }
-   (void)mbx; (void)mby;
    return 0;
 }
 
@@ -2353,20 +2380,18 @@ static void rh264_tb_deblock_restore(rh264_frame *f, int mbx, int mby,
  * idc 1 disables the filter for that slice's macroblocks, and idc 2 keeps
  * the filter but not across a slice boundary. */
 static void rh264_deblock(rh264_frame *f, const signed char *sidc,
-      const signed char *soA, const signed char *soB, int first_mb, int end_mb, int local_slice)
+      const signed char *soA, const signed char *soB, int mby0, int mby1)
 {
-   int mbx,mby,edge,mba;
-   /* The filter runs macroblock by macroblock in ADDRESS order (8.7),
+   int mbx,mby,edge;
+   /* The filter runs macroblock by macroblock in address order (8.7),
     * and each macroblock filters against samples its neighbours have
-    * already had filtered - so the order matters.  Under pair scanning
-    * address order is not raster order, so slice bounds are macroblock addresses. */
-   for(mba=first_mb;mba<end_mb;mba++)
+    * already had filtered - so the order matters. */
+   for(mby=mby0;mby<mby1;mby++)for(mbx=0;mbx<f->mbw;mbx++)
    {
       int mbi, sl, oA, oB, qp, mbt8;
       rh264_tb_save *tbs = f->scr_tbsave;
-      rh264_mb_pos(mba, f->mbw, f->mbaff, &mbx, &mby);
       mbi=mby*f->mbw+mbx;
-      sl=!local_slice && f->mbslice?f->mbslice[mbi]:0;
+      sl=f->mbslice?f->mbslice[mbi]:0;
       oA=soA[sl]; oB=soB[sl];
       qp=rh264_mbqp(f, mbi);
       mbt8 = f->mbt8 ? f->mbt8[mbi] : 0;
@@ -2379,9 +2404,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
          int bS,qpavg,a,be,idxA,idxB,t;
          if(mbt8 && (edge&1)) continue;   /* 8x8 transform: no 4x4 edges */
          if(edge==0){ if(mbx==0) continue;
-            if(sidc[sl]==2 && (local_slice ?
-                  rh264_mb_addr(mbx-1, mby, f->mbw, f->mbaff) < first_mb :
-                  f->mbslice && f->mbslice[mbi-1]!=sl))
+            if(sidc[sl]==2 && f->mbslice && f->mbslice[mbi-1]!=sl)
                continue;   /* no filtering across the slice boundary */
             bS=4;
             qpavg=(qp+((f->mbqp ? (int)f->mbqp[mby*f->mbw+mbx-1] - f->qpbd : qp))+1)>>1; }
@@ -2436,9 +2459,7 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
          int do_luma = !(mbt8 && (edge&1));
          if(!do_luma && (f->cmbh!=16 || f->c444)) continue;
          if(edge==0){ if(mby==0) continue;
-            if(sidc[sl]==2 && (local_slice ?
-                  rh264_mb_addr(mbx, mby-1, f->mbw, f->mbaff) < first_mb :
-                  f->mbslice && f->mbslice[mbi-f->mbw]!=sl))
+            if(sidc[sl]==2 && f->mbslice && f->mbslice[mbi-f->mbw]!=sl)
                continue;   /* no filtering across the slice boundary */
             /* A horizontal macroblock edge between field-coded
              * macroblocks takes bS 3 rather than 4 (8.7.2.1); only the
@@ -2489,50 +2510,34 @@ static void rh264_deblock(rh264_frame *f, const signed char *sidc,
    }
 }
 
-typedef struct { uint8_t plane[3]; } rh264_intra_counts;
-
-static const rh264_intra_counts rh264_pcm_counts = {{16, 16, 16}};
-
-/* Restore per-plane coefficient counts and the PCM/Intra16 DC neighbour mode. */
-static void rh264_uniform_intra_context(rh264_frame *f, int mbx, int mby, const rh264_intra_counts *counts)
+/* What an I_PCM macroblock leaves its neighbours: coefficient counts of
+ * 16 (9.2.1) and DC prediction modes (8.3.1.1). */
+static void rh264_pcm_context(rh264_frame *f, int mbx, int mby)
 {
    int row;
    int cw = f->c444 ? 4 : 2;
    for (row = 0; row < 4; row++)
    {
       size_t pos = ((size_t)(4 * mby + row) * f->mbw + mbx) * 4;
-      memset(f->nzL + pos, counts->plane[0], 4);
+      memset(f->nzL + pos, 16, 4);
       memset(f->i4mode + pos, 2, 4);
    }
    for (row = 0; !f->mono && row < f->cmbh / 4; row++)
    {
       size_t pos = ((size_t)(mby * (f->cmbh / 4) + row) * f->mbw + mbx) * cw;
-      memset(f->nzC[0] + pos, counts->plane[1], cw);
-      memset(f->nzC[1] + pos, counts->plane[2], cw);
+      memset(f->nzC[0] + pos, 16, cw);
+      memset(f->nzC[1] + pos, 16, cw);
    }
 }
 
 static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
       int mbx, int mby, int mb_type, int t8ena, int slice_first)
 {
-   /* neighbouring macroblocks only exist within the current slice (6.4.8) */
-   int mbaddr=rh264_mb_addr(mbx,mby,f->mbw,f->mbaff);
-   /* A neighbour is available when it belongs to this slice and has
-    * already been decoded (6.4.8).  In raster order the second follows
-    * from the first, but pair scanning breaks that: the up-right
-    * neighbour of a pair's BOTTOM macroblock is the TOP macroblock of
-    * the next pair, which comes later. */
-   int nb_up = rh264_mb_addr(mbx,mby-1,f->mbw,f->mbaff);
-   int nb_lf = rh264_mb_addr(mbx-1,mby,f->mbw,f->mbaff);
-   int nb_ur = rh264_mb_addr(mbx+1,mby-1,f->mbw,f->mbaff);
-   int nb_ul = rh264_mb_addr(mbx-1,mby-1,f->mbw,f->mbaff);
-   int have_up=(mby>0) && nb_up >= slice_first && nb_up < mbaddr;
-   int have_left=(mbx>0) && nb_lf >= slice_first && nb_lf < mbaddr;
-
-   int have_ur=(mby>0) && (mbx+1<f->mbw)
-      && nb_ur >= slice_first && nb_ur < mbaddr;
-   int have_ul=(mby>0) && (mbx>0)
-      && nb_ul >= slice_first && nb_ul < mbaddr;
+   int nb=rh264_mb_neighbours(f,mbx,mby,slice_first);
+   /* in the slice, and below that allowed to predict from */
+   int nb_up=(nb&RH264_NB_UP)!=0, nb_lf=(nb&RH264_NB_LEFT)!=0;
+   int have_up=nb_up, have_left=(nb>>4)&3;
+   int have_ur=(nb&RH264_NB_UR)!=0, have_ul=(nb&RH264_NB_UL)!=0;
    int gw=f->mbw*4, cgw=f->mbw*2;
    uint8_t *y=f->Y + RH264_OFF(f, (mby*16)*f->ystride+mbx*16);
    uint8_t *u=f->U + RH264_OFF(f, (mby*f->cmbh)*f->cstride+mbx*(f->c444?16:8));
@@ -2545,7 +2550,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
    {
       if (have_up   && f->i4mode[(mby*4-1)*gw+mbx*4] == 0xff)
          have_up = 0;
-      if (have_left && f->i4mode[(mby*4)*gw+mbx*4-1] == 0xff)
+      if (have_left && !RH264_IS_VIEW(f) && f->i4mode[(mby*4)*gw+mbx*4-1] == 0xff)
          have_left = 0;
       /* the up-right and up-left neighbours feed Intra_4x4 / 8x8
        * prediction (block 5's top-right, every block's top-left) and
@@ -2565,11 +2570,12 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             int bx8=(b8&1), by8=(b8>>1);
             int cgx=mbx*4+bx8*2, cgy=mby*4+by8*2;
             int prev=rh264_u1(b);
-            int la=(bx8||have_left)? f->i4mode[cgy*gw+cgx-1] : -1;
-            int ta=(by8||have_up)?   f->i4mode[(cgy-1)*gw+cgx] : -1;
+            int la=(bx8||nb_lf)? f->i4mode[cgy*gw+cgx-1] : -1;
+            int ta=(by8||nb_up)? f->i4mode[(cgy-1)*gw+cgx] : -1;
             int mpm, predm;
-            if(la==0xff) la=2;
-            if(ta==0xff) ta=2;
+            /* as for Intra_4x4 below */
+            if(la==0xff) la = f->constrained_intra ? -1 : 2;
+            if(ta==0xff) ta = f->constrained_intra ? -1 : 2;
             if(la<0||ta<0) mpm=2; else mpm=(la<ta?la:ta);
             if(prev) predm=mpm;
             else { int rem=rh264_un(b,3); predm=(rem<mpm)?rem:rem+1; }
@@ -2590,8 +2596,8 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          for(b8=0;b8<4;b8++){
             int bx8=(b8&1), by8=(b8>>1);
             uint8_t *d=y + RH264_OFF(f, by8*8*f->ystride+bx8*8);
-            int hu=by8||have_up, hl=bx8||have_left;
-            int hul=(bx8&&by8)?1:(bx8?have_up:(by8?have_left:have_ul));
+            int hu=by8||have_up, hl=bx8||((have_left>>by8)&1);
+            int hul=(bx8&&by8)?1:(bx8?have_up:(by8?have_left&1:have_ul));
             int hur=(b8==0)?have_up
                   :(b8==1)?have_ur
                   :(b8==2)?1:0;
@@ -2630,8 +2636,8 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             int predm;
             int prev=rh264_u1(b);
             /* most-probable mode = min of left & top block modes (8.3.1.1) */
-            int la= (bx>0||have_left)? f->i4mode[gy*gw+(gx-1)] : -1;
-            int ta= (by>0||have_up)?   f->i4mode[(gy-1)*gw+gx] : -1;
+            int la= (bx>0||nb_lf)? f->i4mode[gy*gw+(gx-1)] : -1;
+            int ta= (by>0||nb_up)? f->i4mode[(gy-1)*gw+gx] : -1;
             int mpm;
             /* 0xff marks an inter-coded neighbour.  It contributes
              * Intra_4x4 mode 2 (DC) to the most-probable-mode
@@ -2659,7 +2665,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             int bx=rh264_blk_x[i], by=rh264_blk_y[i];
             int gx=mbx*4+bx, gy=mby*4+by;
             uint8_t *d=y + RH264_OFF(f, by*4*f->ystride+bx*4);
-            int hu=(by>0)||have_up, hl=(bx>0)||have_left;
+            int hu=(by>0)||have_up, hl=(bx>0)||RH264_LEFT_AT(have_left,by);
             int hur;
             /* Top-right (up-right) 4x4 availability per H.264 block scan.
              * Within-MB blocks whose TR block is decoded later are
@@ -2684,7 +2690,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
                default: hur=0; break;
             }
             {
-               int hulb=(bx&&by)?1:(bx?hu:(by?hl:have_ul));
+               int hulb=(bx&&by)?1:(bx?hu:(by?RH264_LEFT_AT(have_left,by-1):have_ul));
                rh264_intra4x4(f, RH264_BDY(f), d,f->ystride,modes[i],hu,hl,hur,hulb);
             }
             {
@@ -2735,7 +2741,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
          int gx0=mbx*4, gy0=mby*4;
          int chroma_mode;
          int tb; int32_t tbres[256];
-         rh264_intra16x16(f, RH264_BDY(f), y,f->ystride,pred,have_up,have_left);
+         rh264_intra16x16(f, RH264_BDY(f), y,f->ystride,pred,have_up,have_left==3);
          chroma_mode=(f->mono || f->c444)?0:rh264_ue(b);
          { int d=rh264_se(b);
            if(rh264_qp_apply_delta(f,d)) return -1; }
@@ -2830,7 +2836,7 @@ static int rh264_decode_intra_mb_cavlc(rh264_bits *b, rh264_frame *f,
             rh264_pcm_put(f, u, r*f->cstride+c2, rh264_un(b,cbits));
          for(r=0;r<ch;r++)for(c2=0;c2<cw;c2++)
             rh264_pcm_put(f, v, r*f->cstride+c2, rh264_un(b,cbits));
-         rh264_uniform_intra_context(f, mbx, mby, &rh264_pcm_counts);
+         rh264_pcm_context(f, mbx, mby);
       }
       else return -2;
    return 0;
@@ -2872,6 +2878,9 @@ typedef struct rh264_mv_s {
    int8_t  pic1;
    int8_t  intra; /* the block is intra coded                               */
    int8_t  dir;   /* motion came from direct derivation (CABAC contexts)    */
+   int8_t  fld;   /* in a field macroblock of a frame picture               */
+   int8_t  mix;   /* see rh264_pair_load: the cell before this one is what
+                   * the 4x4 row below has up and to the left               */
 } rh264_mv;
 
 /* Every cell of a slice's working grid to "not decoded yet" (ref -2, the
@@ -2969,7 +2978,7 @@ static void rh264_pred_mv_ldir(const rh264_mv *grid, int gw, int gwmax, int ghma
             C = NULL;
       }
    }
-   if (!C || C->ref == -2) C = D;
+   if (!C || C->ref == -2) C = (D && D->mix) ? D - 1 : D;
 
    /* 8.4.1.3: when B and C are both unavailable but A is available, B and C
     * take A's motion vector AND its reference index. With one reference
@@ -3089,9 +3098,10 @@ static void rh264_ref_wait_rows(const rh264_frame *f, const rh264_frame *ref,
     * itself. */
    if (f && f->planes == ref->planes)
       return;
+   /* wholly above the picture still reads its first line, repeated */
    y_last = oy + bh + (mvy >> 2) + 3;
    if (y_last < 0)
-      return;
+      y_last = 0;
    /* A field view interleaves the frame's lines: its line n is the
     * frame's line 2n or 2n+1, and the row counter counts the frame's
     * macroblock rows. */
@@ -3330,6 +3340,7 @@ static void rh264_weight_pred(rh264_frame *f, const rh264_slice_hdr *sh,
    int ox = mbx*16 + bx, oy = mby*16 + by, y;
    int lw, lo, ld;
    if (!sh->wp_valid) return;
+   refidx = RH264_WPIDX(f, refidx);
    if (refidx < 0) refidx = 0;
    if (refidx > 31) refidx = 31;
    lw = sh->wp_lw[refidx]; lo = RH264_BDS(f, sh->wp_lo[refidx]); ld = sh->luma_log2_denom;
@@ -3413,15 +3424,577 @@ static void rh264_clear_chroma_counts(rh264_frame *f, int mbh)
    memset(f->nzC[1], 0, blocks);
 }
 
+/* Per-slice B state; the list 0 half serves P slices of pairs too. */
+typedef struct rh264_bctx_s {
+   const rh264_frame *l0[34], *l1[34];
+   int l0poc[34], l1poc[34];
+   signed char pid0[34], pid1[34];
+   int n0, n1;
+   int currpoc;
+   int direct_spatial;
+   int d8x8;                  /* SPS direct_8x8_inference_flag */
+   int wbidc;                 /* PPS weighted_bipred_idc */
+   const rh264_mv *colg;      /* motion grid of RefPicList1[0] */
+   signed char w1imp[32][32]; /* implicit list 1 weight, list 0 = 64 - w1 */
+   int mvscale[32];           /* temporal DistScaleFactor per l0 index, 9999 = copy */
+   /* a picture of macroblock pairs: each frame's two field order
+    * counts, the picture's own, and the kind of macroblock these lists
+    * are for - 0 a frame's, 1 or 2 a top or bottom field's, which point
+    * back at the frame's.  colpar is the field of RefPicList1[0] nearer
+    * in time, colg2 its bottom field's grid where the two fields were
+    * coded as pictures. */
+   int pair, field, colpar;
+   int l0fpoc[34][2], l1fpoc[34][2], curfpoc[2];
+   const struct rh264_bctx_s *frame;
+   const rh264_mv *colg2;
+} rh264_bctx;
+
+/* ==================== macroblock pairs (MBAFF) ==================== */
+/* A frame picture of a sequence with mb_adaptive_frame_field_flag is
+ * coded in vertical pairs of macroblocks, and each pair is either two
+ * frame macroblocks, one above the other, or two field macroblocks, the
+ * pair's even lines and its odd ones.  What lies next to a macroblock
+ * then depends on how both pairs are coded (6.4.12.2, Table 6-4).
+ *
+ * Samples need no such table: seen with its own line spacing, a
+ * macroblock's neighbouring samples are where a picture coded that way
+ * throughout would have them.  So each macroblock is decoded through a
+ * view of the picture, a frame's or one field's, by the code every
+ * other picture uses, and only what is kept per block - modes,
+ * coefficient counts, motion, contexts - is carried over:
+ * rh264_pair_load puts the neighbours' where the view's macroblock
+ * looks for them and rh264_pair_store files the macroblock's own.  The
+ * picture's maps hold the pair's first macroblock on the upper row and
+ * its second on the lower one, however it is coded. */
+typedef struct
+{
+   rh264_cbf cbf;
+   int16_t   amv[2][16][2];   /* absolute vector differences, per list */
+   uint8_t   skip, typed;     /* mb_skip_flag; not direct (B mb_type) */
+} rh264_pair_mb;
+
+typedef struct rh264_mbaff_s
+{
+   rh264_frame    view;
+   rh264_bctx     bc[2];      /* the lists of a top, a bottom field MB */
+   /* the reference frames' two fields each */
+   rh264_frame    fref[2 * RH264_MAX_REFS][2];
+   const rh264_frame *fsrc[2 * RH264_MAX_REFS];
+   int            nfref;
+   rh264_mv      *mvg;        /* the picture's motion; NULL when intra */
+   uint8_t       *fld;        /* per pair: field coded                 */
+   uint8_t       *nzC[2];     /* the view's chroma counts              */
+   rh264_pair_mb *mb;         /* two per pair, the last row of pairs   */
+   /* the macroblock being decoded */
+   rh264_pair_mb *lf, *up;    /* its neighbours, NULL for none         */
+   rh264_cbf     *lcbf;       /* the left one's flags by row           */
+   rh264_cbf      mixed;
+   int            mbx, pr, bot, field;
+   int            lists;      /* vector difference lists to carry      */
+   /* the pair's second skip flag, read along with the first */
+   int            skip1;
+} rh264_mbaff;
+
+/* Where line 'y' of the left neighbour column lies, in a pair coded the
+ * other way: which of its macroblocks, and that macroblock's line.  h
+ * is the macroblock's height. */
+static RH264_INLINE int rh264_pair_left(int field, int bot, int lfield,
+      int y, int h, int *line)
+{
+   if (field == lfield)
+   {
+      *line = y;
+      return bot;
+   }
+   if (!field)
+   {
+      *line = (y + (bot ? h : 0)) >> 1;
+      return y & 1;
+   }
+   y = 2 * y + bot;
+   *line = y % h;
+   return y >= h;
+}
+
+/* A neighbour's motion as a macroblock of this kind sees it (8.4.1.3.1) */
+static void rh264_pair_mv(rh264_mv *d, const rh264_mv *s, int field)
+{
+   *d     = *s;
+   d->mix = 0;
+   if (s->fld == field)
+      return;
+   if (field)
+   {
+      d->mvy  = (int16_t)(d->mvy / 2);
+      d->mvy1 = (int16_t)(d->mvy1 / 2);
+      if (d->ref  > 0) d->ref  = (int8_t)(d->ref * 2);
+      if (d->ref1 > 0) d->ref1 = (int8_t)(d->ref1 * 2);
+   }
+   else
+   {
+      d->mvy  = (int16_t)(d->mvy * 2);
+      d->mvy1 = (int16_t)(d->mvy1 * 2);
+      if (d->ref  > 0) d->ref  >>= 1;
+      if (d->ref1 > 0) d->ref1 >>= 1;
+   }
+}
+
+static void rh264_pair_amv(int16_t *d, const int16_t *s, int field, int sfield)
+{
+   d[0] = s[0];
+   d[1] = (int16_t)(field == sfield ? s[1] : field ? s[1] >> 1 : s[1] * 2);
+}
+
+/* The left column's coded-block flags, each row's from the macroblock
+ * it lies in; everything else is the neighbouring macroblock's. */
+static rh264_cbf *rh264_pair_cbf(const rh264_frame *pf, rh264_mbaff *m,
+      const rh264_pair_mb *pair, int lfield)
+{
+   rh264_cbf *d = &m->mixed;
+   int k, c, line;
+   *d     = m->lf->cbf;
+   d->mix = 1;
+   d->cbpLuma = 0;
+   for (k = 0; k < 4; k++)
+   {
+      const rh264_cbf *s = &pair[rh264_pair_left(m->field, m->bot, lfield,
+            k * 4, 16, &line)].cbf;
+      int at = (line >> 2) * 4 + 3;
+      d->luma[k*4 + 3] = s->luma[at];
+      d->cb[k*4 + 3]   = s->cb[at];
+      d->cr[k*4 + 3]   = s->cr[at];
+      if (!(k & 1))
+      {
+         /* an 8x8 row: its pattern bit, and the flag a 4:4:4 8x8 block
+          * takes from it (9.3.3.1.1.9) */
+         int b8 = (line >> 3) * 2 + 1, at8 = (line >> 3) * 8 + 2;
+         int on = (s->cbpLuma >> b8) & 1;
+         d->cbpLuma |= on << (k + 1);
+         on &= s->t8;
+         d->luma[k*4 + 2] = s->pcm ? 1 : on ? s->luma[at8] : 0;
+         d->cb[k*4 + 2]   = s->pcm ? 1 : on ? s->cb[at8]   : 0;
+         d->cr[k*4 + 2]   = s->pcm ? 1 : on ? s->cr[at8]   : 0;
+      }
+   }
+   for (k = 0; k < pf->cmbh / 4; k++)
+   {
+      const rh264_cbf *s = &pair[rh264_pair_left(m->field, m->bot, lfield,
+            k * 4, pf->cmbh, &line)].cbf;
+      for (c = 0; c < 2; c++)
+         d->cAC[c][k*2 + 1] = s->cAC[c][(line >> 2) * 2 + 1];
+   }
+   return d;
+}
+
+/* The view a slice of pairs decodes through, with what the slice set on
+ * the picture. */
+static rh264_frame *rh264_pair_view(const rh264_frame *pf, int lists)
+{
+   rh264_mbaff *m = pf->scr_mbaff;
+   if (!m)
+      return NULL;
+   m->view         = *pf;
+   m->view.nzL     = pf->scr_view_nz;
+   m->view.i4mode  = pf->scr_view_i4;
+   m->view.nzC[0]  = m->nzC[0];
+   m->view.nzC[1]  = m->nzC[1];
+   m->lists        = lists;
+   return &m->view;
+}
+
+/* Whether the pair to the left (0) or above (1) is in the slice */
+static int rh264_pair_has(const rh264_frame *pf, int mbx, int pr, int above,
+      int slice_first)
+{
+   int a = pr * pf->mbw + mbx - (above ? pf->mbw : 1);
+   return (above ? pr > 0 : mbx > 0) && a >= (slice_first >> 1);
+}
+
+/* mb_field_decoding_flag where it is not in the stream: the left
+ * pair's, else the one above, else frame (7.4.4). */
+static int rh264_pair_infer(const rh264_frame *pf, int mbx, int pr,
+      int slice_first)
+{
+   const uint8_t *fld = pf->scr_mbaff->fld + (size_t)pr * pf->mbw + mbx;
+   if (rh264_pair_has(pf, mbx, pr, 0, slice_first)) return fld[-1];
+   if (rh264_pair_has(pf, mbx, pr, 1, slice_first)) return fld[-pf->mbw];
+   return 0;
+}
+
+/* Its context index increment (9.3.3.1.1.1) */
+static int rh264_pair_fld_inc(const rh264_frame *pf, int mbx, int pr,
+      int slice_first)
+{
+   const uint8_t *fld = pf->scr_mbaff->fld + (size_t)pr * pf->mbw + mbx;
+   return (rh264_pair_has(pf, mbx, pr, 0, slice_first) ? fld[-1] : 0)
+        + (rh264_pair_has(pf, mbx, pr, 1, slice_first) ? fld[-pf->mbw] : 0);
+}
+
+/* mb_skip_flag's context index increment for a macroblock of the pair,
+ * taken as coded in @field.  @top_skip is the pair's first flag, for
+ * its second macroblock. */
+static int rh264_pair_skip_inc(const rh264_frame *pf, int mbx, int pr,
+      int bot, int field, int top_skip, int slice_first)
+{
+   const rh264_mbaff *m = pf->scr_mbaff;
+   const uint8_t *fld   = m->fld + (size_t)pr * pf->mbw + mbx;
+   int inc = 0;
+   if (rh264_pair_has(pf, mbx, pr, 0, slice_first))
+      inc += !m->mb[2*(mbx - 1) + (fld[-1] == field ? bot : 0)].skip;
+   if (bot && !field)
+      inc += !top_skip;
+   else if (rh264_pair_has(pf, mbx, pr, 1, slice_first))
+      inc += !m->mb[2*mbx + !(field && !bot && fld[-pf->mbw])].skip;
+   return inc;
+}
+
+/* Make the view that of macroblock (mbx, 2 * pr + bot), coded in frame
+ * or @field mode, and bring its neighbours into it.  @work is the
+ * slice's motion grid, in the view's geometry.  Returns the
+ * macroblock's row in the view. */
+static int rh264_pair_load(const rh264_frame *pf, rh264_mv *work,
+      int mbx, int pr, int bot, int field, int slice_first)
+{
+   rh264_mbaff *m   = pf->scr_mbaff;
+   rh264_frame *f   = &m->view;
+   const int mbw    = pf->mbw;
+   const size_t gw  = (size_t)mbw * 4;
+   const int cw     = pf->c444 ? 4 : 2, ch = pf->c444 ? 4 : pf->cmbh / 4;
+   const size_t cgw = (size_t)mbw * cw;
+   const uint8_t *fld = m->fld + (size_t)pr * mbw + mbx;
+   const int above  = rh264_pair_has(pf, mbx, pr, 1, slice_first);
+   const int left   = rh264_pair_has(pf, mbx, pr, 0, slice_first);
+   const int row    = field ? pr : 2 * pr + bot;
+   const size_t at  = (size_t)row * 4 * gw + mbx * 4;   /* in the view */
+   const size_t cat = (size_t)row * ch * cgw + mbx * cw;
+   const size_t off = (size_t)(2 * pr + bot - row) * mbw;
+   int nb = RH264_NB_VIEW;
+   int urow = -1, rrow = -1, drow = -1;   /* rows above, in the maps */
+   int k, c, l;
+
+   m->mbx = mbx; m->pr = pr; m->bot = bot; m->field = field;
+   m->lf  = m->up = NULL;
+   m->lcbf = NULL;
+
+   f->field   = field ? 1 + bot : 0;
+   f->mbh     = pf->mbh_frame >> field;
+   f->ystride = pf->ysb << field;
+   f->cstride = pf->csb << field;
+   f->Y       = pf->Yb + RH264_OFF(pf, f->field == 2 ? pf->ysb : 0);
+   f->U       = pf->Ub + RH264_OFF(pf, f->field == 2 ? pf->csb : 0);
+   f->V       = pf->Vb + RH264_OFF(pf, f->field == 2 ? pf->csb : 0);
+   f->mbqp    = pf->mbqp + off;
+   f->mbt8    = pf->mbt8 + off;
+
+   /* above: within a frame pair its first macroblock; else the pair
+    * above, whose second macroblock holds the last line of either kind
+    * except for a first field's above a field pair */
+   if (bot && !field)
+   {
+      urow  = 2 * pr;
+      m->up = &m->mb[2 * mbx];
+   }
+   else if (above)
+   {
+      int s = !(field && !bot && fld[-mbw]);
+      urow  = 2 * (pr - 1) + s;
+      m->up = &m->mb[2 * mbx + s];
+   }
+   if ((field || !bot) && pr > 0 && mbx + 1 < mbw
+         && (pr - 1) * mbw + mbx + 1 >= (slice_first >> 1))
+      rrow = (2 * (pr - 1) + !(field && !bot && fld[1 - mbw])) * 4 + 3;
+   if (bot && !field)
+   {
+      if (left)
+         drow = fld[-1] ? (2 * pr + 1) * 4 + 1 : 2 * pr * 4 + 3;
+   }
+   else if (pr > 0 && mbx > 0
+         && (pr - 1) * mbw + mbx - 1 >= (slice_first >> 1))
+      drow = (2 * (pr - 1) + !(field && !bot && fld[-1 - mbw])) * 4 + 3;
+   if (urow >= 0) nb |= RH264_NB_UP;
+   if (rrow >= 0) nb |= RH264_NB_UR;
+   if (drow >= 0) nb |= RH264_NB_UL;
+
+   /* the cells of the row above */
+   if (urow >= 0)
+   {
+      size_t s = ((size_t)urow * 4 + 3) * gw + mbx * 4;
+      memcpy(f->i4mode + at - gw, pf->i4mode + s, 4);
+      memcpy(f->nzL + at - gw, pf->nzL + s, 4);
+      s = ((size_t)urow * ch + ch - 1) * cgw + mbx * cw;
+      memcpy(f->nzC[0] + cat - cgw, pf->nzC[0] + s, cw);
+      memcpy(f->nzC[1] + cat - cgw, pf->nzC[1] + s, cw);
+   }
+   if (rrow >= 0)
+      f->i4mode[at - gw + 4] = pf->i4mode[rrow * gw + mbx * 4 + 4];
+   if (drow >= 0)
+      f->i4mode[at - gw - 1] = pf->i4mode[drow * gw + mbx * 4 - 1];
+
+   /* the left column */
+   if (left)
+   {
+      const int lfield = fld[-1];
+      const size_t lat = (size_t)pr * 8 * gw + mbx * 4 - 1;
+      int half = RH264_NB_LEFT0 | RH264_NB_LEFT1;
+      int line;
+      k       = rh264_pair_left(field, bot, lfield, 0, 16, &line);
+      m->lf   = &m->mb[2 * (mbx - 1) + k];
+      m->lcbf = field == lfield ? &m->lf->cbf
+              : rh264_pair_cbf(pf, m, &m->mb[2 * (mbx - 1)], lfield);
+      for (k = 0; k < 4; k++)
+      {
+         int mb   = rh264_pair_left(field, bot, lfield, k * 4, 16, &line);
+         size_t s = lat + (size_t)(mb * 4 + (line >> 2)) * gw;
+         f->i4mode[at + k * gw - 1] = pf->i4mode[s];
+         f->nzL[at + k * gw - 1]    = pf->nzL[s];
+      }
+      for (k = 0; k < ch; k++)
+      {
+         int mb   = rh264_pair_left(field, bot, lfield, k * 4, ch * 4, &line);
+         size_t s = ((size_t)(2 * pr + mb) * ch + (line >> 2)) * cgw
+                  + mbx * cw - 1;
+         f->nzC[0][cat + k * cgw - 1] = pf->nzC[0][s];
+         f->nzC[1][cat + k * cgw - 1] = pf->nzC[1][s];
+      }
+      if (pf->constrained_intra)
+      {
+         int t = pf->i4mode[lat] != 0xff, b = pf->i4mode[lat + 4 * gw] != 0xff;
+         if (field == lfield) t = b = bot ? b : t;
+         else if (!field)     t = b = t & b;
+         half = (t ? RH264_NB_LEFT0 : 0) | (b ? RH264_NB_LEFT1 : 0);
+      }
+      nb |= RH264_NB_LEFT | half;
+   }
+   f->mbaff = nb;
+
+   if (!m->mvg)
+      return row;
+
+   {
+      rh264_mv none;
+      rh264_mv *w = work + at;
+      memset(&none, 0, sizeof(none));
+      none.ref = -2; none.ref1 = none.pic = none.pic1 = -1;
+      if (row > 0)
+      {
+         const rh264_mv *s = m->mvg + ((size_t)(urow < 0 ? 0 : urow) * 4 + 3) * gw + mbx * 4;
+         rh264_mv *d = w - gw;
+         for (k = 0; k < 4; k++)
+            if (urow < 0) d[k] = none;
+            else          rh264_pair_mv(&d[k], &s[k], field);
+         if (mbx + 1 < mbw)
+         {
+            if (rrow < 0) d[4] = none;
+            else          rh264_pair_mv(&d[4], &m->mvg[rrow * gw + mbx * 4 + 4], field);
+         }
+         if (mbx > 0)
+         {
+            if (drow < 0) d[-1] = none;
+            else          rh264_pair_mv(&d[-1], &m->mvg[drow * gw + mbx * 4 - 1], field);
+         }
+      }
+      if (mbx > 0)
+         for (k = 0; k < 4; k++)
+         {
+            const rh264_mv *s = m->mvg + (size_t)pr * 8 * gw + mbx * 4 - 1;
+            rh264_mv *d = w + k * gw - 1;
+            int mb, line;
+            if (!left) { *d = none; continue; }
+            mb = rh264_pair_left(field, bot, fld[-1], k * 4, 16, &line);
+            rh264_pair_mv(d, s + (size_t)(mb * 4 + (line >> 2)) * gw, field);
+            /* Next to a pair of the other kind the line above a row's
+             * first is not in the cell above its own: what the next row
+             * has up and to the left goes one cell further out. */
+            if (k < 3 && fld[-1] != field)
+            {
+               mb = rh264_pair_left(field, bot, fld[-1], k * 4 + 3, 16, &line);
+               rh264_pair_mv(d - 1, s + (size_t)(mb * 4 + (line >> 2)) * gw,
+                     field);
+               d->mix = 1;
+            }
+         }
+      for (k = 0; k < 4; k++)
+         for (c = 0; c < 4; c++)
+            w[k * gw + c] = none;
+   }
+
+   for (l = 0; l < m->lists; l++)
+   {
+      int16_t *w = (l ? f->scr_am1 : f->scr_am0) + at * 2;
+      for (k = 0; k < 4; k++)
+         memset(w + k * gw * 2, 0, 8 * sizeof(*w));
+      if (row > 0)
+      {
+         int uf = bot && !field ? 0 : pr > 0 ? fld[-mbw] : 0;
+         for (k = 0; k < 4; k++)
+            if (!m->up)
+               w[((ptrdiff_t)k - (ptrdiff_t)gw) * 2] = w[((ptrdiff_t)k - (ptrdiff_t)gw) * 2 + 1] = 0;
+            else
+               rh264_pair_amv(w + ((ptrdiff_t)k - (ptrdiff_t)gw) * 2,
+                     m->up->amv[l][12 + k], field, uf);
+      }
+      if (mbx > 0)
+         for (k = 0; k < 4; k++)
+         {
+            int16_t *d = w + k * gw * 2 - 2;
+            int mb, line;
+            if (!left) { d[0] = d[1] = 0; continue; }
+            mb = rh264_pair_left(field, bot, fld[-1], k * 4, 16, &line);
+            rh264_pair_amv(d, m->mb[2 * (mbx - 1) + mb].amv[l][(line >> 2) * 4 + 3],
+                  field, fld[-1]);
+         }
+   }
+   return row;
+}
+
+/* File what the view's macroblock left: into the picture's maps, and
+ * as a neighbour of the macroblocks to come. */
+static void rh264_pair_store(rh264_frame *pf, const rh264_mv *work,
+      const rh264_cbf *cbf, int skip, int typed)
+{
+   rh264_mbaff *m   = pf->scr_mbaff;
+   const rh264_frame *f = &m->view;
+   const size_t gw  = (size_t)pf->mbw * 4;
+   const int cw     = pf->c444 ? 4 : 2, ch = pf->c444 ? 4 : pf->cmbh / 4;
+   const size_t cgw = (size_t)pf->mbw * cw;
+   const int row    = m->field ? m->pr : 2 * m->pr + m->bot;
+   const int to     = 2 * m->pr + m->bot;
+   const size_t at  = (size_t)row * 4 * gw + m->mbx * 4;
+   const size_t dst = (size_t)to * 4 * gw + m->mbx * 4;
+   rh264_pair_mb *mb = &m->mb[2 * m->mbx + m->bot];
+   int k, c, l;
+   for (k = 0; k < 4; k++)
+   {
+      memcpy(pf->i4mode + dst + k * gw, f->i4mode + at + k * gw, 4);
+      memcpy(pf->nzL + dst + k * gw, f->nzL + at + k * gw, 4);
+      if (!m->mvg)
+         continue;
+      for (c = 0; c < 4; c++)
+      {
+         rh264_mv *d = &m->mvg[dst + k * gw + c];
+         *d     = work[at + k * gw + c];
+         d->fld = (int8_t)m->field;
+         d->mix = 0;
+      }
+   }
+   for (k = 0; k < ch; k++)
+   {
+      size_t s = ((size_t)row * ch + k) * cgw + m->mbx * cw;
+      size_t d = ((size_t)to * ch + k) * cgw + m->mbx * cw;
+      memcpy(pf->nzC[0] + d, f->nzC[0] + s, cw);
+      memcpy(pf->nzC[1] + d, f->nzC[1] + s, cw);
+   }
+   if (cbf)
+      mb->cbf = *cbf;
+   mb->skip  = (uint8_t)skip;
+   mb->typed = (uint8_t)typed;
+   for (l = 0; l < m->lists; l++)
+   {
+      const int16_t *w = (l ? f->scr_am1 : f->scr_am0) + at * 2;
+      for (k = 0; k < 4; k++)
+         memcpy(mb->amv[l][k * 4], w + k * gw * 2, 8 * sizeof(*w));
+   }
+}
+
+/* The co-located block of a direct prediction (8.4.1.2.1, Table 8-6):
+ * the cell of RefPicList1[0], and in *scale whether its vector is a
+ * field's for a frame macroblock (1), a frame's for a field one (-1) or
+ * of the macroblock's own kind (0). */
+static const rh264_mv *rh264_pair_col(const rh264_bctx *bc, int gw,
+      int mbx, int mby, int bx4, int by4, int *scale)
+{
+   const int bot  = bc->field ? bc->field - 1 : mby & 1;
+   const int pr   = bc->field ? mby : mby >> 1;
+   const int half = by4 >> 1;             /* the corner rows, 0 and 3 */
+   const int x    = mbx * 4 + ((bx4 >> 1) ? 3 : 0);
+   const rh264_mv *g;
+   int cfield, r;
+   if (bc->colg2)
+   {
+      /* a pair of field pictures, each with a grid of its own */
+      g      = ((bc->field ? bot : bc->colpar) ? bc->colg2 : bc->colg)
+             + (size_t)pr * 4 * gw + x;
+      *scale = !bc->field;
+      return g + (size_t)(bc->field ? half * 3 : bot * 2 + half) * gw;
+   }
+   g      = bc->colg + (size_t)pr * 8 * gw + x;
+   cfield = g->fld;
+   if (!cfield == !bc->field)
+      r = bot * 4 + half * 3;
+   else if (bc->field)
+      r = half * 6;
+   else
+      r = bc->colpar * 4 + bot * 2 + half;
+   *scale = cfield ? !bc->field : bc->field ? -1 : 0;
+   return g + (size_t)r * gw;
+}
+
+/* The list 0 index naming the picture a co-located block predicts from
+ * (8.4.1.2.3): the field itself for a field macroblock whose block is
+ * one too, the field of the macroblock's own parity from a frame, or
+ * the frame that holds the field.  -1 when the list lacks it. */
+static int rh264_pair_map(const rh264_bctx *bc, int poc, int parity,
+      int scale)
+{
+   int i;
+   const rh264_bctx *fr = bc->field ? bc->frame : bc;
+   for (i = 0; i < fr->n0; i++)
+   {
+      if (scale < 0 || (!scale && !bc->field))
+      {
+         if (fr->l0poc[i] == poc)
+            return bc->field ? 2 * i : i;
+      }
+      else if (fr->l0fpoc[i][parity] == poc)
+         return bc->field ? 2 * i + (parity != bc->field - 1) : i;
+   }
+   return -1;
+}
+
+/* A macroblock of a CAVLC P or B slice of pairs, its skip run read:
+ * settle how the pair is coded (7.3.4) and load the view.  The flag
+ * precedes the pair's first macroblock that is not skipped; where that
+ * is the second, the first needs it already, and it is the next bit.
+ * Returns the view's parity, 0 for a frame macroblock. */
+static int rh264_cavlc_pair(rh264_bits *b, rh264_frame *pf, rh264_mv *work,
+      int mbaddr, int skip_run, int prev_skipped, int slice_first, int *mby)
+{
+   int bot      = mbaddr & 1;
+   int mbx      = (mbaddr >> 1) % pf->mbw, pr = (mbaddr >> 1) / pf->mbw;
+   uint8_t *fld = &pf->scr_mbaff->fld[mbaddr >> 1];
+   if (!bot)
+   {
+      if (skip_run > 1)
+         *fld = (uint8_t)rh264_pair_infer(pf, mbx, pr, slice_first);
+      else
+      {
+         size_t pos = b->bitpos;
+         *fld = (uint8_t)rh264_u1(b);
+         if (skip_run == 1)
+            b->bitpos = pos;
+      }
+   }
+   else if (!skip_run && prev_skipped)
+      rh264_u1(b);
+   *mby = rh264_pair_load(pf, work, mbx, pr, bot, *fld, slice_first);
+   return pf->scr_mbaff->view.field;
+}
+
 /* Full P-slice decode (single reference, CAVLC). ref is the previously
  * decoded frame. mvg is a per-4x4 MV grid (gwmax x ghmax) that must persist
  * for the whole slice. Returns 0 on success. */
 static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
-      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *f,
-      const rh264_frame *const *l0, int nrefs, const signed char *picid,
-      const int *l0poc, rh264_mv *mvg, int *end_mb)
+      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *pf,
+      const rh264_frame *const *frame_l0, int frame_nrefs,
+      const signed char *frame_picid, const int *frame_l0poc,
+      rh264_mv *mvg, int *end_mb)
 {
-   int mbaddr = sh->first_mb_in_slice, total = f->mbw * f->mbh;
+   const rh264_frame *const *l0 = frame_l0;
+   const signed char *picid = frame_picid;
+   const int *l0poc = frame_l0poc;
+   int nrefs = frame_nrefs;
+   int mbaddr = sh->first_mb_in_slice, total = pf->mbw * pf->mbh;
+   rh264_frame *f = pf;
    int gw = f->mbw * 4;
    int gwmax = f->mbw * 4, ghmax = f->mbh * 4;
    int skip_run = -1;
@@ -3450,16 +4023,32 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
       memset(f->i4mode, 0xff, (size_t)gw * f->mbh * 4);
    }
 
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 0)))
+      return -1;
+
    while (mbaddr < total)
    {
       int mbx, mby;
       int mb_type;
-      rh264_mb_pos(mbaddr, f->mbw, f->mbaff, &mbx, &mby);
+      rh264_mb_pos(mbaddr, pf->mbw, pf->mbaff, &mbx, &mby);
 
       /* mb_skip_run; no further run or macroblock once the slice's RBSP is
        * exhausted (a trailing run can cover through the slice's last MB) */
       if (skip_run <= 0 && !rh264_more_rbsp(b)) break;
       if (skip_run < 0) skip_run = rh264_ue(b);
+      if (pf->mbaff)
+      {
+         int field = rh264_cavlc_pair(b, pf, mvg, mbaddr, skip_run,
+               prev_skipped, sh->first_mb_in_slice, &mby);
+         if (field)
+         {
+            const rh264_bctx *fb = &pf->scr_mbaff->bc[field - 1];
+            l0 = fb->l0; nrefs = fb->n0; picid = fb->pid0; l0poc = fb->l0poc;
+         }
+         else
+         { l0 = frame_l0; nrefs = frame_nrefs; picid = frame_picid;
+           l0poc = frame_l0poc; }
+      }
       if (skip_run > 0)
       {
          /* P_Skip: predicted MV with the skip special case (8.4.1.1). */
@@ -3487,16 +4076,13 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
               f->nzL[(mby * 4 + cy) * gw + mbx * 4 + cx] = 0; }
          rh264_nzc_clear(f, mbx, mby);
          f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
+         if (pf->mbaff)
+            rh264_pair_store(pf, mvg, NULL, 1, 0);
          skip_run--; mbaddr++;
          prev_skipped = 1;
          continue;
       }
       skip_run = -1;
-      /* mb_field_decoding_flag precedes a pair's top macroblock, and
-       * also its bottom one when the top was skipped (7.3.4).  A
-       * field-coded pair is refused. */
-      if (f->mbaff && (!(mbaddr & 1) || prev_skipped) && rh264_u1(b))
-         return -1;
       prev_skipped = 0;
       mb_type = rh264_ue(b);
 
@@ -3515,7 +4101,7 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
             m->mvx1 = 0; m->mvy1 = 0; m->ref1 = -1; m->pic1 = -1;
             m->refpoc1 = 0; m->intra = 1;
          }
-         f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
+         f->mbqp[mby * f->mbw + mbx] = (uint8_t)(imb == 25 ? f->qpbd : RH264_QPP(f));
       }
       else
       {
@@ -3622,9 +4208,12 @@ static int rh264_decode_pslice(rh264_bits *b, const rh264_sps *sps,
             rh264_nzc_clear(f, mbx, mby);
          f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
       }
+      if (pf->mbaff)
+         rh264_pair_store(pf, mvg, NULL, 0, 0);
       mbaddr++;
    }
 
+   if (pf->mbaff && (mbaddr & 1)) return -1;
    if (end_mb) *end_mb = mbaddr;
    return 0;
 }
@@ -3671,21 +4260,6 @@ static void rh264_mv_fill_list(rh264_mv *grid, int gw, int gx, int gy,
          }
       }
 }
-
-/* Per-slice B state. */
-typedef struct {
-   const rh264_frame *l0[34], *l1[34];
-   int l0poc[34], l1poc[34];
-   signed char pid0[34], pid1[34];
-   int n0, n1;
-   int currpoc;
-   int direct_spatial;
-   int d8x8;                  /* SPS direct_8x8_inference_flag */
-   int wbidc;                 /* PPS weighted_bipred_idc */
-   const rh264_mv *colg;      /* motion grid of RefPicList1[0] */
-   signed char w1imp[32][32]; /* implicit list 1 weight, list 0 = 64 - w1 */
-   int mvscale[32];           /* temporal DistScaleFactor per l0 index, 9999 = copy */
-} rh264_bctx;
 
 /* Implicit bi-prediction weights (8.4.2.3.1) and temporal direct scale
  * factors (8.4.1.2.3), both pure functions of the POC distances between the
@@ -3773,6 +4347,7 @@ static void rh264_weight_pred_list(rh264_frame *f, const rh264_slice_hdr *sh,
    int lw, lo, ld;
    const int16_t *tlw, *tlo; const int16_t (*tcw)[2]; const int16_t (*tco)[2];
    if (!sh->wp_valid) return;
+   refidx = RH264_WPIDX(f, refidx);
    if (refidx < 0) refidx = 0;
    if (refidx > 31) refidx = 31;
    tlw = list ? sh->wp1_lw : sh->wp_lw; tlo = list ? sh->wp1_lo : sh->wp_lo;
@@ -3834,10 +4409,11 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
       if (bc->wbidc == 1 && sh->wp_valid)
       {
          int ld = sh->luma_log2_denom, cd = sh->chroma_log2_denom;
-         int w0 = sh->wp_lw[r0 > 31 ? 31 : r0], w1 = sh->wp1_lw[r1 > 31 ? 31 : r1];
+         int i0 = RH264_WPIDX(f, r0), i1 = RH264_WPIDX(f, r1);
+         int w0 = sh->wp_lw[i0 > 31 ? 31 : i0], w1 = sh->wp1_lw[i1 > 31 ? 31 : i1];
          /* offsets in the sample domain (<< (bd - 8)) before averaging */
-         int o  = (RH264_BDS(f, sh->wp_lo[r0 > 31 ? 31 : r0])
-                 + RH264_BDS(f, sh->wp1_lo[r1 > 31 ? 31 : r1]) + 1) >> 1;
+         int o  = (RH264_BDS(f, sh->wp_lo[i0 > 31 ? 31 : i0])
+                 + RH264_BDS(f, sh->wp1_lo[i1 > 31 ? 31 : i1]) + 1) >> 1;
          /* both weights 2^denom and no offset make it the plain
           * rounded average, ((a + b) 2^denom + 2^denom) >> (denom + 1) */
          if (w0 == (1 << ld) && w1 == w0 && !o)
@@ -3850,10 +4426,10 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
          {
             const uint8_t *s0 = c ? t0v : t0u, *s1 = c ? t1v : t1u;
             uint8_t *pl = c ? f->V : f->U;
-            int cw0 = sh->wp_cw[r0 > 31 ? 31 : r0][c];
-            int cw1 = sh->wp1_cw[r1 > 31 ? 31 : r1][c];
-            int co  = (RH264_BDCS(f, sh->wp_co[r0 > 31 ? 31 : r0][c])
-                     + RH264_BDCS(f, sh->wp1_co[r1 > 31 ? 31 : r1][c]) + 1) >> 1;
+            int cw0 = sh->wp_cw[i0 > 31 ? 31 : i0][c];
+            int cw1 = sh->wp1_cw[i1 > 31 ? 31 : i1][c];
+            int co  = (RH264_BDCS(f, sh->wp_co[i0 > 31 ? 31 : i0][c])
+                     + RH264_BDCS(f, sh->wp1_co[i1 > 31 ? 31 : i1][c]) + 1) >> 1;
             if (cw0 == (1 << cd) && cw1 == cw0 && !co)
                rh264_avg_block(f, pl + RH264_OFF(f, coy*f->cstride + cox),
                      f->cstride, s0, cs, s1, cs, cbw, cbh);
@@ -3982,7 +4558,10 @@ static int rh264_b_direct_cells(const rh264_bctx *bc, rh264_mv *mvg,
    int gx = mbx * 4 + bx4, gy = mby * 4 + by4;
    int cgx = bc->d8x8 ? mbx * 4 + rh264_rsd(bx4) : gx;
    int cgy = bc->d8x8 ? mby * 4 + rh264_rsd(by4) : gy;
-   const rh264_mv *col = &bc->colg[cgy * gwmax + cgx];
+   int scale = 0;   /* see rh264_pair_col */
+   const rh264_mv *col = bc->pair
+      ? rh264_pair_col(bc, gwmax, mbx, mby, bx4, by4, &scale)
+      : &bc->colg[cgy * gwmax + cgx];
    /* every cell of the run gets the same motion: one cell is built,
     * both lists, and copied over the run */
    rh264_mv z;
@@ -4024,12 +4603,16 @@ static int rh264_b_direct_cells(const rh264_bctx *bc, rh264_mv *mvg,
    {
       /* Temporal (8.4.1.2.3): scale the co-located vector by the POC
        * distances; its reference maps into the current list 0 by picture. */
-      int cref, cmx = 0, cmy = 0, cpoc = 0;
+      int cref, cmx = 0, cmy = 0, cpoc = 0, cpic = 0;
       if (col->ref >= 0)
-      { cref = col->ref; cmx = col->mvx; cmy = col->mvy; cpoc = col->refpoc0; }
+      { cref = col->ref; cmx = col->mvx; cmy = col->mvy; cpoc = col->refpoc0;
+        cpic = col->pic; }
       else if (col->ref1 >= 0)
-      { cref = col->ref1; cmx = col->mvx1; cmy = col->mvy1; cpoc = col->refpoc1; }
+      { cref = col->ref1; cmx = col->mvx1; cmy = col->mvy1; cpoc = col->refpoc1;
+        cpic = col->pic1; }
       else cref = -1;
+      if (scale > 0)      cmy *= 2;
+      else if (scale < 0) cmy /= 2;
       if (cref < 0)
       {
          z.ref  = 0; z.pic  = (int8_t)bc->pid0[0]; z.refpoc0 = bc->l0poc[0];
@@ -4039,6 +4622,9 @@ static int rh264_b_direct_cells(const rh264_bctx *bc, rh264_mv *mvg,
       {
          int mi = -1, i;
          int m0x, m0y, m1x, m1y;
+         if (bc->pair)
+            mi = rh264_pair_map(bc, cpoc, cpic & 1, scale);
+         else
          for (i = 0; i < bc->n0; i++)
             if (bc->l0poc[i] == cpoc) { mi = i; break; }
          if (mi < 0) return -1;
@@ -4231,10 +4817,12 @@ static void rh264_b_part(const rh264_bctx *bc,
  * Direct blocks derive their motion before any of that is read, so the MV
  * predictors of following partitions see them (8.4.1.2). */
 static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
-      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *f,
-      const rh264_bctx *bc, rh264_mv *mvg, int *end_mb)
+      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *pf,
+      const rh264_bctx *frame_bc, rh264_mv *mvg, int *end_mb)
 {
-   int mbaddr = sh->first_mb_in_slice, total = f->mbw * f->mbh;
+   int mbaddr = sh->first_mb_in_slice, total = pf->mbw * pf->mbh;
+   rh264_frame *f = pf;
+   const rh264_bctx *bc = frame_bc;
    int gw = f->mbw * 4;
    int gwmax = f->mbw * 4, ghmax = f->mbh * 4;
    int prev_skipped = 0;
@@ -4256,22 +4844,31 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
       memset(f->i4mode, 0xff, (size_t)gw * f->mbh * 4);
    }
 
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 0)))
+      return -1;
+
    while (mbaddr < total)
    {
       int mbx, mby;
       int mb_type;
-      rh264_mb_pos(mbaddr, f->mbw, f->mbaff, &mbx, &mby);
+      rh264_mb_pos(mbaddr, pf->mbw, pf->mbaff, &mbx, &mby);
       /* temporal direct reads RefPicList1[0]'s co-located cells of this
        * row, from a picture that may still be decoding: its motion is
        * final with the row's samples, so the same wait, for this row
        * and the pair row under it, once per macroblock (it returns at
        * once when the rows are there) */
-      if (bc->n1 > 0 && bc->l1[0])
-         rh264_ref_wait_rows(f, bc->l1[0], mby * 16, 32, 0);
+      if (frame_bc->n1 > 0 && frame_bc->l1[0])
+         rh264_ref_wait_rows(pf, frame_bc->l1[0], mby * 16, 32, 0);
 
       /* no further run or macroblock once the slice's RBSP is exhausted */
       if (skip_run <= 0 && !rh264_more_rbsp(b)) break;
       if (skip_run < 0) skip_run = rh264_ue(b);
+      if (pf->mbaff)
+      {
+         int field = rh264_cavlc_pair(b, pf, mvg, mbaddr, skip_run,
+               prev_skipped, sh->first_mb_in_slice, &mby);
+         bc = field ? &pf->scr_mbaff->bc[field - 1] : frame_bc;
+      }
       if (skip_run > 0)
       {
          /* B_Skip: direct prediction of the whole macroblock, no residual. */
@@ -4282,15 +4879,13 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
               f->nzL[(mby * 4 + cy) * gw + mbx * 4 + cx] = 0; }
          rh264_nzc_clear(f, mbx, mby);
          f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
+         if (pf->mbaff)
+            rh264_pair_store(pf, mvg, NULL, 1, 0);
          skip_run--; mbaddr++;
          prev_skipped = 1;
          continue;
       }
       skip_run = -1;
-      /* see the P-slice loop: the pair flag precedes the top macroblock,
-       * or the bottom one when the top was skipped (7.3.4) */
-      if (f->mbaff && (!(mbaddr & 1) || prev_skipped) && rh264_u1(b))
-         return -1;
       prev_skipped = 0;
       mb_type = rh264_ue(b);
       /* B mb_type is 0..22 for the inter types and 23..48 for the intra
@@ -4313,7 +4908,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
             memset(m, 0, sizeof(*m));
             m->ref = -1; m->pic = -1; m->ref1 = -1; m->pic1 = -1; m->intra = 1;
          }
-         f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
+         f->mbqp[mby * f->mbw + mbx] = (uint8_t)(imb == 25 ? f->qpbd : RH264_QPP(f));
       }
       else
       {
@@ -4531,8 +5126,11 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
             rh264_nzc_clear(f, mbx, mby);
          f->mbqp[mby * f->mbw + mbx] = (uint8_t)RH264_QPP(f);
       }
+      if (pf->mbaff)
+         rh264_pair_store(pf, mvg, NULL, 0, 0);
       mbaddr++;
    }
+   if (pf->mbaff && (mbaddr & 1)) return -1;
    if (end_mb) *end_mb = mbaddr;
    return 0;
 }
@@ -4666,24 +5264,14 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
       const signed char *soA, const signed char *soB, const rh264_mv *mvg,
       int mby0, int mby1)
 {
-   int mbx, mby, edge, seg, mba, nedge;
+   int mbx, mby, edge, seg, nedge;
    int gw = f->mbw * 4, cgw = f->mbw * 2;
-   int nx = 0, ny = mby0;   /* raster position, without pair scanning */
 
-   /* address order, not raster: see rh264_deblock */
-   for (mba = mby0 * f->mbw; mba < mby1 * f->mbw; mba++)
+   for (mby = mby0; mby < mby1; mby++) for (mbx = 0; mbx < f->mbw; mbx++)
    {
       int mbi, sl, oA, oB, qp, mbt8;
       unsigned curm, lftm, topm;
       rh264_tb_save *tbs = f->scr_tbsave;
-      if (f->mbaff)
-         rh264_mb_pos(mba, f->mbw, f->mbaff, &mbx, &mby);
-      else
-      {
-         /* the address steps through the rows: no division needed */
-         mbx = nx; mby = ny;
-         if (++nx == f->mbw) { nx = 0; ny++; }
-      }
       mbi = mby*f->mbw+mbx;
       sl  = f->mbslice ? f->mbslice[mbi] : 0;
       oA = soA[sl]; oB = soB[sl];
@@ -4956,70 +5544,317 @@ static void rh264_deblock_pslice(rh264_frame *f, const signed char *sidc,
    }
 }
 
-static void rh264_frame_set_field(rh264_frame *f, int fl);
+/* ---- deblocking a picture of macroblock pairs ---- */
 
-enum { RH264_FRAME_PAIRS = 1, RH264_FIELD_PAIRS = 2 };
-
-/* Only AC TotalCoeff enters the neighbouring Intra16 block context.
- * Collect the count for each plane if all its 4x4 blocks agree. */
-static int rh264_intra16_ac_counts(const rh264_frame *f, int mbx, int mby,
-      int mb_type, rh264_intra_counts *counts)
+/* One edge of four segments, each with its own strength: 'ln' luma and
+ * 'cn' chroma samples to a segment.  y and c are the first samples
+ * past the edge, ys and cs the strides down the picture. */
+static void rh264_pair_filter(const rh264_frame *f, int vert,
+      uint8_t *const at[3], int ys, int cs, const int *bS, int ln, int cn,
+      int qp, int qpp, int oA, int oB, int luma, int chroma)
 {
-   uint8_t expected[4];
-   int plane;
-   memset(counts, 0, sizeof(*counts));
-   if (mb_type < 1 || mb_type > 24) return 0;
-   if (mb_type <= (f->mono || f->c444 ? 4 : 8)) return 1;
-   for (plane = 0; plane < (f->mono ? 1 : 3); plane++)
+   int cc, seg;
+   if (!(bS[0] | bS[1] | bS[2] | bS[3]))
+      return;
+   for (cc = 0; cc < (chroma && !f->mono ? 3 : 1); cc++)
    {
-      int width = !plane || f->c444 ? 4 : 2;
-      int height = plane ? f->cmbh / 4 : 4;
-      const uint8_t *nz = plane ? f->nzC[plane - 1] : f->nzL;
-      int row;
-      counts->plane[plane] = nz[((size_t)mby * height * f->mbw + mbx) * width];
-      memset(expected, counts->plane[plane], width);
-      for (row = 0; row < height; row++)
+      int q = qp, qq = qpp, iA, iB, a, be, tcr[5], tc[4];
+      int bd = cc ? RH264_BDC(f) : RH264_BDY(f);
+      int across, along, as_luma = !cc || f->c444;
+      if (!cc && !luma)
+         continue;
+      if (cc)
       {
-         size_t pos = ((size_t)(mby * height + row) * f->mbw + mbx) * width;
-         if (memcmp(nz + pos, expected, width)) return 0;
+         int coff = cc == 2 ? f->chroma_qp_offset2 : f->chroma_qp_offset;
+         q  = rh264_chroma_qp(qp,  coff, RH264_QPBDC(f));
+         qq = rh264_chroma_qp(qpp, coff, RH264_QPBDC(f));
+      }
+      q  = (q + qq + 1) >> 1;
+      iA = q + oA; if (iA < 0) iA = 0; else if (iA > 51) iA = 51;
+      iB = q + oB; if (iB < 0) iB = 0; else if (iB > 51) iB = 51;
+      a  = rh264_alpha[iA] << (bd - 8);
+      be = rh264_beta[iB] << (bd - 8);
+      if (!a || !be)
+         continue;
+      rh264_tc_row(bd, iA, tcr);
+      for (seg = 0; seg < 4; seg++)
+         tc[seg] = tcr[bS[seg]];
+      across = vert ? 1 : cc ? cs : ys;
+      along  = vert ? (cc ? cs : ys) : 1;
+      if (!as_luma && cn >= 2)
+      {
+         rh264_filter_chroma_edge_seg(f, at[cc], across, along, cn * 4, bS,
+               tc, a, be);
+         continue;
+      }
+      for (seg = 0; seg < 4; seg++)
+      {
+         int n = as_luma ? ln : cn;
+         uint8_t *e = at[cc] + RH264_OFF(f, (size_t)seg * n * along);
+         if (!bS[seg])
+            continue;
+         if (!as_luma)
+            rh264_filter_chroma_edge_n(f, e, across, along, n, bS[seg], a, be,
+                  tc[seg]);
+         else if (!cc && ln == 4 && seg < 3 && bS[seg + 1]
+               && (bS[seg] == 4) == (bS[seg + 1] == 4))
+         {
+            rh264_filter_luma_edge_pair(f, e, across, along, bS[seg], tc[seg],
+                  bS[seg + 1], tc[seg + 1], a, be);
+            seg++;
+         }
+         else
+            rh264_filter_luma_edge_n(f, bd, e, across, along, n, bS[seg], a,
+                  be, tc[seg]);
       }
    }
-   return 1;
 }
 
-/* During unfiltered MBAFF intra decode the slice-index map is unused
- * until picture completion. Its two bytes per pair hold three 5-bit
- * TotalCoeff values (0..16) for projection into another pair layout. */
-static int rh264_restore_pair_context(rh264_frame *f, int x, int pair_y,
-      int field, int first_addr, int run_start)
+/* An outer edge, whose far macroblock may be in transform-bypass mode
+ * and then keeps its samples (see rh264_tb_deblock_save). */
+static void rh264_pair_outer(const rh264_frame *f, int vert,
+      uint8_t *const at[3], int ys, int cs, const int *bS, int ln, int cn,
+      int qp, int pmb, int oA, int oB)
 {
-   int addr, parity;
-   unsigned packed;
-   rh264_intra_counts counts;
-   if (x < 0 || x >= f->mbw || pair_y < 0) return 1;
-   addr = 2 * (pair_y * f->mbw + x);
-   if (addr < first_addr || addr >= run_start) return 1;
-   packed = f->mbslice[addr] | ((unsigned)f->mbslice[addr + 1] << 8);
-   if (packed == 0xffff) return 0; /* requires individual block contexts */
-   counts.plane[0] = packed & 31;
-   counts.plane[1] = (packed >> 5) & 31;
-   counts.plane[2] = (packed >> 10) & 31;
-   for (parity = 0; parity < 2; parity++)
+   rh264_tb_save *t = f->scr_tbsave;
+   uint8_t *to[3], *from[3];
+   int cc, keep = f->tb && !f->mbqp[pmb];
+   to[0] = t->ly; to[1] = t->lu; to[2] = t->lv;
+   if (keep)
+      for (cc = 0; cc < (f->mono ? 1 : 3); cc++)
+      {
+         int st = cc ? cs : ys;
+         int n  = 4 * (cc && !f->c444 ? cn : ln);
+         from[cc] = at[cc] - RH264_OFF(f, 3 * (size_t)(vert ? 1 : st));
+         rh264_tb_copy(f, to[cc], vert ? 3 : n, from[cc], st, vert ? 3 : n,
+               vert ? n : 3);
+      }
+   rh264_pair_filter(f, vert, at, ys, cs, bS, ln, cn, qp, rh264_mbqp(f, pmb),
+         oA, oB, 1, 1);
+   if (keep)
+      for (cc = 0; cc < (f->mono ? 1 : 3); cc++)
+      {
+         int n = 4 * (cc && !f->c444 ? cn : ln);
+         rh264_tb_copy(f, from[cc], cc ? cs : ys, to[cc], vert ? 3 : n,
+               vert ? 3 : n, vert ? n : 3);
+      }
+}
+
+/* The strengths of an edge between macroblocks, or blocks of one, that
+ * are coded alike: p and q are the cells on its two sides, 'step' apart
+ * along it, and nzp and nzq have a bit for each. */
+static void rh264_pair_bs(const rh264_mv *p, const rh264_mv *q, size_t step,
+      unsigned nzp, unsigned nzq, int mbedge, int fieldhoriz, int field,
+      int *bS)
+{
+   int seg;
+   for (seg = 0; seg < 4; seg++, p += step, q += step)
+      bS[seg] = rh264_inter_bs(mbedge, p->intra, q->intra, (nzp >> seg) & 1,
+            (nzq >> seg) & 1, p, q, fieldhoriz, field ? 2 : 4);
+}
+
+/* A column of a macroblock's sixteen coefficient flags as four bits */
+#define RH264_NZ_COL(m, c) ((((m) >> (c)) & 1) | (((m) >> ((c) + 3)) & 2) \
+      | (((m) >> ((c) + 6)) & 4) | (((m) >> ((c) + 9)) & 8))
+
+/* Deblock a whole picture of macroblock pairs (8.7), in address order.
+ * mvg is the picture's motion, NULL when it is all intra.  The edges
+ * inside a macroblock, and those between two coded alike, filter as in
+ * a frame or a field; the rest are mixed edges:
+ * - a left edge takes its strengths and the far quantiser line by line,
+ *   from whichever macroblock of the other pair holds the line;
+ * - a frame macroblock under a field pair filters its top edge once
+ *   per field, each against the lines of its own parity;
+ * - a field macroblock's top edge meets the frame pair above in the
+ *   lines of its parity, all in that pair's lower macroblock. */
+static void rh264_deblock_pairs(rh264_frame *f, const signed char *sidc,
+      const signed char *soA, const signed char *soB, const rh264_mv *mvg)
+{
+   const uint8_t *flds = f->scr_mbaff->fld;
+   const int mbw   = f->mbw;
+   const size_t gw = (size_t)mbw * 4;
+   const int cw    = f->c444 ? 16 : 8;
+   const int vcn   = f->cmbh / 4;       /* chroma lines to four of luma */
+   const int hcn   = cw / 4;
+   int mba;
+   for (mba = 0; mba < mbw * f->mbh; mba++)
    {
-      int y = field ? pair_y + parity * (f->mbh / 2) : 2 * pair_y + parity;
-      rh264_uniform_intra_context(f, x, y, &counts);
+      const int mbx = (mba >> 1) % mbw, pr = (mba >> 1) / mbw, bot = mba & 1;
+      const int row = 2 * pr + bot, mbi = row * mbw + mbx;
+      const uint8_t *fld = flds + (mba >> 1);
+      const int field = *fld;
+      const int sl = f->mbslice[mbi], oA = soA[sl], oB = soB[sl];
+      const int ys = f->ysb << field, cs = f->csb << field;
+      const int t8 = f->mbt8[mbi];
+      const int qp = rh264_mbqp(f, mbi);
+      const rh264_mv *q = mvg ? mvg + (size_t)row * 4 * gw + mbx * 4 : NULL;
+      const int intra = !q || q->intra;
+      rh264_tb_save *t = f->scr_tbsave;
+      const int keep = f->tb && !f->mbqp[mbi];
+      uint8_t *o[3], *e[3];
+      unsigned curm;
+      int edge, nedge = 4, g, i, bS[4];
+      if (sidc[sl] == 1)
+         continue;   /* filter disabled for this slice */
+      {
+         size_t yl = (size_t)pr * 32 + (field ? bot : bot * 16);
+         size_t cl = (size_t)pr * 2 * f->cmbh + (field ? bot : bot * f->cmbh);
+         o[0] = f->Yb + RH264_OFF(f, yl * f->ysb + mbx * 16);
+         o[1] = f->Ub + RH264_OFF(f, cl * f->csb + mbx * cw);
+         o[2] = f->Vb + RH264_OFF(f, cl * f->csb + mbx * cw);
+      }
+      if (keep)
+      {
+         rh264_tb_copy(f, t->y, 16, o[0], ys, 16, 16);
+         if (!f->mono)
+         {
+            rh264_tb_copy(f, t->u, cw, o[1], cs, cw, f->cmbh);
+            rh264_tb_copy(f, t->v, cw, o[2], cs, cw, f->cmbh);
+         }
+      }
+      curm = rh264_mb_nzmask(f, (int)gw, mbx, row);
+      /* see rh264_deblock_pslice: one motion and no coefficients leave
+       * nothing to filter inside */
+      if (!intra && !curm)
+      {
+         int r, k, same = 1;
+         for (r = 0; same && r < 4; r++)
+            for (k = 0; same && k < 4; k++)
+               same = rh264_mv_same_pic(q, &q[r * gw + k]);
+         if (same)
+            nedge = 1;
+      }
+
+      /* ---- the left edge ---- */
+      if (mbx > 0 && (sidc[sl] != 2 || f->mbslice[mbi - 1] == sl))
+      {
+         if (fld[-1] == field)
+         {
+            if (!q) bS[0] = bS[1] = bS[2] = bS[3] = 4;
+            else
+               rh264_pair_bs(q - 1, q, gw,
+                     RH264_NZ_COL(rh264_mb_nzmask(f, (int)gw, mbx - 1, row), 3),
+                     RH264_NZ_COL(curm, 0), 1, 0, field, bS);
+            rh264_pair_outer(f, 1, o, ys, cs, bS, 4, vcn, qp, mbi - 1, oA, oB);
+         }
+         else
+            /* the lines the left pair's macroblock g holds, two to a
+             * strength: every other one of a frame macroblock, or one
+             * half of a field's */
+            for (g = 0; g < 2; g++)
+            {
+               const int prow  = 2 * pr + g;
+               const int pi    = !mvg || mvg[(size_t)prow * 4 * gw + mbx * 4 - 1].intra;
+               const unsigned nzp = RH264_NZ_COL(
+                     rh264_mb_nzmask(f, (int)gw, mbx - 1, prow), 3);
+               const unsigned nzq = RH264_NZ_COL(curm, 0);
+               for (i = 0; i < 4; i++)
+               {
+                  int rp = field ? i : bot * 2 + (i >> 1);
+                  int rq = field ? g * 2 + (i >> 1) : i;
+                  bS[i] = intra || pi ? 4
+                        : 1 + (int)(((nzp >> rp) | (nzq >> rq)) & 1);
+               }
+               e[0] = o[0] + RH264_OFF(f, field ? (size_t)g * 8 * ys
+                                                : (size_t)g * f->ysb);
+               for (i = 1; i < 3; i++)
+                  e[i] = o[i] + RH264_OFF(f, field
+                        ? (size_t)g * (f->cmbh / 2) * cs : (size_t)g * f->csb);
+               rh264_pair_outer(f, 1, e, field ? ys : 2 * f->ysb,
+                     field ? cs : 2 * f->csb, bS, 2, f->cmbh / 8, qp,
+                     prow * mbw + mbx - 1, oA, oB);
+            }
+      }
+      /* ---- the vertical edges inside ---- */
+      for (edge = 1; edge < nedge; edge++)
+      {
+         if (t8 && (edge & 1)) continue;
+         if (!q) bS[0] = bS[1] = bS[2] = bS[3] = 3;
+         else
+            rh264_pair_bs(q + edge - 1, q + edge, gw,
+                  RH264_NZ_COL(curm, edge - 1), RH264_NZ_COL(curm, edge),
+                  0, 0, field, bS);
+         e[0] = o[0] + RH264_OFF(f, edge * 4);
+         for (i = 1; i < 3; i++)
+            e[i] = o[i] + RH264_OFF(f, edge * (f->c444 ? 4 : 2));
+         rh264_pair_filter(f, 1, e, ys, cs, bS, 4, vcn, qp, qp, oA, oB, 1,
+               f->c444 || !(edge & 1));
+      }
+
+      /* ---- the top edge ---- */
+      if (bot && !field)
+      {
+         if (!q) bS[0] = bS[1] = bS[2] = bS[3] = 4;
+         else
+            rh264_pair_bs(q - gw, q, 1, rh264_mb_nzmask(f, (int)gw, mbx, row - 1) >> 12,
+                  curm, 1, 0, 0, bS);
+         rh264_pair_outer(f, 0, o, ys, cs, bS, 4, hcn, qp, mbi - mbw, oA, oB);
+      }
+      else if (pr > 0 && (sidc[sl] != 2
+               || f->mbslice[(2 * pr - 1) * mbw + mbx] == sl))
+      {
+         const int ufield = fld[-mbw];
+         const int mixed  = ufield != field;
+         const int twice  = mixed && !field;
+         for (g = 0; g <= twice; g++)
+         {
+            const int prow = 2 * (pr - 1) + (twice ? g : ufield ? bot : 1);
+            const unsigned nzp = rh264_mb_nzmask(f, (int)gw, mbx, prow) >> 12;
+            const rh264_mv *p = mvg
+               ? mvg + ((size_t)prow * 4 + 3) * gw + mbx * 4 : NULL;
+            if (!mixed)
+            {
+               if (!q) bS[0] = bS[1] = bS[2] = bS[3] = field ? 3 : 4;
+               else
+                  rh264_pair_bs(p, q, 1, nzp, curm, 1, field, field, bS);
+            }
+            else
+               for (i = 0; i < 4; i++)
+                  bS[i] = intra || p->intra ? 3
+                        : 1 + (int)(((nzp | curm) >> i) & 1);
+            for (i = 0; i < 3; i++)
+               e[i] = o[i] + RH264_OFF(f, (size_t)g * (i ? f->csb : f->ysb));
+            rh264_pair_outer(f, 0, e, ys << twice, cs << twice, bS, 4, hcn,
+                  qp, prow * mbw + mbx, oA, oB);
+         }
+      }
+      /* ---- the horizontal edges inside ---- */
+      for (edge = 1; edge < nedge; edge++)
+      {
+         /* the 8x8 transform removes the luma edges inside each block,
+          * not the chroma ones, which 4:2:2 has at every luma edge */
+         const int tall   = f->cmbh == 16 && !f->c444;
+         const int luma   = !(t8 && (edge & 1));
+         const int chroma = f->c444 ? luma : tall || !(edge & 1);
+         if (!luma && !chroma) continue;
+         if (!q) bS[0] = bS[1] = bS[2] = bS[3] = 3;
+         else
+            rh264_pair_bs(q + (edge - 1) * gw, q + edge * gw, 1,
+                  curm >> (edge * 4 - 4), curm >> (edge * 4), 0, field, field,
+                  bS);
+         e[0] = o[0] + RH264_OFF(f, (size_t)edge * 4 * ys);
+         for (i = 1; i < 3; i++)
+            e[i] = o[i] + RH264_OFF(f, (size_t)edge * (f->cmbh == 16 ? 4 : 2) * cs);
+         rh264_pair_filter(f, 0, e, ys, cs, bS, 4, hcn, qp, qp, oA, oB, luma,
+               chroma);
+      }
+      if (keep)
+      {
+         rh264_tb_copy(f, o[0], ys, t->y, 16, 16, 16);
+         if (!f->mono)
+         {
+            rh264_tb_copy(f, o[1], cs, t->u, cw, cw, f->cmbh);
+            rh264_tb_copy(f, o[2], cs, t->v, cw, cw, f->cmbh);
+         }
+      }
    }
-   return 1;
 }
 
 static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
-      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *f,int *end_mb, int *pair_modes,
-      rh264_frame *field_view){
-   int mbaddr=sh->first_mb_in_slice, total=f->mbw*f->mbh;
-   int field_pair = 0, saw_field_pair = 0, saw_frame_pair = 0;
-   rh264_intra_counts top_counts = {{0, 0, 0}};
-   int top_uniform = 0, pcm_only = 0;
-   int run_start = mbaddr;
+      const rh264_pps *pps,rh264_slice_hdr *sh,rh264_frame *pf,int *end_mb){
+   rh264_frame *f=pf;
+   int mbaddr=sh->first_mb_in_slice, total=pf->mbw*pf->mbh;
+   int field=0;
 
    f->qp=sh->slice_qp;
    f->chroma_qp_offset=pps->chroma_qp_index_offset;
@@ -5040,130 +5875,37 @@ static int rh264_decode_islice(rh264_bits *b,const rh264_sps *sps,
       rh264_clear_chroma_counts(f, f->mbh);
       memset(f->i4mode, 0xff, (size_t)gw2 * f->mbh * 4);
    }
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 0)))
+      return -1;
    while(mbaddr<total){
       int mbx, mby;
       int mb_type;
-      rh264_mb_pos(mbaddr, f->mbw, f->mbaff, &mbx, &mby);
+      rh264_mb_pos(mbaddr, pf->mbw, pf->mbaff, &mbx, &mby);
       if(!rh264_more_rbsp(b)) break;   /* end of this slice's data */
-      if (f->mbaff && !(mbaddr & 1))
+      if (pf->mbaff)
       {
-         int previous = field_pair;
-         field_pair = rh264_u1(b);
-         if (mbaddr != sh->first_mb_in_slice && field_pair != previous)
-         {
-            if (sh->disable_deblocking_filter_idc != 1)
-               return -1;
-            run_start = mbaddr;
-         }
-         if (run_start > sh->first_mb_in_slice)
-         {
-            /* Only external prediction neighbours from older runs need
-             * remapping. Pairs in this run already use the current grid. */
-            int py = mby / 2;
-            int x;
-            pcm_only = !rh264_restore_pair_context(f, mbx - 1, py, field_pair,
-                  sh->first_mb_in_slice, run_start);
-            for (x = mbx - 1; x <= mbx + 1; x++)
-               pcm_only |= !rh264_restore_pair_context(f, x, py - 1, field_pair,
-                     sh->first_mb_in_slice, run_start);
-         }
-         if (field_pair && !saw_field_pair)
-         {
-            *field_view = *f;
-            field_view->mbaff = 0;
-         }
-         saw_field_pair |= field_pair;
-         saw_frame_pair |= !field_pair;
-      }
-      mb_type=rh264_ue(b);
-      if (pcm_only && mb_type != 25)
-         return -1;
-      if (field_pair)
-      {
-         /* Each parity has its own raster-ordered prediction neighbours.
-          * Split the existing context grids between the two views while
-          * leaving reconstructed samples interleaved in the frame. */
-         int parity = mbaddr & 1;
-         size_t offset = (size_t)parity * (total / 2);
-         int chroma_blocks = f->c444 ? 16 : 2 * (f->cmbh / 4);
-         rh264_frame_set_field(field_view, 1 + parity);
-         field_view->i4mode = f->i4mode + offset * 16;
-         field_view->nzL = f->nzL + offset * 16;
-         field_view->nzC[0] = f->nzC[0] + offset * chroma_blocks;
-         field_view->nzC[1] = f->nzC[1] + offset * chroma_blocks;
-         field_view->mbt8 = f->mbt8 + offset;
-         field_view->qp = f->qp;
-         if (rh264_decode_intra_mb_cavlc(b, field_view, mbx, mby / 2,
-                  mb_type, pps->transform_8x8_mode, sh->first_mb_in_slice / 2) < 0)
-            return -1;
-         f->qp = field_view->qp;
-         field_view->mbqp = f->mbqp + offset;
-         field_view->mbqp[(mby / 2) * f->mbw + mbx] =
-               (uint8_t)(mb_type == 25 ? f->qpbd : RH264_QPP(f));
-      }
-      else
-      {
-         if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, mb_type,
-                  pps->transform_8x8_mode, sh->first_mb_in_slice) < 0)
-            return -1;
-         if (f->mbqp) f->mbqp[mby*f->mbw+mbx] = (uint8_t)(
-               f->mbaff && mb_type == 25 ? f->qpbd : RH264_QPP(f));
-      }
-      if (f->mbaff && sh->disable_deblocking_filter_idc == 1)
-      {
-         const rh264_frame *view = field_pair ? field_view : f;
-         rh264_intra_counts counts;
-         int uniform = 1;
-         if (mb_type == 25)
-            counts = rh264_pcm_counts;
-         else
-            uniform = rh264_intra16_ac_counts(view, mbx,
-                  field_pair ? mby / 2 : mby, mb_type, &counts);
+         /* one mb_field_decoding_flag ahead of each pair */
          if (!(mbaddr & 1))
          {
-            top_counts = counts;
-            top_uniform = uniform;
+            field = rh264_u1(b);
+            pf->scr_mbaff->fld[mbaddr >> 1] = (uint8_t)field;
          }
-         else
-         {
-            unsigned packed = 0xffff;
-            if (top_uniform && uniform &&
-                  !memcmp(counts.plane, top_counts.plane, sizeof(counts.plane)))
-               packed = counts.plane[0] | (counts.plane[1] << 5) |
-                     (counts.plane[2] << 10);
-            f->mbslice[mbaddr - 1] = (uint8_t)packed;
-            f->mbslice[mbaddr] = (uint8_t)(packed >> 8);
-         }
+         mby = rh264_pair_load(pf, NULL, mbx, mby >> 1, mbaddr & 1, field,
+               sh->first_mb_in_slice);
       }
-      if (f->row_done && mbx == f->mbw - 1)
-         f->row_done(f->row_user, mby);
+      mb_type=rh264_ue(b);
+      if (rh264_decode_intra_mb_cavlc(b, f, mbx, mby, mb_type,
+               pps->transform_8x8_mode, sh->first_mb_in_slice) < 0)
+         return -1;
+      /* the filter takes an I_PCM macroblock's quantiser as 0 (8.7.2.2) */
+      f->mbqp[mby*f->mbw+mbx] = (uint8_t)(mb_type == 25 ? f->qpbd : RH264_QPP(f));
+      if (pf->mbaff)
+         rh264_pair_store(pf, NULL, NULL, 0, 0);
+      if (pf->row_done && mbx == f->mbw - 1)
+         pf->row_done(pf->row_user, mby);
       mbaddr++;
    }
-   if (f->mbaff && (mbaddr & 1)) return -1;
-   if (f->mbaff && sh->disable_deblocking_filter_idc == 2)
-   {
-      signed char idc = 2, alpha = (signed char)sh->slice_alpha_c0_offset;
-      signed char beta = (signed char)sh->slice_beta_offset;
-      /* Later slices have no prediction dependency on these samples.
-       * Filter now, before another pair mode reuses the metadata grids. */
-      if (saw_field_pair)
-      {
-         int parity;
-         for (parity = 0; parity < 2; parity++)
-         {
-            size_t offset = (size_t)parity * (total / 2);
-            rh264_frame_set_field(field_view, parity + 1);
-            field_view->mbqp = f->mbqp + offset;
-            field_view->mbt8 = f->mbt8 + offset;
-            rh264_deblock(field_view, &idc, &alpha, &beta,
-                  sh->first_mb_in_slice / 2, mbaddr / 2, 1);
-         }
-      }
-      else
-         rh264_deblock(f, &idc, &alpha, &beta, sh->first_mb_in_slice, mbaddr, 1);
-   }
-   if (saw_field_pair) *pair_modes |= RH264_FIELD_PAIRS;
-   if (saw_frame_pair) *pair_modes |= RH264_FRAME_PAIRS;
+   if (pf->mbaff && (mbaddr & 1)) return -1;
    if(end_mb) *end_mb=mbaddr;
    return 0;
 }
@@ -5271,7 +6013,6 @@ typedef struct rh264_pic_ctx
    int       pic_kind;          /* 1 IDR-I, 2 recovery-I, 3 P, 4 B    */
    int       pic_ref;           /* nal_ref_idc of the picture         */
    int       pic_end;           /* first undecoded MB address         */
-   int       pair_modes; /* MBAFF coding modes present in the picture */
    int       pic_nslices;
    int       pic_first[RH264_MAX_SLICES];  /* first_mb per slice      */
    signed char pic_idc[RH264_MAX_SLICES];  /* deblock idc per slice   */
@@ -5298,7 +6039,6 @@ typedef struct rh264_pic_ctx
       signed char picid[34];
       const rh264_frame *l0[34];   /* a P slice's list, once built */
       rh264_cabac cb;
-      rh264_frame field_view; /* CAVLC MBAFF view owned by this picture. */
    } sscr;
    /* The queued slices of this picture, in order, and how the run of
     * them ended: 0 while they are still fine, the decoder's -1 once one
@@ -5911,8 +6651,9 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    size_t ylen, clen, o_ub, o_vb, plane_len;
    size_t grid, mbs, mvlen, o_nzl, o_nzc0, o_nzc1, o_mbqp, o_mbt8,
           o_mbslice, o_mvg, o_mvg2, meta_len;
-   size_t rowlen, amlen, o_row, o_toprow, o_skiprow, o_topskip,
-          o_typerow, o_toptype, o_am0, o_am1, o_bipred, o_mc, o_tbsave;
+   int pairs = with_scratch && sps->mb_adaptive_frame_field_flag;
+   size_t rowlen, amlen, o_row, o_mbaff, o_fld, o_mb, o_vnzc, o_skiprow,
+          o_vnz, o_typerow, o_vi4, o_am0, o_am1, o_bipred, o_mc, o_tbsave;
    rh264_frame_free(f);
    f->w = sps->frame_width;  f->h = sps->frame_height;
    f->cropx = sps->crop_x;   f->cropy = sps->crop_y;
@@ -5958,12 +6699,15 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    o_row     = RH264_ARENA_NEXT(o_mvg2,    mvlen);
    rowlen    = with_scratch ? ((size_t)mbw + 2) * sizeof(struct rh264_cbf_s) : 0;
    amlen     = with_scratch ? grid * 2 * sizeof(int16_t) : 0;
-   o_toprow  = RH264_ARENA_NEXT(o_row,     rowlen);
-   o_skiprow = RH264_ARENA_NEXT(o_toprow,  rowlen);
-   o_topskip = RH264_ARENA_NEXT(o_skiprow, with_scratch ? (size_t)mbw + 2 : 0);
-   o_typerow = RH264_ARENA_NEXT(o_topskip, with_scratch ? (size_t)mbw + 2 : 0);
-   o_toptype = RH264_ARENA_NEXT(o_typerow, with_scratch ? (size_t)mbw + 2 : 0);
-   o_am0     = RH264_ARENA_NEXT(o_toptype, with_scratch ? (size_t)mbw + 2 : 0);
+   o_skiprow = RH264_ARENA_NEXT(o_row,     rowlen);
+   o_typerow = RH264_ARENA_NEXT(o_skiprow, with_scratch ? (size_t)mbw + 2 : 0);
+   o_mbaff   = RH264_ARENA_NEXT(o_typerow, with_scratch ? (size_t)mbw + 2 : 0);
+   o_fld     = RH264_ARENA_NEXT(o_mbaff,   pairs ? sizeof(rh264_mbaff) : 0);
+   o_mb      = RH264_ARENA_NEXT(o_fld,     pairs ? mbs / 2 : 0);
+   o_vnz     = RH264_ARENA_NEXT(o_mb,      pairs ? 2 * (size_t)mbw * sizeof(rh264_pair_mb) : 0);
+   o_vi4     = RH264_ARENA_NEXT(o_vnz,     pairs ? grid : 0);
+   o_vnzc    = RH264_ARENA_NEXT(o_vi4,     pairs ? grid : 0);
+   o_am0     = RH264_ARENA_NEXT(o_vnzc,    pairs ? 2 * grid : 0);
    o_am1     = RH264_ARENA_NEXT(o_am0,     amlen);
    o_bipred  = RH264_ARENA_NEXT(o_am1,     amlen);
    o_mc      = RH264_ARENA_NEXT(o_bipred,  with_scratch ? (size_t)6 * 256 * 2 : 0);
@@ -6001,11 +6745,19 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    if (with_scratch)
    {
       f->scr_row     = (struct rh264_cbf_s*)(f->meta + o_row);
-      f->scr_toprow  = (struct rh264_cbf_s*)(f->meta + o_toprow);
       f->scr_skiprow = f->meta + o_skiprow;
-      f->scr_topskip = f->meta + o_topskip;
       f->scr_typerow = f->meta + o_typerow;
-      f->scr_toptype = f->meta + o_toptype;
+      if (pairs)
+      {
+         rh264_mbaff *m = (rh264_mbaff*)(f->meta + o_mbaff);
+         m->fld         = f->meta + o_fld;
+         m->mb          = (rh264_pair_mb*)(f->meta + o_mb);
+         m->nzC[0]      = f->meta + o_vnzc;
+         m->nzC[1]      = f->meta + o_vnzc + grid;
+         f->scr_mbaff   = m;
+         f->scr_view_nz = f->meta + o_vnz;
+         f->scr_view_i4 = f->meta + o_vi4;
+      }
       f->scr_am0     = (int16_t*)(f->meta + o_am0);
       f->scr_am1     = (int16_t*)(f->meta + o_am1);
       f->scr_bipred  = f->meta + o_bipred;
@@ -6069,7 +6821,8 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
 {
    if (c->f.Yb && rh264_frame_matches_sps(&c->f, &v->sps)
               && c->alloc_w == v->sps.frame_width
-              && c->alloc_h == v->sps.frame_height)
+              && c->alloc_h == v->sps.frame_height
+              && (c->f.scr_mbaff || !v->sps.mb_adaptive_frame_field_flag))
    {
       if (c->pic_mvg && rh264_mvg_refs(c->pic_mvg) > 1)
       {
@@ -6729,6 +7482,8 @@ static int rh264_cbf8_ctx(int b8, int cbp_luma, int cur_t8,
       a = ((cbp_luma >> (b8 - 1)) & 1) && cur_t8 ? cblk[(by8*2)*4 + 0] : 0;
    else if (!have_left || !L->avail)
       a = intra ? 1 : 0;
+   else if (L->mix)
+      a = lblk[(by8*2)*4 + 2];   /* worked out per half already */
    else if (L->pcm)
       a = 1;
    else
@@ -7038,7 +7793,7 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
    {
       int32_t dc[16], tmp[16], tbres[256];
       int bi;
-      rh264_intra16x16(f, RH264_BDC(f), P, stride, i16mode, pu, pl);
+      rh264_intra16x16(f, RH264_BDC(f), P, stride, i16mode, pu, pl == 3);
       {
          int a = have_left ? (L->avail ? ldc : 1) : 1;
          int b = have_up   ? (U->avail ? udc : 1) : 1;
@@ -7110,8 +7865,8 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
          uint8_t *d = P + RH264_OFF(f, (by8*8)*stride + bx8*8);
          /* the luma pass resolved the predicted modes into the grid */
          int mode = f->i4mode[(gy0+by8*2)*gw + gx0+bx8*2];
-         int hu = by8 || pu, hl = bx8 || pl;
-         int hul = (bx8 && by8) ? 1 : (bx8 ? pu : (by8 ? pl : pul));
+         int hu = by8 || pu, hl = bx8 || ((pl >> by8) & 1);
+         int hul = (bx8 && by8) ? 1 : (bx8 ? pu : (by8 ? pl & 1 : pul));
          int hur = (b8 == 0) ? pu : (b8 == 1) ? pur : (b8 == 2) ? 1 : 0;
          int coded, cy2, cx2;
          rh264_intra8x8(f, RH264_BDC(f), d, stride, mode, hu, hl, hul, hur);
@@ -7154,7 +7909,7 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
          bx = rh264_blk_x[bi]; by = rh264_blk_y[bi]; raster = by*4 + bx;
          mode = f->i4mode[(gy0+by)*gw + gx0+bx];   /* resolved by luma */
          d  = P + RH264_OFF(f, (by*4)*stride + bx*4);
-         hu = (by > 0) || pu; hl = (bx > 0) || pl;
+         hu = (by > 0) || pu; hl = (bx > 0) || RH264_LEFT_AT(pl, by);
          switch (bi)
          {
             case 2: case 6: case 8: case 9: case 10: case 12: case 14:
@@ -7168,7 +7923,7 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
             default:
                hur = 0; break;
          }
-         hulb = (bx && by) ? 1 : (bx ? hu : (by ? hl : pul));
+         hulb = (bx && by) ? 1 : (bx ? hu : (by ? RH264_LEFT_AT(pl, by - 1) : pul));
          rh264_intra4x4(f, RH264_BDC(f), d, stride, mode, hu, hl, hur, hulb);
          for (k = 0; k < 16; k++) coef[k] = 0;
          if (cbp_luma & (1 << (((by>>1)*2) + (bx>>1))))
@@ -7203,23 +7958,9 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
       int *prevQpDeltaNZ, rh264_cbf *cur, rh264_cbf *L, rh264_cbf *U,
       const int *mbt, int forced, int slice_first)
 {
-   /* neighbouring macroblocks only exist within the current slice (6.4.8) */
-   int mbaddr=rh264_mb_addr(mbx,mby,f->mbw,f->mbaff);
-   /* A neighbour is available when it belongs to this slice and has
-    * already been decoded (6.4.8).  In raster order the second follows
-    * from the first, but pair scanning breaks that: the up-right
-    * neighbour of a pair's BOTTOM macroblock is the TOP macroblock of
-    * the next pair, which comes later. */
-   int nb_up = rh264_mb_addr(mbx,mby-1,f->mbw,f->mbaff);
-   int nb_lf = rh264_mb_addr(mbx-1,mby,f->mbw,f->mbaff);
-   int nb_ur = rh264_mb_addr(mbx+1,mby-1,f->mbw,f->mbaff);
-   int nb_ul = rh264_mb_addr(mbx-1,mby-1,f->mbw,f->mbaff);
-   int have_up=(mby>0) && nb_up >= slice_first && nb_up < mbaddr;
-   int have_left=(mbx>0) && nb_lf >= slice_first && nb_lf < mbaddr;
-   int have_ur=(mby>0) && (mbx+1<f->mbw)
-      && nb_ur >= slice_first && nb_ur < mbaddr;
-   int have_ul=(mby>0) && (mbx>0)
-      && nb_ul >= slice_first && nb_ul < mbaddr;
+   int nb=rh264_mb_neighbours(f,mbx,mby,slice_first);
+   int have_up=(nb&RH264_NB_UP)!=0, have_left=(nb&RH264_NB_LEFT)!=0;
+   int have_ur=(nb&RH264_NB_UR)!=0, have_ul=(nb&RH264_NB_UL)!=0;
    int gw=f->mbw*4, cgw=f->mbw*2, gx0=mbx*4, gy0=mby*4;
    int is_i16, i16mode=0, cbp_luma=0, cbp_chroma=0, chroma_mode=0, ctxInc, i;
    int t8 = 0;
@@ -7232,13 +7973,14 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
     * forbids predicting from inter samples (constrained_intra_pred,
     * 8.3.1.2), an inter-coded neighbour - 0xff in the mode grid - is
     * not available to predict from, while its coded_block_flags and
-    * mb_type still shape the contexts (9.3.3.1.1). */
-   int pu = have_up, pl = have_left, pur = have_ur, pul = have_ul;
+    * mb_type still shape the contexts (9.3.3.1.1).  The left column's
+    * is a mask over its two halves. */
+   int pu = have_up, pl = (nb>>4)&3, pur = have_ur, pul = have_ul;
    memset(cur,0,sizeof(*cur)); cur->avail=1;
    if (f->constrained_intra)
    {
       if (pu  && f->i4mode[(gy0-1)*gw+gx0]   == 0xff) pu  = 0;
-      if (pl  && f->i4mode[gy0*gw+gx0-1]     == 0xff) pl  = 0;
+      if (pl && !RH264_IS_VIEW(f) && f->i4mode[gy0*gw+gx0-1]     == 0xff) pl  = 0;
       if (pur && f->i4mode[(gy0-1)*gw+gx0+4] == 0xff) pur = 0;
       if (pul && f->i4mode[(gy0-1)*gw+gx0-1] == 0xff) pul = 0;
    }
@@ -7306,7 +8048,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
          for (r = 0; r < 4; r++) for (c2 = 0; c2 < 4; c2++)
          {
             f->nzL[(gy0+r)*gw + gx0+c2] = 16;
-            f->i4mode[(gy0+r)*gw + gx0+c2] = 0xff;
+            f->i4mode[(gy0+r)*gw + gx0+c2] = 2;
             if (f->c444)
             {
                f->nzC[0][(gy0+r)*gw + gx0+c2] = 16;
@@ -7320,6 +8062,8 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
             f->nzC[1][(mby*(f->cmbh/4)+r)*cgw + mbx*2+c2] = 16;
          }
          *prevQpDeltaNZ = 0;
+         /* the filter takes its quantiser as 0 (8.7.2.2) */
+         f->mbqp[mby*f->mbw+mbx] = (uint8_t)f->qpbd;
          return 0;
       }
       is_i16 = 1;
@@ -7438,7 +8182,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
       /* I_16x16 blocks contribute DC (mode 2) to neighbour intra4x4 MPM */
       { int yy,xx; for(yy=0;yy<4;yy++) for(xx=0;xx<4;xx++)
            f->i4mode[(gy0+yy)*gw+(gx0+xx)] = 2; }
-      rh264_intra16x16(f, RH264_BDY(f), Y,f->ystride,i16mode,pu,pl);
+      rh264_intra16x16(f, RH264_BDY(f), Y,f->ystride,i16mode,pu,pl==3);
       /* luma DC block (cat0) */
       { int inc, a, b, ndc;
         for(k=0;k<16;k++) dc[k]=0;
@@ -7504,17 +8248,18 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
          uint8_t *d = Y + RH264_OFF(f, (by8*8)*f->ystride + bx8*8);
          int cgx = gx0 + bx8*2, cgy = gy0 + by8*2;
          int predmode, mode = modes[b8];
-         int hu = by8 || pu, hl = bx8 || pl;
-         int hul = (bx8 && by8) ? 1 : (bx8 ? pu : (by8 ? pl : pul));
+         int hu = by8 || pu, hl = bx8 || ((pl >> by8) & 1);
+         int hul = (bx8 && by8) ? 1 : (bx8 ? pu : (by8 ? pl & 1 : pul));
          int hur = (b8 == 0) ? pu
                  : (b8 == 1) ? pur
                  : (b8 == 2) ? 1 : 0;
          int coded, cy2, cx2;
          { int mA, mB;
-           if (hl) mA = f->i4mode[cgy*gw + cgx - 1]; else mA = -1;
-           if (hu) mB = f->i4mode[(cgy-1)*gw + cgx]; else mB = -1;
-           if (mA == 0xff) mA = 2;
-           if (mB == 0xff) mB = 2;
+           if (bx8 || have_left) mA = f->i4mode[cgy*gw + cgx - 1]; else mA = -1;
+           if (by8 || have_up)   mB = f->i4mode[(cgy-1)*gw + cgx]; else mB = -1;
+           /* as for I_4x4 below */
+           if (mA == 0xff) mA = f->constrained_intra ? -1 : 2;
+           if (mB == 0xff) mB = f->constrained_intra ? -1 : 2;
            if (mA < 0 || mB < 0) predmode = 2;
            else predmode = (mA < mB ? mA : mB);
          }
@@ -7562,7 +8307,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
          int raster = by*4+bx;
          uint8_t *d=Y + RH264_OFF(f, (by*4)*f->ystride+bx*4);
          int predmode, mode=modes[bi];
-         int hu=(by>0)||pu, hl=(bx>0)||pl;
+         int hu=(by>0)||pu, hl=(bx>0)||RH264_LEFT_AT(pl,by);
          int hur; int32_t coef[16],r[16]; int nz=0;
          /* predicted mode = min(modeA,modeB) */
          { int mA,mB;
@@ -7598,7 +8343,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
             default: hur=0; break;
          }
          {
-            int hulb=(bx&&by)?1:(bx?hu:(by?hl:pul));
+            int hulb=(bx&&by)?1:(bx?hu:(by?RH264_LEFT_AT(pl,by-1):pul));
             rh264_intra4x4(f, RH264_BDY(f), d,f->ystride,mode,hu,hl,hur,hulb);
          }
          if (cbp_luma & (1<<(((by>>1)*2)+(bx>>1)))) {
@@ -7740,12 +8485,54 @@ static int rh264_cabac_decode_mb(rh264_cabac *cb, const rh264_sps *sps,
          prevQpDeltaNZ, cur, L, U, mbt_i, -1, slice_first);
 }
 
+/* A macroblock of a CABAC slice of pairs: read the flags that come
+ * ahead of its type (7.3.4) and load the view.  In P and B slices the
+ * pair's second skip flag comes along with a skipped first macroblock,
+ * since the way the pair is coded - which the first one's motion
+ * depends on - then follows it; for the contexts of the two, a pair
+ * that has not said how it is coded counts as its neighbours are.
+ * Returns mb_skip_flag. */
+static int rh264_cabac_pair(rh264_cabac *cb, rh264_frame *pf, rh264_mv *work,
+      int mba, int skip_ctx, int top_skip, int slice_first, int *mby)
+{
+   rh264_mbaff *m = pf->scr_mbaff;
+   int bot        = mba & 1, skip = 0;
+   int mbx        = (mba >> 1) % pf->mbw, pr = (mba >> 1) / pf->mbw;
+   uint8_t *fld   = &m->fld[mba >> 1];
+   if (!bot)
+   {
+      int coded = 1;
+      *fld = (uint8_t)rh264_pair_infer(pf, mbx, pr, slice_first);
+      if (skip_ctx)
+      {
+         skip = rh264_cabac_decode(cb, skip_ctx
+               + rh264_pair_skip_inc(pf, mbx, pr, 0, *fld, 0, slice_first));
+         if (skip)
+         {
+            m->skip1 = rh264_cabac_decode(cb, skip_ctx
+                  + rh264_pair_skip_inc(pf, mbx, pr, 1, *fld, 1, slice_first));
+            coded    = !m->skip1;
+         }
+      }
+      if (coded)
+         *fld = (uint8_t)rh264_cabac_decode(cb, 70
+               + rh264_pair_fld_inc(pf, mbx, pr, slice_first));
+   }
+   else if (skip_ctx)
+      skip = top_skip ? m->skip1 : rh264_cabac_decode(cb, skip_ctx
+            + rh264_pair_skip_inc(pf, mbx, pr, 1, *fld, 0, slice_first));
+   *mby      = rh264_pair_load(pf, work, mbx, pr, bot, *fld, slice_first);
+   cb->field = m->view.field;
+   return skip;
+}
+
 static int rh264_cabac_decode_islice(rh264_bits *b, const rh264_sps *sps,
-      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *f, int *end_mb,
+      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *pf, int *end_mb,
       rh264_cabac *cb)
 {
+   rh264_frame *f = pf;
    int slice_end;
-   rh264_cbf *row, *cur, *L, *U, dummy;
+   rh264_cbf *row, dummy, left;
    int mbw=f->mbw, mbh=f->mbh, mbx, mby, prevQpNZ=0, rc=0;
    size_t bytepos;
    /* cabac_alignment_one_bits: consume 1-bits until byte aligned */
@@ -7769,58 +8556,46 @@ static int rh264_cabac_decode_islice(rh264_bits *b, const rh264_sps *sps,
    memset(row, 0, ((size_t)mbw+2) * sizeof(rh264_cbf));
    memset(&dummy,0,sizeof(dummy));
 
+   memset(&left,0,sizeof(left));
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 0)))
+      return -1;
+
    slice_end = mbw * mbh;
    {
-      /* Address order, which is raster only when the picture is not
-       * scanned in macroblock pairs.  With pairs, a column's 'up'
-       * context for the top macroblock is the bottom macroblock of the
-       * pair above (row), and for the bottom macroblock it is the top
-       * one just decoded (toprow); each has its own 'left'. */
-      rh264_cbf *toprow = NULL;
-      rh264_cbf leftT, leftB;
-      int mba, bot;
-      if (f->mbaff)
-      {
-         toprow = f->scr_toprow;
-         memset(toprow, 0, ((size_t)mbw+2) * sizeof(rh264_cbf));
-      }
-      memset(&leftT,0,sizeof(leftT));
-      memset(&leftB,0,sizeof(leftB));
+      int mba;
       for (mba=sh->first_mb_in_slice; mba<mbw*mbh; mba++) {
-         rh264_cbf tmp;
-         int la;
-         rh264_mb_pos(mba, mbw, f->mbaff, &mbx, &mby);
-         bot = f->mbaff && (mba & 1);
-         if (mbx==0 && !bot)
-         { memset(&leftT,0,sizeof(leftT)); memset(&leftB,0,sizeof(leftB)); }
-         /* mb_field_decoding_flag: one per pair, ahead of its top
-          * macroblock.  Only frame pairs are handled, so the
-          * neighbouring pairs are always frame coded and the context
-          * increment is zero. */
-         if (f->mbaff && !bot && rh264_cabac_decode(cb, 70))
-         { return -1; }
-         la = rh264_mb_addr(mbx-1, mby, mbw, f->mbaff);
-         cur = &tmp;
-         L = (mbx>0 && la >= sh->first_mb_in_slice)
-             ? (bot ? &leftB : &leftT) : &dummy;
-         U = bot ? &toprow[mbx] : &row[mbx];
+         rh264_cbf tmp, *L, *U;
+         rh264_mb_pos(mba, mbw, pf->mbaff, &mbx, &mby);
+         if (pf->mbaff)
+         {
+            rh264_cabac_pair(cb, pf, NULL, mba, 0, 0, sh->first_mb_in_slice,
+                  &mby);
+            L = pf->scr_mbaff->lf ? pf->scr_mbaff->lcbf : &dummy;
+            U = pf->scr_mbaff->up ? &pf->scr_mbaff->up->cbf : &dummy;
+         }
+         else
+         {
+            L = (mbx>0 && mba-1 >= sh->first_mb_in_slice) ? &left : &dummy;
+            U = &row[mbx];
+         }
          rc = rh264_cabac_decode_mb(cb, sps, pps, f, mbx, mby,
-               &prevQpNZ, cur, L, U, sh->first_mb_in_slice);
+               &prevQpNZ, &tmp, L, U, sh->first_mb_in_slice);
          if (rc < 0) { return rc; }
-         if (bot)      { leftB = tmp; row[mbx] = tmp; }
-         else if (f->mbaff) { leftT = tmp; toprow[mbx] = tmp; }
-         else          { leftT = tmp; row[mbx] = tmp; }
-         if (f->row_done && mbx == f->mbw - 1)
-            f->row_done(f->row_user, mby);
+         if (pf->mbaff)
+            rh264_pair_store(pf, NULL, &tmp, 0, 0);
+         else
+         { left = tmp; row[mbx] = tmp; }
+         if (pf->row_done && mbx == mbw - 1)
+            pf->row_done(pf->row_user, mby);
          /* end_of_slice_flag, but NOT after the top macroblock of a
           * pair: with pair scanning more data always follows it
           * (7.3.4), and reading a flag there consumes a bit the
           * encoder never wrote. */
          if (mba==mbw*mbh-1) break;
-         if (!(f->mbaff && !bot) && rh264_cabac_terminate(cb))
+         if (!(pf->mbaff && !(mba&1)) && rh264_cabac_terminate(cb))
          { slice_end = mba+1; break; }
       }
-      }
+   }
    if (end_mb) *end_mb = slice_end;
    return 0;
 }
@@ -7929,7 +8704,7 @@ static int rh264_cabac_ref_idx(rh264_cabac *cb, const rh264_mv *mvg,
    while (rh264_cabac_decode(cb, RH264_CTX_REF_IDX + 5))
    {
       v++;
-      if (v >= RH264_MAX_REFS) break;
+      if (v >= 2 * RH264_MAX_REFS) break;
    }
    if (v >= nrefs) v = nrefs - 1;   /* never index past the list */
    return v;
@@ -8276,13 +9051,18 @@ static void rh264_cabac_p_residual(rh264_cabac *cb, rh264_frame *f,
 }
 
 static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
-      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *f,
-      const rh264_frame *const *l0, int nrefs, const signed char *picid,
-      const int *l0poc, rh264_mv *mvg, int *end_mb,
-      rh264_cabac *cb)
+      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *pf,
+      const rh264_frame *const *frame_l0, int frame_nrefs,
+      const signed char *frame_picid, const int *frame_l0poc,
+      rh264_mv *mvg, int *end_mb, rh264_cabac *cb)
 {
+   rh264_frame *f = pf;
+   const rh264_frame *const *l0 = frame_l0;
+   const signed char *picid = frame_picid;
+   const int *l0poc = frame_l0poc;
+   int nrefs = frame_nrefs;
    int slice_end;
-   rh264_cbf *row, dummy;
+   rh264_cbf *row, dummy, left;
    uint8_t *skiprow;
    int16_t *absmvd;
    int mbw = f->mbw, mbh = f->mbh, mbx, mby, prevQpNZ = 0;
@@ -8324,56 +9104,49 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
    memset(absmvd,  0, (size_t)gwmax*ghmax*2 * sizeof(int16_t));
    memset(&dummy, 0, sizeof(dummy));
 
+   memset(&left, 0, sizeof(left));
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 1)))
+      return -1;
+
    slice_end = mbw * mbh;
    {
-      /* address order, with the pair contexts the intra reader uses */
-      rh264_cbf leftT, leftB;
-      rh264_cbf *toprow = NULL;
-      uint8_t *topskip = NULL;
-      int leftskipT = 0, leftskipB = 0, mba, bot, prev_skipped = 0;
-      if (f->mbaff)
-      {
-         toprow  = f->scr_toprow;
-         topskip = f->scr_topskip;
-         memset(toprow,  0, ((size_t)mbw+2) * sizeof(rh264_cbf));
-         memset(topskip, 0, (size_t)mbw+2);
-      }
-      memset(&leftT, 0, sizeof(leftT));
-      memset(&leftB, 0, sizeof(leftB));
+      int leftskip = 0, mba, prev_skipped = 0;
       for (mba = sh->first_mb_in_slice; mba < mbw*mbh; mba++)
       {
-         int have_up, have_left, skip, inc, cx, cy, la, ua;
+         int have_up, have_left, skip, cx, cy;
          rh264_cbf tmp, *L, *U;
-         uint8_t *upskip; int leftskip;
-         rh264_mb_pos(mba, mbw, f->mbaff, &mbx, &mby);
-         bot = f->mbaff && (mba & 1);
-         if (mbx == 0 && !bot)
-         {
-            memset(&leftT, 0, sizeof(leftT));
-            memset(&leftB, 0, sizeof(leftB));
-            leftskipT = 0; leftskipB = 0;
-         }
-         la = rh264_mb_addr(mbx-1, mby, mbw, f->mbaff);
-         ua = rh264_mb_addr(mbx, mby-1, mbw, f->mbaff);
-         /* neighbours only exist within the current slice (6.4.8) and
-          * must already be decoded, which pair scanning can break */
-         have_up   = (mby > 0) && ua >= sh->first_mb_in_slice && ua < mba;
-         have_left = (mbx > 0) && la >= sh->first_mb_in_slice && la < mba;
+         rh264_mb_pos(mba, mbw, pf->mbaff, &mbx, &mby);
          memset(&tmp, 0, sizeof(tmp));
-         L = have_left ? (bot ? &leftB : &leftT) : &dummy;
-         U = have_up   ? (bot ? &toprow[mbx] : &row[mbx]) : &dummy;
-         upskip   = bot ? topskip : skiprow;
-         leftskip = bot ? leftskipB : leftskipT;
-         inc  = rh264_cabac_pskip_ctx(have_left, have_up, upskip, mbx, leftskip);
-         skip = rh264_cabac_decode(cb, RH264_CTX_MB_SKIP_P + inc);
-         /* mb_field_decoding_flag follows mb_skip_flag and is only sent
-          * for a macroblock that carries data: ahead of a pair's top
-          * macroblock, or its bottom one when the top was skipped
-          * (7.3.4).  Only frame pairs are handled. */
-         if (f->mbaff && !skip && (!bot || prev_skipped)
-               && rh264_cabac_decode(cb, 70))
-         { return -1; }
-         prev_skipped = skip;
+         if (pf->mbaff)
+         {
+            rh264_mbaff *m = pf->scr_mbaff;
+            skip = rh264_cabac_pair(cb, pf, mvg, mba, RH264_CTX_MB_SKIP_P,
+                  prev_skipped, sh->first_mb_in_slice, &mby);
+            prev_skipped = skip;
+            have_up   = m->up != NULL;
+            have_left = m->lf != NULL;
+            L = have_left ? m->lcbf     : &dummy;
+            U = have_up   ? &m->up->cbf : &dummy;
+            if (m->field)
+            {
+               const rh264_bctx *fb = &m->bc[m->bot];
+               l0 = fb->l0; nrefs = fb->n0; picid = fb->pid0; l0poc = fb->l0poc;
+            }
+            else
+            { l0 = frame_l0; nrefs = frame_nrefs; picid = frame_picid;
+              l0poc = frame_l0poc; }
+         }
+         else
+         {
+            /* neighbours only exist within the current slice (6.4.8) */
+            have_up   = (mby > 0) && mba - mbw >= sh->first_mb_in_slice;
+            have_left = (mbx > 0) && mba - 1 >= sh->first_mb_in_slice;
+            L = have_left ? &left : &dummy;
+            U = have_up   ? &row[mbx] : &dummy;
+            skip = rh264_cabac_decode(cb, RH264_CTX_MB_SKIP_P
+                  + rh264_cabac_pskip_ctx(have_left, have_up, skiprow, mbx,
+                     leftskip));
+         }
 
          if (skip)
          {
@@ -8432,17 +9205,14 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
                   mvg[o].pic1 = -1; mvg[o].refpoc1 = 0; mvg[o].intra = 1;
                   absmvd[o*2] = 0; absmvd[o*2+1] = 0;
                }
-               f->mbqp[mby*mbw+mbx] = (uint8_t)RH264_QPP(f);
-               if (bot) { leftB = tmp; row[mbx] = tmp;
-                          leftskipB = 0; skiprow[mbx] = 0; }
-               else if (f->mbaff) { leftT = tmp; toprow[mbx] = tmp;
-                          leftskipT = 0; topskip[mbx] = 0; }
-               else { leftT = tmp; row[mbx] = tmp;
-                          leftskipT = 0; skiprow[mbx] = 0; }
-               if (f->row_done && mbx == mbw - 1)
-                  f->row_done(f->row_user, mby);
+               if (pf->mbaff)
+                  rh264_pair_store(pf, mvg, &tmp, 0, 0);
+               else
+               { left = tmp; row[mbx] = tmp; leftskip = 0; skiprow[mbx] = 0; }
+               if (pf->row_done && mbx == mbw - 1)
+                  pf->row_done(pf->row_user, mby);
                if (mba == mbw*mbh-1) break;
-               if (!(f->mbaff && !bot) && rh264_cabac_terminate(cb))
+               if (!(pf->mbaff && !(mba & 1)) && rh264_cabac_terminate(cb))
                { slice_end = mba+1; break; }
                continue;
             }
@@ -8621,17 +9391,16 @@ static int rh264_cabac_decode_pslice(rh264_bits *b, const rh264_sps *sps,
             f->mbqp[mby*mbw+mbx] = (uint8_t)RH264_QPP(f);
          }
 
-         if (bot) { leftB = tmp; row[mbx] = tmp; }
-         else if (f->mbaff) { leftT = tmp; toprow[mbx] = tmp; }
-         else { leftT = tmp; row[mbx] = tmp; }
-         if (bot) { leftskipB = skip; skiprow[mbx] = (uint8_t)skip; }
-         else if (f->mbaff) { leftskipT = skip; topskip[mbx] = (uint8_t)skip; }
-         else { leftskipT = skip; skiprow[mbx] = (uint8_t)skip; }
+         if (pf->mbaff)
+            rh264_pair_store(pf, mvg, &tmp, skip, 0);
+         else
+         { left = tmp; row[mbx] = tmp; leftskip = skip;
+           skiprow[mbx] = (uint8_t)skip; }
 
-         if (f->row_done && mbx == mbw - 1)
-            f->row_done(f->row_user, mby);
+         if (pf->row_done && mbx == mbw - 1)
+            pf->row_done(pf->row_user, mby);
          if (mba == mbw*mbh-1) break;
-         if (!(f->mbaff && !bot) && rh264_cabac_terminate(cb))
+         if (!(pf->mbaff && !(mba & 1)) && rh264_cabac_terminate(cb))
                { slice_end = mba+1; break; }
       }
       }
@@ -8733,12 +9502,14 @@ static void rh264_cabac_b_mvd(rh264_cabac *cb, int16_t *plane, int gwmax,
  * order -- with the binarizations of 9.3.2/9.3.3 in place of the Exp-Golomb
  * reads and the P slice's coded-block-flag and skip bookkeeping. */
 static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
-      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *f,
-      const rh264_bctx *bc, rh264_mv *mvg, int *end_mb,
+      const rh264_pps *pps, rh264_slice_hdr *sh, rh264_frame *pf,
+      const rh264_bctx *frame_bc, rh264_mv *mvg, int *end_mb,
       rh264_cabac *cb)
 {
    int slice_end;
-   rh264_cbf *row, dummy;
+   rh264_frame *f = pf;
+   const rh264_bctx *bc = frame_bc;
+   rh264_cbf *row, dummy, left;
    uint8_t *skiprow, *typerow;
    int16_t *am0, *am1;
    int mbw = f->mbw, mbh = f->mbh, mbx, mby, prevQpNZ = 0;
@@ -8784,66 +9555,53 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
    memset(am1,     0, (size_t)gwmax*ghmax*2 * sizeof(int16_t));
    memset(&dummy, 0, sizeof(dummy));
 
+   memset(&left, 0, sizeof(left));
+   if (pf->mbaff && !(f = rh264_pair_view(pf, 2)))
+      return -1;
+
    slice_end = mbw * mbh;
    {
-      /* address order with the pair contexts; see the intra reader */
-      rh264_cbf leftT, leftB, *toprow = NULL;
-      uint8_t *topskip = NULL, *toptype = NULL;
-      int leftskipT = 0, leftskipB = 0, lefttypeT = 0, lefttypeB = 0;
-      int mba, bot, prev_skipped = 0;
-      if (f->mbaff)
-      {
-         toprow  = f->scr_toprow;
-         topskip = f->scr_topskip;
-         toptype = f->scr_toptype;
-         memset(toprow,  0, ((size_t)mbw+2) * sizeof(rh264_cbf));
-         memset(topskip, 0, (size_t)mbw+2);
-         memset(toptype, 0, (size_t)mbw+2);
-      }
-      memset(&leftT, 0, sizeof(leftT));
-      memset(&leftB, 0, sizeof(leftB));
+      int leftskip = 0, lefttype = 0, mba, prev_skipped = 0;
       for (mba = sh->first_mb_in_slice; mba < mbw*mbh; mba++)
       {
-         int have_up, have_left, skip, inc, cx, cy, mb_type = 0, la, ua;
+         int have_up, have_left, skip, inc, cx, cy, mb_type = 0, typed;
          rh264_cbf tmp, *L, *U;
-         uint8_t *upskip, *uptype;
-         int leftskip, lefttype;
-         rh264_mb_pos(mba, mbw, f->mbaff, &mbx, &mby);
+         rh264_mb_pos(mba, mbw, pf->mbaff, &mbx, &mby);
          /* temporal direct reads RefPicList1[0]'s co-located cells of this
           * row, from a picture that may still be decoding: its motion is
           * final with the row's samples, so the same wait, for this row
           * and the pair row under it, once per macroblock (it returns at
           * once when the rows are there) */
-         if (bc->n1 > 0 && bc->l1[0])
-            rh264_ref_wait_rows(f, bc->l1[0], mby * 16, 32, 0);
-         bot = f->mbaff && (mba & 1);
-         if (mbx == 0 && !bot)
-         {
-            memset(&leftT, 0, sizeof(leftT));
-            memset(&leftB, 0, sizeof(leftB));
-            leftskipT = leftskipB = lefttypeT = lefttypeB = 0;
-         }
-         la = rh264_mb_addr(mbx-1, mby, mbw, f->mbaff);
-         ua = rh264_mb_addr(mbx, mby-1, mbw, f->mbaff);
-         /* in this slice (6.4.8) and already decoded */
-         have_up   = (mby > 0) && ua >= sh->first_mb_in_slice && ua < mba;
-         have_left = (mbx > 0) && la >= sh->first_mb_in_slice && la < mba;
+         if (frame_bc->n1 > 0 && frame_bc->l1[0])
+            rh264_ref_wait_rows(pf, frame_bc->l1[0], mby * 16, 32, 0);
          memset(&tmp, 0, sizeof(tmp));
-         L = have_left ? (bot ? &leftB : &leftT) : &dummy;
-         U = have_up   ? (bot ? &toprow[mbx] : &row[mbx]) : &dummy;
-         upskip   = bot ? topskip : skiprow;
-         uptype   = bot ? toptype : typerow;
-         leftskip = bot ? leftskipB : leftskipT;
-         lefttype = bot ? lefttypeB : lefttypeT;
-
-         inc  = rh264_cabac_pskip_ctx(have_left, have_up, upskip, mbx,
-               leftskip);
-         skip = rh264_cabac_decode(cb, RH264_CTX_MB_SKIP_B + inc);
-         /* mb_field_decoding_flag follows mb_skip_flag (7.3.4) */
-         if (f->mbaff && !skip && (!bot || prev_skipped)
-               && rh264_cabac_decode(cb, 70))
-         { return -1; }
-         prev_skipped = skip;
+         /* inc: how many of the two neighbours are not direct, for
+          * mb_type's first bin */
+         if (pf->mbaff)
+         {
+            rh264_mbaff *m = pf->scr_mbaff;
+            skip = rh264_cabac_pair(cb, pf, mvg, mba, RH264_CTX_MB_SKIP_B,
+                  prev_skipped, sh->first_mb_in_slice, &mby);
+            prev_skipped = skip;
+            have_up   = m->up != NULL;
+            have_left = m->lf != NULL;
+            L   = have_left ? m->lcbf     : &dummy;
+            U   = have_up   ? &m->up->cbf : &dummy;
+            inc = (have_left && m->lf->typed) + (have_up && m->up->typed);
+            bc  = m->field ? &m->bc[m->bot] : frame_bc;
+         }
+         else
+         {
+            /* in this slice (6.4.8) */
+            have_up   = (mby > 0) && mba - mbw >= sh->first_mb_in_slice;
+            have_left = (mbx > 0) && mba - 1 >= sh->first_mb_in_slice;
+            L = have_left ? &left : &dummy;
+            U = have_up   ? &row[mbx] : &dummy;
+            skip = rh264_cabac_decode(cb, RH264_CTX_MB_SKIP_B
+                  + rh264_cabac_pskip_ctx(have_left, have_up, skiprow, mbx,
+                     leftskip));
+            inc  = (have_left && lefttype) + (have_up && typerow[mbx]);
+         }
 
          if (skip)
          {
@@ -8866,8 +9624,6 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
             memset(curref0, -2, sizeof(curref0));
             memset(curref1, -2, sizeof(curref1));
             tmp.avail = 1;
-            inc = (have_left && lefttype ? 1 : 0)
-                + (have_up && uptype[mbx] ? 1 : 0);
             mb_type = rh264_cabac_b_mb_type(cb, inc);
             /* transform_size_8x8_flag is only coded when no partition is
              * smaller than 8x8; direct prediction qualifies only under
@@ -8893,20 +9649,15 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
                   mvg[o].ref = -1; mvg[o].pic = -1;
                   mvg[o].ref1 = -1; mvg[o].pic1 = -1; mvg[o].intra = 1;
                }
-               f->mbqp[mby*mbw+mbx] = (uint8_t)RH264_QPP(f);
-               if (bot) { leftB = tmp; row[mbx] = tmp; }
-               else if (f->mbaff) { leftT = tmp; toprow[mbx] = tmp; }
-               else { leftT = tmp; row[mbx] = tmp; }
-               if (bot) { leftskipB = 0; skiprow[mbx] = 0; }
-               else if (f->mbaff) { leftskipT = 0; topskip[mbx] = 0; }
-               else { leftskipT = 0; skiprow[mbx] = 0; }
-               if (bot) { lefttypeB = 1; typerow[mbx] = 1; }
-               else if (f->mbaff) { lefttypeT = 1; toptype[mbx] = 1; }
-               else { lefttypeT = 1; typerow[mbx] = 1; }
-               if (f->row_done && mbx == mbw - 1)
-                  f->row_done(f->row_user, mby);
+               if (pf->mbaff)
+                  rh264_pair_store(pf, mvg, &tmp, 0, 1);
+               else
+               { left = tmp; row[mbx] = tmp; leftskip = 0; skiprow[mbx] = 0;
+                 lefttype = 1; typerow[mbx] = 1; }
+               if (pf->row_done && mbx == mbw - 1)
+                  pf->row_done(pf->row_user, mby);
                if (mba == mbw*mbh-1) break;
-               if (!(f->mbaff && !bot) && rh264_cabac_terminate(cb))
+               if (!(pf->mbaff && !(mba & 1)) && rh264_cabac_terminate(cb))
                { slice_end = mba+1; break; }
                continue;
             }
@@ -9236,22 +9987,18 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
             f->mbqp[mby*mbw+mbx] = (uint8_t)RH264_QPP(f);
          }
 
-         if (bot) { leftB = tmp; row[mbx] = tmp; }
-         else if (f->mbaff) { leftT = tmp; toprow[mbx] = tmp; }
-         else { leftT = tmp; row[mbx] = tmp; }
-         if (bot) { leftskipB = skip; skiprow[mbx] = (uint8_t)skip; }
-         else if (f->mbaff) { leftskipT = skip; topskip[mbx] = (uint8_t)skip; }
-         else { leftskipT = skip; skiprow[mbx] = (uint8_t)skip; }
-         lefttype = (!skip && mb_type != 0);
-         if (bot) { lefttypeB = lefttype; typerow[mbx] = (uint8_t)lefttype; }
-         else if (f->mbaff)
-         { lefttypeT = lefttype; toptype[mbx] = (uint8_t)lefttype; }
-         else { lefttypeT = lefttype; typerow[mbx] = (uint8_t)lefttype; }
+         typed = (!skip && mb_type != 0);
+         if (pf->mbaff)
+            rh264_pair_store(pf, mvg, &tmp, skip, typed);
+         else
+         { left = tmp; row[mbx] = tmp; leftskip = skip;
+           skiprow[mbx] = (uint8_t)skip; lefttype = typed;
+           typerow[mbx] = (uint8_t)typed; }
 
-         if (f->row_done && mbx == mbw - 1)
-            f->row_done(f->row_user, mby);
+         if (pf->row_done && mbx == mbw - 1)
+            pf->row_done(pf->row_user, mby);
          if (mba == mbw*mbh-1) break;
-         if (!(f->mbaff && !bot) && rh264_cabac_terminate(cb))
+         if (!(pf->mbaff && !(mba & 1)) && rh264_cabac_terminate(cb))
                { slice_end = mba+1; break; }
       }
       }
@@ -9288,6 +10035,9 @@ static int rh264_derive_poc(rh264_video *v, const rh264_slice_hdr *sh,
       poc = msb + sh->poc_lsb;
       v->poc_top = poc;
       v->poc_bot = poc + sh->poc_bottom_delta;
+      /* a frame's count is the smaller of its fields' (8.2.1) */
+      if (!sh->field_pic_flag && sh->poc_bottom_delta < 0)
+         poc = v->poc_bot;
       if (nal_ref_idc)
       { v->prev_poc_msb = msb; v->prev_poc_lsb = sh->poc_lsb; }
    }
@@ -9688,7 +10438,6 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
       if (!(fld && second)) v->cur->pic_tag = v->tag;
       v->cur->pic_open = 1; v->cur->pic_kind = 1; v->cur->pic_ref = nri;
       v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
-      v->cur->pair_modes = 0;
       v->cur->f.rows_deblocked = 0;
       v->cur->f.row_user       = v->cur;
       v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
@@ -9876,7 +10625,10 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
    if (v->cur_field)
       v->dpb_poc_fld[slot][v->cur_field - 1] = v->last_poc;
    else
-      v->dpb_poc_fld[slot][0] = v->dpb_poc_fld[slot][1] = v->last_poc;
+   {
+      v->dpb_poc_fld[slot][0] = v->poc_top;
+      v->dpb_poc_fld[slot][1] = v->poc_bot;
+   }
    v->dpb_pn[slot] = picnum;
    v->dpb_poc[slot] = v->last_poc;
    v->dpb[slot].poc = v->last_poc;
@@ -9963,6 +10715,24 @@ static void rh264_apply_list_mods(rh264_video *v, const rh264_frame **l,
    }
 }
 
+/* A list's field order counts, for pictures of macroblock pairs */
+static void rh264_list_field_pocs(const rh264_video *v,
+      const rh264_frame *const *l, int n, int (*fpoc)[2])
+{
+   int i, j;
+   for (i = 0; i < n; i++)
+   {
+      fpoc[i][0] = fpoc[i][1] = 0;
+      for (j = 0; j < v->dpb_size; j++)
+         if (l[i] == &v->dpb[j])
+         {
+            fpoc[i][0] = v->dpb_poc_fld[j][0];
+            fpoc[i][1] = v->dpb_poc_fld[j][1];
+            break;
+         }
+   }
+}
+
 static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t len, int *got_pic)
 {
    int nut, nri, rc, kind, end = 0;
@@ -10030,7 +10800,6 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       if (!(fld && second)) v->cur->pic_tag = v->tag;
       v->cur->pic_open = 1; v->cur->pic_kind = kind; v->cur->pic_ref = nri;
       v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
-      v->cur->pair_modes = 0;
       v->cur->f.rows_deblocked = 0;
       v->cur->f.row_user       = v->cur;
       v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
@@ -10206,10 +10975,27 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       bc->direct_spatial = sh->direct_spatial_mv_pred_flag;
       bc->d8x8 = v->sps.direct_8x8_inference_flag;
       bc->wbidc = v->pps.weighted_bipred_idc;
+      bc->pair = v->cur->f.mbaff;
+      if (bc->pair)
+      {
+         int d[2];
+         rh264_list_field_pocs(v, bc->l0, bc->n0, bc->l0fpoc);
+         rh264_list_field_pocs(v, bc->l1, bc->n1, bc->l1fpoc);
+         bc->curfpoc[0] = v->poc_top;
+         bc->curfpoc[1] = v->poc_bot;
+         for (i = 0; i < 2; i++)
+         {
+            d[i] = bc->l1fpoc[0][i] - bc->currpoc;
+            if (d[i] < 0) d[i] = -d[i];
+         }
+         bc->colpar = d[0] >= d[1];
+      }
       rh264_ctx_snapshot_list(v->cur, bc->l0, bc->n0);
       rh264_ctx_snapshot_list(v->cur, bc->l1, bc->n1);
       bc->colg = bc->l1[0]->mvg;
       if (!bc->colg) { return -1; }
+      if (bc->pair && bc->l1[0]->mvg2 != bc->l1[0]->mvg)
+         bc->colg2 = bc->l1[0]->mvg2;
       rh264_b_setup_scales(bc);
       {
          rh264_slice_job *j = rh264_ctx_queue_slice(v, v->cur, &b, sh, 2,
@@ -10290,6 +11076,8 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
               l0poc[i] = v->fieldview[j].poc; break; }
       }
       (void)lpn;
+      if (v->cur->f.mbaff)
+         rh264_list_field_pocs(v, l0, nref, v->cur->sscr.bc.l0fpoc);
       rh264_ctx_snapshot_list(v->cur, l0, nref);
       {
          rh264_slice_job *j = rh264_ctx_queue_slice(v, v->cur, &b, sh, 1,
@@ -10299,6 +11087,16 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
          memcpy(j->l0, l0, sizeof(j->l0[0]) * nref);
          memcpy(j->picid, picid, sizeof(j->picid[0]) * nref);
          memcpy(j->l0poc, l0poc, sizeof(j->l0poc[0]) * nref);
+         if (v->cur->f.mbaff)
+         {
+            /* what rh264_pair_lists makes the field lists from */
+            rh264_bctx *bc = &j->bc;
+            bc->n0 = nref;
+            memcpy(bc->l0, l0, sizeof(bc->l0[0]) * nref);
+            memcpy(bc->pid0, picid, sizeof(bc->pid0[0]) * nref);
+            memcpy(bc->l0fpoc, v->cur->sscr.bc.l0fpoc,
+                  sizeof(bc->l0fpoc[0]) * nref);
+         }
       }
       v->cur->vlc = v->vlc_ready ? &v->vlc : NULL;
       if (!v->threaded)
@@ -10343,8 +11141,7 @@ static void rh264_video_row_done(void *user, int mby)
       return;                         /* a gap: leave it to the finish */
    g = c->slice_mvg ? c->slice_mvg : c->mvg;
    if (c->pic_kind <= 2)
-      rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
-            (mby - 1) * c->f.mbw, mby * c->f.mbw, 0);
+      rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB, mby - 1, mby);
    else
    {
       /* The boundary strengths read the motion vectors of the rows
@@ -10391,12 +11188,6 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
       int hi = (s + 1 < c->pic_nslices) ? c->pic_first[s + 1] : c->pic_end;
       int mb;
       if (hi > total) hi = total;
-      if (c->pair_modes == RH264_FIELD_PAIRS)
-      {
-         /* Each parity has the same slice boundaries in pair order. */
-         memset(c->f.mbslice + lo / 2, s, (hi - lo) / 2);
-         continue;
-      }
       /* mbslice is read by raster position (deblocking walks the
        * picture, not the bitstream), while a slice covers a range of
        * ADDRESSES - and under pair scanning those differ. */
@@ -10411,31 +11202,17 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
     * stay filtered; the rest is done here, which is all of it for a
     * picture the row hook could not take (pair-scanned, or more than
     * one slice by the time a row completed). */
-   if (c->pic_kind <= 2)
-   {
-      if (c->pair_modes == RH264_FIELD_PAIRS)
-      {
-         rh264_frame field = c->f;
-         int parity;
-         field.mbaff = 0;
-         for (parity = 0; parity < 2; parity++)
-         {
-            size_t offset = (size_t)parity * (total / 2);
-            rh264_frame_set_field(&field, 1 + parity);
-            field.mbqp = c->f.mbqp + offset;
-            field.mbt8 = c->f.mbt8 + offset;
-            rh264_deblock(&field, c->pic_idc, c->pic_oA, c->pic_oB, 0, total / 2, 0);
-         }
-      }
-      else
-         rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
-               c->f.rows_deblocked * c->f.mbw, total, 0);
-      if (c->pic_mvg)
-         rh264_mvg_set_intra(c->pic_mvg, c->f.mbw * 4, c->f.mbh * 4);
-   }
+   if (c->f.mbaff)
+      rh264_deblock_pairs(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
+            c->pic_kind <= 2 ? NULL : c->pic_mvg);
+   else if (c->pic_kind <= 2)
+      rh264_deblock(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
+            c->f.rows_deblocked, c->f.mbh);
    else
       rh264_deblock_pslice(&c->f, c->pic_idc, c->pic_oA, c->pic_oB,
             c->pic_mvg, c->f.rows_deblocked, c->f.mbh);
+   if (c->pic_kind <= 2 && c->pic_mvg)
+      rh264_mvg_set_intra(c->pic_mvg, c->f.mbw * 4, c->f.mbh * 4);
    c->f.rows_deblocked = 0;
    c->f.row_done       = NULL;
    if (c->f.planes)
@@ -10526,6 +11303,64 @@ static rh264_slice_job *rh264_ctx_queue_slice(rh264_video *v, rh264_pic_ctx *c,
    return j;
 }
 
+/* The two fields of a reference frame, for a slice of pairs */
+static const rh264_frame *rh264_pair_fields(rh264_mbaff *m,
+      const rh264_frame *src)
+{
+   int i;
+   for (i = 0; i < m->nfref; i++)
+      if (m->fsrc[i] == src)
+         return m->fref[i];
+   if (!src || m->nfref >= (int)(sizeof(m->fsrc) / sizeof(m->fsrc[0])))
+      return NULL;
+   m->fsrc[i] = src;
+   m->nfref++;
+   m->fref[i][0] = m->fref[i][1] = *src;
+   rh264_frame_set_field(&m->fref[i][0], 1);
+   rh264_frame_set_field(&m->fref[i][1], 2);
+   return m->fref[i];
+}
+
+/* The lists field macroblocks use (8.4.2.1): each frame of the slice's
+ * becomes its two fields, that of the macroblock's own parity first.
+ * With them go what order counts give - implicit weights and temporal
+ * scales - counted from the field. */
+static int rh264_pair_lists(rh264_mbaff *m, const rh264_bctx *frame, int b)
+{
+   int par, list, i;
+   m->nfref = 0;
+   if (frame->n0 > 16 || frame->n1 > 16)
+      return -1;
+   for (par = 0; par < 2; par++)
+   {
+      rh264_bctx *bc = &m->bc[par];
+      *bc         = *frame;
+      bc->frame   = frame;
+      bc->field   = par + 1;
+      bc->n0      = frame->n0 * 2;
+      bc->n1      = frame->n1 * 2;
+      bc->currpoc = frame->curfpoc[par];
+      for (list = 0; list <= b; list++)
+         for (i = 0; i < (list ? bc->n1 : bc->n0); i++)
+         {
+            const int p = par ^ (i & 1);
+            const rh264_frame *fl = rh264_pair_fields(m,
+                  (list ? frame->l1 : frame->l0)[i >> 1]);
+            if (!fl)
+               return -1;
+            (list ? bc->l1 : bc->l0)[i]       = fl + p;
+            (list ? bc->l1poc : bc->l0poc)[i] =
+                  (list ? frame->l1fpoc : frame->l0fpoc)[i >> 1][p];
+            /* numbered as rh264_fields_from_slots numbers them */
+            (list ? bc->pid1 : bc->pid0)[i]   = (signed char)(32 + p
+                  + 2 * (list ? frame->pid1 : frame->pid0)[i >> 1]);
+         }
+      if (b)
+         rh264_b_setup_scales(bc);
+   }
+   return 0;
+}
+
 /* Drain the context's slice queue in order: each slice's data decode,
  * the fold of its motion into the picture grid, the end of the coded
  * area; and, once the slices cover the picture, its completion. This
@@ -10553,14 +11388,29 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
          /* a picture's first slice has no other slice's cells to hide,
           * so it decodes straight into the picture grid: nothing to
           * fold afterwards */
-         if (j->kind != 0 && j->sh.first_mb_in_slice == 0 && c->pic_mvg)
+         if (j->kind != 0 && j->sh.first_mb_in_slice == 0 && c->pic_mvg
+               && !c->f.mbaff)
             g = c->pic_mvg;
          c->slice_mvg = g;
          /* every cell "not decoded" (ref -2) before the slice: the
           * other slices' macroblocks then read as unavailable (6.4.8),
           * the decoded ones fill in in raster order, and a list a
           * partition does not use stays as the reset leaves it */
-         if (j->kind != 0)
+         if (c->f.mbaff)
+         {
+            /* macroblock pairs work in their views' grid, and go into
+             * the picture's one at a time */
+            rh264_mbaff *m = c->f.scr_mbaff;
+            if (!m || (j->kind != 0 && (!c->pic_mvg
+                  || rh264_pair_lists(m, &j->bc, j->kind == 2) != 0)))
+            {
+               c->job_rc = -1;
+               rh264_job_park(v, j);
+               continue;
+            }
+            m->mvg = j->kind != 0 ? c->pic_mvg : NULL;
+         }
+         else if (j->kind != 0)
             rh264_mvg_reset(g, (size_t)(c->f.mbw * 4) * (c->f.mbh * 4));
          rh264_bits_init(&b, immediate_rbsp && !j->next ? immediate_rbsp : j->rbsp,
                j->rbsp_len);
@@ -10571,11 +11421,7 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
             case 0:
                rc = j->cabac
                   ? rh264_cabac_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end, &c->sscr.cb)
-                  : rh264_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end,
-                        &c->pair_modes, &c->sscr.field_view);
-               if (rc == 0 && !j->cabac && c->f.mbaff &&
-                     j->sh.disable_deblocking_filter_idc == 2)
-                  c->pic_idc[j->slice_index] = 1; /* filtered during slice decode */
+                  : rh264_decode_islice(&b, &c->sps, &c->pps, &j->sh, &c->f, &end);
                break;
             case 1:
                rc = j->cabac
@@ -10592,17 +11438,9 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
                         g, &end);
                break;
          }
-         /* Slice-local filters have already run. A remaining enabled
-          * filter would need metadata for mixed frame/field edges. */
-         if (rc == 0 && end == total && c->pair_modes == (RH264_FRAME_PAIRS | RH264_FIELD_PAIRS))
-         {
-            int slice;
-            for (slice = 0; slice < c->pic_nslices; slice++)
-               if (c->pic_idc[slice] != 1) { rc = -1; break; }
-         }
          if (rc == 0)
          {
-            if (j->kind != 0 && g != c->pic_mvg)
+            if (j->kind != 0 && g != c->pic_mvg && !c->f.mbaff)
             {
                /* the rows the row hook filtered went into the picture
                 * grid with their filtering; the rest of the slice goes
@@ -10749,6 +11587,11 @@ static void rh264_video_finish_picture(rh264_video *v, int *got_pic)
              * (8.2.1, 8.2.5.4.5) */
             v->idr_gen++;
             v->last_poc = 0;
+            {
+               int m = v->poc_top < v->poc_bot ? v->poc_top : v->poc_bot;
+               v->poc_top -= m;
+               v->poc_bot -= m;
+            }
             v->prev_poc_msb = 0; v->prev_poc_lsb = 0;
             v->prev_frame_num = 0; v->fn_offset = 0;
             v->last_picnum = 0;
@@ -12278,11 +13121,11 @@ static void rh264_frame_ptrs(rh264_frame *f, const rh264_frame *src)
    f->planes      = src->planes;
    f->meta        = src->meta;
    f->scr_row     = src->scr_row;
-   f->scr_toprow  = src->scr_toprow;
+   f->scr_mbaff   = src->scr_mbaff;
    f->scr_skiprow = src->scr_skiprow;
-   f->scr_topskip = src->scr_topskip;
+   f->scr_view_nz = src->scr_view_nz;
    f->scr_typerow = src->scr_typerow;
-   f->scr_toptype = src->scr_toptype;
+   f->scr_view_i4 = src->scr_view_i4;
    f->scr_am0     = src->scr_am0;
    f->scr_am1     = src->scr_am1;
    f->scr_bipred  = src->scr_bipred;
