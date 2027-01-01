@@ -73,6 +73,7 @@
 
 #include <retro_miscellaneous.h>
 #include <compat/strl.h>
+#include <string/stdstring.h>
 #ifdef HAVE_VIDEO_WINDOWS
 #include <encodings/utf.h>
 #endif
@@ -277,6 +278,8 @@ typedef struct DISPLAYCONFIG_PATH_INFO_CUSTOM
 
 typedef LONG (WINAPI *QUERYDISPLAYCONFIG)(UINT32, UINT32*, DISPLAYCONFIG_PATH_INFO_CUSTOM*, UINT32*, DISPLAYCONFIG_MODE_INFO_CUSTOM*, UINT32*);
 typedef LONG (WINAPI *GETDISPLAYCONFIGBUFFERSIZES)(UINT32, UINT32*, UINT32*);
+typedef UINT (WINAPI *GETDPIFORWINDOW)(HWND);
+typedef HRESULT (WINAPI *GETSCALEFACTOR)(HMONITOR, int*);
 
 #ifdef HAVE_VIDEO_WINDOWS
 /* For DisplayConfigGetDeviceInfo, at the sizes Windows checks */
@@ -1421,6 +1424,39 @@ static bool win32_display_server_get_metrics(void *data,
             *value = (physical_width > 0)
                ? (float)(254 * pixels_x) / (float)(physical_width * 10)
                : 0.0f;
+         }
+         break;
+      case DISPLAY_METRIC_SCALE:
+         {
+            settings_t *settings               = config_get_ptr();
+            const char *ident                  = video_driver_get_ident();
+            HWND hwnd                          = (HWND)video_driver_window_get();
+            GETDPIFORWINDOW get_dpi_for_window = (GETDPIFORWINDOW)
+               GetProcAddress(GetModuleHandle("user32.dll"), "GetDpiForWindow");
+            int dpi                            = get_dpi_for_window
+               ? get_dpi_for_window(hwnd) : 0;
+            HMODULE shcore                     = NULL;
+
+            *value = (dpi ? dpi : GetDeviceCaps(monitor, LOGPIXELSX)) / 96.0f;
+
+            if (     !settings->bools.video_windowed_fullscreen
+                  && (settings->bools.video_fullscreen
+                     || (video_driver_get_disp_flags() & VIDEO_FLAG_FORCE_FULLSCREEN))
+                  && (   string_starts_with(ident, "d3d8")
+                      || string_starts_with(ident, "d3d9")))
+               shcore = LoadLibraryA("shcore.dll");
+
+            if (shcore)
+            {
+               int scale;
+               GETSCALEFACTOR get_scale_factor = (GETSCALEFACTOR)
+                  GetProcAddress(shcore, "GetScaleFactorForMonitor");
+               if (     get_scale_factor
+                     && get_scale_factor(MonitorFromWindow(hwnd,
+                           MONITOR_DEFAULTTONEAREST), &scale) == S_OK)
+                  *value = scale / 100.0f;
+               FreeLibrary(shcore);
+            }
          }
          break;
       default:
