@@ -156,6 +156,8 @@ bool menu_tiles_action(enum menu_action action);
 bool menu_quick_active(void);
 bool menu_quick_shader_preview_changed(char **last, const char *extension);
 void menu_quick_shader_preview_set_active(bool active);
+bool menu_quick_shader_preview_matches(const char *path);
+bool menu_quick_shader_preview_take(char **path);
 void menu_quick_preset_order(menu_rows_t *list, const char *directory);
 bool menu_quick_edit_action(enum menu_action *input);
 void menu_quick_hide(void);

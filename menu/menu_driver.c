@@ -17721,7 +17721,10 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    {
       bool applied;
       d->fill = menu_shader;
+      d->confirm_preview = menu_shader && menu_shader == menu_shader_get() &&
+            menu_quick_shader_preview_matches(preset_path);
       applied = video_shader_apply_shader(settings, type, preset_path, true);
+      d->confirm_preview = false;
       /* taken: a load has begun, and its driver had the preset parsed.
        * One whose preset is still being read takes it when it begins. */
       filled  = menu_shader && (!d->fill || SHADER_LOAD_IS_BEGINNING(d));

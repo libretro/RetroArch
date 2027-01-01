@@ -4881,6 +4881,22 @@ bool video_shader_apply_shader(
       preset_file = video_shader_get_display_name(preset_path,
             settings->paths.directory_video_shader);
 
+   if (d->confirm_preview)
+   {
+      /* A preview still being built can finish through the normal
+       * preset path. The driver has no temporary chain to retire yet. */
+      if (d->preview)
+      {
+         d->preview = false;
+         d->message = message;
+         video_shader_load_announce(preset_path, preset_file, message);
+         return true;
+      }
+      /* set_shader adopts the ready chain, and apply_now updates the
+       * menu, runtime path and notifications just like a regular load. */
+      return video_shader_apply_now(type, preset_path, preset_file, message);
+   }
+
    /* Whatever is asked for now comes after what was still loading, no
     * shader at all too, or has ended since the last tick */
    if (     retro_atomic_load_acquire_int(&d->busy)

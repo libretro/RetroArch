@@ -12399,6 +12399,14 @@ static bool vulkan_set_shader(void *data,
 
    if (!path || !*path)
       vulkan_init_default_filter_chain(vk);
+#ifdef HAVE_MENU
+   else if (vk->preview_chain && menu_quick_shader_preview_take(&vk->preview_path))
+   {
+      vk->filter_chain = vk->preview_chain;
+      vk->preview_chain = NULL;
+      vulkan_views_set_preset(vk, path, NULL);
+   }
+#endif
    else if (!vulkan_init_filter_chain_preset(vk, path))
    {
       RARCH_ERR("[Vulkan] Failed to create filter chain: \"%s\". Falling back to stock.\n", path);

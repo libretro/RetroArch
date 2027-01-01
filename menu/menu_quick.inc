@@ -307,6 +307,40 @@ static void quick_normalize(char *path)
 #endif
 }
 
+/* Only the preset browser can confirm a preview. Its paths use forward
+ * slashes, while the file action may supply native separators. */
+bool menu_quick_shader_preview_matches(const char *path)
+{
+   static char selected[PATH_MAX_LENGTH];
+   shader_load_deferred_t *load = &video_state_get_ptr()->shader_deferred;
+   if (!path || !*quick_candidate || !menu_quick_active() ||
+         video_driver_thread_wrapper_active() ||
+         config_get_ptr()->bools.video_shader_watch_files ||
+         strlcpy(selected, path, sizeof(selected)) >= sizeof(selected))
+      return false;
+   quick_normalize(selected);
+   if (!string_is_equal(selected, quick_candidate) || load->next)
+      return false;
+   if (load->preview)
+      return load->state == SHADER_LOAD_COMPILING &&
+            !retro_atomic_load_acquire_int(&load->cancel) &&
+            string_is_equal(selected, load->preset_path);
+   return quick_preview_active && load->state == SHADER_LOAD_IDLE;
+}
+
+/* The driver takes ownership of the running chain. Leave it out of
+ * preview cleanup when the browser disappears on the next frame. */
+bool menu_quick_shader_preview_take(char **path)
+{
+   if (!video_state_get_ptr()->shader_deferred.confirm_preview ||
+         !string_is_equal(*path, quick_candidate))
+      return false;
+   free(*path);
+   *path = NULL;
+   quick_preview_active = false;
+   return true;
+}
+
 static bool quick_preset_path(char *out, const char *directory, const char *name)
 {
    if (!directory || !name || !*name ||

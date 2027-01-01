@@ -1806,6 +1806,7 @@ typedef struct shader_load_deferred
     * thread that posts it (video_thread_call_on_waiter), which waits. */
    bool                   finish_waits;
    bool                   preview; /* build for Quick Menu, never replace the preset */
+   bool                   confirm_preview; /* scoped to a matching Load Preset action */
    bool                   ahead; /* a screen's: its passes were started compiling */
    /* The main load, but of no new preset: the filter chains of the one on
     * screen that views were counted without (grow_view_count). The

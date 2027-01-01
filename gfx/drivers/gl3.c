@@ -6442,7 +6442,18 @@ static bool gl3_set_shader(void *data,
 #endif
    gl3_glsl_chain_drop(&gl->chain);
 
-   ok = gl3_init_filter_chain_with_path(gl, path, false);
+#if defined(HAVE_MENU) && defined(HAVE_SLANG)
+   if (gl->preview_chain && type == RARCH_SHADER_SLANG &&
+         menu_quick_shader_preview_take(&gl->preview_path))
+   {
+      gl->filter_chain = gl->preview_chain;
+      gl->preview_chain = NULL;
+      gl3_views_set_preset(gl, path, NULL, 0);
+      ok = true;
+   }
+   else
+#endif
+      ok = gl3_init_filter_chain_with_path(gl, path, false);
 #ifdef HAVE_SLANG
    if (old)
       gl3_filter_chain_free(old);

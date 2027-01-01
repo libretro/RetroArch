@@ -11804,6 +11804,21 @@ static bool gl2_set_shader(void *data,
       goto error;
    }
 
+#ifdef GL2_QUICK_PREVIEW
+   if (gl->preview_active && type == RARCH_SHADER_GLSL &&
+         menu_quick_shader_preview_take(&gl->preview_path))
+   {
+      gl->shader->deinit(gl->views.main_shader_data);
+      gl->views.main_shader_data = gl->shader_data;
+      gl->preview_active = false;
+      gl->views.preset = true;
+#ifdef GL2_VIEWS
+      gl2_views_shader_changed(gl);
+#endif
+      gl2_bind_core_context(gl, true);
+      return true;
+   }
+#endif
    gl2_shader_drop(gl);
 
    if (type != fallback)
