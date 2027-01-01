@@ -1634,6 +1634,7 @@ static const struct
    char s_c4e7f778[13];
    char s_b9cb7538[15];
    char s_51fe9330[19];
+   char s_bca28e3a[13];
    char s_59b7b85c[9];
    char s_fa32b91f[11];
    char s_972ad723[11];
@@ -2698,7 +2699,7 @@ static const struct
    char s_dfb2b7fa[16];
    char s_7a23be94[12];
    char s_07483307[20];
-   char s_166f5c6e[14];
+   char s_166f5c6e[17];
    char s_33da1d6d[20];
    char s_33dae115[21];
    char s_b2b1563a[20];
@@ -3447,7 +3448,7 @@ static const struct
    char s_bbfb5541[55];
    char s_c6e1f92b[40];
    char s_2f5a9518[93];
-   char s_1bc265b6[64];
+   char s_1bc265b6[55];
 #ifdef HAVE_LAKKA
    char s_e3a841d8[39];
 #endif
@@ -4412,8 +4413,7 @@ static const struct
    char s_d62ed5dc[451];
    char s_2e69508b[331];
    char s_7e96b5ce[48];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[173];
+   char s_1c796a6e[469];
    MSG_HASH_CHUNK(s_5233fa60_0, 500);
    char s_5233fa60_1[29];
    char s_ec60d5b6[437];
@@ -4522,7 +4522,7 @@ static const struct
    char s_63a238b1[20];
    char s_fef5e730[24];
    char s_06fb676c[58];
-   char s_7ba0622b[66];
+   char s_7ba0622b[63];
    char s_dd290e03[9];
    char s_4bc02672[58];
    char s_25f63cc5[48];
@@ -4572,13 +4572,13 @@ static const struct
    char s_9dd9fdee[50];
    char s_187dc6d2[21];
    char s_5e0b473a[14];
-   char s_44ce4afe[49];
+   char s_44ce4afe[46];
    char s_fa1942bb[30];
    char s_c95a9db6[23];
-   char s_5aeda955[46];
+   char s_5aeda955[43];
    char s_839395b2[26];
    char s_3267601f[55];
-   char s_35b0efd4[32];
+   char s_35b0efd4[29];
    char s_321ebfd1[29];
    char s_80d9fc3b[20];
    char s_6a708aa4[20];
@@ -4662,6 +4662,7 @@ static const struct
    char s_42e027a9[31];
    char s_6d1e6304[51];
    char s_581bc3a1[49];
+   char s_6335ff9d[116];
    char s_04cf17ef[36];
    char s_628fcf0d[53];
    char s_b3f00b45[33];
@@ -4725,8 +4726,8 @@ static const struct
    char s_76086c40[23];
    char s_4b6a946a[41];
    char s_2603520a[37];
-   char s_88727270[59];
-   char s_42cf10ff[58];
+   char s_88727270[56];
+   char s_42cf10ff[55];
    char s_db16e78f[30];
    char s_d28086c9[31];
    char s_8206cbcf[42];
@@ -4768,47 +4769,47 @@ static const struct
    char s_29ffdb0d[64];
    char s_135957cd[39];
    char s_96b546df[56];
-   char s_731e9836[34];
-   char s_ffb4111b[42];
-   char s_a363d07a[41];
+   char s_731e9836[31];
+   char s_ffb4111b[39];
+   char s_a363d07a[38];
    char s_9e5bd759[38];
    char s_59c24c04[38];
    char s_b880bab5[52];
-   char s_8d7296ed[39];
+   char s_8d7296ed[36];
    char s_21580d7c[36];
    char s_fc5e1d2c[63];
-   char s_51b22327[48];
+   char s_51b22327[45];
    char s_2f6a6e51[28];
    char s_dd3e560b[41];
    char s_805b6635[47];
    char s_2891880f[36];
-   char s_88a97252[42];
+   char s_88a97252[39];
    char s_bcf709c3[32];
-   char s_5bd95c11[47];
-   char s_ac935d4d[44];
-   char s_1cf93e21[45];
+   char s_5bd95c11[44];
+   char s_ac935d4d[41];
+   char s_1cf93e21[42];
    char s_7530ae6d[50];
-   char s_2814f14c[49];
+   char s_2814f14c[46];
    char s_e4a3fbd9[38];
    char s_c06e36e9[52];
    char s_112c5cc3[59];
    char s_c7f2d70f[52];
    char s_8451049b[49];
-   char s_f7a5b540[44];
+   char s_f7a5b540[41];
    char s_2f6e0c20[17];
    char s_53a0a0f2[29];
    char s_1ea66462[39];
    char s_cb85bda0[34];
    char s_21c31f5a[42];
-   char s_55479240[50];
-   char s_db6ac45f[49];
-   char s_d7c90346[51];
+   char s_55479240[47];
+   char s_db6ac45f[46];
+   char s_d7c90346[48];
    char s_4312c647[29];
-   char s_e4f79c50[54];
-   char s_8d677b5b[66];
-   char s_e68913bc[44];
-   char s_f878311b[40];
-   char s_0c40dc73[36];
+   char s_e4f79c50[51];
+   char s_8d677b5b[63];
+   char s_e68913bc[41];
+   char s_f878311b[37];
+   char s_0c40dc73[33];
    char s_08e69926[48];
    char s_74c31635[43];
    char s_94ba5ea0[41];
@@ -4817,6 +4818,7 @@ static const struct
    char s_27bf01b6[22];
    char s_e9eb2822[45];
    char s_ed159cd6[16];
+   char s_517585eb[107];
    char s_fa458d88[36];
    char s_f2f8ca3f[147];
    char s_7ccec78e[41];
@@ -4957,6 +4959,9 @@ static const struct
    char s_7ea5111b[17];
    char s_89c98afd[10];
    char s_2c5cfae0[6];
+   char s_24308e12[6];
+   char s_ab57e300[9];
+   char s_2439533d[14];
    char s_2a91251d[17];
    char s_f398d0cf[18];
    char s_c32c501d[14];
@@ -5000,7 +5005,7 @@ static const struct
    char s_0c53fe6c[60];
    char s_5b678bc4[30];
    char s_a6abc697[30];
-   char s_e3bb7f4c[40];
+   char s_e3bb7f4c[37];
    char s_d15060ee[35];
    char s_a068841f[33];
    char s_be840037[27];
@@ -5225,6 +5230,7 @@ static const struct
    char s_fa927f93[29];
    char s_e6ffd274[28];
    char s_07c4c4ad[30];
+   char s_1273517c[102];
    char s_2c2a3c94[7];
    char s_d62ff02e[11];
    char s_a78fe816[4];
@@ -5374,6 +5380,7 @@ static const struct
    char s_9ef004fd[18];
    char s_366d98a3[28];
    char s_5a1c0c53[3];
+   char s_ce20dd7f[115];
    char s_bd039188[19];
    char s_9c7aa654[23];
    char s_e43d27b3[19];
@@ -5431,6 +5438,7 @@ static const struct
    char s_bc246801[26];
    char s_a4cc718b[28];
    char s_73cbad2c[35];
+   char s_fc4f0471[83];
    char s_b8465da9[52];
    char s_28d65904[70];
    char s_26f0c974[26];
@@ -5511,6 +5519,8 @@ static const struct
    char s_cc502c99[37];
    char s_06066784[14];
    char s_03966851[129];
+   char s_ff7fef2b[71];
+   char s_17290818[79];
    char s_da9c12c4[54];
    char s_61df6113[15];
    char s_c49c2d33[18];
@@ -5569,6 +5579,7 @@ static const struct
    char s_914b3efd[29];
    char s_8f35069c[29];
    char s_6cc672f6[28];
+   char s_1a58075f[90];
    char s_1a5c7ca6[19];
    char s_86e94695[39];
    char s_d6f7ac5b[48];
@@ -7549,6 +7560,7 @@ static const struct
    "Mest spelade",
    "Nyligen spelat",
    "Sidof\303\244ltets bredd",
+   "Skjutreglage",
    "Avst\303\245nd",
    "Rutstorlek",
    "Rubrikikon",
@@ -8623,7 +8635,7 @@ static const struct
    "\303\226vre och nedre",
    "Stereol\303\244ge",
    "Anaglyf (r\303\266d/cyan)",
-   "Sammanfl\303\244tad",
+   "Radspr\303\245ngsvisad",
    "Sida vid sida (hel)",
    "Sida vid sida (halv)",
    "\303\226verst och nederst",
@@ -9875,7 +9887,7 @@ static const struct
    "V\303\244lj vilket inneh\303\245ll som ska startas.",
    "L\303\244s in en fysisk medieskiva. V\303\244lj f\303\266rst k\303\244rnan (L\303\244s in k\303"
    "\244rna) att anv\303\244nda med skivan.",
-   "L\303\244s in ett sparat tillst\303\245nd fr\303\245n den aktuella valda platsen.",
+   "L\303\244s in ett sparat tillst\303\245nd fr\303\245n den valda platsen.",
 #ifdef HAVE_LAKKA
    "Aktivera/Inaktivera Wi-Fi accesspunkt.",
 #endif
@@ -11621,16 +11633,12 @@ static const struct
    "\244r du k\303\266r t.ex. 30 fps inneh\303\245ll p\303\245 en 60 Hz sk\303\244rm eller 60 fps in"
    "neh\303\245ll p\303\245 en 120 Hz sk\303\244rm.",
    "\303\204ndra inst\303\244llningar f\303\266r videosynkronisering.",
-   "Skala upp maskinvarurenderat inneh\303\245ll med en temporal uppskalare i Vulkan-, Direct3D 12- "
-   "och Metal-drivrutinerna utifr\303\245n djup- och r\303\266relsevektorerna som k\303\244rnan expo"
-   "rterar. K\303\244rnor som inte exporterar n\303\245gra visas of\303\266r\303\244ndrade. MetalFX "
-   "h\303\266r till Metal-drivrutinen och ing\303\245r i macOS 13 och iOS 16. \303\226vriga anv\303"
-   "\244nder respektive leverant\303\266rs bibliotek, som inte medf\303\266ljer. DLSS kr\303\244ver "
-   "DLSS-k\303\266rtidsbiblioteket i DLSS-katalogen och en NVIDIA-drivrutin. FSR kr\303\244ver Fidel"
-   "ityFX SDK:s bibliotek i FSR",
-   "-katalogen (FSR 4 p\303\245 grafikkort som st\303\266der det, annars FSR 3.1). XeSS kr\303\244ve"
-   "r libxess i XeSS-katalogen och fungerar p\303\245 alla grafikkort. Se Systeminformation f\303"
-   "\266r status.",
+   "Skala upp h\303\245rdvarurenderat inneh\303\245ll p\303\245 Vulkan, Direct3D 12 eller Metal n"
+   "\303\244r k\303\244rnan tillhandah\303\245ller djup- och r\303\266relsevektorer. MetalFX kr\303"
+   "\244ver macOS 13 eller iOS 16. Andra uppskalare kr\303\244ver separata bibliotek. DLSS kr\303"
+   "\244ver en NVIDIA-drivrutin och DLSS-k\303\266rmilj\303\266n i DLSS-katalogen. L\303\244gg Fidel"
+   "ityFX SDK-biblioteket i FSR-katalogen (FSR 4 d\303\244r det st\303\266ds, annars FSR 3.1) eller "
+   "libxess i XeSS-katalogen (alla GPU:er). Kontrollera statusen under Systeminformation.",
    "DLSS-modellen som uppskalningen anv\303\244nder (endast DLSS, eller den uppskalningsmetod som Op"
    "tiScaler ers\303\244tter). Standard l\303\245ter k\303\266rtidsmilj\303\266n v\303\244lja. A til"
    "l G \303\244r CNN-modellerna i DLSS 2 och 3. K \303\244r transformatormodellen i DLSS 4 och ger "
@@ -11856,7 +11864,7 @@ static const struct
    "Tillagd i favoriter",
    "Lades till i spellistan",
    "Misslyckades med att l\303\244gga till favorit: spellistan full",
-   "Misslyckades med att l\303\244gga till i spellista: spellistan \303\244r full",
+   "Det gick inte att l\303\244gga till i spellista: spellistan \303\244r full",
    "stoppad.",
    "Alla k\303\244rnor som st\303\266ds ersatta till Play-butiksversioner",
    "Alla installerade k\303\244rnor \303\244r senaste versionen",
@@ -11911,13 +11919,13 @@ static const struct
    "Tryck h\303\266ger 5 g\303\245nger f\303\266r att radera alla fusk.",
    "Alla fusk borttagna.",
    "Fusk raderat.",
-   "Misslyckades med att starta s\303\266kning efter fusk.",
+   "Det gick inte att starta s\303\266kning efter fusk.",
    "Startade s\303\266kning efter fusk.",
    "Alla fusk laddades om.",
-   "Misslyckades med att l\303\244gga till matchningar.",
+   "Det gick inte att l\303\244gga till matchningar.",
    "Lade till %u matchningar.",
    "Slut p\303\245 plats. Maximalt antal samtidiga fusk \303\244r 100.",
-   "Misslyckades med att skapa kod.",
+   "Det gick inte att skapa kod.",
    "Skapade kod fr\303\245n matchning.",
    "Tog bort matchning.",
    "Nya matchantal = %u",
@@ -12030,6 +12038,8 @@ static const struct
    "K\303\244rnalternativ sparades till:",
    "Misslyckades med att spara k\303\244rnalternativen till:",
    "Alla k\303\244rnalternativ nollst\303\244llda till standard.",
+   "Det gick inte att l\303\244sa k\303\244rnalternativen eftersom deras delade lagring inte svarar."
+   " \303\204ndringar av dem sparas inte.",
    "Ommappningsfil f\303\266r k\303\244rna inl\303\244st.",
    "Vald s\303\244kerhetskopia f\303\266r k\303\244rna redan installerad: ",
    "K\303\244rn\303\245terst\303\244llningen f\303\244rdig: ",
@@ -12115,8 +12125,8 @@ static const struct
    "Kopplar fr\303\245n Wi-Fi...",
    "Koppla fr\303\245n enhet fr\303\245n en giltig port.",
    "Till\303\245ta anslutning f\303\266r anv\303\244ndare:",
-   "Misslyckades med att l\303\244sa fr\303\245n enhet. Dumpning avbr\303\266ts.",
-   "Misslyckades med att skriva till disk. Dumpning avbr\303\266ts.",
+   "Det gick inte att l\303\244sa fr\303\245n enhet. Dumpning avbr\303\266ts.",
+   "Det gick inte att skriva till disk. Dumpning avbr\303\266ts.",
    "St\303\244ngde virtuell skivsl\303\244de.",
    "Matade ut virtuell skivsl\303\244de.",
    "Mata ut skivan innan du v\303\244ljer en annan.",
@@ -12160,47 +12170,47 @@ static const struct
    "Det gick inte att aktivera energischemat med l\303\245g f\303\266rdr\303\266jning",
    "Misslyckades med att till\303\244mpa shader.",
    "Misslyckades med att till\303\244mpa shader f\303\266rinst\303\244llning:",
-   "Misslyckades med att binda uttag.",
-   "Misslyckades med att ansluta till klient.",
-   "Misslyckades med att ansluta till v\303\244rd.",
+   "Det gick inte att binda uttag.",
+   "Det gick inte att ansluta till klient.",
+   "Det gick inte att ansluta till v\303\244rd.",
    "Misslyckades med att skapa katalogen.",
    "Det gick inte att ta bort sparl\303\244get.",
    "Det gick inte att inaktivera processorns vilol\303\244gen",
-   "Misslyckades med att g\303\245 in i GameMode",
+   "Det gick inte att g\303\245 in i GameMode",
    "Det gick inte att aktivera GameMode",
    "Misslyckades med att extrahera inneh\303\245ll fr\303\245n komprimerad fil",
-   "Misslyckades med att f\303\245 smeknamn fr\303\245n klient.",
+   "Det gick inte att f\303\245 smeknamn fr\303\245n klient.",
    "Misslyckades med att l\303\244sa.",
    "Misslyckades med att l\303\244sa in inneh\303\245ll.",
    "Misslyckades med att l\303\244sa in fr\303\245n spellista.",
    "Misslyckades med att l\303\244sa filmfil.",
-   "Misslyckades med att l\303\244sa in \303\266verl\303\244gg.",
+   "Det gick inte att l\303\244sa in \303\266verl\303\244gg.",
    "Det gick inte att l\303\244sa in SRAM",
-   "Misslyckades med att l\303\244sa in tillst\303\245nd fr\303\245n",
-   "Misslyckades med att \303\266ppna libretro-k\303\244rna",
-   "Misslyckades med att till\303\244mpa korrigeringen",
+   "Det gick inte att l\303\244sa in tillst\303\245nd fr\303\245n",
+   "Det gick inte att \303\266ppna libretro-k\303\244rna",
+   "Det gick inte att till\303\244mpa korrigeringen",
    "Misslyckades med att ta emot rubrik fr\303\245n klient.",
-   "Misslyckades med att ta bort rubrik fr\303\245n v\303\244rd.",
+   "Det gick inte att ta bort rubrik fr\303\245n v\303\244rd.",
    "Det gick inte att ta emot smeknamnet.",
    "Det gick inte att ta emot smeknamnet fr\303\245n v\303\244rden.",
    "Misslyckades med att ta emot smeknamnsstorlek fr\303\245n v\303\244rd.",
    "Misslyckades med att ta emot SRAM-data fr\303\245n v\303\244rd.",
    "Misslyckades med att ta bort skiva fr\303\245n facket.",
-   "Misslyckades med att ta bort tempor\303\244rfilen",
+   "Det gick inte att ta bort tempor\303\244rfilen",
    "Kunde inte spara",
    "Det gick inte att spara SRAM",
    "Misslyckades att spara tillst\303\245nd till",
    "Misslyckades att skicka nicknamn.",
    "Misslyckades att skicka nicknamnsstorlek.",
-   "Misslyckades med att skicka smeknamn till klient.",
-   "Misslyckades med att skicka smeknamn till v\303\244rd.",
-   "Misslyckades med att skicka SRAM-data till klient.",
+   "Det gick inte att skicka smeknamn till klient.",
+   "Det gick inte att skicka smeknamn till v\303\244rd.",
+   "Det gick inte att skicka SRAM-data till klient.",
    "Det gick inte att ange skiva",
-   "Misslyckades med att st\303\244lla in sista anv\303\244nda skiva.",
-   "Misslyckades med att starta ljuddrivrutin. Forts\303\244tter utan ljud.",
-   "Misslyckades med att starta filminspelning.",
-   "Misslyckades med att starta inspelning.",
-   "Misslyckades med att ta sk\303\244rmbild.",
+   "Det gick inte att st\303\244lla in sista anv\303\244nda skiva.",
+   "Det gick inte att starta ljuddrivrutin. Forts\303\244tter utan ljud.",
+   "Det gick inte att starta filminspelning.",
+   "Det gick inte att starta inspelning.",
+   "Det gick inte att ta sk\303\244rmbild.",
    "Misslyckades med att \303\245ngra inl\303\244st tillst\303\245nd.",
    "Misslyckades att \303\245ngra sparat tillst\303\245nd.",
    "Misslyckades med att starta ljudet igen.",
@@ -12209,6 +12219,8 @@ static const struct
    "H\303\244mtar k\303\244rnlista...",
    "Filen finns redan. Sparar till reservbuffert",
    "Filen hittas ej",
+   "Inte sparat. Det kan finnas en fil som inte gick att l\303\244sa. St\303\244ng inneh\303\245llet"
+   " och starta det igen f\303\266rst.",
    "En eller flera firmwarefiler saknas",
    "Vissa nedladdningsbara filer saknas.\n\nVill du h\303\244mta dem nu? Det kr\303\244ver en intern"
    "etanslutning.\n\nDe kan uppdateras senare via Online-uppdateraren.",
@@ -12366,6 +12378,9 @@ static const struct
    "Redigera element",
    "Grupperad",
    "H\303\266jd",
+   "Skiva",
+   "Ikonstil",
+   "Avrundad ruta",
    "Flytta som grupp",
    "Panelens opacitet",
    "Spela / pausa",
@@ -12412,7 +12427,7 @@ static const struct
    "Denna k\303\244rna st\303\266der inte n\303\244tspel mellan dessa plattformar",
    "Ange Netplay-chattmeddelande:",
    "Ange Netplay-serverl\303\266senord:",
-   "Misslyckades med att initiera n\303\244tspel.",
+   "Det gick inte att initiera n\303\244tspel.",
    "Misslyckades blockera klient: \"%s\"",
    "Misslyckades sparka klient: \"%s\"",
    "N\303\244tspelsv\303\244rden \303\244r full.",
@@ -12654,6 +12669,8 @@ static const struct
    "\303\205sidos\303\244ttningar togs bort.",
    "\303\205sidos\303\244ttningar sparades.",
    "\303\205sidos\303\244ttningar l\303\244stes ur.",
+   "Det gick inte att l\303\244sa \303\245sidos\303\244ttningarna eftersom deras delade lagring inte"
+   " svarar. K\303\266r utan dem.",
    "\303\226ppna",
    "Alternativ",
    "Mer",
@@ -12804,6 +12821,8 @@ static const struct
    "SKRIV ETT NAMN...",
    "[ ANV\303\204ND DEN H\303\204R MAPPEN ]",
    "JA",
+   "Vissa poster kunde inte kontrolleras och beh\303\245lls eftersom deras enhet eller delade lagrin"
+   "g inte \303\244r tillg\303\244nglig.",
    "Rensar spellista: ",
    "K\303\244rnor \303\245terst\303\244lld: ",
    "Spellista rensad: ",
@@ -12870,6 +12889,7 @@ static const struct
    "Dirigerar om fuskfil till",
    "Omdirigerar sparad fil till",
    "Omdirigerar sparat tillst\303\245nd till",
+   "Det gick inte att l\303\244sa ommappningsfilen eftersom dess delade lagring inte svarar.",
    "Ommappningsalternativ f\303\266r inmatning sparades till:",
    "Misslyckades med att spara ommappningsalternativ f\303\266r inmatning till:",
    "Ommappningsfil togs bort.",
@@ -12961,6 +12981,8 @@ static const struct
    "Sparades till",
    "Sparfiler och speltillst\303\245nd kan inte lagras p\303\245 SMB-utdelningen under det h\303\244"
    "r inneh\303\245llets namn. Byt namn p\303\245 inneh\303\245llsfilen.",
+   "%s forts\303\244tter fr\303\245n de framsteg som inte kunde sparas f\303\266rra g\303\245ngen.",
+   "%s har \303\244ndrats sedan dess. De framsteg som inte kunde sparas finns kvar i %s.",
    "Det gick inte att spara %s. Dina framsteg finns i %s.",
    "Sparar RAM-typ",
    "Sparar tillst\303\245nd",
@@ -13023,6 +13045,8 @@ static const struct
    "SRAM kommer inte att sparas.",
    "Startar uppspelning av film.",
    "Startar filminspelning till",
+   "Den delade resursen svarar inte. Tillst\303\245ndet beh\303\245lls p\303\245 den h\303\244r enhe"
+   "ten tills vidare.",
    "Tillst\303\245ndsstorlek",
    "Swapsk\303\244rmar anv\303\244nds inte med headset",
    "Swapsk\303\244rmar anv\303\244nds inte i lokala multiplayer",
@@ -13146,7 +13170,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sv_blob_check[
-      (sizeof(msg_hash_sv_blob) == (273929u
+      (sizeof(msg_hash_sv_blob) == (274446u
 #ifdef ANDROID
        + 361u
 #endif
@@ -15598,6 +15622,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_MOST_PLAYED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_RECENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_SIDEBAR_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_SLIDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_SPACING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_GRID_TILE_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON,
@@ -18726,6 +18751,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_CORE_OPTIONS_FLUSHED,
    (msg_hash_id_t)MSG_CORE_OPTIONS_FLUSH_FAILED,
    (msg_hash_id_t)MSG_CORE_OPTIONS_RESET,
+   (msg_hash_id_t)MSG_CORE_OPTIONS_UNREAD,
    (msg_hash_id_t)MSG_CORE_REMAP_FILE_LOADED,
    (msg_hash_id_t)MSG_CORE_RESTORATION_ALREADY_INSTALLED,
    (msg_hash_id_t)MSG_CORE_RESTORATION_COMPLETE,
@@ -18881,6 +18907,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_FETCHING_CORE_LIST,
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
+   (msg_hash_id_t)MSG_FILE_UNREAD_NOT_SAVED,
    (msg_hash_id_t)MSG_FIRMWARE,
    (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
@@ -19025,6 +19052,9 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_MEDIA_LAYOUT_GROUPED,
    (msg_hash_id_t)MSG_MEDIA_LAYOUT_HEIGHT,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_HEIGHT),
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ICON_DISC,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ICON_STYLE,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ICON_TILE,
    (msg_hash_id_t)MSG_MEDIA_LAYOUT_MOVE_AS_GROUP,
    (msg_hash_id_t)MSG_MEDIA_LAYOUT_PANEL_OPACITY,
    (msg_hash_id_t)MSG_MEDIA_LAYOUT_PLAY,
@@ -19298,6 +19328,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_OVERRIDES_REMOVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_OVERRIDES_SAVED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,
+   (msg_hash_id_t)MSG_OVERRIDES_UNREAD,
    (msg_hash_id_t)MSG_OZONE_CONFIRM_OPEN,
    (msg_hash_id_t)MSG_OZONE_CONFIRM_OPTIONS,
    (msg_hash_id_t)MSG_OZONE_FOOTER_MORE,
@@ -19450,6 +19481,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_PIX16_WIZ_TYPE_NAME,
    (msg_hash_id_t)MSG_PIX16_WIZ_USE_FOLDER,
    (msg_hash_id_t)MSG_PIX16_YES,
+   (msg_hash_id_t)MSG_PLAYLIST_ENTRIES_UNCHECKED,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CLEANING_PLAYLIST,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_CORES_RESET,
    (msg_hash_id_t)MSG_PLAYLIST_MANAGER_PLAYLIST_CLEANED,
@@ -19507,6 +19539,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_REDIRECTING_CHEATFILE_TO,
    (msg_hash_id_t)MSG_REDIRECTING_SAVEFILE_TO,
    (msg_hash_id_t)MSG_REDIRECTING_SAVESTATE_TO,
+   (msg_hash_id_t)MSG_REMAPS_UNREAD,
    (msg_hash_id_t)MSG_REMAP_FILE_FLUSHED,
    (msg_hash_id_t)MSG_REMAP_FILE_FLUSH_FAILED,
    (msg_hash_id_t)MSG_REMAP_FILE_REMOVED_SUCCESSFULLY,
@@ -19587,6 +19620,8 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_SAVED_STATE_TO_SLOT_AUTO,
    (msg_hash_id_t)MSG_SAVED_SUCCESSFULLY_TO,
    (msg_hash_id_t)MSG_SAVE_NAME_NOT_FOR_SMB,
+   (msg_hash_id_t)MSG_SAVE_RECOVERED_FROM,
+   (msg_hash_id_t)MSG_SAVE_RECOVERED_NOT_USED,
    (msg_hash_id_t)MSG_SAVE_WRITE_RECOVERED_TO,
    (msg_hash_id_t)MSG_SAVING_RAM_TYPE,
    (msg_hash_id_t)MSG_SAVING_STATE,
@@ -19645,6 +19680,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MSG_SRAM_WILL_NOT_BE_SAVED,
    (msg_hash_id_t)MSG_STARTING_MOVIE_PLAYBACK,
    (msg_hash_id_t)MSG_STARTING_MOVIE_RECORD_TO,
+   (msg_hash_id_t)MSG_STATE_KEPT,
    (msg_hash_id_t)MSG_STATE_SIZE,
    (msg_hash_id_t)MSG_SWAP_SCREENS_HEADSET,
    (msg_hash_id_t)MSG_SWAP_SCREENS_SESSION,
