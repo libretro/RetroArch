@@ -14261,6 +14261,10 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_CONTENT_SETTINGS:
          count = menu_displaylist_parse_load_content_settings(list,
                settings, false);
+         if (!settings->bools.menu_quick_classic && !settings->bools.kiosk_mode_enable)
+            count += menu_entries_append_action(list, MSG_REMOTE_PAD_EDIT,
+                  MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR,
+                  MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS);
 
          if (count == 0)
             if (menu_displaylist_append_message(list,

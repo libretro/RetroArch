@@ -2,36 +2,80 @@ static unsigned quick_glyph(enum msg_hash_enums id)
 {
    switch (id)
    {
+      case MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS: return QUICK_ICON_EDIT;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
       case MENU_ENUM_LABEL_RESUME_CONTENT: return QUICK_ICON_PLAY;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CLOSE_CONTENT:
       case MENU_ENUM_LABEL_CLOSE_CONTENT: return QUICK_ICON_STOP;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
       case MENU_ENUM_LABEL_SAVESTATE_LIST:
       case MENU_ENUM_LABEL_SAVE_STATE: return QUICK_ICON_SAVE;
       case MENU_ENUM_LABEL_LOAD_STATE: return QUICK_ICON_LOAD;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE:
       case MENU_ENUM_LABEL_RESTART_CONTENT:
       case MENU_ENUM_LABEL_UNDO_LOAD_STATE:
       case MENU_ENUM_LABEL_UNDO_SAVE_STATE: return QUICK_ICON_RESET;
       case MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST: return QUICK_ICON_SAVE;
       case MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS: return QUICK_ICON_CLOCK;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES:
       case MENU_ENUM_LABEL_CORE_OPTIONS:
       case MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS: return QUICK_ICON_OPTIONS;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES:
       case MENU_ENUM_LABEL_ADD_TO_FAVORITES: return QUICK_ICON_HEART;
       case MENU_ENUM_LABEL_ACHIEVEMENT_LIST: return QUICK_ICON_CUP;
       case MENU_ENUM_LABEL_DISK_OPTIONS: return QUICK_ICON_DISC;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
+      case MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE:
+      case MENU_ENUM_LABEL_INPUT_REMAP_PORT:
+      case MENU_ENUM_LABEL_INPUT_REMAP_FIND:
       case MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS: return QUICK_ICON_PAD;
+      case MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE: return QUICK_ICON_OPTIONS;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT:
       case MENU_ENUM_LABEL_TAKE_SCREENSHOT: return QUICK_ICON_CAMERA;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS:
       case MENU_ENUM_LABEL_SHADER_OPTIONS: return QUICK_ICON_SHADER;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CHEATS:
       case MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS: return QUICK_ICON_CHEAT;
       case MENU_ENUM_LABEL_LATENCY_SETTINGS: return QUICK_ICON_CLOCK;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING:
       case MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING: return QUICK_ICON_RECORD;
       case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING:
       case MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING: return QUICK_ICON_SIGNAL;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
       case MENU_ENUM_LABEL_STATE_SLOT:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
       case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS: return QUICK_ICON_DISPLAY;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST:
       case MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU: return QUICK_ICON_ADD;
       default: return QUICK_ICON_LIST;
    }
+}
+
+static void quick_binding_pixels(void *ctx,
+      void (*rect)(void *, int, int, int, int, unsigned), enum menu_button_symbol button,
+      int x, int y, int size, unsigned ink)
+{
+   const uint8_t *rows = menu_button_pixels(button);
+   int i, j;
+   if (!rows)
+      return;
+   for (i = 0; i < 6; i++)
+      for (j = 0; j < 6; j++)
+         if (rows[i] & (32 >> j))
+            rect(ctx,x+j*size/6,y+i*size/6,(j+1)*size/6-j*size/6,
+                  (i+1)*size/6-i*size/6,ink);
+}
+
+static void quick_binding_rect(void *ctx, int x, int y, int w, int h, unsigned ink)
+{
+   menu_tile_rect((video_frame_info_t*)ctx,x,y,w,h,ink);
 }
 
 #ifdef HAVE_RGUI
@@ -60,7 +104,8 @@ static void quick_icon(void *ctx,
       { 56, 254, 254, 511, 511, 511, 254, 254, 56 },
       { 0, 16, 124, 146, 341, 16, 16, 16, 16 },
       { 511, 257, 257, 257, 257, 257, 511, 16, 124 },
-      { 0, 511, 0, 31, 128, 479, 128, 0, 0 }
+      { 0, 511, 0, 31, 128, 479, 128, 0, 0 },
+      { 63, 0, 15, 256, 135, 192, 96, 48, 24 }
    };
    int i, j;
    unsigned shape = quick_glyph(id);
@@ -103,15 +148,18 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       bool selected = i == col->focus;
       float grow = selected && active ? quick_view.focus : 0.0f;
       int inset = gap + (int)((1.0f-grow)*gap);
-      int y = (i+1)*u;
+      int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
       unsigned glyph = quick_glyph(item->id);
-      uintptr_t texture = GFX_SURFACE_HANDLE(theme->quick[glyph]);
       int end = left + width - 4*gap;
       unsigned ink = selected ? theme->selected_text : theme->text;
       char text[sizeof(item->title)];
       if (!labels)
       {
+         unsigned tint = selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,ink >> 8,30);
+         uintptr_t texture = item->button != MENU_SYMBOL_NONE
+               ? menu_button_texture(item->button, (float)MIN(icon,120))
+               : GFX_SURFACE_HANDLE(theme->quick[glyph]);
          if (width <= u)
             inset = gap;
          menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
@@ -120,8 +168,10 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
             menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
          if (texture)
             menu_tile_quad(info,left+(u-icon)/2,y+(u-icon)/2,icon,icon,
-                  selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,
-                     ink >> 8,30),1.0f,&texture);
+                  tint,1.0f,&texture);
+         else if (item->button != MENU_SYMBOL_NONE)
+            quick_binding_pixels(info,quick_binding_rect,item->button,
+                  left+(u-icon)/2,y+(u-icon)/2,icon,tint);
       }
       if (width < 2*u)
          continue;
@@ -150,7 +200,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
    }
    if (!labels && active && col->total > (size_t)col->count)
    {
-      int track = col->count*u;
+      int track = (col->count-col->pinned)*u;
       int height = MAX(gap,(int)(track*col->count/col->total));
       menu_tile_rect(info,left+width-gap,u+(int)((track-height)*col->start/
                (col->total-col->count)),gap,height,theme->scrollbar);
@@ -284,7 +334,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
       for (i = 0; i < col->count; i++)
       {
          const struct quick_item *item = &col->items[i];
-         int y = (i+1)*u;
+         int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
          bool focus = i == col->focus;
          int gap = focus && active && q->focus > 0.5f ? 1 : 2;
          int icon = MAX(9,u/2-gap+1);
@@ -292,7 +342,10 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
-         quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
+         if (item->button != MENU_SYMBOL_NONE)
+            quick_binding_pixels(data,canvas->rect,item->button,x+(u-icon)/2,y+(u-icon)/2,icon,color);
+         else
+            quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
             canvas->text(data,x+u,y,width-u-value-gap,item->title,color);
          if (value && width >= 2*u)

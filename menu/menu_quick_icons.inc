@@ -144,6 +144,14 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_LINE(10,28,27,28,3);
          QM_LINE(10,42,19,42,3);
          break;
+      case QUICK_ICON_EDIT:
+         QM_LINE(9,12,44,12,3);
+         QM_LINE(9,26,30,26,3);
+         QM_LINE(9,40,19,40,3);
+         QM_LINE(31,49,49,31,5);
+         QM_LINE(54,24,57,27,3);
+         QM_DISC(26,54,3,false);
+         break;
       case QUICK_ICON_NEXT:
          QM_LINE(23,12,43,32,5);
          QM_LINE(43,32,23,52,5);

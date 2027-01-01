@@ -5,6 +5,7 @@ struct quick_item
 {
    char title[192], value[96];
    enum msg_hash_enums id;
+   enum menu_button_symbol button;
 };
 
 struct quick_column
@@ -12,6 +13,7 @@ struct quick_column
    struct quick_item items[QUICK_ROWS];
    size_t start, total;
    int count, focus;
+   bool pinned;
 };
 
 struct quick_page
@@ -84,6 +86,32 @@ void menu_quick_hide(void)
    retro_atomic_store_release_int(&quick_visible, 0);
 }
 
+/* Remap labels can be supplied by a core or translated. Use the
+ * source RetroPad control even when its destination has changed. */
+static enum menu_button_symbol quick_binding_symbol(unsigned type)
+{
+   unsigned base;
+   if (type >= MENU_SETTINGS_INPUT_DESC_BEGIN && type < MENU_SETTINGS_INPUT_DESC_END)
+      base = MENU_SETTINGS_INPUT_DESC_BEGIN;
+   else if (type >= MENU_SETTINGS_INPUT_DESC_KBD_BEGIN && type < MENU_SETTINGS_INPUT_DESC_KBD_END)
+      base = MENU_SETTINGS_INPUT_DESC_KBD_BEGIN;
+   else
+      return MENU_SYMBOL_NONE;
+
+   switch ((type - base) % RARCH_ANALOG_BIND_LIST_END)
+   {
+      case RETRO_DEVICE_ID_JOYPAD_UP:    return MENU_SYMBOL_KEY_UP;
+      case RETRO_DEVICE_ID_JOYPAD_DOWN:  return MENU_SYMBOL_KEY_DOWN;
+      case RETRO_DEVICE_ID_JOYPAD_LEFT:  return MENU_SYMBOL_KEY_LEFT;
+      case RETRO_DEVICE_ID_JOYPAD_RIGHT: return MENU_SYMBOL_KEY_RIGHT;
+      case RETRO_DEVICE_ID_JOYPAD_A:     return MENU_SYMBOL_A;
+      case RETRO_DEVICE_ID_JOYPAD_B:     return MENU_SYMBOL_B;
+      case RETRO_DEVICE_ID_JOYPAD_X:     return MENU_SYMBOL_X;
+      case RETRO_DEVICE_ID_JOYPAD_Y:     return MENU_SYMBOL_Y;
+      default: return MENU_SYMBOL_NONE;
+   }
+}
+
 static void quick_capture(struct quick_item *item, size_t index, char *hint)
 {
    struct menu_row_view entry;
@@ -97,6 +125,7 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    menu_entry_get(&entry, 0, index, NULL, true);
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
+   item->button = quick_binding_symbol(entry.type);
    item->id = entry.type >= MENU_SETTINGS_REMAPPING_PORT_BEGIN
          && entry.type < MENU_SETTINGS_REMAPPING_PORT_END
          ? MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS : entry.enum_idx;
@@ -173,7 +202,9 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (level && changed)
    {
       size_t parent = stack->list[quick_root_depth].directory_ptr;
-      if (parent >= q->root.start && parent - q->root.start < (size_t)q->root.count)
+      if (q->root.pinned && parent == q->root.total-1)
+         q->root.focus = q->root.count-1;
+      else if (parent >= q->root.start && parent - q->root.start < (size_t)q->root.count)
          q->root.focus = (int)(parent - q->root.start);
    }
    q->xmb = string_is_equal(st->driver_ctx->ident, "xmb");
@@ -240,14 +271,34 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (!software)
       quick_preview_request(q->preview_slot);
    col->total = list->size;
-   col->count = (int)MIN(list->size, (size_t)rows);
-   col->start = selected > (size_t)rows/2 ? MIN(selected-rows/2, list->size-col->count) : 0;
+   /* Edit stays last in the actual list for normal navigation, but
+    * occupies a fixed row outside the scrolling viewport. */
+   col->pinned = !level && string_is_equal(list->list[list->size-1].label,
+         MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR);
+   if (col->pinned)
+      rows--;
+   col->count = (int)MIN(list->size - col->pinned, (size_t)rows);
+   col->start = selected > (size_t)rows/2 ? MIN(selected-rows/2, list->size-col->count-col->pinned) : 0;
    col->focus = (int)(selected - col->start);
    q->hint[0] = 0;
    for (i = 0; i < col->count; i++)
       quick_capture(&col->items[i], col->start + i,
             i == col->focus && config_get_ptr()->bools.menu_show_sublabels ? q->hint : NULL);
-   if (level)
+   if (col->pinned)
+   {
+      if (selected == list->size-1)
+         col->focus = col->count;
+      quick_capture(&col->items[col->count], list->size-1,
+            col->focus == col->count && config_get_ptr()->bools.menu_show_sublabels ? q->hint : NULL);
+      /* The settings callback supplies its generic Quick Menu title. */
+      strlcpy(col->items[col->count].title, msg_hash_to_str(MSG_REMOTE_PAD_EDIT),
+            sizeof(col->items[col->count].title));
+      col->count++;
+   }
+   if (level && string_is_equal(stack->list[depth-1].label,
+            MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))
+      strlcpy(q->title, msg_hash_to_str(MSG_REMOTE_PAD_EDIT), sizeof(q->title));
+   else if (level)
       menu_entries_get_title(q->title, sizeof(q->title));
    else
       strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
@@ -282,6 +333,8 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
    y = y * (int)VIDEO_SCALE_H(q->dims) / (int)VIDEO_SCALE_H(dims);
    hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
+   if (col->pinned && hit >= col->count-1)
+      hit = hit == QUICK_ROWS-1 ? col->count-1 : QUICK_ROWS;
    if (down)
    {
       quick_press = hit;
@@ -299,7 +352,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
    if (hit >= 0)
-      menu_tiles_select(col->start + hit);
+      menu_tiles_select(col->pinned && hit == col->count-1 ? list->size-1 : col->start + hit);
    MENU_ENTRY_INITIALIZE(entry);
    entry.path_buffer = path;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
