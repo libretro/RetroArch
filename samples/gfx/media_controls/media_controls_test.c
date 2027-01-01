@@ -712,6 +712,10 @@ static void dvd_transport(void)
 }
 
 static unsigned icon_attempts;
+static bool queued_icons;
+#ifdef HAVE_THREADS
+bool video_driver_thread_wrapper_active(void) { return queued_icons; }
+#endif
 
 static void menu_transport(void)
 {
@@ -724,7 +728,7 @@ static void menu_transport(void)
    int x, y;
    CHECK(m != NULL); if (!m) return;
    menu_media_icons_init(m);
-   CHECK(icon_attempts == MEDIA_ICON_COUNT);
+   CHECK(icon_attempts == 0);
    memset(&f, 0, sizeof(f)); memset(&target, 0, sizeof(target));
    memset(&pointer, 0, sizeof(pointer)); memset(&font, 0, sizeof(font));
    font.size = 20.0f;
@@ -735,6 +739,7 @@ static void menu_transport(void)
    target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
    pointer.type = MENU_POINTER_DISABLED;
    menu_media_controls_update(m, &target, 640, 480, &pointer, 1000);
+   CHECK(icon_attempts == MEDIA_ICON_BASE_COUNT);
    CHECK(menu_media_controls_action(m, MENU_ACTION_OK, 1001));
    CHECK(f.state.paused);
    CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 1002));
@@ -788,7 +793,33 @@ static void menu_transport(void)
    CHECK(menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1015));
    CHECK(f.seeks == before); /* reset/entry held release is consumed */
    CHECK(!menu_media_controls_action(m, MENU_ACTION_CANCEL, 1016));
+   CHECK(icon_attempts == MEDIA_ICON_BASE_COUNT);
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_PLAY] = 0x4000;
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_BACK] = 0x8000;
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_FORWARD] = 0xc000;
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 1017);
+   CHECK(icon_attempts == MEDIA_ICON_COUNT);
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_PLAY] = 0;
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_BACK] = 0;
+   test_settings.uints.media_control_appearance[MEDIA_SLOT_FORWARD] = 0;
    menu_media_icons_free(m);
+#ifdef HAVE_THREADS
+   queued_icons = true;
+   icon_attempts = 0;
+   menu_media_icons_init(m);
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 1018);
+   CHECK(icon_attempts == MEDIA_ICON_BASE_COUNT);
+   CHECK(retro_atomic_load_acquire_int(&m->uploading_icon_styles) == 1);
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 1019);
+   CHECK(retro_atomic_load_acquire_int(&m->uploading_icon_styles) == 1);
+   for (before = 0; before < MEDIA_ICON_BASE_COUNT; before++)
+      m->icons[before]->inflight = 0;
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 1020);
+   CHECK(!retro_atomic_load_acquire_int(&m->uploading_icon_styles));
+   CHECK(icon_attempts == MEDIA_ICON_BASE_COUNT);
+   menu_media_icons_free(m);
+   queued_icons = false;
+#endif
    free(m);
 }
 
@@ -802,6 +833,8 @@ gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
       enum texture_filter_type filter)
 {
    CHECK(slot && !*slot && filter == TEXTURE_FILTER_LINEAR);
+   if (queued_icons)
+      return *slot = (gfx_surface_t*)calloc(1, sizeof(**slot));
    return NULL;
 }
 
@@ -828,9 +861,24 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
    return false;
 }
 
+bool gfx_surface_take_image(gfx_surface_t *surface, struct texture_image *image)
+{
+   CHECK(queued_icons && surface && image->pixels && !surface->inflight);
+   surface->inflight = 1;
+   surface->img = *image;
+   image->pixels = NULL;
+   icon_attempts++;
+   return true;
+}
+
 void gfx_surface_free(gfx_surface_t *surface)
 {
-   CHECK(!surface);
+   if (surface)
+   {
+      CHECK(queued_icons && !surface->inflight);
+      free(surface->img.pixels);
+      free(surface);
+   }
 }
 
 static void pointer_focus_handoff(void)

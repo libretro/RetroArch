@@ -79,6 +79,8 @@ typedef struct menu_media_controls
    int64_t button_time;
    unsigned button_count;
    float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
+   unsigned pending_icon_styles; /* Main thread, one bit per style. */
+   retro_atomic_int_t uploading_icon_styles;
    struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
    int64_t statusbars_activity; /* main-thread inactivity clock */

@@ -447,6 +447,8 @@ void menu_media_controls_press(menu_media_controls_t *media, int x, int y, int64
    gfx_media_controls_pointer(&media->controls, x, y, true, true, now);
 }
 
+static void menu_media_prepare_icons(menu_media_controls_t *media);
+
 bool menu_media_controls_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, unsigned width, unsigned height,
       const menu_input_pointer_t *pointer, int64_t now)
@@ -621,6 +623,8 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    }
    else
       media->tip_deadline = 0;
+   if (media->controls.target.user)
+      menu_media_prepare_icons(media);
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
    return media_pick_update(media, width, height, pointer, now) ||
@@ -1614,7 +1618,12 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { max_side = 192 };
+   media->pending_icon_styles = (1u << (MEDIA_ICON_COUNT / MEDIA_ICON_BASE_COUNT)) - 1;
+}
+
+static void menu_media_prepare_icons(menu_media_controls_t *media)
+{
+   const gfx_media_layout_t *layout = &media->controls.layout;
    /* Transparent margins on the 96-unit grid, allowing for antialiasing.
     * An unlisted trailing icon gets zero inset and renders in full. */
    static const uint8_t inset[MEDIA_ICON_COUNT][2] = {
@@ -1622,21 +1631,57 @@ void menu_media_icons_init(menu_media_controls_t *media)
       {17, 17}, {14, 12}, {14, 12}, {6, 12}, /* stop, previous, next, settings */
       {6, 5}, {5, 15}, {5, 5}, {6, 15}  /* audio, captions, shader, spread */
    };
-   enum texture_filter_type filter = gfx_display_texture_filter();
-   uint32_t *pixels = (uint32_t*)malloc(max_side * max_side * sizeof(*pixels));
-   unsigned i, x, y;
-   if (!pixels)
+   enum texture_filter_type filter;
+   uint32_t *pixels;
+   unsigned i, x, y, needed = 0;
+   unsigned uploading = retro_atomic_load_relaxed_int(&media->uploading_icon_styles);
+   bool threaded;
+
+   /* Completions install handles on the main thread. Let the reader
+    * see a style only after its last outstanding upload has landed. */
+   if (uploading)
+   {
+      unsigned busy = 0;
+      for (i = 0; i < MEDIA_ICON_COUNT; i++)
+         if (media->icons[i] && media->icons[i]->inflight)
+            busy |= 1u << (i / MEDIA_ICON_BASE_COUNT);
+      if (busy != uploading)
+         retro_atomic_store_release_int(&media->uploading_icon_styles, busy);
+      uploading = busy;
+   }
+   if (!media->pending_icon_styles)
       return;
+   for (i = 0; i < GFX_MEDIA_COUNT(*layout); i++)
+      needed |= 1u << MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(*layout, i));
+   needed &= media->pending_icon_styles;
+   if (!needed)
+      return;
+
+   /* Include both play and pause even when only one is visible. As
+    * with context init, a failed upload keeps the text fallback. */
+   media->pending_icon_styles &= ~needed;
+   filter = gfx_display_texture_filter();
+   threaded = video_driver_thread_wrapper_active();
+   /* Direct uploads borrow one canvas. Queued uploads take each
+    * canvas until completion. Publish the layout only after marking
+    * its new styles busy so the reader uses labels in the meantime. */
+   if (threaded)
+      retro_atomic_store_release_int(&media->uploading_icon_styles, uploading | needed);
+   pixels = NULL;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
       /* Smaller decorated masks keep the additional texture budget bounded. */
-      unsigned side = i < MEDIA_ICON_BASE_COUNT ? max_side : 96;
+      unsigned side = i < MEDIA_ICON_BASE_COUNT ? 192 : 96;
       unsigned pad_x = inset[i][0] * (side / 96);
       unsigned pad_y = inset[i][1] * (side / 96);
       unsigned rows = i % MEDIA_ICON_BASE_COUNT == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
       bool mirror = menu_media_icon_mirrors_x(i);
       unsigned cols = mirror ? side / 2 : side - pad_x;
+      if (!(needed & (1u << (i / MEDIA_ICON_BASE_COUNT))))
+         continue;
+      if (!pixels && !(pixels = (uint32_t*)malloc(side * side * sizeof(*pixels))))
+         break;
       img.width = img.height = side;
       img.pixels = pixels;
       for (y = 0; y < pad_y * side; y++)
@@ -1660,8 +1705,14 @@ void menu_media_icons_init(menu_media_controls_t *media)
       for (; y < side; y++)
          memmove(pixels + y * side, pixels + (side - y - 1) * side,
                side * sizeof(*pixels));
-      gfx_surface_submit_image_now_borrowed(
-            gfx_surface_still(&media->icons[i], filter), &img);
+      if (threaded)
+      {
+         gfx_surface_take_image(gfx_surface_still(&media->icons[i], filter), &img);
+         pixels = img.pixels;
+      }
+      else
+         gfx_surface_submit_image_now_borrowed(
+               gfx_surface_still(&media->icons[i], filter), &img);
    }
    free(pixels);
 }
@@ -1669,11 +1720,13 @@ void menu_media_icons_init(menu_media_controls_t *media)
 void menu_media_icons_free(menu_media_controls_t *media)
 {
    unsigned i;
+   media->pending_icon_styles = 0;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       gfx_surface_free(media->icons[i]);
       media->icons[i] = NULL;
    }
+   retro_atomic_store_release_int(&media->uploading_icon_styles, 0);
 }
 
 static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *display,
@@ -1688,8 +1741,11 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
    uintptr_t texture;
    float tint[16];
    unsigned i;
-   unsigned mask = icon + MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index))*MEDIA_ICON_BASE_COUNT;
-   if (icon == MEDIA_ICON_COUNT || !(texture = GFX_SURFACE_HANDLE(media->icons[mask])))
+   unsigned style = MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index));
+   unsigned mask = icon + style * MEDIA_ICON_BASE_COUNT;
+   if (icon == MEDIA_ICON_COUNT
+         || (retro_atomic_load_acquire_int(&media->uploading_icon_styles) & (1u << style))
+         || !(texture = GFX_SURFACE_HANDLE(media->icons[mask])))
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
