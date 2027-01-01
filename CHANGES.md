@@ -1,4 +1,5 @@
 # Future
+- VULKAN: A frame after repeats, as in 20 and 30 fps games, no longer waits for the GPU to be done with the last repeat, and a frame a core draws into RetroArch's memory is shown from there, not copied by the GPU first, on devices that sample frames where they are written
 - D3D12: The menu no longer waits for the GPU for every font it makes again when its size or layout changes, nor does a frame when a hardware core moves to new textures
 - GL/GLCORE: Movies and pictures shown with a shader preset no longer have OpenGL asked for its state a dozen times or more a frame, which can make its driver thread catch up each time, nor is it asked once a frame while a game runs with a GLSL preset
 - GL/GLCORE: The menu's glow, backdrop blur, 3D models and game preview no longer ask OpenGL for its state while they draw, which can make its driver thread catch up each time

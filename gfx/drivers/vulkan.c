@@ -852,6 +852,13 @@ typedef struct vk
    unsigned num_swapchain_images;
    unsigned num_frame_resources;
    unsigned last_valid_index;
+   /* A frame texture beside the slots', taken by a slot whose own a
+    * redraw still reads (vulkan_frame_texture_settle). And the slot lent
+    * it in place of its own by vulkan_get_current_sw_framebuffer(), until
+    * its frame comes, with that redraw's slot; each plus one. */
+   struct vk_texture frame_spare;
+   uint8_t frame_spare_lent;
+   uint8_t frame_spare_reader;
    /* The software frame the texture at last_valid_index holds: a
     * redraw of it is drawn from there, not uploaded again. */
    struct
@@ -7503,6 +7510,10 @@ static void vulkan_deinit_textures(vk_t *vk)
       vk->swapchain[i].hw_level_view = VK_NULL_HANDLE;
    }
 
+   if (vk->frame_spare.memory != VK_NULL_HANDLE)
+      vulkan_destroy_texture(vk->context->device, &vk->frame_spare);
+   vk->frame_spare_lent = 0;
+
    if (vk->default_texture.memory != VK_NULL_HANDLE)
       vulkan_destroy_texture(vk->context->device, &vk->default_texture);
 }
@@ -12739,14 +12750,57 @@ static void vulkan_retain_backbuffer(vk_t *vk, struct vk_image *backbuffer)
          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 }
 
-/* One swap of the retained image: copy it into the swapchain image
- * acquired by the previous swap_buffers() and present. Same submit shape
- * as vulkan_inject_black_frame(), with the copy where the clear is. */
-/* Before slot @slot's frame texture is written from the CPU: waits out
- * the redraw that sampled it from another slot, when that submission
- * is still the other slot's last. The frame's own slot was waited by
- * the acquire that handed it over; a redraw of it sits on a later one. */
-static void vulkan_frame_texture_settle(vk_t *vk, unsigned slot)
+static void vulkan_frame_spare_swap(vk_t *vk, unsigned slot)
+{
+   struct vk_texture tex       = vk->swapchain[slot].texture;
+   vk->swapchain[slot].texture = vk->frame_spare;
+   vk->frame_spare             = tex;
+}
+
+/* The spare made ready to take @tex's place: of its kind, and mapped.
+ * The redraw that still read it when it was swapped out is long done: a
+ * slot's texture is only read by others after its own frame, so the next
+ * slot to need the spare comes after that redraw's slot has been waited
+ * for again. Made once per size. */
+static bool vulkan_frame_spare_ready(vk_t *vk, const struct vk_texture *tex)
+{
+   struct vk_texture *spare = &vk->frame_spare;
+   if (tex->type != VULKAN_TEXTURE_STREAMED || !tex->mapped)
+      return false;
+   if (     spare->memory == VK_NULL_HANDLE
+         || spare->dims   != tex->dims
+         || spare->format != tex->format)
+   {
+      bool lend    = !(tex->flags & VK_TEX_FLAG_BAR_MAPPED);
+      GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
+      if (lend)
+         vk->flags |= VK_FLAG_TEXTURE_FOR_LEND;
+      *spare       = vulkan_create_texture(vk,
+            spare->memory != VK_NULL_HANDLE ? spare : NULL,
+            VIDEO_SCALE_W(tex->dims), VIDEO_SCALE_H(tex->dims),
+            tex->format, NULL, &vk->tex_swizzle, VULKAN_TEXTURE_STREAMED);
+      if (lend)
+         vk->flags &= ~VK_FLAG_TEXTURE_FOR_LEND;
+      if (spare->memory != VK_NULL_HANDLE)
+      {
+         VULKAN_MAP_TEXTURE(vk->context->device, spare, spare->mapped);
+      }
+   }
+   return   spare->mapped
+         && spare->type        == tex->type
+         && spare->stride      == tex->stride
+         && spare->flags       == tex->flags
+         && spare->memory_type == tex->memory_type;
+}
+
+/* Before slot @slot's frame texture is written from the CPU: a redraw
+ * that sampled it from another slot may still be the GPU's, when that
+ * submission is the other slot's last. The slot takes the spare then,
+ * and the texture that is read becomes it; where there is none to take
+ * the redraw is waited for. The frame's own slot was waited by the
+ * acquire that handed it over; a redraw of it sits on a later one. With
+ * @lend the core may yet send no frame: see vulkan_frame_spare_settle(). */
+static void vulkan_frame_texture_settle(vk_t *vk, unsigned slot, bool lend)
 {
    struct vk_per_frame *pf = &vk->swapchain[slot];
    unsigned reader         = pf->texture_reader;
@@ -12756,9 +12810,45 @@ static void vulkan_frame_texture_settle(vk_t *vk, unsigned slot)
    reader--;
    if (     vk->swapchain[reader].texture_read == slot + 1
          && vk->context->swapchain_fences_signalled[reader]
-         && vk->context->swapchain_fences[reader] != VK_NULL_HANDLE)
-      vkWaitForFences(vk->context->device, 1,
-            &vk->context->swapchain_fences[reader], VK_TRUE, UINT64_MAX);
+         && vk->context->swapchain_fences[reader] != VK_NULL_HANDLE
+         && vkGetFenceStatus(vk->context->device,
+               vk->context->swapchain_fences[reader]) != VK_SUCCESS)
+   {
+      if (vulkan_frame_spare_ready(vk, &pf->texture))
+      {
+         vulkan_frame_spare_swap(vk, slot);
+         if (lend)
+         {
+            vk->frame_spare_lent   = (uint8_t)(slot + 1);
+            vk->frame_spare_reader = (uint8_t)(reader + 1);
+         }
+      }
+      else
+         vkWaitForFences(vk->context->device, 1,
+               &vk->context->swapchain_fences[reader], VK_TRUE, UINT64_MAX);
+   }
+}
+
+/* The frame after a loan of the spare is here. Drawn in it, the slot
+ * keeps it. Else the core drew elsewhere or sends a repeat, which shows
+ * what the slot's own texture holds: it goes back, still read. */
+static void vulkan_frame_spare_settle(vk_t *vk, const void *frame)
+{
+   unsigned slot = vk->frame_spare_lent;
+   if (!slot)
+      return;
+   vk->frame_spare_lent = 0;
+   slot--;
+   {
+      uintptr_t base    = (uintptr_t)vk->swapchain[slot].texture.mapped;
+      uintptr_t p       = (uintptr_t)frame;
+      if (!frame || p < base
+            || p - base >= vk->swapchain[slot].texture.size)
+      {
+         vulkan_frame_spare_swap(vk, slot);
+         vk->swapchain[slot].texture_reader = vk->frame_spare_reader;
+      }
+   }
 }
 
 /* A frame whose GPU work is still pending is not presented while the
@@ -12795,6 +12885,9 @@ static void vulkan_await_frame_before_present(vk_t *vk, unsigned frame_index)
             &vk->context->swapchain_fences[frame_index], true, UINT64_MAX);
 }
 
+/* One swap of the retained image: copy it into the swapchain image
+ * acquired by the previous swap_buffers() and present. Same submit shape
+ * as vulkan_inject_black_frame(), with the copy where the clear is. */
 static bool vulkan_present_retained_once(vk_t *vk)
 {
    VkSemaphore wait_sems[VULKAN_MAX_SWAPCHAIN_IMAGES + 1];
@@ -19839,6 +19932,7 @@ static bool vulkan_frame(void *data, const void *frame,
    /* Bookkeeping on start of frame. */
    chain                                         = &vk->swapchain[frame_index];
    chain->texture_read                           = 0;
+   vulkan_frame_spare_settle(vk, frame);
    /* Its presents are filed under it for the display's reports; a
     * repeat or a dark frame is the same frame presented again */
    if (!(vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK))
@@ -19992,6 +20086,16 @@ static bool vulkan_frame(void *data, const void *frame,
       bool window           = vulkan_frame_window(&chain->texture,
             frame, dims, pitch, &win_x, &win_y);
 
+      /* All of a loan the GPU samples where it is: nothing to cut */
+      if (     window && frame == chain->texture.mapped
+            && chain->texture.type   == VULKAN_TEXTURE_STREAMED
+            && chain->texture.dims   == dims
+            && chain->texture.format == vk->tex_fmt)
+      {
+         GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
+         window             = false;
+      }
+
       if (!window && (     chain->texture.dims   != dims
                         || chain->texture.format != vk->tex_fmt))
       {
@@ -20017,6 +20121,7 @@ static bool vulkan_frame(void *data, const void *frame,
             struct vk_texture *texture = &chain->texture;
             VULKAN_MAP_TEXTURE(vk->context->device, texture, texture->mapped);
          }
+         chain->texture_reader = 0; /* of the old one */
 
          if (chain->texture.type == VULKAN_TEXTURE_STAGING)
          {
@@ -20050,7 +20155,7 @@ static bool vulkan_frame(void *data, const void *frame,
          if (frame != chain->texture.mapped)
          {
             GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
-            vulkan_frame_texture_settle(vk, frame_index);
+            vulkan_frame_texture_settle(vk, frame_index, false);
             dst = (uint8_t*)chain->texture.mapped;
             if (chain->texture.stride == pitch)
                /* Stride matches pitch â€” single contiguous copy regardless
@@ -22263,6 +22368,7 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
          struct vk_texture *texture = &chain->texture;
          VULKAN_MAP_TEXTURE(vk->context->device, texture, texture->mapped);
       }
+      chain->texture_reader = 0; /* of the old one */
 
       if (chain->texture.type == VULKAN_TEXTURE_STAGING)
       {
@@ -22300,7 +22406,7 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
    }
 
    /* The core draws in it from here on */
-   vulkan_frame_texture_settle(vk, vk->context->current_frame_index);
+   vulkan_frame_texture_settle(vk, vk->context->current_frame_index, true);
    framebuffer->data         = chain->texture.mapped;
    framebuffer->pitch        = chain->texture.stride;
    framebuffer->format       = vk->video.source_fp16
