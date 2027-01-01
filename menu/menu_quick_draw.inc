@@ -439,7 +439,25 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    if (q->slot_actions)
    {
       int i, y = (QUICK_ROWS+1)*u;
+      int room = end/2-4*gap;
+      const char *labels[2];
       scale = u*0.36f/font->size;
+      /* Keep both actions at the same size. Drop a shortcut only if
+       * keeping it would make the action too small to read. */
+      for (i = 0; i < 2; i++)
+      {
+         float minimum = u*0.30f/font->size;
+         labels[i] = q->slot_label[i];
+         if (q->slot_prefix[i] && font_driver_get_message_width((void*)font,
+                  labels[i],strlen(labels[i]),minimum) > room)
+            labels[i] += q->slot_prefix[i];
+         {
+            int measured = font_driver_get_message_width((void*)font,
+                  labels[i],strlen(labels[i]),scale);
+            if (measured > room && measured > 0)
+               scale = MAX(minimum,scale*(room-1)/measured);
+         }
+      }
       for (i = 0; i < 2; i++)
       {
          int left = i*end/2, width = end/2;
@@ -447,8 +465,8 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
                && q->mouse_y >= y && q->mouse_y < y+u;
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
                hover ? theme->selection : theme->header,0.92f,NULL);
-         strlcpy(title,q->slot_label[i],sizeof(title));
-         menu_tile_clip(font,title,sizeof(title),width-4*gap,scale);
+         strlcpy(title,labels[i],sizeof(title));
+         menu_tile_clip(font,title,sizeof(title),room,scale);
          gfx_display_draw_text(font,title,left+width/2,y+u*5/8,info->dims,
                hover ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
       }
@@ -649,8 +667,11 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
       int y = (QUICK_ROWS+1)*u;
       for (i = 0; i < 2; i++)
       {
+         const char *label = q->slot_label[i];
+         if (canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width)
+            label += q->slot_prefix[i];
          canvas->rect(data,i*width+1,y+1,width-2,u-2,QUICK_TILE);
-         canvas->text(data,i*width+3,y,width-6,q->slot_label[i],QUICK_TEXT);
+         canvas->text(data,i*width+3,y,width-6,label,QUICK_TEXT);
       }
    }
    else if (*footer)

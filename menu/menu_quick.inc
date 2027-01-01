@@ -29,6 +29,7 @@ struct quick_page
    int row, left, rail, slide, width, mouse_x, mouse_y;
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char slot_label[2][96];
+   uint8_t slot_prefix[2];
    bool slot_actions;
    float focus;
    size_t level;
@@ -811,10 +812,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
          const char *verb = msg_hash_to_str(i ? MENU_ENUM_LABEL_VALUE_DELETE
                : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN);
-         if (string_is_empty(key))
-            strlcpy(q->slot_label[i], verb, sizeof(q->slot_label[i]));
+         size_t capacity = sizeof(q->slot_label[i]);
+         size_t prefix = string_is_empty(key) ? 0 : strlen(key)+3;
+         if (prefix && prefix + strlen(verb) < capacity)
+            snprintf(q->slot_label[i], capacity, "[%s] %s", key, verb);
          else
-            snprintf(q->slot_label[i], sizeof(q->slot_label[i]), "[%s] %s", key, verb);
+         {
+            prefix = 0;
+            strlcpy(q->slot_label[i], verb, capacity);
+         }
+         q->slot_prefix[i] = (uint8_t)prefix;
       }
    }
    if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
