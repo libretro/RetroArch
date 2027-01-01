@@ -1,9 +1,23 @@
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
 #include "../ozone_net_layout.h"
+
+#ifdef HAVE_OVERLAY
+static bool ozone_overlay_picker(void)
+{
+   const char *path = NULL;
+   menu_entries_get_last_stack(&path, NULL, NULL, NULL, NULL);
+   return string_is_equal(path, OVERLAY_V2_PICKER_PATH);
+}
+#endif
 
 static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
 {
+#ifdef HAVE_NETWORKING
    const char *label = NULL;
+#ifdef HAVE_OVERLAY
+   if (ozone_overlay_picker())
+      return OZ_OVERLAY_PICKER;
+#endif
    if (ozone->depth == 1)
       return OZ_NET_HUB;
    if (ozone_net_host_page())
@@ -16,12 +30,19 @@ static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
       return OZ_NET_PYRO;
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
+#ifdef HAVE_OVERLAY
+   if (ozone->depth == 3 && string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT)))
+      return OZ_NET_PICKER;
+#endif
    if (string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_MENU)))
       return OZ_NET_PAD;
    if (string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE)))
       return OZ_NET_RECEIVER;
 #endif
    return ozone_room_browser() ? OZ_NET_ROOMS : OZ_NET_LINK;
+#else
+   return OZ_OVERLAY_PICKER;
+#endif
 }
 
 static void ozone_net_save(unsigned page, const menu_main_state_t *state)
@@ -55,9 +76,11 @@ static void ozone_net_scale(unsigned page, unsigned *scale)
 
 static void ozone_net_edit(ozone_handle_t *ozone)
 {
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    menu_main_editor_t *e = &ozone->classic_editor;
+#ifdef HAVE_NETWORKING
    const struct ozone_net_slot *slot;
+#endif
    if (config_get_ptr()->bools.kiosk_mode_enable)
       return;
    e->page = ozone_net_page_id(ozone);
@@ -70,6 +93,20 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    menu_main_defaults(e->history);
    ozone_net_order(e->page, e->history->order, &e->history->hidden);
    ozone_net_scale(e->page, e->history->scale);
+#ifdef HAVE_OVERLAY
+   if (e->page == OZ_NET_PICKER || e->page == OZ_OVERLAY_PICKER)
+   {
+      unsigned i;
+      for (i = 0; i < OZ_PAD_GROUPS; i++)
+      {
+         e->available |= 1u << i;
+         strlcpy(e->labels[i], msg_hash_to_str(ozone_pad_groups[i]), sizeof(e->labels[i]));
+      }
+      menu_main_index(e);
+      return;
+   }
+#endif
+#ifdef HAVE_NETWORKING
    if (e->page == OZ_NET_RECEIVER)
    {
       unsigned i;
@@ -111,6 +148,7 @@ static void ozone_net_edit(ozone_handle_t *ozone)
       strlcpy(e->labels[key], msg_hash_to_str(label), sizeof(e->labels[key]));
    }
    menu_main_index(e);
+#endif
 #endif
 }
 

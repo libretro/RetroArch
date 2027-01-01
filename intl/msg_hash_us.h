@@ -43982,6 +43982,46 @@ MSG_HASH(
    "Filters (%u)"
    )
 MSG_HASH(
+   MSG_OZONE_PICK_DIGITAL,
+   "Digital Controllers"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_ANALOG,
+   "Analog Controllers"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_ARCADE,
+   "Arcade and Leverless"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_RACING,
+   "Racing"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_LEFT,
+   "Left-Handed"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_ONE,
+   "One-Handed"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_SPECIAL,
+   "Specialty Controls"
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_AUTO,
+   "Choose a controller layout automatically."
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_CURRENT,
+   "Use the current gameplay overlay for Remote RetroPad."
+   )
+MSG_HASH(
+   MSG_OZONE_PICK_ACTIVE,
+   "Selected layout"
+   )
+MSG_HASH(
    MSG_OZONE_EDIT_LAYOUT,
    "Edit Layout"
    )

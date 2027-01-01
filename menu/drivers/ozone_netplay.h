@@ -9,6 +9,13 @@ typedef struct ozone_net_grid
 
 static bool ozone_net_root(const ozone_handle_t *ozone)
 {
+#ifdef HAVE_OVERLAY
+   if (ozone->depth > 1 && ozone_overlay_picker())
+      return !config_get_ptr()->uints.menu_ozone_main_menu_layout
+            && !config_get_ptr()->bools.kiosk_mode_enable
+            && !menu_entries_search_get_terms() && !menu_settings_search_active()
+            && GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_CARD]);
+#endif
 #ifdef HAVE_NETWORKING
 #ifdef HAVE_REMOTE_RETROPAD
    if (menu_pad_testing())
@@ -29,7 +36,8 @@ static bool ozone_net_root(const ozone_handle_t *ozone)
    if (ozone->depth == 2 || ozone->depth == 3)
    {
       unsigned page = ozone_net_page_id(ozone);
-      if (page == OZ_NET_RECEIVER || page == OZ_NET_PAD || page == OZ_NET_PYRO || page == OZ_NET_HOST)
+      if (page == OZ_NET_RECEIVER || page == OZ_NET_PAD || page == OZ_NET_PICKER
+            || page == OZ_NET_PYRO || page == OZ_NET_HOST)
          return !config_get_ptr()->bools.kiosk_mode_enable;
    }
    /* Browse Rooms can be opened from the hub or a linked game. */
@@ -83,10 +91,10 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    int height = (int)VIDEO_SCALE_H(dims) - top - ozone->dimensions.footer_height;
    int line = MAX(1, (int)ozone->fonts.entries_label.line_height);
    int n, across, down;
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    unsigned page = ozone_net_page_id(ozone);
    if (page == OZ_NET_RECEIVER || page == OZ_NET_PYRO || page == OZ_NET_HOST
-         || page == OZ_NET_FILTERS)
+         || page == OZ_NET_FILTERS || page == OZ_NET_PICKER || page == OZ_OVERLAY_PICKER)
    {
       top += 2 * line;
       height -= 2 * line;
@@ -94,7 +102,7 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
 #endif
    g.count = rows ? (int)rows->size : 0;
    g.columns = w < height ? 2 : g.count <= 6 ? 3 : 4;
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    if (page == OZ_NET_HUB && g.count == 9 && w >= height)
       g.columns = 3;
    if ((page == OZ_NET_PYRO || page == OZ_NET_FILTERS) && g.count == 4)
@@ -184,7 +192,10 @@ static void ozone_net_move(ozone_handle_t *ozone, enum menu_action action)
    ozone_net_focus(ozone, i);
 }
 
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
+#ifdef HAVE_OVERLAY
+#include "ozone_pad_preview.h"
+#endif
 static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       gfx_display_t *disp, void *userdata, unsigned dims, math_matrix_4x4 *matrix)
 {
@@ -220,9 +231,44 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       int cx = x + width / 2, cy = y + (height - line) / 2;
       bool focused = (size_t)i == st->selection_ptr;
       uint32_t rgb = 0xA882FF;
+#ifdef HAVE_OVERLAY
+      ozone_pad_preview_t *preview = NULL;
+#endif
       float tint[16];
       uintptr_t icon = ozone_entries_icon_get_texture(ozone, icons, id,
             label, rows->list[i].label, rows->list[i].type, false);
+#ifdef HAVE_OVERLAY
+      if (id == MSG_REMOTE_PAD_CURRENT || rows->list[i].type == FILE_TYPE_OVERLAY_BUILTIN)
+      {
+         static const uint32_t colors[] = {
+            0x41B6FF, 0xA882FF, 0xF57B59, 0xFFAB54, 0xEC759D, 0x50CADB, 0x84CD80
+         };
+         size_t key = rows->list[i].entry_idx;
+         if (id == MSG_REMOTE_PAD_CURRENT && key < 2)
+            help = key ? MSG_OZONE_PICK_AUTO : MSG_OZONE_PICK_CURRENT;
+         else
+         {
+            if (id == MSG_REMOTE_PAD_CURRENT)
+               key -= 2;
+            if (key < ARRAY_SIZE(overlay_builtin_pads) && (unsigned)(i - g.first) < ARRAY_SIZE(ozone->pad_previews))
+            {
+               preview = &ozone->pad_previews[i - g.first];
+               ozone_pad_preview_load(preview, (unsigned)key);
+            }
+         }
+         icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+         rgb = preview ? colors[ozone_pad_group(&overlay_builtin_pads[key])] : 0x32C99D;
+      }
+      else if (rows->list[i].type == FILE_TYPE_OVERLAY_BROWSE)
+      {
+         icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER];
+         rgb = 0xFFAB54;
+      }
+#endif
+#ifdef HAVE_NETWORKING
+#ifdef HAVE_OVERLAY
+      else
+#endif
       switch (id)
       {
          case MENU_ENUM_LABEL_NETPLAY_LINK:
@@ -530,10 +576,15 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             rgb = 0xF57B59;
             break;
       }
+#endif
       if (focused)
-         caption = id == MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT && *config_get_ptr()->paths.netplay_server
-               ? config_get_ptr()->paths.netplay_server
-               : help != MSG_UNKNOWN ? msg_hash_to_str(help) : rows->list[i].path;
+      {
+         caption = help != MSG_UNKNOWN ? msg_hash_to_str(help) : rows->list[i].path;
+#ifdef HAVE_NETWORKING
+         if (id == MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT && *config_get_ptr()->paths.netplay_server)
+            caption = config_get_ptr()->paths.netplay_server;
+#endif
+      }
       ozone_home_tint(tint, rgb);
       gfx_display_blend_begin(disp->dispctx, userdata);
       if (focused)
@@ -542,30 +593,66 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, width, height, base);
       gfx_display_set_alpha(tint, focused ? 0.26f : 0.12f);
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, width, height, tint);
-      gfx_display_set_alpha(tint, light ? 0.55f : 0.30f);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
-            cx, cy, size, tint);
-      gfx_display_set_alpha(tint, 1.0f);
-      if (icon && size > 0)
+#ifdef HAVE_OVERLAY
+      if (preview && preview->count)
       {
-         int d = size * (focused ? 60 : 54) * (int)ozone->net_scale[0] / 10000;
-         if (id == MSG_LINK_PLAY || id == MENU_ENUM_LABEL_SESSION_SETUP)
-         {
-            int side = size / 3;
-            ozone_draw_icon(disp, userdata, dims, side, side, icon,
-                  cx - side, cy - side / 2, 0, 1, light ? ink : tint, matrix);
-            ozone_draw_icon(disp, userdata, dims, side, side, icon,
-                  cx, cy - side / 2, 0, 1, light ? ink : tint, matrix);
-         }
-         else
-            ozone_draw_icon(disp, userdata, dims, d, d, icon,
-                  cx - d / 2, cy - d / 2, 0, 1, light ? ink : tint, matrix);
+         gfx_display_set_alpha(tint, 1.0f);
+         ozone_pad_preview_draw(ozone, preview, disp, userdata, dims, matrix,
+               cx, cy - line / 4, width, MAX(1, height - 3 * line), tint);
       }
+      else
+#endif
+      {
+         gfx_display_set_alpha(tint, light ? 0.55f : 0.30f);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+               cx, cy, size, tint);
+         gfx_display_set_alpha(tint, 1.0f);
+         if (icon && size > 0)
+         {
+            int d = size * (focused ? 60 : 54) * (int)ozone->net_scale[0] / 10000;
+            if (id == MSG_LINK_PLAY || id == MENU_ENUM_LABEL_SESSION_SETUP)
+            {
+               int side = size / 3;
+               ozone_draw_icon(disp, userdata, dims, side, side, icon,
+                     cx - side, cy - side / 2, 0, 1, light ? ink : tint, matrix);
+               ozone_draw_icon(disp, userdata, dims, side, side, icon,
+                     cx, cy - side / 2, 0, 1, light ? ink : tint, matrix);
+            }
+            else
+               ozone_draw_icon(disp, userdata, dims, d, d, icon,
+                     cx - d / 2, cy - d / 2, 0, 1, light ? ink : tint, matrix);
+         }
+      }
+#ifdef HAVE_OVERLAY
+      if ((id == MSG_REMOTE_PAD_CURRENT || rows->list[i].type == FILE_TYPE_OVERLAY_BUILTIN)
+            && cbs && cbs->checked)
+         ozone_draw_icon(disp, userdata, dims, line, line,
+               icons[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK], x + pad, y + pad,
+               0, 1, ink, matrix);
+#endif
       gfx_display_blend_end(disp->dispctx, userdata);
       ozone_home_text(ozone, dims, label, cx, y + height - MAX(line, height / 6),
             width - 2 * g.gap, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, true);
    }
+#ifdef HAVE_OVERLAY
+   if ((ozone_net_page_id(ozone) == OZ_NET_PICKER || ozone_overlay_picker())
+         && st->selection_ptr < rows->size)
+   {
+      const struct menu_row *row = &rows->list[st->selection_ptr];
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)row->actiondata;
+      const char *group = msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT);
+      size_t key = row->type == FILE_TYPE_OVERLAY_BUILTIN
+            ? row->entry_idx : row->entry_idx >= 2 ? row->entry_idx - 2 : ARRAY_SIZE(overlay_builtin_pads);
+      if (key < ARRAY_SIZE(overlay_builtin_pads))
+         group = msg_hash_to_str(ozone_pad_groups[ozone_pad_group(&overlay_builtin_pads[key])]);
+      if (cbs && cbs->checked)
+         group = msg_hash_to_str(MSG_OZONE_PICK_ACTIVE);
+      ozone_home_text(ozone, dims, group, w / 2, ozone->dimensions.header_height + line,
+            w * 9 / 10, ozone->theme->text_rgba, false);
+   }
+#endif
+#ifdef HAVE_NETWORKING
    if (ozone_net_page_id(ozone) == OZ_NET_RECEIVER)
       ozone_home_text(ozone, dims, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
             w / 2, ozone->dimensions.header_height + line, w * 9 / 10,
@@ -619,6 +706,7 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             && (int)st->selection_ptr != menu_main_row(rows, MSG_OZONE_JOIN_ADDRESS))
          caption = hint;
    }
+#endif
    ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 5,
          ozone->theme->text_rgba, false);
    if (g.count > g.page)

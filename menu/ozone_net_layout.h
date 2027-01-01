@@ -3,7 +3,43 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST, OZ_NET_FILTERS };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO, OZ_NET_HOST, OZ_NET_FILTERS, OZ_NET_PICKER, OZ_OVERLAY_PICKER };
+
+#ifdef HAVE_OVERLAY
+#include "../input/overlay_v2_builtin.h"
+
+/* Stable group keys, independent of translations and preset indices. */
+enum ozone_pad_group
+{
+   OZ_PAD_DIGITAL, OZ_PAD_ANALOG, OZ_PAD_ARCADE, OZ_PAD_RACING,
+   OZ_PAD_LEFT, OZ_PAD_ONE, OZ_PAD_SPECIAL, OZ_PAD_GROUPS
+};
+
+static const enum msg_hash_enums ozone_pad_groups[OZ_PAD_GROUPS] = {
+   MSG_OZONE_PICK_DIGITAL, MSG_OZONE_PICK_ANALOG, MSG_OZONE_PICK_ARCADE,
+   MSG_OZONE_PICK_RACING, MSG_OZONE_PICK_LEFT, MSG_OZONE_PICK_ONE,
+   MSG_OZONE_PICK_SPECIAL
+};
+
+static unsigned ozone_pad_group(const struct overlay_builtin_pad *pad)
+{
+   const char *path = pad->path;
+   if (string_starts_with_size(path, "builtin:one-handed-", STRLEN_CONST("builtin:one-handed-")))
+      return OZ_PAD_ONE;
+   if (string_is_equal(path, "builtin:gba-left") || string_is_equal(path, "builtin:snes-left"))
+      return OZ_PAD_LEFT;
+   if (string_starts_with_size(path, "builtin:arcade-racing", STRLEN_CONST("builtin:arcade-racing")))
+      return OZ_PAD_RACING;
+   if (string_starts_with_size(path, "builtin:leverless", STRLEN_CONST("builtin:leverless"))
+         || string_is_equal(path, "builtin:arcade-6"))
+      return OZ_PAD_ARCADE;
+   if (string_is_equal(path, "builtin:computer") || string_is_equal(path, "builtin:control-panel")
+         || string_is_equal(path, "builtin:flip-phone") || string_is_equal(path, "builtin:palm")
+         || string_is_equal(path, "builtin:scummvm-mouse"))
+      return OZ_PAD_SPECIAL;
+   return pad->sticks ? OZ_PAD_ANALOG : OZ_PAD_DIGITAL;
+}
+#endif
 
 enum ozone_room_filter
 {
@@ -12,6 +48,7 @@ enum ozone_room_filter
    OZ_ROOM_LOCKED = 4
 };
 
+#ifdef HAVE_NETWORKING
 /* Host can be reached directly or through Link Play. Its settings tile
  * opens the same native list one level deeper. */
 static bool ozone_net_host_page(void)
@@ -130,6 +167,8 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
       return host;
    return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;
 }
+
+#endif
 
 #define OZ_NET_KEYS 16
 

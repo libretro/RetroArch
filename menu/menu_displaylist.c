@@ -11653,6 +11653,33 @@ static unsigned menu_displaylist_parse_session_core_list(menu_rows_t *list)
    return count;
 }
 
+#if defined(HAVE_OZONE) && (defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY))
+#include "ozone_net_layout.h"
+#ifdef HAVE_OVERLAY
+/* Preserve the native preset ID across sorting and hidden groups.
+ * The selected preset stays reachable even when its group is hidden. */
+static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *selected)
+{
+   unsigned char order[OZ_NET_KEYS], groups[ARRAY_SIZE(overlay_builtin_pads)];
+   unsigned hidden, group, i, count = 0;
+   ozone_net_order(page, order, &hidden);
+   for (i = 0; i < ARRAY_SIZE(overlay_builtin_pads); i++)
+      groups[i] = ozone_pad_group(&overlay_builtin_pads[i]);
+   for (group = 0; group < OZ_NET_KEYS; group++)
+   {
+      unsigned key = order[group];
+      if (key >= OZ_PAD_GROUPS)
+         continue;
+      for (i = 0; i < ARRAY_SIZE(overlay_builtin_pads); i++)
+         if (groups[i] == key && (!(hidden & (1u << key))
+                  || string_is_equal(selected, overlay_builtin_pads[i].path)))
+            indices[count++] = i;
+   }
+   return count;
+}
+#endif
+#endif
+
 #ifdef HAVE_NETWORKING
 #ifdef HAVE_PYROWAVE
 static unsigned menu_displaylist_pyrowave_actions(menu_rows_t *list)
@@ -11745,7 +11772,6 @@ const char *menu_link_play_hint(void)
 }
 
 #ifdef HAVE_OZONE
-#include "ozone_net_layout.h"
 
 /* Direct Connect already prompts unless a server is configured. Keep
  * the alternate address shortcut last to match its saved layout key. */
@@ -14013,11 +14039,23 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_REMOTE_PAD_LAYOUT:
       {
          const char *selected = settings->paths.remote_pad_overlay;
-
+         unsigned position, presets = ARRAY_SIZE(overlay_builtin_pads) + 1;
+#ifdef HAVE_OZONE
+         unsigned indices[ARRAY_SIZE(overlay_builtin_pads)];
+         bool picker = ozone_net_home(settings) && !settings->bools.kiosk_mode_enable;
+         if (picker)
+            presets = 1 + ozone_pad_indices(indices, OZ_NET_PICKER, selected);
+#endif
          if (*settings->paths.path_overlay)
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_CURRENT,
                   "remote_pad_current", MSG_REMOTE_PAD_CURRENT);
-         for (i = 0; i <= ARRAY_SIZE(overlay_builtin_pads); i++)
+         for (position = 0; position < presets; position++)
+         {
+            i = position;
+#ifdef HAVE_OZONE
+            if (picker && position)
+               i = indices[position - 1] + 1;
+#endif
             if (menu_entries_append(list, i ? overlay_builtin_pads[i - 1].name :
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO),
                      "", MSG_REMOTE_PAD_CURRENT, MENU_SETTING_ACTION, 0, i + 1, NULL))
@@ -14032,6 +14070,7 @@ unsigned menu_displaylist_build_list(
                }
                count++;
             }
+         }
          break;
       }
 #endif
@@ -23348,8 +23387,28 @@ static bool menu_displaylist_ctl_internal(
                bool osk = type == DISPLAYLIST_OSK_OVERLAYS;
                unsigned presets = osk ? ARRAY_SIZE(overlay_builtin_keyboards) : ARRAY_SIZE(overlay_builtin_pads);
                const char *selected = osk ? settings->paths.path_osk_overlay : settings->paths.path_overlay;
-               unsigned pad;
-               for (pad = 0; pad < presets; pad++)
+               unsigned pad, position;
+               bool browse_first = false;
+#ifdef HAVE_OZONE
+               unsigned indices[ARRAY_SIZE(overlay_builtin_pads)];
+               bool picker = !osk && !settings->uints.menu_ozone_main_menu_layout
+                     && !settings->bools.kiosk_mode_enable && string_is_equal(menu_driver_ident(), "ozone");
+               if (picker)
+               {
+                  presets = ozone_pad_indices(indices, OZ_OVERLAY_PICKER, selected);
+                  browse_first = menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
+                        "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL);
+                  if (browse_first)
+                     count++;
+               }
+#endif
+               for (position = 0; position < presets; position++)
+               {
+                  pad = position;
+#ifdef HAVE_OZONE
+                  if (picker)
+                     pad = indices[position];
+#endif
                   if (menu_entries_append(info->list,
                            osk ? overlay_builtin_keyboards[pad].name : overlay_builtin_pads[pad].name,
                            "", MSG_UNKNOWN, osk ? FILE_TYPE_OSK_BUILTIN : FILE_TYPE_OVERLAY_BUILTIN, 0, pad, NULL))
@@ -23365,7 +23424,8 @@ static bool menu_displaylist_ctl_internal(
                      }
                      count++;
                   }
-               if (menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
+               }
+               if (!browse_first && menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
                         "", MSG_UNKNOWN, osk ? FILE_TYPE_OSK_BROWSE : FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL))
                   count++;
                info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;

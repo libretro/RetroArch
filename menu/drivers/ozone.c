@@ -648,6 +648,20 @@ enum ozone_handle_flags2
 
 #include "menu_main_editor.h"
 
+#ifdef HAVE_OVERLAY
+struct ozone_pad_button
+{
+   uint8_t x, y, w, h;
+   bool round;
+};
+
+typedef struct ozone_pad_preview
+{
+   unsigned key, count;
+   struct ozone_pad_button buttons[48];
+} ozone_pad_preview_t;
+#endif
+
 typedef struct ozone_dropdown
 {
    size_t depth, first, visible, pressed;
@@ -1023,6 +1037,9 @@ struct ozone_handle
    ozone_home_t home;
    int net_press;
    unsigned net_scale[3];
+#ifdef HAVE_OVERLAY
+   ozone_pad_preview_t pad_previews[12];
+#endif
    menu_main_editor_t classic_editor;
    gfx_thumbnail_path_data_t *cover_path;
    bool font_unicode;
@@ -15455,17 +15472,19 @@ static void ozone_render(void *data,
       return;
    }
 
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    if (ozone_net_root(ozone))
    {
       unsigned page = ozone_net_page_id(ozone);
       ozone_net_scale(page, ozone->net_scale);
+#ifdef HAVE_NETWORKING
       if (page == OZ_NET_HOST && !ozone->classic_editor.open
             && ozone_net_host_changed(MENU_LIST_GET_SELECTION(menu_list, 0)))
       {
          menu_st->selection_ptr = 0;
          menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       }
+#endif
    }
 #endif
    if (ozone->classic_editor.save_layout &&
@@ -16475,6 +16494,10 @@ OZONE_NOINLINE static void ozone_draw_header(
    if (ozone->home.active)
       title_source = msg_hash_to_str(ozone->home.grid
             ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
+#ifdef HAVE_OVERLAY
+   else if (ozone_overlay_picker() && ozone_net_root(ozone))
+      title_source = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERLAY_PRESET);
+#endif
 #ifdef HAVE_NETWORKING
 #ifdef HAVE_PYROWAVE
    else if (ozone_net_root(ozone) && ozone_net_page_id(ozone) == OZ_NET_PYRO)
@@ -18505,13 +18528,15 @@ setup_transform:
       goto flush_first_layer;
    }
 
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    if (ozone_net_root(ozone))
    {
+#ifdef HAVE_NETWORKING
       if (ozone_room_browser())
          ozone_draw_rooms(ozone, icons_tex, p_disp, userdata,
                VIDEO_SCALE_PACK(video_width, video_height), mymat);
       else
+#endif
          ozone_draw_net_grid(ozone, icons_tex, p_disp, userdata,
                VIDEO_SCALE_PACK(video_width, video_height), mymat);
       if (!config_get_ptr()->bools.kiosk_mode_enable)
