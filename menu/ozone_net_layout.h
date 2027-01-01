@@ -3,7 +3,7 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER };
 
 /* Keys are persistent across builds. Lowercase hides a shortcut. */
 struct ozone_net_slot
@@ -53,6 +53,25 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 #endif
       {0}
    };
+#ifdef HAVE_REMOTE_RETROPAD
+   static const struct ozone_net_slot pad[] = {
+      {'A', MSG_REMOTE_PAD_TEST, MSG_OZONE_PAD_TEST},
+      {'B', MSG_REMOTE_PAD_FIND, MSG_OZONE_PAD_FIND},
+      {'C', MSG_REMOTE_PAD_ADDRESS, MSG_OZONE_PAD_ADDRESS},
+#ifdef HAVE_RQR
+      {'D', MSG_REMOTE_PAD_SCAN, MSG_OZONE_PAD_SCAN},
+#endif
+#ifdef HAVE_OVERLAY
+      {'E', MSG_REMOTE_PAD_LAYOUT, MSG_REMOTE_PAD_LAYOUT},
+      {'F', MENU_ENUM_LABEL_OVERLAY_EDITOR, MENU_ENUM_LABEL_VALUE_OVERLAY_EDITOR},
+      {'G', MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS, MENU_ENUM_LABEL_VALUE_VIBRATE_ON_KEYPRESS},
+#endif
+      {'H', MSG_REMOTE_PAD_RECEIVE, MSG_OZONE_PAIR_PAD},
+      {0}
+   };
+   if (page == OZ_NET_PAD)
+      return pad;
+#endif
    return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;
 }
 

@@ -11690,6 +11690,15 @@ const char *menu_link_play_hint(void)
 #ifdef HAVE_OZONE
 #include "ozone_net_layout.h"
 
+static bool ozone_net_home(const settings_t *settings)
+{
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+   return !settings->uints.menu_ozone_main_menu_layout
+         && string_is_equal(menu_driver_ident(), "ozone")
+         && stack && stack->size > 1 && stack->list[0].type == MENU_NETPLAY_TAB;
+}
+
 /* Arrange only shortcut positions. Never hide session controls or peers.
  * Always retain a way into the editor if all present shortcuts are hidden. */
 static unsigned ozone_net_arrange(menu_rows_t *rows, unsigned page)
@@ -11886,11 +11895,7 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 
    bool browser = false;
 #ifdef HAVE_OZONE
-   menu_list_t *lists = menu_state_get_ptr()->entries.list;
-   menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
-   browser = !settings->uints.menu_ozone_main_menu_layout
-         && string_is_equal(menu_driver_ident(), "ozone")
-         && stack && stack->size > 1 && stack->list[0].type == MENU_NETPLAY_TAB;
+   browser = ozone_net_home(settings);
 #endif
 
    menu_entries_clear(list);
@@ -13914,6 +13919,10 @@ unsigned menu_displaylist_build_list(
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_FORGET,
                   "remote_pad_forget", MSG_REMOTE_PAD_FORGET);
          }
+#ifdef HAVE_OZONE
+         if (ozone_net_home(settings))
+            count = ozone_net_arrange(list, OZ_NET_PAD);
+#endif
          break;
       }
 #ifdef HAVE_OVERLAY
@@ -13945,24 +13954,51 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_REMOTE_PAD_RECEIVE:
       {
          char text[NAME_MAX_LENGTH];
+         unsigned position;
+#ifdef HAVE_OZONE
+         bool home = ozone_net_home(settings) && !settings->bools.kiosk_mode_enable;
+         unsigned char order[OZ_NET_KEYS];
+         unsigned hidden = 0;
+#endif
 #ifdef HAVE_IFINFO
          net_ifinfo_t interfaces = {0};
          if (network_init())
             net_ifinfo_new(&interfaces);
 #endif
+#ifdef HAVE_OZONE
+         if (home)
+            ozone_net_order(OZ_NET_RECEIVER, order, &hidden);
+#endif
          snprintf(text, sizeof(text), "%s%s%s", msg_hash_to_str(MSG_REMOTE_PAD_NAME),
                *settings->arrays.remote_pad_name ? "  " : "", settings->arrays.remote_pad_name);
          if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NAME, MENU_SETTING_ACTION, 0, 0, NULL))
             count++;
-         count += menu_entries_append_info(list, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
-               MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
-         for (i = 0; i < settings->uints.input_max_users && i < MAX_USERS; i++)
+#ifdef HAVE_OZONE
+         if (!home)
+#endif
+            count += menu_entries_append_info(list, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
+                  MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+         for (position = 0; position < MAX_USERS; position++)
          {
-            unsigned port = settings->uints.network_remote_base_port + i;
+            unsigned port;
             uint32_t address;
-            bool heard;
-            bool active = input_remote_info(i, &port, &address, &heard);
-            enum msg_hash_enums id = active ? MSG_REMOTE_PAD_DISABLE : MSG_REMOTE_PAD_ENABLE;
+            bool heard, active;
+            enum msg_hash_enums id;
+            i = position;
+#ifdef HAVE_OZONE
+            if (home && position < OZ_NET_KEYS)
+               i = order[position];
+#endif
+            if (i >= settings->uints.input_max_users)
+               continue;
+            port = settings->uints.network_remote_base_port + i;
+            active = input_remote_info(i, &port, &address, &heard);
+#ifdef HAVE_OZONE
+            /* A listening port must always have a visible stop action. */
+            if (!active && (hidden & (1u << i)))
+               continue;
+#endif
+            id = active ? MSG_REMOTE_PAD_DISABLE : MSG_REMOTE_PAD_ENABLE;
             snprintf(text, sizeof(text), msg_hash_to_str(id), i + 1, port);
             if (menu_entries_append(list, text, "", id, MENU_SETTING_ACTION, 0, i, NULL))
                count++;

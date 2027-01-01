@@ -10946,8 +10946,14 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
 {
    struct menu_state *menu_st     = &menu_driver_state;
 #ifdef HAVE_REMOTE_RETROPAD
-   if (menu_pad_action(entry, action))
-      return 0;
+   /* Let Ozone's layout editor consume OK before the underlying test
+    * shortcut. Generic dispatch still starts the test outside the editor. */
+#ifdef HAVE_OZONE
+   if (pad_preview.testing || menu_st->driver_ctx != &menu_ctx_ozone ||
+         !entry || entry->enum_idx != MSG_REMOTE_PAD_TEST)
+#endif
+      if (menu_pad_action(entry, action))
+         return 0;
 #endif
    if (menu_quick_active())
       return generic_menu_entry_action(menu_st->userdata, entry, i, action);
@@ -21402,7 +21408,8 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
    pad_preview.accent = 0xffffb443u;
    if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_IS_BINDING))
       pad_preview.bind_phase = 0;
-   pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
+   pad_preview.visible = (first && first->enum_idx == MSG_REMOTE_PAD_TEST)
+         || (selected && selected->enum_idx == MSG_REMOTE_PAD_TEST);
    pad_preview.column = false;
    /* Use the row ID so filtered lists retain the original port number. */
    if (selected && selected->enum_idx >= MENU_ENUM_LABEL_INPUT_USER_1_BINDS

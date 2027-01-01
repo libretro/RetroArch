@@ -1547,7 +1547,7 @@ typedef struct settings
       char menu_driver[32];
       char menu_ozone_color_theme[32];
       char ozone_home_shortcuts[32];
-      char ozone_net_layout[3][32];
+      char ozone_net_layout[5][32];
       char ozone_classic_order[33];
       char xmb_main_order[33];
       char cheevos_username[32];

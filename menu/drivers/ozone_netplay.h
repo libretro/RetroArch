@@ -10,6 +10,10 @@ typedef struct ozone_net_grid
 static bool ozone_net_root(const ozone_handle_t *ozone)
 {
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_testing())
+      return false;
+#endif
    if (ozone->categories_selection_ptr > ozone->system_tab_end
          || ozone_selected_system_tab(ozone) != OZONE_SYSTEM_TAB_NETPLAY
          || (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -19,6 +23,14 @@ static bool ozone_net_root(const ozone_handle_t *ozone)
       return false;
    if (ozone->depth == 1)
       return true;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (ozone->depth == 2 || ozone->depth == 3)
+   {
+      unsigned page = ozone_net_page_id(ozone);
+      if (page == OZ_NET_RECEIVER || page == OZ_NET_PAD)
+         return !config_get_ptr()->bools.kiosk_mode_enable;
+   }
+#endif
    /* Browse Rooms can be opened from the hub or a linked game. */
    if (ozone->depth == 3)
       return ozone_room_browser();
@@ -50,6 +62,13 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    int height = (int)VIDEO_SCALE_H(dims) - top - ozone->dimensions.footer_height;
    int line = MAX(1, (int)ozone->fonts.entries_label.line_height);
    int n, across, down;
+#ifdef HAVE_NETWORKING
+   if (ozone_net_page_id(ozone) == OZ_NET_RECEIVER)
+   {
+      top += 2 * line;
+      height -= 2 * line;
+   }
+#endif
    g.count = rows ? (int)rows->size : 0;
    g.columns = w < height ? 2 : g.count <= 6 ? 3 : 4;
    if (w < 12 * line)
@@ -225,6 +244,84 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             help = MSG_OZONE_NET_SEND;
             rgb = 0xEC759D;
             break;
+#ifdef HAVE_REMOTE_RETROPAD
+         case MSG_REMOTE_PAD_TEST:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+            label = msg_hash_to_str(MSG_OZONE_PAD_TEST);
+            rgb = 0xEC759D;
+            break;
+         case MSG_REMOTE_PAD_FIND:
+            label = msg_hash_to_str(MSG_OZONE_PAD_FIND);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ROOM_LAN];
+            rgb = 0x32C99D;
+            break;
+         case MSG_REMOTE_PAD_ADDRESS:
+            label = msg_hash_to_str(MSG_OZONE_PAD_ADDRESS);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            rgb = 0x41B6FF;
+            break;
+         case MSG_REMOTE_PAD_SCAN:
+            label = msg_hash_to_str(MSG_OZONE_PAD_SCAN);
+            break;
+         case MSG_REMOTE_PAD_LAYOUT:
+            label = msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT);
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_OVERLAY];
+            rgb = 0xFFAB54;
+            break;
+         case MENU_ENUM_LABEL_OVERLAY_EDITOR:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_REMAPPING_OPTIONS];
+            rgb = 0x94A7BC;
+            break;
+         case MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+            rgb = config_get_ptr()->bools.vibrate_on_keypress ? 0x32C99D : 0x94A7BC;
+            snprintf(state_label, sizeof(state_label), "%s · %s", label,
+                  msg_hash_to_str(config_get_ptr()->bools.vibrate_on_keypress
+                     ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF));
+            label = state_label;
+            break;
+         case MSG_REMOTE_PAD_RECENT:
+         case MSG_REMOTE_PAD_NEARBY:
+            icon = icons[id == MSG_REMOTE_PAD_RECENT ? OZONE_ENTRIES_ICONS_TEXTURE_HISTORY
+                  : OZONE_ENTRIES_ICONS_TEXTURE_ROOM_LAN];
+            rgb = 0x32C99D;
+            break;
+         case MSG_REMOTE_PAD_AUTO_ON:
+         case MSG_REMOTE_PAD_AUTO_OFF:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_RELOAD];
+            rgb = id == MSG_REMOTE_PAD_AUTO_OFF ? 0x32C99D : 0x94A7BC;
+            break;
+         case MSG_REMOTE_PAD_FORGET:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_CLOSE];
+            rgb = 0xEC759D;
+            break;
+         case MSG_REMOTE_PAD_NAME:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_SETTINGS];
+            label = msg_hash_to_str(MSG_OZONE_PAD_NAME);
+            rgb = 0xFFAB54;
+            break;
+         case MSG_REMOTE_PAD_ENABLE:
+         case MSG_REMOTE_PAD_DISABLE:
+         {
+            bool active = id == MSG_REMOTE_PAD_DISABLE;
+            char player[64];
+            snprintf(player, sizeof(player), msg_hash_to_str(MSG_OZONE_PAD_PLAYER),
+                  (unsigned)rows->list[i].entry_idx + 1);
+            snprintf(state_label, sizeof(state_label), "%s · %s", player,
+                  msg_hash_to_str(active ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF));
+            label = state_label;
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+            rgb = active ? 0x32C99D : 0x41B6FF;
+            break;
+         }
+         case MENU_ENUM_LABEL_NETWORK_INFO_ENTRY:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            rgb = 0x50CADB;
+            break;
+         case MSG_REMOTE_PAD_SHOW:
+            label = rows->list[i].label;
+            break;
+#endif
          case MSG_REMOTE_PAD_RECEIVE:
             label = msg_hash_to_str(MSG_OZONE_PAIR_PAD);
             help = MSG_OZONE_NET_RECEIVE;
@@ -279,7 +376,11 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             width - 2 * g.gap, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, true);
    }
-   if (ozone->depth == 2)
+   if (ozone_net_page_id(ozone) == OZ_NET_RECEIVER)
+      ozone_home_text(ozone, dims, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
+            w / 2, ozone->dimensions.header_height + line, w * 9 / 10,
+            ozone->theme->text_rgba, false);
+   else if (ozone_net_page_id(ozone) == OZ_NET_LINK)
    {
       int top = ozone->dimensions.header_height;
       const char *hint = menu_link_play_hint();

@@ -43778,6 +43778,30 @@ MSG_HASH(
    "Load a compatible game on each device, then return here to host or join."
    )
 MSG_HASH(
+   MSG_OZONE_PAD_PLAYER,
+   "Player %u"
+   )
+MSG_HASH(
+   MSG_OZONE_PAD_TEST,
+   "Test Controller"
+   )
+MSG_HASH(
+   MSG_OZONE_PAD_FIND,
+   "Find Receivers"
+   )
+MSG_HASH(
+   MSG_OZONE_PAD_ADDRESS,
+   "Enter Address"
+   )
+MSG_HASH(
+   MSG_OZONE_PAD_SCAN,
+   "Scan QR Code"
+   )
+MSG_HASH(
+   MSG_OZONE_PAD_NAME,
+   "Receiver Name"
+   )
+MSG_HASH(
    MSG_OZONE_EDIT_LAYOUT,
    "Edit Layout"
    )

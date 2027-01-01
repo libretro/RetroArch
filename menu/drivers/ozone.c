@@ -15455,8 +15455,7 @@ static void ozone_render(void *data,
 
 #ifdef HAVE_NETWORKING
    if (ozone_net_root(ozone))
-      ozone_net_scale(ozone_room_browser() ? OZ_NET_ROOMS :
-            ozone->depth == 1 ? OZ_NET_HUB : OZ_NET_LINK, ozone->net_scale);
+      ozone_net_scale(ozone_net_page_id(ozone), ozone->net_scale);
 #endif
    if (ozone->classic_editor.save_layout &&
          (!ozone->classic_editor.open || !ozone_net_root(ozone)))

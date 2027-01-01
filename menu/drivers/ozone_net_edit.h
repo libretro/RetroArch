@@ -1,6 +1,21 @@
 #ifdef HAVE_NETWORKING
 #include "../ozone_net_layout.h"
 
+static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
+{
+   const char *label = NULL;
+   if (ozone->depth == 1)
+      return OZ_NET_HUB;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+#ifdef HAVE_REMOTE_RETROPAD
+   if (string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_MENU)))
+      return OZ_NET_PAD;
+   if (string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE)))
+      return OZ_NET_RECEIVER;
+#endif
+   return ozone_room_browser() ? OZ_NET_ROOMS : OZ_NET_LINK;
+}
+
 static void ozone_net_save(unsigned page, const menu_main_state_t *state)
 {
    settings_t *settings = config_get_ptr();
@@ -37,8 +52,7 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    const struct ozone_net_slot *slot;
    if (config_get_ptr()->bools.kiosk_mode_enable)
       return;
-   e->page = ozone_room_browser() ? OZ_NET_ROOMS :
-         ozone->depth == 1 ? OZ_NET_HUB : OZ_NET_LINK;
+   e->page = ozone_net_page_id(ozone);
    e->save_layout = ozone_net_save;
    e->open = true;
    e->advanced = false;
@@ -48,11 +62,28 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    menu_main_defaults(e->history);
    ozone_net_order(e->page, e->history->order, &e->history->hidden);
    ozone_net_scale(e->page, e->history->scale);
+   if (e->page == OZ_NET_RECEIVER)
+   {
+      unsigned i;
+      for (i = 0; i < OZ_NET_KEYS && i < config_get_ptr()->uints.input_max_users; i++)
+      {
+         e->available |= 1u << i;
+         snprintf(e->labels[i], sizeof(e->labels[i]),
+               msg_hash_to_str(MSG_OZONE_PAD_PLAYER), i + 1);
+      }
+      menu_main_index(e);
+      return;
+   }
    for (slot = ozone_net_slots(e->page); slot->key; slot++)
    {
       unsigned key = slot->key - 'A';
+#ifdef HAVE_OVERLAY
+      if (slot->id == MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS && !input_driver_has_keypress_vibrate())
+         continue;
+#endif
 #ifdef HAVE_RQR
-      if (slot->id == MSG_PROFILE_QR_JOIN_SCAN && !config_get_ptr()->bools.qr_code_enable)
+      if ((slot->id == MSG_PROFILE_QR_JOIN_SCAN || slot->id == MSG_REMOTE_PAD_SCAN)
+            && !config_get_ptr()->bools.qr_code_enable)
          continue;
 #endif
       e->available |= 1u << key;
