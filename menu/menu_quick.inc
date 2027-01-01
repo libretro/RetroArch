@@ -8,6 +8,7 @@ struct quick_item
    enum menu_button_symbol button;
    float fraction;
    unsigned slider_type;
+   bool checked;
 };
 
 struct quick_column
@@ -28,7 +29,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    float focus;
    size_t level;
-   bool xmb, pix16;
+   bool xmb, pix16, shader_picker;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -136,7 +137,8 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    if (item->slider_type)
       item->id = MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS;
    strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
-   strlcpy(item->value, (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? "[x]" :
+   item->checked = (entry.flags & MENU_ENTRY_FLAG_CHECKED) != 0;
+   strlcpy(item->value, item->checked ? "[x]" :
          entry.value, sizeof(item->value));
 }
 
@@ -390,6 +392,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    int root_width, panel_limit, target;
    int rows = QUICK_ROWS;
    bool dropdown = false;
+   bool tuning;
+   bool parameter_title = false;
    retro_time_t now = menu_driver_get_current_time();
    unsigned pos = st->input_state.pointer.pos;
    if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
@@ -407,6 +411,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       goto inactive;
    }
    level = depth - quick_root_depth;
+   q->shader_picker = level >= 2 &&
+         (list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM ||
+          list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM);
+   tuning = q->shader_picker || (level >= 2 && menu_shader_parameter_type(list->list[0].type));
    if (level != 1 || !string_is_equal(stack->list[depth-1].label,
             MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))
       quick_editor.mode = QUICK_CLOSED;
@@ -470,7 +478,9 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          ? root_width : q->row) : 0;
    q->rail = q->left;
    target = level ? MIN(panel_limit, q->left + 9*q->row) : root_width;
-   if (level >= 2)
+   /* Leave the game visible for live shader comparisons. Keep the
+    * root rail and full parameter width, including in the value picker. */
+   if (level >= 2 && !tuning)
    {
       /* Keep the first submenu beside the active list when there is
        * enough room for both labels and values. */
@@ -497,10 +507,22 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Show the running preset, even when the pass list has pending edits. */
    if (level && config_get_ptr()->bools.video_shader_enable &&
-         string_is_equal(list->list[0].label,MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE_STR))
+         (tuning || string_is_equal(list->list[0].label,MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE_STR)))
    {
       video_shader_ctx_t live = {0};
       video_shader_driver_get_current_shader(&live);
+      if (q->shader_picker && live.data)
+      {
+         /* Each choice stores its parent parameter type in entry_idx. */
+         unsigned base = list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM
+               ? MENU_SETTINGS_SHADER_PARAMETER_0 : MENU_SETTINGS_SHADER_PRESET_PARAMETER_0;
+         size_t index = list->list[0].entry_idx - base;
+         if (index < live.data->num_parameters && *live.data->parameters[index].desc)
+         {
+            strlcpy(q->title,live.data->parameters[index].desc,sizeof(q->title));
+            parameter_title = true;
+         }
+      }
       if (live.data && *live.data->loaded_preset_path)
          strlcpy(q->preset,path_basename(live.data->loaded_preset_path),sizeof(q->preset));
    }
@@ -568,7 +590,15 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             sizeof(col->items[col->count].title));
       col->count++;
    }
-   if (quick_editor.mode == QUICK_ITEMS)
+   if (tuning && software)
+   {
+      if (!*q->hint)
+         strlcpy(q->hint,q->preset,sizeof(q->hint));
+      q->preset[0] = 0;
+   }
+   if (parameter_title)
+      goto publish;
+   else if (quick_editor.mode == QUICK_ITEMS)
       strlcpy(q->title,msg_hash_to_str(MSG_QUICK_EDIT_ITEMS),sizeof(q->title));
    else if (level && string_is_equal(stack->list[depth-1].label,
             MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR))

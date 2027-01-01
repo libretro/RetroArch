@@ -116,7 +116,7 @@ static void quick_binding_rect(void *ctx, int x, int y, int w, int h, unsigned i
 /* Unit-grid silhouettes are emitted as horizontal runs. No icon files,
  * texture uploads or font-specific symbols are required. */
 static void quick_icon(void *ctx,
-      void (*rect)(void *, int, int, int, int, unsigned), enum msg_hash_enums id,
+      void (*rect)(void *, int, int, int, int, unsigned), unsigned shape,
       int x, int y, int size, unsigned ink)
 {
    static const unsigned short shapes[][9] = {
@@ -149,7 +149,6 @@ static void quick_icon(void *ctx,
       { 0, 0, 128, 479, 128, 31, 0, 511, 0 }
    };
    int i, j;
-   unsigned shape = quick_glyph(id);
    if (shape >= ARRAY_SIZE(shapes))
       shape = QUICK_ICON_LIST;
    for (i = 0; i < 9; i++)
@@ -223,7 +222,8 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       int inset = gap + (int)((1.0f-grow)*gap);
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
-      unsigned glyph = quick_glyph(item->id);
+      bool choice = active && quick_view.shader_picker;
+      unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item->id);
       bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
       bool detail = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS ||
             item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS ||
@@ -269,7 +269,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
             menu_tile_rect(info,left+inset,y+u-inset-gap,width-2*inset,gap,theme->accent);
             menu_tile_rect(info,left+width-inset-gap,y+inset,gap,u-2*inset,theme->accent);
          }
-         if (texture)
+         if (texture && (!choice || item->checked))
             menu_tile_quad(info,left+(u-icon)/2,y+(u-icon)/2,icon,icon,
                   tint,1.0f,&texture);
          else if (item->button != MENU_SYMBOL_NONE)
@@ -287,7 +287,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
             menu_tile_quad(info,end-side/2,y+(u-side)/2,side,side,ink>>8,1.0f,&arrow);
          end -= side/2;
       }
-      else if (labels && *item->value && active)
+      else if (labels && *item->value && active && !choice)
       {
          strlcpy(text,item->value,sizeof(text));
          menu_tile_clip(font,text,sizeof(text),pass ? width/2 : width/3,scale);
@@ -489,7 +489,8 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          int icon = MAX(9,u/2-gap+1);
          bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
          const char *caption = item->title;
-         int value = active && *item->value && strcmp(item->value,"...") ? width/3 : 0;
+         bool choice = active && q->shader_picker;
+         int value = active && !choice && *item->value && strcmp(item->value,"...") ? width/3 : 0;
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
@@ -526,8 +527,9 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          }
          if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(data,canvas->rect,item->button,x+(u-icon)/2,y+(u-icon)/2,icon,color);
-         else
-            quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
+         else if (!choice || item->checked)
+            quick_icon(data,canvas->rect,choice ? QUICK_ICON_CHECK : quick_glyph(item->id),
+                  x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
             canvas->text(data,x+u,y,width-u-value-gap,caption,color);
          if (value && width >= 2*u)
