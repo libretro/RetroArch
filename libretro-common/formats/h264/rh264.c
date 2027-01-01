@@ -1553,6 +1553,10 @@ static RH264_INLINE void rh264_pcm_put(const rh264_frame *f, uint8_t *p,
 /* Clamp a source coordinate to [0, max-1] for edge extension. */
 #define RH264_MC_CLAMP(v, max) ((v) < 0 ? 0 : ((v) >= (max) ? (max)-1 : (v)))
 
+#if defined(RH264_SSE2) || defined(RH264_NEON)
+#include "rh264_deep.inc"
+#endif
+
 /* ---- the sample kernels, per bit depth (rh264_bd.inc) ---- */
 #define RH264_BD  8
 #define RH264_PEL uint8_t
@@ -1752,24 +1756,13 @@ static const uint8_t rh264_deq8[6][64]={
     34,32,43,32,34,32,43,32, 36,34,46,34,36,34,46,34, 34,32,43,32,34,32,43,32,
     46,43,58,43,46,43,58,43, 34,32,43,32,34,32,43,32}};
 
-/* Dequantise an 8x8 block in raster order (8.5.13.1, flat scaling list):
- * value = round(coef * scale * 16 << qp/6 >> 6) with symmetric rounding. */
-static void rh264_dequant8x8(int32_t *c, int qp, const uint8_t *w)
-{
-   int per = qp / 6, rem = qp % 6, i;
-   for (i = 0; i < 64; i++)
-      if (c[i])
-      {
-         int32_t v = (int32_t)((uint32_t)(c[i]
-               * (int32_t)rh264_deq8[rem][i] * w[i]) << per);
-         c[i] = (v + 32) >> 6;
-      }
-}
-
 /* Inverse 8x8 transform (8.5.12.2); output scaled by 64 like the 4x4 path,
  * the caller rounds with (r + 32) >> 6. */
 static void rh264_itransform8x8(const int32_t *d, int32_t *r)
 {
+#ifdef RH264_DEEP_VEC
+   rh264_v_itransform8x8(d, r);
+#else
    int32_t t[64];
    int i;
    for (i = 0; i < 8; i++)
@@ -1809,6 +1802,35 @@ static void rh264_itransform8x8(const int32_t *d, int32_t *r)
       r[32+i]   = b6 - b1; r[40+i] = b4 - b3;
       r[48+i]   = b2 + b5; r[56+i] = b0 - b7;
    }
+#endif
+}
+
+/* The residual of one block, @n by @n with @count coefficients, which
+ * are dequantised and in raster order in @c, onto its prediction. @r
+ * has room for as many. */
+static void rh264_recon(const rh264_frame *f, int depth, uint8_t *d,
+      int stride, const int32_t *c, int32_t *r, int n, int count)
+{
+   if (count == 1 && c[0])
+   {
+      /* its DC alone, which the transform leaves as it is */
+      int i;
+      for (i = 0; i < n * n; i++)
+         r[i] = c[0];
+   }
+   else if (n == 8)
+      rh264_itransform8x8(c, r);
+   else
+      rh264_itransform4x4(c, r);
+   rh264_add_residual(f, depth, d, stride, r, n);
+}
+
+/* rh264_qmul4() for an 8x8 block */
+static void rh264_qmul8(int32_t *qm, int qp, const uint8_t *w)
+{
+   int i, per = qp / 6, rem = qp % 6;
+   for (i = 0; i < 64; i++)
+      qm[i] = (int32_t)((uint32_t)((int32_t)rh264_deq8[rem][i] * w[i]) << per);
 }
 
 
@@ -1828,9 +1850,11 @@ static int rh264_cavlc_plane8x8(rh264_bits *b, rh264_frame *f, int depth,
 {
    int gw = f->mbw * 4;
    int bx8 = (b8 & 1), by8 = (b8 >> 1);
-   int32_t scan[64], coef[64], r[64];
-   int i, k;
-   for (k = 0; k < 64; k++) scan[k] = 0;
+   const uint8_t *sc = RH264_SCAN8(f);
+   const int tb = RH264_TB(f), per = qp / 6, rem = qp % 6;
+   int32_t coef[64], r[64];
+   int i, k, count = 0;
+   for (k = 0; k < 64; k++) coef[k] = 0;
    for (i = 0; i < 4; i++)
    {
       int gx = mbx*4 + bx8*2 + (i & 1), gy = mby*4 + by8*2 + (i >> 1);
@@ -1838,21 +1862,27 @@ static int rh264_cavlc_plane8x8(rh264_bits *b, rh264_frame *f, int depth,
       int32_t sub[16];
       int tc = rh264_residual_block(b, nC, 16, sub);
       if (tc < 0) return -1;
-      for (k = 0; k < 16; k++) scan[4*k + i] = sub[k];
+      for (k = 0; tc && k < 16; k++)
+         if (sub[k])
+         {
+            /* in raster order and, unless the transform is bypassed,
+             * dequantised (8.5.13.1) */
+            const int pos = sc[4*k + i];
+            coef[pos] = tb ? sub[k] : ((int32_t)((uint32_t)(sub[k]
+                        * (int32_t)rh264_deq8[rem][pos] * w8[pos]) << per)
+                  + 32) >> 6;
+         }
+      count += tc;
       nz[gy*gw + gx] = (uint8_t)tc;
    }
-   for (k = 0; k < 64; k++) coef[k] = 0;
-   { const uint8_t *sc = RH264_SCAN8(f);
-     for (k = 0; k < 64; k++) coef[sc[k]] = scan[k]; }
-   if (RH264_TB(f))
+   if (tb)
    {
       rh264_tb_dpcm(coef, 8, 8, dpcm);
       rh264_add_bypass(f, depth, d, stride, coef, 8, 8, 8);
       return 0;
    }
-   rh264_dequant8x8(coef, qp, w8);
-   rh264_itransform8x8(coef, r);
-   rh264_add_residual(f, depth, d, stride, r, 8);
+   if (count)
+      rh264_recon(f, depth, d, stride, coef, r, 8, count);
    return 0;
 }
 
@@ -5179,7 +5209,8 @@ typedef struct {
     * 1.3 KiB), stacking on frames that already sit three deep on the
     * decode path; every use is transient within one residual block,
     * and one macroblock decodes at a time per cabac state. */
-   int32_t  r8_scan[64], r8_coef[64], r8_r[64];
+   /* qm8: a macroblock's rh264_qmul8() */
+   int32_t  qm8[64], r8_coef[64], r8_r[64];
    int32_t  cr_dcs[2][8], cr_cdc[2][8], cr_cac[2][8][16];
 } rh264_cabac;
 
@@ -7071,6 +7102,8 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
    if (t8)
    {
       int b8;
+      if (cbp_luma && !RH264_TB(f))
+         rh264_qmul8(cb->qm8, qpc, w8);
       for (b8 = 0; b8 < 4; b8++)
       {
          int bx8 = (b8 & 1), by8 = (b8 >> 1);
@@ -7085,14 +7118,14 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
          coded = (cbp_luma >> b8) & 1;
          if (coded)
          {
-            int32_t *scan = cb->r8_scan, *coef = cb->r8_coef, *r = cb->r8_r;
+            int32_t *coef = cb->r8_coef, *r = cb->r8_r;
+            int count;
             int inc = rh264_cbf8_ctx(b8, cbp_luma, 1, cblk, L, lblk, U, ublk,
                   have_left, have_up, 1);
-            if (!rh264_cabac_residual(cb, cat_8, inc, 64, scan))
+            count = rh264_cabac_residual_q(cb, cat_8, inc, 64, coef,
+                  RH264_SCAN8(f), RH264_TB(f) ? NULL : cb->qm8);
+            if (!count)
                coded = 0;
-            for (k = 0; k < 64; k++) coef[k] = 0;
-            { const uint8_t *sc = RH264_SCAN8(f);
-              for (k = 0; k < 64; k++) coef[sc[k]] = scan[k]; }
             if (!coded) {}
             else if (tb)
             {
@@ -7100,11 +7133,7 @@ static int rh264_cabac_intra_plane444(rh264_cabac *cb, rh264_frame *f,
                rh264_add_bypass(f, RH264_BDC(f), d, stride, coef, 8, 8, 8);
             }
             else
-            {
-               rh264_dequant8x8(coef, qpc, w8);
-               rh264_itransform8x8(coef, r);
-               rh264_add_residual(f, RH264_BDC(f), d, stride, r, 8);
-            }
+               rh264_recon(f, RH264_BDC(f), d, stride, coef, r, 8, count);
          }
          for (cy2 = 0; cy2 < 2; cy2++) for (cx2 = 0; cx2 < 2; cx2++)
          {
@@ -7468,6 +7497,8 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
    } else if (t8) {
       /* I_NxN with 8x8 transform: predict+residual per 8x8 in raster order */
       int b8;
+      if (cbp_luma && !RH264_TB(f))
+         rh264_qmul8(cb->qm8, RH264_QPP(f), f->w8[0]);
       for (b8 = 0; b8 < 4; b8++) {
          int bx8 = (b8 & 1), by8 = (b8 >> 1);
          uint8_t *d = Y + RH264_OFF(f, (by8*8)*f->ystride + bx8*8);
@@ -7478,7 +7509,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
          int hur = (b8 == 0) ? pu
                  : (b8 == 1) ? pur
                  : (b8 == 2) ? 1 : 0;
-         int k, coded, cy2, cx2;
+         int coded, cy2, cx2;
          { int mA, mB;
            if (hl) mA = f->i4mode[cgy*gw + cgx - 1]; else mA = -1;
            if (hu) mB = f->i4mode[(cgy-1)*gw + cgx]; else mB = -1;
@@ -7495,15 +7526,14 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
          coded = (cbp_luma >> b8) & 1;
          if (coded)
          {
-            int32_t *scan = cb->r8_scan, *coef = cb->r8_coef;
-            int32_t *r = cb->r8_r;
+            int32_t *coef = cb->r8_coef, *r = cb->r8_r;
+            int count;
             int inc = f->c444 ? rh264_cbf8_ctx(b8, cbp_luma, 1, cur->luma,
                   L, L->luma, U, U->luma, have_left, have_up, 1) : 0;
-            if (!rh264_cabac_residual(cb, 5, inc, 64, scan) && f->c444)
+            count = rh264_cabac_residual_q(cb, 5, inc, 64, coef,
+                  RH264_SCAN8(f), RH264_TB(f) ? NULL : cb->qm8);
+            if (!count && f->c444)
                coded = 0;   /* the 4:4:4 8x8 flag can say "nothing" */
-            for (k = 0; k < 64; k++) coef[k] = 0;
-            { const uint8_t *sc = RH264_SCAN8(f);
-     for (k = 0; k < 64; k++) coef[sc[k]] = scan[k]; }
             if (!coded) {}
             else if (RH264_TB(f))
             {
@@ -7511,11 +7541,7 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
                rh264_add_bypass(f, RH264_BDY(f), d, f->ystride, coef, 8, 8, 8);
             }
             else
-            {
-            rh264_dequant8x8(coef, RH264_QPP(f), f->w8[0]);
-            rh264_itransform8x8(coef, r);
-            rh264_add_residual(f, RH264_BDY(f), d, f->ystride, r, 8);
-            }
+               rh264_recon(f, RH264_BDY(f), d, f->ystride, coef, r, 8, count);
          }
          /* the four covered 4x4s inherit the 8x8's coded state (both for
           * neighbouring coded_block_flag contexts and for deblocking) */
@@ -7528,13 +7554,16 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
    } else {
       /* I_4x4: predict+residual per 4x4 in zig scan order */
       int bi;
+      int32_t qm4[16];
+      if (cbp_luma && !RH264_TB(f))
+         rh264_qmul4(qm4, RH264_QPP(f), f->w4[0]);
       for (bi=0; bi<16; bi++) {
          int bx=rh264_blk_x[bi], by=rh264_blk_y[bi];
          int raster = by*4+bx;
          uint8_t *d=Y + RH264_OFF(f, (by*4)*f->ystride+bx*4);
          int predmode, mode=modes[bi];
          int hu=(by>0)||pu, hl=(bx>0)||pl;
-         int hur; int32_t coef[16],r[16]; int k,nz=0;
+         int hur; int32_t coef[16],r[16]; int nz=0;
          /* predicted mode = min(modeA,modeB) */
          { int mA,mB;
            if (bx>0||have_left) mA=f->i4mode[(gy0+by)*gw+(gx0+bx-1)];
@@ -7572,24 +7601,19 @@ static int rh264_cabac_decode_mb_ctx(rh264_cabac *cb, const rh264_sps *sps,
             int hulb=(bx&&by)?1:(bx?hu:(by?hl:pul));
             rh264_intra4x4(f, RH264_BDY(f), d,f->ystride,mode,hu,hl,hur,hulb);
          }
-         for(k=0;k<16;k++)coef[k]=0;
          if (cbp_luma & (1<<(((by>>1)*2)+(bx>>1)))) {
             int a = (bx>0)? cur->luma[raster-1] : (L->avail? L->luma[by*4+3]:1);
             int b = (by>0)? cur->luma[raster-4] : (U->avail? U->luma[12+bx]:1);
             int inc = a + 2*b;
-            int32_t scan[16];
-            nz = rh264_cabac_residual(cb, 2, inc, 16, scan);
-            { const uint8_t *sc = RH264_SCAN4(f);
-              for(k=0;k<16;k++)coef[sc[k]]=scan[k]; }
+            nz = rh264_cabac_residual_q(cb, 2, inc, 16, coef, RH264_SCAN4(f),
+                  RH264_TB(f) ? NULL : qm4);
             cur->luma[raster]=nz?1:0;
-            if (RH264_TB(f)) {
+            if (!nz) {}
+            else if (RH264_TB(f)) {
                rh264_tb_dpcm(coef,4,4,rh264_tb_luma_dpcm(mode));
                rh264_add_bypass(f, RH264_BDY(f), d,f->ystride,coef,4,4,4);
-            } else {
-            rh264_dequant4x4(coef, RH264_QPP(f),0,f->w4[0]);
-            rh264_itransform4x4(coef,r);
-            rh264_add_residual(f, RH264_BDY(f), d, f->ystride, r, 4);
-            }
+            } else
+               rh264_recon(f, RH264_BDY(f), d, f->ystride, coef, r, 4, nz);
          }
          f->nzL[(gy0+by)*gw+(gx0+bx)]=cur->luma[raster];
       }
@@ -7984,6 +8008,8 @@ static void rh264_cabac_p_plane444(rh264_cabac *cb, rh264_frame *f,
    if (t8)
    {
       int b8;
+      if (cbp_luma && !RH264_TB(f))
+         rh264_qmul8(cb->qm8, qpc, w8);
       for (b8 = 0; b8 < 4; b8++)
       {
          int bx8 = (b8 & 1), by8 = (b8 >> 1);
@@ -7991,23 +8017,20 @@ static void rh264_cabac_p_plane444(rh264_cabac *cb, rh264_frame *f,
          int cy2, cx2;
          if (coded)
          {
-            int32_t *scan = cb->r8_scan, *coef = cb->r8_coef, *r = cb->r8_r;
+            int32_t *coef = cb->r8_coef, *r = cb->r8_r;
+            int count;
             uint8_t *d = P + RH264_OFF(f, (by8*8)*stride + bx8*8);
             int inc = rh264_cbf8_ctx(b8, cbp_luma, 1, cblk, L, lblk, U, ublk,
                   have_left, have_up, 0);
-            if (!rh264_cabac_residual(cb, cat_8, inc, 64, scan))
+            count = rh264_cabac_residual_q(cb, cat_8, inc, 64, coef,
+                  RH264_SCAN8(f), RH264_TB(f) ? NULL : cb->qm8);
+            if (!count)
                coded = 0;
-            { const uint8_t *sc = RH264_SCAN8(f);
-              for (k = 0; k < 64; k++) coef[sc[k]] = scan[k]; }
             if (!coded) {}
             else if (RH264_TB(f))
                rh264_add_bypass(f, RH264_BDC(f), d, stride, coef, 8, 8, 8);
             else
-            {
-               rh264_dequant8x8(coef, qpc, w8);
-               rh264_itransform8x8(coef, r);
-               rh264_add_residual(f, RH264_BDC(f), d, stride, r, 8);
-            }
+               rh264_recon(f, RH264_BDC(f), d, stride, coef, r, 8, count);
          }
          for (cy2 = 0; cy2 < 2; cy2++) for (cx2 = 0; cx2 < 2; cx2++)
          {
@@ -8085,6 +8108,8 @@ static void rh264_cabac_p_residual(rh264_cabac *cb, rh264_frame *f,
    {
       /* luma as four 8x8 blocks; the chroma below is untouched */
       int b8;
+      if (cbp_luma && !RH264_TB(f))
+         rh264_qmul8(cb->qm8, RH264_QPP(f), f->w8[1]);
       for (b8 = 0; b8 < 4; b8++)
       {
          int bx8 = (b8 & 1), by8 = (b8 >> 1);
@@ -8092,24 +8117,20 @@ static void rh264_cabac_p_residual(rh264_cabac *cb, rh264_frame *f,
          int cy2, cx2;
          if (coded)
          {
-            int32_t *scan = cb->r8_scan, *coef = cb->r8_coef;
-            int32_t *r = cb->r8_r;
+            int32_t *coef = cb->r8_coef, *r = cb->r8_r;
+            int count;
             uint8_t *d = Y + RH264_OFF(f, (by8*8)*f->ystride + bx8*8);
             int inc = f->c444 ? rh264_cbf8_ctx(b8, cbp_luma, 1, cur->luma,
                   L, L->luma, U, U->luma, have_left, have_up, 0) : 0;
-            if (!rh264_cabac_residual(cb, 5, inc, 64, scan) && f->c444)
+            count = rh264_cabac_residual_q(cb, 5, inc, 64, coef,
+                  RH264_SCAN8(f), RH264_TB(f) ? NULL : cb->qm8);
+            if (!count && f->c444)
                coded = 0;
-            { const uint8_t *sc = RH264_SCAN8(f);
-     for (k = 0; k < 64; k++) coef[sc[k]] = scan[k]; }
             if (!coded) {}
             else if (RH264_TB(f))
                rh264_add_bypass(f, RH264_BDY(f), d, f->ystride, coef, 8, 8, 8);
             else
-            {
-            rh264_dequant8x8(coef, RH264_QPP(f), f->w8[1]);
-            rh264_itransform8x8(coef, r);
-            rh264_add_residual(f, RH264_BDY(f), d, f->ystride, r, 8);
-            }
+               rh264_recon(f, RH264_BDY(f), d, f->ystride, coef, r, 8, count);
          }
          for (cy2 = 0; cy2 < 2; cy2++) for (cx2 = 0; cx2 < 2; cx2++)
          {
@@ -8146,8 +8167,7 @@ static void rh264_cabac_p_residual(rh264_cabac *cb, rh264_frame *f,
                   rh264_add_bypass(f, RH264_BDY(f), d, f->ystride, coef, 4, 4, 4);
                else
                {
-                  rh264_itransform4x4(coef, r);
-                  rh264_add_residual(f, RH264_BDY(f), d, f->ystride, r, 4);
+                  rh264_recon(f, RH264_BDY(f), d, f->ystride, coef, r, 4, nz);
                }
             }
          }

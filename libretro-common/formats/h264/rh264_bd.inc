@@ -457,6 +457,9 @@ static void RH264_FN(add_residual)(RH264_PEL *dst,int stride,const int32_t *r,in
                vcombine_s16(vqmovn_s32(s0),vdup_n_s16(0))));
       }
    }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   (void)y;
+   rh264_deep_add(dst,stride,r,n,RH264_PMAX);
 #else
    { int x;
      for(y=0;y<n;y++) for(x=0;x<n;x++){
@@ -883,6 +886,11 @@ static void RH264_FN(filter_luma_edge_n)(RH264_PEL *e, int s, int ls, int n,
       }
    }
    }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   if (bd <= RH264_DEEP_DEBLOCK_MAX)
+      for (; k + 4 <= n; k += 8)
+         rh264_deep_luma_edge(e + k * ls, s, ls, k + 8 <= n ? 8 : 4, bS == 4,
+               a, be, tc0v, tc0v, RH264_PMAX);
 #endif
    for (; k < n; k++)
       RH264_FN(filter_luma_edge)(e + k * ls, s, bS, a, be, tc0v, bd);
@@ -982,6 +990,12 @@ static void RH264_FN(filter_luma_edge_pair)(RH264_PEL *e, int s, int ls,
             vst1_u8(e + i * ls - 4, r[i]);
          k = 8;
       }
+   }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   if (bd <= RH264_DEEP_DEBLOCK_MAX)
+   {
+      rh264_deep_luma_edge(e, s, ls, 8, bS0 == 4, a, be, t00, t01, RH264_PMAX);
+      k = 8;
    }
 #endif
    for (; k < 8; k++)
@@ -1094,6 +1108,20 @@ static void RH264_FN(filter_chroma_edge_n)(RH264_PEL *e, int s, int ls, int n,
             RH264_FN(neon_store4)(e + (k + i) * ls - 2, r[i]);
          k += rows;
       }
+   }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   if (bd <= RH264_DEEP_DEBLOCK_MAX)
+   {
+      int16_t lanes[2][8];
+      int i;
+      for (i = 0; i < 8; i++)
+      {
+         lanes[0][i] = (int16_t)bS;
+         lanes[1][i] = (int16_t)tc0v;
+      }
+      for (; k + 4 <= n; k += 8)
+         rh264_deep_chroma_edge(e + k * ls, s, ls, k + 8 <= n ? 8 : 4,
+               lanes[0], lanes[1], a, be, RH264_PMAX);
    }
 #endif
    for (; k < n; k++)
@@ -1295,6 +1323,21 @@ static void RH264_FN(filter_chroma_edge_seg)(RH264_PEL *e, int s, int ls, int n,
          }
       }
    }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   if (bd <= RH264_DEEP_DEBLOCK_MAX)
+      for (; k + 8 <= n; k += 8)
+      {
+         int16_t lanes[2][8];
+         int i;
+         for (i = 0; i < 8; i++)
+         {
+            const int sg = ((k + i) * 4) / n;
+            lanes[0][i]  = (int16_t)bS[sg];
+            lanes[1][i]  = (int16_t)tc[sg];
+         }
+         rh264_deep_chroma_edge(e + k * ls, s, ls, 8, lanes[0], lanes[1],
+               a, be, RH264_PMAX);
+      }
 #endif
    for (; k < n; k++)
    {
@@ -1340,11 +1383,13 @@ static void RH264_FN(mc_edge)(RH264_PEL *dst, int dstride, int w, int h,
    }
 }
 
+#if RH264_BD == 8 || !defined(RH264_DEEP_VEC)
 /* 6-tap filter kernel: (E - 5F + 20G + 20H - 5I + J). */
 static RH264_INLINE int RH264_FN(tap6)(int a, int b, int c, int d, int e, int f)
 {
    return a - 5 * b + 20 * c + 20 * d - 5 * e + f;
 }
+#endif
 
 /* Luma motion compensation for a bw x bh block at integer position (bx,by)
  * within the destination, with a quarter-pel MV (mvx,mvy) in 1/4 units.
@@ -1522,6 +1567,11 @@ static void RH264_FN(mc_luma)(RH264_PEL *dst, int dstride,
       pc = pat + 2 * pw + 2;                /* patch centre (block origin) */
    }
 
+#if RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   rh264_deep_mc_luma(dst, dstride, pc, pw, bw, bh, fx, fy, RH264_PMAX,
+         (int32_t*)((RH264_PEL*)scratch + 21 * 21 + 1));
+   (void)x; (void)y; (void)r; (void)c;
+#else
 #define PP(dx,dy) ((int)pc[(y + (dy)) * pw + x + (dx)])
 #define HTAP(px,py) RH264_FN(tap6)((int)pc[(py)*pw+(px)-2],(int)pc[(py)*pw+(px)-1],\
       (int)pc[(py)*pw+(px)],(int)pc[(py)*pw+(px)+1],\
@@ -1873,6 +1923,7 @@ static void RH264_FN(mc_luma)(RH264_PEL *dst, int dstride,
 #undef PP
 #undef HTAP
 #undef VTAP
+#endif
 }
 
 /* Chroma 1/8-pel bilinear MC. mv is the LUMA quarter-pel MV; chroma uses
@@ -1909,6 +1960,13 @@ static void RH264_FN(mc_chroma)(RH264_PEL *dst, int dstride,
          memcpy(dst + y * dstride, pc + y * pw, (size_t)bw * sizeof(RH264_PEL));
       return;
    }
+#if RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   if (bw >= 4)
+   {
+      rh264_deep_mc_chroma(dst, dstride, pc, pw, bw, bh, fx, fy);
+      return;
+   }
+#endif
 #if RH264_BD == 8 && defined(RH264_SSE2)
    {
       const __m128i vz  = _mm_setzero_si128();
@@ -2052,6 +2110,8 @@ static void RH264_FN(wp_row)(RH264_PEL *d, int n, int w, int rnd, int sh, int o,
          x += 4;
       }
    }
+#elif RH264_BD == 16 && defined(RH264_DEEP_VEC)
+   x = rh264_deep_weigh(d, d, d, n, w, 0, rnd, sh, o, RH264_PMAX);
 #endif
    for (; x < n; x++)
    {
@@ -2160,12 +2220,19 @@ static void RH264_FN(bi_block)(RH264_PEL *d, int dstride,
 #else
    { int x;
      for (y = 0; y < h; y++)
-        for (x = 0; x < w; x++)
+     {
+        x = 0;
+#if RH264_BD == 16 && defined(RH264_DEEP_VEC)
+        x = rh264_deep_weigh(d + y*dstride, s0 + y*s0stride, s1 + y*s1stride,
+              w, w0, w1, bias, sh, o, RH264_PMAX);
+#endif
+        for (; x < w; x++)
         {
            int v = ((s0[y*s0stride+x] * w0 + s1[y*s1stride+x] * w1
                  + bias) >> sh) + o;
            d[y*dstride+x] = (RH264_PEL)RH264_CLIP(v);
-        } }
+        }
+     } }
 #endif
 }
 
@@ -2202,6 +2269,14 @@ static void RH264_FN(avg_block)(RH264_PEL *d, int dstride,
          x += 4;
       }
 #endif
+#elif defined(RH264_DEEP_VEC)
+      while (w - x >= 4)
+      {
+         const int n = w - x >= 8 ? 8 : 4;
+         rh264_v_store(dr + x, RH264_V_AVG(rh264_v_load(a + x, n),
+                  rh264_v_load(b + x, n)), n);
+         x += n;
+      }
 #endif
       for (; x < w; x++)
          dr[x] = (RH264_PEL)((a[x] + b[x] + 1) >> 1);

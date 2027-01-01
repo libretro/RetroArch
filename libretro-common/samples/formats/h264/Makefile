@@ -11,6 +11,8 @@ TARGET_VOLATILE := rh264_lossless_test_volatile
 TARGET_HW := rh264_hw_test
 # Savestates: a decoder saved mid-stream and loaded into a new one.
 TARGET_TEST2 := rh264_state_test
+# The vector kernels of deep video, against the plain C ones.
+TARGET_KERNELS := rh264_kernels_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -45,7 +47,7 @@ endif
 
 LDLIBS += -lm -lpthread
 
-all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2)
+all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2) $(TARGET_KERNELS)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -62,6 +64,13 @@ $(TARGET_HW): $(HW_OBJS)
 
 $(TARGET_TEST2): $(STATE_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+# The decoder is part of the test, for its kernels; what a build leaves
+# of it is unused.
+$(TARGET_KERNELS): rh264_kernels_test.c $(wildcard $(LIBRETRO_COMM_DIR)/formats/h264/*) \
+	   $(LIBRETRO_COMM_DIR)/include/formats/rh264.h
+	$(CC) -o $@ $< $(filter-out -DHAVE_THREADS,$(CFLAGS)) -O2 \
+	   -Wno-unused-function $(LDFLAGS) $(filter-out -lpthread,$(LDLIBS))
 
 %.nt.o: %.c
 	$(CC) -c -o $@ $< $(filter-out -DHAVE_THREADS,$(CFLAGS))
@@ -89,6 +98,6 @@ clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS) $(TARGET_TEST) $(NOTHREADS_OBJS) \
 	   $(TARGET_VOLATILE) $(VOLATILE_OBJS) $(TARGET_HW) $(HW_OBJS) \
-	   $(TARGET_TEST2) $(STATE_OBJS)
+	   $(TARGET_TEST2) $(STATE_OBJS) $(TARGET_KERNELS)
 
 .PHONY: clean
