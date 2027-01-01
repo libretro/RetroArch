@@ -20,7 +20,7 @@ struct quick_page
    char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
    unsigned dims;
    int row, left, slide, width, mouse_x, mouse_y;
-   float expand, focus;
+   float focus;
    size_t level;
    bool xmb, pix16;
 };
@@ -30,6 +30,7 @@ static retro_atomic_int_t quick_lock, quick_visible;
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
+static int quick_start_edge;
 
 bool menu_quick_active(void)
 {
@@ -78,6 +79,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    struct quick_column *col;
    int i, w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool changed;
+   float expand;
+   int root_width, panel_limit, target;
    retro_time_t now = menu_driver_get_current_time();
    unsigned pos = st->input_state.pointer.pos;
    if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
@@ -105,6 +108,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    col = level ? &q->child : &q->root;
    if (changed)
    {
+      quick_start_edge = menu_quick_active() && q->dims == dims
+            ? q->left + q->slide + q->width : 0;
       quick_opened = now;
       quick_press = -1;
    }
@@ -121,12 +126,27 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    q->dims = dims;
    q->level = level;
    q->row = MIN(h / (QUICK_ROWS + 2), w / 8);
-   q->expand = quick_progress(now - quick_opened);
+   expand = quick_progress(now - quick_opened);
    q->focus = quick_progress(now - quick_selected);
-   q->left = level ? (w >= 12*q->row && level == 1 ? 5*q->row : q->row) : 0;
-   q->width = MIN(w - q->left, level ? 9*q->row : 6*q->row);
-   q->slide = (int)((1.0f-q->expand)*q->width*0.18f);
-   q->width -= 2*q->slide;
+
+   /* Keep at least a fifth of the game uncovered. Hold the root tiles
+    * in place when both columns fit, otherwise retain their icon rail. */
+   root_width = MIN(6*q->row, w*3/5);
+   panel_limit = w*4/5;
+   q->left = level ? (level == 1 && panel_limit >= root_width + 6*q->row
+         ? root_width : q->row) : 0;
+   target = level ? MIN(panel_limit, q->left + 9*q->row) : root_width;
+   q->slide = 0;
+   if (quick_start_edge)
+   {
+      int edge = quick_start_edge + (int)((target - quick_start_edge)*expand);
+      q->width = MAX(0, edge - q->left);
+   }
+   else
+   {
+      q->slide = (int)((1.0f-expand)*(target-q->left)*0.18f);
+      q->width = target - q->left - 2*q->slide;
+   }
    q->mouse_x = VIDEO_POS_X(pos);
    q->mouse_y = VIDEO_POS_Y(pos);
    col->total = list->size;
@@ -166,7 +186,8 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    static char path[NAME_MAX_LENGTH], label[MENU_LABEL_MAX_LENGTH];
    int hit, press = quick_press;
    *result = 0;
-   if (!list || list->size != col->total || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+   if (!list || list->size != col->total || q->width < 2*q->row ||
+         !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
    x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
    y = y * (int)VIDEO_SCALE_H(q->dims) / (int)VIDEO_SCALE_H(dims);

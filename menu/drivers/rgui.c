@@ -213,6 +213,8 @@ typedef struct
    uint16_t hover_color;
    uint16_t normal_color;
    uint16_t title_color;
+   uint16_t quick_background;
+   uint16_t quick_tile;
    uint16_t bg_dark_color;
    uint16_t bg_light_color;
    uint16_t border_dark_color;
@@ -4691,6 +4693,10 @@ static void rgui_prepare_colors(
    rgui->colors.hover_color             = argb32_to_pixel_platform_format(theme_colors.hover_color);
    rgui->colors.normal_color            = argb32_to_pixel_platform_format(theme_colors.normal_color);
    rgui->colors.title_color             = argb32_to_pixel_platform_format(theme_colors.title_color);
+   rgui->colors.quick_background = argb32_to_pixel_platform_format(
+         MIN(theme_colors.bg_dark_color, (theme_colors.bg_dark_color & 0xFFFFFFu) | 0xC7000000u));
+   rgui->colors.quick_tile = argb32_to_pixel_platform_format(
+         MIN(theme_colors.bg_light_color, (theme_colors.bg_light_color & 0xFFFFFFu) | 0xD4000000u));
    rgui->colors.bg_dark_color           = argb32_to_pixel_platform_format(theme_colors.bg_dark_color);
    rgui->colors.bg_light_color          = argb32_to_pixel_platform_format(theme_colors.bg_light_color);
    rgui->colors.border_dark_color       = argb32_to_pixel_platform_format(theme_colors.border_dark_color);
@@ -7375,7 +7381,7 @@ static void rgui_quick_rect(void *data, int x, int y, int w, int h, unsigned rol
    uint16_t color = role == QUICK_ACCENT ? rgui->colors.hover_color :
          role == QUICK_TEXT ? rgui->colors.normal_color :
          role == QUICK_SELECTED ? rgui->colors.border_dark_color :
-         role == QUICK_TILE ? rgui->colors.bg_light_color : rgui->colors.bg_dark_color;
+         role == QUICK_TILE ? rgui->colors.quick_tile : rgui->colors.quick_background;
    rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
          disp_get_ptr()->framebuf_dims, x, y, w, h, color);
 }

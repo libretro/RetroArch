@@ -113,7 +113,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
          if (width <= u)
             inset = gap;
          menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
-               selected ? theme->selection : theme->header,selected ? 1.0f : 0.72f,NULL);
+               selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
          if (selected && active)
             menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
          if (texture)
@@ -187,23 +187,34 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    end = x+q->width;
    scale = u*0.49f/font->size;
    menu_tiles_viewport(info,true);
-   menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.94f,NULL);
+   menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.78f,NULL);
    /* Some font backends leave blending disabled. Submit the masks
     * together before any text changes the graphics state. */
    for (pass = 0; pass < 2; pass++)
    {
       if (q->level)
          quick_column_draw(info,font,theme,&q->root,0,q->left,false,pass != 0);
-      quick_column_draw(info,font,theme,q->level ? &q->child : &q->root,
-            x,q->width,true,pass != 0);
+      if (q->width >= u)
+         quick_column_draw(info,font,theme,q->level ? &q->child : &q->root,
+               x,q->width,true,pass != 0);
       if (!pass)
          gfx_display_flush_batch(disp_get_ptr());
    }
-   strlcpy(title,q->title,sizeof(title));
-   menu_tile_clip(font,title,sizeof(title),q->width-u,scale);
-   gfx_display_draw_text(font,title,x+u/2,u*2/3,info->dims,theme->header_text,
-         TEXT_ALIGN_LEFT,scale,false,0.0f,false);
-   menu_tile_rect(info,x+gap,u-gap,q->width-2*gap,MAX(1,gap/2),theme->accent);
+   if (q->left > u)
+   {
+      strlcpy(title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),sizeof(title));
+      menu_tile_clip(font,title,sizeof(title),q->left-u,scale);
+      gfx_display_draw_text(font,title,u/2,u*2/3,info->dims,theme->header_text,
+            TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+   }
+   if (q->width >= 2*u)
+   {
+      strlcpy(title,q->title,sizeof(title));
+      menu_tile_clip(font,title,sizeof(title),q->width-u,scale);
+      gfx_display_draw_text(font,title,x+u/2,u*2/3,info->dims,theme->header_text,
+            TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+   }
+   menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
    if (*q->hint)
    {
       char *line;
@@ -240,7 +251,10 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    int n, i;
    void *data = canvas->data;
    canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
-   canvas->text(data,q->left+slide+u/2,0,q->width-u,q->title,QUICK_ACCENT);
+   if (q->left > u)
+      canvas->text(data,u/2,0,q->left-u,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),QUICK_ACCENT);
+   if (q->width >= 2*u)
+      canvas->text(data,q->left+slide+u/2,0,q->width-u,q->title,QUICK_ACCENT);
    if (*q->hint)
       canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,q->hint,QUICK_TEXT);
    for (n = 0; n <= (q->level ? 1 : 0); n++)
@@ -249,6 +263,8 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
       bool active = n || !q->level;
       int x = active ? q->left+slide : 0;
       int width = active ? q->width : q->left;
+      if (width < u)
+         continue;
       for (i = 0; i < col->count; i++)
       {
          const struct quick_item *item = &col->items[i];
@@ -261,9 +277,9 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
          quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
-         if (width > u)
+         if (width >= 2*u)
             canvas->text(data,x+u,y,width-u-value-gap,item->title,color);
-         if (value)
+         if (value && width >= 2*u)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
    }
