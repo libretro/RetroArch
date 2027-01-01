@@ -351,6 +351,11 @@ withdraws the receiver from the peer menu. Run it with `--retroarch`, `--core`,
 variants. Linux CI runs direct and threaded GL menus; Windows can run the same
 oracle natively with D3D12. Native Metal remains a separate macOS handover check.
 
+Use `--ozone-hub` to exercise the Ozone Home shortcut, peer selection,
+incoming requests and Stop on the Netplay grid. The test leaves the hub open
+during discovery and withdrawal and checks focus after each change. For Direct3D
+use `--embedded-shaders` or point `--shader-directory` at the HLSL sources.
+
 `lan_menu_oracle.py --frontend-only --transition --pixels --resize --media FILE`
 checks received menu pixels, core load/unload, fullscreen resizing with fixed wire
 dimensions, and moving movie color bars from the built-in player. Use a short

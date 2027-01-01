@@ -19883,9 +19883,58 @@ static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
    if (!menu_st->entries.list) return;
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
    entries = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   if (stack && stack->size && entries &&
-         !strcmp(stack->list[stack->size - 1].label, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
+   if (!stack || !stack->size || !entries)
+      return;
+   if (string_is_equal(stack->list[stack->size - 1].label,
+            MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
       menu_driver_displaylist_push(menu_st, settings, entries, stack);
+#ifdef HAVE_OZONE
+   else if (string_is_equal(stack->list[stack->size - 1].label,
+            MENU_ENUM_LABEL_NETPLAY_TAB_STR)
+         && string_is_equal(menu_driver_ident(), "ozone")
+         && !settings->bools.kiosk_mode_enable)
+   {
+      size_t i, target = 0;
+      size_t selected = menu_st->selection_ptr;
+      const menu_file_list_cbs_t *cbs = selected < entries->size
+            ? (const menu_file_list_cbs_t*)entries->list[selected].actiondata : NULL;
+      enum msg_hash_enums id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
+      char key[sizeof(((record_pyrowave_lan_peer_t*)0)->key)] = {0};
+
+      /* A request can insert tiles before the selected peer. Keep its
+       * discovery key across the rebuild, even for duplicate names. */
+      if (id == MENU_ENUM_LABEL_PYROWAVE_SEND && entries->list[selected].label)
+         strlcpy(key, entries->list[selected].label, sizeof(key));
+      if (!menu_driver_displaylist_push(menu_st, settings, entries, stack)
+            || !menu_st->entries.list)
+         return;
+      entries = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      if (!entries || !entries->size)
+         return;
+      for (i = 0; i < entries->size; i++)
+      {
+         cbs = (const menu_file_list_cbs_t*)entries->list[i].actiondata;
+         if (!cbs)
+            continue;
+         /* When a peer or request disappears, avoid landing on a
+          * different recipient or a consent action. */
+         if (cbs->enum_idx == MENU_ENUM_LABEL_PYROWAVE_DEVICES)
+            target = i;
+         if (cbs->enum_idx == id && (id != MENU_ENUM_LABEL_PYROWAVE_SEND
+                  || string_is_equal(entries->list[i].label, key)))
+         {
+            target = i;
+            break;
+         }
+      }
+      if (menu_st->selection_ptr != target)
+      {
+         menu_st->selection_ptr = target;
+         if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+      }
+   }
+#endif
 }
 #endif
 

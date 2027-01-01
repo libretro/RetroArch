@@ -17,6 +17,8 @@ p.add_argument('--shader-directory', type=Path)
 p.add_argument('--embedded-shaders', action='store_true')
 p.add_argument('--backend', choices=('glcore', 'vulkan', 'd3d11', 'd3d12'), default='glcore')
 p.add_argument('--media', type=Path)
+p.add_argument('--ozone-hub', action='store_true',
+               help='Exercise live device and consent tiles on the Ozone Netplay tab')
 p.add_argument('--pixels', action='store_true')
 p.add_argument('--transition', action='store_true')
 p.add_argument('--resize', action='store_true')
@@ -85,7 +87,31 @@ def choose(client, name):
     assert name in options, (name, listing)
     return command(client, 'MENU a ' + str(options[name]))
 
+def stream_menu(client):
+    if not a.ozone_hub:
+        return recording_menu(client)
+    listing = command(client, 'MENU open')
+    for _ in range(8):
+        if 'Link Play' in rows(listing):
+            return listing
+        if listing.startswith('MENU Main Menu'):
+            # Netplay is the first dock shortcut in the test config.
+            command(client, 'MENU down')
+            command(client, 'MENU a')
+            # Home dispatches after the dock animation. Repeating A
+            # during the transition can immediately open Browse Rooms.
+            wait(lambda: 'Link Play' in rows(command(client, 'MENU show from 0')),
+                 'Netplay dock shortcut did not open the hub')
+        else:
+            command(client, 'MENU b')
+        listing = command(client, 'MENU show from 0')
+    raise AssertionError('Cannot reach Netplay hub: ' + listing)
+
 def recording_menu(client):
+    if a.ozone_hub:
+        stream_menu(client)
+        choose(client, 'PyroWave Devices')
+        return command(client, 'MENU show from 0')
     listing = command(client, 'MENU open')
     for _ in range(8):
         if '\nMESSAGE ' in listing:
@@ -139,7 +165,9 @@ try:
             'video_driver = "' + a.backend + '"', 'video_threaded = "' + ('true' if a.threaded else 'false') + '"',
             'audio_driver = "' + a.audio_driver + '"', 'video_vsync = "true"', 'video_fullscreen = "false"',
             'pause_nonactive = "false"', 'confirm_quit = "false"', 'menu_pause_libretro = "false"',
-            'menu_driver = "rgui"', 'menu_show_start_screen = "false"',
+            'menu_driver = "ozone"' if a.ozone_hub else 'menu_driver = "rgui"',
+            *(['ozone_main_menu_layout = "0"', 'ozone_home_shortcuts = "4"'] if a.ozone_hub else []),
+            'rgui_show_start_screen = "false"',
             'rgui_browser_directory = "' + a.output.resolve().as_posix() + '"',
             'multimedia_builtin_mediaplayer_enable = "true"', 'menu_thumbnail_preview_audio = "true"',
             'menu_ignore_missing_assets = "true"', 'video_window_custom_size_enable = "true"',
@@ -166,17 +194,25 @@ try:
         recording_menu(client)
         assert not any(label.startswith('Send to ') for label in rows(command(client, 'MENU show from 0')))
         choose(client, 'PyroWave LAN Discovery')
-        command(client, 'MENU close')
+        if a.ozone_hub:
+            # Remain on the hub while the other endpoint starts up. A
+            # newly discovered peer inserts a row before Network.
+            listing = command(client, 'MENU b')
+            command(client, 'MENU select ' + str(rows(listing)['Network']))
+        else:
+            command(client, 'MENU close')
     sender, receiver = clients
     def offered(client, peer):
-        # The sender's rows are in Settings > Recording, wherever its menu is
-        recording_menu(client)
+        stream_menu(client)
         return ('Send to ' + peer['name']) in rows(command(client, 'MENU show from 0'))
     wait(lambda: offered(sender, receiver), 'Receiver not discovered')
+    if a.ozone_hub:
+        listing = command(sender, 'MENU show from 0')
+        assert 'SELECTED %d\n' % rows(listing)['Network'] in listing, listing
     for accept in (False, True):
-        recording_menu(sender)
+        stream_menu(sender)
         choose(sender, 'Send to ' + receiver['name'])
-        recording_menu(receiver)
+        stream_menu(receiver)
         wait(lambda: 'Accept Incoming PyroWave Stream' in rows(command(receiver, 'MENU show from 0')),
              'Incoming request not shown')
         assert 'Receiver ready.' not in text(receiver), 'Receiver accepted without consent'
@@ -195,7 +231,7 @@ try:
             time.sleep(2)
             if a.pixels:
                 from PIL import ImageChops, ImageStat
-                recording_menu(sender)
+                stream_menu(sender)
                 time.sleep(2)
                 first = screenshot(receiver)
                 command(sender, 'MENU b')
@@ -280,7 +316,7 @@ try:
                     motion = sum(ImageStat.Stat(ImageChops.difference(played, moving)).mean) / 3
                     assert motion > .05, ('Built-in movie frames stopped updating', motion)
                 command(sender, 'MENU b')
-            recording_menu(sender)
+            stream_menu(sender)
             choose(sender, 'Stop PyroWave Streaming')
             wait(lambda: 'Frontend session restored.' in text(receiver), 'Game session not restored')
             assert text(receiver).count('FRONTEND_FIXTURE_INIT\n') == 1
@@ -289,10 +325,18 @@ try:
     values = {line.split('\t')[1]: line.split('\t')[2] for line in listing.splitlines()
               if re.match(r'^\d+\t', line)}
     assert values.get('Record') == a.record_driver, 'LAN sender changed the recording driver setting'
+    if a.ozone_hub:
+        command(sender, 'MENU b')
+        wait(lambda: offered(sender, receiver), 'Restored peer did not reappear')
+        listing = command(sender, 'MENU show from 0')
+        command(sender, 'MENU select ' + str(rows(listing)['Send to ' + receiver['name']]))
     recording_menu(receiver)
     choose(receiver, 'PyroWave LAN Discovery')
     wait(lambda: ('Send to ' + receiver['name']) not in rows(command(sender, 'MENU show from 0')),
          'Opted-out receiver is still advertised')
+    if a.ozone_hub:
+        listing = command(sender, 'MENU show from 0')
+        assert 'SELECTED %d\n' % rows(listing)['PyroWave Devices'] in listing, listing
 finally:
     for client in clients:
         if client['process'].poll() is None:
