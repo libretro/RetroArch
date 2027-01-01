@@ -522,6 +522,7 @@ static struct
    retro_time_t back_start_us;
    bool testing;
    bool back_held;
+   bool pointer_pressed;
    bool sensors;
    unsigned sensor_slot;
    bool sensor_enabled[3];
@@ -10933,6 +10934,7 @@ static bool menu_pad_action(const struct menu_row_view *entry, enum menu_action 
       return false;
    pad_preview.testing = true;
    pad_preview.back_held = false;
+   pad_preview.pointer_pressed = false;
    return true;
 }
 #endif
@@ -13762,6 +13764,7 @@ void menu_driver_destroy(
    free(pad_preview.mask);
    pad_preview.mask = NULL;
    pad_preview.visible = pad_preview.testing = false;
+   pad_preview.pointer_pressed = false;
 #endif
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
@@ -17396,6 +17399,9 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
             menu_pointer_outside_press = (unsigned)point->x >= VIDEO_SCALE_W(dims)
                || (unsigned)point->y >= VIDEO_SCALE_H(dims);
+#ifdef HAVE_REMOTE_RETROPAD
+            pad_preview.pointer_pressed = pad_preview.testing && !menu_pointer_outside_press;
+#endif
             if (menu_pointer_outside_press)
             {
                point->retcode = 0;
@@ -17428,6 +17434,23 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                && menu_st->driver_ctx->set_texture && !menu_tiles_touch_active()
                ? disp_get_ptr()->framebuf_dims
                : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+#ifdef HAVE_REMOTE_RETROPAD
+            /* Consume the matching release even if Back closed the test
+             * while the finger or mouse button was still down. */
+            if (pad_preview.pointer_pressed || pad_preview.testing)
+            {
+               if (pad_preview.pointer_pressed
+                     && (unsigned)point->x < VIDEO_SCALE_W(dims)
+                     && (unsigned)point->y < VIDEO_SCALE_H(dims)
+                     && (point->gesture == MENU_INPUT_GESTURE_TAP
+                        || point->gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
+                  pad_preview.testing = false;
+               pad_preview.pointer_pressed = false;
+               menu_pointer_outside_press = false;
+               point->retcode = 0;
+               return true;
+            }
+#endif
             if (menu_pointer_outside_press)
             {
                menu_pointer_outside_press = false;
@@ -17440,14 +17463,6 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
-#ifdef HAVE_REMOTE_RETROPAD
-            if (pad_preview.testing)
-            {
-               pad_preview.testing = false;
-               point->retcode = 0;
-               return true;
-            }
-#endif
             if (menu_tiles_pointer(point->x, point->y, dims, false, point->gesture, &point->retcode))
                return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_up)

@@ -4294,9 +4294,25 @@ int main(void)
          settings_t *settings;
          unsigned swap;
          bool old_swap;
+         unsigned saved_dims = video_driver_get_output_dims();
+         menu_ctx_pointer_t point = {0};
          if (init) retroarch_config_init();
          settings = config_get_ptr();
          old_swap = settings->bools.input_menu_swap_ok_cancel_buttons;
+         video_driver_set_output_dims(VIDEO_SCALE_PACK(640, 480));
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_DOWN, &point);
+         point.gesture = MENU_INPUT_GESTURE_SWIPE_DOWN;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
+         CHECK(menu_pad_testing(), "swipe should not dismiss controller test");
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_DOWN, &point);
+         point.gesture = MENU_INPUT_GESTURE_LONG_PRESS;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
+         CHECK(menu_pad_testing(), "long press should not dismiss controller test");
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_DOWN, &point);
+         point.gesture = MENU_INPUT_GESTURE_TAP;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
+         CHECK(!menu_pad_testing(), "tap dismisses controller test");
+         menu_entry_action(&entry, 0, MENU_ACTION_OK);
          for (swap = 0; swap < 2; swap++)
          {
             unsigned back = swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
@@ -4317,10 +4333,14 @@ int main(void)
             menu->input_time_us += 999999;
             menu_event(settings, &held, &pressed, false);
             CHECK(menu_pad_testing(), "separate Back holds do not accumulate");
+            menu_driver_ctl(RARCH_MENU_CTL_POINTER_DOWN, &point);
             menu->input_time_us++;
             CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_NOOP
                   && !menu_pad_testing(), "one second of Back ends only the test");
+            CHECK(menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point)
+                  && !point.retcode, "controller test consumes release after Back");
          }
+         video_driver_set_output_dims(saved_dims);
          settings->bools.input_menu_swap_ok_cancel_buttons = old_swap;
          menu->input_time_us = saved_time;
          if (init) retroarch_config_deinit();
