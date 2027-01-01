@@ -728,6 +728,10 @@
  */
 #define DEFAULT_SCALE_INTEGER false
 #define DEFAULT_SCALE_INTEGER_AXIS 0
+/* Image behind the game screen. */
+#define DEFAULT_VIDEO_BACKDROP_ENABLE false
+#define DEFAULT_VIDEO_BACKDROP_SCALE VIDEO_BACKDROP_SCALE_AUTO
+#define DEFAULT_VIDEO_BACKDROP_ZOOM 1.000f
 #define DEFAULT_SCALE_INTEGER_SCALING 0
 
 /* Controls aspect ratio handling. */
