@@ -150,8 +150,15 @@ static void keyboard_segment(struct texture_image *image, float x, float y,
          uint32_t *p = image->pixels + j*image->width + i;
          a -= t*dx;
          b -= t*dy;
-         *p = overlay_art_tint(*p, ink, (unsigned)(256 *
-                  overlay_cap_unit(radius + 0.5f - sqrtf(a*a + b*b))));
+         {
+            unsigned coverage = (unsigned)(256 *
+                  overlay_cap_unit(radius + 0.5f - sqrtf(a*a + b*b)));
+            unsigned alpha = *p >> 24;
+            *p = overlay_art_tint(*p, ink, coverage);
+            /* On translucent caps the stroke still reaches full opacity. */
+            if (alpha && alpha < 255)
+               *p += (((255u - alpha) * coverage) >> 8) << 24;
+         }
       }
 }
 
@@ -201,9 +208,30 @@ static uint32_t keyboard_rgb(uint32_t color, bool rgba)
    return rgba ? (color >> 16) | (color & 0xff00) | ((color & 255) << 16) : color;
 }
 
-static bool overlay_keyboard_render(struct texture_image *image, const char *name,
-      unsigned width, unsigned height, uint32_t *tile, bool paired, bool upper)
+struct keyboard_palette
 {
+   uint32_t letter, control, enter, escape, page, function_group, operation, num;
+   uint32_t letter_ink, control_ink, symbol;
+};
+
+static const struct keyboard_palette keyboard_palettes[OVERLAY_KEYBOARD_THEME_COUNT] = {
+   { 0xeeeae0, 0x344256, 0x087977, 0xc54330, 0x225d72, 0x455b76, 0x235970, 0x745a37,
+     0x172333, 0xffffff, 0x235c71 },
+   { 0x293345, 0x151d2b, 0x006e65, 0x992d49, 0x414477, 0x333e59, 0x254466, 0x624329,
+     0xf3f7ff, 0xd5e1fa, 0x8ce5ff },
+   { 0xf9fcff, 0xc0cfe2, 0x83dfca, 0xffb7ac, 0xa2c8fa, 0xdbe7f6, 0xaddce9, 0xffda93,
+     0x14283f, 0x13263e, 0x16568a },
+   { 0x132437, 0x081324, 0x006556, 0x89263b, 0x2a4663, 0x283b53, 0x13485d, 0x613e1d,
+     0xffffff, 0xffffff, 0x9ff5ff }
+};
+
+static bool overlay_keyboard_render(struct texture_image *image, const char *name,
+      unsigned width, unsigned height, uint32_t *tile, bool paired, bool upper,
+      unsigned theme)
+{
+   const struct keyboard_palette *palette = &keyboard_palettes[theme];
+   bool translucent = theme == OVERLAY_KEYBOARD_TRANSLUCENT;
+   bool bright;
    const char *icon = NULL;
    const char *shift = NULL;
    const char *glyphs[5];
@@ -287,17 +315,19 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
    enter = !strcmp(name, "RET");
    light = n == 1 || !strcmp(name, "SPACE") || !strcmp(name, "COM")
          || !strcmp(name, "DOT") || !strcmp(name, "QUO") || !strcmp(name, "SL");
-   base = light ? 0xeeeae0 : enter ? 0x087977 : !strcmp(name, "ESC") ? 0xc54330
-         : !strcmp(name, "FN") || !strcmp(name, "ABC") ? 0x225d72 : 0x344256;
+   bright = theme == OVERLAY_KEYBOARD_LIGHT || (theme == OVERLAY_KEYBOARD_CLASSIC && light);
+   base = light ? palette->letter : enter ? palette->enter
+         : !strcmp(name, "ESC") ? palette->escape
+         : !strcmp(name, "FN") || !strcmp(name, "ABC") ? palette->page : palette->control;
    /* Group the function strip in fours and separate keypad operations
     * from the punctuation keys that send different key codes. */
    if (n == 2 && *name == 'F' && name[1] >= '5' && name[1] <= '8')
-      base = 0x455b76;
+      base = palette->function_group;
    else if (icon && *name == 'K')
-      base = 0x235970;
+      base = palette->operation;
    else if (!strcmp(name, "NUM"))
-      base = 0x745a37;
-   ink = keyboard_rgb(light ? 0x172333 : 0xffffff, image->supports_rgba);
+      base = palette->num;
+   ink = keyboard_rgb(light ? palette->letter_ink : palette->control_ink, image->supports_rgba);
    base = keyboard_rgb(base, image->supports_rgba);
    /* Broad concave face over a recessed skirt. Measure the two side
     * bevels in single-key units even on Return and Space. */
@@ -315,8 +345,8 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
          float rim = overlay_cap_band(face + 0.015f, 35);
          float lip = overlay_cap_band(shell + 0.033f, 38);
          float bowl = overlay_cap_unit(4.0f*x*x + 4.0f*(y + 0.04f)*(y + 0.04f));
-         float glow = (light ? -0.035f : -0.08f) + 0.18f*y + 0.32f*y*y
-               + bowl*(light ? 0.16f : 0.13f) + rim*(0.32f - y*0.52f);
+         float glow = (bright ? -0.035f : -0.08f) + 0.18f*y + 0.32f*y*y
+               + bowl*(bright ? 0.16f : 0.13f) + rim*(0.32f - y*0.52f);
          uint32_t cap = overlay_art_tint(base, glow > 0 ? 0xffffff : 0,
                (unsigned)(256*fabsf(glow)));
          float shade = 0.24f + 0.21f*y + 0.42f*overlay_cap_unit((shell + 0.024f)*50)
@@ -330,6 +360,8 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
             rgb = overlay_art_tint(rgb, y < 0.266f ? 0xffffff : ink,
                   (unsigned)(overlay_cap_unit(0.5f - mark*height)*95));
          }
+         if (translucent)
+            edge *= 0.78f - 0.20f*top + 0.17f*rim;
          image->pixels[row*width + col] = edge > 0 ?
                rgb | ((uint32_t)(edge*255 + 0.5f) << 24) : 0;
       }
@@ -346,7 +378,7 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
       float symbol_unit = unit * 0.57f;
       keyboard_stroke(image, shift, width*0.74f - 5*symbol_unit,
             height*0.17f, symbol_unit, 1.0f, symbol_unit*0.73f,
-            keyboard_rgb(0x235c71, image->supports_rgba));
+            keyboard_rgb(palette->symbol, image->supports_rgba));
       left -= 0.12f*width;
    }
    if (icon)
@@ -361,13 +393,19 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
 }
 
 /* Stack both states once. Switching legends only changes UV coordinates. */
-static bool overlay_keyboard_pair(struct texture_image *image, const char *name)
+bool input_overlay_v2_render_keyboard(struct texture_image *image,
+      const char *name, bool paired, unsigned theme)
 {
-   uint32_t *pixels = (uint32_t*)malloc(128 * 256 * sizeof(*pixels));
+   uint32_t *pixels;
    struct texture_image face = {0};
+   if (!image || !name || theme >= OVERLAY_KEYBOARD_THEME_COUNT)
+      return false;
+   if (!paired)
+      return overlay_keyboard_render(image, name, 0, 0, NULL, false, false, theme);
+   pixels = (uint32_t*)malloc(128 * 256 * sizeof(*pixels));
    face.supports_rgba = image->supports_rgba;
-   if (!pixels || !overlay_keyboard_render(&face, name, 128, 128, pixels, true, false)
-         || !overlay_keyboard_render(&face, name, 128, 128, pixels + 128*128, true, true))
+   if (!pixels || !overlay_keyboard_render(&face, name, 128, 128, pixels, true, false, theme)
+         || !overlay_keyboard_render(&face, name, 128, 128, pixels + 128*128, true, true, theme))
    {
       free(pixels);
       return false;

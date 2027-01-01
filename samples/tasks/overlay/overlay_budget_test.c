@@ -361,6 +361,7 @@ static bool check_stick;
 static bool check_capsule;
 static bool check_rim;
 static bool check_secondary;
+static unsigned keyboard_theme;
 static bool disable_motion;
 static bool check_eightway;
 static bool check_bindings;
@@ -515,6 +516,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {360, 800}, {390, 844}, {844, 390}, {768, 1024},
          {1024, 768}, {1920, 1080}, {3440, 1440}, {5120, 1440}
       };
+      CHECK(((data->flags & OVERLAY_LOADER_THEME_MASK) >> OVERLAY_LOADER_THEME_SHIFT)
+            == keyboard_theme, "keyboard theme did not survive the task queue");
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
             && data->image_count == (paired ? 105 : 104), "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
@@ -522,6 +525,18 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          struct overlay *ol = data->overlays + i;
          struct overlay_desc *d = ol->descs;
          unsigned j, pairs = 0;
+         if (!i && ol->size > 10)
+         {
+            struct texture_image expected = {0};
+            const struct texture_image *cap = &ol->load_images[d[10].image_index];
+            expected.supports_rgba = cap->supports_rgba;
+            CHECK(input_overlay_v2_render_keyboard(&expected, "1/Q", paired, keyboard_theme)
+                  && expected.width == cap->width && expected.height == cap->height
+                  && cap->pixels && !memcmp(cap->pixels, expected.pixels,
+                     cap->width * cap->height * sizeof(uint32_t)),
+                  "loader applied wrong keyboard palette");
+            free(expected.pixels);
+         }
          CHECK(ol->load_images_size == ol->size + (disable_motion ? 0 : i ? 10 : 36),
                "keyboard preview slots");
          CHECK(ol->size == 56 + i && (ol->flags & OVERLAY_HAS_SHAPES)
@@ -1705,6 +1720,26 @@ static void lane_shape_style(void)
       free(a.pixels);
       free(b.pixels);
    }
+   {
+      uint32_t faces[OVERLAY_KEYBOARD_THEME_COUNT];
+      for (i = 0; i < OVERLAY_KEYBOARD_THEME_COUNT; i++)
+      {
+         struct texture_image cap = {0};
+         unsigned j;
+         CHECK(input_overlay_v2_render_keyboard(&cap, "1/I", true, i),
+               "theme render failed");
+         if (!cap.pixels)
+            break;
+         faces[i] = cap.pixels[64*128 + 24];
+         for (j = 0; j < i; j++)
+            CHECK(faces[i] != faces[j], "duplicate keyboard palette");
+         CHECK(!cap.pixels[0] && (cap.pixels[(128 + 64)*128 + 64] >> 24) == 255,
+               "opaque legend and clear corners");
+         CHECK(((faces[i] >> 24) < 255) == (i == OVERLAY_KEYBOARD_TRANSLUCENT),
+               "only translucent key faces should show the background");
+         free(cap.pixels);
+      }
+   }
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");
@@ -1958,12 +1993,14 @@ int main(void)
       unsigned key;
       for (key = 0; key <= ARRAY_SIZE(overlay_builtin_keyboards) + 1; key++)
       {
+         keyboard_theme = key % OVERLAY_KEYBOARD_THEME_COUNT;
          disable_motion = key == ARRAY_SIZE(overlay_builtin_keyboards);
          loaded_overlays = loaded_descs = images_loaded = 0;
          task_queue_init(false, NULL);
          CHECK(task_push_overlay_load_default(overlay_cb,
                   overlay_builtin_keyboards[key % ARRAY_SIZE(overlay_builtin_keyboards)].path,
                   OVERLAY_LOADER_IS_OSK | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0)
+                  | (keyboard_theme << OVERLAY_LOADER_THEME_SHIFT)
                   | (key <= ARRAY_SIZE(overlay_builtin_keyboards) ? OVERLAY_LOADER_KEY_LEGENDS : 0),
                   NULL), "built-in keyboard unavailable");
          while (queue_busy())

@@ -6,6 +6,7 @@
  * https://github.com/libretro/common-overlays/tree/d57cf07/gamepads/neo-retropad
  * https://creativecommons.org/licenses/by/4.0/
  */
+#include "overlay_v2_builtin.h"
 #include "overlay_v2_art.h"
 #include "../gfx/gfx_icon_coverage.h"
 
@@ -1299,8 +1300,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       name += 7;
    if (!strncmp(name, "keyboard/", 9))
       return layer == OVERLAY_ART_KEY_PAIR
-            ? (!width && !tile && overlay_keyboard_pair(image, name + 9))
-            : overlay_keyboard_render(image, name + 9, width, height, tile, false, false);
+            ? (!width && !tile && input_overlay_v2_render_keyboard(image, name + 9, true, OVERLAY_KEYBOARD_CLASSIC))
+            : overlay_keyboard_render(image, name + 9, width, height, tile, false, false, OVERLAY_KEYBOARD_CLASSIC);
    if (!strncmp(name, "path/", 5))
    {
       uint32_t colors[OVERLAY_PATH_COLORS] = {0};

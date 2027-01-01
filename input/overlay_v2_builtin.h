@@ -10,6 +10,15 @@
 #define OVERLAY_V2_OSK_PICKER_PATH "builtin:keyboards"
 #define OVERLAY_V2_PICKER_PATH "builtin:gamepads"
 
+enum overlay_keyboard_theme
+{
+   OVERLAY_KEYBOARD_CLASSIC,
+   OVERLAY_KEYBOARD_DARK,
+   OVERLAY_KEYBOARD_LIGHT,
+   OVERLAY_KEYBOARD_TRANSLUCENT,
+   OVERLAY_KEYBOARD_THEME_COUNT
+};
+
 struct overlay_builtin_keyboard
 {
    const char *path;

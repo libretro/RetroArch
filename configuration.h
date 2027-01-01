@@ -536,6 +536,7 @@ typedef struct settings
       unsigned camera_dims;
 
 #ifdef HAVE_OVERLAY
+      unsigned input_osk_overlay_theme;
       unsigned input_overlay_show_inputs;
       unsigned input_overlay_show_inputs_port;
       unsigned input_overlay_dpad_diagonal_sensitivity;

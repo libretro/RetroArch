@@ -2124,6 +2124,10 @@ MSG_HASH(
    "video_layout_directory"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_OSK_OVERLAY_THEME,
+   "input_osk_overlay_theme"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY,
    "input_osk_overlay_opacity"
    )

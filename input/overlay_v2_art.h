@@ -60,6 +60,8 @@ enum overlay_art_layer
 };
 
 bool input_overlay_v2_has_rim(const char *ref);
+bool input_overlay_v2_render_keyboard(struct texture_image *image,
+      const char *name, bool paired, unsigned theme);
 bool input_overlay_v2_render_layer(struct texture_image *image, const char *name,
       unsigned width, unsigned height, enum overlay_art_layer layer);
 bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,

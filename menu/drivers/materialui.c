@@ -4616,6 +4616,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_OSK_OVERLAY_PRESET:
       case MENU_ENUM_LABEL_OVERLAY_PRESET:
          return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_OSK_OVERLAY_THEME:
       case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
       case MENU_ENUM_LABEL_OVERLAY_OPACITY:
          return MUI_TEXTURE_APPEARANCE;

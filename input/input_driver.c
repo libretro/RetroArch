@@ -15382,6 +15382,8 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->builtin_keyboard = overlay_builtin_keyboard_find(ol->path) != NULL;
    if (ol->builtin_keyboard)
    {
+      ol->keyboard_theme = (data->flags & OVERLAY_LOADER_THEME_MASK)
+            >> OVERLAY_LOADER_THEME_SHIFT;
       ol->one_handed = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
       ol->keyboard_locks = RETROKMOD_NUMLOCK;
    }
@@ -15589,6 +15591,10 @@ void input_overlay_init(void)
          && *settings->paths.path_osk_overlay;
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
+   bool builtin_keyboard          = overlay_builtin_keyboard_find(path_overlay) != NULL;
+   unsigned theme                 = builtin_keyboard
+         && settings->uints.input_osk_overlay_theme < OVERLAY_KEYBOARD_THEME_COUNT
+         ? settings->uints.input_osk_overlay_theme : OVERLAY_KEYBOARD_CLASSIC;
    /* A pack loaded under the other animation setting is reloaded */
    uint16_t no_anim               =
          settings->bools.input_overlay_allow_animated_images
@@ -15596,6 +15602,7 @@ void input_overlay_init(void)
    bool overlay_shown             = ol
          && (ol->flags & INPUT_OVERLAY_ENABLE)
          && (ol->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
+         && ol->keyboard_theme == theme
          && string_is_equal(path_overlay, ol->path);
    /* A cached pack is reusable only while it still has something to
     * upload from: the pixels are released once they are on the GPU,
@@ -15604,6 +15611,7 @@ void input_overlay_init(void)
    bool overlay_cached            = ol_cache
          && (ol_cache->flags & INPUT_OVERLAY_ALIVE)
          && (ol_cache->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
+         && ol_cache->keyboard_theme == theme
          && string_is_equal(path_overlay, ol_cache->path)
          && input_overlay_has_source(ol_cache);
    bool overlay_hidden            = !ol && overlay_cached;
@@ -15644,11 +15652,12 @@ void input_overlay_init(void)
    {
       const video_overlay_interface_t *iface = NULL;
       void *iface_data = NULL;
-      bool legends = overlay_builtin_keyboard_find(path_overlay)
+      bool legends = builtin_keyboard
             && video_driver_get_overlay_interface(&iface, &iface_data)
             && iface && iface->tex_geom;
       task_push_overlay_load_default(input_overlay_loaded, path_overlay,
             (want_osk ? OVERLAY_LOADER_IS_OSK : 0)
+          | (theme << OVERLAY_LOADER_THEME_SHIFT)
           | (legends ? OVERLAY_LOADER_KEY_LEGENDS : 0)
           | (no_anim  ? OVERLAY_LOADER_NO_ANIM : 0),
             (void*)input_overlay_load_generation);

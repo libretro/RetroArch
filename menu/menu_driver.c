@@ -5932,6 +5932,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       /* Keyboard Overlay */
       case MENU_ENUM_LABEL_OSK_OVERLAY_PRESET:
          return 226;
+      case MENU_ENUM_LABEL_OSK_OVERLAY_THEME:
       case MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE:
       case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
          return 227;

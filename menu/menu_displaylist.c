@@ -17328,6 +17328,7 @@ unsigned menu_displaylist_build_list(
          {
             static const menu_displaylist_settings_row_t dl_rows_13[] = {
                { MENU_ENUM_LABEL_OSK_OVERLAY_PRESET, PARSE_ONLY_PATH, false },
+               { MENU_ENUM_LABEL_OSK_OVERLAY_THEME, PARSE_ONLY_UINT, false },
                { MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE, PARSE_ONLY_BOOL, false },
                { MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY, PARSE_ONLY_FLOAT, false },
             };

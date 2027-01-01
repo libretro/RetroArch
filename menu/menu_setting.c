@@ -9319,6 +9319,19 @@ static size_t setting_get_string_representation_uint_cloud_sync_sync_mode(
 #endif
 
 #if defined(HAVE_OVERLAY)
+static size_t setting_get_string_representation_uint_osk_theme(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   static const enum msg_hash_enums themes[] = {
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_TRANSLUCENT
+   };
+   unsigned value = setting ? *setting->value.target.unsigned_integer : 0;
+   return setting_copy_message(themes[value < ARRAY_SIZE(themes) ? value : 0], s, len);
+}
+
 static size_t setting_get_string_representation_uint_input_overlay_show_inputs(
       rarch_setting_t *setting, char *s, size_t len)
 {

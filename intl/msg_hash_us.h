@@ -16874,6 +16874,30 @@ MSG_HASH(
    "Adjust keyboard overlay to its original aspect ratio. Disable to stretch to screen."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_THEME,
+   "Keyboard Theme"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_OSK_OVERLAY_THEME,
+   "Choose the appearance of built-in keyboard overlays. Custom presets use their own artwork."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   "Classic"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   "Dark"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   "Light"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OSK_THEME_TRANSLUCENT,
+   "Translucent"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_OPACITY,
    "Keyboard Overlay Opacity"
    )

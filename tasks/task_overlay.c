@@ -645,7 +645,17 @@ static bool task_overlay_load_image_texture(
 
       if (loader->format_version == 2 && strncmp(rel_path, "@shape/", 7) == 0)
       {
-         if (!input_overlay_v2_render_layer(image, rel_path + 7, w, h, layer))
+         if ((loader->flags & OVERLAY_LOADER_THEME_MASK)
+               && !strncmp(rel_path, "@shape/keyboard/", 16)
+               && overlay_builtin_keyboard_find(loader->overlay_path))
+         {
+            unsigned theme = (loader->flags & OVERLAY_LOADER_THEME_MASK)
+                  >> OVERLAY_LOADER_THEME_SHIFT;
+            if (!input_overlay_v2_render_keyboard(image, rel_path + 16,
+                     layer == OVERLAY_ART_KEY_PAIR, theme))
+               return false;
+         }
+         else if (!input_overlay_v2_render_layer(image, rel_path + 7, w, h, layer))
             return false;
       }
       else if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
@@ -2332,7 +2342,8 @@ bool task_push_overlay_load_default(
    }
 
    loader->flags           |= (uint8_t)(flags
-         & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM | OVERLAY_LOADER_KEY_LEGENDS));
+         & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM
+            | OVERLAY_LOADER_KEY_LEGENDS | OVERLAY_LOADER_THEME_MASK));
 #ifdef RARCH_INTERNAL
    gfx_surface_image_request(&loader->req, gfx_surface_wants_rgba(),
          GFX_SURFACE_REQ_COMPRESSED);
