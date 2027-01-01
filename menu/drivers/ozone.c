@@ -12888,6 +12888,21 @@ static enum menu_action ozone_parse_menu_entry_action(
 #include "../../tasks/tasks_internal.h"
 #endif
 #include "ozone_home.h"
+
+/* Try local game artwork once when a playlist lookup misses. Prefer
+ * ICON0 for the cover and PIC1 for a second Classic preview. */
+static void ozone_playstation_fallback(playlist_t *playlist, size_t index,
+      gfx_thumbnail_t *thumbnail, unsigned threshold, bool icon, bool alternate)
+{
+   char path[PATH_MAX_LENGTH];
+   if (!ozone_home_playstation_art(playlist, index, icon, path))
+      return;
+   gfx_thumbnail_request_file(path, thumbnail, threshold);
+   if (alternate && thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
+         && ozone_home_playstation_art(playlist, index, !icon, path))
+      gfx_thumbnail_request_file(path, thumbnail, threshold);
+}
+
 #include "ozone_classic.h"
 
 /* Keep the real dropdown list live for its setting callbacks. Only the
@@ -15050,6 +15065,7 @@ static void ozone_update_covers(ozone_handle_t *ozone,
       ozone_node_t *node = (ozone_node_t*)list->list[i].userdata;
       const struct playlist_entry *entry = NULL;
       bool visible = false;
+      bool was_unknown;
       bool show_sublabel = ozone->cover_sublabels
             && (!settings->bools.menu_show_sublabels_current_selection_only
                   || (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) && i == selection));
@@ -15073,8 +15089,12 @@ static void ozone_update_covers(ozone_handle_t *ozone,
             default_core, default_name);
       node->cover->current_content = ozone_cover_is_current(entry,
             active_content, active_core, default_core);
+      was_unknown = node->cover->image.status == GFX_THUMBNAIL_STATUS_UNKNOWN;
       gfx_thumbnail_process_cover(&batch, list->list[i].entry_idx,
             &node->cover->image, visible);
+      if (was_unknown && node->cover->image.status == GFX_THUMBNAIL_STATUS_MISSING)
+         ozone_playstation_fallback(playlist, list->list[i].entry_idx,
+               &node->cover->image, batch.upscale_threshold, true, true);
 #ifdef HAVE_NETWORKING
       if (download && visible && !node->cover->requested
             && node->cover->image.status == GFX_THUMBNAIL_STATUS_MISSING
@@ -16072,8 +16092,12 @@ static void ozone_render(void *data,
       unsigned gfx_thumbnail_upscale_threshold = settings->uints.gfx_thumbnail_upscale_threshold;
       bool network_on_demand_thumbnails        = settings->bools.network_on_demand_thumbnails;
 
-#ifdef HAVE_NETWORKING
       enum ozone_pending_thumbnail_type pending = ozone->thumbnails.pending;
+      bool try_right = (pending & OZONE_PENDING_THUMBNAIL_RIGHT)
+            && ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_UNKNOWN;
+      bool try_left = (pending & OZONE_PENDING_THUMBNAIL_LEFT)
+            && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_UNKNOWN;
+#ifdef HAVE_NETWORKING
       bool defer = network_on_demand_thumbnails && playlist && menu_st->thumbnail_path_data
             && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
             && !(ozone->flags2 & (OZONE_FLAG2_SELECTION_CORE_IS_VIEWER |
@@ -16140,6 +16164,18 @@ static void ozone_render(void *data,
             break;
          default:
             break;
+      }
+
+      if (playlist && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            && !(ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER))
+      {
+         bool single = pending != OZONE_PENDING_THUMBNAIL_BOTH;
+         if (try_right && ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_MISSING)
+            ozone_playstation_fallback(playlist, selection, &ozone->thumbnails.right,
+                  gfx_thumbnail_upscale_threshold, true, single);
+         if (try_left && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_MISSING)
+            ozone_playstation_fallback(playlist, selection, &ozone->thumbnails.left,
+                  gfx_thumbnail_upscale_threshold, single, single);
       }
 
 #ifdef HAVE_NETWORKING
