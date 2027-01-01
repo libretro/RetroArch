@@ -43830,6 +43830,50 @@ MSG_HASH(
    "Receiver Name"
    )
 MSG_HASH(
+   MSG_OZONE_PYRO_DISCOVERY,
+   "LAN Discovery"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_OUTPUT_HELP,
+   "Include menus, notifications and mixed audio in the next stream. Turn off to share only the game."
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_NAME,
+   "Device Name"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_OFF,
+   "Turn on LAN Discovery to find receivers and allow incoming requests."
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_WAIT,
+   "Looking for nearby receivers. Enable LAN Discovery on the other device."
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_READY,
+   "Choose a receiver to request a stream."
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_REQUEST,
+   "Incoming stream request"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_ACTIVE,
+   "Streaming"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_ACCEPT,
+   "Accept Stream"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_DECLINE,
+   "Decline Stream"
+   )
+MSG_HASH(
+   MSG_OZONE_PYRO_STOP,
+   "Stop Streaming"
+   )
+MSG_HASH(
    MSG_OZONE_EDIT_LAYOUT,
    "Edit Layout"
    )

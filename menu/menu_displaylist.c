@@ -16198,6 +16198,10 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_RECORDING_SETTINGS_LIST:
          {
+#if defined(HAVE_OZONE) && defined(HAVE_PYROWAVE)
+            bool devices = ozone_net_home(settings) && !settings->bools.kiosk_mode_enable
+                  && MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0)->size == 2;
+#endif
             unsigned streaming_mode = settings->uints.streaming_mode;
             const record_driver_t *driver = recording_driver_find(settings->arrays.record_driver);
             bool is_ffmpeg          = driver && !strcmp(driver->ident, "ffmpeg");
@@ -16251,8 +16255,13 @@ unsigned menu_displaylist_build_list(
                }
             }
 
-            count += menu_displaylist_parse_selective_list(list, settings,
-                  build_list, ARRAY_SIZE(build_list), false);
+#if defined(HAVE_OZONE) && defined(HAVE_PYROWAVE)
+            /* The hub enters this list through PyroWave Devices. Keep
+             * unrelated recording options in the normal settings route. */
+            if (!devices)
+#endif
+               count += menu_displaylist_parse_selective_list(list, settings,
+                     build_list, ARRAY_SIZE(build_list), false);
 #ifdef HAVE_PYROWAVE
             {
                static const menu_displaylist_build_info_t lan_settings[] = {
@@ -16265,6 +16274,17 @@ unsigned menu_displaylist_build_list(
                for (peer_index = 0; peer_index < ARRAY_SIZE(lan_settings); peer_index++)
                   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, lan_settings[peer_index].enum_idx,
                            lan_settings[peer_index].parse_type, false) == 0) count++;
+#ifdef HAVE_OZONE
+               if (devices)
+               {
+                  if (settings->bools.settings_show_recording)
+                     count += menu_entries_append_action(list,
+                           MENU_ENUM_LABEL_VALUE_RECORDING_SETTINGS,
+                           MENU_ENUM_LABEL_RECORDING_SETTINGS_STR,
+                           MENU_ENUM_LABEL_RECORDING_SETTINGS);
+                  count = ozone_net_arrange(list, OZ_NET_PYRO);
+               }
+#endif
                count += menu_displaylist_pyrowave_actions(list);
             }
 #endif

@@ -7,6 +7,10 @@ static unsigned ozone_net_page_id(const ozone_handle_t *ozone)
    if (ozone->depth == 1)
       return OZ_NET_HUB;
    menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+#ifdef HAVE_PYROWAVE
+   if (ozone->depth == 2 && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
+      return OZ_NET_PYRO;
+#endif
 #ifdef HAVE_REMOTE_RETROPAD
    if (string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_MENU)))
       return OZ_NET_PAD;
@@ -77,6 +81,13 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    for (slot = ozone_net_slots(e->page); slot->key; slot++)
    {
       unsigned key = slot->key - 'A';
+#ifdef HAVE_PYROWAVE
+      if (slot->id == MENU_ENUM_LABEL_RECORDING_SETTINGS && !config_get_ptr()->bools.settings_show_recording)
+         continue;
+      if (slot->id == MENU_ENUM_LABEL_PYROWAVE_SHADER_DIRECTORY &&
+            !config_get_ptr()->bools.menu_show_advanced_settings)
+         continue;
+#endif
 #ifdef HAVE_OVERLAY
       if (slot->id == MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS && !input_driver_has_keypress_vibrate())
          continue;

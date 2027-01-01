@@ -111,7 +111,11 @@ def recording_menu(client):
     if a.ozone_hub:
         stream_menu(client)
         choose(client, 'PyroWave Devices')
-        return command(client, 'MENU show from 0')
+        listing = command(client, 'MENU show from 0')
+        options = rows(listing)
+        assert 'PyroWave LAN Discovery' in options and 'Stream Entire RetroArch' in options, listing
+        assert 'Record' not in options and 'Streaming Mode' not in options, listing
+        return listing
     listing = command(client, 'MENU open')
     for _ in range(8):
         if '\nMESSAGE ' in listing:
@@ -210,9 +214,11 @@ try:
         listing = command(sender, 'MENU show from 0')
         assert 'SELECTED %d\n' % rows(listing)['Network'] in listing, listing
     for accept in (False, True):
-        stream_menu(sender)
+        # Exercise live updates on the device screen as well as the hub.
+        open_menu = recording_menu if a.ozone_hub and not accept else stream_menu
+        open_menu(receiver)
+        open_menu(sender)
         choose(sender, 'Send to ' + receiver['name'])
-        stream_menu(receiver)
         wait(lambda: 'Accept Incoming PyroWave Stream' in rows(command(receiver, 'MENU show from 0')),
              'Incoming request not shown')
         assert 'Receiver ready.' not in text(receiver), 'Receiver accepted without consent'
@@ -322,6 +328,10 @@ try:
             assert text(receiver).count('FRONTEND_FIXTURE_INIT\n') == 1
             assert 'FRONTEND_FIXTURE_DEINIT' not in text(receiver)
     listing = recording_menu(sender)
+    if a.ozone_hub:
+        choose(sender, 'Recording')
+        listing = command(sender, 'MENU show from 0')
+        command(sender, 'MENU b')
     values = {line.split('\t')[1]: line.split('\t')[2] for line in listing.splitlines()
               if re.match(r'^\d+\t', line)}
     assert values.get('Record') == a.record_driver, 'LAN sender changed the recording driver setting'

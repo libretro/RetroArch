@@ -19928,18 +19928,19 @@ static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
       settings_t *settings)
 {
    menu_rows_t *stack, *entries;
+   bool recording;
    menu_st->frame_work &= ~MENU_FRAME_WORK_PYROWAVE;
    if (!menu_st->entries.list) return;
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
    entries = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    if (!stack || !stack->size || !entries)
       return;
-   if (string_is_equal(stack->list[stack->size - 1].label,
-            MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
-      menu_driver_displaylist_push(menu_st, settings, entries, stack);
+   recording = string_is_equal(stack->list[stack->size - 1].label,
+         MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR);
 #ifdef HAVE_OZONE
-   else if (string_is_equal(stack->list[stack->size - 1].label,
-            MENU_ENUM_LABEL_NETPLAY_TAB_STR)
+   if ((string_is_equal(stack->list[stack->size - 1].label, MENU_ENUM_LABEL_NETPLAY_TAB_STR)
+         || (recording && stack->size == 2 && stack->list[0].type == MENU_NETPLAY_TAB
+            && !settings->uints.menu_ozone_main_menu_layout))
          && string_is_equal(menu_driver_ident(), "ozone")
          && !settings->bools.kiosk_mode_enable)
    {
@@ -19982,8 +19983,11 @@ static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
          if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
             menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
       }
+      return;
    }
 #endif
+   if (recording)
+      menu_driver_displaylist_push(menu_st, settings, entries, stack);
 }
 #endif
 

@@ -16459,6 +16459,10 @@ OZONE_NOINLINE static void ozone_draw_header(
       title_source = msg_hash_to_str(ozone->home.grid
             ? MENU_ENUM_LABEL_VALUE_OZONE_ALL_GAMES : MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME);
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_PYROWAVE
+   else if (ozone_net_root(ozone) && ozone_net_page_id(ozone) == OZ_NET_PYRO)
+      title_source = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES);
+#endif
    else if (ozone_net_root(ozone) && ozone_room_browser())
       title_source = msg_hash_to_str(MSG_OZONE_BROWSE_ROOMS);
    else if (ozone->depth == 1 && ozone_net_root(ozone))

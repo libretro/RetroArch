@@ -3,7 +3,7 @@
 
 #include "../core_instance.h"
 
-enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER };
+enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_RECEIVER, OZ_NET_PYRO };
 
 /* Keys are persistent across builds. Lowercase hides a shortcut. */
 struct ozone_net_slot
@@ -53,6 +53,16 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 #endif
       {0}
    };
+#ifdef HAVE_PYROWAVE
+   static const struct ozone_net_slot pyro[] = {
+      {'A', MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE, MSG_OZONE_PYRO_DISCOVERY},
+      {'B', MENU_ENUM_LABEL_PYROWAVE_FULL_OUTPUT, MENU_ENUM_LABEL_VALUE_PYROWAVE_FULL_OUTPUT},
+      {'C', MENU_ENUM_LABEL_PYROWAVE_DEVICE_NAME, MSG_OZONE_PYRO_NAME},
+      {'D', MENU_ENUM_LABEL_PYROWAVE_SHADER_DIRECTORY, MENU_ENUM_LABEL_VALUE_PYROWAVE_SHADER_DIRECTORY},
+      {'E', MENU_ENUM_LABEL_RECORDING_SETTINGS, MENU_ENUM_LABEL_VALUE_RECORDING_SETTINGS},
+      {0}
+   };
+#endif
 #ifdef HAVE_REMOTE_RETROPAD
    static const struct ozone_net_slot pad[] = {
       {'A', MSG_REMOTE_PAD_TEST, MSG_OZONE_PAD_TEST},
@@ -71,6 +81,10 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
    };
    if (page == OZ_NET_PAD)
       return pad;
+#endif
+#ifdef HAVE_PYROWAVE
+   if (page == OZ_NET_PYRO)
+      return pyro;
 #endif
    return page == OZ_NET_HUB ? hub : page == OZ_NET_LINK ? link : rooms;
 }
