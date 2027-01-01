@@ -715,6 +715,7 @@ typedef struct
    int x, y, width, max_width, press_y;
    size_t slider_choice; /* One-based, zero until the anchor slider changes. */
    bool opens_above;
+   bool parent_settings;
    size_t press_first;
    float parent_scroll;
    char title[NAME_MAX_LENGTH];
@@ -4521,11 +4522,19 @@ static const char *materialui_sublabel_view(materialui_handle_t *mui,
    return mui->row_text;
 }
 
+/* A dropdown replaces the live list, but the rows behind it still
+ * need the parent page's line breaks and baseline. */
+static bool materialui_settings_text_layout(const materialui_handle_t *mui)
+{
+   return mui->popup.rows ? mui->popup.parent_settings
+         : mui->settings_page && !mui->settings_results;
+}
+
 static int materialui_sublabel_columns(const materialui_handle_t *mui,
       const char *text, int width)
 {
    unsigned advance = mui->font_data.hint.glyph_width;
-   if (mui->settings_page && !mui->settings_results && mui->word_wrap == word_wrap)
+   if (materialui_settings_text_layout(mui) && mui->word_wrap == word_wrap)
    {
       int columns;
       size_t len = text ? strlen(text) : 0;
@@ -9622,7 +9631,7 @@ static void materialui_render_default_layout(
        *   (needs a little extra padding at the top, since
        *   the line ascender is usually somewhat taller
        *   than the visible text) */
-      if (mui->settings_page && !mui->settings_results)
+      if (materialui_settings_text_layout(mui))
          vertical_margin += mui->sublabel_gap / 2;
       label_y      = entry_y + vertical_margin + mui->font_data.list.line_ascender;
       value_icon_y = label_y + (mui->dip_base_unit_size / 60.0f) - (mui->font_data.list.line_ascender / 2.0f) - (mui->icon_size / 2.0f);
@@ -9637,7 +9646,7 @@ static void materialui_render_default_layout(
       }
 
       /* The layout pass already measured single-line Settings descriptions. */
-      if (mui->settings_page && !mui->settings_results
+      if (materialui_settings_text_layout(mui)
             && node->text_height == mui->font_data.list.line_height + mui->font_data.hint.line_height)
          sublabel = entry->sublabel;
       else
@@ -14079,8 +14088,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
                   mui->margin, tint);
          if (j == mui->popup.anchor)
             materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
-                  (int)row->node.x + 2 * inset, (int)(header_height + row->node.y) + 2 * inset,
-                  (int)row->node.entry_width - 4 * inset, (int)row->node.entry_height - 4 * inset,
+                  (int)row->node.x, (int)(header_height + row->node.y),
+                  (int)row->node.entry_width, (int)row->node.entry_height,
                   mui->margin * 3 / 4, mui->colors.list_highlighted_background);
          materialui_render_default_layout(mui, userdata, video_info->dims,
                &row->node, &row->entry, !string_is_empty(row->entry.rich_label)
@@ -17642,6 +17651,7 @@ static int materialui_list_push(void *data, void *userdata,
    popup->anchor = anchor - begin;
    popup->dims = mui->last_dims;
    popup->parent_scroll = mui->scroll_y;
+   popup->parent_settings = mui->settings_page && !mui->settings_results;
    popup->row_height = row;
    popup->slots = MIN(8U, (unsigned)MAX(above, below) / row);
    popup->max_width = right - left;

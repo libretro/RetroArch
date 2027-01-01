@@ -2822,6 +2822,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_DRIVERS];
       case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
+      case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
@@ -3063,7 +3064,6 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_OVERRIDE];
       case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS:
-      case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
       case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_SETTINGS:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_NOTIFICATIONS];
 #ifdef HAVE_NETWORKING
@@ -13972,6 +13972,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
    ozone_cache_footer_label(ozone, &ozone->footer_labels.reset_short, MSG_RESET);
    for (i = 0; i < ARRAY_SIZE(confirm_labels); i++)
       ozone_cache_footer_label(ozone, &ozone->footer_labels.confirm[i], confirm_labels[i]);
+   ozone->footer_labels.resume = ozone->footer_labels.confirm[OZONE_CONFIRM_RESUME];
 
    ozone_cache_footer_label(ozone,
          &ozone->footer_labels.back,
@@ -16966,11 +16967,11 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
 }
 
 static bool ozone_footer_pages_fit(ozone_handle_t *ozone,
-      float margin, float size, float gap, float padding)
+      float margin, float size, float gap, float padding, bool quick_scroll)
 {
    ozone_footer_label_t *label = &ozone->footer_labels.page_navigation;
    label->x = margin + 2 * (size + gap);
-   return ozone->depth > 1 && !ozone->more_open
+   return quick_scroll && ozone->depth > 1 && !ozone->more_open
          && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !(ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
                | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
@@ -17217,7 +17218,7 @@ static void ozone_draw_footer(
    ozone->footer_labels.page_navigation.show = !menu_core_enable
          && !empty_browser && !combo
          && ozone_footer_pages_fit(ozone, footer_margin, legend_width,
-               icon_padding_small, icon_padding)
+               icon_padding_small, icon_padding, config_get_ptr()->bools.menu_scroll_quick)
          && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection));
    more_right = ozone->footer_labels.more.show && ozone->depth == 1
          && !ozone->more_open && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -17265,7 +17266,7 @@ draw_footer:
                icon_size,
                icon_size,
                icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RESUME],
-               ozone->footer_labels.resume.x,
+               ozone->footer_labels.resume.x + (legend_width - icon_size) * 0.5f,
                icon_y,
                0.0f,
                1.0f,
@@ -18146,11 +18147,28 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (!ozone)
       return;
 
-   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info,
-            menu_quick_active() ? ozone->fonts.entries_label.font : ozone->fonts.footer.font,
-            GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
-            ozone->dimensions.cursor_size, &ozone->browser_icons.theme))
-      return;
+   if (menu_tiles_begin_frame())
+   {
+      const menu_tiles_theme_t *theme = &ozone->browser_icons.theme;
+      bool quick = menu_quick_active();
+      if (quick && ozone->theme)
+      {
+         static menu_tiles_theme_t panel;
+         panel = *theme;
+         panel.background = ozone_theme_rgb(ozone->theme->background, false);
+         panel.header = ozone_theme_rgb(ozone->theme->sidebar_background, false);
+         panel.selection = ozone_theme_rgb(ozone->theme->selection, false);
+         panel.accent = panel.scrollbar = ozone_theme_rgb(ozone->theme->cursor_border_0, false);
+         panel.text = panel.header_text = panel.hint = ozone->theme->text_rgba;
+         panel.selected_text = ozone->theme->text_selected_rgba;
+         theme = &panel;
+      }
+      if (menu_tiles_draw_frame(video_info,
+               quick ? ozone->fonts.entries_label.font : ozone->fonts.footer.font,
+               GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
+               ozone->dimensions.cursor_size, theme))
+         return;
+   }
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
    if (ozone->shader_parameters && !ozone->media.settings_open)
    {

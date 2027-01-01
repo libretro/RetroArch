@@ -158,12 +158,18 @@ static bool test_popup_text(materialui_handle_t *mui, menu_rows_t *list,
    for (mode = 0; mode < 3; mode++)
    {
       materialui_popup_row_t *rows;
+      bool parent_settings = mui->settings_page;
+      mui->settings_page = mode == 2;
       settings->bools.menu_show_sublabels = mode != 0;
       settings->bools.menu_show_sublabels_current_selection_only = mode == 1;
       cbs->action_get_value = mode ? popup_value : NULL;
       cbs->action_label = mode == 2 ? browser_details : NULL;
       materialui_list_push(NULL, mui, &info, DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER);
       rows = mui->popup.rows;
+      mui->settings_page = false;
+      if (materialui_settings_text_layout(mui) != (mode == 2))
+         ok = false;
+      mui->settings_page = parent_settings;
       if (!rows || mui->popup.count != 2 || mui->popup.anchor != 1
             || rows[1].node.y != 100 || rows[1].node.entry_width != 1280
             || rows[1].node.switch_progress != -1.0f

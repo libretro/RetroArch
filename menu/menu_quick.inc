@@ -29,7 +29,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    float focus;
    size_t level;
-   bool xmb, pix16, shader_picker;
+   bool pix16, shader_picker;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -462,7 +462,6 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       else if (parent >= q->root.start && parent - q->root.start < (size_t)q->root.count)
          q->root.focus = (int)(parent - q->root.start);
    }
-   q->xmb = string_is_equal(st->driver_ctx->ident, "xmb");
    q->pix16 = string_is_equal(st->driver_ctx->ident, "pix16");
    q->dims = dims;
    q->level = level;

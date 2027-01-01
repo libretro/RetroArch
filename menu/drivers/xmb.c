@@ -6325,6 +6325,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_DRIVERS]);
       case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
+      case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
@@ -6539,7 +6540,6 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_OVERRIDE]);
       case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS:
-      case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
       case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NOTIFICATIONS]);
 #ifdef HAVE_NETWORKING
@@ -12835,11 +12835,29 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (!xmb)
       return;
 
-   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info,
-            xmb->font2 && !menu_quick_active() ? xmb->font2 : xmb->font,
-            GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size,
-            &xmb->browser_icons.theme))
-      return;
+   if (menu_tiles_begin_frame())
+   {
+      const menu_tiles_theme_t *theme = &xmb->browser_icons.theme;
+      bool quick = menu_quick_active();
+      if (quick)
+      {
+         static menu_tiles_theme_t panel;
+         const float *gradient = xmb_gradient_ident(color_theme);
+         panel = *theme;
+         panel.background = menu_grid_rgb(gradient + 8) & 0xffffff;
+         panel.header = panel.selection = menu_grid_rgb(gradient) & 0xffffff;
+         panel.text = panel.header_text = panel.hint =
+               FONT_COLOR_RGBA(video_info->menu.font_color_red,
+                     video_info->menu.font_color_green, video_info->menu.font_color_blue, 255);
+         panel.selected_text = (gradient[0]*299 + gradient[1]*587 + gradient[2]*114 > 500)
+               ? 0x000000ff : 0xffffffff;
+         panel.accent = panel.scrollbar = panel.text >> 8;
+         theme = &panel;
+      }
+      if (menu_tiles_draw_frame(video_info, xmb->font2 && !quick ? xmb->font2 : xmb->font,
+               GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size, theme))
+         return;
+   }
    xmb->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Cache the per-frame size on the handle so non-render paths

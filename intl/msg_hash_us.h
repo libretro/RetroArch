@@ -13429,7 +13429,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME,
-   "This controller will be allocated for this player, according to reservation mode."
+   "Choose which controller to reserve for this player."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_NONE,
@@ -13505,7 +13505,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE,
-   "Preferred: if specified device is present, it will be allocated for this player. Reserved: no other controller will be allocated for this player."
+   "Preferred uses the chosen controller when available. Reserved allows only that controller."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT,
@@ -13581,7 +13581,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD,
-   "What the touchpad on this port's controller is to the core, on a DualShock 4 or DualSense. 'Touchscreen': a finger on the pad touches that spot on the screen, two fingers two spots. 'Mouse': moving a finger moves the mouse, and pressing the pad in clicks, with two fingers on it a right click. 'Halves as Buttons': pressing the pad in on its left or right half presses the button set for that half, both with a finger on each; needs 'Remap Controls'."
+   "On DualShock 4 or DualSense, Touchscreen maps one or two touches to the screen. In Mouse mode, slide to move and press with one or two fingers to left- or right-click. Halves as Buttons uses Remap Controls to bind each half."
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD_LEFT,
@@ -13593,7 +13593,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_AIM_STICK,
-   "Lets an analog stick aim this port's lightgun or pointer: where the stick is held is where it points on the screen, with the centre of the stick at the centre. Several players can then each aim without a mouse each. The gun's buttons are bound below as usual."
+   "Aim the lightgun or pointer with an analog stick. Release the stick to aim at the center of the screen."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX,

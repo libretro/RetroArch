@@ -10959,6 +10959,24 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
    {
       if (menu_quick_edit_action(&action))
          return 0;
+      /* Save slot shortcuts and fullscreen transitions belong to the
+       * native driver, just as in the classic Quick Menu. */
+      if ((action == MENU_ACTION_SCAN || action == MENU_ACTION_SEARCH)
+            && menu_st->driver_ctx && menu_st->driver_ctx->entry_action)
+      {
+         bool dropdown;
+         if (menu_savestate_row_slot(i, config_get_ptr()->ints.state_slot,
+                  &dropdown) != MENU_SAVESTATE_ROW_NONE)
+         {
+            /* The compact view maintains a separate preview. Refresh the
+             * native driver's slot before it checks the thumbnail path. */
+            if (menu_st->driver_ctx->update_savestate_thumbnail_path)
+               menu_st->driver_ctx->update_savestate_thumbnail_path(
+                     menu_st->userdata, (unsigned)i);
+            return menu_st->driver_ctx->entry_action(
+                  menu_st->userdata, entry, i, action);
+         }
+      }
       return generic_menu_entry_action(menu_st->userdata, entry, i, action);
    }
    if (menu_tiles_action(action))

@@ -1288,10 +1288,15 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
          "page caption leaves the controls to the active bindings");
    ozone->depth = 2;
    ozone->footer_labels.pad_find.x = 130 + ozone->footer_labels.page_navigation.width;
-   CHECK(ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8),
+   CHECK(ozone->footer_labels.resume.width > 0 && ozone->footer_labels.resume.str
+         == ozone->footer_labels.confirm[OZONE_CONFIRM_RESUME].str,
+         "Resume icon has a measured caption");
+   CHECK(!ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8, false),
+         "disabled quick scroll hides the page controls");
+   CHECK(ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8, true),
          "two navigation controls and caption fit with one pixel to spare");
    ozone->footer_labels.pad_find.x -= 2;
-   CHECK(!ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8),
+   CHECK(!ozone_footer_pages_fit(ozone, 40, 35, 1.6f, 8, true),
          "drop both controls with the caption before they overlap Press to Find");
    ozone->depth = 0;
    original_width = ozone->footer_labels.back.width;
