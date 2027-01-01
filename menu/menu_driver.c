@@ -17026,6 +17026,37 @@ void menu_driver_toggle(
       video_state_get_ptr()->frame_delay_pause = true;
 }
 
+/* Shared by the menu hotkey and CMD_EVENT_MENU_TOGGLE. Other callers
+ * of retroarch_menu_running() may be opening a specific page. */
+void menu_driver_open_from_game(void)
+{
+   struct menu_state *st = &menu_driver_state;
+   const runloop_state_t *runloop = runloop_state_get_ptr();
+   const menu_rows_t *stack = st->entries.list ? MENU_LIST_GET(st->entries.list, 0) : NULL;
+
+   if (     stack && stack->size && st->driver_data
+         && runloop->current_core_type == CORE_TYPE_PLAIN
+         && (runloop->flags & RUNLOOP_FLAG_CORE_RUNNING)
+         && !config_get_ptr()->bools.menu_quick_classic
+         && !runloop->content_switching && !task_content_load_pending()
+         && !(st->flags & (MENU_ST_FLAG_IS_BINDING | MENU_ST_FLAG_PENDING_QUICK_MENU
+               | MENU_ST_FLAG_PENDING_CLOSE_CONTENT | MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH
+               | MENU_ST_FLAG_PENDING_CONFIG_REPLACE))
+         && !menu_input_dialog_get_display_kb()
+         && !BIT64_GET(st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX))
+   {
+      /* Back may have left the Quick Menu. Push it over that page
+       * without duplicating an existing Quick Menu or its children. */
+      size_t i;
+      for (i = 0; i < stack->size; i++)
+         if (string_is_equal(stack->list[i].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
+            break;
+      if (i == stack->size)
+         st->flags |= MENU_ST_FLAG_PENDING_QUICK_MENU;
+   }
+   retroarch_menu_running();
+}
+
 void retroarch_menu_running(void)
 {
    runloop_state_t *runloop_st     = runloop_state_get_ptr();

@@ -2330,7 +2330,7 @@ int generic_action_ok_displaylist_push(
          info.enum_idx      = MENU_ENUM_LABEL_CONTENT_SETTINGS;
          menu_entries_append(menu_stack, info_path, info_label,
                MENU_ENUM_LABEL_CONTENT_SETTINGS,
-               0, 0, 0, NULL);
+               0, idx, 0, NULL);
          dl_type            = DISPLAYLIST_CONTENT_SETTINGS;
          break;
    }

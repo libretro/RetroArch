@@ -1943,6 +1943,7 @@ bool menu_driver_fullscreen_viewer(void);
  * and back from its pages, or back to the list it was opened from
  * where it has none. */
 bool menu_driver_dismiss_fullscreen(void);
+void menu_driver_open_from_game(void);
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 bool menu_remote_pad_prompt(const char *initial);
 #ifdef HAVE_RQR

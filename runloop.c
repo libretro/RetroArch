@@ -10001,7 +10001,7 @@ static enum runloop_state_enum runloop_check_state(
                retroarch_menu_running_finished(false);
          }
          else
-            retroarch_menu_running();
+            menu_driver_open_from_game();
       }
       /* Initial menu toggle on startup; a stream being received has the
        * screen instead, and the menu comes back when it ends */
@@ -10217,7 +10217,7 @@ static enum runloop_state_enum runloop_check_state(
          p_disp->flags |= GFX_DISP_FLAG_MSG_FORCE;
 
          generic_action_ok_displaylist_push("", NULL,
-               "", 0, 0, 0, ACTION_OK_DL_CONTENT_SETTINGS);
+               "", 0, menu_st->selection_ptr, 0, ACTION_OK_DL_CONTENT_SETTINGS);
 
          menu_st->selection_ptr  = 0;
          menu_st->flags         &= ~MENU_ST_FLAG_PENDING_QUICK_MENU;

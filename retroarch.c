@@ -4719,7 +4719,7 @@ bool command_event(enum event_command cmd, void *data)
                retroarch_menu_running_finished(false);
          }
          else
-            retroarch_menu_running();
+            menu_driver_open_from_game();
 #endif
          break;
       case CMD_EVENT_RESET:
