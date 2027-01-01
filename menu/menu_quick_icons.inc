@@ -183,11 +183,13 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    unsigned i;
    unsigned limit = MIN(128, menu_icon_limit(QUICK_ICON_COUNT));
    unsigned area = MENU_ART_SIZE*MENU_ART_SIZE;
-   uint32_t *scratch = (uint32_t*)malloc(area*sizeof(*scratch));
+   uint32_t *scratch = NULL;
    menu_icon_batch_t *batch;
-   if (!scratch)
+   /* These immutable white sprites use the batch canvas directly.
+    * Only the unbatched path needs its own raster buffer. */
+   batch = menu_icon_batch_begin(area, true, true);
+   if (!batch && !(scratch = (uint32_t*)malloc(area * sizeof(*scratch))))
       return;
-   batch = menu_icon_batch_begin(area,true,false);
    for (i = 0; i < QUICK_ICON_COUNT; i++)
    {
       struct texture_image image = {0};
