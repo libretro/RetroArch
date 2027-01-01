@@ -79,7 +79,8 @@
 
 /* Rows of the local manifest that are not files. Under CS_RECORD_ROOT and
  * a root's name, the directory it was synced from
- * (task_cloud_sync_dir_id()). */
+ * (task_cloud_sync_dir_id()), and in place of a size when that sync began,
+ * with CS_RECORD_DATED for a date. */
 #define CS_RECORD      "sync-"
 #define CS_RECORD_ROOT CS_RECORD "root/"
 /* of one that cannot be told: the same as no other, nor as itself. The
@@ -98,6 +99,10 @@
 #define CS_HELD_BACK  "back"
 /* nor is an empty one that the server has nothing of to lose */
 #define CS_HELD_AWAY  "away"
+/* A build that does not know the records syncs the root as well, and would
+ * leave its old date there: it only drops one that is later than its own
+ * sync. 18 digits, the most that tcs_parse_stat() takes. */
+#define CS_RECORD_DATED ((int64_t)1 << 59)
 
 /* task_cloud_sync_check_emptied(): how many files gone count, of a root and
  * of a directory in it, and how many levels of those are looked at. Below
@@ -252,7 +257,7 @@ typedef struct
     * a hash: what was recorded of them, or "". */
    cloud_manifest_t *unread;
    /* The empty ones in the walk that nothing was deleted from since the
-    * last sync, and when that was */
+    * last sync, and when the local manifest was written */
    cloud_manifest_t *emptied;
    int64_t local_date;
    /* Those held until this sync, or until the one this was asked for
@@ -1082,6 +1087,20 @@ static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
                CS_WALK_ALT(sync_state), NULL);
 }
 
+/* When the root of the walk was last synced, 0 if not known. The local
+ * manifest is also written by a sync that is cut off later, and by one that
+ * leaves this root out: its own date is only for one without the record's. */
+static int64_t task_cloud_sync_last_date(const task_cloud_sync_state_t *sync_state)
+{
+   char                     key[48];
+   const struct cloud_file *row;
+   size_t                   _len = strlcpy_lit(key, CS_RECORD_ROOT, sizeof(key));
+   strlcpy(key + _len, sync_state->dirlist[sync_state->walk_root_idx].name,
+         sizeof(key) - _len);
+   row = cloud_manifest_find(sync_state->local_manifest, key);
+   return row && row->mtime == CS_RECORD_DATED ? row->bytes : sync_state->local_date;
+}
+
 /* The directory at CS_WALK_PATH(sync_state) has nothing in it. Deleting a
  * file dates its directory: one that is older than the last sync did not
  * lose its files since, and is what is left where a drive was mounted.
@@ -1089,9 +1108,10 @@ static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
 static bool task_cloud_sync_walk_empty(task_cloud_sync_state_t *sync_state)
 {
    int64_t date;
-   if (     !sync_state->local_date
+   int64_t last = task_cloud_sync_last_date(sync_state);
+   if (     !last
          || !path_get_mtime(CS_WALK_PATH(sync_state), &date)
-         || date >= sync_state->local_date)
+         || date >= last)
       return true;
    task_cloud_sync_walk_key(sync_state);
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
@@ -1690,6 +1710,8 @@ static bool task_cloud_sync_record_roots(
       task_cloud_sync_forget_root(list, key, sorted);
       if (!cloud_manifest_append(list, NULL, key, id))
          return false;
+      list->list[list->size - 1].bytes = sync_state->start_date;
+      list->list[list->size - 1].mtime = CS_RECORD_DATED;
    }
    return true;
 }
@@ -5363,6 +5385,16 @@ static void task_cloud_sync_note_stats(task_cloud_sync_state_t *sync_state)
       /* Not looked at this time */
       if (!seen)
          seen = task_cloud_sync_same_name(sync_state->local_manifest, row->key);
+      /* A root that this sync left out keeps its date */
+      if (string_starts_with(row->key, CS_RECORD_ROOT))
+      {
+         if (row->mtime <= 0 && seen)
+         {
+            row->bytes = seen->bytes;
+            row->mtime = seen->mtime;
+         }
+         continue;
+      }
       row->mtime = 0;
       if (     seen && seen->mtime > 0 && !string_is_empty(row->hash)
             && seen->mtime <= sync_state->start_date - CS_STAT_AGE

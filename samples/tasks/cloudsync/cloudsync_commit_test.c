@@ -970,6 +970,8 @@ static int64_t known_bytes, known_mtime;
 static int hashed_ahead;
 /* When the last sync was */
 static int64_t synced_at;
+/* and when this one is, from now */
+static int     begins_in;
 
 static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
@@ -1008,7 +1010,7 @@ static void diff(const char *name, const struct entry *on_server,
    /* The files were just written: with a worker, long before the sync, so
     * that what it hashed is used, or since it began */
    st->start_date          = (int64_t)time(NULL)
-      + (hashed_ahead == 1 ? 60 : hashed_ahead == 2 ? -60 : 0);
+      + (hashed_ahead == 1 ? 60 : hashed_ahead == 2 ? -60 : 0) + begins_in;
    st->destructive         = destructive;
    st->local_date          = synced_at;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
@@ -1421,7 +1423,9 @@ static void emptied_folder_lanes(void)
    synced_at = now + 60;
    WANT(five, five, true);
    wrote = true;
+   begins_in = 60;
    diff("emptied folder", five, five, 0);
+   begins_in = 0;
    wrote = false;
    CHECK(!*sent && !*deleted && !fetches);
    WANT(sub_gone, sub_gone, false);
@@ -1743,10 +1747,9 @@ static void date_manifest(int64_t date)
    CHECK(path_set_mtime(path, date));
 }
 
-static unsigned recorded_held(void)
+static cloud_manifest_t *recorded(void)
 {
    char              path[160];
-   unsigned          i, n = 0;
    RFILE            *f;
    cloud_manifest_t *m    = NULL;
    snprintf(path, sizeof(path), "%s/manifest.local", directory);
@@ -1755,6 +1758,13 @@ static unsigned recorded_held(void)
       m = task_cloud_sync_create_manifest(f, NULL);
       filestream_close(f);
    }
+   return m;
+}
+
+static unsigned recorded_held(void)
+{
+   unsigned          i, n = 0;
+   cloud_manifest_t *m    = recorded();
    for (i = 0; m && i < m->size; i++)
       if (string_starts_with(m->list[i].key, CS_RECORD_HELD))
          n++;
@@ -1798,6 +1808,9 @@ static void mounted_lanes(void)
    put("b.srm", "one");
    put("c.srm", "one");
    wrote  = true;
+   /* All is older than the syncs, so that without a record of what was held
+    * it is found anew */
+   begins_in = 60;
    for (i = 0; i < 3; i++)
    {
       put(files[i], "one");
@@ -1808,7 +1821,6 @@ static void mounted_lanes(void)
       WANT(had[i], had[i], true);
       diff("mounted, keep local, not told", had[i], had[i], 1);
       CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
-      date_manifest(later);
       /* nor is the directory let go for what is begun in it since */
       if (i < 2)
       {
@@ -1816,7 +1828,6 @@ static void mounted_lanes(void)
          diff("mounted, one begun anew", had[i], NULL, 0);
          CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
          put(files[i], NULL);
-         date_manifest(later);
       }
       WANT(gone[i], gone[i], false);
       diff("mounted, keep local", had[i], NULL, 1);
@@ -1834,7 +1845,6 @@ static void mounted_lanes(void)
       WANT(had[i], had[i], true);
       diff("mounted", had[i], had[i], 0);
       CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
-      date_manifest(later);
       served = ones;
       WANT(had[i], had[i], false);
       diff("mounted, keep server", had[i], NULL, 2);
@@ -1874,6 +1884,7 @@ static void mounted_lanes(void)
    CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
    CHECK(recorded_held() == 1);
 
+   begins_in = 0;
    synced_at = 0;
    wrote     = false;
    {
@@ -1922,6 +1933,114 @@ static void cased_lanes(void)
       put("gb/y.srm", NULL);
    }
    put("GB/b.srm", NULL);
+   put("a.srm", NULL);
+}
+
+/* The manifest after a sync by a build that does not know the records: it
+ * keeps what it has of a row, but for a date that is past that sync. With
+ * @was the roots have that for a date, and no mark. */
+static void synced_by_another(int64_t was)
+{
+   char              path[160];
+   unsigned          i;
+   RFILE            *f;
+   cloud_manifest_t *m    = recorded();
+   int64_t           last = (int64_t)time(NULL) - CS_STAT_AGE;
+   CHECK(m != NULL);
+   for (i = 0; m && i < m->size; i++)
+   {
+      struct cloud_file *row = &m->list[i];
+      if (was && string_starts_with(row->key, CS_RECORD_ROOT))
+      {
+         row->bytes = 0;
+         row->mtime = was;
+      }
+      if (row->mtime > last)
+         row->mtime = 0;
+   }
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   f = m ? task_cloud_sync_write_updated_manifest(m, path) : NULL;
+   CHECK(f && filestream_close(f) == 0);
+   cloud_manifest_free(m);
+}
+
+/* The last sync of a directory is the one that walked it, and not what wrote
+ * the manifest since */
+static void dated_lanes(void)
+{
+   static const struct entry both[] = {
+      { "saves/a.srm", ONE }, { "saves/sub/d.srm", ONE }, { NULL, NULL } };
+   static const struct entry gone[] = {
+      { "saves/a.srm", ONE }, { "saves/sub/d.srm", "" }, { NULL, NULL } };
+   int64_t later = (int64_t)time(NULL) + 60;
+   unsigned i;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   wrote  = true;
+   /* Deleted since, and then 0: a sync was cut off once it had recorded
+    * what is held, 1: the directory was another one for a game */
+   for (i = 0; i < 2; i++)
+   {
+      put("sub/d.srm", "one");
+      WANT(both, both, false);
+      diff("dated, before", both, both, 0);
+      put("sub/d.srm", NULL);
+      if (i)
+      {
+         synced     = "other";
+         overridden = true;
+         diff("dated, elsewhere", both, NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches);
+         overridden = false;
+         synced     = "disk";
+      }
+      date_manifest(later);
+      WANT(gone, gone, false);
+      diff(i ? "dated, left out since" : "dated, cut off since", both, NULL, 0);
+      CHECK(!*sent && !fetches && !strcmp(deleted, "saves/sub/d.srm "));
+   }
+
+   /* Empty before it was synced, whatever the manifest's own date */
+   put("sub/d.srm", "one");
+   begins_in = 60;
+   WANT(both, both, false);
+   diff("dated, a drive", both, both, 0);
+   begins_in = 0;
+   put("sub/d.srm", NULL);
+   synced     = "other";
+   overridden = true;
+   diff("dated, a drive, elsewhere", both, NULL, 0);
+   overridden = false;
+   synced     = "disk";
+   date_manifest(later - 3600);
+   WANT(both, both, true);
+   diff("dated, a drive that is gone", both, NULL, 0);
+   CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/sub"));
+
+   /* Another build's sync since is the last one */
+   for (i = 0; i < 2; i++)
+   {
+      put("sub/d.srm", "one");
+      begins_in = -3600;
+      WANT(both, both, false);
+      diff("dated, before another build", both, both, 0);
+      begins_in = 0;
+      put("sub/d.srm", NULL);
+      synced_by_another(i ? later - 3600 : 0);
+      date_manifest(later);
+      WANT(both, both, true);
+      diff(i ? "dated, without the mark" : "dated, by another build since",
+            both, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/sub"));
+   }
+
+   wrote = false;
+   {
+      char path[160];
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      filestream_delete(path);
+   }
    put("a.srm", NULL);
 }
 
@@ -2030,7 +2149,10 @@ static void held_lanes(void)
    CHECK(!*sent && !*deleted && !fetches);
    CHECK(!strcmp(title, "Cloud Sync finished with conflicts"));
    WANT(x_new, x_new, false);
+   /* not in the future: what is deleted next is deleted since */
+   begins_in = hashed_ahead ? -60 : 0;
    diff("held, all back, keep local", was, NULL, 1);
+   begins_in = 0;
    CHECK(!strcmp(sent, "saves/snes/x.srm ") && !*deleted);
    put("snes/Z/z.srm", NULL);
    WANT(x_z_gone, x_z_gone, false);
@@ -6841,6 +6963,7 @@ int main(void)
    lost_lanes();
    mounted_lanes();
    cased_lanes();
+   dated_lanes();
    for (hashed_ahead = 0; hashed_ahead < 2; hashed_ahead++)
       held_lanes();
    hashed_ahead = 0;
