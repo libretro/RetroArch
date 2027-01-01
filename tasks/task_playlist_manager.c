@@ -72,6 +72,7 @@ typedef struct pl_manager_handle
    /* Its changes went to the file: the file is this playlist */
    bool pl_manager_written;
    playlist_look_t look;
+   playlist_look_t look_core;
    /* It is not known whether an entry that is not there was deleted */
    bool unchecked;
 } pl_manager_handle_t;
@@ -200,6 +201,8 @@ static void task_pl_manager_free(retro_task_t *task)
 
    free(pl_manager->look.buf);
    pl_manager->look.buf         = NULL;
+   free(pl_manager->look_core.buf);
+   pl_manager->look_core.buf    = NULL;
    free(pl_manager->pl_manager_marks);
    pl_manager->pl_manager_marks = NULL;
    playlist_dup_scan_free(pl_manager->pl_manager_dup_scan);
@@ -479,68 +482,61 @@ bool task_push_pl_manager_reset_cores(const playlist_config_t *playlist_config)
 /* Clean Playlist */
 /******************/
 
+/* Resets the core of an entry to DETECT when its file was deleted, or
+ * when there is no name or no path with the other, and corrects its name.
+ * One whose drive or share is not there keeps its core. */
 static void pl_manager_validate_core_association(
-      playlist_t *playlist, size_t entry_index,
+      pl_manager_handle_t *pl_manager, size_t entry_index,
       const char *core_path, const char *core_name)
 {
    struct playlist_entry update_entry = {0};
-
-   /* Sanity check */
-   if (!playlist)
-      return;
-
-   if (entry_index >= playlist_size(playlist))
-      return;
+   core_info_t *core_info             = NULL;
+   int there;
 
    if (!core_path || !*core_path)
       goto reset_core;
 
    /* Handle 'DETECT' entries */
-   if (memcmp(core_path, "DETECT", 7) == 0)
+   if (string_is_equal(core_path, "DETECT"))
    {
-      if (memcmp(core_name, "DETECT", 7) != 0)
+      if (!core_name || !string_is_equal(core_name, "DETECT"))
          goto reset_core;
+      return;
    }
    /* Handle 'builtin' entries */
-   else if (memcmp(core_path, "builtin", 8) == 0)
+   if (string_is_equal(core_path, "builtin"))
    {
       if (!core_name || !*core_name)
          goto reset_core;
+      return;
    }
+
    /* Handle file path entries */
-   else if (!path_is_valid(core_path))
+   if (!(there = path_is_valid(core_path)) && path_is_share(core_path))
+      there = path_presence_soon(core_path);
+   if (!there)
    {
-      if (path_is_share(core_path) && path_presence_soon(core_path))
-         return;
-      goto reset_core;
-   }
-   else
-   {
-      char core_display_name[NAME_MAX_LENGTH];
-      core_info_t *core_info = NULL;
-
-      /* Search core info */
-      if (    core_info_find(core_path, &core_info)
-          && (core_info->display_name && *core_info->display_name))
-         strlcpy(core_display_name, core_info->display_name,
-               sizeof(core_display_name));
-      else
-         core_display_name[0] = '\0';
-
-      /* If core_display_name string is empty, it means the
-       * core wasn't found -> reset association */
-      if (!*core_display_name)
+      if (playlist_content_is_gone(&pl_manager->look_core, core_path, NULL))
          goto reset_core;
-
-      /* ...Otherwise, check that playlist entry
-       * core name is correct */
-      if (!string_is_equal(core_name, core_display_name))
-      {
-         update_entry.core_name = core_display_name;
-         playlist_update(playlist, entry_index, &update_entry);
-      }
+      there = -1;
+   }
+   if (there < 0)
+   {
+      pl_manager->unchecked = true;
+      return;
    }
 
+   /* The name is the one in its info file. Without that the list of
+    * cores has the name of the core file, which is no better than what
+    * the entry has; a core that is not in the list can still be run. */
+   if (     core_info_find(core_path, &core_info)
+         && (core_info->flags & CORE_INFO_FLAG_HAS_INFO)
+         && core_info->display_name && *core_info->display_name
+         && (!core_name || !string_is_equal(core_name, core_info->display_name)))
+   {
+      update_entry.core_name = core_info->display_name;
+      playlist_update(pl_manager->playlist, entry_index, &update_entry);
+   }
    return;
 
 reset_core:
@@ -549,7 +545,7 @@ reset_core:
    update_entry.core_path = (char*)"DETECT";
    update_entry.core_name = (char*)"DETECT";
 
-   playlist_update(playlist, entry_index, &update_entry);
+   playlist_update(pl_manager->playlist, entry_index, &update_entry);
 }
 
 static bool pl_manager_ensure_marks(pl_manager_handle_t *handle)
@@ -643,7 +639,7 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                   /* Content is valid - check if core is valid */
                   else
                      pl_manager_validate_core_association(
-                           pl_manager->playlist, pl_manager->list_index,
+                           pl_manager, pl_manager->list_index,
                            entry->core_path, entry->core_name);
                }
 

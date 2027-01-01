@@ -2091,8 +2091,9 @@ bool playlist_content_is_gone(playlist_look_t *look, const char *path,
       if (path_is_valid(s))
          return true;
    }
+   /* With backslashes alone it is a path of Windows, seen elsewhere */
    if (!(slash = find_last_slash(s)))
-      return true;
+      return !strchr(s, '\\');
    slash[1] = '\0';
 
    /* Entries of a folder mostly follow each other */
