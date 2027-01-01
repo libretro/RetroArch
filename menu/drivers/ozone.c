@@ -14751,8 +14751,11 @@ static int ozone_list_push(void *data, void *userdata,
    ozone_node_t *node;
    ozone_dropdown_t *d;
 
+   /* The compact Quick Menu draws its own choices. A hidden dropdown
+    * would consume the slot picker's preview and delete actions. */
    if (!ozone || !list || type < DISPLAYLIST_DROPDOWN_LIST
          || type >= DISPLAYLIST_CDROM_DETAIL_INFO || ozone->dropdown.depth
+         || menu_quick_active()
          || list != MENU_LIST_GET_SELECTION(st->entries.list, 0)
          || ozone->cover_list || !ozone->last_dims)
       return -1;
