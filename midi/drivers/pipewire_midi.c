@@ -13,13 +13,12 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <spa/control/control.h>
-#include <spa/node/io.h>
+#include <spa/param/buffers.h>
 #include <spa/pod/builder.h>
 #include <spa/pod/iter.h>
 #include <spa/utils/string.h>
@@ -27,962 +26,924 @@
 #include <pipewire/filter.h>
 #include <pipewire/keys.h>
 #include <pipewire/pipewire.h>
-#include <pipewire/port.h>
-#include <pipewire/thread-loop.h>
 
-#include <libretro.h>
-#include <lists/string_list.h>
-#include <retro_assert.h>
+#include <boolean.h>
+#include <compat/strl.h>
 #include <retro_atomic.h>
+#include <retro_miscellaneous.h>
+#include <retro_spsc.h>
 #include <string/stdstring.h>
 
 #include "../../audio/common/pipewire.h"
 #include "../../verbosity.h"
 #include "../midi_driver.h"
 
-#define PIPEWIRE_MIDI_QUEUE_SIZE 256
-#define PIPEWIRE_MIDI_MAX_EVENT_SIZE 512
+#define PIPEWIRE_MIDI_QUEUE_SIZE  65536
+/* What the frontend's own buffer holds. */
+#define PIPEWIRE_MIDI_EVENT_MAX   4096
+/* Asked of the graph, for the largest event to fit in one. */
+#define PIPEWIRE_MIDI_BUFFER_SIZE 16384
+/* Up to PipeWire 1.2 a port's mixer passes on this much a cycle, and
+ * nothing of what is longer. */
+#define PIPEWIRE_MIDI_CYCLE_MAX   4096
+/* SPA's headers and padding around an event. */
+#define PIPEWIRE_MIDI_EVENT_POD   32
+/* With this much still to play the core is ahead of the graph: nothing
+ * is put off further until that has caught up. */
+#define PIPEWIRE_MIDI_AHEAD_USEC  100000
+#define PIPEWIRE_MIDI_DRAIN_MS    100
+/* SPA_CONTROL_UMP, which older headers do not have. */
+#define PIPEWIRE_MIDI_CONTROL_UMP 4
 
-/* Static caches for port discovery: .data = short name, .attr.i = system ID */
-static struct string_list *cached_input_ports  = NULL;
-static struct string_list *cached_output_ports = NULL;
-
+/* Goes before each event's bytes in a queue. */
 typedef struct
 {
    uint32_t delta_time;
-   uint8_t data[PIPEWIRE_MIDI_MAX_EVENT_SIZE];
-   size_t data_size;
-} pipewire_midi_event_t;
+   uint32_t stamp;            /* the sum of them up to this event */
+   uint32_t size;
+} pipewire_midi_header_t;
 
+/* A MIDI port in the graph, or a node that has some. */
 typedef struct
 {
-   pipewire_midi_event_t events[PIPEWIRE_MIDI_QUEUE_SIZE];
-   retro_atomic_int_t rd_idx;
-   retro_atomic_int_t wr_idx;
-} pipewire_midi_queue_t;
+   uint32_t id;
+   uint32_t node_id;
+   enum pw_direction dir;
+   bool is_node;
+   char name[NAME_MAX_LENGTH];
+} pipewire_midi_object_t;
 
+struct pipewire_midi;
+
+/* A port of ours, and the device it goes with. */
 typedef struct pipewire_midi_port
 {
-   pipewire_core_t *pw;
+   double last_usec;          /* graph: last event, from this cycle's start */
+   struct pipewire_midi *midi;
+   struct pipewire_midi_port *next;
    struct pw_filter *filter;
-   struct pw_filter_port *filter_port;
-   struct pw_registry *registry;
-   struct pw_proxy *link_proxy;
-   struct spa_io_position *position;
-   char *target_name;
-
+   void *filter_port;
+   struct pw_proxy *link;
    struct spa_hook filter_listener;
-   pipewire_midi_queue_t queue;
-
+   retro_spsc_t queue;        /* output's */
    enum pw_direction dir;
-   uint32_t our_port_id;
-   uint32_t system_port_id;
+   uint32_t device_id;        /* what link goes to */
+   uint32_t stamp;            /* writer */
+   retro_atomic_int_t written; /* stamp of the newest event */
+   retro_atomic_int_t gone;   /* the device was unplugged */
+   retro_atomic_int_t skip;   /* what is queued is from before that */
+   retro_atomic_int_t closing;
+   retro_atomic_int_t drained;
+   bool started;              /* graph: last_usec is an event's */
+   char device[NAME_MAX_LENGTH];
 } pipewire_midi_port_t;
 
 typedef struct pipewire_midi
 {
+   pipewire_core_t *pw;
+   struct spa_source *drain_event;
    pipewire_midi_port_t *input;
    pipewire_midi_port_t *output;
+   pipewire_midi_port_t *closing; /* outputs with something left to send */
+   pipewire_midi_object_t *objects;
+   size_t objects_count;
+   size_t objects_cap;
+   retro_spsc_t in_queue;     /* outlives a port: read() lends from it */
+   size_t in_lent;            /* given back at the next read */
+   retro_atomic_int_t dead;   /* the daemon went away */
 } pipewire_midi_t;
 
-typedef struct
+static pipewire_midi_object_t *pipewire_midi_find_device(
+      pipewire_midi_t *midi, enum pw_direction dir, const char *name)
 {
-   struct midi_device_names *ports;
-   enum pw_direction dir;
-} midi_port_scan_data_t;
-
-static bool midi_queue_read(pipewire_midi_queue_t *q, midi_event_t *ev)
-{
-   pipewire_midi_event_t *src;
-   int rd = retro_atomic_load_relaxed_int(&q->rd_idx);
-   int wr = retro_atomic_load_acquire_int(&q->wr_idx);
-
-   if (rd == wr)
-      return false;
-
-   src = &q->events[rd];
-   if (ev->data_size < src->data_size)
-      return false;
-
-   memcpy(ev->data, src->data, src->data_size);
-   ev->data_size  = src->data_size;
-   ev->delta_time = src->delta_time;
-
-   retro_atomic_store_release_int(&q->rd_idx,
-         (rd + 1) % PIPEWIRE_MIDI_QUEUE_SIZE);
-   return true;
-}
-
-/**
- * pipewire_create_direct_link:
- * Creates a forced direct link between two specific ports.
- * Both arguments must be Port IDs (not Node IDs).
- */
-static struct pw_proxy *pipewire_create_direct_link(struct pw_core *core,
-      uint32_t our_port_id, const char *target_port_id_str,
-      const enum pw_direction dir)
-{
-   uint32_t target_port_id;
-   struct pw_properties *link_props = NULL;
-   struct pw_proxy *link_proxy      = NULL;
-   char out_str[16];
-   char in_str[16];
-   uint32_t out_id;
-   uint32_t in_id;
-
-   if (!core || !target_port_id_str || strlen(target_port_id_str) == 0
-         || our_port_id == 0)
-      return NULL;
-
-   target_port_id = (uint32_t)strtoul(target_port_id_str, NULL, 10);
-   if (target_port_id == 0)
-      return NULL;
-
-   out_id = (dir == PW_DIRECTION_OUTPUT) ? our_port_id : target_port_id;
-   in_id  = (dir == PW_DIRECTION_OUTPUT) ? target_port_id : our_port_id;
-
-   snprintf(out_str, sizeof(out_str), "%u", out_id);
-   snprintf(in_str, sizeof(in_str), "%u", in_id);
-
-   RARCH_DBG("[MIDI] Creating direct link: output port %s -> input port %s\n",
-         out_str, in_str);
-
-   /* Note: the PipeWire factory name is "link-factory", not "link" */
-   link_props = pw_properties_new(
-         "link.output.port", out_str,
-         "link.input.port", in_str,
-         PW_KEY_LINK_PASSIVE, "false",
-         PW_KEY_OBJECT_LINGER, "true",
-         NULL);
-
-   if (!link_props)
-      return NULL;
-
-   link_proxy = pw_core_create_object(core, "link-factory",
-         PW_TYPE_INTERFACE_Link, PW_VERSION_LINK, &link_props->dict, 0);
-
-   pw_properties_free(link_props);
-
-   if (link_proxy)
+   size_t i;
+   for (i = 0; i < midi->objects_count; i++)
    {
-      RARCH_DBG("[MIDI] Direct link created successfully.\n");
-      return link_proxy;
+      pipewire_midi_object_t *obj = &midi->objects[i];
+      if (     !obj->is_node
+            && obj->dir == dir
+            && string_is_equal_case_insensitive(obj->name, name))
+         return obj;
    }
-
-   RARCH_ERR("[MIDI] Failed to create direct link via link-factory.\n");
    return NULL;
 }
 
-/**
- * registry_ports_cb:
- * Monitors PipeWire registry events to locate our filter port and the
- * target MIDI port, establishing a direct link between them once both
- * port IDs are discovered.
- */
-static void registry_ports_cb(void *data, uint32_t id,
+/* Links a port to its device once the graph has both. */
+static void pipewire_midi_link(pipewire_midi_port_t *port)
+{
+   size_t i;
+   char out_id[16];
+   char in_id[16];
+   struct pw_properties *props;
+   pipewire_midi_object_t *dev;
+   uint32_t our_id       = SPA_ID_INVALID;
+   pipewire_midi_t *midi = port->midi;
+   uint32_t node_id      = pw_filter_get_node_id(port->filter);
+
+   if (port->link || node_id == SPA_ID_INVALID)
+      return;
+
+   for (i = 0; i < midi->objects_count; i++)
+   {
+      if (!midi->objects[i].is_node && midi->objects[i].node_id == node_id)
+         our_id = midi->objects[i].id;
+   }
+
+   dev = pipewire_midi_find_device(midi,
+         port->dir == PW_DIRECTION_OUTPUT
+         ? PW_DIRECTION_INPUT : PW_DIRECTION_OUTPUT, port->device);
+   if (!dev || our_id == SPA_ID_INVALID)
+      return;
+
+   snprintf(out_id, sizeof(out_id), "%u",
+         port->dir == PW_DIRECTION_OUTPUT ? our_id : dev->id);
+   snprintf(in_id, sizeof(in_id), "%u",
+         port->dir == PW_DIRECTION_OUTPUT ? dev->id : our_id);
+
+   if (!(props = pw_properties_new(
+               PW_KEY_LINK_OUTPUT_PORT, out_id,
+               PW_KEY_LINK_INPUT_PORT,  in_id,
+               NULL)))
+      return;
+   port->link      = (struct pw_proxy*)pw_core_create_object(midi->pw->core,
+         "link-factory", PW_TYPE_INTERFACE_Link, PW_VERSION_LINK,
+         &props->dict, 0);
+   port->device_id = dev->id;
+   pw_properties_free(props);
+
+   if (!port->link)
+      RARCH_ERR("[MIDI] Failed to link to \"%s\".\n", port->device);
+   else if (retro_atomic_load_acquire_int(&port->gone))
+   {
+      retro_atomic_store_release_int(&port->skip, 1);
+      retro_atomic_store_release_int(&port->gone, 0);
+      RARCH_LOG("[MIDI] \"%s\" is back.\n", port->device);
+   }
+}
+
+static void pipewire_midi_link_ports(pipewire_midi_t *midi)
+{
+   if (midi->input)
+      pipewire_midi_link(midi->input);
+   if (midi->output)
+      pipewire_midi_link(midi->output);
+}
+
+static void pipewire_midi_port_free(pipewire_midi_port_t *port)
+{
+   if (!port)
+      return;
+   if (port->link)
+      pw_proxy_destroy(port->link);
+   if (port->filter)
+      pw_filter_destroy(port->filter);
+   retro_spsc_free(&port->queue);
+   free(port);
+}
+
+/* Frees the closing outputs that are done, or that no device hears. */
+static void pipewire_midi_reap(pipewire_midi_t *midi, bool all)
+{
+   pipewire_midi_port_t **next = &midi->closing;
+   while (*next)
+   {
+      pipewire_midi_port_t *port = *next;
+      if (     all
+            || !port->link
+            || retro_atomic_load_acquire_int(&port->drained))
+      {
+         *next = port->next;
+         pipewire_midi_port_free(port);
+      }
+      else
+         next = &port->next;
+   }
+}
+
+static void pipewire_midi_drain_cb(void *data, uint64_t count)
+{
+   pipewire_midi_t *midi = (pipewire_midi_t*)data;
+   pipewire_midi_reap(midi, false);
+   pw_thread_loop_signal(midi->pw->thread_loop, false);
+}
+
+static void pipewire_midi_unlink(pipewire_midi_port_t *port, uint32_t id)
+{
+   if (!port || !port->link || port->device_id != id)
+      return;
+   RARCH_WARN("[MIDI] \"%s\" was disconnected.\n", port->device);
+   retro_atomic_store_release_int(&port->gone, 1);
+   pw_proxy_destroy(port->link);
+   port->link = NULL;
+}
+
+static void pipewire_midi_global_cb(void *data, uint32_t id,
       uint32_t permissions, const char *type, uint32_t version,
       const struct spa_dict *props)
 {
-   pipewire_midi_port_t *port = (pipewire_midi_port_t*)data;
-   const char *sys_port_name  = NULL;
-   const char *format         = NULL;
-   const char *node_id_str    = NULL;
-   const char *direction      = NULL;
-   uint32_t our_node_id;
-   bool is_own_port           = false;
-   bool target_dir_ok         = false;
+   char name[NAME_MAX_LENGTH];
+   pipewire_midi_object_t *obj;
+   unsigned same              = 1;
+   uint32_t node_id           = id;
+   enum pw_direction dir      = PW_DIRECTION_INPUT;
+   bool is_node               = spa_streq(type, PW_TYPE_INTERFACE_Node);
+   pipewire_midi_t *midi      = (pipewire_midi_t*)data;
 
-   if (!port || !port->pw || !spa_streq(type, PW_TYPE_INTERFACE_Port))
+   if (!props)
       return;
 
-   sys_port_name = spa_dict_lookup(props, PW_KEY_PORT_NAME);
-   if (!sys_port_name)
-      return;
-
-   direction = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION);
-
-   our_node_id = pw_filter_get_node_id(port->filter);
-
-   if (our_node_id != SPA_ID_INVALID)
+   if (is_node)
    {
-      node_id_str = spa_dict_lookup(props, PW_KEY_NODE_ID);
-      if (node_id_str && (uint32_t)strtoul(node_id_str, NULL, 10) == our_node_id)
+      const char *str = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
+      if (!str || !strstr(str, "Midi"))
+         return;
+      if (     !(str = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION))
+            && !(str = spa_dict_lookup(props, PW_KEY_NODE_NAME)))
+         return;
+      strlcpy(name, str, sizeof(name));
+   }
+   else if (spa_streq(type, PW_TYPE_INTERFACE_Port))
+   {
+      const char *format = spa_dict_lookup(props, PW_KEY_FORMAT_DSP);
+      const char *dir_s  = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION);
+      const char *node   = spa_dict_lookup(props, PW_KEY_NODE_ID);
+      const char *alias  = spa_dict_lookup(props, PW_KEY_PORT_ALIAS);
+
+      /* PipeWire 1.4.0 to 1.4.3 call them "32 bit raw UMP". */
+      if (     !format || !dir_s || !node
+            || (!strstr(format, "midi") && !strstr(format, "UMP")))
+         return;
+      if (     (!alias || !*alias)
+            && !(alias = spa_dict_lookup(props, PW_KEY_PORT_NAME)))
+         return;
+      if (spa_streq(dir_s, "out"))
+         dir  = PW_DIRECTION_OUTPUT;
+      node_id = (uint32_t)strtoul(node, NULL, 10);
+      strlcpy(name, alias, sizeof(name));
+
+      /* A Bluetooth device's are just "in" and "out". */
+      if (!strchr(alias, ':'))
       {
-         is_own_port = true;
-         if (port->our_port_id == 0)
+         size_t i;
+         for (i = 0; i < midi->objects_count; i++)
          {
-            port->our_port_id = id;
-            RARCH_DBG("[MIDI] Found own filter port ID: %u\n", id);
+            obj = &midi->objects[i];
+            if (obj->is_node && obj->id == node_id)
+            {
+               size_t _len = strlcpy(name, obj->name, sizeof(name));
+               if (_len < sizeof(name))
+                  snprintf(name + _len, sizeof(name) - _len, ":%s", alias);
+               break;
+            }
          }
       }
    }
-
-   format = spa_dict_lookup(props, PW_KEY_FORMAT_DSP);
-   if (!is_own_port && (!format || !strstr(format, "midi")))
+   else
       return;
 
-   RARCH_DBG("[MIDI] Port seen: id=%u, name='%s', target_name='%s'\n", id,
-          sys_port_name, port->target_name ? port->target_name : "(null)");
-
-   /* Check direction compatibility for target port:
-    * our OUTPUT connects to target INPUT ("in"/"capture"),
-    * our INPUT connects to target OUTPUT ("out"/"playback"). */
-   if (direction)
+   if (midi->objects_count == midi->objects_cap)
    {
-      if (port->dir == PW_DIRECTION_OUTPUT)
-         target_dir_ok = (strstr(direction, "in") != NULL || strstr(direction, "capture") != NULL);
-      else
-         target_dir_ok = (strstr(direction, "out") != NULL || strstr(direction, "playback") != NULL);
+      size_t cap = midi->objects_cap ? midi->objects_cap * 2 : 16;
+      if (!(obj = (pipewire_midi_object_t*)realloc(midi->objects,
+                  cap * sizeof(*obj))))
+         return;
+      midi->objects     = obj;
+      midi->objects_cap = cap;
    }
 
-   /* Search target port even before our own node_id becomes valid */
-   if (!is_own_port && port->system_port_id == 0 && target_dir_ok
-         && port->target_name && strstr(sys_port_name, port->target_name) != NULL)
+   obj          = &midi->objects[midi->objects_count];
+   obj->id      = id;
+   obj->node_id = node_id;
+   obj->dir     = dir;
+   obj->is_node = is_node;
+   strlcpy(obj->name, name, sizeof(obj->name));
+   /* Two of the same device are told apart by number. */
+   while (!is_node && pipewire_midi_find_device(midi, dir, obj->name))
    {
-      port->system_port_id = id;
-      RARCH_DBG("[MIDI] Found target port '%s' (ID: %u)\n", sys_port_name, id);
+      char num[16];
+      size_t _len = snprintf(num, sizeof(num), " #%u", ++same);
+      size_t pos  = strlen(name);
+      if (pos + _len >= sizeof(obj->name))
+         pos      = sizeof(obj->name) - _len - 1;
+      memcpy(obj->name + pos, num, _len + 1);
    }
+   midi->objects_count++;
 
-   /* Create direct link once both our port ID and target port ID are known */
-   if (!port->link_proxy && port->our_port_id != 0 && port->system_port_id != 0)
+   pipewire_midi_link_ports(midi);
+}
+
+static void pipewire_midi_global_remove_cb(void *data, uint32_t id)
+{
+   size_t i;
+   pipewire_midi_port_t *port;
+   pipewire_midi_t *midi = (pipewire_midi_t*)data;
+
+   for (i = 0; i < midi->objects_count; i++)
    {
-      char target_id_str[16];
-      snprintf(target_id_str, sizeof(target_id_str), "%u", port->system_port_id);
-      port->link_proxy = pipewire_create_direct_link(port->pw->core, port->our_port_id,
-            target_id_str, port->dir);
-      if (port->link_proxy && port->target_name)
+      if (midi->objects[i].id == id)
       {
-         free(port->target_name);
-         port->target_name = NULL;
+         memmove(&midi->objects[i], &midi->objects[i + 1],
+               (--midi->objects_count - i) * sizeof(midi->objects[i]));
+         break;
       }
    }
+
+   pipewire_midi_unlink(midi->input, id);
+   pipewire_midi_unlink(midi->output, id);
+   for (port = midi->closing; port; port = port->next)
+      pipewire_midi_unlink(port, id);
+   pipewire_midi_drain_cb(midi, 0);
 }
 
-static const struct pw_registry_events registry_ports = {
+static const struct pw_registry_events pipewire_midi_registry_events = {
    PW_VERSION_REGISTRY_EVENTS,
-   .global = registry_ports_cb,
+   pipewire_midi_global_cb,
+   pipewire_midi_global_remove_cb
 };
 
-static void filter_state_changed_cb(void *data,
-      enum pw_filter_state old, enum pw_filter_state state, const char *error)
+static void pipewire_midi_state_cb(void *data, enum pw_filter_state old,
+      enum pw_filter_state state, const char *error)
 {
    pipewire_midi_port_t *port = (pipewire_midi_port_t*)data;
-
-   RARCH_DBG("[MIDI] Filter state: %s -> %s\n",
-         pw_filter_state_as_string(old),
-         pw_filter_state_as_string(state));
-
-   pw_thread_loop_signal(port->pw->thread_loop, false);
+   if (state == PW_FILTER_STATE_ERROR)
+      RARCH_ERR("[MIDI] PipeWire port for \"%s\" failed: %s.\n",
+            port->device, error ? error : "?");
+   else if (state == PW_FILTER_STATE_PAUSED)
+      pipewire_midi_link(port);
 }
 
-static void filter_io_changed_cb(void *data, void *port, uint32_t id,
-      void *area, uint32_t size)
+/* From here to the filter's events: on the graph's real-time thread. */
+static void pipewire_midi_queue_input(pipewire_midi_port_t *port,
+      const uint8_t *data, size_t size, double usec)
 {
-   pipewire_midi_port_t *port_data = (pipewire_midi_port_t*)data;
-   (void)size;
+   pipewire_midi_header_t hdr;
 
-   if (id == SPA_IO_Position)
-      port_data->position = (struct spa_io_position*)area;
+   if (!size || size > PIPEWIRE_MIDI_EVENT_MAX)
+      return;
+
+   hdr.size       = (uint32_t)size;
+   hdr.stamp      = 0;
+   hdr.delta_time = 0;
+   if (port->started && usec > port->last_usec)
+      hdr.delta_time = usec - port->last_usec < 4294967295.0
+         ? (uint32_t)(usec - port->last_usec) : UINT32_MAX;
+
+   if (retro_spsc_write_pair(&port->midi->in_queue, &hdr, sizeof(hdr),
+            data, size))
+   {
+      port->last_usec = usec;
+      port->started   = true;
+   }
+}
+
+/* PipeWire 1.4.0 to 1.4.3 hand MIDI over in Universal MIDI Packets. */
+static void pipewire_midi_queue_ump(pipewire_midi_port_t *port,
+      const uint32_t *ump, size_t words, double usec)
+{
+   static const uint8_t packet_words[16] = {
+      1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4
+   };
+
+   while (words)
+   {
+      uint8_t data[8];
+      size_t size    = 0;
+      unsigned type  = ump[0] >> 28;
+      if (packet_words[type] > words)
+         break;
+      if (type == 1 || type == 2)
+      {
+         data[0] = (ump[0] >> 16) & 0xFF;
+         data[1] = (ump[0] >> 8)  & 0x7F;
+         data[2] = ump[0]         & 0x7F;
+         size    = midi_driver_get_event_size(data[0]);
+      }
+      else if (type == 3) /* a piece of a SysEx, up to six bytes */
+      {
+         unsigned i;
+         unsigned part  = (ump[0] >> 20) & 0xF;
+         unsigned count = (ump[0] >> 16) & 0xF;
+         if (part < 2)
+            data[size++] = 0xF0;
+         for (i = 0; i < count && i < 6; i++)
+            data[size++] = (i < 2
+                  ? ump[0] >> (8 - 8 * i)
+                  : ump[1] >> (40 - 8 * i)) & 0x7F;
+         if (part == 0 || part == 3)
+            data[size++] = 0xF7;
+      }
+      else if (type == 4) /* MIDI 2.0: its values are 16 or 32 bits wide */
+      {
+         uint8_t status = (ump[0] >> 16) & 0xFF;
+         data[0]        = status;
+         data[1]        = (ump[0] >> 8) & 0x7F;
+         data[2]        = ump[1] >> 25;
+         size           = 3;
+         switch (status >> 4)
+         {
+            case 0x8:
+            case 0xA:
+            case 0xB:
+               break;
+            case 0x9:
+               /* 0 would be a note-off here, and is none there. */
+               if (!data[2])
+                  data[2] = 1;
+               break;
+            case 0xC:
+               size       = 0;
+               if (ump[0] & 1) /* with a bank */
+               {
+                  data[size++] = 0xB0 | (status & 0xF);
+                  data[size++] = 0;
+                  data[size++] = (ump[1] >> 8) & 0x7F;
+                  data[size++] = 0xB0 | (status & 0xF);
+                  data[size++] = 32;
+                  data[size++] = ump[1] & 0x7F;
+               }
+               data[size++] = status;
+               data[size++] = (ump[1] >> 24) & 0x7F;
+               break;
+            case 0xD:
+               data[1]    = data[2];
+               size       = 2;
+               break;
+            case 0xE:
+               data[1]    = (ump[1] >> 18) & 0x7F;
+               break;
+            default:
+               size       = 0;
+               break;
+         }
+      }
+      pipewire_midi_queue_input(port, data, size, usec);
+      ump   += packet_words[type];
+      words -= packet_words[type];
+   }
 }
 
 static void pipewire_midi_process_input(pipewire_midi_port_t *port,
       struct spa_data *d, double rate)
 {
-   pipewire_midi_queue_t *q = &port->queue;
-   struct spa_pod *pod;
-   struct spa_pod_sequence *seq;
    struct spa_pod_control *c;
-   uint32_t prev_offset = 0;
-   bool first           = true;
+   struct spa_pod *pod = (struct spa_pod*)spa_pod_from_data(d->data,
+         d->maxsize, d->chunk->offset, d->chunk->size);
 
-   if (!d->data || !d->chunk || d->chunk->size == 0)
+   if (!pod || !spa_pod_is_sequence(pod))
       return;
 
-   pod = (struct spa_pod*)SPA_PTROFF(d->data, d->chunk->offset, void);
-   if (!spa_pod_is_sequence(pod))
-      return;
-
-   seq = (struct spa_pod_sequence*)pod;
-
-   SPA_POD_SEQUENCE_FOREACH(seq, c)
+   SPA_POD_SEQUENCE_FOREACH((struct spa_pod_sequence*)pod, c)
    {
+      double usec = c->offset * 1000000.0 / rate;
       if (c->type == SPA_CONTROL_Midi)
-      {
-         const uint8_t *midi_data = (const uint8_t*)SPA_POD_BODY(&c->value);
-         uint32_t midi_size       = SPA_POD_BODY_SIZE(&c->value);
-
-         if (midi_data && midi_size > 0
-               && midi_size <= sizeof(q->events[0].data))
-         {
-            int wr      = retro_atomic_load_relaxed_int(&q->wr_idx);
-            int next_wr = (wr + 1) % PIPEWIRE_MIDI_QUEUE_SIZE;
-            if (next_wr != retro_atomic_load_acquire_int(&q->rd_idx))
-            {
-               uint32_t delta_frames = first ? 0 : (c->offset - prev_offset);
-               q->events[wr].delta_time =
-                  (uint32_t)(((double)delta_frames / rate) * 1000000.0);
-               q->events[wr].data_size = midi_size;
-               memcpy(q->events[wr].data, midi_data, midi_size);
-
-               retro_atomic_store_release_int(&q->wr_idx, next_wr);
-               prev_offset = c->offset;
-               first       = false;
-            }
-         }
-      }
+         pipewire_midi_queue_input(port,
+               (const uint8_t*)SPA_POD_BODY(&c->value),
+               SPA_POD_BODY_SIZE(&c->value), usec);
+      else if (c->type == PIPEWIRE_MIDI_CONTROL_UMP)
+         pipewire_midi_queue_ump(port,
+               (const uint32_t*)SPA_POD_BODY(&c->value),
+               SPA_POD_BODY_SIZE(&c->value) / sizeof(uint32_t), usec);
    }
 }
 
+/* An event comes its time after the last one, but no earlier than now. */
 static void pipewire_midi_process_output(pipewire_midi_port_t *port,
-      struct pw_buffer *b, struct spa_data *d,
-      uint32_t duration, double rate)
+      struct spa_data *d, uint32_t duration, double rate, bool closing)
 {
-   pipewire_midi_queue_t *q = &port->queue;
-   uint8_t *p               = d->data;
-   uint32_t current_offset  = 0;
-   struct spa_pod_builder builder;
-   struct spa_pod_frame f;
-   bool first               = true;
+   struct spa_pod_frame frame;
+   struct spa_pod_builder b;
+   pipewire_midi_header_t hdr;
+   uint32_t empty;
 
-   if (!p || d->maxsize == 0)
-      return;
+   spa_pod_builder_init(&b, d->data, d->maxsize);
+   spa_pod_builder_push_sequence(&b, &frame, 0);
+   empty = b.state.offset;
 
-   d->chunk->offset = 0;
-   d->chunk->size   = 0;
-
-   spa_zero(builder);
-   spa_pod_builder_init(&builder, p, d->maxsize);
-
-   /* Open a single shared sequence for all MIDI events in this quantum */
-   spa_pod_builder_push_sequence(&builder, &f, 0);
-
-   while (retro_atomic_load_relaxed_int(&q->rd_idx)
-         != retro_atomic_load_acquire_int(&q->wr_idx))
+   while (retro_spsc_peek(&port->queue, &hdr, sizeof(hdr)) == sizeof(hdr))
    {
-      int rd                    = retro_atomic_load_relaxed_int(&q->rd_idx);
-      pipewire_midi_event_t *ev = &q->events[rd];
-      uint32_t delta_frames     = 0;
+      void *dst;
+      uint32_t behind, offset;
+      double usec = port->last_usec;
 
-      /* Drop events that can never fit into a single PipeWire buffer */
-      if (ev->data_size + 32 >= d->maxsize)
+      size_t room = b.state.offset + hdr.size + PIPEWIRE_MIDI_EVENT_POD;
+
+      if (room > PIPEWIRE_MIDI_CYCLE_MAX && b.state.offset != empty)
+         break;
+      if (room > d->maxsize)
       {
-         retro_atomic_store_release_int(&q->rd_idx,
-               (rd + 1) % PIPEWIRE_MIDI_QUEUE_SIZE);
+         /* No buffer will ever take it. */
+         retro_spsc_skip(&port->queue, sizeof(hdr) + hdr.size);
          continue;
       }
 
-      /* Reserve 32 bytes for SPA control header and 8-byte alignment */
-      if (builder.state.offset + ev->data_size + 32 >= d->maxsize)
+      behind = (uint32_t)retro_atomic_load_acquire_int(&port->written)
+         - hdr.stamp;
+      if (!closing && behind <= PIPEWIRE_MIDI_AHEAD_USEC)
+         usec += hdr.delta_time;
+      if (!port->started || usec < 0.0)
+         usec  = 0.0;
+      offset   = (uint32_t)(usec * rate / 1000000.0 + 0.5);
+      if (offset >= duration)
          break;
 
-      if (ev->delta_time > 0)
-         delta_frames = (uint32_t)(((double)ev->delta_time / 1000000.0) * rate);
-
-      if (!first && delta_frames == 0)
-         delta_frames = 1;
-
-      current_offset += delta_frames;
-      if (current_offset >= duration)
-         current_offset = duration - 1;
-
-      spa_pod_builder_control(&builder, current_offset, SPA_CONTROL_Midi);
-      spa_pod_builder_bytes(&builder, ev->data, ev->data_size);
-
-      retro_atomic_store_release_int(&q->rd_idx,
-            (rd + 1) % PIPEWIRE_MIDI_QUEUE_SIZE);
-      first = false;
+      spa_pod_builder_control(&b, offset, SPA_CONTROL_Midi);
+      dst = spa_pod_builder_reserve_bytes(&b, hdr.size);
+      retro_spsc_skip(&port->queue, sizeof(hdr));
+      if (dst)
+         retro_spsc_read(&port->queue, dst, hdr.size);
+      else
+         retro_spsc_skip(&port->queue, hdr.size);
+      port->last_usec = usec;
+      port->started   = true;
    }
 
-   spa_pod_builder_pop(&builder, &f);
-
-   d->chunk->size = builder.state.offset;
-   if (d->chunk->size > 0)
-   {
-      d->chunk->stride = 1;
-      b->size          = d->chunk->size;
-   }
+   spa_pod_builder_pop(&b, &frame);
+   d->chunk->offset = 0;
+   d->chunk->size   = b.state.offset;
+   d->chunk->stride = 1;
 }
 
-static void filter_process_cb(void *data, struct spa_io_position *position)
+static void pipewire_midi_process_cb(void *data,
+      struct spa_io_position *position)
 {
-   pipewire_midi_port_t *port = (pipewire_midi_port_t*)data;
    struct pw_buffer *b;
-   struct spa_buffer *buf;
-   double rate                = 48000.0;
+   pipewire_midi_port_t *port = (pipewire_midi_port_t*)data;
    uint32_t duration          = 1024;
+   double rate                = 48000.0;
+   bool closing               = retro_atomic_load_acquire_int(&port->closing);
 
-   if (!port || !port->filter_port)
-      return;
-
-   b = pw_filter_dequeue_buffer(port->filter_port);
-   if (!b)
-      return;
-
-   buf = b->buffer;
-   if (!buf || buf->n_datas == 0)
+   if (position && position->clock.duration && position->clock.rate.num
+         && position->clock.rate.denom)
    {
-      pw_filter_queue_buffer(port->filter_port, b);
-      return;
+      duration = (uint32_t)position->clock.duration;
+      rate     = (double)position->clock.rate.denom
+         / position->clock.rate.num;
    }
 
-   if (position)
+   if (port->dir == PW_DIRECTION_OUTPUT)
    {
-      if (position->clock.rate.denom > 0 && position->clock.rate.num > 0)
-         rate = (double)position->clock.rate.denom / (double)position->clock.rate.num;
-      if (position->clock.duration > 0)
-         duration = position->clock.duration;
-   }
-
-   if (port->dir == PW_DIRECTION_INPUT)
-      pipewire_midi_process_input(port, &buf->datas[0], rate);
-   else if (port->dir == PW_DIRECTION_OUTPUT)
-      pipewire_midi_process_output(port, b, &buf->datas[0], duration, rate);
-
-   pw_filter_queue_buffer(port->filter_port, b);
-}
-
-static const struct pw_filter_events filter_events = {
-   PW_VERSION_FILTER_EVENTS,
-   .state_changed = filter_state_changed_cb,
-   .io_changed    = filter_io_changed_cb,
-   .process       = filter_process_cb,
-};
-
-/**
- * registry_scan_ports_cb:
- * Collects information about all MIDI ports in the system.
- * Stores their IDs and names for later use.
- */
-static void registry_scan_ports_cb(void *data, uint32_t id,
-      uint32_t permissions, const char *type, uint32_t version,
-      const struct spa_dict *props)
-{
-   midi_port_scan_data_t *scan_data = (midi_port_scan_data_t*)data;
-   const char *port_name            = NULL;
-   const char *direction            = NULL;
-   const char *format               = NULL;
-   bool is_input;
-   bool is_output;
-   char *cleaned_name;
-   char *suffix;
-   union string_list_elem_attr attr;
-
-   if (!scan_data || !scan_data->ports)
-      return;
-
-   if (!spa_streq(type, PW_TYPE_INTERFACE_Port))
-   {
-      RARCH_DBG("[MIDI] Not a port (type=%s), skipping\n",
-            type ? type : "(null)");
-      return;
-   }
-
-   format = spa_dict_lookup(props, PW_KEY_FORMAT_DSP);
-   if (!format || !strstr(format, "midi"))
-   {
-      RARCH_DBG("[MIDI] Not MIDI format (format=%s), skipping\n",
-            format ? format : "(null)");
-      return;
-   }
-
-   port_name = spa_dict_lookup(props, PW_KEY_PORT_NAME);
-   if (!port_name)
-   {
-      RARCH_DBG("[MIDI] No port name, skipping\n");
-      return;
-   }
-
-   direction = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION);
-   if (!direction)
-   {
-      RARCH_DBG("[MIDI] No direction, skipping\n");
-      return;
-   }
-
-   RARCH_DBG("[MIDI] Found port: '%s' (id=%d, dir=%s, format=%s)\n",
-         port_name, id, direction, format);
-
-   is_input  = strstr(direction, "in")  || strstr(direction, "capture");
-   is_output = strstr(direction, "out") || strstr(direction, "playback");
-
-   if (scan_data->dir == PW_DIRECTION_INPUT && !is_input)
-      return;
-   if (scan_data->dir == PW_DIRECTION_OUTPUT && !is_output)
-      return;
-
-   /* Strip (playback)/(capture) suffix from the name */
-   cleaned_name = strdup(port_name);
-   if (!cleaned_name)
-      return;
-
-   if ((suffix = strstr(cleaned_name, " (playback)")))
-      *suffix = '\0';
-   else if ((suffix = strstr(cleaned_name, " (capture)")))
-      *suffix = '\0';
-
-   attr.i = id;
-   midi_device_names_append(scan_data->ports, cleaned_name);
-   RARCH_DBG("[MIDI] Added port: '%s' (id=%d)\n", cleaned_name, id);
-
-   if (scan_data->dir == PW_DIRECTION_OUTPUT)
-   {
-      if (cached_input_ports)
-         string_list_append(cached_input_ports, cleaned_name, attr);
-   }
-   else
-   {
-      if (cached_output_ports)
-         string_list_append(cached_output_ports, cleaned_name, attr);
-   }
-
-   free(cleaned_name);
-}
-
-static const struct pw_registry_events registry_scan_ports = {
-   PW_VERSION_REGISTRY_EVENTS,
-   .global = registry_scan_ports_cb,
-};
-
-static bool pipewire_midi_get_ports(struct midi_device_names *ports,
-      enum pw_direction dir)
-{
-   bool res = false;
-   size_t i;
-   pipewire_core_t *pw = NULL;
-   midi_port_scan_data_t scan_data;
-
-   if (!ports)
-      return false;
-
-   res = pipewire_core_init(&pw, "midi_scan", NULL);
-   if (!res)
-   {
-      RARCH_ERR("[MIDI] Failed to init PipeWire core for scanning\n");
-      return false;
-   }
-
-   pw->registry = pw_core_get_registry(pw->core, PW_VERSION_REGISTRY, 0);
-   if (!pw->registry)
-   {
-      pipewire_core_deinit(pw);
-      return false;
-   }
-
-   scan_data.ports = ports;
-   scan_data.dir   = dir;
-
-   if (dir == PW_DIRECTION_OUTPUT)
-   {
-      if (cached_input_ports)
-         string_list_free(cached_input_ports);
-      cached_input_ports = string_list_new();
-   }
-   else
-   {
-      if (cached_output_ports)
-         string_list_free(cached_output_ports);
-      cached_output_ports = string_list_new();
-   }
-
-   pw_registry_add_listener(pw->registry, &pw->registry_listener,
-         &registry_scan_ports, &scan_data);
-
-   pipewire_core_wait_resync(pw);
-   pw_thread_loop_unlock(pw->thread_loop);
-
-   RARCH_DBG("[MIDI] Scan complete, found %zu ports\n", ports->count);
-
-   for (i = 0; i < ports->count; i++)
-      RARCH_DBG("[MIDI]   Port %zu: '%s'\n", i, midi_device_name_at(ports, i));
-
-   pipewire_core_deinit(pw);
-   return true;
-}
-
-/**
- * find_id_from_cache:
- * Searches the discovered port list for one whose name contains the
- * short name from the configuration. Returns a string with the numeric
- * ID (e.g. "42") or NULL for the default autoconnect behavior.
- */
-static const char *find_id_from_cache(const char *short_name,
-      const enum pw_direction dir, char *id_buf, size_t buf_size)
-{
-   unsigned i;
-   struct string_list *cache = (dir == PW_DIRECTION_OUTPUT)
-         ? cached_output_ports : cached_input_ports;
-
-   if (!cache || !short_name || strlen(short_name) == 0)
-      return NULL;
-
-   for (i = 0; i < cache->size; i++)
-   {
-      if (string_is_equal(cache->elems[i].data, short_name))
+      if (retro_atomic_load_acquire_int(&port->skip))
       {
-         uint32_t port_id = cache->elems[i].attr.i;
-         RARCH_DBG("[MIDI] Cache hit! Short name '%s' matched to ID %u\n",
-               short_name, port_id);
-         snprintf(id_buf, buf_size, "%u", port_id);
-         return id_buf;
+         retro_atomic_store_release_int(&port->skip, 0);
+         retro_spsc_skip(&port->queue, retro_spsc_read_avail(&port->queue));
+      }
+      /* The last of it went out a cycle ago: the device has it. */
+      if (     closing
+            && !retro_spsc_read_avail(&port->queue)
+            && !retro_atomic_load_relaxed_int(&port->drained))
+      {
+         retro_atomic_store_release_int(&port->drained, 1);
+         pw_loop_signal_event(
+               pw_thread_loop_get_loop(port->midi->pw->thread_loop),
+               port->midi->drain_event);
       }
    }
 
-   return NULL;
+   if ((b = pw_filter_dequeue_buffer(port->filter_port)))
+   {
+      struct spa_data *d = b->buffer->n_datas ? &b->buffer->datas[0] : NULL;
+      if (d && d->data)
+      {
+         if (port->dir == PW_DIRECTION_INPUT)
+            pipewire_midi_process_input(port, d, rate);
+         else
+            pipewire_midi_process_output(port, d, duration, rate, closing);
+      }
+      pw_filter_queue_buffer(port->filter_port, b);
+   }
+
+   port->last_usec -= duration * 1000000.0 / rate;
 }
 
-static void pipewire_midi_port_free(pipewire_midi_port_t *port);
+static const struct pw_filter_events pipewire_midi_filter_events = {
+   PW_VERSION_FILTER_EVENTS,
+   NULL,          /* destroy */
+   pipewire_midi_state_cb,
+   NULL,          /* io_changed */
+   NULL,          /* param_changed */
+   NULL,          /* add_buffer */
+   NULL,          /* remove_buffer */
+   pipewire_midi_process_cb
+};
 
-static bool pipewire_midi_port_init(pipewire_midi_port_t *port,
-      const char *port_name, const enum pw_direction dir)
+static pipewire_midi_port_t *pipewire_midi_port_new(pipewire_midi_t *midi,
+      enum pw_direction dir, const char *device)
 {
-   struct pw_properties *props      = NULL;
-   struct pw_properties *port_props = NULL;
-   struct pw_filter *filter         = NULL;
-   void *filter_port                = NULL;
-   const struct spa_pod *params[1];
-   uint8_t buffer[1024];
-   struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-   int res;
+   uint8_t buf[256];
+   struct spa_pod_builder b;
+   const struct spa_pod *params[2];
+   bool is_output             = dir == PW_DIRECTION_OUTPUT;
+   pipewire_midi_port_t *port = (pipewire_midi_port_t*)
+      calloc(1, sizeof(*port));
 
-   char id_buffer[16] = {0};
-   const char *target_id = NULL;
+   if (!port)
+      return NULL;
 
-   retro_assert(dir == PW_DIRECTION_INPUT || dir == PW_DIRECTION_OUTPUT);
+   port->midi = midi;
+   port->dir  = dir;
+   strlcpy(port->device, device, sizeof(port->device));
+   retro_atomic_int_init(&port->written, 0);
+   retro_atomic_int_init(&port->gone,    0);
+   retro_atomic_int_init(&port->skip,    0);
+   retro_atomic_int_init(&port->closing, 0);
+   retro_atomic_int_init(&port->drained, 0);
 
-   if (!port || !pipewire_core_init(&port->pw, "midi_driver", NULL))
+   if (is_output && !retro_spsc_init(&port->queue, PIPEWIRE_MIDI_QUEUE_SIZE))
       goto error;
 
-   retro_atomic_int_init(&port->queue.rd_idx, 0);
-   retro_atomic_int_init(&port->queue.wr_idx, 0);
-   port->our_port_id    = 0;
-   port->system_port_id = 0;
-   port->link_proxy     = NULL;
+   if (!(port->filter = pw_filter_new(midi->pw->core, PW_RARCH_APPNAME,
+               pw_properties_new(
+                  PW_KEY_MEDIA_TYPE,     PW_RARCH_MEDIA_TYPE_MIDI,
+                  PW_KEY_MEDIA_CATEGORY, is_output
+                     ? PW_RARCH_MEDIA_CATEGORY_PLAYBACK
+                     : PW_RARCH_MEDIA_CATEGORY_RECORD,
+                  PW_KEY_MEDIA_ROLE,     PW_RARCH_MEDIA_ROLE,
+                  PW_KEY_APP_NAME,       PW_RARCH_APPNAME,
+                  PW_KEY_NODE_NAME,      is_output
+                     ? PW_RARCH_APPNAME "_midi_out"
+                     : PW_RARCH_APPNAME "_midi_in",
+                  NULL))))
+      goto error;
+   pw_filter_add_listener(port->filter, &port->filter_listener,
+         &pipewire_midi_filter_events, port);
 
-   if (port_name)
-      port->target_name = strdup(port_name);
-   else
-      port->target_name = NULL;
-
-   target_id = find_id_from_cache(port_name, dir, id_buffer, sizeof(id_buffer));
-   if (target_id)
-      port->system_port_id = (uint32_t)strtoul(target_id, NULL, 10);
-
-   props = pw_properties_new(
-         PW_KEY_MEDIA_TYPE,     PW_RARCH_MEDIA_TYPE_MIDI,
-         PW_KEY_MEDIA_CATEGORY, dir == PW_DIRECTION_OUTPUT
-                                ? PW_RARCH_MEDIA_CATEGORY_PLAYBACK
-                                : PW_RARCH_MEDIA_CATEGORY_RECORD,
-         PW_KEY_MEDIA_ROLE,     PW_RARCH_MEDIA_ROLE,
-         PW_KEY_APP_NAME,       PW_RARCH_APPNAME,
-         PW_KEY_NODE_NAME, dir == PW_DIRECTION_OUTPUT
-               ? PW_RARCH_APPNAME "_midi_out"
-               : PW_RARCH_APPNAME "_midi_in",
-         NULL);
-   if (!props)
-      goto unlock_error;
-
-   filter = pw_filter_new(port->pw->core, PW_RARCH_APPNAME, props);
-   if (!filter)
-   {
-      RARCH_ERR("[MIDI] Failed to create filter\n");
-      goto unlock_error;
-   }
-
-   pw_filter_add_listener(filter, &port->filter_listener, &filter_events, port);
-
-   port_props = pw_properties_new(
-         PW_KEY_PORT_NAME, dir == PW_DIRECTION_OUTPUT ? "playback" : "capture",
-         PW_KEY_FORMAT_DSP, "8 bit raw midi",
-         NULL);
-   if (!port_props)
-   {
-      RARCH_ERR("[MIDI] Failed to create port properties\n");
-      goto unlock_error;
-   }
-
-   params[0] = spa_pod_builder_add_object(&b,
+   spa_pod_builder_init(&b, buf, sizeof(buf));
+   params[0] = (const struct spa_pod*)spa_pod_builder_add_object(&b,
+         SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+         SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
+         SPA_PARAM_BUFFERS_size,   SPA_POD_CHOICE_RANGE_Int(
+            PIPEWIRE_MIDI_BUFFER_SIZE, PIPEWIRE_MIDI_EVENT_MAX, INT32_MAX),
+         SPA_PARAM_BUFFERS_stride, SPA_POD_Int(1));
+   params[1] = (const struct spa_pod*)spa_pod_builder_add_object(&b,
          SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
          SPA_FORMAT_mediaType,    SPA_POD_Id(SPA_MEDIA_TYPE_application),
          SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_control));
 
-   filter_port = pw_filter_add_port(filter, dir,
-         PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0, port_props, params, 1);
-   if (!filter_port)
-   {
-      RARCH_ERR("[MIDI] Failed to add port\n");
-      pw_properties_free(port_props);
-      goto unlock_error;
-   }
+   if (!(port->filter_port = pw_filter_add_port(port->filter, dir,
+               PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+               pw_properties_new(
+                  PW_KEY_PORT_NAME,  is_output ? "playback" : "capture",
+                  PW_KEY_FORMAT_DSP, "8 bit raw midi",
+                  NULL),
+               params, 2)))
+      goto error;
+   if (pw_filter_connect(port->filter, PW_FILTER_FLAG_RT_PROCESS,
+            NULL, 0) < 0)
+      goto error;
+   return port;
 
-   port->filter      = filter;
-   port->filter_port = filter_port;
-   port->dir         = dir;
-
-   res = pw_filter_connect(filter, PW_FILTER_FLAG_RT_PROCESS, NULL, 0);
-   if (res < 0)
-   {
-      RARCH_ERR("[MIDI] Failed to connect filter: %s\n", strerror(-res));
-      goto unlock_error;
-   }
-
-   /* Asynchronously monitor the registry for our filter: as soon as
-    * PipeWire reports the target port, the callback creates the link. */
-   {
-      port->registry = pw_core_get_registry(port->pw->core, PW_VERSION_REGISTRY, 0);
-      if (port->registry)
-         pw_registry_add_listener(port->registry, &port->pw->registry_listener,
-                &registry_ports, port);
-   }
-
-   pw_thread_loop_unlock(port->pw->thread_loop);
-   RARCH_DBG("[MIDI] Port initialized successfully (dir=%d, target_id=%s)\n",
-         dir, target_id ? target_id : "auto");
-
-   return true;
-
-unlock_error:
-   pw_thread_loop_unlock(port->pw->thread_loop);
 error:
-   RARCH_ERR("[MIDI] [PipeWire]: Failed to initialize driver\n");
+   RARCH_ERR("[MIDI] Failed to create a PipeWire port.\n");
    pipewire_midi_port_free(port);
-   return false;
-}
-
-static void pipewire_midi_port_free(pipewire_midi_port_t *port)
-{
-   if (!port || !port->pw)
-      return;
-
-   if (port->pw->thread_loop)
-      pw_thread_loop_lock(port->pw->thread_loop);
-
-   if (port->link_proxy)
-   {
-      pw_proxy_destroy(port->link_proxy);
-      port->link_proxy = NULL;
-   }
-
-   if (port->registry)
-   {
-      spa_hook_remove(&port->pw->registry_listener);
-      pw_proxy_destroy((struct pw_proxy*)port->registry);
-      port->registry = NULL;
-   }
-
-   if (port->filter)
-      pw_filter_disconnect(port->filter);
-
-   if (port->pw->thread_loop)
-   {
-      pw_thread_loop_unlock(port->pw->thread_loop);
-      pw_thread_loop_stop(port->pw->thread_loop);
-   }
-
-   if (port->filter)
-   {
-      pw_filter_destroy(port->filter);
-      port->filter = NULL;
-   }
-
-   if (port->pw)
-   {
-      pipewire_core_deinit(port->pw);
-      port->pw = NULL;
-   }
-
-   if (port->target_name)
-   {
-      free(port->target_name);
-      port->target_name = NULL;
-   }
-}
-
-static bool pwire_midi_get_avail_inputs(struct midi_device_names *inputs)
-{
-   return pipewire_midi_get_ports(inputs, PW_DIRECTION_OUTPUT);
-}
-
-static bool pwire_midi_get_avail_outputs(struct midi_device_names *outputs)
-{
-   return pipewire_midi_get_ports(outputs, PW_DIRECTION_INPUT);
-}
-
-static void *pwire_midi_init(const char *input, const char *output)
-{
-   pipewire_midi_t *midi = (pipewire_midi_t*)calloc(1, sizeof(*midi));
-   if (!midi)
-      return NULL;
-
-   if (input && !string_is_equal_noncase(input, "off"))
-   {
-      midi->input = (pipewire_midi_port_t*)calloc(1, sizeof(*(midi->input)));
-      if (!pipewire_midi_port_init(midi->input, input, PW_DIRECTION_INPUT))
-      {
-         RARCH_ERR("[MIDI] Failed to init input port\n");
-         goto error;
-      }
-   }
-
-   if (output && !string_is_equal_noncase(output, "off"))
-   {
-      midi->output = (pipewire_midi_port_t*)calloc(1, sizeof(*(midi->output)));
-      if (!pipewire_midi_port_init(midi->output, output, PW_DIRECTION_OUTPUT))
-      {
-         RARCH_ERR("[MIDI] Failed to init output port\n");
-         goto error;
-      }
-   }
-
-   RARCH_DBG("[MIDI] init: input=%p, output=%p\n",
-         (void*)midi->input, (void*)midi->output);
-
-   return midi;
-
-error:
-   pipewire_midi_port_free(midi->input);
-   free(midi->input);
-   pipewire_midi_port_free(midi->output);
-   free(midi->output);
-   free(midi);
    return NULL;
 }
 
-static void pwire_midi_free(void *data)
+/* An output first sends what it has, all sound off among it. Nothing
+ * waits for that: the graph says when it is done. */
+static void pipewire_midi_port_close(pipewire_midi_port_t *port)
 {
-   pipewire_midi_t *midi = (pipewire_midi_t*)data;
-   if (!midi)
-      return;
-
-   if (midi->input)
+   if (port && port->dir == PW_DIRECTION_OUTPUT && port->link)
    {
-      pipewire_midi_port_free(midi->input);
-      free(midi->input);
+      port->next          = port->midi->closing;
+      port->midi->closing = port;
+      retro_atomic_store_release_int(&port->closing, 1);
    }
-   if (midi->output)
-   {
-      pipewire_midi_port_free(midi->output);
-      free(midi->output);
-   }
-   free(midi);
-
-   if (cached_input_ports)
-   {
-      string_list_free(cached_input_ports);
-      cached_input_ports = NULL;
-   }
-
-   if (cached_output_ports)
-   {
-      string_list_free(cached_output_ports);
-      cached_output_ports = NULL;
-   }
+   else
+      pipewire_midi_port_free(port);
 }
 
-static bool pwire_midi_set_input(void *p, const char *input)
+static void pipewire_midi_free(void *p)
 {
    pipewire_midi_t *midi = (pipewire_midi_t*)p;
-   if (!midi)
-      return false;
+   pipewire_core_t *pw   = midi->pw;
 
-   if (midi->input)
+   if (pw && pw->thread_loop)
    {
+      pw_thread_loop_lock(pw->thread_loop);
       pipewire_midi_port_free(midi->input);
-      free(midi->input);
-      midi->input = NULL;
-   }
-
-   if (!input || string_is_equal_noncase(input, "off"))
-      return true;
-
-   midi->input = (pipewire_midi_port_t*)calloc(1, sizeof(*(midi->input)));
-   if (!midi->input)
-      return false;
-
-   return pipewire_midi_port_init(midi->input, input, PW_DIRECTION_INPUT);
-}
-
-static bool pwire_midi_set_output(void *p, const char *output)
-{
-   pipewire_midi_t *midi = (pipewire_midi_t*)p;
-   if (!midi)
-      return false;
-
-   if (midi->output)
-   {
-      pipewire_midi_port_free(midi->output);
-      free(midi->output);
+      pipewire_midi_port_close(midi->output);
+      midi->input  = NULL;
       midi->output = NULL;
+      /* The connection goes too, so here it is waited for: a cycle or two. */
+      while (  midi->closing
+            && !retro_atomic_load_acquire_int(&midi->dead)
+            && pipewire_loop_wait_ms(pw, PIPEWIRE_MIDI_DRAIN_MS));
+      pipewire_midi_reap(midi, true);
+      if (midi->drain_event)
+         pw_loop_destroy_source(pw_thread_loop_get_loop(pw->thread_loop),
+               midi->drain_event);
+      pw_thread_loop_unlock(pw->thread_loop);
+   }
+   if (pw)
+      pipewire_core_deinit(pw);
+
+   retro_spsc_free(&midi->in_queue);
+   free(midi->objects);
+   free(midi);
+}
+
+/* Connects and learns what devices there are. The loop is locked on
+ * success. */
+static pipewire_midi_t *pipewire_midi_open(void)
+{
+   pipewire_core_t *pw;
+   pipewire_midi_t *midi = (pipewire_midi_t*)calloc(1, sizeof(*midi));
+
+   if (!midi)
+      return NULL;
+   retro_atomic_int_init(&midi->dead, 0);
+
+   if (pipewire_core_init(&midi->pw, "midi_driver", NULL))
+   {
+      pw                 = midi->pw;
+      pw->reinit_request = &midi->dead;
+      midi->drain_event  = pw_loop_add_event(
+            pw_thread_loop_get_loop(pw->thread_loop),
+            pipewire_midi_drain_cb, midi);
+      pw->registry       = pw_core_get_registry(pw->core,
+            PW_VERSION_REGISTRY, 0);
+      if (pw->registry)
+         pw_registry_add_listener(pw->registry, &pw->registry_listener,
+               &pipewire_midi_registry_events, midi);
+      if (     midi->drain_event && pw->registry
+            && pipewire_core_wait_resync(pw))
+         return midi;
+      pw_thread_loop_unlock(pw->thread_loop);
    }
 
-   if (!output || string_is_equal_noncase(output, "off"))
-      return true;
-
-   midi->output = (pipewire_midi_port_t*)calloc(1, sizeof(*(midi->output)));
-   if (!midi->output)
-      return false;
-
-   return pipewire_midi_port_init(midi->output, output, PW_DIRECTION_OUTPUT);
+   RARCH_ERR("[MIDI] Failed to connect to PipeWire.\n");
+   pipewire_midi_free(midi);
+   return NULL;
 }
 
-static bool pwire_midi_read(void *p, midi_event_t *event)
+static bool pipewire_midi_get_devices(struct midi_device_names *names,
+      enum pw_direction dir)
 {
-   pipewire_midi_t *midi = (pipewire_midi_t*)p;
+   size_t i;
+   bool ret              = true;
+   pipewire_midi_t *midi = pipewire_midi_open();
 
-   if (!midi || !midi->input)
+   if (!midi)
       return false;
-
-   return midi_queue_read(&midi->input->queue, event);
+   for (i = 0; ret && i < midi->objects_count; i++)
+   {
+      if (!midi->objects[i].is_node && midi->objects[i].dir == dir)
+         ret = midi_device_names_append(names, midi->objects[i].name);
+   }
+   pw_thread_loop_unlock(midi->pw->thread_loop);
+   pipewire_midi_free(midi);
+   return ret;
 }
 
-static bool pwire_midi_write(void *p, const midi_event_t *event)
+static bool pipewire_midi_get_avail_inputs(struct midi_device_names *inputs)
 {
-   pipewire_midi_t *midi = (pipewire_midi_t*)p;
-   pipewire_midi_port_t *out_port;
-   pipewire_midi_queue_t *q;
-   int wr;
-   int next_wr;
+   return pipewire_midi_get_devices(inputs, PW_DIRECTION_OUTPUT);
+}
 
-   if (!midi || !midi->output || !event
-         || event->data_size > sizeof(q->events[0].data))
-      return false;
+static bool pipewire_midi_get_avail_outputs(struct midi_device_names *outputs)
+{
+   return pipewire_midi_get_devices(outputs, PW_DIRECTION_INPUT);
+}
 
-   out_port = midi->output;
-   q        = &out_port->queue;
-   wr       = retro_atomic_load_relaxed_int(&q->wr_idx);
-   next_wr  = (wr + 1) % PIPEWIRE_MIDI_QUEUE_SIZE;
+/* The last device is kept when the new one is not there. */
+static bool pipewire_midi_set_port(pipewire_midi_t *midi,
+      pipewire_midi_port_t **slot, enum pw_direction dir, const char *device)
+{
+   pipewire_midi_port_t *port = NULL;
 
-   if (next_wr == retro_atomic_load_acquire_int(&q->rd_idx))
-      return false;
-
-   q->events[wr].delta_time = event->delta_time;
-   q->events[wr].data_size  = event->data_size;
-   memcpy(q->events[wr].data, event->data, event->data_size);
-
-   retro_atomic_store_release_int(&q->wr_idx, next_wr);
+   if (device)
+   {
+      if (     retro_atomic_load_acquire_int(&midi->dead)
+            || !pipewire_midi_find_device(midi, dir == PW_DIRECTION_OUTPUT
+                  ? PW_DIRECTION_INPUT : PW_DIRECTION_OUTPUT, device)
+            || !(port = pipewire_midi_port_new(midi, dir, device)))
+         return false;
+   }
+   pipewire_midi_port_close(*slot);
+   *slot = port;
    return true;
 }
 
-static bool pwire_midi_flush(void *p)
+static bool pipewire_midi_set_input(void *p, const char *input)
 {
+   bool ret;
    pipewire_midi_t *midi = (pipewire_midi_t*)p;
-   if (!midi || !midi->output)
+   pw_thread_loop_lock(midi->pw->thread_loop);
+   ret = pipewire_midi_set_port(midi, &midi->input, PW_DIRECTION_INPUT,
+         input);
+   /* What the last device sent is dropped. */
+   if (ret)
+      midi->in_lent = retro_spsc_read_avail(&midi->in_queue);
+   pw_thread_loop_unlock(midi->pw->thread_loop);
+   return ret;
+}
+
+static bool pipewire_midi_set_output(void *p, const char *output)
+{
+   bool ret;
+   pipewire_midi_t *midi = (pipewire_midi_t*)p;
+   pw_thread_loop_lock(midi->pw->thread_loop);
+   ret = pipewire_midi_set_port(midi, &midi->output, PW_DIRECTION_OUTPUT,
+         output);
+   pw_thread_loop_unlock(midi->pw->thread_loop);
+   return ret;
+}
+
+static void *pipewire_midi_init(const char *input, const char *output)
+{
+   bool ret;
+   pipewire_midi_t *midi = pipewire_midi_open();
+
+   if (!midi)
+      return NULL;
+   ret =    retro_spsc_init_mirrored(&midi->in_queue, PIPEWIRE_MIDI_QUEUE_SIZE)
+         && pipewire_midi_set_port(midi, &midi->input,
+               PW_DIRECTION_INPUT, input)
+         && pipewire_midi_set_port(midi, &midi->output,
+               PW_DIRECTION_OUTPUT, output);
+   pw_thread_loop_unlock(midi->pw->thread_loop);
+   if (ret)
+      return midi;
+   pipewire_midi_free(midi);
+   return NULL;
+}
+
+static bool pipewire_midi_read(void *p, midi_event_t *event)
+{
+   const void *ptr;
+   pipewire_midi_header_t hdr;
+   pipewire_midi_t *midi = (pipewire_midi_t*)p;
+   retro_spsc_t *q       = &midi->in_queue;
+
+   retro_spsc_skip(q, midi->in_lent);
+   midi->in_lent = 0;
+
+   if (retro_spsc_peek(q, &hdr, sizeof(hdr)) != sizeof(hdr))
       return false;
 
-   /* With the async scheme, flush happens automatically in the process
-    * callback when the next audio quantum is due. */
+   if (retro_spsc_read_begin(q, &ptr) >= sizeof(hdr) + hdr.size)
+   {
+      event->data   = (uint8_t*)ptr + sizeof(hdr);
+      midi->in_lent = sizeof(hdr) + hdr.size;
+   }
+   else
+   {
+      retro_spsc_skip(q, sizeof(hdr));
+      if (hdr.size > event->data_size)
+      {
+         retro_spsc_skip(q, hdr.size);
+         return false;
+      }
+      retro_spsc_read(q, event->data, hdr.size);
+   }
+   event->data_size  = hdr.size;
+   event->delta_time = hdr.delta_time;
    return true;
+}
+
+static bool pipewire_midi_write(void *p, const midi_event_t *event)
+{
+   pipewire_midi_header_t hdr;
+   pipewire_midi_t *midi      = (pipewire_midi_t*)p;
+   pipewire_midi_port_t *port = midi->output;
+
+   if (     !port || event->data_size > PIPEWIRE_MIDI_EVENT_MAX
+         || retro_atomic_load_acquire_int(&port->gone)
+         || retro_atomic_load_acquire_int(&midi->dead))
+      return false;
+
+   hdr.delta_time = event->delta_time;
+   hdr.stamp      = port->stamp + event->delta_time;
+   hdr.size       = (uint32_t)event->data_size;
+   if (retro_spsc_write_avail(&port->queue) < sizeof(hdr) + hdr.size)
+      return false;
+   /* Ahead of the event, which is then never newer than it. */
+   retro_atomic_store_release_int(&port->written, (int)hdr.stamp);
+   port->stamp    = hdr.stamp;
+   retro_spsc_write_pair(&port->queue, &hdr, sizeof(hdr),
+         event->data, event->data_size);
+   return true;
+}
+
+/* The graph takes what was written at its next cycle. */
+static bool pipewire_midi_flush(void *p)
+{
+   pipewire_midi_t *midi = (pipewire_midi_t*)p;
+   return    midi->output
+          && !retro_atomic_load_acquire_int(&midi->output->gone)
+          && !retro_atomic_load_acquire_int(&midi->dead);
 }
 
 midi_driver_t midi_pipewire = {
    "pipewire",
-   pwire_midi_get_avail_inputs,
-   pwire_midi_get_avail_outputs,
-   pwire_midi_init,
-   pwire_midi_free,
-   pwire_midi_set_input,
-   pwire_midi_set_output,
-   pwire_midi_read,
-   pwire_midi_write,
-   pwire_midi_flush,
-   NULL  /* render */
+   pipewire_midi_get_avail_inputs,
+   pipewire_midi_get_avail_outputs,
+   pipewire_midi_init,
+   pipewire_midi_free,
+   pipewire_midi_set_input,
+   pipewire_midi_set_output,
+   pipewire_midi_read,
+   pipewire_midi_write,
+   pipewire_midi_flush,
+   NULL           /* render */
 };
