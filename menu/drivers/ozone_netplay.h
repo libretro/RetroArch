@@ -243,6 +243,13 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
          icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ADD];
          rgb = 0x32C99D;
       }
+      else if (id == MSG_OZONE_LAYOUT_ASSIGN)
+      {
+         icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_CORE_OPTIONS];
+         rgb = 0xA882FF;
+         help = ozone_net_page_id(ozone) == OZ_NET_PICKER
+            ? MSG_OZONE_LAYOUT_ASSIGN_REMOTE : MSG_OZONE_LAYOUT_ASSIGN_HELP;
+      }
       else if (id == MSG_REMOTE_PAD_CURRENT || rows->list[i].type == FILE_TYPE_OVERLAY_BUILTIN)
       {
          static const uint32_t colors[] = {
@@ -668,6 +675,8 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
          group = msg_hash_to_str(MSG_OZONE_PICK_ACTIVE);
       if (ozone->layout_template)
          group = msg_hash_to_str(MSG_OZONE_LAYOUT_CHOOSE);
+      if (ozone->layout_assign)
+         group = ozone->layout_prompt;
       ozone_home_text(ozone, dims, group, w / 2, ozone->dimensions.header_height + line,
             w * 9 / 10, ozone->theme->text_rgba, false);
    }

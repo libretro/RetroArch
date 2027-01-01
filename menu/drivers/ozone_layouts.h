@@ -31,13 +31,63 @@ static void ozone_layout_add(ozone_handle_t *ozone, enum msg_hash_enums id)
    ozone->more_items[i].action = MENU_ACTION_NOOP;
 }
 
+static void ozone_layout_apply_rule(ozone_handle_t *ozone, const char *path)
+{
+   bool ok = input_overlay_assign(ozone->layout_assign - 1, path);
+   const char *msg = msg_hash_to_str(!ok ? MSG_OZONE_LAYOUT_ASSIGN_ERROR :
+         path ? MSG_OZONE_LAYOUT_ASSIGNED : MSG_OZONE_LAYOUT_CLEARED);
+   ozone->layout_assign = 0;
+   runloop_msg_queue_push(msg, strlen(msg), 1, 150, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, ok ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
+   if (ok)
+      menu_driver_request_entries_refresh();
+}
+
+static void ozone_layout_rules(ozone_handle_t *ozone)
+{
+   static const enum msg_hash_enums scopes[] = {
+      MSG_OZONE_LAYOUT_GAME, MSG_OZONE_LAYOUT_CORE, MSG_OZONE_LAYOUT_SYSTEM
+   };
+   struct overlay_assignment_info info;
+   unsigned i;
+   if (!input_overlay_assignments(&info))
+      return;
+   for (i = 0; i < OVERLAY_ASSIGN_COUNT; i++)
+   {
+      const char *scope = msg_hash_to_str(scopes[i]);
+      char *text = ozone->layout_rule_text[i];
+      if (!*info.target[i])
+         continue;
+      snprintf(text, sizeof(ozone->layout_rule_text[i]), "%s  |  %s%s%s", scope,
+            info.target[i], *info.layout[i] ? "  -  " : "", info.layout[i]);
+      ozone->layout_scope[ozone->more_count] = (unsigned char)i;
+      ozone_layout_add(ozone, scopes[i]);
+      ozone->more_items[ozone->more_count - 1].label = text;
+   }
+   for (i = 0; i < OVERLAY_ASSIGN_COUNT; i++)
+      if (*info.layout[i])
+      {
+         char *text = ozone->layout_rule_text[OVERLAY_ASSIGN_COUNT + i];
+         snprintf(text, sizeof(ozone->layout_rule_text[0]), "%s  -  %s",
+               msg_hash_to_str(MSG_OZONE_LAYOUT_CLEAR), msg_hash_to_str(scopes[i]));
+         ozone->layout_scope[ozone->more_count] = (unsigned char)i;
+         ozone_layout_add(ozone, MSG_OZONE_LAYOUT_CLEAR);
+         ozone->more_items[ozone->more_count - 1].label = text;
+      }
+}
+
 static void ozone_layout_panel(ozone_handle_t *ozone, struct menu_state *st,
       enum msg_hash_enums title)
 {
    ozone->layout_menu = title;
    ozone->more_count = 0;
    ozone->more_label_width = VIDEO_PX(480 * ozone->last_scale_factor);
-   if (title == MSG_OZONE_LAYOUT_CONFIRM)
+   if (title == MSG_OZONE_LAYOUT_ASSIGN)
+   {
+      ozone->more_label_width = VIDEO_PX(820 * ozone->last_scale_factor);
+      ozone_layout_rules(ozone);
+   }
+   else if (title == MSG_OZONE_LAYOUT_CONFIRM)
    {
       const char *path = MENU_LIST_GET_SELECTION(st->entries.list, 0)->list[st->selection_ptr].path;
       strlcpy(ozone->layout_path, path, sizeof(ozone->layout_path));
@@ -96,6 +146,23 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
    path = row->path;
    switch (choice)
    {
+      case MSG_OZONE_LAYOUT_GAME:
+      case MSG_OZONE_LAYOUT_CORE:
+      case MSG_OZONE_LAYOUT_SYSTEM:
+      case MSG_OZONE_LAYOUT_CLEAR:
+      {
+         ozone->layout_assign = ozone->layout_scope[ozone->more_selection] + 1;
+         if (choice == MSG_OZONE_LAYOUT_CLEAR)
+            ozone_layout_apply_rule(ozone, NULL);
+         else
+         {
+            snprintf(ozone->layout_prompt, sizeof(ozone->layout_prompt),
+                  msg_hash_to_str(MSG_OZONE_LAYOUT_PICK), msg_hash_to_str(choice));
+            if (st->selection_ptr + 1 < ozone->more_target_list->size)
+               ozone_net_focus(ozone, (int)st->selection_ptr + 1);
+         }
+         return;
+      }
       case MSG_OZONE_LAYOUT_CANCEL:
          return;
       case MSG_OZONE_LAYOUT_TEMPLATE:
@@ -170,7 +237,8 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       return false;
    if (action == MENU_ACTION_CANCEL)
    {
-      bool choosing = ozone->layout_template;
+      bool choosing = ozone->layout_template || ozone->layout_assign;
+      ozone->layout_assign = 0;
       ozone->layout_template = false;
       return choosing;
    }
@@ -179,6 +247,25 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       return false;
    row = &rows->list[st->selection_ptr];
    cbs = (const menu_file_list_cbs_t*)row->actiondata;
+   if (cbs && cbs->enum_idx == MSG_OZONE_LAYOUT_ASSIGN)
+   {
+      ozone->layout_template = false;
+      ozone->layout_assign = 0;
+      ozone_layout_panel(ozone, st, MSG_OZONE_LAYOUT_ASSIGN);
+      return true;
+   }
+   if (ozone->layout_assign)
+   {
+      if (row->type == FILE_TYPE_OVERLAY_BUILTIN ||
+            (cbs && cbs->enum_idx == MSG_REMOTE_PAD_CURRENT && row->entry_idx >= 2))
+      {
+         size_t pad = row->entry_idx - (page == OZ_NET_PICKER ? 2 : 0);
+         if (pad <= ARRAY_SIZE(overlay_builtin_pads))
+            ozone_layout_apply_rule(ozone, pad == ARRAY_SIZE(overlay_builtin_pads)
+                  ? row->path : overlay_builtin_pads[pad].path);
+      }
+      return true;
+   }
    if (cbs && cbs->enum_idx == MSG_OZONE_LAYOUT_CREATE)
    {
       ozone->layout_template = false;

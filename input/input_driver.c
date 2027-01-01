@@ -1072,6 +1072,8 @@ uint8_t input_remote_pad_bar(void)
 #endif
 static struct remote_pad_hold remote_pad_exit;
 static const char *remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
+/* Only a validated built-in ID may be advertised, never a user's path. */
+static const struct overlay_builtin_pad *remote_pad_assignment;
 #endif
 static struct remote_pad_link remote_pad_search = { -1 };
 static struct sockaddr_in remote_pad_resume;
@@ -4583,6 +4585,8 @@ static const char *input_remote_system_pad(void)
    const char *content = path_get(RARCH_PATH_CONTENT);
    if (content && *content)
    {
+      if (remote_pad_assignment)
+         return remote_pad_assignment->path;
       core_info_get_current_core(&core);
       return overlay_builtin_preferred(OVERLAY_V2_BUILTIN_PATH, NULL,
             core ? core->databases : NULL, path_get_extension(content));
@@ -15481,6 +15485,143 @@ static void input_overlay_loaded(retro_task_t *task,
 
 #define SYSTEM_OVERLAY_DIR "gamepads/Named_Overlays"
 
+#include "overlay_assignment.h"
+
+struct overlay_assignment_context
+{
+   const char *id[OVERLAY_ASSIGN_COUNT];
+   char system[NAME_MAX_LENGTH];
+   const char *core_label;
+};
+
+static bool input_overlay_context(struct overlay_assignment_context *ctx)
+{
+   core_info_t *core = NULL;
+   const struct playlist_entry *entry = NULL;
+   const char *game = path_get(RARCH_PATH_CONTENT);
+   const char *path = path_get(RARCH_PATH_CORE);
+   playlist_t *playlist = playlist_get_cached();
+   memset(ctx, 0, sizeof(*ctx));
+   if (string_is_empty(path))
+      return false;
+   core_info_get_current_core(&core);
+   ctx->id[OVERLAY_ASSIGN_CORE] = core && !string_is_empty(core->core_file_id.str)
+         ? core->core_file_id.str : path_basename(path);
+   ctx->core_label = core && !string_is_empty(core->display_name)
+         ? core->display_name : ctx->id[OVERLAY_ASSIGN_CORE];
+   if (!string_is_empty(game))
+   {
+      ctx->id[OVERLAY_ASSIGN_GAME] = game;
+      if (playlist)
+         playlist_get_index_by_path(playlist, game, &entry);
+   }
+   if (entry && !string_is_empty(entry->db_name))
+   {
+      if (strlcpy(ctx->system, path_basename(entry->db_name), sizeof(ctx->system))
+            >= sizeof(ctx->system))
+         ctx->system[0] = 0;
+      else if (string_is_equal_noncase(path_get_extension(ctx->system), "lpl"))
+         path_remove_extension(ctx->system);
+   }
+   else if (core)
+   {
+      size_t len;
+      const char *name = core_info_first_database(core, true, &len);
+      if (name && len < sizeof(ctx->system))
+         core_info_copy_token(ctx->system, sizeof(ctx->system), name, len);
+   }
+   if (*ctx->system)
+      ctx->id[OVERLAY_ASSIGN_SYSTEM] = ctx->system;
+   return true;
+}
+
+/* Called on overlay initialization or when opening the assignment menu,
+ * never from the input polling or network discovery loop. */
+static const char *input_overlay_rules(struct overlay_assignment_info *info)
+{
+   static char active[PATH_MAX_LENGTH];
+   struct overlay_assignment_context ctx;
+   config_file_t *conf = NULL;
+   char file[PATH_MAX_LENGTH];
+   unsigned i;
+   *active = 0;
+#ifdef HAVE_REMOTE_RETROPAD
+   remote_pad_assignment = NULL;
+#endif
+   if (info)
+      memset(info, 0, sizeof(*info));
+   if (path_is_empty(RARCH_PATH_CORE))
+      return NULL;
+   if (overlay_assignment_file(file) && path_is_valid(file))
+      conf = config_file_new(file);
+   if ((!conf && !info) || !input_overlay_context(&ctx))
+   {
+      if (conf)
+         config_file_free(conf);
+      return NULL;
+   }
+   for (i = 0; i < OVERLAY_ASSIGN_COUNT; i++)
+   {
+      const char *id = ctx.id[i];
+      char *key;
+      struct config_entry_list *entry;
+      if (!id)
+         continue;
+      if (info)
+         strlcpy(info->target[i], i == OVERLAY_ASSIGN_GAME ? path_basename(id) :
+               i == OVERLAY_ASSIGN_CORE ? ctx.core_label : id,
+               sizeof(info->target[i]));
+      if (conf && (key = overlay_assignment_key(i, id)))
+      {
+         entry = config_get_entry(conf, key);
+         free(key);
+         if (entry && !string_is_empty(entry->value))
+         {
+            const char *value = entry->value;
+            const struct overlay_builtin_pad *pad = overlay_builtin_find(value);
+            if (info)
+               strlcpy(info->layout[i], pad ? pad->name : path_basename(value),
+                     sizeof(info->layout[i]));
+            if (!*active && strlen(value) < sizeof(active) && (pad || path_is_valid(value)))
+            {
+               strlcpy(active, value, sizeof(active));
+#ifdef HAVE_REMOTE_RETROPAD
+               remote_pad_assignment = pad;
+#endif
+               if (!info)
+                  break;
+            }
+         }
+      }
+   }
+   if (conf)
+      config_file_free(conf);
+   return *active ? active : NULL;
+}
+
+const char *input_overlay_assigned(void)
+{
+   return input_overlay_rules(NULL);
+}
+
+bool input_overlay_assignments(struct overlay_assignment_info *info)
+{
+   input_overlay_rules(info);
+   return *info->target[OVERLAY_ASSIGN_CORE] != 0;
+}
+
+bool input_overlay_assign(unsigned scope, const char *preset)
+{
+   struct overlay_assignment_context ctx;
+   if (scope >= OVERLAY_ASSIGN_COUNT || !input_overlay_context(&ctx)
+         || (preset && !overlay_builtin_find(preset) && !path_is_valid(preset))
+         || !overlay_assignment_set(scope, ctx.id[scope], preset))
+      return false;
+   input_overlay_assigned();
+   input_overlay_reload_preset();
+   return true;
+}
+
 static const char *input_overlay_path(bool want_osk)
 {
    const struct playlist_entry *entry = NULL;
@@ -15501,6 +15642,10 @@ static const char *input_overlay_path(bool want_osk)
 #endif
    if (want_osk)
       return overlay_builtin_resolve(settings->paths.path_osk_overlay, true);
+   /* Explicit assignments outrank the global preset and heuristic matching. */
+   preset = input_overlay_assigned();
+   if (preset)
+      return preset;
    preset = overlay_builtin_resolve(settings->paths.path_overlay, false);
    /* If the option is set to turn this off, just return default */
    if (!settings->bools.input_overlay_enable_autopreferred)

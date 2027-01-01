@@ -17,6 +17,7 @@
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include "../../../input/input_driver.h"
+#include "../../../input/overlay_assignment.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
 #include "../../../paths.h"
@@ -27,6 +28,7 @@ static settings_t settings;
 static unsigned activated;
 static unsigned encoded;
 
+const char *input_overlay_assigned(void) { return NULL; }
 const char *config_overlay_path(void) { return settings.paths.path_overlay; }
 const char *config_overlay_directory(void) { return settings.paths.directory_overlay; }
 unsigned config_overlay_area_method(bool abxy, unsigned *sensitivity)
@@ -1920,10 +1922,34 @@ bool overlay_editor_include(const char *dir)
    REQUIRE(!overlay_editor_manage(path, "My Layout"));
    REQUIRE(!overlay_editor_manage(path, "../bad"));
    REQUIRE(!overlay_editor_manage(base, NULL));
+   REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/a/demo.rom", path));
+   REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/b/demo.rom", "builtin:snes"));
+   REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_CORE, "demo", path));
+   REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_SYSTEM, "demo", "builtin:nes"));
    REQUIRE(overlay_editor_manage(path, "Renamed"));
    REQUIRE(!path_is_valid(path));
    strlcpy(path, config_overlay_path(), sizeof(path));
    REQUIRE(!strcmp(path_basename(path), "Renamed.cfg"));
+   {
+      config_file_t *rules;
+      char *game = overlay_assignment_key(OVERLAY_ASSIGN_GAME, "/a/demo.rom");
+      char *other = overlay_assignment_key(OVERLAY_ASSIGN_GAME, "/b/demo.rom");
+      char *core = overlay_assignment_key(OVERLAY_ASSIGN_CORE, "demo");
+      char *system = overlay_assignment_key(OVERLAY_ASSIGN_SYSTEM, "demo");
+      REQUIRE(overlay_assignment_file(base) && (rules = config_file_new(base)));
+      REQUIRE(!strcmp(config_get_entry(rules, game)->value, path));
+      REQUIRE(!strcmp(config_get_entry(rules, core)->value, path));
+      REQUIRE(!strcmp(config_get_entry(rules, other)->value, "builtin:snes"));
+      REQUIRE(!strcmp(config_get_entry(rules, system)->value, "builtin:nes"));
+      config_file_free(rules);
+      REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/b/demo.rom", NULL));
+      REQUIRE((rules = config_file_new(base)) && !config_get_entry(rules, other));
+      config_file_free(rules);
+      free(game);
+      free(other);
+      free(core);
+      free(system);
+   }
    REQUIRE(overlay_editor_target("builtin:blank", true));
    REQUIRE(overlay_editor_open() && overlay_editor_draft());
    REQUIRE(!overlay_editor_count() && overlay_editor_add(&i));
@@ -1934,6 +1960,13 @@ bool overlay_editor_include(const char *dir)
    REQUIRE(overlay_editor_target(NULL, false));
    REQUIRE(overlay_editor_manage(path, NULL) && !path_is_valid(path));
    REQUIRE(!overlay_editor_manage(path, NULL));
+   {
+      char *core = overlay_assignment_key(OVERLAY_ASSIGN_CORE, "demo");
+      config_file_t *rules = config_file_new(base);
+      REQUIRE(rules && !config_get_entry(rules, core));
+      config_file_free(rules);
+      free(core);
+   }
    REQUIRE(path_is_valid(config_overlay_path()));
    task_queue_deinit();
    return true;

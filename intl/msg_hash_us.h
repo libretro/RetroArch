@@ -44082,6 +44082,50 @@ MSG_HASH(
    "Start from Overlay File"
    )
 MSG_HASH(
+   MSG_OZONE_LAYOUT_ASSIGN,
+   "Layout Assignments"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_ASSIGN_HELP,
+   "Layouts apply in order of priority from game to core to system."
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_ASSIGN_REMOTE,
+   "Assign on this host. Auto RetroPads can use built-in layouts."
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_GAME,
+   "Game"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CORE,
+   "Core"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_SYSTEM,
+   "System"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CLEAR,
+   "Clear Assignment"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_PICK,
+   "Choose a layout for %s"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_ASSIGNED,
+   "Layout assigned"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CLEARED,
+   "Assignment cleared"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_ASSIGN_ERROR,
+   "Could not save layout assignment."
+   )
+MSG_HASH(
    MSG_OZONE_PICK_AUTO,
    "Choose a controller layout automatically."
    )

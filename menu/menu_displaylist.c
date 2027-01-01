@@ -11694,8 +11694,13 @@ static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
    size_t i, start = list->size;
    menu_state_get_ptr()->overlay_template_depth = 0;
    if (!hidden)
+   {
       menu_entries_append(list, msg_hash_to_str(MSG_OZONE_LAYOUT_CREATE), "",
             MSG_OZONE_LAYOUT_CREATE, MENU_SETTING_ACTION, 0, 0, NULL);
+      if (!path_is_empty(RARCH_PATH_CORE))
+         menu_entries_append(list, msg_hash_to_str(MSG_OZONE_LAYOUT_ASSIGN), "",
+               MSG_OZONE_LAYOUT_ASSIGN, MENU_SETTING_ACTION, 0, 0, NULL);
+   }
    if (!layouts)
       return (unsigned)(list->size - start);
    for (i = 0; i < layouts->size; i++)
@@ -23447,6 +23452,9 @@ static bool menu_displaylist_ctl_internal(
                      && !settings->bools.kiosk_mode_enable && string_is_equal(menu_driver_ident(), "ozone");
                if (picker)
                {
+                  const char *assigned = input_overlay_assigned();
+                  if (assigned)
+                     selected = assigned;
                   presets = ozone_pad_indices(indices, OZ_OVERLAY_PICKER, selected, &mine, &hide_mine);
                   browse_first = menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
                         "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL);

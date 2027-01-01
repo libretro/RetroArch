@@ -2612,6 +2612,22 @@ void input_driver_refresh_command(input_driver_state_t *input_st,
 void input_overlay_unload(void);
 void input_overlay_reload_preset(void);
 
+enum overlay_assignment_scope
+{
+   OVERLAY_ASSIGN_GAME, OVERLAY_ASSIGN_CORE, OVERLAY_ASSIGN_SYSTEM,
+   OVERLAY_ASSIGN_COUNT
+};
+
+struct overlay_assignment_info
+{
+   char target[OVERLAY_ASSIGN_COUNT][256];
+   char layout[OVERLAY_ASSIGN_COUNT][256];
+};
+
+bool input_overlay_assignments(struct overlay_assignment_info *info);
+bool input_overlay_assign(unsigned scope, const char *preset);
+const char *input_overlay_assigned(void);
+
 void input_overlay_init(void);
 
 void input_overlay_check_mouse_cursor(void);

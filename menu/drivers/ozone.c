@@ -1009,6 +1009,10 @@ struct ozone_handle
    enum msg_hash_enums layout_menu;
    char layout_path[PATH_MAX_LENGTH];
    bool layout_template;
+   unsigned layout_assign;
+   unsigned char layout_scope[2 * OVERLAY_ASSIGN_COUNT];
+   char layout_rule_text[2 * OVERLAY_ASSIGN_COUNT][544];
+   char layout_prompt[384];
 #endif
    size_t more_count;
    size_t more_selection;
@@ -19290,6 +19294,7 @@ static void ozone_populate_entries(
    {
       unsigned cell;
       ozone->layout_template = false;
+      ozone->layout_assign = 0;
       for (cell = 0; cell < ARRAY_SIZE(ozone->pad_previews); cell++)
          ozone->pad_previews[cell].key = 0;
    }

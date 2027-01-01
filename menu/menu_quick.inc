@@ -673,6 +673,15 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          BIT64_GET(st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX))
       goto inactive;
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_OZONE)
+   /* Ozone Home puts Browse first in its visual overlay picker and
+    * handles tile actions itself. Keep the parent Quick Menu on Back. */
+   if (list->list[0].type == FILE_TYPE_OVERLAY_BROWSE
+         && st->driver_ctx == &menu_ctx_ozone
+         && !config_get_ptr()->uints.menu_ozone_main_menu_layout
+         && !config_get_ptr()->bools.kiosk_mode_enable)
+      goto inactive;
+#endif
    if (string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
       quick_root_depth = depth;
    else if (!quick_root_depth || depth <= quick_root_depth ||

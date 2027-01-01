@@ -21,6 +21,7 @@
 #include <compat/posix_string.h>
 #include "overlay_v2_builtin.h"
 #include "input_driver.h"
+#include "overlay_assignment.h"
 #include "input_overlay.h"
 #include "../configuration.h"
 #include "../paths.h"
@@ -56,7 +57,10 @@ static const char *editor_selection_path(bool remote)
    if (remote)
       return config_remote_overlay_path();
 #endif
-   return config_overlay_path();
+   {
+      const char *assigned = input_overlay_assigned();
+      return assigned ? assigned : config_overlay_path();
+   }
 }
 static unsigned editor_page, editor_pages;
 static unsigned *editor_source_dims;
@@ -4316,7 +4320,13 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
          strlcpy(editor_target, save->path, sizeof(editor_target));
       editor_draft = false;
       if (!strcmp(editor_selection_path(save->remote), save->selection))
-         editor_activate(editor_origin, save->remote);
+      {
+         /* Editing a scoped layout must not replace the global default. */
+         if (!save->remote && input_overlay_assigned())
+            input_overlay_reload_preset();
+         else
+            editor_activate(editor_origin, save->remote);
+      }
    }
 #ifdef HAVE_MENU
    menu_driver_request_entries_refresh();
@@ -4399,6 +4409,8 @@ bool overlay_editor_manage(const char *path, const char *new_name)
    struct string_list *layouts;
    size_t i;
    bool found = false;
+   const char *assigned;
+   bool reload;
    if (editor_reading || editor_saving || !path || strlen(path) >= sizeof(dest)
          || !editor_data_path(library, sizeof(library), EDITOR_LIBRARY)
          || !(layouts = editor_read_library(library)))
@@ -4409,6 +4421,8 @@ bool overlay_editor_manage(const char *path, const char *new_name)
    string_list_free(layouts);
    if (!found)
       return false;
+   assigned = input_overlay_assigned();
+   reload = assigned && !strcmp(assigned, path);
    if (new_name)
    {
       strlcpy(dest, path, sizeof(dest));
@@ -4420,10 +4434,13 @@ bool overlay_editor_manage(const char *path, const char *new_name)
       return false;
    /* Rebuild after removal, before another file can reuse the old name. */
    editor_record_layout(library, new_name ? dest : NULL);
+   overlay_assignment_move(path, new_name ? dest : NULL);
    if (!strcmp(editor_origin, path))
       overlay_editor_close();
    if (!strcmp(config_overlay_path(), path))
       editor_activate(new_name ? dest : OVERLAY_V2_BUILTIN_PATH, false);
+   else if (reload)
+      input_overlay_reload_preset();
 #ifdef HAVE_REMOTE_RETROPAD
    if (!strcmp(config_remote_overlay_path(), path))
       editor_activate(new_name ? dest : "", true);
