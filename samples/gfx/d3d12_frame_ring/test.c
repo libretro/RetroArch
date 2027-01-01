@@ -258,6 +258,7 @@ typedef resource_t ID3D12Resource;
 #define VIDEO_SCALE_MAX(a, b)  VIDEO_SCALE_PACK( \
       VIDEO_SCALE_W(a) > VIDEO_SCALE_W(b) ? VIDEO_SCALE_W(a) : VIDEO_SCALE_W(b), \
       VIDEO_SCALE_H(a) > VIDEO_SCALE_H(b) ? VIDEO_SCALE_H(a) : VIDEO_SCALE_H(b))
+#define DXGI_FORMAT_A8_UNORM 65
 #define FONT_ATLAS_FORMAT_A8  0
 #define FONT_ATLAS_FORMAT_A16 1
 #define FONT_ATLAS_DIRTY_MAX  16
@@ -649,6 +650,7 @@ int main(void)
          atlas.height                         = 16;
          font.atlas                           = &atlas;
          font.texture.upload_buffer           = &first;
+         font.texture.desc.Format             = DXGI_FORMAT_A8_UNORM;
          font.texture.desc.Width              = 16;
          font.texture.desc.Height             = 16;
          font.texture.layout.Footprint.RowPitch = 32;
@@ -663,17 +665,31 @@ int main(void)
             atlas.dirty     = true;
             atlas.dirty_xy0 = VIDEO_SCALE_PACK(s * 4, 0);
             atlas.dirty_xy1 = VIDEO_SCALE_PACK(s * 4 + 4, 4);
-            d3d12_font_stage_dirty(&d3d12, &font);
+            if (depth == 1 && s == 0)
+            {
+               /* No spare at depth one: preserve the update and retry
+                * once the earlier copy has completed. */
+               assert(!d3d12_font_stage_dirty(&d3d12, &font));
+               assert(atlas.dirty && !buffer_maps && !waits);
+               completed = signalled;
+            }
+            assert(d3d12_font_stage_dirty(&d3d12, &font));
             assert(!atlas.dirty && font.region_rects);
             /* the draw records its copy, as d3d12_font_upload_region */
             font.texture.upload_fence = d3d12.queue.fenceValue + 1;
             font.region_rects         = 0;
          }
-         /* depth 1 waited once, for the frame already submitted */
-         assert(waits == (depth == 1 ? 1u : 0u));
+         assert(!waits);
          /* the buffer the strings are staged into, mapped once */
          assert(buffer_maps == 1);
       }
+      /* Both buffers are still being read. No map, copy or wait
+       * until the next draw can safely use one of them. */
+      font.texture.upload_fence = signalled;
+      font.texture.lend_fence[1] = signalled;
+      atlas.dirty = true;
+      assert(!d3d12_font_stage_dirty(&d3d12, &font));
+      assert(atlas.dirty && !font.region_rects && !waits && buffer_maps == 1);
       /* the texture stayed 16x16 while the atlas grew to 32x32 */
       atlas.width               = 32;
       atlas.height              = 32;

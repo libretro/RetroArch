@@ -3854,7 +3854,7 @@ static void d3d12_font_unmap(d3d12_font_t *font)
  * time by d3d12_font_upload_region(); the generic
  * d3d12_update_texture() / d3d12_upload_texture() pair re-transfers the
  * whole surface. */
-static void d3d12_font_update_atlas_region(d3d12_font_t *font,
+static bool d3d12_font_update_atlas_region(d3d12_font_t *font,
       unsigned xy0, unsigned xy1)
 {
    unsigned y;
@@ -3874,9 +3874,9 @@ static void d3d12_font_update_atlas_region(d3d12_font_t *font,
    if (     x1 <= x0 || y1 <= y0
          || x1 > (unsigned)font->atlas->width
          || y1 > (unsigned)font->atlas->height)
-      return;
+      return true;
    if (!(dst = d3d12_font_map(font)))
-      return;
+      return false;
 
    {
       size_t esz = (font->atlas->format == FONT_ATLAS_FORMAT_A16)
@@ -3890,11 +3890,12 @@ static void d3d12_font_update_atlas_region(d3d12_font_t *font,
 
    font_dirty_rects_add(font->region_rect, &font->region_rects,
          xy0, VIDEO_SCALE_PACK(x1, y1));
+   return true;
 }
 
 
-/* Makes the font texture at the atlas's size and stages all of it for
- * the copy on first draw and after the atlas grows. */
+/* Allocate at the atlas's size. Layout may still add glyphs before
+ * the first draw stages the full texture. */
 static void d3d12_font_make_texture(d3d12_video_t *d3d12,
       d3d12_font_t *font)
 {
@@ -3916,21 +3917,14 @@ static void d3d12_font_make_texture(d3d12_video_t *d3d12,
       font->texture.desc.Format = DXGI_FORMAT_A8_UNORM;
    font->texture.srv_heap    = &d3d12->desc.srv_heap;
    d3d12_init_texture(d3d12->device, &font->texture);
-   if (font->texture.upload_buffer)
+   if (font->texture.handle && font->texture.upload_buffer)
    {
-      if (font->atlas->format == FONT_ATLAS_FORMAT_A16)
-         /* stage the whole atlas; the boxed copy at first draw
-          * transfers it (the generic path's conversion table does
-          * not cover R16) */
-         d3d12_font_update_atlas_region(font, 0,
-               VIDEO_SCALE_PACK(font->atlas->width, font->atlas->height));
-      else
-         d3d12_update_texture(
-               font->atlas->width, font->atlas->height,
-               font->atlas->width, DXGI_FORMAT_A8_UNORM,
-               font->atlas->buffer, &font->texture);
+      font->atlas->dirty       = true;
+      font->atlas->dirty_rects = 0;
+      font->atlas->dirty_xy0   = 0;
+      font->atlas->dirty_xy1   = VIDEO_SCALE_PACK(
+            font->atlas->width, font->atlas->height);
    }
-   font->atlas->dirty = false;
 }
 
 /* Releases the textures the fence has passed */
@@ -4005,10 +3999,10 @@ static void * d3d12_font_init(void* data, const char* font_path,
       || (d3d12->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT);
 #endif
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
             &font->font_data, font_path, font_size,
-            want_a16 ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
+            want_a16 ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -4092,7 +4086,7 @@ static void d3d12_font_upload_region(D3D12GraphicsCommandList cmd,
             box.left, box.top, 0, &src, &box);
    }
    /* The copies read the buffer until the frame being recorded is
-    * done: the next region staged waits for it */
+    * done: only then may a later frame reuse it */
    if (font->d3d12)
       font->texture.upload_fence = font->d3d12->queue.fenceValue + 1;
 
@@ -4117,7 +4111,7 @@ static bool d3d12_texture_upload_turn(d3d12_video_t *d3d12,
  * submitted, and no cell drawn in a frame is staged again in it, so
  * staging over that copy's source waits for nothing - its fence is not
  * signalled before this frame is. */
-static void d3d12_font_stage_dirty(d3d12_video_t *d3d12, d3d12_font_t *font)
+static bool d3d12_font_stage_dirty(d3d12_video_t *d3d12, d3d12_font_t *font)
 {
    unsigned i;
    bool whole           = false;
@@ -4125,25 +4119,40 @@ static void d3d12_font_stage_dirty(d3d12_video_t *d3d12, d3d12_font_t *font)
    if (font->texture.upload_fence != d3d12->queue.fenceValue + 1)
    {
       if (!d3d12_texture_upload_turn(d3d12, &font->texture, false))
-         d3d12_fence_wait(d3d12, font->texture.upload_fence);
-      else if (font->texture.upload_buffer != staged)
+         return false;
+      if (font->texture.upload_buffer != staged)
          whole = true;
    }
-   if (whole)
+   /* A fallback for A8 may have wider texels. Keep the format
+    * conversion on that path, bounded by the current texture. */
+   if (     font->atlas->format == FONT_ATLAS_FORMAT_A8
+         && font->texture.desc.Format != DXGI_FORMAT_A8_UNORM)
+   {
+      d3d12_update_texture(
+            (unsigned)font->texture.desc.Width, font->texture.desc.Height,
+            font->atlas->width, DXGI_FORMAT_A8_UNORM,
+            font->atlas->buffer, &font->texture);
+      if (!font->texture.dirty)
+         return false;
+   }
+   else if (whole)
    {
       /* What went into the other buffer is not in this one */
       font->region_rects = 0;
-      d3d12_font_update_atlas_region(font, 0,
-            VIDEO_SCALE_PACK(font->atlas->width, font->atlas->height));
+      if (!d3d12_font_update_atlas_region(font, 0,
+               VIDEO_SCALE_PACK(font->atlas->width, font->atlas->height)))
+         return false;
    }
    else
       for (i = 0; i < font_atlas_dirty_rects(font->atlas); i++)
       {
          unsigned xy0, xy1;
          font_atlas_dirty_rect(font->atlas, i, &xy0, &xy1);
-         d3d12_font_update_atlas_region(font, xy0, xy1);
+         if (!d3d12_font_update_atlas_region(font, xy0, xy1))
+            return false;
       }
    font->atlas->dirty = false;
+   return true;
 }
 
 static void d3d12_font_render_msg(
@@ -4246,9 +4255,6 @@ static void d3d12_font_render_msg(
       shadow_dx        = 0.0f;
       shadow_dy        = 0.0f;
    }
-
-   if (font->atlas->dirty)
-      d3d12_font_stage_dirty(d3d12, font);
 
    total_len = msg_len;
    if (has_shadow)
@@ -4424,6 +4430,11 @@ static void d3d12_font_draw_sprites(d3d12_video_t *d3d12,
 {
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
 
+   /* Stage once per draw, including any glyphs cached during layout.
+    * If the GPU still reads the available buffers, leave the atlas
+    * dirty for the next draw instead of waiting or showing stale ink. */
+   if (font->atlas->dirty && !d3d12_font_stage_dirty(d3d12, font))
+      return;
    if (font->texture.dirty)
       d3d12_upload_texture(cmd, &font->texture, d3d12);
    if (font->region_rects)
