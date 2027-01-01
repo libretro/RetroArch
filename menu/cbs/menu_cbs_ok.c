@@ -3253,11 +3253,12 @@ static int action_ok_builtin_overlay(const char *path, const char *label,
       menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_OSK_OVERLAY_SETTINGS_LIST_STR, 0);
       return ret;
    }
-   if (entry_idx >= ARRAY_SIZE(overlay_builtin_pads))
+   if (entry_idx > ARRAY_SIZE(overlay_builtin_pads)
+         || (entry_idx == ARRAY_SIZE(overlay_builtin_pads) && !path_is_valid(path)))
       return -1;
    retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
    ret = set_path_generic(MENU_ENUM_LABEL_OVERLAY_PRESET_STR,
-         overlay_builtin_pads[entry_idx].path);
+         entry_idx == ARRAY_SIZE(overlay_builtin_pads) ? path : overlay_builtin_pads[entry_idx].path);
    menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR, 0);
    return ret;
 }
@@ -5464,11 +5465,13 @@ static int action_ok_remote_pad_layout(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
    settings_t *settings = config_get_ptr();
-   if (entry_idx <= ARRAY_SIZE(overlay_builtin_pads) + 1)
+   if (entry_idx <= ARRAY_SIZE(overlay_builtin_pads) + 1
+         || (entry_idx == ARRAY_SIZE(overlay_builtin_pads) + 2 && path_is_valid(path)))
    {
       struct menu_state *menu_st = menu_state_get_ptr();
       const char *preset = !entry_idx ? settings->paths.path_overlay :
-         entry_idx == 1 ? "" : overlay_builtin_pads[entry_idx - 2].path;
+         entry_idx == 1 ? "" : entry_idx == ARRAY_SIZE(overlay_builtin_pads) + 2
+         ? path : overlay_builtin_pads[entry_idx - 2].path;
       configuration_set_string(settings, settings->paths.remote_pad_overlay, preset);
       menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
       menu_driver_request_entries_refresh();

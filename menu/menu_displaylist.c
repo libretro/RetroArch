@@ -125,6 +125,7 @@
 
 #ifdef HAVE_OVERLAY
 #include "../input/overlay_editor.h"
+#include <lists/string_list.h>
 #include "../input/overlay_v2_builtin.h"
 #endif
 #include "../configuration.h"
@@ -11660,7 +11661,8 @@ static unsigned menu_displaylist_parse_session_core_list(menu_rows_t *list)
 #ifdef HAVE_OVERLAY
 /* Preserve the native preset ID across sorting and hidden groups.
  * The selected preset stays reachable even when its group is hidden. */
-static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *selected)
+static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *selected,
+      unsigned *mine, bool *hide_mine)
 {
    unsigned char order[OZ_NET_KEYS], groups[ARRAY_SIZE(overlay_builtin_pads)];
    unsigned hidden, group, i, count = 0;
@@ -11670,6 +11672,11 @@ static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *
    for (group = 0; group < OZ_NET_KEYS; group++)
    {
       unsigned key = order[group];
+      if (key == OZ_PAD_MINE)
+      {
+         *mine = count;
+         *hide_mine = (hidden & (1u << key)) != 0;
+      }
       if (key >= OZ_PAD_GROUPS)
          continue;
       for (i = 0; i < ARRAY_SIZE(overlay_builtin_pads); i++)
@@ -11678,6 +11685,37 @@ static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *
             indices[count++] = i;
    }
    return count;
+}
+
+static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
+      bool hidden, bool remote)
+{
+   struct string_list *layouts = overlay_editor_layouts();
+   size_t i, start = list->size;
+   if (!layouts)
+      return 0;
+   for (i = 0; i < layouts->size; i++)
+   {
+      const char *path = layouts->elems[i].data;
+      bool active = string_is_equal(path, selected);
+      if ((!hidden || active) && menu_entries_append(list, path, "",
+               remote ? MSG_REMOTE_PAD_CURRENT : MSG_UNKNOWN,
+               remote ? MENU_SETTING_ACTION : FILE_TYPE_OVERLAY_BUILTIN,
+               0, ARRAY_SIZE(overlay_builtin_pads) + (remote ? 2 : 0), NULL))
+      {
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+               list->list[list->size - 1].actiondata;
+         if (cbs)
+         {
+            cbs->action_ok_full_path = true;
+            cbs->checked = active;
+         }
+         if (active)
+            menu_state_get_ptr()->selection_ptr = list->size - 1;
+      }
+   }
+   string_list_free(layouts);
+   return (unsigned)(list->size - start);
 }
 #endif
 #endif
@@ -14043,16 +14081,23 @@ unsigned menu_displaylist_build_list(
          const char *selected = settings->paths.remote_pad_overlay;
          unsigned position, presets = ARRAY_SIZE(overlay_builtin_pads) + 1;
 #ifdef HAVE_OZONE
-         unsigned indices[ARRAY_SIZE(overlay_builtin_pads)];
+         unsigned indices[ARRAY_SIZE(overlay_builtin_pads)], mine = 0;
+         bool hide_mine = false;
          bool picker = ozone_net_home(settings) && !settings->bools.kiosk_mode_enable;
          if (picker)
-            presets = 1 + ozone_pad_indices(indices, OZ_NET_PICKER, selected);
+            presets = 1 + ozone_pad_indices(indices, OZ_NET_PICKER, selected, &mine, &hide_mine);
 #endif
          if (*settings->paths.path_overlay)
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_CURRENT,
                   "remote_pad_current", MSG_REMOTE_PAD_CURRENT);
-         for (position = 0; position < presets; position++)
+         for (position = 0; position <= presets; position++)
          {
+#ifdef HAVE_OZONE
+            if (picker && position == mine + 1)
+               count += ozone_saved_layouts(list, selected, hide_mine, true);
+#endif
+            if (position == presets)
+               break;
             i = position;
 #ifdef HAVE_OZONE
             if (picker && position)
@@ -23392,20 +23437,27 @@ static bool menu_displaylist_ctl_internal(
                unsigned pad, position;
                bool browse_first = false;
 #ifdef HAVE_OZONE
-               unsigned indices[ARRAY_SIZE(overlay_builtin_pads)];
+               unsigned indices[ARRAY_SIZE(overlay_builtin_pads)], mine = 0;
+               bool hide_mine = false;
                bool picker = !osk && !settings->uints.menu_ozone_main_menu_layout
                      && !settings->bools.kiosk_mode_enable && string_is_equal(menu_driver_ident(), "ozone");
                if (picker)
                {
-                  presets = ozone_pad_indices(indices, OZ_OVERLAY_PICKER, selected);
+                  presets = ozone_pad_indices(indices, OZ_OVERLAY_PICKER, selected, &mine, &hide_mine);
                   browse_first = menu_entries_append(info->list, msg_hash_to_str(MSG_OVERLAY_BROWSE_PRESETS),
                         "", MSG_UNKNOWN, FILE_TYPE_OVERLAY_BROWSE, 0, 0, NULL);
                   if (browse_first)
                      count++;
                }
 #endif
-               for (position = 0; position < presets; position++)
+               for (position = 0; position <= presets; position++)
                {
+#ifdef HAVE_OZONE
+                  if (picker && position == mine)
+                     count += ozone_saved_layouts(info->list, selected, hide_mine, false);
+#endif
+                  if (position == presets)
+                     break;
                   pad = position;
 #ifdef HAVE_OZONE
                   if (picker)

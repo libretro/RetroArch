@@ -44010,6 +44010,10 @@ MSG_HASH(
    "Specialty Controls"
    )
 MSG_HASH(
+   MSG_OZONE_PICK_MINE,
+   "My Layouts"
+   )
+MSG_HASH(
    MSG_OZONE_PICK_AUTO,
    "Choose a controller layout automatically."
    )

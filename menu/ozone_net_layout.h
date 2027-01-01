@@ -12,13 +12,13 @@ enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_
 enum ozone_pad_group
 {
    OZ_PAD_DIGITAL, OZ_PAD_ANALOG, OZ_PAD_ARCADE, OZ_PAD_RACING,
-   OZ_PAD_LEFT, OZ_PAD_ONE, OZ_PAD_SPECIAL, OZ_PAD_GROUPS
+   OZ_PAD_LEFT, OZ_PAD_ONE, OZ_PAD_SPECIAL, OZ_PAD_MINE, OZ_PAD_GROUPS
 };
 
 static const enum msg_hash_enums ozone_pad_groups[OZ_PAD_GROUPS] = {
    MSG_OZONE_PICK_DIGITAL, MSG_OZONE_PICK_ANALOG, MSG_OZONE_PICK_ARCADE,
    MSG_OZONE_PICK_RACING, MSG_OZONE_PICK_LEFT, MSG_OZONE_PICK_ONE,
-   MSG_OZONE_PICK_SPECIAL
+   MSG_OZONE_PICK_SPECIAL, MSG_OZONE_PICK_MINE
 };
 
 static unsigned ozone_pad_group(const struct overlay_builtin_pad *pad)
@@ -177,6 +177,13 @@ static void ozone_net_order(unsigned page, unsigned char *order, unsigned *hidde
    const char *p = config_get_ptr()->arrays.ozone_net_layout[page];
    unsigned seen = 0, n = 0, i;
    *hidden = 0;
+#ifdef HAVE_OVERLAY
+   if ((page == OZ_NET_PICKER || page == OZ_OVERLAY_PICKER) && (!*p || *p == ','))
+   {
+      order[n++] = OZ_PAD_MINE;
+      seen |= 1u << OZ_PAD_MINE;
+   }
+#endif
    for (; *p && *p != ','; p++)
    {
       unsigned key = (*p & ~32) - 'A';

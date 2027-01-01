@@ -119,6 +119,7 @@ void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
 void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms, float *scale, float *opacity);
 bool overlay_editor_save_copy(void);
 bool overlay_editor_save_as(const char *name);
+struct string_list *overlay_editor_layouts(void);
 #define OVERLAY_EDITOR_ADJUST_STEP 0.005f
 enum overlay_arrange_action
 {

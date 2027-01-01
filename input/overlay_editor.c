@@ -9,6 +9,7 @@
 #include <formats/rpng.h>
 #endif
 #include <streams/file_stream.h>
+#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <string/rstrtod.h>
 
@@ -106,6 +107,7 @@ struct overlay_editor_write
    config_file_t *doc;
    bool copy, written, remote;
    char *selection;
+   char library[PATH_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
 };
 
@@ -1707,27 +1709,83 @@ rollback:
 }
 
 /* Persist just the visual reference. No descriptor bindings or asset paths. */
-static bool editor_style_path(char *path, size_t size, unsigned slot)
+static bool editor_data_path(char *path, size_t size, const char *name)
 {
    const char *dir = config_overlay_directory();
-   char name[] = "RetroArch-Style-1.rastyle";
-   if (slot >= 3)
-      return false;
-   name[sizeof("RetroArch-Style-") - 1] += slot;
    if (dir && *dir)
    {
-      if (strlen(dir) + sizeof(name) + 1 > size)
+      if (strlen(dir) + strlen(name) + 2 > size)
          return false;
       fill_pathname_join_special(path, dir, name, size);
    }
    else
    {
       const char *config = path_get(RARCH_PATH_CONFIG);
-      if (!config || !*config || strlen(config) + sizeof(name) + 1 > size)
+      if (!config || !*config || strlen(config) + strlen(name) + 2 > size)
          return false;
       fill_pathname_resolve_relative(path, config, name, size);
    }
    return true;
+}
+
+static bool editor_style_path(char *path, size_t size, unsigned slot)
+{
+   char name[] = "RetroArch-Style-1.rastyle";
+   if (slot >= 3)
+      return false;
+   name[sizeof("RetroArch-Style-") - 1] += slot;
+   return editor_data_path(path, size, name);
+}
+
+#define EDITOR_LIBRARY "RetroArch-Layouts.list"
+
+static struct string_list *editor_read_library(const char *path)
+{
+   struct string_list *list = string_list_new();
+   RFILE *file;
+   if (list && (file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      union string_list_elem_attr attr = {0};
+      char *line;
+      while ((line = filestream_getline(file)))
+      {
+         line[strcspn(line, "\r\n")] = '\0';
+         if (strlen(line) < PATH_MAX_LENGTH && !strcasecmp(path_get_extension(line), "cfg")
+               && path_is_valid(line))
+            string_list_append(list, line, attr);
+         free(line);
+      }
+      filestream_close(file);
+   }
+   return list;
+}
+
+struct string_list *overlay_editor_layouts(void)
+{
+   char path[PATH_MAX_LENGTH];
+   return editor_data_path(path, sizeof(path), EDITOR_LIBRARY)
+      ? editor_read_library(path) : NULL;
+}
+
+/* Index successful saves on the writer thread. Never move a preset away
+ * from the artwork it references. */
+static void editor_record_layout(const char *library, const char *path)
+{
+   struct string_list *list;
+   RFILE *out;
+   if (!*library || strpbrk(path, "\r\n") || !(list = editor_read_library(library)))
+      return;
+   if ((out = filestream_open_atomic(library)))
+   {
+      size_t i;
+      bool ok = filestream_printf(out, "%s\n", path) > 0;
+      for (i = 0; ok && i < list->size; i++)
+         if (strcmp(path, list->elems[i].data))
+            ok = filestream_printf(out, "%s\n", list->elems[i].data) > 0;
+      filestream_commit_atomic(out, library, ok);
+   }
+   string_list_free(list);
 }
 
 bool overlay_editor_store_style(unsigned index, unsigned slot)
@@ -4193,6 +4251,8 @@ static void editor_write(retro_task_t *task)
       }
    }
    free(dir);
+   if (ok)
+      editor_record_layout(save->library, save->path);
    save->written = ok;
    if (!ok)
       task_set_error(task, strdup("Could not save overlay preset"));
@@ -4318,6 +4378,7 @@ static bool editor_queue_save(bool copy, const char *name)
       memcpy(save->path + base, name, len);
       memcpy(save->path + base + len, ".cfg", 5);
    }
+   editor_data_path(save->library, sizeof(save->library), EDITOR_LIBRARY);
    save->selection = strdup(editor_selection_path(save->remote));
    if (!save->selection || !*save->path || !editor_detach_includes() || !(task = task_init()))
    {

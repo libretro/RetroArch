@@ -250,14 +250,24 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
          {
             if (id == MSG_REMOTE_PAD_CURRENT)
                key -= 2;
-            if (key < ARRAY_SIZE(overlay_builtin_pads) && (unsigned)(i - g.first) < ARRAY_SIZE(ozone->pad_previews))
+            if (key <= ARRAY_SIZE(overlay_builtin_pads) && (unsigned)(i - g.first) < ARRAY_SIZE(ozone->pad_previews))
             {
+               bool saved = key == ARRAY_SIZE(overlay_builtin_pads);
                preview = &ozone->pad_previews[i - g.first];
-               ozone_pad_preview_load(preview, (unsigned)key);
+               ozone_pad_preview_load(preview, (unsigned)key + (saved ? i : 0), saved ? label : NULL);
+               if (!preview->count)
+                  preview = NULL;
+            }
+            if (key == ARRAY_SIZE(overlay_builtin_pads))
+            {
+               help = MSG_OZONE_PICK_MINE;
+               strlcpy(state_label, path_basename_nocompression(label), sizeof(state_label));
+               path_remove_extension(state_label);
+               label = state_label;
             }
          }
          icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
-         rgb = preview ? colors[ozone_pad_group(&overlay_builtin_pads[key])] : 0x32C99D;
+         rgb = preview && key < ARRAY_SIZE(overlay_builtin_pads) ? colors[ozone_pad_group(&overlay_builtin_pads[key])] : 0x32C99D;
       }
       else if (rows->list[i].type == FILE_TYPE_OVERLAY_BROWSE)
       {
@@ -646,6 +656,8 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             ? row->entry_idx : row->entry_idx >= 2 ? row->entry_idx - 2 : ARRAY_SIZE(overlay_builtin_pads);
       if (key < ARRAY_SIZE(overlay_builtin_pads))
          group = msg_hash_to_str(ozone_pad_groups[ozone_pad_group(&overlay_builtin_pads[key])]);
+      else if (row->type == FILE_TYPE_OVERLAY_BUILTIN || row->entry_idx >= 2)
+         group = msg_hash_to_str(MSG_OZONE_PICK_MINE);
       if (cbs && cbs->checked)
          group = msg_hash_to_str(MSG_OZONE_PICK_ACTIVE);
       ozone_home_text(ozone, dims, group, w / 2, ozone->dimensions.header_height + line,

@@ -1,6 +1,7 @@
-/* Compact landscape diagram from the same compiled preset used by the
- * overlay loader. Cache visible cells only. No user files are opened. */
-static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index)
+/* Cache visible cells only. Saved rows use a list-relative key and
+ * are invalidated when the picker is populated again. */
+static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index,
+      const char *saved)
 {
    config_file_t *cfg;
    unsigned i, count = 0, page = 0;
@@ -8,14 +9,23 @@ static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index)
       return;
    preview->key = index + 1;
    preview->count = 0;
-   cfg = overlay_builtin_load(overlay_builtin_pads[index].path);
+   if (saved)
+   {
+      int64_t size = path_get_size(saved);
+      if (size <= 0 || size > 1024 * 1024)
+         return;
+      cfg = config_file_new_from_path_to_string(saved);
+   }
+   else
+      cfg = overlay_builtin_load(overlay_builtin_pads[index].path);
    if (!cfg)
       return;
    config_get_uint(cfg, "overlay0_descs", &count);
    /* Some pointer layouts start with only the reveal button visible. */
-   if (count == 1 && config_get_uint(cfg, "overlay2_descs", &count))
+   if (count == 1 && config_get_entry(cfg, "overlay2_descs")
+         && config_get_uint(cfg, "overlay2_descs", &count))
       page = 2;
-   for (i = 0; i < count && preview->count < ARRAY_SIZE(preview->buttons); i++)
+   for (i = 0; i < count && i < 512 && preview->count < ARRAY_SIZE(preview->buttons); i++)
    {
       char key[64], desc[256], shape[16];
       float x, y, w, h;
@@ -26,7 +36,7 @@ static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index)
       snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
       if (!config_get_array(cfg, key, desc, sizeof(desc))
             || sscanf(desc, "%*[^,],%f,%f,%15[^,],%f,%f", &x, &y, shape, &w, &h) != 5
-            || x < 0 || y < 0 || x > 1 || y > 1 || w <= 0 || h <= 0)
+            || !(x >= 0 && y >= 0 && x <= 1 && y <= 1 && w > 0 && h > 0))
          continue;
       b = &preview->buttons[preview->count++];
       b->x = (uint8_t)(x * 255 + 0.5f);

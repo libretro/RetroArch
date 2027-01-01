@@ -12,6 +12,7 @@
 
 #include "../../../libretro-common/formats/png/rpng_internal.h"
 #include "../../../input/overlay_editor.h"
+#include <lists/string_list.h>
 #include "../../../input/overlay_v2_motion.h"
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
@@ -1894,6 +1895,13 @@ bool overlay_editor_include(const char *dir)
    was = activated;
    REQUIRE(overlay_editor_save_as("My Layout") && editor_wait(was));
    REQUIRE(!strcmp(path_basename(config_overlay_path()), "My Layout-2.cfg"));
+   {
+      struct string_list *layouts = overlay_editor_layouts();
+      REQUIRE(layouts && layouts->size >= 2);
+      REQUIRE(!strcmp(layouts->elems[0].data, config_overlay_path()));
+      REQUIRE(!strcmp(path_basename(layouts->elems[1].data), "My Layout.cfg"));
+      string_list_free(layouts);
+   }
    overlay_editor_close();
    if (!overlay_editor_open())
       for (n = 0; overlay_editor_loading() && n < 1000; n++)

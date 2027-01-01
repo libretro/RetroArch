@@ -19233,6 +19233,9 @@ static void ozone_populate_entries(
    if (!ozone)
       return;
 
+#ifdef HAVE_OVERLAY
+   memset(ozone->pad_previews, 0, sizeof(ozone->pad_previews));
+#endif
    if (ozone->dropdown.depth)
    {
       if (MENU_LIST_GET(menu_list, 0)->size == ozone->dropdown.depth
