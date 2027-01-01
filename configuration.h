@@ -462,6 +462,7 @@ typedef struct settings
       unsigned menu_xmb_animation_horizontal_highlight;
       unsigned menu_xmb_animation_move_up_down;
       unsigned menu_xmb_layout;
+      unsigned xmb_playlist_layout;
       unsigned menu_xmb_controls;
       unsigned menu_xmb_shader_pipeline;
       unsigned menu_xmb_alpha_factor;

@@ -1329,6 +1329,13 @@ int generic_action_ok_displaylist_push(
          info_path = NULL;
          dl_type = DISPLAYLIST_GENERIC;
          break;
+      case ACTION_OK_DL_PLAYLIST_VIEW_EDIT:
+         info_label = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR;
+         info.enum_idx = MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT;
+         info.directory_ptr = idx;
+         info_path = NULL;
+         dl_type = DISPLAYLIST_GENERIC;
+         break;
       case ACTION_OK_DL_RPL_ENTRY:
          fill_pathname_expand_special(menu->deferred_path, label, sizeof(menu->deferred_path));
          info_label = MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR;
@@ -9075,6 +9082,19 @@ static int action_ok_playlist_view_choice(const char *path,
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    bool group = type == MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_GROUP;
+   if (type == MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_EDIT)
+   {
+      settings_t *settings = config_get_ptr();
+      if (idx >= XMB_PLAYLIST_LAYOUT_LAST || settings->bools.kiosk_mode_enable)
+         return 0;
+      configuration_set_uint(settings, settings->uints.xmb_playlist_layout, (unsigned)idx);
+      /* Return to the same entry without changing playlist data or grouping. */
+      action_cancel_pop_default(NULL, NULL, 0, 0);
+      action_cancel_pop_default(NULL, NULL, 0, 0);
+      menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      return 0;
+   }
    if (!playlist)
       return 0;
    if (group)
@@ -9865,6 +9885,12 @@ static int action_ok_playlist_view_group(const char *path,
 {
    return generic_action_ok_displaylist_push(path, NULL, label, type,
          idx, entry_idx, ACTION_OK_DL_PLAYLIST_VIEW_GROUP);
+}
+static int action_ok_playlist_view_edit(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_displaylist_push(path, NULL, label, type,
+         idx, entry_idx, ACTION_OK_DL_PLAYLIST_VIEW_EDIT);
 }
 
 static int action_ok_playlist_sort_mode(const char *path,
@@ -11134,6 +11160,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, action_ok_playlist_view_folder},
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT, action_ok_playlist_view_sort},
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, action_ok_playlist_view_group},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT, action_ok_playlist_view_edit},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,          action_ok_playlist_sort_mode},
 #ifdef HAVE_NETWORKING
          {MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES,              action_ok_update_core_info_files},
@@ -11345,6 +11372,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE,action_ok_playlist_left_thumbnail_mode},
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, action_ok_playlist_view_folder},
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT, action_ok_playlist_view_sort},
+         {MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT, action_ok_playlist_view_edit},
          {MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, action_ok_playlist_view_group},
          {MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,          action_ok_playlist_sort_mode},
          {MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME,     action_ok_manual_content_scan_system_name},
@@ -11526,6 +11554,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_SORT:
          case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_GROUP:
+         case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_EDIT:
             BIND_ACTION_OK(cbs, action_ok_playlist_view_choice);
             break;
          case MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_SORT_MODE:

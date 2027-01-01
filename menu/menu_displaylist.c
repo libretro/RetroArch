@@ -6914,7 +6914,11 @@ static int menu_displaylist_parse_playlist(
    }
 
    /* Check whether core name should be added to playlist entries */
-   if (    strcmp(menu_driver, "ozone")
+   if (string_is_equal(menu_driver, "xmb")
+         && settings->uints.xmb_playlist_layout > XMB_PLAYLIST_DEFAULT
+         && settings->uints.xmb_playlist_layout < XMB_PLAYLIST_LAYOUT_LAST)
+      show_inline_core_name = settings->uints.xmb_playlist_layout == XMB_PLAYLIST_INLINE;
+   else if (strcmp(menu_driver, "ozone")
        && !pl_show_sublabels
        && ((pl_show_inline_core_name == PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS)
        ||  (!is_collection
@@ -22062,6 +22066,27 @@ static bool menu_displaylist_ctl_internal(
                ret = 0;
             }
             break;
+         case DISPLAYLIST_PLAYLIST_VIEW_EDIT:
+            menu_entries_clear(info->list);
+            {
+               static const enum msg_hash_enums layouts[XMB_PLAYLIST_LAYOUT_LAST] = {
+                  MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_DEFAULT,
+                  MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_INLINE,
+                  MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_TWO_LINES,
+                  MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_DETAILS,
+                  MENU_ENUM_LABEL_VALUE_XMB_PLAYLIST_TITLE
+               };
+               unsigned i, current = settings->uints.xmb_playlist_layout;
+               if (current >= XMB_PLAYLIST_LAYOUT_LAST)
+                  current = XMB_PLAYLIST_DEFAULT;
+               for (i = 0; i < XMB_PLAYLIST_LAYOUT_LAST; i++)
+                  menu_entries_append_dropdown(info->list,
+                        msg_hash_to_str(layouts[i]), "", MENU_ENUM_LABEL_NO_ITEMS,
+                        MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_VIEW_EDIT, 0, 0, current == i);
+            }
+            info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+            ret = 0;
+            break;
          case DISPLAYLIST_PLAYLIST_VIEW_SORT:
          case DISPLAYLIST_PLAYLIST_VIEW_GROUP:
             menu_entries_clear(info->list);
@@ -22109,6 +22134,10 @@ static bool menu_displaylist_ctl_internal(
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_GROUP),
                      MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP_STR,
                      MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP, MENU_SETTING_ACTION, 0, 0, NULL);
+               if (!settings->bools.kiosk_mode_enable)
+                  menu_entries_append(info->list, msg_hash_to_str(MSG_MEDIA_LAYOUT_EDIT),
+                        MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT_STR,
+                        MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT, MENU_SETTING_ACTION, 0, 0, NULL);
             }
             info->flags       |=  MD_FLAG_NEED_REFRESH
                                |  MD_FLAG_NEED_PUSH;

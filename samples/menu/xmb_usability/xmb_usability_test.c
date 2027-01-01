@@ -2130,6 +2130,16 @@ static void xmb_test_context(xmb_handle_t *xmb)
       xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
       CHECK(xmb->context_active && !xmb->context_choice,
             "Back restores the game Options group");
+      menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR, 0, 0, 0);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR, 3);
+      CHECK(xmb->context_active && xmb->context_choice && xmb->context_edit,
+            "Edit Layout preserves the playlist behind the choices");
+      xmb_context_layout(xmb, video.dims, 1, &layout);
+      CHECK(xmb_context_hit(xmb, video.dims, 1, XMB_PLAYLIST_LAYOUT_LAST,
+               layout.x + 1, layout.y + layout.row_height + 1) == 1,
+            "Edit Layout hit testing follows the heading");
+      menu_rows_pop(stack, NULL);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
       xmb->use_ps3_layout = ps3;
    }
    menu_rows_append(stack, "", "chooser", 0, 3, 0);

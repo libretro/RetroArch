@@ -4151,6 +4151,10 @@ MSG_HASH(
    "playlist_view_group"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT,
+   "playlist_view_edit"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER,
    "playlist_view_folder"
    )
@@ -4169,4 +4173,8 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP,
    "deferred_playlist_view_group"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT,
+   "deferred_playlist_view_edit"
    )

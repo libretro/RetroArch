@@ -1531,6 +1531,10 @@ static int action_bind_sublabel_playlist_entry(
    bool content_runtime_log                  = settings->bools.content_runtime_log;
    bool content_runtime_log_aggregate        = settings->bools.content_runtime_log_aggregate;
 
+   if (settings->uints.xmb_playlist_layout > XMB_PLAYLIST_DEFAULT
+         && settings->uints.xmb_playlist_layout < XMB_PLAYLIST_LAYOUT_LAST
+         && string_is_equal(menu_driver_ident(), "xmb"))
+      playlist_show_sublabels = settings->uints.xmb_playlist_layout == XMB_PLAYLIST_DETAILS;
    if (!playlist_show_sublabels)
       return 0;
 #ifdef HAVE_OZONE

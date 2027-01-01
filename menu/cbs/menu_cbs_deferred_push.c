@@ -282,6 +282,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_playlist_view_folder, DISPLAYLIST_PLAYLIST_V
 GENERIC_DEFERRED_PUSH(deferred_push_playlist_view_options, DISPLAYLIST_PLAYLIST_VIEW_OPTIONS)
 GENERIC_DEFERRED_PUSH(deferred_push_playlist_view_sort, DISPLAYLIST_PLAYLIST_VIEW_SORT)
 GENERIC_DEFERRED_PUSH(deferred_push_playlist_view_group, DISPLAYLIST_PLAYLIST_VIEW_GROUP)
+GENERIC_DEFERRED_PUSH(deferred_push_playlist_view_edit, DISPLAYLIST_PLAYLIST_VIEW_EDIT)
 GENERIC_DEFERRED_PUSH(deferred_push_rpl_entry_actions,              DISPLAYLIST_HORIZONTAL_CONTENT_ACTIONS)
 GENERIC_DEFERRED_PUSH(deferred_push_core_list_deferred,             DISPLAYLIST_CORES_SUPPORTED)
 GENERIC_DEFERRED_PUSH(deferred_push_core_collection_list_deferred,  DISPLAYLIST_CORES_COLLECTION_SUPPORTED)
@@ -863,6 +864,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_OPTIONS, deferred_push_playlist_view_options},
       {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT, deferred_push_playlist_view_sort},
       {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP, deferred_push_playlist_view_group},
+      {MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT, deferred_push_playlist_view_edit},
       {MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, deferred_push_rpl_entry_actions},
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY, deferred_push_netplay_sublist},
       {MENU_ENUM_LABEL_DEFERRED_DRIVER_SETTINGS_LIST, deferred_push_driver_settings_list},
@@ -1105,6 +1107,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_OPTIONS, deferred_push_playlist_view_options },
          { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT, deferred_push_playlist_view_sort },
          { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP, deferred_push_playlist_view_group },
+         { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT, deferred_push_playlist_view_edit },
          { MENU_ENUM_LABEL_PLAYLISTS_TAB, deferred_push_content_collection_list },
          { MENU_ENUM_LABEL_CONFIGURATIONS, deferred_push_configurations },
          { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET, deferred_push_video_shader_preset },

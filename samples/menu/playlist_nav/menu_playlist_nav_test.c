@@ -1260,7 +1260,7 @@ static bool choose_playlist_view(bool group, unsigned choice)
    menu_action_ok_playlist_view_options(0);
    run_frame();
    list = selection_buf();
-   if (!list || list->size != 2)
+   if (!list || list->size != 3)
       return false;
    if (!select_and_press_ok(group ? "Group By" : "Sort By"))
       return false;
@@ -1442,6 +1442,30 @@ static void check_xmb_group_scroll_and_reload(const char *path)
    unlink(path);
 }
 
+static bool choose_xmb_layout(unsigned choice)
+{
+   menu_rows_t *list;
+   menu_file_list_cbs_t *cbs;
+   menu_action_ok_playlist_view_options(menu_state_get_ptr()->selection_ptr);
+   run_frame();
+   if (!select_and_press_ok("Edit Layout"))
+      return false;
+   run_frame();
+   list = selection_buf();
+   if (!list || list->size != XMB_PLAYLIST_LAYOUT_LAST || choice >= list->size)
+      return false;
+   CHECK(menu_state_get_ptr()->selection_ptr == config_get_ptr()->uints.xmb_playlist_layout,
+         "Edit Layout opens on the current choice");
+   cbs = (menu_file_list_cbs_t*)list->list[choice].actiondata;
+   if (!cbs || !cbs->action_ok)
+      return false;
+   cbs->action_ok(list->list[choice].path, list->list[choice].label,
+         list->list[choice].type, choice, list->list[choice].entry_idx);
+   run_frame();
+   run_until_loaded();
+   return config_get_ptr()->uints.xmb_playlist_layout == choice;
+}
+
 static void lane_xmb_playlist_views(void)
 {
    char path[640];
@@ -1460,6 +1484,30 @@ static void lane_xmb_playlist_views(void)
    config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_OFF;
    menu_st->driver_ctx = &driver;
    config_get_ptr()->bools.playlist_sort_alphabetical = true;
+   snprintf(path, sizeof(path), "%s/xmb_layout.lpl", fixture_dir);
+   if (write_core_playlist(path, LABEL_DISPLAY_MODE_DEFAULT, "Second"))
+   {
+      unsigned original = config_get_ptr()->uints.xmb_playlist_layout;
+      bool sublabels = config_get_ptr()->bools.playlist_show_sublabels;
+      config_get_ptr()->bools.playlist_show_sublabels = true;
+      open_screen(DISPLAYLIST_PLAYLIST, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_LIST_STR,
+            MSG_UNKNOWN, path);
+      run_until_loaded();
+      for (mode = XMB_PLAYLIST_INLINE; mode < XMB_PLAYLIST_LAYOUT_LAST; mode++)
+      {
+         const char *caption;
+         CHECK(choose_xmb_layout(mode), "apply XMB layout %u", mode);
+         caption = title_for("/games/core/a.bin");
+         CHECK(caption && string_is_equal(caption, mode == XMB_PLAYLIST_INLINE
+                  ? "Title (USA)   |   Core" : "Title (USA)"), "layout %u title", mode);
+         CHECK(config_get_ptr()->bools.playlist_show_sublabels,
+               "XMB changes leave shared playlist settings alone");
+      }
+      CHECK(choose_xmb_layout(original), "restore XMB default");
+      config_get_ptr()->bools.playlist_show_sublabels = sublabels;
+      press_back();
+      unlink(path);
+   }
    snprintf(path, sizeof(path), "%s/xmb_views.lpl", fixture_dir);
    file = fopen(path, "wb");
    CHECK(file != NULL, "create mixed playlist");
@@ -1547,11 +1595,12 @@ static void lane_xmb_playlist_views(void)
          CHECK(menu_st->driver_data->rpl_entry_selection_ptr == 1,
                "grouped action targets original playlist index");
          list = selection_buf();
-         CHECK(list->size > 2 && string_is_equal(list->list[0].label, MENU_ENUM_LABEL_RUN_STR)
+         CHECK(list->size > 3 && string_is_equal(list->list[0].label, MENU_ENUM_LABEL_RUN_STR)
                && menu_st->selection_ptr == 0
                && list->list[0].entry_idx == menu_st->driver_data->rpl_entry_selection_ptr
-               && string_is_equal(list->list[list->size - 2].path, "Sort By")
-               && string_is_equal(list->list[list->size - 1].path, "Group By"),
+               && string_is_equal(list->list[list->size - 3].path, "Sort By")
+               && string_is_equal(list->list[list->size - 2].path, "Group By")
+               && string_is_equal(list->list[list->size - 1].path, "Edit Layout"),
                "game actions default to Run and keep view controls below content actions");
          press_back();
          run_until_loaded();

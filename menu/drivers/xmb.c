@@ -400,6 +400,7 @@ typedef struct
    char *label;
    char *db_name;
    char *sublabel;
+   size_t entry_idx;
    enum msg_hash_enums enum_idx;
    unsigned type;
 } xmb_context_row_t;
@@ -720,6 +721,7 @@ typedef struct xmb_handle
    bool show_horizontal_list;
    bool context_active;
    bool context_choice;
+   bool context_edit;
    bool context_closing;
    bool context_press_active;
    bool use_ps3_layout;
@@ -3941,6 +3943,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
    xmb->context_count = 0;
    xmb->context_active = false;
    xmb->context_choice = false;
+   xmb->context_edit = false;
    xmb->context_closing = false;
    xmb->context_press_active = false;
 }
@@ -4033,6 +4036,7 @@ XMB_NOINLINE static bool xmb_context_capture(xmb_handle_t *xmb, menu_rows_t *lis
          memcpy(text + used, entry->sublabel, sublabel_size);
          used += sublabel_size;
       }
+      rows[index].entry_idx = entry->entry_idx;
       rows[index].enum_idx = entry->enum_idx;
       rows[index].type = entry->type;
    }
@@ -4094,7 +4098,10 @@ static void xmb_context_sync(xmb_handle_t *xmb, const char *label, unsigned dept
    }
    xmb->context_choice = xmb->use_ps3_layout && depth == xmb->context_depth + 2
          && (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT_STR)
-            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP_STR));
+            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR));
+   xmb->context_edit = xmb->context_choice
+         && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR);
    xmb->context_active = xmb->context_choice || (depth == xmb->context_depth + 1
          && xmb_context_label(label));
    if (was_choice != xmb->context_choice)
@@ -4110,6 +4117,12 @@ static void xmb_context_sync(xmb_handle_t *xmb, const char *label, unsigned dept
       menu_file_list_cbs_t *cbs = options && options->size >= 2
             ? (menu_file_list_cbs_t*)options->list[0].actiondata : NULL;
       xmb->context_general_rows = cbs && cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT ? 2 : 0;
+      if (xmb->context_general_rows && options->size > 2)
+      {
+         const menu_file_list_cbs_t *third = (const menu_file_list_cbs_t*)options->list[2].actiondata;
+         if (third && third->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT)
+            xmb->context_general_rows++;
+      }
       if (!was_active && xmb->context_option == SIZE_MAX
             && !xmb->context_progress && xmb->context_general_rows
             && options->size > xmb->context_general_rows)
@@ -6880,6 +6893,7 @@ typedef struct
     * VIDEO_SCALE_PACK's layout. */
    unsigned                  video_dims;
    unsigned                  content_height;
+   unsigned                  playlist_layout;
    float                     artwork_inset;
    bool                      shadows_enable;
    bool                      settings_page;
@@ -7079,6 +7093,24 @@ static float xmb_playlist_artwork_inset(const xmb_handle_t *xmb,
    return box > 0 && scale ? xmb->icon_size * 0.75f + box * (100 + scale) / 200.0f : 0;
 }
 
+static void xmb_draw_fitted_label(xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, bool shadows,
+      const char *text, float left, float y, float width,
+      float scale, float alpha, bool centered, bool selected,
+      const xmb_ticker_origin_t *origin);
+
+/* Borrow from the cached playlist only for the current draw. The row
+ * index may differ from the source index after filtering or sorting. */
+static const char *xmb_playlist_core_caption(size_t index)
+{
+   const struct playlist_entry *item = NULL;
+   playlist_get_index(playlist_get_cached(), index, &item);
+   if (!item || string_is_empty(item->core_name)
+         || string_is_equal(item->core_name, FILE_PATH_DETECT))
+      return NULL;
+   return item->core_name;
+}
+
 XMB_NOINLINE static int xmb_draw_item(
       xmb_draw_ctx_t *ctx,
       size_t i,
@@ -7202,6 +7234,8 @@ XMB_NOINLINE static int xmb_draw_item(
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+   if (list->list[i].type == FILE_TYPE_RPL_ENTRY && ctx->playlist_layout == XMB_PLAYLIST_DETAILS)
+      show_sublabels = true;
    if (show_sublabels && i == current && width > 320 && height > 240)
       entry->sublabel_buffer = xmb->draw_sublabel;
    entry_path = menu_entry_get_draw(entry, i, list);
@@ -7415,7 +7449,23 @@ XMB_NOINLINE static int xmb_draw_item(
 
    label_offset = xmb->margins_label_top;
 
-   if (*entry->sublabel)
+   if (ctx->playlist_layout == XMB_PLAYLIST_TWO_LINES && entry_type == FILE_TYPE_RPL_ENTRY)
+   {
+      const char *core = xmb_playlist_core_caption(entry->entry_idx);
+      float baseline = xmb->margins_screen_top + node->y;
+      float scale = MIN(0.68f, xmb->font2_size / MAX(1.0f, xmb->font_size));
+      float gap = xmb->font_size * (scale + 0.25f);
+      float bottom = ctx->content_height ? ctx->content_height : height;
+      if (core && gap + xmb->font_size <= xmb->icon_spacing_vertical
+            && baseline + label_offset + gap * 0.5f + xmb->font_size * 0.2f <= bottom)
+      {
+         label_offset -= gap * 0.5f;
+         xmb_draw_fitted_label(xmb, video_info, shadows_enable, core, label_x,
+               baseline + label_offset + gap, label_width, scale,
+               label_alpha * xmb->alpha_list * 0.78f, false, i == current, NULL);
+      }
+   }
+   else if (*entry->sublabel)
    {
       label_offset = -xmb->margins_label_top;
       xmb_draw_item_sublabel(ctx, node, entry->sublabel,
@@ -8022,6 +8072,7 @@ static void xmb_draw_items(
    ctx.color             = color;
    ctx.video_dims        = video_dims;
    ctx.content_height    = bar_visible ? (unsigned)bar_y : 0;
+   ctx.playlist_layout   = config_get_ptr()->uints.xmb_playlist_layout;
    ctx.artwork_inset     = xmb_playlist_artwork_inset(xmb, menu_st->thumbnail_path_data,
          VIDEO_SCALE_W(video_dims), video_info->menu.xmb_thumbnail_scale_factor,
          (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_VERTICAL_THUMBNAILS) != 0);
@@ -8390,6 +8441,10 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
    layout->row_height = xmb->use_ps3_layout
          ? MAX(20, (int)ceil(xmb->font_size * 1.25f))
          : MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
+   /* Leave the horizontal category icons clear of the layout choices. */
+   if (xmb->context_edit && layout->y + (XMB_PLAYLIST_LAYOUT_LAST + 2)
+         * layout->row_height <= height - footer)
+      layout->y += 2 * layout->row_height;
    if (xmb->use_ps3_layout && !xmb->context_choice
          && xmb->context_count && xmb->icon_spacing_vertical > 0)
    {
@@ -8682,6 +8737,55 @@ XMB_NOINLINE static void xmb_draw_context_sublabel(xmb_handle_t *xmb,
          show_icons, alpha, width);
 }
 
+/* Preview only the highlighted game. No list rebuild, runtime log read
+ * or settings write while moving through the layout choices. */
+static bool xmb_preview_playlist_layout(xmb_handle_t *xmb,
+      const video_frame_info_t *video, const xmb_context_row_t *row,
+      bool shadows, float x, float y, float width, float alpha)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   size_t mode = menu->selection_ptr;
+   const char *core, *title = row->label;
+   const char *second = NULL;
+   size_t len, core_len;
+   if (mode >= XMB_PLAYLIST_LAYOUT_LAST || mode == XMB_PLAYLIST_DEFAULT
+         || string_is_empty(title))
+      return false;
+   core = xmb_playlist_core_caption(row->entry_idx);
+   if (!core)
+      return false;
+   len = strlen(title);
+   core_len = strlen(core);
+   /* Only strip the exact core suffix added by the playlist builder. */
+   if (len >= core_len + STRLEN_CONST("   |   ")
+         && !memcmp(title + len - core_len, core, core_len)
+         && !memcmp(title + len - core_len - STRLEN_CONST("   |   "),
+               "   |   ", STRLEN_CONST("   |   ")))
+      len -= core_len + STRLEN_CONST("   |   ");
+   if (mode == XMB_PLAYLIST_INLINE || title[len])
+   {
+      snprintf(xmb->draw_title, sizeof(xmb->draw_title), "%.*s%s%s", (int)len, title,
+            mode == XMB_PLAYLIST_INLINE ? "   |   " : "",
+            mode == XMB_PLAYLIST_INLINE ? core : "");
+      title = xmb->draw_title;
+   }
+   if (mode == XMB_PLAYLIST_TWO_LINES)
+      second = core;
+   else if (mode == XMB_PLAYLIST_DETAILS)
+   {
+      snprintf(xmb->draw_sublabel, sizeof(xmb->draw_sublabel), "%s %s",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE), core);
+      second = xmb->draw_sublabel;
+   }
+   xmb_draw_fitted_label(xmb, video, shadows, title, x,
+         y + (second ? -xmb->margins_label_top : xmb->margins_label_top),
+         width, 1.0f, alpha, false, false, NULL);
+   if (second)
+      xmb_draw_fitted_label(xmb, video, shadows, second, x, y + xmb->font_size * 0.7f,
+            width, 0.68f, alpha * 0.8f, false, false, NULL);
+   return true;
+}
+
 static void xmb_draw_context_parent(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows,
       void *userdata, gfx_display_t *p_disp, math_matrix_4x4 *matrix)
@@ -8714,7 +8818,8 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
                * MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f);
       float width = MAX(0.0f, layout.x - label_x - xmb->font_size);
       bool show_sublabel = i == xmb->context_selection
-            && (video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
+            && ((video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS)
+               || config_get_ptr()->uints.xmb_playlist_layout == XMB_PLAYLIST_DETAILS)
             && VIDEO_SCALE_W(video_info->dims) > 320
             && VIDEO_SCALE_H(video_info->dims) > 240
             && !string_is_empty(row->sublabel);
@@ -8731,6 +8836,11 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
                x - xmb->icon_size * 0.5f, y + xmb->icon_size * 0.5f,
                xmb->alpha, 0, i == xmb->context_selection ? 1.0f : 0.5f,
                color, xmb->shadow_offset, matrix);
+      if (xmb->context_edit && i == xmb->context_selection
+            && row->type == FILE_TYPE_RPL_ENTRY
+            && xmb_preview_playlist_layout(xmb, video_info, row, shadows,
+                  label_x, y, width, alpha))
+         continue;
       xmb_draw_fitted_label(xmb, video_info, shadows, row->label,
             label_x, y + (show_sublabel ? -xmb->margins_label_top : xmb->margins_label_top),
             width, 1.0f, text_alpha, false, false, NULL);
@@ -8890,6 +9000,11 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
                MAX(1, layout.row_height * 4 / 5)),
             xmb->alpha * xmb->context_progress, false, color);
    }
+   if (xmb->context_edit && layout.y >= layout.general_y + 2 * layout.row_height)
+      xmb_draw_fitted_label(xmb, video_info, shadows, msg_hash_to_str(MSG_MEDIA_LAYOUT_EDIT),
+            layout.x + padding, layout.y - layout.row_height * 0.35f,
+            layout.width - padding * 2, layout.font_scale, xmb->alpha * xmb->context_progress,
+            false, false, NULL);
    for (i = layout.general_rows ? 0 : layout.first; i < end; i++)
    {
       int y;
@@ -8917,11 +9032,13 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
             layout.x + padding, y + (layout.row_height + xmb->font_size * layout.font_scale) * 0.5f,
             layout.width - padding * 2
                   - (cbs && (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT
-                        || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP)
+                        || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP
+                        || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT)
                         ? xmb->font_size * layout.font_scale : 0), layout.font_scale,
             xmb->alpha * xmb->context_progress * (i == selection ? 1.0f : 0.72f), false, i == selection, &xmb->context_ticker);
       if (cbs && (cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_SORT
-               || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP))
+               || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_GROUP
+               || cbs->enum_idx == MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT))
          xmb_draw_text(shadows, xmb, video_info, "\xe2\x96\xb6",
                layout.x + layout.width - padding,
                y + (layout.row_height + xmb->font_size * layout.font_scale * 0.6f) * 0.5f,

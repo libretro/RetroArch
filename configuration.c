@@ -4955,6 +4955,9 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+#ifdef HAVE_XMB
+   SETTING_UINT("xmb_playlist_layout", &settings->uints.xmb_playlist_layout, true, 0, false);
+#endif
 #ifdef HAVE_OZONE
    SETTING_UINT("ozone_home_thumbnail_size", &settings->uints.ozone_home_thumbnail_size, true, 100, false);
    SETTING_UINT("ozone_classic_hidden", &settings->uints.ozone_classic_hidden, true, 0, false);
