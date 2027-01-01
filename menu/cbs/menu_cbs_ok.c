@@ -816,7 +816,28 @@ static int menu_session_stage_rom(const char *path, size_t len)
 }
 
 #ifdef HAVE_OVERLAY
-void menu_overlay_apply_assignment(unsigned scope, const char *path)
+/* Keep the assignment destination on the stack, including while browsing
+ * files. The ordinary library has no scope and keeps its management tiles. */
+static const char *const overlay_scope_paths[OVERLAY_ASSIGN_COUNT] = {
+   "builtin:assign-game", "builtin:assign-core", "builtin:assign-system"
+};
+
+const char *menu_overlay_picker_path(unsigned scope)
+{
+   return scope && scope <= OVERLAY_ASSIGN_COUNT
+         ? overlay_scope_paths[scope - 1] : OVERLAY_V2_PICKER_PATH;
+}
+
+unsigned menu_overlay_picker_scope(const char *path)
+{
+   unsigned i;
+   for (i = 0; i < OVERLAY_ASSIGN_COUNT; i++)
+      if (string_is_equal(path, overlay_scope_paths[i]))
+         return i + 1;
+   return 0;
+}
+
+bool menu_overlay_apply_assignment(unsigned scope, const char *path)
 {
    bool ok = input_overlay_assign(scope, path);
    const char *msg = msg_hash_to_str(!ok ? MSG_OZONE_LAYOUT_ASSIGN_ERROR :
@@ -825,6 +846,7 @@ void menu_overlay_apply_assignment(unsigned scope, const char *path)
          MESSAGE_QUEUE_ICON_DEFAULT, ok ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
    if (ok)
       menu_driver_request_entries_refresh();
+   return ok;
 }
 #endif
 
@@ -1409,7 +1431,7 @@ int generic_action_ok_displaylist_push(
 #ifdef HAVE_OVERLAY
          if (type != FILE_TYPE_OVERLAY_BROWSE)
          {
-            info_path = OVERLAY_V2_PICKER_PATH;
+            info_path = menu_overlay_picker_scope(path) ? path : OVERLAY_V2_PICKER_PATH;
             break;
          }
 #endif
@@ -3204,7 +3226,9 @@ static int generic_action_ok(const char *path,
             {
                const struct menu_row *picker = &stack->list[depth - 1];
                bool remote = string_is_equal(picker->label, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT));
-               if (remote || string_is_equal(picker->path, OVERLAY_V2_PICKER_PATH))
+               unsigned scope = menu_overlay_picker_scope(picker->path);
+               if (remote || string_is_equal(picker->path, OVERLAY_V2_PICKER_PATH)
+                     || (scope && scope == assignment))
                {
                   while (stack->size > depth)
                   {
@@ -3215,7 +3239,8 @@ static int generic_action_ok(const char *path,
                   }
                   if (assignment)
                   {
-                     menu_overlay_apply_assignment(assignment - 1, action_path);
+                     if (menu_overlay_apply_assignment(assignment - 1, action_path) && scope)
+                        menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
                      return 0;
                   }
                   return generic_action_ok_displaylist_push(action_path, NULL,

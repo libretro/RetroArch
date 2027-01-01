@@ -11719,13 +11719,13 @@ static unsigned ozone_pad_indices(unsigned *indices, unsigned page, const char *
 }
 
 static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
-      bool hidden, bool remote)
+      bool hidden, bool remote, bool choosing)
 {
    struct string_list *layouts = overlay_editor_layouts();
    size_t i, start = list->size;
    menu_state_get_ptr()->overlay_picker_depth = 0;
    menu_state_get_ptr()->overlay_picker_assignment = 0;
-   if (!hidden)
+   if (!hidden && !choosing)
    {
       menu_entries_append(list, msg_hash_to_str(MSG_OZONE_LAYOUT_CREATE), "",
             MSG_OZONE_LAYOUT_CREATE, MENU_SETTING_ACTION, 0, 0, NULL);
@@ -14135,7 +14135,7 @@ unsigned menu_displaylist_build_list(
          {
 #ifdef HAVE_OZONE
             if (picker && position == mine + 1)
-               count += ozone_saved_layouts(list, selected, hide_mine, true);
+               count += ozone_saved_layouts(list, selected, hide_mine, true, false);
 #endif
             if (position == presets)
                break;
@@ -23476,7 +23476,8 @@ static bool menu_displaylist_ctl_internal(
             menu_entries_clear(info->list);
             filebrowser_clear_type();
 #ifdef HAVE_OVERLAY
-            if ((type == DISPLAYLIST_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_PICKER_PATH))
+            if ((type == DISPLAYLIST_OVERLAYS && (string_is_equal(info->path, OVERLAY_V2_PICKER_PATH)
+                        || menu_overlay_picker_scope(info->path)))
                   || (type == DISPLAYLIST_OSK_OVERLAYS && string_is_equal(info->path, OVERLAY_V2_OSK_PICKER_PATH)))
             {
                bool osk = type == DISPLAYLIST_OSK_OVERLAYS;
@@ -23503,7 +23504,8 @@ static bool menu_displaylist_ctl_internal(
                {
 #ifdef HAVE_OZONE
                   if (picker && position == mine)
-                     count += ozone_saved_layouts(info->list, selected, hide_mine, false);
+                     count += ozone_saved_layouts(info->list, selected, hide_mine, false,
+                           menu_overlay_picker_scope(info->path) != 0);
 #endif
                   if (position == presets)
                      break;

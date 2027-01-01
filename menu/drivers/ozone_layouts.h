@@ -34,8 +34,12 @@ static void ozone_layout_add(ozone_handle_t *ozone, enum msg_hash_enums id)
 static void ozone_layout_apply_rule(ozone_handle_t *ozone, const char *path)
 {
    unsigned scope = ozone->layout_assign - 1;
-   ozone->layout_assign = 0;
-   menu_overlay_apply_assignment(scope, path);
+   bool dedicated = ozone_assignment_picker() != 0;
+   bool ok = menu_overlay_apply_assignment(scope, path);
+   if (ok || !dedicated)
+      ozone->layout_assign = 0;
+   if (ok && dedicated)
+      menu_entries_pop_stack(&menu_state_get_ptr()->selection_ptr, 0, true);
 }
 
 static void ozone_layout_rules(ozone_handle_t *ozone)
@@ -159,7 +163,9 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
             snprintf(ozone->layout_prompt, sizeof(ozone->layout_prompt),
                   msg_hash_to_str(MSG_OZONE_LAYOUT_PICK), msg_hash_to_str(choice));
             if (ozone_overlay_home())
-               ozone_layout_library(st);
+               generic_action_ok_displaylist_push(menu_overlay_picker_path(ozone->layout_assign),
+                     NULL, MENU_ENUM_LABEL_OVERLAY_PRESET_STR, MENU_SETTING_ACTION,
+                     st->selection_ptr, 0, ACTION_OK_DL_OVERLAY_PRESET);
             else if (st->selection_ptr + 1 < ozone->more_target_list->size)
                ozone_net_focus(ozone, (int)st->selection_ptr + 1);
          }
@@ -247,7 +253,7 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
       bool choosing = ozone->layout_template || ozone->layout_assign;
       ozone->layout_assign = 0;
       ozone->layout_template = false;
-      return choosing;
+      return choosing && !ozone_assignment_picker();
    }
    rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
    if (st->selection_ptr >= rows->size)

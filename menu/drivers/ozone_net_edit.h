@@ -13,7 +13,14 @@ static bool ozone_overlay_picker(void)
 {
    const char *path = NULL;
    menu_entries_get_last_stack(&path, NULL, NULL, NULL, NULL);
-   return string_is_equal(path, OVERLAY_V2_PICKER_PATH);
+   return string_is_equal(path, OVERLAY_V2_PICKER_PATH) || menu_overlay_picker_scope(path);
+}
+
+static unsigned ozone_assignment_picker(void)
+{
+   const char *path = NULL;
+   menu_entries_get_last_stack(&path, NULL, NULL, NULL, NULL);
+   return menu_overlay_picker_scope(path);
 }
 #endif
 
