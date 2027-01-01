@@ -10783,6 +10783,14 @@ static void lane_hw_context_restart(void)
          (int)RETRO_HW_CONTEXT_OPENGL);
    hw_lane_resets = hw_lane_destroys   = 0;
 
+   /* The request alone has no live context to destroy. Let the first
+    * reinit supply it before exercising a restart of a live context. */
+   command_event(CMD_EVENT_REINIT, NULL);
+   run_loop_frames(2);
+   CHECK(video_st->hw_context_live && hw_lane_resets == 1 && !hw_lane_destroys,
+         "hw restart: a fresh request must reset without a destroy");
+   hw_lane_resets = hw_lane_destroys = 0;
+
    before = video_driver_is_hw_context();
    command_event(CMD_EVENT_REINIT, NULL);
    run_loop_frames(2);
@@ -10800,6 +10808,7 @@ static void lane_hw_context_restart(void)
          "hw restart: the core's context was not reset exactly once");
 
    /* as the lanes after this found it */
+   video_st->hw_context_live = false;
    memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_NONE);
@@ -12808,6 +12817,8 @@ static void instance_hw_context_restarts(void)
    video_st->hw_render.context_destroy = instance_hw_context_destroy;
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_OPENGL);
+   /* Start with a context already handed to the core. */
+   video_st->hw_context_live = true;
    instance_hw_resets = instance_hw_destroys = 0;
 
    command_event(CMD_EVENT_REINIT, NULL);
@@ -12826,6 +12837,7 @@ static void instance_hw_context_restarts(void)
 #endif
 
    /* as the steps after this found it */
+   video_st->hw_context_live = false;
    memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_NONE);
