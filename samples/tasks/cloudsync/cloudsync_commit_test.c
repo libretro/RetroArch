@@ -720,6 +720,8 @@ static int64_t known_bytes, known_mtime;
 
 /* Threads: 1 with what the worker hashed, 2 with files written since */
 static int hashed_ahead;
+/* When the last sync was */
+static int64_t synced_at;
 
 static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
@@ -752,6 +754,7 @@ static void diff(const char *name, const struct entry *on_server,
    st->start_date          = (int64_t)time(NULL)
       + (hashed_ahead == 1 ? 60 : hashed_ahead == 2 ? -60 : 0);
    st->destructive         = destructive;
+   st->local_date          = synced_at;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
@@ -1120,6 +1123,53 @@ static void emptied_lanes(void)
    diff("ignored names", asides, asides, 0);
    CHECK(!*sent && !*deleted && !fetches);
    put("a.srm", NULL);
+}
+
+/* One that is mounted at a directory in there, and that is not either */
+static void emptied_folder_lanes(void)
+{
+   static const struct entry five[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
+      { "saves/sub/d.srm", ONE }, { "saves/sub/e.srm", ONE }, { NULL, NULL } };
+   static const struct entry sub_gone[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
+      { "saves/sub/d.srm", "" }, { "saves/sub/e.srm", "" }, { NULL, NULL } };
+   static const struct entry three[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
+      { NULL, NULL } };
+   int64_t now = (int64_t)time(NULL);
+   server      = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   put("sub/d.srm", "one");
+   put("sub/d.srm", NULL);
+
+   /* Empty since before the last sync, which had files there */
+   synced_at = now + 60;
+   WANT(five, five, true);
+   diff("emptied folder", five, five, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   WANT(sub_gone, sub_gone, false);
+   diff("emptied folder, keep local", five, five, 1);
+   CHECK(!*sent && !fetches
+         && !strcmp(deleted, "saves/sub/d.srm saves/sub/e.srm "));
+   WANT(five, three, true);
+   diff("emptied folder, keep server", five, five, 2);
+   CHECK(!*sent && !*deleted && fetches == 2);
+   WANT(sub_gone, sub_gone, false);
+   diff("emptied folder, gone there too", sub_gone, five, 0);
+   CHECK(!*sent && !*deleted);
+
+   /* and since after it */
+   synced_at = now - 60;
+   diff("folder whose files were deleted", five, five, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/sub/d.srm saves/sub/e.srm "));
+
+   synced_at = 0;
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
 }
 
 /* A server without a manifest is asked for the files themselves */
@@ -2693,6 +2743,7 @@ int main(void)
    stat_lane();
    lineage_lanes();
    emptied_lanes();
+   emptied_folder_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();
