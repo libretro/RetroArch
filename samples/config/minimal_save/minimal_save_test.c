@@ -94,7 +94,16 @@ size_t fill_pathname_join_delim(char *s, const char *dir, const char *path,
 { (void)delim; return fill_pathname_join(s, dir, path, len); }
 size_t fill_pathname_basedir(char *s, const char *in_path, size_t len)
 { (void)in_path; if (len) *s = '\0'; return 0; }
-bool path_is_directory(const char *path) { (void)path; return false; }
+/* The drive that is not plugged in, or is */
+static bool fe_plugged;
+bool path_is_directory(const char *path)
+{ return fe_plugged && !strncmp(path, "/drive/", 7); }
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
+static unsigned fe_notices;
+void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
+      unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{ fe_notices++; }
 bool path_mkdir(const char *dir) { (void)dir; return true; }
 
 /* Input: nothing of it is under test */
@@ -123,7 +132,7 @@ void input_remapping_defaults_into(struct settings *settings) { (void)settings; 
 
 /* The configuration file: keys written, the last value each */
 #define KEYS_MAX 4096
-static struct { const char *key; char val[DIR_MAX_LENGTH]; } keys[KEYS_MAX];
+static struct { char key[64]; char val[DIR_MAX_LENGTH]; } keys[KEYS_MAX];
 static unsigned keys_count;
 static config_file_t conf_file;
 
@@ -143,7 +152,7 @@ static void key_put(const char *key, const char *val)
       if (keys_count >= KEYS_MAX)
          return;
       i = (int)keys_count++;
-      keys[i].key = key;
+      strlcpy(keys[i].key, key, sizeof(keys[i].key));
    }
    strlcpy(keys[i].val, val, sizeof(keys[i].val));
 }
@@ -156,6 +165,8 @@ static void key_putu(const char *key, unsigned long v)
 
 config_file_t *config_file_new_from_path_to_string(const char *path)
 { (void)path; return &conf_file; }
+config_file_t *config_file_new_present(const char *path, bool *unread)
+{ (void)path; *unread = false; return NULL; }
 config_file_t *config_file_new_alloc(void) { return &conf_file; }
 void config_file_reserve(config_file_t *conf, size_t entries)
 { (void)conf; (void)entries; }
@@ -340,6 +351,44 @@ int main(void)
       expect_no_key("system_directory");
       expect(!strcmp(live->paths.directory_screenshot, "/shots/"),
             "the save rewrote the live path");
+   }
+
+   /* A folder that was not there when the config was loaded is saved as
+    * it was, not as what is used for it, unless that was changed since */
+   {
+      unsigned minimal;
+      for (minimal = 0; minimal < 2; minimal++)
+      {
+         live->bools.config_save_minimal = minimal != 0;
+         fe_plugged = false;
+         *live->paths.directory_screenshot = '\0';
+         strlcpy(fe_dirs[RARCH_DIR_SAVEFILE],  "/else",  sizeof(fe_dirs[0]));
+         strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/else", sizeof(fe_dirs[0]));
+         config_dir_away_set(CONFIG_DIR_AWAY_SAVEFILE,   "/drive/saves",  "/else");
+         config_dir_away_set(CONFIG_DIR_AWAY_SAVESTATE,  "/drive/states", "/else");
+         config_dir_away_set(CONFIG_DIR_AWAY_SCREENSHOT, "/drive/shots",  "");
+         fe_notices = 0;
+         config_dirs_away_check();
+         expect(fe_notices == 2, "the folders that are away were not told of");
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else"),
+               "a folder that is away is used");
+         expect(config_save_file("minimal.cfg"), "the save with folders away failed");
+         expect_key("savefile_directory", "/drive/saves");
+         expect_key("savestate_directory", "/drive/states");
+         expect_key("screenshot_directory", "/drive/shots");
+
+         strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/mine", sizeof(fe_dirs[0]));
+         fe_plugged = true;
+         config_dirs_away_check();
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/drive/saves")
+               && !strcmp(live->paths.directory_screenshot, "/drive/shots"),
+               "a folder that is back is not used");
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
+               "a folder chosen since was replaced");
+         expect(config_save_file("minimal.cfg"), "the save with folders back failed");
+         expect_key("savefile_directory", "/drive/saves");
+         expect_key("savestate_directory", "/mine");
+      }
    }
 
    retroarch_config_deinit();

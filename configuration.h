@@ -132,6 +132,12 @@ int config_missed_presence(enum config_missed_kind kind, const char *path);
 bool config_missed_notify(enum config_missed_kind kind,
       enum msg_hash_enums label);
 
+/* A folder for what is saved that was not there when the config was
+ * loaded, as on a drive that is not plugged in, stays in the config while
+ * another is used. As a content starts: uses those that are back, and says
+ * on the screen which are not. */
+void config_dirs_away_check(void);
+
 enum override_type
 {
    OVERRIDE_NONE = 0,

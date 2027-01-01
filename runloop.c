@@ -7996,6 +7996,8 @@ bool runloop_event_init_core(
    video_st->hdr_main_held = false;
 
    /* Set save redirection paths */
+   if (type != CORE_TYPE_DUMMY)
+      config_dirs_away_check();
    runloop_path_set_redirect(settings, old_savefile_dir, old_savestate_dir);
 
    /* Set core environment.  A core declares no-game support from

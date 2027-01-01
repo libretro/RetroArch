@@ -1350,8 +1350,95 @@ bool config_missed_notify(enum config_missed_kind kind,
    return true;
 }
 
+/* The folders for what is saved that were not there as the config was
+ * loaded, and what is used instead */
+enum config_dir_away_type
+{
+   CONFIG_DIR_AWAY_SAVEFILE = 0,
+   CONFIG_DIR_AWAY_SAVESTATE,
+   CONFIG_DIR_AWAY_SCREENSHOT,
+   CONFIG_DIRS_AWAY
+};
+
+static struct
+{
+   char *path;
+   char *used;
+} config_dirs_away[CONFIG_DIRS_AWAY];
+
+static void config_dir_away_set(enum config_dir_away_type type,
+      const char *path, const char *used)
+{
+   free(config_dirs_away[type].path);
+   free(config_dirs_away[type].used);
+   config_dirs_away[type].path = path ? strdup(path) : NULL;
+   config_dirs_away[type].used = path ? strdup(used) : NULL;
+}
+
+static bool config_dir_away_is_used(enum config_dir_away_type type,
+      const char *value)
+{
+   return config_dirs_away[type].path && config_dirs_away[type].used
+         && string_is_equal(config_dirs_away[type].used, value);
+}
+
+void config_dirs_away_check(void)
+{
+   int i;
+   settings_t *settings = config_get_ptr();
+   for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+   {
+      const char *path = config_dirs_away[i].path;
+      const char *used = (i == CONFIG_DIR_AWAY_SCREENSHOT)
+            ? settings->paths.directory_screenshot
+            : dir_get_ptr((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE);
+      if (!config_dir_away_is_used((enum config_dir_away_type)i, used))
+         continue;
+      if (path_is_directory(path))
+      {
+         RARCH_LOG("[Config] \"%s\" is there again.\n", path);
+         if (i == CONFIG_DIR_AWAY_SCREENSHOT)
+            strlcpy(settings->paths.directory_screenshot, path,
+                  sizeof(settings->paths.directory_screenshot));
+         else
+            dir_set((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE, path);
+         config_dir_away_set((enum config_dir_away_type)i, NULL, NULL);
+      }
+      else if (i != CONFIG_DIR_AWAY_SCREENSHOT)
+      {
+         char msg[512];
+         size_t _len = strlcpy(msg, msg_hash_to_str(
+                  (i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? MSG_SAVEFILE_DIRECTORY_AWAY
+                  : MSG_SAVESTATE_DIRECTORY_AWAY), sizeof(msg));
+         if (_len < sizeof(msg))
+            _len += snprintf(msg + _len, sizeof(msg) - _len, " \"%s\"", path);
+         if (_len >= sizeof(msg))
+            _len = sizeof(msg) - 1;
+         runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      }
+   }
+}
+
 /* Forward declarations */
 #ifdef HAVE_CONFIGFILE
+/* What the config is to have for a setting whose folder is away: not what
+ * is used instead, unless the player chose another one since */
+static const char *config_dir_away_value(const char *ident, const char *value)
+{
+   static const char *const idents[CONFIG_DIRS_AWAY] = {
+      "savefile_directory", "savestate_directory", "screenshot_directory" };
+   int i;
+   for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+      if (     config_dir_away_is_used((enum config_dir_away_type)i, value)
+            && string_is_equal(ident, idents[i]))
+         return config_dirs_away[i].path;
+   return value;
+}
+
 static void config_parse_file(void);
 #ifdef HAVE_MENU
 static void config_baseline_capture_defaults(void);
@@ -9829,6 +9916,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             path_config, new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
    }
 
+   if (live && !without_overrides)
+      for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+         config_dir_away_set((enum config_dir_away_type)i, NULL, NULL);
+
    if (*settings->paths.directory_screenshot)
    {
       if (config_path_is_default(settings->paths.directory_screenshot))
@@ -9836,6 +9927,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       else if (!path_is_directory(settings->paths.directory_screenshot))
       {
          RARCH_WARN("[Config] \"screenshot_directory\" is not an existing directory, ignoring...\n");
+         if (live && !without_overrides)
+            config_dir_away_set(CONFIG_DIR_AWAY_SCREENSHOT,
+                  settings->paths.directory_screenshot, "");
          *settings->paths.directory_screenshot = '\0';
       }
    }
@@ -10071,7 +10165,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
                sizeof(runloop_st->name.savefile));
       }
       else
+      {
          RARCH_WARN("[Config] \"savefile_directory\" is not a directory, ignoring...\n");
+         if (live)
+            config_dir_away_set(CONFIG_DIR_AWAY_SAVEFILE, tmp_str,
+                  dir_get_ptr(RARCH_DIR_SAVEFILE));
+      }
    }
 
    if (    !without_overrides
@@ -10099,7 +10198,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          core_session_names();
       }
       else
+      {
          RARCH_WARN("[Config] \"savestate_directory\" is not a directory, ignoring...\n");
+         if (live)
+            config_dir_away_set(CONFIG_DIR_AWAY_SAVESTATE, tmp_str,
+                  dir_get_ptr(RARCH_DIR_SAVESTATE));
+      }
    }
 
    config_read_keybinds_conf(conf);
@@ -11978,7 +12082,8 @@ bool config_save_file(const char *path)
          char value_buf[PATH_MAX_LENGTH];
          size_t value_len;
          size_t default_len        = 0;
-         const char *value         = path_settings[i].ptr;
+         const char *value         = config_dir_away_value(
+               path_settings[i].ident, path_settings[i].ptr);
          const char *default_value = (const char*)config_row_twin(
                settings, defaults, path_settings[i].ptr);
 
@@ -11993,7 +12098,7 @@ bool config_save_file(const char *path)
 
          if (path_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
          {
-            if (!path_settings[i].ptr || !*path_settings[i].ptr)
+            if (!value || !*value)
                value = "default";
             if (minimal && (!default_value || !*default_value))
                default_value = "default";
@@ -13469,7 +13574,8 @@ int8_t config_save_overrides(enum override_type type,
          if (     !savefile_cmdline
                && string_is_equal(row->ident, "savefile_directory"))
          {
-            strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
+            strlcpy(cur_buf, cur ? config_dir_away_value(row->ident, cur) : "",
+                  sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
             cur  = cur_buf;
             base = base_savefile;
@@ -13477,7 +13583,8 @@ int8_t config_save_overrides(enum override_type type,
          else if (!savestate_cmdline
                && string_is_equal(row->ident, "savestate_directory"))
          {
-            strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
+            strlcpy(cur_buf, cur ? config_dir_away_value(row->ident, cur) : "",
+                  sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
             cur  = cur_buf;
             base = base_savestate;
@@ -14756,6 +14863,8 @@ void retroarch_config_deinit(void)
       int kind;
       for (kind = 0; kind < CONFIG_MISSED_KINDS; kind++)
          config_missed_clear((enum config_missed_kind)kind);
+      for (kind = 0; kind < CONFIG_DIRS_AWAY; kind++)
+         config_dir_away_set((enum config_dir_away_type)kind, NULL, NULL);
    }
    if (config_st)
    {

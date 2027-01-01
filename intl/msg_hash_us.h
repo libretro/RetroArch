@@ -35055,6 +35055,14 @@ MSG_HASH(
    "The share doesn't answer. State kept on this device for now."
    )
 MSG_HASH(
+   MSG_SAVEFILE_DIRECTORY_AWAY,
+   "The save files' folder is not there. Another one is used until it is back:"
+   )
+MSG_HASH(
+   MSG_SAVESTATE_DIRECTORY_AWAY,
+   "The save states' folder is not there. Another one is used until it is back:"
+   )
+MSG_HASH(
    MSG_OVERRIDES_UNREAD,
    "The overrides could not be read: their share does not answer. Running without them."
    )
