@@ -829,18 +829,25 @@ void menu_qr_icons_load(gfx_surface_t **icons)
 {
    struct texture_image image = {0};
    unsigned i;
-   image.pixels = (uint32_t*)malloc(64 * 64 * sizeof(*image.pixels));
-   if (!image.pixels)
-      return;
+   bool threaded = video_driver_thread_wrapper_active();
    image.supports_rgba = gfx_surface_wants_rgba();
    for (i = 0; i < MENU_QR_ICON_COUNT; i++)
    {
       gfx_surface_t *surface = gfx_surface_still(&icons[i], gfx_display_texture_filter());
       if (!surface || surface->handle || surface->inflight)
          continue;
+      if (!image.pixels)
+         image.pixels = (uint32_t*)malloc(64 * 64 * sizeof(*image.pixels));
+      if (!image.pixels)
+         return;
       image.width = image.height = 64;
       menu_qr_icon_render(image.pixels, MENU_SETTING_QR_SHARE + i);
-      menu_icon_submit(surface, &image, 0);
+      /* Queue owned pixels alongside the other threaded uploads.
+       * A synchronous upload can race the renderer on its own thread. */
+      if (threaded)
+         gfx_surface_take_image(surface, &image);
+      else
+         menu_icon_submit(surface, &image, 0);
    }
    free(image.pixels);
 }
