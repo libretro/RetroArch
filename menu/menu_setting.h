@@ -115,6 +115,7 @@ int menu_action_handle_setting(rarch_setting_t *setting,
 
 /* Unbinds a bind setting's key, mouse button and controller input, a
  * hotkey's controllers' own included. */
+void menu_setting_reset_port(unsigned port);
 int menu_setting_bind_clear(rarch_setting_t *setting);
 
 /* Format a refresh-rate choice without writing to the live setting. */
@@ -133,6 +134,16 @@ enum setting_type menu_setting_get_browser_selection_type(
       rarch_setting_t *setting);
 
 void setting_generic_handle_change(rarch_setting_t *setting);
+
+/* How many settings that has changed. App thread. */
+unsigned menu_setting_changes(void);
+
+/* A menu driver taking over from another has settings of its own, and the
+ * ones there were go. A frontend that keeps pointers to settings holds
+ * them: they then stay until it holds the new ones, or none. App thread. */
+void menu_setting_hold(bool hold);
+/* Whether the ones held have been replaced, and by which is there */
+bool menu_setting_held_replaced(void);
 bool menu_setting_start_resets(const rarch_setting_t *setting);
 
 bool menu_setting_reset_to_default(rarch_setting_t *setting);
@@ -174,10 +185,15 @@ void menu_setting_video_screen_display_values(void);
  * the core has */
 unsigned menu_setting_video_screens(void);
 
-/* Main thread, each iteration and before a desktop companion's pump:
- * the rows of each screen whose published values moved since they last
- * took them take them; a Display row holding what it last read follows. */
+/* Main thread, each iteration, before a desktop companion's pump and from
+ * a row's action that changes what other rows show: the rows of each
+ * screen whose published values moved since they last took them take them;
+ * a Display row holding what it last read follows. */
 void menu_setting_video_screens_shown(void);
+
+/* Gives the running game its own layouts, or removes them, and says how
+ * that went. App thread. */
+bool menu_setting_video_game_layouts(bool save);
 
 /* Any thread: Game Screen @screen's Display row as it reads */
 size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
@@ -189,12 +205,29 @@ size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
 size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
       char *s, size_t len);
 
+/* Any thread: a layout row's descriptor with its target rebound to the
+ * published scalar in caller-owned @values. False for other rows. */
+bool menu_setting_video_layout_draw_value(const rarch_setting_t *setting,
+      rarch_setting_t *draw, video_layout_values_t *values);
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* " (model WxH)", or what of it is known, for the display @displays
  * lists under @key; nothing for one not listed */
 size_t menu_setting_video_display_suffix(
       const video_window_display_t *displays, unsigned count,
       const char *key, char *s, size_t len);
+
+/* The displays Video > HDR has a row for, their keys to @keys: a lone
+ * one only with values of its own. App thread. */
+unsigned menu_setting_video_hdr_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE]);
+
+/* The same for Game Screens: none without a store, a lone one only with a
+ * layout of its own. With none listed that is the last one known. */
+unsigned menu_setting_video_layout_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE]);
 
 /* A display's HDR page follows @key, a listed display's, and keeps it if
  * that display goes; false, and "", for a key not listed. App thread. */
@@ -204,6 +237,28 @@ const char *menu_setting_video_hdr_display_key(void);
 /* In a Video > HDR display row's entry_idx, beside its display's
  * ordinal: the main window is on that display */
 #define MENU_HDR_DISPLAY_ROW_OWN 0x100
+
+/* Game Screens lists its display rows: how many, each key and caption and,
+ * from any thread, the layout it shows. App thread but for the last. */
+unsigned menu_setting_video_layout_displays_list(void);
+const char *menu_setting_video_layout_display_listed(unsigned row,
+      char *name, size_t len);
+size_t menu_setting_video_layout_display_repr(size_t row, char *s,
+      size_t len);
+
+/* A display's screen layout page follows @key, the display of one of
+ * those rows, and keeps it if that display goes; false, and "", for any
+ * other. App thread. */
+bool menu_setting_video_layout_display_open(const char *key);
+const char *menu_setting_video_layout_display_key(void);
+
+/* That page lists its rows; false when there is nothing to list */
+bool menu_setting_video_layout_display_list(void);
+
+/* Any thread. Why an edit of Screen Layout would show nothing now, of the
+ * one on that page or the default's, for its description; 0 when one
+ * would. */
+size_t menu_setting_video_layout_unseen(bool page, char *s, size_t len);
 
 #ifndef ANDROID
 /* Game Screen @screen has a window of its own by its Display setting

@@ -69,6 +69,28 @@ static unsigned coverage(const struct font_atlas *at, unsigned x, unsigned y)
       ? ((const uint16_t*)(const void*)at->buffer)[offset] : at->buffer[offset];
 }
 
+#ifdef HAVE_STROKE_FALLBACK
+static unsigned fallback_ink(const char *path)
+{
+   const font_renderer_driver_t *drv;
+   const struct font_glyph *g;
+   void *handle = NULL;
+   unsigned x, y, ink = 0;
+   if (!font_renderer_create_default(&drv, &handle, path, 32, FONT_ATLAS_FORMAT_A8))
+      return 0;
+   if ((g = drv->get_glyph(handle, 'P')))
+   {
+      const struct font_atlas *at = drv->get_atlas(handle);
+      for (y = 0; y < VIDEO_SCALE_H(g->dims); y++)
+         for (x = 0; x < VIDEO_SCALE_W(g->dims); x++)
+            ink += coverage(at, VIDEO_SCALE_W(g->atlas_pos) + x,
+                  VIDEO_SCALE_H(g->atlas_pos) + y);
+   }
+   drv->free(handle);
+   return ink;
+}
+#endif
+
 static void test_bloom(void)
 {
    unsigned format;
@@ -169,6 +191,11 @@ int main(void)
       {
          static const unsigned codes[] = { 0x416, 0x5d0, 0xfe8d, 0xe01,
             0x30a2, 0x4e00, 0xac00, 0xd7a3, 0x1d60b,
+            /* Simplified Chinese settings and theme names. */
+            0x4e48, 0x4ec0, 0x51d1, 0x5242, 0x52fe, 0x54b8, 0x5976, 0x5988,
+            0x5fd8, 0x61c2, 0x6625, 0x6d01, 0x6e10, 0x6f3e, 0x7236, 0x72ed,
+            0x73c0, 0x7425, 0x76db, 0x7a77, 0x7eef, 0x7f62, 0x8273, 0x84c4,
+            0x8c13, 0x8c41, 0x904d, 0x94b4, 0x94dc, 0x9c9c, 0xff3b, 0xff3d,
             /* Screensaver snow, starfield and vortex particles */
             0x2744, 0x2745, 0x2746, 0x2605, 0x2726, 0x2734, 0x2736,
             0x2737, 0x2738, 0x2739, 0x25cf, 0x274b, 0x273d, 0x273b,
@@ -259,6 +286,22 @@ int main(void)
          "missing language asset falls back without system substitution");
    if (ok)
       drv->free(handle);
+   ok = font_renderer_create_default(&drv, &handle,
+         "/assets/glui/font.ttf", 25, FONT_ATLAS_FORMAT_A8);
+   CHECK(ok, "missing MaterialUI font uses strokes");
+   if (ok)
+   {
+      struct font_line_metrics *m = NULL;
+      drv->get_line_metrics(handle, &m);
+      CHECK(m && m->height == 37 && m->ascender == 27 && m->descender == 8,
+            "MaterialUI fallback preserves list spacing");
+      drv->free(handle);
+   }
+   {
+      unsigned regular = fallback_ink("/ozone/regular.ttf");
+      unsigned title   = fallback_ink("/ozone/bold.ttf");
+      CHECK(regular && title > regular, "missing title font retains bold weight");
+   }
 #endif
 
    printf("%s (%d failures)\n", fails ? "FAILURES" : "all checks passed", fails);

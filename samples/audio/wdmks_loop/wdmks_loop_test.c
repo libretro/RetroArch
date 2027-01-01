@@ -1603,6 +1603,27 @@ static void run_render_position_wrap(void)
    loop_teardown(&w);
 }
 
+/* A pin whose position is read from a register is asked nothing in the
+ * ordinary way; a removed device is found by the wait that times out. */
+static void run_register_disconnect(void)
+{
+   wdmks_t w;
+   unsigned calls;
+   loop_setup(&w);
+   w.rt_event     = CreateEvent(NULL, FALSE, TRUE, NULL);
+   position_error = ERROR_DEVICE_NOT_CONNECTED;
+   calls          = ioctl_calls;
+   wdmks_rt_wait_room(&w);
+   check(ioctl_calls == calls && wdmks_alive(&w), "an answered wait asks the driver nothing");
+   wdmks_rt_wait_room(&w);
+   check(ioctl_calls == calls + 1 && audio_wdmks.lost(&w),
+         "one that times out finds the device gone");
+   position_error = 0;
+   CloseHandle(w.rt_event);
+   w.rt_event = NULL;
+   loop_teardown(&w);
+}
+
 static void run_capture_position_wait(void)
 {
    wdmks_mic_driver_t d = {0};
@@ -1652,6 +1673,10 @@ static void run_capture_position_wait(void)
          if (loan)
             wdmks_mic_release(&m, sizeof(out));
          check(!m.fifo.used, "release consumes the borrowed frame");
+         capture_ring_write(&m.fifo, &loop[7], sizeof(out));
+         retro_atomic_store_release_int(&m.discard_pending, 1);
+         check(!wdmks_mic_borrow(&m, sizeof(out)) && !m.fifo.used,
+               "the reader drops what predates a start");
          capture_ring_write(&m.fifo, &loop[7], sizeof(out));
       }
       position_error = ERROR_BUSY;
@@ -1936,7 +1961,12 @@ static void run_capture_requeue_retry(bool restart)
       return;
    m.packets[0].data = (unsigned char*)&samples[0];
    m.packets[1].data = (unsigned char*)&samples[1];
-   wdmks_mic_start(NULL, &m);
+   /* Let the reader retire stale audio before completing the first
+    * packet of the new capture session. */
+   capture_ring_write(&m.fifo, captured, sizeof(int16_t));
+   check(wdmks_mic_start(NULL, &m), "capture retry stream starts");
+   check(!wdmks_mic_borrow(&m, sizeof(int16_t)) && !m.fifo.used,
+         "first borrow discards audio queued before the start");
    m.packets[0].header.DataUsed = m.packets[1].header.DataUsed = sizeof(int16_t);
    submission_error = ERROR_BUSY;
    completed_packet = rejected_submission = &m.packets[0].overlapped;
@@ -2627,6 +2657,7 @@ int main(void)
    run_presentation_gap(false);
    run_presentation_gap(true);
    run_packet_position();
+   run_register_disconnect();
    run_clock_fit_restart();
    run_ranges();
    run_wide_pcm_pin();

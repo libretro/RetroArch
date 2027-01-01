@@ -43,6 +43,7 @@
 #include <streams/file_stream.h>
 #include <streams/interface_stream.h>
 #include <rthreads/rthreads.h>
+#include <vfs/vfs_implementation.h>
 
 #define FILE_BYTES  (256 * 1024)
 #define WINDOW      4096
@@ -509,6 +510,135 @@ static void short_window(void)
    filestream_vfs_init(&info);
 }
 
+static unsigned status_reads;
+static bool status_fail;
+static bool status_fail_at_6;
+static bool status_seek_fail;
+
+static int64_t RETRO_CALLCONV status_read(struct retro_vfs_file_handle *f,
+      void *dst, uint64_t len)
+{
+   libretro_vfs_implementation_file *file = (libretro_vfs_implementation_file*)f;
+   int64_t pos = retro_vfs_file_tell_impl(file);
+   int64_t got;
+   status_reads++;
+   if (status_fail_at_6 && pos >= 6)
+      return -1;
+   got = retro_vfs_file_read_impl(file, dst, len);
+   return !got && status_fail ? -1 : got;
+}
+
+static int64_t RETRO_CALLCONV status_seek(struct retro_vfs_file_handle *f,
+      int64_t offset, int origin)
+{
+   if (status_seek_fail)
+      return -1;
+   return retro_vfs_file_seek_impl((libretro_vfs_implementation_file*)f,
+         offset, origin);
+}
+
+static void read_status(void)
+{
+   const char *name = "intfstream_read_status.txt";
+   const char text[] = "first\nlast";
+   struct retro_vfs_interface iface = {0};
+   struct retro_vfs_interface_info info = {6, &iface};
+   intfstream_t *s;
+   char line[16];
+   unsigned fail;
+
+   CHECK(filestream_write_file(name, text, sizeof(text) - 1));
+   iface.read = status_read;
+   iface.seek = status_seek;
+   filestream_vfs_init(&info);
+   s = intfstream_open_file(name, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(s);
+   if (s)
+   {
+      for (fail = 0; fail < 2; fail++)
+      {
+         unsigned reads;
+         int64_t pos;
+         status_fail = fail != 0;
+         intfstream_rewind(s);
+         CHECK(!intfstream_error(s));
+         CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+         reads = status_reads;
+         pos = intfstream_tell(s);
+         CHECK(!intfstream_error(s) && !intfstream_error(s)
+               && status_reads == reads && intfstream_tell(s) == pos);
+         CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "last"));
+         CHECK(!intfstream_gets(s, line, sizeof(line)));
+         reads = status_reads;
+         pos = intfstream_tell(s);
+         CHECK((intfstream_error(s) != 0) == status_fail
+               && (intfstream_error(s) != 0) == status_fail
+               && status_reads == reads && intfstream_tell(s) == pos);
+      }
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s));
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      status_seek_fail = true;
+      intfstream_rewind(s);
+      CHECK(intfstream_error(s) && intfstream_tell(s) == 6);
+      status_seek_fail = false;
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s) && intfstream_tell(s) == 0);
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      intfstream_close(s);
+      free(s);
+   }
+   /* Buffered stream: underlying read failure clears on rewind. */
+   s = intfstream_open_buffered(name, 2);
+   CHECK(s);
+   if (s)
+   {
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      CHECK(!intfstream_error(s));
+      status_fail_at_6 = true;
+      CHECK(intfstream_getc(s) == EOF && intfstream_error(s));
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s) && intfstream_tell(s) == 0);
+      status_fail_at_6 = false;
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "last"));
+      CHECK(intfstream_getc(s) == EOF && !intfstream_error(s));
+      intfstream_close(s);
+      free(s);
+   }
+   info.iface = NULL;
+   filestream_vfs_init(&info);
+   /* Buffered stream over native read_at: premature 0-byte read before
+    * opening size sets error on both refill and bulk miss, and rewind clears it. */
+   s = intfstream_open_buffered(name, 2);
+   CHECK(s);
+   if (s)
+   {
+      RFILE *tr = filestream_open(name,
+            RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(tr && filestream_truncate(tr, 6) == 0);
+      if (tr)
+         filestream_close(tr);
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      CHECK(!intfstream_error(s));
+      CHECK(intfstream_getc(s) == EOF && intfstream_error(s));
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s));
+      CHECK(intfstream_seek(s, 6, SEEK_SET) == 6);
+      CHECK(intfstream_read(s, line, 4) == -1 && intfstream_error(s));
+      CHECK(filestream_write_file(name, text, sizeof(text) - 1));
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s));
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"));
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "last"));
+      CHECK(intfstream_getc(s) == EOF && !intfstream_error(s));
+      intfstream_close(s);
+      free(s);
+   }
+   filestream_delete(name);
+}
+
 int main(void)
 {
    intfstream_t *s;
@@ -526,6 +656,7 @@ int main(void)
 
    short_window();
    crc_budgets();
+   read_status();
 
    /* threads only where the file reads at offsets */
    f          = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,

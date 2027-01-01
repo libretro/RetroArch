@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <vfs/vfs.h>
 #include <retro_common_api.h>
+#include "vfs_cancel.h"
 
 RETRO_BEGIN_DECLS
 
@@ -54,11 +55,17 @@ struct nfs_settings
 };
 typedef struct nfs_settings nfs_settings_t;
 
+/* As smb_cancel_scope(): @scope, or NULL, for the calling thread's calls
+ * from here; the one before. */
+vfs_cancel_t *nfs_cancel_scope(vfs_cancel_t *scope);
+
+/* @name is the listing's own, lent until the next readdir or closedir */
 struct nfs_dirent
 {
-   char    name[256];
-   int     type;                /* RETRO_NFS_DIRENT_* */
-   int64_t size;
+   int64_t     size;
+   int64_t     mtime;           /* 0: the server listed no details */
+   const char *name;
+   int         type;            /* RETRO_NFS_DIRENT_* */
 };
 
 typedef struct
@@ -90,14 +97,24 @@ int retro_vfs_file_remove_nfs(const char *path);
 /* Replaces @new_path. -1, with nothing changed, unless both URLs name
  * the same server and export. */
 int retro_vfs_file_rename_nfs(const char *old_path, const char *new_path);
+/* As retro_vfs_mkdir_impl(), and the removal of an empty directory */
+int retro_vfs_mkdir_nfs(const char *path);
+int retro_vfs_rmdir_nfs(const char *path);
 
 /* Directory operations */
 nfs_dir_handle *retro_vfs_opendir_nfs(const char *path, bool include_hidden);
 struct nfs_dirent *retro_vfs_readdir_nfs(nfs_dir_handle *dh);
+/* From the listing of @dir, or where the server listed no details for
+ * the entry, from a request. Valid until readdir/close. */
+int retro_vfs_dirent_stat_nfs(nfs_dir_handle *dh, const char *dir,
+      int64_t *size, int64_t *mtime);
 int retro_vfs_closedir_nfs(nfs_dir_handle *dh);
 
 /* Stat / error / lifecycle */
 int retro_vfs_stat_nfs(const char *path, int64_t *size, int64_t *mtime);
+/* As retro_vfs_quiet_impl(). */
+bool retro_vfs_quiet_nfs(const char *path, int waits);
+
 /* As retro_vfs_presence_impl(). */
 int retro_vfs_presence_nfs(const char *path);
 int retro_vfs_file_error_nfs(libretro_vfs_implementation_file *stream);

@@ -6,6 +6,7 @@
  * https://github.com/libretro/common-overlays/tree/d57cf07/gamepads/neo-retropad
  * https://creativecommons.org/licenses/by/4.0/
  */
+#include "overlay_v2_builtin.h"
 #include "overlay_v2_art.h"
 #include "../gfx/gfx_icon_coverage.h"
 
@@ -147,11 +148,31 @@ static const char *const primitives[] = {
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE", "knob", "fader-h", "fader-v",
+   "label_ESC", "label_1", "label_2", "label_3", "label_4", "label_5",
+   "label_6", "label_7", "label_8", "label_9", "label_0", "label_BS",
+   "label_TAB", "label_Q", "label_W", "label_E", "label_R", "label_T",
+   "label_Y", "label_U", "label_I", "label_O", "label_P", "label_DEL",
+   "label_CAP", "label_A", "label_S", "label_D", "label_F", "label_G",
+   "label_H", "label_J", "label_K", "label_L", "label_QUO", "label_RET",
+   "label_SH", "label_Z", "label_X", "label_C", "label_V", "label_B",
+   "label_N", "label_M", "label_COM", "label_DOT", "label_UP", "label_DIV",
+   "label_FN", "label_CTRL", "label_ALT", "label_SPACE", "label_LEFT",
+   "label_DOWN", "label_RIGHT", "label_HIDE", "label_F1", "label_F2",
+   "label_F3", "label_F4", "label_F5", "label_F6", "label_F7", "label_F8",
+   "label_F9", "label_F10", "label_F11", "label_F12", "label_TIL",
+   "label_SUB", "label_EQ", "label_LB", "label_RB", "label_BSL", "label_SEM",
+   "label_INS", "label_HOME", "label_PGU", "label_END", "label_PGD",
+   "label_PRT", "label_SCR", "label_NUM", "label_MUL", "label_ADD",
+   "label_RSH", "label_RCT", "label_ABC", "label_SL", "label_KB", "label_FF",
    "stick-rings", "stick-dome", "stick-cup",
    "stick-grip", "stick-rim", "stick-notched",
    "pad-classic", "pad-split", "pad-disc",
    "pad-fight", "pad-square", "pad-sectors",
-   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft"
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft",
+   "label_MENU", "label_START", "label_L2", "label_R2",
+   "label_SAVE", "label_LOAD", "label_NEXT", "label_SLOW",
+   "label_LEFT_A", "label_LEFT_B", "label_LEFT_X", "label_LEFT_Y",
+   "label_RIGHT_A", "label_RIGHT_B", "label_RIGHT_X", "label_RIGHT_Y"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -743,12 +764,32 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
    }
 }
 
+/* Use one glyph on narrow keys. The last two slots in the legend
+ * alphabet (~ and !) draw Backspace and Shift. */
+static const char *overlay_art_key_legend(const char *text)
+{
+   static const struct { const char *name, *glyph; } keys[] = {
+      { "LEFT_A", "<A" }, { "LEFT_B", "<B" }, { "LEFT_X", "<X" }, { "LEFT_Y", "<Y" },
+      { "RIGHT_A", "A>" }, { "RIGHT_B", "B>" }, { "RIGHT_X", "X>" }, { "RIGHT_Y", "Y>" },
+      { "LEFT", "<" }, { "RIGHT", ">" }, { "UP", "^" }, { "DOWN", "v" },
+      { "QUO", "'" }, { "COM", "," }, { "DOT", "." }, { "SL", "/" },
+      { "DIV", "/" }, { "MUL", "*" }, { "SUB", "-" }, { "ADD", "+" },
+      { "LB", "[" }, { "RB", "]" }, { "SEM", ";" }, { "EQ", "=" },
+      { "BSL", "\\" }, { "TIL", "`" }, { "BS", "~" }, { "SH", "!" }
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(keys) / sizeof(*keys); i++)
+      if (!strcmp(text, keys[i].name))
+         return keys[i].glyph;
+   return text;
+}
+
 /* Fixed console legends. Each column encodes seven rows, top bit first.
  * Mark the vertical edges straight into the button's ink coverage layer. */
-static void overlay_art_legend(const char *text, uint32_t *pixels,
+static void overlay_art_legend(const char *name, uint32_t *pixels,
       unsigned width, unsigned height)
 {
-   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWKDN";
+   static const char alphabet[] = "ABCEFGHILOPRSTUV^v1234XYWKDNJMQZ056789<>',./*-+[];=\\`~!";
    static const uint8_t columns[][5] = {
       {63,72,72,72,63}, {127,73,73,73,54}, {62,65,65,65,34},
       {127,73,73,73,65}, {127,72,72,72,64}, {62,65,73,73,46},
@@ -758,11 +799,20 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
       {16,32,127,32,16}, {4,2,127,2,4},
       {0,33,127,1,0}, {33,67,69,73,49}, {34,65,73,73,54}, {12,20,36,127,4},
       {99,20,8,20,99}, {96,16,15,16,96}, {126,1,14,1,126}, {127,8,20,34,65},
-      {127,65,65,34,28}, {127,48,8,6,127}
+      {127,65,65,34,28}, {127,48,8,6,127},
+      {2,1,1,126,64}, {127,32,16,32,127}, {62,65,69,66,61}, {67,69,73,81,97},
+      {62,69,73,81,62}, {114,81,81,81,78}, {62,73,73,73,6},
+      {64,67,68,72,112}, {54,73,73,73,54}, {48,73,73,73,62},
+      {8,28,42,8,8}, {8,8,42,28,8}, {0,0,96,0,0}, {0,1,6,0,0},
+      {0,6,6,0,0}, {2,4,8,16,32}, {20,8,62,8,20}, {8,8,8,8,8},
+      {8,8,62,8,8}, {0,127,65,65,0}, {0,65,65,127,0}, {0,1,54,0,0},
+      {20,20,20,20,20}, {32,16,8,4,2}, {0,64,32,0,0},
+      {8,20,34,34,62}, {16,47,65,47,16}
    };
+   const char *text = overlay_art_key_legend(name);
    const char *suffix = strchr(text, '_');
    int cells = (int)(suffix ? (size_t)(suffix - text) + 1 : strlen(text)) * 6 - 1;
-   int step = cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
+   int step = cells == 5 ? 320 : cells > 20 ? 3200 / cells : cells == 11 ? 224 : 154;
    int row_step = !strcmp(text, "BRAKE") || !strcmp(text, "GAS") ||
          !strcmp(text, "THROTTLE") ? 100 :
          !strcmp(text, "HANDBRAKE") ? 216 : 300;
@@ -1242,6 +1292,8 @@ static void overlay_art_cap(struct texture_image *image,
    }
 }
 
+#include "overlay_v2_keyboard.inc"
+
 static bool overlay_art_render(struct texture_image *image, const char *name,
       unsigned width, unsigned height, uint32_t *tile, enum overlay_art_layer layer)
 {
@@ -1252,6 +1304,10 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       return false;
    if (!strncmp(name, "@shape/", 7))
       name += 7;
+   if (!strncmp(name, "keyboard/", 9))
+      return layer == OVERLAY_ART_KEY_PAIR
+            ? (!width && !tile && input_overlay_v2_render_keyboard(image, name + 9, true, OVERLAY_KEYBOARD_CLASSIC))
+            : overlay_keyboard_render(image, name + 9, width, height, tile, false, false, OVERLAY_KEYBOARD_CLASSIC);
    if (!strncmp(name, "path/", 5))
    {
       uint32_t colors[OVERLAY_PATH_COLORS] = {0};

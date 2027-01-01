@@ -8,8 +8,11 @@ hardware or game compatibility.
 
 The portable ZIP contains the executable, Ozone assets, core information files,
 relative directory configuration, license notices, and source/resource provenance.
-No cores or copyrighted game content are bundled. Other menu themes, shaders,
-databases and controller profiles remain optional downloads. The font notices
+Builds with the packed profile reader also include DirectInput and XInput
+profiles from the pinned controller repository. The workflow verifies both
+databases and the license in the finished ZIP. Older tags can still install
+profiles separately. No cores or copyrighted game content are bundled.
+Other menu themes, shaders and databases remain optional downloads. The font notices
 must be reviewed when updating the asset revision pinned in the workflow.
 
 ## Publishing

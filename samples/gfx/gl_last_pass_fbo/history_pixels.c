@@ -15,7 +15,7 @@
 #include <string.h>
 #include <gfx/math/matrix_types.h>
 #include "../../../gfx/video_driver.h"
-static unsigned draws, copies, program, show_previous, previous_index;
+static unsigned draws, asks, copies, program, show_previous, previous_index;
 static bool smooth_mode = true;
 static bool mipmap_mode;
 static void counted_draw(GLenum mode, GLint first, GLsizei count)
@@ -31,8 +31,24 @@ static void counted_copy(GLenum target, GLint level, GLint xoff, GLint yoff,
 #define MEDIA_FB_COMPLETE() (glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE)
 #define glDrawArrays counted_draw
 #define glCopyTexSubImage2D counted_copy
+static void counted_ask(GLenum name, GLint *value)
+{ asks++; glGetIntegerv(name,value); }
+static GLboolean counted_enabled(GLenum name)
+{ asks++; return glIsEnabled(name); }
+static void counted_texture(GLenum target, GLenum name, GLint *value)
+{ asks++; glGetTexParameteriv(target,name,value); }
+static void counted_level(GLenum target, GLint level, GLenum name, GLint *value)
+{ asks++; glGetTexLevelParameteriv(target,level,name,value); }
+#define glGetIntegerv counted_ask
+#define glIsEnabled counted_enabled
+#define glGetTexParameteriv counted_texture
+#define glGetTexLevelParameteriv counted_level
 #define gl_media_shader_references gl_media_shader_references
 #include "../../../gfx/common/gl_media_shader.h"
+#undef glGetIntegerv
+#undef glIsEnabled
+#undef glGetTexParameteriv
+#undef glGetTexLevelParameteriv
 #ifdef GL_POOL_LEGACY
 static void legacy_pool_integer(GLenum name,GLint *value)
 {assert(name!=GL_PIXEL_UNPACK_BUFFER_BINDING);glGetIntegerv(name,value);}
@@ -63,8 +79,12 @@ static void legacy_pool_buffer(GLenum target,GLuint buffer)
 #include "../../../gfx/common/video_import_color.h"
 #include "../d3d_p010_import/fp16_reference.h"
 #define glDrawArrays counted_draw
+#define glGetIntegerv counted_ask
+#define glIsEnabled counted_enabled
 #include "planar.inc"
 #undef glDrawArrays
+#undef glGetIntegerv
+#undef glIsEnabled
 static GLuint compile(GLenum type,const char *source)
 {
    GLint ok;GLuint shader=glCreateShader(type);glShaderSource(shader,1,&source,NULL);glCompileShader(shader);
@@ -131,29 +151,36 @@ static void run(GLint format,float phase)
    src=texture(format,first);show_previous=0;previous_index=0;
    for(i=0;i<4;i++)
    {
+      /* A driver that says what it has set is asked nothing, but for what
+       * an image is the first time it is drawn */
+      gl_media_keep_t keep;GLint value;unsigned asked=asks;
+      glGetIntegerv(GL_FRAMEBUFFER_BINDING,&keep.target);keep.filter=NULL;
+      keep.vp_pos=0;keep.vp_dims=VIDEO_SCALE_PACK(4,3);keep.blend=keep.scissor=false;
       before=draws;assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,
-            VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),i,hdr,true));
-      assert(draws==before+1);expect(first);
+            VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),i,hdr,true,i?&keep:NULL));
+      assert(draws==before+1);if(i)assert(asks==asked);expect(first);
+      glGetIntegerv(GL_FRAMEBUFFER_BINDING,&value);assert(value==keep.target);
+      glBindTexture(GL_TEXTURE_2D,src);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&value);assert(value==GL_NEAREST);
    }
    show_previous=1;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),5,hdr,true));expect(first);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),5,hdr,true,NULL));expect(first);
    glBindTexture(GL_TEXTURE_2D,src);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&sampler);assert(sampler==GL_NEAREST);
    copy_before=copies;assert(gl_media_shader_preserve(state,src));assert(copies==copy_before+1);
    glBindTexture(GL_TEXTURE_2D,src);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,4,3,GL_RGBA,GL_FLOAT,second);
    gl_media_shader_changed(state,src);
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),6,hdr,true));expect(first);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),6,hdr,true,NULL));expect(first);
    previous_index=1;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),7,hdr,true));expect(first);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),7,hdr,true,NULL));expect(first);
    previous_index=0;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),8,hdr,true));expect(second);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,src,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),8,hdr,true,NULL));expect(second);
    assert(gl_media_shader_retire(state,src) && glIsTexture(src));
    next=texture(format,third);
    glBindTexture(GL_TEXTURE_2D,src); /* deletion must not resurrect a saved binding */
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),9,hdr,true));expect(second);
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),10,hdr,true));expect(third);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),9,hdr,true,NULL));expect(second);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),10,hdr,true,NULL));expect(third);
    assert(!glIsTexture(src));
    copy_before=copies;smooth_mode=false;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),11,hdr,true));expect(third);
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,next,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),11,hdr,true,NULL));expect(third);
    assert(copies==copy_before+1);smooth_mode=true;
    gl_media_shader_free(&state);assert(glIsTexture(next));glDeleteTextures(1,&next);
 }
@@ -187,7 +214,7 @@ static void run_pool(GLint format,float phase)
    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_R,GL_BLUE);
    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_B,GL_RED);
 #endif
-   for(i=0;i<3;i++)assert(gl_media_shader_draw(&state,&backend,&backend,&backend,handle,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),i,hdr,true));
+   for(i=0;i<3;i++)assert(gl_media_shader_draw(&state,&backend,&backend,&backend,handle,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),i,hdr,true,NULL));
    assert(copies==before);
 #ifndef GL_POOL_LEGACY
    glGenBuffers(1,&pbo);
@@ -243,7 +270,7 @@ static void run_pool(GLint format,float phase)
       if(format==GL_RGB || format==GL_RGB8)
          for(i=0;i<12;i++)fresh[i*4+3]=1;
       show_previous=1;
-      assert(gl_media_shader_draw(&state,&backend,&backend,&backend,gl_media_pool_resolve(pool,handle),VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),frame+3,hdr,true));
+      assert(gl_media_shader_draw(&state,&backend,&backend,&backend,gl_media_pool_resolve(pool,handle),VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),frame+3,hdr,true,NULL));
       memcpy(sampled,old,sizeof(old));
 #ifndef GL_POOL_LEGACY
       for(i=0;i<12;i++){sampled[i*4]=old[i*4+2];sampled[i*4+2]=old[i*4];}
@@ -257,7 +284,7 @@ static void run_pool(GLint format,float phase)
    /* A later mipmapped preset must still generate levels, just as it
     * could on the original legacy mutable texture. */
    mipmap_mode=true;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,gl_media_pool_resolve(pool,handle),VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),80,hdr,true));
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,gl_media_pool_resolve(pool,handle),VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),80,hdr,true,NULL));
    glBindTexture(GL_TEXTURE_2D,gl_media_pool_resolve(pool,handle));
    glGetTexLevelParameteriv(GL_TEXTURE_2D,1,GL_TEXTURE_WIDTH,&bound);assert(bound==2);
    mipmap_mode=false;
@@ -304,7 +331,7 @@ static void run_planar(bool core, bool interleaved, bool deferred)
       :gl_planar_load(&planar,&image,true,core);assert(handle);
    if(deferred)assert(gl_planar_resolve(&planar,handle)==handle);
    show_previous=0;previous_index=0;smooth_mode=true;
-   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,handle,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),0,NULL,true));
+   assert(gl_media_shader_draw(&state,&backend,&backend,&backend,handle,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),0,NULL,true,NULL));
    for(frame=1;frame<=24;frame++)
    {
       unsigned prior=32+(frame-1)*4;
@@ -318,9 +345,9 @@ static void run_planar(bool core, bool interleaved, bool deferred)
          {
             for(i=0;i<12;i++)y[i]=(uint8_t)(frame+skip+i);
             draw_before=draws;
-            assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==draw_before);
+            assert(gl_planar_update_deferred(&planar,handle,&image,true));assert(draws==draw_before);
             assert(gl_planar_pending(&planar,handle,&width,&height)&&width==4&&height==3);
-            assert(gl_planar_render(&planar,handle,vertex,uv,NULL,transform));
+            assert(gl_planar_render(&planar,handle,vertex,uv,NULL,transform,NULL));
             assert(draws==draw_before+1);
             for(i=0;i<12;i++){expected[i*4]=expected[i*4+1]=expected[i*4+2]=(float)y[i]/255;expected[i*4+3]=1;}
             expect(expected);assert((pool?pool->count:0)==count);
@@ -340,16 +367,16 @@ static void run_planar(bool core, bool interleaved, bool deferred)
       if(deferred)
       {
          draw_before=draws;
-         assert(gl_planar_update_deferred(&planar,handle,&image));assert(draws==draw_before);
-         assert(gl_planar_resolve_target(&planar,handle,target));assert(draws==draw_before+1);
+         assert(gl_planar_update_deferred(&planar,handle,&image,true));assert(draws==draw_before);
+         assert(gl_planar_resolve_target(&planar,handle,target,-1));assert(draws==draw_before+1);
          assert(!gl_planar_pending(&planar,handle,NULL,NULL));
-         assert(gl_planar_resolve_target(&planar,handle,target));assert(draws==draw_before+1);
+         assert(gl_planar_resolve_target(&planar,handle,target,-1));assert(draws==draw_before+1);
       }
       else assert(gl_planar_update_target(&planar,handle,target,&image));
       { GLint restored;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&restored);assert(restored==binding); }
       gl_media_pool_publish(pool,handle,target);
       show_previous=1;draw_before=draws;
-      assert(gl_media_shader_draw(&state,&backend,&backend,&backend,target,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),frame,NULL,true));
+      assert(gl_media_shader_draw(&state,&backend,&backend,&backend,target,VIDEO_SCALE_PACK(4,3),0,VIDEO_SCALE_PACK(4,3),frame,NULL,true,NULL));
       for(i=0;i<12;i++){expected[i*4]=expected[i*4+1]=expected[i*4+2]=(float)(prior+i)/255;expected[i*4+3]=1;}
       expect(expected);assert(copies==before);assert(draws==draw_before+1);
       if(frame==8)names=pool->count;

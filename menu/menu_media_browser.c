@@ -23,13 +23,18 @@
 #include "menu_cbs.h"
 #include "menu_dirwalk.h"
 #include "menu_displaylist.h"
+#include "menu_setting.h"
 #include "../frontend/frontend_driver.h"
 #include "../frontend/clipboard.h"
 #include "../runloop.h"
 #include "menu_media_controls.h"
 #include "../gfx/video_driver.h"
+#include "../gfx/video_shader_parse.h"
 #include "../gfx/gfx_display.h"
 #include "../gfx/gfx_surface.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../gfx/gfx_music_player.h"
+#endif
 #include "../msg_hash_lbl_str.h"
 #include "../configuration.h"
 #include "../defaults.h"
@@ -45,7 +50,10 @@ struct menu_media_queue
    char **names;
    char *directory;
    size_t count, position;
-   bool music;
+#ifdef HAVE_AUDIOMIXER
+   gfx_music_player_t *prepared;
+   bool attempted;
+#endif
 };
 
 bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
@@ -133,22 +141,68 @@ static int menu_media_name_compare(const void *left, const void *right)
    return strcmp(a, b);
 }
 
-static bool menu_media_queue_item(const struct menu_row *item, bool music)
+static bool menu_media_queue_item(const struct menu_row *item)
 {
    enum image_type_enum type;
    if (!item->path || item->type == FILE_TYPE_DIRECTORY)
       return false;
-   if (music)
-      return menu_media_music_supported(item->path);
    type = image_texture_get_type(item->path);
-   return image_type_is_movie(type);
+   return image_type_is_movie(type) || menu_media_music_supported(item->path);
 }
+
+#ifdef HAVE_AUDIOMIXER
+static void menu_media_queue_discard(menu_media_queue_t *q)
+{
+   if (q->prepared) gfx_music_player_close(q->prepared);
+   q->prepared = NULL;
+   q->attempted = false;
+}
+
+void menu_media_queue_prepare(menu_media_queue_t *q, gfx_music_player_t *player)
+{
+   const char *name;
+   char *path;
+   size_t size;
+   if (!q) return;
+   if (!config_get_ptr()->bools.media_player_continuous || !player)
+   {
+      if (q->attempted)
+      {
+         gfx_music_player_link(player, NULL);
+         menu_media_queue_discard(q);
+      }
+      return;
+   }
+   if (q->position + 1 >= q->count) return;
+   if (!q->attempted)
+   {
+      if (!gfx_music_player_near_end(player) ||
+            strcmp(path_basename(gfx_music_player_path(player)), q->names[q->position]))
+         return;
+      /* A failed open can leave an offer unclaimed. Retire it before
+       * preparing another file or publishing a new queue slot. */
+      if (q->prepared) menu_media_queue_discard(q);
+      q->attempted = true;
+      name = q->names[q->position + 1];
+      if (!menu_media_music_supported(name)) return;
+      size = strlen(q->directory) + strlen(name) + 2;
+      if (!(path = (char*)malloc(size))) return;
+      fill_pathname_join_special(path, q->directory, name, size);
+      q->prepared = gfx_music_player_prepare_next(path);
+      free(path);
+   }
+   if (q->prepared) gfx_music_player_link(player, q->prepared);
+}
+#endif
 
 void menu_media_queue_free(menu_media_queue_t *queue)
 {
    size_t i;
    if (!queue)
       return;
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_discard(queue);
+#endif
    for (i = 0; i < queue->count; i++)
       free(queue->names[i]);
    free(queue->names);
@@ -162,7 +216,6 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    menu_rows_t *list, *stack;
    const char *selected, *directory;
    size_t i;
-   bool music;
    if (!menu_st || !menu_st->entries.list)
       return NULL;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
@@ -170,8 +223,7 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    if (!list || !stack || !stack->size || menu_st->selection_ptr >= list->size)
       return NULL;
    selected = list->list[menu_st->selection_ptr].path;
-   music = menu_media_music_supported(selected);
-   if (!menu_media_queue_item(&list->list[menu_st->selection_ptr], music))
+   if (!menu_media_queue_item(&list->list[menu_st->selection_ptr]))
       return NULL;
    directory = stack->list[stack->size - 1].path;
    if (!directory || !*directory || list->size > (size_t)-1 / sizeof(char *))
@@ -179,13 +231,12 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    queue = (menu_media_queue_t *)calloc(1, sizeof(*queue));
    if (!queue)
       return NULL;
-   queue->music = music;
    queue->names = (char **)calloc(list->size, sizeof(char *));
    queue->directory = menu_media_name_copy(directory);
    if (!queue->names || !queue->directory)
       goto failed;
    for (i = 0; i < list->size; i++)
-      if (menu_media_queue_item(&list->list[i], queue->music))
+      if (menu_media_queue_item(&list->list[i]))
       {
          const char *name = list->list[i].path;
          char *copy = menu_media_name_copy(name);
@@ -248,9 +299,16 @@ bool menu_media_queue_step(
          return false;
    }
    for (i = 0; i < list->size; i++)
-      if (menu_media_queue_item(&list->list[i], queue->music)
+      if (menu_media_queue_item(&list->list[i])
             && string_is_equal(list->list[i].path, queue->names[next]))
       {
+#ifdef HAVE_AUDIOMIXER
+         if (direction > 0 && queue->attempted && queue->prepared)
+            gfx_music_player_offer(&queue->prepared);
+         else
+            menu_media_queue_discard(queue);
+         queue->attempted = false;
+#endif
          queue->position = next;
          menu_st->selection_ptr = i;
          if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
@@ -702,6 +760,92 @@ bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
    return menu_icon_submit_limit(surface, image, menu_icon_limit(count));
 }
 
+#ifdef HAVE_RQR
+/* Three finder squares with the action in the fourth corner.
+ * All coordinates are on a 64-pixel mask. */
+static void menu_qr_icon_rect(uint32_t *p, unsigned x, unsigned y,
+      unsigned w, unsigned h, bool fill)
+{
+   for (; h; h--, y++)
+      memset(p + 64 * y + x, fill ? 0xff : 0, w * sizeof(*p));
+}
+
+static void menu_qr_icon_render(uint32_t *p, unsigned type)
+{
+   unsigned i;
+   memset(p, 0, 64 * 64 * sizeof(*p));
+   for (i = 0; i < 3; i++)
+   {
+      unsigned x = i == 1 ? 40 : 4;
+      unsigned y = i == 2 ? 40 : 4;
+      menu_qr_icon_rect(p, x, y, 20, 20, true);
+      menu_qr_icon_rect(p, x + 4, y + 4, 12, 12, false);
+      menu_qr_icon_rect(p, x + 8, y + 8, 4, 4, true);
+   }
+   menu_qr_icon_rect(p, 28, 4, 8, 4, true);
+   menu_qr_icon_rect(p, 32, 8, 4, 8, true);
+   menu_qr_icon_rect(p, 28, 20, 4, 12, true);
+   menu_qr_icon_rect(p, 4, 28, 8, 8, true);
+   menu_qr_icon_rect(p, 16, 28, 12, 4, true);
+   menu_qr_icon_rect(p, 20, 32, 4, 4, true);
+   menu_qr_icon_rect(p, 28, 40, 4, 8, true);
+   menu_qr_icon_rect(p, 28, 56, 4, 4, true);
+   menu_qr_icon_rect(p, 40, 28, 8, 4, true);
+   menu_qr_icon_rect(p, 56, 28, 4, 4, true);
+   switch (type)
+   {
+      case MENU_SETTING_QR_SHARE:
+         /* Outgoing arrow. */
+         menu_qr_icon_rect(p, 40, 36, 20, 5, true);
+         menu_qr_icon_rect(p, 55, 36, 5, 20, true);
+         for (i = 0; i < 20; i++)
+            menu_qr_icon_rect(p, 36 + i, 55 - i, 5, 5, true);
+         break;
+      case MENU_SETTING_QR_PASTE:
+         menu_qr_icon_rect(p, 37, 38, 22, 22, true);
+         menu_qr_icon_rect(p, 41, 42, 14, 14, false);
+         menu_qr_icon_rect(p, 43, 35, 10, 10, true);
+         menu_qr_icon_rect(p, 44, 49, 8, 4, true);
+         break;
+      case MENU_SETTING_QR_SCAN:
+         for (i = 0; i < 4; i++)
+         {
+            menu_qr_icon_rect(p, i & 1 ? 51 : 36, i & 2 ? 56 : 36, 9, 4, true);
+            menu_qr_icon_rect(p, i & 1 ? 56 : 36, i & 2 ? 53 : 36, 4, 7, true);
+         }
+         menu_qr_icon_rect(p, 36, 46, 24, 4, true);
+         break;
+      case MENU_SETTING_QR_UNDO:
+         for (i = 0; i < 10; i++)
+            menu_qr_icon_rect(p, 35 + i, 45 - i, 1, 2 * i + 1, true);
+         menu_qr_icon_rect(p, 44, 43, 13, 5, true);
+         menu_qr_icon_rect(p, 55, 46, 5, 12, true);
+         menu_qr_icon_rect(p, 48, 56, 10, 4, true);
+         break;
+   }
+}
+
+void menu_qr_icons_load(gfx_surface_t **icons)
+{
+   struct texture_image image = {0};
+   unsigned i;
+   image.pixels = (uint32_t*)malloc(64 * 64 * sizeof(*image.pixels));
+   if (!image.pixels)
+      return;
+   image.supports_rgba = gfx_surface_wants_rgba();
+   for (i = 0; i < MENU_QR_ICON_COUNT; i++)
+   {
+      gfx_surface_t *surface = gfx_surface_still(&icons[i], gfx_display_texture_filter());
+      if (!surface || surface->handle || surface->inflight)
+         continue;
+      image.width = image.height = 64;
+      menu_qr_icon_render(image.pixels, MENU_SETTING_QR_SHARE + i);
+      menu_icon_submit(surface, &image, 0);
+   }
+   free(image.pixels);
+}
+#endif
+
 menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
       bool sprite_masks)
 {
@@ -846,8 +990,11 @@ void menu_icon_batch_end(menu_icon_batch_t *batch)
 }
 
 #include "menu_tiles.inc"
-#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16)
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16) || defined(HAVE_RGUI)
 #include "drivers/menu_system_art.inc"
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16) || defined(HAVE_MATERIALUI)
+#include "menu_quick_icons.inc"
+#endif
 #endif
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16)
@@ -1231,6 +1378,7 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
       menu_icon_batch_submit(batch, surface, &img, icon_policy.grid_limit);
    }
    menu_icon_batch_end(batch);
+   menu_quick_icons_init(theme);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
    theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
@@ -1267,6 +1415,7 @@ void menu_tile_icons_free(menu_tile_icon_set_t *icons)
       gfx_surface_free(icons->surfaces[i]);
       icons->surfaces[i] = NULL;
    }
+   menu_quick_icons_free(&icons->theme);
    icons->theme = menu_tiles_default_theme;
 }
 

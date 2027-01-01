@@ -304,6 +304,11 @@ void config_file_stream_free(config_file_stream_t *stream);
 
 config_file_t *config_file_new_from_path_to_string(const char *path);
 
+/* As above, for a file that is written back. One that another program
+ * holds is tried again for a moment. @unread is set when it is there and
+ * could not be read all the same: a write would lose what it has. */
+config_file_t *config_file_new_present(const char *path, bool *unread);
+
 /* File access used by the parser core.
  *
  * config_file.c itself performs no file I/O: every byte it parses is
@@ -620,6 +625,16 @@ bool config_file_write(config_file_t *conf, const char *path, bool val);
  * returns false.
  **/
 bool config_file_dump(config_file_t *conf, FILE *file, bool val);
+
+/**
+ * config_file_dump_string:
+ *
+ * As config_file_dump(), into memory.
+ *
+ * @return the text, NUL-terminated and @len long without that, to be
+ * freed by the caller. NULL when there was no memory for all of it.
+ **/
+char *config_file_dump_string(config_file_t *conf, bool val, size_t *len);
 
 RETRO_END_DECLS
 

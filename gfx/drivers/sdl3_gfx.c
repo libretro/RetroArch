@@ -1048,6 +1048,9 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
    bool overlay_visible           = false;
    bool menu_visible;
    bool show_stats;
+#ifdef HAVE_MENU
+   bool post_menu = false;
+#endif
 
 #ifdef HAVE_MENU
    menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) != 0;
@@ -1060,8 +1063,7 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
    widgets_active = video_info->widgets_active;
 #endif
 
-   /* Statistics are suppressed while the menu is alive - the menu
-    * drivers own the screen. */
+   /* An active menu supplies its own visibility decision below. */
    show_stats = video_info->statistics_show
          && stat_text && stat_text[0] != '\0' && !menu_is_alive;
 
@@ -1085,7 +1087,7 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
 
 #ifdef HAVE_MENU
    if (menu_is_alive)
-      menu_driver_frame(true, video_info);
+      post_menu = menu_driver_frame_before_texture(true, video_info);
 #endif
 
    /* RGUI renders into vid->menu.tex; composite it over the game
@@ -1106,6 +1108,10 @@ static void sdl3_render_ui(sdl3_video_t *vid, const char *msg,
 
    /* "Display Statistics" overlay, between the menu composite and
     * widgets to match gdi/d3d8/d3d9 order. */
+#ifdef HAVE_MENU
+   if (post_menu)
+      menu_driver_frame_after_texture(video_info);
+#endif
    if (show_stats)
       font_driver_render_msg(vid, stat_text,
             video_info->stat_text_len, osd_params, NULL);
@@ -3034,7 +3040,22 @@ static video_poke_interface_t sdl3_video_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   NULL, /* read_viewport_begin */
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void sdl3_gfx_poke_interface(void *data, const video_poke_interface_t **iface)

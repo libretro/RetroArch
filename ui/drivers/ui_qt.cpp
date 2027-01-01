@@ -533,9 +533,6 @@ static const QString qt_theme_dark_stylesheet = QString(R"(
    QWidget#updaterHomeWidget {
       background-color:rgb(25,25,25);
    }
-   QWidget#quickMenuPage {
-      background-color:transparent;
-   }
    QWidget#refreshRateControl {
    background-color: transparent;
    }
@@ -3637,6 +3634,7 @@ PlaylistEntryDialog* MainWindow::playlistEntryDialog()
 }
 
 ViewOptionsDialog* MainWindow::viewOptionsDialog() {return m_viewOptionsDialog;}
+ControlsDialog* MainWindow::controlsDialog() {return m_controlsDialog;}
 ShortcutsDialog* MainWindow::shortcutsDialog() {return m_shortcutsDialog;}
 
 void MainWindow::setCoreActions()
@@ -6364,6 +6362,10 @@ void MainWindow::onShowInfoMessage(QString msg)
 
 static void* ui_window_qt_init(void)
 {
+#ifdef HAVE_MENU
+   /* Its widgets keep pointers to the settings */
+   menu_setting_hold(true);
+#endif
    ui_window.qtWindow = new MainWindow();
 
    return &ui_window;
@@ -6907,6 +6909,9 @@ static void ui_companion_qt_deinit(void *data)
 
    /* why won't deleteLater() here call the destructor? */
    delete handle->window->qtWindow;
+#ifdef HAVE_MENU
+   menu_setting_hold(false);
+#endif
 
    if (qt_companion_core == handle->core)
       qt_companion_core = NULL;
@@ -7541,7 +7546,17 @@ static void ui_companion_qt_iterate(void *data)
    if (handle)
       companion_core_iterate(handle->core, 2000);
 #ifdef HAVE_MENU
+   /* Another menu driver: its settings are others */
+   if (handle && menu_setting_held_replaced())
+   {
+      MainWindow *mainwindow = handle->window->qtWindow;
+      mainwindow->viewOptionsDialog()->reloadCategories();
+      mainwindow->controlsDialog()->reload();
+      menu_setting_hold(true);
+   }
    BindButton::captureIterate();
+   DisplayPageGroup::iterate();
+   LiveRows::iterate();
 #endif
    ControlsDialog::detectIterate();
 }

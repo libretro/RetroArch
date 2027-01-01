@@ -139,6 +139,7 @@ void android_app_set_window_settings(bool notch_write_over,
 #include "../ui/ui_companion_driver.h"
 #include "../performance_counters.h"
 #include "../setting_list.h"
+#include "../settings/player_analog.h"
 #include "../os/lakka/lakka.h"
 #ifdef HAVE_LAKKA_SWITCH
 #include "../os/lakka/lakka-switch.h"
@@ -346,6 +347,7 @@ void win32_menubar_rebuild(void);
  * repeated builds reuse blocks. Keep spare capacity for builds
  * with additional drivers and platform settings. */
 static const setting_actions_t settings_actions_none = {0};
+static unsigned setting_changes;
 static setting_actions_t settings_actions_pool[512];
 static unsigned settings_actions_pool_n;
 
@@ -387,9 +389,54 @@ static unsigned setting_video_screen_inset_value[3][RETRO_VIDEO_VIEWS_MAX];
  * each action from what RetroArch uses for each screen */
 static unsigned setting_video_screen_draw_value[3][RETRO_VIDEO_VIEWS_MAX];
 
-/* The screen layout rows step these, read before each action from what
- * RetroArch uses */
+/* The app thread steps the candidate; draw readers take only the scalar
+ * published for their row. */
 static video_layout_values_t setting_video_layout_value;
+static retro_atomic_int_t setting_video_layout_shown[VIDEO_LAYOUT_PREF_COUNT];
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The same for a display's page, which follows the display's key: another
+ * display can take its number over */
+static struct
+{
+   video_layout_values_t values;
+   retro_atomic_int_t shown[VIDEO_LAYOUT_PREF_COUNT];
+   retro_atomic_int_t unseen; /* an enum video_layout_unseen */
+   unsigned listed;  /* setting_video_layout_page_state() of its list */
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   bool own;         /* the display has a layout of its own */
+} setting_video_layout_page;
+
+/* The default Layout's description, kept together for the draw thread */
+typedef struct
+{
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   bool idle;
+} setting_video_layout_description_t;
+
+/* Game Screens' display rows as listed: only shown is read during draw */
+static struct
+{
+   /* 0 Default, else layout + 1 */
+   retro_atomic_int_t shown[VIDEO_LAYOUT_DISPLAYS_MAX];
+   unsigned count;
+   unsigned gen;     /* the layouts_gen they were last taken at */
+   unsigned seen;    /* and the video_driver_layouts_shown() */
+   setting_video_layout_description_t instead;
+   char key[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char suffix[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
+   bool stale;       /* not what it would list now */
+} setting_video_layout_rows;
+
+/* Main-thread comparison copy, and the snapshot drawn on any thread */
+static setting_video_layout_description_t setting_video_layout_instead;
+static struct
+{
+   retro_atomic_int_t seq;
+   retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
+         sizeof(setting_video_layout_description_t))];
+} setting_video_layout_instead_box;
+#endif
 
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 static bool setting_video_screen_fullscreen_value[RETRO_VIDEO_VIEWS_MAX];
@@ -1890,9 +1937,15 @@ static int setting_generic_action_ok_default(
    return 0;
 }
 
+unsigned menu_setting_changes(void)
+{
+   return setting_changes;
+}
+
 void setting_generic_handle_change(rarch_setting_t *setting)
 {
    settings_t *settings  = config_get_ptr();
+   setting_changes++;
    settings->flags      |= SETTINGS_FLG_MODIFIED;
 
    if (setting->actions->change)
@@ -3398,16 +3451,15 @@ static int setting_action_ok_bind_all_save_autoconfig(
 }
 #endif
 
-static int setting_action_ok_bind_defaults(
-      rarch_setting_t *setting, size_t idx, bool wraparound)
+void menu_setting_reset_port(unsigned port)
 {
    unsigned i;
    struct menu_state    *menu_st         = menu_state_get_ptr();
    struct menu_bind_state *binds         = &menu_st->input_binds;
    struct retro_keybind *target          = NULL;
 
-   if (!setting)
-      return -1;
+   if (port >= MAX_USERS)
+      return;
 
    binds->begin       = MENU_SETTINGS_BIND_BEGIN;
    binds->last        = MENU_SETTINGS_BIND_LAST;
@@ -3415,17 +3467,21 @@ static int setting_action_ok_bind_defaults(
    for ( i  = MENU_SETTINGS_BIND_BEGIN;
          i <= MENU_SETTINGS_BIND_LAST; i++)
    {
-      target = input_config_bind_edit(setting->index_offset,
+      target = input_config_bind_edit(port,
             i - MENU_SETTINGS_BIND_BEGIN);
       RETRO_KEYBIND_SET_KEY(target, RETRO_KEYBIND_DEF_KEY(
-               input_config_bind_def(setting->index_offset,
+               input_config_bind_def(port,
                   i - MENU_SETTINGS_BIND_BEGIN)));
       target->joykey  = NO_BTN;
       target->joyaxis = AXIS_NONE;
       RETRO_KEYBIND_SET_MBUTTON(target, NO_BTN);
    }
+}
 
-   return 0;
+static int setting_action_ok_bind_defaults(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting ? menu_confirm_port_reset(setting->index_offset) : -1;
 }
 
 static int setting_action_ok_video_refresh_rate_auto(
@@ -4263,37 +4319,41 @@ static size_t setting_get_string_representation_video_split_screens(
    return 0;
 }
 
+static size_t setting_video_layout_name(unsigned layout, char *s, size_t len)
+{
+   enum msg_hash_enums msg;
+   switch (layout)
+   {
+      case VIDEO_SCREEN_LAYOUT_VERTICAL:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL;
+         break;
+      case VIDEO_SCREEN_LAYOUT_HORIZONTAL:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+         break;
+      case VIDEO_SCREEN_LAYOUT_AUTO:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO;
+         break;
+      case VIDEO_SCREEN_LAYOUT_LARGE_SMALL:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
+         break;
+      case VIDEO_SCREEN_LAYOUT_HYBRID:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID;
+         break;
+      case VIDEO_SCREEN_LAYOUT_SINGLE:
+         msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE;
+         break;
+      default:
+         return 0;
+   }
+   return setting_copy_message(msg, s, len);
+}
+
 static size_t setting_get_string_representation_video_screen_layout(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-   {
-      enum msg_hash_enums msg;
-      switch (*setting->value.target.unsigned_integer)
-      {
-         case VIDEO_SCREEN_LAYOUT_VERTICAL:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL;
-            break;
-         case VIDEO_SCREEN_LAYOUT_HORIZONTAL:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL;
-            break;
-         case VIDEO_SCREEN_LAYOUT_AUTO:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO;
-            break;
-         case VIDEO_SCREEN_LAYOUT_LARGE_SMALL:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL;
-            break;
-         case VIDEO_SCREEN_LAYOUT_HYBRID:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID;
-            break;
-         case VIDEO_SCREEN_LAYOUT_SINGLE:
-            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE;
-            break;
-         default:
-            return 0;
-      }
-      return setting_copy_message( msg, s, len);
-   }
+      return setting_video_layout_name(
+            *setting->value.target.unsigned_integer, s, len);
    return 0;
 }
 
@@ -5580,21 +5640,26 @@ static void *setting_video_layout_member(enum msg_hash_enums id,
    switch (id)
    {
       case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT:
          *pref = VIDEO_LAYOUT_PREF_LAYOUT;
          return &values->layout;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP:
          *pref = VIDEO_LAYOUT_PREF_SWAP;
          return &values->swap;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO:
          *pref = VIDEO_LAYOUT_PREF_RATIO;
          return &values->ratio;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION:
          *pref = VIDEO_LAYOUT_PREF_SMALL_POSITION;
          return &values->small_position;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE:
          *pref = VIDEO_LAYOUT_PREF_SMALL_SIZE;
          return &values->small_size;
       case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP:
          *pref = VIDEO_LAYOUT_PREF_GAP;
          return &values->gap;
       default:
@@ -5603,14 +5668,177 @@ static void *setting_video_layout_member(enum msg_hash_enums id,
    return NULL;
 }
 
+/* The values row @id steps, and the display they are @display's: NULL the
+ * default, "" none, on a page without a display */
+static video_layout_values_t *setting_video_layout_copy(
+      enum msg_hash_enums id, const char **display)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   if (     id >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT
+         && id <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP)
+   {
+      *display = setting_video_layout_page.key;
+      return &setting_video_layout_page.values;
+   }
+#endif
+   *display = NULL;
+   return &setting_video_layout_value;
+}
+
+static retro_atomic_int_t *setting_video_layout_shown_at(
+      const video_layout_values_t *copy, unsigned pref)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   if (copy == &setting_video_layout_page.values)
+      return &setting_video_layout_page.shown[pref];
+#else
+   (void)copy;
+#endif
+   return &setting_video_layout_shown[pref];
+}
+
+typedef char setting_video_layout_ratio_word_size[
+      sizeof(float) == sizeof(int) ? 1 : -1];
+
+static bool setting_video_layout_take_pref(video_layout_values_t *copy,
+      const video_layout_values_t *values, unsigned pref)
+{
+   int word;
+   retro_atomic_int_t *shown = setting_video_layout_shown_at(copy, pref);
+   switch (pref)
+   {
+      case VIDEO_LAYOUT_PREF_LAYOUT:
+         word = (int)values->layout;
+         break;
+      case VIDEO_LAYOUT_PREF_SWAP:
+         word = values->swap;
+         break;
+      case VIDEO_LAYOUT_PREF_RATIO:
+         memcpy(&word, &values->ratio, sizeof(word));
+         break;
+      case VIDEO_LAYOUT_PREF_GAP:
+         word = (int)values->gap;
+         break;
+      case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+         word = (int)values->small_position;
+         break;
+      default:
+         word = (int)values->small_size;
+         break;
+   }
+   /* A candidate may already equal the committed value, but draws
+    * have only seen the previous publication. */
+   if (word != retro_atomic_load_relaxed_int(shown))
+      retro_atomic_store_relaxed_int(shown, word);
+   return video_layout_prefs_take(copy, values, pref);
+}
+
+/* @copy takes what RetroArch uses on @display; true when one moved. @own:
+ * whether that is the display's own. */
+static bool setting_video_layout_take(const char *display,
+      video_layout_values_t *copy, bool *own)
+{
+   video_layout_values_t values;
+   unsigned p;
+   bool moved = false;
+   *own       = video_driver_screen_layout_get(display, &values);
+   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      if (setting_video_layout_take_pref(copy, &values, p))
+         moved = true;
+   return moved;
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* What a display's page lists its rows by, 0 with nothing to list */
+static unsigned setting_video_layout_page_state(void)
+{
+   if (     !setting_video_layout_page.key[0]
+         || !video_screen_prefs_layouts_used(
+               &video_state_get_ptr()->screen_prefs))
+      return 0;
+   return (setting_video_layout_page.values.layout + 1)
+      | (setting_video_layout_page.own ? 0x100 : 0)
+      | ((unsigned)retro_atomic_load_relaxed_int(
+               &setting_video_layout_page.unseen) << 9);
+}
+
+static bool setting_video_layout_page_take(void)
+{
+   bool was   = setting_video_layout_page.own;
+   int before = retro_atomic_load_relaxed_int(
+         &setting_video_layout_page.unseen);
+   int unseen = (int)video_driver_screen_layout_unseen(
+         setting_video_layout_page.key);
+   if (before != unseen)
+      retro_atomic_store_relaxed_int(&setting_video_layout_page.unseen, unseen);
+   return setting_video_layout_take(setting_video_layout_page.key,
+         &setting_video_layout_page.values, &setting_video_layout_page.own)
+      || was != setting_video_layout_page.own
+      || before != unseen;
+}
+#endif
+
+static void setting_video_layout_relist(void);
+
 static void setting_video_layout_read(rarch_setting_t *setting)
 {
    video_layout_values_t values;
+   const char *display;
    unsigned pref;
+   video_layout_values_t *copy = setting_video_layout_copy(
+         (enum msg_hash_enums)setting->enum_idx, &display);
    if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
-   video_driver_screen_layout_get(&values);
-   video_layout_prefs_take(&setting_video_layout_value, &values, pref);
+   video_driver_screen_layout_get(display, &values);
+   setting_video_layout_take_pref(copy, &values, pref);
+}
+
+bool menu_setting_video_layout_draw_value(const rarch_setting_t *setting,
+      rarch_setting_t *draw, video_layout_values_t *values)
+{
+   const char *display;
+   unsigned pref;
+   void *member;
+   int word;
+   if (!setting->actions || setting->actions->read != setting_video_layout_read)
+      return false;
+   if (!(member = setting_video_layout_member(
+               (enum msg_hash_enums)setting->enum_idx, values, &pref)))
+      return false;
+   word = retro_atomic_load_relaxed_int(setting_video_layout_shown_at(
+            setting_video_layout_copy(
+               (enum msg_hash_enums)setting->enum_idx, &display), pref));
+   *draw = *setting;
+   if (setting->type == ST_FLOAT)
+   {
+      memcpy(member, &word, sizeof(word));
+      draw->value.target.fraction = (float*)member;
+   }
+   else if (setting->type == ST_BOOL)
+   {
+      *(bool*)member             = word != 0;
+      draw->value.target.boolean = (bool*)member;
+   }
+   else
+   {
+      *(unsigned*)member                 = (unsigned)word;
+      draw->value.target.unsigned_integer = (unsigned*)member;
+   }
+   return true;
+}
+
+/* After an edit of @display's: another layout, or the first of its own,
+ * has other rows on its page */
+static void setting_video_layout_edited(const char *display)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   if (!display)
+      return;
+   setting_video_layout_page_take();
+   setting_video_layout_relist();
+#else
+   (void)display;
+#endif
 }
 
 /* Writes only a new value: the menu calls this again after every action,
@@ -5618,26 +5846,39 @@ static void setting_video_layout_read(rarch_setting_t *setting)
 static void setting_video_layout_change(rarch_setting_t *setting)
 {
    video_layout_values_t values;
+   const char *display;
    unsigned pref;
+   video_layout_values_t *copy = setting_video_layout_copy(
+         (enum msg_hash_enums)setting->enum_idx, &display);
    if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
-   video_driver_screen_layout_get(&values);
-   if (     video_layout_prefs_take(&values, &setting_video_layout_value, pref)
+   video_driver_screen_layout_get(display, &values);
+   if (     (!display || *display)
+         && video_layout_prefs_take(&values, copy, pref)
          && video_layout_pref_valid(&values, pref))
-      video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), &values);
+      video_driver_screen_layout_set(display, VIDEO_LAYOUT_PREF_BIT(pref),
+            &values);
    setting_video_layout_read(setting);
+   setting_video_layout_edited(display);
 }
 
-/* Start: this core's entry goes, or the global value is reset */
+/* Start: this core's entry goes, a game's takes the global value, or the
+ * global one is reset; a display's own takes the default's value */
 static int setting_video_layout_start(rarch_setting_t *setting)
 {
+   const char *display;
    unsigned pref;
    if (     !setting
-         || !setting_video_layout_member((enum msg_hash_enums)setting->enum_idx,
-            &setting_video_layout_value, &pref))
+         || !setting_video_layout_member(
+            (enum msg_hash_enums)setting->enum_idx,
+            setting_video_layout_copy(
+               (enum msg_hash_enums)setting->enum_idx, &display), &pref))
       return -1;
-   video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), NULL);
+   if (!display || *display)
+      video_driver_screen_layout_set(display, VIDEO_LAYOUT_PREF_BIT(pref),
+            NULL);
    setting_video_layout_read(setting);
+   setting_video_layout_edited(display);
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                                |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
@@ -5648,9 +5889,12 @@ static int setting_video_layout_start(rarch_setting_t *setting)
 static void setting_video_layout_bind(rarch_setting_t *setting)
 {
    setting_actions_t actions;
+   const char *display;
    unsigned pref;
-   void *member = setting_video_layout_member((enum msg_hash_enums)setting->enum_idx,
-         &setting_video_layout_value, &pref);
+   void *member = setting_video_layout_member(
+         (enum msg_hash_enums)setting->enum_idx,
+         setting_video_layout_copy(
+            (enum msg_hash_enums)setting->enum_idx, &display), &pref);
    if (!member)
       return;
    if (setting->type == ST_BOOL)
@@ -5666,35 +5910,252 @@ static void setting_video_layout_bind(rarch_setting_t *setting)
    setting->actions = settings_actions_intern(&actions);
 }
 
-/* The rows take what RetroArch uses; true when one moved */
-static bool setting_video_layout_take(void)
+#ifdef HAVE_VIDEO_WINDOWS
+unsigned menu_setting_video_layout_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
 {
    video_layout_values_t values;
-   unsigned p;
+   unsigned i;
+   if (!video_screen_prefs_layouts_used(&video_state_get_ptr()->screen_prefs))
+      return 0;
+   for (i = 0; i < count && i < VIDEO_LAYOUT_DISPLAYS_MAX; i++)
+      video_windows_display_key(displays, i, keys[i], sizeof(keys[i]));
+   if (!i)
+      strlcpy(keys[i++], video_driver_main_display_key(), sizeof(keys[0]));
+   if (i < 2 && !video_driver_screen_layout_get(keys[0], &values))
+      return 0;
+   return i;
+}
+
+/* Whether what Screen Layout says moved */
+static bool setting_video_layout_instead_take(void)
+{
+   setting_video_layout_description_t description;
+   memset(&description, 0, sizeof(description));
+   strlcpy(description.key, video_driver_screen_layout_instead(),
+         sizeof(description.key));
+   description.idle = !*description.key && video_driver_screen_layouts_idle();
+   if (     description.idle == setting_video_layout_instead.idle
+         && string_is_equal(description.key, setting_video_layout_instead.key))
+      return false;
+   setting_video_layout_instead = description;
+   retro_seqlatch_publish(&setting_video_layout_instead_box.seq,
+         setting_video_layout_instead_box.words, &description,
+         sizeof(description));
+   return true;
+}
+
+/* The listed rows take the layouts their displays have; true when one
+ * moved */
+static bool setting_video_layout_rows_take(void)
+{
+   unsigned i;
    bool moved = false;
-   video_driver_screen_layout_get(&values);
-   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-      if (video_layout_prefs_take(&setting_video_layout_value, &values, p))
-         moved = true;
+   for (i = 0; i < setting_video_layout_rows.count; i++)
+   {
+      video_layout_values_t values;
+      int shown = video_driver_screen_layout_get(
+            setting_video_layout_rows.key[i], &values)
+            ? (int)values.layout + 1 : 0;
+      if (shown == retro_atomic_load_relaxed_int(
+               &setting_video_layout_rows.shown[i]))
+         continue;
+      retro_atomic_store_relaxed_int(&setting_video_layout_rows.shown[i], shown);
+      moved = true;
+   }
    return moved;
 }
 
+/* The same for the page, and whether other displays have a row now */
+static bool setting_video_layout_displays_take(void)
+{
+   char keys[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned i, count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   bool moved = setting_video_layout_rows_take();
+   if (setting_video_layout_page_take())
+      moved = true;
+   if (setting_video_layout_instead_take())
+      moved = true;
+   i = menu_setting_video_layout_displays(displays, count, keys);
+   setting_video_layout_rows.stale = i != setting_video_layout_rows.count
+      || setting_video_layout_instead.idle != setting_video_layout_rows.instead.idle
+      || !string_is_equal(setting_video_layout_instead.key,
+            setting_video_layout_rows.instead.key);
+   while (!setting_video_layout_rows.stale && i--)
+   {
+      char suffix[sizeof(setting_video_layout_rows.suffix[0])];
+      suffix[0] = '\0';
+      menu_setting_video_display_suffix(displays, count, keys[i],
+            suffix, sizeof(suffix));
+      setting_video_layout_rows.stale =
+            !string_is_equal(keys[i], setting_video_layout_rows.key[i])
+         || !string_is_equal(suffix, setting_video_layout_rows.suffix[i]);
+   }
+   return moved;
+}
+
+unsigned menu_setting_video_layout_displays_list(void)
+{
+   unsigned i, count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   setting_video_layout_rows.count = menu_setting_video_layout_displays(displays, count,
+         setting_video_layout_rows.key);
+   for (i = 0; i < setting_video_layout_rows.count; i++)
+   {
+      char *suffix = setting_video_layout_rows.suffix[i];
+      *suffix      = '\0';
+      menu_setting_video_display_suffix(displays, count,
+            setting_video_layout_rows.key[i], suffix,
+            sizeof(setting_video_layout_rows.suffix[i]));
+   }
+   /* Else the next pass finds an old one moved, and lists again */
+   setting_video_layout_instead_take();
+   setting_video_layout_rows.instead = setting_video_layout_instead;
+   setting_video_layout_rows.stale = false;
+   setting_video_layout_rows_take();
+   return setting_video_layout_rows.count;
+}
+
+const char *menu_setting_video_layout_display_listed(unsigned row,
+      char *name, size_t len)
+{
+   const char *key = setting_video_layout_rows.key[row];
+   size_t key_len  = strlcpy(name, key, len);
+   if (key_len < len)
+      strlcpy(name + key_len, setting_video_layout_rows.suffix[row],
+            len - key_len);
+   return key;
+}
+
+size_t menu_setting_video_layout_display_repr(size_t row, char *s, size_t len)
+{
+   int shown = row < VIDEO_LAYOUT_DISPLAYS_MAX
+      ? retro_atomic_load_relaxed_int(&setting_video_layout_rows.shown[row]) : 0;
+   if (!shown)
+      return setting_copy_message(
+            MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT, s, len);
+   return setting_video_layout_name((unsigned)(shown - 1), s, len);
+}
+
+size_t menu_setting_video_layout_unseen(bool page, char *s, size_t len)
+{
+   setting_video_layout_description_t description;
+   if (page)
+   {
+      switch (retro_atomic_load_relaxed_int(&setting_video_layout_page.unseen))
+      {
+         case VIDEO_LAYOUT_UNSEEN_SCREENS:
+            return setting_copy_message(
+                  MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_SCREENS,
+                  s, len);
+         case VIDEO_LAYOUT_UNSEEN_DEFAULT:
+            return setting_copy_message(
+                  MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_DEFAULT,
+                  s, len);
+         default:
+            break;
+      }
+      return 0;
+   }
+   retro_seqlatch_read(&setting_video_layout_instead_box.seq,
+         setting_video_layout_instead_box.words, &description,
+         sizeof(description));
+   if (!*description.key)
+      return description.idle ? setting_copy_message(
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT_SCREENS, s, len) : 0;
+   return snprintf(s, len, msg_hash_to_str(
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT_OWN), description.key);
+}
+
+bool menu_setting_video_layout_display_open(const char *key)
+{
+   char keys[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned i, count;
+   const video_window_display_t *displays = key
+      ? video_driver_borrow_window_displays(&count) : NULL;
+   unsigned listed = key
+      ? menu_setting_video_layout_displays(displays, count, keys) : 0;
+   for (i = 0; i < listed; i++)
+      if (string_is_equal(keys[i], key))
+         break;
+   strlcpy(setting_video_layout_page.key, i < listed ? keys[i] : "",
+         sizeof(setting_video_layout_page.key));
+   return i < listed;
+}
+
+const char *menu_setting_video_layout_display_key(void)
+{
+   return setting_video_layout_page.key;
+}
+
+bool menu_setting_video_layout_display_list(void)
+{
+   setting_video_layout_page_take();
+   setting_video_layout_page.listed = setting_video_layout_page_state();
+   return setting_video_layout_page.listed != 0;
+}
+
+static int setting_action_video_layout_display_clear(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   video_driver_screen_layout_clear(setting_video_layout_page.key);
+   setting_video_layout_edited(setting_video_layout_page.key);
+   return 0;
+}
+#endif
+
 /* Game Screens lists its layout's rows: a layout written elsewhere has it
- * built again, in place, while the menu shows it. A list already to be
- * built is left alone: after a dropdown pick it is not the one shown. */
+ * built again, in place, while the menu shows it. So has a display's page,
+ * a display that comes or goes, and a game's own layouts. A list already to
+ * be built is left alone: after a dropdown pick it is not the one shown. */
 static void setting_video_layout_relist(void)
 {
    const char *label          = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
-   if (     setting_video_layout_value.layout == menu_st->screen_layout_listed
+   bool game                  =
+         setting_video_layout_value.layout != menu_st->screen_layout_listed
+      || video_driver_game_layouts()       != menu_st->game_layouts_listed;
+   bool page                  = false;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (setting_video_layout_rows.stale)
+      game = true;
+   page = setting_video_layout_page_state()
+      != setting_video_layout_page.listed;
+#endif
+   if (     (!game && !page)
          || !(menu_st->flags & MENU_ST_FLAG_ALIVE)
          || (menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH))
       return;
    menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
-   if (string_is_equal(label,
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Under another page it is built again on the way back */
+   setting_video_layout_rows.stale = false;
+#endif
+   if (     (game && string_is_equal(label,
             MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR))
+         || (page && string_is_equal(label,
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST_STR)))
       menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                       | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
+bool menu_setting_video_game_layouts(bool save)
+{
+   bool done        = save
+      ? video_driver_game_layouts_save() : video_driver_game_layouts_remove();
+   const char *_msg = msg_hash_to_str(save
+      ? (done ? MSG_GAME_LAYOUTS_SAVED   : MSG_GAME_LAYOUTS_SAVE_FAILED)
+      : (done ? MSG_GAME_LAYOUTS_REMOVED : MSG_GAME_LAYOUTS_REMOVE_FAILED));
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, done
+         ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
+   /* Refresh the published row values before the next frame */
+   menu_setting_video_screens_shown();
+   return done;
 }
 
 static bool setting_video_screen_xr_take(unsigned moved);
@@ -5703,8 +6164,12 @@ void menu_setting_video_screens_shown(void)
 {
    unsigned s;
    unsigned moved = 0;
+   bool own, layouts;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned count;
+   unsigned gen   = video_state_get_ptr()->screen_prefs.layouts_gen;
+   unsigned seen  = video_driver_layouts_shown();
+   bool relisted  = false;
    video_driver_borrow_window_displays(&count);
    /* A new list can give a display another model or size */
    if (     video_driver_window_displays_taken()
@@ -5721,6 +6186,7 @@ void menu_setting_video_screens_shown(void)
          setting_video_screen_display_put(s, row.value);
       }
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
+      relisted               = true;
    }
 #endif
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
@@ -5749,7 +6215,21 @@ void menu_setting_video_screens_shown(void)
    }
    if (setting_video_screen_xr_take(moved) || moved)
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
-   if (setting_video_layout_take())
+   layouts = setting_video_layout_take(NULL, &setting_video_layout_value,
+         &own);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* A display's is found by its name: only when one can have moved */
+   if (     layouts || relisted
+         || gen  != setting_video_layout_rows.gen
+         || seen != setting_video_layout_rows.seen)
+   {
+      setting_video_layout_rows.gen  = gen;
+      setting_video_layout_rows.seen = seen;
+      if (setting_video_layout_displays_take())
+         layouts = true;
+   }
+#endif
+   if (layouts)
       disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
    setting_video_layout_relist();
 }
@@ -5780,6 +6260,22 @@ bool menu_setting_video_hdr_display_open(const char *key)
 const char *menu_setting_video_hdr_display_key(void)
 {
    return setting_video_hdr_display_key;
+}
+
+unsigned menu_setting_video_hdr_displays(
+      const video_window_display_t *displays, unsigned count,
+      char (*keys)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
+{
+   unsigned i;
+   if (!video_driver_hdr_menu_offered())
+      return 0;
+   for (i = 0; i < count && i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      video_windows_display_key(displays, i, keys[i], sizeof(keys[i]));
+   if (     i == 1
+         && video_driver_hdr_display_slot(config_get_ptr(), keys[0],
+            NULL, 0, false) < 0)
+      return 0;
+   return i;
 }
 
 static void setting_video_hdr_display_read(rarch_setting_t *setting)
@@ -5814,8 +6310,11 @@ static void setting_video_hdr_display_change(rarch_setting_t *setting)
       was = (row == 1)
          ? settings->floats.video_hdr_display_paper_white_nits[slot]
          : settings->floats.video_hdr_display_menu_nits[slot];
-   /* From Default: the value it followed, to tens */
-   if (row && value && was == 0.0f)
+   /* A step from Default: the value it followed, to tens. The companion
+    * can also enter one. */
+   if (     row && was == 0.0f
+         && (  value == (unsigned)setting->data.number.step
+            || value == (unsigned)setting->aux.range.max))
    {
       video_hdr_values_t followed;
       unsigned tens;
@@ -8547,6 +9046,14 @@ static size_t setting_get_string_representation_uint_playlist_sublabel_last_play
    return _len;
 }
 
+static size_t setting_get_string_representation_uint_playlist_entry_action(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   return setting ? setting_copy_message(*setting->value.target.unsigned_integer
+         ? MENU_ENUM_LABEL_VALUE_PLAYLIST_SHOW_OPTIONS
+         : MENU_ENUM_LABEL_VALUE_PLAYLIST_RUN_CONTENT, s, len) : 0;
+}
+
 static size_t setting_get_string_representation_uint_playlist_inline_core_display_type(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -8820,6 +9327,19 @@ static size_t setting_get_string_representation_uint_cloud_sync_sync_mode(
 #endif
 
 #if defined(HAVE_OVERLAY)
+static size_t setting_get_string_representation_uint_osk_theme(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   static const enum msg_hash_enums themes[] = {
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+      MENU_ENUM_LABEL_VALUE_OSK_THEME_TRANSLUCENT
+   };
+   unsigned value = setting ? *setting->value.target.unsigned_integer : 0;
+   return setting_copy_message(themes[value < ARRAY_SIZE(themes) ? value : 0], s, len);
+}
+
 static size_t setting_get_string_representation_uint_input_overlay_show_inputs(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -10346,6 +10866,9 @@ static size_t setting_get_string_representation_uint_video_temporal_upscaler(
          case VIDEO_TEMPORAL_UPSCALER_XESS:
             return setting_copy_message(
                   MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_XESS, s, len);
+         case VIDEO_TEMPORAL_UPSCALER_METALFX:
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_METALFX, s, len);
          default:
             break;
       }
@@ -11585,7 +12108,9 @@ int menu_action_handle_setting(rarch_setting_t *setting,
                & (SD_FLAG_CMD_APPLY_AUTO
                |  SD_FLAG_CMD_TRIGGER_EVENT_TRIGGERED);
 
-            setting->flags               &= ~cmd_flags;
+            /* A command-free row can share its descriptor with a draw. */
+            if (cmd_flags)
+               setting->flags &= ~cmd_flags;
             setting_cmd_held_for          = setting;
             switch (action)
             {
@@ -11620,7 +12145,8 @@ int menu_action_handle_setting(rarch_setting_t *setting,
                      ret = setting->actions->start(setting);
                   break;
             }
-            setting->flags               |= cmd_flags;
+            if (cmd_flags)
+               setting->flags |= cmd_flags;
             setting_cmd_held_for          = NULL;
 
             if (ret == 0)
@@ -11674,6 +12200,10 @@ static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 static rarch_setting_t *settings_lazy_last;
 static rarch_setting_t *settings_lazy_recent[256];
+/* The lists menu_setting_hold() keeps after their token */
+static rarch_setting_t **settings_held;
+static size_t settings_held_count;
+static bool settings_hold;
 
 static uint32_t settings_lazy_hash_tail(uint32_t h, const char *s)
 {
@@ -11710,6 +12240,39 @@ static VIDEO_NOINLINE uint32_t settings_lazy_collision_hash(const char *s)
    return settings_lazy_fingerprint(settings_lazy_hash(s));
 }
 
+static bool settings_lazy_keep(rarch_setting_t *list)
+{
+   if (!(settings_held_count & 31))
+   {
+      rarch_setting_t **held = (rarch_setting_t**)realloc(settings_held,
+            (settings_held_count + 32) * sizeof(*held));
+      if (!held)
+         return false;
+      settings_held = held;
+   }
+   settings_held[settings_held_count++] = list;
+   return true;
+}
+
+void menu_setting_hold(bool hold)
+{
+   size_t i;
+   for (i = 0; i < settings_held_count; i++)
+   {
+      menu_setting_free(settings_held[i]);
+      free(settings_held[i]);
+   }
+   free(settings_held);
+   settings_held       = NULL;
+   settings_held_count = 0;
+   settings_hold       = hold;
+}
+
+bool menu_setting_held_replaced(void)
+{
+   return settings_held_count && settings_lazy_token;
+}
+
 static void settings_lazy_free(void)
 {
    unsigned k;
@@ -11719,8 +12282,11 @@ static void settings_lazy_free(void)
    {
       if (settings_lazy_lists[k])
       {
-         menu_setting_free(settings_lazy_lists[k]);
-         free(settings_lazy_lists[k]);
+         if (!settings_hold || !settings_lazy_keep(settings_lazy_lists[k]))
+         {
+            menu_setting_free(settings_lazy_lists[k]);
+            free(settings_lazy_lists[k]);
+         }
          settings_lazy_lists[k] = NULL;
       }
    }
@@ -13320,6 +13886,9 @@ static void general_write_handler(rarch_setting_t *setting)
          break;
       }
       case MENU_ENUM_LABEL_USER_LANGUAGE:
+         /* Written already, but not set: it is the user's choice now, also
+          * where it is the English that stood in for another */
+         msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, *setting->value.target.unsigned_integer);
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) && defined(HAVE_MENU)
          /* The native Win32 menubar bakes translated strings at
           * menu-creation time (popup headers in particular have no
@@ -14610,6 +15179,13 @@ static void audio_driver_write_handler(rarch_setting_t *setting)
                     | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 }
 
+static void input_touchpad_write_handler(rarch_setting_t *setting)
+{
+   general_write_handler(setting);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
+                               | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static int setting_record_driver_action_left(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
@@ -15243,8 +15819,8 @@ struct screen_index_run
 struct setting_index
 {
    struct setting_index_run runs[16];
-   /* HDR displays, screen controls and desktop windows. */
-   struct screen_index_run numbered[3];
+   /* HDR and layout displays, screen controls and desktop windows. */
+   struct screen_index_run numbered[4];
    unsigned count;
    unsigned total;
    unsigned numbered_count;
@@ -15667,6 +16243,65 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
 
+      {
+         static const struct
+         {
+            const char *key;
+            enum msg_hash_enums base, description;
+            size_t offset;
+            float initial, low, high, step;
+            uint16_t format;
+         } analog[] = {
+#define PLAYER_ROW(field, tag, label, def, fmt, low, high, step) \
+            { "input_player%u_" #field, MENU_ENUM_LABEL_INPUT_PLAYER_##tag, \
+              MENU_ENUM_LABEL_VALUE_INPUT_##label, offsetof(settings_t, floats.input_player_##field), \
+              def, low, high, step, fmt },
+            PLAYER_ANALOG_FLOATS(PLAYER_ROW)
+#undef PLAYER_ROW
+         };
+         unsigned n;
+         for (n = 0; n < ARRAY_SIZE(analog); n++)
+         {
+            struct setting_labels labels;
+            rarch_setting_t *row;
+            float *target = (float*)((char*)settings + analog[n].offset);
+            if (!SETTINGS_LIST_APPEND(list, list_info))
+               break;
+            labels = player_setting_label(&player, analog[n].key,
+                  msg_hash_to_str(analog[n].description));
+            row = &(*list)[list_info->index++];
+            setting_init_float(row, labels.name, labels.description,
+                  &target[user], analog[n].initial, analog[n].format,
+                  general_write_handler, general_read_handler, true);
+            row->index_offset = user;
+            row->ui_type = ST_UI_TYPE_FLOAT_SPINBOX;
+            SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+            setting_ok_repr_actions(row, setting_action_ok_uint, menu_setting_float_repr);
+            menu_settings_list_current_add_range(list, list_info,
+                  analog[n].low, analog[n].high, analog[n].step, true, true);
+            MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+                  (enum msg_hash_enums)(analog[n].base + user));
+            MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, analog[n].description);
+         }
+      }
+
+      if (SETTINGS_LIST_APPEND(list, list_info))
+      {
+         struct setting_labels labels = player_setting_label(&player,
+               "input_player%u_trigger_full_range",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TRIGGER_FULL_RANGE));
+         rarch_setting_t *row = &(*list)[list_info->index++];
+         setting_init_bool(row, labels.name, labels.description,
+               &settings->bools.input_player_trigger_full_range[user], true,
+               general_write_handler, general_read_handler, true);
+         row->index_offset = user;
+         SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+               (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_TRIGGER_FULL_RANGE + user));
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info,
+               MENU_ENUM_LABEL_VALUE_INPUT_TRIGGER_FULL_RANGE);
+      }
+
       config_uint_alt(
             list, list_info,
             &settings->uints.input_aim_stick[user],
@@ -15694,7 +16329,7 @@ static bool setting_append_list_input_player_options(
             &group_info,
             &subgroup_info,
             parent_group,
-            general_write_handler,
+            input_touchpad_write_handler,
             general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],
@@ -18979,6 +19614,64 @@ static void setting_append_list_video_stereo(
       setting_video_layout_bind(&(*list)[i]);
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* The rows of a display's screen layout page, Game Screens' own but for
+ * whose layout they edit, then Game Screens' row for each display */
+static void setting_append_list_video_layout_displays(
+      settings_t *settings,
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      rarch_setting_group_info_t *group_info,
+      rarch_setting_group_info_t *subgroup_info,
+      const char *parent_group)
+{
+   static const msg_hash_id_t rows[][2] = {
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
+        MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO,
+        MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION,
+        MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE,
+        MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_GAP,
+        MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP }
+   };
+   static const struct screen_setting_desc display = {
+      MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_STR,
+      MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS
+   };
+   unsigned i, r, count;
+   for (i = 0; !list_info->instance && i < ARRAY_SIZE(stereo_desc); i++)
+      for (r = 0; r < ARRAY_SIZE(rows); r++)
+      {
+         setting_desc_t row;
+         if (stereo_desc[i].name_enum != rows[r][0])
+            continue;
+         row           = stereo_desc[i];
+         row.name_enum = rows[r][1];
+         settings_list_add_desc(list, list_info, settings, &row, 1,
+               group_info, subgroup_info, parent_group);
+         setting_video_layout_bind(&(*list)[list_info->index - 1]);
+      }
+   count = settings_screen_count(list_info, &display, 1,
+         VIDEO_LAYOUT_DISPLAYS_MAX);
+   for (i = list_info->instance ? list_info->instance - 1 : 0; i < count; i++)
+   {
+      struct screen_setting_labels *pair = list_info->screen_labels;
+      char number[16];
+      setting_number_digits(number, sizeof(number), i + 1);
+      setting_format_screen_labels(pair, display.name, display.label,
+            number, i);
+      CONFIG_ACTION_ALT(list, list_info, pair->name, pair->label,
+            group_info, subgroup_info, parent_group);
+      (*list)[list_info->index - 1].index_offset = i;
+      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+            (enum msg_hash_enums)(display.row + i));
+   }
+}
+#endif
+
 /* Each screen's Display, then its Corner, Size and Opacity, then its
  * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
@@ -19278,6 +19971,7 @@ static void setting_append_video_hdr_controls(
    menu_settings_list_current_add_range(list, list_info,
          0, VIDEO_HDR_DISPLAY_MODE_OFF, 1, true, true);
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_mode)
+   (*list)[list_info->index - 1].ui_type = ST_UI_TYPE_UINT_COMBOBOX;
 
    CONFIG_UINT(
          list, list_info,
@@ -19358,6 +20052,8 @@ static void settings_build_screen(rarch_setting_t **list,
    info->screen_labels = &labels;
 #ifdef HAVE_VIDEO_WINDOWS
    setting_append_list_video_hdr_displays(list, info, &group, &subgroup, parent);
+   setting_append_list_video_layout_displays(config_get_ptr(), list, info,
+         &group, &subgroup, parent);
 #endif
    setting_append_list_video_screen_display(list, info, &group, &subgroup, parent);
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
@@ -19708,6 +20404,10 @@ static void settings_build_video(
 
          setting_append_list_video_stereo(settings, list, list_info,
                &group_info, &subgroup_info, parent_group);
+#ifdef HAVE_VIDEO_WINDOWS
+         setting_append_list_video_layout_displays(settings, list, list_info,
+               &group_info, &subgroup_info, parent_group);
+#endif
          setting_append_list_video_screen_display(list, list_info,
                &group_info, &subgroup_info, parent_group);
 #ifdef HAVE_VIDEO_WINDOWS
@@ -20650,13 +21350,9 @@ static void settings_build_onscreen_notifications(
 }
 
 #ifdef HAVE_OVERLAY
-/* Reset to the built-in gamepad. Only mobile bundles an OSK preset. */
 static int setting_overlay_preset_action_start(rarch_setting_t *setting)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-#ifdef RARCH_MOBILE
-   settings_t *settings       = config_get_ptr();
-#endif
 
    if (!setting || !setting->value.target.string)
       return -1;
@@ -20664,10 +21360,8 @@ static int setting_overlay_preset_action_start(rarch_setting_t *setting)
    if (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
       strlcpy(setting->value.target.string, OVERLAY_V2_BUILTIN_PATH, setting->size);
 #ifdef RARCH_MOBILE
-   else if (*settings->paths.directory_overlay)
-      fill_pathname_join_special(setting->value.target.string,
-            settings->paths.directory_overlay, FILE_PATH_DEFAULT_OSK_OVERLAY,
-            setting->size);
+   else
+      strlcpy(setting->value.target.string, OVERLAY_V2_OSK_PATH, setting->size);
 #endif
    menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                   |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -23229,9 +23923,9 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
    {
       li.instance = k - settings_lazy_screen_base + 1;
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
-      li.label_bytes = 640;
+      li.label_bytes = 688;
 #else
-      li.label_bytes = 384;
+      li.label_bytes = 432;
 #endif
    }
    else if (k >= settings_lazy_player_base

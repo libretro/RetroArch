@@ -64,6 +64,12 @@
 #define VFS_FRONTEND
 
 #include <stdio.h>
+#ifdef __linux__
+#include <signal.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -1441,6 +1447,68 @@ static void test_torrentzip_not_carried(void)
    free(userdata);
 }
 
+#ifdef __linux__
+/* No file can be made beside the one a member replaces, and the new
+ * contents do not fit: what was there stays. */
+static void test_full_disk_keeps_old_file(void)
+{
+   static uint8_t data[6000], bytes[6500], was[3000];
+   const char *path = "rarch_zip_full_test.zip";
+   const char *out  = "rarch_zip_seq_out_full";
+   unsigned pass;
+   signal(SIGXFSZ, SIG_IGN);
+   memset(data, 'n', sizeof(data));
+   memset(was, 'o', sizeof(was));
+   mkdir("rarch_zip_seq_out_full.tmp", 0777);
+   for (pass = 0; pass < 3; pass++)
+   {
+      /* An old file it does not fit over, none, and one it does */
+      bool there = pass != 1;
+      bool fits  = pass == 2;
+      struct archive_extract_userdata userdata;
+      file_archive_transfer_t state;
+      struct rlimit old, now;
+      uint32_t crc     = encoding_crc32(0, data, sizeof(data));
+      size_t cd        = write_stored_lfh(bytes, "full", data, sizeof(data), crc);
+      size_t len       = cd + write_stored_cfh(bytes + cd, "full", sizeof(data), crc, 0);
+      unsigned n       = 0;
+      bool returnerr   = true;
+      void *buf        = NULL;
+      int64_t size     = 0;
+      bool ok;
+      len             += write_eocd(bytes + len, 1, (uint32_t)(len - cd), (uint32_t)cd);
+      write_file(path, bytes, len);
+      remove(out);
+      if (there)
+         write_file(out, was, sizeof(was));
+      memset(&state, 0, sizeof(state));
+      memset(&userdata, 0, sizeof(userdata));
+      state.type        = ARCHIVE_TRANSFER_INIT;
+      userdata.transfer = &state;
+      userdata.cb_data  = &n;
+      getrlimit(RLIMIT_FSIZE, &old);
+      now               = old;
+      now.rlim_cur      = fits ? old.rlim_cur : 4096;
+      setrlimit(RLIMIT_FSIZE, &now);
+      while (!file_archive_parse_file_iterate(&state, &returnerr, path,
+               NULL, seq_extract_cb, &userdata));
+      setrlimit(RLIMIT_FSIZE, &old);
+      ok = n == (unsigned)fits && filestream_exists(out) == there;
+      if (there)
+         ok = ok && filestream_read_file(out, &buf, &size)
+            && size == (int64_t)(fits ? sizeof(data) : sizeof(was))
+            && !memcmp(buf, fits ? data : was, (size_t)size);
+      free(buf);
+      printf("[%s] full disk, extraction %u\n", ok ? "SUCCESS" : "FAIL", pass);
+      if (!ok)
+         failures++;
+   }
+   remove(out);
+   remove(path);
+   rmdir("rarch_zip_seq_out_full.tmp");
+}
+#endif
+
 int main(void)
 {
    test_truncated_entry();
@@ -1459,6 +1527,9 @@ int main(void)
    test_entry_source_bounds();
    test_torrentzip_comment();
    test_torrentzip_not_carried();
+#ifdef __linux__
+   test_full_disk_keeps_old_file();
+#endif
 
    if (failures)
    {

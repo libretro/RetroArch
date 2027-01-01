@@ -14,6 +14,7 @@
 #include <streams/file_stream.h>
 
 #include "cheat_manager.h"
+#include "file_path_special.h"
 #include "runloop.h"
 #include "core.h"
 #include "msg_hash.h"
@@ -23,6 +24,8 @@
 static runloop_state_t test_runloop;
 static bool test_core_ok = true;
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
+void runloop_msg_save_failed(const char *path) { (void)path; }
+
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
@@ -71,7 +74,7 @@ static void reset(const char *name, bool make_user)
    path_mkdir(DB);
    if (make_user)
       path_mkdir(USER);
-   cheat_manager_state_free();
+   cheat_manager_session_begin();
    cheat_manager_alloc_if_empty();
 }
 
@@ -137,9 +140,7 @@ static void add_new(const char *desc)
    set_desc(desc);
 }
 
-/* realloc to 0 frees the list; the save deletes only on an
- * allocated empty one, which is what a session holds when the
- * game had no file. */
+/* realloc to 0 frees the list, and the menu makes an empty one */
 static void empty_list(void)
 {
    cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
@@ -212,6 +213,8 @@ static void test_browse_dir(void)
 {
    reset("test_browse_dir", false);
    path_remove_tree(DB);
+   /* Alone in an empty folder, they would be on a drive that is gone */
+   path_mkdir(TMP "/other");
    CHECK(!strcmp(cheat_manager_browse_dir(DB, USER, true), USER));
    CHECK(path_is_directory(USER));
    CHECK(!path_is_directory(DB));
@@ -372,6 +375,177 @@ static void test_save_as_creates_user_dir(void)
    CHECK(!path_is_valid(USER));
 }
 
+/* Every value of a cheat is the same after a save and a load */
+static void test_round_trip(bool over)
+{
+   unsigned i;
+   struct item_cheat a[2];
+   reset("test_round_trip", false);
+   cheat_manager_realloc(2, CHEAT_HANDLER_TYPE_EMU);
+   for (i = 0; i < 2; i++)
+   {
+      struct item_cheat *c         = &cheat_manager_state.cheats[i];
+      c->state                     = i == 0;
+      c->big_endian                = i == 0;
+      c->handler                   = CHEAT_HANDLER_TYPE_RETRO;
+      c->memory_search_size        = 5 - i;
+      c->cheat_type                = CHEAT_TYPE_RUN_NEXT_IF_GT;
+      c->value                     = 0xfffffff0u + i;
+      c->address                   = 0xdeadbeefu + i;
+      c->address_mask              = 0x81 + i;
+      c->rumble_type               = RUMBLE_TYPE_LT_VALUE;
+      c->rumble_value              = 1000 + i;
+      c->rumble_port               = 16 + i;
+      c->rumble_primary_strength   = 65535 - i;
+      c->rumble_primary_duration   = 123 + i;
+      c->rumble_secondary_strength = 4567 + i;
+      c->rumble_secondary_duration = 89 + i;
+      c->repeat_count              = 12 + i;
+      c->repeat_add_to_value       = 34 + i;
+      c->repeat_add_to_address     = 56 + i;
+   }
+   /* the second has neither text */
+   cheat_manager_state.cheats[0].desc = strdup("Say \"hi\" # = \\ there\\");
+   cheat_manager_state.cheats[0].code = strdup("AB+CD;\"12\"");
+   memcpy(a, cheat_manager_state.cheats, sizeof(a));
+   a[0].desc = strdup(a[0].desc);
+   a[0].code = strdup(a[0].code);
+   if (over)
+   {
+      static const char stale[] =
+         "cheats = 2\ncheat1_desc = \"stale\"\ncheat1_code = \"BAD\"\n";
+      filestream_write_file(DB "/trip.cht", stale, sizeof(stale) - 1);
+      CHECK(cheat_manager_save_as("trip", DB, ""));
+   }
+   else
+      CHECK(cheat_manager_save(DB "/trip.cht", NULL, true));
+   cheat_manager_state_free();
+   CHECK(cheat_manager_load(DB "/trip.cht", false));
+   CHECK(cheat_manager_get_size() == 2);
+   for (i = 0; i < 2 && i < cheat_manager_get_size(); i++)
+   {
+      const struct item_cheat *b = &cheat_manager_state.cheats[i];
+      CHECK(a[i].state == b->state && a[i].big_endian == b->big_endian);
+      CHECK(a[i].handler == b->handler && a[i].cheat_type == b->cheat_type
+            && a[i].memory_search_size == b->memory_search_size);
+      CHECK(a[i].value == b->value && a[i].address == b->address
+            && a[i].address_mask == b->address_mask);
+      CHECK(a[i].rumble_type == b->rumble_type
+            && a[i].rumble_value == b->rumble_value
+            && a[i].rumble_port == b->rumble_port
+            && a[i].rumble_primary_strength == b->rumble_primary_strength
+            && a[i].rumble_primary_duration == b->rumble_primary_duration
+            && a[i].rumble_secondary_strength == b->rumble_secondary_strength
+            && a[i].rumble_secondary_duration == b->rumble_secondary_duration);
+      CHECK(a[i].repeat_count == b->repeat_count
+            && a[i].repeat_add_to_value == b->repeat_add_to_value
+            && a[i].repeat_add_to_address == b->repeat_add_to_address);
+      CHECK(!strcmp(a[i].desc ? a[i].desc : "", b->desc ? b->desc : ""));
+      CHECK(!strcmp(a[i].code ? a[i].code : "", b->code ? b->code : ""));
+   }
+   free(a[0].desc);
+   free(a[0].code);
+}
+
+/* The game's file goes only when its cheats were deleted, and then also
+ * when no menu made an empty list after */
+static void test_delete_all(const char *user)
+{
+   reset("test_delete_all", true);
+   put(DB, "db");
+   cheat_manager_load_game_specific_cheats(DB, user);
+   cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!path_is_valid(D_CHT));
+
+   /* the last one removed by itself */
+   reset("test_delete_all: one", true);
+   put(DB, "db");
+   cheat_manager_load_game_specific_cheats(DB, user);
+   CHECK(cheat_manager_remove(0));
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!path_is_valid(D_CHT));
+
+   /* netplay: the file is not read, and the menu makes an empty list */
+   reset("test_delete_all: not read", true);
+   put(DB, "db");
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!strcmp(desc_of(D_CHT), "db"));
+   add_new("new");
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!strcmp(desc_of(D_CHT), "db"));
+   cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!strcmp(desc_of(D_CHT), "db"));
+
+   /* Load Cheat File (Replace) with a file that cannot be read */
+   reset("test_delete_all: failed replace", true);
+   put(DB, "db");
+   cheat_manager_load_game_specific_cheats(DB, user);
+   cheat_manager_state_free();
+   CHECK(!cheat_manager_load(TMP "/missing.cht", false));
+   cheat_manager_alloc_if_empty();
+   cheat_manager_save_game_specific_cheats(DB, user);
+   CHECK(!strcmp(desc_of(D_CHT), "db"));
+}
+
+/* An edit of one value leaves a text longer than the editor's whole */
+static void test_edit_keeps_long_text(void)
+{
+   char desc[600];
+   char *code = (char*)malloc(20001);
+   reset("test_edit_keeps_long_text", false);
+   memset(desc, 'd', sizeof(desc) - 1);
+   desc[sizeof(desc) - 1] = '\0';
+   memset(code, 'c', 20000);
+   code[20000] = '\0';
+   cheat_manager_realloc(1, CHEAT_HANDLER_TYPE_EMU);
+   cheat_manager_set_code(0, code);
+   set_desc(desc);
+   CHECK(cheat_manager_copy_idx_to_working(0));
+   cheat_manager_state.working_cheat.value = 7;
+   CHECK(cheat_manager_copy_working_to_idx(0));
+   CHECK(cheat_manager_state.cheats[0].value == 7);
+   CHECK(!strcmp(cheat_manager_state.cheats[0].desc, desc));
+   CHECK(!strcmp(cheat_manager_state.cheats[0].code, code));
+   /* and an edit of the text is one */
+   strlcpy(cheat_manager_state.working_desc, "short",
+         sizeof(cheat_manager_state.working_desc));
+   strlcpy(cheat_manager_state.working_code, "ccc", CHEAT_CODE_SCRATCH_SIZE);
+   CHECK(cheat_manager_copy_working_to_idx(0));
+   CHECK(!strcmp(cheat_manager_state.cheats[0].desc, "short"));
+   CHECK(!strcmp(cheat_manager_state.cheats[0].code, "ccc"));
+   free(code);
+}
+
+/* The folders are on a drive: with that gone, none is made where it was
+ * mounted. One that is only not there yet is made. */
+static void test_drive_away(void)
+{
+   reset("test_drive_away", false);
+   path_remove_tree(TMP);
+   add_new("mine");
+   CHECK(path_dir_is_away(TMP "/usb/cheats"));
+   cheat_manager_state.game_read = true;
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(!path_is_directory(TMP));
+   /* the mount point that it leaves */
+   CHECK(path_mkdir(TMP "/usb"));
+   CHECK(path_dir_is_away(TMP "/usb/cheats"));
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(!cheat_manager_save_as("Mine", TMP "/usb/cheats", TMP "/usb/user"));
+   cheat_manager_browse_dir(TMP "/usb/cheats", "", false);
+   CHECK(!path_is_directory(TMP "/usb/cheats")
+         && !path_is_directory(TMP "/usb/user"));
+
+   CHECK(path_mkdir(TMP "/usb/saves"));
+   CHECK(!path_dir_is_away(TMP "/usb/cheats"));
+   CHECK(!path_dir_is_away(TMP "/usb/saves"));
+   CHECK(!path_dir_is_away("smb://server/share/cheats") && !path_dir_is_away(""));
+   cheat_manager_save_game_specific_cheats(TMP "/usb/cheats", "");
+   CHECK(path_is_valid(TMP "/usb/cheats/TestCore/Game.cht"));
+}
+
 int main(void)
 {
    strlcpy(test_runloop.name.cheatfile, "Game.cht",
@@ -389,6 +563,12 @@ int main(void)
    test_load_single_parse();
    test_browse_dir();
    test_save_as_empty_deletes_in_folder();
+   test_round_trip(false);
+   test_round_trip(true);
+   test_delete_all("");
+   test_delete_all(USER);
+   test_edit_keeps_long_text();
+   test_drive_away();
    cheat_manager_state_free();
    path_remove_tree(TMP);
    printf("cheat_user_dir: %s (%d failures)\n",

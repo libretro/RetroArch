@@ -571,6 +571,8 @@ static void *sdl2_gfx_init(const video_info_t *video)
    sdl2_window_set_icon(vid->window);
 
    vid->video         = *video;
+   vid->windowed_dims = video->fullscreen ? 0 : video->dims;
+   sdl2_fullscreen_window_made(vid->window);
    vid->video.smooth  = video->smooth;
    vid->flags        |=  SDL2_FLAG_SHOULD_RESIZE;
 
@@ -616,10 +618,8 @@ static void *sdl2_gfx_init(const video_info_t *video)
    /* Set up the global OSD font (video_font_driver) using our
     * sdl2_raster_font.  Required for the "Display Statistics"
     * overlay - the central video_driver_frame path renders that
-    * via font_driver_render_msg(driver_data, stat_text, video_info->stat_text_len, params, NULL),
-    * and font_driver_render_msg falls through to video_font_driver
-    * when font_data is NULL.  Without this, video_font_driver stays
-    * NULL on SDL2 and statistics never render.
+    * via font_driver_render_msg(), which uses the OSD font
+    * backend and size. Without this, statistics never render.
     *
     * We also gain a working render_msg path for any other RA
     * subsystem that calls font_driver_render_msg with NULL font -
@@ -658,7 +658,8 @@ static void check_window(sdl2_video_t *vid)
             break;
 
          case SDL_WINDOWEVENT:
-            if (event.window.event == SDL_WINDOWEVENT_RESIZED)
+            /* RESIZED comes only for what SDL was not asked itself */
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
                vid->flags |= SDL2_FLAG_SHOULD_RESIZE;
             /* It may be on another display now */
             else if (event.window.event == SDL_WINDOWEVENT_MOVED)
@@ -1248,6 +1249,9 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
    const char *title;
    sdl2_video_t *vid  = (sdl2_video_t*)data;
 #ifdef HAVE_MENU
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+   bool post_menu = false;
+#endif
    /* Not in a screenshot, which switches it off */
    bool menu_is_alive = vid->menu.active
       && (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE);
@@ -1364,7 +1368,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       screen_vp_menu.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
       SDL_RenderSetViewport(vid->renderer, &screen_vp_menu);
 
-      menu_driver_frame(menu_is_alive, video_info);
+      post_menu = menu_driver_frame_before_texture(menu_is_alive, video_info);
 
       SDL_RenderSetViewport(vid->renderer, &saved_vp_menu);
 #else
@@ -1403,12 +1407,8 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
     * and widgets, matching gdi/d3d8/d3d9 order so widget toasts can
     * still paint over the stats block in the rare case they overlap.
     *
-    * Suppressed while the menu is alive - the menu drivers
-    * (XMB/Ozone/MaterialUI) own the screen and the overlay would
-    * just bleed under their UI.  RGUI is software-rendered into
-    * vid->menu.tex which is composited above, so it would actually
-    * cover the stats; suppressing here keeps the behaviour
-    * symmetric across menu drivers.
+    * The menu decides whether to show Statistics. Wait until its
+    * software texture has been composited before drawing the report.
     *
     * Needs the full-window viewport for the same reason widgets do
     * - OSD font math is done against VIDEO_SCALE_W(video_info->dims)/height. */
@@ -1422,7 +1422,11 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
             && !menu_is_alive
 #endif
             ;
-      if (show_stats)
+      if (show_stats
+#ifdef HAVE_MENU
+            || post_menu
+#endif
+         )
       {
          SDL_Rect screen_vp_stats;
          SDL_Rect saved_vp_stats;
@@ -1433,7 +1437,12 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
          screen_vp_stats.h = (int)VIDEO_SCALE_H(vid->vp.full_dims);
          SDL_RenderSetViewport(vid->renderer, &screen_vp_stats);
 
-         font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
+#ifdef HAVE_MENU
+         if (post_menu)
+            menu_driver_frame_after_texture(video_info);
+         else
+#endif
+            font_driver_render_msg(vid, stat_text, video_info->stat_text_len, osd_params, NULL);
 
          SDL_RenderSetViewport(vid->renderer, &saved_vp_stats);
       }
@@ -1886,6 +1895,8 @@ static uint32_t sdl2_get_flags(void *data)
    sdl2_video_t *vid = (sdl2_video_t*)data;
 #endif
    BIT32_SET(flags, GFX_CTX_FLAGS_RECORD_GAME_ONLY);
+   if (sdl2_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
 #ifdef SDL2_VIEWS
    if (vid && retro_atomic_load_acquire_int(&vid->views.allowed))
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
@@ -1974,6 +1985,25 @@ static bool sdl2_record_read(void *data, uint8_t *buffer, bool bgrx,
    return sdl2_capture_viewport((sdl2_video_t*)data, buffer, bgrx);
 }
 
+static void sdl2_poke_set_video_mode(void *data, unsigned dims,
+      bool fullscreen)
+{
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   if (!sdl2_window_change_fullscreen(vid->window, dims,
+            &vid->windowed_dims, fullscreen))
+   {
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+      return;
+   }
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+   /* One made fullscreen was not made so */
+   if (!fullscreen)
+      SDL_SetWindowResizable(vid->window, SDL_TRUE);
+#endif
+   vid->video.fullscreen = fullscreen;
+   vid->flags           |= SDL2_FLAG_SHOULD_RESIZE;
+}
+
 static video_poke_interface_t sdl2_video_poke_interface = {
    sdl2_get_flags,
 #if SDL_VERSION_ATLEAST(2, 0, 18)
@@ -1983,7 +2013,7 @@ static video_poke_interface_t sdl2_video_poke_interface = {
    NULL, /* load_texture - menus/widgets need SDL_RenderGeometry */
    NULL, /* unload_texture */
 #endif
-   NULL, /* set_video_mode */
+   sdl2_poke_set_video_mode,
    NULL, /* get_refresh_rate */
    sdl2_poke_set_filtering,
    NULL, /* get_video_output_size */
@@ -2056,7 +2086,22 @@ static video_poke_interface_t sdl2_video_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   NULL, /* read_viewport_begin */
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void sdl2_gfx_poke_interface(void *data, const video_poke_interface_t **iface)

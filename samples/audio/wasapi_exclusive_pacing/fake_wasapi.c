@@ -250,6 +250,10 @@ void fake_device_withhold_events(int on)
    __atomic_store_n(&g_cfg.withhold_events, on, __ATOMIC_RELEASE);
 }
 
+static HRESULT g_dead;
+void fake_device_fail(HRESULT hr) { __atomic_store_n(&g_dead, hr, __ATOMIC_RELEASE); }
+#define DEAD() __atomic_load_n(&g_dead, __ATOMIC_ACQUIRE)
+
 void fake_device_configure_clock(int have_clock, int have_clock2)
 {
    g_cfg.have_clock  = have_clock;
@@ -400,6 +404,7 @@ static HRESULT c_getstreamlatency(IAudioClient *t, REFERENCE_TIME *l)
 static HRESULT c_getpadding(IAudioClient *t, UINT32 *p)
 {
    fake_client_t *c = (fake_client_t*)t->fake;
+   if (DEAD()) return DEAD();
    pthread_mutex_lock(&c->m); *p = c->padding; pthread_mutex_unlock(&c->m);
    return S_OK;
 }
@@ -445,6 +450,7 @@ static HRESULT c_start(IAudioClient *t)
 {
    fake_client_t *c = (fake_client_t*)t->fake;
    if (!c->initialised) return AUDCLNT_E_NOT_INITIALIZED;
+   if (DEAD()) return DEAD();
    if (c->running) return AUDCLNT_E_NOT_STOPPED;
    c->running = true;
    g_last     = c;
@@ -591,6 +597,7 @@ static HRESULT r_getbuffer(IAudioRenderClient *t, UINT32 n, BYTE **pp)
 {
    fake_client_t *c = (fake_client_t*)t->fake;
    HRESULT hr = S_OK;
+   if (DEAD()) return DEAD();
    pthread_mutex_lock(&c->m);
    if (c->mode == AUDCLNT_SHAREMODE_EXCLUSIVE ? n > c->buffer_frames : n > c->buffer_frames - c->padding)
       hr = AUDCLNT_E_BUFFER_SIZE_ERROR;
@@ -674,6 +681,7 @@ static int g_com_refs = 0;
 bool  mmdevice_com_init(void) { g_com_refs++; return true; }
 void  mmdevice_com_uninit(bool init) { if (init) g_com_refs--; }
 int   fake_com_refs(void) { return g_com_refs; }
+void mmdevice_set_active_device(void *data, unsigned data_flow) { (void)data; (void)data_flow; }
 void *mmdevice_init_device(const char *id, unsigned data_flow) { (void)id; (void)data_flow; return &g_device; }
 const char *mmdevice_hresult_name(int hr)
 {

@@ -13,7 +13,9 @@ enum menu_media_icon
 {
    MEDIA_ICON_PLAY, MEDIA_ICON_PAUSE, MEDIA_ICON_BACK, MEDIA_ICON_FORWARD,
    MEDIA_ICON_STOP, MEDIA_ICON_PREVIOUS, MEDIA_ICON_NEXT, MEDIA_ICON_SETTINGS,
-   MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_SPREAD, MEDIA_ICON_COUNT
+   MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_SPREAD,
+   MEDIA_ICON_BASE_COUNT,
+   MEDIA_ICON_COUNT = 4 * MEDIA_ICON_BASE_COUNT
 };
 
 /* Render-thread storage. No strings borrowed from mailbox slots. */
@@ -29,9 +31,27 @@ struct menu_media_label_cache
    char caption[128], seek_back[16], seek_forward[16], audio[16];
 };
 
+#define MEDIA_PICK_ROWS 7
+typedef struct menu_media_pick_view
+{
+   gfx_media_rect_t panel;
+   unsigned rows, focus;
+   char label[MEDIA_PICK_ROWS + 1][128];
+} menu_media_pick_view_t;
+
 struct texture_image;
 typedef struct menu_media_controls
 {
+   /* Only the visible page crosses to the rendering thread. */
+   menu_media_pick_view_t pick_views[3];
+   gfx_media_slots_t pick_slots;
+   enum gfx_media_picker picker;
+   const void *pick_identity;
+   unsigned pick_focus, pick_count, pick_selected, pick_first;
+   unsigned pick_pos, pick_revision;
+   int pick_pressed;
+   bool pick_wait, pick_dirty;
+   gfx_media_rect_t pick_panel;
    gfx_media_playback_state_t resume;
    char *resume_path;
    /* The file a driver's own browser shows, where it keeps one apart
@@ -49,15 +69,23 @@ typedef struct menu_media_controls
    gfx_media_subtitle_t *subtitle; /* main thread */
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
+   gfx_media_extra_buffer_t extra_buffer;
    struct menu_media_label_cache labels;
+   void (*image_layout)(gfx_media_controls_t *controls, int width, int height);
+   bool image_editing;
+   bool native_edit_button;
+   bool edit_pressed;
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;
    float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
+   unsigned pending_icon_styles; /* Main thread, one bit per style. */
+   retro_atomic_int_t uploading_icon_styles;
    struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
+   unsigned edit_header_height;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
    bool dock_media_controls;
    int64_t tip_deadline;
@@ -95,6 +123,10 @@ enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned 
 uint32_t menu_media_fill(unsigned style, bool panel);
 int menu_media_radius(unsigned style, const gfx_media_rect_t *r);
 int menu_media_inset(int radius, int y);
+/* Only the painted geometry changes. Keep seeking in the original rectangle. */
+int menu_media_track_rect(gfx_media_rect_t *bar, unsigned style);
+int menu_media_thumb_rect(gfx_media_rect_t *thumb, const gfx_media_rect_t *track,
+      int progress, unsigned style);
 double menu_media_icon_distance(unsigned icon, double x, double y);
 double menu_media_wedge(double x, double y, double width, double radius, double slope);
 #if defined(HAVE_RGUI) || (defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY))
@@ -125,8 +157,11 @@ bool menu_media_controls_action(menu_media_controls_t *media,
  * there is neither. */
 bool menu_media_controls_preset_applied(menu_media_controls_t *media);
 bool menu_media_controls_toggle_shaders(menu_media_controls_t *media);
+void menu_media_controls_press(menu_media_controls_t *media,
+      int x, int y, int64_t now);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);
+void menu_media_controls_free_extras(menu_media_controls_t *media);
 void menu_media_controls_cancel(menu_media_controls_t *media);
 void menu_media_controls_context_reset(menu_media_controls_t *media, bool preserve);
 void menu_media_controls_resume(menu_media_controls_t *media,
@@ -143,9 +178,13 @@ void menu_media_controls_frame(menu_media_controls_t *media, bool retained_pictu
 /* Return true when the driver supplied the icon in place of the label. */
 typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool primary, bool paused, bool focused, bool enabled);
+      bool primary, bool paused, bool focused, bool enabled, unsigned index);
 typedef void (*menu_media_timeline_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+void menu_media_draw_edit(const gfx_media_view_t *view, void *ctx,
+      unsigned dims, menu_grid_rect_t rect);
+#endif
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font, menu_media_button_t draw_button,

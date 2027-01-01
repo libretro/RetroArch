@@ -249,8 +249,11 @@ static void *gfx_ctx_qnx_init(void *video_driver)
 
 error:
    egl_report_error();
-   gfx_ctx_qnx_destroy(video_driver);
+#ifdef HAVE_EGL
+   egl_destroy(&qnx->egl);
+#endif
 screen_error:
+   free(qnx);
    screen_stop_events(screen_ctx);
    return NULL;
 }
@@ -318,7 +321,7 @@ static int dpi_get_density(qnx_ctx_data_t *qnx)
        return -1;
     }
 
-    return min(screen_dpi[0], screen_dpi[1]);
+    return MIN(screen_dpi[0], screen_dpi[1]);
 }
 
 static bool gfx_ctx_qnx__get_metrics(void *data,

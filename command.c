@@ -7013,7 +7013,7 @@ void command_event_init_controllers(rarch_system_info_t *sys_info,
 
 #ifdef HAVE_CONFIGFILE
 static size_t command_event_save_config(const char *config_path,
-   char *s, size_t len)
+   char *s, size_t len, enum message_queue_category *category)
 {
    size_t _len      = 0;
    bool path_exists = *config_path;
@@ -7038,9 +7038,11 @@ static size_t command_event_save_config(const char *config_path,
             config_path);
 #endif
       RARCH_LOG("[Config] %s\n", s);
+      *category = MESSAGE_QUEUE_CATEGORY_SUCCESS;
       return _len;
    }
 
+   *category = MESSAGE_QUEUE_CATEGORY_ERROR;
    if (str && *str)
    {
       _len = snprintf(s, len, "%s \"%s\".",
@@ -7099,6 +7101,7 @@ void command_event_refresh_savestate_thumbnail(void)
       menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                       |  MENU_ST_FLAG_PREVENT_POPULATE;
 
+      menu_quick_preview_reset();
       /* The selected row's path is unchanged while the file under it
        * is not, so the reload is forced */
       if (menu_st->driver_ctx && settings->bools.savestate_thumbnail_enable)
@@ -7330,8 +7333,15 @@ bool command_event_load_auto_state(void)
    strlcpy_lit(savestate_name_auto + _len, ".auto",
          sizeof(savestate_name_auto) - _len);
 
-   there                         = path_presence(savestate_name_auto);
-   runloop_st->auto_state_unread = there < 0;
+   /* The one of the last time, which its share did not take */
+   if (content_state_is_kept(savestate_name_auto,
+            &runloop_st->auto_state_unread))
+      there                         = 1;
+   else
+   {
+      there                         = path_presence_soon(savestate_name_auto);
+      runloop_st->auto_state_unread = there < 0;
+   }
    if (there <= 0)
    {
       if (there < 0)
@@ -7653,19 +7663,9 @@ static int command_scan_states(
    return savestate_max_keep && gap_idx > savestate_max_keep ? 1 : 0;
 }
 
-/**
- * Determines next savestate slot in case of auto-increment,
- * i.e. save state scanning was done already earlier.
- * Logic moved here so that all save state wraparound code is
- * in this file.
- *
- * @param settings The usual RetroArch settings ptr.
- * @return \c The next savestate slot.
- */
-int command_event_get_next_savestate_auto_index(settings_t *settings)
+static int command_next_savestate_auto_index(int new_state_slot,
+      unsigned savestate_max_keep)
 {
-   unsigned savestate_max_keep = settings->uints.savestate_max_keep;
-   int new_state_slot          = settings->ints.state_slot;
    if (new_state_slot < 0 || new_state_slot == INT_MAX)
       return 0;
    new_state_slot++;
@@ -7677,12 +7677,28 @@ int command_event_get_next_savestate_auto_index(settings_t *settings)
    return new_state_slot;
 }
 
+/**
+ * Determines next savestate slot in case of auto-increment,
+ * i.e. save state scanning was done already earlier.
+ * Logic moved here so that all save state wraparound code is
+ * in this file.
+ *
+ * @param settings The usual RetroArch settings ptr.
+ * @return \c The next savestate slot.
+ */
+int command_event_get_next_savestate_auto_index(settings_t *settings)
+{
+   return command_next_savestate_auto_index(settings->ints.state_slot,
+         settings->uints.savestate_max_keep);
+}
+
 bool command_event_advance_savestate_auto_index(settings_t *settings)
 {
    char path[PATH_MAX_LENGTH];
    const char *name = runloop_state_get_ptr()->name.savestate;
    int slot         = command_event_get_next_savestate_auto_index(settings);
    int full         = -1;
+   unsigned kept    = 0;
 
    /* A share may have been away when the folder was listed: a state in
     * the slot is then one the listing missed */
@@ -7690,10 +7706,29 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
    while (path_is_share(name))
    {
       unsigned last = 0;
-      int there     = runloop_savestate_name_slot_path(path, sizeof(path),
-            name, slot) ? path_presence(path) : -1;
+      bool aside;
+      bool named    = runloop_savestate_name_slot_path(path, sizeof(path),
+            name, slot) != 0;
+      int there;
+      /* Nor over one that is still to go to the share */
+      if (     named && content_state_is_kept(path, &aside)
+            && kept <= settings->uints.savestate_max_keep)
+      {
+         if (settings->uints.savestate_max_keep)
+            kept++;
+         slot       = command_next_savestate_auto_index(slot,
+               settings->uints.savestate_max_keep);
+         continue;
+      }
+      there         = named ? path_presence(path) : -1;
       if (!there || (there > 0 && full > 0))
          break;
+      /* It is kept here then, and gets a slot of its own later */
+      if (there < 0 && named)
+      {
+         runloop_state_get_ptr()->state_slot_unsure = true;
+         break;
+      }
       if (     there < 0
             || full >= 0
             || (full = command_scan_states(name, strlen(name), false,
@@ -7712,12 +7747,24 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
          return false;
       }
-      configuration_set_int(settings, settings->ints.state_slot, last);
-      slot          = command_event_get_next_savestate_auto_index(settings);
+      slot          = command_next_savestate_auto_index(
+            last <= (unsigned)INT_MAX ? (int)last : INT_MAX,
+            settings->uints.savestate_max_keep);
    }
 
    configuration_set_int(settings, settings->ints.state_slot, slot);
    return true;
+}
+
+unsigned command_event_last_state_slot(const char *state_path,
+      bool show_hidden_files, unsigned savestate_max_keep, int state_slot)
+{
+   unsigned max_idx          = 0;
+   if (state_path)
+      command_scan_states(state_path, strlen(state_path), false,
+            show_hidden_files, savestate_max_keep, state_slot,
+            &max_idx, NULL, 0);
+   return max_idx;
 }
 
 /**
@@ -7729,13 +7776,9 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path)
 {
-   unsigned max_idx          = 0;
-   if (state_path)
-      command_scan_states(state_path, strlen(state_path), false,
-            settings->bools.show_hidden_files,
-            settings->uints.savestate_max_keep, settings->ints.state_slot,
-            &max_idx, NULL, 0);
-   return max_idx;
+   return command_event_last_state_slot(state_path,
+         settings->bools.show_hidden_files,
+         settings->uints.savestate_max_keep, settings->ints.state_slot);
 }
 
 void command_event_set_savestate_auto_index(settings_t *settings)
@@ -7744,8 +7787,10 @@ void command_event_set_savestate_auto_index(settings_t *settings)
    if (savestate_auto_index)
    {
       int prev_slot          = settings->ints.state_slot;
-      unsigned max_idx       = command_event_get_savestate_auto_index(
-            settings, runloop_state_get_ptr()->name.savestate);
+      const char *name       = runloop_state_get_ptr()->name.savestate;
+      /* Whether the slot is free is asked as a state goes to it */
+      unsigned max_idx       = path_is_unanswered(name) ? 0
+            : command_event_get_savestate_auto_index(settings, name);
       configuration_set_int(settings, settings->ints.state_slot, max_idx);
       RARCH_LOG("[State] %s: #%d (slot reset %d -> %u from on-disk scan, "
             "max_keep %u). If the previous slot was higher, earlier saves "
@@ -7802,19 +7847,51 @@ struct command_save_state
 {
    unsigned max_keep;
    int slot;
+   int prev_slot;       /* the one before the auto index moved on */
    bool show_hidden_files;
 };
 
 static void command_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error)
 {
+   /* The last save that failed with another already on its way */
+   static int failed_slot = INT_MIN;
+   static int failed_prev = INT_MIN;
    struct command_save_state *save = (struct command_save_state*)user_data;
+   bool aside;
    (void)task;
    if (!error && task_data)
    {
-      command_event_set_savestate_garbage_collect((const char*)task_data,
-            save->slot, save->max_keep, save->show_hidden_files);
-      runloop_savestate_files_changed();
+      failed_slot = INT_MIN;
+      if (save->max_keep)
+      {
+         command_event_set_savestate_garbage_collect((const char*)task_data,
+               save->slot, save->max_keep, save->show_hidden_files);
+         runloop_savestate_files_changed();
+      }
+   }
+   /* One that is kept here has its slot all the same */
+   else if (error && save->prev_slot != save->slot
+         && !(task_data && content_state_is_kept((const char*)task_data,
+               &aside)))
+   {
+      /* Nothing was written to the slot moved to, on a full disk say:
+       * back to the last state there is, for the next load. The save
+       * after this one may have failed too, and came from here. */
+      settings_t *settings = config_get_ptr();
+      if (save->prev_slot == failed_slot)
+         save->prev_slot   = failed_prev;
+      if (settings->ints.state_slot == save->slot)
+      {
+         configuration_set_int(settings, settings->ints.state_slot,
+               save->prev_slot);
+         failed_slot       = INT_MIN;
+      }
+      else
+      {
+         failed_slot       = save->slot;
+         failed_prev       = save->prev_slot;
+      }
    }
    free(save);
 }
@@ -7826,9 +7903,11 @@ void command_event_set_replay_auto_index(settings_t *settings)
 
    if (!settings->bools.replay_auto_index || !*name_replay)
       return;
-   /* The highest slot of <name.replay><N> in its folder */
-   command_scan_states(name_replay, strlen(name_replay), true,
-         settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
+   /* The highest slot of <name.replay><N> in its folder. On a share that
+    * does not answer, that is found out as one is recorded. */
+   if (!path_is_unanswered(name_replay))
+      command_scan_states(name_replay, strlen(name_replay), true,
+            settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
    configuration_set_int(settings, settings->ints.replay_slot, max_idx);
 
    if (max_idx)
@@ -7999,6 +8078,7 @@ bool command_event_save_core_config(
    size_t _len                     = 0;
    bool new_path_available         = false;
    bool overrides_active           = false;
+   enum message_queue_category category = MESSAGE_QUEUE_CATEGORY_INFO;
    const char *core_path           = NULL;
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
 
@@ -8071,12 +8151,12 @@ bool command_event_save_core_config(
    }
 
 #ifdef HAVE_CONFIGFILE
-   _len = command_event_save_config(config_path, msg, sizeof(msg));
+   _len = command_event_save_config(config_path, msg, sizeof(msg), &category);
 #endif
 
    if (_len > 0)
       runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            MESSAGE_QUEUE_ICON_DEFAULT, category);
 
    if (overrides_active)
       runloop_st->flags |=  RUNLOOP_FLAG_OVERRIDES_ACTIVE;
@@ -8105,6 +8185,7 @@ void command_event_save_current_config(enum override_type type)
             {
                msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
                _len    = strlcpy_lit(msg, "Config directory not set, cannot save configuration.", sizeof(msg));
+               RARCH_ERR("[Config] %s\n", msg);
             }
             else
             {
@@ -8112,17 +8193,12 @@ void command_event_save_current_config(enum override_type type)
                {
                   msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
                   _len    = strlcpy(msg, msg_hash_to_str(MSG_OVERRIDES_ACTIVE_NOT_SAVING), sizeof(msg));
+                  RARCH_ERR("[Override] %s\n", msg);
                }
                else
-               {
-                  msg_cat = MESSAGE_QUEUE_CATEGORY_SUCCESS;
-                  _len    = command_event_save_config(path_get(RARCH_PATH_CONFIG), msg, sizeof(msg));
-               }
+                  _len    = command_event_save_config(path_get(RARCH_PATH_CONFIG),
+                        msg, sizeof(msg), &msg_cat);
             }
-
-            /* command_event_save_config() does its own logging */
-            if (msg_cat == MESSAGE_QUEUE_CATEGORY_ERROR)
-               RARCH_ERR("[Override] %s\n", msg);
 
             runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, msg_cat);
@@ -8150,6 +8226,10 @@ void command_event_save_current_config(enum override_type type)
                case -1:
                   msg_cat = MESSAGE_QUEUE_CATEGORY_WARNING;
                   _len    = strlcpy(msg, msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED), sizeof(msg));
+                  break;
+               case -2:
+                  msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
+                  _len    = strlcpy(msg, msg_hash_to_str(MSG_FILE_UNREAD_NOT_SAVED), sizeof(msg));
                   break;
                default:
                case 0:
@@ -8235,6 +8315,41 @@ void command_event_remove_current_config(enum override_type type)
 }
 #endif
 
+/* The slot the save being started was moved on from, or INT_MIN */
+static int command_auto_index_from = INT_MIN;
+
+bool command_event_save_state(unsigned cmd, settings_t *settings)
+{
+   int  prev_slot = settings->ints.state_slot;
+   bool advanced  = false;
+   bool ret;
+   runloop_state_get_ptr()->state_slot_unsure = false;
+   if (     cmd == CMD_EVENT_SAVE_STATE
+         && settings->bools.savestate_auto_index)
+   {
+      if (!command_event_advance_savestate_auto_index(settings))
+         return false;
+      RARCH_LOG("[State] auto-index advance: slot %d -> %d "
+            "(max_keep %u) before save.\n",
+            prev_slot, settings->ints.state_slot,
+            settings->uints.savestate_max_keep);
+      advanced = true;
+      command_auto_index_from = prev_slot;
+   }
+   ret = command_event_main_state(cmd);
+   command_auto_index_from = INT_MIN;
+   if (!ret)
+   {
+      /* Turned away, the save wrote nothing to the slot moved
+       * to: the next load would have found it empty */
+      if (advanced)
+         configuration_set_int(settings, settings->ints.state_slot,
+            prev_slot);
+      return false;
+   }
+   return true;
+}
+
 bool command_event_main_state(unsigned cmd)
 {
    char msg[128]               = "";
@@ -8287,7 +8402,7 @@ bool command_event_main_state(unsigned cmd)
 
                if (cmd == CMD_EVENT_SAVE_STATE)
                {
-                  if (savestate_auto_index && savestate_max_keep > 0)
+                  if (savestate_auto_index)
                   {
                      struct command_save_state *save =
                            (struct command_save_state*)malloc(sizeof(*save));
@@ -8295,6 +8410,8 @@ bool command_event_main_state(unsigned cmd)
                      if (save)
                      {
                         save->slot = settings->ints.state_slot;
+                        save->prev_slot = command_auto_index_from != INT_MIN
+                           ? command_auto_index_from : save->slot;
                         save->max_keep = savestate_max_keep;
                         save->show_hidden_files = settings->bools.show_hidden_files;
                         queued = content_save_state_notify(state_path, true,

@@ -81,6 +81,8 @@ typedef struct
    bool use_hw_ctx;
    /* ctx is the last video's, and not known to be good yet */
    bool ctx_kept;
+   /* The display has EGL_KHR_surfaceless_context */
+   bool surfaceless;
 } egl_ctx_data_t;
 
 extern bool g_egl_inited;

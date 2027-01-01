@@ -225,14 +225,13 @@ static int task_image_thumbnail_setup(nbio_handle_t *nbio, bool partial)
          (image->flags & IMAGE_FLAG_WANT_HDR) ? GFX_SURFACE_REQ_HDR : 0);
 
    req.jpeg_thumbnail = true;
-   /* Thumbnail tasks keep the loader after the result descriptor.
-    * Initialise only here so the channel order reflects any reinit. */
-   if (image->flags & IMAGE_FLAG_INLINE_RESULT)
-      image->loader = image_loader_init_inplace(
-            (struct task_image_inline*)nbio + 1, image_loader_size(),
-            image->type, &req);
-   else
-      image->loader = image_loader_new(image->type, &req);
+   /* The loader follows the state and optional borrowed result. Its
+    * channel order is only known here, after any video reinit. */
+   image->loader = image_loader_init_inplace(
+         (image->flags & IMAGE_FLAG_INLINE_RESULT)
+            ? (void*)((struct task_image_inline*)nbio + 1)
+            : (void*)((struct task_image_state*)nbio + 1),
+         image_loader_size(), image->type, &req);
    if (!image->loader)
       return -1;
    /* Headed for image_texture_scale's cap: where the decoder can, the
@@ -761,9 +760,8 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    retro_task_t                   *t;
    struct task_image_state *state;
    bool borrowed = (load_flags & TASK_IMAGE_LOAD_BORROW_IMAGES) != 0;
-   size_t base_size = borrowed
-         ? sizeof(struct task_image_inline) + image_loader_size()
-         : sizeof(*state);
+   size_t base_size = (borrowed ? sizeof(struct task_image_inline)
+         : sizeof(*state)) + image_loader_size();
    size_t state_size = base_size + (artwork ? sizeof(task_image_art_t) : 0);
    size_t path_size = 0;
 

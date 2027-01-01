@@ -155,7 +155,8 @@ bool core_install_copy_sig(const char *src, const char *dst)
    char *dst_sig = NULL;
    int64_t _len  = core_sig_read(src, buf);
    if (_len >= 0 && (dst_sig = core_sig_path(dst)))
-      ok = filestream_write_file(dst_sig, buf, _len);
+      /* Part of a signature would be a wrong one */
+      ok = filestream_write_file_staged(dst_sig, buf, _len);
    free(dst_sig);
    return ok;
 }

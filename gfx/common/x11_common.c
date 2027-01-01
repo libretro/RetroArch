@@ -34,6 +34,7 @@
 
 #ifdef HAVE_XINERAMA
 #include <X11/extensions/Xinerama.h>
+#include "xinerama_common.h"
 #endif
 
 #include "x11_common.h"
@@ -130,7 +131,8 @@ static size_t x11_clipboard_length;
 enum x11_text_kind { X11_UNCHECKED, X11_ASCII, X11_LATIN1, X11_UTF8_ONLY };
 static enum x11_text_kind x11_clipboard_kind;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-static size_t x11_clipboard_png_size;
+static size_t x11_clipboard_binary_size;
+static Atom x11_clipboard_binary_type;
 #endif
 static void *x11_clipboard_owner;
 static frontend_clipboard_release_t x11_clipboard_release;
@@ -142,7 +144,7 @@ static void x11_clipboard_clear(void)
    x11_clipboard_release = NULL;
    x11_clipboard_owner = NULL;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-   x11_clipboard_png_size = 0;
+   x11_clipboard_binary_size = 0;
 #endif
    x11_clipboard_text = NULL;
 }
@@ -172,7 +174,7 @@ bool x11_clipboard_offer(const char *text, void *owner, frontend_clipboard_relea
 }
 
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-bool x11_clipboard_offer_png(uint8_t *png, size_t size,
+bool x11_clipboard_offer_binary(const char *mime, uint8_t *bytes, size_t size,
       frontend_clipboard_release_t release)
 {
    Atom selection = XInternAtom(g_x11_dpy, "CLIPBOARD", False);
@@ -180,10 +182,17 @@ bool x11_clipboard_offer_png(uint8_t *png, size_t size,
    if (XGetSelectionOwner(g_x11_dpy, selection) != g_x11_win)
       return false;
    x11_clipboard_clear();
-   x11_clipboard_owner = png;
+   x11_clipboard_binary_type = XInternAtom(g_x11_dpy, mime, False);
+   x11_clipboard_owner = bytes;
    x11_clipboard_release = release;
-   x11_clipboard_png_size = size;
+   x11_clipboard_binary_size = size;
    return true;
+}
+
+bool x11_clipboard_offer_png(uint8_t *png, size_t size,
+      frontend_clipboard_release_t release)
+{
+   return x11_clipboard_offer_binary("image/png", png, size, release);
 }
 #endif
 
@@ -259,26 +268,26 @@ static void x11_clipboard_request(XSelectionRequestEvent *request)
    reply.xselection.time = request->time;
    reply.xselection.target = request->target;
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-   if (x11_clipboard_png_size && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
+   if (x11_clipboard_binary_size && request->selection == XInternAtom(g_x11_dpy, "CLIPBOARD", False))
    {
-      Atom png = XInternAtom(g_x11_dpy, "image/png", False);
+      Atom binary = x11_clipboard_binary_type;
       if (request->target == targets)
       {
          Atom types[2];
          types[0] = targets;
-         types[1] = png;
+         types[1] = binary;
          XChangeProperty(g_x11_dpy, request->requestor, prop, XA_ATOM, 32,
                PropModeReplace, (unsigned char*)types, 2);
          reply.xselection.property = prop;
       }
-      else if (request->target == png)
+      else if (request->target == binary)
       {
          size_t pos = 0;
          size_t limit = (size_t)(XMaxRequestSize(g_x11_dpy) - 8) * 4;
-         while (pos < x11_clipboard_png_size)
+         while (pos < x11_clipboard_binary_size)
          {
-            size_t chunk = MIN(limit, x11_clipboard_png_size - pos);
-            XChangeProperty(g_x11_dpy, request->requestor, prop, png, 8,
+            size_t chunk = MIN(limit, x11_clipboard_binary_size - pos);
+            XChangeProperty(g_x11_dpy, request->requestor, prop, binary, 8,
                   pos ? PropModeAppend : PropModeReplace,
                   (unsigned char*)x11_clipboard_owner + pos, chunk);
             pos += chunk;
@@ -461,9 +470,9 @@ bool x11_clipboard_read_format(const char *mime, frontend_clipboard_reader_t rea
    if (owner == g_x11_win)
    {
 #ifdef HAVE_CLIPBOARD_PNG_WRITE
-      if (x11_clipboard_png_size)
-         return mime && !strcmp(mime, "image/png") && reader(
-               (const char*)x11_clipboard_owner, x11_clipboard_png_size, userdata);
+      if (x11_clipboard_binary_size)
+         return mime && target == x11_clipboard_binary_type && reader(
+               (const char*)x11_clipboard_owner, x11_clipboard_binary_size, userdata);
 #endif
       return !mime && x11_clipboard_text && reader(x11_clipboard_text, x11_clipboard_length, userdata);
    }
@@ -545,6 +554,10 @@ static bool xdg_screensaver_available       = true;
  * is g_x11_focused. */
 static bool g_x11_mapped                    = false;
 static bool g_x11_true_full                 = false;
+/* The window manager takes the window to fullscreen and back */
+static retro_atomic_int_t g_x11_fs_in_place;
+/* The windowed size last asked for, 0 while the window never had one */
+static unsigned g_x11_windowed_dims;
 static Atom XA_NET_WM_STATE;
 static Atom XA_NET_WM_STATE_FULLSCREEN;
 static Atom XA_NET_MOVERESIZE_WINDOW;
@@ -628,7 +641,7 @@ void x11_show_mouse(void *data, bool state)
       x11_hide_mouse(dpy, win);
 }
 
-void x11_set_net_wm_fullscreen(Display *dpy, Window win)
+static void x11_set_net_wm_state(Display *dpy, Window win, long action)
 {
    XEvent xev                 = {0};
 
@@ -640,12 +653,22 @@ void x11_set_net_wm_fullscreen(Display *dpy, Window win)
    xev.xclient.message_type   = XA_NET_WM_STATE;
    xev.xclient.window         = win;
    xev.xclient.format         = 32;
-   xev.xclient.data.l[0]      = _NET_WM_STATE_ADD;
+   xev.xclient.data.l[0]      = action;
    xev.xclient.data.l[1]      = XA_NET_WM_STATE_FULLSCREEN;
 
    XSendEvent(dpy, DefaultRootWindow(dpy), False,
          SubstructureRedirectMask | SubstructureNotifyMask,
          &xev);
+}
+
+void x11_set_net_wm_fullscreen(Display *dpy, Window win)
+{
+   x11_set_net_wm_state(dpy, win, _NET_WM_STATE_ADD);
+}
+
+void x11_unset_net_wm_fullscreen(Display *dpy, Window win)
+{
+   x11_set_net_wm_state(dpy, win, _NET_WM_STATE_REMOVE);
 }
 
 /* Set the fullscreen state on the window before it is shown.
@@ -2511,10 +2534,12 @@ static unsigned x11_video_monitors_serial;
 /* From the worker's start to the context's teardown */
 static bool x11_video_monitors_on;
 static bool x11_video_monitors_published;
-/* A context is up that starts the worker once the windows are on */
+/* A context is up that starts the worker once the list is needed */
 static bool x11_video_monitors_lazy;
-/* The frame waits until the worker has looked for g_x11_win */
+/* The worker has not looked for g_x11_win yet: the frame waits */
 static bool x11_video_monitors_pending;
+/* Or goes by the last context's list, which stays up until then */
+static bool x11_video_monitors_carried;
 /* The monitors' bounds the windows were last checked against */
 static video_window_rect_t x11_video_monitor_areas[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned x11_video_monitor_area_count;
@@ -2583,6 +2608,7 @@ static void x11_video_monitors_publish(void)
             && (!x11_video_monitors_on || x11_monitors_state() < 0))
       {
          x11_video_monitors_pending = false;
+         x11_video_monitors_carried = false;
          video_driver_publish_window_displays(NULL, 0);
       }
       return;
@@ -2632,6 +2658,8 @@ static void x11_video_monitors_publish(void)
          x11_video_windows_replace(areas, count);
    }
    x11_video_monitors_serial = serial;
+   if (x11_video_monitors_carried && !located)
+      return;
    if (     x11_video_monitors_published
          && !(x11_video_monitors_pending && located)
          && count == x11_video_monitors_count
@@ -2648,16 +2676,18 @@ static void x11_video_monitors_publish(void)
       return;
    }
    x11_video_monitors_pending   = false;
+   x11_video_monitors_carried   = false;
    video_driver_publish_lent_window_displays(count, false);
 }
 
-/* A thread and an X connection, so only for the screens' windows.
- * From the context's thread; kept once started, as a detached thread
- * cannot be stopped. */
+/* A thread and an X connection, so only for the screens' windows, or a
+ * core whose screens' layout goes by the display. From the context's
+ * thread; kept once started, as a detached thread cannot be stopped. */
 static void x11_video_monitors_start(void)
 {
    settings_t *settings = config_get_ptr();
-   if (!settings->bools.video_windows_enable)
+   if (     !settings->bools.video_windows_enable
+         && !video_driver_window_displays_wanted())
       return;
    x11_video_monitors_lazy      = false;
    x11_video_monitors_on        = x11_monitors_start(
@@ -2675,6 +2705,7 @@ void x11_video_windows_free(void *owner,
    x11_video_monitors_published = false;
    x11_video_monitors_lazy      = false;
    x11_video_monitors_pending   = false;
+   x11_video_monitors_carried   = false;
    x11_video_monitors_last      = x11_video_monitors_count;
    x11_video_monitors_count     = 0;
    video_driver_publish_window_displays(NULL, 0);
@@ -3030,19 +3061,20 @@ bool x11_connect(void)
    x11_video_monitors_start();
    /* Before any frame: one without the list would place them blind.
     * Windows kept across a reinit are placed, and the frames that wait
-    * would let them go: they stay on the last list. */
-   if (x11_video_windows_kept() && x11_video_monitors_last)
+    * would let them go: they stay on the last list, while a worker is
+    * there to replace it. */
+   x11_video_monitors_pending = true;
+   x11_video_monitors_carried = x11_video_monitors_on
+      && x11_video_monitors_last && x11_video_windows_kept();
+   if (x11_video_monitors_carried)
    {
-      x11_video_monitors_count   = x11_video_monitors_last;
-      x11_video_monitors_pending = false;
+      x11_video_monitors_count     = x11_video_monitors_last;
+      x11_video_monitors_published = true;
       video_driver_publish_window_displays(x11_video_monitors,
             x11_video_monitors_count);
    }
    else
-   {
-      x11_video_monitors_pending = true;
       video_driver_publish_window_displays_pending(NULL, 0);
-   }
 #endif
 
 #ifdef RARCH_HAVE_DBUS_SCREENSAVER
@@ -3118,6 +3150,7 @@ void x11_input_ctx_destroy(void)
 void x11_window_destroy(bool fullscreen)
 {
 #if defined(HAVE_MENU) && defined(HAVE_RQR)
+   x11_core_drag_bind(false);
    x11_qr_cancel();
 #endif
 #ifdef RARCH_HAVE_X11_MONITORS
@@ -3129,6 +3162,7 @@ void x11_window_destroy(bool fullscreen)
       XDestroyWindow(g_x11_dpy, g_x11_win);
    x11_clipboard_clear();
    g_x11_win = None;
+   retro_atomic_store_release_int(&g_x11_fs_in_place, 0);
    retro_atomic_store_relaxed_int(&g_x11_size, 0);
    retro_atomic_store_relaxed_int(&g_x11_focused, 0);
 
@@ -3297,6 +3331,98 @@ bool x11_has_net_wm_fullscreen(Display *dpy)
    XA_NET_WM_STATE_FULLSCREEN = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
 
    return x11_check_atom_supported(dpy, XA_NET_WM_STATE_FULLSCREEN);
+}
+
+void x11_fullscreen_window_made(unsigned dims, bool fullscreen,
+      bool true_full)
+{
+   /* =0 in the environment has a toggle restart the drivers */
+   const char *env = getenv("RETROARCH_FULLSCREEN_IN_PLACE");
+   bool can        = !true_full && !(env && *env == '0')
+      && x11_has_net_wm_fullscreen(g_x11_dpy);
+   g_x11_windowed_dims = fullscreen ? 0 : dims;
+   retro_atomic_store_release_int(&g_x11_fs_in_place, can);
+}
+
+bool x11_fullscreen_in_place(void)
+{
+   return retro_atomic_load_acquire_int(&g_x11_fs_in_place) != 0;
+}
+
+#ifdef HAVE_XINERAMA
+/* To monitor @index, a window that is on another */
+static void x11_fullscreen_monitor(unsigned index)
+{
+   Window child;
+   XWindowAttributes attr;
+   int mon_x, mon_y, x, y;
+   unsigned width = 0, height = 0;
+   if (     !xinerama_get_coord(g_x11_dpy, index, &mon_x, &mon_y,
+               &width, &height)
+         || !XGetWindowAttributes(g_x11_dpy, g_x11_win, &attr)
+         || !XTranslateCoordinates(g_x11_dpy, g_x11_win, attr.root,
+               attr.width / 2, attr.height / 2, &x, &y, &child))
+      return;
+   if (     x < mon_x || x >= mon_x + (int)width
+         || y < mon_y || y >= mon_y + (int)height)
+      x11_move_window(g_x11_dpy, g_x11_win, mon_x, mon_y, width, height);
+}
+#endif
+
+bool x11_fullscreen_change(unsigned dims, bool fullscreen, bool bypass,
+      unsigned monitor)
+{
+   Atom property = XInternAtom(g_x11_dpy,
+         "_NET_WM_BYPASS_COMPOSITOR", False);
+   bypass        = bypass && fullscreen;
+
+#ifdef HAVE_XINERAMA
+   if (fullscreen && monitor)
+      x11_fullscreen_monitor(monitor - 1);
+#else
+   (void)monitor;
+#endif
+   if (bypass)
+   {
+      unsigned long value = 1;
+      XChangeProperty(g_x11_dpy, g_x11_win, property, XA_CARDINAL, 32,
+            PropModeReplace, (const unsigned char*)&value, 1);
+   }
+   else
+      XDeleteProperty(g_x11_dpy, g_x11_win, property);
+
+   x11_set_net_wm_state(g_x11_dpy, g_x11_win, fullscreen
+         ? _NET_WM_STATE_ADD : _NET_WM_STATE_REMOVE);
+
+   /* The window manager gives the window back the bounds it had. Not
+    * where another size is wanted since, or where it had none: it
+    * started fullscreen, and goes in the middle of where it is. */
+   if (!fullscreen && dims && dims != g_x11_windowed_dims)
+   {
+      unsigned width  = VIDEO_SCALE_W(dims);
+      unsigned height = VIDEO_SCALE_H(dims);
+      if (g_x11_windowed_dims)
+         XResizeWindow(g_x11_dpy, g_x11_win, width, height);
+      else
+      {
+         Window child;
+         XWindowAttributes attr;
+         int x = 0, y = 0;
+         if (     XGetWindowAttributes(g_x11_dpy, g_x11_win, &attr)
+               && XTranslateCoordinates(g_x11_dpy, g_x11_win, attr.root,
+                  (attr.width - (int)width) / 2,
+                  (attr.height - (int)height) / 2, &x, &y, &child))
+            XMoveResizeWindow(g_x11_dpy, g_x11_win, MAX(x, 0), MAX(y, 0),
+                  width, height);
+         else
+            XResizeWindow(g_x11_dpy, g_x11_win, width, height);
+      }
+   }
+   if (!fullscreen)
+      g_x11_windowed_dims = dims;
+   x11_show_mouse(NULL, !fullscreen);
+   XFlush(g_x11_dpy);
+   return x11_window_uncomposed(bypass);
 }
 
 char *x11_get_wm_name(Display *dpy)

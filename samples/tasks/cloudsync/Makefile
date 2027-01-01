@@ -15,6 +15,8 @@
 #    (network/cloud_sync_driver.c).
 #  - cloudsync_cutoff_test.py, by hand with a built retroarch: a server
 #    that goes away, or a retroarch that is killed, at each request.
+#  - cloudsync_missing_drive.py, likewise: what is synced is on a drive
+#    that is not there, or was deleted.
 #  - stack-check: no frame in tasks/task_cloudsync.c over the tree's
 #    4 KiB ceiling (CODING-GUIDELINES); its handler runs on a worker.
 #

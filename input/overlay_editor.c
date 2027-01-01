@@ -7,8 +7,8 @@
 #include <streams/image_texture_file.h>
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
-#include <streams/file_stream.h>
 #endif
+#include <streams/file_stream.h>
 #include <queues/task_queue.h>
 #include <string/rstrtod.h>
 
@@ -53,7 +53,7 @@ static const char *editor_selection_path(bool remote)
 {
 #ifdef HAVE_REMOTE_RETROPAD
    if (remote)
-      return config_get_ptr()->paths.remote_pad_overlay;
+      return config_remote_overlay_path();
 #endif
    return config_overlay_path();
 }
@@ -858,17 +858,14 @@ void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *bind
    {
       static const char *const keys[] = { "_up", "_down", "_left", "_right" };
       static const char *const face[] = { "x", "b", "y", "a" };
-      const settings_t *settings = config_get_ptr();
+      unsigned sensitivity;
       float *b = binding->bounds;
       unsigned i;
       if (!overlay_editor_bounds(index, false, b, b+1, b+2, b+3) || b[2] <= 0 || b[3] <= 0)
          return;
       binding->area = true;
-      binding->method = abxy ? settings->uints.input_overlay_abxy_method
-            : settings->uints.input_overlay_dpad_method;
-      input_overlay_get_eightway_slope_limits(abxy
-            ? settings->uints.input_overlay_abxy_diagonal_sensitivity
-            : settings->uints.input_overlay_dpad_diagonal_sensitivity,
+      binding->method = config_overlay_area_method(abxy, &sensitivity);
+      input_overlay_get_eightway_slope_limits(sensitivity,
             &binding->low, &binding->high);
       for (i = 0; i < 4; i++)
       {
@@ -3142,6 +3139,7 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
       char dst[PATH_MAX_LENGTH], temp[PATH_MAX_LENGTH];
       struct texture_image *img = &a->image;
       bool ok;
+      int there;
       for (entry = doc->entries; entry; entry = entry->next)
          if (entry->value && !strcmp(entry->value, a->name))
             break;
@@ -3150,7 +3148,9 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
       if (strlen(dir) + strlen(a->name) + 2 > sizeof(dst))
          return false;
       fill_pathname_join_special(dst, dir, a->name, sizeof(dst));
-      if (path_is_valid(dst))
+      if ((there = path_presence(dst)) < 0)
+         return false;
+      if (there)
       {
          struct texture_image existing = {0};
          ok = image_texture_load(&existing, dst) && existing.pixels
@@ -4134,8 +4134,7 @@ static void editor_activate(const char *path, bool remote)
 #ifdef HAVE_REMOTE_RETROPAD
    if (remote)
    {
-      settings_t *settings = config_get_ptr();
-      configuration_set_string(settings, settings->paths.remote_pad_overlay, path);
+      config_set_remote_overlay_path(path);
       return;
    }
 #endif
@@ -4169,7 +4168,9 @@ static void editor_write(retro_task_t *task)
       fill_pathname_basedir(dir, save->path, PATH_MAX_LENGTH);
       if (path_is_directory(dir) || path_mkdir(dir))
       {
-         if (save->copy && path_is_valid(save->path))
+         /* A copy goes to a name that is known to be free */
+         int there = save->copy ? path_presence(save->path) : 0;
+         if (there > 0)
          {
             unsigned serial;
             size_t base = strlen(save->path) - 4;
@@ -4178,11 +4179,11 @@ static void editor_write(retro_task_t *task)
                {
                   snprintf(save->path + base, sizeof(save->path) - base,
                         "-%u.cfg", serial);
-                  if (!path_is_valid(save->path))
+                  if ((there = path_presence(save->path)) <= 0)
                      break;
                }
          }
-         if (!save->copy || !path_is_valid(save->path))
+         if (!there)
          {
 #ifdef HAVE_RPNG
             if (editor_write_assets(save->doc, dir))
@@ -4225,6 +4226,43 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
    free(save);
 }
 
+/* A key taken away comes back with the file it was included from. Then
+ * the preset is written whole, without its includes. */
+static bool editor_detach_includes(void)
+{
+   const struct overlay_editor_change *change;
+   const struct config_entry_list *entry;
+   config_file_t *doc;
+
+   if (!editor_doc->includes)
+      return true;
+   for (change = editor_original; change; change = change->next)
+      if (change->value && !config_get_entry(editor_doc, change->key))
+         break;
+   if (!change)
+      return true;
+   if (!(doc = config_file_new_alloc()))
+      return false;
+   for (entry = editor_doc->entries; entry; entry = entry->next)
+   {
+      const struct config_entry_list *set;
+      /* The first of a key counts */
+      if (     !entry->key || !entry->value
+            || config_get_entry(editor_doc, entry->key) != entry)
+         continue;
+      config_set_string(doc, entry->key, entry->value);
+      if (     !(set = config_get_entry(doc, entry->key))
+            || strcmp(set->value, entry->value))
+      {
+         config_file_free(doc);
+         return false;
+      }
+   }
+   config_file_free(editor_doc);
+   editor_doc = doc;
+   return true;
+}
+
 static bool editor_queue_save(bool copy)
 {
    struct overlay_editor_write *save;
@@ -4259,7 +4297,7 @@ static bool editor_queue_save(bool copy)
    else
       strlcpy(save->path, editor_origin, sizeof(save->path));
    save->selection = strdup(editor_selection_path(save->remote));
-   if (!save->selection || !*save->path || !(task = task_init()))
+   if (!save->selection || !*save->path || !editor_detach_includes() || !(task = task_init()))
    {
       free(save->selection);
       free(save);

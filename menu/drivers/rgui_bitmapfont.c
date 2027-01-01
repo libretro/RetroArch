@@ -144,6 +144,44 @@ error:
 
 #ifdef HAVE_LANGEXTRA
 #include "rgui_strokes.h"
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+#include <encodings/deflate.h>
+#include "rgui_cjk.h"
+
+static bitmapfont_lut_t *bitmapfont_cjk_fallback(size_t first, size_t last,
+      const uint8_t *data, size_t len)
+{
+   size_t count = last - first + 1;
+   size_t bytes = count * 13;
+   size_t capacity = count * 10 * sizeof(uint16_t);
+   size_t read, written;
+   int status;
+   void *stream;
+   uint8_t *packed;
+   bitmapfont_lut_t *font = (bitmapfont_lut_t*)calloc(1, sizeof(*font));
+   if (!font)
+      return NULL;
+   font->glyph_min = (uint16_t)first;
+   font->glyph_max = (uint16_t)last;
+   if (!(font->rows = (uint16_t*)malloc(capacity)) ||
+       !(stream = rinflate_new(15)))
+      goto error;
+   /* Expand in place just like an installed RZIP sheet. */
+   packed = (uint8_t*)font->rows + capacity - bytes;
+   rinflate_set_in(stream, data, len);
+   rinflate_set_out(stream, packed, bytes);
+   status = rinflate_process(stream, &read, &written);
+   rinflate_free(stream);
+   if (status != RDEFLATE_PROCESS_END || written != bytes)
+      goto error;
+   bitmapfont_sheet_rows(packed, count, 10, 10, font->rows);
+   bitmapfont_fill_cjk_strokes(font);
+   return font;
+error:
+   bitmapfont_free_lut(font);
+   return NULL;
+}
+#endif
 
 static bitmapfont_lut_t *bitmapfont_draw_sheet(
       size_t first, size_t last, void (*draw)(uint16_t*))
@@ -287,8 +325,21 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    }
 
    bitmapfont_10x10_path(font_path, sizeof(font_path), font_file);
-   return bitmapfont_read_sheet(font_path, FONT_10X10_WIDTH, FONT_10X10_HEIGHT,
-         glyph_min, glyph_max);
+   {
+      bitmapfont_lut_t *font = bitmapfont_read_sheet(font_path,
+            FONT_10X10_WIDTH, FONT_10X10_HEIGHT, glyph_min, glyph_max);
+#if defined(HAVE_LANGEXTRA) && defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      if (!font)
+      {
+         if (language == RETRO_LANGUAGE_KOREAN)
+            return bitmapfont_cjk_fallback(glyph_min, glyph_max,
+                  bitmap10x10_kor_menu, sizeof(bitmap10x10_kor_menu));
+         return bitmapfont_cjk_fallback(glyph_min, glyph_max,
+               bitmap10x10_chn_menu, sizeof(bitmap10x10_chn_menu));
+      }
+#endif
+      return font;
+   }
 }
 
 #if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)

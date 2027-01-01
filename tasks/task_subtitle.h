@@ -41,6 +41,7 @@ typedef struct task_subtitle_entry
    const char *path;
    enum task_subtitle_source source;
    int track;
+   char language[32]; /* Optional display tag, owned by the catalog. */
 } task_subtitle_entry_t;
 
 RETRO_BEGIN_DECLS

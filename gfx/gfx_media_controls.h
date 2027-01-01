@@ -5,40 +5,54 @@
 #define GFX_MEDIA_CONTROLS_H
 #include "gfx_thumbnail.h"
 #include "gfx_media_slots.h"
+#include "gfx_media_layout.h"
 
 struct gfx_anim_preview;
+enum gfx_media_picker
+{
+   GFX_PICK_NONE, GFX_PICK_AUDIO, GFX_PICK_SUBTITLE, GFX_PICK_CHAPTER, GFX_PICK_DVD
+};
 struct gfx_anim_preview_audio_track;
 
 typedef struct gfx_media_rect { int x, y, w, h; } gfx_media_rect_t;
-/* Stable slots independent of the playback provider's optional actions. */
-enum gfx_media_slot
-{
-   MEDIA_SLOT_PLAY, MEDIA_SLOT_BACK, MEDIA_SLOT_FORWARD, MEDIA_SLOT_STOP,
-   MEDIA_SLOT_PREVIOUS, MEDIA_SLOT_NEXT, MEDIA_SLOT_SETTINGS,
-   MEDIA_SLOT_AUDIO, MEDIA_SLOT_CC, MEDIA_SLOT_SHADER,
-   MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK,
-   MEDIA_SLOT_SHORTCUT, MEDIA_SLOT_SHORTCUT_2, MEDIA_SLOT_SHORTCUT_3,
-   MEDIA_SLOT_COUNT
-};
-#define MEDIA_SHORTCUTS (MEDIA_SLOT_COUNT - MEDIA_SLOT_SHORTCUT)
 #define MEDIA_BUTTON_CAPACITY (10 + MEDIA_SHORTCUTS)
 #define MEDIA_SLOT_HIDDEN (1u << 30)
+typedef struct gfx_media_extra_button
+{
+   gfx_media_rect_t rect;
+   unsigned style, binding, interval;
+} gfx_media_extra_button_t;
+
+typedef struct gfx_media_extra_buffer
+{
+   gfx_media_extra_button_t *data;
+   unsigned capacity;
+} gfx_media_extra_buffer_t;
+
 typedef struct gfx_media_layout
 {
    gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
-   gfx_media_rect_t clock, track;
+   gfx_media_rect_t clock, track, edit;
    unsigned style;
+   unsigned short button_style[MEDIA_BUTTON_CAPACITY];
+   unsigned short timeline_style;
+   unsigned char image_hidden_bars, image_selected, image_hidden_buttons;
    bool custom;
    int unit;
    /* Keep native indices stable for the provider's optional actions. */
    unsigned button_count, shortcut_count;
+   gfx_media_extra_button_t *extra;
    unsigned char binding[MEDIA_SHORTCUTS];
    unsigned short interval[MEDIA_SHORTCUTS];
    bool top;
 } gfx_media_layout_t;
 #define GFX_MEDIA_COUNT(l) ((l).button_count + (l).shortcut_count)
-#define GFX_MEDIA_BINDING(l,i) ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count])
-#define GFX_MEDIA_INTERVAL(l,i) ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count])
+#define GFX_MEDIA_EXTRA(l,i) ((unsigned)(i) >= (l).button_count + MEDIA_SHORTCUTS)
+#define GFX_MEDIA_AT(l,i) ((l).extra[(i)-(l).button_count-MEDIA_SHORTCUTS])
+#define GFX_MEDIA_BUTTON(l,i) (GFX_MEDIA_EXTRA(l,i) ? &GFX_MEDIA_AT(l,i).rect : &(l).buttons[i])
+#define GFX_MEDIA_STYLE(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).style : (l).button_style[i])
+#define GFX_MEDIA_BINDING(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).binding : ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count]))
+#define GFX_MEDIA_INTERVAL(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).interval : ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count]))
 
 enum gfx_media_action
 {
@@ -73,6 +87,7 @@ typedef struct gfx_media_target
    const char *source_path; /* main thread, immutable session path */
    const struct gfx_anim_preview_audio_track *audio_tracks;
    bool (*select_audio)(void *user, int index, int64_t now);
+   bool (*open_picker)(void *settings_user, enum gfx_media_picker kind);
    bool (*request_audio)(void *user, int index);
    unsigned audio_track_count;
    int audio_track_index;
@@ -80,6 +95,10 @@ typedef struct gfx_media_target
    bool subtitle_tracks;
    bool docked, compact_captions, controls_top;
    unsigned placement[MEDIA_SLOT_COUNT], style;
+   const gfx_media_shortcut_t *extra;
+   unsigned extra_count;
+   gfx_media_extra_buffer_t *extra_buffer;
+   unsigned appearance[MEDIA_SLOT_COUNT];
    unsigned shortcut[MEDIA_SHORTCUTS]; /* Low four bits: action. Remaining bits: seek seconds. */
    unsigned queue_position, queue_count;
    bool (*dvd_command)(void *user, unsigned buttons);
@@ -148,6 +167,7 @@ static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
 typedef struct gfx_media_mailbox
 {
    gfx_media_view_t views[3];
+   gfx_media_extra_buffer_t extra[3];
    gfx_media_slots_t slots;
 } gfx_media_mailbox_t;
 RETRO_BEGIN_DECLS
@@ -155,6 +175,7 @@ RETRO_BEGIN_DECLS
 unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread);
 
 void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m);
+/* A consumed layout borrows extra buttons until the next receive. */
 bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out);
 void gfx_media_controls_audio_target(gfx_media_target_t *target,
       const struct gfx_anim_preview *session,
@@ -171,6 +192,24 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
+/* Timeline appearance uses the same two independent two-bit fields
+ * as button shape and icon style. Zero preserves the native renderer. */
+enum gfx_media_track_shape
+{
+   MEDIA_TRACK_DEFAULT, MEDIA_TRACK_THIN, MEDIA_TRACK_ROUNDED, MEDIA_TRACK_SQUARE
+};
+
+/* Local appearance bits 12-13 select the footprint. The shared style
+ * uses those bits for panel opacity, so only decode them from local data. */
+enum gfx_media_shape
+{
+   MEDIA_SHAPE_DEFAULT, MEDIA_SHAPE_ROUNDED, MEDIA_SHAPE_SQUARE, MEDIA_SHAPE_CIRCLE
+};
+#define MEDIA_ICON_STYLE(style) (((style) >> 14) & 3)
+#define MEDIA_SHAPE(style) (((style) >> 12) & 3)
+void gfx_media_place_button(gfx_media_rect_t *rect, unsigned value,
+      int width, int height, unsigned appearance);
+unsigned gfx_media_button_style(unsigned shared, unsigned local);
 void gfx_media_place(gfx_media_rect_t *rect, unsigned value, int width, int height);
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
       unsigned height, unsigned scale, bool top);

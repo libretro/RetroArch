@@ -172,6 +172,7 @@ typedef struct gfx_thumbnail_tag
    const char *path;
    unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
+   bool still_webp;              /* header ruled out animation */
    uint8_t index;                /* tag within its allocation */
    uint8_t refs;                 /* live tags, in the first tag only */
 } gfx_thumbnail_tag_t;
@@ -949,7 +950,8 @@ static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
  * whole-file still decode, which keeps small files on exotic
  * platforms working exactly as before. */
 static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
-      const char *path, enum image_type_enum ptype, bool *audio_only)
+      const char *path, enum image_type_enum ptype, bool *audio_only,
+      bool *still_webp)
 {
    if (   !gfx_thumbnail_is_video(ptype)
        && (ptype != IMAGE_TYPE_WEBP)
@@ -963,8 +965,14 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
     * PNGs, and that task supplies the APNG verdict from the bytes it
     * reads anyway, where a probe here would be an extra open per
     * thumbnail. */
-   if (ptype == IMAGE_TYPE_WEBP && gfx_anim_preview_probe(path) != 1)
-      return false;
+   if (ptype == IMAGE_TYPE_WEBP)
+   {
+      int probe = gfx_anim_preview_probe(path);
+      if (still_webp)
+         *still_webp = probe == 0;
+      if (probe != 1)
+         return false;
+   }
 
    gfx_thumbnail_anim_open_probed(thumbnail, path, -1, audio_only);
    if (!thumbnail->anim)
@@ -1334,6 +1342,10 @@ bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat)
 
 bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail)
 {
+#ifdef HAVE_AUDIOMIXER
+   if (thumbnail && thumbnail->music_player)
+      return gfx_music_player_take_completed((gfx_music_player_t*)thumbnail->music_player);
+#endif
    if (!thumbnail || !(thumbnail->flags & GFX_THUMB_FLAG_MEDIA_COMPLETED))
       return false;
    thumbnail->flags &= ~GFX_THUMB_FLAG_MEDIA_COMPLETED;
@@ -1770,7 +1782,7 @@ open_anim:
     * at the second displayed frame, which the static texture just
     * uploaded precedes.  The path-based open remains for animated
     * WEBP and any load where no stream was held. */
-   if (thumbnail_tag->path)
+   if (thumbnail_tag->path && !thumbnail_tag->still_webp)
    {
       void *vstream               = NULL;
       struct data_transfer *vxfer = NULL;
@@ -1890,6 +1902,7 @@ static bool gfx_thumbnail_unpark(gfx_thumbnail_t *thumbnail,
       tag.list_id           = gfx_thumb_st.list_id;
       tag.parked            = p;
       tag.park              = false;
+      tag.still_webp        = p->owner->still_webp;
       tag.path              = path;
       tag.upscale_threshold = upscale_threshold;
       thumbnail->list_id    = tag.list_id;
@@ -2245,7 +2258,7 @@ static void gfx_thumbnail_load_initial_cover(gfx_thumbnail_path_data_t *path_dat
    {
       /* Leave the stream timer in charge of on-demand downloads.
        * Otherwise finish the miss now so this frame does not probe twice. */
-      if (!settings->bools.network_on_demand_thumbnails)
+      if (!batch->network_on_demand)
       {
          gfx_thumbnail_reset(thumbnail);
          GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
@@ -2361,6 +2374,7 @@ void gfx_thumbnail_request(
       gfx_thumbnail_tag_t *thumbnail_tag;
       enum image_type_enum type;
       unsigned width;
+      bool still_webp = false;
       size_t path_len;
 
       thumbnail->file_hash = gfx_thumbnail_file_hash(
@@ -2378,7 +2392,8 @@ void gfx_thumbnail_request(
       /* A WebM or MP4 that serves as its own thumbnail takes
        * the sliding window rather than the whole-file still
        * decode; see gfx_thumbnail_try_video_open. */
-      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type, NULL))
+      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type,
+               NULL, &still_webp))
          goto end;
 
       if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
@@ -2401,6 +2416,7 @@ void gfx_thumbnail_request(
       thumbnail_tag->list_id   = p_gfx_thumb->list_id;
       thumbnail_tag->park      = gfx_thumb_parking;
       thumbnail_tag->parked    = NULL;
+      thumbnail_tag->still_webp = still_webp;
       thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
       if (width > 1)
          gfx_thumb_pending[gfx_thumb_pending_n++] = thumbnail_tag;
@@ -2897,6 +2913,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
    tag->list_id = thumbnail->list_id = gfx_thumb_st.list_id;
    tag->upscale_threshold = 0;
    tag->park = false;
+   tag->still_webp = false;
    tag->parked = NULL;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
    if (!duration_us && !bytes)
@@ -3925,7 +3942,7 @@ bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnai
    thumbnail->http_movie = gfx_web_movie_open(thumbnail, url);
 #else
    thumbnail->http_movie = gfx_thumbnail_try_video_open(thumbnail, url,
-         gfx_anim_preview_path_type(url), NULL);
+         gfx_anim_preview_path_type(url), NULL, NULL);
 #endif
    return thumbnail->http_movie;
 }
@@ -3946,6 +3963,7 @@ void gfx_thumbnail_request_file_ex(
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
    bool audio_only = false;
+   bool still_webp = false;
    size_t path_len;
    enum image_type_enum type;
 
@@ -3976,7 +3994,7 @@ void gfx_thumbnail_request_file_ex(
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
-            type, allow_music ? &audio_only : NULL))
+            type, allow_music ? &audio_only : NULL, &still_webp))
       return;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (audio_only && gfx_thumbnail_request_music_file(file_path, thumbnail))
@@ -4011,6 +4029,7 @@ void gfx_thumbnail_request_file_ex(
    thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
    thumbnail_tag->park      = gfx_thumb_parking;
    thumbnail_tag->parked    = NULL;
+   thumbnail_tag->still_webp = still_webp;
 
    if (gfx_thumbnail_push_single(thumbnail_tag))
    {
@@ -5611,18 +5630,11 @@ void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
    cfg->menu_icon_thumbnails   = settings->uints.menu_icon_thumbnails;
 }
 
-/* Try the generated name first. On a miss, reuse the extension
- * position for every alternate format in repository order. */
-static bool gfx_thumbnail_find_local(char *path, char *extension,
-      bool allow_non_png, bool known_missing)
+/* Reuse the slot's extension for alternate formats in repository order. */
+static bool gfx_thumbnail_find_alternate(char *path, char *extension,
+      bool known_missing)
 {
-   size_t i, capacity;
-   if (!known_missing && path_is_valid(path))
-      return true;
-   if (!allow_non_png)
-      return false;
-   if (!extension)
-      extension = path_get_extension_mutable(path);
+   size_t i, capacity, last = 0;
    if (!extension)
       return false;
 
@@ -5632,10 +5644,18 @@ static bool gfx_thumbnail_find_local(char *path, char *extension,
       size_t len = gfx_thumbnail_image_exts[i].len;
       if (len >= capacity)
          continue;
+      if (known_missing)
+      {
+         last = i;
+         continue;
+      }
       memcpy(extension, gfx_thumbnail_image_exts[i].suffix, len + 1);
-      if (!known_missing && path_is_valid(path))
+      if (path_is_valid(path))
          return true;
    }
+   if (last)
+      memcpy(extension, gfx_thumbnail_image_exts[last].suffix,
+            gfx_thumbnail_image_exts[last].len + 1);
    return false;
 }
 
@@ -5784,13 +5804,34 @@ static const char *gfx_thumbnail_update_path_values(
       capacity = PATH_MAX_LENGTH - dir_len;
 
       strlcpy(name, path_data->content_img, capacity);
-      thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-            playlist_allow_non_png, false);
+      thumbnail_found = path_is_valid(thumbnail_path);
+      if (!thumbnail_found && playlist_allow_non_png)
+      {
+         /* On demand, check a missing directory once per request instead
+          * of probing every suffix for every name. Keep the PNG hit fast
+          * and let explicit path updates retain their final candidate. */
+         if (lookup && dir_len)
+         {
+            char first = *name;
+            bool exists;
+            *name = '\0';
+            exists = path_is_directory(thumbnail_path);
+            *name = first;
+            if (!exists)
+            {
+               *lookup = GFX_THUMB_PATH_MISSING;
+               return thumbnail_path;
+            }
+         }
+         thumbnail_found = gfx_thumbnail_find_alternate(thumbnail_path,
+               path_get_extension_mutable(name), false);
+      }
       if (!thumbnail_found && *path_data->content_img_full)
       {
          strlcpy(name, path_data->content_img_full, capacity);
-         thumbnail_found = gfx_thumbnail_find_local(thumbnail_path, NULL,
-               playlist_allow_non_png, false);
+         thumbnail_found = path_is_valid(thumbnail_path)
+            || (playlist_allow_non_png && gfx_thumbnail_find_alternate(
+                     thumbnail_path, path_get_extension_mutable(name), false));
       }
 
       /* Explicit filename matching also accepts a title-only local image. */
@@ -5805,13 +5846,16 @@ static const char *gfx_thumbnail_update_path_values(
             size_t title_len = bracket - filename;
             if (title_len + sizeof(".png") <= capacity)
             {
-               memcpy(name, filename, title_len);
+               /* The last probe only changed the suffix in this slot. */
                memcpy(name + title_len, ".png", sizeof(".png"));
                /* The untagged filename often equals the label we just
                 * missed. Preserve the final suffix without probing again. */
-               thumbnail_found = gfx_thumbnail_find_local(thumbnail_path,
-                     name + title_len, playlist_allow_non_png,
-                     string_is_equal(name, path_data->content_img));
+               if (!string_is_equal(name, path_data->content_img))
+                  thumbnail_found = path_is_valid(thumbnail_path)
+                     || (playlist_allow_non_png && gfx_thumbnail_find_alternate(
+                              thumbnail_path, name + title_len, false));
+               else if (playlist_allow_non_png && !lookup)
+                  gfx_thumbnail_find_alternate(thumbnail_path, name + title_len, true);
             }
             else
                *name = '\0';

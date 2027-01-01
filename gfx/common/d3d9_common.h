@@ -160,6 +160,8 @@ typedef struct d3d9_video
    void *preset_made;
    /* and the decoded textures the GPU still reads (d3d9_hlsl_lend_t) */
    void *preset_lends;
+   /* and what its parse has read, for the next chain to be compiled from */
+   void *preset_files;
 
    char *shader_path;
    overlay_t *overlays;
@@ -309,7 +311,8 @@ typedef struct d3d9_video
 
 /* The menu's vertex ring: dynamic, so a lock that starts it over
  * (DISCARD) gets fresh memory and one that appends (NOOVERWRITE) does
- * not wait for the draws still reading what came before */
+ * not wait for the draws still reading what came before. A frame goes on
+ * where the last one stopped: only a full ring starts over. */
 #define D3D9_MENU_VBUF_SIZE 8192
 
 static INLINE bool d3d9_menu_vbuf_create(d3d9_video_t *d3d)
@@ -356,6 +359,34 @@ static INLINE void d3d9_menu_vbuf_unmap(d3d9_video_t *d3d)
          (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer);
 }
 
+/* A shader pass's four vertices, @size bytes: written again only when
+ * the frame changes size, but then with the last frames' draws still
+ * to read them. Dynamic, so that the write gets fresh memory and does
+ * not wait for those. */
+static INLINE bool d3d9_pass_vbuf_create(LPDIRECT3DDEVICE9 dev, UINT size,
+      LPDIRECT3DVERTEXBUFFER9 *out)
+{
+   if (SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(dev, size,
+               D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+               D3DPOOL_DEFAULT, out, NULL)))
+      return true;
+   *out = NULL;
+   return false;
+}
+
+static INLINE bool d3d9_pass_vbuf_write(LPDIRECT3DVERTEXBUFFER9 vbuf,
+      const void *verts, UINT size)
+{
+   void *p = NULL;
+   if (     FAILED(IDirect3DVertexBuffer9_Lock(vbuf, 0, 0, &p,
+                  D3DLOCK_DISCARD))
+         || !p)
+      return false;
+   memcpy(p, verts, size);
+   IDirect3DVertexBuffer9_Unlock(vbuf);
+   return true;
+}
+
 bool d3d9_create_device(void *dev,
       void *d3dpp,
       void *d3d,
@@ -369,6 +400,12 @@ void *d3d9_create(void);
 bool d3d9_initialize_symbols(enum gfx_ctx_api api);
 
 void d3d9_deinitialize_symbols(void);
+
+#ifndef _XBOX
+/* Whether the window, @dims now, is not the size its back buffer was
+ * made: Present stretches it until a reset */
+bool d3d9_backbuffer_outgrown(d3d9_video_t *d3d, unsigned dims);
+#endif
 
 void d3d9_make_d3dpp(d3d9_video_t *d3d,
       const video_info_t *info, void *_d3dpp);

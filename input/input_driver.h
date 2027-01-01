@@ -420,6 +420,16 @@ const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);
 void input_remote_pad_frame(void);
+enum input_switch_preview_button
+{
+   INPUT_SWITCH_HOME    = 1,
+   INPUT_SWITCH_CAPTURE = 2,
+   INPUT_SWITCH_CHAT    = 4
+};
+unsigned input_switch_preview(unsigned pad);
+/* Low four bits are clicked touch quadrants, left to right, top to bottom. */
+#define INPUT_PREVIEW_PS 0x10u
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], unsigned *ps_buttons);
 void input_remote_pad_stop(bool restore);
 #else
 #define input_remote_pad_active() false
@@ -879,9 +889,9 @@ typedef struct
     * input_driver_deadzones_refresh() when what they come from changes. */
    float port_deadzone[MAX_USERS][2];
    /* the sticks' outer deadzone and anti-deadzone, from the settings */
-   float stick_outer;
-   float stick_anti;
-   float stick_curve;   /* the response curve's power: 1 a straight line */
+   float stick_outer[MAX_USERS];
+   float stick_anti[MAX_USERS];
+   float stick_curve[MAX_USERS];   /* the response curve's power: 1 a straight line */
    input_mouse_info_t input_mouse_info[MAX_INPUT_DEVICES];
    input_keyboard_info_t input_keyboard_info[MAX_INPUT_DEVICES];
    /* the listed keyboards' identities, and what each port reads */
@@ -2840,6 +2850,8 @@ bool input_entry_set_depth(unsigned number, unsigned percent);
 size_t input_entry_spec(unsigned number, char *s, size_t len);
 /* The entries and macros written into a configuration to be saved. */
 void input_entries_write(void *conf);
+/* Those that differ from the ones @base has, into an override. */
+void input_entries_write_changed(void *conf, void *base);
 
 /* input_plays_as_device_N, input_plays_as_player_N and the entries'
  * own hotkeys, input_plays_as_<hotkey>_btn_N and _axis_N, N from 1:

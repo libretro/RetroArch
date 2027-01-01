@@ -45,6 +45,7 @@ typedef struct texture
    void *view;     /* the shader resource view a semantic binds */
    void *srv_heap;
    struct { float x, y, z, w; } size_data;
+   bool box_mips;
 } d3d11_texture_t;
 typedef d3d11_texture_t d3d12_texture_t;
 
@@ -172,6 +173,7 @@ static void d3d12_generate_mipmaps(struct context *cmd,
    CHECK(texture->handle->state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
+static bool dxgi_format_is_integer(unsigned format) { (void)format; return false; }
 #include "driver_code.inc"
 
 static void run_case(int api, unsigned passes, unsigned feedback_pass,

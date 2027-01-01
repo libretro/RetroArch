@@ -35,7 +35,9 @@ ifneq (,$(findstring hardfloat,$(extra_rules_gcc)))
 endif
 
 ifeq (release,$(build))
-   extra_flags += -O2
+   # The filters' loops are written for the vectoriser, which GCC leaves
+   # out of most of them at -O2.
+   extra_flags += -O3
 endif
 
 ifeq (debug,$(build))

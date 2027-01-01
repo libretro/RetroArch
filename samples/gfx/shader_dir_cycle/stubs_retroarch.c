@@ -50,6 +50,14 @@ settings_t *config_get_ptr(void)
    return &settings;
 }
 
+/* No preset is on a share here */
+void config_missed_add(enum config_missed_kind kind, const char *path)
+{
+   (void)kind;
+   (void)path;
+}
+void config_missed_clear(enum config_missed_kind kind) { (void)kind; }
+
 static runloop_state_t runloop_st;
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 
@@ -79,6 +87,11 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
    abort();
 }
 
+bool video_driver_shader_deferred_replace(unsigned type, const char *path,
+      bool message)
+{ (void)type; (void)path; (void)message; return false; }
+void *video_driver_shader_read_start(const char *path)
+{ (void)path; return NULL; }
 void video_driver_shader_deferred_release(shader_load_deferred_t *d)
 {
    (void)d;

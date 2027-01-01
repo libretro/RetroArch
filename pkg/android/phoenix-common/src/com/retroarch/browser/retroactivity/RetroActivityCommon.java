@@ -44,6 +44,7 @@ import android.system.Os;
 import android.view.accessibility.AccessibilityManager;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.graphics.Point;
 import android.view.Display;
@@ -2408,6 +2409,41 @@ public class RetroActivityCommon extends NativeActivity
   public String getInputDeviceName(InputDevice device)
   {
     return device.getName();
+  }
+
+  public byte[][] getGamepadProfiles(byte[] name, int vendor, int product)
+  {
+    return GamepadProfiles.lookup(name, vendor, product);
+  }
+
+  /** Only queried for the built-in Android Gamepad fallback. */
+  @TargetApi(19)
+  public int getGamepadLayout(int id)
+  {
+    if (Build.VERSION.SDK_INT < 19)
+      return 0;
+    InputDevice pad = InputDevice.getDevice(id);
+    if (pad == null || (pad.getSources() & InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD)
+      return 0;
+
+    // Bits shared with android_input_configure_gamepad(). Prefer a complete
+    // hat and the dedicated trigger pair when devices expose both forms.
+    int layout = 0;
+    if (pad.getMotionRange(MotionEvent.AXIS_HAT_X) == null ||
+        pad.getMotionRange(MotionEvent.AXIS_HAT_Y) == null)
+    {
+      boolean[] keys = pad.hasKeys(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+          KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT);
+      if (keys[0] && keys[1] && keys[2] && keys[3])
+        layout |= 1;
+    }
+    if (pad.getMotionRange(MotionEvent.AXIS_LTRIGGER) != null &&
+        pad.getMotionRange(MotionEvent.AXIS_RTRIGGER) != null)
+      layout |= 2;
+    else if (pad.getMotionRange(MotionEvent.AXIS_BRAKE) != null &&
+             pad.getMotionRange(MotionEvent.AXIS_GAS) != null)
+      layout |= 4;
+    return layout;
   }
 
   /** Called on KitKat and later. Keep both IDs from the same device as the name. */

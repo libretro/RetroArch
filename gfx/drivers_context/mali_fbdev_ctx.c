@@ -295,8 +295,13 @@ static void *gfx_ctx_mali_fbdev_init(void *video_driver)
    return mali;
 
 error:
+   /* Not gfx_ctx_mali_fbdev_destroy(), which is for the global context
+    * and may restart RetroArch. */
+#ifdef HAVE_EGL
    egl_report_error();
-   gfx_ctx_mali_fbdev_destroy(mali);
+   egl_destroy(&mali->egl);
+#endif
+   free(mali);
    return NULL;
 }
 

@@ -1482,6 +1482,16 @@ jobs:
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$T/gles_lend"
           rm -rf "$T"
 
+      - name: glcore's ring of menu, text and overlay vertices
+        run: |
+          set -eu
+          CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/gl_vertex_ring/run.sh
+
+      - name: Menu glow and backdrop blur ask nothing of GL (surfaceless OpenGL)
+        run: |
+          set -eu
+          ASAN_OPTIONS=detect_leaks=0 CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/gl_menu_glow/run.sh
+
       - name: GL2 and GL3 persistent menu uploads (desktop GL and GLES3)
         run: |
           set -eu
@@ -1834,6 +1844,18 @@ jobs:
           test -x vulkan_ctx_double_free_test
           timeout 60 ./vulkan_ctx_double_free_test
           echo "[pass] vulkan_ctx_double_free_test"
+
+      - name: Build and run ctx_init_failure_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/gfx/ctx_init_failure
+        run: |
+          set -eu
+          # The Emscripten, Orbis, Switch, Vita, QNX, VideoCore and Mali GL
+          # context drivers, from their shipping sources: an init that
+          # fails at any stage frees the context's own memory and
+          # leaves the video driver's alone.
+          make clean && make check SANITIZER=address,undefined
+          echo "[pass] ctx_init_failure_test"
 
       - name: Build and run gfx_thumbnail_status_atomic_test (TSan)
         shell: bash
@@ -2436,6 +2458,11 @@ jobs:
           fi
           pkill openbox || true
           sudo kill "$XORG_PID" || true
+          # A borderless fullscreen toggle of a real SDL2 window by a
+          # window manager, without SDL's wait for it, and none offered
+          # where there is no window manager.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
+             xvfb-run -a -s "-screen 0 1280x960x24 -noreset" python3 samples/gfx/sdl2_fullscreen_toggle/run.py
 
       - name: Screen Resolution through Mutter's DisplayConfig (ASan + UBSan, TSan)
         shell: bash
@@ -2648,6 +2675,9 @@ jobs:
           make -C samples/gfx/d3d8_cleanup clean check SANITIZER=address,undefined
           make -C samples/gfx/d3d8_cleanup clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/gfx/d3d8_cleanup clean
+          # Its menu's vertices: a ring that never waits for the GPU
+          CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/d3d8_menu_ring/run.sh
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all sh samples/gfx/d3d8_menu_ring/run.sh
 
       - name: D3D11/12 shader feedback lifecycle (Linux and mingw + Wine)
         shell: bash
@@ -2666,6 +2696,15 @@ jobs:
           make -C samples/gfx/d3d12_mipmaps clean check SANITIZER=address,undefined
           make -C samples/gfx/d3d12_mipmaps clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
           make -C samples/gfx/d3d12_mipmaps clean
+
+      - name: D3D12 preset swaps without a drain (Linux and mingw + Wine)
+        shell: bash
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make -C samples/gfx/d3d12_preset_swap clean check SANITIZER=address,undefined
+          make -C samples/gfx/d3d12_preset_swap clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
+          make -C samples/gfx/d3d12_preset_swap clean
 
       - name: D3D11 video decode backend (Linux and mingw + Wine)
         shell: bash
@@ -3172,6 +3211,9 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./drm_hdr_test
           echo "[pass] drm_hdr_test"
+
+      - name: KMS GL context's HDR probe and mode switch
+        run: CFLAGS='-fsanitize=address,undefined' python3 samples/gfx/drm_ctx/run.py
 
       - name: Build and run drm_surface_lifetime_test (ASan + UBSan)
         shell: bash
@@ -3916,6 +3958,11 @@ jobs:
       - name: MinGW strict C89 float math
         run: CC=x86_64-w64-mingw32-gcc WINEDEBUG=-all python3 samples/gfx/mingw_c89_math/run.py
 
+      - name: Vulkan frame textures and their spare
+        run: |
+          set -eu
+          CFLAGS='-g -fsanitize=address,undefined' sh samples/gfx/vulkan_frame_spare/run.sh
+
       - name: Vulkan synchronous readback slot
         run: python3 samples/gfx/vulkan_readback_slot/run.py
 
@@ -3989,6 +4036,15 @@ jobs:
           python3 samples/gfx/dxgi_present/run.py
           CC=x86_64-w64-mingw32-gcc TEST_RUNNER=wine WINEDEBUG=-all python3 samples/gfx/dxgi_present/run.py
 
+      - name: D3D11 and D3D12 take one turn of the latency object a present
+        shell: bash
+        run: |
+          set -eu
+          # dxgi_latency_wait() cut from its source, and each present of
+          # both drivers held to a turn before it.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/dxgi_latency/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/dxgi_latency/run.py
+
       - name: D3D11 and D3D12 report a present as immediate only past the compositor
         shell: bash
         run: |
@@ -4005,6 +4061,14 @@ jobs:
           # screen's selection.
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/x11_present_immediate/run.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/x11_present_immediate/run.py
+          # An X11 fullscreen toggle by the window manager: what it is
+          # asked, when a toggle has to restart the drivers instead, and
+          # that each X context takes it.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/x11_fullscreen_toggle/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 samples/gfx/x11_fullscreen_toggle/run.py
+          # And on Wayland, EGL and Vulkan: a toggle asks the compositor
+          # alone, and the surface there is stays.
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 samples/gfx/wayland_fullscreen_toggle/run.py
           # And on Wayland: the connector a wl_output's name stands for,
           # the CRTC behind it among made-up cards (never probing a
           # connector), the display server's clock following the

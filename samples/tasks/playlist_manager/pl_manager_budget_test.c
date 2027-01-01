@@ -39,6 +39,8 @@
 #include <boolean.h>
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
+#include <streams/file_stream.h>
+#include <file/file_path.h>
 #include <string/stdstring.h>
 
 #include "../../../playlist.h"
@@ -85,11 +87,17 @@ unsigned cpu_features_get_core_amount(void) { return 1; }
 /* Stubs                                                               */
 /* ------------------------------------------------------------------ */
 
+/* One core with its info file, one without */
 bool core_info_find(const char *core_path, core_info_t **core_info)
 {
-   if (core_info)
-      *core_info = NULL;
-   return false;
+   static core_info_t with, without;
+   const char *name     = path_basename(core_path);
+   with.display_name    = (char*)"With Info";
+   with.flags           = CORE_INFO_FLAG_HAS_INFO;
+   without.display_name = (char*)"without_libretro";
+   *core_info = string_is_equal(name, "with_libretro.so") ? &with
+      : string_is_equal(name, "without_libretro.so") ? &without : NULL;
+   return *core_info != NULL;
 }
 
 bool core_info_core_file_id_is_equal(const char *a, const char *b)
@@ -598,6 +606,51 @@ static void lane_reset_cores(void)
       fprintf(stderr, "[pass] reset cores lane\n");
 }
 
+static unsigned told_unsaved;
+static void unsaved_msg(retro_task_t *task, const char *msg,
+      unsigned prio, unsigned duration, bool flush)
+{
+   (void)task; (void)prio; (void)duration; (void)flush;
+   if (msg && strstr(msg, "unsaved"))
+      told_unsaved++;
+}
+
+/* A playlist that cannot be written, as on a full disk: the task ends in
+ * an error, and the file is as it was. Here its temporary file cannot be
+ * made. */
+static void lane_unsaved(void)
+{
+   char path[512], temp[520];
+   playlist_config_t config;
+   playlist_t *pl;
+   const struct playlist_entry *e = NULL;
+   unsigned ticks = 0;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/unsaved.lpl", fixture_dir);
+   snprintf(temp, sizeof(temp), "%s.tmp", path);
+   if (!path_mkdir(temp) || !(f = fopen(path, "wb")))
+   {
+      CHECK(false, "unsaved: fixture");
+      return;
+   }
+   fputs("{\"version\":\"1.5\",\"items\":[{\"path\":\"/r/g.nes\","
+         "\"label\":\"G\",\"core_path\":\"/c/x_libretro.so\","
+         "\"core_name\":\"X\",\"crc32\":\"\",\"db_name\":\"\"}]}", f);
+   fclose(f);
+   config_for(&config, path);
+   task_queue_init(false, unsaved_msg);
+   CHECK(task_push_pl_manager_reset_cores(&config), "unsaved: push");
+   while (queue_busy() && ticks++ < 100000)
+      task_queue_check();
+   task_queue_deinit();
+   CHECK(told_unsaved, "unsaved: nothing said that it was not saved");
+   if ((pl = playlist_init(&config)))
+      playlist_get_index(pl, 0, &e);
+   CHECK(e && string_is_equal(e->core_name, "X"), "unsaved: file changed");
+   playlist_free(pl);
+   filestream_delete(temp);
+}
+
 /* Processing the first M3U deletes the playlist entry for the second
  * one. Its pending path must still be usable on the next task tick. */
 static void lane_nested_m3u(void)
@@ -649,6 +702,207 @@ static void lane_nested_m3u(void)
    playlist_free(pl);
 }
 
+/* A share that has what is under there/, has not what is under gone/,
+ * and does not answer for silent/ */
+bool __real_path_is_valid(const char *path);
+int __real_path_presence(const char *path);
+
+bool __wrap_path_is_valid(const char *path)
+{
+   if (string_starts_with(path, "smb://"))
+      return string_starts_with(path, "smb://there/");
+   return __real_path_is_valid(path);
+}
+
+int __wrap_path_presence(const char *path)
+{
+   if (string_starts_with(path, "smb://"))
+      return string_starts_with(path, "smb://silent/") ? -1
+         : string_starts_with(path, "smb://there/");
+   return __real_path_presence(path);
+}
+
+static void lane_what_is_gone(void)
+{
+   /* What is on a line with + stays */
+   static const char *const paths[] = {
+      "+smb://there/a.bin",
+      "+smb://silent/b.bin",
+      "+smb://silent/d.zip#d.bin",
+      /* A share that is not there, or has nothing in it */
+      "+smb://gone/c.bin",
+      /* A folder a drive is mounted on, without it */
+      "+$/empty/a.bin",
+      "+$/empty/roms/sub/b.bin",
+      "+$/empty/roms/e.zip#e.bin",
+      /* A link to a drive that is not there */
+      "+$/filled/link/a.bin",
+      "+$/filled/link/sub/b.bin",
+      /* A drive that has gone with its folder */
+      "+/nowhere/f.bin",
+      "+/media/nobody/drive/roms/g.bin",
+      "+$/media/drive/h.bin",
+      "+$/media/me/drive/roms/i.bin",
+      "+Q:/roms/j.bin",
+      "+Q:\\roms\\q.bin",
+      /* Deleted, alone or with its folder */
+      "-$/filled/k.bin",
+      "-$/filled/l.zip#l.bin",
+      "-$/filled/deleted/m.bin",
+      "-$/filled/deleted/sub/n.bin",
+      "-$/filled/deleted/sub/o.bin",
+      "-$/media/me/other/roms/p.bin"
+   };
+   char path[PATH_MAX_LENGTH];
+   playlist_config_t config;
+   playlist_t *list;
+   size_t i, next = 0;
+
+   static const char *const dirs[] = {
+      "empty", "filled", "media", "media/me", "media/me/other"
+   };
+   for (i = 0; i < ARRAY_SIZE(dirs); i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", fixture_dir, dirs[i]);
+      CHECK(path_mkdir(path), "gone: %s", path);
+   }
+   snprintf(path, sizeof(path), "%s/filled/there.txt", fixture_dir);
+   CHECK(filestream_write_file(path, "x", 1), "gone: %s", path);
+   snprintf(path, sizeof(path), "%s/media/me/other/there.txt", fixture_dir);
+   CHECK(filestream_write_file(path, "x", 1), "gone: %s", path);
+#ifndef _WIN32
+   snprintf(path, sizeof(path), "%s/filled/link", fixture_dir);
+   CHECK(!symlink("/nowhere/drive", path), "gone: %s", path);
+#endif
+
+   snprintf(path, sizeof(path), "%s/share.lpl", fixture_dir);
+   memset(&config, 0, sizeof(config));
+   config.capacity = 100;
+   playlist_config_set_path(&config, path);
+   list = playlist_init(&config);
+   for (i = ARRAY_SIZE(paths); i-- > 0; )
+   {
+      struct playlist_entry entry;
+      memset(&entry, 0, sizeof(entry));
+      snprintf(path, sizeof(path), "%s%s",
+            paths[i][1] == '$' ? fixture_dir : "",
+            paths[i] + (paths[i][1] == '$' ? 2 : 1));
+      entry.path      = path;
+      entry.label     = (char*)paths[i];
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      CHECK(playlist_push(list, &entry), "gone: push %s", paths[i]);
+   }
+   playlist_write_file(list);
+   playlist_free(list);
+
+   clock_step = 0;
+   task_queue_init(false, NULL);
+   CHECK(task_push_pl_manager_clean_playlist(&config), "gone: task");
+   for (i = 0; i < 100000 && queue_busy(); i++)
+      task_queue_check();
+   task_queue_deinit();
+
+   list = playlist_init(&config);
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      bool kept;
+      if (next < playlist_size(list))
+         playlist_get_index(list, next, &entry);
+      if ((kept = entry && string_is_equal(entry->label, paths[i])))
+         next++;
+      CHECK(kept == (paths[i][0] == '+'), "gone: %s was %s", paths[i],
+            kept ? "kept" : "removed");
+   }
+   CHECK(next == playlist_size(list), "gone: %u entries, not %u",
+         (unsigned)playlist_size(list), (unsigned)next);
+   playlist_free(list);
+}
+
+static void lane_cores(void)
+{
+   /* The core of an entry, its name, and the name it has after that */
+   static const char *const cores[][3] = {
+      { "$/cores/with_libretro.so",     "Old Name", "With Info" },
+      { "$/cores/without_libretro.so",  "Its Name", "Its Name" },
+      /* Not in the list of cores */
+      { "$/cores/other_libretro.so",    "Other",    "Other" },
+      /* Deleted, alone or with its folder */
+      { "$/cores/deleted_libretro.so",  "Deleted",  "DETECT" },
+      { "$/cores/sub/old_libretro.so",  "Old",      "DETECT" },
+      /* On what is not there */
+      { "$/nocores/with_libretro.so",   "Empty",    "Empty" },
+      { "/media/nobody/drive/a.so",     "Stick",    "Stick" },
+      { "Q:\\cores\\a_libretro.dll",    "Letter",   "Letter" },
+      { "smb://silent/a_libretro.so",   "Silent",   "Silent" },
+      { "smb://gone/a_libretro.so",     "No Share", "No Share" },
+      { "builtin",                      "Built In", "Built In" },
+      { "DETECT",                       "DETECT",   "DETECT" },
+      { "DETECT",                       "Half",     "DETECT" }
+   };
+   char path[PATH_MAX_LENGTH];
+   char core[PATH_MAX_LENGTH];
+   playlist_config_t config;
+   playlist_t *list;
+   size_t i;
+
+   snprintf(path, sizeof(path), "%s/cores", fixture_dir);
+   CHECK(path_mkdir(path), "cores: %s", path);
+   snprintf(path, sizeof(path), "%s/nocores", fixture_dir);
+   CHECK(path_mkdir(path), "cores: %s", path);
+   for (i = 0; i < 3; i++)
+   {
+      snprintf(path, sizeof(path), "%s%s", fixture_dir, cores[i][0] + 1);
+      CHECK(filestream_write_file(path, "x", 1), "cores: %s", path);
+   }
+
+   snprintf(path, sizeof(path), "%s/cores.lpl", fixture_dir);
+   memset(&config, 0, sizeof(config));
+   config.capacity = 100;
+   playlist_config_set_path(&config, path);
+   list = playlist_init(&config);
+   for (i = ARRAY_SIZE(cores); i-- > 0; )
+   {
+      struct playlist_entry entry;
+      memset(&entry, 0, sizeof(entry));
+      snprintf(path, sizeof(path), "%s/game%05u.bin", fixture_dir, (unsigned)i);
+      snprintf(core, sizeof(core), "%s%s",
+            *cores[i][0] == '$' ? fixture_dir : "",
+            cores[i][0] + (*cores[i][0] == '$'));
+      entry.path      = path;
+      entry.label     = (char*)"Game";
+      entry.core_path = core;
+      entry.core_name = (char*)cores[i][1];
+      CHECK(playlist_push(list, &entry), "cores: push %s", core);
+   }
+   playlist_write_file(list);
+   playlist_free(list);
+
+   clock_step = 0;
+   task_queue_init(false, NULL);
+   CHECK(task_push_pl_manager_clean_playlist(&config), "cores: task");
+   for (i = 0; i < 100000 && queue_busy(); i++)
+      task_queue_check();
+   task_queue_deinit();
+
+   list = playlist_init(&config);
+   CHECK(playlist_size(list) == ARRAY_SIZE(cores), "cores: %u entries",
+         (unsigned)playlist_size(list));
+   for (i = 0; i < playlist_size(list) && i < ARRAY_SIZE(cores); i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      bool reset;
+      playlist_get_index(list, i, &entry);
+      reset = string_is_equal(cores[i][2], "DETECT");
+      CHECK(string_is_equal(entry->core_name, cores[i][2]),
+            "cores: %s is named %s", cores[i][0], entry->core_name);
+      CHECK(reset == string_is_equal(entry->core_path, "DETECT"),
+            "cores: %s is now %s", cores[i][0], entry->core_path);
+   }
+   playlist_free(list);
+}
+
 int main(void)
 {
 
@@ -671,6 +925,9 @@ int main(void)
    lane_duplicates();
    lane_reset_cores();
    lane_nested_m3u();
+   lane_unsaved();
+   lane_what_is_gone();
+   lane_cores();
 
    sample_fixture_remove(fixture_dir);
 

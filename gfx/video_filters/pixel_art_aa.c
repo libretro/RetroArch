@@ -54,7 +54,7 @@ static unsigned paa_query_input_formats(void) {
 }
 
 static unsigned paa_query_output_formats(unsigned input_format) {
-   return input_format;
+   return input_format | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned paa_query_num_threads(void *data) {

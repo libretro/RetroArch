@@ -41,6 +41,8 @@ typedef struct gfx_ctx_sdl3_data
    SDL_GLContext shared_ctx;
    int interval;
    bool core_hw_context_enable;
+   bool core;          /* what the context was asked for with */
+   bool debug;
    bool adaptive_vsync;
    bool use_hw_ctx;    /* a shared context is wanted */
    bool shared_failed; /* and it could not be made */
@@ -54,10 +56,22 @@ static enum gfx_ctx_api sdl3_gl_api = GFX_CTX_OPENGL_API;
 static unsigned sdl3_gl_major = 0;
 static unsigned sdl3_gl_minor = 0;
 
-/* Cached GL contexts. Allow using the GL context across video
- * rebuilds. */
-static SDL_GLContext sdl3_gl_cached_ctx = NULL;
-static SDL_GLContext sdl3_gl_cached_shared_ctx = NULL;
+/* The contexts of a video that went while the core wanted its own kept
+ * (VIDEO_FLAG_CACHE_CONTEXT), for the next one, and what they were made
+ * for: they are only good for a video that asks for the same. SDL's
+ * video and its GL library are held up for them. */
+static struct
+{
+   SDL_GLContext ctx;
+   SDL_GLContext shared_ctx;
+   enum gfx_ctx_api api;
+   unsigned major;
+   unsigned minor;
+   bool core;
+   bool debug;
+} sdl3_gl_kept;
+
+void sdl3_gl_release_kept(void);
 
 /* The make_current hook receives no pointer, so track it at
  * the file scope (same as x_ctx). */
@@ -69,6 +83,74 @@ static bool sdl3_gl_core_profile(gfx_ctx_sdl3_data_t *sdl)
    if (sdl && sdl->core_hw_context_enable)
       return true;
    return sdl3_gl_major > 3 || (sdl3_gl_major == 3 && sdl3_gl_minor >= 1);
+}
+
+/* Lets go of what holds them up */
+static void sdl3_ctx_forget_kept(void)
+{
+   sdl3_gl_kept.ctx        = NULL;
+   sdl3_gl_kept.shared_ctx = NULL;
+   SDL_GL_UnloadLibrary();
+   SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+void sdl3_gl_release_kept(void)
+{
+   if (!sdl3_gl_kept.ctx)
+      return;
+   if (sdl3_gl_kept.shared_ctx)
+      SDL_GL_DestroyContext(sdl3_gl_kept.shared_ctx);
+   SDL_GL_DestroyContext(sdl3_gl_kept.ctx);
+   sdl3_ctx_forget_kept();
+}
+
+static bool sdl3_ctx_keep_contexts(gfx_ctx_sdl3_data_t *sdl)
+{
+   if (     !sdl->ctx || !sdl->win || sdl3_gl_kept.ctx
+         || !((uint32_t)retro_atomic_load_relaxed_int(
+               &video_state_get_ptr()->flags) & VIDEO_FLAG_CACHE_CONTEXT)
+         || !SDL_InitSubSystem(SDL_INIT_VIDEO))
+      return false;
+   if (!SDL_GL_LoadLibrary(NULL))
+   {
+      SDL_QuitSubSystem(SDL_INIT_VIDEO);
+      return false;
+   }
+   SDL_GL_MakeCurrent(sdl->win, NULL);
+   sdl3_gl_kept.ctx        = sdl->ctx;
+   sdl3_gl_kept.shared_ctx = sdl->shared_ctx;
+   sdl3_gl_kept.api        = sdl3_gl_api;
+   sdl3_gl_kept.major      = sdl3_gl_major;
+   sdl3_gl_kept.minor      = sdl3_gl_minor;
+   sdl3_gl_kept.core       = sdl->core;
+   sdl3_gl_kept.debug      = sdl->debug;
+   return true;
+}
+
+/* Hands them on to the new window, or lets go of them */
+static bool sdl3_ctx_take_contexts(gfx_ctx_sdl3_data_t *sdl)
+{
+   if (!sdl3_gl_kept.ctx)
+      return false;
+   if (     sdl3_gl_kept.api   == sdl3_gl_api
+         && sdl3_gl_kept.major == sdl3_gl_major
+         && sdl3_gl_kept.minor == sdl3_gl_minor
+         && sdl3_gl_kept.core  == sdl->core
+         && sdl3_gl_kept.debug == sdl->debug
+         && (sdl3_gl_kept.shared_ctx != NULL) == sdl->use_hw_ctx)
+   {
+      if (SDL_GL_MakeCurrent(sdl->win, sdl3_gl_kept.ctx))
+      {
+         sdl->ctx        = sdl3_gl_kept.ctx;
+         sdl->shared_ctx = sdl3_gl_kept.shared_ctx;
+         sdl3_ctx_forget_kept();
+         return true;
+      }
+      RARCH_WARN("[SDL3 GL] Failed to bind cached GL context, creating anew: %s.\n",
+            SDL_GetError());
+   }
+   sdl3_gl_release_kept();
+   return false;
 }
 
 #ifdef HAVE_VIDEO_WINDOWS
@@ -85,7 +167,6 @@ static retro_atomic_int_t sdl3_gl_windows_drawable;
 static void sdl3_ctx_destroy(void *data)
 {
    gfx_ctx_sdl3_data_t *sdl = (gfx_ctx_sdl3_data_t*)data;
-   video_driver_state_t *video_st = video_state_get_ptr();
 
    if (!sdl)
       return;
@@ -94,15 +175,7 @@ static void sdl3_ctx_destroy(void *data)
    sdl3_video_windows_free(sdl, sdl3_ctx_window_destroy);
 #endif
 
-   if (sdl->ctx && ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_CACHE_CONTEXT))
-   {
-      /* hw_render.cache_context reinit: keep the context alive for
-       * the next set_video_mode instead of destroying it. */
-      SDL_GL_MakeCurrent(sdl->win, NULL);
-      sdl3_gl_cached_ctx = sdl->ctx;
-      sdl3_gl_cached_shared_ctx = sdl->shared_ctx;
-   }
-   else
+   if (!sdl3_ctx_keep_contexts(sdl))
    {
       if (sdl->ctx)
          SDL_GL_DestroyContext(sdl->ctx);
@@ -118,11 +191,8 @@ static void sdl3_ctx_destroy(void *data)
    }
 
    /* SDL3 refcounts subsystems; this balances the SDL_InitSubSystem
-    * in sdl3_ctx_init. While a cached context is stashed, keep our
-    * reference: letting the refcount hit zero would tear the context
-    * down with the subsystem. The next init adopts it. */
-   if (!sdl3_gl_cached_ctx)
-      SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    * in sdl3_ctx_init. */
+   SDL_QuitSubSystem(SDL_INIT_VIDEO);
 
    if (sdl3_gl_current == sdl)
       sdl3_gl_current = NULL;
@@ -145,10 +215,7 @@ static void *sdl3_ctx_init(void *video_driver)
 
    sdl3_set_app_metadata();
 
-   /* When a cached context is stashed, the previous instance kept its
-    * video-subsystem reference to protect it - adopt that reference
-    * instead of initializing again. */
-   if (!sdl3_gl_cached_ctx && !SDL_InitSubSystem(SDL_INIT_VIDEO))
+   if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
    {
       RARCH_WARN("[SDL3 GL] Failed to initialize SDL video subsystem: %s.\n", SDL_GetError());
       free(sdl);
@@ -225,20 +292,25 @@ static bool sdl3_ctx_set_video_mode(void *data,
       return false;
    had_window = sdl->win != NULL;
 
-   /* GL attributes must be set before the window is created. */
+   /* GL attributes must be set before the window is created. A new
+    * main window starts from SDL's defaults, as SDL keeps the last
+    * context's while video stays up. */
    if (!sdl->win)
    {
+      SDL_GL_ResetAttributes();
+      sdl->core = sdl3_gl_core_profile(sdl);
 #ifdef GL_DEBUG
       SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #else
       struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
-      if (hwr && hwr->debug_context)
+      sdl->debug = hwr && hwr->debug_context;
+      if (sdl->debug)
          SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #endif
 
       if (sdl3_gl_api == GFX_CTX_OPENGL_ES_API)
          SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-      else if (sdl3_gl_core_profile(sdl))
+      else if (sdl->core)
          SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
       else
          SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
@@ -266,36 +338,10 @@ static bool sdl3_ctx_set_video_mode(void *data,
    if (had_window && sdl->ctx)
       return true;
 
-   /* Hold onto the context across video reinit (hw_render.cache_context). */
-   if (!sdl->ctx && sdl3_gl_cached_ctx)
+   if (!sdl->ctx && sdl3_ctx_take_contexts(sdl))
    {
-      sdl->ctx = sdl3_gl_cached_ctx;
-      sdl->shared_ctx = sdl3_gl_cached_shared_ctx;
-      sdl3_gl_cached_ctx = NULL;
-      sdl3_gl_cached_shared_ctx = NULL;
-   }
-
-   if (sdl->ctx)
-   {
-      /* Bind the context to the new window. */
-      if (SDL_GL_MakeCurrent(sdl->win, sdl->ctx))
-      {
-         video_driver_cache_context_ack_set();
-         RARCH_LOG("[SDL3 GL] Using cached GL context.\n");
-      }
-      else
-      {
-         /* Stale cached context: drop it and create a fresh one
-          * below. The ack stays unset, so the core receives a
-          * context_reset and rebuilds its GL state. */
-         RARCH_WARN("[SDL3 GL] Failed to bind cached GL context, creating anew: %s.\n",
-               SDL_GetError());
-         SDL_GL_DestroyContext(sdl->ctx);
-         if (sdl->shared_ctx)
-            SDL_GL_DestroyContext(sdl->shared_ctx);
-         sdl->ctx = NULL;
-         sdl->shared_ctx = NULL;
-      }
+      video_driver_cache_context_ack_set();
+      RARCH_LOG("[SDL3 GL] Using cached GL context.\n");
    }
 
    if (!sdl->ctx && !(sdl->ctx = SDL_GL_CreateContext(sdl->win)))
@@ -399,7 +445,13 @@ static void sdl3_ctx_bind_hw_render(void *data, bool enable)
    if (     enable
          && (sdl->shared_ctx
             || (!sdl->shared_failed && sdl3_ctx_create_shared(sdl))))
-      SDL_GL_MakeCurrent(sdl->win, sdl->shared_ctx);
+   {
+      /* EGL has the window's surface current on one thread at a time,
+       * and with threaded video that is the video thread: the core
+       * renders to framebuffers and does without. */
+      if (!SDL_GL_MakeCurrent(sdl->win, sdl->shared_ctx))
+         SDL_GL_MakeCurrent(NULL, sdl->shared_ctx);
+   }
    else
       SDL_GL_MakeCurrent(sdl->win, sdl->ctx);
 }

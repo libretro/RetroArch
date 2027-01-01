@@ -85,6 +85,23 @@ static INLINE enum glslang_format glslang_hdr_output_format(
    return format;
 }
 
+/* The format of a pass's target: @format is the shader's, and what the
+ * preset asks for (srgb_framebuffer and the like) comes before it, with
+ * or without a scale. */
+static INLINE enum glslang_format glslang_preset_format(
+      const struct video_shader *shader, unsigned pass,
+      enum glslang_format format)
+{
+   uint8_t flags = shader->pass[pass].fbo.flags;
+   if (flags & FBO_SCALE_FLAG_SRGB_FBO)
+      format = SLANG_FORMAT_R8G8B8A8_SRGB;
+   else if (flags & FBO_SCALE_FLAG_FP_FBO)
+      format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
+   else if (flags & FBO_SCALE_FLAG_RGB10_FBO)
+      format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+   return glslang_hdr_output_format(shader, pass, format);
+}
+
 static INLINE enum glslang_format glslang_hdr_output_encoding(
       const struct video_shader *shader, enum glslang_format legacy)
 {
@@ -227,13 +244,20 @@ enum glslang_format glslang_find_format(const char *fmt);
  * about - a pass, a parameter-harvesting loop, a whole filter chain -
  * instead of each root expansion starting cold.
  *
- * The handle is owned by the caller and is not internally synchronised:
- * give each thread (or each chain creation) its own.  Passing NULL to
- * the _cached entry point behaves exactly like
- * glslang_read_shader_file(), i.e. a cache scoped to that one call. */
+ * Several threads may read through one at once.  It starts with one
+ * reference; ref() adds one and returns @cache, free() drops one, and
+ * the last frees it.  Passing NULL to the _cached entry point behaves
+ * exactly like glslang_read_shader_file(), i.e. a cache scoped to that
+ * one call. */
+void *glslang_include_cache_ref(void *cache);
 void *glslang_include_cache_new(void);
 
 void glslang_include_cache_free(void *cache);
+
+/* The bytes of the file at @path, NUL-terminated and lent for as long as
+ * @cache is held, or NULL when it has not been read through @cache. */
+const char *glslang_include_cache_text(void *cache, const char *path,
+      size_t *len);
 
 /* Expand @path but keep only its '#pragma' lines, following '#include'
  * as usual.  glslang_parse_meta() reads nothing else, so a caller after

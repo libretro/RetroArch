@@ -506,6 +506,10 @@ RETRO_BEGIN_DECLS
 
 DXGI_FORMAT* dxgi_get_format_fallback_list(DXGI_FORMAT format);
 
+/* Whether a shader reads @format as int or uint. Those can be loaded
+ * but not filtered, so they have no SHADER_SAMPLE support and no mips. */
+bool dxgi_format_is_integer(DXGI_FORMAT format);
+
 struct video_viewport;
 bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
       DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,
@@ -533,6 +537,21 @@ void dxgi_copy(
 /* Whether @chain has a frame latency waitable object to ask for: an
  * IDXGISwapChain2, which Windows 7's and Wine's are not */
 bool dxgi_swapchain_waitable(DXGISwapChain chain);
+
+/* A frame's turn on the swap chain's latency object @turn, which each
+ * present that leaves the queue gives one of: one before every present,
+ * or the count grows until nothing is waited for. No more than @spare
+ * turns stay owed - 0 waits for the last frame to be off the queue, a
+ * fast-forward goes on ahead of it and owes the turn - and what is owed
+ * is taken as soon as it is there, or the queue, and the latency, would
+ * stay that much longer for good. */
+void dxgi_latency_wait(HANDLE turn, int *owed, int spare);
+
+/* The turn just taken was not presented on: the next frame's */
+#define DXGI_LATENCY_UNUSED(owed) ((owed)--)
+/* the most DXGI has a chain queue: past it are presents the window did
+ * not take, which give no turn back */
+#define DXGI_LATENCY_OWED_MAX 16
 
 /* Whether the output @swap_chain is on can flip a fullscreen window
  * straight to the scanout. Where it cannot, DWM composes a borderless
@@ -625,6 +644,18 @@ void dxgi_hdr_meta_fill(
       float        max_luminance,
       float        min_luminance);
 #endif
+
+/* Bytes a pixel of @format takes, for the formats a frame or a texture
+ * update arrives in; 0 for any other */
+unsigned dxgi_format_bytes(DXGI_FORMAT format);
+
+/* @data as UpdateSubresource() can take it for a texture of @dst: as it
+ * is, or converted into @buf, grown to need, where @src is another
+ * format. @pitch may be 0 for packed rows and is the row pitch after.
+ * NULL where it can't be. */
+const void *dxgi_upload_rows(unsigned width, unsigned height,
+      unsigned *pitch, DXGI_FORMAT src, const void *data,
+      DXGI_FORMAT dst, void **buf, size_t *buf_size);
 
 DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt);
 

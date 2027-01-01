@@ -58,7 +58,7 @@ bool d3d11_video_decode_init_adapter_formats(void *adapter, unsigned formats);
 void d3d11_video_decode_deinit(void);
 /* Withdraw codec offers while retaining the adapter capability snapshot. */
 void d3d11_video_decode_disable(void);
-/* Cold probe on the render adapter; NVDEC exports packed shared textures. */
+/* Adapter and driver eligibility only. The worker checks codec support at open. */
 bool d3d11_video_decode_nvdec_available(void *adapter);
 bool d3d11_video_decode_select_nvdec(void);
 bool d3d11_video_decode_nvdec_luid(const uint8_t luid[8], bool enable);

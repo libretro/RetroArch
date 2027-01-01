@@ -37,6 +37,8 @@
  *               redraw it: the next upload must still reach the new one.
  *
  * Usage: menu_icon_ownership_test ozone|xmb|materialui|contentless|rgui
+ *        menu_icon_ownership_test ozone|xmb|materialui|rgui|pix16 --empty
+ *        menu_icon_ownership_test xmb --flatui
  *
  * Requires a completed non-Qt build, same as the other menu harnesses:
  *
@@ -64,6 +66,9 @@
 #include "../../../menu/menu_displaylist.h"
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/video_driver.h"
+#include "../../../menu/drivers/ozone_color_themes.h"
+#include "../../../menu/menu_defines.h"
+#include <formats/image.h>
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../sample_fixture.h"
@@ -151,6 +156,8 @@ static unsigned  unknown_unloads;
  * pass for one loaded since */
 static uintptr_t next_handle = 0x1000;
 
+static unsigned fixture_icons;
+
 static uintptr_t harness_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
@@ -158,6 +165,8 @@ static uintptr_t harness_load_texture(void *video_data, void *data,
    (void)data;
    (void)threaded;
    (void)filter_type;
+   if (data && ((struct texture_image*)data)->width == 1)
+      fixture_icons++;
    next_handle += 0x10;
    if (live_count < LIVE_MAX)
       live[live_count++] = next_handle;
@@ -327,7 +336,7 @@ static char info_dir[640];
 
 /* The icon directory every one of the three drivers reads its system
  * icons from on this build: <assets>/xmb/monochrome/png. */
-static bool fixture_make(const char *menu_driver)
+static bool fixture_make(const char *menu_driver, bool empty, bool flatui)
 {
    char assets_dir[640];
    char path[768];
@@ -335,10 +344,7 @@ static bool fixture_make(const char *menu_driver)
     * contentless lane runs on ozone */
    const char *ident = string_is_equal(menu_driver, "materialui") ? "glui"
          : string_is_equal(menu_driver, "contentless") ? "ozone"
-         : string_is_equal(menu_driver, "rgui") ? "rgui"
-         : "xmb";
-   if (string_is_equal(menu_driver, "ozone"))
-      ident = "ozone";
+         : menu_driver;
 
    if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir),
          "menu_icon_ownership"))
@@ -391,6 +397,8 @@ static bool fixture_make(const char *menu_driver)
             return false;
          for (j = 0; j < sizeof(files) / sizeof(files[0]); j++)
          {
+            if (i == 1 && j == 3) /* Partial light theme */
+               continue;
             fill_pathname_join_special(path, theme_dir, files[j], sizeof(path));
             if (!write_file(path, png_1x1, sizeof(png_1x1)))
                return false;
@@ -458,6 +466,12 @@ static bool fixture_make(const char *menu_driver)
          return false;
    }
 
+   if (empty)
+   {
+      fill_pathname_join_special(assets_dir, fixture_dir, "blank", sizeof(assets_dir));
+      if (!path_mkdir(assets_dir))
+         return false;
+   }
    fill_pathname_join_special(cfg_path, fixture_dir, "harness.cfg",
          sizeof(cfg_path));
    {
@@ -472,10 +486,22 @@ static bool fixture_make(const char *menu_driver)
             "threaded_data_runloop_enable = \"false\"\n"
             "menu_ozone_color_theme = \"basic_black\"\n"
             "menu_use_preferred_system_color_theme = \"false\"\n"
-            "menu_ignore_missing_assets = \"true\"\n"
+            "menu_ignore_missing_assets = \"%s\"\n"
             "content_show_playlists = \"true\"\n"
             "materialui_icons_enable = \"true\"\n"
-            "materialui_playlist_icons_enable = \"true\"\n");
+            "materialui_playlist_icons_enable = \"true\"\n", empty ? "false" : "true");
+      if (empty)
+         _len += snprintf(cfg + _len, sizeof(cfg) - _len,
+               "rgui_show_start_screen = \"true\"\n"
+               "config_save_on_exit = \"false\"\n"
+               "user_language = \"0\"\n"
+               "joypad_autoconfig_dir = \"%s\"\n"
+               "libretro_info_path = \"%s\"\n"
+               "content_database_path = \"%s\"\n",
+               playlists_dir, playlists_dir, playlists_dir);
+      if (flatui)
+         _len += snprintf(cfg + _len, sizeof(cfg) - _len,
+               "xmb_theme = \"%u\"\n", (unsigned)XMB_ICON_THEME_FLATUI);
       _len += snprintf(cfg + _len, sizeof(cfg) - _len,
             "menu_driver = \"%s\"\n", ident);
       if (string_is_equal(menu_driver, "contentless"))
@@ -584,11 +610,12 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
    settings_t *settings = config_get_ptr();
    unsigned i, pass;
    unsigned had_loads, had_unloads;
-#ifdef HAVE_LIBNX
-   const unsigned theme_icons = 4;
-#else
    const unsigned theme_icons = 3;
-#endif
+   char empty[768];
+   unsigned before;
+#define THEME_ID(id, theme, label) id,
+   static const char *all[] = { OZONE_COLOR_THEME_LIST(THEME_ID) };
+#undef THEME_ID
 
    for (i = 1; i < sizeof(themes) / sizeof(themes[0]); i++)
    {
@@ -630,11 +657,98 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
    one_frame();
    CHECK(loads == had_loads + theme_icons,
          "context reset did not invalidate cached theme textures");
+
+   settings->bools.ozone_custom_icons = true;
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   before = fixture_icons;
+   had_loads = loads;
+   configuration_set_string(settings,
+         settings->arrays.menu_ozone_color_theme, "basic_white");
+   one_frame();
+   one_frame();
+   CHECK(fixture_icons >= before + 2 && loads - had_loads ==
+         fixture_icons - before + 1, "partial theme did not generate missing cursor");
+
+   fill_pathname_join_special(empty, fixture_dir, "empty", sizeof(empty));
+   CHECK(path_mkdir(empty), "could not create empty assets directory");
+   configuration_set_string(settings, settings->paths.directory_assets, empty);
+   settings->bools.ozone_custom_icons = false;
+   configuration_set_string(settings,
+         settings->arrays.menu_ozone_color_theme, "omarchy");
+   one_frame();
+   one_frame();
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   for (i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+   {
+      /* Themes without a texture directory draw directly. */
+      unsigned expected = (string_is_equal(all[i], "omarchy")
+            || string_is_equal(all[i], "gray_dark")
+            || string_is_equal(all[i], "gray_light")
+            || string_is_equal(all[i], "selenium")) ? 0 : theme_icons;
+      had_loads = loads;
+      configuration_set_string(settings,
+            settings->arrays.menu_ozone_color_theme, all[i]);
+      one_frame();
+      one_frame();
+      CHECK(loads == had_loads + expected,
+            "%s without assets loaded %u icons, want %u", all[i],
+            loads - had_loads, expected);
+   }
+}
+
+static void xmb_empty_assets_test(struct menu_state *menu_st)
+{
+   static const unsigned themes[] = {
+      XMB_ICON_THEME_MONOCHROME, XMB_ICON_THEME_FLATUI, XMB_ICON_THEME_CUSTOM
+   };
+   settings_t *settings = config_get_ptr();
+   char empty[768];
+   char path[896];
+   unsigned i, reference = 0;
+   fill_pathname_join_special(empty, fixture_dir, "empty", sizeof(empty));
+   CHECK(path_mkdir(empty), "could not create empty assets directory");
+   configuration_set_string(settings, settings->paths.directory_assets, empty);
+   for (i = 0; i < sizeof(themes) / sizeof(themes[0]); i++)
+   {
+      unsigned before = loads;
+      settings->uints.menu_xmb_theme = themes[i];
+      menu_st->driver_ctx->context_destroy(menu_st->userdata);
+      menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+      run_tasks();
+      one_frame();
+      if (!i)
+         reference = loads - before;
+      CHECK(reference && loads - before == reference,
+            "XMB theme %u loaded %u textures without assets, want %u",
+            themes[i], loads - before, reference);
+      CHECK(settings->uints.menu_xmb_theme == themes[i],
+            "fallback changed the configured theme");
+   }
+
+   /* Install a custom icon and reset without changing the theme. */
+   fill_pathname_join_special(path, empty, "xmb/custom/png", sizeof(path));
+   CHECK(path_mkdir(path), "could not create custom icon directory");
+   fill_pathname_join_special(path, empty, "xmb/custom/png/settings.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "could not install custom icon");
+   reference = fixture_icons;
+   menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   menu_st->driver_ctx->context_reset(menu_st->userdata, false);
+   run_tasks();
+   one_frame();
+   CHECK(fixture_icons > reference, "reset did not pick up installed custom icon");
 }
 
 int main(int argc, char *argv[])
 {
    const char *menu_driver = argc > 1 ? argv[1] : "ozone";
+   bool flatui = argc > 2 && string_is_equal(argv[2], "--flatui");
+   bool empty = flatui || (argc > 2 && string_is_equal(argv[2], "--empty"));
    char *rarch_argv[4];
    int rarch_argc = 0;
    struct menu_state *menu_st;
@@ -643,6 +757,7 @@ int main(int argc, char *argv[])
          && !string_is_equal(menu_driver, "xmb")
          && !string_is_equal(menu_driver, "materialui")
          && !string_is_equal(menu_driver, "contentless")
+         && !(empty && string_is_equal(menu_driver, "pix16"))
          && !string_is_equal(menu_driver, "rgui"))
    {
       fprintf(stderr, "usage: %s ozone|xmb|materialui|contentless|rgui\n",
@@ -660,7 +775,7 @@ int main(int argc, char *argv[])
    retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
    frontend_driver_init_first(NULL);
 
-   if (!fixture_make(menu_driver))
+   if (!fixture_make(menu_driver, empty, flatui))
    {
       fprintf(stderr, "FAIL: could not write the fixture\n");
       return 1;
@@ -692,7 +807,25 @@ int main(int argc, char *argv[])
          (menu_st->driver_ctx && menu_st->driver_ctx->ident)
             ? menu_st->driver_ctx->ident : "(none)", menu_driver);
 
-   if (string_is_equal(menu_driver, "contentless"))
+   if (empty)
+   {
+#if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE) && defined(HAVE_UPDATE_ASSETS)
+      CHECK(!!menu_st->dialog_st.first_run_downloads == flatui,
+            "unexpected first-run download mask %u",
+            menu_st->dialog_st.first_run_downloads);
+#endif
+      run_tasks();
+      one_frame();
+      one_frame();
+      if (string_is_equal(menu_driver, "rgui") || string_is_equal(menu_driver, "pix16"))
+      {
+         menu_st->driver_ctx->set_texture(menu_st->userdata);
+         CHECK(frame_uploads, "no software menu framebuffer");
+      }
+      else
+         CHECK(loads && !fixture_icons, "menu should upload built-in icons");
+   }
+   else if (string_is_equal(menu_driver, "contentless"))
    {
       /* Building the list makes the icon state and queues its decodes */
       menu_rows_t list;
@@ -745,12 +878,14 @@ int main(int argc, char *argv[])
       one_frame();
    }
 
-   if (string_is_equal(menu_driver, "ozone"))
+   if (!empty && string_is_equal(menu_driver, "ozone"))
    {
       ozone_shared_fallback_test(menu_st);
       ozone_header_reset_test(menu_st);
       ozone_theme_cache_test(menu_st);
    }
+   else if (!empty && string_is_equal(menu_driver, "xmb"))
+      xmb_empty_assets_test(menu_st);
 
    CHECK(dead_draws == 0, "%u draw(s) of a texture not live", dead_draws);
 
@@ -776,8 +911,8 @@ int main(int argc, char *argv[])
    CHECK(live_count == 0,
          "%u texture(s) still live after deinit (%u loaded, %u unloaded)",
          live_count, loads, unloads);
-   /* RGUI draws into its own framebuffer and loads none */
-   CHECK(loads > 0 || string_is_equal(menu_driver, "rgui"),
+   /* RGUI and Pix16 upload their own framebuffers. */
+   CHECK(loads > 0 || frame_uploads,
          "fixture: the menu loaded no texture at all");
 
    fixture_remove();

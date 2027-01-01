@@ -380,6 +380,7 @@ struct http_t
    retro_time_t sent_at;      /* the first byte of the request sent */
    size_t       moved_rx;
    size_t       moved_tx;
+   int          unsent;        /* socket_unsent(), once nothing else moved */
    unsigned     moved_stage;
 
    request_t request;
@@ -3962,7 +3963,21 @@ static bool net_http_stalled(struct http_t *state)
       state->moved_tx    = tx;
       state->moved_stage = stage;
       state->moved_at    = now;
+      state->unsent      = -1;
       return false;
+   }
+   /* The system's own buffer may hold a minute's worth of a slow link:
+    * while it empties the peer is there */
+   if (     (tx || state->request_sent) && state->conn && !rx
+         && now - state->moved_at > NET_HTTP_STALL_TIMEOUT / 30)
+   {
+      int unsent = socket_unsent(state->conn->fd);
+      if (unsent >= 0 && state->unsent >= 0 && unsent < state->unsent)
+      {
+         state->moved_at = now;
+         net_http_host_heard(state);
+      }
+      state->unsent = unsent;
    }
    if (now - state->moved_at <= bound)
       return false;

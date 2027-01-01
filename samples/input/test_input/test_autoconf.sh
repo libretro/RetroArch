@@ -435,6 +435,54 @@ assert_seen 'Save profile for port 1: saved' "P10 save creates a missing autocon
    || fail "P10 profile missing from the created directory"
 
 # ---------------------------------------------------------------
+say "-- P11: packaged driver database, loose override and corrupt fallback"
+setup test_input_autoconf_cycle.ratst
+mkdir -p "$WORK/source/test"
+mv "$AUTOCONF"/*.cfg "$WORK/source/test/"
+python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$AUTOCONF" test \
+   || fail "P11 pack failed"
+run
+assert_seen 'device name D configured in port 1' "P11 packed ID beats name"
+assert_seen 'device B configured in port 2' "P11 packed name match"
+cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/test/override.cfg"
+run
+assert_seen 'device A configured in port 1' "P11 loose name overrides packed ID"
+rm "$AUTOCONF/test/override.cfg"
+printf 'trailing data' >> "$AUTOCONF/test/gamepads.bin"
+run
+assert_absent 'device name D configured in port 1' "P11 invalid database drops tentative winner"
+
+if [ "$(uname -s)" = Linux ]; then
+   say "-- P12: AppImage profiles follow writable user overrides"
+   setup test_input_autoconf_cycle.ratst
+   rm "$AUTOCONF"/*.cfg
+   export APPDIR="$WORK/Test AppDir"
+   bundled="$APPDIR/usr/share/libretro/autoconfig"
+   mkdir -p "$WORK/source/sdl3"
+   printf '03000000000000000000000000000000,Test,a:b0,\n' > "$WORK/source/sdl3/gamecontrollerdb.cfg"
+   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/source" "$bundled" test sdl3 \
+      || fail "P12 pack failed"
+   cmp "$WORK/source/sdl3/gamecontrollerdb.cfg" "$bundled/sdl3/gamecontrollerdb.cfg" \
+      || fail "P12 SDL3 mapping database changed"
+   run
+   assert_seen 'device name D configured in port 1' "P12 AppDir match"
+   mkdir -p "$WORK/local/test"
+   cp "$WORK/source/test/TestpadA.cfg" "$WORK/local/test/"
+   python3 "$RATST_DIR/../../../tools/pack_gamepads.py" "$WORK/local" "$AUTOCONF" test \
+      || fail "P12 local pack failed"
+   run
+   assert_seen 'device A configured in port 1' "P12 local database takes priority"
+   assert_seen 'device B configured in port 2' "P12 local miss falls through to AppDir"
+   printf 'trailing data' >> "$AUTOCONF/test/gamepads.bin"
+   run
+   assert_seen 'device name D configured in port 1' "P12 corrupt local database falls through to AppDir"
+   cp "$WORK/source/test/TestpadA.cfg" "$AUTOCONF/manual.cfg"
+   run
+   assert_seen 'device A configured in port 1' "P12 local profile takes priority"
+   [ ! -e "$bundled/test/.autoconfig_index" ] || fail "P12 wrote to AppDir"
+   unset APPDIR
+fi
+
 rm -rf "$WORK"
 if [ "$FAILED" -eq 0 ]; then
    say "== autoconf regression suite: ALL PASS"; exit 0

@@ -29,6 +29,7 @@ RETRO_BEGIN_DECLS
 
 struct video_shader;
 struct shader_load_deferred;
+struct glslang_last_pass;
 
 /* The driver's answers about each slot, by release stores; the main
  * thread reads them with acquire in its frame step, and stores failed
@@ -48,6 +49,9 @@ typedef struct video_screen_shaders_slot
 {
    char path[PATH_MAX_LENGTH];        /* resolved; "" free */
    struct video_shader *preset;       /* parsed here, then only lent */
+   void *read;                        /* parsed on a task: no preset yet */
+   struct glslang_last_pass *last_pass; /* of preset, or NULL: not read */
+   void *files;                       /* ... for its first load, or NULL */
    unsigned type;                     /* enum rarch_shader_type */
    unsigned screens;                  /* the screens on it */
    unsigned posted;                   /* screens returned since they picked it */
@@ -93,12 +97,19 @@ typedef struct video_screen_shaders
    char scratch[PATH_MAX_LENGTH];     /* the frame's: a file resolved */
    unsigned types;                    /* the last frame's @types */
    int next_gen;
+   bool later;                        /* prepare may leave files to a task */
 } video_screen_shaders_t;
 
-/* Resolve and parse configured files when preferences change. */
+/* Resolve and parse configured files when preferences change. With
+ * @store's later set they are read on a task where there is one: a
+ * screen draws as it did until its file is built. */
 void video_screen_shaders_prepare(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
       const char *shader_dir);
+
+/* Main thread, once a frame: takes the files a task has read, each a new
+ * generation */
+void video_screen_shaders_read(video_screen_shaders_t *store);
 
 /* Main thread, once a frame. Takes
  * the driver's report; frees each retired preset whose generation was

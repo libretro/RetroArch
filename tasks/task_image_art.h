@@ -130,21 +130,61 @@ static bool task_image_art_syncsafe(const uint8_t *p, size_t *n)
    return true;
 }
 
-/* Strip unsynchronisation a slice at a time. The tag owns this scratch. */
+/* A flagged tag or frame can still be byte-for-byte usable. Borrow
+ * the stable transfer until an escape requires private storage. Restart
+ * on the next slice so a late escape never causes an unbounded copy. */
 static int task_image_art_unsync(task_image_art_t *art, const uint8_t *p,
-      uint8_t *out)
+      uint8_t **storage, size_t start)
 {
-   size_t stop = art->decode_end - art->decode_at;
+   uint8_t *out = *storage;
+   size_t at = art->decode_at, used = art->decode_out;
+   size_t stop = art->decode_end - at;
    if (stop > 65536) stop = 65536;
-   stop += art->decode_at;
-   while (art->decode_at < stop)
+   stop += at;
+
+   while (at < stop)
    {
-      uint8_t c = p[art->decode_at++];
-      out[art->decode_out++] = c;
-      if (c == 255 && art->decode_at < art->decode_end
-            && !p[art->decode_at]) art->decode_at++;
+      const uint8_t *ff = (const uint8_t*)memchr(p + at, 255, stop - at);
+      size_t next = ff ? (size_t)(ff - p) + 1 : stop;
+      bool escape;
+      while (next < stop && p[next] == 255) next++;
+      escape = ff && next < art->decode_end && !p[next];
+      if (!out && escape)
+      {
+         out = (uint8_t*)malloc(art->decode_end);
+         if (!out) return -1;
+         *storage = out;
+         if (art->decode_at != start)
+         {
+            art->decode_at = art->decode_out = start;
+            return 2;
+         }
+         at = used = start;
+      }
+      if (out)
+      {
+         /* Dense escapes cost less in the byte loop below. */
+         if (next - at < 16)
+         {
+            size_t limit = stop - at > 32 ? at + 32 : stop;
+            while (at < limit)
+            {
+               uint8_t c = p[at++];
+               out[used++] = c;
+               if (c == 255 && at < art->decode_end && !p[at]) at++;
+            }
+            continue;
+         }
+         memcpy(out + used, p + at, next - at);
+         used += next - at;
+      }
+      else
+         used = next;
+      at = next + (escape ? 1 : 0);
    }
-   return art->decode_at == art->decode_end ? 1 : 2;
+   art->decode_at = at;
+   art->decode_out = used;
+   return at == art->decode_end ? 1 : 2;
 }
 
 static int task_image_art_apic(task_image_art_t *art,
@@ -223,19 +263,19 @@ static int task_image_art_id3(task_image_art_t *art,
    if (art->version < 4 && (art->flags & 128))
    {
       if (avail < art->end) return 0;
-      if (!art->buffer)
-      {
-         if (!(art->buffer = (uint8_t*)malloc(art->end))) return -1;
-         memcpy(art->buffer, data, 10);
-         art->decode_at = art->decode_out = 10;
-         art->decode_end = art->end;
-      }
       if (!art->tags)
       {
-         if (task_image_art_unsync(art, data, art->buffer) == 2) return 2;
+         if (!art->decode_end)
+         {
+            art->decode_at = art->decode_out = 10;
+            art->decode_end = art->end;
+         }
+         result = task_image_art_unsync(art, data, &art->buffer, 10);
+         if (result != 1) return result;
          art->end = art->decode_out; art->tags = true;
       }
-      tag = art->buffer; avail = art->end;
+      if (art->buffer) tag = art->buffer;
+      avail = art->end;
    }
    if ((art->flags & 64) && art->cursor == 10)
    {
@@ -284,11 +324,7 @@ static int task_image_art_id3(task_image_art_t *art,
    art->frame_flags = flags;
    if (art->version == 4 && ((flags & 2) || (art->flags & 128)))
    {
-      uint8_t *decoded = (uint8_t*)malloc(bytes ? bytes : 1);
-      if (!decoded) return -1;
-      /* Frame scratch is retained only if it becomes the selected picture. */
       art->decode_at = art->decode_out = 0; art->decode_end = bytes;
-      art->scratch = decoded;
       art->field = (size_t)(p - data);
       art->decoding = true;
       return 2;
@@ -510,6 +546,115 @@ static int task_image_art_ogg(task_image_art_t *art,
    return 2;
 }
 
+/* Xbox 360 title resources. Only read directly addressable bytes from
+ * plain or basic (zero-filled) images. Never execute the image. */
+static int task_image_art_xex(task_image_art_t *art,
+      const uint8_t *data, size_t len, size_t avail)
+{
+   size_t i, at, size, table, used, free_slots;
+   const uint8_t *db;
+   if (!art->offset)
+   {
+      size_t head, count, resources = 0, format = 0, bytes, info;
+      uint32_t base = 0;
+      if (len < 24) return -1;
+      if (avail < 24) return 0;
+      head = task_image_art_u32(data + 8);
+      count = task_image_art_u32(data + 20);
+      if (head < 24 || head > len || head > 1048576 ||
+            count > 256 || count > (head - 24) / 8) return -1;
+      if (avail < head) return 0;
+      for (i = 24; i < 24 + count * 8; i += 8)
+      {
+         uint32_t value = task_image_art_u32(data + i + 4);
+         switch (task_image_art_u32(data + i))
+         {
+            case 0x2ff: resources = value; break;
+            case 0x3ff: format = value; break;
+            case 0x10201: base = value; break;
+         }
+      }
+      if (!base || !resources || resources > head - 4 ||
+            !format || format > head - 8) return -1;
+      bytes = task_image_art_u32(data + resources);
+      info = task_image_art_u32(data + format);
+      if (bytes < 20 || bytes > head - resources || (bytes - 4) % 16 ||
+            bytes > 4 + 128 * 16 || info < 8 || info > head - format ||
+            task_image_art_u32(data + format + 4) > 1) return -1;
+      /* Title resources are named with eight hexadecimal digits. */
+      for (i = resources + 4; i < resources + bytes; i += 16)
+      {
+         size_t j;
+         uint32_t address = task_image_art_u32(data + i + 8);
+         for (j = 0; j < 8; j++)
+         {
+            unsigned c = data[i + j];
+            if (!(c >= '0' && c <= '9') &&
+                  !((c | 32) >= 'a' && (c | 32) <= 'f')) break;
+         }
+         if (j == 8 && address >= base) break;
+      }
+      if (i == resources + bytes) return -1;
+      at = task_image_art_u32(data + i + 8) - base;
+      size = task_image_art_u32(data + i + 12);
+      if (size < 24 || size > 16777216) return -1;
+      if (data[format + 7] == 1)
+      {
+         size_t pos = 0;
+         if (info % 8 || info > 65536) return -1;
+         for (i = format + 8; i < format + info; i += 8)
+         {
+            size_t raw = task_image_art_u32(data + i);
+            size_t zeros = task_image_art_u32(data + i + 4);
+            if (raw > len - head - pos) return -1;
+            if (at < raw)
+            {
+               if (size > raw - at) return -1;
+               at += pos;
+               break;
+            }
+            pos += raw;
+            at -= raw;
+            if (at < zeros) return -1;
+            at -= zeros;
+         }
+         if (i == format + info) return -1;
+      }
+      if (at > len - head || size > len - head - at) return -1;
+      art->offset = head + at;
+      art->end = art->offset + size;
+      art->skip_from = head;
+      art->skip_to = art->offset;
+   }
+   at = art->offset;
+   size = art->end - at;
+   if (avail < at + 24) return 0;
+   db = data + at;
+   if (memcmp(db, "XDBF", 4)) return -1;
+   table = task_image_art_u32(db + 8);
+   used = task_image_art_u32(db + 12);
+   free_slots = task_image_art_u32(db + 16);
+   if (used > table || used > 16384 || table > (size - 24) / 18 ||
+         free_slots > (size - 24 - table * 18) / 8) return -1;
+   if (avail < at + 24 + used * 18) return 0;
+   for (i = 0; i < used; i++)
+   {
+      const uint8_t *entry = db + 24 + i * 18;
+      /* Image section 2, title icon ID 0x8000, not achievement art. */
+      if (!memcmp(entry, "\0\2\0\0\0\0\0\0\x80\0", 10))
+      {
+         size_t start = 24 + table * 18 + free_slots * 8;
+         size_t off = task_image_art_u32(entry + 10);
+         size_t n = task_image_art_u32(entry + 14);
+         if (off > size - start || n > size - start - off || n > 1048576)
+            return -1;
+         if (avail < at + start + off + n) return 0;
+         return task_image_art_select(art, db + start + off, n, 3) == 1 ? 1 : -1;
+      }
+   }
+   return -1;
+}
+
 /* 0 needs bytes, 2 made bounded progress, 1 found artwork, -1 absent/invalid.
  * skip ranges are permanently unreferenced container payloads. */
 static int task_image_art_scan(task_image_art_t *art,
@@ -520,7 +665,8 @@ static int task_image_art_scan(task_image_art_t *art,
    {
       if (len < 4) return -1;
       if (avail < 4) return 0;
-      if (!memcmp(data, "fLaC", 4)) art->format = 1;
+      if (!memcmp(data, "XEX2", 4)) art->format = 5;
+      else if (!memcmp(data, "fLaC", 4)) art->format = 1;
       else if (!memcmp(data, "ID3", 3)) art->format = 2;
       else if (!memcmp(data, "OggS", 4)) art->format = 3;
       else
@@ -531,16 +677,19 @@ static int task_image_art_scan(task_image_art_t *art,
          art->format = 4;
       }
    }
+   if (art->format == 5) return task_image_art_xex(art, data, len, avail);
    if (art->format == 1) return task_image_art_flac(art, data, len, avail);
    if (art->format == 2)
    {
       if (art->decoding)
       {
          const uint8_t *old = art->payload;
-         int result = task_image_art_unsync(art, data + art->field, art->scratch);
+         const uint8_t *frame = data + art->field;
+         int result = task_image_art_unsync(art, frame, &art->scratch, 0);
          if (result != 1) return result;
          art->decoding = false;
-         result = task_image_art_frame(art, art->scratch, art->decode_out);
+         result = task_image_art_frame(art, art->scratch ? art->scratch : frame,
+               art->decode_out);
          if (old != art->payload)
          {
             free(art->picture); art->picture = art->scratch;

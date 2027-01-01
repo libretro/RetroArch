@@ -103,6 +103,8 @@ struct rslc_pr
    uint32_t                 wb[16];
    uint32_t                 nwb;
    uint32_t                 hl_uses;        /* RSLC_HL_* helpers the code needs */
+   unsigned                 loops;          /* loops around what prints */
+   bool                     in_main;
    bool                     es;
    bool                     cafe;        /* GLSL for CafeGLSL, see rslc.h */
    bool                     hlsl;
@@ -112,6 +114,15 @@ struct rslc_pr
    bool                     uses_gather;    /* textureGather in reachable code */
    bool                     uses_bitcast;   /* floatBitsToInt and kin in reachable code */
    bool                     uses_gather_comp; /* ... with a component other than 0 */
+   bool                     uses_gpu5;      /* the integer builtins of GLSL 4.00 */
+   bool                     uses_derivctl;  /* the Fine and Coarse derivatives */
+   bool                     uses_levels;    /* textureQueryLevels */
+   bool                     uses_lod;       /* textureQueryLod */
+   /* GLSL before 4.30 and ES before 3.10 have no arrays of arrays: one
+    * prints as a single array, a[i][j] as a[i * N + j].  What has no
+    * such form keeps them all, behind GL_ARB_arrays_of_arrays. */
+   bool                     flat_arrays;
+   uint32_t                 es_helpers;     /* PR_ES_*: builtins of ES 3.10 written out */
 };
 
 /* MSL functions but main0: under fast math a call rounds apart from inlined code */
@@ -146,6 +157,9 @@ struct rslc_pr
 #define RSLC_HL_FINDMSB_I     (1u << 25)
 #define RSLC_HL_FINDMSB_U     (1u << 26)
 #define RSLC_HL_SIZE_X        (1u << 27)   /* RSLC_EXTENDED samplers */
+#define RSLC_HL_GATHER        (1u << 28)   /* shader model 4.0 has none */
+#define RSLC_HL_SELECT        (1u << 29)   /* ?: of a struct */
+#define RSLC_HL_LOOP          (1u << 30)   /* a loop: see pr_hl_implicit */
 
 /* ---- output ---- */
 
@@ -418,11 +432,55 @@ static void pr_type(struct rslc_pr *p, const struct rslc_type *t)
    }
 }
 
+/* An array whose elements are arrays. */
+#define PR_IS_NESTED(t) ((t)->kind == RSLC_TY_ARRAY && (t)->elem->kind == RSLC_TY_ARRAY)
+
+/* GLSL ES 3.00 lacks these: functions of the stage's own do them */
+#define PR_ES_PACK_UNORM4   (1u << 0)
+#define PR_ES_UNPACK_UNORM4 (1u << 1)
+#define PR_ES_PACK_SNORM4   (1u << 2)
+#define PR_ES_UNPACK_SNORM4 (1u << 3)
+#define PR_ES_BITCOUNT      (1u << 4)
+#define PR_ES_FINDLSB       (1u << 5)
+#define PR_ES_GATHER        (1u << 6)   /* and one bit up each for int and uint */
+#define PR_ES_IGATHER       (1u << 7)
+#define PR_ES_UGATHER       (1u << 8)
+
+static uint32_t pr_es_helper(const struct rslc_pr *p, const struct rslc_node *n)
+{
+   if (!p->es || p->version >= 310)
+      return 0;
+   switch (n->a)
+   {
+      case RSLC_BFN_PACKUNORM4X8:   return PR_ES_PACK_UNORM4;
+      case RSLC_BFN_UNPACKUNORM4X8: return PR_ES_UNPACK_UNORM4;
+      case RSLC_BFN_PACKSNORM4X8:   return PR_ES_PACK_SNORM4;
+      case RSLC_BFN_UNPACKSNORM4X8: return PR_ES_UNPACK_SNORM4;
+      case RSLC_BFN_BITCOUNT:       return PR_ES_BITCOUNT;
+      case RSLC_BFN_FINDLSB:        return PR_ES_FINDLSB | PR_ES_BITCOUNT;
+      case RSLC_BFN_TEXTUREGATHER:
+      case RSLC_BFN_TEXTUREGATHEROFFSET:
+         return n->type->base == RSLC_BASE_INT ? PR_ES_IGATHER
+            : n->type->base == RSLC_BASE_UINT ? PR_ES_UGATHER : PR_ES_GATHER;
+      default:                      return 0;
+   }
+}
+
 /* The array suffix of a declarator: name[N][M]. */
 static void pr_array_suffix(struct rslc_pr *p, const struct rslc_type *t)
 {
    if (p->msl)
       return;   /* the type carries it */
+   if (p->flat_arrays && PR_IS_NESTED(t))
+   {
+      uint32_t len = 1;
+      for (; t->kind == RSLC_TY_ARRAY; t = t->elem)
+         len *= t->array_len;
+      pr_c(p, '[');
+      pr_u(p, len);
+      pr_c(p, ']');
+      return;
+   }
    while (t->kind == RSLC_TY_ARRAY)
    {
       pr_c(p, '[');
@@ -442,9 +500,10 @@ static void pr_type_full(struct rslc_pr *p, const struct rslc_type *t)
    pr_array_suffix(p, t);
 }
 
-/* GLSL ES: of the opaque types only sampler2D and samplerCube have a
- * default precision (and int and uint sampler2D the statements the stage
- * opens with); any other takes its own, highp where none is stated. */
+/* GLSL ES: an opaque type takes its own precision, highp where none is
+ * stated: sampler2D and samplerCube default to lowp, which is no format
+ * for a float texture, and the others have no default at all.  Int and
+ * uint sampler2D have the statements the stage opens with. */
 static void pr_precision(struct rslc_pr *p, unsigned prec, const struct rslc_type *t)
 {
    const struct rslc_type *bt = t;
@@ -456,13 +515,8 @@ static void pr_precision(struct rslc_pr *p, unsigned prec, const struct rslc_typ
       return;
    if (!prec && (RSLC_TY_IS_SAMPLER(bt->kind) || RSLC_TY_IS_IMAGE(bt->kind)))
    {
-      if (bt->kind == RSLC_TY_SAMPLER2D)
+      if (bt->kind == RSLC_TY_SAMPLER2D && bt->base != RSLC_BASE_FLOAT)
          return;
-#ifdef RSLC_EXTENDED
-      if (     bt->kind == RSLC_TY_SAMPLERX && bt->rows == RSLC_SDIM_CUBE
-            && !bt->cols && bt->base == RSLC_BASE_FLOAT)
-         return;
-#endif
       prec = RSLC_PREC_HIGH;
    }
    switch (prec)
@@ -853,7 +907,13 @@ static void pr_var_name(struct rslc_pr *p, const struct rslc_var *v)
             return;
          default:
             if (v->name)
+            {
                pr_ident(p, v->name);
+               /* a local hides a function of its name even in its own
+                * initializer */
+               if (!v->global && p->symfn[v->name->index])
+                  pr_s(p, "_v");
+            }
             else
                pr_c(p, '_');
             if (!v->global && (p->lifted[v->id]
@@ -1148,6 +1208,15 @@ static void pr_hl_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
    pr_c(p, ')');
 }
 
+/* Whether a lookup that takes its level from its neighbours may be in a
+ * loop.  D3DCompile unrolls a loop around one and fails where it can't:
+ * these lookups print with RSLC_SAMPLE and RSLC_LEVEL, and the text
+ * compiled again with RSLC_RETRY at 2 reads the top level. */
+static bool pr_hl_implicit(const struct rslc_pr *p)
+{
+   return (p->hl_uses & RSLC_HL_LOOP) && (p->loops || !p->in_main);
+}
+
 static const struct rslc_type *pr_arg_type(struct rslc_pr *p, uint32_t list, uint32_t i)
 {
    return rslc_node_at(p->c, rslc_list_item(p->c, list, i))->type;
@@ -1312,6 +1381,9 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_TEXTURE:
          if (vertex)
             pr_hl_sample(p, list, cnt, "SampleLevel", ", 0.0f");
+         else if (pr_hl_implicit(p))
+            pr_hl_sample(p, list, cnt, cnt == 3 ? "RSLC_SAMPLE_BIAS" : "RSLC_SAMPLE",
+                  cnt == 3 ? NULL : " RSLC_LEVEL");
          else
             pr_hl_sample(p, list, cnt, cnt == 3 ? "SampleBias" : "Sample", NULL);
          return;
@@ -1320,7 +1392,7 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
          if (vertex || cnt == 4)
          {
             pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
-            pr_s(p, vertex ? ".SampleLevel(" : ".SampleBias(");
+            pr_s(p, vertex ? ".SampleLevel(" : pr_hl_implicit(p) ? ".RSLC_SAMPLE_BIAS(" : ".SampleBias(");
             pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
             pr_s(p, ", ");
             pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
@@ -1333,6 +1405,8 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
             pr_expr(p, rslc_list_item(p->c, list, 2), PR_PREC_ASSIGN);
             pr_c(p, ')');
          }
+         else if (pr_hl_implicit(p))
+            pr_hl_sample(p, list, cnt, "RSLC_SAMPLE", " RSLC_LEVEL");
          else
             pr_hl_sample(p, list, cnt, "Sample", NULL);
          return;
@@ -1340,7 +1414,9 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       {
          const struct rslc_type *ct = pr_arg_type(p, list, 1);
          pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
-         pr_s(p, vertex ? ".SampleLevel(" : cnt == 3 ? ".SampleBias(" : ".Sample(");
+         pr_s(p, vertex ? ".SampleLevel("
+               : pr_hl_implicit(p) ? (cnt == 3 ? ".RSLC_SAMPLE_BIAS(" : ".RSLC_SAMPLE(")
+               : cnt == 3 ? ".SampleBias(" : ".Sample(");
          pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
          pr_s(p, ", (");
          pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_SEQ);
@@ -1350,7 +1426,11 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
          if (vertex)
             pr_s(p, ", 0.0f");
          else
+         {
+            if (cnt == 2 && pr_hl_implicit(p))
+               pr_s(p, " RSLC_LEVEL");
             pr_hl_rest(p, list, 2, cnt);
+         }
          pr_c(p, ')');
          return;
       }
@@ -1398,7 +1478,7 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_TEXTUREGATHEROFFSET:
       {
          /* (s, uv [, offset] [, comp]): the component picks the method;
-          * shader model 4 gathers the red component only */
+          * shader model 4.0 has none, and a helper reads the four */
          uint32_t base_args = bfn == RSLC_BFN_TEXTUREGATHER ? 2 : 3;
          uint32_t comp = 0;
          if (cnt > base_args)
@@ -1411,14 +1491,31 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
             }
             comp = cv.v[0] & 3u;
          }
-         if (p->version < 41 && comp)
+         if (p->version < 41)
          {
-            rslc_err(p->c, "hlsl: shader model 4 gathers the red component only", NULL, n->line);
-            p->ok = false;
+            if (n->type->base != RSLC_BASE_FLOAT)
+            {
+               rslc_err(p->c, "hlsl: shader model 4 gathers no integers", NULL, n->line);
+               p->ok = false;
+               return;
+            }
+            pr_s(p, "rslc_gather(");
+            pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
+            pr_s(p, ", ");
+            pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
+            pr_s(p, ", ");
+            pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
+            pr_s(p, ", ");
+            if (base_args == 3)
+               pr_expr(p, rslc_list_item(p->c, list, 2), PR_PREC_ASSIGN);
+            else
+               pr_s(p, "int2(0, 0)");
+            pr_s(p, ", ");
+            pr_u(p, comp);
+            pr_c(p, ')');
             return;
          }
-         pr_hl_sample(p, list, base_args, p->version < 41 ? "Gather"
-               : comp == 0 ? "GatherRed" : comp == 1 ? "GatherGreen"
+         pr_hl_sample(p, list, base_args, comp == 0 ? "GatherRed" : comp == 1 ? "GatherGreen"
                : comp == 2 ? "GatherBlue" : "GatherAlpha", NULL);
          return;
       }
@@ -1524,6 +1621,33 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       pr_c(p, ')');
 }
 
+#ifdef RSLC_EXTENDED
+/* MSL: where in an array, as two arguments: the layer goes apart, rounded
+ * as GLSL has it */
+static void pr_ms_layered(struct rslc_pr *p, uint32_t uv)
+{
+   pr_c(p, '(');
+   pr_expr(p, uv, PR_PREC_SEQ);
+   pr_s(p, ").xy, uint(rint((");
+   pr_expr(p, uv, PR_PREC_SEQ);
+   pr_s(p, ").z))");
+}
+#endif
+
+/* MSL: where a texture is sampled */
+static void pr_ms_coord(struct rslc_pr *p, uint32_t list)
+{
+   uint32_t uv = rslc_list_item(p->c, list, 1);
+#ifdef RSLC_EXTENDED
+   if (rslc_node_at(p->c, rslc_list_item(p->c, list, 0))->type->kind == RSLC_TY_SAMPLER2DARRAY)
+   {
+      pr_ms_layered(p, uv);
+      return;
+   }
+#endif
+   pr_expr(p, uv, PR_PREC_ASSIGN);
+}
+
 /* MSL: T.sample(TSmplr, coord, <after>, rest...) where @after names
  * the level / bias / gradient of argument @arg (0: none). */
 static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
@@ -1536,7 +1660,7 @@ static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
    pr_c(p, '(');
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
    pr_s(p, ", ");
-   pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
+   pr_ms_coord(p, list);
    if (after)
    {
       pr_s(p, ", ");
@@ -1566,15 +1690,11 @@ static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
  * the layer rounded as GLSL rounds it. */
 static void pr_ms_sample_array(struct rslc_pr *p, uint32_t list, const char *after, uint32_t arg)
 {
-   uint32_t uv = rslc_list_item(p->c, list, 1);
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
    pr_s(p, ".sample(");
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
-   pr_s(p, ", (");
-   pr_expr(p, uv, PR_PREC_SEQ);
-   pr_s(p, ").xy, uint(rint((");
-   pr_expr(p, uv, PR_PREC_SEQ);
-   pr_s(p, ").z))");
+   pr_s(p, ", ");
+   pr_ms_layered(p, rslc_list_item(p->c, list, 1));
    if (after)
    {
       pr_s(p, ", ");
@@ -1916,7 +2036,7 @@ static void pr_msl_builtin(struct rslc_pr *p, const struct rslc_node *n)
          pr_s(p, ".gather(");
          pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
          pr_s(p, ", ");
-         pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
+         pr_ms_coord(p, list);
          pr_s(p, ", ");
          if (base_args == 3)
             pr_expr(p, rslc_list_item(p->c, list, 2), PR_PREC_ASSIGN);
@@ -2086,6 +2206,29 @@ static void pr_builtin(struct rslc_pr *p, const struct rslc_node *n)
       pr_c(p, ')');
       return;
    }
+   if (     (bfn == RSLC_BFN_TEXTUREGATHER || bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
+         && pr_es_helper(p, n))
+   {
+      /* the one function takes every argument that a form may leave out */
+      uint32_t cnt = rslc_list_len(p->c, n->b);
+      uint32_t at  = 2;
+      pr_s(p, "rslc_textureGather(");
+      pr_expr(p, rslc_list_item(p->c, n->b, 0), PR_PREC_ASSIGN);
+      pr_s(p, ", ");
+      pr_expr(p, rslc_list_item(p->c, n->b, 1), PR_PREC_ASSIGN);
+      pr_s(p, ", ");
+      if (bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
+         pr_expr(p, rslc_list_item(p->c, n->b, at++), PR_PREC_ASSIGN);
+      else
+         pr_s(p, "ivec2(0)");
+      pr_s(p, ", ");
+      if (at < cnt)
+         pr_expr(p, rslc_list_item(p->c, n->b, at), PR_PREC_ASSIGN);
+      else
+         pr_c(p, '0');
+      pr_c(p, ')');
+      return;
+   }
    if ((bfn == RSLC_BFN_TEXTUREGATHER || bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
          && (!p->es && p->version < 400))
    {
@@ -2110,7 +2253,14 @@ static void pr_builtin(struct rslc_pr *p, const struct rslc_node *n)
          return;
       }
    }
-   pr_s(p, rslc_bfn_name(bfn));
+   /* ES has no control of a derivative: the plain one may be either */
+   if (p->es && bfn >= RSLC_BFN_DFDXFINE && bfn <= RSLC_BFN_FWIDTHCOARSE)
+      bfn = RSLC_BFN_DFDX + (bfn - RSLC_BFN_DFDXFINE) % 3;
+   if (pr_es_helper(p, n))
+      pr_s(p, "rslc_");
+   /* the extension spells it apart from GLSL 4.00 */
+   pr_s(p, bfn == RSLC_BFN_TEXTUREQUERYLOD && !p->es && p->version < 400
+         ? "textureQueryLOD" : rslc_bfn_name(bfn));
    pr_args(p, n->b);
 }
 
@@ -3101,6 +3251,110 @@ static void pr_hlsl_buffer_decl(struct rslc_pr *p, unsigned block)
 }
 #endif
 
+/* An argument of a constructor of @bt or of an array of it: a literal of
+ * another base converts here, as it did in the SPIR-V. */
+static void pr_construct_arg(struct rslc_pr *p, uint32_t an, const struct rslc_type *bt)
+{
+   const struct rslc_node *a = rslc_node_at(p->c, an);
+   struct rslc_cval cv;
+   if (a->op == RSLC_OP_CONST && a->type->kind == RSLC_TY_SCALAR
+         && bt->kind != RSLC_TY_STRUCT && a->type->base != bt->base
+         && rslc_const_eval(p->c, an, &cv))
+   {
+      struct rslc_cval cc;
+      const struct rslc_type *st = rslc_type_basic(p->c, RSLC_TY_SCALAR,
+            (enum rslc_base)bt->base, 1, 1);
+      double d = a->type->base == RSLC_BASE_FLOAT ? cv.d[0]
+         : a->type->base == RSLC_BASE_INT ? (double)(int32_t)cv.v[0] : (double)cv.v[0];
+      memset(&cc, 0, sizeof(cc));
+      cc.type = st;
+      if (bt->base == RSLC_BASE_FLOAT)
+      {
+         float f = (float)d;
+         memcpy(&cc.v[0], &f, sizeof(f));
+      }
+      else if (bt->base == RSLC_BASE_BOOL)
+         cc.v[0] = d != 0.0;
+      else if (a->type->base == RSLC_BASE_FLOAT)
+         cc.v[0] = bt->base == RSLC_BASE_INT ? (uint32_t)(int32_t)d : (uint32_t)d;
+      else
+         cc.v[0] = cv.v[0];
+      pr_cval(p, st, &cc);
+   }
+   else
+      pr_expr(p, an, PR_PREC_ASSIGN);
+}
+
+/* The elements of a nested array's constructor, in one list. */
+static void pr_flat_items(struct rslc_pr *p, uint32_t node, bool *first)
+{
+   const struct rslc_node *n  = rslc_node_at(p->c, node);
+   const struct rslc_type *bt = n->type->elem;
+   uint32_t i, cnt = n->b ? rslc_list_len(p->c, n->b) : 0;
+   for (i = 0; i < cnt; i++)
+   {
+      uint32_t an = rslc_list_item(p->c, n->b, i);
+      if (bt->kind == RSLC_TY_ARRAY)
+      {
+         pr_flat_items(p, an, first);
+         continue;
+      }
+      if (!*first)
+         pr_s(p, ", ");
+      *first = false;
+      pr_construct_arg(p, an, bt);
+   }
+}
+
+/* An index as an int: the sum below mixes none of its terms' types. */
+static void pr_int_index(struct rslc_pr *p, uint32_t node, int ctx)
+{
+   struct rslc_cval cv;
+   if (rslc_const_eval(p->c, node, &cv))
+      pr_u(p, cv.v[0]);
+   else if (rslc_node_at(p->c, node)->type->base == RSLC_BASE_INT)
+      pr_expr(p, node, ctx);
+   else
+   {
+      pr_s(p, "int(");
+      pr_expr(p, node, PR_PREC_SEQ);
+      pr_c(p, ')');
+   }
+}
+
+/* The place of an element of a nested array in the single one. */
+static void pr_flat_place(struct rslc_pr *p, uint32_t node, int ctx)
+{
+   const struct rslc_node *n    = rslc_node_at(p->c, node);
+   const struct rslc_node *base = rslc_node_at(p->c, n->a);
+   if (base->op != RSLC_OP_INDEX || base->type->kind != RSLC_TY_ARRAY)
+   {
+      pr_int_index(p, n->b, ctx);
+      return;
+   }
+   if (ctx != PR_PREC_SEQ)
+      pr_c(p, '(');
+   pr_flat_place(p, n->a, PR_PREC_MUL);
+   pr_s(p, " * ");
+   pr_u(p, base->type->array_len);
+   pr_s(p, " + ");
+   pr_int_index(p, n->b, PR_PREC_ADD - 1);
+   if (ctx != PR_PREC_SEQ)
+      pr_c(p, ')');
+}
+
+static void pr_flat_index(struct rslc_pr *p, uint32_t node)
+{
+   const struct rslc_node *n = rslc_node_at(p->c, node);
+   uint32_t root = n->a;
+   while (rslc_node_at(p->c, root)->op == RSLC_OP_INDEX && rslc_node_at(p->c, root)->type->kind == RSLC_TY_ARRAY)
+      root = rslc_node_at(p->c, root)->a;
+   pr_expr(p, root, PR_PREC_POSTFIX);
+   pr_c(p, '[');
+   pr_flat_place(p, node, PR_PREC_SEQ);
+   pr_c(p, ']');
+}
+
 static void pr_expr(struct rslc_pr *p, uint32_t node, int ctx)
 {
    const struct rslc_node *n = rslc_node_at(p->c, node);
@@ -3210,6 +3464,12 @@ static void pr_expr(struct rslc_pr *p, uint32_t node, int ctx)
             pr_c(p, "xyzw"[cv.v[0]]);
             break;
          }
+         if (     p->flat_arrays && base->op == RSLC_OP_INDEX && base->type->kind == RSLC_TY_ARRAY
+               && PR_IS_NESTED(rslc_node_at(p->c, base->a)->type))
+         {
+            pr_flat_index(p, node);
+            break;
+         }
          pr_expr(p, n->a, PR_PREC_POSTFIX);
          pr_c(p, '[');
          pr_expr(p, n->b, PR_PREC_SEQ);
@@ -3315,38 +3575,18 @@ static void pr_expr(struct rslc_pr *p, uint32_t node, int ctx)
          }
          pr_type_full(p, n->type);
          pr_c(p, '(');
+         if (p->flat_arrays && PR_IS_NESTED(n->type))
+         {
+            bool first = true;
+            pr_flat_items(p, node, &first);
+            pr_c(p, ')');
+            break;
+         }
          for (i = 0; i < cnt; i++)
          {
-            uint32_t an = rslc_list_item(p->c, n->b, i);
-            const struct rslc_node *a = rslc_node_at(p->c, an);
             if (i)
                pr_s(p, ", ");
-            if (a->op == RSLC_OP_CONST && a->type->kind == RSLC_TY_SCALAR
-                  && bt->kind != RSLC_TY_STRUCT && a->type->base != bt->base
-                  && rslc_const_eval(p->c, an, &cv))
-            {
-               struct rslc_cval cc;
-               const struct rslc_type *st = rslc_type_basic(p->c, RSLC_TY_SCALAR,
-                     (enum rslc_base)bt->base, 1, 1);
-               double d = a->type->base == RSLC_BASE_FLOAT ? cv.d[0]
-                  : a->type->base == RSLC_BASE_INT ? (double)(int32_t)cv.v[0] : (double)cv.v[0];
-               memset(&cc, 0, sizeof(cc));
-               cc.type = st;
-               if (bt->base == RSLC_BASE_FLOAT)
-               {
-                  float f = (float)d;
-                  memcpy(&cc.v[0], &f, sizeof(f));
-               }
-               else if (bt->base == RSLC_BASE_BOOL)
-                  cc.v[0] = d != 0.0;
-               else if (a->type->base == RSLC_BASE_FLOAT)
-                  cc.v[0] = bt->base == RSLC_BASE_INT ? (uint32_t)(int32_t)d : (uint32_t)d;
-               else
-                  cc.v[0] = cv.v[0];
-               pr_cval(p, st, &cc);
-            }
-            else
-               pr_expr(p, an, PR_PREC_ASSIGN);
+            pr_construct_arg(p, rslc_list_item(p->c, n->b, i), bt);
          }
          pr_c(p, ')');
          break;
@@ -3517,6 +3757,18 @@ static void pr_expr(struct rslc_pr *p, uint32_t node, int ctx)
             pr_c(p, ')');
          break;
       case RSLC_OP_TERNARY:
+         if (p->hlsl && n->type->kind == RSLC_TY_STRUCT)
+         {
+            /* HLSL's ?: is for numbers */
+            pr_s(p, "rslc_select(");
+            pr_expr(p, n->a, PR_PREC_ASSIGN);
+            pr_s(p, ", ");
+            pr_expr(p, n->b, PR_PREC_ASSIGN);
+            pr_s(p, ", ");
+            pr_expr(p, n->c, PR_PREC_ASSIGN);
+            pr_c(p, ')');
+            break;
+         }
          if (PR_PREC_COND > ctx)
             pr_c(p, '(');
          pr_expr(p, n->a, PR_PREC_COND - 1);
@@ -4029,6 +4281,7 @@ static void pr_stmt(struct rslc_pr *p, uint32_t node)
          pr_expr(p, n->a, PR_PREC_SEQ);
          pr_s(p, ") ");
          pr_body(p, n->b);
+         p->loops--;
          if (n->c)
          {
             const struct rslc_node *el = rslc_node_at(p->c, n->c);
@@ -4077,6 +4330,7 @@ static void pr_stmt(struct rslc_pr *p, uint32_t node)
                }
             }
          }
+         p->loops++;
          pr_s(p, "; ");
          if (cond)
             pr_expr(p, cond, PR_PREC_SEQ);
@@ -4085,19 +4339,23 @@ static void pr_stmt(struct rslc_pr *p, uint32_t node)
             pr_expr(p, iter, PR_PREC_SEQ);
          pr_s(p, ") ");
          pr_body(p, body);
+         p->loops--;
          break;
       }
       case RSLC_OP_WHILE:
+         p->loops++;
          pr_s(p, "while (");
          pr_expr(p, n->a, PR_PREC_SEQ);
          pr_s(p, ") ");
          pr_body(p, n->b);
          break;
       case RSLC_OP_DO:
+         p->loops++;
          pr_s(p, "do ");
          pr_body(p, n->a);
          pr_s(p, " while (");
          pr_expr(p, n->b, PR_PREC_SEQ);
+         p->loops--;
          pr_s(p, ");");
          break;
       case RSLC_OP_SWITCH:
@@ -4125,8 +4383,19 @@ static void pr_stmt(struct rslc_pr *p, uint32_t node)
                pr_nl(p);
                if (s->a)
                {
+                  const struct rslc_type *st = rslc_node_at(p->c, n->a)->type;
+                  struct rslc_cval cv;
                   pr_s(p, "case ");
-                  pr_expr(p, s->a, PR_PREC_SEQ);
+                  /* GLSL before 4.00 and ES take a label of the switch's
+                   * own type alone: 0 is no label for a uint */
+                  if (     !p->hlsl && !p->msl && rslc_node_at(p->c, s->a)->type != st
+                        && rslc_const_eval(p->c, s->a, &cv))
+                  {
+                     cv.type = st;
+                     pr_cval(p, st, &cv);
+                  }
+                  else
+                     pr_expr(p, s->a, PR_PREC_SEQ);
                   pr_c(p, ':');
                }
                else
@@ -4303,7 +4572,9 @@ static void pr_func_head(struct rslc_pr *p, const struct rslc_func *f)
       pr_precision(p, v->precision, v->type);
       pr_type(p, v->type);
       pr_c(p, ' ');
-      if (v->name)
+      if (p->hlsl)
+         pr_var_name(p, v);
+      else if (v->name)
          pr_ident(p, v->name);
       else
          pr_c(p, '_');
@@ -4312,10 +4583,7 @@ static void pr_func_head(struct rslc_pr *p, const struct rslc_func *f)
       {
          /* the texture's sampler state travels with it */
          pr_s(p, ", SamplerState _");
-         if (v->name)
-            pr_ident(p, v->name);
-         else
-            pr_c(p, '_');
+         pr_var_name(p, v);
          pr_s(p, "_sampler");
       }
    }
@@ -4346,6 +4614,11 @@ static void pr_hl_note(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_PACKHALF2X16:    p->hl_uses |= RSLC_HL_PACK_HALF; break;
       case RSLC_BFN_UNPACKHALF2X16:  p->hl_uses |= RSLC_HL_UNPACK_HALF; break;
       case RSLC_BFN_TEXTUREQUERYLEVELS: p->hl_uses |= RSLC_HL_LEVELS; break;
+      case RSLC_BFN_TEXTUREGATHER:
+      case RSLC_BFN_TEXTUREGATHEROFFSET:
+         if (p->hlsl && p->version < 41)
+            p->hl_uses |= RSLC_HL_GATHER;
+         break;
       case RSLC_BFN_BITFIELDINSERT:  p->hl_uses |= RSLC_HL_BFI; break;
       case RSLC_BFN_MATRIXCOMPMULT:
          t = rslc_node_at(p->c, rslc_list_item(p->c, n->b, 0))->type;
@@ -4386,6 +4659,10 @@ static void pr_mark_members(struct rslc_pr *p, uint32_t node)
    if (!node)
       return;
    n = rslc_node_at(p->c, node);
+   if (n->op == RSLC_OP_FOR || n->op == RSLC_OP_WHILE || n->op == RSLC_OP_DO)
+      p->hl_uses |= RSLC_HL_LOOP;
+   else if (n->op == RSLC_OP_TERNARY && n->type->kind == RSLC_TY_STRUCT)
+      p->hl_uses |= RSLC_HL_SELECT;
    switch (n->op)
    {
       case RSLC_OP_CONST:
@@ -4430,6 +4707,26 @@ static void pr_mark_members(struct rslc_pr *p, uint32_t node)
             p->uses_bitcast = true;
          if (n->op == RSLC_OP_BUILTIN && (p->hlsl || p->msl))
             pr_hl_note(p, n);
+         if (n->op == RSLC_OP_BUILTIN)
+         {
+            if (     (n->a >= RSLC_BFN_UADDCARRY && n->a <= RSLC_BFN_FINDMSB)
+                  || n->a == RSLC_BFN_FREXP || n->a == RSLC_BFN_LDEXP)
+               p->uses_gpu5 = true;
+            else if (n->a >= RSLC_BFN_DFDXFINE && n->a <= RSLC_BFN_FWIDTHCOARSE)
+               p->uses_derivctl = true;
+            else if (n->a == RSLC_BFN_TEXTUREQUERYLEVELS)
+               p->uses_levels = true;
+            else if (n->a == RSLC_BFN_TEXTUREQUERYLOD)
+               p->uses_lod = true;
+            p->es_helpers |= pr_es_helper(p, n);
+         }
+         if (n->op == RSLC_OP_CONSTRUCT && PR_IS_NESTED(n->type))
+         {
+            cnt = rslc_list_len(p->c, n->b);
+            for (i = 0; i < cnt; i++)
+               if (rslc_node_at(p->c, rslc_list_item(p->c, n->b, i))->op != RSLC_OP_CONSTRUCT)
+                  p->flat_arrays = false;
+         }
          if (n->op == RSLC_OP_BUILTIN && (n->a == RSLC_BFN_TEXTUREGATHER || n->a == RSLC_BFN_TEXTUREGATHEROFFSET))
          {
             unsigned base_args = n->a == RSLC_BFN_TEXTUREGATHER ? 2 : 3;
@@ -4443,6 +4740,18 @@ static void pr_mark_members(struct rslc_pr *p, uint32_t node)
          cnt = n->b ? rslc_list_len(p->c, n->b) : 0;
          for (i = 0; i < cnt; i++)
             pr_mark_members(p, rslc_list_item(p->c, n->b, i));
+         return;
+      case RSLC_OP_INDEX:
+         /* an array out of an array of them, and not one of its elements */
+         if (n->type->kind == RSLC_TY_ARRAY)
+            p->flat_arrays = false;
+         while (rslc_node_at(p->c, n->a)->op == RSLC_OP_INDEX)
+         {
+            pr_mark_members(p, n->b);
+            n = rslc_node_at(p->c, n->a);
+         }
+         pr_mark_members(p, n->a);
+         pr_mark_members(p, n->b);
          return;
       default:
          pr_mark_members(p, n->a);
@@ -4751,6 +5060,7 @@ static void pr_globals_and_funcs(struct rslc_pr *p)
          continue;
       if (p->msl)
          pr_msl_rename(p, f);
+      p->in_main = f == pr->main_fn;
       pr_func_head(p, f);
       pr_c(p, ' ');
       if (f == pr->main_fn)
@@ -4782,18 +5092,42 @@ static void pr_globals_and_funcs(struct rslc_pr *p)
          pr_nl(p);
          pr_c(p, '}');
       }
-      else if (p->hlsl && f->ret->kind != RSLC_TY_VOID && pr_falls_off(p, f->body))
+      else if (p->hlsl)
       {
-         /* GLSL leaves the value of a function that runs off its end
-          * undefined; D3DCompile refuses the function, so it returns 0 */
+         /* GLSL leaves undefined what a function does not write of an out
+          * parameter, and the value of one that runs off its end;
+          * D3DCompile refuses the function.  The value is 0; the
+          * parameter only when the text is compiled again, with
+          * RSLC_RETRY, as the store can cost the optimizer minutes. */
          const struct rslc_node *body = rslc_node_at(c, f->body);
+         bool     outs = false;
+         uint32_t k;
          pr_c(p, '{');
          p->indent++;
+         for (k = 0; k < f->nparams; k++)
+         {
+            const struct rslc_var *v = f->params[k];
+            if (v->dir != RSLC_DIR_OUT || v->type->kind == RSLC_TY_ARRAY)
+               continue;
+            if (!outs)
+               pr_s(p, "\n#if RSLC_RETRY");
+            outs = true;
+            pr_nl(p);
+            pr_var_name(p, v);
+            pr_s(p, " = (");
+            pr_type(p, v->type);
+            pr_s(p, ")0;");
+         }
+         if (outs)
+            pr_s(p, "\n#endif");
          pr_stmt_list(p, body->b);
-         pr_nl(p);
-         pr_s(p, "return (");
-         pr_type(p, f->ret);
-         pr_s(p, ")0;");
+         if (f->ret->kind != RSLC_TY_VOID && pr_falls_off(p, f->body))
+         {
+            pr_nl(p);
+            pr_s(p, "return (");
+            pr_type(p, f->ret);
+            pr_s(p, ")0;");
+         }
          p->indent--;
          pr_nl(p);
          pr_c(p, '}');
@@ -4829,6 +5163,117 @@ static bool pr_finish(struct rslc_pr *p, struct rslc_result *result)
    result->text_len = text_len;
    return true;
 }
+
+static void pr_es_helpers(struct rslc_pr *p)
+{
+   if (p->es_helpers & PR_ES_PACK_UNORM4)
+      pr_s(p, "uint rslc_packUnorm4x8(vec4 v) {\n"
+            "   uvec4 b = uvec4(round(clamp(v, 0.0, 1.0) * 255.0));\n"
+            "   return b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);\n}\n");
+   if (p->es_helpers & PR_ES_UNPACK_UNORM4)
+      pr_s(p, "vec4 rslc_unpackUnorm4x8(uint p) {\n"
+            "   return vec4((uvec4(p) >> uvec4(0u, 8u, 16u, 24u)) & 255u) / 255.0;\n}\n");
+   if (p->es_helpers & PR_ES_PACK_SNORM4)
+      pr_s(p, "uint rslc_packSnorm4x8(vec4 v) {\n"
+            "   uvec4 b = uvec4(ivec4(round(clamp(v, -1.0, 1.0) * 127.0))) & 255u;\n"
+            "   return b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);\n}\n");
+   if (p->es_helpers & PR_ES_UNPACK_SNORM4)
+      pr_s(p, "vec4 rslc_unpackSnorm4x8(uint p) {\n"
+            "   ivec4 b = ivec4(uvec4(p) << uvec4(24u, 16u, 8u, 0u)) >> 24;\n"
+            "   return clamp(vec4(b) / 127.0, -1.0, 1.0);\n}\n");
+   if (p->es_helpers & PR_ES_BITCOUNT)
+   {
+      static const char *const sfx[4] = { "int", "ivec2", "ivec3", "ivec4" };
+      static const char *const ufx[4] = { "uint", "uvec2", "uvec3", "uvec4" };
+      unsigned i;
+      for (i = 0; i < 8; i++)
+      {
+         const char *u = ufx[i >> 1];
+         pr_s(p, sfx[i >> 1]);
+         pr_s(p, " rslc_bitCount(");
+         pr_s(p, i & 1 ? u : sfx[i >> 1]);
+         pr_s(p, " x) {\n   ");
+         pr_s(p, u);
+         pr_s(p, " v = ");
+         pr_s(p, u);
+         pr_s(p, "(x);\n"
+               "   v -= (v >> 1u) & 0x55555555u;\n"
+               "   v = (v & 0x33333333u) + ((v >> 2u) & 0x33333333u);\n"
+               "   v = (((v + (v >> 4u)) & 0x0f0f0f0fu) * 0x01010101u) >> 24u;\n"
+               "   return ");
+         pr_s(p, sfx[i >> 1]);
+         pr_s(p, "(v);\n}\n");
+      }
+   }
+   if (p->es_helpers & PR_ES_FINDLSB)
+   {
+      /* the bits below the lowest set one; none set counts 32, wants -1 */
+      static const char *const ty[8] = { "int", "uint", "ivec2", "uvec2",
+         "ivec3", "uvec3", "ivec4", "uvec4" };
+      unsigned i;
+      for (i = 0; i < 8; i++)
+      {
+         const char *t = ty[i & ~1u];
+         const char *u = ty[i | 1u];
+         pr_s(p, t);
+         pr_s(p, " rslc_findLSB(");
+         pr_s(p, ty[i]);
+         pr_s(p, " x) {\n   ");
+         pr_s(p, u);
+         pr_s(p, " v = ");
+         pr_s(p, u);
+         pr_s(p, "(x);\n   return rslc_bitCount((v & (~v + 1u)) - 1u) - 33 * ");
+         pr_s(p, t);
+         pr_s(p, i < 2 ? "(v == 0u);\n}\n" : "(equal(v, ");
+         if (i >= 2)
+         {
+            pr_s(p, u);
+            pr_s(p, "(0u)));\n}\n");
+         }
+      }
+   }
+   if (p->es_helpers & (PR_ES_GATHER | PR_ES_IGATHER | PR_ES_UGATHER))
+   {
+      /* The four texels at their centres, where a filter takes nothing of
+       * the next one, and through the sampler, whose wrap mode holds. */
+      static const char *const pre[3] = { "", "i", "u" };
+      unsigned i;
+      for (i = 0; i < 3; i++)
+      {
+         if (!(p->es_helpers & (PR_ES_GATHER << i)))
+            continue;
+         pr_s(p, pre[i]);
+         pr_s(p, "vec4 rslc_textureGather(highp ");
+         pr_s(p, pre[i]);
+         pr_s(p, "sampler2D s, vec2 p, ivec2 o, int c) {\n"
+               "   vec2 z = vec2(textureSize(s, 0));\n"
+               "   vec2 f = floor(p * z - 0.5) + vec2(o) + 0.5;\n"
+               "   vec4 q = vec4(f, f + 1.0) / z.xyxy;\n"
+               "   return ");
+         pr_s(p, pre[i]);
+         pr_s(p, "vec4(textureLod(s, q.xw, 0.0)[c], textureLod(s, q.zw, 0.0)[c],\n"
+               "         textureLod(s, q.zy, 0.0)[c], textureLod(s, q.xy, 0.0)[c]);\n}\n");
+      }
+   }
+}
+
+#ifdef RSLC_EXTENDED
+/* The layer as a vertex stage's output */
+#define PR_IS_LAYER_OUT(v) ((v)->storage == RSLC_ST_BUILTIN \
+      && (v)->builtin == RSLC_BI_LAYER && (v)->dir == RSLC_DIR_OUT)
+
+static bool pr_vertex_layer(const struct rslc_pr *p)
+{
+   const struct rslc_prog *pr = &p->c->prog;
+   uint32_t i;
+   for (i = 1; i < pr->nvars && p->c->stage == RSLC_STAGE_VERTEX; i++)
+      if (PR_IS_LAYER_OUT(pr->vars[i]) && p->used[i])
+         return true;
+   return false;
+}
+#else
+#define PR_IS_LAYER_OUT(v) 0
+#endif
 
 static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
 {
@@ -4882,6 +5327,16 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
             : "#extension GL_ARB_conservative_depth : require");
       pr_nl(p);
    }
+   if (pr_vertex_layer(p))
+   {
+      if (p->es)
+      {
+         rslc_err(c, "glsl: ES has no gl_Layer in a vertex stage", NULL, 0);
+         return false;
+      }
+      pr_s(p, "#extension GL_ARB_shader_viewport_layer_array : require");
+      pr_nl(p);
+   }
    if (pr->subgroup)
    {
       pr_s(p, "#extension GL_KHR_shader_subgroup_basic : require");
@@ -4894,11 +5349,36 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
    {
       pr_s(p, "#extension GL_ARB_texture_gather : require");
       pr_nl(p);
-      if (p->uses_gather_comp)
-      {
-         pr_s(p, "#extension GL_ARB_gpu_shader5 : require");
-         pr_nl(p);
-      }
+   }
+   if (!p->es && p->version < 400 && (p->uses_gather_comp || p->uses_gpu5))
+   {
+      pr_s(p, "#extension GL_ARB_gpu_shader5 : require");
+      pr_nl(p);
+   }
+   if (!p->es && p->version < 400 && p->uses_lod)
+   {
+      pr_s(p, "#extension GL_ARB_texture_query_lod : require");
+      pr_nl(p);
+   }
+   if (!p->es && p->version < 430 && p->uses_levels)
+   {
+      pr_s(p, "#extension GL_ARB_texture_query_levels : require");
+      pr_nl(p);
+   }
+   if (!p->es && p->version < 430 && !p->flat_arrays)
+   {
+      pr_s(p, "#extension GL_ARB_arrays_of_arrays : require");
+      pr_nl(p);
+   }
+   if (!p->es && p->version < 450 && p->uses_derivctl)
+   {
+      /* without the extension the plain ones do, as they may be either */
+      pr_s(p, "#extension GL_ARB_derivative_control : enable\n"
+            "#ifndef GL_ARB_derivative_control\n"
+            "#define dFdxFine dFdx\n#define dFdyFine dFdy\n#define fwidthFine fwidth\n"
+            "#define dFdxCoarse dFdx\n#define dFdyCoarse dFdy\n#define fwidthCoarse fwidth\n"
+            "#endif");
+      pr_nl(p);
    }
    if (p->es)
    {
@@ -4923,6 +5403,9 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
          }
       }
    }
+
+   if (p->es_helpers)
+      pr_es_helpers(p);
 
    /* struct types, in declaration order; the block types print with
     * their blocks */
@@ -5203,6 +5686,22 @@ static void pr_hlsl_helpers(struct rslc_pr *p)
       pr_s(p, "float2 rslc_unpackSnorm2x16(uint v) { int2 i = int2(int(v << 16) >> 16, int(v) >> 16); return clamp(float2(i) / 32767.0f, -1.0f, 1.0f); }");
       pr_nl(p);
    }
+   if (p->hl_uses & RSLC_HL_GATHER)
+   {
+      /* the texels at their centres, through the sampler: a filter takes
+       * nothing of the next one there, and the address mode holds */
+      pr_s(p, "float4 rslc_gather(Texture2D<float4> t, SamplerState s, float2 p, int2 o, uint c)\n"
+            "{\n"
+            "   uint2 u;\n"
+            "   t.GetDimensions(u.x, u.y);\n"
+            "   float2 z = float2(u);\n"
+            "   float2 f = floor(p * z - 0.5f) + float2(o) + 0.5f;\n"
+            "   float4 q = float4(f, f + 1.0f) / z.xyxy;\n"
+            "   return float4(t.SampleLevel(s, q.xw, 0.0f)[c], t.SampleLevel(s, q.zw, 0.0f)[c],\n"
+            "         t.SampleLevel(s, q.zy, 0.0f)[c], t.SampleLevel(s, q.xy, 0.0f)[c]);\n"
+            "}");
+      pr_nl(p);
+   }
    if (p->hl_uses & RSLC_HL_PACK_UNORM4)
    {
       pr_s(p, "uint rslc_packUnorm4x8(float4 v) { uint4 i = uint4(round(saturate(v) * 255.0f)); return i.x | (i.y << 8) | (i.z << 16) | (i.w << 24); }");
@@ -5292,6 +5791,51 @@ static void pr_hlsl_ioblock_field_name(struct rslc_pr *p, const struct rslc_type
 #endif
 
 /* One field of the stage's input or output struct. */
+/* The next of @vars by location after @prev, NULL for the first.  Direct3D
+ * joins two stages register to register, in the order each declares its
+ * varyings: only their locations are the same in both. */
+const struct rslc_var *rslc_io_next(struct rslc_var *const *vars, uint32_t n,
+      const struct rslc_var *prev)
+{
+   const struct rslc_var *best = NULL;
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      const struct rslc_var *v = vars[i];
+      if (     (!prev || v->location > prev->location
+                  || (v->location == prev->location && v->id > prev->id))
+            && (!best || v->location < best->location
+                  || (v->location == best->location && v->id < best->id)))
+         best = v;
+   }
+   return best;
+}
+
+static bool pr_hlsl_builtin_in(const struct rslc_var *v, bool *in_struct);
+
+/* Whether a pixel shader leaves @v out of its inputs: it reads neither
+ * that nor any later one.  The vertex shader may not write it, which
+ * Direct3D 12 refuses.  One before an input that is read, or before the
+ * position, keeps those where they are. */
+static bool pr_hlsl_in_unread(struct rslc_pr *p, const struct rslc_var *v)
+{
+   const struct rslc_prog *pr = &p->c->prog;
+   uint32_t i;
+   if (p->c->stage != RSLC_STAGE_FRAGMENT)
+      return false;
+   for (i = 1; i < pr->nvars; i++)
+   {
+      const struct rslc_var *o = pr->vars[i];
+      bool in_struct;
+      if (!o->global || !p->used[i])
+         continue;
+      if (o->storage == RSLC_ST_IN ? o->location >= v->location
+            : (o->storage == RSLC_ST_BUILTIN && pr_hlsl_builtin_in(o, &in_struct)))
+         return false;
+   }
+   return true;
+}
+
 static void pr_hlsl_io_field(struct rslc_pr *p, const struct rslc_var *v, bool is_in)
 {
    bool fragment = p->c->stage == RSLC_STAGE_FRAGMENT;
@@ -5598,9 +6142,27 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
 {
    struct rslc_ctx        *c  = p->c;
    const struct rslc_prog *pr = &c->prog;
+   const struct rslc_var *io = NULL;
    unsigned nin = 0, nout = 0;
    uint32_t i;
 
+#ifdef RSLC_EXTENDED
+   if (pr_vertex_layer(p))
+   {
+      rslc_err(c, "hlsl: gl_Layer is written by a geometry stage alone", NULL, 0);
+      return false;
+   }
+#endif
+   if ((p->hl_uses & RSLC_HL_LOOP) && c->stage == RSLC_STAGE_FRAGMENT)
+      pr_s(p, "#if RSLC_RETRY > 1\n"
+            "#define RSLC_SAMPLE SampleLevel\n"
+            "#define RSLC_SAMPLE_BIAS SampleLevel\n"
+            "#define RSLC_LEVEL , 0.0f\n"
+            "#else\n"
+            "#define RSLC_SAMPLE Sample\n"
+            "#define RSLC_SAMPLE_BIAS SampleBias\n"
+            "#define RSLC_LEVEL\n"
+            "#endif\n");
    for (i = 0; i < pr->nstructs; i++)
    {
       const struct rslc_type *t = pr->structs[i];
@@ -5610,7 +6172,19 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
          if (pr->has_block[k] && pr->blocks[k].type == t)
             is_block = true;
       if (!is_block && t->name)
+      {
          pr_struct(p, t, NULL);
+         if (p->hl_uses & RSLC_HL_SELECT)
+         {
+            pr_ident(p, t->name);
+            pr_s(p, " rslc_select(bool c, ");
+            pr_ident(p, t->name);
+            pr_s(p, " a, ");
+            pr_ident(p, t->name);
+            pr_s(p, " b) { if (c) return a; return b; }");
+            pr_nl(p);
+         }
+      }
    }
 
    /* constants first, in declaration order so each may name the ones
@@ -5732,7 +6306,10 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       if (v->storage == RSLC_ST_BUILTIN && !p->used[i])
          continue;
       if (v->storage == RSLC_ST_IN)
-         nin++;
+      {
+         if (!pr_hlsl_in_unread(p, v))
+            nin++;
+      }
       else if (v->storage == RSLC_ST_OUT)
          nout++;
       else if (pr_hlsl_builtin_in(v, &in_struct))
@@ -5753,8 +6330,9 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       pr_nl(p);
       pr_c(p, '{');
       p->indent++;
-      for (i = 0; i < pr->ninputs; i++)
-         pr_hlsl_io_field(p, pr->inputs[i], true);
+      while ((io = rslc_io_next(pr->inputs, pr->ninputs, io)))
+         if (!pr_hlsl_in_unread(p, io))
+            pr_hlsl_io_field(p, io, true);
       for (i = 1; i < pr->nvars; i++)
       {
          const struct rslc_var *v = pr->vars[i];
@@ -5773,8 +6351,8 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       pr_nl(p);
       pr_c(p, '{');
       p->indent++;
-      for (i = 0; i < pr->noutputs; i++)
-         pr_hlsl_io_field(p, pr->outputs[i], false);
+      while ((io = rslc_io_next(pr->outputs, pr->noutputs, io)))
+         pr_hlsl_io_field(p, io, false);
       for (i = 1; i < pr->nvars; i++)
       {
          const struct rslc_var *v = pr->vars[i];
@@ -5829,6 +6407,8 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       const struct rslc_var *v = pr->vars[i];
       bool in_struct;
       if (!v->global || (v->storage == RSLC_ST_BUILTIN && !p->used[i]))
+         continue;
+      if (v->storage == RSLC_ST_IN && pr_hlsl_in_unread(p, v))
          continue;
 #ifdef RSLC_EXTENDED
       if (v->storage == RSLC_ST_IN && (v->quals & RSLC_VQ_IOBLOCK))
@@ -6279,7 +6859,10 @@ static void pr_msl_io_field(struct rslc_pr *p, const struct rslc_var *v, bool is
       return;
    }
    pr_nl(p);
-   pr_type(p, v->type);
+   if (PR_IS_LAYER_OUT(v))
+      pr_s(p, "uint");
+   else
+      pr_type(p, v->type);
    pr_c(p, ' ');
    pr_var_name(p, v);
    pr_msl_io_leaf(p, v, v->type, is_in,
@@ -6297,6 +6880,9 @@ static void pr_msl_io_leaf(struct rslc_pr *p, const struct rslc_var *v,
       {
          case RSLC_BI_POSITION:  pr_s(p, "position"); break;
          case RSLC_BI_POINTSIZE: pr_s(p, "point_size"); break;
+#ifdef RSLC_EXTENDED
+         case RSLC_BI_LAYER:     pr_s(p, "render_target_array_index"); break;
+#endif
          case RSLC_BI_FRAGDEPTH:
             pr_s(p, p->c->prog.depth_mode == RSLC_DEPTH_ANY ? "depth(any)"
                   : p->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "depth(greater)" : "depth(less)");
@@ -6434,7 +7020,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
       if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i])
          continue;
       if (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-            || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v))
+            || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v) || PR_IS_LAYER_OUT(v))
          nout++;
    }
    if (nin)
@@ -6466,7 +7052,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
          const struct rslc_var *v = pr->vars[i];
          if (v->global && v->storage == RSLC_ST_BUILTIN && p->used[i]
                && (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-                  || v->builtin == RSLC_BI_FRAGDEPTH))
+                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_IS_LAYER_OUT(v)))
             pr_msl_io_field(p, v, false);
 #ifdef RSLC_EXTENDED
          /* the distances as Metal takes them, and each as a varying, as
@@ -6631,7 +7217,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
    {
       const struct rslc_var *v = pr->vars[i];
       const char *attr;
-      if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i])
+      if (!v->global || v->storage != RSLC_ST_BUILTIN || !p->used[i] || PR_IS_LAYER_OUT(v))
          continue;
       switch (v->builtin)
       {
@@ -6700,7 +7286,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
             pr_s(p, " = {};");
             break;
          case RSLC_ST_BUILTIN:
-            if (RSLC_BI_IS_UINT_IN(v->builtin))
+            if (RSLC_BI_IS_UINT_IN(v->builtin) && !PR_IS_LAYER_OUT(v))
             {
                pr_nl(p);
                pr_s(p, "int ");
@@ -6710,7 +7296,8 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
                pr_s(p, "_in);");
             }
             else if (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE
-                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v))
+                  || v->builtin == RSLC_BI_FRAGDEPTH || PR_MSL_IS_DISTANCE(v)
+                  || PR_IS_LAYER_OUT(v))
             {
                pr_nl(p);
                pr_type(p, v->type);
@@ -6804,7 +7391,7 @@ static bool pr_msl(struct rslc_pr *p, struct rslc_result *result)
       }
 #endif
       if (v->builtin != RSLC_BI_POSITION && v->builtin != RSLC_BI_POINTSIZE
-            && v->builtin != RSLC_BI_FRAGDEPTH)
+            && v->builtin != RSLC_BI_FRAGDEPTH && !PR_IS_LAYER_OUT(v))
          continue;
       pr_nl(p);
       pr_s(p, "out.");
@@ -6891,6 +7478,8 @@ bool rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result)
          rslc_err(c, "this printer is not implemented", NULL, 0);
          return false;
    }
+
+   p->flat_arrays = !p->hlsl && !p->msl && p->version < (p->es ? 310u : 430u);
 
    /* what the reachable code reads and uses, before anything prints */
    for (k = 1; k < pr->nfuncs; k++)

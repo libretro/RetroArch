@@ -9,9 +9,9 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 driver = (root / "gfx/drivers/d3d11.c").read_text(encoding="utf-8")
 
-def function(signature):
-    start = driver.index(signature)
-    return driver[start:driver.index("\n}\n", start) + 3]
+def function(signature, source=driver):
+    start = source.index(signature)
+    return source[start:source.index("\n}\n", start) + 3]
 
 # The lend's state, as d3d11_video_t has it
 end = driver.index("} sw_lend;") + len("} sw_lend;")
@@ -22,8 +22,9 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d11-sw-lend-") as directory
     temp = Path(directory)
     (temp / "sw_lend_type.inc").write_text(slots + "\n" + driver[start:end] + "\n",
         encoding="utf-8")
-    (temp / "sw_lend.inc").write_text("\n".join(function(name) for name in (
-        "static unsigned d3d11_format_bytes(",
+    (temp / "sw_lend.inc").write_text(
+        function("unsigned dxgi_format_bytes(", (root / "gfx/common/dxgi_common.c").read_text(encoding="utf-8"))
+        + "\n".join(function(name) for name in (
         "static void d3d11_sw_lend_release(d3d11_video_t *d3d11)\n{",
         "static bool d3d11_get_current_software_framebuffer(",
         "static int d3d11_sw_lend_find(",

@@ -2447,6 +2447,8 @@ int main(void)
    unsigned dims = VIDEO_SCALE_PACK(600, 400);
    const struct canvas_frame *frame;
 
+   stick_settings.bools.qr_code_enable = true;
+
    struct canvas_view portrait;
    overlay_canvas_view(dims, 0.5f, &portrait);
    assert(portrait.w == 184 && portrait.h == 367 && portrait.x == 208);

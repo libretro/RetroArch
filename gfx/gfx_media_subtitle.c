@@ -10,8 +10,9 @@ struct gfx_media_subtitle
    rsubtitle_srt_t *track;
    task_subtitle_catalog_t *catalog;
    const void *identity;
-   char *path, *selected;
-   unsigned pending_cycles;
+   char *path, *sidecar;
+   const char *selected; /* Borrowed from sidecar or the completed catalog. */
+   unsigned pending_cycles, pending_choice;
    /* Half-open interval in delay-adjusted playback time. */
    int64_t valid_from, valid_until;
    enum task_subtitle_source selected_source;
@@ -25,18 +26,19 @@ static void media_subtitle_reset(gfx_media_subtitle_t *subtitle)
    task_subtitle_release(subtitle->request);
    rsubtitle_srt_free(subtitle->track);
    free(subtitle->path);
-   free(subtitle->selected);
+   free(subtitle->sidecar);
    task_subtitle_catalog_release(subtitle->catalog);
    subtitle->request = NULL;
    subtitle->track = NULL;
    subtitle->path = NULL;
    subtitle->identity = NULL;
    subtitle->valid_until = 0;
+   subtitle->sidecar = NULL;
    subtitle->selected = NULL;
    subtitle->selected_source = TASK_SUBTITLE_SIDECAR;
    subtitle->selected_track = -1;
    subtitle->catalog = NULL;
-   subtitle->pending_cycles = 0;
+   subtitle->pending_cycles = subtitle->pending_choice = 0;
    subtitle->off = subtitle->rebind = false;
 }
 
@@ -82,23 +84,34 @@ static bool media_subtitle_open(gfx_media_subtitle_t *subtitle,
    memcpy(sidecar, path, end);
    memcpy(sidecar + end, ".srt", sizeof(".srt"));
    subtitle->request = task_subtitle_load(sidecar);
-   subtitle->selected = sidecar;
+   subtitle->selected = subtitle->sidecar = sidecar;
    subtitle->selected_source = TASK_SUBTITLE_SIDECAR;
    subtitle->selected_track = -1;
    return subtitle->request != NULL;
 }
 
-void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle)
+int gfx_media_subtitle_status(const gfx_media_subtitle_t *subtitle)
+{
+   return subtitle ? task_subtitle_catalog_status(subtitle->catalog) : -1;
+}
+
+int gfx_media_subtitle_discover(gfx_media_subtitle_t *subtitle)
 {
    if (!subtitle || !subtitle->path)
-      return;
-   subtitle->valid_until = 0;
-   if (task_subtitle_catalog_status(subtitle->catalog) < 0)
+      return -1;
+   if (gfx_media_subtitle_status(subtitle) < 0)
    {
       task_subtitle_catalog_release(subtitle->catalog);
       subtitle->catalog = task_subtitle_discover(subtitle->path);
+      subtitle->valid_until = 0;
    }
-   if (subtitle->catalog && subtitle->pending_cycles < (unsigned)-1)
+   return gfx_media_subtitle_status(subtitle);
+}
+
+void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle)
+{
+   if (gfx_media_subtitle_discover(subtitle) >= 0
+         && subtitle->pending_cycles < (unsigned)-1)
       subtitle->pending_cycles++;
 }
 
@@ -108,22 +121,19 @@ void gfx_media_subtitle_suspend(gfx_media_subtitle_t *subtitle)
       subtitle->rebind = true;
 }
 
-static void media_subtitle_select(gfx_media_subtitle_t *subtitle)
+unsigned gfx_media_subtitle_count(const gfx_media_subtitle_t *subtitle)
 {
-   size_t count, index, next, length;
-   const char *path;
+   return subtitle ? (unsigned)task_subtitle_catalog_count(subtitle->catalog) : 0;
+}
+
+/* Remember the cursor even after a load failure so cycling can advance
+ * past an unreadable sidecar. Only highlight a live or pending track. */
+static unsigned media_subtitle_cursor(const gfx_media_subtitle_t *subtitle)
+{
+   unsigned index, count = gfx_media_subtitle_count(subtitle);
    const task_subtitle_entry_t *entry;
-   char *selected = NULL;
-   if (!subtitle->pending_cycles
-         || !task_subtitle_catalog_status(subtitle->catalog))
-      return;
-   if (task_subtitle_catalog_status(subtitle->catalog) < 0)
-   {
-      subtitle->pending_cycles = 0;
-      return;
-   }
-   count = task_subtitle_catalog_count(subtitle->catalog);
-   index = count;
+   if (!count)
+      return 0;
    if (!subtitle->off && subtitle->selected)
       for (index = 0; index < count; index++)
       {
@@ -135,44 +145,82 @@ static void media_subtitle_select(gfx_media_subtitle_t *subtitle)
 #else
                && !strcmp(subtitle->selected, entry->path))
 #endif
-            break;
+            return index + 1;
       }
-   next = (index + subtitle->pending_cycles % (count + 1)) % (count + 1);
+   return 0;
+}
+
+unsigned gfx_media_subtitle_selected(const gfx_media_subtitle_t *subtitle)
+{
+   return subtitle && (subtitle->track || subtitle->request)
+      ? media_subtitle_cursor(subtitle) : 0;
+}
+
+bool gfx_media_subtitle_select(gfx_media_subtitle_t *subtitle, unsigned index)
+{
+   if (gfx_media_subtitle_status(subtitle) != 1
+         || index > gfx_media_subtitle_count(subtitle))
+      return false;
+   /* Keep the current view and ASS loan intact until the owner updates. */
+   subtitle->pending_choice = index + 1;
    subtitle->pending_cycles = 0;
-   entry = task_subtitle_catalog_entry(subtitle->catalog, next);
-   path = entry ? entry->path : NULL;
-   if (path)
+   return true;
+}
+
+static void media_subtitle_select(gfx_media_subtitle_t *subtitle)
+{
+   unsigned count, index, next;
+   const task_subtitle_entry_t *entry;
+   if ((!subtitle->pending_cycles && !subtitle->pending_choice)
+         || !gfx_media_subtitle_status(subtitle))
+      return;
+   if (gfx_media_subtitle_status(subtitle) < 0)
    {
-      length = strlen(path);
-      selected = (char*)malloc(length + 1);
-      if (!selected)
-         return;
-      memcpy(selected, path, length + 1);
+      subtitle->pending_cycles = subtitle->pending_choice = 0;
+      return;
    }
+   count = gfx_media_subtitle_count(subtitle);
+   index = media_subtitle_cursor(subtitle);
+   next = subtitle->pending_choice ? subtitle->pending_choice - 1 : index;
+   next = (next + subtitle->pending_cycles % (count + 1)) % (count + 1);
+   subtitle->pending_cycles = subtitle->pending_choice = 0;
+   if (index == next && (next ? (subtitle->track || subtitle->request) : subtitle->off))
+      return;
+   entry = next ? task_subtitle_catalog_entry(subtitle->catalog, next - 1) : NULL;
    task_subtitle_release(subtitle->request);
    rsubtitle_srt_free(subtitle->track);
-   free(subtitle->selected);
+   free(subtitle->sidecar);
+   subtitle->sidecar = NULL;
    subtitle->valid_until = 0;
-   subtitle->selected = selected;
-   subtitle->off = selected == NULL;
+   subtitle->selected = entry ? entry->path : NULL;
+   subtitle->off = !entry;
    subtitle->track = NULL;
    subtitle->selected_source = entry ? entry->source : TASK_SUBTITLE_SIDECAR;
    subtitle->selected_track = entry ? entry->track : -1;
    subtitle->request = task_subtitle_load_entry(entry);
 }
 
-static void media_subtitle_track_view(gfx_media_subtitle_t *subtitle,
-      gfx_media_subtitle_view_t *view)
+static bool media_subtitle_label(const char *name, int track, char *out, size_t size)
 {
-   const char *name = subtitle->selected, *p;
-   size_t used = 0;
-   size_t limit = sizeof(view->track) - (subtitle->selected_track >= 0 ? 16 : 1);
-   view->off = subtitle->off;
-   view->discovering = subtitle->catalog
-      && !task_subtitle_catalog_status(subtitle->catalog);
-   view->track_count = (unsigned)task_subtitle_catalog_count(subtitle->catalog);
-   if (!name || (!subtitle->track && !subtitle->request))
-      return;
+   const char *p;
+   char digits[12];
+   size_t count = 0, used = 0, limit;
+   if (!out || !size)
+      return false;
+   *out = 0;
+   limit = size - 1;
+   if (track >= 0)
+   {
+      unsigned number = (unsigned)track + 1;
+      do
+      {
+         digits[count++] = (char)('0' + number % 10);
+         number /= 10;
+      } while (number && count < sizeof(digits));
+      if (limit < count + 3)
+         return false;
+      limit -= count + 3;
+   }
    for (p = name; *p; p++)
       if (*p == '/' || *p == '\\')
          name = p + 1;
@@ -185,27 +233,43 @@ static void media_subtitle_track_view(gfx_media_subtitle_t *subtitle,
          break;
       for (i = 0; i < length; i++)
          if (!name[i])
-            return;
-      memcpy(view->track + used, name, length);
+         {
+            out[used] = 0;
+            return false;
+         }
+      memcpy(out + used, name, length);
       used += length;
       name += length;
    }
-   if (subtitle->selected_track >= 0)
+   if (count)
    {
-      char digits[12];
-      unsigned number = (unsigned)subtitle->selected_track + 1;
-      size_t count = 0;
-      do
-      {
-         digits[count++] = (char)('0' + number % 10);
-         number /= 10;
-      } while (number && count < sizeof(digits));
-      view->track[used++] = ' ';
-      view->track[used++] = '[';
-      while (count) view->track[used++] = digits[--count];
-      view->track[used++] = ']';
-      view->track[used] = 0;
+      out[used++] = ' ';
+      out[used++] = '[';
+      while (count) out[used++] = digits[--count];
+      out[used++] = ']';
    }
+   out[used] = 0;
+   return used != 0;
+}
+
+bool gfx_media_subtitle_label(const gfx_media_subtitle_t *subtitle,
+      unsigned index, char *out, size_t size)
+{
+   const task_subtitle_entry_t *entry = subtitle && index
+      ? task_subtitle_catalog_entry(subtitle->catalog, index - 1) : NULL;
+   return entry && media_subtitle_label(*entry->language ? entry->language : entry->path,
+         entry->track, out, size);
+}
+
+static void media_subtitle_track_view(gfx_media_subtitle_t *subtitle,
+      gfx_media_subtitle_view_t *view)
+{
+   view->off = subtitle->off;
+   view->discovering = !gfx_media_subtitle_status(subtitle);
+   view->track_count = gfx_media_subtitle_count(subtitle);
+   if (subtitle->selected && (subtitle->track || subtitle->request))
+      media_subtitle_label(subtitle->selected, subtitle->selected_track,
+            view->track, sizeof(view->track));
 }
 
 static void media_subtitle_text(gfx_media_subtitle_t *subtitle,

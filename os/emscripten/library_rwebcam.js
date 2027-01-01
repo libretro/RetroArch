@@ -17,6 +17,15 @@ var LibraryRWebCam = {
       return RWC.contexts[c].cameraRunning && !RWC.contexts[c].videoElement.paused && RWC.contexts[c].videoElement.videoWidth != 0 && RWC.contexts[c].videoElement.videoHeight != 0;
    },
 
+   /* a picture the last poll did not see; any, until the browser has shown it reports them */
+   $RWebCamTakeFrame__deps: ["$RWebCamReady"],
+   $RWebCamTakeFrame: function(c) {
+      if (!RWebCamReady(c)) return false;
+      if (RWC.contexts[c].framesReported && !RWC.contexts[c].frameNew) return false;
+      RWC.contexts[c].frameNew = false;
+      return true;
+   },
+
    $RWebCamInitBrowser__proxy: "sync",
    $RWebCamInitBrowser: function(width, height, glTex, rawFb, debug, proxied) {
       if (!navigator?.mediaDevices?.getUserMedia) return 0;
@@ -80,9 +89,20 @@ var LibraryRWebCam = {
          videoOpts = {width: RWC.contexts[c].idealWidth, height: RWC.contexts[c].idealHeight, aspectRatio: RWC.contexts[c].idealWidth / RWC.contexts[c].idealHeight, resizeMode: "crop-and-scale"};
       }
 
+      var video = RWC.contexts[c].videoElement;
+      RWC.contexts[c].framesReported = false;
+      if (video.requestVideoFrameCallback) {
+         video.requestVideoFrameCallback(function onFrame() {
+            if (RWC.contexts[c]?.videoElement !== video) return;
+            RWC.contexts[c].framesReported = true;
+            RWC.contexts[c].frameNew = true;
+            video.requestVideoFrameCallback(onFrame);
+         });
+      }
+
       navigator.mediaDevices.getUserMedia({audio: false, video: videoOpts}).then(function(stream) {
-         if (!RWC.contexts[c]?.running) {
-            /* too late */
+         if (RWC.contexts[c]?.videoElement !== video) {
+            /* too late: stopped, or started again with a stream of its own */
             for (var track of stream.getVideoTracks()) {
                track.stop();
             }
@@ -138,6 +158,7 @@ var LibraryRWebCam = {
       }
       if (RWC.contexts[c].debug) document.body.removeChild(RWC.contexts[c].videoElement);
       RWC.contexts[c].videoElement = null;
+      RWC.contexts[c].cameraRunning = false;
       RWC.contexts[c].running = false;
    },
 
@@ -147,7 +168,9 @@ var LibraryRWebCam = {
       if (!RWC.contexts[c].running) return;
 
       if (RWC.contexts[c].glTexId) {
-         _glDeleteTextures(1, RWC.contexts[c].glTexId);
+         {{{ makeSetValue('RWC.tmp', 0, 'RWC.contexts[c].glTexId', 'i32') }}};
+         _glDeleteTextures(1, RWC.tmp);
+         RWC.contexts[c].glTexId = 0;
       }
 
       if (RWC.contexts[c].rawBuffer) {
@@ -174,9 +197,7 @@ var LibraryRWebCam = {
       return 1;
    },
 
-   $RWebCamGetImageData__deps: ["$RWebCamReady"],
    $RWebCamGetImageData: function(c) {
-      if (!RWebCamReady(c)) return 0;
       if (!RWC.contexts[c].rawFbCanvasCtx) {
          RWC.contexts[c].rawFbCanvas.width  = RWC.contexts[c].width;
          RWC.contexts[c].rawFbCanvas.height = RWC.contexts[c].height;
@@ -202,22 +223,40 @@ var LibraryRWebCam = {
       return RWC.contexts[c].rawFbCanvasCtx.getImageData(0, 0, RWC.contexts[c].rawFbCanvas.width, RWC.contexts[c].rawFbCanvas.height).data;
    },
 
+   /* the canvas's RGBA to the XRGB8888 a core reads, or back; in place too */
+   $RWebCamSwapRB: function(dst, src) {
+      for (var i = 0; i < src.length; i++) {
+         var v = src[i];
+         dst[i] = (v & 0xFF00FF00) | ((v >>> 16) & 0xFF) | ((v & 0xFF) << 16);
+      }
+   },
+
    $RWebCamStoreImageData__proxy: "sync",
-   $RWebCamStoreImageData__deps: ["$RWebCamGetImageData"],
-   $RWebCamStoreImageData: function(c, ptr) {
+   $RWebCamStoreImageData__deps: ["$RWebCamTakeFrame", "$RWebCamGetImageData", "$RWebCamSwapRB"],
+   $RWebCamStoreImageData: function(c, ptr, xrgb) {
+      if (RWC.contexts[c].proxied && !RWebCamTakeFrame(c)) return 0;
       var data = RWebCamGetImageData(c);
-      if (!data) return 0;
-      HEAPU8.set(data, ptr);
+      if (xrgb)
+         RWebCamSwapRB(HEAPU32.subarray(ptr >>> 2, (ptr >>> 2) + (data.length >>> 2)), new Uint32Array(data.buffer, data.byteOffset, data.length >>> 2));
+      else
+         HEAPU8.set(data, ptr);
       return 1;
    },
 
-   RWebCamPoll__deps: ["$RWebCamReady", "glBindTexture", "glGetIntegerv", "malloc", "free", "$RWebCamStoreDimensions", "$RWebCamCheckDimensions", "$RWebCamStoreImageData"],
+   RWebCamPoll__deps: ["$RWebCamTakeFrame", "glBindTexture", "glGetIntegerv", "malloc", "free", "$RWebCamStoreDimensions", "$RWebCamCheckDimensions", "$RWebCamStoreImageData", "$RWebCamSwapRB"],
    RWebCamPoll: function(c, frame_raw_cb, frame_gl_cb) {
       if (RWC.contexts[c].debug) console.log("RWebCamPoll", c, RWC.contexts[c].proxied, RWC.contexts[c].rawBuffer, RWC.contexts[c].running);
       if (!RWC.contexts[c].running) return 0; /* need more checks in RA */
       var ret = 0;
+      var raw = RWC.contexts[c].rawFb && frame_raw_cb !== 0;
+      var gl  = RWC.contexts[c].glTexId && frame_gl_cb !== 0;
+      /* the texture is uploaded from the buffer, as RGBA, where the video is another thread's */
+      var glFromBuffer = gl && RWC.contexts[c].proxied;
 
-      if ((RWC.contexts[c].rawFb && frame_raw_cb !== 0) || RWC.contexts[c].proxied) {
+      if (!raw && !gl) return 0;
+      if (!RWC.contexts[c].proxied && !RWebCamTakeFrame(c)) return 0;
+
+      if (raw || glFromBuffer) {
          if (!RWC.contexts[c].rawBuffer) {
             if (RWC.contexts[c].proxied) {
                /* pull dimensions into this thread */
@@ -232,21 +271,18 @@ var LibraryRWebCam = {
                _free(dimensions);
                RWC.contexts[c].length = RWC.contexts[c].width * RWC.contexts[c].height * 4;
             } else {
-               if (!RWebCamReady(c)) return 0;
                RWebCamCheckDimensions(c);
             }
-            RWC.contexts[c].rawBuffer = _malloc(RWC.contexts[c].width * RWC.contexts[c].height * 4 + 1);
+            RWC.contexts[c].rawBuffer = _malloc(RWC.contexts[c].width * RWC.contexts[c].height * 4);
          }
-         /* store at +1 so we can read data as XRGB */
-         if (!RWebCamStoreImageData(c, RWC.contexts[c].rawBuffer + 1)) return 0;
+         if (!RWebCamStoreImageData(c, RWC.contexts[c].rawBuffer, !glFromBuffer)) return 0;
       }
 
-      if (RWC.contexts[c].glTexId !== 0 && frame_gl_cb !== 0) {
+      if (gl) {
          var imageSrcGL;
          if (RWC.contexts[c].proxied) {
-            imageSrcGL = HEAPU8.subarray(RWC.contexts[c].rawBuffer + 1, RWC.contexts[c].rawBuffer + RWC.contexts[c].length + 1);
+            imageSrcGL = HEAPU8.subarray(RWC.contexts[c].rawBuffer, RWC.contexts[c].rawBuffer + RWC.contexts[c].length);
          } else {
-            if (!RWebCamReady(c)) return 0;
             imageSrcGL = RWC.contexts[c].videoElement;
          }
 
@@ -271,8 +307,12 @@ var LibraryRWebCam = {
          ret = 1;
       }
 
-      if (RWC.contexts[c].rawFb && frame_raw_cb !== 0)
+      if (raw)
       {
+         if (glFromBuffer) {
+            var pixels = HEAPU32.subarray(RWC.contexts[c].rawBuffer >>> 2, (RWC.contexts[c].rawBuffer >>> 2) + RWC.contexts[c].width * RWC.contexts[c].height);
+            RWebCamSwapRB(pixels, pixels);
+         }
          {{{ makeDynCall('vpiii', 'frame_raw_cb') }}}(RWC.contexts[c].rawBuffer, RWC.contexts[c].width, RWC.contexts[c].height, RWC.contexts[c].width * 4);
          ret = 1;
       }

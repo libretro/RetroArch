@@ -144,6 +144,14 @@ static const char lut_slang[] = PASS_HEAD
       "         + params.SourceSize.zw).rg);\n"
       "}\n";
 
+/* the media viewer's colours have no place in a read like this one */
+static const char fixed_slang[] = PASS_HEAD
+      "void main()\n"
+      "{\n"
+      "   FragColor = params.STRENGTH * textureGatherOffset(Source, vTexCoord,\n"
+      "         ivec2(params.SourceSize.zw));\n"
+      "}\n";
+
 bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
 {
    const char *src = NULL;
@@ -156,6 +164,8 @@ bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
       src = source_only_slang;
    else if (!strcmp(ident, "lut.slang"))
       src = lut_slang;
+   else if (!strcmp(ident, "fixed.slang"))
+      src = fixed_slang;
    if (!src)
       return false;
    n = strlen(src);

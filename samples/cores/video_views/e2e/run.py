@@ -18,8 +18,8 @@ core describes: which maps it accepts and the log of the screens it
 keeps, a light gun kept off a screen that takes no input, which
 screens it lays out, leaves out or draws black by the core's show and
 state, the user's setting and the core's own file of choices, where each
-screen layout puts them, and the pictures of image screens on the
-drivers that draw them.
+screen layout puts them, which layout the window's monitor and the game
+have, and the pictures of image screens on the drivers that draw them.
 In full it needs a GPU, gamescope and a RetroArch build.
 
 With RA_E2E_XVFB=1 each case runs on an Xvfb server of its own instead
@@ -1639,6 +1639,41 @@ LAYOUT_TOUCH_AT = (128, 96)
 TOUCH_RE = re.compile(r'\[video_views\] pointer x=-?\d+ y=-?\d+ '
                       r'pressed=1 packed=\((\d+),(\d+)\)')
 RELEASED_RE = re.compile(r'\[video_views\] pointer pressed=0')
+# The layout for the monitor the window is on, RA-A, on Xvfb and the
+# drivers that learn its name there. Each source has a layout of its own,
+# so the picture says which was used: Horizontal the settings', Vertical
+# the core's default, Hybrid the core's for a monitor, Single the game's
+# default, Large + Small the game's for RA-A.
+# [(name, the layout shown, files, settings)]
+DISPLAY_LAYOUT_DRIVERS = ('gl', 'glcore', 'vulkan')
+DISPLAY_LAYOUT_MONITOR = 'RA-A'
+DISPLAY_LAYOUT_MONITORS = ((DISPLAY_LAYOUT_MONITOR, 0),)
+DISPLAY_LAYOUT_POINTS = {
+    'Vertical': [(600, 240, GREEN), (600, 720, YELLOW), (200, 240, BLACK)],
+    'Horizontal': HOTKEY_POINTS,
+    'Large + Small': [(533, 480, GREEN), (1333, 480, YELLOW),
+                      (1333, 180, BLACK)],
+    'Hybrid': [(533, 480, GREEN), (1333, 280, GREEN), (1333, 680, YELLOW)],
+    'Single': [(800, 480, GREEN), (100, 480, BLACK)]}
+DISPLAY_LAYOUT_FILE = ('# kept\nvideo_screen_layout = "%d"\n'
+                       'video_layout_display1_name = "%s"\n'
+                       'video_layout_display1_layout = "%d"\n')
+GAME = 'Game.bin'
+GAME_FILE = os.path.join('video_views test', 'layouts', 'Game.layouts.cfg')
+DISPLAY_LAYOUT_CASES = [
+    ('screens-display-layout', 'Hybrid',
+     {CORE_FILE: DISPLAY_LAYOUT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 4)}, {}),
+    ('screens-display-layout-threaded', 'Hybrid',
+     {CORE_FILE: DISPLAY_LAYOUT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 4)},
+     {'video_threaded': 'true'}),
+    # A monitor that is not connected
+    ('screens-display-layout-other', 'Vertical',
+     {CORE_FILE: DISPLAY_LAYOUT_FILE % (0, 'RA-B', 4)}, {}),
+    ('screens-game-layout', 'Large + Small',
+     {CORE_FILE: DISPLAY_LAYOUT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 4),
+      GAME: 'game',
+      GAME_FILE: DISPLAY_LAYOUT_FILE % (5, DISPLAY_LAYOUT_MONITOR, 3)}, {}),
+]
 # A LAYER while RetroArch draws no blend, on SCREENS_LAYER_DRIVERS: the
 # core that reads the status sends none and multiplies Top by Gel
 # itself; one sent anyway is left out, Top as it was. Entries as
@@ -3213,6 +3248,10 @@ def shown_errors(port, d, shown):
     return errors
 
 
+# libXext up to 1.3.7 keeps a record for all connections, made by the first
+# to use an extension and freed as the last of them closes, and locks
+# neither: held over every extension call and over the close.
+X_EXTENSION_LOCK = threading.Lock()
 # Ports and displays handed to cases running side by side.
 TAKEN_LOCK = threading.Lock()
 TAKEN_PORTS = set()
@@ -3378,17 +3417,33 @@ def statuses(d):
     return found
 
 
-def wait_matched(p, d, regex, count, timeout=20):
+def wait_matched(p, d, regex, count, timeout=20, settle=SETTLE):
     """Until the logs hold count lines regex matches, and the frames
     after the last are drawn; at most timeout seconds. Whether they
     came."""
     deadline = time.monotonic() + timeout
     while p.poll() is None and time.monotonic() < deadline:
         if len(regex.findall(log_text(d))) >= count:
-            time.sleep(SETTLE)
+            time.sleep(settle)
             return True
         time.sleep(0.05)
     return False
+
+
+def send_burst_prefix(p, d, port, driver, commands):
+    # SHADER_TOGGLE is edge-triggered. A slow rebuild can queue two
+    # presses in one poll. Leave a release gap after each application.
+    for index, cmd in enumerate(commands, 1):
+        logged = cmd == 'SHADER_TOGGLE' and driver not in FAST_TOGGLE_DRIVERS
+        if logged:
+            count = len(SHADER_APPLIED_RE.findall(log_text(d))) + 1
+        send(cmd, port)
+        if logged:
+            if not wait_matched(p, d, SHADER_APPLIED_RE, count, settle=BURST_GAP):
+                return '%s burst command %d was not applied' % (cmd, index)
+        else:
+            time.sleep(BURST_GAP)
+    return None
 
 
 def wait_logged(p, d, line, timeout=20):
@@ -3886,13 +3941,15 @@ def held(display, key=None):
     code = x11.XKeysymToKeycode(
         dpy, x11.XStringToKeysym(key.encode())) if key else 1
     try:
-        fake(dpy, code, 1, 0)
+        with X_EXTENSION_LOCK:
+            fake(dpy, code, 1, 0)
         x11.XSync(dpy, 0)
         yield
     finally:
-        fake(dpy, code, 0, 0)
-        x11.XSync(dpy, 0)
-        x11.XCloseDisplay(dpy)
+        with X_EXTENSION_LOCK:
+            fake(dpy, code, 0, 0)
+            x11.XSync(dpy, 0)
+            x11.XCloseDisplay(dpy)
 
 
 def screen2_window(x11, dpy, title=SCREEN2_WINDOW):
@@ -4607,7 +4664,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             max(x for _, x in monitors) + W if monitors else W)
         try:
             if monitors:
-                xvfb_monitors(env['DISPLAY'], monitors)
+                with X_EXTENSION_LOCK:
+                    xvfb_monitors(env['DISPLAY'], monitors)
         except Exception:
             xvfb.terminate()
             xvfb.wait(5)
@@ -4713,10 +4771,12 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                     dest = os.path.join(d, 'step-%s.png' % label)
                     step_shots.append((label, take_shot(port, d, dest, p), step_pts))
         for c in cmds:
-            for b in c[:-1] if isinstance(c, tuple) else ():
-                send(b, port)
-                time.sleep(BURST_GAP)
-            c = c[-1] if isinstance(c, tuple) else c
+            if isinstance(c, tuple):
+                error = send_burst_prefix(p, d, port, driver, c[:-1])
+                if error:
+                    unlogged.append(error)
+                    break
+                c = c[-1]
             applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
             send(c, port)
             if not (c.startswith('SET_SHADER ')
@@ -5462,6 +5522,49 @@ def run_layout_touch_case(retroarch, root, driver):
 
     return run_case(retroarch, root, driver, LAYOUT_TOUCH_CASE,
                     need_pointer=True, window_hook=touch_errors)
+
+
+def run_display_layout_case(retroarch, root, driver, case):
+    """The layout for the monitor the window is on. X11 names it only
+    after the first frames, which are drawn without it: two shots in a
+    row must show want, both asked for once the log has the name, as the
+    first can still be of a frame before it."""
+    name, want, files, settings = case
+    named = '[Video] Main window display: "%s"' % DISPLAY_LAYOUT_MONITOR
+    game = os.path.join(case_dir(root, driver, name), GAME)
+
+    def shown(path):
+        for layout, points in DISPLAY_LAYOUT_POINTS.items():
+            if not check_png_points(path, points, False, None):
+                return layout
+        return None
+
+    def layout_errors(p, d, env, port):
+        known, path, count = False, None, 0
+        deadline = time.monotonic() + 60
+        while (count < 2 and p.poll() is None
+               and time.monotonic() < deadline):
+            known = named in log_text(d)
+            path = take_shot(port, d, os.path.join(d, 'layout.png'), p)
+            count = count + 1 if known and shown(path) == want else 0
+        if count == 2:
+            return []
+        if p.poll() is not None:
+            return ['RetroArch exited before two shots showed %s' % want]
+        found = shown(path)
+        return ['the window shows %s%s, want %s, its monitor %s'
+                % (found or 'no known layout',
+                   ' in only one shot' if count else '', want,
+                   'named' if known else 'never named in the log')] + \
+            ([] if found else check_png_points(
+                path, DISPLAY_LAYOUT_POINTS[want], False, None))
+
+    return run_screens_show_case(
+        retroarch, root, driver,
+        (name, 'off', [],
+         {'settings': settings, 'files': files, 'screenshot': False,
+          'monitors': DISPLAY_LAYOUT_MONITORS, 'window_hook': layout_errors,
+          'args': (game,) if GAME in files else ()}), 1)
 
 
 def run_xv_failed_case(retroarch, root, driver, case):
@@ -6531,6 +6634,10 @@ def driver_jobs(retroarch, root, driver):
         return report('%s/%s' % (driver, LAYOUT_TOUCH_CASE[0]), errors), \
             bool(errors)
 
+    def display_layout(case):
+        errors = run_display_layout_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
     def screens_menu():
         errors = run_screens_menu_case(retroarch, root, driver)
         return report('%s/%s' % (driver, SCREENS_MENU_CASE[0]), errors), \
@@ -6598,6 +6705,13 @@ def driver_jobs(retroarch, root, driver):
     if WINE or (driver in SCREENS_DRIVERS and not XVFB):
         left_out((SCREENS_KEY_CASE[0], LAYOUT_TOUCH_CASE[0]),
                  'it needs Xvfb, and not Wine')
+    if driver in DISPLAY_LAYOUT_DRIVERS:
+        if XVFB and not WINE:
+            jobs += [lambda c=c: display_layout(c)
+                     for c in DISPLAY_LAYOUT_CASES if wanted(c[0])]
+        else:
+            left_out([c[0] for c in DISPLAY_LAYOUT_CASES],
+                     'it needs Xvfb, and not Wine')
     if driver == 'xvideo' and wanted(SCREENS_XV_INTERLACED_CASE[0]):
         jobs.append(lambda: screens_show(SCREENS_XV_INTERLACED_CASE))
     if driver == 'xvideo':

@@ -86,6 +86,14 @@ static const struct stage
       "   gl_ClipDistance[0] = p.x + u.scale.x;\n"
       "   gl_ClipDistance[1] = 2.0 - p.y;\n"
       "   uv = vec3(p, 1.0);\n}\n" },
+   /* the layer drawn to, one for each instance */
+   { "layer_vs", RSLC_STAGE_VERTEX, false, GL BLOCK
+      "layout(location = 0) out vec3 uv;\n"
+      "void main() {\n"
+      "   vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n"
+      "   gl_Layer = gl_InstanceIndex;\n"
+      "   gl_Position = vec4(p * 2.0 - 1.0 + u.scale.xy * float(gl_InstanceIndex), 0.0, 1.0);\n"
+      "   uv = vec3(p, float(gl_Layer));\n}\n" },
    /* arrays of layers, one of them chosen as the stage runs */
    { "array_fs", RSLC_STAGE_FRAGMENT, false, GL BLOCK
       "layout(binding = 0) uniform sampler2DArray samp[4];\n"

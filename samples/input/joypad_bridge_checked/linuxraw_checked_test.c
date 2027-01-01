@@ -36,10 +36,36 @@ static int linuxraw_test_opened = -1;
 #define input_autoconfigure_connect linuxraw_test_connect
 #define input_autoconfigure_disconnect linuxraw_test_disconnect
 #define calloc count_calloc
+#include <sys/ioctl.h>
+static int test_map(unsigned long op, void *out);
+#define ioctl(fd, op, out) test_map(op, out)
 #define read linuxraw_test_read
 
 #include "../../../input/drivers_joypad/linuxraw_joypad.c"
 
+#undef ioctl
+static int swap_xy;
+static int test_map(unsigned long op, void *out)
+{
+   if (op == JSIOCGBUTTONS)
+      *(unsigned char*)out = 11;
+   else if (op == JSIOCGAXES)
+      *(unsigned char*)out = 8;
+   else if (op == JSIOCGBTNMAP)
+   {
+      memcpy(out, linux_xpad_buttons, sizeof(linux_xpad_buttons));
+      if (swap_xy)
+      {
+         ((unsigned short*)out)[2] = BTN_Y;
+         ((unsigned short*)out)[3] = BTN_X;
+      }
+   }
+   else if (op == JSIOCGAXMAP)
+      memcpy(out, linux_xpad_axes, sizeof(linux_xpad_axes));
+   else
+      return -1;
+   return 0;
+}
 #undef read
 #undef calloc
 #undef access
@@ -146,6 +172,10 @@ int main(void)
    fcntl(fds[0], F_SETFL, O_NONBLOCK);
 
    bad += check_registration(fds[0]);
+   linuxraw_pads[0].fd = fds[0];
+   bad += !linuxraw_joypad_is_xpad(0);
+   swap_xy = 1;
+   bad += linuxraw_joypad_is_xpad(0);
    for (n = 0; n < 4000; n++)
    {
       unsigned p                  = n % 3;

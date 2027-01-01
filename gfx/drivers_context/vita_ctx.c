@@ -216,7 +216,7 @@ static void *vita_init(void *video_driver)
 
 #if defined(HAVE_VITAGLES)
 error:
-   vita_destroy(video_driver);
+   vita_destroy(ctx_vita);
    return NULL;
 #endif
 }

@@ -102,6 +102,10 @@ typedef void (AL_APIENTRY *al_buffer_data_static_t)(const ALuint buffer,
 #define OPENAL_BUFSIZE_BASE 1024
 #define OPENAL_BUFSIZE (al->bufsize)
 
+#ifndef ALC_CONNECTED
+#define ALC_CONNECTED 0x313
+#endif
+
 typedef struct al
 {
    ALuint source;
@@ -156,6 +160,7 @@ typedef struct al
    bool nonblock;
    bool is_paused;
    bool events;
+   bool reports_loss;    /* ALC_EXT_disconnect */
 
    /* The device clock, where the implementation counts one.
     *
@@ -441,6 +446,7 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
    dev_id = NULL;
    if (!al->handle)
       goto error;
+   al->reports_loss = alcIsExtensionPresent(al->handle, "ALC_EXT_disconnect");
 
    /* The device clock, where this implementation counts one. An
     * OpenAL Soft extension, so asked for rather than assumed: core
@@ -1021,6 +1027,15 @@ static size_t al_underruns(void *data)
    return al ? retro_atomic_load_acquire_size(&al->underruns) : 0;
 }
 
+static bool al_lost(void *data)
+{
+   al_t *al         = (al_t*)data;
+   ALCint connected = 1;
+   if (al->reports_loss)
+      alcGetIntegerv(al->handle, ALC_CONNECTED, 1, &connected);
+   return !connected;
+}
+
 audio_driver_t audio_openal = {
    al_init,
    al_write,
@@ -1047,7 +1062,10 @@ audio_driver_t audio_openal = {
    al_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   al_lost
 };
 
 #ifdef HAVE_MICROPHONE
@@ -1080,21 +1098,37 @@ typedef struct
    unsigned rate;
    ALCsizei capacity;
    bool active;
+   bool reports_loss; /* ALC_EXT_disconnect */
 } al_capture_mic_t;
 
 static void *al_mic_init(void)
 {
    al_capture_api_t *api;
+   /* An object pointer cast to a function pointer is not legal C. */
+   union
+   {
+      void *p;
+      ALCdevice *(ALC_APIENTRY *open)(const ALCchar*, ALCuint, ALCenum, ALCsizei);
+      ALCboolean (ALC_APIENTRY *close)(ALCdevice*);
+      void (ALC_APIENTRY *start)(ALCdevice*);
+      void (ALC_APIENTRY *stop)(ALCdevice*);
+      void (ALC_APIENTRY *samples)(ALCdevice*, ALCvoid*, ALCsizei);
+   } sym;
    if (!alcIsExtensionPresent(NULL, "ALC_EXT_CAPTURE"))
       return NULL;
    api = (al_capture_api_t*)malloc(sizeof(*api));
    if (!api)
       return NULL;
-   api->open = (ALCdevice *(ALC_APIENTRY *)(const ALCchar*, ALCuint, ALCenum, ALCsizei))alcGetProcAddress(NULL, "alcCaptureOpenDevice");
-   api->close = (ALCboolean (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureCloseDevice");
-   api->start = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStart");
-   api->stop = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStop");
-   api->samples = (void (ALC_APIENTRY *)(ALCdevice*, ALCvoid*, ALCsizei))alcGetProcAddress(NULL, "alcCaptureSamples");
+   sym.p = alcGetProcAddress(NULL, "alcCaptureOpenDevice");
+   api->open = sym.open;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureCloseDevice");
+   api->close = sym.close;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureStart");
+   api->start = sym.start;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureStop");
+   api->stop = sym.stop;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureSamples");
+   api->samples = sym.samples;
    if (api->open && api->close && api->start && api->stop && api->samples)
       return api;
    free(api);
@@ -1150,6 +1184,7 @@ static void *al_mic_open(void *context, const char *name, unsigned rate,
       free(mic);
       return NULL;
    }
+   mic->reports_loss = alcIsExtensionPresent(mic->device, "ALC_EXT_disconnect");
    *new_rate = mic->rate = rate;
    return mic;
 }
@@ -1167,7 +1202,12 @@ static void al_mic_close(void *context, void *handle)
 static bool al_mic_alive(const void *context, const void *handle)
 {
    al_capture_mic_t *mic = (al_capture_mic_t*)handle;
-   return mic && mic->active;
+   ALCint connected      = 1;
+   if (!mic || !mic->active)
+      return false;
+   if (mic->reports_loss)
+      alcGetIntegerv(mic->device, ALC_CONNECTED, 1, &connected);
+   return connected != 0;
 }
 
 static bool al_mic_start(void *context, void *handle)
@@ -1241,8 +1281,18 @@ static int al_mic_read(void *context, void *handle, void *dst, size_t len)
    return result;
 }
 
+static void al_mic_drop(void *context, void *handle)
+{
+   int16_t scratch[1024];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+      if (al_mic_read(context, handle, scratch, sizeof(scratch)) <= 0)
+         break;
+}
+
 microphone_driver_t microphone_openal = {
    al_mic_init, free, al_mic_read, "openal", al_mic_devices, al_mic_devices_free,
-   al_mic_open, al_mic_close, al_mic_alive, al_mic_start, al_mic_stop, NULL, NULL, NULL, NULL, true
+   al_mic_open, al_mic_close, al_mic_alive, al_mic_start, al_mic_stop, NULL, NULL, NULL, NULL, true,
+   NULL, al_mic_drop
 };
 #endif

@@ -557,10 +557,10 @@ static void capped_start(void)
       CHECK(flags >= 0 && (flags & VIDEO_PLAYER_I420));
       CHECK(!(flags & (VIDEO_PLAYER_HOLD_CANVAS | VIDEO_PLAYER_BORROW_PIXELS
                   | VIDEO_PLAYER_FP16)));
-      /* in line, the decoder's planes are read in place, strided or
-       * not; from the worker, packed into the player's buffers */
-      CHECK(((flags & VIDEO_PLAYER_BORROW_PLANES) != 0) == (slots == 1)
-            && ((flags & VIDEO_PLAYER_BORROW_STRIDED) != 0) == (slots == 1));
+      /* the decoder's planes are read in place, strided or not, in
+       * line and from the worker */
+      CHECK((flags & VIDEO_PLAYER_BORROW_PLANES)
+            && (flags & VIDEO_PLAYER_BORROW_STRIDED));
       CHECK(surface.pixfmt == IMAGE_PIXFMT_8888
             && surface.dims == VIDEO_SCALE_PACK(64, 24)
             && surface.num_slots == slots);
@@ -600,15 +600,17 @@ static void capped_start(void)
             == VIDEO_PLAYER_PRESENT_BUSY);
       slot_locked = false;
       CHECK(scales == 1 && submits == 1);
+      /* in line, the one slot is not written while it is in flight */
       if (slots == 1)
       {
-         struct texture_planar view;
-         static uint8_t py[1], pu[1], pv[1];
-         /* in line, the one slot is not written while it is in flight */
          surface.inflight = 1;
          CHECK(gfx_surface_player_present(&gsp, &frame)
                == VIDEO_PLAYER_PRESENT_BUSY && scales == 1);
          surface.inflight = 0;
+      }
+      {
+         struct texture_planar view;
+         static uint8_t py[1], pu[1], pv[1];
          /* lent planes are read where they lie, with their strides */
          memset(&view, 0, sizeof(view));
          view.planes[0] = py; view.planes[1] = pu; view.planes[2] = pv;
@@ -645,7 +647,9 @@ static void capped_start(void)
       planar_source  = true;
       formats        = IMAGE_PIXFMT_8888 | IMAGE_PIXFMT_I420
          | IMAGE_PIXFMT_NV12;
-      CHECK(gfx_surface_player_start(&gsp, 256, 96, 2) == VIDEO_PLAYER_I420);
+      CHECK(gfx_surface_player_start(&gsp, 256, 96, 2)
+            == (VIDEO_PLAYER_I420 | VIDEO_PLAYER_BORROW_PLANES
+               | VIDEO_PLAYER_BORROW_STRIDED));
       CHECK(surface.pixfmt == IMAGE_PIXFMT_I420
             && surface.dims == VIDEO_SCALE_PACK(64, 24)
             && gsp.downscale_src_dims == VIDEO_SCALE_PACK(256, 96)

@@ -201,7 +201,7 @@ static void *rs_init(const char *device, unsigned rate, unsigned latency,
             * channels * sizeof(int16_t);
       if (rsd->fifo_size < 1024 * 4)
          rsd->fifo_size       = 1024 * 4;
-      rsd->ring_init          = retro_spsc_init(&rsd->ring, rsd->fifo_size);
+      rsd->ring_init          = retro_spsc_init_mirrored(&rsd->ring, rsd->fifo_size);
       if (!rsd->ring_init)
          goto error;
       rsd_set_param(rd, RSD_CHANNELS, &channels);
@@ -470,6 +470,11 @@ static size_t rs_underruns(void *data)
    return rsd ? retro_atomic_load_acquire_size(&rsd->rd->underruns) : 0;
 }
 
+static bool rs_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((rsd_t*)data)->has_error) != 0;
+}
+
 audio_driver_t audio_rsound = {
    rs_init,
    rs_write,
@@ -496,5 +501,8 @@ audio_driver_t audio_rsound = {
    rs_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   rs_lost
 };

@@ -24,6 +24,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <time.h>
 
 #include <net/net_nfs3.h>
 #include <net/net_compat.h>
@@ -243,6 +244,9 @@ struct rnfs_ctx
    uint8_t  reclaiming;
    uint8_t  redialing;
    uint8_t  timed_out;          /* the last dial or call had no answer */
+   bool   (*cancelled)(void *); /* rnfs_set_cancel() */
+   void    *cancel_data;
+   size_t   sent;               /* about the largest call on its way */
    uint8_t  one_try;            /* a walk is not walked again after that */
    /* why the last READ or WRITE failed, for its one retry */
    uint8_t  lost_session;
@@ -391,6 +395,20 @@ static int rnfs_socket_error(void)
 #endif
 }
 
+static bool rnfs_cancelled(void *data)
+{
+   const struct rnfs_ctx *c = (const struct rnfs_ctx*)data;
+   return c->cancelled && c->cancelled(c->cancel_data);
+}
+
+/* A second try that is given up says nothing of the server. That the wait
+ * of the first ran out, as @silent, still does. */
+static void rnfs_keep_silence(struct rnfs_ctx *c, uint8_t silent)
+{
+   if (silent && rnfs_cancelled(c))
+      c->timed_out = 1;
+}
+
 /* A connect to @port that failed with @err after @waited usec. */
 static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       retro_time_t waited)
@@ -411,7 +429,9 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
       why = "unreachable";
 #endif
 #endif
-   if (!why && waited >= (retro_time_t)c->timeout * 900000)
+   if (rnfs_cancelled(c))
+      snprintf(c->error, sizeof(c->error), "connect cancelled");
+   else if (!why && waited >= (retro_time_t)c->timeout * 900000)
    {
       c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "connect to %.64s:%u timed out after %us",
@@ -425,11 +445,24 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
             c->server, (unsigned)port, why);
 }
 
-/* A reply that did not come: silence for the whole timeout, or the
- * server hanging up. */
-static void rnfs_err_recv(struct rnfs_ctx *c, retro_time_t start)
+/* The timeout is of silence: a WRITE of 1 MiB takes a slow link longer.
+ * Only a call that can be cancelled waits in short turns. */
+static bool rnfs_transfer(struct rnfs_ctx *c, int fd, void *data, size_t len,
+      bool send)
 {
-   if (cpu_features_get_time_usec() - start >= (retro_time_t)c->timeout * 900000)
+   return socket_transfer_moving(fd, data, len, send,
+         (int)c->timeout * 1000, c->sent,
+         c->cancelled ? rnfs_cancelled : NULL, c);
+}
+
+/* A reply that did not come: silence for the whole timeout, or the
+ * server hanging up, which there is to read then. */
+static void rnfs_err_recv(struct rnfs_ctx *c, int fd)
+{
+   bool ready = true;
+   if (rnfs_cancelled(c))
+      snprintf(c->error, sizeof(c->error), "request cancelled");
+   else if (socket_wait(fd, &ready, NULL, 0) && !ready)
    {
       c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "no reply from %.64s in %us",
@@ -590,6 +623,30 @@ static int xdr_get_wcc_data(struct xdr *x, struct rnfs_stat *st)
 
 /* ---- transport ---------------------------------------------------- */
 
+/* Within the timeout, or until it is cancelled */
+static bool rnfs_socket_connect(struct rnfs_ctx *c, int fd,
+      struct addrinfo *addr, retro_time_t start)
+{
+   int result;
+   if (!c->cancelled)
+      return socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000);
+   if (rnfs_cancelled(c))
+      return false;
+   result = socket_connect_begin(fd, addr);
+   while (result == SOCKET_CONNECT_PENDING && !rnfs_cancelled(c))
+   {
+      bool ready    = true;
+      int remaining = (int)c->timeout * 1000
+            - (int)((cpu_features_get_time_usec() - start) / 1000);
+      if (remaining <= 0)
+         break;
+      if (!socket_wait(fd, NULL, &ready, remaining > 50 ? 50 : remaining))
+         break;
+      result = socket_connect_step(fd, addr);
+   }
+   return result == SOCKET_CONNECT_READY;
+}
+
 static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
 {
    struct addrinfo *addr = NULL;
@@ -604,7 +661,7 @@ static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
       return -1;
    }
    start = cpu_features_get_time_usec();
-   if (!socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000))
+   if (!rnfs_socket_connect(c, fd, addr, start))
    {
       int err = rnfs_socket_error();
       rnfs_err_connect(c, port, err, cpu_features_get_time_usec() - start);
@@ -642,7 +699,6 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    uint8_t   *msg = c->tx;
    uint32_t   xid = ++c->xid;
    uint32_t   len;
-   int        to = (int)c->timeout * 1000;
    bool       ready = true;
    static const char machine[] = "retroarch";
 
@@ -685,10 +741,12 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    len = (uint32_t)(x.p - (msg + 4));
    msg[0] = (uint8_t)(0x80 | (len >> 24)); msg[1] = (uint8_t)(len >> 16);
    msg[2] = (uint8_t)(len >> 8); msg[3] = (uint8_t)len;
-   if (!socket_send_all_blocking_with_timeout(fd, msg, 4 + len, to, true))
+   c->sent = len > c->sent / 2 ? len : c->sent / 2;
+   if (!rnfs_transfer(c, fd, msg, 4 + len, true))
    {
       /* still no room for it, where one that was closed would say so */
-      c->timed_out = socket_wait(fd, NULL, &ready, 0) && !ready;
+      c->timed_out = !rnfs_cancelled(c)
+            && socket_wait(fd, NULL, &ready, 0) && !ready;
       rnfs_err(c, "send failed or timed out");
       return -1;
    }
@@ -751,9 +809,7 @@ static int rnfs_rpc_reply(struct rnfs_ctx *c, uint32_t *xid_out,
  * reply cursor placed after the accepted-reply header. */
 static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct xdr *reply)
 {
-   uint32_t     rlen;
-   int          to    = (int)c->timeout * 1000;
-   retro_time_t start = cpu_features_get_time_usec();
+   uint32_t rlen;
 
    /* reply: one or more fragments, concatenated */
    rlen = 0;
@@ -761,9 +817,9 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
    {
       uint8_t  hdr[4];
       uint32_t frag, last;
-      if (!socket_receive_all_blocking_with_timeout(fd, hdr, 4, to))
+      if (!rnfs_transfer(c, fd, hdr, 4, false))
       {
-         rnfs_err_recv(c, start);
+         rnfs_err_recv(c, fd);
          return -1;
       }
       last = hdr[0] & 0x80;
@@ -775,9 +831,9 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
          rnfs_err(c, "reply too large");
          return -1;
       }
-      if (!socket_receive_all_blocking_with_timeout(fd, c->rx + rlen, frag, to))
+      if (!rnfs_transfer(c, fd, c->rx + rlen, frag, false))
       {
-         rnfs_err_recv(c, start);
+         rnfs_err_recv(c, fd);
          return -1;
       }
       rlen += frag;
@@ -904,16 +960,19 @@ static void nfs4_wait_ms(unsigned ms)
 #endif
 }
 
-/* Client verifier and open-owner: these need to be unique per client
- * instance, not secret, and the NFS client must not depend on the
- * crypto module (consoles build it without) - so a clock-and-counter
- * mix does. */
+/* Client verifier, open-owner and first request id: these need to be
+ * unique per client instance, not secret, and the NFS client must not
+ * depend on the crypto module (consoles build it without) - so a
+ * clock-and-counter mix does. Each clock may count from the boot, and a
+ * console may have the same addresses after every one. */
 static void nfs4_unique(uint8_t *out, size_t len)
 {
    /* No shared mutable state: two threads seeding at once still differ
     * because each has its own @out and stack-local addresses. */
    size_t   i;
    uint64_t v = (uint64_t)cpu_features_get_time_usec();
+   v += (uint64_t)cpu_features_get_perf_counter() * 2685821657736338717ull;
+   v ^= (uint64_t)time(NULL) << 32;
    v ^= (uint64_t)(uintptr_t)out << 17;
    v ^= (uint64_t)(uintptr_t)&i << 3;
    v ^= (uint64_t)(uintptr_t)&v >> 5;
@@ -1946,13 +2005,18 @@ done:
 static int nfs4_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return nfs4_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (nfs4_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* With @st, what the file is then as well */
@@ -2489,6 +2553,9 @@ struct rnfs_ctx *rnfs_new(void)
    c->gid = 1000;
 #endif
    c->readahead = 1024 * 1024;         /* one window of small reads per round trip */
+   /* A server answers an id it has seen from this address and port from
+    * memory, and does nothing: not to be an earlier session's */
+   nfs4_unique((uint8_t*)&c->xid, sizeof(c->xid));
    return c;
 }
 
@@ -2507,6 +2574,19 @@ void rnfs_free(struct rnfs_ctx *c)
 
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { c->timeout = seconds ? seconds : 10; }
 int  rnfs_timed_out(const struct rnfs_ctx *c) { return c->timed_out; }
+void rnfs_set_cancel(struct rnfs_ctx *c, bool (*cancelled)(void *),
+      void *userdata)
+{
+   c->cancelled   = cancelled;
+   c->cancel_data = userdata;
+}
+void rnfs_forget_dirs(struct rnfs_ctx *c) { rnfs_dcache_flush(c); }
+void rnfs_set_change(struct rnfs_ctx *c, int on)
+{
+   if (on)
+      rnfs_dcache_flush(c);
+   c->one_try = on != 0;
+}
 void rnfs_set_identity(struct rnfs_ctx *c, uint32_t uid, uint32_t gid) { c->uid = uid; c->gid = gid; }
 unsigned rnfs_get_version(const struct rnfs_ctx *c) { return c->version; }
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version)
@@ -2598,8 +2678,14 @@ int rnfs_connect(struct rnfs_ctx *c, const char *server, const char *export_path
       struct rnfs_stat st;
       x.p = fargs; x.end = fargs + sizeof(fargs); x.fail = 0;
       xdr_fh(&x, &c->root);
-      if (rnfs_call(c, NFS_FSINFO, fargs, (size_t)(x.p - fargs), &reply) == 0
-            && c->status == NFS3_OK)
+      if (rnfs_call(c, NFS_FSINFO, fargs, (size_t)(x.p - fargs), &reply) != 0)
+      {
+         /* Waited for in vain: the call this is for would dial and wait
+          * once more. After a cut it dials, and is answered. */
+         if (c->fd < 0 && rnfs_timed_out(c))
+            return -1;
+      }
+      else if (c->status == NFS3_OK)
       {
          uint32_t rtmax, wtmax, io;
          xdr_get_post_op_attr(&reply, &st);
@@ -2945,13 +3031,18 @@ unsigned rnfs_get_minor_version(const struct rnfs_ctx *c)
 static int rnfs_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
       struct rnfs_stat *st, int parent, char *last, size_t last_len)
 {
+   uint8_t silent;
    /* a path refused before any request is sent has no status */
    c->status = RNFS_STATUS_NONE;
    if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
       return 0;
    if (c->fd >= 0 || c->redialing || (c->one_try && c->timed_out))
       return -1;
-   return rnfs_walk_once(c, path, fh, st, parent, last, last_len);
+   silent = c->timed_out;
+   if (rnfs_walk_once(c, path, fh, st, parent, last, last_len) == 0)
+      return 0;
+   rnfs_keep_silence(c, silent);
+   return -1;
 }
 
 /* Octets of RPC replies this connection has received: for tests that
@@ -3222,6 +3313,18 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
       ? rnfs_open_once(c, path, flags) : f;
 }
 
+struct rnfs_file *rnfs_dup(const struct rnfs_file *f)
+{
+   struct rnfs_file *d;
+   /* NFSv4: open state is one connection's, to close once */
+   if (f->opened || !(d = (struct rnfs_file*)calloc(1, sizeof(*d))))
+      return NULL;
+   d->fh   = f->fh;
+   d->size = f->size;
+   d->st   = f->st;
+   return d;
+}
+
 /* A small file in one COMPOUND: OPEN, WRITE and CLOSE, the last two by
  * the state that the first leaves (NFSv4.1's current stateid) */
 static const uint8_t NFS4_CURRENT_STATE[16] = { 0, 0, 0, 1 };
@@ -3485,11 +3588,9 @@ broken:
 struct rnfs_rd
 {
    struct rnfs_ctx *c;
-   retro_time_t start;
    size_t have;     /* octets of the record in c->rx */
    uint32_t frag;   /* octets left in the fragment being read */
    int fd;
-   int to;
    int last;        /* that fragment is the record's last */
 };
 
@@ -3502,9 +3603,9 @@ static int rnfs_rd_mark(struct rnfs_rd *s)
       rnfs_err(s->c, "bad read reply");
       return -1;
    }
-   if (!socket_receive_all_blocking_with_timeout(s->fd, hdr, 4, s->to))
+   if (!rnfs_transfer(s->c, s->fd, hdr, 4, false))
    {
-      rnfs_err_recv(s->c, s->start);
+      rnfs_err_recv(s->c, s->fd);
       return -1;
    }
    s->last = hdr[0] & 0x80;
@@ -3523,9 +3624,9 @@ static int rnfs_rd_take(struct rnfs_rd *s, uint8_t *dst, size_t n)
          if (rnfs_rd_mark(s) != 0)
             return -1;
       k = n < s->frag ? n : s->frag;
-      if (!socket_receive_all_blocking_with_timeout(s->fd, dst, k, s->to))
+      if (!rnfs_transfer(s->c, s->fd, dst, k, false))
       {
-         rnfs_err_recv(s->c, s->start);
+         rnfs_err_recv(s->c, s->fd);
          return -1;
       }
       s->frag        -= (uint32_t)k;
@@ -3600,11 +3701,9 @@ static int rnfs_recv_read(struct rnfs_ctx *c, struct rnfs_file *f,
    unsigned i;
 
    s.c     = c;
-   s.start = cpu_features_get_time_usec();
    s.have  = 0;
    s.frag  = 0;
    s.fd    = c->fd;
-   s.to    = (int)c->timeout * 1000;
    s.last  = 0;
    r.p     = r.end = c->rx;
    r.fail  = 0;

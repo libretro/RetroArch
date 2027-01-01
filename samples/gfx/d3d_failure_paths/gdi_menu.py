@@ -17,12 +17,19 @@ def function(signature):
 with tempfile.TemporaryDirectory(prefix="gdi-menu-") as directory:
     temp = Path(directory)
     start = header.index("   uint8_t *menu_frame;")
-    (temp / "storage.inc").write_text(header[start:header.index("#endif", start) + 6])
+    (temp / "storage.inc").write_text(header[start:header.index("#endif", start) + 6]
+        + "\n   bool menu_converted, menu_translucent;\n")
     (temp / "callbacks.inc").write_text("\n".join(function(name) for name in (
         "static void *gdi_menu_mem_alloc(", "static bool gdi_menu_mem_ready(",
         "static void gdi_menu_mem_free(", "static void gdi_set_texture_frame(")))
+    start = source.index("struct bitmap_info\n")
+    (temp / "formats.inc").write_text("\n".join(
+        [source[start:source.index("\n};\n", start) + 4]]
+        + [function(name) for name in ("static uint16_t *gdi_temp(",
+        "static const void *gdi_frame_format(", "static const void *gdi_menu_format(")]))
     (temp / "pixels.inc").write_text("\n".join(function(name) for name in (
-        "static bool gdi_ensure_scratch_rgui(", "static void gdi_blit_rgui_alpha(")))
+        "static bool gdi_ensure_scratch_rgui(", "static bool gdi_rgui_translucent(",
+        "static void gdi_blit_rgui_alpha(")))
     start = source.index("#define GDI_DIV255(")
     kind = source.index("typedef struct gdi_texture\n")
     (temp / "textures.inc").write_text("\n".join(

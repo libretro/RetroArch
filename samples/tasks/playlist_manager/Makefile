@@ -31,6 +31,7 @@ SOURCES := pl_manager_budget_test.c \
            $(LIBRETRO_COMM_DIR)/file/archive_file.c \
            $(LIBRETRO_COMM_DIR)/file/archive_file_zlib.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
+           $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
            $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
            $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
            $(LIBRETRO_COMM_DIR)/streams/interface_stream.c \
@@ -59,6 +60,8 @@ CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DHAVE_COMPRESSION \
            -DHAVE_ZLIB -DRARCH_INTERNAL \
            -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 LDFLAGS += -lz -lpthread -lm
+# A share that does not answer
+LDFLAGS += -Wl,--wrap=path_is_valid,--wrap=path_presence
 
 # The samples workflow passes SANITIZER=address,undefined; honour it.
 ifneq ($(SANITIZER),)

@@ -152,7 +152,6 @@ typedef struct XAUDIO2_VOICE_STATE
 } XAUDIO2_VOICE_STATE;
 typedef OPAQUE XAUDIO2_PERFORMANCE_DATA XAUDIO2_PERFORMANCE_DATA;
 typedef OPAQUE XAUDIO2_DEBUG_CONFIGURATION XAUDIO2_DEBUG_CONFIGURATION;
-typedef OPAQUE IXAudio2EngineCallback IXAudio2EngineCallback;
 typedef OPAQUE IXAudio2SubmixVoice IXAudio2SubmixVoice;
 
 typedef struct XAUDIO2_BUFFER
@@ -167,6 +166,16 @@ typedef struct XAUDIO2_BUFFER
    UINT32 LoopCount;
    void *pContext;
 } XAUDIO2_BUFFER;
+
+#undef INTERFACE
+#define INTERFACE IXAudio2EngineCallback
+
+DECLARE_INTERFACE(IXAudio2EngineCallback)
+{
+   STDMETHOD_(void, OnProcessingPassStart) (THIS) PURE;
+   STDMETHOD_(void, OnProcessingPassEnd) (THIS) PURE;
+   STDMETHOD_(void, OnCriticalError) (THIS_ HRESULT Error) PURE;
+};
 
 #undef INTERFACE
 #define INTERFACE IXAudio2VoiceCallback
@@ -264,8 +273,8 @@ DECLARE_INTERFACE_(IXAudio2, IUnknown)
    STDMETHOD(GetDeviceDetails) (THIS_ UINT32 Index, XAUDIO2_DEVICE_DETAILS* pDeviceDetails) PURE;
    STDMETHOD(Initialize) (THIS_ UINT32 Flags X2DEFAULT(0),
          XAUDIO2_PROCESSOR XAudio2Processor X2DEFAULT(XAUDIO2_DEFAULT_PROCESSOR)) PURE;
-   STDMETHOD(RegisterForCallbacks) (IXAudio2EngineCallback* pCallback) PURE;
-   STDMETHOD_(void, UnregisterForCallbacks) (IXAudio2EngineCallback* pCallback) PURE;
+   STDMETHOD(RegisterForCallbacks) (THIS_ IXAudio2EngineCallback* pCallback) PURE;
+   STDMETHOD_(void, UnregisterForCallbacks) (THIS_ IXAudio2EngineCallback* pCallback) PURE;
    STDMETHOD(CreateSourceVoice) (THIS_ IXAudio2SourceVoice** ppSourceVoice,
          const WAVEFORMATEX* pSourceFormat,
          UINT32 Flags X2DEFAULT(0),
@@ -293,6 +302,7 @@ DECLARE_INTERFACE_(IXAudio2, IUnknown)
 
 /* C hooks */
 #define IXAudio2_Initialize(handle,a,b) (handle)->lpVtbl->Initialize(handle, a, b)
+#define IXAudio2_RegisterForCallbacks(handle, pCallback) (handle)->lpVtbl->RegisterForCallbacks(handle, pCallback)
 #define IXAudio2_Release(handle) (handle)->lpVtbl->Release(handle)
 #define IXAudio2_CreateSourceVoice(handle,ppSourceVoice,pSourceFormat,Flags,MaxFrequencyRatio,pCallback,pSendList,pEffectChain) (handle)->lpVtbl->CreateSourceVoice(handle, ppSourceVoice,pSourceFormat,Flags,MaxFrequencyRatio,pCallback,pSendList,pEffectChain)
 #define IXAudio2_CreateMasteringVoice(handle,ppMasteringVoice,InputChannels,InputSampleRate,Flags,DeviceIndex,pEffectChain) (handle)->lpVtbl->CreateMasteringVoice(handle, ppMasteringVoice,InputChannels,InputSampleRate,Flags,DeviceIndex,pEffectChain)

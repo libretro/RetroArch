@@ -728,6 +728,42 @@ static void fallback_restart_case(void)
    fake_device_configure_clock(1, 1);
 }
 
+/* A device that is gone, whether its event goes on or falls silent, and
+ * one that is gone by the time a stopped driver starts. Failures that a
+ * device recovers from are not a loss. */
+static void lost_case(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned rate = 0, mode, silent, i;
+   for (mode = 0; mode < 2; mode++)
+      for (silent = 0; silent < 3; silent++)
+      {
+         void *ctx;
+         settings->bools.audio_wasapi_exclusive_mode = mode != 0;
+         ctx = audio_wasapi.init(NULL, 48000, 64, &rate);
+         CHECK(ctx != NULL, "lost: mode %u init", mode);
+         if (!ctx)
+            continue;
+         fake_device_fail(AUDCLNT_E_BUFFER_SIZE_ERROR);
+         Sleep(50);
+         fake_device_fail(0);
+         Sleep(50);
+         CHECK(!audio_wasapi.lost(ctx), "lost: mode %u, a passing error", mode);
+         if (silent == 2)
+            audio_wasapi.stop(ctx);
+         fake_device_withhold_events(silent == 1);
+         fake_device_fail(AUDCLNT_ERR(silent ? 0x010 : 0x004));
+         if (silent == 2)
+            audio_wasapi.start(ctx, false);
+         for (i = 0; i < 200 && !audio_wasapi.lost(ctx); i++)
+            Sleep(5);
+         CHECK(audio_wasapi.lost(ctx), "lost: mode %u, case %u unnoticed", mode, silent);
+         fake_device_fail(0);
+         fake_device_withhold_events(0);
+         audio_wasapi.free(ctx);
+      }
+}
+
 int main(int argc, char **argv)
 {
    /* A device like the reporter's Topping: 3 ms minimum period, 10 ms
@@ -816,7 +852,7 @@ int main(int argc, char **argv)
       /* On the wall clock too, so the same three runs */
       static void (*const rest_cases[])(void) =
          { clock_vs_events_case, device_clock_case, ac3_bitstream_case,
-           pass_case_3, fallback_restart_case };
+           pass_case_3, fallback_restart_case, lost_case };
       for (i = 0; i < sizeof(rest_cases) / sizeof(rest_cases[0]); i++)
       {
          unsigned attempt;

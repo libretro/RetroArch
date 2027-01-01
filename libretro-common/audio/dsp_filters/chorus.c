@@ -28,6 +28,7 @@
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_lfo.h"
 #include "dsp_round.h"
 
 #define CHORUS_MAX_DELAY 4096
@@ -40,6 +41,7 @@ struct chorus_data
     * LUT and Q16 mix gains, for the deterministic int16 path. */
    int16_t old_i[2][CHORUS_MAX_DELAY];
    int32_t *delay_lut;
+   struct dsp_lfo lfo;
    int32_t mix_dry_i;
    int32_t mix_wet_i;
    float delay;
@@ -73,20 +75,25 @@ static void chorus_process(void *data, struct dspfilter_output *output,
    output->frames         = input->frames;
    out                    = output->samples;
 
+   dsp_lfo_seek(&ch->lfo, (2.0 * M_PI * ch->lfo_ptr) / ch->lfo_period);
+
    for (i = 0; i < input->frames; i++, out += 2)
    {
       unsigned delay_int;
       float delay_frac, l_a, l_b, r_a, r_b;
       float chorus_l, chorus_r;
       float in[2];
-      float delay             = ch->delay + ch->depth * sin((2.0 * M_PI * ch->lfo_ptr++) / ch->lfo_period);
+      float delay             = ch->delay + ch->depth * dsp_lfo_next(&ch->lfo);
 
       in[0] = out[0];
       in[1] = out[1];
 
       delay                  *= ch->input_rate;
-      if (ch->lfo_ptr >= ch->lfo_period)
+      if (++ch->lfo_ptr >= ch->lfo_period)
+      {
          ch->lfo_ptr          = 0;
+         dsp_lfo_seek(&ch->lfo, 0.0);
+      }
 
       delay_int               = (unsigned)delay;
 
@@ -233,6 +240,7 @@ static void *chorus_init(const struct dspfilter_info *info,
    ch->input_rate    = info->input_rate;
    if (!ch->lfo_period)
       ch->lfo_period = 1;
+   dsp_lfo_step(&ch->lfo, 2.0 * M_PI / ch->lfo_period);
 
    /* Precompute the Q16 per-phase delay LUT (in samples) and Q16 mix gains
     * for the int16 path: one full LFO period of the same double-precision

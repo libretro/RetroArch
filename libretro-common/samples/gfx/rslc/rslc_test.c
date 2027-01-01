@@ -1098,6 +1098,314 @@ static void test_most_params(void)
    rslc_result_free(&r, &o);
 }
 
+/* The Fine and Coarse derivatives need a capability of their own, the
+ * plain ones do not, and only a fragment stage has any. */
+static void test_derivatives(void)
+{
+   static const struct { const char *call; bool control; } calls[] = {
+      { "dFdx(v)", false },      { "dFdy(v)", false },      { "fwidth(v)", false },
+      { "dFdxFine(v)", true },   { "dFdyFine(v)", true },   { "fwidthFine(v)", true },
+      { "dFdxCoarse(v)", true }, { "dFdyCoarse(v)", true }, { "fwidthCoarse(v)", true }
+   };
+   size_t i;
+   for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+   {
+      unsigned stage;
+      for (stage = 0; stage < 2; stage++)
+      {
+         char   src[512];
+         char   err[256];
+         size_t k;
+         size_t n;
+         bool   ok;
+         bool   found = false;
+         struct rslc_opts   o;
+         struct rslc_result r;
+
+         n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) in vec4 v;\n"
+               "layout(location = 0) out vec4 o;\nvoid main() { %so = %s; }\n",
+               stage ? "gl_Position = v; " : "", calls[i].call);
+         memset(&o, 0, sizeof(o));
+         memset(&r, 0, sizeof(r));
+         err[0]    = '\0';
+         o.dst     = RSLC_DST_SPIRV;
+         o.err     = err;
+         o.err_cap = sizeof(err);
+         ok = rslc_compile(src, n, stage ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &o, &r);
+         CHECK(ok == !stage);
+         if (!ok)
+         {
+            CHECK(strstr(err, "fragment stage") != NULL);
+            continue;
+         }
+         /* OpCapability DerivativeControl */
+         for (k = 5; k < r.spirv_len && (r.spirv[k] >> 16); k += r.spirv[k] >> 16)
+            if (r.spirv[k] == ((2u << 16) | 17u) && r.spirv[k + 1] == 51u)
+               found = true;
+         CHECK(found == calls[i].control);
+         /* and the module is one the reader takes */
+         {
+            struct rslc_result m;
+            memset(&m, 0, sizeof(m));
+            CHECK(rslc_compile_spirv(r.spirv, r.spirv_len, RSLC_STAGE_FRAGMENT, &o, &m));
+            if (m.blob)
+               rslc_result_free(&m, &o);
+         }
+         rslc_result_free(&r, &o);
+      }
+   }
+}
+
+/* OpCapability SampleRateShading, or OpDecorate Sample */
+static bool has_per_sample(const uint32_t *w, size_t n, bool capability)
+{
+   size_t k;
+   for (k = 5; k < n && (w[k] >> 16); k += w[k] >> 16)
+      if (capability ? w[k] == ((2u << 16) | 17u) && w[k + 1] == 35u
+            : w[k] == ((3u << 16) | 71u) && w[k + 2] == 17u)
+         return true;
+   return false;
+}
+
+/* A varying taken at each sample needs a capability, on both sides of it,
+ * and keeps its qualifier through the reader. */
+static void test_per_sample(void)
+{
+   static const char *const quals[] = { "", "centroid ", "sample " };
+   size_t i;
+   for (i = 0; i < sizeof(quals) / sizeof(quals[0]); i++)
+   {
+      unsigned stage;
+      for (stage = 0; stage < 2; stage++)
+      {
+         const enum rslc_stage st = stage ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT;
+         const bool want          = i == 2;
+         char   src[512];
+         char   err[256];
+         size_t n;
+         struct rslc_opts   o;
+         struct rslc_result r;
+         struct rslc_result m;
+
+         n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) %sin vec4 v;\n"
+               "layout(location = 0) %sout vec4 o;\nvoid main() { %so = v; }\n",
+               stage ? "" : quals[i], stage ? quals[i] : "", stage ? "gl_Position = v; " : "");
+         memset(&o, 0, sizeof(o));
+         memset(&r, 0, sizeof(r));
+         memset(&m, 0, sizeof(m));
+         err[0]    = '\0';
+         o.dst     = RSLC_DST_SPIRV;
+         o.err     = err;
+         o.err_cap = sizeof(err);
+         CHECK(rslc_compile(src, n, st, &o, &r));
+         if (!r.blob)
+            continue;
+         CHECK(has_per_sample(r.spirv, r.spirv_len, true) == want);
+         CHECK(has_per_sample(r.spirv, r.spirv_len, false) == want);
+         CHECK(rslc_compile_spirv(r.spirv, r.spirv_len, st, &o, &m));
+         if (m.blob)
+         {
+            CHECK(has_per_sample(m.spirv, m.spirv_len, true) == want);
+            CHECK(has_per_sample(m.spirv, m.spirv_len, false) == want);
+            rslc_result_free(&m, &o);
+         }
+         rslc_result_free(&r, &o);
+      }
+   }
+}
+
+/* One fragment or vertex stage as text, or as SPIR-V; NULL and its
+ * message in @err where it is refused. */
+static bool stage_of(const char *body, enum rslc_stage stage, enum rslc_dst dst,
+      unsigned version, struct rslc_opts *o, struct rslc_result *r, char *err)
+{
+   char src[2048];
+   int  n = sprintf(src, "#version 450\nlayout(location = 0) in vec4 v;\n"
+         "layout(location = 0) out vec4 o;\n"
+         "layout(set = 0, binding = 2) uniform sampler2D S;\n%s", body);
+   memset(o, 0, sizeof(*o));
+   memset(r, 0, sizeof(*r));
+   err[0]     = '\0';
+   o->dst     = dst;
+   o->version = version;
+   o->err     = err;
+   o->err_cap = 256;
+   return rslc_compile(src, (size_t)n, stage, o, r);
+}
+
+/* What the GLSL of an older context lacks: arrays of arrays, integer
+ * builtins, a switch label of another type than its switch, a default
+ * precision that holds a float texture. */
+static void test_glsl_versions(void)
+{
+   static const struct {
+      const char *body;
+      const char *has;
+      const char *hasnt;
+      unsigned    version;
+      bool        es;
+   } c[] = {
+      /* a nested array is one array */
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); uint j = uint(v.y); o = vec4(K[i][j]); }",
+        "float K[6] = float[6](1.0, 2.0, 3.0, 4.0, 5.0, 6.0);", "][", 330, false },
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); uint j = uint(v.y); o = vec4(K[i][j]); }",
+        "K[i * 3 + int(j)]", "][", 300, true },
+      { "void main() { float a[2][3][4]; int i = int(v.x); a[i][i + 1][2] = 1.0; o = vec4(a[1][i][i]); }",
+        "a[(i * 3 + (i + 1)) * 4 + 2] = 1.0;", "][", 410, false },
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); o = vec4(K[i][i]); }",
+        "K[i][i]", "#extension", 430, false },
+      /* one that is taken apart by its arrays stays as it is */
+      { "float f(float a[2]) { return a[0] + a[1]; }\n"
+        "void main() { float a[3][2]; int i = int(v.x); a[i][0] = v.x; a[i][1] = v.y; o = vec4(f(a[i])); }",
+        "#extension GL_ARB_arrays_of_arrays : require", "a[6]", 330, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }",
+        "#extension GL_ARB_gpu_shader5 : require", "rslc_", 330, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }", "bitCount(", "#extension", 400, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }", "rslc_bitCount(int(", "#extension", 300, true },
+      { "void main() { o = vec4(findLSB(uint(v.x))); }", "rslc_findLSB(uint(", "#extension", 300, true },
+      { "void main() { o = textureGather(S, v.xy); }",
+        "rslc_textureGather(S, v.xy, ivec2(0), 0)", " textureGather(", 300, true },
+      { "void main() { o = textureGatherOffset(S, v.xy, ivec2(1, 2), 3); }",
+        "rslc_textureGather(S, v.xy, ivec2(1, 2), 3)", " textureGather", 300, true },
+      { "void main() { o = textureGather(S, v.xy, 2); }",
+        "textureGather(S, v.xy, 2)", "rslc_", 310, true },
+      { "void main() { o = unpackUnorm4x8(uint(v.x)); }", "rslc_unpackUnorm4x8(uint(", "#extension", 300, true },
+      { "void main() { o = unpackUnorm4x8(uint(v.x)); }", "unpackUnorm4x8(uint(", "rslc_", 310, true },
+      { "void main() { o = dFdxFine(v); }", "#define dFdxFine dFdx", NULL, 330, false },
+      { "void main() { o = dFdxFine(v); }", "dFdxFine(", "#extension", 450, false },
+      { "void main() { o = fwidthCoarse(v); }", "fwidth(", "Coarse", 310, true },
+      { "void main() { switch (uint(v.x)) { case 0: o = v; break; default: o = v.yxzw; } }",
+        "case 0u:", "case 0:", 330, false },
+      { "void main() { o = texture(S, v.xy); }", "uniform highp sampler2D", NULL, 300, true },
+      { "void main() { o = texture(S, v.xy); }", "uniform sampler2D", NULL, 330, false }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   size_t i;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      if (!stage_of(c[i].body, RSLC_STAGE_FRAGMENT, c[i].es ? RSLC_DST_GLSL_ES : RSLC_DST_GLSL,
+            c[i].version, &o, &r, err))
+      {
+         printf("[FAIL] %s\n%s\n", err, c[i].body);
+         fails++;
+         continue;
+      }
+      if (!strstr(r.text, c[i].has) || (c[i].hasnt && strstr(r.text, c[i].hasnt)))
+      {
+         printf("[FAIL] %u%s: wants %s\n%s\n", c[i].version, c[i].es ? " es" : "", c[i].has, r.text);
+         fails++;
+      }
+      rslc_result_free(&r, &o);
+   }
+}
+
+/* What D3DCompile refuses of legal GLSL. */
+static void test_hlsl_forms(void)
+{
+   static const struct {
+      const char *body;
+      const char *has;
+      const char *hasnt;
+      unsigned    version;
+   } c[] = {
+      /* its ?: is for numbers */
+      { "struct T { vec2 a; float b; };\n"
+        "void main() { T x = T(v.xy, 1.0); T y = T(v.zw, 2.0); T z = v.x > 0.5 ? x : y; o = vec4(z.a, z.b, 1.0); }",
+        "T z = rslc_select(v.x > 0.5f, x, y);", "? x", 50 },
+      /* a local hides the function that its initializer calls */
+      { "float glow(vec2 p) { return p.x * p.y; }\n"
+        "void main() { float glow = glow(v.xy); o = vec4(glow); }",
+        "float glow_v = glow(v.xy);", "float glow =", 50 },
+      { "float glow(vec2 p) { return p.x; }\nfloat f(float glow) { return glow; }\n"
+        "void main() { o = vec4(f(glow(v.xy))); }",
+        "float f(float glow_v)", "float f(float glow)", 50 },
+      /* an out parameter that is not written in full */
+      { "void f(out vec4 c) { c.xyz = v.xyz; }\nvoid main() { f(o); }",
+        "#if RSLC_RETRY\n   c = (float4)0;\n#endif\n", NULL, 50 },
+      /* a lookup in a loop, and one in no loop */
+      { "void main() { o = vec4(0.0); int n = int(v.z); for (int i = 0; i < n; i++) o += texture(S, v.xy * float(i)); }",
+        "S.RSLC_SAMPLE(_S_sampler, v.xy * float(i) RSLC_LEVEL)", ".Sample(", 50 },
+      { "void main() { o = vec4(0.0); int n = int(v.z); while (n-- > 0) o += textureOffset(S, v.xy, ivec2(1), 0.5); }",
+        "S.RSLC_SAMPLE_BIAS(_S_sampler, v.xy, 0.5f, ", ".SampleBias(", 50 },
+      { "void main() { o = texture(S, v.xy); for (int i = 0; i < 4; i++) o += v; }",
+        "S.Sample(_S_sampler, v.xy)", ".RSLC_SAMPLE(", 50 },
+      { "void main() { o = texture(S, v.xy); }", "S.Sample(_S_sampler, v.xy)", "RSLC_RETRY", 50 },
+      /* shader model 4.0 has no gather */
+      { "void main() { o = textureGather(S, v.xy, 2); }",
+        "rslc_gather(S, _S_sampler, v.xy, int2(0, 0), 2)", ".Gather", 40 },
+      { "void main() { o = textureGather(S, v.xy, 2); }",
+        "S.GatherBlue(_S_sampler, v.xy)", "rslc_gather", 50 }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   size_t i;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      if (!stage_of(c[i].body, RSLC_STAGE_FRAGMENT, RSLC_DST_HLSL, c[i].version, &o, &r, err))
+      {
+         printf("[FAIL] %s\n%s\n", err, c[i].body);
+         fails++;
+         continue;
+      }
+      if (!strstr(r.text, c[i].has) || (c[i].hasnt && strstr(r.text, c[i].hasnt)))
+      {
+         printf("[FAIL] hlsl %u: wants %s\n%s\n", c[i].version, c[i].has, r.text);
+         fails++;
+      }
+      rslc_result_free(&r, &o);
+   }
+}
+
+/* A bias reaches every lookup that takes one, and only a fragment stage
+ * has any; the relational builtins are for vectors. */
+static void test_bias(void)
+{
+   static const char *const looks[] = {
+      "o = texture(S, v.xy, 1.5); }",
+      "o = textureOffset(S, v.xy, ivec2(1), 1.5); }",
+      "o = textureProj(S, v.xyz, 1.5); }",
+      "o = textureProjOffset(S, v.xyz, ivec2(1), 1.5); }"
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   char   body[256];
+   size_t i;
+   for (i = 0; i < sizeof(looks) / sizeof(looks[0]); i++)
+   {
+      sprintf(body, "void main() { %s", looks[i]);
+      if (stage_of(body, RSLC_STAGE_FRAGMENT, RSLC_DST_SPIRV, 0, &o, &r, err))
+      {
+         size_t k;
+         bool   found = false;
+         /* OpImageSampleImplicitLod and OpImageSampleProjImplicitLod */
+         for (k = 5; k < r.spirv_len && (r.spirv[k] >> 16); k += r.spirv[k] >> 16)
+            if (     ((r.spirv[k] & 0xffffu) == 87u || (r.spirv[k] & 0xffffu) == 91u)
+                  && (r.spirv[k] >> 16) > 5 && (r.spirv[k + 5] & 1u))
+               found = true;
+         CHECK(found);
+         rslc_result_free(&r, &o);
+      }
+      else
+         CHECK(false);
+      sprintf(body, "void main() { gl_Position = v; %s", looks[i]);
+      CHECK(!stage_of(body, RSLC_STAGE_VERTEX, RSLC_DST_SPIRV, 0, &o, &r, err));
+      CHECK(strstr(err, "fragment stage") != NULL);
+   }
+   CHECK(!stage_of("void main() { o = vec4(lessThan(v.x, v.y)); }", RSLC_STAGE_FRAGMENT,
+         RSLC_DST_SPIRV, 0, &o, &r, err));
+   CHECK(stage_of("void main() { o = vec4(lessThan(v, v.yxzw)); }", RSLC_STAGE_FRAGMENT,
+         RSLC_DST_SPIRV, 0, &o, &r, err));
+   if (r.blob)
+      rslc_result_free(&r, &o);
+}
+
 /* --glsl <in> <version> [es]: print a stage as GLSL to stdout, with the
  * interface named as RetroArch's glcore driver names it.
  * --hlsl <in> <model>: print it as HLSL for shader model 40 / 50.
@@ -1475,7 +1783,7 @@ static void test_also(void)
    static const char gather[] =
       "#version 450\n"
       "layout(location = 0) out vec4 col;\n"
-      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "layout(set = 0, binding = 2) uniform isampler2D Source;\n"
       "void main() { col = textureGather(Source, vec2(0.5), 1); }\n";
    /* std140 for the uniform block, std430 for the push block */
    static const uint32_t at[2][7] = {
@@ -1657,10 +1965,15 @@ static void test_hlsl(void)
       rslc_result_free(&r, &o);
    }
 
-   /* shader model 4 has Gather for the red component only */
+   /* shader model 4.0 has no Gather: a helper reads the four texels */
    o.version = 40;
-   CHECK(!rslc_compile(frag, sizeof(frag) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
-   CHECK(strstr(err, "red component") != NULL);
+   CHECK(rslc_compile(frag, sizeof(frag) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "float4 rslc_gather(Texture2D<float4> t") != NULL);
+      CHECK(strstr(r.text, ".Gather") == NULL);
+      rslc_result_free(&r, &o);
+   }
    CHECK(alloc_live == 0);
 }
 
@@ -2717,6 +3030,54 @@ static void test_sample_planar(void)
    CHECK(alloc_live==0);
 }
 
+/* Direct3D joins two stages register to register, in the order each
+ * declares its varyings: both structs are by location, and a pixel
+ * shader leaves out the unread inputs after its last. */
+static void test_hlsl_link(void)
+{
+   static const char vs[] =
+      "#version 450\n"
+      "layout(location = 0) in vec4 P;\n"
+      "layout(location = 2) flat out ivec2 c;\n"
+      "layout(location = 0) out vec2 a;\n"
+      "layout(location = 1) out vec3 b;\n"
+      "void main() { gl_Position = P; a = P.xy; b = P.xyz; c = ivec2(P.xy); }\n";
+   static const char fs[] =
+      "#version 450\n"
+      "layout(location = 3) in vec2 unwritten;\n"
+      "layout(location = 1) in vec3 unread;\n"
+      "layout(location = 2) flat in ivec2 c;\n"
+      "layout(location = 0) in vec2 a;\n"
+      "layout(location = 0) out vec4 o;\n"
+      "void main() { o = vec4(a, vec2(c)); }\n";
+   struct rslc_opts o;
+   struct rslc_result r;
+   const char *p0, *p1, *p2;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      const char *src = i ? fs : vs;
+      bool ok;
+      memset(&o, 0, sizeof(o));
+      o.dst     = RSLC_DST_HLSL;
+      o.version = 50;
+      ok        = rslc_compile(src, strlen(src),
+            i ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX, &o, &r);
+      CHECK(ok);
+      if (!ok)
+         continue;
+      p0 = strstr(r.text, i ? "struct rslc_in" : "struct rslc_out");
+      p1 = p0 ? strstr(p0, " b : TEXCOORD1;") : NULL;
+      if (i && p0)
+         p1 = strstr(p0, " unread : TEXCOORD1;");
+      p2 = p0 ? strstr(p0, " c : TEXCOORD2;") : NULL;
+      p0 = p0 ? strstr(p0, " a : TEXCOORD0;") : NULL;
+      CHECK(p0 && p1 && p2 && p0 < p1 && p1 < p2);
+      CHECK(!strstr(r.text, "TEXCOORD3"));
+      rslc_result_free(&r, &o);
+   }
+}
+
 int main(int argc, char **argv)
 {
    if (argc == 3 && !strcmp(argv[1], "--pp"))
@@ -2748,6 +3109,11 @@ int main(int argc, char **argv)
    test_folding();
    test_folding_int_min();
    test_most_params();
+   test_derivatives();
+   test_per_sample();
+   test_glsl_versions();
+   test_hlsl_forms();
+   test_bias();
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();
@@ -2756,6 +3122,7 @@ int main(int argc, char **argv)
    test_also();
    test_hlsl();
    test_hlsl_scoping();
+   test_hlsl_link();
    test_msl();
    test_msl_apple();
    test_msl_powr();

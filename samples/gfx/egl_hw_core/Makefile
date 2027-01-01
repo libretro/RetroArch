@@ -9,7 +9,7 @@ $(CORE): egl_hw_core.c
 	$(CC) -std=c89 -pedantic $(CFLAGS) -shared -o $@ egl_hw_core.c $(LDFLAGS)
 
 $(SHIM): egl_shim.c
-	$(CC) $(CFLAGS) -shared -o $@ egl_shim.c $(LDFLAGS) -ldl
+	$(CC) $(CFLAGS) -shared -o $@ egl_shim.c $(LDFLAGS) -ldl -lpthread
 
 # Needs a built ./retroarch with the gl driver and EGL on X11, Xvfb
 # and Mesa.

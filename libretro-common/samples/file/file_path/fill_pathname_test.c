@@ -630,6 +630,59 @@ static void test_parent_dir_name_saf(void)
          SAF_TREE("primary%253ARoms") "/game.sfc", 5, "Roms");
 }
 
+static void check_url(const char *label, char *got, const char *expected)
+{
+   pathname_make_slashes_portable(got);
+   if (strcmp(got, expected))
+   {
+      printf("[ERROR] %s: got \"%s\", expected \"%s\"\n",
+            label, got, expected);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] %s\n", label);
+}
+
+/* A preset, a config or a playlist on a share names its files relative
+ * to itself; the URL has to survive both ways. */
+static void test_url_references(void)
+{
+   static const char *const refs[][4] = {
+      /* file, what it refers to, how, and the short form of that */
+      { "smb://h/share/cfg/core/a.slangp", "smb://h/share/shaders/x.slang",
+         "../../shaders/x.slang", "../../shaders/x.slang" },
+      { "smb://h/share/cfg/a.slangp", "smb://h/share/cfg/y.slang",
+         "./b/../y.slang", "y.slang" },
+      { "nfs://h/exp/a.cfg", "nfs://h/b.cfg", "../b.cfg", "../b.cfg" },
+      { "smb://h1/a.cfg", "smb://h2/b.cfg", "smb://h2/b.cfg", "smb://h2/b.cfg" },
+      { "smb://h/share/a.cfg", "/b.cfg", "/b.cfg", "/b.cfg" },
+      { "/a.cfg", "smb://h/b.cfg", "smb://h/b.cfg", "smb://h/b.cfg" }
+   };
+   char out[PATH_MAX_LENGTH];
+   size_t i;
+
+   for (i = 0; i < sizeof(refs) / sizeof(refs[0]); i++)
+   {
+      fill_pathname_resolve_relative(out, refs[i][0], refs[i][2], sizeof(out));
+      check_url("reference of a URL resolved", out, refs[i][1]);
+      fill_pathname_abbreviated_or_relative(out, refs[i][0], refs[i][2],
+            sizeof(out));
+      check_url("reference of a URL shortened", out, refs[i][3]);
+      fill_pathname_abbreviated_or_relative(out, refs[i][0], refs[i][1],
+            sizeof(out));
+      check_url("absolute reference of a URL shortened", out, refs[i][3]);
+   }
+
+   strlcpy(out, "smb://h/../../../a/./b/..", sizeof(out));
+   path_resolve_realpath(out, sizeof(out), true);
+   check_url("the server is not climbed over", out, "smb://h/a");
+   strlcpy(out, "cdrom://drive1.cue", sizeof(out));
+   path_resolve_realpath(out, sizeof(out), true);
+   check_url("a URL without a path", out, "cdrom://drive1.cue");
+   path_relative_to(out, "smb://h1/s/a", "smb://h2/s/", sizeof(out));
+   check_url("no way from one server to another", out, "smb://h1/s/a");
+}
+
 static void test_resolve_relative_url(void)
 {
    char out[512];
@@ -680,6 +733,7 @@ int main(void)
    test_expand_special_truncation();
    test_parent_dir_name_saf();
    test_resolve_relative_url();
+   test_url_references();
 
    if (failures)
    {

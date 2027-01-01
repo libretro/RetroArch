@@ -89,6 +89,9 @@ static int alsa_ready_timeout_ms(uint64_t period_frames, unsigned rate,
 #endif
 
 #ifdef HAVE_ALSA
+/* Unrecovered errors in a row that make a device a lost one. */
+#define ALSA_LOST_FAILURES 8
+
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
 
@@ -102,6 +105,8 @@ typedef struct alsa_microphone_handle
    /* Nonzero while the frontend has the microphone on. Set on the
     * main thread, read by the capture worker. */
    retro_atomic_int_t on;
+   retro_atomic_int_t lost; /* set by the reader; the frontend reopens */
+   unsigned failures;       /* the reader's: see alsa_microphone_note() */
 } alsa_microphone_handle_t;
 
 /* The microphone driver context carries nothing of its own: what
@@ -146,10 +151,25 @@ static int alsa_microphone_start_prepared(alsa_microphone_handle_t *mic)
    return 0;
 }
 
+/* As alsa_note_result() for playback: a plugin whose server is gone may
+ * only go on failing, in a state that never reads as disconnected. */
+static void alsa_microphone_note(alsa_microphone_handle_t *mic,
+      snd_pcm_sframes_t rc)
+{
+   if (rc >= 0)
+      mic->failures = 0;
+   else if (rc == -ENODEV || rc == -ENXIO || ++mic->failures >= ALSA_LOST_FAILURES)
+      retro_atomic_store_release_int(&mic->lost, 1);
+}
+
 static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
 {
    int rc = snd_pcm_recover(mic->pcm, err, 1);
-   return rc < 0 ? rc : alsa_microphone_start_prepared(mic);
+   if (rc >= 0)
+      rc = alsa_microphone_start_prepared(mic);
+   if (rc < 0)
+      alsa_microphone_note(mic, rc);
+   return rc;
 }
 
 static int alsa_microphone_read(void *driver_context, void *mic_context, void *s, size_t len)
@@ -190,7 +210,10 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (errnum >= 0)
          errnum = alsa_microphone_start_prepared(mic);
       if (errnum < 0)
+      {
+         alsa_microphone_note(mic, errnum);
          return -1;
+      }
    }
 
    while (size && retro_atomic_load_acquire_int(&mic->on))
@@ -201,6 +224,7 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       int rc;
       if (frames > 0)
       {
+         alsa_microphone_note(mic, frames);
          read += frames;
          buf  += alsa_frames_to_bytes(frames, mic->frame_bits / 8);
          size -= frames;
@@ -214,7 +238,10 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
          break;
       }
       if (frames < 0 && frames != -EAGAIN)
+      {
+         alsa_microphone_note(mic, frames);
          goto error;
+      }
       if (laps-- <= 0 || !retro_atomic_load_acquire_int(&mic->on))
          break;
 
@@ -240,10 +267,23 @@ static bool alsa_microphone_mic_alive(const void *driver_context, const void *mi
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    (void)driver_context;
 
-   if (!mic)
+   if (     !mic || !retro_atomic_load_acquire_int(&mic->on)
+         || retro_atomic_load_acquire_int(&mic->lost))
       return false;
 
-   return snd_pcm_state(mic->pcm) == SND_PCM_STATE_RUNNING;
+   /* An overrun or a suspend stops the stream until the next read
+    * brings it back, and the frontend asks here before it reads. */
+   switch (snd_pcm_state(mic->pcm))
+   {
+      case SND_PCM_STATE_RUNNING:
+      case SND_PCM_STATE_PREPARED:
+      case SND_PCM_STATE_XRUN:
+      case SND_PCM_STATE_SUSPENDED:
+         return true;
+      default:
+         break;
+   }
+   return false;
 }
 
 static struct audio_device_list *alsa_microphone_device_list_new(const void *data)
@@ -273,6 +313,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
    if (!(mic = (alsa_microphone_handle_t*)calloc(1, sizeof(alsa_microphone_handle_t))))
       return NULL;
    retro_atomic_int_init(&mic->on, 0);
+   retro_atomic_int_init(&mic->lost, 0);
 
    /* channels hardcoded to 1, because we only support mono mic input */
    if (alsa_init_pcm(&mic->pcm, device, SND_PCM_STREAM_CAPTURE, rate, latency, 1,
@@ -312,6 +353,8 @@ static bool alsa_microphone_start_mic(void *driver_context, void *mic_context)
    if (!mic)
       return false;
    started = alsa_start_pcm(mic->pcm);
+   if (started)
+      retro_atomic_store_release_int(&mic->lost, 0);
    retro_atomic_store_release_int(&mic->on, started);
    return started;
 }
@@ -362,7 +405,10 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
          continue;
       }
       if (avail < 0)
+      {
+         alsa_microphone_note(mic, avail);
          return 0;
+      }
       if (avail >= want)
          return alsa_frames_to_bytes(avail, mic->frame_bits / 8);
 
@@ -511,6 +557,8 @@ typedef struct alsa
     * fits start again from the writer's next sample; the last
     * published estimate stands until the new window publishes one. */
    retro_atomic_int_t clk_rebase;
+   retro_atomic_int_t lost; /* set by the writer, read by alsa_lost() */
+   unsigned failures;       /* the writer's: see alsa_note_result() */
 } alsa_t;
 
 static void alsa_presentation_reset(alsa_t *alsa)
@@ -548,24 +596,38 @@ static void alsa_note_restart(alsa_t *alsa)
 }
 
 #endif
+/* What a transfer or a recovery came back with. A removed device says so;
+ * a plugin whose server is gone may only go on failing. */
+static void alsa_note_result(alsa_t *alsa, snd_pcm_sframes_t rc)
+{
+   if (rc >= 0)
+      alsa->failures = 0;
+   else if (rc == -ENODEV || rc == -ENXIO || ++alsa->failures >= ALSA_LOST_FAILURES)
+      retro_atomic_store_release_int(&alsa->lost, 1);
+}
+
 static int alsa_recover(alsa_t *alsa, int err)
 {
+   int rc;
    retro_atomic_store_release_int(&alsa->clk_rebase, 1);
    if (err != -EINTR) alsa_presentation_reset(alsa);
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
    if (err == -EPIPE)
    {
-      int rc;
       if (!alsa->xrun_start_us)
          alsa->xrun_start_us = alsa_monotonic_us();
       retro_atomic_fetch_add_size(&alsa->underruns, 1);
       rc = snd_pcm_recover(alsa->pcm, err, 1);
       if (rc >= 0)
          alsa->recovered_xruns++;
+      else
+         alsa_note_result(alsa, rc);
       return rc;
    }
 #endif
-   return snd_pcm_recover(alsa->pcm, err, 1);
+   if ((rc = snd_pcm_recover(alsa->pcm, err, 1)) < 0)
+      alsa_note_result(alsa, rc);
+   return rc;
 }
 
 /* The layout the device actually has, from its channel map or ALSA's
@@ -708,6 +770,7 @@ static int alsa_ac3_flush(alsa_t *alsa)
       if (n > 0)
       {
          alsa->frames_written += (uint64_t)n;
+         alsa_note_result(alsa, n);
          a->pending -= (unsigned)n;
          continue;
       }
@@ -728,11 +791,17 @@ static int alsa_ac3_flush(alsa_t *alsa)
          continue;
       }
       if (n != -EPIPE && n != -ESTRPIPE)
+      {
+         alsa_note_result(alsa, n);
          return -1;
+      }
       if (n == -EPIPE)
          retro_atomic_fetch_add_size(&alsa->underruns, 1);
-      if (snd_pcm_prepare(alsa->pcm) < 0)
+      if ((n = snd_pcm_prepare(alsa->pcm)) < 0)
+      {
+         alsa_note_result(alsa, n);
          return -1;
+      }
       a->pending = ALSA_AC3_FRAMES;
       if (retries++ >= 3)
          return 0;
@@ -882,6 +951,7 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
       RARCH_ERR("[ALSA] Failed to allocate driver context.\n");
       return NULL;
    }
+   retro_atomic_int_init(&alsa->lost, 0);
 
    RARCH_LOG("[ALSA] Using ALSA version %s.\n", snd_asoundlib_version());
 
@@ -1110,7 +1180,8 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
          }
          else if (frames == -EAGAIN)
             break;
-         else if (frames < 0)
+         alsa_note_result(alsa, frames);
+         if (frames < 0)
             goto error;
 
          _len  += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
@@ -1160,10 +1231,14 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
                   goto error;
             }
             else if (rc < 0)
+            {
+               alsa_note_result(alsa, rc);
                goto error;
+            }
             continue;
          }
-         else if (frames < 0)
+         alsa_note_result(alsa, frames);
+         if (frames < 0)
             goto error;
 
          waits = 0;
@@ -1382,7 +1457,10 @@ static size_t alsa_wait_writable(void *data, size_t len)
          continue;
       }
       if (avail < 0)
+      {
+         alsa_note_result(alsa, avail);
          return 0;
+      }
       if (avail >= want)
          return alsa_writable_bytes(alsa, avail);
 
@@ -1740,6 +1818,7 @@ static ssize_t alsa_write_end(void *data, size_t len)
    /* A zero-frame commit releases the lend without advancing playback. */
    if (!c)
       return 0;
+   alsa_note_result(alsa, c);
    alsa_mmap_start_if_ready(alsa);
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
    alsa_note_restart(alsa);
@@ -1748,6 +1827,11 @@ static ssize_t alsa_write_end(void *data, size_t len)
    alsa->frames_written += (uint64_t)c;
    alsa_clock_sample(alsa);
    return (ssize_t)c * (ssize_t)fb;
+}
+
+static bool alsa_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((alsa_t*)data)->lost) != 0;
 }
 
 audio_driver_t audio_alsa = {
@@ -1774,7 +1858,12 @@ audio_driver_t audio_alsa = {
    NULL, /* thread_grant */
    alsa_write_begin,
    alsa_write_end,
-   alsa_presentation_position
+   alsa_presentation_position,
+   NULL,  /* set_pass_bytes */
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   alsa_lost
 };
 
 #endif /* HAVE_ALSA */
@@ -2821,6 +2910,14 @@ static size_t tinyalsa_underruns(void *data)
    return ea ? retro_atomic_load_acquire_size(&ea->underruns) : 0;
 }
 
+/* An unplugged card's descriptor answers every request with ENODEV. */
+static bool tinyalsa_lost(void *data)
+{
+   ealsa_sframes_t d = 0;
+   return ealsa_ioctl(((ealsa_t*)data)->fd, EALSA_IOCTL_DELAY, &d) < 0
+         && (errno == ENODEV || errno == ENXIO);
+}
+
 audio_driver_t audio_tinyalsa = {
    tinyalsa_init,
    tinyalsa_write,
@@ -2839,7 +2936,18 @@ audio_driver_t audio_tinyalsa = {
    tinyalsa_wait_writable,
    tinyalsa_frames_consumed,
    tinyalsa_underruns,
-   tinyalsa_layout
+   tinyalsa_layout,
+   NULL,  /* frames_consumed_fallback */
+   NULL,  /* device_clock_ppm */
+   NULL,  /* thread_grant */
+   NULL,  /* write_begin */
+   NULL,  /* write_end */
+   NULL,  /* presentation_position */
+   NULL,  /* set_pass_bytes */
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   tinyalsa_lost
 };
 
 #ifdef HAVE_MICROPHONE
@@ -3013,10 +3121,29 @@ static void ealsa_mic_devices_free(const void *context, struct audio_device_list
    audio_device_list_free(list);
 }
 
+static void ealsa_mic_drop(void *context, void *handle)
+{
+   ealsa_mic_t *mic = (ealsa_mic_t*)handle;
+   unsigned char scratch[2048];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+   {
+      struct pollfd pfd;
+      pfd.fd      = mic->pcm.fd;
+      pfd.events  = POLLIN;
+      pfd.revents = 0;
+      /* The read waits for a device that is not ready. */
+      if (     ealsa_poll(&pfd, 1, 0) <= 0
+            || ealsa_mic_read(context, handle, scratch, sizeof(scratch)) <= 0)
+         break;
+   }
+}
+
 microphone_driver_t microphone_tinyalsa = {
    ealsa_mic_init, ealsa_mic_free, ealsa_mic_read, "tinyalsa",
    ealsa_mic_devices, ealsa_mic_devices_free, ealsa_mic_open, ealsa_mic_close,
-   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, NULL, NULL, NULL, true
+   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, NULL, NULL, NULL, true,
+   NULL, ealsa_mic_drop
 };
 #endif
 

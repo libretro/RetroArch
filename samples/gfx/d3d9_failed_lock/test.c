@@ -45,13 +45,18 @@ typedef struct
 } d3d9_video_t;
 struct texture_image { unsigned width,height; const uint32_t *pixels; };
 struct d3d9_texture_info { unsigned type; void *userdata; void *data; };
+#define D3DLOCK_DISCARD 0x2000
+typedef unsigned UINT;
 static unsigned locks, unlocks, draws, fail_lock;
 static uint32_t memory[16];
 static struct Vertex vertices[4];
 static struct object tex, back_surface, read_surface;
+typedef struct { int unused; } *LPDIRECT3DVERTEXBUFFER9;
 static int vertex_lock(void *vb, unsigned off, unsigned size, void **p, unsigned flags)
 {
-   (void)vb; (void)off; (void)size; (void)flags;
+   (void)vb; (void)off; (void)size;
+   /* the last frames' draws may still read it */
+   assert(flags == D3DLOCK_DISCARD);
    locks++; *p=vertices; return fail_lock ? -1 : 0;
 }
 #define IDirect3DVertexBuffer9_Lock vertex_lock
@@ -85,6 +90,7 @@ static bool d3d9_hlsl_device_get_render_target_data(LPDIRECT3DDEVICE9 d, LPDIREC
 { (void)d; (void)a; (void)b; return true; }
 #define IDirect3DSurface9_LockRect(t,r,rect,flags) d3d9_tex_lock(t,0,r,rect,flags)
 #define IDirect3DSurface9_UnlockRect(t) (++unlocks)
+#include "pass_vbuf.inc"
 static void render(struct shader_pass *pass, unsigned width, unsigned height)
 {
 #include "vertex.inc"

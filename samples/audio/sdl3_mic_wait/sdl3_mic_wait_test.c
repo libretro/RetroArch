@@ -208,6 +208,34 @@ int main(void)
       mic_close(&trim);
    }
 
+   /* A restart drops what was captured before it, and only a restart. */
+   {
+      static SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 48000 };
+      sdl3_audio_t dev;
+      memset(&dev, 0, sizeof(dev));
+      SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+      CHECK(SDL_InitSubSystem(SDL_INIT_AUDIO));
+      dev.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING,
+            &spec, NULL, NULL);
+      CHECK(dev.stream != NULL);
+      if (dev.stream)
+      {
+         static int16_t old[48000];
+         int left;
+         CHECK(SDL_PutAudioStreamData(dev.stream, old, sizeof(old)));
+         CHECK(sdl3_microphone_start_mic(NULL, &dev));
+         left = SDL_GetAudioStreamAvailable(dev.stream);
+         CHECK(left < (int)sizeof(old));
+         CHECK(SDL_PutAudioStreamData(dev.stream, old, sizeof(old)));
+         CHECK(sdl3_microphone_start_mic(NULL, &dev));
+         CHECK(SDL_GetAudioStreamAvailable(dev.stream) >= (int)sizeof(old));
+         CHECK(sdl3_microphone_mic_alive(NULL, &dev));
+         SDL_SetAtomicInt(&dev.device_removed, 1);
+         CHECK(!sdl3_microphone_mic_alive(NULL, &dev));
+         SDL_DestroyAudioStream(dev.stream);
+      }
+   }
+
    mic_close(&slow);
    mic_close(&mic);
    SDL_Quit();

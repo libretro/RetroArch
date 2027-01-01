@@ -52,6 +52,17 @@ void gfx_media_subtitle_free(gfx_media_subtitle_t *subtitle);
 bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
       const void *identity, const char *path, int64_t position_us,
       int64_t delay_us, bool enabled);
+/* Discovery leaves the current track untouched. Returns -1 on failure,
+ * 0 while pending and 1 when ready. Poll status without restarting. */
+int gfx_media_subtitle_discover(gfx_media_subtitle_t *subtitle);
+int gfx_media_subtitle_status(const gfx_media_subtitle_t *subtitle);
+/* Track numbers 1..count, with 0 reserved for the caller's localized Off.
+ * Selection is applied at the next update for this playback session. */
+unsigned gfx_media_subtitle_count(const gfx_media_subtitle_t *subtitle);
+unsigned gfx_media_subtitle_selected(const gfx_media_subtitle_t *subtitle);
+bool gfx_media_subtitle_label(const gfx_media_subtitle_t *subtitle,
+      unsigned index, char *out, size_t size);
+bool gfx_media_subtitle_select(gfx_media_subtitle_t *subtitle, unsigned index);
 /* Cycle discovered tracks and Off; discovery starts only on demand. */
 void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle);
 /* Retain CPU track choice across a graphics context replacement. */

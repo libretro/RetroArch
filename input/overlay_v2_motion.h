@@ -203,6 +203,10 @@ struct overlay_v2_motion
    bool digital_pressed;
    int64_t last_us;
    bool loop, pressed, started, rainbow;
+   bool keycap;
+   bool preview_visible;
+   bool paired_legend, upper_legend;
+   unsigned preview_index; /* Nonzero for a borrowed keycap above the keys. */
    bool latched;
    bool fixed_rim; /* The stationary housing immediately precedes the cap. */
    uint8_t depth, threshold;
@@ -330,6 +334,37 @@ static INLINE bool overlay_v2_crossed(unsigned threshold, int16_t travel, bool *
 static INLINE bool overlay_v2_detent(struct overlay_v2_motion *m)
 {
    return overlay_v2_crossed(m->threshold, m->travel, &m->latched);
+}
+
+/* A keyboard tap must register visually even if it lasts only one poll.
+ * The return is visual only, never extending the actual key event. */
+static INLINE uint8_t overlay_key_level(struct overlay_v2_motion *m,
+      int64_t now, bool pressed)
+{
+   unsigned span = m->duration_ms * 1000;
+   if (pressed)
+   {
+      m->last_us = now;
+      m->pressed = true;
+      return 255;
+   }
+   if (m->pressed && span && now >= m->last_us)
+   {
+      uint64_t dt = (uint64_t)now - (uint64_t)m->last_us;
+      if (dt < span)
+      {
+         unsigned remaining = 255 - (unsigned)(255 * dt / span);
+         return (uint8_t)((remaining * remaining + 127) / 255);
+      }
+   }
+   m->pressed = false;
+   return 0;
+}
+
+/* Cool the face while leaving blue intact for contrast on dark keys. */
+static INLINE uint32_t overlay_key_tint(unsigned level)
+{
+   return 0xffffffu - ((level * 152 / 255) << 16) - ((level * 24 / 255) << 8);
 }
 
 static INLINE void overlay_v2_motion_sample(struct overlay_v2_motion *m,

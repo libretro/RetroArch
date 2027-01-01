@@ -19,6 +19,7 @@ void smb2_set_domain(struct smb2_context *smb2, const char *domain);
 void smb2_set_authentication(struct smb2_context *smb2, int val);
 void smb2_set_security_mode(struct smb2_context *smb2, uint16_t security_mode);
 void smb2_set_timeout(struct smb2_context *smb2, int seconds);
+void smb2_set_readahead(struct smb2_context *smb2, uint32_t bytes);
 int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user);
 int smb2_disconnect_share(struct smb2_context *smb2);
@@ -41,6 +42,7 @@ int smb2_close(struct smb2_context *smb2, struct smb2fh *fh);
 int smb2_read(struct smb2_context *smb2, struct smb2fh *fh, uint8_t *buf, uint32_t count);
 int smb2_write(struct smb2_context *smb2, struct smb2fh *fh, const uint8_t *buf, uint32_t count);
 int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh, int64_t offset, int whence, uint64_t *current);
+int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh);
 int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
 int smb2_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newpath);

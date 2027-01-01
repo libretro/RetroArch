@@ -163,6 +163,15 @@ static INLINE float audio_upmix_bass_step(float state, float coeff, float mid)
 #endif
 }
 
+/* A low-pass's memory at the end of a call. In silence it decays without
+ * reaching zero, and ends among the denormals, which cost most CPUs
+ * dozens of times what other numbers do for as long as the silence
+ * lasts; far below anything heard, it is zero instead. */
+static INLINE float audio_upmix_settle(float state)
+{
+   return (state < 1.0e-15f && state > -1.0e-15f) ? 0.0f : state;
+}
+
 typedef struct audio_upmix
 {
    uint32_t layout;     /* the mask; AUDIO_LAYOUT_STEREO passes through */

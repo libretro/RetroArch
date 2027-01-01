@@ -12,12 +12,17 @@
  * format they support, and those that take more than one worker must
  * give the single-worker output byte for byte with 2, 3 and 4 workers
  * running at once - created with the SIMD mask RetroArch would pass on
- * this CPU, so a filter's wide paths run here too; audio filters (under
+ * this CPU, so a filter's wide paths run here too. One that says it
+ * only writes its output (SOFTFILTER_OUT_WRITE_ONLY) must write all of
+ * it and, checked on x86-64 Linux, read none of it. Audio filters (under
  * dsp_filters) take a block
  * through the float path and, when the plugin has one, the int16 path.
  * Every setting is left at the default the plugin asks for.  Returns
  * 0 when every plugin loads and runs. */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* REG_EFL, REG_ERR */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +31,13 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__) && defined(__x86_64__) \
+   && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#include <signal.h>
+#include <ucontext.h>
+#include <sys/mman.h>
+#define WATCH_READS
+#endif
 
 #include "softfilter.h"
 #include <libretro_dspfilter.h>
@@ -37,8 +49,10 @@ static unsigned failures;
 /* Config getters: every key takes the default the plugin passes. */
 static int c_float(void *u, const char *k, float *v, float d)
 { (void)u; (void)k; *v = d; return 0; }
+/* Whole-number settings the other way: 1 for 0, 0 for the rest */
+static int int_flip;
 static int c_int(void *u, const char *k, int *v, int d)
-{ (void)u; (void)k; *v = d; return 0; }
+{ (void)u; (void)k; *v = int_flip ? !d : d; return 0; }
 static int c_hex(void *u, const char *k, unsigned *v, unsigned d)
 { (void)u; (void)k; *v = d; return 0; }
 static int c_float_array(void *u, const char *k, float **v, unsigned *n,
@@ -212,6 +226,159 @@ static void check_split(const char *path,
    free(in);
 }
 
+#ifdef WATCH_READS
+/* The output with no access at all: each instruction that faults on it
+ * is let through alone, and whether it read is in the fault */
+static uint8_t *watch_mem;
+static size_t watch_size;
+static volatile sig_atomic_t watch_reads;
+
+static void watch_fault(int sig, siginfo_t *info, void *ctx)
+{
+   ucontext_t *uc = (ucontext_t*)ctx;
+   uintptr_t at   = (uintptr_t)info->si_addr;
+   if (sig == SIGTRAP)
+   {
+      mprotect(watch_mem, watch_size, PROT_NONE);
+      uc->uc_mcontext.gregs[REG_EFL] &= ~0x100;
+      return;
+   }
+   if (at < (uintptr_t)watch_mem || at >= (uintptr_t)watch_mem + watch_size)
+   {
+      signal(sig, SIG_DFL);
+      return;
+   }
+   if (!(uc->uc_mcontext.gregs[REG_ERR] & 2))
+      watch_reads = 1;
+   mprotect(watch_mem, watch_size, PROT_READ | PROT_WRITE);
+   uc->uc_mcontext.gregs[REG_EFL] |= 0x100;
+}
+#endif
+
+#define WATCH_W 45
+#define WATCH_H 14
+
+/* Two frames over an output filled with @fill; the output of the last.
+ * With @reads the first is watched for reads. */
+static uint8_t *run_filled(const struct softfilter_implementation *impl,
+      const struct softfilter_config *cfg, unsigned in_fmt, unsigned out_fmt,
+      unsigned w, unsigned h, int fill, size_t *row, size_t *stride,
+      unsigned *rows, int *reads)
+{
+   struct softfilter_work_packet packets[16];
+   size_t in_stride = w * (in_fmt == SOFTFILTER_FMT_RGB565 ? 2 : 4), i;
+   unsigned ow = 0, oh = 0, f, t, n;
+   size_t size;
+   uint8_t *in, *out;
+   void *filt = impl->create(cfg, in_fmt, out_fmt, w, h, 1,
+         host_simd_mask(), NULL);
+   if (!filt)
+      return NULL;
+   n = impl->query_num_threads(filt);
+   impl->query_output_size(filt, &ow, &oh, w, h);
+   *row    = ow * (out_fmt == SOFTFILTER_FMT_RGB565 ? 2 : 4);
+   *stride = *row + 32;
+   *rows   = oh;
+   /* Watched, a store takes microseconds: small frames, and those of
+    * the filters made for one size */
+   if ((w != WATCH_W || h != WATCH_H) && (ow != 320 || oh != 240))
+      reads = NULL;
+   size    = (*stride * oh + 4095) & ~(size_t)4095;
+   in      = (uint8_t*)malloc(in_stride * h);
+   for (i = 0; i < in_stride * h; i++)
+      in[i] = (uint8_t)((i * 2654435761u) >> 24);
+#ifdef WATCH_READS
+   out     = (uint8_t*)mmap(NULL, size, PROT_READ | PROT_WRITE,
+         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#else
+   out     = (uint8_t*)malloc(size);
+#endif
+   memset(packets, 0, sizeof(packets));
+   for (f = 0; f < 2; f++)
+   {
+#ifdef WATCH_READS
+      struct sigaction act, segv, trap;
+#endif
+      memset(out, fill, size);
+#ifdef WATCH_READS
+      if (reads && !f)
+      {
+         memset(&act, 0, sizeof(act));
+         act.sa_sigaction = watch_fault;
+         act.sa_flags     = SA_SIGINFO;
+         watch_mem        = out;
+         watch_size       = size;
+         watch_reads      = 0;
+         sigaction(SIGSEGV, &act, &segv);
+         sigaction(SIGTRAP, &act, &trap);
+         mprotect(out, size, PROT_NONE);
+      }
+#endif
+      impl->get_work_packets(filt, packets, out, *stride, in, w, h, in_stride);
+      for (t = 0; t < n && t < 16; t++)
+         if (packets[t].work)
+            packets[t].work(filt, packets[t].thread_data);
+#ifdef WATCH_READS
+      if (reads && !f)
+      {
+         mprotect(out, size, PROT_READ | PROT_WRITE);
+         sigaction(SIGSEGV, &segv, NULL);
+         sigaction(SIGTRAP, &trap, NULL);
+         *reads |= watch_reads;
+      }
+#endif
+   }
+   impl->destroy(filt);
+   free(in);
+   /* Rows only: what lies past them is not the filter's */
+   in = (uint8_t*)malloc(*stride * oh);
+   memcpy(in, out, *stride * oh);
+#ifdef WATCH_READS
+   munmap(out, size);
+#else
+   free(out);
+#endif
+   return in;
+}
+
+static void check_write_only(const char *path,
+      const struct softfilter_implementation *impl,
+      const struct softfilter_config *cfg, unsigned in_fmt, unsigned out_fmt)
+{
+   /* One that few filters are made for, and those some are */
+   static const unsigned sizes[7][2] = {
+      { WATCH_W, WATCH_H }, { 256, 224 }, { 256, 192 }, { 256, 239 },
+      { 256, 240 }, { 240, 160 }, { 160, 144 } };
+   unsigned k, s, y;
+   for (k = 0; k < 14; k++)
+   {
+      size_t row = 0, stride = 0;
+      unsigned rows = 0;
+      int reads     = 0;
+      uint8_t *a, *b;
+      s             = k % 7;
+      /* The filter's other ways through, where a setting picks them */
+      int_flip      = k >= 7;
+      a             = run_filled(impl, cfg, in_fmt, out_fmt, sizes[s][0],
+            sizes[s][1], 0x00, &row, &stride, &rows, &reads);
+      b             = run_filled(impl, cfg, in_fmt, out_fmt, sizes[s][0],
+            sizes[s][1], 0xff, &row, &stride, &rows, NULL);
+      if (reads)
+         FAIL("%s: format %u at %ux%u reads the output it says it only writes",
+               path, in_fmt, sizes[s][0], sizes[s][1]);
+      for (y = 0; a && b && y < rows; y++)
+         if (memcmp(a + y * stride, b + y * stride, row))
+         {
+            FAIL("%s: format %u at %ux%u leaves pixels of output row %u unwritten",
+                  path, in_fmt, sizes[s][0], sizes[s][1], y);
+            break;
+         }
+      free(a);
+      free(b);
+   }
+   int_flip = 0;
+}
+
 static void test_video(const char *path, void *lib)
 {
    static const unsigned fmts[2] = { SOFTFILTER_FMT_RGB565, SOFTFILTER_FMT_XRGB8888 };
@@ -309,6 +476,8 @@ static void test_video(const char *path, void *lib)
       free(out);
       free(packets);
       check_split(path, impl, &cfg, in_fmt, out_fmt);
+      if (outs & SOFTFILTER_OUT_WRITE_ONLY)
+         check_write_only(path, impl, &cfg, in_fmt, out_fmt);
       ran++;
    }
 

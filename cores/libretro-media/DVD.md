@@ -8,9 +8,17 @@ With no core selected, **Load Disc** opens a physical DVD here. Opening
 content-loading path.
 
 The D-pad and menu confirm navigate the disc's menus. Start switches focus
-between the disc and the toolbar. The **DVD** toolbar button opens the root
-menu; previous/next select chapters, **CC** toggles disc subtitles, and Info
-cycles audio. Pause and shaders use the same controls as other viewer movies.
+between the disc and the toolbar. Open **DVD** to reach the disc menu or
+select a chapter, audio track or subtitle from the current title. **CC**
+opens subtitles directly, including Off. Previous and next skip chapters.
+Info cycles audio while the disc has focus. Disc restrictions can limit
+the available choices.
+
+Use Up and Down to highlight a choice, Left and Right to turn pages, and
+confirm to apply. An asterisk marks the current choice. Click or tap a
+row to select it, either side of the paged heading to turn pages, or
+outside the list to dismiss it. Pause and shaders use the same controls
+as other viewer movies.
 The display ratio follows DVD metadata, including anamorphic video. Elapsed
 and total time describe the current program chain, using cell/NAV metadata
 and PAL/NTSC frame fractions. Nonlinear multi-PGC titles do not have a single

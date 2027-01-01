@@ -236,6 +236,66 @@ static const char fs_ioblock[] =
    "   col = ps.colors_0 + vec4(ps.tex0, ps.clipDist0);\n"
    "}\n";
 
+/* The varyings of a pass drawn a sample at a time, in a block and out of
+ * one, in each stage that has them. */
+static const char vs_per_sample[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 pos;\n"
+   "layout(location = 0) out VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "   vec3 tex0;\n"
+   "} vs;\n"
+   "layout(location = 2) sample out vec2 uv;\n"
+   "void main()\n"
+   "{\n"
+   "   vs.colors_0 = pos.zyxw;\n"
+   "   vs.tex0 = pos.xyz;\n"
+   "   uv = pos.xy;\n"
+   "   gl_Position = pos;\n"
+   "}\n";
+
+static const char gs_per_sample[] =
+   "#version 450\n"
+   "layout(triangles) in;\n"
+   "layout(triangle_strip, max_vertices = 3) out;\n"
+   "layout(location = 0) in VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "} vs[3];\n"
+   "layout(location = 0) out VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "} ps;\n"
+   "void main()\n"
+   "{\n"
+   "   for (int i = 0; i < 3; i++)\n"
+   "   {\n"
+   "      gl_Position = gl_in[i].gl_Position;\n"
+   "      ps.colors_0 = vs[i].colors_0;\n"
+   "      EmitVertex();\n"
+   "   }\n"
+   "   EndPrimitive();\n"
+   "}\n";
+
+static const char fs_per_sample_block[] =
+   "#version 450\n"
+   "layout(location = 0) in VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "   vec3 tex0;\n"
+   "} ps;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   col = ps.colors_0 + vec4(ps.tex0, 1.0);\n"
+   "}\n";
+
+static const char fs_per_sample[] =
+   "#version 450\n"
+   "layout(location = 2) sample in vec2 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   col = vec4(uv, 0.0, 1.0);\n"
+   "}\n";
+
 /* A wide-line geometry stage, as parallel-gamecubewii generates one:
  * a line in, a quad out, through in / out blocks. */
 static const char gs_wide_line[] =
@@ -387,6 +447,18 @@ static const char fs_inline[] =
    "void main()\n"
    "{\n"
    "   o = vec4(find(c, 0.5), pick(c.x), find(c, pick(c.y)), 1.0);\n"
+   "}\n";
+
+/* A vertex stage writing it, one instance a layer, and reading it back. */
+static const char vs_layer[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 rawpos;\n"
+   "layout(location = 0) flat out int layer;\n"
+   "void main()\n"
+   "{\n"
+   "   gl_Layer = gl_InstanceIndex;\n"
+   "   gl_Position = rawpos + vec4(float(gl_Layer), 0.0, 0.0, 0.0);\n"
+   "   layer = gl_Layer;\n"
    "}\n";
 
 /* What a pixel stage may not do with it. */
@@ -1532,6 +1604,14 @@ int main(int argc, char **argv)
             "VertexData_colors_0 : TEXCOORD1;", NULL },
          { "ioblock_frag", fs_ioblock, RSLC_STAGE_FRAGMENT, "in VertexData {",
             "VertexData_colors_0 : TEXCOORD1;", NULL },
+         { "per_sample_vert", vs_per_sample, RSLC_STAGE_VERTEX, "sample vec4 colors_0;",
+            "VertexData_colors_0 : TEXCOORD0;", NULL },
+         { "per_sample_geom", gs_per_sample, RSLC_STAGE_GEOMETRY, "sample vec4 colors_0;",
+            NULL, NULL },
+         { "per_sample_block", fs_per_sample_block, RSLC_STAGE_FRAGMENT,
+            "sample vec4 colors_0;", "sample float4 VertexData_colors_0 : TEXCOORD0;", NULL },
+         { "per_sample_frag", fs_per_sample, RSLC_STAGE_FRAGMENT, "sample in vec2 uv;",
+            "sample float2 uv : TEXCOORD2;", "[[user(locn2), sample_perspective]]" },
          { "wide_line", gs_wide_line, RSLC_STAGE_GEOMETRY,
             "layout(triangle_strip, max_vertices = 4) out;", NULL, NULL },
          { "bbox", fs_bbox, RSLC_STAGE_FRAGMENT, "coherent buffer BBox {",
@@ -1543,6 +1623,9 @@ int main(int argc, char **argv)
          { "passthrough", gs_passthrough, RSLC_STAGE_GEOMETRY, "gl_in[", NULL, NULL },
          { "layer_frag", fs_layer, RSLC_STAGE_FRAGMENT, "int layer = gl_Layer;",
             ": SV_RenderTargetArrayIndex;", "uint gl_Layer_in [[render_target_array_index]]" },
+         { "layer_vert", vs_layer, RSLC_STAGE_VERTEX,
+            "#extension GL_ARB_shader_viewport_layer_array : require", NULL,
+            "uint gl_Layer [[render_target_array_index]]" },
          { "decode", cs_decode, RSLC_STAGE_COMPUTE,
             "layout(rgba8) uniform writeonly image2DArray output_image;",
             "[numthreads(64, 1, 1)]", "kernel void main0(" }
@@ -1564,6 +1647,11 @@ int main(int argc, char **argv)
              * the layer */
             if (cases[i].stage == RSLC_STAGE_GEOMETRY || cases[i].src == fs_layer)
                CHECK(has_capability(r.spirv, r.spirv_len, 2));
+            /* ShaderViewportIndexLayerEXT 5254: a vertex stage writing it */
+            CHECK(has_capability(r.spirv, r.spirv_len, 5254) == (cases[i].src == vs_layer));
+            /* SampleRateShading 35: with a sample varying, not a centroid one */
+            CHECK(has_capability(r.spirv, r.spirv_len, 35)
+                  == (strncmp(cases[i].name, "per_sample", 10) == 0));
             write_spirv(dir, cases[i].name, &r);
             rslc_result_free(&r, &o);
          }
@@ -1786,7 +1874,7 @@ int main(int argc, char **argv)
          fprintf(stderr, "es sampler2D: %s\n", err);
       if (r.blob)
       {
-         CHECK(strstr(r.text, "uniform sampler2D tex;") != NULL);
+         CHECK(strstr(r.text, "uniform highp sampler2D tex;") != NULL);
          rslc_result_free(&r, &o);
       }
       memset(&r, 0, sizeof(r));
@@ -2118,6 +2206,13 @@ int main(int argc, char **argv)
          CHECK(!compile(fs_subgroup, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          /* a pixel stage reads the layer, never writes it */
          CHECK(!compile(fs_layer_write, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+         /* a vertex stage's is no Direct3D 11.0's, nor GLSL ES's */
+         cur_stage = RSLC_STAGE_VERTEX;
+         CHECK(!compile(vs_layer, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "geometry stage") != NULL);
+         CHECK(!compile(vs_layer, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err)));
+         CHECK(!compile(vs_layer, RSLC_DST_GLSL_ES, 320, &o, &r, err, sizeof(err)));
+         cur_stage = RSLC_STAGE_FRAGMENT;
          /* a compared lookup at a level, with a bias or with gradients,
           * and a compared gather */
          CHECK(!compile(fs_shadow, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));

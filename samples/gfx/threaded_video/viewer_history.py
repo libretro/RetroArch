@@ -942,13 +942,30 @@ struct ctx_vtbl {
 struct context {struct ctx_vtbl *lpVtbl;};
 static void copy_region(struct context *ctx,gpu *dst,unsigned a,unsigned b,unsigned c,unsigned d,gpu *src,unsigned e,const D3D11_BOX *box)
 { (void)ctx;(void)a;(void)b;(void)c;(void)d;(void)e;assert(src->refs && dst->refs && box->right<=src->desc.Width && box->bottom<=src->desc.Height);dst->value=src->value;copies++; }
+/* A movie's planes, which are mapped; nothing else is */
+static gpu planes_gpu[3];
+static uint8_t planes_mem[3][24*16];
+static unsigned plane_pitch=24,plane_updates,plane_mapped,plane_refused;
 static int map(struct context *c,gpu *g,unsigned a,unsigned b,unsigned d,D3D11_MAPPED_SUBRESOURCE *m)
-{(void)c;(void)g;(void)a;(void)b;(void)d;(void)m;return -1;}
-static void unmap(struct context *c,gpu *g,unsigned a) {(void)c;(void)g;(void)a;}
+{
+   unsigned i;
+   (void)c;(void)a;(void)d;
+   for(i=0;i<3;i++)
+      if(g==&planes_gpu[i])
+      {
+         assert(b==D3D11_MAP_WRITE_DISCARD && !(plane_mapped&(1u<<i)));
+         if(plane_refused==i+1)return -1;
+         plane_mapped|=1u<<i;m->pData=planes_mem[i];m->RowPitch=plane_pitch;
+         memset(planes_mem[i],0xee,sizeof(planes_mem[i]));
+         return 0;
+      }
+   return -1;
+}
+static void unmap(struct context *c,gpu *g,unsigned a)
+{unsigned i;(void)c;(void)a;for(i=0;i<3;i++)if(g==&planes_gpu[i]){assert(plane_mapped&(1u<<i));plane_mapped&=~(1u<<i);plane_updates++;}}
 static void mips(struct context *c,gpu *g) {(void)c;(void)g;}
-static unsigned plane_updates;
 static void update_plane(struct context *c,gpu *g,unsigned sub,const D3D11_BOX *box,const void *data,unsigned pitch,unsigned depth)
-{(void)c;(void)g;(void)sub;(void)box;(void)data;(void)pitch;(void)depth;plane_updates++;}
+{(void)c;(void)g;(void)sub;(void)box;(void)data;(void)pitch;(void)depth;assert(!"a plane copied twice");}
 static struct ctx_vtbl context_vtbl={copy_region,map,unmap,mips,update_plane};
 static struct context context={&context_vtbl};
 typedef struct {gpu *handle,*view,*rt_view;D3D11ShaderResourceView *media_versions;unsigned media_version_count;bool media_borrowable;D3D11_TEXTURE2D_DESC desc;float4 size_data;gfx_media_history_t media_history;} d3d11_texture_t;
@@ -984,7 +1001,7 @@ struct texture_image {unsigned width,height;const struct texture_planar *planar;
 static unsigned converted_value;
 static bool convert_failure;
 static bool d3d11_planar_convert(d3d11_video_t *v,gpu *uav,gpu **views,unsigned w,unsigned h,unsigned yuv,bool interleaved,bool swap,bool p010,const void *color,bool fp16,const unsigned *region)
-{(void)region;(void)v;(void)views;(void)w;(void)h;(void)yuv;(void)interleaved;(void)swap;(void)p010;(void)color;(void)fp16;if(convert_failure)return false;assert(uav->refs);uav->value=converted_value;return true;}
+{(void)region;(void)v;(void)views;(void)w;(void)h;(void)yuv;(void)interleaved;(void)swap;(void)p010;(void)color;(void)fp16;assert(!plane_mapped);if(convert_failure)return false;assert(uav->refs);uav->value=converted_value;return true;}
 POOL
 PLANAR
 CHAIN
@@ -1022,7 +1039,7 @@ static void test_planar_pool(void)
    struct texture_planar planes;
    struct texture_image image;
    preset preset={2};
-   uint8_t bytes[4]={0,0,0,0};
+   uint8_t bytes[16*8]={0};
    unsigned frame,j,names=0,expected[3]={0,0,0};
    memset(&video,0,sizeof(video));memset(&chain,0,sizeof(chain));
    memset(&texture,0,sizeof(texture));memset(&planar,0,sizeof(planar));memset(&planes,0,sizeof(planes));
@@ -1030,7 +1047,7 @@ static void test_planar_pool(void)
    texture.desc.Width=16;texture.desc.Height=8;texture.desc.MipLevels=1;
    texture.handle=texture.view=new_gpu(texture.desc);texture.media_borrowable=true;
    planar.texture=&texture;planar.uav=texture.handle;add_ref(planar.uav);
-   for(j=0;j<3;j++){planes.planes[j]=bytes;planes.strides[j]=2;}
+   for(j=0;j<3;j++){planes.planes[j]=bytes;planes.strides[j]=j?8:16;planar.plane[j]=&planes_gpu[j];}
    planes.chroma_step=1;image.width=16;image.height=8;image.planar=&planes;
    for(frame=1;frame<=32;frame++)
    {
@@ -1063,6 +1080,61 @@ static void test_planar_pool(void)
    Release(planar.uav);d3d11_release_texture(&texture);
    for(j=0;j<3;j++)d3d11_release_texture(&chain.history[j]);
    puts("PASS D3D11 planar history: cached conversion targets, no snapshots, immutable readers, warm reuse and refused updates");
+}
+/* Each plane's rows where the conversion reads them, for every layout,
+ * stride and pitch, and nothing read past the last one */
+static void test_planar_planes(void)
+{
+   static const unsigned sizes[3][2]={{16,8},{15,7},{1,1}};
+   unsigned size,layout,pad,pitch,i,x,y;
+   for(size=0;size<3;size++)
+   for(layout=0;layout<3;layout++)
+   for(pad=0;pad<4;pad+=3)
+   for(pitch=0;pitch<2;pitch++)
+   {
+      d3d11_video_t video;
+      d3d11_texture_t texture;
+      d3d11_planar_t planar;
+      struct texture_planar planes;
+      struct texture_image image;
+      unsigned w=sizes[size][0],h=sizes[size][1],cw=(w+1)/2,ch=(h+1)/2;
+      unsigned count=layout?2:3,rows[3],width[3],stride[3];
+      uint8_t *mem[3]={NULL,NULL,NULL};
+      memset(&video,0,sizeof(video));memset(&texture,0,sizeof(texture));
+      memset(&planar,0,sizeof(planar));memset(&planes,0,sizeof(planes));
+      width[0]=w;rows[0]=h;width[1]=width[2]=layout?cw*2:cw;rows[1]=rows[2]=ch;
+      for(i=0;i<count;i++)
+      {
+         stride[i]=width[i]+pad;
+         mem[i]=(uint8_t*)malloc(stride[i]*(rows[i]-1)+width[i]);
+         for(y=0;y<rows[i];y++)for(x=0;x<width[i];x++)mem[i][y*stride[i]+x]=(uint8_t)(i*80+y*17+x);
+         planar.plane[i]=&planes_gpu[i];
+      }
+      planes.planes[0]=mem[0];planes.strides[0]=stride[0];planes.chroma_step=layout?2:1;
+      planes.planes[1]=mem[1]+(layout==2);planes.planes[2]=layout?mem[1]+(layout==1):mem[2];
+      planes.strides[1]=stride[1];planes.strides[2]=layout?stride[1]:stride[2];
+      /* the rows' own pitch, or the driver's */
+      plane_pitch=pitch?24:stride[0]>width[1]?stride[0]:width[1];
+      planar.interleaved=layout!=0;planar.texture=&texture;
+      video.context=&context;video.device=&device;
+      texture.desc.Width=w;texture.desc.Height=h;texture.desc.MipLevels=1;
+      texture.handle=texture.view=new_gpu(texture.desc);planar.uav=texture.handle;add_ref(planar.uav);
+      image.width=w;image.height=h;image.planar=&planes;
+      for(i=0;i<count;i++)
+      {
+         plane_refused=i+1;
+         assert(d3d11_planar_update(&video,&planar,&image)==VIDEO_TEXTURE_UPDATE_REFUSED && !plane_mapped);
+      }
+      plane_refused=0;
+      assert(d3d11_planar_update(&video,&planar,&image)==VIDEO_TEXTURE_UPDATE_DONE && !plane_mapped);
+      for(i=0;i<count;i++)for(y=0;y<rows[i];y++)
+         assert(!memcmp(planes_mem[i]+y*plane_pitch,mem[i]+y*stride[i],width[i]));
+      Release(planar.uav);d3d11_release_texture(&texture);
+      for(i=0;i<count;i++)free(mem[i]);
+      allocated--;
+   }
+   plane_pitch=24;
+   puts("PASS D3D11 planes: written once where the conversion reads them, every layout and stride");
 }
 static void test_pool(void)
 {
@@ -1178,6 +1250,7 @@ int main(void)
    assert(copies==before+4);
    p.history_size=0;before=copies;draw(&v,&c,&t);assert(copies==before && c.frame_view==t.view);
    test_pool();
+   test_planar_planes();
    test_planar_pool();
    puts("PASS D3D11 viewer history: unchanged images, mixed cadence, uploads, owner reuse, allocation recovery and no-history borrow");
    return 0;
@@ -1186,7 +1259,7 @@ int main(void)
 d3d11_fixture = d3d11_fixture.replace('\nPOOL\n', function(d3d11, 'static bool d3d11_media_pool_begin(') + function(d3d11, 'static D3D11ShaderResourceView d3d11_media_writable(') + function(d3d11, 'static void d3d11_media_publish('))
 d3d11_fixture = d3d11_fixture.replace('\nUNLOAD\n', function(d3d11[d3d11.rindex('static void d3d11_gfx_unload_texture_internal('):], 'static void d3d11_gfx_unload_texture_internal('))
 
-d3d11_fixture = d3d11_fixture.replace('\nPLANAR\n', function(d3d11, 'static D3D11UnorderedAccessView d3d11_planar_writable(') + function(d3d11, 'static enum video_texture_update d3d11_planar_update('))
+d3d11_fixture = d3d11_fixture.replace('\nPLANAR\n', function(d3d11, 'static D3D11UnorderedAccessView d3d11_planar_writable(') + function(d3d11, 'static bool d3d11_planar_write(') + function(d3d11, 'static enum video_texture_update d3d11_planar_update('))
 
 d3d11_fixture = d3d11_fixture.replace('\nCHAIN\n', function(d3d11, 'static int d3d11_chain_history(') + function(d3d11, 'static void d3d11_views_chain_frame('))
 a = d3d11.index('   gfx_media_history_begin(', d3d11.index('static bool gfx_display_d3d11_media_shader_draw('))

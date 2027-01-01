@@ -26,6 +26,7 @@ bool recording_gpu_cancel_start(void) { return gpu_start_pending; }
 
 
 settings_t *config_get_ptr(void) { return &test_settings; }
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 void video_thread_wait_idle(void) { }
 void video_driver_gpu_record_deinit(void) { gpu_cleanup++; }
 void command_playlist_push_write(playlist_t *playlist,
@@ -39,6 +40,8 @@ static bool finish(void *data)
    (void)data;
    return finalize_result;
 }
+static bool can_write_no_more;
+static bool ended(void *data) { (void)data; return can_write_no_more; }
 static void release(void *data) { (void)data; freed++; }
 
 #include "record_finalize_fragment.c"
@@ -121,6 +124,27 @@ int record_finalize_test_run(void)
    {
       fprintf(stderr, "frontend finalize: state-load start was not cancelled\n");
       return 1;
+   }
+   /* A recorder that can write no more is stopped, once */
+   freed = 0;
+   finalize_result = false;
+   driver.ended = ended;
+   for (mode = 0; mode < 3; mode++)
+   {
+      can_write_no_more = mode > 0;
+      if (!mode)
+      {
+         recording_state.driver = &driver;
+         recording_state.data = &driver;
+         recording_state.enable = true;
+      }
+      recording_gpu_poll();
+      if (freed != (unsigned)(mode > 0) || recording_state.enable != !mode
+            || !recording_state.data != (mode > 0))
+      {
+         fprintf(stderr, "a recorder that ended was not stopped (%u)\n", mode);
+         return 1;
+      }
    }
    for (mode = 0; mode < 4; mode++)
    {

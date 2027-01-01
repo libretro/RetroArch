@@ -32,6 +32,7 @@
 
 #include "../frontend/clipboard.h"
 #include <streams/image_texture_file.h>
+#include "menu_media_picker.inc"
 
 #ifdef HAVE_CLIPBOARD_IMAGE_WRITE
 bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
@@ -182,7 +183,12 @@ bool menu_media_controls_complete(menu_media_controls_t *media)
 {
    if (!config_get_ptr()->bools.media_player_continuous || !media->queue
          || !menu_media_queue_step(media->queue, menu_state_get_ptr(), 1))
+   {
+#ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(media->queue, NULL);
+#endif
       return false;
+   }
    /* The completed file can remain the playback target until the next frame. */
    gfx_media_controls_cancel_pointer(&media->controls);
    return true;
@@ -217,8 +223,12 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
       media->settings_open = false;
       return false;
    }
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_prepare(media->queue, NULL);
+#endif
    media->statusbars_active = false;
    menu_media_display_publish(media, true);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    media->controls.settings_preview = true;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
@@ -380,6 +390,73 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    return true;
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static bool menu_media_editable(const menu_media_controls_t *media)
+{
+   return media->fullscreen && media->controls.target.user
+         && !media->controls.target.image && !media->controls.settings_preview
+         && !menu_media_controls_settings_active(media)
+         && !config_get_ptr()->bools.kiosk_mode_enable
+         && !menu_media_placement_active();
+}
+
+static bool menu_media_edit_hit(const gfx_media_rect_t *r, int x, int y)
+{
+   return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+}
+
+/* Publish exactly the target used by input. A top-docked transport
+ * needs room for its timeline before the pencil. */
+static void menu_media_edit_layout(menu_media_controls_t *media,
+      int width, int height, const menu_input_pointer_t *pointer)
+{
+   gfx_media_controls_t *c = &media->controls;
+   gfx_media_rect_t *r = &c->layout.edit;
+   int size = MIN(width / 6, MAX(16, height / 12));
+   r->w = r->h = 0;
+   if (media->native_edit_button || !menu_media_editable(media)
+         || c->statusbars_hidden || !c->visible || !c->layout.unit)
+   {
+      media->edit_pressed = false;
+      return;
+   }
+   r->x = size / 4;
+   r->y = MAX((int)media->edit_header_height, size + size / 4);
+   if (c->layout.top)
+      r->y = MAX(r->y, c->layout.panel.y + c->layout.panel.h);
+   if (r->y + size > height)
+   {
+      media->edit_pressed = false;
+      return;
+   }
+   r->w = r->h = size;
+   if (!pointer || pointer->type == MENU_POINTER_DISABLED ||
+         (pointer->flags & (MENU_INP_PTR_FLG_RESET | MENU_INP_PTR_FLG_DRAGGED)))
+      media->edit_pressed = false;
+}
+#endif
+
+/* Some drivers report down before their next frame poll. Capture the
+ * same target in both paths and never start a seek under the pencil. */
+void menu_media_controls_press(menu_media_controls_t *media, int x, int y, int64_t now)
+{
+   if (media->picker)
+   {
+      if (media->pick_pressed == -1)
+         media->pick_pressed = media_pick_hit(media, x, y);
+      return;
+   }
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (!media->controls.held && !media->edit_pressed)
+      media->edit_pressed = menu_media_edit_hit(&media->controls.layout.edit, x, y);
+   if (media->edit_pressed)
+      return;
+#endif
+   gfx_media_controls_pointer(&media->controls, x, y, true, true, now);
+}
+
+static void menu_media_prepare_icons(menu_media_controls_t *media);
+
 bool menu_media_controls_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, unsigned width, unsigned height,
       const menu_input_pointer_t *pointer, int64_t now)
@@ -404,6 +481,16 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    }
    bars_changed = menu_media_statusbars_update(media, target, pointer, now,
          menu->external_image_row != 0);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (menu_media_placement_active())
+      pointer = NULL;
+#endif
+   if (media->image_editing)
+   {
+      media->statusbars_activity = now;
+      media->controls.statusbars_hidden = false;
+      pointer = NULL;
+   }
    bars_hidden = media->controls.statusbars_hidden;
    if (!bars_hidden)
    {
@@ -427,6 +514,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          active.compact_captions = !sub || !sub->track_count;
       }
       active.settings_user = media;
+      active.open_picker = media_pick_open;
       active.settings = active.user ? menu_media_controls_settings : NULL;
       active.shaders = active.user && disp_get_ptr()->dispctx
          && disp_get_ptr()->dispctx->media_shader_draw
@@ -444,23 +532,42 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          settings->uints.media_player_controls_timeout);
    memcpy(active.placement, settings->uints.media_control_layout, sizeof(active.placement));
    memcpy(active.shortcut, settings->uints.media_control_shortcut, sizeof(active.shortcut));
+   memcpy(active.appearance, settings->uints.media_control_appearance, sizeof(active.appearance));
    active.style = settings->uints.media_control_style;
+   active.extra = settings->media_extra;
+   active.extra_count = settings->media_extra_count;
+   active.extra_buffer = &media->extra_buffer;
    active.controls_top = settings->bools.media_player_controls_top;
    media->controls.scale_percent = settings->uints.media_player_controls_scale;
    if (gfx_media_controls_update(&media->controls, &active, width, height, now))
    {
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
          && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      if (!media->picker) menu_media_edit_layout(media, width, height, pointer);
+#endif
+      media->controls.layout.image_hidden_bars = 0;
+      media->controls.layout.image_selected = 0;
+      media->controls.layout.image_hidden_buttons = 0;
+      if (active.image && media->image_layout)
+         media->image_layout(&media->controls, width, height);
       if (pointer && (pointer->flags & MENU_INP_PTR_FLG_RESET))
          gfx_media_controls_cancel(&media->controls);
-      gfx_media_controls_pointer(&media->controls,
-            pointer ? VIDEO_POS_X(pointer->pos) : 0,
-            pointer ? VIDEO_POS_Y(pointer->pos) : 0,
-            pointer && (pointer->flags & MENU_INP_PTR_FLG_PRESSED), valid, now);
+      if (valid && (pointer->flags & MENU_INP_PTR_FLG_PRESSED))
+         menu_media_controls_press(media, VIDEO_POS_X(pointer->pos),
+               VIDEO_POS_Y(pointer->pos), now);
+      else if (!media->picker)
+         gfx_media_controls_pointer(&media->controls,
+               pointer ? VIDEO_POS_X(pointer->pos) : 0,
+               pointer ? VIDEO_POS_Y(pointer->pos) : 0, false, valid, now);
       /* A drag cancels a button even if the pointer returns before
        * release. Keep the held gesture for timeline scrubs and pans. */
       if (valid && (pointer->flags & MENU_INP_PTR_FLG_DRAGGED))
+      {
+         if (media->picker) media->pick_pressed = -5;
+         media->edit_pressed = false;
          media->controls.press_target = -1;
+      }
    }
    {
       bool changed = false;
@@ -524,9 +631,12 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    }
    else
       media->tip_deadline = 0;
+   if (media->controls.target.user)
+      menu_media_prepare_icons(media);
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
-   return (media->controls.pan_capture && (old_x != media->controls.last_x || old_y != media->controls.last_y)) ||
+   return media_pick_update(media, width, height, pointer, now) ||
+         (media->controls.pan_capture && (old_x != media->controls.last_x || old_y != media->controls.last_y)) ||
          bars_changed || subtitle_changed || old_dragging != media->controls.dragging ||
          old_tip != media->controls.mouse_tip ||
          (media->controls.mouse_tip && (old_x != media->controls.last_x ||
@@ -584,6 +694,11 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       return;
    }
    once = menu_media_controls_continuous(media, shown);
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_prepare(media->queue, (struct gfx_music_player*)(
+         primary && primary->music_player ? primary->music_player :
+         secondary ? secondary->music_player : NULL));
+#endif
    completed = gfx_thumbnail_take_completed(primary);
    completed = gfx_thumbnail_take_completed(secondary) || completed;
    memset(&target, 0, sizeof(target));
@@ -657,6 +772,11 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   if (media->picker)
+   {
+      media_pick_action(media, action, now);
+      return true;
+   }
    /* Home belongs to the spread reader. Browser row zero may be "..".
     * Documents already have their own page boundary handler. */
    if (action == MENU_ACTION_SCROLL_HOME && media->fullscreen
@@ -763,6 +883,13 @@ bool menu_media_controls_action(
       media->statusbars_activity = now;
    if (menu_input_dialog_get_display_kb())
       return false;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (action == MENU_ACTION_INFO && menu_media_editable(media))
+   {
+      gfx_media_controls_cancel(&media->controls);
+      return menu_media_placement_start(true) == 0;
+   }
+#endif
    /* The browser may change selection before the next viewer update.
     * Do not dispatch a held control against the outgoing file. */
    if ((file_navigation || image_navigation) && media->controls.held)
@@ -859,7 +986,22 @@ bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now)
 {
    const gfx_media_rect_t *panel = &media->controls.layout.panel;
+   if (media->picker)
+   {
+      media_pick_release(media, x, y, now);
+      return true;
+   }
    if (!media->controls.target.user) return false;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (media->edit_pressed)
+   {
+      media->edit_pressed = false;
+      gfx_media_controls_cancel(&media->controls);
+      if (menu_media_editable(media) && menu_media_edit_hit(&media->controls.layout.edit, x, y))
+         menu_media_placement_start(true);
+      return true;
+   }
+#endif
    /* Off a picture's toolbar the click is the viewer's. */
    if (media->controls.pan_capture || media->controls.pan_moved)
    {
@@ -908,6 +1050,7 @@ void menu_media_controls_context_reset(menu_media_controls_t *media, bool preser
    media->context_reset = true;
    media->subtitle_seeking = false;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    media->controls.settings_preview = media->settings_open;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
@@ -928,6 +1071,16 @@ void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
    snprintf(text, size, "CC: %s", track);
 }
 
+void menu_media_controls_free_extras(menu_media_controls_t *media)
+{
+   unsigned i;
+   free(media->extra_buffer.data);
+   memset(&media->extra_buffer, 0, sizeof(media->extra_buffer));
+   for (i = 0; i < 3; i++)
+      free(media->mailbox.extra[i].data);
+   memset(media->mailbox.extra, 0, sizeof(media->mailbox.extra));
+}
+
 void menu_media_controls_cancel(menu_media_controls_t *media)
 {
    media->artwork = NULL;
@@ -941,10 +1094,12 @@ void menu_media_controls_cancel(menu_media_controls_t *media)
    media->context_reset = false;
    media->settings_open = media->settings_returning = false;
    media->viewer_origin_known = media->viewer_opened_on_movie = false;
+   media->edit_pressed = false;
    media->fullscreen = media->statusbars_active = false;
    media->statusbars_pointer_valid = false;
    media->subtitle_seeking = false;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   media_pick_close(media);
    gfx_media_controls_reset(&media->controls);
    gfx_media_controls_publish(NULL, &media->mailbox);
 }
@@ -970,6 +1125,33 @@ int menu_media_inset(int radius, int y)
    return radius - (int)(sqrt(radius*(double)radius - d*d) + 0.5);
 }
 
+int menu_media_track_rect(gfx_media_rect_t *bar, unsigned style)
+{
+   unsigned shape = MEDIA_ICON_STYLE(style);
+   if (shape == MEDIA_TRACK_THIN && bar->h > 0)
+   {
+      int height = MAX(1, bar->h / 4);
+      bar->y += (bar->h - height) / 2;
+      bar->h = height;
+   }
+   return shape == MEDIA_TRACK_ROUNDED ? MIN(bar->w, bar->h) / 2 : 0;
+}
+
+int menu_media_thumb_rect(gfx_media_rect_t *thumb, const gfx_media_rect_t *track,
+      int progress, unsigned style)
+{
+   unsigned shape = MEDIA_SHAPE(style);
+   int size;
+   if (!shape)
+      return 0;
+   size = MIN(track->w, thumb->h);
+   thumb->x = track->x + MAX(0, MIN(progress - size / 2, track->w - size));
+   thumb->y = track->y - (size - track->h) / 2;
+   thumb->w = thumb->h = size;
+   return shape == MEDIA_SHAPE_CIRCLE ? size / 2 :
+         shape == MEDIA_SHAPE_ROUNDED ? size / 4 : 0;
+}
+
 static void menu_media_quad(gfx_display_t *display, void *userdata,
       unsigned dims, const gfx_media_rect_t *rect, float r, float g,
       float b, float a)
@@ -984,6 +1166,28 @@ static void menu_media_quad(gfx_display_t *display, void *userdata,
    }
    gfx_display_draw_quad(display, userdata, dims, rect->x, rect->y,
          VIDEO_SCALE_PACK(rect->w, rect->h), dims, color, NULL);
+}
+
+static void menu_media_button_fill(gfx_display_t *display, void *userdata,
+      unsigned dims, gfx_media_rect_t fill, int radius,
+      float red, float green, float blue, float alpha)
+{
+   int y;
+   gfx_media_rect_t line = fill;
+   line.h = 1;
+   for (y = 0; y < radius; y++)
+   {
+      int dx = menu_media_inset(radius, y);
+      line.x = fill.x + dx;
+      line.w = fill.w - dx*2;
+      line.y = fill.y + y;
+      menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
+      line.y = fill.y + fill.h - y - 1;
+      menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
+   }
+   fill.y += radius;
+   fill.h -= radius*2;
+   menu_media_quad(display, userdata, dims, &fill, red, green, blue, alpha);
 }
 
 /* Keep the handle inside the painted track even at either endpoint.
@@ -1261,7 +1465,7 @@ double menu_media_wedge(double x, double y, double width, double radius, double 
 
 /* Centred coordinates on a 96px grid. The transport pairs share
  * geometry so their weights and antialiasing mirror exactly. */
-double menu_media_icon_distance(unsigned icon, double x, double y)
+static double menu_media_glyph_distance(unsigned icon, double x, double y)
 {
    double a, b;
    double u = fabs(x);
@@ -1328,8 +1532,26 @@ double menu_media_icon_distance(unsigned icon, double x, double y)
    }
 }
 
+/* Keep transport state and labels tied to the action. Only the mask
+ * changes, including the cutout on solid discs and rounded tiles. */
+double menu_media_icon_distance(unsigned icon, double x, double y)
+{
+   unsigned style = icon / MEDIA_ICON_BASE_COUNT;
+   double glyph, edge;
+   if (!style)
+      return menu_media_glyph_distance(icon, x, y);
+   glyph = menu_media_glyph_distance(icon % MEDIA_ICON_BASE_COUNT,
+         x * 1.5, y * 1.5) / 1.5;
+   edge = style == 3 ? menu_media_box(x, y, 42, 42, 12)
+                     : sqrt(x*x + y*y) - 44;
+   if (style == 1)
+      return MIN(glyph, fabs(edge + 3) - 3);
+   return MAX(edge, -glyph);
+}
+
 static bool menu_media_icon_mirrors_x(unsigned icon)
 {
+   icon %= MEDIA_ICON_BASE_COUNT;
    return icon == MEDIA_ICON_PAUSE || icon == MEDIA_ICON_STOP
          || icon == MEDIA_ICON_SHADER || icon == MEDIA_ICON_SPREAD;
 }
@@ -1341,7 +1563,7 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 {
    unsigned x, y;
    /* The slider positions differ above and below the centre. */
-   bool mirror_y = icon != MEDIA_ICON_SETTINGS;
+   bool mirror_y = icon % MEDIA_ICON_BASE_COUNT != MEDIA_ICON_SETTINGS;
    bool mirror_x = menu_media_icon_mirrors_x(icon);
    unsigned limit = mirror_y ? (size + 1) / 2 : size;
    unsigned cols = mirror_x ? (size + 1) / 2 : size;
@@ -1409,7 +1631,12 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { side = 192 };
+   media->pending_icon_styles = (1u << (MEDIA_ICON_COUNT / MEDIA_ICON_BASE_COUNT)) - 1;
+}
+
+static void menu_media_prepare_icons(menu_media_controls_t *media)
+{
+   const gfx_media_layout_t *layout = &media->controls.layout;
    /* Transparent margins on the 96-unit grid, allowing for antialiasing.
     * An unlisted trailing icon gets zero inset and renders in full. */
    static const uint8_t inset[MEDIA_ICON_COUNT][2] = {
@@ -1417,20 +1644,57 @@ void menu_media_icons_init(menu_media_controls_t *media)
       {17, 17}, {14, 12}, {14, 12}, {6, 12}, /* stop, previous, next, settings */
       {6, 5}, {5, 15}, {5, 5}, {6, 15}  /* audio, captions, shader, spread */
    };
-   enum texture_filter_type filter = gfx_display_texture_filter();
-   uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
-   unsigned i, x, y;
-   if (!pixels)
+   enum texture_filter_type filter;
+   uint32_t *pixels;
+   unsigned i, x, y, needed = 0;
+   unsigned uploading = retro_atomic_load_relaxed_int(&media->uploading_icon_styles);
+   bool threaded;
+
+   /* Completions install handles on the main thread. Let the reader
+    * see a style only after its last outstanding upload has landed. */
+   if (uploading)
+   {
+      unsigned busy = 0;
+      for (i = 0; i < MEDIA_ICON_COUNT; i++)
+         if (media->icons[i] && media->icons[i]->inflight)
+            busy |= 1u << (i / MEDIA_ICON_BASE_COUNT);
+      if (busy != uploading)
+         retro_atomic_store_release_int(&media->uploading_icon_styles, busy);
+      uploading = busy;
+   }
+   if (!media->pending_icon_styles)
       return;
+   for (i = 0; i < GFX_MEDIA_COUNT(*layout); i++)
+      needed |= 1u << MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(*layout, i));
+   needed &= media->pending_icon_styles;
+   if (!needed)
+      return;
+
+   /* Include both play and pause even when only one is visible. As
+    * with context init, a failed upload keeps the text fallback. */
+   media->pending_icon_styles &= ~needed;
+   filter = gfx_display_texture_filter();
+   threaded = video_driver_thread_wrapper_active();
+   /* Direct uploads borrow one canvas. Queued uploads take each
+    * canvas until completion. Publish the layout only after marking
+    * its new styles busy so the reader uses labels in the meantime. */
+   if (threaded)
+      retro_atomic_store_release_int(&media->uploading_icon_styles, uploading | needed);
+   pixels = NULL;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      /* Only the sliders have different upper and lower halves. */
+      /* Smaller decorated masks keep the additional texture budget bounded. */
+      unsigned side = i < MEDIA_ICON_BASE_COUNT ? 192 : 96;
       unsigned pad_x = inset[i][0] * (side / 96);
       unsigned pad_y = inset[i][1] * (side / 96);
-      unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
+      unsigned rows = i % MEDIA_ICON_BASE_COUNT == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
       bool mirror = menu_media_icon_mirrors_x(i);
       unsigned cols = mirror ? side / 2 : side - pad_x;
+      if (!(needed & (1u << (i / MEDIA_ICON_BASE_COUNT))))
+         continue;
+      if (!pixels && !(pixels = (uint32_t*)malloc(side * side * sizeof(*pixels))))
+         break;
       img.width = img.height = side;
       img.pixels = pixels;
       for (y = 0; y < pad_y * side; y++)
@@ -1454,8 +1718,14 @@ void menu_media_icons_init(menu_media_controls_t *media)
       for (; y < side; y++)
          memmove(pixels + y * side, pixels + (side - y - 1) * side,
                side * sizeof(*pixels));
-      gfx_surface_submit_image_now_borrowed(
-            gfx_surface_still(&media->icons[i], filter), &img);
+      if (threaded)
+      {
+         gfx_surface_take_image(gfx_surface_still(&media->icons[i], filter), &img);
+         pixels = img.pixels;
+      }
+      else
+         gfx_surface_submit_image_now_borrowed(
+               gfx_surface_still(&media->icons[i], filter), &img);
    }
    free(pixels);
 }
@@ -1463,11 +1733,13 @@ void menu_media_icons_init(menu_media_controls_t *media)
 void menu_media_icons_free(menu_media_controls_t *media)
 {
    unsigned i;
+   media->pending_icon_styles = 0;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       gfx_surface_free(media->icons[i]);
       media->icons[i] = NULL;
    }
+   retro_atomic_store_release_int(&media->uploading_icon_styles, 0);
 }
 
 static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *display,
@@ -1475,14 +1747,18 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
       enum menu_media_icon icon, bool enabled, bool active, const char *label)
 {
    const gfx_media_view_t *view = menu_media_view(media);
-   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, index);
    int size = MIN(button->w,button->h);
    int x = button->x + (button->w-size)/2;
    int y = button->y + (button->h-size)/2;
    uintptr_t texture;
    float tint[16];
    unsigned i;
-   if (icon == MEDIA_ICON_COUNT || !(texture = GFX_SURFACE_HANDLE(media->icons[icon])))
+   unsigned style = MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index));
+   unsigned mask = icon + style * MEDIA_ICON_BASE_COUNT;
+   if (icon == MEDIA_ICON_COUNT
+         || (retro_atomic_load_acquire_int(&media->uploading_icon_styles) & (1u << style))
+         || !(texture = GFX_SURFACE_HANDLE(media->icons[mask])))
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
@@ -1514,7 +1790,7 @@ enum msg_hash_enums menu_media_tip_label(const gfx_media_view_t *view,
       return view->spread_active ? MENU_ENUM_LABEL_VALUE_MEDIA_SINGLE_VIEW : MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW;
    if (view->pages && (i == 2 || i == 3))
       return i == 2 ? MENU_ENUM_LABEL_VALUE_MEDIA_PREV_PAGE : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_PAGE;
-   if (view->chapters && (i == 4 || i == 5))
+   if ((view->chapters || view->dvd) && (i == 4 || i == 5))
       return i == 4 ? MENU_ENUM_LABEL_VALUE_MEDIA_PREV_CHAPTER : MENU_ENUM_LABEL_VALUE_MEDIA_NEXT_CHAPTER;
    if (view->image && i < 2)
       return i ? MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_IN : MENU_ENUM_LABEL_VALUE_MEDIA_ZOOM_OUT;
@@ -1561,7 +1837,7 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
    }
    if ((unsigned)view->hover < GFX_MEDIA_COUNT(view->layout))
    {
-      const gfx_media_rect_t *button = &view->layout.buttons[view->hover];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, view->hover);
       *center = button->x + button->w/2;
       return msg_hash_to_str(menu_media_tip_label(view,view->hover));
    }
@@ -1627,6 +1903,55 @@ static void menu_media_draw_counter(menu_media_controls_t *media,
          0xffffffffU, TEXT_ALIGN_LEFT, cache->fitted_scale, false, 0.0f, false);
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+/* A small scanline mask works on both software and GPU menus without
+ * requiring a driver-specific icon texture. */
+void menu_media_draw_edit(const gfx_media_view_t *view, void *ctx,
+      unsigned dims, menu_grid_rect_t rect)
+{
+   static const unsigned char spans[][2] = {
+      {11,13}, {10,14}, {9,15}, {8,16}, {7,16}, {6,13}, {5,12}, {4,11},
+      {3,10}, {2,9}, {1,8}, {1,7}, {1,6}, {1,5}, {0,4}, {0,2}
+   };
+   const gfx_media_rect_t *r = &view->layout.edit;
+   int y, size = r->w * 3 / 4;
+   int x = r->x + (r->w - size) / 2;
+   int top = r->y + (r->h - size) / 2;
+   if (!size || !view->visible || view->settings_preview || view->statusbars_hidden
+         || view->image || menu_media_placement_active())
+      return;
+   for (y = 0; y < 16; y++)
+   {
+      int left = spans[y][0] * size / 16;
+      int right = spans[y][1] * size / 16;
+      int start = y * size / 16;
+      int end = (y + 1) * size / 16;
+      if (end > start && right > left)
+         rect(ctx, dims, x + left, top + start, right - left, end - start, 0xff00ffff);
+   }
+}
+
+struct menu_media_edit_gpu
+{
+   gfx_display_t *display;
+   void *userdata;
+};
+
+static void menu_media_edit_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   struct menu_media_edit_gpu *gpu = (struct menu_media_edit_gpu*)ctx;
+   gfx_media_rect_t r;
+   r.x = x;
+   r.y = y;
+   r.w = w;
+   r.h = h;
+   menu_media_quad(gpu->display, gpu->userdata, dims, &r,
+         ((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+         (color & 255) / 255.0f, (color >> 24) / 255.0f);
+}
+#endif
+
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font, menu_media_button_t draw_button,
@@ -1642,6 +1967,34 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    float scale;
    view = menu_media_view(media);
    menu_media_subtitle_draw(media, display, userdata, dims, font);
+   gfx_media_receive_slot(&media->pick_slots);
+   {
+      const menu_media_pick_view_t *p = &media->pick_views[gfx_media_read_slot(&media->pick_slots)];
+      if (p->rows && font && font->size > 0.0f)
+      {
+         gfx_media_rect_t row = p->panel;
+         row.h /= (int)p->rows + 1;
+         menu_media_button_fill(display, userdata, dims, p->panel, row.h / 5,
+               0.07f, 0.08f, 0.11f, 0.98f);
+         for (i = 0; i <= p->rows; i++, row.y += row.h)
+         {
+            if (i == p->focus + 1)
+               menu_media_button_fill(display, userdata, dims, row, row.h / 6,
+                     0.10f, 0.36f, 0.55f, 1.0f);
+            scale = menu_media_fit_text(font, p->label[i], row.h * 0.48f / font->size,
+                  row.w - row.h);
+            gfx_display_draw_text(font, p->label[i], row.x + (i ? row.h / 3 : row.w / 2),
+                  row.y + row.h * 0.5f + font->size * scale * 0.36f, dims,
+                  0xffffffffU, i ? TEXT_ALIGN_LEFT : TEXT_ALIGN_CENTER, scale, false, 0.0f, false);
+         }
+         return;
+      }
+   }
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   /* The editor draws the draft transport over the live frame. */
+   if (menu_media_placement_active())
+      return;
+#endif
    if (media->animate_buttons && view->visible && view->layout.unit)
    {
       int64_t dt = display->frame_time - media->button_time;
@@ -1659,7 +2012,17 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    else
       media->button_time = 0;
    if (!view->visible || !view->layout.unit) return;
-   menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f,
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (view->layout.edit.w)
+   {
+      struct menu_media_edit_gpu gpu;
+      gpu.display = display;
+      gpu.userdata = userdata;
+      menu_media_draw_edit(view, &gpu, dims, menu_media_edit_rect);
+   }
+#endif
+   if (!view->image || !view->layout.custom)
+      menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f,
          (view->layout.style & 0xf000) ? (menu_media_fill(view->layout.style, true) >> 24)/255.0f : 0.92f);
    bar = view->layout.timeline;
    bar.w = 0;
@@ -1675,12 +2038,19 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       timeline(driver, display, userdata, dims, view, bar.w);
    else if (!view->image && view->layout.timeline.w)
    {
-      gfx_media_rect_t thumb;
-      menu_media_quad(display, userdata, dims, &view->layout.timeline, 0.3f, 0.3f, 0.3f, 1.0f);
+      gfx_media_rect_t thumb, track = view->layout.timeline;
+      unsigned style = view->layout.timeline_style;
+      int radius = menu_media_track_rect(&track, style);
+      menu_media_button_fill(display, userdata, dims, track, radius, 0.3f, 0.3f, 0.3f, 1.0f);
+      track.w = bar.w;
       if (bar.w > 0)
-         menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
-      if (menu_media_timeline_thumb(view,bar.w,&thumb))
-         menu_media_quad(display,userdata,dims,&thumb,1.0f,1.0f,1.0f,1.0f);
+         menu_media_button_fill(display, userdata, dims, track, MIN(radius, bar.w / 2),
+               0.1f, 0.8f, 0.8f, 1.0f);
+      if (menu_media_timeline_thumb(view, bar.w, &thumb))
+      {
+         radius = menu_media_thumb_rect(&thumb, &view->layout.timeline, bar.w, style);
+         menu_media_button_fill(display, userdata, dims, thumb, radius, 1.0f, 1.0f, 1.0f, 1.0f);
+      }
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;
@@ -1733,9 +2103,9 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    {
       unsigned action = GFX_MEDIA_BINDING(view->layout, i);
       unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
-      char jump[8];
+      char jump[12];
       const char *caption_text = labels[action];
-      const gfx_media_rect_t *button = &view->layout.buttons[i];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, i);
       bool enabled = view->pages && (action == 2 || action == 3)
             ? (view->directions & (action == 2 ? 1u : 2u)) != 0
             : (view->spread && action+1+view->shaders==view->layout.button_count) || (view->image && action < 2) || (view->chapters && action < 6) || (view->audio_tracks
@@ -1745,7 +2115,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
             || action == 6 || (view->dvd && action == 3) || (action >= 4
             ? (view->directions & (action == 4 ? 1u : 2u)) != 0
             : !action || view->playback.seekable);
-      bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
+      bool focused = view->layout.image_selected ? view->layout.image_selected == i + 1
+            : (view->row_focus && view->focus == i) || view->hover == (int)i;
       bool active = false;
       float label_scale = scale;
       if (button->w <= 4)
@@ -1755,19 +2126,20 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          snprintf(jump, sizeof(jump), "%c%u", action == MEDIA_SLOT_BACK ? '-' : '+', seconds);
          caption_text = jump;
       }
-      if (draw_button)
+      if (draw_button && !(GFX_MEDIA_STYLE(view->layout, i) & 0xf000))
       {
          /* On pictures the first button is Shaders, never Play/Pause. */
          if (draw_button(driver, display, userdata, dims, button,
-                  !view->image && !action, view->playback.paused, focused, enabled))
+                  !view->image && !action, view->playback.paused, focused, enabled, i))
             continue;
       }
       else
       {
          enum menu_media_icon icon = menu_media_icon_for(view,i);
          gfx_media_rect_t fill = *button;
+         int radius;
          float light = focused ? 1.0f : 0.0f;
-         if (media->animate_buttons)
+         if (!view->layout.image_selected && media->animate_buttons && i < MEDIA_BUTTON_CAPACITY)
          {
             bool over = enabled && view->hover == (int)i;
             float h = media->highlight[i] + (over ? step : -step);
@@ -1787,37 +2159,31 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
-         if ((view->layout.style & 0xfff) && !active && !focused)
+         radius = view->image || MEDIA_SHAPE(GFX_MEDIA_STYLE(view->layout, i))
+               || (!active && !focused)
+               ? menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), &fill) : 0;
+         if (view->layout.image_selected && i < 8 && (view->layout.image_hidden_buttons & (1u << i)))
          {
-            uint32_t color = menu_media_fill(view->layout.style, false);
+            menu_media_button_fill(display, userdata, dims, fill, radius,
+                  focused ? 0.6f : 0.25f, 0.16f, 0.16f, 0.75f);
+            enabled = active = false;
+         }
+         else if (!view->image && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
+         {
+            uint32_t color = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
             float red = ((color >> 16) & 255)/255.0f;
             float green = ((color >> 8) & 255)/255.0f;
             float blue = (color & 255)/255.0f;
             float alpha = (color >> 24)/255.0f;
-            int radius = menu_media_radius(view->layout.style, &fill);
-            int y;
-            gfx_media_rect_t line = fill;
-            line.h = 1;
-            for (y = 0; y < radius; y++)
-            {
-               int dx = menu_media_inset(radius, y);
-               line.x = fill.x + dx;
-               line.w = fill.w - dx*2;
-               line.y = fill.y + y;
-               menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
-               line.y = fill.y + fill.h - y - 1;
-               menu_media_quad(display, userdata, dims, &line, red, green, blue, alpha);
-            }
-            fill.y += radius;
-            fill.h -= radius*2;
-            menu_media_quad(display, userdata, dims, &fill, red, green, blue, alpha);
+            menu_media_button_fill(display, userdata, dims, fill, radius,
+                  red, green, blue, alpha);
          }
          else if (active)
-            menu_media_quad(display, userdata, dims, &fill,
+            menu_media_button_fill(display, userdata, dims, fill, radius,
                   0.65f + light * 0.35f, 0.94f + light * 0.06f,
                   0.92f + light * 0.08f, 1.0f);
          else
-            menu_media_quad(display, userdata, dims, &fill,
+            menu_media_button_fill(display, userdata, dims, fill, radius,
                   0.16f - light * 0.11f, 0.16f + light * 0.29f,
                   0.16f + light * 0.29f, 1.0f);
          if (menu_media_draw_icon(media,display,userdata,dims,font,i,icon,enabled,active,caption_text))

@@ -753,13 +753,9 @@ typedef struct ra_asio
 #endif
    unsigned           channels;     /* how many of them: the layout's */
    uint32_t           layout;       /* the frontend's mask across them */
-   /* Deinterleave scratch, owned by the consumer (ASIO callback).
-    * One bulk retro_spsc_read per callback lands here and the format
-    * conversion below reads out of it, instead of taking the ring's
-    * cursors once per frame.  Sized for buffer_frames stereo float
-    * frames; allocated once buffer_frames is known in ra_asio_init and
-    * kept across park/reclaim, since the ASIO buffer size is fixed by
-    * the driver for the lifetime of the COM object. */
+   /* A period of interleaved float, for the callback where the ring is
+    * not mapped twice (retro_spsc_init_mirrored) and the period crosses
+    * its end. NULL where it is: the callback converts out of the ring. */
    float             *scratch;
    ASIOSampleType     sample_type;
    long               buffer_frames;
@@ -856,6 +852,12 @@ typedef struct ra_asio
    bool               nonblock;
    bool               com_initialized;
    bool               buffers_created;
+   /* The driver the settings asked for when this one was opened */
+   char               device[64];
+   /* ra_asio_lost()'s, on the main thread */
+   size_t             lost_consumed;
+   unsigned           lost_polls;
+   bool               stale; /* not to be reused: see ra_asio_free() */
 } ra_asio_t;
 
 /* The device stage behind the ring, in frames: what ASIOGetLatencies
@@ -876,6 +878,18 @@ static size_t asio_ring_frames(const ra_asio_t *ad, unsigned latency)
 {
    return asio_ring_frames_for(ad->sample_rate, latency,
          asio_device_frames(ad), (size_t)ad->buffer_frames);
+}
+
+/* A period of scratch, where the ring as it was made needs one */
+static bool asio_size_scratch(ra_asio_t *ad)
+{
+   free(ad->scratch);
+   ad->scratch = NULL;
+   if (ad->ring.mirror)
+      return true;
+   ad->scratch = (float*)malloc((size_t)ad->buffer_frames
+         * ad->channels * sizeof(float));
+   return ad->scratch != NULL;
 }
 
 /* Recreates the ring at the size the setting and the device stage call
@@ -903,16 +917,16 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
    {
       retro_spsc_clear(&ad->ring);
       ad->ring_size = want;
-      return true;
+      return asio_size_scratch(ad);
    }
    if (ad->ring_initialized)
       retro_spsc_free(&ad->ring);
    ad->ring_initialized = false;
-   if (!retro_spsc_init(&ad->ring, room))
+   if (!retro_spsc_init_mirrored(&ad->ring, room))
       return false;
    ad->ring_initialized = true;
    ad->ring_size        = want;
-   return true;
+   return asio_size_scratch(ad);
 }
 
 /* Room in the ring against its logical size: the physical room less
@@ -985,27 +999,24 @@ static void asio_deinterleave_to_buffers(ra_asio_t *ad,
    void    *bufs[8];
    unsigned c;
    size_t   frame_bytes = ad->channels * sizeof(float);
-   /* Acquire-load on the producer's head cursor.  Pairs with the
-    * release-store inside retro_spsc_write that asio_write
-    * issues on the main thread, so the bytes we're about to read
-    * out via retro_spsc_read are guaranteed visible. */
-   size_t avail = retro_spsc_read_avail(&ad->ring);
-   long have    = (long)(avail / frame_bytes);
+   const void *span, *rest;
+   size_t   first;
+   size_t   got = retro_spsc_read_begin_pair(&ad->ring, &span, &first, &rest,
+         (size_t)frames * frame_bytes);
+   long     have = (long)(got / frame_bytes);
+   float   *src  = (float*)span;
 
    for (c = 0; c < ad->channels; c++)
       bufs[c] = ad->buf_info[c].buffers[index];
 
-   if (have > frames)
-      have = frames;
-
-   /* Drain what we're going to use in one go.  The cursors are touched
-    * exactly once per callback rather than once per frame; everything
-    * below reads out of thread-local scratch.  retro_spsc_read is
-    * capped by the read_avail above so it returns the full request,
-    * but use its return value in case that contract changes. */
-   if (have > 0)
-      have = (long)(retro_spsc_read(&ad->ring, ad->scratch,
-            (size_t)have * frame_bytes) / frame_bytes);
+   /* Converted where it lies. The fades write to it, which only this
+    * side may until read_end below gives the bytes back. */
+   if (rest)
+   {
+      memcpy(ad->scratch, span, first);
+      memcpy((char*)ad->scratch + first, rest, got - first);
+      src = ad->scratch;
+   }
 
    /* Every type the specification defines, in asio_convert.h; the
     * five this used to handle left every other one - the Int32LSB24
@@ -1013,8 +1024,9 @@ static void asio_deinterleave_to_buffers(ra_asio_t *ad,
     * memset with nothing in the log. Audio that starts after a period
     * that ended in silence is faded in, and audio that runs out is
     * faded out, so an underrun's edges do not click. */
-   asio_convert_frames(ad->sample_type, ad->scratch, have, frames,
+   asio_convert_frames(ad->sample_type, src, have, frames,
          ad->channels, bufs, ad->last_underran);
+   retro_spsc_read_end(&ad->ring, (size_t)have * frame_bytes);
    ad->last_underran = (have < frames);
    if (have < frames)
       retro_atomic_fetch_add_size(&ad->underruns, 1);
@@ -1097,7 +1109,7 @@ static void asio_cb_buffer_switch(long index,
       asio_mic_publish(ad, index);
 #endif
 
-   if (     !ad || !ad->ring_initialized || !ad->scratch
+   if (     !ad || !ad->ring_initialized
          || retro_atomic_load_acquire_int(&ad->is_paused)
          || retro_atomic_load_acquire_int(&ad->shutdown))
    {
@@ -1153,6 +1165,9 @@ static void asio_cb_sample_rate_changed(ASIOSampleRate rate)
     * time - rather than being written to the log and otherwise
     * ignored, which left the whole pipeline running at a rate the
     * hardware had stopped using. */
+   /* Some drivers report the rate they already run at, as they start. */
+   if (g_asio && (unsigned)(rate + 0.5) == g_asio->sample_rate)
+      return;
    RARCH_WARN("[ASIO] The device changed its sample rate to %.0f Hz; audio will reinitialise.\n",
          (double)rate);
    if (g_asio)
@@ -1442,10 +1457,10 @@ static void asio_dispose_buffers(ra_asio_t *ad)
 }
 
 /* Everything that depends on the driver's buffer size, from asking for
- * it to a primed ring: the period, the scratch it needs, the output
- * channel's sample type, the buffers themselves, the OutputReady probe,
- * the latencies, and the ring sized from them. Run at first init, and
- * again on reclaim after the driver asked for a reset, when its
+ * it to a primed ring: the period, the output channel's sample type,
+ * the buffers themselves, the OutputReady probe, the latencies, and the
+ * ring sized from them. Run at first init, and again on reclaim after
+ * the driver asked for a reset, when its
  * preferred size may have changed. g_asio is set by the caller before
  * this, as the driver may call back during ASIOCreateBuffers. */
 /* The device period to ask for. The driver's preferred size is the
@@ -1543,17 +1558,6 @@ static bool asio_create_buffers(ra_asio_t *ad, unsigned latency)
          left = 0;
       }
       ad->out_left = left;
-   }
-
-   /* Scratch for one period of interleaved float; sized to the period,
-    * so made again when the period is. */
-   free(ad->scratch);
-   ad->scratch = (float *)malloc((size_t)ad->buffer_frames
-         * ad->channels * sizeof(float));
-   if (!ad->scratch)
-   {
-      RARCH_ERR("[ASIO] Failed to allocate deinterleave scratch.\n");
-      return false;
    }
 
    ch_info.channel  = ad->out_left;
@@ -1720,6 +1724,14 @@ static void *ra_asio_init(const char *device, unsigned rate,
     * This avoids destroying and recreating the ASIO COM object,
     * which crashes ASIO4ALL whose audio thread doesn't terminate
     * synchronously with ASIOStop. */
+   if (     g_asio_persistent
+         && !string_is_equal_noncase(g_asio_persistent->device,
+               device ? device : ""))
+   {
+      RARCH_LOG("[ASIO] Another ASIO driver is asked for; releasing the parked one.\n");
+      asio_destroy(g_asio_persistent);
+      g_asio_persistent = NULL;
+   }
    if (g_asio_persistent)
    {
       ra_asio_t *ad     = g_asio_persistent;
@@ -1741,7 +1753,8 @@ static void *ra_asio_init(const char *device, unsigned rate,
 
       retro_atomic_int_init(&ad->shutdown, 0);
       retro_atomic_int_init(&ad->is_paused, 0);
-      ad->nonblock  = false;
+      ad->nonblock   = false;
+      ad->lost_polls = 0;
 
       /* The clock measurement starts again with this session. Its
        * window is anchored against a sample position and a rate, and
@@ -1810,8 +1823,8 @@ static void *ra_asio_init(const char *device, unsigned rate,
          if (!asio_create_buffers(ad, latency))
          {
             g_asio = NULL;
-            g_asio_persistent = ad; /* Park it again */
-            return NULL;
+            asio_destroy(ad);
+            goto open;
          }
          g_asio = NULL;
       }
@@ -1831,8 +1844,8 @@ static void *ra_asio_init(const char *device, unsigned rate,
       if (!asio_size_ring(ad, latency))
       {
          RARCH_ERR("[ASIO] Failed to resize ring buffer.\n");
-         g_asio_persistent = ad; /* Park it again */
-         return NULL;
+         asio_destroy(ad);
+         goto open;
       }
       asio_log_stages(ad, latency);
       asio_prime_ring(ad);
@@ -1843,17 +1856,23 @@ static void *ra_asio_init(const char *device, unsigned rate,
       {
          RARCH_ERR("[ASIO] Failed to restart.\n");
          g_asio = NULL;
-         g_asio_persistent = ad; /* Park it again */
-         return NULL;
+         asio_destroy(ad);
+         goto open;
       }
 
       RARCH_LOG("[ASIO] Restarted successfully.\n");
       return ad;
    }
 
+   /* Also where a parked instance would not start again. Parked once
+    * more it would refuse every later try the same way: a driver does not
+    * find its device again by itself once that has been unplugged. */
+open:
    ad = (ra_asio_t *)calloc(1, sizeof(ra_asio_t));
    if (!ad)
       return NULL;
+   if (device)
+      strlcpy(ad->device, device, sizeof(ad->device));
    /* Taken here, on the main thread, for the driver's callbacks. */
    ad->reinit_request = &audio_state_get_ptr()->reinit_request;
    retro_atomic_size_init(&ad->underruns, 0);
@@ -2247,9 +2266,12 @@ static void ra_asio_free(void *data)
     * under ASIO - for the rest of the session while another driver
     * tries to use it; the instance is released instead. A core swap or
     * an audio setting change leaves the setting at asio, and parks. */
-   if (!string_is_equal(config_get_ptr()->arrays.audio_driver, "asio"))
+   if (     ad->stale
+         || !string_is_equal(config_get_ptr()->arrays.audio_driver, "asio"))
    {
-      RARCH_LOG("[ASIO] Driver released: the audio driver setting is no longer asio.\n");
+      RARCH_LOG("[ASIO] Driver released: %s.\n", ad->stale
+            ? "it has stopped calling back"
+            : "the audio driver setting is no longer asio");
       asio_destroy(ad);
       return;
    }
@@ -2270,6 +2292,30 @@ static void ra_asio_free(void *data)
    g_asio_persistent = ad;
 
    RARCH_LOG("[ASIO] Driver parked for reuse.\n");
+}
+
+/* A driver whose device is gone may ask for a reset, or may just stop
+ * calling back. The frontend asks this a few times a second on the main
+ * thread; it takes eight times in a row with nothing consumed, counted
+ * rather than timed, since a driver that calls back through the main
+ * thread's messages goes quiet whenever that thread is busy. The
+ * instance goes with its device: with no callback left to be inside of
+ * it, releasing it is safe, and it would not play again. */
+static bool ra_asio_lost(void *data)
+{
+   ra_asio_t *ad   = (ra_asio_t *)data;
+   size_t consumed = retro_atomic_load_acquire_size(&ad->consumed);
+   if (     consumed != ad->lost_consumed
+         || retro_atomic_load_acquire_int(&ad->is_paused))
+   {
+      ad->lost_consumed = consumed;
+      ad->lost_polls    = 0;
+      return false;
+   }
+   if (++ad->lost_polls < 8)
+      return false;
+   ad->stale = true;
+   return true;
 }
 
 static bool ra_asio_use_float(void *data) { return true; }
@@ -2485,7 +2531,10 @@ audio_driver_t audio_asio = {
    ra_asio_write_end,
    NULL, /* presentation_position */
    ra_asio_set_pass_bytes,
-   true  /* lend_complete */
+   true,  /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   ra_asio_lost
 };
 
 /* Called from the menu to open the ASIO driver's control panel.

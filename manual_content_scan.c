@@ -2471,33 +2471,32 @@ void manual_content_scan_sort_disc_first(struct scan_paths *list)
             manual_scan_compare_disc_priority);
 }
 
-/* Converts specified content path string to 'real'
- * file path for use in playlists - i.e. handles
- * identification of content *inside* archive files.
- * Returns false if specified content is invalid. */
+/* Pass NULL for @s to validate the scan-owned path in place. */
 bool manual_content_scan_get_playlist_content_path(
       manual_content_scan_task_config_t *task_config,
       const char *content_path, int content_type,
       char *s, size_t len)
 {
-   /* Sanity check */
-   if (!task_config || (!content_path || !*content_path))
+   int flags;
+   if (!task_config || !content_path || !*content_path)
       return false;
-   /* Allow paths inside archives, but do not add directories in or outside of archives. */
-   if (!path_is_valid(content_path))
+
+   flags = path_stat(content_path);
+   if (flags & RETRO_VFS_STAT_IS_DIRECTORY)
+      return false;
+
+   /* Archive members need not exist as standalone files. */
+   if (!(flags & RETRO_VFS_STAT_IS_VALID))
    {
-      if(!(string_index_last_occurance(content_path,'#') > 0) ||
-          (string_index_last_occurance(content_path,'/') + 1 == (int)strlen(content_path)))
+      const char *member = strrchr(content_path, '#');
+      if (!member || member == content_path
+            || member[strlen(member) - 1] == '/')
          return false;
    }
-      
-   if (path_is_directory(content_path))
-      return false;
-   /* In all cases, base content path must be
-    * copied to @s */
-   strlcpy(s, content_path, len);
+
+   if (s)
+      strlcpy(s, content_path, len);
    return true;
-   /* no need to do all the other magic here any more */
 }
 
 /* Extracts content 'label' (name) from content path

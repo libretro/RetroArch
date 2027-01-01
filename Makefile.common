@@ -883,6 +883,14 @@ ifeq ($(HAVE_PIPEWIRE), 1)
    OBJ += audio/drivers/pipewire.o \
           audio/common/pipewire.o
 
+   ifneq ($(HAVE_HAKCHI), 1)
+      ifneq ($(HAVE_SEGAM), 1)
+         ifneq ($(DINGUX), 1)
+            OBJ += midi/drivers/pipewire_midi.o
+         endif
+      endif
+   endif
+
    ifeq ($(HAVE_PIPEWIRE_STABLE), 1)
       OBJ += camera/drivers/pipewire.o
    endif
@@ -1625,7 +1633,7 @@ ifeq ($(HAVE_QT), 1)
    HAVE_COMPANION_CORE = 1
 endif
 ifeq ($(HAVE_COMPANION_CORE), 1)
-   OBJ += ui/companion/companion_core.o ui/companion/companion_thumbs.o ui/companion/companion_dock.o ui/companion/companion_controls.o ui/companion/companion_cheats.o
+   OBJ += ui/companion/companion_core.o ui/companion/companion_thumbs.o ui/companion/companion_dock.o ui/companion/companion_controls.o ui/companion/companion_displays.o ui/companion/companion_cheats.o
 endif
 
 # Video
@@ -2203,9 +2211,9 @@ endif
 
 # Temporal Upscaler: DLSS Super Resolution through NGX, FSR through the
 # FidelityFX API and XeSS, each loaded at run time, for the Vulkan and
-# Direct3D 12 drivers
-ifneq ($(findstring 1,$(HAVE_VULKAN) $(HAVE_D3D12)),)
-   ifneq ($(findstring Win32,$(OS))$(findstring Linux,$(OS)),)
+# Direct3D 12 drivers, and the system's MetalFX for the Metal driver
+ifneq ($(findstring 1,$(HAVE_VULKAN) $(HAVE_D3D12) $(HAVE_METAL)),)
+   ifneq ($(findstring Win32,$(OS))$(findstring Linux,$(OS))$(filter 1,$(HAVE_METAL)),)
       DEFINES += -DHAVE_TEMPORAL_UPSCALER
       OBJ += gfx/video_upscaler.o \
              gfx/common/ffx_common.o \
@@ -2242,9 +2250,12 @@ endif
 ifeq ($(HAVE_HLSL),1)
    DEFINES += -DHAVE_HLSL
    OBJ += gfx/drivers/d3d9hlsl.o
-   # Its precompiled programs, where no later Direct3D brings the catalog
+   # Its precompiled programs and the compiler, where no later Direct3D
+   # brings them
    ifeq ($(findstring 1, $(HAVE_D3D10) $(HAVE_D3D11) $(HAVE_D3D12)),)
-      OBJ += gfx/common/d3d_builtin.o
+      OBJ += gfx/common/d3d_builtin.o \
+             gfx/common/d3dcompiler_common.o \
+             gfx/common/d3d_pass_code.o
    endif
 endif
 
@@ -3269,7 +3280,7 @@ ifeq ($(HAVE_COCOA), 1)
    # HAVE_COCOA_COMMON is only known here, after the companion-core
    # block above ran; add the shared core if Qt/Win32 did not already.
    ifneq ($(HAVE_COMPANION_CORE), 1)
-      OBJ += ui/companion/companion_core.o ui/companion/companion_thumbs.o ui/companion/companion_dock.o ui/companion/companion_controls.o ui/companion/companion_cheats.o
+      OBJ += ui/companion/companion_core.o ui/companion/companion_thumbs.o ui/companion/companion_dock.o ui/companion/companion_controls.o ui/companion/companion_displays.o ui/companion/companion_cheats.o
       HAVE_COMPANION_CORE = 1
    endif
    # RetroArchPlaylistManager uses Obj-C lightweight generics and
@@ -3607,7 +3618,11 @@ ifeq ($(HAVE_RECORD_VULKAN), 1)
       $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_ir.o $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_emit.o): DEFINES += -DRSLC_EXTENDED -DRSLC_NO_DXBC
 endif
 
-# Optional emergency alphabet for builds without usable font assets.
+# Include the file-free alphabet in multilingual menu builds.
+# Size-constrained builds may still set HAVE_STROKE_FALLBACK=0.
+ifeq ($(HAVE_MENU), 1)
+   HAVE_STROKE_FALLBACK ?= $(HAVE_LANGEXTRA)
+endif
 ifeq ($(HAVE_STROKE_FALLBACK), 1)
    DEFINES += -DHAVE_STROKE_FALLBACK
 endif

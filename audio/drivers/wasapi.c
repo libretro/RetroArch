@@ -80,6 +80,18 @@
 #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
 #endif
 
+/* Passes @hr on, and sets @lost where it says the endpoint is gone and
+ * only a new client will do. The audio service restarting is one of
+ * these and sends no device notification. */
+static HRESULT wasapi_check(retro_atomic_int_t *lost, HRESULT hr)
+{
+   if (     hr == AUDCLNT_ERR(0x004)    /* AUDCLNT_E_DEVICE_INVALIDATED */
+         || hr == AUDCLNT_ERR(0x010)    /* AUDCLNT_E_SERVICE_NOT_RUNNING */
+         || hr == AUDCLNT_ERR(0x026))   /* AUDCLNT_E_RESOURCES_INVALIDATED */
+      retro_atomic_store_release_int(lost, 1);
+   return hr;
+}
+
 enum wasapi_flags
 {
    WASAPI_FLG_EXCLUSIVE = (1 << 0),
@@ -98,6 +110,7 @@ typedef struct
 {
    HANDLE write_event;
    mmdevice_watch_t watch;
+   retro_atomic_int_t lost; /* the endpoint is gone; only a new client plays */
    IMMDevice          *device;
    IAudioClient       *client;
    IAudioRenderClient *renderer;
@@ -1182,6 +1195,10 @@ typedef struct
    size_t frame_size;
    size_t engine_buffer_size;
    size_t ready_bytes; /* Shared packet announced by wait_readable, still device-owned. */
+   /* Set by a start: what is queued predates it. The queue is the
+    * reader's, so the reader drops it. */
+   retro_atomic_int_t discard_pending;
+   retro_atomic_int_t lost; /* the endpoint is gone; only a new client captures */
    bool exclusive;
    bool running;
    /* open_mic brought COM up on its thread; close_mic releases it
@@ -1216,8 +1233,26 @@ static size_t wasapi_microphone_fifo_room(const wasapi_microphone_handle_t *mic)
    return mic->fifo.size - mic->fifo.used;
 }
 
+static HRESULT wasapi_microphone_check(wasapi_microphone_handle_t *mic, HRESULT hr)
+{
+   return wasapi_check(&mic->lost, hr);
+}
+
+static void wasapi_microphone_retire(wasapi_microphone_handle_t *mic)
+{
+   if (     retro_atomic_load_acquire_int(&mic->discard_pending)
+         && retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      mic->fifo.first  = 0;
+      mic->fifo.used   = 0;
+      mic->ready_bytes = 0;
+   }
+}
+
 static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
 {
+   /* So that it is noticed when it comes back. */
+   mmdevice_set_active_device(NULL, 1 /* eCapture */);
    RELEASE(mic->capture);
    RELEASE(mic->client);
    RELEASE(mic->device);
@@ -1304,7 +1339,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       DWORD buffer_status_flags = 0;
       HRESULT hr = _IAudioCaptureClient_GetBuffer(mic->capture,
             &mic_input, &frames_read, &buffer_status_flags, NULL, NULL);
-      if (FAILED(hr))
+      if (FAILED(wasapi_microphone_check(mic, hr)))
       {
          RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s buffer: %s.\n",
             mic->device_name, mmdevice_hresult_name(hr));
@@ -1346,7 +1381,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
        * In that case, we leave the packet for next time. */
 
       hr = _IAudioCaptureClient_ReleaseBuffer(mic->capture, frames_read);
-      if (FAILED(hr))
+      if (FAILED(wasapi_microphone_check(mic, hr)))
       {
          mic->fifo.used = previous_used;
          RARCH_ERR("[WASAPI mic] Failed to release capture device \"%s\"'s buffer after consuming %u frames: %s.\n",
@@ -1366,7 +1401,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       {
          hr = _IAudioCaptureClient_GetNextPacketSize(mic->capture, &next_packet_size);
          /* Get the number of frames that the mic has for us. */
-         if (FAILED(hr))
+         if (FAILED(wasapi_microphone_check(mic, hr)))
          {
             RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s next packet size: %s.\n",
                       mic->device_name, mmdevice_hresult_name(hr));
@@ -1400,7 +1435,13 @@ static bool wasapi_microphone_wait_for_capture_event(wasapi_microphone_handle_t 
          /* Okay, there's data available. */
          return true;
       case WAIT_TIMEOUT:
-         /* Time out; there's nothing here for us. */
+         /* Time out; there's nothing here for us. An endpoint that is
+          * gone signals nothing either, so ask whether it is. */
+         {
+            UINT32 frames = 0;
+            wasapi_microphone_check(mic,
+                  _IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames));
+         }
          RARCH_ERR("[WASAPI mic] Failed to wait for capture device \"%s\" event: Timeout after %ums.\n",
                mic->device_name, timeout);
          break;
@@ -1431,11 +1472,12 @@ static int wasapi_microphone_read_buffered(
    wasapi_microphone_handle_t *mic, void *s, size_t len,
    DWORD timeout)
 {
-   size_t queued = mic->fifo.used;
-   size_t prefix = MIN(queued, len);
+   size_t prefix;
    int fetched;
    if (!len)
       return 0;
+   wasapi_microphone_retire(mic);
+   prefix = MIN(mic->fifo.used, len);
    if (prefix)
    {
       capture_ring_read(&mic->fifo, s, prefix);
@@ -1462,9 +1504,16 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->fifo.buffer)
       return 0;
 
+   wasapi_microphone_retire(mic);
    avail = (int)mic->fifo.used;
    if (mic->ready_bytes)
       return (size_t)avail + mic->ready_bytes;
+   if (!len)
+   {
+      /* What the endpoint has already, with no wait for its event. */
+      wasapi_microphone_fetch(mic, NULL, 0);
+      return mic->fifo.used;
+   }
    if ((size_t)avail >= len)
       return (size_t)avail;
 
@@ -1476,7 +1525,8 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic->exclusive)
    {
       UINT32 frames = 0;
-      if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames)))
+      if (SUCCEEDED(wasapi_microphone_check(mic,
+            _IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames))))
       {
          if (!frames)
             return (size_t)avail;
@@ -1499,6 +1549,7 @@ static const void *wasapi_microphone_borrow(void *context, size_t len)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)context;
    capture_ring_t *q = &mic->fifo;
+   wasapi_microphone_retire(mic);
    if (len > q->used || len > q->size - q->first
          || ((uintptr_t)(q->buffer + q->first) & (mic->frame_size - 1)))
       return NULL;
@@ -1590,6 +1641,8 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
    if (!mic)
       return NULL;
 
+   retro_atomic_int_init(&mic->discard_pending, 0);
+   retro_atomic_int_init(&mic->lost, 0);
    mic->exclusive         = exclusive_mode;
    mic->com_init          = mmdevice_com_init();
    mic->device            = (IMMDevice*)mmdevice_init_device(device, 1 /* eCapture */);
@@ -1712,6 +1765,12 @@ static bool wasapi_microphone_start_mic(void *driver_context, void *mic_context)
    HRESULT hr;
    if (!mic)
       return false;
+   if (!mic->running)
+   {
+      /* Packets the endpoint still holds from before the stop. */
+      _IAudioClient_Reset(mic->client);
+      retro_atomic_store_release_int(&mic->discard_pending, 1);
+   }
    hr = _IAudioClient_Start(mic->client);
 
    /* Starting an already-active microphone is not an error */
@@ -1741,14 +1800,13 @@ static bool wasapi_microphone_stop_mic(void *driver_context, void *mic_context)
    }
    RARCH_LOG("[WASAPI mic] Stopped capture device \"%s\".\n", mic->device_name);
    mic->running = false;
-   mic->ready_bytes = 0;
    return true;
 }
 
 static bool wasapi_microphone_mic_alive(const void *driver_context, const void *mic_context)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t *)mic_context;
-   return mic && mic->running;
+   return mic && mic->running && !retro_atomic_load_acquire_int(&mic->lost);
 }
 
 static struct audio_device_list *wasapi_microphone_device_list_new(const void *driver_context)
@@ -2011,7 +2069,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       switch (sh_buffer_length)
       {
          case WASAPI_SH_BUFFER_AUDIO_LATENCY:
-         case WASAPI_SH_BUFFER_CLIENT_BUFFER:
             /* Under IAudioClient3 the engine sizes its own buffer to the
              * small period, so frame_count is a few ms and no longer
              * reflects audio_latency. Keep the FIFO at the latency the
@@ -2074,6 +2131,9 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                else
                   sh_buffer_length = floor_frames;
             }
+            break;
+         case WASAPI_SH_BUFFER_CLIENT_BUFFER:
+            sh_buffer_length = frame_count;
             break;
          case WASAPI_SH_BUFFER_DEVICE_PERIOD:
             hr = _IAudioClient_GetDevicePeriod(w->client, &dev_period, NULL);
@@ -2294,8 +2354,8 @@ static HRESULT wasapi_release_audio(wasapi_t *w, BYTE *dest, UINT32 frames, size
       if (bytes && bytes < packet)
          memset(dest + bytes, 0, packet - bytes);
    }
-   hr = _IAudioRenderClient_ReleaseBuffer(w->renderer, frames,
-         bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
+   hr = wasapi_check(&w->lost, _IAudioRenderClient_ReleaseBuffer(w->renderer,
+            frames, bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT));
    if (SUCCEEDED(hr) && bytes)
    {
       retro_spsc_read_end(&w->ring, bytes);
@@ -2552,8 +2612,12 @@ static void wasapi_pump_thread(void *data)
       if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
       {
          /* A timeout is the device not asking, not this thread being
-          * late; the next wake starts its own reckoning. */
-         due_usec = 0;
+          * late; the next wake starts its own reckoning. A device that
+          * is gone does not ask either, and says so only when asked. */
+         UINT32 padding = 0;
+         due_usec       = 0;
+         wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, &padding));
          continue;
       }
       if (!retro_atomic_load_acquire_int(&w->pump_run))
@@ -2592,7 +2656,8 @@ static void wasapi_pump_thread(void *data)
          BYTE *dest         = NULL;
          UINT32 frame_count = (UINT32)(w->engine_buffer_size / w->frame_size);
          size_t audio_bytes;
-         if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
+         if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frame_count, &dest))))
          {
 #ifdef WASAPI_PRESENTATION
             if (w->presentation) wasapi_presentation_fail(w);
@@ -2683,7 +2748,8 @@ static void wasapi_pump_stop(wasapi_t *w)
 
 static bool wasapi_shared_padding(wasapi_t *w, UINT32 *padding)
 {
-   return SUCCEEDED(_IAudioClient_GetCurrentPadding(w->client, padding)) &&
+   return SUCCEEDED(wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, padding))) &&
          *padding <= w->engine_buffer_size / w->frame_size;
 }
 
@@ -2732,7 +2798,8 @@ static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
    {
       BYTE *dest         = NULL;
       UINT32 frame_count = (UINT32)(n / w->frame_size);
-      if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frame_count, &dest))))
          return false;
       if (FAILED(wasapi_release_audio(w, dest, frame_count, audio_bytes)))
       {
@@ -2779,13 +2846,15 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    direct = packet - prefix;
    if (frames)
    {
-      if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frames, &dest)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frames, &dest))))
          return -1;
       if (prefix)
          retro_spsc_peek(&w->ring, dest, prefix);
       if (direct)
          memcpy(dest + prefix, src, direct);
-      if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frames, 0)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_ReleaseBuffer(
+                     w->renderer, frames, 0))))
          return -1;
       retro_spsc_read_end(&w->ring, prefix);
    }
@@ -2800,10 +2869,18 @@ static HRESULT wasapi_drain_exclusive(wasapi_t *w, DWORD timeout)
    BYTE *dest = NULL;
    UINT32 frames = (UINT32)(w->engine_buffer_size / w->frame_size);
    HRESULT hr;
-   if (retro_spsc_read_avail(&w->ring) < w->engine_buffer_size ||
-         WaitForSingleObject(w->write_event, timeout) != WAIT_OBJECT_0)
+   if (retro_spsc_read_avail(&w->ring) < w->engine_buffer_size)
       return S_FALSE;
-   hr = _IAudioRenderClient_GetBuffer(w->renderer, frames, &dest);
+   if (WaitForSingleObject(w->write_event, timeout) != WAIT_OBJECT_0)
+   {
+      UINT32 padding = 0;
+      if (timeout)
+         wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, &padding));
+      return S_FALSE;
+   }
+   hr = wasapi_check(&w->lost,
+         _IAudioRenderClient_GetBuffer(w->renderer, frames, &dest));
    if (FAILED(hr))
       return hr;
    return wasapi_release_audio(w, dest, frames, w->engine_buffer_size);
@@ -3204,7 +3281,7 @@ static bool wasapi_start(void *wh, bool u)
       return false;
    }
 #endif
-   hr = _IAudioClient_Start(w->client);
+   hr = wasapi_check(&w->lost, _IAudioClient_Start(w->client));
    if (hr != AUDCLNT_E_NOT_STOPPED)
    {
       if (FAILED(hr))
@@ -3299,6 +3376,11 @@ static void wasapi_free(void *wh)
     * wait found it signalled, and leaked otherwise. */
    if (write_event)
       CloseHandle(write_event);
+}
+
+static bool wasapi_lost(void *wh)
+{
+   return retro_atomic_load_acquire_int(&((wasapi_t*)wh)->lost) != 0;
 }
 
 static bool wasapi_use_float(void *wh)
@@ -3717,5 +3799,6 @@ audio_driver_t audio_wasapi = {
    wasapi_set_pass_bytes,
    true, /* lend_complete */
    false, /* lend_tail_readable */
-   wasapi_queue_write_avail
+   wasapi_queue_write_avail,
+   wasapi_lost
 };

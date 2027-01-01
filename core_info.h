@@ -122,6 +122,8 @@ typedef struct
    /* "<manufacturer> <systemname>", or the system name alone;
     * NULL when the info file names no system */
    char *system_name;
+   char *databases;
+   char *categories;
    bool is_experimental;
    uint16_t supported_extensions_len; /* Zero if unknown */
 } core_updater_info_t;

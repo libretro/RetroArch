@@ -261,6 +261,72 @@ static void wav_mode_switch(unsigned tag, unsigned bits, bool initial_s16)
    free(f.data);
 }
 
+static unsigned wav_releases;
+static void wav_release(void *owner)
+{
+   assert(owner);
+   wav_releases++;
+}
+
+/* A lent WAV: the other format is built out of the lender's own bytes,
+ * and they go back once - with the sound, or before the load returns
+ * when it needs nothing more of them. */
+static void wav_owned(bool initial_s16)
+{
+   struct fixture f = fixture(1, 24, 2);
+   static int16_t got_i[128], ref_i[128];
+   static float got_f[128], ref_f[128];
+   audio_mixer_sound_t *sound;
+   unsigned pass;
+   size_t i;
+   audio_mixer_init(48000);
+   wav_releases = 0;
+   sound = audio_mixer_load_wav_owned(f.data, f.size, "nearest",
+         RESAMPLER_QUALITY_NORMAL, initial_s16, f.data, wav_release);
+   assert(sound && !wav_releases);
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool s16 = pass ? !initial_s16 : initial_s16;
+      if (pass) /* only bytes read in place show this */
+         for (i = f.offset; i < f.size; i++)
+            f.data[i] ^= 0x15;
+      pcm32_mix(&f, s16, ref_i, ref_f);
+      mix_loaded(sound, &f, s16, got_i, got_f);
+      assert(!memcmp(got_i, ref_i, sizeof(got_i)));
+      assert(!memcmp(got_f, ref_f, sizeof(got_f)));
+   }
+   assert(!wav_releases);
+   audio_mixer_destroy(sound);
+   assert(wav_releases == 1);
+
+   /* not a WAV */
+   sound = audio_mixer_load_wav_owned(f.data, 8, "nearest",
+         RESAMPLER_QUALITY_NORMAL, initial_s16, f.data, wav_release);
+   assert(!sound && wav_releases == 2);
+   free(f.data);
+
+   /* the mix's own format, copied once; a big-endian host converts */
+   f     = initial_s16 ? fixture(1, 16, 2) : fixture(3, 32, 2);
+   sound = audio_mixer_load_wav_owned(f.data, f.size, "nearest",
+         RESAMPLER_QUALITY_NORMAL, initial_s16, f.data, wav_release);
+   assert(sound);
+#ifndef MSB_FIRST
+   assert(wav_releases == 3);
+#endif
+   audio_mixer_destroy(sound);
+   assert(wav_releases == 3);
+   free(f.data);
+
+   /* no mixer rate: parsed, and refused by the build */
+   f = fixture(1, 24, 2);
+   audio_mixer_init(0);
+   sound = audio_mixer_load_wav_owned(f.data, f.size, "nearest",
+         RESAMPLER_QUALITY_NORMAL, initial_s16, f.data, wav_release);
+   assert(!sound && wav_releases == 4);
+   free(f.data);
+   audio_mixer_done();
+}
+
 /* Compare preloaded compressed sounds with the same samples supplied
  * as PCM16. Distinct predictors in block two exercise scratch reuse. */
 static void compressed_mix_case(unsigned tag, unsigned ch)
@@ -873,6 +939,7 @@ int main(void)
       transfer_case(17,4,1,s16!=0); transfer_case(2,4,1,s16!=0);
       wav_mode_switch(1, 16, s16 != 0);
       wav_mode_switch(3, 32, s16 != 0);
+      wav_owned(s16 != 0);
       mixer_case(s16!=0, 16); mixer_case(s16!=0, 32);
    }
    {

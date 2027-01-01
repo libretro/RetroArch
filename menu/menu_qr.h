@@ -70,7 +70,6 @@ unsigned menu_qr_drag_hit(int x, int y, unsigned width, unsigned height);
 void *menu_qr_drag_export(unsigned ticket, bool text,
       void *(*consume)(const menu_qr_export_t *view));
 
-#ifdef MENU_QR_SELECTION
 /* X11 and Wayland retain an immutable selection until the last send
  * completes. Only one outgoing QR drag may own this storage at a time. */
 typedef struct menu_qr_transfer
@@ -79,6 +78,12 @@ typedef struct menu_qr_transfer
    unsigned length;
 } menu_qr_transfer_t;
 
+/* Desktop drag sources share the same immutable byte view. */
+unsigned menu_core_drag_ticket(void);
+const menu_qr_transfer_t *menu_core_drag_acquire(unsigned ticket, bool *text);
+void menu_core_drag_release(const menu_qr_transfer_t *view);
+
+#ifdef MENU_QR_SELECTION
 const menu_qr_transfer_t *menu_qr_drag_acquire(unsigned ticket, bool text);
 void menu_qr_drag_release(const menu_qr_transfer_t *transfer);
 #endif

@@ -517,6 +517,11 @@ void command_event_set_savestate_auto_index(
 size_t command_event_savestate_slot_mtimes(const char *name_savestate,
       int64_t *mtimes, uint8_t *png_bits, int count);
 
+/* The slot the listing of @state_path ends at, touching no setting: from
+ * any thread. */
+unsigned command_event_last_state_slot(const char *state_path,
+      bool show_hidden_files, unsigned savestate_max_keep, int state_slot);
+
 /* Scan without changing the selected slot, e.g. for a playlist preview. */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);
@@ -1537,6 +1542,7 @@ bool command_event_disk_control_append_image(const char *path);
 bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
+bool command_event_save_state(unsigned cmd, settings_t *settings);
 void command_event_refresh_savestate_thumbnail(void);
 
 RETRO_END_DECLS

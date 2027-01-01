@@ -34,6 +34,8 @@
 #endif
 
 #include "../font_driver.h"
+#include "../common/cpu_frame_xrgb.h"
+#include "../common/cpu_menu_memory.h"
 
 #include "../../driver.h"
 #include "../../configuration.h"
@@ -47,36 +49,24 @@
 #define NETWORK_VIDEO_CONNECT_ATTEMPTS 5
 #define str(s) #s
 
-enum
-{
-   NETWORK_VIDEO_PIXELFORMAT_RGBA8888 = 0,
-   NETWORK_VIDEO_PIXELFORMAT_BGRA8888,
-   NETWORK_VIDEO_PIXELFORMAT_RGB565
-} network_video_pixelformat;
-
 typedef struct network
 {
+   /* The menu's frame, a copy where it is not in menu_mem */
+   const void *menu_source;
+   void *menu_frame;
+   size_t menu_frame_cap;
+   cpu_frame_xrgb_t xrgb;
+   gfx_cpu_menu_memory_t menu_mem;
    int fd;
-   unsigned frame_width;
-   unsigned frame_height;
-   unsigned screen_width;
-   unsigned screen_height;
+   enum scaler_pix_fmt video_fmt;
+   enum scaler_pix_fmt menu_fmt;
+   unsigned menu_dims;
+   unsigned menu_pitch;
+   /* The size every frame is sent at: the core's last */
+   unsigned screen_dims;
    uint16_t port;
    char address[256];
 } network_video_t;
-
-static unsigned char *network_menu_frame = NULL;
-static size_t network_menu_frame_cap     = 0;
-static unsigned network_menu_width       = 0;
-static unsigned network_menu_height      = 0;
-static unsigned network_menu_pitch       = 0;
-static unsigned network_video_width      = 0;
-static unsigned network_video_height     = 0;
-static unsigned network_video_pitch      = 0;
-static unsigned network_video_bits       = 0;
-static unsigned network_menu_bits        = 0;
-static bool network_rgb32                = false;
-static unsigned *network_video_temp_buf  = NULL;
 
 static void gfx_ctx_network_input_driver(
       const char *joypad_driver)
@@ -97,16 +87,13 @@ static void *network_gfx_init(const video_info_t *video)
    const char *joypad_driver            = settings->arrays.input_joypad_driver;
 
 
-   network_rgb32                        = video->rgb32;
-   network_video_bits                   = video->rgb32 ? 32 : 16;
+   if (!network)
+      return NULL;
 
-   if (video->rgb32)
-      network_video_pitch = VIDEO_SCALE_W(video->dims) * 4;
-   else
-      network_video_pitch = VIDEO_SCALE_W(video->dims) * 2;
+   network->video_fmt                   = video->rgb32
+      ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565;
 
    gfx_ctx_network_input_driver(joypad_driver);
-
 
    strlcpy(network->address, xstr(NETWORK_VIDEO_HOST), sizeof(network->address));
    network->port = NETWORK_VIDEO_PORT;
@@ -162,180 +149,42 @@ try_connect:
    return network;
 }
 
+/* Every frame goes out as packed XRGB8888 words the size of the core's */
 static bool network_gfx_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
-   unsigned frame_width = VIDEO_SCALE_W(dims);
-   unsigned frame_height = VIDEO_SCALE_H(dims);
-   const void *frame_to_copy = frame;
-   unsigned width            = 0;
-   unsigned height           = 0;
-   unsigned bits             = network_video_bits;
-   unsigned pixfmt           = NETWORK_VIDEO_PIXELFORMAT_RGB565;
-   bool draw                 = true;
+   const uint32_t *out       = NULL;
    network_video_t *network  = (network_video_t*)data;
 #ifdef HAVE_MENU
    bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 #endif
 
-   if (!frame || !frame_width || !frame_height)
+   if (!frame || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);
 #endif
 
-   if (     (network_video_width  != frame_width)
-         || (network_video_height != frame_height)
-         || (network_video_pitch  != pitch))
-   {
-      if (frame_width > 4 && frame_height > 4)
-      {
-         network_video_width    = frame_width;
-         network_video_height   = frame_height;
-         network_video_pitch    = pitch;
-         network->screen_width  = network_video_width;
-         network->screen_height = network_video_height;
-      }
-   }
+   /* The 4x4 frame stands in for a core's where there is none */
+   if (VIDEO_SCALE_W(dims) > 4 && VIDEO_SCALE_H(dims) > 4)
+      network->screen_dims = dims;
 
 #ifdef HAVE_MENU
-   if (network_menu_frame && menu_is_alive)
-   {
-      frame_to_copy = network_menu_frame;
-      width         = network_menu_width;
-      height        = network_menu_height;
-      pitch         = network_menu_pitch;
-      bits          = network_menu_bits;
-   }
+   if (menu_is_alive)
+      out = cpu_frame_xrgb(&network->xrgb, network->screen_dims,
+            network->menu_source, network->menu_dims, network->menu_pitch,
+            network->menu_fmt);
    else
 #endif
-   {
-      width         = network_video_width;
-      height        = network_video_height;
-      pitch         = network_video_pitch;
+   if (network->screen_dims == dims)
+      out = cpu_frame_xrgb(&network->xrgb, dims, frame, dims, pitch,
+            network->video_fmt);
 
-      if (     (frame_width  == 4)
-            && (frame_height == 4)
-            && (frame_width < width && frame_height < height))
-         draw = false;
-
-#ifdef HAVE_MENU
-      if (menu_is_alive)
-         draw = false;
-#endif
-   }
-
-   if (     (network->frame_width  != width)
-         || (network->frame_height != height))
-   {
-      network->frame_width  = width;
-      network->frame_height = height;
-
-      if (network_video_temp_buf)
-         free(network_video_temp_buf);
-
-      network_video_temp_buf = (unsigned*)
-         malloc(
-                 network->screen_width
-               * network->screen_height
-               * sizeof(unsigned));
-   }
-
-   if (bits == 16)
-   {
-      if (network_video_temp_buf)
-      {
-         if (frame_to_copy == network_menu_frame)
-         {
-            /* Scale and convert 16-bit RGBX4444 image to 32-bit RGBX8888. */
-            unsigned x, y;
-
-            for (y = 0; y < network->screen_height; y++)
-            {
-               for (x = 0; x < network->screen_width; x++)
-               {
-                  /* scale incoming frame to fit the screen */
-                  unsigned    scaled_x = (width * x) / network->screen_width;
-                  unsigned    scaled_y = (height * y) / network->screen_height;
-                  unsigned short pixel = ((unsigned short*)frame_to_copy)[width * scaled_y + scaled_x];
-
-                  /* convert RGBX4444 to RGBX8888 */
-                  unsigned r           = ((pixel & 0xF000) << 8)
-                     | ((pixel & 0xF000) << 4);
-                  unsigned g           = ((pixel & 0x0F00) << 4)
-                     | ((pixel & 0x0F00) << 0);
-                  unsigned b           = ((pixel & 0x00F0) << 0)
-                     | ((pixel & 0x00F0) >> 4);
-
-                  network_video_temp_buf[network->screen_width * y + x]
-                     = 0xFF000000 | b | g | r;
-               }
-            }
-
-            pixfmt        = NETWORK_VIDEO_PIXELFORMAT_RGBA8888;
-            frame_to_copy = network_video_temp_buf;
-         }
-         else
-         {
-            /* Scale and convert 16-bit RGB565 image to 32-bit RGBX8888. */
-            unsigned x, y;
-
-            for (y = 0; y < network->screen_height; y++)
-            {
-               for (x = 0; x < network->screen_width; x++)
-               {
-                  /* scale incoming frame to fit the screen */
-                  unsigned    scaled_x = (width * x) / network->screen_width;
-                  unsigned    scaled_y = (height * y) / network->screen_height;
-                  unsigned short pixel = ((unsigned short*)frame_to_copy)[(pitch / (bits / 8)) * scaled_y + scaled_x];
-
-                  /* convert RGB565 to RGBX8888 */
-                  unsigned r = ((pixel & 0x001F) << 3) | ((pixel & 0x001C) >> 2);
-                  unsigned g = ((pixel & 0x07E0) << 5) | ((pixel & 0x0600) >> 1);
-                  unsigned b = ((pixel & 0xF800) << 8) | ((pixel & 0xE000) << 3);
-
-                  network_video_temp_buf[network->screen_width * y + x] = 0xFF000000 | b | g | r;
-               }
-            }
-
-            pixfmt        = NETWORK_VIDEO_PIXELFORMAT_BGRA8888;
-            frame_to_copy = network_video_temp_buf;
-         }
-      }
-      else
-      {
-         /* no temp buffer available yet */
-      }
-   }
-   else
-   {
-      /* Scale 32-bit RGBX8888 image to output geometry. */
-      unsigned x, y;
-
-      for (y = 0; y < network->screen_height; y++)
-      {
-         for (x = 0; x < network->screen_width; x++)
-         {
-            /* scale incoming frame to fit the screen */
-            unsigned scaled_x = (width * x) / network->screen_width;
-            unsigned scaled_y = (height * y) / network->screen_height;
-            unsigned    pixel = ((unsigned*)frame_to_copy)[(pitch / (bits / 8)) * scaled_y + scaled_x];
-
-            network_video_temp_buf[network->screen_width * y + x] = pixel;
-         }
-      }
-
-      pixfmt        = NETWORK_VIDEO_PIXELFORMAT_BGRA8888;
-      frame_to_copy = network_video_temp_buf;
-   }
-
-   if (draw && network->screen_width > 0 && network->screen_height > 0)
-   {
-      if (network->fd > 0)
-         socket_send_all_blocking(network->fd, frame_to_copy, network->screen_width * network->screen_height * 4, true);
-   }
+   if (out && network->fd >= 0)
+      socket_send_all_blocking(network->fd, out,
+            VIDEO_SCALE_AREA(network->screen_dims) * sizeof(uint32_t), true);
 
    if (msg)
       font_driver_render_msg(network, msg, strlen(msg), NULL, NULL);
@@ -365,22 +214,16 @@ static void network_gfx_free(void *data)
 {
    network_video_t *network = (network_video_t*)data;
 
-   if (network_menu_frame)
-      free(network_menu_frame);
-
-   if (network_video_temp_buf)
-      free(network_video_temp_buf);
-
-   network_menu_frame     = NULL;
-   network_menu_frame_cap = 0;
-   network_video_temp_buf = NULL;
-
+   if (!network)
+      return;
 
    if (network->fd >= 0)
       socket_close(network->fd);
 
-   if (network)
-      free(network);
+   gfx_cpu_menu_memory_destroy(&network->menu_mem);
+   cpu_frame_xrgb_free(&network->xrgb);
+   free(network->menu_frame);
+   free(network);
 }
 
 static bool network_gfx_set_shader(void *data,
@@ -388,33 +231,61 @@ static bool network_gfx_set_shader(void *data,
 static void network_gfx_set_rotation(void *data,
       unsigned rotation) { }
 
+#ifdef HAVE_THREADS
+/* The menu's frames are composed here when the threaded wrapper asks, and
+ * drawn from where they lie */
+static void *network_menu_mem_alloc(void *data, size_t size, uintptr_t *id)
+{
+   network_video_t *vid = (network_video_t*)data;
+   return gfx_cpu_menu_memory_alloc(vid ? &vid->menu_mem : NULL, size, id);
+}
+
+/* The one shown is drawn with every frame */
+static bool network_menu_mem_ready(void *data, uintptr_t id)
+{
+   const network_video_t *vid = (const network_video_t*)data;
+   return !vid || (uintptr_t)vid->menu_source != id;
+}
+
+static void network_menu_mem_free(void *data, uintptr_t id)
+{
+   network_video_t *vid = (network_video_t*)data;
+   if (!vid)
+      return;
+   if ((uintptr_t)vid->menu_source == id)
+      vid->menu_source = NULL;
+   gfx_cpu_menu_memory_free(&vid->menu_mem, id);
+}
+#endif
+
 static void network_set_texture_frame(void *data,
       const void *frame, bool rgb32, unsigned dims,
       float alpha)
 {
+   network_video_t *vid = (network_video_t*)data;
    unsigned pitch = VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2);
-   size_t   required;
+   size_t required = (size_t)pitch * VIDEO_SCALE_H(dims);
 
-   if (!frame || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || !pitch)
+   if (!vid || !frame || !required)
       return;
 
-   required = (size_t)pitch * (size_t)VIDEO_SCALE_H(dims);
-
-   if (required > network_menu_frame_cap)
+   if (!gfx_cpu_menu_memory_holds(&vid->menu_mem, frame))
    {
-      unsigned char *tmp = (unsigned char*)realloc(
-            network_menu_frame, required);
-      if (!tmp)
-         return;                        /* keep previous frame intact */
-      network_menu_frame     = tmp;
-      network_menu_frame_cap = required;
+      if (required > vid->menu_frame_cap)
+      {
+         void *tmp = realloc(vid->menu_frame, required);
+         if (!tmp)
+            return;                     /* keep previous frame intact */
+         vid->menu_frame     = tmp;
+         vid->menu_frame_cap = required;
+      }
+      memcpy(vid->menu_frame, frame, required);
+      frame = vid->menu_frame;
    }
-
-   memcpy(network_menu_frame, frame, required);
-   network_menu_width  = VIDEO_SCALE_W(dims);
-   network_menu_height = VIDEO_SCALE_H(dims);
-   network_menu_pitch  = pitch;
-   network_menu_bits   = rgb32 ? 32 : 16;
+   vid->menu_source  = frame;
+   vid->menu_dims    = dims;
+   vid->menu_pitch   = pitch;
+   vid->menu_fmt     = rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444;
 }
 
 static void network_get_video_output_size(void *data,
@@ -458,7 +329,50 @@ static const video_poke_interface_t network_poke_interface = {
    NULL, /* set_hdr_paper_white_nits */
    NULL, /* set_hdr_expand_gamut */
    NULL, /* set_hdr_scanlines */
-   NULL  /* set_hdr_subpixel_layout */
+   NULL, /* set_hdr_subpixel_layout */
+   NULL, /* supports_texture_format */
+   NULL, /* load_texture_compressed */
+   NULL, /* present_last */
+   NULL, /* get_last_present_time */
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   NULL, /* update_texture */
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+#ifdef HAVE_THREADS
+   network_menu_mem_ready,
+   network_menu_mem_free,
+#else
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+#endif
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   NULL, /* get_menu_framebuffer */
+#ifdef HAVE_THREADS
+   network_menu_mem_alloc,
+#else
+   NULL, /* menu_mem_alloc */
+#endif
+   0 /* menu_mem_pitch_align */
 };
 
 static void network_gfx_get_poke_interface(void *data,
@@ -469,11 +383,6 @@ static void network_gfx_get_poke_interface(void *data,
 
 static void network_gfx_set_viewport(void *data, unsigned dims,
       bool force_full, bool allow_rotate) { }
-
-bool network_has_menu_frame(void)
-{
-   return (network_menu_frame != NULL);
-}
 
 video_driver_t video_network = {
    network_gfx_init,

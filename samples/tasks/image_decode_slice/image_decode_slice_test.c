@@ -491,6 +491,70 @@ static bool write_flac_art(void)
    return true;
 }
 
+static void xex_art_parser(void)
+{
+   uint8_t data[200] = {0};
+   uint8_t *db = data + 128;
+   task_image_art_t art;
+   size_t avail;
+   bool frontier = true;
+   memcpy(data, "XEX2", 4);
+   put_be32(data + 8, 96); put_be32(data + 20, 3);
+   put_be32(data + 24, 0x10201); put_be32(data + 28, 0x82000000);
+   put_be32(data + 32, 0x2ff); put_be32(data + 36, 48);
+   put_be32(data + 40, 0x3ff); put_be32(data + 44, 68);
+   put_be32(data + 48, 20); memcpy(data + 52, "4D530001", 8);
+   put_be32(data + 60, 0x82000020); put_be32(data + 64, 72);
+   put_be32(data + 68, 8);
+   memcpy(db, "XDBF", 4);
+   put_be32(db + 8, 2); put_be32(db + 12, 1);
+   db[25] = 2; db[32] = 0x80;
+   put_be32(db + 34, 4); put_be32(db + 38, 8);
+   memcpy(db + 64, "\x89PNG\r\n\x1a\n", 8);
+   memset(&art, 0, sizeof(art));
+   for (avail = 0; avail < sizeof(data); avail++)
+      if (task_image_art_scan(&art, data, sizeof(data), avail) != 0)
+         frontier = false;
+   CHECK(frontier && task_image_art_scan(&art, data, sizeof(data), avail) == 1
+         && art.payload == db + 64 && art.size == 8 && art.type == IMAGE_TYPE_PNG
+         && task_image_art_path("Default.XeX"), "XEX title icon respects available bytes");
+   {
+      FILE *png = fopen("slice_fixture.png", "rb");
+      FILE *xex = fopen("slice_icon.xex", "wb");
+      if (png && xex)
+      {
+         uint8_t bytes[512];
+         size_t n;
+         fseek(png, 0, SEEK_END); n = (size_t)ftell(png); rewind(png);
+         put_be32(data + 64, (uint32_t)n + 64);
+         put_be32(db + 38, (uint32_t)n);
+         fwrite(data, 1, 192, xex);
+         while ((n = fread(bytes, 1, sizeof(bytes), png)) != 0)
+            fwrite(bytes, 1, n, xex);
+         fseek(xex, 8 * 1024 * 1024, SEEK_CUR); fputc(0, xex);
+         put_be32(data + 64, 72); put_be32(db + 38, 8);
+      }
+      if (png) fclose(png);
+      if (xex) fclose(xex);
+   }
+   put_be32(data + 68, 24); put_be32(data + 72, 1);
+   put_be32(data + 76, 32); put_be32(data + 80, 16);
+   put_be32(data + 84, 72); put_be32(data + 60, 0x82000030);
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, avail, avail) == 1
+         && art.payload == db + 64, "XEX basic zero fill maps the title resource");
+   db[32] = 0;
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, avail, avail) < 0, "XEX skips other images");
+   db[32] = 0x80;
+   put_be32(db + 34, 0xffffffffu);
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, avail, avail) < 0, "XEX rejects invalid image offset");
+   put_be32(db + 34, 4); data[73] = 1;
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, avail, avail) < 0, "XEX skips encrypted payload");
+}
+
 static void flac_art_parser(void)
 {
    uint8_t data[128];
@@ -702,6 +766,43 @@ static void art_parser_edges(void)
       task_image_art_free(&art);
    }
    CHECK(frontier, "ID3 never reads beyond the resident prefix");
+   memcpy(data + 49, "\x89PNG\r\n\x1a\n", 8);
+   memset(&art, 0, sizeof(art));
+   do { result = task_image_art_scan(&art, data, 58, 58); } while (result == 2);
+   CHECK(result == 1 && art.payload == data + 49 && !art.picture && !art.scratch,
+         "unchanged front APIC borrows the transfer and releases the owned fallback");
+   task_image_art_free(&art);
+   data[3] = 3; data[5] = 128; data[19] = data[43] = 0;
+   memmove(data + 25, data + 49, 8);
+   memset(&art, 0, sizeof(art));
+   do { result = task_image_art_scan(&art, data, 58, 58); } while (result == 2);
+   CHECK(result == 1 && art.payload == data + 49 && !art.buffer,
+         "unchanged unsynchronised tag borrows the transfer");
+   task_image_art_free(&art);
+   {
+      uint8_t *frame = (uint8_t*)malloc(65540);
+      CHECK(frame != NULL, "allocate APIC boundary fixture");
+      if (frame)
+      {
+         for (i = 65535; i <= 65536; i++)
+         {
+            memset(frame, 7, 65540);
+            frame[i] = 255;
+            frame[i + 1] = 0;
+            memset(&art, 0, sizeof(art));
+            art.decode_end = 65540;
+            do { result = task_image_art_unsync(&art, frame, &art.scratch, 0); }
+            while (result == 2);
+            CHECK(result == 1 && art.decode_out == 65539 && art.scratch
+                  && !memcmp(art.scratch, frame, i + 1)
+                  && !memcmp(art.scratch + i + 1, frame + i + 2, 65538 - i),
+                  "APIC escape at or after a slice boundary");
+            task_image_art_free(&art);
+         }
+         free(frame);
+      }
+   }
+   data[3] = 4; data[5] = 0;
    memset(&art, 0, sizeof(art)); data[14] = 128;
    CHECK(task_image_art_scan(&art, data, 58, 58) == -1, "invalid syncsafe frame length rejected");
    task_image_art_free(&art);
@@ -776,7 +877,7 @@ static void music_art_formats(void)
 {
    const char *paths[] = { "slice_id3_2_0.mp3", "slice_id3_3_0.mp3", "slice_id3_4_0.mp3",
       "slice_id3_2_1.mp3", "slice_id3_3_1.mp3", "slice_id3_4_1.mp3",
-      "slice_head.m4a", "slice_tail.m4a", "slice_art.ogg", "slice_art.opus", "slice_legacy.opus" };
+      "slice_head.m4a", "slice_tail.m4a", "slice_art.ogg", "slice_art.opus", "slice_legacy.opus", "slice_icon.xex" };
    FILE *f = fopen("slice_fixture.png", "rb");
    uint8_t *png;
    long n;
@@ -810,13 +911,13 @@ static void music_art_formats(void)
          f = fopen(paths[i], "rb");
          fseek(f, 0, SEEK_END); metadata = ftell(f) - 8 * 1024 * 1024 - 1; fclose(f);
          CHECK(art_read <= (size_t)metadata + 65536,
-               "metadata decoding stops reads before the audio tail");
+               "metadata decoding stops reads before the file tail");
       }
    }
    set_seen = set_good = set_null = set_probe_still = 0;
-   CHECK(task_push_image_load_set(paths, NULL, 11, 0, 0, 0, set_item_cb, 89), "all artwork formats batched");
+   CHECK(task_push_image_load_set(paths, NULL, 12, 0, 0, 0, set_item_cb, 89), "all artwork formats batched");
    set_pump();
-   CHECK(set_seen == 11 && set_good == 11 && set_null == 0, "all batched artwork formats decode");
+   CHECK(set_seen == 12 && set_good == 12 && set_null == 0, "all batched artwork formats decode");
    for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) remove(paths[i]);
 }
 
@@ -828,6 +929,7 @@ int main(void)
       return 1;
    }
 
+   xex_art_parser();
    flac_art_parser();
    CHECK(write_flac_art(), "embedded artwork fixtures created");
    task_queue_init(false, NULL);   /* the regular gather is the unit */

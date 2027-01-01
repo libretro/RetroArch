@@ -268,6 +268,8 @@ static void shared_thread(void *data)
          retro_atomic_fetch_add_int(&sh->wrong, 1);
       shader_line_buf_free(&out);
    }
+   /* the last to go frees it */
+   glslang_include_cache_free(sh->cache);
 }
 
 static void lane_shared(void)
@@ -289,16 +291,38 @@ static void lane_shared(void)
       sthread_t *thread[THREADS];
       sh.cache = glslang_include_cache_new();
       for (i = 0; i < THREADS; i++)
+      {
+         glslang_include_cache_ref(sh.cache);
          thread[i] = sthread_create(shared_thread, &sh);
+      }
+      glslang_include_cache_free(sh.cache);
       for (i = 0; i < THREADS; i++)
          sthread_join(thread[i]);
-      glslang_include_cache_free(sh.cache);
    }
    CHECK(retro_atomic_load_acquire_int(&sh.wrong) == 0,
          "each thread gets what one alone gets");
    free(sh.want[0]);
    free(sh.want[1]);
    printf("      %-40s done\n", "one cache, several threads");
+}
+
+/* What was read is lent to whoever compiles from it, and nothing is read
+ * for the asking */
+static void lane_text(void *cache)
+{
+   size_t len             = 0;
+   struct source *src     = source_find("root.slang");
+   int reads              = retro_atomic_load_acquire_int(&src->reads);
+   const char *text       = glslang_include_cache_text(cache, "root.slang", &len);
+   CHECK(text && len == strlen(src->text) && !strcmp(text, src->text),
+         "a file's own bytes");
+   CHECK(text == glslang_include_cache_text(cache, "root.slang", &len),
+         "lent, not copied");
+   CHECK(!glslang_include_cache_text(cache, "none.slang", &len)
+         && !glslang_include_cache_text(NULL, "root.slang", &len),
+         "nothing for what was not read");
+   CHECK(retro_atomic_load_acquire_int(&src->reads) == reads, "no read");
+   printf("      %-40s done\n", "a file's text");
 }
 
 int main(void)
@@ -316,6 +340,7 @@ int main(void)
       lane_pragmas("pragmas, caller's cache", cache, 0);
       lane_expand("expand again, caller's cache", cache, 0);
       lane_stages(cache);
+      lane_text(cache);
       glslang_include_cache_free(cache);
    }
    else

@@ -454,14 +454,10 @@ static void fixture_remove(void)
 
 static char box_text[1024];
 
-static void one_frame(unsigned w, unsigned h)
+static void draw_frame(unsigned w, unsigned h)
 {
-   /* A second a frame: a fade begun in one is over by the next */
-   static retro_time_t clock = 0;
    video_frame_info_t vinfo;
    unsigned i;
-   clock += 1000000;
-   gfx_animation_update(clock, false, 1.0f, VIDEO_SCALE_PACK(w, h));
    video_driver_set_output_dims(VIDEO_SCALE_PACK(w, h));
    video_driver_build_info(&vinfo);
    vinfo.dims             = VIDEO_SCALE_PACK(w, h);
@@ -479,6 +475,15 @@ static void one_frame(unsigned w, unsigned h)
          fprintf(stderr, "  \"%s\" %.3f,%.3f\n", drawn[i].text,
                drawn[i].x, drawn[i].y);
    }
+}
+
+static void one_frame(unsigned w, unsigned h)
+{
+   /* A second a frame: a fade begun in one is over by the next */
+   static retro_time_t clock = 0;
+   clock += 1000000;
+   gfx_animation_update(clock, false, 1.0f, VIDEO_SCALE_PACK(w, h));
+   draw_frame(w, h);
 }
 
 /* A box line: one or more numbered words, maybe cut short with "..." */
@@ -1249,7 +1254,11 @@ static void heading_lane(unsigned w, unsigned h)
       float lh, left;
       unsigned i, n, rules;
 
-      one_frame(w, h);
+      /* Compare both layouts at the same point in Ozone's cursor pulse. */
+      if (frame == 1)
+         one_frame(w, h);
+      else
+         draw_frame(w, h);
       shot_take(&shot[frame - 1]);
       n = box_lines(WARN_HEADING, h, line, b, 8);
       CHECK(n == 4, "[heading] frame %u: %u line(s) drawn, want 4",

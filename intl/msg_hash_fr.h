@@ -508,6 +508,8 @@ static const struct
    char s_97242f99[21];
    char s_8cefb843[19];
    char s_177845b3[25];
+   char s_fc25aac0[16];
+   char s_9d3d0d09[7];
    char s_8fe1a777[25];
 #ifdef HAVE_GAME_AI
    char s_8dc1bc3e[10];
@@ -1950,6 +1952,11 @@ static const struct
    char s_82f759de[10];
    char s_e2055017[9];
    char s_bb2de2c7[25];
+   char s_57367752[13];
+   char s_575b65fa[5];
+   char s_9542b464[18];
+   char s_58546b1c[21];
+   char s_0eb4246e[37];
    char s_ce327e00[26];
    char s_b861d3d4[19];
    char s_f469be52[22];
@@ -2308,6 +2315,9 @@ static const struct
    char s_1e3a9360[27];
    char s_5741c1d0[26];
    char s_d3193803[12];
+   char s_37013d7b[8];
+   char s_0fbda63c[14];
+   char s_4f8eda7b[7];
    char s_09ca2cf3[10];
    char s_a1a7717d[28];
    char s_e6ca3876[40];
@@ -2380,6 +2390,14 @@ static const struct
    char s_7706edf0[20];
    char s_0356de68[26];
    char s_0356de69[26];
+   char s_2e073b96[10];
+   char s_2e1aeba2[11];
+   char s_3f7aa8f4[7];
+   char s_6542a308[12];
+   char s_5e038ac6[13];
+   char s_2f3e8f07[7];
+   char s_49ca95bb[12];
+   char s_baa24259[13];
    char s_03660a67[39];
    char s_9fd32b8d[49];
    char s_df1fb594[49];
@@ -2430,6 +2448,7 @@ static const struct
    char s_730df420[23];
    char s_2cf050f5[30];
    char s_6df7cdca[39];
+   char s_17d63590[14];
    char s_9e5c39b2[31];
    char s_9e5c39b3[31];
    char s_9e5c39b4[31];
@@ -3571,6 +3590,13 @@ static const struct
 #ifdef HAVE_LAKKA
    char s_96ceb12a[58];
 #endif
+   char s_5abe160f[55];
+   char s_76b89f40[49];
+   char s_c58987a2[56];
+   char s_aa5409db[64];
+   char s_77de7b87[34];
+   char s_8d9a4eab[54];
+   char s_aff33f1c[75];
    char s_e8aee6c7[25];
    char s_9754ee6e[46];
    char s_59a0ee82[39];
@@ -5281,6 +5307,8 @@ static const struct
    "Sauvegarder le c\305\223ur",
    "Supprimer le c\305\223ur",
    "Supprimer une sauvegarde",
+   "Tous les c\305\223urs",
+   "Autres",
    "Afficher le nom du c\305\223ur",
 #ifdef HAVE_GAME_AI
    "IA du jeu",
@@ -6748,6 +6776,11 @@ static const struct
    "Recherche",
    "secondes",
    "S\303\251lectionner un fichier",
+   "Tout effacer",
+   "Vide",
+   "Non s\303\251lectionn\303\251",
+   "D\303\251marrer la session",
+   "D\303\251marrer la session avec du contenu",
    "Afficher 'Accessibilit\303\251'",
    "Afficher 'Succ\303\250s'",
    "Afficher 'Service IA'",
@@ -7108,6 +7141,9 @@ static const struct
    "D\303\251codage vid\303\251o mat\303\251riel",
    "Dispositions d'affichage ",
    "Horizontale",
+   "Hybride",
+   "Grand + petit",
+   "Unique",
    "Verticale",
    "Latence maximale des images",
    "Nombre d'images max en m\303\251moire tampon ",
@@ -7181,6 +7217,14 @@ static const struct
    "Largeur de fen\303\252tre",
    "Position X de la fen\303\252tre",
    "Position Y de la fen\303\252tre",
+   "Au-dessus",
+   "En dessous",
+   "Gauche",
+   "Gauche, bas",
+   "Gauche, haut",
+   "Droite",
+   "Droite, bas",
+   "Droite, haut",
    "Plein \303\251cran sur %u de l'\303\251cran de jeu",
    "Hauteur de la fen\303\252tre sur %u de l'\303\251cran de jeu",
    "Largeur de la fen\303\252tre sur %u de l'\303\251cran de jeu",
@@ -7231,6 +7275,7 @@ static const struct
    "Synchronisation vid\303\251o",
    "Super r\303\251solution NVIDIA DLSS",
    "Super R\303\251solution AMD FidelityFX (FSR)",
+   "MetalFX Apple",
    "Pr\303\251r\303\251glage A (CNN, DLSS 2/3)",
    "Pr\303\251r\303\251glage B (CNN, DLSS 2/3)",
    "Pr\303\251r\303\251glage C (CNN, DLSS 2/3)",
@@ -9253,6 +9298,13 @@ static const struct
 #ifdef HAVE_LAKKA
    "G\303\251rer les services au niveau du syst\303\250me d'exploitation.",
 #endif
+   "S\303\251lectionner une ROM pour cet emplacement de console.",
+   "Effacer tous les emplacements de ROM pr\303\251par\303\251s.",
+   "S\303\251lectionnez le c\305\223ur \303\240 ex\303\251cuter dans cette session.",
+   "S\303\251lectionner une ROM pour cet emplacement de console (requis).",
+   "Lancer une session multi-console.",
+   "S\303\251lectionner un c\305\223ur avant de commencer la session.",
+   "Pr\303\251parer ce contenu en tant que Console 1 dans une session multi-console.",
    "Configure l'application.",
    "Afficher les r\303\251glages pour 'Accessibilit\303\251'.",
    "Afficher les r\303\251glages pour 'Succ\303\250s'.",
@@ -10605,7 +10657,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (251548u
+      (sizeof(msg_hash_fr_blob) == (252180u
 #ifdef ANDROID
        + 373u
 #endif
@@ -11740,6 +11792,8 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_CREATE_BACKUP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_ENABLE,
 #ifdef HAVE_GAME_AI
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_GAME_AI_OPTIONS,
@@ -11967,6 +12021,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST,
@@ -13384,6 +13439,12 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SECONDS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_PLURAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SELECT_FILE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_CLEAR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_EMPTY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_NOT_SELECTED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_SETUP,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_START),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SESSION_START_WITH_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_ACCESSIBILITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_ACHIEVEMENTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AI_SERVICE,
@@ -13730,6 +13791,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
@@ -13753,6 +13815,12 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HORIZONTAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_HORIZONTAL),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HYBRID,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HYBRID),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_LARGE_SMALL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_LARGE_SMALL),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_SINGLE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_SINGLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_VERTICAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_VERTICAL),
@@ -13835,6 +13903,14 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_WIDTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_Y,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_ABOVE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_BELOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_LEFT_TOP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_BOTTOM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SMALL_POSITION_RIGHT_TOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH,
@@ -13887,6 +13963,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_DLSS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_FSR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_METALFX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_A,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_B,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_C,
@@ -15038,6 +15115,13 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SERVICES_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_ADD_ROM,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_CLEAR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_CORE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_SLOT_REQUIRED,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START_NO_CORE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SESSION_START_WITH_CONTENT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACCESSIBILITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACHIEVEMENTS,

@@ -47,6 +47,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
+#include <retro_timers.h>
 #include <streams/file_stream.h>
 
 static char *config_file_io_fs_read_file(const char *path,
@@ -147,6 +148,27 @@ config_file_t *config_file_new_from_path_to_string(const char *path)
    return config_file_new(path);
 }
 
+config_file_t *config_file_new_present(const char *path, bool *unread)
+{
+   unsigned tries;
+   *unread = false;
+   for (tries = 0; tries < 6; tries++)
+   {
+      config_file_t *conf;
+      if (tries)
+         retro_sleep(20);
+      if ((conf = config_file_new(path)))
+         return conf;
+      /* the server of a share is not waited for again and again */
+      if (path_is_quiet(path))
+         break;
+      if (!path_presence(path) || path_is_directory(path))
+         return NULL;
+   }
+   *unread = true;
+   return NULL;
+}
+
 /**
  * config_append_file:
  *
@@ -176,6 +198,21 @@ bool config_file_write(config_file_t *conf, const char *path, bool sort)
       {
          if (!config_file_dump(conf, stdout, sort))
             return false;
+      }
+      /* A network share, or a document of Android's: the C library
+       * cannot open it, and each part written would be a request. */
+      else if (strstr(path, "://"))
+      {
+         size_t _len;
+         bool ok;
+         char *text = config_file_dump_string(conf, sort, &_len);
+         if (!text)
+            return false;
+         ok = filestream_write_file_atomic(path, text, (int64_t)_len);
+         free(text);
+         if (!ok)
+            return false;
+         conf->flags &= ~CONF_FILE_FLG_MODIFIED;
       }
       else
       {

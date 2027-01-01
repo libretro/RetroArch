@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import zipfile
 
 
 def main():
@@ -63,6 +64,24 @@ def main():
     cmd[cmd.index('-o') + 1] = str(binary)
     subprocess.run(cmd, cwd=root, check=True)
     print('built ' + str(binary), flush=True)
+    if not args.runtime:
+        fixture = output / 'fixtures'
+        fixture.mkdir(exist_ok=True)
+        cc = []
+        for token in compile_cmd:
+            if token.startswith('-'):
+                break
+            cc.append(token)
+        core_lib = fixture / ('layout_game_core' + ('.dll' if suffix == '.exe' else '.so'))
+        core_cmd = cc + ['-std=c89', '-O1', '-shared']
+        if suffix != '.exe':
+            core_cmd.append('-fPIC')
+        core_cmd += [
+            '-I' + str(root / 'libretro-common/include'),
+            str(Path(__file__).with_name('layout_game_core.c').resolve()),
+            '-o', str(core_lib),
+        ]
+        subprocess.run(core_cmd, cwd=root, check=True)
     if not args.build_only and not args.runtime:
         env = os.environ.copy()
         for name, directory in (('XDG_CONFIG_HOME', 'config'), ('XDG_CACHE_HOME', 'cache'),
@@ -70,8 +89,11 @@ def main():
             path = output / directory
             path.mkdir(exist_ok=True)
             env[name] = str(path)
-        fixture = output / 'fixtures'
-        fixture.mkdir(exist_ok=True)
+        screens = fixture / 'screens'
+        screens.mkdir(exist_ok=True)
+        with zipfile.ZipFile(screens / 'game-layouts.zip', 'w') as archive:
+            archive.writestr('Layout Game Core/layouts/Game A.layouts.cfg',
+                             'video_screen_layout = "3"\n')
         runner = shlex.split(args.runner) if args.runner else []
         fixture_arg = str(fixture)
         if runner and suffix == '.exe':

@@ -46,12 +46,12 @@ with tempfile.TemporaryDirectory(prefix='retroarch-frame-memory-') as directory:
         'video_driver_cached_frame_invalidate', 'video_driver_cached_frame_retire',
         'video_driver_cached_frame_try_retire'))
     (temp / 'cache.inc').write_text(cache, encoding='utf-8')
-    names = ([] if args.d3d10 else ['format_bytes']) + ['frame_mem_free', 'frame_mem_alloc', 'frame_mem_ready',
+    names = ['frame_mem_free', 'frame_mem_alloc', 'frame_mem_ready',
              'frame_mem_map', 'frame_mem_push', 'sw_lend_push']
-    code = ''
+    dxgi = (root / 'gfx/common/dxgi_common.c').read_text(encoding='utf-8')
+    code = function(dxgi, 'dxgi_format_bytes')
     if args.d3d10:
-        dxgi = (root / 'gfx/common/dxgi_common.c').read_text(encoding='utf-8')
-        code = function(dxgi, 'dxgi_get_format_fallback_list')
+        code += function(dxgi, 'dxgi_get_format_fallback_list')
         code += function(dxgi, 'dxgi_copy')
         code += function(d3d, 'd3d10_get_closest_match')
     code += '\n'.join(function(d3d, backend + '_' + name) for name in names)

@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 The RetroArch team.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <media/dvd_media.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <retro_atomic.h>
@@ -25,6 +26,8 @@
 #endif
 #define DVD_CMD_POINTER (1u << 16)
 #define DVD_CMD_SEEK (1u << 17)
+#define DVD_CMD_SELECT (1u << 18)
+#define DVD_CHAPTER_UOPS ((1u << 1) | (1u << 5))
 #define DVD_PTS_MASK (((uint64_t)1 << 33) - 1)
 
 typedef struct dvd_navigation_worker dvd_navigation_worker_t;
@@ -32,6 +35,7 @@ typedef struct dvd_command
 {
    uint64_t target;
    unsigned epoch, route, buttons, x, y;
+   enum dvd_media_choice choice;
 } dvd_command_t;
 typedef struct dvd_pci_slot
 {
@@ -39,6 +43,19 @@ typedef struct dvd_pci_slot
    uint64_t pts;
    uint64_t position, duration;
 } dvd_pci_slot_t;
+/* The worker owns the IFO and VM. Publish a small, pointer-free snapshot
+ * in the video ring so the frontend sees only the presented route. */
+typedef struct dvd_track
+{
+   uint8_t stream, format;
+   char language[3];
+} dvd_track_t;
+typedef struct dvd_choices
+{
+   dvd_track_t audio[8], sub[32];
+   unsigned audio_count, sub_count, chapters;
+   unsigned audio_index, sub_index;
+} dvd_choices_t;
 typedef struct dvd_video_slot
 {
    uint32_t *pixels;
@@ -50,6 +67,7 @@ typedef struct dvd_video_slot
    unsigned chapter;
    unsigned title, domain, route;
    uint32_t prohibited;
+   dvd_choices_t choices;
 } dvd_video_slot_t;
 typedef struct dvd_audio_slot
 {
@@ -92,6 +110,8 @@ typedef struct dvd_media
    unsigned presented_chapter;
    unsigned presented_domain, presented_title, presented_route, presented_epoch;
    uint32_t presented_uops;
+   dvd_choices_t choices;
+   unsigned choice_revision;
    int pointer_x, pointer_y;
    unsigned pointer_buttons;
    uint64_t session_ticks;
@@ -404,6 +424,23 @@ static bool dvd_navigation_command(dvd_navigation_worker_t *w,
       }
       retro_atomic_store_release_int(&w->p->seek_complete, success ?
             (int)rdvd_nav_view(w->nav)->location.epoch : -1);
+      return true;
+   }
+   if (buttons & DVD_CMD_SELECT)
+   {
+      unsigned value = (unsigned)command->target;
+      if (view->location.domain != RDVD_NAV_TITLE)
+         return true;
+      if (command->choice == DVD_MEDIA_CHAPTER)
+         rdvd_nav_control(w->nav, RDVD_NAV_SELECT_CHAPTER, value, w->now);
+      else if (command->choice == DVD_MEDIA_AUDIO)
+         rdvd_nav_control(w->nav, RDVD_NAV_AUDIO, value, w->now);
+      else if (command->choice == DVD_MEDIA_SUBTITLE)
+      {
+         if (!value)
+            value = rdvd_nav_registers(w->nav)->sprm[2] & 63;
+         rdvd_nav_control(w->nav, RDVD_NAV_SUBPICTURE, value, w->now);
+      }
       return true;
    }
    if (buttons & (1u << RETRO_DEVICE_ID_JOYPAD_SELECT))
@@ -746,6 +783,61 @@ static bool dvd_navigation_route(dvd_navigation_worker_t *w)
    return true;
 }
 
+static void dvd_track_language(dvd_track_t *track, const uint8_t *code)
+{
+   if (code[0] >= 'a' && code[0] <= 'z' && code[1] >= 'a' && code[1] <= 'z')
+   {
+      track->language[0] = (char)code[0];
+      track->language[1] = (char)code[1];
+   }
+}
+
+static void dvd_navigation_choices(const rdvd_nav_view_t *view,
+      const rdvd_vm_t *vm, dvd_choices_t *out)
+{
+   const uint8_t *ifo = view->ifo.data;
+   unsigned i, sub = vm->sprm[2] & 63;
+   memset(out, 0, sizeof(*out));
+   if (view->location.domain != RDVD_NAV_TITLE || view->ifo.size < 0x256)
+      return;
+   if (!(view->prohibited & DVD_CHAPTER_UOPS))
+      out->chapters = view->chapter_count;
+   out->audio_index = (unsigned)-1;
+   if (!(view->prohibited & (1u << 20)))
+      for (i = 0; i < ifo[0x203] && i < 8; i++)
+      {
+         const uint8_t *attr = ifo + 0x204 + i * 8;
+         unsigned format = attr[0] >> 5;
+         dvd_track_t *track;
+         if (!(view->pgc.data[12 + 2 * i] & 128) ||
+               (format != 0 && format != 4
+#ifdef HAVE_RDTS_DECODER
+                && format != 6
+#endif
+               ))
+            continue;
+         if (i == vm->sprm[1])
+            out->audio_index = out->audio_count;
+         track = &out->audio[out->audio_count++];
+         track->stream = (uint8_t)i;
+         track->format = (uint8_t)format;
+         dvd_track_language(track, attr + 2);
+      }
+   if (!(view->prohibited & (1u << 21)))
+      for (i = 0; i < ifo[0x255] && i < 32; i++)
+      {
+         dvd_track_t *track;
+         if (!(view->pgc.data[28 + 4 * i] & 128))
+            continue;
+         track = &out->sub[out->sub_count++];
+         track->stream = (uint8_t)i;
+         if (view->ifo.size >= 0x256 + 6 * (i + 1))
+            dvd_track_language(track, ifo + 0x258 + 6 * i);
+         if (view->subpicture_enabled && (i == sub || (sub == 63 && out->sub_count == 1)))
+            out->sub_index = out->sub_count;
+      }
+}
+
 static bool dvd_navigation_picture(dvd_navigation_worker_t *w, uint64_t pts)
 {
    const rdvd_nav_location_t *location = &rdvd_nav_view(w->nav)->location;
@@ -772,6 +864,8 @@ static bool dvd_navigation_picture(dvd_navigation_worker_t *w, uint64_t pts)
    slot->chapter = location->chapter;
    slot->route = location->route_id;
    slot->prohibited = rdvd_nav_view(w->nav)->prohibited;
+   dvd_navigation_choices(rdvd_nav_view(w->nav), rdvd_nav_registers(w->nav),
+         &slot->choices);
    /* The decoder reuses its planes and still menus need an immutable base;
     * the retained base is composited directly into the consumer's slot. */
    if (!rdvd_overlay_render(w->overlay, w->base, w->width, slot->pixels,
@@ -1275,6 +1369,85 @@ bool dvd_media_command(unsigned buttons)
    return command.buttons && dvd_command_push(p, &command);
 }
 
+unsigned dvd_media_choice_revision(void)
+{
+   return dvd_current ? dvd_current->choice_revision : 0;
+}
+
+unsigned dvd_media_choices(enum dvd_media_choice kind, unsigned *selected)
+{
+   const dvd_media_t *p = dvd_current;
+   unsigned index = (unsigned)-1, count = 0;
+   if (p && p->presented_domain == RDVD_NAV_TITLE &&
+         retro_atomic_load_acquire_int(&p->navigation))
+   {
+      if (kind == DVD_MEDIA_AUDIO)
+      {
+         count = p->choices.audio_count;
+         index = p->choices.audio_index;
+      }
+      else if (kind == DVD_MEDIA_SUBTITLE && p->choices.sub_count)
+      {
+         count = p->choices.sub_count + 1;
+         index = p->choices.sub_index;
+      }
+      else if (kind == DVD_MEDIA_CHAPTER)
+      {
+         count = p->choices.chapters;
+         index = p->presented_chapter - 1;
+      }
+   }
+   if (selected) *selected = index < count ? index : (unsigned)-1;
+   return count;
+}
+
+bool dvd_media_choice_label(enum dvd_media_choice kind, unsigned index,
+      char *label, size_t size)
+{
+   const dvd_track_t *track;
+   const char *format = "";
+   if (!label || !size || index >= dvd_media_choices(kind, NULL))
+      return false;
+   if (kind == DVD_MEDIA_CHAPTER)
+      snprintf(label, size, "%u", index + 1);
+   else if (kind == DVD_MEDIA_SUBTITLE && !index)
+      snprintf(label, size, "Off");
+   else
+   {
+      if (kind == DVD_MEDIA_AUDIO)
+      {
+         track = &dvd_current->choices.audio[index];
+         format = track->format == 0 ? " AC-3" :
+            track->format == 4 ? " LPCM" : " DTS";
+      }
+      else
+         track = &dvd_current->choices.sub[index - 1];
+      snprintf(label, size, "%u%s%s%s", track->stream + 1u,
+            track->language[0] ? " " : "", track->language, format);
+   }
+   return true;
+}
+
+bool dvd_media_select(enum dvd_media_choice kind, unsigned index)
+{
+   dvd_media_t *p = dvd_current;
+   dvd_command_t command;
+   if (!p || p->seeking || index >= dvd_media_choices(kind, NULL))
+      return false;
+   memset(&command, 0, sizeof(command));
+   command.epoch = p->presented_epoch;
+   command.route = p->presented_route;
+   command.buttons = DVD_CMD_SELECT;
+   command.choice = kind;
+   if (kind == DVD_MEDIA_CHAPTER)
+      command.target = index + 1;
+   else if (kind == DVD_MEDIA_AUDIO)
+      command.target = p->choices.audio[index].stream;
+   else if (index)
+      command.target = 64u | p->choices.sub[index - 1].stream;
+   return dvd_command_push(p, &command);
+}
+
 bool dvd_media_pause(bool paused)
 {
    if (!dvd_current || (paused && (dvd_current->presented_uops & (1u << 19))))
@@ -1597,6 +1770,12 @@ void dvd_media_run(retro_environment_t environment, retro_video_refresh_t video,
                p->held_pixels = presented;
             }
             shown = true;
+            if (p->presented_title != slot->title || p->presented_domain != slot->domain ||
+                  memcmp(&p->choices, &slot->choices, sizeof(p->choices)))
+            {
+               p->choice_revision++;
+               p->choices = slot->choices;
+            }
             p->presented_chapter = slot->chapter;
             p->presented_domain = slot->domain;
             p->presented_title = slot->title;

@@ -339,11 +339,56 @@ void video_shader_copy(struct video_shader *dst,
 
 /* The preset at @path into @shader for one more chain of it: a copy of
  * @beside's, with what its parameters are set to, when that is the same
- * preset, and the files parsed when it is not or is NULL. */
+ * preset, and the files parsed when it is not or is NULL. @files, unless
+ * NULL, is what to compile it from, with what the parse has read of it
+ * (video_shader_files_text()): *@files, made when that is NULL. It is
+ * the caller's to free, also after a failure. */
 bool video_shader_load_preset_beside(const char *path,
-      struct video_shader *shader, const struct video_shader *beside);
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files);
 
 bool video_shader_load_preset_into_shader(const char *path, struct video_shader *shader);
+
+/* The source files a preset was parsed from, for what compiles it to
+ * read them no more. NULL is none, and what a build without slang has.
+ * text() lends the file at @path, NUL-terminated, or is NULL if it is
+ * not one of them; ref() and free() are a reference each. */
+const char *video_shader_files_text(void *files, const char *path,
+      size_t *len);
+void *video_shader_files_ref(void *files);
+void video_shader_files_free(void *files);
+
+/* The same parse in parts, for its files to be read off the main thread.
+ * new and adopt are the main thread's; run goes between them on any, and
+ * touches nothing but @read and the files. new is NULL where @path is not
+ * a preset. adopt frees @read, and is NULL if the parse failed; what is
+ * known of the last pass is the caller's to free, NULL if not a slang,
+ * as is the reference to the files. */
+struct glslang_last_pass;
+typedef struct video_shader_read video_shader_read_t;
+video_shader_read_t *video_shader_read_new(const char *path);
+void video_shader_read_run(video_shader_read_t *read);
+struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
+      bool watch,
+      struct glslang_last_pass **last_pass, void **files);
+void video_shader_read_free(video_shader_read_t *read);
+
+/* For a driver's shader_load_begin: the preset of @d, which is the
+ * driver's to keep and free. It was parsed ahead, or is here, and @d has
+ * the files (include_cache). NULL if it could not be. */
+struct shader_load_deferred;
+struct video_shader *video_shader_deferred_preset(
+      struct shader_load_deferred *d);
+/* Sets @d, which is idle, out for the filter chains that views lack */
+void video_shader_load_views(struct shader_load_deferred *d);
+/* What d->next asks for, once the load before it has ended */
+void video_shader_load_follow(struct shader_load_deferred *d);
+/* Drops what was parsed for a load that has not begun */
+void video_shader_deferred_parsed_free(struct shader_load_deferred *d);
+/* The load whose preset was read (d->parsed), begun by the driver or,
+ * where it takes none in steps, set at once. Under threaded video the
+ * begin is posted, and a later call takes the answer. */
+void video_shader_deferred_begin(struct shader_load_deferred *d);
 
 /* As video_shader_load_preset_into_shader, registering no file watch;
  * parameters resolved. */
@@ -523,6 +568,15 @@ void video_shader_cache_unmap(video_shader_cache_view_t *view);
  **/
 bool video_shader_cache_write(enum video_shader_cache_kind kind,
       const char *key, const void *data, size_t len);
+
+/* The same two with @root for the cache directory, as
+ * video_shader_cache_root() copied it from the settings (the caller's to
+ * free, NULL for none): for a task that may outlast those. */
+char *video_shader_cache_root(void);
+bool video_shader_cache_map_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, video_shader_cache_view_t *view);
+bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, const void *data, size_t len);
 
 RETRO_END_DECLS
 

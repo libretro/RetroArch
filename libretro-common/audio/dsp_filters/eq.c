@@ -33,6 +33,11 @@
 
 #include "fft/fft.c"
 
+/* The filter's response is real, so a stereo frame goes through the
+ * transform as one complex value, left real and right imaginary, and the
+ * two come out filtered and still apart: one transform each way for both
+ * channels, read from and written to interleaved samples as they are. */
+
 /* int16 path: a fixed-point mirror of the float FFT convolution. Samples
  * enter the transform in Q13, twiddles are Q30, and each butterfly stage
  * halves the whole block (tracking a shared exponent) when a value could
@@ -42,11 +47,15 @@
 #define EQ_I16_LIMIT    ((int32_t)1 << 29)
 #define EQ_I16_SAVE_MAX ((int32_t)1 << 30)
 
+/* The most frames the audio driver passes at a time. The output has room
+ * for them from the start, and grows only for a larger call. */
+#define EQ_CALL_FRAMES 1024
+
 struct eq_data
 {
    fft_t *fft;
-   /* Every array below except the two output buffers is a view into this
-    * one block. */
+   /* Every array below except the output buffer is a view into this one
+    * block. */
    uint8_t *arena;
    float *save;
    float *block;
@@ -57,13 +66,10 @@ struct eq_data
    int32_t *work_i;
    int32_t *filter_i;
    int32_t *twiddle_i;
-   /* Output grows to the largest call seen: each completed block emits
-    * block_size frames, and the float inverse transform writes a further
-    * block_size frames of tail past them. */
-   float *buffer;
+   /* Whole blocks out, float or int16: only one of the two runs in a
+    * call, and what the last one handed out has been used by then. */
+   void *buffer;
    size_t buffer_cap;
-   int16_t *buffer_i16;
-   size_t buffer_i16_cap;
    unsigned block_size;
    unsigned block_ptr;
    unsigned block_ptr_i;
@@ -77,16 +83,19 @@ struct eq_gain
    float gain; /* Linear. */
 };
 
-/* Grows *buf to at least need elements; cap counts elements. */
-static int eq_reserve(void **buf, size_t *cap, size_t elem, size_t need)
+/* Makes room for that many blocks out; the capacity counts bytes. */
+static int eq_reserve(struct eq_data *eq, size_t blocks, size_t elem)
 {
    void *p;
-   if (need <= *cap)
+   size_t need = blocks * eq->block_size * 2 * elem;
+   if (need <= eq->buffer_cap)
       return 1;
-   if (!(p = realloc(*buf, need * elem)))
+   /* Nothing in it is kept from call to call. */
+   if (!(p = malloc(need)))
       return 0;
-   *buf = p;
-   *cap = need;
+   free(eq->buffer);
+   eq->buffer     = p;
+   eq->buffer_cap = need;
    return 1;
 }
 
@@ -99,67 +108,70 @@ static void eq_free(void *data)
    fft_free(eq->fft);
    free(eq->arena);
    free(eq->buffer);
-   free(eq->buffer_i16);
    free(eq);
+}
+
+/* Convolves one full input block, emitting block_size frames to out. */
+static void eq_block(struct eq_data *eq, float *out, const float *in)
+{
+   unsigned i;
+   unsigned len = eq->block_size * 2;
+   const float *res;
+
+   fft_process_forward_padded(eq->fft, eq->fftblock, (const fft_complex_t*)in);
+   res = (const float*)fft_process_inverse_filtered(eq->fft,
+         eq->fftblock, eq->filter);
+
+   /* Overlap add method, so add in saved block now. */
+   for (i = 0; i < len; i++)
+      out[i]      = res[i] + eq->save[i];
+   /* Save block for later. */
+   memcpy(eq->save, res + len, len * sizeof(float));
 }
 
 static void eq_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
    float *out;
-   const float *in;
-   unsigned input_frames;
-   struct eq_data *eq = (struct eq_data*)data;
-   size_t blocks      = ((size_t)eq->block_ptr + input->frames) / eq->block_size;
+   struct eq_data *eq    = (struct eq_data*)data;
+   const float *in       = input->samples;
+   unsigned input_frames = input->frames;
+   size_t blocks         = ((size_t)eq->block_ptr + input_frames) / eq->block_size;
 
-   if (!eq_reserve((void**)&eq->buffer, &eq->buffer_cap, sizeof(float),
-            (blocks + 1) * eq->block_size * 2))
+   output->samples       = input->samples;
+   output->frames        = 0;
+   if (!eq_reserve(eq, blocks, sizeof(float)))
    {
-      output->samples = input->samples;
-      output->frames  = input->frames;
+      output->frames     = input->frames;
       return;
    }
-
-   output->samples    = eq->buffer;
-   output->frames     = 0;
-
-   out                = eq->buffer;
-   in                 = input->samples;
-   input_frames       = input->frames;
+   out = (float*)eq->buffer;
+   if (blocks)
+      output->samples    = out;
 
    while (input_frames)
    {
+      const float *block   = in;
       unsigned write_avail = eq->block_size - eq->block_ptr;
 
       if (input_frames < write_avail)
          write_avail = input_frames;
 
-      memcpy(eq->block + eq->block_ptr * 2, in, write_avail * 2 * sizeof(float));
+      /* A block that is whole in the input is read there. */
+      if (write_avail < eq->block_size)
+      {
+         memcpy(eq->block + eq->block_ptr * 2, in,
+               write_avail * 2 * sizeof(float));
+         block = eq->block;
+      }
 
       in            += write_avail * 2;
       input_frames  -= write_avail;
       eq->block_ptr += write_avail;
 
-      /* Convolve a new block. */
       if (eq->block_ptr == eq->block_size)
       {
-         unsigned i, c;
-
-         for (c = 0; c < 2; c++)
-         {
-            fft_process_forward(eq->fft, eq->fftblock, eq->block + c, 2);
-            for (i = 0; i < 2 * eq->block_size; i++)
-               eq->fftblock[i] = fft_complex_mul(eq->fftblock[i], eq->filter[i]);
-            fft_process_inverse(eq->fft, out + c, eq->fftblock, 2);
-         }
-
-         /* Overlap add method, so add in saved block now. */
-         for (i = 0; i < 2 * eq->block_size; i++)
-            out[i]      += eq->save[i];
-
-         /* Save block for later. */
-         memcpy(eq->save, out + 2 * eq->block_size, 2 * eq->block_size * sizeof(float));
-
+         eq_block(eq, out, block);
          out            += eq->block_size * 2;
          output->frames += eq->block_size;
          eq->block_ptr   = 0;
@@ -207,10 +219,12 @@ static INLINE int32_t eq_half32(int32_t v)
 
 /* In-place radix-2 transform on interleaved Q-format complex values in
  * bit-reversed order; dir is -1 forward and +1 inverse, matching the
- * float butterflies. *exp gains one for every halving. */
-static void eq_fft_i(const struct eq_data *eq, int32_t *x, int dir, int *exp)
+ * float butterflies. *exp gains one for every halving. step is 1, or 2
+ * when the caller has done the first pass. */
+static void eq_fft_i(const struct eq_data *eq, int32_t *x, int dir, int *exp,
+      unsigned step)
 {
-   unsigned step, i, j;
+   unsigned i, j;
    unsigned n        = eq->fft->size;
    const int32_t *tw = eq->twiddle_i + 2 * (size_t)n;
    unsigned over     = 0;
@@ -218,7 +232,7 @@ static void eq_fft_i(const struct eq_data *eq, int32_t *x, int dir, int *exp)
    for (i = 0; i < 2 * n; i++)
       over |= EQ_I16_OVER(x[i]);
 
-   for (step = 1; step < n; step <<= 1)
+   for (; step < n; step <<= 1)
    {
       ptrdiff_t wstep = 2 * (ptrdiff_t)((int)n * dir / (int)step);
       /* |a| + |w * b| stays below 2^31 while every value is below 2^29. */
@@ -312,52 +326,54 @@ static INLINE int32_t eq_to_q8(int32_t v, int shift)
    return (int32_t)r;
 }
 
-/* Convolves one full input block, emitting block_size frames to out. */
-static void eq_block_i16(struct eq_data *eq, int16_t *out)
+/* eq_block for int16. */
+static void eq_block_i16(struct eq_data *eq, int16_t *out, const int16_t *in)
 {
-   unsigned i, c;
+   int shift;
+   unsigned i;
    unsigned n                = eq->fft->size;
+   unsigned len              = eq->block_size * 2;
    const unsigned *bitinv    = eq->fft->bitinverse_buffer;
    int32_t *x                = eq->work_i;
+   int exp                   = -EQ_I16_IN_SHIFT;
 
-   for (c = 0; c < 2; c++)
+   /* The second half of the transform is zero, so the first pass only
+    * repeats each value; see fft_process_forward_padded. */
+   for (i = 0; i < eq->block_size; i++)
    {
-      int exp = -EQ_I16_IN_SHIFT;
-      int shift;
+      int32_t *pair = x + 2 * bitinv[i];
+      int32_t l     = (int32_t)in[2 * i]     * (1 << EQ_I16_IN_SHIFT);
+      int32_t r     = (int32_t)in[2 * i + 1] * (1 << EQ_I16_IN_SHIFT);
+      pair[0]       = l;
+      pair[1]       = r;
+      pair[2]       = l;
+      pair[3]       = r;
+   }
+   eq_fft_i(eq, x, -1, &exp, 2);
+   eq_spectrum_mul_i(eq, x, &exp);
+   /* The inverse runs in natural order in place, so reorder first. */
+   for (i = 0; i < n; i++)
+   {
+      unsigned k = bitinv[i];
+      if (k > i)
+      {
+         int32_t tr = x[2 * i], ti = x[2 * i + 1];
+         x[2 * i]     = x[2 * k];
+         x[2 * i + 1] = x[2 * k + 1];
+         x[2 * k]     = tr;
+         x[2 * k + 1] = ti;
+      }
+   }
+   eq_fft_i(eq, x, 1, &exp, 1);
 
-      for (i = 0; i < n; i++)
-      {
-         unsigned k   = bitinv[i];
-         x[2 * k]     = (i < eq->block_size)
-            ? (int32_t)eq->block_i[2 * i + c] * (1 << EQ_I16_IN_SHIFT) : 0;
-         x[2 * k + 1] = 0;
-      }
-      eq_fft_i(eq, x, -1, &exp);
-      eq_spectrum_mul_i(eq, x, &exp);
-      /* The inverse runs in natural order in place, so reorder first. */
-      for (i = 0; i < n; i++)
-      {
-         unsigned k = bitinv[i];
-         if (k > i)
-         {
-            int32_t tr = x[2 * i], ti = x[2 * i + 1];
-            x[2 * i]     = x[2 * k];
-            x[2 * i + 1] = x[2 * k + 1];
-            x[2 * k]     = tr;
-            x[2 * k + 1] = ti;
-         }
-      }
-      eq_fft_i(eq, x, 1, &exp);
-
-      /* Real part times 2^exp / n, in Q8. */
-      shift = exp - (int)eq->fft_log2 + 8;
-      for (i = 0; i < eq->block_size; i++)
-      {
-         int64_t v = (int64_t)eq_to_q8(x[2 * i], shift) + eq->save_i[2 * i + c];
-         v         = eq_rsh(v, 8);
-         out[2 * i + c] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
-         eq->save_i[2 * i + c] = eq_to_q8(x[2 * (i + eq->block_size)], shift);
-      }
+   /* Times 2^exp / n, in Q8. */
+   shift = exp - (int)eq->fft_log2 + 8;
+   for (i = 0; i < len; i++)
+   {
+      int64_t v     = (int64_t)eq_to_q8(x[i], shift) + eq->save_i[i];
+      v             = eq_rsh(v, 8);
+      out[i]        = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+      eq->save_i[i] = eq_to_q8(x[i + len], shift);
    }
 }
 
@@ -372,24 +388,28 @@ static void eq_process_i16(void *data, struct dspfilter_output_i16 *output,
 
    output->samples       = input->samples;
    output->frames        = 0;
-   if (blocks && !eq_reserve((void**)&eq->buffer_i16, &eq->buffer_i16_cap,
-            sizeof(int16_t), blocks * eq->block_size * 2))
+   if (!eq_reserve(eq, blocks, sizeof(int16_t)))
    {
       output->frames = input->frames;
       return;
    }
+   out = (int16_t*)eq->buffer;
    if (blocks)
-      output->samples = eq->buffer_i16;
-   out = eq->buffer_i16;
+      output->samples = out;
 
    while (input_frames)
    {
+      const int16_t *block = in;
       unsigned write_avail = eq->block_size - eq->block_ptr_i;
       if (input_frames < write_avail)
          write_avail = input_frames;
 
-      memcpy(eq->block_i + eq->block_ptr_i * 2, in,
-            write_avail * 2 * sizeof(int16_t));
+      if (write_avail < eq->block_size)
+      {
+         memcpy(eq->block_i + eq->block_ptr_i * 2, in,
+               write_avail * 2 * sizeof(int16_t));
+         block = eq->block_i;
+      }
 
       in              += write_avail * 2;
       input_frames    -= write_avail;
@@ -397,7 +417,7 @@ static void eq_process_i16(void *data, struct dspfilter_output_i16 *output,
 
       if (eq->block_ptr_i == eq->block_size)
       {
-         eq_block_i16(eq, out);
+         eq_block_i16(eq, out, block);
          out            += eq->block_size * 2;
          output->frames += eq->block_size;
          eq->block_ptr_i = 0;
@@ -622,7 +642,7 @@ static void *eq_init(const struct dspfilter_info *info,
     * blocks come out of one zeroed arena, each region starting on a
     * 64-byte boundary. */
    save_len       = EQ_ARENA_NEXT(0,        size * 2 * sizeof(*eq->save));
-   block_len      = EQ_ARENA_NEXT(save_len, 2 * size * 2 * sizeof(*eq->block));
+   block_len      = EQ_ARENA_NEXT(save_len, size * 2 * sizeof(*eq->block));
    fftblock_len   = EQ_ARENA_NEXT(block_len, 2 * size * sizeof(*eq->fftblock));
    filter_len     = EQ_ARENA_NEXT(fftblock_len, 2 * size * sizeof(*eq->filter));
    /* int16 path: input block, Q8 overlap tail, transform scratch, filter
@@ -650,7 +670,8 @@ static void *eq_init(const struct dspfilter_info *info,
     */
    eq->fft        = fft_new(size_log2 + 1);
 
-   if (!eq->fft || !eq->arena)
+   if (     !eq->fft || !eq->arena
+         || !eq_reserve(eq, (size - 1 + EQ_CALL_FRAMES) / size, sizeof(float)))
       goto error;
 
    create_filter(eq, size_log2, gains, num_gain, beta, filter_path);
@@ -686,6 +707,10 @@ static void *eq_init(const struct dspfilter_info *info,
                ldexp(eq->filter[k].real, -eq->filter_exp) + 0.5);
          eq->filter_i[2 * k + 1] = (int32_t)floor(
                ldexp(eq->filter[k].imag, -eq->filter_exp) + 0.5);
+         /* The float path's inverse leaves the division by its size to
+          * the filter. */
+         eq->filter[k].real /= n;
+         eq->filter[k].imag /= n;
       }
    }
 

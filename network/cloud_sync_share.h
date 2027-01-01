@@ -39,6 +39,7 @@
 #include <compat/strl.h>
 #include <features/features_cpu.h>
 #include <lrc_hash.h>
+#include <file/file_path.h>
 #include <streams/file_stream.h>
 
 #include "cloud_sync_driver.h"
@@ -380,6 +381,312 @@ static INLINE void cloud_sync_tmp_settle(cloud_sync_tmp_t *t, const char *note)
       return;
    filestream_delete(note);
    t->path[0] = '\0';
+}
+
+/* A file on its way from the share, over as many connections as that takes,
+ * and from one sync to the next: what there is of it goes on for as long as
+ * the share's file is the same by size and time. */
+#define CLOUD_SYNC_PART_LESS  4096        /* the end may not have been written */
+#define CLOUD_SYNC_PART_PIECE (64 * 1024)
+
+typedef struct
+{
+   RFILE   *file;    /* where @at is */
+   uint64_t at;
+   uint64_t from;    /* @at as this try began */
+   uint64_t size;
+   uint64_t mtime;
+   uint32_t nsec;
+   bool     bad;     /* the local file could not be written */
+   bool     cut;     /* a try was: ask for no more than PART_PIECE at a time,
+                        for a line that is not up for longer */
+   MD5_CTX  md5;     /* of what there is */
+} cloud_sync_part_t;
+
+/* What an earlier sync left at @path into @p; false when there is nothing
+ * of use */
+static INLINE bool cloud_sync_part_left(cloud_sync_part_t *p, const char *path,
+      const cloud_sync_version_t *v)
+{
+   uint8_t *buf;
+   int64_t  left;
+   int64_t  len = 0;
+
+   if (     !v || !v->keep || !path_is_valid(path)
+         || !cloud_sync_stat_alike(v, p->size, p->mtime, p->nsec)
+         || !(p->file = filestream_open(path,
+                 RETRO_VFS_FILE_ACCESS_READ_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   left = filestream_get_size(p->file) - CLOUD_SYNC_PART_LESS;
+   if (     left > 0 && (uint64_t)left < p->size
+         && (buf = (uint8_t*)malloc(CLOUD_SYNC_PART_PIECE)))
+   {
+      MD5_Init(&p->md5);
+      while (len < left)
+      {
+         int64_t n = filestream_read(p->file, buf,
+               left - len < CLOUD_SYNC_PART_PIECE ? left - len : CLOUD_SYNC_PART_PIECE);
+         if (n <= 0)
+            break;
+         MD5_Update(&p->md5, buf, (unsigned long)n);
+         len += n;
+      }
+      free(buf);
+      if (     len == left
+            && filestream_truncate(p->file, left) == 0
+            && filestream_seek(p->file, left, RETRO_VFS_SEEK_POSITION_START) == 0)
+      {
+         p->at = (uint64_t)left;
+         return true;
+      }
+   }
+   filestream_close(p->file);
+   p->file = NULL;
+   return false;
+}
+
+/* For the file on the share, which is of @size and @mtime: @p->at is where
+ * to go on. False when @path can not be written. */
+static INLINE bool cloud_sync_part_begin(cloud_sync_part_t *p, const char *path,
+      cloud_sync_version_t *v, uint64_t size, uint64_t mtime, uint32_t nsec)
+{
+   bool same = p->file && p->at <= size
+         && p->size == size && p->mtime == mtime && p->nsec == nsec;
+   p->size   = size;
+   p->mtime  = mtime;
+   p->nsec   = nsec;
+   if (same || (!p->file && cloud_sync_part_left(p, path, v)))
+   {
+      if (v && p->at)
+         v->resumed = true;
+      p->from = p->at;
+      return true;
+   }
+   if (p->file)
+      filestream_close(p->file);
+   p->at   = p->from = 0;
+   p->file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   p->bad  = !p->file;
+   if (v)
+      v->resumed = false;
+   MD5_Init(&p->md5);
+   return p->file != NULL;
+}
+
+static INLINE bool cloud_sync_part_add(cloud_sync_part_t *p,
+      const uint8_t *data, size_t len)
+{
+   if (filestream_write(p->file, data, (int64_t)len) != (int64_t)len)
+   {
+      p->bad = true;
+      return false;
+   }
+   MD5_Update(&p->md5, data, (unsigned long)len);
+   p->at += len;
+   return true;
+}
+
+/* After a try that failed, the @tries'th: how many to count, one only when
+ * this brought a piece */
+static INLINE unsigned cloud_sync_part_cut(cloud_sync_part_t *p, unsigned tries)
+{
+   if (p->at >= p->from + CLOUD_SYNC_PART_PIECE)
+      tries = 1;
+   p->from  = p->at;
+   p->cut   = true;
+   return tries;
+}
+
+/* It did not get here: what did stays at @path for a caller that keeps it */
+static INLINE void cloud_sync_part_drop(cloud_sync_part_t *p, const char *path,
+      const cloud_sync_version_t *v)
+{
+   if (!p->file)
+      return;
+   filestream_close(p->file);
+   p->file = NULL;
+   if (p->bad || !v || !v->keep)
+      filestream_delete(path);
+}
+
+/* The other way: an upload's temporary file on the share, of which @at bytes
+ * are known to be there. Every few seconds of a large one the driver waits
+ * for the server to have written what it was sent, and notes that here and
+ * in a local file, for the next connection, or the next sync, to go on
+ * from. Once whole it is no longer noted: from there on it can become the
+ * save itself. */
+#ifndef CLOUD_SYNC_SENT_LARGE
+#define CLOUD_SYNC_SENT_LARGE (256 * 1024)
+#endif
+#define CLOUD_SYNC_SENT_USEC ((retro_time_t)2 * 1000000)
+#define CLOUD_SYNC_SENT_LATER_USEC ((retro_time_t)5 * 1000000) /* the next times */
+
+typedef struct
+{
+   char         path[PATH_MAX_LENGTH]; /* the temporary file, or empty */
+   char         key[PATH_MAX_LENGTH];  /* the save it is of */
+   char         md5[33];               /* of the first @at bytes */
+   uint64_t     at;
+   uint64_t     from;                  /* @at as this try began */
+   retro_time_t when;                  /* it was last noted, or begun */
+   uint64_t     mark;                  /* where it was then */
+   size_t       piece;                 /* to send at a time */
+   bool         used;                  /* in this sync */
+   bool         cut;                   /* as cloud_sync_part_t's */
+} cloud_sync_sent_t;
+
+static INLINE void cloud_sync_sent_clear(cloud_sync_sent_t *p, const char *note)
+{
+   if (*p->path)
+      filestream_delete(note);
+   p->path[0] = '\0';
+   p->at      = p->from = 0;
+}
+
+/* What an earlier sync noted: "<at> <md5>", the save, the file */
+static INLINE void cloud_sync_sent_read(cloud_sync_sent_t *p, const char *note)
+{
+   char   *path;
+   char   *end;
+   int64_t len = 0;
+   char   *s   = NULL;
+   memset(p, 0, sizeof(*p));
+   if (!path_is_valid(note) || filestream_read_file(note, (void**)&s, &len) <= 0)
+      return;
+   if (     s && (end = strchr(s, '\n')) && end - s > 34 && end[-33] == ' '
+         && (path = strchr(end + 1, '\n')))
+   {
+      size_t _len;
+      *path++ = '\0';
+      _len    = strcspn(path, "\r\n");
+      /* Never a file that is not an upload's; and it ends with a line */
+      if (     path[_len] == '\n'
+            && _len > STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX) && _len < sizeof(p->path)
+            && !strncmp(path + _len - STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX),
+               CLOUD_SYNC_TMP_SUFFIX, STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX))
+            && strlcpy(p->key, end + 1, sizeof(p->key)) < sizeof(p->key))
+      {
+         const char *c;
+         memcpy(p->md5, end - 32, 32);
+         for (c = s; *c >= '0' && *c <= '9' && p->at < ((uint64_t)1 << 56); c++)
+            p->at = p->at * 10 + (uint64_t)(*c - '0');
+         memcpy(p->path, path, _len);
+         p->path[_len] = '\0';
+      }
+   }
+   free(s);
+   /* cut off as it was written: the upload's own note sees to the file */
+   if (!*p->path)
+      filestream_delete(note);
+}
+
+/* The first @at bytes of @p are there, with the @md5 of those. The file is
+ * written no more than every CLOUD_SYNC_SENT_USEC. */
+static INLINE void cloud_sync_sent_note(cloud_sync_sent_t *p, const char *note,
+      const char *key, const char *path, uint64_t at, const MD5_CTX *md5)
+{
+   unsigned char digest[16];
+   MD5_CTX       ctx = *md5;
+   char          line[64];
+   RFILE        *f;
+   retro_time_t  now = cpu_features_get_time_usec();
+   MD5_Final(digest, &ctx);
+   cloud_sync_md5_hex(p->md5, digest);
+   if (p->key != key)
+      strlcpy(p->key, key, sizeof(p->key));
+   if (p->path != path)
+      strlcpy(p->path, path, sizeof(p->path));
+   p->at = at;
+   if (now - p->when < CLOUD_SYNC_SENT_USEC)
+      return;
+   /* Eight are under way together. More than the line takes in that time
+    * and the wait for them is as much longer. */
+   p->piece = (size_t)((at - p->mark) * (CLOUD_SYNC_SENT_USEC / 1000)
+         / (uint64_t)((now - p->when) / 1000) / 8);
+   if (p->piece < CLOUD_SYNC_PART_PIECE || p->cut)
+      p->piece = CLOUD_SYNC_PART_PIECE;
+   p->when  = now;
+   p->mark  = at;
+   if (!(f = filestream_open(note, RETRO_VFS_FILE_ACCESS_WRITE,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return;
+   snprintf(line, sizeof(line), "%" PRIu64 " %s\n", at, p->md5);
+   filestream_write(f, line, (int64_t)strlen(line));
+   filestream_write(f, p->key, (int64_t)strlen(p->key));
+   filestream_write(f, "\n", 1);
+   filestream_write(f, p->path, (int64_t)strlen(p->path));
+   filestream_write(f, "\n", 1);
+   filestream_close(f);
+}
+
+/* Writing begins, at @at */
+static INLINE void cloud_sync_sent_begin(cloud_sync_sent_t *p, uint64_t at)
+{
+   p->when = cpu_features_get_time_usec();
+   p->mark = at;
+   if (p->piece < CLOUD_SYNC_PART_PIECE)
+      p->piece = CLOUD_SYNC_PART_PIECE;
+}
+
+/* Whether it is time to see to what is there, with @at bytes sent: often on
+ * a line that was cut, and may not be up for long */
+static INLINE bool cloud_sync_sent_due(const cloud_sync_sent_t *p,
+      const char *path, uint64_t at)
+{
+   if (p->cut)
+      return at - (string_is_equal(p->path, path) ? p->at : 0)
+         >= 2 * CLOUD_SYNC_PART_PIECE;
+   return cpu_features_get_time_usec() - p->when
+      >= (string_is_equal(p->path, path) ? CLOUD_SYNC_SENT_LATER_USEC : CLOUD_SYNC_SENT_USEC);
+}
+
+/* Whether @rfile still begins with what is there: it is at the byte after
+ * then, and @md5 is of those before. Else both are at the start. */
+static INLINE bool cloud_sync_sent_same(const cloud_sync_sent_t *p,
+      RFILE *rfile, MD5_CTX *md5)
+{
+   uint8_t *buf;
+   uint64_t left = p->at;
+   MD5_Init(md5);
+   if (left && (buf = (uint8_t*)malloc(CLOUD_SYNC_PART_PIECE)))
+   {
+      unsigned char digest[16];
+      char          hex[33];
+      MD5_CTX       ctx;
+      if (filestream_seek(rfile, 0, RETRO_VFS_SEEK_POSITION_START) == 0)
+         while (left)
+         {
+            int64_t n = filestream_read(rfile, buf, left < CLOUD_SYNC_PART_PIECE
+                  ? (int64_t)left : CLOUD_SYNC_PART_PIECE);
+            if (n <= 0)
+               break;
+            MD5_Update(md5, buf, (unsigned long)n);
+            left -= (uint64_t)n;
+         }
+      free(buf);
+      ctx = *md5;
+      MD5_Final(digest, &ctx);
+      cloud_sync_md5_hex(hex, digest);
+      if (!left && !strcmp(hex, p->md5))
+         return true;
+      MD5_Init(md5);
+   }
+   filestream_seek(rfile, 0, RETRO_VFS_SEEK_POSITION_START);
+   return false;
+}
+
+/* As cloud_sync_part_cut() */
+static INLINE unsigned cloud_sync_sent_cut(cloud_sync_sent_t *p, unsigned tries)
+{
+   if (*p->path && p->at >= p->from + CLOUD_SYNC_PART_PIECE)
+      tries = 1;
+   p->from  = p->at;
+   p->cut   = true;
+   p->piece = CLOUD_SYNC_PART_PIECE;
+   return tries;
 }
 
 #endif

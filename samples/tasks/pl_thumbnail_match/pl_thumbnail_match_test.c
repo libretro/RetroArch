@@ -33,6 +33,7 @@
 #include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <formats/rjson.h>
+#include <memmap.h>
 #include <queues/task_queue.h>
 #include <vfs/vfs_implementation.h>
 
@@ -114,6 +115,21 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
       return false;
    return gfx_thumbnail_results_set(t, rec, type, name);
 }
+/* Make any later read of a retired cache page fail immediately. */
+static size_t retired_bytes;
+static bool refuse_reserve;
+static void *cache_reserve(size_t size)
+{
+   return refuse_reserve ? NULL : memreserve(size);
+}
+static void cache_decommit(void *base, size_t size, bool strict)
+{
+   (void)strict;
+   retired_bytes += size;
+   memdecommit(base, size, true);
+}
+#define memreserve cache_reserve
+#define memdecommit cache_decommit
 #define encoding_crc32 counted_crc32
 #define libretrodb_scan_step counted_scan_step
 #define gfx_thumbnail_results_add_prefixes failing_results_add
@@ -125,6 +141,8 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
 #undef gfx_thumbnail_results_add_prefixes
 #undef libretrodb_scan_step
 #undef encoding_crc32
+#undef memreserve
+#undef memdecommit
 
 #define FIX "fixture"
 
@@ -486,6 +504,52 @@ static void lane_lazy_results_sort(void)
             "cancel borrowed merge");
       gfx_thumbnail_results_free(t);
       oom_size = 0;
+   }
+}
+
+/* With capacity 8192 the unused records hold two, one or no arrays
+ * of path/record pairs. Force the owned allocation to fail before any
+ * record moves, then retry and check stable order across a long cycle.
+ * The last table exercises direct merging for repeated paths. */
+static void lane_indirect_results(void)
+{
+   static const size_t counts[] = { 5000, 6400, 8192, 32768 };
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      size_t i;
+      size_t n = counts[pass];
+      gfx_thumbnail_results_t *t = gfx_thumbnail_results_new();
+      if (!t)
+      {
+         CHECK(false, "allocate indirect results table");
+         return;
+      }
+      for (i = 0; i < n; i++)
+         if (gfx_thumbnail_results_add(t, i ? "a" : "b", "Game", "", "Sys") != i)
+            break;
+      CHECK(i == n, "fill indirect results");
+      if (i != n)
+      {
+         gfx_thumbnail_results_free(t);
+         continue;
+      }
+      gfx_thumbnail_results_set(t, 1, 0, "first.png");
+      gfx_thumbnail_results_set(t, n - 1, 0, "last.png");
+      oom_hits = 0;
+      oom_size = n * ((pass == 1 || pass == 2)
+            ? pass * 2 * sizeof(void*) : sizeof(*t->recs));
+      gfx_thumbnail_results_sort(t);
+      CHECK(oom_hits == (pass != 0) && t->sorted == !pass && !t->sorting
+            && (!pass || !strcmp(t->recs[0].key[0], "b")),
+            "borrow available arrays and preserve records on failure %u", pass);
+      oom_size = 0;
+      gfx_thumbnail_results_sort(t);
+      CHECK(t->sorted && !t->scratch && !strcmp(t->recs[n - 1].key[0], "b")
+            && string_is_equal(t->recs[0].names[0], "first.png")
+            && string_is_equal(t->recs[n - 2].names[0], "last.png"),
+            "stable rotation across steps %u", pass);
+      gfx_thumbnail_results_free(t);
    }
 }
 
@@ -1158,6 +1222,7 @@ static void count_leftovers(retro_task_t *task, retro_time_t took)
    if (     task->handler == task_pl_thumbnail_match_handler && m
          && m->status == PL_THUMB_MATCH_DONE
          && (     m->dir || m->index || m->want || m->hits
+               || m->query || m->writer || m->out
                || (m->lend && !(m->flags & PL_THUMB_MATCH_FLAG_THEN_RESOLVE))
                || m->rdbs || m->system_art || m->scratch || m->scan))
       leftovers++;
@@ -2160,6 +2225,121 @@ static void lane_hidden_table(void)
    gfx_thumbnail_results_deinit();
    if (failures == had)
       fprintf(stderr, "[pass] hidden table name\n");
+}
+
+/* Start from the writer's exact output, then change one byte in the
+ * first or second chunk. The matching prefix must reach disk too. */
+static void lane_cache_prefix(void)
+{
+   char *original = NULL;
+   unsigned pass;
+   fixture_init();
+   for (pass = 0; pass < 4; pass++)
+   {
+      pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+      size_t peak = 0;
+      unsigned i;
+      char *after;
+      CHECK(m, "allocate prefix fixture");
+      if (!m)
+         break;
+      playlist_config_set_path(&m->playlist_config, pl_path);
+      m->cache_path = cache_path;
+      m->flags = PL_THUMB_MATCH_FLAG_RESOLVE;
+      if (pass)
+      {
+         if (pass < 3)
+         {
+            size_t pos = (pass - 1) * PL_THUMB_MATCH_CHUNK + 100;
+            original[pos] ^= 1;
+            CHECK(write_text(cache_path, original), "change cache chunk %u", pass);
+            original[pos] ^= 1;
+         }
+         pl_thumb_match_cache_open(m);
+         while (m->status == PL_THUMB_MATCH_CACHE_READ)
+            pl_thumb_match_cache_read(m);
+      }
+      m->results = gfx_thumbnail_results_new();
+      for (i = 0; i < 4096; i++)
+         if (gfx_thumbnail_results_add(m->results, "Game.zip", "Game", "", SYS) != i)
+            break;
+      CHECK(i == 4096, "fill prefix fixture");
+      m->status = PL_THUMB_MATCH_SERIALIZE;
+      while (m->status != PL_THUMB_MATCH_DONE)
+      {
+         size_t bytes;
+         pl_thumb_match_step(m, NULL);
+         bytes = m->writer ? rjsonwriter_count_memory_buffer(m->writer) : 0;
+         if (bytes > peak)
+            peak = bytes;
+      }
+      CHECK(!!(m->flags & PL_THUMB_MATCH_FLAG_CHANGED) == (pass != 3),
+            "unchanged cache detection %u", pass);
+      if (pass == 1 || pass == 2)
+         CHECK(peak < pass * PL_THUMB_MATCH_CHUNK + 1024,
+               "stream after mismatch %u: %u bytes buffered", pass, (unsigned)peak);
+      pl_thumb_match_deinit(m);
+      free(m);
+      after = read_cache();
+      if (!pass)
+      {
+         original = after;
+         CHECK(original && strlen(original) > 3 * PL_THUMB_MATCH_CHUNK,
+               "multi-chunk cache");
+         if (!original || strlen(original) <= 3 * PL_THUMB_MATCH_CHUNK)
+            break;
+      }
+      else
+      {
+         CHECK(after && !strcmp(original, after), "identical output %u", pass);
+         free(after);
+      }
+   }
+   free(original);
+}
+
+/* Cancel an explicit save between batches, with the old cache still
+ * in place and the writer ready to reuse its buffer. */
+static void lane_cancel_batch(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   char *label = (char*)malloc(PL_THUMB_MATCH_CHUNK + 1);
+   char *old;
+   unsigned steps = 0;
+   CHECK(m && label, "allocate batch fixture");
+   if (!m || !label)
+   {
+      free(label);
+      free(m);
+      return;
+   }
+   fixture_init();
+   CHECK(write_text(cache_path, "original"), "seed cache before save");
+   playlist_config_set_path(&m->playlist_config, pl_path);
+   m->cache_path = cache_path;
+   filestream_atomic_temp_name(m->path, sizeof(m->path), cache_path);
+   m->flags = PL_THUMB_MATCH_FLAG_SAVE;
+   m->status = PL_THUMB_MATCH_SERIALIZE;
+   m->notes = gfx_thumbnail_results_new();
+   memset(label, 'x', PL_THUMB_MATCH_CHUNK);
+   label[PL_THUMB_MATCH_CHUNK] = 0;
+   CHECK(gfx_thumbnail_results_add(m->notes, "a", label, "", SYS) == 0
+         && gfx_thumbnail_results_set(m->notes, 0, 0, "art.png"),
+         "one note spans two writes");
+   free(label);
+   while (steps++ < 16 && m->status != PL_THUMB_MATCH_DONE
+         && !(m->file && m->status == PL_THUMB_MATCH_SERIALIZE))
+      pl_thumb_match_step(m, NULL);
+   CHECK(m->file && m->writer && !m->out && path_is_valid(m->path)
+         && !rjsonwriter_count_memory_buffer(m->writer),
+         "reuse the drained buffer before writing the footer");
+   pl_thumb_match_fail(m);
+   old = read_cache();
+   CHECK(old && !strcmp(old, "original") && !path_is_valid(m->path),
+         "cancel between batches removes only the temporary file");
+   free(old);
+   pl_thumb_match_deinit(m);
+   free(m);
 }
 
 /* Quitting cancels every task; a write cut short leaves no file. */
@@ -3613,6 +3793,8 @@ static size_t last_t1_moved;
 static unsigned save_items;
 static unsigned save_sorting;
 static size_t most_save_recs;
+static size_t most_stream_bytes;
+static size_t stream_crc_bytes;
 static const void *last_save;
 static size_t last_save_pos;
 
@@ -3636,6 +3818,13 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    if (task->handler != task_pl_thumbnail_match_handler || !m)
       return;
    count_leftovers(task, took);
+   if (m->writer && !(m->flags & PL_THUMB_MATCH_FLAG_CACHE_FOUND))
+   {
+      size_t bytes = rjsonwriter_count_memory_buffer(m->writer);
+      if (bytes > most_stream_bytes)
+         most_stream_bytes = bytes;
+      stream_crc_bytes += crc_item;
+   }
    index_moves = sort_delta(m->index && m->index->sorting ? m->index : NULL,
          m->index ? &m->index->work.sort : NULL,
          &last_index, &last_index_moved);
@@ -3680,7 +3869,7 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    }
    if (!(m->flags & PL_THUMB_MATCH_FLAG_RESOLVE))
       return;
-   if (m->status > PL_THUMB_MATCH_RESOLVE && m->lend)
+   if (m->status > PL_THUMB_MATCH_RESOLVE && (m->lend || m->query))
       kept_playlist++;
    if (     m->status > PL_THUMB_MATCH_RDB
          && (m->want || m->rdbs || m->system_art || m->scan))
@@ -3768,6 +3957,7 @@ static void lane_bounded(void)
    config->capacity = BIG_ENTRIES;
    playlist_config_set_path(config, big_pl);
    most_moves  = most_sum = most_reads = 0;
+   most_stream_bytes = stream_crc_bytes = 0;
    all_moves   = all_sum  = all_reads  = 0;
    index_items = t1_items = 0;
    kept_playlist = kept_rdbs = kept_hits = leftovers = 0;
@@ -3810,6 +4000,12 @@ static void lane_bounded(void)
          save_sorting);
    CHECK(most_moves <= GFX_THUMBNAIL_MATCH_SORT_STEP,
          "one item moved %u records", (unsigned)most_moves);
+   /* The fixture's records are under 1 KiB. Only the record crossing
+    * the chunk boundary may extend the writer beyond one chunk. */
+   CHECK(most_stream_bytes >= PL_THUMB_MATCH_CHUNK
+         && most_stream_bytes < PL_THUMB_MATCH_CHUNK + 1024 && !stream_crc_bytes,
+         "stream new caches and saves: %u buffered, %u summed",
+         (unsigned)most_stream_bytes, (unsigned)stream_crc_bytes);
    CHECK(most_sum <= PL_THUMB_MATCH_CHUNK, "one item summed %u bytes",
          (unsigned)most_sum);
    CHECK(most_reads <= PL_THUMB_MATCH_RECORDS, "one item read %u rdb records",
@@ -3824,7 +4020,7 @@ static void lane_bounded(void)
    CHECK(index_items > 2 && t1_items > 4,
          "sorted in steps: %u index items, %u T1 items",
          index_items, t1_items);
-   CHECK(!kept_playlist, "the playlist outlived the resolve for %u items",
+   CHECK(!kept_playlist, "the playlist or query outlived the resolve for %u items",
          kept_playlist);
    CHECK(!kept_rdbs, "the want list outlived the rdb pass for %u items",
          kept_rdbs);
@@ -3915,6 +4111,57 @@ static void lane_lend(void)
       fprintf(stderr, "[pass] lend\n");
 }
 
+static void lane_cache_pages(void)
+{
+   static const char header[] = "{\"version\":\"1\",\"regions\":\"strict\",\"items\":[";
+   static const char row[] = "{\"path\":\"a.nes\",\"label\":\"A\\u0020B\","
+      "\"crc32\":\"1234\",\"system\":\"NES\",\"Named_Snaps\":\"art.png\"},";
+   size_t n = 16384;
+   size_t len = sizeof(header) - 1 + n * (sizeof(row) - 1) + 1;
+   char *data = (char*)malloc(len + 1);
+   size_t i;
+   unsigned pass;
+   CHECK(data, "allocate large cache fixture");
+   if (!data)
+      return;
+   memcpy(data, header, sizeof(header) - 1);
+   for (i = 0; i < n; i++)
+      memcpy(data + sizeof(header) - 1 + i * (sizeof(row) - 1), row, sizeof(row) - 1);
+   memcpy(data + len - 2, "]}", 3);
+   path_mkdir(FIX);
+   CHECK(write_text(FIX "/pages.thumbs", data), "write large cache");
+   for (pass = 0; pass < 2; pass++)
+   {
+      pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+      CHECK(m, "allocate cache reader");
+      if (!m)
+         break;
+      retired_bytes = 0;
+      refuse_reserve = pass != 0;
+      m->cache_path = FIX "/pages.thumbs";
+      m->results = gfx_thumbnail_results_new();
+      pl_thumb_match_cache_open(m);
+      while (m->status == PL_THUMB_MATCH_CACHE_READ)
+         pl_thumb_match_cache_read(m);
+      while (m->status == PL_THUMB_MATCH_CACHE_PARSE)
+         pl_thumb_match_cache_parse(m);
+      CHECK(m->cache_crc == encoding_crc32(0, (const uint8_t*)data, len)
+            && !m->buf && !m->json && gfx_thumbnail_results_count(m->results) == n
+            && string_is_equal(gfx_thumbnail_results_find(m->results,
+                  "a.nes", "A B", "NES", 0), "art.png"), "large cache contents");
+      if (pass)
+         CHECK(!retired_bytes, "heap fallback owns all cache pages");
+      else if (mempagesize() && mempagesize() <= PL_THUMB_MATCH_CHUNK)
+         CHECK(retired_bytes >= len / 2 && retired_bytes < len,
+               "release consumed input during parse");
+      refuse_reserve = false;
+      pl_thumb_match_deinit(m);
+      free(m);
+   }
+   filestream_delete(FIX "/pages.thumbs");
+   free(data);
+}
+
 static void lane_cache_lend(void)
 {
    static const char data[] =
@@ -3927,7 +4174,7 @@ static void lane_cache_lend(void)
    if (!m)
       return;
    path_mkdir(FIX);
-   strlcpy(m->cache_path, FIX "/lent.lpl.thumbs", sizeof(m->cache_path));
+   m->cache_path = FIX "/lent.lpl.thumbs";
    CHECK(write_text(m->cache_path, data), "write lent cache");
    m->results = gfx_thumbnail_results_new();
    pl_thumb_match_cache_open(m);
@@ -4035,7 +4282,7 @@ static void lane_repeated_database(void)
    lend.count = sizeof(names) / sizeof(names[0]);
    m->system_art = &art;
    memset(long_name, 'x', sizeof(long_name) - 1);
-   strlcpy(m->dir_database, "db.v1", sizeof(m->dir_database));
+   pl_thumb_match_database_dir(m, "db.v1");
    for (i = 0; i < lend.count; i++)
    {
       entries[i].row = &rows[i];
@@ -4089,6 +4336,7 @@ static void lane_repeated_database(void)
    }
    CHECK(m->rdb_count == 4 && m->want_count == 8
          && m->rdbs != &m->first_rdb && m->rdbs[0] == m->stem
+         && m->rdbs[1] == m->stem + strlen(m->stem) + 1
          && entries[6].anchor.rdb == 0
          && entries[4].anchor.rdb == 0 && !entries[5].anchor.crc
          && entries[0].anchor.rdb == 0 && entries[1].anchor.rdb == 0
@@ -4479,7 +4727,6 @@ static void lane_borrowed_stem(void)
       return;
    row.path = "roms/Game.zip";
    entry.row = &row;
-   entry.rec = PL_THUMB_MATCH_NONE;
    m->entries = &entry;
    m->entry_count = 1;
    m->systems = systems;
@@ -4500,7 +4747,6 @@ static void lane_borrowed_stem(void)
       long_path[sizeof(long_path) - 1] = 0;
       row.path = long_path;
       row.label = "Game";
-      entry.rec = PL_THUMB_MATCH_NONE;
       m->pos = 0;
       pl_thumb_match_resolve(m);
       found = gfx_thumbnail_results_find(m->results, row.path, "Game", "Sys", 0);
@@ -4683,7 +4929,7 @@ static void lane_folder_paths(void)
    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
    {
       unsigned t;
-      strlcpy(m->dir_thumbnails, i ? "thumbs/" : "", sizeof(m->dir_thumbnails));
+      m->dir_thumbnails = i ? "thumbs/" : "";
       for (t = 0; t < GFX_THUMBNAIL_RESULT_TYPES; t++)
       {
          fill_pathname_join_special(expected, m->dir_thumbnails, names[i],
@@ -4695,6 +4941,53 @@ static void lane_folder_paths(void)
       }
    }
    free(m);
+}
+
+/* Fill the name buffer, then the last eight bytes after the playlist
+ * path. A third name must stay valid outside both buffers. */
+static void lane_system_storage(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char first[NAME_MAX_LENGTH];
+   playlist_lend_row_t rows[3] = {0};
+   playlist_lend_t lend = {0};
+   pl_thumb_match_entry_t entries[3] = {0};
+   retro_task_t *task;
+   pl_thumb_match_t *m;
+   size_t i;
+   memset(path, 'p', sizeof(path));
+   path[sizeof(path) - 9] = 0;
+   memset(first, 'A', sizeof(first) - 1);
+   first[sizeof(first) - 1] = 0;
+   task = pl_thumb_match_task_new(path, "thumbs");
+   CHECK(task, "create a task with eight spare path bytes");
+   if (!task)
+      return;
+   m = (pl_thumb_match_t*)task->state;
+   playlist_config_set_path(&m->playlist_config, path);
+   lend.rows = rows;
+   lend.count = ARRAY_SIZE(rows);
+   m->lend = &lend;
+   m->entries = entries;
+   rows[0].db_name = first;
+   rows[1].db_name = "Console.rdb";
+   rows[2].db_name = "Extra.rdb";
+   for (i = 0; i < lend.count; i++)
+   {
+      rows[i].path = "game.zip";
+      pl_thumb_match_key(m);
+   }
+   CHECK(m->system_count == 3 && m->inline_systems == 2
+         && m->systems[0] == m->name
+         && m->systems[1] == m->playlist_config.path + sizeof(path) - 8
+         && !strcmp(m->systems[1], "Console")
+         && !strcmp(m->systems[2], "Extra")
+         && !strcmp(m->playlist_config.path, path),
+         "system names preserve the playlist path at the exact fit");
+   m->entries = NULL;
+   m->lend = NULL;
+   pl_thumb_match_deinit(m);
+   free(task);
 }
 
 static void lane_history_system(void)
@@ -4719,11 +5012,11 @@ static void lane_history_system(void)
       rows[i].path = i < 2 ? "First/game.zip" :
             (i == 2 ? "bare.zip" : "Second/game.zip");
       rows[i].core_path = (i == 1 || i == 4) ? "named" : "folder";
-      m->name[0] = '\0';
+      m->path[0] = '\0';
       pl_thumb_match_key(m);
    }
    CHECK(m->folder_core == &cores[1] && m->resolved_core == &cores[0]
-         && !*m->name && m->entry_count == 4 && m->system_count == 3
+         && !*m->path && m->entry_count == 4 && m->system_count == 3
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
          && string_is_equal(m->systems[0], "First")
@@ -4733,7 +5026,7 @@ static void lane_history_system(void)
 #ifdef HAVE_LIBRETRODB
    CHECK(!m->system_art, "no database directory needs no artwork flags");
 #endif
-   for (i = 0; i < m->system_count; i++)
+   for (i = m->inline_systems; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);
 #ifdef HAVE_LIBRETRODB
@@ -4746,9 +5039,9 @@ static void lane_collection_system(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
    char repeated[] = "Third.rdb";
-   playlist_lend_row_t rows[6] = {0};
+   playlist_lend_row_t rows[7] = {0};
    playlist_lend_t lend = {0};
-   pl_thumb_match_entry_t entries[6] = {0};
+   pl_thumb_match_entry_t entries[7] = {0};
    size_t i;
    CHECK(m != NULL, "collection matcher allocation");
    if (!m)
@@ -4758,26 +5051,28 @@ static void lane_collection_system(void)
    m->entries = entries;
    m->lend    = &lend;
    lend.rows  = rows;
-   lend.count = 6;
+   lend.count = 7;
    rows[0].db_name = "Other.rdb";
    rows[2].db_name = "Third.rdb";
    rows[3].db_name = "";
    rows[4].db_name = repeated;
-   rows[5].db_name = "Other.rdb";
+   rows[5].db_name = "Third.rdb";
+   rows[6].db_name = "Other.rdb";
 #ifdef HAVE_LIBRETRODB
-   strlcpy(m->dir_database, "db", sizeof(m->dir_database));
-   strlcpy(m->dir_thumbnails, FIX "/missing-art", sizeof(m->dir_thumbnails));
+   pl_thumb_match_database_dir(m, "db");
+   m->dir_thumbnails = FIX "/missing-art";
    rows[2].crc32 = "00000000|crc";
-   rows[4].crc32 = "12345678|crc";
+   rows[5].crc32 = "12345678|crc";
 #endif
    for (i = 0; i < lend.count; i++)
    {
       rows[i].path = "game.zip";
-      m->name[0] = '\0';
+      m->path[0] = '\0';
       pl_thumb_match_key(m);
       if (!i)
       {
          CHECK(m->systems == &m->first_system
+               && m->first_system == m->name
                && string_is_equal(m->first_system, "Other"),
                "first system uses task storage");
 #ifdef HAVE_LIBRETRODB
@@ -4785,12 +5080,13 @@ static void lane_collection_system(void)
 #endif
       }
       if (i == 4)
-         CHECK(!*m->name, "repeat skips system name extraction");
+         CHECK(!*m->path, "repeat skips system name extraction");
    }
-   CHECK(m->system_count == 3 && m->entry_count == 6
+   CHECK(m->system_count == 3 && m->entry_count == 7
          && entries[0].system == 0 && entries[1].system == 1
          && entries[2].system == 2 && entries[3].system == 1
-         && entries[4].system == 2 && entries[5].system == 0
+         && entries[4].system == 2 && entries[5].system == 2 && entries[6].system == 0
+         && m->systems[1] == m->name + sizeof("Other")
          && string_is_equal(m->systems[1], "MAME")
          && string_is_equal(m->collection_db, "MAME 2003.lpl"),
          "collection fallback survives explicit systems");
@@ -4799,10 +5095,10 @@ static void lane_collection_system(void)
          && m->system_art[0] == PL_THUMB_ART_UNKNOWN
          && m->system_art[1] == PL_THUMB_ART_UNKNOWN
          && m->system_art[2] == PL_THUMB_ART_MISSING
-         && !entries[4].anchor.crc && !m->want_count,
+         && !entries[5].anchor.crc && !m->want_count,
          "probe only systems with usable anchors and discard missing artwork anchors");
 #endif
-   for (i = 0; i < m->system_count; i++)
+   for (i = m->inline_systems; i < m->system_count; i++)
       free(m->systems[i]);
    free(m->systems);
 #ifdef HAVE_LIBRETRODB
@@ -4922,7 +5218,7 @@ static void lane_borrow_hit_anchor(void)
    pl_thumb_match_select_rdb(&m);
    ctx.m = &m;
    ctx.oom = false;
-   strlcpy(m.dir_database, "db", sizeof(m.dir_database));
+   pl_thumb_match_database_dir(&m, "db");
    oom_hits = 0;
    oom_size = sizeof(pl_thumb_title_block_t);
    CHECK(!pl_thumb_match_rdb_record(&ctx, crc, 4, serial, 3, name, 5, 0, NULL)
@@ -4957,6 +5253,51 @@ static void lane_borrow_hit_anchor(void)
          && !strcmp(m.hits[0].name, "Title"),
          "hit borrows playlist anchor and owns transient database title");
    pl_thumb_match_drop_playlist(&m);
+}
+
+/* Once the scan ends, two lookup pointers can hold one hit. */
+static void lane_hit_workspace(void)
+{
+   size_t n;
+   for (n = 31; n <= 33; n++)
+   {
+      pl_thumb_match_t m = {0};
+      size_t i;
+      m.lend = (playlist_lend_t*)calloc(1, sizeof(*m.lend));
+      m.entries = (pl_thumb_match_entry_t*)calloc(64, sizeof(*m.entries));
+      m.want = (const pl_thumb_match_anchor_t**)malloc(64 * sizeof(*m.want));
+      m.hits = (pl_thumb_match_hit_t*)calloc(n, sizeof(*m.hits));
+      if (!m.lend || !m.entries || !m.want || !m.hits)
+      {
+         CHECK(false, "allocate hit workspace fixture");
+         pl_thumb_match_drop_playlist(&m);
+         return;
+      }
+      m.lend->count = m.entry_count = m.want_count = 64;
+      m.hit_cap = m.hit_count = n;
+      for (i = 0; i < n; i++)
+      {
+         m.entries[i].anchor.crc = (uint32_t)(n - i);
+         m.hits[i].anchor = &m.entries[i].anchor;
+         m.hits[i].name = "hit";
+      }
+      pl_thumb_match_rdb(&m);
+      CHECK(!m.want && (n <= 32 ? m.scratch && m.sort.dst == m.scratch
+                                : !m.scratch && !m.sort.dst),
+            "reuse the lookup array only when all hits fit");
+      if (n == 31)
+      {
+         pl_thumb_match_hit_sort(&m);
+         pl_thumb_match_drop_playlist(&m);
+         continue;
+      }
+      while (m.status == PL_THUMB_MATCH_HIT_SORT)
+         pl_thumb_match_hit_sort(&m);
+      CHECK(m.status == PL_THUMB_MATCH_LIST && !m.scratch
+            && m.hits[0].anchor->crc == 1 && m.hits[n - 1].anchor->crc == n,
+            "release the workspace after sorting hits");
+      pl_thumb_match_drop_playlist(&m);
+   }
 }
 
 static void lane_cancel_hit_merge(void)
@@ -5004,6 +5345,7 @@ int main(void)
    lane_lazy_crc_sort();
    lane_spare_entries();
    lane_borrow_hit_anchor();
+   lane_hit_workspace();
    lane_cancel_hit_merge();
 #endif
    lane_collection_system();
@@ -5015,9 +5357,12 @@ int main(void)
    lane_lazy_index();
    lane_inline_notes();
    lane_lazy_results_sort();
+   lane_indirect_results();
    lane_query_growth();
+   lane_system_storage();
    lane_history_system();
    lane_cache_lend();
+   lane_cache_pages();
    lane_names();
    lane_table();
    lane_table_edges();
@@ -5032,6 +5377,8 @@ int main(void)
    lane_resolve(true);
    lane_changes();
    lane_deleted();
+   lane_cache_prefix();
+   lane_cancel_batch();
    lane_cancel_write();
    lane_forget_race();
    lane_portable();

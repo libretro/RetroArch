@@ -930,6 +930,22 @@ MSG_HASH(
    "deferred_input_sensor_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_SETUP_SETTINGS_LIST,
+   "deferred_input_port_setup_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_MAPPING_SETTINGS_LIST,
+   "deferred_input_mapping_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PERIPHERAL_SETTINGS_LIST,
+   "deferred_input_peripheral_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_BEHAVIOR_SETTINGS_LIST,
+   "deferred_input_behavior_settings_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST,
    "deferred_netplay_request_devices_list"
    )
@@ -1164,6 +1180,18 @@ MSG_HASH(
    "deferred_input_port_controllers_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST,
+   "deferred_input_port_analog_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST,
+   "deferred_input_port_options_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST,
+   "deferred_input_port_peripherals_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST,
    "deferred_user_interface_settings_list"
    )
@@ -1208,6 +1236,10 @@ MSG_HASH(
    "deferred_video_hdr_display_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST,
+   "deferred_video_layout_display_settings_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_VIDEO_STEREO_SETTINGS_LIST,
    "deferred_video_stereo_settings_list"
    )
@@ -1250,6 +1282,38 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
    "video_hdr_display_menu_nits"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS,
+   "video_layout_display%u_settings"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT,
+   "video_layout_display_layout"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO,
+   "video_layout_display_ratio"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION,
+   "video_layout_display_small_position"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE,
+   "video_layout_display_small_size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP,
+   "video_layout_display_gap"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,
+   "video_game_layouts_save"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,
+   "video_game_layouts_remove"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS,
@@ -2058,6 +2122,10 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_LAYOUT_DIRECTORY,
    "video_layout_directory"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_OSK_OVERLAY_THEME,
+   "input_osk_overlay_theme"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY,
@@ -4083,6 +4151,10 @@ MSG_HASH(
    "playlist_view_group"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_PLAYLIST_VIEW_EDIT,
+   "playlist_view_edit"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER,
    "playlist_view_folder"
    )
@@ -4101,4 +4173,8 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP,
    "deferred_playlist_view_group"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT,
+   "deferred_playlist_view_edit"
    )

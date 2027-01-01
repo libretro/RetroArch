@@ -1369,7 +1369,7 @@ error:
 static bool sdl3_microphone_mic_alive(const void *driver_context, const void *mic_context)
 {
    const sdl3_audio_t *mic = (const sdl3_audio_t*)mic_context;
-   if (!mic)
+   if (!mic || SDL_GetAtomicInt((SDL_AtomicInt*)&mic->device_removed))
       return false;
    return !SDL_AudioStreamDevicePaused(mic->stream);
 }
@@ -1379,6 +1379,9 @@ static bool sdl3_microphone_start_mic(void *driver_context, void *mic_context)
    sdl3_audio_t *mic = (sdl3_audio_t*)mic_context;
    if (!mic)
       return false;
+   /* What is queued predates the pause. */
+   if (SDL_AudioStreamDevicePaused(mic->stream))
+      SDL_ClearAudioStream(mic->stream);
    if (!SDL_ResumeAudioStreamDevice(mic->stream))
    {
       RARCH_ERR("[SDL3 audio] Failed to start microphone: %s.\n", SDL_GetError());
@@ -1444,9 +1447,12 @@ static size_t sdl3_microphone_wait_readable(void *driver_context,
    if (SDL_GetAtomicInt(&mic->device_removed))
    {
 #ifdef HAVE_THREADS
-      int key = retro_eventcount_prepare_wait(&mic->park);
-      retro_eventcount_commit_wait_timeout(&mic->park, key,
-            (int64_t)timeout_ms * 1000);
+      if (len)
+      {
+         int key = retro_eventcount_prepare_wait(&mic->park);
+         retro_eventcount_commit_wait_timeout(&mic->park, key,
+               (int64_t)timeout_ms * 1000);
+      }
 #endif
       return 0;
    }

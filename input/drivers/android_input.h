@@ -20,6 +20,14 @@
 #define __ANDROID_INPUT_H__
 
 #include <boolean.h>
+#include <stddef.h>
+
+/* Each writable filename-NUL-config record is borrowed during visit. */
+void android_input_gamepad_profiles(const char *name, unsigned vid, unsigned pid,
+      void (*visit)(void *, char *, size_t), void *userdata);
+
+struct config_file;
+void android_input_configure_gamepad(unsigned port, struct config_file *config);
 
 /* True for ~2s after the last stylus event. */
 bool android_input_stylus_recently_active(void);

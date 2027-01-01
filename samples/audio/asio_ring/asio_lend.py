@@ -15,6 +15,8 @@ with tempfile.TemporaryDirectory(prefix="retroarch-asio-lend-") as directory:
     temp = Path(directory)
     (temp / "asio_lend.inc").write_text("\n".join(function(name) for name in (
         "static size_t asio_ring_room(",
+        "static bool asio_size_scratch(",
+        "static void asio_deinterleave_to_buffers(",
         "static size_t ra_asio_write_begin(",
         "static ssize_t ra_asio_write_end(")), encoding="utf-8")
     exe = temp / "asio_lend"

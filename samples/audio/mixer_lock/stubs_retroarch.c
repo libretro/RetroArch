@@ -196,13 +196,15 @@ void audio_mixer_done(void) { }
 /* The bytes the last WAV was built from. */
 const void *stub_wav_source = NULL;
 
-audio_mixer_sound_t *audio_mixer_load_wav(void *buffer, size_t size,
+audio_mixer_sound_t *audio_mixer_load_wav_owned(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
-      bool want_s16)
+      bool want_s16, void *owner, void (*release)(void *owner))
 {
    stub_wav_source = buffer;
    (void)size; (void)resampler_ident; (void)quality;
    (void)want_s16;
+   if (owner)
+      release(owner);
    return new_sound();
 }
 

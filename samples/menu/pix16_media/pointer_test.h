@@ -1010,28 +1010,49 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          settings_t *cfg = config_get_ptr();
          char saved[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH], file[PATH_MAX_LENGTH];
          char *root = pix16_cfg_file("pix16-test-assets");
-         size_t popular = pix16_mg_pick_count(pix);
+         size_t builtin = ARRAY_SIZE(pix16_dot_programs), row;
          CHECK("empty assets fixture has a fresh path", root && !path_is_valid(root));
          if (root && !path_is_valid(root))
          {
             strlcpy(saved, cfg->paths.directory_assets, sizeof(saved));
             strlcpy(cfg->paths.directory_assets, root, sizeof(cfg->paths.directory_assets));
             pix16_mg_input(pix, MENU_ACTION_OK);
-            CHECK("missing assets keep built-in icons", !pix->mg_icons && pix->mg_pick
-                  && pix16_mg_pick_count(pix) == popular);
+            CHECK("missing assets offer built-in icons", pix->mg_icons && pix->mg_pick
+                  && pix16_mg_pick_count(pix) == builtin);
+            for (row = 0; pix->mg_icons && row < builtin; row++)
+               if (!pix16_art_load(pix, pix16_mg_pick_text(pix, row), true))
+                  break;
+            CHECK("every built-in pick renders without files", row == builtin);
+            pix16_mg_input(pix, MENU_ACTION_CANCEL);
+            pix16_mg_apply(pix, PIX16_MG_ICON);
             fill_pathname_join_special(dir, root, "xmb/dot-art/png", sizeof(dir));
             CHECK("empty assets directory created", path_mkdir(dir));
             pix16_mg_input(pix, MENU_ACTION_OK);
-            CHECK("empty assets keep built-in icons", !pix->mg_icons && pix->mg_pick
-                  && pix16_mg_pick_count(pix) == popular);
+            CHECK("empty assets offer built-in icons", pix->mg_icons && pix->mg_pick
+                  && pix16_mg_pick_count(pix) == builtin);
             menu_st->driver_ctx->wheel_scroll(pix, 1);
             CHECK("empty assets still allow wheel navigation", pix->mg_sel == 1 && pix->order_sel == 1);
             menu_st->driver_ctx->wheel_scroll(pix, -1);
+            pix16_mg_input(pix, MENU_ACTION_CANCEL);
+            pix16_mg_apply(pix, PIX16_MG_ICON);
+            fill_pathname_join_special(file, dir, "acorn - Atom.png", sizeof(file));
+            CHECK("duplicate fixture created", filestream_write_file(file, "x", 1));
             fill_pathname_join_special(file, dir, "Maker - Retry.png", sizeof(file));
-            CHECK("icon retry fixture created", filestream_write_file(file, "x", 1));
+            CHECK("extra icon fixture created", filestream_write_file(file, "x", 1));
             pix16_mg_input(pix, MENU_ACTION_OK);
-            CHECK("icon retry finds newly installed asset", pix16_mg_pick_count(pix) == 1
-                  && string_is_equal(pix16_mg_pick_text(pix, 0), "Maker - Retry"));
+            CHECK("installed icons merged without duplicates", pix16_mg_pick_count(pix) == builtin + 1);
+            for (row = 0; row < pix16_mg_pick_count(pix); row++)
+               if (string_is_equal(pix16_mg_pick_text(pix, row), "Maker - Retry"))
+                  break;
+            CHECK("additional icon found", row < pix16_mg_pick_count(pix));
+            for (row = 0; row < pix16_mg_pick_count(pix); row++)
+               if (string_is_equal(pix16_mg_pick_text(pix, row), "acorn - Atom"))
+                  break;
+            CHECK("installed spelling preserved, invalid PNG uses built-in artwork",
+                  row < pix16_mg_pick_count(pix)
+                  && pix16_art_load(pix, pix16_mg_pick_text(pix, row), true));
+            filestream_delete(file);
+            fill_pathname_join_special(file, dir, "acorn - Atom.png", sizeof(file));
             strlcpy(cfg->paths.directory_assets, saved, sizeof(cfg->paths.directory_assets));
             filestream_delete(file);
             path_rmdir(dir);
@@ -1520,8 +1541,9 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                if (pix->mg_icons)
                {
                   static const char long_icon[] =
-                        "Maker - Z long system name with several variants and a dotted suffix.V2.PNG";
+                        "ZZZ Maker - Z long system name with several variants and a dotted suffix.V2.PNG";
                   char file[48];
+                  size_t total = ARRAY_SIZE(pix16_dot_programs) + 1202;
                   pix16_icon_append(pix->mg_icons, "INPUT_button - A.png");
                   pix16_icon_append(pix->mg_icons, "Maker - System.txt");
                   for (i = 0; i < 1201; i++)
@@ -1533,14 +1555,14 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
                   pix16_icon_append(pix->mg_icons, long_icon);
                   CHECK("icon index built", pix16_icon_index(pix->mg_icons));
                   CHECK("icon list filters non-system files and exceeds 1200 rows",
-                        pix16_mg_pick_count(pix) == 1202);
+                        pix16_mg_pick_count(pix) == total);
                   menu_st->driver_ctx->wheel_scroll(pix, 2000);
                   pix16_draw_order(pix, kind == 0);
-                  CHECK("icon picker wheel reaches the final row", pix->mg_sel == 1201
-                        && pix->mg_begin + pix->scroll_rows == 1202);
+                  CHECK("icon picker wheel reaches the final row", pix->mg_sel == (int)total - 1
+                        && pix->mg_begin + pix->scroll_rows == total);
                   CHECK("icon name retains dotted suffix beyond byte 63",
-                        strlen(pix16_mg_pick_text(pix, 1201)) == sizeof(long_icon) - 5
-                        && !strncmp(pix16_mg_pick_text(pix, 1201), long_icon, sizeof(long_icon) - 5));
+                        strlen(pix16_mg_pick_text(pix, total - 1)) == sizeof(long_icon) - 5
+                        && !strncmp(pix16_mg_pick_text(pix, total - 1), long_icon, sizeof(long_icon) - 5));
                   for (i = 0; i < pix->hit_count; i++)
                      if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
                   CHECK("icon picker has a scrollbar", i < pix->hit_count);

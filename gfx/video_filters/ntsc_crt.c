@@ -2171,7 +2171,7 @@ static unsigned ntsc_crt_output_fmts(unsigned input_fmts)
 {
     /* We always output XRGB8888 (CRT lib works in RGB) */
     (void)input_fmts;
-    return SOFTFILTER_FMT_XRGB8888;
+    return SOFTFILTER_FMT_XRGB8888 | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned ntsc_crt_threads(void *data)

@@ -43,8 +43,16 @@ if has '\.(h|hpp|inl)$|^tools/qt_keyword_check\.sh$' && command -v "${CXX:-g++}"
    run "Qt companion header keywords" sh tools/qt_keyword_check.sh
 fi
 
-if has "$src"; then
+if has '^libretro-common/(vfs/vfs_implementation(_uwp)?\.c|samples/file/vfs/win32_stat_test\.(c|py))$'; then
+   run "VFS backend parity" tools/check.sh tools/vfs_backend_parity.c
+   run "Win32 stat contract" "$PY" libretro-common/samples/file/vfs/win32_stat_test.py --cc "${CC:-cc}"
+fi
+
+if has "$src|\.inc$|^tools/win_macro_names_check\.py$"; then
    run "Windows SDK macro names" $PY tools/win_macro_names_check.py
+fi
+
+if has "$src"; then
    run "overlapping copies" tools/check.sh tools/overlap_copy_check.c
    run "extern C prototypes" tools/check.sh tools/extern_c_prototype_check.c
 fi

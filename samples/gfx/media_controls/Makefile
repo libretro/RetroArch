@@ -7,7 +7,7 @@ ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
 CFLAGS += -Wno-c99-extensions -Wno-c11-extensions
 endif
 ifeq ($(MIXER),1)
-CFLAGS += -DHAVE_MENU -DHAVE_AUDIOMIXER
+CFLAGS += -DHAVE_MENU -DHAVE_AUDIOMIXER -DHAVE_OVERLAY -DHAVE_GFX_WIDGETS
 endif
 LRC := ../../../libretro-common
 # The display and controls pieces of gfx_media.c
@@ -39,8 +39,11 @@ LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 LDFLAGS += -lm
 all: $(TARGET)
+$(TARGET): ../../../menu/menu_home_placement.inc ../../../menu/menu_grid_placement.inc
+$(TARGET): ../../../menu/menu_image_placement.inc ../../../menu/menu_widget_placement.inc
 $(TARGET): ../../../menu/menu_media_placement.inc ../../../menu/menu_media_arrange.inc
 $(TARGET): $(SOURCES) ../../../gfx/gfx_media_controls.h \
+      ../../../gfx/gfx_media_layout.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_internal.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_workspace.h \
            $(LRC)/include/formats/rsubtitle_ass.h \

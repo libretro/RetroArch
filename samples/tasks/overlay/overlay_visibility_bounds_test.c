@@ -394,6 +394,355 @@ static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
    last_tint = rgb;
 }
 
+static unsigned key_moves;
+static float key_top;
+
+static void stub_key_geom(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   key_moves++;
+   key_top = y;
+   check(image == 1 && x == 0.25f && w == 0.5f && y+h == 1.0f,
+         "key keeps its width and bottom edge");
+}
+
+static unsigned previews;
+static float preview_x, preview_y, preview_w, preview_h;
+
+static void stub_preview(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   if (image != 4)
+      return;
+   previews++;
+   preview_x = x;
+   preview_y = y;
+   preview_w = w;
+   preview_h = h;
+}
+
+static float legend_row[IMAGES];
+static unsigned legend_calls;
+
+static void stub_legend(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   if (image < IMAGES && x == 0 && w == 1 && h == 0.5f)
+   {
+      legend_row[image] = y;
+      legend_calls++;
+   }
+}
+
+static void test_key_legends(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   input_overlay_state_t state = {0};
+   build(NULL);
+   stub_iface.tex_geom = stub_legend;
+   key->retro_key_idx = RETROK_g;
+   m.paired_legend = true;
+   m.preview_index = 4;
+   input_overlay_key_legend(&pack, key, &m, false, true);
+   input_overlay_key_legend(&pack, key, &m, false, false);
+   check(legend_calls == 2 && !legend_row[1] && !legend_row[4],
+         "lowercase key and preview initialized once");
+   pack.chord.pending = input_overlay_modifier_bit(RETROK_LSHIFT);
+   input_overlay_key_legend(&pack, key, &m,
+         input_overlay_shift_active(&pack, &state), false);
+   check(legend_calls == 4 && legend_row[1] == 0.5f && legend_row[4] == 0.5f,
+         "one-handed Shift changes both legends");
+   pack.chord.pending = 0;
+   pack.keyboard_locks = RETROKMOD_CAPSLOCK;
+   input_overlay_key_legend(&pack, key, &m, false, false);
+   check(legend_calls == 4 && m.upper_legend, "Caps keeps uppercase");
+   OVERLAY_SET_KEY(&state, RETROK_RSHIFT);
+   input_overlay_key_legend(&pack, key, &m,
+         input_overlay_shift_active(&pack, &state), false);
+   check(legend_calls == 6 && !legend_row[1] && !legend_row[4],
+         "Shift plus Caps restores lowercase");
+   key->retro_key_idx = RETROK_SLASH;
+   m.preview_index = 0;
+   input_overlay_key_legend(&pack, key, &m, true, false);
+   check(legend_calls == 7 && legend_row[1] == 0.5f,
+         "Caps does not invert shifted punctuation");
+   stub_iface.tex_geom = NULL;
+}
+
+static void test_key_click(void)
+{
+   input_overlay_state_t now = {0}, prev = {0};
+   const uint32_t highlight = 1u << OVERLAY_MAX_TOUCH;
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   key->touch_mask = 1;
+   check(input_overlay_key_click(&pack, key), "first touch clicks before key dispatch");
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   check(!input_overlay_key_click(&pack, key), "blocked touch is silent");
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   key->old_touch_mask = 1;
+   check(!input_overlay_key_click(&pack, key), "hold and editing repeats are silent");
+   key->touch_mask = 2 | highlight;
+   check(!input_overlay_key_click(&pack, key), "pointer renumbering is silent");
+   key->touch_mask = 0;
+   check(!input_overlay_key_click(&pack, key), "sliding off a key is silent");
+   key->old_touch_mask = 0;
+   key->touch_mask = highlight;
+   check(!input_overlay_key_click(&pack, key), "synthesized modifier is silent");
+   key->old_touch_mask = highlight;
+   key->touch_mask = highlight | (1u << (OVERLAY_MAX_TOUCH - 1));
+   check(input_overlay_key_click(&pack, key), "highlight does not mask a fresh touch");
+   BIT256_SET(now.buttons, RARCH_OVERLAY_NEXT);
+   check(input_overlay_keyboard_command_click(&now, &prev), "page switch clicks");
+   prev = now;
+   check(!input_overlay_keyboard_command_click(&now, &prev), "held page key is silent");
+   BIT256_SET(now.buttons, RARCH_OSK);
+   check(input_overlay_keyboard_command_click(&now, &prev), "hide key clicks");
+   memset(&now, 0, sizeof(now));
+   check(!input_overlay_keyboard_command_click(&now, &prev), "command release is silent");
+}
+
+static void test_key_preview(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   stub_iface.vertex_geom = stub_preview;
+   m.keycap = true;
+   m.duration_ms = 90;
+   m.preview_index = 4;
+   key->mod_x = 0;
+   key->mod_y = 0.6f;
+   key->mod_h = key->mod_w = 0.1f;
+   key->touch_mask = 1u << OVERLAY_MAX_TOUCH;
+   input_overlay_key_feedback(&pack, key, &m, 0, true);
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 1, false);
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 2, true);
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   check(!previews, "physical, hidden and blocked inputs have no preview");
+   input_overlay_key_feedback(&pack, key, &m, 3, true);
+   input_overlay_key_feedback(&pack, key, &m, 4, true);
+   check(previews == 1 && preview_x == 0 && preview_y + preview_h < key->mod_y
+         && preview_h > key->mod_h && preview_w > key->mod_w,
+         "enlarged preview stays above the key and inside the left edge");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 5, true);
+   check(previews == 2 && !preview_w && !preview_h && key->sent_level,
+         "preview disappears immediately while key rises");
+   key->touch_mask = 1;
+   key->mod_x = 0.9f;
+   input_overlay_key_feedback(&pack, key, &m, 6, true);
+   check(previews == 3 && preview_x + preview_w == 1.0f,
+         "right edge preview stays on screen");
+   input_overlay_key_feedback(&pack, key, &m, 7, false);
+   key->mod_y = 0.05f;
+   input_overlay_key_feedback(&pack, key, &m, 8, true);
+   check(previews == 4 && !preview_w && !preview_h,
+         "hidden feedback clears and insufficient headroom suppresses preview");
+   stub_iface.vertex_geom = NULL;
+}
+
+static void test_key_feedback(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   stub_iface.set_tint = stub_set_tint;
+   stub_iface.vertex_geom = stub_key_geom;
+   key->mod_x = 0.25f;
+   key->mod_y = key->mod_h = key->mod_w = 0.5f;
+   key->y_hitbox = 0.75f;
+   m.keycap = true;
+   m.duration_ms = 90;
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 0, false);
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 1, true);
+   check(!key_moves && !key->sent_level, "hidden and blocked keys stay at rest");
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 1000, true);
+   check(key_moves == 1 && key_top == 0.55f && last_tint == 0x67e7ff,
+         "immediate press feedback");
+   input_overlay_key_feedback(&pack, key, &m, 2000, true);
+   check(key_moves == 1, "holding a key does not resubmit geometry");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 47000, true);
+   check(key_top > 0.5f && key_top < 0.55f && key->y_hitbox == 0.75f,
+         "release eases without moving the hitbox");
+   input_overlay_key_feedback(&pack, key, &m, 92000, true);
+   check(key_top == 0.5f && last_tint == 0xffffff, "release restores the key");
+   m.duration_ms = 0;
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 93000, true);
+   check(last_tint == 0x67e7ff && key_moves == 3, "static highlight with motion off");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 94000, true);
+   check(last_tint == 0xffffff && key_moves == 3, "static highlight clears immediately");
+   stub_iface.set_tint = NULL;
+   stub_iface.vertex_geom = NULL;
+}
+
+static input_overlay_state_t *type_keys(unsigned first, unsigned second)
+{
+   input_overlay_state_t *prev = INPUT_OVERLAY_ST(&pack);
+   input_overlay_state_t *now;
+   pack.state_cur ^= 1;
+   now = INPUT_OVERLAY_ST(&pack);
+   memset(now, 0, sizeof(*now));
+   if (first)
+      OVERLAY_SET_KEY(now, first);
+   if (second)
+      OVERLAY_SET_KEY(now, second);
+   input_overlay_one_handed(&pack.chord, now, prev);
+   return now;
+}
+
+static void test_one_handed(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   input_overlay_state_t *keys;
+   unsigned k;
+   build(NULL);
+   pack.one_handed = true;
+   page.motions = motions;
+   motions[1].keycap = true;
+   descs[1].type = OVERLAY_TYPE_KEYBOARD;
+   descs[1].retro_key_idx = RETROK_LSHIFT;
+   descs[1].alpha_mod = 1.5f;
+   for (k = RETROK_RSHIFT; k <= RETROK_LALT; k++)
+   {
+      keys = type_keys(k, 0);
+      check(!OVERLAY_GET_KEY(keys, k), "modifier tap is local");
+      keys = type_keys(0, 0);
+      check(!OVERLAY_GET_KEY(keys, k) && pack.chord.pending == input_overlay_modifier_bit(k),
+            "waiting for a key leaves the core idle");
+      if (k == RETROK_LSHIFT)
+      {
+         input_overlay_key_feedback(&pack, &descs[1], &motions[1], 0, true);
+         pass(0.5f, false, 0, NULL);
+         check(alpha[1] == 0.75f, "selected Shift stays visible without a finger or motion");
+      }
+      keys = type_keys(RETROK_a, 0);
+      check(OVERLAY_GET_KEY(keys, k) && OVERLAY_GET_KEY(keys, RETROK_a), "modifier joins letter");
+      keys = type_keys(RETROK_a, 0);
+      check(OVERLAY_GET_KEY(keys, k), "modifier lasts through key repeat");
+      keys = type_keys(RETROK_b, 0);
+      check(!OVERLAY_GET_KEY(keys, k), "sliding to another key consumes the modifier");
+      type_keys(0, 0);
+   }
+   type_keys(RETROK_LSHIFT, 0);
+   type_keys(0, 0);
+   type_keys(RETROK_LSHIFT, 0);
+   type_keys(0, 0);
+   check(!pack.chord.pending, "a second Shift tap cancels selection");
+   type_keys(RETROK_LCTRL, 0);
+   type_keys(0, 0);
+   type_keys(RETROK_LALT, 0);
+   type_keys(0, 0);
+   keys = type_keys(RETROK_DELETE, 0);
+   check(OVERLAY_GET_KEY(keys, RETROK_LCTRL) && OVERLAY_GET_KEY(keys, RETROK_LALT)
+         && OVERLAY_GET_KEY(keys, RETROK_DELETE), "sequential Ctrl Alt Delete");
+   keys = type_keys(0, 0);
+   check(!OVERLAY_GET_KEY(keys, RETROK_LCTRL) && !OVERLAY_GET_KEY(keys, RETROK_LALT),
+         "chord releases together");
+   type_keys(RETROK_LSHIFT, 0);
+   keys = type_keys(RETROK_LSHIFT, RETROK_a);
+   check(OVERLAY_GET_KEY(keys, RETROK_LSHIFT), "two-finger Shift chord");
+   keys = type_keys(RETROK_LSHIFT, 0);
+   check(OVERLAY_GET_KEY(keys, RETROK_LSHIFT), "held Shift stays down between letters");
+   type_keys(0, 0);
+   check(!pack.chord.pending, "releasing a held chord does not arm Shift");
+   page.motions = NULL;
+}
+
+static void test_keyboard_repeat(void)
+{
+   input_overlay_state_t *prev, *now;
+   build(NULL);
+   prev = &pack.overlay_states[0];
+   now  = &pack.overlay_states[1];
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_BACKSPACE);
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 0),
+         "initial Backspace does not double");
+   *prev = *now;
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 399999)
+         && input_overlay_edit_repeat(&pack, now, prev, false, 400000) == RETROK_BACKSPACE
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 459999)
+         && input_overlay_edit_repeat(&pack, now, prev, false, 460000) == RETROK_BACKSPACE,
+         "Backspace repeat delay and cadence");
+   check(input_overlay_edit_repeat(&pack, now, prev, false, 900000) == RETROK_BACKSPACE
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 900001),
+         "no repeat burst after a stall");
+   now->touch_count = 2;
+   input_overlay_edit_repeat(&pack, now, prev, false, 960000);
+   now->touch_count = 1;
+   check(!input_overlay_edit_repeat(&pack, now, prev, false, 1500000),
+         "second touch cancels repeat until release");
+   memset(prev, 0, sizeof(*prev));
+   OVERLAY_SET_KEY(now, RETROK_LCTRL);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   check(!pack.edit_repeat_key, "latched modifier blocks repeat");
+   memset(now, 0, sizeof(*now));
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_LEFT);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   *prev = *now;
+   check(input_overlay_edit_repeat(&pack, now, prev, true, 400000) == RETROK_LEFT
+         && !input_overlay_edit_repeat(&pack, now, prev, false, 500000)
+         && !input_overlay_edit_repeat(&pack, now, prev, true, 1000000),
+         "cursor repeat stops on focus loss");
+   memset(now, 0, sizeof(*now));
+   now->touch_count = 1;
+   OVERLAY_SET_KEY(now, RETROK_RIGHT);
+   input_overlay_edit_repeat(&pack, now, prev, true, 0);
+   *prev = *now;
+   memset(now, 0, sizeof(*now));
+   check(pack.edit_repeat_key == RETROK_RIGHT
+         && !input_overlay_edit_repeat(&pack, now, prev, true, 400000)
+         && !pack.edit_repeat_key, "release cancels pending repeat");
+}
+
+static void test_keyboard_locks(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   input_overlay_state_t *prev, *now;
+   unsigned all = RETROKMOD_CAPSLOCK | RETROKMOD_NUMLOCK | RETROKMOD_SCROLLOCK;
+   build(NULL);
+   pack.builtin_keyboard = true;
+   pack.keyboard_locks = RETROKMOD_NUMLOCK;
+   page.motions = motions;
+   motions[1].keycap = true;
+   descs[1].type = OVERLAY_TYPE_KEYBOARD;
+   descs[1].retro_key_idx = RETROK_CAPSLOCK;
+   descs[1].alpha_mod = 1.5f;
+   prev = &pack.overlay_states[0];
+   now = &pack.overlay_states[1];
+   OVERLAY_SET_KEY(now, RETROK_CAPSLOCK);
+   OVERLAY_SET_KEY(now, RETROK_SCROLLOCK);
+   input_overlay_update_locks(&pack, now, prev);
+   check(pack.keyboard_locks == all, "independent lock presses combine");
+   input_overlay_update_locks(&pack, now, now);
+   input_overlay_update_locks(&pack, prev, now);
+   check(pack.keyboard_locks == all && OVERLAY_GET_KEY(now, RETROK_CAPSLOCK),
+         "holding and releasing locks preserves state and raw keys");
+   input_overlay_key_feedback(&pack, &descs[1], &motions[1], 0, true);
+   pass(0.5f, false, 0, NULL);
+   check(alpha[1] == 0.75f, "Caps Lock stays lit between taps without motion");
+   OVERLAY_SET_KEY(now, RETROK_NUMLOCK);
+   input_overlay_update_locks(&pack, now, prev);
+   input_overlay_key_feedback(&pack, &descs[1], &motions[1], 1, true);
+   pass(0.5f, false, 0, NULL);
+   check(!pack.keyboard_locks && alpha[1] == 0.5f, "second tap clears locks and lighting");
+   page.motions = NULL;
+}
+
 static void test_fixed_rim(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -467,6 +816,13 @@ int main(void)
    test_alpha_cache_leds();
    test_pressed_leds();
    test_alpha_no_cache();
+   test_key_feedback();
+   test_key_preview();
+   test_key_click();
+   test_key_legends();
+   test_one_handed();
+   test_keyboard_repeat();
+   test_keyboard_locks();
    test_fixed_rim();
    test_rainbow();
 

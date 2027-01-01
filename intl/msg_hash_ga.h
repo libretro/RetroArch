@@ -1663,6 +1663,8 @@ static const struct
    char s_1c6c753d[31];
    char s_1d9d181f[35];
    char s_6799135b[57];
+   char s_4452d554[8];
+   char s_6a37c0d3[9];
    char s_1cdff4ac[27];
    char s_9c6cf201[70];
    char s_a747cdc9[53];
@@ -4410,8 +4412,6 @@ static const struct
    char s_d62ed5dc_1[4];
    char s_2e69508b[399];
    char s_7e96b5ce[41];
-   MSG_HASH_CHUNK(s_1c796a6e_0, 500);
-   char s_1c796a6e_1[108];
    MSG_HASH_CHUNK(s_5233fa60_0, 500);
    char s_5233fa60_1[86];
    MSG_HASH_CHUNK(s_ec60d5b6_0, 500);
@@ -4795,7 +4795,6 @@ static const struct
    char s_e9eb2822[68];
    char s_ed159cd6[26];
    char s_fa458d88[58];
-   char s_f2f8ca3f[333];
    char s_7ccec78e[52];
    char s_308c47e4[33];
    char s_525bf430[24];
@@ -7436,6 +7435,8 @@ static const struct
    "Liosta Cl\303\272daigh Seinmliosta\303\255",
    "Laghdaigh Gluaiseacht Nasclean\303\272na",
    "\303\232s\303\241id T\303\251acs Ticker le haghaidh Meiteashonra\303\255 \303\201bhair",
+   "Ciorcal",
+   "Cearn\303\263g",
    "Taispe\303\241in an Barra Taoibh",
    "S\303\263rt\303\241il Seinmliosta\303\255 i ndiaidh Gearradh Ainm (Atos\303\272 ag teast\303\241"
    "il)",
@@ -12043,15 +12044,6 @@ static const struct
    "\303\241ma feabhsaithe nuair a bh\303\255onn \303\241bhar 30 fps \303\241 rith ar thaispe\303"
    "\241ntas 60 Hz n\303\263 \303\241bhar 60 fps ar thaispe\303\241ntas 120 Hz.",
    "Athraigh socruithe sioncr\303\263naithe f\303\255se.",
-   "Uasghr\303\241daigh \303\241bhar rindre\303\241ilte le crua-earra\303\255 le huasghr\303\241dait"
-   "heoir ama ar na tiom\303\241naithe Vulkan agus Direct3D 12, \303\263 na veicteoir\303\255 doimhn"
-   "eachta agus gluaisne a easp\303\263rt\303\241lann an cro\303\255; taispe\303\241ntar cro\303\255"
-   "leac\303\241in nach n-easp\303\263rt\303\241lann aon cheann mar at\303\241 siad. Ritheann gach c"
-   "eann ar leabharlann a dh\303\255olt\303\263ra, n\303\255 pac\303\241ilte: teasta\303\255onn am r"
-   "ith DLSS san Eolaire DLSS agus tiom\303\241na\303\255 NVIDIA \303\263 DLSS; FSR leabharlann SDK "
-   "FidelityFX san Eolaire FSR (FSR 4 ar na GPUanna a bhfuil s\303\251 acu, seachas ",
-   "FSR 3.1); XeSS libxess san Eolaire XeSS, ar aon GPU. F\303\251ach ar Fhaisn\303\251is an Ch\303"
-   "\263rais le haghaidh st\303\241dais.",
    "An tsamhail DLSS a ritheann an t-uasghr\303\241d\303\263ir (DLSS amh\303\241in; faoi OptiScaler,"
    " cib\303\251 uasghr\303\241d\303\263ir a chuireann s\303\251 ina ionad). Ligeann an r\303\251amh"
    "shocr\303\272 don am rithe rogha a dh\303\251anamh. Is iad A go G na samhlacha CNN de DLSS 2 agu"
@@ -12675,12 +12667,6 @@ static const struct
    "\272ltaca",
    "N\303\255or aims\303\255odh an comhad",
    "T\303\241 comhad dochtearra\303\255 amh\303\241in n\303\263 n\303\255os m\303\263 ar iarraidh",
-   "T\303\241 cuid de na comhaid is f\303\251idir a \303\255osl\303\263d\303\241il do RetroArch (s"
-   "\303\263cmhainn\303\255 roghchl\303\241ir, pr\303\263if\303\255l\303\255 rialt\303\263ir\303\255"
-   ", eolas faoi chro\303\255chl\303\241ir, bunachair sonra\303\255) ar iarraidh.\n\nAr mhaith leat "
-   "iad a \303\255osl\303\263d\303\241il anois? T\303\241 nasc idirl\303\255n ag teast\303\241il chu"
-   "ige seo.\n\nIs f\303\251idir iad a nuashonr\303\272 n\303\255os d\303\251ana\303\255 tr\303\255d"
-   " an Nuashonr\303\263ir Ar L\303\255ne.",
    "Roghanna cro\303\255-shonracha fillte\303\241in a fhaightear ag",
    "Fuarthas staid uath-sh\303\241bh\303\241il i",
    "Lip\303\251ad diosca aimsithe",
@@ -13443,7 +13429,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (304534u
+      (sizeof(msg_hash_ga_blob) == (303610u
 #ifdef ANDROID
        + 390u
 #endif
@@ -14875,6 +14861,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
    MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
@@ -15949,6 +15936,8 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PLAYLIST_COVER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_REDUCE_MOTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_SQUARE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_TRUNCATE_PLAYLIST_NAME,
@@ -16892,6 +16881,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,
@@ -18793,7 +18783,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
@@ -19172,7 +19161,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER,
    (msg_hash_id_t)MSG_FILE_NOT_FOUND,
    (msg_hash_id_t)MSG_FIRMWARE,
-   (msg_hash_id_t)MSG_FIRST_RUN_DOWNLOAD_PROMPT,
    (msg_hash_id_t)MSG_FOLDER_SPECIFIC_CORE_OPTIONS_FOUND_AT,
    (msg_hash_id_t)MSG_FOUND_AUTO_SAVESTATE_IN,
    (msg_hash_id_t)MSG_FOUND_DISK_LABEL,

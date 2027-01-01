@@ -9,7 +9,10 @@ static void wl_qr_release(struct wl_qr_drag *drag)
 {
    if (!drag->source && !drag->count && drag->transfer)
    {
-      menu_qr_drag_release(drag->transfer);
+      if (drag->core)
+         menu_core_drag_release(drag->transfer);
+      else
+         menu_qr_drag_release(drag->transfer);
       drag->transfer = NULL;
    }
 }
@@ -133,12 +136,16 @@ static bool wl_qr_press(gfx_ctx_wayland_data_t *wl, uint32_t serial)
 {
    struct wl_qr_drag *drag = &wl->input.qr;
    unsigned pos = wl->input.mouse.pos;
-   if (!menu_qr_active() || !wl->data_device || !wl->data_device_manager ||
+   bool core = !menu_qr_active();
+   if ((core && !BIT_GET(wl->input.key_state, KEY_LEFTCTRL) &&
+            !BIT_GET(wl->input.key_state, KEY_RIGHTCTRL)) || !wl->data_device || !wl->data_device_manager ||
          !wl->surface || wl->input.mouse.surface != wl->surface ||
          wl->locked_pointer || drag->transfer ||
          BIT_GET(wl->input.key_state, KEY_LEFTALT))
       return false;
-   drag->ticket = menu_qr_drag_hit(VIDEO_POS_X(pos), VIDEO_POS_Y(pos),
+   drag->core = core;
+   drag->ticket = core ? menu_core_drag_ticket() :
+         menu_qr_drag_hit(VIDEO_POS_X(pos), VIDEO_POS_Y(pos),
          VIDEO_SCALE_W(wl->buffer_dims), VIDEO_SCALE_H(wl->buffer_dims));
    if (!drag->ticket)
       return false;
@@ -157,7 +164,9 @@ static void wl_qr_motion(gfx_ctx_wayland_data_t *wl, unsigned pos)
          (abs(VIDEO_POS_X(pos)-VIDEO_POS_X(drag->press)) < 5 &&
           abs(VIDEO_POS_Y(pos)-VIDEO_POS_Y(drag->press)) < 5))
       return;
-   drag->transfer = menu_qr_drag_acquire(drag->ticket, drag->text);
+   drag->transfer = drag->core
+         ? menu_core_drag_acquire(drag->ticket, &drag->text)
+         : menu_qr_drag_acquire(drag->ticket, drag->text);
    drag->ticket = 0;
    if (!drag->transfer)
       return;

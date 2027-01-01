@@ -284,6 +284,414 @@ static void case_overflow(void)
    printf("ok    a full ring keeps the newest, reported at teardown\n");
 }
 
+/* A note let go before it has died down to its sustain level, which for
+ * a piano is silence, ends as any other does, and the synth then has
+ * nothing to say and holds nothing back. */
+static void case_release(void)
+{
+   static float out[1600];
+   unsigned program, k, hung = 0;
+   for (program = 0; program < 128; program++)
+   {
+      bool sounds   = true;
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      send(fm, 0xC0, (uint8_t)program, 0);
+      send(fm, 0x90, 60, 100);
+      for (k = 0; k < 6; k++)
+         midi_fmsynth.render(fm, out, 800, 48000);
+      CHECK(active_voices(fm) == 1, "program %u does not sound", program);
+      send(fm, 0x80, 60, 0);
+      for (k = 0; k < 600; k++)
+         sounds = midi_fmsynth.render(fm, out, 800, 48000);
+      hung += active_voices(fm) != 0;
+      CHECK(!sounds && !fm->dc_y[0] && !fm->dc_y[1],
+            "program %u: not idle 10 s after the note", program);
+      midi_fmsynth.free(fm);
+   }
+   CHECK(!hung, "%u programs hang when let go early", hung);
+   printf("ok    every program ends when its note is let go\n");
+}
+
+static void quiet_after(fmsynth_t *fm, const char *what)
+{
+   static float out[1600];
+   unsigned k;
+   for (k = 0; k < 600; k++)
+      midi_fmsynth.render(fm, out, 800, 48000);
+   CHECK(!active_voices(fm), "%s: %u voice(s) hang", what, active_voices(fm));
+   midi_fmsynth.free(fm);
+}
+
+/* Every key let go is let go, whatever else has its number. */
+static void case_keys(void)
+{
+   static float out[1600];
+   unsigned i;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xC0, 48, 0);
+   for (i = 0; i < 8; i++)
+   {
+      send(fm, 0x90, 60, 100);
+      midi_fmsynth.render(fm, out, 800, 48000);
+      send(fm, 0x80, 60, 0);
+      midi_fmsynth.render(fm, out, 800, 48000);
+   }
+   quiet_after(fm, "a key repeated before it has died away");
+
+   fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xC0, 48, 0);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x80, 60, 0);
+   quiet_after(fm, "two strikes and one release");
+
+   for (i = 0; i < 2; i++)
+   {
+      unsigned k;
+      fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      send(fm, 0xC0, 16, 0);
+      send(fm, 0xB0, 64, 127);
+      for (k = 0; k < 3; k++)
+      {
+         send(fm, 0x90, 60, 100);
+         midi_fmsynth.render(fm, out, 800, 48000);
+         send(fm, 0x80, 60, 0);
+         midi_fmsynth.render(fm, out, 800, 48000);
+      }
+      for (k = 0; k < 100; k++)
+         midi_fmsynth.render(fm, out, 800, 48000);
+      CHECK(active_voices(fm) == 1, "the pedal holds %u voices", active_voices(fm));
+      send(fm, 0xB0, i ? 121 : 64, 0);
+      quiet_after(fm, i ? "controllers reset with the pedal down" : "pedal up");
+   }
+
+   fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xB0, 101, 0);
+   send(fm, 0xB0, 100, 0);
+   send(fm, 0xB0, 6, 12);
+   send(fm, 0xB0, 99, 1);
+   send(fm, 0xB0, 98, 8);
+   send(fm, 0xB0, 6, 64);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   CHECK(fm->bend_range[0] == 12, "an NRPN's data set the bend range to %d",
+         fm->bend_range[0]);
+   midi_fmsynth.free(fm);
+   printf("ok    repeated keys, the pedal and the controllers let go\n");
+}
+
+/* The voice engine against the plain loop it stands for, a sample and an
+ * operator at a time in double. */
+static void case_engine(void)
+{
+   static float gain_l[FMSYNTH_OPS], gain_r[FMSYNTH_OPS];
+   unsigned program;
+   double worst  = 0.0;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   for (program = 0; program < 128; program++)
+   {
+      fmsynth_voice_t v;
+      const fmsynth_patch_t *pt = fmsynth_patch_for_program(program);
+      float full[FMSYNTH_OPS];
+      double from[FMSYNTH_OPS];
+      double phase[FMSYNTH_OPS] = {0}, last[FMSYNTH_OPS] = {0};
+      unsigned j, c, i, k;
+      memset(&v, 0, sizeof(v));
+      v.patch = pt;
+      v.fresh = 1;
+      for (c = 0; c < pt->nconn; c++)
+         CHECK(pt->conn[c].from >= pt->conn[c].to,
+               "program %u: operator %u drives a later one", program,
+               pt->conn[c].from);
+      for (j = 0; j < pt->nops; j++)
+      {
+         /* 2^-20 of a cycle a sample, which both sides hold exactly. */
+         v.op_inc_c[j] = (uint32_t)(3000 + 7919 * j + 40 * program) << 12;
+         v.op_amp[j]   = pt->op[j].amp;
+         /* A strong push on itself is chaotic, and parts any two runs that
+          * differ in the last bit: hold it to where it settles. */
+         for (c = 0; c < pt->nconn; c++)
+            if (     pt->conn[c].to == j && pt->conn[c].from == j
+                  && v.op_amp[j] > 0.1f / pt->conn[c].depth)
+               v.op_amp[j] = 0.1f / pt->conn[c].depth;
+         full[j]       = v.op_amp[j];
+         gain_l[j]     = 0.25f + 0.125f * j;
+         gain_r[j]     = 1.0f - 0.125f * j;
+      }
+      for (k = 0; k < 40; k++)
+      {
+         /* The last step of a block may be any length. */
+         unsigned n = (k & 3) == 3 ? 1 + (k * 5) % 31 : FMSYNTH_CONTROL;
+         float out[2 * FMSYNTH_CONTROL] = {0};
+         for (j = 0; j < pt->nops; j++)
+         {
+            from[j]        = v.op_amp[j];
+            v.op_amp_to[j] = full[j] * (float)((k + j) % 5) * 0.25f;
+         }
+         fmsynth_run_voice(&v, out, gain_l, gain_r, n);
+         for (i = 0; i < n; i++)
+         {
+            double mod[FMSYNTH_OPS] = {0}, l = 0.0, r = 0.0;
+            for (c = 0; c < pt->nconn; c++)
+               mod[pt->conn[c].to] += pt->conn[c].depth * last[pt->conn[c].from];
+            for (j = 0; j < pt->nops; j++)
+            {
+               last[j]   = sin(6.283185307179586 * (phase[j] + mod[j]))
+                  * (from[j] + (v.op_amp_to[j] - from[j]) * (i + 1) / n);
+               phase[j] += v.op_inc_c[j] / 4294967296.0;
+               if (pt->op[j].carrier)
+               {
+                  l += last[j] * gain_l[j];
+                  r += last[j] * gain_r[j];
+               }
+            }
+            l = fabs(l - out[2 * i]);
+            r = fabs(r - out[2 * i + 1]);
+            worst = l > worst ? l : worst;
+            worst = r > worst ? r : worst;
+         }
+      }
+   }
+   CHECK(worst < 5e-5, "the engine is %g off the plain loop", worst);
+   midi_fmsynth.free(fm);
+   printf("ok    the voice engine is the plain loop, to %.1e\n", worst);
+}
+
+static void sysex(fmsynth_t *fm, const uint8_t *data, size_t size)
+{
+   midi_event_t ev;
+   ev.data       = (uint8_t*)data;
+   ev.data_size  = size;
+   ev.delta_time = 0;
+   midi_fmsynth.write(fm, &ev);
+}
+
+/* The largest second difference of the left channel: a jump in the
+ * middle of a wave stands far above the wave's own. */
+static float jump(const float *out, unsigned frames)
+{
+   unsigned i;
+   float most = 0.0f;
+   for (i = 2; i < frames; i++)
+   {
+      float d = fabsf(out[2 * i] - 2.0f * out[2 * i - 2] + out[2 * i - 4]);
+      most    = d > most ? d : most;
+   }
+   return most;
+}
+
+/* The resets a song opens with, the frontend's volume, and changes of
+ * level without a click. */
+static void case_system(void)
+{
+   static const uint8_t gm[]   = { 0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7 };
+   static const uint8_t gs[]   = { 0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+      0x7F, 0x00, 0x41, 0xF7 };
+   static const uint8_t xg[]   = { 0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E,
+      0x00, 0xF7 };
+   static const uint8_t rst[]  = { 0xFF };
+   static const uint8_t gs_reverb[] = { 0xF0, 0x41, 0x10, 0x42, 0x12, 0x40,
+      0x01, 0x33, 0x00, 0x0C, 0xF7 };
+   static const struct { const uint8_t *data; size_t size; bool resets; } msg[] = {
+      { gm, sizeof(gm), true }, { gs, sizeof(gs), true }, { xg, sizeof(xg), true },
+      { rst, sizeof(rst), true }, { gs_reverb, sizeof(gs_reverb), false }
+   };
+   static float out[2][1600], joined[1600];
+   uint8_t volume[8] = { 0xF0, 0x7F, 0x7F, 0x04, 0x01, 0, 32, 0xF7 };
+   fmsynth_t *fm;
+   unsigned i, k, n;
+   float worst = 0.0f;
+
+   for (i = 0; i < sizeof(msg) / sizeof(msg[0]); i++)
+   {
+      fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      send(fm, 0xC2, 16, 0);
+      send(fm, 0xB2, 7, 3);
+      send(fm, 0xB2, 64, 127);
+      send(fm, 0x92, 60, 100);
+      send(fm, 0x82, 60, 0);
+      sysex(fm, msg[i].data, msg[i].size);
+      for (k = 0; k < 600; k++)
+         midi_fmsynth.render(fm, out[0], 800, 48000);
+      CHECK((active_voices(fm) == 0) == msg[i].resets
+            && (fm->program[2] == 0) == msg[i].resets
+            && (fm->volume[2] == 100) == msg[i].resets,
+            "message %u: %u voice(s), program %u, volume %u", i,
+            active_voices(fm), fm->program[2], fm->volume[2]);
+      midi_fmsynth.free(fm);
+   }
+
+   for (n = 0; n < 2; n++)
+   {
+      fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      if (n)
+         sysex(fm, volume, sizeof(volume));
+      send(fm, 0x90, 60, 100);
+      send(fm, 0x99, 38, 100);
+      midi_fmsynth.render(fm, out[n], 800, 48000);
+      midi_fmsynth.free(fm);
+   }
+   for (i = 0; i < 1600; i++)
+   {
+      float d = fabsf(out[0][i] * (4096.0f / 16383.0f) - out[1][i]);
+      worst   = d > worst ? d : worst;
+   }
+   CHECK(worst < 1e-5f, "a quarter of the volume is %g off", worst);
+
+   /* An organ at a steady level, then its volume moved. */
+   fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xC0, 52, 0);
+   send(fm, 0x90, 48, 100);
+   for (k = 0; k < 60; k++)
+      midi_fmsynth.render(fm, out[0], 800, 48000);
+   worst = jump(out[0], 800);
+   send(fm, 0xB0, 7, 20);
+   midi_fmsynth.render(fm, out[1], 800, 48000);
+   memcpy(joined, out[0] + 1200, 400 * sizeof(float));
+   memcpy(joined + 400, out[1], 1200 * sizeof(float));
+   /* All at once it is 0.006. */
+   CHECK(jump(joined, 800) < 0.002f,
+         "a volume change jumps by %g, the sound itself by %g",
+         jump(joined, 800), worst);
+   midi_fmsynth.free(fm);
+   printf("ok    resets, the master volume, and no clicks\n");
+}
+
+/* What is lost to a full queue may be a note's end. */
+static void case_lost(void)
+{
+   unsigned i;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   static float out[1600];
+   send(fm, 0xC0, 16, 0);
+   send(fm, 0xB0, 64, 127);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x80, 60, 0);
+   send(fm, 0xB0, 64, 0);
+   for (i = 0; i < FMSYNTH_EVENT_QUEUE; i++)
+      send(fm, 0xB1, 1, (uint8_t)(i & 127));
+   quiet_after(fm, "a note whose end was lost");
+   printf("ok    nothing hangs when events are lost\n");
+}
+
+/* The reverb and the drums against the plain loops they stand for. */
+static void case_reverb(void)
+{
+   static const unsigned rates[] = { 8000, 48000, 192000 };
+   static double comb[2][4][FMSYNTH_COMB_MAX], ap[2][2][FMSYNTH_ALLPASS_MAX];
+   static float out[2 * 1000];
+   unsigned r, k, i, c, ch;
+   double worst = 0.0;
+   for (r = 0; r < 3; r++)
+   {
+      double store[2][4] = {{0}};
+      int at[2][4] = {{0}}, ap_at[2][2] = {{0}};
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      fmsynth_set_rate(fm, rates[r]);
+      memset(comb, 0, sizeof(comb));
+      memset(ap, 0, sizeof(ap));
+      for (k = 0; k < 60; k++)
+      {
+         double want[2 * 1000];
+         unsigned n = 1 + (k * 397) % 1000;
+         for (i = 0; i < n; i++)
+         {
+            double in;
+            out[2 * i]     = k < 30 ? (float)(rand() % 2001 - 1000) / 1000.0f : 0.0f;
+            out[2 * i + 1] = k < 30 ? (float)(rand() % 2001 - 1000) / 1000.0f : 0.0f;
+            in = ((double)out[2 * i] + out[2 * i + 1]) * 0.5 * FMSYNTH_REVERB_GAIN;
+            for (ch = 0; ch < 2; ch++)
+            {
+               double sum = 0.0;
+               for (c = 0; c < 4; c++)
+               {
+                  double *p    = &comb[ch][c][at[ch][c]];
+                  sum         += *p;
+                  store[ch][c] = *p * (1.0 - FMSYNTH_REVERB_DAMP)
+                     + store[ch][c] * FMSYNTH_REVERB_DAMP;
+                  *p           = in + store[ch][c] * FMSYNTH_REVERB_FB;
+                  at[ch][c]    = (at[ch][c] + 1) % fm->comb_len[ch][c];
+               }
+               for (c = 0; c < 2; c++)
+               {
+                  double *p    = &ap[ch][c][ap_at[ch][c]];
+                  double held  = *p;
+                  *p           = sum + held * 0.5;
+                  sum          = held - sum;
+                  ap_at[ch][c] = (ap_at[ch][c] + 1) % fm->allpass_len[ch][c];
+               }
+               want[2 * i + ch] = out[2 * i + ch] + sum * FMSYNTH_REVERB_WET;
+            }
+         }
+         fmsynth_reverb(fm, out, n);
+         for (i = 0; i < 2 * n; i++)
+            if (fabs(want[i] - out[i]) > worst)
+               worst = fabs(want[i] - out[i]);
+      }
+      midi_fmsynth.free(fm);
+   }
+   CHECK(worst < 1e-6, "the reverb is %g off the plain loop", worst);
+   printf("ok    the reverb is the plain loop, to %.1e\n", worst);
+}
+
+static void case_drums(void)
+{
+   static float out[1600];
+   unsigned note;
+   for (note = 0; note < 128; note++)
+   {
+      unsigned k, i, n = 0, blocks = 0;
+      double worst = 0.0, phase = 0.0, mod = 0.0;
+      uint32_t rng;
+      fmsynth_voice_t v;
+      bool sounds;
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      fmsynth_note_on(fm, FMSYNTH_DRUM_CHANNEL, (uint8_t)note, 100);
+      v   = fm->voices[0];
+      rng = v.rng;
+      for (k = 0; k < 40 && v.active; k++)
+      {
+         float step[2 * FMSYNTH_CONTROL] = {0};
+         uint32_t inc = fmsynth_phase32(v.base_inc);
+         double env   = v.env;
+         fmsynth_run_drum(&v, step, inc, inc * 2, 0.5f, 0.25f, FMSYNTH_CONTROL);
+         for (i = 0; i < FMSYNTH_CONTROL; i++, n++)
+         {
+            double s;
+            env -= v.drum_dec;
+            if (v.is_noise)
+            {
+               rng = rng * 1664525u + 1013904223u;
+               s   = (rng & 0xFFFF) / 32768.0 - 1.0;
+            }
+            else
+               s = sin(6.283185307179586 * (phase
+                        + sin(6.283185307179586 * mod) * v.drum_index));
+            phase += inc / 4294967296.0;
+            mod   += inc * 2 / 4294967296.0;
+            /* The last step comes down to nothing at its end. */
+            if (v.active)
+            {
+               double d = fabs(s * env * 0.5 - step[2 * i]);
+               worst    = d > worst ? d : worst;
+               d        = fabs(s * env * 0.25 - step[2 * i + 1]);
+               worst    = d > worst ? d : worst;
+            }
+         }
+      }
+      CHECK(worst < 2e-4, "drum %u is %g off the plain loop", note, worst);
+      do
+      {
+         sounds = midi_fmsynth.render(fm, out, 800, 48000);
+      } while (sounds && ++blocks < 600);
+      CHECK(!sounds, "drum %u does not end", note);
+      midi_fmsynth.free(fm);
+   }
+   printf("ok    the drums are the plain loop, and end\n");
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -293,6 +701,13 @@ int main(void)
    case_concurrent(1);
    case_concurrent(2);
    case_stress();
+   case_release();
+   case_keys();
+   case_engine();
+   case_system();
+   case_lost();
+   case_reverb();
+   case_drums();
    alarm(0);
    if (failures)
    {

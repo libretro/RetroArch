@@ -11,7 +11,8 @@ root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/video_thread_wrapper.c").read_text(encoding="utf-8")
 header = (root / "gfx/video_thread_wrapper.h").read_text(encoding="utf-8")
 structure = header[header.index("#define VIDEO_THREAD_MENU_MEM"):]
-structure = structure[:structure.index("\ntypedef struct thread_video")]
+structure = structure[:structure.index(
+    "\n};\n", structure.index("struct video_thread_menu_texture\n")) + 4]
 wstart = source.index("static void video_thread_menu_mem_update(")
 wend = source.index("\nstatic void thread_update_driver_state(", wstart)
 worker = source[wstart:wend].replace("\n#endif", "")
@@ -40,6 +41,7 @@ fixture = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <memalign.h>
 #include <queues/retro_triple_buffer.h>
 #include <rthreads/rthreads.h>
 #define VIDEO_THREAD_TEXTURE_ENABLE 1
@@ -88,6 +90,7 @@ FUNCTIONS
 typedef struct { uint16_t *data; unsigned width, height, stride; } frame_buf_t;
 typedef struct {
    frame_buf_t frame_buf, upscale_buf;
+   uint16_t *fb_arena_shown;
    uint16_t *upscale_line;
    unsigned upscale_line_width;
    unsigned upscale_map_src_width, upscale_map_width;
@@ -269,12 +272,15 @@ static void check_upscale(thread_video_t *thr)
    assert(!memcmp(taken->frame, rgui.upscale_buf.data, 8 * 8 * sizeof(uint16_t)));
    free(rgui.upscale_buf.data);
    rgui.upscale_buf.data = NULL;
+   /* A buffer that was on show goes once its successor is handed over */
+   rgui.fb_arena_shown = (uint16_t*)memalign_alloc(64, 64);
    poke.get_menu_framebuffer = direct_get;
    poke.set_texture_frame = direct_submit;
    display.flags = GFX_DISP_FLAG_FB_DIRTY;
    before = copied;
    rgui_set_texture(&rgui);
    assert(direct_submits == 1 && copied == before && !rgui.upscale_buf.data);
+   assert(!rgui.fb_arena_shown);
    poke.get_menu_framebuffer = NULL;
    poke.set_texture_frame = thread_set_texture_frame;
    active = true;
@@ -579,5 +585,6 @@ with tempfile.TemporaryDirectory(prefix="retroarch-menu-framebuffer-") as direct
     subprocess.run(cc + flags + ["-std=gnu89", "-O1", "-Wall", "-Wextra", "-Werror",
                    "-Werror=declaration-after-statement", "-Wno-unused-parameter", "-DHAVE_THREADS", "-DHAVE_MENU", "-I" + str(root),
                    "-I" + str(root / "libretro-common/include"), str(src), str(root / "libretro-common/rthreads/rthreads.c"),
+                   str(root / "libretro-common/memmap/memalign.c"),
                    "-lwinmm" if windows else "-lpthread", "-o", str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)

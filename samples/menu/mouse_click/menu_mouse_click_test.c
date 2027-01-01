@@ -2187,13 +2187,29 @@ static void lane_tiles(const char *driver, const char *fixture)
             held.y = 510;
             frames(3);
             held.left = true;
-            frames(250000 / FRAME_US + 5);
-            CHECK(st->selection_ptr == 2 && stack_depth() == depth + 1,
-                  "mouse hold did not select the file before release");
+            frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+            CHECK(!menu_tiles_sort_action(MENU_ACTION_NOOP),
+                  "left hold opened file actions");
             held.left = false;
             frames(3);
-            CHECK(menu_tiles_sort_action(MENU_ACTION_CANCEL),
-                  "mouse release dismissed the file actions");
+            CHECK(!menu_tiles_sort_action(MENU_ACTION_NOOP) && stack_depth() == depth + 1,
+                  "left hold release opened the file or its actions");
+            st->selection_ptr = 0;
+            held.right = true;
+            frames(1);
+            CHECK(st->selection_ptr == 2 && menu_tiles_sort_action(MENU_ACTION_NOOP),
+                  "right click missed the pointed file");
+            frames(5);
+            held.right = false;
+            frames(3);
+            CHECK(stack_depth() == depth + 1 && menu_tiles_sort_action(MENU_ACTION_NOOP),
+                  "holding or releasing right dismissed the file actions");
+            held.right = true;
+            frames(2);
+            held.right = false;
+            frames(3);
+            CHECK(!menu_tiles_sort_action(MENU_ACTION_NOOP) && stack_depth() == depth + 1,
+                  "second right click did not dismiss only the panel");
             frames(3);
             held.left = true;
             frames(3);

@@ -76,7 +76,21 @@ static int fake_client_close(jack_client_t *c)
    return 0;
 }
 
-static int fake_activate(jack_client_t *c)   { (void)c; n_activate++; return 0; }
+/* JACK 2 calls both on activation, with the values the client has. */
+static int (*fake_period_cb)(jack_nframes_t, void*);
+static int (*fake_rate_cb)(jack_nframes_t, void*);
+static JackShutdownCallback fake_shutdown_cb;
+static void *fake_cb_arg;
+static int fake_activate(jack_client_t *c)
+{
+   (void)c;
+   n_activate++;
+   if (fake_period_cb)
+      fake_period_cb(256, fake_cb_arg);
+   if (fake_rate_cb)
+      fake_rate_cb(48000, fake_cb_arg);
+   return 0;
+}
 static int fake_deactivate(jack_client_t *c) { (void)c; n_deactivate++; return 0; }
 
 static int fake_connect(jack_client_t *c, const char *src, const char *dst)
@@ -112,7 +126,7 @@ static const char **fake_get_ports(jack_client_t *c, const char *a,
 }
 
 static void fake_on_shutdown(jack_client_t *c, JackShutdownCallback cb, void *arg)
-{ (void)c; (void)cb; (void)arg; }
+{ (void)c; fake_shutdown_cb = cb; fake_cb_arg = arg; }
 
 static void *fake_port_get_buffer(jack_port_t *port, jack_nframes_t n)
 {
@@ -144,7 +158,7 @@ static jack_port_t *fake_port_register(jack_client_t *c, const char *name,
 
 static int fake_set_buffer_size_callback(jack_client_t *c,
       JackBufferSizeCallback cb, void *arg)
-{ (void)c; (void)cb; (void)arg; return 0; }
+{ (void)c; fake_period_cb = cb; fake_cb_arg = arg; return 0; }
 
 static int fake_set_process_callback(jack_client_t *c,
       JackProcessCallback cb, void *arg)
@@ -157,7 +171,7 @@ static int fake_set_process_callback(jack_client_t *c,
 
 static int fake_set_sample_rate_callback(jack_client_t *c,
       JackSampleRateCallback cb, void *arg)
-{ (void)c; (void)cb; (void)arg; return 0; }
+{ (void)c; fake_rate_cb = cb; fake_cb_arg = arg; return 0; }
 
 static int fake_set_xrun_callback(jack_client_t *c,
       JackXRunCallback cb, void *arg)
@@ -419,6 +433,15 @@ static void test_running(void)
    CHECK(rate == 48000, "rate from jack_get_sample_rate");
    CHECK(n_activate == 1 && n_deactivate == 0, "activated, not deactivated");
    CHECK(n_connect == 2, "both physical ports connected");
+   {
+      retro_atomic_int_t *request = &audio_state_get_ptr()->reinit_request;
+      CHECK(!retro_atomic_fetch_and_int(request, 0),
+            "the server's values as they were ask for no new driver");
+      fake_period_cb(512, fake_cb_arg);
+      CHECK(retro_atomic_fetch_and_int(request, 0), "another period does");
+      fake_rate_cb(44100, fake_cb_arg);
+      CHECK(retro_atomic_fetch_and_int(request, 0), "another rate does");
+   }
    CHECK(n_free == 1, "port list released with jack_free");
    CHECK(n_rb_create == 1, "ring from jack_ringbuffer_create");
    CHECK(jr_device_latency == 0, "no latency query: no graph latency");
@@ -471,6 +494,15 @@ static void test_running(void)
          fake_process(256, fake_process_arg);
       CHECK(audio_jack.underruns(jd) == 1, "an abandoned lend published nothing");
    }
+
+   /* The server dies: a new driver is asked for, and libjack is not
+    * asked for a client while the dead one is there. */
+   fake_shutdown_cb(jd);
+   CHECK(retro_atomic_fetch_and_int(&audio_state_get_ptr()->reinit_request, 0),
+         "a lost server asks for a new driver");
+   n_open = 0;
+   CHECK(!audio_jack.init(NULL, 48000, 64, &rate) && !n_open,
+         "no client is opened beside a dead one");
 
    audio_jack.free(jd);
    CHECK(n_deactivate == 1 && n_close == 1, "deactivated and closed once");

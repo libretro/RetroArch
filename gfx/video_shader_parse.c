@@ -63,6 +63,7 @@
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 #include "drivers_shader/glslang_util.h"
 #include "drivers_shader/slang_process.h"
+#define SHADER_LAST_PASS
 #endif
 
 /* Maximum depth of chain of referenced shader presets.
@@ -83,10 +84,11 @@ enum wildcard_type
    RARCH_WILDCARD_SCREEN_ORIENTATION,
    RARCH_WILDCARD_VIEWPORT_ASPECT_ORIENTATION,
    RARCH_WILDCARD_CORE_ASPECT_ORIENTATION,
-   RARCH_WILDCARD_PRESET_DIR,
-   RARCH_WILDCARD_PRESET,
    RARCH_WILDCARD_VIDEO_DRIVER_SHADER_EXT,
-   RARCH_WILDCARD_VIDEO_DRIVER_PRESET_EXT
+   RARCH_WILDCARD_VIDEO_DRIVER_PRESET_EXT,
+   /* Of the preset's own path, from here on */
+   RARCH_WILDCARD_PRESET_DIR,
+   RARCH_WILDCARD_PRESET
 };
 
 struct wildcard_token
@@ -144,11 +146,187 @@ static const char *find_token(const char *haystack, size_t haystack_len,
 
 #define WILDCARD_ENTRY(id, str) { sizeof(str) - 1, (id), str }
 
+/* What stands for wildcard @id, in a path that the preset at
+ * @in_preset_path has */
+static size_t video_shader_wildcard_text(int id,
+      const char *in_preset_path, char *s, size_t len)
+{
+   size_t _len                     = 0;
+   gfx_ctx_flags_t ctx_flags;
+   settings_t *settings            = NULL;
+   int core_requested_rotation     = 0;
+   const char *rarch_path_basename = NULL;
+
+   if (id < RARCH_WILDCARD_PRESET_DIR)
+   {
+      settings                     = config_get_ptr();
+      core_requested_rotation      = retroarch_get_core_requested_rotation();
+      rarch_path_basename          = path_get(RARCH_PATH_BASENAME);
+   }
+
+   ctx_flags.flags = 0;
+   if (     id == RARCH_WILDCARD_VIDEO_DRIVER_SHADER_EXT
+         || id == RARCH_WILDCARD_VIDEO_DRIVER_PRESET_EXT)
+      video_context_driver_get_flags(&ctx_flags);
+
+   switch (id)
+   {
+      case RARCH_WILDCARD_CONTENT_DIR:
+         {
+            char content_dir_name[DIR_MAX_LENGTH] = "";
+            if (rarch_path_basename)
+               fill_pathname_parent_dir_name(content_dir_name,
+                     rarch_path_basename,
+                     sizeof(content_dir_name));
+            /* fill_pathname_parent_dir_name() yields a bare
+             * directory name, so there is no directory part
+             * left to strip here. */
+            if (content_dir_name[0] != '\0')
+               path_remove_extension(content_dir_name);
+
+            if (content_dir_name[0] != '\0')
+               _len = strlcpy(s, content_dir_name, len);
+         }
+         break;
+      case RARCH_WILDCARD_CORE:
+         if (runloop_state_get_ptr()->system.info.library_name)
+            _len = strlcpy(s, runloop_state_get_ptr()->system.info.library_name, len);
+         break;
+      case RARCH_WILDCARD_GAME:
+         {
+            const char* path_basename = rarch_path_basename;
+            if (path_basename)
+               path_basename = path_basename_nocompression(path_basename);
+            if (path_basename)
+               _len = strlcpy(s, path_basename, len);
+         }
+         break;
+      case RARCH_WILDCARD_VIDEO_DRIVER:
+         _len = strlcpy(s, settings->arrays.video_driver, len);
+         break;
+      case RARCH_WILDCARD_CORE_REQUESTED_ROTATION:
+         _len  = strlcpy_lit(s, "CORE-REQ-ROT-", len);
+         _len += snprintf(
+               s         + _len,
+               len - _len,
+               "%d",
+               core_requested_rotation * 90);
+         break;
+      case RARCH_WILDCARD_VIDEO_ALLOW_CORE_ROTATION:
+         _len = strlcpy_lit(s, "VID-ALLOW-CORE-ROT-O",
+                  len);
+         if (settings->bools.video_allow_rotate)
+            _len += strlcpy_lit(s + _len, "N", len - _len);
+         else
+            _len += strlcpy_lit(s + _len, "FF", len - _len);
+         break;
+      case RARCH_WILDCARD_VIDEO_USER_ROTATION:
+         _len  = strlcpy_lit(s, "VID-USER-ROT-", len);
+         _len += snprintf(
+               s         + _len,
+               len - _len,
+               "%d",
+               settings->uints.video_rotation * 90);
+         break;
+      case RARCH_WILDCARD_VIDEO_FINAL_ROTATION:
+         _len  = strlcpy_lit(s, "VID-FINAL-ROT-", len);
+         _len += snprintf(
+               s         + _len,
+               len - _len,
+               "%d",
+               retroarch_get_rotation() * 90);
+         break;
+      case RARCH_WILDCARD_SCREEN_ORIENTATION:
+         _len  = strlcpy_lit(s, "SCREEN-ORIENT-", len);
+         _len += snprintf(
+               s         + _len,
+               len - _len,
+               "%d",
+               settings->uints.screen_orientation * 90);
+         break;
+      case RARCH_WILDCARD_CORE_ASPECT_ORIENTATION:
+         _len = strlcpy(s,
+               (video_driver_get_core_aspect() < 1 || core_requested_rotation == 1 || core_requested_rotation == 3)
+               ? "CORE-ASPECT-ORIENT-VERT" : "CORE-ASPECT-ORIENT-HORZ",
+               len);
+         break;
+      case RARCH_WILDCARD_VIEWPORT_ASPECT_ORIENTATION:
+         {
+            unsigned out_dims;
+            unsigned viewport_width  = 0;
+            unsigned viewport_height = 0;
+            out_dims = video_driver_get_output_dims();
+            viewport_width = VIDEO_SCALE_W(out_dims);
+            viewport_height = VIDEO_SCALE_H(out_dims);
+            _len = strlcpy(s,
+                  (viewport_height > 0 && (float)viewport_width / viewport_height < 1)
+                  ? "VIEW-ASPECT-ORIENT-VERT"
+                  : "VIEW-ASPECT-ORIENT-HORZ",
+                  len);
+         }
+         break;
+      case RARCH_WILDCARD_PRESET_DIR:
+         {
+            char preset_dir_name[DIR_MAX_LENGTH];
+            fill_pathname_parent_dir_name(preset_dir_name,
+                  in_preset_path, sizeof(preset_dir_name));
+            if (preset_dir_name[0] != '\0')
+               path_remove_extension(preset_dir_name);
+            if (preset_dir_name[0] != '\0')
+               _len = strlcpy(s,
+                     preset_dir_name, len);
+         }
+         break;
+      case RARCH_WILDCARD_PRESET:
+         {
+            char preset_name[NAME_MAX_LENGTH];
+            strlcpy(preset_name,
+                  path_basename_nocompression(in_preset_path),
+                  sizeof(preset_name));
+            if (preset_name[0] != '\0')
+               path_remove_extension(preset_name);
+            if (preset_name[0] != '\0')
+               _len = strlcpy(s,
+                     preset_name, len);
+         }
+         break;
+      case RARCH_WILDCARD_VIDEO_DRIVER_SHADER_EXT:
+         /* Uses pre-fetched ctx_flags (#2) */
+         if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
+            _len = strlcpy_lit(s, "cg", len);
+         else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
+            _len = strlcpy_lit(s, "glsl", len);
+         else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
+            _len = strlcpy_lit(s, "slang", len);
+         break;
+      case RARCH_WILDCARD_VIDEO_DRIVER_PRESET_EXT:
+         /* Uses pre-fetched ctx_flags (#2) */
+         if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
+            _len = strlcpy_lit(s, "cgp", len);
+         else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
+            _len = strlcpy_lit(s, "glslp", len);
+         else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
+            _len = strlcpy_lit(s, "slangp", len);
+         break;
+      default:
+         break;
+   }
+   return _len;
+}
+
+/* The wildcards' values that are not of the preset's path, for a parse on
+ * a thread that may not ask for them */
+struct video_shader_wildcards
+{
+   char text[RARCH_WILDCARD_PRESET_DIR][256];
+};
+
 /* Heavy lifter — only called when at least one '$' is present.
  * All large buffers and global lookups live here so the early-exit
  * wrapper never touches them. */
 static void video_shader_replace_wildcards_impl(
-      char *s, size_t len, char *in_preset_path)
+      char *s, size_t len, char *in_preset_path,
+      const struct video_shader_wildcards *values)
 {
    static const struct wildcard_token wildcard_tokens[SHADER_NUM_WILDCARDS] = {
       WILDCARD_ENTRY(RARCH_WILDCARD_CONTENT_DIR,                 "$CONTENT-DIR$"),
@@ -168,14 +346,10 @@ static void video_shader_replace_wildcards_impl(
       WILDCARD_ENTRY(RARCH_WILDCARD_PRESET,                      "$PRESET$"),
    };
    int i = 0;
-   gfx_ctx_flags_t ctx_flags;
-   char *tmp_buf                          = NULL;
+   char *tmp_buf                         = NULL;
    bool any_replaced                     = false;
    char *src                             = NULL;
    char *dst                             = NULL;
-   settings_t *settings                  = config_get_ptr();
-   int core_requested_rotation           = retroarch_get_core_requested_rotation();
-   const char *rarch_path_basename       = path_get(RARCH_PATH_BASENAME);
 
    tmp_buf = (char*)malloc(2 * PATH_MAX_LENGTH);
    if (!tmp_buf)
@@ -184,9 +358,6 @@ static void video_shader_replace_wildcards_impl(
    dst = tmp_buf + PATH_MAX_LENGTH;
 
    strlcpy(src, s, PATH_MAX_LENGTH);
-
-   ctx_flags.flags = 0;
-   video_context_driver_get_flags(&ctx_flags);
 
    /* Step through the wildcards while we can still find the
     * delimiter in the source path
@@ -205,147 +376,13 @@ static void video_shader_replace_wildcards_impl(
          char replace_text[256];
          replace_text[0] = '\0';
 
-         switch (wildcard_tokens[i].token_id)
-         {
-            case RARCH_WILDCARD_CONTENT_DIR:
-               {
-                  char content_dir_name[DIR_MAX_LENGTH] = "";
-                  if (rarch_path_basename)
-                     fill_pathname_parent_dir_name(content_dir_name,
-                           rarch_path_basename,
-                           sizeof(content_dir_name));
-                  /* fill_pathname_parent_dir_name() yields a bare
-                   * directory name, so there is no directory part
-                   * left to strip here. */
-                  if (content_dir_name[0] != '\0')
-                     path_remove_extension(content_dir_name);
-
-                  if (content_dir_name[0] != '\0')
-                     _len = strlcpy(replace_text, content_dir_name, sizeof(replace_text));
-               }
-               break;
-            case RARCH_WILDCARD_CORE:
-               _len = strlcpy(replace_text, runloop_state_get_ptr()->system.info.library_name, sizeof(replace_text));
-               break;
-            case RARCH_WILDCARD_GAME:
-               {
-                  const char* path_basename = rarch_path_basename;
-                  if (path_basename)
-                     path_basename = path_basename_nocompression(path_basename);
-                  if (path_basename)
-                     _len = strlcpy(replace_text, path_basename, sizeof(replace_text));
-               }
-               break;
-            case RARCH_WILDCARD_VIDEO_DRIVER:
-               _len = strlcpy(replace_text, settings->arrays.video_driver, sizeof(replace_text));
-               break;
-            case RARCH_WILDCARD_CORE_REQUESTED_ROTATION:
-               _len  = strlcpy_lit(replace_text, "CORE-REQ-ROT-", sizeof(replace_text));
-               _len += snprintf(
-                     replace_text         + _len,
-                     sizeof(replace_text) - _len,
-                     "%d",
-                     core_requested_rotation * 90);
-               break;
-            case RARCH_WILDCARD_VIDEO_ALLOW_CORE_ROTATION:
-               _len = strlcpy_lit(replace_text, "VID-ALLOW-CORE-ROT-O",
-                        sizeof(replace_text));
-               if (settings->bools.video_allow_rotate)
-                  _len += strlcpy_lit(replace_text + _len, "N", sizeof(replace_text) - _len);
-               else
-                  _len += strlcpy_lit(replace_text + _len, "FF", sizeof(replace_text) - _len);
-               break;
-            case RARCH_WILDCARD_VIDEO_USER_ROTATION:
-               _len  = strlcpy_lit(replace_text, "VID-USER-ROT-", sizeof(replace_text));
-               _len += snprintf(
-                     replace_text         + _len,
-                     sizeof(replace_text) - _len,
-                     "%d",
-                     settings->uints.video_rotation * 90);
-               break;
-            case RARCH_WILDCARD_VIDEO_FINAL_ROTATION:
-               _len  = strlcpy_lit(replace_text, "VID-FINAL-ROT-", sizeof(replace_text));
-               _len += snprintf(
-                     replace_text         + _len,
-                     sizeof(replace_text) - _len,
-                     "%d",
-                     retroarch_get_rotation() * 90);
-               break;
-            case RARCH_WILDCARD_SCREEN_ORIENTATION:
-               _len  = strlcpy_lit(replace_text, "SCREEN-ORIENT-", sizeof(replace_text));
-               _len += snprintf(
-                     replace_text         + _len,
-                     sizeof(replace_text) - _len,
-                     "%d",
-                     settings->uints.screen_orientation * 90);
-               break;
-            case RARCH_WILDCARD_CORE_ASPECT_ORIENTATION:
-               _len = strlcpy(replace_text,
-                     (video_driver_get_core_aspect() < 1 || core_requested_rotation == 1 || core_requested_rotation == 3)
-                     ? "CORE-ASPECT-ORIENT-VERT" : "CORE-ASPECT-ORIENT-HORZ",
-                     sizeof(replace_text));
-               break;
-            case RARCH_WILDCARD_VIEWPORT_ASPECT_ORIENTATION:
-               {
-                  unsigned out_dims;
-                  unsigned viewport_width  = 0;
-                  unsigned viewport_height = 0;
-                  out_dims = video_driver_get_output_dims();
-                  viewport_width = VIDEO_SCALE_W(out_dims);
-                  viewport_height = VIDEO_SCALE_H(out_dims);
-                  _len = strlcpy(replace_text,
-                        (viewport_height > 0 && (float)viewport_width / viewport_height < 1)
-                        ? "VIEW-ASPECT-ORIENT-VERT"
-                        : "VIEW-ASPECT-ORIENT-HORZ",
-                        sizeof(replace_text));
-               }
-               break;
-            case RARCH_WILDCARD_PRESET_DIR:
-               {
-                  char preset_dir_name[DIR_MAX_LENGTH];
-                  fill_pathname_parent_dir_name(preset_dir_name,
-                        in_preset_path, sizeof(preset_dir_name));
-                  if (preset_dir_name[0] != '\0')
-                     path_remove_extension(preset_dir_name);
-                  if (preset_dir_name[0] != '\0')
-                     _len = strlcpy(replace_text,
-                           preset_dir_name, sizeof(replace_text));
-               }
-               break;
-            case RARCH_WILDCARD_PRESET:
-               {
-                  char preset_name[NAME_MAX_LENGTH];
-                  strlcpy(preset_name,
-                        path_basename_nocompression(in_preset_path),
-                        sizeof(preset_name));
-                  if (preset_name[0] != '\0')
-                     path_remove_extension(preset_name);
-                  if (preset_name[0] != '\0')
-                     _len = strlcpy(replace_text,
-                           preset_name, sizeof(replace_text));
-               }
-               break;
-            case RARCH_WILDCARD_VIDEO_DRIVER_SHADER_EXT:
-               /* Uses pre-fetched ctx_flags (#2) */
-               if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-                  _len = strlcpy_lit(replace_text, "cg", sizeof(replace_text));
-               else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-                  _len = strlcpy_lit(replace_text, "glsl", sizeof(replace_text));
-               else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-                  _len = strlcpy_lit(replace_text, "slang", sizeof(replace_text));
-               break;
-            case RARCH_WILDCARD_VIDEO_DRIVER_PRESET_EXT:
-               /* Uses pre-fetched ctx_flags (#2) */
-               if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-                  _len = strlcpy_lit(replace_text, "cgp", sizeof(replace_text));
-               else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-                  _len = strlcpy_lit(replace_text, "glslp", sizeof(replace_text));
-               else if (BIT32_GET(ctx_flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-                  _len = strlcpy_lit(replace_text, "slangp", sizeof(replace_text));
-               break;
-            default:
-               break;
-         }
+         if (values && wildcard_tokens[i].token_id < RARCH_WILDCARD_PRESET_DIR)
+            _len = strlcpy(replace_text,
+                  values->text[wildcard_tokens[i].token_id],
+                  sizeof(replace_text));
+         else
+            _len = video_shader_wildcard_text(wildcard_tokens[i].token_id,
+                  in_preset_path, replace_text, sizeof(replace_text));
 
          if (_len > 0)
          {
@@ -496,10 +533,11 @@ static void video_shader_replace_wildcards_impl(
  * the path returned will be uneffected.
  **/
 static void video_shader_replace_wildcards(
-      char *s, size_t len, char *in_preset_path)
+      char *s, size_t len, char *in_preset_path,
+      const struct video_shader_wildcards *values)
 {
    if (strchr(s, '$'))
-      video_shader_replace_wildcards_impl(s, len, in_preset_path);
+      video_shader_replace_wildcards_impl(s, len, in_preset_path, values);
 }
 
 /**
@@ -599,7 +637,8 @@ static bool video_shader_parse_hdr_mode(config_file_t *conf,
  * @return true if successful, otherwise false.
  **/
 static bool video_shader_parse_pass(config_file_t *conf,
-      struct video_shader_pass *pass, unsigned i)
+      struct video_shader_pass *pass, unsigned i,
+      const struct video_shader_wildcards *values)
 {
    size_t _len;
    char shader_var[64];
@@ -607,7 +646,6 @@ static bool video_shader_parse_pass(config_file_t *conf,
    char scale_type_x[64];
    char scale_type_y[64];
    char formatted_num[12];
-   char tmp_path[512];
    struct gfx_fbo_scale *scale          = NULL;
    bool tmp_bool                        = false;
    struct config_entry_list *entry      = NULL;
@@ -622,7 +660,7 @@ static bool video_shader_parse_pass(config_file_t *conf,
    _len  = strlcpy_lit(shader_var, "shader", sizeof(shader_var));
    strlcpy(shader_var + _len, formatted_num, sizeof(shader_var) - _len);
 
-   if (config_get_path(conf, shader_var, tmp_path, sizeof(tmp_path)) == 0)
+   if (!(entry = config_get_entry(conf, shader_var)) || !entry->value)
    {
       RARCH_ERR("[Shaders] Couldn't parse shader source \"%s\".\n", shader_var);
       return false;
@@ -630,10 +668,10 @@ static bool video_shader_parse_pass(config_file_t *conf,
 
    /* Get the absolute path and replace wildcards in the path */
    fill_pathname_expanded_and_absolute(pass->source.path,
-         PATH_MAX_LENGTH, conf->path, tmp_path);
+         PATH_MAX_LENGTH, conf->path, entry->value);
    /* TODO/FIXME - dehardcode PATH_MAX_LENGTH */
    video_shader_replace_wildcards(pass->source.path,
-         PATH_MAX_LENGTH, conf->path);
+         PATH_MAX_LENGTH, conf->path, values);
 
    /* Smooth */
    _len  = strlcpy_lit(shader_var, "filter_linear", sizeof(shader_var));
@@ -863,23 +901,21 @@ static bool video_shader_parse_pass(config_file_t *conf,
  * @return true if successful, otherwise false.
  **/
 static bool video_shader_parse_textures(config_file_t *conf,
-      struct video_shader *shader)
+      struct video_shader *shader,
+      const struct video_shader_wildcards *values)
 {
-   char textures[1024];
    const char *id                        = NULL;
    const char *next                      = NULL;
+   const struct config_entry_list *names = config_get_entry(conf, "textures");
 
-   textures[0] = '\0';
-
-   if (!config_get_array(conf, "textures", textures, sizeof(textures)))
+   if (!names)
       return true;
 
-   for (id = textures; id && *id && shader->luts < GFX_MAX_TEXTURES; id = next)
+   for (id = names->value; id && *id && shader->luts < GFX_MAX_TEXTURES; id = next)
    {
       size_t id_len;
       char id_buf[64];
-      char idx[64];
-      char texture_path[512];
+      char idx[64 + sizeof("_wrap_mode")];
       bool mipmap                     = false;
       bool smooth                     = false;
       struct config_entry_list *entry = NULL;
@@ -904,8 +940,6 @@ static bool video_shader_parse_textures(config_file_t *conf,
       memcpy(id_buf, id, id_len);
       id_buf[id_len] = '\0';
 
-      texture_path[0] = '\0';
-
       if (  !(entry = config_get_entry(conf, id_buf))
           || (!entry->value || !*entry->value))
       {
@@ -914,12 +948,10 @@ static bool video_shader_parse_textures(config_file_t *conf,
          return false;
       }
 
-      config_get_path(conf, id_buf, texture_path, sizeof(texture_path));
-
       fill_pathname_expanded_and_absolute(shader->lut[shader->luts].path,
-            PATH_MAX_LENGTH, conf->path, texture_path);
+            PATH_MAX_LENGTH, conf->path, entry->value);
       video_shader_replace_wildcards(shader->lut[shader->luts].path,
-            PATH_MAX_LENGTH, conf->path);
+            PATH_MAX_LENGTH, conf->path, values);
 
       strlcpy(shader->lut[shader->luts].id, id_buf,
             sizeof(shader->lut[shader->luts].id));
@@ -995,11 +1027,19 @@ bool video_shader_source_ident_is_slang(const char *ident)
    return string_is_equal(path_get_extension(ident), "slang");
 }
 
+char *video_shader_cache_root(void)
+{
+   const settings_t *settings = config_get_ptr();
+   return settings && *settings->paths.directory_cache
+      ? strdup(settings->paths.directory_cache) : NULL;
+}
+
 /* Where entry @key of cache @kind lives. A key is letters and digits,
- * so it is only ever a file name in that directory. @dir receives the
- * directory, for a writer to create. */
+ * so it is only ever a file name in that directory. @root: the cache
+ * directory, or NULL for the settings' one. @dir receives the directory,
+ * for a writer to create. */
 static bool video_shader_cache_path(enum video_shader_cache_kind kind,
-      const char *key, char *dir, size_t dir_len, char *s, size_t len)
+      const char *root, const char *key, char *dir, size_t dir_len, char *s, size_t len)
 {
    char        name[96];
    const char *k;
@@ -1019,25 +1059,28 @@ static bool video_shader_cache_path(enum video_shader_cache_kind kind,
       case VIDEO_SHADER_CACHE_VULKAN_PIPELINE:
       case VIDEO_SHADER_CACHE_DXBC:
          {
-            settings_t *settings = config_get_ptr();
-            if (!settings || !*settings->paths.directory_cache)
+            if (!root)
+            {
+               settings_t *settings = config_get_ptr();
+               if (!settings)
+                  return false;
+               root = settings->paths.directory_cache;
+            }
+            if (!*root)
                return false;
             if (kind == VIDEO_SHADER_CACHE_SPIRV)
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "spirv", dir_len);
+               fill_pathname_join_special(dir, root, "spirv", dir_len);
                suffix = ".spirv";
             }
             else if (kind == VIDEO_SHADER_CACHE_DXBC)
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "dxbc", dir_len);
+               fill_pathname_join_special(dir, root, "dxbc", dir_len);
                suffix = ".dxbc";
             }
             else
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "vkpipeline", dir_len);
+               fill_pathname_join_special(dir, root, "vkpipeline", dir_len);
                suffix = ".bin";
             }
          }
@@ -1060,6 +1103,12 @@ static bool video_shader_cache_path(enum video_shader_cache_kind kind,
 bool video_shader_cache_map(enum video_shader_cache_kind kind,
       const char *key, video_shader_cache_view_t *view)
 {
+   return video_shader_cache_map_in(kind, NULL, key, view);
+}
+
+bool video_shader_cache_map_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, video_shader_cache_view_t *view)
+{
    char    dir[DIR_MAX_LENGTH];
    char    path[PATH_MAX_LENGTH];
    void   *data = NULL;
@@ -1072,7 +1121,7 @@ bool video_shader_cache_map(enum video_shader_cache_kind kind,
    view->mapped = NULL;
    view->heap   = NULL;
 
-   if (!video_shader_cache_path(kind, key, dir, sizeof(dir),
+   if (!video_shader_cache_path(kind, root, key, dir, sizeof(dir),
             path, sizeof(path)))
       return false;
 
@@ -1132,12 +1181,18 @@ void video_shader_cache_unmap(video_shader_cache_view_t *view)
 bool video_shader_cache_write(enum video_shader_cache_kind kind,
       const char *key, const void *data, size_t len)
 {
+   return video_shader_cache_write_in(kind, NULL, key, data, len);
+}
+
+bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, const void *data, size_t len)
+{
    char dir[DIR_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
 
    if (!data || !len || len > (size_t)-1 / 2)
       return false;
-   if (!video_shader_cache_path(kind, key, dir, sizeof(dir),
+   if (!video_shader_cache_path(kind, root, key, dir, sizeof(dir),
             path, sizeof(path)))
       return false;
    if (!path_is_directory(dir) && !path_mkdir(dir))
@@ -1238,7 +1293,9 @@ static bool video_shader_param_sources_changed(struct video_shader *shader)
    return changed;
 }
 
-void video_shader_resolve_parameters(struct video_shader *shader)
+/* Reads through @files, unless NULL, which keeps what it reads */
+static void video_shader_read_parameters(struct video_shader *shader,
+      void *files)
 {
    size_t i;
 
@@ -1269,7 +1326,8 @@ void video_shader_resolve_parameters(struct video_shader *shader)
        * here to harvest its '#pragma parameter' lines, and the passes
        * of a preset share helper .inc files, so without this each pass
        * re-reads the same helpers from disk. */
-      void *include_cache = glslang_include_cache_new();
+      void *include_cache = files
+         ? files : glslang_include_cache_new();
 
       for (i = 0; i < shader->passes; i++)
       {
@@ -1283,9 +1341,11 @@ void video_shader_resolve_parameters(struct video_shader *shader)
                (unsigned)i, include_cache);
       }
 
-      glslang_include_cache_free(include_cache);
+      if (!files)
+         glslang_include_cache_free(include_cache);
    }
 #else
+   (void)files;
    {
       struct video_shader_parameter *param = &shader->parameters[0];
       for (i = 0; i < shader->passes &&
@@ -1423,6 +1483,92 @@ void video_shader_resolve_parameters(struct video_shader *shader)
 #endif
 }
 
+/* For a chain that is being edited: a parameter that is still there
+ * keeps the value it was given. */
+void video_shader_resolve_parameters(struct video_shader *shader)
+{
+   struct param_value
+   {
+      float value;
+      char id[sizeof(shader->parameters[0].id)];
+   } *kept           = NULL;
+   unsigned i, j;
+   unsigned set      = 0;
+   unsigned num_kept = 0;
+
+   for (i = 0; i < shader->num_parameters; i++)
+      if (video_shader_param_get(&shader->parameters[i])
+            != shader->parameters[i].initial)
+         set++;
+
+   if (set && (kept = (struct param_value*)malloc(set * sizeof(*kept))))
+      for (i = 0; i < shader->num_parameters && num_kept < set; i++)
+      {
+         float value = video_shader_param_get(&shader->parameters[i]);
+         if (value == shader->parameters[i].initial)
+            continue;
+         kept[num_kept].value = value;
+         strlcpy(kept[num_kept].id, shader->parameters[i].id,
+               sizeof(kept[num_kept].id));
+         num_kept++;
+      }
+
+   video_shader_read_parameters(shader, NULL);
+
+   for (i = 0; i < num_kept; i++)
+      for (j = 0; j < shader->num_parameters; j++)
+      {
+         struct video_shader_parameter *param = &shader->parameters[j];
+         if (!string_is_equal(param->id, kept[i].id))
+            continue;
+         if (     kept[i].value >= param->minimum
+               && kept[i].value <= param->maximum)
+            video_shader_param_set(param, kept[i].value);
+         break;
+      }
+   free(kept);
+}
+
+void *video_shader_files_ref(void *files)
+{
+#ifdef SHADER_LAST_PASS
+   return glslang_include_cache_ref(files);
+#else
+   (void)files;
+   return NULL;
+#endif
+}
+
+void video_shader_files_free(void *files)
+{
+#ifdef SHADER_LAST_PASS
+   glslang_include_cache_free(files);
+#else
+   (void)files;
+#endif
+}
+
+const char *video_shader_files_text(void *files, const char *path,
+      size_t *len)
+{
+#ifdef SHADER_LAST_PASS
+   char resolved[PATH_MAX_LENGTH];
+   const char *text;
+   if (!files)
+      return NULL;
+   if ((text = glslang_include_cache_text(files, path, len)))
+      return text;
+   /* An include is kept as video_shader_source_resolve() names it */
+   strlcpy(resolved, path, sizeof(resolved));
+   path_resolve_realpath(resolved, sizeof(resolved), false);
+   return glslang_include_cache_text(files, resolved, len);
+#else
+   (void)files;
+   (void)path;
+   (void)len;
+   return NULL;
+#endif
+}
 
 /**
  * video_shader_load_current_parameter_values:
@@ -1657,27 +1803,27 @@ static bool video_shader_write_root_preset(const struct video_shader *shader,
 
    if (shader->luts)
    {
-      char textures[1024];
-      /* Names of the textures */
-      size_t _len = strlcpy(textures, shader->lut[0].id, sizeof(textures));
+      /* Names of the textures, each with its separator */
+      size_t _len    = 0;
+      char *textures = (char*)malloc(shader->luts * sizeof(shader->lut[0].id) + 1);
 
-      /* strlcpy() reports the length of its source, so the running
-       * offset is only usable while every name has fit. */
-      if (_len >= sizeof(textures))
-         _len = sizeof(textures) - 1;
-
-      for (i = 1; i < shader->luts; i++)
+      if (!textures)
       {
-         size_t nlen = strlen(shader->lut[i].id);
+         config_file_free(conf);
+         free(tmp);
+         return false;
+      }
 
-         if (_len + 1 + nlen >= sizeof(textures))
-            break;
-
-         _len += strlcpy_lit(textures + _len, ";",               sizeof(textures) - _len);
-         _len += strlcpy(textures + _len, shader->lut[i].id, sizeof(textures) - _len);
+      for (i = 0; i < shader->luts; i++)
+      {
+         if (i)
+            textures[_len++] = ';';
+         _len += strlcpy(textures + _len, shader->lut[i].id,
+               sizeof(shader->lut[i].id));
       }
 
       config_set_string(conf, "textures", textures);
+      free(textures);
 
       /* Step through the textures in the shader */
       for (i = 0; i < shader->luts; i++)
@@ -1723,15 +1869,15 @@ static bool video_shader_write_root_preset(const struct video_shader *shader,
    return ret;
 }
 
-static config_file_t *video_shader_get_root_preset_config(const char *path)
+static config_file_t *video_shader_get_root_preset_config(const char *path,
+      const struct video_shader_wildcards *values)
 {
    char *nested_reference_path = (char*)malloc(PATH_MAX_LENGTH);
    int reference_depth           = 1;
    config_file_t *conf           = config_file_new_from_path_to_string(path);
-   if (!nested_reference_path)
-      return NULL;
-   if (!conf)
+   if (!nested_reference_path || !conf)
    {
+      config_file_free(conf);
       free(nested_reference_path);
       return NULL;
    }
@@ -1755,7 +1901,7 @@ static config_file_t *video_shader_get_root_preset_config(const char *path)
       fill_pathname_expanded_and_absolute(nested_reference_path,
             PATH_MAX_LENGTH, conf->path, config_file_next_reference(conf, NULL));
       video_shader_replace_wildcards(nested_reference_path,
-            PATH_MAX_LENGTH, conf->path);
+            PATH_MAX_LENGTH, conf->path, values);
       /* Create a new config from the referenced path */
       config_file_free(conf);
       /* If we can't read the reference preset */
@@ -1850,7 +1996,7 @@ static bool video_shader_check_reference_chain_for_save(
       fill_pathname_expanded_and_absolute(nested_ref_path,
             PATH_MAX_LENGTH, conf->path, config_file_next_reference(conf, NULL));
       video_shader_replace_wildcards(nested_ref_path,
-            PATH_MAX_LENGTH, conf->path);
+            PATH_MAX_LENGTH, conf->path, NULL);
 
       /* If one of the reference paths is the same as the file we want
        * to save, this reference chain would be cyclical. */
@@ -1981,7 +2127,7 @@ static bool video_shader_write_referenced_preset(
       fill_pathname_expanded_and_absolute(abs_tmp_ref_path, PATH_MAX_LENGTH,
             ref_conf->path, config_file_next_reference(ref_conf, NULL));
       video_shader_replace_wildcards(abs_tmp_ref_path,
-            PATH_MAX_LENGTH, ref_conf->path);
+            PATH_MAX_LENGTH, ref_conf->path, NULL);
       pathname_conform_slashes_to_os(abs_tmp_ref_path);
 
       if (string_is_equal(abs_tmp_ref_path, path_to_save_conformed))
@@ -1993,14 +2139,15 @@ static bool video_shader_write_referenced_preset(
    }
 
    if (      string_is_equal(path_to_ref, path_to_save_conformed)
-         || !strncmp(config_dir, path_to_ref, config_dir_len))
+         || (  config_dir_len
+            && !strncmp(config_dir, path_to_ref, config_dir_len)))
    {
       if (ref_conf->references)
       {
          fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
                ref_conf->path, config_file_next_reference(ref_conf, NULL));
          video_shader_replace_wildcards(path_to_ref,
-               PATH_MAX_LENGTH, ref_conf->path);
+               PATH_MAX_LENGTH, ref_conf->path, NULL);
 
          if (string_is_equal(path_to_ref, path_to_save_conformed))
          {
@@ -2012,7 +2159,7 @@ static bool video_shader_write_referenced_preset(
                fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
                      ref_conf->path, config_file_next_reference(ref_conf, NULL));
                video_shader_replace_wildcards(path_to_ref,
-                     PATH_MAX_LENGTH, ref_conf->path);
+                     PATH_MAX_LENGTH, ref_conf->path, NULL);
             }
             else
             {
@@ -2075,6 +2222,7 @@ static bool video_shader_write_referenced_preset(
       RARCH_WARN("[Shaders] Passes (number of passes) "
                   "- Current value doesn't match referenced value "
                   "- Full preset will be saved instead of simple preset.\n");
+      goto end;
    }
    else
    {
@@ -2242,6 +2390,11 @@ static bool video_shader_write_referenced_preset(
       }
    }
 
+   /* The lists below are compared entry by entry */
+   if (     shader->num_parameters != ref_shader->num_parameters
+         || shader->luts           != ref_shader->luts)
+      goto end;
+
    if (shader->num_parameters)
    {
       for (i = 0; i < shader->num_parameters; i++)
@@ -2405,7 +2558,8 @@ static void video_shader_watch_preset_files(struct video_shader *shader,
  **/
 static bool video_shader_load_root_config_into_shader(
       config_file_t *conf,
-      struct video_shader *shader)
+      struct video_shader *shader,
+      const struct video_shader_wildcards *values, void *files)
 {
    size_t i;
    unsigned num_passes = 0;
@@ -2437,15 +2591,16 @@ static bool video_shader_load_root_config_into_shader(
 
    for (i = 0; i < shader->passes; i++)
    {
-      if (!video_shader_parse_pass(conf, &shader->pass[i], (unsigned)i))
+      if (!video_shader_parse_pass(conf, &shader->pass[i], (unsigned)i,
+               values))
          return false;
    }
 
-   if (!video_shader_parse_textures(conf, shader))
+   if (!video_shader_parse_textures(conf, shader, values))
       return false;
 
    /* Load the parameter values */
-   video_shader_resolve_parameters(shader);
+   video_shader_read_parameters(shader, files);
 
    /* Load the parameter values */
    video_shader_load_current_parameter_values(conf, shader);
@@ -2478,7 +2633,8 @@ static bool video_shader_load_root_config_into_shader(
  * @return 0 if nothing is overridden , 1 if something is overridden
  **/
 static bool video_shader_override_values(config_file_t *override_conf,
-      struct video_shader *shader)
+      struct video_shader *shader,
+      const struct video_shader_wildcards *values)
 {
    size_t i;
    bool return_val                     = false;
@@ -2547,7 +2703,7 @@ static bool video_shader_override_values(config_file_t *override_conf,
             fill_pathname_expanded_and_absolute(override_tex_path,
                   PATH_MAX_LENGTH, override_conf->path, tex_path);
             video_shader_replace_wildcards(override_tex_path,
-                  PATH_MAX_LENGTH, override_conf->path);
+                  PATH_MAX_LENGTH, override_conf->path, values);
             strlcpy(shader->lut[i].path, override_tex_path,
                   sizeof(shader->lut[i].path));
 #ifdef DEBUG
@@ -2726,11 +2882,22 @@ void video_shader_copy(struct video_shader *dst,
    }
 }
 
+static bool video_shader_load_preset_internal(const char *path,
+      struct video_shader *shader, bool watch,
+      const struct video_shader_wildcards *values,
+      struct video_shader_watch_chain *chain, void *files);
+
 bool video_shader_load_preset_beside(const char *path,
-      struct video_shader *shader, const struct video_shader *beside)
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
 {
+#ifdef SHADER_LAST_PASS
+   if (files && !*files)
+      *files = glslang_include_cache_new();
+#endif
    if (!beside || !string_is_equal(beside->loaded_preset_path, path))
-      return video_shader_load_preset_into_shader(path, shader);
+      return video_shader_load_preset_internal(path, shader, true, NULL,
+            NULL, files ? *files : NULL);
    video_shader_copy(shader, beside);
    return true;
 }
@@ -2738,7 +2905,8 @@ bool video_shader_load_preset_beside(const char *path,
 /* Each open config owns its path, so every depth can reuse scratch. */
 static void video_shader_apply_references(config_file_t *conf,
       struct video_shader *shader, struct video_shader_watch_chain *watch_paths,
-      unsigned depth, char *scratch)
+      unsigned depth, char *scratch,
+      const struct video_shader_wildcards *values)
 {
    const char *ref = NULL;
    if (depth < SHADER_MAX_REFERENCE_DEPTH)
@@ -2747,31 +2915,49 @@ static void video_shader_apply_references(config_file_t *conf,
          config_file_t *child;
          fill_pathname_expanded_and_absolute(scratch, PATH_MAX_LENGTH,
                conf->path, ref);
-         video_shader_replace_wildcards(scratch, PATH_MAX_LENGTH, conf->path);
+         video_shader_replace_wildcards(scratch, PATH_MAX_LENGTH, conf->path,
+               values);
          if ((child = config_file_new_from_path_to_string(scratch)))
          {
             video_shader_apply_references(child, shader, watch_paths,
-                  depth + 1, scratch);
+                  depth + 1, scratch, values);
             config_file_free(child);
          }
          else
             RARCH_WARN("[Shaders] No preset located at \"%s\".\n", scratch);
       }
 
-   video_shader_override_values(conf, shader);
+   video_shader_override_values(conf, shader, values);
    if (watch_paths && !string_is_empty(conf->path))
       video_shader_watch_append(watch_paths, conf->path);
 }
 
+static void video_shader_simulated_resolution(struct video_shader *shader)
+{
+   const settings_t *settings = config_get_ptr();
+   unsigned w = settings->uints.video_shader_simulated_input_resolution_width;
+   unsigned h = settings->uints.video_shader_simulated_input_resolution_height;
+   shader->sim_source_dims    = 0;
+   if (settings->bools.video_shader_simulated_input_resolution && w && h)
+      shader->sim_source_dims = VIDEO_SCALE_PACK(w, h);
+}
+
+/* With @chain, on any thread: the wildcards are @values, and what the
+ * settings ask for is left to video_shader_read_adopt(), which @chain is
+ * for and is the caller's to free. The passes' sources are read through
+ * @files, unless NULL, and stay in it. */
 static bool video_shader_load_preset_internal(const char *path,
-      struct video_shader *shader, bool watch)
+      struct video_shader *shader, bool watch,
+      const struct video_shader_wildcards *values,
+      struct video_shader_watch_chain *chain, void *files)
 {
    char *path_to_ref;
    bool ret                                     = true;
    config_file_t *conf                          = NULL;
    struct video_shader_watch_chain watch_chain = {0};
    const char *ref_path;
-   config_file_t *root_conf                     = video_shader_get_root_preset_config(path);
+   config_file_t *root_conf                     = video_shader_get_root_preset_config(path,
+         values);
 
    if (!root_conf)
    {
@@ -2803,7 +2989,8 @@ static bool video_shader_load_preset_internal(const char *path,
    if (string_is_equal(root_conf->path, path))
    {
       /* Load the config from the shader chain from the first reference into the shader */
-      video_shader_load_root_config_into_shader(root_conf, shader);
+      video_shader_load_root_config_into_shader(root_conf, shader, values,
+            files);
       if (watch && config_get_ptr()->bools.video_shader_watch_files)
          video_shader_watch_preset_files(shader, NULL, NULL);
       goto end;
@@ -2837,9 +3024,10 @@ static bool video_shader_load_preset_internal(const char *path,
       fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
             conf->path, ref_path);
       /* TODO/FIXME - dehardcode PATH_MAX_LENGTH */
-      video_shader_replace_wildcards(path_to_ref, PATH_MAX_LENGTH, conf->path);
+      video_shader_replace_wildcards(path_to_ref, PATH_MAX_LENGTH, conf->path,
+            values);
 
-      if ((tmp_conf = video_shader_get_root_preset_config(path_to_ref)))
+      if ((tmp_conf = video_shader_get_root_preset_config(path_to_ref, values)))
       {
          /* Check if the config is a valid shader chain config
             If the config has a shaders entry then it is considered
@@ -2863,7 +3051,8 @@ static bool video_shader_load_preset_internal(const char *path,
    }
 
    /* Load the config from the shader chain from the first reference into the shader */
-   video_shader_load_root_config_into_shader(root_conf, shader);
+   video_shader_load_root_config_into_shader(root_conf, shader, values,
+         files);
 
    /* Set Path for originally loaded preset because it is different than the root preset path */
    strlcpy(shader->loaded_preset_path, path, sizeof(shader->loaded_preset_path));
@@ -2873,8 +3062,8 @@ static bool video_shader_load_preset_internal(const char *path,
 #endif
 
    watch = watch && config_get_ptr()->bools.video_shader_watch_files;
-   video_shader_apply_references(conf, shader, watch ? &watch_chain : NULL,
-         0, path_to_ref);
+   video_shader_apply_references(conf, shader,
+         watch ? &watch_chain : chain, 0, path_to_ref, values);
    if (watch)
       video_shader_watch_preset_files(shader, path, &watch_chain);
 
@@ -2883,34 +3072,136 @@ static bool video_shader_load_preset_internal(const char *path,
 #endif
 
 end:
+   /* one that names none has nothing for a driver to build */
+   if (ret && !shader->passes)
+   {
+      RARCH_ERR("[Shaders] Preset has no shader passes: \"%s\".\n", path);
+      ret = false;
+   }
    free(watch_chain.data);
    config_file_free(conf);
    config_file_free(root_conf);
    free(path_to_ref);
 
-   if (ret)
-   {
-      const settings_t *settings = config_get_ptr();
-      unsigned w = settings->uints.video_shader_simulated_input_resolution_width;
-      unsigned h = settings->uints.video_shader_simulated_input_resolution_height;
-      shader->sim_source_dims    = 0;
-      if (settings->bools.video_shader_simulated_input_resolution && w && h)
-         shader->sim_source_dims = VIDEO_SCALE_PACK(w, h);
-   }
-
+   if (ret && !chain)
+      video_shader_simulated_resolution(shader);
    return ret;
+}
+
+struct video_shader_read
+{
+   struct video_shader *shader;
+   struct video_shader_watch_chain chain;
+   struct video_shader_wildcards values;
+   struct glslang_last_pass *last_pass;
+   void *files;
+   bool ok;
+   char path[PATH_MAX_LENGTH];
+};
+
+void video_shader_read_free(video_shader_read_t *read)
+{
+   if (!read)
+      return;
+   free(read->chain.data);
+   free(read->shader);
+   free(read->last_pass);
+   video_shader_files_free(read->files);
+   free(read);
+}
+
+video_shader_read_t *video_shader_read_new(const char *path)
+{
+   unsigned i;
+   bool is_preset            = false;
+   video_shader_read_t *read = NULL;
+   /* a lone shader has nothing to parse */
+   video_shader_get_type_from_ext(path_get_extension(path), &is_preset);
+   if (     !is_preset
+         || !(read = (video_shader_read_t*)calloc(1, sizeof(*read))))
+      return NULL;
+   if (!(read->shader = (struct video_shader*)calloc(1,
+               sizeof(*read->shader))))
+   {
+      free(read);
+      return NULL;
+   }
+   strlcpy(read->path, path, sizeof(read->path));
+   for (i = 0; i < ARRAY_SIZE(read->values.text); i++)
+      video_shader_wildcard_text((int)i, path, read->values.text[i],
+            sizeof(read->values.text[i]));
+   return read;
+}
+
+void video_shader_read_run(video_shader_read_t *read)
+{
+#ifdef SHADER_LAST_PASS
+   read->files = glslang_include_cache_new();
+#endif
+   read->ok    = video_shader_load_preset_internal(read->path, read->shader,
+         false, &read->values, &read->chain, read->files);
+#ifdef SHADER_LAST_PASS
+   /* from the last pass's source, which is read for it */
+   if (     read->ok && read->shader->passes
+         && video_shader_source_ident_is_slang(read->shader->pass[
+            read->shader->passes - 1].source.path)
+         && (read->last_pass = (struct glslang_last_pass*)malloc(
+               sizeof(*read->last_pass))))
+      glslang_last_pass_init(read->shader, read->files, read->last_pass);
+#endif
+}
+
+struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
+      bool watch,
+      struct glslang_last_pass **last_pass, void **files)
+{
+   struct video_shader *shader = read->ok ? read->shader : NULL;
+   *last_pass                  = read->ok ? read->last_pass : NULL;
+   *files                      = read->ok ? read->files : NULL;
+   if (shader)
+   {
+      read->shader    = NULL;
+      read->last_pass = NULL;
+      read->files     = NULL;
+      video_shader_simulated_resolution(shader);
+      if (watch && config_get_ptr()->bools.video_shader_watch_files)
+         video_shader_watch_preset_files(shader, read->path, &read->chain);
+   }
+   video_shader_read_free(read);
+   return shader;
+}
+
+struct video_shader *video_shader_deferred_preset(shader_load_deferred_t *d)
+{
+   struct video_shader *shader = d->parsed;
+   d->parsed                   = NULL;
+#ifdef SHADER_LAST_PASS
+   if (!shader && !d->include_cache)
+      d->include_cache         = glslang_include_cache_new();
+#endif
+   if (     !shader
+         && (shader = (struct video_shader*)calloc(1, sizeof(*shader)))
+         && !video_shader_load_preset_internal(d->preset_path, shader, true,
+            NULL, NULL, d->include_cache))
+   {
+      free(shader);
+      shader = NULL;
+   }
+   return shader;
 }
 
 bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader)
 {
-   return video_shader_load_preset_internal(path, shader, true);
+   return video_shader_load_preset_internal(path, shader, true, NULL, NULL,
+         NULL);
 }
 
 bool video_shader_load_preset_unwatched(const char *path,
       struct video_shader *shader)
 {
-   return video_shader_load_preset_internal(path, shader, false);
+   return video_shader_load_preset_internal(path, shader, false, NULL, NULL,
+         NULL);
 }
 
 const char *video_shader_type_to_str(enum rarch_shader_type type)
@@ -3360,7 +3651,7 @@ static bool video_shader_dir_follow_reference(char *s, size_t len)
       {
          fill_pathname_expanded_and_absolute(s, len,
                conf->path, config_file_next_reference(conf, NULL));
-         video_shader_replace_wildcards(s, len, conf->path);
+         video_shader_replace_wildcards(s, len, conf->path, NULL);
          resolved = true;
       }
       config_file_free(conf);
@@ -3373,7 +3664,7 @@ static bool video_shader_dir_follow_reference(char *s, size_t len)
  * ends at, where the shader being rendered is defined */
 static bool video_shader_dir_follow_references(char *s, size_t len)
 {
-   config_file_t *conf = video_shader_get_root_preset_config(s);
+   config_file_t *conf = video_shader_get_root_preset_config(s, NULL);
    bool resolved       = false;
 
    if (conf)
@@ -4017,6 +4308,8 @@ static bool video_shader_load_shader_preset_internal(
 
       if (path_is_valid(s))
          return true;
+      if (path_is_unanswered(s))
+         config_missed_add(CONFIG_MISSED_PRESETS, s);
    }
 
    return false;
@@ -4071,6 +4364,7 @@ static size_t video_shader_load_auto_shader_preset(
    config_file_directory  = buf + DIR_MAX_LENGTH;
    old_presets_directory   = buf + 2 * DIR_MAX_LENGTH;
 
+   config_missed_clear(CONFIG_MISSED_PRESETS);
    content_dir_name[0]                = '\0';
    config_file_directory[0]           = '\0';
    old_presets_directory[0]           = '\0';
@@ -4228,99 +4522,19 @@ const char *video_shader_get_display_name(const char *preset_path,
    return path_basename_nocompression(preset_path);
 }
 
-/* Sets and loads the preset in the video driver */
-/* Applies the preset to the menu */
-bool video_shader_apply_shader(
-      settings_t *settings,
+/* Sets the preset in the video driver there and then, and in the menu */
+static bool video_shader_apply_now(
       enum rarch_shader_type type,
       const char *preset_path,
+      const char *preset_file,
       bool message)
 {
    char msg[NAME_MAX_LENGTH];
    video_driver_state_t *video_st = video_state_get_ptr();
    runloop_state_t *runloop_st    = runloop_state_get_ptr();
-   const char      *preset_file   = NULL;
 #ifdef HAVE_MENU
    struct video_shader *shader    = menu_shader_get();
 #endif
-
-   /* Fullscreen media can use the live video driver without a core. */
-   if (!video_st->current_video || !video_st->data)
-      return false;
-
-   if (preset_path && *preset_path)
-      preset_file = video_shader_get_display_name(preset_path,
-            settings->paths.directory_video_shader);
-
-   /* ---- Deferred (per-frame) path ----
-    * The passes are built one per frame on the thread the driver runs
-    * on - the video thread under threaded video, through the wrapper -
-    * while the chain on screen stays up.
-    * Disabled on Android: untested on mobile GPU drivers.
-    * Can be disabled at runtime via video_shader_deferred_loading. */
-   if (  video_st->current_video
-      && video_st->current_video->shader_load_begin
-      && video_st->current_video->shader_load_step
-      && settings->bools.video_shader_deferred_loading
-      && preset_path && *preset_path)
-   {
-      shader_load_deferred_t *d = &video_st->shader_deferred;
-
-      if (     retro_atomic_load_acquire_int(&d->busy)
-            || d->state == SHADER_LOAD_COMPILING)
-         video_driver_shader_deferred_cancel("Replaced by another shader load.");
-
-      d->type            = (unsigned)type;
-      d->current_pass    = 0;
-      d->step_any_thread = false;
-      d->text            = NULL;
-      d->preset          = NULL;
-      d->finish_waits    = false;
-      strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
-
-      video_driver_shader_deferred_release(d);
-      if (video_st->current_video->shader_load_begin(
-               video_st->data, d))
-      {
-         d->state = SHADER_LOAD_COMPILING;
-         video_driver_shader_deferred_start(d);
-
-         /* Store the runtime preset path early so hotkey
-          * cycling and auto-preset logic see it immediately */
-         if (runloop_st->runtime_shader_preset_path != preset_path)
-            strlcpy(runloop_st->runtime_shader_preset_path,
-                  preset_path,
-                  sizeof(runloop_st->runtime_shader_preset_path));
-
-#ifdef HAVE_GFX_WIDGETS
-         if (message && dispwidget_get_ptr()->active)
-         {
-            char slot[32];
-            snprintf(msg, sizeof(msg), "%s: \"",
-                  msg_hash_to_str(MSG_SHADER));
-            snprintf(slot, sizeof(slot), "%s 000/000",
-                  msg_hash_to_str(MSG_LOADING));
-            gfx_widget_set_generic_message_fixed(msg, preset_file,
-                  "\"", slot, 2000);
-         }
-         else
-#endif
-         if (message)
-         {
-            size_t _len = strlcpy_lit(msg, "Loading shader...", sizeof(msg));
-            runloop_msg_queue_push(msg, _len, 1, 120, true, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT,
-                  MESSAGE_QUEUE_CATEGORY_INFO);
-         }
-
-         RARCH_LOG("[Shaders] Deferred load started: \"%s\".\n",
-               preset_path);
-         return true;
-      }
-
-      /* shader_load_begin failed — fall through to synchronous */
-      d->state = SHADER_LOAD_IDLE;
-   }
 
    /* ---- Synchronous fallback path ---- */
    /* TODO/FIXME - This loads the shader into the video driver
@@ -4432,6 +4646,263 @@ bool video_shader_apply_shader(
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
    return false;
+}
+
+void video_shader_deferred_parsed_free(shader_load_deferred_t *d)
+{
+   free(d->parsed);
+   free(d->last_pass);
+   d->parsed    = NULL;
+   d->last_pass = NULL;
+   d->begin     = SHADER_LOAD_BEGIN_NONE;
+}
+
+/* What goes ahead of the driver's steps, now that its begin took the
+ * preset. False if it did not. */
+static bool video_shader_load_begun(shader_load_deferred_t *d, bool begun)
+{
+   video_shader_deferred_parsed_free(d);
+   if (!begun)
+   {
+      video_shader_files_free(d->include_cache);
+      d->include_cache = NULL;
+      d->state = SHADER_LOAD_IDLE;
+      return false;
+   }
+   d->state = SHADER_LOAD_COMPILING;
+   video_driver_shader_deferred_start(d);
+   return true;
+}
+
+static bool video_shader_load_begin(shader_load_deferred_t *d)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_driver_shader_deferred_release(d);
+   return video_shader_load_begun(d,
+         video_st->current_video->shader_load_begin(video_st->data, d));
+}
+
+void video_shader_deferred_begin(shader_load_deferred_t *d)
+{
+   char path[PATH_MAX_LENGTH];
+   bool begun;
+#ifdef HAVE_MENU
+   bool filled;
+   if (d->fill != menu_shader_get())
+      d->fill = NULL;
+   filled     = d->fill != NULL;
+#endif
+
+   if (d->begin == SHADER_LOAD_BEGIN_POSTED)
+      begun = video_shader_load_begun(d,
+            d->state == SHADER_LOAD_COMPILING);
+   else if (!video_driver_thread_wrapper_active())
+      begun = video_shader_load_begin(d);
+   else
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      /* The video thread's between two frames: not waited for */
+      video_driver_shader_deferred_release(d);
+      d->driver_data = NULL;
+      d->begin       = SHADER_LOAD_BEGIN_POSTED;
+      if (video_st->current_video->shader_load_begin(video_st->data, d))
+         return;
+      if (d->state == SHADER_LOAD_COMPILING)
+      {
+         /* no room to post it: asked again next tick */
+         d->begin    = SHADER_LOAD_BEGIN_WANTED;
+         return;
+      }
+      begun          = video_shader_load_begun(d, false);
+   }
+   if (begun)
+   {
+#ifdef HAVE_MENU
+      if (filled && !d->fill)
+      {
+         menu_shader_manager_refresh();
+         command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
+      }
+#endif
+      d->fill = NULL;
+      return;
+   }
+   d->fill = NULL;
+   /* No view lacks one */
+   if (d->views)
+   {
+      d->views = false;
+      return;
+   }
+   /* What it does not build in steps it sets at once */
+   strlcpy(path, d->preset_path, sizeof(path));
+   task_notify_fire(&d->done, path,
+         video_shader_apply_now((enum rarch_shader_type)d->type, path,
+            video_shader_get_display_name(path,
+               config_get_ptr()->paths.directory_video_shader), d->message)
+         ? NULL : "Shader preset failed to load.");
+}
+
+/* A preset asked for and not up yet: its path where hotkey cycling and
+ * the automatic presets look, and the user told */
+static void video_shader_load_announce(const char *preset_path,
+      const char *preset_file, bool message)
+{
+   char msg[NAME_MAX_LENGTH];
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (runloop_st->runtime_shader_preset_path != preset_path)
+      strlcpy(runloop_st->runtime_shader_preset_path,
+            preset_path,
+            sizeof(runloop_st->runtime_shader_preset_path));
+
+#ifdef HAVE_GFX_WIDGETS
+   if (message && dispwidget_get_ptr()->active)
+   {
+      char slot[32];
+      snprintf(msg, sizeof(msg), "%s: \"",
+            msg_hash_to_str(MSG_SHADER));
+      snprintf(slot, sizeof(slot), "%s 000/000",
+            msg_hash_to_str(MSG_LOADING));
+      gfx_widget_set_generic_message_fixed(msg, preset_file,
+            "\"", slot, 2000);
+   }
+   else
+#endif
+   if (message)
+   {
+      size_t _len = strlcpy_lit(msg, "Loading shader...", sizeof(msg));
+      runloop_msg_queue_push(msg, _len, 1, 120, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+}
+
+/* @d sets out for @path; its driver's begin comes after the read */
+static void video_shader_load_init(shader_load_deferred_t *d,
+      unsigned type, const char *path, bool message)
+{
+   d->type            = type;
+   d->current_pass    = 0;
+   d->step_any_thread = false;
+   d->text            = NULL;
+   d->preset          = NULL;
+   d->finish_waits    = false;
+   d->views           = false;
+   d->message         = message;
+   strlcpy(d->preset_path, path, sizeof(d->preset_path));
+}
+
+void video_shader_load_views(shader_load_deferred_t *d)
+{
+   video_shader_load_init(d, RARCH_SHADER_SLANG, "", false);
+   d->views = true;
+   d->total_passes = 0;
+#ifdef SHADER_LAST_PASS
+   d->include_cache = glslang_include_cache_new();
+#endif
+   d->state = SHADER_LOAD_COMPILING;
+   d->begin = SHADER_LOAD_BEGIN_WANTED;
+}
+
+void video_shader_load_follow(shader_load_deferred_t *d)
+{
+   struct shader_load_next *next = d->next;
+   d->next = NULL;
+   if (next->read)
+   {
+      video_shader_load_init(d, next->type, next->preset_path,
+            next->message);
+      d->read  = next->read;
+      d->state = SHADER_LOAD_COMPILING;
+      RARCH_LOG("[Shaders] Deferred load started: \"%s\".\n",
+            d->preset_path);
+   }
+   else
+   {
+      bool ok = *next->preset_path
+         ? video_shader_apply_shader(config_get_ptr(),
+            (enum rarch_shader_type)next->type, next->preset_path,
+            next->message)
+         : video_shader_apply_now((enum rarch_shader_type)next->type, "",
+            NULL, next->message);
+      /* set at once: whoever waits for the load is told here */
+      if (d->state == SHADER_LOAD_IDLE)
+         task_notify_fire(&d->done, next->preset_path,
+               ok ? NULL : "Shader preset failed to load.");
+   }
+   free(next);
+}
+
+/* Sets and loads the preset in the video driver */
+/* Applies the preset to the menu */
+bool video_shader_apply_shader(
+      settings_t *settings,
+      enum rarch_shader_type type,
+      const char *preset_path,
+      bool message)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   shader_load_deferred_t *d      = &video_st->shader_deferred;
+   const char      *preset_file   = NULL;
+
+   /* Fullscreen media can use the live video driver without a core. */
+   if (!video_st->current_video || !video_st->data)
+      return false;
+
+   if (preset_path && *preset_path)
+      preset_file = video_shader_get_display_name(preset_path,
+            settings->paths.directory_video_shader);
+
+   /* Whatever is asked for now comes after what was still loading, no
+    * shader at all too, or has ended since the last tick */
+   if (     retro_atomic_load_acquire_int(&d->busy)
+         || d->next
+         || d->state != SHADER_LOAD_IDLE)
+   {
+      struct video_shader *fill = d->fill;
+      if (video_driver_shader_deferred_replace((unsigned)type, preset_path,
+               message))
+      {
+         if (preset_file)
+            video_shader_load_announce(preset_path, preset_file, message);
+         else
+            runloop_state_get_ptr()->runtime_shader_preset_path[0] = '\0';
+         return true;
+      }
+      video_driver_shader_deferred_cancel("Replaced by another shader load.");
+      /* the menu's request is for what loads next */
+      d->fill = fill;
+   }
+
+   /* ---- Deferred (per-frame) path ----
+    * The passes are built one per frame on the thread the driver runs
+    * on - the video thread under threaded video, through the wrapper -
+    * while the chain on screen stays up.
+    * Disabled on Android: untested on mobile GPU drivers.
+    * Can be disabled at runtime via video_shader_deferred_loading. */
+   if (  video_st->current_video
+      && video_st->current_video->shader_load_begin
+      && video_st->current_video->shader_load_step
+      && settings->bools.video_shader_deferred_loading
+      && preset_path && *preset_path)
+   {
+      video_shader_load_init(d, (unsigned)type, preset_path, message);
+
+      /* Its files are read on a task, and the driver begins after */
+      if ((d->read = video_driver_shader_read_start(d->preset_path)))
+         d->state = SHADER_LOAD_COMPILING;
+      if (d->read || video_shader_load_begin(d))
+      {
+         video_shader_load_announce(preset_path, preset_file, message);
+         RARCH_LOG("[Shaders] Deferred load started: \"%s\".\n",
+               preset_path);
+         return true;
+      }
+
+      /* shader_load_begin failed — fall through to synchronous */
+   }
+
+   return video_shader_apply_now(type, preset_path, preset_file, message);
 }
 
 /* get the name of the current shader preset */

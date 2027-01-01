@@ -166,10 +166,11 @@ struct playlist_entry
    /* Packed, for the same reason as the timestamps above: the slot
     * index is a subsystem content slot, the runtime status has three
     * values and the thumbnail flags are five bits. */
-   uint32_t attr;               /* slot:16  | status:3  | thumbs:5  */
+   uint32_t attr;               /* slot:16 | status:3 | thumbs:5 | added:1 */
 };
 
-#define PLAYLIST_ENTRY_SLOT(e)         ((e)->attr & 0xffffu)
+/* Signed: -1, no slot, is what the runtime has for most content */
+#define PLAYLIST_ENTRY_SLOT(e)         ((int)(int16_t)((e)->attr & 0xffffu))
 #define PLAYLIST_RUNTIME_STATUS(e) \
    ((enum playlist_runtime_status)(((e)->attr >> 16) & 0x7u))
 #define PLAYLIST_THUMBNAIL_FLAGS(e)    ((int)(((e)->attr >> 19) & 0x1fu))
@@ -184,6 +185,8 @@ struct playlist_entry
 #define PLAYLIST_OR_THUMBNAIL_FLAGS(e, v) \
    PLAYLIST_SET_THUMBNAIL_FLAGS((e), PLAYLIST_THUMBNAIL_FLAGS(e) | (int)(v))
 
+/* Pushed, and not in the file yet */
+#define PLAYLIST_ENTRY_ADDED           (1u << 24)
 #define PLAYLIST_RUNTIME_HOURS(e)      ((e)->runtime >> 12)
 #define PLAYLIST_RUNTIME_MINUTES(e)    (((e)->runtime >> 6) & 0x3fu)
 #define PLAYLIST_RUNTIME_SECONDS(e)    ((e)->runtime & 0x3fu)
@@ -259,6 +262,46 @@ playlist_config_t *playlist_get_config(playlist_t *playlist);
  * Returns: handle to new playlist if successful, otherwise NULL
  **/
 playlist_t *playlist_init(const playlist_config_t *config);
+
+/* playlist_init() for a list the main thread keeps, the favorites and the
+ * histories, which may be on a share that does not answer, or on a drive
+ * that is not there. It then comes back with nothing in it and is never
+ * written, while a thread reads it for as long as that takes; entries can
+ * be added to it meanwhile. On a share, the folder of the @favorites is
+ * made when it is missing.
+ *
+ * Such lists are ended with playlist_late_close(). One still being read is
+ * kept with what was added to it, for the next playlist_init_late() of the
+ * same file. All of these are for the main thread. */
+playlist_t *playlist_init_late(const playlist_config_t *config,
+      bool favorites);
+
+/* Writes @playlist, unless the share it is on has just not answered, and
+ * frees it. What was added and could not be written is kept. */
+void playlist_late_close(playlist_t *playlist);
+
+/* Keeps what was added to @playlist and could not be written to its share
+ * or drive in a file here, in place of what was kept before. The next
+ * playlist_init_late() takes it from there, and it goes once the list has
+ * it. False when nothing is kept. */
+bool playlist_late_keep(playlist_t *playlist);
+
+/* Names the file to keep the entries of the list at @path in. Without it
+ * nothing is kept. */
+typedef bool (*playlist_kept_path_t)(char *s, size_t len, const char *path);
+void playlist_late_set_kept_path(playlist_kept_path_t kept_path);
+
+/* A list that has now been read, filled in where it is, with what was
+ * added to it: playlist_is_modified() says whether anything was. NULL when
+ * there is none. */
+playlist_t *playlist_late_next(void);
+
+/* Whether a share that has not answered is asked again: not during a game,
+ * which each starts with one try. What is being read is given up. */
+void playlist_late_retry(bool retry);
+
+/* Ends the thread. The lists in use stay, as they are. */
+void playlist_late_stop(void);
 
 /* In-memory thumbnail metadata for mixed-source views. Never saved.
  * Entries own copies of the strings and are released by playlist_free(). */
@@ -458,6 +501,26 @@ void playlist_resolve_path(enum playlist_file_mode mode,
  **/
 bool playlist_content_path_is_valid(const char *path);
 
+/* The same, for removing what is gone: 1 when it is there, 0 when it is
+ * not, and -1 when it is on a share that does not say. */
+int playlist_content_path_presence(const char *path);
+
+/* What playlist_content_is_gone() found last, for the entries that follow
+ * in the same folder. Starts zeroed; @buf is freed by its owner. */
+typedef struct
+{
+   char *buf;
+   bool gone;
+} playlist_look_t;
+
+/* Whether the content at @path, which is not there, was deleted. It is
+ * not known to be when its folder is empty, as one a drive or share is
+ * mounted on is without it, or when that is missing along with the drive.
+ * A folder that was deleted is missing from one that has others. @root is
+ * a folder that is known to be in place, or NULL. */
+bool playlist_content_is_gone(playlist_look_t *look, const char *path,
+      const char *root);
+
 /**
  * playlist_push:
  * @playlist        	   : Playlist handle.
@@ -564,6 +627,10 @@ char *playlist_get_conf_path(playlist_t *playlist);
 uint32_t playlist_get_size(playlist_t *playlist);
 
 void playlist_write_file(playlist_t *playlist);
+
+/* Whether the file has all that was changed. It has not when the write
+ * failed, the disk being full, say; the next one takes it along. */
+bool playlist_is_saved(const playlist_t *playlist);
 
 /* playlist_write_file() a batch of entries at a time, for a task that
  * must not hold a frame for a large playlist. playlist_write_begin()

@@ -26,7 +26,7 @@
 bitmapfont_lut_t *bitmapfont_load_builtin_rows(void);
 
 /* RGUI and Pix16 draw Latin, Cyrillic, Greek and kana at initialization.
- * Han and Hangul use installed sheets. */
+ * Han and Hangul prefer installed sheets over built-in menu masks. */
 #define FONT_6X10_WIDTH  6
 #define FONT_6X10_HEIGHT 10
 /* FONT_HEIGHT_BASELINE_OFFSET:

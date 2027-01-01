@@ -152,6 +152,11 @@ enum runloop_consoles_wrapped
 void runloop_is_inited_set(void);
 
 void runloop_core_options_save(void);
+#ifdef HAVE_CONFIGFILE
+/* The running core's screen choices, and its game's own layouts, each to
+ * its file where changed; one that cannot be written stays changed. */
+void runloop_screen_prefs_save(void);
+#endif
 void runloop_is_inited_clear(void);
 bool runloop_is_inited(void);
 
@@ -501,6 +506,8 @@ struct runloop
    /* The auto state's share did not say whether one is there: none is
     * written over it until it does. */
    bool auto_state_unread;
+   /* The share did not say whether the slot of the next save is free */
+   bool state_slot_unsure;
 #ifdef HAVE_RUNAHEAD
    bool runahead_state_owned;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
@@ -1262,6 +1269,9 @@ void runloop_msg_queue_push(const char *msg, size_t len,
       enum message_queue_icon icon,
       enum message_queue_category category);
 
+/* Says that the file at @path could not be saved. */
+void runloop_msg_save_failed(const char *path);
+
 void runloop_set_current_core_type(
       enum rarch_core_type type, bool explicitly_set);
 
@@ -1314,6 +1324,12 @@ dylib_t runloop_core_dylib_load(const char *path, bool quiet);
 /* As above, unchecked, on any thread.
  * @quiet: a worker's open, whose refusal the main thread's open logs */
 dylib_t runloop_core_dylib_open(const char *path, bool quiet);
+/* dylib_close() for a core, on any thread */
+#ifdef __SWITCH2__
+void runloop_core_dylib_close(dylib_t lib);
+#else
+#define runloop_core_dylib_close(lib) dylib_close(lib)
+#endif
 
 /* Frees the records libretro_get_system_info() keeps of the cores it
  * has asked; the next question reads them back from disk. */

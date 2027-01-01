@@ -84,6 +84,10 @@ typedef struct audio_mixer_observer
    /* Stream format during play setup, before the caller gets the voice.
     * Source PCM frames and Hz; frames is zero for unknown duration. */
    void (*format)(void *user, unsigned rate, uint64_t frames);
+   /* Mixer thread, natural end only. Return zero or a prepared voice's
+    * clock serial to continue in the unused tail of this mix. */
+   size_t (*finished)(void *user);
+   bool start_paused;
 } audio_mixer_observer_t;
 
 /* Before play only. PCM is borrowed read-only before gain/mixing;
@@ -118,6 +122,13 @@ void audio_mixer_done(void);
 audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
       bool want_s16);
+/* The same, buffer being an owner's: a sound that keeps its source for
+ * the other format reads it there rather than from a copy. release runs
+ * when the sound is destroyed, or before the return when nothing of the
+ * source is kept or the load fails. */
+audio_mixer_sound_t* audio_mixer_load_wav_owned(void *buffer, size_t size,
+      const char *resampler_ident, enum resampler_quality quality,
+      bool want_s16, void *owner, void (*release)(void *owner));
 audio_mixer_sound_t* audio_mixer_load_wav_stream(void *buffer,
       size_t size);
 audio_mixer_sound_t* audio_mixer_load_ogg(void *buffer, size_t size);
@@ -282,12 +293,10 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
 void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
       size_t num_frames, int32_t gain_override, bool override);
 
-/* Mix the signed voices into frames * 2 caller-owned scratch samples,
- * then add their saturated sum to the stereo float destination.
- * A zero gain override advances the voices without writing either
- * buffer. Scratch must still be valid for the duration of the call. */
-void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
-      unsigned frames, int32_t gain_override, bool override);
+/* Sum the int16 voices straight onto the stereo float destination,
+ * unclipped: audio_mixer_mix() clips the whole. A zero gain override
+ * advances the voices without touching it. */
+void audio_mixer_mix_s16_into_float(float *dst, unsigned frames, int32_t gain_override, bool override);
 
 bool audio_mixer_has_float_voices(void);
 

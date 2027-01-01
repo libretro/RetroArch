@@ -82,9 +82,12 @@ static HRESULT cc_releasebuffer(IAudioCaptureClient *t, UINT32 n)
    }
    return S_OK;
 }
+static bool g_gone;
 static HRESULT cc_getnextpacketsize(IAudioCaptureClient *t, UINT32 *n)
 {
    (void)t;
+   if (g_gone)
+      return (HRESULT)0x88890004; /* AUDCLNT_E_DEVICE_INVALIDATED */
    *n = g_packets ? PACKET_FRAMES : 0;
    return S_OK;
 }
@@ -195,6 +198,31 @@ int main(void)
    CHECK(got == sizeof(g_packet) && !memcmp(out, g_packet, sizeof(g_packet)),
          "read consumes announced packet without second event", got, sizeof(g_packet));
    CHECK(!mic.ready_bytes && g_acquired == 1, "read clears readiness", g_acquired, 1);
+   CloseHandle(mic.read_event);
+   free(mic.fifo.buffer);
+
+   /* A zero-length probe takes what the endpoint has and does not wait. */
+   open_shared(&mic, PACKET_FRAMES);
+   mic.read_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, 0);
+   CHECK(got == sizeof(g_packet) && !g_packets, "zero-length probe empties the endpoint",
+         got, sizeof(g_packet));
+   CloseHandle(mic.read_event);
+   free(mic.fifo.buffer);
+
+   /* An endpoint that is gone signals no event: the wait finds out. */
+   open_shared(&mic, PACKET_FRAMES);
+   mic.device_name = "fake";
+   mic.read_event  = CreateEventA(NULL, FALSE, FALSE, NULL);
+   mic.running     = true;
+   g_packets = 0;
+   wasapi_microphone_read_buffered(&mic, out, 16, 0);
+   CHECK(microphone_wasapi.mic_alive(NULL, &mic), "a quiet endpoint is alive", 0, 1);
+   g_gone = true;
+   wasapi_microphone_read_buffered(&mic, out, 16, 0);
+   CHECK(!microphone_wasapi.mic_alive(NULL, &mic), "one that is gone is not", 1, 0);
+   g_gone = false;
    CloseHandle(mic.read_event);
    free(mic.fifo.buffer);
 
@@ -357,6 +385,23 @@ int main(void)
       CHECK(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, "the engine converts", flags, 0);
       CHECK(rate == 48000, "at the rate asked for", rate, 48000);
       CHECK(!float_fmt, "in the sample format asked for", float_fmt, 0);
+      /* What was queued or announced before a start is dropped by the
+       * reader; one that is running already keeps it. */
+      open_shared(&mic, PACKET_FRAMES);
+      mic.client      = client;
+      mic.device_name = "fake";
+      mic.ready_bytes = sizeof(g_packet);
+      capture_ring_write(&mic.fifo, g_packet, 16);
+      CHECK(wasapi_microphone_start_mic(NULL, &mic), "start", 0, 1);
+      CHECK(mic.fifo.used == 16, "a start leaves the queue to its reader", mic.fifo.used, 16);
+      CHECK(!microphone_wasapi.borrow_read(&mic, 16) && !mic.fifo.used && !mic.ready_bytes,
+            "the reader drops what predates the start", mic.fifo.used, 0);
+      capture_ring_write(&mic.fifo, g_packet, 16);
+      wasapi_microphone_start_mic(NULL, &mic);
+      CHECK(microphone_wasapi.borrow_read(&mic, 16) != NULL,
+            "starting a running microphone keeps its queue", mic.fifo.used, 16);
+      wasapi_microphone_stop_mic(NULL, &mic);
+      free(mic.fifo.buffer);
       RELEASE(client);
 
       /* A rate the engine does not run at is the converter's as well:

@@ -114,6 +114,10 @@
  *                                   @xr; NULL, logged, if it can't be
  *                                   made. With VV_OWN_RETIRE: the
  *                                   imaged and image_build calls below
+ *   VV_IMAGE_LATER(drv)             whether a load was asked for that
+ *                                   builds the window's instead
+ *                                   (video_driver_views_load_want).
+ *                                   Undefined: none
  *   VV_XR                           defined, with VV_OWN_RETIRE, where a
  *                                   headset keeps chains of its own:
  *                                   the xr_ calls below
@@ -197,7 +201,7 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
    for (i = 0; i < map->num_views; i++)
    {
       unsigned bit = 1u << i;
-      bool stock   = game_stock;
+      bool stock   = game_stock || (set->preset_waits && !set->preset[i]);
       bool nearest = false;
       if (!video_views_first_drawn(layout, i, all_areas, dims, &rects[i]))
          continue;
@@ -1293,12 +1297,18 @@ static unsigned VV_FN(imaged)(const video_views_layout_t *layout,
  * @wanted in @set, the window's or with @xr the headset's, gets its
  * chain, one a frame; a file's chain it held goes first. One whose
  * chain failed is not tried again until @own's image_failed is
- * cleared, as the main preset changes. False when none was tried. */
+ * cleared, as the main preset changes. False when none was tried. With
+ * VV_IMAGE_LATER the window's are left to a load, in @own's image_later,
+ * and draw without a chain until it is through. */
 static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
       video_views_chains_t *set, const video_views_map_t *map,
       unsigned wanted, bool xr)
 {
    unsigned i;
+#ifdef VV_IMAGE_LATER
+   if (!xr)
+      own->image_later = 0;
+#endif
    wanted &= ~(map->own | own->image_failed);
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
@@ -1307,6 +1317,13 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
          continue;
       if (set->image[i] && !VV_FN(image_retire)(drv, set, i))
          return true;
+#ifdef VV_IMAGE_LATER
+      if (!xr && (own->image_later || VV_IMAGE_LATER(drv)))
+      {
+         own->image_later |= 1u << i;
+         continue;
+      }
+#endif
       if (!(set->image[i] = VV_IMAGE_CREATE(drv, i, xr)))
       {
          own->image_failed |= 1u << i;
@@ -1349,4 +1366,5 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_OWN_HELD
 #undef VV_WINDOWS
 #undef VV_IMAGE_CREATE
+#undef VV_IMAGE_LATER
 #undef VV_XR

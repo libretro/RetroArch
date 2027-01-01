@@ -3,6 +3,10 @@
  * is never finished, and a disk that is full. */
 #include "../../../record/drivers/record_wav.c"
 #include <stdio.h>
+#ifdef __linux__
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 #include <stdarg.h>
 #include <formats/rwav.h>
 
@@ -95,6 +99,7 @@ static int limits(void)
    CHECK(record_wav.push_audio(wav, &aud));
    CHECK(!record_wav.push_audio(wav, &aud));
    CHECK(record_wav.finalize(wav));
+   CHECK(record_wav.ended(wav));
    record_wav.free(wav);
    CHECK(filestream_read_file(TEST_PATH, &file, &size));
    CHECK(size == 44 + 40);
@@ -123,12 +128,73 @@ static int limits(void)
    return 0;
 }
 
+#ifdef __linux__
+/* A file that can grow no further, as on a full disk: what it took is
+ * kept and says its own length, and nothing is written after it */
+static int full_disk(void)
+{
+   static int16_t pcm[2 * 4096];
+   struct rlimit old, now;
+   struct record_audio_data aud;
+   size_t i;
+   void *file        = NULL;
+   int64_t size      = 0;
+   unsigned pushes   = 0;
+   record_wav_t *wav;
+   signal(SIGXFSZ, SIG_IGN);
+   CHECK(!getrlimit(RLIMIT_FSIZE, &old));
+   now               = old;
+   for (i = 0; i < 2 * 4096; i++)
+      pcm[i]         = sample(i);
+   aud.data          = pcm;
+   aud.frames        = 4096;
+
+   filestream_delete(TEST_PATH);
+   now.rlim_cur      = 40002; /* not a whole frame */
+   setrlimit(RLIMIT_FSIZE, &now);
+   CHECK((wav = (record_wav_t*)start(2, 48000, TEST_PATH)));
+   CHECK(!record_wav.ended(wav));
+   while (record_wav.push_audio(wav, &aud) && pushes < 100)
+      pushes++;
+   CHECK(pushes < 100 && record_wav.ended(wav));
+   setrlimit(RLIMIT_FSIZE, &old);
+   CHECK(!record_wav.push_audio(wav, &aud));
+   CHECK(!record_wav.finalize(wav));
+   record_wav.free(wav);
+   CHECK(filestream_read_file(TEST_PATH, &file, &size));
+   CHECK(size > 44 && size <= 40002 && !((size - 44) % 4));
+   CHECK(le32((uint8_t*)file + 40) == (uint32_t)size - 44);
+   CHECK(le32((uint8_t*)file + 4)  == (uint32_t)size - 8);
+   CHECK(!memcmp((uint8_t*)file + 44, pcm,
+            (size_t)size - 44 < sizeof(pcm) ? (size_t)size - 44 : sizeof(pcm)));
+   free(file);
+   filestream_delete(TEST_PATH);
+
+   /* No room for any sound */
+   now.rlim_cur      = 20;
+   setrlimit(RLIMIT_FSIZE, &now);
+   if ((wav = (record_wav_t*)start(2, 48000, TEST_PATH)))
+   {
+      record_wav.push_audio(wav, &aud);
+      CHECK(!record_wav.finalize(wav));
+      record_wav.free(wav);
+   }
+   setrlimit(RLIMIT_FSIZE, &old);
+   CHECK(!path_is_valid(TEST_PATH));
+   return 0;
+}
+#endif
+
 int main(void)
 {
    if (     round_trip(1, 48000, 0)      || round_trip(2, 32040.5, 0)
          || round_trip(4, 44100, 0x33)   || round_trip(6, 48000, 0x3f)
          || round_trip(8, 96000, 0x63f)  || limits())
       return 1;
+#ifdef __linux__
+   if (full_disk())
+      return 1;
+#endif
    printf("[pass] WAV recordings read back, sizes and limits\n");
    return 0;
 }

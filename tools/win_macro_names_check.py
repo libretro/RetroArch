@@ -11,20 +11,22 @@ and windef.h defines near and far as nothing, so a variable or
 parameter by any of these names stops compiling under MSVC
 - and only in a translation unit that happens to include it, which in
 a griffin build is all of them. GCC and Clang on the other platforms
-never see it. This finds them before MSVC does: every C, C++ and
-Objective-C file outside deps/ and the samples, with comments,
-strings and preprocessor lines left out, and member names (a.small,
-p->small) allowed, as the macros cannot reach those.
+never see it. This checks C, C++ and Objective-C sources and
+include fragments outside deps/ and the samples. Skip comments,
+strings, preprocessor lines and member accesses. Console SDKs use
+some of these names for fields in platform-specific code.
 
     python3 tools/win_macro_names_check.py            # the tree
     python3 tools/win_macro_names_check.py --selftest
 """
+from fnmatch import fnmatchcase
 import re
 import subprocess
 import sys
 
 NAMES = ("small", "hyper", "near", "far")
-EXTS = ("*.c", "*.h", "*.cpp", "*.cc", "*.m", "*.mm")
+EXTS = ("*.c", "*.h", "*.cpp", "*.cc", "*.cxx", "*.hpp", "*.m", "*.mm",
+        "*.inc", "*.inl")
 # deps/ is not ours; the samples are built by GCC and Clang only; the
 # console SDK stand-ins keep their SDKs' own prototypes and are never
 # built for Windows
@@ -60,6 +62,11 @@ def scan(text):
 
 
 def selftest():
+    # The core grid regression was in a fragment included by menu_driver.c.
+    for path in ("menu/menu_core_grid.inc", "menu/example.inl"):
+        if path.startswith(SKIP) or not any(fnmatchcase(path, ext) for ext in EXTS):
+            print("selftest: scanner misses " + path)
+            return 1
     bad = (
         "static bool f(unsigned small, int x)\n"
         "{\n"

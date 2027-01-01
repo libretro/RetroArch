@@ -455,6 +455,7 @@ int main(void)
       produce_frame();
    CHECK(audio_driver_take_reinit_request(), "the request was consumed off the main thread");
    CHECK(!audio_driver_take_reinit_request(), "the request was not cleared when taken");
+   audio_driver_st.reinit_retry_at = 0; /* as if a second had passed */
    /* The same on the frame-synchronous path: flush under the state
     * lock, on this thread. */
    retro_atomic_store_release_int(&consumer_run, 0);

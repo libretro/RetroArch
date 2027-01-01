@@ -51,7 +51,7 @@ settings_t *config_get_ptr(void)
 
 static runloop_state_t runloop_st;
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
-uint32_t runloop_get_flags(void) { return 0; }
+uint32_t runloop_get_flags(void) { return runloop_state_get_ptr()->flags; }
 
 static recording_state_t recording_st;
 recording_state_t *recording_state_get_ptr(void) { return &recording_st; }
@@ -96,12 +96,14 @@ static audio_mixer_voice_t *new_voice(void)
 void audio_mixer_init(unsigned rate) { (void)rate; }
 void audio_mixer_done(void) { }
 
-audio_mixer_sound_t *audio_mixer_load_wav(void *buffer, size_t size,
+audio_mixer_sound_t *audio_mixer_load_wav_owned(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
-      bool want_s16)
+      bool want_s16, void *owner, void (*release)(void *owner))
 {
    (void)buffer; (void)size; (void)resampler_ident; (void)quality;
    (void)want_s16;
+   if (owner)
+      release(owner);
    return new_sound();
 }
 
@@ -180,10 +182,10 @@ void audio_mixer_mix_unclipped(float *buffer, size_t frames, float gain, bool ov
    audio_mixer_mix(buffer, frames, gain, override);
 }
 
-void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
-      unsigned frames, int32_t gain_override, bool override)
+void audio_mixer_mix_s16_into_float(float *dst, unsigned frames,
+      int32_t gain_override, bool override)
 {
-   (void)dst; (void)scratch; (void)frames; (void)gain_override; (void)override;
+   (void)dst; (void)frames; (void)gain_override; (void)override;
 }
 
 void audio_mixer_voice_set_volume(audio_mixer_voice_t *voice, float val)

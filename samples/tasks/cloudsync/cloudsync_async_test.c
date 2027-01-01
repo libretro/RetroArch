@@ -746,6 +746,7 @@ int main(void)
       blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING
          | (i ? CLOUD_SYNC_DRIVER_FLG_VERSIONS : 0);
       memset(&v, 0xff, sizeof(v));
+      v.keep = false;
       v.known = v.refused = true;
       strcpy(v.etag, "mine");
       cloud_sync_update("saves/b.srm", upload_file, &v, on_done, (void*)1);
@@ -788,10 +789,14 @@ int main(void)
       else
          CHECK(!version_seen && !v.known && !v.refused && !v.same && !*v.etag,
                "no versions kept: a free is handed none");
-      v.same = true;
+      v.same = v.keep = v.known = true;
+      strcpy(v.etag, "mine");
       cloud_sync_read("saves/a.srm", "/l", &v, on_done, (void*)5);
       gate_release(1);
       CHECK(wait_results(5) && !strcmp(v.have, "had"), "what the reader has stays");
+      CHECK(!i || (version_was.known && !strcmp(version_was.etag, "mine")),
+            "a read that may have a part of the file is told of which version");
+      v.keep = false;
       if (i)
          CHECK(version_seen == &v && !version_was.same && !strcmp(version_was.have, "had"),
                "and the driver sees it, with no answer yet");

@@ -4,7 +4,8 @@
  * same way with nothing drawn past it since - each of the window
  * surface's buffers and the canvas kept apart, by their pixels - so a
  * new layout, the menu, a message or a frame drawn whole leave nothing
- * behind. */
+ * behind. And its frame: the core's drawn again is not scaled again
+ * while it is in the window surface with nothing over it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,13 +16,22 @@
 #include <gfx/video_defines.h>
 #include "gfx/video_views.h"
 
-typedef struct { int w, h; unsigned short pitch; void *pixels; } SDL_Surface;
+typedef struct { uint32_t flags; int w, h; unsigned short pitch;
+   void *pixels; void *format; } SDL_Surface;
+#define SDL_DOUBLEBUF 0x40000000
 
 typedef struct
 {
    video_views_map_t views;
    video_views_layout_t views_layout;
+   uint32_t frame_pixels_id;
+   float font_msg_pos_x, font_msg_pos_y;
+   bool frame_repeat;
 } video_frame_info_t;
+
+#define GFX_INSTR_INC(c) ((void)0)
+#define video_driver_thread_wrapper_active() false
+#include "frame_held.inc"
 
 #include "views_clear_types.inc"
 
@@ -37,8 +47,13 @@ typedef struct
       } clean[SDL_VIEWS_CLEAN];
       unsigned clean_next;
       SDL_Surface *canvas;
+      SDL_Surface *ui;
+      video_views_target_t ui_target;
+      unsigned frame_dims;
    } views;
+   struct { bool active; SDL_Surface *frame; } menu;
    SDL_Surface *screen;
+   video_frame_held_t frame_held;
 } sdl_video_t;
 
 static video_views_picks_t picks;
@@ -64,6 +79,21 @@ static void sdl_vv_draw_placements(sdl_video_t *vid,
 #define video_views_blend_xrgb8888(c, cs, o, os, d, m) ((void)0)
 
 #include "views_clear.inc"
+
+static unsigned scales, flips, texts;
+#define video_frame_scale(s, o, i, f, w, h, p, iw, ih, ip) \
+   ((void)(iw), (void)(ih), scales++)
+#define sdl_views_setup(v, i, c, p)             ((void)(c), (void)(p), false)
+#define sdl_vv_target_drop(v, t, s)             ((void)0)
+#define video_driver_lend_window_title(l, c)    NULL
+#define sdl_views_msg(v, l, m, i)               ((void)0)
+#define sdl_render_msg(v, s, m, w, h, f, x, y)  ((void)texts++)
+#define SDL_MUSTLOCK(s)                         0
+#define SDL_LockSurface(s)                      ((void)0)
+#define SDL_UnlockSurface(s)                    ((void)0)
+#define SDL_WM_SetCaption(t, i)                 ((void)(t))
+#define SDL_Flip(s)                             ((void)flips++)
+#include "frame.inc"
 
 static unsigned failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %u: %s\n", \
@@ -144,6 +174,42 @@ int main(void)
    buf_a[15] = 0x44;
    sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 15, 0) == 0x44);
+
+   {
+      static const uint32_t px[4] = {0};
+      static const struct { bool repeat, menu; const char *msg;
+         uint32_t flags; unsigned scaled; } steps[] = {
+         { false, false, "",    0, 1 }, /* the core's frame */
+         { true,  false, "",    0, 0 }, /* again: there already */
+         { true,  false, NULL,  0, 0 },
+         { false, false, NULL,  0, 1 }, /* the same memory, a new frame */
+         { true,  false, "msg", 0, 0 }, /* text over it */
+         { true,  false, NULL,  0, 1 }, /* the text goes */
+         { true,  true,  NULL,  0, 0 }, /* the menu over it */
+         { true,  true,  NULL,  0, 1 }, /* and again */
+         { true,  false, NULL,  0, 1 }, /* the menu closed */
+         { true,  false, NULL,  0, 0 },
+         { true,  false, NULL,  SDL_DOUBLEBUF, 1 } /* another surface */
+      };
+      unsigned i;
+      screen.format = NULL;
+      for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+      {
+         scales = flips = texts = 0;
+         screen.flags      = steps[i].flags;
+         vid.menu.active   = steps[i].menu;
+         info.frame_repeat = steps[i].repeat;
+         sdl_gfx_frame(&vid, px, VIDEO_SCALE_PACK(2, 2), i, 8,
+               steps[i].msg, &info);
+         if (scales != steps[i].scaled || flips != 1
+               || texts != (unsigned)(steps[i].msg && *steps[i].msg))
+         {
+            fprintf(stderr, "FAIL frame step %u: %u scales, %u flips\n",
+                  i, scales, flips);
+            failures++;
+         }
+      }
+   }
 
    if (failures)
       return 1;

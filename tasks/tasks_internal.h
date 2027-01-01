@@ -39,6 +39,7 @@
 #endif
 
 #include "../playlist.h"
+#include "../input/input_autoconfig_layout.h"
 
 /* Required for task_push_core_backup() */
 #include "../core_backup.h"
@@ -117,7 +118,15 @@ typedef struct
    /* It took all of the time there is to wait, in which nothing came from
     * the server for this request or another */
    bool silent;
+   /* Of task_push_http_download_partial_file(): the file was put together
+    * with nothing of the server's to say that the parts are of one */
+   bool pieced;
 } http_transfer_data_t;
+
+/* The errors of a download that could not be put on the disk */
+#define TASK_HTTP_ERR_WRITE "Download failed: cannot write the file."
+#define TASK_HTTP_ERR_TEMP  "Download failed: cannot create a " \
+   "temporary file beside the existing one."
 
 /* Of the transfers to the server at @url from now on, and to others whose
  * name ends with its: task_http_quiet() is whether they have waited for so
@@ -228,6 +237,17 @@ void task_push_play_feature_delivery_switch_installed_cores(
       const char *path_dir_libretro,
       const char *path_libretro_info);
 #endif
+
+bool task_visible_thumbnail_pending(void);
+
+/* False while another visible thumbnail is pending or downloads are paused. */
+bool task_try_cover_thumbnail_download(const char *system, playlist_t *playlist,
+      unsigned idx, unsigned type);
+bool task_try_grid_thumbnail_download(playlist_t *playlist, unsigned idx);
+
+/* Pass zero for each preview that already has local artwork. */
+bool task_push_missing_previews(const char *system, playlist_t *playlist,
+      unsigned idx, unsigned right_type, unsigned left_type);
 
 bool task_push_pl_entry_thumbnail_download(
       const char *system,
@@ -767,8 +787,21 @@ struct input_builtin_autoconf
    const char *name;
    size_t size; /* includes the terminator */
    uint16_t vid, pid;
+   enum input_autoconfig_layout layout;
 };
 extern const struct input_builtin_autoconf input_builtin_autoconfs[];
+
+#ifdef HAVE_DINPUT
+bool dinput_joypad_is_xpad(unsigned port);
+#endif
+
+#if defined(__linux__) && !defined(ANDROID)
+/* Snapshot the driver's layout on the main thread before a profile scan. */
+bool linuxraw_joypad_is_xpad(unsigned port);
+#ifdef HAVE_UDEV
+bool udev_joypad_is_xpad(unsigned port);
+#endif
+#endif
 
 /* cloud sync tasks */
 void task_push_cloud_sync_update_driver(void);

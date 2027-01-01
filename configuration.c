@@ -35,6 +35,7 @@
 #include <string/stdstring.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
+#include <vfs/vfs_implementation.h>
 
 #ifdef HAVE_SSL
 #include <net/net_socket_ssl.h>
@@ -44,6 +45,7 @@
 #include "input/overlay_v2_builtin.h"
 #include "command.h"
 #include "configuration.h"
+#include "settings/player_analog.h"
 #ifdef HAVE_DSHOW_CAMERA
 #include "camera/drivers/mf_camera.h"
 #endif
@@ -138,14 +140,14 @@ static bool config_hdr_displays_held;
  * populate_settings_array.  They are used so each populate function
  * can do a single exact-size malloc instead of the old
  * sizeof(struct)/sizeof(placeholder) over-estimate. */
-#define SETTINGS_BOOL_COUNT_MAX   512
+#define SETTINGS_BOOL_COUNT_MAX   640
 #define SETTINGS_INT_COUNT_MAX     64
-#define SETTINGS_UINT_COUNT_MAX   342
+#define SETTINGS_UINT_COUNT_MAX   512
 #define SETTINGS_FLOAT_COUNT_MAX  128
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
  * a port is pinned to) */
-#define SETTINGS_ARRAY_COUNT_MAX  (99 + 3 * MAX_USERS)
+#define SETTINGS_ARRAY_COUNT_MAX  (128 + 3 * MAX_USERS)
 #define SETTINGS_PATH_COUNT_MAX   128
 
 enum video_driver_enum
@@ -380,6 +382,7 @@ enum midi_driver_enum
    MIDI_WINMM               = RECORD_NULL + 1,
    MIDI_ALSA,
    MIDI_COREMIDI,
+   MIDI_PIPEWIRE,
    MIDI_NULL
 };
 
@@ -514,8 +517,11 @@ const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
 
 #if defined(HAVE_METAL)
 #if defined(HAVE_VULKAN)
-/* Default to Vulkan/MoltenVK when available */
+#if defined(__APPLE__)
+static const enum video_driver_enum VIDEO_DEFAULT_DRIVER = VIDEO_METAL;
+#else
 static const enum video_driver_enum VIDEO_DEFAULT_DRIVER = VIDEO_VULKAN;
+#endif
 #else
 /* iOS supports both the OpenGL and Metal video drivers; default to OpenGL since Metal support is preliminary */
 #if defined(HAVE_COCOATOUCH) && defined(HAVE_OPENGL)
@@ -736,6 +742,8 @@ static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_WINMM;
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_COREMIDI;
 #elif defined(HAVE_ALSA) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_ALSA;
+#elif defined(HAVE_PIPEWIRE) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
+static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_PIPEWIRE;
 #else
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_NULL;
 #endif
@@ -1260,14 +1268,226 @@ static unsigned config_##kind##_rows_add( \
    SETTING_PATH(key, configval, default_enable, default_setting, handle_setting) \
    SETTING_SENSITIVE()
 
+/* The files that go with a core and its content, of each kind, which
+ * could not be read as it was started: settings made without them do not
+ * replace them. Of the presets, there is one to each place and type. */
+#define CONFIG_MISSED_FILES 24
+static char *config_missed[CONFIG_MISSED_KINDS][CONFIG_MISSED_FILES];
+
+void config_missed_clear(enum config_missed_kind kind)
+{
+   unsigned i;
+   for (i = 0; i < CONFIG_MISSED_FILES; i++)
+   {
+      free(config_missed[kind][i]);
+      config_missed[kind][i] = NULL;
+   }
+}
+
+static char **config_missed_find(const char *path)
+{
+   unsigned i;
+   char **files = config_missed[0];
+   for (i = 0; i < CONFIG_MISSED_KINDS * CONFIG_MISSED_FILES; i++)
+      if (files[i] && string_is_equal(files[i], path))
+         return &files[i];
+   return NULL;
+}
+
+void config_missed_add(enum config_missed_kind kind, const char *path)
+{
+   unsigned i;
+   RARCH_WARN("[Config] Not read, its share does not answer: \"%s\".\n", path);
+   if (config_missed_find(path))
+      return;
+   for (i = 0; i < CONFIG_MISSED_FILES; i++)
+   {
+      if (!config_missed[kind][i])
+      {
+         config_missed[kind][i] = strdup(path);
+         break;
+      }
+   }
+}
+
+int config_missed_presence(enum config_missed_kind kind, const char *path)
+{
+   int there = path_is_share(path) ? path_presence_soon(path)
+         : path_is_valid(path);
+   if (there < 0)
+      config_missed_add(kind, path);
+   return there;
+}
+
+bool config_file_is_missed(const char *path)
+{
+   char **missed = config_missed_find(path);
+   if (!missed)
+      return false;
+   /* There is none, after all */
+   if (!path_presence(path))
+   {
+      free(*missed);
+      *missed = NULL;
+      return false;
+   }
+   RARCH_ERR("[Config] \"%s\" could not be read when the content was started, and is left as it is.\n",
+         path);
+   return true;
+}
+
+bool config_missed_notify(enum config_missed_kind kind,
+      enum msg_hash_enums label)
+{
+   const char *msg;
+   unsigned i;
+   for (i = 0; !config_missed[kind][i]; i++)
+      if (i == CONFIG_MISSED_FILES - 1)
+         return false;
+   msg = msg_hash_to_str(label);
+   runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return true;
+}
+
+/* The folders for what is saved that were not there as the config was
+ * loaded, and what is used instead */
+enum config_dir_away_type
+{
+   CONFIG_DIR_AWAY_SAVEFILE = 0,
+   CONFIG_DIR_AWAY_SAVESTATE,
+   CONFIG_DIR_AWAY_SCREENSHOT,
+   CONFIG_DIRS_AWAY
+};
+
+static struct
+{
+   char *path;
+   char *used;
+} config_dirs_away[CONFIG_DIRS_AWAY];
+
+static void config_dir_away_set(enum config_dir_away_type type,
+      const char *path, const char *used)
+{
+   free(config_dirs_away[type].path);
+   free(config_dirs_away[type].used);
+   config_dirs_away[type].path = path ? strdup(path) : NULL;
+   config_dirs_away[type].used = path ? strdup(used) : NULL;
+}
+
+static bool config_dir_away_is_used(enum config_dir_away_type type,
+      const char *value)
+{
+   return config_dirs_away[type].path && config_dirs_away[type].used
+         && string_is_equal(config_dirs_away[type].used, value);
+}
+
+void config_dirs_away_check(void)
+{
+   int i;
+   settings_t *settings = config_get_ptr();
+   for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+   {
+      const char *path = config_dirs_away[i].path;
+      const char *used = (i == CONFIG_DIR_AWAY_SCREENSHOT)
+            ? settings->paths.directory_screenshot
+            : dir_get_ptr((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE);
+      /* One that went since: a folder for the core is not to be made where
+       * its drive was mounted, with the saves in it */
+      if (     i != CONFIG_DIR_AWAY_SCREENSHOT && used && *used
+            && !config_dir_away_is_used((enum config_dir_away_type)i, used)
+            && !path_is_share(used) && !path_is_directory(used))
+      {
+         char def[DIR_MAX_LENGTH];
+         fill_pathname_expand_special(def, g_defaults.dirs[
+               (i == CONFIG_DIR_AWAY_SAVEFILE)
+               ? DEFAULT_DIR_SRAM : DEFAULT_DIR_SAVESTATE], sizeof(def));
+         if (!string_is_equal(used, def))
+         {
+            RARCH_WARN("[Config] \"%s\" is gone, using \"%s\".\n", used, def);
+            config_dir_away_set((enum config_dir_away_type)i, used, def);
+            path = config_dirs_away[i].path;
+            dir_set((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE, def);
+         }
+      }
+      if (!config_dir_away_is_used((enum config_dir_away_type)i, used))
+         continue;
+      if (path_is_directory(path))
+      {
+         RARCH_LOG("[Config] \"%s\" is there again.\n", path);
+         if (i == CONFIG_DIR_AWAY_SCREENSHOT)
+            strlcpy(settings->paths.directory_screenshot, path,
+                  sizeof(settings->paths.directory_screenshot));
+         else
+            dir_set((i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? RARCH_DIR_SAVEFILE : RARCH_DIR_SAVESTATE, path);
+         config_dir_away_set((enum config_dir_away_type)i, NULL, NULL);
+      }
+      else if (i != CONFIG_DIR_AWAY_SCREENSHOT)
+      {
+         char msg[512];
+         size_t _len = strlcpy(msg, msg_hash_to_str(
+                  (i == CONFIG_DIR_AWAY_SAVEFILE)
+                  ? MSG_SAVEFILE_DIRECTORY_AWAY
+                  : MSG_SAVESTATE_DIRECTORY_AWAY), sizeof(msg));
+         if (_len < sizeof(msg))
+            _len += snprintf(msg + _len, sizeof(msg) - _len, " \"%s\"", path);
+         if (_len >= sizeof(msg))
+            _len = sizeof(msg) - 1;
+         runloop_msg_queue_push(msg, _len, 2, 360, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      }
+   }
+}
+
 /* Forward declarations */
 #ifdef HAVE_CONFIGFILE
+/* What the config is to have for a setting whose folder is away: not what
+ * is used instead, unless the player chose another one since */
+static const char *config_dir_away_value(const char *ident, const char *value)
+{
+   static const char *const idents[CONFIG_DIRS_AWAY] = {
+      "savefile_directory", "savestate_directory", "screenshot_directory" };
+   int i;
+   for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+      if (     config_dir_away_is_used((enum config_dir_away_type)i, value)
+            && string_is_equal(ident, idents[i]))
+         return config_dirs_away[i].path;
+   return value;
+}
+
 static void config_parse_file(void);
 #ifdef HAVE_MENU
 static void config_baseline_capture_defaults(void);
 static void config_baseline_global_changed(config_file_t *conf);
 static void config_baseline_deinit(void);
 #endif
+/* The main config when it is there and could not be read: the settings
+ * are not the user's, and are not saved over it. The credentials' file is
+ * by its side. */
+static char *config_unread;
+
+/* Reads one of them. A share that does not answer is not waited for by
+ * each. */
+static config_file_t *config_missed_open(enum config_missed_kind kind,
+      const char *path)
+{
+   bool unread         = path_is_unanswered(path);
+   config_file_t *conf = unread ? NULL : config_file_new_present(path, &unread);
+   char **missed;
+   if (!conf && unread)
+      config_missed_add(kind, path);
+   else if ((missed = config_missed_find(path)))
+   {
+      free(*missed);
+      *missed = NULL;
+   }
+   return conf;
+}
+
+static bool config_credentials_unread;
 static size_t config_get_credentials_path(char *s, size_t len);
 static bool config_save_credentials(
       config_file_t *main_conf,
@@ -1462,6 +1682,26 @@ const char *config_overlay_directory(void)
 {
    return config_st->paths.directory_overlay;
 }
+
+unsigned config_overlay_area_method(bool abxy, unsigned *sensitivity)
+{
+   *sensitivity = abxy ? config_st->uints.input_overlay_abxy_diagonal_sensitivity
+         : config_st->uints.input_overlay_dpad_diagonal_sensitivity;
+   return abxy ? config_st->uints.input_overlay_abxy_method
+         : config_st->uints.input_overlay_dpad_method;
+}
+
+#ifdef HAVE_NETWORKGAMEPAD
+const char *config_remote_overlay_path(void)
+{
+   return config_st->paths.remote_pad_overlay;
+}
+
+void config_set_remote_overlay_path(const char *path)
+{
+   configuration_set_string(config_st, config_st->paths.remote_pad_overlay, path);
+}
+#endif
 
 void config_set_overlay_path(const char *path)
 {
@@ -2104,6 +2344,8 @@ const char *config_get_default_midi(void)
          return "alsa";
       case MIDI_COREMIDI:
          return "coremidi";
+      case MIDI_PIPEWIRE:
+         return "pipewire";
       case MIDI_NULL:
          break;
    }
@@ -2263,8 +2505,22 @@ static struct config_array_setting *populate_settings_array_into(
    }
 
 #ifdef HAVE_MENU
+   SETTING_ARRAY("menu_quick_order", settings->arrays.menu_quick_order, true, "", true);
    SETTING_ARRAY("menu_driver",                  settings->arrays.menu_driver, false, NULL, true);
+#ifdef HAVE_XMB
+   SETTING_ARRAY("xmb_main_order", settings->arrays.xmb_main_order, true, "", true);
+#endif
 #ifdef HAVE_OZONE
+   SETTING_ARRAY("ozone_classic_order", settings->arrays.ozone_classic_order, true, "", true);
+   SETTING_ARRAY("ozone_netplay_layout", settings->arrays.ozone_net_layout[0], true, "", true);
+   SETTING_ARRAY("ozone_link_play_layout", settings->arrays.ozone_net_layout[1], true, "", true);
+   SETTING_ARRAY("ozone_retropad_layout", settings->arrays.ozone_net_layout[3], true, "", true);
+   SETTING_ARRAY("ozone_receiver_layout", settings->arrays.ozone_net_layout[4], true, "", true);
+   SETTING_ARRAY("ozone_pyrowave_layout", settings->arrays.ozone_net_layout[5], true, "", true);
+   SETTING_ARRAY("ozone_host_layout", settings->arrays.ozone_net_layout[6], true, "", true);
+   SETTING_ARRAY("ozone_room_filters_layout", settings->arrays.ozone_net_layout[7], true, "", true);
+   SETTING_ARRAY("ozone_rooms_layout", settings->arrays.ozone_net_layout[2], true, "", true);
+   SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
    SETTING_ARRAY("ozone_menu_color_theme",       settings->arrays.menu_ozone_color_theme, false, NULL, false);
 #endif
 #endif
@@ -2854,7 +3110,7 @@ static const struct config_bool_row config_bool_rows[] = {
 #include "settings/settings_def_menu_main_actions_11.h"
 #include "settings/settings_def_menu_main_actions_10.h"
 #include "settings/settings_def_audio_asio_action.h"
-#ifdef HAVE_COMMAND
+#if defined(HAVE_COMMAND) || defined(HAVE_SWITCH_MTP)
 #include "settings/settings_def_netplay_nat.h"
 #endif
 #ifdef HAVE_MENU
@@ -3188,6 +3444,7 @@ static struct config_bool_setting *populate_settings_bool_into(
    if (!tmp)
       return NULL;
 
+   SETTING_BOOL("load_core_categories", &settings->bools.load_core_categories, true, true, false);
    SETTING_BOOL("accessibility_enable",          &settings->bools.accessibility_enable, true, DEFAULT_ACCESSIBILITY_ENABLE, false);
    SETTING_BOOL("load_dummy_on_core_shutdown",   &settings->bools.load_dummy_on_core_shutdown, true, DEFAULT_LOAD_DUMMY_ON_CORE_SHUTDOWN, false);
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
@@ -3250,16 +3507,18 @@ static struct config_bool_setting *populate_settings_bool_into(
 
    SETTING_BOOL("video_force_aspect",            &settings->bools.video_force_aspect, true, DEFAULT_FORCE_ASPECT, false);
    SETTING_BOOL("video_threaded",                video_driver_get_threaded(), true, DEFAULT_VIDEO_THREADED, false);
-   /* Rows with no default in the configuration table. The generated
-    * grammar always applies a default, so these are registered here
-    * instead and excluded from the configuration pass in their
+   /* Rows with no default in the configuration table: what an override
+    * says of one stays when that is unloaded, where the main config does
+    * not have the key, so there has to be a reason. The generated grammar
+    * always applies a default, so these are registered here instead and
+    * excluded from the configuration pass in their
     * settings/ def file, the same as accessibility_enable. */
    SETTING_BOOL("rgui_show_start_screen",        &settings->bools.menu_show_start_screen, false, DEFAULT_MENU_SHOW_START_SCREEN, false);
 #ifdef HAVE_NETWORKING
-   SETTING_BOOL("netplay_start_as_spectator",    &settings->bools.netplay_start_as_spectator, false, DEFAULT_NETPLAY_START_AS_SPECTATOR, false);
+   SETTING_BOOL("netplay_start_as_spectator",    &settings->bools.netplay_start_as_spectator, true, DEFAULT_NETPLAY_START_AS_SPECTATOR, false);
 #endif
 #ifdef HAVE_NETWORKGAMEPAD
-   SETTING_BOOL("network_remote_enable",         &settings->bools.network_remote_enable, false, false, false);
+   SETTING_BOOL("network_remote_enable",         &settings->bools.network_remote_enable, true, false, false);
 #endif
 #ifdef HAVE_COMPANION_WIMP
    SETTING_BOOL("ui_companion_toggle",           &settings->bools.ui_companion_toggle, false, DEFAULT_UI_COMPANION_TOGGLE, false);
@@ -3308,8 +3567,8 @@ static struct config_bool_setting *populate_settings_bool_into(
    SETTING_BOOL("input_overlay_allow_animated_images", &settings->bools.input_overlay_allow_animated_images, true, DEFAULT_OVERLAY_ALLOW_ANIMATED_IMAGES, false);
 #endif
 #if defined(VITA)
-   SETTING_BOOL("input_backtouch_enable",        &settings->bools.input_backtouch_enable, false, DEFAULT_INPUT_BACKTOUCH_ENABLE, false);
-   SETTING_BOOL("input_backtouch_toggle",        &settings->bools.input_backtouch_toggle, false, DEFAULT_INPUT_BACKTOUCH_TOGGLE, false);
+   SETTING_BOOL("input_backtouch_enable",        &settings->bools.input_backtouch_enable, true, DEFAULT_INPUT_BACKTOUCH_ENABLE, false);
+   SETTING_BOOL("input_backtouch_toggle",        &settings->bools.input_backtouch_toggle, true, DEFAULT_INPUT_BACKTOUCH_TOGGLE, false);
 #endif
 #if TARGET_OS_IPHONE
    SETTING_BOOL("small_keyboard_enable",         &settings->bools.input_small_keyboard_enable, true, false, false);
@@ -4009,8 +4268,26 @@ static struct config_float_setting *populate_settings_float_into(
 #ifdef HAVE_MENU
    SETTING_FLOAT("menu_footer_opacity",          &settings->floats.menu_footer_opacity,      true, DEFAULT_MENU_FOOTER_OPACITY, false);
    SETTING_FLOAT("menu_header_opacity",          &settings->floats.menu_header_opacity,      true, DEFAULT_MENU_HEADER_OPACITY, false);
+#ifdef HAVE_XMB
+   SETTING_FLOAT("xmb_downloader_zoom", &settings->floats.xmb_core_layout[0][0], true, 2.0f, false);
+   SETTING_FLOAT("xmb_downloader_icon_size", &settings->floats.xmb_core_layout[0][1], true, 100.0f, false);
+   SETTING_FLOAT("xmb_downloader_list_zoom", &settings->floats.xmb_core_layout[0][2], true, 2.0f, false);
+   SETTING_FLOAT("xmb_load_core_zoom", &settings->floats.xmb_core_layout[1][0], true, 2.0f, false);
+   SETTING_FLOAT("xmb_load_core_icon_size", &settings->floats.xmb_core_layout[1][1], true, 100.0f, false);
+   SETTING_FLOAT("xmb_load_core_list_zoom", &settings->floats.xmb_core_layout[1][2], true, 2.0f, false);
+#endif
 #ifdef HAVE_OZONE
-   SETTING_FLOAT("ozone_grid_zoom",             &settings->floats.menu_ozone_grid_zoom, true, 2.0f, false);
+   SETTING_FLOAT("ozone_grid_zoom", &settings->floats.ozone_grid_layout[0][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_grid_spacing", &settings->floats.ozone_grid_layout[0][1], true, 4.0f, false);
+   SETTING_FLOAT("ozone_grid_sidebar", &settings->floats.ozone_grid_layout[0][2], true, 1.0f, false);
+   SETTING_FLOAT("ozone_playlists_zoom", &settings->floats.ozone_grid_layout[1][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_playlists_spacing", &settings->floats.ozone_grid_layout[1][1], true, 4.0f, false);
+   SETTING_FLOAT("ozone_downloader_zoom", &settings->floats.ozone_grid_layout[2][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_downloader_icon_size", &settings->floats.ozone_grid_layout[2][1], true, 100.0f, false);
+   SETTING_FLOAT("ozone_downloader_list_zoom", &settings->floats.ozone_grid_layout[2][2], true, 2.0f, false);
+   SETTING_FLOAT("ozone_load_core_zoom", &settings->floats.ozone_grid_layout[3][0], true, 2.0f, false);
+   SETTING_FLOAT("ozone_load_core_icon_size", &settings->floats.ozone_grid_layout[3][1], true, 100.0f, false);
+   SETTING_FLOAT("ozone_load_core_list_zoom", &settings->floats.ozone_grid_layout[3][2], true, 2.0f, false);
    SETTING_FLOAT("ozone_thumbnail_scale_factor", &settings->floats.ozone_thumbnail_scale_factor, true, DEFAULT_OZONE_THUMBNAIL_SCALE_FACTOR, false);
 #endif
 #endif /* HAVE_MENU */
@@ -4666,6 +4943,7 @@ static const struct config_uint_row config_uint_rows[] = {
    CFG_ROW(uints.streaming_mode, STREAMING_MODE, STREAMING_MODE_TWITCH),
 #endif
 #if defined(HAVE_OVERLAY)
+   CFG_ROW(uints.input_osk_overlay_theme, OSK_OVERLAY_THEME, OVERLAY_KEYBOARD_CLASSIC),
    CFG_ROW(uints.input_overlay_abxy_diagonal_sensitivity, INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY, DEFAULT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY),
    CFG_ROW(uints.input_overlay_abxy_method, INPUT_OVERLAY_ABXY_METHOD, DEFAULT_OVERLAY_ABXY_METHOD),
    CFG_ROW(uints.input_overlay_analog_recenter_zone, INPUT_OVERLAY_ANALOG_RECENTER_ZONE, DEFAULT_INPUT_OVERLAY_ANALOG_RECENTER_ZONE),
@@ -4697,6 +4975,37 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+#ifdef HAVE_XMB
+   SETTING_UINT("xmb_core_slider_thumb", &settings->uints.xmb_core_slider_thumb, true, 2, false);
+   SETTING_UINT("xmb_core_slider_track", &settings->uints.xmb_core_slider_track, true, 0, false);
+   SETTING_UINT("xmb_main_hidden", &settings->uints.xmb_main_hidden, true, 0, false);
+   SETTING_UINT("xmb_main_icon_size", &settings->uints.xmb_main_icon_size, true, 100, false);
+   SETTING_UINT("xmb_main_row_height", &settings->uints.xmb_main_row_height, true, 100, false);
+   SETTING_UINT("xmb_main_spacing", &settings->uints.xmb_main_spacing, true, 100, false);
+   SETTING_UINT("xmb_playlist_layout", &settings->uints.xmb_playlist_layout, true, 0, false);
+#endif
+#ifdef HAVE_OZONE
+   SETTING_UINT("ozone_home_thumbnail_size", &settings->uints.ozone_home_thumbnail_size, true, 100, false);
+   SETTING_UINT("ozone_classic_hidden", &settings->uints.ozone_classic_hidden, true, 0, false);
+   SETTING_UINT("ozone_classic_icon_size", &settings->uints.ozone_classic_icon_size, true, 100, false);
+   SETTING_UINT("ozone_classic_row_height", &settings->uints.ozone_classic_row_height, true, 100, false);
+   SETTING_UINT("ozone_classic_spacing", &settings->uints.ozone_classic_spacing, true, 100, false);
+   SETTING_UINT("ozone_home_button_shapes", &settings->uints.ozone_home_button_shapes, true, 0, false);
+#endif
+   SETTING_UINT("ozone_image_zoom_out", &settings->uints.ozone_image_layout[0], true, 0, false);
+   SETTING_UINT("ozone_image_zoom_in", &settings->uints.ozone_image_layout[1], true, 0, false);
+   SETTING_UINT("ozone_image_previous_page", &settings->uints.ozone_image_layout[2], true, 0, false);
+   SETTING_UINT("ozone_image_next_page", &settings->uints.ozone_image_layout[3], true, 0, false);
+   SETTING_UINT("ozone_image_previous_chapter", &settings->uints.ozone_image_layout[4], true, 0, false);
+   SETTING_UINT("ozone_image_next_chapter", &settings->uints.ozone_image_layout[5], true, 0, false);
+   SETTING_UINT("ozone_image_spread", &settings->uints.ozone_image_layout[6], true, 0, false);
+   SETTING_UINT("ozone_image_shaders", &settings->uints.ozone_image_layout[7], true, 0, false);
+   SETTING_UINT("ozone_image_hidden_bars", &settings->uints.ozone_image_layout[8], true, 0, false);
+   SETTING_UINT("ozone_core_slider_thumb", &settings->uints.ozone_core_slider_thumb, true, 2, false);
+   SETTING_UINT("ozone_core_slider_track", &settings->uints.ozone_core_slider_track, true, 0, false);
+   SETTING_UINT("ozone_grid_slider_track", &settings->uints.ozone_grid_slider_track, true, 0, false);
+   SETTING_UINT("ozone_grid_slider", &settings->uints.ozone_grid_slider, true, 0, false);
+   SETTING_UINT("ozone_image_button_shapes", &settings->uints.ozone_image_layout[9], true, 0, false);
    SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);
    SETTING_UINT("media_control_rewind_layout", &settings->uints.media_control_layout[1], true, 0, false);
    SETTING_UINT("media_control_forward_layout", &settings->uints.media_control_layout[2], true, 0, false);
@@ -4710,12 +5019,57 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("media_control_timeline_layout", &settings->uints.media_control_layout[10], true, 0, false);
    SETTING_UINT("media_control_clock_layout", &settings->uints.media_control_layout[11], true, 0, false);
    SETTING_UINT("media_control_track_layout", &settings->uints.media_control_layout[12], true, 0, false);
-   SETTING_UINT("media_control_shortcut_1_layout", &settings->uints.media_control_layout[13], true, 0, false);
-   SETTING_UINT("media_control_shortcut_1", &settings->uints.media_control_shortcut[0], true, 0, false);
-   SETTING_UINT("media_control_shortcut_2_layout", &settings->uints.media_control_layout[14], true, 0, false);
-   SETTING_UINT("media_control_shortcut_2", &settings->uints.media_control_shortcut[1], true, 0, false);
-   SETTING_UINT("media_control_shortcut_3_layout", &settings->uints.media_control_layout[15], true, 0, false);
-   SETTING_UINT("media_control_shortcut_3", &settings->uints.media_control_shortcut[2], true, 0, false);
+#define MEDIA_APPEARANCE(key, i) \
+   SETTING_UINT("media_control_" key "_appearance", &settings->uints.media_control_appearance[i], true, 0, false)
+   MEDIA_APPEARANCE("play", 0);
+   MEDIA_APPEARANCE("rewind", 1);
+   MEDIA_APPEARANCE("forward", 2);
+   MEDIA_APPEARANCE("stop", 3);
+   MEDIA_APPEARANCE("previous", 4);
+   MEDIA_APPEARANCE("next", 5);
+   MEDIA_APPEARANCE("settings", 6);
+   MEDIA_APPEARANCE("audio", 7);
+   MEDIA_APPEARANCE("subtitles", 8);
+   MEDIA_APPEARANCE("shaders", 9);
+   MEDIA_APPEARANCE("timeline", 10);
+#define MEDIA_SHORTCUT(n) \
+   SETTING_UINT("media_control_shortcut_" #n "_layout", &settings->uints.media_control_layout[12+n], true, 0, false); \
+   SETTING_UINT("media_control_shortcut_" #n, &settings->uints.media_control_shortcut[n-1], true, 0, false); \
+   MEDIA_APPEARANCE("shortcut_" #n, 12+n)
+   MEDIA_SHORTCUT(1);
+   MEDIA_SHORTCUT(2);
+   MEDIA_SHORTCUT(3);
+   MEDIA_SHORTCUT(4);
+   MEDIA_SHORTCUT(5);
+   MEDIA_SHORTCUT(6);
+   MEDIA_SHORTCUT(7);
+   MEDIA_SHORTCUT(8);
+   MEDIA_SHORTCUT(9);
+   MEDIA_SHORTCUT(10);
+   MEDIA_SHORTCUT(11);
+   MEDIA_SHORTCUT(12);
+   MEDIA_SHORTCUT(13);
+   MEDIA_SHORTCUT(14);
+   MEDIA_SHORTCUT(15);
+   MEDIA_SHORTCUT(16);
+   MEDIA_SHORTCUT(17);
+   MEDIA_SHORTCUT(18);
+   MEDIA_SHORTCUT(19);
+   MEDIA_SHORTCUT(20);
+   MEDIA_SHORTCUT(21);
+   MEDIA_SHORTCUT(22);
+   MEDIA_SHORTCUT(23);
+   MEDIA_SHORTCUT(24);
+   MEDIA_SHORTCUT(25);
+   MEDIA_SHORTCUT(26);
+   MEDIA_SHORTCUT(27);
+   MEDIA_SHORTCUT(28);
+   MEDIA_SHORTCUT(29);
+   MEDIA_SHORTCUT(30);
+   MEDIA_SHORTCUT(31);
+   MEDIA_SHORTCUT(32);
+#undef MEDIA_SHORTCUT
+#undef MEDIA_APPEARANCE
    SETTING_UINT("media_control_style", &settings->uints.media_control_style, true, 0, false);
 #ifdef HAVE_NFSCLIENT
    SETTING_UINT("nfs_timeout",                   &settings->uints.nfs_timeout, true, DEFAULT_NFS_TIMEOUT, false);
@@ -5547,14 +5901,14 @@ static struct config_int_setting *populate_settings_int_into(
    SETTING_INT_HALF("video_windowed_position_y",
          (int*)&settings->uints.window_position_pos,
          CFG_HALF_LO, true, 0, false);
-   SETTING_INT("crt_switch_center_adjust",       &settings->ints.crt_switch_center_adjust, false, DEFAULT_CRT_SWITCH_CENTER_ADJUST, false);
-   SETTING_INT("crt_switch_porch_adjust",        &settings->ints.crt_switch_porch_adjust, false, DEFAULT_CRT_SWITCH_PORCH_ADJUST, false);
-   SETTING_INT("crt_switch_vertical_adjust",     &settings->ints.crt_switch_vertical_adjust, false, DEFAULT_CRT_SWITCH_VERTICAL_ADJUST, false);
+   SETTING_INT("crt_switch_center_adjust",       &settings->ints.crt_switch_center_adjust, true, DEFAULT_CRT_SWITCH_CENTER_ADJUST, false);
+   SETTING_INT("crt_switch_porch_adjust",        &settings->ints.crt_switch_porch_adjust, true, DEFAULT_CRT_SWITCH_PORCH_ADJUST, false);
+   SETTING_INT("crt_switch_vertical_adjust",     &settings->ints.crt_switch_vertical_adjust, true, DEFAULT_CRT_SWITCH_VERTICAL_ADJUST, false);
    /* Rows with no default in the configuration table; see the note in
     * populate_settings_bool(). */
    SETTING_INT("state_slot",                     &settings->ints.state_slot, false, 0, false);
 #ifdef HAVE_BSV_MOVIE
-   SETTING_INT("replay_slot",                    &settings->ints.replay_slot, false, 0, false);
+   SETTING_INT("replay_slot",                    &settings->ints.replay_slot, true, 0, false);
 #endif
    count = config_int_rows_add(tmp, count, cap, settings);
 
@@ -6225,14 +6579,15 @@ static void config_init_builtin_playlist(char path[PATH_MAX_LENGTH],
    fill_pathname_join_special(path, builtin_dir, filename, PATH_MAX_LENGTH);
 }
 
-/* Custom directories bypass migration from the legacy config directory. */
+/* Custom directories bypass migration from the legacy config directory.
+ * With no path to the playlist, one is not kept. */
 static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
-      char directory[DIR_MAX_LENGTH], bool reset_directory,
-      const char *path_config, const char *new_path, const char *playlist_tag,
+      char directory[DIR_MAX_LENGTH], const char *path_config,
+      const char *new_path, const char *playlist_tag,
       char legacy_path[PATH_MAX_LENGTH])
 {
    const size_t size = PATH_MAX_LENGTH;
-   if (!reset_directory && *directory && !config_path_is_default(directory))
+   if (*playlist_path && *directory && !config_path_is_default(directory))
    {
       fill_pathname_join_special(playlist_path, directory, playlist_tag, size);
       return;
@@ -6791,6 +7146,11 @@ static void config_set_defaults_with_rows(settings_t *target,
    {
       settings->uints.input_joypad_index[i] = (unsigned)i;
       settings->uints.input_analog_dpad_mode[i] = ANALOG_DPAD_LSTICK;
+#define PLAYER_DEFAULT(key, tag, label, def, fmt, low, high, step) \
+      settings->floats.input_player_##key[i] = def;
+      PLAYER_ANALOG_FLOATS(PLAYER_DEFAULT)
+#undef PLAYER_DEFAULT
+      settings->bools.input_player_trigger_full_range[i] = true;
       if (settings == config_st)
          input_config_set_device((unsigned)i, RETRO_DEVICE_JOYPAD);
       else
@@ -6819,6 +7179,8 @@ static void config_set_defaults_with_rows(settings_t *target,
       settings->uints.video_screen_size[i]        = 0;
       settings->uints.video_screen_opacity[i]     = 0;
    }
+   for (i = 0; i < MAX_USERS; i++)
+      settings->bools.network_remote_enable_user[i] = false;
 #ifdef HAVE_VIDEO_WINDOWS
    settings->arrays.video_menu_display[0] = '\0';
    if (!config_hdr_displays_held)
@@ -7014,14 +7376,11 @@ static void config_set_defaults_with_rows(settings_t *target,
       fill_pathname_expand_special(settings->paths.directory_overlay,
             g_defaults.dirs[DEFAULT_DIR_OVERLAY],
             sizeof(settings->paths.directory_overlay));
-#ifdef RARCH_MOBILE
-      if (!*settings->paths.path_osk_overlay)
-         fill_pathname_join_special(settings->paths.path_osk_overlay,
-               settings->paths.directory_overlay,
-               FILE_PATH_DEFAULT_OSK_OVERLAY,
-               sizeof(settings->paths.path_osk_overlay));
-#endif
    }
+#ifdef RARCH_MOBILE
+   strlcpy(settings->paths.path_osk_overlay, OVERLAY_V2_OSK_PATH,
+         sizeof(settings->paths.path_osk_overlay));
+#endif
    if (*g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY])
       fill_pathname_expand_special(settings->paths.directory_osk_overlay,
             g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY],
@@ -7109,7 +7468,8 @@ static void config_set_defaults_with_rows(settings_t *target,
             sizeof(new_path));
 
       if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            && !path_is_directory(new_path))
+            && !path_is_directory(new_path)
+            && !path_dir_is_away(settings->paths.directory_playlist))
          path_mkdir(new_path);
 
       config_init_builtin_playlist(settings->paths.path_content_favorites,
@@ -7147,6 +7507,12 @@ static void config_set_defaults_with_rows(settings_t *target,
 
 void config_set_defaults(settings_t *target)
 {
+   if (target && target == config_st)
+   {
+      free(target->media_extra);
+      target->media_extra = NULL;
+      target->media_extra_count = 0;
+   }
    config_set_defaults_with_rows(target, NULL);
 }
 
@@ -7261,6 +7627,26 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 #endif
 
 
+static void config_read_player_analog(config_file_t *conf,
+      settings_t *settings, unsigned user)
+{
+   char key[64];
+   float value;
+   bool enabled;
+#define PLAYER_READ(field, tag, label, def, fmt, low, high, step) \
+   snprintf(key, sizeof(key), "input_player%u_" #field, user + 1); \
+   if (!conf || !config_get_float(conf, key, &value) \
+         || !(value >= low && value <= high)) \
+      value = settings->floats.input_##field; \
+   settings->floats.input_player_##field[user] = value;
+   PLAYER_ANALOG_FLOATS(PLAYER_READ)
+#undef PLAYER_READ
+   snprintf(key, sizeof(key), "input_player%u_trigger_full_range", user + 1);
+   if (!conf || !config_get_bool(conf, key, &enabled))
+      enabled = settings->bools.input_trigger_full_range;
+   settings->bools.input_player_trigger_full_range[user] = enabled;
+}
+
 #ifdef HAVE_MENU
 /* Menu comparison baseline: the global configuration as the loader
  * would leave it, or the defaults it is loaded over, so the menu can
@@ -7303,7 +7689,7 @@ enum config_baseline_type
 #define CONFIG_BASELINE_NUMERIC_MAX (SETTINGS_BOOL_COUNT_MAX \
       + SETTINGS_INT_COUNT_MAX + SETTINGS_UINT_COUNT_MAX \
       + SETTINGS_SIZE_COUNT_MAX + SETTINGS_FLOAT_COUNT_MAX \
-      + 5 * MAX_USERS + MAX_LEDS + 3)
+      + 11 * MAX_USERS + MAX_LEDS + 3)
 #define CONFIG_BASELINE_STRING_MAX (SETTINGS_ARRAY_COUNT_MAX \
       + SETTINGS_PATH_COUNT_MAX)
 /* A typical configuration fills about a kilobyte of this */
@@ -7796,6 +8182,14 @@ static bool config_baseline_build(config_baseline_t *baseline,
          "mouse_index", "joypad_index", "analog_dpad_mode",
          "device_reservation_type"
       };
+#define PLAYER_BASELINE(field, tag, label, def, fmt, low, high, step) \
+      config_baseline_add(baseline, scratch, &scratch->floats.input_player_##field[i], \
+            sizeof(float), CONFIG_BASELINE_FLOAT);
+      PLAYER_ANALOG_FLOATS(PLAYER_BASELINE)
+#undef PLAYER_BASELINE
+      config_baseline_add(baseline, scratch, &scratch->bools.input_player_trigger_full_range[i],
+            sizeof(bool), CONFIG_BASELINE_BOOL);
+      config_read_player_analog(conf, scratch, i);
       values[0] = &scratch->uints.input_mouse_index[i];
       values[1] = &scratch->uints.input_joypad_index[i];
       values[2] = &scratch->uints.input_analog_dpad_mode[i];
@@ -8365,7 +8759,7 @@ static bool check_menu_driver_compatibility(settings_t *settings)
  *
  * Returns: handle to config file if found, otherwise NULL.
  **/
-static config_file_t *open_default_config_file(void)
+static config_file_t *open_default_config_file(bool *unread)
 {
    char conf_path[PATH_MAX_LENGTH];
    config_file_t *conf                    = NULL;
@@ -8383,20 +8777,20 @@ static config_file_t *open_default_config_file(void)
    fill_pathname_resolve_relative(conf_path, app_path,
          FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
 
-   conf = config_file_new_from_path_to_string(conf_path);
+   conf = config_file_new_present(conf_path, unread);
 
-   if (!conf)
+   if (!conf && !*unread)
    {
       if (fill_pathname_application_data(application_data,
             sizeof(application_data)))
       {
          fill_pathname_join_special(conf_path, application_data,
                FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
-         conf = config_file_new_from_path_to_string(conf_path);
+         conf = config_file_new_present(conf_path, unread);
       }
    }
 
-   if (!conf)
+   if (!conf && !*unread)
    {
       bool saved = false;
 
@@ -8442,7 +8836,8 @@ static config_file_t *open_default_config_file(void)
    fill_pathname_join_special(conf_path, application_data,
          FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
 
-   if (!(conf = config_file_new_from_path_to_string(conf_path)))
+   if (     !(conf = config_file_new_present(conf_path, unread))
+         && !*unread)
    {
       bool saved = false;
 
@@ -8474,19 +8869,19 @@ static config_file_t *open_default_config_file(void)
       fill_pathname_join_special(conf_path, application_data,
             FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
       RARCH_LOG("[Config] Looking for config in: \"%s\".\n", conf_path);
-      conf = config_file_new_from_path_to_string(conf_path);
+      conf = config_file_new_present(conf_path, unread);
    }
 
    /* Fallback to $HOME/.retroarch.cfg. */
-   if (!conf && getenv("HOME"))
+   if (!conf && !*unread && getenv("HOME"))
    {
       fill_pathname_join_special(conf_path, getenv("HOME"),
             "." FILE_PATH_MAIN_CONFIG, sizeof(conf_path));
       RARCH_LOG("[Config] Looking for config in: \"%s\".\n", conf_path);
-      conf = config_file_new_from_path_to_string(conf_path);
+      conf = config_file_new_present(conf_path, unread);
    }
 
-   if (!conf && has_application_data)
+   if (!conf && !*unread && has_application_data)
    {
       char basedir[DIR_MAX_LENGTH];
       /* Try to create a new config file. */
@@ -8531,7 +8926,7 @@ static config_file_t *open_default_config_file(void)
    }
 #endif
 
-   if (!conf)
+   if (!conf && !*unread)
       return NULL;
    path_set(RARCH_PATH_CONFIG, conf_path);
    return conf;
@@ -8554,6 +8949,9 @@ static void check_verbosity_settings(config_file_t *conf,
       if (config_get_bool(conf, "log_to_file", &tmp_bool))
          configuration_set_bool(settings, settings->bools.log_to_file, tmp_bool);
    }
+
+   if (settings != config_st)
+      return;
 
    /* Set frontend log level */
    if (config_get_uint(conf, "frontend_log_level", &tmp_uint))
@@ -8806,11 +9204,13 @@ static void config_set_video_screen_inset(config_file_t *conf,
 }
 
 /* The configuration file at @path, or the default one */
-static config_file_t *config_open_file(const char *path)
+static config_file_t *config_open_file(const char *path, bool *unread)
 {
-   config_file_t *conf = path
-         ? config_file_new_from_path_to_string(path)
-         : open_default_config_file();
+   config_file_t *conf;
+   *unread = false;
+   conf    = path
+         ? config_file_new_present(path, unread)
+         : open_default_config_file(unread);
 
 #if TARGET_OS_TV
    if (!conf && path && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
@@ -8818,15 +9218,125 @@ static config_file_t *config_open_file(const char *path)
       /* Sometimes the OS decides it needs to reclaim disk space
        * by emptying the cache, which is the only disk space we
        * have access to, other than NSUserDefaults. */
-      conf = open_userdefaults_config_file();
+      if ((conf = open_userdefaults_config_file()))
+         *unread = false;
    }
 #endif
    return conf;
 }
 
+static void config_media_shortcuts_load(config_file_t *conf, settings_t *settings)
+{
+   unsigned i, count = 0;
+   char key[64];
+   gfx_media_shortcut_t *items = NULL;
+   if (settings != config_st)
+      return;
+   config_get_uint(conf, "media_control_extra_count", &count);
+   if (count > MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT)
+      count = 0;
+   if (count)
+   {
+      items = (gfx_media_shortcut_t*)calloc(count, sizeof(*items));
+      if (!items)
+         return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      if (!config_get_uint(conf, key, &items[i].placement))
+         break;
+      items[i].placement &= 0x7fffffff;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_get_uint(conf, key, &items[i].binding);
+      if ((items[i].binding & 15) >= MEDIA_SLOT_TIMELINE || (items[i].binding >> 4) > 600)
+         items[i].binding = 0;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_get_uint(conf, key, &items[i].appearance);
+      items[i].appearance &= MEDIA_APPEARANCE_MASK;
+   }
+   free(settings->media_extra);
+   settings->media_extra = items;
+   settings->media_extra_count = i;
+}
+
+static void config_media_shortcuts_save(config_file_t *conf, const settings_t *settings)
+{
+   unsigned i, old = 0;
+   char key[64];
+   config_get_uint(conf, "media_control_extra_count", &old);
+   if (!old && !settings->media_extra_count)
+      return;
+   if (settings->media_extra_count)
+      config_set_uint(conf, "media_control_extra_count", settings->media_extra_count);
+   else
+      config_unset(conf, "media_control_extra_count");
+   for (i = settings->media_extra_count; i < old && i < MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT; i++)
+   {
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      config_unset(conf, key);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_unset(conf, key);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_unset(conf, key);
+   }
+   for (i = 0; i < settings->media_extra_count; i++)
+   {
+      const gfx_media_shortcut_t *item = &settings->media_extra[i];
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      config_set_uint(conf, key, item->placement);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_set_uint(conf, key, item->binding);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_set_uint(conf, key, item->appearance);
+   }
+}
+
+/* What a config sets of the device and of the frontend, @settings being
+ * the live ones */
+static void config_apply_frontend(config_file_t *conf, settings_t *settings)
+{
+   frontend_driver_set_sustained_performance_mode(settings->bools.sustained_performance_mode);
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   /* Also undoes a plan left active by a run that did not exit cleanly. */
+   if (     !frontend_driver_set_power_plan(settings->bools.win32_power_plan,
+               settings->bools.win32_power_plan_idle_disable)
+         && settings->bools.win32_power_plan_idle_disable)
+      frontend_driver_set_power_plan(settings->bools.win32_power_plan, false);
+#endif
+#ifdef HAVE_COMPRESSION
+   rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
+         ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
+#endif
+#ifdef ANDROID
+   android_app_set_window_settings(
+         settings->bools.video_notch_write_over_enable,
+         settings->bools.input_auto_mouse_grab);
+#endif
+   recording_driver_update_streaming_url();
+
+   /* Set, not only written: English does not stand in for another then */
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, config_get_entry(conf, "user_language")
+         ? *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+         : frontend_driver_get_user_language());
+
+   /* Enter Game Mode when the config asks for it. Do NOT clear the
+    * setting when part of it is unavailable (no power profile
+    * service, say): that would silently overwrite the user's
+    * preference in retroarch.cfg. Entering again on a later config
+    * load is a no-op in the frontend driver. */
+   if (     settings->bools.gamemode_enable
+         && frontend_driver_has_gamemode())
+      frontend_driver_set_gamemode(true);
+}
+
 /* Reads @conf, which config_open_file() opened from @path, into
  * @settings and frees it. @without_overrides leaves the active
- * overrides out, for a comparison with them. */
+ * overrides out, for a comparison with them. Only a load of the live
+ * settings has an effect on anything else. */
 static bool config_load_conf(config_file_t *conf, const char *path,
       settings_t *settings, bool without_overrides)
 {
@@ -8861,6 +9371,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    struct config_array_setting *array_settings;
    struct config_path_setting *path_settings;
    uint32_t rarch_flags                            = retroarch_get_flags();
+   bool live                                       = settings == config_st;
 
    tmp_str[0]                                      = '\0';
 
@@ -8912,7 +9423,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (!string_is_empty(credentials_path)
             && path_is_valid(credentials_path))
       {
-         bool result = config_append_file(conf, credentials_path);
+         bool unread;
+         config_file_t *credentials = config_file_new_present(
+               credentials_path, &unread);
+         bool result = credentials && config_file_append_conf(conf, credentials);
 #ifdef HAVE_KEYCHAIN
          bool     keychain_ok = result && config_keychain_init();
          /* Run whether or not the keychain is ready: with no key to
@@ -8922,6 +9436,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          unsigned unopened    = result
             ? config_keychain_open_entries(conf) : 0;
 #endif
+         if (live)
+            config_credentials_unread = unread;
          /* The first load runs before file logging is up; logging
           * here would go to the console. Same gate as the append
           * blocks below. */
@@ -8998,8 +9514,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
          {
             bool result          = false;
-            config_file_t *extra =
-               config_file_new_from_path_to_string(extra_path);
+            config_file_t *extra = config_missed_open(
+                  CONFIG_MISSED_OVERRIDES, extra_path);
             if (extra)
             {
                input_plays_as_merge(extra);
@@ -9031,6 +9547,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    input_plays_as_hand_out();
 
    /* Special case for perfcnt_enable */
+   if (live)
    {
       bool tmp = false;
       config_get_bool(conf, "perfcnt_enable", &tmp);
@@ -9054,7 +9571,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    for (i = 0; i < (unsigned)bool_settings_size; i++)
    {
       bool tmp = false;
-      if (config_get_bool(conf, bool_settings[i].ident, &tmp))
+      if (     (live || config_row_in(settings, bool_settings[i].ptr))
+            && config_get_bool(conf, bool_settings[i].ident, &tmp))
          *bool_settings[i].ptr = tmp;
    }
 
@@ -9110,7 +9628,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    for (i = 0; i < (unsigned)uint_settings_size; i++)
    {
       int tmp = 0;
-      if (config_get_int(conf, uint_settings[i].ident, &tmp))
+      if (     (live || config_row_in(settings, uint_settings[i].ptr))
+            && config_get_int(conf, uint_settings[i].ident, &tmp))
       {
          if (tmp < 0 && string_is_equal(uint_settings[i].ident,
                   "audio_wasapi_sh_buffer_length"))
@@ -9140,6 +9659,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          if (*size_settings[i].ptr < 10000)
             *size_settings[i].ptr  = *size_settings[i].ptr * 1024 * 1024;
    }
+
+   config_media_shortcuts_load(conf, settings);
 
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -9301,6 +9822,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (config_get_float(conf, float_settings[i].ident, &tmp))
          *float_settings[i].ptr = tmp;
    }
+   /* Load the shared values before applying per-player overrides. */
+   for (i = 0; i < MAX_USERS; i++)
+      config_read_player_analog(conf, settings, i);
 
    /* Array settings  */
    memset(rows->arrays, 0, sizeof(rows->arrays));
@@ -9319,7 +9843,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          &path_settings_size, rows->paths);
    for (i = 0; i < (unsigned)path_settings_size; i++)
    {
-      if (!(path_settings[i].flags & CFG_BOOL_FLG_HANDLE))
+      if (     !(path_settings[i].flags & CFG_BOOL_FLG_HANDLE)
+            || !(live || config_row_in(settings, path_settings[i].ptr)))
          continue;
       /* Expansion only ever cuts the result short, so straight into
        * the field is what a full-size copy cut to it would be */
@@ -9383,11 +9908,14 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    config_normalize_video_scalars(settings);
 
-   audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
+   if (live)
+   {
+      audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
 #ifdef HAVE_AUDIOMIXER
-   audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
+      audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
 #endif
-   audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+      audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+   }
 
 
 #if defined(HAVE_BLUETOOTH) && defined(_WIN32)
@@ -9421,31 +9949,30 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             sizeof(new_path));
 
       if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            && !path_is_directory(new_path))
+            && !path_is_directory(new_path)
+            && !path_dir_is_away(settings->paths.directory_playlist))
          path_mkdir(new_path);
 
       config_set_builtin_playlist(settings->paths.path_content_favorites,
             settings->paths.directory_content_favorites,
-            !*settings->paths.path_content_favorites, path_config,
-            new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_history,
             settings->paths.directory_content_history,
-            !*settings->paths.path_content_history, path_config,
-            new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_image_history,
             settings->paths.directory_content_image_history,
-            !*settings->paths.path_content_image_history, path_config,
-            new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
-      /* Music history has the opposite legacy reset condition. */
+            path_config, new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_music_history,
             settings->paths.directory_content_music_history,
-            *settings->paths.path_content_music_history != 0, path_config,
-            new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_video_history,
             settings->paths.directory_content_video_history,
-            !*settings->paths.path_content_video_history, path_config,
-            new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
    }
+
+   if (live && !without_overrides)
+      for (i = 0; i < CONFIG_DIRS_AWAY; i++)
+         config_dir_away_set((enum config_dir_away_type)i, NULL, NULL);
 
    if (*settings->paths.directory_screenshot)
    {
@@ -9454,6 +9981,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       else if (!path_is_directory(settings->paths.directory_screenshot))
       {
          RARCH_WARN("[Config] \"screenshot_directory\" is not an existing directory, ignoring...\n");
+         if (live && !without_overrides)
+            config_dir_away_set(CONFIG_DIR_AWAY_SCREENSHOT,
+                  settings->paths.directory_screenshot, "");
          *settings->paths.directory_screenshot = '\0';
       }
    }
@@ -9676,7 +10206,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       if (string_is_equal(tmp_str, "default"))
          dir_set(RARCH_DIR_SAVEFILE, g_defaults.dirs[DEFAULT_DIR_SRAM]);
-      else if (path_is_directory(tmp_str))
+      /* A share is not reached yet, and may be away just now */
+      else if (path_is_share(tmp_str) || path_is_directory(tmp_str))
       {
          dir_set(RARCH_DIR_SAVEFILE, tmp_str);
 
@@ -9688,7 +10219,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
                sizeof(runloop_st->name.savefile));
       }
       else
+      {
          RARCH_WARN("[Config] \"savefile_directory\" is not a directory, ignoring...\n");
+         if (live)
+            config_dir_away_set(CONFIG_DIR_AWAY_SAVEFILE, tmp_str,
+                  dir_get_ptr(RARCH_DIR_SAVEFILE));
+      }
    }
 
    if (    !without_overrides
@@ -9697,7 +10233,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       if (string_is_equal(tmp_str, "default"))
          dir_set(RARCH_DIR_SAVESTATE, g_defaults.dirs[DEFAULT_DIR_SAVESTATE]);
-      else if (path_is_directory(tmp_str))
+      else if (path_is_share(tmp_str) || path_is_directory(tmp_str))
       {
          dir_set(RARCH_DIR_SAVESTATE, tmp_str);
 
@@ -9716,10 +10252,19 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          core_session_names();
       }
       else
+      {
          RARCH_WARN("[Config] \"savestate_directory\" is not a directory, ignoring...\n");
+         if (live)
+            config_dir_away_set(CONFIG_DIR_AWAY_SAVESTATE, tmp_str,
+                  dir_get_ptr(RARCH_DIR_SAVESTATE));
+      }
    }
 
    config_read_keybinds_conf(conf);
+   /* and the entries, input_combo_1 and up, which are nobody's but the
+    * live settings' */
+   if (live)
+      input_entries_read(conf);
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
       char name[128];
@@ -9784,36 +10329,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 #endif
 
-   frontend_driver_set_sustained_performance_mode(settings->bools.sustained_performance_mode);
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-   /* Also undoes a plan left active by a run that did not exit cleanly. */
-   if (     !frontend_driver_set_power_plan(settings->bools.win32_power_plan,
-               settings->bools.win32_power_plan_idle_disable)
-         && settings->bools.win32_power_plan_idle_disable)
-      frontend_driver_set_power_plan(settings->bools.win32_power_plan, false);
-#endif
-#ifdef HAVE_COMPRESSION
-   rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
-         ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
-#endif
-#ifdef ANDROID
-   android_app_set_window_settings(
-         settings->bools.video_notch_write_over_enable,
-         settings->bools.input_auto_mouse_grab);
-#endif
-   recording_driver_update_streaming_url();
-
-   if (!config_get_entry(conf, "user_language"))
-      msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, frontend_driver_get_user_language());
-
-   /* Enter Game Mode when the config asks for it. Do NOT clear the
-    * setting when part of it is unavailable (no power profile
-    * service, say): that would silently overwrite the user's
-    * preference in retroarch.cfg. Entering again on a later config
-    * load is a no-op in the frontend driver. */
-   if (     settings->bools.gamemode_enable
-         && frontend_driver_has_gamemode())
-      frontend_driver_set_gamemode(true);
+   /* What is set from here on is the device's and the frontend's, and is to
+    * go by the live settings only */
+   if (live)
+      config_apply_frontend(conf, settings);
 
    /* If this is the first run of an existing installation
     * after the independent favourites playlist size limit was
@@ -9865,16 +10384,28 @@ static bool config_load_conf(config_file_t *conf, const char *path,
  */
 static bool config_load_file(const char *path, settings_t *settings)
 {
-   return config_load_conf(config_open_file(path), path, settings, false);
+   bool unread;
+   config_file_t *conf = config_open_file(path, &unread);
+   if (settings == config_st)
+   {
+      if (!path)
+         path = unread ? path_get(RARCH_PATH_CONFIG) : NULL;
+      free(config_unread);
+      config_unread = unread ? strdup(path) : NULL;
+   }
+   return config_load_conf(conf, path, settings, false);
 }
 
-/* A core's screens file, named as validate_per_core_options names its
- * options file; @make_dir makes the core's directory */
+/* @name's file with @ext in the core's directory, where
+ * validate_per_core_options has its options files; @make_dir makes the
+ * directory. False without a core or a name, or when it does not fit. */
 static bool config_video_screen_prefs_path(char *s, size_t len,
-      const char *library_name, bool make_dir)
+      const char *library_name, const char *name, const char *ext,
+      bool make_dir)
 {
    size_t used;
-   if (!library_name || !*library_name || !len)
+   if (     !library_name || !*library_name
+         || !name || !*name || !len)
       return false;
 
    /* Build the core directory once, then append the file in place. */
@@ -9885,10 +10416,80 @@ static bool config_video_screen_prefs_path(char *s, size_t len,
    fill_pathname_join(s, s, library_name, len);
    if (make_dir && !path_is_directory(s))
       path_mkdir(s);
-   used = fill_pathname_join(s, s, library_name, len);
-   if (used < len)
-      strlcpy_lit(s + used, ".screens.cfg", len - used);
+   used = fill_pathname_join(s, s, name, len);
+   return used < len && strlcpy(s + used, ext, len - used) < len - used;
+}
+
+static bool config_video_game_layouts_component(const char *name)
+{
+   if (     string_is_empty(name)
+         || path_basename_nocompression(name) != name)
+      return false;
+#ifdef _WIN32
+   if (strpbrk(name, ":*?\"<>|"))
+      return false;
+#endif
    return true;
+}
+
+static bool config_video_game_layouts_path(char *s, size_t len,
+      const char *library_name, const char *game, bool make_dir)
+{
+   size_t used, dir_len;
+   char slash;
+   bool ok;
+   if (     !config_video_game_layouts_component(library_name)
+         || string_is_equal(library_name, ".")
+         || string_is_equal(library_name, "..")
+         || !config_video_game_layouts_component(game))
+      return false;
+#ifdef _WIN32
+   {
+      char last = library_name[strlen(library_name) - 1];
+      if (last == '.' || last == ' ')
+         return false;
+   }
+#endif
+
+   *s = '\0';
+   used = fill_pathname_application_special(s, len,
+         APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+   if (     !used
+         || used >= len
+         || fill_pathname_join(s, s, library_name, len) >= len)
+      return false;
+   dir_len = fill_pathname_join(s, s, "layouts", len);
+   if (dir_len >= len)
+      return false;
+   used = fill_pathname_join(s, s, game, len);
+   if (     used >= len
+         || strlcpy(s + used, ".layouts.cfg", len - used) >= len - used)
+      return false;
+   /* The directories may be linked, as for the core's other files. The
+    * file may not: a save would put a file of its own in the link's
+    * place. */
+   if (retro_vfs_path_link_status_impl(s) != 0)
+   {
+      RARCH_WARN("[Config] Screen layouts \"%s\" not used:"
+            " a link, or it could not be looked up.\n", s);
+      return false;
+   }
+   if (!make_dir)
+      return true;
+
+   used += STRLEN_CONST(".layouts.cfg");
+   if (     strlcpy(s + used, ".tmp", len - used) >= len - used
+         || retro_vfs_path_link_status_impl(s) != 0)
+      return false;
+
+   slash      = s[dir_len];
+   s[dir_len] = '\0';
+   ok         = path_mkdir(s);
+   s[dir_len] = slash;
+   /* Do not truncate a stale staging file that is a hard link. */
+   ok         = ok && retro_vfs_file_remove_if_exists_impl(s);
+   s[used]    = '\0';
+   return ok;
 }
 
 /* @xr's placement float for @pref, NULL for any other pref */
@@ -9917,70 +10518,150 @@ static float *config_video_screen_prefs_xr(video_screen_xr_t *xr,
    return NULL;
 }
 
-/* @pref's key, the global setting's */
-static const char *config_video_layout_key(unsigned pref)
+/* @pref's key in @slot's layout, the global setting's for -1, the
+ * default; VIDEO_LAYOUT_PREF_COUNT: the key of the slot's name */
+static void config_video_layout_key(int slot, unsigned pref,
+      char *s, size_t len)
 {
-   static const char *const keys[VIDEO_LAYOUT_PREF_COUNT] = {
-      "video_screen_layout",
-      "video_screen_swap",
-      "video_screen_ratio",
-      "video_screen_gap",
-      "video_screen_small_position",
-      "video_screen_small_size"
+   static const char *const names[VIDEO_LAYOUT_PREF_COUNT + 1] = {
+      "layout",
+      "swap",
+      "ratio",
+      "gap",
+      "small_position",
+      "small_size",
+      "name"
    };
-   return keys[pref];
+   if (slot < 0)
+      snprintf(s, len, "video_screen_%s", names[pref]);
+   else
+      snprintf(s, len, "video_layout_display%d_%s", slot + 1, names[pref]);
+}
+
+/* @conf's layouts into @set, which the caller has cleared. A value out of
+ * its range is left unset; a slot with no value, no name or an earlier
+ * one's name is left free. True when that leaves any. */
+static bool config_load_video_layouts(config_file_t *conf,
+      video_layout_set_t *set)
+{
+   int slot, i;
+   bool any = false;
+   for (slot = -1; slot < VIDEO_LAYOUT_DISPLAYS_MAX; slot++)
+   {
+      char key[64];
+      video_layout_values_t values;
+      unsigned p;
+      unsigned bits = 0;
+      memset(&values, 0, sizeof(values));
+      for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      {
+         bool found = false;
+         config_video_layout_key(slot, p, key, sizeof(key));
+         switch (p)
+         {
+            case VIDEO_LAYOUT_PREF_LAYOUT:
+               found = config_get_uint(conf, key, &values.layout);
+               break;
+            case VIDEO_LAYOUT_PREF_SWAP:
+               found = config_get_bool(conf, key, &values.swap);
+               break;
+            case VIDEO_LAYOUT_PREF_RATIO:
+               found = config_get_float(conf, key, &values.ratio);
+               break;
+            case VIDEO_LAYOUT_PREF_GAP:
+               found = config_get_uint(conf, key, &values.gap);
+               break;
+            case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+               found = config_get_uint(conf, key, &values.small_position);
+               break;
+            case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+               found = config_get_uint(conf, key, &values.small_size);
+               break;
+            default:
+               break;
+         }
+         if (found && video_layout_pref_valid(&values, p))
+            bits |= VIDEO_LAYOUT_PREF_BIT(p);
+      }
+      if (slot >= 0)
+      {
+         char *name = set->display[slot].name;
+         if (!(bits & VIDEO_LAYOUT_DISPLAY_PREFS))
+            continue;
+         config_video_layout_key(slot, VIDEO_LAYOUT_PREF_COUNT,
+               key, sizeof(key));
+         /* One cut to fit is no display's */
+         if (!config_get_array(conf, key, name,
+                  sizeof(set->display[slot].name)))
+            *name = '\0';
+         for (i = 0; i < slot && *name; i++)
+            if (string_is_equal(name, set->display[i].name))
+               *name = '\0';
+         if (!*name)
+            continue;
+      }
+      video_layout_set_put(set, slot, bits, &values);
+      if (bits)
+         any = true;
+   }
+   set->dirty = false;
+   return any;
+}
+
+bool config_load_video_game_layouts(const char *library_name,
+      const char *game, video_layout_set_t *set)
+{
+   config_file_t *conf = NULL;
+   bool any            = false;
+   char *path          = (char*)malloc(PATH_MAX_LENGTH);
+   if (path && config_video_game_layouts_path(path, PATH_MAX_LENGTH,
+            library_name, game, false))
+   {
+#ifdef HAVE_ASSET_MOUNTS
+      void *data;
+      int64_t len;
+      if (path_is_share(path))
+         conf = config_missed_open(CONFIG_MISSED_SCREENS, path);
+      /* Only loose game layouts can be removed. */
+      else if (filestream_read_file_or_map(path, &data, &len,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK
+                  | RETRO_VFS_FILE_ACCESS_HINT_IMPL_NO_ARCHIVE, NULL))
+         conf = config_file_new_take_string_with_io((char*)data, (size_t)len,
+               path, config_file_io_filestream());
+#else
+      conf = config_missed_open(CONFIG_MISSED_SCREENS, path);
+#endif
+   }
+   free(path);
+   if (conf)
+   {
+      any = config_load_video_layouts(conf, set);
+      config_file_free(conf);
+   }
+   return any;
 }
 
 bool config_load_video_screen_prefs(const char *library_name,
       video_screen_prefs_t *prefs, video_screen_shaders_t *shaders)
 {
-   video_layout_values_t layout;
-   unsigned layout_bits = 0;
    unsigned i, p;
    config_file_t *conf;
    char *path;
+   bool per_screen = false;
+   config_missed_clear(CONFIG_MISSED_SCREENS);
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
-            library_name, false)
-       || !(conf = config_file_new_from_path_to_string(path)))
+            library_name, library_name, ".screens.cfg", false)
+       || !(conf = config_missed_open(CONFIG_MISSED_SCREENS, path)))
    {
       free(path);
       return false;
    }
    free(path);
-   memset(&layout, 0, sizeof(layout));
-   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-   {
-      const char *key = config_video_layout_key(p);
-      bool found      = false;
-      switch (p)
-      {
-         case VIDEO_LAYOUT_PREF_LAYOUT:
-            found = config_get_uint(conf, key, &layout.layout);
-            break;
-         case VIDEO_LAYOUT_PREF_SWAP:
-            found = config_get_bool(conf, key, &layout.swap);
-            break;
-         case VIDEO_LAYOUT_PREF_RATIO:
-            found = config_get_float(conf, key, &layout.ratio);
-            break;
-         case VIDEO_LAYOUT_PREF_GAP:
-            found = config_get_uint(conf, key, &layout.gap);
-            break;
-         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
-            found = config_get_uint(conf, key, &layout.small_position);
-            break;
-         case VIDEO_LAYOUT_PREF_SMALL_SIZE:
-            found = config_get_uint(conf, key, &layout.small_size);
-            break;
-         default:
-            break;
-      }
-      if (found && video_layout_pref_valid(&layout, p))
-         layout_bits |= VIDEO_LAYOUT_PREF_BIT(p);
-   }
-   video_layout_prefs_set(prefs, layout_bits, &layout);
+   if (config_load_video_layouts(conf, &prefs->layouts))
+      prefs->layouts_in_use = true;
+   video_screen_prefs_layouts_moved(prefs);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -10000,6 +10681,8 @@ bool config_load_video_screen_prefs(const char *library_name,
          unsigned height = 0;
          bool valid      = false;
          video_screen_prefs_key(i, p, key, sizeof(key));
+         if (config_get_entry(conf, key))
+            per_screen = true;
          switch (p)
          {
             case VIDEO_SCREEN_PREF_DISPLAY:
@@ -10102,7 +10785,8 @@ bool config_load_video_screen_prefs(const char *library_name,
       }
    }
    config_file_free(conf);
-   prefs->in_use = true;
+   /* A split core has layouts too, and no views */
+   prefs->in_use = per_screen;
    prefs->dirty  = false;
    return true;
 }
@@ -10112,7 +10796,7 @@ bool config_load_video_screen_prefs(const char *library_name,
 static bool config_add_override(const char *path, const char *kind)
 {
    char *list;
-   if (!path_is_valid(path))
+   if (config_missed_presence(CONFIG_MISSED_OVERRIDES, path) <= 0)
       return false;
 
    RARCH_LOG("[Override] %s-specific overrides found at \"%s\".\n", kind, path);
@@ -10172,6 +10856,7 @@ bool config_load_override(void *data)
    config_directory[0] = '\0';
 
    path_clear(RARCH_PATH_CONFIG_OVERRIDE);
+   config_missed_clear(CONFIG_MISSED_OVERRIDES);
 
    /* Cannot load an override if we have no core */
    if (!core_name || !*core_name)
@@ -10208,7 +10893,10 @@ bool config_load_override(void *data)
    }
 
    if (!should_append)
+   {
+      config_missed_notify(CONFIG_MISSED_OVERRIDES, MSG_OVERRIDES_UNREAD);
       return false;
+   }
 
    /* Re-load the configuration with any overrides
     * that might have been found */
@@ -10226,6 +10914,7 @@ bool config_load_override(void *data)
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
          settings);
 #endif
+   config_missed_notify(CONFIG_MISSED_OVERRIDES, MSG_OVERRIDES_UNREAD);
    if (!loaded)
       return false;
 
@@ -10415,6 +11104,7 @@ bool config_load_remap(const char *directory_input_remapping,
        || (!directory_input_remapping || !*directory_input_remapping))
       return false;
 
+   config_missed_clear(CONFIG_MISSED_REMAPS);
    fill_pathname_join_sanitized(remap_path, core_name,
          sort_remaps_by_controller
             ? input_config_get_device_display_name(joypad_port) : NULL,
@@ -10431,7 +11121,8 @@ bool config_load_remap(const char *directory_input_remapping,
             sizeof(file_path));
 
       /* If a game remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(file_path)))
+      if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
       {
          bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
@@ -10455,7 +11146,8 @@ bool config_load_remap(const char *directory_input_remapping,
             sizeof(file_path));
 
       /* If a content-dir remap file exists, load it. */
-      if ((new_conf = config_file_new_from_path_to_string(file_path)))
+      if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
       {
          bool ret = input_remapping_load_file(new_conf, file_path);
          config_file_free(new_conf);
@@ -10476,7 +11168,8 @@ bool config_load_remap(const char *directory_input_remapping,
          sizeof(file_path));
 
    /* If a core remap file exists, load it. */
-   if ((new_conf = config_file_new_from_path_to_string(file_path)))
+   if ((new_conf = config_missed_open(
+               CONFIG_MISSED_REMAPS, file_path)))
    {
       bool ret = input_remapping_load_file(new_conf, file_path);
       config_file_free(new_conf);
@@ -10489,9 +11182,12 @@ bool config_load_remap(const char *directory_input_remapping,
       }
    }
 
+   config_missed_notify(CONFIG_MISSED_REMAPS, MSG_REMAPS_UNREAD);
    return false;
 
 success:
+   /* One that goes before it */
+   config_missed_notify(CONFIG_MISSED_REMAPS, MSG_REMAPS_UNREAD);
    if (notification_show_remap_load)
    {
       char msg[128];
@@ -10530,8 +11226,14 @@ static void config_parse_file(void)
 
    if (!config_load_file(config_path, config_st))
    {
-      RARCH_ERR("[Config] Config not found at: \"%s\".\n",
-            config_path);
+      if (config_unread)
+         RARCH_ERR("[Config] \"%s\" is there but could not be read: this session has the default settings, and does not save them over it.\n",
+               config_unread);
+      if (path_is_share(config_unread))
+         RARCH_ERR("[Config] The settings of a share are read from the config: the main one has to be a local file. One on a share can be added to it with --appendconfig.\n");
+      if (!config_unread)
+         RARCH_ERR("[Config] Config not found at: \"%s\".\n",
+               config_path);
 #ifdef ANDROID
       /* No config at all: a fresh install's first start.  A config
        * that exists but would not open is not one, and keeps the
@@ -10610,6 +11312,54 @@ static void save_keybind_labels(config_file_t *conf,
    {
       BIND_KEY_SUFFIX(key, "_axis_label");
       config_set_string(conf, key->name, label->joyaxis);
+   }
+}
+
+/* What the button and the axis of @bind, as saved in the profile of the
+ * controller on @dev, are called: the user's name for one, or that of the
+ * profile for the same one. What there is goes if it is another's. */
+static void save_keybind_profile_labels(config_file_t *conf,
+      struct config_bind_key *key, const struct retro_keybind *bind,
+      unsigned dev,
+      const struct retro_keybind *own, const struct input_bind_label *own_label,
+      const struct retro_keybind *as,  const struct input_bind_label *as_label)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      struct retro_keybind one = *bind;
+      const char *name         = NULL;
+      bool same;
+      if (i)
+      {
+         if (bind->joyaxis == AXIS_NONE)
+            continue;
+         one.joykey = NO_BTN;
+         same       = bind->joyaxis == as->joyaxis;
+         if (own->joyaxis != AXIS_NONE)
+            name    = own_label->joyaxis;
+         if (same && string_is_empty(name))
+            name    = as_label->joyaxis;
+         BIND_KEY_SUFFIX(key, "_axis_label");
+      }
+      else
+      {
+         if (bind->joykey == NO_BTN)
+            continue;
+         one.joyaxis = AXIS_NONE;
+         same        = bind->joykey == as->joykey;
+         if (own->joykey != NO_BTN)
+            name     = own_label->joykey;
+         if (same && string_is_empty(name))
+            name     = as_label->joykey;
+         BIND_KEY_SUFFIX(key, "_btn_label");
+      }
+      if (string_is_empty(name))
+         name = input_autoconf_physical_label(dev, &one);
+      if (!string_is_empty(name))
+         config_set_string(conf, key->name, name);
+      else if (!same)
+         config_unset(conf, key->name);
    }
 }
 
@@ -10796,6 +11546,8 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    int32_t vid_user                     = 0;
    bool ret                             = false;
    bool valid                           = true;
+   bool unread                          = false;
+   struct retro_keybind binds[RARCH_ANALOG_BIND_LIST_END];
    settings_t *settings                 = config_st;
    const char *autoconf_dir             = settings->paths.directory_autoconfig;
    const char *joypad_driver_fallback   = settings->arrays.input_joypad_driver;
@@ -10840,71 +11592,52 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    }
 
    /* Open config file */
-   if (     !(conf = config_file_new_from_path_to_string(autoconf_file))
-         && !(conf = config_file_new_alloc())
-      )
-   {
-      if (conf)
-         config_file_free(conf);
+   if (     !(conf = config_file_new_present(autoconf_file, &unread))
+         && (unread || !(conf = config_file_new_alloc())))
       return false;
-   }
 
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
-   /* Pre-fill existing autoconf binds for empty binds */
+   /* The user's binds, and the profile's where there is none. They are
+    * only put in the file: as the user's own they would go before the
+    * profile of any other controller too. */
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
    {
-      struct retro_keybind *bind            = input_config_bind_edit(user, i);
       const struct retro_keybind *auto_bind = input_autoconf_bind(dev, i);
-      const struct input_bind_label *albl =
-         input_autoconf_bind_names(dev, i);
-      /* the names the bind takes over from the profile, with what it
-       * takes over */
-      struct input_bind_label got     = { NULL, NULL };
-
-      if (bind->joykey == NO_BTN && auto_bind->joykey != NO_BTN)
-      {
-         bind->joykey = auto_bind->joykey;
-         if (albl->joykey && *albl->joykey)
-            got.joykey = strdup(albl->joykey);
-      }
-
-      if (bind->joyaxis == AXIS_NONE && auto_bind->joyaxis != AXIS_NONE)
-      {
-         bind->joyaxis = auto_bind->joyaxis;
-         if (albl->joyaxis && *albl->joyaxis)
-            got.joyaxis = strdup(albl->joyaxis);
-      }
-      input_config_bind_names_take(user, i, &got);
+      binds[i] = *input_config_bind(user, i);
+      if (binds[i].joykey == NO_BTN)
+         binds[i].joykey  = auto_bind->joykey;
+      if (binds[i].joyaxis == AXIS_NONE)
+         binds[i].joyaxis = auto_bind->joyaxis;
    }
 
    /* Require at least directions (D-Pad or Left Analog) and South button,
     * otherwise the profile is completely useless */
-   if (input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_B)->joykey == NO_BTN)
+   if (binds[RETRO_DEVICE_ID_JOYPAD_B].joykey == NO_BTN)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_MINUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_MINUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_UP].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_UP].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_Y_MINUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_Y_MINUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_DOWN)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_DOWN)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_PLUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_Y_PLUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_DOWN].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_DOWN].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_Y_PLUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_Y_PLUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_LEFT)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_LEFT)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_MINUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_MINUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_LEFT].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_LEFT].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_X_MINUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_X_MINUS].joyaxis == AXIS_NONE)
       valid = false;
 
-   if (     input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_RIGHT)->joykey  == NO_BTN
-         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_RIGHT)->joyaxis == AXIS_NONE
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_PLUS)->joykey  == NO_BTN
-         && input_config_bind(user, RARCH_ANALOG_LEFT_X_PLUS)->joyaxis == AXIS_NONE)
+   if (     binds[RETRO_DEVICE_ID_JOYPAD_RIGHT].joykey  == NO_BTN
+         && binds[RETRO_DEVICE_ID_JOYPAD_RIGHT].joyaxis == AXIS_NONE
+         && binds[RARCH_ANALOG_LEFT_X_PLUS].joykey  == NO_BTN
+         && binds[RARCH_ANALOG_LEFT_X_PLUS].joyaxis == AXIS_NONE)
       valid = false;
 
    /* Update config file */
@@ -10936,38 +11669,29 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END && valid; i++)
    {
-      unsigned id                      = input_config_bind_order[i];
-      const struct retro_keybind *bind = input_config_bind(user, id);
+      struct config_bind_key key;
+      unsigned id = input_config_bind_order[i];
 
-      if (RETRO_KEYBIND_VALID(bind))
-      {
-         struct config_bind_key key;
-         config_bind_key_init(&key, "input", sizeof("input") - 1,
-               INPUT_CONFIG_BIND_MAP_GET(id));
-         save_keybind_joykey(conf, &key, bind, false);
-         save_keybind_axis(conf, &key, bind, false);
-      }
+      if (!RETRO_KEYBIND_VALID(&binds[id]))
+         continue;
+      config_bind_key_init(&key, "input", sizeof("input") - 1,
+            INPUT_CONFIG_BIND_MAP_GET(id));
+      save_keybind_joykey(conf, &key, &binds[id], false);
+      save_keybind_axis(conf, &key, &binds[id], false);
    }
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END && valid; i++)
    {
-      unsigned id                      = input_config_bind_order[i];
-      const struct retro_keybind *bind = input_config_bind(user, id);
-      const struct input_bind_label *lbl = input_config_bind_names(user, id);
+      struct config_bind_key key;
+      unsigned id = input_config_bind_order[i];
 
-      if (RETRO_KEYBIND_VALID(bind))
-      {
-         if (lbl->joykey || lbl->joyaxis)
-         {
-            struct config_bind_key key;
-            config_bind_key_init(&key, "input", sizeof("input") - 1,
-                  INPUT_CONFIG_BIND_MAP_GET(id));
-            save_keybind_labels(conf, &key, lbl);
-         }
-         /* written out: the bind is called nothing from here, as each
-          * name was freed once it was saved */
-         input_config_bind_names_drop(user, id);
-      }
+      if (!RETRO_KEYBIND_VALID(&binds[id]))
+         continue;
+      config_bind_key_init(&key, "input", sizeof("input") - 1,
+            INPUT_CONFIG_BIND_MAP_GET(id));
+      save_keybind_profile_labels(conf, &key, &binds[id], dev,
+            input_config_bind(user, id), input_config_bind_names(user, id),
+            input_autoconf_bind(dev, id), input_autoconf_bind_names(dev, id));
    }
 
    /* The profile's own hotkeys: the port's binds never hold them, and a
@@ -11109,6 +11833,7 @@ static bool config_save_credentials(
 {
    unsigned i;
    bool ret                                          = false;
+   bool unread                                       = false;
    char credentials_path[PATH_MAX_LENGTH];
    config_file_t                   *conf             = NULL;
 
@@ -11118,8 +11843,8 @@ static bool config_save_credentials(
    if (string_is_empty(credentials_path))
       return false;
 
-   conf = config_file_new_from_path_to_string(credentials_path);
-   if (!conf)
+   conf = config_file_new_present(credentials_path, &unread);
+   if (!conf && !unread)
       conf = config_file_new_alloc();
    if (!conf)
       return false;
@@ -11305,7 +12030,7 @@ bool config_save_file(const char *path)
    struct config_array_setting     *array_settings   = NULL;
    struct config_path_setting     *path_settings     = NULL;
    uint32_t flags                                    = runloop_get_flags();
-   config_file_t                              *conf  = config_file_new_from_path_to_string(path);
+   config_file_t                              *conf  = NULL;
    settings_t                              *settings = config_st;
    int bool_settings_size                            = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size                           = SETTINGS_FLOAT_COUNT_MAX;
@@ -11315,7 +12040,14 @@ bool config_save_file(const char *path)
    int array_settings_size                           = SETTINGS_ARRAY_COUNT_MAX;
    int path_settings_size                            = SETTINGS_PATH_COUNT_MAX;
 
-   if (!conf)
+   if (config_unread && path && string_is_equal(path, config_unread))
+   {
+      RARCH_ERR("[Config] \"%s\" could not be read when it was loaded, and is left as it is.\n",
+            path);
+      return false;
+   }
+
+   if (!(conf = config_file_new_from_path_to_string(path)))
       conf = config_file_new_alloc();
 
    if (!conf || (flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE))
@@ -11336,6 +12068,8 @@ bool config_save_file(const char *path)
       config_file_free(conf);
       return false;
    }
+
+   config_media_shortcuts_save(conf, settings);
 
    /* Each full bind writes a key, button, axis and mouse button.
     * Use the potential binding count to estimate the map size before
@@ -11376,10 +12110,11 @@ bool config_save_file(const char *path)
    path_settings = populate_settings_path_into(settings,
          &path_settings_size, rows->strings.paths);
 
-   /* Save credentials to a separate file.
+   /* Save credentials to a separate file, unless those in it were not
+    * read: then it keeps them, and they are not in this one either.
     * Only strip sensitive fields from retroarch.cfg
     * when retroarch-keychain.cfg was written successfully. */
-   credentials_saved = config_save_credentials(conf,
+   credentials_saved = config_credentials_unread || config_save_credentials(conf,
          array_settings, array_settings_size,
          path_settings,  path_settings_size);
    if (credentials_saved)
@@ -11401,7 +12136,8 @@ bool config_save_file(const char *path)
          char value_buf[PATH_MAX_LENGTH];
          size_t value_len;
          size_t default_len        = 0;
-         const char *value         = path_settings[i].ptr;
+         const char *value         = config_dir_away_value(
+               path_settings[i].ident, path_settings[i].ptr);
          const char *default_value = (const char*)config_row_twin(
                settings, defaults, path_settings[i].ptr);
 
@@ -11416,7 +12152,7 @@ bool config_save_file(const char *path)
 
          if (path_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
          {
-            if (!path_settings[i].ptr || !*path_settings[i].ptr)
+            if (!value || !*value)
                value = "default";
             if (minimal && (!default_value || !*default_value))
                default_value = "default";
@@ -11604,6 +12340,10 @@ bool config_save_file(const char *path)
          {
             unsigned default_val = 0;
             bool has_default     = false;
+            unsigned val         = cfg_uint_get(&uint_settings[i]);
+
+            if (uint_settings[i].ptr == msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+               val = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
 
             if (minimal)
             {
@@ -11624,11 +12364,11 @@ bool config_save_file(const char *path)
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
                 || !has_default
-                || cfg_uint_get(&uint_settings[i]) != default_val)
+                || val != default_val)
             {
                config_set_int(conf,
                      uint_settings[i].ident,
-                     cfg_uint_get(&uint_settings[i]));
+                     val);
             }
             else
             {
@@ -11910,13 +12650,10 @@ bool config_save_file(const char *path)
 
       snprintf(formatted_number, sizeof(formatted_number), "%u", i + 1);
 
+      /* Written for years, and never read */
       _len = strlcpy_lit(cfg, "input_device_p",     sizeof(cfg));
       strlcpy(cfg + _len, formatted_number,     sizeof(cfg) - _len);
-      if (   !minimal
-          || settings->uints.input_device[i] != defaults->uints.input_device[i])
-         config_set_int(conf, cfg, settings->uints.input_device[i]);
-      else
-         config_unset(conf, cfg);
+      config_unset(conf, cfg);
 
       _len  = strlcpy_lit(cfg, "input_player",          sizeof(cfg));
       _len += strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
@@ -11932,6 +12669,20 @@ bool config_save_file(const char *path)
       if (   !minimal
           || settings->uints.input_keyboard_index[i] != defaults->uints.input_keyboard_index[i])
          config_set_int(conf, cfg, settings->uints.input_keyboard_index[i]);
+      else
+         config_unset(conf, cfg);
+
+#define PLAYER_SAVE(field, tag, label, def, fmt, low, high, step) \
+      strlcpy_lit(cfg + _len, "_" #field, sizeof(cfg) - _len); \
+      if (settings->floats.input_player_##field[i] != settings->floats.input_##field) \
+         config_set_float(conf, cfg, settings->floats.input_player_##field[i]); \
+      else \
+         config_unset(conf, cfg);
+      PLAYER_ANALOG_FLOATS(PLAYER_SAVE)
+#undef PLAYER_SAVE
+      strlcpy_lit(cfg + _len, "_trigger_full_range", sizeof(cfg) - _len);
+      if (settings->bools.input_player_trigger_full_range[i] != settings->bools.input_trigger_full_range)
+         config_set_string(conf, cfg, settings->bools.input_player_trigger_full_range[i] ? "true" : "false");
       else
          config_unset(conf, cfg);
 
@@ -12217,15 +12968,85 @@ bool config_save_file(const char *path)
    return ret;
 }
 
+/* Whether @slot of @set, -1 the default, has a value to save */
+static bool config_video_layout_used(const video_layout_set_t *set, int slot)
+{
+   if (slot < 0)
+      return set->set != 0;
+   return set->display[slot].set && *set->display[slot].name;
+}
+
+static bool config_video_layouts_used(const video_layout_set_t *set)
+{
+   int slot;
+   for (slot = -1; slot < VIDEO_LAYOUT_DISPLAYS_MAX; slot++)
+      if (config_video_layout_used(set, slot))
+         return true;
+   return false;
+}
+
+/* The values @set has to @conf, each slot's under its own number */
+static void config_save_video_layouts(config_file_t *conf,
+      const video_layout_set_t *set)
+{
+   int slot;
+   for (slot = -1; slot < VIDEO_LAYOUT_DISPLAYS_MAX; slot++)
+   {
+      char key[64];
+      unsigned p;
+      const video_layout_values_t *values = &set->values;
+      unsigned bits                       = set->set;
+      if (!config_video_layout_used(set, slot))
+         continue;
+      if (slot >= 0)
+      {
+         values = &set->display[slot].values;
+         bits   = set->display[slot].set;
+         config_video_layout_key(slot, VIDEO_LAYOUT_PREF_COUNT,
+               key, sizeof(key));
+         config_set_string(conf, key, set->display[slot].name);
+      }
+      for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
+      {
+         if (!(bits & VIDEO_LAYOUT_PREF_BIT(p)))
+            continue;
+         config_video_layout_key(slot, p, key, sizeof(key));
+         switch (p)
+         {
+            case VIDEO_LAYOUT_PREF_LAYOUT:
+               config_set_uint(conf, key, values->layout);
+               break;
+            case VIDEO_LAYOUT_PREF_SWAP:
+               config_set_string(conf, key, values->swap ? "true" : "false");
+               break;
+            case VIDEO_LAYOUT_PREF_RATIO:
+               config_set_float(conf, key, values->ratio);
+               break;
+            case VIDEO_LAYOUT_PREF_GAP:
+               config_set_uint(conf, key, values->gap);
+               break;
+            case VIDEO_LAYOUT_PREF_SMALL_POSITION:
+               config_set_uint(conf, key, values->small_position);
+               break;
+            case VIDEO_LAYOUT_PREF_SMALL_SIZE:
+               config_set_uint(conf, key, values->small_size);
+               break;
+            default:
+               break;
+         }
+      }
+   }
+}
+
 bool config_save_video_screen_prefs(const char *library_name,
       video_screen_prefs_t *prefs, const video_screen_shaders_t *shaders)
 {
    unsigned i, p;
    config_file_t *conf;
    char *path;
-   bool any = prefs->layout_set != 0;
+   bool any = config_video_layouts_used(&prefs->layouts);
    bool ret = false;
-   if (!prefs->dirty)
+   if (!prefs->dirty && !prefs->layouts.dirty)
       return false;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (prefs->set[i])
@@ -12233,17 +13054,22 @@ bool config_save_video_screen_prefs(const char *library_name,
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (!config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
-            library_name, any))
+            library_name, library_name, ".screens.cfg", any))
+   {
+      free(path);
+      return false;
+   }
+   if (config_file_is_missed(path))
    {
       free(path);
       return false;
    }
    if (!any)
    {
-      if (!path_is_valid(path) || filestream_delete(path) == 0)
-         prefs->dirty = false;
+      if ((ret = retro_vfs_file_remove_if_exists_impl(path)))
+         prefs->dirty = prefs->layouts.dirty = false;
       free(path);
-      return !prefs->dirty;
+      return ret;
    }
    if (!(conf = config_file_new_alloc()))
    {
@@ -12251,36 +13077,7 @@ bool config_save_video_screen_prefs(const char *library_name,
       return false;
    }
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
-   for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
-   {
-      const char *key = config_video_layout_key(p);
-      if (!(prefs->layout_set & VIDEO_LAYOUT_PREF_BIT(p)))
-         continue;
-      switch (p)
-      {
-         case VIDEO_LAYOUT_PREF_LAYOUT:
-            config_set_uint(conf, key, prefs->layout.layout);
-            break;
-         case VIDEO_LAYOUT_PREF_SWAP:
-            config_set_string(conf, key,
-                  prefs->layout.swap ? "true" : "false");
-            break;
-         case VIDEO_LAYOUT_PREF_RATIO:
-            config_set_float(conf, key, prefs->layout.ratio);
-            break;
-         case VIDEO_LAYOUT_PREF_GAP:
-            config_set_uint(conf, key, prefs->layout.gap);
-            break;
-         case VIDEO_LAYOUT_PREF_SMALL_POSITION:
-            config_set_uint(conf, key, prefs->layout.small_position);
-            break;
-         case VIDEO_LAYOUT_PREF_SMALL_SIZE:
-            config_set_uint(conf, key, prefs->layout.small_size);
-            break;
-         default:
-            break;
-      }
-   }
+   config_save_video_layouts(conf, &prefs->layouts);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       video_screen_values_t *values = &prefs->values[i];
@@ -12358,10 +13155,96 @@ bool config_save_video_screen_prefs(const char *library_name,
       }
    }
    if ((ret = config_file_write(conf, path, true)))
-      prefs->dirty = false;
+      prefs->dirty = prefs->layouts.dirty = false;
    free(path);
    config_file_free(conf);
    return ret;
+}
+
+bool config_save_video_game_layouts(const char *library_name,
+      const char *game, video_layout_set_t *set)
+{
+   char *path;
+   config_file_t *conf = NULL;
+   bool any            = config_video_layouts_used(set);
+   bool ret            = false;
+   if (!set->dirty)
+      return true;
+   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return false;
+   if (config_video_game_layouts_path(path, PATH_MAX_LENGTH,
+            library_name, game, any)
+         && !config_file_is_missed(path))
+   {
+      if (!any)
+         ret = retro_vfs_file_remove_if_exists_impl(path);
+      else if ((conf = config_file_new_alloc()))
+      {
+         conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
+         config_save_video_layouts(conf, set);
+         ret = config_file_write(conf, path, true);
+         config_file_free(conf);
+      }
+   }
+   if (ret)
+      set->dirty = false;
+   free(path);
+   return ret;
+}
+
+/* What the config on disk says of the settings that the frontend keeps
+ * itself (config_row_in()): a load for comparison does not read those. */
+typedef struct
+{
+   const char *ident[8];
+   bool        bools[8];
+   unsigned    count;
+   unsigned    language;
+} config_frontend_base_t;
+
+static config_frontend_base_t *config_frontend_base_new(config_file_t *conf,
+      settings_t *settings)
+{
+   int i;
+   int tmp                      = 0;
+   int size                     = SETTINGS_BOOL_COUNT_MAX;
+   config_frontend_base_t *base = (config_frontend_base_t*)calloc(1, sizeof(*base));
+   union config_setting_rows *rows =
+         (union config_setting_rows*)malloc(sizeof(*rows));
+   if (!base || !rows)
+   {
+      free(base);
+      free(rows);
+      return NULL;
+   }
+   memset(rows->bools, 0, sizeof(rows->bools));
+   populate_settings_bool_into(settings, &size, rows->bools);
+   for (i = 0; i < size && base->count < ARRAY_SIZE(base->ident); i++)
+   {
+      const struct config_bool_setting *row = &rows->bools[i];
+      if (!row->ptr || config_row_in(settings, row->ptr))
+         continue;
+      base->ident[base->count] = row->ident;
+      base->bools[base->count] = (row->flags & CFG_BOOL_FLG_DEF_ENABLE) && row->def;
+      if (conf)
+         config_get_bool(conf, row->ident, &base->bools[base->count]);
+      base->count++;
+   }
+   free(rows);
+   base->language = frontend_driver_get_user_language();
+   if (conf && config_get_int(conf, "user_language", &tmp))
+      base->language = (unsigned)tmp;
+   return base;
+}
+
+static const bool *config_frontend_base_bool(const config_frontend_base_t *base,
+      const char *ident)
+{
+   unsigned i;
+   for (i = 0; base && i < base->count; i++)
+      if (string_is_equal(base->ident[i], ident))
+         return &base->bools[i];
+   return NULL;
 }
 
 /**
@@ -12421,6 +13304,8 @@ int8_t config_save_overrides(enum override_type type,
    bool savefile_cmdline                       = false;
    bool savestate_cmdline                      = false;
    settings_t *overrides                       = config_st;
+   config_frontend_base_t *front               = NULL;
+   bool unread                                 = false;
    int bool_settings_size                      = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size                     = SETTINGS_FLOAT_COUNT_MAX;
    int int_settings_size                       = SETTINGS_INT_COUNT_MAX;
@@ -12478,6 +13363,10 @@ int8_t config_save_overrides(enum override_type type,
 
    conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
+   /* What the config on disk does not have is the default: one that has
+    * only what was changed leaves most of it out */
+   config_set_defaults(settings);
+
    /* Get base config directory */
    fill_pathname_application_special(config_directory,
          sizeof(config_directory),
@@ -12496,7 +13385,14 @@ int8_t config_save_overrides(enum override_type type,
 
    /* Load the original config file in memory */
    path_config = path_get(RARCH_PATH_CONFIG);
-   base_conf   = config_open_file(path_config);
+   base_conf   = config_open_file(path_config, &unread);
+   if (unread)
+   {
+      /* Nothing to tell the changes from */
+      config_file_free(conf);
+      ret = -1;
+      goto restore_binds;
+   }
 
    /* savefile_directory and savestate_directory are backed by a single
     * global runtime buffer (dir_get_ptr) rather than a per-settings
@@ -12529,6 +13425,11 @@ int8_t config_save_overrides(enum override_type type,
    config_path_strip_trailing_slash(base_savestate);
 
    /* Read before the load merges anything into it, and frees it */
+   front = config_frontend_base_new(base_conf, overrides);
+   input_entries_write_changed(conf, base_conf);
+   /* A bind that the config does not have is the default there, not what
+    * it is now */
+   input_config_reset_binds();
    if (base_conf)
    {
       if (!config_load_conf(base_conf, path_config, settings, true))
@@ -12570,7 +13471,7 @@ int8_t config_save_overrides(enum override_type type,
          const struct config_bool_setting *row = &rows->bools[i];
          const bool *base = (const bool*)config_row_twin(
                overrides, settings, row->ptr);
-         if (!base)
+         if (!base && !(base = config_frontend_base_bool(front, row->ident)))
             continue;
          if (string_starts_with(row->ident, "input_turbo"))
             continue;
@@ -12616,7 +13517,14 @@ int8_t config_save_overrides(enum override_type type,
          const unsigned *base = (const unsigned*)config_row_twin(
                overrides, settings, row->ptr);
          if (!base)
+         {
+            /* The language is the only one */
+            unsigned chosen = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
+            if (     front && row->ptr == msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+                  && front->language != chosen)
+               config_set_uint(conf, row->ident, chosen);
             continue;
+         }
          if (string_starts_with(row->ident, "input_turbo"))
             continue;
 
@@ -12720,7 +13628,8 @@ int8_t config_save_overrides(enum override_type type,
          if (     !savefile_cmdline
                && string_is_equal(row->ident, "savefile_directory"))
          {
-            strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
+            strlcpy(cur_buf, cur ? config_dir_away_value(row->ident, cur) : "",
+                  sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
             cur  = cur_buf;
             base = base_savefile;
@@ -12728,7 +13637,8 @@ int8_t config_save_overrides(enum override_type type,
          else if (!savestate_cmdline
                && string_is_equal(row->ident, "savestate_directory"))
          {
-            strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
+            strlcpy(cur_buf, cur ? config_dir_away_value(row->ident, cur) : "",
+                  sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
             cur  = cur_buf;
             base = base_savestate;
@@ -12747,6 +13657,19 @@ int8_t config_save_overrides(enum override_type type,
       }
 
       free(rows);
+
+#ifdef HAVE_NETWORKGAMEPAD
+      for (i = 0; i < MAX_USERS; i++)
+      {
+         char cfg[64];
+         if (settings->bools.network_remote_enable_user[i]
+               == overrides->bools.network_remote_enable_user[i])
+            continue;
+         snprintf(cfg, sizeof(cfg), "network_remote_enable_user_p%u", i + 1);
+         config_set_string(conf, cfg,
+               overrides->bools.network_remote_enable_user[i] ? "true" : "false");
+      }
+#endif
 
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       {
@@ -12885,15 +13808,6 @@ int8_t config_save_overrides(enum override_type type,
 
          snprintf(formatted_number, sizeof(formatted_number), "%u", i + 1);
 
-         if (settings->uints.input_device[i]
-               != overrides->uints.input_device[i])
-         {
-            size_t _len = strlcpy_lit(cfg, "input_device_p", sizeof(cfg));
-            strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
-            config_set_int(conf, cfg, overrides->uints.input_device[i]);
-            RARCH_DBG("[Override] %s = \"%u\"\n", cfg, overrides->uints.input_device[i]);
-         }
-
          _len  = strlcpy_lit(cfg, "input_player",          sizeof(cfg));
          _len += strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
 
@@ -12911,6 +13825,20 @@ int8_t config_save_overrides(enum override_type type,
             strlcpy_lit(cfg + _len, "_keyboard_index", sizeof(cfg) - _len);
             config_set_int(conf, cfg, overrides->uints.input_keyboard_index[i]);
             RARCH_DBG("[Override] %s = \"%u\"\n", cfg, overrides->uints.input_keyboard_index[i]);
+         }
+
+#define PLAYER_OVERRIDE(field, tag, label, def, fmt, low, high, step) \
+         if (settings->floats.input_player_##field[i] != overrides->floats.input_player_##field[i]) \
+         { \
+            strlcpy_lit(cfg + _len, "_" #field, sizeof(cfg) - _len); \
+            config_set_float(conf, cfg, overrides->floats.input_player_##field[i]); \
+         }
+         PLAYER_ANALOG_FLOATS(PLAYER_OVERRIDE)
+#undef PLAYER_OVERRIDE
+         if (settings->bools.input_player_trigger_full_range[i] != overrides->bools.input_player_trigger_full_range[i])
+         {
+            strlcpy_lit(cfg + _len, "_trigger_full_range", sizeof(cfg) - _len);
+            config_set_string(conf, cfg, overrides->bools.input_player_trigger_full_range[i] ? "true" : "false");
          }
 
          if (settings->uints.input_aim_stick[i]
@@ -12978,6 +13906,18 @@ int8_t config_save_overrides(enum override_type type,
          }
       }
 
+      for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+      {
+         char name[128];
+         size_t used;
+         bool direct = BIT_GET(overrides->uints.input_hotkey_direct, i) != 0;
+         if (     direct == (BIT_GET(settings->uints.input_hotkey_direct, i) != 0)
+               || !(used = input_config_bind_key(name, sizeof(name), 0, i)))
+            continue;
+         memcpy(name + used, "_direct", sizeof("_direct"));
+         config_set_string(conf, name, direct ? "true" : "false");
+      }
+
       /* the controllers' own players and hotkeys, where they differ */
       input_plays_as_write_changed(conf, input_override_plays_as);
 
@@ -13028,7 +13968,9 @@ int8_t config_save_overrides(enum override_type type,
       if (!(conf->flags & CONF_FILE_FLG_MODIFIED) && !remove)
          ret = -1;
 
-      if (*override_path)
+      if (*override_path && !remove && config_file_is_missed(override_path))
+         ret = -2;
+      else if (*override_path)
       {
          if (!(conf->flags & CONF_FILE_FLG_MODIFIED) && !remove)
             if (path_is_valid(override_path))
@@ -13074,6 +14016,7 @@ restore_binds:
    input_plays_as_copy_restore(input_override_plays_as);
 
    free(settings);
+   free(front);
    input_config_binds_copy_free(input_override_binds);
    input_plays_as_copy_free(input_override_plays_as);
 
@@ -13331,7 +14274,7 @@ bool input_remapping_save_file(const char *path)
    settings_t        *settings = config_st;
    unsigned          max_users = settings->uints.input_max_users;
 
-   if (!path || !*path)
+   if (!path || !*path || config_file_is_missed(path))
       return false;
 
    /* Create output directory, if required */
@@ -13340,10 +14283,10 @@ bool input_remapping_save_file(const char *path)
 
    if (   *remap_file_dir
        && !path_is_directory(remap_file_dir)
-       && !path_mkdir(remap_file_dir))
+       && (   path_dir_is_away(settings->paths.directory_input_remapping)
+           || !path_mkdir(remap_file_dir)))
       return false;
 
-   /* Attempt to load file */
    if (!(conf = config_file_new_alloc()))
       return false;
 
@@ -13361,8 +14304,10 @@ bool input_remapping_save_file(const char *path)
       formatted_number[0] = '\0';
 
       /* We must include all mapped ports + all those
-       * with an index less than max_users */
-      if (i < max_users)
+       * with an index less than max_users, and those that
+       * have something to lose: the file is written anew,
+       * and there may be more users again */
+      if (i < max_users || input_remapping_user_changed(i))
          skip_port = false;
       else
       {
@@ -13396,82 +14341,31 @@ bool input_remapping_save_file(const char *path)
       _len       = strlcpy(s3, prefix, sizeof(s3));
       strlcpy_lit(s3 + _len, "_stk", sizeof(s3) - _len);
 
-      for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
+      for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
       {
          char _ident[128];
          const char *key_string = key_strings[j];
          unsigned remap_id      = settings->uints.input_remap_ids[i][j];
          unsigned keymap_id     = settings->uints.input_keymapper_ids[i][j];
 
-         fill_pathname_join_delim(_ident, s1,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save modified button values */
-         if (remap_id == j)
-            config_unset(conf, _ident);
-         else
+         /* Only save modified values. One that is not mapped to anything
+          * is, whether the core describes it or not: what it describes
+          * goes by the port and the device. */
+         if (remap_id != j)
          {
-            if (remap_id == RARCH_UNMAPPED)
-            {
-               if (!runloop_st->system.input_desc_btn[i][j] ||
-!*runloop_st->system.input_desc_btn[i][j])
-                  config_unset(conf, _ident);
-               else
-                  config_set_int(conf, _ident, -1);
-            }
-            else
-               config_set_int(conf, _ident,
-                     settings->uints.input_remap_ids[i][j]);
+            fill_pathname_join_delim(_ident,
+                  j < RARCH_FIRST_CUSTOM_BIND ? s1 : s3,
+                  key_string, '_', sizeof(_ident));
+            config_set_int(conf, _ident,
+                  remap_id == RARCH_UNMAPPED ? -1 : (int)remap_id);
          }
 
-         fill_pathname_join_delim(_ident, s2,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save non-empty keymapper values */
-         if (keymap_id == RETROK_UNKNOWN)
-            config_unset(conf, _ident);
-         else
-            config_set_int(conf, _ident,
-                  settings->uints.input_keymapper_ids[i][j]);
-      }
-
-      for (j = RARCH_FIRST_CUSTOM_BIND; j < RARCH_ANALOG_BIND_LIST_END; j++)
-      {
-         char _ident[128];
-         const char *key_string = key_strings[j];
-         unsigned remap_id      = settings->uints.input_remap_ids[i][j];
-         unsigned keymap_id     = settings->uints.input_keymapper_ids[i][j];
-
-         fill_pathname_join_delim(_ident, s3,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save modified button values */
-         if (remap_id == j)
-            config_unset(conf, _ident);
-         else
+         if (keymap_id != RETROK_UNKNOWN)
          {
-            if (remap_id == RARCH_UNMAPPED)
-            {
-               if (!runloop_st->system.input_desc_btn[i][j]
-                || !*runloop_st->system.input_desc_btn[i][j])
-                  config_unset(conf, _ident);
-               else
-                  config_set_int(conf, _ident, -1);
-            }
-            else
-               config_set_int(conf, _ident,
-                     settings->uints.input_remap_ids[i][j]);
+            fill_pathname_join_delim(_ident, s2,
+                  key_string, '_', sizeof(_ident));
+            config_set_int(conf, _ident, keymap_id);
          }
-
-         fill_pathname_join_delim(_ident, s2,
-               key_string, '_', sizeof(_ident));
-
-         /* Only save non-empty keymapper values */
-         if (keymap_id == RETROK_UNKNOWN)
-            config_unset(conf, _ident);
-         else
-            config_set_int(conf, _ident,
-                  settings->uints.input_keymapper_ids[i][j]);
       }
 
       _len = strlcpy_lit(s1, "input_libretro_device_p", sizeof(s1));
@@ -13503,6 +14397,11 @@ bool input_remapping_save_file(const char *path)
 
    ret = config_file_write(conf, path, true);
    config_file_free(conf);
+
+   /* The remap in use, and written to as the content closes, is still
+    * the one it was */
+   if (!ret)
+      return false;
 
    /* Cache remap file path
     * > Must guard against the case where
@@ -14011,8 +14910,22 @@ void retroarch_config_deinit(void)
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
    config_baseline_deinit();
 #endif
+#ifdef HAVE_CONFIGFILE
+   free(config_unread);
+   config_unread = NULL;
+#endif
+   {
+      int kind;
+      for (kind = 0; kind < CONFIG_MISSED_KINDS; kind++)
+         config_missed_clear((enum config_missed_kind)kind);
+      for (kind = 0; kind < CONFIG_DIRS_AWAY; kind++)
+         config_dir_away_set((enum config_dir_away_type)kind, NULL, NULL);
+   }
    if (config_st)
+   {
+      free(config_st->media_extra);
       free(config_st);
+   }
 #ifdef HAVE_ASSET_MOUNTS
    file_archive_mount(0, NULL, NULL);
    file_archive_mount(1, NULL, NULL);

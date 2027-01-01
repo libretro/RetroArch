@@ -8,6 +8,17 @@
  * by a preset. This flag creates no additional image or draw. */
 #define GL_MEDIA_LINEAR_HDR (1u << 31)
 
+/* What the driver has set, for a draw to put back without asking GL, whose
+ * own thread would have to catch up to answer. The clear colour is left at
+ * zero then, sRGB writes off, and no texture bound to unit 0. */
+typedef struct gl_media_keep
+{
+   const GLint *filter;       /* the image's sampling, where it is known */
+   GLint target;              /* the framebuffer; -1 where only GL knows */
+   unsigned vp_pos, vp_dims;
+   bool blend, scissor;
+} gl_media_keep_t;
+
 typedef struct gl_media_source
 {
    struct gl_media_source *next;
@@ -36,6 +47,9 @@ typedef struct gl_media_shader
    gl_media_source_t *sources;
    GLint *restore_binding;
    uintptr_t history_source;
+   /* What GL said of the image drawn last: it is asked once per image */
+   GLuint image;
+   GLint image_filter[4], image_format, max_size;
    unsigned history_copies, history_count, history_latest;
    unsigned history_order[GFX_MAX_TEXTURES];
    unsigned history_refs[GFX_MAX_TEXTURES];
@@ -98,6 +112,7 @@ static bool gl_media_shader_retire(gl_media_shader_t *s, GLuint texture)
    gl_media_source_t *source;
    unsigned i;
    if (!s) return false;
+   if (s->image == texture) s->image = 0;
    source = s->sources;
    while (source && source->texture != texture) source = source->next;
    if (!source) return false;
@@ -285,7 +300,7 @@ static unsigned gl_media_scale(unsigned input, unsigned viewport,
 static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
       const shader_backend_t *shader, void *shader_data, uintptr_t texture,
       unsigned source_dims, unsigned pos, unsigned dims, uint64_t frame,
-      const float *colour_rows, bool managed)
+      const float *colour_rows, bool managed, const gl_media_keep_t *keep)
 {
    static const float vertices[8] = {0, 0, 1, 0, 0, 1, 1, 1};
    static const float white[16] = {1, 1, 1, 1, 1, 1, 1, 1,
@@ -297,11 +312,11 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
    static const math_matrix_4x4 mvp = {{
       2,0,0,0, 0,2,0,0, 0,0,-1,0, -1,-1,0,1
    }};
-   GLint target, viewport[4], old_filter[4], old_texture, max_size;
-   GLfloat clear[4];
+   GLint target = keep ? keep->target : -1, viewport[4], old_filter[4], old_texture = 0;
+   GLfloat clear[4] = {0, 0, 0, 0};
    GLboolean blend, scissor;
 #if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
-   GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+   GLboolean srgb = keep ? GL_FALSE : glIsEnabled(GL_FRAMEBUFFER_SRGB);
 #endif
    unsigned passes, history, feedback_pass = 0, i;
    unsigned hdr_flags = colour_rows ? GL_MEDIA_LINEAR_HDR : 0;
@@ -324,22 +339,45 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
    }
    if (colour_rows && (!shader->set_media_colour
             || !shader->set_media_colour(shader_data, colour_rows))) return false;
-   glGetIntegerv(MEDIA_FB_BINDING, &target);
-   glGetIntegerv(GL_VIEWPORT, viewport);
-   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
-   glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-   blend = glIsEnabled(GL_BLEND);
-   scissor = glIsEnabled(GL_SCISSOR_TEST);
+   if (target < 0) glGetIntegerv(MEDIA_FB_BINDING, &target);
+   if (!s->max_size) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &s->max_size);
+   if (keep)
+   {
+      viewport[0] = VIDEO_POS_X(keep->vp_pos);
+      viewport[1] = VIDEO_POS_Y(keep->vp_pos);
+      viewport[2] = VIDEO_SCALE_W(keep->vp_dims);
+      viewport[3] = VIDEO_SCALE_H(keep->vp_dims);
+      blend       = keep->blend;
+      scissor     = keep->scissor;
+   }
+   else
+   {
+      glGetIntegerv(GL_VIEWPORT, viewport);
+      glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+      blend   = glIsEnabled(GL_BLEND);
+      scissor = glIsEnabled(GL_SCISSOR_TEST);
+   }
    glDisable(GL_BLEND);
    glDisable(GL_SCISSOR_TEST);
    glActiveTexture(GL_TEXTURE0);
-   glGetIntegerv(GL_TEXTURE_BINDING_2D, &old_texture);
+   if (!keep) glGetIntegerv(GL_TEXTURE_BINDING_2D, &old_texture);
    s->restore_binding = &old_texture;
    glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
-   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &old_filter[0]);
-   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &old_filter[1]);
-   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &old_filter[2]);
-   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &old_filter[3]);
+   if (!keep || s->image != (GLuint)texture)
+   {
+      s->image        = (GLuint)texture;
+      s->image_format = 0;
+      if (!keep || !keep->filter)
+      {
+         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &s->image_filter[0]);
+         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &s->image_filter[1]);
+         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &s->image_filter[2]);
+         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &s->image_filter[3]);
+      }
+   }
+   if (keep && keep->filter)
+      memcpy(s->image_filter, keep->filter, sizeof(s->image_filter));
+   memcpy(old_filter, s->image_filter, sizeof(old_filter));
    gl_media_info(&original, (GLuint)texture, source_dims, true);
    input = original;
    memset(&params, 0, sizeof(params));
@@ -378,7 +416,9 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
       if (borrow)
       {
          GLint format;
-         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+         if (!s->image_format)
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &s->image_format);
+         format = s->image_format;
          /* Match the old snapshot precision and transfer behavior. Other
           * storage formats keep the established materialized fallback. */
          borrow = format == GL_RGB || format == GL_RGB8
@@ -404,10 +444,6 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
       {
          gl_media_source_t *source = previous->source;
          glBindTexture(GL_TEXTURE_2D, source->texture);
-         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &source->filter[0]);
-         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &source->filter[1]);
-         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &source->filter[2]);
-         glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &source->filter[3]);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -433,8 +469,8 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
       else if (i + 1 < passes)
          out_dims = VIDEO_SCALE_PACK((unsigned)input.input_size[0],
                (unsigned)input.input_size[1]);
-      if (VIDEO_SCALE_W(out_dims) > (unsigned)max_size ||
-            VIDEO_SCALE_H(out_dims) > (unsigned)max_size) goto done;
+      if (VIDEO_SCALE_W(out_dims) > (unsigned)s->max_size ||
+            VIDEO_SCALE_H(out_dims) > (unsigned)s->max_size) goto done;
       if (i + 1 == passes && out_dims == dims
             && !(has_feedback && feedback_pass == i)
             && !(scale.flags & (FBO_SCALE_FLAG_FP_FBO | FBO_SCALE_FLAG_SRGB_FBO)))
@@ -553,6 +589,8 @@ static bool gl_media_shader_draw(gl_media_shader_t **state, void *driver,
             ? gl_media_source_acquire(s, (GLuint)texture) : NULL;
          gl_media_source_release(t->source);
          t->source = source;
+         if (source && !source->configured)
+            memcpy(source->filter, old_filter, sizeof(source->filter));
          if (!source)
          {
             if (!gl_media_target_fit(t, source_dims, hdr_flags)) goto done;

@@ -83,27 +83,35 @@ static INLINE void mmdevice_active_set(mmdevice_active_t *a,
    free(old);
 }
 
-/* Whether a notification about @id concerns an endpoint we hold open.
- * With no id, or nothing recorded yet, it cannot tell, so it says yes. */
+/* Whether @id is known to be the open endpoint of @flow. */
+static INLINE bool mmdevice_active_is(mmdevice_active_t *a,
+      unsigned flow, const wchar_t *id)
+{
+   bool match;
+   if (flow >= MMDEVICE_FLOW_COUNT || !id)
+      return false;
+   mmdevice_active_lock(a);
+   match = a->id[flow] && !wcscmp(a->id[flow], id);
+   mmdevice_active_unlock(a);
+   return match;
+}
+
+/* Whether a notification about @id may concern the playback endpoint.
+ * With no id, or a driver that could not say which endpoint it opened,
+ * any may but the open microphone. */
 static INLINE bool mmdevice_active_match(mmdevice_active_t *a,
       const wchar_t *id)
 {
-   bool match = false;
-   unsigned i;
+   bool match;
 
    if (!id)
       return true;
 
    mmdevice_active_lock(a);
-   if (!a->id[0] && !a->id[1])
-      match = true;
+   if (a->id[0])
+      match = !wcscmp(a->id[0], id);
    else
-      for (i = 0; i < MMDEVICE_FLOW_COUNT; i++)
-         if (a->id[i] && !wcscmp(a->id[i], id))
-         {
-            match = true;
-            break;
-         }
+      match = !(a->id[1] && !wcscmp(a->id[1], id));
    mmdevice_active_unlock(a);
    return match;
 }

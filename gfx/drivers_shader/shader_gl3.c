@@ -105,7 +105,7 @@ RETRO_BEGIN_DECLS
    void gl3_framebuffer_copy_partial(
          GLuint fb_id,
          GLuint quad_program,
-         GLuint vbo,
+         GLuint vbo, float *vbo_rect,
          unsigned size_width, unsigned size_height,
          GLuint image,
          float ox, float oy, float rx, float ry);
@@ -995,6 +995,7 @@ struct gl3_common_resources
    GLuint quad_vbo;
    /* The quad of a copy out of part of a texture, written each copy */
    GLuint partial_vbo;
+   float  partial_rect[4];       /* what it holds; none is all zeros */
    unsigned source_hdr;
    unsigned passthrough;
    unsigned hdr_mode;
@@ -1422,6 +1423,7 @@ struct gl3_pass
    /* Reads the frame in a way only a texture of its own serves. */
    bool frame_copy;
    bool colour_tried;
+   bool colour_missing; /* ... and these can't convert the viewer's */
 };
 
 static const struct gl3_framebuffer * gl3_pass_get_framebuffer(struct gl3_pass *pass);
@@ -1761,7 +1763,7 @@ static bool gl3_pass_build(struct gl3_pass *pass)
    if (pass->common->frame_rect)
       gl3_pass_read_frame_in_place(pass);
    if (pass->common->viewer_colour && !gl3_pass_colour_in_place(pass))
-      return false;
+      pass->colour_tried = pass->colour_missing = true;
 
    gl3_framebuffer_delete(pass->framebuffer);
    pass->framebuffer          = NULL;
@@ -2321,9 +2323,10 @@ static bool gl3_pass_link(struct gl3_pass *pass)
    return true;
 }
 
+static void gl3_pass_reflect(struct gl3_pass *pass);
+
 static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
 {
-   size_t mi;
    if (!gl3_pass_link(pass))
       return false;
 
@@ -2362,6 +2365,14 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
             (pass->reflection.push_constant_size + 15) & ~((size_t)15), true);
    }
 
+   gl3_pass_reflect(pass);
+   return true;
+}
+
+/* Where the pass's program has each of its uniforms */
+static void gl3_pass_reflect(struct gl3_pass *pass)
+{
+   size_t mi;
    gl3_pass_reflect_parameter(pass, "MVP", &pass->reflection.semantics[SLANG_SEMANTIC_MVP]);
    gl3_pass_reflect_parameter(pass, "OutputSize", &pass->reflection.semantics[SLANG_SEMANTIC_OUTPUT]);
    gl3_pass_reflect_parameter(pass, "FinalViewportSize", &pass->reflection.semantics[SLANG_SEMANTIC_FINAL_VIEWPORT]);
@@ -2439,8 +2450,33 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
                   &pass->reflection.semantic_float_parameters[m->semantic_index]);
       }
    }
+}
 
-   return true;
+/* The pass's program was linked away: the thread that draws takes the
+ * one that a chain there has of the same blobs, which the driver knows
+ * from its draws, and else lists it */
+static void gl3_pass_take_program(struct gl3_pass *pass)
+{
+   struct gl3_program *have;
+   struct gl3_program *p = pass->program;
+   if (!p || p->listed)
+      return;
+   if (!(have = gl3_program_find(p->vertex, p->fragment)))
+   {
+      gl3_program_list(p);
+      return;
+   }
+   if (have->spirv_binary != p->spirv_binary)
+   {
+      /* the pass's buffers are for the other kind */
+      gl3_program_unref(have);
+      return;
+   }
+   pass->program   = have;
+   pass->pipeline  = have->id;
+   pass->locations = have->locations;
+   gl3_program_unref(p);
+   gl3_pass_reflect(pass);
 }
 
 static void gl3_pass_set_pass_info(struct gl3_pass *pass, const gl3_filter_chain_pass_info info)
@@ -2924,6 +2960,7 @@ static void gl3_pass_set_blob(struct gl3_pass *pass, GLenum stage,
       struct slang_blob *blob)
 {
    pass->colour_tried = false;
+   pass->colour_missing = false;
    switch (stage)
    {
       case GL_VERTEX_SHADER:
@@ -3963,7 +4000,7 @@ static void gl3_chain_end_frame(struct gl3_filter_chain *chain)
             gl3_framebuffer_copy_partial(
                   tmp->framebuffer,
                   chain->common.quad_program,
-                  chain->common.partial_vbo,
+                  chain->common.partial_vbo, chain->common.partial_rect,
                   VIDEO_SCALE_W(tmp->size_dims), VIDEO_SCALE_H(tmp->size_dims),
                   in->image,
                   (float)VIDEO_SCALE_W(in->origin) / pw,
@@ -4687,18 +4724,16 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
                   " using swapchain format instead.\n");
       }
       else
+      {
+         output.meta.rt_format = glslang_preset_format(
+               shader, pass_idx, output.meta.rt_format);
          p_info.rt_format =
             convert_glslang_format(output.meta.rt_format);
+      }
    }
    else
    {
-      if (pass->fbo.flags & FBO_SCALE_FLAG_SRGB_FBO)
-         output.meta.rt_format = SLANG_FORMAT_R8G8B8A8_SRGB;
-      else if (pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
-         output.meta.rt_format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-      else if (pass->fbo.flags & FBO_SCALE_FLAG_RGB10_FBO)
-         output.meta.rt_format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
-      output.meta.rt_format = glslang_hdr_output_format(
+      output.meta.rt_format = glslang_preset_format(
             shader, pass_idx, output.meta.rt_format);
 
       p_info.rt_format =
@@ -4768,11 +4803,7 @@ static bool gl3_chain_finalize(struct gl3_filter_chain *chain)
 
    /* What a build away left for this thread */
    for (i = 0; i < chain->num_passes; i++)
-   {
-      struct gl3_program *p = chain->passes[i]->program;
-      if (p && !p->listed)
-         gl3_program_list(p);
-   }
+      gl3_pass_take_program(chain->passes[i]);
 
    /* init_alias may have been called early for deferred loading;
     * skip it if already done. */
@@ -4861,7 +4892,7 @@ static void gl3_chain_set_input_texture(struct gl3_filter_chain *chain, const gl
          gl3_framebuffer_copy_partial(
                chain->copy_framebuffer->framebuffer,
                chain->common.quad_program,
-               chain->common.partial_vbo,
+               chain->common.partial_vbo, chain->common.partial_rect,
                VIDEO_SCALE_W(chain->copy_framebuffer->size_dims),
                VIDEO_SCALE_H(chain->copy_framebuffer->size_dims),
                chain->input_texture.image,
@@ -5204,7 +5235,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_shrink(void)
 
 gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       const char *path, glslang_filter_chain_filter filter, bool frame_rect,
-      bool replay, bool viewer_colour, gl3_filter_chain_t *beside)
+      bool replay, bool viewer_colour, gl3_filter_chain_t *beside,
+      void **files)
 {
    size_t j;
    unsigned i;
@@ -5214,23 +5246,26 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
    struct video_shader_parameter *itr;
    struct gl3_filter_chain *chain;
    void *include_cache;
+   void *own                   = NULL;
    struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
    if (!shader)
       return NULL;
 
+   if (!files)
+      files = &own;
    if (!video_shader_load_preset_beside(path, shader,
-            beside ? beside->common.shader_preset : NULL))
+            beside ? beside->common.shader_preset : NULL, files))
    {
+      video_shader_files_free(own);
       free(shader);
       return NULL;
    }
 
-   /* One include cache for every pass of this preset.  The passes share
-    * helper .inc files, so without this each pass re-reads them: a
-    * 24-pass preset over 8 shared helpers issues 216 reads for 32
-    * distinct files.  Each exit below frees it explicitly, next to the
-    * chain and preset it already releases. */
-   include_cache    = glslang_include_cache_new();
+   /* Every pass is compiled from what the parse read, each file once.
+    * Each exit below frees this reference, next to the chain and preset
+    * it already releases. */
+   include_cache    = glslang_include_cache_ref(*files);
+   glslang_include_cache_free(own);
 
    glslang_last_pass_init(shader, include_cache, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;
@@ -5455,6 +5490,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
          }
          else
          {
+            output.meta.rt_format = glslang_preset_format(
+                  shader, i, output.meta.rt_format);
             pass_info.rt_format = convert_glslang_format(output.meta.rt_format);
             RARCH_LOG("[GLCore] Using render target format %s for pass output #%u.\n",
                   glslang_format_to_string(output.meta.rt_format), i);
@@ -5462,15 +5499,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       }
       else
       {
-         /* Preset overrides shader.
-          * Kinda ugly ... */
-         if (pass->fbo.flags & FBO_SCALE_FLAG_SRGB_FBO)
-            output.meta.rt_format = SLANG_FORMAT_R8G8B8A8_SRGB;
-         else if (pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
-            output.meta.rt_format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-         else if (pass->fbo.flags & FBO_SCALE_FLAG_RGB10_FBO)
-            output.meta.rt_format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
-         output.meta.rt_format = glslang_hdr_output_format(
+         output.meta.rt_format = glslang_preset_format(
                shader, i, output.meta.rt_format);
 
          pass_info.rt_format = convert_glslang_format(output.meta.rt_format);
@@ -5696,27 +5725,22 @@ static gl3_filter_chain_t *gl3_chain_create_deferred(
 }
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred(
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
 {
-   struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
    if (!shader)
       return NULL;
-
-   if (!video_shader_load_preset_into_shader(path, shader))
-   {
-      free(shader);
-      return NULL;
-   }
-
-   return gl3_chain_create_deferred(shader, false, NULL, filter, frame_rect,
+   return gl3_chain_create_deferred(shader, false, last_pass, filter,
+         frame_rect,
          out_num_passes, viewer_colour);
 }
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
       const gl3_filter_chain_t *from,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
@@ -5725,18 +5749,20 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
    if (!shader)
       return NULL;
    video_shader_copy(shader, from->common.shader_preset);
-   return gl3_chain_create_deferred(shader, false, &from->last_pass, filter,
+   return gl3_chain_create_deferred(shader, false,
+         last_pass ? last_pass : &from->last_pass, filter,
          frame_rect, out_num_passes, viewer_colour);
 }
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
 {
    return gl3_chain_create_deferred((struct video_shader*)lent, true,
-         NULL, filter, frame_rect, out_num_passes, viewer_colour);
+         last_pass, filter, frame_rect, out_num_passes, viewer_colour);
 }
 
 bool gl3_filter_chain_compile_pass(
@@ -5945,6 +5971,22 @@ bool gl3_filter_chain_compile_pass_away(
    return ok;
 }
 
+void gl3_filter_chain_share_luts(gl3_filter_chain_t *chain,
+      gl3_filter_chain_t *from)
+{
+   unsigned i;
+   const struct video_shader *shader = chain->common.shader_preset;
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct gl3_static_texture image;
+      if (     chain->common.luts[i].image
+            || !gl3_common_share_lut(&from->common, &shader->lut[i], &image))
+         continue;
+      gl3_static_texture_free(&chain->common.luts[i]);
+      chain->common.luts[i] = image;
+   }
+}
+
 void gl3_filter_chain_text_target(struct slang_text_target *text)
 {
    gl3_text_target(text);
@@ -6007,6 +6049,17 @@ void gl3_filter_chain_set_passthrough(
       gl3_filter_chain_t *chain, unsigned passthrough)
 {
    chain->common.passthrough = passthrough ? 1 : 0;
+}
+
+bool gl3_filter_chain_converts_viewer(const gl3_filter_chain_t *chain)
+{
+   unsigned i;
+   if (!chain->common.viewer_colour)
+      return false;
+   for (i = 0; i < chain->num_passes; i++)
+      if (chain->passes[i]->colour_missing)
+         return false;
+   return true;
 }
 
 void gl3_filter_chain_set_viewer_colour(

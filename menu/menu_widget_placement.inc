@@ -50,10 +50,28 @@ static bool widget_palette_open(void)
 /* Menu-thread history. Only availability crosses to the toolbar.
  * Keep focus and preview samples independent of persistent edits. */
 #define WIDGET_HISTORY_SIZE 32
+#ifdef HAVE_HOME_PLACEMENT
+#define WIDGET_HOME_TARGET 0xf1
+#define WIDGET_GRID_TARGET 0xf2
+#define WIDGET_IMAGE_TARGET 0xf3
+static unsigned image_values[10];
+static int grid_values, grid_slider, grid_track;
+static retro_atomic_int_t grid_preview;
+static int home_scale;
+static unsigned home_shapes;
+static char home_order[MENU_HOME_SHORTCUTS + 1];
+#endif
 struct widget_revision
 {
    int style;
    unsigned panel, system;
+#ifdef HAVE_HOME_PLACEMENT
+   unsigned image[10];
+   int layout, slider, track;
+   int scale;
+   char order[MENU_HOME_SHORTCUTS + 1];
+   unsigned shapes;
+#endif
 };
 static struct widget_revision widget_history[WIDGET_HISTORY_SIZE];
 static unsigned widget_cursor, widget_first, widget_last;
@@ -64,10 +82,32 @@ static void widget_history_record(int draft)
 {
    struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
    struct widget_revision current;
+#ifdef HAVE_HOME_PLACEMENT
+   memcpy(current.image, image_values, sizeof(image_values));
+   if (draft == WIDGET_IMAGE_TARGET && !memcmp(prev->image, image_values, sizeof(image_values)))
+      return;
+   current.layout = grid_values;
+   current.slider = grid_slider;
+   current.track = grid_track;
+   if (draft == WIDGET_GRID_TARGET && prev->layout == grid_values && prev->slider == grid_slider
+         && prev->track == grid_track)
+      return;
+   current.scale = home_scale;
+   current.shapes = home_shapes;
+   memcpy(current.order, home_order, sizeof(home_order));
+   if (draft == WIDGET_HOME_TARGET && prev->scale == current.scale
+         && prev->shapes == current.shapes
+         && !memcmp(prev->order, current.order, sizeof(home_order)))
+      return;
+#endif
    current.style = draft & 0xffffff;
    current.panel = widget_panel_rgb;
    current.system = widget_system_rgb;
-   if (prev->style == current.style && prev->panel == current.panel
+   if (
+#ifdef HAVE_HOME_PLACEMENT
+         draft != WIDGET_HOME_TARGET && draft != WIDGET_GRID_TARGET && draft != WIDGET_IMAGE_TARGET &&
+#endif
+         prev->style == current.style && prev->panel == current.panel
          && prev->system == current.system)
       return;
    widget_last = ++widget_cursor;
@@ -80,6 +120,15 @@ static void widget_history_record(int draft)
 static void widget_history_begin(int draft)
 {
    widget_first = widget_cursor = widget_last = 0;
+#ifdef HAVE_HOME_PLACEMENT
+   memcpy(widget_history[0].image, image_values, sizeof(image_values));
+   widget_history[0].layout = grid_values;
+   widget_history[0].slider = grid_slider;
+   widget_history[0].track = grid_track;
+   widget_history[0].scale = home_scale;
+   widget_history[0].shapes = home_shapes;
+   memcpy(widget_history[0].order, home_order, sizeof(home_order));
+#endif
    widget_history[0].style = draft & 0xffffff;
    widget_history[0].panel = widget_panel_rgb;
    widget_history[0].system = widget_system_rgb;
@@ -99,6 +148,22 @@ static void widget_history_step(int draft, bool redo)
    else
       widget_cursor--;
    entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET)
+   {
+      grid_values = entry->layout;
+      grid_slider = entry->slider;
+      grid_track = entry->track;
+   }
+   if (draft == WIDGET_IMAGE_TARGET)
+      memcpy(image_values, entry->image, sizeof(image_values));
+   if (draft == WIDGET_HOME_TARGET)
+   {
+      home_scale = entry->scale;
+      home_shapes = entry->shapes;
+      memcpy(home_order, entry->order, sizeof(home_order));
+   }
+#endif
    widget_panel_rgb = entry->panel;
    widget_system_rgb = entry->system;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_display_rgb());
@@ -107,6 +172,12 @@ static void widget_history_step(int draft, bool redo)
    retro_atomic_store_release_int(&widget_history_actions,
          (widget_cursor != widget_first ? 1 : 0) | (widget_cursor != widget_last ? 2 : 0));
 }
+
+#ifdef HAVE_HOME_PLACEMENT
+#include "menu_home_placement.inc"
+#include "menu_grid_placement.inc"
+#include "menu_image_placement.inc"
+#endif
 
 /* The canvas numbers its perimeter 1..8. Achievements use two rows
  * of three, with no middle-left or middle-right anchors. */
@@ -257,6 +328,10 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    int pos = retro_atomic_load_acquire_int(&widget_anchor);
    if (!pos)
       return false;
+#ifdef HAVE_HOME_PLACEMENT
+   if (pos == WIDGET_HOME_TARGET || pos == WIDGET_GRID_TARGET || pos == WIDGET_IMAGE_TARGET)
+      return true;
+#endif
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
       return true;
    if ((pos & WIDGET_TARGET_MASK) == WIDGET_PLAYBACK_TARGET)
@@ -565,11 +640,8 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
    }
 }
 
-static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
-      unsigned w, unsigned h, uint32_t argb);
-
 static bool widget_placement_draw(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
    int pos = draft & WIDGET_POSITION_MASK;
@@ -580,18 +652,48 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
          : (enum msg_hash_enums)(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT + pos - 1);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
-   int actions;
+   int actions, toolbar_y = 0;
+   int title_height = (draft & MEDIA_PLACEMENT_BIT) ? media_label_height(bar/3, blend) : bar/3;
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
-   rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
-   rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
-   label(ctx, dims, w/8, bar/2, bar/3,
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET || draft == WIDGET_IMAGE_TARGET)
+      bar = MAX(12, h / 16);
+   else if (draft != WIDGET_HOME_TARGET)
+#endif
+   if (!(draft & MEDIA_PLACEMENT_BIT) || !(draft & MEDIA_LIVE_BIT))
+      rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_IMAGE_TARGET)
+      toolbar_y = h / 10;
+#endif
+   rect(ctx, dims, 0, toolbar_y, w, bar, 0xff354f61);
+   label(ctx, dims, w/8, toolbar_y + bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET)
+   {
+      grid_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else if (draft == WIDGET_IMAGE_TARGET)
+   {
+      image_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else if (draft == WIDGET_HOME_TARGET)
+   {
+      home_placement_draw(ctx, dims, rect, label);
+      name = MENU_ENUM_LABEL_VALUE_OZONE_ADVANCED_EDIT;
+   }
+   else
+#endif
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       int edit = retro_atomic_load_acquire_int(&media_edit_view);
-      media_placement_draw(ctx, dims, rect, label, draft, rect == grid_gpu_rect);
-      name = (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
+      media_placement_draw(ctx, dims, rect, label, draft, blend);
+      name = (edit & MEDIA_EDIT_SLIDER) ? MSG_OVERLAY_EDIT_SHAPE :
+            (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
             (edit & MEDIA_EDIT_ACTIVE) ? MSG_MEDIA_LAYOUT_DRAG : MSG_EDIT_MEDIA_CONTROLS;
    }
    else
@@ -607,18 +709,26 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
    }
-   actions = (draft & MEDIA_PLACEMENT_BIT) ? 0 : retro_atomic_load_acquire_int(&widget_history_actions);
+   actions = (draft & MEDIA_PLACEMENT_BIT) ? retro_atomic_load_acquire_int(&media_history_actions)
+         : retro_atomic_load_acquire_int(&widget_history_actions);
    if (!actions)
-      label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
+      label(ctx, dims, w/2, toolbar_y + bar/2, MIN(title_height, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    else
    {
       int size = MIN(bar/3, MAX(1, w/32));
-      label(ctx, dims, 3*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
+      int left = 3*w/8;
+      if (draft & MEDIA_PLACEMENT_BIT)
+      {
+         left = 11*w/32;
+         size = media_label_height(size, blend);
+         label(ctx, dims, w/2, toolbar_y + bar/2, size, name == MSG_MEDIA_LAYOUT_SHOW ? "+" : "-", 0xff48d8cc);
+      }
+      label(ctx, dims, left, toolbar_y + bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
             actions & 1 ? 0xffffffff : 0xff92a5af);
-      label(ctx, dims, 5*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
+      label(ctx, dims, w-left, toolbar_y + bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
             actions & 2 ? 0xffffffff : 0xff92a5af);
    }
-   label(ctx, dims, 7*w/8, bar/2, bar/3,
+   label(ctx, dims, 7*w/8, toolbar_y + bar/2, title_height,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
    /* Let menu_grid_draw composite the palette over the completed canvas. */
    return !widget_palette_open();
@@ -642,9 +752,47 @@ static void widget_placement_input(struct menu_state *menu_st,
    int x = cell % 3, y = cell / 3;
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
+#ifdef HAVE_HOME_PLACEMENT
+   if (draft == WIDGET_GRID_TARGET)
+   {
+      grid_placement_input(action, w, h, down, hw->pos, now,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE &&
+            (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL));
+      return;
+   }
+   if (draft == WIDGET_IMAGE_TARGET)
+   {
+      image_placement_input(action, w, h, down, hw->pos);
+      return;
+   }
+   if (draft == WIDGET_HOME_TARGET)
+   {
+      home_placement_input(action, w, h, down, hw->pos, now,
+            menu_st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
+            && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL));
+      return;
+   }
+#endif
    if (draft & MEDIA_PLACEMENT_BIT)
    {
-      media_placement_input(action, w, h, down, hw->pos, draft, now,
+      unsigned pos = hw->pos;
+#ifdef HAVE_PIX16
+      /* Pix16 composites live controls in the video viewport, but its
+       * pointer samples arrive in software framebuffer coordinates. */
+      if ((draft & MEDIA_LIVE_BIT) && menu_st->driver_ctx == &menu_ctx_pix16 && w && h)
+      {
+         unsigned ui = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+         int width = VIDEO_SCALE_W(ui), height = VIDEO_SCALE_H(ui);
+         if (width && height)
+         {
+            pos = VIDEO_POS_PACK(VIDEO_POS_X(pos) * width / w, VIDEO_POS_Y(pos) * height / h);
+            w = width;
+            h = height;
+         }
+      }
+#endif
+      media_placement_input(action, w, h, down, pos, draft, now,
             menu_st->input_state.pointer.type == MENU_POINTER_MOUSE,
             menu_st->input_state.pointer.type == MENU_POINTER_MOUSE &&
             (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) != 0,

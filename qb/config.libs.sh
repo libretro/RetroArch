@@ -1156,7 +1156,12 @@ check_platform 'Linux Win32 Darwin' VULKAN_CUSTOM_DRIVER 'Custom Vulkan drivers 
 check_enabled VULKAN VULKAN_CUSTOM_DRIVER 'custom Vulkan drivers' 'Vulkan is' false
 check_enabled DYLIB VULKAN_CUSTOM_DRIVER 'custom Vulkan drivers' 'Dynamic loading is' false
 
-check_enabled 'OPENGL_CORE METAL VULKAN' SLANG slang '' user
+# Direct3D 10 to 12 stay at their default where they can't be built
+if [ "$OS" = 'Win32' ]; then
+   check_enabled 'OPENGL_CORE METAL VULKAN D3D10 D3D11 D3D12' SLANG slang '' user
+else
+   check_enabled 'OPENGL_CORE METAL VULKAN' SLANG slang '' user
+fi
 check_enabled 'OPENGL_CORE METAL VULKAN' GLSLANG glslang '' user
 check_enabled 'OPENGL_CORE METAL VULKAN' SPIRV_CROSS SPIRV-Cross '' user
 

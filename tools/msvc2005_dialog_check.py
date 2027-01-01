@@ -47,8 +47,9 @@ def main():
         text = (root / path).read_text(encoding='utf-8')
         function = text.index(function_name)
         start = text.rfind('\n}', 0, function) + 2
-        end = text.index('\n{', text.index('#pragma optimize("", on)', function))
-        source = text[start:end] + ';\n'
+        # The next function may open a different feature guard.
+        end = text.index('\n#endif', text.index('#pragma optimize("", on)', function))
+        source = text[start:text.index('\n', end + 1)] + '\n'
         for version in (None, 1200, 1400, 1500, 1940):
             for mixer in (False, True):
                 check(source, version, mixer, function_name)

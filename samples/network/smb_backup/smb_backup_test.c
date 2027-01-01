@@ -49,6 +49,7 @@
 /* as with a thread; the clock is this test's */
 #define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
 #define CLOUD_SYNC_LOST_WAIT 1000
+#define CLOUD_SYNC_SENT_LARGE 64
 #include "../../../network/cloud_sync/smb.c"
 
 #include "fake_smb.h"
@@ -1738,6 +1739,65 @@ static void test_download_hashed(void)
    CHECK(done.calls == 1 && done.success, "and nobody asking for it is fine");
 }
 
+/* A large upload that a sync was cut off in is gone on with by the next */
+static void test_part_there(void)
+{
+   static const char path[] = "cloud_sync/saves/0123456789abcdef.rauploading";
+   static const char text[] =
+      "0123456789012345678901234567890123456789012345678901234567890123456789"
+      "abcdefghijklmnopqrstuvwxyz";
+   char     part[160], prefix[64], hex[33];
+   unsigned i;
+   done_t   d;
+
+   snprintf(part, sizeof(part), "%.*s.part", (int)(strlen(note) - strlen(".upload")), note);
+   snprintf(prefix, sizeof(prefix), "%.50s", text);
+   md5_of(hex, prefix);
+   for (i = 0; i < 6; i++)
+   {
+      FILE  *f;
+      size_t was;
+      start(true);
+      stop();
+      fake_smb_add_dir("cloud_sync/saves");
+      /* what came after those 50 is not all there */
+      if (i != 2)
+         fake_smb_put(path, i == 3 ? "0123" :
+               "01234567890123456789012345678901234567890123456789...");
+      if ((f = fopen(part, "wb")))
+      {
+         fprintf(f, i == 4 ? "50 %s\nsaves/a.sr" : "50 %s\nsaves/a.srm\n%s\n", hex, path);
+         fclose(f);
+      }
+      if ((f = fopen(note, "wb")))
+      {
+         fputs(path, f);
+         fclose(f);
+      }
+      start(false);
+      CHECK(!fake_smb_find(path) == (i == 2 || i == 4), "%u: it is left for its save", i);
+      was = fake_smb.written;
+      if (i == 5)
+         upload("saves/b.srm", "another", true, &d);
+      else
+      {
+         char s[128];
+         strlcpy(s, text, sizeof(s));
+         if (i == 1)
+            s[0] = 'x';
+         upload("saves/a.srm", s, true, &d);
+         CHECK(d.success && fake_smb_is("cloud_sync/saves/a.srm", s), "%u: the save is whole", i);
+         CHECK(fake_smb.written - was == strlen(text) - (i ? 0 : 50),
+               "%u: %u bytes were sent", i, (unsigned)(fake_smb.written - was));
+      }
+      CHECK(d.success, "%u: sent", i);
+      stop();
+      CHECK(!fake_smb_find(path) && !path_is_valid(part) && !path_is_valid(note),
+            "%u: nothing is left of it", i);
+
+   }
+}
+
 int main(void)
 {
    int i;
@@ -1789,6 +1849,7 @@ int main(void)
       test_lock_noted();
 #endif
       test_own_upload_file();
+      test_part_there();
    }
 
    fake_smb_reset();

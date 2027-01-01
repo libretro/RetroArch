@@ -73,12 +73,14 @@ unsigned stub_menu_frames;
 unsigned stub_menu_bound;
 unsigned stub_bound_window;
 const char *menu_driver_ident(void) { return ""; }
-void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
+bool menu_driver_frame_before_texture(bool menu_is_alive, video_frame_info_t *video_info)
 {
    (void)menu_is_alive; (void)video_info;
    stub_menu_frames++;
    stub_menu_bound = stub_bound_window;
+   return false;
 }
+void menu_driver_frame_after_texture(video_frame_info_t *info) { (void)info; }
 
 void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 
@@ -97,12 +99,37 @@ bool video_coord_array_append(video_coord_array_t *ca,
 { (void)ca; (void)coords; (void)count; return false; }
 unsigned stub_attached;
 unsigned stub_closed;
+unsigned stub_close_restore;
+unsigned stub_close_edit[RETRO_VIDEO_VIEWS_MAX];
+unsigned stub_generation;
+static void stub_post_close(unsigned restore, const unsigned *edit,
+      unsigned screens)
+{
+   unsigned i;
+   if (restore != stub_close_restore)
+      return;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if ((screens & (1u << i)) && edit[i] == stub_close_edit[i])
+         stub_closed |= 1u << i;
+}
 void video_driver_attach_windows(unsigned screens, unsigned restore)
 { (void)restore; stub_attached |= screens; }
 void video_driver_cached_frame(void) { }
 void video_driver_cached_frame_retire(void) { }
 void video_driver_close_windows(const video_windows_frame_t *frame,
-      unsigned screens) { (void)frame; stub_closed |= screens; }
+      unsigned screens)
+{
+   unsigned i;
+   unsigned edit[RETRO_VIDEO_VIEWS_MAX];
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      edit[i] = frame->settings[i].edit;
+   stub_post_close(frame->restore, edit, screens);
+}
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens)
+{
+   stub_post_close(held->restore, held->closed_screen_edit, screens);
+}
 void video_driver_hw_context_shared_note(bool shared) { (void)shared; }
 uint32_t video_driver_get_disp_flags(void) { return 0; }
 struct retro_hw_render_callback *video_driver_get_hw_context(void)
@@ -135,7 +162,7 @@ void video_driver_update_viewport(struct video_viewport *vp, bool force_full,
 void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
 void video_driver_views_without_blends(video_frame_info_t *info, unsigned dims)
 { (void)info; (void)dims; }
-unsigned video_driver_window_generation(void) { return 0; }
+unsigned video_driver_window_generation(void) { return ++stub_generation; }
 int video_driver_get_screen_names(video_views_names_t *out)
 { memset(out, 0, sizeof(*out)); return 0; }
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
@@ -187,23 +214,6 @@ bool video_thread_hw_allowed(void) { return false; }
 uint64_t video_thread_swap_count(void) { return 0; }
 uintptr_t video_thread_texture_handle(void *data, custom_command_method_t func)
 { (void)data; (void)func; return 0; }
-unsigned video_window_title_screen(const video_window_request_t *request)
-{
-   unsigned s;
-   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-      if (request->screens & (1u << s))
-         return s;
-   return request->screen;
-}
-void video_windows_held_saved(video_windows_held_t *held, unsigned w,
-      unsigned pos, unsigned dims, bool moved)
-{ (void)held; (void)w; (void)pos; (void)dims; (void)moved; }
-void video_windows_steps(video_windows_held_t *held,
-      const video_windows_frame_t *frame, unsigned *retire,
-      unsigned *create)
-{ (void)held; (void)frame; *retire = 0; *create = 0; }
-bool video_windows_usable(const gfx_ctx_window_driver_t *windows)
-{ return windows && (!windows->usable || windows->usable()); }
 
 static void stub_glsl_use(void *data, void *shader_data, unsigned index,
       bool set_active)
@@ -263,19 +273,27 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
 }
 void gl_glsl_in_place_end(void *shader_data)
 { (void)shader_data; stub_in_place_ends++; }
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
-{ (void)path; (void)lent; return NULL; }
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed)
+{ (void)path; (void)lent; (void)parsed; return NULL; }
 unsigned gl_glsl_load_steps(const void *data)
 { (void)data; return 0; }
-bool gl_glsl_load_step(void *data, unsigned step)
-{ (void)data; (void)step; return false; }
+bool gl_glsl_load_step(void *data, unsigned step, void *files)
+{ (void)files; (void)data; (void)step; return false; }
+unsigned gl_glsl_first_draws(const void *data)
+{ (void)data; return 0; }
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets)
+{ (void)data; (void)draw; (void)targets; }
 void gl_glsl_set_media_aspect(void *data, float aspect)
 { (void)data; stub_media_aspect = aspect; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 
 struct gl_planar_sample;
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample, bool ask)
 { (void)data; (void)sample; return false; }
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
+{ (void)data; (void)source_dims; (void)dims; return false; }
 
 /* presets loaded beside the frames: no tasks here */
 bool task_queue_is_threaded(void) { return false; }

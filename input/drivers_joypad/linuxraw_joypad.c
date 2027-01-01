@@ -24,6 +24,7 @@
 #include <sys/types.h>
 #include <sys/inotify.h>
 #include <linux/joystick.h>
+#include "../common/linux_gamepad.h"
 
 #include <fcntl.h>
 #include <sys/epoll.h>
@@ -55,6 +56,23 @@ static struct linuxraw_joypad linuxraw_pads[MAX_USERS];
 static int linuxraw_epoll                              = 0;
 static int linuxraw_inotify                            = 0;
 static bool linuxraw_hotplug                           = false;
+
+/* JSIOCGBTNMAP and JSIOCGAXMAP return the codes in js_event order. */
+bool linuxraw_joypad_is_xpad(unsigned port)
+{
+   unsigned short buttons[KEY_MAX - BTN_MISC + 1] = {0};
+   unsigned char axes[ABS_CNT] = {0};
+   unsigned char nb, na;
+   int fd;
+   if (port >= MAX_USERS || (fd = linuxraw_pads[port].fd) < 0)
+      return false;
+   return ioctl(fd, JSIOCGBUTTONS, &nb) >= 0 && nb == ARRAY_SIZE(linux_xpad_buttons) &&
+          ioctl(fd, JSIOCGAXES, &na) >= 0 && na == ARRAY_SIZE(linux_xpad_axes) &&
+          ioctl(fd, JSIOCGBTNMAP, buttons) >= 0 &&
+          ioctl(fd, JSIOCGAXMAP, axes) >= 0 &&
+          !memcmp(buttons, linux_xpad_buttons, sizeof(linux_xpad_buttons)) &&
+          !memcmp(axes, linux_xpad_axes, sizeof(linux_xpad_axes));
+}
 
 static void linuxraw_poll_pad(struct linuxraw_joypad *pad)
 {

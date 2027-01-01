@@ -34,6 +34,11 @@ S_BOOL(menu_core_enable, CORE_ENABLE,
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_BOOL(qr_code_enable, QR_CODE_ENABLE,
+      "qr_code_enable",
+      true, SD_FLAG_NONE, 0, 0,
+      "Enable QR Codes",
+      "Show QR sharing and scanning controls throughout RetroArch.")
 S_BOOL_EX(menu_show_sublabels, MENU_SHOW_SUBLABELS,
       "menu_show_sublabels",
       DEFAULT_MENU_SHOW_SUBLABELS, SD_FLAG_NONE, 0, 0, setting_bool_action_left_with_refresh, NULL, NULL, NULL, setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,

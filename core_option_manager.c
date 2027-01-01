@@ -960,11 +960,13 @@ static core_option_manager_t *core_option_manager_init(
    opt->serial                       = core_option_manager_new_serial();
    opt->updated                      = false;
    opt->log                          = true;
+   opt->conf_unread                  = false;
+   opt->values_unread                = false;
 
    /* Lookups and later flushes need a config even without a path. */
    if (conf_path && *conf_path)
    {
-      opt->conf = config_file_new_from_path_to_string(conf_path);
+      opt->conf = config_file_new_present(conf_path, &opt->conf_unread);
       strlcpy(opt->conf_path, conf_path, sizeof(opt->conf_path));
    }
    if (!opt->conf && !(opt->conf = config_file_new_alloc()))
@@ -972,7 +974,10 @@ static core_option_manager_t *core_option_manager_init(
 
    /* Load source config file, if required */
    if (src_conf_path && *src_conf_path)
-      *config_src = config_file_new_from_path_to_string(src_conf_path);
+      *config_src = config_file_new_present(src_conf_path, &opt->values_unread);
+   if (opt->conf_unread || opt->values_unread)
+      RARCH_ERR("[Core] Options file \"%s\" could not be read, and is left as it is.\n",
+            opt->values_unread ? src_conf_path : conf_path);
 
    return opt;
 

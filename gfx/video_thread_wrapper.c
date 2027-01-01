@@ -122,6 +122,7 @@ static void video_thread_read_vp(thread_video_t *thr,
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 /* gfx/common/win32_common.c */
 void win32_window_release_kept(void);
+void win32_window_reveal(void);
 #endif
 
 /* The reply carries one command's answer, so at most one thread may
@@ -292,6 +293,12 @@ typedef struct video_thread_private
    char stats_spare[VIDEO_STAT_TEXT_SIZE];
    video_views_redraw_t retained_views;
    unsigned retained_dims;
+#ifdef HAVE_VIDEO_FILTER
+   /* The frame_pixels_id the filter's buffer holds filtered, 0 for
+    * none, and the state_serial it was filtered under */
+   uint32_t filtered_id;
+   unsigned filtered_serial;
+#endif
    bool retained_valid;
    retro_atomic_int_t consumed_replay;
    const void *stock_pixels;
@@ -1688,15 +1695,28 @@ static bool video_thread_handle_packet(
          video_thread_reply(thr, pkt);
          break;
 
+      case CMD_SET_SHADER_OFF:
+         if (thr->driver_data && thr->driver && thr->driver->set_shader)
+         {
+            if (thr->driver->set_shader(thr->driver_data,
+                     pkt->data.set_shader.type, NULL))
+               video_thread_mapping_prepare(thr);
+            else
+               RARCH_ERR("[Video] Could not turn the shader off.\n");
+         }
+         retro_atomic_fetch_add_int(&thr->shader_offs, -1);
+         video_thread_reply(thr, pkt);
+         break;
+
       case CMD_SHADER_LOAD_BEGIN:
          {
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
-            if (!d->lent && !d->offers_away)
+            if (!d->lent && !d->begin_offers_away)
                video_driver_shader_deferred_take(d, true);
             pkt->data.b = thr->driver_data && thr->driver
                && thr->driver->shader_load_begin
                && thr->driver->shader_load_begin(thr->driver_data, d);
-            if (d->lent)
+            if (d->lent || d->begin == SHADER_LOAD_BEGIN_POSTED)
             {
                /* posted: the answer is the state this publishes */
                d->state = pkt->data.b
@@ -1715,7 +1735,21 @@ static bool video_thread_handle_packet(
             bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
             /* a main load's cancel beside a screen preset's load */
             bool skip_offers = cancel && d->offers_away;
-            if (cancel && d->lent && d->state != SHADER_LOAD_COMPILING)
+            if (cancel && retro_atomic_load_acquire_int(&d->builds))
+            {
+               /* a step posted ahead of the cancel: tasks still build into
+                * what it would free, and the main thread asks again once
+                * they are through */
+               pkt->data.b = true;
+               retro_atomic_store_release_int(&d->busy, 0);
+               video_thread_reply(thr, pkt);
+               break;
+            }
+            if (     cancel
+                  && (     d->lent
+                        || d->begin == SHADER_LOAD_BEGIN_POSTED
+                        || d->next)
+                  && d->state != SHADER_LOAD_COMPILING)
             {
                /* ended before its cancel: nothing left to end */
                pkt->data.b = false;
@@ -1886,6 +1920,13 @@ static bool video_thread_handle_packet(
 
       case CMD_POKE_SET_VIEW_COUNT:
          video_thread_set_view_count(thr, (unsigned)pkt->data.i);
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_POKE_GROW_VIEW_COUNT:
+         thr->views_count       = (unsigned)pkt->data.i;
+         thr->views_shrink_left = 0;
+         thr->poke->grow_view_count(thr->driver_data, thr->views_count);
          video_thread_reply(thr, pkt);
          break;
 
@@ -2767,10 +2808,11 @@ void video_thread_defer_convert(enum video_thread_convert kind)
 /* The software filter, on the thread that draws: a frame staged by
  * video_thread_defer_filter() arrives raw, in the core's format, with
  * the filter it was staged with. One replaced since is retired behind
- * the frames that name it (video_thread_retire_filter()). */
+ * the frames that name it (video_thread_retire_filter()). With *held
+ * @buffer has the frame filtered already; set when it has it after. */
 static void video_thread_filter(thread_video_t *lend_thr, void *filter,
       void *buffer, unsigned out_bpp, const void **data, unsigned *dims,
-      unsigned *pitch)
+      unsigned *pitch, bool *held)
 {
    unsigned out_dims = 0;
    unsigned out_pitch;
@@ -2785,20 +2827,23 @@ static void video_thread_filter(thread_video_t *lend_thr, void *filter,
    /* A driver retires the cached frame as it remakes or copies out the
     * memory it lends. That frame is the main thread's, and never in
     * this memory: kept until the driver has the frame. */
-   if (lend_thr)
+   if (lend_thr && !*held)
    {
       video_driver_state_t *video_st = lend_thr->video_st;
       retro_atomic_store_release_size(&video_st->frame_cache_keeper,
             VIDEO_CACHE_KEEPER);
       lent = video_driver_filter_lend(lend_thr->poke, lend_thr->driver_data,
-            out_dims, out_bpp, &out_pitch, *data, *pitch, VIDEO_SCALE_H(*dims));
+            out_dims, out_bpp, &out_pitch, *data, *pitch, VIDEO_SCALE_H(*dims),
+            rarch_softfilter_reads_output((rarch_softfilter_t*)filter));
       if (!lent)
          retro_atomic_store_release_size(&video_st->frame_cache_keeper, 0);
    }
    if (lent)
       buffer = lent;
-   rarch_softfilter_process((rarch_softfilter_t*)filter, buffer,
-         out_pitch, *data, *dims, *pitch);
+   if (!*held)
+      rarch_softfilter_process((rarch_softfilter_t*)filter, buffer,
+            out_pitch, *data, *dims, *pitch);
+   *held     = !lent;
 
    *data     = buffer;
    *dims     = out_dims;
@@ -3584,6 +3629,9 @@ static void video_thread_loop(void *data)
                bool keep_views = dupe && (thr->frame.slot[slot].refused_pixels
                      || !video_thread_views_same_packing(views, &priv->retained_views));
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
+#ifdef HAVE_VIDEO_WINDOWS
+               unsigned drawn = thr->video_st->windows_drawn;
+#endif
 
                /* Exchange buffers before calling a driver that might
                 * itself trigger a cached redraw. The slot hands its
@@ -3718,10 +3766,25 @@ static void video_thread_loop(void *data)
                            );
 #ifdef HAVE_VIDEO_FILTER
                   if (fdata && thr->frame.slot[slot].filter_bpp)
-                     video_thread_filter(thr, thr->frame.slot[slot].filter,
+                  {
+                     /* A frame drawn again is filtered once more at most,
+                      * into memory that stays */
+                     uint32_t id = video_info->frame_pixels_id;
+                     bool held   = id && id == priv->filtered_id
+                        && priv->filtered_serial
+                           == thr->frame.slot[slot].filter_serial;
+                     video_thread_filter(video_info->frame_repeat ? NULL : thr,
+                           thr->frame.slot[slot].filter,
                            thr->frame.slot[slot].filter_buf,
                            thr->frame.slot[slot].filter_out_bpp,
-                           &fdata, &fdims, &fpitch);
+                           &fdata, &fdims, &fpitch, &held);
+                     if (held)
+                     {
+                        priv->filtered_id     = id;
+                        priv->filtered_serial =
+                           thr->frame.slot[slot].filter_serial;
+                     }
+                  }
 #endif
                   if (dupe_hw_slot >= 0)
                      video_thread_hw_before_frame(thr, dupe_hw_slot, true);
@@ -3755,7 +3818,7 @@ static void video_thread_loop(void *data)
                {
                   priv->retained_valid = true;
                   if (priv->retained_views.serial != views->serial)
-                     priv->retained_views = *views;
+                     video_views_redraw_copy(&priv->retained_views, views);
                   if (!dupe)
                   {
                      priv->retained_dims = consumed_dims;
@@ -3764,6 +3827,15 @@ static void video_thread_loop(void *data)
                               (int)video_info->cached_replay);
                   }
                }
+#ifdef HAVE_VIDEO_WINDOWS
+               /* A refused frame did not replace the drawn geometry. */
+               if (!ret || video_info->frame_not_consumed)
+                  thr->video_st->windows_drawn = drawn;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+               if (ret && !video_info->frame_not_consumed)
+                  win32_window_reveal();
+#endif
                ret_frame  = ret;
                render_took = CPU_FEATURES_MARK_TO_USEC(
                      CPU_FEATURES_MARK() - render_start);
@@ -4917,9 +4989,13 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
          video_thread_convert(thr, convert, &frame_, dims, &pitch, false);
 #ifdef HAVE_VIDEO_FILTER
       if (filter_bpp)
+      {
+         bool held = false;
          video_thread_filter(NULL, thr->video_st->state_filter,
                thr->video_st->state_buffer, thr->video_st->state_out_bpp,
-               &frame_, &dims, &pitch);
+               &frame_, &dims, &pitch, &held);
+         ((video_thread_private_t*)thr)->filtered_id = 0;
+      }
 #endif
       font_driver_frame_begin();
 #ifdef HAVE_OPENXR
@@ -4949,9 +5025,14 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
 static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
       unsigned slot, const video_windows_frame_t *windows)
 {
-   thr->frame.slot[slot].windows            = *windows;
-   thr->frame.slot[slot].video_info.windows =
-      &thr->frame.slot[slot].windows;
+   const size_t rest         = offsetof(video_windows_frame_t, settings);
+   video_windows_frame_t *to = &thr->frame.slot[slot].windows;
+   /* The map is most of it, and moves only with the core's or a layout */
+   if (to->core_serial != windows->core_serial)
+      to->core = windows->core;
+   memcpy((unsigned char*)to + rest, (const unsigned char*)windows + rest,
+         sizeof(*to) - rest);
+   thr->frame.slot[slot].video_info.windows = to;
 }
 #endif
 
@@ -5146,7 +5227,7 @@ static bool video_thread_frame(void *data, const void *frame_,
    thr->convert_next[worker]   = 0;
    /* Only a redraw of the cached frame repeats one the core made */
    repeat              = video_info && video_info->frame_repeat
-      && !filter_bpp && !convert;
+      && !convert;
 
    /* Already on the video thread: render straight through rather than
     * hand off to a thread that is here.  Two callers arrive this way --
@@ -5498,7 +5579,7 @@ static bool video_thread_frame(void *data, const void *frame_,
                VIDEO_FRAME_INFO_BYTES(video_info));
          thr->frame.slot[slot].video_info.frame_pixels_id = pixels_id;
          if (thr->frame.slot[slot].views.serial != views->serial)
-            thr->frame.slot[slot].views = *views;
+            video_views_redraw_copy(&thr->frame.slot[slot].views, views);
 #ifdef HAVE_OZONE
          if (video_info->menu.ozone_color_theme)
             thr->frame.slot[slot].video_info.menu.ozone_color_theme =
@@ -5571,6 +5652,7 @@ static bool video_thread_frame(void *data, const void *frame_,
       {
          thr->frame.slot[slot].filter         = thr->video_st->state_filter;
          thr->frame.slot[slot].filter_buf     = thr->video_st->state_buffer;
+         thr->frame.slot[slot].filter_serial  = thr->video_st->state_serial;
          thr->frame.slot[slot].filter_out_bpp = thr->video_st->state_out_bpp;
       }
 #endif
@@ -5738,6 +5820,7 @@ static bool video_thread_init(thread_video_t *thr,
    retro_atomic_int_init(&thr->win_poll, 0);
    retro_atomic_int_init(&thr->worker_running, 1);
    retro_atomic_int_init(&thr->frame.hw_handoff, 0);
+   retro_atomic_int_init(&thr->shader_offs,    0);
    retro_atomic_int_init(&thr->deferred_head,  0);
    retro_atomic_int_init(&thr->deferred_tail,  0);
    retro_atomic_int_init(&thr->aspect_ratio_pending, 0);
@@ -5823,7 +5906,8 @@ static bool video_thread_shader_load_begin(void *data,
          || !thr->driver->shader_load_step)
       return false;
 
-   if (deferred->lent)
+   deferred->begin_offers_away = deferred->offers_away;
+   if (deferred->lent || deferred->begin == SHADER_LOAD_BEGIN_POSTED)
       return video_thread_shader_load_post(thr, CMD_SHADER_LOAD_BEGIN,
             deferred);
 
@@ -5848,7 +5932,8 @@ static bool video_thread_shader_load_step(void *data,
    }
 
    cancel = retro_atomic_load_acquire_int(&deferred->cancel);
-   if (deferred->lent && cancel != SHADER_LOAD_CANCEL_WAIT)
+   if (     (deferred->lent || (cancel && deferred->next))
+         && cancel != SHADER_LOAD_CANCEL_WAIT)
    {
       if (retro_atomic_load_acquire_int(&deferred->busy))
          return true;
@@ -5875,6 +5960,8 @@ static bool video_thread_shader_load_step(void *data,
       return false;
 
    retro_atomic_store_release_int(&deferred->busy, 1);
+   if (deferred->current_pass >= deferred->total_passes)
+      thr->shader_ending = deferred;
    pkt = deferred->finish_waits
          && deferred->current_pass >= deferred->total_passes
       ? NULL : video_thread_defer_begin(thr, &head, &tail);
@@ -5901,6 +5988,25 @@ static bool video_thread_set_shader(void *data,
 
    if (!thr)
       return false;
+
+   /* None: its answer says nothing, and the frame being drawn is not
+    * waited for */
+   if (     (!path || !*path)
+         && thr->driver_data && thr->driver && thr->driver->set_shader
+         && thr->poke && thr->poke->shader_off_posts)
+   {
+      int head, tail;
+      thread_packet_t *post = video_thread_defer_begin(thr, &head, &tail);
+      if (post)
+      {
+         retro_atomic_fetch_add_int(&thr->shader_offs, 1);
+         post->type                 = CMD_SET_SHADER_OFF;
+         post->data.set_shader.type = type;
+         post->data.set_shader.path = NULL;
+         video_thread_defer_commit(thr, head, tail);
+         return true;
+      }
+   }
 
    pkt.type                 = CMD_SET_SHADER;
    pkt.data.set_shader.type = type;
@@ -6700,6 +6806,20 @@ static void thread_set_view_count(void *data, unsigned count)
    if (thr)
    {
       thread_packet_t pkt;
+      bool more        = count > thr->views_asked;
+      thr->views_asked = count;
+      if (more && thr->poke && thr->poke->views_grow_posts)
+      {
+         int head, tail;
+         thread_packet_t *post = video_thread_defer_begin(thr, &head, &tail);
+         if (post)
+         {
+            post->type   = CMD_POKE_SET_VIEW_COUNT;
+            post->data.i = (int)count;
+            video_thread_defer_commit(thr, head, tail);
+            return;
+         }
+      }
       pkt.type   = CMD_POKE_SET_VIEW_COUNT;
       pkt.data.i = (int)count;
 
@@ -6707,6 +6827,24 @@ static void thread_set_view_count(void *data, unsigned count)
        * settings the main thread must not be writing meanwhile. */
       video_thread_send_and_wait_user_to_thread(thr, &pkt);
    }
+}
+
+/* Posted: nothing is parsed for it. Without room, the caller has the
+ * chains built the way that waits. */
+static bool thread_grow_view_count(void *data, unsigned count)
+{
+   int head, tail;
+   thread_packet_t *pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+   if (     !thr || !thr->driver_data || !thr->poke
+         || !thr->poke->grow_view_count
+         || !(pkt = video_thread_defer_begin(thr, &head, &tail)))
+      return false;
+   thr->views_asked = count;
+   pkt->type        = CMD_POKE_GROW_VIEW_COUNT;
+   pkt->data.i      = (int)count;
+   video_thread_defer_commit(thr, head, tail);
+   return true;
 }
 
 /* The ring slots hold a frame of the new format and scale, grown here
@@ -7306,13 +7444,27 @@ static void thread_apply_state_changes(void *data)
    }
 }
 
-/* Fields other than the parameters' values change only inside
- * set_shader's blocking window, and the values are atomic
+/* Fields other than the parameters' values change only while the main
+ * thread waits for set_shader, or in what it posted: a load's last step,
+ * or no shader. Until such a one is through there is none to read, as it
+ * frees the one there was. The values are atomic
  * (video_shader_param_get()/_set()), so the frontend reads the
  * driver's own. */
 static struct video_shader *thread_get_current_shader(void *data)
 {
    thread_video_t *thr = (thread_video_t*)data;
+
+   if (thr && !video_thread_is_self(thr))
+   {
+      if (retro_atomic_load_acquire_int(&thr->shader_offs))
+         return NULL;
+      if (thr->shader_ending)
+      {
+         if (retro_atomic_load_acquire_int(&thr->shader_ending->busy))
+            return NULL;
+         thr->shader_ending = NULL;
+      }
+   }
 
    if (thr && thr->driver_data && thr->poke && thr->poke->get_current_shader)
       return thr->poke->get_current_shader(thr->driver_data);
@@ -7678,7 +7830,9 @@ static const video_poke_interface_t thread_poke = {
    thread_hw_context_destroyed,
    NULL, /* get_last_present_frame: read on the video thread */
    thread_read_viewport_begin,
-   thread_load_menu_masks
+   thread_load_menu_masks,
+   NULL, /* record_acquire: read on the video thread */
+   thread_grow_view_count
 };
 
 /* Video thread, for video_thread_get_poke_interface(): installs the

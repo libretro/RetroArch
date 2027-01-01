@@ -190,6 +190,13 @@ void conv_pixels_yuv420(uint8_t *const *planes, const int *strides,
       const void *input, int width, int height, int in_stride,
       int bpp, int twice);
 
+/* The same input to RGB332, a byte a pixel, dithered by an 8x8 pattern
+ * that keeps to its place from one picture to the next. Black and white
+ * and every colour RGB332 has are given as they are. */
+void conv_pixels_rgb332(void *output, const void *input,
+      int width, int height, int out_stride, int in_stride,
+      int bpp, int twice);
+
 void conv_copy(void *output, const void *input,
       int width, int height,
       int out_stride, int in_stride);

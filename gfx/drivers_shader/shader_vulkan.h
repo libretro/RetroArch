@@ -108,6 +108,9 @@ struct vulkan_filter_chain_create_info
    unsigned num_passes;
 
    VkFormat original_format;
+   /* How a copy of a frame in original_format is read: as the frame's own
+    * view is. All 0 is as it lies. */
+   VkComponentMapping original_swizzle;
    unsigned max_input_dims;      /* VIDEO_SCALE_PACK */
    struct vulkan_filter_chain_swapchain_info swapchain;
    /* Frames may come inside a larger image (padded_dims, origin): the
@@ -126,6 +129,8 @@ struct vulkan_filter_chain_create_info
     * copied, not parsed again, and the LUTs it has on the GPU and the
     * pipelines of passes that come out the same are held by both. Read until the new chain is finalized. */
    struct vulkan_filter_chain *beside;
+   /* As video_shader_load_preset_beside() has it, or NULL */
+   void **files;
 };
 
 vulkan_filter_chain_t *vulkan_filter_chain_new(
@@ -155,6 +160,16 @@ bool vulkan_filter_chain_init(vulkan_filter_chain_t *chain);
 
 void vulkan_filter_chain_set_passthrough(
       vulkan_filter_chain_t *chain, unsigned passthrough);
+
+/* Whether a movie of @source_dims shown at @dims is drawn faster from its
+ * planes than converted to RGB first, with @chain's preset: each read of it
+ * costs more then, so not where the preset has many or it is enlarged. */
+bool vulkan_filter_chain_planes_pay(vulkan_filter_chain_t *chain,
+      unsigned source_dims, unsigned dims);
+
+/* Whether a chain made with viewer_colour draws HDR pictures: where a pass
+ * can't convert what it reads, it has only the others for */
+bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *chain);
 
 void vulkan_filter_chain_set_viewer_colour(
       vulkan_filter_chain_t *chain, const float *rows);
@@ -324,12 +339,36 @@ bool vulkan_filter_chain_emits_hdr16(vulkan_filter_chain_t *chain);
 
 /* ---- Deferred (per-frame) filter chain construction ---- */
 
-/* The scheduled count may include a copy step pruned after reflection. */
+/* The scheduled count may include a copy step pruned after reflection.
+ * The chain owns @shader from here on whatever is returned; NULL makes
+ * none. @last_pass: what is known of its last pass, or NULL to read it. */
 vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       const struct vulkan_filter_chain_create_info *info,
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       unsigned *out_num_passes);
+
+/* As vulkan_filter_chain_create_deferred, of a copy of @from's preset: no
+ * file is read. @info's beside, if set, is there until this is finalized. */
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
+      const vulkan_filter_chain_t *from,
+      const struct vulkan_filter_chain_create_info *info,
+      const struct glslang_last_pass *last_pass,
+      enum glslang_filter_chain_filter filter,
+      unsigned *out_num_passes);
+
+/* The prepared pass takes the pipeline of the same pass of @from, or with
+ * @any of any pass, that has its stages and target, and is then built.
+ * False if none has. Neither it nor those of @from that are looked at may
+ * be in use on another thread. */
+bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
+      unsigned pass_index, const vulkan_filter_chain_t *from, bool any);
+
+/* The chain, begun without one beside it, shares the LUTs of @from as it
+ * is finalized. */
+void vulkan_filter_chain_set_beside(vulkan_filter_chain_t *chain,
+      vulkan_filter_chain_t *from);
 
 /* As vulkan_filter_chain_create_deferred, from @lent, which the chain
  * only reads and never frees: a pass's parameter not in its list fails
@@ -337,6 +376,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
 vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
       const struct vulkan_filter_chain_create_info *info,
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       unsigned *out_num_passes);
 

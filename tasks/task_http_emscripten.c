@@ -241,7 +241,7 @@ static void http_fetch_close(emscripten_fetch_t *fetch)
    emscripten_fetch_close(fetch);
 }
 
-static void http_handle_free(http_handle_t *http)
+static void http_handle_cleanup(http_handle_t *http)
 {
    if (!http)
       return;
@@ -259,7 +259,6 @@ static void http_handle_free(http_handle_t *http)
    free(http->response.headers);
    free(http->response.data);
    free(http->req_headers);
-   free(http);
 }
 
 static void task_http_transfer_handler(retro_task_t *task)
@@ -361,7 +360,7 @@ static void task_http_transfer_cleanup(retro_task_t *task)
    if (http)
    {
       task->state = NULL;
-      http_handle_free(http);
+      http_handle_cleanup(http);
    }
 }
 
@@ -437,13 +436,14 @@ static void http_fetch_onprogress(emscripten_fetch_t *fetch)
 /* ------------------------------------------------------------------ */
 
 /* Fetch borrows the binary body. Keep it and the task's private
- * strings in the handle allocation until after fetch_close(). */
-static http_handle_t *http_handle_alloc(const char *url,
+ * strings in the task allocation until after fetch_close(). */
+static retro_task_t *task_http_alloc(const char *url,
       const void *data, size_t data_len, const char *path, bool in_place)
 {
    size_t url_size  = strlen(url) + 1;
    size_t path_size = path ? strlen(path) + 1 : 0;
    size_t size      = sizeof(http_handle_t);
+   retro_task_t *task;
    http_handle_t *http;
    char *tail;
 
@@ -456,9 +456,10 @@ static http_handle_t *http_handle_alloc(const char *url,
       return NULL;
    size += path_size;
    if (data_len > SIZE_MAX - size
-         || !(http = (http_handle_t*)malloc(size + data_len)))
+         || !(task = task_init_with_state(size + data_len)))
       return NULL;
 
+   http = (http_handle_t*)task->state;
    memset(http, 0, sizeof(*http));
    retro_atomic_int_init(&http->settled, HTTP_FETCH_PENDING);
    tail = (char*)(http + 1);
@@ -478,7 +479,7 @@ static http_handle_t *http_handle_alloc(const char *url,
       http->req_len  = data_len;
       memcpy(tail, data, data_len);
    }
-   return http;
+   return task;
 }
 
 /* Takes @req_headers, whatever comes of it */
@@ -513,11 +514,11 @@ static void *task_push_http_transfer_internal(
          goto error;
    }
 
-   if (!(http = http_handle_alloc(url, data, data_len, path, in_place)))
+   if (!(t = task_http_alloc(url, data, data_len, path, in_place)))
       goto error;
 
+   http              = (http_handle_t*)t->state;
    http->req_headers = req_headers;
-   req_headers       = NULL;
    http->tap         = tap;
    http->tap_data    = tap_data;
 
@@ -528,11 +529,7 @@ static void *task_push_http_transfer_internal(
       RARCH_DBG("[HTTP] User agent \"%s\" ignored: the browser controls "
             "this header.\n", user_agent);
 
-   if (!(t = task_init()))
-      goto error;
-
    t->handler     = task_http_transfer_handler;
-   t->state       = http;
    t->callback    = cb;
    t->progress_cb = task_window_progress_cb;
    t->cleanup     = task_http_transfer_cleanup;
@@ -565,23 +562,16 @@ static void *task_push_http_transfer_internal(
    attr.requestData     = http->req_data;
    attr.requestDataSize = http->req_len;
 
-   /* Queue before dispatching.  The callbacks reach the task through
-    * fetch->userData and cannot run until this function yields to the
-    * browser event loop, but pushing first keeps the task visible for
-    * the whole life of the fetch. */
-   task_queue_push(t);
-
+   /* Fetch callbacks run when we yield to the event loop. Publish the
+    * handle or startup failure before a worker can park or cancel. */
    if (!(http->fetch = emscripten_fetch(&attr, url)))
-      /* Could not even start.  Mark it settled so the handler
-       * finalises the task on its next tick; the task owns `http`
-       * from here, so it must not be freed on this path. */
       retro_atomic_store_release_int(&http->settled, HTTP_FETCH_START_FAILED);
 
+   task_queue_push(t);
    return t;
 
 error:
    free(req_headers);
-   http_handle_free(http);
    return NULL;
 }
 
@@ -783,4 +773,17 @@ void *task_push_http_download_staged_file(const char *url,
 {
    return task_push_http_download(url, path, mute, title, headers,
          true, tap, tap_data, cb, user_data);
+}
+
+/* A fetch hands over the body whole: from its start, always */
+void *task_push_http_download_partial_file(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      const char *etag, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
+{
+   (void)etag;
+   if (tap)
+      tap(tap_data, NULL, 0);
+   return task_push_http_download_staged_file(url, path, mute, title, headers,
+         tap, tap_data, cb, user_data);
 }

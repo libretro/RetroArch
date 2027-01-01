@@ -498,7 +498,7 @@ void runahead_secondary_core_destroy(void *data)
    runloop_instance_release(CORE_INSTANCE_SHADOW_SLOT);
    memset(&runloop_st->secondary_core, 0, sizeof(struct retro_core_t));
 
-   dylib_close(*lib_handle_p);
+   runloop_core_dylib_close(*lib_handle_p);
    *lib_handle_p                    = NULL;
    /* Delete the on-disk copy of the secondary core and free the
     * path string. The NULL check guards both: filestream_delete
@@ -1027,7 +1027,7 @@ static bool runahead_instance_load(runahead_copy_handle_t *h)
    if (     !h->primary_run
          || dylib_proc(lib, "retro_run") == h->primary_run)
    {
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
       return false;
    }
    h->lib    = lib;
@@ -1201,7 +1201,7 @@ static void runahead_copy_task_cb(retro_task_t *task,
        * first: a library still open cannot be deleted on Windows. */
       if (h->lib)
       {
-         dylib_close(h->lib);
+         runloop_core_dylib_close(h->lib);
          h->lib = NULL;
       }
       if (h->out_path)
@@ -1239,7 +1239,7 @@ static void runahead_copy_task_free(retro_task_t *task)
       if (h->copy)
          filestream_copy_close(h->copy);
       if (h->lib)
-         dylib_close(h->lib);
+         runloop_core_dylib_close(h->lib);
       if (h->copy_dst)
          free(h->copy_dst);
       if (h->src_path)
@@ -1269,7 +1269,7 @@ static void runahead_console_copy_reset(unsigned slot, bool delete_file)
 {
    if (runahead_copy_slot_lib[slot])
    {
-      dylib_close(runahead_copy_slot_lib[slot]);
+      runloop_core_dylib_close(runahead_copy_slot_lib[slot]);
       runahead_copy_slot_lib[slot] = NULL;
    }
    if (runahead_copy_slot_path[slot])

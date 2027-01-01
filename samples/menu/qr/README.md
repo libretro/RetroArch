@@ -20,7 +20,7 @@ choose **Paste QR** or **Scan QR with Camera**.
 
 | List | What the code transfers |
 | --- | --- |
-| Core Options | All option choices, including defaults and hidden options. Both cores must report the same name, keys, choices, defaults and order. |
+| Core Options → Manage Core Options | All option choices, including defaults and hidden options. Both cores must report the same name, keys, choices, defaults and order. |
 | Controls → Port N Controls | One RetroPad button and analog remap table. Choose the destination port on import. Physical controller bindings, keyboard mappings and hotkeys stay local. |
 | Shaders → Shader Parameters | Parameter values for an already loaded shader chain. Load matching passes and parameters first. No shader files, paths or executable code are imported. |
 

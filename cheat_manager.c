@@ -47,6 +47,7 @@
 
 #include "msg_hash.h"
 #include "retroarch.h"
+#include "file_path_special.h"
 #include "runloop.h"
 #include "dynamic.h"
 #include "core.h"
@@ -205,7 +206,15 @@ bool cheat_manager_save(
    }
 
    if (!overwrite)
-      conf = config_file_new_from_path_to_string(cheats_file);
+   {
+      bool unread;
+      conf = config_file_new_present(cheats_file, &unread);
+      if (unread)
+      {
+         runloop_msg_save_failed(cheats_file);
+         return false;
+      }
+   }
 
    if (!conf)
    {
@@ -228,16 +237,19 @@ bool cheat_manager_save(
       unsigned j;
       char key[256];
       char var_key[128];
+      /* Set even when it is none: the file may have another cheat's */
+      const char *code = cheat_st->cheats[i].code
+            ? cheat_st->cheats[i].code : "";
       size_t _len = snprintf(var_key, sizeof(var_key), "cheat%u_", i);
 
       strlcpy_lit(var_key + _len, "desc", sizeof(var_key) - _len);
       if (cheat_st->cheats[i].desc && *cheat_st->cheats[i].desc)
          config_set_string(conf, var_key, cheat_st->cheats[i].desc);
       else
-         config_set_string(conf, var_key, cheat_st->cheats[i].code);
+         config_set_string(conf, var_key, code);
 
       strlcpy_lit(var_key + _len, "code", sizeof(var_key) - _len);
-      config_set_string(conf, var_key, cheat_st->cheats[i].code);
+      config_set_string(conf, var_key, code);
 
       strlcpy_lit(var_key + _len, "enable", sizeof(var_key) - _len);
       config_set_string(conf, var_key,
@@ -283,6 +295,8 @@ bool cheat_manager_save(
    if (ret)
       strlcpy(cheat_st->current_file, cheats_file,
             sizeof(cheat_st->current_file));
+   else
+      runloop_msg_save_failed(cheats_file);
 
    return ret;
 }
@@ -320,6 +334,16 @@ bool cheat_manager_copy_idx_to_working(unsigned idx)
       cheat_st->working_code[0] = '\0';
 
    return true;
+}
+
+/* @old, or a copy of @text in its place when it is another. @text is a
+ * scratch of @size, so one that fills it can be the start of @old. */
+static char *cheat_manager_edited(char *old, const char *text, size_t size)
+{
+   if (old && !strncmp(old, text, size - 1))
+      return old;
+   free(old);
+   return strdup(text);
 }
 
 bool cheat_manager_copy_working_to_idx(unsigned idx)
@@ -367,8 +391,8 @@ bool cheat_manager_copy_working_to_idx(unsigned idx)
     * producing a double-free or a free of freed memory.
     *
     * Fix: save cheats[idx]'s current desc/code pointers, do the
-    * memcpy for the scalar fields, restore the saved desc/code,
-    * then free them and reassign from the scratch buffers.  This
+    * memcpy for the scalar fields, then keep the saved desc/code
+    * or replace them from the scratch buffers.  This
     * keeps ownership local to cheats[idx] across the whole
     * function regardless of what working_cheat's desc/code
     * happen to point at. */
@@ -378,19 +402,11 @@ bool cheat_manager_copy_working_to_idx(unsigned idx)
    memcpy(&cheat_st->cheats[idx], &cheat_st->working_cheat,
          sizeof(struct item_cheat));
 
-   cheat_st->cheats[idx].desc = saved_desc;
-   cheat_st->cheats[idx].code = saved_code;
-
-   if (cheat_st->cheats[idx].desc)
-      free(cheat_st->cheats[idx].desc);
-
-   cheat_st->cheats[idx].desc = strdup(cheat_st->working_desc);
-
-   if (cheat_st->cheats[idx].code)
-      free(cheat_st->cheats[idx].code);
-
-   cheat_st->cheats[idx].code = strdup(
-         cheat_st->working_code ? cheat_st->working_code : "");
+   cheat_st->cheats[idx].desc = cheat_manager_edited(saved_desc,
+         cheat_st->working_desc, CHEAT_DESC_SCRATCH_SIZE);
+   cheat_st->cheats[idx].code = cheat_manager_edited(saved_code,
+         cheat_st->working_code ? cheat_st->working_code : "",
+         CHEAT_CODE_SCRATCH_SIZE);
    cheat_st->gen++;
 
    return true;
@@ -438,6 +454,7 @@ static void cheat_manager_free(void)
    CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
    cheat_st->cheats                    = NULL;
+   cheat_st->emptied                   = false;
    cheat_st->current_file[0]           = '\0';
    cheat_st->size                      = 0;
    cheat_st->buf_size                  = 0;
@@ -573,7 +590,7 @@ bool cheat_manager_load(const char *path, bool append)
    unsigned                  i = 0;
    bool              names_list = false;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-   config_file_t         *conf = config_file_new_from_path_to_string(path);
+   config_file_t         *conf = config_file_new_present(path, &cheat_st->unread);
 
    if (!conf)
       return false;
@@ -659,7 +676,11 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
    cheat_manager_t *cheat_st = &cheat_manager_state;
 
    if (!new_size)
+   {
       cheat_st->current_file[0] = '\0';
+      if (cheat_st->size)
+         cheat_st->emptied      = true;
+   }
 
    if (!cheat_st->cheats)
    {
@@ -962,8 +983,8 @@ static size_t cheat_manager_get_game_specific_filename(
          core_name, game_name, "", len);
 }
 
-/* Creates the <core> folder holding @s, in place */
-static void cheat_manager_game_specific_mkdir(char *s)
+/* Creates the <core> folder in @root holding @s, in place */
+static void cheat_manager_game_specific_mkdir(char *s, const char *root)
 {
    char *slash = find_last_slash(s);
    char c;
@@ -971,7 +992,7 @@ static void cheat_manager_game_specific_mkdir(char *s)
       return;
    c      = *slash;
    *slash = '\0';
-   if (!path_is_valid(s))
+   if (!path_is_valid(s) && !path_dir_is_away(root))
       path_mkdir(s);
    *slash = c;
 }
@@ -1016,7 +1037,7 @@ const char *cheat_manager_browse_dir(const char *path_cheat_database,
       const char *path_cheat_user, bool user)
 {
    const char *dir = user ? path_cheat_user : path_cheat_database;
-   if (dir && *dir && !path_is_directory(dir))
+   if (dir && *dir && !path_is_directory(dir) && !path_dir_is_away(dir))
       path_mkdir(dir);
    return dir;
 }
@@ -1026,15 +1047,18 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
 {
    char cheat_file[PATH_MAX_LENGTH];
 
+   cheat_manager_state.game_read = true;
+   cheat_manager_state.emptied   = false;
+
    if (cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
    {
       if (!cheat_manager_get_game_specific_filename(
                cheat_file, sizeof(cheat_file), path_cheat_user))
          return;
-      if (     !path_is_valid(cheat_file)
+      if (     !path_presence_soon(cheat_file)
             && (   !cheat_manager_get_game_specific_filename(
                      cheat_file, sizeof(cheat_file), path_cheat_database)
-                || !path_is_valid(cheat_file)))
+                || !path_presence_soon(cheat_file)))
          return;
    }
    else if (!cheat_manager_get_game_specific_filename(
@@ -1043,6 +1067,18 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
 
    if (cheat_manager_load(cheat_file, true))
       RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
+   else if (cheat_manager_state.unread)
+      cheat_manager_state.game_read = false;
+}
+
+/* Whether the share of @cheat_file has just not answered: it is not
+ * waited for again. */
+static bool cheat_manager_no_answer(const char *cheat_file)
+{
+   if (!path_is_unanswered(cheat_file))
+      return false;
+   runloop_msg_save_failed(cheat_file);
+   return true;
 }
 
 void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
@@ -1050,30 +1086,37 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
 {
    char cheat_file[PATH_MAX_LENGTH];
    cheat_manager_t *cheat_st = &cheat_manager_state;
+   bool user                 = cheat_manager_user_dir_active(
+         path_cheat_database, path_cheat_user);
 
-   if (cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
+   /* An empty list deletes the file only when its cheats were deleted:
+    * it is also empty when they could not be read, or were not. No copy
+    * may be left in the other folder to load next time. */
+   if (!cheat_st->size)
    {
-      if (!cheat_st->cheats)
+      if (!cheat_st->emptied || !cheat_st->game_read)
          return;
-      /* No copy may be left in the other folder to load next time */
-      if (!cheat_st->size)
-      {
-         if (cheat_manager_get_game_specific_filename(
+      if (     user
+            && cheat_manager_get_game_specific_filename(
                   cheat_file, sizeof(cheat_file), path_cheat_user))
-            filestream_delete(cheat_file);
-         if (cheat_manager_get_game_specific_filename(
-                  cheat_file, sizeof(cheat_file), path_cheat_database))
-            filestream_delete(cheat_file);
-         return;
-      }
+         filestream_delete(cheat_file);
+      if (cheat_manager_get_game_specific_filename(
+               cheat_file, sizeof(cheat_file), path_cheat_database))
+         filestream_delete(cheat_file);
+      return;
+   }
+
+   if (user)
+   {
       /* Back to Cheat Files only when the game's file is there alone */
       if (!cheat_manager_get_game_specific_filename(
-               cheat_file, sizeof(cheat_file), path_cheat_user))
+               cheat_file, sizeof(cheat_file), path_cheat_user)
+            || cheat_manager_no_answer(cheat_file))
          return;
-      if (     !path_is_valid(cheat_file)
+      if (     !path_presence(cheat_file)
             && cheat_manager_get_game_specific_filename(
                   cheat_file, sizeof(cheat_file), path_cheat_database)
-            && !path_is_valid(cheat_file)
+            && !path_presence(cheat_file)
             && !cheat_manager_get_game_specific_filename(
                   cheat_file, sizeof(cheat_file), path_cheat_user))
          return;
@@ -1082,7 +1125,17 @@ void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
             cheat_file, sizeof(cheat_file), path_cheat_database))
       return;
 
-   cheat_manager_game_specific_mkdir(cheat_file);
+   if (cheat_manager_no_answer(cheat_file))
+      return;
+
+   /* Made without the file having been read, as in netplay: the list
+    * does not have the cheats that are in it, or may be in it when its
+    * share does not say */
+   if (!cheat_st->game_read && path_presence(cheat_file) != 0)
+      return;
+
+   cheat_manager_game_specific_mkdir(cheat_file,
+         user ? path_cheat_user : path_cheat_database);
    if (cheat_manager_save(cheat_file, NULL, true))
       RARCH_LOG("[Cheats] Save game-specific cheatfile: \"%s\".\n", cheat_file);
 }
@@ -1092,9 +1145,15 @@ bool cheat_manager_save_as(const char *name,
 {
    if (!cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
       return cheat_manager_save(name, path_cheat_database, false);
-   if (!path_is_directory(path_cheat_user))
+   if (!path_is_directory(path_cheat_user) && !path_dir_is_away(path_cheat_user))
       path_mkdir(path_cheat_user);
    return cheat_manager_save(name, path_cheat_user, false);
+}
+
+void cheat_manager_session_begin(void)
+{
+   cheat_manager_free();
+   cheat_manager_state.game_read = false;
 }
 
 void cheat_manager_state_free(void)
@@ -1106,7 +1165,11 @@ void cheat_manager_alloc_if_empty(void)
 {
    cheat_manager_t *cheat_st = &cheat_manager_state;
    if (!cheat_st->cheats)
+   {
+      bool emptied      = cheat_st->emptied;
       cheat_manager_new(0);
+      cheat_st->emptied = emptied;
+   }
 }
 
 /* The core memory region an address lies in, kept across a walk so

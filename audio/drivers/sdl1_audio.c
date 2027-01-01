@@ -137,7 +137,6 @@ static void *sdl1_audio_init(const char *device,
    int frames;
    size_t bufsize;
    SDL_AudioSpec spec           = {0};
-   void *tmp                    = NULL;
    sdl1_audio_t *sdl            = NULL;
    uint32_t sdl_subsystem_flags = SDL_WasInit(0);
 
@@ -242,22 +241,22 @@ static void *sdl1_audio_init(const char *device,
          (unsigned)sdl->device_spec.samples,
          (unsigned)(sdl->device_spec.samples * 1000 / (*new_rate)));
 
-   tmp                    = calloc(1, bufsize);
    sdl->speaker_ring_size = bufsize;
-   sdl->speaker_ring_init = retro_spsc_init(&sdl->speaker_ring, bufsize);
+   sdl->speaker_ring_init = retro_spsc_init_mirrored(&sdl->speaker_ring, bufsize);
 
    /* Bail on OOM. */
    if (!sdl->speaker_ring_init)
    {
-      free(tmp);
       sdl1_audio_free(sdl);
       return NULL;
    }
 
-   if (tmp)
+   /* Silence ahead of the first audio; an empty ring lends all of it. */
    {
-      retro_spsc_write(&sdl->speaker_ring, tmp, bufsize);
-      free(tmp);
+      void *ptr = NULL;
+      retro_spsc_write_begin(&sdl->speaker_ring, &ptr);
+      memset(ptr, 0, bufsize);
+      retro_spsc_write_end(&sdl->speaker_ring, bufsize);
    }
 
    RARCH_DBG("[SDL audio] Initialized speaker sample queue with %u bytes.\n", bufsize);

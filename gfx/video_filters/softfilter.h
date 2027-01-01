@@ -111,6 +111,12 @@ const struct softfilter_implementation *softfilter_get_implementation(
 /* Optional color formats */
 #define SOFTFILTER_FMT_RGB4444  (1 << 2)
 
+/* Not a format: set in what query_output_formats returns by a filter
+ * that never reads the output it is given, in this frame or a later one,
+ * and writes it in order along each row. It may then be handed memory
+ * that is slow to read, and other memory every frame. */
+#define SOFTFILTER_OUT_WRITE_ONLY (1 << 16)
+
 #define SOFTFILTER_BPP_RGB565   2
 #define SOFTFILTER_BPP_XRGB8888 4
 

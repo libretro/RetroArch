@@ -73,6 +73,7 @@ typedef struct fake_drv
    /* Image chains made from the main preset: tries, the last one's xr,
     * and whether they fail */
    int image_made, image_last_xr, image_fails;
+   int images_later, images_asked;   /* a load builds them */
    /* A retired chain's slot and generation (0: none) still held */
    int held_slot, held_gen;
 } fake_drv_t;
@@ -3400,6 +3401,12 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
    return d->image_fails ? NULL : &image_objs[screen];
 }
 
+static bool fake_image_later(fake_drv_t *d)
+{
+   d->images_asked++;
+   return d->images_later != 0;
+}
+
 #define VV_FN(name)                     fake_vv_##name
 #define VV_DRV                          fake_drv_t
 #define VV_CHAIN                        fake_chain_t
@@ -3425,6 +3432,7 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_OWN_HELD(drv, t)             fake_own_held(drv, t)
 #define VV_WINDOWS
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
+#define VV_IMAGE_LATER(drv)             fake_image_later(drv)
 #define VV_ROWS_UP
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
 #include "gfx/video_views_draw.h"
@@ -3473,6 +3481,7 @@ static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
+#define VV_IMAGE_LATER(drv)             fake_image_later(drv)
 #include "gfx/video_views_draw.h"
 
 static void layout_3ds(video_views_map_t *map, video_views_layout_t *l,
@@ -5522,50 +5531,53 @@ static void test_layout_prefs(void)
    global.gap            = 8;
    global.small_position = VIDEO_SMALL_POSITION_BELOW;
    global.small_size     = 75;
-   video_layout_prefs_resolve(NULL, &global, &out);
+   video_layout_set_resolve(NULL, -1, &global, &out);
    CHECK(t_layout_is(&out, &global));
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    CHECK(t_layout_is(&out, &global));
 
    /* The two set from the store, the rest global */
    memset(&mine, 0, sizeof(mine));
    mine.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    mine.swap   = true;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
-   CHECK(prefs.layout_set == (T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP)));
-   CHECK(prefs.dirty);
+   video_layout_set_put(&prefs.layouts, -1,
+         T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(prefs.layouts.set == (T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP)));
+   CHECK(prefs.layouts.dirty);
    want        = global;
    want.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    want.swap   = true;
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    CHECK(t_layout_is(&out, &want));
    /* In place, as the driver resolves */
    out = global;
-   video_layout_prefs_resolve(&prefs, &out, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &out, &out);
    CHECK(t_layout_is(&out, &want));
 
    /* The same values again change nothing */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
-   CHECK(!prefs.dirty);
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1,
+         T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(!prefs.layouts.dirty);
    mine.layout = VIDEO_SCREEN_LAYOUT_SINGLE;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
-   CHECK(prefs.dirty && prefs.layout.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.layouts.dirty);
+   CHECK(prefs.layouts.values.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
 
    /* Clearing one unset changes nothing; one set shows the global value */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(GAP), NULL);
-   CHECK(!prefs.dirty);
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), NULL);
-   CHECK(prefs.dirty && prefs.layout_set == T_LAYOUT(SWAP));
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(GAP), NULL);
+   CHECK(!prefs.layouts.dirty);
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), NULL);
+   CHECK(prefs.layouts.dirty && prefs.layouts.set == T_LAYOUT(SWAP));
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    want.layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
    CHECK(t_layout_is(&out, &want));
 
    /* A value stored equal to a cleared one's is a change too */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
-   CHECK(prefs.dirty && (prefs.layout_set & T_LAYOUT(LAYOUT)));
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.layouts.dirty && (prefs.layouts.set & T_LAYOUT(LAYOUT)));
 
    /* Each from the store, alone */
    mine.swap           = true;
@@ -5576,7 +5588,7 @@ static void test_layout_prefs(void)
    for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
    {
       memset(&prefs, 0, sizeof(prefs));
-      video_layout_prefs_set(&prefs, VIDEO_LAYOUT_PREF_BIT(p), &mine);
+      video_layout_set_put(&prefs.layouts, -1, VIDEO_LAYOUT_PREF_BIT(p), &mine);
       want = global;
       switch (p)
       {
@@ -5599,7 +5611,7 @@ static void test_layout_prefs(void)
             want.small_size     = mine.small_size;
             break;
       }
-      video_layout_prefs_resolve(&prefs, &global, &out);
+      video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
       CHECK(t_layout_is(&out, &want));
    }
 }
@@ -10582,6 +10594,26 @@ static void t_own_image_build(const t_own_fns_t *f)
          && d.own_last == &o[5] && d.own_last_gen == 5
          && set.image[3] == &image_objs[3]);
    CHECK(!set.image_gen[3] && !set.image_slot[3]);
+
+   /* Left to a load: all that lack one named, asked for once, one from a
+    * file let go, and what is built or failed not named. The headset's
+    * are built here still. */
+   memset(&d, 0, sizeof(d));
+   memset(&own, 0, sizeof(own));
+   memset(&set, 0, sizeof(set));
+   memset(&map, 0, sizeof(map));
+   d.images_later    = 1;
+   own.image_failed  = 0x8;
+   set.image[1]      = &image_objs[1];
+   set.image_gen[1]  = 7;
+   set.image[4]      = &image_objs[4];
+   CHECK(!f->image_build(&d, &own, &set, &map, 0x1e, false)
+         && !d.image_made && d.images_asked == 1 && own.image_later == 0x6
+         && !set.image[1] && d.own_retired == 1);
+   CHECK(!f->image_build(&d, &own, &set, &map, 0x10, false)
+         && !own.image_later && d.images_asked == 1);
+   CHECK(f->image_build(&d, &own, &set, &map, 0x2, true)
+         && d.image_made == 1 && d.images_asked == 1);
 }
 
 /* Image screen 2's file chain across a Filter change, as a frame takes,

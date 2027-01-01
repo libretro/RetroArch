@@ -190,15 +190,21 @@ static int extended(id<MTLDevice> device, NSString *dir)
    for (k = 0; k < 2; k++)
    {
       id<MTLLibrary> vs = load(device, dir, [NSString stringWithFormat:@"pull_vs%s", as[k]].UTF8String, YES);
-      for (i = 0; i < 4; i++)
+      id<MTLLibrary> layer = load(device, dir, [NSString stringWithFormat:@"layer_vs%s", as[k]].UTF8String, YES);
+      for (i = 0; i < 5; i++)
       {
          MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
-         NSString *name = [NSString stringWithFormat:@"%s%s", fs[i], as[k]];
+         /* the fifth: the stage that chooses the layer, with the first's */
+         NSString *name = [NSString stringWithFormat:@"%s%s", i == 4 ? "layer_vs" : fs[i], as[k]];
          id<MTLLibrary> lib;
+         if (i == 4 && ![device supportsFamily:MTLGPUFamilyApple5]
+               && ![device supportsFamily:MTLGPUFamilyMac2])
+            continue;
          if (i == 3 && (!k || ![device supportsFamily:MTLGPUFamilyApple1]))
             continue;   /* Metal 2.3's, on a tiled GPU */
-         lib                   = load(device, dir, name.UTF8String, YES);
-         psd.vertexFunction    = [vs newFunctionWithName:@"main0"];
+         lib                   = i == 4 ? load(device, dir, [NSString stringWithFormat:@"%s%s", fs[0],
+               as[k]].UTF8String, YES) : load(device, dir, name.UTF8String, YES);
+         psd.vertexFunction    = [i == 4 ? layer : vs newFunctionWithName:@"main0"];
          psd.fragmentFunction  = [lib newFunctionWithName:@"main0"];
          psd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
          psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;

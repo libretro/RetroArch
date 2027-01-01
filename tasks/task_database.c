@@ -781,6 +781,14 @@ enum manual_scan_dir_state
    MANUAL_SCAN_DIR_FILLED
 };
 
+/* Content paths live through the slice. Cleanup can delete its entry. */
+struct manual_scan_progress
+{
+   const char *file;
+   int percent;
+   char title[128];
+};
+
 struct scan_m3u
 {
    const char *path;
@@ -830,6 +838,7 @@ typedef struct manual_scan_handle
     * symlinks resolved ("" if that fails or changes nothing) and the
     * last folder outside it looked in. NULL until an entry needs it. */
    char *clean_buf;
+   playlist_look_t clean_look;
    playlist_config_t playlist_config; /* size_t alignment */
    size_t playlist_size;
    size_t playlist_index;
@@ -890,6 +899,8 @@ typedef struct manual_scan_handle
    playlist_write_t *scan_write;
    playlist_t *scan_write_playlist;
    bool scan_write_frees;
+   /* The last playlist that could not be written, or NULL */
+   char *scan_unsaved;
 } manual_scan_handle_t;
 
 struct manual_scan_task_state
@@ -1158,6 +1169,20 @@ static bool manual_scan_group_flush_takes(
    return true;
 }
 
+/* Sorts the playlist that was added to. The way the user has it sorted
+ * stays: one set not to be is left in its order, unless all of it is new. */
+static void manual_scan_sort(const manual_scan_handle_t *manual_scan)
+{
+   playlist_t *playlist         = manual_scan->flush_playlist;
+   enum playlist_sort_mode mode = playlist_get_sort_mode(playlist);
+   if (     mode == PLAYLIST_SORT_MODE_OFF
+         && !manual_scan->task_config->overwrite_playlist)
+      return;
+   playlist_set_sort_mode(playlist, PLAYLIST_SORT_MODE_DEFAULT);
+   playlist_qsort(playlist);
+   playlist_set_sort_mode(playlist, mode);
+}
+
 /* Ends the flush's pass for a group member, sorting it if it took a
  * result, and starts the next member's; false after the last, which
  * the flush closes itself. */
@@ -1170,9 +1195,7 @@ static bool manual_scan_group_flush_next(manual_scan_handle_t *manual_scan)
    {
       RARCH_LOG("[Scanner] Added %u entries to \"%s\".\n",
             manual_scan->flush_added, manual_scan->flush_group);
-      playlist_set_sort_mode(manual_scan->flush_playlist,
-            PLAYLIST_SORT_MODE_DEFAULT);
-      playlist_qsort(manual_scan->flush_playlist);
+      manual_scan_sort(manual_scan);
       manual_scan->flush_playlist = NULL;
       manual_scan->flush_added    = 0;
    }
@@ -1183,46 +1206,28 @@ static bool manual_scan_group_flush_next(manual_scan_handle_t *manual_scan)
    return true;
 }
 #ifdef HAVE_LIBRETRODB
-static enum scan_verdict task_database_iterate_start(retro_task_t *task,
-      database_info_handle_t *db,
-      const char *name)
+static void task_database_iterate_start(manual_scan_handle_t *manual_scan,
+      struct manual_scan_progress *progress, const char *name)
 {
-   char msg[128];
-   const char *basename_path = (name && *name)
-         ? path_basename_nocompression(name) : "";
-   manual_scan_handle_t *manual_scan = NULL;
+   const char *base = (name && *name)
+         ? path_basename_nocompression(name) : NULL;
 
-   msg[0] = '\0';
-
-   if (!task)
-      return SCAN_VERDICT_ERROR;
-
-   if (!(manual_scan = (manual_scan_handle_t*)task->state))
-      return SCAN_VERDICT_ERROR;
-
-   if (basename_path && *basename_path)
-      snprintf(msg, sizeof(msg),
-         STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
-         manual_scan->content_list_index + 1,
-         (size_t)manual_scan->content_list->size,
-         basename_path);
-
-   if (*msg)
+   if (base && *base)
    {
-      task_free_title(task);
-      task_set_title(task, strdup(msg));
-      if (manual_scan->content_list->size != 0)
-         task_set_progress(task,
-               roundf((float)manual_scan->content_list_index /
-                  ((float)manual_scan->content_list->size / 100.0f)));
-      RARCH_LOG("[Scanner] %s", msg);
+      size_t count = manual_scan->content_list->size;
+      size_t index = manual_scan->content_list_index;
+
+      progress->file = NULL;
+      snprintf(progress->title, sizeof(progress->title),
+            STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
+            index + 1, count, base);
+      progress->percent = roundf((float)index / ((float)count / 100.0f));
+      RARCH_LOG("[Scanner] %s", progress->title);
       if (manual_scan->task_config->cli_scan_output)
-         printf("%s", msg);
+         printf("%s", progress->title);
    }
 
-   db->status = DATABASE_STATUS_ITERATE;
-
-   return SCAN_VERDICT_CONTINUE;
+   manual_scan->handle.status = DATABASE_STATUS_ITERATE;
 }
 
 static void task_database_cue_prune(struct scan_paths *list,
@@ -1695,7 +1700,7 @@ static void task_database_sort_crcs(uint32_t *crcs, size_t n,
    unsigned shift;
    bool allocated = false;
 
-   if (n < 512 || n > (SIZE_MAX - 256 * sizeof(size_t)) / sizeof(*crcs))
+   if (n < 512 || n > (SIZE_MAX / 2 - 256 * sizeof(size_t)) / sizeof(*crcs))
    {
       qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
       return;
@@ -1990,7 +1995,9 @@ static scan_members_t *task_database_members_read(const char *path,
       task_database_members_free(m);
       return NULL;
    }
-   if (!skip_fp && fp_count)
+   /* Keep the optional fingerprint within the signed object-size
+    * limit before sizing either borrowed storage or a heap buffer. */
+   if (!skip_fp && fp_count && fp_count <= SIZE_MAX / 2 / sizeof(uint32_t))
    {
       /* No more members or names are appended. Lend their unused tails
        * and the closed iterator until the fingerprint is complete. */
@@ -2001,9 +2008,8 @@ static scan_members_t *task_database_members_read(const char *path,
       size_t name_pad = (sizeof(size_t) - (uintptr_t)name_spare % sizeof(size_t))
          % sizeof(size_t);
       size_t crc_bytes = fp_count * sizeof(uint32_t);
-      size_t reserved = crc_bytes <= SIZE_MAX - (sizeof(size_t) - 1)
-         ? (crc_bytes + sizeof(size_t) - 1) / sizeof(size_t) * sizeof(size_t)
-         : SIZE_MAX;
+      size_t reserved = (crc_bytes + sizeof(size_t) - 1)
+         / sizeof(size_t) * sizeof(size_t);
       uint32_t *crcs = (uint32_t*)w;
       void *sort_scratch = spare;
       size_t sort_size = spare_size;
@@ -2031,7 +2037,7 @@ static scan_members_t *task_database_members_read(const char *path,
             crcs = (uint32_t*)spare;
             sort_scratch = NULL;
             sort_size = 0;
-            if (reserved != SIZE_MAX && reserved <= spare_size)
+            if (reserved <= spare_size)
             {
                sort_scratch = spare + reserved;
                sort_size = spare_size - reserved;
@@ -4793,7 +4799,7 @@ static bool task_database_check_serial_and_crc(
            string_starts_with(db_name, "Sega - Dreamcast"));
 }
 
-/* The XDVDFS_REGION_* a Redump region list ("USA, Europe") names:
+/* The XDVDFS_REGION_* a Redump region list ("USA / Europe") names:
  * the Xbox's three, North America, Japan with the rest of Asia, and
  * the rest of the world */
 static uint8_t task_database_xbox_regions(const char *list)
@@ -4809,9 +4815,9 @@ static uint8_t task_database_xbox_regions(const char *list)
       size_t      len, i;
       uint8_t     r = XDVDFS_REGION_REST;
 
-      while (*list == ' ' || *list == ',')
+      while (*list == ' ' || *list == ',' || *list == '/')
          list++;
-      for (end = list; *end && *end != ','; end++) { }
+      for (end = list; *end && *end != ',' && *end != '/'; end++) { }
       len = (size_t)(end - list);
       while (len && list[len - 1] == ' ')
          len--;
@@ -5370,6 +5376,18 @@ static bool manual_scan_within_budget(void *ud)
    return task_nbio_slice_within_budget(ud, 0, 0);
 }
 
+/* Written, or not: what was found is then in no file */
+static void manual_scan_written(manual_scan_handle_t *manual_scan,
+      playlist_t *playlist)
+{
+   if (playlist_is_saved(playlist))
+      return;
+   free(manual_scan->scan_unsaved);
+   manual_scan->scan_unsaved = strdup(path_basename(
+            playlist_get_conf_path(playlist)));
+   manual_scan->result.failed = true;
+}
+
 /* Drives the playlist write in flight under @b; true once there is
  * none left, the playlist freed if it was handed over to be. */
 static bool manual_scan_write_tick(manual_scan_handle_t *manual_scan,
@@ -5386,6 +5404,7 @@ static bool manual_scan_write_tick(manual_scan_handle_t *manual_scan,
             manual_scan->scan_write_playlist);
       manual_scan->scan_write = NULL;
    }
+   manual_scan_written(manual_scan, manual_scan->scan_write_playlist);
    if (manual_scan->scan_write_frees)
       playlist_free(manual_scan->scan_write_playlist);
    manual_scan->scan_write_playlist = NULL;
@@ -5691,9 +5710,7 @@ static bool manual_scan_end_flush_tick(
    if (manual_scan->flush_playlist)
    {
       RARCH_LOG("[Scanner] Added %u entries to \"%s\".\n", manual_scan->flush_added, manual_scan->flush_group);
-      /* Ensure playlist is alphabetically sorted (matches manual scan behavior) */
-      playlist_set_sort_mode(manual_scan->flush_playlist, PLAYLIST_SORT_MODE_DEFAULT);
-      playlist_qsort(manual_scan->flush_playlist);
+      manual_scan_sort(manual_scan);
       /* Write and free whatever this flush opened.  Only the
        * single-playlist path borrows manual_scan->playlist, which the
        * handle teardown owns; comparing the handles says that exactly,
@@ -5806,6 +5823,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
    /* ...or mid-write: the file stays as it was */
    playlist_write_abort(manual_scan->scan_write);
    manual_scan->scan_write = NULL;
+   free(manual_scan->scan_unsaved);
+   manual_scan->scan_unsaved = NULL;
    if (manual_scan->scan_write_frees)
       playlist_free(manual_scan->scan_write_playlist);
    manual_scan->scan_write_playlist = NULL;
@@ -5845,6 +5864,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
       free(manual_scan->clean_buf);
       manual_scan->clean_buf = NULL;
    }
+   free(manual_scan->clean_look.buf);
+   manual_scan->clean_look.buf = NULL;
 
    /* A cancelled task can die mid-walk or mid-DAT-read; the
     * iterator closes any directory handles still open, and the
@@ -6867,13 +6888,19 @@ static bool manual_scan_clean_drop(manual_scan_handle_t *manual_scan,
    char *delim     = NULL;
    bool inside     = false;
    bool valid      = false;
+   int there       = 0;
 
    if (!path || !*path)
       return true;
 
    /* Nearly every entry stops here, with no copy of its path and no
     * look at the content folder. */
-   valid = playlist_content_path_is_valid(path);
+   if ((there = playlist_content_path_presence(path)) < 0)
+   {
+      RARCH_WARN("[Scanner] Kept, its share does not answer: \"%s\".\n", path);
+      return false;
+   }
+   valid = there > 0;
    if (   valid
        && (   !manual_scan->clean_exts
            || !(ext = path_get_extension(path))
@@ -6910,7 +6937,15 @@ static bool manual_scan_clean_drop(manual_scan_handle_t *manual_scan,
    {
       if (manual_scan->clean_content_state == MANUAL_SCAN_DIR_UNKNOWN)
          manual_scan->clean_content_state = manual_scan_probe_dir(dir);
-      return manual_scan->clean_content_state == MANUAL_SCAN_DIR_FILLED;
+      if (manual_scan->clean_content_state != MANUAL_SCAN_DIR_FILLED)
+         return false;
+      /* A folder in it may still be a drive's or a share's */
+      if (playlist_content_is_gone(&manual_scan->clean_look, s,
+               manual_scan_path_in_dir(s, dir) ? dir : root))
+         return true;
+      RARCH_WARN("[Scanner] Kept, its drive or share is not available: \"%s\".\n",
+            path);
+      return false;
    }
    path_basedir(s);
    if (!string_is_equal(s, last_dir))
@@ -6932,7 +6967,8 @@ enum scan_step
 /* One step of the ITERATE family: a cleanup entry, a database probe or
  * a playlist add. */
 static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
-      manual_scan_handle_t *manual_scan, nbio_budget_t *b)
+      manual_scan_handle_t *manual_scan, nbio_budget_t *b,
+      struct manual_scan_progress *progress)
 {
 #ifdef HAVE_LIBRETRODB
    database_info_handle_t  *dbinfo  = &manual_scan->handle;
@@ -6941,7 +6977,9 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
    (void)b;
 #endif
 
-#ifdef SCAN_HAVE_READERS
+#ifndef SCAN_HAVE_READERS
+   (void)task;
+#else
    switch (manual_scan->status)
    {
       case DATABASE_SCAN_ITERATE_START:
@@ -6969,25 +7007,20 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             {
                size_t _len;
                const char *entry_file     = NULL;
-               char task_title[128];
 
-               /* Update progress display */
-               task_free_title(task);
-
-               _len = strlcpy(task_title,
+               progress->file = NULL;
+               _len = strlcpy(progress->title,
                      msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_PLAYLIST_CLEANUP),
-                     sizeof(task_title));
+                     sizeof(progress->title));
 
-               if (   _len < sizeof(task_title)
-                   && (entry->path && *entry->path)
+               if (   _len < sizeof(progress->title)
+                   && entry->path && *entry->path
                    && (entry_file = path_basename(entry->path)))
-                  strlcpy(task_title       + _len,
-                        entry_file,
-                        sizeof(task_title) - _len);
+                  strlcpy(progress->title + _len, entry_file,
+                        sizeof(progress->title) - _len);
 
-               task_set_title(task, strdup(task_title));
-               task_set_progress(task, (manual_scan->playlist_index * 100) /
-                     manual_scan->playlist_size);
+               progress->percent = (manual_scan->playlist_index * 100) /
+                     manual_scan->playlist_size;
 
                delete_entry = manual_scan_clean_drop(manual_scan,
                      entry->path);
@@ -7050,7 +7083,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             task_database_cleanup_state(dbstate);
             dbstate->list_index  = 0;
             dbstate->entry_index = 0;
-            task_database_iterate_start(task, dbinfo, content_path);
+            task_database_iterate_start(manual_scan, progress, content_path);
             manual_scan->status = DATABASE_SCAN_ITERATE_CONTENT;
             dbinfo->type = DATABASE_TYPE_ITERATE;
          }
@@ -7155,29 +7188,13 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
 
             if (content_path && *content_path)
             {
-               size_t _len;
-               char task_title[128];
                const char *content_file = path_basename(content_path);
                /* todo: prob not here? */
                char label[NAME_MAX_LENGTH];
-               char playlist_content_path[PATH_MAX_LENGTH];
 
-               /* Update progress display */
-               task_free_title(task);
-
-               _len = strlcpy(task_title,
-                     msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_IN_PROGRESS),
-                     sizeof(task_title));
-
-               if (_len < sizeof(task_title) && content_file && *content_file)
-                  strlcpy(task_title       + _len,
-                        content_file,
-                        sizeof(task_title) - _len);
-
-               task_set_title(task, strdup(task_title));
-               task_set_progress(task,
-                     (manual_scan->content_list_index * 100) /
-                     manual_scan->content_list->size);
+               progress->file = content_file ? content_file : "";
+               progress->percent = (manual_scan->content_list_index * 100) /
+                     manual_scan->content_list->size;
                if (manual_scan_cli_lines(manual_scan))
                   printf(STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
                         manual_scan->content_list_index + 1,
@@ -7199,16 +7216,10 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                }
                else
                {
-                  /* Add content to playlist */
-                  /* Get 'actual' content path */
-                  playlist_content_path[0]='\0';
                   if (!manual_content_scan_get_playlist_content_path(
                         manual_scan->task_config, content_path, content_type,
-                        playlist_content_path, sizeof(playlist_content_path)))
-                  {
+                        NULL, 0))
                      RARCH_WARN("[Scanner] Could not add manual scan result %s\n", content_path);
-                     playlist_content_path[0]='\0';
-                  }
                   else
                   {
                      /* Get entry label */
@@ -7302,36 +7313,46 @@ static bool manual_scan_status_is_iterate(enum manual_scan_status status)
 static bool task_manual_scan_iterate_tick(retro_task_t *task,
       manual_scan_handle_t *manual_scan)
 {
+   struct manual_scan_progress progress;
    nbio_budget_t b;
-   bool finished = false;
+   enum scan_step step = SCAN_STEP_NEXT;
 
+   progress.percent = -1;
+   progress.file    = NULL;
    task_nbio_slice_open(&b);
    while (task_nbio_slice_within_budget(&b, 0, 0))
    {
-      enum scan_step step = task_manual_scan_iterate_step(task,
-            manual_scan, &b);
+      step = task_manual_scan_iterate_step(task, manual_scan, &b, &progress);
 
-      if (step == SCAN_STEP_FINISHED)
-      {
-         finished = true;
-         break;
-      }
-      /* A reader's wake ends the park. */
-      if (step == SCAN_STEP_WAIT)
-      {
-         task_queue_park(task, SCAN_READER_PARK_USEC);
-         break;
-      }
-      if (!manual_scan_status_is_iterate(manual_scan->status))
+      if (   step != SCAN_STEP_NEXT
+          || !manual_scan_status_is_iterate(manual_scan->status))
          break;
    }
+   if (progress.percent >= 0)
+   {
+      if (progress.file)
+      {
+         size_t len = strlcpy(progress.title,
+               msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_IN_PROGRESS),
+               sizeof(progress.title));
+         if (len < sizeof(progress.title))
+            strlcpy(progress.title + len, progress.file,
+                  sizeof(progress.title) - len);
+      }
+      task_free_title(task);
+      task_set_title(task, strdup(progress.title));
+      task_set_progress(task, progress.percent);
+   }
+   /* Publish the current filename before parking for a reader. */
+   if (step == SCAN_STEP_WAIT)
+      task_queue_park(task, SCAN_READER_PARK_USEC);
    task_nbio_slice_close(&b);
 #ifdef SCAN_HAVE_READERS
    /* The list is done: M3U and END run without the readers. */
    if (!manual_scan_status_is_iterate(manual_scan->status))
       scan_readers_stop(manual_scan);
 #endif
-   return finished;
+   return step == SCAN_STEP_FINISHED;
 }
 
 static const char *manual_scan_cli_name(
@@ -7441,7 +7462,8 @@ static void task_manual_content_scan_handler(retro_task_t *task)
       case MANUAL_SCAN_END:
          {
             const char *msg  = NULL;
-            bool no_database = false;
+            bool failed      = false;
+            char unsaved[NAME_MAX_LENGTH + 64];
 
             /* Batch update all playlists with accumulated results,
              * spread across gathers under the shared window. */
@@ -7453,7 +7475,10 @@ static void task_manual_content_scan_handler(retro_task_t *task)
             }
             /* If no results, still write an empty playlist, if it is specified. */
             else if (manual_scan->task_config->target_is_single_determined_playlist)
+            {
                playlist_write_file(manual_scan->playlist);
+               manual_scan_written(manual_scan, manual_scan->playlist);
+            }
             if (   manual_scan->group
                 && !manual_scan_group_write_tick(manual_scan))
                break;   /* more members next gather */
@@ -7466,7 +7491,7 @@ static void task_manual_content_scan_handler(retro_task_t *task)
             {
                msg = msg_hash_to_str(MSG_SCANNING_NO_DATABASE);
                task_set_error(task, strdup(msg));
-               no_database = true;
+               failed = true;
             }
             else 
             {
@@ -7478,13 +7503,22 @@ static void task_manual_content_scan_handler(retro_task_t *task)
 #else
             msg = msg_hash_to_str(MSG_SCANNING_OF_DIRECTORY_FINISHED);
 #endif
+            if (manual_scan->scan_unsaved && !failed)
+            {
+               snprintf(unsaved, sizeof(unsaved), "%s \"%s\".",
+                     msg_hash_to_str(MSG_FAILED_TO_SAVE),
+                     manual_scan->scan_unsaved);
+               msg    = unsaved;
+               task_set_error(task, strdup(msg));
+               failed = true;
+            }
             task_free_title(task);
             task_set_title(task, strdup(msg));
             task_set_progress(task, 100);
             RARCH_LOG("[Scanner] %s\n", msg);
             if (manual_scan->task_config->cli_scan_output)
             {
-               if (no_database)
+               if (failed)
                   fprintf(stderr, "%s: %s\n",
                         manual_scan_cli_name(manual_scan), msg);
                else

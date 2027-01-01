@@ -43,6 +43,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 }
 
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
+void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 
 static unsigned notified = 0;
 void ui_companion_driver_notify_core_options(void) { notified++; }

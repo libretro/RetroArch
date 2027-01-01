@@ -145,6 +145,13 @@ def main():
         run([os.environ.get("OBJC", "clang")] + flags + [str(hw_core_unit), "-o", str(hw_core_exe)] + libs)
         run([str(hw_core_exe)])
         if args.mock:
+            fx = (HERE / "upscaler_mock.m").read_text(encoding="utf-8")
+            fx = fx.replace("/* SHIPPING_FX */", source.split("/* METAL_FX_BEGIN */", 1)[1].split("/* METAL_FX_END */", 1)[0])
+            fx_unit, fx_exe = tmp / "upscaler.m", tmp / "upscaler"
+            fx_unit.write_text(fx, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", "-DHAVE_TEMPORAL_UPSCALER", "-Wno-unused-parameter", "-I" + str(ROOT), str(fx_unit), "-o", str(fx_exe)] + libs + ["-lm", "-ldl"])
+            run([str(fx_exe)])
+        if args.mock:
             write = (HERE / "frame_write_mock.m").read_text(encoding="utf-8")
             write = write.replace("/* DISPLAY_HEADER */", '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')
             write = write.replace("/* SHIPPING_WRITE */", source.split("/* METAL_FRAME_WRITE_BEGIN */", 1)[1].split("/* METAL_FRAME_WRITE_END */", 1)[0])

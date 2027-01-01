@@ -646,6 +646,23 @@ static int check_mix_over(void)
 
 
 
+#define PCM_SUM_FRAMES 700
+struct pcm_sum { const int16_t *pcm; size_t done; };
+
+static size_t pcm_sum_begin(void *user, const int16_t **pcm, size_t frames,
+      unsigned rate)
+{
+   struct pcm_sum *p = (struct pcm_sum*)user;
+   (void)rate;
+   *pcm = p->pcm + p->done * 2;
+   return frames < PCM_SUM_FRAMES - p->done ? frames : PCM_SUM_FRAMES - p->done;
+}
+
+static void pcm_sum_end(void *user, size_t frames)
+{
+   ((struct pcm_sum*)user)->done += frames;
+}
+
 static size_t pcm_fixture_begin(void *user, const int16_t **pcm,
       size_t frames, unsigned rate)
 {
@@ -865,7 +882,7 @@ static int check_pcm_source(void)
             fixed[i] = 1234;
             floating[i] = 0.25f;
          }
-         audio_mixer_mix_s16_into_float(floating, fixed, 8, 0, mode == 3);
+         audio_mixer_mix_s16_into_float(floating, 8, 0, mode == 3);
          bad += p.observed != 8;
       }
       else if (mode == 2)
@@ -893,6 +910,41 @@ static int check_pcm_source(void)
       bad += p.releases != 0;
       audio_mixer_destroy(sound);
       bad += p.releases != 1;
+   }
+   {
+      /* Int16 voices on a float mix: what leaves full scale between two
+       * voices is still there for the third, and only the whole is
+       * clipped. Unity, a fraction and a boost, each to the last bit. */
+      static int16_t wave[3][2 * PCM_SUM_FRAMES];
+      static float mix[2 * PCM_SUM_FRAMES];
+      static const int32_t gain[3] = { 0x10000, 0x8000, 0x20000 };
+      audio_mixer_sound_t *sum[3];
+      audio_mixer_voice_t *sv[3];
+      struct pcm_sum src[3];
+      unsigned v;
+      for (v = 0; v < 3; v++)
+      {
+         for (i = 0; i < 2 * PCM_SUM_FRAMES; i++)
+            wave[v][i] = v == 0 ? 32767 : v == 1 ? 30000 : (int16_t)(-9000 - (int)i);
+         src[v].pcm  = wave[v];
+         src[v].done = 0;
+         sum[v] = audio_mixer_load_pcm_source(&src[v], pcm_sum_begin,
+               pcm_sum_end, NULL);
+         sv[v]  = sum[v] ? audio_mixer_play_s16(sum[v], false, gain[v], NULL,
+               RESAMPLER_QUALITY_DONTCARE, NULL) : NULL;
+         if (!sv[v])
+            return 1;
+      }
+      for (i = 0; i < 2 * PCM_SUM_FRAMES; i++)
+         mix[i] = 0.5f;
+      audio_mixer_mix_s16_into_float(mix, PCM_SUM_FRAMES, 0x10000, false);
+      for (i = 0; i < 2 * PCM_SUM_FRAMES; i++)
+         bad += mix[i] != 0.5f + (32767 + 15000 + 2 * (-9000 - (int)i)) / 32768.0f;
+      for (v = 0; v < 3; v++)
+      {
+         audio_mixer_stop(sv[v]);
+         audio_mixer_destroy(sum[v]);
+      }
    }
    printf("%s live PCM lends, starvation, pause, float and s16 mixing\n", bad ? "FAIL" : "ok");
    return bad != 0;

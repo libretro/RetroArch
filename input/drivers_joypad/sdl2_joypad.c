@@ -179,13 +179,14 @@ static void sdl2_pad_connect(int device_index)
    }
 #endif
 
-   input_autoconfigure_connect(
+   input_autoconfigure_connect_ex(
          sdl2_joypad_name(id),
          NULL, NULL,
          sdl2_joypad.ident,
          id,
          vendor,
-         product);
+         product,
+         pad->controller ? AUTOCONF_FLAG_HAS_STANDARD_MAPPING : 0);
 
    if (pad->controller)
    {

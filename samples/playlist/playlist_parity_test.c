@@ -109,6 +109,8 @@ static unsigned lookup_malloc_calls;
       } \
    } while (0)
 
+static char *slurp(const char *path, long *len);
+
 static bool write_whole(const char *path, const char *data)
 {
    FILE *f = fopen(path, "wb");
@@ -375,6 +377,32 @@ static void lane_json_truncated(void)
    CHECK(e && streq(e->path, "/games/snes/Game One.sfc")
          && streq(e->label, "Game One"),
          "truncated: entry 0 contents");
+   {
+      /* What could not be read is not lost with the next write */
+      long len, bad_len;
+      char bad_path[520];
+      char *doc, *bad;
+      struct playlist_entry entry = {0};
+      entry.path      = (char*)"/games/new.bin";
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      snprintf(bad_path, sizeof(bad_path), "%s.bad", path);
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      bad = slurp(bad_path, &bad_len);
+      CHECK(bad && streq(bad, json_truncated), "truncated: kept beside it");
+      free(bad);
+      /* one that is whole now is not kept again */
+      remove(bad_path);
+      entry.path      = (char*)"/games/new2.bin";
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(!path_is_valid(bad_path), "truncated: kept once");
+      doc = slurp(path, &len);
+      CHECK(doc && strstr(doc, "new.bin") && strstr(doc, "new2.bin")
+            && strstr(doc, "Game One"), "truncated: written with the rest");
+      free(doc);
+   }
    playlist_free(pl);
    if (failures == had)
       fprintf(stderr, "[pass] json truncated lane\n");
@@ -534,6 +562,159 @@ static void lane_capacity(void)
       fprintf(stderr, "[pass] capacity lane\n");
 }
 
+
+/* The settings after the entries are read, and written back, whether or
+ * not there are more entries than are kept */
+static void lane_old_format_settings(void)
+{
+   unsigned had = failures;
+   unsigned entries;
+
+   for (entries = 3; entries < 9; entries += 2)
+   {
+      unsigned i, pass;
+      char path[512];
+      playlist_config_t config;
+      FILE *f;
+
+      snprintf(path, sizeof(path), "%s/oldset.lpl", fixture_dir);
+      if (!(f = fopen(path, "wb")))
+      {
+         CHECK(false, "old settings: fixture");
+         return;
+      }
+      for (i = 0; i < entries; i++)
+         fprintf(f, "/games/%u.bin\nL%u\nDETECT\nDETECT\n0|crc\nx.lpl\n", i, i);
+      fputs("default_core_path = \"/cores/a.so\"\n"
+            "default_core_name = \"Core A\"\n"
+            "label_display_mode = \"3\"\n"
+            "thumbnail_mode = \"2|3\"\n"
+            "sort_mode = \"2\" view_sort_mode = \"1\" view_group_mode = \"1\""
+            " thumbnail_match_mode = \"1\"\n", f);
+      fclose(f);
+
+      config_defaults(&config, path);
+      config.capacity   = 5;
+      config.old_format = true;
+      for (pass = 0; pass < 2; pass++)
+      {
+         struct playlist_entry entry = {0};
+         playlist_t *pl              = playlist_init(&config);
+         CHECK(pl != NULL, "old settings: init failed");
+         if (!pl)
+            return;
+         CHECK(playlist_size(pl) == (entries + pass > 5 ? 5 : entries + pass),
+               "old settings, %u: size %u", entries,
+               (unsigned)playlist_size(pl));
+         CHECK(   streq(playlist_get_default_core_path(pl), "/cores/a.so")
+               && streq(playlist_get_default_core_name(pl), "Core A"),
+               "old settings, %u: default core", entries);
+         CHECK(playlist_get_label_display_mode(pl) == 3,
+               "old settings, %u: labels", entries);
+         CHECK(   playlist_get_thumbnail_mode(pl, PLAYLIST_THUMBNAIL_RIGHT) == 2
+               && playlist_get_thumbnail_mode(pl, PLAYLIST_THUMBNAIL_LEFT) == 3
+               && playlist_thumbnail_match_with_filename(pl),
+               "old settings, %u: thumbnails", entries);
+         CHECK(   playlist_get_sort_mode(pl) == PLAYLIST_SORT_MODE_OFF
+               && playlist_get_view_sort_mode(pl) == 1
+               && playlist_get_view_group_mode(pl) == 1,
+               "old settings, %u: order", entries);
+         entry.path      = (char*)"/games/new.bin";
+         entry.core_path = (char*)"DETECT";
+         entry.core_name = (char*)"DETECT";
+         playlist_push(pl, &entry);
+         playlist_write_file(pl);
+         playlist_free(pl);
+      }
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] old-format settings lane\n");
+}
+
+/* With portable paths, a file of the old format, which cannot record the
+ * directory, is not written by being read; one of the new format is, once */
+static void lane_portable_read(void)
+{
+   unsigned had = failures;
+   unsigned old;
+
+   for (old = 0; old < 2; old++)
+   {
+      unsigned pass;
+      long before, after;
+      char path[512];
+      playlist_config_t config;
+
+      snprintf(path, sizeof(path), "%s/port%u.lpl", fixture_dir, old);
+      CHECK(write_whole(path, old ? old_format
+               : "{\"version\":\"1.5\",\"items\":[{\"path\":\"/games/a.bin\"}]}"),
+            "fixture write");
+      config_defaults(&config, path);
+      config.old_format = old != 0;
+      playlist_config_set_base_content_directory(&config, "/games");
+      for (pass = 0; pass < 2; pass++)
+      {
+         char *a = slurp(path, &before);
+         playlist_t *pl = playlist_init(&config);
+         char *b = slurp(path, &after);
+         bool same = a && b && before == after && !memcmp(a, b, (size_t)after);
+         CHECK(pl != NULL, "portable: init failed");
+         CHECK(same == (old || pass), "portable, %s, read %u: %s",
+               old ? "old" : "new", pass, same ? "not written" : "written");
+         playlist_free(pl);
+         free(a);
+         free(b);
+      }
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] portable read lane\n");
+}
+
+/* No slot (-1) neither replaces one that is there nor is written */
+static void lane_entry_slot(void)
+{
+   static const int slots[]  = { -1, 5, -1, 0, 7 };
+   static const int wanted[] = { -1, 5,  5, 5, 7 };
+   unsigned had = failures;
+   unsigned i;
+   char path[512];
+   char num[32];
+   playlist_config_t config;
+
+   snprintf(path, sizeof(path), "%s/slot.lpl", fixture_dir);
+   remove(path);
+   config_defaults(&config, path);
+   for (i = 0; i < ARRAY_SIZE(slots); i++)
+   {
+      long len;
+      char *doc;
+      struct playlist_entry entry   = {0};
+      const struct playlist_entry *e = NULL;
+      playlist_t *pl                = playlist_init(&config);
+      CHECK(pl != NULL, "slot: init failed");
+      if (!pl)
+         return;
+      entry.path      = (char*)"/games/one.bin";
+      entry.core_path = (char*)"DETECT";
+      entry.core_name = (char*)"DETECT";
+      PLAYLIST_SET_ENTRY_SLOT(&entry, slots[i]);
+      playlist_push(pl, &entry);
+      playlist_get_index(pl, 0, &e);
+      CHECK(e && PLAYLIST_ENTRY_SLOT(e) == wanted[i],
+            "slot, launch %u: %d, wanted %d", i,
+            e ? PLAYLIST_ENTRY_SLOT(e) : 0, wanted[i]);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      doc = slurp(path, &len);
+      snprintf(num, sizeof(num), "\"entry_slot\": %d", wanted[i]);
+      CHECK(doc && (wanted[i] > 0 ? strstr(doc, num) != NULL
+               : strstr(doc, "entry_slot") == NULL),
+            "slot, launch %u: the file", i);
+      free(doc);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] entry slot lane\n");
+}
 
 /* ------------------------------------------------------------------ */
 /* Budgeted lanes: the resumable API must produce byte-identical      */
@@ -966,6 +1147,8 @@ static char *slurp(const char *path, long *len)
          free(buf);
          buf = NULL;
       }
+      else
+         buf[*len] = '\0';
    }
    fclose(f);
    return buf;
@@ -1313,7 +1496,9 @@ static void lane_switch_supersedes_pending(void)
 #define SAF_SHORT_READ 512
 
 static unsigned saf_read_calls;
+static unsigned saf_stat_calls;
 static int64_t saf_read_left = -1; /* then each read fails; -1: never */
+static int64_t saf_read_stop_at = -1;
 
 static int64_t saf_read(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len)
@@ -1328,6 +1513,14 @@ static int64_t saf_read(libretro_vfs_implementation_file *stream,
       if (len > (uint64_t)saf_read_left)
          len = saf_read_left;
       saf_read_left -= len;
+   }
+   if (saf_read_stop_at >= 0)
+   {
+      int64_t pos = retro_vfs_file_tell_impl(stream);
+      if (pos < 0 || pos >= saf_read_stop_at)
+         return -1;
+      if (len > (uint64_t)(saf_read_stop_at - pos))
+         len = saf_read_stop_at - pos;
    }
    return retro_vfs_file_read_impl(stream, s, len);
 }
@@ -1344,6 +1537,7 @@ static int64_t saf_size(libretro_vfs_implementation_file *stream)
 
 static int saf_stat(const char *path, int32_t *size)
 {
+   saf_stat_calls++;
    return saf_silent == SAF_NO_STAT ? 0 : retro_vfs_stat_impl(path, size);
 }
 
@@ -1393,7 +1587,7 @@ int __real_path_presence(const char *path);
 int __wrap_path_presence(const char *path);
 int __wrap_path_presence(const char *path)
 {
-   if (!path_is_share(path))
+   if (!path_is_share(path) && strncmp(path, "local/", 6))
       return __real_path_presence(path);
    share_asked++;
    return share_answer;
@@ -1406,12 +1600,563 @@ static const char *pl_first_path(playlist_t *pl)
    playlist_get_index(pl, 0, &e);
    return e ? e->path : NULL;
 }
+
+static playlist_t *read_interrupted(const playlist_config_t *config,
+      int64_t stop_at)
+{
+   playlist_t *pl;
+   saf_vfs_install();
+   /* A physical offset keeps the same prefix readable after a rewind. */
+   saf_read_stop_at = stop_at;
+   pl = playlist_init(config);
+   saf_read_stop_at = -1;
+   saf_vfs_remove();
+   return pl;
+}
+
+static void check_original_bytes(const char *path, const char *before,
+      long was, const char *lane)
+{
+   long len;
+   char *after = slurp(path, &len);
+   CHECK(after && len == was && !memcmp(after, before, (size_t)was),
+         "%s: original length and bytes preserved", lane);
+   free(after);
+}
+
+static void lane_share_unread_old(const char *path,
+      const struct playlist_entry *entry)
+{
+   static const char *lanes[] = {
+      "share legacy: interrupted in first entry",
+      "share legacy: interrupted after a complete entry"
+   };
+   const char *second = strstr(old_format, "/games/md/Beta.md");
+   const struct playlist_entry *alpha = NULL;
+   const struct playlist_entry *beta = NULL;
+   playlist_config_t config;
+   playlist_t *pl;
+   unsigned i;
+
+   CHECK(second, "share legacy: second entry in fixture");
+   if (!second)
+      return;
+
+   config_defaults(&config, path);
+   config.old_format = true;
+   for (i = 0; i < 2; i++)
+   {
+      CHECK(write_whole(path, old_format), "%s: fixture", lanes[i]);
+      pl = read_interrupted(&config, i ? second - old_format : 32);
+      CHECK(pl && playlist_size(pl) == i, "%s: partial read", lanes[i]);
+      if (i)
+         CHECK(streq(pl_first_path(pl), "/games/md/Alpha.md"),
+               "%s: first entry retained", lanes[i]);
+      playlist_push(pl, entry);
+      CHECK(streq(pl_first_path(pl), entry->path), "%s: push", lanes[i]);
+      playlist_write_file(pl);
+      playlist_free(pl);
+      check_original_bytes(path, old_format, sizeof(old_format) - 1, lanes[i]);
+   }
+
+   CHECK(write_whole(path, old_format), "share legacy EOF: fixture");
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 2, "share legacy EOF: read both entries");
+   playlist_push(pl, entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   pl = playlist_init(&config);
+   playlist_get_index(pl, 1, &alpha);
+   playlist_get_index(pl, 2, &beta);
+   CHECK(playlist_size(pl) == 3 && streq(pl_first_path(pl), entry->path)
+         && alpha && streq(alpha->path, "/games/md/Alpha.md")
+         && beta && streq(beta->path, "/games/md/Beta.md"),
+         "share legacy EOF: edit written with original entries");
+   playlist_free(pl);
+
+   CHECK(write_whole(path, old_format), "share legacy capacity: fixture");
+   config.capacity = 1;
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 1
+         && streq(pl_first_path(pl), "/games/md/Alpha.md"),
+         "share legacy capacity: stopped at configured limit");
+   playlist_push(pl, entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   config_defaults(&config, path);
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 1 && streq(pl_first_path(pl), entry->path),
+         "share legacy capacity: edit written at capacity");
+   playlist_free(pl);
+
+   config_defaults(&config, "./legacy-local.lpl");
+   config.old_format = true;
+   CHECK(write_whole(config.path, old_format), "local legacy: fixture");
+   pl = read_interrupted(&config, second - old_format);
+   CHECK(playlist_size(pl) == 1, "local legacy: partial read");
+   playlist_push(pl, entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   check_original_bytes(config.path, old_format, sizeof(old_format) - 1,
+         "local legacy: interrupted after a complete entry");
+}
+
+static void lane_share_legacy_end(const char *path,
+      const struct playlist_entry *entry)
+{
+   const char *second = strstr(old_format, "/games/md/Beta.md");
+   const char *last = second ? strstr(second, "Sega - Mega Drive.lpl\n") : NULL;
+   const struct playlist_entry *beta = NULL;
+   struct retro_vfs_interface_info none = {0};
+   char without_newline[sizeof(old_format)];
+   playlist_config_t config;
+   playlist_parse_t *parse;
+   playlist_t *pl;
+   int result;
+   size_t end;
+
+   CHECK(last, "share legacy line end: sixth field in fixture");
+   if (!last)
+      return;
+   config_defaults(&config, path);
+   config.old_format = true;
+   config.capacity = 2;
+
+   CHECK(write_whole(path, old_format), "share legacy sixth field: fixture");
+   pl = read_interrupted(&config, last - old_format + 8);
+   CHECK(playlist_size(pl) == 1 && streq(pl_first_path(pl), "/games/md/Alpha.md"),
+         "share legacy sixth field: interrupted entry must not fill capacity");
+   playlist_push(pl, entry);
+   CHECK(streq(pl_first_path(pl), entry->path), "share legacy sixth field: push");
+   playlist_write_file(pl);
+   playlist_free(pl);
+   check_original_bytes(path, old_format, sizeof(old_format) - 1,
+         "share legacy sixth field at capacity");
+
+   end = (size_t)(strchr(last, '\n') - old_format);
+   memcpy(without_newline, old_format, end);
+   without_newline[end] = '\0';
+   CHECK(write_whole(path, without_newline), "share legacy final line: fixture");
+   pl = playlist_init(&config);
+   playlist_get_index(pl, 1, &beta);
+   CHECK(playlist_size(pl) == 2 && beta && streq(beta->db_name, "Sega - Mega Drive.lpl"),
+         "share legacy final line: real EOF completes an unterminated sixth field");
+   playlist_push(pl, entry);
+   playlist_write_file(pl);
+   playlist_free(pl);
+   pl = playlist_init(&config);
+   CHECK(playlist_size(pl) == 2 && streq(pl_first_path(pl), entry->path),
+         "share legacy final line: edit written at real EOF");
+   playlist_free(pl);
+
+   CHECK(write_whole(path, old_format), "share legacy unknown size: fixture");
+   saf_vfs_install();
+   path_vfs_init(&saf_vfs_info);
+   saf_silent = SAF_NO_FILE_SIZE;
+   saf_read_stop_at = second - old_format;
+   parse = playlist_parse_begin(&config);
+   saf_stat_calls = 0;
+   result = parse ? playlist_parse_step(parse, NULL, NULL) : -1;
+   pl = playlist_parse_end(parse);
+   saf_read_stop_at = -1;
+   saf_silent = SAF_TELLS;
+   path_vfs_init(&none);
+   saf_vfs_remove();
+   CHECK(saf_stat_calls == 0, "share legacy unknown size: no pathname stat (got %u)",
+         saf_stat_calls);
+   CHECK(result == 1 && playlist_size(pl) == 1
+         && streq(pl_first_path(pl), "/games/md/Alpha.md"),
+         "share legacy unknown size: partial read");
+   playlist_push(pl, entry);
+   CHECK(streq(pl_first_path(pl), entry->path), "share legacy unknown size: push");
+   playlist_write_file(pl);
+   playlist_free(pl);
+   check_original_bytes(path, old_format, sizeof(old_format) - 1,
+         "share legacy unknown size");
+}
+
+static int RETRO_CALLCONV full_disk_close(struct retro_vfs_file_handle *f)
+{
+   retro_vfs_file_close_impl((libretro_vfs_implementation_file*)f);
+   return -1;
+}
+
+/* A full disk may only say so at the close: what is there stays, and the
+ * change is written once there is room */
+static void lane_full_disk(void)
+{
+   unsigned had = failures;
+   unsigned format;
+   for (format = 0; format < 3; format++)
+   {
+      long len, was;
+      char path[512], tmp[520];
+      char *a, *b;
+      playlist_t *pl;
+      playlist_config_t config;
+      struct playlist_entry entry = {0};
+
+      snprintf(path, sizeof(path), "%s/full%u.lpl", fixture_dir, format);
+      snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+      config_defaults(&config, path);
+      config.old_format = format == 1;
+#ifdef HAVE_COMPRESSION
+      config.compress   = format == 2;
 #endif
+      entry.path        = (char*)"/games/one.bin";
+      entry.core_path   = (char*)"DETECT";
+      entry.core_name   = (char*)"DETECT";
+      pl = playlist_init(&config);
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      a  = slurp(path, &was);
+      entry.path        = (char*)"/games/two.bin";
+      playlist_push(pl, &entry);
+
+      saf_vfs_install();
+      saf_vfs.close     = full_disk_close;
+      filestream_vfs_init(&saf_vfs_info);
+      playlist_write_file(pl);
+      saf_vfs_remove();
+      b  = slurp(path, &len);
+      CHECK(a && b && was == len && !memcmp(a, b, (size_t)len),
+            "full disk, format %u: the file is as it was", format);
+      CHECK(!path_is_valid(tmp), "full disk, format %u: nothing left", format);
+      free(b);
+
+      playlist_write_file(pl);
+      playlist_free(pl);
+      pl = playlist_init(&config);
+      CHECK(playlist_size(pl) == 2, "full disk, format %u: written later", format);
+      playlist_free(pl);
+      free(a);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] full disk lane\n");
+}
+
+#ifdef HAVE_COMPRESSION
+/* Transparent RZIP first rewinds after checking the header. */
+#define SHARE_SNIFF_REWIND 2
+#else
+#define SHARE_SNIFF_REWIND 1
+#endif
+
+static unsigned share_rewinds;
+static unsigned share_rewind_failures;
+static bool share_fail_rewind;
+
+static int64_t RETRO_CALLCONV share_rewind_seek(struct retro_vfs_file_handle *f,
+      int64_t offset, int origin)
+{
+   libretro_vfs_implementation_file *stream =
+         (libretro_vfs_implementation_file*)f;
+   if (origin == RETRO_VFS_SEEK_POSITION_START && offset == 0
+         && ++share_rewinds == SHARE_SNIFF_REWIND && share_fail_rewind)
+   {
+      share_rewind_failures++;
+      return -1;
+   }
+   return retro_vfs_file_seek_impl(stream, offset, origin);
+}
+
+static void lane_share_sniff_rewind(const char *path,
+      const struct playlist_entry *entry, bool legacy)
+{
+   static const char json_rewind[] =
+         "{\n  \"version\": \"1.5\",\n"
+         "  \"items\": [{\"path\": \"/games/md/Alpha.md\"},"
+         "{\"path\": \"/games/md/Beta.md\"}]\n}\n";
+   const char *fixture = legacy ? old_format : json_rewind;
+   playlist_config_t config;
+   unsigned unknown, reject;
+
+   config_defaults(&config, path);
+   config.old_format = legacy;
+   config.capacity = 3;
+   for (unknown = 0; unknown < 2; unknown++)
+      for (reject = 0; reject < 2; reject++)
+      {
+         const char *lane = unknown
+               ? (reject ? "unknown size, failed rewind" : "unknown size, clean rewind")
+               : (reject ? "known size, failed rewind" : "known size, clean rewind");
+         char label[192];
+         playlist_t *pl;
+         snprintf(label, sizeof(label), "%s (%s)", path, lane);
+         CHECK(write_whole(path, fixture), "%s: fixture", label);
+         saf_vfs_install();
+         saf_vfs.seek = share_rewind_seek;
+         filestream_vfs_init(&saf_vfs_info);
+         saf_silent = unknown ? SAF_NO_FILE_SIZE : SAF_TELLS;
+         share_rewinds = share_rewind_failures = 0;
+         share_fail_rewind = reject != 0;
+         pl = playlist_init(&config);
+         saf_silent = SAF_TELLS;
+         saf_vfs_remove();
+         CHECK(share_rewinds == SHARE_SNIFF_REWIND && share_rewind_failures == reject,
+               "%s: targeted only the rewind after sniffing", label);
+         if (!reject)
+            CHECK(playlist_size(pl) == 2 && streq(pl_first_path(pl), "/games/md/Alpha.md"),
+                  "%s: original paths loaded", label);
+         CHECK(pl && playlist_push(pl, entry), "%s: edit made in memory", label);
+         playlist_write_file(pl);
+         playlist_free(pl);
+         if (reject)
+            check_original_bytes(path, fixture, (long)strlen(fixture), label);
+         else
+         {
+            pl = playlist_init(&config);
+            CHECK(playlist_size(pl) == 3
+                  && streq(pl_first_path(pl), entry->path),
+                  "%s: edit persisted", label);
+            playlist_free(pl);
+         }
+      }
+}
+
+static void lane_share_legacy_unknown_eof(const char *path,
+      const struct playlist_entry *entry)
+{
+   const char *metadata = strstr(old_format, "\ndefault_core_path");
+   struct retro_vfs_interface_info none = {0};
+   char without_newline[sizeof(old_format)];
+   char extended[sizeof(old_format) + sizeof("\nextra data\n")];
+   playlist_config_t config;
+   unsigned i;
+   size_t end;
+
+   CHECK(metadata, "share legacy unknown EOF: metadata in fixture");
+   if (!metadata)
+      return;
+   end = (size_t)(metadata - old_format);
+   memcpy(without_newline, old_format, end);
+   without_newline[end] = '\0';
+   config_defaults(&config, path);
+   config.old_format = true;
+   config.capacity = 3;
+
+   for (i = 0; i < 2; i++)
+   {
+      const char *fixture = i ? without_newline : old_format;
+      unsigned interrupted;
+
+      /* Present the same bytes in each run, but leave bytes unread
+       * behind the fault so the writer must not replace the prefix. */
+      snprintf(extended, sizeof(extended), "%s\nextra data\n", fixture);
+      for (interrupted = 0; interrupted < 2; interrupted++)
+      {
+         const char *ending = i ? "no final LF" : "with final LF";
+         playlist_parse_t *parse;
+         playlist_t *pl;
+         int result;
+
+         CHECK(write_whole(path, interrupted ? extended : fixture),
+               "share legacy unknown EOF: fixture %u", i);
+         saf_vfs_install();
+         path_vfs_init(&saf_vfs_info);
+         saf_silent = SAF_NO_FILE_SIZE;
+         saf_read_stop_at = interrupted ? (int64_t)strlen(fixture) : -1;
+         parse = playlist_parse_begin(&config);
+         saf_stat_calls = 0;
+         result = parse ? playlist_parse_step(parse, NULL, NULL) : -1;
+         pl = playlist_parse_end(parse);
+         saf_read_stop_at = -1;
+         saf_silent = SAF_TELLS;
+         path_vfs_init(&none);
+         saf_vfs_remove();
+         CHECK(saf_stat_calls == 0,
+               "share legacy unknown EOF: no pathname stat (%s, fault %u)",
+               ending, interrupted);
+         CHECK(result == 1 && playlist_size(pl) == (i && interrupted ? 1u : 2u),
+               "share legacy unknown EOF: expected entries (%s, fault %u)",
+               ending, interrupted);
+         playlist_push(pl, entry);
+         CHECK(streq(pl_first_path(pl), entry->path), "share legacy unknown EOF: push");
+         playlist_write_file(pl);
+         playlist_free(pl);
+         if (interrupted)
+            check_original_bytes(path, extended, (long)strlen(extended), ending);
+         else
+         {
+            pl = playlist_init(&config);
+            CHECK(playlist_size(pl) == 3 && streq(pl_first_path(pl), entry->path),
+                  "share legacy unknown EOF: edit persisted (%s)", ending);
+            playlist_free(pl);
+         }
+      }
+   }
+}
+
+#ifdef HAVE_COMPRESSION
+static void lane_share_unread_compressed(const char *path,
+      const struct playlist_entry *entry)
+{
+   const unsigned entries = 2000;
+   playlist_config_t config;
+   playlist_t *pl;
+   char *doc = big_fixture_doc(entries, "/games/share");
+   char *before;
+   const unsigned char *chunk;
+   long was;
+   int64_t stop_at;
+   bool written = doc && rzipstream_write_file(path, doc, strlen(doc));
+
+   free(doc);
+   CHECK(written, "share RZIP: fixture");
+   if (!written)
+      return;
+   before = slurp(path, &was);
+   CHECK(before && was > 24, "share RZIP: encoded fixture");
+   if (before && was > 24)
+   {
+      /* The second chunk starts after the header, length and first payload. */
+      chunk = (const unsigned char *)before + 20;
+      stop_at = 24 + (int64_t)chunk[0] + ((int64_t)chunk[1] << 8)
+            + ((int64_t)chunk[2] << 16) + ((int64_t)chunk[3] << 24);
+      CHECK(stop_at > 24 && stop_at < was, "share RZIP: multiple chunks");
+      if (stop_at > 24 && stop_at < was)
+      {
+         config_defaults(&config, path);
+         config.compress = true;
+         config.capacity = entries + 1;
+         pl = playlist_init(&config);
+         CHECK(playlist_size(pl) == entries, "share RZIP: full read");
+         playlist_free(pl);
+         pl = read_interrupted(&config, stop_at);
+         CHECK(playlist_size(pl) > 0 && playlist_size(pl) < entries,
+               "share RZIP: interrupted after a readable chunk");
+         playlist_push(pl, entry);
+         CHECK(streq(pl_first_path(pl), entry->path), "share RZIP: push");
+         playlist_write_file(pl);
+         playlist_free(pl);
+         check_original_bytes(path, before, was, "share RZIP: interrupted");
+      }
+   }
+   free(before);
+}
+/* A chunk damaged on the share's disk fails every read. The menu's frame
+ * finishes the read and builds the list again: that must show what was
+ * read, and the next visit must read again. */
+static void lane_share_damaged_deferred(const char *path)
+{
+   const unsigned entries = 2000;
+   playlist_config_t config;
+   playlist_t *shown      = NULL;
+   unsigned char *raw;
+   long len;
+   long at                = 0;
+   int k                  = 2;
+   int r;
+   unsigned frames        = 0;
+   char *doc              = big_fixture_doc(entries, "/games/share");
+   bool written           = doc && rzipstream_write_file(path, doc, strlen(doc));
+
+   free(doc);
+   raw = written ? (unsigned char*)slurp(path, &len) : NULL;
+   if (raw && len > 24)
+      at = 24 + (long)raw[20] + ((long)raw[21] << 8)
+         + ((long)raw[22] << 16) + ((long)raw[23] << 24);
+   CHECK(at > 24 && at + 68 < len, "share damaged: a second chunk");
+   if (at > 24 && at + 68 < len)
+   {
+      FILE *f;
+      memset(raw + at + 4, 0xff, 64);
+      if ((f = fopen(path, "wb")))
+      {
+         CHECK(fwrite(raw, 1, (size_t)len, f) == (size_t)len, "share damaged: fixture");
+         fclose(f);
+      }
+      config_defaults(&config, path);
+      config.compress = true;
+      config.capacity = entries + 1;
+      playlist_free_cached();
+      saf_vfs_install();
+      r = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      CHECK(r == 0, "share damaged: the read takes more than a slice");
+      while (playlist_init_cached_pending() && frames++ < 10000)
+      {
+         k = 2;
+         if ((r = playlist_init_cached_continue(budget_countdown, &k)) > 0)
+            playlist_init_cached_finish();
+      }
+      k     = 2;
+      r     = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      shown = playlist_get_cached();
+      CHECK(r == 1 && !playlist_init_cached_pending() && shown
+            && playlist_size(shown) > 0 && playlist_size(shown) < entries,
+            "share damaged: the list shows what was read (r=%d)", r);
+      k     = 2;
+      r     = playlist_init_cached_deferred(&config, budget_countdown, &k);
+      CHECK(r == 0, "share damaged: the next visit reads again (r=%d)", r);
+      playlist_init_cached_defer_abort();
+      saf_vfs_remove();
+      playlist_free_cached();
+   }
+   free(raw);
+}
+#endif
+#endif
+
+/* A playlist whose folder is gone with its drive is not one with nothing
+ * in it: what is added to that is not written over it when it is back. */
+static void lane_drive_away(void)
+{
+   static const char path[] = "drive/pl/a.lpl";
+   char cwd[PATH_MAX_LENGTH];
+   playlist_t *pl;
+   playlist_config_t config;
+   struct playlist_entry entry;
+   unsigned was, had = failures;
+
+   memset(&entry, 0, sizeof(entry));
+   entry.path      = (char*)"/games/b.sfc";
+   entry.core_path = (char*)"DETECT";
+   entry.core_name = (char*)"DETECT";
+   if (     !getcwd(cwd, sizeof(cwd)) || chdir(fixture_dir) != 0
+         || !path_mkdir("drive/pl"))
+   {
+      CHECK(false, "drive: fixture folder");
+      return;
+   }
+   config_defaults(&config, path);
+   for (was = 0; was < 2; was++)
+   {
+      /* with one that is there, and none yet */
+      if (was)
+      {
+         char *doc = big_fixture_doc(20, "/games/drive");
+         CHECK(doc && write_whole(path, doc), "drive: fixture");
+         free(doc);
+      }
+      CHECK(!rename("drive/pl", "drive/away"), "drive: gone");
+      pl = playlist_init(&config);
+      CHECK(pl && !playlist_size(pl), "drive: nothing is read");
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(!playlist_is_saved(pl), "drive: nothing is written");
+      CHECK(!rename("drive/away", "drive/pl"), "drive: back");
+      playlist_write_file(pl);
+      CHECK(!playlist_is_saved(pl), "drive: nor over the one that is back");
+      playlist_free(pl);
+      pl = playlist_init(&config);
+      CHECK(playlist_size(pl) == (was ? 20 : 0), "drive: which has its entries");
+      playlist_push(pl, &entry);
+      playlist_write_file(pl);
+      CHECK(playlist_is_saved(pl), "drive: and is written once it was read");
+      playlist_free(pl);
+      filestream_delete(path);
+   }
+   rmdir("drive/pl");
+   rmdir("drive");
+   CHECK(chdir(cwd) == 0, "drive: back in %s", cwd);
+   if (had == failures)
+      printf("  [pass] a playlist whose drive is gone is not written over\n");
+}
 
 /* A playlist on a share that was not read whole is never written. The
  * share is a folder that the URL names as a relative path, which
  * Windows does not allow. */
-static void lane_share_unread(void)
+static void lane_share_unread(const char *path, const char *dir)
 {
 #ifndef _WIN32
    unsigned had = failures;
@@ -1423,14 +2168,13 @@ static void lane_share_unread(void)
    playlist_config_t config;
    struct playlist_entry entry;
    struct retro_vfs_interface_info none;
-   const char *path = "smb://host/a.lpl";
 
    memset(&entry, 0, sizeof(entry));
    entry.path      = (char*)"/games/b.sfc";
    entry.core_path = (char*)"DETECT";
    entry.core_name = (char*)"DETECT";
    if (     !getcwd(cwd, sizeof(cwd)) || chdir(fixture_dir) != 0
-         || !path_mkdir("./smb:/host"))
+         || !path_mkdir(dir))
    {
       CHECK(false, "share: fixture folder");
       return;
@@ -1575,6 +2319,150 @@ static void lane_share_unread(void)
       playlist_free(pl);
    }
    free(doc);
+
+   lane_share_unread_old("smb://host/legacy.lpl", &entry);
+   lane_share_legacy_end("smb://host/legacy-end.lpl", &entry);
+   lane_share_legacy_unknown_eof("smb://host/legacy-unknown-eof.lpl", &entry);
+   lane_share_sniff_rewind("smb://host/legacy-rewind.lpl", &entry, true);
+   lane_share_sniff_rewind("smb://host/json-rewind.lpl", &entry, false);
+   lane_share_sniff_rewind("json-rewind-local.lpl", &entry, false);
+   {
+      const char *cpath = "smb://host/cached-unread.lpl";
+      struct retro_vfs_interface_info zero_info = {0};
+      char *cdoc = big_fixture_doc(20, "/games/share");
+      long cwas  = cdoc ? (long)strlen(cdoc) : 0;
+      unsigned mode;
+
+      CHECK(cwas > 1000, "share cached unread: fixture alloc");
+      for (mode = 0; cwas > 1000 && mode < 3; mode++)
+      {
+         playlist_config_t cfg;
+         playlist_t *cached;
+
+         CHECK(write_whole(cpath, cdoc), "share cached unread: fixture %u", mode);
+         config_defaults(&cfg, cpath);
+         cfg.capacity = 32;
+         if (mode == 1)
+            cfg.old_format = true;
+         if (mode == 2)
+         {
+            cfg.autofix_paths = true;
+            playlist_config_set_base_content_directory(&cfg, "/games/moved");
+         }
+         playlist_free_cached();
+         saf_vfs_install();
+         if (mode == 1)
+         {
+            saf_vfs.seek = share_rewind_seek;
+            filestream_vfs_init(&saf_vfs_info);
+            share_rewinds = share_rewind_failures = 0;
+            share_fail_rewind = true;
+         }
+         else
+            saf_read_left = 120;
+         CHECK(playlist_init_cached(&cfg), "share cached unread: init %u", mode);
+         saf_read_left     = -1;
+         share_fail_rewind = false;
+         saf_vfs_remove();
+
+         cached = playlist_get_cached();
+         CHECK(cached && playlist_size(cached) < 20,
+               "share cached unread: partial load %u", mode);
+
+         /* Direct recovery on the next refresh when the share is healthy:
+          * without resetting file_size to -1, the partial cache matches
+          * path_get_size() and stays pinned unread. */
+         CHECK(playlist_init_cached(&cfg), "share cached unread: direct reload %u", mode);
+         cached = playlist_get_cached();
+         CHECK(cached && playlist_size(cached) == 20,
+               "share cached unread: direct recovery 20 entries (mode %u, got %u)",
+               mode, cached ? (unsigned)playlist_size(cached) : 0);
+
+         /* Cut again, then check that an offline share (-1) reuses the
+          * same cached instance without re-opening, and recovers afterward. */
+         playlist_free_cached();
+         saf_vfs_install();
+         if (mode == 1)
+         {
+            saf_vfs.seek = share_rewind_seek;
+            filestream_vfs_init(&saf_vfs_info);
+            share_rewinds = share_rewind_failures = 0;
+            share_fail_rewind = true;
+         }
+         else
+            saf_read_left = 120;
+         CHECK(playlist_init_cached(&cfg), "share cached unread: second cut %u", mode);
+         saf_read_left     = -1;
+         share_fail_rewind = false;
+         saf_vfs_remove();
+         cached = playlist_get_cached();
+
+         saf_vfs_install();
+         path_vfs_init(&saf_vfs_info);
+         saf_silent  = SAF_NO_STAT;
+         share_asked = 0;
+         CHECK(playlist_init_cached(&cfg)
+               && playlist_get_cached() == cached
+               && share_asked == 0,
+               "share cached unread: offline reuse keeps instance %u", mode);
+         saf_silent = SAF_TELLS;
+         path_vfs_init(&zero_info);
+         saf_vfs_remove();
+
+         CHECK(playlist_init_cached(&cfg), "share cached unread: post-offline reload %u", mode);
+         cached = playlist_get_cached();
+         CHECK(cached && playlist_size(cached) == 20,
+               "share cached unread: post-offline recovery 20 entries (mode %u, got %u)",
+               mode, cached ? (unsigned)playlist_size(cached) : 0);
+      }
+      if (cwas > 1000)
+      {
+         playlist_config_t cfg;
+         playlist_t *unread_pl;
+
+         CHECK(write_whole(cpath, cdoc), "share runtime write: fixture");
+         config_defaults(&cfg, cpath);
+         cfg.capacity = 32;
+         unread_pl = read_interrupted(&cfg, 120);
+         CHECK(unread_pl && playlist_size(unread_pl) < 20,
+               "share runtime write: partial parse");
+         if (unread_pl)
+         {
+            playlist_push(unread_pl, &entry);
+            playlist_write_runtime_file(unread_pl);
+            playlist_free(unread_pl);
+         }
+         check_original_bytes(cpath, cdoc, cwas, "share cached unread: runtime write refused");
+
+         CHECK(write_whole(cpath, cdoc), "share cached adopt: fixture");
+         config_defaults(&cfg, cpath);
+         cfg.capacity = 32;
+         playlist_free_cached();
+         CHECK(playlist_init_cached(&cfg)
+               && playlist_get_cached()
+               && playlist_size(playlist_get_cached()) == 20,
+               "share cached adopt: healthy cache");
+         unread_pl = read_interrupted(&cfg, 120);
+         CHECK(unread_pl && playlist_size(unread_pl) < 20,
+               "share cached adopt: partial parse");
+         {
+            bool adopted = playlist_cached_adopt(unread_pl);
+            CHECK(!adopted,
+                  "share cached adopt: unread playlist rejected");
+            CHECK(playlist_get_cached()
+                  && playlist_size(playlist_get_cached()) == 20,
+                  "share cached adopt: healthy cache preserved");
+            if (!adopted)
+               playlist_free(unread_pl);
+            playlist_free_cached();
+         }
+      }
+      free(cdoc);
+   }
+#ifdef HAVE_COMPRESSION
+   lane_share_unread_compressed("smb://host/compressed.lpl", &entry);
+   lane_share_damaged_deferred("smb://host/damaged.lpl");
+#endif
    if (chdir(cwd) != 0)
       CHECK(false, "share: back to the folder");
    if (failures == had)
@@ -1873,6 +2761,55 @@ char *__wrap_strdup(const char *s)
    return __real_strdup(s);
 }
 
+static void lane_view_strings(void)
+{
+   playlist_t *view = playlist_view_new();
+   struct playlist_entry src = {0};
+   const struct playlist_entry *first = NULL, *second = NULL;
+   playlist_lend_t *snapshot;
+   char path[] = "one.rom";
+   char db[] = "System.lpl";
+   char core[] = "Core";
+
+   CHECK(view, "create mixed-source view");
+   if (!view)
+      return;
+   src.path      = path;
+   src.label     = (char*)"";
+   src.core_path = (char*)"core.so";
+   src.core_name = core;
+   deny_strdup = true;
+   CHECK(playlist_view_append(view, &src, db), "pool first view row");
+   src.path = (char*)"two.rom";
+   src.db_name = db;
+   CHECK(playlist_view_append(view, &src, NULL), "pool second view row");
+   deny_strdup = false;
+   path[0] = db[0] = core[0] = 'X';
+   playlist_get_index(view, 0, &first);
+   playlist_get_index(view, 1, &second);
+   CHECK(first && second && streq(first->path, "one.rom")
+         && first->label && !*first->label
+         && streq(first->db_name, "System.lpl") && streq(first->core_name, "Core")
+         && first->core_name == second->core_name
+         && first->core_path == second->core_path
+         && first->db_name == second->db_name,
+         "view owns its strings and shares repeated metadata");
+   snapshot = playlist_lend(view);
+   CHECK(snapshot && snapshot->held && !snapshot->own,
+         "view lends its own strings");
+   strdup_allowance = 1;
+   CHECK(!playlist_view_append(view, &src, NULL) && playlist_size(view) == 2,
+         "failed append while lent leaves the view intact");
+   strdup_allowance = -1;
+   CHECK(playlist_view_append(view, &src, NULL), "append while lent");
+   playlist_free(view);
+   CHECK(snapshot && snapshot->count == 2
+         && streq(snapshot->rows[0].path, "one.rom")
+         && streq(snapshot->rows[1].db_name, "System.lpl"),
+         "view snapshot outlives the source and view");
+   playlist_lend_free(snapshot);
+}
+
 /* @in as a push stores it: playlist_resolve_path(), which leaves an
  * absolute POSIX path as it is and makes "/games/x" "C:\games\x" on
  * Windows.  Returns @s. */
@@ -2117,6 +3054,7 @@ static void lane_push_starts_without_thumbnail_flags(void)
 /* ------------------------------------------------------------------ */
 
 #define ORDER_MAX 4096
+#define ORDER_LOADED 10
 
 static unsigned order_seed = 0x9e3779b9u;
 
@@ -2159,6 +3097,10 @@ static bool order_matches(playlist_t *pl, const unsigned *model,
       const struct playlist_entry *e = NULL;
       playlist_get_index(pl, i, &e);
       snprintf(want, sizeof(want), "/games/order/%04u.bin", model[i]);
+      /* Loaded entries retain the JSON spelling. Pushes resolve the
+       * path, including the drive and separators on Windows. */
+      if (model[i] >= ORDER_LOADED)
+         playlist_resolve_path(PLAYLIST_SAVE, false, want, sizeof(want));
       if (!e || !e->path || strcmp(e->path, want))
       {
          CHECK(false, "%s: step %u: entry %u is %s, wanted %s", what,
@@ -2168,15 +3110,6 @@ static bool order_matches(playlist_t *pl, const unsigned *model,
       }
    }
    return true;
-}
-
-static size_t order_find(const unsigned *model, size_t n, unsigned id)
-{
-   size_t i;
-   for (i = 0; i < n; i++)
-      if (model[i] == id)
-         return i;
-   return n;
 }
 
 /* the model's push: to the front, the last out when full */
@@ -2729,11 +3662,11 @@ static void lane_push_order(void)
    /* loaded first: ten entries appended where the file lists them */
    _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len,
          "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
-   for (i = 0; i < 10; i++)
+   for (i = 0; i < ORDER_LOADED; i++)
       _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len,
             "    { \"path\": \"/games/order/%04u.bin\", \"label\": \"%04u.bin\","
             " \"core_path\": \"/cores/order_libretro.so\", \"core_name\": \"Order\" }%s\n",
-            next_id + i, next_id + i, (i < 9) ? "," : "");
+            next_id + i, next_id + i, (i + 1 < ORDER_LOADED) ? "," : "");
    _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len, "  ]\n}\n");
    snprintf(path, sizeof(path), "%s/order.lpl", fixture_dir);
    CHECK(write_whole(path, doc), "fixture write");
@@ -2744,7 +3677,7 @@ static void lane_push_order(void)
       CHECK(false, "push order: init failed");
       return;
    }
-   for (i = 0; i < 10; i++)
+   for (i = 0; i < ORDER_LOADED; i++)
       model[n++] = next_id++;
    order_matches(pl, model, n, "push order: loaded", 0);
 
@@ -3222,13 +4155,21 @@ int main(int argc, char *argv[])
       return 1;
    }
 
+   lane_view_strings();
    lane_json_full();
    lane_json_truncated();
    lane_old_format();
    lane_compressed();
    lane_missing();
-   lane_share_unread();
+   lane_share_unread("smb://host/a.lpl", "./smb:/host");
+   lane_drive_away();
+   share_asked = 0;
+   lane_share_unread("local/a.lpl", "./local");
    lane_capacity();
+   lane_old_format_settings();
+   lane_entry_slot();
+   lane_full_disk();
+   lane_portable_read();
    lane_budgeted_json();
    lane_budgeted_old_format();
    lane_budgeted_autofix();

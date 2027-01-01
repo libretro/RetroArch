@@ -462,6 +462,7 @@ struct slang_include_cache_entry
 struct slang_include_cache
 {
    slang_include_ptr_t head;      /* slang_include_cache_entry */
+   retro_atomic_int_t  refs;      /* of one made by _new() */
 };
 
 static void slang_include_cache_free(struct slang_include_cache *cache)
@@ -479,6 +480,27 @@ static void slang_include_cache_free(struct slang_include_cache *cache)
    }
 }
 
+/* The entry of @path, or NULL; its hash and length either way */
+static struct slang_include_cache_entry *slang_include_cache_find(
+      struct slang_include_cache *cache, const char *path,
+      uint32_t *hash, size_t *path_len)
+{
+   struct slang_include_cache_entry *e;
+   const char *s;
+   uint32_t    h = 2166136261u;
+
+   for (s = path; *s; s++)
+      h      = (h ^ (uint8_t)*s) * 16777619u;
+   *hash     = h;
+   *path_len = (size_t)(s - path);
+
+   for (e = (struct slang_include_cache_entry*)
+         slang_include_ptr_load(&cache->head); e; e = e->next)
+      if (e->hash == h && !strcmp(e->path, path))
+         return e;
+   return NULL;
+}
+
 /* The entry of @path, read now unless it is there; NULL when it cannot
  * be.  Its bytes are read-only from here: the line scanner works in
  * spans over them. */
@@ -486,18 +508,11 @@ static struct slang_include_cache_entry *slang_include_cache_get(
       struct slang_include_cache *cache, const char *path)
 {
    struct slang_include_cache_entry *e, *head;
-   const char *s;
    size_t      path_len;
-   uint32_t    hash = 2166136261u;
+   uint32_t    hash;
 
-   for (s = path; *s; s++)
-      hash = (hash ^ (uint8_t)*s) * 16777619u;
-   path_len = (size_t)(s - path);
-
-   head = (struct slang_include_cache_entry*)slang_include_ptr_load(&cache->head);
-   for (e = head; e; e = e->next)
-      if (e->hash == hash && !strcmp(e->path, path))
-         return e;
+   if ((e = slang_include_cache_find(cache, path, &hash, &path_len)))
+      return e;
 
    if (!(e = (struct slang_include_cache_entry*)malloc(sizeof(*e) + path_len)))
       return NULL;
@@ -562,16 +577,43 @@ void *glslang_include_cache_new(void)
    struct slang_include_cache *cache = (struct slang_include_cache*)
          malloc(sizeof(*cache));
    if (cache)
+   {
       slang_include_ptr_init(&cache->head);
+      retro_atomic_int_init(&cache->refs, 1);
+   }
    return (void*)cache;
+}
+
+void *glslang_include_cache_ref(void *cache)
+{
+   if (cache)
+      retro_atomic_fetch_add_int(
+            &((struct slang_include_cache*)cache)->refs, 1);
+   return cache;
 }
 
 void glslang_include_cache_free(void *cache)
 {
-   if (!cache)
+   if (     !cache
+         || retro_atomic_fetch_add_int(
+            &((struct slang_include_cache*)cache)->refs, -1) != 1)
       return;
    slang_include_cache_free((struct slang_include_cache*)cache);
    free(cache);
+}
+
+const char *glslang_include_cache_text(void *cache, const char *path,
+      size_t *len)
+{
+   uint32_t hash;
+   size_t path_len;
+   struct slang_include_cache_entry *e = cache
+      ? slang_include_cache_find((struct slang_include_cache*)cache, path,
+            &hash, &path_len) : NULL;
+   if (!e)
+      return NULL;
+   *len = (size_t)e->len;
+   return (const char*)e->data;
 }
 
 bool glslang_read_shader_file_cached(const char *path,

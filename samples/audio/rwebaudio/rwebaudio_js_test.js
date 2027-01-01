@@ -7,7 +7,10 @@
  * And a wait for room - what a blocking write on an asyncify build
  * awaits - ends on the context's own clock: a queued source finishing,
  * or the context starting or stopping, and on its watchdog only when
- * neither comes. */
+ * neither comes.
+ *
+ * And a resume() or close() the browser rejects, as Firefox does when
+ * a context is closed while it resumes, is handled. */
 "use strict";
 const fs = require("fs");
 const vm = require("vm");
@@ -22,6 +25,9 @@ let lastBuffer = null;
 let sources = [];
 let stateListener = null;
 let nowMs = 0;
+let rejectPromises = false;
+let unhandled = 0;
+process.on("unhandledRejection", () => { unhandled++; });
 const HEAPF32 = new Float32Array(4096);
 
 class MockDestination {
@@ -37,7 +43,9 @@ class MockContext {
    constructor() { this.sampleRate = 48000; this.currentTime = 0; this.state = "running";
       this.destination = new MockDestination(); }
    addEventListener(type, cb) { if (type === "statechange") stateListener = cb; }
-   removeEventListener() {} resume() {} close() {}
+   removeEventListener() {}
+   resume() { return rejectPromises ? Promise.reject(new Error("InvalidStateError")) : Promise.resolve(); }
+   close() { return rejectPromises ? Promise.reject(new Error("InvalidStateError")) : Promise.resolve(); }
    createBuffer(ch, n, rate) { lastBuffer = new MockBuffer(ch, n, rate); return lastBuffer; }
    createBufferSource() { const src = { connect() {}, start() {}, onended: null }; sources.push(src); return src; }
 }
@@ -138,6 +146,20 @@ async function run_wait() {
    sandbox._RWebAudioFree();
 }
 
+async function run_rejected() {
+   console.log("   a resume or close the browser rejects is handled");
+   maxChannelCount = 2;
+   sandbox._RWebAudioInit(64, 2);
+   sandbox.RWA.context.state = "suspended";
+   stateListener();
+   rejectPromises = true;
+   check(sandbox._RWebAudioResumeCtx() === false, "a suspended context reported running");
+   sandbox._RWebAudioFree();
+   await new Promise((r) => setImmediate(r));
+   rejectPromises = false;
+   check(unhandled === 0, `${unhandled} rejected resume/close left unhandled`);
+}
+
 (async () => {
    console.log("rwebaudio (javascript):");
    run("a stereo output, stereo asked for", 2, 2, 2);
@@ -146,6 +168,7 @@ async function run_wait() {
    run("an 8-channel output, 5.1 asked for", 8, 6, 6);
    run("a 4-channel output, 5.1 asked for: quad", 4, 6, 4);
    await run_wait();
+   await run_rejected();
    if (failures) { console.log(failures + " failure(s)"); process.exit(1); }
-   console.log("rwebaudio (javascript): the destination widened as far as it goes, one plane per channel; a wait for room ends on the context's clock");
-})();
+   console.log("rwebaudio (javascript): the destination widened as far as it goes, one plane per channel; a wait for room ends on the context's clock; a rejected resume or close is handled");
+})().catch((e) => { console.log(e); process.exit(1); });

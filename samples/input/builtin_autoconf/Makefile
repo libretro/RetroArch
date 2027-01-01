@@ -28,7 +28,7 @@ DEFS_qnx  := -D__QNX__ -isystem $(ROOT)/tools/qnx_standin
 
 # the rest are held to the identity lines task_autodetect.c reads
 PLATFORMS       += hid switch emscripten psp vita 3ds wiiu mfi openxr dingux
-DEFS_hid        := -DHAVE_HID
+DEFS_hid        := -DHAVE_HID -DHAVE_DINPUT
 DEFS_switch     := -D__SWITCH__
 DEFS_emscripten := -D__EMSCRIPTEN__
 DEFS_psp        := -DPSP

@@ -14,6 +14,8 @@ def extract(signature):
     start = source.index(signature)
     return source[start:source.index("\n}\n", start) + 3]
 
+function = extract("static bool vulkan_media_planes_come(") + function
+
 lifetime = "\n".join(extract(signature) for signature in (
     "static void vulkan_destroy_texture(",
     "static void vulkan_media_history_retain(",
@@ -48,6 +50,9 @@ fixture = r'''
 typedef struct { float x,y,width,height,minDepth,maxDepth; } VkViewport;
 typedef struct { struct { int x,y; } offset; struct { unsigned width,height; } extent; } VkRect2D;
 typedef struct { unsigned sType,renderPass,framebuffer; VkRect2D renderArea; } VkRenderPassBeginInfo;
+typedef int64_t retro_time_t;
+typedef struct { retro_time_t end; } cpu_features_bound_t;
+#define VK_MEDIA_PLANES_WAIT_USEC 200000
 typedef unsigned VkDevice;
 typedef unsigned VkFence;
 #define VULKAN_TEXTURE_STREAMED 1
@@ -64,11 +69,12 @@ struct vk_texture {
    struct vk_texture *media_owner;
    struct vk_planar_atlas *planar_atlas;
    uint64_t planar_draw_serial;
-   bool immutable,planar_source;
+   cpu_features_bound_t planar_bound;
+   bool immutable,planar_source,planar_waits;
    mpsc_stack_node_t park;
 };
 struct vk_planar_atlas_slot { struct vk_texture texture; uint64_t readers,serial,layout_serial; VkFence conversion; };
-struct vk_planar_atlas { struct vk_planar_atlas_slot slots[4]; unsigned current; bool pending; };
+struct vk_planar_atlas { struct vk_planar_atlas_slot slots[4]; unsigned current; bool pending,tried,ready; };
 struct vulkan_filter_chain_texture { unsigned image,view,dims,layout; };
 #define VK_IMAGE_LAYOUT_GENERAL 1
 typedef struct { unsigned image, hdr, metadata; float aspect; float rows[12]; void *owner; unsigned lease_view; void (*release)(void *); } vulkan_filter_chain_t;
@@ -81,8 +87,9 @@ typedef struct {
    gfx_media_history_t media_history[2];
    uintptr_t media_history_texture[2], media_last_texture;
    unsigned flags,keep_render_pass,cmd,media_shader_frame;
-   bool media_shader_enabled;
-   vulkan_filter_chain_t *media_shader_chain[2],*media_planar_chain[2];
+   bool media_shader_enabled,media_shader_tried[2];
+   vulkan_filter_chain_t *media_shader_chain[2],*media_planar_chain[2],*filter_chain;
+   unsigned media_movie[2];
    struct { unsigned keep_sdr_pass; struct image *target; } bloom;
    struct context *context;
    VkViewport vk_vp;
@@ -93,7 +100,6 @@ typedef struct {
 static unsigned begun,ended,offscreen,viewport;
 static unsigned input_dims,input_layout;
 static void vulkan_planar_atlas_free(VkDevice d,struct vk_texture *t){(void)d;assert(!t->planar_atlas);}
-static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *v,unsigned i){return v->media_planar_chain[i];}
 static void vulkan_movie_input(struct vk_texture *t, struct vulkan_filter_chain_texture *i) { memset(i,0,sizeof(*i));i->image=t->image; }
 static void vulkan_views_sync_params(vk_t *v,vulkan_filter_chain_t *c) { (void)v;(void)c; }
 static void vulkan_filter_chain_notify_sync_index(vulkan_filter_chain_t *c,unsigned i) { (void)c;(void)i; }
@@ -108,6 +114,8 @@ static void vulkan_filter_chain_set_original_fps(vulkan_filter_chain_t *c,float 
 static void vulkan_filter_chain_set_shader_subframes(vulkan_filter_chain_t *c,unsigned n) { assert(n==1);c->metadata|=4; }
 static void vulkan_filter_chain_set_current_shader_subframe(vulkan_filter_chain_t *c,unsigned n) { assert(n==1);c->metadata|=8; }
 static void vulkan_filter_chain_set_core_aspect_rot(vulkan_filter_chain_t *c,float f) { assert(f==c->aspect);c->metadata|=16; }
+static bool converts=true;
+static bool vulkan_filter_chain_converts_viewer(const vulkan_filter_chain_t *c) { (void)c;return converts; }
 static void vulkan_filter_chain_set_viewer_colour(vulkan_filter_chain_t *c,const float *r) { memcpy(c->rows,r,sizeof(c->rows)); }
 static void vulkan_filter_chain_set_input_texture_history(vulkan_filter_chain_t *c,const struct vulkan_filter_chain_texture *i, struct gfx_media_history *h) { (void)h;c->image=i->image;input_dims=i->dims;input_layout=i->layout; }
 static void vulkan_filter_chain_set_source_hdr(vulkan_filter_chain_t *c,unsigned i) { (void)c;assert(!i); }
@@ -117,7 +125,18 @@ static void vulkan_filter_chain_build_viewport_pass(vulkan_filter_chain_t *c,uns
 static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *c,unsigned cmd) { (void)c;(void)cmd; }
 static void vkCmdBeginRenderPass(unsigned cmd,const VkRenderPassBeginInfo *r,unsigned mode) { (void)cmd;(void)mode;assert(r->framebuffer==4);begun++; }
 static void vkCmdEndRenderPass(unsigned cmd) { (void)cmd;ended++; }
-static vulkan_filter_chain_t *vulkan_media_chain(vk_t *v,unsigned i) { return v->media_shader_chain[i]; }
+static bool chain_waits,planar_waits,planes_pay=true;
+static bool vulkan_filter_chain_planes_pay(vulkan_filter_chain_t *c,unsigned source_dims,unsigned dims)
+{ assert(c && source_dims==VIDEO_SCALE_PACK(320,240) && dims==source_dims);return planes_pay; }
+static retro_time_t now_usec=1;
+static unsigned bounds_begun;
+static void cpu_features_bound_begin(cpu_features_bound_t *b,retro_time_t usec) { b->end=now_usec+usec;bounds_begun++; }
+static retro_time_t cpu_features_bound_left(const cpu_features_bound_t *b) { return b->end>now_usec?b->end-now_usec:0; }
+static vulkan_filter_chain_t *vulkan_media_chain(vk_t *v,unsigned kind,bool *waits)
+{
+   if((*waits=(kind&2)?planar_waits:chain_waits))return NULL;
+   return (kind&2)?v->media_planar_chain[kind&1]:v->media_shader_chain[kind&1];
+}
 struct vk_media_version { struct vk_texture texture; };
 static bool vulkan_media_pool_held(const struct vk_texture *t){return t->history_refs!=0;}
 static unsigned pool_requests;
@@ -180,6 +199,28 @@ int main(void)
       assert(v.vk_vp.x==17 && begun==2*(i+1) && ended==begun);
       assert(viewport==i+1 && offscreen==i+1);
    }
+   /* A load is to build the chain: drawn without it, and nothing begun */
+   chain_waits=true;
+   assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+      VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+   assert(begun==6 && ended==6 && viewport==3 && offscreen==3 && v.vk_vp.x==17);
+   chain_waits=false;
+   /* A pass of it converts no HDR picture: those alone go without */
+   converts=false;
+   for(i=0;i<2;i++)
+   {
+      bool drawn;
+      v.flags=1;texture.format=i ? 37:97;ended=begun=0;
+      drawn=gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240));
+#ifdef VULKAN_HDR_SWAPCHAIN
+      assert(drawn==(i!=0) && ended==2*i && begun==ended);
+#else
+      assert(drawn && ended==2 && begun==ended);
+#endif
+      assert(v.vk_vp.x==17);
+   }
+   converts=true;v.flags=0;
    assert(!pool_requests);
    needs_history=true;
    assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
@@ -217,7 +258,7 @@ int main(void)
       vulkan_filter_chain_t planar_chain;
       memset(&atlas,0,sizeof(atlas));memset(&planar_chain,0,sizeof(planar_chain));
       texture.planar_source=true;texture.planar_atlas=&atlas;
-      v.media_planar_chain[0]=&planar_chain;
+      v.media_planar_chain[0]=&planar_chain;v.filter_chain=&chains[0];
       atlas.pending=true;atlas.current=2;atlas.slots[2].texture.image=77;
       v.media_submit_serial=50;context.current_frame_index=1;
       assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
@@ -232,6 +273,44 @@ int main(void)
          VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
       assert(atlas.slots[2].layout_serial==51 && atlas.slots[2].serial==53);
       assert(!planar_chain.owner);
+      /* Planes are on their way: no RGB chain is asked for until they
+       * are late, or can't come, and one that is there draws */
+      atlas.pending=false;v.media_submit_serial=60;
+      v.media_shader_tried[0]=false;ended=offscreen=0;
+      assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(texture.planar_draw_serial==61 && !ended && !offscreen);
+      atlas.tried=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      atlas.ready=true;v.media_shader_tried[0]=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      v.media_shader_tried[0]=false;now_usec+=VK_MEDIA_PLANES_WAIT_USEC-1;
+      assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      now_usec++;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      atlas.pending=true;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(!texture.planar_waits && bounds_begun==1);
+      /* Enlarged, it is drawn from RGB, from its planes while a load
+       * builds that chain, and RGB is drawn while one builds the planes' */
+      planes_pay=false;chain_waits=true;planar_chain.image=chains[0].image=0;texture.image=12;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(planar_chain.image && !chains[0].image);
+      chain_waits=false;planar_chain.image=0;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(!planar_chain.image && chains[0].image);
+      planes_pay=true;planar_waits=true;chains[0].image=0;
+      assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+         VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+      assert(!planar_chain.image && chains[0].image);
+      planar_waits=false;
       texture.planar_atlas=NULL;
    }
    puts("PASS: direct planar slot/logical dimensions/reader retirement, original texture/HDR input, immutable history lease, unload deferral and level-zero allocation failure");

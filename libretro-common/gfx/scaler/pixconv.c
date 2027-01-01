@@ -2167,6 +2167,107 @@ void conv_pixels_yuv420(uint8_t *const *planes, const int *strides,
    }
 }
 
+/* In 256ths of a step between two levels, none of them 0 or 256 */
+static const uint8_t pixconv_bayer[8][8] = {
+   {   2, 130,  34, 162,  10, 138,  42, 170 },
+   { 194,  66, 226,  98, 202,  74, 234, 106 },
+   {  50, 178,  18, 146,  58, 186,  26, 154 },
+   { 242, 114, 210,  82, 250, 122, 218,  90 },
+   {  14, 142,  46, 174,   6, 134,  38, 166 },
+   { 206,  78, 238, 110, 198,  70, 230, 102 },
+   {  62, 190,  30, 158,  54, 182,  22, 150 },
+   { 254, 126, 222,  94, 246, 118, 214,  86 }
+};
+
+/* A row that starts at a multiple of 8 across. 255 is taken as 256, so
+ * that full is a whole number of steps. */
+static void pixconv_rgb332_row(uint8_t *out, const uint32_t *in, int width,
+      const uint8_t *dither)
+{
+   int w = 0;
+#if defined(__SSE2__)
+   const __m128i t    = _mm_unpacklo_epi8(
+         _mm_loadl_epi64((const __m128i*)dither), _mm_setzero_si128());
+   const __m128i mask = _mm_set1_epi32(0xff);
+   const __m128i mul7 = _mm_set1_epi16(7);
+   const __m128i mul3 = _mm_set1_epi16(3);
+   for (; w + 8 <= width; w += 8)
+   {
+      const __m128i p0 = _mm_loadu_si128((const __m128i*)(in + w));
+      const __m128i p1 = _mm_loadu_si128((const __m128i*)(in + w + 4));
+      __m128i r = _mm_packs_epi32(
+            _mm_and_si128(_mm_srli_epi32(p0, 16), mask),
+            _mm_and_si128(_mm_srli_epi32(p1, 16), mask));
+      __m128i g = _mm_packs_epi32(
+            _mm_and_si128(_mm_srli_epi32(p0, 8), mask),
+            _mm_and_si128(_mm_srli_epi32(p1, 8), mask));
+      __m128i b = _mm_packs_epi32(_mm_and_si128(p0, mask),
+            _mm_and_si128(p1, mask));
+      r = _mm_add_epi16(r, _mm_srli_epi16(r, 7));
+      g = _mm_add_epi16(g, _mm_srli_epi16(g, 7));
+      b = _mm_add_epi16(b, _mm_srli_epi16(b, 7));
+      r = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(r, mul7), t), 8);
+      g = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(g, mul7), t), 8);
+      b = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(b, mul3), t), 8);
+      r = _mm_or_si128(_mm_slli_epi16(r, 5),
+            _mm_or_si128(_mm_slli_epi16(g, 2), b));
+      _mm_storel_epi64((__m128i*)(out + w), _mm_packus_epi16(r, r));
+   }
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON)) && !defined(MSB_FIRST)
+   const uint16x8_t t = vmovl_u8(vld1_u8(dither));
+   for (; w + 8 <= width; w += 8)
+   {
+      const uint8x8x4_t p = vld4_u8((const uint8_t*)(in + w));
+      const uint16x8_t b  = vaddw_u8(vmovl_u8(p.val[0]), vshr_n_u8(p.val[0], 7));
+      const uint16x8_t g  = vaddw_u8(vmovl_u8(p.val[1]), vshr_n_u8(p.val[1], 7));
+      const uint16x8_t r  = vaddw_u8(vmovl_u8(p.val[2]), vshr_n_u8(p.val[2], 7));
+      const uint8x8_t r3  = vshrn_n_u16(vmlaq_n_u16(t, r, 7), 8);
+      const uint8x8_t g3  = vshrn_n_u16(vmlaq_n_u16(t, g, 7), 8);
+      const uint8x8_t b2  = vshrn_n_u16(vmlaq_n_u16(t, b, 3), 8);
+      vst1_u8(out + w, vorr_u8(vshl_n_u8(r3, 5),
+               vorr_u8(vshl_n_u8(g3, 2), b2)));
+   }
+#endif
+   for (; w < width; w++)
+   {
+      unsigned d = dither[w & 7];
+      unsigned r = (in[w] >> 16) & 0xff;
+      unsigned g = (in[w] >>  8) & 0xff;
+      unsigned b =  in[w]        & 0xff;
+      r          = ((r + (r >> 7)) * 7 + d) >> 8;
+      g          = ((g + (g >> 7)) * 7 + d) >> 8;
+      b          = ((b + (b >> 7)) * 3 + d) >> 8;
+      out[w]     = (uint8_t)((r << 5) | (g << 2) | b);
+   }
+}
+
+void conv_pixels_rgb332(void *output, const void *input,
+      int width, int height, int out_stride, int in_stride,
+      int bpp, int twice)
+{
+   int h, x;
+   uint32_t line[PIXCONV_YUV_LINE];
+   int scale = twice ? 2 : 1;
+   int chunk = PIXCONV_YUV_LINE / scale;
+
+   for (h = 0; h < height; h++)
+   {
+      const uint8_t *in = (const uint8_t*)input + (ptrdiff_t)h * in_stride;
+      int row           = h * scale;
+      uint8_t *out      = (uint8_t*)output + (ptrdiff_t)row * out_stride;
+      for (x = 0; x < width; x += chunk)
+      {
+         int count = width - x < chunk ? width - x : chunk;
+         pixconv_yuv420_widen(line, in + x * bpp, count, bpp, twice);
+         pixconv_rgb332_row(out + x * scale, line, count * scale,
+               pixconv_bayer[row & 7]);
+         if (twice)
+            pixconv_rgb332_row(out + out_stride + x * scale, line,
+                  count * scale, pixconv_bayer[(row + 1) & 7]);
+      }
+   }
+}
+
 void conv_copy(void *output_, const void *input_,
       int width, int height,
       int out_stride, int in_stride)

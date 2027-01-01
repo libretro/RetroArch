@@ -77,6 +77,28 @@ bool content_save_state_automatic(retro_time_t now_us);
 /* Save an automatic savestate to disk. */
 bool content_auto_save_state(const char *path);
 
+/* A state whose share did not take it is kept on this device, and loaded
+ * from there until the share has it. True if there is one for @path;
+ * @aside: the share may have another there, which was never seen. */
+bool content_state_is_kept(const char *path, bool *aside);
+
+/* Gives the states kept for @name_savestate to their share. One that is
+ * newer there, or was never seen, stays: the kept one gets a slot of its
+ * own. Waits for the writes. */
+void content_send_kept_states(const char *name_savestate);
+
+/* What became of something kept on this device for its share */
+enum kept_result
+{
+   KEPT_NO_ANSWER = -1, /* it is still to go there */
+   KEPT_LEFT,           /* it is not for its share as things are */
+   KEPT_SENT
+};
+
+/* Gives the state in the local file @kept to its share, from any thread */
+enum kept_result content_send_kept_state(const char *kept,
+      bool show_hidden_files, unsigned savestate_max_keep);
+
 /* Check a ram state write to disk. */
 bool content_ram_state_pending(void);
 

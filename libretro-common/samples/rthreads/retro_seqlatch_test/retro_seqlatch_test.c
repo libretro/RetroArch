@@ -204,6 +204,45 @@ static void test_odd_size(void)
             (unsigned)i);
 }
 
+/* The head alone leaves the tail words of both copies and of the reader
+ * as they were; the whole record goes round through the same calls. */
+static void test_part(void)
+{
+   latch_t l;
+   unsigned char rec[WHOLE_LEN], out[WHOLE_LEN];
+   const size_t head = 3 * sizeof(int);
+   size_t i;
+   int s;
+
+   latch_init(&l);
+   fill(rec, sizeof(rec), 21);
+   retro_seqlatch_publish_part(&l.seq, l.words, MAX_WORDS, rec, head);
+   for (i = 3; i < MAX_WORDS; i++)
+      CHECK(     retro_atomic_load_relaxed_int(&l.words[i]) == GUARD
+              && retro_atomic_load_relaxed_int(&l.words[MAX_WORDS + i])
+                    == GUARD,
+            "part: tail word %u written", (unsigned)i);
+   for (i = 0; i < 2; i++)
+   {
+      memset(out, 0xEE, sizeof(out));
+      s = retro_seqlatch_begin(&l.seq);
+      retro_seqlatch_load(l.words + i * MAX_WORDS, out, 0, head);
+      CHECK(retro_seqlatch_valid(&l.seq, s), "part: a lone read is not valid");
+      CHECK(!memcmp(out, rec, head), "part: copy %u's head differs",
+            (unsigned)i);
+      CHECK(out[head] == 0xEE, "part: read past the head");
+   }
+
+   s = retro_seqlatch_begin(&l.seq);
+   retro_seqlatch_publish_part(&l.seq, l.words, MAX_WORDS, rec, sizeof(rec));
+   CHECK(!retro_seqlatch_valid(&l.seq, s), "part: a passed read is valid");
+   memset(out, 0, sizeof(out));
+   retro_seqlatch_load(l.words, out, 0, head);
+   retro_seqlatch_load(l.words, out, head, sizeof(out));
+   CHECK(!memcmp(out, rec, sizeof(rec)), "part: head and tail differ");
+   check_guards(&l, sizeof(rec), "part");
+}
+
 static void test_stopped_after_odd(void)
 {
    latch_t l;
@@ -321,6 +360,7 @@ int main(void)
 {
    test_round_trip();
    test_odd_size();
+   test_part();
    test_stopped_after_odd();
    test_stopped_after_even();
    test_threads();

@@ -138,19 +138,19 @@ int main(int argc, char *argv[])
    video_shader_param_set(&drv.parameters[0], 0.5f);
    CHECK(filestream_rename(slang, moved) == 0, "fixture: pass not moved");
    memset(&menu, 0, sizeof(menu));
-   CHECK(video_shader_load_preset_beside(child, &menu, &drv)
+   CHECK(video_shader_load_preset_beside(child, &menu, &drv, NULL)
          && menu.passes == 1 && menu.num_parameters == drv.num_parameters
          && video_shader_param_get(&menu.parameters[0]) == 0.5f
          && !menu.pass[0].source.string.vertex,
          "a chain beside did not take the preset's copy");
    CHECK(filestream_rename(moved, slang) == 0, "fixture: pass not moved back");
    memset(&menu, 0, sizeof(menu));
-   CHECK(video_shader_load_preset_beside(parent, &menu, &drv)
+   CHECK(video_shader_load_preset_beside(parent, &menu, &drv, NULL)
          && !strcmp(menu.loaded_preset_path, parent)
          && video_shader_param_get(&menu.parameters[0]) > 2.4f,
          "another preset was taken for the one beside");
    memset(&menu, 0, sizeof(menu));
-   CHECK(video_shader_load_preset_beside(child, &menu, NULL)
+   CHECK(video_shader_load_preset_beside(child, &menu, NULL, NULL)
          && video_shader_param_get(&menu.parameters[0]) > 2.4f,
          "beside no chain the preset was not parsed");
 

@@ -49,6 +49,7 @@
 #if defined(__linux__)
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -998,6 +999,93 @@ static int lend_abandoned(void)
    return 0;
 }
 
+#ifdef __linux__
+/* A file that can grow no further, as on a full disk: the recorder says
+ * that it is over while frames still come, and what was written plays */
+static int full_disk(void)
+{
+   struct record_params params;
+   struct record_video_data vid;
+   struct rlimit old, now;
+   AVFormatContext *fmt = NULL;
+   AVPacket *pkt;
+   uint32_t *fb         = (uint32_t*)malloc(W * H * sizeof(uint32_t));
+   unsigned i, n, tries = 0, packets = 0;
+   uint32_t noise       = 1;
+   bool finalized;
+   void *rec;
+
+   memset(&params, 0, sizeof(params));
+   memset(&vid, 0, sizeof(vid));
+   params.fps                       = FPS;
+   params.samplerate                = RATE;
+   params.filename                  = OUT;
+   params.audio_resampler           = "sinc";
+   params.out_dims                  = VIDEO_SCALE_PACK(W, H);
+   params.fb_dims                   = VIDEO_SCALE_PACK(W, H);
+   params.channels                  = 2;
+   params.video_record_scale_factor = 1;
+   params.video_stream_scale_factor = 1;
+   params.video_record_threads      = 1;
+   params.aspect_ratio              = (float)W / H;
+   params.preset                    = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
+   params.pix_fmt                   = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames         = 8;
+   signal(SIGXFSZ, SIG_IGN);
+   getrlimit(RLIMIT_FSIZE, &old);
+   now                              = old;
+   now.rlim_cur                     = 400000;
+   remove(OUT);
+   if (!fb || !(rec = record_ffmpeg.init(&params)))
+      return 1;
+   setrlimit(RLIMIT_FSIZE, &now);
+   vid.data  = fb;
+   vid.dims  = VIDEO_SCALE_PACK(W, H);
+   vid.pitch = W * sizeof(uint32_t);
+   if (record_ffmpeg.ended(rec))
+      return 1;
+   for (n = 0; n < 2000 && !record_ffmpeg.ended(rec); n++)
+   {
+      struct record_audio_data aud;
+      static const int16_t silence[2 * 800];
+      for (i = 0; i < W * H; i++)
+         fb[i] = (noise = noise * 1664525u + 1013904223u) >> 8;
+      record_ffmpeg.push_video(rec, &vid);
+      aud.data   = silence;
+      aud.frames = 800;
+      record_ffmpeg.push_audio(rec, &aud);
+   }
+   finalized = record_ffmpeg.finalize(rec);
+   record_ffmpeg.free(rec);
+   setrlimit(RLIMIT_FSIZE, &old);
+   free(fb);
+   if (n == 2000 || finalized)
+   {
+      fprintf(stderr, "full disk: %u frames taken, finalized=%d\n", n, finalized);
+      return 1;
+   }
+   pkt = av_packet_alloc();
+   if (avformat_open_input(&fmt, OUT, NULL, NULL) < 0)
+      return 1;
+   while (tries++ < 2000 && av_read_frame(fmt, pkt) >= 0)
+   {
+      packets++;
+      av_packet_unref(pkt);
+   }
+   av_packet_free(&pkt);
+   avformat_close_input(&fmt);
+   remove(OUT);
+   if (packets < 3)
+   {
+      fprintf(stderr, "full disk: only %u packets left\n", packets);
+      return 1;
+   }
+   printf("[pass] a full disk ends the recording at frame %u, %u packets play\n",
+         n, packets);
+   return 0;
+}
+#endif
+
 /* A codec that takes no interleaved 16-bit samples, at the core's own
  * rate: its format is not to be replaced once it is resolved. */
 static int planar_codec_opens(void)
@@ -1064,6 +1152,10 @@ int main(void)
          return 1;
    }
    fault_mode = 0;
+#ifdef __linux__
+   if (full_disk())
+      return 1;
+#endif
    if (planar_codec_opens())
       return 1;
    if (planar_recording(1) || planar_recording(2)

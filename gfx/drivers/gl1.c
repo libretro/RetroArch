@@ -351,7 +351,10 @@ typedef struct gl1
 #ifdef HAVE_THREADS
    gl1_menu_mem_t *menu_mem;
 #endif
+   /* Where a frame the GL does not take as it is, is converted; made
+    * for the first of them */
    unsigned char *video_buf;
+   size_t video_buf_cap;
    unsigned char *menu_video_buf;
    size_t menu_frame_cap;
    /* Staging for the CPU BGRA->RGBA swizzle in gl1_draw_tex when the
@@ -501,6 +504,8 @@ typedef struct gl1
       bool                      direct_seen;
    } views;
 #endif
+   /* The texture has a frame */
+   bool frame_drawn;
 } gl1_t;
 
 #ifdef VITA
@@ -3228,6 +3233,18 @@ static void gl1_set_view_count(void *data, unsigned count)
 }
 #endif
 
+/* The conversion buffer, of @size bytes at least; NULL without */
+static unsigned char *gl1_video_buf(gl1_t *gl1, size_t size)
+{
+   if (size > gl1->video_buf_cap)
+   {
+      free(gl1->video_buf);
+      gl1->video_buf     = (unsigned char*)malloc(size);
+      gl1->video_buf_cap = gl1->video_buf ? size : 0;
+   }
+   return gl1->video_buf;
+}
+
 static bool gl1_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -3348,16 +3365,9 @@ static bool gl1_frame(void *data, const void *frame,
 #endif
          && video_frame_held_is(&gl1->frame_held, frame, dims, pitch,
                video_info);
-      /* Staging storage depends on the dimensions, not the source stride. */
-      if (!gl1->video_buf || gl1->frame_dims != dims)
-      {
-         pot_width  = GET_POT(frame_width);
-         pot_height = GET_POT(frame_height);
-         free(gl1->video_buf);
-         gl1->video_buf = (unsigned char*)malloc(pot_width * pot_height * 4);
-         gl1->frame_dims = dims;
-      }
+      gl1->frame_dims  = dims;
       gl1->frame_pitch = pitch;
+      gl1->frame_drawn = true;
    }
 
    width         = VIDEO_SCALE_W(gl1->frame_dims);
@@ -3367,12 +3377,37 @@ static bool gl1_frame(void *data, const void *frame,
    pot_width     = GET_POT(width);
    pot_height    = GET_POT(height);
 
-   if (!kept && draw && gl1->video_buf)
+   if (!kept && draw && gl1->frame_drawn)
    {
-      frame_to_copy = gl1->video_buf;
-      src_row       = pot_width;
+      bool pq = bits == 32 && gl1->source_hdr10
+         && !gl1_source_10bit_native(gl1);
 
-      if (bits == 32 && gl1->source_hdr10 && !gl1_source_10bit_native(gl1))
+#ifndef VITA
+      /* Uploaded from the core's own buffer at its pitch. */
+      if (bits == 32 && !pq && !(pitch & 3))
+      {
+         frame_to_copy = frame;
+         src_row       = pitch >> 2;
+      }
+      else
+#endif
+      if (     bits == 16 && (gl1->flags & GL1_FLAG_SUPPORTS_RGB565)
+            && !(pitch & 1))
+      {
+         frame_to_copy = frame;
+         src_row       = pitch >> 1;
+         src_fmt       = GL1_SRC_RGB565;
+      }
+      else
+      {
+         frame_to_copy = gl1_video_buf(gl1,
+               (size_t)pot_width * pot_height * 4);
+         src_row       = pot_width;
+      }
+
+      if (!frame_to_copy || frame_to_copy == frame)
+         ;
+      else if (pq)
          /* PQ frames with no way to composite them on the GPU (no
           * scRGB backbuffer, or a context too old for the 10-bit
           * upload): tonemap on the CPU into ordinary BGRA8888 during
@@ -3383,37 +3418,16 @@ static bool gl1_frame(void *data, const void *frame,
          gl1_tonemap_pq_rows(gl1, frame, width, height, pitch, pot_width);
       else if (bits == 32)
       {
-#ifndef VITA
-         /* Uploaded from the core's own buffer at its pitch. */
-         if (!(pitch & 3))
-         {
-            frame_to_copy = frame;
-            src_row       = pitch >> 2;
-         }
-         else
-#endif
-         {
-            int y;
-            /* copy lines into top-left portion of larger (power-of-two) buffer */
-            for (y = 0; y < (int)height; y++)
-               memcpy(gl1->video_buf + ((pot_width * (bits / 8)) * y),
-                     (const unsigned char*)frame + (pitch * y),
-                     width * (bits / 8));
-         }
+         int y;
+         /* copy lines into top-left portion of larger (power-of-two) buffer */
+         for (y = 0; y < (int)height; y++)
+            memcpy(gl1->video_buf + ((pot_width * (bits / 8)) * y),
+                  (const unsigned char*)frame + (pitch * y),
+                  width * (bits / 8));
       }
       else if (bits == 16)
-      {
-         if (     (gl1->flags & GL1_FLAG_SUPPORTS_RGB565)
-               && !(pitch & 1))
-         {
-            frame_to_copy = frame;
-            src_row       = pitch >> 1;
-            src_fmt       = GL1_SRC_RGB565;
-         }
-         else
-            conv_rgb565_argb8888(gl1->video_buf, frame, width, height,
-                  pot_width * sizeof(unsigned), pitch);
-      }
+         conv_rgb565_argb8888(gl1->video_buf, frame, width, height,
+               pot_width * sizeof(unsigned), pitch);
    }
 
    if (gl1->frame_dims != VIDEO_SCALE_PACK(width, height))
@@ -3488,7 +3502,7 @@ static bool gl1_frame(void *data, const void *frame,
    {
       glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
       glClear(GL_COLOR_BUFFER_BIT);
-      if (gl1->video_buf)
+      if (gl1->frame_drawn)
       {
          glEnable(GL_BLEND);
          glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -4076,6 +4090,7 @@ static void gl1_free(void *data)
    if (gl1->video_buf)
       free(gl1->video_buf);
    gl1->video_buf = NULL;
+   gl1->video_buf_cap = 0;
 
    if (gl1->menu_video_buf)
       free(gl1->menu_video_buf);
@@ -4808,10 +4823,15 @@ static const video_poke_interface_t gl1_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifndef VITA
-   gl1_read_viewport_begin
+   gl1_read_viewport_begin,
 #else
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
 #endif
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void gl1_get_poke_interface(void *data,

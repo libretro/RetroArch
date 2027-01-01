@@ -134,6 +134,7 @@ jobs:
             rtmp_connect_select_test
             rtmp_resolve_test
             rtmp_resolve_native_test
+            mtp_server_test
             rslc_test
             rslc_build_test
             rslc_ext_test
@@ -2381,7 +2382,7 @@ jobs:
           set -o pipefail
           . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
           make clean MMAP=0
-          make CC=x86_64-w64-mingw32-gcc MMAP=0 vfs_readahead_test vfs_prefetch_offthread_test vfs_close_result_test filestream_atomic_test vfs_readdir_error_test
+          make CC=x86_64-w64-mingw32-gcc MMAP=0 vfs_readahead_test vfs_prefetch_offthread_test vfs_close_result_test filestream_atomic_test vfs_readdir_error_test vfs_uwp_test
           timeout 120 wine ./vfs_readahead_test.exe
           RETRO_VFS_PREFETCH=touch timeout 120 wine ./vfs_readahead_test.exe
           RETRO_VFS_PREFETCH=none timeout 120 wine ./vfs_readahead_test.exe
@@ -2390,6 +2391,8 @@ jobs:
           # A close() that reports the descriptor number on success, as
           # ps2sdk's does, is not a failure on the descriptor path.
           timeout 120 wine ./vfs_close_result_test.exe
+          # The UWP backend, over stand-in SMB and NFS clients.
+          timeout 120 wine ./vfs_uwp_test.exe
           # An atomic write's refused rename keeps the old file.
           timeout 120 wine ./filestream_atomic_test.exe
           # A FindNextFileW failure is a read error, not the end.

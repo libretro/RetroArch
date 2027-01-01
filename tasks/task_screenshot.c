@@ -34,6 +34,7 @@
 #include <string/stdstring.h>
 #include <streams/interface_stream.h>
 #include <retro_atomic.h>
+#include <gfx/scaler/pixconv.h>
 
 #ifdef HAVE_RBMP
 #include <formats/rbmp.h>
@@ -59,6 +60,7 @@
 #include "../paths.h"
 #include "../msg_hash.h"
 #include "../runloop.h"
+#include "../verbosity.h"
 
 #include "tasks_internal.h"
 
@@ -355,6 +357,38 @@ static bool screenshot_save_bmp(screenshot_task_state_t *state,
 }
 #endif
 
+/* A core's own frame is kept as the core gave it, and the encoders have
+ * neither 0RGB1555 nor 10 bits a channel. The copy is the screenshot's,
+ * so it is made one of theirs where it lies, once. */
+static bool screenshot_frame_convert(screenshot_task_state_t *state)
+{
+   int pitch = abs(state->pitch);
+   if (state->flags & (SS_TASK_FLAG_BGR24 | SS_TASK_FLAG_HDR))
+      return true;
+   switch (state->pixel_format_type)
+   {
+      case RETRO_PIXEL_FORMAT_0RGB1555:
+         if (!state->userbuf)
+            return false;
+         conv_0rgb1555_rgb565(state->userbuf, state->userbuf,
+               (int)VIDEO_SCALE_W(state->dims),
+               (int)VIDEO_SCALE_H(state->dims), pitch, pitch);
+         state->pixel_format_type = RETRO_PIXEL_FORMAT_RGB565;
+         break;
+      case RETRO_PIXEL_FORMAT_XRGB2101010:
+      case RETRO_PIXEL_FORMAT_HDR10_2101010:
+         if (!state->userbuf)
+            return false;
+         video_driver_convert_xrgb2101010_into(state->userbuf,
+               state->userbuf, state->dims, pitch, pitch);
+         state->pixel_format_type = RETRO_PIXEL_FORMAT_XRGB8888;
+         break;
+      default:
+         break;
+   }
+   return true;
+}
+
 #if defined(HAVE_RPNG)
 /* Keep the original frame for the encoder, including thumbnails. */
 static bool screenshot_encode_begin(screenshot_task_state_t *state)
@@ -362,7 +396,7 @@ static bool screenshot_encode_begin(screenshot_task_state_t *state)
    enum rpng_pixfmt fmt;
    const uint8_t *input;
 
-   if (!state->frame)
+   if (!state->frame || !screenshot_frame_convert(state))
       return false;
    input = (const uint8_t*)state->frame
       + (ptrdiff_t)(VIDEO_SCALE_H(state->dims) - 1) * state->pitch;
@@ -450,13 +484,14 @@ static bool screenshot_dump_direct(screenshot_task_state_t *state)
    ret = screenshot_png_end(state, ret);
 #elif defined(HAVE_RBMP)
    {
-      enum rbmp_source_type bmp_type = RBMP_SOURCE_TYPE_DONT_CARE;
+      enum rbmp_source_type bmp_type = RBMP_SOURCE_TYPE_RGB565;
+      bool converted                 = screenshot_frame_convert(state);
       if (state->flags & SS_TASK_FLAG_BGR24)
          bmp_type = RBMP_SOURCE_TYPE_BGR24;
       else if (state->pixel_format_type == RETRO_PIXEL_FORMAT_XRGB8888)
          bmp_type = RBMP_SOURCE_TYPE_XRGB888;
 
-      ret = screenshot_save_bmp(state, bmp_type);
+      ret = converted && screenshot_save_bmp(state, bmp_type);
    }
 #endif
 
@@ -996,9 +1031,25 @@ static bool screenshot_dump(
       else
       {
          char new_screenshot_dir[DIR_MAX_LENGTH];
+         bool in_content_dir   = false;
 
          /* Read below whether or not screenshot_dir was set. */
          new_screenshot_dir[0] = '\0';
+
+         /* One that is gone may be on a drive that is, and is not made
+          * again in its place: the default one is used meanwhile */
+         if (     screenshot_dir && *screenshot_dir
+               && !settings->bools.screenshots_in_content_dir
+               && !path_is_directory(screenshot_dir))
+         {
+            const char *def = g_defaults.dirs[DEFAULT_DIR_SCREENSHOT];
+            if (!string_is_equal(screenshot_dir, def))
+            {
+               RARCH_WARN("[Screenshot] \"%s\" is not there, using \"%s\".\n",
+                     screenshot_dir, *def ? def : "the content's folder");
+               screenshot_dir = def;
+            }
+         }
 
          if (screenshot_dir && *screenshot_dir)
          {
@@ -1059,15 +1110,18 @@ static bool screenshot_dump(
 
          if (     !*new_screenshot_dir
                || settings->bools.screenshots_in_content_dir)
+         {
             fill_pathname_basedir(new_screenshot_dir, name_base,
                   sizeof(new_screenshot_dir));
+            in_content_dir = true;
+         }
 
          fill_pathname_join_special(state->filename, new_screenshot_dir,
                state->shotname, sizeof(state->filename));
 
          /* Create screenshot directory, if required */
          if (!path_is_directory(new_screenshot_dir))
-            if (!path_mkdir(new_screenshot_dir))
+            if (in_content_dir || !path_mkdir(new_screenshot_dir))
             {
                free(allocation);
                return false;
@@ -1484,6 +1538,9 @@ static bool take_screenshot_or_frame(
                && !has_cpu_pixels)
             prefer_vp_read        = true;
       }
+      /* nor does a copy of the core's say how bright PQ was meant */
+      if (video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010)
+         prefer_vp_read           = true;
       /* Avoid GPU screenshots with savestates */
       /* nor with a frame: a software core's own frame needs no read
        * back from the GPU, nor the present a read back asks for */

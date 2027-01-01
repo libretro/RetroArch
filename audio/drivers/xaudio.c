@@ -97,9 +97,17 @@ typedef struct
    uint8_t flags;
 } xa_t;
 
+/* The engine's own callbacks: what tells of a device that is gone. */
+typedef struct
+{
+   const IXAudio2EngineCallbackVtbl *lpVtbl;
+   retro_atomic_int_t lost;
+} xa_engine_t;
+
 struct xaudio2
 {
    const IXAudio2VoiceCallbackVtbl *lpVtbl;
+   xa_engine_t engine;
    uint8_t *buf;
    IXAudio2 *pXAudio2;
    IXAudio2MasteringVoice *pMasterVoice;
@@ -159,6 +167,21 @@ const struct IXAudio2VoiceCallbackVtbl xa_voice_vtable = {
    xa_voice_on_buffer_end,
    xa_dummy_voidp,
    xa_dummy_voidp_hresult,
+};
+
+static void WINAPI xa_engine_on_pass(IXAudio2EngineCallback *handle) { (void)handle; }
+
+/* The engine stops for good, its voices with it. */
+static void WINAPI xa_engine_on_critical_error(IXAudio2EngineCallback *handle, HRESULT hr)
+{
+   (void)hr;
+   retro_atomic_store_release_int(&((xa_engine_t*)handle)->lost, 1);
+}
+
+static const struct IXAudio2EngineCallbackVtbl xa_engine_vtable = {
+   xa_engine_on_pass,
+   xa_engine_on_pass,
+   xa_engine_on_critical_error
 };
 
 /* The source voice's format. Stereo is the plain WAVEFORMATEX it
@@ -333,7 +356,10 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
     * initialize it explicitly.  (The C++ path handles this in the
     * constructor's mem-initializer list.) */
    if (handle)
+   {
       retro_atomic_int_init(&handle->buffers, 0);
+      retro_atomic_int_init(&handle->engine.lost, 0);
+   }
 
    if (!handle)
    {
@@ -348,7 +374,8 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
    if (!retro_eventcount_init(&handle->park))
       goto error;
 
-   handle->lpVtbl = &xa_voice_vtable;
+   handle->lpVtbl        = &xa_voice_vtable;
+   handle->engine.lpVtbl = &xa_engine_vtable;
 
    if (dev_id)
    {
@@ -403,6 +430,15 @@ static xaudio2_t *xaudio2_new(unsigned *rate, unsigned channels,
 
    if (FAILED(XAudio2Create(&handle->pXAudio2, 0, XAUDIO2_DEFAULT_PROCESSOR)))
       goto error;
+   if (FAILED(IXAudio2_RegisterForCallbacks(handle->pXAudio2,
+               (IXAudio2EngineCallback*)&handle->engine)))
+      RARCH_WARN("[XAudio2] No engine callbacks: a lost device may go unnoticed.\n");
+
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
+   mmdevice_set_active_id(idx_found >= 0
+         ? (const char*)list->entries[idx_found].backend_data : NULL,
+         0 /* eRender */);
+#endif
 
 #if (_WIN32_WINNT >= 0x0602 /*_WIN32_WINNT_WIN8*/)
    {
@@ -637,6 +673,12 @@ static bool xa_start(void *data, bool is_shutdown)
    return true;
 }
 
+static bool xa_lost(void *data)
+{
+   xa_t *xa = (xa_t*)data;
+   return retro_atomic_load_acquire_int(&xa->xa->engine.lost) != 0;
+}
+
 static uint32_t xa_layout(void *data)
 {
    xa_t *xa = (xa_t*)data;
@@ -812,5 +854,7 @@ audio_driver_t audio_xa = {
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
    false, /* lend_complete */
-   true /* lend_tail_readable: only submitted slots pass to the voice */
+   true, /* lend_tail_readable: only submitted slots pass to the voice */
+   NULL, /* queue_write_avail */
+   xa_lost
 };

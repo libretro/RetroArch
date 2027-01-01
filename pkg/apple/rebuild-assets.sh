@@ -112,8 +112,11 @@ rm -rf assets/pkg/wiiu
 
 if [ -n "$include_autoconfig" ] ; then
     echo "Packaging autoconfig"
-    mv retroarch-joypad-autoconfig autoconfig
-    rm -rf autoconfig/{android,dinput,linuxraw,parport,qnx,sdl2,udev,x,xinput}
+    python3 "$WD/../../tools/pack_gamepads.py" retroarch-joypad-autoconfig autoconfig hid mfi || exit 1
+    if [ -d retroarch-joypad-autoconfig/sdl3 ]; then
+        mv retroarch-joypad-autoconfig/sdl3 autoconfig/
+    fi
+    rm -rf retroarch-joypad-autoconfig
 fi
 
 if [ -n "$include_cheats" ] ; then

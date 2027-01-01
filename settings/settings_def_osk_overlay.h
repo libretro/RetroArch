@@ -13,6 +13,11 @@ S_PATH_DS(path_osk_overlay, OSK_OVERLAY_PRESET,
       directory_osk_overlay, SD_FLAG_NONE, CMD_EVENT_OVERLAY_INIT, "cfg", NULL, 0,
       "OSK Overlay Preset",
       "Select and load an on-screen keyboard overlay preset.")
+S_UINT_EX(input_osk_overlay_theme, OSK_OVERLAY_THEME,
+      "input_osk_overlay_theme",
+      OVERLAY_KEYBOARD_CLASSIC, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_OVERLAY_INIT, 0, OVERLAY_KEYBOARD_THEME_COUNT-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_osk_theme, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Keyboard Theme",
+      "Choose the appearance of built-in keyboard overlays. Custom presets use their own artwork.")
 /* Auto-scale toggles a live rescale: refresh on left/right/ok and a
  * scale-factor command, applied automatically. */
 S_BOOL_EX(input_osk_overlay_auto_scale, INPUT_OSK_OVERLAY_AUTO_SCALE,

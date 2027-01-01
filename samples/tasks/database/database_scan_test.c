@@ -322,6 +322,18 @@ int retro_vfs_file_rename_smb(const char *old_path, const char *new_path)
    return -1;
 }
 
+int retro_vfs_mkdir_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+int retro_vfs_rmdir_smb(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)
 {
    (void)stream;
@@ -393,6 +405,12 @@ int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime)
    if (n > 4 && !strcmp(path + n - 4, ".bin"))
       return RETRO_VFS_STAT_IS_VALID;
    return RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
+}
+
+bool retro_vfs_quiet_smb(int waits)
+{
+   (void)waits;
+   return false;
 }
 
 int retro_vfs_presence_smb(const char *path)
@@ -1047,12 +1065,16 @@ bool __wrap_database_info_index_job_step(database_info_index_job_t *job,
    return done;
 }
 
+/* Let both files in a regular scan fit in one slice. */
+static bool slice_title_watch;
+static unsigned slice_titles;
+
 bool __real_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len);
 bool __wrap_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len)
 {
-   if (walk_job)
+   if (walk_job || slice_title_watch)
       return true;
    if ((setfp_stall || setfp_yield_n) && setfp_stepped)
    {
@@ -1227,9 +1249,29 @@ static unsigned  order_last[2];
 static unsigned *wa_last;
 static unsigned  wa_count;
 
+/* Sample the reader count as the scanner starts its second set.
+ * It can check the same archive again after a miss. */
+static bool tzu_watch;
+static int tzu_first;
+static int tzu_slow_in;
+
 bool __real_rm3u_is_m3u(const char *path);
 bool __wrap_rm3u_is_m3u(const char *path)
 {
+   if (   path && strstr(path, "tz_unsized")
+         && retro_atomic_load_acquire_size(&scan_tick_tid) == (size_t)current_tid()
+         && tzu_watch && tzu_slow_in < 0
+         && !path_contains_compressed_file(path))
+   {
+      unsigned index;
+      if (sscanf(path_basename(path), "tzu%u", &index) == 1)
+      {
+         if (tzu_first < 0)
+            tzu_first = (int)index;
+         else if (tzu_first != (int)index)
+            tzu_slow_in = retro_atomic_load_acquire_int(&slow_in);
+      }
+   }
    if (path && strstr(path, "reader_order"))
    {
       if (strstr(path, "o_a.rd"))
@@ -2485,7 +2527,12 @@ static void ciso_lane(const char *root, const char *pl_dir,
 {
    static const db_rec_t gc_recs[] = {
       { "Cube The Game", "DL-DOL-GALE-USA", 0x3C150001u, 2 * CISO_BLOCK },
-      { "Gap The Game",  "DL-DOL-GAPE-USA", 0x3C150003u, 2 * CISO_BLOCK }
+      { "Gap The Game",  "DL-DOL-GAPE-USA", 0x3C150003u, 2 * CISO_BLOCK },
+      { "Region K Game", "DL-DOL-GNEK-KOR", 0x3C150004u, 2 * CISO_BLOCK },
+      { "Region W Game", "DL-DOL-GTEW-KOR", 0x3C150005u, 2 * CISO_BLOCK },
+      { "Region U Game", "DL-DOL-GAFU-AUS", 0x3C150006u, 2 * CISO_BLOCK },
+      { "Region M Game", "DL-DOL-GAZM-SWE", 0x3C150007u, 2 * CISO_BLOCK },
+      { "Region Z Game", "DL-DOL-GHLZ-EUT", 0x3C150008u, 2 * CISO_BLOCK }
    };
    static const db_rec_t wii_recs[] = {
       { "Wii The Game",  "RMCE01",          0x3C150002u, 2 * CISO_BLOCK }
@@ -2494,6 +2541,7 @@ static void ciso_lane(const char *root, const char *pl_dir,
    char *ciso_in = (char*)malloc(512);
    char *p       = (char*)malloc(1024);
    bool  started;
+   unsigned i;
 
    if (!ciso_db || !ciso_in || !p)
    {
@@ -2522,6 +2570,14 @@ static void ciso_lane(const char *root, const char *pl_dir,
    sprintf(p, "%s/52_gap.ciso", ciso_in);
    if (!write_ciso(p, 1, "GAPE01", "\xc2\x33\x9f\x3d", 0x1c))
    { check(0, "fixture", "could not write image"); goto end; }
+   for (i = 2; i < ARRAY_SIZE(gc_recs); i++)
+   {
+      char id[7];
+      sprintf(id, "%.4s01", gc_recs[i].serial + 7);
+      sprintf(p, "%s/%u_region.ciso", ciso_in, 51 + i);
+      if (!write_ciso(p, 0, id, "\xc2\x33\x9f\x3d", 0x1c))
+      { check(0, "fixture", "could not write image"); goto end; }
+   }
 
    strlcpy(config_get_ptr()->paths.path_content_database, ciso_db,
          sizeof(config_get_ptr()->paths.path_content_database));
@@ -2542,6 +2598,9 @@ static void ciso_lane(const char *root, const char *pl_dir,
          "GameCube CISO matches by serial", "50_cube.ciso");
    check(!file_contains(p, "52_gap.ciso"),
          "CISO read as its disc image", "52_gap.ciso unmatched");
+   for (i = 2; i < ARRAY_SIZE(gc_recs); i++)
+      check(file_contains(p, gc_recs[i].name),
+            "GameCube region matches by serial", gc_recs[i].serial);
    sprintf(p, "%s/Test Wii.lpl", pl_dir);
    check(   file_contains(p, "51_wii.ciso")
          && file_contains(p, "Wii The Game"),
@@ -2664,7 +2723,7 @@ static void xbox_lane(const char *root, const char *pl_dir,
       { "Whole The Game", "EA-013", 0x3B0E0003u, 0xF0000000u }
    };
    static const char *const xbox_regions[] = {
-      "Japan", "USA, Europe", NULL, NULL
+      "Japan", "USA / Europe", NULL, NULL
    };
    char *xbox_db = (char*)malloc(512);
    char *xbox_in = (char*)malloc(512);
@@ -6530,18 +6589,11 @@ fixture:
 #define TZU_ZIPS    24
 #define TZU_SLOW_MS 500
 
-/* Linked with --wrap: the scan titles each entry as it begins it, one
- * at a time, so as it begins the second the first one's verdict is in.
- * While title_watch is set, title_slow_in keeps slow_in then. */
-static bool title_watch;
-static int  title_entries;
-static int  title_slow_in;
-
 void __real_task_set_title(retro_task_t *task, char *title);
 void __wrap_task_set_title(retro_task_t *task, char *title)
 {
-   if (title_watch && title && strstr(title, ".zip") && ++title_entries == 2)
-      title_slow_in = retro_atomic_load_acquire_int(&slow_in);
+   if (slice_title_watch && title && strstr(title, ".bin"))
+      slice_titles++;
    __real_task_set_title(task, title);
 }
 
@@ -6605,17 +6657,17 @@ static void tz_unsized_lane(const char *root)
    retro_atomic_store_release_int(&reader_begun, 0);
    begun_size    = TZ_ZIP_LEN;
    slow_reset(TZ_ZIP_LEN, TZU_SLOW_MS);
-   title_entries = 0;
-   title_slow_in = -1;
-   title_watch   = true;
+   tzu_first     = -1;
+   tzu_slow_in   = -1;
+   tzu_watch     = true;
    started       = run_scan(dir) && scan_completed;
-   title_watch   = false;
+   tzu_watch     = false;
    slow_size     = 0;
    begun_size    = 0;
    rdr           = retro_atomic_load_acquire_int(&reader_begun);
    scan          = retro_atomic_load_acquire_int(&reads_begun) - rdr;
-   after         = title_slow_in < 0 ? -1
-      : retro_atomic_load_acquire_int(&slow_in) - title_slow_in;
+   after         = tzu_slow_in < 0 ? -1
+      : retro_atomic_load_acquire_int(&slow_in) - tzu_slow_in;
    sprintf(detail, "scan %d, readers %d of %u, %d after the ruling "
          "(%u readers)", scan, rdr, TZU_ZIPS, after, n);
    check(   started && scan == 0 && after >= 0 && after <= (int)n,
@@ -11755,7 +11807,8 @@ end:
 
 /* A refresh drops a missing entry only when the folder it is judged
  * by - the content folder for an entry inside it, else its own or its
- * archive's - holds something; extensions count only inside. */
+ * archive's - holds something; extensions count only inside. A folder
+ * inside that may be a drive's, without it, keeps its entries. */
 struct anchor_case
 {
    const char *path;
@@ -11831,6 +11884,14 @@ static void anchor_lane(const char *root, const char *pl_dir)
         "validate: inside, missing: dropped" },
       { "anchor_saved/in_here.img",      "in_here.img",     false,
         "validate: inside, extension not saved: dropped" },
+      { "anchor_saved/deleted/sub_gone.bin", "sub_gone.bin", false,
+        "validate: inside, missing with its folder: dropped" },
+      { "anchor_saved/void/sub_void.bin",  "sub_void.bin",  true,
+        "validate: inside, missing, folder empty: kept" },
+#ifndef _WIN32
+      { "anchor_saved/drive/sub_link.bin", "sub_link.bin",  true,
+        "validate: inside, link to a drive that is gone: kept" },
+#endif
       { "anchor_full/full_gone.bin",     "full_gone.bin",   false,
         "validate: outside, missing, folder there: dropped" },
       { "anchor_absent/absent_gone.bin", "absent_gone.bin", true,
@@ -11873,6 +11934,13 @@ static void anchor_lane(const char *root, const char *pl_dir)
    path_mkdir(plist);
    sprintf(p, "%s/anchor_void", root);
    path_mkdir(p);
+   sprintf(p, "%s/void", saved);
+   path_mkdir(p);
+#ifndef _WIN32
+   sprintf(p, "%s/drive", saved);
+   if (symlink("/nowhere/drive", p) != 0)
+      goto fixture;
+#endif
    sprintf(p, "%s/in_here.bin", saved);
    if (!filestream_write_file(p, "bin", 3))
       goto fixture;
@@ -13942,6 +14010,17 @@ static void local_kind_lane(const char *root, const char *pl_dir)
          sprintf(path, "%s/game.bin", dir);
       else
          strlcpy(path, dir, sizeof(path));
+      stat_watch_calls = 0;
+      stat_watch_path  = path;
+      {
+         char out[1024];
+         bool valid = manual_content_scan_get_playlist_content_path(
+               cfg, path, 0, out, sizeof(out));
+         stat_watch_path = NULL;
+         check(stat_watch_calls == 1 && valid == (file != 0)
+               && (!valid || !strcmp(out, path)),
+               "playlist path uses one stat", path);
+      }
       for (source = 0; source < 3; source++)
       {
          manual_content_scan_fs_t *fs = NULL;
@@ -15174,6 +15253,18 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
          sizeof(config_get_ptr()->paths.directory_playlist));
    use_queue(threaded);
 
+   if (!threaded)
+   {
+      bool ran;
+      delete_playlists(res_pl);
+      slice_titles = 0;
+      slice_title_watch = true;
+      ran = capture_scan(dat_dir, out, err, true);
+      slice_title_watch = false;
+      check(ran && slice_titles == 1,
+            "one database title for a two-file slice", q);
+   }
+
    /* One archive's member stores no CRC, so it is expanded. */
    delete_playlists(res_pl);
    if (capture_scan(dir, out, err, true))
@@ -15195,8 +15286,13 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    strlcpy(manual_content_scan_get_dat_file_path_ptr(), dat,
          manual_content_scan_get_dat_file_path_size());
    delete_playlists(res_pl);
+   slice_titles = 0;
+   slice_title_watch = !threaded;
    if (capture_scan(dat_dir, out, err, true))
       qq_check("DAT", q, out, 1);
+   slice_title_watch = false;
+   if (!threaded)
+      check(slice_titles == 1, "one manual title for a two-file slice", q);
 
    manual_content_scan_get_dat_file_path_ptr()[0] = '\0';
    manual_content_scan_set_menu_scan_use_db(
@@ -15602,6 +15698,70 @@ static void check_ps_serial_windows(const char *path)
          && !intfstream_file_get_serial(path, 0, sizeof(image), serial, sizeof(serial), &size)
          && !strcmp(serial, "PSX.EXE"),
          "boot executable overrides an earlier serial across reads", NULL);
+}
+
+/* A playlist that cannot be written, as on a full disk: the scan says
+ * that it failed, not that it finished. Here its temporary file cannot
+ * be made. */
+static void unsaved_lane(const char *root, const char *pl_dir,
+      uint32_t crc_a, uint32_t sz_a, bool threaded)
+{
+   char pl[512], a[512], out[1024], err[1024], p[1024], stale[1024];
+   char what[128], detail[160];
+   const char *q = threaded ? "(threaded)" : "(regular)";
+   task_dbscan_item_t *items;
+   bool ran;
+
+   sprintf(pl,  "%s/unsaved_pl",      root);
+   sprintf(a,   "%s/unsaved_a",       root);
+   sprintf(out, "%s/unsaved_out.txt", root);
+   sprintf(err, "%s/unsaved_err.txt", root);
+   path_mkdir(pl);
+   path_mkdir(a);
+   delete_playlists(pl);
+   sprintf(p, "%s/01_alpha.bin", a);
+   sprintf(stale, "%s/00_gone.bin", a);
+   if (!write_content(p, crc_a, sz_a))
+      goto fixture;
+   sprintf(p, "%s/a_ok.lpl", pl);
+   if (!refresh_write(p, a, NULL, stale))
+      goto fixture;
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   filestream_delete(p);
+   sprintf(p, "%s/b_full.lpl", pl);
+   if (!refresh_write(p, a, NULL, stale))
+      goto fixture;
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   path_mkdir(p);
+   sprintf(p, "%s/b_full.lpl", pl);
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+   use_queue(threaded);
+   if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
+      goto fixture;
+   refresh_item(&items[0], TASK_DBSCAN_ITEM_REFRESH_ALL, NULL);
+   ran = refresh_run(items, 1, out, err, true);
+   sprintf(what, "unsaved playlist %s: reported as failed", q);
+   snprintf(detail, sizeof(detail), "%u items, ran %u, failed %u",
+         chain_seen, chain_totals.ran, chain_totals.failed);
+   check(   ran && chain_seen == 2
+         && chain_saw(0, "a_ok",   TASK_DBSCAN_RAN,    1)
+         && chain_saw(1, "b_full", TASK_DBSCAN_FAILED, 1)
+         && chain_totals.ran == 1 && chain_totals.failed == 1, what, detail);
+   sprintf(what, "unsaved playlist %s: its line", q);
+   check(file_contains(err, "\"b_full.lpl\"."), what, err);
+   sprintf(what, "unsaved playlist %s: the file as it was", q);
+   check(file_contains(p, stale), what, p);
+   goto end;
+
+fixture:
+   check(0, "fixture", "could not write the unsaved playlist lane");
+end:
+   sprintf(p, "%s/b_full.lpl.tmp", pl);
+   filestream_delete(p);
+   manual_content_scan_reset_settings();
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
+         sizeof(config_get_ptr()->paths.directory_playlist));
 }
 
 int main(int argc, char **argv)
@@ -16881,6 +17041,8 @@ int main(int argc, char **argv)
 #endif
    empty_folder_lane(root, pl_dir, crc_a, sz_a, false);
    empty_folder_lane(root, pl_dir, crc_a, sz_a, true);
+   unsaved_lane(root, pl_dir, crc_a, sz_a, false);
+   unsaved_lane(root, pl_dir, crc_a, sz_a, true);
    group_scan_lane(root, pl_dir, db_dir, false);
    group_scan_lane(root, pl_dir, db_dir, true);
    refresh_group_lane(root, pl_dir, db_dir, false);

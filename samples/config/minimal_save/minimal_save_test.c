@@ -4,6 +4,8 @@
  * and recording directories, the audio gains, the patch preferences,
  * the config path), and those rows were then compared with themselves,
  * so a user's value was never written and the session lost it. */
+/* libounce has USB file transfer without HAVE_COMMAND. */
+#define HAVE_SWITCH_MTP 1
 #include "../../../configuration.c"
 #include "../../../gfx/video_screen_prefs.c"
 #include "../../../libretro-common/compat/compat_strl.c"
@@ -92,7 +94,17 @@ size_t fill_pathname_join_delim(char *s, const char *dir, const char *path,
 { (void)delim; return fill_pathname_join(s, dir, path, len); }
 size_t fill_pathname_basedir(char *s, const char *in_path, size_t len)
 { (void)in_path; if (len) *s = '\0'; return 0; }
-bool path_is_directory(const char *path) { (void)path; return false; }
+/* The drive that is not plugged in, or is */
+static bool fe_plugged;
+bool path_is_directory(const char *path)
+{ return strncmp(path, "/drive/", 7) ? *path == '/' : fe_plugged; }
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
+static unsigned fe_notices;
+void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
+      unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{ fe_notices++; }
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 bool path_mkdir(const char *dir) { (void)dir; return true; }
 
 /* Input: nothing of it is under test */
@@ -121,7 +133,7 @@ void input_remapping_defaults_into(struct settings *settings) { (void)settings; 
 
 /* The configuration file: keys written, the last value each */
 #define KEYS_MAX 4096
-static struct { const char *key; char val[DIR_MAX_LENGTH]; } keys[KEYS_MAX];
+static struct { char key[64]; char val[DIR_MAX_LENGTH]; } keys[KEYS_MAX];
 static unsigned keys_count;
 static config_file_t conf_file;
 
@@ -141,7 +153,7 @@ static void key_put(const char *key, const char *val)
       if (keys_count >= KEYS_MAX)
          return;
       i = (int)keys_count++;
-      keys[i].key = key;
+      strlcpy(keys[i].key, key, sizeof(keys[i].key));
    }
    strlcpy(keys[i].val, val, sizeof(keys[i].val));
 }
@@ -154,6 +166,8 @@ static void key_putu(const char *key, unsigned long v)
 
 config_file_t *config_file_new_from_path_to_string(const char *path)
 { (void)path; return &conf_file; }
+config_file_t *config_file_new_present(const char *path, bool *unread)
+{ (void)path; *unread = false; return NULL; }
 config_file_t *config_file_new_alloc(void) { return &conf_file; }
 void config_file_reserve(config_file_t *conf, size_t entries)
 { (void)conf; (void)entries; }
@@ -162,6 +176,15 @@ bool config_file_write(config_file_t *conf, const char *path, bool val)
 { (void)conf; (void)path; (void)val; return true; }
 struct config_entry_list *config_get_entry(const config_file_t *conf, const char *key)
 { (void)conf; (void)key; return NULL; }
+bool config_get_uint(config_file_t *conf, const char *entry, unsigned *val)
+{
+   int i = key_find(entry);
+   (void)conf;
+   if (i < 0)
+      return false;
+   *val = (unsigned)strtoul(keys[i].val, NULL, 10);
+   return true;
+}
 void config_set_string(config_file_t *conf, const char *entry, const char *val)
 { (void)conf; key_put(entry, val); }
 void config_set_path(config_file_t *conf, const char *entry, const char *val)
@@ -234,6 +257,7 @@ int main(void)
    live = config_get_ptr();
    config_set_defaults(live);
    live->bools.config_save_minimal = true;
+   live->bools.switch_mtp_enable   = true;
 
    /* Every row standing for frontend state, away from its default */
    fe_threaded = !DEFAULT_VIDEO_THREADED;
@@ -258,6 +282,8 @@ int main(void)
    expect(!strcmp(rec->config_dir, "/rec_cfg"), "the save cleared the recording config directory");
 
    expect_key("video_threaded", DEFAULT_VIDEO_THREADED ? "false" : "true");
+   expect_key("switch_mtp_enable", "true");
+   live->bools.switch_mtp_enable = false;
    expect_key("audio_mute_enable", "true");
    expect_key("audio_mixer_mute_enable", "true");
    expect_key("user_language", "5");
@@ -279,6 +305,7 @@ int main(void)
    expect(config_save_file("minimal.cfg"), "the second save failed");
 
    expect_no_key("video_threaded");
+   expect_no_key("switch_mtp_enable");
    expect_no_key("audio_mute_enable");
    expect_no_key("audio_mixer_mute_enable");
    expect_no_key("user_language");
@@ -325,6 +352,59 @@ int main(void)
       expect_no_key("system_directory");
       expect(!strcmp(live->paths.directory_screenshot, "/shots/"),
             "the save rewrote the live path");
+   }
+
+   /* A folder that was not there when the config was loaded is saved as
+    * it was, not as what is used for it, unless that was changed since */
+   {
+      unsigned minimal;
+      for (minimal = 0; minimal < 2; minimal++)
+      {
+         live->bools.config_save_minimal = minimal != 0;
+         fe_plugged = false;
+         *live->paths.directory_screenshot = '\0';
+         strlcpy(fe_dirs[RARCH_DIR_SAVEFILE],  "/else",  sizeof(fe_dirs[0]));
+         strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/else", sizeof(fe_dirs[0]));
+         config_dir_away_set(CONFIG_DIR_AWAY_SAVEFILE,   "/drive/saves",  "/else");
+         config_dir_away_set(CONFIG_DIR_AWAY_SAVESTATE,  "/drive/states", "/else");
+         config_dir_away_set(CONFIG_DIR_AWAY_SCREENSHOT, "/drive/shots",  "");
+         fe_notices = 0;
+         config_dirs_away_check();
+         expect(fe_notices == 2, "the folders that are away were not told of");
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else"),
+               "a folder that is away is used");
+         expect(config_save_file("minimal.cfg"), "the save with folders away failed");
+         expect_key("savefile_directory", "/drive/saves");
+         expect_key("savestate_directory", "/drive/states");
+         expect_key("screenshot_directory", "/drive/shots");
+
+         strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/mine", sizeof(fe_dirs[0]));
+         fe_plugged = true;
+         config_dirs_away_check();
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/drive/saves")
+               && !strcmp(live->paths.directory_screenshot, "/drive/shots"),
+               "a folder that is back is not used");
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
+               "a folder chosen since was replaced");
+         expect(config_save_file("minimal.cfg"), "the save with folders back failed");
+         expect_key("savefile_directory", "/drive/saves");
+         expect_key("savestate_directory", "/mine");
+
+         /* pulled out since the config was loaded */
+         fe_plugged = false;
+         fe_notices = 0;
+         strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], "/else", sizeof(fe_dirs[0]));
+         config_dirs_away_check();
+         expect(fe_notices == 1 && !strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else")
+               && !strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
+               "a folder that went is used");
+         expect(config_save_file("minimal.cfg"), "the save with a folder gone failed");
+         expect_key("savefile_directory", "/drive/saves");
+         fe_plugged = true;
+         config_dirs_away_check();
+         expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/drive/saves"),
+               "a folder that went and is back is not used");
+      }
    }
 
    retroarch_config_deinit();

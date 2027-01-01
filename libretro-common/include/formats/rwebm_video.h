@@ -128,6 +128,17 @@ int rwebm_video_blit_i420_fp16_color(uint16_t *dst, unsigned dst_stride,
       const uint16_t *u, const uint16_t *v, int uvs,
       unsigned matrix, unsigned transfer, unsigned range, unsigned primaries);
 
+/* SDR YCbCr of any subsampling (@chsh and @cvsh, 0 or 1) and depth to
+ * 8-bit words: ARGB, or ABGR without @argb. Samples are 16-bit words
+ * where @wide, @bd and @cbd deep for luma and chroma, strides counted in
+ * them, and bytes otherwise. @k is {Cr to R, Cb from G, Cr from G, Cb to
+ * B} of the eight-bit matrix times 256; with @gbr the planes are G, B
+ * and R as they are. */
+void rwebm_video_blit_yuv_any(uint32_t *dst, unsigned dst_stride,
+      unsigned w, unsigned h, const void *y, int ys,
+      const void *u, const void *v, int uvs, int wide, int chsh, int cvsh,
+      int bd, int cbd, const int16_t *k, int full, int argb, int gbr);
+
 bool rwebm_video_set_buf_ptr(rwebm_video_t *webm, void *data, size_t len);
 
 /* Request packed XRGB2101010 (10-bit) output for 10-bit HDR sources; 8-bit

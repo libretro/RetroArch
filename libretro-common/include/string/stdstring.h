@@ -158,6 +158,15 @@ char *string_to_lower(char *s);
 
 char *string_ucwords(char *s);
 
+/* Replace non-overlapping matches in the given byte ranges. A NULL
+ * pattern or replacement, or an empty pattern, leaves the input unchanged.
+ * The caller must free the NUL-terminated result even when unchanged.
+ * Returns NULL on failure. */
+char *string_replace_substring(
+      const char *in,          size_t in_len,
+      const char *pattern,     size_t pattern_len,
+      const char *replacement, size_t replacement_len);
+
 /**
  * string_trim_whitespace_left:
  *

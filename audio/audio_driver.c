@@ -651,8 +651,7 @@ static struct audio_driver_rate_change audio_driver_rate_req;
 enum mic_fill
 {
    MIC_FILL_FLOAT = 0, /* float samples, narrowed */
-   MIC_FILL_LEFT_FLOAT,
-   MIC_FILL_LEFT_S16   /* the left of int16 stereo frames */
+   MIC_FILL_LEFT_FLOAT /* the left of float stereo frames */
 };
 #endif
 
@@ -5809,7 +5808,13 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       }
       audio_binaural_render_frame(b, out + 2 * f);
    }
-   st->upmix.lfe_state = bass;
+   st->upmix.lfe_state = audio_upmix_settle(bass);
+   for (f = 0; f < b->nspeakers; f++)
+   {
+      audio_binaural_speaker_t *s = &b->speakers[f];
+      s->lp_state_l = audio_upmix_settle(s->lp_state_l);
+      s->lp_state_r = audio_upmix_settle(s->lp_state_r);
+   }
 }
 
 static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,
@@ -7310,13 +7315,9 @@ static void audio_driver_flush_finish(audio_driver_state_t *audio_st,
       }
       /* Fold any s16 voices (played while the int16 path was active, now
        * on the float path) onto the float buffer before the float mix, so
-       * the clamp inside audio_mixer_mix covers them.  output_samples_int16
-       * is unused until the float->s16 driver conversion further on. */
+       * the clamp inside audio_mixer_mix covers them. */
       if (audio_mixer_has_s16_voices())
-         audio_mixer_mix_s16_into_float(
-               out_f,
-               audio_st->output_samples_int16,
-               (unsigned)frames,
+         audio_mixer_mix_s16_into_float(out_f, (unsigned)frames,
                GAIN_TO_Q16(mixer_gain), override);
       audio_mixer_mix(out_f, frames, mixer_gain, override);
    }
@@ -7944,12 +7945,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                }
                /* s16 voices (the common case on this int16 path): fold onto
                 * the float game buffer first so audio_mixer_mix's final clamp
-                * covers them.  output_samples_int16 is free here -- the game
-                * s16 was already converted to float above. */
+                * covers them. */
                if (audio_mixer_has_s16_voices())
-                  audio_mixer_mix_s16_into_float(
-                        out_f,
-                        audio_st->output_samples_int16, out_frames,
+                  audio_mixer_mix_s16_into_float(out_f, out_frames,
                         GAIN_TO_Q16(mixer_gain), override);
                audio_mixer_mix(out_f,
                      out_frames, mixer_gain, override);
@@ -9477,6 +9475,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          sizeof(audio_driver_opened.device));
    strlcpy(audio_driver_opened.resampler, settings->arrays.audio_resampler,
          sizeof(audio_driver_opened.resampler));
+   /* What the last driver asked for on its way out, this open answers. */
+   if (!audio_driver_kept.driver)
+      retro_atomic_store_release_int(&audio_driver_st.reinit_request, 0);
    if (audio_driver_take_kept(&audio_driver_st, audio_driver_open_wrapper))
       ;
 #ifdef HAVE_THREADS
@@ -15528,6 +15529,9 @@ static const char *audio_device_step(const struct audio_device_list *devices,
 
 const char *audio_driver_step_device(const char *current, bool next)
 {
+   /* Left/right can select a device without opening the Device list. */
+   if (!audio_driver_st.devices_list)
+      audio_driver_refresh_devices_list();
    return audio_device_step(audio_driver_st.devices_list, current, next);
 }
 
@@ -15922,9 +15926,9 @@ static bool audio_driver_mixer_add_stream_internal(
        * is set by audio init, on this thread. */
       if (params->buf_owner || params->type == AUDIO_MIXER_TYPE_WAV)
          /* borrowed: the sound reads straight out of the owner's bytes,
-          * and destroy hands them back - no copy is made. A WAV is
-          * converted whole by its load, which copies the samples it
-          * keeps, so the caller's bytes are only read for the call. */
+          * and destroy hands them back - no copy is made. A WAV's load
+          * copies what it keeps of bytes no one lends, so the caller's
+          * are only read for the call. */
          buf = params->buf;
       else
       {
@@ -15938,14 +15942,12 @@ static bool audio_driver_mixer_add_stream_internal(
          case AUDIO_MIXER_TYPE_PCM_SOURCE: /* Requires a prepared source. */
             break;
          case AUDIO_MIXER_TYPE_WAV:
-            handle = audio_mixer_load_wav(buf, params->bufsize,
+            /* Takes a lender's bytes in every outcome; the caller's own
+             * are only read for the call. */
+            handle = audio_mixer_load_wav_owned(buf, params->bufsize,
                   audio_driver_st.resampler_ident,
                   audio_driver_st.resampler_quality,
-                  use_s16);
-            /* The sound keeps none of the source: a lender has its
-             * bytes back here, and the caller's own were never copied. */
-            if (params->buf_owner)
-               params->buf_owner_free(params->buf_owner);
+                  use_s16, params->buf_owner, params->buf_owner_free);
             buf = NULL;
             break;
          case AUDIO_MIXER_TYPE_WAV_STREAM:
@@ -16017,7 +16019,7 @@ static bool audio_driver_mixer_add_stream_internal(
       {
          if (params->buf_owner)
          {
-            /* WAV already released above; buf is NULL there */
+            /* WAV already took it; buf is NULL there */
             if (buf)
                params->buf_owner_free(params->buf_owner);
          }
@@ -16852,34 +16854,64 @@ bool audio_driver_take_reinit_request(void)
     * volatile fallback, which the PS2 and older ARM toolchains take,
     * has no CAS-class operations; fetch-and is on all of them. */
    bool requested = retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   const audio_driver_t *audio = audio_driver_st.current_audio;
    settings_t *settings;
    retro_time_t now;
 
-   if (!requested && !audio_driver_st.pipewire_retry_at)
+   /* By the clock, not by frames: a write to a dead device can wait out
+    * its bound, and the frames get slow just then. */
+   if (!requested && audio && audio->lost && audio_driver_st.context_audio_data
+         && (now = cpu_features_get_time_usec()) >= audio_driver_st.lost_poll_at)
+   {
+      audio_driver_st.lost_poll_at = now + 250000;
+      if (audio->lost(audio_driver_st.context_audio_data))
+      {
+         RARCH_WARN("[Audio] The output device was lost.\n");
+         requested = true;
+      }
+   }
+
+   if (!requested && !audio_driver_st.reinit_retry_at)
       return false;
 
    settings = config_get_ptr();
-   if (!settings->bools.audio_enable
-         || !string_is_equal(settings->arrays.audio_driver, "pipewire"))
+   if (!settings->bools.audio_enable)
    {
-      audio_driver_st.pipewire_retry_at = 0;
+      audio_driver_st.reinit_retry_at = 0;
+      audio_driver_st.reinit_tries    = 0;
       return requested;
    }
 
-   /* A failed open leaves no core listener to request another attempt.
-    * A successful open, including a manual reinit, ends the retry. */
+   /* A failed open - the server is still restarting, the only device
+    * is still unplugged - leaves nothing to request another attempt.
+    * A successful open, including a manual reinit, ends the retry once
+    * it has lasted: a device that opens and is lost again at once is
+    * held to the same intervals, not rebuilt every frame. */
+   now = cpu_features_get_time_usec();
    if (audio_driver_st.context_audio_data
          && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))
    {
-      audio_driver_st.pipewire_retry_at = 0;
       if (!requested)
+      {
+         if (now >= audio_driver_st.reinit_retry_at)
+         {
+            audio_driver_st.reinit_retry_at = 0;
+            audio_driver_st.reinit_tries    = 0;
+         }
          return false;
+      }
    }
 
-   now = cpu_features_get_time_usec();
-   if (now < audio_driver_st.pipewire_retry_at)
+   if (now < audio_driver_st.reinit_retry_at)
+   {
+      if (requested)
+         retro_atomic_store_release_int(&audio_driver_st.reinit_request, 1);
       return false;
-   audio_driver_st.pipewire_retry_at = now + 1000000;
+   }
+   if (audio_driver_st.reinit_tries < 5)
+      audio_driver_st.reinit_tries++;
+   audio_driver_st.reinit_retry_at = now
+         + (retro_time_t)audio_driver_st.reinit_tries * 1000000;
    return true;
 }
 
@@ -18222,6 +18254,32 @@ static void microphone_driver_capture_thread(void *data);
 #endif
 
 static bool mic_driver_open_mic_internal(retro_microphone_t* microphone);
+/* What is queued for the core and was never read is old by the time it
+ * reads again, and would stay as delay: the core takes samples no faster
+ * than the device makes them. Consumer side only. */
+static void microphone_discard_queued(retro_microphone_t *microphone)
+{
+   if (microphone->outgoing_init)
+      retro_spsc_skip(&microphone->outgoing_samples,
+            retro_spsc_read_avail(&microphone->outgoing_samples));
+#ifdef HAVE_THREADS
+   if (microphone->capture_thread)
+      retro_eventcount_notify(&microphone->capture_park);
+#endif
+}
+
+/* The worker leaves a stopped device alone. */
+static void microphone_capture_enable(retro_microphone_t *microphone, bool on)
+{
+#ifdef HAVE_THREADS
+   if (microphone->capture_thread)
+   {
+      retro_atomic_store_release_int(&microphone->capture_enabled, on ? 1 : 0);
+      retro_eventcount_notify(&microphone->capture_park);
+   }
+#endif
+}
+
 bool microphone_driver_start(void)
 {
    microphone_driver_state_t *mic_st = &mic_driver_st;
@@ -18243,13 +18301,9 @@ bool microphone_driver_start(void)
             RARCH_DBG("[Microphone] Initialized a previously-pending microphone.\n");
          }
          else
-         {
-            RARCH_ERR("[Microphone] Failed to initialize a previously pending microphone; microphone will not be used.\n");
-
-            microphone_driver_close_mic(microphone);
-            /* Not returning false because a mic failure shouldn't take down the driver;
-             * what if the player just unplugged their mic? */
-         }
+            /* It stays pending, and the core's reads try it again: what
+             * if the player just unplugged their mic? */
+            RARCH_ERR("[Microphone] Failed to initialize a previously pending microphone; it will be tried again.\n");
       }
       /* The microphone was already created, so unpause it if the core
        * had it on; microphone_driver_stop() leaves ENABLED as the core set it. */
@@ -18274,8 +18328,12 @@ bool microphone_driver_stop(void)
    if (      (microphone->flags & MICROPHONE_FLAG_ACTIVE)
          &&  (microphone->flags & MICROPHONE_FLAG_ENABLED)
          && !(microphone->flags & MICROPHONE_FLAG_PENDING))
-      return mic_st->driver->stop_mic(mic_st->driver_context,
-               microphone->microphone_context);
+   {
+      if (!mic_st->driver->stop_mic(mic_st->driver_context,
+               microphone->microphone_context))
+         return false;
+      microphone_capture_enable(microphone, false);
+   }
    /* If the mic is pending, then we don't need to do anything. */
    return true;
 }
@@ -18433,20 +18491,17 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
 
 /* Matching-rate float input and mono resamplers need one input slice for
  * capture. A later open can grow it before capture starts.
- * Other resamplers need two disjoint stereo regions shared by the integer
- * and float paths. Device input expires after dual-mono expansion,
- * so the resampler can reuse its storage for output. */
+ * Other resamplers, all float, need two disjoint stereo regions. Device
+ * input expires after dual-mono expansion, so the resampler can reuse its
+ * storage for output. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
       bool resample, size_t sample_size)
 {
-   /* Use the device width for direct capture and the selected backend
-    * width for resampling, including float fallback for integer input.
-    * Either stereo output region can stage a full float slice on reopen. */
    size_t input_frames = AUDIO_CHUNK_SIZE_NONBLOCKING;
    size_t max_frames   = input_frames * AUDIO_MAX_RATIO;
-   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * sample_size, 64);
+   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * sizeof(float), 64);
    size_t input_bytes  = input_frames * (resample ? sizeof(float) : sample_size);
-   size_t bytes        = resample ? dual_mono + input_frames * 2 * sample_size
+   size_t bytes        = resample ? dual_mono + input_frames * 2 * sizeof(float)
                                   : input_bytes;
    float *arena;
 
@@ -18454,8 +18509,7 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
    {
       if (!resample && mic_st->input_frames_length >= input_bytes)
          return true;
-      if (mic_st->dual_mono_frames
-            || (sample_size == sizeof(int16_t) && mic_st->dual_mono_frames_int16))
+      if (mic_st->dual_mono_frames)
          return true;
    }
 
@@ -18471,19 +18525,10 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
    if (!resample)
       return true;
 
-   if (sample_size == sizeof(float))
-   {
-      mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
-      mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
-      mic_st->resampled_frames        = arena;
-      mic_st->resampled_frames_length = max_frames * sizeof(float) * 2;
-   }
-
-   /* A float arena also accommodates integer resampling on reopen. */
-   mic_st->dual_mono_frames_int16        = (int16_t*)((uint8_t*)arena + dual_mono);
-   mic_st->dual_mono_frames_int16_length = input_frames * sizeof(int16_t) * 2;
-   mic_st->resampled_frames_int16        = (int16_t*)arena;
-   mic_st->resampled_frames_int16_length = max_frames * sizeof(int16_t) * 2;
+   mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
+   mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
+   mic_st->resampled_frames        = arena;
+   mic_st->resampled_frames_length = max_frames * sizeof(float) * 2;
 
    return true;
 }
@@ -18518,7 +18563,10 @@ bool microphone_driver_init_internal(void *settings_data)
    if (!mic_st->driver || !mic_st->driver->init)
       goto error;
 
-   if (!(mic_st->driver_context = mic_st->driver->init()))
+   mic_st->driver_context = mic_st->driver->init();
+   /* With a microphone of the core's waiting, its reads try again. */
+   if (     !mic_st->driver_context
+         && !(mic_st->microphone.flags & MICROPHONE_FLAG_PENDING))
       goto error;
 
    if (*settings->arrays.microphone_resampler)
@@ -18529,6 +18577,15 @@ bool microphone_driver_init_internal(void *settings_data)
       mic_st->resampler_ident[0] = '\0';
 
    mic_st->resampler_quality     = (enum resampler_quality)settings->uints.microphone_resampler_quality;
+
+   if (!mic_st->driver_context)
+   {
+      RARCH_WARN("[Microphone] The driver would not start; it will be tried again.\n");
+      mic_st->flags       |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      mic_st->reopen_tries = 1;
+      mic_st->reopen_at    = cpu_features_get_time_usec() + 1000000;
+      return true;
+   }
 
    RARCH_LOG("[Microphone] Initialized microphone driver.\n");
 
@@ -18587,17 +18644,19 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    unsigned setting_audio_latency        = settings->uints.microphone_latency;
    unsigned audio_latency                = MAX(runloop_audio_latency, setting_audio_latency);
    size_t max_samples                    = AUDIO_CHUNK_SIZE_NONBLOCKING * 1 * AUDIO_MAX_RATIO;
-   bool rates_match, stereo_resampler;
+   bool rates_match, stereo_resampler, started;
 
    if (!microphone || !mic_driver || !(mic_st->flags & MICROPHONE_DRIVER_FLAG_ACTIVE))
       return false;
 
    microphone->outgoing_size = max_samples * sizeof(int16_t);
-   microphone->outgoing_init = retro_spsc_init(&microphone->outgoing_samples,
+   microphone->outgoing_init = retro_spsc_init_mirrored(&microphone->outgoing_samples,
          microphone->outgoing_size);
    if (!microphone->outgoing_init)
       goto error;
 
+   /* This open finds the default as it is now. */
+   retro_atomic_store_release_int(&mic_st->reopen_request, 0);
    microphone->microphone_context = mic_driver->open_mic(driver_context,
       *settings->arrays.microphone_device ? settings->arrays.microphone_device : NULL,
       microphone->requested_params.rate,
@@ -18607,13 +18666,18 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    if (!microphone->microphone_context)
       goto error;
 
-   microphone_driver_set_mic_state(microphone, microphone->flags & MICROPHONE_FLAG_ENABLED);
+   microphone->stalled = false;
+   started = (microphone->flags & MICROPHONE_FLAG_ENABLED) != 0;
+   if (!microphone_driver_set_mic_state(microphone, started))
+      started = false;
 
    RARCH_LOG("[Microphone] Requested microphone sample rate of %uHz, got %uHz.\n",
              microphone->requested_params.rate,
              microphone->actual_params.rate
    );
 
+   /* A microphone kept across a driver reset carries the last device's. */
+   microphone->flags         &= ~MICROPHONE_FLAG_USE_FLOAT;
    if (     mic_driver->mic_use_float
          && mic_driver->mic_use_float(mic_st->driver_context, microphone->microphone_context))
       microphone->flags      |= MICROPHONE_FLAG_USE_FLOAT;
@@ -18703,6 +18767,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
       /* Before the thread exists, so it never reads ::flags itself. */
       microphone->worker_sample_size = mic_driver_get_sample_size(microphone);
       retro_atomic_int_init(&microphone->capture_running, 1);
+      retro_atomic_int_init(&microphone->capture_enabled, started ? 1 : 0);
 
       if (     retro_eventcount_init(&microphone->capture_park)
             && (microphone->capture_thread = sthread_create(
@@ -18727,7 +18792,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
 #endif
    return true;
 error:
-   mic_driver_microphone_handle_free(microphone, false);
+   /* The handle is the core's: left pending. */
+   mic_driver_microphone_handle_free(microphone, true);
    RARCH_ERR("[Microphone] Driver attempted to initialize the microphone but failed.\n");
    return false;
 }
@@ -18772,12 +18838,18 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
       /* If we want to enable this mic... */
       if (state)
       {
+         bool alive = mic_driver->mic_alive
+               && mic_driver->mic_alive(driver_context, microphone->microphone_context);
          success = mic_driver->start_mic(driver_context, microphone->microphone_context);
          /* Enable the mic. (Enabling an active mic is a successful noop.) */
 
          if (success)
          {
             microphone->flags |= MICROPHONE_FLAG_ENABLED;
+            microphone->stalled = false;
+            if (!alive)
+               microphone_discard_queued(microphone);
+            microphone_capture_enable(microphone, true);
             RARCH_LOG("[Microphone] Enabled microphone.\n");
          }
          else
@@ -18793,6 +18865,7 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
          if (success)
          {
             microphone->flags &= ~MICROPHONE_FLAG_ENABLED;
+            microphone_capture_enable(microphone, false);
             RARCH_LOG("[Microphone] Disabled microphone.\n");
          }
          else
@@ -18845,6 +18918,9 @@ enum retro_capture_status microphone_driver_get_mic_status(
    if (!(microphone->flags & MICROPHONE_FLAG_ACTIVE))
       return RETRO_CAPTURE_STATUS_FAILED;
    if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
+         && (mic_st->flags & MICROPHONE_DRIVER_FLAG_ACTIVE))
+      return RETRO_CAPTURE_STATUS_FAILED;
+   if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
          || !(microphone->flags & MICROPHONE_FLAG_ENABLED))
       return RETRO_CAPTURE_STATUS_STOPPED;
    return RETRO_CAPTURE_STATUS_ACTIVE;
@@ -18891,15 +18967,8 @@ static void microphone_fill(int16_t *dst, const void *src,
 {
    if (fill == MIC_FILL_FLOAT)
       convert_float_to_s16(dst, (const float*)src + done, n);
-   else if (fill == MIC_FILL_LEFT_FLOAT)
-      convert_float_to_s16_left(dst, (const float*)src + done * 2, n);
    else
-   {
-      const int16_t *in = (const int16_t*)src + (done << 1);
-      size_t k;
-      for (k = 0; k < n; k++)
-         dst[k] = in[k << 1];
-   }
+      convert_float_to_s16_left(dst, (const float*)src + done * 2, n);
 }
 
 /* @frames samples of @src into the outgoing ring where the core reads
@@ -18943,19 +19012,18 @@ static size_t microphone_enqueue(retro_microphone_t *microphone,
 /* Only synchronous reads lend a destination. Once it is full, queue
  * the surplus stereo frames as mono for the next read. */
 static size_t microphone_resampled_output(retro_microphone_t *microphone,
-      const void *src, size_t frames, enum mic_fill fill,
-      int16_t *dst, size_t remaining)
+      const float *src, size_t frames, int16_t *dst, size_t remaining)
 {
    size_t direct = dst ? MIN(frames, remaining) : 0;
    if (direct)
    {
-      microphone_fill(dst, src, 0, direct, fill);
+      microphone_fill(dst, src, 0, direct, MIC_FILL_LEFT_FLOAT);
       if (direct == frames)
          return direct;
-      src = (const uint8_t*)src + direct * 2 *
-            (fill == MIC_FILL_LEFT_FLOAT ? sizeof(float) : sizeof(int16_t));
+      src += direct * 2;
    }
-   frames = microphone_enqueue(microphone, src, frames - direct, fill);
+   frames = microphone_enqueue(microphone, src, frames - direct,
+         MIC_FILL_LEFT_FLOAT);
    return dst ? direct : frames;
 }
 
@@ -19093,46 +19161,9 @@ static size_t microphone_process_input(microphone_driver_state_t *mic_st,
             input, resampler_data.input_frames,
             resampler_data.ratio, dst, num_frames);
 
-   /* Deterministic integer path: the device gave us int16 and the selected
-    * resampler has an integer implementation, so the whole flush stays in
-    * the integer domain. Structurally identical to the float path below --
-    * duplicate mono into interleaved stereo, resample, take the left
-    * channel -- but without the s16->float->s16 round-trip, which is pure
-    * requantisation on a signal that starts and ends as int16. */
-   if (     !(sample_size == sizeof(float))
-         &&   microphone->resampler_data_int16
-         &&   microphone->resampler_int16_process)
-   {
-      struct resampler_data_int16 s16;
-      const int16_t *src = (const int16_t*)input;
-      int16_t       *stereo = mic_st->dual_mono_frames_int16;
-      size_t         n;
-
-      for (n = 0; n < resampler_data.input_frames; n++)
-      {
-         stereo[(n << 1)    ] = src[n];
-         stereo[(n << 1) + 1] = src[n];
-      }
-
-      s16.data_in       = stereo;
-      s16.data_out      = mic_st->resampled_frames_int16;
-      s16.input_frames  = resampler_data.input_frames;
-      s16.output_frames = 0;
-      /* Same unbounded-output contract as the game path: the driver emits
-       * until its input runs out, with no reference to the destination
-       * size. */
-      s16.ratio         = audio_driver_bound_ratio(resampler_data.ratio,
-            resampler_data.input_frames,
-            mic_st->resampled_frames_int16_length
-                     / (2 * sizeof(int16_t)));
-      microphone->resampler_int16_process(
-            microphone->resampler_data_int16, &s16);
-
-      return microphone_resampled_output(microphone, mic_st->resampled_frames_int16,
-            s16.output_frames, MIC_FILL_LEFT_S16, dst, num_frames);
-   }
-
-   /* First we need to format the input for the resampler. */
+   /* What is left is a float resampler with no mono kernel for this CPU,
+    * or one standing in for an integer one that could not be made: it is
+    * fed the samples as interleaved stereo and gives back the left. */
    /* If this mic provides floating-point samples... */
    if (sample_size == sizeof(float))
       /* Samples are already in floating-point, so we just need to up-channel them. */
@@ -19158,7 +19189,7 @@ static size_t microphone_process_input(microphone_driver_state_t *mic_st,
       resampler_data.output_frames = 0;
 
    return microphone_resampled_output(microphone, mic_st->resampled_frames,
-         resampler_data.output_frames, MIC_FILL_LEFT_FLOAT, dst, num_frames);
+         resampler_data.output_frames, dst, num_frames);
 }
 
 static size_t microphone_driver_flush(
@@ -19277,6 +19308,7 @@ static void microphone_driver_capture_thread(void *data)
 {
    microphone_driver_state_t *mic_st = (microphone_driver_state_t*)data;
    retro_microphone_t *microphone    = &mic_st->microphone;
+   unsigned empty                    = 0;
 
    while (retro_atomic_load_acquire_int(&microphone->capture_running))
    {
@@ -19288,6 +19320,17 @@ static void microphone_driver_capture_thread(void *data)
       if (     !mic_st->driver
             || !microphone->outgoing_init)
          break;
+
+      if (!retro_atomic_load_acquire_int(&microphone->capture_enabled))
+      {
+         int key = retro_eventcount_prepare_wait(&microphone->capture_park);
+         if (     retro_atomic_load_acquire_int(&microphone->capture_enabled)
+               || !retro_atomic_load_acquire_int(&microphone->capture_running))
+            retro_eventcount_cancel_wait(&microphone->capture_park);
+         else
+            retro_eventcount_commit_wait(&microphone->capture_park, key);
+         continue;
+      }
 
       /* Do not read more than the ring can take, or the flush would
        * discard what it could not enqueue and the device would run
@@ -19330,7 +19373,22 @@ static void microphone_driver_capture_thread(void *data)
                microphone->microphone_context, want);
 
          if (got < sample_size && !mic_st->driver->bounded_device_read)
+         {
+            /* A lost or still connecting device answers at once, so
+             * after a run of empty waits the pace has to come from here. */
+            if (++empty > 8)
+            {
+               int key = retro_eventcount_prepare_wait(&microphone->capture_park);
+               if (     retro_atomic_load_acquire_int(&microphone->capture_enabled)
+                     && retro_atomic_load_acquire_int(&microphone->capture_running))
+                  retro_eventcount_commit_wait_timeout(&microphone->capture_park,
+                        key, 10000);
+               else
+                  retro_eventcount_cancel_wait(&microphone->capture_park);
+            }
             continue;
+         }
+         empty = 0;
          if (got < want)
             slice = got / sample_size;
       }
@@ -19364,6 +19422,91 @@ static bool microphone_driver_capture_threaded(
 }
 #endif
 
+/* How long a frame-synchronous read stays with a device that delivers
+ * nothing. Past the period of any latency worth setting. */
+#define MICROPHONE_STALL_USEC 100000
+
+/* With no worker nothing empties the device while the core is not
+ * listening. Take what it has, and never wait for more: a fast-forward
+ * would be held to the speed of the capture. @scratch is the core's own
+ * buffer, about to be silenced. */
+static void microphone_drain_device(microphone_driver_state_t *mic_st,
+      retro_microphone_t *microphone, void *scratch, size_t len)
+{
+   const microphone_driver_t *driver = mic_st->driver;
+   void *ctx                         = microphone->microphone_context;
+
+   if (driver->drop_queued)
+      driver->drop_queued(mic_st->driver_context, ctx);
+   else if (driver->borrow_read_some && driver->release_read)
+   {
+      unsigned blocks;
+      for (blocks = 0; blocks < 64; blocks++)
+      {
+         size_t loan = INT_MAX;
+         if (!driver->borrow_read_some(ctx, &loan))
+            break;
+         driver->release_read(ctx, loan);
+      }
+   }
+   else if (driver->wait_readable)
+   {
+      size_t avail = driver->wait_readable(mic_st->driver_context, ctx, 0);
+      len         -= len % mic_driver_get_sample_size(microphone);
+      while (avail && len)
+      {
+         int got = driver->read(mic_st->driver_context, ctx, scratch,
+               MIN(avail, len));
+         if (got <= 0 || (size_t)got >= avail)
+            break;
+         avail -= (size_t)got;
+      }
+   }
+}
+
+/* Opens a lost microphone again, on whatever its driver now finds. The
+ * core keeps its handle and gets silence in between. An open can take a
+ * while and this is the core's frame, so the tries get rarer: at once,
+ * then after 1, 2, 4... up to 32 seconds, or when a new default is there. */
+static bool microphone_driver_reopen(microphone_driver_state_t *mic_st,
+      retro_microphone_t *microphone)
+{
+   const microphone_driver_t *driver = mic_st->driver;
+   retro_time_t now                  = cpu_features_get_time_usec();
+
+   if (!(microphone->flags & MICROPHONE_FLAG_PENDING))
+   {
+      RARCH_WARN("[Microphone] The capture device was lost or replaced.\n");
+      mic_driver_microphone_handle_free(microphone, true);
+   }
+   if (     mic_st->reopen_tries && now < mic_st->reopen_at
+         && !(    retro_atomic_load_acquire_int(&mic_st->reopen_request)
+               && retro_atomic_fetch_and_int(&mic_st->reopen_request, 0)))
+      return false;
+
+   /* What the driver holds may be gone along with the device: PipeWire's
+    * connection is, when the daemon restarts. */
+   if (mic_st->reopen_tries || !mic_st->driver_context)
+   {
+      if (mic_st->driver_context && driver->free)
+         driver->free(mic_st->driver_context);
+      mic_st->driver_context = driver->init ? driver->init() : NULL;
+   }
+   if (     mic_st->driver_context
+         && mic_driver_open_mic_internal(microphone)
+         && !driver->mic_alive(mic_st->driver_context,
+               microphone->microphone_context))
+      mic_driver_microphone_handle_free(microphone, true);
+
+   mic_st->reopen_at = cpu_features_get_time_usec()
+         + ((retro_time_t)1000000 << MIN(mic_st->reopen_tries, 5));
+   mic_st->reopen_tries++;
+   if (microphone->flags & MICROPHONE_FLAG_PENDING)
+      return false;
+   RARCH_LOG("[Microphone] Capturing again.\n");
+   return true;
+}
+
 int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size_t num_frames)
 {
    uint32_t runloop_flags            = runloop_get_flags();
@@ -19392,6 +19535,22 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    if (num_frames == 0)
       return 0;
 
+   if (    (microphone->flags & MICROPHONE_FLAG_ENABLED)
+      && !(microphone->flags & MICROPHONE_FLAG_SUSPENDED)
+      && !(is_fastforward || is_slowmo || is_rewind || core_paused))
+   {
+      if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
+            || !mic_st->driver_context || !microphone->microphone_context
+            || (     retro_atomic_load_acquire_int(&mic_st->reopen_request)
+                  && retro_atomic_fetch_and_int(&mic_st->reopen_request, 0))
+            || !driver->mic_alive(mic_st->driver_context,
+                  microphone->microphone_context))
+         microphone_driver_reopen(mic_st, microphone);
+      else if (mic_st->reopen_tries
+            && cpu_features_get_time_usec() >= mic_st->reopen_at)
+         mic_st->reopen_tries = 0;
+   }
+
    if (   (microphone->flags & MICROPHONE_FLAG_PENDING)
       ||  (microphone->flags & MICROPHONE_FLAG_SUSPENDED)
       || !(microphone->flags & MICROPHONE_FLAG_ENABLED)
@@ -19402,6 +19561,18 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
       )
    { /* If the microphone is pending, suspended, or disabled...
         ...or if the core is paused, in fast-forward, slow-mo, or rewind...*/
+      /* Capture goes on through fast-forward, slow-mo and rewind, unheard. */
+      microphone_discard_queued(microphone);
+      if (     !core_paused
+            && !(microphone->flags & (MICROPHONE_FLAG_PENDING | MICROPHONE_FLAG_SUSPENDED))
+            &&  (microphone->flags & MICROPHONE_FLAG_ENABLED)
+            &&   microphone->microphone_context
+#ifdef HAVE_THREADS
+            &&  !microphone->capture_thread
+#endif
+         )
+         microphone_drain_device(mic_st, microphone, frames,
+               num_frames * sizeof(*frames));
       memset(frames, 0, num_frames * sizeof(*frames));
       return (int)num_frames;
       /* ...then copy silence to the provided buffer. Not an error if the mic is pending,
@@ -19412,17 +19583,6 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    /* Why mute the mic when the core isn't running at standard speed?
     * Because I couldn't think of anything useful for the mic to do.
     * If you can, send a PR! */
-
-   /* If the driver or microphone's state haven't been allocated... */
-   if (!mic_st->driver_context || !microphone->microphone_context)
-      return -1;
-
-   /* If the mic isn't active like it should be at this point... */
-   if (!driver->mic_alive(mic_st->driver_context, microphone->microphone_context))
-   {
-      RARCH_ERR("[Microphone] Mic frontend has the mic enabled, but the backend has it disabled.\n");
-      return -1;
-   }
 
    /* If the core asked for more frames than the ring can hold... */
    if (num_frames > microphone->outgoing_size / sizeof(*frames))
@@ -19436,8 +19596,21 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
        * to wait a bounded moment if it has not caught up. Silence is
        * the same answer the synchronous path gives for a device that
        * will not deliver, arrived at without blocking the frame on it. */
-      size_t want = num_frames * sizeof(int16_t);
+      size_t want   = num_frames * sizeof(int16_t);
+      size_t queued = retro_spsc_read_avail(&microphone->outgoing_samples);
+      size_t keep   = want + (size_t)microphone->effective_params.rate
+            * config_get_ptr()->uints.microphone_latency / 1000 * sizeof(int16_t);
       size_t got;
+
+      /* The core takes samples as fast as they are made and no faster,
+       * so what gathers while it is held up - a load, a stalled device
+       * catching up - would be delay for good. Past what the worker's
+       * slices and the latency account for, the oldest go. */
+      if (queued > MAX(2 * keep, 4 * AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t)))
+      {
+         retro_spsc_skip(&microphone->outgoing_samples, queued - keep);
+         retro_eventcount_notify(&microphone->capture_park);
+      }
 
       if (!driver->bounded_device_read &&
             retro_spsc_read_avail(&microphone->outgoing_samples) < want)
@@ -19463,7 +19636,19 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
 #endif
 
    {
-      unsigned stall_count = 0;
+      unsigned stall_count     = 0;
+      retro_time_t stall_start = 0;
+
+      if (     microphone->stalled
+            && driver->wait_readable
+            && !driver->wait_readable(mic_st->driver_context,
+                  microphone->microphone_context, 0))
+      {
+         memset(frames, 0, num_frames * sizeof(*frames));
+         return (int)num_frames;
+      }
+      microphone->stalled = false;
+
       /* With no worker, drain earlier surplus before lending the
        * rest of the core buffer to each synchronous flush. */
       frames_remaining -= retro_spsc_read(&microphone->outgoing_samples,
@@ -19480,8 +19665,15 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
                      frames_remaining * sizeof(*frames));
                return (int)num_frames;
             }
-            if (++stall_count > 512)
+            /* Counted for a driver that returns at once, timed for one
+             * that waits before it comes back empty. */
+            if (!stall_count++)
+               stall_start = cpu_features_get_time_usec();
+            if (     stall_count > 512
+                  || cpu_features_get_time_usec() - stall_start
+                        > MICROPHONE_STALL_USEC)
             { /* Driver isn't providing data; return silence */
+               microphone->stalled = true;
                /* Preserve a partial direct read just as the queued path does. */
                if (frames_remaining < num_frames)
                   retro_spsc_write(&microphone->outgoing_samples, frames,
@@ -19655,6 +19847,10 @@ bool microphone_driver_deinit(bool is_reset)
 
    microphone_driver_free_devices_list();
    microphone_driver_close_mic_internal(&mic_st->microphone, is_reset);
+   /* Lost, and the driver with it: there was no context to close it by. */
+   if (!is_reset && !mic_st->driver_context && mic_st->reopen_tries)
+      memset(&mic_st->microphone, 0, sizeof(mic_st->microphone));
+   mic_st->reopen_tries = 0;
 
    if (mic && mic->free)
    {
@@ -19665,11 +19861,6 @@ bool microphone_driver_deinit(bool is_reset)
    }
 
    /* Only the shared arena owns storage. */
-   mic_st->dual_mono_frames_int16        = NULL;
-   mic_st->dual_mono_frames_int16_length = 0;
-   mic_st->resampled_frames_int16        = NULL;
-   mic_st->resampled_frames_int16_length = 0;
-
    if (mic_st->arena_float)
       memalign_free(mic_st->arena_float);
    mic_st->arena_float                   = NULL;
@@ -19689,6 +19880,9 @@ bool microphone_driver_deinit(bool is_reset)
 
 const char *microphone_driver_step_device(const char *current, bool next)
 {
+   /* Left/right can select a device without opening the Device list. */
+   if (!mic_driver_st.devices_list)
+      microphone_driver_refresh_devices_list();
    return audio_device_step(mic_driver_st.devices_list, current, next);
 }
 

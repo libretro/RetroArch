@@ -92,7 +92,8 @@ static void *win32_qr_pack(const menu_qr_export_t *view)
    }
 }
 
-static IDataObject *win32_qr_object(unsigned ticket, bool text)
+static IDataObject *win32_drag_object(unsigned ticket, bool text,
+      const menu_qr_transfer_t *core)
 {
    static const IID data_iid = {0x10e, 0, 0, {0xc0,0,0,0,0,0,0,0x46}};
    HMODULE shell = GetModuleHandleA("shell32.dll");
@@ -106,7 +107,28 @@ static IDataObject *win32_qr_object(unsigned ticket, bool text)
    if (text)
       fmt.cfFormat = CF_UNICODETEXT;
    medium.tymed = TYMED_HGLOBAL;
-   medium.hGlobal = (HGLOBAL)menu_qr_drag_export(ticket, text, win32_qr_pack);
+   if (!core)
+      medium.hGlobal = (HGLOBAL)menu_qr_drag_export(ticket, text, win32_qr_pack);
+   else if (text)
+   {
+      menu_qr_export_t view = {0};
+      view.text = (const char*)core->bytes;
+      view.length = core->length;
+      medium.hGlobal = (HGLOBAL)win32_qr_pack(&view);
+   }
+   else if ((fmt.cfFormat = RegisterClipboardFormatA("PNG")) != 0)
+   {
+      HGLOBAL block = GlobalAlloc(GHND, core->length);
+      void *dst = block ? GlobalLock(block) : NULL;
+      if (dst)
+      {
+         memcpy(dst, core->bytes, core->length);
+         GlobalUnlock(block);
+         medium.hGlobal = block;
+      }
+      else if (block)
+         GlobalFree(block);
+   }
    if (medium.hGlobal)
    {
       if (SUCCEEDED(data->lpVtbl->SetData(data, &fmt, &medium, TRUE)))
@@ -117,16 +139,23 @@ static IDataObject *win32_qr_object(unsigned ticket, bool text)
    return NULL;
 }
 
+static IDataObject *win32_qr_object(unsigned ticket, bool text)
+{
+   return win32_drag_object(ticket, text, NULL);
+}
+
 static bool win32_qr_drag(HWND hwnd, WPARAM keys, LPARAM coords)
 {
    RECT client;
    POINT pt;
    unsigned ticket;
-   if (qr_drag_running || !menu_qr_active() || !GetClientRect(hwnd, &client))
+   bool core = !menu_qr_active();
+   if (qr_drag_running || (core && !(keys & MK_CONTROL)) || !GetClientRect(hwnd, &client))
       return false;
    pt.x = (short)LOWORD(coords);
    pt.y = (short)HIWORD(coords);
-   ticket = menu_qr_drag_hit(pt.x, pt.y, client.right, client.bottom);
+   ticket = core ? menu_core_drag_ticket() :
+         menu_qr_drag_hit(pt.x, pt.y, client.right, client.bottom);
    if (!ticket || !ClientToScreen(hwnd, &pt))
       return false;
 
@@ -135,7 +164,12 @@ static bool win32_qr_drag(HWND hwnd, WPARAM keys, LPARAM coords)
    qr_drag_running = true;
    if (DragDetect(hwnd, pt) && IsWindow(hwnd))
    {
-      IDataObject *data = win32_qr_object(ticket, (keys & MK_SHIFT) != 0);
+      bool text = (keys & MK_SHIFT) != 0;
+      const menu_qr_transfer_t *view = core ? menu_core_drag_acquire(ticket, &text) : NULL;
+      IDataObject *data = core ? (view ? win32_drag_object(ticket, text, view) : NULL)
+            : win32_qr_object(ticket, text);
+      if (view)
+         menu_core_drag_release(view);
       if (data)
       {
          DWORD effect = DROPEFFECT_NONE;

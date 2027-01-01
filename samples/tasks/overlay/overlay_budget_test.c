@@ -259,6 +259,16 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
+   if (!strcmp(str, "left")) return RETRO_DEVICE_ID_JOYPAD_LEFT;
+   if (!strcmp(str, "right")) return RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   if (!strcmp(str, "save_state")) return RARCH_SAVE_STATE_KEY;
+   if (!strcmp(str, "load_state")) return RARCH_LOAD_STATE_KEY;
+   if (!strcmp(str, "toggle_fast_forward")) return RARCH_FAST_FORWARD_KEY;
+   if (!strcmp(str, "toggle_slowmotion")) return RARCH_SLOWMOTION_KEY;
+   if (!strcmp(str, "hold_fast_forward"))
+      return RARCH_FAST_FORWARD_HOLD_KEY;
+   if (!strcmp(str, "osk_toggle"))
+      return RARCH_OSK;
    if (!strcmp(str, "overlay_next"))
       return RARCH_OVERLAY_NEXT;
    if (!strcmp(str, "a"))
@@ -278,6 +288,32 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
+   static const struct { const char *name; unsigned key; } key_names[] = {
+      { "tab", RETROK_TAB },
+      { "up", RETROK_UP }, { "down", RETROK_DOWN },
+      { "left", RETROK_LEFT }, { "right", RETROK_RIGHT },
+      { "home", RETROK_HOME }, { "end", RETROK_END },
+      { "pageup", RETROK_PAGEUP }, { "pagedown", RETROK_PAGEDOWN },
+      { "numlock", RETROK_NUMLOCK }, { "kp_enter", RETROK_KP_ENTER },
+      { "divide", RETROK_KP_DIVIDE }, { "multiply", RETROK_KP_MULTIPLY },
+      { "subtract", RETROK_KP_MINUS }, { "add", RETROK_KP_PLUS },
+      { "period", RETROK_PERIOD }, { "comma", RETROK_COMMA },
+      { "slash", RETROK_SLASH }, { "quote", RETROK_QUOTE },
+      { "minus", RETROK_MINUS }, { "equals", RETROK_EQUALS },
+      { "backquote", RETROK_BACKQUOTE }, { "semicolon", RETROK_SEMICOLON },
+      { "leftbracket", RETROK_LEFTBRACKET }, { "rightbracket", RETROK_RIGHTBRACKET },
+      { "backslash", RETROK_BACKSLASH }
+   };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(key_names); i++)
+      if (len == strlen(key_names[i].name) && !strncmp(str, key_names[i].name, len))
+         return key_names[i].key;
+   if (len == 1 && *str >= 'a' && *str <= 'z')
+      return RETROK_a + *str - 'a';
+   if (len == 4 && !strncmp(str, "num", 3) && str[3] >= '0' && str[3] <= '9')
+      return RETROK_0 + str[3] - '0';
+   if (len == 7 && !strncmp(str, "keypad", 6) && str[6] >= '0' && str[6] <= '9')
+      return RETROK_KP0 + str[6] - '0';
    return len == 5 && !strcmp(str, "space") ? RETROK_SPACE : 0;
 }
 
@@ -334,6 +370,7 @@ static bool check_stick;
 static bool check_capsule;
 static bool check_rim;
 static bool check_secondary;
+static unsigned keyboard_theme;
 static bool disable_motion;
 static bool check_eightway;
 static bool check_bindings;
@@ -480,12 +517,124 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
-   if (overlay_builtin_find(data->overlay_path))
+   if (overlay_builtin_keyboard_find(data->overlay_path))
+   {
+      const struct overlay_builtin_keyboard *keyboard = overlay_builtin_keyboard_find(data->overlay_path);
+      bool paired = (data->flags & OVERLAY_LOADER_KEY_LEGENDS) != 0;
+      static const unsigned displays[][2] = {
+         {360, 800}, {390, 844}, {844, 390}, {768, 1024},
+         {1024, 768}, {1920, 1080}, {3440, 1440}, {5120, 1440}
+      };
+      CHECK(((data->flags & OVERLAY_LOADER_THEME_MASK) >> OVERLAY_LOADER_THEME_SHIFT)
+            == keyboard_theme, "keyboard theme did not survive the task queue");
+      CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
+            && data->image_count == (paired ? 105 : 104), "missing keyboard pages or caps");
+      for (i = 0; i < data->size; i++)
+      {
+         struct overlay *ol = data->overlays + i;
+         struct overlay_desc *d = ol->descs;
+         unsigned j, pairs = 0;
+         if (!i && ol->size > 10)
+         {
+            struct texture_image expected = {0};
+            const struct texture_image *cap = &ol->load_images[d[10].image_index];
+            expected.supports_rgba = cap->supports_rgba;
+            CHECK(input_overlay_v2_render_keyboard(&expected, "1/Q", paired, keyboard_theme)
+                  && expected.width == cap->width && expected.height == cap->height
+                  && cap->pixels && !memcmp(cap->pixels, expected.pixels,
+                     cap->width * cap->height * sizeof(uint32_t)),
+                  "loader applied wrong keyboard palette");
+            free(expected.pixels);
+         }
+         CHECK(ol->load_images_size == ol->size + (disable_motion ? 0 : i ? 10 : 36),
+               "keyboard preview slots");
+         CHECK(ol->size == 56 + i && (ol->flags & OVERLAY_HAS_SHAPES)
+               && d[i ? 53 : 51].retro_key_idx == RETROK_SPACE
+               && BIT256_GET(d[49].button_mask, RARCH_OVERLAY_NEXT)
+               && d[49].next_index == 1 - i && BIT256_GET(d[55 + i].button_mask, RARCH_OSK),
+               "keyboard controls missing");
+         if (i && ol->size == 57)
+         {
+            CHECK(d[42].retro_key_idx == RETROK_UP && d[51].retro_key_idx == RETROK_DOWN
+                  && d[50].retro_key_idx == RETROK_LEFT && d[52].retro_key_idx == RETROK_RIGHT
+                  && d[42].x == d[51].x && d[42].y < d[51].y,
+                  "inverted T arrow cluster");
+            CHECK(d[21].retro_key_idx == RETROK_HOME && d[31].retro_key_idx == RETROK_END
+                  && d[22].retro_key_idx == RETROK_PAGEUP && d[32].retro_key_idx == RETROK_PAGEDOWN
+                  && d[21].x == d[31].x && d[22].x == d[32].x,
+                  "paired navigation columns");
+            CHECK(d[24].retro_key_idx == RETROK_NUMLOCK && d[25].retro_key_idx == RETROK_KP7
+                  && d[36].retro_key_idx == RETROK_KP5 && d[47].retro_key_idx == RETROK_KP3
+                  && d[54].retro_key_idx == RETROK_KP0 && d[48].retro_key_idx == RETROK_KP_ENTER
+                  && d[54].range_x > 1.99f*d[36].range_x && d[48].range_x == d[54].range_x,
+                  "number pad and double-width zero and Enter");
+            CHECK(d[28].retro_key_idx == RETROK_KP_DIVIDE && d[29].retro_key_idx == RETROK_KP_MULTIPLY
+                  && d[38].retro_key_idx == RETROK_KP_MINUS && d[39].retro_key_idx == RETROK_KP_PLUS,
+                  "keypad operators retain their own bindings");
+         }
+         for (j = 0; j < ol->size; j++)
+         {
+            unsigned k;
+            const struct overlay_desc *key = d + j;
+            unsigned slot = ol->motions ? ol->motions[j].preview_index : 0;
+            if (ol->motions && ol->motions[j].paired_legend)
+            {
+               const struct texture_image *cap = &ol->load_images[key->image_index];
+               pairs++;
+               CHECK(cap->width == 128 && cap->height == 256 && cap->pixels
+                     && memcmp(cap->pixels, cap->pixels + 128*128, 128*128*sizeof(uint32_t)),
+                     "legend states must differ");
+            }
+            if (slot)
+               CHECK(slot >= ol->size && slot < ol->load_images_size
+                     && ol->load_images[slot].pixels == ol->load_images[key->image_index].pixels,
+                     "preview must borrow its key artwork after the last key");
+            CHECK(ol->motions && ol->motions[j].keycap && key->alpha_mod > 1.0f &&
+                  ol->motions[j].duration_ms == (disable_motion ? 0 : 90),
+                  "keyboard press settings");
+            CHECK((key->flags & OVERLAY_DESC_RANGE_MOD_EXCLUSIVE)
+                  && fabsf((key->range_mod - 1.0f) * key->range_x
+                     * (10 + keyboard->gap) - 0.12f) < 0.0001f,
+                  "held key lacks exclusive drift margin");
+            if (keyboard->gap)
+               CHECK(key->x + key->range_x <= 5.0f / (10 + keyboard->gap) + 0.00001f
+                     || key->x - key->range_x >= (5.0f + keyboard->gap) / (10 + keyboard->gap) - 0.00001f,
+                     "touch target crosses the split keyboard gap");
+            CHECK(key->hitbox == OVERLAY_HITBOX_RECT && key->x >= key->range_x - 0.00001f
+                  && key->x + key->range_x <= 1.00001f && key->y >= key->range_y - 0.00001f
+                  && key->y + key->range_y <= 1.00001f, "key outside keyboard");
+            for (k = 0; k < j; k++)
+               CHECK(fabsf(key->x - d[k].x) + 0.000001f >= key->range_x + d[k].range_x
+                     || fabsf(key->y - d[k].y) + 0.000001f >= key->range_y + d[k].range_y,
+                     "overlapping keys");
+         }
+         CHECK(pairs == (paired ? (i ? 7 : 40) : 0), "keyboard legend count");
+         CHECK((d[5].x - d[4].x > 0.2f) == (keyboard->gap != 0), "keyboard split");
+         for (j = 0; j < ARRAY_SIZE(displays); j++)
+         {
+            float w, h, x, y;
+            overlay_builtin_keyboard_size(keyboard,
+                  (float)displays[j][0] / displays[j][1], &w, &h);
+            x = 2 * d[0].range_x * w * displays[j][0];
+            y = 2 * d[0].range_y * h * displays[j][1];
+            CHECK(w <= 1 && h <= 0.701f && x >= 0.79f * y && x <= 1.161f * y,
+                  "squashed keyboard");
+            if (keyboard == overlay_builtin_keyboards)
+               CHECK(x >= (displays[j][0] == 360 ? 35 : 38) && y >= 44,
+                     "small default key target");
+         }
+      }
+   }
+   else if (overlay_builtin_find(data->overlay_path))
    {
       bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool hand = !strncmp(data->overlay_path, "builtin:one-handed-", 19);
+      bool palm = !strcmp(data->overlay_path, "builtin:palm");
+      bool pointer = palm || !strcmp(data->overlay_path, "builtin:scummvm-mouse");
+      bool phone = !strcmp(data->overlay_path, "builtin:flip-phone");
       bool panel = !strcmp(data->overlay_path, "builtin:control-panel");
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
       bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
@@ -498,7 +647,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
+            hand ? data->size == 8 && data->image_count == 30 :
+            pointer ? data->size == 4 && data->image_count == (palm ? 13 : 5) :
+            data->size == 2 && data->image_count == (phone ? 15 : panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -509,6 +660,63 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (hand)
+            {
+               const struct overlay_desc *d = ol->descs;
+               bool left = !strcmp(data->overlay_path, "builtin:one-handed-left");
+               unsigned end = i >= 4 ? 25 : 21;
+               CHECK(ol->size == end + 4 && ol->rotation_target == (i ^ 1) + 1
+                     && BIT256_GET(d[13].button_mask, RARCH_OVERLAY_NEXT)
+                     && d[13].next_index == (i + 2) % 8, "one-handed page cycle");
+               CHECK((d[7].x + d[8].x < 1.0f) == left && d[1].x < d[2].x
+                     && d[3].y < d[4].y && d[0].eightway_config,
+                     "one-handed anchor or directions");
+               CHECK(BIT256_GET(d[5].button_mask, RARCH_SAVE_STATE_KEY)
+                     && BIT256_GET(d[10].button_mask, RARCH_LOAD_STATE_KEY)
+                     && BIT256_GET(d[12].button_mask, RARCH_FAST_FORWARD_KEY)
+                     && BIT256_GET(d[15].button_mask, RARCH_SLOWMOTION_KEY),
+                     "one-handed shortcuts");
+               CHECK(d[end + 1].type == OVERLAY_TYPE_ANALOG_LEFT
+                     && d[end + 3].type == OVERLAY_TYPE_ANALOG_RIGHT
+                     && ((d[end].y < d[0].y) == ((i & 2) != 0)), "one-handed stick placement");
+               if (i >= 4)
+               {
+                  static const unsigned actions[] = { RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
+                     RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y };
+                  for (j = 0; j < 8; j++)
+                  {
+                     const struct overlay_desc *key = d + 17 + j;
+                     CHECK(BIT256_GET(key->button_mask, actions[j % 4])
+                           && !!BIT256_GET(key->button_mask, j < 4 ? RETRO_DEVICE_ID_JOYPAD_LEFT
+                              : RETRO_DEVICE_ID_JOYPAD_RIGHT) == (i < 6),
+                           "one-handed direction chord or duplicate button");
+                  }
+               }
+            }
+            if (pointer)
+            {
+               bool shown = (i < 2) == palm;
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == (shown ? (palm ? 12 : 4) : 1)
+                     && ol->rotation_target == (i ^ 1) + 1
+                     && BIT256_GET(d[0].button_mask, RARCH_OVERLAY_NEXT)
+                     && d[0].next_index == (i ^ 2),
+                     "pointer overlay hide, reveal or rotation target");
+               if (palm && shown && ol->size == 12)
+                  CHECK(BIT256_GET(d[5].button_mask, RETRO_DEVICE_ID_JOYPAD_R)
+                        && d[4].x < d[5].x && d[5].x < d[6].x
+                        && d[3].y < d[5].y && d[5].y < d[7].y,
+                        "Palm center button must be between directions");
+            }
+            if (!strcmp(data->overlay_path, "builtin:cdi"))
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == 11 && d[0].eightway_config
+                     && BIT256_GET(d[5].button_mask, RARCH_FAST_FORWARD_HOLD_KEY)
+                     && d[8].type == OVERLAY_TYPE_KEYBOARD && d[8].retro_key_idx == RETROK_TAB
+                     && d[8].y < d[7].y && d[9].y > d[7].y && d[7].x < d[10].x,
+                     "CD-i directions, fast forward and Tab");
+            }
             if (panel)
             {
                const struct overlay_desc *d = ol->descs;
@@ -553,6 +761,33 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;
+               if (hand && d->hitbox != OVERLAY_HITBOX_NONE)
+               {
+                  unsigned k;
+                  for (k = 0; k < j; k++)
+                  {
+                     const struct overlay_desc *other = ol->descs + k;
+                     if (other->hitbox != OVERLAY_HITBOX_NONE)
+                        CHECK(fabsf(d->x - other->x) >= d->range_x * d->reach_right
+                              + other->range_x * other->reach_right ||
+                              fabsf(d->y - other->y) >= d->range_y * d->reach_up
+                              + other->range_y * other->reach_up,
+                              "one-handed controls %u and %u overlap on page %u", j, k, i);
+                  }
+               }
+               if (phone || pointer)
+               {
+                  unsigned k;
+                  CHECK((!phone || d->hitbox == OVERLAY_HITBOX_RECT) && d->reach_right > 0
+                        && (d->flags & OVERLAY_DESC_HAS_IMAGE), "missing touch target");
+                  for (k = 0; k < j; k++)
+                  {
+                     const struct overlay_desc *other = ol->descs + k;
+                     CHECK(fabsf(d->x - other->x) >= d->range_x + other->range_x ||
+                           fabsf(d->y - other->y) >= d->range_y + other->range_y,
+                           "overlapping touch targets");
+                  }
+               }
                if (leverless && j >= 3)
                {
                   unsigned k;
@@ -658,6 +893,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   && ol->descs[n-3].reach_right == 1.75f
                   && ol->descs[n-1].reach_up == 1.75f, "invalid stick layout");
          }
+   }
+   if (overlay_builtin_find(data->overlay_path) || overlay_builtin_keyboard_find(data->overlay_path))
+   {
       for (i = 0; i < data->image_count; i++)
       {
          struct texture_image *img = (struct texture_image*)
@@ -1440,7 +1678,19 @@ static void lane_preferred_gamepad(void)
    static const char *const cases[][4] = {
       { "Nintendo - Game Boy Color.lpl", sega, "md", "builtin:game-boy" },
       { "Sony - PlayStation", NULL, "bin", "builtin:playstation" },
-      { NULL, "Sony - PlayStation 2", "bin", OVERLAY_V2_BUILTIN_PATH },
+      { NULL, "Atari - 8-bit", "bin", "builtin:computer" },
+      { NULL, "Atari - Jaguar", "bin", "builtin:jaguar" },
+      { NULL, "Casio - Loopy", "bin", "builtin:loopy" },
+      { NULL, "Cave Story", "bin", "builtin:cave-story" },
+      { NULL, "Hartung - Game Master", "bin", "builtin:game-master" },
+      { NULL, "Sega - SG-1000", "bin", "builtin:sg1000" },
+      { NULL, "Vircon32", "bin", "builtin:vircon32" },
+      { NULL, "Philips - CD-i", "chd", "builtin:cdi" },
+      { NULL, "Nintendo - Wii", "bin", "builtin:wii" },
+      { NULL, "Sony - PlayStation 2", "bin", "builtin:playstation" },
+      { NULL, "Nintendo - Wii U", "bin", "builtin:dual-analog" },
+      { NULL, "retropad", "bin", "builtin:neo-retropad" },
+      { NULL, "Nintendo - GameCube|Nintendo - Wii", "wbfs", "builtin:wii" },
       { NULL, gb, "zip", "builtin:game-boy" },
       { NULL, snes, NULL, "builtin:snes" },
       { "Custom.lpl", sega, "MD", "builtin:genesis" },
@@ -1490,6 +1740,49 @@ static void lane_preferred_gamepad(void)
       CHECK(path && overlay_builtin_find(path) && !strcmp(path, cases[i][3]),
             "incorrect automatic gamepad");
    }
+   {
+      char archive[320], member[384];
+      FILE *file;
+      snprintf(archive, sizeof(archive), "%s/overlays.zip", fixture_dir);
+      snprintf(member, sizeof(member), "%s#gamepads/neo-retropad/neo-retropad.cfg", archive);
+      CHECK(!strcmp(overlay_builtin_resolve(member, false), OVERLAY_V2_BUILTIN_PATH),
+            "missing legacy gamepad archive");
+      snprintf(member, sizeof(member), "%s#gamepads/flip_phone/flip_phone.cfg", archive);
+      CHECK(!strcmp(overlay_builtin_resolve(member, false), "builtin:flip-phone"),
+            "missing Flip Phone archive");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\cdi_anim_portrait\\cdi.cfg",
+                  false), "builtin:cdi"), "missing CD-i preset");
+      CHECK(!overlay_builtin_stand_in(member, true)
+            && !overlay_builtin_stand_in("customgamepads/flip_phone/flip_phone.cfg", false),
+            "legacy preset matched outside its directory or category");
+      CHECK(!strcmp(overlay_builtin_resolve("missing.zip#gamepads/flat/palm.cfg", false),
+               "builtin:palm"), "missing Palm archive");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\scummvm\\scummvm_mousemode.cfg",
+                  false), "builtin:scummvm-mouse"), "missing ScummVM preset");
+      CHECK(!strcmp(overlay_builtin_resolve("missing.zip#gamepads/flat/one-handed-v2.cfg", false),
+               "builtin:one-handed-right"), "missing right hand preset");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\flat\\one-handed-v2-left.cfg", false),
+               "builtin:one-handed-left"), "missing left hand preset");
+      CHECK(!overlay_builtin_stand_in("gamepads/flat/one-handed-v1.cfg", false),
+            "different v1 shortcuts must not be remapped");
+      /* Resolution only probes the container. Member reads belong to the loader. */
+      file = fopen(archive, "wb");
+      CHECK(file != NULL, "archive fixture unavailable");
+      if (file)
+      {
+         fclose(file);
+         CHECK(overlay_builtin_resolve(member, false) == member,
+               "installed Flip Phone archive was replaced");
+         snprintf(member, sizeof(member), "%s#gamepads/neo-retropad/neo-retropad.cfg", archive);
+         CHECK(overlay_builtin_resolve(member, false) == member,
+               "installed archive was replaced");
+         remove(archive);
+      }
+   }
+   CHECK(!strcmp(overlay_builtin_resolve("missing\\keyboards\\US-101\\US-101.cfg", true),
+            OVERLAY_V2_OSK_PATH), "missing legacy keyboard");
+   CHECK(!strcmp(overlay_builtin_resolve("custom.zip#keyboard.cfg", true),
+            "custom.zip#keyboard.cfg"), "custom keyboard replaced");
    CHECK(!overlay_builtin_preferred("custom.cfg", NULL, gb, "gb"),
          "file preset lost named overlay lookup");
    CHECK(!strcmp(overlay_builtin_preferred("builtin:dual-analog", NULL, gb, "gb"),
@@ -1504,6 +1797,70 @@ static void lane_shape_style(void)
    char round_trip[64];
    unsigned i;
    memset(&image, 0, sizeof(image));
+   {
+      struct texture_image a = {0}, b = {0};
+      b.supports_rgba = true;
+      CHECK(!input_overlay_v2_render_art(&a, "keyboard/0/A")
+            && !input_overlay_v2_render_art(&a, "keyboard/4/A")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/11")
+            && !input_overlay_v2_render_art(&a, "keyboard/1/shift/A")
+            && !input_overlay_v2_render_art(&a, "keyboard/2/A?"),
+            "invalid keyboard artwork accepted");
+      CHECK(input_overlay_v2_render_art(&a, "keyboard/2/RET")
+            && input_overlay_v2_render_art(&b, "keyboard/2/RET"),
+            "wide Return key missing");
+      if (a.pixels && b.pixels)
+      {
+         CHECK(a.width == 2 * a.height && a.width == b.width && a.height == b.height
+               && !a.pixels[0] && (a.pixels[a.width * (a.height / 2) + a.width / 2] >> 24) == 255,
+               "keycap size or coverage");
+         for (i = 0; i < a.width * a.height; i++)
+         {
+            uint32_t c = a.pixels[i];
+            if (b.pixels[i] != ((c & 0xff00ff00u) | ((c & 255) << 16) | ((c >> 16) & 255)))
+               break;
+         }
+         CHECK(i == a.width * a.height, "keyboard channel order");
+      }
+      free(a.pixels);
+      free(b.pixels);
+   }
+   for (i = 0; i < 10; i++)
+   {
+      struct texture_image a = {0}, b = {0};
+      char shifted[32], plain[32];
+      snprintf(shifted, sizeof(shifted), "keyboard/1/shift/%u", i);
+      snprintf(plain, sizeof(plain), "keyboard/1/%u", i);
+      CHECK(input_overlay_v2_render_art(&a, shifted)
+            && input_overlay_v2_render_art(&b, plain)
+            && a.width == b.width && a.height == b.height
+            && memcmp(a.pixels, b.pixels, a.width * a.height * sizeof(uint32_t)),
+            "number row and keypad must have distinct legends");
+      free(a.pixels);
+      free(b.pixels);
+   }
+   {
+      uint32_t faces[OVERLAY_KEYBOARD_THEME_COUNT];
+      for (i = 0; i < OVERLAY_KEYBOARD_THEME_COUNT; i++)
+      {
+         struct texture_image cap = {0};
+         unsigned j;
+         CHECK(input_overlay_v2_render_keyboard(&cap, "1/I", true, i),
+               "theme render failed");
+         if (!cap.pixels)
+            break;
+         faces[i] = cap.pixels[64*128 + 24];
+         for (j = 0; j < i; j++)
+            CHECK(faces[i] != faces[j], "duplicate keyboard palette");
+         CHECK(!cap.pixels[0] && (cap.pixels[(128 + 64)*128 + 64] >> 24) == 255,
+               "opaque legend and clear corners");
+         CHECK(((faces[i] >> 24) < 255) == (i == OVERLAY_KEYBOARD_TRANSLUCENT),
+               "only translucent key faces should show the background");
+         free(cap.pixels);
+      }
+   }
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");
@@ -1625,6 +1982,8 @@ static void lane_shape_style(void)
 }
 
 bool overlay_editor_test(const char *dir);
+bool overlay_editor_round_trip(const char *dir);
+bool overlay_editor_include(const char *dir);
 
 int main(void)
 {
@@ -1712,7 +2071,29 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38};
+      /* No share is within reach here. Its config is the task's to read,
+       * and only the default has something to stand in for it. */
+      static const char *const paths[] = {
+         "smb://nas/overlays/gamepads/neo-retropad/neo-retropad.cfg",
+         "smb://nas/overlays/gamepads/other/other.cfg"
+      };
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(paths); j++)
+      {
+         CHECK(overlay_builtin_resolve(paths[j], false) == paths[j],
+               "a share was asked for its overlay");
+         loaded_overlays = loaded_descs = images_loaded = 0;
+         task_queue_init(false, NULL);
+         CHECK(task_push_overlay_load_default(overlay_cb, paths[j], 0, NULL),
+               "config of a share was read before its task");
+         while (queue_busy())
+            task_queue_check();
+         task_queue_deinit();
+         CHECK(loaded_overlays == (j ? 0 : 12), "wrong stand-in");
+      }
+   }
+   {
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30, 26, 10, 216, 216};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
@@ -1724,10 +2105,36 @@ int main(void)
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
-         CHECK(loaded_overlays == 2 && loaded_descs == expected[pad]
-               && !images_loaded, "gamepad pages incomplete or required external images");
+         CHECK(loaded_overlays == (!strncmp(overlay_builtin_pads[pad].path, "builtin:one-handed-", 19)
+                  ? 8 : (!strcmp(overlay_builtin_pads[pad].path, "builtin:palm")
+                  || !strcmp(overlay_builtin_pads[pad].path, "builtin:scummvm-mouse")) ? 4 : 2)
+               && loaded_descs == expected[pad]
+               && !images_loaded, "%s pages incomplete or required external images",
+               overlay_builtin_pads[pad].path);
       }
    }
+   {
+      unsigned key;
+      for (key = 0; key <= ARRAY_SIZE(overlay_builtin_keyboards) + 1; key++)
+      {
+         keyboard_theme = key % OVERLAY_KEYBOARD_THEME_COUNT;
+         disable_motion = key == ARRAY_SIZE(overlay_builtin_keyboards);
+         loaded_overlays = loaded_descs = images_loaded = 0;
+         task_queue_init(false, NULL);
+         CHECK(task_push_overlay_load_default(overlay_cb,
+                  overlay_builtin_keyboards[key % ARRAY_SIZE(overlay_builtin_keyboards)].path,
+                  OVERLAY_LOADER_IS_OSK | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0)
+                  | (keyboard_theme << OVERLAY_LOADER_THEME_SHIFT)
+                  | (key <= ARRAY_SIZE(overlay_builtin_keyboards) ? OVERLAY_LOADER_KEY_LEGENDS : 0),
+                  NULL), "built-in keyboard unavailable");
+         while (queue_busy())
+            task_queue_check();
+         task_queue_deinit();
+         CHECK(loaded_overlays == 2 && loaded_descs == 113 && !images_loaded,
+               "keyboard incomplete or required external images");
+      }
+   }
+   disable_motion = false;
    editor_lane = true;
    {
       uint8_t state = 0;
@@ -1880,6 +2287,8 @@ int main(void)
             "blocking input resets held fader");
    }
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
+   CHECK(overlay_editor_round_trip(fixture_dir), "every value after a save");
+   CHECK(overlay_editor_include(fixture_dir), "a preset with an include after a save");
    editor_lane = false;
    sample_fixture_remove(fixture_dir);
 

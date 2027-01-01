@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='gl1-menu-memory-') as directory:
     (temp / 'source_format.inc').write_text(driver[start:driver.index('\n};', start) + 3])
     (temp / 'upload.inc').write_text('\n'.join(function(name) for name in (
         'static void gl1_tex_store(', 'static void gl1_draw_tex(')))
-    start = driver.index('   if (gl1->menu_source && menu_is_alive)')
+    start = driver.index('   if (     gl1->menu_source && menu_is_alive\n')
     (temp / 'draw.inc').write_text(driver[start:driver.index('\n#ifdef HAVE_OVERLAY', start)])
     cc = shlex.split(os.environ.get('CC', 'cc'))
     flags = ['-O1', '-g1', '-std=c89', '-Wall', '-Wextra', '-Werror=declaration-after-statement', '-Werror=implicit-function-declaration',

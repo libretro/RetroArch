@@ -25,11 +25,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
-#define sqr(a) ((a) * (a))
+#include "dsp_round.h"
 
 #define TREMOLO_FREQUENCY_MIN_HZ 0.1f
 #define TREMOLO_FREQUENCY_MAX_HZ 20.0f
@@ -40,23 +41,16 @@ static float tremolo_clampf(float x, float lo, float hi)
    return (x >= lo) ? ((x <= hi) ? x : hi) : lo;
 }
 
-struct tremolo_core
-{
-   float *wavetable;
-   /* Q16 fixed-point mirror of wavetable, for the int16 path. */
-   int32_t *wavetable_i;
-   float freq;
-   float depth;
-   unsigned index;
-   unsigned maxindex;
-};
-
+/* Both channels are under the same envelope. */
 struct tremolo
 {
-   struct tremolo_core left, right;
-   /* Both channels' wavetables and their Q16 mirrors are views into this
-    * one block. */
+   float *wavetable;
+   /* Q16 fixed-point mirror of wavetable, for the int16 path. Both are
+    * views into one block. */
+   int32_t *wavetable_i;
    uint8_t *arena;
+   unsigned index;
+   unsigned maxindex;
 };
 
 static void tremolo_free(void *data)
@@ -68,80 +62,57 @@ static void tremolo_free(void *data)
    free(tre);
 }
 
-/* Region spacing inside the arena, in bytes. */
-#define TREMOLO_ARENA_NEXT(cur, bytes) \
-   ((((cur) + (bytes) + 63) / 64) * 64)
-
-/* Lay one channel's two tables out at byte offset cur inside base
- * (measure only when base is NULL); returns the cursor after them. */
-static size_t tremolocore_carve(struct tremolo_core *core, int samplerate,
-      float freq, uint8_t *base, size_t cur)
-{
-   core->maxindex    = samplerate / freq;
-   /* Divisor of the wavetable index on both paths. */
-   if (core->maxindex < 1)
-      core->maxindex = 1;
-   core->wavetable   = base ? (float*)(base + cur) : NULL;
-   cur               = TREMOLO_ARENA_NEXT(cur, (size_t)core->maxindex * sizeof(float));
-   core->wavetable_i = base ? (int32_t*)(base + cur) : NULL;
-   cur               = TREMOLO_ARENA_NEXT(cur, (size_t)core->maxindex * sizeof(int32_t));
-   return cur;
-}
-
-static void tremolocore_init(struct tremolo_core *core,float depth,int samplerate,float freq)
+static void tremolo_fill(struct tremolo *tre, float depth, int samplerate,
+      float freq)
 {
    double env;
    unsigned i;
    const double offset = 1. - depth / 2.;
-   core->index     = 0;
-   for (i = 0; i < core->maxindex; i++)
+   for (i = 0; i < tre->maxindex; i++)
    {
       env                = freq * i / samplerate;
       env                = sin((M_PI*2) * fmod(env + 0.25, 1.0));
-      core->wavetable[i] = env * (1 - fabs(offset)) + offset;
-      core->wavetable_i[i] =
-            (int32_t)floor((double)core->wavetable[i] * 65536.0 + 0.5);
+      tre->wavetable[i]  = env * (1 - fabs(offset)) + offset;
+      tre->wavetable_i[i] =
+            (int32_t)floor((double)tre->wavetable[i] * 65536.0 + 0.5);
    }
-}
-
-float tremolocore_core(struct tremolo_core *core,float in)
-{
-   core->index = core->index % core->maxindex;
-   return in * core->wavetable[core->index++];
 }
 
 static void tremolo_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
-   unsigned i;
-   float *out;
    struct tremolo *tre = (struct tremolo*)data;
+   float *out          = input->samples;
+   unsigned left       = input->frames;
 
    output->samples     = input->samples;
    output->frames      = input->frames;
-   out                 = output->samples;
 
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      float in[2];
-      in[0]            = out[0];
-      in[1]            = out[1];
-      out[0]           = tremolocore_core(&tre->left, in[0]);
-      out[1]           = tremolocore_core(&tre->right, in[1]);
+      unsigned i;
+      const float *env = tre->wavetable + tre->index;
+      unsigned n       = tre->maxindex - tre->index;
+      if (n > left)
+         n             = left;
+      for (i = 0; i < n; i++)
+      {
+         out[2 * i]     *= env[i];
+         out[2 * i + 1] *= env[i];
+      }
+      if ((tre->index += n) == tre->maxindex)
+         tre->index    = 0;
+      out             += n * 2;
+      left            -= n;
    }
 }
 
 /* Deterministic int16 path: multiply by the same per-sample envelope as the
  * float path, using the Q16 wavetable (int64 product, round-half-away-from-
  * zero, saturate). */
-static int16_t tremolocore_core_i16(struct tremolo_core *core, int16_t in)
+static INLINE int16_t tremolo_scale_i16(int16_t in, int32_t env)
 {
-   int64_t v;
-   int32_t r;
-   core->index = core->index % core->maxindex;
-   v = (int64_t)in * core->wavetable_i[core->index++];
-   r = (v >= 0) ? (int32_t)(( v + 32768) >> 16)
-               : -(int32_t)((-v + 32768) >> 16);
+   int32_t r = (int32_t)dsp_round_shift((int64_t)in * env, 16);
    if      (r >  32767) r =  32767;
    else if (r < -32768) r = -32768;
    return (int16_t)r;
@@ -151,21 +122,29 @@ static void tremolo_process_i16(void *data,
       struct dspfilter_output_i16 *output,
       const struct dspfilter_input_i16 *input)
 {
-   unsigned i;
-   int16_t *out;
    struct tremolo *tre = (struct tremolo*)data;
+   int16_t *out        = input->samples;
+   unsigned left       = input->frames;
 
    output->samples     = input->samples;
    output->frames      = input->frames;
-   out                 = output->samples;
 
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      int16_t in[2];
-      in[0]            = out[0];
-      in[1]            = out[1];
-      out[0]           = tremolocore_core_i16(&tre->left, in[0]);
-      out[1]           = tremolocore_core_i16(&tre->right, in[1]);
+      unsigned i;
+      const int32_t *env = tre->wavetable_i + tre->index;
+      unsigned n         = tre->maxindex - tre->index;
+      if (n > left)
+         n               = left;
+      for (i = 0; i < n; i++)
+      {
+         out[2 * i]      = tremolo_scale_i16(out[2 * i], env[i]);
+         out[2 * i + 1]  = tremolo_scale_i16(out[2 * i + 1], env[i]);
+      }
+      if ((tre->index += n) == tre->maxindex)
+         tre->index      = 0;
+      out               += n * 2;
+      left              -= n;
    }
 }
 
@@ -173,7 +152,6 @@ static void *tremolo_init(const struct dspfilter_info *info,
       const struct dspfilter_config *config, void *userdata)
 {
    float freq, depth;
-   size_t len;
    struct tremolo *tre;
 
    if (!info || info->input_rate < 1)
@@ -188,18 +166,18 @@ static void *tremolo_init(const struct dspfilter_info *info,
    freq  = tremolo_clampf(freq, TREMOLO_FREQUENCY_MIN_HZ,
          TREMOLO_FREQUENCY_MAX_HZ);
    depth = tremolo_clampf(depth, 0.0f, 1.0f);
-   len = tremolocore_carve(&tre->left,  info->input_rate, freq, NULL, 0);
-   len = tremolocore_carve(&tre->right, info->input_rate, freq, NULL, len);
+   if ((tre->maxindex = info->input_rate / freq) < 1)
+      tre->maxindex = 1;
    /* Every entry is written by init, so the block is not zeroed first. */
-   if (!(tre->arena = (uint8_t*)malloc(len)))
+   if (!(tre->arena = (uint8_t*)malloc((size_t)tre->maxindex
+               * (sizeof(float) + sizeof(int32_t)))))
    {
       free(tre);
       return NULL;
    }
-   len = tremolocore_carve(&tre->left,  info->input_rate, freq, tre->arena, 0);
-   tremolocore_carve(&tre->right, info->input_rate, freq, tre->arena, len);
-   tremolocore_init(&tre->left,depth,info->input_rate,freq);
-   tremolocore_init(&tre->right,depth,info->input_rate,freq);
+   tre->wavetable   = (float*)tre->arena;
+   tre->wavetable_i = (int32_t*)(tre->wavetable + tre->maxindex);
+   tremolo_fill(tre, depth, info->input_rate, freq);
    return tre;
 }
 

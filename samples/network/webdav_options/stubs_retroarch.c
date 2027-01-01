@@ -151,6 +151,16 @@ void *task_push_http_download_staged_file(const char *url,
    return NULL;
 }
 
+void *task_push_http_download_partial_file(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      const char *etag, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
+{
+   (void)etag;
+   return task_push_http_download_staged_file(url, path, mute, title, headers,
+         tap, tap_data, cb, user_data);
+}
+
 void *task_push_webdav_move(const char *url, const char *dest,
       bool suppress, const char *headers, retro_task_callback_t cb,
       void *user_data)

@@ -116,6 +116,10 @@ void input_remapping_deinit(bool save_remap);
  */
 void input_remapping_set_defaults(bool clear_cache);
 
+/* Whether a remap has anything of @user's: a button, a stick or a key, the
+ * port, or a device or D-pad mode that is not the global one */
+bool input_remapping_user_changed(unsigned user);
+
 /* The same defaults written into @settings, which need not be the
  * settings in use, and nothing else done: see the definition. */
 struct settings;
@@ -187,6 +191,9 @@ unsigned input_config_translate_str_to_bind_id(const char *str);
  *              void pointer like this to avoid including config_file.h.
  **/
 void config_read_keybinds_conf(void *data);
+
+/* The keys that have a bind: @key put among them (@mode 1) or out (0) */
+void input_keyboard_mapping_bits(unsigned mode, unsigned key);
 
 /**
  * Apply autoconfig binds to the indicated control port.

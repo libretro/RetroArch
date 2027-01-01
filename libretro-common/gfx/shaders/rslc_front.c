@@ -4139,6 +4139,13 @@ static uint32_t rslc_p_call(struct rslc_parser *p, struct rslc_sym *name, uint32
 #endif
       if (!rslc_p_resolve_builtin(p, bs, args, nargs, &ret, line))
          return 0;
+      /* scalars compare with the operators */
+      if (name->bfn >= RSLC_BFN_LESSTHAN && name->bfn <= RSLC_BFN_NOT
+            && rslc_p_node(p, args[0])->type->kind == RSLC_TY_SCALAR)
+      {
+         rslc_err(p->c, "a vector goes into ", name->str, line);
+         return 0;
+      }
 #ifdef RSLC_EXTENDED
       /* an atomic works on a member of a storage buffer in place */
       if (name->bfn >= RSLC_BFN_ATOMICADD && name->bfn <= RSLC_BFN_ATOMICCOMPSWAP
@@ -7026,8 +7033,10 @@ static bool rslc_p_stage_builtins(struct rslc_parser *p)
             || !rslc_p_builtin_var(p, "gl_InstanceIndex", p->t_int, RSLC_BI_INSTANCEINDEX, RSLC_DIR_IN))
          return false;
 #ifdef RSLC_EXTENDED
-      /* sized to what is written once the stage is read */
-      if (     !rslc_p_builtin_var(p, "gl_ClipDistance",
+      /* sized to what is written once the stage is read; the layer is
+       * GL_ARB_shader_viewport_layer_array's */
+      if (     !rslc_p_builtin_var(p, "gl_Layer", p->t_int, RSLC_BI_LAYER, RSLC_DIR_OUT)
+            || !rslc_p_builtin_var(p, "gl_ClipDistance",
                   rslc_type_array(c, p->t_float, RSLC_MAX_CLIP), RSLC_BI_CLIPDISTANCE, RSLC_DIR_OUT)
             || !rslc_p_builtin_var(p, "gl_CullDistance",
                   rslc_type_array(c, p->t_float, RSLC_MAX_CLIP), RSLC_BI_CULLDISTANCE, RSLC_DIR_OUT))

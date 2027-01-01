@@ -492,55 +492,6 @@ static void rmp4_video_yuv_row_neon(uint32_t *dr,
 }
 #endif
 
-/* 4:4:4: one chroma sample per luma sample, so the row kernels above,
- * which pair each chroma sample with two luma samples, do not apply;
- * the scalar conversion runs per sample instead.  Rare enough (an
- * H.264 High 4:4:4 recording) not to warrant its own SIMD rows. */
-static void rmp4_video_blit_yuv444(uint32_t *dst, unsigned dst_stride,
-      unsigned w, unsigned h,
-      const uint8_t *y, int ys,
-      const uint8_t *u, const uint8_t *v, int uvs,
-      unsigned matrix, int range, int argb)
-{
-   const int16_t *k = rmp4_video_coefs(matrix, h, range);
-   unsigned j, i;
-   for (j = 0; j < h; j++)
-   {
-      const uint8_t *yr = y + (size_t)j * ys;
-      const uint8_t *ur = u + (size_t)j * uvs;
-      const uint8_t *vr = v + (size_t)j * uvs;
-      uint32_t      *dr = dst + (size_t)j * dst_stride;
-      for (i = 0; i < w; i++)
-         dr[i] = rmp4_video_yuv_px(yr[i], ur[i], vr[i], k, range, argb);
-   }
-}
-
-/* Any bit depth above 8 at any subsampling, to 8-bit ARGB: the samples
- * are scaled down to eight bits and converted as the 8-bit path does.
- * This is the SDR route for high-bit-depth H.264 (10-bit 4:2:0 with a
- * PQ / HLG transfer takes the shared HDR blits instead, as H.265 and
- * VP9 do).  Scalar; such streams are rare enough not to warrant SIMD. */
-static void rmp4_video_blit_yuv_hbd(uint32_t *dst, unsigned dst_stride,
-      unsigned w, unsigned h,
-      const uint16_t *y, int ys,
-      const uint16_t *u, const uint16_t *v, int uvs,
-      int chsh, int cvsh, int bd, int cbd, unsigned matrix, int range, int argb)
-{
-   const int16_t *k = rmp4_video_coefs(matrix, h, range);
-   int sh = bd - 8, csh = cbd - 8;
-   unsigned j, i;
-   for (j = 0; j < h; j++)
-   {
-      const uint16_t *yr = y + (size_t)j * ys;
-      const uint16_t *ur = u + (size_t)(j >> cvsh) * uvs;
-      const uint16_t *vr = v + (size_t)(j >> cvsh) * uvs;
-      uint32_t       *dr = dst + (size_t)j * dst_stride;
-      for (i = 0; i < w; i++)
-         dr[i] = rmp4_video_yuv_px(yr[i] >> sh, ur[i >> chsh] >> csh,
-               vr[i >> chsh] >> csh, k, range, argb);
-   }
-}
-
 static void rmp4_video_blit_yuv(uint32_t *dst, unsigned dst_stride,
       unsigned w, unsigned h,
       const uint8_t *y, int ys,
@@ -2707,39 +2658,9 @@ typedef struct
    int argb;
    int kind;  /* 0: 8-bit yuv (cvsh), 1: 8-bit 4:4:4, 2: hbd to 8-bit,
                  3: webm hbd to 8-bit, 4: webm 10-bit, 5: HDR to scRGB
-                 half floats, rows of dst_stride 8-byte pixels */
+                 half floats, rows of dst_stride 8-byte pixels, 6: VP9
+                 of another subsampling or 12 bits, 7: that as GBR */
 } rmp4_blit_ctx_t;
-
-static void rmp4_video_blit_vp9_rows(const rmp4_blit_ctx_t *c,
-      unsigned row0, unsigned rows)
-{
-   const int16_t *k = rmp4_video_coefs(c->matrix, 0, c->range);
-   unsigned row, x;
-   for (row = row0; row < row0 + rows; row++)
-      for (x = 0; x < c->w; x++)
-      {
-         size_t a = (size_t)row * c->ys + x;
-         size_t b = (size_t)(row >> c->cvsh) * c->uvs + (x >> c->chsh);
-         int y, u, v;
-         uint32_t *dst = c->dst + (size_t)row * c->dst_stride + x;
-         if (c->bd == 8)
-         {
-            y = ((const uint8_t*)c->y)[a];
-            u = ((const uint8_t*)c->u)[b]; v = ((const uint8_t*)c->v)[b];
-         }
-         else
-         {
-            y = ((const uint16_t*)c->y)[a] >> (c->bd - 8);
-            u = ((const uint16_t*)c->u)[b] >> (c->bd - 8);
-            v = ((const uint16_t*)c->v)[b] >> (c->bd - 8);
-         }
-         if (c->kind == 7)
-            *dst = 0xff000000u | ((uint32_t)(c->argb ? v : u) << 16)
-                  | ((uint32_t)y << 8) | (uint32_t)(c->argb ? u : v);
-         else
-            *dst = rmp4_video_yuv_px(y, u, v, k, c->range, c->argb);
-      }
-}
 
 static void rmp4_video_blit_rows(void *arg, unsigned row0, unsigned rows)
 {
@@ -2748,10 +2669,6 @@ static void rmp4_video_blit_rows(void *arg, unsigned row0, unsigned rows)
    size_t crow              = (size_t)row0 >> c->cvsh;
    switch (c->kind)
    {
-      case 6:
-      case 7:
-         rmp4_video_blit_vp9_rows(c, row0, rows);
-         break;
       case 0:
          rmp4_video_blit_yuv(dst, c->dst_stride, c->w, rows,
                (const uint8_t*)c->y + (size_t)row0 * c->ys, c->ys,
@@ -2760,19 +2677,22 @@ static void rmp4_video_blit_rows(void *arg, unsigned row0, unsigned rows)
                c->matrix, c->cvsh, c->range, c->argb);
          break;
       case 1:
-         rmp4_video_blit_yuv444(dst, c->dst_stride, c->w, rows,
-               (const uint8_t*)c->y + (size_t)row0 * c->ys, c->ys,
-               (const uint8_t*)c->u + (size_t)row0 * c->uvs,
-               (const uint8_t*)c->v + (size_t)row0 * c->uvs, c->uvs,
-               c->matrix, c->range, c->argb);
-         break;
       case 2:
-         rmp4_video_blit_yuv_hbd(dst, c->dst_stride, c->w, rows,
-               (const uint16_t*)c->y + (size_t)row0 * c->ys, c->ys,
-               (const uint16_t*)c->u + crow * c->uvs,
-               (const uint16_t*)c->v + crow * c->uvs, c->uvs,
-               c->chsh, c->cvsh, c->bd, c->cbd ? c->cbd : c->bd, c->matrix, c->range, c->argb);
+      case 6:
+      case 7:
+      {
+         /* 4:4:4, more than eight bits, and VP9's other profiles */
+         int wide   = c->kind == 2 || (c->kind > 2 && c->bd > 8);
+         size_t at  = wide ? sizeof(uint16_t) : sizeof(uint8_t);
+         crow      *= (size_t)c->uvs * at;
+         rwebm_video_blit_yuv_any(dst, c->dst_stride, c->w, rows,
+               (const uint8_t*)c->y + (size_t)row0 * c->ys * at, c->ys,
+               (const uint8_t*)c->u + crow, (const uint8_t*)c->v + crow,
+               c->uvs, wide, c->chsh, c->cvsh, c->bd,
+               c->cbd ? c->cbd : c->bd, rmp4_video_coefs(c->matrix, 0, c->range),
+               c->range, c->argb, c->kind == 7);
          break;
+      }
       case 3:
          rwebm_video_blit_i420_hbd_tone(dst, c->dst_stride, c->w, rows,
                (const uint16_t*)c->y + (size_t)row0 * c->ys, c->ys,

@@ -632,75 +632,10 @@ static void qt_settings_group_add_compact_path(SettingsGroup *group,
    group->addRow(row);
 }
 
-void SettingsGroup::addCheckBox(rarch_setting_t *setting)
-{
-   m_layout->addCheckBox(setting);
-}
-
-void SettingsGroup::addDirectorySelector(rarch_setting_t *setting)
-{
-   m_layout->addDirectorySelector(setting);
-}
-
-void SettingsGroup::addFileSelector(rarch_setting_t *setting)
-{
-   m_layout->addFileSelector(setting);
-}
-
-void SettingsGroup::addStringLineEdit(rarch_setting_t *setting)
-{
-   m_layout->addStringLineEdit(setting);
-}
-
-void SettingsGroup::addPasswordLineEdit(rarch_setting_t *setting)
-{
-   m_layout->addPasswordLineEdit(setting);
-}
-
-void SettingsGroup::addStringComboBox(rarch_setting_t *setting)
-{
-   m_layout->addStringComboBox(setting);
-}
-
-void SettingsGroup::addUIntComboBox(rarch_setting_t *setting)
-{
-   m_layout->addUIntComboBox(setting);
-}
-
-void SettingsGroup::addUIntRadioButtons(rarch_setting_t *setting)
-{
-   m_layout->addUIntRadioButtons(setting);
-}
-
-void SettingsGroup::addUIntSpinBox(rarch_setting_t *setting)
-{
-   m_layout->addUIntSpinBox(setting);
-}
-
-void SettingsGroup::addFloatSpinBox(rarch_setting_t *setting)
-{
-   m_layout->addFloatSpinBox(setting);
-}
-
-void SettingsGroup::addRefreshRateControl(rarch_setting_t *setting)
-{
-   m_layout->addRefreshRateControl(setting);
-}
-
-void SettingsGroup::addFloatSliderAndSpinBox(rarch_setting_t *setting)
-{
-   m_layout->addFloatSliderAndSpinBox(setting);
-}
-
 void SettingsGroup::addUIntColorButton(const QString &title,
 	msg_hash_enums r, msg_hash_enums g, msg_hash_enums b)
 {
    m_layout->addUIntColorButton(title, r, g, b);
-}
-
-void SettingsGroup::addBindButton(rarch_setting_t *setting)
-{
-   m_layout->addBindButton(setting);
 }
 
 CheckBox::CheckBox(rarch_setting_t *setting, QWidget *parent) :
@@ -3432,50 +3367,7 @@ ViewOptionsDialog::ViewOptionsDialog(MainWindow *mainwindow,
             QSizePolicy::Fixed, QSizePolicy::Ignored));
    headerHLayout->addWidget(m_headerLabel);
 
-   addCategory(new DriversCategory(this));
-   addCategory(new VideoCategory(this));
-   addCategory(new AudioCategory(this));
-   addCategory(new InputCategory(this));
-   addCategory(new LatencyCategory(this));
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS, "menu_accessibility",
-         DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST, this));
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS, "menu_power",
-         DISPLAYLIST_POWER_MANAGEMENT_SETTINGS_LIST, this));
-   addCategory(new CoreCategory(this));
-   addCategory(new ConfigurationCategory(this));
-   addCategory(new SavingCategory(this));
-   addCategory(new LoggingCategory(this));
-   addCategory(new FrameThrottleCategory(this));
-   addCategory(new RecordingCategory(this));
-   addCategory(new OnscreenDisplayCategory(this));
-   addCategory(new UserInterfaceCategory(mainwindow, this));
-   addCategory(new AIServiceCategory(this));
-#ifdef HAVE_CHEEVOS
-   addCategory(new AchievementsCategory(this));
-#endif
-#if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS, "menu_network",
-         DISPLAYLIST_WIFI_SETTINGS_LIST, this));
-#endif
-#ifdef HAVE_NETWORKING
-   /* Netplay and updater settings do not exist in a build without
-    * networking; NetplayPage constructs CheckBoxes straight from the
-    * setting lookups, which are NULL then (crashed the offscreen
-    * companion test's --disable-networking build at startup). */
-   addCategory(new NetworkCategory(this));
-#endif
-#ifdef HAVE_MIST
-   addCategory(new QtDisplayListCategory(
-         MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS, "menu_steam",
-         DISPLAYLIST_STEAM_SETTINGS_LIST, this));
-#endif
-   addCategory(new PlaylistsCategory(this));
-   addCategory(new UserCategory(this));
-   addCategory(new DirectoryCategory(this));
-   addCategory(new InformationCategory(this));
+   addCategories();
 
    /* The category list is also embedded in the Content Browser dock.
     * Let it use the available width there instead of sizing it only to
@@ -3506,6 +3398,87 @@ ViewOptionsDialog::ViewOptionsDialog(MainWindow *mainwindow,
 }
 
 #ifdef HAVE_MENU
+void ViewOptionsDialog::addCategories()
+{
+   addCategory(new DriversCategory(this));
+   addCategory(new VideoCategory(this));
+   addCategory(new AudioCategory(this));
+   addCategory(new InputCategory(this));
+   addCategory(new LatencyCategory(this));
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS, "menu_accessibility",
+         DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST, this));
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS, "menu_power",
+         DISPLAYLIST_POWER_MANAGEMENT_SETTINGS_LIST, this));
+   addCategory(new CoreCategory(this));
+   addCategory(new ConfigurationCategory(this));
+   addCategory(new SavingCategory(this));
+   addCategory(new LoggingCategory(this));
+   addCategory(new FrameThrottleCategory(this));
+   addCategory(new RecordingCategory(this));
+   addCategory(new OnscreenDisplayCategory(this));
+   addCategory(new UserInterfaceCategory(
+            static_cast<MainWindow*>(parentWidget()), this));
+   addCategory(new AIServiceCategory(this));
+#ifdef HAVE_CHEEVOS
+   addCategory(new AchievementsCategory(this));
+#endif
+#if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS, "menu_network",
+         DISPLAYLIST_WIFI_SETTINGS_LIST, this));
+#endif
+#ifdef HAVE_NETWORKING
+   /* Netplay and updater settings do not exist in a build without
+    * networking; NetplayPage constructs CheckBoxes straight from the
+    * setting lookups, which are NULL then (crashed the offscreen
+    * companion test's --disable-networking build at startup). */
+   addCategory(new NetworkCategory(this));
+#endif
+#ifdef HAVE_MIST
+   addCategory(new QtDisplayListCategory(
+         MENU_ENUM_LABEL_VALUE_STEAM_SETTINGS, "menu_steam",
+         DISPLAYLIST_STEAM_SETTINGS_LIST, this));
+#endif
+   addCategory(new PlaylistsCategory(this));
+   addCategory(new UserCategory(this));
+   addCategory(new DirectoryCategory(this));
+   addCategory(new InformationCategory(this));
+}
+
+void ViewOptionsDialog::reloadCategories()
+{
+   int i;
+   QVector<int> tabs;
+   int row      = m_optionsList->currentRow();
+   bool blocked = m_optionsList->blockSignals(true);
+
+   /* What a page has yet to apply is left: a configuration was loaded */
+   m_currentCategoryIndex = -1;
+   while (m_optionsStack->count())
+   {
+      QTabWidget *page = qobject_cast<QTabWidget*>(m_optionsStack->widget(0));
+      tabs.append(page ? page->currentIndex() : 0);
+      delete m_optionsStack->widget(0);
+   }
+   for (i = 0; i < m_categoryList.size(); i++)
+      delete m_categoryList.at(i);
+   m_categoryList.clear();
+   m_optionsList->clear();
+
+   addCategories();
+   for (i = 0; i < tabs.size() && i < m_optionsStack->count(); i++)
+   {
+      QTabWidget *page = qobject_cast<QTabWidget*>(m_optionsStack->widget(i));
+      if (page)
+         page->setCurrentIndex(tabs.at(i));
+   }
+   m_optionsList->setCurrentRow(row);
+   m_optionsList->blockSignals(blocked);
+   loadCategory(row);
+}
+
 QListWidget *ViewOptionsDialog::categoryListWidget() const
 {
    return m_optionsList;
@@ -5432,7 +5405,7 @@ void ControlsDialog::buildSettingsPage(QVBoxLayout *outer)
    {
       rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
       size_t i, n = companion_controls_settings(
-            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+            (enum companion_controls_group)g, m_controls.user, list, ARRAY_SIZE(list));
       for (i = 0; i < n; i++)
          groups[g]->add(list[i]);
    }
@@ -7471,19 +7444,30 @@ AchievementsPage::AchievementsPage(QObject *parent) :
 {
 }
 
+static bool qt_list_has_entry(const menu_rows_t *list,
+      enum msg_hash_enums entry);
+static void qt_settings_group_add_part(SettingsGroup *group,
+      enum menu_displaylist_ctl_state state,
+      const companion_list_part_t *part);
+static void qt_settings_group_add_displaylist(SettingsGroup *group,
+      enum menu_displaylist_ctl_state state,
+      const enum msg_hash_enums *skip_entries, size_t skip_count,
+      const enum msg_hash_enums *only_entries, size_t only_count);
+static menu_rows_t *qt_displaylist_lend(
+      enum menu_displaylist_ctl_state state, uint32_t generation);
+static QWidget *qt_live_page(enum menu_displaylist_ctl_state state);
+
 QWidget *AchievementsPage::widget()
 {
-   unsigned i;
    QWidget             *widget = new QWidget;
    QVBoxLayout         *layout = new QVBoxLayout;
    QHBoxLayout *columnsLayout = new QHBoxLayout;
    QVBoxLayout *leftColumn = new QVBoxLayout;
    QVBoxLayout *rightColumn = new QVBoxLayout;
-   settings_t*        settings = config_get_ptr();
    CheckBox   *enabledCheckBox = new CheckBox(MENU_ENUM_LABEL_CHEEVOS_ENABLE);
-   menu_rows_t    *generalList = (menu_rows_t*)calloc(1, sizeof(*generalList));
-   menu_rows_t *appearanceList = (menu_rows_t*)calloc(1, sizeof(*appearanceList));
-   menu_rows_t *visibilityList = (menu_rows_t*)calloc(1, sizeof(*visibilityList));
+   static const enum msg_hash_enums generalSkip[] = {
+      MENU_ENUM_LABEL_CHEEVOS_ENABLE
+   };
 
    m_generalGroup              = new SettingsGroup("General");
    m_appearanceGroup           = new SettingsGroup(msg_hash_to_str(
@@ -7491,44 +7475,13 @@ QWidget *AchievementsPage::widget()
    m_visibilityGroup           = new SettingsGroup(msg_hash_to_str(
       MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_SETTINGS));
 
-   menu_displaylist_build_list(generalList, settings,
-      DISPLAYLIST_RETRO_ACHIEVEMENTS_SETTINGS_LIST, true);
-
-   for (i = 0; i < generalList->size; i++)
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(generalList, i);
-
-      if (cbs->enum_idx == MENU_ENUM_LABEL_CHEEVOS_ENABLE)
-         continue;
-
-      m_generalGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-   }
-   menu_rows_free(generalList);
-
-   menu_displaylist_build_list(appearanceList, settings,
-      DISPLAYLIST_CHEEVOS_APPEARANCE_SETTINGS_LIST, true);
-
-   for (i = 0; i < appearanceList->size; i++)
-   {
-      menu_file_list_cbs_t* cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(appearanceList, i);
-
-      m_appearanceGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-   }
-   menu_rows_free(appearanceList);
-
-   menu_displaylist_build_list(visibilityList, settings,
-      DISPLAYLIST_CHEEVOS_VISIBILITY_SETTINGS_LIST, true);
-
-   for (i = 0; i < visibilityList->size; i++)
-   {
-      menu_file_list_cbs_t* cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(visibilityList, i);
-
-      m_visibilityGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-   }
-   menu_rows_free(visibilityList);
+   qt_settings_group_add_displaylist(m_generalGroup,
+         DISPLAYLIST_RETRO_ACHIEVEMENTS_SETTINGS_LIST,
+         generalSkip, ARRAY_SIZE(generalSkip), NULL, 0);
+   qt_settings_group_add_displaylist(m_appearanceGroup,
+         DISPLAYLIST_CHEEVOS_APPEARANCE_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(m_visibilityGroup,
+         DISPLAYLIST_CHEEVOS_VISIBILITY_SETTINGS_LIST, NULL, 0, NULL, 0);
 
    connect(enabledCheckBox, SIGNAL(stateChanged(int)),
            this,            SLOT(onAchievementEnabledChanged(int)));
@@ -7781,17 +7734,6 @@ void InformationPage::load()
    qt_information_populate_group(m_networkGroup, DISPLAYLIST_NETWORK_INFO);
 }
 
-static bool qt_list_has_entry(const menu_rows_t *list,
-      enum msg_hash_enums entry);
-static void qt_settings_group_add_list(SettingsGroup *group,
-      const menu_rows_t *list,
-      const enum msg_hash_enums *skip_entries, size_t skip_count,
-      const enum msg_hash_enums *only_entries, size_t only_count);
-static void qt_settings_group_add_displaylist(SettingsGroup *group,
-      enum menu_displaylist_ctl_state state,
-      const enum msg_hash_enums *skip_entries, size_t skip_count,
-      const enum msg_hash_enums *only_entries, size_t only_count);
-
 AudioCategory::AudioCategory(QWidget *parent) :
    OptionsCategory(parent)
 {
@@ -7862,16 +7804,12 @@ QWidget *AudioPage::widget()
    qt_settings_group_add_displaylist(generalGroup,
          DISPLAYLIST_AUDIO_SETTINGS_LIST,
          generalSkip, ARRAY_SIZE(generalSkip), NULL, 0);
-   {
-      menu_rows_t *outputList = qt_displaylist_build(
-            DISPLAYLIST_AUDIO_OUTPUT_SETTINGS_LIST);
-      qt_settings_group_add_list(outputGroup, outputList,
-            outputSkip, ARRAY_SIZE(outputSkip), NULL, 0);
-      qt_settings_group_add_list(resamplerGroup, outputList, NULL, 0,
-            resamplerEntries, ARRAY_SIZE(resamplerEntries));
-      if (outputList)
-         menu_rows_free(outputList);
-   }
+   qt_settings_group_add_displaylist(outputGroup,
+         DISPLAYLIST_AUDIO_OUTPUT_SETTINGS_LIST,
+         outputSkip, ARRAY_SIZE(outputSkip), NULL, 0);
+   qt_settings_group_add_displaylist(resamplerGroup,
+         DISPLAYLIST_AUDIO_OUTPUT_SETTINGS_LIST, NULL, 0,
+         resamplerEntries, ARRAY_SIZE(resamplerEntries));
    qt_settings_group_add_displaylist(syncGroup,
          DISPLAYLIST_AUDIO_SYNCHRONIZATION_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(menuSoundsGroup,
@@ -8002,7 +7940,13 @@ QWidget *InputPage::widget()
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS));
 
    qt_settings_group_add_displaylist(generalGroup,
-         DISPLAYLIST_INPUT_SETTINGS_LIST, NULL, 0, NULL, 0);
+         DISPLAYLIST_INPUT_PORT_SETUP_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_MAPPING_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_PERIPHERAL_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_BEHAVIOR_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(menuGroup,
          DISPLAYLIST_INPUT_MENU_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(turboGroup,
@@ -8035,31 +7979,7 @@ HotkeyBindsPage::HotkeyBindsPage(QObject *parent) :
 
 QWidget *HotkeyBindsPage::widget()
 {
-   unsigned i;
-   QWidget *widget         = new QWidget;
-   QHBoxLayout *layout     = new QHBoxLayout;
-   FormLayout *mainLayout  = new FormLayout;
-   settings_t *settings    = config_get_ptr();
-   menu_rows_t *list       = (menu_rows_t*)calloc(1, sizeof(*list));
-
-   menu_displaylist_build_list(list, settings,
-         DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST, true);
-
-   for (i = 0; i < list->size; i++)
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(list, i);
-
-      mainLayout->add(menu_setting_find_enum(static_cast<msg_hash_enums>(cbs->enum_idx)));
-   }
-
-   menu_rows_free(list);
-
-   layout->addLayout(mainLayout);
-
-   widget->setLayout(layout);
-
-   return widget;
+   return qt_live_page(DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST);
 }
 
 UserBindsPage::UserBindsPage(QObject *parent) :
@@ -8162,17 +8082,13 @@ QWidget *LatencyPage::widget()
       MENU_ENUM_LABEL_RUN_AHEAD_HIDE_WARNINGS
    };
 
-   {
-      menu_rows_t *latencyList = qt_displaylist_build(
-            DISPLAYLIST_LATENCY_SETTINGS_LIST);
-      qt_settings_group_add_list(latencyGroup, latencyList,
-            latencySkip, ARRAY_SIZE(latencySkip), NULL, 0);
-      latencyGroup->add(MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR);
-      qt_settings_group_add_list(runAheadGroup, latencyList, NULL, 0,
-            runAheadEntries, ARRAY_SIZE(runAheadEntries));
-      if (latencyList)
-         menu_rows_free(latencyList);
-   }
+   qt_settings_group_add_displaylist(latencyGroup,
+         DISPLAYLIST_LATENCY_SETTINGS_LIST,
+         latencySkip, ARRAY_SIZE(latencySkip), NULL, 0);
+   latencyGroup->add(MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR);
+   qt_settings_group_add_displaylist(runAheadGroup,
+         DISPLAYLIST_LATENCY_SETTINGS_LIST, NULL, 0,
+         runAheadEntries, ARRAY_SIZE(runAheadEntries));
 
    leftColumn->addWidget(latencyGroup);
    if (hardSyncSetting)
@@ -8822,10 +8738,8 @@ QWidget *RecordingPage::widget()
       MENU_ENUM_LABEL_UDP_STREAM_PORT
    };
 
-   menu_rows_t *recordingList  = qt_displaylist_build(
-         DISPLAYLIST_RECORDING_SETTINGS_LIST);
-
-   qt_settings_group_add_list(recordingGroup, recordingList,
+   qt_settings_group_add_displaylist(recordingGroup,
+         DISPLAYLIST_RECORDING_SETTINGS_LIST,
          recordingSkip, ARRAY_SIZE(recordingSkip), NULL, 0);
    qt_settings_group_add_compact_path(recordingGroup,
          MENU_ENUM_LABEL_RECORDING_OUTPUT_DIRECTORY, true);
@@ -8836,10 +8750,9 @@ QWidget *RecordingPage::widget()
    streamingModeLayout->addWidget(
          new UIntRadioButtons(MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY));
    streamingGroup->addRow(streamingModeLayout);
-   qt_settings_group_add_list(streamingGroup, recordingList, NULL, 0,
+   qt_settings_group_add_displaylist(streamingGroup,
+         DISPLAYLIST_RECORDING_SETTINGS_LIST, NULL, 0,
          streamingEntries, ARRAY_SIZE(streamingEntries));
-   if (recordingList)
-      menu_rows_free(recordingList);
 
    leftColumn->addWidget(recordingGroup);
    leftColumn->addWidget(streamingGroup);
@@ -8926,30 +8839,25 @@ QWidget *SavingPage::widget()
       MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE
    };
 
-   menu_rows_t *savingList = qt_displaylist_build(
-         DISPLAYLIST_SAVING_SETTINGS_LIST);
-
-   qt_settings_group_add_list(savesGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(savesGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          savesEntries, ARRAY_SIZE(savesEntries));
-   qt_settings_group_add_list(saveRamGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(saveRamGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          saveRamEntries, ARRAY_SIZE(saveRamEntries));
    systemFilesDirGroup->add(MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE);
-   qt_settings_group_add_list(screenshotsDirGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(screenshotsDirGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          screenshotEntries, ARRAY_SIZE(screenshotEntries));
-   qt_settings_group_add_list(savestatesGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(savestatesGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          savestateEntries, ARRAY_SIZE(savestateEntries));
-   qt_settings_group_add_list(replayGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(replayGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          replayEntries, ARRAY_SIZE(replayEntries));
-   qt_settings_group_add_list(runtimeLogGroup,
-         savingList, NULL, 0,
+   qt_settings_group_add_displaylist(runtimeLogGroup,
+         DISPLAYLIST_SAVING_SETTINGS_LIST, NULL, 0,
          runtimeEntries, ARRAY_SIZE(runtimeEntries));
-   if (savingList)
-      menu_rows_free(savingList);
 
    leftColumn->addWidget(savesGroup);
    leftColumn->addWidget(saveRamGroup);
@@ -9106,100 +9014,39 @@ ViewsPage::ViewsPage(QObject *parent) :
 
 QWidget *ViewsPage::widget()
 {
-   unsigned i;
    QWidget           * widget = new QWidget();
    QHBoxLayout *mainLayout    = new QHBoxLayout;
    FormLayout *leftLayout     = new FormLayout;
    QVBoxLayout *rightLayout   = new QVBoxLayout;
    SettingsGroup *quickMenu   = new SettingsGroup("Quick Menu");
-   OptionsPage *quickPage     = new SimplePage(
-         DISPLAYLIST_QUICK_MENU_VIEWS_SETTINGS_LIST,
-         MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS, this);
-   QWidget *quickPageWidget;
    SettingsGroup *mainMenu    = new SettingsGroup("Main Menu");
    SettingsGroup *settings    = new SettingsGroup("Settings");
    SettingsGroup *tabs        = new SettingsGroup("Tabs");
    SettingsGroup *status      = new SettingsGroup("Status");
    SettingsGroup *startScreen = new SettingsGroup("StartScreen");
-   settings_t *_settings      = config_get_ptr();
-   unsigned tabs_begin        = 0;
-   unsigned status_begin      = 0;
-   menu_rows_t *list          = (menu_rows_t*)calloc(1, sizeof(*list));
+   enum msg_hash_enums tabsRow =
+      menu_setting_find_enum(MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE)
+      ? MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS
+      : MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE;
+   companion_list_part_t part = { NULL, NULL, 0, 0, MSG_UNKNOWN, MSG_UNKNOWN };
 
-   {
-      rarch_setting_t *kiosk_mode = NULL;
-      menu_displaylist_build_list(list, _settings,
-            DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, true);
-      kiosk_mode                  = menu_setting_find_enum(
-            MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE);
-
-      for (i = 0; i < list->size; i++)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            menu_rows_get_actiondata_at_offset(list, i);
-
-         if (cbs->enum_idx == (kiosk_mode
-                  ? MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS
-                  : MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE))
-         {
-            tabs_begin = i;
-            break;
-         }
-
-         mainMenu->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-      }
-
-      for (i = tabs_begin; i < list->size; i++)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            menu_rows_get_actiondata_at_offset(list, i);
-
-         if (cbs->enum_idx == MENU_ENUM_LABEL_TIMEDATE_ENABLE)
-         {
-            status_begin = i;
-            break;
-         }
-
-         tabs->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-      }
-
-      for (i = status_begin; i < list->size; i++)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            menu_rows_get_actiondata_at_offset(list, i);
-
-         if (cbs->enum_idx == MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS)
-            break;
-
-         status->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-      }
-
-      menu_rows_free(list);
-   }
-
-   {
-      unsigned i;
-      menu_rows_t *list = (menu_rows_t*)calloc(1, sizeof(*list));
-      menu_displaylist_build_list(list, _settings,
-            DISPLAYLIST_SETTINGS_VIEWS_SETTINGS_LIST, true);
-
-      for (i = 0; i < list->size; i++)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            menu_rows_get_actiondata_at_offset(list, i);
-
-         settings->add(static_cast<msg_hash_enums>(cbs->enum_idx));
-      }
-
-      menu_rows_free(list);
-   }
+   part.to   = tabsRow;
+   qt_settings_group_add_part(mainMenu,
+         DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, &part);
+   part.from = tabsRow;
+   part.to   = MENU_ENUM_LABEL_TIMEDATE_ENABLE;
+   qt_settings_group_add_part(tabs,
+         DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, &part);
+   part.from = MENU_ENUM_LABEL_TIMEDATE_ENABLE;
+   part.to   = MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS;
+   qt_settings_group_add_part(status,
+         DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, &part);
+   qt_settings_group_add_part(settings,
+         DISPLAYLIST_SETTINGS_VIEWS_SETTINGS_LIST, NULL);
+   qt_settings_group_add_part(quickMenu,
+         DISPLAYLIST_QUICK_MENU_VIEWS_SETTINGS_LIST, NULL);
 
    startScreen->add(MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN);
-
-   quickMenu->layout()->setContentsMargins(0, 0, 0, 0);
-   quickPageWidget = quickPage->widget();
-   quickPageWidget->setObjectName("quickMenuPage");
-   quickMenu->addRow(quickPageWidget);
 
    leftLayout->addRow(mainMenu);
    leftLayout->addRow(settings);
@@ -9225,12 +9072,8 @@ AppearancePage::AppearancePage(QObject *parent) :
    setDisplayName(MENU_ENUM_LABEL_VALUE_MENU_SETTINGS);
 }
 
-static bool qt_setting_list_contains(enum msg_hash_enums setting,
-      const enum msg_hash_enums *entries, size_t count);
-
 QWidget *AppearancePage::widget()
 {
-   unsigned i;
    QWidget *widget = new QWidget;
    QVBoxLayout *layout = new QVBoxLayout;
    QHBoxLayout *columnsLayout = new QHBoxLayout;
@@ -9239,14 +9082,12 @@ QWidget *AppearancePage::widget()
    SettingsGroup *appearanceGroup = new SettingsGroup("Appearance");
    SettingsGroup *tickerGroup = new SettingsGroup("Ticker");
    SettingsGroup *thumbnailGroup = new SettingsGroup("Thumbnails");
-   menu_rows_t *list = (menu_rows_t*)calloc(1, sizeof(*list));
-   settings_t *settings = config_get_ptr();
-   static const enum msg_hash_enums tickerEntries[] = {
+   /* The ticker's three, then the thumbnails' */
+   static const size_t tickerCount = 3;
+   static const enum msg_hash_enums groupEntries[] = {
       MENU_ENUM_LABEL_MENU_TICKER_TYPE,
       MENU_ENUM_LABEL_MENU_TICKER_SPEED,
-      MENU_ENUM_LABEL_MENU_TICKER_SMOOTH
-   };
-   static const enum msg_hash_enums thumbnailEntries[] = {
+      MENU_ENUM_LABEL_MENU_TICKER_SMOOTH,
       MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT,
       MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE,
       MENU_ENUM_LABEL_MATERIALUI_DUAL_THUMBNAIL_LIST_VIEW_ENABLE,
@@ -9268,42 +9109,15 @@ QWidget *AppearancePage::widget()
       MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS
    };
 
-   menu_displaylist_build_list(list, settings,
-         DISPLAYLIST_MENU_SETTINGS_LIST, true);
-
-   for (i = 0; i < list->size; i++)
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(list, i);
-      enum msg_hash_enums entry = static_cast<msg_hash_enums>(cbs->enum_idx);
-
-      if (qt_setting_list_contains(entry, tickerEntries,
-               ARRAY_SIZE(tickerEntries)))
-         tickerGroup->add(entry);
-      else if (qt_setting_list_contains(entry, thumbnailEntries,
-               ARRAY_SIZE(thumbnailEntries)))
-         thumbnailGroup->add(entry);
-      else
-      {
-         switch (entry)
-         {
-            case MENU_ENUM_LABEL_MENU_FONT_COLOR_RED:
-               appearanceGroup->addUIntColorButton("Menu Font Color: ",
-                     MENU_ENUM_LABEL_MENU_FONT_COLOR_RED,
-                     MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN,
-                     MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE);
-               break;
-            case MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN:
-            case MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE:
-               break;
-            default:
-               appearanceGroup->add(entry);
-               break;
-         }
-      }
-   }
-
-   menu_rows_free(list);
+   qt_settings_group_add_displaylist(appearanceGroup,
+         DISPLAYLIST_MENU_SETTINGS_LIST,
+         groupEntries, ARRAY_SIZE(groupEntries), NULL, 0);
+   qt_settings_group_add_displaylist(tickerGroup,
+         DISPLAYLIST_MENU_SETTINGS_LIST, NULL, 0,
+         groupEntries, tickerCount);
+   qt_settings_group_add_displaylist(thumbnailGroup,
+         DISPLAYLIST_MENU_SETTINGS_LIST, NULL, 0,
+         groupEntries + tickerCount, ARRAY_SIZE(groupEntries) - tickerCount);
 
    leftColumn->addWidget(appearanceGroup);
    leftColumn->addWidget(tickerGroup);
@@ -9445,24 +9259,6 @@ QWidget *AccountsPage::widget()
    return widget;
 }
 
-/* Populate a Qt SettingsGroup from an existing RetroArch menu display list.
- * This keeps the menu's conditional/platform-specific settings as the source
- * of truth while allowing the desktop UI to arrange them into groups. */
-static bool qt_setting_list_contains(enum msg_hash_enums setting,
-      const enum msg_hash_enums *entries, size_t count)
-{
-   size_t i;
-
-   for (i = 0; i < count; i++)
-      if (entries[i] == setting)
-         return true;
-
-   return false;
-}
-
-/* Build a menu display list once; a page that splits one list into
- * several groups walks the same build for each group instead of
- * rebuilding (and re-copying every label of) the whole list per group. */
 static menu_rows_t *qt_displaylist_build(
       enum menu_displaylist_ctl_state state)
 {
@@ -9491,51 +9287,326 @@ static bool qt_list_has_entry(const menu_rows_t *list,
    return false;
 }
 
-static void qt_settings_group_add_list(SettingsGroup *group,
-      const menu_rows_t *list,
-      const enum msg_hash_enums *skip_entries, size_t skip_count,
-      const enum msg_hash_enums *only_entries, size_t only_count)
+/* The last list built, for the other groups its rows are split into */
+static menu_rows_t *qt_lent;
+static uint32_t qt_lent_generation;
+static enum menu_displaylist_ctl_state qt_lent_state;
+
+static void qt_displaylist_returned(void)
 {
-   size_t i;
+   if (qt_lent)
+      menu_rows_free(qt_lent);
+   qt_lent = NULL;
+}
 
-   if (!list)
+/* @state's list as of @generation, good until the next one is lent */
+static menu_rows_t *qt_displaylist_lend(
+      enum menu_displaylist_ctl_state state, uint32_t generation)
+{
+   if (qt_lent && qt_lent_state == state && qt_lent_generation == generation)
+      return qt_lent;
+   qt_displaylist_returned();
+   qt_lent_state      = state;
+   qt_lent_generation = generation;
+   return qt_lent     = qt_displaylist_build(state);
+}
+
+QList<LiveRows*> LiveRows::s_live;
+
+LiveRows::LiveRows(enum menu_displaylist_ctl_state list,
+      const companion_list_part_t *part, QWidget *parent) :
+   QWidget(parent)
+   ,m_list(list)
+   ,m_generation(0)
+   ,m_stamp(0)
+   ,m_rows(NULL)
+{
+   memset(&m_part, 0, sizeof(m_part));
+   if (part)
+      m_part = *part;
+   load(companion_lists_generation());
+   s_live.append(this);
+}
+
+LiveRows::~LiveRows()
+{
+   s_live.removeAll(this);
+   qt_displaylist_returned();
+}
+
+void LiveRows::clear(void)
+{
+   int i;
+   QObjectList rows;
+   delete m_rows;
+   m_rows = NULL;
+   rows   = children();
+   for (i = 0; i < rows.size(); i++)
+      if (rows.at(i)->isWidgetType())
+         delete rows.at(i);
+}
+
+void LiveRows::load(uint32_t generation)
+{
+   size_t i = 0;
+   uint32_t stamp;
+   rarch_setting_t *setting;
+   const menu_rows_t *list;
+
+   if (m_rows && generation == m_generation)
       return;
-
-   for (i = 0; i < list->size; i++)
+   if (m_rows)
    {
-      rarch_setting_t *setting;
-      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-         list->list[i].actiondata;
-
-      if (!cbs)
-         continue;
-
-      if (only_count && !qt_setting_list_contains(static_cast<msg_hash_enums>(cbs->enum_idx),
-               only_entries, only_count))
-         continue;
-
-      if (qt_setting_list_contains(static_cast<msg_hash_enums>(cbs->enum_idx),
-               skip_entries, skip_count))
-         continue;
-
-      if ((setting = menu_setting_find_enum(static_cast<msg_hash_enums>(cbs->enum_idx))))
-         group->add(setting);
+      /* Not under an open list or menu, or a value being entered */
+      QWidget *focus = QApplication::focusWidget();
+      if (     QApplication::activePopupWidget()
+            || (focus && isAncestorOf(focus)
+               && (  qobject_cast<QAbstractSpinBox*>(focus)
+                  || qobject_cast<QLineEdit*>(focus))))
+         return;
+   }
+   if (!(list = qt_displaylist_lend(m_list, generation)) && m_rows)
+      return;
+   m_generation = generation;
+   stamp        = list ? companion_list_stamp(list, &m_part) : 0;
+   if (m_rows && stamp == m_stamp)
+      return;
+   clear();
+   m_stamp = stamp;
+   m_rows  = new FormLayout(this);
+   m_rows->setContentsMargins(0, 0, 0, 0);
+   while (list && (setting = companion_list_next(list, &m_part, &i)))
+   {
+      switch (setting->enum_idx)
+      {
+         case MENU_ENUM_LABEL_MENU_FONT_COLOR_RED:
+            m_rows->addUIntColorButton("Menu Font Color: ",
+                  MENU_ENUM_LABEL_MENU_FONT_COLOR_RED,
+                  MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN,
+                  MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE);
+            break;
+         case MENU_ENUM_LABEL_MENU_FONT_COLOR_GREEN:
+         case MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE:
+            break;
+         default:
+            m_rows->add(setting);
+            break;
+      }
    }
 }
 
+void LiveRows::iterate(void)
+{
+   int i;
+   bool have           = false;
+   uint32_t generation = 0;
+   for (i = 0; i < s_live.size(); i++)
+   {
+      LiveRows *rows   = s_live.at(i);
+      QGroupBox *group = qobject_cast<QGroupBox*>(rows->parentWidget());
+      /* The rows of a hidden group aren't visible */
+      QWidget *seen    = group ? group->parentWidget() : rows;
+      if (!seen || !seen->isVisible())
+         continue;
+      if (!have)
+      {
+         generation = companion_lists_generation();
+         have       = true;
+      }
+      rows->load(generation);
+      if (group)
+      {
+         /* A group is only there with something in it */
+         bool shown = rows->m_rows->count() || group->layout()->count() > 1;
+         if (group->isHidden() == shown)
+            group->setVisible(shown);
+      }
+   }
+   qt_displaylist_returned();
+}
+
+static void qt_settings_group_add_part(SettingsGroup *group,
+      enum menu_displaylist_ctl_state state,
+      const companion_list_part_t *part)
+{
+   LiveRows *rows = new LiveRows(state, part);
+   group->addRow(rows);
+   if (!rows->layout()->count())
+      group->hide();
+}
+
+/* The arrays are kept: static ones */
 static void qt_settings_group_add_displaylist(SettingsGroup *group,
       enum menu_displaylist_ctl_state state,
       const enum msg_hash_enums *skip_entries, size_t skip_count,
       const enum msg_hash_enums *only_entries, size_t only_count)
 {
-   menu_rows_t *list = qt_displaylist_build(state);
+   companion_list_part_t part;
+   part.skip       = skip_entries;
+   part.only       = only_entries;
+   part.skip_count = skip_count;
+   part.only_count = only_count;
+   part.from       = MSG_UNKNOWN;
+   part.to         = MSG_UNKNOWN;
+   qt_settings_group_add_part(group, state, &part);
+}
 
-   if (!list)
+/* A page that is one list */
+static QWidget *qt_live_page(enum menu_displaylist_ctl_state state)
+{
+   QWidget *widget     = new QWidget;
+   QVBoxLayout *layout = new QVBoxLayout(widget);
+   layout->addWidget(new LiveRows(state));
+   layout->addStretch();
+   return widget;
+}
+
+QWidget *SimplePage::widget() { return qt_live_page(m_state); }
+
+RowsWidget::RowsWidget(QWidget *parent) :
+   QWidget(parent)
+   ,m_form(new FormLayout(this))
+{
+   m_form->setContentsMargins(0, 0, 0, 0);
+}
+
+DisplayPageGroup *DisplayPageGroup::s_groups[COMPANION_DISPLAYS_PAGES];
+GameLayoutsButton *GameLayoutsButton::s_button = NULL;
+
+DisplayPageGroup::DisplayPageGroup(const QString &title,
+      enum companion_displays_page page, QWidget *parent) :
+   SettingsGroup(title, parent)
+   ,m_page(page)
+   ,m_display(new QComboBox(this))
+   ,m_rows(new RowsWidget(this))
+   ,m_clear(NULL)
+{
+   size_t i, count;
+   const enum msg_hash_enums *rows = companion_displays_rows(page, &count);
+
+   memset(&m_displays, 0, sizeof(m_displays));
+   addRow(QString("Display:"), m_display);
+   for (i = 0; i < count; i++)
+      m_rows->m_form->add(menu_setting_find_enum(rows[i]));
+   if (page == COMPANION_DISPLAYS_LAYOUT)
+   {
+      rarch_setting_t *clear = companion_msetting_find(
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR);
+      if (clear)
+      {
+         m_clear = new QPushButton(
+               QString::fromUtf8(clear->short_description), this);
+         connect(m_clear, SIGNAL(clicked()), this, SLOT(onClear()));
+         m_rows->m_form->addRow(m_clear);
+      }
+   }
+   addRow(m_rows);
+   /* A number is taken once it is finished: some of its first digits
+    * would be Default */
+   {
+      QList<QSpinBox*> numbers = m_rows->findChildren<QSpinBox*>();
+      int n;
+      for (n = 0; n < numbers.size(); n++)
+      {
+         numbers.at(n)->setKeyboardTracking(false);
+         /* 0, HDR's only */
+         numbers.at(n)->setSpecialValueText(QString::fromUtf8(
+                  msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT)));
+      }
+   }
+   connect(m_display, SIGNAL(activated(int)),
+         this, SLOT(onDisplayPicked(int)));
+   companion_displays_refresh(&m_displays, m_page);
+   load();
+   s_groups[page] = this;
+}
+
+DisplayPageGroup::~DisplayPageGroup()
+{
+   if (s_groups[m_page] == this)
+      s_groups[m_page] = NULL;
+}
+
+void DisplayPageGroup::load(void)
+{
+   unsigned i;
+   m_display->clear();
+   for (i = 0; i < m_displays.count; i++)
+      m_display->addItem(QString::fromUtf8(m_displays.name[i]));
+   m_display->setCurrentIndex(m_displays.selected);
+   m_rows->setEnabled(m_displays.selected >= 0);
+   if (m_clear)
+      m_clear->setEnabled(m_displays.own);
+   /* Shown before it has a parent, it would be a window */
+   if (!m_displays.count || parentWidget())
+      setVisible(m_displays.count > 0);
+   /* The widgets take their values as they paint */
+   update();
+}
+
+void DisplayPageGroup::onDisplayPicked(int index)
+{
+   if (index >= 0)
+      companion_displays_select(&m_displays, m_page, (unsigned)index);
+   load();
+}
+
+void DisplayPageGroup::onClear(void)
+{
+   rarch_setting_t *clear = companion_msetting_find(
+         MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR);
+   if (clear && clear->actions && clear->actions->ok)
+      clear->actions->ok(clear, 0, false);
+}
+
+void DisplayPageGroup::iterate(void)
+{
+   unsigned i;
+   for (i = 0; i < COMPANION_DISPLAYS_PAGES; i++)
+   {
+      DisplayPageGroup *group = s_groups[i];
+      if (     group && group->parentWidget()
+            && group->parentWidget()->isVisible()
+            && companion_displays_refresh(&group->m_displays, group->m_page))
+         group->load();
+   }
+   if (     GameLayoutsButton::s_button
+         && GameLayoutsButton::s_button->parentWidget()
+         && GameLayoutsButton::s_button->parentWidget()->isVisible())
+      GameLayoutsButton::s_button->load();
+}
+
+GameLayoutsButton::GameLayoutsButton(QWidget *parent) :
+   QPushButton(parent)
+   ,m_label(MSG_UNKNOWN)
+{
+   setVisible(false);
+   connect(this, SIGNAL(clicked()), this, SLOT(onClicked()));
+   s_button = this;
+}
+
+GameLayoutsButton::~GameLayoutsButton()
+{
+   if (s_button == this)
+      s_button = NULL;
+}
+
+void GameLayoutsButton::load(void)
+{
+   enum msg_hash_enums label = companion_game_layouts_label();
+   if (label == m_label)
       return;
+   m_label = label;
+   if (label != MSG_UNKNOWN)
+      setText(QString::fromUtf8(msg_hash_to_str(label)));
+   setVisible(label != MSG_UNKNOWN);
+}
 
-   qt_settings_group_add_list(group, list,
-         skip_entries, skip_count, only_entries, only_count);
-   menu_rows_free(list);
+void GameLayoutsButton::onClicked(void)
+{
+   companion_game_layouts_run();
+   load();
 }
 
 VideoCategory::VideoCategory(QWidget *parent) :
@@ -9578,6 +9649,7 @@ QWidget *VideoPage::widget()
    SettingsGroup *miscGroup = new SettingsGroup("Miscellaneous");
    SettingsGroup *stereo3dGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_SETTINGS));
+   SettingsGroup *hdrGroup = new SettingsGroup("HDR");
    SettingsGroup *gameScreensGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS));
    SettingsGroup *layoutNextGroup = new SettingsGroup(
@@ -9609,10 +9681,6 @@ QWidget *VideoPage::widget()
    FormLayout *rightWindowedCustomSizeForm = new FormLayout;
    unsigned i, size = 0;
    bool hasCrtSwitchres;
-   /* One build of the top-level video list serves the CRT probe and the
-    * Miscellaneous / Video Filter split (it was built three times). */
-   menu_rows_t *videoList = qt_displaylist_build(
-         DISPLAYLIST_VIDEO_SETTINGS_LIST);
    struct video_display_config *resolutionList =
       (struct video_display_config*)video_display_server_get_resolution_list(&size);
 
@@ -9677,12 +9745,12 @@ QWidget *VideoPage::widget()
 #endif
    };
 
-   hasCrtSwitchres = qt_list_has_entry(videoList,
+   hasCrtSwitchres = qt_list_has_entry(
+         qt_displaylist_lend(DISPLAYLIST_VIDEO_SETTINGS_LIST,
+            companion_lists_generation()),
          MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS);
 #ifdef HAVE_TEMPORAL_UPSCALER
-   /* Only built where it can be shown: an unshown, unparented group
-    * would leak. */
-   SettingsGroup *dlssNrGroup = new SettingsGroup("DLSS Noise Reduction");
+   SettingsGroup *dlssNrGroup = new SettingsGroup("DLSS Noise Reduction", widget);
    /* Do not gate this group on the runtime-dependent display list. The
     * menu list is rebuilt only after a full restart when the DLSS runtime
     * becomes available, while Qt can expose the settings immediately. */
@@ -9829,16 +9897,21 @@ QWidget *VideoPage::widget()
 
    qt_settings_group_add_displaylist(stereo3dGroup,
          DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST, NULL, 0, NULL, 0);
-   qt_settings_group_add_displaylist(gameScreensGroup,
-         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(layoutNextGroup,
          DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST, NULL, 0, NULL, 0);
 #ifdef HAVE_OPENXR
    qt_settings_group_add_displaylist(headsetGroup,
          DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST, NULL, 0, NULL, 0);
 #endif
-   qt_settings_group_add_list(miscGroup, videoList,
+   qt_settings_group_add_displaylist(miscGroup,
+         DISPLAYLIST_VIDEO_SETTINGS_LIST,
          filterEntries, ARRAY_SIZE(filterEntries), NULL, 0);
+#if defined(HAVE_VIDEO_FILTER) || defined(DINGUX)
+   SettingsGroup *filterGroup = new SettingsGroup("Video Filter");
+   qt_settings_group_add_displaylist(filterGroup,
+         DISPLAYLIST_VIDEO_SETTINGS_LIST, NULL, 0,
+         filterEntries, ARRAY_SIZE(filterEntries));
+#endif
 
    leftColumn->addWidget(outputGroup);
    leftColumn->addWidget(threadingGroup);
@@ -9851,15 +9924,16 @@ QWidget *VideoPage::widget()
    if (dlssNrGroup->layout()->count() > 0)
       rightColumn->addWidget(dlssNrGroup);
    else
-      delete dlssNrGroup;
-#endif
-   if (video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT)
    {
-      SettingsGroup *hdrGroup = new SettingsGroup("HDR");
-      qt_settings_group_add_displaylist(hdrGroup,
-            DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL, 0, NULL, 0);
-      rightColumn->addWidget(hdrGroup);
+      dlssNrGroup->hide();
+      dlssNrGroup->deleteLater();
    }
+#endif
+   qt_settings_group_add_displaylist(hdrGroup,
+         DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL, 0, NULL, 0);
+   rightColumn->addWidget(hdrGroup);
+   rightColumn->addWidget(new DisplayPageGroup("HDR by Display",
+            COMPANION_DISPLAYS_HDR));
    if (hasCrtSwitchres)
    {
       SettingsGroup *crtSwitchresGroup = new SettingsGroup(
@@ -9892,21 +9966,19 @@ QWidget *VideoPage::widget()
    }
    rightColumn->addWidget(miscGroup);
 #if defined(HAVE_VIDEO_FILTER) || defined(DINGUX)
-   {
-      SettingsGroup *filterGroup = new SettingsGroup("Video Filter");
-      qt_settings_group_add_list(filterGroup, videoList, NULL, 0,
-            filterEntries, ARRAY_SIZE(filterEntries));
-      rightColumn->addWidget(filterGroup);
-   }
+   rightColumn->addWidget(filterGroup);
 #endif
    rightColumn->addWidget(stereo3dGroup);
+   qt_settings_group_add_displaylist(gameScreensGroup,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, NULL, 0, NULL, 0);
+   gameScreensGroup->addRow(new GameLayoutsButton);
    rightColumn->addWidget(gameScreensGroup);
+   rightColumn->addWidget(new DisplayPageGroup("Screen Layout by Display",
+            COMPANION_DISPLAYS_LAYOUT));
    rightColumn->addWidget(layoutNextGroup);
 #ifdef HAVE_OPENXR
    rightColumn->addWidget(headsetGroup);
 #endif
-   if (videoList)
-      menu_rows_free(videoList);
 
    leftColumn->addStretch();
    rightColumn->addStretch();
@@ -10103,23 +10175,18 @@ QWidget *DriversPage::widget()
       MENU_ENUM_LABEL_LOCATION_DRIVER
    };
 
-   menu_rows_t *driverList = qt_displaylist_build(
-         DISPLAYLIST_DRIVER_SETTINGS_LIST);
-
-   qt_settings_group_add_list(graphicsGroup,
-         driverList, NULL, 0,
+   qt_settings_group_add_displaylist(graphicsGroup,
+         DISPLAYLIST_DRIVER_SETTINGS_LIST, NULL, 0,
          graphicsEntries, ARRAY_SIZE(graphicsEntries));
-   qt_settings_group_add_list(inputGroup,
-         driverList, NULL, 0,
+   qt_settings_group_add_displaylist(inputGroup,
+         DISPLAYLIST_DRIVER_SETTINGS_LIST, NULL, 0,
          inputEntries, ARRAY_SIZE(inputEntries));
-   qt_settings_group_add_list(audioGroup,
-         driverList, NULL, 0,
+   qt_settings_group_add_displaylist(audioGroup,
+         DISPLAYLIST_DRIVER_SETTINGS_LIST, NULL, 0,
          audioEntries, ARRAY_SIZE(audioEntries));
-   qt_settings_group_add_list(otherGroup,
-         driverList, NULL, 0,
+   qt_settings_group_add_displaylist(otherGroup,
+         DISPLAYLIST_DRIVER_SETTINGS_LIST, NULL, 0,
          otherEntries, ARRAY_SIZE(otherEntries));
-   if (driverList)
-      menu_rows_free(driverList);
 
    leftColumn->addWidget(graphicsGroup);
    leftColumn->addWidget(inputGroup);

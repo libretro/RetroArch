@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <retro_endianness.h>
+#include <file/file_path.h>
 #include <streams/file_stream.h>
 
 #include "record_wav.h"
@@ -37,6 +38,9 @@ typedef struct
    uint32_t data_bytes;    /* written so far */
    unsigned data_size_at;  /* where the header has them */
    bool full;              /* closed at the size limit, complete */
+   bool failed;            /* closed where it could not be written */
+   bool ours;              /* there was no such file before */
+   char path[1];
 } record_wav_t;
 
 static uint8_t *record_wav_put(uint8_t *out, uint32_t value, unsigned bytes)
@@ -126,27 +130,58 @@ static bool record_wav_close(record_wav_t *wav)
    if (filestream_close(wav->file) != 0)
       ok     = false;
    wav->file = NULL;
-   if (!ok)
-      RARCH_ERR("[WAV] Cannot finish the file.\n");
    return ok;
+}
+
+/* The disk is full, or gone. The sizes are put right for what the file
+ * did take, which needs no room: what is buffered for the end of it
+ * would keep them from being written, so it is opened anew. One with
+ * no sound in it is not kept. */
+static void record_wav_fail(record_wav_t *wav)
+{
+   int64_t size;
+   unsigned header  = wav->data_size_at + 4;
+   wav->failed      = true;
+   if (wav->file)
+      filestream_close(wav->file);
+   RARCH_ERR("[WAV] Cannot write to \"%s\".\n", wav->path);
+   if ((wav->file   = filestream_open(wav->path,
+               RETRO_VFS_FILE_ACCESS_READ_WRITE
+             | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      size          = filestream_get_size(wav->file);
+      if (size >= (int64_t)(header + wav->frame_bytes))
+      {
+         wav->data_bytes = (uint32_t)((size - header)
+               / wav->frame_bytes * wav->frame_bytes);
+         filestream_truncate(wav->file, header + (int64_t)wav->data_bytes);
+         record_wav_close(wav);
+         return;
+      }
+      filestream_close(wav->file);
+      wav->file     = NULL;
+      if (wav->ours)
+         filestream_delete(wav->path);
+   }
 }
 
 static void *record_wav_new(const struct record_params *params)
 {
    record_wav_t *wav;
+   size_t len = strlen(params->filename);
    if (!params->channels || params->channels > 8
-         || !(wav = (record_wav_t*)calloc(1, sizeof(*wav))))
+         || !(wav = (record_wav_t*)calloc(1, sizeof(*wav) + len)))
       return NULL;
+   memcpy(wav->path, params->filename, len + 1);
+   wav->ours  = !path_is_valid(wav->path);
    if (!(wav->file = filestream_open(params->filename,
                RETRO_VFS_FILE_ACCESS_WRITE,
                RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       RARCH_ERR("[WAV] Cannot create \"%s\".\n", params->filename);
    else if (!record_wav_write_header(wav, params->channels,
             (uint32_t)(params->samplerate + 0.5)))
-   {
-      RARCH_ERR("[WAV] Cannot write to \"%s\".\n", params->filename);
-      filestream_close(wav->file);
-   }
+      record_wav_fail(wav);
    else
       return wav;
    free(wav);
@@ -192,14 +227,24 @@ static bool record_wav_push_audio(void *data,
    if (frames && !record_wav_samples(wav,
             (const int16_t*)audio_data->data,
             frames * wav->frame_bytes / sizeof(int16_t)))
+   {
+      record_wav_fail(wav);
       return false;
+   }
    wav->data_bytes += (uint32_t)(frames * wav->frame_bytes);
    if (frames == room)
    {
       RARCH_LOG("[WAV] Size limit reached.\n");
-      return (wav->full = record_wav_close(wav));
+      if (!(wav->full = record_wav_close(wav)))
+         record_wav_fail(wav);
+      return wav->full;
    }
    return true;
+}
+
+static bool record_wav_ended(void *data)
+{
+   return !((record_wav_t*)data)->file;
 }
 
 static bool record_wav_finalize(void *data)
@@ -207,7 +252,12 @@ static bool record_wav_finalize(void *data)
    record_wav_t *wav = (record_wav_t*)data;
    if (!wav)
       return false;
-   return wav->file ? record_wav_close(wav) : wav->full;
+   if (!wav->file)
+      return wav->full;
+   if (record_wav_close(wav))
+      return true;
+   record_wav_fail(wav);
+   return false;
 }
 
 static void record_wav_free(void *data)
@@ -226,5 +276,5 @@ const record_driver_t record_wav = {
    NULL,
    record_wav_push_audio,
    record_wav_finalize,
-   "wav", NULL, NULL, NULL,
+   "wav", NULL, NULL, NULL, record_wav_ended
 };

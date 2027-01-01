@@ -52,7 +52,7 @@ static unsigned darken_input_fmts(void)
 
 static unsigned darken_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned darken_threads(void *data)

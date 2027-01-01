@@ -360,10 +360,19 @@ int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, siz
       n->size = (size_t)(f->pos + len);
    }
    memcpy(n->data + f->pos, buf, len);
+   fake_nfs.written += len;
    f->pos += len;
    n->mtime = fake_nfs.clock += fake_nfs.clock_step;
    fake_answer(c, 0);
    return (int64_t)len;
+}
+
+int rnfs_ftruncate(struct rnfs_ctx *c, struct rnfs_file *f, uint64_t size)
+{
+   if (size < f->node->size)
+      f->node->size = (size_t)size;
+   fake_answer(c, 0);
+   return 0;
 }
 
 int64_t rnfs_seek(struct rnfs_ctx *c, struct rnfs_file *f, int64_t off, int whence)

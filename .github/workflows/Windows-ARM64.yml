@@ -110,7 +110,20 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .arm64-packaging
-          sparse-checkout: pkg/msvc/packaging
+          sparse-checkout: |
+            pkg/msvc/packaging
+            tools
+
+      - name: Checkout pinned controller profiles
+        if: matrix.configuration == 'Release' && hashFiles('input/input_gamepad_db.h') != ''
+        uses: actions/checkout@v5
+        with:
+          repository: libretro/retroarch-joypad-autoconfig
+          ref: 054056810fc306ab307498511d0c2971cadd7420
+          path: .arm64-gamepads
+          sparse-checkout: |
+            dinput
+            xinput
 
       - name: Checkout pinned Ozone assets
         if: matrix.configuration == 'Release'
@@ -142,6 +155,7 @@ jobs:
           ./.arm64-packaging/pkg/msvc/packaging/package-arm64.ps1 `
             -Executable ./pkg/msvc/ARM64/Release/RetroArch-msvc2022.exe `
             -SourceDirectory . -AssetsDirectory ./.arm64-assets -InfoDirectory ./.arm64-info `
+            -GamepadDirectory ./.arm64-gamepads `
             -OutputDirectory ./arm64-dist -SourceRevision $env:SOURCE_REVISION `
             -Repository $env:GITHUB_REPOSITORY `
             -AssetsRevision 73106363e14e34c08a5854b4cfbc29f184e3b783 `

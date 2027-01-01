@@ -116,6 +116,7 @@ static void test_held_event_survives(void)
 
 static void test_clear(void)
 {
+   static const uint8_t one[1] = { 1 }, two[1] = { 2 };
    uint8_t buf[COREMIDI_MAX_EVENT_SIZE];
    const coremidi_event_t *ev;
    uint32_t n;
@@ -147,6 +148,16 @@ static void test_clear(void)
    CHECK(!coremidi_queue_write(&q, buf, make_event(i, buf), i),
          "a full queue took another event");
    CHECK(!coremidi_queue_write(&q, buf, 0, 0), "an empty event was taken");
+   /* Cleared with events in it, then written to before any read: only
+    * what was there goes. */
+   coremidi_queue_init(&q);
+   coremidi_queue_write(&q, one, 1, 0);
+   coremidi_queue_write(&q, one, 1, 0);
+   coremidi_queue_clear(&q);
+   coremidi_queue_write(&q, two, 1, 0);
+   ev = coremidi_queue_read(&q);
+   CHECK(ev && ev->data[0] == 2, "the first event after a clear went with it");
+   CHECK(!coremidi_queue_read(&q), "more than one event after the clear");
 }
 
 int main(void)

@@ -10,6 +10,7 @@ void gfx_music_player_close(gfx_music_player_t *p) { if (p) abort(); }
 void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
       unsigned dims, int64_t now_us)
 { (void)thumbnail; (void)dims; (void)now_us; if (p) abort(); }
+bool gfx_music_player_take_completed(gfx_music_player_t *p) { if (p) abort(); return false; }
 bool gfx_music_player_pause(gfx_music_player_t *p, bool paused)
 { (void)paused; if (p) abort(); return false; }
 bool gfx_music_player_seek(gfx_music_player_t *p, int64_t target)

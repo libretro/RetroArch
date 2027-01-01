@@ -1,7 +1,7 @@
 /* Minimal libretro core for the video filter menu harness: runs
  * without content and pushes a 240x160 RGB565 frame per retro_run, the
  * shape of a handheld core a filter is put on. The picture is the
- * same every frame. */
+ * same every frame, and in every format it is told to change to. */
 #include <string.h>
 #include <stdint.h>
 #include <libretro.h>
@@ -11,7 +11,17 @@
 
 static retro_video_refresh_t video_cb;
 static retro_environment_t   environ_cb;
-static uint16_t frame[W * H];
+static uint32_t frame[W * H];
+static enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
+
+RETRO_API bool filter_core_set_format(unsigned fmt)
+{
+   enum retro_pixel_format f = (enum retro_pixel_format)fmt;
+   if (!environ_cb || !environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &f))
+      return false;
+   format = f;
+   return true;
+}
 
 RETRO_API void retro_set_environment(retro_environment_t cb)
 {
@@ -59,9 +69,25 @@ RETRO_API void retro_run(void)
 {
    /* The same picture every frame, so frames can be compared */
    unsigned x, y;
+   if (     format == RETRO_PIXEL_FORMAT_XRGB8888
+         || format == RETRO_PIXEL_FORMAT_XRGB2101010)
+   {
+      for (y = 0; y < H; y++)
+         for (x = 0; x < W; x++)
+         {
+            uint32_t r = x * 255 / W, g = y * 255 / H, b = (x + y) & 255;
+            if (format == RETRO_PIXEL_FORMAT_XRGB8888)
+               frame[y * W + x] = r << 16 | g << 8 | b;
+            else
+               frame[y * W + x] = (r << 2 | r >> 6) << 20
+                     | (g << 2 | g >> 6) << 10 | (b << 2 | b >> 6);
+         }
+      video_cb(frame, W, H, W * sizeof(uint32_t));
+      return;
+   }
    for (y = 0; y < H; y++)
       for (x = 0; x < W; x++)
-         frame[y * W + x] = (uint16_t)(((x * 31 / W) << 11)
+         ((uint16_t*)frame)[y * W + x] = (uint16_t)(((x * 31 / W) << 11)
                | ((y * 63 / H) << 5) | ((x + y) & 31));
    video_cb(frame, W, H, W * sizeof(uint16_t));
 }

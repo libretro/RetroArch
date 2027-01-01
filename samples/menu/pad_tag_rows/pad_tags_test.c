@@ -60,6 +60,8 @@
 /* The script's frames: a phase is checked SETTLE frames after its last
  * step, with every connect it made applied. */
 #define F_CONNECT     10
+#define F_BIND_PRESS  32
+#define F_BIND_UP     44
 #define F_SWAP_OUT    60
 #define F_SWAP_IN     80
 #define F_SERIAL_OUT 130
@@ -145,6 +147,10 @@ static void write_script(FILE *f)
    step(f, F_CONNECT,    1, 1, PAD "@@port-2");
    step(f, F_CONNECT,    1, 2, "(045e:028e) Other Pad@@port-3");
    step(f, 1, AXIS_P1_TRIGGER, TRIGGER_REST, NULL);
+#ifdef HAVE_REMOTE_RETROPAD
+   step(f, F_BIND_PRESS, 16, BUTTON_10, NULL);
+   step(f, F_BIND_UP, 32, BUTTON_10, NULL);
+#endif
    step(f, F_SWAP_OUT,   2, 0, NULL);
    step(f, F_SWAP_OUT,   2, 1, NULL);
    step(f, F_SWAP_IN,    1, 0, PAD "@@port-2@@" CLONE);
@@ -742,6 +748,216 @@ static void phase_connect(void)
    check_remap_port(with_tag("Harness Pad [%s]", ID_PORT1),
          "two Harness Pads");
    check_find_hint(true, "two Harness Pads");
+}
+
+#ifdef HAVE_REMOTE_RETROPAD
+static void mapping_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   if (color == 0xffffb443)
+      *(int*)ctx = x + w / 2;
+}
+
+static void mapping_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+}
+
+static int prompt_fill;
+static bool prompt_green;
+static char prompt_step[32];
+
+static void prompt_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   if (color == 0xff35e6de && x < 160)
+      prompt_fill = w;
+   if (color == 0xff64ed97 && x > 160)
+      prompt_green = true;
+}
+
+static void prompt_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+   if (y < 100)
+      check(!strstr(text, "..."), "compact bind prompt clipped: %s", text);
+   if (strstr(text, " / "))
+      strlcpy(prompt_step, text, sizeof(prompt_step));
+}
+
+static void draw_prompt(void)
+{
+   prompt_fill = 0;
+   prompt_green = false;
+   prompt_step[0] = '\0';
+   menu_pad_prompt_software(NULL, VIDEO_SCALE_PACK(320, 240), 6, 10,
+         prompt_rect, prompt_label, NULL);
+}
+
+struct portrait_prompt
+{
+   int left, right, top, bottom;
+   int step, target, assignment, instruction, bar;
+};
+
+static void portrait_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   struct portrait_prompt *p = (struct portrait_prompt*)ctx;
+   if (color == 0xff46515d)
+      p->bar = y;
+   else if (color == 0xff829ab1 && h == 1)
+   {
+      if (x < p->left)
+         p->left = x;
+      if (x + (int)w > p->right)
+         p->right = x + w;
+      if (y < p->top)
+         p->top = y;
+      if (y > p->bottom)
+         p->bottom = y;
+   }
+}
+
+static void portrait_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+   struct portrait_prompt *p = (struct portrait_prompt*)ctx;
+   if (x != (int)VIDEO_SCALE_W(dims) / 2)
+      return;
+   if (strstr(text, " / "))
+      p->step = y;
+   else if (color == 0xffffc363)
+      p->target = y;
+   else if (color == 0xffffffff)
+      p->assignment = y;
+   else if (color == 0xffb5c5d5)
+      p->instruction = y;
+}
+
+static int check_portrait_prompt(void)
+{
+   struct portrait_prompt p = {240, 0, 320, 0, 0, 0, 0, 0, 0};
+   menu_pad_prompt_software(&p, VIDEO_SCALE_PACK(240, 320), 6, 10,
+         portrait_rect, portrait_label, NULL);
+   check(p.right - p.left >= 192 && p.right - p.left <= 204
+         && abs(p.left + p.right - 240) <= 3,
+         "portrait pad bounds %d..%d", p.left, p.right);
+   check(p.step > 0 && p.step < p.top && p.bottom < p.target
+         && p.target < p.assignment && p.assignment < p.instruction
+         && p.instruction < p.bar && p.bar < 308, "portrait prompt out of order");
+   return p.top;
+}
+
+static void check_prompt(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   unsigned hold = settings->uints.input_bind_hold;
+   struct retro_keybind *up = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_UP);
+   struct retro_keybind saved = *up;
+   int full, pad_top;
+   settings->uints.input_bind_hold = 1;
+   open_port_controls(1);
+   press_ok(row("input_player1_bind_all"));
+   check(menu_pad_binding(), "missing Set All Controls prompt");
+   draw_prompt();
+   full = prompt_fill;
+   pad_top = check_portrait_prompt();
+   menu_frame();
+   check(full > 0 && !strcmp(prompt_step, "1 / 24"), "unexpected first step %s", prompt_step);
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_timeout.timeout_end - settings->uints.input_bind_timeout * 500000);
+   draw_prompt();
+   check(abs(prompt_fill * 2 - full) <= 1, "timeout bar did not halve (%d of %d)", prompt_fill, full);
+   run_until(F_BIND_PRESS + 2 - SETTLE);
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_hold.timeout_end - 500000);
+   draw_prompt();
+   check(abs(prompt_fill * 2 - full) <= 1 && !prompt_green, "hold bar did not reach halfway");
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_hold.timeout_end);
+   check(input_driver_waiting_input_release(), "expected release after hold");
+   draw_prompt();
+   check(prompt_green && !strcmp(prompt_step, "2 / 24"), "missing confirmation at %s", prompt_step);
+   check(check_portrait_prompt() == pad_top, "portrait pad moved between steps");
+   run_until(F_BIND_UP + 2);
+   draw_prompt();
+   check(!prompt_green, "confirmation lingered after release");
+   menu->input_binds.timer_timeout.timeout_end = 0;
+   menu_frame();
+   menu_frame();
+   check(!menu_pad_binding(), "timeout left the binding prompt open");
+   *up = saved;
+   settings->uints.input_bind_hold = hold;
+}
+
+static int mapping_focus_x(void)
+{
+   int x = -1;
+   menu_frame();
+   menu_pad_software(&x, VIDEO_SCALE_PACK(264, 224), 0, 264, 0, 224,
+         mapping_rect, mapping_label);
+   return x;
+}
+#endif
+
+static void lane_port_mapping(void)
+{
+#ifdef HAVE_REMOTE_RETROPAD
+   check_prompt();
+#endif
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_ANALOG_STR));
+   check(row("input_player2_analog_dpad_mode") >= 0, "analog page lost port 2");
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS_STR));
+   check(row("input_player2_mouse_index") >= 0 && row("input_player2_keyboard_index") >= 0,
+         "keyboard and mouse page lost port 2");
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_OPTIONS_STR));
+   check(row("input_player2_touchpad") >= 0, "controller settings lost port 2");
+#ifdef HAVE_REMOTE_RETROPAD
+   open_port_controls(1);
+   {
+      menu_rows_t *buf = selection_buf();
+      struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_B);
+      struct retro_keybind *profile = input_autoconf_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
+      struct retro_keybind saved = *bind;
+      struct retro_keybind original = *profile;
+      size_t i;
+      int south, east;
+      for (i = 0; i < buf->size; i++)
+      {
+         menu_file_list_cbs_t *cb = (menu_file_list_cbs_t*)buf->list[i].actiondata;
+         if (cb && cb->setting && cb->setting->type == ST_BIND
+               && cb->setting->detail.bind_type == MENU_SETTINGS_BIND_BEGIN + RETRO_DEVICE_ID_JOYPAD_B)
+            break;
+      }
+      check(i < buf->size && menu_pad_column(), "missing binding or live port preview");
+      if (i < buf->size)
+      {
+         menu_state_get_ptr()->selection_ptr = i;
+         bind->joykey = NO_BTN;
+         bind->joyaxis = AXIS_NONE;
+         south = mapping_focus_x();
+         bind->joykey = profile->joykey = 25;
+         east = mapping_focus_x();
+         check(south > 0 && east > south, "B mapped to east stayed at %d -> %d", south, east);
+         press_ok(row("input_player1_bind_all_bind_defaults"));
+         check(menu_state_get_ptr()->dialog_st.confirm_cmd == MENU_CONFIRM_PORT_RESET
+               && menu_state_get_ptr()->dialog_st.button_highlight == 0
+               && bind->joykey == 25, "reset must wait for confirmation");
+         menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_CANCEL, menu_state_get_ptr()->current_time_us);
+         check(bind->joykey == 25 && !menu_state_get_ptr()->dialog_st.confirm_cmd,
+               "cancel must preserve the custom mapping");
+      }
+      *bind = saved;
+      *profile = original;
+   }
+#endif
+   open_top();
 }
 
 /* The tag follows the pad, not the slot; a placeholder serial
@@ -1388,6 +1604,7 @@ int main(int argc, char *argv[])
    retroarch_menu_running();
 
    phase_connect();
+   lane_port_mapping();
    phase_swap();
    phase_serial();
    phase_clash_order();

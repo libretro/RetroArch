@@ -27,6 +27,7 @@
 #include <retro_inline.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
 #include "dsp_round.h"
 
 /* int16 path: the shaper is a table of the float curve over
@@ -36,9 +37,14 @@
 #define OVERDRIVE_LUT_SIZE  4096
 #define OVERDRIVE_LUT_SPAN  (16 << 20)
 
-/* Filter state below this magnitude is flushed to zero, well under
- * audibility and well above the denormal range. */
-#define OVERDRIVE_FLUSH 1.0e-15f
+/* Float path: the shaper over the clamped drive, 128 points per unit with
+ * one of them on silence, which stays exactly silent. From the nearest
+ * point the rest of the way is a series: a tanh's derivatives are all
+ * polynomials in its own value. */
+#define OVERDRIVE_CLIP       12.0f
+#define OVERDRIVE_POINTS     128
+#define OVERDRIVE_CURVE_MID  (12 * OVERDRIVE_POINTS)
+#define OVERDRIVE_RUN        48
 
 struct overdrive_data
 {
@@ -49,6 +55,9 @@ struct overdrive_data
    double bias;
    double bias_out;
    double bias_norm;
+
+   /* Float path: the tanh at each point, and what is made of it. */
+   float curve[2 * OVERDRIVE_CURVE_MID + 1][2];
 
    /* int16 path: shaper table, coefficients and state. */
    int32_t lut[OVERDRIVE_LUT_SIZE + 1];
@@ -72,56 +81,92 @@ struct overdrive_data
    float tone_lp[2];
 };
 
-static INLINE float overdrive_flush(float v)
-{
-   return (fabs(v) < OVERDRIVE_FLUSH) ? 0.0f : v;
-}
-
 static void overdrive_run(struct overdrive_data *od,
-      float *samples, unsigned frames)
+      float *samples, unsigned n)
 {
-   unsigned i, ch;
+   unsigned i;
+   float shaped[OVERDRIVE_RUN * 2];
+   float off[OVERDRIVE_RUN * 2];
+   float t[OVERDRIVE_RUN * 2];
+   int32_t at[OVERDRIVE_RUN * 2];
+   unsigned len     = n * 2;
+   float drive      = od->drive;
+   float norm       = (float)od->bias_norm;
+   float dc_r       = od->dc_r;
+   float alpha      = od->tone_alpha;
+   float level      = od->level;
+   float mix        = od->mix;
+   float in_l       = od->prev_in[0], in_r = od->prev_in[1];
+   float hp_l       = od->prev_hp[0], hp_r = od->prev_hp[1];
+   float lp_l       = od->tone_lp[0], lp_r = od->tone_lp[1];
 
-   for (i = 0; i < frames; i++, samples += 2)
+   for (i = 0; i < len; i++)
    {
-      for (ch = 0; ch < 2; ch++)
-      {
-         float hp, wet;
-         float dry    = samples[ch];
-         float driven = dry * od->drive;
-         float shaped;
-
-         if (driven < -12.0f)
-            driven = -12.0f;
-         else if (driven > 12.0f)
-            driven = 12.0f;
-         shaped = (float)((tanh((double)driven + od->bias) - od->bias_out)
-               * od->bias_norm);
-
-         /* DC blocker for the offset the asymmetric curve introduces. */
-         hp               = shaped - od->prev_in[ch]
-                          + od->dc_r * od->prev_hp[ch];
-         hp               = overdrive_flush(hp);
-         od->prev_in[ch]  = shaped;
-         od->prev_hp[ch]  = hp;
-
-         /* One-pole low-pass tone stage with a small direct component. */
-         od->tone_lp[ch] += od->tone_alpha * (hp - od->tone_lp[ch]);
-         od->tone_lp[ch]  = overdrive_flush(od->tone_lp[ch]);
-         wet              = 0.30f * hp + 0.70f * od->tone_lp[ch];
-         wet             *= od->level;
-
-         samples[ch]      = dry + (wet - dry) * od->mix;
-      }
+      /* Ordered so NaN lands on a limit: this makes an index. */
+      float driven = samples[i] * drive;
+      driven       = (driven > -OVERDRIVE_CLIP) ? driven : -OVERDRIVE_CLIP;
+      driven       = (driven <  OVERDRIVE_CLIP) ? driven :  OVERDRIVE_CLIP;
+      at[i]        = (int32_t)(driven * OVERDRIVE_POINTS
+            + (OVERDRIVE_CURVE_MID + 0.5f));
+      off[i]       = driven - (float)(at[i] - OVERDRIVE_CURVE_MID)
+         * (1.0f / OVERDRIVE_POINTS);
    }
+   for (i = 0; i < len; i++)
+   {
+      t[i]         = od->curve[at[i]][0];
+      shaped[i]    = od->curve[at[i]][1];
+   }
+   for (i = 0; i < len; i++)
+   {
+      float d      = off[i];
+      float slope  = (1.0f - t[i] * t[i]) * norm;
+      shaped[i]   += slope * d * (1.0f + d
+            * ((t[i] * t[i] - 1.0f / 3.0f) * d - t[i]));
+   }
+
+   for (i = 0; i < len; i += 2)
+   {
+      float l, r;
+      /* DC blocker for the offset the asymmetric curve introduces. */
+      hp_l         = shaped[i]     - in_l + dc_r * hp_l;
+      hp_r         = shaped[i + 1] - in_r + dc_r * hp_r;
+      in_l         = shaped[i];
+      in_r         = shaped[i + 1];
+
+      /* One-pole low-pass tone stage with a small direct component. */
+      lp_l        += alpha * (hp_l - lp_l);
+      lp_r        += alpha * (hp_r - lp_r);
+      l            = (0.30f * hp_l + 0.70f * lp_l) * level;
+      r            = (0.30f * hp_r + 0.70f * lp_r) * level;
+
+      samples[i]     += (l - samples[i])     * mix;
+      samples[i + 1] += (r - samples[i + 1]) * mix;
+   }
+
+   od->prev_in[0] = in_l;
+   od->prev_in[1] = in_r;
+   od->prev_hp[0] = dsp_flush(hp_l);
+   od->prev_hp[1] = dsp_flush(hp_r);
+   od->tone_lp[0] = dsp_flush(lp_l);
+   od->tone_lp[1] = dsp_flush(lp_r);
 }
 
 static void overdrive_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
+   float *samples  = input->samples;
+   unsigned left   = input->frames;
+
    output->samples = input->samples;
    output->frames  = input->frames;
-   overdrive_run((struct overdrive_data*)data, input->samples, input->frames);
+
+   while (left)
+   {
+      unsigned n   = (left < OVERDRIVE_RUN) ? left : OVERDRIVE_RUN;
+      overdrive_run((struct overdrive_data*)data, samples, n);
+      samples     += n * 2;
+      left        -= n;
+   }
 }
 
 /* Round-half-away-from-zero arithmetic shift (see dsp_round.h). */
@@ -254,6 +299,13 @@ static void *overdrive_init(const struct dspfilter_info *info,
    od->tone_alpha_q30 = (int32_t)floor((double)od->tone_alpha * 1073741824.0 + 0.5);
    od->level_q24      = (int32_t)floor((double)od->level * 16777216.0 + 0.5);
    od->mix_q16        = (int32_t)floor((double)od->mix * 65536.0 + 0.5);
+   for (i = 0; i <= 2 * OVERDRIVE_CURVE_MID; i++)
+   {
+      t               = tanh(((double)i - OVERDRIVE_CURVE_MID)
+            / OVERDRIVE_POINTS + od->bias);
+      od->curve[i][0] = (float)t;
+      od->curve[i][1] = (float)((t - od->bias_out) * od->bias_norm);
+   }
    for (i = 0; i <= OVERDRIVE_LUT_SIZE; i++)
       od->lut[i] = (int32_t)floor((tanh(-16.0 + (double)i / 128.0)
             - od->bias_out) * od->bias_norm * 268435456.0 + 0.5);

@@ -17,10 +17,12 @@
  *                 fills while the push holds the context
  *
  * It also says on stderr when a pbuffer is made, which is how the test
- * knows the pbuffer runs were pbuffer runs.
+ * knows the pbuffer runs were pbuffer runs, and when a context is
+ * destroyed that is still current on another thread.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +77,67 @@ EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config,
          surf != EGL_NO_SURFACE ? "created" : "refused");
    fflush(stderr);
    return surf;
+}
+
+#define SHIM_THREADS 64
+static pthread_mutex_t shim_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct
+{
+   pthread_t thread;
+   EGLContext ctx;
+} shim_current[SHIM_THREADS];
+
+EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read,
+      EGLContext ctx)
+{
+   EGLBoolean (*real)(EGLDisplay, EGLSurface, EGLSurface, EGLContext) =
+      (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext))
+      dlsym(RTLD_NEXT, "eglMakeCurrent");
+   EGLBoolean ret = real(dpy, draw, read, ctx);
+   int i, slot    = -1;
+
+   if (!ret)
+      return ret;
+   pthread_mutex_lock(&shim_lock);
+   for (i = 0; i < SHIM_THREADS; i++)
+   {
+      if (shim_current[i].ctx == EGL_NO_CONTEXT)
+      {
+         if (slot < 0)
+            slot = i;
+      }
+      else if (pthread_equal(shim_current[i].thread, pthread_self()))
+      {
+         slot = i;
+         break;
+      }
+   }
+   if (slot >= 0)
+   {
+      shim_current[slot].thread = pthread_self();
+      shim_current[slot].ctx    = ctx;
+   }
+   pthread_mutex_unlock(&shim_lock);
+   return ret;
+}
+
+EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx)
+{
+   EGLBoolean (*real)(EGLDisplay, EGLContext) =
+      (EGLBoolean (*)(EGLDisplay, EGLContext))
+      dlsym(RTLD_NEXT, "eglDestroyContext");
+   int i;
+
+   pthread_mutex_lock(&shim_lock);
+   for (i = 0; i < SHIM_THREADS; i++)
+      if (     ctx != EGL_NO_CONTEXT && shim_current[i].ctx == ctx
+            && !pthread_equal(shim_current[i].thread, pthread_self()))
+      {
+         fprintf(stderr, "[egl_shim] destroyed a context current elsewhere\n");
+         fflush(stderr);
+      }
+   pthread_mutex_unlock(&shim_lock);
+   return real(dpy, ctx);
 }
 
 EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config,

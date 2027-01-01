@@ -41,6 +41,7 @@
 /* as with a thread; the clock is this test's */
 #define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
 #define CLOUD_SYNC_LOST_WAIT 1000
+#define CLOUD_SYNC_SENT_LARGE 64
 #include "../../../network/cloud_sync/nfs.c"
 
 #include "fake_nfs.h"
@@ -1732,6 +1733,67 @@ static void test_download_hashed(void)
    end();
 }
 
+/* A large upload that a sync was cut off in is gone on with by the next */
+static void test_part_there(void)
+{
+   static const char path[] = "cloud_sync/saves/0123456789abcdef.rauploading";
+   static const char text[] =
+      "0123456789012345678901234567890123456789012345678901234567890123456789"
+      "abcdefghijklmnopqrstuvwxyz";
+   char     part[160], prefix[64], hex[33];
+   unsigned i;
+   done_t   d;
+
+   snprintf(part, sizeof(part), "%.*s.part", (int)(strlen(note) - strlen(".upload")), note);
+   snprintf(prefix, sizeof(prefix), "%.50s", text);
+   md5_of(hex, prefix);
+   for (i = 0; i < 6; i++)
+   {
+      FILE  *f;
+      size_t was;
+      begin("");
+      finish();
+      if (!fake_nfs_find("cloud_sync"))
+         fake_nfs_mkdir_node("cloud_sync");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      /* what came after those 50 is not all there */
+      if (i != 2)
+         fake_nfs_put(path, i == 3 ? "0123" :
+               "01234567890123456789012345678901234567890123456789...");
+      if ((f = fopen(part, "wb")))
+      {
+         fprintf(f, i == 4 ? "50 %s\nsaves/a.sr" : "50 %s\nsaves/a.srm\n%s\n", hex, path);
+         fclose(f);
+      }
+      if ((f = fopen(note, "wb")))
+      {
+         fputs(path, f);
+         fclose(f);
+      }
+      start();
+      CHECK(!fake_nfs_find(path) == (i == 2 || i == 4), "%u: it is left for its save", i);
+      was = fake_nfs.written;
+      if (i == 5)
+         upload("saves/b.srm", "another", true, &d);
+      else
+      {
+         char s[128];
+         strlcpy(s, text, sizeof(s));
+         if (i == 1)
+            s[0] = 'x';
+         upload("saves/a.srm", s, true, &d);
+         CHECK(d.success && fake_nfs_is("cloud_sync/saves/a.srm", s), "%u: the save is whole", i);
+         CHECK(fake_nfs.written - was == strlen(text) - (i ? 0 : 50),
+               "%u: %u bytes were sent", i, (unsigned)(fake_nfs.written - was));
+      }
+      CHECK(d.success, "%u: sent", i);
+      finish();
+      CHECK(!fake_nfs_find(path) && !path_is_valid(part) && !path_is_valid(note),
+            "%u: nothing is left of it", i);
+      end();
+   }
+}
+
 int main(void)
 {
    int i;
@@ -1767,6 +1829,7 @@ int main(void)
       test_upload_hashed();
       test_versions();
       test_own_upload_file();
+      test_part_there();
       test_links();
       test_get();
       test_put();

@@ -70,7 +70,7 @@ static size_t sdl2_ring_room(const retro_spsc_t *ring, size_t ring_size)
 }
 
 
-/* Both devices are paused while their new, empty rings are primed. */
+/* The device is paused while its new, empty ring is primed. */
 static void sdl2_prime_ring(retro_spsc_t *ring, size_t bytes)
 {
    void *span;
@@ -149,6 +149,10 @@ typedef struct sdl2_microphone_handle
    retro_spsc_t      ring;
    size_t            ring_size;
    bool              ring_init;
+   /* Where the ring's head was at the last start. Only the reader moves
+    * the tail, so it is the reader that drops what is older. */
+   retro_atomic_size_t discard_until;
+   retro_atomic_int_t  discard_pending;
    SDL_AudioDeviceID device_id;
    SDL_AudioSpec device_spec;
 } sdl2_microphone_handle_t;
@@ -203,6 +207,18 @@ static void sdl2_microphone_free(void *data)
    /* NOTE: The microphone frontend should've closed the mics by now */
    if (data)
       SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+static void sdl2_microphone_retire(sdl2_microphone_handle_t *mic)
+{
+   if (     retro_atomic_load_acquire_int(&mic->discard_pending)
+         && retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      size_t stale = retro_atomic_load_acquire_size(&mic->discard_until)
+                   - retro_atomic_load_relaxed_size(&mic->ring.tail);
+      if (stale <= mic->ring.capacity)
+         retro_spsc_skip(&mic->ring, stale);
+   }
 }
 
 static void sdl2_microphone_record_cb(void *data, Uint8 *stream, int len)
@@ -345,16 +361,18 @@ static void *sdl2_microphone_open_mic(void *driver_context, const char *device,
    RARCH_LOG("[SDL audio] Requested %u ms latency for input device, received %d ms.\n",
              latency, (int)(mic->device_spec.samples * 4 * 1000 / mic->device_spec.freq));
 
-   /* Create a buffer twice as big as needed and prefill the buffer. */
+   /* Twice what one callback brings, and empty: silence put in front of
+    * the capture would stay as delay, and turn the first callbacks away. */
    bufsize            = mic->device_spec.samples * 2 * (SDL_AUDIO_BITSIZE(mic->device_spec.format) / 8);
    mic->ring_size     = bufsize;
-   mic->ring_init     = retro_spsc_init(&mic->ring, bufsize);
+   mic->ring_init     = retro_spsc_init_mirrored(&mic->ring, bufsize);
 
    RARCH_DBG("[SDL audio] Initialized microphone sample queue with %u bytes.\n", bufsize);
 
    if (!mic->ring_init)
       goto error;
-   sdl2_prime_ring(&mic->ring, bufsize);
+   retro_atomic_size_init(&mic->discard_until, 0);
+   retro_atomic_int_init(&mic->discard_pending, 0);
 
    RARCH_LOG("[SDL audio] Initialized microphone with device ID %u.\n", mic->device_id);
    return mic;
@@ -390,6 +408,12 @@ static bool sdl2_microphone_start_mic(void *driver_context, void *mic_context)
    sdl2_microphone_handle_t *mic = (sdl2_microphone_handle_t*)mic_context;
    if (!mic)
       return false;
+   if (SDL_GetAudioDeviceStatus(mic->device_id) != SDL_AUDIO_PLAYING)
+   {
+      retro_atomic_store_release_size(&mic->discard_until,
+            retro_atomic_load_acquire_size(&mic->ring.head));
+      retro_atomic_store_release_int(&mic->discard_pending, 1);
+   }
    SDL_PauseAudioDevice(mic->device_id, false);
    if (SDL_GetAudioDeviceStatus(mic->device_id) != SDL_AUDIO_PLAYING)
    {
@@ -443,6 +467,7 @@ static size_t sdl2_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->ring_init)
       return 0;
 
+   sdl2_microphone_retire(mic);
    avail = retro_spsc_read_avail(&mic->ring);
 
    if (avail >= len)
@@ -468,6 +493,7 @@ static const void *sdl2_microphone_borrow(void *context, size_t len)
    const void *span;
    size_t align = SDL_AUDIO_ISFLOAT(mic->device_spec.format)
          ? sizeof(float) : sizeof(int16_t);
+   sdl2_microphone_retire(mic);
    if (retro_spsc_peek_span(&mic->ring, &span) < len
          || ((uintptr_t)span & (align - 1)))
       return NULL;
@@ -489,6 +515,7 @@ static int sdl2_microphone_read(void *driver_context, void *mic_context, void *s
    if (!driver_context || !mic || !s)
       return -1;
 
+   sdl2_microphone_retire(mic);
    /* Until we've given the caller as much data as they've asked for... */
    while (read < len)
    {
@@ -1070,6 +1097,14 @@ static void sdl2_audio_list_free(void *u, void *slp)
       audio_device_list_free(sl);
 }
 
+/* SDL goes on calling back for a device that was unplugged, so nothing
+ * stalls: it is only heard no more. */
+static bool sdl2_audio_lost(void *data)
+{
+   return SDL_GetAudioDeviceStatus(((sdl2_audio_t*)data)->speaker_device)
+         == SDL_AUDIO_STOPPED;
+}
+
 audio_driver_t audio_sdl2 = {
    sdl2_audio_init,
    sdl2_audio_write,
@@ -1096,5 +1131,8 @@ audio_driver_t audio_sdl2 = {
    sdl2_audio_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   sdl2_audio_lost
 };

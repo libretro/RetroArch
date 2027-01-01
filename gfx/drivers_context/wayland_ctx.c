@@ -641,6 +641,18 @@ static bool gfx_ctx_wl_set_video_mode(void *data,
    EGLint *attr;
 #endif
 
+#if defined(HAVE_EGL) && !defined(WEBOS)
+   /* A toggle of the window there is: it keeps its size until the
+    * compositor configures the new state */
+   if (wl->win && wl->egl.surf != EGL_NO_SURFACE)
+   {
+      if (!fullscreen && width && height)
+         wl->floating_dims = VIDEO_SCALE_PACK(width, height);
+      wl->ignore_configuration = false;
+      return gfx_ctx_wl_request_fullscreen(wl, fullscreen);
+   }
+#endif
+
    if (!gfx_ctx_wl_set_video_mode_common_size(wl, width, height, fullscreen))
       goto error;
 
@@ -826,6 +838,15 @@ static void gfx_ctx_wl_bind_hw_render(void *data, bool enable)
 #endif
 }
 
+static void gfx_ctx_wl_release_current(void *data)
+{
+#ifdef HAVE_EGL
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   if (wl)
+      egl_release_current(&wl->egl);
+#endif
+}
+
 #ifdef HAVE_EGL
 static bool gfx_ctx_wl_shared_context_new(void *data,
       gfx_ctx_shared_context_t *out)
@@ -844,10 +865,17 @@ static uint32_t gfx_ctx_wl_get_flags(void *data)
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    const char *video_ident    = video_driver_get_ident();
 
+#if defined(HAVE_EGL) && !defined(WEBOS)
+   BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#endif
    if (wl->core_hw_context_enable)
       BIT32_SET(flags, GFX_CTX_FLAGS_GL_CORE_CONTEXT);
    if (wl->color.flags & WL_COLOR_FP16)
       BIT32_SET(flags, GFX_CTX_FLAGS_SCRGB_FRAMEBUFFER);
+#ifdef HAVE_EGL
+   if (egl_no_shared_context(&wl->egl))
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
+#endif
 
    if (string_is_equal(video_ident, "glcore"))
    {
@@ -950,7 +978,7 @@ const gfx_ctx_driver_t gfx_ctx_wayland = {
    gfx_ctx_wl_destroy_surface,
    gfx_ctx_wl_presentable,
    NULL, /* last_present_time */
-   NULL, /* release_current */
+   gfx_ctx_wl_release_current,
 #ifdef HAVE_EGL
    gfx_ctx_wl_shared_context_new,
    egl_shared_context_bind,

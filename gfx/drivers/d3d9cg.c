@@ -2718,17 +2718,8 @@ static bool d3d9_cg_renderchain_create_first_pass(
       {
          chain->prev.last_dims[i]   = 0;
          chain->prev.vertex_buf[i]  = NULL;
-            {
-               void *_vbuf = NULL;
-               if (SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-                           chain->dev, 4 * sizeof(struct D3D9CGVertex),
-                           D3DUSAGE_WRITEONLY, 0,
-                           D3DPOOL_DEFAULT,
-                           (LPDIRECT3DVERTEXBUFFER9*)&_vbuf, NULL)))
-                  chain->prev.vertex_buf[i] = (LPDIRECT3DVERTEXBUFFER9)_vbuf;
-            }
-
-         if (!chain->prev.vertex_buf[i])
+         if (!d3d9_pass_vbuf_create(chain->dev,
+                  4 * sizeof(struct D3D9CGVertex), &chain->prev.vertex_buf[i]))
             return false;
 
          chain->prev.tex[i] = NULL;
@@ -2869,14 +2860,8 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
    if (!d3d9_cg_renderchain_init_shader_fvf(_chain, &pass))
       goto error;
 
-   if (!SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-               _chain->dev, 4 * sizeof(struct D3D9CGVertex),
-               D3DUSAGE_WRITEONLY, 0,
-               D3DPOOL_DEFAULT,
-               (LPDIRECT3DVERTEXBUFFER9*)&vertbuf, NULL)))
-      vertbuf = NULL;
-
-   if (!vertbuf)
+   if (!d3d9_pass_vbuf_create(_chain->dev,
+            4 * sizeof(struct D3D9CGVertex), &vertbuf))
       goto error;
 
    pass.vertex_buf = vertbuf;
@@ -2982,7 +2967,6 @@ static void d3d9_cg_renderchain_render_pass(
    if (pass->last_dims != VIDEO_SCALE_PACK(width, height))
    {
       struct D3D9CGVertex vert[4];
-      void *verts        = NULL;
       float          _u  = (float)(width)
          / VIDEO_SCALE_W(pass->info.tex_dims);
       float          _v  = (float)(height)
@@ -3049,12 +3033,7 @@ static void d3d9_cg_renderchain_render_pass(
          vert[i].y += 0.5f;
       }
 
-      IDirect3DVertexBuffer9_Lock(pass->vertex_buf, 0, 0, &verts, D3DLOCK_DISCARD);
-      if (verts)
-      {
-         memcpy(verts, vert, sizeof(vert));
-         IDirect3DVertexBuffer9_Unlock(pass->vertex_buf);
-      }
+      d3d9_pass_vbuf_write(pass->vertex_buf, vert, sizeof(vert));
    }
 
    d3d9_cg_renderchain_calc_and_set_shader_mvp(vprg, vp_width, vp_height, rotation);
@@ -3514,6 +3493,10 @@ static uint32_t d3d9_cg_get_flags(void *data)
    /* Direct3D 9Ex Presentation took up the device */
    if (d3d && d3d->dev_ex)
       BIT32_SET(flags, GFX_CTX_FLAGS_CUSTOMIZABLE_FRAME_LATENCY);
+#ifndef _XBOX
+   if (win32_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#endif
 
    BIT32_SET(flags, GFX_CTX_FLAGS_BLACK_FRAME_INSERTION);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
@@ -4004,9 +3987,8 @@ static bool d3d9_cg_initialize(d3d9_video_t *d3d, const video_info_t *info)
          return false;
       }
 
-#ifdef HAVE_MENU
-      menu_driver_init(info->is_threaded);
-#endif
+      /* The menu's textures come through a reset, and with threaded
+       * video this is not the menu's thread */
    }
 
    if (!ret)
@@ -4832,7 +4814,9 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
 #else
    bool menu_is_alive                  = false;
 #endif
+#ifdef HAVE_OVERLAY
    bool overlay_behind_menu            = video_info->overlay_behind_menu;
+#endif
 #ifdef HAVE_GFX_WIDGETS
    bool widgets_active                 = video_info->widgets_active;
 #endif
@@ -5179,7 +5163,6 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
 #endif
       d3d9_cg_overlay_render(d3d, width, height, d3d->menu, false);
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev, (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
             (LPDIRECT3DVERTEXBUFFER9)d3d->menu_display.buffer,
@@ -5225,7 +5208,6 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
       RECT scissor_rect;
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice9_SetVertexDeclaration(d3d->dev,
             (LPDIRECT3DVERTEXDECLARATION9)d3d->menu_display.decl);
       IDirect3DDevice9_SetStreamSource(d3d->dev, 0,
@@ -5458,8 +5440,17 @@ static void d3d9_cg_set_video_mode(void *data,
       unsigned dims,
       bool fullscreen)
 {
-   /* TODO/FIXME - why is this called here? */
-   win32_show_cursor(data, !fullscreen);
+#ifndef _XBOX
+   d3d9_video_t *d3d = (d3d9_video_t*)data;
+   if (
+#ifdef D3D9_HW_RENDER
+            d3d9_hw_reset_barred(d3d) ||
+#endif
+            !win32_window_set_fullscreen(dims, fullscreen))
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+   else
+      d3d->video_info.fullscreen = fullscreen;
+#endif
 }
 
 /* The next frame's texture, lent to the core to write its frame into */
@@ -5700,7 +5691,11 @@ static const video_poke_interface_t d3d9_cg_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
    d3d9_device_read_viewport_begin,
-   d3d9_load_menu_masks
+   d3d9_load_menu_masks,
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   true, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void d3d9_cg_get_poke_interface(void *data,
@@ -5749,6 +5744,18 @@ static bool d3d9_cg_alive(void *data)
    if (resize)
    {
       d3d->should_resize = true;
+#ifndef _XBOX
+      if (d3d9_backbuffer_outgrown(d3d, temp_dims))
+      {
+#ifdef D3D9_HW_RENDER
+         /* No reset: drawn at the size there is, for Present to scale */
+         if (d3d9_hw_reset_barred(d3d))
+            temp_dims          = d3d->vp.full_dims;
+         else
+#endif
+            d3d->needs_restore = true;
+      }
+#endif
       d3d9_cg_set_resize(d3d, temp_dims);
       d3d9_cg_restore(d3d);
    }

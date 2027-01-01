@@ -120,6 +120,7 @@ struct ff_video_info
     * one of the pool. */
    AVFrame *conv_frame;
    AVBufferPool *conv_pool;
+   size_t conv_size;
    int64_t frame_cnt;
 
    /* Output pixel format. */
@@ -256,6 +257,8 @@ typedef struct ffmpeg
    bool fifos_init;
    /* Encoder-owned until the thread is joined. */
    bool encode_failed;
+   /* The file or connection takes no more, for ffmpeg_ended() */
+   retro_atomic_int_t output_failed;
    sthread_t *thread;
 
    /* Set by init_thread(), cleared by deinit_thread(); the encoder
@@ -523,7 +526,8 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
    ffmpeg_audio_resolve_format(audio, codec);
    ffmpeg_audio_resolve_sample_rate(handle, codec);
 
-   if (params->sample_rate)
+   /* A core already at the encoder's rate is left as it is. */
+   if (params->sample_rate && params->sample_rate != param->samplerate)
    {
       audio->ratio              = (double)params->sample_rate
          / param->samplerate;
@@ -804,6 +808,25 @@ static bool ffmpeg_open_hw_h264(ffmpeg_t *handle,
    return false;
 }
 
+/* What a repeat shows that comes before any picture, as when the first
+ * readback from the GPU is still under way: zeroes are green in YUV. */
+static void ffmpeg_video_black(struct ff_video_info *video)
+{
+   AVFrame *frame = video->conv_frame;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(56, 4, 100)
+   unsigned i;
+   ptrdiff_t linesize[4];
+   for (i = 0; i < 4; i++)
+      linesize[i] = frame->linesize[i];
+   av_image_fill_black(frame->data, linesize, video->pix_fmt,
+         AVCOL_RANGE_UNSPECIFIED, frame->width, frame->height);
+#else
+   if (video->direct_yuv)
+      memset(frame->data[1], 128, frame->buf[0]->data
+            + video->conv_size - frame->data[1]);
+#endif
+}
+
 static bool ffmpeg_init_video(ffmpeg_t *handle)
 {
    int size;
@@ -917,6 +940,7 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
    if ((size = av_image_get_buffer_size(video->pix_fmt, out_w,
                FFMPEG_FRAME_ROWS(out_h), FFMPEG_FRAME_ALIGN)) < 0)
       return false;
+   video->conv_size  = size;
    /* Zeroed, so padding pixels (from rounding odd dimensions up to
     * even) are black rather than uninitialized. */
    video->conv_pool  = av_buffer_pool_init(size + FFMPEG_FRAME_ALIGN,
@@ -928,7 +952,10 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
    frame->format     = video->pix_fmt;
    video->conv_frame = frame;
 
-   return ffmpeg_video_next_buffer(video);
+   if (!ffmpeg_video_next_buffer(video))
+      return false;
+   ffmpeg_video_black(video);
+   return true;
 }
 
 /* RTMP ingest (Twitch, YouTube, Facebook, Kick) wants H.264 + AAC-LC in
@@ -1805,6 +1832,8 @@ static void *ffmpeg_new(const struct record_params *params)
    avformat_network_init();
 #endif
 
+   retro_atomic_int_init(&handle->output_failed, 0);
+
    ffmpeg_av_log_init();
 
    ffmpeg_perf_init();
@@ -2303,6 +2332,17 @@ static enum record_audio_convert_result ffmpeg_push_audio_convert(void *data,
    return RECORD_CONVERT_HANDLED;
 }
 
+/* A packet the muxer would not have may be the only one. What the
+ * output could not take, a full disk or a lost connection, stays so:
+ * nothing after it is written either. */
+static void ffmpeg_write_failed(ffmpeg_t *handle)
+{
+   AVIOContext *pb       = handle->muxer.ctx->pb;
+   handle->encode_failed = true;
+   if (pb && pb->error < 0)
+      retro_atomic_store_release_int(&handle->output_failed, 1);
+}
+
 static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
 {
    int ret;
@@ -2345,7 +2385,7 @@ static bool encode_video(ffmpeg_t *handle, AVFrame *frame)
          char msg[AV_ERROR_MAX_STRING_SIZE];
          av_make_error_string(msg, AV_ERROR_MAX_STRING_SIZE, ret);
          RARCH_ERR("[FFmpeg] Cannot write video packet to output file. Error code: %s.\n", msg);
-         handle->encode_failed = true;
+         ffmpeg_write_failed(handle);
          return false;
       }
 
@@ -2383,6 +2423,12 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
       conv_argb8888_yuv420(handle->video.conv_frame->data,
             handle->video.conv_frame->linesize, vid->data,
             (int)src_w, (int)src_h, vid->pitch, vid->rgba);
+   /* swscale takes a detour through YUV for this one */
+   else if (handle->video.pix_fmt == AV_PIX_FMT_RGB8 && !vid->rgba
+         && (same || twice))
+      conv_pixels_rgb332(handle->video.conv_frame->data[0], vid->data,
+            (int)src_w, (int)src_h, handle->video.conv_frame->linesize[0],
+            vid->pitch, (int)handle->video.pix_size, twice);
    /* The scaler is set up for one format of input */
    else if (handle->video.use_sws || vid->rgba)
    {
@@ -2712,8 +2758,8 @@ static bool encode_audio(ffmpeg_t *handle, bool dry)
          char msg[AV_ERROR_MAX_STRING_SIZE];
 
          av_make_error_string(msg, AV_ERROR_MAX_STRING_SIZE, ret);
-         RARCH_ERR("[FFmpeg] Cannot write video packet to output file. Error code: %s.\n", msg);
-         handle->encode_failed = true;
+         RARCH_ERR("[FFmpeg] Cannot write audio packet to output file. Error code: %s.\n", msg);
+         ffmpeg_write_failed(handle);
          return false;
       }
 
@@ -3220,6 +3266,13 @@ static void ffmpeg_thread(void *data)
    av_free(audio_buf);
 }
 
+static bool ffmpeg_ended(void *data)
+{
+   ffmpeg_t *handle = (ffmpeg_t*)data;
+   return retro_atomic_load_acquire_int(&handle->output_failed)
+      || !retro_atomic_load_acquire_int(&handle->alive);
+}
+
 const record_driver_t record_ffmpeg = {
    ffmpeg_new,
    ffmpeg_free,
@@ -3227,5 +3280,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_audio,
    ffmpeg_finalize,
    "ffmpeg", ffmpeg_push_audio_convert, ffmpeg_push_video_readback,
-   ffmpeg_push_video_lend
+   ffmpeg_push_video_lend, ffmpeg_ended
 };

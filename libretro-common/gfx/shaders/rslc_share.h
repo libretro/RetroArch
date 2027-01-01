@@ -938,6 +938,9 @@ bool rslc_front_parse(struct rslc_ctx *c, const char *src, size_t len);
 bool  rslc_front_compile(struct rslc_ctx *c, const char *src, size_t len);
 bool  rslc_emit_dst(struct rslc_ctx *c, struct rslc_result *result);
 bool  rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result);
+/* A stage's interface in the order Direct3D is given it (rslc_emit.c) */
+const struct rslc_var *rslc_io_next(struct rslc_var *const *vars, uint32_t n,
+      const struct rslc_var *prev);
 #ifdef RSLC_AIR
 bool  rslc_emit_air(struct rslc_ctx *c, struct rslc_result *result);    /* rslc_air.c */
 #endif

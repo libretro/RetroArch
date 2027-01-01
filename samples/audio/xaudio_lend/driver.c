@@ -171,6 +171,12 @@ void set_manual_completion(int enabled)
    manual_completion = enabled;
 }
 
+void raise_critical_error(void *stream)
+{
+   xa_engine_t *engine = &((xa_t*)stream)->xa->engine;
+   engine->lpVtbl->OnCriticalError((IXAudio2EngineCallback*)engine, E_FAIL);
+}
+
 void complete_slot(void *stream)
 {
    xaudio2_t *handle = ((xa_t*)stream)->xa;

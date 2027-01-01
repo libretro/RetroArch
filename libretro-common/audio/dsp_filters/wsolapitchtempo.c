@@ -44,7 +44,13 @@
  * width follows from it and WSOLA_TAPS, in units of Nyquist. */
 #define WSOLA_KAISER_BETA 7.0
 #define WSOLA_TRANSITION  0.29
-#define WSOLA_BLOCK   8192u
+#define WSOLA_BLOCK   1024u
+/* The most frames the audio driver passes at a time. The buffers have
+ * room for them from the start, and grow only for a larger call. */
+#define WSOLA_CALL_FRAMES 1024u
+/* Segments' worth of used-up samples a buffer gathers before the rest
+ * is moved down. */
+#define WSOLA_SLACK   2u
 #define WSOLA_SIZE_MAX ((size_t)-1)
 /* Resampler phase index from a 32-bit position fraction. */
 #define WSOLA_PHASE_SHIFT 22u
@@ -64,7 +70,7 @@ struct wsola_pos
 /* The float lane runs entirely in float and the int16 lane entirely in
  * integers; each keeps its own buffers and schedule, so neither ever
  * converts samples. Element types per lane:
- *              input    mono     ola/resamp  output   reference
+ *              input    mono     ola         output   reference
  *   float      float    float    float       float    float
  *   int16      int16    int32    int32 (Q8)  int16    int32 */
 struct wsola_lane
@@ -72,7 +78,6 @@ struct wsola_lane
    uint64_t synth_start;
    uint64_t input_base, input_write;
    uint64_t ola_base, ola_read, ola_end;
-   uint64_t resamp_base, resamp_write;
    struct wsola_pos next_analysis;
    struct wsola_pos resamp_pos;
 
@@ -82,8 +87,6 @@ struct wsola_lane
    size_t mono_cap;
    void *ola;
    size_t ola_cap;
-   void *resamp;
-   size_t resamp_cap;
    void *output;
    size_t output_cap;
    void *reference;
@@ -114,7 +117,7 @@ struct wsola
 
 #define WSOLA_LANE_F 0
 #define WSOLA_LANE_I 1
-/* mono, ola, resamp and reference are 4-byte elements in both lanes. */
+/* mono, ola and reference are 4-byte elements in both lanes. */
 #define WSOLA_W_SZ       4u
 
 /* Ordered so NaN, which compares false against everything, lands on lo
@@ -230,7 +233,7 @@ static void wsola_compact_input(const struct wsola *d, struct wsola_lane *L,
    if (keep > L->input_write)
       keep = L->input_write;
    discard = keep - L->input_base;
-   if (discard < (uint64_t)d->seq * 8u)
+   if (discard < (uint64_t)d->seq * WSOLA_SLACK)
       return;
    remain = (size_t)(L->input_write - keep);
    if (remain)
@@ -242,6 +245,28 @@ static void wsola_compact_input(const struct wsola *d, struct wsola_lane *L,
             remain * WSOLA_W_SZ);
    }
    L->input_base = keep;
+}
+
+/* Room for everything a lane holds at once. Sizes that turn out short
+ * are grown later, so they need not be bounds. */
+static int wsola_reserve(const struct wsola *d, struct wsola_lane *L,
+      const struct wsola_lane_ops *ops)
+{
+   size_t slack = (size_t)d->seq * (WSOLA_SLACK + 1u);
+   size_t in    = slack + 2u * (size_t)d->search + WSOLA_CALL_FRAMES + 16u;
+   size_t ola   = slack + 2u * WSOLA_TAPS;
+   size_t out   = 3u * (size_t)d->out_prime + 2u * WSOLA_CALL_FRAMES
+      + WSOLA_BLOCK;
+   L->input_cap  = in  * WSOLA_CH;
+   L->mono_cap   = in;
+   L->ola_cap    = ola * WSOLA_CH;
+   L->output_cap = out * WSOLA_CH;
+   L->input      = malloc(L->input_cap  * ops->in_sz);
+   L->mono       = malloc(L->mono_cap   * WSOLA_W_SZ);
+   L->ola        = malloc(L->ola_cap    * WSOLA_W_SZ);
+   L->output     = malloc(L->output_cap * ops->out_sz);
+   L->reference  = malloc((size_t)d->overlap * WSOLA_W_SZ);
+   return L->input && L->mono && L->ola && L->output && L->reference;
 }
 
 static int wsola_append_input(const struct wsola *d, struct wsola_lane *L,
@@ -260,19 +285,28 @@ static int wsola_append_input(const struct wsola *d, struct wsola_lane *L,
    return 1;
 }
 
+/* First input frame the next resampled one reads, WSOLA_HALF - 1 before
+ * its position. */
+static INLINE uint64_t wsola_resamp_oldest(const struct wsola_lane *L)
+{
+   return L->resamp_pos.whole - (WSOLA_HALF - 1u);
+}
+
 static void wsola_compact_ola(const struct wsola *d, struct wsola_lane *L)
 {
    size_t remain;
-   uint64_t used = L->ola_read - L->ola_base;
-   if (used < (uint64_t)d->seq * 8u)
+   /* The resampler looks back past what was last completed. */
+   uint64_t keep = wsola_resamp_oldest(L);
+   if (keep > L->ola_read)
+      keep = L->ola_read;
+   if (keep - L->ola_base < (uint64_t)d->seq * WSOLA_SLACK)
       return;
-   remain = (size_t)(L->ola_end - L->ola_read);
+   remain = (size_t)(L->ola_end - keep);
    if (remain)
       memmove(L->ola, (uint8_t*)L->ola
-            + (size_t)used * WSOLA_CH * WSOLA_W_SZ,
+            + (size_t)(keep - L->ola_base) * WSOLA_CH * WSOLA_W_SZ,
             remain * WSOLA_CH * WSOLA_W_SZ);
-   L->ola_base = L->ola_read;
-   L->ola_end  = L->ola_base + remain;
+   L->ola_base = keep;
 }
 
 static int wsola_ensure_ola(const struct wsola *d, struct wsola_lane *L,
@@ -293,79 +327,30 @@ static int wsola_ensure_ola(const struct wsola *d, struct wsola_lane *L,
    return 1;
 }
 
-static void wsola_compact_resamp(struct wsola_lane *L)
-{
-   uint64_t discard;
-   size_t remain;
-   uint64_t center = L->resamp_pos.whole;
-   uint64_t keep   = center > WSOLA_HALF + 8u
-      ? center - WSOLA_HALF - 8u : 0u;
-   if (keep < L->resamp_base)
-      keep = L->resamp_base;
-   if (keep > L->resamp_write)
-      keep = L->resamp_write;
-   discard = keep - L->resamp_base;
-   if (discard < 8192u)
-      return;
-   remain = (size_t)(L->resamp_write - keep);
-   if (remain)
-      memmove(L->resamp, (uint8_t*)L->resamp
-            + (size_t)discard * WSOLA_CH * WSOLA_W_SZ,
-            remain * WSOLA_CH * WSOLA_W_SZ);
-   L->resamp_base = keep;
-}
-
-/* Appends frames of OLA output (or silence when src is NULL) to the
- * resampler history; both lanes store 4-byte elements there. */
-static int wsola_append_resamp(struct wsola_lane *L, const void *src,
-      unsigned frames)
-{
-   size_t existing;
-   uint8_t *dst;
-   wsola_compact_resamp(L);
-   existing = (size_t)(L->resamp_write - L->resamp_base);
-   if (!wsola_grow(&L->resamp, WSOLA_W_SZ, &L->resamp_cap,
-            (existing + frames) * WSOLA_CH))
-      return 0;
-   dst = (uint8_t*)L->resamp + existing * WSOLA_CH * WSOLA_W_SZ;
-   if (src)
-      memcpy(dst, src, (size_t)frames * WSOLA_CH * WSOLA_W_SZ);
-   else
-      memset(dst, 0, (size_t)frames * WSOLA_CH * WSOLA_W_SZ);
-   L->resamp_write += frames;
-   return 1;
-}
-
 /* Output frame at resamp_pos reads input frames
  * floor(pos) - (WSOLA_HALF - 1) .. floor(pos) + WSOLA_HALF. */
 static INLINE int wsola_resamp_can_output(const struct wsola_lane *L)
 {
    uint64_t c = L->resamp_pos.whole;
-   return c >= WSOLA_HALF - 1u && c + WSOLA_HALF < L->resamp_write;
+   return c >= WSOLA_HALF - 1u && c + WSOLA_HALF < L->ola_read;
 }
 
 static INLINE size_t wsola_resamp_first(const struct wsola_lane *L)
 {
-   return (size_t)((L->resamp_pos.whole - (WSOLA_HALF - 1u))
-         - L->resamp_base) * WSOLA_CH;
+   return (size_t)(wsola_resamp_oldest(L) - L->ola_base) * WSOLA_CH;
 }
 
+/* Resamples what no later segment will change, up to safe, from where
+ * it was overlap-added. */
 static int wsola_feed_until(const struct wsola *d, struct wsola_lane *L,
       const struct wsola_lane_ops *ops, uint64_t safe)
 {
    uint64_t end = safe < L->ola_end ? safe : L->ola_end;
-   while (L->ola_read < end)
+   if (L->ola_read < end)
    {
-      size_t off;
-      unsigned frames = (unsigned)(end - L->ola_read);
-      if (frames > WSOLA_BLOCK)
-         frames = WSOLA_BLOCK;
-      off = (size_t)(L->ola_read - L->ola_base);
-      if (     !wsola_append_resamp(L, (uint8_t*)L->ola
-                  + off * WSOLA_CH * WSOLA_W_SZ, frames)
-            || !ops->process_resamp(d, L))
+      L->ola_read = end;
+      if (!ops->process_resamp(d, L))
          return 0;
-      L->ola_read += frames;
    }
    wsola_compact_ola(d, L);
    return 1;
@@ -401,7 +386,7 @@ static int wsola_process_resamp_f(const struct wsola *d,
          unsigned t;
          const float *coef = d->table + (size_t)
             (L->resamp_pos.frac >> WSOLA_PHASE_SHIFT) * WSOLA_TAPS;
-         const float *src  = (const float*)L->resamp + wsola_resamp_first(L);
+         const float *src  = (const float*)L->ola + wsola_resamp_first(L);
          float sum_l       = 0.0f;
          float sum_r       = 0.0f;
          for (t = 0; t < WSOLA_TAPS; ++t)
@@ -415,7 +400,6 @@ static int wsola_process_resamp_f(const struct wsola *d,
          wsola_pos_add(&L->resamp_pos, &d->step);
       }
       L->output_frames += made;
-      wsola_compact_resamp(L);
       if (!made)
          break;
    }
@@ -537,7 +521,7 @@ static int wsola_process_resamp_i(const struct wsola *d,
          unsigned t;
          const int16_t *coef = d->table_i + (size_t)
             (L->resamp_pos.frac >> WSOLA_PHASE_SHIFT) * WSOLA_TAPS;
-         const int32_t *src  = (const int32_t*)L->resamp
+         const int32_t *src  = (const int32_t*)L->ola
             + wsola_resamp_first(L);
          int64_t sum_l       = 0;
          int64_t sum_r       = 0;
@@ -553,7 +537,6 @@ static int wsola_process_resamp_i(const struct wsola *d,
          wsola_pos_add(&L->resamp_pos, &d->step);
       }
       L->output_frames += made;
-      wsola_compact_resamp(L);
       if (!made)
          break;
    }
@@ -677,13 +660,12 @@ static int wsola_run(struct wsola *d, struct wsola_lane *L,
       {
          if (L->input_write < d->seq)
             return 1;
-         if (!wsola_ensure_ola(d, L, d->seq))
+         if (!wsola_ensure_ola(d, L, L->synth_start + d->seq))
             return 0;
-         ops->copy_segment(d, L, 0, 0, 0);
-         L->synth_start   = 0;
+         ops->copy_segment(d, L, 0, (size_t)L->synth_start * WSOLA_CH, 0);
          L->next_analysis = d->ha;
          L->first         = 0;
-         if (!wsola_feed_until(d, L, ops, d->hs))
+         if (!wsola_feed_until(d, L, ops, L->synth_start + d->hs))
             return 0;
          continue;
       }
@@ -859,8 +841,10 @@ static int wsola_prepare_resampler(struct wsola *d)
    for (lane = 0; lane < 2; lane++)
    {
       struct wsola_lane *L = &d->lane[lane];
-      if (!wsola_append_resamp(L, NULL, WSOLA_HALF - 1u))
-         return 0;
+      /* Synthesis starts after the silence the first resampled frame
+       * looks back on. */
+      L->synth_start      = WSOLA_HALF - 1u;
+      L->ola_read         = WSOLA_HALF - 1u;
       L->resamp_pos.whole = WSOLA_HALF - 1u;
       L->resamp_pos.frac  = 0;
    }
@@ -879,7 +863,6 @@ static void wsola_free(void *opaque)
       free(L->input);
       free(L->mono);
       free(L->ola);
-      free(L->resamp);
       free(L->output);
       free(L->reference);
    }
@@ -936,7 +919,7 @@ static void *wsola_init_common(const struct dspfilter_info *info,
    for (lane = 0; lane < 2; lane++)
    {
       d->lane[lane].first = 1;
-      if (!(d->lane[lane].reference = malloc((size_t)d->overlap * WSOLA_W_SZ)))
+      if (!wsola_reserve(d, &d->lane[lane], &wsola_ops[lane]))
       {
          wsola_free(d);
          return NULL;

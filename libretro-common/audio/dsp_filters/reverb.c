@@ -28,62 +28,33 @@
 #include <retro_inline.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
 #include "dsp_round.h"
 
-struct comb
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define REVERB_SSE2
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON)) && !defined(DONT_WANT_ARM_OPTIMIZATIONS)
+#include <arm_neon.h>
+#define REVERB_NEON
+#endif
+
+#define numcombs 8
+#define numallpasses 4
+
+/* Frames worked on at a time. */
+#define REVERB_RUN 64
+
+/* One delay line, both channels interleaved, and its Q16 mirror for the
+ * deterministic int16 path (int64, for headroom and precision on the
+ * small, resonant signal). */
+struct reverb_line
 {
    float *buffer;
+   int64_t *buffer_i;
    unsigned bufsize;
    unsigned bufidx;
-
-   float feedback;
-   float filterstore;
-   float damp1, damp2;
-
-   /* Q16 mirrors for the deterministic int16 path (buffer/filterstore in
-    * int64 Q16 for headroom + precision on the small, resonant signal). */
-   int64_t *buffer_i;
-   int64_t filterstore_i;
-   int32_t feedback_q, damp1_q, damp2_q;
 };
-
-struct allpass
-{
-   float *buffer;
-   float feedback;
-   unsigned bufsize;
-   unsigned bufidx;
-
-   int64_t *buffer_i;
-   int32_t feedback_q;
-};
-
-static INLINE float comb_process(struct comb *c, float input)
-{
-   float output         = c->buffer[c->bufidx];
-   c->filterstore       = (output * c->damp2) + (c->filterstore * c->damp1);
-
-   c->buffer[c->bufidx] = input + (c->filterstore * c->feedback);
-
-   c->bufidx++;
-   if (c->bufidx >= c->bufsize)
-      c->bufidx = 0;
-
-   return output;
-}
-
-static INLINE float allpass_process(struct allpass *a, float input)
-{
-   float bufout         = a->buffer[a->bufidx];
-   float output         = -input + bufout;
-   a->buffer[a->bufidx] = input + bufout * a->feedback;
-
-   a->bufidx++;
-   if (a->bufidx >= a->bufsize)
-      a->bufidx = 0;
-
-   return output;
-}
 
 /* A loop gain of exactly 1 - reachable from a preset - never decays, so
  * the Q16 state is held to a magnitude whose products and comb sums stay
@@ -112,39 +83,9 @@ static INLINE int64_t rmul_q16(int64_t x, int32_t g)
    return rround_q16(x * (int64_t)g);
 }
 
-static INLINE int64_t comb_process_i16(struct comb *c, int64_t input)
-{
-   int64_t output         = c->buffer_i[c->bufidx];
-   c->filterstore_i       = rsat_q16(rmul_q16(output, c->damp2_q)
-                          + rmul_q16(c->filterstore_i, c->damp1_q));
-   c->buffer_i[c->bufidx] = rsat_q16(input
-         + rmul_q16(c->filterstore_i, c->feedback_q));
-
-   c->bufidx++;
-   if (c->bufidx >= c->bufsize)
-      c->bufidx = 0;
-
-   return output;
-}
-
-static INLINE int64_t allpass_process_i16(struct allpass *a, int64_t input)
-{
-   int64_t bufout         = a->buffer_i[a->bufidx];
-   int64_t output         = -input + bufout;
-   a->buffer_i[a->bufidx] = rsat_q16(input
-         + rmul_q16(bufout, a->feedback_q));
-
-   a->bufidx++;
-   if (a->bufidx >= a->bufsize)
-      a->bufidx = 0;
-
-   return output;
-}
-
-#define numcombs 8
-#define numallpasses 4
 static const float muted = 0;
 static const float fixedgain = 0.015f;
+static const float allpassgain = 0.5f;
 static const float scalewet = 3;
 static const float scaledry = 2;
 static const float scaledamp = 0.4f;
@@ -158,85 +99,250 @@ static const float initialwidth = 1;
 static const float initialmode = 0;
 static const float freezemode = 0.5f;
 
-struct revmodel
+/* Both channels have the same lines and the same coefficients. */
+struct reverb_data
 {
-   struct comb combL[numcombs];
-   struct allpass allpassL[numallpasses];
+   struct reverb_line comb[numcombs];
+   struct reverb_line allpass[numallpasses];
+
+   /* The combs' lowpass state, left and right by turns. */
+   float store[numcombs * 2];
+   int64_t store_i[numcombs * 2];
+
+   /* All the lines live in this one block. */
+   uint8_t *arena;
 
    int32_t gain_q, wet1_q, dry_q;
+   int32_t feedback_q, damp1_q, damp2_q, allpass_q;
 
    float gain;
    float roomsize, roomsize1;
    float damp, damp1;
-   float wet, wet1, wet2;
+   float wet, wet1;
    float dry;
    float width;
    float mode;
 };
 
-static float revmodel_process(struct revmodel *rev, float in)
+/* How many of the frames left fit in one run: no line wraps within it,
+ * so what a run reads from a line was all written before it. */
+static unsigned reverb_run_len(const struct reverb_data *rev, unsigned left)
 {
    unsigned i;
-   float mono_out = 0.0f;
-   float mono_in  = in;
-   float input    = mono_in * rev->gain;
-
+   unsigned n = (left < REVERB_RUN) ? left : REVERB_RUN;
    for (i = 0; i < numcombs; i++)
-      mono_out += comb_process(&rev->combL[i], input);
-
+      if (n > rev->comb[i].bufsize - rev->comb[i].bufidx)
+         n = rev->comb[i].bufsize - rev->comb[i].bufidx;
    for (i = 0; i < numallpasses; i++)
-      mono_out = allpass_process(&rev->allpassL[i], mono_out);
-
-   return mono_in * rev->dry + mono_out * rev->wet1;
+      if (n > rev->allpass[i].bufsize - rev->allpass[i].bufidx)
+         n = rev->allpass[i].bufsize - rev->allpass[i].bufidx;
+   return n;
 }
 
-/* Deterministic int16 counterpart of revmodel_process(): the input is scaled
- * by gain into Q16, run through the comb and allpass networks in Q16 int64,
- * then mixed dry+wet and rounded/saturated to s16. */
-static int32_t revmodel_process_i16(struct revmodel *rev, int32_t in)
+static void reverb_advance(struct reverb_data *rev, unsigned n)
 {
    unsigned i;
-   int64_t mono_out = 0;
-   int64_t input    = (int64_t)in * rev->gain_q;   /* Q16 */
-   int64_t res;
-   int32_t v;
-
    for (i = 0; i < numcombs; i++)
-      mono_out += comb_process_i16(&rev->combL[i], input);
-
+      if ((rev->comb[i].bufidx += n) == rev->comb[i].bufsize)
+         rev->comb[i].bufidx = 0;
    for (i = 0; i < numallpasses; i++)
-      mono_out  = allpass_process_i16(&rev->allpassL[i], mono_out);
+      if ((rev->allpass[i].bufidx += n) == rev->allpass[i].bufsize)
+         rev->allpass[i].bufidx = 0;
+}
 
-   res = (int64_t)in * rev->dry_q + rmul_q16(mono_out, rev->wet1_q);   /* Q16 */
-   v   = (int32_t)rround_q16(res);
-   if      (v >  32767) v =  32767;
-   else if (v < -32768) v = -32768;
-   return v;
+/* Feeds n frames through the lowpass and back into the combs. A comb
+ * waits for its own last frame here, so this goes across the combs, two
+ * of them to a vector, and not along each. */
+static void reverb_combs(float *const *line, float *store,
+      const float *out, unsigned n, float gain, float damp2, float damp1,
+      float feedback)
+{
+   unsigned i, k;
+#if defined(REVERB_SSE2)
+   const __m128 vg   = _mm_set1_ps(gain);
+   const __m128 vd2  = _mm_set1_ps(damp2);
+   const __m128 vd1  = _mm_set1_ps(damp1);
+   const __m128 vf   = _mm_set1_ps(feedback);
+   const __m128 vabs = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+   const __m128 vmin = _mm_set1_ps(DSP_FLUSH_MIN);
+   __m128 s[numcombs / 2];
+   for (k = 0; k < numcombs / 2; k++)
+      s[k] = _mm_loadu_ps(store + k * 4);
+   for (i = 0; i < n * 2; i += 2)
+   {
+      __m128 in = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(out + i));
+      in        = _mm_mul_ps(_mm_movelh_ps(in, in), vg);
+      for (k = 0; k < numcombs / 2; k++)
+      {
+         float *a = line[k * 2] + i;
+         float *b = line[k * 2 + 1] + i;
+         __m128 v = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(),
+                  (const __m64*)a), (const __m64*)b);
+         v        = _mm_add_ps(_mm_mul_ps(v, vd2), _mm_mul_ps(s[k], vd1));
+         /* Not less than, so that NaN stays. */
+         v        = _mm_and_ps(v, _mm_cmpnlt_ps(_mm_and_ps(v, vabs), vmin));
+         s[k]     = v;
+         v        = _mm_add_ps(in, _mm_mul_ps(v, vf));
+         v        = _mm_and_ps(v, _mm_cmpnlt_ps(_mm_and_ps(v, vabs), vmin));
+         _mm_storel_pi((__m64*)a, v);
+         _mm_storeh_pi((__m64*)b, v);
+      }
+   }
+   for (k = 0; k < numcombs / 2; k++)
+      _mm_storeu_ps(store + k * 4, s[k]);
+#elif defined(REVERB_NEON)
+   const float32x4_t vmin = vdupq_n_f32(DSP_FLUSH_MIN);
+   float32x4_t s[numcombs / 2];
+   for (k = 0; k < numcombs / 2; k++)
+      s[k] = vld1q_f32(store + k * 4);
+   for (i = 0; i < n * 2; i += 2)
+   {
+      float32x2_t pair = vmul_n_f32(vld1_f32(out + i), gain);
+      float32x4_t in   = vcombine_f32(pair, pair);
+      for (k = 0; k < numcombs / 2; k++)
+      {
+         float *a      = line[k * 2] + i;
+         float *b      = line[k * 2 + 1] + i;
+         float32x4_t v = vcombine_f32(vld1_f32(a), vld1_f32(b));
+         v             = vaddq_f32(vmulq_n_f32(v, damp2),
+               vmulq_n_f32(s[k], damp1));
+         v             = vreinterpretq_f32_u32(vbicq_u32(
+                  vreinterpretq_u32_f32(v), vcltq_f32(vabsq_f32(v), vmin)));
+         s[k]          = v;
+         v             = vaddq_f32(in, vmulq_n_f32(v, feedback));
+         v             = vreinterpretq_f32_u32(vbicq_u32(
+                  vreinterpretq_u32_f32(v), vcltq_f32(vabsq_f32(v), vmin)));
+         vst1_f32(a, vget_low_f32(v));
+         vst1_f32(b, vget_high_f32(v));
+      }
+   }
+   for (k = 0; k < numcombs / 2; k++)
+      vst1q_f32(store + k * 4, s[k]);
+#else
+   for (i = 0; i < n * 2; i += 2)
+   {
+      float in_l = out[i]     * gain;
+      float in_r = out[i + 1] * gain;
+      for (k = 0; k < numcombs; k++)
+      {
+         float *at = line[k] + i;
+         float l   = dsp_flush(at[0] * damp2 + store[2 * k]     * damp1);
+         float r   = dsp_flush(at[1] * damp2 + store[2 * k + 1] * damp1);
+         store[2 * k]     = l;
+         store[2 * k + 1] = r;
+         at[0]     = dsp_flush(in_l + l * feedback);
+         at[1]     = dsp_flush(in_r + r * feedback);
+      }
+   }
+#endif
+}
+
+static void reverb_run(struct reverb_data *rev, float *out, unsigned n)
+{
+   unsigned i, k;
+   float *line[numcombs];
+   float wet[REVERB_RUN * 2];
+   unsigned len     = n * 2;
+   float gain       = rev->gain;
+   float dry        = rev->dry;
+   float wet1       = rev->wet1;
+
+   for (i = 0; i < len; i++)
+      wet[i] = 0.0f;
+   for (k = 0; k < numcombs; k++)
+   {
+      line[k] = rev->comb[k].buffer + rev->comb[k].bufidx * 2;
+      for (i = 0; i < len; i++)
+         wet[i] += line[k][i];
+   }
+
+   reverb_combs(line, rev->store, out, n, gain, 1.0f - rev->damp1,
+         rev->damp1, rev->roomsize1);
+
+   for (k = 0; k < numallpasses; k++)
+   {
+      float *at = rev->allpass[k].buffer + rev->allpass[k].bufidx * 2;
+      for (i = 0; i < len; i++)
+      {
+         float held = at[i];
+         at[i]      = dsp_flush(wet[i] + held * allpassgain);
+         wet[i]     = held - wet[i];
+      }
+   }
+
+   for (i = 0; i < len; i++)
+      out[i] = out[i] * dry + wet[i] * wet1;
+}
+
+/* Deterministic int16 counterpart of reverb_run(): the input is scaled
+ * by gain into Q16, run through the comb and allpass networks in Q16 int64,
+ * then mixed dry+wet and rounded/saturated to s16. */
+static void reverb_run_i16(struct reverb_data *rev, int16_t *out, unsigned n)
+{
+   unsigned i, k;
+   int64_t *line[numcombs];
+   int64_t wet[REVERB_RUN * 2];
+   unsigned len       = n * 2;
+   int32_t damp1_q    = rev->damp1_q;
+   int32_t damp2_q    = rev->damp2_q;
+   int32_t feedback_q = rev->feedback_q;
+
+   for (k = 0; k < numcombs; k++)
+      line[k]   = rev->comb[k].buffer_i + rev->comb[k].bufidx * 2;
+   /* Across the combs, as in reverb_combs(). */
+   for (i = 0; i < len; i++)
+   {
+      int64_t in     = (int64_t)out[i] * rev->gain_q;
+      int64_t sum    = 0;
+      int64_t *store = rev->store_i + (i & 1);
+      for (k = 0; k < numcombs; k++)
+      {
+         int64_t held = line[k][i];
+         int64_t low  = rsat_q16(rmul_q16(held, damp2_q)
+               + rmul_q16(store[2 * k], damp1_q));
+         store[2 * k] = low;
+         line[k][i]   = rsat_q16(in + rmul_q16(low, feedback_q));
+         sum         += held;
+      }
+      wet[i]    = sum;
+   }
+
+   for (k = 0; k < numallpasses; k++)
+   {
+      int64_t *at = rev->allpass[k].buffer_i + rev->allpass[k].bufidx * 2;
+      for (i = 0; i < len; i++)
+      {
+         int64_t held = at[i];
+         at[i]        = rsat_q16(wet[i] + rmul_q16(held, rev->allpass_q));
+         wet[i]       = held - wet[i];
+      }
+   }
+
+   for (i = 0; i < len; i++)
+   {
+      int32_t v = (int32_t)rround_q16((int64_t)out[i] * rev->dry_q
+            + rmul_q16(wet[i], rev->wet1_q));   /* Q16 */
+      if      (v >  32767) v =  32767;
+      else if (v < -32768) v = -32768;
+      out[i]    = (int16_t)v;
+   }
 }
 
 /* Quantize the finalized float coefficients to Q16 for the int16 path.
  * Called once after all setters have run. */
-static void revmodel_quantize(struct revmodel *rev)
+static void revmodel_quantize(struct reverb_data *rev)
 {
-   unsigned i;
-   rev->gain_q = (int32_t)floor((double)rev->gain * 65536.0 + 0.5);
-   rev->wet1_q = (int32_t)floor((double)rev->wet1 * 65536.0 + 0.5);
-   rev->dry_q  = (int32_t)floor((double)rev->dry  * 65536.0 + 0.5);
-
-   for (i = 0; i < numcombs; i++)
-   {
-      rev->combL[i].feedback_q = (int32_t)floor((double)rev->combL[i].feedback * 65536.0 + 0.5);
-      rev->combL[i].damp1_q    = (int32_t)floor((double)rev->combL[i].damp1    * 65536.0 + 0.5);
-      rev->combL[i].damp2_q    = (int32_t)floor((double)rev->combL[i].damp2    * 65536.0 + 0.5);
-   }
-
-   for (i = 0; i < numallpasses; i++)
-      rev->allpassL[i].feedback_q = (int32_t)floor((double)rev->allpassL[i].feedback * 65536.0 + 0.5);
+   rev->gain_q     = (int32_t)floor((double)rev->gain * 65536.0 + 0.5);
+   rev->wet1_q     = (int32_t)floor((double)rev->wet1 * 65536.0 + 0.5);
+   rev->dry_q      = (int32_t)floor((double)rev->dry  * 65536.0 + 0.5);
+   rev->feedback_q = (int32_t)floor((double)rev->roomsize1 * 65536.0 + 0.5);
+   rev->damp1_q    = (int32_t)floor((double)rev->damp1 * 65536.0 + 0.5);
+   rev->damp2_q    = (int32_t)floor((double)(1.0f - rev->damp1) * 65536.0 + 0.5);
+   rev->allpass_q  = (int32_t)floor((double)allpassgain * 65536.0 + 0.5);
 }
 
-static void revmodel_update(struct revmodel *rev)
+static void revmodel_update(struct reverb_data *rev)
 {
-   unsigned i;
    rev->wet1 = rev->wet * (rev->width / 2.0f + 0.5f);
 
    if (rev->mode >= freezemode)
@@ -251,101 +357,81 @@ static void revmodel_update(struct revmodel *rev)
       rev->damp1 = rev->damp;
       rev->gain = fixedgain;
    }
-
-   for (i = 0; i < numcombs; i++)
-   {
-      rev->combL[i].feedback = rev->roomsize1;
-      rev->combL[i].damp1 = rev->damp1;
-      rev->combL[i].damp2 = 1.0f - rev->damp1;
-   }
 }
 
-static void revmodel_setroomsize(struct revmodel *rev, float value)
+static void revmodel_setroomsize(struct reverb_data *rev, float value)
 {
    rev->roomsize = value * scaleroom + offsetroom;
    revmodel_update(rev);
 }
 
-static void revmodel_setdamp(struct revmodel *rev, float value)
+static void revmodel_setdamp(struct reverb_data *rev, float value)
 {
    rev->damp = value * scaledamp;
    revmodel_update(rev);
 }
 
-static void revmodel_setwet(struct revmodel *rev, float value)
+static void revmodel_setwet(struct reverb_data *rev, float value)
 {
    rev->wet = value * scalewet;
    revmodel_update(rev);
 }
 
-static void revmodel_setdry(struct revmodel *rev, float value)
+static void revmodel_setdry(struct reverb_data *rev, float value)
 {
    rev->dry = value * scaledry;
    revmodel_update(rev);
 }
 
-static void revmodel_setwidth(struct revmodel *rev, float value)
+static void revmodel_setwidth(struct reverb_data *rev, float value)
 {
    rev->width = value;
    revmodel_update(rev);
 }
 
-static void revmodel_setmode(struct revmodel *rev, float value)
+static void revmodel_setmode(struct reverb_data *rev, float value)
 {
    rev->mode = value;
    revmodel_update(rev);
 }
 
 /* Region spacing inside the delay-line arena, in bytes. Every delay line
- * starts on a 64-byte boundary so the comb and allpass loops never share
- * a cache line between two lines. */
+ * starts on a 64-byte boundary, so no two share a cache line. */
 #define REVERB_ARENA_ALIGN 64
 #define REVERB_ARENA_NEXT(cur, bytes) \
    ((((cur) + (bytes) + REVERB_ARENA_ALIGN - 1) / REVERB_ARENA_ALIGN) \
     * REVERB_ARENA_ALIGN)
 
-/* Lay out one channel's delay lines (float line and int64 Q16 mirror
- * per comb and allpass) starting at byte offset cur inside base. With
- * base NULL only the sizes are recorded and the cursor advanced, so one
- * pass measures the arena and a second carves it. Returns the cursor
- * after the last line. */
-static size_t revmodel_carve(struct revmodel *rev, int srate,
-      uint8_t *base, size_t cur)
+/* Lays out every line (stereo float and its int64 Q16 mirror) inside
+ * base, or with base NULL only records the sizes. Returns the bytes
+ * taken. */
+static size_t revmodel_carve(struct reverb_data *rev, int srate, uint8_t *base)
 {
    unsigned c;
-   static const int comb_lengths[8]    = { 1116,1188,1277,1356,1422,1491,1557,1617 };
-   static const int allpass_lengths[4] = { 225,341,441,556 };
-   double r = srate * (1 / 44100.0);
+   static const int lengths[numcombs + numallpasses] = {
+      1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617,
+      225, 341, 441, 556 };
+   size_t cur = 0;
+   double r   = srate * (1 / 44100.0);
 
-   for (c = 0; c < numcombs; ++c)
+   for (c = 0; c < numcombs + numallpasses; c++)
    {
-      unsigned bufsize         = (unsigned)(r * comb_lengths[c]);
+      struct reverb_line *line = (c < numcombs)
+         ? &rev->comb[c] : &rev->allpass[c - numcombs];
+      unsigned bufsize         = (unsigned)(r * lengths[c]);
       if (bufsize < 1)         /* a low rate rounds the line away */
          bufsize               = 1;
-      rev->combL[c].bufsize    = bufsize;
-      rev->combL[c].buffer     = base ? (float*)(base + cur) : NULL;
-      cur                      = REVERB_ARENA_NEXT(cur, bufsize * sizeof(float));
-      rev->combL[c].buffer_i   = base ? (int64_t*)(base + cur) : NULL;
-      cur                      = REVERB_ARENA_NEXT(cur, bufsize * sizeof(int64_t));
-   }
-
-   for (c = 0; c < numallpasses; ++c)
-   {
-      unsigned bufsize          = (unsigned)(r * allpass_lengths[c]);
-      if (bufsize < 1)
-         bufsize                = 1;
-      rev->allpassL[c].bufsize  = bufsize;
-      rev->allpassL[c].feedback = 0.5f;
-      rev->allpassL[c].buffer   = base ? (float*)(base + cur) : NULL;
-      cur                       = REVERB_ARENA_NEXT(cur, bufsize * sizeof(float));
-      rev->allpassL[c].buffer_i = base ? (int64_t*)(base + cur) : NULL;
-      cur                       = REVERB_ARENA_NEXT(cur, bufsize * sizeof(int64_t));
+      line->bufsize            = bufsize;
+      line->buffer             = base ? (float*)(base + cur) : NULL;
+      cur                      = REVERB_ARENA_NEXT(cur, (size_t)bufsize * 2 * sizeof(float));
+      line->buffer_i           = base ? (int64_t*)(base + cur) : NULL;
+      cur                      = REVERB_ARENA_NEXT(cur, (size_t)bufsize * 2 * sizeof(int64_t));
    }
 
    return cur;
 }
 
-static void revmodel_init(struct revmodel *rev)
+static void revmodel_init(struct reverb_data *rev)
 {
    revmodel_setwet(rev, initialwet);
    revmodel_setroomsize(rev, initialroom);
@@ -354,14 +440,6 @@ static void revmodel_init(struct revmodel *rev)
    revmodel_setwidth(rev, initialwidth);
    revmodel_setmode(rev, initialmode);
 }
-
-struct reverb_data
-{
-   struct revmodel left, right;
-   /* All 48 delay lines of both channels live in this one block; the
-    * comb and allpass buffer pointers are views into it. */
-   uint8_t *arena;
-};
 
 static void reverb_free(void *data)
 {
@@ -375,43 +453,40 @@ static void reverb_free(void *data)
 static void reverb_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
-   unsigned i;
-   float *out;
    struct reverb_data *rev = (struct reverb_data*)data;
+   float *out              = input->samples;
+   unsigned left           = input->frames;
 
    output->samples         = input->samples;
    output->frames          = input->frames;
-   out                     = output->samples;
 
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      float in[2];
-      in[0] = out[0];
-      in[1] = out[1];
-
-      out[0] = revmodel_process(&rev->left, in[0]);
-      out[1] = revmodel_process(&rev->right, in[1]);
+      unsigned n = reverb_run_len(rev, left);
+      reverb_run(rev, out, n);
+      reverb_advance(rev, n);
+      out  += n * 2;
+      left -= n;
    }
 }
 
 static void reverb_process_i16(void *data, struct dspfilter_output_i16 *output,
       const struct dspfilter_input_i16 *input)
 {
-   unsigned i;
-   int16_t *out;
    struct reverb_data *rev = (struct reverb_data*)data;
+   int16_t *out            = input->samples;
+   unsigned left           = input->frames;
 
    output->samples         = input->samples;
    output->frames          = input->frames;
-   out                     = output->samples;
 
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      int32_t in0 = out[0];
-      int32_t in1 = out[1];
-
-      out[0] = (int16_t)revmodel_process_i16(&rev->left,  in0);
-      out[1] = (int16_t)revmodel_process_i16(&rev->right, in1);
+      unsigned n = reverb_run_len(rev, left);
+      reverb_run_i16(rev, out, n);
+      reverb_advance(rev, n);
+      out  += n * 2;
+      left -= n;
    }
 }
 
@@ -437,17 +512,15 @@ static void *reverb_init(const struct dspfilter_info *info,
       return NULL;
    }
 
-   /* Measure both channels, then carve them out of one zeroed block. */
-   arena_len  = revmodel_carve(&rev->left,  info->input_rate, NULL, 0);
-   arena_len  = revmodel_carve(&rev->right, info->input_rate, NULL, arena_len);
+   /* Measure the lines, then carve them out of one zeroed block. */
+   arena_len  = revmodel_carve(rev, info->input_rate, NULL);
    rev->arena = (uint8_t*)calloc(1, arena_len);
    if (!rev->arena)
    {
       free(rev);
       return NULL;
    }
-   arena_len  = revmodel_carve(&rev->left,  info->input_rate, rev->arena, 0);
-   revmodel_carve(&rev->right, info->input_rate, rev->arena, arena_len);
+   revmodel_carve(rev, info->input_rate, rev->arena);
 
    config->get_float(userdata, "drytime", &drytime, 0.43f);
    config->get_float(userdata, "wettime", &wettime, 0.4f);
@@ -463,23 +536,15 @@ static void *reverb_init(const struct dspfilter_info *info,
    roomwidth = reverb_clampf(roomwidth, 0.0f, 1.0f);
    roomsize  = reverb_clampf(roomsize,  0.0f, 1.0f);
 
-   revmodel_init(&rev->left);
-   revmodel_init(&rev->right);
+   revmodel_init(rev);
 
-   revmodel_setdamp(&rev->left, damping);
-   revmodel_setdry(&rev->left, drytime);
-   revmodel_setwet(&rev->left, wettime);
-   revmodel_setwidth(&rev->left, roomwidth);
-   revmodel_setroomsize(&rev->left, roomsize);
+   revmodel_setdamp(rev, damping);
+   revmodel_setdry(rev, drytime);
+   revmodel_setwet(rev, wettime);
+   revmodel_setwidth(rev, roomwidth);
+   revmodel_setroomsize(rev, roomsize);
 
-   revmodel_setdamp(&rev->right, damping);
-   revmodel_setdry(&rev->right, drytime);
-   revmodel_setwet(&rev->right, wettime);
-   revmodel_setwidth(&rev->right, roomwidth);
-   revmodel_setroomsize(&rev->right, roomsize);
-
-   revmodel_quantize(&rev->left);
-   revmodel_quantize(&rev->right);
+   revmodel_quantize(rev);
 
    return rev;
 }

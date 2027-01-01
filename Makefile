@@ -166,10 +166,11 @@ ifneq ($(CXX_BUILD), 1)
          # The SPA headers are C99: read them as system headers, which
          # takes them out of -pedantic, and give them __inline__. Newer
          # ones declare in for loops, which no C89 compiler reads, so
-         # these three are built as gnu99 (the last -std given wins);
+         # these four are built as gnu99 (the last -std given wins);
          # their own declarations stay held before statements.
          PIPEWIRE_C89_OBJ := $(addprefix $(OBJDIR)/,audio/drivers/pipewire.o \
-               audio/common/pipewire.o camera/drivers/pipewire.o)
+               audio/common/pipewire.o camera/drivers/pipewire.o \
+               midi/drivers/pipewire_midi.o)
          $(PIPEWIRE_C89_OBJ): DEFINES += -std=gnu99 -Dinline=__inline__ \
                $(patsubst -I%,-isystem %,$(filter -I%,$(PIPEWIRE_CFLAGS)))
       endif
@@ -602,6 +603,19 @@ PYTHON ?= python3
 pyrowave-assets:
 	$(PYTHON) tools/pyrowave_shaders.py --output $(OBJDIR)/pyrowave/exported/rpyrowave_shaders.h --export-glsl $(PYROWAVE_ASSET_DIR) --export-spirv $(PYROWAVE_ASSET_DIR) --export-hlsl $(PYROWAVE_ASSET_DIR)
 .PHONY: pyrowave-assets
+
+# Package only the compiled native joypad drivers into a fresh staging
+# directory. Keep this separate from install to preserve user overrides.
+GAMEPAD_SOURCE ?= media/autoconfig
+GAMEPAD_DEST ?= $(OBJDIR)/autoconfig
+GAMEPAD_BACKENDS := $(patsubst input/drivers_joypad/%_joypad.o,%,\
+   $(filter input/drivers_joypad/%_joypad.o,$(OBJ)))
+GAMEPAD_DRIVERS ?= $(sort $(filter dinput hid linuxraw mfi parport qnx sdl2 sdl3 udev winraw x xinput,\
+   $(subst xinput_hybrid,xinput,$(GAMEPAD_BACKENDS))))
+.PHONY: pack-gamepads
+pack-gamepads:
+	$(PYTHON) tools/pack_gamepads.py "$(GAMEPAD_SOURCE)" "$(GAMEPAD_DEST)" $(GAMEPAD_DRIVERS)
+
 
 ifeq ($(HAVE_PYROWAVE),1)
 include Makefile.pyrowave

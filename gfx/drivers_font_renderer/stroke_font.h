@@ -379,11 +379,12 @@ static unsigned stroke_lookup(unsigned cp)
    return 0x110000 + lo;
 }
 
-/* Blend the coverage of a round-ended stroke into the atlas. Bounding
+/* Blend the coverage of a stroke into the atlas. Bounding
  * each pass to its ink keeps short strokes cheap. A dot is a zero-length
  * segment. Pitch is in samples for both atlas formats. */
 static void stroke_ink(uint8_t *dst, unsigned pitch, int w, int h, bool high,
-                       float x0, float y0, float x1, float y1, float radius)
+                       float x0, float y0, float x1, float y1, float radius,
+                       bool square)
 {
    float dx = x1 - x0, dy = y1 - y0;
    float len = dx * dx + dy * dy;
@@ -415,7 +416,7 @@ static void stroke_ink(uint8_t *dst, unsigned pitch, int w, int h, bool high,
             k = 1.0f;
          u -= dx * k;
          v -= dy * k;
-         dist = u * u + v * v;
+         dist = square ? MAX(u * u, v * v) : u * u + v * v;
          if (dist >= reach * reach)
             continue;
          alpha = reach - (float)sqrt(dist);
@@ -495,6 +496,27 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    }
    if (cp >= 0xac00 && cp <= 0xd7a3)
       stroke_hangul(cp, s);
+   else if (mode == 2)
+   {
+      /* Rounded Latin paths use byte pairs in hundredths of an em.
+       * 255 lifts the pen and 253 ends the glyph. */
+      const unsigned char *p = stroke_points + off;
+      while (*p != 253)
+      {
+         int x = 120 + 10 * *p++;
+         int y = 165 + 10 * *p++;
+         while (*p < 253)
+         {
+            int u = 120 + 10 * *p++;
+            int v = 165 + 10 * *p++;
+            stroke_segment(s, x, y, u, v);
+            x = u;
+            y = v;
+         }
+         if (*p == 255)
+            p++;
+      }
+   }
    else if (mode == 15)
       stroke_keyboard_glyph(s, off);
    else
@@ -502,16 +524,20 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    if (!s->n || s->n > 128)
       return false;
    radius = 36;
-   if (mode == 15)
+   if (mode == 2)
+      radius = 43;
+   else if (mode == 15)
       radius = 48;
    else if (mode >= 16)
       radius = 32;
    else if (cp >= 0xe00 && cp <= 0xe7f)
       radius = 28;
    else if (cp >= 0x4e00 && cp < 0xac00)
-      radius = 21;
+      radius = px < 22 ? 33 : 30;
    else if (cp >= 0x3000 && cp <= 65535)
       radius = 25;
+   if (s->bold)
+      radius += cp < 0x3000 ? 25 : 9;
    for (i = 0; i < s->n; i++)
    {
       const stroke_line *l = s->lines + i;
@@ -520,7 +546,9 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
       top = MAX(top, MAX(l->b, l->d));
       bottom = MIN(bottom, MIN(l->b, l->d));
    }
-   if (mode >= 80)
+   if (mode == 2)
+      advance = right + (s->bold ? 103 : 99);
+   else if (mode >= 80)
       advance = (mode - 80) * 60;
    else if (mode >= 40)
       advance = (mode - 40) * 60;
@@ -548,7 +576,9 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
       const stroke_line *l = s->lines + i;
       stroke_ink(dst, pitch, w, h, high, l->a * scale - left,
                  top - l->b * scale, l->c * scale - left, top - l->d * scale,
-                 radius * scale);
+                 radius * scale, mode == 2 &&
+                 ((l->a == l->c && abs(l->b - l->d) >= 150) ||
+                  (l->b == l->d && abs(l->a - l->c) >= 150)));
    }
    return true;
 }

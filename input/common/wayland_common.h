@@ -240,7 +240,7 @@ struct wl_qr_drag
 {
    unsigned ticket;
    uint32_t press, serial;
-   bool text, shift;
+   bool text, shift, core;
    struct wl_data_source *source;
    const struct menu_qr_transfer *transfer;
    int64_t deadline;
@@ -321,6 +321,7 @@ typedef struct data_offer_ctx
   const char *accepted_mime;
   bool is_file_mime_type;
   const char *image_mime;
+  char binary_mime[128];
   bool is_gnome_files;
   bool dropped;
   enum wl_data_device_manager_dnd_action supported_actions;

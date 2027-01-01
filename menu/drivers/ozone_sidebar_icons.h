@@ -9,6 +9,29 @@
 #include "menu_icon_raster.h"
 #include "menu_settings_icons.h"
 
+/* Switch footer silhouette. The first 28 rows of the 64-unit grid
+ * hold the 69:30 artwork. The screen and controls show the footer
+ * through the mask, so one upload serves every colour theme. */
+static INLINE void ozone_switch_mask(uint32_t *p)
+{
+   unsigned i;
+   memset(p, 0, OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*p));
+   OZ_BOX(32, 14, 32, 14, 3.5, false);
+   OZ_BOX(32, 14, 19, 10.25, 0.25, true);
+   for (i = 0; i < 2; i++)
+   {
+      int x = i ? 58 : 6;
+      /* Centre the diamonds on pixel centres at the 69 x 30 footer size. */
+      double y = i ? 8 : 16.375;
+      OZ_DISC(x, i ? 18.25 : 6.125, 2.375, true);
+      OZ_DISC(x - 3, y, 1.125, true);
+      OZ_DISC(x + 3, y, 1.125, true);
+      OZ_DISC(x, y - 3, 1.125, true);
+      OZ_DISC(x, y + 3, 1.125, true);
+   }
+   ozone_icon_resolve(p);
+}
+
 /* Rotate a local shape around the centre of the icon. */
 static MENU_ICON_GCC_SIZE void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
       unsigned count, unsigned copies, bool erase)
@@ -130,6 +153,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_CARD,
    OZONE_SHAPE_HOUSE,
    OZONE_SHAPE_HOME_CIRCLE,
+   OZONE_SHAPE_HOME_ROUNDED,
    OZONE_SHAPE_DIALOG,
    OZONE_SHAPE_SETTINGS_FIRST,
    OZONE_SHAPE_BORDER = OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_COMMON_COUNT,
@@ -970,6 +994,9 @@ static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
          /* 80-unit selection slice with eight units of outside padding. */
          OZ_BOX(32,32,25.6,25.6,3.2,false);
          OZ_BOX(32,32,23.2,23.2,.8,true);
+         break;
+      case OZONE_SHAPE_HOME_ROUNDED:
+         OZ_BOX(32,32,32,32,14,false);
          break;
       case OZONE_SHAPE_CARD:
          OZ_BOX(32,32,32,32,2,false);

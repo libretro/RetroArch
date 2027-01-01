@@ -22,24 +22,71 @@
 #include "../video_defines.h"
 
 void gl_glsl_set_context_type(bool core_profile, unsigned major, unsigned minor);
-/* Latched before loading a preset; no viewer compilation on SDR contexts. */
+/* Latched before loading a preset: only for an HDR context can its load
+ * bring what HDR pictures are drawn with. */
 void gl_glsl_set_viewer_hdr(bool enabled);
 
-/* Select a load-time planar variant; NULL restores the source programs and
- * the texture bindings borrowed for the viewer draw. No compilation here. */
+/* Whether a movie of @source_dims shown at @dims is drawn faster from its
+ * planes than converted to RGB first: each read of it costs more then, so
+ * not where the preset has many or it is enlarged. */
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims);
+
+/* Select the preset's programs that read a movie's planes; NULL restores
+ * its own and the texture bindings borrowed for the viewer draw. False
+ * where there are none: they are compiled here, one a call at most, until
+ * all are there, or by the load of a preset that follows one movies were
+ * drawn with. */
 struct gl_planar_sample;
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample);
+/* @ask: the texture units it uses are put back after as they were found.
+ * Else they are left empty, unit 0 active, and GL is asked nothing. */
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample,
+      bool ask);
 
 /* An instance beside the one that draws, made in steps: of the preset at
  * @path, or a screen's own preset @lent, which the main thread parsed and
- * this only reads. The begin asks nothing of GL. Steps 0 to
+ * this only reads. With @parsed, @path has been: the instance keeps that,
+ * and it is freed where there is none. The begin asks nothing of GL. Steps 0 to
  * gl_glsl_load_steps() - 1 go in order, in any context that shares its
  * objects with the one the instance will draw in; one that returns false
- * ends the load. Freed at any point through gl_glsl_backend's deinit. */
+ * ends the load. @files: video_shader_files_text(), or NULL. Freed at any
+ * point through gl_glsl_backend's deinit. */
 struct video_shader;
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent);
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed);
 unsigned gl_glsl_load_steps(const void *data);
-bool gl_glsl_load_step(void *data, unsigned step);
+bool gl_glsl_load_step(void *data, unsigned step, void *files);
+
+/* How a driver makes the textures that a preset's passes read */
+struct gl_glsl_texel
+{
+   unsigned internal;
+   unsigned format;
+   unsigned type;
+};
+typedef struct gl_glsl_targets
+{
+   struct gl_glsl_texel frame; /* the core's */
+   struct gl_glsl_texel unorm; /* a pass's of no other format */
+   bool frame_swapped;         /* its red and blue are, when sampled */
+   bool frame_storage;         /* it is made with glTexStorage2D() */
+   bool frame_pow2;            /* its sides are powers of two */
+   bool fp;                    /* passes can be floating point */
+   bool srgb;                  /* ... or sRGB */
+   bool edge;                  /* passes' wrap to the edge, whatever the
+                                * preset says */
+   bool smooth;                /* the filter where the preset has none */
+   bool dither;                /* frames are drawn with it on */
+   bool own_surface;           /* the context has one of its own, with
+                                * the window's config */
+} gl_glsl_targets_t;
+
+/* After the last step, in the context that ran it and not the one that
+ * draws frames: 0 to gl_glsl_first_draws() - 1 each draw once with a
+ * pass, shading nothing. A driver that ends a program's compile in its
+ * first draw does so here, not in the preset's first frame. */
+unsigned gl_glsl_first_draws(const void *data);
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets);
 
 /* After set_media_source: OriginalAspect for that source, as a screen
  * declared it, in place of its size's; 0 for its size's. */

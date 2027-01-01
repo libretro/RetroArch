@@ -662,7 +662,7 @@ static void core_load_open_cleanup(retro_task_t *task)
    if (!o)
       return;
    if (o->lib)
-      dylib_close(o->lib);
+      runloop_core_dylib_close(o->lib);
    core_file_close(o->f);
    free(o->path);
    free(o->check_path);
@@ -1674,7 +1674,7 @@ void core_load_check_stage_cancel(void)
 {
    if (core_load_rt.stage_lib)
    {
-      dylib_close(core_load_rt.stage_lib);
+      runloop_core_dylib_close(core_load_rt.stage_lib);
       core_load_rt.stage_lib = NULL;
    }
    core_load_check_stage_file_drop();

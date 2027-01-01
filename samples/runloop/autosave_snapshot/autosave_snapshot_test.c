@@ -4,6 +4,12 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <time.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
 #include <retro_timers.h>
 #include <file/file_path.h>
 
@@ -181,7 +187,14 @@ void RARCH_WARN(const char *fmt, ...)
 }
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
-   return msg == MSG_SAVE_WRITE_RECOVERED_TO ? "%s|%s" : "";
+   switch (msg)
+   {
+      case MSG_SAVE_WRITE_RECOVERED_TO: return "%s|%s";
+      case MSG_SAVE_RECOVERED_FROM:     return "%s<";
+      case MSG_SAVE_RECOVERED_NOT_USED: return "%s!%s";
+      default:                          break;
+   }
+   return "";
 }
 static bool app_data;
 static const char *config_path = "";
@@ -193,6 +206,32 @@ bool fill_pathname_application_data(char *s, size_t len)
 {
    strlcpy(s, app_data ? T : "", len);
    return app_data;
+}
+
+static settings_t test_settings;
+settings_t *config_get_ptr(void) { return &test_settings; }
+/* The other two kinds that are kept have tests of their own */
+enum kept_result content_send_kept_state(const char *kept,
+      bool show_hidden_files, unsigned savestate_max_keep)
+{
+   (void)kept; (void)show_hidden_files; (void)savestate_max_keep;
+   return KEPT_LEFT;
+}
+enum kept_result runtime_log_send_aside(const char *file)
+{
+   (void)file;
+   return KEPT_LEFT;
+}
+
+/* file_path_special.c's, with a plainer name */
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext)
+{
+   unsigned sum = 0;
+   (void)config;
+   for (; *path; path++)
+      sum = sum * 31 + (unsigned char)*path;
+   return snprintf(s, len, T "/%s/%u%s", dir, sum, ext) > 0;
 }
 
 bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
@@ -213,8 +252,13 @@ bool core_get_memory_console(unsigned console, retro_ctx_memory_info_t *info)
 }
 
 static unsigned osd_errors;
+/* What the last load said of a recovery file: '<' loaded, '!' not */
+static char told_load;
 /* Where the player was last told a save went */
 static char told_path[PATH_MAX_LENGTH];
+/* and of newer saves that are not used */
+static unsigned told;
+static char told_last[PATH_MAX_LENGTH];
 static bool told_flush; /* taking the place of what was told before */
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -228,6 +272,13 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    {
       strlcpy(told_path, msg + 6, sizeof(told_path));
       told_flush = flush;
+   }
+   else if (!strncmp(msg, "a.srm<", 6) || !strncmp(msg, "a.srm!", 6))
+      told_load = msg[5];
+   else if (!strncmp(msg, " \"", 2))
+   {
+      told++;
+      strlcpy(told_last, msg, sizeof(told_last));
    }
 }
 
@@ -281,6 +332,16 @@ static bool file_is(const char *path, int value)
 
 static void remove_save_files(void)
 {
+   static const char *const saves[] = { T "/a.srm", T "/b (P2).srm",
+      T "/none/a.srm", T "/none/a (P2).srm" };
+   unsigned i;
+   for (i = 0; i < sizeof(saves) / sizeof(saves[0]); i++)
+   {
+      char note[256];
+      if (savefile_note_path(note, sizeof(note), saves[i]))
+         filestream_delete(note);
+   }
+   filestream_delete(T "/saves_unsaved");
    filestream_delete(T "/a.srm");
    filestream_delete(T "/b (P2).srm");
    filestream_delete(T);
@@ -690,6 +751,183 @@ static void test_recovery_file(void)
    remove_save_files();
 }
 
+/* Starts the game over, whose save the last session could not write */
+static bool started_with(int value)
+{
+   path_deinit_savefile();
+   path_init_savefile_new();
+   savefile_add(T "/a.srm", RETRO_MEMORY_SAVE_RAM);
+   memset(mem0, 0, sizeof(mem0));
+   told_load = '\0';
+   event_load_save_files(false);
+   return bytes_are(mem0, sizeof(mem0), value);
+}
+
+/* One session: what the save was, what the game made of it, and the
+ * share gone by the time it is written */
+static void session_not_saved(int was, int made)
+{
+   if (was)
+   {
+      memset(mem0, was, sizeof(mem0));
+      assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   }
+   else
+      filestream_delete(T "/a.srm");
+   assert(started_with(was) && !told_load);
+   memset(mem0, made, sizeof(mem0));
+   silent       = ".srm";
+   told_path[0] = '\0';
+   assert(!event_save_files(true, false, NULL, NULL) && *told_path);
+   silent       = NULL;
+}
+
+/* What a save could not take is loaded the next time, but never in the
+ * place of a save that has changed since. */
+static void test_recovery_loaded(void)
+{
+   unsigned i;
+   char kept[PATH_MAX_LENGTH];
+   remove_save_files();
+   assert(path_mkdir(T));
+   on_share = app_data = true;
+
+   /* The save as it was, and none as there was none */
+   for (i = 0; i < 2; i++)
+   {
+      session_not_saved(i ? 0 : 0x11, 0x12);
+      assert(started_with(0x12) && told_load == '<');
+      assert(path_is_valid(told_path) && "gone before it was saved");
+      mem0[0] = 0x13;
+      assert(event_save_files(true, false, NULL, NULL)
+            && image_is(T "/a.srm", mem0, sizeof(mem0))
+            && !path_is_valid(told_path));
+      memset(mem0, 0x14, sizeof(mem0));
+      assert(event_save_files(true, false, NULL, NULL)
+            && started_with(0x14) && !told_load);
+   }
+
+   /* Another device saved meanwhile */
+   session_not_saved(0x11, 0x12);
+   memset(mem0, 0x21, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   assert(started_with(0x21) && told_load == '!'
+         && "a recovery file took a newer save's place");
+   assert(file_is(T "/a.srm", 0x21) && file_is(told_path, 0x12));
+   assert(started_with(0x21) && !told_load && "told twice");
+   filestream_delete(told_path);
+
+   /* So did the save itself: deleted by the player */
+   session_not_saved(0x11, 0x12);
+   filestream_delete(T "/a.srm");
+   assert(started_with(0) && told_load == '!' && file_is(told_path, 0x12));
+   filestream_delete(told_path);
+
+   /* The save was written, and only the answer lost */
+   session_not_saved(0x11, 0x12);
+   memset(mem0, 0x12, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   assert(started_with(0x12) && !told_load && !path_is_valid(told_path));
+
+   /* Away for the next start too: the game goes on, and again */
+   session_not_saved(0x11, 0x12);
+   silent = ".srm";
+   strlcpy(kept, told_path, sizeof(kept));
+   assert(started_with(0x12) && told_load == '<');
+   memset(mem0, 0x13, sizeof(mem0));
+   assert(!event_save_files(true, false, NULL, NULL)
+         && strcmp(kept, told_path));
+   silent = NULL;
+   assert(started_with(0x13) && told_load == '<' && file_is(T "/a.srm", 0x11));
+   filestream_delete(kept);
+   /* and back as the third one ends */
+   silent = ".srm";
+   assert(started_with(0x13));
+   silent = NULL;
+   memset(mem0, 0x15, sizeof(mem0));
+   assert(event_save_files(true, false, NULL, NULL)
+         && file_is(T "/a.srm", 0x15) && !path_is_valid(told_path)
+         && "the save the game went on from was not known again");
+
+   /* Not another's by then */
+   session_not_saved(0x11, 0x12);
+   silent = ".srm";
+   assert(started_with(0x12));
+   silent = NULL;
+   memset(mem0, 0x21, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   memset(mem0, 0x13, sizeof(mem0));
+   strlcpy(kept, told_path, sizeof(kept));
+   assert(!event_save_files(true, false, NULL, NULL)
+         && file_is(T "/a.srm", 0x21));
+   filestream_delete(kept);
+   filestream_delete(told_path);
+
+   /* What the autosave wrote is what the save then holds */
+   session_not_saved(0x11, 0x12);
+   filestream_delete(told_path);
+   assert(started_with(0x11));
+   assert(autosave_init(false, 1) && autosave_state.list[0]);
+   memset(mem0, 0x16, sizeof(mem0));
+   savefile_file_set(&autosave_state.list[0]->file, mem0, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   autosave_deinit();
+   memset(mem0, 0x17, sizeof(mem0));
+   silent = ".srm";
+   assert(!event_save_files(true, false, NULL, NULL));
+   silent = NULL;
+   assert(started_with(0x17) && told_load == '<');
+   assert(event_save_files(true, false, NULL, NULL));
+
+   /* In the background, with no game running */
+   {
+      char note[256];
+      savefile_note_path(note, sizeof(note), T "/a.srm");
+      session_not_saved(0x11, 0x12);
+      silent = ".srm";
+      assert(savefile_send_kept(note, false) == KEPT_NO_ANSWER
+            && path_is_valid(told_path));
+      silent = NULL;
+      assert(savefile_send_kept(note, false) == KEPT_SENT
+            && file_is(T "/a.srm", 0x12) && !path_is_valid(told_path)
+            && started_with(0x12) && !told_load);
+      assert(savefile_send_kept(note, false) == KEPT_LEFT);
+
+      session_not_saved(0x11, 0x12);
+      memset(mem0, 0x21, sizeof(mem0));
+      assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+      assert(savefile_send_kept(note, false) == KEPT_LEFT
+            && file_is(T "/a.srm", 0x21) && path_is_valid(told_path)
+            && "the background took a newer save's place");
+      assert(started_with(0x21) && told_load == '!');
+      filestream_delete(told_path);
+
+      /* and by the thread itself, which ends when all is sent, or at once */
+      session_not_saved(0x11, 0x12);
+      kept_sender_start();
+      assert(kept_sender_st);
+      for (i = 0; i < 5000 && path_is_valid(told_path); i++)
+         retro_sleep(1);
+      kept_sender_stop();
+      assert(file_is(T "/a.srm", 0x12) && !kept_sender_st);
+      session_not_saved(0x11, 0x12);
+      silent = ".srm";
+      kept_sender_start();
+      retro_sleep(20);
+      kept_sender_stop();
+      silent = NULL;
+      assert(file_is(T "/a.srm", 0x11) && path_is_valid(told_path));
+      assert(started_with(0x12) && told_load == '<');
+      assert(event_save_files(true, false, NULL, NULL));
+      kept_sender_start();
+      kept_sender_stop();
+   }
+
+   path_deinit_savefile();
+   on_share = app_data = false;
+   remove_save_files();
+}
+
 /* A save on a share that was away, or broke off, as the game started may
  * be sound: neither the autosave, which was running by then, nor the
  * close moves it or takes its place, with the share back or not. */
@@ -760,6 +998,84 @@ static void test_save_stays_on_share(void)
    on_share = app_data = false;
    filestream_delete(T "/a.srm");
    remove_save_files();
+}
+
+/* The folders in use and the default ones, and what is told */
+struct defaults g_defaults;
+static char test_dir[2][256];
+char *dir_get_ptr(enum rarch_dir_type type)
+{
+   return test_dir[type == RARCH_DIR_SAVESTATE];
+}
+
+static void dated(const char *path, int64_t age)
+{
+   struct utimbuf t;
+   FILE *f = fopen(path, "wb");
+   assert(f);
+   fputs("x", f);
+   fclose(f);
+   t.actime = t.modtime = time(NULL) - (time_t)age;
+   assert(!utime(path, &t));
+}
+
+static void test_saves_elsewhere(void)
+{
+   static const char *const files[] = {
+      "elsewhere_def/c/g.srm", "elsewhere_def/c/g.state",
+      "elsewhere_def/c/g.state2", "elsewhere_def/c/g.state.auto",
+      "elsewhere_def/c/g.state2.png", "elsewhere_def/c/g2.state",
+      "elsewhere_use/c/g.srm", "elsewhere_use/c/g.state2" };
+   unsigned i;
+   bool was_share = on_share;
+   on_share       = false;
+   assert(path_mkdir("elsewhere_def/c") && path_mkdir("elsewhere_use/c"));
+   strcpy(test_dir[0], "elsewhere_use/");
+   strcpy(test_dir[1], "elsewhere_use");
+   strcpy(g_defaults.dirs[DEFAULT_DIR_SRAM],      "elsewhere_def");
+   strcpy(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], "elsewhere_def/");
+   strcpy(test_runloop.name.savefile,  "elsewhere_use/c/g.srm");
+   strcpy(test_runloop.name.savestate, "elsewhere_use/c/g.state");
+
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 0);
+
+   /* none in use, and other files than a state of it that are newer */
+   dated(files[0], 50);
+   dated(files[1], 40);
+   dated(files[2], 30);
+   dated(files[3], 35);
+   dated(files[4], 1);
+   dated(files[5], 1);
+   content_saves_elsewhere_check();
+   assert(told == 2);
+   assert(strstr(told_last, "elsewhere_def/c/g.state2\""));
+
+   /* older ones in use, then newer, then the same */
+   dated(files[6], 60);
+   dated(files[7], 60);
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 2);
+   dated(files[6], 10);
+   dated(files[7], 10);
+   told = 0;
+   content_saves_elsewhere_check();
+   assert(told == 0);
+   dated(files[0], 0);
+   strcpy(test_dir[0], "elsewhere_def/");
+   strcpy(test_runloop.name.savefile, "elsewhere_def/c/g.srm");
+   content_saves_elsewhere_check();
+   assert(told == 0);
+
+   for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+      remove(files[i]);
+   remove("elsewhere_def/c");
+   remove("elsewhere_use/c");
+   remove("elsewhere_def");
+   remove("elsewhere_use");
+   on_share = was_share;
 }
 
 int main(void)
@@ -845,7 +1161,22 @@ int main(void)
       capture_and_wait();
       assert(opens == before + 2);
       assert(memcmp(current->buffer, ram, SRAM_SIZE) == 0);
+      assert(osd_errors == i && "a failed autosave was not told of");
    }
+   /* once, however often it fails until it works again */
+   memset(ram, 0x31, SRAM_SIZE);
+   slock_lock(io_lock);
+   fail_stage = 1;
+   slock_unlock(io_lock);
+   for (i = 0; i < 4; i++)
+      capture_and_wait();
+   assert(osd_errors == 6);
+   slock_lock(io_lock);
+   fail_stage = 0;
+   slock_unlock(io_lock);
+   capture_and_wait();
+   capture_and_wait();
+   assert(osd_errors == 6 && memcmp(disk_image, ram, SRAM_SIZE) == 0);
    /* A partial write also needs repair if SRAM reverts to the last
     * successfully saved image before the next request. */
    memset(ram, 9, SRAM_SIZE);
@@ -880,7 +1211,9 @@ int main(void)
    test_recovery_file();
    test_silent_share();
    test_save_stays_on_share();
+   test_recovery_loaded();
    test_larger_save();
+   test_saves_elsewhere();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");

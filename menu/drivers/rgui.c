@@ -213,6 +213,8 @@ typedef struct
    uint16_t hover_color;
    uint16_t normal_color;
    uint16_t title_color;
+   uint16_t quick_background;
+   uint16_t quick_tile;
    uint16_t bg_dark_color;
    uint16_t bg_light_color;
    uint16_t border_dark_color;
@@ -451,6 +453,7 @@ typedef struct
    size_t playlist_selection_ptr;
    size_t playlist_selection[NAME_MAX_LENGTH];
    size_t playlist_mainmenu_selection[RGUI_MAINMENU_LAST]; /* History + Favorites */
+   menu_grid_palette_t grid_palette;
    rgui_colors_t colors;   /* int16_t alignment */
 
    struct scaler_ctx image_scaler;
@@ -1872,6 +1875,18 @@ static void rgui_fonts_free(rgui_t *rgui)
 #endif
 }
 
+#ifdef HAVE_LANGEXTRA
+/* The menu is in English, though it is not what was chosen: @msg says why */
+static void rgui_fonts_english(rgui_t *rgui, enum msg_hash_enums msg)
+{
+   const char *_msg = msg_hash_to_str(msg);
+   rgui_fonts_free(rgui);
+   if (msg_hash_show_english())
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+#endif
+
 static bool rgui_fonts_init(rgui_t *rgui)
 {
 #ifdef HAVE_LANGEXTRA
@@ -1908,7 +1923,6 @@ static bool rgui_fonts_init(rgui_t *rgui)
             configuration_set_bool(settings,
                   settings->bools.menu_rgui_extended_ascii, true);
             rgui->flags                |= RGUI_FLAG_EXTENDED_ASCII_ENABLE;
-            rgui->language              = language;
             goto english;
          }
 
@@ -1928,11 +1942,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
              || !rgui->fonts.jpn_10x10
              || !rgui->fonts.kor_10x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -1953,11 +1963,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
          if (   !rgui->fonts.eng_10x10
              || !rgui->fonts.rus_10x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -1990,11 +1996,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
          if (   !rgui->fonts.eng_6x10
              || !rgui->fonts.extra_6x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -2010,15 +2012,10 @@ static bool rgui_fonts_init(rgui_t *rgui)
       case RETRO_LANGUAGE_PERSIAN:
       case RETRO_LANGUAGE_HEBREW:
       default:
-      {
-         const char *_msg = msg_hash_to_str(MSG_RGUI_INVALID_LANGUAGE);
          /* We do not have fonts for these
           * languages - fallback to English */
-         *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         rgui_fonts_english(rgui, MSG_RGUI_INVALID_LANGUAGE);
          goto english;
-      }
    }
 
    return true;
@@ -2041,7 +2038,8 @@ english:
    rgui->font_width_stride  = FONT_WIDTH_STRIDE;
    rgui->font_height_stride = FONT_HEIGHT_STRIDE;
 
-   rgui->language           = RETRO_LANGUAGE_ENGLISH;
+   /* What this font is loaded for: not to be loaded again until it changes */
+   rgui->language           = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
 
    return true;
 }
@@ -3638,6 +3636,9 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    }
    if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
    {
+#ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(rgui->media.queue, (struct gfx_music_player*)rgui->media_gpu.music_player);
+#endif
       gfx_thumbnail_set_repeat(&rgui->media_gpu, !once);
       gfx_thumbnail_animate(&rgui->media_gpu, now);
       if (!rgui->media.settings_open && gfx_thumbnail_take_completed(&rgui->media_gpu) && once)
@@ -3658,6 +3659,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       video_player_set_threads(gfx_thumbnail_anim_threads_wanted());
       gfx_media_cpu_set_repeat(rgui->media_player, !once);
 #ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(rgui->media.queue, gfx_media_cpu_music(rgui->media_player));
       gfx_media_cpu_set_music_dims(rgui->media_player, rgui_media_music_dims());
 #endif
       if (gfx_media_cpu_poll(rgui->media_player, now) == VIDEO_PLAYER_ENDED)
@@ -4689,9 +4691,16 @@ static void rgui_prepare_colors(
       theme_colors.particle_color       = current_theme->particle_color;
    }
 
+   rgui->grid_palette.background = theme_colors.bg_dark_color;
+   rgui->grid_palette.text       = theme_colors.normal_color;
+   rgui->grid_palette.accent     = theme_colors.hover_color;
    rgui->colors.hover_color             = argb32_to_pixel_platform_format(theme_colors.hover_color);
    rgui->colors.normal_color            = argb32_to_pixel_platform_format(theme_colors.normal_color);
    rgui->colors.title_color             = argb32_to_pixel_platform_format(theme_colors.title_color);
+   rgui->colors.quick_background = argb32_to_pixel_platform_format(
+         MIN(theme_colors.bg_dark_color, (theme_colors.bg_dark_color & 0xFFFFFFu) | 0xC7000000u));
+   rgui->colors.quick_tile = argb32_to_pixel_platform_format(
+         MIN(theme_colors.bg_light_color, (theme_colors.bg_light_color & 0xFFFFFFu) | 0xD4000000u));
    rgui->colors.bg_dark_color           = argb32_to_pixel_platform_format(theme_colors.bg_dark_color);
    rgui->colors.bg_light_color          = argb32_to_pixel_platform_format(theme_colors.bg_light_color);
    rgui->colors.border_dark_color       = argb32_to_pixel_platform_format(theme_colors.border_dark_color);
@@ -6466,7 +6475,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    }
    if (menu_setting_is_response(entry))
    {
-      const float *samples = menu_setting_response_samples();
+      const float *samples = menu_setting_response_samples(entry->enum_idx);
       unsigned previous = 0;
       unsigned span = rgui->font_height_stride - 2;
       int marker = menu_response_track(entry, left, y + height,
@@ -6793,7 +6802,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
       enum menu_media_icon icon, const char *label, uint16_t color)
 {
    const gfx_media_view_t *view = menu_media_view(&rgui->media);
-   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, index);
    uint32_t *rows;
    int size = MIN(32, MIN(button->w,button->h));
    int left = button->x + (button->w-size)/2;
@@ -6820,6 +6829,9 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    if (left < 0 || top < 0 || left+size > (int)VIDEO_SCALE_W(dims) ||
          top+size > (int)VIDEO_SCALE_H(dims))
       return false;
+   icon = (enum menu_media_icon)(icon
+         + MEDIA_ICON_STYLE(GFX_MEDIA_STYLE(view->layout, index))
+         * MEDIA_ICON_BASE_COUNT);
    rows = rgui->media_icon_rows[icon];
    if (rgui->media_icon_size[icon] != size)
    {
@@ -6860,6 +6872,23 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    return true;
 }
 
+static void rgui_media_slider_fill(rgui_t *rgui, unsigned dims,
+      gfx_media_rect_t r, int radius, uint16_t color)
+{
+   int i;
+   for (i = 0; i < radius; i++)
+   {
+      int dx = menu_media_inset(radius, i);
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x + dx, r.y + i, r.w - 2*dx, 1, color);
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x + dx, r.y + r.h - 1 - i, r.w - 2*dx, 1, color);
+   }
+   if (r.h > 2*radius)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+            r.x, r.y + radius, r.w, r.h - 2*radius, color);
+}
+
 RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
 {
    const gfx_media_view_t *view;
@@ -6874,6 +6903,35 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    gfx_media_receive_slot(&rgui->media.mailbox.slots);
    view = menu_media_view(&rgui->media);
    rgui_media_subtitle_draw(rgui, dims);
+   gfx_media_receive_slot(&rgui->media.pick_slots);
+   {
+      const menu_media_pick_view_t *p = &rgui->media.pick_views[
+            gfx_media_read_slot(&rgui->media.pick_slots)];
+      if (p->rows)
+      {
+         bar = p->panel;
+         bar.h /= (int)p->rows + 1;
+         limit = (bar.w - 6) / MAX(1, rgui->font_width_stride);
+         for (i = 0; i <= p->rows; i++, bar.y += bar.h)
+         {
+            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+                  bar.x, bar.y, bar.w, bar.h, i == p->focus + 1 ?
+                  rgui->colors.bg_light_color : rgui->colors.shadow_color);
+            strlcpy(caption, p->label[i], sizeof(caption));
+            if (utf8len(caption) > limit)
+               *(char*)utf8skip(caption, limit) = 0;
+            if (bar.h >= (int)rgui->font_height_stride)
+               rgui_blit_line(rgui, bar.x + 3, bar.y + (bar.h - rgui->font_height_stride) / 2,
+                     caption, rgui->colors.normal_color, rgui->colors.shadow_color);
+         }
+         return;
+      }
+   }
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   /* The editor draws the draft transport over the live frame. */
+   if (menu_media_placement_active())
+      return;
+#endif
    if (!view->visible || !view->layout.unit) return;
    bar = view->layout.panel;
    if ((menu_media_fill(view->layout.style, true) >> 24) != 0)
@@ -6882,8 +6940,10 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             rgui->colors.shadow_color);
    bar = view->layout.timeline;
    if (!view->image)
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-            rgui->colors.bg_light_color);
+   {
+      int radius = menu_media_track_rect(&bar, view->layout.timeline_style);
+      rgui_media_slider_fill(rgui, dims, bar, radius, rgui->colors.bg_light_color);
+   }
    position = view->dragging ? view->drag_us : view->playback.position_us;
    if (!view->image && view->playback.duration_us > 0)
    {
@@ -6892,11 +6952,15 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       if (fraction < 0.0) fraction = 0.0;
       if (fraction > 1.0) fraction = 1.0;
       bar.w = (int)(bar.w * fraction);
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-            rgui->colors.hover_color);
-      if (menu_media_timeline_thumb(view,bar.w,&thumb))
-         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-               thumb.x, thumb.y, thumb.w, thumb.h, rgui->colors.normal_color);
+      rgui_media_slider_fill(rgui, dims, bar,
+            MEDIA_ICON_STYLE(view->layout.timeline_style) == MEDIA_TRACK_ROUNDED
+            ? MIN(bar.w, bar.h) / 2 : 0, rgui->colors.hover_color);
+      if (menu_media_timeline_thumb(view, bar.w, &thumb))
+      {
+         int radius = menu_media_thumb_rect(&thumb, &view->layout.timeline, bar.w,
+               view->layout.timeline_style);
+         rgui_media_slider_fill(rgui, dims, thumb, radius, rgui->colors.normal_color);
+      }
    }
    menu_media_controls_time(elapsed, sizeof(elapsed), position, view->playback.duration_us);
    menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us,
@@ -6952,9 +7016,9 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       unsigned action = GFX_MEDIA_BINDING(view->layout, i);
       unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
-      char jump[8];
+      char jump[12];
       const char *caption_text = labels[action];
-      const gfx_media_rect_t *button = &view->layout.buttons[i];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, i);
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
       bool enabled = view->pages && (action == 2 || action == 3)
             ? (view->directions & (action == 2 ? 1u : 2u)) != 0
@@ -6989,17 +7053,21 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      if (!focused && !active && (view->layout.style & 0xfff))
+      if ((!focused && !active && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff))
+            || MEDIA_SHAPE(GFX_MEDIA_STYLE(view->layout, i)))
       {
-         uint32_t bg = menu_media_fill(view->layout.style, false);
-         int radius = menu_media_radius(view->layout.style, button);
+         uint32_t bg = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
+         unsigned pixel = active ? (focused ? rgui->colors.normal_color :
+               rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
+               : argb32_to_pixel_platform_format(bg);
+         int radius = menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), button);
          int j;
-         for (j = 0; (bg >> 24) && j < button->h; j++)
+         for (j = 0; (active || focused || (bg >> 24)) && j < button->h; j++)
          {
             int edge = MIN(j, button->h-1-j);
             int dx = edge < radius ? menu_media_inset(radius, edge) : 0;
             rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-                  button->x+dx, button->y+j, button->w-2*dx, 1, argb32_to_pixel_platform_format(bg));
+                  button->x+dx, button->y+j, button->w-2*dx, 1, pixel);
          }
       }
       else
@@ -7335,6 +7403,66 @@ static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
          x, y, w, h, argb32_to_pixel_platform_format(argb));
 }
 
+static void rgui_update_savestate_thumbnail_image(void *data);
+
+static void rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   thumbnail_t *thumb = &rgui->mini_left_thumbnail;
+   int sw, sh, width, height, i, j;
+   if (menu_savestate_thumbnail_path_update(rgui->savestate_thumbnail_file_path,
+            sizeof(rgui->savestate_thumbnail_file_path), &rgui->savestate_thumbnail_key,
+            slot, false))
+   {
+      rgui_reset_savestate_thumbnail(rgui);
+      rgui_update_savestate_thumbnail_image(rgui);
+   }
+   if (!thumb->is_valid || !thumb->data ||
+         !string_is_equal(thumb->path, rgui->savestate_thumbnail_file_path))
+      return;
+   sw = VIDEO_SCALE_W(thumb->dims);
+   sh = VIDEO_SCALE_H(thumb->dims);
+   if (!sw || !sh)
+      return;
+   width  = MIN(w, h*sw/sh);
+   height = MIN(h, w*sh/sw);
+   x += (w-width)/2;
+   y += (h-height)/2;
+   for (j = 0; j < height; j++)
+   {
+      const uint16_t *src = thumb->data + (j*sh/height)*sw;
+      uint16_t *dst = rgui->frame_buf.data + (y+j)*rgui->frame_buf.stride + x;
+      for (i = 0; i < width; i++)
+         dst[i] = src[i*sw/width];
+   }
+}
+
+static void rgui_quick_rect(void *data, int x, int y, int w, int h, unsigned role)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   uint16_t color = role == QUICK_ACCENT ? rgui->colors.hover_color :
+         role == QUICK_TEXT ? rgui->colors.normal_color :
+         role == QUICK_SELECTED ? rgui->colors.border_dark_color :
+         role == QUICK_TILE ? rgui->colors.quick_tile : rgui->colors.quick_background;
+   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+         disp_get_ptr()->framebuf_dims, x, y, w, h, color);
+}
+
+static void rgui_quick_text(void *data, int x, int y, int width, const char *s, unsigned role)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   unsigned dims = disp_get_ptr()->framebuf_dims;
+   int row = MIN(VIDEO_SCALE_H(dims)/12, VIDEO_SCALE_W(dims)/8);
+   char line[192];
+   width = MIN(width, (int)VIDEO_SCALE_W(dims)-x);
+   if (width <= 0 || !rgui->font_width_stride)
+      return;
+   utf8cpy(line, sizeof(line), s, width/rgui->font_width_stride);
+   rgui_blit_line(rgui, x, y + MAX(0,(row-(int)rgui->font_height_stride)/2), line,
+         role == QUICK_ACCENT ? rgui->colors.hover_color : rgui->colors.normal_color,
+         rgui->colors.shadow_color);
+}
+
 static void rgui_render(void *data, unsigned dims,
       bool is_idle)
 {
@@ -7386,6 +7514,7 @@ static void rgui_render(void *data, unsigned dims,
 #endif
    const char *msgbox             = NULL;
    uint16_t *own_frame            = NULL;
+   bool quick;
 
    /* Sanity check */
    if (!rgui || !rgui->frame_buf.data)
@@ -7463,8 +7592,14 @@ static void rgui_render(void *data, unsigned dims,
          && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
       return;
 
-   if (menu_settings_take_redraw())
+   quick = menu_quick_software_update(p_disp->framebuf_dims,
+         show_fs_thumbnail || (msgbox && *msgbox) || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER));
+   if (menu_settings_take_redraw() || quick)
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+      rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+#endif
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
    {
       msg_force = p_disp->flags & GFX_DISP_FLAG_MSG_FORCE;
@@ -7584,6 +7719,18 @@ static void rgui_render(void *data, unsigned dims,
          upscale_level);
 
    rgui->file_image_presented = false;
+   if (quick)
+   {
+      menu_quick_canvas_t canvas;
+      canvas.data = rgui;
+      canvas.rect = rgui_quick_rect;
+      canvas.text = rgui_quick_text;
+      canvas.preview = rgui_quick_preview;
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+            p_disp->framebuf_dims, 0, 0, fb_width, VIDEO_SCALE_H(p_disp->framebuf_dims), 0);
+      menu_quick_software_draw(&canvas);
+      goto draw_cursor;
+   }
 
    /* Render background */
    rgui_render_background(rgui, p_disp->framebuf_dims, fb_pitch);
@@ -7644,6 +7791,10 @@ static void rgui_render(void *data, unsigned dims,
             && menu_media_selected_is_image(menu_st);
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
       rgui_media_draw(rgui, p_disp->framebuf_dims);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      menu_media_draw_edit(menu_media_view(&rgui->media), rgui,
+            p_disp->framebuf_dims, rgui_grid_rect);
+#endif
 
       /* Get thumbnail title */
       if (!menu_media_view(&rgui->media)->statusbars_hidden
@@ -7725,6 +7876,9 @@ static void rgui_render(void *data, unsigned dims,
       size_t selection               = menu_st->selection_ptr;
       unsigned title_y               = rgui->term_layout.start_y - rgui->font_height_stride - 1;
       unsigned sublabel_y            = (rgui->term_layout.height * rgui->font_height_stride) + rgui->term_layout.start_y + 4;
+      unsigned preview_cols = menu_pad_column() ? rgui->term_layout.width / 3
+            : menu_setting_has_input_preview(menu_st->stick_preview.id)
+            ? rgui->term_layout.width / 5 : 0;
       unsigned term_end_x            = rgui->term_layout.start_x + (rgui->term_layout.width * rgui->font_width_stride);
       bool show_entries              = (rgui->flags & RGUI_FLAG_DRAW_ENTRY_SKIP) ? false : true;
       bool browser_image = rgui_inline_thumbnails
@@ -7937,6 +8091,7 @@ static void rgui_render(void *data, unsigned dims,
          rgui_settings_brackets(rgui, MENU_LIST_GET(menu_list, 0), rows,
                new_start, end, selection, p_disp->framebuf_dims);
 
+      term_end_x -= preview_cols * rgui->font_width_stride;
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {
          const char *draw_text;
@@ -7986,7 +8141,7 @@ static void rgui_render(void *data, unsigned dims,
             entry_value      = entry->value;
 
          /* Get base length of entry title field */
-         entry_title_max_len = rgui->term_layout.width - (1 + 2);
+         entry_title_max_len = rgui->term_layout.width - preview_cols - (1 + 2);
 
          /* If showing mini thumbnails, reduce title field length accordingly */
          if (show_mini_thumbnails)
@@ -8062,7 +8217,11 @@ static void rgui_render(void *data, unsigned dims,
          switch (entry_value_type)
          {
             case RGUI_ENTRY_VALUE_TEXT:
-               if (menu_entry_is_settings_link(entry) && entry_title_max_len >= 3
+               /* Direct Quick Menu actions and settings links both use
+                * the localized More value. Give them one marker. */
+               if (!badge && !entry->file_metadata &&
+                     string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)) &&
+                     entry_title_max_len >= 3
                      && value_end_x >= 2 * rgui->font_width_stride)
                {
                   unsigned i;
@@ -8100,7 +8259,7 @@ static void rgui_render(void *data, unsigned dims,
                   entry_value_len = MAX(entry_value_len, 2u);
                else if (entry_selected && menu_setting_is_overlay_position(entry->enum_idx))
                   entry_value_len = MAX(entry_value_len, 6u);
-               else if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+               else if (entry_selected && (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
                      || entry->enum_idx == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY
                      || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
                   entry_value_len = MAX(entry_value_len, 4u);
@@ -8330,7 +8489,7 @@ static void rgui_render(void *data, unsigned dims,
                      unsigned k;
                      menu_input_meter_track(entry, left, mid, 5 * cell,
                            rgui->font_height_stride / 2, travel.marker, 1);
-                     if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+                     if (menu_setting_is_player_threshold(entry->enum_idx))
                         menu_axis_threshold_draw(rgui, p_disp->framebuf_dims, left,
                               mid, 5 * cell, travel.marker, 1, 1, entry_value_color,
                               rgui_diagram_rect);
@@ -8343,7 +8502,7 @@ static void rgui_render(void *data, unsigned dims,
                         for (k = 0; k < 5 * cell; k += 2)
                            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
                                  p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
-                        if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                        if (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
                            menu_sensitivity_draw(&travel, rgui, p_disp->framebuf_dims,
                                  left, mid, 5 * cell, 1, 1, entry_value_color, rgui_diagram_rect);
                         else
@@ -8401,6 +8560,20 @@ static void rgui_render(void *data, unsigned dims,
             rgui_blit_line(rgui, x, y, ">",
                   entry_color, rgui->colors.shadow_color);
       }
+
+      term_end_x += preview_cols * rgui->font_width_stride;
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_column() && show_entries && !menu_pad_binding())
+         menu_pad_software(rgui, p_disp->framebuf_dims,
+               term_end_x - preview_cols * rgui->font_width_stride, term_end_x,
+               rgui->term_layout.start_y, sublabel_y - 4, rgui_grid_rect, rgui_grid_label);
+#endif
+      if (preview_cols && show_entries)
+         menu_stick_preview_draw(NULL, rgui, p_disp->framebuf_dims,
+               term_end_x, rgui->term_layout.start_y, sublabel_y - 4,
+               rgui->term_layout.start_y + (selection - new_start) * rgui->font_height_stride
+                  + rgui->font_height_stride / 2,
+               preview_cols * rgui->font_width_stride, rgui_grid_rect);
 
       /* Draw mini thumbnails, if required: the camera preview at the
        * foot, clear of the camera page's few entries */
@@ -8509,6 +8682,16 @@ static void rgui_render(void *data, unsigned dims,
             || (!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
             || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING))
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible() && !menu_pad_column())
+   {
+      menu_pad_software(rgui, p_disp->framebuf_dims,
+            0, VIDEO_SCALE_W(p_disp->framebuf_dims),
+            rgui->term_layout.start_y + entries_end * rgui->font_height_stride,
+            VIDEO_SCALE_H(p_disp->framebuf_dims) - 3 * rgui->font_height_stride,
+            rgui_grid_rect, rgui_grid_label);
+   }
+#endif
    if (menu_camera_preview_fullscreen() && rgui->camera_thumbnail.is_valid)
    {
       unsigned w = VIDEO_SCALE_W(p_disp->framebuf_dims);
@@ -8534,8 +8717,14 @@ static void rgui_render(void *data, unsigned dims,
       const menu_dialog_t *d = &menu_st->dialog_st;
       /* Draw popup directly on top of the menu; the messagebox
        * paints its own opaque background within its footprint. */
-      rgui_render_messagebox(rgui, msgbox, menu_st->dialog_st.heading,
-            p_disp->framebuf_dims);
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_binding())
+         menu_pad_prompt_software(rgui, p_disp->framebuf_dims, rgui->font_width_stride,
+               rgui->font_height_stride, rgui_grid_rect, rgui_grid_label, rgui_canvas_span);
+      else
+#endif
+         rgui_render_messagebox(rgui, msgbox, menu_st->dialog_st.heading,
+               p_disp->framebuf_dims);
       if (strcmp(rgui->msgbox_drawn, msgbox))
          strlcpy(rgui->msgbox_drawn, msgbox, sizeof(rgui->msgbox_drawn));
       rgui->msgbox_epoch     = d->button_epoch;
@@ -8544,8 +8733,9 @@ static void rgui_render(void *data, unsigned dims,
    }
 
    menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label,
-         rgui_canvas_span);
+         rgui_canvas_span, &rgui->grid_palette);
 
+draw_cursor:
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {
       bool cursor_visible   = video_fullscreen
@@ -9436,9 +9626,19 @@ static void rgui_free(void *data)
    if (!rgui)
       return;
 
+#ifdef HAVE_LANGEXTRA
+   /* Another menu may have a font for the language */
+   {
+      unsigned chosen = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
+      if (chosen != *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+         msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, chosen);
+   }
+#endif
+
    rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
    rgui_cancel_thumbnail(1, &rgui->left_thumbnail_queue_size);
    rgui_media_close(rgui, false);
+   menu_media_controls_free_extras(&rgui->media);
    rgui_camera_close(rgui);
    scaler_ctx_gen_reset(&rgui->image_scaler);
    free(rgui->camera_row);

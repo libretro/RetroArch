@@ -1,0 +1,27 @@
+// Stage only validated Android profiles, even for loose-file builds.
+ext.packGamepads = providers.gradleProperty('packGamepads').getOrElse('true').toBoolean()
+ext.gamepadResourceDir = layout.buildDirectory.dir('gamepadResources').get().asFile
+def staged = file('assets/autoconfig/android')
+def source = staged.isDirectory() ? staged : file('../../../media/autoconfig/android')
+def profiles = fileTree(source) { include '*.cfg' }
+def packer = file('PackGamepadProfiles.java')
+def enabledProfiles = packGamepads
+def outputDir = gamepadResourceDir
+
+tasks.register('packGamepadProfiles', Exec) {
+  inputs.file(packer)
+  inputs.files(profiles).withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.files(fileTree(source.parentFile) { include 'COPYING' })
+  inputs.property('pack', enabledProfiles)
+  outputs.dir(outputDir)
+  commandLine new File(System.getProperty('java.home'), 'bin/java'), packer, source, outputDir
+  if (!enabledProfiles)
+    args 'loose'
+  doFirst {
+    if (outputDir.exists() && !outputDir.deleteDir())
+      throw new GradleException("Cannot clear generated gamepad resources")
+    outputDir.mkdirs()
+    if (profiles.isEmpty())
+      throw new StopExecutionException()
+  }
+}

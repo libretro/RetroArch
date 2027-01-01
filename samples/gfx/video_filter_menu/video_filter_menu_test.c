@@ -25,7 +25,9 @@
  *    again, and a change the frames do not make tells it nothing.
  *
  * With the null driver a stand-in poke lends memory for the filter to
- * draw into: taken when cached, declined when not.
+ * draw into: taken when cached, and when not only for a filter that
+ * says it never reads it. A frame drawn again, as under the menu, is
+ * filtered once more at most.
  *
  * HARNESS_VIDEO_DRIVER=gl, glcore, vulkan or (on macOS) metal, under a
  * display (Xvfb on Linux), runs the same steps on that driver, which
@@ -540,6 +542,8 @@ static void lane_told_in_place(void)
 #define LEND_PITCH (512 * sizeof(uint32_t))
 static uint32_t     lend_mem[512 * 400];
 static unsigned     lend_flags;
+static unsigned     lend_access;
+static bool         lend_none;
 static const void  *lend_seen;
 static unsigned     lend_seen_pitch;
 static bool (*lend_inner)(void*, const void*, unsigned, uint64_t, unsigned,
@@ -552,7 +556,8 @@ static bool lend_framebuffer(void *data, struct retro_framebuffer *fb)
    fb->pitch        = LEND_PITCH;
    fb->format       = RETRO_PIXEL_FORMAT_XRGB8888;
    fb->memory_flags = lend_flags;
-   return fb->width <= 512 && fb->height <= 400;
+   lend_access      = fb->access_flags;
+   return !lend_none && fb->width <= 512 && fb->height <= 400;
 }
 
 static bool lend_frame(void *data, const void *frame, unsigned dims,
@@ -576,7 +581,18 @@ static void lend_drain(void)
 #endif
 }
 
-static void lane_filter_lent(void)
+/* The cached frame drawn again */
+static void lend_redraw(void)
+{
+   lend_seen = NULL;
+   video_driver_cached_frame();
+#ifdef HAVE_THREADS
+   if (video_state_get_ptr()->thread_wrapper_active)
+      video_thread_wait_idle();
+#endif
+}
+
+static void lane_filter_lent(bool write_only)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    unsigned had = failures;
@@ -586,7 +602,10 @@ static void lane_filter_lent(void)
    size_t i;
    bool drawn   = false;
 
-   choose_filter("widen32.filt");       /* 480x320, XRGB8888 */
+   uint32_t *kept;
+
+   /* 480x320, XRGB8888 */
+   choose_filter(write_only ? "widen32w.filt" : "widen32.filt");
    menu_open(false);
    pump(2);
    if (video_st->thread_wrapper_active)
@@ -615,6 +634,7 @@ static void lane_filter_lent(void)
       hooked_video.frame                         = lend_frame;
    }
 
+   memset(lend_mem, 0, sizeof(lend_mem));
    lend_flags = RETRO_MEMORY_TYPE_CACHED;
    lend_drain();
    CHECK(lend_seen == lend_mem, "a filter draws into cached lent memory");
@@ -625,16 +645,45 @@ static void lane_filter_lent(void)
    CHECK(video_driver_cached_frame_info(&info_dims, &info_pitch, &info_cpu),
          "and the driver's retire leaves the core's cached frame");
 
+   CHECK(((lend_access & RETRO_MEMORY_ACCESS_READ) != 0) != write_only,
+         "the driver is told whether the filter reads");
+
    lend_flags = 0;
    lend_drain();
-   CHECK(lend_seen == video_st->state_buffer,
-         "uncached lent memory is left alone");
-   CHECK(lend_seen_pitch == 480 * sizeof(uint32_t),
-         "and the frontend's buffer is packed");
+   if (write_only)
+      CHECK(lend_seen == lend_mem,
+            "uncached lent memory does for a filter that only writes it");
+   else
+   {
+      CHECK(lend_seen == video_st->state_buffer,
+            "uncached lent memory is left alone");
+      CHECK(lend_seen_pitch == 480 * sizeof(uint32_t),
+            "and the frontend's buffer is packed");
+   }
+
+   /* Drawn again, with a mark in the buffer the filter would undo */
+   kept      = (uint32_t*)video_st->state_buffer;
+   lend_redraw();
+   CHECK(lend_seen == kept, "a frame drawn again is in memory that stays");
+   lend_redraw();
+   kept[7]  ^= 0xffffff;
+   lend_mem[7] = kept[7];
+   lend_redraw();
+   CHECK(lend_seen == kept && kept[7] == lend_mem[7],
+         "and is not filtered every time");
+   lend_none = true;
+   lend_drain();
+   CHECK(lend_seen == kept && kept[7] != lend_mem[7],
+         "and the core's next frame is");
+   lend_none = false;
+   /* The driver's own tables again */
+   command_event(CMD_EVENT_REINIT, NULL);
 
    menu_open(true);
    if (failures == had)
-      fprintf(stderr, "[pass] a filter draws where the driver lends\n");
+      fprintf(stderr, "[pass] a filter that %s draws where the driver "
+            "lends, and once for a frame drawn again\n",
+            write_only ? "only writes" : "may read");
 }
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
@@ -984,6 +1033,87 @@ static void lane_session_present(void)
 
 /* ------------------------------------------------------------------ */
 
+/* A core of 10 bits a channel has the picture the same core has with 8,
+ * with a filter and without, before and after Enable is turned. All of it
+ * while the core's frames are recorded, which the driver has no part in:
+ * the screen is read at the first go. */
+static uint8_t *ten_bits_screen(unsigned fmt, unsigned step, size_t *len)
+{
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   bool (*set_format)(unsigned) = lib ? (bool (*)(unsigned))dylib_proc(lib,
+         "filter_core_set_format") : NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool filtered                  = step == 1 || step == 3;
+   uint8_t *screen;
+
+   *len = 0;
+   CHECK(set_format && set_format(fmt), "10 bits: the format was refused");
+   if (!set_format)
+      return NULL;
+   if (video_st->state_filter)
+      remove_filter();
+   if (!config_get_ptr()->bools.video_filter_enable)
+      toggle_enable();
+   command_event(CMD_EVENT_REINIT, NULL);
+   pump(2);
+   if (step)
+      choose_filter("Normal2x.filt");
+   if (step > 1)
+      toggle_enable();
+   if (step > 2)
+      toggle_enable();
+   CHECK((video_st->state_filter != NULL) == (step != 0),
+         "10 bits: the filter is not loaded");
+   CHECK(config_get_ptr()->bools.video_filter_enable == (step != 2),
+         "10 bits: Enable is not as it was set");
+   if (filtered)
+      CHECK(!video_st->source_10bit,
+            "10 bits: the driver was set up for what the filter is given");
+   menu_open(false);
+   pump(6);
+   screen = read_screen(len);
+   menu_open(true);
+   return screen;
+}
+
+static void lane_ten_bits(void)
+{
+   static const char *const steps[] = {
+      "no filter", "Normal2x", "Enable off", "Enable on again" };
+   recording_state_t *record_st = recording_state_get_ptr();
+   bool enable                  = record_st->enable;
+   unsigned had                 = failures;
+   unsigned step;
+
+   hook_install();
+   record_st->enable = true;
+   for (step = 0; step < 4; step++)
+   {
+      char what[256];
+      size_t i, len_a, len_b, off = 0;
+      uint8_t *a = ten_bits_screen(RETRO_PIXEL_FORMAT_XRGB8888, step, &len_a);
+      uint8_t *b = ten_bits_screen(RETRO_PIXEL_FORMAT_XRGB2101010, step, &len_b);
+      if (real_driver)
+      {
+         snprintf(what, sizeof(what), "10 bits, %s: the screen could not be "
+               "read", steps[step]);
+         CHECK(a && b && len_a == len_b, what);
+      }
+      if (a && b && len_a == len_b)
+         for (i = 0; i < len_a; i++)
+            if (abs((int)a[i] - (int)b[i]) > 1)
+               off++;
+      snprintf(what, sizeof(what), "10 bits, %s: %u of %u samples are not "
+            "as with 8", steps[step], (unsigned)off, (unsigned)len_a);
+      CHECK(!off, what);
+      free(a);
+      free(b);
+   }
+   record_st->enable = enable;
+   if (failures == had)
+      fprintf(stderr, "[pass] 10 bits a channel, filtered and not\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -1125,9 +1255,12 @@ int main(int argc, char *argv[])
    if (!real_driver)
    {
       lane_told_in_place();
-      lane_filter_lent();
+      lane_filter_lent(false);
+      lane_filter_lent(true);
       lane_session_present();
    }
+
+   lane_ten_bits();
 
 #ifdef __APPLE__
    /* main_exit() terminates the Cocoa application; the status goes

@@ -12,8 +12,15 @@ CFLAGS += -std=gnu99 -O1 -Wall -Wno-unused-function \
 
 all: $(TARGET)
 
-$(TARGET): waveout_test.c $(ROOT)/audio/drivers/waveout.c $(ROOT)/audio/audio_upmix.c
-	$(CC) $(CFLAGS) -o $@ waveout_test.c $(ROOT)/audio/audio_upmix.c -lwinmm
+SOURCES := waveout_test.c \
+	$(ROOT)/audio/audio_upmix.c \
+	$(ROOT)/libretro-common/features/features_cpu.c \
+	$(ROOT)/libretro-common/compat/compat_strl.c \
+	$(ROOT)/libretro-common/time/rtime.c \
+	$(ROOT)/libretro-common/rthreads/rthreads.c
+
+$(TARGET): $(SOURCES) $(ROOT)/audio/drivers/waveout.c
+	$(CC) $(CFLAGS) -o $@ $(SOURCES) -lwinmm
 
 check: all
 	@test -n "$(WINE)" || { echo "no wine" >&2; exit 1; }

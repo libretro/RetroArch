@@ -66,6 +66,8 @@ typedef struct menu_rows
    bool browser_sortable;
    /* Content preview rows can lend paths while sorting is unavailable. */
    bool browser_preview;
+   /* Collect titles and identifiers without binding driver callbacks. */
+   bool quick_sort_scan;
 } menu_rows_t;
 
 static INLINE void *menu_rows_get_userdata_at_offset(const menu_rows_t *list, size_t idx)
@@ -259,6 +261,12 @@ char *menu_string_store_dup_len(struct menu_string_store *strings,
       const char *s, size_t len);
 bool menu_string_store_has(const struct menu_string_store *strings,
       const char *s);
+/* Start with a NULL hint and use it only during one walk of the same
+ * retained store. The reader owns the hint. */
+struct menu_string_store_block;
+bool menu_string_store_has_cached(const struct menu_string_store *strings,
+      const char *s, const struct menu_string_store_block **hint);
+
 /* Freeze the current walk blocks and continue in a new head. The
  * returned snapshot is borrowed from the updated store. NULL leaves
  * the original store writable and the preview must copy its names. */

@@ -161,6 +161,7 @@ typedef struct core_backup_handle
    enum core_backup_status status;
    bool crc_match;
    bool success;
+   bool partial;      /* the backup file is begun, and not whole yet */
 #ifdef HAVE_CORE_SIGNATURES
    /* A checked restore: the store as the push saw it (NULL: today's
     * restore), the folder it stages in, and for Install and Trust the
@@ -761,6 +762,7 @@ static void task_core_backup_handler(retro_task_t *task)
             }
 
             /* Open backup file */
+            backup_handle->partial     = true;
 #if defined(HAVE_COMPRESSION)
             backup_handle->backup_file = intfstream_open_rzip_file(
                   backup_handle->backup_path, RETRO_VFS_FILE_ACCESS_WRITE);
@@ -812,6 +814,7 @@ static void task_core_backup_handler(retro_task_t *task)
             nbio_budget_t budget;
             bool failed_read     = false;
             bool failed_write    = false;
+            bool written;
 
             if (backup_handle->copy)
             {
@@ -827,6 +830,7 @@ static void task_core_backup_handler(retro_task_t *task)
                else if (status == RETRO_VFS_COPY_DONE)
                {
                   backup_handle->success = true;
+                  backup_handle->partial = false;
 #ifdef HAVE_CORE_SIGNATURES
                   core_install_copy_sig(backup_handle->core_path,
                         backup_handle->backup_path);
@@ -899,13 +903,26 @@ static void task_core_backup_handler(retro_task_t *task)
                free(backup_handle->core_file);
                backup_handle->core_file   = NULL;
 
-               /* Close backup file */
-               intfstream_flush(backup_handle->backup_file);
-               intfstream_close(backup_handle->backup_file);
+               /* Close backup file: the last of it may only be
+                * written now */
+               written = intfstream_flush(backup_handle->backup_file) == 0;
+               if (intfstream_close(backup_handle->backup_file) != 0)
+                  written = false;
                free(backup_handle->backup_file);
                backup_handle->backup_file = NULL;
 
+               if (!written)
+               {
+                  RARCH_ERR("[Core Backup] Failed to write to core backup file: \"%s\".\n",
+                        backup_handle->backup_path);
+                  task_free_error(task);
+                  task_set_error(task, strdup("Failed to write to core backup file."));
+                  backup_handle->status = CORE_BACKUP_END;
+                  break;
+               }
+
                backup_handle->success = true;
+               backup_handle->partial = false;
 #ifdef HAVE_CORE_SIGNATURES
                core_install_copy_sig(backup_handle->core_path,
                      backup_handle->backup_path);
@@ -1103,7 +1120,12 @@ task_finished:
     * thread, where menu flags are written.  The handle itself is
     * released by task_core_backup_cleanup(). */
    if (backup_handle)
+   {
       core_backup_handle_release_io(backup_handle);
+      /* Left there it would be listed, and restored, as a backup */
+      if (backup_handle->partial)
+         filestream_delete(backup_handle->backup_path);
+   }
    if (task)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
@@ -1779,6 +1801,7 @@ static void task_core_restore_handler(retro_task_t *task)
             nbio_budget_t budget;
             bool failed_read     = false;
             bool failed_write    = false;
+            bool written;
 
             if (backup_handle->copy)
             {
@@ -1884,11 +1907,23 @@ static void task_core_restore_handler(retro_task_t *task)
                free(backup_handle->backup_file);
                backup_handle->backup_file = NULL;
 
-               /* Close core file */
-               intfstream_flush(backup_handle->core_file);
-               intfstream_close(backup_handle->core_file);
+               /* Close core file: the last of it may only be
+                * written now */
+               written = intfstream_flush(backup_handle->core_file) == 0;
+               if (intfstream_close(backup_handle->core_file) != 0)
+                  written = false;
                free(backup_handle->core_file);
                backup_handle->core_file   = NULL;
+
+               if (!written)
+               {
+                  RARCH_ERR("[Core Restore] Failed to write to core file: \"%s\".\n",
+                        backup_handle->core_path);
+                  task_free_error(task);
+                  task_set_error(task, strdup("Failed to write to core file."));
+                  backup_handle->status = CORE_RESTORE_END;
+                  break;
+               }
 
 #ifdef HAVE_CORE_SIGNATURES
                if (core_restore_to_check(backup_handle))

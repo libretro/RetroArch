@@ -133,8 +133,6 @@ $case
 EOF
    name=$preset
    [ "$smooth" = false ] || name=$preset-smooth
-   # d3d12's passes filter an unspecified filter linearly either way.
-   [ "$driver.$preset" != d3d12.rect_unspec ] || tol=1
    for hw in off "$driver"; do
       d="$out/rect-$hw-$name"
       rm -rf "$d"; mkdir -p "$d"

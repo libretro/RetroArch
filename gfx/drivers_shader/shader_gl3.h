@@ -109,6 +109,10 @@ bool gl3_filter_chain_init(gl3_filter_chain_t *chain);
 void gl3_filter_chain_set_passthrough(
       gl3_filter_chain_t *chain, unsigned passthrough);
 
+/* Whether a chain made with viewer_colour draws HDR pictures: where a pass
+ * can't convert what it reads, it has only the others for */
+bool gl3_filter_chain_converts_viewer(const gl3_filter_chain_t *chain);
+
 void gl3_filter_chain_set_viewer_colour(
       gl3_filter_chain_t *chain, const float *rows);
 
@@ -233,12 +237,13 @@ gl3_filter_chain_t *gl3_filter_chain_create_shrink(void);
  * compile sample-colour conversion into the private viewer passes.
  * @beside: a chain of the same preset, on this thread, whose preset is
  * copied rather than parsed again and whose LUT images the new one holds
- * too rather than load its own; NULL for none. */
+ * too rather than load its own; NULL for none. @files: as
+ * video_shader_load_preset_beside() has it. */
 gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       const char *path,
       enum glslang_filter_chain_filter filter,
       bool frame_rect, bool replay, bool viewer_colour,
-      gl3_filter_chain_t *beside);
+      gl3_filter_chain_t *beside, void **files);
 
 /**
  * Deferred (per-frame) filter chain creation API.
@@ -255,22 +260,26 @@ struct video_shader *gl3_filter_chain_get_preset(
 /**
  * gl3_filter_chain_create_deferred:
  *
- * Parse a preset and allocate a chain, load LUT textures, but do NOT
- * compile any shader passes. Returns NULL on failure.
+ * Allocate a chain of a parsed preset, which it owns from here on whatever
+ * is returned, but do NOT compile any shader passes or load LUTs. Returns
+ * NULL on failure, or for a NULL preset.
+ * @last_pass: what is known of its last pass, or NULL to read it.
  * The returned chain is NOT yet usable for rendering.
  **/
 /* The scheduled count may include a copy step pruned after reflection. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred(
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);
 
-/* As gl3_filter_chain_create_deferred, of the preset @from was created
- * deferred of and has compiled no pass of yet: from a copy of what that
- * parsed, no file read. */
+/* As gl3_filter_chain_create_deferred, of a copy of @from's preset: no
+ * file is read. @last_pass is as for @from; NULL while @from has compiled
+ * no pass takes its own. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
       const gl3_filter_chain_t *from,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);
@@ -280,6 +289,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
  * build. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);
@@ -323,6 +333,11 @@ struct slang_text_target;
 /* What the two ask the compiler to print of a pass, for a compile ahead
  * of them (shader_load_deferred_t.text). With a context current. */
 void gl3_filter_chain_text_target(struct slang_text_target *text);
+
+/* The LUTs of @from, a chain of the same preset, taken by @chain ahead of
+ * its passes, on the thread that draws with @from. */
+void gl3_filter_chain_share_luts(gl3_filter_chain_t *chain,
+      gl3_filter_chain_t *from);
 
 /* There too, once every pass is compiled: a draw with pass @pass_index
  * that shades nothing, so that the driver ends its compile here and not

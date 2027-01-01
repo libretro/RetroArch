@@ -37,6 +37,61 @@
 #if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
 #define STB_FONT_STROKES
 #include "stroke_font.h"
+
+#if defined(HAVE_LANGEXTRA) && (defined(HAVE_RGUI) || defined(HAVE_PIX16))
+/* Rasterize only the cells without an exact menu mask. Keep this beside
+ * the stroke face so the bitmap menus share its tables and Hangul forms. */
+void bitmapfont_fill_cjk_strokes(bitmapfont_lut_t *font)
+{
+   stroke_canvas s;
+   unsigned cp;
+   for (cp = font->glyph_min; cp <= font->glyph_max; cp++)
+   {
+      uint16_t *rows = font->rows + (cp - font->glyph_min) * 10;
+      int i;
+      for (i = 0; i < 10 && !rows[i]; i++) {}
+      if (i < 10)
+         continue;
+      s.n = 0;
+      if (cp >= 0xac00)
+         stroke_hangul(cp, &s);
+      else
+      {
+         unsigned gi = stroke_lookup(cp);
+         const struct stroke_entry *e;
+         if (!gi)
+            continue;
+         e = &stroke_glyphs[gi - 0x110000];
+         if (e->mode == 15)
+         {
+            const unsigned char *p = stroke_keybits + e->offset;
+            for (i = 0; i < 10; i++)
+            {
+               int b = i * 10 / 8;
+               rows[i] = ((p[b] | (p[b+1] << 8)) >> (i * 10 % 8)) & 1023;
+            }
+            continue;
+         }
+         stroke_draw(&s, stroke_points + e->offset, e->mode);
+      }
+      for (i = 0; i < s.n && i < 128; i++)
+      {
+         const stroke_line *l = &s.lines[i];
+         int x = l->a / 100, y = (850 - l->b) / 100;
+         int dx = l->c / 100 - x, dy = (850 - l->d) / 100 - y;
+         int steps = MAX(1, MAX(abs(dx), abs(dy)));
+         int j;
+         for (j = 0; j <= steps; j++)
+         {
+            int u = (x * steps + j * dx + steps / 2) / steps;
+            int v = (y * steps + j * dy + steps / 2) / steps;
+            if ((unsigned)u < 10 && (unsigned)v < 10)
+               rows[v] |= 1u << u;
+         }
+      }
+   }
+}
+#endif
 #elif defined(HAVE_MENU)
 #define STB_FONT_PARTICLES
 #include "stroke_particles.h"
@@ -108,7 +163,7 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
    int ascent, descent, line_gap, max_glyph_size;
    stb_face_t *self = (stb_face_t*)calloc(1, sizeof(*self));
 
-#ifndef STB_FONT_PARTICLES
+#if !defined(STB_FONT_PARTICLES) && !defined(STB_FONT_STROKES)
    (void)face_index;
 #endif
    /* stb reads the bytes in place and keeps none past free() */
@@ -144,7 +199,19 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
 #ifdef STB_FONT_STROKES
       if ((self->strokes = stroke_init(font_size, &self->cell_dims,
                   &self->line_metrics)))
+      {
+         self->strokes->bold = face_index == FONT_DRIVER_STROKE_BOLD_FACE;
+         if (face_index == FONT_DRIVER_STROKE_GLUI_FACE)
+         {
+            /* glui/font.ttf uses 1000 units per em and a 90-unit
+             * line gap. Match FreeType's pixel rounding for row layout. */
+            unsigned px = self->strokes->px;
+            self->line_metrics.ascender  = (px * 1075 + 999) / 1000;
+            self->line_metrics.descender = (px * 320 + 999) / 1000;
+            self->line_metrics.height    = (px * 1485 + 500) / 1000;
+         }
          return self;
+      }
 #endif
       if (!font_rasterizer_stb_init_builtin(self, font_size))
          goto error;

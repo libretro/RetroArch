@@ -65,7 +65,9 @@ typedef struct
 } fmsynth_op_t;
 
 /* One cell of the modulation matrix: operator 'from' modulates operator 'to'
- * with the given depth (in carrier cycles). to == from is self-feedback. */
+ * with the given depth (in carrier cycles). to == from is self-feedback;
+ * otherwise from must be the higher of the two, as the voice engine runs
+ * the operators from the last to the first. */
 typedef struct
 {
    unsigned char to;

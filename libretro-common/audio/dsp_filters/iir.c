@@ -28,6 +28,9 @@
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
+#include "dsp_round.h"
+
 #define sqr(a) ((a) * (a))
 
 /* filter types */
@@ -125,6 +128,9 @@ static void iir_process(void *data, struct dspfilter_output *output,
       out[1]     = r;
    }
 
+   dsp_flush_pair(&yn1_l, &yn2_l);
+   dsp_flush_pair(&yn1_r, &yn2_r);
+
    iir->l.xn1 = xn1_l;
    iir->l.xn2 = xn2_l;
    iir->l.yn1 = yn1_l;
@@ -170,26 +176,22 @@ static void iir_process_i16(void *data,
 
       fwd = (int64_t)nb0 * in_l + (int64_t)nb1 * xn1_l + (int64_t)nb2 * xn2_l;
       acc = fwd * 65536 - (int64_t)na1 * yn1_l - (int64_t)na2 * yn2_l;
-      v   = (acc >= 0) ?  (int32_t)(( acc + (1LL << 39)) >> 40)
-                       : -(int32_t)((-acc + (1LL << 39)) >> 40);
+      v   = (int32_t)dsp_round_shift(acc, 40);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       xn2_l = xn1_l; xn1_l = in_l;
       yn2_l = yn1_l;
-      yn1_l = (acc >= 0) ?  (( acc + (1LL << 23)) >> 24)
-                         : -((-acc + (1LL << 23)) >> 24);
+      yn1_l = dsp_round_shift(acc, 24);
       out[0] = (int16_t)v;
 
       fwd = (int64_t)nb0 * in_r + (int64_t)nb1 * xn1_r + (int64_t)nb2 * xn2_r;
       acc = fwd * 65536 - (int64_t)na1 * yn1_r - (int64_t)na2 * yn2_r;
-      v   = (acc >= 0) ?  (int32_t)(( acc + (1LL << 39)) >> 40)
-                       : -(int32_t)((-acc + (1LL << 39)) >> 40);
+      v   = (int32_t)dsp_round_shift(acc, 40);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       xn2_r = xn1_r; xn1_r = in_r;
       yn2_r = yn1_r;
-      yn1_r = (acc >= 0) ?  (( acc + (1LL << 23)) >> 24)
-                         : -((-acc + (1LL << 23)) >> 24);
+      yn1_r = dsp_round_shift(acc, 24);
       out[1] = (int16_t)v;
    }
 

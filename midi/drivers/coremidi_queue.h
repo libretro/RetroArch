@@ -24,8 +24,9 @@
 #include <retro_atomic.h>
 #include <retro_inline.h>
 
-/* The CoreMIDI input queue: events from CoreMIDI's receive thread to
- * the thread that calls the driver's read(), without a lock.
+/* The input queue of CoreMIDI and WinMM: events from the system's
+ * receive thread to the thread that calls the driver's read(), without a
+ * lock.
  *
  * One producer and one consumer, each owning its own index. The
  * consumer hands out a pointer into the slot it read; the slot one
@@ -50,7 +51,9 @@ typedef struct
    coremidi_event_t events[COREMIDI_QUEUE_SIZE];
    retro_atomic_int_t read_index;   /* written by the consumer */
    retro_atomic_int_t write_index;  /* written by the producer */
-   retro_atomic_int_t flush;        /* set by anyone, cleared by the consumer */
+   retro_atomic_int_t flush;        /* set by anyone, cleared by the consumer:
+                                     * one more than the index to go on from,
+                                     * or 0 */
 } coremidi_queue_t;
 
 static INLINE void coremidi_queue_init(coremidi_queue_t *q)
@@ -81,22 +84,34 @@ static INLINE bool coremidi_queue_write(coremidi_queue_t *q,
    return true;
 }
 
-/* Any thread: empty the queue at the consumer's next read. */
+/* Any thread: what is in the queue now is dropped at the consumer's next
+ * read. What is written after this call stays, so a device can be cleared
+ * away and the next one started before anything is read. */
 static INLINE void coremidi_queue_clear(coremidi_queue_t *q)
 {
-   retro_atomic_store_release_int(&q->flush, 1);
+   retro_atomic_store_release_int(&q->flush,
+         retro_atomic_load_acquire_int(&q->write_index) + 1);
 }
 
 /* Consumer. The event stays valid until the next call. */
 static INLINE const coremidi_event_t *coremidi_queue_read(coremidi_queue_t *q)
 {
-   int r = retro_atomic_load_relaxed_int(&q->read_index);
-   int w = retro_atomic_load_acquire_int(&q->write_index);
-   if (     retro_atomic_load_acquire_int(&q->flush)
-         && retro_atomic_exchange_int(&q->flush, 0))
+   int r     = retro_atomic_load_relaxed_int(&q->read_index);
+   /* Before the write index, which is then at or past it. */
+   int flush = retro_atomic_load_acquire_int(&q->flush)
+      ? retro_atomic_exchange_int(&q->flush, 0) : 0;
+   int w     = retro_atomic_load_acquire_int(&q->write_index);
+
+   if (flush)
    {
-      r = w;
-      retro_atomic_store_release_int(&q->read_index, r);
+      /* Not if reading has already gone past it. */
+      int ahead = (flush - 1 - r + COREMIDI_QUEUE_SIZE) % COREMIDI_QUEUE_SIZE;
+      int held  = (w - r + COREMIDI_QUEUE_SIZE) % COREMIDI_QUEUE_SIZE;
+      if (ahead <= held)
+      {
+         r = flush - 1;
+         retro_atomic_store_release_int(&q->read_index, r);
+      }
    }
 
    if (r == w)

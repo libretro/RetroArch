@@ -492,6 +492,14 @@ static bool gfx_ctx_xegl_set_video_mode(void *data,
 
    frontend_driver_install_signal_handler();
 
+   /* A toggle of the window there is, by its window manager */
+   if (g_x11_win && x11_fullscreen_in_place())
+   {
+      xegl->uncomposed = x11_fullscreen_change(dims, fullscreen,
+            video_disable_composition, video_monitor_index);
+      return true;
+   }
+
    attr                              = egl_attribs;
    attr                              = xegl_fill_attribs(xegl, attr);
 
@@ -691,6 +699,13 @@ static bool gfx_ctx_xegl_set_video_mode(void *data,
    if (!x11_input_ctx_new(false))
       goto error;
 #endif
+   x11_fullscreen_window_made(VIDEO_SCALE_PACK(width, height), fullscreen,
+#ifdef HAVE_XF86VM
+         true_full
+#else
+         false
+#endif
+         );
 
    return true;
 
@@ -826,9 +841,13 @@ static gfx_ctx_proc_t gfx_ctx_xegl_get_proc_address(const char *symbol)
 
 static uint32_t gfx_ctx_xegl_get_flags(void *data)
 {
-   uint32_t flags = 0;
 #ifdef HAVE_EGL
    xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+#endif
+   uint32_t flags = 0;
+   if (x11_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#ifdef HAVE_EGL
    if (xegl && egl_no_shared_context(&xegl->egl))
       BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
 #endif

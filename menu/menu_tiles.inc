@@ -461,6 +461,7 @@ static void menu_tiles_reset_browser(void)
 
 void menu_tiles_reset(void)
 {
+   menu_quick_hide();
    menu_tiles_clear_clipboard();
    menu_tiles_reset_browser();
 }
@@ -717,6 +718,8 @@ static size_t menu_tiles_last_start(const menu_tile_page_t *page)
    size_t rows = (page->total - 1) / page->columns + 1;
    return rows > page->rows ? rows - page->rows : 0;
 }
+
+#include "menu_quick.inc"
 
 bool menu_tiles_grid_active(void)
 {
@@ -2326,7 +2329,8 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
       menu_tiles_select(index);
       if (gesture == MENU_INPUT_GESTURE_LONG_PRESS)
       {
-         menu_tiles_open_actions(path);
+         if (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+            menu_tiles_open_actions(path);
          return true;
       }
       if (tiles_marks.count)
@@ -2349,9 +2353,45 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
    return true;
 }
 
+/* The mouse cancel edge belongs to a tile only when the pointer hits
+ * one. Dismiss an open panel before Back can leave its directory. */
+bool menu_tiles_right_click(unsigned pos, unsigned dims)
+{
+   menu_rows_t *list;
+   const char *path;
+   int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
+   int hit;
+   if (!menu_tiles_grid_active())
+      return false;
+   if (tiles.sort.open)
+      return menu_tiles_sort_action(MENU_ACTION_CANCEL);
+   if (tiles_press != -1 ||
+         (unsigned)x >= VIDEO_SCALE_W(dims) || (unsigned)y >= VIDEO_SCALE_H(dims) ||
+         !menu_tiles_context(&list, &path))
+      return false;
+   if (tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU))
+      return true;
+   hit = menu_tiles_hit(x * VIDEO_SCALE_W(tiles.dims) / VIDEO_SCALE_W(dims),
+         y * VIDEO_SCALE_H(tiles.dims) / VIDEO_SCALE_H(dims));
+   if (hit < 0)
+      return false;
+   if (menu_tiles_record_item(list, path, tiles.start + hit))
+   {
+      tiles_select_start = 0;
+      tiles_flick.distance = 0;
+      tiles.header_focus = 0;
+      menu_tiles_forget_sort_name();
+      menu_tiles_select(tiles.start + hit);
+      menu_tiles_open_actions(path);
+   }
+   return true;
+}
+
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
+   if (retro_atomic_load_acquire_int(&quick_visible))
+      return quick_pointer(x,y,dims,down,gesture,result);
    return menu_tiles_handle_pointer(x, y, dims, down, gesture, result,
          tiles_flick.distance || tiles.pull);
 }
@@ -2412,6 +2452,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    blocked = blocked || fullscreen || (media->settings_open &&
          (!MENU_LIST_GET(st->entries.list, 0) || MENU_LIST_GET_STACK_SIZE(st->entries.list, 0)
           <= media->settings_depth));
+   if (quick_update(st, dims, blocked, false))
+   {
+      if (tiles.available)
+         menu_tiles_reset_browser();
+      return true;
+   }
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -2681,18 +2727,6 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
          int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
          bool dragged = (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) != 0;
-         /* Open on a stationary mouse hold. Consume the eventual
-          * release even if the panel appears under the pointer. */
-         if (tiles_press >= 0 && !dragged && !tiles_scrolled &&
-               st->input_state.pointer.type == MENU_POINTER_MOUSE &&
-               st->input_state.pointer.press_duration >= MENU_TILES_ACTION_HOLD_US &&
-               menu_tiles_hit(x, y) == tiles_press &&
-               menu_tiles_press_valid(list, path, tiles.start + tiles_press))
-         {
-            menu_tiles_select(tiles.start + tiles_press);
-            tiles_press = MENU_TILES_CONTROL_REPEAT;
-            menu_tiles_open_actions(path);
-         }
          /* A touch must be stationary through the hold threshold.
           * Crossing it midway through a scroll must never pick up a file. */
          if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_type(tiles_press_type) &&
@@ -3114,7 +3148,7 @@ const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL, NULL, {NULL}
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -3306,7 +3340,7 @@ void menu_tiles_button(video_frame_info_t *info)
 }
 
 /* Measure in the driver's font and split only at UTF-8 boundaries. */
-static size_t menu_tile_fit(const font_data_t *font, const char *text,
+size_t menu_tile_fit(const font_data_t *font, const char *text,
       size_t n, int space, float scale)
 {
    size_t lo = 0, hi = n;
@@ -3850,6 +3884,8 @@ static void menu_tiles_highlight(video_frame_info_t *info, int x, int y,
 
 static retro_time_t tiles_reveal_at;
 
+#include "menu_quick_draw.inc"
+
 bool menu_tiles_begin_frame(void)
 {
    tiles_list_search_x = -1;
@@ -3859,7 +3895,7 @@ bool menu_tiles_begin_frame(void)
       tiles_view.available = false;
       tiles_sort_progress = -1.0f;
       tiles_view.grid = false;
-      return false;
+      return retro_atomic_load_acquire_int(&quick_visible) != 0;
    }
    return true;
 }
@@ -3885,6 +3921,8 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    static char status[256];
    static size_t last_selected, last_total;
    static int last_unit;
+   if (retro_atomic_load_acquire_int(&quick_visible))
+      return quick_draw(info, font, theme);
    if (retro_atomic_cas_int(&tiles_lock, 0, 1))
    {
       if (tiles_pending.grid)

@@ -57,6 +57,7 @@ int main(void)
    void *list               = NULL;
    unsigned new_rate        = 0;
    void *alsa_ctx;
+   const char *name;
 
    /* alsa running on the null PCM, as after a normal init. */
    alsa_ctx = audio_alsa.init("null", 48000, 64, &new_rate);
@@ -70,7 +71,11 @@ int main(void)
 
    /* 1. Configured driver is the running one: enumerate through it. */
    configure("alsa");
-   audio_driver_refresh_devices_list();
+   CHECK(!st->devices_list, "unexpected startup device list");
+   name = audio_driver_step_device("", true);
+   CHECK(name && st->devices_list && (!st->devices_list->size ||
+         name == st->devices_list->entries[0].name),
+         "first right step did not select the first output");
    CHECK(st->devices_list_driver == &audio_alsa,
          "alsa configured and running: list not built by alsa");
    CHECK(audio_driver_get_devices_list(&list) && list,
@@ -125,7 +130,11 @@ int main(void)
 
       strlcpy(settings->arrays.microphone_driver, "alsa",
             sizeof(settings->arrays.microphone_driver));
-      microphone_driver_refresh_devices_list();
+      CHECK(!mic_st->devices_list, "unexpected startup microphone list");
+      name = microphone_driver_step_device("", false);
+      CHECK(name && mic_st->devices_list && (!mic_st->devices_list->size ||
+            name == mic_st->devices_list->entries[mic_st->devices_list->size - 1].name),
+            "first left step did not select the last input");
       CHECK(mic_st->devices_list_driver == &microphone_alsa,
             "mic: alsa configured, nothing running: list not built by alsa");
 

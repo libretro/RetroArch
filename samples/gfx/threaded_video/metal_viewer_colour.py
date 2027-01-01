@@ -18,8 +18,8 @@ def method(signature):
 
 clone = method("static metal_view_chain_t *metal_main_view_chain_from(metal_main_view_t *view,\n      engine_t *from, BOOL media)\n{")
 history = method("static unsigned metal_engine_history(const engine_t *e)\n{")
-clone = clone.replace("id<MTLBuffer>", "object *").replace("src.length", "src->length")
-clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[view->context->device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "((void)view, new_buffer(src->length))", clone)
+clone = clone.replace("id<MTLBuffer>", "object *")
+clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[view->context->device\s+newBufferWithLength:sb->size\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "((void)view, new_buffer(sb->size))", clone)
 assert n == 1
 release = method("static void metal_view_chain_free(metal_view_chain_t *c)\n{")
 draw_pass = method("static void metal_views_draw_pass(metal_views_t *vs,\n      const struct metal_views_draw *d, metal_view_chain_t *c,\n      const video_views_rect_t *dst, const video_views_rect_t *cut)\n{")
@@ -51,7 +51,7 @@ fixture = r'''
 typedef struct object { unsigned refs,length; bool owned; } object;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
-typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
+typedef struct { uniform_sem_t *uniforms; int uniform_count; unsigned size; } cbuffer_sem_t;
 typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; bool reads_sensors; } pass_semantics_t;
 typedef struct { object *view; float size_data; } texture_t;
 typedef struct { unsigned passes,luts,history_size; } preset;
@@ -112,12 +112,16 @@ int main(void)
    for(i=0;i<3;i++) { uniforms[i].data=self.engine.pass[0].viewer_colour_rows+4*i;uniforms[i].size=16; }
    self.engine.pass[0].viewer_semantics.cbuffers[0].uniforms=uniforms;
    self.engine.pass[0].viewer_semantics.cbuffers[0].uniform_count=3;
+   /* the variant's block is the larger, the buffers are the pass's */
+   self.engine.pass[0].semantics.cbuffers[0].size=self.engine.pass[0].semantics.cbuffers[1].size=128;
+   self.engine.pass[0].viewer_semantics.cbuffers[0].size=176;self.engine.pass[0].viewer_semantics.cbuffers[1].size=128;
    textures[0].texture_data=&self.engine.luts[0].view;textures[1].texture_data=NULL;
    self.engine.pass[0].viewer_semantics.textures=textures;self.engine.pass[0].viewer_semantics.texture_count=1;
    for(mode=0;mode<2;mode++)
    {
       metal_view_chain_t *c=metal_main_view_chain_from(&self,&self.engine,mode!=0);
       assert(c && buffers==2 && c->engine.pass[0]._state==&objects[mode]);
+      assert(c->engine.pass[0].buffers[0]->length==(mode?176u:128u) && c->engine.pass[0].buffers[1]->length==128);
       assert(c->history_ring.count==(mode?2u:0u));
       assert(c->engine.history_ring==(mode?&c->history_ring:NULL));
       if(mode)
@@ -150,7 +154,7 @@ int main(void)
       tpl.pass[0].buffers[0]=&objects[2];tpl.luts[0].view=&objects[3];
       own_uniforms[0].data=tpl.pass[0].viewer_colour_rows;own_uniforms[0].size=16;
       own_uniforms[1].data=lent.simulated_size[0];own_uniforms[1].size=16;
-      tpl.pass[0].semantics.cbuffers[0].uniforms=own_uniforms;tpl.pass[0].semantics.cbuffers[0].uniform_count=2;
+      tpl.pass[0].semantics.cbuffers[0].uniforms=own_uniforms;tpl.pass[0].semantics.cbuffers[0].uniform_count=2;tpl.pass[0].semantics.cbuffers[0].size=32;
       own_textures[0].texture_data=&tpl.luts[0].view;
       tpl.pass[0].semantics.textures=own_textures;tpl.pass[0].semantics.texture_count=1;
       c=metal_main_view_chain_from(&self,&tpl,true);

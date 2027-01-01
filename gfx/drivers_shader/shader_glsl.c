@@ -28,6 +28,7 @@
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 #include <gfx/gl_capabilities.h>
 #include "../common/gl2_common.h"
+#include "../common/gl2_framebuffer.h"
 #endif
 
 #include "shader_glsl.h"
@@ -204,7 +205,9 @@ struct glsl_planar_state
    GLint (*loc)[6];
    GLint binding[3], sampler[3], active;
    unsigned count, unit;
+   unsigned next, made;  /* passes looked at, and those rewritten */
    bool sampler_objects;
+   bool ready;
 };
 #endif
 
@@ -240,12 +243,20 @@ typedef struct glsl_shader_data
    struct glsl_mesh_program mesh, music_mesh;
    uint8_t plastic_tried;
    struct glsl_in_place in_place;
-   /* Private viewer programs, compiled while the preset is loaded. */
+   /* Private viewer programs, for HDR pictures and for a movie's planes:
+    * compiled a pass a draw from the first one drawn, or with the preset
+    * where the last one drew some (GLSL_MEDIA_*). */
+   unsigned media_ahead;
    struct glsl_in_place viewer;
    struct glsl_in_place_pass *viewer_pass[VIDEO_SHADER_PROGRAM_COUNT];
+   unsigned viewer_next;
+   bool viewer_tried;
    bool viewer_active;
 #ifdef HAVE_GL_PLANAR
    struct glsl_planar_state *planar;
+   bool planar_tried;
+   bool planar_counted;
+   uint8_t planar_reads[GFX_MAX_SHADERS]; /* of the movie, by each pass */
    bool planar_active;
 #endif
    /* Compiling something that may fail, with the copy to fall back on */
@@ -296,8 +307,12 @@ static const char *gl_glsl_pass_vertex(const glsl_shader_data_t *glsl,
 static const char *gl_glsl_pass_fragment(const glsl_shader_data_t *glsl,
       unsigned i)
 {
-   return glsl->lent ? glsl->lent_source[i]
-      : glsl->shader->pass[i].source.string.fragment;
+   const struct video_shader_pass *pass = &glsl->shader->pass[i];
+   if (glsl->lent)
+      return glsl->lent_source[i];
+   /* A file is both stages */
+   return pass->source.string.fragment
+      ? pass->source.string.fragment : pass->source.string.vertex;
 }
 
 /* A lent preset's passes are modern, as a preset this loads is made */
@@ -377,6 +392,12 @@ static const char *stock_fragment_mesh_core = GLSL(
 /* TODO/FIXME - static globals */
 static bool glsl_core;
 static bool glsl_viewer_hdr;
+#define GLSL_MEDIA_HDR    1
+#define GLSL_MEDIA_PLANES 2
+/* What was drawn since the last preset was loaded */
+static unsigned glsl_media_used;
+/* A movie last drawn from its planes: its size and the size shown at */
+static unsigned glsl_media_dims[2];
 static unsigned glsl_major;
 static unsigned glsl_minor;
 
@@ -739,26 +760,30 @@ static void gl_glsl_strip_parameter_pragmas(char *source, const char *str)
    }
 }
 
-static bool gl_glsl_load_source_path(struct video_shader_pass *pass,
-      const char *path)
+/* The source at @path into *@out, the caller's to free: from @files, or
+ * read where that does not have it */
+static bool gl_glsl_load_source_path(const char *path, void *files,
+      char **out)
 {
-   int64_t len = 0;
+   size_t size      = 0;
+   int64_t len      = 0;
+   const char *held = video_shader_files_text(files, path, &size);
 
-   /* Asked for by name: this driver does not open it. What comes back
-    * is ours to free, as before. */
-   if (     !pass
-         || !video_shader_source_read(path,
-               &pass->source.string.vertex, &len)
-         || len <= 0)
+   if (held && size)
+   {
+      if (!(*out = (char*)malloc(size + 1)))
+         return false;
+      memcpy(*out, held, size + 1);
+   }
+   else if (!video_shader_source_read(path, out, &len) || len <= 0)
       return false;
 
-   gl_glsl_strip_parameter_pragmas(pass->source.string.vertex,
-         "#pragma parameter");
-   pass->source.string.fragment = strdup(pass->source.string.vertex);
-   return pass->source.string.fragment && pass->source.string.vertex;
+   gl_glsl_strip_parameter_pragmas(*out, "#pragma parameter");
+   return true;
 }
 
-static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i)
+static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i,
+      void *files)
 {
    struct shader_program_info shader_prog_info;
    const char *vertex             = NULL;
@@ -772,22 +797,9 @@ static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i)
    /* If we load from GLSLP (preset),
     * load the file here.
     */
-   if (glsl->lent)
-   {
-      int64_t len = 0;
-      if (     !video_shader_source_read(pass->source.path,
-               &glsl->lent_source[i], &len)
-            || len <= 0)
-      {
-         RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
-               pass->source.path);
-         return false;
-      }
-      gl_glsl_strip_parameter_pragmas(glsl->lent_source[i],
-            "#pragma parameter");
-   }
-   else if (     *pass->source.path
-         && !gl_glsl_load_source_path(pass, pass->source.path))
+   if (     (glsl->lent || *pass->source.path)
+         && !gl_glsl_load_source_path(pass->source.path, files, glsl->lent
+            ? &glsl->lent_source[i] : &pass->source.string.vertex))
    {
       RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
             pass->source.path);
@@ -1318,9 +1330,13 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
     * variants */
    if (!glsl->lent)
    {
-      if (glsl_viewer_hdr) gl_glsl_viewer_prepare(glsl);
+      if (glsl_viewer_hdr && (glsl->media_ahead & GLSL_MEDIA_HDR))
+         gl_glsl_viewer_prepare(glsl);
 #ifdef HAVE_GL_PLANAR
-      gl_glsl_planar_prepare(glsl);
+      if (     (glsl->media_ahead & GLSL_MEDIA_PLANES)
+            && gl_glsl_media_planar_pays(glsl, glsl_media_dims[0],
+               glsl_media_dims[1]))
+         gl_glsl_planar_prepare(glsl);
 #endif
    }
 
@@ -1371,7 +1387,7 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
 
 /* @glsl's programs, LUTs and buffers from its preset, parsed already:
  * false when they can't be made */
-static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
+static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock, void *files)
 {
    unsigned i;
    if (!gl_glsl_build_begin(glsl))
@@ -1382,13 +1398,15 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
       glsl->prg[1] = glsl->prg[0];
    else
       for (i = 0; i < glsl->shader->passes; i++)
-         if (!gl_glsl_compile_pass(glsl, i))
+         if (!gl_glsl_compile_pass(glsl, i, files))
             return false;
    return gl_glsl_build_finalize(glsl);
 }
 
-/* The preset, or the lone shader, at @path into @shader, which is zeroed */
-static bool gl_glsl_parse(struct video_shader *shader, const char *path)
+/* The preset, or the lone shader, at @path into @shader, which is zeroed.
+ * @files: as video_shader_load_preset_beside() has it. */
+static bool gl_glsl_parse(struct video_shader *shader, const char *path,
+      void **files)
 {
    bool is_preset = false;
    bool ret       = true;
@@ -1397,7 +1415,7 @@ static bool gl_glsl_parse(struct video_shader *shader, const char *path)
          != RARCH_SHADER_GLSL)
       return false;
    if (is_preset)
-      ret = video_shader_load_preset_into_shader(path, shader);
+      ret = video_shader_load_preset_beside(path, shader, NULL, files);
    else
    {
       strlcpy(shader->pass[0].source.path, path,
@@ -1408,9 +1426,17 @@ static bool gl_glsl_parse(struct video_shader *shader, const char *path)
    return ret;
 }
 
+/* The media drawn with the last preset is drawn with this one */
+static void gl_glsl_media_ahead(glsl_shader_data_t *glsl)
+{
+   glsl->media_ahead = glsl_media_used;
+   glsl_media_used   = 0;
+}
+
 static void *gl_glsl_init(void *data, const char *path)
 {
    bool shader_support        = false;
+   void *files                = NULL;
    glsl_shader_data_t   *glsl = (glsl_shader_data_t*)
       calloc(1, sizeof(glsl_shader_data_t));
 
@@ -1458,11 +1484,12 @@ static void *gl_glsl_init(void *data, const char *path)
 
       if (path && *path)
       {
-         if (!gl_glsl_parse(glsl->shader, path))
+         if (!gl_glsl_parse(glsl->shader, path, &files))
          {
             RARCH_ERR("[GLSL] Failed to parse GLSL shader.\n");
             goto error;
          }
+         gl_glsl_media_ahead(glsl);
       }
       else
       {
@@ -1481,12 +1508,14 @@ static void *gl_glsl_init(void *data, const char *path)
       }
    }
 
-   if (!gl_glsl_build(glsl, !path || !*path))
+   if (!gl_glsl_build(glsl, !path || !*path, files))
       goto error;
+   video_shader_files_free(files);
 
    return glsl;
 
 error:
+   video_shader_files_free(files);
    gl_glsl_destroy_resources(glsl);
 
    if (glsl)
@@ -1506,13 +1535,23 @@ error:
    return NULL;
 }
 
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed)
 {
    glsl_shader_data_t *glsl;
-   if (lent ? lent->passes > GFX_MAX_SHADERS : (!path || !*path))
+   if (     (lent ? lent->passes > GFX_MAX_SHADERS : (!path || !*path))
+         || !(glsl = (glsl_shader_data_t*)calloc(1, sizeof(*glsl))))
+   {
+      free(parsed);
       return NULL;
-   if (!(glsl = (glsl_shader_data_t*)calloc(1, sizeof(*glsl))))
-      return NULL;
+   }
+   if (parsed)
+   {
+      parsed->flags |= SHDR_FLAG_MODERN;
+      glsl->shader   = parsed;
+      gl_glsl_media_ahead(glsl);
+      return glsl;
+   }
    if (lent)
    {
       /* Only read, through the field the main preset's instance writes */
@@ -1522,8 +1561,11 @@ void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
    }
    if (     (glsl->shader = (struct video_shader*)
                calloc(1, sizeof(*glsl->shader)))
-         && gl_glsl_parse(glsl->shader, path))
+         && gl_glsl_parse(glsl->shader, path, NULL))
+   {
+      gl_glsl_media_ahead(glsl);
       return glsl;
+   }
    free(glsl->shader);
    free(glsl);
    return NULL;
@@ -1536,13 +1578,13 @@ unsigned gl_glsl_load_steps(const void *data)
    return ((const glsl_shader_data_t*)data)->shader->passes + 2;
 }
 
-bool gl_glsl_load_step(void *data, unsigned step)
+bool gl_glsl_load_step(void *data, unsigned step, void *files)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
    if (!step)
       return gl_glsl_build_begin(glsl);
    if (step <= glsl->shader->passes)
-      return gl_glsl_compile_pass(glsl, step - 1);
+      return gl_glsl_compile_pass(glsl, step - 1, files);
    return gl_glsl_build_finalize(glsl);
 }
 
@@ -2268,6 +2310,271 @@ static bool gl_glsl_get_feedback_pass(void *data, unsigned *index)
    return true;
 }
 
+/* The last pass has a target of its own, drawn to the window by the stock
+ * program after it: the drivers' rule */
+static bool gl_glsl_last_has_target(const struct video_shader *shader)
+{
+   const struct gfx_fbo_scale *scale;
+   if (!shader->passes)
+      return false;
+   scale = &shader->pass[shader->passes - 1].fbo;
+   return (scale->flags & FBO_SCALE_FLAG_VALID)
+      && (  !GFX_FBO_SCALE_IS_VIEWPORT(scale)
+         || shader->feedback_pass == (int)shader->passes - 1);
+}
+
+unsigned gl_glsl_first_draws(const void *data)
+{
+#if defined(HAVE_PSGL) || defined(VITA)
+   return 0;
+#else
+   const struct video_shader *shader =
+      ((const glsl_shader_data_t*)data)->shader;
+   return shader->passes + (gl_glsl_last_has_target(shader) ? 1 : 0);
+#endif
+}
+
+#if !defined(HAVE_PSGL) && !defined(VITA)
+/* A small texture like the one that pass @writer draws, or like the
+ * core's frame for 0, with the filter and wrap that pass @reader reads it
+ * with. It is @names' to delete. */
+static GLuint gl_glsl_first_texture(const glsl_shader_data_t *glsl,
+      const gl_glsl_targets_t *targets, unsigned writer, unsigned reader,
+      GLuint *names, unsigned *count)
+{
+   struct gl_glsl_texel texel = writer ? targets->unorm : targets->frame;
+   bool smooth                = targets->smooth;
+   bool mipmap                = gl_glsl_mipmap_input((void*)glsl, reader);
+   GLint wrap                 = GL_CLAMP_TO_EDGE;
+   GLsizei side               = (writer || targets->frame_pow2) ? 4 : 5;
+   GLuint *name               = &names[(*count)++];
+
+   gl_glsl_filter_type((void*)glsl, reader, &smooth);
+   /* The stock program after the passes draws to the window */
+   if (writer && writer <= glsl->shader->passes)
+   {
+      unsigned flags = glsl->shader->pass[writer - 1].fbo.flags;
+      if ((flags & FBO_SCALE_FLAG_FP_FBO) && targets->fp)
+      {
+#ifdef HAVE_OPENGLES2
+         texel.internal = GL_RGBA;
+#else
+         texel.internal = GL_RGBA32F;
+#endif
+         texel.format   = GL_RGBA;
+         texel.type     = GL_FLOAT;
+      }
+      else if ((flags & FBO_SCALE_FLAG_SRGB_FBO) && targets->srgb)
+      {
+#ifdef HAVE_OPENGLES2
+         texel.internal = GL_SRGB_ALPHA_EXT;
+         texel.format   = GL_SRGB_ALPHA_EXT;
+#else
+         texel.internal = GL_SRGB8_ALPHA8;
+         texel.format   = GL_RGBA;
+#endif
+         texel.type     = GL_UNSIGNED_BYTE;
+      }
+   }
+   if (!targets->edge)
+      switch (gl_glsl_wrap_type((void*)glsl, reader))
+      {
+         case RARCH_WRAP_REPEAT:
+            wrap = GL_REPEAT;
+            break;
+         case RARCH_WRAP_MIRRORED_REPEAT:
+            wrap = GL_MIRRORED_REPEAT;
+            break;
+#ifndef HAVE_OPENGLES
+         case RARCH_WRAP_BORDER:
+            wrap = GL_CLAMP_TO_BORDER;
+            break;
+#endif
+         default:
+            break;
+      }
+
+   glGenTextures(1, name);
+   glBindTexture(GL_TEXTURE_2D, *name);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+         smooth ? GL_LINEAR : GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmap
+         ? (smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)
+         : (smooth ? GL_LINEAR : GL_NEAREST));
+#ifndef HAVE_OPENGLES2
+   if (!writer && targets->frame_storage)
+      glTexStorage2D(GL_TEXTURE_2D, 1, (GLenum)texel.internal, side, side);
+   else
+#endif
+   glTexImage2D(GL_TEXTURE_2D, 0, (GLint)texel.internal, side, side, 0,
+         (GLenum)texel.format, (GLenum)texel.type, NULL);
+#if defined(GL_TEXTURE_SWIZZLE_R) && defined(GL_TEXTURE_SWIZZLE_B)
+   if (!writer && targets->frame_swapped)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+   }
+#endif
+   if (mipmap)
+      glGenerateMipmap(GL_TEXTURE_2D);
+   return *name;
+}
+
+struct gl_glsl_first_inputs
+{
+   const gl_glsl_targets_t *targets;
+   struct glsl_attrib attribs[32];
+   GLuint names[GFX_MAX_SHADERS + PREV_TEXTURES + 4];
+   unsigned num_attribs;
+   unsigned count;
+   unsigned unit;
+};
+
+/* What set_params binds for @frame, on the unit it would have there */
+static void gl_glsl_first_input(const glsl_shader_data_t *glsl,
+      struct gl_glsl_first_inputs *in,
+      const struct shader_uniforms_frame *frame,
+      unsigned writer, unsigned reader)
+{
+   if (frame->texture >= 0)
+   {
+      glActiveTexture(GL_TEXTURE0 + in->unit);
+      gl_glsl_first_texture(glsl, in->targets, writer, reader,
+            in->names, &in->count);
+      glUniform1i(frame->texture, in->unit++);
+   }
+   if (frame->tex_coord >= 0 && in->num_attribs < ARRAY_SIZE(in->attribs))
+   {
+      struct glsl_attrib *attr = &in->attribs[in->num_attribs++];
+      attr->loc                = frame->tex_coord;
+      attr->size               = 2;
+      attr->offset             = 0;
+   }
+}
+#endif
+
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets)
+{
+#if !defined(HAVE_PSGL) && !defined(VITA)
+   static const GLfloat quad[8]   = { 0, 0, 1, 0, 0, 1, 1, 1 };
+   static const GLfloat white[16] = {
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+   unsigned i;
+   struct video_coords coords;
+   struct gl_glsl_first_inputs in;
+   const struct shader_uniforms *uni;
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
+   unsigned passes          = glsl->shader->passes;
+   unsigned idx             = draw + 1;
+   bool last                = draw + 1 == gl_glsl_first_draws(data);
+   GLuint fbo               = 0;
+#ifndef HAVE_OPENGLES
+   GLuint vao               = 0;
+#endif
+
+   if (!glsl->prg[idx].id)
+      return;
+
+   memset(&in, 0, sizeof(in));
+   in.targets = targets;
+   in.unit    = 1;
+#ifndef HAVE_OPENGLES
+   if (glsl_core)
+   {
+      glGenVertexArrays(1, &vao);
+      glBindVertexArray(vao);
+   }
+#endif
+
+   /* The last draws in the window's format */
+   glActiveTexture(GL_TEXTURE0);
+   if (     !last || !targets->own_surface
+         || gl2_check_fb_status(RARCH_GL_FRAMEBUFFER) != RARCH_GL_FRAMEBUFFER_COMPLETE)
+   {
+      GLuint tex = gl_glsl_first_texture(glsl, targets,
+            idx, 0, in.names, &in.count);
+      gl2_gen_fb(1, &fbo);
+      gl2_bind_fb(fbo);
+      gl2_fb_texture_2d(RARCH_GL_FRAMEBUFFER, RARCH_GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D, tex, 0);
+   }
+
+   if (gl2_check_fb_status(RARCH_GL_FRAMEBUFFER) == RARCH_GL_FRAMEBUFFER_COMPLETE)
+   {
+      gl_glsl_use(NULL, glsl, idx, true);
+      uni = &glsl->uniforms[idx];
+
+      /* As set_params numbers the units */
+      gl_glsl_first_texture(glsl, targets, idx - 1, idx, in.names, &in.count);
+      for (i = 0; i < glsl->shader->luts; i++)
+      {
+         if (uni->lut_texture[i] < 0)
+            continue;
+         glActiveTexture(GL_TEXTURE0 + in.unit);
+         glBindTexture(GL_TEXTURE_2D, glsl->lut_textures[i]);
+         glUniform1i(uni->lut_texture[i], in.unit++);
+      }
+      gl_glsl_first_input(glsl, &in, &uni->orig, 0, 1);
+      gl_glsl_first_input(glsl, &in, &uni->feedback,
+            (unsigned)(glsl->shader->feedback_pass + 1),
+            (unsigned)(glsl->shader->feedback_pass + 2));
+      if (idx <= passes)
+         for (i = 0; i + 1 < idx; i++)
+            gl_glsl_first_input(glsl, &in, &uni->pass[i], i + 1, i + 2);
+      for (i = 0; i < PREV_TEXTURES; i++)
+         gl_glsl_first_input(glsl, &in, &uni->prev[i], 0, 1);
+      if (in.num_attribs)
+         gl_glsl_set_attribs(glsl, glsl->vbo[idx].vbo_secondary,
+               &glsl->vbo[idx].buffer_secondary,
+               &glsl->vbo[idx].len_secondary,
+               &glsl->vbo[idx].cap_secondary,
+               quad, ARRAY_SIZE(quad), in.attribs, in.num_attribs);
+      memset(&coords, 0, sizeof(coords));
+      coords.vertices      = 4;
+      coords.vertex        = quad;
+      coords.tex_coord     = quad;
+      coords.lut_tex_coord = quad;
+      coords.color         = white;
+      gl_glsl_set_coords(glsl, &coords);
+
+#if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
+      if (!last && targets->srgb)
+         glEnable(GL_FRAMEBUFFER_SRGB);
+#endif
+      if (!targets->dither)
+         glDisable(GL_DITHER);
+      glViewport(0, 0, 4, 4);
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(0, 0, 0, 0);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glDisable(GL_SCISSOR_TEST);
+#if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
+      if (!last && targets->srgb)
+         glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
+      gl_glsl_reset_attrib(glsl);
+      glsl->active_idx = 0;
+      glUseProgram(0);
+   }
+
+   glActiveTexture(GL_TEXTURE0);
+   gl2_bind_fb(0);
+   if (fbo)
+      gl2_delete_fb(1, &fbo);
+#ifndef HAVE_OPENGLES
+   if (vao)
+   {
+      glBindVertexArray(0);
+      glDeleteVertexArrays(1, &vao);
+   }
+#endif
+   glDeleteTextures((GLsizei)in.count, in.names);
+#endif
+}
+
 static struct video_shader *gl_glsl_get_current_shader(void *data)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
@@ -2686,6 +2993,7 @@ static void gl_glsl_viewer_free(glsl_shader_data_t *glsl)
    memset(&glsl->viewer, 0, sizeof(glsl->viewer));
    memset(glsl->viewer_pass, 0, sizeof(glsl->viewer_pass));
    glsl->viewer_active = false;
+   glsl->viewer_next   = 0;
 }
 
 /* Reflect the programs which were actually linked: inactive stage samplers
@@ -2724,15 +3032,20 @@ static int gl_glsl_viewer_names(const glsl_shader_data_t *glsl,
    return num;
 }
 
-static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
+/* Through the passes to the next that has to be compiled, that included. There is
+ * more to do while viewer.pass is there and viewer.ok is not. */
+static void gl_glsl_viewer_step(glsl_shader_data_t *glsl)
 {
    struct glsl_in_place *viewer = &glsl->viewer;
    unsigned p, passes = glsl->shader->passes;
-   gl_glsl_viewer_free(glsl);
-   if (!passes || passes + 1 >= GFX_MAX_SHADERS
-         || !(viewer->pass = (struct glsl_in_place_pass*)
-            calloc(passes, sizeof(*viewer->pass)))) return;
-   for (p = 1; p <= passes; p++)
+   if (!viewer->pass)
+   {
+      glsl->viewer_tried = true;
+      if (!passes || passes + 1 >= GFX_MAX_SHADERS
+            || !(viewer->pass = (struct glsl_in_place_pass*)
+               calloc(passes, sizeof(*viewer->pass)))) return;
+   }
+   while ((p = ++glsl->viewer_next) <= passes)
    {
       GLint count = 0;
       char (*names)[64];
@@ -2786,12 +3099,20 @@ static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
       pass->loc[0] = glGetUniformLocation(pass->prg.id, GLSL_COLOUR_ROW0);
       pass->loc[1] = glGetUniformLocation(pass->prg.id, GLSL_COLOUR_ROW1);
       pass->loc[2] = glGetUniformLocation(pass->prg.id, GLSL_COLOUR_ROW2);
+      if (p < passes) return;
    }
    viewer->ok = true;
    return;
 fail:
    /* Unsupported sampling keeps the correctly coloured plain viewer. */
    gl_glsl_viewer_free(glsl);
+}
+
+static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
+{
+   gl_glsl_viewer_free(glsl);
+   do gl_glsl_viewer_step(glsl);
+   while (glsl->viewer.pass && !glsl->viewer.ok);
 }
 
 #ifdef HAVE_GL_PLANAR
@@ -2811,7 +3132,7 @@ static void gl_glsl_planar_dispose(struct glsl_planar_state *state)
 static void gl_glsl_planar_free(glsl_shader_data_t *glsl)
 {
    if (!glsl->planar) return;
-   gl_glsl_set_media_planar(glsl, NULL);
+   gl_glsl_set_media_planar(glsl, NULL, true);
    gl_glsl_planar_dispose(glsl->planar);
    glsl->planar = NULL;
 }
@@ -2840,34 +3161,53 @@ static bool gl_glsl_planar_lut(const glsl_shader_data_t *glsl,
    return false;
 }
 
-static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
+static struct glsl_planar_state *gl_glsl_planar_begin(
+      const glsl_shader_data_t *glsl)
 {
-   static const char *const uniforms[6] = { "RARCH_P_Y", "RARCH_P_C0", "RARCH_P_C1",
-      "RARCH_P_Size", "RARCH_P_Coef", "RARCH_P_Filter" };
-   struct glsl_planar_state *state = NULL;
-   char (*names)[64] = NULL;
-   const char **list = NULL;
-   char *vertex = NULL, *fragment = NULL;
    GLint combined = 0, fragment_limit = 0;
-   unsigned p, made = 0;
-   gl_glsl_planar_free(glsl);
-   if (!gl_glsl_planar_eligible(glsl) || gl_glsl_get_prev_textures(glsl)) return;
+   struct glsl_planar_state *state;
+   if (!gl_glsl_planar_eligible(glsl)
+         || gl_glsl_get_prev_textures((void*)glsl)) return NULL;
    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fragment_limit);
    if (combined < (GLint)glsl->shader->luts + 4
-         || fragment_limit < (GLint)glsl->shader->luts + 3) return;
-   state = (struct glsl_planar_state*)calloc(1, sizeof(*state));
-   if (!state) return;
+         || fragment_limit < (GLint)glsl->shader->luts + 3) return NULL;
+   if (!(state = (struct glsl_planar_state*)calloc(1, sizeof(*state)))) return NULL;
    state->count = glsl->shader->passes;
    state->unit = glsl->shader->luts + 1;
    state->pass = (struct glsl_in_place_pass*)calloc(state->count, sizeof(*state->pass));
    state->loc = (GLint (*)[6])calloc(state->count, sizeof(*state->loc));
-   if (!state->pass || !state->loc) goto done;
-   for (p = 1; p <= state->count; p++)
+   if (state->pass && state->loc) return state;
+   gl_glsl_planar_dispose(state);
+   return NULL;
+}
+
+/* As gl_glsl_viewer_step(): more to do while there is a state, not ready */
+static void gl_glsl_planar_step(glsl_shader_data_t *glsl)
+{
+   static const char *const uniforms[6] = { "RARCH_P_Y", "RARCH_P_C0", "RARCH_P_C1",
+      "RARCH_P_Size", "RARCH_P_Coef", "RARCH_P_Filter" };
+   struct glsl_planar_state *state = glsl->planar;
+   char (*names)[64] = NULL;
+   const char **list = NULL;
+   char *vertex = NULL, *fragment = NULL;
+   GLint combined = 0, fragment_limit = 0;
+   unsigned p;
+   if (!state)
+   {
+      glsl->planar_tried = true;
+      if (!(state = gl_glsl_planar_begin(glsl))) return;
+      glsl->planar = state;
+   }
+   /* changed since it was begun */
+   if (     state->count != glsl->shader->passes
+         || state->unit != glsl->shader->luts + 1) goto fail;
+   glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+   glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fragment_limit);
+   while ((p = ++state->next) <= state->count)
    {
       struct shader_program_info info;
       struct glsl_in_place_pass *out = &state->pass[p - 1];
-      const struct video_shader_pass *pass = &glsl->shader->pass[p - 1];
       const struct shader_uniforms *uni = &glsl->uniforms[p];
       GLint count = 0;
       int num, i;
@@ -2875,39 +3215,39 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
       bool vc = false, fc = false, compiled;
       glGetProgramiv(glsl->prg[p].id, GL_ACTIVE_UNIFORMS, &count);
       if (count < 0 || (size_t)count > (size_t)-1 / sizeof(*names)
-            || (size_t)count > (size_t)-1 / sizeof(*list)) goto done;
+            || (size_t)count > (size_t)-1 / sizeof(*list)) goto fail;
       if (count)
       {
          names = (char (*)[64])calloc((size_t)count, sizeof(*names));
          list = (const char**)calloc((size_t)count, sizeof(*list));
-         if (!names || !list) goto done;
+         if (!names || !list) goto fail;
       }
       num = gl_glsl_viewer_names(glsl, p, names, (unsigned)count);
-      if (num < 0) goto done;
+      if (num < 0) goto fail;
       if (num)
       {
          for (i = 0; i < num; i++) list[i] = names[i];
-         vertex = glsl_planar_rewrite(pass->source.string.vertex, list, (unsigned)num, &vc);
-         fragment = glsl_planar_rewrite(pass->source.string.fragment, list, (unsigned)num, &fc);
-         if (!vertex || !fragment || (!vc && !fc)) goto done;
+         vertex = glsl_planar_rewrite(gl_glsl_pass_vertex(glsl, p - 1), list, (unsigned)num, &vc);
+         fragment = glsl_planar_rewrite(gl_glsl_pass_fragment(glsl, p - 1), list, (unsigned)num, &fc);
+         if (!vertex || !fragment || (!vc && !fc)) goto fail;
          info.vertex = vertex; info.fragment = fragment; info.is_file = false;
          glsl->quiet = true;
          compiled = gl_glsl_compile_program(glsl, p, &out->prg, &info);
          glsl->quiet = false;
-         if (!compiled) goto done;
+         if (!compiled) goto fail;
          gl_glsl_find_uniforms(glsl, p, out->prg.id, &out->uni);
          out->idx = p;
          uni = &out->uni;
          for (i = 0; i < 6; i++) state->loc[p - 1][i] = glGetUniformLocation(out->prg.id, uniforms[i]);
-         made++;
+         state->made++;
       }
       /* No pass may retain an unconverted raw-frame binding. */
-      if (uni->orig.texture >= 0 || uni->feedback.texture >= 0) goto done;
+      if (uni->orig.texture >= 0 || uni->feedback.texture >= 0) goto fail;
       for (i = 0; i < PREV_TEXTURES; i++)
-         if (uni->prev[i].texture >= 0) goto done;
+         if (uni->prev[i].texture >= 0) goto fail;
       for (i = 0; i + 1 < (int)p; i++)
          if (uni->pass[i].texture >= 0) aux++;
-      if ((unsigned)combined < state->unit + 3 + aux) goto done;
+      if ((unsigned)combined < state->unit + 3 + aux) goto fail;
       glGetProgramiv(out->prg.id ? out->prg.id : glsl->prg[p].id, GL_ACTIVE_UNIFORMS, &count);
       for (i = 0; i < count; i++)
       {
@@ -2919,14 +3259,15 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
          samplers++;
          if (out->prg.id && !strncmp(name, "RARCH_P_", 8)) continue;
          kind = gl_glsl_in_place_sampler(glsl, p, name);
-         if (kind < 0 || kind == 1) goto done;
-         if (p == 1 && !gl_glsl_planar_lut(glsl, name)) goto done;
+         if (kind < 0 || kind == 1) goto fail;
+         if (p == 1 && !gl_glsl_planar_lut(glsl, name)) goto fail;
       }
-      if (samplers > (unsigned)fragment_limit) goto done;
+      if (samplers > (unsigned)fragment_limit) goto fail;
       free(vertex); vertex = NULL; free(fragment); fragment = NULL;
       free(names); names = NULL; free((void*)list); list = NULL;
+      if (num && p < state->count) return;
    }
-   if (!made) goto done;
+   if (!state->made) goto fail;
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
 #ifdef HAVE_OPENGLES
    state->sampler_objects = gl_check_capability(GL_CAPS_GLES3_SUPPORTED);
@@ -2940,17 +3281,114 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
    }
 #endif
 #endif
-   glsl->planar = state; state = NULL;
-done:
-   gl_glsl_planar_dispose(state);
+   state->ready = true;
+   return;
+fail:
+   gl_glsl_planar_free(glsl);
    free(vertex); free(fragment); free(names); free((void*)list);
 }
 
-bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
+static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
+{
+   gl_glsl_planar_free(glsl);
+   do gl_glsl_planar_step(glsl);
+   while (glsl->planar && !glsl->planar->ready);
+}
+
+static unsigned gl_glsl_planar_size(unsigned input, unsigned viewport,
+      unsigned original, enum gfx_scale_type type, float scale, unsigned absolute)
+{
+   switch (type)
+   {
+      case RARCH_SCALE_ABSOLUTE: return absolute;
+      case RARCH_SCALE_VIEWPORT: return (unsigned)(viewport * scale);
+      case RARCH_SCALE_ORIGINAL: return (unsigned)(original * scale);
+      default: break;
+   }
+   return (unsigned)(input * scale);
+}
+
+/* How often each pass reads the movie, found once */
+static void gl_glsl_planar_count(glsl_shader_data_t *glsl)
+{
+   unsigned p;
+   glsl->planar_counted = true;
+   for (p = 1; p <= glsl->shader->passes; p++)
+   {
+      GLint count           = 0;
+      char (*names)[64]     = NULL;
+      const char **list     = NULL;
+      unsigned reads        = GLSL_PLANAR_READS_MAX;
+      glGetProgramiv(glsl->prg[p].id, GL_ACTIVE_UNIFORMS, &count);
+      if (count <= 0)
+         reads              = 0;
+      else if (  (names = (char (*)[64])calloc((size_t)count, sizeof(*names)))
+              && (list  = (const char**)calloc((size_t)count, sizeof(*list))))
+      {
+         int i, num         = gl_glsl_viewer_names(glsl, p, names, (unsigned)count);
+         for (i = 0; i < num; i++)
+            list[i]         = names[i];
+         if (num >= 0)
+            reads           = num ? glsl_planar_reads(
+                  gl_glsl_pass_fragment(glsl, p - 1), list, (unsigned)num) : 0;
+      }
+      free(names);
+      free((void*)list);
+      glsl->planar_reads[p - 1] = (uint8_t)reads;
+   }
+}
+
+/* As measured: what the conversion costs for each of the movie's pixels, and
+ * what a read of the planes does beyond one of an RGB texture, where a linear
+ * one takes four pixels */
+#define GLSL_PLANAR_COST_CONVERT 6.0f
+#define GLSL_PLANAR_COST_NEAREST 3.0f
+#define GLSL_PLANAR_COST_LINEAR  10.0f
+
+bool gl_glsl_media_planar_pays(void *data, unsigned source_dims, unsigned dims)
+{
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
+   unsigned p, sw = VIDEO_SCALE_W(source_dims), sh = VIDEO_SCALE_H(source_dims);
+   unsigned w  = sw, h = sh;
+   bool smooth = true;
+   float cost  = 0.0f;
+   if (     !glsl || glsl->lent || glsl->in_place.swapped
+         || !gl_glsl_planar_eligible(glsl))
+      return false;
+   if (!glsl->planar_counted)
+      gl_glsl_planar_count(glsl);
+   gl_glsl_filter_type(glsl, 1, &smooth);
+   for (p = 0; p < glsl->shader->passes; p++)
+   {
+      const struct gfx_fbo_scale *scale = &glsl->shader->pass[p].fbo;
+      if (scale->flags & FBO_SCALE_FLAG_VALID)
+      {
+         w = gl_glsl_planar_size(w, VIDEO_SCALE_W(dims), sw, scale->type_x,
+               scale->scale_x, scale->abs_x);
+         h = gl_glsl_planar_size(h, VIDEO_SCALE_H(dims), sh, scale->type_y,
+               scale->scale_y, scale->abs_y);
+      }
+      else if (p + 1 == glsl->shader->passes)
+      {
+         w = VIDEO_SCALE_W(dims);
+         h = VIDEO_SCALE_H(dims);
+      }
+      cost += (float)w * h * glsl->planar_reads[p];
+   }
+   cost *= smooth ? GLSL_PLANAR_COST_LINEAR : GLSL_PLANAR_COST_NEAREST;
+   if (cost > GLSL_PLANAR_COST_CONVERT * sw * sh)
+      return false;
+   glsl_media_dims[0] = source_dims;
+   glsl_media_dims[1] = dims;
+   return true;
+}
+
+bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample,
+      bool ask)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
    struct glsl_planar_state *state;
-   GLint program, active;
+   GLint program = 0, active = GL_TEXTURE0;
    unsigned i;
    bool smooth = true;
    if (!glsl) return false;
@@ -2960,7 +3398,7 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
       if (!glsl->planar_active) return true;
       glsl->planar_active = false;
       glsl->mvp_program = 0;
-      glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+      if (ask) glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
       for (i = 0; i < 3; i++)
       {
          glActiveTexture(GL_TEXTURE0 + state->unit + i);
@@ -2975,21 +3413,40 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
       glActiveTexture((GLenum)active);
       return true;
    }
-   if (!state || !gl_glsl_planar_eligible(glsl)
+   glsl_media_used |= GLSL_MEDIA_PLANES;
+   /* Until its programs are there it is drawn from RGB */
+   if (     !glsl->lent && !glsl->in_place.swapped
+         && (state ? !state->ready : !glsl->planar_tried))
+   {
+      glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+      gl_glsl_planar_step(glsl);
+      glUseProgram((GLuint)program);
+      state = glsl->planar;
+   }
+   if (!state || !state->ready || !gl_glsl_planar_eligible(glsl)
          || state->unit != glsl->shader->luts + 1
          || state->count != glsl->shader->passes || glsl->planar_active
          || glsl->viewer_active || glsl->in_place.swapped
          || !sample->planes[0] || !sample->planes[1] || !sample->planes[2]) return false;
-   glGetIntegerv(GL_ACTIVE_TEXTURE, &state->active);
-   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   state->active = GL_TEXTURE0;
+   if (ask)
+   {
+      glGetIntegerv(GL_ACTIVE_TEXTURE, &state->active);
+      glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   }
+   else /* the one use() bound last */
+      program = (GLint)gl_glsl_program(glsl, glsl->active_idx)->id;
    for (i = 0; i < 3; i++)
    {
       glActiveTexture(GL_TEXTURE0 + state->unit + i);
-      glGetIntegerv(GL_TEXTURE_BINDING_2D, &state->binding[i]);
+      state->binding[i] = 0;
+      if (ask) glGetIntegerv(GL_TEXTURE_BINDING_2D, &state->binding[i]);
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
       if (state->sampler_objects)
       {
-         glGetIntegerv(GL_SAMPLER_BINDING, &state->sampler[i]); glBindSampler(state->unit + i, 0);
+         state->sampler[i] = 0;
+         if (ask) glGetIntegerv(GL_SAMPLER_BINDING, &state->sampler[i]);
+         glBindSampler(state->unit + i, 0);
       }
 #endif
       glBindTexture(GL_TEXTURE_2D, sample->planes[i]);
@@ -3020,7 +3477,20 @@ static bool gl_glsl_set_media_colour(void *data, const float *rows)
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
    struct glsl_in_place *viewer = &glsl->viewer;
    unsigned i, j;
-   if (rows && (!viewer->ok || glsl->in_place.swapped)) return false;
+   if (rows)
+   {
+      glsl_media_used |= GLSL_MEDIA_HDR;
+      /* Until its programs are there it is drawn without the preset */
+      if (     !viewer->ok && !glsl->lent && !glsl->in_place.swapped
+            && (viewer->pass || !glsl->viewer_tried))
+      {
+         GLint program = 0;
+         glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+         gl_glsl_viewer_step(glsl);
+         glUseProgram((GLuint)program);
+      }
+      if (!viewer->ok || glsl->in_place.swapped) return false;
+   }
    if ((rows != NULL) != glsl->viewer_active)
    {
       glsl->mvp_program = 0;

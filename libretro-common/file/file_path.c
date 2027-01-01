@@ -983,6 +983,50 @@ bool path_is_absolute(const char *path)
    return false;
 }
 
+/* What follows "://" in a URL (smb://, nfs://, saf://, cdrom://), else
+ * NULL.  One letter before it is a drive. */
+static char *path_url_root(const char *s)
+{
+   const char *root = s ? strstr(s, "://") : NULL;
+   if (!root || root - s < 2 || strcspn(s, "/\\") < (size_t)(root - s))
+      return NULL;
+   return (char*)root + 3;
+}
+
+/* A URL is no path of this file system, and its "//" is no repeated
+ * slash: only "." and ".." are taken out of it, in place, and never
+ * the server.  False when @s is not one. */
+static bool path_resolve_url(char *s)
+{
+   char *in, *out;
+   char *root = path_url_root(s);
+   if (!root)
+      return false;
+#ifdef _WIN32
+   /* What was joined to it may have brought backslashes */
+   for (in = root; *in; in++)
+      if (*in == '\\')
+         *in = '/';
+#endif
+   root += strcspn(root, "/");
+   in    = out = root;
+   while (*in)
+   {
+      /* A slash, and the name after it */
+      size_t n = strcspn(in + 1, "/") + 1;
+      if (n == 3 && in[1] == '.' && in[2] == '.')
+         while (out > root && *--out != '/');
+      else if (n != 2 || in[1] != '.')
+      {
+         memmove(out, in, n);
+         out  += n;
+      }
+      in      += n;
+   }
+   *out = '\0';
+   return true;
+}
+
 /**
  * path_resolve_realpath:
  * @s                  : input and output buffer for path
@@ -1121,9 +1165,9 @@ static size_t path_copy_wide(char *s, size_t len, const wchar_t *path)
 }
 #endif
 
-char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
-{
 #if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+static char *path_resolve_local(char *s, size_t len, bool resolve_symlinks)
+{
 #ifdef _WIN32
    wchar_t rel_buf[MAX_PATH];
    wchar_t abs_path[PATH_MAX_LENGTH];
@@ -1152,8 +1196,18 @@ char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
    }
    return path_resolve_lexical(s, len);
 #endif
+}
 #endif
+
+char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
+{
+   if (path_resolve_url(s))
+      return s;
+#if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+   return path_resolve_local(s, len, resolve_symlinks);
+#else
    return NULL;
+#endif
 }
 
 /**
@@ -1174,11 +1228,13 @@ char *path_resolve_realpath(char *s, size_t len, bool resolve_symlinks)
  **/
 /* Splits @path and @base at the end of their common leading
  * directories.  Returns false when no relative form exists (Windows
- * paths on different drives); the relative form is then @path. */
+ * paths on different drives, URLs on different servers); the relative
+ * form is then @path. */
 static bool path_relative_split(const char *path, const char *base,
       const char **trimmed_path, const char **trimmed_base)
 {
    size_t i, j;
+   const char *root;
 #ifdef _WIN32
    if (
             path[0] != '\0'
@@ -1194,6 +1250,10 @@ static bool path_relative_split(const char *path, const char *base,
    for (i = 0, j = 0; path[i] && base[i] && path[i] == base[i]; i++)
       if (PATH_CHAR_IS_SLASH(path[i]))
          j = i + 1;
+   if (     ((root = path_url_root(path))
+            && j <= (size_t)(root - path) + strcspn(root, "/"))
+         || (!root && path_url_root(base)))
+      return false;
    *trimmed_path = path + j;
    *trimmed_base = base + i;
    return true;
@@ -1507,15 +1567,21 @@ void fill_pathname_join_sanitized(char *s, const char *dir,
  *
  * Changes the slashes to the correct kind for the OS
  * So forward slash on linux and backslash on Windows
+ * (a URL such as smb:// has forward slashes on both)
  **/
 void pathname_conform_slashes_to_os(char *s)
 {
    /* Conform slashes to OS standard 
     * so we get proper matching */
    char *p;
+   char slash = PATH_DEFAULT_SLASH_C();
+#ifdef _WIN32
+   if (path_url_root(s))
+      slash   = '/';
+#endif
    for (p = s; *p; p++)
       if (*p == '/' || *p == '\\')
-         *p = PATH_DEFAULT_SLASH_C();
+         *p = slash;
 }
 
 /**
@@ -1785,7 +1851,8 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
 #if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL) && !defined(_WIN32)
       /* The join consumed abs_path. Resolve directly into its space,
        * keeping the original join if resolution fails. */
-      if (!path_resolve_lexical_into(ref_path, abs_path))
+      if (     path_resolve_url(ref_path)
+            || !path_resolve_lexical_into(ref_path, abs_path))
 #else
       path_resolve_realpath(ref_path, PATH_MAX_LENGTH, false);
 #endif

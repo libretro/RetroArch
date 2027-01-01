@@ -319,6 +319,24 @@ bool menu_string_store_has(const struct menu_string_store *strings,
          || (strings->source && menu_string_store_contains(strings->source, s));
 }
 
+bool menu_string_store_has_cached(const struct menu_string_store *strings,
+      const char *s, const struct menu_string_store_block **hint)
+{
+   const menu_string_store_block_t *block = *hint;
+   if (!strings || !s)
+      return false;
+   if (block && (uintptr_t)s - (uintptr_t)MENU_STRING_STORE_DATA(block)
+         < block->size)
+      return true;
+   if ((block = menu_string_store_find_block(strings, s)))
+   {
+      *hint = block;
+      return true;
+   }
+   return s == strings->shared_label
+         || (strings->source && menu_string_store_contains(strings->source, s));
+}
+
 /* Only the list owner updates this hint. Retained readers use the
  * read-only membership test above. Sequential rows usually come from
  * the same source block, even on a playlist with many blocks. */

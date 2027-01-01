@@ -2604,7 +2604,7 @@ static void lane_triggers(void)
    br2->joykey = NO_BTN;  br2->joyaxis = AXIS_POS(3);
 
    /* off, as before: only the second half of the pull counts */
-   settings->bools.input_trigger_full_range = false;
+   settings->bools.input_player_trigger_full_range[0] = false;
    trig_frame(-32767, 0, trace_last, &l2, &r2);
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(!seen && !l2, "triggers: off, a trigger at rest is pressed");
@@ -2615,15 +2615,34 @@ static void lane_triggers(void)
    CHECK(!input_st->trigger_rest[0], "triggers: off, something was learned");
 
    /* on: the pull is counted from where the trigger rests */
-   settings->bools.input_trigger_full_range = true;
+   settings->bools.input_player_trigger_full_range[0] = true;
    trig_frame(-32767, 0, trace_last, &l2, &r2);
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(!seen && !l2, "triggers: on, a trigger at rest is pressed");
    seen = trig_frame(0, 0, trace_last, &l2, &r2);
    CHECK(!seen && l2 == 16383, "triggers: on, half a pull is not half the analog range");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      unsigned pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(triggers[0] == 16383 && !triggers[1],
+            "preview: half pressure before digital activation");
+   }
+#endif
    seen = trig_frame(4000, 16384, trace_last, &l2, &r2);
    CHECK(seen == L2 && l2 == 18383, "triggers: on, just past half a pull does not press the button");
    CHECK(r2 == 16384, "triggers: on, a trigger that rests in the middle is changed");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      unsigned pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(triggers[0] == l2 && triggers[1] == r2, "preview: independent trigger pressure");
+   }
+#endif
    seen = trig_frame(32767, 32767, trace_last, &l2, &r2);
    CHECK(seen == (L2 | R2) && l2 == 32767 && r2 == 32767,
          "triggers: on, a full pull is not the full range");
@@ -2649,7 +2668,7 @@ static void lane_triggers(void)
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(seen == L2 && l2 == 32767, "triggers: one resting at the top, fully pulled");
 
-   settings->bools.input_trigger_full_range = false;
+   settings->bools.input_player_trigger_full_range[0] = false;
    input_st->trigger_rest[0]    = 0;
    input_st->trigger_two_way[0] = 0;
    *bl2 = saved_l2;
@@ -2919,8 +2938,8 @@ static void lane_remap_pressure(void)
    struct retro_keybind saved_a   = *a_bind;
    struct retro_keybind saved_b   = *b_bind;
    bool analog_requested          = input_st->analog_requested[0];
-   float saved_trigger_deadzone   = settings->floats.input_analog_trigger_deadzone;
-   float saved_sensitivity        = settings->floats.input_analog_sensitivity;
+   float saved_trigger_deadzone   = settings->floats.input_player_analog_trigger_deadzone[0];
+   float saved_sensitivity        = settings->floats.input_player_analog_sensitivity[0];
    const input_device_driver_t *joypad_real;
    void (*trace)(int, int);
    void (*trace_last)(unsigned*, int*);
@@ -2970,7 +2989,7 @@ static void lane_remap_pressure(void)
    CHECK(seen == A && a == 0x7fff,
          "remapped pressure: not remapped, a press without pressure is not a full press");
 
-   settings->floats.input_analog_trigger_deadzone = 0.1f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.1f;
    input_driver_deadzones_refresh();
    pressure_frame(a_btn, 1000, 0, trace_last, &a, &b);
    CHECK(!a, "remapped pressure: a light press inside the deadzone became full pressure");
@@ -2979,11 +2998,11 @@ static void lane_remap_pressure(void)
    pressure_frame(a_btn, 4000, 0, trace_last, &a, &b);
    CHECK(a > 0 && a < 1000,
          "remapped pressure: pressure above the deadzone was not rescaled");
-   settings->floats.input_analog_sensitivity = 0.0f;
+   settings->floats.input_player_analog_sensitivity[0] = 0.0f;
    pressure_frame(a_btn, 20000, 0, trace_last, &a, &b);
    CHECK(!a, "remapped pressure: zero sensitivity became full pressure");
-   settings->floats.input_analog_sensitivity = saved_sensitivity;
-   settings->floats.input_analog_trigger_deadzone = saved_trigger_deadzone;
+   settings->floats.input_player_analog_sensitivity[0] = saved_sensitivity;
+   settings->floats.input_player_analog_trigger_deadzone[0] = saved_trigger_deadzone;
    input_driver_deadzones_refresh();
 
    /* A onto B */
@@ -4935,7 +4954,7 @@ static void lane_dpad_sticks_once(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i, pass, reads[2];
@@ -4964,7 +4983,7 @@ static void lane_dpad_sticks_once(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = 0.2f;
+   settings->floats.input_player_analog_deadzone[0]    = 0.2f;
    input_driver_deadzones_refresh();
    /* forced: an earlier lane read the sticks as sticks, so the core has
     * asked for analog input, which a plain mode gives way to */
@@ -5014,25 +5033,30 @@ static void lane_dpad_sticks_once(void)
     * it was 0.36, and did not); with an anti-deadzone of 0.6 too, a
     * tilt of 0.35 does not (through it, 0.63 did) */
    {
-      float saved_thr  = settings->floats.input_axis_threshold;
-      float saved_anti = settings->floats.input_analog_anti_deadzone;
-      settings->floats.input_axis_threshold     = 0.5f;
-      settings->floats.input_analog_deadzone    = 0.3f;
+      float saved_thr  = settings->floats.input_player_axis_threshold[0];
+      float saved_anti = settings->floats.input_player_analog_anti_deadzone[0];
+      settings->floats.input_player_axis_threshold[0] = 0.5f;
+      settings->floats.input_player_analog_deadzone[0]    = 0.3f;
       input_driver_deadzones_refresh();
       memset(syn_axes, 0, sizeof(syn_axes));
       syn_axes[0] = (int16_t)(0.55 * 32767.0);
       input_driver_poll();
       CHECK(input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: a tilt of 0.55 past a threshold of 0.5 did not press right with a deadzone of 0.3");
-      settings->floats.input_analog_anti_deadzone = 0.6f;
+      settings->floats.input_player_axis_threshold[0] = 0.7f;
+      input_driver_poll();
+      CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+            "dpad sticks: port threshold overrides the global threshold");
+      settings->floats.input_player_axis_threshold[0] = 0.5f;
+      settings->floats.input_player_analog_anti_deadzone[0] = 0.6f;
       input_driver_deadzones_refresh();
       syn_axes[0] = (int16_t)(0.35 * 32767.0);
       input_driver_poll();
       CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: a tilt of 0.35 pressed right past a threshold of 0.5, by the anti-deadzone");
-      settings->floats.input_axis_threshold       = saved_thr;
-      settings->floats.input_analog_anti_deadzone = saved_anti;
-      settings->floats.input_analog_deadzone      = 0.2f;
+      settings->floats.input_player_axis_threshold[0] = saved_thr;
+      settings->floats.input_player_analog_anti_deadzone[0] = saved_anti;
+      settings->floats.input_player_analog_deadzone[0]      = 0.2f;
       input_driver_deadzones_refresh();
    }
 
@@ -5040,7 +5064,7 @@ static void lane_dpad_sticks_once(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto,
          sizeof(saved_auto));
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    input_st->primary_joypad = joypad_real;
@@ -5080,8 +5104,8 @@ static void lane_deadzone_numbers(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8], saved_l2;
-   float saved_deadzone = settings->floats.input_analog_deadzone;
-   float saved_trigger  = settings->floats.input_analog_trigger_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
+   float saved_trigger  = settings->floats.input_player_analog_trigger_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i, c;
@@ -5111,7 +5135,33 @@ static void lane_deadzone_numbers(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = 0.2f;
+   settings->floats.input_player_analog_deadzone[0] = 0.2f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.35f;
+#if MAX_USERS > 1
+   {
+      unsigned dev = settings->uints.input_joypad_index[0];
+      unsigned saved_dev = settings->uints.input_joypad_index[1];
+      float stick = settings->floats.input_player_analog_deadzone[1];
+      float trigger = settings->floats.input_player_analog_trigger_deadzone[1];
+      float profile_stick = input_config_get_device_deadzone(dev, 0);
+      float profile_trigger = input_config_get_device_deadzone(dev, 1);
+      settings->uints.input_joypad_index[1] = dev;
+      settings->floats.input_player_analog_deadzone[1] = 0.4f;
+      settings->floats.input_player_analog_trigger_deadzone[1] = 0.5f;
+      input_config_set_device_deadzones(dev, -1.0f, -1.0f);
+      CHECK(input_st->port_deadzone[0][0] == 0.2f && input_st->port_deadzone[1][0] == 0.4f
+            && input_st->port_deadzone[0][1] == 0.35f && input_st->port_deadzone[1][1] == 0.5f,
+            "deadzone numbers: two ports sharing a pad have independent settings");
+      input_config_set_device_deadzones(dev, 0.25f, -1.0f);
+      CHECK(input_st->port_deadzone[0][0] == 0.25f && input_st->port_deadzone[1][0] == 0.25f
+            && input_st->port_deadzone[0][1] == 0.35f && input_st->port_deadzone[1][1] == 0.5f,
+            "deadzone numbers: a stick profile leaves both trigger settings intact");
+      settings->uints.input_joypad_index[1] = saved_dev;
+      settings->floats.input_player_analog_deadzone[1] = stick;
+      settings->floats.input_player_analog_trigger_deadzone[1] = trigger;
+      input_config_set_device_deadzones(dev, profile_stick, profile_trigger);
+   }
+#endif
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = ANALOG_DPAD_NONE;
 
@@ -5137,7 +5187,7 @@ static void lane_deadzone_numbers(void)
     * a trigger at 0.6 reads 0.6 */
    input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_L2].joyaxis = AXIS_POS(3);
    input_config_binds_changed();
-   settings->floats.input_analog_trigger_deadzone = 0.0f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.0f;
    input_driver_deadzones_refresh();
    memset(syn_axes, 0, sizeof(syn_axes));
    syn_axes[3] = (int16_t)(0.6 * 32767.0);
@@ -5149,7 +5199,7 @@ static void lane_deadzone_numbers(void)
             "deadzone numbers: the stick's deadzone was applied to a trigger");
    }
    /* and the trigger's own, 0.2, on its own travel */
-   settings->floats.input_analog_trigger_deadzone = 0.2f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.2f;
    input_driver_deadzones_refresh();
    for (c = 0; c < 3; c++)
    {
@@ -5192,9 +5242,9 @@ static void lane_deadzone_numbers(void)
          int16_t x;
          int want = (int)(shape[c].want * 32767.0f);
          char why[200];
-         settings->floats.input_analog_deadzone       = shape[c].dz;
-         settings->floats.input_analog_outer_deadzone = shape[c].outer;
-         settings->floats.input_analog_anti_deadzone  = shape[c].anti;
+         settings->floats.input_player_analog_deadzone[0]       = shape[c].dz;
+         settings->floats.input_player_analog_outer_deadzone[0] = shape[c].outer;
+         settings->floats.input_player_analog_anti_deadzone[0]  = shape[c].anti;
          input_driver_deadzones_refresh();
          memset(syn_axes, 0, sizeof(syn_axes));
          syn_axes[0] = (int16_t)(shape[c].at * 32767.0f);
@@ -5204,15 +5254,15 @@ static void lane_deadzone_numbers(void)
                " read %d; it is %d", shape[c].dz, shape[c].outer, shape[c].anti, shape[c].at, x, want);
          CHECK(abs(x - want) <= 40, why);
       }
-      settings->floats.input_analog_outer_deadzone = 0.0f;
-      settings->floats.input_analog_anti_deadzone  = 0.0f;
+      settings->floats.input_player_analog_outer_deadzone[0] = 0.0f;
+      settings->floats.input_player_analog_anti_deadzone[0]  = 0.0f;
       for (c = 0; c < ARRAY_SIZE(curve); c++)
       {
          int16_t x;
          int want = (int)(curve[c].want * 32767.0f);
          char why[200];
-         settings->floats.input_analog_deadzone       = curve[c].dz;
-         settings->floats.input_analog_response_curve = curve[c].curve;
+         settings->floats.input_player_analog_deadzone[0]       = curve[c].dz;
+         settings->floats.input_player_analog_response_curve[0] = curve[c].curve;
          input_driver_deadzones_refresh();
          memset(syn_axes, 0, sizeof(syn_axes));
          syn_axes[0] = (int16_t)(curve[c].at * 32767.0f);
@@ -5222,8 +5272,8 @@ static void lane_deadzone_numbers(void)
                curve[c].dz, curve[c].curve, curve[c].at, x, want);
          CHECK(abs(x - want) <= 40, why);
       }
-      settings->floats.input_analog_response_curve = 1.0f;
-      settings->floats.input_analog_deadzone       = 0.2f;
+      settings->floats.input_player_analog_response_curve[0] = 1.0f;
+      settings->floats.input_player_analog_deadzone[0]       = 0.2f;
       input_driver_deadzones_refresh();
    }
 
@@ -5265,9 +5315,9 @@ static void lane_deadzone_numbers(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto, sizeof(saved_auto));
    input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_L2] = saved_l2;
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
-   settings->floats.input_analog_trigger_deadzone = saved_trigger;
+   settings->floats.input_player_analog_trigger_deadzone[0] = saved_trigger;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    input_st->primary_joypad = joypad_real;
@@ -5290,7 +5340,7 @@ static void lane_sticks_read_once(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    int16_t  v[2][4];
@@ -5320,7 +5370,7 @@ static void lane_sticks_read_once(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone = 0.2f;
+   settings->floats.input_player_analog_deadzone[0] = 0.2f;
    input_driver_deadzones_refresh();
    /* the sticks as sticks: a mode that gives one to the D-pad would
     * have the first read of all come back empty */
@@ -5383,7 +5433,7 @@ static void lane_sticks_read_once(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto,
          sizeof(saved_auto));
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0] = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    memset(syn_axes, 0, sizeof(syn_axes));
@@ -5402,7 +5452,7 @@ static void lane_sticks_read_once(void)
 #if defined(HAVE_TEST_DRIVERS) && !defined(_WIN32) && defined(HAVE_MENU)
 /* Whether the menu's input has @bit with the right stick as held and
  * the menu list's first entry typed @type. */
-static bool menu_stick_bit(unsigned type, unsigned bit)
+static bool menu_stick_sample(unsigned type, unsigned bit, unsigned *action)
 {
    input_bits_t bits;
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -5417,13 +5467,23 @@ static bool menu_stick_bit(unsigned type, unsigned bit)
    input_driver_poll();
    BIT256_CLEAR_ALL(bits);
    input_driver_collect_system_input(input_st, config_get_ptr(), &bits);
+   if (action)
+   {
+      input_bits_t trigger = bits;
+      *action = menu_event(config_get_ptr(), &bits, &trigger, false);
+   }
    list->list[0].type = had;
    return BIT256_GET(bits, bit) != 0;
 }
+
+static bool menu_stick_bit(unsigned type, unsigned bit)
+{
+   return menu_stick_sample(type, bit, NULL);
+}
 #endif
 
-/* In a playlist the menu's right stick cycles thumbnails; elsewhere it
- * is the D-pad. */
+/* The right stick cycles playlist thumbnails, zooms the core grid and
+ * acts as the D-pad in ordinary lists. */
 static void lane_menu_playlist_stick(void)
 {
 #if defined(HAVE_TEST_DRIVERS) && !defined(_WIN32) && defined(HAVE_MENU)
@@ -5471,6 +5531,128 @@ static void lane_menu_playlist_stick(void)
    CHECK(menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT)
          && !menu_stick_bit(FILE_TYPE_NONE, RARCH_ANALOG_RIGHT_X_PLUS),
          "menu playlist stick: outside a playlist the right stick was not the D-pad");
+
+#if defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+   {
+      menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+      CHECK(stack && stack->size, "core grid stick: no menu stack");
+      if (stack && stack->size)
+      {
+         char **label = &stack->list[stack->size - 1].label;
+         char *saved = *label;
+         unsigned action = MENU_ACTION_NOOP;
+         *label = (char*)msg_hash_to_str(MENU_ENUM_LABEL_CORE_LIST);
+         CHECK(menu_stick_sample(FILE_TYPE_CORE_CATEGORY, RARCH_ANALOG_RIGHT_X_PLUS, &action)
+               && action == MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY
+               && !menu_stick_bit(FILE_TYPE_CORE_CATEGORY, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+               "core grid stick: right should enlarge without navigating");
+         syn_axes[2] = -30000;
+         CHECK(menu_stick_sample(FILE_TYPE_CORE_CATEGORY, RARCH_ANALOG_RIGHT_X_MINUS, &action)
+               && action == MENU_ACTION_CYCLE_THUMBNAIL_SECONDARY,
+               "core grid stick: left should shrink");
+         *label = (char*)msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST);
+         syn_axes[2] = 0;
+         syn_axes[3] = -30000;
+         CHECK(menu_stick_sample(FILE_TYPE_CORE_BACK, RARCH_ANALOG_RIGHT_Y_MINUS, &action)
+               && action == MENU_ACTION_CYCLE_THUMBNAIL_PRIMARY,
+               "core downloader stick: up should enlarge");
+         syn_axes[3] = 30000;
+         CHECK(menu_stick_sample(FILE_TYPE_CORE_BACK, RARCH_ANALOG_RIGHT_Y_PLUS, &action)
+               && action == MENU_ACTION_CYCLE_THUMBNAIL_SECONDARY,
+               "core downloader stick: down should shrink");
+         syn_axes[3] = 0;
+         syn_axes[2] = 30000;
+         *label = saved;
+      }
+   }
+#endif
+
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      menu_rows_t *rows = menu->entries.list->selection_buf[0];
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata;
+      float saved = settings->floats.input_player_analog_sensitivity[0];
+      enum msg_hash_enums id = cbs->enum_idx;
+      cbs->enum_idx = MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_SENSITIVITY;
+      settings->floats.input_player_analog_sensitivity[0] = 0.75f;
+      syn_axes[1] = -8000;
+      CHECK(!menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT)
+            && menu->stick_preview.raw[1][0] == 30000
+            && menu->stick_preview.output[1][0] == 22500
+            && menu->stick_preview.raw[0][1] == -8000
+            && menu->stick_preview.output[0][1] == -6000,
+            "stick preview: independent physical and adjusted positions without navigation");
+      {
+         unsigned l = RETRO_DEVICE_ID_JOYPAD_L2;
+         unsigned r = RETRO_DEVICE_ID_JOYPAD_R2;
+         uint32_t left = input_config_binds[0][l].joyaxis;
+         uint32_t right = input_config_binds[0][r].joyaxis;
+         float dz = settings->floats.input_player_analog_trigger_deadzone[0];
+         cbs->enum_idx = MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_TRIGGER_DEADZONE;
+         settings->floats.input_player_analog_sensitivity[0] = 1.0f;
+         input_config_binds[0][l].joyaxis = AXIS_NEG(1);
+         input_config_binds[0][r].joyaxis = AXIS_POS(2);
+         input_config_binds_changed();
+         settings->floats.input_player_analog_trigger_deadzone[0] = 0.25f;
+         input_driver_deadzones_refresh();
+         menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+         CHECK(menu->stick_preview.zone == 0.25f
+               && menu->stick_preview.triggers[0] == 0
+               && menu->stick_preview.triggers[1] > 0
+               && menu->stick_preview.triggers[1] < 30000,
+               "trigger preview: suppress small pulls and rescale larger pulls");
+         settings->floats.input_player_analog_trigger_deadzone[0] = 0.0f;
+         input_driver_deadzones_refresh();
+         menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+         CHECK(menu->stick_preview.zone == 0.0f
+               && menu->stick_preview.triggers[0] == 8000
+               && menu->stick_preview.triggers[1] == 30000,
+               "trigger preview: update both pressures immediately");
+         settings->floats.input_player_analog_trigger_deadzone[0] = dz;
+         input_driver_deadzones_refresh();
+         input_config_binds[0][l].joyaxis = left;
+         input_config_binds[0][r].joyaxis = right;
+         input_config_binds_changed();
+      }
+      {
+         unsigned l = RETRO_DEVICE_ID_JOYPAD_LEFT;
+         unsigned r = RETRO_DEVICE_ID_JOYPAD_RIGHT;
+         unsigned mode = settings->uints.input_socd_horizontal;
+         uint16_t left = input_config_binds[0][l].joykey;
+         uint16_t right = input_config_binds[0][r].joykey;
+         cbs->enum_idx = MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL;
+         settings->uints.input_socd_horizontal = INPUT_SOCD_LAST;
+         input_config_binds[0][l].joykey = l;
+         input_config_binds[0][r].joykey = r;
+         input_config_binds_changed();
+         syn_axes[2] = 0;
+         menu_stick_bit(FILE_TYPE_NONE, l);
+         CHECK(menu->socd_preview.demo, "SOCD preview: demonstrate while idle");
+         syn_buttons = 1u << l;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, l) && !menu->socd_preview.demo,
+               "SOCD preview: live press takes over without navigation");
+         syn_buttons |= 1u << r;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, r)
+               && menu->socd_preview.held == ((1u << l) | (1u << r))
+               && menu->socd_preview.output == (1u << r),
+               "SOCD preview: show both presses and the last winner");
+         syn_buttons = 0;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, l), "SOCD preview: consume chord release");
+         syn_buttons = 1u << r;
+         menu_stick_bit(FILE_TYPE_NONE, r);
+         syn_buttons = 0;
+         CHECK(menu_stick_bit(FILE_TYPE_NONE, r), "SOCD preview: pass a single tap");
+         input_config_binds[0][l].joykey = left;
+         input_config_binds[0][r].joykey = right;
+         input_config_binds_changed();
+         settings->uints.input_socd_horizontal = mode;
+         syn_axes[2] = 30000;
+      }
+      cbs->enum_idx = id;
+      settings->floats.input_player_analog_sensitivity[0] = saved;
+      CHECK(menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+            "stick preview: navigation resumes after leaving the setting");
+   }
 
    memset(syn_axes, 0, sizeof(syn_axes));
    if (menu_is_up())
@@ -6173,7 +6355,7 @@ static void lane_stick_sources(void)
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
    struct retro_keybind saved_own[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i;
@@ -6215,7 +6397,7 @@ static void lane_stick_sources(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i].joyaxis     = AXIS_POS(i);
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
-   settings->floats.input_analog_deadzone    = 0.0f;
+   settings->floats.input_player_analog_deadzone[0]    = 0.0f;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = ANALOG_DPAD_NONE;
    binds_written_by_a_lane();
@@ -6267,7 +6449,7 @@ static void lane_stick_sources(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto, sizeof(saved_auto));
    memcpy(&input_config_binds[0][RARCH_ANALOG_LEFT_X_PLUS],   saved_own,  sizeof(saved_own));
    binds_written_by_a_lane();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    memset(syn_axes, 0, sizeof(syn_axes));
@@ -6780,6 +6962,88 @@ static void lane_hotkeys_one_set(void)
             " on whichever port they are read\n");
 }
 
+/* An override saved over a configuration that has only what was changed:
+ * it has what differs from the defaults and no more, and what is in use -
+ * the binds, the macros - stays in use. */
+static void lane_override_sparse(void)
+{
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   const char *core            = runloop_st->system.info.library_name;
+   struct retro_keybind *b     = &input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_B];
+   struct retro_keybind saved_b = *b;
+   bool saved_history          = settings->bools.history_list_enable;
+   unsigned saved_size         = settings->uints.content_history_size;
+   unsigned had                = failures;
+   char dir[256], cfg[512], path[1024], text[65536], spec[64];
+   char was_dir[PATH_MAX_LENGTH], was_cfg[PATH_MAX_LENGTH];
+   size_t n = 0;
+   FILE *f;
+
+   if (!core || !*core || !sample_fixture_make(dir, sizeof(dir), "harness_override"))
+   {
+      CHECK(false, "override: no core, or no directory");
+      return;
+   }
+   strlcpy(was_dir, settings->paths.directory_menu_config, sizeof(was_dir));
+   strlcpy(was_cfg, path_get(RARCH_PATH_CONFIG), sizeof(was_cfg));
+   snprintf(cfg, sizeof(cfg), "%s/sparse.cfg", dir);
+   snprintf(path, sizeof(path), "%s/%s/%s.cfg", dir, core, core);
+   if ((f = fopen(cfg, "w")))
+   {
+      fputs("input_macro_1 = \"b 2\"\n", f);
+      fclose(f);
+   }
+   strlcpy(settings->paths.directory_menu_config, dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, cfg);
+
+   RETRO_KEYBIND_SET_KEY(b, RETROK_F11);
+   RETRO_KEYBIND_SET_VALID(b, true);
+   settings->bools.history_list_enable   = false;
+   settings->uints.content_history_size  = 200;
+   input_macros_clear();
+   CHECK(input_macro_add(2, "a 2, b 3"), "override: no macro");
+   binds_written_by_a_lane();
+
+   CHECK(config_save_overrides(OVERRIDE_CORE, &runloop_st->system, false, NULL) > 0,
+         "override: it was not saved");
+   if ((f = fopen(path, "r")))
+   {
+      n = fread(text, 1, sizeof(text) - 1, f);
+      fclose(f);
+   }
+   text[n] = '\0';
+   CHECK(strstr(text, "input_player1_b = \"f11\"") != NULL,
+         "override: a bind the configuration does not have is not in it");
+   CHECK(strstr(text, "history_list_enable = \"false\"") != NULL,
+         "override: a setting turned off is not in it");
+   CHECK(!strstr(text, "content_history_size"),
+         "override: a setting at its default is in it");
+   CHECK(   strstr(text, "input_macro_2 = \"a 2, b 3\"")
+         && strstr(text, "input_macro_1 = \"\""),
+         "override: the macros that are not the configuration's are not in it");
+   CHECK(   RETRO_KEYBIND_KEY(b) == RETROK_F11
+         && input_macros_count() == 1
+         && input_macro_spec(2, spec, sizeof(spec)),
+         "override: saving it changed the binds or the macros in use");
+
+   input_macros_clear();
+   *b                                   = saved_b;
+   settings->bools.history_list_enable  = saved_history;
+   settings->uints.content_history_size = saved_size;
+   strlcpy(settings->paths.directory_menu_config, was_dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, was_cfg);
+   binds_written_by_a_lane();
+   if (failures == had)
+      printf("[pass] override: over a configuration with only what was"
+            " changed, it has what differs and no more, and the binds"
+            " and macros in use stay\n");
+#endif
+}
+
 /* Saving the configuration with "only what differs from the defaults".
  * To know the defaults it fills a copy of the settings with them, and
  * asks for each bind's default as it compares. It used to load the
@@ -7074,6 +7338,150 @@ static void lane_bind_names(void)
             " read and replaces the one before; every bind of a controller can"
             " have both; one bind's go, and a controller's all go; a profile's"
             " and the configuration's names are read\n");
+}
+
+/* A controller profile saved for a user with a button of their own: the
+ * file has the user's binds and the profile's where there is none, each
+ * with the name of the button it is on, and the user's binds are what they
+ * were. And a game's options file removed: what the game had is not the
+ * core's from then on. */
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+static bool lane_file_has(const char *path, const char *want)
+{
+   char line[512];
+   bool found = false;
+   FILE *f    = fopen(path, "r");
+   if (!f)
+      return false;
+   while (!found && fgets(line, sizeof(line), f))
+      found = strstr(line, want) != NULL;
+   fclose(f);
+   return found;
+}
+#endif
+
+static void lane_profile_and_options(void)
+{
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+   static const uint8_t ids[6] = {
+      RETRO_DEVICE_ID_JOYPAD_B,    RETRO_DEVICE_ID_JOYPAD_UP,
+      RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
+      RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_A };
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   static const struct retro_variable vars[] = {
+      { "lane_option", "Lane option; on|off" },
+      { NULL, NULL }
+   };
+   core_option_manager_t *was_opts = runloop_st->core_options;
+   core_option_manager_t *opts;
+   const char *core            = runloop_st->system.info.library_name;
+   const unsigned user = 3, port = 5;
+   unsigned had        = failures;
+   unsigned was_index  = settings->uints.input_joypad_index[user];
+   struct retro_keybind own[RARCH_ANALOG_BIND_LIST_END];
+   struct input_bind_label got;
+   char dir[256], path[1024], game[512];
+   char was_dir[PATH_MAX_LENGTH];
+   unsigned i;
+
+   if (!sample_fixture_make(dir, sizeof(dir), "harness_profile"))
+   {
+      CHECK(false, "profile: no directory");
+      return;
+   }
+
+   strlcpy(was_dir, settings->paths.directory_autoconfig, sizeof(was_dir));
+   strlcpy(settings->paths.directory_autoconfig, dir,
+         sizeof(settings->paths.directory_autoconfig));
+   snprintf(path, sizeof(path), "%s/Harness Pad.cfg", dir);
+   settings->uints.input_joypad_index[user] = port;
+   input_config_set_device_name(port, "Harness Pad");
+   input_config_set_device_joypad_driver(port, "test");
+   input_autoconf_binds_none(port);
+   input_autoconf_bind_names_free(port);
+   for (i = 0; i < 6; i++)
+      input_autoconf_bind_edit(port, ids[i])->joykey = (uint16_t)(20 + i);
+   got.joykey  = bn_dup("Circle");
+   got.joyaxis = NULL;
+   input_autoconf_bind_names_take(port, RETRO_DEVICE_ID_JOYPAD_A, &got);
+   got.joykey  = bn_dup("Cross");
+   input_autoconf_bind_names_take(port, RETRO_DEVICE_ID_JOYPAD_B, &got);
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+   {
+      struct retro_keybind *b = input_config_bind_edit(user, i);
+      own[i]      = *b;
+      b->joykey   = NO_BTN;
+      b->joyaxis  = AXIS_NONE;
+      RETRO_KEYBIND_SET_VALID(b, true);
+   }
+   /* the user's A is the button that the profile has for B */
+   input_config_bind_edit(user, RETRO_DEVICE_ID_JOYPAD_A)->joykey = 20;
+
+   CHECK(config_save_autoconf_profile("Harness Pad", user), "profile: not saved");
+   CHECK(   lane_file_has(path, "input_a_btn = \"20\"")
+         && lane_file_has(path, "input_a_btn_label = \"Cross\"")
+         && lane_file_has(path, "input_b_btn = \"20\"")
+         && lane_file_has(path, "input_up_btn = \"21\""),
+         "profile: the file does not have the binds and their names");
+   CHECK(   input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_B)->joykey  == NO_BTN
+         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_UP)->joykey == NO_BTN
+         && input_config_bind(user, RETRO_DEVICE_ID_JOYPAD_A)->joykey  == 20,
+         "profile: saving it made the controller's binds the user's own");
+
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+      *input_config_bind_edit(user, i) = own[i];
+   input_autoconf_binds_none(port);
+   input_autoconf_bind_names_free(port);
+   input_config_set_device_name(port, NULL);
+   settings->uints.input_joypad_index[user] = was_index;
+   strlcpy(settings->paths.directory_autoconfig, was_dir,
+         sizeof(settings->paths.directory_autoconfig));
+   binds_written_by_a_lane();
+
+   snprintf(game, sizeof(game), "%s/game.opt", dir);
+   opts = core_option_manager_new_vars(game, "", vars);
+   if (opts && opts->size && opts->opts[0].num_values > 1 && core && *core)
+   {
+      bool was_global  = settings->bools.global_core_options;
+      size_t other     = opts->opts[0].default_index ? 0 : 1;
+      FILE *f;
+      strlcpy(was_dir, settings->paths.directory_menu_config, sizeof(was_dir));
+      runloop_st->core_options = opts;
+      strlcpy(settings->paths.directory_menu_config, dir,
+            sizeof(settings->paths.directory_menu_config));
+      settings->bools.global_core_options = false;
+      if ((f = fopen(game, "w")))
+         fclose(f);
+      path_set(RARCH_PATH_CORE_OPTIONS, game);
+      runloop_st->flags    |= RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE;
+      opts->opts[0].index   = other;
+
+      CHECK(!core_options_remove_override(false) && opts->opts[0].index == other,
+            "options: a folder's file that is not in use was removed");
+      CHECK(core_options_remove_override(true), "options: the file was not removed");
+      CHECK(opts->opts[0].index == opts->opts[0].default_index,
+            "options: the game's value is still there without its file");
+      core_options_flush();
+      snprintf(path, sizeof(path), "%s/%s/%s.opt", dir, core, core);
+      CHECK(lane_file_has(path, opts->opts[0].vals[opts->opts[0].default_index].value),
+            "options: the game's value was saved as the core's");
+
+      runloop_st->core_options = was_opts;
+      settings->bools.global_core_options = was_global;
+      strlcpy(settings->paths.directory_menu_config, was_dir,
+            sizeof(settings->paths.directory_menu_config));
+   }
+   else
+      CHECK(false, "options: none were made");
+   if (opts)
+      core_option_manager_free(opts);
+
+   if (failures == had)
+      printf("[pass] profile and options: a saved controller profile leaves"
+            " the user's binds alone and names each button; a game's options"
+            " go with its file\n");
+#endif
 }
 
 /* A bind's setting in the menu says whose bind it is and which; it
@@ -9542,9 +9950,40 @@ static void lane_touchpad(void)
    TOUCH_READ();
    CHECK(mx == 1, "touchpad: small moves were lost, not added up");
    CHECK(!ml && !mr, "touchpad: the mouse clicked without the pad pressed");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      unsigned pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(!pressed, "controller preview tracks the physical touchpad click");
+   }
+#endif
    touch_lent.touch_down |= INPUT_PAD_TOUCH_PRESS;
    TOUCH_READ();
    CHECK(ml && !mr, "touchpad: pressing the pad with one finger is not a left click");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      unsigned pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(pressed == 8, "preview: lower right touchpad click");
+      touch_finger(0, true, -1, -1);
+      touch_finger(1, true, 1, 1);
+      BIT256_SET(touch_lent.buttons, RARCH_MENU_TOGGLE);
+      TOUCH_READ();
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(pressed == (INPUT_PREVIEW_PS | 9), "preview: PS and two diagonal clicks");
+      touch_finger(0, true, -1, 1);
+      touch_finger(1, true, 1, -1);
+      BIT256_CLEAR_ALL(touch_lent.buttons);
+      TOUCH_READ();
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(pressed == 6, "preview: opposite diagonal and PS released");
+      touch_finger(1, false, 0, 0);
+   }
+#endif
    touch_finger(1, true, 0, 0);
    TOUCH_READ();
    CHECK(mr && !ml, "touchpad: pressing it with two fingers is not a right click");
@@ -10389,6 +10828,14 @@ static void lane_hw_context_restart(void)
          (int)RETRO_HW_CONTEXT_OPENGL);
    hw_lane_resets = hw_lane_destroys   = 0;
 
+   /* The request alone has no live context to destroy. Let the first
+    * reinit supply it before exercising a restart of a live context. */
+   command_event(CMD_EVENT_REINIT, NULL);
+   run_loop_frames(2);
+   CHECK(video_st->hw_context_live && hw_lane_resets == 1 && !hw_lane_destroys,
+         "hw restart: a fresh request must reset without a destroy");
+   hw_lane_resets = hw_lane_destroys = 0;
+
    before = video_driver_is_hw_context();
    command_event(CMD_EVENT_REINIT, NULL);
    run_loop_frames(2);
@@ -10406,6 +10853,7 @@ static void lane_hw_context_restart(void)
          "hw restart: the core's context was not reset exactly once");
 
    /* as the lanes after this found it */
+   video_st->hw_context_live = false;
    memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_NONE);
@@ -10476,6 +10924,11 @@ static void lane_remap_close(void)
     * core remap, as the menu saves it */
    input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_L, RARCH_UNMAPPED);
    input_config_set_remap_id(0, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A);
+   /* and of a user past Max Users, which the core describes nothing for,
+    * a disabled button and a key on a stick */
+   input_config_set_remap_id(MAX_USERS - 1, RETRO_DEVICE_ID_JOYPAD_L, RARCH_UNMAPPED);
+   settings->uints.input_keymapper_ids[MAX_USERS - 1][RARCH_FIRST_CUSTOM_BIND] = RETROK_a;
+   CHECK(settings->uints.input_max_users < MAX_USERS, "remap close: every user is in use");
    CHECK(input_remapping_save_file(path), "remap close: the remap file was not saved");
    if (runloop_st->name.remapfile)
       free(runloop_st->name.remapfile);
@@ -10490,6 +10943,14 @@ static void lane_remap_close(void)
       run_loop_frames(1);
    CHECK(remap_has(path, "input_player1_btn_l = \"-1\""),
          "remap close: closing content dropped the disabled button from the remap file");
+
+   CHECK(   remap_has(path, "input_player16_btn_l = \"-1\"")
+         && remap_has(path, "input_player16_key_l_x+ = \"97\"")
+         && !remap_has(path, "input_player15_"),
+         "remap close: what a user past Max Users has is not in the remap file");
+   CHECK(settings->uints.input_keymapper_ids[MAX_USERS - 1][RARCH_FIRST_CUSTOM_BIND]
+         == RETROK_UNKNOWN,
+         "remap close: a stick's key stays for the next core");
 
    /* the core started again from the menu: the remap file is loaded */
    task_push_load_new_core(core_path_g, NULL, &info, CORE_TYPE_PLAIN, NULL, NULL);
@@ -12401,6 +12862,8 @@ static void instance_hw_context_restarts(void)
    video_st->hw_render.context_destroy = instance_hw_context_destroy;
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_OPENGL);
+   /* Start with a context already handed to the core. */
+   video_st->hw_context_live = true;
    instance_hw_resets = instance_hw_destroys = 0;
 
    command_event(CMD_EVENT_REINIT, NULL);
@@ -12419,6 +12882,7 @@ static void instance_hw_context_restarts(void)
 #endif
 
    /* as the steps after this found it */
+   video_st->hw_context_live = false;
    memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
    retro_atomic_store_release_int(&video_st->hw_context_type,
          (int)RETRO_HW_CONTEXT_NONE);
@@ -19033,7 +19497,9 @@ int main(int argc, char *argv[])
       lane_text_selection();
       lane_hotkeys_one_set();
       lane_save_minimal_binds();
+      lane_override_sparse();
       lane_bind_names();
+      lane_profile_and_options();
       lane_binds_shared_rows();
       lane_entries();
       lane_keys_let_go();

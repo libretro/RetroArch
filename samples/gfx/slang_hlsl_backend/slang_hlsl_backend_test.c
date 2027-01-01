@@ -331,6 +331,10 @@ static const char viewer_push_slang[] =
       "layout(location=0) out vec4 colour;\n"
       "void main() { colour=texture(Source,uv); }\n";
 
+/* What check_frame_reads() compiles, named "reads.slang" */
+static const char *reads_body;
+static char reads_slang[4096];
+
 bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
 {
    const char *src;
@@ -353,6 +357,25 @@ bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
       src = named_slang;
    else if (!strcmp(ident, "reader.slang"))
       src = reader_slang;
+   else if (!strcmp(ident, "reads.slang"))
+   {
+      snprintf(reads_slang, sizeof(reads_slang),
+            "#version 450\n"
+            "layout(std140, set = 0, binding = 0) uniform UBO { mat4 MVP; } global;\n"
+            "layout(push_constant) uniform Push { vec4 SourceSize; int Count; } params;\n"
+            "#pragma stage vertex\n"
+            "layout(location = 0) in vec4 Position;\n"
+            "layout(location = 1) in vec2 TexCoord;\n"
+            "layout(location = 0) out vec2 uv;\n"
+            "void main() { gl_Position = global.MVP * Position; uv = TexCoord; }\n"
+            "#pragma stage fragment\n"
+            "layout(location = 0) in vec2 uv;\n"
+            "layout(location = 0) out vec4 FragColor;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D Original;\n"
+            "layout(set = 0, binding = 4) uniform sampler2D Lut;\n%s\n", reads_body);
+      src = reads_slang;
+   }
    else
       return false;
    n = strlen(src);
@@ -868,6 +891,66 @@ static void check_viewer_colour(void)
    glslang_output_free(&output);
 }
 
+/* How often a pass reads the frame, which says whether a movie is read as
+ * planes */
+static void check_frame_reads(void)
+{
+   static const struct { const char *body; unsigned first, later; } at[] = {
+      { "void main() { FragColor = texture(Source, uv); }", 1, 0 },
+      { "void main() { FragColor = texture(Lut, uv); }", 0, 0 },
+      { "void main() { FragColor = texture(Source, texture(Original, uv).xy)"
+         " + texelFetch(Source, ivec2(uv), 0); }", 3, 1 },
+      { "vec4 f(vec2 p) { return texture(Source, p) + texture(Original, p); }\n"
+         "vec4 g(vec2 p) { return f(p) + f(p * 2.0) + f(p * 3.0); }\n"
+         "void main() { FragColor = g(uv) + g(uv.yx); }", 12, 6 },
+      { "vec4 f(sampler2D s, vec2 p) { return texture(s, p) + texture(s, p * 2.0); }\n"
+         "void main() { FragColor = f(Source, uv); }", 2, 0 },
+      { "void main() { vec4 c = texture(Source, uv);\n"
+         "for (int i = 0; i < params.Count; i++) c += texture(Source, uv * float(i));\n"
+         "FragColor = c + texture(Source, uv.yx); }",
+         2 + SLANG_FRAME_READS_LOOP, 0 },
+      { "void main() { vec4 c = vec4(0.0);\n"
+         "for (int j = 0; j < params.Count; j++) { for (int i = 0; i < params.Count; i++)\n"
+         "c += texture(Source, uv * float(i)); c += texture(Source, uv * float(j)); }\n"
+         "FragColor = c; }",
+         SLANG_FRAME_READS_LOOP * SLANG_FRAME_READS_LOOP + SLANG_FRAME_READS_LOOP, 0 }
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+   {
+      glslang_output output;
+      unsigned first, later;
+      glslang_output_init(&output);
+      reads_body = at[i].body;
+      CHECK(glslang_compile_shader("reads.slang", &output), "compile a reader");
+      first = slang_stage_frame_reads(output.fragment, output.fragment_len, true);
+      later = slang_stage_frame_reads(output.fragment, output.fragment_len, false);
+      if (first != at[i].first || later != at[i].later)
+         printf("   %s: %u and %u reads, not %u and %u\n", at[i].body, first,
+               later, at[i].first, at[i].later);
+      CHECK(first == at[i].first && later == at[i].later,
+            "a stage's reads of the frame are miscounted");
+      CHECK(!slang_stage_frame_reads(output.vertex, output.vertex_len, true),
+            "a vertex stage that reads nothing has reads");
+      if (output.fragment_len)
+      {
+         /* one cut short, at any word, is only told from its words */
+         size_t n;
+         for (n = 0; n < output.fragment_len; n++)
+         {
+            uint32_t *cut = (uint32_t*)malloc(n * sizeof(*cut) + 1);
+            memcpy(cut, output.fragment, n * sizeof(*cut));
+            CHECK(slang_stage_frame_reads(cut, n, true) <= SLANG_FRAME_READS_MAX,
+                  "a cut module's reads");
+            free(cut);
+         }
+      }
+      glslang_output_free(&output);
+   }
+   CHECK(slang_stage_frame_reads(NULL, 0, true) == SLANG_FRAME_READS_MAX,
+         "no module is not one without reads");
+}
+
 int main(void)
 {
    static struct video_shader shader;
@@ -919,6 +1002,7 @@ int main(void)
    check_lent_preset();
    check_lent_simulated_size();
    check_viewer_colour();
+   check_frame_reads();
    check_viewer_process(RARCH_SHADER_HLSL, 50);
    check_viewer_process(RARCH_SHADER_METAL, 20000);
 

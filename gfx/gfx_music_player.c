@@ -27,8 +27,9 @@ struct gfx_music_player
    size_t serial;
    size_t mixed_frames;
    size_t last_published;
-   retro_atomic_size_t published_frames;
-   retro_atomic_int_t references, active, bound;
+   retro_atomic_size_t published_frames, next_serial;
+   bool queued;
+   retro_atomic_int_t references, active, bound, finished;
    unsigned slot, rate, dims;
    bool paused, rgba, seekable, seek_failed, gpu_disabled;
 };
@@ -39,6 +40,23 @@ static bool gfx_music_gpu_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail
 
 /* Main-thread retirement keeps the final free off the audio thread. */
 static gfx_music_player_t *gfx_music_retired;
+/* Main-thread only. The driver may recreate the viewer on its next tick. */
+static gfx_music_player_t **gfx_music_offer;
+
+void gfx_music_player_offer(gfx_music_player_t **next)
+{
+   gfx_music_offer = next;
+}
+
+void gfx_music_player_link(gfx_music_player_t *p, gfx_music_player_t *next)
+{
+   size_t serial = 0;
+   if (!p) return;
+   if (next && !p->pending && retro_atomic_load_acquire_int(&next->bound))
+      serial = next->serial;
+   if (p->current) p = p->current;
+   retro_atomic_store_release_size(&p->next_serial, serial);
+}
 
 static void gfx_music_player_retain(void *user)
 {
@@ -81,6 +99,26 @@ static void gfx_music_player_format(void *user, unsigned rate, uint64_t frames)
    p->duration_us = (int64_t)(duration > maximum ? maximum : duration);
 }
 
+static size_t gfx_music_player_finished(void *user)
+{
+   gfx_music_player_t *p = (gfx_music_player_t*)user;
+   size_t serial = retro_atomic_load_acquire_size(&p->next_serial);
+   retro_atomic_store_release_int(&p->finished, 1);
+   return gfx_music_player_active(p) ? serial : 0;
+}
+
+/* Consume once on the main thread. A replacement seek owns the next end. */
+bool gfx_music_player_take_completed(gfx_music_player_t *p)
+{
+   gfx_music_player_t *active;
+   if (!p || p->pending) return false;
+   active = p->current ? p->current : p;
+   if (retro_atomic_load_acquire_int(&active->finished) != 1) return false;
+   retro_atomic_store_release_int(&active->finished, 2);
+   p->paused = active->paused = true;
+   return true;
+}
+
 static void gfx_music_player_started(void *user, unsigned slot,
       audio_mixer_voice_t *voice, size_t serial)
 {
@@ -91,6 +129,8 @@ static void gfx_music_player_started(void *user, unsigned slot,
    retro_atomic_store_release_int(&p->bound, 1);
    if (!gfx_music_player_active(p))
       audio_driver_mixer_remove_stream_clocked(slot, voice, serial);
+   else if (p->queued && !p->paused)
+      audio_mixer_voice_set_paused(voice, false);
 }
 
 void gfx_music_player_reap(void)
@@ -116,6 +156,7 @@ void gfx_music_player_reap(void)
 void gfx_music_player_close(gfx_music_player_t *p)
 {
    if (!p) return;
+   if (gfx_music_offer && *gfx_music_offer == p) gfx_music_offer = NULL;
    if (p->pending) gfx_music_player_close(p->pending);
    if (p->current) gfx_music_player_close(p->current);
    p->pending = p->current = NULL;
@@ -129,7 +170,7 @@ void gfx_music_player_close(gfx_music_player_t *p)
 }
 
 static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_us,
-      bool prepare)
+      bool prepare, bool queued)
 {
    task_audio_mixer_viewer_t viewer;
    gfx_music_player_t *p;
@@ -141,10 +182,13 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
    retro_atomic_int_init(&p->references, 1);
    retro_atomic_int_init(&p->active, 1);
    retro_atomic_int_init(&p->bound, 0);
+   retro_atomic_int_init(&p->finished, 0);
    retro_atomic_size_init(&p->published_frames, 0);
+   retro_atomic_size_init(&p->next_serial, 0);
    p->rate = rate;
    p->dims = VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
-   p->paused = prepare;
+   p->paused = prepare || queued;
+   p->queued = queued;
    p->clock_frames = (uint64_t)(seek_us / 1000000) * rate
       + (uint64_t)(seek_us % 1000000) * rate / 1000000;
 #ifdef HAVE_RFLAC
@@ -165,6 +209,8 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
    memcpy(p->path, path, strlen(path) + 1);
    memset(&viewer, 0, sizeof(viewer));
    viewer.observer.user = p;
+   viewer.observer.start_paused = queued;
+   viewer.observer.finished = gfx_music_player_finished;
    viewer.observer.samples = gfx_music_player_samples;
    viewer.observer.format = gfx_music_player_format;
    viewer.observer.retain = gfx_music_player_retain;
@@ -183,9 +229,46 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
    return p;
 }
 
+bool gfx_music_player_near_end(gfx_music_player_t *p)
+{
+   if (!p || p->pending || p->paused) return false;
+   if (p->current) p = p->current;
+   if (!retro_atomic_load_acquire_int(&p->bound) ||
+         retro_atomic_load_acquire_int(&p->finished)) return false;
+   /* No extra decoder for the bulk of a long track. Unknown lengths
+    * must prepare as soon as the first voice is ready. */
+   return p->duration_us <= 5000000 ||
+         p->clock_frames >= (uint64_t)((p->duration_us - 5000000) / 1000) * p->rate / 1000;
+}
+
+gfx_music_player_t *gfx_music_player_prepare_next(const char *path)
+{
+   return gfx_music_player_open(path, 0, false, true);
+}
+
 gfx_music_player_t *gfx_music_player_new(const char *path)
 {
-   return gfx_music_player_open(path, 0, false);
+   gfx_music_player_t *p = gfx_music_offer ? *gfx_music_offer : NULL;
+   if (p && path && !strcmp(path, p->path))
+   {
+      *gfx_music_offer = NULL;
+      gfx_music_offer = NULL;
+      if (retro_atomic_load_acquire_int(&p->bound))
+      {
+         /* The mixer normally started this voice already. A late or
+          * contended preparation still uses the normal start path. */
+         if (gfx_music_player_pause(p, false) ||
+               retro_atomic_load_acquire_int(&p->finished))
+            return p;
+      }
+      else if (retro_atomic_load_acquire_int(&p->references) > 1)
+      {
+         p->paused = false;
+         return p;
+      }
+      gfx_music_player_close(p);
+   }
+   return gfx_music_player_open(path, 0, false, false);
 }
 
 /* A root owns at most one current and one pending transport. Observer
@@ -201,7 +284,10 @@ static void gfx_music_player_adopt(gfx_music_player_t *p)
          p->pending = NULL;
          gfx_music_player_close(next);
          p->seek_failed = true;
-         gfx_music_player_pause(p, p->paused);
+         if (retro_atomic_load_acquire_int(&(p->current ? p->current : p)->finished))
+            p->paused = true;
+         else
+            gfx_music_player_pause(p, p->paused);
       }
       return;
    }
@@ -225,7 +311,7 @@ bool gfx_music_player_seek(gfx_music_player_t *p, int64_t target_us)
    if (!p || !gfx_music_player_state(p, &state) || !state.seekable) return false;
    if (target_us < 0) target_us = 0;
    if (target_us >= state.duration_us) target_us = state.duration_us - 1;
-   next = gfx_music_player_open(p->path, target_us, true);
+   next = gfx_music_player_open(p->path, target_us, true, false);
    if (!next) return false;
    paused = p->paused;
    if (p->pending) gfx_music_player_close(p->pending);
@@ -246,6 +332,14 @@ bool gfx_music_player_pause(gfx_music_player_t *p, bool paused)
 {
    size_t serial;
    if (p && p->pending) { p->paused = paused; return true; }
+   if (p && !paused && retro_atomic_load_acquire_int(
+            &(p->current ? p->current : p)->finished) == 2)
+   {
+      p->pending = gfx_music_player_open(p->path, 0, false, false);
+      if (!p->pending) return false;
+      p->paused = false;
+      return true;
+   }
    if (p && p->current)
    {
       bool result = gfx_music_player_pause(p->current, paused);

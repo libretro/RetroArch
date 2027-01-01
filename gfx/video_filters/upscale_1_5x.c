@@ -53,7 +53,7 @@ static unsigned upscale_1_5x_generic_input_fmts(void)
 
 static unsigned upscale_1_5x_generic_output_fmts(unsigned input_fmts)
 {
-   return input_fmts;
+   return input_fmts | SOFTFILTER_OUT_WRITE_ONLY;
 }
 
 static unsigned upscale_1_5x_generic_threads(void *data)
@@ -163,8 +163,33 @@ static void upscale_1_5x_work_cb_xrgb8888(void *data, void *thread_data)
          out_ptr                    += 3;
       }
 
+      /* The last column of an odd width, once */
+      if (thr->width & 1)
+      {
+         color_a                      = input[thr->width - 1];
+         color_c                      = input[thr->width - 1 + in_stride];
+         *out_ptr                     = color_a;
+         *(out_ptr + out_stride)      = (color_a + color_c + ((color_a ^ color_c) & 0x1010101)) >> 1;
+         *(out_ptr + out_stride * 2)  = color_c;
+      }
+
       input  += in_stride << 1;
       output += out_stride * 3;
+   }
+
+   /* The last row of an odd height, once */
+   if (thr->height & 1)
+   {
+      for (x = 0; x < thr->width >> 1; x++)
+      {
+         color_a       = input[2 * x];
+         color_b       = input[2 * x + 1];
+         *output++     = color_a;
+         *output++     = (color_a + color_b + ((color_a ^ color_b) & 0x1010101)) >> 1;
+         *output++     = color_b;
+      }
+      if (thr->width & 1)
+         *output       = input[thr->width - 1];
    }
 }
 
@@ -232,8 +257,33 @@ static void upscale_1_5x_work_cb_rgb565(void *data, void *thread_data)
          out_ptr += 3;
       }
 
+      /* The last column of an odd width, once */
+      if (thr->width & 1)
+      {
+         color_a                      = input[thr->width - 1];
+         color_c                      = input[thr->width - 1 + in_stride];
+         *out_ptr                     = color_a;
+         *(out_ptr + out_stride)      = (color_a + color_c + ((color_a ^ color_c) & 0x821)) >> 1;
+         *(out_ptr + out_stride * 2)  = color_c;
+      }
+
       input  += in_stride << 1;
       output += out_stride * 3;
+   }
+
+   /* The last row of an odd height, once */
+   if (thr->height & 1)
+   {
+      for (x = 0; x < thr->width >> 1; x++)
+      {
+         color_a       = input[2 * x];
+         color_b       = input[2 * x + 1];
+         *output++     = color_a;
+         *output++     = (color_a + color_b + ((color_a ^ color_b) & 0x821)) >> 1;
+         *output++     = color_b;
+      }
+      if (thr->width & 1)
+         *output       = input[thr->width - 1];
    }
 }
 
@@ -244,8 +294,8 @@ static void upscale_1_5x_generic_packets(void *data,
 {
    unsigned i;
    struct filter_data *filt = (struct filter_data*)data;
-   /* Whole groups of 2 source rows per worker; rows past the last
-    * whole group make no output, as before. */
+   /* Whole groups of 2 source rows per worker, an odd last row with
+    * the last of them */
    unsigned groups          = height / 2;
 
    for (i = 0; i < filt->threads; i++)
@@ -259,7 +309,8 @@ static void upscale_1_5x_generic_packets(void *data,
       thr->out_pitch = output_stride;
       thr->in_pitch  = input_stride;
       thr->width     = width;
-      thr->height    = (g_end - g_start) * 2;
+      thr->height    = (i + 1 == filt->threads)
+         ? height - g_start * 2 : (g_end - g_start) * 2;
 
       if (filt->in_fmt == SOFTFILTER_FMT_XRGB8888)
          packets[i].work = upscale_1_5x_work_cb_xrgb8888;

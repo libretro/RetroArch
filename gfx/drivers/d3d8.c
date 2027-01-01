@@ -381,6 +381,48 @@ d3d8_vertex_buffer_lock(LPDIRECT3DVERTEXBUFFER8 vertbuf)
    return buf;
 }
 
+/* The menu's vertices: a ring, each draw's after the last one's. What the
+ * GPU may still read is never written, so no lock waits for it, and a full
+ * ring goes on in memory the driver gives it anew. The Xbox has one
+ * memory and no such locks: there the lock waits. */
+#ifdef _XBOX
+#define D3D8_MENU_VERTICES   1024
+#define D3D8_MENU_VBO_USAGE  D3DUSAGE_WRITEONLY
+#define D3D8_MENU_LOCK_NEXT  0
+#define D3D8_MENU_LOCK_FIRST 0
+#else
+#define D3D8_MENU_VERTICES   4096
+#define D3D8_MENU_VBO_USAGE  (D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC)
+#define D3D8_MENU_LOCK_NEXT  (D3DLOCK_NOOVERWRITE | D3DLOCK_NOSYSLOCK)
+#define D3D8_MENU_LOCK_FIRST (D3DLOCK_DISCARD | D3DLOCK_NOSYSLOCK)
+#endif
+
+/* Room for @count vertices, locked, the first of them the buffer's
+ * *@start: NULL where the ring is smaller than that. */
+static Vertex *d3d8_menu_vertices_lock(LPDIRECT3DVERTEXBUFFER8 vbo,
+      int size, int *offset, unsigned count, unsigned *start)
+{
+   BYTE *verts    = NULL;
+   DWORD flags    = D3D8_MENU_LOCK_NEXT;
+   unsigned first = (unsigned)*offset;
+
+   if (!vbo || !count || count > (unsigned)size)
+      return NULL;
+   if (first + count > (unsigned)size)
+   {
+      first       = 0;
+      flags       = D3D8_MENU_LOCK_FIRST;
+   }
+   /* Nothing moves where the lock fails: the next one is as this was */
+   if (FAILED(IDirect3DVertexBuffer8_Lock(vbo,
+               first * sizeof(Vertex), count * sizeof(Vertex),
+               &verts, flags)) || !verts)
+      return NULL;
+   *start         = first;
+   *offset        = (int)(first + count);
+   return (Vertex*)verts;
+}
+
 bool d3d8_reset(void *data, void *d3dpp)
 {
    const char       *err = NULL;
@@ -1156,17 +1198,19 @@ static void gfx_display_d3d8_draw(gfx_display_ctx_draw_t *draw,
       }
    }
 
-   if ((d3d->menu_display.offset + draw->coords->vertices )
-         > (unsigned)d3d->menu_display.size)
+   /* Triangle strips. A mesh is the ribbon's, which is nothing without
+    * its shader. */
+   if (     draw->coords->vertices < 3
+         || (draw->effect
+            && (((const gfx_display_effect_desc_t*)draw->effect)->flags
+               & GFX_EFFECT_MESH)))
       return;
    vbo                           = (LPDIRECT3DVERTEXBUFFER8)d3d->menu_display.buffer;
    dev                           = d3d->dev;
-   pv                            = (Vertex*)d3d8_vertex_buffer_lock(vbo);
-
-   if (!pv)
+   if (!(pv = d3d8_menu_vertices_lock(vbo, d3d->menu_display.size,
+               &d3d->menu_display.offset, draw->coords->vertices, &start)))
       return;
 
-   pv          += d3d->menu_display.offset;
    vertex       = draw->coords->vertex;
    tex_coord    = clipped_uv ? clipped_uv : draw->coords->tex_coord;
    color        = draw->coords->color;
@@ -1310,25 +1354,12 @@ static void gfx_display_d3d8_draw(gfx_display_ctx_draw_t *draw,
    IDirect3DDevice8_SetTextureStageState(dev, 0,
          (D3DTEXTURESTAGESTATETYPE)D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
 
-   start = d3d->menu_display.offset;
-
-   /* Menu draws issued by gfx_display always pass a triangle-strip layout
-    * (4 vertices = 2 triangles for a quad).  D3D8 expects PrimitiveCount,
-    * not vertex count, hence (vertices - 2).  Guard against vertices < 3
-    * which would underflow the unsigned subtraction and pass a huge
-    * primitive count to the GPU. */
-   if (draw->coords->vertices < 3)
-   {
-      d3d->menu_display.offset += draw->coords->vertices;
-      return;
-   }
+   /* D3D8 is told primitives, not vertices */
    count = draw->coords->vertices - 2;
 
    IDirect3DDevice8_BeginScene(dev);
    IDirect3DDevice8_DrawPrimitive(dev, D3DPT_TRIANGLESTRIP, start, count);
    IDirect3DDevice8_EndScene(dev);
-
-   d3d->menu_display.offset += draw->coords->vertices;
 }
 
 /* Set up render state for one of the menu pipeline draws (XMB
@@ -2533,18 +2564,16 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
 
          if ((ret = d3d8_init_base(d3d, info)))
             RARCH_LOG("[D3D8] Recovered from dead state.\n");
-      }
 
 #ifdef HAVE_MENU
-      /* With threaded video a restore runs on the video thread (the
-       * main thread forwards a nonblock change here), at the same time
-       * as the main thread's own menu_driver_init(): two menu inits
-       * building the settings list at once overran it. The menu is the
-       * main thread's, and the menu textures are managed, so they come
-       * through the reset without one. */
-      if (!info->is_threaded)
-         menu_driver_init(info->is_threaded);
+         /* Its textures went with the old device; a reset leaves them,
+          * managed as they are. With threaded video this runs on the
+          * video thread, beside the main thread's own menu init: two at
+          * once overran the settings list. */
+         if (!info->is_threaded)
+            menu_driver_init(info->is_threaded);
 #endif
+      }
    }
 
    if (!ret)
@@ -2590,10 +2619,10 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
 
 
    d3d->menu_display.offset = 0;
-   d3d->menu_display.size   = 1024;
+   d3d->menu_display.size   = D3D8_MENU_VERTICES;
    d3d->menu_display.buffer = d3d8_vertex_buffer_new(
          d3d->dev, d3d->menu_display.size * sizeof(Vertex),
-         D3DUSAGE_WRITEONLY,
+         D3D8_MENU_VBO_USAGE,
          D3DFVF_XYZ | D3DFVF_TEX1 | D3DFVF_DIFFUSE,
          D3DPOOL_DEFAULT);
 
@@ -2684,6 +2713,30 @@ static void d3d8_set_resize(d3d8_video_t *d3d,
    d3d->vp.full_dims      = dims;
 }
 
+#ifndef _XBOX
+/* Whether the window, @dims now, is not the size its back buffer was
+ * made: Present stretches it until a reset */
+static bool d3d8_backbuffer_outgrown(d3d8_video_t *d3d, unsigned dims)
+{
+   D3DSURFACE_DESC desc;
+   LPDIRECT3DSURFACE8 surf = NULL;
+   bool ret                = false;
+
+   if (     !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || !d3d->dev
+         || !d3d8_is_windowed_enable(d3d->video_info.fullscreen)
+         || IsIconic(win32_get_window())
+         || FAILED(IDirect3DDevice8_GetBackBuffer(d3d->dev, 0,
+               D3DBACKBUFFER_TYPE_MONO, &surf))
+         || !surf)
+      return false;
+   if (SUCCEEDED(IDirect3DSurface8_GetDesc(surf, &desc)))
+      ret = (VIDEO_SCALE_PACK(desc.Width, desc.Height) != dims);
+   IDirect3DSurface8_Release(surf);
+   return ret;
+}
+#endif
+
 static bool d3d8_alive(void *data)
 {
    unsigned temp_dims  = 0;
@@ -2708,6 +2761,10 @@ static bool d3d8_alive(void *data)
    {
       d3d->should_resize = true;
       d3d8_set_resize(d3d, temp_dims);
+#ifndef _XBOX
+      if (d3d8_backbuffer_outgrown(d3d, temp_dims))
+         d3d->needs_restore = true;
+#endif
       d3d8_restore(d3d);
    }
 
@@ -4063,7 +4120,6 @@ static bool d3d8_frame(void *data, const void *frame,
 #endif
       d3d8_overlay_render(d3d, width, height, d3d->menu, false);
 
-      d3d->menu_display.offset = 0;
       IDirect3DDevice8_SetStreamSource(d3d->dev,
             0, d3d->menu_display.buffer, sizeof(Vertex));
 
@@ -4095,8 +4151,6 @@ static bool d3d8_frame(void *data, const void *frame,
     * Widgets are drawn in screen-space using the same gfx_display
     * ctx the menu uses, so all the prep here mirrors the
     * pre-menu_driver_frame setup above:
-    *   - reset menu_display.offset (gfx_display_d3d8_draw streams
-    *     vertices into a ring at this offset)
     *   - bind the menu_display vertex buffer
     *   - full-screen viewport (widgets are positioned in screen
     *     pixels, not in the game viewport)
@@ -4112,7 +4166,6 @@ static bool d3d8_frame(void *data, const void *frame,
     * deliberately don't add an outer scene-wrap here. */
    if (widgets_active)
    {
-      d3d->menu_display.offset = 0;
       IDirect3DDevice8_SetStreamSource(d3d->dev,
             0, d3d->menu_display.buffer, sizeof(Vertex));
       IDirect3DDevice8_SetViewport(d3d->dev, (D3DVIEWPORT8*)&screen_vp);
@@ -4621,7 +4674,11 @@ static void d3d8_set_video_mode(void *data,
       bool fullscreen)
 {
 #ifndef _XBOX
-   win32_show_cursor(data, !fullscreen);
+   d3d8_video_t *d3d = (d3d8_video_t*)data;
+   if (!win32_window_set_fullscreen(dims, fullscreen))
+      video_driver_modify_disp_flags(VIDEO_FLAG_DRIVER_REINIT, 0);
+   else
+      d3d->video_info.fullscreen = fullscreen;
 #endif
 }
 
@@ -4632,6 +4689,10 @@ static uint32_t d3d8_get_flags(void *data)
    d3d8_video_t *d3d          = (d3d8_video_t*)data;
 #endif
 
+#ifndef _XBOX
+   if (win32_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+#endif
    BIT32_SET(flags, GFX_CTX_FLAGS_BLACK_FRAME_INSERTION);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
 #ifdef D3D8_VIEWS
@@ -4887,10 +4948,15 @@ static const video_poke_interface_t d3d_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifdef _XBOX
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
 #else
-   d3d8_read_viewport_begin
+   d3d8_read_viewport_begin,
 #endif
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+   NULL, /* grow_view_count */
+   false, /* shader_off_posts */
+   true  /* views_grow_posts */
 };
 
 static void d3d8_get_poke_interface(void *data,

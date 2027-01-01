@@ -110,6 +110,10 @@ S_ACTION_EX(VIDEO_SCREEN_WINDOWS_RESTORE,
       "video_screen_windows_restore", SD_FLAG_NONE, setting_action_video_screen_windows_restore, NULL, 0,
       "Restore Screen Windows",
       "Reopen screen windows closed from their title bar, at their saved size and position, when the game resumes.")
+S_ACTION_EX(VIDEO_LAYOUT_DISPLAY_CLEAR,
+      "video_layout_display_clear", SD_FLAG_NONE, setting_action_video_layout_display_clear, NULL, 0,
+      "Use the Default Layout",
+      "Remove this display's own layout, so that it follows the default again.")
 
 #if defined(ANDROID) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_UINT_EX(video_blank_unused_screens, VIDEO_BLANK_UNUSED_SCREENS,

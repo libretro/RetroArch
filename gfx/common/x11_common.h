@@ -61,6 +61,7 @@ static INLINE void x11_refresh_invalidate(void)
 
 void x11_show_mouse(void *data, bool state);
 void x11_set_net_wm_fullscreen(Display *dpy, Window win);
+void x11_unset_net_wm_fullscreen(Display *dpy, Window win);
 void x11_set_net_wm_fullscreen_hint(Display *dpy, Window win);
 bool x11_suspend_screensaver(void *data, bool enable);
 
@@ -121,6 +122,23 @@ void x11_event_queue_check(XEvent *event);
 char *x11_get_wm_name(Display *dpy);
 
 bool x11_has_net_wm_fullscreen(Display *dpy);
+
+/* A context has made its window, windowed at @dims, @fullscreen or,
+ * with @true_full, in a display mode of its own: whether the window
+ * manager can take it to fullscreen and back is asked here, once. */
+void x11_fullscreen_window_made(unsigned dims, bool fullscreen,
+      bool true_full);
+
+/* Whether it can (GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE); on any thread */
+bool x11_fullscreen_in_place(void);
+
+/* Asks it to. Nothing is waited for: the new size comes with the
+ * window's events, as any other. @dims is the size to have windowed.
+ * Fullscreen is on monitor @monitor, from 1, or with 0 the one the
+ * window is on, and asks to go past a compositor with @bypass. What
+ * x11_window_uncomposed() says of the window from now on. */
+bool x11_fullscreen_change(unsigned dims, bool fullscreen, bool bypass,
+      unsigned monitor);
 
 #ifdef HAVE_VIDEO_WINDOWS
 /* A secondary screen's window on g_x11_dpy, window->state from create

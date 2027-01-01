@@ -75,6 +75,7 @@
 #include <audio/conversion/simd.h>
 #include "../../../audio/audio_driver.c"
 #include "../../../audio/common/mic_blocks.h"
+#include "../../../audio/common/fd_microphone.h"
 
 #define DEV_RATE      48000
 #define CORE_RATE     48000
@@ -311,6 +312,26 @@ static microphone_driver_t clocked_mic = {
    mdev_open, mdev_close, mdev_alive, mdev_start, mdev_stop,
    mdev_use_float, mdev_wait_readable
 };
+
+/* A driver that answers at once when it is stopped, or has lost its
+ * device, as several do. */
+static retro_atomic_int_t idle_on;
+static bool idle_alive(const void *d, const void *m)
+{ (void)d; (void)m; return retro_atomic_load_acquire_int(&idle_on) != 0; }
+static bool idle_start(void *d, void *m)
+{ (void)d; (void)m; retro_atomic_store_release_int(&idle_on, 1); return true; }
+static bool idle_stop(void *d, void *m)
+{ (void)d; (void)m; retro_atomic_store_release_int(&idle_on, 0); return true; }
+static size_t idle_wait(void *d, void *m, size_t len)
+{
+   size_t have;
+   (void)d; (void)m;
+   retro_atomic_fetch_add_size(&cnt_waits, 1);
+   if (!retro_atomic_load_acquire_int(&idle_on))
+      return 0;
+   have = retro_atomic_load_acquire_size(&dev_avail);
+   return have < len ? have : len;
+}
 
 /* --- fixture --------------------------------------------------------- */
 
@@ -673,6 +694,400 @@ static void away_case(void)
       printf("mic away: stopped once while away, back as the core set it\n");
 }
 
+static unsigned n_slow_reads;
+static int slow_read(void *d, void *m, void *buf, size_t size)
+{
+   size_t have = retro_atomic_load_acquire_size(&dev_avail);
+   n_slow_reads++;
+   if (!have)
+   {
+      usleep(30 * 1000);
+      return 0;
+   }
+   return mdev_read(d, m, buf, size);
+}
+
+static bool fd_active(int fd, bool active) { return true; }
+static unsigned fd_rate(int fd, unsigned rate) { return rate; }
+static void *fd_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{ return fd_mic_open(device, "/dev/null", rate, new_rate, fd_rate, fd_active); }
+static const microphone_driver_t fd_driver = {
+   NULL, fd_mic_free, fd_mic_read, "fd", NULL, NULL, fd_open, fd_mic_close,
+   fd_mic_alive, fd_mic_start, fd_mic_stop, NULL, fd_mic_wait, NULL, NULL,
+   true, NULL, fd_mic_drop
+};
+
+/* Without the worker the core waits on the device itself: one that has
+ * stopped delivering may cost it a tenth of a second once, and nothing
+ * after that until there is something to read. */
+static void stall_case(void)
+{
+   static retro_microphone_t mic;
+   microphone_driver_t driver        = clocked_mic;
+   microphone_driver_state_t *mic_st = microphone_state_get_ptr();
+   unsigned failed = failures, reads, k;
+   int16_t got[16];
+   int fds[2];
+   retro_time_t t0, took;
+
+   memset(&mic, 0, sizeof(mic));
+   if (!retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   mic.outgoing_size          = 64;
+   mic.effective_params.rate  = mic.actual_params.rate = 48000;
+   mic.microphone_context     = (void*)&mic;
+   mic.flags                  = MICROPHONE_FLAG_ACTIVE | MICROPHONE_FLAG_ENABLED;
+   driver.read                = slow_read;
+   mic_st->driver             = &driver;
+   mic_st->driver_context     = (void*)&mic;
+   mic_st->flags              = MICROPHONE_DRIVER_FLAG_ACTIVE;
+   retro_atomic_store_release_size(&dev_avail, 0);
+
+   t0   = cpu_features_get_time_usec();
+   k    = microphone_driver_read(&mic, got, 16) != 16;
+   took = cpu_features_get_time_usec() - t0;
+   if (k || took > 1000000)
+   {
+      printf("FAIL mic stall: a silent device held the core %u ms\n", (unsigned)(took / 1000));
+      failures++;
+   }
+   reads = n_slow_reads;
+   for (k = 0; k < 60; k++)
+      microphone_driver_read(&mic, got, 16);
+   if (n_slow_reads != reads)
+   {
+      printf("FAIL mic stall: %u waits on a device known to be silent\n", n_slow_reads - reads);
+      failures++;
+   }
+   retro_atomic_store_release_size(&dev_avail, sizeof(got));
+   if (microphone_driver_read(&mic, got, 16) != 16 || !got[0] || !got[15])
+   {
+      printf("FAIL mic stall: the device came back and was not read\n");
+      failures++;
+   }
+
+   /* The descriptor drivers' drop takes all there is and returns. */
+   if (!pipe(fds))
+   {
+      static uint8_t bytes[10000];
+      fd_mic_t m;
+      m.fd         = fds[0];
+      m.set_active = fd_active;
+      retro_atomic_int_init(&m.take, 1);
+      retro_atomic_int_init(&m.lost, 0);
+      fcntl(fds[0], F_SETFL, O_NONBLOCK);
+      if (     write(fds[1], bytes, sizeof(bytes)) != (ssize_t)sizeof(bytes)
+            || (fd_driver.drop_queued(NULL, &m), fd_driver.read(NULL, &m, got, sizeof(got))) != 0)
+      {
+         printf("FAIL mic drop: samples left in the descriptor\n");
+         failures++;
+      }
+      close(fds[0]);
+      close(fds[1]);
+      retro_atomic_int_init(&m.lost, 0);
+      m.fd = -1;
+      if (     !fd_driver.mic_alive(NULL, &m)
+            || fd_driver.read(NULL, &m, got, sizeof(got)) != -1
+            || fd_driver.mic_alive(NULL, &m))
+      {
+         printf("FAIL mic lost: a failed descriptor passes for alive\n");
+         failures++;
+      }
+   }
+
+   mic_st->flags          = 0;
+   mic_st->driver         = NULL;
+   mic_st->driver_context = NULL;
+   retro_spsc_free(&mic.outgoing_samples);
+   if (failures == failed)
+      printf("mic stall: a silent device is given up on and picked up again\n");
+}
+
+static bool lost_refuse;
+static unsigned lost_opens, lost_inits;
+static void *lost_init(void) { lost_inits++; return mdev_init(); }
+static void *lost_open(void *d, const char *dev, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   lost_opens++;
+   return lost_refuse ? NULL : mdev_open(d, dev, rate, latency, new_rate);
+}
+
+/* A device that goes away and comes back: the core keeps its handle and
+ * gets silence, the tries are spaced out, and capture goes on. */
+static void lost_case(void)
+{
+   static int16_t out[64];
+   microphone_driver_state_t *mic_st = &mic_driver_st;
+   microphone_driver_t saved         = clocked_mic;
+   unsigned failed = failures, pass, i;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      retro_atomic_int_init(&idle_on, 0);
+      clocked_mic.mic_alive = idle_alive;
+      clocked_mic.start_mic = idle_start;
+      clocked_mic.stop_mic  = idle_stop;
+      clocked_mic.open_mic  = lost_open;
+      clocked_mic.init      = lost_init;
+      lost_refuse           = false;
+      mdev_float            = false;
+      if (!mic_up(32))
+      {
+         printf("FAIL mic lost: could not bring the microphone up\n");
+         failures++;
+         break;
+      }
+      lost_opens  = lost_inits = 0;
+      lost_refuse = pass != 0;
+      /* It comes back as another device, of another format. */
+      mdev_float  = true;
+      retro_atomic_store_release_int(&idle_on, 0);
+
+      for (i = 0; i < 60; i++)
+      {
+         out[0] = 1;
+         if (microphone_driver_read(the_mic, out, 64) != 64 || (pass && out[0]))
+         {
+            printf("FAIL mic lost: the core was not given silence\n");
+            failures++;
+            break;
+         }
+      }
+      if (lost_opens != 1 || lost_inits)
+      {
+         printf("FAIL mic lost: %u opens in 60 reads\n", lost_opens);
+         failures++;
+      }
+      if (pass)
+      {
+         if (microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_FAILED
+               || !microphone_driver_get_mic_state(the_mic))
+         {
+            printf("FAIL mic lost: status %d\n", microphone_driver_get_mic_status(the_mic));
+            failures++;
+         }
+         /* A new default is tried for without waiting, and once. */
+         retro_atomic_store_release_int(&mic_st->reopen_request, 1);
+         for (i = 0; i < 10; i++)
+            microphone_driver_read(the_mic, out, 64);
+         if (lost_opens != 2)
+         {
+            printf("FAIL mic lost: %u opens after a new default\n", lost_opens);
+            failures++;
+         }
+         lost_refuse       = false;
+         mic_st->reopen_at = 0;
+         /* Told of the new default while still without one */
+         retro_atomic_store_release_int(&mic_st->reopen_request, 1);
+         microphone_driver_read(the_mic, out, 64);
+         microphone_driver_read(the_mic, out, 64);
+         if (lost_opens != 3 || lost_inits != 2)
+         {
+            printf("FAIL mic lost: %u opens, %u driver inits after the wait\n",
+                  lost_opens, lost_inits);
+            failures++;
+         }
+      }
+      if (     microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE
+            || !the_mic->capture_thread
+            || the_mic->worker_sample_size != sizeof(float))
+      {
+         printf("FAIL mic lost: the microphone did not come back\n");
+         failures++;
+      }
+      /* Having lasted, the next loss is tried for at once again. */
+      mic_st->reopen_at = 0;
+      microphone_driver_read(the_mic, out, 64);
+      if (mic_st->reopen_tries)
+         failures++;
+      /* Another default device: opened again, once. */
+      lost_opens = 0;
+      retro_atomic_store_release_int(&mic_st->reopen_request, 1);
+      for (i = 0; i < 10; i++)
+         microphone_driver_read(the_mic, out, 64);
+      if (     lost_opens != 1
+            || microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE)
+      {
+         printf("FAIL mic lost: a new default was opened %u times\n", lost_opens);
+         failures++;
+      }
+      mic_down();
+   }
+
+   /* A driver reset that finds no device leaves the handle to be tried. */
+   lost_refuse = false;
+   if (mic_up(32))
+   {
+      lost_refuse = true;
+      microphone_driver_deinit(true);
+      mic_st->driver_context = clocked_mic.init();
+      mic_st->flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      microphone_driver_start();
+      lost_refuse = false;
+      microphone_driver_read(the_mic, out, 64);
+      if (microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE)
+      {
+         printf("FAIL mic lost: a reset without a device lost the handle\n");
+         failures++;
+      }
+      mic_down();
+   }
+   mdev_float  = false;
+   clocked_mic = saved;
+   if (failures == failed)
+      printf("mic lost: opened again, with silence in between\n");
+}
+
+static bool idle_fill(size_t bytes)
+{
+   unsigned i;
+   retro_atomic_fetch_add_size(&dev_avail, bytes);
+   for (i = 0; i < 1000; i++)
+   {
+      if (retro_spsc_read_avail(&the_mic->outgoing_samples) >= bytes)
+         return true;
+      usleep(1000);
+   }
+   return false;
+}
+
+/* The worker must not poll a stopped device, must pace itself against
+ * one that has nothing, and nothing captured while the core was not
+ * listening may stay queued as delay. */
+static void idle_case(void)
+{
+   static int16_t out[64];
+   microphone_driver_t saved = clocked_mic;
+   unsigned failed           = failures;
+   size_t before, polls;
+
+   retro_atomic_int_init(&idle_on, 0);
+   clocked_mic.mic_alive     = idle_alive;
+   clocked_mic.start_mic     = idle_start;
+   clocked_mic.stop_mic      = idle_stop;
+   clocked_mic.wait_readable = idle_wait;
+   if (!mic_up(32))
+   {
+      printf("FAIL mic idle: could not bring the microphone up\n");
+      failures++;
+      clocked_mic = saved;
+      return;
+   }
+
+   usleep(50 * 1000);
+   before = retro_atomic_load_acquire_size(&cnt_waits);
+   usleep(200 * 1000);
+   polls  = retro_atomic_load_acquire_size(&cnt_waits) - before;
+   if (polls > 100)
+   {
+      printf("FAIL mic idle: %u polls of a silent device in 200 ms\n", (unsigned)polls);
+      failures++;
+   }
+
+   if (!idle_fill(4096))
+   {
+      printf("FAIL mic idle: the worker did not queue the samples\n");
+      failures++;
+   }
+   runloop_state_get_ptr()->flags |= RUNLOOP_FLAG_FASTMOTION;
+   microphone_driver_read(the_mic, out, 64);
+   runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples))
+   {
+      printf("FAIL mic idle: fast-forward left samples queued\n");
+      failures++;
+   }
+
+   /* What gathered while the core was held up goes, down to the latency. */
+   if (idle_fill(40000))
+   {
+      microphone_driver_read(the_mic, out, 64);
+      if (retro_spsc_read_avail(&the_mic->outgoing_samples) != 32 * 48 * 2)
+      {
+         printf("FAIL mic idle: %u bytes of arrears kept\n",
+               (unsigned)retro_spsc_read_avail(&the_mic->outgoing_samples));
+         failures++;
+      }
+   }
+   else
+      failures++;
+   microphone_discard_queued(the_mic);
+
+   if (!idle_fill(4096))
+      failures++;
+   /* Enabling one that is on already is a no-op. */
+   microphone_driver_set_mic_state(the_mic, true);
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples) != 4096)
+   {
+      printf("FAIL mic idle: enabling a running microphone dropped samples\n");
+      failures++;
+   }
+   microphone_driver_stop();
+   usleep(50 * 1000);
+   before = retro_atomic_load_acquire_size(&cnt_waits);
+   usleep(100 * 1000);
+   polls  = retro_atomic_load_acquire_size(&cnt_waits) - before;
+   if (polls)
+   {
+      printf("FAIL mic idle: %u polls of a stopped device in 100 ms\n", (unsigned)polls);
+      failures++;
+   }
+   microphone_driver_start();
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples))
+   {
+      printf("FAIL mic idle: a restart kept what was queued before it\n");
+      failures++;
+   }
+   if (!idle_fill(1024))
+   {
+      printf("FAIL mic idle: the worker did not come back after a restart\n");
+      failures++;
+   }
+
+   mic_down();
+   clocked_mic = saved;
+   if (failures == failed)
+      printf("mic idle: a stopped device is left alone and nothing old is kept\n");
+}
+
+/* A driver reset keeps the core's microphone open on whatever device
+ * comes next, which may not deliver the format the last one did. */
+static void reset_format_case(void)
+{
+   microphone_driver_state_t *mic_st = &mic_driver_st;
+   unsigned failed = failures, pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      mdev_float = pass == 0;
+      if (!mic_up(32))
+      {
+         printf("FAIL mic reset: could not bring the microphone up\n");
+         failures++;
+         continue;
+      }
+      microphone_driver_deinit(true);
+      mdev_float             = !mdev_float;
+      mic_st->driver_context = clocked_mic.init();
+      mic_st->flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      if (     !microphone_driver_start() || !the_mic->capture_thread
+            || !microphone_driver_get_mic_state(the_mic)
+            || the_mic->worker_sample_size
+                  != (mdev_float ? sizeof(float) : sizeof(int16_t)))
+      {
+         printf("FAIL mic reset: %s device read %u bytes a sample\n",
+               mdev_float ? "a float" : "an int16",
+               (unsigned)the_mic->worker_sample_size);
+         failures++;
+      }
+      mic_down();
+   }
+   mdev_float = false;
+   if (failures == failed)
+      printf("mic reset: the format is the new device's\n");
+}
+
 /* Only the resampler the flush will use is built: none when the device
  * runs at the core's rate, the integer one for an int16 device at
  * another, the float one for a float device. Both paths must deliver samples. */
@@ -713,8 +1128,7 @@ static void resampler_choice_case(void)
                      || mic_driver_st.input_frames_length))
                || (!direct && !stereo && mic_driver_st.input_frames_length !=
                   AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
-               || !!mic_driver_st.dual_mono_frames != stereo
-               || !!mic_driver_st.dual_mono_frames_int16 != stereo)
+               || !!mic_driver_st.dual_mono_frames != stereo)
             failures++;
       }
       if (cases[c].i16 || cases[c].fl)
@@ -763,7 +1177,7 @@ static void resampler_choice_case(void)
  * int16 stereo - must leave in the ring exactly what the stage used to
  * produce on its own and copy in, sample for sample, the samples it
  * reports and no more. */
-static void double_rate(void *context, struct resampler_data_int16 *data)
+static void double_rate(void *context, struct resampler_data *data)
 {
    size_t i;
    (void)context;
@@ -877,16 +1291,18 @@ static void direct_read_case(void)
    /* The first half goes to the core and only the surplus goes
     * through the ring. Reading that surplus needs no device call. */
    {
-      int16_t input[32], output[64];
+      static retro_resampler_t twice;
+      float input[32], output[64];
       size_t head = retro_atomic_load_relaxed_size(&mic.outgoing_samples.head);
+      twice.process = double_rate;
       mic_st->input_frames = scratch;
       mic_st->input_frames_length = sizeof(scratch);
-      mic_st->dual_mono_frames_int16 = input;
-      mic_st->resampled_frames_int16 = output;
-      mic_st->resampled_frames_int16_length = sizeof(output);
+      mic_st->dual_mono_frames = input;
+      mic_st->resampled_frames = output;
+      mic_st->resampled_frames_length = sizeof(output);
       mic.actual_params.rate = 24000;
-      mic.resampler_data_int16 = &mic;
-      mic.resampler_int16_process = double_rate;
+      mic.resampler = &twice;
+      mic.resampler_data = &mic;
       retro_atomic_store_release_size(&dev_avail, 32);
       first = dev_pattern;
       if (microphone_driver_read(&mic, got, 16) != 16
@@ -900,14 +1316,31 @@ static void direct_read_case(void)
          if (got[k] != (int16_t)(first + 1 + k / 2))
             bad++;
       mic.actual_params.rate = 48000;
-      mic.resampler_data_int16 = NULL;
-      mic.resampler_int16_process = NULL;
-      mic_st->dual_mono_frames_int16 = NULL;
-      mic_st->resampled_frames_int16 = NULL;
-      mic_st->resampled_frames_int16_length = 0;
+      mic.resampler = NULL;
+      mic.resampler_data = NULL;
+      mic_st->dual_mono_frames = NULL;
+      mic_st->resampled_frames = NULL;
+      mic_st->resampled_frames_length = 0;
    }
    if (microphone_driver_read(&mic, got, SIZE_MAX / sizeof(*got) + 1) != -1)
       bad++;
+   /* Muted, the device is emptied through the core's buffer, which is
+    * silence when it comes back, and is not waited on. */
+   {
+      size_t empty = retro_atomic_load_acquire_size(&cnt_waits_empty);
+      runloop_state_get_ptr()->flags |= RUNLOOP_FLAG_FASTMOTION;
+      retro_atomic_store_release_size(&dev_avail, 200);
+      got[0] = 1;
+      if (microphone_driver_read(&mic, got, 16) != 16
+            || retro_atomic_load_acquire_size(&dev_avail)
+            || microphone_driver_read(&mic, got, 16) != 16
+            || retro_atomic_load_acquire_size(&cnt_waits_empty) != empty)
+         bad++;
+      for (k = 0; k < 16; k++)
+         if (got[k])
+            bad++;
+      runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+   }
    mic_st->flags = 0;
 
    /* The ring full: read into the frontend's buffer, the device drained */
@@ -966,24 +1399,23 @@ static void enqueue_case(void)
 {
    retro_microphone_t mic;
    float   fin[64], stereo[128];
-   int16_t sin_[128], want[64], got[64], junk[64];
+   int16_t all[64], want[64], got[64], junk[64];
    unsigned bad = 0, at, n, k;
 
    for (k = 0; k < 64; k++)
       fin[k] = (float)sin((double)k * 0.7) * 1.3f; /* past full scale too */
-   for (k = 0; k < 128; k++)
-      sin_[k] = (int16_t)((k & 1) ? -7 * (int)k : 300 * (int)k - 9000);
    for (k = 0; k < 64; k++)
    {
       stereo[2 * k] = fin[k];
       stereo[2 * k + 1] = -fin[k];
    }
+   convert_float_to_s16(all, fin, 64);
    memset(junk, 0, sizeof(junk));
    for (at = 0; at < 64; at += 2)
       for (n = 0; n <= 32; n += 3)
       {
          int fill;
-         for (fill = 0; fill < 3; fill++)
+         for (fill = 0; fill < 2; fill++)
          {
             size_t sent;
             memset(&mic, 0, sizeof(mic));
@@ -993,14 +1425,9 @@ static void enqueue_case(void)
             /* the head moved round to @at, the ring empty again */
             retro_spsc_write(&mic.outgoing_samples, junk, at);
             retro_spsc_read(&mic.outgoing_samples, junk, at);
-            if (fill != 1)
-               convert_float_to_s16(want, fin, n);
-            else
-               for (k = 0; k < n; k++)
-                  want[k] = sin_[k << 1];
-            sent = microphone_enqueue(&mic, fill == 0 ? (const void*)fin
-                  : fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
-                  fill == 0 ? MIC_FILL_FLOAT : fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT);
+            convert_float_to_s16(want, fin, n);
+            sent = microphone_enqueue(&mic, fill ? stereo : fin, n,
+                  fill ? MIC_FILL_LEFT_FLOAT : MIC_FILL_FLOAT);
             if (     sent != n
                   || retro_spsc_read_avail(&mic.outgoing_samples) != n * sizeof(int16_t)
                   || retro_spsc_read(&mic.outgoing_samples, got, n * sizeof(int16_t))
@@ -1015,31 +1442,28 @@ static void enqueue_case(void)
                {
                   size_t tail = (n - split) * sizeof(*got);
                   memset(got, 0, sizeof(got));
-                  sent = microphone_resampled_output(&mic,
-                        fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
-                        fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT,
-                        got, split);
+                  sent = microphone_resampled_output(&mic, stereo, n, got, split);
                   if (sent != split || retro_spsc_read_avail(&mic.outgoing_samples) != tail
                         || retro_spsc_read(&mic.outgoing_samples, got + split, tail) != tail
                         || memcmp(got, want, n * sizeof(*got)))
                      bad++;
                }
             }
-            if (microphone_enqueue(&mic, sin_, 25, MIC_FILL_LEFT_S16) != 25
-                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
-                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+            if (microphone_enqueue(&mic, stereo, 25, MIC_FILL_LEFT_FLOAT) != 25
+                  || microphone_enqueue(&mic, stereo, 12, MIC_FILL_LEFT_FLOAT) != 7
+                  || microphone_enqueue(&mic, stereo, 1, MIC_FILL_LEFT_FLOAT)
                   || retro_spsc_read(&mic.outgoing_samples, got, 64) != 64)
                bad++;
             /* Limit a 64-byte ring to 46 bytes, leaving seven frames
              * after a 16-frame prefix. Exercise partial and full writes. */
             mic.outgoing_size = 46;
             if (retro_spsc_write(&mic.outgoing_samples, junk, 32) != 32
-                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
-                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+                  || microphone_enqueue(&mic, stereo, 12, MIC_FILL_LEFT_FLOAT) != 7
+                  || microphone_enqueue(&mic, stereo, 1, MIC_FILL_LEFT_FLOAT)
                   || retro_spsc_read(&mic.outgoing_samples, got, 46) != 46)
                bad++;
             for (k = 0; k < 7; k++)
-               if (got[16 + k] != sin_[2 * k])
+               if (got[16 + k] != all[k])
                   bad++;
             retro_spsc_free(&mic.outgoing_samples);
          }
@@ -1070,7 +1494,7 @@ static void capture_slice_case(void)
          || !st.input_frames
          || st.dual_mono_frames || st.resampled_frames
          || !mic_driver_allocate_frames(&st, true, sizeof(int16_t))
-         || st.dual_mono_frames || !st.dual_mono_frames_int16
+         || !st.dual_mono_frames
          || !mic_driver_allocate_frames(&st, true, sizeof(float))
          || !mic_driver_allocate_frames(&st, true, sizeof(int16_t))
          || !mic_driver_allocate_frames(&st, false, sizeof(float))
@@ -1377,7 +1801,7 @@ static void cc_mono_case(void)
    if (!mic_up(32))
       abort();
    if (the_mic->resampler_int16_process != cc_resampler_int16_process
-         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.dual_mono_frames
          || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
       bad++;
    mic_down();
@@ -1542,7 +1966,7 @@ static void nearest_mono_case(void)
    if (!mic_up(32))
       abort();
    if (the_mic->resampler_int16_process != nearest_resampler_int16_process
-         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.dual_mono_frames
          || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
       bad++;
    mic_down();
@@ -1593,6 +2017,10 @@ int main(int argc, char **argv)
    float_block_loan_case();
    resume_case();
    away_case();
+   idle_case();
+   stall_case();
+   lost_case();
+   reset_format_case();
    resampler_choice_case();
    sinc_mono_case();
 #ifdef HAVE_CC_RESAMPLER

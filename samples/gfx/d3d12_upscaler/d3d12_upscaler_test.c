@@ -841,6 +841,19 @@ static void test_mode_for(texture_t *color, texture_t *mv, texture_t *depth)
    d3d12_ngx_frame_done(ngx);
    CHECK(rec->creates == creates + 2 && rec->evals == evals + 2);
 
+   /* Native keeps the core's grid even when the viewport is larger. */
+   in.dims = VIDEO_SCALE_PACK(1280, 720);
+   begin_frame();
+   CHECK(d3d12_ngx_upscale(ngx, cmd, &in, &inputs, NGX_PERF_QUALITY_DLAA, 0,
+            VIDEO_SCALE_PACK(1920, 1080), &out));
+   end_frame();
+   d3d12_ngx_frame_done(ngx);
+   CHECK(out.dims == in.dims);
+   CHECK(rec->creates == creates + 3 && rec->evals == evals + 3);
+   CHECK(rec->create[(creates + 2) % FAKE_NGX_MAX].quality == NGX_PERF_QUALITY_DLAA
+         && rec->create[(creates + 2) % FAKE_NGX_MAX].width == 1280
+         && rec->create[(creates + 2) % FAKE_NGX_MAX].out_width == 1280);
+
    d3d12_ngx_free(ngx);
 }
 

@@ -65,6 +65,9 @@ static bool pwire_wait_io(pipewire_core_t *pw, int64_t *deadline)
 #define MIC_BACKLOG_FRAMES     4096
 #endif
 
+/* Waits a blocking write gives a graph that takes nothing. */
+#define PWIRE_WRITE_STALLS 3
+
 typedef struct pipewire_audio
 {
    pipewire_core_t *pw;
@@ -76,6 +79,7 @@ typedef struct pipewire_audio
    uint32_t layout;      /* the frontend's mask the stream carries */
    struct spa_ringbuffer ring;
    uint32_t lend_idx;    /* where the outstanding lend began */
+   unsigned stalls;      /* writer: waits that ran out since anything drained */
    uint8_t buffer[RINGBUFFER_SIZE];
    /* Frames handed to the graph since the stream started, for the sink
     * rate estimate. The process callback is the graph asking for a
@@ -91,6 +95,13 @@ typedef struct pipewire_audio
    /* Process calls that found no buffer to take - and, capturing, a
     * ring whose reader was behind or overtaken. */
    retro_atomic_size_t xruns;
+#ifdef HAVE_MICROPHONE
+   /* Where capture stood when it was stopped: the reader drops what
+    * came before it, as only the reader moves the read index. */
+   retro_atomic_size_t discard_until;
+   retro_atomic_int_t  discard_pending;
+   bool requested; /* started, by the control thread's account */
+#endif
 
    /* The device clock, fitted from the time report the graph already
     * hands over.
@@ -347,6 +358,18 @@ static void pwire_microphone_close_mic(void *driver_context, void *mic_context)
 static int32_t pwire_microphone_readable(pipewire_microphone_t *mic, uint32_t *idx)
 {
    int32_t readable = spa_ringbuffer_get_read_index(&mic->ring, idx);
+   if (     retro_atomic_load_acquire_int(&mic->discard_pending)
+         && retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      uint32_t until = (uint32_t)retro_atomic_load_acquire_size(&mic->discard_until);
+      int32_t  stale = (int32_t)(until - *idx);
+      if (stale > 0 && stale <= readable)
+      {
+         *idx      = until;
+         readable -= stale;
+         spa_ringbuffer_read_update(&mic->ring, until);
+      }
+   }
    if (readable > (int32_t)mic->highwater_mark)
    {
       uint32_t stale = (uint32_t)readable - mic->highwater_mark / 2;
@@ -421,7 +444,7 @@ static int pwire_microphone_read(void *driver_context, void *mic_context, void *
       {
          if (pw->nonblock)
          {
-            len = readable;
+            len = readable > 0 ? (size_t)readable : 0;
             break;
          }
 
@@ -429,7 +452,7 @@ static int pwire_microphone_read(void *driver_context, void *mic_context, void *
          {
             /* No capture cycle within the bound: read nothing this
              * call rather than hold the caller. */
-            len = readable;
+            len = readable > 0 ? (size_t)readable : 0;
             break;
          }
          if (pw_stream_get_state(mic->stream, &error) != PW_STREAM_STATE_STREAMING)
@@ -452,13 +475,40 @@ static int pwire_microphone_read(void *driver_context, void *mic_context, void *
    return len;
 }
 
+/* The next len bytes where the ring holds them, or NULL when they are
+ * not all there in one piece: read() has the wait and the wrap. */
+static const void *pwire_microphone_borrow(void *mic_context, size_t len)
+{
+   uint32_t idx;
+   const char            *error = NULL;
+   pipewire_microphone_t *mic   = (pipewire_microphone_t*)mic_context;
+
+   if (     !len || len > RINGBUFFER_SIZE || len % mic->frame_size
+         || pw_stream_get_state(mic->stream, &error) != PW_STREAM_STATE_STREAMING
+         || pwire_microphone_readable(mic, &idx) < (int32_t)len
+         || idx % mic->frame_size
+         || (idx & RINGBUFFER_MASK) + len > RINGBUFFER_SIZE)
+      return NULL;
+   return mic->buffer + (idx & RINGBUFFER_MASK);
+}
+
+static void pwire_microphone_release(void *mic_context, size_t len)
+{
+   uint32_t idx;
+   pipewire_microphone_t *mic = (pipewire_microphone_t*)mic_context;
+   spa_ringbuffer_get_read_index(&mic->ring, &idx);
+   spa_ringbuffer_read_update(&mic->ring, idx + (uint32_t)len);
+}
+
 static bool pwire_microphone_mic_alive(const void *driver_context, const void *mic_context)
 {
    const char          *error = NULL;
    pipewire_microphone_t *mic = (pipewire_microphone_t*)mic_context;
-   if (!mic)
+   if (!mic || !mic->requested)
       return false;
-   return pw_stream_get_state(mic->stream, &error) == PW_STREAM_STATE_STREAMING;
+   /* The graph pauses a stream while its source is relinked, and runs
+    * it again by itself. Only an error or a lost daemon is final. */
+   return pw_stream_get_state(mic->stream, &error) > PW_STREAM_STATE_UNCONNECTED;
 }
 
 static struct audio_device_list *pwire_microphone_device_list_new(const void *driver_context)
@@ -581,6 +631,15 @@ error:
    return NULL;
 }
 
+/* The worker may be reading, or converting a span it borrowed. */
+static void pwire_microphone_discard(pipewire_microphone_t *mic)
+{
+   uint32_t idx;
+   spa_ringbuffer_get_write_index(&mic->ring, &idx);
+   retro_atomic_store_release_size(&mic->discard_until, idx);
+   retro_atomic_store_release_int(&mic->discard_pending, 1);
+}
+
 static bool pwire_microphone_start_mic(void *driver_context, void *mic_context)
 {
    pipewire_core_t        *pw = (pipewire_core_t*)driver_context;
@@ -593,9 +652,13 @@ static bool pwire_microphone_start_mic(void *driver_context, void *mic_context)
       switch (st)
       {
          case PW_STREAM_STATE_STREAMING:
+            mic->requested = true;
             return true;
          case PW_STREAM_STATE_PAUSED:
-            return pipewire_stream_set_active(pw->thread_loop, mic->stream, true);
+            pwire_microphone_discard(mic);
+            mic->requested = pipewire_stream_set_active(pw->thread_loop,
+                  mic->stream, true);
+            return mic->requested;
          default:
             break;
       }
@@ -609,19 +672,19 @@ static bool pwire_microphone_stop_mic(void *driver_context, void *mic_context)
    pipewire_core_t       *pw = (pipewire_core_t*)driver_context;
    pipewire_microphone_t *mic = (pipewire_microphone_t*)mic_context;
    const char          *error = NULL;
-   bool                   res = false;
+   bool                   res = true;
 
    if (!pw || !mic)
       return false;
 
-   if (pw_stream_get_state(mic->stream, &error) == PW_STREAM_STATE_STREAMING)
+   /* Paused may be the graph's doing, and it would run the stream again:
+    * it is told as well. The other states have nothing to stop. */
+   if (pw_stream_get_state(mic->stream, &error) >= PW_STREAM_STATE_PAUSED)
       res = pipewire_stream_set_active(pw->thread_loop, mic->stream, false);
-   else
-      /* For other states we assume that the stream is inactive */
-      res = true;
+   if (res)
+      mic->requested = false;
 
-   spa_ringbuffer_read_update(&mic->ring, 0);
-   spa_ringbuffer_write_update(&mic->ring, 0);
+   pwire_microphone_discard(mic);
 
    return res;
 }
@@ -651,7 +714,9 @@ microphone_driver_t microphone_pipewire = {
       pwire_microphone_start_mic,
       pwire_microphone_stop_mic,
       pwire_microphone_mic_use_float,
-      pwire_microphone_wait_readable
+      pwire_microphone_wait_readable,
+      pwire_microphone_borrow,
+      pwire_microphone_release
 };
 #endif
 
@@ -997,16 +1062,20 @@ static ssize_t pwire_write(void *data, const void *buf_, size_t len)
 
       if (!avail)
       {
-         if (audio->pw->nonblock)
+         if (audio->pw->nonblock || audio->stalls >= PWIRE_WRITE_STALLS)
             break;
 
          /* The process callback signals every cycle. A graph that has
           * stopped scheduling the stream while it still reads as
           * streaming signals nothing; the bound turns that into a
           * write of what went rather than a thread held inside the
-          * driver. */
+          * driver - a few times, not for every write of a graph that
+          * stays stopped. */
          if (!pwire_wait_io(audio->pw, &deadline))
+         {
+            audio->stalls++;
             break;
+         }
          if (pw_stream_get_state(audio->stream, &error) != PW_STREAM_STATE_STREAMING)
          {
             pw_thread_loop_unlock(audio->pw->thread_loop);
@@ -1026,6 +1095,7 @@ static ssize_t pwire_write(void *data, const void *buf_, size_t len)
       spa_ringbuffer_write_update(&audio->ring, idx);
       written += n;
       deadline = 0; /* A long blocking write is still making progress. */
+      audio->stalls = 0;
    }
 
    pw_thread_loop_unlock(audio->pw->thread_loop);

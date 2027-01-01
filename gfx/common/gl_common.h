@@ -34,8 +34,14 @@ void gl_flush(void);
 #define HAVE_GL_MENU_BLOOM
 #include <boolean.h>
 typedef struct gl_menu_bloom gl_menu_bloom_t;
+/* @target: the framebuffer the menu is drawn into, bound again after; -1
+ * where the driver cannot name it, and GL is asked. What the driver knows
+ * it does not ask GL for, as GL's own thread would have to catch up to
+ * answer. The viewport is the driver's to set after bloom_end, after a
+ * bloom_begin that returns 0 and after gl_menu_blur; the scissor test is
+ * left off. */
 unsigned gl_menu_bloom_begin(gl_menu_bloom_t **bloom,
-      unsigned dims, bool core, bool es, bool defer);
+      unsigned dims, int target, bool core, bool es, bool defer);
 void gl_menu_bloom_end(gl_menu_bloom_t *bloom, unsigned dims, bool defer);
 void gl_menu_bloom_composite(gl_menu_bloom_t *bloom, unsigned dims);
 void gl_menu_bloom_free(gl_menu_bloom_t **bloom);
@@ -44,7 +50,7 @@ void gl_menu_bloom_free(gl_menu_bloom_t **bloom);
  * blit (GLES 2) or the images cannot be made */
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
 #define HAVE_GL_MENU_BLUR
-bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims,
+bool gl_menu_blur(gl_menu_bloom_t **bloom, unsigned video_dims, int target,
       int x, int y, unsigned dims, float alpha, float dim,
       bool core, bool es);
 #endif
@@ -107,6 +113,20 @@ void gl_texture_lend_free(gl_texture_lend_t **list);
  * the fence of the last upload from it. Made on first use; used on the
  * thread that owns the context. */
 typedef struct gl_frame_mem gl_frame_mem_t;
+
+/* Vertices of the draws of a frame, one after the other in a buffer
+ * mapped for good: no draw makes, renames or copies a buffer of its own.
+ * Made on first use, for the thread and the context that draw. */
+typedef struct gl_vertex_ring gl_vertex_ring_t;
+
+/* Writes the three arrays @src, of @len bytes, where the GPU reads them
+ * from and binds that buffer: they start at @at in it. False, with
+ * nothing bound, where the driver maps no buffers for good, where it is
+ * still reading what would be written over - it never waits - or where
+ * they are too many; the draw brings a buffer of its own then. */
+bool gl_vertex_ring_put(gl_vertex_ring_t **ring, const void *const *src,
+      const size_t *len, size_t *at);
+void gl_vertex_ring_free(gl_vertex_ring_t **ring);
 
 void *gl_frame_mem_alloc(gl_frame_mem_t **fm, size_t size, uintptr_t *id);
 bool gl_frame_mem_ready(gl_frame_mem_t *fm, uintptr_t id);
@@ -234,24 +254,37 @@ bool gl_planar_sample_info(gl_planar_t *p, unsigned tex,
       struct gl_planar_sample *sample);
 
 /* Viewer uploads keep the planes and defer RGB storage/conversion until an
- * RGB-only consumer asks for resolve. The context owner makes every call. */
+ * RGB-only consumer asks for resolve. The context owner makes every call.
+ * @ask: an update leaves all as it was. Else nothing is asked of GL, which
+ * its own thread would have to catch up to answer: textures on units 0 to
+ * 2 and the unpack buffer are unbound, unit 2 is active, and rows are
+ * unpacked four bytes aligned and packed tight. */
 unsigned gl_planar_load_deferred(gl_planar_t *p, const struct texture_image *ti,
       bool linear, bool core);
 bool gl_planar_update_deferred(gl_planar_t *p, unsigned tex,
-      const struct texture_image *ti);
+      const struct texture_image *ti, bool ask);
 /* A renderer reserves unreferenced RGB storage before converting a pending
  * upload, then publishes that version. Plane updates never overwrite RGB
  * held by history; ordinary draws keep reading the resident planes. */
 bool gl_planar_pending(gl_planar_t *p, unsigned tex,
       unsigned *width, unsigned *height);
 unsigned gl_planar_prepare_rgb(gl_planar_t *p, unsigned tex);
-bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target);
+/* @into: -1, and all is left as it was. Else GL is asked nothing: that
+ * framebuffer is bound after, unit 0 is active, no program, vertex array,
+ * buffer or texture on units 0 to 2 is bound, blending and the scissor,
+ * depth, stencil and cull tests are off, and the viewport is the image's. */
+bool gl_planar_resolve_target(gl_planar_t *p, unsigned tex, unsigned target,
+      int into);
 /* Standalone resolve for an owner with exclusive access to the base RGB. */
 unsigned gl_planar_resolve(gl_planar_t *p, unsigned tex);
 /* A four-vertex strip, uniform tint, arbitrary MVP and source UVs. Returns
- * false for non-planar sources so the existing draw can run. */
+ * false for non-planar sources so the existing draw can run.
+ * @vao: the vertex array the caller draws with in a core context. Nothing
+ * is asked of GL then, and no buffer, no program and no texture on units
+ * 0 to 2 is left bound; unit 2 is active. NULL: all is left as it was. */
 bool gl_planar_render(gl_planar_t *p, unsigned tex, const float *vertex,
-      const float *uv, const float *colour, const float *mvp);
+      const float *uv, const float *colour, const float *mvp,
+      const unsigned *vao);
 
 /* Before @tex is deleted: its planes and framebuffer go. Any texture. */
 void gl_planar_forget(gl_planar_t *p, unsigned tex);

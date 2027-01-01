@@ -838,6 +838,8 @@ static void *xv_init(const video_info_t *video)
    XGetWindowAttributes(g_x11_dpy, g_x11_win, &target);
    xv_calc_out_rect(xv->keep_aspect, &xv->vp, target.width, target.height);
    xv->vp.full_dims  = VIDEO_SCALE_PACK(target.width, target.height);
+   x11_fullscreen_window_made(VIDEO_SCALE_PACK(width, height),
+         video->fullscreen, false);
 
    return xv;
 
@@ -1973,7 +1975,18 @@ static uint32_t xv_poke_get_flags(void *data)
       if (retro_atomic_load_acquire_int(&xv->views_fallback))
          BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
    }
+   if (x11_fullscreen_in_place())
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
    return flags;
+}
+
+static void xv_poke_set_video_mode(void *data, unsigned dims,
+      bool fullscreen)
+{
+   settings_t *settings = config_get_ptr();
+   x11_fullscreen_change(dims, fullscreen,
+         settings->bools.video_disable_composition,
+         settings->uints.video_monitor_index);
 }
 
 #ifdef HAVE_THREADS
@@ -2045,7 +2058,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    xv_poke_get_flags,
    NULL, /* load_texture */
    NULL, /* unload_texture */
-   NULL, /* set_video_mode */
+   xv_poke_set_video_mode,
 #ifdef HAVE_XF86VM
    x11_get_refresh_rate,
 #else

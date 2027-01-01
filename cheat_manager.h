@@ -225,6 +225,12 @@ struct cheat_manager
    bool big_endian;
    bool memory_initialized;
    bool match_cursor_valid;
+   /* This session read the game's cheat file, or found none */
+   bool game_read;
+   /* The last file to load is there and could not be read */
+   bool unread;
+   /* The list had cheats, and all were deleted */
+   bool emptied;
 };
 
 typedef struct cheat_manager cheat_manager_t;
@@ -276,6 +282,9 @@ const char *cheat_manager_get_code(unsigned i);
 bool cheat_manager_get_code_state(unsigned i);
 
 void cheat_manager_state_free(void);
+
+/* As above, before the game's cheat file is read, if it is */
+void cheat_manager_session_begin(void);
 
 void cheat_manager_alloc_if_empty(void);
 

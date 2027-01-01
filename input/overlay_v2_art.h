@@ -56,10 +56,12 @@ bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name);
  * Two zero dimensions select the native size. Explicit axes are 1..4096. */
 enum overlay_art_layer
 {
-   OVERLAY_ART_WHOLE, OVERLAY_ART_RIM, OVERLAY_ART_CAP
+   OVERLAY_ART_WHOLE, OVERLAY_ART_RIM, OVERLAY_ART_CAP, OVERLAY_ART_KEY_PAIR
 };
 
 bool input_overlay_v2_has_rim(const char *ref);
+bool input_overlay_v2_render_keyboard(struct texture_image *image,
+      const char *name, bool paired, unsigned theme);
 bool input_overlay_v2_render_layer(struct texture_image *image, const char *name,
       unsigned width, unsigned height, enum overlay_art_layer layer);
 bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,

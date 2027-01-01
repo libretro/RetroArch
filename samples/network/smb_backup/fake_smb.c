@@ -169,6 +169,7 @@ void smb2_set_password(struct smb2_context *smb2, const char *password) { (void)
 void smb2_set_domain(struct smb2_context *smb2, const char *domain) { (void)smb2; (void)domain; }
 void smb2_set_security_mode(struct smb2_context *smb2, uint16_t mode) { (void)smb2; (void)mode; }
 void smb2_set_timeout(struct smb2_context *smb2, int seconds) { (void)smb2; (void)seconds; }
+void smb2_set_readahead(struct smb2_context *smb2, uint32_t bytes) { (void)smb2; (void)bytes; }
 void smb2_set_authentication(struct smb2_context *smb2, int val) { (void)smb2; (void)val; }
 const char *smb2_get_error(struct smb2_context *smb2) { (void)smb2; return "fake error"; }
 uint32_t smb2_get_max_read_size(struct smb2_context *smb2) { (void)smb2; return 4; }
@@ -362,6 +363,12 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
    return 0;
 }
 
+int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh)
+{
+   (void)smb2; (void)fh;
+   return 0;
+}
+
 int smb2_read(struct smb2_context *smb2, struct smb2fh *fh,
       uint8_t *buf, uint32_t count)
 {
@@ -467,7 +474,9 @@ int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st)
 int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh,
       int64_t offset, int whence, uint64_t *current)
 {
-   (void)smb2; (void)whence;
+   (void)smb2;
+   if (whence == SEEK_END)
+      offset += (int64_t)fh->node->len;
    fh->node->pos = (size_t)offset;
    if (current)
       *current = (uint64_t)offset;

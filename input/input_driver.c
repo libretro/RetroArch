@@ -428,7 +428,18 @@ const struct retro_keybind *input_config_binds_copy_bind(
 
 void input_config_binds_copy_restore(const input_config_binds_copy_t *copy)
 {
-   unsigned user;
+   unsigned user, i;
+   /* The keys that are mapped go by the binds */
+   for (user = 0; user < MAX_USERS; user++)
+      for (i = 0; i < RARCH_BIND_LIST_END; i++)
+         input_keyboard_mapping_bits(0,
+               RETRO_KEYBIND_KEY(&input_config_binds[user][i]));
+   for (user = 0; user < MAX_USERS; user++)
+      for (i = 0; i < RARCH_BIND_LIST_END; i++)
+         if (     RETRO_KEYBIND_VALID(&copy->binds[user][i])
+               && !(user && i >= RARCH_FIRST_META_KEY))
+            input_keyboard_mapping_bits(1,
+                  RETRO_KEYBIND_KEY(&copy->binds[user][i]));
    for (user = 0; user < MAX_USERS; user++)
    {
       struct retro_keybind *row;
@@ -1688,7 +1699,7 @@ static const input_port_pads_t *input_port_pads_of(const uint16_t *joykeys)
  * state() is, against the copy. */
 static int16_t input_snapshot_state(
       rarch_joypad_info_t *joypad_info,
-      const uint16_t *joykeys, const uint32_t *joyaxes, unsigned unused_port)
+      const uint16_t *joykeys, const uint32_t *joyaxes, unsigned user)
 {
    int16_t  ret = 0;
    uint16_t pad = joypad_info->joy_idx;
@@ -1709,7 +1720,9 @@ static int16_t input_snapshot_state(
    bound = pads ? (pads->has_pad[0] & 0xffff) : 0xffff;
    if (!bound)
       return 0;
-   full_range = config_get_ptr()->bools.input_trigger_full_range;
+   if (pads)
+      user = (unsigned)(pads - input_port_pads);
+   full_range = config_get_ptr()->bools.input_player_trigger_full_range[user < MAX_USERS ? user : 0];
 
    /* Worked out already this poll, with the same threshold and the
     * same say on full-range triggers: the copy of the pad it is worked
@@ -3261,7 +3274,7 @@ static int16_t input_joypad_axis_scaled(
  * deadzone of a millionth, to reach it. */
 /* (the shaped half, out of line: reached only with a deadzone or the
  * shaping the port's deadzone stands in for) */
-INPUT_NOINLINE static int16_t input_stick_axis_shaped(
+INPUT_NOINLINE static int16_t input_stick_axis_shaped(unsigned port,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       int16_t val, float normal_mag)
@@ -3269,8 +3282,8 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    float outer, anti, k, inv_mag;
    if (normal_mag <= input_analog_deadzone)
       return 0;
-   outer   = input_driver_st.stick_outer;
-   anti    = input_driver_st.stick_anti;
+   outer   = input_driver_st.stick_outer[port];
+   anti    = input_driver_st.stick_anti[port];
    inv_mag = (normal_mag > 1.0f) ? 1.0f : (1.0f / normal_mag);
    /* (a deadzone reaching the outer one's edge leaves no way between
     * them: past it is full) */
@@ -3283,8 +3296,8 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    /* the response curve: the tilt to a power - over 1 finer near the
     * centre, under 1 quicker off it - before the anti-deadzone lifts
     * where it starts */
-   if (input_driver_st.stick_curve != 1.0f)
-      k = powf(k, input_driver_st.stick_curve);
+   if (input_driver_st.stick_curve[port] != 1.0f)
+      k = powf(k, input_driver_st.stick_curve[port]);
    if (anti)
       k = anti + k * (1.0f - anti);
    val = (int16_t)((float)val * inv_mag * k);
@@ -3301,13 +3314,13 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    return val;
 }
 
-static INLINE int16_t input_stick_axis_scaled(
+static INLINE int16_t input_stick_axis_scaled(unsigned port,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       int16_t val, float normal_mag)
 {
    if (input_analog_deadzone)
-      return input_stick_axis_shaped(input_analog_deadzone,
+      return input_stick_axis_shaped(port, input_analog_deadzone,
             input_analog_sensitivity, val, normal_mag);
 
    if (input_analog_sensitivity != 1.0f)
@@ -3323,13 +3336,13 @@ static INLINE int16_t input_stick_axis_scaled(
    return val;
 }
 
-static int16_t input_joypad_axis(
+static int16_t input_joypad_axis(unsigned user,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       const input_device_driver_t *drv,
       unsigned port, uint32_t joyaxis, float normal_mag)
 {
-   return input_stick_axis_scaled(input_analog_deadzone,
+   return input_stick_axis_scaled(user, input_analog_deadzone,
          input_analog_sensitivity,
          ((joyaxis != AXIS_NONE) && drv && drv->axis)
             ? drv->axis(port, joyaxis) : 0,
@@ -3424,7 +3437,7 @@ static INLINE bool input_analog_button_key(
  * the core is given it: through the trigger deadzone, on its own
  * travel, and the sensitivity. A trigger learned to rest at the far
  * end goes from there. */
-static int16_t input_joypad_analog_button(
+static int16_t input_joypad_analog_button(unsigned port,
       float trigger_deadzone,
       float input_analog_sensitivity,
       const input_device_driver_t *drv,
@@ -3474,7 +3487,7 @@ static int16_t input_joypad_analog_button(
       int pull;
       if (     (ident == RETRO_DEVICE_ID_JOYPAD_L2 || ident == RETRO_DEVICE_ID_JOYPAD_R2)
             && input_trigger_rests_far(joy_idx, axis)
-            && config_get_ptr()->bools.input_trigger_full_range)
+            && config_get_ptr()->bools.input_player_trigger_full_range[port])
          pull = input_trigger_pull(drv, joy_idx, axis);
       else
       {
@@ -3726,13 +3739,13 @@ static int16_t input_joypad_analog_axis(
       }
 
       res           = abs(
-            input_joypad_axis(
+            input_joypad_axis(port,
                input_analog_deadzone,
                input_analog_sensitivity,
                drv, joypad_info->joy_idx,
                axis_plus, normal_mag));
       res          -= abs(
-            input_joypad_axis(
+            input_joypad_axis(port,
                input_analog_deadzone,
                input_analog_sensitivity,
                drv, joypad_info->joy_idx,
@@ -3785,7 +3798,7 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       unsigned port,
       unsigned idx,
       const struct retro_keybind *binds,
-      int16_t *out_x, int16_t *out_y)
+      int16_t *out_x, int16_t *out_y, int16_t *raw)
 {
    input_stick_src_t src;              /* [0] x+, [1] x-, [2] y+, [3] y- */
    float normal_mag                = 0.0f;
@@ -3844,6 +3857,12 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       int16_t raw_y_minus = (need_y && y_axis_minus != AXIS_NONE && drv->axis)
          ? drv->axis(joypad_info->joy_idx, y_axis_minus) : 0;
 
+      if (raw)
+      {
+         raw[0] = abs(raw_x_plus) - abs(raw_x_minus);
+         raw[1] = abs(raw_y_plus) - abs(raw_y_minus);
+      }
+
       /* Compute radial magnitude ONCE for this stick */
       if (input_analog_deadzone)
       {
@@ -3868,10 +3887,10 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       if (!*out_x)
       {
          int16_t x_val;
-         x_val  = abs(input_stick_axis_scaled(
+         x_val  = abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_x_plus, normal_mag));
-         x_val -= abs(input_stick_axis_scaled(
+         x_val -= abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_x_minus, normal_mag));
 
@@ -3891,10 +3910,10 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       if (!*out_y)
       {
          int16_t y_val;
-         y_val  = abs(input_stick_axis_scaled(
+         y_val  = abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_y_plus, normal_mag));
-         y_val -= abs(input_stick_axis_scaled(
+         y_val -= abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_y_minus, normal_mag));
 
@@ -3954,7 +3973,7 @@ static uint16_t input_port_dpad_bits(input_driver_state_t *input_st,
        * 0.65, and an anti-deadzone pressed the D-pad at the deadzone's
        * edge.) */
       input_joypad_analog_stick(ANALOG_DPAD_NONE, 0.0f, 1.0f,
-            joypad, joypad_info, port, s, binds, &xy[0], &xy[1]);
+            joypad, joypad_info, port, s, binds, &xy[0], &xy[1], NULL);
       for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
       {
          ret_axis = xy[a];
@@ -4046,7 +4065,7 @@ static int16_t input_port_stick_axis(input_driver_state_t *input_st,
       int16_t y = 0;
       input_joypad_analog_stick(input_analog_dpad_mode,
             input_analog_deadzone, input_analog_sensitivity,
-            drv, joypad_info, port, idx, binds, &x, &y);
+            drv, joypad_info, port, idx, binds, &x, &y, NULL);
       input_st->stick_cache[port][slot][0]  = x;
       input_st->stick_cache[port][slot][1]  = y;
       input_st->frame_valid.sticks[slot]   |= bit;
@@ -4163,6 +4182,10 @@ void input_keyboard_line_clear(input_driver_state_t *input_st)
  * Vita look every poll - and are to be told from here as well. */
 static void input_text_entry_changed(bool active)
 {
+#ifdef HAVE_OVERLAY
+   if (input_driver_st.overlay_ptr)
+      input_driver_st.overlay_ptr->edit_repeat_key = 0;
+#endif
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
    win32_text_entry(active);
 #else
@@ -5810,7 +5833,6 @@ static int16_t input_state_internal(
       unsigned idx, unsigned id)
 {
    rarch_joypad_info_t joypad_info;
-   float input_analog_sensitivity          = settings->floats.input_analog_sensitivity;
    unsigned *input_remap_port_map          = settings->uints.input_remap_port_map[port];
    /* Clamped: the arrays walked below are [MAX_USERS] and the setting
     * comes from the config file. */
@@ -5831,7 +5853,6 @@ static int16_t input_state_internal(
    device                                 &= RETRO_DEVICE_MASK;
    bitmask_enabled                         =    (device == RETRO_DEVICE_JOYPAD)
                                              && (id == RETRO_DEVICE_ID_JOYPAD_MASK);
-   joypad_info.axis_threshold              = settings->floats.input_axis_threshold;
 
 #ifdef HAVE_OPENXR
    /* The headset's laser is the whole of each core port its
@@ -5866,7 +5887,9 @@ static int16_t input_state_internal(
       int16_t ret                    = 0;
       int16_t port_result            = 0;
       uint8_t input_analog_dpad_mode = settings->uints.input_analog_dpad_mode[mapped_port];
+      float input_analog_sensitivity = settings->floats.input_player_analog_sensitivity[mapped_port];
 
+      joypad_info.axis_threshold     = settings->floats.input_player_axis_threshold[mapped_port];
       joypad_info.joy_idx            = settings->uints.input_joypad_index[mapped_port];
       if (joypad_info.joy_idx >= MAX_USERS)
          joypad_info.joy_idx         = 0;
@@ -5973,7 +5996,7 @@ static int16_t input_state_internal(
                   {
 
                      if (joypad && (ret == 0))
-                        ret = input_joypad_analog_button(
+                        ret = input_joypad_analog_button(mapped_port,
                               input_st->port_deadzone[mapped_port][1],
                               input_analog_sensitivity,
                               joypad, &joypad_info,
@@ -6799,7 +6822,7 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    struct overlay_v2_motion *m = ol->active->motions
       ? &ol->active->motions[desc - ol->active->descs] : NULL;
    float scale = (m && m->duration_ms) ? m->visual_scale : 1.0f;
-   if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE)
+   if ((m && m->keycap) || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
          || (!(desc->flags & OVERLAY_DESC_MOVABLE) && !(m && m->duration_ms)))
       return;
    if (desc->stick.reactive && ol->iface->set_tint)
@@ -7315,6 +7338,20 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
          ? input_overlay_switch_offset(m, desc, ol->active->mod_w) : 0.0f;
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
       {
+         if (m && m->keycap)
+         {
+            m->pressed = false;
+            input_overlay_key_legend(ol, desc, m,
+                  input_overlay_shift_active(ol, INPUT_OVERLAY_ST(ol)), true);
+            if (m->preview_index)
+            {
+               m->preview_visible = false;
+               ol->iface->vertex_geom(ol->iface_data, m->preview_index, 0, 0, 0, 0);
+            }
+            desc->sent_level = 0;
+            if (ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index, 0xffffffu);
+         }
          if (desc->stick.reactive && ol->iface->set_tint)
          {
             desc->sent_level = 0;
@@ -7358,10 +7395,12 @@ void input_overlay_set_scale_factor(
 {
    size_t i;
    float display_aspect_ratio = 0.0f;
+   const struct overlay_builtin_keyboard *keyboard;
 
    if (!ol || !layout_desc)
       return;
 
+   keyboard = overlay_builtin_keyboard_find(ol->path);
    if (VIDEO_SCALE_H(output_dims) > 0)
       display_aspect_ratio = (float)VIDEO_SCALE_W(output_dims) /
          (float)VIDEO_SCALE_H(output_dims);
@@ -7373,6 +7412,13 @@ void input_overlay_set_scale_factor(
 
       input_overlay_parse_layout(current_overlay,
             layout_desc, display_aspect_ratio, &overlay_layout);
+      if (keyboard && display_aspect_ratio > 0.0f)
+      {
+         /* Apply one transform to artwork and pointer coordinates. */
+         overlay_builtin_keyboard_size(keyboard, display_aspect_ratio,
+               &overlay_layout.x_scale, &overlay_layout.y_scale);
+         overlay_layout.y_offset = (1.0f - overlay_layout.y_scale) * 0.5f - 0.015f;
+      }
       input_overlay_scale(current_overlay, &overlay_layout);
    }
 
@@ -7430,7 +7476,11 @@ void input_overlay_next_move_touch_masks(input_overlay_t *ol)
    size_t i, j;
 
    if (active != next)
+   {
       input_overlay_reset_travel(ol->active);
+      ol->edit_repeat_key = 0;
+      memset(&ol->chord, 0, sizeof(ol->chord));
+   }
    for (i = 0; i < active->size; i++)
    {
       struct overlay_desc *desc = active->descs + i;
@@ -8066,6 +8116,10 @@ static void input_overlay_update_pointer_coords(
          BIT256_SET((state)->buttons, down); \
    } while (0)
 
+static void input_overlay_repeat_edit(input_driver_state_t *input_st,
+      input_overlay_t *ol, const input_overlay_state_t *now,
+      const input_overlay_state_t *prev);
+
 /*
  * input_poll_overlay:
  *
@@ -8085,6 +8139,7 @@ INPUT_NOINLINE static void input_poll_overlay(
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
    bool travel_click                        = false;
+   bool key_click                           = false;
    const input_bits_t *slide_released       = NULL;
    input_bits_t combined_releases;
    uint32_t pedal_released                  = 0;
@@ -8390,6 +8445,8 @@ INPUT_NOINLINE static void input_poll_overlay(
    {
       uint16_t key_mod = 0;
       uint32_t changed = 0;
+      if (ol->one_handed)
+         input_overlay_one_handed(&ol->chord, ol_state, old_ol_state);
       i = (int)ARRAY_SIZE(ol_state->keys);
       while (i && !changed)
       {
@@ -8400,6 +8457,11 @@ INPUT_NOINLINE static void input_poll_overlay(
       if (changed)
       {
          osk_state_changed = true;
+         if (ol->builtin_keyboard)
+         {
+            input_overlay_update_locks(ol, ol_state, old_ol_state);
+            key_mod = ol->keyboard_locks;
+         }
          if (     OVERLAY_GET_KEY(ol_state, RETROK_LSHIFT)
                || OVERLAY_GET_KEY(ol_state, RETROK_RSHIFT))
             key_mod |= RETROKMOD_SHIFT;
@@ -8454,6 +8516,9 @@ INPUT_NOINLINE static void input_poll_overlay(
                ol_state->analog[j] -= 0x7fff;
          }
    }
+
+   if (ol->builtin_keyboard && (ol_state->touch_count || ol->edit_repeat_key))
+      input_overlay_repeat_edit(input_st, ol, ol_state, old_ol_state);
 
    /* Check for analog_dpad_mode.
     * Map analogs to d-pad buttons when configured: the sticks the mode
@@ -8569,11 +8634,21 @@ INPUT_NOINLINE static void input_poll_overlay(
    {
       size_t d;
       retro_time_t now = cpu_features_get_time_usec();
+      bool shift = ol->builtin_keyboard && input_overlay_shift_active(ol, ol_state);
       for (d = 0; d < ol->active->size; d++)
       {
          struct overlay_v2_motion *m = &ol->active->motions[d];
          struct overlay_desc *desc = &ol->active->descs[d];
          enum overlay_type type = desc->type;
+         if (m->keycap)
+         {
+            if (desc->type == OVERLAY_TYPE_KEYBOARD && input_overlay_key_click(ol, desc))
+               key_click = true;
+            input_overlay_key_legend(ol, desc, m, shift, false);
+            input_overlay_key_feedback(ol, desc, m, now,
+                  input_overlay_show_inputs != OVERLAY_SHOW_INPUT_NONE);
+            continue;
+         }
          if (desc->stick.spring)
          {
             float bx = desc->floating_ring ? desc[-1].delta_x : 0;
@@ -8595,12 +8670,18 @@ INPUT_NOINLINE static void input_poll_overlay(
    else
       input_overlay_poll_clear(ol, opacity);
 
+   /* The page and hide keys are commands. Showing physical controls
+    * can clear their visual touch masks, so use the actual button bits. */
+   if (ol->builtin_keyboard && !key_click)
+      key_click = input_overlay_keyboard_command_click(ol_state, old_ol_state);
+
    /* A deliberate threshold crossing still counts when a different
     * finger lifts in the same poll. Coalesce both stages into one tick. */
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && (travel_click || (ol_state->touch_count >= old_ol_state->touch_count
+         && (ol->builtin_keyboard ? key_click
+            : travel_click || (ol_state->touch_count >= old_ol_state->touch_count
                && (osk_state_changed || input_overlay_feedback_changed(
                      ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();
@@ -11266,7 +11347,7 @@ bool input_key_pressed(int key, bool keyboard_pressed)
       const uint64_t autobind_joykey = input_autoconf_binds[0][key].joykey;
       const uint64_t autobind_joyaxis= input_autoconf_binds[0][key].joyaxis;
       uint16_t port                  = 0;
-      float axis_threshold           = config_get_ptr()->floats.input_axis_threshold;
+      float axis_threshold           = config_get_ptr()->floats.input_player_axis_threshold[0];
       const uint64_t joykey          = (bind_joykey != NO_BTN)
          ? bind_joykey  : autobind_joykey;
       const uint64_t joyaxis         = (bind_joyaxis != AXIS_NONE)
@@ -14240,7 +14321,7 @@ void input_config_set_device_deadzones(unsigned port, float stick, float trigger
 }
 
 /* Each user port's deadzones as its reads take them: its controller's
- * own, from that controller's profile, or else the settings'. Worked
+ * own, from that controller's profile, or else the port's. Worked
  * out here, when one of those changes - a controller connected or
  * gone, a port given another controller, a deadzone setting changed, a
  * configuration or an override loaded - so that a read takes one
@@ -14250,36 +14331,35 @@ void input_driver_deadzones_refresh(void)
    unsigned p;
    input_driver_state_t *input_st = &input_driver_st;
    settings_t *settings           = config_get_ptr();
-   float global[2];
 
    if (!settings)
       return;
-   global[0] = settings->floats.input_analog_deadzone;
-   global[1] = settings->floats.input_analog_trigger_deadzone;
-   /* the outer deadzone and the anti-deadzone, for the sticks: read
-    * only where a stick is shaped at all */
-   input_st->stick_outer = settings->floats.input_analog_outer_deadzone;
-   input_st->stick_anti  = settings->floats.input_analog_anti_deadzone;
-   if (!(input_st->stick_outer >= 0.0f && input_st->stick_outer <= 0.5f))
-      input_st->stick_outer = 0.0f;
-   if (!(input_st->stick_anti >= 0.0f && input_st->stick_anti <= 0.9f))
-      input_st->stick_anti = 0.0f;
-   input_st->stick_curve = settings->floats.input_analog_response_curve;
-   if (!(input_st->stick_curve >= 0.5f && input_st->stick_curve <= 3.0f))
-      input_st->stick_curve = 1.0f;
    for (p = 0; p < MAX_USERS; p++)
    {
       unsigned dev = settings->uints.input_joypad_index[p];
       unsigned k;
+      /* the outer deadzone and the anti-deadzone, for the sticks: read
+       * only where a stick is shaped at all */
+      input_st->stick_outer[p] = settings->floats.input_player_analog_outer_deadzone[p];
+      input_st->stick_anti[p]  = settings->floats.input_player_analog_anti_deadzone[p];
+      if (!(input_st->stick_outer[p] >= 0.0f && input_st->stick_outer[p] <= 0.5f))
+         input_st->stick_outer[p] = 0.0f;
+      if (!(input_st->stick_anti[p] >= 0.0f && input_st->stick_anti[p] <= 0.9f))
+         input_st->stick_anti[p] = 0.0f;
+      input_st->stick_curve[p] = settings->floats.input_player_analog_response_curve[p];
+      if (!(input_st->stick_curve[p] >= 0.5f && input_st->stick_curve[p] <= 3.0f))
+         input_st->stick_curve[p] = 1.0f;
       for (k = 0; k < 2; k++)
       {
          uint8_t code = (dev < MAX_INPUT_DEVICES) ? input_st->device_deadzone[dev][k] : 0;
-         input_st->port_deadzone[p][k] = code ? (float)(code - 1) * 0.01f : global[k];
+         input_st->port_deadzone[p][k] = code ? (float)(code - 1) * 0.01f
+               : (k ? settings->floats.input_player_analog_trigger_deadzone[p]
+                    : settings->floats.input_player_analog_deadzone[p]);
          /* a stick shaped only by the outer or the anti deadzone: a
           * deadzone of a millionth, to take it through the shaping */
          if (     k == 0 && !input_st->port_deadzone[p][0]
-               && (     input_st->stick_outer || input_st->stick_anti
-                     || input_st->stick_curve != 1.0f))
+               && (     input_st->stick_outer[p] || input_st->stick_anti[p]
+                     || input_st->stick_curve[p] != 1.0f))
             input_st->port_deadzone[p][0] = 0.000001f;
       }
    }
@@ -14627,9 +14707,6 @@ void config_read_keybinds_conf(void *data)
    }
    /* binds read from a file are binds changed */
    input_config_binds_changed();
-
-   /* and the entries, input_combo_1 and up */
-   input_entries_read(conf);
 }
 
 #ifdef HAVE_COMMAND
@@ -14903,6 +14980,10 @@ static void input_overlay_enable_(bool enable)
 
       input_overlay_reset_travel(ol->active);
       memset(ol->overlay_states, 0, sizeof(ol->overlay_states));
+      if (ol->builtin_keyboard)
+         ol->keyboard_locks = RETROKMOD_NUMLOCK;
+      ol->edit_repeat_key = 0;
+      memset(&ol->chord, 0, sizeof(ol->chord));
       memset(&ol->pointer_state, 0, sizeof(input_overlay_pointer_state_t));
    }
 }
@@ -15298,6 +15379,14 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->size        = data->size;
    ol->active      = data->active;
    ol->path        = data->overlay_path;
+   ol->builtin_keyboard = overlay_builtin_keyboard_find(ol->path) != NULL;
+   if (ol->builtin_keyboard)
+   {
+      ol->keyboard_theme = (data->flags & OVERLAY_LOADER_THEME_MASK)
+            >> OVERLAY_LOADER_THEME_SHIFT;
+      ol->one_handed = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
+      ol->keyboard_locks = RETROKMOD_NUMLOCK;
+   }
    ol->editable_conf = data->editable_conf;
    ol->num_images  = data->image_count;
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
@@ -15396,6 +15485,7 @@ static const char *input_overlay_path(bool want_osk)
 {
    const struct playlist_entry *entry = NULL;
    const char *preferred;
+   const char *preset;
    static char   system_overlay_path[PATH_MAX_LENGTH] = {0};
    char          overlay_directory[PATH_MAX_LENGTH];
    const char *a = NULL;
@@ -15410,21 +15500,22 @@ static const char *input_overlay_path(bool want_osk)
          ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
 #endif
    if (want_osk)
-      return settings->paths.path_osk_overlay;
+      return overlay_builtin_resolve(settings->paths.path_osk_overlay, true);
+   preset = overlay_builtin_resolve(settings->paths.path_overlay, false);
    /* If the option is set to turn this off, just return default */
    if (!settings->bools.input_overlay_enable_autopreferred)
-       return settings->paths.path_overlay;
+       return preset;
    /* If there's an override, use it */
    if (retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL))
-       return settings->paths.path_overlay;
+       return preset;
    /* If there's no core, just return the default */
    a = path_get(RARCH_PATH_CORE);
    if (!a || !*a)
-      return settings->paths.path_overlay;
+      return preset;
    if (playlist && content_path && *content_path)
       playlist_get_index_by_path(playlist, content_path, &entry);
    core_info_get_current_core(&core_info);
-   preferred = overlay_builtin_preferred(settings->paths.path_overlay,
+   preferred = overlay_builtin_preferred(preset,
          entry ? entry->db_name : NULL, core_info ? core_info->databases : NULL,
          content_path ? path_get_extension(content_path) : NULL);
    if (preferred)
@@ -15486,7 +15577,7 @@ static const char *input_overlay_path(bool want_osk)
    }
 
    /* I give up */
-   return settings->paths.path_overlay;
+   return preset;
 }
 
 void input_overlay_init(void)
@@ -15500,6 +15591,10 @@ void input_overlay_init(void)
          && *settings->paths.path_osk_overlay;
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
+   bool builtin_keyboard          = overlay_builtin_keyboard_find(path_overlay) != NULL;
+   unsigned theme                 = builtin_keyboard
+         && settings->uints.input_osk_overlay_theme < OVERLAY_KEYBOARD_THEME_COUNT
+         ? settings->uints.input_osk_overlay_theme : OVERLAY_KEYBOARD_CLASSIC;
    /* A pack loaded under the other animation setting is reloaded */
    uint16_t no_anim               =
          settings->bools.input_overlay_allow_animated_images
@@ -15507,6 +15602,7 @@ void input_overlay_init(void)
    bool overlay_shown             = ol
          && (ol->flags & INPUT_OVERLAY_ENABLE)
          && (ol->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
+         && ol->keyboard_theme == theme
          && string_is_equal(path_overlay, ol->path);
    /* A cached pack is reusable only while it still has something to
     * upload from: the pixels are released once they are on the GPU,
@@ -15515,6 +15611,7 @@ void input_overlay_init(void)
    bool overlay_cached            = ol_cache
          && (ol_cache->flags & INPUT_OVERLAY_ALIVE)
          && (ol_cache->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
+         && ol_cache->keyboard_theme == theme
          && string_is_equal(path_overlay, ol_cache->path)
          && input_overlay_has_source(ol_cache);
    bool overlay_hidden            = !ol && overlay_cached;
@@ -15552,10 +15649,19 @@ void input_overlay_init(void)
    else
       input_overlay_deinit();
 
-   task_push_overlay_load_default(input_overlay_loaded, path_overlay,
+   {
+      const video_overlay_interface_t *iface = NULL;
+      void *iface_data = NULL;
+      bool legends = builtin_keyboard
+            && video_driver_get_overlay_interface(&iface, &iface_data)
+            && iface && iface->tex_geom;
+      task_push_overlay_load_default(input_overlay_loaded, path_overlay,
             (want_osk ? OVERLAY_LOADER_IS_OSK : 0)
+          | (theme << OVERLAY_LOADER_THEME_SHIFT)
+          | (legends ? OVERLAY_LOADER_KEY_LEGENDS : 0)
           | (no_anim  ? OVERLAY_LOADER_NO_ANIM : 0),
             (void*)input_overlay_load_generation);
+   }
 }
 
 void input_overlay_reload_preset(void)
@@ -15574,6 +15680,28 @@ void input_overlay_reload_preset(void)
    input_overlay_init();
 }
 
+#endif
+
+#if defined(HAVE_MENU) || defined(HAVE_REMOTE_RETROPAD)
+static void input_preview_triggers(input_driver_state_t *st,
+      const settings_t *settings, const input_device_driver_t *joypad,
+      rarch_joypad_info_t *info, unsigned port, uint16_t triggers[2])
+{
+   unsigned i;
+   /* Read pressure independently of the digital activation threshold. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L2 + i;
+      int16_t pull = input_state_wrap(st->current_driver, st->current_data,
+            joypad, info, (const retro_keybind_set *)input_config_binds, false,
+            port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+      if (!pull && joypad)
+         pull = input_joypad_analog_button(port, st->port_deadzone[port][1],
+               settings->floats.input_player_analog_sensitivity[port], joypad,
+               info, id, &input_config_binds[port][id]);
+      triggers[i] = pull > 0 ? pull : 0;
+   }
+}
 #endif
 
 #ifdef HAVE_REMOTE_RETROPAD
@@ -15842,6 +15970,76 @@ static void remote_bar_apply(settings_t *settings, retro_time_t now)
 }
 #endif
 
+/* Native Switch Pro HID reports put Home, Capture and (on Switch 2)
+ * C immediately after the 16 RetroPad buttons. Other drivers can use
+ * these indices for unrelated controls. */
+unsigned input_switch_preview(unsigned pad)
+{
+   input_driver_state_t *st = &input_driver_st;
+   const input_device_driver_t *drv = st->primary_joypad;
+   if (pad >= MAX_USERS || !drv || !string_is_equal(drv->ident, "hid"))
+      return 0;
+   drv = INPUT_JOYPAD_FOR_READ(st, drv);
+   if (!drv->button)
+      return 0;
+   return (drv->button(pad, 16) ? INPUT_SWITCH_HOME : 0)
+        | (drv->button(pad, 17) ? INPUT_SWITCH_CAPTURE : 0)
+        | (drv->button(pad, 18) ? INPUT_SWITCH_CHAT : 0);
+}
+
+/* Read the port bindings before core remaps and menu action swapping. */
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], unsigned *ps_buttons)
+{
+   input_driver_state_t *st = &input_driver_st;
+   settings_t *settings = config_get_ptr();
+   const input_device_driver_t *joypad = INPUT_JOYPAD_FOR_READ(st, st->primary_joypad);
+   rarch_joypad_info_t info;
+   unsigned i;
+   const input_pad_view_t *view;
+   *ps_buttons = 0;
+   triggers[0] = triggers[1] = 0;
+   memset(axes, 0, 4 * sizeof(*axes));
+   if (port >= MAX_USERS || port >= settings->uints.input_max_users
+         || settings->uints.input_joypad_index[port] >= MAX_USERS)
+      return 0;
+   info.joy_idx = settings->uints.input_joypad_index[port];
+   info.auto_binds = input_autoconf_binds[info.joy_idx];
+   info.axis_threshold = settings->floats.input_player_axis_threshold[port];
+   view = input_pad_touchpad(joypad, info.joy_idx);
+   /* Both Sony HID handlers mirror PS to the menu bit. SDL's
+    * standardized gamepad layout exposes Guide at button 5. */
+   if (view && BIT256_GET(view->buttons, RARCH_MENU_TOGGLE))
+      *ps_buttons |= INPUT_PREVIEW_PS;
+   if (view && joypad->button && st->primary_joypad
+         && (string_is_equal(st->primary_joypad->ident, "sdl2")
+          || string_is_equal(st->primary_joypad->ident, "sdl3"))
+         && joypad->button(info.joy_idx, 5))
+      *ps_buttons |= INPUT_PREVIEW_PS;
+   if (view && (view->touch_down & INPUT_PAD_TOUCH_PRESS))
+      for (i = 0; i < INPUT_PAD_VIEW_TOUCHES; i++)
+         if (view->touch_down & (1u << i))
+         {
+            unsigned quadrant = (input_touchpad_x(view, i) >= 0 ? 1 : 0)
+                              + (input_touchpad_y(view, i) >= 0 ? 2 : 0);
+            *ps_buttons |= 1u << quadrant;
+         }
+   input_preview_triggers(st, settings, joypad, &info, port, triggers);
+   for (i = 0; i < 4; i++)
+   {
+      axes[i] = input_state_wrap(st->current_driver, st->current_data, joypad,
+            &info, (const retro_keybind_set *)input_config_binds, false,
+            port, RETRO_DEVICE_ANALOG, i / 2, i & 1);
+      if (!axes[i] && joypad)
+         axes[i] = input_joypad_analog_axis(ANALOG_DPAD_NONE,
+               st->port_deadzone[port][0],
+               settings->floats.input_player_analog_sensitivity[port], joypad, &info,
+               port, i / 2, i & 1, input_config_binds[port]);
+   }
+   return (uint16_t)input_state_wrap(st->current_driver, st->current_data,
+         joypad, &info, (const retro_keybind_set *)input_config_binds,
+         false, port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+}
+
 /* Once per menu frame, after polling. Never send input from speculative
  * core reads or from a receiving Network RetroPad. */
 void input_remote_pad_frame(void)
@@ -16088,9 +16286,9 @@ static unsigned input_pad_buttons_other_sources(
 
 /* User @user's controller, read with another user's binds. */
 static void input_user_joypad_info(rarch_joypad_info_t *info,
-      unsigned user, float axis_threshold)
+      unsigned user)
 {
-   info->axis_threshold = axis_threshold;
+   info->axis_threshold = config_get_ptr()->floats.input_player_axis_threshold[user];
    info->joy_idx        = config_get_ptr()->uints.input_joypad_index[user];
    if (info->joy_idx >= MAX_USERS)
       info->joy_idx     = 0;
@@ -16254,7 +16452,7 @@ static void input_hotkeys_maybe_held(input_driver_state_t *input_st,
       rarch_joypad_info_t info;
       const input_share_hot_t *t;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t             = input_share_hot_get(user, info.auto_binds);
       for (w = 0; w < words; w++)
          maybe[w] |= t->has_pad[w];
@@ -16398,7 +16596,7 @@ static bool input_share_uses_enable(const input_hotkey_block_t *b,
       const input_share_hot_t *t;
       bool shared_pad, shared_axis;
       unsigned user = (unsigned)compat_ctz(pressed);
-      input_user_joypad_info(&info, user, b->joypad_info->axis_threshold);
+      input_user_joypad_info(&info, user);
       t           = input_share_hot_get(user, info.auto_binds);
       shared_pad  = t->key[h]  != NO_BTN    && t->key[h]  == t->key[e];
       shared_axis = t->axis[h] != AXIS_NONE && t->axis[h] == t->axis[e];
@@ -16541,7 +16739,7 @@ static bool input_hotkey_blocked(input_hotkey_block_t *b, unsigned i)
  * (Hotkey Enable: or hotkey port @port's keys or mouse do). */
 static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
       const input_device_driver_t *joypad, const retro_keybind_set *binds,
-      float axis_threshold, unsigned port, uint32_t share, unsigned id,
+      unsigned port, uint32_t share, unsigned id,
       bool kb_blocked)
 {
    uint32_t held = 0;
@@ -16549,7 +16747,7 @@ static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_hotkey_share_read(input_st, joypad, &info, binds,
                kb_blocked, port, user, id))
          held |= 1U << user;
@@ -16560,15 +16758,14 @@ static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
 /* Of the users in @share, those holding Hotkey Enable on their own
  * controller, not on the keyboard. */
 static uint32_t input_hotkey_shared_pad_enabled(
-      const input_device_driver_t *joypad, float axis_threshold,
-      uint32_t share)
+      const input_device_driver_t *joypad, uint32_t share)
 {
    uint32_t held = 0;
    for (; share; share &= share - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_hotkey_share_pad(joypad, &info, user, RARCH_ENABLE_HOTKEY))
          held |= 1U << user;
    }
@@ -16578,14 +16775,14 @@ static uint32_t input_hotkey_shared_pad_enabled(
 /* Of @users, those whose own RetroPad holds nothing. */
 static uint32_t input_users_pad_idle(input_driver_state_t *input_st,
       const input_device_driver_t *joypad, const retro_keybind_set *binds,
-      float axis_threshold, uint32_t users, bool kb_blocked)
+      uint32_t users, bool kb_blocked)
 {
    uint32_t idle = users;
    for (; users; users &= users - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_state_wrap(input_st->current_driver,
                input_st->current_data, joypad, &info, binds, kb_blocked,
                user, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
@@ -16605,7 +16802,7 @@ static uint32_t input_share_enablers(uint32_t share)
       rarch_joypad_info_t info;
       const input_share_hot_t *t;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t             = input_share_hot_get(user, info.auto_binds);
       if (     t->key[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY]  != NO_BTN
             || t->axis[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY] != AXIS_NONE)
@@ -16625,7 +16822,7 @@ static bool input_hotkey_shared_passes(const input_hotkey_block_t *blk,
       rarch_joypad_info_t info;
       input_hotkey_block_t b = *blk;
       unsigned user          = (unsigned)compat_ctz(pressed);
-      input_user_joypad_info(&info, user, blk->joypad_info->axis_threshold);
+      input_user_joypad_info(&info, user);
       b.joypad_info          = &info;
       b.user                 = user;
       b.enable_blocked       = -1;
@@ -17931,6 +18128,35 @@ void input_entries_write(void *data)
    }
 }
 
+/* The entries and macros that are not what @base_data, the main
+ * configuration, has for them: written into an override's, as nothing if
+ * there is none any more. A line that was not read stays out of it. */
+void input_entries_write_changed(void *data, void *base_data)
+{
+   unsigned i, kind;
+   char spec[512];
+   config_file_t *conf = (config_file_t*)data;
+   config_file_t *base = (config_file_t*)base_data;
+
+   for (kind = 0; kind < 2; kind++)
+   {
+      uint32_t unread = kind ? input_macros_unread : input_entries_unread;
+      for (i = 1; i <= INPUT_ENTRY_ROWS; i++)
+      {
+         const char *key = input_entry_keys[kind][i - 1];
+         const struct config_entry_list *entry =
+            base ? config_get_entry(base, key) : NULL;
+         *spec = '\0';
+         if (     !(kind ? input_macro_spec(i, spec, sizeof(spec))
+                         : input_entry_spec(i, spec, sizeof(spec)))
+               && (unread & ((uint32_t)1 << i)))
+            continue;
+         if (!string_is_equal(spec, entry && entry->value ? entry->value : ""))
+            config_set_string(conf, key, spec);
+      }
+   }
+}
+
 /* The configuration's entries and macros, in place of the ones there
  * are: input_combo_1 and input_macro_1 and up, as many as there is
  * room for. */
@@ -18008,7 +18234,7 @@ INPUT_NOINLINE static void input_entries_frame(
 
    if (port >= MAX_USERS)
       port = 0;
-   joypad_info.axis_threshold = settings->floats.input_axis_threshold;
+   joypad_info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    joypad_info.joy_idx        = settings->uints.input_joypad_index[port];
    if (joypad_info.joy_idx >= MAX_USERS)
       joypad_info.joy_idx     = 0;
@@ -18057,8 +18283,8 @@ INPUT_NOINLINE static void input_entries_frame(
             int16_t v;
             if (!(e->pad & (1u << k)))
                continue;
-            v = input_joypad_analog_button(input_st->port_deadzone[port][1],
-                  settings->floats.input_analog_sensitivity,
+            v = input_joypad_analog_button(port, input_st->port_deadzone[port][1],
+                  settings->floats.input_player_analog_sensitivity[port],
                   joypad, &joypad_info, k, &input_config_binds[port][k]);
             if (v && v < need)
             {
@@ -18249,7 +18475,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
             RARCH_ENABLE_HOTKEY) != 0;
       if (share)
          share_enabled = input_hotkey_shared_held(input_st, joypad, binds,
-               joypad_info->axis_threshold, port, share,
+               port, share,
                RARCH_ENABLE_HOTKEY, kb_blocked);
       input_enabler_tap.read = ((hk->flags & INPUT_HK_ENABLER)
             ? 1U << port : 0) | share;
@@ -18263,7 +18489,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
          if (share_enabled)
          {
             share_pad = input_hotkey_shared_pad_enabled(
-                  joypad, joypad_info->axis_threshold, share_enabled);
+                  joypad, share_enabled);
             input_enabler_tap.down |= share_pad;
          }
          if (input_st->input_hotkey_block_counter < input_hotkey_block_delay)
@@ -18399,15 +18625,14 @@ static INPUT_FORCEINLINE void input_keys_pressed(
           * any_pressed. */
          if (bit_pressed && share_enabled && !own_enabled)
             bit_pressed = input_users_pad_idle(input_st, joypad, binds,
-                  joypad_info->axis_threshold, 1U << port, kb_blocked) != 0;
+                  1U << port, kb_blocked) != 0;
          /* a sharer's only where it has no Hotkey Enable of its own */
          if (     !bit_pressed
                && (share & ~share_enablers)
                && (hk->flags & INPUT_HK_MENU_VALID))
             bit_pressed = input_users_pad_idle(input_st, joypad, binds,
-                  joypad_info->axis_threshold,
                   input_hotkey_shared_held(input_st, joypad, binds,
-                     joypad_info->axis_threshold, port,
+                     port,
                      share & ~share_enablers, i, kb_blocked),
                   kb_blocked) != 0;
 
@@ -18532,7 +18757,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
                      i);
          shared_pressed = (share && INPUT_HOT_BIT(input_hotkey_set.valid, i))
                ? input_hotkey_shared_held(input_st, joypad, binds,
-                     joypad_info->axis_threshold, port, share, i,
+                     port, share, i,
                      kb_blocked)
                : 0;
 
@@ -20142,6 +20367,8 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
             input_st->current_data, port, idx, id);
 
    input_bind_capture_joypad_info(&joypad_info, joy_idx);
+   if (port < MAX_USERS)
+      joypad_info.axis_threshold = config_get_ptr()->floats.input_player_axis_threshold[port];
    return input_st->current_driver->input_state(
          input_st->current_data,
          input_st->primary_joypad, &joypad_info,
@@ -20470,7 +20697,7 @@ uint32_t input_driver_user_controls_bound(unsigned user)
    if (user >= MAX_USERS || !input_st->current_driver)
       return 0;
 
-   joypad_info.axis_threshold = settings->floats.input_axis_threshold;
+   joypad_info.axis_threshold = settings->floats.input_player_axis_threshold[user];
    joypad_info.joy_idx        = settings->uints.input_joypad_index[user];
    if (joypad_info.joy_idx >= MAX_USERS)
       joypad_info.joy_idx     = 0;
@@ -20493,9 +20720,9 @@ uint32_t input_driver_user_controls_bound(unsigned user)
       if (joypad)
          input_joypad_analog_stick(ANALOG_DPAD_NONE,
                input_st->port_deadzone[user < MAX_USERS ? user : 0][0],
-               settings->floats.input_analog_sensitivity,
+               settings->floats.input_player_analog_sensitivity[user],
                joypad, &joypad_info, user, idx,
-               input_config_binds[user], &x, &y);
+               input_config_binds[user], &x, &y, NULL);
       if (!x)
          x = (int16_t)input_state_wrap(input_st->current_driver,
                input_st->current_data,
@@ -20627,7 +20854,6 @@ void input_driver_poll(void)
    const input_device_driver_t
       *joypad                     = input_st->primary_joypad;
    bool input_remap_binds_enable  = settings->bools.input_remap_binds_enable;
-   float input_axis_threshold     = settings->floats.input_axis_threshold;
    /* Clamped: the arrays walked below are [MAX_USERS] and the setting
     * comes from the config file. */
    uint8_t max_users              = (settings->uints.input_max_users
@@ -20672,7 +20898,7 @@ void input_driver_poll(void)
          settings->uints.video_openxr_touch_hands,
          settings->uints.video_openxr_touch_button,
          settings->bools.video_openxr_touch_passthrough,
-         input_axis_threshold);
+         settings->floats.input_player_axis_threshold[0]);
 #endif
    if (input_join_stale(settings))
    {
@@ -20817,7 +21043,7 @@ void input_driver_poll(void)
             input_st->overlay_ptr,
             input_overlay_opacity,
             input_analog_dpad_mode,
-            settings->floats.input_axis_threshold);
+            settings->floats.input_player_axis_threshold[0]);
    }
 #endif
 
@@ -20860,19 +21086,19 @@ void input_driver_poll(void)
             (overlay_pointer->flags & INPUT_OVERLAY_ALIVE));
 #endif
       input_mapper_t *handle         = &input_st->mapper;
-      float input_analog_sensitivity = settings->floats.input_analog_sensitivity;
 
       if (settings->ints.input_turbo_bind != -1)
          turbo_btn_id = settings->ints.input_turbo_bind;
 
       for (i = 0; i < max_users; i++)
       {
+         float input_analog_sensitivity = settings->floats.input_player_analog_sensitivity[i];
          const input_port_keys_t *pk;
          bool turbo_live;
          bool hold_live;
 
          /* --- joypad_info init (shared by turbo/hold and remap) --- */
-         joypad_info[i].axis_threshold        = input_axis_threshold;
+         joypad_info[i].axis_threshold        = settings->floats.input_player_axis_threshold[i];
          joypad_info[i].joy_idx               = settings->uints.input_joypad_index[i];
          if (joypad_info[i].joy_idx >= MAX_USERS)
             joypad_info[i].joy_idx            = 0;
@@ -21102,7 +21328,7 @@ void input_driver_poll(void)
                                  != AXIS_NONE))
                      {
                         int16_t   val =
-                           input_joypad_analog_button(
+                           input_joypad_analog_button(i,
                                  input_st->port_deadzone[i][1],
                                  input_analog_sensitivity,
                                  joypad,
@@ -21130,7 +21356,7 @@ void input_driver_poll(void)
                               input_analog_sensitivity,
                               joypad, &joypad_info[i],
                               (unsigned)i, k, input_config_binds[i],
-                              &stick_x, &stick_y))
+                              &stick_x, &stick_y, NULL))
                      {
                         unsigned off_x = 0 + (k * 4);
                         unsigned off_y = 0 + (k * 4) + 2;
@@ -21168,7 +21394,7 @@ void input_driver_poll(void)
                   {
                      int16_t current_axis_value = p_new_state->analogs[j - RARCH_FIRST_CUSTOM_BIND];
                      current_button_value = abs(current_axis_value) >
-                           settings->floats.input_axis_threshold
+                           joypad_info[i].axis_threshold
                             * 32767;
                   }
                   else
@@ -21336,7 +21562,7 @@ void input_driver_poll(void)
                   {
                      if (remap_axis < RARCH_FIRST_CUSTOM_BIND &&
                            abs(current_axis_value) >
-                           settings->floats.input_axis_threshold
+                           joypad_info[i].axis_threshold
                             * 32767)
                      {
                         BIT256_SET(handle->buttons[i], remap_axis);
@@ -22378,8 +22604,10 @@ void input_remapping_deinit(bool save_remap)
    runloop_state_t *runloop_st  = runloop_state_get_ptr();
    if (runloop_st->name.remapfile)
    {
-      if (save_remap)
-         input_remapping_save_file(runloop_st->name.remapfile);
+      if (     save_remap
+            && (  path_is_unanswered(runloop_st->name.remapfile)
+               || !input_remapping_save_file(runloop_st->name.remapfile)))
+         runloop_msg_save_failed(runloop_st->name.remapfile);
 
       free(runloop_st->name.remapfile);
    }
@@ -22402,8 +22630,8 @@ void input_remapping_defaults_into(settings_t *settings)
 
    for (i = 0; i < MAX_USERS; i++)
    {
-      /* Button/keyboard remaps */
-      for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
+      /* Button, analog stick and keyboard remaps */
+      for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
       {
          configuration_set_uint(settings,
                settings->uints.input_remap_ids[i][j], j);
@@ -22412,16 +22640,31 @@ void input_remapping_defaults_into(settings_t *settings)
                settings->uints.input_keymapper_ids[i][j], RETROK_UNKNOWN);
       }
 
-      /* Analog stick remaps */
-      for (j = RARCH_FIRST_CUSTOM_BIND; j < RARCH_ANALOG_BIND_LIST_END; j++)
-         configuration_set_uint(settings,
-               settings->uints.input_remap_ids[i][j], j);
-
       /* Controller port remaps: none under first-press assignment */
       configuration_set_uint(settings,
             settings->uints.input_remap_ports[i],
             first_press ? MAX_USERS : i);
    }
+}
+
+bool input_remapping_user_changed(unsigned user)
+{
+   unsigned i;
+   const settings_t *settings           = config_get_ptr();
+   const input_driver_state_t *input_st = &input_driver_st;
+   unsigned port                        = settings->uints.input_remap_ports[user];
+
+   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+      if (     settings->uints.input_remap_ids[user][i]     != i
+            || settings->uints.input_keymapper_ids[user][i] != RETROK_UNKNOWN)
+         return true;
+   if (     port != (input_st->first_press_on ? MAX_USERS : user)
+         && !input_first_press_assigned(user))
+      return true;
+   return settings->uints.input_libretro_device[user]
+            != input_st->remapping_cache.libretro_device[user]
+       || settings->uints.input_analog_dpad_mode[user]
+            != input_st->remapping_cache.analog_dpad_mode[user];
 }
 
 void input_remapping_set_defaults(bool clear_cache)
@@ -22497,7 +22740,7 @@ static uint16_t input_enabler_tap_sharers(uint32_t users)
       uint16_t en;
       unsigned id;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t  = input_share_hot_get(user, info.auto_binds);
       en = t->key[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY];
       if (en == NO_BTN)
@@ -22565,14 +22808,13 @@ INPUT_NOINLINE static uint16_t input_enabler_tap_first(
 {
    const input_device_driver_t *joypad = INPUT_JOYPAD_FOR_READ(
          input_st, input_st->primary_joypad);
-   float axis_threshold = config_get_ptr()->floats.input_axis_threshold;
    uint32_t users       = input_enabler_tap.idle;
    uint16_t first       = 0;
    for (; users; users &= users - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (user != input_enabler_tap.hotkey_port)
       {
          if (input_hotkey_share_pad(joypad, &info, user,
@@ -22746,6 +22988,142 @@ static void input_driver_hold_control(input_driver_state_t *input_st,
 }
 #endif
 
+#ifdef HAVE_MENU
+/* Use the menu's combined keyboard and pad directions, but keep the
+ * preview history separate from the core's per-port SOCD state. */
+static void input_menu_socd_preview(struct menu_state *menu,
+      const settings_t *settings, input_bits_t *bits, retro_time_t now)
+{
+   bool vertical = menu->stick_preview.id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
+   unsigned a = 1u << (vertical ? RETRO_DEVICE_ID_JOYPAD_UP : RETRO_DEVICE_ID_JOYPAD_LEFT);
+   unsigned b = 1u << (vertical ? RETRO_DEVICE_ID_JOYPAD_DOWN : RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   unsigned mode = vertical ? settings->uints.input_socd_vertical
+                            : settings->uints.input_socd_horizontal;
+   unsigned held = bits->data[0] & (a | b);
+   unsigned before = menu->socd_preview.held;
+   unsigned drop;
+   retro_time_t idle = now - menu->socd_preview.idle_since;
+
+   /* Do not replay the navigation press that entered this row. */
+   if (!menu->socd_preview.ready)
+   {
+      if (held)
+         return;
+      menu->socd_preview.ready = true;
+   }
+   if (held)
+   {
+      if (menu->socd_preview.demo)
+      {
+         before = 0;
+         menu->socd_preview.winner = 0;
+      }
+      menu->socd_preview.demo = false;
+      menu->socd_preview.idle_since = now;
+      /* A single tap navigates on release. Once both are down,
+       * consume the whole chord, including staggered releases. */
+      if (!before)
+         menu->socd_preview.pending = (uint8_t)held;
+      if (held == (a | b))
+         menu->socd_preview.pending = 0;
+      bits->data[0] &= ~(a | b);
+   }
+   else if (!menu->socd_preview.demo && before)
+   {
+      bits->data[0] |= menu->socd_preview.pending;
+      menu->socd_preview.pending = 0;
+      menu->socd_preview.idle_since = now;
+   }
+   else if (idle >= 1500000)
+   {
+      unsigned step = (unsigned)((idle - 1500000) / 650000 % 10);
+      unsigned first = step < 5 ? a : b;
+      unsigned second = step < 5 ? b : a;
+      step %= 5;
+      menu->socd_preview.demo = true;
+      held = step == 0 ? first : step <= 2 ? a | b : step == 3 ? second : 0;
+      /* Reconstruct the first press even after a skipped frame. */
+      before = first;
+   }
+   drop = input_socd_axis(mode, held, before, a, b, &menu->socd_preview.winner);
+   menu->socd_preview.held = (uint8_t)held;
+   menu->socd_preview.output = (uint8_t)(held & ~drop);
+}
+
+/* Sample even a port that cannot navigate the menu. Keep the two
+ * positions from the same axis reads, including below the deadzone. */
+static unsigned input_menu_stick_preview(input_driver_state_t *st,
+      const settings_t *settings, const input_device_driver_t *joypad)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu, 0);
+   const menu_file_list_cbs_t *cbs = rows && menu->selection_ptr < rows->size
+         ? (const menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata : NULL;
+   enum msg_hash_enums selected = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
+   rarch_joypad_info_t info;
+   unsigned port, i;
+   if (menu_setting_is_socd(selected))
+   {
+      if (menu->stick_preview.id != selected)
+      {
+         memset(&menu->socd_preview, 0, sizeof(menu->socd_preview));
+         menu->socd_preview.idle_since = st->collect_time_us - 1500000;
+         menu->stick_preview.id = selected;
+      }
+      return MAX_USERS;
+   }
+   menu->stick_preview.id = MSG_UNKNOWN;
+   if (!menu_setting_has_input_preview(selected))
+      return MAX_USERS;
+   memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
+   menu->stick_preview.id = selected;
+   port = menu_analog_port(selected);
+   switch (menu_analog_label(selected))
+   {
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+         menu->stick_preview.zone = st->port_deadzone[port][0];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
+         menu->stick_preview.zone = st->port_deadzone[port][1];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
+         menu->stick_preview.zone = st->stick_outer[port];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
+         menu->stick_preview.zone = st->stick_anti[port];
+         break;
+      default:
+         break;
+   }
+   info.joy_idx = settings->uints.input_joypad_index[port];
+   if (!joypad || info.joy_idx >= MAX_USERS || port >= settings->uints.input_max_users)
+      return MAX_USERS;
+   info.axis_threshold = settings->floats.input_player_axis_threshold[port];
+   info.auto_binds = input_autoconf_binds[info.joy_idx];
+   if (menu_analog_label(selected) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
+   {
+      input_preview_triggers(st, settings, joypad, &info, port,
+            menu->stick_preview.triggers);
+      return MAX_USERS;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
+      uint16_t key = input_config_binds[port][id].joykey;
+      if (key == NO_BTN)
+         key = info.auto_binds[id].joykey;
+      menu->stick_preview.clicked[i] = joypad->button
+            && input_analog_button_key(joypad, info.joy_idx, key);
+      input_joypad_analog_stick(ANALOG_DPAD_NONE, st->port_deadzone[port][0],
+            settings->floats.input_player_analog_sensitivity[port], joypad,
+            &info, port, i, input_config_binds[port],
+            &menu->stick_preview.output[i][0], &menu->stick_preview.output[i][1],
+            menu->stick_preview.raw[i]);
+   }
+   return port;
+}
+#endif
+
 void input_driver_collect_system_input(input_driver_state_t *input_st,
       settings_t *settings, input_bits_t *current_bits)
 {
@@ -22764,6 +23142,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #ifdef HAVE_MENU
    uint32_t menu_users                 = 0;
    uint32_t guide_ports                = 0;
+   unsigned preview_port               = MAX_USERS;
    bool all_users_control_menu         = settings->bools.input_all_users_control_menu;
    bool display_kb                     = menu_input_dialog_get_display_kb();
    bool menu_is_alive                  = !input_remote_pad_active()
@@ -22790,7 +23169,6 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    input_driver_update_joypad_focus(input_st, settings);
    joypad                              = INPUT_JOYPAD_FOR_READ(
          input_st, input_st->primary_joypad);
-   joypad_info.axis_threshold          = settings->floats.input_axis_threshold;
 
    /* Gather input from each (enabled) joypad */
    /* The port the hotkeys are read on: the first, or with "Hotkeys
@@ -22833,6 +23211,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       & ~(1U << hotkey_port) & ((1U << max_users) - 1);
    input_hotkey_share_only = false;
 #ifdef HAVE_MENU
+   if (menu_is_alive && !display_kb)
+      preview_port = input_menu_stick_preview(input_st, settings, joypad);
+   else if (menu_is_alive)
+      menu_state_get_ptr()->stick_preview.id = MSG_UNKNOWN;
    if (menu_is_alive && !all_users_control_menu)
       menu_users = input_port_sharers(settings, 0);
 #ifdef HAVE_OVERLAY
@@ -22854,6 +23236,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             && !(menu_users & (1U << port)))
          continue;
 #endif
+      joypad_info.axis_threshold             = settings->floats.input_player_axis_threshold[port];
       joypad_info.joy_idx                    = settings->uints.input_joypad_index[port];
       /* input_autoconf_binds is [MAX_USERS] and joy_idx comes from the
        * config file, so it can point past the end - the same bound the
@@ -22882,8 +23265,9 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          input_stick_limits(joypad_info.axis_threshold, false,
                &stick_below, &stick_above);
 
-         /* Read input from analog sticks according to settings. */
-         for (s = RETRO_DEVICE_INDEX_ANALOG_LEFT; s <= RETRO_DEVICE_INDEX_ANALOG_RIGHT; s++)
+         /* Keep the D-pad available while testing full stick travel. */
+         for (s = RETRO_DEVICE_INDEX_ANALOG_LEFT;
+              port != preview_port && s <= RETRO_DEVICE_INDEX_ANALOG_RIGHT; s++)
          {
             if (     (settings->bools.menu_disable_left_analog  && s == RETRO_DEVICE_INDEX_ANALOG_LEFT)
                   || (settings->bools.menu_disable_right_analog && s == RETRO_DEVICE_INDEX_ANALOG_RIGHT))
@@ -22896,13 +23280,13 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             input_joypad_analog_stick(
                   ANALOG_DPAD_NONE,
                   input_st->port_deadzone[port < MAX_USERS ? port : 0][0],
-                  settings->floats.input_analog_sensitivity,
+                  settings->floats.input_player_analog_sensitivity[port],
                   joypad,
                   &joypad_info,
                   port,
                   s,
                   input_config_binds[port],
-                  &stick_xy[0], &stick_xy[1]);
+                  &stick_xy[0], &stick_xy[1], NULL);
 
             for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
             {
@@ -22916,7 +23300,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                {
                   bool playlist = false;
 
-                  /* Replace right analog stick navigation in playlists to thumbnail cycling. */
+                  /* Keep the right stick separate for thumbnail cycling and grid zoom. */
                   if (s == RETRO_DEVICE_INDEX_ANALOG_RIGHT)
                   {
                      /* the list's first entry says what list it is */
@@ -22932,6 +23316,12 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                         case FILE_TYPE_RDB:
                            playlist = true;
                            break;
+#if defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+                        case FILE_TYPE_CORE_CATEGORY:
+                        case FILE_TYPE_CORE_BACK:
+                           playlist = menu_core_grid_selection_visible();
+                           break;
+#endif
                         default:
                            break;
                      }
@@ -23257,6 +23647,11 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          input_enabler_tap_idle(input_st);
    }
 
+#ifdef HAVE_MENU
+   if (menu_is_alive && !display_kb && menu_setting_is_socd(menu_state_get_ptr()->stick_preview.id))
+      input_menu_socd_preview(menu_state_get_ptr(), settings, current_bits,
+            input_st->collect_time_us);
+#endif
 #ifdef HAVE_COMMAND
    input_command_state_collected = true;
 #endif
@@ -23415,6 +23810,39 @@ void input_keyboard_event(bool down, unsigned code,
 
 static void input_keyboard_event_now_act(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device);
+
+#ifdef HAVE_OVERLAY
+/* Handle repeats synchronously while the frontend owns the line. A
+ * queued key could otherwise reach the core after the dialog closes. */
+static void input_overlay_repeat_edit(input_driver_state_t *input_st,
+      input_overlay_t *ol, const input_overlay_state_t *now,
+      const input_overlay_state_t *prev)
+{
+   unsigned key;
+#ifdef HAVE_THREADS
+   if (!task_is_on_main_thread())
+   {
+      ol->edit_repeat_key = 0;
+      return;
+   }
+#endif
+   if (   !input_st->keyboard_line.enabled
+       || input_st->keyboard_line.fixed
+       || input_st->keyboard_press_cb
+       || (input_st->flags & INP_FLAG_DEFERRED_WAIT_KEYS)
+       || input_osk_native_active())
+   {
+      ol->edit_repeat_key = 0;
+      return;
+   }
+   key = input_overlay_edit_repeat(ol, now, prev,
+         input_st->osk_textbox_focus, cpu_features_get_time_usec());
+   if (key)
+      input_keyboard_event_now_act(true, key,
+            key == RETROK_BACKSPACE ? '\b' : 0,
+            ol->keyboard_locks, RETRO_DEVICE_POINTER);
+}
+#endif
 
 static void input_keyboard_text_take(uint32_t mark);
 
@@ -23844,6 +24272,14 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
 #endif
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
+#ifdef HAVE_HOME_PLACEMENT
+      if (menu_grid_placement_key(down, code))
+         return;
+#endif
+      if ((code == RETROK_z || code == RETROK_y) &&
+            menu_media_placement_history(down, code, input_keyboard_command_modifier(mod),
+               (mod & RETROKMOD_SHIFT) != 0))
+         return;
       if (code == RETROK_DELETE && menu_media_placement_delete(down))
          return;
 #endif
@@ -23857,6 +24293,8 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
       if (down && (code == RETROK_c || code == RETROK_v)
             && input_keyboard_command_modifier(mod))
       {
+         if (!(mod & RETROKMOD_SHIFT) && menu_core_transfer_shortcut(code == RETROK_v))
+            return;
          if (code == RETROK_c && !(mod & RETROKMOD_SHIFT) && menu_driver_copy_viewer_image())
             return;
          if (code == RETROK_v && menu_driver_paste_load_content())

@@ -26,7 +26,7 @@ typedef struct
 } D3D12_STATIC_SAMPLER_DESC;
 
 typedef unsigned UINT;
-typedef unsigned D3D12PipelineState;
+typedef const char *D3D12PipelineState;
 struct resource { unsigned levels, state[MAX_MIPS], value[MAX_MIPS]; };
 typedef struct
 {
@@ -39,14 +39,15 @@ typedef struct
    struct resource *handle;
    struct { unsigned Width, Height, MipLevels; } desc;
    unsigned gpu_descriptor[MAX_MIPS];
+   int box_mips;
 } d3d12_texture_t;
-typedef struct { struct { unsigned cs_rootSignature; } desc; unsigned mipmapgen_pipe; } d3d12_video_t;
+typedef struct { struct { unsigned cs_rootSignature; } desc; D3D12PipelineState mipmapgen_pipe, boxmip_pipe; } d3d12_video_t;
 struct command;
 typedef struct command *D3D12GraphicsCommandList;
 struct vtable
 {
    void (*SetComputeRootSignature)(struct command *, unsigned);
-   void (*SetPipelineState)(struct command *, unsigned);
+   void (*SetPipelineState)(struct command *, D3D12PipelineState);
    void (*SetComputeRootDescriptorTable)(struct command *, unsigned, unsigned);
    void (*SetComputeRoot32BitConstants)(struct command *, unsigned, unsigned, const void *, unsigned);
    void (*Dispatch)(struct command *, unsigned, unsigned, unsigned);
@@ -56,7 +57,8 @@ struct command
 {
    struct vtable *lpVtbl;
    d3d12_texture_t *texture;
-   unsigned src, dst, dispatches, barriers, root, pipeline;
+   unsigned src, dst, dispatches, barriers, root, encode;
+   D3D12PipelineState pipeline, wanted;
    float tx, ty;
    D3D12_STATIC_SAMPLER_DESC sampler;
 };
@@ -87,7 +89,7 @@ static void barrier(struct command *cmd, unsigned n, const D3D12_RESOURCE_BARRIE
    b.Transition.StateAfter=after; b.Transition.Subresource=ALL_MIPS; \
    (cmd)->lpVtbl->ResourceBarrier(cmd,1,&b); } while(0)
 static void root(struct command *cmd, unsigned v) { cmd->root=v; }
-static void pipeline(struct command *cmd, unsigned v) { cmd->pipeline=v; }
+static void pipeline(struct command *cmd, D3D12PipelineState v) { cmd->pipeline=v; }
 static void table(struct command *cmd, unsigned slot, unsigned v)
 {
    if (slot == CS_ROOT_ID_UAV_T) cmd->dst=v;
@@ -95,9 +97,9 @@ static void table(struct command *cmd, unsigned slot, unsigned v)
 }
 static void constants(struct command *cmd, unsigned slot, unsigned n, const void *data, unsigned offset)
 {
-   struct params { uint32_t level; float texel[2]; } p;
-   CHECK(slot == CS_ROOT_ID_CONSTANTS && n == 3 && offset == 0);
-   memcpy(&p,data,sizeof(p)); cmd->src=p.level; cmd->tx=p.texel[0]; cmd->ty=p.texel[1];
+   struct params { uint32_t level; float texel[2]; uint32_t encode; } p;
+   CHECK(slot == CS_ROOT_ID_CONSTANTS && n == 4 && offset == 0);
+   memcpy(&p,data,sizeof(p)); cmd->src=p.level; cmd->tx=p.texel[0]; cmd->ty=p.texel[1]; cmd->encode=p.encode;
 }
 static void dispatch(struct command *cmd, unsigned x, unsigned y, unsigned z)
 {
@@ -105,7 +107,8 @@ static void dispatch(struct command *cmd, unsigned x, unsigned y, unsigned z)
    unsigned h=cmd->texture->desc.Height >> cmd->dst;
    if (!w) w=1;
    if (!h) h=1;
-   CHECK(cmd->root == 7 && cmd->pipeline == 8);
+   CHECK(cmd->root == 7 && cmd->pipeline == cmd->wanted);
+   CHECK(cmd->encode == (unsigned)(cmd->texture->box_mips != 0));
    CHECK(cmd->dst == cmd->src + 1);
    CHECK(cmd->src >= cmd->sampler.MinLOD && cmd->src <= cmd->sampler.MaxLOD);
    CHECK(cmd->texture->handle->state[cmd->src] == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -115,6 +118,12 @@ static void dispatch(struct command *cmd, unsigned x, unsigned y, unsigned z)
    cmd->texture->handle->value[cmd->dst]=cmd->texture->handle->value[cmd->src];
    cmd->dispatches++;
 }
+/* A preset's own mips have a pipeline of theirs, and are encoded where
+ * the texture is sRGB; without it they take the menu's */
+static D3D12PipelineState d3d12_boxmip_pipe(d3d12_video_t *d3d12)
+{ return d3d12->boxmip_pipe; }
+static uint32_t d3d12_srgb_mips(const d3d12_texture_t *texture)
+{ return texture->box_mips != 0; }
 #include "driver_code.inc"
 int main(void)
 {
@@ -131,7 +140,9 @@ int main(void)
       unsigned levels=1;
       while(span>1) { levels++; span/=2; }
       memset(&r,0,sizeof(r)); memset(&tex,0,sizeof(tex)); memset(&cmd,0,sizeof(cmd));
-      video.desc.cs_rootSignature=7; video.mipmapgen_pipe=8;
+      video.desc.cs_rootSignature=7; video.mipmapgen_pipe="menu";
+      video.boxmip_pipe=(c&1)?"box":NULL; tex.box_mips=req==2;
+      cmd.wanted=tex.box_mips&&video.boxmip_pipe?video.boxmip_pipe:video.mipmapgen_pipe;
       tex.handle=&r; tex.desc.Width=sizes[c][0]; tex.desc.Height=sizes[c][1];
       tex.desc.MipLevels=d3d12_mip_levels(tex.desc.Width,tex.desc.Height,req==2?65535:req);
       CHECK(tex.desc.MipLevels == (req==2?levels:1));

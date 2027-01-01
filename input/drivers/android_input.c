@@ -73,6 +73,7 @@
 #include "../input_driver.h"
 #include "android_pointers.h"
 #include "android_input.h"
+#include <file/config_file.h>
 
 #if MAX_TOUCH != ANDROID_MAIN_SLOTS
 #error Android main and secondary pointer capacities must match MAX_TOUCH
@@ -591,6 +592,88 @@ static bool android_input_device_present(int id)
       return false;
    }
    return present == JNI_TRUE;
+}
+
+void android_input_gamepad_profiles(const char *name, unsigned vid, unsigned pid,
+      void (*visit)(void *, char *, size_t), void *userdata)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env = jni_thread_getenv();
+   jobjectArray matches = NULL;
+   jbyteArray key;
+   jsize i, count, len = (jsize)strlen(name);
+   if (!env || !app || !app->activity || !app->getGamepadProfiles)
+      return;
+
+   key = (*env)->NewByteArray(env, len);
+   if (key)
+   {
+      (*env)->SetByteArrayRegion(env, key, 0, len, (const jbyte*)name);
+      if (!(*env)->ExceptionCheck(env))
+         matches = (jobjectArray)(*env)->CallObjectMethod(env,
+               app->activity->clazz, app->getGamepadProfiles, key,
+               (jint)vid, (jint)pid);
+      (*env)->DeleteLocalRef(env, key);
+   }
+   if ((*env)->ExceptionCheck(env) || !matches)
+      goto done;
+   count = (*env)->GetArrayLength(env, matches);
+   for (i = 0; i < count; i++)
+   {
+      jbyteArray bytes = (jbyteArray)(*env)->GetObjectArrayElement(env, matches, i);
+      char *record;
+      if (!bytes)
+         break;
+      len = (*env)->GetArrayLength(env, bytes);
+      record = (char*)malloc((size_t)len + 1);
+      if (record)
+      {
+         (*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte*)record);
+         record[len] = '\0';
+         if (!(*env)->ExceptionCheck(env))
+            visit(userdata, record, len);
+         free(record);
+      }
+      (*env)->DeleteLocalRef(env, bytes);
+      if ((*env)->ExceptionCheck(env))
+         break;
+   }
+   (*env)->DeleteLocalRef(env, matches);
+done:
+   if ((*env)->ExceptionCheck(env))
+      JNI_EXCEPTION(env);
+}
+
+/* Called on the main thread once the external profile search has failed.
+ * Keep digital trigger keys usable alongside analog trigger axes. */
+void android_input_configure_gamepad(unsigned port, struct config_file *config)
+{
+   struct android_app *app = g_android;
+   JNIEnv *env = jni_thread_getenv();
+   jint layout;
+   if (!env || !app || !app->activity || !app->getGamepadLayout
+         || port >= DEFAULT_MAX_PADS || !config)
+      return;
+   layout = (*env)->CallIntMethod(env, app->activity->clazz,
+         app->getGamepadLayout, (jint)app->id[port]);
+   if ((*env)->ExceptionCheck(env))
+   {
+      JNI_EXCEPTION(env);
+      return;
+   }
+   if (layout & 1)
+   {
+      config_set_int(config, "input_up_btn", AKEYCODE_DPAD_UP);
+      config_set_int(config, "input_down_btn", AKEYCODE_DPAD_DOWN);
+      config_set_int(config, "input_left_btn", AKEYCODE_DPAD_LEFT);
+      config_set_int(config, "input_right_btn", AKEYCODE_DPAD_RIGHT);
+   }
+   /* Indices in android_input_fields_t.axes, copied to the pad view. */
+   if (layout & (2 | 4))
+   {
+      config_set_string(config, "input_l2_axis", (layout & 2) ? "+6" : "+8");
+      config_set_string(config, "input_r2_axis", (layout & 2) ? "+7" : "+9");
+   }
 }
 
 static bool android_input_lookup_name(char *s,

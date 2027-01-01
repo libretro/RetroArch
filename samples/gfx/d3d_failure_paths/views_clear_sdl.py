@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the shipping SDL 1.2 driver clears a views target only when needed."""
+"""Check the shipping SDL 1.2 driver clears a views target, and scales a
+frame drawn again, only when needed."""
 from pathlib import Path
 import os
 import shlex
@@ -27,6 +28,11 @@ with tempfile.TemporaryDirectory(prefix="retroarch-sdl-views-clear-") as directo
     (temp / "views_clear.inc").write_text("\n".join((
         function("static void sdl_views_clean_drop("),
         function("static void sdl_views_render("))), encoding="utf-8")
+    held = (root / "gfx/video_frame_held.h").read_text(encoding="utf-8")
+    (temp / "frame_held.inc").write_text(
+        held[held.index("typedef struct video_frame_held"):held.index("#endif", held.index("static INLINE void"))],
+        encoding="utf-8")
+    (temp / "frame.inc").write_text(function("static bool sdl_gfx_frame("), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("views_clear_sdl.exe" if os.name == "nt" or "mingw" in cc[0] else "views_clear_sdl")
     flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-type-limits",

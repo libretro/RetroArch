@@ -117,6 +117,13 @@ int main(void)
             CHECK(capture->bounded_device_read, "worker uses bounded PCM read");
             CHECK(capture->read(context, h, samples, sizeof(samples)) == sizeof(samples)
                   && samples[0] == 0 && samples[31] == 31, "capture PCM transfer");
+            {
+               unsigned before = ealsa_mock_polls();
+               ealsa_mock_inject_poll(0, 1);
+               capture->drop_queued(context, h);
+               CHECK(ealsa_mock_polls() - before <= 130, "drop is bounded");
+               CHECK(capture->mic_alive(context, h), "drop leaves capture running");
+            }
             ealsa_mock_inject_xruns(1, 0);
             CHECK(!capture->read(context, h, samples, sizeof(samples)),
                   "xrun returned without restarting on the reader");

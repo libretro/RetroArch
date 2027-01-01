@@ -1069,6 +1069,7 @@ enum spv_section
 #define SPV_VERSION_1_0      0x00010000u
 #define SPV_CAP_SHADER       1
 #define SPV_CAP_IMAGEQUERY   50
+#define SPV_CAP_DERIVATIVECONTROL 51
 #define SPV_CAP_STORAGEIMAGEEXTENDED 49
 #define SPV_CAP_SAMPLEDBUFFER 46
 #define SPV_CAP_SAMPLED1D    43
@@ -1319,6 +1320,7 @@ struct spv_emit
    uint32_t             cur_label;    /* current block's label, 0 = terminated */
    uint32_t             entry_label;
    bool                 need_imagequery;
+   bool                 need_derivativecontrol;   /* the Fine and Coarse derivatives */
    bool                 need_storageimageextended;
    bool                 need_storageimagemultisample;
    bool                 need_storageimagewritewithoutformat;
@@ -1328,8 +1330,9 @@ struct spv_emit
    bool                 need_sampledbuffer;
    bool                 need_sampled1d;
    bool                 need_sampledcubearray;
-   bool                 need_samplerateshading;
+   bool                 need_samplerateshading;   /* gl_SampleID, or a sample varying */
    bool                 need_geometry;   /* a pixel stage reading gl_Layer */
+   bool                 need_viewportindexlayer;   /* a vertex stage writing it, with its extension */
    bool                 need_clipdistance;
    bool                 writes_fragdepth;   /* the entry point declares DepthReplacing */
    bool                 need_float64;       /* Float64 */
@@ -3303,6 +3306,19 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
    }
    t0 = nargs ? atypes[0] : n->type;
 
+   /* what is measured between neighbouring pixels */
+   if (     (bfn >= RSLC_BFN_DFDX && bfn <= RSLC_BFN_FWIDTHCOARSE)
+         || bfn == RSLC_BFN_TEXTUREQUERYLOD)
+   {
+      if (e->c->stage != RSLC_STAGE_FRAGMENT)
+      {
+         rslc_err(e->c, "a derivative belongs to a fragment stage", NULL, n->line);
+         return 0;
+      }
+      if (bfn >= RSLC_BFN_DFDXFINE && bfn <= RSLC_BFN_FWIDTHCOARSE)
+         e->need_derivativecontrol = true;
+   }
+
    /* texture family */
    if (bfn >= RSLC_BFN_TEXTURESIZE && bfn <= RSLC_BFN_TEXTUREGATHEROFFSET)
    {
@@ -3318,6 +3334,8 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
        * in, or that comes after it (a cube array's, or a gather's) */
       uint32_t dref = 0;
       bool     drefarg = false;
+      /* the last argument of these is a bias, where it is there */
+      bool     bias = false;
       if (!stid || (!implicit_ok && !lod0))
          return 0;
 #ifdef RSLC_EXTENDED
@@ -3336,6 +3354,15 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
 #endif
       /* image type id: the OpTypeImage made with the sampled image */
       imgt = e->tinfo[t0->id].img;
+      if (bfn == RSLC_BFN_TEXTURE || bfn == RSLC_BFN_TEXTUREPROJ)
+         bias = nargs == 3 && !drefarg;
+      else if (bfn == RSLC_BFN_TEXTUREOFFSET || bfn == RSLC_BFN_TEXTUREPROJOFFSET)
+         bias = nargs == 4 && !drefarg;
+      if (bias && !implicit_ok)
+      {
+         rslc_err(e->c, "a texture bias belongs to a fragment stage", NULL, n->line);
+         return 0;
+      }
       switch (bfn)
       {
          case RSLC_BFN_TEXTURESIZE:
@@ -3406,7 +3433,7 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
                mask     = SPV_IMG_LOD;
                ops[k++] = lod0;
             }
-            else if (nargs == (bfn == RSLC_BFN_TEXTURE ? 3u : 4u) && !drefarg)
+            else if (bias)
             {
                mask     = SPV_IMG_BIAS;
                ops[k++] = args[nargs - 1];
@@ -3465,7 +3492,14 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
                ops[k++] = lod0;
             }
             else
+            {
                op = SpvOpImageSampleProjImplicitLod;
+               if (bias)
+               {
+                  mask     = SPV_IMG_BIAS;
+                  ops[k++] = args[nargs - 1];
+               }
+            }
             if (bfn == RSLC_BFN_TEXTUREPROJOFFSET || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET
                   || bfn == RSLC_BFN_TEXTUREPROJGRADOFFSET)
             {
@@ -4997,8 +5031,12 @@ static bool spv_global_var(struct spv_emit *e, const struct rslc_var *v)
 #endif
       if ((v->quals & RSLC_VQ_CENTROID) && !spv_decorate(e, id, SPV_DEC_CENTROID))
          return false;
-      if ((v->quals & RSLC_VQ_SAMPLE) && !spv_decorate(e, id, SPV_DEC_SAMPLE))
-         return false;
+      if (v->quals & RSLC_VQ_SAMPLE)
+      {
+         if (!spv_decorate(e, id, SPV_DEC_SAMPLE))
+            return false;
+         e->need_samplerateshading = true;
+      }
       if ((v->quals & RSLC_VQ_INVARIANT) && !spv_decorate(e, id, SPV_DEC_INVARIANT))
          return false;
 #ifdef RSLC_EXTENDED
@@ -5040,8 +5078,12 @@ static bool spv_global_var(struct spv_emit *e, const struct rslc_var *v)
                return false;
             if ((f->quals & RSLC_VQ_CENTROID) && !spv_mdecorate(e, stid, k, SPV_DEC_CENTROID))
                return false;
-            if ((f->quals & RSLC_VQ_SAMPLE) && !spv_mdecorate(e, stid, k, SPV_DEC_SAMPLE))
-               return false;
+            if (f->quals & RSLC_VQ_SAMPLE)
+            {
+               if (!spv_mdecorate(e, stid, k, SPV_DEC_SAMPLE))
+                  return false;
+               e->need_samplerateshading = true;
+            }
          }
       }
 #endif
@@ -5111,6 +5153,8 @@ static bool spv_builtin_var(struct spv_emit *e, const struct rslc_var *v)
     * reading the layer needs the geometry capability */
    if (v->builtin == RSLC_BI_LAYER && sc == SPV_SC_INPUT)
       e->need_geometry = true;
+   if (v->builtin == RSLC_BI_LAYER && e->c->stage == RSLC_STAGE_VERTEX)
+      e->need_viewportindexlayer = true;
    if ((v->builtin == RSLC_BI_SAMPLEID || (v->builtin == RSLC_BI_LAYER && sc == SPV_SC_INPUT))
          && !spv_decorate(e, id, SPV_DEC_FLAT))
       return false;
@@ -5432,7 +5476,7 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    const struct rslc_prog *pr = &c->prog;
    uint32_t i;
    uint32_t main_id;
-   uint32_t caps[20];      /* the capabilities below, and one to spare */
+   uint32_t caps[21];      /* the capabilities below, and one to spare */
    uint32_t ncaps = 0;
    uint8_t *reach;
    uint8_t *used;
@@ -5508,14 +5552,18 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    SPV_CAP_IF(e->need_sampledbuffer,     SPV_CAP_SAMPLEDBUFFER);
    SPV_CAP_IF(e->need_sampled1d,         SPV_CAP_SAMPLED1D);
    SPV_CAP_IF(e->need_sampledcubearray,  SPV_CAP_SAMPLEDCUBEARRAY);
+#endif
    SPV_CAP_IF(e->need_samplerateshading, SPV_CAP_SAMPLERATESHADING);
+#ifdef RSLC_EXTENDED
    SPV_CAP_IF(e->need_clipdistance,      SPV_CAP_CLIPDISTANCE);
    SPV_CAP_IF(e->writes_stencilref,      5013u /* StencilExportEXT */);
    SPV_CAP_IF(e->need_barycentric,       5284u /* FragmentBarycentricKHR */);
+   SPV_CAP_IF(e->need_viewportindexlayer, 5254u /* ShaderViewportIndexLayerEXT */);
    SPV_CAP_IF(e->need_float64,           10u /* Float64 */);
    SPV_CAP_IF(e->need_culldistance,      SPV_CAP_CULLDISTANCE);
 #endif
    SPV_CAP_IF(e->need_imagequery,        SPV_CAP_IMAGEQUERY);
+   SPV_CAP_IF(e->need_derivativecontrol, SPV_CAP_DERIVATIVECONTROL);
 #ifdef RSLC_EXTENDED
    SPV_CAP_IF(e->need_storageimageextended, SPV_CAP_STORAGEIMAGEEXTENDED);
    SPV_CAP_IF(e->need_storageimagewritewithoutformat, 56u /* StorageImageWriteWithoutFormat */);
@@ -5568,6 +5616,9 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
       return false;
    if (e->need_barycentric && !spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtension, NULL, 0,
             "SPV_KHR_fragment_shader_barycentric", NULL, 0))
+      return false;
+   if (e->need_viewportindexlayer && !spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtension, NULL, 0,
+            "SPV_EXT_shader_viewport_index_layer", NULL, 0))
       return false;
 #endif
    if (!spv_inst_str(e, SPV_SEC_CAPS, SpvOpExtInstImport, &e->ext_id, 1, "GLSL.std.450", NULL, 0))
@@ -5832,6 +5883,7 @@ struct ing_id
    uint8_t        kind;      /* enum ing_kind */
    uint8_t        block;     /* Block decoration on a struct type */
    uint8_t        flat;
+   uint8_t        per_sample;
    uint8_t        builtin;   /* BuiltIn on the id or a member of it */
    uint8_t        merge;     /* a merge block or continue target */
    uint8_t        sampler;   /* a sampler variable: its index + 1 */
@@ -6057,6 +6109,8 @@ static struct rslc_var *ing_var(struct ing *g, uint32_t id, const struct rslc_ty
    v->set      = g->ids[id].set;
    v->global   = 1;
    v->interp   = g->ids[id].flat ? RSLC_INTERP_FLAT : RSLC_INTERP_NONE;
+   if (g->ids[id].per_sample)
+      v->quals |= RSLC_VQ_SAMPLE;
    (void)pr;
    return v;
 }
@@ -6216,7 +6270,8 @@ static bool ing_scan(struct ing *g)
       switch (op)
       {
          case SpvOpCapability:
-            if (w[1] != SPV_CAP_SHADER && w[1] != SPV_CAP_IMAGEQUERY)
+            if (w[1] != SPV_CAP_SHADER && w[1] != SPV_CAP_IMAGEQUERY
+                  && w[1] != SPV_CAP_DERIVATIVECONTROL && w[1] != SPV_CAP_SAMPLERATESHADING)
                return ing_fail(g, "SPIR-V capability beyond Shader");
             break;
          case SpvOpExtInstImport:
@@ -6253,6 +6308,7 @@ static bool ing_scan(struct ing *g)
                      break;
                   case SPV_DEC_BLOCK:         d->block    = 1;    break;
                   case SPV_DEC_FLAT:          d->flat     = 1;    break;
+                  case SPV_DEC_SAMPLE:        d->per_sample = 1;  break;
                   case SPV_DEC_BUILTIN:       d->builtin  = 1;    break;
                   default: break;
                }

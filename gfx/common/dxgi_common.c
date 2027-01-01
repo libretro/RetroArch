@@ -14,6 +14,7 @@
  */
 
 #include <stdlib.h>
+#include <limits.h>
 
 #include <compat/strl.h>
 #include <retro_environment.h>
@@ -80,6 +81,31 @@ bool dxgi_swapchain_waitable(DXGISwapChain chain)
    return dxgi_swapchain_implements(chain, &libretro_IID_IDXGISwapChain2);
 }
 
+void dxgi_latency_wait(HANDLE turn, int *owed, int spare)
+{
+   if (!turn)
+      return;
+   if (*owed < DXGI_LATENCY_OWED_MAX)
+      (*owed)++;
+   while (*owed > 0)
+   {
+      DWORD wait = (*owed > spare) ? 1000 : 0;
+      switch (WaitForSingleObjectEx(turn, wait, wait != 0))
+      {
+         case WAIT_OBJECT_0:
+            (*owed)--;
+            break;
+         case WAIT_IO_COMPLETION:
+            break;
+         default:
+            /* presents that will never give theirs */
+            if (wait)
+               *owed = 0;
+            return;
+      }
+   }
+}
+
 #ifdef HAVE_DXGI_HDR
 typedef enum hdr_root_constants
 {
@@ -106,6 +132,36 @@ HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void** ppFactory)
    return fp(riid, ppFactory);
 }
 #endif
+
+bool dxgi_format_is_integer(DXGI_FORMAT format)
+{
+   switch ((unsigned)format)
+   {
+      case DXGI_FORMAT_R8_UINT:
+      case DXGI_FORMAT_R8_SINT:
+      case DXGI_FORMAT_R8G8_UINT:
+      case DXGI_FORMAT_R8G8_SINT:
+      case DXGI_FORMAT_R8G8B8A8_UINT:
+      case DXGI_FORMAT_R8G8B8A8_SINT:
+      case DXGI_FORMAT_R10G10B10A2_UINT:
+      case DXGI_FORMAT_R16_UINT:
+      case DXGI_FORMAT_R16_SINT:
+      case DXGI_FORMAT_R16G16_UINT:
+      case DXGI_FORMAT_R16G16_SINT:
+      case DXGI_FORMAT_R16G16B16A16_UINT:
+      case DXGI_FORMAT_R16G16B16A16_SINT:
+      case DXGI_FORMAT_R32_UINT:
+      case DXGI_FORMAT_R32_SINT:
+      case DXGI_FORMAT_R32G32_UINT:
+      case DXGI_FORMAT_R32G32_SINT:
+      case DXGI_FORMAT_R32G32B32A32_UINT:
+      case DXGI_FORMAT_R32G32B32A32_SINT:
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
 
 DXGI_FORMAT* dxgi_get_format_fallback_list(DXGI_FORMAT format)
 {
@@ -2447,6 +2503,66 @@ void dxgi_copy(
 #pragma warning(default : 4293)
 #endif
 
+unsigned dxgi_format_bytes(DXGI_FORMAT format)
+{
+   switch (format)
+   {
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8X8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R10G10B10A2_UNORM:
+         return 4;
+      case DXGI_FORMAT_B5G6R5_UNORM:
+      case DXGI_FORMAT_B4G4R4A4_UNORM:
+      case DXGI_FORMAT_B5G5R5A1_UNORM:
+         return 2;
+      case DXGI_FORMAT_A8_UNORM:
+      case DXGI_FORMAT_R8_UNORM:
+         return 1;
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+         return 8;
+      default:
+         break;
+   }
+   return 0;
+}
+
+const void *dxgi_upload_rows(unsigned width, unsigned height,
+      unsigned *pitch, DXGI_FORMAT src, const void *data,
+      DXGI_FORMAT dst, void **buf, size_t *buf_size)
+{
+   size_t size;
+   unsigned row;
+   unsigned bytes = dxgi_format_bytes(dst);
+
+   if (     !bytes || !width || !height
+         || width > INT_MAX / bytes || height > INT_MAX
+         || *pitch > INT_MAX)
+      return NULL;
+   row = width * bytes;
+   /* R10G10B10A2 has its channels the other way round in a frame */
+   if (src == dst && src != DXGI_FORMAT_R10G10B10A2_UNORM)
+   {
+      if (!*pitch)
+         *pitch = row;
+      return data;
+   }
+   if (height > (size_t)-1 / row)
+      return NULL;
+   size = (size_t)row * height;
+   if (size > *buf_size)
+   {
+      void *grown = realloc(*buf, size);
+      if (!grown)
+         return NULL;
+      *buf      = grown;
+      *buf_size = size;
+   }
+   dxgi_copy(width, height, src, *pitch, data, dst, row, *buf);
+   *pitch = row;
+   return *buf;
+}
+
 DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt)
 {
    switch (fmt)
@@ -2474,7 +2590,7 @@ DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt)
       case SLANG_FORMAT_A2B10G10R10_UNORM_PACK32:
          return DXGI_FORMAT_R10G10B10A2_UNORM;
       case SLANG_FORMAT_A2B10G10R10_UINT_PACK32:
-         return DXGI_FORMAT_R10G10B10A2_UNORM;
+         return DXGI_FORMAT_R10G10B10A2_UINT;
       case SLANG_FORMAT_R16_UINT:
          return DXGI_FORMAT_R16_UINT;
       case SLANG_FORMAT_R16_SINT:

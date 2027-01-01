@@ -197,6 +197,10 @@ static INLINE int smb2_ftruncate(struct smb2_context *ctx, struct smb2fh *fh, ui
 {
    return rsmb_ftruncate(SMB2_CTX(ctx), SMB2_FH(fh), size);
 }
+static INLINE int smb2_fsync(struct smb2_context *ctx, struct smb2fh *fh)
+{
+   return rsmb_flush(SMB2_CTX(ctx), SMB2_FH(fh));
+}
 static INLINE uint32_t smb2_get_max_read_size(struct smb2_context *ctx)  { return rsmb_max_read(SMB2_CTX(ctx)); }
 static INLINE uint32_t smb2_get_max_write_size(struct smb2_context *ctx) { return rsmb_max_write(SMB2_CTX(ctx)); }
 static INLINE void smb2_compat_stat(struct smb2_stat_64 *st, const struct rsmb_stat *rs)
@@ -249,8 +253,7 @@ static INLINE int smb2_put_end(struct smb2_context *ctx, struct smb2_stat_64 *st
 }
 static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { return rsmb_unlink(SMB2_CTX(ctx), path); }
 static INLINE int smb2_mkdir(struct smb2_context *ctx, const char *path)   { return rsmb_mkdir(SMB2_CTX(ctx), path); }
-/* An SMB2 delete is of either; this is libsmb2's name for the one */
-static INLINE int smb2_rmdir(struct smb2_context *ctx, const char *path)   { return rsmb_unlink(SMB2_CTX(ctx), path); }
+static INLINE int smb2_rmdir(struct smb2_context *ctx, const char *path)   { return rsmb_rmdir(SMB2_CTX(ctx), path); }
 /* Not of libsmb2: rsmb_write_place() and the others */
 #define SMB2_HAVE_WRITE_PLACE
 static INLINE uint8_t *smb2_write_place(struct smb2_context *ctx, struct smb2fh *fh, size_t *len) { return rsmb_write_place(SMB2_CTX(ctx), SMB2_FH(fh), len); }

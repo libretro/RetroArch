@@ -39,10 +39,9 @@
  * mapped by the resampler layer) and mixed with integer gain and
  * saturation by audio_mixer_mix_s16.  Nothing is decoded in one
  * pipeline and converted into the other - a WAV sound keeps its source
- * bytes so either pipeline builds from the original. The legacy WAV
- * loader copies its data chunk because its caller retains the input;
- * load_wav_stream and the source-owner API provide the retained-source
- * route. Frame counts
+ * bytes so either pipeline builds from the original: load_wav copies its
+ * data chunk because its caller retains the input, load_wav_owned and
+ * load_wav_stream read the owner's. Frame counts
  * are tracked per pipeline because the two resamplers need not agree
  * to the sample.  audio_mixer_has_float_voices lets the frontend skip
  * the float mix entirely when nothing needs it.
@@ -277,6 +276,7 @@ struct audio_mixer_voice
     * The owner requests it; the mixer samples it once per block. */
    retro_atomic_int_t paused;
    retro_atomic_int_t repeat;
+   size_t next_serial;
    size_t mixed_frames;              /* mix owner's, modulo SIZE_MAX+1 */
    retro_atomic_size_t clock_frames; /* published output-frame count */
    retro_atomic_int_t clock_rate;    /* output Hz, fixed for this play */
@@ -788,7 +788,10 @@ static bool one_shot_resample(const float* in, size_t samples_in,
             alloc_samples * sizeof(float));
 
       if (*out == NULL)
+      {
+         resampler->free(data);
          return false;
+      }
 
       info.data_in                    = in;
       info.data_out                   = *out;
@@ -1175,8 +1178,7 @@ static bool one_shot_resample_s16(const int16_t* in, size_t samples_in,
     * frame count as the float buffer. The excess the resampler reports
     * over the estimate grows with upsampling, so the pad has to grow
     * with it too; a fixed pad let the clamp below truncate the tail at
-    * large ratios. The buffer is zeroed so any undershoot tail reads as
-    * silence. */
+    * large ratios. */
    pad           = 2 * (size_t)(ratio + 1.0) + 32;
    *samples_out  = (size_t)(samples_in * ratio);
    alloc_samples = ((*samples_out + pad) + 15) & ~15;
@@ -1188,8 +1190,6 @@ static bool one_shot_resample_s16(const int16_t* in, size_t samples_in,
       rs.free(re);
       return false;
    }
-
-   memset(*out, 0, alloc_samples * sizeof(int16_t));
 
    info.data_in       = in;
    info.data_out      = *out;
@@ -1233,9 +1233,9 @@ audio_mixer_sound_t *audio_mixer_load_pcm_source(void *user,
    return sound;
 }
 
-audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
+audio_mixer_sound_t* audio_mixer_load_wav_owned(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
-      bool want_s16)
+      bool want_s16, void *owner, void (*release)(void *owner))
 {
 #ifdef HAVE_RWAV
    rwav_t wav = {0};
@@ -1243,11 +1243,10 @@ audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
    bool native = false;
    bool built;
 
-   if (rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE || !wav.subchunk2size)
-      return NULL;
-
-   if (!(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
-      return NULL;
+   if (     rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE
+         || !wav.subchunk2size
+         || !(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
+      goto error;
 
 #ifndef MSB_FIRST
    /* Only a byte-equivalent pipeline can replace the source. Never
@@ -1262,31 +1261,47 @@ audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
    sound->types.wav.hdr.dataoffset = 0;
    sound->types.wav.hdr.samples    = NULL;
 
-   /* Borrow native samples only for the synchronous build. Otherwise
-    * keep the original payload for a later mode switch. */
-   if (native)
+   /* Native samples are read only for the build. Otherwise the payload
+    * stays for a later mode switch: in the owner's bytes, or a copy. */
+   if (native || owner)
       sound->types.wav.src = (uint8_t*)buffer + wav.dataoffset;
    else
    {
       if (!(sound->types.wav.src = (uint8_t*)malloc(wav.subchunk2size)))
-      {
-         free(sound);
-         return NULL;
-      }
+         goto error;
       memcpy(sound->types.wav.src, (const uint8_t*)buffer + wav.dataoffset,
             wav.subchunk2size);
    }
 
    built = want_s16 ? wav_build_s16(sound, resampler_ident, quality)
                     : wav_build_float(sound, resampler_ident, quality);
-   if (native)
+   if (native || (owner && !built))
       sound->types.wav.src = NULL;
    if (built)
+   {
+      if (owner && !native)
+         audio_mixer_sound_set_data_owner(sound, owner, release);
+      else if (owner && release)
+         release(owner);
       return sound;
+   }
 
    audio_mixer_destroy(sound);
+   sound = NULL;
+error:
+   free(sound);
 #endif
+   if (owner && release)
+      release(owner);
    return NULL;
+}
+
+audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
+      const char *resampler_ident, enum resampler_quality quality,
+      bool want_s16)
+{
+   return audio_mixer_load_wav_owned(buffer, size, resampler_ident, quality,
+         want_s16, NULL, NULL);
 }
 
 audio_mixer_sound_t* audio_mixer_load_wav_stream(void *buffer, size_t size)
@@ -2079,7 +2094,7 @@ void audio_mixer_destroy(audio_mixer_sound_t* sound)
             memalign_free(handle);
 #ifdef HAVE_RWAV
          handle = (void*)sound->types.wav.src;
-         if (handle)
+         if (handle && !sound->data_owner)
             free(handle);
 #endif
          break;
@@ -2199,9 +2214,26 @@ static bool wav_pipeline_fits(const rwav_t *wav)
           &&  (size_t)(unsigned)wav->numsamples == wav->numsamples;
 }
 
+/* The payload itself where it is stored as a pipeline has it already, so
+ * that a resampler can read it with no converted copy of the whole sound
+ * made first. NULL where it has to be converted. */
+static const void *wav_as_stored(const rwav_t *wav, const uint8_t *src, bool s16)
+{
+#ifndef MSB_FIRST
+   if (wav->numchannels == 2 && (s16
+         ? wav->format == RWAV_FORMAT_PCM   && wav->bitspersample == 16
+            && !((uintptr_t)src & (sizeof(int16_t) - 1))
+         : wav->format == RWAV_FORMAT_FLOAT && wav->bitspersample == 32
+            && !((uintptr_t)src & (sizeof(float) - 1))))
+      return src;
+#endif
+   return NULL;
+}
+
 static bool wav_build_float(audio_mixer_sound_t* sound,
       const char *resampler_ident, enum resampler_quality quality)
 {
+   const float *in = NULL;
    float  *pcm     = NULL;
    size_t  samples;
    const uint8_t *src = sound->types.wav.src;
@@ -2215,23 +2247,22 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_float(&sound->types.wav.hdr, src,
-         &pcm, samples))
+   if (sound->types.wav.hdr.samplerate != s_rate)
+      in = (const float*)wav_as_stored(&sound->types.wav.hdr, src, false);
+   if (!in && !wav_to_float(&sound->types.wav.hdr, src, &pcm, samples))
       return false;
 
    if (sound->types.wav.hdr.samplerate != s_rate)
    {
       float *resampled = NULL;
-
-      if (!one_shot_resample(pcm, samples,
+      bool   ok        = one_shot_resample(in ? in : pcm, samples,
             sound->types.wav.hdr.samplerate, resampler_ident, quality,
-            &resampled, &samples))
-      {
-         memalign_free((void*)pcm);
-         return false;
-      }
+            &resampled, &samples);
 
-      memalign_free((void*)pcm);
+      if (pcm)
+         memalign_free((void*)pcm);
+      if (!ok)
+         return false;
       pcm = resampled;
    }
 
@@ -2243,6 +2274,7 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 static bool wav_build_s16(audio_mixer_sound_t* sound,
       const char *resampler_ident, enum resampler_quality quality)
 {
+   const int16_t *in = NULL;
    int16_t *pcm    = NULL;
    size_t   samples;
    const uint8_t *src = sound->types.wav.src;
@@ -2256,23 +2288,22 @@ static bool wav_build_s16(audio_mixer_sound_t* sound,
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_s16(&sound->types.wav.hdr, src,
-         &pcm, samples))
+   if (sound->types.wav.hdr.samplerate != s_rate)
+      in = (const int16_t*)wav_as_stored(&sound->types.wav.hdr, src, true);
+   if (!in && !wav_to_s16(&sound->types.wav.hdr, src, &pcm, samples))
       return false;
 
    if (sound->types.wav.hdr.samplerate != s_rate)
    {
       int16_t *resampled = NULL;
-
-      if (!one_shot_resample_s16(pcm, samples,
+      bool     ok        = one_shot_resample_s16(in ? in : pcm, samples,
             sound->types.wav.hdr.samplerate, resampler_ident, quality,
-            &resampled, &samples))
-      {
-         memalign_free((void*)pcm);
-         return false;
-      }
+            &resampled, &samples);
 
-      memalign_free((void*)pcm);
+      if (pcm)
+         memalign_free((void*)pcm);
+      if (!ok)
+         return false;
       pcm = resampled;
    }
 
@@ -2441,13 +2472,15 @@ static bool audio_mixer_play_stream(
     * process() reports more than the estimate below - a call ends on a
     * phase it did not start on, so one input frame's worth of output
     * lands on top - and the excess scales with the ratio, as it does in
-    * one_shot_resample(). buf_samples is what the fill clamps to. */
-   samples                         = (unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio);
-   samples                         = ((samples + 2 * (unsigned)(ratio + 1.0)
-                                       + 32) + 15) & ~15;
+    * one_shot_resample(). buf_samples is what the fill clamps to. At the
+    * mix's own rate the fill reads what was decoded, and that is all
+    * there is. */
+   if (resamp)
+      samples                      = (((unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio)
+                                       + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
    voice->types.stream.decode_buf  = (float*)memalign_alloc(64,
-         (AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float))
-          + samples) * sizeof(float));
+         (resamp ? AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float)) + samples
+                 : AUDIO_MIXER_TEMP_BUFFER) * sizeof(float));
 
    if (!voice->types.stream.decode_buf)
    {
@@ -2458,8 +2491,9 @@ static bool audio_mixer_play_stream(
    }
    /* The resampled buffer is a view into the decode block; release
     * frees the block through decode_buf. */
-   sbuf = voice->types.stream.decode_buf
-        + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float));
+   if (resamp)
+      sbuf = voice->types.stream.decode_buf
+           + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float));
 
    voice->types.stream.resampler      = resamp;
    voice->types.stream.resampler_data = resampler_data;
@@ -2611,11 +2645,13 @@ static bool audio_mixer_play_stream_s16(
          goto error;
    }
 
-   samples     = (unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio);
-   samples     = ((samples + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
+   /* As on the float path: no resampler, no buffer for one. */
+   if (rs.data)
+      samples  = (((unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio)
+                  + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
    voice->types.stream.decode_buf_s16 = (int16_t*)memalign_alloc(64,
-         (AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t))
-          + samples) * sizeof(int16_t));
+         (rs.data ? AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t)) + samples
+                  : AUDIO_MIXER_TEMP_BUFFER) * sizeof(int16_t));
 
    if (!voice->types.stream.decode_buf_s16)
    {
@@ -2625,8 +2661,9 @@ static bool audio_mixer_play_stream_s16(
    }
    /* The resampled buffer is a view into the decode block; release
     * frees the block through decode_buf_s16. */
-   sbuf = voice->types.stream.decode_buf_s16
-        + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t));
+   if (rs.data)
+      sbuf = voice->types.stream.decode_buf_s16
+           + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t));
 
    voice->types.stream.resampler       = NULL;
    voice->types.stream.resampler_data  = NULL;
@@ -2679,7 +2716,7 @@ audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
       }
 
       /* claim the voice, also helps with cleanup on error */
-      audio_mixer_feed_reset(voice, sound->initial_paused);
+      audio_mixer_feed_reset(voice, sound->initial_paused || sound->observer.start_paused);
       retro_atomic_store_release_int(&voice->type, sound->type);
 
       switch (sound->type)
@@ -2823,7 +2860,7 @@ audio_mixer_voice_t* audio_mixer_play_s16(audio_mixer_sound_t* sound,
        * unlocked voice counts read the flag only once type says the
        * voice is claimed, so it has to be set by then. */
       voice->is_s16 = true;
-      audio_mixer_feed_reset(voice, sound->initial_paused);
+      audio_mixer_feed_reset(voice, sound->initial_paused || sound->observer.start_paused);
       retro_atomic_store_release_int(&voice->type, sound->type);
 
       switch (sound->type)
@@ -3060,6 +3097,8 @@ again:
          goto again;
       }
 
+      if (voice->sound->observer.finished)
+         voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3160,6 +3199,27 @@ static void audio_mixer_add_s16_neon(int16_t *dst, const int16_t *base,
 }
 #endif
 
+static INLINE void audio_mixer_add_s16_to_float(float *dst,
+      const int16_t *pcm, size_t frames, float scale)
+{
+   size_t i;
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+   /* Keep short spans in the inline loop. */
+   if (frames >= 32 && mix_pcm_float)
+   {
+      mix_pcm_float(dst, pcm, scale, frames * 2);
+      return;
+   }
+#endif
+   for (i = 0; i < frames * 2; i++)
+      dst[i] += pcm[i] * scale;
+}
+
+/* The float mix that int16 voices are summed onto as they are read. The
+ * int16 pointer the voices then carry starts at the same address and
+ * only counts samples: nothing is read or written through it. */
+static float *mix_float_dst;
+
 static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       size_t samples, int32_t gain_q16)
 {
@@ -3168,6 +3228,13 @@ static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
     * borrowed base untouched for the first audible voice. */
    if (!gain_q16)
       return;
+   if (mix_float_dst)
+   {
+      audio_mixer_add_s16_to_float(
+            mix_float_dst + (dst - (int16_t*)mix_float_dst), pcm, samples / 2,
+            (float)gain_q16 * (1.0f / (65536.0f * 32768.0f)));
+      return;
+   }
    base = audio_mixer_base_take(dst, samples);
    if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
    {
@@ -3224,6 +3291,8 @@ again:
          goto again;
       }
 
+      if (voice->sound->observer.finished)
+         voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3330,6 +3399,8 @@ again:
             goto again;
          }
 
+         if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
+            voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3478,6 +3549,8 @@ again:
                voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_REPEATED);
             goto again;
          }
+         if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
+            voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
          audio_mixer_release(voice);
@@ -3535,35 +3608,12 @@ again:
 
 
 
-static INLINE void audio_mixer_add_s16_to_float(float *dst,
-      const int16_t *pcm, size_t frames, float scale)
-{
-   size_t i;
-#ifdef AUDIO_MIX_HAVE_AVX_TARGET
-   /* Keep short spans in the inline loop. */
-   if (frames >= 32 && mix_pcm_float)
-   {
-      mix_pcm_float(dst, pcm, scale, frames * 2);
-      return;
-   }
-#endif
-   for (i = 0; i < frames * 2; i++)
-      dst[i] += pcm[i] * scale;
-}
-
-void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
+void audio_mixer_mix_s16_into_float(float *dst,
       unsigned frames, int32_t gain_override, bool override)
 {
-   /* Zero gain skips all S16 accumulation. Still run the voices for
-    * decoding, observers and clocks, without touching either buffer. */
-   if (override && !gain_override)
-   {
-      audio_mixer_mix_s16(scratch, frames, 0, true);
-      return;
-   }
-   memset(scratch, 0, (size_t)frames * 2 * sizeof(*scratch));
-   audio_mixer_mix_s16(scratch, frames, gain_override, override);
-   audio_mixer_add_s16_to_float(dst, scratch, frames, 1.0f / 32768.0f);
+   mix_float_dst = dst;
+   audio_mixer_mix_s16((int16_t*)dst, frames, gain_override, override);
+   mix_float_dst = NULL;
 }
 
 static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
@@ -3596,15 +3646,47 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
    }
 }
 
-void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
-      float volume_override, bool override)
+/* Only a prepared play can be handed off. Check the generation again
+ * under ownership: a stopped slot may already belong to another sound.
+ * Never wait on the mixer thread. The viewer can still start a late
+ * successor when it advances normally. */
+static audio_mixer_voice_t *audio_mixer_successor(size_t serial, bool s16,
+      unsigned *handled)
 {
    unsigned i;
-   audio_mixer_voice_t* voice = s_voices;
-
-   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
    {
+      audio_mixer_voice_t *v = &s_voices[i];
+      if ((*handled & (1u << i)) ||
+            retro_atomic_load_acquire_size(&v->clock_serial) != serial ||
+            !audio_mixer_voice_try_own(v))
+         continue;
+      if (retro_atomic_load_relaxed_int(&v->type) != AUDIO_MIXER_TYPE_NONE &&
+            retro_atomic_load_acquire_size(&v->clock_serial) == serial &&
+            v->is_s16 == s16 && v->sound->observer.start_paused)
+      {
+         *handled |= 1u << i;
+         retro_atomic_store_release_int(&v->paused, 0);
+         return v;
+      }
+      audio_mixer_voice_disown(v);
+   }
+   return NULL;
+}
+
+void audio_mixer_mix_unclipped(float* output, size_t frames,
+      float volume_override, bool override)
+{
+   unsigned i, handled = 0;
+
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
+   {
+      audio_mixer_voice_t *voice = &s_voices[i];
+      float *buffer = output;
+      size_t num_frames = frames;
+      size_t before, serial;
       float volume;
+      if (handled & (1u << i)) continue;
 
       /* An idle voice holds nothing to mix, and one a caller holds is
        * not ready to be: both are passed over, the second without
@@ -3621,6 +3703,10 @@ void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
          continue;
       }
 
+      handled |= 1u << i;
+mix_voice:
+      before = voice->mixed_frames;
+      voice->next_serial = 0;
       volume = (override) ? volume_override
          : audio_mixer_bits_float(
                retro_atomic_load_relaxed_int(&voice->volume));
@@ -3695,7 +3781,16 @@ void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
       }
 
       audio_mixer_feed_publish(voice);
+      serial = voice->next_serial;
+      if (serial) before = voice->mixed_frames - before;
       audio_mixer_voice_disown(voice);
+      if (serial && before <= num_frames &&
+            (voice = audio_mixer_successor(serial, false, &handled)) != NULL)
+      {
+         buffer += before * 2;
+         num_frames -= before;
+         goto mix_voice;
+      }
    }
 }
 
@@ -3717,15 +3812,19 @@ void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
    audio_mixer_base_flush();
 }
 
-void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
+void audio_mixer_mix_s16(int16_t* output, size_t frames,
       int32_t gain_override, bool override)
 {
-   unsigned i;
-   audio_mixer_voice_t* voice = s_voices;
+   unsigned i, handled = 0;
 
-   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
    {
+      audio_mixer_voice_t *voice = &s_voices[i];
+      int16_t *buffer = output;
+      size_t num_frames = frames;
+      size_t before, serial;
       int32_t gain_q16;
+      if (handled & (1u << i)) continue;
 
       /* Idle voices and ones a caller holds are passed over, as in
        * audio_mixer_mix() above */
@@ -3740,6 +3839,10 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
          continue;
       }
 
+      handled |= 1u << i;
+mix_voice:
+      before = voice->mixed_frames;
+      voice->next_serial = 0;
       /* Already Q16 on both sides, so nothing is computed here. This
        * used to convert a float per voice per mix call, on the audio
        * thread, in the pipeline that exists to avoid float. */
@@ -3820,7 +3923,16 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
       if (mix_base && mix_base != mix_base_start)
          audio_mixer_base_flush();
       audio_mixer_feed_publish(voice);
+      serial = voice->next_serial;
+      if (serial) before = voice->mixed_frames - before;
       audio_mixer_voice_disown(voice);
+      if (serial && before <= num_frames &&
+            (voice = audio_mixer_successor(serial, true, &handled)) != NULL)
+      {
+         buffer += before * 2;
+         num_frames -= before;
+         goto mix_voice;
+      }
    }
    /* No final clamp: audio_mixer_mix_*_s16 saturate as they accumulate. */
 }

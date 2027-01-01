@@ -73,6 +73,7 @@
 #include <boolean.h>
 #include <queues/task_queue.h>
 #include "gfx/gfx_thumbnail.h"
+#include "gfx/gfx_anim_preview.h"
 #include "gfx/gfx_surface.h"
 #include "gfx/gfx_instrument.h"
 #include "../../../tasks/tasks_internal.h"
@@ -1507,6 +1508,38 @@ int main(void)
       gfx_thumbnail_reset(&th);
       gt_async_flush();
       gt_async_mode    = 0;
+      /* A still WebP callback must use the original header verdict.
+       * Replacing the file while the task is queued makes a second open
+       * observable as a spurious animation on the completed still. */
+      {
+         const char *path = "gt-still-header.webp";
+         unsigned char head[32];
+         FILE *fp = fopen(path, "wb");
+         memcpy(head, anim_webp, sizeof(head));
+         head[20] = 0;
+         if (fp)
+         {
+            fwrite(head, 1, sizeof(head), fp);
+            fclose(fp);
+         }
+         gt_still_cb = NULL;
+         gfx_thumbnail_request_file(path, &th, 0);
+         fp = fopen(path, "wb");
+         if (fp)
+         {
+            fwrite(anim_webp, 1, sizeof(anim_webp), fp);
+            fclose(fp);
+         }
+         if (gt_still_cb)
+            gt_still_deliver(gt_still_image(0x6000u, 0));
+         if (!gt_still_cb || th.anim || gfx_anim_preview_probe(path) != 1)
+         {
+            printf("[FAIL] still: WebP header verdict lost at upload\n");
+            ok14 = 0;
+         }
+         gfx_thumbnail_reset(&th);
+         remove(path);
+      }
       gt_still_capture = 0;
       task_queue_deinit();
       remove(still);

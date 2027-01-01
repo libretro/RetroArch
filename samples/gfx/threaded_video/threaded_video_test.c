@@ -166,7 +166,8 @@ enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
 /* scrsh_hold: which loads' task-thread steps wait */
 enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3,
    /* on the video thread: a screen load's begin, a frame */
-   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8 };
+   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8,
+   SCRSH_HOLD_MAIN_BEGIN = 16 };
 
 /* A pass whose stages compile, so the passes compiled ahead are
  * offered */
@@ -8117,7 +8118,8 @@ static bool wclane_set_shader(void *data, enum rarch_shader_type type, const cha
    bool ret;
    video_thread_call_on_waiter(wclane_cb, NULL);
    wclane_before_reply = (wclane_calls == 1);
-   ret = wclane_inner->set_shader ? wclane_inner->set_shader(data, type, path) : true;
+   (void)path;
+   ret = wclane_inner->set_shader ? wclane_inner->set_shader(data, type, NULL) : true;
    return ret;
 }
 
@@ -8750,7 +8752,8 @@ static void lane_dupe_skip(bool threaded)
 /*   map names, as it would have without the wrapper: the driver      */
 /*   takes the smaller count after that frame, and set_view_count     */
 /*   answers without waiting for it. A grow reaches the driver at     */
-/*   once.                                                            */
+/*   once, or, where the driver builds nothing for it, before the     */
+/*   next frame and without the main thread waiting.                  */
 /* ------------------------------------------------------------------ */
 
 #define VSHRINK_FRAME 7000
@@ -8852,6 +8855,7 @@ static bool vshrink_frame(void *data, const void *frame,
          == retro_atomic_load_acquire_int(&vshrink_hold_release))
    {
       retro_time_t until = cpu_features_get_time_usec() + VSHRINK_HOLD_USEC;
+      retro_atomic_store_release_int(&vshrink_held, 1);
       while (     !retro_atomic_load_acquire_int(&vshrink_release)
             && cpu_features_get_time_usec() < until)
          retro_sleep(1);
@@ -9078,6 +9082,132 @@ static void vshrink_older_case(const char *name, video_frame_info_t *info,
          "%u", name, vshrink_count, end);
 }
 
+static bool vshrink_grow_view_count(void *data, unsigned count)
+{
+   (void)data;
+   vshrink_count = count;
+   vshrink_note('G', count, 0);
+   return true;
+}
+
+/* A grow 1 -> 2 that a frame's draw does not hold up, then a shrink. With
+ * 'flag' the driver says that a larger count is nothing to wait for
+ * (views_grow_posts). */
+static void vshrink_posted_case(video_frame_info_t *info, uint32_t *pixels,
+      unsigned first, bool flag)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   int f;
+
+   vshrink_poke.grow_view_count = NULL;
+   CHECK(!video->poke->grow_view_count(video->data, 2),
+         "view count lane, posted: a grow the driver cannot take was");
+   vshrink_poke.grow_view_count = vshrink_grow_view_count;
+   video->poke->set_view_count(video->data, 1);
+   video_thread_run_blocking(vshrink_noop, NULL);
+
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   retro_atomic_store_release_int(&vshrink_held, 0);
+   retro_atomic_store_release_int(&vshrink_release, 0);
+   retro_atomic_store_release_int(&vshrink_hold_release, (int)first);
+   vshrink_push(info, pixels, first, 1);
+   CHECK(vshrink_wait_flag(&vshrink_held),
+         "view count lane, posted: the first frame never drew");
+   if (flag)
+   {
+      vshrink_poke.views_grow_posts = true;
+      video->poke->set_view_count(video->data, 2);
+   }
+   else
+      CHECK(video->poke->grow_view_count(video->data, 2),
+            "view count lane, posted: the grow was refused");
+   CHECK(vshrink_find('F', first) < 0,
+         "view count lane, posted: the grow waited for a frame");
+   vshrink_push(info, pixels, first + 1, 2);
+   retro_atomic_store_release_int(&vshrink_release, 1);
+   video_thread_wait_idle();
+   video->poke->set_view_count(video->data, 1);
+   if (flag)
+      CHECK(vshrink_find('S', 2) >= 0 && vshrink_find('G', 2) < 0,
+            "view count lane, posted: the grow came another way");
+   video_thread_run_blocking(vshrink_noop, NULL);
+   vshrink_poke.views_grow_posts = vshrink_inner_poke->views_grow_posts;
+   retro_atomic_store_release_int(&vshrink_hold_release, 0);
+
+   f = vshrink_find('F', first + 1);
+   CHECK(f >= 0 && vshrink_log[f].count == 2,
+         "view count lane, posted: the frame after the grow drew at "
+         "count %u, wanted 2", f >= 0 ? vshrink_log[f].count : 0);
+   CHECK(vshrink_count == 1, "view count lane, posted: the driver ended "
+         "at count %u, wanted 1", vshrink_count);
+}
+
+static struct video_shader vshrink_shader;
+
+static struct video_shader *vshrink_get_shader(void *data)
+{
+   (void)data;
+   return &vshrink_shader;
+}
+
+static bool vshrink_set_shader(void *data, enum rarch_shader_type type,
+      const char *path)
+{
+   (void)data;
+   (void)type;
+   vshrink_note('O', path ? 1 : 0, 0);
+   return true;
+}
+
+/* No shader asked for while a frame draws: nobody waits for the frame,
+ * there is no preset to read from then on, and the driver is told before
+ * the frame after. One that says it needs the main thread is waited for. */
+static void vshrink_off_case(video_frame_info_t *info, uint32_t *pixels,
+      unsigned first)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   int o, f;
+
+   vshrink_driver.set_shader       = vshrink_set_shader;
+   vshrink_poke.get_current_shader = vshrink_get_shader;
+   vshrink_poke.shader_off_posts   = true;
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   retro_atomic_store_release_int(&vshrink_held, 0);
+   retro_atomic_store_release_int(&vshrink_release, 0);
+   retro_atomic_store_release_int(&vshrink_hold_release, (int)first);
+   CHECK(video->poke->get_current_shader(video->data) == &vshrink_shader,
+         "shader off: no preset to read with nothing asked for");
+   vshrink_push(info, pixels, first, 0);
+   CHECK(vshrink_wait_flag(&vshrink_held),
+         "shader off: the first frame never drew");
+   CHECK(video->current_video->set_shader(video->data, RARCH_SHADER_NONE,
+            NULL), "shader off: refused");
+   CHECK(vshrink_find('F', first) < 0,
+         "shader off: it waited for the frame being drawn");
+   CHECK(!video->poke->get_current_shader(video->data),
+         "shader off: the preset that goes could still be read");
+   vshrink_push(info, pixels, first + 1, 0);
+   retro_atomic_store_release_int(&vshrink_release, 1);
+   video_thread_wait_idle();
+   video_thread_run_blocking(vshrink_noop, NULL);
+   o = vshrink_find('O', 0);
+   f = vshrink_find('F', first + 1);
+   CHECK(o >= 0 && f > o, "shader off: the driver was told at %d, the "
+         "frame after drew at %d", o, f);
+   CHECK(video->poke->get_current_shader(video->data) == &vshrink_shader,
+         "shader off: the driver's answer is not read once it is through");
+
+   vshrink_poke.shader_off_posts = false;
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   video->current_video->set_shader(video->data, RARCH_SHADER_NONE, NULL);
+   CHECK(vshrink_find('O', 0) >= 0,
+         "shader off: a driver that needs the main thread was not waited for");
+   retro_atomic_store_release_int(&vshrink_hold_release, 0);
+   vshrink_driver.set_shader       = vshrink_inner->set_shader;
+   vshrink_poke.get_current_shader = vshrink_inner_poke->get_current_shader;
+   vshrink_poke.shader_off_posts   = vshrink_inner_poke->shader_off_posts;
+}
+
 static void lane_view_count_shrink(void)
 {
    video_driver_state_t *video = video_state_get_ptr();
@@ -9125,6 +9255,9 @@ static void lane_view_count_shrink(void)
    /* A grow behind a queued frame: at once, while main waits */
    vshrink_case("view count lane, grow", &info, pixels,
          VSHRINK_FRAME + 20, 1, 1, 2);
+   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 50, false);
+   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 70, true);
+   vshrink_off_case(&info, pixels, VSHRINK_FRAME + 60);
    /* A shrink behind a claimed frame and a pending one */
    vshrink_older_case("view count lane, two queued", &info, pixels,
          VSHRINK_FRAME + 30, false);
@@ -10009,9 +10142,11 @@ static void lane_waiter_call(void)
    wclane_call_thread = 0;
    self          = sthread_get_current_thread_id();
 
-   /* Through the wrapper: the main thread sends set_shader and waits;
-    * the video thread's driver asks for the call. */
-   video_st->current_video->set_shader(video_st->data, RARCH_SHADER_NONE, NULL);
+   /* Through the wrapper: the main thread sends set_shader and waits,
+    * as it does for a preset; the video thread's driver asks for the
+    * call. */
+   video_st->current_video->set_shader(video_st->data, RARCH_SHADER_NONE,
+         "any");
 
    CHECK(wclane_calls == 1, "waiter call ran %u times, expected 1", wclane_calls);
    CHECK(wclane_call_thread == self,
@@ -13492,8 +13627,7 @@ static void imglane_unload(void *data, bool threaded, uintptr_t id)
    imglane_call(threaded);
    if (sthread_get_current_thread_id() == imglane_main)
       retro_atomic_fetch_add_int(&imglane_unload_main, 1);
-   retro_seqlatch_read(&video_st->views_redraw_box.seq,
-         video_st->views_redraw_box.words, &boxed, sizeof(boxed));
+   video_views_redraw_read(&video_st->views_redraw_box, &boxed);
    if (boxed.core.image_tex[2] == id)
       retro_atomic_fetch_add_int(&imglane_boxed, 1);
    retro_atomic_store_release_int(&imglane_live[id - IMGLANE_TAG], 0);
@@ -16906,7 +17040,46 @@ static const record_driver_t reclane_fit_driver = {
    NULL, NULL
 };
 
-static void record_fit_once(bool threaded, bool sides)
+/* The same, for a recorder that has the frame read into its own slot:
+ * scaled right into it, with no buffer of the frontend's. */
+static unsigned reclane_fit_reads;
+
+static bool reclane_fit_push_readback(void *data, unsigned dims, void *video,
+      bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle)
+{
+   struct record_video_data v;
+   bool bottom_up = false;
+   size_t size    = VIDEO_SCALE_AREA(dims) * 4;
+   uint8_t *slot  = (uint8_t*)malloc(size + 64);
+   if (!slot)
+      return false;
+   memset(slot, 0x5a, size + 64);
+   if (read_bgrx(video, slot, idle, &bottom_up))
+   {
+      unsigned i;
+      for (i = 0; i < 64; i++)
+         if (slot[size + i] != 0x5a)
+            reclane_fit_bad++;
+      v.dims    = dims;
+      v.pitch   = (int)VIDEO_SCALE_W(dims) * 4;
+      v.data    = slot;
+      if (bottom_up)
+      {
+         v.data  = slot + (VIDEO_SCALE_H(dims) - 1) * (size_t)v.pitch;
+         v.pitch = -v.pitch;
+      }
+      v.is_dupe = false;
+      v.rgba    = false;
+      reclane_fit_reads++;
+      reclane_fit_push_video(data, &v);
+   }
+   free(slot);
+   return true;
+}
+
+static record_driver_t reclane_fit_slot_driver;
+
+static void record_fit_once(bool threaded, bool sides, bool slot)
 {
    struct video_viewport vp;
    recording_state_t saved;
@@ -16932,7 +17105,11 @@ static void record_fit_once(bool threaded, bool sides)
    reclane_fit_pushes          = reclane_fit_bad = 0;
    reclane_fit_sides           = sides;
    saved                       = *rec_st;
-   rec_st->driver              = &reclane_fit_driver;
+   reclane_fit_reads           = 0;
+   reclane_fit_slot_driver     = reclane_fit_driver;
+   reclane_fit_slot_driver.push_video_readback = reclane_fit_push_readback;
+   rec_st->driver              = slot ? &reclane_fit_slot_driver
+         : &reclane_fit_driver;
    rec_st->gpu_dims            = reclane_fit_dims;
    rec_st->gpu_bgrx            = true;
    rec_st->enable              = true;
@@ -16950,6 +17127,11 @@ static void record_fit_once(bool threaded, bool sides)
    CHECK(i == 32 && rec_st->data, "record fit lane (%s): the recording was ended", mode);
    if (threaded)
       video_thread_record_stop(video_st->data);
+   if (slot && video_st->current_video->read_viewport_bgrx)
+      CHECK(reclane_fit_reads == reclane_fit_pushes
+            && !video_st->record_gpu_buffer,
+            "record fit lane: %u of %u frames went by way of another buffer",
+            reclane_fit_pushes - reclane_fit_reads, reclane_fit_pushes);
    free(video_st->record_gpu_buffer);
    *rec_st                     = saved;
    video_st->record_gpu_size   = saved_size;
@@ -16964,10 +17146,12 @@ static void record_fit_once(bool threaded, bool sides)
 static void lane_record_fit(void)
 {
    unsigned had = failures;
-   record_fit_once(false, false);
-   record_fit_once(false, true);
-   record_fit_once(true, false);
-   record_fit_once(true, true);
+   record_fit_once(false, false, false);
+   record_fit_once(false, true, false);
+   record_fit_once(false, false, true);
+   record_fit_once(false, true, true);
+   record_fit_once(true, false, false);
+   record_fit_once(true, true, false);
    if (failures == had)
       fprintf(stderr, "[pass] record fit lane\n");
 }
@@ -18360,12 +18544,16 @@ static void lane_record_game_only(bool full_read_has_ui)
    {
       uint8_t *g0 = buf, *n0 = buf + len, *g1 = buf + 2 * len,
               *n1 = buf + 3 * len;
+      size_t saved_size = video_st->record_gpu_size;
+      /* Metal and GL1 capture only when a GPU recording has a frame size. */
+      video_st->record_gpu_size = len;
       rec_st->enable = true;
       ok             = game_only_read(g0, true) && game_only_read(n0, false);
       runloop_msg_queue_push(msg, sizeof(msg) - 1, 1, 600, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       run_frames(30);
       ok             = ok && game_only_read(g1, true) && game_only_read(n1, false);
+      video_st->record_gpu_size = saved_size;
       rec_st->enable = saved_enable;
       settings->bools.video_record_game_only = saved_game_only;
 
@@ -20977,6 +21165,7 @@ void __wrap_slang_blob_offers_release(void)
 static bool scrsh_begin(void *data, shader_load_deferred_t *d)
 {
    unsigned i;
+   int bit = d->lent ? SCRSH_HOLD_BEGIN : SCRSH_HOLD_MAIN_BEGIN;
    (void)data;
    if (d->lent)
    {
@@ -20996,13 +21185,12 @@ static bool scrsh_begin(void *data, shader_load_deferred_t *d)
       }
       retro_atomic_store_release_int(&scrsh_main_stepped, 0);
    }
-   if (     d->lent
-         && sthread_get_current_thread_id() != scrsh_front
-         && (retro_atomic_load_acquire_int(&scrsh_hold) & SCRSH_HOLD_BEGIN))
+   if (     sthread_get_current_thread_id() != scrsh_front
+         && (retro_atomic_load_acquire_int(&scrsh_hold) & bit))
    {
       retro_atomic_store_release_int(&scrsh_holding, 1);
       for (i = 0; i < 3000 && (retro_atomic_load_acquire_int(&scrsh_hold)
-               & SCRSH_HOLD_BEGIN); i++)
+               & bit); i++)
          retro_sleep(1);
       retro_atomic_store_release_int(&scrsh_holding, 0);
    }
@@ -21660,6 +21848,25 @@ static bool scrsh_turns_done(void)
       && video_state_get_ptr()->shader_deferred.state == SHADER_LOAD_IDLE;
 }
 
+/* The main load, up to the driver's begin: its preset is read on a task
+ * and the tick after that begins it */
+static bool scrsh_main_load(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned i;
+   if (!video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false))
+      return false;
+   for (i = 0; SHADER_LOAD_IS_BEGINNING(d) && i < 3000; i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      if (SHADER_LOAD_IS_BEGINNING(d))
+         retro_sleep(1);
+   }
+   return !SHADER_LOAD_IS_BEGINNING(d);
+}
+
 /* A main load and two screen loads in flight, the main one begun while
  * a screen's stepper holds a step: one stepper at a time */
 static void lane_screen_shader_blob_turns(void)
@@ -21683,8 +21890,7 @@ static void lane_screen_shader_blob_turns(void)
    scrsh_run(3);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
          "blob turns lane: both screens' steppers at once");
-   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob turns lane: the main load was refused");
    CHECK(video_st->shader_deferred.state == SHADER_LOAD_COMPILING,
          "blob turns lane: the main load did not begin deferred");
@@ -21759,8 +21965,7 @@ static void lane_screen_shader_blob_cross(void)
    CHECK(scrsh_holding_now(), "blob cross lane: screen 1's stepper never "
          "stepped");
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob cross lane: the main load was refused");
    retro_atomic_store_release_int(&scrsh_probe, 1);
    retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
@@ -21781,8 +21986,7 @@ static void lane_screen_shader_blob_cross(void)
    retro_atomic_store_release_int(&scrsh_main_extra, 1);
    retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob cross lane: the second main load was refused");
    video_driver_screen_set_shader(1, scrsh_files[SCRSH_B]);
    scrsh_frames_until(scrsh_crossed_now, 5);
@@ -22165,10 +22369,10 @@ static bool scrsh_beside_done(void)
    return scrsh_main_finished() && scrsh_built(0);
 }
 
-/* A second main load inside a held screen pass. The first one's
- * cancel step, of a load that never stepped, is the only driver call
- * beside the screen's step, and nobody touches the offers meanwhile;
- * behind the wrapper those are the video thread's. */
+/* A second main load inside a held screen pass: asked for without a
+ * wait, it follows the first one, whose cancel step waits for the
+ * screen's, and nobody touches the offers meanwhile; behind the wrapper
+ * those are the video thread's. */
 static void lane_screen_shader_cancel_beside(bool wrap)
 {
    const char *name = wrap ? "wrapped cancel lane" : "cancel lane";
@@ -22189,20 +22393,20 @@ static void lane_screen_shader_cancel_beside(bool wrap)
    CHECK(scrsh_holding_now(), "%s: the screen's stepper never stepped",
          name);
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "%s: the first main load was refused", name);
    CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
-         "%s: the second main load was refused", name);
+         scrsh_files[SCRSH_MAIN], false)
+         && video_state_get_ptr()->shader_deferred.next,
+         "%s: the second main load does not follow the first", name);
    CHECK(scrsh_holding_now(), "%s: a main load waited for the screen's "
          "held step", name);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed),
          "%s: the offers were touched, or a step ran, beside the "
          "screen's step (%d)", name,
          retro_atomic_load_acquire_int(&scrsh_crossed));
-   CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1
-         && retro_atomic_load_acquire_int(&scrsh_beside) == 1,
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_cancels)
+         && !retro_atomic_load_acquire_int(&scrsh_beside),
          "%s: %d cancel steps, %d beside the screen's step", name,
          retro_atomic_load_acquire_int(&scrsh_cancels),
          retro_atomic_load_acquire_int(&scrsh_beside));
@@ -22219,7 +22423,8 @@ static void lane_screen_shader_cancel_beside(bool wrap)
          retro_atomic_load_acquire_int(&scrsh_main_done));
    CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed)
          && !retro_atomic_load_acquire_int(&scrsh_overlaps)
-         && retro_atomic_load_acquire_int(&scrsh_beside) == 1,
+         && retro_atomic_load_acquire_int(&scrsh_cancels) == 1
+         && !retro_atomic_load_acquire_int(&scrsh_beside),
          "%s: %d crossings, %d stepper overlaps, %d cancels beside", name,
          retro_atomic_load_acquire_int(&scrsh_crossed),
          retro_atomic_load_acquire_int(&scrsh_overlaps),
@@ -22231,6 +22436,183 @@ static void lane_screen_shader_cancel_beside(bool wrap)
    if (failures == had)
       fprintf(stderr, "[pass] screen preset %s (a second main load "
             "inside a held screen pass)\n", name);
+}
+
+/* A picked file is read on a task: the pick opens nothing, the screen
+ * waits for it as for a build, and one replaced while it is read is
+ * dropped */
+static void lane_screen_shader_read_later(void)
+{
+   video_screen_shaders_t *store = &video_state_get_ptr()->screen_shaders;
+   unsigned had = failures;
+   unsigned i;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("read later lane");
+      fprintf(stderr, "[skip] screen preset read later lane\n");
+      return;
+   }
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
+   i = scrsh_slot(0);
+   CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[i].read
+         && !store->slot[i].preset && !store->slot[i].failed,
+         "read later lane: the pick parsed the file itself");
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   i = scrsh_slot(0);
+   CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[i].read,
+         "read later lane: the second pick parsed the file itself");
+   scrsh_frames_until(scrsh_frame_built0, 3000);
+   i = scrsh_slot(0);
+   CHECK(scrsh_built(0) && i < VIDEO_SCREEN_SHADERS_SLOTS
+         && store->slot[i].preset && !store->slot[i].read
+         && retro_atomic_load_acquire_int(&scrsh_begun) == 1,
+         "read later lane: the second file was not the one built (%d "
+         "loads)", retro_atomic_load_acquire_int(&scrsh_begun));
+   scrsh_lane_end("read later lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset read later lane (picked, "
+            "replaced while read, built)\n");
+}
+
+static void scrsh_main_ticks(bool (*until)(void))
+{
+   unsigned i;
+   for (i = 0; i < 3000 && !until(); i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      retro_sleep(1);
+   }
+}
+
+static bool scrsh_main_idle(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   return !retro_atomic_load_acquire_int(&d->busy)
+      && d->state == SHADER_LOAD_IDLE;
+}
+
+static bool scrsh_main_stepped_now(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   return retro_atomic_load_acquire_int(&d->busy)
+      || retro_atomic_load_acquire_int(&scrsh_main_stepped);
+}
+
+/* A main load replaced, then turned off, with tasks building into it:
+ * neither waits, and no cancel step comes, not from a step posted ahead
+ * either, before they are through */
+static void lane_screen_shader_main_replaced(bool wrap, bool stepper)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned had = failures;
+   unsigned i;
+
+   retro_atomic_store_release_int(&scrsh_wrap, wrap ? 1 : 0);
+   scrsh_lane_begin(stepper, true);
+   if (     !task_queue_is_threaded()
+         || (wrap && !retro_atomic_load_acquire_int(&scrsh_wrap)))
+   {
+      scrsh_lane_end("replaced lane");
+      fprintf(stderr, "[skip] main load replaced lane\n");
+      return;
+   }
+   scrsh_main_passes = 200;
+   CHECK(scrsh_main_load(), "replaced lane: the load was refused");
+   scrsh_main_ticks(scrsh_main_stepped_now);
+   retro_atomic_fetch_add_int(&d->builds, 1);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false) && d->next,
+         "replaced lane: the second load does not follow the first");
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_NONE,
+            NULL, false) && d->next && !*d->next->preset_path,
+         "replaced lane: none does not follow in its place");
+   for (i = 0; i < 30; i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      retro_sleep(1);
+   }
+   CHECK(d->next && !retro_atomic_load_acquire_int(&scrsh_cancels),
+         "replaced lane: %d cancel steps under a build",
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   retro_atomic_fetch_add_int(&d->builds, -1);
+   scrsh_main_ticks(scrsh_main_idle);
+   CHECK(scrsh_main_idle() && !d->next
+         && retro_atomic_load_acquire_int(&scrsh_cancels) == 1
+         && retro_atomic_load_acquire_int(&scrsh_begun) == 1,
+         "replaced lane: %d loads begun, %d cancel steps",
+         retro_atomic_load_acquire_int(&scrsh_begun),
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   scrsh_main_passes = 2;
+   scrsh_lane_end("replaced lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] main load replaced lane (%s, %s; not waited "
+            "for, ended after its builds)\n", wrap ? "wrapped" : "unwrapped",
+            stepper ? "stepper" : "posted steps");
+}
+
+/* The main load's begin is posted: no tick waits for it. One replaced
+ * before its answer was looked at is ended by its cancel step; one the
+ * driver refuses is set at once */
+static void lane_screen_shader_main_begin_posted(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned had = failures;
+   unsigned i;
+   int begun;
+
+   retro_atomic_store_release_int(&scrsh_wrap, 1);
+   scrsh_lane_begin(true, true);
+   if (     !task_queue_is_threaded()
+         || !retro_atomic_load_acquire_int(&scrsh_wrap))
+   {
+      scrsh_lane_end("posted begin lane");
+      fprintf(stderr, "[skip] main load posted begin lane\n");
+      return;
+   }
+   scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
+   begun = retro_atomic_load_acquire_int(&scrsh_begun);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN_BEGIN);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the load was refused");
+   scrsh_main_ticks(scrsh_holding_now);
+   for (i = 0; i < 5; i++)
+      video_driver_shader_deferred_tick();
+   CHECK(scrsh_holding_now() && d->begin == SHADER_LOAD_BEGIN_POSTED,
+         "posted begin lane: a tick waited for the begin");
+   /* replaced, twice: nor does that wait for the begin */
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false)
+         && video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the second load was refused");
+   CHECK(scrsh_holding_now() && d->next,
+         "posted begin lane: a replaced load waited for its begin");
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   scrsh_main_ticks(scrsh_main_finished);
+   CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1,
+         "posted begin lane: %d cancel steps for the replaced load",
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   scrsh_main_ticks(scrsh_main_finished);
+   CHECK(scrsh_main_finished()
+         && retro_atomic_load_acquire_int(&scrsh_begun) == begun + 2,
+         "posted begin lane: the second load never finished");
+   retro_atomic_store_release_int(&scrsh_main_refuse, 1);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the third load was refused");
+   scrsh_main_ticks(scrsh_main_idle);
+   CHECK(scrsh_main_idle() && !SHADER_LOAD_IS_BEGINNING(d) && !d->parsed
+         && !retro_atomic_load_acquire_int(&scrsh_main_refuse),
+         "posted begin lane: a refused begin was left pending");
+   scrsh_lane_end("posted begin lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] main load posted begin lane (no tick waited; "
+            "replaced, refused)\n");
 }
 
 /* A release held for a main load whose begin then failed is not the
@@ -22254,8 +22636,7 @@ static void lane_screen_shader_release_stale(void)
    CHECK(scrsh_holding_now(), "stale release lane: the screen's stepper "
          "never stepped");
    retro_atomic_store_release_int(&scrsh_main_refuse, 1);
-   (void)video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false);
+   (void)scrsh_main_load();
    CHECK(!retro_atomic_load_acquire_int(&scrsh_main_refuse)
          && video_st->shader_deferred.state == SHADER_LOAD_IDLE,
          "stale release lane: the main load's begin was not refused");
@@ -22269,8 +22650,7 @@ static void lane_screen_shader_release_stale(void)
    {
       scrsh_main_done_from =
          retro_atomic_load_acquire_int(&scrsh_main_done);
-      CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+      CHECK(scrsh_main_load(),
             "stale release lane: the main load was refused");
       CHECK(video_st->shader_deferred.stepper != NULL,
             "stale release lane: the stepper was held for a release "
@@ -22414,8 +22794,7 @@ static bool scrsh_teardown_case(bool wrap, unsigned kind, bool toggle)
    }
    else if (kind == 3)
    {
-      CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+      CHECK(scrsh_main_load(),
             "teardown lane (%d, %u, %d): the main load was refused", wrap,
             kind, toggle);
       cancels = 2;
@@ -22910,6 +23289,11 @@ int main(int argc, char *argv[])
       lane_screen_shader_churn_threaded(true);
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
+      lane_screen_shader_main_begin_posted();
+      lane_screen_shader_read_later();
+      lane_screen_shader_main_replaced(true, false);
+      lane_screen_shader_main_replaced(true, true);
+      lane_screen_shader_main_replaced(false, true);
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
@@ -23278,6 +23662,11 @@ int main(int argc, char *argv[])
       lane_screen_shader_churn_threaded(true);
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
+      lane_screen_shader_main_begin_posted();
+      lane_screen_shader_read_later();
+      lane_screen_shader_main_replaced(true, false);
+      lane_screen_shader_main_replaced(true, true);
+      lane_screen_shader_main_replaced(false, true);
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();

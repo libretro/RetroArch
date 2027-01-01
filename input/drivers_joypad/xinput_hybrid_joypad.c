@@ -50,7 +50,6 @@
 #include "../../retroarch.h"
 
 #include "../../verbosity.h"
-#include "../common/input_ignore_devices.h"
 #include "../common/win_pad_ident.h"
 
 #include <queues/task_queue.h>
@@ -639,11 +638,7 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 #endif
       return DIENUM_CONTINUE;
 
-   /* Another program reads it and stands in for it (Steam Input), or
-    * a pad already listed, on its other link */
-   pad->link_addr = dinput_pad_link_addr(dev, pad->vid, pad->pid);
-   if (     input_device_ignored((uint16_t)pad->vid, (uint16_t)pad->pid)
-         || dinput_pad_is_link(job->pads, job->cnt, pad->link_addr))
+   if (dinput_pad_skip(job, pad, dev))
    {
       IDirectInputDevice8_Release(dev);
       memset(pad, 0, sizeof(*pad));

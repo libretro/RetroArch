@@ -87,8 +87,11 @@ float video_driver_get_original_fps(void) { return 60.0f; }
 unsigned video_driver_get_rotation_snapshot(void) { return 0; }
 enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
       bool *is_preset) { (void)ext; *is_preset = false; return RARCH_SHADER_GLSL; }
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader) { (void)path; (void)shader; return false; }
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
+{ (void)path; (void)shader; (void)beside; (void)files; return false; }
+void video_shader_files_free(void *files) { (void)files; }
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
 {
    (void)path;
@@ -97,6 +100,16 @@ bool video_shader_source_read(const char *path, char **buf, int64_t *len)
    if (len)
       *len = (int64_t)strlen(file_source);
    return true;
+}
+
+/* Here the files are one text, whatever the path */
+const char *video_shader_files_text(void *files, const char *path,
+      size_t *len)
+{
+   (void)path;
+   if (files)
+      *len = strlen((const char*)files);
+   return (const char*)files;
 }
 
 static int fails;
@@ -609,7 +622,7 @@ static void test_viewer_colour(void)
    glsl->shader->luts = 1;
    strlcpy(glsl->shader->lut[0].id, "OrigTexture", sizeof(glsl->shader->lut[0].id));
    gl_glsl_viewer_prepare(glsl);
-   CHECK(glsl->viewer.ok && glsl->viewer.count == 1, "HDR viewer variant compiled during preset loading");
+   CHECK(glsl->viewer.ok && glsl->viewer.count == 1, "HDR viewer variant compiled");
    CHECK(glsl->prg[1].id == core, "preparing the viewer keeps the core program");
    texture = make_texture(8, 1, NULL);
    lookup = make_texture(8, 1, NULL);
@@ -694,6 +707,86 @@ static void test_viewer_history(void)
    glDeleteTextures(1, &texture);
    glDeleteTextures(1, &previous);
    free_glsl(glsl);
+}
+
+/* The programs an HDR picture is drawn with come a pass a draw, the
+ * driver's own left bound, and with the load of the next preset */
+static void test_viewer_steps(void)
+{
+   static const char *bad = SHADER_HEAD
+      "void main() { FragColor = textureLod(Texture,vTex,0.0,1); }\n#endif\n";
+   const char *sources[4] = {shader_blur, shader_orig, shader_blur, shader_orig};
+   float rows[12];
+   unsigned i, round;
+   GLint current = 0;
+   hdr_viewer_colour_rows(rows, true, 80, 0);
+   for (round = 0; round < 2; round++)
+   {
+      glsl_shader_data_t *glsl = make_glsl(sources, 4);
+      GLuint core = glsl->prg[1].id;
+      glsl_media_used = 0;
+      glUseProgram(core);
+      CHECK(!glsl->viewer.pass, "a preset is loaded without the viewer's programs");
+      /* passes 1, 2 and 4 read the picture; 3 has its own programs */
+      for (i = 1; i <= 2; i++)
+      {
+         CHECK(!gl_glsl_set_media_colour(glsl, rows) && !glsl->viewer_active
+               && glsl->viewer.count == i, "one of them a draw");
+         glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+         CHECK((GLuint)current == core, "and the program in use stays");
+      }
+      CHECK(glsl_media_used == GLSL_MEDIA_HDR, "an HDR picture was drawn");
+      if (round)
+      {
+         /* the preset goes before they are all there */
+         free_glsl(glsl);
+         continue;
+      }
+      CHECK(gl_glsl_set_media_colour(glsl, rows) && glsl->viewer_active
+            && glsl->viewer.count == 3, "the last one's draw has them");
+      CHECK(gl_glsl_program(glsl, 3)->id == glsl->prg[3].id
+            && gl_glsl_program(glsl, 4)->id != glsl->prg[4].id,
+            "each in its place");
+      gl_glsl_set_media_colour(glsl, NULL);
+      free_glsl(glsl);
+   }
+   {
+      glsl_shader_data_t *glsl = make_glsl(sources, 1);
+      free(glsl->shader->pass[0].source.string.vertex);
+      free(glsl->shader->pass[0].source.string.fragment);
+      glsl->shader->pass[0].source.string.vertex   = strdup(bad);
+      glsl->shader->pass[0].source.string.fragment = strdup(bad);
+      for (i = 0; i < 3; i++)
+         CHECK(!gl_glsl_set_media_colour(glsl, rows) && !glsl->viewer.pass
+               && glsl->viewer_tried, "a pass that can't is not asked again");
+      CHECK(gl_glsl_set_media_colour(glsl, NULL), "and its own programs draw");
+      free_glsl(glsl);
+   }
+   for (round = 0; round < 3; round++)
+   {
+      /* loads after media, without, and of a screen's */
+      struct video_shader *preset = (struct video_shader*)calloc(1, sizeof(*preset));
+      glsl_shader_data_t *g;
+      preset->passes = 1;
+      snprintf(preset->pass[0].source.path, sizeof(preset->pass[0].source.path), "%s", "p.glsl");
+      file_source     = shader_orig;
+      glsl_viewer_hdr = true;
+      glsl_media_used = round == 1 ? 0 : GLSL_MEDIA_HDR;
+      g = (glsl_shader_data_t*)gl_glsl_load_begin("p.glslp",
+            round == 2 ? preset : NULL, round == 2 ? NULL : preset);
+      for (i = 0; i < gl_glsl_load_steps(g); i++)
+         CHECK(gl_glsl_load_step(g, i, NULL), "a step of the load");
+      CHECK(g->viewer.ok == !round, "a preset after HDR pictures comes with theirs");
+      CHECK(glsl_media_used == (round == 2 ? GLSL_MEDIA_HDR : 0),
+            "which the next one does only if one is drawn again");
+      gl_glsl_deinit(g);
+      if (round == 2)
+         free(preset);
+      glsl_viewer_hdr = false;
+      file_source     = NULL;
+   }
+   glsl_media_used = 0;
+   glUseProgram(0);
 }
 
 #include "planar_gpu_cases.h"
@@ -781,6 +874,41 @@ static void test_parameters(void)
    free_glsl(glsl);
 }
 
+/* The draws that have a driver end the passes' compiles: they write no
+ * pixel, and leave the context and the instance as they were */
+static void check_first_draws(glsl_shader_data_t *g)
+{
+   unsigned i;
+   GLint program = -1, fbo = -1, unit = 0;
+   GLubyte before[4], after[4];
+   gl_glsl_targets_t t;
+   unsigned draws = gl_glsl_first_draws(g);
+
+   memset(&t, 0, sizeof(t));
+   t.frame.internal = t.unorm.internal = GL_RGBA8;
+   t.frame.format   = t.unorm.format   = GL_RGBA;
+   t.frame.type     = t.unorm.type     = GL_UNSIGNED_BYTE;
+   t.own_surface    = true;
+   CHECK(draws == g->shader->passes, "a first draw for each pass");
+   while (glGetError() != GL_NO_ERROR);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, before);
+   while (glGetError() != GL_NO_ERROR);
+   for (i = 0; i < draws; i++)
+      gl_glsl_first_draw(g, i, &t);
+   CHECK(glGetError() == GL_NO_ERROR, "first draws leave no GL error");
+   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+   glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+   CHECK(!program && !fbo && unit == GL_TEXTURE0
+         && !glIsEnabled(GL_SCISSOR_TEST) && !g->active_idx
+         && !g->attribs_index, "first draws leave nothing bound");
+   memcpy(after, before, sizeof(after));
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, after);
+   while (glGetError() != GL_NO_ERROR);
+   CHECK(!memcmp(before, after, sizeof(before)), "first draws write no pixel");
+}
+
 /* A screen's own instance of a lent preset, built, its first pass
  * rewritten and freed, leaves the preset as it was, byte for byte */
 static void test_lent_preset(void)
@@ -797,9 +925,9 @@ static void test_lent_preset(void)
          sizeof(preset->pass[0].source.path), "%s", "lent.glsl");
    memcpy(before, preset, sizeof(*preset));
    file_source = shader_orig;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    for (i = 0; inst && i < gl_glsl_load_steps(inst); i++)
-      CHECK(gl_glsl_load_step(inst, i), "a step of its load");
+      CHECK(gl_glsl_load_step(inst, i, NULL), "a step of its load");
    CHECK(inst != NULL, "an instance is built from it");
    if (inst)
    {
@@ -808,6 +936,13 @@ static void test_lent_preset(void)
       gl_glsl_deinit(inst);
    }
    file_source = NULL;
+   /* No file to read: the text is what the preset's parse had read */
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
+   for (i = 0; inst && i < gl_glsl_load_steps(inst); i++)
+      CHECK(gl_glsl_load_step(inst, i, (void*)shader_orig),
+            "a step of its load, from what was read");
+   if (inst)
+      gl_glsl_deinit(inst);
    CHECK(!memcmp(before, preset, sizeof(*preset)),
          "the preset is unchanged");
    free(before);
@@ -830,7 +965,7 @@ static void test_lent_preset_stepped(void)
    while (glGetError() != GL_NO_ERROR)
       ;
 
-   CHECK(!gl_glsl_load_begin(NULL, NULL) && !gl_glsl_load_begin("", NULL),
+   CHECK(!gl_glsl_load_begin(NULL, NULL, NULL) && !gl_glsl_load_begin("", NULL, NULL),
          "a load of nothing is not begun");
 
    preset->passes = 2;
@@ -842,27 +977,28 @@ static void test_lent_preset_stepped(void)
 
    /* Full 2-pass stepped build */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    CHECK(inst != NULL, "stepped begin succeeds");
    if (inst)
    {
       g = (glsl_shader_data_t*)inst;
       CHECK(!g->prg[0].id && gl_glsl_load_steps(inst) == 4,
             "begin asks nothing of GL");
-      ok = gl_glsl_load_step(inst, 0);
+      ok = gl_glsl_load_step(inst, 0, NULL);
       CHECK(ok && g->prg[0].id != 0 && !g->prg[1].id && !g->prg[2].id,
             "step 0 compiles stock only");
-      ok = gl_glsl_load_step(inst, 1);
+      ok = gl_glsl_load_step(inst, 1, NULL);
       CHECK(ok && g->prg[1].id != 0 && !g->prg[2].id,
             "step 1 compiles pass 0");
       file_source = shader_orig;
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(ok && g->prg[2].id != 0,
             "step 2 compiles pass 1");
-      ok = gl_glsl_load_step(inst, 3);
+      ok = gl_glsl_load_step(inst, 3, NULL);
       CHECK(ok && g->prg[3].id == g->prg[0].id
             && g->prg[VIDEO_SHADER_STOCK_BLEND].id != 0,
             "step 3 finishes it");
+      check_first_draws(g);
       CHECK(gl_glsl_in_place(inst, GL_NEAREST, GL_CLAMP_TO_EDGE)
             && g->in_place.count == 2,
             "in-place rewrite succeeds from stepped lent source");
@@ -875,7 +1011,7 @@ static void test_lent_preset_stepped(void)
 
    /* Mid-build cancel immediately after begin */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    CHECK(inst != NULL, "immediate cancel: begin succeeds");
    gl_glsl_deinit(inst);
    CHECK(glGetError() == GL_NO_ERROR,
@@ -886,9 +1022,9 @@ static void test_lent_preset_stepped(void)
    snprintf(preset->lut[0].id, sizeof(preset->lut[0].id), "%s", "LutTex");
    memcpy(before, preset, sizeof(*preset));
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "mid-build cancel: step 1 succeeds");
    gl_glsl_deinit(inst);
@@ -902,15 +1038,15 @@ static void test_lent_preset_stepped(void)
 
    /* Pass 1 compile failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "pass 1 compile fail: step 1 succeeds");
    if (inst)
    {
       file_source = "not valid glsl";
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(!ok, "pass 1 compile failure ends the load");
       gl_glsl_deinit(inst);
    }
@@ -919,15 +1055,15 @@ static void test_lent_preset_stepped(void)
 
    /* Pass 1 read failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "pass 1 read fail: step 1 succeeds");
    if (inst)
    {
       file_source = NULL;
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(!ok, "pass 1 read failure ends the load");
       gl_glsl_deinit(inst);
    }
@@ -997,6 +1133,8 @@ int main(int argc,char **argv)
    printf("[glsl_in_place] %s\n", (const char*)glGetString(GL_RENDERER));
 #ifdef GLSL_PLANAR_ORACLE
    test_planar_dependencies();
+   test_planar_steps();
+   test_planar_pays();
    {unsigned layout,linear,passes,lookups,original;for(original=0;original<2;original++)
     for(lookups=0;lookups<=2;lookups+=2)
     for(passes=1;passes<=3;passes++)
@@ -1013,6 +1151,7 @@ int main(int argc,char **argv)
    {
    test_viewer_colour();
    test_viewer_history();
+   test_viewer_steps();
    test_blur();
    test_orig();
    test_unbound();

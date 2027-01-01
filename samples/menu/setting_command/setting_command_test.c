@@ -187,26 +187,15 @@ static void lane_start_picks(enum msg_hash_enums idx, const char *name)
 #ifdef HAVE_OVERLAY
 #define OVERLAY_DEFAULT OVERLAY_V2_BUILTIN_PATH
 #ifdef RARCH_MOBILE
-#define OSK_OVERLAY_DEFAULT FILE_PATH_DEFAULT_OSK_OVERLAY
+#define OSK_OVERLAY_DEFAULT OVERLAY_V2_OSK_PATH
 #else
-#define OSK_OVERLAY_DEFAULT NULL
+#define OSK_OVERLAY_DEFAULT ""
 #endif
 
 static void lane_overlay_preset_start(enum msg_hash_enums idx,
-      const char *name, const char *preset_default)
+      const char *name, const char *want)
 {
-   char want[PATH_MAX_LENGTH];
    rarch_setting_t *s = menu_setting_find_enum(idx);
-
-   want[0] = '\0';
-   if (idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
-      strlcpy(want, preset_default, sizeof(want));
-#ifdef RARCH_MOBILE
-   else
-      fill_pathname_join_special(want,
-            config_get_ptr()->paths.directory_overlay, preset_default,
-            sizeof(want));
-#endif
 
    CHECK(s != NULL, "fixture: %s is not a setting", name);
    if (!s)
@@ -2867,13 +2856,18 @@ static void lane_core_option_saved(const char *dir)
       CHECK(core_options_remove_override(true), "game override removed");
       CHECK(opt->opts[0].index == 1 && !core_option_highlighted(&list),
             "removing an override returns to the parent file");
-      CHECK(opt->opts[1].index == 1 && opt->opts[1].saved_index == 0,
-            "an option the parent file lacks is saved as its default");
+      CHECK(opt->opts[1].index == 0 && opt->opts[1].saved_index == 0,
+            "an option the parent file lacks returns to its default");
 
       filestream_delete(conf);
       CHECK(core_options_create_override(true) && core_options_remove_override(true),
             "override over no parent file");
-      CHECK(core_option_highlighted(&list), "without a file the defaults are saved");
+      CHECK(opt->opts[0].index == 0 && opt->opts[0].saved_index == 0
+            && !core_option_highlighted(&list),
+            "without a parent file the restored default is not highlighted");
+      core_option_manager_set_val(opt, 0, 1, false);
+      CHECK(core_option_highlighted(&list),
+            "changing the restored default highlights the option");
       menu_rows_deinitialize(&list);
       core_option_manager_free(opt);
    }
@@ -3263,6 +3257,43 @@ static void lane_settings_search(void)
             menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
             CHECK(results.size && hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH)
                   == results.size, "leaving search restores the port list");
+            {
+               unsigned saved = settings->uints.input_touchpad[0];
+               unsigned mode;
+               size_t base;
+               size_t n, first_bind = results.size;
+               CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_ANALOG) < results.size
+                     && hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_OPTIONS) < results.size
+                     && hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS) < results.size,
+                     "port has all three settings groups");
+               for (n = 0; n < results.size; n++)
+               {
+                  menu_file_list_cbs_t *cb = (menu_file_list_cbs_t*)results.list[n].actiondata;
+                  if (cb && cb->setting && cb->setting->type == ST_BIND)
+                  {
+                     first_bind = n;
+                     break;
+                  }
+               }
+               CHECK(first_bind < results.size && first_bind <= 6,
+                     "bindings immediately follow device and mapping actions");
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST, &info, settings);
+               CHECK(results.size == 2, "keyboard and mouse indices have their own page");
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_ANALOG_LIST, &info, settings);
+               CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DEADZONE)
+                     < results.size, "analog page has stick calibration");
+               settings->uints.input_touchpad[0] = INPUT_TOUCHPAD_HALVES;
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_OPTIONS_LIST, &info, settings);
+               base = results.size;
+               for (mode = 0; mode < INPUT_TOUCHPAD_LAST; mode++)
+               {
+                  settings->uints.input_touchpad[0] = mode;
+                  menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_OPTIONS_LIST, &info, settings);
+                  CHECK(results.size + (mode == INPUT_TOUCHPAD_HALVES ? 0 : 2) == base,
+                        "only Halves as Buttons shows both touchpad mappings");
+               }
+               settings->uints.input_touchpad[0] = saved;
+            }
             frame->data.search = &terms;
             menu_displaylist_info_free(&info);
             menu_rows_deinitialize(&results);
@@ -3430,6 +3461,21 @@ static void lane_input_port_rows(void)
          CHECK(list.list[i].path && *list.list[i].path &&
                list.list[i].label && *list.list[i].label,
                "input port strings remain valid");
+      menu_rows_deinitialize(&list);
+      memset(&list, 0, sizeof(list));
+      list.userdata_free = free;
+      count = menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_INPUT_SETTINGS_LIST, false);
+      CHECK(count == list.size && count > users, "Input includes port and category rows");
+      for (i = 0; i < list.size; i++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
+         CHECK(cbs && (i < users
+               ? cbs->enum_idx == (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + i)
+               : cbs->enum_idx != MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS
+                  && list.list[i].type == MENU_SETTING_ACTION),
+               "Input lists numbered ports first, followed by categories");
+      }
       menu_rows_deinitialize(&list);
    }
    settings->uints.input_max_users = saved;

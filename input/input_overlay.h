@@ -69,6 +69,7 @@ enum overlay_menu_type
 enum overlay_status
 {
    OVERLAY_STATUS_NONE = 0,
+   OVERLAY_STATUS_DEFERRED_CONFIG,
    OVERLAY_STATUS_DEFERRED_LOAD,
    OVERLAY_STATUS_DEFERRED_LOADING_IMAGE,
    OVERLAY_STATUS_DEFERRED_LOADING_IMAGE_PROCESS,
@@ -117,11 +118,15 @@ enum OVERLAY_LOADER_FLAGS
    /* Animated images load as stills: no file bytes are kept. */
    OVERLAY_LOADER_NO_ANIM      = (1 << 0),
    OVERLAY_LOADER_IS_OSK       = (1 << 1),
+   OVERLAY_LOADER_KEY_LEGENDS  = (1 << 2),
    /* A desc of the pack names the LED its image shows (_led). */
    OVERLAY_LOADER_HAS_LEDS     = (1 << 3),
    /* The pack's images were decoded together before the first
     * overlay was parsed (task_overlay_predecode) */
-   OVERLAY_LOADER_PREDECODED   = (1 << 4)
+   OVERLAY_LOADER_PREDECODED   = (1 << 4),
+   /* Snapshot the built-in keyboard theme for the asynchronous loader. */
+   OVERLAY_LOADER_THEME_SHIFT  = 5,
+   OVERLAY_LOADER_THEME_MASK   = (3 << OVERLAY_LOADER_THEME_SHIFT)
 };
 
 enum INPUT_OVERLAY_FLAGS
@@ -670,6 +675,12 @@ typedef struct input_overlay_pointer_state
 
 #define INPUT_OVERLAY_ST(ol) (&(ol)->overlay_states[(ol)->state_cur])
 
+/* Modifier bits follow the six consecutive libretro keys RSHIFT..LALT. */
+struct overlay_key_chord
+{
+   uint8_t down, unused, pending, applied;
+};
+
 struct input_overlay
 {
    struct overlay *overlays;
@@ -748,7 +759,226 @@ struct input_overlay
    unsigned next_index;
 
    uint16_t flags;
+   bool builtin_keyboard;
+   bool one_handed;
+   uint8_t keyboard_theme;
+   uint8_t keyboard_locks;
+   unsigned edit_repeat_key;
+   int64_t edit_repeat_due;
+   struct overlay_key_chord chord;
 };
+
+/* Arm only on a fresh, single-key press. A stalled frame may produce
+ * one edit, never a burst of missed repeats. */
+static INLINE unsigned input_overlay_edit_repeat(struct input_overlay *ol,
+      const input_overlay_state_t *now, const input_overlay_state_t *prev,
+      bool focus, int64_t usec)
+{
+   unsigned i, key = 0;
+   if (now->touch_count == 1)
+   {
+      if (OVERLAY_GET_KEY(now, RETROK_BACKSPACE))
+         key = RETROK_BACKSPACE;
+      else if (focus && OVERLAY_GET_KEY(now, RETROK_LEFT))
+         key = RETROK_LEFT;
+      else if (focus && OVERLAY_GET_KEY(now, RETROK_RIGHT))
+         key = RETROK_RIGHT;
+   }
+   /* A latched one-handed modifier can accompany a single touch. */
+   if (key)
+      for (i = 0; i < sizeof(now->keys) / sizeof(now->keys[0]); i++)
+         if (now->keys[i] != (i == key / 32 ? 1u << (key % 32) : 0))
+         {
+            key = 0;
+            break;
+         }
+
+   if (key && !OVERLAY_GET_KEY(prev, key))
+   {
+      ol->edit_repeat_key = key;
+      ol->edit_repeat_due = usec + 400000;
+   }
+   else if (key != ol->edit_repeat_key)
+      ol->edit_repeat_key = 0;
+   else if (key && usec >= ol->edit_repeat_due)
+   {
+      ol->edit_repeat_due = usec + 60000;
+      return key;
+   }
+   return 0;
+}
+
+static INLINE unsigned input_overlay_lock_bit(unsigned key)
+{
+   switch (key)
+   {
+      case RETROK_CAPSLOCK:
+         return RETROKMOD_CAPSLOCK;
+      case RETROK_NUMLOCK:
+         return RETROKMOD_NUMLOCK;
+      case RETROK_SCROLLOCK:
+         return RETROKMOD_SCROLLOCK;
+   }
+   return 0;
+}
+
+/* Lock only on the down edge. Leave the key bits untouched so the
+ * core still receives an ordinary press and release for each lock. */
+static INLINE void input_overlay_update_locks(struct input_overlay *ol,
+      const input_overlay_state_t *state, const input_overlay_state_t *prev)
+{
+   static const unsigned locks[] = { RETROK_CAPSLOCK, RETROK_NUMLOCK, RETROK_SCROLLOCK };
+   unsigned i;
+   for (i = 0; i < sizeof(locks) / sizeof(*locks); i++)
+   {
+      unsigned key = locks[i];
+      if (OVERLAY_GET_KEY(state, key) && !OVERLAY_GET_KEY(prev, key))
+         ol->keyboard_locks ^= input_overlay_lock_bit(key);
+   }
+}
+
+static INLINE unsigned input_overlay_modifier_bit(unsigned key)
+{
+   return key >= RETROK_RSHIFT && key <= RETROK_LALT
+         ? 1u << (key - RETROK_RSHIFT) : 0;
+}
+
+/* Tap to arm, tap again to cancel. Pending modifiers are purely visual:
+ * the core sees them only alongside the next key. A modifier held during
+ * a chord must not arm itself on release. */
+static INLINE void input_overlay_one_handed(struct overlay_key_chord *chord,
+      input_overlay_state_t *state, const input_overlay_state_t *prev)
+{
+   const unsigned word = RETROK_RSHIFT / 32;
+   const unsigned shift = RETROK_RSHIFT % 32;
+   const uint32_t mask = ((1u << (RETROK_LALT - RETROK_RSHIFT + 1)) - 1) << shift;
+   unsigned down = (state->keys[word] & mask) >> shift;
+   unsigned i;
+   bool typing = false, continuing = false;
+   state->keys[word] &= ~mask;
+   for (i = 0; i < sizeof(state->keys) / sizeof(*state->keys); i++)
+   {
+      if (state->keys[i])
+         typing = true;
+      if (state->keys[i] & prev->keys[i])
+         continuing = true;
+   }
+   chord->pending ^= chord->unused & ~down;
+   chord->unused = typing ? 0 : (chord->unused | (down & ~chord->down)) & down;
+   chord->down = down;
+   if (!continuing)
+      chord->applied = 0;
+   if (typing)
+   {
+      chord->applied |= chord->pending;
+      chord->pending = 0;
+   }
+   /* A real chord keeps its modifier down between letters until lift. */
+   state->keys[word] |= (uint32_t)(chord->applied | (down & ~chord->unused)) << shift;
+}
+
+static INLINE void input_overlay_key_legend(struct input_overlay *ol,
+      const struct overlay_desc *desc, struct overlay_v2_motion *m,
+      bool shift, bool force)
+{
+   bool upper = shift;
+   float v;
+   if (!m->paired_legend || !ol->iface->tex_geom)
+      return;
+   if (desc->retro_key_idx >= RETROK_a && desc->retro_key_idx <= RETROK_z
+         && (ol->keyboard_locks & RETROKMOD_CAPSLOCK))
+      upper = !upper;
+   if (!force && upper == m->upper_legend)
+      return;
+   v = upper ? 0.5f : 0.0f;
+   ol->iface->tex_geom(ol->iface_data, desc->image_index, 0, v, 1, 0.5f);
+   if (m->preview_index)
+      ol->iface->tex_geom(ol->iface_data, m->preview_index, 0, v, 1, 0.5f);
+   m->upper_legend = upper;
+}
+
+static INLINE bool input_overlay_shift_active(const struct input_overlay *ol,
+      const input_overlay_state_t *state)
+{
+   unsigned shifts = input_overlay_modifier_bit(RETROK_LSHIFT)
+         | input_overlay_modifier_bit(RETROK_RSHIFT);
+   return OVERLAY_GET_KEY(state, RETROK_LSHIFT)
+         || OVERLAY_GET_KEY(state, RETROK_RSHIFT)
+         || ((ol->chord.pending | ol->chord.down) & shifts);
+}
+
+/* The extra bit for a physical or synthesized key is only a highlight.
+ * One-handed modifiers should click on contact, before a chord is sent. */
+static INLINE bool input_overlay_key_contact(uint32_t mask)
+{
+   return (mask & ((1u << OVERLAY_MAX_TOUCH) - 1)) != 0;
+}
+
+static INLINE bool input_overlay_key_click(const struct input_overlay *ol,
+      const struct overlay_desc *desc)
+{
+   return !(ol->flags & INPUT_OVERLAY_BLOCKED)
+         && input_overlay_key_contact(desc->touch_mask)
+         && !input_overlay_key_contact(desc->old_touch_mask);
+}
+
+static INLINE bool input_overlay_keyboard_command_click(
+      const input_overlay_state_t *now, const input_overlay_state_t *prev)
+{
+   return (BIT256_GET(now->buttons, RARCH_OVERLAY_NEXT)
+         && !BIT256_GET(prev->buttons, RARCH_OVERLAY_NEXT))
+      || (BIT256_GET(now->buttons, RARCH_OSK)
+         && !BIT256_GET(prev->buttons, RARCH_OSK));
+}
+
+/* Keep the preview independent of the key's release animation. Never
+ * move a hitbox or cover the touched key if there is no space above. */
+static INLINE void input_overlay_key_preview(struct input_overlay *ol,
+      const struct overlay_desc *desc, struct overlay_v2_motion *m, bool show)
+{
+   float w = desc->mod_w * 1.45f;
+   float h = desc->mod_h * 1.45f;
+   float y = desc->mod_y - h - desc->mod_h * 0.12f;
+   float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
+   bool visible = show && input_overlay_key_contact(desc->touch_mask)
+         && !(ol->flags & INPUT_OVERLAY_BLOCKED)
+         && y >= 0 && w <= 1.0f && y + h <= 1.0f;
+   if (visible == m->preview_visible || !ol->iface->vertex_geom)
+      return;
+   if (x < 0)
+      x = 0;
+   else if (x + w > 1.0f)
+      x = 1.0f - w;
+   ol->iface->vertex_geom(ol->iface_data, m->preview_index,
+         visible ? x : 0, visible ? y : 0, visible ? w : 0, visible ? h : 0);
+   m->preview_visible = visible;
+}
+
+static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
+      struct overlay_desc *desc, struct overlay_v2_motion *m,
+      int64_t now, bool show)
+{
+   bool armed = ol->one_handed && desc->type == OVERLAY_TYPE_KEYBOARD
+         && ((ol->chord.pending | ol->chord.applied) & input_overlay_modifier_bit(desc->retro_key_idx));
+   bool locked = ol->keyboard_locks && desc->type == OVERLAY_TYPE_KEYBOARD
+         && (ol->keyboard_locks & input_overlay_lock_bit(desc->retro_key_idx));
+   uint8_t level = overlay_key_level(m, now, show && (locked || armed || desc->touch_mask)
+         && !(ol->flags & INPUT_OVERLAY_BLOCKED));
+   if (m->preview_index)
+      input_overlay_key_preview(ol, desc, m, show);
+   if (level == desc->sent_level || !(desc->flags & OVERLAY_DESC_HAS_IMAGE))
+      return;
+   if (ol->iface->set_tint)
+      ol->iface->set_tint(ol->iface_data, desc->image_index, overlay_key_tint(level));
+   if (m->duration_ms && ol->iface->vertex_geom)
+   {
+      /* Sink the top edge into the skirt. The hitbox stays put. */
+      float drop = desc->mod_h * (0.10f / 255.0f) * level;
+      ol->iface->vertex_geom(ol->iface_data, desc->image_index,
+            desc->mod_x, desc->mod_y + drop, desc->mod_w, desc->mod_h - drop);
+   }
+   desc->sent_level = level;
+}
 
 /* Holds general layout information for an
  * overlay (overall scaling + positional

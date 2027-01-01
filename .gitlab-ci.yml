@@ -3,6 +3,15 @@ image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-amd64-ubuntu:
 default:
   interruptible: true
 
+# A newer push cancels the older pipelines of the branch; a scheduled
+# pipeline (the nightly) always runs to the end.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      auto_cancel:
+        on_new_commit: none
+    - when: always
+
 stages:
   - build-prepare
   - build
@@ -21,7 +30,7 @@ build-retroarch-windows-x64:
     paths:
     - retroarch.exe
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "MOC=/usr/lib/mxe/usr/x86_64-w64-mingw32.shared/qt5/bin/moc ./configure --host=x86_64-w64-mingw32.shared"
@@ -38,6 +47,7 @@ build-retroarch-windows-x64:
     - "cp -f gfx/video_filters/*.dll ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f retroarch.cfg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/retroarch.default.cfg"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/autoconfig"
     - "echo -e '[Paths]\nPlugins = ./' > ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/qt.conf"
     - "/bin/bash /usr/lib/mxe/tools/copydlldeps.sh
         --infile retroarch.exe
@@ -64,7 +74,7 @@ build-retroarch-windows-i686:
     paths:
     - retroarch.exe
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "MOC=/usr/lib/mxe/usr/i686-w64-mingw32.shared/qt5/bin/moc ./configure --host=i686-w64-mingw32.shared"
@@ -81,6 +91,7 @@ build-retroarch-windows-i686:
     - "cp -f gfx/video_filters/*.dll ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f retroarch.cfg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/retroarch.default.cfg"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/autoconfig"
     - "echo -e '[Paths]\nPlugins = ./' > ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg/qt.conf"
     - "/bin/bash /usr/lib/mxe/tools/copydlldeps.sh
         --infile retroarch.exe
@@ -115,7 +126,7 @@ build-retroarch-windows-msvc10-x64:
     paths:
     - retroarch.exe
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - |
@@ -164,7 +175,7 @@ build-retroarch-windows-msvc10-i686:
     paths:
     - retroarch.exe
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - |
@@ -216,7 +227,7 @@ build-retroarch-windows-msvc05-i686:
     paths:
     - retroarch.exe
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - |
@@ -258,7 +269,7 @@ build-retroarch-linux-x64:
     - retroarch
     - retroarch_qt
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     # Qt build
@@ -267,6 +278,7 @@ build-retroarch-linux-x64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -277,6 +289,7 @@ build-retroarch-linux-x64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters
@@ -301,7 +314,7 @@ build-retroarch-linux-i686:
     paths:
     - retroarch
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     # Qt build
@@ -310,6 +323,7 @@ build-retroarch-linux-i686:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -320,6 +334,7 @@ build-retroarch-linux-i686:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters
@@ -347,7 +362,7 @@ build-retroarch-linux-aarch64:
     - retroarch
     - retroarch_qt
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     # Qt build
@@ -356,6 +371,7 @@ build-retroarch-linux-aarch64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDirQt/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDirQt.tar.gz AppDirQt && rm -rf AppDirQt && cd -"
     - "mv -f retroarch retroarch_qt"
@@ -366,6 +382,7 @@ build-retroarch-linux-aarch64:
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
+    - sh tools/stage_gamepads.sh "${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/usr/share/libretro/autoconfig"
     - "rm -rf ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir/etc"
     - "cd ${MEDIA_PATH}/${CI_PROJECT_NAME}/ && tar -czf AppDir.tar.gz AppDir && rm -rf AppDir && cd -"
     # Filters
@@ -391,7 +408,7 @@ build-retroarch-webos-armv7a:
     - pkg/webos/com.retroarch.webos_*_arm.ipk
     - pkg/webos/*.manifest.json
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - export RARCH_VERSION=$(grep -Po '(?<=#define PACKAGE_VERSION ")[^"]+' version.all)
@@ -429,7 +446,7 @@ build-retroarch-webos-aarch64:
     - pkg/webos/com.retroarch.webos_*_aarch64.ipk
     - pkg/webos/*.manifest.json
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - export PACKAGE_NAME=com.retroarch.webos
@@ -466,7 +483,7 @@ build-retroarch-webos-aarch64:
     paths:
     - ${XCPROJECT_NAME}.zip
     - retroarch-repo/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - xcodebuild -project pkg/apple/${XCPROJECT_NAME}.xcodeproj -config Release -scheme RetroArch -archivePath ${XCARCHIVE_PATH} -xcconfig pkg/apple/${XCCONFIG} archive
@@ -496,7 +513,7 @@ build-retroarch-osx-opengl-x64:
 #    paths:
 #    - ${XCPROJECT_NAME}.zip
 #    - retroarch-repo/
-#    expire_in: 10 min
+#    expire_in: 30 min
 #  dependencies: []
 #  variables:
 #    XCPROJECT_NAME: RetroArch
@@ -523,7 +540,7 @@ build-retroarch-ios-arm64:
   artifacts:
     paths:
     - retroarch-repo/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - xcodebuild -project pkg/apple/${XCPROJECT_NAME}.xcodeproj -destination ${XCDESTINATION} -config Release -scheme "${XCSCHEME}" -xcconfig pkg/apple/iOS/${XCCONFIG} build
     - mkdir .retroarch-repo
@@ -542,7 +559,7 @@ build-retroarch-ios9:
   artifacts:
     paths:
     - retroarch-repo/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - xcodebuild -project pkg/apple/${XCPROJECT_NAME}.xcodeproj -config Release -scheme "${XCSCHEME}" -xcconfig pkg/apple/iOS/GitLabCI.xcconfig build
     - mkdir .retroarch-repo
@@ -569,7 +586,7 @@ build-retroarch-dingux-mips32:
     - retroarch
     - retroarch_rg350.opk
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -j$NUMPROC -f Makefile.rg350"
@@ -591,7 +608,7 @@ build-retroarch-dingux-odbeta-mips32:
     - retroarch
     - retroarch_rg350_odbeta.opk
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -j$NUMPROC -f Makefile.rg350_odbeta"
@@ -613,7 +630,7 @@ build-retroarch-rs90-odbeta-mips32:
     - retroarch
     - retroarch_rs90_odbeta.opk
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -j$NUMPROC -f Makefile.rs90"
@@ -635,7 +652,7 @@ build-retroarch-retrofw-mips32:
     - retroarch
     - retroarch_retrofw.opk
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -j$NUMPROC -f Makefile.retrofw"
@@ -656,7 +673,7 @@ build-retroarch-miyoo-arm32:
     paths:
     - retroarch
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -j$NUMPROC -f Makefile.miyoo"
@@ -673,7 +690,7 @@ build-retroarch-android-normal:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
   script:
     - |
@@ -691,7 +708,7 @@ build-retroarch-android-aarch64:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - |
       set -e
@@ -708,7 +725,7 @@ build-retroarch-android-ra32:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - |
       set -e
@@ -725,7 +742,7 @@ build-retroarch-android-playstore-normal:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - |
       set -e
@@ -742,7 +759,7 @@ build-retroarch-android-playstore-plus:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - |
       set -e
@@ -759,7 +776,7 @@ build-retroarch-android-quest-aarch64:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   script:
     - |
       set -e
@@ -778,7 +795,7 @@ build-static-retroarch-libnx-aarch64:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Static dummy builds without a core so its a good check if it properly builds
@@ -802,7 +819,7 @@ build-static-retroarch-dummy-libnx-aarch64:
     - retroarch_switch.nro
     - retroarch_switch.elf
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.libnx -j$NUMPROC HAVE_STATIC_DUMMY=1"
@@ -823,7 +840,7 @@ build-retroarch-libounce-aarch64:
     - retroarch.nro
     - retroarch.elf
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.libounce clean"
@@ -841,7 +858,7 @@ build-static-retroarch-psp:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -867,7 +884,7 @@ build-static-retroarch-dummy-psp:
     - EBOOT.PBP
     - kernel_functions.prx
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "(cd os/psp1/kernel_functions_prx/ && make && cd -)"
@@ -886,7 +903,7 @@ build-static-retroarch-vita:
     paths:
     -  retroarch-precompiled/
     -  retroarch-precompiled-gl/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -915,7 +932,7 @@ build-static-retroarch-dummy-vita:
     -  eboot.bin
     -  param.sfo
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.vita.salamander -j$NUMPROC"
@@ -932,7 +949,7 @@ build-static-retroarch-ps2:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -952,7 +969,7 @@ build-static-retroarch-dummy-ps2:
   artifacts:
     paths:
     -  raboot.elf
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.ps2.salamander -j$NUMPROC release"
@@ -965,7 +982,7 @@ build-static-retroarch-psl1ght:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -985,7 +1002,7 @@ build-static-retroarch-dummy-psl1ght:
   artifacts:
     paths:
     -  retroarch_psl1ght_salamander.elf
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.psl1ght.salamander -j$NUMPROC create-salamander"
@@ -998,7 +1015,7 @@ build-static-retroarch-orbis:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1018,7 +1035,7 @@ build-static-retroarch-dummy-orbis:
   artifacts:
     paths:
     -  retroarch_orbis.self
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.orbis -j$NUMPROC HAVE_STATIC_DUMMY=1"
@@ -1031,7 +1048,7 @@ build-static-retroarch-djgpp:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs: []
   script:
@@ -1049,7 +1066,7 @@ build-static-retroarch-djgpp:
 #  artifacts:
 #    paths:
 #    -  retrodos.exe
-#    expire_in: 10 min
+#    expire_in: 30 min
 #  dependencies: []
 #  script:
 #    - "make -f Makefile.dos.salamander -j$NUMPROC release"
@@ -1062,7 +1079,7 @@ build-static-retroarch-ctr:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1082,7 +1099,7 @@ build-static-retroarch-ctr-legacy:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs: []
   script:
@@ -1105,7 +1122,7 @@ build-static-retroarch-dummy-ctr:
     - RetroArch.3dsx
     - RetroArch.smdh
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.ctr.salamander -j$NUMPROC USE_CTRULIB_2=1"
@@ -1125,7 +1142,7 @@ build-static-retroarch-wiiu:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1148,7 +1165,7 @@ build-static-retroarch-dummy-wiiu:
     paths:
     - retroarch.rpx
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.wiiu -j$NUMPROC SALAMANDER_BUILD=1"
@@ -1167,7 +1184,7 @@ build-static-retroarch-wii:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1190,7 +1207,7 @@ build-static-retroarch-dummy-wii:
     paths:
     - boot.dol
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "make -f Makefile.wii.salamander -j$NUMPROC HAVE_LIBOGC=1"
@@ -1211,7 +1228,7 @@ build-static-retroarch-ngc:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1233,7 +1250,7 @@ build-static-retroarch-dummy-ngc:
   artifacts:
     paths:
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio"
@@ -1249,7 +1266,7 @@ build-static-retroarch-emscripten:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1271,7 +1288,7 @@ build-static-retroarch-dummy-emscripten:
   artifacts:
     paths:
     - ${MEDIA_PATH}
-    expire_in: 10 min
+    expire_in: 30 min
   dependencies: []
   script:
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio"

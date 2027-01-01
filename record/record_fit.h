@@ -22,7 +22,12 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <retro_environment.h>
 #include <retro_inline.h>
+#if defined(__SSE2__) && !defined(__GNUC__) && !defined(__clang__)
+#include <emmintrin.h>
+#endif
+#include <gfx/scaler/pixconv.h>
 #include <gfx/scaler/scaler.h>
 
 #include "../gfx/video_defines.h"
@@ -30,10 +35,23 @@
 /* A viewport that is no longer the size a GPU recording was opened at:
  * read into a buffer of its own, and scaled into the recording's frame
  * from there, the whole of it, its aspect kept and black around it. */
+#define RECORD_FIT_PAD 64
+
+/* The row after the one being scaled, fetched meanwhile: the scaler
+ * waits on a row of a large picture for longer than it works on it. */
+#if defined(__GNUC__) || defined(__clang__)
+#define RECORD_FIT_PREFETCH(p) __builtin_prefetch(p)
+#elif defined(__SSE2__)
+#define RECORD_FIT_PREFETCH(p) _mm_prefetch((const char*)(p), _MM_HINT_T0)
+#else
+#define RECORD_FIT_PREFETCH(p) ((void)(p))
+#endif
+
 typedef struct
 {
    struct scaler_ctx scaler;
    uint8_t *source;
+   uint32_t *rows;                  /* one in and one out, for BGR24 */
    size_t source_size;
    unsigned source_dims;            /* what the scaler is set up for */
    unsigned out_dims;
@@ -44,6 +62,7 @@ static INLINE void record_fit_free(record_fit_t *fit)
 {
    scaler_ctx_gen_reset(&fit->scaler);
    free(fit->source);
+   free(fit->rows);
    memset(fit, 0, sizeof(*fit));
 }
 
@@ -94,18 +113,52 @@ static INLINE uint8_t *record_fit_source(record_fit_t *fit,
       ctx->out_height  = height ? height : 1;
       ctx->out_stride  = out_w * bpp;
       /* B,G,R,X bytes are a little-endian ARGB8888 word */
-      ctx->in_fmt      = bgrx ? SCALER_FMT_ARGB8888 : SCALER_FMT_BGR24;
-      ctx->out_fmt     = ctx->in_fmt;
       ctx->scaler_type = SCALER_TYPE_BILINEAR;
       /* A failed rebuild must also invalidate the previous dimensions. */
       fit->source_dims = 0;
-      if (!scaler_ctx_gen_filter(ctx))
-         return NULL;
+      free(fit->rows);
+      fit->rows        = NULL;
+      /* A row at a time, which needs no frame in between and leaves the
+       * rows it works on in the cache. Not for a frame of the same size,
+       * nor for one reduced beyond what it has room for. */
+      ctx->in_fmt      = SCALER_FMT_ARGB8888;
+      ctx->out_fmt     = SCALER_FMT_ARGB8888;
+      if (scaler_ctx_gen_filter_stream(ctx))
+      {
+         if (!bgrx && !(fit->rows = (uint32_t*)malloc(
+                     ((size_t)vp_w + ctx->out_width) * sizeof(uint32_t)
+                     + RECORD_FIT_PAD)))
+         {
+            scaler_ctx_gen_reset(ctx);
+            return NULL;
+         }
+      }
+      else
+      {
+         ctx->in_fmt   = bgrx ? SCALER_FMT_ARGB8888 : SCALER_FMT_BGR24;
+         ctx->out_fmt  = ctx->in_fmt;
+         if (!scaler_ctx_gen_filter(ctx))
+            return NULL;
+      }
       fit->source_dims = vp_dims;
       fit->out_dims    = dims;
       fit->bgrx        = bgrx;
    }
    return fit->source;
+}
+
+typedef struct
+{
+   uint8_t *out;
+   size_t stride;
+} record_fit_rows_t;
+
+static INLINE void record_fit_bgr24_row(void *user, const uint32_t *pixels,
+      unsigned width, unsigned y)
+{
+   record_fit_rows_t *to = (record_fit_rows_t*)user;
+   conv_argb8888_bgr24(to->out + y * to->stride, pixels, (int)width, 1,
+         (int)width * 3, (int)width * 4);
 }
 
 /* What was read, into the recording's frame, in the row order it has */
@@ -115,9 +168,53 @@ static INLINE void record_fit_scale(record_fit_t *fit, uint8_t *out)
    unsigned bpp           = fit->bgrx ? 4 : 3;
    unsigned x = (VIDEO_SCALE_W(fit->out_dims) - ctx->out_width)  / 2;
    unsigned y = (VIDEO_SCALE_H(fit->out_dims) - ctx->out_height) / 2;
-   memset(out, 0, VIDEO_SCALE_AREA(fit->out_dims) * bpp);
-   scaler_ctx_scale_direct(ctx, out
-         + ((size_t)y * VIDEO_SCALE_W(fit->out_dims) + x) * bpp, fit->source);
+   size_t stride = (size_t)VIDEO_SCALE_W(fit->out_dims) * bpp;
+   unsigned height = VIDEO_SCALE_H(fit->out_dims);
+   uint8_t *to   = out + y * stride + (size_t)x * bpp;
+   size_t past   = (size_t)(x + ctx->out_width) * bpp;
+   unsigned i;
+
+   /* Black where the picture does not come */
+   memset(out, 0, y * stride);
+   if (past - x * (size_t)bpp < stride)
+      for (i = y; i < y + ctx->out_height; i++)
+      {
+         memset(out + i * stride, 0, (size_t)x * bpp);
+         memset(out + i * stride + past, 0, stride - past);
+      }
+   i = y + ctx->out_height;
+   memset(out + i * stride, 0, (height - i) * stride);
+
+   if (ctx->streaming)
+   {
+      struct scaler_stream st;
+      record_fit_rows_t rows;
+      const uint8_t *in = fit->source;
+      uint32_t *made    = fit->rows ? fit->rows + ctx->in_width : NULL;
+      rows.out          = to;
+      rows.stride       = stride;
+      scaler_stream_init(&st);
+      for (i = 0; i < (unsigned)ctx->in_height
+            && !scaler_stream_done(&st, ctx); i++, in += ctx->in_stride)
+      {
+         int ahead;
+         if (i + 1 < (unsigned)ctx->in_height)
+            for (ahead = 0; ahead < ctx->in_stride; ahead += 64)
+               RECORD_FIT_PREFETCH(in + ctx->in_stride + ahead);
+         if (made)
+         {
+            conv_bgr24_argb8888(fit->rows, in, ctx->in_width, 1,
+                  ctx->in_width * 4, ctx->in_stride);
+            scaler_ctx_stream_push(ctx, &st, fit->rows, made, 0,
+                  record_fit_bgr24_row, &rows);
+         }
+         else
+            scaler_ctx_stream_push(ctx, &st, (const uint32_t*)in,
+                  (uint32_t*)to, stride / sizeof(uint32_t), NULL, NULL);
+      }
+   }
+   else
+      scaler_ctx_scale(ctx, to, fit->source);
 }
 
 #endif

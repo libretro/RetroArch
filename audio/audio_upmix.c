@@ -2759,7 +2759,7 @@ void audio_upmix_pack_discrete(audio_upmix_t *up, int16_t *out,
          out[k + 2] = pcm ? pcm[pos] : (int16_t)audio_float_to_s16_sat(extras[pos]);
       }
    }
-   up->lfe_state = lfe;
+   up->lfe_state = audio_upmix_settle(lfe);
 }
 
 static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,
@@ -2902,7 +2902,7 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       if (up->sr  >= 0) out[up->sr]  = r * UPMIX_REAR_GAIN;
       out += ch;
    }
-   up->lfe_state = lfe;
+   up->lfe_state = audio_upmix_settle(lfe);
 }
 
 void audio_upmix_process(audio_upmix_t *up, float *out, const float *in, size_t frames)

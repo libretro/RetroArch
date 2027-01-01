@@ -299,8 +299,13 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_SENSOR_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_SETUP_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PORT_SETUP_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_MAPPING_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_MAPPING_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_PERIPHERAL_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PERIPHERAL_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_BEHAVIOR_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_BEHAVIOR_SETTINGS, TITLE_VARIANT_PLAIN },
 #ifdef HAVE_NETWORKING
    { MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST, MENU_ENUM_LABEL_VALUE_NETPLAY_REQUEST_DEVICES, TITLE_VARIANT_PLAIN },
+   { MSG_LINK_PLAY, MSG_LINK_PLAY, TITLE_VARIANT_PLAIN },
    { MSG_REMOTE_PAD_MENU, MSG_REMOTE_PAD_MENU, TITLE_VARIANT_PLAIN },
    { MSG_REMOTE_PAD_LAYOUT, MSG_REMOTE_PAD_LAYOUT, TITLE_VARIANT_PLAIN },
    { MSG_REMOTE_PAD_RECEIVE, MSG_REMOTE_PAD_RECEIVE, TITLE_VARIANT_PLAIN },
@@ -340,13 +345,14 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_THUMBNAILS_DIRECTORY, MENU_ENUM_LABEL_VALUE_THUMBNAILS_DIRECTORY, TITLE_VARIANT_FILL },
    { MENU_ENUM_LABEL_RGUI_CONFIG_DIRECTORY, MENU_ENUM_LABEL_VALUE_RGUI_CONFIG_DIRECTORY, TITLE_VARIANT_FILL },
    { MENU_ENUM_LABEL_LOG_DIR, MENU_ENUM_LABEL_VALUE_LOG_DIR, TITLE_VARIANT_FILL },
+   { MSG_MANAGE_DRIVES, MSG_MANAGE_DRIVES, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_LOAD_CONTENT_LIST, MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_NETPLAY, MENU_ENUM_LABEL_VALUE_NETPLAY, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_INFORMATION_LIST, MENU_ENUM_LABEL_VALUE_INFORMATION_LIST, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_INFORMATION, MENU_ENUM_LABEL_VALUE_INFORMATION, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_SETTINGS, MENU_ENUM_LABEL_VALUE_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER, TITLE_VARIANT_PLAIN },
-   { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_VALUE_CORE_LIST, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_VALUE_CORE_LIST, TITLE_VARIANT_SEARCH },
    { MENU_ENUM_LABEL_LOAD_CONTENT_SPECIAL, MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_SPECIAL, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_HELP, MENU_ENUM_LABEL_VALUE_HELP_LIST, TITLE_VARIANT_COPY },
    { MENU_ENUM_LABEL_INPUT_OVERLAY, MENU_ENUM_LABEL_VALUE_OVERLAY_PRESET, TITLE_VARIANT_FILL_SEARCH },
@@ -368,6 +374,9 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_PL_THUMBNAILS_UPDATER_LIST, MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_RETROPAD_BINDS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_RETROPAD_BINDS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PORT_CONTROLLERS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PORT_ANALOG, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PORT_OPTIONS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_PORT_PERIPHERALS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_CONTROLLERS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_CONTROLLERS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_HEADSET_CONTROLS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_HEADSET_CONTROLS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_INPUT_HOTKEY_BINDS_LIST, MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BINDS, TITLE_VARIANT_PLAIN },
@@ -429,6 +438,7 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_INPUT_PLAYS_AS_ADD, MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_GROUP, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_GROUP, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT, MSG_MEDIA_LAYOUT_EDIT, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS, MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, TITLE_VARIANT_PLAIN },
 };
@@ -503,6 +513,17 @@ static int action_get_title_from_enum(
          strlcpy(s, title, len);
          return 1;
       case TITLE_VARIANT_SEARCH:
+         if (menu_type == FILE_TYPE_CORE_CATEGORY && path && *path)
+         {
+            if (e->title == MENU_ENUM_LABEL_VALUE_CORE_LIST)
+            {
+               const menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+               if (stack && stack->size && stack->list[stack->size - 1].alt)
+                  path = stack->list[stack->size - 1].alt;
+            }
+            menu_title_path_search(s, len, path, false);
+            return 0;
+         }
          action_get_title_fill_search_filter_default(
                (enum msg_hash_enums)e->title, s, len);
          return 0;
@@ -713,6 +734,12 @@ static int action_get_title_dropdown_item(
                else if ((enum_idx >= MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX) &&
                      (enum_idx <= MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_LAST))
                   enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX;
+               else if (menu_setting_is_player_analog(enum_idx))
+               {
+                  rarch_setting_t *analog = menu_setting_find_enum(enum_idx);
+                  if (analog)
+                     enum_idx = (enum msg_hash_enums)analog->enum_value_idx;
+               }
                else if ((enum_idx >= MENU_ENUM_LABEL_INPUT_AIM_STICK) &&
                      (enum_idx <= MENU_ENUM_LABEL_INPUT_AIM_STICK_LAST))
                   enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_AIM_STICK;
@@ -731,6 +758,8 @@ static int action_get_title_dropdown_item(
                else if (
                         (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                          && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
+                     || (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT
+                         && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP)
                      || enum_idx - 2 == MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY)
                {
                   /* The row's own label */
@@ -1226,13 +1255,25 @@ static int action_get_title_video_screen_settings_list(
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* A display's HDR page: the display's key, its path */
+/* A display's HDR or screen layout page: the display it is open for now,
+ * which the companion can change, else the one its path has */
 static int action_get_title_video_hdr_display_settings_list(
       const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
 {
-   if (path)
-      strlcpy(s, path, len);
+   const char *key = menu_setting_video_hdr_display_key();
+   if (*key || path)
+      strlcpy(s, *key ? key : path, len);
+   return 0;
+}
+
+static int action_get_title_video_layout_display_settings_list(
+      const char *path, const char *label,
+      unsigned menu_type, char *s, size_t len)
+{
+   const char *key = menu_setting_video_layout_display_key();
+   if (*key || path)
+      strlcpy(s, *key ? key : path, len);
    return 0;
 }
 #endif
@@ -1318,6 +1359,8 @@ static int menu_cbs_init_bind_title_compare_label(menu_file_list_cbs_t *cbs,
 #ifdef HAVE_VIDEO_WINDOWS
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST,
          action_get_title_video_hdr_display_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST,
+         action_get_title_video_layout_display_settings_list},
 #endif
 #ifdef HAVE_CHEEVOS
       {MENU_ENUM_LABEL_DEFERRED_ACHIEVEMENTS_SUBMENU_LIST,

@@ -46,11 +46,16 @@
  *   - One writer at a time.
  *   - words holds 2 * RETRO_SEQLATCH_WORDS(len) entries, len being the
  *     record's size, the same on every call.
+ *   - A record whose tail is not always in use can leave it out:
+ *     retro_seqlatch_publish_part() with the full record's word count,
+ *     and a reader that loads the head, then the tail if the head says
+ *     so, between retro_seqlatch_begin() and retro_seqlatch_valid().
  *
  * Header only.  Needs lock-free atomics (RETRO_ATOMIC_LOCK_FREE) to be
  * of use between threads.
  */
 
+#include <boolean.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -59,9 +64,9 @@
 
 #define RETRO_SEQLATCH_WORDS(size) (((size) + sizeof(int) - 1) / sizeof(int))
 
-/* Writer: stores len bytes of src as the record. */
-static INLINE void retro_seqlatch_publish(retro_atomic_int_t *seq,
-      retro_atomic_int_t *words, const void *src, size_t len)
+/* Writer: stores the first len bytes of a record of stride words. */
+static INLINE void retro_seqlatch_publish_part(retro_atomic_int_t *seq,
+      retro_atomic_int_t *words, size_t stride, const void *src, size_t len)
 {
    size_t n = RETRO_SEQLATCH_WORDS(len);
    int s    = retro_atomic_load_relaxed_int(seq);
@@ -71,7 +76,7 @@ static INLINE void retro_seqlatch_publish(retro_atomic_int_t *seq,
    for (c = 1; c <= 2; c++)
    {
       size_t i;
-      retro_atomic_int_t *copy = words + (c - 1) * n;
+      retro_atomic_int_t *copy = words + (c - 1) * stride;
       retro_atomic_store_release_int(seq, (int)((unsigned)s + c));
       retro_atomic_thread_fence_release();
       for (i = 0; i < n; i++)
@@ -85,6 +90,44 @@ static INLINE void retro_seqlatch_publish(retro_atomic_int_t *seq,
    }
 }
 
+/* Writer: stores len bytes of src as the record. */
+static INLINE void retro_seqlatch_publish(retro_atomic_int_t *seq,
+      retro_atomic_int_t *words, const void *src, size_t len)
+{
+   retro_seqlatch_publish_part(seq, words, RETRO_SEQLATCH_WORDS(len),
+         src, len);
+}
+
+/* Reader: the stamp to read under; an odd one reads the second copy. */
+static INLINE int retro_seqlatch_begin(retro_atomic_int_t *seq)
+{
+   return retro_atomic_load_acquire_int(seq);
+}
+
+/* Reader: bytes from to len of a copy into dst, from rounded down to a
+ * word. */
+static INLINE void retro_seqlatch_load(retro_atomic_int_t *copy, void *dst,
+      size_t from, size_t len)
+{
+   size_t i;
+   size_t n = RETRO_SEQLATCH_WORDS(len);
+   for (i = from / sizeof(int); i < n; i++)
+   {
+      int w      = retro_atomic_load_relaxed_int(&copy[i]);
+      size_t off = i * sizeof(int);
+      memcpy((char*)dst + off, &w,
+            len - off < sizeof(int) ? len - off : sizeof(int));
+   }
+}
+
+/* Reader: whether what was loaded since retro_seqlatch_begin() gave s is
+ * one record. */
+static INLINE bool retro_seqlatch_valid(retro_atomic_int_t *seq, int s)
+{
+   retro_atomic_thread_fence_acquire();
+   return retro_atomic_load_relaxed_int(seq) == s;
+}
+
 /* Reader: copies the record into dst, which it may write more than once.
  * @return the stamp the copy was read under. */
 static INLINE int retro_seqlatch_read(retro_atomic_int_t *seq,
@@ -93,18 +136,9 @@ static INLINE int retro_seqlatch_read(retro_atomic_int_t *seq,
    size_t n = RETRO_SEQLATCH_WORDS(len);
    for (;;)
    {
-      size_t i;
-      int s                    = retro_atomic_load_acquire_int(seq);
-      retro_atomic_int_t *copy = words + ((s & 1) ? n : 0);
-      for (i = 0; i < n; i++)
-      {
-         int w      = retro_atomic_load_relaxed_int(&copy[i]);
-         size_t off = i * sizeof(int);
-         memcpy((char*)dst + off, &w,
-               len - off < sizeof(int) ? len - off : sizeof(int));
-      }
-      retro_atomic_thread_fence_acquire();
-      if (retro_atomic_load_relaxed_int(seq) == s)
+      int s = retro_seqlatch_begin(seq);
+      retro_seqlatch_load(words + ((s & 1) ? n : 0), dst, 0, len);
+      if (retro_seqlatch_valid(seq, s))
          return s;
    }
 }

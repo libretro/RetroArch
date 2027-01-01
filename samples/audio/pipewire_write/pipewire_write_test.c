@@ -98,7 +98,8 @@ static pipewire_core_t *g_core; /* what an init is given, if anything */
 bool pipewire_core_init(pipewire_core_t **pw, const char *n, const struct pw_registry_events *e) { (void)n; (void)e; *pw = g_core; return g_core != NULL; }
 void pipewire_core_deinit(pipewire_core_t *pw) { (void)pw; }
 bool pipewire_core_wait_resync(pipewire_core_t *pw) { (void)pw; return true; }
-bool pipewire_stream_set_active(struct pw_thread_loop *l, struct pw_stream *s, bool a) { (void)l; (void)s; (void)a; return true; }
+static unsigned g_deactivated;
+bool pipewire_stream_set_active(struct pw_thread_loop *l, struct pw_stream *s, bool a) { (void)l; (void)s; if (!a) g_deactivated++; return true; }
 struct pw_properties *pw_properties_new(const char *key, ...) { (void)key; return NULL; }
 int pw_properties_set(struct pw_properties *p, const char *k, const char *v) { (void)p; (void)k; (void)v; return 0; }
 int pw_properties_setf(struct pw_properties *p, const char *k, const char *f, ...) { (void)p; (void)k; (void)f; return 0; }
@@ -305,6 +306,90 @@ int main(void)
       CHECK(available_buffer == &buffer && buffers_queued == 2 && !chunk.size,
             "playback recycles an unmapped buffer empty", buffers_queued, 2);
       available_buffer = NULL;
+   }
+
+   /* Capture lends the ring's own bytes, whole and in one piece or not
+    * at all. A stop while a loan or a read is out moves nothing under
+    * it: the reader drops what is stale when it next looks. */
+   {
+      pipewire_microphone_t *mic = (pipewire_microphone_t*)calloc(1, sizeof(*mic));
+      if (mic)
+      {
+         static uint8_t in[512], out[512];
+         const uint8_t *lent;
+         uint32_t widx, ridx, i;
+         mic->pw             = &core;
+         mic->stream         = (struct pw_stream*)(uintptr_t)1;
+         mic->frame_size     = 4;
+         mic->highwater_mark = 65536;
+         for (i = 0; i < sizeof(in); i++)
+            in[i] = (uint8_t)(i * 7);
+         core.nonblock = true;
+#define MIC_PUT(n) do { \
+         spa_ringbuffer_get_write_index(&mic->ring, &widx); \
+         spa_ringbuffer_write_data(&mic->ring, mic->buffer, RINGBUFFER_SIZE, \
+               widx & RINGBUFFER_MASK, in, (n)); \
+         spa_ringbuffer_write_update(&mic->ring, widx + (n)); } while (0)
+         MIC_PUT(512);
+         lent = (const uint8_t*)pwire_microphone_borrow(mic, 256);
+         CHECK(lent == mic->buffer && !memcmp(lent, in, 256),
+               "capture lends its ring", 0, 0);
+         CHECK(!pwire_microphone_borrow(mic, 516), "not more than it has", 0, 0);
+         CHECK(!pwire_microphone_borrow(mic, 254), "nor part of a sample", 0, 0);
+         g_state = PW_STREAM_STATE_PAUSED;
+         CHECK(!pwire_microphone_borrow(mic, 256), "nor while paused", 0, 0);
+         g_state = PW_STREAM_STATE_STREAMING;
+         /* started, a stream the graph pauses is still ours */
+         CHECK(!pwire_microphone_mic_alive(&core, mic), "not alive before a start", 0, 0);
+         pwire_microphone_start_mic(&core, mic);
+         g_state = PW_STREAM_STATE_PAUSED;
+         CHECK(pwire_microphone_mic_alive(&core, mic), "alive while relinked", 0, 1);
+         g_state = PW_STREAM_STATE_ERROR;
+         CHECK(!pwire_microphone_mic_alive(&core, mic), "not after an error", 1, 0);
+         g_state = PW_STREAM_STATE_PAUSED;
+         g_deactivated = 0;
+         pwire_microphone_stop_mic(&core, mic);
+         CHECK(g_deactivated == 1 && !pwire_microphone_mic_alive(&core, mic),
+               "a stop reaches a stream the graph has paused", g_deactivated, 1);
+         g_state = PW_STREAM_STATE_STREAMING;
+         pwire_microphone_wait_readable(&core, mic, 1);
+         mic->ring.readindex = 0;
+         pwire_microphone_release(mic, 256);
+         CHECK(pwire_microphone_borrow(mic, 256) == mic->buffer + 256,
+               "the next loan follows the last", 0, 0);
+
+         /* stopped with that loan out, and started again */
+         pwire_microphone_stop_mic(&core, mic);
+         pwire_microphone_release(mic, 256);
+         CHECK(spa_ringbuffer_get_read_index(&mic->ring, &ridx) == 0,
+               "a loan returned after a stop leaves the ring whole",
+               spa_ringbuffer_get_read_index(&mic->ring, &ridx), 0);
+         MIC_PUT(128);
+         memset(out, 0, sizeof(out));
+         CHECK(pwire_microphone_read(&core, mic, out, 128) == 128
+               && !memcmp(out, in, 128), "new capture is read whole", 0, 0);
+
+         /* stopped with stale samples queued */
+         MIC_PUT(300);
+         pwire_microphone_stop_mic(&core, mic);
+         MIC_PUT(64);
+         CHECK(pwire_microphone_wait_readable(&core, mic, 64) == 64,
+               "only what followed the stop is left",
+               pwire_microphone_wait_readable(&core, mic, 64), 64);
+         CHECK(pwire_microphone_read(&core, mic, out, 64) == 64
+               && !memcmp(out, in, 64), "and reads back", 0, 0);
+
+         /* two samples short of the wrap */
+         mic->ring.readindex = mic->ring.writeindex = RINGBUFFER_SIZE - 8;
+         MIC_PUT(64);
+         CHECK(!pwire_microphone_borrow(mic, 64), "no loan across the wrap", 0, 0);
+         CHECK(pwire_microphone_read(&core, mic, out, 64) == 64
+               && !memcmp(out, in, 64), "which read() crosses", 0, 0);
+#undef MIC_PUT
+         free(mic);
+      }
+      else
+         CHECK(0, "the capture loan's mic", 0, 0);
    }
 
    /* The lend pair: the ring's span to its wrap, published as a write

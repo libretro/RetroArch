@@ -41,6 +41,15 @@ typedef bool (*frontend_clipboard_reader_t)(const char *text, size_t length,
 bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
       void *userdata);
 
+#if (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)) || \
+      ((defined(HAVE_X11) || (defined(HAVE_WAYLAND) && defined(HAVE_THREADS))) && \
+       defined(HAVE_RPNG) && !defined(__APPLE__) && !defined(ANDROID))
+#define HAVE_CLIPBOARD_BINARY
+bool frontend_clipboard_read_binary(const char *mime,
+      frontend_clipboard_reader_t reader, void *userdata);
+bool frontend_clipboard_set_binary(const char *mime, const void *data, size_t size);
+#endif
+
 /* A single native file reference, returned as a malloc-owned UTF-8 path. */
 char *frontend_clipboard_get_file(void);
 

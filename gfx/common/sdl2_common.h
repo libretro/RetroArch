@@ -102,6 +102,8 @@ typedef struct _sdl2_video
 
    SDL_Window *window;
    SDL_Renderer *renderer;
+   /* See sdl2_window_change_fullscreen() */
+   unsigned windowed_dims;
 
    void *font_data;
    const font_renderer_driver_t *font_driver;
@@ -202,6 +204,19 @@ void sdl2_set_handles(void *data, enum rarch_display_type
 
 /* Gives 'win' RetroArch's icon */
 void sdl2_window_set_icon(SDL_Window *win);
+
+/* The driver's window 'win' was made: sdl2_fullscreen_in_place() is
+ * about it from now on */
+void sdl2_fullscreen_window_made(SDL_Window *win);
+/* Any thread: whether a borderless fullscreen toggle changes the window
+ * there is; RETROARCH_FULLSCREEN_IN_PLACE=0 in the environment has it
+ * restart the drivers */
+bool sdl2_fullscreen_in_place(void);
+/* 'win' to borderless fullscreen or to a window of 'dims'. The size it
+ * last had as one from here is in 'windowed_dims', 0 for none yet.
+ * False when SDL refuses. */
+bool sdl2_window_change_fullscreen(SDL_Window *win, unsigned dims,
+      unsigned *windowed_dims, bool fullscreen);
 
 #ifdef HAVE_VIDEO_WINDOWS
 /* A secondary screen's OpenGL window, window->state from create to

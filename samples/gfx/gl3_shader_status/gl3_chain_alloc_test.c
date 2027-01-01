@@ -482,17 +482,32 @@ static void test_viewer_colour(void)
       CHECK(gl3_pass_build(chain->passes[0])
             && test_colour_compiles == before + 2,
             "replaced stages kept a stale colour rewrite");
+      CHECK(gl3_filter_chain_converts_viewer(chain),
+            "a viewer chain does not say it converts HDR pictures");
       gl3_chain_free(chain);
    }
    test_colour_refused = true;
    chain = chain_of(1, vs, fs);
-   CHECK(!chain, "unsupported colour rewrite fell back to a frame copy");
-   gl3_chain_free(chain);
+   CHECK(chain && !chain->passes[0]->frame_copy
+         && !gl3_filter_chain_converts_viewer(chain),
+         "a pass that can't convert HDR pictures cost the others their chain");
+   before = test_colour_compiles;
    test_colour_refused = false;
+   if (chain)
+   {
+      CHECK(gl3_pass_build(chain->passes[0]) && test_colour_compiles == before,
+            "rebuilding a pass asked for a refused colour rewrite again");
+      gl3_pass_set_blob(chain->passes[0], GL_VERTEX_SHADER, slang_blob_ref(vs));
+      CHECK(gl3_pass_build(chain->passes[0])
+            && gl3_filter_chain_converts_viewer(chain),
+            "replaced stages kept a refused colour rewrite");
+   }
+   gl3_chain_free(chain);
    chain_viewer_colour = false;
    before = test_colour_compiles;
    chain = chain_of(1, vs, fs);
-   CHECK(chain && test_colour_compiles == before,
+   CHECK(chain && test_colour_compiles == before
+         && !gl3_filter_chain_converts_viewer(chain),
          "ordinary core chain requested viewer colour conversion");
    gl3_chain_free(chain);
    slang_blob_unref(vs);

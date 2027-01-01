@@ -56,6 +56,9 @@
  * for its slot can only be malformed and reads back as invalid. */
 #define RTL_JSON_VALUE_SIZE 32
 
+/* Before the path of the log, in a file put aside for it */
+#define RTL_JSON_LOG ",\n  \"log\": \""
+
 typedef struct
 {
    char *current_entry_val;
@@ -134,24 +137,38 @@ static bool runtime_log_parse_unsigned(const char *str, unsigned *out)
    return true;
 }
 
+/* Numbers with one of @separators after each but the last, which ends the
+ * string or stands before @last. @out is left alone unless all are there. */
+static bool runtime_log_parse_numbers(const char *str,
+      const char *separators, char last, unsigned *out)
+{
+   unsigned numbers[6];
+   size_t i;
+   size_t count = strlen(separators) + 1;
+
+   for (i = 0; i < count; i++)
+   {
+      char *end  = NULL;
+      numbers[i] = (unsigned)strtoul(str, &end, 10);
+      if (     end == str
+            || (  (i + 1 < count) ? *end != separators[i]
+                  : (*end && *end != last)))
+         return false;
+      str        = end + 1;
+   }
+   memcpy(out, numbers, count * sizeof(*out));
+   return true;
+}
+
 /* Parses log file referenced by runtime_log->path.
- * Does nothing if log file does not exist. */
+ * Does nothing if log file does not exist. What can be read of a damaged
+ * one is kept: the next save writes over it. */
 static void runtime_log_read_file(runtime_log_t *runtime_log)
 {
    rjson_t* parser;
-   unsigned runtime_hours      = 0;
-   unsigned runtime_minutes    = 0;
-   unsigned runtime_seconds    = 0;
-
-   unsigned last_played_year   = 0;
-   unsigned last_played_month  = 0;
-   unsigned last_played_day    = 0;
-   unsigned last_played_hour   = 0;
-   unsigned last_played_minute = 0;
-   unsigned last_played_second = 0;
-
+   unsigned runtime[3]         = {0};
+   unsigned last_played[6]     = {0};
    unsigned play_count         = 0;
-
    unsigned state_slot         = UINT_MAX;
 
    RtlJSONContext context      = {0};
@@ -165,11 +182,21 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
     * fstat).  A missing log - the first-run case - is silent, as
     * it always was; the stat runs only when there is a failure to
     * classify. */
+   if (path_is_unanswered(runtime_log->path))
+   {
+      RARCH_ERR("[Runtime] Not read, its share does not answer: \"%s\".\n", runtime_log->path);
+      runtime_log->unread = true;
+      return;
+   }
    if (!filestream_read_file(runtime_log->path,
          (void**)&file_buf, &file_len))
    {
-      if (path_is_valid(runtime_log->path))
+      /* One on a share that does not answer may hold hours of play */
+      if (path_presence_soon(runtime_log->path) != 0)
+      {
          RARCH_ERR("[Runtime] Failed to open runtime log file: \"%s\".\n", runtime_log->path);
+         runtime_log->unread = true;
+      }
       return;
    }
 
@@ -177,6 +204,7 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
    if (!(parser = rjson_open_lent(file_buf, (size_t)file_len)))
    {
       RARCH_ERR("[Runtime] Failed to create JSON parser.\n");
+      runtime_log->unread = true;
       goto end;
    }
 
@@ -204,11 +232,6 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
             (int)rjson_get_source_line(parser),
             (int)rjson_get_source_column(parser),
             (*rjson_get_error(parser) ? rjson_get_error(parser) : "format error"));
-
-      /* Free parser and bail out - do not process
-       * partial/corrupt data */
-      rjson_free(parser);
-      goto end;
    }
 
    /* Free parser */
@@ -216,127 +239,124 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
 
    /* Process string values read from JSON file */
 
-   /* Runtime */
-   if (*context.runtime_string)
+   if (     *context.runtime_string
+         && !runtime_log_parse_numbers(context.runtime_string, "::", '\n',
+               runtime))
+      RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
+   else
    {
-      const char *str = context.runtime_string;
-      char *end       = NULL;
-      unsigned long val;
-
-      /* Hours */
-      val           = strtoul(str, &end, 10);
-      if (end == str || *end != ':')
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_hours = (unsigned)val;
-      str           = end + 1;
-
-      /* Minutes */
-      val             = strtoul(str, &end, 10);
-      if (end == str || *end != ':')
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_minutes = (unsigned)val;
-      str             = end + 1;
-
-      /* Seconds */
-      val             = strtoul(str, &end, 10);
-      if (end == str || (*end != '\0' && *end != '\n'))
-      {
-         RARCH_ERR("[Runtime] Invalid \"runtime\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-      runtime_seconds = (unsigned)val;
+      runtime_log->runtime.hours      = runtime[0];
+      runtime_log->runtime.minutes    = runtime[1];
+      runtime_log->runtime.seconds    = runtime[2];
    }
 
-   /* Last played */
-   if (*context.last_played_string)
-   {
-      const char *str  = context.last_played_string;
-      char *end        = NULL;
-
-      last_played_year = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != '-')
-         goto invalid;
-      str = end + 1;
-
-      last_played_month = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != '-')
-         goto invalid;
-      str = end + 1;
-
-      last_played_day   = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ' ')
-         goto invalid;
-      str = end + 1;
-
-      last_played_hour  = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ':')
-         goto invalid;
-      str = end + 1;
-
-      last_played_minute = (unsigned)strtoul(str, &end, 10);
-      if (!end || *end != ':')
-         goto invalid;
-      str = end + 1;
-
-      last_played_second = (unsigned)strtoul(str, &end, 10);
-      if (!end || (*end != '\0' && *end != ' '))
-         goto invalid;
-
-      goto parsed;
-
-invalid:
+   if (     *context.last_played_string
+         && !runtime_log_parse_numbers(context.last_played_string, "-- ::", ' ',
+               last_played))
       RARCH_ERR("[Runtime] Invalid \"last played\" entry detected: \"%s\".\n", runtime_log->path);
-      goto end;
-
-parsed:
-      ; /* continue normal flow */
-   }
-
-   /* Play count */
-   if (*context.play_count)
+   else
    {
-      if (!runtime_log_parse_unsigned(context.play_count, &play_count))
-      {
-         RARCH_ERR("[Runtime] Invalid \"play count\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
-   }
-   /* State slot */
-   if (*context.state_slot)
-   {
-      if (!runtime_log_parse_unsigned(context.state_slot, &state_slot))
-      {
-         RARCH_ERR("[Runtime] Invalid \"state slot\" entry detected: \"%s\".\n", runtime_log->path);
-         goto end;
-      }
+      runtime_log->last_played.year   = last_played[0];
+      runtime_log->last_played.month  = last_played[1];
+      runtime_log->last_played.day    = last_played[2];
+      runtime_log->last_played.hour   = last_played[3];
+      runtime_log->last_played.minute = last_played[4];
+      runtime_log->last_played.second = last_played[5];
    }
 
-   /* If we reach this point then all is well
-    * > Assign values to runtime_log object */
-   runtime_log->runtime.hours      = runtime_hours;
-   runtime_log->runtime.minutes    = runtime_minutes;
-   runtime_log->runtime.seconds    = runtime_seconds;
+   if (     *context.play_count
+         && !runtime_log_parse_unsigned(context.play_count, &play_count))
+      RARCH_ERR("[Runtime] Invalid \"play count\" entry detected: \"%s\".\n", runtime_log->path);
+   else
+      runtime_log->play_count         = play_count;
 
-   runtime_log->last_played.year   = last_played_year;
-   runtime_log->last_played.month  = last_played_month;
-   runtime_log->last_played.day    = last_played_day;
-   runtime_log->last_played.hour   = last_played_hour;
-   runtime_log->last_played.minute = last_played_minute;
-   runtime_log->last_played.second = last_played_second;
-
-   runtime_log->play_count         = play_count;
-
-   runtime_log->state_slot         = state_slot;
+   if (     *context.state_slot
+         && !runtime_log_parse_unsigned(context.state_slot, &state_slot))
+      RARCH_ERR("[Runtime] Invalid \"state slot\" entry detected: \"%s\".\n", runtime_log->path);
+   else
+      runtime_log->state_slot         = state_slot;
 
 end:
    /* Release file contents */
    free(file_buf);
+}
+
+/* Convert from hours, minutes, seconds to microseconds */
+static retro_time_t runtime_log_convert_hms2usec(unsigned hours,
+      unsigned minutes, unsigned seconds)
+{
+   return (   (retro_time_t)hours   * 60 * 60 * 1000000)
+           + ((retro_time_t)minutes * 60      * 1000000)
+           + ((retro_time_t)seconds           * 1000000);
+}
+
+/* The local file for what the log at @path, on a share, could not be
+ * given */
+static bool runtime_log_aside_path(char *s, size_t len, const char *path)
+{
+   return fill_pathname_local_note(s, len, path_get(RARCH_PATH_CONFIG),
+         "runtime_unsaved", path, FILE_PATH_RUNTIME_EXTENSION);
+}
+
+/* What was put aside for the log at @path, or NULL */
+static runtime_log_t *runtime_log_aside_read(const char *path)
+{
+   runtime_log_t *aside = (runtime_log_t*)calloc(1, sizeof(*aside));
+   if (!aside)
+      return NULL;
+   aside->state_slot    = UINT_MAX;
+   if (runtime_log_aside_path(aside->path, sizeof(aside->path), path))
+      runtime_log_read_file(aside);
+   if (aside->play_count || runtime_log_has_runtime(aside))
+      return aside;
+   free(aside);
+   return NULL;
+}
+
+/* Adds @aside to @runtime_log, and takes the later of the two for when
+ * it was last played. */
+static void runtime_log_add(runtime_log_t *runtime_log,
+      const runtime_log_t *aside)
+{
+   const rtl_last_played_t *a = &aside->last_played;
+   const rtl_last_played_t *b = &runtime_log->last_played;
+   unsigned from[6], to[6];
+   unsigned i;
+
+   runtime_log_add_runtime_usec(runtime_log, runtime_log_convert_hms2usec(
+            aside->runtime.hours, aside->runtime.minutes,
+            aside->runtime.seconds));
+   runtime_log->play_count   += aside->play_count;
+
+   from[0] = a->year;  from[1] = a->month;  from[2] = a->day;
+   from[3] = a->hour;  from[4] = a->minute; from[5] = a->second;
+   to[0]   = b->year;  to[1]   = b->month;  to[2]   = b->day;
+   to[3]   = b->hour;  to[4]   = b->minute; to[5]   = b->second;
+   for (i = 0; i < 5 && from[i] == to[i]; i++);
+   if (from[i] > to[i])
+   {
+      runtime_log->last_played   = *a;
+      if (aside->state_slot != UINT_MAX)
+         runtime_log->state_slot = aside->state_slot;
+   }
+}
+
+/* A log on a share, just read, with what was put aside for it */
+static void runtime_log_take_aside(runtime_log_t *runtime_log)
+{
+   runtime_log_t *aside = runtime_log_aside_read(runtime_log->path);
+   if (!aside)
+      return;
+   /* The share did take it, and only its answer was lost */
+   if (!memcmp(&aside->last_played, &runtime_log->last_played,
+            sizeof(aside->last_played)))
+      filestream_delete(aside->path);
+   else
+   {
+      runtime_log_add(runtime_log, aside);
+      runtime_log->aside = true;
+   }
+   free(aside);
 }
 
 /* Initialise runtime log, loading current parameters
@@ -476,20 +496,18 @@ runtime_log_t *runtime_log_init(
 
    runtime_log->state_slot         = UINT_MAX;
 
+   runtime_log->unread             = false;
+   runtime_log->aside              = false;
+
    /* Load existing log file, if it exists (a missing file is
     * handled - silently - inside) */
    runtime_log_read_file(runtime_log);
+   runtime_log->file_runtime       = runtime_log->runtime;
+   runtime_log->file_play_count    = runtime_log->play_count;
+   if (!runtime_log->unread && path_is_share(runtime_log->path))
+      runtime_log_take_aside(runtime_log);
 
    return runtime_log;
-}
-
-/* Convert from hours, minutes, seconds to microseconds */
-static retro_time_t runtime_log_convert_hms2usec(unsigned hours,
-      unsigned minutes, unsigned seconds)
-{
-   return (   (retro_time_t)hours   * 60 * 60 * 1000000)
-           + ((retro_time_t)minutes * 60      * 1000000)
-           + ((retro_time_t)seconds           * 1000000);
 }
 
 /* Setters */
@@ -1180,58 +1198,238 @@ bool runtime_log_has_runtime(runtime_log_t *runtime_log)
 
 /* Saving */
 
-/* Saves specified runtime log to disk */
-void runtime_log_save(runtime_log_t *runtime_log)
+/* With @log, names that as the log it was put aside for */
+static bool runtime_log_write(const runtime_log_t *runtime_log,
+      const char *log)
 {
    /* Fixed text and eleven numbers of at most ten digits */
-   char buf[384];
-   char *dir_end;
+   char local[384];
+   bool ret;
+   /* An octet of @log takes two at most */
+   size_t size = sizeof(local) + (log ? 2 * strlen(log) : 0);
+   char *buf   = log ? (char*)malloc(size) : local;
    int _len;
 
-   if (!runtime_log)
-      return;
-
-   RARCH_LOG("[Runtime] Saving runtime log file: \"%s\".\n", runtime_log->path);
-
-   /* Create the log directory, if required (deferred from
-    * runtime_log_init(), which also runs on read-only paths
-    * that never write a log).  The path stands in for its
-    * directory, cut after the last slash. */
-   if ((dir_end = find_last_slash(runtime_log->path)))
-   {
-      char first = *++dir_end;
-      *dir_end   = '\0';
-      if (     !path_is_directory(runtime_log->path)
-            && !path_mkdir(runtime_log->path))
-      {
-         RARCH_ERR("[Runtime] Failed to create directory for"
-               " runtime log: \"%s\".\n", runtime_log->path);
-         *dir_end = first;
-         return;
-      }
-      *dir_end = first;
-   }
-
+   if (!buf)
+      return false;
    /* Every value is a number, so nothing needs escaping. */
-   _len = snprintf(buf, sizeof(buf),
+   _len = snprintf(buf, size,
          "{\n"
          "  \"version\": \"1.0\",\n"
          "  \"runtime\": \"%u:%02u:%02u\",\n"
          "  \"last_played\": \"%04u-%02u-%02u %02u:%02u:%02u\",\n"
          "  \"play_count\": \"%u\",\n"
-         "  \"state_slot\": \"%u\"\n"
-         "}\n",
+         "  \"state_slot\": \"%u\"%s",
          runtime_log->runtime.hours, runtime_log->runtime.minutes,
          runtime_log->runtime.seconds,
          runtime_log->last_played.year, runtime_log->last_played.month,
          runtime_log->last_played.day,
          runtime_log->last_played.hour, runtime_log->last_played.minute,
          runtime_log->last_played.second,
-         runtime_log->play_count, runtime_log->state_slot);
+         runtime_log->play_count, runtime_log->state_slot,
+         log ? RTL_JSON_LOG : "\n}\n");
+   if (log && _len > 0)
+   {
+      for (; *log; log++)
+      {
+         if (*log == '"' || *log == '\\')
+            buf[_len++] = '\\';
+         buf[_len++]    = *log;
+      }
+      _len += (int)strlcpy(buf + _len, "\"\n}\n", size - _len);
+   }
 
-   if (     _len < 0 || (size_t)_len >= sizeof(buf)
-         || !filestream_write_file_atomic(runtime_log->path, buf, _len))
+   ret = _len > 0 && (size_t)_len < size
+         && filestream_write_file_atomic(runtime_log->path, buf, _len);
+   if (buf != local)
+      free(buf);
+   return ret;
+}
+
+/* Makes the directory of @runtime_log. The path stands in for it, cut
+ * after the last slash. */
+static bool runtime_log_mkdir(runtime_log_t *runtime_log)
+{
+   char first;
+   bool ret;
+   char *dir_end = find_last_slash(runtime_log->path);
+   if (!dir_end)
+      return true;
+   first         = *++dir_end;
+   *dir_end      = '\0';
+   ret           =   path_is_directory(runtime_log->path)
+                  || path_mkdir(runtime_log->path);
+   *dir_end      = first;
+   return ret;
+}
+
+/* Whether the folder that the logs are in is gone with its drive */
+static bool runtime_log_is_away(const runtime_log_t *runtime_log)
+{
+   settings_t *settings = config_get_ptr();
+   const char *dir      = settings->paths.directory_runtime_log;
+   if (!*dir)
+      dir               = settings->paths.directory_playlist;
+   return !path_is_share(runtime_log->path) && path_dir_is_away(dir);
+}
+
+/* Puts what @runtime_log has beyond its file aside, the file being on a
+ * share that does not take it. */
+static void runtime_log_put_aside(const runtime_log_t *runtime_log)
+{
+   runtime_log_t *aside, *before;
+   retro_time_t usec = runtime_log_convert_hms2usec(
+            runtime_log->runtime.hours, runtime_log->runtime.minutes,
+            runtime_log->runtime.seconds)
+      - runtime_log_convert_hms2usec(
+            runtime_log->file_runtime.hours, runtime_log->file_runtime.minutes,
+            runtime_log->file_runtime.seconds);
+
+   if (     runtime_log->play_count <= runtime_log->file_play_count
+         || usec < 0
+         || !(aside = (runtime_log_t*)malloc(sizeof(*aside))))
+      return;
+
+   *aside             = *runtime_log;
+   aside->play_count -= runtime_log->file_play_count;
+   runtime_log_convert_usec2hms(usec, &aside->runtime.hours,
+         &aside->runtime.minutes, &aside->runtime.seconds);
+   /* One that was read has it already */
+   if (     runtime_log->unread
+         && (before = runtime_log_aside_read(runtime_log->path)))
+   {
+      runtime_log_add(aside, before);
+      free(before);
+   }
+   if (     runtime_log_aside_path(aside->path, sizeof(aside->path),
+               runtime_log->path)
+         && runtime_log_mkdir(aside)
+         && runtime_log_write(aside, runtime_log->path))
+      RARCH_LOG("[Runtime] Put aside until it can be written: \"%s\".\n",
+            aside->path);
+   else
+      RARCH_ERR("[Runtime] Could not put the play time aside: \"%s\".\n",
+            aside->path);
+   free(aside);
+}
+
+/* Saves specified runtime log to disk */
+void runtime_log_save(runtime_log_t *runtime_log)
+{
+   if (!runtime_log)
+      return;
+
+   /* The time in it would be replaced by this session's */
+   if (runtime_log->unread)
+   {
+      RARCH_WARN("[Runtime] Not saved, the runtime log file could not be read: \"%s\".\n",
+            runtime_log->path);
+      if (path_is_share(runtime_log->path))
+         runtime_log_put_aside(runtime_log);
+      return;
+   }
+
+   /* One whose folder was gone: its log is read with each entry that is
+    * shown, and this is not looked for there */
+   if (!path_is_share(runtime_log->path))
+      runtime_log_take_aside(runtime_log);
+   if (runtime_log_is_away(runtime_log))
+   {
+      RARCH_WARN("[Runtime] Its folder is gone: \"%s\".\n", runtime_log->path);
+      runtime_log_put_aside(runtime_log);
+      return;
+   }
+
+   RARCH_LOG("[Runtime] Saving runtime log file: \"%s\".\n", runtime_log->path);
+
+   /* Create the log directory, if required (deferred from
+    * runtime_log_init(), which also runs on read-only paths
+    * that never write a log). */
+   if (!runtime_log_mkdir(runtime_log))
+      RARCH_ERR("[Runtime] Failed to create directory for"
+            " runtime log: \"%s\".\n", runtime_log->path);
+   else if (!runtime_log_write(runtime_log, NULL))
       RARCH_ERR("[Runtime] Error writing runtime log file: \"%s\".\n", runtime_log->path);
+   else
+   {
+      runtime_log_t *aside = runtime_log->aside
+            ? runtime_log_aside_read(runtime_log->path) : NULL;
+      if (aside)
+         filestream_delete(aside->path);
+      free(aside);
+      runtime_log->aside   = false;
+      return;
+   }
+   if (path_is_share(runtime_log->path))
+      runtime_log_put_aside(runtime_log);
+}
+
+/* The path of the log that @file is put aside for */
+static bool runtime_log_aside_of(const char *file, char *s, size_t len)
+{
+   int64_t size = 0;
+   void *buf    = NULL;
+   size_t _len  = 0;
+   const char *at;
+   bool ret     = false;
+   if (     filestream_read_file(file, &buf, &size)
+         && (at = strstr((const char*)buf, RTL_JSON_LOG)))
+   {
+      for (at += STRLEN_CONST(RTL_JSON_LOG); *at && *at != '"'; at++)
+      {
+         if (*at == '\\' && at[1])
+            at++;
+         if (_len + 1 >= len)
+            break;
+         s[_len++] = *at;
+      }
+      s[_len] = '\0';
+      ret     = *at == '"' && _len;
+   }
+   free(buf);
+   return ret;
+}
+
+enum kept_result runtime_log_send_aside(const char *file)
+{
+   int there;
+   enum kept_result ret = KEPT_LEFT;
+   runtime_log_t *aside = (runtime_log_t*)calloc(2, sizeof(*aside));
+   runtime_log_t *log   = aside + 1;
+
+   if (!aside)
+      return ret;
+   if (     runtime_log_aside_of(file, log->path, sizeof(log->path))
+         && path_is_share(log->path)
+         && strlcpy(aside->path, file, sizeof(aside->path)) < sizeof(aside->path))
+   {
+      ret               = KEPT_NO_ANSWER;
+      log->state_slot   = UINT_MAX;
+      aside->state_slot = UINT_MAX;
+      if ((there = path_presence(log->path)) > 0)
+         runtime_log_read_file(log);
+      runtime_log_read_file(aside);
+      if (there >= 0 && !log->unread && !aside->unread)
+      {
+         /* The share did take it, and only its answer was lost */
+         bool done = there && !memcmp(&aside->last_played, &log->last_played,
+               sizeof(aside->last_played));
+         if (!done)
+         {
+            runtime_log_add(log, aside);
+            done   = runtime_log_mkdir(log) && runtime_log_write(log, NULL);
+         }
+         if (done)
+         {
+            RARCH_LOG("[Runtime] What was put aside is in \"%s\".\n",
+                  log->path);
+            filestream_delete(file);
+            ret    = KEPT_SENT;
+         }
+      }
+   }
+   free(aside);
+   return ret;
 }
 
 /* Utility functions */

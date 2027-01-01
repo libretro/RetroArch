@@ -10,6 +10,31 @@ views = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(views)
 
 
+class ShaderBurst(unittest.TestCase):
+    def test_slow_rebuild_before_next_press(self):
+        process = Mock()
+        process.poll.return_value = None
+        applied = '[Shaders] Applying shader: "null".\n'
+        with patch.object(views, 'send') as send, \
+                patch.object(views, 'log_text', side_effect=[
+                    '', '', applied, applied, applied, applied * 2]), \
+                patch.object(views.time, 'sleep') as sleep:
+            self.assertIsNone(views.send_burst_prefix(
+                process, '.', 1, 'd3d10', ['SHADER_TOGGLE'] * 2))
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],
+                             [0.05, views.BURST_GAP] * 2)
+
+    def test_missing_application_stops_burst(self):
+        process = Mock()
+        process.poll.return_value = 1
+        with patch.object(views, 'send') as send, \
+                patch.object(views, 'log_text', return_value=''):
+            self.assertIn('command 1', views.send_burst_prefix(
+                process, '.', 1, 'd3d10', ['SHADER_TOGGLE'] * 2))
+            send.assert_called_once_with('SHADER_TOGGLE', 1)
+
+
 class WindowManagerReady(unittest.TestCase):
     def setUp(self):
         self.x11 = Mock()

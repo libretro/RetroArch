@@ -111,6 +111,7 @@ void *task_push_webdav_mkdir(const char *url, bool suppress,
    return stub_record("MKCOL", url, NULL, headers, cb, user_data);
 }
 
+size_t stub_put_len;
 void *task_push_webdav_put_stream(const char *url,
       net_http_source_t source, net_http_source_rewind_t rewind,
       void *source_data, size_t len, bool suppress, const char *headers,
@@ -132,6 +133,7 @@ void *task_push_webdav_put_stream(const char *url,
          break;
       total += (size_t)got;
    }
+   stub_put_len = len;
    return stub_record("PUT", url, NULL, headers, cb, user_data);
 }
 
@@ -168,11 +170,29 @@ void *task_push_http_download_staged_file(const char *url,
    return stub_record("GET", url, NULL, headers, cb, user_data);
 }
 
+void *task_push_http_download_partial_file(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      const char *etag, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
+{
+   (void)etag;
+   return task_push_http_download_staged_file(url, path, mute, title, headers,
+         tap, tap_data, cb, user_data);
+}
+
+unsigned stub_forgotten;
 void *task_push_http_transfer_with_headers(const char *url, bool mute,
       const char *type, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
    (void)mute;
+   /* What nothing waits for goes on beside the request that is made next */
+   if (type && !strcmp(type, "DELETE") && strstr(url, "/deleted/retroarch-"))
+   {
+      stub_forgotten++;
+      cb(NULL, NULL, user_data, NULL);
+      return &stub_forgotten;
+   }
    return stub_record(type ? type : "GET", url, NULL, headers, cb, user_data);
 }
 

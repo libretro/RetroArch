@@ -95,11 +95,12 @@ jobs:
           # Runtime updates belong to setup-msys2 above, which can restart
           # its shell. These retries install dependencies only.
           p=$MINGW_PACKAGE_PREFIX
-          pkgs="base-devel git $p-gettext $p-gobject-introspection
-            $p-graphite2 $p-p11-kit $p-cc $p-pkgconf"
-          # MSYS2 is letting go of MINGW64: it has no Qt any more. The
-          # build there is the one with the native companion.
-          [ "${{ matrix.sys }}" = MINGW64 ] || pkgs="$pkgs $p-qt6-base"
+          pkgs="base-devel git $p-gettext $p-p11-kit $p-cc $p-pkgconf $p-python"
+          # MSYS2 is letting go of MINGW64: it has no Qt any more, nor
+          # what Qt brings in. The build there is the one with the
+          # native companion.
+          [ "${{ matrix.sys }}" = MINGW64 ] || pkgs="$pkgs $p-qt6-base
+            $p-gobject-introspection $p-graphite2"
           # One that is no longer there will not be on another mirror
           if ! why=$(pacman -Sp --needed --print-format %n $pkgs 2>&1 >/dev/null); then
             echo "::error title=${{ matrix.sys }} packages::$(echo $why)"
@@ -160,6 +161,7 @@ jobs:
           rm -rf dist
           mkdir -p dist
           cp retroarch.exe dist/
+          sh tools/stage_gamepads.sh dist/autoconfig
           ldd retroarch.exe | grep "$MINGW_PREFIX" | awk '{print $3}' | xargs -I {} cp {} dist/ || true
 
       - name: Archive build artifacts

@@ -3,7 +3,7 @@
  *
  * The suite includes tasks/task_pl_thumbnail_download.c so it can run
  * the per-entry handler on a handle it builds, against the real queue.
- * task_push_http_download_file() is stubbed with a task of its own that
+ * task_push_http_thumbnail() is stubbed with a task of its own that
  * stands in for the transfer: it finishes when the lane lets it, and its
  * callback is the thumbnail task's own.
  *
@@ -56,6 +56,8 @@ struct transfer
    retro_task_callback_t cb;
    void                 *user_data;
    retro_time_t          due;
+   const char           *borrowed_path;
+   char                  original_path[PATH_MAX_LENGTH];
 };
 
 static void transfer_handler(retro_task_t *task)
@@ -77,6 +79,8 @@ static void transfer_callback(retro_task_t *task, void *task_data,
    (void)user_data;
    (void)task_data;
    memset(&response, 0, sizeof(response));
+   CHECK(*t->borrowed_path && !strcmp(t->borrowed_path, t->original_path),
+         "output path changed before the transfer callback");
    response.status = handle->http_type == 2 ? 404 : 200;
    t->cb(task, &response, t->user_data, handle->http_type == 3 ? "disk error" : err);
    retro_atomic_fetch_add_int(&transfer_callbacks, 1);
@@ -88,19 +92,21 @@ static void transfer_cleanup(retro_task_t *task)
    task->state = NULL;
 }
 
-void *task_push_http_download_file(const char *url, const char *path,
-      bool mute, const char *type, retro_task_callback_t cb,
+void *task_push_http_thumbnail(const char *url, const char *path,
+      retro_task_callback_t cb,
       void *user_data)
 {
    retro_task_t    *task = task_init();
    struct transfer *t    = (struct transfer*)calloc(1, sizeof(*t));
-   (void)url; (void)path; (void)mute; (void)type;
+   (void)url;
    if (!task || !t)
    {
       free(task);
       free(t);
       return NULL;
    }
+   t->borrowed_path = path;
+   strlcpy(t->original_path, path, sizeof(t->original_path));
    t->cb           = cb;
    t->user_data    = user_data;
    t->due          = cpu_features_get_time_usec() + 15000;
@@ -121,10 +127,11 @@ void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 bool path_is_valid(const char *path)
-{ return string_is_equal(path, "Lane.lpl"); }
+{
+   return string_is_equal(path, "Lane.lpl")
+         || string_is_equal(path_basename(path), "Cached.png");
+}
 bool path_mkdir(const char *dir) { (void)dir; return true; }
-void net_http_urlencode_full(char *dst, const char *src, size_t len)
-{ strlcpy(dst, src, len); }
 static bool saw_last_entry;
 void task_window_progress_cb(retro_task_t *task)
 {
@@ -181,14 +188,12 @@ static void parent_callback(retro_task_t *task, void *task_data,
 
 static retro_task_t *push_entry(void)
 {
-   retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane System");
+   retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane.lpl", NULL);
    pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
-   gfx_thumbnail_path_data_t *pd = (gfx_thumbnail_path_data_t*)calloc(1,
-         sizeof(*pd));
+   gfx_thumbnail_path_data_t *pd = &pl_thumb->paths;
 
    strlcpy(pd->system,           "Lane System",  sizeof(pd->system));
    strlcpy(pd->content_img_full, "entry.png",    sizeof(pd->content_img_full));
-   pl_thumb->thumbnail_path_data = pd;
    pl_thumb->type_idx            = 1;
    pl_thumb->name_flags          = PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
    pl_thumb->status              = PL_THUMB_ITERATE_TYPE;
@@ -417,6 +422,7 @@ static void lane_batched(void)
 }
 
 extern char stub_entry_path[32];
+extern bool stub_use_filename;
 
 /* Inspect before the unthreaded queue runs its first pass. */
 static bool entry_ready(retro_task_t *task, void *data)
@@ -426,9 +432,33 @@ static bool entry_ready(retro_task_t *task, void *data)
    if (task->handler != task_pl_entry_thumbnail_download_handler
          || !!(task->flags & RETRO_TASK_FLG_MUTE) != muted)
       return false;
+   CHECK(!strcmp(handle->dir_thumbnails, "/thumbs")
+         && handle->preview_types == pl_thumb_bit(3)
+         && handle->icon_types == pl_thumb_bit(2)
+         && handle->allow_non_png && !handle->other_regions,
+         "queued row lost its original thumbnail settings");
+   CHECK(handle->name_flags == (handle->paths.playlist_use_filename
+            ? PLAYLIST_THUMBNAIL_FLAG_FULL_NAME : PLAYLIST_THUMBNAIL_FLAG_STD_NAME),
+         "wrong name for playlist match mode");
    return handle->status == PL_THUMB_ITERATE_TYPE
          && (muted ? !task->title
                    : task->title && !strcmp(task->title, "Entry"));
+}
+
+static bool classic_cover_ready(retro_task_t *task, void *data)
+{
+   pl_thumb_handle_t *h = (pl_thumb_handle_t*)task->state;
+   (void)data;
+   return task->handler == task_pl_entry_thumbnail_download_handler
+         && h && h->cover && !h->grid && h->requested_types == pl_thumb_bit(2)
+         && h->name_flags == PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+}
+
+static bool preview_ready(retro_task_t *task, void *data)
+{
+   pl_thumb_handle_t *h = (pl_thumb_handle_t*)task->state;
+   return task->handler == task_pl_entry_thumbnail_download_handler
+         && h && !h->cover && h->requested_types == *(unsigned*)data;
 }
 
 static void lane_entry_key(void)
@@ -440,6 +470,9 @@ static void lane_entry_key(void)
    task_queue_init(false, NULL);
    stub_playlist_entries = 1;
    stub_thumbnails_resolve = true;
+   settings->uints.gfx_thumbnails = 3;
+   settings->uints.menu_icon_thumbnails = 2;
+   settings->bools.playlist_allow_non_png = true;
    strlcpy(settings->paths.directory_thumbnails, "/thumbs",
          sizeof(settings->paths.directory_thumbnails));
    strlcpy(stub_entry_path, "A.lpl", sizeof(stub_entry_path));
@@ -449,69 +482,197 @@ static void lane_entry_key(void)
          "duplicate entry accepted");
    /* The queued key must survive changes to the caller's path. */
    stub_entry_path[0] = 'B';
+   stub_use_filename = true;
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
          "same index in another playlist rejected");
    stub_entry_path[0] = 'C';
+   stub_use_filename = true;
    pl_thumb_resume = cpu_features_get_time_usec() + PL_THUMB_PAUSE_US;
    CHECK(!task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
          "automatic download ignored backoff");
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, true, false),
          "manual download blocked by backoff");
+   settings->paths.directory_thumbnails[0] = '\0';
+   settings->uints.gfx_thumbnails = 0;
+   settings->uints.menu_icon_thumbnails = 0;
+   settings->bools.playlist_allow_non_png = false;
+   settings->bools.playlist_thumbnail_other_regions = true;
    query.func     = entry_ready;
    query.userdata = &muted;
    CHECK(task_queue_find(&query), "muted entry not ready without a title");
    muted = false;
    CHECK(task_queue_find(&query), "manual entry missing initial content label");
    pl_thumb_resume = 0;
-   playlist_free(playlist);
    stub_entry_path[0] = '\0';
+   stub_playlist_entries = 998;
+   strlcpy(settings->paths.directory_thumbnails, "/thumbs",
+         sizeof(settings->paths.directory_thumbnails));
+   CHECK(task_try_grid_thumbnail_download(playlist, 997),
+         "grid rejected a view without a playlist path");
+   CHECK(!task_try_grid_thumbnail_download(playlist, 0),
+         "grid allowed a backlog while a cover was pending");
+   CHECK(!task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+         "classic list bypassed a pending grid cover");
+   task_queue_reset();
+   task_queue_check();
+   strlcpy(stub_entry_path, "Lane.lpl", sizeof(stub_entry_path));
+   settings->uints.gfx_thumbnails = 2;
+   settings->uints.menu_left_thumbnails = 1;
+   CHECK(task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+         "classic cover rejected");
+   query.func = classic_cover_ready;
+   CHECK(task_queue_find(&query), "classic cover requested unused artwork");
+   CHECK(task_visible_thumbnail_pending(), "preview missed a pending classic cover");
+   task_queue_reset();
+   task_queue_check();
+   CHECK(!task_visible_thumbnail_pending(), "cancelled cover blocked previews");
+   {
+      unsigned mask = pl_thumb_bit(1);
+      query.func = preview_ready;
+      query.userdata = &mask;
+      CHECK(!task_push_missing_previews("Lane", playlist, 0, 0, 0),
+            "local previews triggered a transfer");
+      CHECK(task_push_missing_previews("Lane", playlist, 0, 0, 1)
+            && task_queue_find(&query), "left miss requested local right artwork");
+      CHECK(!task_try_grid_thumbnail_download(playlist, 997)
+            && !task_try_cover_thumbnail_download("Lane", playlist, 997, 2),
+            "cover list bypassed a pending preview");
+      task_queue_reset();
+      task_queue_check();
+      mask |= pl_thumb_bit(2);
+      CHECK(task_push_missing_previews("Lane", playlist, 1, 2, 1)
+            && task_queue_find(&query), "two misses did not share one task");
+   }
+   settings->uints.gfx_thumbnails = settings->uints.menu_left_thumbnails = 0;
+   stub_entry_path[0] = 0;
+   settings->paths.directory_thumbnails[0] = '\0';
+   stub_playlist_entries = 1;
+   playlist_free(playlist);
    task_queue_reset();
    task_queue_check();
    task_queue_deinit();
 }
 
-static void lane_automatic(void)
+static void lane_colliding_misses(void)
 {
-   static gfx_thumbnail_path_data_t pd;
-   static pl_thumb_handle_t handle;
-   gfx_thumbnail_dir_config_t cfg;
+   static pl_thumb_handle_t h;
    unsigned i;
    retro_time_t now = cpu_features_get_time_usec();
-   memset(&cfg, 0, sizeof(cfg));
-   cfg.gfx_thumbnails = 3;
-   cfg.menu_icon_thumbnails = 2;
-   CHECK(pl_thumb_requested(&pd, &cfg, false) == (1u << 3),
+   h.requested_types = pl_thumb_bit(3);
+   h.http_type = 3;
+   strlcpy(h.paths.system, "Grid", sizeof(h.paths.system));
+   for (i = 0; i <= PL_THUMB_MISS_WAYS; i++)
+   {
+      h.miss_keys[2] = 17 + i * PL_THUMB_MISS_SLOTS;
+      pl_thumb_result(&h, 404, now + i);
+   }
+   CHECK(pl_thumb_find_miss(17) == PL_THUMB_MISS_SLOTS,
+         "full bucket did not replace its oldest miss");
+   for (i = 1; i <= PL_THUMB_MISS_WAYS; i++)
+   {
+      h.miss_keys[2] = 17 + i * PL_THUMB_MISS_SLOTS;
+      CHECK(pl_thumb_find_miss(h.miss_keys[2]) < PL_THUMB_MISS_SLOTS,
+            "colliding cover would be requested again");
+      pl_thumb_result(&h, 200, now + PL_THUMB_MISS_WAYS);
+   }
+}
+
+static void lane_transport(void)
+{
+   retro_time_t now = cpu_features_get_time_usec();
+   unsigned i;
+   static const unsigned delays[] = {5, 10, 20, 40, 60, 60};
+   pl_thumb_transport_result(200, now);
+   pl_thumb_transport_result(0, now);
+   pl_thumb_transport_result(-1, now);
+   CHECK(!pl_thumb_backoff(now), "isolated network failures paused previews");
+   for (i = 0; i < sizeof(delays) / sizeof(delays[0]); i++)
+   {
+      pl_thumb_transport_result(-1, now);
+      CHECK(retro_atomic_load_acquire_int(&pl_thumb_paused),
+            "queued workers did not see network pause");
+      now += delays[i] * 1000000;
+      CHECK(pl_thumb_backoff(now - 1) && !pl_thumb_backoff(now),
+            "wrong network retry interval");
+   }
+   pl_thumb_transport_result(404, now);
+   pl_thumb_transport_result(-1, now);
+   CHECK(!pl_thumb_backoff(now), "valid HTTP response did not reset network failures");
+   pl_thumb_transport_result(429, now);
+   CHECK(pl_thumb_backoff(now + 59999999) && !pl_thumb_backoff(now + 60000000),
+         "rate limit did not pause automatic downloads");
+   now += 60000000;
+   for (i = 0; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      pl_thumb_write_failed(now);
+   pl_thumb_transport_result(429, now);
+   CHECK(pl_thumb_backoff(now + PL_THUMB_PAUSE_US - 1)
+         && !pl_thumb_backoff(now + PL_THUMB_PAUSE_US),
+         "rate limit shortened a disk error pause");
+}
+
+static void lane_automatic(void)
+{
+   static pl_thumb_handle_t handle;
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   retro_time_t now = cpu_features_get_time_usec();
+   settings->uints.gfx_thumbnails = 3;
+   settings->uints.menu_icon_thumbnails = 2;
+   pl_thumb_capture_types(&handle, settings);
+   CHECK(handle.preview_types == (1u << 3),
          "unused title and screenshot slots requested");
-   pd.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
-   pd.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
-   CHECK(pl_thumb_requested(&pd, &cfg, true) == ((1u << 1) | (1u << 2)),
+   handle.paths.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
+   handle.paths.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   pl_thumb_capture_types(&handle, settings);
+   CHECK(handle.preview_types == (1u << 1) && handle.icon_types == (1u << 2),
          "playlist overrides or icon slot ignored");
    CHECK(pl_thumb_remote("remote-56dd9ba6", "au30sec.mp4")
          && pl_thumb_remote("history", "HTTPS://example.org/a.mp4")
          && !pl_thumb_remote("remote-games", "games/a.rom"),
          "wrong remote classification");
 
-   handle.thumbnail_path_data = &pd;
    handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
    handle.http_type = 1;
    handle.requested_types = (1u << 1) | (1u << 3);
-   strlcpy(pd.system, "A", sizeof(pd.system));
-   strlcpy(pd.content_img, "Test.png", sizeof(pd.content_img));
+   strlcpy(handle.paths.system, "A", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Cached.png", sizeof(handle.paths.content_img));
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "unexpected initial miss");
    pl_thumb_result(&handle, 404, now);
+#ifdef RETRO_ATOMIC_HAS_64
+   /* Another row finished after this one was queued. A local hit in
+    * the stub lets us detect even a redundant filesystem probe. */
+   handle.dir_thumbnails = "/thumbs";
+   handle.type_idx = 1;
+   download_pl_thumbnail(&handle);
+   CHECK(!*handle.paths.icon_path, "queued duplicate probed a known miss");
+#endif
    CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
-   pd.system[0] = 'B';
+   handle.paths.system[0] = 'B';
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "same filename on another system suppressed");
-   pd.system[0] = 'A';
+   handle.paths.system[0] = 'A';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
+   pl_thumb_result(&handle, 404, now);
+   handle.requested_types = 0;
    pl_thumb_result(&handle, 200, now);
+   handle.requested_types = (1u << 1) | (1u << 3);
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "success did not invalidate a miss");
+   for (i = 0; i < 14; i++)
+   {
+      handle.paths.system[0] = (i & 1) ? 'A' : 'B';
+      pl_thumb_uncached(&handle, now);
+      pl_thumb_result(&handle, 404, now);
+   }
+   CHECK(!pl_thumb_backoff(now), "missing art paused unrelated playlists");
+   pl_thumb_result(&handle, 200, now);
    for (i = 0; i < 12; i++)
       pl_thumb_result(&handle, 503, now);
    CHECK(!pl_thumb_backoff(now), "one system paused all downloads");
-   pd.system[0] = 'B';
+   handle.paths.system[0] = 'C';
+   pl_thumb_uncached(&handle, now);
    pl_thumb_result(&handle, 503, now);
    CHECK(pl_thumb_backoff(now), "repeated errors did not pause downloads");
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
@@ -519,8 +680,91 @@ static void lane_automatic(void)
    CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "backoff did not expire");
 }
 
+static void lane_url(void)
+{
+   static const char expected[] = FILE_PATH_CORE_THUMBNAILS_URL
+         "/Nintendo%20-%20Wii%20U/Named_Boxarts/Game%20(USA)%20(En,Fr)%23%3F%25.png";
+   static pl_thumb_handle_t handle;
+   char url[sizeof(expected)];
+   handle.dir_thumbnails = "/thumbs";
+   handle.type_idx = 3;
+   handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+   strlcpy(handle.paths.system, "Lane", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Cached.png", sizeof(handle.paths.content_img));
+   url[0] = '!';
+   CHECK(!pl_thumb_prepare_download(&handle, url, sizeof(url))
+         && handle.existing_types == pl_thumb_bit(3) && url[0] == '!',
+         "local hit should skip URL construction");
+   strlcpy(handle.paths.system, "favorites", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Game (USA) (En,Fr)#?%.png",
+         sizeof(handle.paths.content_img));
+   CHECK(pl_thumb_prepare_download(&handle, handle.paths.right_path,
+            sizeof(handle.paths.right_path))
+         && !strcmp(handle.paths.right_path, expected)
+         && !strcmp(path_basename(handle.paths.icon_path), handle.paths.content_img)
+         && !strcmp(pl_thumb_system_name(&handle.paths), "Nintendo - Wii U"),
+         "favorites directory, URL and output path must coexist");
+   CHECK(pl_thumb_url(url, sizeof(url), "Nintendo - Wii U", "Named_Boxarts",
+            "Game (USA) (En,Fr)#?%.png") && !strcmp(url, expected),
+         "wrong release name or unescaped URL delimiters");
+   CHECK(!pl_thumb_url(url, sizeof(url) - 1, "Nintendo - Wii U", "Named_Boxarts",
+            "Game (USA) (En,Fr)#?%.png"), "truncated URL accepted");
+}
+
+/* A full disk: a pass gives up after a few images that could not be
+ * written, not after the last of thousands, and so do the automatic
+ * downloads, for a while */
+static void lane_disk_full(void)
+{
+   unsigned had              = failures;
+   retro_task_t *task        = task_init();
+   pl_thumb_handle_t *handle = (pl_thumb_handle_t*)calloc(1, sizeof(*handle));
+   retro_time_t now          = cpu_features_get_time_usec();
+   size_t last_entry         = SIZE_MAX;
+   unsigned i;
+   nbio_budget_t b;
+   http_transfer_data_t response;
+   memset(&response, 0, sizeof(response));
+   response.status    = 200;
+   retro_atomic_int_init(&handle->http_done, 0);
+   for (i = 0; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      cb_http_task_download_pl_thumbnail(NULL, &response, handle,
+            (i & 1) ? TASK_HTTP_ERR_WRITE : TASK_HTTP_ERR_TEMP);
+   CHECK(handle->write_failures == PL_THUMB_MAX_WRITE_FAILURES,
+         "%u failed writes counted", handle->write_failures);
+   /* One that was cut off says nothing about the disk */
+   cb_http_task_download_pl_thumbnail(NULL, &response, handle, "cut off");
+   CHECK(handle->write_failures == PL_THUMB_MAX_WRITE_FAILURES,
+         "another error counted");
+   handle->status     = PL_THUMB_ITERATE_TYPE;
+   handle->type_idx   = 1;
+   task_nbio_slice_open(&b);
+   CHECK(pl_thumb_step(task, handle, &b, &last_entry) == PL_THUMB_STEP_DONE,
+         "the pass went on with the disk full");
+   task_nbio_slice_close(&b);
+   CHECK(task->error && !strcmp(task->error, TASK_HTTP_ERR_WRITE),
+         "the pass did not say why it stopped");
+   cb_http_task_download_pl_thumbnail(NULL, &response, handle, NULL);
+   CHECK(!handle->write_failures, "a written image does not count anew");
+
+   pl_thumb_resume = 0;
+   pl_thumb_unwritten = 0;
+   for (i = 1; i < PL_THUMB_MAX_WRITE_FAILURES; i++)
+      pl_thumb_write_failed(now);
+   CHECK(!pl_thumb_backoff(now), "automatic downloads paused too soon");
+   pl_thumb_write_failed(now);
+   CHECK(pl_thumb_backoff(now), "automatic downloads went on");
+   CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "and never came back");
+   free(task->error);
+   free(task);
+   free(handle);
+   if (failures == had)
+      fprintf(stderr, "[pass] a full disk ends the pass\n");
+}
+
 int main(void)
 {
+   lane_url();
    task_queue_init(true, NULL);
    lane_waiting();
    lane_cancel();
@@ -529,7 +773,10 @@ int main(void)
    lane_finished_unthreaded();
    lane_batched();
    lane_entry_key();
+   lane_colliding_misses();
    lane_automatic();
+   lane_transport();
+   lane_disk_full();
 
    if (failures)
    {

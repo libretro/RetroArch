@@ -17,6 +17,8 @@ def function(source, signature):
         raise ValueError("Missing function definition: " + signature)
     start = match.start()
     return source[start:source.index("\n}\n",start)+3]
+upload = function(copy,"unsigned dxgi_format_bytes(") \
+    + function(copy,"const void *dxgi_upload_rows(")
 copy = function(copy,"void dxgi_copy(")
 formats = sorted(set(re.findall(r"DXGI_FORMAT[_A-Z0-9]+",copy)) | {"DXGI_FORMAT_UNKNOWN"})
 shader = root / "samples/gfx/d3d12_menu_mapping"
@@ -27,9 +29,8 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d11-upload-") as directory:
     temp = Path(directory)
     (temp / "formats.inc").write_text("typedef enum { "+", ".join(formats)+" } DXGI_FORMAT;\n")
     (temp / "copy.inc").write_text(copy)
-    (temp / "driver.inc").write_text("\n".join(function(driver,name) for name in (
+    (temp / "driver.inc").write_text(upload + "\n".join(function(driver,name) for name in (
         "static INLINE void d3d11_release_texture(",
-        "static unsigned d3d11_format_bytes(",
         "static void d3d11_update_texture(")))
     cc = shlex.split(os.environ.get("CC","cc"))
     exe = temp / ("test.exe" if os.name == "nt" or "mingw" in cc[0] else "test")

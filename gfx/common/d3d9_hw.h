@@ -196,6 +196,12 @@ static bool d3d9_hw_reset_costs(d3d9_video_t *d3d)
    return d3d->hw.enable && !d3d9_dev_is_ex(d3d->dev);
 }
 
+/* and the core could only be told of it on its own thread */
+static bool d3d9_hw_reset_barred(d3d9_video_t *d3d)
+{
+   return d3d->hw.shared && d3d9_hw_reset_costs(d3d);
+}
+
 /* Once until d3d9_hw_context_reset; never on the video thread */
 static void d3d9_hw_context_destroy(d3d9_video_t *d3d)
 {

@@ -44,6 +44,7 @@ static unsigned failures = 0;
 static int      scr_can_pause  = 1;   /* what hw_params reports */
 static int      scr_pause_rc   = 0;   /* what snd_pcm_pause() returns */
 static unsigned n_pause_on, n_pause_off, n_drop, n_prepare;
+static int      scr_state = -1;
 
 /* The write loop: what writei returns each call, and how many waits. */
 static int      scr_writei_seq[16];   /* frames accepted or a negative error; unscripted calls accept all */
@@ -70,6 +71,11 @@ int __real_snd_pcm_drop(snd_pcm_t *pcm);
 int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
 {
    n_drop++;
+   if (scr_state >= 0)
+   {
+      scr_state = SND_PCM_STATE_SETUP;
+      return 0;
+   }
    return __real_snd_pcm_drop(pcm);
 }
 
@@ -77,6 +83,11 @@ int __real_snd_pcm_prepare(snd_pcm_t *pcm);
 int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
 {
    n_prepare++;
+   if (scr_state >= 0)
+   {
+      scr_state = SND_PCM_STATE_PREPARED;
+      return 0;
+   }
    return __real_snd_pcm_prepare(pcm);
 }
 
@@ -109,7 +120,6 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
  * prepares an overrun or suspended stream - or, when a resume is
  * scripted, takes a suspended one straight back to running - and
  * snd_pcm_start() refuses anything that is not prepared. */
-static int      scr_state = -1;
 static int      scr_resume_running;
 static unsigned n_start;
 static int fail_next_start;
@@ -555,6 +565,57 @@ static void s_stopped_capture(void)
    CHECK(got < 0 && n_start == 0 && n_recover == 0,
          "a paused capture: read returned %d, %u start(s)", got, n_start);
 
+   /* The frontend asks alive() before every read, so an overrun has to
+    * pass for alive or the read that mends it never comes. Stop and
+    * start have to take the stream from there as well, and a stop must
+    * not keep the queue, as a pause would. */
+   {
+      static const int down[] = { SND_PCM_STATE_XRUN, SND_PCM_STATE_SUSPENDED };
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         reset_counts();
+         scr_state = down[i];
+         CHECK(microphone_alsa.mic_alive(drv, mic), "state %d is not alive", down[i]);
+         CHECK(microphone_alsa.start_mic(drv, mic) && scr_state == SND_PCM_STATE_RUNNING,
+               "start from state %d left %d", down[i], scr_state);
+         scr_state = down[i];
+         CHECK(microphone_alsa.stop_mic(drv, mic) && !microphone_alsa.mic_alive(drv, mic),
+               "stop from state %d", down[i]);
+         CHECK(microphone_alsa.start_mic(drv, mic) && microphone_alsa.mic_alive(drv, mic),
+               "restart after state %d", down[i]);
+      }
+      reset_counts();
+      scr_state = SND_PCM_STATE_RUNNING;
+      CHECK(microphone_alsa.stop_mic(drv, mic) && n_drop == 1 && !n_pause_on,
+            "a stop kept the queue: %u drops, %u pauses", n_drop, n_pause_on);
+      CHECK(microphone_alsa.start_mic(drv, mic), "restart after a drop");
+      scr_state = SND_PCM_STATE_DISCONNECTED;
+      CHECK(!microphone_alsa.mic_alive(drv, mic), "a device that is gone is alive");
+   }
+
+   /* A plugin whose server is gone fails every call and still reads as
+    * running: the frontend has to be told, to open another. */
+   {
+      unsigned i;
+      reset_counts();
+      scr_state    = SND_PCM_STATE_RUNNING;
+      scr_readi_rc = -EIO;
+      for (i = 0; i < 7; i++)
+         microphone_alsa.read(drv, mic, buf, sizeof(buf));
+      scr_readi_rc = 0;
+      microphone_alsa.read(drv, mic, buf, sizeof(buf));
+      CHECK(microphone_alsa.mic_alive(drv, mic), "errors that ended made it a lost device");
+      scr_readi_rc = -EIO;
+      for (i = 0; i < 8; i++)
+         microphone_alsa.read(drv, mic, buf, sizeof(buf));
+      CHECK(!microphone_alsa.mic_alive(drv, mic), "a microphone that only fails is alive");
+      microphone_alsa.close_mic(drv, mic);
+      reset_counts();
+      mic = microphone_alsa.open_mic(drv, "null", 48000, 64, &new_rate);
+      microphone_alsa.start_mic(drv, mic);
+   }
+
    /* Stop while readi is returning its first frame. */
    reset_counts();
    scr_state = SND_PCM_STATE_RUNNING;
@@ -688,6 +749,52 @@ static void s_latency_overflow(void)
    }
 }
 
+/* An unplugged card says so; a plugin whose server is gone may only go
+ * on failing. An underrun is neither. */
+static void s_lost(void)
+{
+   static uint8_t buf[256];
+   unsigned i;
+   void *ctx;
+
+   printf("   a device that is gone\n");
+   reset_counts();
+   if (!(ctx = open_null()))
+      return;
+   audio_alsa.write(ctx, buf, sizeof(buf));
+   scr_writei_seq[0] = -EPIPE;
+   scr_writei_n      = 1;
+   audio_alsa.write(ctx, buf, sizeof(buf));
+   CHECK(!audio_alsa.lost(ctx), "an underrun passed for a lost device");
+   for (i = 0; i < 16; i++)
+   {
+      /* Failures with audio between them are not a lost device. */
+      scr_writei_i      = 0;
+      scr_writei_n      = 1;
+      scr_writei_seq[0] = -EIO;
+      audio_alsa.write(ctx, buf, sizeof(buf));
+      audio_alsa.write(ctx, buf, sizeof(buf));
+   }
+   CHECK(!audio_alsa.lost(ctx), "scattered errors passed for a lost device");
+   for (i = 0; i < 8; i++)
+   {
+      scr_writei_i = 0;
+      audio_alsa.write(ctx, buf, sizeof(buf));
+   }
+   CHECK(audio_alsa.lost(ctx), "a device that only fails is not lost");
+   audio_alsa.free(ctx);
+
+   reset_counts();
+   if (!(ctx = open_null()))
+      return;
+   scr_writei_seq[0] = -ENODEV;
+   scr_writei_n      = 1;
+   CHECK(audio_alsa.write(ctx, buf, sizeof(buf)) < 0 && audio_alsa.lost(ctx),
+         "an unplugged device is not lost");
+   audio_alsa.free(ctx);
+   reset_counts();
+}
+
 int main(void)
 {
    pthread_t wd;
@@ -704,6 +811,7 @@ int main(void)
    s_blocking_read();
    s_stopped_capture();
    s_capture_start();
+   s_lost();
 
    if (failures)
    {

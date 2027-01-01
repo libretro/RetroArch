@@ -20,7 +20,12 @@ ASFLAGS = $(CFLAGS)
 RARCH_DEFINES = -DVITA -DIS_SALAMANDER -DRARCH_CONSOLE
 
 LIBDIR =
-LDFLAGS =
+# Leave room after the code segment for vita-elf-create to append
+# SCE metadata, as in Makefile.vita.
+SCE_HEADROOM ?= 0x10000
+ifneq ($(SCE_HEADROOM),0)
+LDFLAGS += -Wl,--defsym=__sce_headroom=$(SCE_HEADROOM)
+endif
 LIBS = -lSceDisplay_stub -lSceGxm_stub -lSceNet_stub -lSceNetCtl_stub -lSceAppUtil_stub\
      -lSceSysmodule_stub -lSceCtrl_stub -lSceHid_stub -lSceAudio_stub -lSceFiber_stub\
      -lScePower_stub -lSceRtc_stub -lSceCommonDialog_stub -lSceMotion_stub \
@@ -71,7 +76,7 @@ eboot.bin: $(TARGET).velf
 	vita-elf-create $< $@
 
 $(TARGET).elf: $(OBJS)
-	$(CC) $(CFLAGS) $^ $(LIBS) -o $@
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
 
 %.salamander.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

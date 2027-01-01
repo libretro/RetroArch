@@ -388,6 +388,19 @@ static void translation_opaque_png(uint32_t *pixels, size_t count)
       pixels[i] |= 0xff000000u;
 }
 
+/* 8 bits a channel to 10, the top ones again below */
+static void translation_widen_xrgb2101010(uint32_t *pixels, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      uint32_t p = pixels[i];
+      pixels[i]  = ((p & 0xff0000) << 6) | ((p & 0xc00000) >> 2)
+                 | ((p & 0x00ff00) << 4) | ((p & 0x00c000) >> 4)
+                 | ((p & 0x0000ff) << 2) | ((p & 0x0000c0) >> 6);
+   }
+}
+
 static void handle_translation_response(
       translation_response_t *response,
       void *user_data)
@@ -509,7 +522,8 @@ static void handle_translation_response(
          size_t pitch;
          uint8_t *raw_output_data;
          unsigned dims = 0, w, h;
-         bool rgb565 = video_st->pix_fmt != RETRO_PIXEL_FORMAT_XRGB8888;
+         bool rgb565 = video_st->pix_fmt == RETRO_PIXEL_FORMAT_RGB565
+               || video_st->pix_fmt == RETRO_PIXEL_FORMAT_0RGB1555;
          bool png_opaque = false;
          if (!video_driver_cached_frame_info(&dims, NULL, NULL))
             goto finish;
@@ -518,6 +532,7 @@ static void handle_translation_response(
          if (!w || !h)
             goto finish;
          if (video_driver_cached_frame_is_hw_render()
+               || video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
                || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
          {
             RARCH_LOG("[Translation] Hardware frame buffer core, but selected video driver isn't supported.\n");
@@ -684,6 +699,13 @@ static void handle_translation_response(
             translation_scale_bmp(raw_output_data, top, image_width, image_height,
                   image_top_down ? (int)image_row : -(int)image_row, w, h, rgb565);
          }
+         /* It goes where the core's frames do, in their format */
+         if (video_st->pix_fmt == RETRO_PIXEL_FORMAT_0RGB1555)
+            conv_rgb565_0rgb1555(raw_output_data, raw_output_data,
+                  w, h, (int)pitch, (int)pitch);
+         else if (video_st->pix_fmt == RETRO_PIXEL_FORMAT_XRGB2101010)
+            translation_widen_xrgb2101010((uint32_t*)raw_output_data,
+                  VIDEO_SCALE_AREA(dims));
          video_driver_frame_transient(raw_output_data,
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
       }
@@ -1009,6 +1031,7 @@ struct translation_sw_ctx
    struct scaler_ctx *scaler;
    uint8_t           *dst;
    unsigned           dims;
+   bool               xrgb2101010;  /* which the scaler has no way from */
    bool               success;
 };
 
@@ -1024,6 +1047,24 @@ static void translation_sw_convert_cb(void *userdata,
    /* The destination was allocated for the earlier snapshot. */
    if (dims != ctx->dims)
       return;
+   if (ctx->xrgb2101010)
+   {
+      unsigned x, y;
+      uint8_t *dst = ctx->dst;
+      for (y = height; y-- > 0; )
+      {
+         const uint32_t *src = (const uint32_t*)((const uint8_t*)data
+               + y * pitch);
+         for (x = 0; x < width; x++, dst += 3)
+         {
+            dst[0] = (uint8_t)(src[x] >> 2);
+            dst[1] = (uint8_t)(src[x] >> 12);
+            dst[2] = (uint8_t)(src[x] >> 22);
+         }
+      }
+      ctx->success = true;
+      return;
+   }
    ctx->success = video_frame_convert_to_bgr24(
          ctx->scaler,
          ctx->dst,
@@ -1137,6 +1178,7 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
          goto finish;
 
       if (!has_cpu_pixels
+            || video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
             || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
       {
          size_t area;
@@ -1197,6 +1239,8 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
 
          if (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888)
             scaler->in_fmt = SCALER_FMT_ARGB8888;
+         else if (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_0RGB1555)
+            scaler->in_fmt = SCALER_FMT_0RGB1555;
          else
             scaler->in_fmt = SCALER_FMT_RGB565;
 
@@ -1205,6 +1249,8 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
             ctx.scaler = scaler;
             ctx.dst    = bit24_image;
             ctx.dims   = dims;
+            ctx.xrgb2101010 = video_driver_pix_fmt
+                  == RETRO_PIXEL_FORMAT_XRGB2101010;
             ctx.success = false;
             video_driver_cached_frame_read(&ctx,
                   translation_sw_convert_cb);

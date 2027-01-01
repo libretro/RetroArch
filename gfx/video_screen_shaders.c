@@ -21,6 +21,7 @@
 
 #include "video_screen_shaders.h"
 #include "video_shader_parse.h"
+#include "video_driver.h"
 #include "../verbosity.h"
 
 /* Screen @s's file resolved into store->scratch; false: no file */
@@ -64,6 +65,9 @@ static void video_screen_shaders_fill(video_screen_shaders_t *store,
    slot->gen    = ++store->next_gen;
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    slot->type   = video_shader_parse_type(slot->path);
+   if (     store->later
+         && (slot->read = video_driver_shader_read_start(slot->path)))
+      return;
    slot->preset = (struct video_shader*)calloc(1, sizeof(*slot->preset));
    if (     !slot->preset
          || !video_shader_load_preset_unwatched(slot->path, slot->preset)
@@ -86,6 +90,21 @@ static void video_screen_shaders_regen(video_screen_shaders_t *store,
    slot->failed  = !slot->preset;
    slot->refused = false;
    slot->built   = false;
+}
+
+void video_screen_shaders_read(video_screen_shaders_t *store)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      video_screen_shaders_slot_t *slot = &store->slot[i];
+      if (     !slot->read
+            || !video_driver_shader_read_take(&slot->read, false,
+               &slot->preset, &slot->last_pass, &slot->files))
+         continue;
+      /* the driver may have released the one it was read as */
+      video_screen_shaders_regen(store, slot);
+   }
 }
 
 /* Slot @i's preset onto the retired list, the slot free */
@@ -114,6 +133,11 @@ static void video_screen_shaders_retire(video_screen_shaders_t *store,
       else if (!slot->named)
          free(slot->preset);
    }
+   video_driver_shader_read_drop(&slot->read);
+   free(slot->last_pass);
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   video_shader_files_free(slot->files);
+#endif
    memset(slot, 0, sizeof(*slot));
 }
 
@@ -258,7 +282,8 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
          map->own_slot       |= (uint32_t)i << (s * 4);
          map->own_preset[i]   = slot->preset;
          map->own_gen[i]      = slot->gen;
-         slot->named          = true;
+         /* one still being read has no preset to lend */
+         slot->named          = slot->preset != NULL;
       }
    }
 

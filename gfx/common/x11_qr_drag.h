@@ -9,7 +9,7 @@ static struct qr_drag_state
 {
    unsigned ticket;
    int x, y;
-   bool text, waiting, accepted, moved, released, dropped;
+   bool core, text, waiting, accepted, moved, released, dropped;
    Window target, proxy;
    long version;
    Time time;
@@ -22,10 +22,13 @@ static struct qr_drag_state
  * draining asynchronous sends before restoring the previous handler. */
 static XErrorHandler x11_qr_previous;
 static unsigned long x11_qr_first;
+static bool x11_drag_grabbing;
+static bool x11_drag_bound;
 
 static int x11_qr_error(Display *dpy, XErrorEvent *error)
 {
-   if (dpy == g_x11_dpy && error->error_code == BadWindow &&
+   if (dpy == g_x11_dpy && (error->error_code == BadWindow ||
+         (x11_drag_grabbing && error->error_code == BadAccess)) &&
          error->serial >= x11_qr_first)
       return 0;
    return x11_qr_previous ? x11_qr_previous(dpy, error) : 0;
@@ -72,7 +75,10 @@ static void x11_qr_reset(void)
       x11_qr_send(g_x11_dnd_atoms[X11_DND_LEAVE], 0, 0, 0, 0);
    if (qr_drag.transfer && XGetSelectionOwner(g_x11_dpy, selection) == g_x11_win)
       XSetSelectionOwner(g_x11_dpy, selection, None, qr_drag.time);
-   menu_qr_drag_release(qr_drag.transfer);
+   if (qr_drag.core)
+      menu_core_drag_release(qr_drag.transfer);
+   else
+      menu_qr_drag_release(qr_drag.transfer);
    memset(&qr_drag, 0, sizeof(qr_drag));
    XFlush(g_x11_dpy);
 }
@@ -147,7 +153,9 @@ static void x11_qr_motion(Window root, int x, int y, Time time)
    {
       if (abs(x-qr_drag.x) < 5 && abs(y-qr_drag.y) < 5)
          return;
-      qr_drag.transfer = menu_qr_drag_acquire(qr_drag.ticket, qr_drag.text);
+      qr_drag.transfer = qr_drag.core
+            ? menu_core_drag_acquire(qr_drag.ticket, &qr_drag.text)
+            : menu_qr_drag_acquire(qr_drag.ticket, qr_drag.text);
       if (!qr_drag.transfer)
       {
          x11_qr_reset();
@@ -255,16 +263,19 @@ static bool x11_qr_dispatch(XEvent *e)
    {
       if (e->type == ButtonPress && e->xbutton.button == Button1 &&
             e->xbutton.window == g_x11_win && a[X11_DND_SELECTION] &&
-            menu_qr_active())
+            (menu_qr_active() || (e->xbutton.state & ControlMask)))
       {
          unsigned dims = (unsigned)retro_atomic_load_relaxed_int(&g_x11_size);
-         unsigned ticket = menu_qr_drag_hit(e->xbutton.x, e->xbutton.y,
+         bool core = !menu_qr_active();
+         unsigned ticket = core ? menu_core_drag_ticket() :
+               menu_qr_drag_hit(e->xbutton.x, e->xbutton.y,
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
          if (ticket && XGrabPointer(g_x11_dpy, g_x11_win, False,
                   PointerMotionMask | ButtonPressMask | ButtonReleaseMask,
                   GrabModeAsync, GrabModeAsync, None, None, e->xbutton.time)
                == GrabSuccess)
          {
+            qr_drag.core = core;
             qr_drag.ticket = ticket;
             qr_drag.text = (e->xbutton.state & ShiftMask) != 0;
             qr_drag.x = e->xbutton.x_root;
@@ -377,9 +388,37 @@ static void x11_qr_cancel(void)
    }
 }
 
+/* XI2 selects presses on the input driver's separate connection.
+ * Reserve just the drag gesture on the window connection while offered. */
+static void x11_core_drag_bind(bool enable)
+{
+   static const unsigned locks[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
+   unsigned i;
+   if (enable == x11_drag_bound)
+      return;
+   x11_drag_bound = enable;
+   if (!g_x11_win || !g_x11_dpy)
+      return;
+   x11_drag_grabbing = enable;
+   x11_qr_begin();
+   for (i = 0; i < sizeof(locks) / sizeof(locks[0]); i++)
+   {
+      if (enable)
+         XGrabButton(g_x11_dpy, Button1, ControlMask | locks[i], g_x11_win,
+               False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+               GrabModeAsync, GrabModeAsync, None, None);
+      else
+         XUngrabButton(g_x11_dpy, Button1, ControlMask | locks[i], g_x11_win);
+   }
+   x11_qr_end();
+   x11_drag_grabbing = false;
+}
+
 static void x11_qr_tick(void)
 {
-   if (qr_drag.ticket && ((!qr_drag.dropped && !menu_qr_active()) ||
+   x11_core_drag_bind(menu_core_drag_ticket() != 0);
+   if (qr_drag.ticket && ((!qr_drag.dropped &&
+            (qr_drag.core ? !menu_core_drag_ticket() : !menu_qr_active())) ||
             (qr_drag.deadline && cpu_features_get_time_usec() >= qr_drag.deadline)))
       x11_qr_cancel();
 }

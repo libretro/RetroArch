@@ -7,8 +7,10 @@ var LibraryPlatformEmscripten = {
       battery: null,
       observer: null,
       memoryUsageTimeout: null,
-      sentinelPromise: null,
-      wakeLockRequested: 0,
+      sentinel: null,
+      wakeLockRequested: false,
+      wakeLockChanged: false,
+      wakeLockBusy: false,
       command_queue: [],
       command_reply_queue: []
    },
@@ -114,10 +116,10 @@ var LibraryPlatformEmscripten = {
       Module.canvas.addEventListener("contextmenu", PlatformEmscriptenOnCanvasContextMenu, false);
    },
 
-   $PlatformEmscriptenOnVisibilityChange__deps: ["platform_emscripten_update_window_hidden_cb", "$PlatformEmscriptenRefreshWakeLock"],
+   $PlatformEmscriptenOnVisibilityChange__deps: ["platform_emscripten_update_window_hidden_cb", "$PlatformEmscriptenUpdateWakeLock"],
    $PlatformEmscriptenOnVisibilityChange: function() {
       _platform_emscripten_update_window_hidden_cb(document.visibilityState == "hidden");
-      if (document.visibilityState != "hidden") PlatformEmscriptenRefreshWakeLock();
+      if (document.visibilityState != "hidden") PlatformEmscriptenUpdateWakeLock();
    },
 
    PlatformEmscriptenWatchWindowVisibility__deps: ["$PlatformEmscriptenOnVisibilityChange"],
@@ -140,7 +142,7 @@ var LibraryPlatformEmscripten = {
          battery.addEventListener("chargingchange", PlatformEmscriptenOnPowerStateChange);
          battery.addEventListener("levelchange", PlatformEmscriptenOnPowerStateChange);
          PlatformEmscriptenOnPowerStateChange({target: battery});
-      });
+      }, function() {});
    },
 
    $PlatformEmscriptenUpdateMemoryUsage__deps: ["platform_emscripten_update_memory_usage_cb"],
@@ -211,40 +213,28 @@ var LibraryPlatformEmscripten = {
       PlatformEmscriptenDoSetCanvasSize(width, height);
    },
 
-   $PlatformEmscriptenRefreshWakeLock: async function() {
-      // wake lock is lost when the window is hidden, and must be requested again
-      if (RPE.wakeLockRequested && navigator?.wakeLock?.request) {
-         if (RPE.sentinelPromise) {
-            try {
-               var sentinel = await RPE.sentinelPromise;
-               if (!sentinel.released) return;
-            } catch (e) {}
-         }
+   $PlatformEmscriptenUpdateWakeLock: async function() {
+      // one request or release at a time; a change that comes during one is looked at after it
+      RPE.wakeLockChanged = true;
+      if (RPE.wakeLockBusy || !navigator?.wakeLock?.request) return;
+      RPE.wakeLockBusy = true;
+      while (RPE.wakeLockChanged) {
+         RPE.wakeLockChanged = false;
+         // wake lock is lost when the window is hidden, and must be requested again
+         var want = RPE.wakeLockRequested && document.visibilityState != "hidden";
+         var held = !!RPE.sentinel && !RPE.sentinel.released;
          try {
-            RPE.sentinelPromise = navigator.wakeLock.request("screen");
-            RPE.sentinelPromise.catch(function() {
-               RPE.sentinelPromise = null;
-            });
+            if (want && !held) RPE.sentinel = await navigator.wakeLock.request("screen");
+            else if (!want && held) await RPE.sentinel.release();
          } catch (e) {}
       }
+      RPE.wakeLockBusy = false;
    },
 
-   $PlatformEmscriptenDoSetWakeLock: async function(state) {
-      RPE.wakeLockRequested = state;
-      if (state && !RPE.sentinelPromise && document.visibilityState != "hidden" && navigator?.wakeLock?.request) {
-         try {
-            RPE.sentinelPromise = navigator.wakeLock.request("screen");
-            RPE.sentinelPromise.catch(function() {
-               RPE.sentinelPromise = null;
-            });
-         } catch (e) {}
-      } else if (!state && RPE.sentinelPromise) {
-         try {
-            var sentinel = await RPE.sentinelPromise;
-            sentinel.release();
-         } catch (e) {}
-         RPE.sentinelPromise = null;
-      }
+   $PlatformEmscriptenDoSetWakeLock__deps: ["$PlatformEmscriptenUpdateWakeLock"],
+   $PlatformEmscriptenDoSetWakeLock: function(state) {
+      RPE.wakeLockRequested = !!state;
+      PlatformEmscriptenUpdateWakeLock();
    },
 
    PlatformEmscriptenSetWakeLock__proxy: "sync",

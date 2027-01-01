@@ -1282,20 +1282,23 @@ static void lane_port_controls_rows(void)
    input_config_plays_as_release(3);
    settings->uints.input_joypad_index[2] = port3;
 
-   /* Port 1 Controls: Controllers, then Device Index */
    open_port_controls(1);
-   CHECK(menu_st->selection_ptr == 0 && row(ctl) == 0
-         && row("input_player1_joypad_index") == 1,
-         "Port 1 Controls does not start with Controllers, then Device "
-         "Index (rows %d, %d)", row(ctl),
-         row("input_player1_joypad_index"));
+   di = row("input_player1_joypad_index");
+   CHECK(menu_st->selection_ptr == 0 && row(ctl) == 0,
+         "Port 1 Controls does not start with Controllers");
+#ifdef HAVE_REMOTE_RETROPAD
+   CHECK(row("input_port_test") == 1 && di == 2,
+         "expected Test Controller followed by Device Index, got index %d", di);
+#else
+   CHECK(di == 1, "expected Device Index after Controllers, got index %d", di);
+#endif
    CHECK(row(add) < 0 && row_of_type(pad_a) < 0 && row_of_type(pad_b) < 0,
          "Port 1 Controls lists Add Controller or a controller itself");
    row_sublabel(0, s, sizeof(s));
    CHECK(string_is_equal(s, "Add a controller to this player, or "
          "choose which player each of its controllers plays as."),
          "Controllers' sublabel on Port 1 Controls is \"%s\"", s);
-   row_sublabel(1, s, sizeof(s));
+   row_sublabel(di, s, sizeof(s));
    CHECK(string_is_equal(s,
             "The physical controller as recognized by RetroArch."),
          "Device Index's sublabel on Port 1 Controls is \"%s\"", s);
@@ -1574,7 +1577,7 @@ static void check_port1_rows(bool on_b, bool cursor, const char *how)
    CHECK(config_get_ptr()->uints.input_joypad_index[0] == (on_b ? 1u : 0u),
          "fixture: %s left Port 1 on slot %u", how,
          config_get_ptr()->uints.input_joypad_index[0]);
-   CHECK(!cursor || (di == 1
+   CHECK(!cursor || (di >= 0
             && (int)menu_state_get_ptr()->selection_ptr == di),
          "%s left the cursor on row %u, not on Device Index (row %d)",
          how, (unsigned)menu_state_get_ptr()->selection_ptr, di);
@@ -1603,7 +1606,7 @@ static void lane_port_controls_device_index(void)
 
    t_three_pads();
    open_port_controls(1);
-   CHECK(row(di) == 1, "fixture: Device Index is row %d, not 1", row(di));
+   CHECK(row(di) >= 0, "fixture: Device Index is missing");
    if (row(di) < 0)
    {
       t_forget_pads();

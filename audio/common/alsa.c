@@ -469,8 +469,10 @@ bool alsa_start_pcm(snd_pcm_t *pcm)
             goto error;
 
          break;
+      case SND_PCM_STATE_XRUN:
+      case SND_PCM_STATE_SUSPENDED:
       case SND_PCM_STATE_SETUP:
-         /* A capture device that refused pause was stopped with drop. */
+         /* Overrun, suspended or stopped: all want preparing again. */
          if ((errnum = snd_pcm_prepare(pcm)) < 0)
             goto error;
          /* fall through */
@@ -524,19 +526,18 @@ bool alsa_stop_pcm(snd_pcm_t *pcm)
    {
       case SND_PCM_STATE_SETUP:
          return true;
-      case SND_PCM_STATE_PAUSED:
-         RARCH_DBG("[ALSA] %s stream \"%s\" is already paused, no action needed.\n",
-            snd_pcm_stream_name(snd_pcm_stream(pcm)),
-            snd_pcm_name(pcm));
-         return true;
       case SND_PCM_STATE_PREPARED:
          RARCH_DBG("[ALSA] %s stream \"%s\" is prepared but not running, no action needed.\n",
             snd_pcm_stream_name(snd_pcm_stream(pcm)),
             snd_pcm_name(pcm));
          return true;
       case SND_PCM_STATE_RUNNING:
-         /* Stop recording even when the device cannot preserve its queue. */
-         if (snd_pcm_pause(pcm, true) < 0 && (errnum = snd_pcm_drop(pcm)) < 0)
+      case SND_PCM_STATE_PAUSED:
+      case SND_PCM_STATE_XRUN:
+      case SND_PCM_STATE_SUSPENDED:
+         /* Dropped rather than paused: a pause keeps what was captured,
+          * and it would be the first thing read after the next start. */
+         if ((errnum = snd_pcm_drop(pcm)) < 0)
             goto error;
 
          break;

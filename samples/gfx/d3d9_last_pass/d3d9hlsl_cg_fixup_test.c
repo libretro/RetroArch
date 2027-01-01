@@ -7,9 +7,12 @@
 static unsigned failures;
 
 /* Not reached: no preset is loaded here */
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader)
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
 {
+   (void)beside;
+   (void)files;
    (void)path;
    (void)shader;
    return false;
@@ -95,6 +98,16 @@ int main(void)
          "#define COMPAT_IN_FRAGMENT uniform float a, uniform float c\n",
          "uniform float a;\nuniform float b;\n#define COMPAT_IN_VERTEX \n"
          "uniform float c;\n#define COMPAT_IN_FRAGMENT \n");
+   check("static for a constant, not for a parameter",
+         "const float k = 2.0;\nfloat f(const float x,\n const float2 y,"
+         " float z = 1.0) { return x; }\n",
+         "static const float k = 2.0;\nfloat f(const float x,\n const float2 y,"
+         " float z = 1.0) { return x; }\n");
+   check("whole words only",
+         "#define t(x) texture(x, texture2, mytexture)\n"
+         "texture2 mytexture texture; mod remod mod1 fract vec3 xvec3 mixer mix\n",
+         "#define t(x) _texture(x, texture2, mytexture)\n"
+         "texture2 mytexture _texture; fmod remod mod1 frac float3 xvec3 mixer lerp\n");
    check_long_macro(3);
    check_long_macro(2000);
    check_constructor(8);

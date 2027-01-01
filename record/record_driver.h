@@ -160,6 +160,9 @@ typedef struct record_driver
    bool (*push_video_lend)(void *data,
          const struct record_video_data *video_data,
          const struct record_video_lease *lease);
+   /* Asked once a frame: true once the recorder can write no more, be
+    * it for a full disk or its own size limit, and is to be stopped. */
+   bool (*ended)(void *data);
 } record_driver_t;
 
 

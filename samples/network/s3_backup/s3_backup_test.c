@@ -39,6 +39,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <utime.h>
+#include <unistd.h>
 #include <ctype.h>
 #include <unistd.h>
 
@@ -109,6 +112,12 @@ typedef struct
    int         complete_status[2];
    const char *complete_body;
    unsigned    completes;
+   /* from this part on, counted from 1, so many get part_status */
+   unsigned    part_fails;
+   unsigned    part_failing;
+   int         part_status;
+   /* one sent whole gets this */
+   int         put_status;
 } script_t;
 
 /* The version run_op()'s upload names */
@@ -205,7 +214,18 @@ static void serve(script_t *script, run_t *run)
          }
       }
       else if (!strcmp(req.method, "PUT") && strstr(req.url, "partNumber="))
-         resp.headers = etag;
+      {
+         if (     script->part_failing
+               && (unsigned)atoi(strstr(req.url, "partNumber=") + 11) >= script->part_fails)
+         {
+            script->part_failing--;
+            resp.status = script->part_status;
+         }
+         else
+            resp.headers = etag;
+      }
+      else if (!strcmp(req.method, "PUT") && !is_copy(&req) && script->put_status)
+         resp.status = script->put_status;
       else if (is_copy(&req))
       {
          if (script->copy_status)
@@ -694,6 +714,119 @@ static void md5_of(const char *path, char *out)
    cloud_sync_md5_hex(out, digest);
 }
 
+/* What a run asked, a letter for each: Initiate, a part's number, Complete,
+ * Delete of the parts, Whole */
+static const char *asked(const run_t *run)
+{
+   static char s[MAX_STEPS + 1];
+   unsigned    i;
+   for (i = 0; i < run->steps; i++)
+   {
+      const char *u = run->req[i].url;
+      const char *n = strstr(u, "partNumber=");
+      s[i] = n ? n[11] : strstr(u, "?uploads=") ? 'I'
+         : !strstr(u, "?uploadId=") ? 'W'
+         : !strcmp(run->req[i].method, "DELETE") ? 'D' : 'C';
+   }
+   s[i] = '\0';
+   return s;
+}
+
+/* Cut off, the parts stay there, and the next sync sends the others */
+static void test_multipart_noted(const char *big)
+{
+   static const struct
+   {
+      unsigned    fails, failing;
+      int         status;
+      const char *first;     /* what is asked, then and in the next sync */
+      bool        ok;
+      int         then;      /* what a part gets then, once */
+      const char *next;
+   } c[] = {
+      /* no answer, once or for good */
+      { 2, 1,  -1, "I1223C", true, 0, "I123C" },
+      { 2, 99, -1, "I1222", false, 0, "23C" },
+      { 1, 99, -1, "I111",  false, 0, "123C" },
+      { 3, 99, -1, "I12333", false, 0, "3C" },
+      { 3, 99, 503, "I123", false, 0, "3C" },
+      /* the server says no */
+      { 2, 99, 403, "I12D", false, 0, "I123C" },
+      /* by then it has let go of them */
+      { 3, 99, -1, "I12333", false, 404, "3I123C" }
+   };
+   char                 dir[96], md5[33];
+   char                *note;
+   unsigned             i;
+   cloud_sync_version_t v;
+
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   snprintf(dir, sizeof(dir), "%s_notes", big);
+   path_mkdir(dir);
+   strlcpy(s3_state_get_ptr()->notes, dir, sizeof(s3_state_get_ptr()->notes));
+   note = s3_note_path("saves/big.srm");
+   md5_of(big, md5);
+   run_version = &v;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      script_t script = {0};
+      run_t    run;
+      memset(&v, 0, sizeof(v));
+      strlcpy(v.have, md5, sizeof(v.have));
+      script.part_fails   = c[i].fails;
+      script.part_failing = c[i].failing;
+      script.part_status  = c[i].status;
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(!strcmp(asked(&run), c[i].first), "noted %u: asked %s, wanted %s", i, asked(&run), c[i].first);
+      CHECK(run.calls == 1 && run.success == c[i].ok, "noted %u: reported", i);
+      memset(&script, 0, sizeof(script));
+      memset(&v, 0, sizeof(v));
+      strlcpy(v.have, md5, sizeof(v.have));
+      script.part_fails   = 1;
+      script.part_failing = c[i].then ? 1 : 0;
+      script.part_status  = c[i].then;
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(!strcmp(asked(&run), c[i].next), "noted %u: then asked %s, wanted %s", i, asked(&run), c[i].next);
+      CHECK(run.calls == 1 && run.success && !strcmp(v.md5, md5), "noted %u: it is there, \"%s\"", i, v.md5);
+      CHECK(!path_is_valid(note), "noted %u: and no note", i);
+   }
+
+   /* One that is sent whole goes in parts once it was cut off */
+   {
+      script_t script = {0};
+      run_t    run;
+      memset(&v, 0, sizeof(v));
+      strlcpy(v.have, md5, sizeof(v.have));
+      s3_note_whole("saves/big.srm", &v, BIG_SIZE);
+      run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(!strcmp(asked(&run), "I123C") && run.success, "whole: asked %s", asked(&run));
+      CHECK(!path_is_valid(note), "whole: and no note");
+   }
+
+   /* A note of a week ago goes, and what it is of */
+   for (i = 0; i < 2; i++)
+   {
+      run_t          run;
+      script_t       script = {0};
+      struct utimbuf t;
+      memset(&run, 0, sizeof(run));
+      cloud_sync_note_write(note, "saves/big.srm", md5, 5, i ? "-\n" : "up7\n");
+      t.actime = t.modtime = time(NULL) - 8 * 24 * 60 * 60;
+      utime(note, &t);
+      stub_has_pending = false;
+      cloud_sync_note_old(dir, S3_NOTE_PREFIX, s3_multipart_forget);
+      CHECK(!path_is_valid(note) && stub_has_pending == !i, "old %u", i);
+      if (stub_has_pending)
+         CHECK(!strcmp(stub_pending.method, "DELETE") && strstr(stub_pending.url, "?uploadId=up7"),
+               "old: %s %s", stub_pending.method, stub_pending.url);
+      serve(&script, &run);
+   }
+   free(note);
+   run_version = NULL;
+   s3_state_get_ptr()->notes[0] = '\0';
+   rmdir(dir);
+}
+
 /* A file past the multipart threshold goes up in parts, each streamed
  * from its own range of the file and signed for those bytes; when the
  * multipart start fails in transport, the whole file goes up in one
@@ -1104,7 +1237,7 @@ static void test_version_condition(const char *tmp)
       memset(&resp, 0, sizeof(resp)); resp.status = st; resp.headers = h; \
       resp.data = (char*)b; resp.len = strlen(b); \
       req.cb(NULL, &resp, req.user_data, NULL); } while (0)
-#define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); \
+#define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); v.keep = false; \
       v.refused = v.same = false; v.have[0] = '\0'; \
       s3_read(path, tmp, &v, on_read, NULL); REPLY(st, h, ""); } while (0)
 #define PUT(path, ver) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \
@@ -1665,6 +1798,7 @@ int main(void)
       fclose(f);
    }
    test_multipart_streamed(big);
+   test_multipart_noted(big);
    test_new_in_parts(big);
    remove(big);
 

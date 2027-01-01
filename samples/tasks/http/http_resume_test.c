@@ -41,6 +41,7 @@
 
 #include "../../../tasks/tasks_internal.h"
 #include "../../../tasks/task_file_transfer.h"
+#include "../../../tasks/task_http_thumbnail.h"
 
 #define BODY_LEN (1024u * 1024u)
 
@@ -76,6 +77,7 @@ enum step_kind
    S_PARTIAL_WRONG,     /* 206 claiming to start 7 bytes later */
    S_FULL_NEW,          /* 200, the whole resource, changed (seed 2) */
    S_CHUNKED,           /* 200, fixed .cut bytes per chunk, or mixed if zero */
+   S_EMPTY,
    S_NOT_FOUND,         /* 404 */
    S_HOLD               /* 200, body up to .cut, then waits for g_release */
 };
@@ -244,7 +246,12 @@ static void serve_one(int cs)
                "HTTP/1.1 200 OK\r\nContent-Length: %u\r\nAccept-Ranges: bytes\r\n"
                "ETag: \"v2\"\r\nConnection: close\r\n\r\n", BODY_LEN);
          send_all(cs, head, strlen(head));
-         send_body(cs, 0, BODY_LEN, 2);
+         send_body(cs, 0, st->cut ? st->cut : BODY_LEN, 2);
+         break;
+      case S_EMPTY:
+         snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\n"
+               "Content-Length: 0\r\nConnection: close\r\n\r\n");
+         send_all(cs, head, strlen(head));
          break;
       case S_NOT_FOUND:
          snprintf(head, sizeof(head), "HTTP/1.1 404 Not Found\r\n"
@@ -313,7 +320,7 @@ static int srv_start(void)
 
 /* ---- task side ---- */
 
-struct obs { int fired; int had_error; int status; char err[128];
+struct obs { int fired; int pieced; int had_error; int status; char err[128];
    size_t body_len; char body[32]; };
 static struct obs g_obs;
 static char g_path[128];
@@ -329,6 +336,7 @@ static void done_cb(retro_task_t *task, void *task_data, void *user_data,
    g_obs.fired     = 1;
    g_obs.had_error = (err && *err);
    g_obs.status    = data ? data->status : 0;
+   g_obs.pieced    = data && data->pieced;
    snprintf(g_obs.err, sizeof(g_obs.err), "%s", err ? err : "");
    g_obs.body_len  = (data && data->data) ? data->len : 0;
    if (g_obs.body_len)
@@ -359,6 +367,10 @@ static long file_matches(int seed, int *ok)
 
 /* Pushed as a caller's staging file (task_push_http_download_staged_file) */
 static int g_staged;
+/* or on top of what is there (task_push_http_download_partial_file),
+ * which is of this version, "" when that is not known */
+static const char *g_partial;
+static int g_thumbnail;
 
 /* What a tap on the download was handed */
 static int g_tap;
@@ -437,7 +449,12 @@ static void *push(const char *label, const struct step *script, int n,
    net_http_deinit();
    net_http_init();
    snprintf(url, sizeof(url), "http://127.0.0.1:%d/file.bin", port);
-   if (!(t = g_staged
+   if (g_thumbnail)
+      return task_push_http_thumbnail(url, g_path, done_cb, NULL);
+   if (!(t = g_partial
+         ? task_push_http_download_partial_file(url, g_path, true, NULL,
+               g_headers, g_partial, g_tap ? tap_cb : NULL, NULL, done_cb, NULL)
+         : g_staged
          ? task_push_http_download_staged_file(url, g_path, true, NULL,
                g_headers, g_tap ? tap_cb : NULL, NULL, done_cb, NULL)
          : task_push_http_download_file_with_headers(url, g_path, true, NULL,
@@ -512,6 +529,17 @@ static void run_seeded_fail(const char *label, const struct step *script,
          seed_intact() ? "kept" : "lost",
          path_is_valid(g_temp) ? "left behind" : "removed");
    remove(g_path);
+}
+
+/* The first @n bytes of the body of pattern @seed at g_path */
+static void part_target(size_t n, int seed)
+{
+   size_t i;
+   FILE  *f = fopen(g_path, "wb");
+   for (i = 0; f && i < n; i++)
+      fputc(pat(i, seed), f);
+   if (f)
+      fclose(f);
 }
 
 static int g_renames;
@@ -613,6 +641,7 @@ int main(void)
    static const struct step s_mixed[]     = { { S_CHUNKED, 0 } };
    static const struct step s_chunked[]   = { { S_CHUNKED, 16384 } };
    static const struct step s_full[]      = { { S_FULL_NEW, 0 } };
+   static const struct step s_empty[] = { { S_EMPTY, 0 } };
    static const struct step s_not_found[] = { { S_NOT_FOUND, 0 } };
    static const struct step s_hold[]      = { { S_HOLD, 200000 } };
    struct retro_vfs_interface      vfs;
@@ -715,6 +744,18 @@ int main(void)
          "new body alone, not spliced)", g_obs.had_error, g_obs.status, len, ok);
    remove(g_path);
 
+   {
+      static const struct step s_changed_drop[] = {
+         { S_FULL_DROP, 300000 }, { S_FULL_NEW, 300000 }, { S_FULL_NEW, 0 } };
+      run("resource changed, and dropped again", s_changed_drop, 3);
+      len = file_matches(2, &ok);
+      CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok
+            && !strcmp(g_ifrange[1], "\"v1\"") && !strcmp(g_ifrange[2], "\"v2\""),
+            "changed, dropped: err=%d len=%ld ok=%d, asked for the rest of %s",
+            g_obs.had_error, len, ok, g_ifrange[2]);
+      remove(g_path);
+   }
+
    run("206 from the wrong offset", s_wrong, 2);
    CHECK(g_obs.had_error && file_matches(1, &ok) < 0 && !path_is_valid(g_temp),
          "wrong Content-Range: err=%d, partial file %s", g_obs.had_error,
@@ -740,6 +781,107 @@ int main(void)
    g_staged  = 0;
    g_headers = NULL;
 
+   /* A file that an earlier download left */
+   {
+      static const struct step s_rest[]      = { { S_PARTIAL, 0 } };
+      static const struct step s_rest_drop[] = {
+         { S_PARTIAL_DROP, 400000 }, { S_PARTIAL, 0 } };
+      static const struct step s_drops[]     = {
+         { S_FULL_DROP, 100000 }, { S_PARTIAL_DROP, 200000 },
+         { S_PARTIAL_DROP, 300000 }, { S_PARTIAL_DROP, 400000 } };
+      static const struct step s_other[]     = { { S_FULL_NEW, 0 } };
+      static const struct step s_off[]       = { { S_PARTIAL_WRONG, 0 } };
+      int known;
+
+      g_tap = 1;
+      for (known = 0; known < 2; known++)
+      {
+         g_partial = known ? "\"v1\"" : "";
+         part_target(300000 + 4096, 1);
+         run("partial file: the rest is asked for", s_rest, 1);
+         len = file_matches(1, &ok);
+         CHECK(!g_obs.had_error && g_obs.status == 200 && nreqs() == 1
+               && len == (long)BODY_LEN && ok
+               && !strcmp(g_range[0], "bytes=300000-")
+               && !strcmp(g_ifrange[0], g_partial),
+               "partial: err=%d status=%d len=%ld ok=%d range '%s' if '%s'",
+               g_obs.had_error, g_obs.status, len, ok, g_range[0], g_ifrange[0]);
+         CHECK(g_tapped.len == BODY_LEN - 300000 && !g_tapped.restarts,
+               "partial: tap got %u bytes, %d restarts",
+               (unsigned)g_tapped.len, g_tapped.restarts);
+         remove(g_path);
+      }
+
+      part_target(300000 + 4096, 1);
+      run("partial file: dropped again, resumed", s_rest_drop, 2);
+      len = file_matches(1, &ok);
+      CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok
+            && !strcmp(g_range[1], "bytes=400000-")
+            && !strcmp(g_ifrange[1], "\"v1\""),
+            "partial, dropped: err=%d len=%ld ok=%d range '%s'",
+            g_obs.had_error, len, ok, g_range[1]);
+      remove(g_path);
+
+      part_target(300000 + 4096, 1);
+      run("partial file: the server has another", s_other, 1);
+      len = file_matches(2, &ok);
+      CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok
+            && g_tapped.restarts == 1 && tapped_matches(2),
+            "partial, other: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
+      remove(g_path);
+
+      part_target(300000 + 4096, 1);
+      run("partial file: 206 from the wrong offset", s_off, 1);
+      CHECK(g_obs.had_error && file_matches(1, &ok) < 0,
+            "partial, wrong offset: err=%d", g_obs.had_error);
+
+      part_target(300000 + 4096, 1);
+      run("partial file: gone from the server", s_not_found, 1);
+      CHECK(g_obs.status == 404 && file_matches(1, &ok) < 0,
+            "partial, 404: status=%d", g_obs.status);
+
+      run("no file, dropped for good: what came is kept", s_drops, 4);
+      len = file_matches(1, &ok);
+      CHECK(g_obs.had_error && len == 400000 && ok,
+            "kept: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
+      remove(g_path);
+
+      /* With no validator the rest is asked for all the same, which only
+       * the caller can tell to be of the same file; not over and over when
+       * all of it comes each time */
+      {
+         static const struct step s_bare_rest[] = {
+            { S_FULL_DROP_BARE, 300000 }, { S_PARTIAL_DROP, 600000 }, { S_PARTIAL, 0 } };
+         static const struct step s_bare_all[]  = {
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_NEW, 0 } };
+         static const struct step s_bare_drops[] = {
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 },
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 },
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 } };
+         g_partial = "";
+         run("partial file: no validator, dropped twice", s_bare_rest, 3);
+         len = file_matches(1, &ok);
+         CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && g_obs.pieced
+               && !strcmp(g_range[1], "bytes=300000-") && !g_ifrange[1][0]
+               && !strcmp(g_range[2], "bytes=600000-"),
+               "no validator: err=%d len=%ld ok=%d pieced=%d ranges '%s' '%s'",
+               g_obs.had_error, len, ok, g_obs.pieced, g_range[1], g_range[2]);
+         remove(g_path);
+         run("partial file: no validator, no ranges", s_bare_all, 2);
+         len = file_matches(2, &ok);
+         CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && !g_obs.pieced,
+               "no ranges: err=%d len=%ld ok=%d pieced=%d",
+               g_obs.had_error, len, ok, g_obs.pieced);
+         remove(g_path);
+         run("partial file: no ranges, dropped for good", s_bare_drops, 6);
+         CHECK(g_obs.had_error && nreqs() == 4,
+               "no ranges, dropped: err=%d requests=%d", g_obs.had_error, nreqs());
+         remove(g_path);
+      }
+      g_partial = NULL;
+      g_tap     = 0;
+   }
+
    run("drops on every attempt", s_flaky, 5);
    CHECK(g_obs.had_error && nreqs() == 4 && file_matches(1, &ok) < 0
          && !path_is_valid(g_temp),
@@ -749,6 +891,43 @@ int main(void)
    run_seeded_fail("existing file, 404", s_not_found, 1, g_port);
    CHECK(strstr(g_obs.err, "404") != NULL,
          "404: error '%s' does not say why", g_obs.err);
+
+   /* A miss must never open, truncate or remove the staging file. */
+   if ((f = fopen(g_temp, "wb")))
+   {
+      fputc('X', f);
+      fclose(f);
+   }
+   run("missing thumbnail", s_not_found, 1);
+   f = fopen(g_temp, "rb");
+   CHECK(g_obs.had_error && g_obs.status == 404 && f && fgetc(f) == 'X'
+         && fgetc(f) == EOF, "404 touched the staging file");
+   if (f)
+      fclose(f);
+   remove(g_temp);
+
+   seed_target();
+   run("empty replacement", s_empty, 1);
+   CHECK(!g_obs.had_error && file_matches(0, &ok) == 0 && !path_is_valid(g_temp),
+         "empty download did not replace the target");
+   remove(g_path);
+
+   {
+      char dir[96];
+      snprintf(dir, sizeof(dir), "/tmp/thumb_test_%ld", (long)getpid());
+      snprintf(g_path, sizeof(g_path), "%s/art.png", dir);
+      g_thumbnail = 1;
+      run("thumbnail miss", s_not_found, 1);
+      CHECK(g_obs.had_error && g_obs.status == 404 && !g_obs.body_len
+            && !path_is_directory(dir), "thumbnail miss kept body or made directory");
+      run("thumbnail in a new directory", s_full, 1);
+      CHECK(!g_obs.had_error && file_matches(2, &ok) == (long)BODY_LEN && ok,
+            "thumbnail failed to create directory or write image");
+      remove(g_path);
+      path_rmdir(dir);
+      g_thumbnail = 0;
+      snprintf(g_path, sizeof(g_path), "/tmp/http_resume_test_%ld.bin", (long)getpid());
+   }
 
    /* The error page reaches the callback, and never the disk */
    memset(&vfs, 0, sizeof(vfs));

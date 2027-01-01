@@ -5,6 +5,7 @@
 
 #define SLANG_NUM_BINDINGS 16
 #define D3D12_FRAMES 2
+#define GFX_MAX_SHADERS 64
 #define D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING 5768
 #define D3D12_SRV_DIMENSION_TEXTURE2D 3
 #define SWAP_RB_OPAQUE 6666
@@ -24,7 +25,8 @@ typedef struct
 typedef struct {
    d3d12_texture_t history[2];
    gfx_media_history_ring_t history_ring;
-   bool history_shared;
+   bool history_shared, lent;
+   const struct preset { unsigned passes; } *shader_preset;
 } chain_t;
 typedef chain_t d3d12_filter_chain_t;
 #include "history.inc"
@@ -36,7 +38,8 @@ typedef struct
 } D3D12_SHADER_RESOURCE_VIEW_DESC;
 typedef struct
 {
-   D3D12_CPU_DESCRIPTOR_HANDLE textures, textures_alt;
+   D3D12_CPU_DESCRIPTOR_HANDLE textures, textures_alt, samplers,
+      samplers_nearest;
    struct d3d12_pass_desc_cache
    {
       D3D12Resource srv_resource[SLANG_NUM_BINDINGS];
@@ -46,7 +49,8 @@ typedef struct
    } desc_cache[D3D12_FRAMES];
 } pass_t;
 static unsigned writes, descriptor_identity, descriptor_mapping;
-static size_t last_handle;
+static size_t last_handle, last_samplers;
+static struct preset preset = {1};
 typedef struct device device_t;
 struct device
 {
@@ -63,13 +67,14 @@ typedef struct
    chain_t *media_shader_chain;
    d3d12_texture_t *media_shader_texture;
    struct { unsigned slot; } queue;
+   bool smooth;
    struct
    {
       struct
       {
          D3D12_CPU_DESCRIPTOR_HANDLE cpu, gpu;
          unsigned stride;
-      } srv_heap;
+      } srv_heap, sampler_heap;
    } desc;
 } driver_t;
 #define AddRef(p) (++(p)->refs)
@@ -94,8 +99,11 @@ static void bind_texture(driver_t *d3d12, pass_t *pass, chain_t *c,
    semantic.texture_data = texture;
    semantic.binding = 2;
    texture_sem = &semantic;
+   if (!c->shader_preset)
+      c->shader_preset = &preset;
    {
 #include "select.inc"
+      last_samplers = samplers.ptr;
       {
 #include "cache.inc"
       }
@@ -272,6 +280,27 @@ int main(void)
       bind_texture(&driver,&pass,&chain,chain.history+1,NULL);
       assert(descriptor_identity==32 && writes==base);
       clear(&pass);assert(r[0].refs==1 && r[1].refs==1);
+   }
+   {
+      /* With smooth off a pass has the table that samples nearest what
+       * the preset leaves unspecified, however many passes there are */
+      struct resource r = {1, 9};
+      memset(&pass, 0, sizeof(pass));
+      pass.textures.ptr = 200;
+      pass.samplers.ptr = 1000;
+      pass.samplers_nearest.ptr = 2000;
+      driver.smooth = true;
+      bind(&driver, &pass, &r, 28, 1);
+      assert(last_samplers == 1000);
+      driver.smooth = false;
+      bind(&driver, &pass, &r, 28, 1);
+      assert(last_samplers == 2000);
+      preset.passes = GFX_MAX_SHADERS;
+      bind(&driver, &pass, &r, 28, 1);
+      assert(last_samplers == 2000);
+      preset.passes = 1;
+      clear(&pass);
+      assert(r.refs == 1);
    }
    puts("D3D12 SRV cache: mapping, history, frame override, reuse,"
          " ownership and a cache a slot PASS");

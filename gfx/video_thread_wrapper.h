@@ -61,6 +61,7 @@ enum thread_cmd
    CMD_VIDEO_NONE = 0,
    CMD_INIT,
    CMD_SET_SHADER,
+   CMD_SET_SHADER_OFF,
    CMD_SHADER_LOAD_BEGIN,
    CMD_SHADER_LOAD_STEP,
    CMD_FREE,
@@ -97,6 +98,7 @@ enum thread_cmd
    CMD_SET_NONBLOCK,
    CMD_SUPPRESS_SCREENSAVER,
    CMD_POKE_SET_VIEW_COUNT,
+   CMD_POKE_GROW_VIEW_COUNT,
    CMD_POKE_HW_CONTEXT_DESTROYING,
    CMD_POKE_HW_CONTEXT_DESTROYED,
    CMD_POKE_SET_FRAME_FORMAT,
@@ -530,6 +532,7 @@ struct video_thread_frame_slot
    unsigned filter_out_bpp;
    void    *filter;
    void    *filter_buf;
+   unsigned filter_serial;
 #endif
    /* A frame still in the core's source pixel format, for this
     * thread to convert before the filter and the driver */
@@ -1136,6 +1139,13 @@ typedef struct thread_video
     * inside one of those pads puts back the sharing they exist to
     * remove. */
    thread_packet_t *deferred;
+   /* What was posted that takes the driver's preset away, for
+    * get_current_shader(): requests for no shader not yet run, and the
+    * load whose last step it was, read by the main thread alone. */
+   retro_atomic_int_t shader_offs;
+   struct shader_load_deferred *shader_ending;
+   /* the view count last asked for; main thread only */
+   unsigned views_asked;
    retro_atomic_int_t deferred_head;
 
    /* head is the producer's, tail is the video thread's, and each

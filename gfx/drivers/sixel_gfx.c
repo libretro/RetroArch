@@ -32,6 +32,9 @@
 #endif
 
 #include "../font_driver.h"
+#include "../common/cpu_frame_xrgb.h"
+#include "../common/cpu_menu_memory.h"
+#include "../video_frame_held.h"
 
 #include "../../driver.h"
 #include "../../configuration.h"
@@ -65,11 +68,26 @@
 
 typedef struct sixel
 {
+   /* The menu's frame, a copy where it is not in menu_mem */
+   const void *menu_source;
+   void *menu_frame;
+   size_t menu_frame_cap;
+   cpu_frame_xrgb_t xrgb;
+   gfx_cpu_menu_memory_t menu_mem;
+   double scale;
+   /* The frame in the terminal, or the one the menu shown was over */
+   video_frame_held_t frame_held;
    SIXELSTATUS sixel_status;
-   unsigned frame_width;
-   unsigned frame_height;
-   unsigned screen_width;
-   unsigned screen_height;
+   enum scaler_pix_fmt video_fmt;
+   enum scaler_pix_fmt menu_fmt;
+   unsigned menu_dims;
+   unsigned menu_pitch;
+   /* What was last drawn, and the size it was drawn at: the core's by
+    * SIXEL_SCALE, or without a core the menu's */
+   unsigned frame_dims;
+   unsigned screen_dims;
+   bool held_menu;
+   bool menu_changed;
 } sixel_t;
 
 typedef struct
@@ -128,19 +146,6 @@ static void sixel_font_render_msg(
  * VIDEO DRIVER
  */
 
-static unsigned char *sixel_menu_frame = NULL;
-static size_t sixel_menu_frame_cap     = 0;
-static unsigned sixel_menu_width       = 0;
-static unsigned sixel_menu_height      = 0;
-static unsigned sixel_menu_pitch       = 0;
-static unsigned sixel_video_width      = 0;
-static unsigned sixel_video_height     = 0;
-static unsigned sixel_video_pitch      = 0;
-static unsigned sixel_video_bits       = 0;
-static unsigned sixel_menu_bits        = 0;
-static double sixel_video_scale        = 1;
-static unsigned *sixel_temp_buf        = NULL;
-
 static int sixel_write(char *data, int size, void *priv)
 {
    return fwrite(data, 1, size, (FILE*)priv);
@@ -151,24 +156,26 @@ static SIXELSTATUS output_sixel(unsigned char *pixbuf, int width, int height,
 {
    sixel_output_t *context = sixel_output_create(sixel_write, stdout);
    sixel_dither_t *dither  = sixel_dither_create(ncolors);
-   SIXELSTATUS      status = sixel_dither_initialize(dither, pixbuf,
-         width, height,
-         pixelformat,
-         SIXEL_LARGE_AUTO,
-         SIXEL_REP_AUTO,
-         SIXEL_QUALITY_AUTO);
+   SIXELSTATUS      status = SIXEL_BAD_ALLOCATION;
 
-   if (SIXEL_FAILED(status))
-      return status;
+   if (context && dither)
+   {
+      status = sixel_dither_initialize(dither, pixbuf,
+            width, height,
+            pixelformat,
+            SIXEL_LARGE_AUTO,
+            SIXEL_REP_AUTO,
+            SIXEL_QUALITY_AUTO);
 
-   status = sixel_encode(pixbuf, width, height,
-         pixelformat, dither, context);
+      if (!SIXEL_FAILED(status))
+         status = sixel_encode(pixbuf, width, height,
+               pixelformat, dither, context);
+   }
 
-   if (SIXEL_FAILED(status))
-      return status;
-
-   sixel_output_unref(context);
-   sixel_dither_unref(dither);
+   if (context)
+      sixel_output_unref(context);
+   if (dither)
+      sixel_dither_unref(dither);
 
    return status;
 }
@@ -258,7 +265,6 @@ static void scroll_on_demand(int pixelheight)
 
 static void *sixel_gfx_init(const video_info_t *video)
 {
-   void *ctx_data                       = NULL;
    const char *scale_str                = NULL;
    sixel_t *sixel                       = (sixel_t*)calloc(1, sizeof(*sixel));
 
@@ -266,28 +272,21 @@ static void *sixel_gfx_init(const video_info_t *video)
       return NULL;
 
 
-   sixel_video_bits                     = video->rgb32 ? 32 : 16;
+   sixel->video_fmt = video->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565;
+   sixel->scale     = 1.0;
 
-   if (video->rgb32)
-      sixel_video_pitch = VIDEO_SCALE_W(video->dims) * 4;
-   else
-      sixel_video_pitch = VIDEO_SCALE_W(video->dims) * 2;
-
-   scale_str = getenv("SIXEL_SCALE");
-
-   if (scale_str)
+   if ((scale_str = getenv("SIXEL_SCALE")))
    {
-      sixel_video_scale = rstrtod(scale_str, NULL);
+      sixel->scale  = rstrtod(scale_str, NULL);
 
       /* just in case the conversion fails, pick something sane */
-      if (!sixel_video_scale)
-         sixel_video_scale = 1.0;
+      if (!(sixel->scale > 0.0))
+         sixel->scale = 1.0;
    }
 
    /* no input driver of this driver's own: there is no window system
     * here, and the frontend starts the one that goes with that */
    input_driver_video_window(INPUT_WINDOW_KMS, NULL);
-
 
    return sixel;
 }
@@ -296,176 +295,82 @@ static bool sixel_gfx_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
-   unsigned frame_width = VIDEO_SCALE_W(dims);
-   unsigned frame_height = VIDEO_SCALE_H(dims);
-   const void *frame_to_copy = frame;
-   unsigned width            = 0;
-   unsigned height           = 0;
-   unsigned bits             = sixel_video_bits;
-   unsigned pixfmt           = SIXEL_PIXELFORMAT_RGB565;
-   bool draw                 = true;
+   const void *source        = frame;
+   unsigned source_dims      = dims;
+   unsigned source_pitch     = pitch;
+   const uint32_t *out       = NULL;
    sixel_t *sixel            = (sixel_t*)data;
+   enum scaler_pix_fmt fmt   = sixel->video_fmt;
+   bool menu                 = false;
+   /* The 4x4 frame stands in for a core's where there is none */
+   bool core                 = VIDEO_SCALE_W(dims) > 4
+      && VIDEO_SCALE_H(dims) > 4;
 #ifdef HAVE_MENU
    bool menu_is_alive        = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 #endif
 
-   if (!frame || !frame_width || !frame_height)
+   if (!frame || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);
+
+   if ((menu = menu_is_alive))
+   {
+      source       = sixel->menu_source;
+      source_dims  = sixel->menu_dims;
+      source_pitch = sixel->menu_pitch;
+      fmt          = sixel->menu_fmt;
+   }
 #endif
 
-   if (sixel_video_width != frame_width || sixel_video_height != frame_height || sixel_video_pitch != pitch)
+   if (core || (menu && !sixel->screen_dims))
    {
-      if (frame_width > 4 && frame_height > 4)
+      unsigned of        = core ? dims : source_dims;
+      sixel->screen_dims = VIDEO_SCALE_PACK(
+            (unsigned)(VIDEO_SCALE_W(of) * sixel->scale),
+            (unsigned)(VIDEO_SCALE_H(of) * sixel->scale));
+   }
+
+   /* Encoding is slow and the terminal keeps its picture, so one it
+    * shows already is not sent again */
+   if (     menu == sixel->held_menu && !(menu && sixel->menu_changed)
+         && video_frame_held_is(&sixel->frame_held, frame, dims, pitch,
+            video_info))
+      return true;
+
+   if (menu || core)
+      out = cpu_frame_xrgb(&sixel->xrgb, sixel->screen_dims,
+            source, source_dims, source_pitch, fmt);
+
+   if (out)
+   {
+      if (sixel->frame_dims != source_dims)
       {
-         sixel_video_width = frame_width;
-         sixel_video_height = frame_height;
-         sixel_video_pitch = pitch;
-         sixel->screen_width = sixel_video_width * sixel_video_scale;
-         sixel->screen_height = sixel_video_height * sixel_video_scale;
-      }
-   }
-
-#ifdef HAVE_MENU
-   if (sixel_menu_frame && menu_is_alive)
-   {
-      frame_to_copy = sixel_menu_frame;
-      width         = sixel_menu_width;
-      height        = sixel_menu_height;
-      pitch         = sixel_menu_pitch;
-      bits          = sixel_menu_bits;
-   }
-   else
-#endif
-   {
-      width         = sixel_video_width;
-      height        = sixel_video_height;
-      pitch         = sixel_video_pitch;
-
-      if (frame_width == 4 && frame_height == 4 && (frame_width < width && frame_height < height))
-         draw = false;
-
-#ifdef HAVE_MENU
-      if (menu_is_alive)
-         draw = false;
-#endif
-   }
-
-   if (sixel->frame_width != width || sixel->frame_height != height)
-   {
-      scroll_on_demand(sixel->screen_height);
-
-      sixel->frame_width = width;
-      sixel->frame_height = height;
-
-      if (sixel_temp_buf)
-      {
-         free(sixel_temp_buf);
+         scroll_on_demand(VIDEO_SCALE_H(sixel->screen_dims));
+         sixel->frame_dims = source_dims;
       }
 
-      sixel_temp_buf = (unsigned*)malloc(sixel->screen_width * sixel->screen_height * sizeof(unsigned));
-   }
-
-   if (bits == 16)
-   {
-      if (sixel_temp_buf)
-      {
-         if (frame_to_copy == sixel_menu_frame)
-         {
-            /* Scale and convert 16-bit RGBX4444 image to 32-bit RGBX8888. */
-            unsigned x, y;
-
-            for (y = 0; y < sixel->screen_height; y++)
-            {
-               for (x = 0; x < sixel->screen_width; x++)
-               {
-                  /* scale incoming frame to fit the screen */
-                  unsigned scaled_x = (width * x) / sixel->screen_width;
-                  unsigned scaled_y = (height * y) / sixel->screen_height;
-                  unsigned short pixel = ((unsigned short*)frame_to_copy)[width * scaled_y + scaled_x];
-
-                  /* convert RGBX4444 to RGBX8888 */
-                  unsigned r = ((pixel & 0xF000) << 8) | ((pixel & 0xF000) << 4);
-                  unsigned g = ((pixel & 0x0F00) << 4) | ((pixel & 0x0F00) << 0);
-                  unsigned b = ((pixel & 0x00F0) << 0) | ((pixel & 0x00F0) >> 4);
-
-                  sixel_temp_buf[sixel->screen_width * y + x] = 0xFF000000 | b | g | r;
-               }
-            }
-
-            pixfmt = SIXEL_PIXELFORMAT_RGBA8888;
-            frame_to_copy = sixel_temp_buf;
-         }
-         else
-         {
-            /* Scale and convert 16-bit RGB565 image to 32-bit RGBX8888. */
-            unsigned x, y;
-
-            for (y = 0; y < sixel->screen_height; y++)
-            {
-               for (x = 0; x < sixel->screen_width; x++)
-               {
-                  /* scale incoming frame to fit the screen */
-                  unsigned scaled_x = (width * x) / sixel->screen_width;
-                  unsigned scaled_y = (height * y) / sixel->screen_height;
-                  unsigned short pixel = ((unsigned short*)frame_to_copy)[(pitch / (bits / 8)) * scaled_y + scaled_x];
-
-                  /* convert RGB565 to RGBX8888 */
-                  unsigned r = ((pixel & 0x001F) << 3) | ((pixel & 0x001C) >> 2);
-                  unsigned g = ((pixel & 0x07E0) << 5) | ((pixel & 0x0600) >> 1);
-                  unsigned b = ((pixel & 0xF800) << 8) | ((pixel & 0xE000) << 3);
-
-                  sixel_temp_buf[sixel->screen_width * y + x] = 0xFF000000 | b | g | r;
-               }
-            }
-
-            pixfmt = SIXEL_PIXELFORMAT_BGRA8888;
-            frame_to_copy = sixel_temp_buf;
-         }
-      }
-      else
-      {
-         /* no temp buffer available yet */
-      }
-   }
-   else
-   {
-      /* Scale 32-bit RGBX8888 image to output geometry. */
-      unsigned x, y;
-
-      for (y = 0; y < sixel->screen_height; y++)
-      {
-         for (x = 0; x < sixel->screen_width; x++)
-         {
-            /* scale incoming frame to fit the screen */
-            unsigned scaled_x = (width * x) / sixel->screen_width;
-            unsigned scaled_y = (height * y) / sixel->screen_height;
-            unsigned pixel = ((unsigned*)frame_to_copy)[(pitch / (bits / 8)) * scaled_y + scaled_x];
-
-            sixel_temp_buf[sixel->screen_width * y + x] = pixel;
-         }
-      }
-
-      pixfmt = SIXEL_PIXELFORMAT_BGRA8888;
-      frame_to_copy = sixel_temp_buf;
-   }
-
-   if (draw && sixel->screen_width > 0 && sixel->screen_height > 0)
-   {
       printf("\0338");
 
-      sixel->sixel_status = output_sixel((unsigned char*)frame_to_copy, sixel->screen_width, sixel->screen_height,
-            SIXEL_COLORS, pixfmt);
+      sixel->sixel_status = output_sixel((unsigned char*)out,
+            VIDEO_SCALE_W(sixel->screen_dims),
+            VIDEO_SCALE_H(sixel->screen_dims),
+            SIXEL_COLORS, SIXEL_PIXELFORMAT_BGRA8888);
+      fflush(stdout);
 
       if (SIXEL_FAILED(sixel->sixel_status))
       {
          RARCH_ERR("%s\n%s\n",
                sixel_helper_format_error(sixel->sixel_status),
                sixel_helper_get_additional_message());
+         out = NULL;
       }
    }
+   video_frame_held_set(&sixel->frame_held, out ? frame : NULL, dims, pitch,
+         video_info);
+   sixel->held_menu    = menu;
+   sixel->menu_changed = false;
 
    if (msg)
       font_driver_render_msg(sixel, msg, strlen(msg), NULL, NULL);
@@ -496,22 +401,13 @@ static void sixel_gfx_free(void *data)
 
    printf("\033\\");
 
-   if (sixel_menu_frame)
-   {
-      free(sixel_menu_frame);
-      sixel_menu_frame = NULL;
-   }
-   sixel_menu_frame_cap = 0;
+   if (!sixel)
+      return;
 
-   if (sixel_temp_buf)
-   {
-      free(sixel_temp_buf);
-      sixel_temp_buf = NULL;
-   }
-
-
-   if (sixel)
-      free(sixel);
+   gfx_cpu_menu_memory_destroy(&sixel->menu_mem);
+   cpu_frame_xrgb_free(&sixel->xrgb);
+   free(sixel->menu_frame);
+   free(sixel);
 }
 
 static bool sixel_gfx_set_shader(void *data,
@@ -531,33 +427,62 @@ static void sixel_gfx_set_rotation(void *data,
    (void)rotation;
 }
 
+#ifdef HAVE_THREADS
+/* The menu's frames are composed here when the threaded wrapper asks, and
+ * drawn from where they lie */
+static void *sixel_menu_mem_alloc(void *data, size_t size, uintptr_t *id)
+{
+   sixel_t *vid = (sixel_t*)data;
+   return gfx_cpu_menu_memory_alloc(vid ? &vid->menu_mem : NULL, size, id);
+}
+
+/* The one shown is drawn with every frame */
+static bool sixel_menu_mem_ready(void *data, uintptr_t id)
+{
+   const sixel_t *vid = (const sixel_t*)data;
+   return !vid || (uintptr_t)vid->menu_source != id;
+}
+
+static void sixel_menu_mem_free(void *data, uintptr_t id)
+{
+   sixel_t *vid = (sixel_t*)data;
+   if (!vid)
+      return;
+   if ((uintptr_t)vid->menu_source == id)
+      vid->menu_source = NULL;
+   gfx_cpu_menu_memory_free(&vid->menu_mem, id);
+}
+#endif
+
 static void sixel_set_texture_frame(void *data,
       const void *frame, bool rgb32, unsigned dims,
       float alpha)
 {
+   sixel_t *vid = (sixel_t*)data;
    unsigned pitch = VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2);
-   size_t   required;
+   size_t required = (size_t)pitch * VIDEO_SCALE_H(dims);
 
-   if (!frame || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || !pitch)
+   if (!vid || !frame || !required)
       return;
 
-   required = (size_t)pitch * (size_t)VIDEO_SCALE_H(dims);
-
-   if (required > sixel_menu_frame_cap)
+   if (!gfx_cpu_menu_memory_holds(&vid->menu_mem, frame))
    {
-      unsigned char *tmp = (unsigned char*)realloc(
-            sixel_menu_frame, required);
-      if (!tmp)
-         return;                        /* keep previous frame intact */
-      sixel_menu_frame     = tmp;
-      sixel_menu_frame_cap = required;
+      if (required > vid->menu_frame_cap)
+      {
+         void *tmp = realloc(vid->menu_frame, required);
+         if (!tmp)
+            return;                     /* keep previous frame intact */
+         vid->menu_frame     = tmp;
+         vid->menu_frame_cap = required;
+      }
+      memcpy(vid->menu_frame, frame, required);
+      frame = vid->menu_frame;
    }
-
-   memcpy(sixel_menu_frame, frame, required);
-   sixel_menu_width  = VIDEO_SCALE_W(dims);
-   sixel_menu_height = VIDEO_SCALE_H(dims);
-   sixel_menu_pitch  = pitch;
-   sixel_menu_bits   = rgb32 ? 32 : 16;
+   vid->menu_source  = frame;
+   vid->menu_dims    = dims;
+   vid->menu_pitch   = pitch;
+   vid->menu_fmt     = rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444;
+   vid->menu_changed = true;
 }
 
 static void sixel_get_video_output_size(void *data,
@@ -600,7 +525,50 @@ static const video_poke_interface_t sixel_poke_interface = {
    NULL, /* set_hdr_paper_white_nits */
    NULL, /* set_hdr_expand_gamut */
    NULL, /* set_hdr_scanlines */
-   NULL  /* set_hdr_subpixel_layout */
+   NULL, /* set_hdr_subpixel_layout */
+   NULL, /* supports_texture_format */
+   NULL, /* load_texture_compressed */
+   NULL, /* present_last */
+   NULL, /* get_last_present_time */
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   NULL, /* update_texture */
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+#ifdef HAVE_THREADS
+   sixel_menu_mem_ready,
+   sixel_menu_mem_free,
+#else
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+#endif
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   NULL, /* get_menu_framebuffer */
+#ifdef HAVE_THREADS
+   sixel_menu_mem_alloc,
+#else
+   NULL, /* menu_mem_alloc */
+#endif
+   0 /* menu_mem_pitch_align */
 };
 
 static void sixel_gfx_get_poke_interface(void *data,
@@ -612,11 +580,6 @@ static void sixel_gfx_get_poke_interface(void *data,
 
 static void sixel_gfx_set_viewport(void *data, unsigned dims,
       bool force_full, bool allow_rotate) { }
-
-bool sixel_has_menu_frame(void)
-{
-   return (sixel_menu_frame != NULL);
-}
 
 static font_renderer_t sixel_font = {
    sixel_font_init,

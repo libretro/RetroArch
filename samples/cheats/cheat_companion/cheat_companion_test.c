@@ -41,10 +41,13 @@ static runloop_state_t test_runloop;
 static settings_t test_settings;
 static unsigned msg_pushes;
 static unsigned applies;
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 runloop_state_t *runloop_state_get_ptr(void)
 {
    return &test_runloop;
 }
+
+void runloop_msg_save_failed(const char *path) { (void)path; }
 
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,

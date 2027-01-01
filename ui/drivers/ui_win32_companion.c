@@ -5852,7 +5852,7 @@ static void cw_ctl_build_settings(ui_companion_win32_wimp_t *w, int *y,
    {
       rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
       size_t i, n = companion_controls_settings(
-            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+            (enum companion_controls_group)g, w->ctl.user, list, ARRAY_SIZE(list));
       HWND c;
       if (!n)
          continue;

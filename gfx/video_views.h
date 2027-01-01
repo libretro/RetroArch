@@ -65,6 +65,16 @@ enum video_small_position
    VIDEO_SMALL_POSITION_LAST
 };
 
+typedef struct video_layout_values
+{
+   float ratio;
+   unsigned layout;           /* VIDEO_SCREEN_LAYOUT_ */
+   unsigned gap;              /* core pixels */
+   unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
+   unsigned small_size;       /* percent */
+   bool swap;
+} video_layout_values_t;
+
 /* The widest gap between screens, in core pixels */
 #define VIDEO_SCREEN_GAP_MAX 256
 
@@ -792,6 +802,8 @@ typedef struct video_views_chains
    unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;
    bool preset_failed;
+   /* Those without a preset[i] draw stock: a load is to build it */
+   bool preset_waits;
 } video_views_chains_t;
 
 /* What pick_chains gave: bit i view i, bit s screen s */
@@ -825,7 +837,8 @@ typedef struct video_views_own_pending
  * slot the nearest of the oldest want, and whether it is an image
  * screen's or the headset's, which a load builds for, once want_known.
  * report: the last map's. image_failed: the image screens whose chain
- * from the main preset failed, until it changes. tpl: on drivers that
+ * from the main preset failed, until it changes; image_later: those that
+ * wait for a load to build one. tpl: on drivers that
  * clone views' chains from what a slot's load built (VV_OWN_CLONE), that
  * template per slot, of generation tpl_gen. */
 typedef struct video_views_own
@@ -840,6 +853,7 @@ typedef struct video_views_own
    unsigned want_xr;
    unsigned want_known;
    unsigned image_failed;
+   unsigned image_later;
    struct video_screen_shaders_report *report;
    void *tpl[RETRO_VIDEO_SCREENS_MAX];
    int tpl_gen[RETRO_VIDEO_SCREENS_MAX];

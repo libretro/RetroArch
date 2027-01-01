@@ -22,4 +22,6 @@ unsigned audio_layout_channels(uint32_t layout) { return 2; }
 
 bool mmdevice_watch_start(mmdevice_watch_t *watch, retro_atomic_int_t *reinit_request)
 { (void)watch; (void)reinit_request; return true; }
+void mmdevice_set_active_id(const char *id, unsigned flow) { (void)id; (void)flow; }
+void mmdevice_set_active_device(void *data, unsigned flow) { (void)data; (void)flow; }
 void mmdevice_watch_stop(mmdevice_watch_t *watch) { (void)watch; }

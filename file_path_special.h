@@ -98,10 +98,6 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_LOCK_EXTENSION_NO_DOT "lck"
 #define FILE_PATH_STANDALONE_EXEMPT_EXTENSION_NO_DOT "lsae"
 #define FILE_PATH_BACKUP_EXTENSION ".bak"
-#if defined(RARCH_MOBILE)
-#define FILE_PATH_DEFAULT_OVERLAY "gamepads/neo-retropad/neo-retropad.cfg"
-#define FILE_PATH_DEFAULT_OSK_OVERLAY "keyboards/US-101/US-101.cfg"
-#endif
 #define FILE_PATH_CORE_INFO_CACHE "core_info.cache"
 #define FILE_PATH_CORE_PROBE_CACHE "core_probe.cache"
 #define FILE_PATH_CORE_INFO_CACHE_REFRESH "core_info.refresh"
@@ -140,6 +136,17 @@ enum application_special_type
 };
 
 bool fill_pathname_application_data(char *s, size_t len);
+
+/* The local file in @dir for what has to do with the one at @path, under
+ * a hash of it and with extension @ext: beside @config, or else in the
+ * application's data folder. */
+bool fill_pathname_local_note(char *s, size_t len, const char *config,
+      const char *dir, const char *path, const char *ext);
+
+/* Whether @dir, a folder of the config, is gone together with the drive it
+ * is on: so is the one it is in, or that is the empty one that a drive is
+ * mounted at. One that is only not there yet can be made. */
+bool path_dir_is_away(const char *dir);
 
 /* NULL theme selects MaterialUI. Explicit user paths bypass this resolver. */
 size_t fill_pathname_menu_font(char *s, size_t len,

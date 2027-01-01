@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef DVD_MEDIA_H
 #define DVD_MEDIA_H
+#include <stddef.h>
 #include <libretro.h>
 #include <boolean.h>
 #include <retro_common_api.h>
@@ -21,6 +22,14 @@ bool dvd_media_active(void);
  * Button bits use RETRO_DEVICE_ID_JOYPAD_*; commands are bounded and may
  * be refused while a route is changing. Never call from an audio thread. */
 bool dvd_media_command(unsigned buttons);
+/* Zero-based choices from the presented title. Subtitle zero means Off.
+ * An unavailable selection is reported as (unsigned)-1. */
+enum dvd_media_choice { DVD_MEDIA_AUDIO, DVD_MEDIA_SUBTITLE, DVD_MEDIA_CHAPTER };
+unsigned dvd_media_choice_revision(void);
+unsigned dvd_media_choices(enum dvd_media_choice kind, unsigned *selected);
+bool dvd_media_choice_label(enum dvd_media_choice kind, unsigned index,
+      char *label, size_t size);
+bool dvd_media_select(enum dvd_media_choice kind, unsigned index);
 bool dvd_media_pause(bool paused);
 bool dvd_media_seek(uint64_t ticks);
 typedef struct dvd_media_state

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
+#include "../../../gfx/video_shader_parse.h"
 
 /* The driver reads its includes from the table below */
 static RFILE  *test_open(const char *path, unsigned mode, unsigned hints);
@@ -15,6 +16,8 @@ static int64_t test_read(RFILE *fp, void *s, int64_t len);
 static int     test_close(RFILE *fp);
 static size_t  test_basedir(char *s);
 static size_t  test_join(char *s, const char *dir, const char *path, size_t len);
+static const char *test_parsed(void *files, const char *path, size_t *len);
+#define video_shader_files_text test_parsed
 #define filestream_open     test_open
 #define filestream_get_size test_size
 #define filestream_read     test_read
@@ -33,10 +36,16 @@ static const struct
    { "dir/sub/b.inc",    "B\n#include \"c.inc\"" },
    { "dir/sub/c.inc",    "sub C" },
    { "dir/c.inc",        "C\n" },
-   { "dir/self.inc",     "x\n#include \"self.inc\"\n" }
+   { "dir/self.inc",     "x\n#include \"self.inc\"\n" },
+   { "dir/comments.cg",  "a // { \\\nstill \\\r\nthis one\nb /* {\n\"\n */ c\n"
+                         "#define D 1 /* two\nlines */ + 2 \\\n + 3 /* x\ny */\n"
+                         "/* one\ntwo */ d\n#pragma parameter P \"a // b\" 1.0\n"
+                         "e /**/ f / g /* open" },
+   { "dir/slash.cg",     "\n/" }
 };
 
 static unsigned failures;
+static unsigned opened;
 
 static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
 {
@@ -45,8 +54,22 @@ static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
    (void)hints;
    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
       if (!strcmp(files[i].path, path))
+      {
+         opened++;
          return (RFILE*)&files[i];
+      }
    return NULL;
+}
+
+/* What the preset's parse has read, which there is no file of */
+static const char *test_parsed(void *files, const char *path, size_t *len)
+{
+   static const char text[] = "P /* a\ncomment */ Q";
+   (void)files;
+   if (strcmp(path, "dir/parsed.inc"))
+      return NULL;
+   *len = sizeof(text) - 1;
+   return text;
 }
 
 static const char *test_text(RFILE *fp)
@@ -82,9 +105,12 @@ static size_t test_join(char *s, const char *dir, const char *path, size_t len)
 }
 
 /* Not reached: no preset is loaded here */
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader)
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
 {
+   (void)beside;
+   (void)files;
    (void)path;
    (void)shader;
    return false;
@@ -105,12 +131,40 @@ static void check(const char *name, char *got, const char *want)
    free(got);
 }
 
+/* What the includes come from, for the whole run: each is opened once */
+static d3d9_hlsl_sources_t sources;
+
+static char *expand(preproc_defines_t *defines, const char *source)
+{
+   d3d9_hlsl_text_t text = {0};
+   if (!d3d9_hlsl_preprocess_includes(defines, &sources, &text, source,
+            "dir/", 0))
+      exit(2);
+   return text.s;
+}
+
 static char *includes(const char *source)
 {
    preproc_defines_t defines = {0};
-   char *out = d3d9_hlsl_preprocess_includes(&defines, source, "dir/", 0);
+   char *out = expand(&defines, source);
    preproc_defines_free(&defines);
    return out;
+}
+
+static void check_read_once(void)
+{
+   const char *a  = d3d9_hlsl_source_get(&sources, "dir/a.inc");
+   unsigned before = opened;
+   check("a file is read once and lent after that",
+         includes("#include \"a.inc\"\n#include \"a.inc\"\n"),
+         "A\nB\nsub C\nC\nA\nB\nsub C\nC\n");
+   if (     !a || opened != before
+         || d3d9_hlsl_source_get(&sources, "dir/a.inc") != a
+         || d3d9_hlsl_source_get(&sources, "dir/none.inc"))
+   {
+      printf("FAIL opened %u more\n", opened - before);
+      failures++;
+   }
 }
 
 /* Passes compile side by side: one's names are not another's */
@@ -118,9 +172,9 @@ static void check_defines_apart(void)
 {
    preproc_defines_t a = {0};
    preproc_defines_t b = {0};
-   char *first  = d3d9_hlsl_preprocess_includes(&a, "#define X 1\n", "dir/", 0);
-   char *second = d3d9_hlsl_preprocess_includes(&b,
-         "#ifdef X\nx\n#else\ny\n#endif\n", "dir/", 0);
+   char *first  = expand(&a, "#define X 1\n");
+   char *second = expand(&b,
+         "#ifdef X\nx\n#else\ny\n#endif\n");
    bool apart   = first && second && strchr(second, 'y') && !strchr(second, 'x')
       && preproc_is_defined(&a, "X", 1) && !preproc_is_defined(&b, "X", 1);
    printf("%s two files' names kept apart\n", apart ? "ok  " : "FAIL");
@@ -130,6 +184,19 @@ static void check_defines_apart(void)
    free(second);
    preproc_defines_free(&a);
    preproc_defines_free(&b);
+}
+
+static void check_parsed(void)
+{
+   unsigned before = opened;
+   check("what the parse read is not opened",
+         includes("#include \"parsed.inc\"\n#include \"parsed.inc\"\n"),
+         "P  \n Q\nP  \n Q\n");
+   if (opened != before)
+   {
+      printf("FAIL: %u opens of what the parse read\n", opened - before);
+      failures++;
+   }
 }
 
 static void check_includes(void)
@@ -265,13 +332,22 @@ static void check_loops(void)
 
 int main(void)
 {
+   d3d9_hlsl_sources_init(&sources, NULL);
+   check("comments",
+         d3d9_hlsl_read_file("dir/comments.cg"),
+         "a \nb  \n\n c\n#define D 1   + 2 \\\n + 3  \n \n d\n"
+         "#pragma parameter P \"a // b\" 1.0\ne   f / g  ");
+   check("no comment", d3d9_hlsl_read_file("dir/slash.cg"), "\n/");
    check_defines_apart();
    check_includes();
+   check_read_once();
+   check_parsed();
    check_parameters();
    check_semantics();
    check_samplers();
    check_outputs();
    check_loops();
+   d3d9_hlsl_sources_free(&sources);
    puts(failures ? "source passes: failures" : "source passes: pass");
    return failures ? 1 : 0;
 }

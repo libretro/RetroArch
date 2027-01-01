@@ -258,6 +258,16 @@ static void reply_entry(struct reply *r)
    reply_u32(r, 0);                     /* no handle */
 }
 
+/* A server would answer the second from what it told the first */
+static void test_first_request(void)
+{
+   struct rnfs_ctx *a = rnfs_new();
+   struct rnfs_ctx *b = rnfs_new();
+   CHECK(a && b && a->xid != b->xid, "two clients number their requests apart");
+   rnfs_free(a);
+   rnfs_free(b);
+}
+
 /* The end of a listing against a page that fails to arrive or comes
  * malformed: only the end is not a read error. The context was never
  * connected, so asking it for the next page fails at once. */
@@ -875,7 +885,7 @@ static void test_write_ahead(void)
       {
          unsigned which = (unsigned)(t[i].order[k] - '1');
          int      bad   = which == 1 ? t[i].bad : 0;
-         s.xid = which;
+         s.xid = s.c->xid + which;
          script_reply(&s, bad == 2 ? 28 : bad == 3 ? 10052 : 0, 2);
          if (bad == 3)
          {
@@ -947,9 +957,9 @@ static void test_write_ahead(void)
       memset(&f, 0, sizeof(f));
       f.fh.len = 4;
       f.said   = 1;
-      s.xid = 1; script_wcc(&s, 0, 1, 2000, 71, 1000);
-      s.xid = 2; script_wcc(&s, i == 2 ? 28 : 0, i != 1, 2500, 72, 500);
-      s.xid = 0; script_wcc(&s, 0, 1, 1000, 70, 1000);
+      s.xid = s.c->xid + 1; script_wcc(&s, 0, 1, 2000, 71, 1000);
+      s.xid = s.c->xid + 2; script_wcc(&s, i == 2 ? 28 : 0, i != 1, 2500, 72, 500);
+      s.xid = s.c->xid; script_wcc(&s, 0, 1, 1000, 70, 1000);
       CHECK(rnfs_write_many(s.c, &f, data, 2500) == (i != 2), "over NFSv3");
       CHECK(f.offset == (i == 2 ? 0u : 2500u), "and where it is");
       if (i != 2)
@@ -1032,6 +1042,33 @@ static void test_dcache(void)
 }
 #endif
 
+/* A file read twice over: the same one, from its start, each closed on
+ * its own */
+static void test_dup(void)
+{
+   struct rnfs_file *d, *f = (struct rnfs_file*)calloc(1, sizeof(*f));
+   memcpy(f->fh.data, "file", 4);
+   f->fh.len   = 4;
+   f->offset   = 7;
+   f->size     = 9;
+   f->st.size  = 9;
+   f->st.mtime = 77;
+   f->ra       = (uint8_t*)calloc(1, 16);
+   f->ra_len   = f->ra_cap = 16;
+   CHECK((d = rnfs_dup(f)) != NULL, "a file open to be read");
+   if (d)
+   {
+      CHECK(d->fh.len == 4 && !memcmp(d->fh.data, "file", 4), "it is the same file");
+      CHECK(d->size == 9 && d->st.size == 9 && d->st.mtime == 77, "and what it is");
+      CHECK(rnfs_tell(d) == 0 && rnfs_tell(f) == 7, "read from its start");
+      CHECK(!d->ra && !d->ra_len, "with a window of its own");
+      rnfs_close(NULL, d);
+   }
+   f->opened = 1;
+   CHECK(!rnfs_dup(f), "not one that holds open state");
+   rnfs_close(NULL, f);
+}
+
 int main(void)
 {
 #ifndef _WIN32
@@ -1042,6 +1079,8 @@ int main(void)
    test_dcache();
    test_write_ahead();
 #endif
+   test_dup();
+   test_first_request();
    test_nfs4_res();
    test_fattr();
    test_open_res();

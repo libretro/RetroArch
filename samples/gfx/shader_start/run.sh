@@ -4,7 +4,8 @@
 # goes on screen by itself, and the picture is then the one that a load
 # inside the driver's start draws (video_shader_deferred_loading off).
 # RetroArch also has to end cleanly while the preset is still loading.
-# On glcore and gl the same is held for a core that draws with OpenGL.
+# On glcore and gl the same is held for a core that draws with OpenGL,
+# and glcore draws one picture with a preset in slang and in GLSL.
 #
 # Run with a retroarch built with the driver, and X11 but on macOS, in
 # the repo's root:
@@ -151,8 +152,12 @@ kinds() {
    cases "$1"
    # glcore loads the older presets too
    if [ "$driver" = glcore ]; then
+      cp "$work/sync.png" "$work/slang.png"
       preset=test.glslp
       cases "$1GLSL, "
+      # the same passes, none of them filtered
+      cmp -s "$work/slang.png" "$work/sync.png"
+      say "$1GLSL: the picture that the slang preset draws" $?
       preset=test.slangp
    fi
 }

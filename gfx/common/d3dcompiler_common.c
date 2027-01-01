@@ -166,24 +166,54 @@ UINT32 d3d_compiler_id(void)
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
 {
+   return d3d_compile_for(src, len, src_name, entrypoint, target, out, NULL);
+}
+
+bool d3d_compile_for(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped)
+{
    D3DBlob err = NULL;
 #ifdef DEBUG
    UINT compileflags = D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
 #else
    UINT compileflags = 0;
 #endif
+   HRESULT hr;
 
    if (!len)
       len = strlen(src);
 
-   if (FAILED(D3DCompile(
-             src, len, src_name, NULL, NULL,
-             entrypoint, target, compileflags, 0, out, &err)))
+   *out = NULL;
+   hr   = D3DCompile(src, len, src_name, NULL, NULL,
+         entrypoint, target, compileflags, 0, out, &err);
+   if (FAILED(hr) && strstr(src, "RSLC_RETRY"))
+   {
+      /* rslc's text has a form for what D3DCompile refuses of legal GLSL:
+       * at 1 the out parameters that a function may not write start as 0,
+       * and at 2 a lookup in a loop, which would need the loop unrolled for
+       * the level it takes from its neighbours, reads the top level too. */
+      static const D3D_SHADER_MACRO retry[2][2] = {
+         { { "RSLC_RETRY", "1" }, { NULL, NULL } },
+         { { "RSLC_RETRY", "2" }, { NULL, NULL } } };
+      unsigned i;
+      for (i = 0; i < 2 && FAILED(hr); i++)
+      {
+         D3DBlob again = NULL;
+         Release(*out);
+         *out = NULL;
+         hr   = D3DCompile(src, len, src_name, retry[i], NULL,
+               entrypoint, target, compileflags, 0, out, &again);
+         Release(again);
+      }
+   }
+   if (FAILED(hr))
    {
       if (err)
       {
          const char* msg = (const char*)err->lpVtbl->GetBufferPointer(err);
-         if (msg)
+         if (     msg
+               && !(dropped && retro_atomic_load_acquire_int(dropped)))
          {
             RARCH_ERR("D3DCompile failed: %s.\n", msg);
             /* Place a breakpoint here, if you want,
@@ -195,6 +225,46 @@ bool d3d_compile(const char* src, size_t len,
    }
 
    return true;
+}
+
+bool d3d_compile_cg(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped)
+{
+#ifdef _XBOX
+   /* The console's compiler has neither flag */
+   return d3d_compile_for(src, len, src_name, entrypoint, target, out,
+         dropped);
+#else
+   D3DBlob err = NULL;
+   HRESULT hr;
+
+   if (!len)
+      len = strlen(src);
+
+   hr = D3DCompile(src, len, src_name, NULL, NULL, entrypoint, target,
+         D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, out, &err);
+   if (FAILED(hr))
+   {
+      /* A shader with many unrolled texture fetches (a 29-tap FIR filter)
+       * can exceed shader model 3's temporaries as it is compiled by
+       * default. The top level, free to use loops, needs fewer. */
+      Release(err);
+      Release(*out);
+      err  = NULL;
+      *out = NULL;
+      hr   = D3DCompile(src, len, src_name, NULL, NULL, entrypoint, target,
+            D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY
+            | D3DCOMPILE_OPTIMIZATION_LEVEL3
+            | D3DCOMPILE_PREFER_FLOW_CONTROL, 0, out, &err);
+   }
+   if (FAILED(hr) && !(dropped && retro_atomic_load_acquire_int(dropped)))
+      RARCH_ERR("D3DCompile failed: %s.\n", err
+            ? (const char*)err->lpVtbl->GetBufferPointer(err)
+            : "no compiler");
+   Release(err);
+   return SUCCEEDED(hr);
+#endif
 }
 
 bool d3d_compile_from_file(LPCWSTR filename,

@@ -3547,7 +3547,7 @@ static struct mui_icon_block *mui_icon_block_new(materialui_handle_t *mui,
    unsigned i, capacity = 0;
    /* Bound the reservation by the remaining missing icons. Stop at
     * the first whole icon that reaches a keyboard cap's footprint. */
-   for (i = first; i < MUI_TEXTURE_LAST
+   for (i = first; i < MUI_TEXTURE_QR_FIRST
          && capacity < MUI_BUILTIN_ICON_SIZE * MUI_BUILTIN_ICON_SIZE; i++)
    {
       gfx_surface_t *s = mui->textures.list[i];
@@ -3574,7 +3574,7 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
 {
    struct mui_icon_block *block = NULL;
    unsigned i;
-   for (i = 0; i < MUI_TEXTURE_LAST; i++)
+   for (i = 0; i < MUI_TEXTURE_QR_FIRST; i++)
    {
       struct texture_image img = {0};
       gfx_surface_t **slot = &mui->textures.list[i];

@@ -150,6 +150,80 @@ static void stream_one(unsigned mix_rate, unsigned src_rate, bool s16)
    audio_mixer_done();
 }
 
+static void lent_back(void *owner) { (void)owner; }
+
+/* A stereo WAV in a pipeline's own format is resampled out of the lent
+ * bytes. Lent a byte or two off its alignment, it is converted first:
+ * the same sound to the last bit, and one buffer dearer. */
+static void as_stored(unsigned src_rate, bool s16)
+{
+   size_t size, i;
+   static float    out_f[2][4096 * 2];
+   static int16_t  out_i[2][4096 * 2];
+   unsigned        frames = 3000, k;
+   unsigned char  *w      = make_wav(s16 ? frames : frames * 2, src_rate, 2, &size);
+   unsigned char  *at     = (unsigned char*)malloc(size + 16);
+
+   if (!w || !at)
+   {
+      CHECK(false, "out of memory");
+      return;
+   }
+   for (i = 0; i < (size - 44) / (s16 ? 2 : 4); i++)
+   {
+      if (s16)
+      {
+         int16_t v = (int16_t)((i * 7919) & 0x7fff) - 16384;
+         memcpy(w + 44 + 2 * i, &v, 2);
+      }
+      else
+      {
+         float v = (float)((int)((i * 7919) & 0x7fff) - 16384) / 32768.0f;
+         memcpy(w + 44 + 4 * i, &v, 4);
+      }
+   }
+   if (!s16)
+   {
+      w[20] = 3;
+      w[32] = 8;
+      w[34] = 32;
+   }
+   for (k = 0; k < 2; k++)
+   {
+      audio_mixer_sound_t *snd;
+      audio_mixer_voice_t *v;
+      unsigned char *b = at + (k ? (s16 ? 1 : 2) : 0);
+      memcpy(b, w, size);
+      memset(out_f[k], 0, sizeof(out_f[k]));
+      memset(out_i[k], 0, sizeof(out_i[k]));
+      snd = audio_mixer_load_wav_owned(b, size, "sinc",
+            RESAMPLER_QUALITY_NORMAL, s16, b, lent_back);
+      /* What was built does not read the lender's bytes again. */
+      memset(b, 0x55, size);
+      v   = !snd ? NULL : s16
+            ? audio_mixer_play_s16(snd, false, AUDIO_MIXER_GAIN_UNITY, "sinc",
+                  RESAMPLER_QUALITY_NORMAL, NULL)
+            : audio_mixer_play(snd, false, 1.0f, "sinc",
+                  RESAMPLER_QUALITY_NORMAL, NULL);
+      CHECK(v != NULL, "%u Hz %s WAV not playable", src_rate, s16 ? "s16" : "float");
+      if (s16)
+         audio_mixer_mix_s16(out_i[k], 4096, AUDIO_MIXER_GAIN_UNITY, false);
+      else
+         audio_mixer_mix_unclipped(out_f[k], 4096, 1.0f, false);
+      if (v)
+         audio_mixer_stop(v);
+      if (snd)
+         audio_mixer_destroy(snd);
+   }
+   for (i = 0; i < 4096 * 2 && !out_f[0][i] && !out_i[0][i]; i++) ;
+   CHECK(i < 1000, "%u Hz: silence came out", src_rate);
+   CHECK(!memcmp(out_f[0], out_f[1], sizeof(out_f[0]))
+         && !memcmp(out_i[0], out_i[1], sizeof(out_i[0])),
+         "%u Hz %s: read in place and converted differ", src_rate, s16 ? "s16" : "float");
+   free(at);
+   free(w);
+}
+
 int main(void)
 {
    static const unsigned mix_rates[] = { 44100, 32000, 22050, 96000, 8000, 48000, 47999 };
@@ -207,6 +281,16 @@ int main(void)
       stream_one(48000, stream_src[si], true);
       stream_one(96000, stream_src[si], false);
    }
+
+   /* 5. Loads read in place, up, down and at the mix's own rate. */
+   audio_mixer_init(48000);
+   as_stored(44100, true);
+   as_stored(44100, false);
+   as_stored(96000, true);
+   as_stored(96000, false);
+   as_stored(48000, true);
+   as_stored(48000, false);
+   audio_mixer_done();
 
    if (failures)
    {

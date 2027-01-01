@@ -33,6 +33,8 @@ recording_state_t *recording_state_get_ptr(void)
    static recording_state_t st;
    return &st;
 }
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+void input_entries_read(void *data) { (void)data; }
 char *dir_get_ptr(enum rarch_dir_type type)
 {
    static char dir[PATH_MAX_LENGTH];
@@ -80,6 +82,11 @@ void input_plays_as_read(void *conf) { }
 void input_plays_as_merge(void *conf) { }
 void input_plays_as_hand_out(void) { }
 void msg_hash_set_uint(enum msg_hash_action type, unsigned val) { }
+unsigned *msg_hash_get_uint(enum msg_hash_action type)
+{
+   static unsigned language;
+   return &language;
+}
 void RARCH_LOG(const char *fmt, ...) { }
 void RARCH_WARN(const char *fmt, ...) { }
 void recording_driver_update_streaming_url(void) { }

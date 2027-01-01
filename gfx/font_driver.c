@@ -1707,6 +1707,18 @@ int font_renderer_create_with_preload(
       NULL
    };
    unsigned i;
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+   /* Preserve the requested menu face before a failed lookup clears
+    * the path. Only apply these hints to file-free strokes. */
+   const char *base = font_path ? path_basename(font_path) : NULL;
+   unsigned fallback_face = 0;
+   if (base && !strcmp(base, "bold.ttf"))
+      fallback_face = FONT_DRIVER_STROKE_BOLD_FACE;
+   else if (base && !strcmp(base, "font.ttf") && base - font_path >= 5
+         && !memcmp(base - 5, "glui", 4)
+         && (base - font_path == 5 || PATH_CHAR_IS_SLASH(base[-6])))
+      fallback_face = FONT_DRIVER_STROKE_GLUI_FACE;
+#endif
 
    for (i = 0; font_backends[i]; i++)
    {
@@ -1777,6 +1789,10 @@ int font_renderer_create_with_preload(
          len  = (int64_t)entry->len;
       }
 
+#if defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      if (!entry && fallback_face && font_backends[i] == &stb_font_rasterizer)
+         face = fallback_face;
+#endif
       if ((f = font_backends[i]->init(data, (size_t)len, entry, face,
                   (float)font_size)))
       {

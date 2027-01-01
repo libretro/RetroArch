@@ -160,6 +160,10 @@ struct retro_microphone
     */
    retro_spsc_t outgoing_samples;
    size_t       outgoing_size;
+
+   /* The frame-synchronous read gave up on the device; until it has
+    * something again the core is answered without waiting on it. */
+   bool stalled;
    bool         outgoing_init;
 
    /**
@@ -246,6 +250,9 @@ struct retro_microphone
     * orders nothing between threads, which ThreadSanitizer reported here
     * as a race on exactly this field. */
    retro_atomic_int_t capture_running;
+   /* Set while the device is started. The worker parks on capture_park
+    * without it: a stopped driver's wait_readable() may return at once. */
+   retro_atomic_int_t capture_enabled;
    /* The device's sample size, settled at open and never changed after.
     * The worker reads it instead of deriving it from ::flags every
     * pass: flags is a single word the main thread also writes - the
@@ -490,7 +497,8 @@ typedef struct microphone_driver
     *
     * @param driver_context The microphone driver's context.
     * @param mic_context The microphone's context.
-    * @param len Bytes the caller intends to read.
+    * @param len Bytes the caller intends to read. 0 asks what there is
+    * without waiting for more.
     * @return Bytes available now, or 0 if none are coming from this call.
     */
    size_t (*wait_readable)(void *driver_context, void *mic_context, size_t len);
@@ -508,6 +516,10 @@ typedef struct microphone_driver
    /* Same lifetime as borrow_read. A successful loan may shorten *len
     * to the contiguous whole samples available in this device block. */
    const void *(*borrow_read_some)(void *mic_context, size_t *len);
+   /* Optional, for a driver with neither borrow_read_some nor
+    * wait_readable(0) to ask: discard what is queued, without waiting.
+    * Called on the reading thread. */
+   void (*drop_queued)(void *driver_context, void *mic_context);
 } microphone_driver_t;
 
 typedef struct microphone_driver_state
@@ -536,18 +548,6 @@ typedef struct microphone_driver_state
     * and up-channeled to dual-mono.
     */
    float *dual_mono_frames;
-
-   /**
-    * Interleaved-stereo int16 counterparts of \c dual_mono_frames and
-    * \c resampled_frames, used by the integer flush path. The int16
-    * resamplers take interleaved stereo, so mono mic input is duplicated
-    * into both channels and the left one is taken back out afterwards --
-    * exactly what the float path does, without leaving the integer domain.
-    */
-   int16_t *dual_mono_frames_int16;
-   size_t   dual_mono_frames_int16_length;
-   int16_t *resampled_frames_int16;
-   size_t   resampled_frames_int16_length;
 
    /**
     * The length of \c dual_mono_frames in bytes.
@@ -601,6 +601,14 @@ typedef struct microphone_driver_state
    /* Main thread: the microphone was stopped by audio_driver_set_away()
     * and is started again when the application comes back. */
    bool away_stopped;
+
+   /* Main thread: a microphone the core has on and whose device is lost,
+    * or would not open, is opened again at reopen_at. Tries that did not
+    * last push the next one further away. */
+   retro_time_t reopen_at;
+   /* Any thread: the default capture device is another one now. */
+   retro_atomic_int_t reopen_request;
+   unsigned     reopen_tries;
 } microphone_driver_state_t;
 
 /**
@@ -781,8 +789,7 @@ bool microphone_driver_get_devices_list(void **ptr);
  * through the running instance when that is the driver configured,
  * from the configured driver with no context otherwise - a driver the
  * user has picked in the menu, or one that failed to open. Called
- * after init whether or not it succeeded, and each time the Device
- * screen opens. */
+ * when opening the Device screen or stepping without a cached list. */
 void microphone_driver_refresh_devices_list(void);
 
 #endif /* RETROARCH_MICROPHONE_DRIVER_H */

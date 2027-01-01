@@ -57,6 +57,9 @@ static smb_sync_state_t smb_st = {0};
 
 static cloud_sync_tmp_t smb_tmp;
 
+/* A large upload that is not all there */
+static cloud_sync_sent_t smb_sent;
+
 /* The lock on the save being replaced or removed, while there is one */
 static char smb_lock_path[PATH_MAX_LENGTH];
 static bool smb_locked;
@@ -84,6 +87,7 @@ static struct
    char share[256];
    char subdir[PATH_MAX_LENGTH];
    char note[PATH_MAX_LENGTH];  /* of smb_tmp */
+   char sent_note[PATH_MAX_LENGTH]; /* and smb_sent */
 #ifndef SMB2_HAVE_MKDIR_HELD
    char lock_note[PATH_MAX_LENGTH];
 #endif
@@ -228,6 +232,9 @@ static void smb_sync_capture(void)
    fill_pathname_join_special(smb_set.note,
          settings->paths.directory_core_assets, "cloud_sync_smb.upload",
          sizeof(smb_set.note));
+   fill_pathname_join_special(smb_set.sent_note,
+         settings->paths.directory_core_assets, "cloud_sync_smb.part",
+         sizeof(smb_set.sent_note));
 #ifndef SMB2_HAVE_MKDIR_HELD
    fill_pathname_join_special(smb_set.lock_note,
          settings->paths.directory_core_assets, "cloud_sync_smb.lock",
@@ -319,7 +326,11 @@ static void smb_drop_tmp(const char *tmp_path)
 {
    int rc = smb2_unlink(smb_st.ctx, tmp_path);
    if (rc >= 0 || -rc == ENOENT)
+   {
       smb_tmp.left = false;
+      if (string_is_equal(smb_sent.path, tmp_path))
+         cloud_sync_sent_clear(&smb_sent, smb_set.sent_note);
+   }
 }
 
 /* A connection as the settings have it, or NULL. @previous is the session
@@ -345,6 +356,10 @@ static struct smb2_context *smb_connect(uint64_t previous,
       smb2_set_domain(ctx, smb_set.workgroup);
    if (smb_set.timeout > 0)
       smb2_set_timeout(ctx, (int)smb_set.timeout);
+#ifdef SMB2_HAVE_OPEN_READ
+   /* Files are read whole, in pieces of the size that is wanted */
+   smb2_set_readahead(ctx, 0);
+#endif
    smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
    smb2_set_authentication(ctx, (int)smb_set.auth_mode);
 #ifdef SMB2_HAVE_PREVIOUS
@@ -496,9 +511,13 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 
    cloud_sync_tmp_init(&smb_tmp);
+   cloud_sync_sent_read(&smb_sent, smb_set.sent_note);
    if (cloud_sync_tmp_noted(&smb_tmp, smb_set.note))
    {
-      smb_drop_tmp(smb_tmp.path);
+      if (string_is_equal(smb_sent.path, smb_tmp.path))
+         smb_tmp.left = false;
+      else
+         smb_drop_tmp(smb_tmp.path);
       cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    }
 #ifndef SMB2_HAVE_MKDIR_HELD
@@ -515,6 +534,9 @@ static bool smb_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (smb_st.ctx)
    {
+      /* The save is no longer to be sent */
+      if (*smb_sent.path && !smb_sent.used && !smb_lost())
+         smb_drop_tmp(smb_sent.path);
       smb2_disconnect_share(smb_st.ctx);
       smb_ctx_free(smb_st.ctx);
       smb_st.ctx = NULL;
@@ -605,21 +627,22 @@ static void smb_refuse(cloud_sync_version_t *v, const char *smb_path)
 }
 
 /* Opens the file at @smb_path to read it: what it is into @st, and into
- * @data what came along of it already. NULL with *@rc why. */
-static struct smb2fh *smb_open_read(const char *smb_path,
+ * @data what came along of it already, if any is to (@along). NULL with
+ * *@rc why. */
+static struct smb2fh *smb_open_read(const char *smb_path, bool along,
       struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *rc)
 {
-#ifdef SMB2_HAVE_OPEN_READ
-   return smb2_open_read(smb_st.ctx, smb_path, st, data, len, rc);
-#else
    struct smb2fh *fh = NULL;
+#ifdef SMB2_HAVE_OPEN_READ
+   if (along)
+      return smb2_open_read(smb_st.ctx, smb_path, st, data, len, rc);
+#endif
    *data             = NULL;
    *len              = 0;
    if (     (*rc = smb2_stat(smb_st.ctx, smb_path, st)) >= 0
          && !(fh = smb2_open(smb_st.ctx, smb_path, O_RDONLY)))
       *rc = -EIO;
    return fh;
-#endif
 }
 
 static void smb_close_read(struct smb2fh *fh)
@@ -631,10 +654,10 @@ static void smb_close_read(struct smb2fh *fh)
 #endif
 }
 
-/* One try at it: @out is the local copy, or NULL where there is no file,
- * which is as good */
+/* One try at it: @part is the local copy, and goes on from where it is.
+ * *@none where there is no file, which is as good */
 static bool smb_read_once(const char *path, const char *file,
-      cloud_sync_version_t *version, RFILE **out)
+      cloud_sync_version_t *version, cloud_sync_part_t *part, bool *none)
 {
    char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
@@ -642,20 +665,19 @@ static bool smb_read_once(const char *path, const char *file,
    const uint8_t *data;
    size_t len;
    uint8_t *buf       = NULL;
-   uint64_t file_size = 0;
-   uint64_t offset    = 0;
    uint32_t chunk;
-   RFILE *rfile       = NULL;
-   bool failed        = false;
+   bool along;
+   bool ok            = true;
    int rc;
-   MD5_CTX md5;
 
+   /* Its first 1 MiB is of no use to one that goes on */
+   along = !part->cut && !(version && version->keep && path_is_valid(file));
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
-   fh = smb_open_read(smb_path, &st, &data, &len, &rc);
+   fh = smb_open_read(smb_path, along, &st, &data, &len, &rc);
    /* An upload cut off between its two renames left the old one */
    if (!fh && -rc == ENOENT && smb_settle_replaced(smb_path, true))
-      fh = smb_open_read(smb_path, &st, &data, &len, &rc);
+      fh = smb_open_read(smb_path, along, &st, &data, &len, &rc);
    if (!fh)
    {
       if (-rc == ENOENT)
@@ -664,6 +686,7 @@ static bool smb_read_once(const char *path, const char *file,
          RARCH_DBG(SMBPFX "File not found: %s\n", smb_path);
          if (version)
             version->known = true;
+         *none = true;
          return true;
       }
       RARCH_ERR(SMBPFX "Failed to open '%s': %s\n",
@@ -671,100 +694,86 @@ static bool smb_read_once(const char *path, const char *file,
       return false;
    }
 
-   file_size = st.smb2_size;
-   if (len > file_size)
-      len = (size_t)file_size;
-
    /* Each read goes to the local file as it arrives, through one
     * buffer the size of a read, rather than the whole file gathered
     * in memory first -- at whatever size the server reported. What came
     * with the opening needs none. */
-   rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-   if (!rfile)
+   if (!cloud_sync_part_begin(part, file, version, st.smb2_size, st.smb2_mtime,
+            (uint32_t)st.smb2_mtime_nsec))
    {
       RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
       smb_close_read(fh);
       return false;
    }
 
-   /* Hashed as it comes, for a caller that would read it back to */
-   MD5_Init(&md5);
-   if (len)
+   if (part->at)
    {
-      if (filestream_write(rfile, data, (int64_t)len) != (int64_t)len)
-      {
-         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
-         failed = true;
-      }
-      MD5_Update(&md5, data, (unsigned long)len);
-      offset = len;
+      RARCH_LOG(SMBPFX "'%s' goes on from %u of %u bytes\n", smb_path,
+            (unsigned)part->at, (unsigned)part->size);
+      if (smb2_lseek(smb_st.ctx, fh, (int64_t)part->at, SEEK_SET, NULL) < 0)
+         ok = false;
+   }
+   else if (len)
+   {
+      if (len > part->size)
+         len = (size_t)part->size;
+      ok = cloud_sync_part_add(part, data, len);
    }
 
-   chunk = smb2_get_max_read_size(smb_st.ctx);
-   if ((uint64_t)chunk > file_size - offset)
-      chunk = (uint32_t)(file_size - offset);
-   if (!failed && chunk && !(buf = (uint8_t *)malloc(chunk)))
-      failed = true;
+   chunk = part->cut ? CLOUD_SYNC_PART_PIECE : smb2_get_max_read_size(smb_st.ctx);
+   if ((uint64_t)chunk > part->size - part->at)
+      chunk = (uint32_t)(part->size - part->at);
+   if (ok && chunk && !(buf = (uint8_t *)malloc(chunk)))
+      ok = false;
 
-   while (!failed && offset < file_size)
+   while (ok && part->at < part->size)
    {
-      uint32_t to_read = (uint32_t)((file_size - offset) < chunk
-            ? (file_size - offset) : chunk);
+      uint32_t to_read = (uint32_t)((part->size - part->at) < chunk
+            ? (part->size - part->at) : chunk);
       int n = smb2_read(smb_st.ctx, fh, buf, to_read);
       if (n < 0)
-      {
          RARCH_ERR(SMBPFX "Read error on '%s': %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
-         failed = true;
-         break;
-      }
-      if (n == 0)
-         break; /* EOF */
-      if (filestream_write(rfile, buf, n) != n)
-      {
-         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
-         failed = true;
-         break;
-      }
-      MD5_Update(&md5, buf, (unsigned long)n);
-      offset += (uint32_t)n;
+      else if (n == 0)
+         RARCH_ERR(SMBPFX "'%s' ended after %u of %u bytes\n",
+               smb_path, (unsigned)part->at, (unsigned)part->size);
+      ok = n > 0 && cloud_sync_part_add(part, buf, (size_t)n);
    }
 
    free(buf);
    smb_close_read(fh);
 
-   if (!failed && offset < file_size)
-   {
-      RARCH_ERR(SMBPFX "'%s' ended after %u of %u bytes\n",
-            smb_path, (unsigned)offset, (unsigned)file_size);
-      failed = true;
-   }
-   if (failed)
-   {
-      filestream_close(rfile);
+   if (part->bad)
+      RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
+   if (!ok)
       return false;
-   }
-   filestream_seek(rfile, 0, SEEK_SET);
-   smb_version_hashed(version, &md5);
+   smb_version_hashed(version, &part->md5);
    if (version)
       cloud_sync_stat_version(version, st.smb2_size, st.smb2_mtime,
             (uint32_t)st.smb2_mtime_nsec);
 
-   RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
-   *out = rfile;
+   RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)part->at);
    return true;
 }
 
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   unsigned tries;
-   RFILE   *rfile = NULL;
+   cloud_sync_part_t part;
+   unsigned tries = 0;
+   bool     none  = false;
    bool     ok    = false;
-   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
-      ok = smb_read_once(path, file, version, &rfile);
-   cb(user_data, path, ok, rfile);
+   memset(&part, 0, sizeof(part));
+   while (!ok && !part.bad && smb_again(tries, version) && smb_ready())
+   {
+      ok    = smb_read_once(path, file, version, &part, &none);
+      tries = cloud_sync_part_cut(&part, tries + 1);
+   }
+   if (!ok || none)
+      cloud_sync_part_drop(&part, file, none ? NULL : version);
+   else
+      filestream_seek(part.file, 0, SEEK_SET);
+   cb(user_data, path, ok, part.file);
    return true;
 }
 
@@ -800,18 +809,33 @@ static int smb_make_backup(char *s, size_t len, const char *smb_path,
 }
 
 #ifdef SMB2_HAVE_WRITE_PLACE
-/* The @size bytes of @rfile into @fh, read from the disk to where they are
- * sent from, and several pieces under way at a time. 0, -1 when that did
+/* The @size bytes of @rfile, from @at on, into @fh, read from the disk to
+ * where they are sent from, and several pieces under way at a time. With a
+ * @key what is there of the file at @path is noted as it goes. 0, -1 when that did
  * not do and all is to be written again, or -2 when there is no use. */
 static int smb_write_ahead(struct smb2fh *fh, RFILE *rfile, uint64_t size,
-      MD5_CTX *md5)
+      uint64_t at, const char *key, const char *path, MD5_CTX *md5)
 {
-   uint64_t left = size;
+   uint64_t left = size - at;
    int      rc;
+   cloud_sync_sent_begin(&smb_sent, at);
    while (left)
    {
       size_t   n  = left == (size_t)left ? (size_t)left : (size_t)1 << 30;
-      uint8_t *to = smb2_write_place(smb_st.ctx, fh, &n);
+      uint8_t *to;
+      if (n > smb_sent.piece)
+         n = smb_sent.piece;
+      if (key && left < size - at && cloud_sync_sent_due(&smb_sent, path, size - left))
+      {
+         if ((rc = smb2_write_wait(smb_st.ctx)) != 0)
+            return rc;
+         if (smb2_fsync(smb_st.ctx, fh) == 0)
+            cloud_sync_sent_note(&smb_sent, smb_set.sent_note, key, path,
+                  size - left, md5);
+         else if (smb_lost())
+            return -2;
+      }
+      to = smb2_write_place(smb_st.ctx, fh, &n);
       if (!to || filestream_read(rfile, to, (int64_t)n) != (int64_t)n)
          break;
       MD5_Update(md5, to, (unsigned long)n);
@@ -829,8 +853,8 @@ static int smb_write_ahead(struct smb2fh *fh, RFILE *rfile, uint64_t size,
  * into it from the disk, and others in several; over libsmb2, through one
  * buffer the size of a write.
  * *@opened says whether the file could be made; @tail that there may be
- * one already. */
-static bool smb_write_file(const char *smb_path, RFILE *rfile,
+ * one already. With a @key it is one that can be gone on with, and may be. */
+static bool smb_write_file(const char *smb_path, const char *key, RFILE *rfile,
       uint64_t size, MD5_CTX *md5, struct smb2_stat_64 *sent,
       bool tail, bool *opened)
 {
@@ -841,6 +865,29 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
    struct smb2fh *fh;
 
    *opened = true;
+   if (key && string_is_equal(smb_sent.path, smb_path))
+   {
+      if (     smb_sent.at < size
+            && cloud_sync_sent_same(&smb_sent, rfile, md5)
+            && (fh = smb2_open(smb_st.ctx, smb_path, O_WRONLY)))
+      {
+         /* what came after may be there in part */
+         if (     smb2_lseek(smb_st.ctx, fh, 0, SEEK_END, NULL) >= (int64_t)smb_sent.at
+               && smb2_ftruncate(smb_st.ctx, fh, smb_sent.at) >= 0
+               && smb2_lseek(smb_st.ctx, fh, (int64_t)smb_sent.at, SEEK_SET, NULL) >= 0)
+         {
+            offset = smb_sent.at;
+            RARCH_LOG(SMBPFX "'%s' goes on from %u of %u bytes\n", key,
+                  (unsigned)offset, (unsigned)size);
+            goto write;
+         }
+         smb2_close(smb_st.ctx, fh);
+      }
+      if (smb_lost())
+         return false;
+      cloud_sync_sent_clear(&smb_sent, smb_set.sent_note);
+      tail = true;
+   }
    MD5_Init(md5);
    if (filestream_seek(rfile, 0, SEEK_SET) < 0)
       goto unread;
@@ -885,8 +932,9 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
    if (tail)
       smb2_ftruncate(smb_st.ctx, fh, 0);
 
+write:
 #ifdef SMB2_HAVE_WRITE_PLACE
-   switch (smb_write_ahead(fh, rfile, size, md5))
+   switch (smb_write_ahead(fh, rfile, size, offset, key, smb_path, md5))
    {
       case 0:
          offset = size;
@@ -898,6 +946,7 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
          return false;
       default:
          /* from its start, one after the other */
+         offset = 0;
          MD5_Init(md5);
          smb2_lseek(smb_st.ctx, fh, 0, SEEK_SET, NULL);
          if (filestream_seek(rfile, 0, SEEK_SET) < 0)
@@ -982,8 +1031,7 @@ typedef struct
 } smb_replace_t;
 
 /* The new file is in place */
-static void smb_update_done(const char *path, cloud_sync_version_t *version,
-      smb_replace_t *r)
+static void smb_update_done(cloud_sync_version_t *version, smb_replace_t *r)
 {
    smb_tmp.left = false;
 
@@ -1018,7 +1066,7 @@ static bool smb_update_landed(const char *path, cloud_sync_version_t *version,
    int rc = smb2_stat(smb_st.ctx, smb_paths[1], &st);
    if (-rc == ENOENT && r->replacing)
    {
-      smb_update_done(path, version, r);
+      smb_update_done(version, r);
       return true;
    }
    if (rc >= 0 || -rc == ENOENT)
@@ -1053,6 +1101,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    char *smb_path    = smb_paths[0];
    char *tmp_path    = smb_paths[1];
    char *backup_path = smb_paths[2];
+   const char *key   = NULL;
    struct smb2_stat_64 st;
    bool had_old;
    bool in_place = false;
@@ -1063,16 +1112,25 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    int64_t file_size;
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
-   if (!cloud_sync_tmp_path(&smb_tmp, tmp_path, PATH_MAX_LENGTH, smb_path))
-   {
-      RARCH_ERR(SMBPFX "Path too long for '%s'\n", path);
-      return false;
-   }
-
    file_size = filestream_get_size(rfile);
    if (file_size < 0)
    {
       RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
+      return false;
+   }
+   if (file_size > CLOUD_SYNC_SENT_LARGE)
+   {
+      key = path;
+      /* One of another save, that did not get here: only one is noted */
+      if (*smb_sent.path && !string_is_equal(smb_sent.key, key))
+         smb_drop_tmp(smb_sent.path);
+      smb_sent.used = true;
+   }
+   if (key && *smb_sent.path && string_is_equal(smb_sent.key, key))
+      strlcpy(tmp_path, smb_sent.path, PATH_MAX_LENGTH);
+   else if (!cloud_sync_tmp_path(&smb_tmp, tmp_path, PATH_MAX_LENGTH, smb_path))
+   {
+      RARCH_ERR(SMBPFX "Path too long for '%s'\n", path);
       return false;
    }
 
@@ -1083,7 +1141,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    tail = smb_tmp.left;
    cloud_sync_tmp_note(&smb_tmp, smb_set.note, tmp_path);
 
-   ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &r->md5, &r->sent,
+   ok = smb_write_file(tmp_path, key, rfile, (uint64_t)file_size, &r->md5, &r->sent,
          tail, &opened);
    /* Its directory is there more often than not, and is not asked for
     * before */
@@ -1092,7 +1150,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
          RARCH_ERR(SMBPFX "Failed to create parent dirs for '%s'\n", smb_path);
       else
-         ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &r->md5, &r->sent,
+         ok = smb_write_file(tmp_path, key, rfile, (uint64_t)file_size, &r->md5, &r->sent,
                tail, &opened);
       if (!ok && !opened)
          RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
@@ -1103,6 +1161,9 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       smb_drop_tmp(tmp_path);
       return false;
    }
+
+   if (key)
+      cloud_sync_sent_clear(&smb_sent, smb_set.sent_note);
 
    /* As it will be once renamed */
    if (r->sent.smb2_size != (uint64_t)file_size)
@@ -1256,7 +1317,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       return false;
    }
 
-   smb_update_done(path, version, r);
+   smb_update_done(version, r);
    return true;
 }
 
@@ -1334,11 +1395,12 @@ static bool smb_update(const char *path, RFILE *rfile,
    smb_replace_t r;
    bool          ok = false;
    memset(&r, 0, sizeof(r));
-   for (tries = 0; tries < 2 && smb_ready(); tries++)
+   smb_lock_unsure = false;
+   smb_sent.cut    = false;
+   smb_sent.from   = smb_sent.at;
+   for (tries = 0; tries < 2 && smb_ready(); tries = cloud_sync_sent_cut(&smb_sent, tries + 1))
    {
       memset(&r, 0, sizeof(r));
-      if (!tries)
-         smb_lock_unsure = false;
       ok = smb_update_locked(path, rfile, version, &r);
       smb_unlock();
       if (ok || !smb_lost() || (version && version->refused))
@@ -1350,6 +1412,13 @@ static bool smb_update(const char *path, RFILE *rfile,
    /* Lost with nothing but that to do */
    if (ok && smb_lost() && smb_ready() && r.moved && !r.keep_old)
       smb_settle_replaced(smb_paths[0], false);
+   /* The next sync is to go on with it: the others have another name */
+   if (!ok && *smb_sent.path && string_is_equal(smb_sent.path, smb_tmp.path))
+   {
+      smb_tmp.left = false;
+      cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
+      cloud_sync_tmp_init(&smb_tmp);
+   }
    cb(user_data, path, ok, rfile);
    return true;
 }
@@ -1511,5 +1580,6 @@ cloud_sync_driver_t cloud_sync_smb = {
    CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_VERSIONS
       | CLOUD_SYNC_DRIVER_FLG_HASHES,
    smb_sync_capture,
-   smb_list
+   smb_list,
+   16 /* they wait for one worker */
 };

@@ -364,7 +364,9 @@ static void check_lend(void)
    CHECK(audio_rsound.write_end(&rsd, 0) == 0, "the lend");
    CHECK(retro_spsc_read_avail(&rsd.ring) == 0, "the lend");
 
+   CHECK(!audio_rsound.lost(&rsd), "a healthy server");
    retro_atomic_store_release_int(&rsd.has_error, 1);
+   CHECK(audio_rsound.lost(&rsd), "a failed server");
    CHECK(audio_rsound.write_begin(&rsd, 64, &span) == 0 && !span, "the lend");
    retro_spsc_free(&rsd.ring);
 }
@@ -557,6 +559,8 @@ int main(void)
    }
 
    rsd_free(rd);
+   /* What the driver's init hands over when rsd_init() gave it nothing */
+   rsd_free(NULL);
    alarm(0);
 
    if (failures)

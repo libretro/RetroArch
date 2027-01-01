@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <limits.h>
 #include <boolean.h>
 #include <gfx/scaler/pixconv.h>
 #include "formats.inc"
@@ -39,23 +40,26 @@ typedef struct {
    void (*CopySubresourceRegion)(struct device*, D3D10Resource, UINT, UINT, UINT, UINT,
          D3D10Resource, UINT, const D3D10_BOX*);
    void (*GenerateMips)(struct device*, void*);
+   void (*UpdateSubresource)(struct device*, D3D10Resource, UINT, const D3D10_BOX*,
+         const void*, UINT, UINT);
 } device_vtbl_t;
 typedef struct device { device_vtbl_t *lpVtbl; } device_t;
 typedef device_t *D3D10Device;
 typedef struct { struct { UINT Width, Height, MiscFlags; DXGI_FORMAT Format; } desc;
    resource_t *handle, *staging; void *sampler, *view;
-   d3d10_texture_lend_t *lend; } d3d10_texture_t;
+   d3d10_texture_lend_t *lend; void *upload_data; size_t upload_size; } d3d10_texture_t;
 typedef struct { D3D10Device device; void *samplers[2][1]; } d3d10_video_t;
 struct texture_image { unsigned width, height; uint32_t *pixels; bool pix10, supports_rgba; };
 static uint32_t staging_pixels[3], gpu_pixels[3];
 static HRESULT map_result;
-static unsigned copies, nonblocking, failures;
+static unsigned copies, updates, blocking, nonblocking, failures;
 static DXGI_FORMAT fallback;
 
 static HRESULT map(resource_t *r, UINT sub, UINT mode, UINT flags, D3D10_MAPPED_TEXTURE2D *m)
 {
    (void)r; (void)sub; (void)mode;
    if (flags == D3D10_MAP_FLAG_DO_NOT_WAIT) nonblocking++;
+   else blocking++;
    m->pData = staging_pixels; m->RowPitch = sizeof(staging_pixels);
    return map_result;
 }
@@ -67,9 +71,16 @@ static void copy_resource(device_t *d, D3D10Resource dst, UINT sub, UINT x, UINT
    memcpy(gpu_pixels, staging_pixels, sizeof(gpu_pixels)); copies++;
 }
 static void mipmaps(device_t *d, void *view) { (void)d; (void)view; }
+static void update_resource(device_t *d, D3D10Resource dst, UINT sub, const D3D10_BOX *box,
+      const void *data, UINT pitch, UINT slice)
+{
+   (void)d; (void)dst; (void)sub; (void)slice;
+   if (box->right != 2 || box->bottom != 1 || pitch != 8) failures++;
+   memcpy(gpu_pixels, data, 8); updates++;
+}
 static resource_vtbl_t resource_vtbl = { map, unmap };
 static resource_t stage = { &resource_vtbl }, gpu = { &resource_vtbl };
-static device_vtbl_t device_vtbl = { copy_resource, mipmaps };
+static device_vtbl_t device_vtbl = { copy_resource, mipmaps, update_resource };
 static void d3d10_release_texture(d3d10_texture_t *t) { (void)t; }
 static void d3d10_init_texture(D3D10Device d, d3d10_texture_t *t)
 {
@@ -106,9 +117,24 @@ int main(void)
       map_result = -1;
       if (d3d10_gfx_update_texture_internal(&video, (uintptr_t)texture, &image)
             != VIDEO_TEXTURE_UPDATE_REFUSED || copies != before) failures++;
+      /* The load's upload, staging still the GPU's: not waited for, and
+       * the same pixels, converted beside the caller's */
+      before = copies; updates = 0; map_result = DXGI_ERROR_WAS_STILL_DRAWING;
+      memset(gpu_pixels, 0, sizeof(gpu_pixels));
+      d3d10_update_texture(&device, 2, 1, 0, image.supports_rgba ? DXGI_FORMAT_R8G8B8A8_UNORM
+            : DXGI_FORMAT_B8G8R8A8_UNORM, pink, texture);
+      if (updates != 1 || copies != before || memcmp(initial, gpu_pixels, 8)) failures++;
+      if ((texture->upload_data != NULL) != (i == 1 || i == 2)) failures++;
+      map_result = -1;
+      d3d10_update_texture(&device, 2, 1, 0, DXGI_FORMAT_B8G8R8A8_UNORM, pink, texture);
+      if (updates != 1 || copies != before) failures++;
+      texture->staging = NULL;
+      d3d10_update_texture(&device, 2, 1, 0, DXGI_FORMAT_B8G8R8A8_UNORM, pink, texture);
+      if (updates != 1 || copies != before) failures++;
+      free(texture->upload_data);
       free(texture);
    }
-   if (nonblocking != 12) failures++;
+   if (nonblocking != 24 || blocking) failures++;
    printf("D3D preview update formats: %u failures\n", failures);
    return failures ? 1 : 0;
 }

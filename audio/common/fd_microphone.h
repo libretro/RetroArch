@@ -16,6 +16,7 @@ typedef struct fd_mic
 {
    int fd;
    retro_atomic_int_t take;
+   retro_atomic_int_t lost; /* the device failed a read */
    bool (*set_active)(int fd, bool active);
 } fd_mic_t;
 
@@ -57,6 +58,7 @@ static void *fd_mic_open(const char *device, const char *fallback,
    m->fd = fd;
    m->set_active = set_active;
    retro_atomic_int_init(&m->take, 0);
+   retro_atomic_int_init(&m->lost, 0);
    *new_rate = rate;
    return m;
 }
@@ -83,7 +85,8 @@ static bool fd_mic_stop(void *ctx, void *m) { return fd_mic_state(m, false); }
 static bool fd_mic_alive(const void *ctx, const void *handle)
 {
    const fd_mic_t *m = (const fd_mic_t*)handle;
-   return m && (retro_atomic_load_acquire_int(&m->take) & 1);
+   return m && (retro_atomic_load_acquire_int(&m->take) & 1)
+         && !retro_atomic_load_acquire_int(&m->lost);
 }
 
 static size_t fd_mic_wait(void *ctx, void *handle, size_t len)
@@ -99,7 +102,9 @@ static size_t fd_mic_wait(void *ctx, void *handle, size_t len)
    pfd.fd = m->fd;
    pfd.events = POLLIN;
    pfd.revents = 0;
-   if (poll(&pfd, 1, 10) <= 0 || !(pfd.revents & POLLIN)
+   /* A device that is gone reports no data; let the read say so. */
+   if (poll(&pfd, 1, 10) <= 0
+         || !(pfd.revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))
          || retro_atomic_load_acquire_int(&m->take) != take)
       return 0;
    /* Readiness permits a nonblocking transfer up to len. Only read()
@@ -111,7 +116,7 @@ static int fd_mic_read(void *ctx, void *handle, void *dst, size_t len)
 {
    fd_mic_t *m = (fd_mic_t*)handle;
    ssize_t got;
-   int take;
+   int take, err;
    if (!m || !dst)
       return -1;
    len = MIN(len, (size_t)INT_MAX) & ~(size_t)1;
@@ -119,10 +124,25 @@ static int fd_mic_read(void *ctx, void *handle, void *dst, size_t len)
    if (!(take & 1) || !len)
       return 0;
    got = read(m->fd, dst, len);
+   err = got < 0 ? errno : 0;
    if (retro_atomic_load_acquire_int(&m->take) != take)
       return 0;
-   if (got < 0)
-      return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
+   if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR)
+      return 0;
+   if (err)
+   {
+      retro_atomic_store_release_int(&m->lost, 1);
+      return -1;
+   }
    return (int)got;
+}
+
+static void fd_mic_drop(void *ctx, void *handle)
+{
+   int16_t scratch[1024];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+      if (fd_mic_read(ctx, handle, scratch, sizeof(scratch)) <= 0)
+         break;
 }
 #endif

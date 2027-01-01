@@ -5,6 +5,7 @@
 #include <X11/extensions/XTest.h>
 #include "../../../menu/menu_qr.c"
 #include "camera_stub.h"
+#include "drag_stub.h"
 
 static Display *receiver;
 static Window target;
@@ -169,7 +170,7 @@ static void check_clipboard(void)
    menu_qr_enable(true);
    check_text_selection();
    assert(qr_copy_image());
-   assert(x11_clipboard_png_size && x11_clipboard_owner);
+   assert(x11_clipboard_binary_size && x11_clipboard_owner);
    first = x11_clipboard_owner;
    assert(qr_copy_image() && x11_clipboard_owner != first);
    assert(qr_copy_image() && x11_clipboard_owner == first);

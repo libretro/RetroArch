@@ -23,7 +23,10 @@
 
 /* What cheat_manager.c calls outside itself */
 static runloop_state_t test_runloop;
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
+void runloop_msg_save_failed(const char *path) { (void)path; }
+
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
@@ -38,7 +41,7 @@ bool core_reset_cheat(void) { return true; }
 void core_state_changed(void) { }
 bool input_set_rumble_state(unsigned port, enum retro_rumble_effect e,
       uint16_t strength) { (void)port; (void)e; (void)strength; return true; }
-config_file_t *config_file_new_from_path_to_string(const char *p) { (void)p; return NULL; }
+config_file_t *config_file_new_present(const char *p, bool *unread) { (void)p; *unread = false; return NULL; }
 config_file_t *config_file_new_alloc(void) { return NULL; }
 struct config_entry_list *config_get_entry(const config_file_t *c,
       const char *k) { (void)c; (void)k; return NULL; }
@@ -61,6 +64,9 @@ size_t fill_pathname_join_special_ext(char *o, const char *d,
 char *find_last_slash(const char *s) { (void)s; return NULL; }
 const char *path_basename_nocompression(const char *p) { return p; }
 bool path_is_valid(const char *p) { (void)p; return false; }
+int path_presence(const char *p) { (void)p; return 0; }
+bool path_is_quiet(const char *p) { (void)p; return false; }
+bool path_is_unanswered(const char *p) { (void)p; return false; }
 bool path_mkdir(const char *p) { (void)p; return false; }
 bool path_is_directory(const char *p) { (void)p; return false; }
 

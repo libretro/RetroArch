@@ -268,7 +268,17 @@ static void gfx_ctx_vc_destroy(void *data)
       vc->vsync_callback_set = false;
    }
 
+   if (vc->native_window.element)
+   {
+      DISPMANX_UPDATE_HANDLE_T update = vc_dispmanx_update_start(0);
+      vc_dispmanx_element_remove(update, vc->native_window.element);
+      vc_dispmanx_update_submit_sync(update);
+   }
+   if (vc->dispman_display)
+      vc_dispmanx_display_close(vc->dispman_display);
+
    retro_eventcount_free(&vc->vsync_ec);
+   free(vc);
 }
 
 static void *gfx_ctx_vc_init(void *video_driver)
@@ -447,7 +457,7 @@ static void *gfx_ctx_vc_init(void *video_driver)
    return vc;
 
 error:
-   gfx_ctx_vc_destroy(video_driver);
+   gfx_ctx_vc_destroy(vc);
    return NULL;
 }
 

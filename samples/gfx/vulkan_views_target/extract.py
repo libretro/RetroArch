@@ -32,7 +32,8 @@ parts = [function(driver, name) for name in
          ('vulkan_render_pass_retire', 'vulkan_views_retire', 'vulkan_views_free_retired',
           'vulkan_views_retire_chain', 'vulkan_window_image_target',
           'vulkan_views_make',
-          'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
+          'vulkan_views_hdr_direct_of', 'vulkan_views_hdr_direct',
+          'vulkan_views_preset_hdr', 'vulkan_views_chain_target_of',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
           'vulkan_views_allowed', 'vulkan_views_publish',
           'vulkan_views_compose_fail', 'vulkan_views_compose_reset',
@@ -96,7 +97,20 @@ parts.append(function(driver, 'vulkan_xr_stock_screens'))
 parts.append(function(driver, 'vulkan_xr_chains_frame'))
 parts.append(function(driver, 'vulkan_xr_draw'))
 parts.append(function(driver, 'vulkan_xr_pick_format'))
+parts.append(function(driver, 'vulkan_views_translucent'))
+parts.append(function(driver, 'vulkan_views_has_stack'))
+parts.append(function(driver, 'vulkan_window_retire'))
 parts.append(function(driver, 'vulkan_window_attach'))
+parts.append(function(driver, 'vulkan_window_request'))
+parts.append(function(driver, 'vulkan_window_make'))
+parts.append(function(driver, 'vulkan_window_sdr'))
+parts.append(function(driver, 'vulkan_window_stock_sdr'))
+parts.append(function(driver, 'vulkan_window_stock_encodes'))
+parts.append(function(driver, 'vulkan_window_chains_direct'))
+parts.append(function(driver, 'vulkan_window_shown'))
+parts.append(function(driver, 'vulkan_window_asked'))
+parts.append(function(driver, 'vulkan_window_wanted'))
+parts.append(function(driver, 'vulkan_windows_hdr_seen'))
 parts.append(function(driver, 'vulkan_window_repeat'))
 parts.append(function(driver, 'vulkan_windows_drop_view'))
 parts.append(function(driver, 'vulkan_views_stock'))
@@ -111,6 +125,9 @@ parts.append(function(shared, 'VV_FN(windows_images_wanted)'))
 parts.append('#define HAVE_VIDEO_WINDOWS\n'
              + function(driver, 'vulkan_views_windows_images_wanted')
              + '\n#undef HAVE_VIDEO_WINDOWS')
+parts.append(function(driver, 'vulkan_window_imaged'))
+parts.append(function(driver, 'vulkan_window_fp16_ensure'))
+parts.append(function(driver, 'vulkan_windows_prepare'))
 parts.append(function(driver, 'vulkan_views_own_retire'))
 for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
              'own_pending_find', 'own_retire', 'image_retire', 'own_adopt',

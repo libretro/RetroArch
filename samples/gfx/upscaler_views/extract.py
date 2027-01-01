@@ -9,6 +9,7 @@ import sys
 root = Path(__file__).resolve().parents[3]
 vk_src = (root / 'gfx/drivers/vulkan.c').read_text(encoding='utf-8')
 d3d_src = (root / 'gfx/drivers/d3d12.c').read_text(encoding='utf-8')
+dxgi_src = (root / 'gfx/common/dxgi_common.c').read_text(encoding='utf-8')
 
 
 def mask(source):
@@ -18,7 +19,7 @@ def mask(source):
 
 def function(source, masked, name):
     match = re.search(
-        r'static (?:bool|void|int|unsigned|VkFormat) '
+        r'(?:static )?(?:bool|void|int|unsigned|VkFormat) '
         + re.escape(name)
         + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -127,8 +128,9 @@ parts.append(
     '   ' + vk_scale_body + '\n'
     '}')
 
+parts.append(function(dxgi_src, mask(dxgi_src), 'dxgi_latency_wait'))
 for name in ('d3d12_frame_storage', 'd3d12_output_lookup', 'd3d12_hw_direct_submitted',
-             'd3d12_hw_direct_lookup', 'd3d12_latency_wait',
+             'd3d12_hw_direct_slot_retire', 'd3d12_hw_direct_lookup', 'd3d12_latency_wait',
              'd3d12_upscale_input',
              'd3d12_views_draw_direct',
              'd3d12_view_reads_in_place',

@@ -1320,6 +1320,38 @@ static void xmb_test_controls_setting(const char *path)
    char name[64];
    unsigned mode;
 
+   for (mode = 0; mode < MAX_USERS; mode++)
+   {
+      rarch_setting_t *axis = menu_setting_find_enum((enum msg_hash_enums)
+            (MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD + mode));
+      snprintf(name, sizeof(name), "input_player%u_axis_threshold", mode + 1);
+      CHECK(axis && axis->type == ST_FLOAT && string_is_equal(axis->name, name)
+            && axis->value.target.fraction == &config_get_ptr()->floats.input_player_axis_threshold[mode],
+            "each port has its own editable button axis threshold");
+      {
+         rarch_setting_t *stick = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DEADZONE + mode));
+         rarch_setting_t *trigger = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_TRIGGER_DEADZONE + mode));
+         rarch_setting_t *sensitivity = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_SENSITIVITY + mode));
+         rarch_setting_t *range = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_TRIGGER_FULL_RANGE + mode));
+         CHECK(stick && menu_setting_is_deadzone(stick->enum_idx)
+               && stick->value.target.fraction == &config_get_ptr()->floats.input_player_analog_deadzone[mode],
+               "each port has a stick deadzone");
+         CHECK(trigger && menu_setting_is_deadzone(trigger->enum_idx)
+               && trigger->value.target.fraction == &config_get_ptr()->floats.input_player_analog_trigger_deadzone[mode],
+               "each port has a trigger deadzone");
+         CHECK(sensitivity && sensitivity->type == ST_FLOAT
+               && sensitivity->value.target.fraction == &config_get_ptr()->floats.input_player_analog_sensitivity[mode]
+               && menu_setting_has_zero_center(sensitivity->enum_idx),
+               "each port has a centered sensitivity slider");
+         CHECK(range && range->type == ST_BOOL
+               && range->value.target.boolean == &config_get_ptr()->bools.input_player_trigger_full_range[mode],
+               "each port has a full-range trigger switch");
+      }
+   }
    CHECK(settings && controls && controls->type == ST_UINT
          && controls->value.target.unsigned_integer == &config_get_ptr()->uints.menu_xmb_controls,
          "Controls must be an editable menu setting bound to the saved config field");
@@ -1350,8 +1382,35 @@ static void xmb_test_controls_setting(const char *path)
          config_get_ptr()->uints.menu_xmb_controls = mode;
          config_get_ptr()->bools.menu_xmb_controls_auto = mode == 1;
          config_get_ptr()->bools.menu_xmb_submenu_background_icons = mode == 1;
+         float threshold = 0;
+         config_get_ptr()->floats.input_player_axis_threshold[0] = mode
+               ? config_get_ptr()->floats.input_axis_threshold : 0.75f;
+         config_get_ptr()->floats.input_player_analog_deadzone[0] = mode ? 0.0f : 0.5f;
+         config_get_ptr()->floats.input_player_analog_trigger_deadzone[0] = mode ? 0.0f : 0.25f;
+         config_get_ptr()->floats.input_player_analog_response_curve[0] = mode ? 1.0f : 1.5f;
+         config_get_ptr()->bools.input_player_trigger_full_range[0] = mode != 0;
          CHECK(config_save_file(path), "save control preference");
          saved = config_file_new_from_path_to_string(path);
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_axis_threshold", &threshold)
+                  : config_get_float(saved, "input_player1_axis_threshold", &threshold)
+                     && threshold == 0.75f), "save and clear a port threshold");
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_analog_deadzone", &threshold)
+                  : config_get_float(saved, "input_player1_analog_deadzone", &threshold)
+                     && threshold == 0.5f), "save and clear analog_deadzone for port one");
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_analog_trigger_deadzone", &threshold)
+                  : config_get_float(saved, "input_player1_analog_trigger_deadzone", &threshold)
+                     && threshold == 0.25f), "save and clear analog_trigger_deadzone for port one");
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_analog_response_curve", &threshold)
+                  : config_get_float(saved, "input_player1_analog_response_curve", &threshold)
+                     && threshold == 1.5f), "save and clear a port response curve");
+         CHECK(saved && (mode
+                  ? !config_get_bool(saved, "input_player1_trigger_full_range", &auto_value)
+                  : config_get_bool(saved, "input_player1_trigger_full_range", &auto_value)
+                     && !auto_value), "save and clear a port trigger range");
          CHECK(saved && config_get_uint(saved, "xmb_controls", &value) && value == mode,
                "both control preferences must persist to the config file");
          CHECK(saved && config_get_bool(saved, "xmb_controls_auto", &auto_value) && auto_value == (mode == 1),
@@ -2071,6 +2130,16 @@ static void xmb_test_context(xmb_handle_t *xmb)
       xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
       CHECK(xmb->context_active && !xmb->context_choice,
             "Back restores the game Options group");
+      menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR, 0, 0, 0);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_EDIT_STR, 3);
+      CHECK(xmb->context_active && xmb->context_choice && xmb->context_edit,
+            "Edit Layout preserves the playlist behind the choices");
+      xmb_context_layout(xmb, video.dims, 1, &layout);
+      CHECK(xmb_context_hit(xmb, video.dims, 1, XMB_PLAYLIST_LAYOUT_LAST,
+               layout.x + 1, layout.y + layout.row_height + 1) == 1,
+            "Edit Layout hit testing follows the heading");
+      menu_rows_pop(stack, NULL);
+      xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
       xmb->use_ps3_layout = ps3;
    }
    menu_rows_append(stack, "", "chooser", 0, 3, 0);
@@ -2262,7 +2331,38 @@ static void xmb_test_selection_motion(void)
    free(xmb);
 }
 
-static void xmb_test_sorted_playlist_refresh(void)
+static void xmb_test_playlist_artwork_inset(void)
+{
+   static gfx_thumbnail_path_data_t paths;
+   xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
+   if (!xmb)
+      return;
+   CHECK(!xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_MISSING, GFX_THUMBNAIL_STATUS_AVAILABLE)
+         && !xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_UNKNOWN, GFX_THUMBNAIL_STATUS_MISSING),
+         "missing artwork frees the right side for playlist text");
+   CHECK(xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_AVAILABLE, GFX_THUMBNAIL_STATUS_UNKNOWN)
+         && xmb_thumbnail_visible(GFX_THUMBNAIL_STATUS_PENDING, GFX_THUMBNAIL_STATUS_AVAILABLE),
+         "visible or transitioning artwork reserves its column");
+   paths.playlist_right_mode = paths.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_BOXARTS;
+   xmb->is_playlist = xmb->use_ps3_layout = xmb->show_thumbnails = true;
+   xmb->icon_size = 64;
+   xmb->icon_spacing_horizontal = 160;
+   xmb->thumbnails.right.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 0,
+         "unavailable panels reserve no space for stale artwork");
+   xmb->fullscreen_thumbnails_available = true;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 512
+         && xmb_playlist_artwork_inset(xmb, &paths, 1280, 50, false) == 396,
+         "playlist text follows the scaled panel and keeps its gutter");
+   xmb->thumbnails.right.status = GFX_THUMBNAIL_STATUS_MISSING;
+   xmb->thumbnails.left.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   CHECK(xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, false) == 0
+         && xmb_playlist_artwork_inset(xmb, &paths, 1280, 100, true) == 512,
+         "only a stacked left image occupies the right side");
+   free(xmb);
+}
+
+static void xmb_test_same_depth_refresh(void)
 {
    static xmb_node_t nodes[1800];
    static const unsigned counts[] = {2, 11, 113, 320, 1800};
@@ -2286,6 +2386,28 @@ static void xmb_test_sorted_playlist_refresh(void)
    xmb->above_subitem_offset = -1;
    xmb->items_active_zoom = xmb->items_active_alpha = 1;
    xmb->items_passive_zoom = xmb->items_passive_alpha = 0.5f;
+   /* Load Core sorts the cores and then prepends Categories or Back.
+    * Both the new row and the original first core start at slot zero. */
+   for (mode = 0; mode < 2; mode++)
+   {
+      menu_rows_t list = {0};
+      menu->entries.list->selection_buf[0] = &list;
+      menu->selection_ptr = 0;
+      menu_rows_append(&list, "2048", "", FILE_TYPE_CORE, 0, 0);
+      list.list[0].userdata = &nodes[0];
+      menu_rows_insert(&list, mode ? "Back" : "Categories", "",
+            mode ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW, 0, 0, 0);
+      list.list[0].userdata = &nodes[1];
+      nodes[0].y = nodes[1].y = xmb_item_y(xmb, 0, 0);
+      nodes[0].zoom = nodes[1].zoom = xmb->items_active_zoom;
+      xmb_list_open(xmb, 0, false, false);
+      CHECK(nodes[1].y == xmb_item_y(xmb, 0, 0)
+            && nodes[0].y == xmb_item_y(xmb, 1, 0)
+            && nodes[0].zoom == xmb->items_passive_zoom,
+            "returning from the core grid separates navigation and the first core");
+      list.list[0].userdata = list.list[1].userdata = NULL;
+      menu_rows_deinitialize(&list);
+   }
    xmb->is_playlist = true;
    xmb->skip_thumbnail_reset = true;
    for (count = 0; count < ARRAY_SIZE(counts); count++)
@@ -3922,8 +4044,8 @@ static void xmb_test_settings_parent(void)
       CHECK(parent_icon_draws == 1 && passive_icon_draws == 1,
             "entry icons stay single crisp draws with no glow");
       CHECK(fabsf(parent_icon_x - (400 - 220 * progress)) <= 1
-            && fabsf(passive_icon_x - (400 - 88 * progress)) <= 1,
-            "selected parent slides further left while neighboring icons keep their column");
+            && fabsf(passive_icon_x - (400 - 110 * progress)) <= 1,
+            "neighboring icons slide into the back arrow column");
       CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
             "back arrow has a bounded halo and crisp fading foreground");
    }
@@ -4075,6 +4197,14 @@ static void xmb_test_settings_parent(void)
                && fabsf(triangle_alpha[0] - handle.alpha * xmb_focus_pulse(video.frame_time)) < 0.001f,
                "triangle glow repeats in phase with the title without fading its foreground");
       }
+      strlcpy(handle.last_font_path, FILE_PATH_UNKNOWN, sizeof(handle.last_font_path));
+      video.menu.xmb_hide_selection_glow = true;
+      triangle_draws = back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(!triangle_draws && back_arrow_draws == 1,
+            "bitmap font uses a single themed arrow when glow is disabled");
+      video.menu.xmb_hide_selection_glow = false;
+      handle.last_font_path[0] = 0;
       triangle_missing = true;
       back_arrow_draws = 0;
       xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
@@ -4793,6 +4923,13 @@ static void xmb_test_selection_glow(void)
          100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
    CHECK(glow_total == 1 && glow_last_shadow,
          "passive titles retain their single ordinary shadowed draw");
+   video.menu.xmb_hide_selection_glow = true;
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+   CHECK(glow_total == 1 && glow_last_shadow,
+         "disabling selection glow leaves the configured text shadow");
+   video.menu.xmb_hide_selection_glow = false;
    handle.font_bloom = NULL;
    glow_total = 0;
    xmb_draw_text_internal(true, &handle, &video, glow_title,
@@ -5716,6 +5853,130 @@ static void xmb_test_shared_icons(xmb_handle_t *xmb)
    free(work);
 }
 
+static void test_main_editor(xmb_handle_t *xmb)
+{
+   static const enum msg_hash_enums ids[] = {
+      MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_LOAD_CONTENT_LIST,
+      MENU_ENUM_LABEL_VALUE_XMB_EDIT_MAIN
+   };
+   menu_main_editor_t *e = &xmb->main_editor;
+   settings_t *settings = config_get_ptr();
+   menu_main_state_t ozone, check, saved;
+   menu_rows_t rows = {0};
+   unsigned i;
+   bool kiosk = settings->bools.kiosk_mode_enable;
+   settings->bools.kiosk_mode_enable = false;
+   menu_main_read(&ozone, settings, false);
+   menu_main_read(&saved, settings, true);
+   for (i = 0; i < ARRAY_SIZE(ids); i++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+      cbs->enum_idx = ids[i];
+      menu_rows_append(&rows, "Row", "row", MENU_SETTING_ACTION, 0, i);
+      rows.list[i].actiondata = cbs;
+   }
+   e->xmb = e->open = true;
+   menu_main_defaults(e->history);
+   menu_main_arrange(e, &rows);
+   menu_main_index(e);
+   CHECK(e->count == 2, "XMB recovery command cannot be hidden");
+   menu_main_input(e, MENU_ACTION_RIGHT);
+   menu_main_input(e, MENU_ACTION_OK);
+   menu_main_input(e, MENU_ACTION_SCAN);
+   menu_main_input(e, MENU_ACTION_RIGHT);
+   e->selection = menu_main_fields(e) + MENU_MAIN_APPLY;
+   menu_main_input(e, MENU_ACTION_OK);
+   menu_main_read(e->history, settings, true);
+   menu_main_read(&check, settings, false);
+   CHECK(!memcmp(&check, &ozone, sizeof(check)), "XMB edits leave Ozone unchanged");
+   CHECK(e->history[0].scale[0] == 110 && !e->open && e->refresh,
+         "XMB advanced edit saves icon size");
+   menu_main_arrange(e, &rows);
+   menu_main_index(e);
+   CHECK(rows.size == 2 && menu_main_row(&rows, MENU_ENUM_LABEL_LOAD_CONTENT_LIST) == 0
+         && menu_main_row(&rows, MENU_ENUM_LABEL_VALUE_XMB_EDIT_MAIN) == 1
+         && e->count == 2, "hidden entries remain editable after Apply");
+   e->at = e->last = 0;
+   e->advanced = false;
+   e->selection = 1;
+   menu_main_input(e, MENU_ACTION_OK);
+   CHECK(!e->history[e->at].hidden, "hidden command can be restored");
+   menu_main_input(e, MENU_ACTION_CANCEL);
+   CHECK(e->history[0].hidden != 0, "Cancel restores saved visibility");
+   menu_main_write(&saved, settings, true);
+   settings->bools.kiosk_mode_enable = kiosk;
+   memset(e, 0, sizeof(*e));
+   menu_rows_deinitialize(&rows);
+}
+
+static unsigned launch_count;
+
+static int test_playlist_run(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   CHECK(idx == 1 && entry_idx == 42, "launch uses the source playlist index");
+   launch_count++;
+   return 0;
+}
+
+static int test_playlist_open(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   menu_list_t *lists = menu_state_get_ptr()->entries.list;
+   menu_rows_append(lists->menu_stack[0], "Options", "", 0, 0, 0);
+   lists->selection_buf[0] = lists->selection_buf[1];
+   return 0;
+}
+
+static void test_playlist_action(xmb_handle_t *xmb)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_list_t lists = *st->entries.list;
+   menu_list_t *saved = st->entries.list;
+   const menu_ctx_driver_t *driver = st->driver_ctx;
+   menu_rows_t games = {0}, actions = {0}, stack = {0};
+   menu_rows_t *selection[] = {&games, &actions};
+   menu_rows_t *stacks[] = {&stack};
+   menu_file_list_cbs_t open = {0}, run = {0};
+   struct menu_row_view entry;
+   unsigned pass;
+   MENU_ENTRY_INITIALIZE(entry);
+   lists.selection_buf = selection;
+   lists.menu_stack = stacks;
+   st->entries.list = &lists;
+   st->driver_ctx = &menu_ctx_xmb;
+   xmb->is_playlist = true;
+   menu_rows_append(&games, "Game", "", FILE_TYPE_RPL_ENTRY, 0, 42);
+   menu_rows_append(&actions, "Other", "", FILE_TYPE_PLAYLIST_ENTRY, 0, 42);
+   menu_rows_append(&actions, "Run", "", FILE_TYPE_PLAYLIST_ENTRY, 0, 42);
+   games.list[0].actiondata = &open;
+   actions.list[1].actiondata = &run;
+   open.action_ok = test_playlist_open;
+   open.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
+   run.action_ok = test_playlist_run;
+   CHECK(menu_playlist_direct_launch(config_get_ptr()), "XMB defaults to Run Content");
+   for (pass = 0; pass < 5; pass++)
+   {
+      selection[0] = &games;
+      st->selection_ptr = 0;
+      launch_count = 0;
+      config_get_ptr()->uints.playlist_entry_action = pass == 2;
+      run.enum_idx = pass == 3 ? MENU_ENUM_LABEL_RESUME_CONTENT
+            : pass == 4 ? MSG_UNKNOWN : MENU_ENUM_LABEL_RUN;
+      xmb_menu_entry_action(xmb, &entry, 0, pass == 1 ? MENU_ACTION_SELECT : MENU_ACTION_OK);
+      CHECK(selection[0] == &actions && launch_count == (pass == 0 || pass == 3),
+            "confirm runs or resumes once, explicit Options and missing Run stay open");
+   }
+   games.list[0].actiondata = actions.list[1].actiondata = NULL;
+   st->entries.list = saved;
+   st->driver_ctx = driver;
+   st->selection_ptr = 0;
+   xmb->is_playlist = false;
+   menu_rows_deinitialize(&games);
+   menu_rows_deinitialize(&actions);
+   menu_rows_deinitialize(&stack);
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -5745,6 +6006,8 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   test_main_editor(xmb);
+   test_playlist_action(xmb);
    xmb_test_icon_resolution();
    xmb_test_translated_edges();
    xmb_test_shared_icons(xmb);
@@ -5766,7 +6029,8 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
-   xmb_test_sorted_playlist_refresh();
+   xmb_test_playlist_artwork_inset();
+   xmb_test_same_depth_refresh();
    xmb_test_category_motion();
    xmb_test_context_navigation(xmb);
    xmb_test_context_hover(xmb);

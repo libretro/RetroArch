@@ -878,6 +878,40 @@ joypad_connection_entry_t *find_connection_entry(uint16_t vid, uint16_t pid, con
    return NULL;
 }
 
+/* Use the report dispatch table so newly supported devices inherit the
+ * layout of their decoder. A raw HID button number has no such meaning. */
+enum input_autoconfig_layout pad_connection_layout(
+      uint16_t vid, uint16_t pid, const char *name)
+{
+   const joypad_connection_entry_t *entry = find_connection_entry(vid, pid, name);
+   const pad_connection_interface_t *iface;
+   if (!entry)
+      return INPUT_LAYOUT_NONE;
+   iface = entry->iface;
+   if (iface == &pad_connection_ps3 || iface == &pad_connection_ps3_shanwan)
+      return INPUT_LAYOUT_HID_PS3;
+   if (iface == &pad_connection_ps4 || iface == &pad_connection_ps4_third_party
+         || iface == &pad_connection_ps4_razer || iface == &pad_connection_ps4_no_output)
+      return INPUT_LAYOUT_HID_PS4;
+   if (iface == &pad_connection_ps5 || iface == &pad_connection_ps5_edge
+         || iface == &pad_connection_ps5_third_party)
+      return INPUT_LAYOUT_HID_PS5;
+   if (iface == &pad_connection_ps4_hori_mini)
+      return INPUT_LAYOUT_HID_HORI_MINI;
+   if (iface == &pad_connection_switch_pro || iface == &pad_connection_switch_pro_n64
+         || iface == &pad_connection_switch2_pro)
+      return INPUT_LAYOUT_HID_SWITCH;
+   if (iface == &pad_connection_8bitdo_sn30_pro || iface == &pad_connection_8bitdo_sf30_pro
+         || iface == &pad_connection_8bitdo_pro_2 || iface == &pad_connection_8bitdo_pro_3
+         || iface == &pad_connection_8bitdo_ultimate_2 || iface == &pad_connection_8bitdo_ultimate_2c
+         || iface == &pad_connection_8bitdo_ultimate_3)
+      return INPUT_LAYOUT_HID_8BITDO;
+   if (iface == &pad_connection_ps2adapter || iface == &pad_connection_psxadapter
+         || iface == &pad_connection_gamecube_pc)
+      return INPUT_LAYOUT_HID_RETROPAD;
+   return INPUT_LAYOUT_NONE;
+}
+
 static int joypad_to_slot(joypad_connection_t *haystack,
       joypad_connection_t *needle)
 {

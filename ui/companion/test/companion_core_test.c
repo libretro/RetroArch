@@ -2736,13 +2736,13 @@ static void test_controls(void)
    CHECK(title[0], "title for the port");
 
    /* The settings page: how each entry is edited */
-   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_TURBO, list,
+   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_TURBO, 1, list,
             COMPANION_CONTROLS_SETTINGS_MAX) == 2, "two turbo entries");
    CHECK(companion_msetting_kind(list[0]) == COMPANION_MSETTING_CHECK
          && companion_msetting_kind(list[1]) == COMPANION_MSETTING_SPIN,
          "turbo kinds");
-   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_ANALOG, list,
-            COMPANION_CONTROLS_SETTINGS_MAX) == 1, "analog is filtered");
+   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_ANALOG, 1, list,
+            COMPANION_CONTROLS_SETTINGS_MAX) == 2, "both deadzones for the selected port");
    CHECK(companion_msetting_kind(list[0]) == COMPANION_MSETTING_SLIDER, "slider");
    companion_msetting_range(list[0], &min, &max, &step, &decimals);
    CHECK(min == 0.0 && max == 1.0 && decimals == 2, "float range %g %g %u",
@@ -2753,7 +2753,7 @@ static void test_controls(void)
          "float set");
    companion_msetting_reset(list[0]);
    CHECK(companion_msetting_get(list[0]) == 0.0, "float reset");
-   companion_controls_settings(COMPANION_CONTROLS_GROUP_HAPTIC, list,
+   companion_controls_settings(COMPANION_CONTROLS_GROUP_HAPTIC, 1, list,
          COMPANION_CONTROLS_SETTINGS_MAX);
    CHECK(companion_msetting_choice_count(list[0]) == 5, "five choices");
    CHECK(companion_msetting_choice(list[0], 2, &value, text, sizeof(text))

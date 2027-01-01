@@ -887,6 +887,7 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
    if (!file)
    {
       RARCH_ERR("[Core info] Failed to write core info cache file: \"%s\".\n", write_path);
+      filestream_delete(write_path);
       return false;
    }
 
@@ -1183,11 +1184,11 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
       goto end;
 
    /* Commit: only now does the new cache replace the old one. */
-   intfstream_close(file);
+   wrote_ok = intfstream_close(file) == 0;
    free(file);
    file    = NULL;
 
-   if (filestream_rename(write_path, file_path) != 0)
+   if (!wrote_ok || filestream_rename(write_path, file_path) != 0)
    {
       filestream_delete(write_path);
       RARCH_ERR("[Core info] Failed to write core info cache file: \"%s\".\n",
@@ -1351,7 +1352,8 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
    const char *ext = path_get_extension(name);
    size_t prefix = walk->dir_len;
    size_t len = strlen(name);
-   bool slash = prefix && walk->dir[prefix - 1] != '/'
+   bool slash = prefix
+         && walk->dir[prefix - 1] != '/'
          && walk->dir[prefix - 1] != '\\';
    (void)type;
    if (len + slash >= PATH_MAX_LENGTH - prefix)
@@ -1367,7 +1369,11 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
          return false;
       memcpy(path, walk->dir, prefix);
       if (slash)
+#ifdef _WIN32
+         path[prefix++] = '\\';
+#else
          path[prefix++] = '/';
+#endif
       memcpy(path + prefix, name, len + 1);
       paths->cores[paths->cores_size.count++] = path;
    }
@@ -2744,8 +2750,7 @@ size_t core_info_list_get_display_name(
    {
       core_info_t *info = core_info_find_internal(
             core_info_list, core_path);
-      if (s && info && (info->display_name &&
-*info->display_name))
+      if (s && info && (info->display_name && *info->display_name))
          return strlcpy(s, info->display_name, len);
    }
    return 0;
@@ -2788,6 +2793,9 @@ bool core_info_get_core_updater_info(const char *info_path,
    /* > supported_extensions */
    info->supported_extensions = config_take_string_cached(conf,
          "supported_extensions", &info->supported_extensions_len);
+
+   info->databases = config_take_string(conf, "database");
+   info->categories = config_take_string(conf, "categories");
 
    /* > system_name: the manufacturer goes in front unless it says
     *   nothing ("N/A", "Various", in any case), lists several makers,
@@ -2844,6 +2852,10 @@ void core_info_clear_core_updater_info(core_updater_info_t *info)
    free(info->description);
    free(info->licenses);
    free(info->supported_extensions);
+   free(info->categories);
+   info->categories = NULL;
+   free(info->databases);
+   info->databases = NULL;
    free(info->system_name);
    info->display_name         = NULL;
    info->description          = NULL;
