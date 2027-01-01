@@ -772,6 +772,8 @@ typedef struct settings
       float ozone_padding_factor;
       /* All Games, Playlists, Core Downloader and Load Core. */
       float ozone_grid_layout[4][3];
+      /* Core Downloader and Load Core: grid zoom, icon size, list zoom. */
+      float xmb_core_layout[2][3];
       float ozone_thumbnail_scale_factor;
       float ozone_font_scale_factor_global;
       float ozone_font_scale_factor_title;

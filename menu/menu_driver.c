@@ -6744,7 +6744,11 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
 #ifdef HAVE_GFX_WIDGETS
 #if defined(HAVE_HOME_PLACEMENT) && defined(HAVE_CORE_GRID)
    if (retro_atomic_load_acquire_int(&widget_anchor) == WIDGET_GRID_TARGET)
+   {
       core_grid_draw(ctx, dims, style, rect, label, palette);
+      if (style == MENU_GRID_XMB)
+         label = core_grid_xmb_edit_label;
+   }
 #endif
    if (widget_placement_draw(ctx, dims, rect, label, blend))
       return;

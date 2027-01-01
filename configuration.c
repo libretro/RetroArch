@@ -4259,6 +4259,14 @@ static struct config_float_setting *populate_settings_float_into(
 #ifdef HAVE_MENU
    SETTING_FLOAT("menu_footer_opacity",          &settings->floats.menu_footer_opacity,      true, DEFAULT_MENU_FOOTER_OPACITY, false);
    SETTING_FLOAT("menu_header_opacity",          &settings->floats.menu_header_opacity,      true, DEFAULT_MENU_HEADER_OPACITY, false);
+#ifdef HAVE_XMB
+   SETTING_FLOAT("xmb_downloader_zoom", &settings->floats.xmb_core_layout[0][0], true, 2.0f, false);
+   SETTING_FLOAT("xmb_downloader_icon_size", &settings->floats.xmb_core_layout[0][1], true, 100.0f, false);
+   SETTING_FLOAT("xmb_downloader_list_zoom", &settings->floats.xmb_core_layout[0][2], true, 2.0f, false);
+   SETTING_FLOAT("xmb_load_core_zoom", &settings->floats.xmb_core_layout[1][0], true, 2.0f, false);
+   SETTING_FLOAT("xmb_load_core_icon_size", &settings->floats.xmb_core_layout[1][1], true, 100.0f, false);
+   SETTING_FLOAT("xmb_load_core_list_zoom", &settings->floats.xmb_core_layout[1][2], true, 2.0f, false);
+#endif
 #ifdef HAVE_OZONE
    SETTING_FLOAT("ozone_grid_zoom", &settings->floats.ozone_grid_layout[0][0], true, 2.0f, false);
    SETTING_FLOAT("ozone_grid_spacing", &settings->floats.ozone_grid_layout[0][1], true, 4.0f, false);

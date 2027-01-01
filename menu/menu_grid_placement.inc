@@ -76,9 +76,19 @@ static int grid_field_default(unsigned screen, unsigned field)
    return field == 1 ? 4 : 1;
 }
 
+/* The preview and the ordinary zoom controls must use the same
+ * backing values, including when switching between menu drivers. */
+static float *grid_layout_fields(settings_t *settings, unsigned screen)
+{
+   const char *driver = menu_driver_ident();
+   if (screen >= MENU_LAYOUT_DOWNLOADER && driver && !strcmp(driver, "xmb"))
+      return settings->floats.xmb_core_layout[screen - MENU_LAYOUT_DOWNLOADER];
+   return settings->floats.ozone_grid_layout[screen];
+}
+
 static int grid_field_read(unsigned screen, unsigned field)
 {
-   float value = config_get_ptr()->floats.ozone_grid_layout[screen][field];
+   float value = grid_layout_fields(config_get_ptr(), screen)[field];
    int limit = grid_field_limit(screen, field);
    if (screen == MENU_LAYOUT_GAMES && field == 2 && value >= 2.0f)
       value = value <= 6.0f ? (value + 1.0f) * 500.0f : 1.0f;
@@ -230,7 +240,7 @@ float menu_grid_placement_value(unsigned screen, unsigned field)
       int value = grid_get(snapshot, screen, field);
       return grid_setting(screen, field, value);
    }
-   return config_get_ptr()->floats.ozone_grid_layout[screen][field];
+   return grid_layout_fields(config_get_ptr(), screen)[field];
 }
 
 void menu_grid_placement_open(unsigned screen, unsigned focus)
@@ -718,7 +728,7 @@ static void grid_placement_input(enum menu_action action, int w, int h,
             int value = grid_get(grid_values, grid_screen, field);
             if (value != grid_field_read(grid_screen, field))
             {
-               settings->floats.ozone_grid_layout[grid_screen][field] =
+               grid_layout_fields(settings, grid_screen)[field] =
                      grid_setting(grid_screen, field, value);
                settings->flags |= SETTINGS_FLG_MODIFIED;
             }

@@ -21,6 +21,8 @@
 #include "../../../menu/menu_driver.h"
 
 static struct menu_state test_menu;
+static const char *test_menu_driver = "ozone";
+const char *menu_driver_ident(void) { return test_menu_driver; }
 struct menu_state *menu_state_get_ptr(void) { return &test_menu; }
 
 static settings_t test_settings;
@@ -4383,6 +4385,26 @@ int main(void)
    widget_action(MENU_ACTION_OK, 0, 0, false);
    CHECK(test_settings.floats.ozone_grid_layout[MENU_LAYOUT_LOAD][2] == 2.25f);
    CHECK(test_settings.floats.ozone_grid_layout[MENU_LAYOUT_DOWNLOADER][2] == 0.0f);
+   test_menu_driver = "xmb";
+   test_settings.floats.xmb_core_layout[1][0] = 2.0f;
+   test_settings.floats.xmb_core_layout[1][1] = 100.0f;
+   test_settings.floats.xmb_core_layout[1][2] = 2.0f;
+   menu_grid_placement_open(MENU_LAYOUT_LOAD, 0);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 0) == 2.25f);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 0) == 2.0f);
+   menu_grid_placement_open(MENU_LAYOUT_LOAD, 2);
+   widget_action(MENU_ACTION_LEFT, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 2) == 1.75f);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 1) > 100.0f);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 0) == 2.0f);
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_DOWNLOADER, 2) == 0.0f);
+   test_menu_driver = "ozone";
+   CHECK(menu_grid_placement_value(MENU_LAYOUT_LOAD, 2) == 2.25f);
    color_grid.closing = settings_redraw = false;
    widget_edits();
    edit_layout();
