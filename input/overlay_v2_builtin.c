@@ -574,6 +574,34 @@ static const struct pad_control pad_phone[] = {
    { "r", "label_R/253749ff/abdfffff/4", 284, 280, 132, 62 }
 };
 
+/* Palm leaves the upper screen free for the stylus. Its central R
+ * button is independent of the four directions around it. */
+static const struct pad_control pad_palm[] = {
+   { "overlay_next", "hotkey_hide", -270, 376, 57, 57 },
+   { "menu_toggle", "menu_hamburger", -420, 376, 57, 57 },
+   { "start", "label_START/253749ff/abdfffff/4", 344, 376, 105, 57 },
+   { "up", "dpad_up", 0, 376, 59, 68 },
+   { "left", "dpad_left", -144, 232, 68, 59 },
+   { "r", "button_c/123d40ff/86fff0ff/4", 0, 232, 65, 65 },
+   { "right", "dpad_right", 144, 232, 68, 59 },
+   { "down", "dpad_down", 0, 88, 59, 68 },
+   { "y", "button_y", -420, 88, 70, 70 },
+   { "x", "button_x", -270, 88, 70, 70 },
+   { "b", "button_b", 270, 88, 70, 70 },
+   { "a", "button_a", 420, 88, 70, 70 }
+};
+
+static const struct pad_control pad_scummvm[] = {
+   { "overlay_next", "hotkey_show", 78, 78, 57, 57 },
+   { "menu_toggle", "menu_hamburger", 218, 78, 57, 57 },
+   { "start", "label_START/253749ff/abdfffff/4", 414, 78, 110, 57 },
+   { "select", "label_SELECT/253749ff/abdfffff/4", 660, 78, 110, 57 }
+};
+
+static const struct pad_control pad_reveal[] = {
+   { "overlay_next", "hotkey_show", 0, 0, 57, 57 }
+};
+
 #define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, count, sticks }
@@ -649,7 +677,10 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("vircon32", "Vircon32", "Vircon32", pad_start, pad_snes, 0),
    BUILTIN_PAD("wii", "Wii", "Wii", pad_center, pad_wii, 2),
    BUILTIN_PAD("cdi", "Philips CD-i", "Philips-CD-i", pad_cdi_center, pad_cdi, 0),
-   BUILTIN_PAD("flip-phone", "Flip Phone", "Flip-Phone", pad_phone_center, pad_phone, 0)
+   BUILTIN_PAD("flip-phone", "Flip Phone", "Flip-Phone", pad_phone_center, pad_phone, 0),
+   BUILTIN_PAD("palm", "Palm", "Palm", pad_reveal, pad_palm, 0),
+   BUILTIN_PAD("scummvm-mouse", "ScummVM - Mouse Mode", "ScummVM-Mouse",
+         pad_reveal, pad_scummvm, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -814,7 +845,9 @@ const char *overlay_builtin_stand_in(const char *path, bool osk)
       { "keyboards/US-101/US-101.cfg", OVERLAY_V2_OSK_PATH },
       { "gamepads/neo-retropad/neo-retropad.cfg", OVERLAY_V2_BUILTIN_PATH },
       { "gamepads/cdi_anim_portrait/cdi.cfg", "builtin:cdi" },
-      { "gamepads/flip_phone/flip_phone.cfg", "builtin:flip-phone" }
+      { "gamepads/flip_phone/flip_phone.cfg", "builtin:flip-phone" },
+      { "gamepads/flat/palm.cfg", "builtin:palm" },
+      { "gamepads/scummvm/scummvm_mousemode.cfg", "builtin:scummvm-mouse" }
    };
    size_t len = strlen(path), j;
    size_t end = osk ? 1 : sizeof(legacy) / sizeof(*legacy);
@@ -1088,6 +1121,66 @@ static config_file_t *overlay_builtin_keyboard_config(
    return conf;
 }
 
+/* Bit zero selects orientation and bit one toggles the controls.
+ * Rotation never reveals a hidden toolbar or hides a visible one. */
+static config_file_t *overlay_builtin_pointer_config(const struct overlay_builtin_pad *pad)
+{
+   static const char *const names[] = {
+      "landscape-main", "portrait-main", "landscape-alt", "portrait-alt"
+   };
+   bool palm = pad->face == pad_palm;
+   unsigned page;
+   config_file_t *conf = config_file_new_alloc();
+   if (!conf)
+      return NULL;
+   config_set_uint(conf, "overlay_format_version", 2);
+   config_set_uint(conf, "overlays", 4);
+   for (page = 0; page < 4; page++)
+   {
+      bool portrait = (page & 1) != 0;
+      bool shown = (page < 2) == palm;
+      unsigned i, count = shown ? pad->face_count : pad->center_count;
+      float width = portrait ? 1000 : 1778;
+      float height = portrait ? 1778 : 1000;
+      char key[64], value[128];
+      snprintf(key, sizeof(key), "overlay%u_name", page);
+      config_set_string(conf, key, names[page]);
+      snprintf(key, sizeof(key), "overlay%u_rotation_target", page);
+      config_set_string(conf, key, names[page ^ 1]);
+      snprintf(key, sizeof(key), "overlay%u_aspect_ratio", page);
+      config_set_float(conf, key, width / height);
+      snprintf(key, sizeof(key), "overlay%u_normalized", page);
+      config_set_string(conf, key, "true");
+      snprintf(key, sizeof(key), "overlay%u_full_screen", page);
+      config_set_string(conf, key, "true");
+      snprintf(key, sizeof(key), "overlay%u_descs", page);
+      config_set_uint(conf, key, count);
+      for (i = 0; i < count; i++)
+      {
+         const struct pad_control *c = (shown ? pad->face : pad->center) + i;
+         /* The top toolbar retracts upwards, the Palm controls downwards. */
+         const char *shape = !shown && !palm ? "hotkey_hide" : c->shape;
+         float x = palm ? width * 0.5f + c->x : width - (shown ? c->x : pad->face[0].x);
+         float y = palm ? height - (shown ? c->y : 88) : (shown ? c->y : pad->face[0].y);
+         snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
+         snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
+               c->bind, x / width, y / height,
+               !strncmp(c->shape, "label_", 6) ? "rect" : "radial",
+               c->w / width, c->h / height);
+         config_set_string(conf, key, value);
+         snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, i);
+         snprintf(value, sizeof(value), "@shape/%s", shape);
+         config_set_string(conf, key, value);
+         if (!strcmp(c->bind, "overlay_next"))
+         {
+            snprintf(key, sizeof(key), "overlay%u_desc%u_next_target", page, i);
+            config_set_string(conf, key, names[page ^ 2]);
+         }
+      }
+   }
+   return conf;
+}
+
 config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_keyboard *keyboard = overlay_builtin_keyboard_find(path);
@@ -1112,6 +1205,8 @@ config_file_t *overlay_builtin_load(const char *path)
       return NULL;
    if (pad == overlay_builtin_pads)
       return overlay_v2_builtin_config();
+   if (pad->center == pad_reveal)
+      return overlay_builtin_pointer_config(pad);
    primary = pad->face == pad_ws ? pad_ws_x : pad_dpad;
    common = directions + pad->center_count;
    stick_start = common + pad->face_count;

@@ -1373,6 +1373,27 @@ bool overlay_editor_test(const char *dir)
                REQUIRE(overlay_editor_undo());
             }
          }
+         else if (!strcmp(overlay_builtin_pads[pad].path, "builtin:palm") ||
+               !strcmp(overlay_builtin_pads[pad].path, "builtin:scummvm-mouse"))
+         {
+            static const char *const palm[] = { "overlay_next", "menu_toggle", "start",
+               "up", "left", "r", "right", "down", "y", "x", "b", "a" };
+            static const char *const mouse[] = { "overlay_next", "menu_toggle", "start", "select" };
+            bool handheld = !strcmp(overlay_builtin_pads[pad].path, "builtin:palm");
+            unsigned k, page;
+            REQUIRE(overlay_editor_page_count() == 4);
+            for (page = 0; page < 4; page++)
+            {
+               bool shown = (page < 2) == handheld;
+               REQUIRE(overlay_editor_select_page(page) && overlay_editor_rotation_partner() == (page ^ 1));
+               REQUIRE(overlay_editor_count() == (shown ? (handheld ? ARRAY_SIZE(palm) : ARRAY_SIZE(mouse)) : 1));
+               REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_SHAPE, value, sizeof(value)),
+                           page < 2 ? "hotkey_hide" : "hotkey_show"));
+               for (k = 0; k < overlay_editor_count(); k++)
+                  REQUIRE(!strcmp(overlay_editor_value(k, OVERLAY_EDIT_BINDING,
+                              value, sizeof(value)), handheld ? palm[k] : mouse[k]));
+            }
+         }
          else if (!strcmp(overlay_builtin_pads[pad].path, "builtin:flip-phone"))
          {
             static const char *const keys[] = {

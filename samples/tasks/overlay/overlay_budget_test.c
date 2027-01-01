@@ -625,6 +625,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool palm = !strcmp(data->overlay_path, "builtin:palm");
+      bool pointer = palm || !strcmp(data->overlay_path, "builtin:scummvm-mouse");
       bool phone = !strcmp(data->overlay_path, "builtin:flip-phone");
       bool panel = !strcmp(data->overlay_path, "builtin:control-panel");
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
@@ -638,6 +640,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
+            pointer ? data->size == 4 && data->image_count == (palm ? 13 : 5) :
             data->size == 2 && data->image_count == (phone ? 15 : panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
@@ -649,6 +652,21 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (pointer)
+            {
+               bool shown = (i < 2) == palm;
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == (shown ? (palm ? 12 : 4) : 1)
+                     && ol->rotation_target == (i ^ 1) + 1
+                     && BIT256_GET(d[0].button_mask, RARCH_OVERLAY_NEXT)
+                     && d[0].next_index == (i ^ 2),
+                     "pointer overlay hide, reveal or rotation target");
+               if (palm && shown && ol->size == 12)
+                  CHECK(BIT256_GET(d[5].button_mask, RETRO_DEVICE_ID_JOYPAD_R)
+                        && d[4].x < d[5].x && d[5].x < d[6].x
+                        && d[3].y < d[5].y && d[5].y < d[7].y,
+                        "Palm center button must be between directions");
+            }
             if (!strcmp(data->overlay_path, "builtin:cdi"))
             {
                const struct overlay_desc *d = ol->descs;
@@ -702,17 +720,17 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;
-               if (phone)
+               if (phone || pointer)
                {
                   unsigned k;
-                  CHECK(d->hitbox == OVERLAY_HITBOX_RECT && d->reach_right > 0
-                        && (d->flags & OVERLAY_DESC_HAS_IMAGE), "missing phone key");
+                  CHECK((!phone || d->hitbox == OVERLAY_HITBOX_RECT) && d->reach_right > 0
+                        && (d->flags & OVERLAY_DESC_HAS_IMAGE), "missing touch target");
                   for (k = 0; k < j; k++)
                   {
                      const struct overlay_desc *other = ol->descs + k;
                      CHECK(fabsf(d->x - other->x) >= d->range_x + other->range_x ||
                            fabsf(d->y - other->y) >= d->range_y + other->range_y,
-                           "overlapping phone keys");
+                           "overlapping touch targets");
                   }
                }
                if (leverless && j >= 3)
@@ -1682,6 +1700,10 @@ static void lane_preferred_gamepad(void)
       CHECK(!overlay_builtin_stand_in(member, true)
             && !overlay_builtin_stand_in("customgamepads/flip_phone/flip_phone.cfg", false),
             "legacy preset matched outside its directory or category");
+      CHECK(!strcmp(overlay_builtin_resolve("missing.zip#gamepads/flat/palm.cfg", false),
+               "builtin:palm"), "missing Palm archive");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\scummvm\\scummvm_mousemode.cfg",
+                  false), "builtin:scummvm-mouse"), "missing ScummVM preset");
       /* Resolution only probes the container. Member reads belong to the loader. */
       file = fopen(archive, "wb");
       CHECK(file != NULL, "archive fixture unavailable");
@@ -2010,7 +2032,7 @@ int main(void)
       }
    }
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30, 26, 10};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
@@ -2022,7 +2044,9 @@ int main(void)
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
-         CHECK(loaded_overlays == 2 && loaded_descs == expected[pad]
+         CHECK(loaded_overlays == ((!strcmp(overlay_builtin_pads[pad].path, "builtin:palm")
+                  || !strcmp(overlay_builtin_pads[pad].path, "builtin:scummvm-mouse")) ? 4 : 2)
+               && loaded_descs == expected[pad]
                && !images_loaded, "%s pages incomplete or required external images",
                overlay_builtin_pads[pad].path);
       }
