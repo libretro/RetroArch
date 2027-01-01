@@ -2238,6 +2238,11 @@ static bool netplay_handshake(netplay_t *netplay,
 {
    bool ret = false;
 
+   if (     (netplay->flags & NETPLAY_FLAG_IS_SERVER)
+         && cpu_features_get_time_usec() - connection->handshake_start
+               >= MAX_HANDSHAKE_TIME_USEC)
+      return false;
+
    switch (connection->mode)
    {
       case NETPLAY_CONNECTION_INIT:
@@ -4541,6 +4546,7 @@ static bool netplay_sync_pre_frame(netplay_t *netplay)
          connection->flags |= NETPLAY_CONN_FLAG_ACTIVE;
          connection->fd     = new_fd;
          connection->mode   = NETPLAY_CONNECTION_INIT;
+         connection->handshake_start = cpu_features_get_time_usec();
 
          memcpy(&connection->addr, &new_addr, sizeof(connection->addr));
       }
