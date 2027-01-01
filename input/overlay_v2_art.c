@@ -168,7 +168,8 @@ static const char *const primitives[] = {
    "stick-grip", "stick-rim", "stick-notched",
    "pad-classic", "pad-split", "pad-disc",
    "pad-fight", "pad-square", "pad-sectors",
-   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft"
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft",
+   "label_MENU", "label_START", "label_L2", "label_R2"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)

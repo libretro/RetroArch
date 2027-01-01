@@ -259,6 +259,8 @@ static void release_tracked_images(void)
 
 unsigned input_config_translate_str_to_bind_id(const char *str)
 {
+   if (!strcmp(str, "hold_fast_forward"))
+      return RARCH_FAST_FORWARD_HOLD_KEY;
    if (!strcmp(str, "osk_toggle"))
       return RARCH_OSK;
    if (!strcmp(str, "overlay_next"))
@@ -281,6 +283,7 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
    static const struct { const char *name; unsigned key; } key_names[] = {
+      { "tab", RETROK_TAB },
       { "up", RETROK_UP }, { "down", RETROK_DOWN },
       { "left", RETROK_LEFT }, { "right", RETROK_RIGHT },
       { "home", RETROK_HOME }, { "end", RETROK_END },
@@ -622,6 +625,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool phone = !strcmp(data->overlay_path, "builtin:flip-phone");
       bool panel = !strcmp(data->overlay_path, "builtin:control-panel");
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
       bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
@@ -634,7 +638,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
+            data->size == 2 && data->image_count == (phone ? 15 : panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -645,6 +649,15 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (!strcmp(data->overlay_path, "builtin:cdi"))
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == 11 && d[0].eightway_config
+                     && BIT256_GET(d[5].button_mask, RARCH_FAST_FORWARD_HOLD_KEY)
+                     && d[8].type == OVERLAY_TYPE_KEYBOARD && d[8].retro_key_idx == RETROK_TAB
+                     && d[8].y < d[7].y && d[9].y > d[7].y && d[7].x < d[10].x,
+                     "CD-i directions, fast forward and Tab");
+            }
             if (panel)
             {
                const struct overlay_desc *d = ol->descs;
@@ -689,6 +702,19 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             for (j = 0; j < ol->size; j++)
             {
                const struct overlay_desc *d = ol->descs + j;
+               if (phone)
+               {
+                  unsigned k;
+                  CHECK(d->hitbox == OVERLAY_HITBOX_RECT && d->reach_right > 0
+                        && (d->flags & OVERLAY_DESC_HAS_IMAGE), "missing phone key");
+                  for (k = 0; k < j; k++)
+                  {
+                     const struct overlay_desc *other = ol->descs + k;
+                     CHECK(fabsf(d->x - other->x) >= d->range_x + other->range_x ||
+                           fabsf(d->y - other->y) >= d->range_y + other->range_y,
+                           "overlapping phone keys");
+                  }
+               }
                if (leverless && j >= 3)
                {
                   unsigned k;
@@ -1586,6 +1612,7 @@ static void lane_preferred_gamepad(void)
       { NULL, "Hartung - Game Master", "bin", "builtin:game-master" },
       { NULL, "Sega - SG-1000", "bin", "builtin:sg1000" },
       { NULL, "Vircon32", "bin", "builtin:vircon32" },
+      { NULL, "Philips - CD-i", "chd", "builtin:cdi" },
       { NULL, "Nintendo - Wii", "bin", "builtin:wii" },
       { NULL, "Sony - PlayStation 2", "bin", "builtin:playstation" },
       { NULL, "Nintendo - Wii U", "bin", "builtin:dual-analog" },
@@ -1647,12 +1674,23 @@ static void lane_preferred_gamepad(void)
       snprintf(member, sizeof(member), "%s#gamepads/neo-retropad/neo-retropad.cfg", archive);
       CHECK(!strcmp(overlay_builtin_resolve(member, false), OVERLAY_V2_BUILTIN_PATH),
             "missing legacy gamepad archive");
+      snprintf(member, sizeof(member), "%s#gamepads/flip_phone/flip_phone.cfg", archive);
+      CHECK(!strcmp(overlay_builtin_resolve(member, false), "builtin:flip-phone"),
+            "missing Flip Phone archive");
+      CHECK(!strcmp(overlay_builtin_resolve("missing\\gamepads\\cdi_anim_portrait\\cdi.cfg",
+                  false), "builtin:cdi"), "missing CD-i preset");
+      CHECK(!overlay_builtin_stand_in(member, true)
+            && !overlay_builtin_stand_in("customgamepads/flip_phone/flip_phone.cfg", false),
+            "legacy preset matched outside its directory or category");
       /* Resolution only probes the container. Member reads belong to the loader. */
       file = fopen(archive, "wb");
       CHECK(file != NULL, "archive fixture unavailable");
       if (file)
       {
          fclose(file);
+         CHECK(overlay_builtin_resolve(member, false) == member,
+               "installed Flip Phone archive was replaced");
+         snprintf(member, sizeof(member), "%s#gamepads/neo-retropad/neo-retropad.cfg", archive);
          CHECK(overlay_builtin_resolve(member, false) == member,
                "installed archive was replaced");
          remove(archive);
@@ -1972,7 +2010,7 @@ int main(void)
       }
    }
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38, 48, 46, 24, 28, 20, 20, 26, 44, 22, 30};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)

@@ -539,6 +539,41 @@ static const struct pad_control pad_racing_digital[] = {
    { "y", "label_BOOST/332749ff/d1afffff/4", 122, -370, 106, 60 }
 };
 
+static const struct pad_control pad_cdi_center[] = {
+   { "hold_fast_forward", "label_FF", -94, 0, 68, 46 },
+   { "menu_toggle", "menu_hamburger", 94, 0, 46, 46 }
+};
+
+static const struct pad_control pad_cdi[] = {
+   { "x", "button_x/34314fff/d9ceffff/4", 386, 0, 76, 76 },
+   { "retrok_tab", "label_TAB/20394aff/9de8ffff/4", 244, -148, 80, 60 },
+   { "a", "button_a/123d40ff/86fff0ff/4", 244, 148, 76, 76 },
+   { "b", "button_b/492826ff/ffad95ff/4", 102, 0, 76, 76 }
+};
+
+/* The phone has a bank of discrete keys, including a clickable L2
+ * between Left and Right. Keep every row on the same grid. */
+static const struct pad_control pad_phone_center[] = {
+   { "select", "label_SELECT/253749ff/abdfffff/4", -284, -280, 132, 62 },
+   { "menu_toggle", "label_MENU/253749ff/abdfffff/4", 0, -280, 132, 62 },
+   { "start", "label_START/253749ff/abdfffff/4", 284, -280, 132, 62 }
+};
+
+static const struct pad_control pad_phone[] = {
+   { "x", "label_X/34314fff/d9ceffff/4", -284, -140, 132, 62 },
+   { "up", "label_UP/123d40ff/86fff0ff/4", 0, -140, 132, 62 },
+   { "a", "label_A/34314fff/d9ceffff/4", 284, -140, 132, 62 },
+   { "left", "label_LEFT/123d40ff/86fff0ff/4", -284, 0, 132, 62 },
+   { "l2", "label_L2/253749ff/abdfffff/4", 0, 0, 132, 62 },
+   { "right", "label_RIGHT/123d40ff/86fff0ff/4", 284, 0, 132, 62 },
+   { "y", "label_Y/34314fff/d9ceffff/4", -284, 140, 132, 62 },
+   { "down", "label_DOWN/123d40ff/86fff0ff/4", 0, 140, 132, 62 },
+   { "b", "label_B/34314fff/d9ceffff/4", 284, 140, 132, 62 },
+   { "l", "label_L/253749ff/abdfffff/4", -284, 280, 132, 62 },
+   { "r2", "label_R2/253749ff/abdfffff/4", 0, 280, 132, 62 },
+   { "r", "label_R/253749ff/abdfffff/4", 284, 280, 132, 62 }
+};
+
 #define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, count, sticks }
@@ -612,7 +647,9 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("game-master", "Hartung Game Master", "Game-Master", pad_center, pad_hartung, 0),
    BUILTIN_PAD("sg1000", "SG-1000", "SG-1000", pad_menu, pad_sms, 1),
    BUILTIN_PAD("vircon32", "Vircon32", "Vircon32", pad_start, pad_snes, 0),
-   BUILTIN_PAD("wii", "Wii", "Wii", pad_center, pad_wii, 2)
+   BUILTIN_PAD("wii", "Wii", "Wii", pad_center, pad_wii, 2),
+   BUILTIN_PAD("cdi", "Philips CD-i", "Philips-CD-i", pad_cdi_center, pad_cdi, 0),
+   BUILTIN_PAD("flip-phone", "Flip Phone", "Flip-Phone", pad_phone_center, pad_phone, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -700,6 +737,7 @@ static const struct pad_system pad_systems[] = {
    { "Hartung - Game Master", "builtin:game-master", "" },
    { "Sega - SG-1000", "builtin:sg1000", "sg" },
    { "Vircon32", "builtin:vircon32", "v32" },
+   { "Philips - CD-i", "builtin:cdi", "" },
    { "Nintendo - Wii", "builtin:wii", "wbfs" },
    { "Nintendo - Wii (Digital)", "builtin:wii", "wbfs" },
    { "Sony - PlayStation 2", "builtin:playstation", "" },
@@ -769,19 +807,32 @@ const char *overlay_builtin_preferred(const char *preset, const char *playlist_d
 
 const char *overlay_builtin_stand_in(const char *path, bool osk)
 {
-   const char *legacy = osk ? "keyboards/US-101/US-101.cfg"
-         : "gamepads/neo-retropad/neo-retropad.cfg";
-   size_t len = strlen(path), n = strlen(legacy);
-   size_t i;
-   if (len < n || (len > n && !strchr("/\\#", path[len - n - 1])))
-      return NULL;
-   for (i = 0; i < n; i++)
+   static const struct {
+      const char *suffix;
+      const char *preset;
+   } legacy[] = {
+      { "keyboards/US-101/US-101.cfg", OVERLAY_V2_OSK_PATH },
+      { "gamepads/neo-retropad/neo-retropad.cfg", OVERLAY_V2_BUILTIN_PATH },
+      { "gamepads/cdi_anim_portrait/cdi.cfg", "builtin:cdi" },
+      { "gamepads/flip_phone/flip_phone.cfg", "builtin:flip-phone" }
+   };
+   size_t len = strlen(path), j;
+   size_t end = osk ? 1 : sizeof(legacy) / sizeof(*legacy);
+   for (j = osk ? 0 : 1; j < end; j++)
    {
-      char c = path[len - n + i];
-      if ((c == '\\' ? '/' : c) != legacy[i])
-         return NULL;
+      size_t i, n = strlen(legacy[j].suffix);
+      if (len < n || (len > n && !strchr("/\\#", path[len - n - 1])))
+         continue;
+      for (i = 0; i < n; i++)
+      {
+         char c = path[len - n + i];
+         if ((c == '\\' ? '/' : c) != legacy[j].suffix[i])
+            break;
+      }
+      if (i == n)
+         return legacy[j].preset;
    }
-   return osk ? OVERLAY_V2_OSK_PATH : OVERLAY_V2_BUILTIN_PATH;
+   return NULL;
 }
 
 const char *overlay_builtin_resolve(const char *path, bool osk)
@@ -1043,13 +1094,14 @@ config_file_t *overlay_builtin_load(const char *path)
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
+   bool phone = pad && pad->face == pad_phone;
    bool panel = pad && pad->face == pad_panel;
    bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
    bool colored = leverless && !strcmp(pad->path, "builtin:leverless-arcade-color");
    bool split = leverless && !strcmp(pad->path, "builtin:leverless-split");
    bool left_handed = pad && (!strcmp(pad->path, "builtin:gba-left") ||
          !strcmp(pad->path, "builtin:snes-left"));
-   const unsigned directions = (leverless || panel) ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
+   const unsigned directions = (leverless || panel || phone) ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
    unsigned page, count;
@@ -1091,7 +1143,7 @@ config_file_t *overlay_builtin_load(const char *path)
                pad_sticks + (i - stick_start);
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
-         float size = (leverless || panel) && i >= common ? bank_scale : 1.0f;
+         float size = phone || ((leverless || panel) && i >= common) ? bank_scale : 1.0f;
          float x = c->x * size, y = height - (pad->sticks ? 510 : 370) + c->y * size;
          float half_w = c->w;
          if (paddles && i >= common + 12)
@@ -1099,7 +1151,12 @@ config_file_t *overlay_builtin_load(const char *path)
          if (pad->face == pad_racing && i < directions)
             y -= 395;
          /* Negative face-cluster offsets anchor controls to the left edge. */
-         if (leverless || panel)
+         if (phone)
+         {
+            x += width / 2;
+            y = height - (page ? 400 : 500) + c->y * size;
+         }
+         else if (leverless || panel)
          {
             x += width / 2;
             y = height - (page ? 400 : 500) + (i < common ? (page ? -295 : -385) : c->y * size);

@@ -1373,6 +1373,18 @@ bool overlay_editor_test(const char *dir)
                REQUIRE(overlay_editor_undo());
             }
          }
+         else if (!strcmp(overlay_builtin_pads[pad].path, "builtin:flip-phone"))
+         {
+            static const char *const keys[] = {
+               "select", "menu_toggle", "start", "x", "up", "a", "left", "l2",
+               "right", "y", "down", "b", "l", "r2", "r"
+            };
+            unsigned k;
+            REQUIRE(overlay_editor_count() == ARRAY_SIZE(keys));
+            for (k = 0; k < ARRAY_SIZE(keys); k++)
+               REQUIRE(!strcmp(overlay_editor_value(k, OVERLAY_EDIT_BINDING,
+                           value, sizeof(value)), keys[k]));
+         }
          else if (!strncmp(overlay_builtin_pads[pad].path, "builtin:leverless", 17))
          {
             static const char *const keys[] = {"left", "down", "right", "up",
