@@ -30199,6 +30199,14 @@ MSG_HASH(
    "Preview"
    )
 MSG_HASH(
+   MSG_QUICK_SHADER_ORIGINAL,
+   "Original"
+   )
+MSG_HASH(
+   MSG_QUICK_SHADER_COMPARE,
+   "Left / Right - Compare"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_COPIED,
    "Color copied"
    )

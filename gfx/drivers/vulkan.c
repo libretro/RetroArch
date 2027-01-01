@@ -19811,6 +19811,9 @@ static bool vulkan_frame(void *data, const void *frame,
    bool views_written                            = false;
    /* The frame's texture, when stock views draw straight from it. */
    struct vk_texture *views_direct_tex           = NULL;
+#ifdef HAVE_MENU
+   int compare_split                             = 0;
+#endif
    const video_views_map_t *views_map            = &video_info->views;
    /* Views drawn straight from it; the main window's views; views
     * through their chains */
@@ -20057,7 +20060,11 @@ static bool vulkan_frame(void *data, const void *frame,
       vulkan_quick_preview(vk, menu_is_alive && video_info->shader_active &&
             !video_info->views.num_views && !(vk->flags & VK_FLAG_HW_ENABLE));
       if (vk->preview_chain)
+      {
          filter_chain = vk->preview_chain;
+         compare_split = menu_quick_shader_split(video_info->dims,
+               vk->pipelines.stock_rect != VK_NULL_HANDLE);
+      }
    }
 #endif
    memset(chain->own_retired_gen, 0, sizeof(chain->own_retired_gen));
@@ -21042,14 +21049,18 @@ pick_views:
       if (xr_frame_shrink)
          vulkan_filter_chain_set_input_texture(xr_frame_shrink, &input);
 #endif
-      if (views_direct)
+      if (views_direct
+#ifdef HAVE_MENU
+            || compare_split
+#endif
+         )
       {
          views_direct_tex = &vk->views.direct_src[nested];
          memset(views_direct_tex, 0, sizeof(*views_direct_tex));
          views_direct_tex->view   = input.view;
          views_direct_tex->layout = input.layout;
          views_direct_tex->dims   = input.dims;
-         if (!vk->views.direct_seen)
+         if (views_direct && !vk->views.direct_seen)
          {
             vk->views.direct_seen = true;
             RARCH_LOG("[Vulkan] Views drawn straight from the frame.\n");
@@ -21308,6 +21319,21 @@ pick_views:
          vulkan_filter_chain_build_viewport_pass(
                (vulkan_filter_chain_t*)filter_chain, vk->cmd,
                &vk->video_vp, vk->mvp.data);
+#ifdef HAVE_MENU
+      if (compare_split && views_direct_tex && vk->pipelines.stock_rect)
+      {
+         struct retro_video_view whole = {0};
+         VkRect2D cut = {{0, 0}, {0, 0}};
+         whole.width = VIDEO_SCALE_W(views_direct_tex->dims);
+         whole.height = VIDEO_SCALE_H(views_direct_tex->dims);
+         cut.extent.width = compare_split;
+         cut.extent.height = VIDEO_SCALE_H(vk->context->swapchain_dims);
+         vk->tracker.pipeline = VK_NULL_HANDLE;
+         vulkan_views_draw_stock(vk, views_direct_tex, &whole,
+               &vk->video_vp, &cut, &vk->mvp, vk->video.smooth
+               ? vk->samplers.linear : vk->samplers.nearest, NULL);
+      }
+#endif
 #ifdef VULKAN_HDR_SWAPCHAIN
       vk->views.hdr_stock = 0;
       vk->views.encoded   = 0;

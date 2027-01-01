@@ -11539,6 +11539,26 @@ pick_views:
                (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
                ? gl->mvp->data
                : gl->mvp_yflip.data);
+#ifdef HAVE_MENU
+         if (gl->preview_chain)
+         {
+            int split = menu_quick_shader_split(video_info->dims,
+                  !(video_info->shader_subframes > 1 && video_info->scan_subframes) &&
+                  (!gl->pipelines.stock_rect_tried || gl->pipelines.stock_rect));
+            int left = VIDEO_POS_X(gl->filter_chain_vp.pos);
+            if (split > 0 && split > left && gl3_stock_rect_ready(gl, video_info))
+            {
+               struct retro_video_view whole = {0};
+               struct gl3_viewport cut = gl->filter_chain_vp;
+               whole.width = VIDEO_SCALE_W(texture.dims);
+               whole.height = VIDEO_SCALE_H(texture.dims);
+               cut.dims = VIDEO_SCALE_PACK(split-left,VIDEO_SCALE_H(cut.dims));
+               gl3_stock_rect_draw(gl, &texture, &whole, false,
+                     &gl->filter_chain_vp, &cut, gl->mvp_yflip.data,
+                     gl->video_info.smooth);
+            }
+         }
+#endif
          gl3_filter_chain_end_frame(filter_chain);
       }
    }

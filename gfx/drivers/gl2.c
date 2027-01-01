@@ -6728,17 +6728,15 @@ static void gl2_views_quad(gl2_t *gl, const struct gl2_views_prog *p,
  * draws the frame: the same texels, sampled nearest when @nearest,
  * stopping at the view's edge as at a texture's. A preset view's passes
  * may have bound their own state before. */
-static void gl2_views_draw_direct(gl2_t *gl,
-      const struct gl2_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+static void gl2_draw_source_rect(gl2_t *gl, const struct retro_video_view *v,
+      GLuint target, unsigned height, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, bool nearest)
 {
    GLint vp[4], sc[4];
    GLfloat coords[4];
    GLint filter                     = nearest ? GL_NEAREST : GL_LINEAR;
    GLint min_filter                 = gl->tex_min_filter;
    GLint mag_filter                 = gl->tex_mag_filter;
-   const struct retro_video_view *v = &d->video_info->views.views[view];
    float tw      = gl->tex_info.tex_size[0];
    float th      = gl->tex_info.tex_size[1];
    float frame_h = gl->tex_info.input_size[1];
@@ -6768,12 +6766,12 @@ static void gl2_views_draw_direct(gl2_t *gl,
       min_filter = mag_filter = GL_LINEAR;
 #endif
 
-   if (d->target)
-      gl2_bind_fb(d->target);
+   if (target)
+      gl2_bind_fb(target);
    else
       gl2_renderchain_bind_backbuffer();
-   gl2_views_gl_rect(dst, d->target_height, vp);
-   gl2_views_gl_rect(cut, d->target_height, sc);
+   gl2_views_gl_rect(dst, height, vp);
+   gl2_views_gl_rect(cut, height, sc);
    glViewport(vp[0], vp[1], vp[2], vp[3]);
    glEnable(GL_SCISSOR_TEST);
    glScissor(sc[0], sc[1], sc[2], sc[3]);
@@ -6791,6 +6789,15 @@ static void gl2_views_draw_direct(gl2_t *gl,
    /* The frame's own, which a preset's first pass reads */
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
+}
+
+static void gl2_views_draw_direct(gl2_t *gl,
+      const struct gl2_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
+{
+   gl2_draw_source_rect(gl, &d->video_info->views.views[view], d->target,
+         d->target_height, dst, cut, nearest);
 }
 
 /* Screen @screen's picture whole over @dst, cut to @cut, its first row
@@ -9731,6 +9738,34 @@ pick_views:
    }
 
 #ifdef GL2_VIEWS
+#ifdef GL2_QUICK_PREVIEW
+   if (gl->preview_active)
+   {
+      int split = menu_quick_shader_split(video_info->dims,
+            !gl->scrgb.active && (!gl->views.tried || gl->views.rect.prog));
+      int left = VIDEO_POS_X(gl->vp.pos);
+      if (split > 0 && split > left)
+      {
+         if (!gl->views.tried)
+            gl2_views_init(gl);
+         if (gl->views.rect.prog)
+         {
+            struct retro_video_view whole = {0};
+            video_views_rect_t dst, cut;
+            unsigned h = VIDEO_SCALE_H(video_info->dims);
+            whole.width = (unsigned)gl->tex_info.input_size[0];
+            whole.height = (unsigned)gl->tex_info.input_size[1];
+            dst.pos = VIDEO_POS_PACK(left, (int)h - VIDEO_POS_Y(gl->vp.pos)
+                  - (int)VIDEO_SCALE_H(gl->vp.dims));
+            dst.dims = gl->vp.dims;
+            cut = dst;
+            cut.dims = VIDEO_SCALE_PACK(split-left,VIDEO_SCALE_H(dst.dims));
+            glDisable(GL_BLEND);
+            gl2_draw_source_rect(gl, &whole, 0, h, &dst, &cut, !gl->video_info.smooth);
+         }
+      }
+   }
+#endif
 #ifdef HAVE_VIDEO_WINDOWS
    window_ui_away = gl2_window_ui_prepare(gl, video_info, msg,
          &window_ui_draw, &window_ui_main);

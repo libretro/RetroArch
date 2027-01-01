@@ -31,6 +31,7 @@ struct quick_page
    char slot_label[2][96];
    uint8_t slot_prefix[2];
    bool slot_actions;
+   int split_x, split_left, split_width;
    float focus;
    size_t level;
    bool pix16, shader_picker, slot_picker, preset_browser;
@@ -45,11 +46,27 @@ static int quick_pressed_slot;
 enum { QUICK_HIT_PREVIEW = -5, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
 static retro_time_t quick_candidate_since;
-static bool quick_preview_active;
+static bool quick_preview_active, quick_split_available;
+static int quick_compare;
+
+/* The software menu may have a different resolution from the game. */
+int menu_quick_shader_split(unsigned dims, bool available)
+{
+   unsigned w = VIDEO_SCALE_W(quick_main.dims);
+   quick_split_available = available;
+   if (!available)
+      quick_compare = 0;
+   if (!quick_compare || !quick_preview_active || !w || !menu_quick_active())
+      return 0;
+   return (int)((unsigned)quick_main.split_x * VIDEO_SCALE_W(dims) / w);
+}
 
 void menu_quick_shader_preview_set_active(bool active)
 {
    quick_preview_active = active;
+   quick_split_available = false;
+   if (!active)
+      quick_compare = 0;
 }
 
 /* Only the unwrapped driver on the menu thread asks for previews.
@@ -127,6 +144,7 @@ bool menu_quick_active(void)
 void menu_quick_hide(void)
 {
    quick_candidate[0] = 0;
+   quick_compare = 0;
    menu_quick_preview_reset();
    quick_press = -1;
    retro_atomic_store_release_int(&quick_visible, 0);
@@ -466,6 +484,24 @@ bool menu_quick_edit_action(enum menu_action *input)
    int index = quick_editor.index;
    if (!stack || !list || !stack->size || !list->size)
       return false;
+   if (quick_preview_active && quick_split_available && *quick_candidate && quick_main.preset_browser &&
+         st->selection_ptr < list->size &&
+         list->list[st->selection_ptr].type == FILE_TYPE_SHADER_PRESET)
+   {
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      {
+         int step = action == MENU_ACTION_LEFT ? -5 : 5;
+         quick_compare = quick_compare ? MAX(5, MIN(95, quick_compare + step)) : 50;
+         return true;
+      }
+      if (quick_compare && action == MENU_ACTION_CANCEL)
+      {
+         quick_compare = 0;
+         return true;
+      }
+      if (action != MENU_ACTION_NOOP)
+         quick_compare = 0;
+   }
    if ((action == MENU_ACTION_START || action == MENU_ACTION_OK) &&
          st->selection_ptr < list->size &&
          list->list[st->selection_ptr].type == FILE_TYPE_SHADER_PRESET &&
@@ -894,6 +930,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             if (!string_is_equal(quick_candidate,full))
             {
                strlcpy(quick_candidate,full,sizeof(quick_candidate));
+               quick_compare = 0;
                quick_candidate_since = now;
                quick_preview_active = false;
             }
@@ -909,6 +946,12 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),
                   msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
                      MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES));
+      }
+      if (candidate && quick_preview_active && quick_split_available && settings->bools.menu_show_sublabels)
+      {
+         if (*q->hint)
+            strlcat(q->hint,"   ",sizeof(q->hint));
+         strlcat(q->hint,msg_hash_to_str(MSG_QUICK_SHADER_COMPARE),sizeof(q->hint));
       }
       strlcpy(q->title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),sizeof(q->title));
       if (folder && *folder)
@@ -940,6 +983,31 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
 publish:
    if (!candidate)
       quick_candidate[0] = 0;
+   if (!candidate || !quick_preview_active)
+      quick_compare = 0;
+   q->split_x = 0;
+   if (quick_compare)
+   {
+      struct video_viewport vp = {0};
+      q->split_left = 0;
+      q->split_width = w;
+      if (video_driver_get_viewport_info(&vp) && VIDEO_SCALE_W(vp.full_dims))
+      {
+         int full = VIDEO_SCALE_W(vp.full_dims);
+         int left = VIDEO_POS_X(vp.pos);
+         int right = left + (int)VIDEO_SCALE_W(vp.dims);
+         if (right > 0 && left < full && right > left)
+         {
+            q->split_left = MAX(0,left)*w/full;
+            q->split_width = MIN(right,full)*w/full - q->split_left;
+         }
+      }
+      if (q->split_width > 0 && q->mouse_y >= q->row &&
+            (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED) &&
+            (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         quick_compare = MAX(5,MIN(95,(q->mouse_x-q->split_left)*100/q->split_width));
+      q->split_x = q->split_left + q->split_width*quick_compare/100;
+   }
    if (software)
       retro_atomic_store_release_int(&quick_visible, 1);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
@@ -971,6 +1039,20 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       return true;
    x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
    y = y * (int)VIDEO_SCALE_H(q->dims) / (int)VIDEO_SCALE_H(dims);
+   if (quick_preview_active && quick_split_available && q->preset_browser && *quick_candidate &&
+         (quick_compare || x >= q->left + q->slide + q->width))
+   {
+      if (!down)
+      {
+         if (quick_compare && y < q->row)
+            quick_compare = 0;
+         else if (quick_compare && q->split_width > 0)
+            quick_compare = MAX(5,MIN(95,(x-q->split_left)*100/q->split_width));
+         else
+            quick_compare = 50;
+      }
+      return true;
+   }
    hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
    if (col->pinned && hit >= col->count-1)
       hit = hit == QUICK_ROWS-1 ? col->count-1 : QUICK_ROWS;

@@ -377,6 +377,41 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    end = x+q->width;
    scale = u*0.49f/font->size;
    menu_tiles_viewport(info,true);
+   if (q->split_x)
+   {
+      int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
+      int line = MAX(1,u/28), center = q->split_x;
+      int pad = u/3, i, back = MIN(3*u,w/4);
+      uintptr_t grip = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_COMPARE]);
+      const char *names[2];
+      names[0] = msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL);
+      names[1] = q->child.items[q->child.focus].title;
+      menu_tile_quad(info,0,0,w,u,theme->background,0.86f,NULL);
+      menu_tile_quad(info,center-line,u,3*line,h-u,0,0.55f,NULL);
+      menu_tile_rect(info,center,u,line,h-u,theme->accent);
+      menu_tile_quad(info,center-pad,h/2-pad,2*pad,2*pad,
+            theme->background,0.94f,NULL);
+      if (grip)
+         menu_tile_quad(info,center-pad,h/2-pad,2*pad,2*pad,
+               theme->text>>8,1.0f,&grip);
+      menu_tile_quad(info,(w-back)/2,gap,back,u-2*gap,
+            theme->selection,0.92f,NULL);
+      strlcpy(title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
+            sizeof(title));
+      menu_tile_clip(font,title,sizeof(title),back-2*gap,scale);
+      gfx_display_draw_text(font,title,w/2,u*2/3,info->dims,
+            theme->selected_text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+      for (i = 0; i < 2; i++)
+      {
+         strlcpy(title,names[i],sizeof(title));
+         menu_tile_clip(font,title,sizeof(title),(w-back)/2-2*pad,scale);
+         gfx_display_draw_text(font,title,i ? w-pad : pad,u*2/3,info->dims,
+               i ? theme->header_text : theme->text,
+               i ? TEXT_ALIGN_RIGHT : TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+      }
+      menu_tiles_viewport(info,false);
+      return true;
+   }
    menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.78f,NULL);
    /* Some font backends leave blending disabled. Submit the masks
     * together before any text changes the graphics state. */
@@ -555,6 +590,18 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    int n, i;
    void *data = canvas->data;
    const char *footer = q->hint;
+   if (q->split_x)
+   {
+      int w = VIDEO_SCALE_W(q->dims), h = VIDEO_SCALE_H(q->dims);
+      canvas->rect(data,0,0,w,u,QUICK_BACKGROUND);
+      canvas->text(data,u/2,0,w/3-u/2,msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL),QUICK_TEXT);
+      canvas->text(data,w/2-u,0,w/6+u,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),QUICK_TEXT);
+      canvas->text(data,2*w/3,0,w/3,q->child.items[q->child.focus].title,QUICK_ACCENT);
+      canvas->rect(data,q->split_x-1,u,3,h-u,QUICK_BACKGROUND);
+      canvas->rect(data,q->split_x,u,1,h-u,QUICK_ACCENT);
+      return;
+   }
    canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
    if (q->left > q->rail)
       canvas->text(data,q->rail+u/2,0,q->left-q->rail-u,q->middle_title,QUICK_ACCENT);

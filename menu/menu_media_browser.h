@@ -68,6 +68,7 @@ enum menu_quick_glyph
    QUICK_ICON_PREPEND,
    QUICK_ICON_MOVE,
    QUICK_ICON_NEXT,
+   QUICK_ICON_COMPARE,
    QUICK_ICON_COUNT
 };
 
@@ -158,6 +159,7 @@ bool menu_quick_shader_preview_changed(char **last, const char *extension);
 void menu_quick_shader_preview_set_active(bool active);
 bool menu_quick_shader_preview_matches(const char *path);
 bool menu_quick_shader_preview_take(char **path);
+int menu_quick_shader_split(unsigned dims, bool available);
 void menu_quick_preset_order(menu_rows_t *list, const char *directory);
 bool menu_quick_edit_action(enum menu_action *input);
 void menu_quick_hide(void);
