@@ -28,8 +28,67 @@ static void *dirty_malloc(size_t len)
    return p;
 }
 #define malloc(len) dirty_malloc(len)
+
+/* File handles and events the backend has open */
+static volatile LONG held;
+static HANDLE held_event(void)
+{
+   HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+   if (ev)
+      InterlockedIncrement(&held);
+   return ev;
+}
+
+static BOOL held_close(HANDLE h)
+{
+   InterlockedDecrement(&held);
+   return CloseHandle(h);
+}
+
+/* Opens, by kind, and one that is refused */
+static volatile LONG opens, overlapped_opens;
+static bool refuse_overlapped, refuse_second;
+static HANDLE counted_open(const wchar_t *path, DWORD access, DWORD share,
+      DWORD disposition, const CREATEFILE2_EXTENDED_PARAMETERS *params)
+{
+   HANDLE h;
+   bool overlapped = params && (params->dwFileFlags & FILE_FLAG_OVERLAPPED);
+   InterlockedIncrement(&opens);
+   if (overlapped)
+      InterlockedIncrement(&overlapped_opens);
+   if ((overlapped && refuse_overlapped)
+         || (refuse_second && (share & FILE_SHARE_WRITE)))
+   {
+      SetLastError(ERROR_ACCESS_DENIED);
+      return INVALID_HANDLE_VALUE;
+   }
+   h = uwp_sim_create_file2(path, access, share, disposition, params);
+   if (h != INVALID_HANDLE_VALUE)
+      InterlockedIncrement(&held);
+   return h;
+}
+
+static HANDLE held_open(const wchar_t *path, DWORD access, DWORD share,
+      SECURITY_ATTRIBUTES *security, DWORD disposition, DWORD flags,
+      HANDLE like)
+{
+   HANDLE h = CreateFileW(path, access, share, security, disposition,
+         flags, like);
+   if (h != INVALID_HANDLE_VALUE)
+      InterlockedIncrement(&held);
+   return h;
+}
+
+#define CreateEventW(a, b, c, d) held_event()
+#undef  CreateFileFromAppW
+#define CreateFileFromAppW held_open
+#define CloseHandle(h)           held_close(h)
+#undef  CreateFile2FromAppW
+#define CreateFile2FromAppW counted_open
 #include "../../../vfs/vfs_implementation_uwp.c"
 #undef malloc
+#undef CreateEventW
+#undef CloseHandle
 
 #define NODES     16
 #define NODE_CAP  64
@@ -500,6 +559,7 @@ static void check_open(void)
    {
       CHECK(!strcmp(retro_vfs_file_get_path_impl(f), U("/file")));
       CHECK(retro_vfs_file_size_impl(f) == 8);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 8, 0) == -1);
       CHECK(retro_vfs_file_tell_impl(f) == 0);
       CHECK(retro_vfs_file_read_impl(f, buf, 8) == 8 && !memcmp(buf, "contents", 8));
       CHECK(retro_vfs_file_close_impl(f) == 0);
@@ -715,11 +775,188 @@ static void check_local(void)
    free(big);
 }
 
+#define AT_BYTES   1000000
+#define AT_THREADS 12
+#define AT_READS   400
+
+static uint8_t at_byte(int64_t at)
+{
+   return (uint8_t)(at * 31 + (at >> 8) * 7);
+}
+
+struct at_job
+{
+   libretro_vfs_implementation_file *f;
+   unsigned seed;
+   int      wrong;
+};
+
+static DWORD WINAPI at_worker(LPVOID arg)
+{
+   static const unsigned lens[] = { 1, 2048, 19584, 65536 };
+   struct at_job *j = (struct at_job*)arg;
+   uint8_t *buf     = (uint8_t*)calloc(1, 65536);
+   unsigned x       = j->seed;
+   int i;
+   if (!buf)
+      abort();
+   for (i = 0; i < AT_READS; i++)
+   {
+      int64_t at, want, k;
+      unsigned len = lens[i & 3];
+      x    = x * 1664525u + 1013904223u;
+      at   = (x >> 4) % AT_BYTES;
+      want = AT_BYTES - at < (int64_t)len ? AT_BYTES - at : (int64_t)len;
+      if (retro_vfs_file_read_at_impl(j->f, buf, len, at) != want)
+         j->wrong++;
+      else
+         for (k = 0; k < want; k++)
+            if (buf[k] != at_byte(at + k))
+            {
+               j->wrong++;
+               break;
+            }
+   }
+   free(buf);
+   return 0;
+}
+
+/* One stream read by many threads at once, each where it asks */
+static void at_threads(const char *path)
+{
+   struct at_job jobs[AT_THREADS];
+   HANDLE t[AT_THREADS];
+   libretro_vfs_implementation_file *f = retro_vfs_file_open_impl(path,
+         RETRO_VFS_FILE_ACCESS_READ, 0);
+   int i;
+   CHECK(f);
+   if (!f)
+      return;
+   for (i = 0; i < AT_THREADS; i++)
+   {
+      jobs[i].f     = f;
+      jobs[i].seed  = (unsigned)i * 7919u + 1u;
+      jobs[i].wrong = 0;
+      if (!(t[i] = CreateThread(NULL, 0, at_worker, &jobs[i], 0, NULL)))
+         abort();
+   }
+   WaitForMultipleObjects(AT_THREADS, t, TRUE, INFINITE);
+   for (i = 0; i < AT_THREADS; i++)
+   {
+      CloseHandle(t[i]);
+      CHECK(!jobs[i].wrong);
+   }
+   CHECK(retro_vfs_file_tell_impl(f) == 0);
+   CHECK(retro_vfs_file_close_impl(f) == 0);
+}
+
+static void check_read_at(void)
+{
+   libretro_vfs_implementation_file *f;
+   char path[MAX_PATH + 32];
+   uint8_t *big = (uint8_t*)calloc(1, AT_BYTES);
+   uint8_t buf[16];
+   int i;
+   scheme = "local";
+   if (!big)
+      abort();
+   for (i = 0; i < AT_BYTES; i++)
+      big[i] = at_byte(i);
+   local_path(path, sizeof(path), "vfs_uwp_at.bin");
+   CHECK(filestream_write_file(path, big, AT_BYTES));
+
+   opens = 0;
+   CHECK((f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0))
+         != NULL);
+   if (f)
+   {
+      CHECK(opens == 1);
+      CHECK(retro_vfs_file_seek_impl(f, 100, SEEK_SET) == 0);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 16, 5000) == 16
+            && !memcmp(buf, big + 5000, 16));
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 16, AT_BYTES - 4) == 4
+            && !memcmp(buf, big + AT_BYTES - 4, 4));
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 16, AT_BYTES) == 0);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 16, (int64_t)AT_BYTES * 9) == 0);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 0, 0) == 0);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 16, -1) == -1);
+      CHECK(opens == 2);
+      /* The stream's own position is not theirs */
+      CHECK(retro_vfs_file_tell_impl(f) == 100);
+      CHECK(retro_vfs_file_read_impl(f, buf, 16) == 16
+            && !memcmp(buf, big + 100, 16));
+      CHECK(retro_vfs_file_error_impl(f) == 0);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+
+   /* What a stream has written is there to read */
+   CHECK((f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0)) != NULL);
+   if (f)
+   {
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 4, 0) == 4);
+      CHECK(retro_vfs_file_write_impl(f, big, 4) == 4);
+      CHECK(retro_vfs_file_write_impl(f, "wxyz", 4) == 4);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 4, 4) == 4
+            && !memcmp(buf, "wxyz", 4));
+      CHECK(retro_vfs_file_seek_impl(f, 4, SEEK_SET) == 0);
+      CHECK(retro_vfs_file_write_impl(f, big + 4, 4) == 4);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+
+   overlapped_opens  = 0;
+   at_threads(path);
+   CHECK(overlapped_opens > 0);
+   /* Calls in flight together have an event each */
+   CHECK((f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0))
+         != NULL);
+   if (f)
+   {
+      HANDLE ev[10];
+      int slot[10], k;
+      for (i = 0; i < 10; i++)
+      {
+         ev[i] = uwp_event_take(f, &slot[i]);
+         CHECK(ev[i] && (slot[i] >= 0) == (i < 8));
+         for (k = 0; k < i; k++)
+            CHECK(ev[k] != ev[i]);
+      }
+      for (i = 0; i < 10; i++)
+         uwp_event_give(f, ev[i], slot[i]);
+      CHECK(uwp_event_take(f, &slot[0]) == ev[0] && slot[0] == 0);
+      uwp_event_give(f, ev[0], 0);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+
+   CHECK(!held);
+   /* No overlapped handle to be had: the same, in turn */
+   refuse_overlapped = true;
+   at_threads(path);
+   refuse_overlapped = false;
+
+   /* No second handle at all: the caller seeks, and it is asked once */
+   refuse_second = true;
+   CHECK((f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0))
+         != NULL);
+   opens = 0;
+   if (f)
+   {
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 4, 0) == -1);
+      CHECK(retro_vfs_file_read_at_impl(f, buf, 4, 0) == -1);
+      CHECK(opens == 1);
+      CHECK(retro_vfs_file_close_impl(f) == 0);
+   }
+   refuse_second = false;
+   CHECK(retro_vfs_file_remove_impl(path) == 0);
+   free(big);
+}
+
 int main(void)
 {
    static const char *const schemes[] = { "smb", "nfs" };
    int i;
    check_local();
+   check_read_at();
    for (i = 0; i < 2; i++)
    {
       scheme = schemes[i];

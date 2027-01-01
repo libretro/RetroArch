@@ -12,7 +12,14 @@
 #define MoveFileFromAppW            MoveFileW
 #define FindFirstFileExFromAppW     FindFirstFileExW
 #define CreateFileFromAppW          CreateFileW
-#define CreateFile2FromAppW(path, access, share, disposition, params) \
-   CreateFileW(path, access, share, NULL, disposition, 0, NULL)
+#define CreateFile2FromAppW         uwp_sim_create_file2
+
+static HANDLE uwp_sim_create_file2(const wchar_t *path, DWORD access,
+      DWORD share, DWORD disposition,
+      const CREATEFILE2_EXTENDED_PARAMETERS *params)
+{
+   return CreateFileW(path, access, share, NULL, disposition,
+         params ? params->dwFileFlags : 0, NULL);
+}
 
 #endif

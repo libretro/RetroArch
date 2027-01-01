@@ -265,6 +265,58 @@ static wchar_t *uwp_wide_path_join(const wchar_t *a, const wchar_t *b)
 }
 
 
+/* A handle of its own on the file at @path, opened with @flags */
+static HANDLE uwp_open_handle(const char *path, DWORD access, DWORD share,
+      DWORD disposition, DWORD flags)
+{
+   CREATEFILE2_EXTENDED_PARAMETERS params;
+   /* The prefix, then the path, converted behind the room that takes:
+    * one string without a copy */
+   wchar_t local[4 + MAX_PATH];
+   wchar_t *wide_path = local;
+   wchar_t *wide      = uwp_wide_path(path, local + 4, true);
+   const wchar_t *src;
+   wchar_t *dst;
+   HANDLE h;
+
+   if (!wide)
+      return INVALID_HANDLE_VALUE;
+   if (wide != local + 4)
+   {
+      /* Too long for that: the same in an allocation */
+      size_t len = wcslen(wide) + 1;
+      if ((wide_path = (wchar_t*)malloc((len + 4) * sizeof(wchar_t))))
+         memcpy(wide_path + 4, wide, len * sizeof(wchar_t));
+      free(wide);
+      if (!wide_path)
+         return INVALID_HANDLE_VALUE;
+   }
+
+   /* Every run of backslashes becomes one, in place, behind the prefix
+    * that has the path taken as it is written */
+   for (src = dst = wide_path + 4; *src; src++)
+   {
+      *dst++ = *src;
+      if (*src == L'\\')
+         while (src[1] == L'\\')
+            src++;
+   }
+   *dst = L'\0';
+   memcpy(wide_path, L"\\\\?\\", 4 * sizeof(wchar_t));
+
+   params.dwSize               = sizeof(params);
+   params.dwFileAttributes     = FILE_ATTRIBUTE_NORMAL;
+   params.dwFileFlags          = flags;
+   params.dwSecurityQosFlags   = 0;
+   params.lpSecurityAttributes = NULL;
+   params.hTemplateFile        = NULL;
+   h = CreateFile2FromAppW(wide_path, access, share, disposition,
+         flags ? &params : NULL);
+   if (wide_path != local)
+      free(wide_path);
+   return h;
+}
+
 /* @len bytes read into, or written from, @s where the handle of
  * @stream stands, which is npos. The bytes moved, short at the end of
  * the file, or -1 when none could be. */
@@ -313,6 +365,20 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file* stream)
         ret = retro_vfs_file_close_nfs(stream);
 #endif
 
+#ifdef VFS_HAVE_AT_HANDLE
+    {
+        HANDLE at  = (HANDLE)retro_atomic_load_acquire_ptr(&stream->at_handle);
+        HANDLE ovl = (HANDLE)retro_atomic_load_acquire_ptr(&stream->at_ovl);
+        int i;
+        if (at && at != INVALID_HANDLE_VALUE)
+            CloseHandle(at);
+        if (ovl && ovl != INVALID_HANDLE_VALUE)
+            CloseHandle(ovl);
+        for (i = 0; i < 8; i++)
+            if (stream->at_ev[i])
+                CloseHandle(stream->at_ev[i]);
+    }
+#endif
     if (stream->fh != INVALID_HANDLE_VALUE && !CloseHandle(stream->fh))
         ret = -1;
     free(stream);
@@ -516,18 +582,138 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
    return total;
 }
 
-/* No positional I/O here: one handle, one position. The caller seeks and
- * reads, as the C backend's callers do where it answers -1. */
+#ifdef VFS_HAVE_AT_HANDLE
+/* The stream's second handle, synchronous or overlapped, made by
+ * whichever thread gets there first. The stream's own lets no one
+ * rename or replace the file, so the path still names it. An open that
+ * fails is not tried again. */
+static HANDLE uwp_positional_handle(libretro_vfs_implementation_file *stream,
+      bool overlapped)
+{
+   retro_atomic_ptr_t *slot = overlapped ? &stream->at_ovl
+                                         : &stream->at_handle;
+   HANDLE h = (HANDLE)retro_atomic_load_acquire_ptr(slot);
+   if (!h)
+   {
+      h = uwp_open_handle(stream->orig_path, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING,
+            overlapped ? FILE_FLAG_OVERLAPPED : 0);
+      if (!retro_atomic_cas_ptr(slot, NULL, h))
+      {
+         /* Another thread's is in: this one is not needed */
+         if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+         h = (HANDLE)retro_atomic_load_acquire_ptr(slot);
+      }
+   }
+   return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+/* An event for one overlapped call: a slot's, claimed by its bit, or a
+ * passing one when all eight are in use (*slot -1) */
+static HANDLE uwp_event_take(libretro_vfs_implementation_file *stream,
+      int *slot)
+{
+   int i;
+   for (i = 0; i < 8; i++)
+   {
+      if (retro_atomic_fetch_or_int(&stream->at_ev_busy, 1 << i) & (1 << i))
+         continue;
+      if (     stream->at_ev[i]
+            || (stream->at_ev[i] = CreateEventW(NULL, TRUE, FALSE, NULL)))
+      {
+         *slot = i;
+         return stream->at_ev[i];
+      }
+      retro_atomic_fetch_and_int(&stream->at_ev_busy, ~(1 << i));
+      break;
+   }
+   *slot = -1;
+   return CreateEventW(NULL, TRUE, FALSE, NULL);
+}
+
+static void uwp_event_give(libretro_vfs_implementation_file *stream,
+      HANDLE ev, int slot)
+{
+   if (slot >= 0)
+      retro_atomic_fetch_and_int(&stream->at_ev_busy, ~(1 << slot));
+   else
+      CloseHandle(ev);
+}
+
+/* @len bytes at @offset of @h into @s: with @ev NULL a synchronous
+ * handle, else an overlapped one, a read that goes pending waited out
+ * on @ev. The bytes read, short at the end of the file, or -1 when none
+ * could be. */
+static int64_t uwp_read_from(HANDLE h, HANDLE ev, void *s, uint64_t len,
+      uint64_t offset)
+{
+   uint8_t *p     = (uint8_t*)s;
+   uint64_t total = 0;
+   while (len != 0)
+   {
+      OVERLAPPED ov;
+      DWORD    did   = 0;
+      DWORD    chunk = len > 0x40000000u ? 0x40000000u : (DWORD)len;
+      uint64_t where = offset + total;
+      BOOL     ok;
+      ov.Internal     = 0;
+      ov.InternalHigh = 0;
+      ov.Offset       = (DWORD)(where & 0xffffffffu);
+      ov.OffsetHigh   = (DWORD)(where >> 32);
+      ov.hEvent       = ev;
+      ok = ReadFile(h, p, chunk, &did, &ov);
+      if (!ok && ev && GetLastError() == ERROR_IO_PENDING)
+         ok = GetOverlappedResult(h, &ov, &did, TRUE);
+      if (!ok && GetLastError() != ERROR_HANDLE_EOF)
+         return total ? (int64_t)total : -1;
+      if (!ok || !did)
+         break;
+      total += did;
+      p     += did;
+      len   -= did;
+   }
+   return (int64_t)total;
+}
+#endif
+
+/* Through a second handle, so the stream's position stays where it is:
+ * the synchronous one where no other call holds it, else the overlapped
+ * one, on an event of the call's own. Where that can't be had the call
+ * waits its turn on the synchronous one. */
 int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len, int64_t offset)
 {
+#ifdef VFS_HAVE_AT_HANDLE
+   HANDLE  h, ovl, ev;
+   int     slot;
+   int64_t got;
+   if (     !stream || !s || offset < 0 || len > (uint64_t)INT64_MAX
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(h = uwp_positional_handle(stream, false)))
+      return -1;
+   if (retro_atomic_cas_int(&stream->at_sync_busy, 0, 1))
+   {
+      got = uwp_read_from(h, NULL, s, len, (uint64_t)offset);
+      retro_atomic_store_release_int(&stream->at_sync_busy, 0);
+      return got;
+   }
+   if (     !(ovl = uwp_positional_handle(stream, true))
+         || !(ev  = uwp_event_take(stream, &slot)))
+      return uwp_read_from(h, NULL, s, len, (uint64_t)offset);
+   got = uwp_read_from(ovl, ev, s, len, (uint64_t)offset);
+   uwp_event_give(stream, ev, slot);
+   return got;
+#else
    (void)stream;
    (void)s;
    (void)len;
    (void)offset;
    return -1;
+#endif
 }
 
+/* None here: the stream's own handle lets no other write the file */
 int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
       const void *s, uint64_t len, int64_t offset)
 {
@@ -593,10 +779,6 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     const char* path, unsigned mode, unsigned hints)
 {
     LARGE_INTEGER file_size;
-    /* The prefix, then the path */
-    wchar_t local[4 + MAX_PATH];
-    wchar_t *wide;
-    wchar_t *wide_path;
     size_t path_len;
     DWORD access;
     DWORD disposition;
@@ -648,6 +830,12 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     stream->scheme    = VFS_SCHEME_NONE;
     stream->orig_path = (char*)(stream + 1);
     memcpy(stream->orig_path, path, path_len);
+#ifdef VFS_HAVE_AT_HANDLE
+    retro_atomic_ptr_init(&stream->at_handle, NULL);
+    retro_atomic_ptr_init(&stream->at_ovl, NULL);
+    retro_atomic_int_init(&stream->at_ev_busy, 0);
+    retro_atomic_int_init(&stream->at_sync_busy, 0);
+#endif
 
 #ifdef HAVE_SMBCLIENT
     if (uwp_path_is_smb(path))
@@ -682,50 +870,8 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         return stream;
     }
 
-    /* The path is converted behind the room its prefix takes, so the
-     * two are one string without a copy */
-    if (!(wide = uwp_wide_path(path, local + 4, true)))
-        goto error;
-
-    if (wide == local + 4)
-        wide_path = local;
-    else
-    {
-        /* Too long for that: the same in an allocation */
-        size_t len = wcslen(wide) + 1;
-        if ((wide_path = (wchar_t*)malloc((len + 4) * sizeof(wchar_t))))
-            memcpy(wide_path + 4, wide, len * sizeof(wchar_t));
-        free(wide);
-        if (!wide_path)
-            goto error;
-    }
-
-    /* Every run of backslashes becomes one, in place, behind the prefix
-     * that has the path taken as it is written */
-    {
-        const wchar_t *src = wide_path + 4;
-        wchar_t *dst       = wide_path + 4;
-        while (*src)
-        {
-            *dst++ = *src;
-            if (*src == L'\\')
-            {
-                while (src[1] == L'\\')
-                    src++;
-            }
-            src++;
-        }
-        *dst = L'\0';
-        memcpy(wide_path, L"\\\\?\\", 4 * sizeof(wchar_t));
-    }
-
-    /* Read and written through the handle alone: no stdio stream, whose
-     * buffer nothing would pass through */
-    stream->fh = CreateFile2FromAppW(wide_path, access,
-          FILE_SHARE_READ, disposition, NULL);
-    if (wide_path != local)
-        free(wide_path);
-    if (stream->fh == INVALID_HANDLE_VALUE)
+    if ((stream->fh = uwp_open_handle(path, access, FILE_SHARE_READ,
+                disposition, 0)) == INVALID_HANDLE_VALUE)
         goto error;
 
     stream->size = GetFileSizeEx(stream->fh, &file_size)
