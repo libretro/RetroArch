@@ -576,7 +576,7 @@ typedef struct
    size_t scratch_size;
    GLuint tex;
    unsigned tex_dims;            /* VIDEO_SCALE_PACK, the atlas texture */
-   bool respecify;               /* The atlas grew: remake the texture */
+   bool respecify;               /* First draw or atlas growth */
 
    const font_renderer_driver_t *font_driver;
    void *font_data;
@@ -939,9 +939,9 @@ static void *gl1_raster_font_init(void *data,
 
    font->gl = (gl1_t*)data;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -973,9 +973,8 @@ static void *gl1_raster_font_init(void *data,
                (unsigned)max_tex, (unsigned)max_tex);
    }
 
-   gl1_raster_font_upload_atlas(font, 0, 0, true);
-
-   font->atlas->dirty = false;
+   /* Include glyphs requested during layout in the first upload. */
+   font->respecify = true;
 
    glEnable(GL_TEXTURE_2D);
    glBindTexture(GL_TEXTURE_2D, font->gl->texture[font->gl->tex_index]);
@@ -1000,7 +999,8 @@ static void gl1_raster_font_draw_vertices(
 {
    if (font->respecify)
    {
-      gl1_raster_font_upload_atlas(font, 0, 0, true);
+      if (!gl1_raster_font_upload_atlas(font, 0, 0, true))
+         return;
       font->respecify      = false;
       font->atlas->dirty   = false;
    }

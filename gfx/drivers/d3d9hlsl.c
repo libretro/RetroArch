@@ -1636,7 +1636,6 @@ static void *d3d9_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
 {
-   unsigned i, j;
    d3d9_video_t    *d3d  = (d3d9_video_t*)data;
    d3d9_font_t *font = (d3d9_font_t*)calloc(1, sizeof(*font));
 
@@ -1653,7 +1652,6 @@ static void *d3d9_font_init(void *data,
 
    font->d3d        = d3d;
    font->atlas      = font->font_driver->get_atlas(font->font_data);
-   /* The glyphs are drawn by now: the core waits for the upload alone */
    d3d9_device_begin(d3d);
    /* The atlas may grow, up to the largest texture the device takes;
     * the draw remakes the texture when the atlas's size has changed */
@@ -1665,39 +1663,8 @@ static void *d3d9_font_init(void *data,
          font->atlas->max_dims = VIDEO_SCALE_PACK(
                caps.MaxTextureWidth, caps.MaxTextureHeight);
    }
-   font->tex_dims   = VIDEO_SCALE_PACK(font->atlas->width,
-         font->atlas->height);
-
-   /* Create an A8R8G8B8 texture from the A8 atlas buffer.
-    * D3D9 doesn't universally support D3DFMT_A8
-    * as a texture format, so we expand it. */
-   font->texture    = NULL;
-   d3d9_tex_create(d3d->dev,
-         VIDEO_SCALE_W(font->tex_dims), VIDEO_SCALE_H(font->tex_dims), 1,
-         0, D3DFMT_A8R8G8B8,
-         (LPDIRECT3DTEXTURE9*)&font->texture);
-
-   if (font->texture)
-   {
-      D3DLOCKED_RECT lr;
-
-      if (SUCCEEDED(d3d9_tex_lock(
-                  font->texture, 0, &lr, NULL, 0)))
-      {
-         for (j = 0; j < font->atlas->height; j++)
-         {
-            uint32_t       *dst = (uint32_t*)((uint8_t*)lr.pBits + j * lr.Pitch);
-            const uint8_t  *src = font->atlas->buffer + j * font->atlas->width;
-            for (i = 0; i < font->atlas->width; i++)
-               dst[i] = D3DCOLOR_ARGB(src[i], 0xFF, 0xFF, 0xFF);
-         }
-         d3d9_tex_unlock(font->texture, 0, true);
-      }
-   }
-
    d3d9_device_end(d3d);
 
-   font->atlas->dirty = false;
    return font;
 }
 
@@ -1915,40 +1882,18 @@ static void d3d9_font_render_msg(
    font->font_driver->get_line_metrics(font->font_data, &line_metrics);
    line_height = line_metrics->height * scale / height;
 
-   /* Enable alpha blending for font rendering */
-   IDirect3DDevice9_SetRenderState(d3d->dev,
-         D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
-   IDirect3DDevice9_SetRenderState(d3d->dev,
-         D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-   IDirect3DDevice9_SetRenderState(d3d->dev,
-         D3DRS_ALPHABLENDENABLE, true);
-
-   /* Use top-down ortho: Y=0→top, Y=1→bottom, matching Ozone coords.
-    * Row-major layout for mul(vector, matrix) in the stock HLSL vertex shader. */
-   {
-      float topdown_ortho[16];
-      d3d9_ortho_pixels(topdown_ortho, d3d->vp.full_dims,
-            -1.0f, false);
-      IDirect3DDevice9_SetVertexShaderConstantF(d3d->dev,
-            0, topdown_ortho, 4);
-   }
-
-   /* Update atlas texture if dirty */
-   /* Asked for before anything is laid out: it may have grown, which
-    * marks it dirty, and the texture is remade below at its new size
-    * before any texture coordinate is taken from it */
+   /* Allocate only for fonts that draw. Upload the full atlas on
+    * first use or growth before changing render state. */
    if (font->font_driver && font->font_data)
       font->atlas = font->font_driver->get_atlas(font->font_data);
 
-   if (font->atlas->dirty)
+   if (!font->texture || font->atlas->dirty)
    {
-      /* If the atlas dimensions changed (grew), we must recreate
-       * the texture to match, otherwise glyphs added after init
-       * will have wrong UVs or missing data. */
       bool respecified = false;
 
-      if (font->tex_dims != VIDEO_SCALE_PACK(font->atlas->width,
-               font->atlas->height))
+      if (     !font->texture
+            || font->tex_dims != VIDEO_SCALE_PACK(font->atlas->width,
+                  font->atlas->height))
       {
          respecified      = true;
          if (font->texture)
@@ -2013,9 +1958,35 @@ static void d3d9_font_render_msg(
                }
                d3d9_tex_unlock(font->texture, 0, true);
             }
+            else
+            {
+               d3d9_tex_release(font->texture);
+               font->texture = NULL;
+               return;
+            }
          }
       }
+      else
+         return;
       font->atlas->dirty = false;
+   }
+
+   /* Enable alpha blending for font rendering */
+   IDirect3DDevice9_SetRenderState(d3d->dev,
+         D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
+   IDirect3DDevice9_SetRenderState(d3d->dev,
+         D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+   IDirect3DDevice9_SetRenderState(d3d->dev,
+         D3DRS_ALPHABLENDENABLE, true);
+
+   /* Use top-down ortho: Y=0→top, Y=1→bottom, matching Ozone coords.
+    * Row-major layout for mul(vector, matrix) in the stock HLSL vertex shader. */
+   {
+      float topdown_ortho[16];
+      d3d9_ortho_pixels(topdown_ortho, d3d->vp.full_dims,
+            -1.0f, false);
+      IDirect3DDevice9_SetVertexShaderConstantF(d3d->dev,
+            0, topdown_ortho, 4);
    }
 
    /* Render each line, handling newlines like d3d10 does.
