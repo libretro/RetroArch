@@ -1352,7 +1352,8 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
    const char *ext = path_get_extension(name);
    size_t prefix = walk->dir_len;
    size_t len = strlen(name);
-   bool slash = prefix && walk->dir[prefix - 1] != '/'
+   bool slash = prefix
+         && walk->dir[prefix - 1] != '/'
          && walk->dir[prefix - 1] != '\\';
    (void)type;
    if (len + slash >= PATH_MAX_LENGTH - prefix)
@@ -1368,7 +1369,11 @@ static bool core_info_collect_name(void *ctx, const char *name, int type)
          return false;
       memcpy(path, walk->dir, prefix);
       if (slash)
+#ifdef _WIN32
+         path[prefix++] = '\\';
+#else
          path[prefix++] = '/';
+#endif
       memcpy(path + prefix, name, len + 1);
       paths->cores[paths->cores_size.count++] = path;
    }
@@ -2745,8 +2750,7 @@ size_t core_info_list_get_display_name(
    {
       core_info_t *info = core_info_find_internal(
             core_info_list, core_path);
-      if (s && info && (info->display_name &&
-*info->display_name))
+      if (s && info && (info->display_name && *info->display_name))
          return strlcpy(s, info->display_name, len);
    }
    return 0;
