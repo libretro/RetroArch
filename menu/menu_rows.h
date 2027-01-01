@@ -66,6 +66,8 @@ typedef struct menu_rows
    bool browser_sortable;
    /* Content preview rows can lend paths while sorting is unavailable. */
    bool browser_preview;
+   /* Collect titles and identifiers without binding driver callbacks. */
+   bool quick_sort_scan;
 } menu_rows_t;
 
 static INLINE void *menu_rows_get_userdata_at_offset(const menu_rows_t *list, size_t idx)

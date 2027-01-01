@@ -13316,6 +13316,13 @@ static bool menu_entries_append_internal(
    if (!list || !label)
       return false;
 
+   if (list->quick_sort_scan)
+   {
+      if (owned_path)
+         return menu_rows_append_owned(list, owned_path, label, type, 0, (size_t)enum_idx);
+      return menu_rows_append(list, path, label, type, 0, (size_t)enum_idx);
+   }
+
    if (list == &settings_scan)
    {
       /* The search scan consumes only type, enum and (for unnamed

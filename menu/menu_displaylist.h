@@ -449,6 +449,7 @@ unsigned menu_displaylist_build_list(
 
 void menu_displaylist_info_init(menu_displaylist_info_t *info);
 
+void menu_displaylist_quick_sort_rows(menu_rows_t *list, settings_t *settings);
 bool menu_displaylist_ctl(enum menu_displaylist_ctl_state type, menu_displaylist_info_t *info, settings_t *settings);
 
 bool menu_displaylist_has_subsystems(void);

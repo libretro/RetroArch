@@ -284,13 +284,39 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
    if (*q->hint)
    {
-      char *line;
+      char *line, *tail = NULL;
+      int baseline = (QUICK_ROWS+1)*u;
+      int space = end-u;
       scale = u*0.30f/font->size;
       strlcpy(title,q->hint,sizeof(title));
       if ((line = strchr(title,'\n')) != NULL)
          *line = 0;
-      menu_tile_clip(font,title,sizeof(title),end-u,scale);
-      gfx_display_draw_text(font,title,u/2,(QUICK_ROWS+1)*u+u*5/8,
+      /* Wrap at a word boundary when possible. menu_tile_fit also
+       * provides a complete UTF-8 prefix for languages without spaces. */
+      if (space > u && font_driver_get_message_width((void*)font,title,
+               strlen(title),scale) > space)
+      {
+         size_t fit = menu_tile_fit(font,title,strlen(title),space,scale);
+         size_t split = fit;
+         static char second[sizeof(title)];
+         while (split && title[split] != ' ')
+            split--;
+         if (!split)
+            split = fit;
+         if (split && title[split])
+         {
+            tail = title+split;
+            while (*tail == ' ')
+               tail++;
+            strlcpy(second,tail,sizeof(second));
+            title[split] = 0;
+            menu_tile_clip(font,second,sizeof(second),space,scale);
+            gfx_display_draw_text(font,second,u/2,baseline+u*4/5,
+                  info->dims,theme->hint,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+         }
+      }
+      menu_tile_clip(font,title,sizeof(title),space,scale);
+      gfx_display_draw_text(font,title,u/2,baseline+(tail ? u*2/5 : u*5/8),
             info->dims,theme->hint,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
    if (info->menu_mouse_enable && (info->fullscreen || info->input_driver_grab_mouse_state)

@@ -134,8 +134,7 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
          entry.value, sizeof(item->value));
 }
 
-/* The visibility page owns the actual settings and Back stack. Keep a
- * snapshot of the root while that page replaces its selection buffer. */
+/* The visibility page owns the actual settings and Back stack. */
 enum quick_mode { QUICK_CLOSED, QUICK_EDIT, QUICK_ITEMS, QUICK_SORT, QUICK_RESET };
 struct quick_sort_row
 {
@@ -152,6 +151,31 @@ static struct
 static const enum msg_hash_enums quick_choices[] = {
    MSG_QUICK_EDIT_ITEMS, MSG_QUICK_EDIT_SORT, MSG_QUICK_EDIT_RESET
 };
+
+static bool quick_sort_begin(void)
+{
+   menu_rows_t list = {0};
+   size_t i;
+   quick_editor.count = 0;
+   menu_displaylist_quick_sort_rows(&list, config_get_ptr());
+   for (i = 0; i < list.size && i < ARRAY_SIZE(quick_editor.rows); i++)
+   {
+      const struct menu_row *source = &list.list[i];
+      struct quick_sort_row *row = &quick_editor.rows[i];
+      if (!source->label || !*source->label || strlen(source->label) >= sizeof(row->key))
+         continue;
+      row->id = (enum msg_hash_enums)source->entry_idx;
+      /* Core Options normally gets its title from a driver callback. */
+      strlcpy(row->title, row->id == MENU_ENUM_LABEL_CORE_OPTIONS ?
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS) :
+            source->path && *source->path ? source->path : source->label,
+            sizeof(row->title));
+      strlcpy(row->key, source->label, sizeof(row->key));
+      quick_editor.count++;
+   }
+   menu_rows_deinitialize(&list);
+   return quick_editor.count != 0;
+}
 
 static void quick_move(int from, int to)
 {
@@ -232,20 +256,6 @@ bool menu_quick_edit_action(enum menu_action *input)
       quick_editor.mode = QUICK_EDIT;
       quick_editor.index = 0;
       quick_editor.picked = -1;
-      quick_editor.count = 0;
-      for (i = 0; i+1 < list->size && i < ARRAY_SIZE(quick_editor.rows); i++)
-      {
-         struct quick_item item;
-         struct quick_sort_row *row = &quick_editor.rows[i];
-         const char *key = list->list[i].label;
-         if (!key || !*key || strlen(key) >= sizeof(row->key))
-            break;
-         quick_capture(&item,i,NULL);
-         row->id = item.id;
-         strlcpy(row->title,item.title,sizeof(row->title));
-         strlcpy(row->key,key,sizeof(row->key));
-         quick_editor.count++;
-      }
       return false;
    }
    if (!quick_editor.mode || stack->size != quick_root_depth+1 ||
@@ -281,7 +291,7 @@ bool menu_quick_edit_action(enum menu_action *input)
    {
       if (quick_editor.mode == QUICK_EDIT)
       {
-         if (index == 1 && !quick_editor.count)
+         if (index == 1 && !quick_sort_begin())
             return true;
          quick_editor.mode = (enum quick_mode)(QUICK_ITEMS+index);
          quick_editor.index = 0;

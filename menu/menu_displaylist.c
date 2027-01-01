@@ -8353,6 +8353,16 @@ static int menu_displaylist_parse_load_content_settings(
    return count;
 }
 
+/* Sort may follow visibility changes made without closing Edit.
+ * Build from the same feature and core checks as the live menu. */
+void menu_displaylist_quick_sort_rows(menu_rows_t *list, settings_t *settings)
+{
+   list->quick_sort_scan = true;
+   menu_displaylist_parse_load_content_settings(list, settings, false);
+   list->quick_sort_scan = false;
+   quick_apply_order(list, settings->arrays.menu_quick_order);
+}
+
 static int menu_displaylist_parse_horizontal_content_actions(
       menu_handle_t *menu, settings_t *settings, menu_rows_t *list)
 {
