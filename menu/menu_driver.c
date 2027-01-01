@@ -10309,8 +10309,8 @@ static bool menu_first_run_needs_assets(const settings_t *settings, const char *
    if (string_is_equal(driver, "glui"))
       return settings->bools.menu_materialui_custom_icons;
    if (string_is_equal(driver, "xmb"))
-      return settings->uints.menu_xmb_theme != XMB_ICON_THEME_MONOCHROME
-          && settings->uints.menu_xmb_theme != XMB_ICON_THEME_MONOCHROME_INVERTED;
+      return !string_is_equal(settings->arrays.menu_xmb_theme, "monochrome")
+          && !string_is_equal(settings->arrays.menu_xmb_theme, "monochrome_inverted");
 #endif
    return true;
 }

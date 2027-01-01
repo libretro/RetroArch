@@ -704,9 +704,7 @@ static void ozone_theme_cache_test(struct menu_state *menu_st)
 
 static void xmb_empty_assets_test(struct menu_state *menu_st)
 {
-   static const unsigned themes[] = {
-      XMB_ICON_THEME_MONOCHROME, XMB_ICON_THEME_FLATUI, XMB_ICON_THEME_CUSTOM
-   };
+   static const char *themes[] = { "monochrome", "flatui", "custom" };
    settings_t *settings = config_get_ptr();
    char empty[768];
    char path[896];
@@ -717,7 +715,8 @@ static void xmb_empty_assets_test(struct menu_state *menu_st)
    for (i = 0; i < sizeof(themes) / sizeof(themes[0]); i++)
    {
       unsigned before = loads;
-      settings->uints.menu_xmb_theme = themes[i];
+      configuration_set_string(settings,
+            settings->arrays.menu_xmb_theme, themes[i]);
       menu_st->driver_ctx->context_destroy(menu_st->userdata);
       menu_st->driver_ctx->context_reset(menu_st->userdata, false);
       run_tasks();
@@ -725,9 +724,9 @@ static void xmb_empty_assets_test(struct menu_state *menu_st)
       if (!i)
          reference = loads - before;
       CHECK(reference && loads - before == reference,
-            "XMB theme %u loaded %u textures without assets, want %u",
+            "XMB theme %s loaded %u textures without assets, want %u",
             themes[i], loads - before, reference);
-      CHECK(settings->uints.menu_xmb_theme == themes[i],
+      CHECK(string_is_equal(settings->arrays.menu_xmb_theme, themes[i]),
             "fallback changed the configured theme");
    }
 
