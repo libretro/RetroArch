@@ -167,6 +167,8 @@ int64_t __wrap_retro_vfs_file_write_impl(void *st, const void *s, uint64_t len)
 static bool g_io_fail_close;
 int __real_retro_vfs_file_close_impl(void *st);
 
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 int __wrap_retro_vfs_file_close_impl(void *st)
 {
    int r = __real_retro_vfs_file_close_impl(st);

@@ -4038,7 +4038,9 @@ static bool menu_shader_manager_save_preset_internal(
 
          fill_pathname_basedir(basedir, buffer, sizeof(basedir));
 
-         if (!path_is_directory(basedir) && !(ret = path_mkdir(basedir)))
+         if (     !path_is_directory(basedir)
+               && !(ret = !path_dir_is_away(target_dirs[i])
+                  && path_mkdir(basedir)))
          {
             RARCH_WARN("[Shaders] Failed to create preset directory \"%s\".\n", basedir);
             continue;

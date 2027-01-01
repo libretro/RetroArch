@@ -206,6 +206,9 @@ static bool loads(const char *key)
    return ok;
 }
 
+static bool drive_away;
+bool path_dir_is_away(const char *dir) { (void)dir; return drive_away; }
+
 int main(void)
 {
    glslang_output a, b;
@@ -326,6 +329,13 @@ int main(void)
    }
 
    /* keys */
+   /* A cache directory that is gone with its drive is not made again */
+   drive_away = true;
+   CHECK(!video_shader_cache_write_in(VIDEO_SHADER_CACHE_SPIRV,
+            "gone/cache", "abc", "x", 1), "nothing is written there");
+   drive_away = false;
+   CHECK(!path_is_directory("gone"), "nor is the directory made");
+
    {
       static const char *bad[] = { "", "../escape", "a/b", "a.b", "a b", NULL };
       char outside[700];

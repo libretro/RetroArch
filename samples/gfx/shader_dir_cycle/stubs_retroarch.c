@@ -36,6 +36,7 @@ static bool fail_next_apply;
 static char last_preset_dir[DIR_MAX_LENGTH];
 static char last_preset_file[NAME_MAX_LENGTH];
 
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }

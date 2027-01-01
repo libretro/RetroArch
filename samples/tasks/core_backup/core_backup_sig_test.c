@@ -58,6 +58,7 @@ static int  g_err_count;
 static char g_err_last[256];
 static bool g_err_expected;
 
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 settings_t *config_get_ptr(void)
 {
    static settings_t settings;

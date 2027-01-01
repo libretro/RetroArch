@@ -96,7 +96,9 @@ static bool core_backup_get_backup_dir(
    /* > Create directory, if required */
    if (!path_is_directory(s))
    {
-      if (!path_mkdir(s))
+      if (     path_dir_is_away((!dir_core_assets || !*dir_core_assets)
+                  ? dir_libretro : dir_core_assets)
+            || !path_mkdir(s))
       {
          RARCH_ERR("[Core backup] Failed to create backup directory: %s.\n", s);
          return false;

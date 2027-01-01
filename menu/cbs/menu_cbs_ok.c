@@ -6642,7 +6642,8 @@ static const char *download_dir_for_transfer(
                   settings->paths.directory_video_shader, dirname, len);
 
             if (     !path_is_directory(buf)
-                  && !path_mkdir(buf))
+                  && (path_dir_is_away(settings->paths.directory_video_shader)
+                     || !path_mkdir(buf)))
                return NULL;
 
             return buf;
@@ -6840,7 +6841,7 @@ void cb_generic_download(retro_task_t *task,
        */
       path_basedir_wrapper(output_path);
 
-      if (!path_mkdir(output_path))
+      if (path_dir_is_away(dir_path) || !path_mkdir(output_path))
       {
          err = msg_hash_to_str(MSG_FAILED_TO_CREATE_THE_DIRECTORY);
          goto finish;
@@ -7132,7 +7133,7 @@ static int action_ok_download_generic(const char *path,
       strlcpy(s2, transf->sink_path, sizeof(s2));
       path_basedir_wrapper(s2);
 
-      if (path_mkdir(s2))
+      if (!path_dir_is_away(s2) && path_mkdir(s2))
       {
          _len = strlcpy(s2, msg_hash_to_str(MSG_DOWNLOADING), sizeof(s2));
          _len += strlcpy(s2 + _len, ": ", sizeof(s2) - _len);

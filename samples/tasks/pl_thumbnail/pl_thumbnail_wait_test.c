@@ -123,6 +123,7 @@ void *task_push_http_thumbnail(const char *url, const char *path,
 /* ---- the rest of the frontend, stubbed ---- */
 
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }

@@ -13701,7 +13701,7 @@ static void write_handler_logging_verbosity(rarch_setting_t *setting)
       rarch_log_file_init(
             settings->bools.log_to_file,
             settings->bools.log_to_file_timestamp,
-            settings->paths.log_dir);
+            retroarch_log_dir());
       verbosity_enable();
    }
    else
@@ -14278,7 +14278,7 @@ static void general_write_handler(rarch_setting_t *setting)
          {
             bool log_to_file           = settings->bools.log_to_file;
             bool log_to_file_timestamp = settings->bools.log_to_file_timestamp;
-            const char *log_dir        = settings->paths.log_dir;
+            const char *log_dir        = retroarch_log_dir();
             bool logging_to_file       = is_logging_to_file();
 
             if (log_to_file && !logging_to_file)
@@ -14297,7 +14297,7 @@ static void general_write_handler(rarch_setting_t *setting)
          {
             bool log_to_file           = settings->bools.log_to_file;
             bool log_to_file_timestamp = settings->bools.log_to_file_timestamp;
-            const char *log_dir        = settings->paths.log_dir;
+            const char *log_dir        = retroarch_log_dir();
 
             rarch_log_file_deinit();
             rarch_log_file_init(

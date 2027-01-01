@@ -3704,6 +3704,12 @@ void dir_set(enum rarch_dir_type type, const char *path)
    }
 }
 
+const char *retroarch_log_dir(void)
+{
+   const char *dir = config_get_ptr()->paths.log_dir;
+   return path_dir_is_away(dir) ? g_defaults.dirs[DEFAULT_DIR_LOGS] : dir;
+}
+
 void dir_check_defaults(const char *custom_ini_path)
 {
    size_t i;
@@ -9660,7 +9666,7 @@ static bool retroarch_parse_input_and_config(
       rarch_log_file_init(
             settings->bools.log_to_file,
             settings->bools.log_to_file_timestamp,
-            settings->paths.log_dir);
+            retroarch_log_dir());
 
    /* Second pass: All other arguments override the config file */
 #if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)

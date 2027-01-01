@@ -689,6 +689,9 @@ static const char *content_prepare_cache_directory(const settings_t *settings)
    const char *dir = settings ? settings->paths.directory_cache : NULL;
    if (!dir || !*dir)
       return NULL;
+   /* As without one, and not made where its drive was mounted */
+   if (path_dir_is_away(dir))
+      return NULL;
    if (!path_is_directory(dir))
       path_mkdir(dir);
    return dir;

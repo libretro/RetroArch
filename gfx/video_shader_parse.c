@@ -1195,7 +1195,11 @@ bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
    if (!video_shader_cache_path(kind, root, key, dir, sizeof(dir),
             path, sizeof(path)))
       return false;
-   if (!path_is_directory(dir) && !path_mkdir(dir))
+   /* Nor where a drive that has the cache directory was mounted */
+   if (     !path_is_directory(dir)
+         && (  path_dir_is_away(root || !config_get_ptr()
+                  ? root : config_get_ptr()->paths.directory_cache)
+            || !path_mkdir(dir)))
       return false;
    return filestream_write_file_atomic(path, data, (int64_t)len);
 }

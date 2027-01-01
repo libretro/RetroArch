@@ -1046,7 +1046,8 @@ bool task_push_pl_thumbnail_download(
 
    if (   (!system || !*system)
        || (!*playlist_config->path)
-       || (!dir_thumbnails || !*dir_thumbnails))
+       || (!dir_thumbnails || !*dir_thumbnails)
+       || path_dir_is_away(dir_thumbnails))
       goto error;
 
    playlist_file                 = path_basename_nocompression(
@@ -1305,6 +1306,7 @@ static bool pl_thumb_push_entry(const char *system, playlist_t *playlist,
    a = grid ? "" : playlist_get_conf_path(playlist);
    if (   (!system || !*system)
        || (!dir_thumbnails || !*dir_thumbnails)
+       || path_dir_is_away(dir_thumbnails)
        || (!grid && (!a || !*a)))
       goto error;
 

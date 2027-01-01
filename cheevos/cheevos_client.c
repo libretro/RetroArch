@@ -507,6 +507,8 @@ static bool rcheevos_client_build_local_badge_path(char badge_fullpath[], size_t
 
    if (!path_is_directory(badge_fullpath))
    {
+      if (path_dir_is_away(config_get_ptr()->paths.directory_thumbnails))
+         return false;
       CHEEVOS_LOG(RCHEEVOS_TAG "Creating %s\n", badge_fullpath);
       path_mkdir(badge_fullpath);
    }

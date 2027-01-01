@@ -39,6 +39,7 @@
 #include "../msg_hash.h"
 #include "../verbosity.h"
 #include "../core_updater_list.h"
+#include "../file_path_special.h"
 #include "../ui/ui_companion_driver.h"
 #ifdef HAVE_CORE_SIGNATURES
 #include "../core_install_check.h"
@@ -49,7 +50,6 @@
 #endif
 
 #if defined(ANDROID)
-#include "../file_path_special.h"
 #include "../os/android/play_feature_delivery.h"
 #endif
 
@@ -1973,7 +1973,8 @@ static void task_core_updater_download_handler(retro_task_t *task)
                   strlen(download_handle->download_path) + 1);
             path_basedir_wrapper(download_handle->output_dir);
 
-            if (!path_mkdir(download_handle->output_dir))
+            if (     path_dir_is_away(download_handle->output_dir)
+                  || !path_mkdir(download_handle->output_dir))
             {
                RARCH_ERR("[Core Updater] Download of \"%s\" failed: %s.\n",
                      download_handle->download_path,
