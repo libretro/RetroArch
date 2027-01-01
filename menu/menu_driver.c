@@ -18240,11 +18240,12 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          if (i == picker_tracks.track_count)
             return false;
          if (!slider->shader_type
+               || (device == MENU_POINTER_TOUCHSCREEN &&
+                  (menu_quick_active()
 #ifdef HAVE_OZONE
-               || (menu_st->driver_ctx == &menu_ctx_ozone &&
-                  device == MENU_POINTER_TOUCHSCREEN)
+                   || menu_st->driver_ctx == &menu_ctx_ozone
 #endif
-            )
+                  )))
          {
             select_row = true;
             id = slider->setting_id;
@@ -18282,7 +18283,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
          valid = list && slider->track_row < list->size
                && list->list[slider->track_row].type == slider->shader_type
-               /* Ozone waits for horizontal intent before moving focus. */
+               /* A pending touch waits for horizontal intent before moving focus. */
                && (!picker_tracks.sliding || target_row == slider->track_row);
       }
       else

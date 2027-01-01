@@ -7,7 +7,7 @@ struct quick_item
    enum msg_hash_enums id;
    enum menu_button_symbol button;
    float fraction;
-   bool slider;
+   unsigned slider_type;
 };
 
 struct quick_column
@@ -127,13 +127,13 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    menu_entry_get(&entry, 0, index, NULL, true);
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
-   item->slider = menu_shader_slider(&entry);
-   item->fraction = item->slider ? entry.shader_fraction : 0.0f;
+   item->slider_type = menu_shader_slider(&entry) ? entry.type : 0;
+   item->fraction = item->slider_type ? entry.shader_fraction : 0.0f;
    item->button = quick_binding_symbol(entry.type);
    item->id = entry.type >= MENU_SETTINGS_REMAPPING_PORT_BEGIN
          && entry.type < MENU_SETTINGS_REMAPPING_PORT_END
          ? MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS : entry.enum_idx;
-   if (item->slider)
+   if (item->slider_type)
       item->id = MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS;
    strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
    strlcpy(item->value, (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? "[x]" :

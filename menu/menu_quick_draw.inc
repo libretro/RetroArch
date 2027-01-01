@@ -177,6 +177,21 @@ static void quick_icon(void *ctx,
 
 #endif
 
+/* Register only the visible rail, leaving the label available for
+ * opening the value picker. Native slider input validates the captured
+ * row and shader type again before changing a live parameter. */
+static void quick_shader_track(const struct quick_item *item, size_t index,
+      int x, int y, int width, int radius, int marker, int thumb)
+{
+   struct menu_row_view entry;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.type = item->slider_type;
+   entry.idx = index;
+   entry.enum_idx = item->id;
+   entry.shader_fraction = item->fraction;
+   menu_input_meter_track(&entry,x-thumb/2,y,width+thumb,radius,marker,thumb);
+}
+
 static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme, const struct quick_column *col,
       int origin, int span, bool active, bool labels)
@@ -217,11 +232,13 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
                selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
          if (pass && width >= 2*u)
             menu_tile_rect(info,left+inset,y+inset,width-2*inset,MAX(1,gap/2),theme->accent);
-         if (item->slider && active && width >= 3*u)
+         if (item->slider_type && active && width >= 3*u)
          {
             int track = end-left-u;
             int fill = (int)(item->fraction*track);
             int bar = y+u-3*gap;
+            quick_shader_track(item,col->start+i,left+u,bar,track,
+                  MAX(2,u/7),fill,2*gap);
             menu_tile_quad(info,left+u,bar,track,gap,ink>>8,0.28f,NULL);
             if (fill)
                menu_tile_rect(info,left+u,bar,fill,gap,theme->accent);
@@ -476,11 +493,14 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER);
          else if (item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS)
             caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCALE);
-         if (item->slider && active && width >= 3*u)
+         if (item->slider_type && active && width >= 3*u)
          {
             int track = width-u-2*gap;
+            int fill = (int)(track*item->fraction);
+            quick_shader_track(item,col->start+i,x+u,y+u-gap-2,track,
+                  MAX(1,u/7),fill,2);
             canvas->rect(data,x+u,y+u-gap-2,track,1,QUICK_TEXT);
-            canvas->rect(data,x+u+(int)(track*item->fraction)-1,y+u-gap-3,2,3,QUICK_ACCENT);
+            canvas->rect(data,x+u+fill-1,y+u-gap-3,2,3,QUICK_ACCENT);
          }
          if (focus && col->moving)
          {
