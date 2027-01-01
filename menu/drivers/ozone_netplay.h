@@ -95,6 +95,8 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
    g.count = rows ? (int)rows->size : 0;
    g.columns = w < height ? 2 : g.count <= 6 ? 3 : 4;
 #ifdef HAVE_NETWORKING
+   if (page == OZ_NET_HUB && g.count == 9 && w >= height)
+      g.columns = 3;
    if ((page == OZ_NET_PYRO || page == OZ_NET_FILTERS) && g.count == 4)
       g.columns = 2;
 #endif
@@ -364,9 +366,16 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             help = MSG_OZONE_NET_HOST;
             rgb = 0x32C99D;
             break;
-         case MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT:
-            label = msg_hash_to_str(MSG_OZONE_DIRECT_CONNECT);
+         case MSG_OZONE_JOIN_ADDRESS:
             icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
+            help = MSG_OZONE_JOIN_ADDRESS_HELP;
+            rgb = 0x41B6FF;
+            break;
+         case MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT:
+            label = msg_hash_to_str(*config_get_ptr()->paths.netplay_server
+                  ? MSG_OZONE_JOIN_SAVED : MSG_OZONE_DIRECT_CONNECT);
+            icon = icons[*config_get_ptr()->paths.netplay_server
+                  ? OZONE_ENTRIES_ICONS_TEXTURE_HISTORY : OZONE_ENTRIES_ICONS_TEXTURE_NETWORK];
             help = MSG_OZONE_NET_CONNECT;
             rgb = 0xFFAB54;
             break;
@@ -522,7 +531,9 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
             break;
       }
       if (focused)
-         caption = help != MSG_UNKNOWN ? msg_hash_to_str(help) : rows->list[i].path;
+         caption = id == MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT && *config_get_ptr()->paths.netplay_server
+               ? config_get_ptr()->paths.netplay_server
+               : help != MSG_UNKNOWN ? msg_hash_to_str(help) : rows->list[i].path;
       ozone_home_tint(tint, rgb);
       gfx_display_blend_begin(disp->dispctx, userdata);
       if (focused)
@@ -604,7 +615,8 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
       if (g.y - top >= line * 2)
          ozone_home_text(ozone, dims, hint, w / 2, (top + g.y) / 2,
                w - 4 * g.gap, ozone->theme->text_rgba, true);
-      else
+      else if ((int)st->selection_ptr != menu_main_row(rows, MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT)
+            && (int)st->selection_ptr != menu_main_row(rows, MSG_OZONE_JOIN_ADDRESS))
          caption = hint;
    }
    ozone_home_text(ozone, dims, caption, w / 2, bottom - line, w * 3 / 5,

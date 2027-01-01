@@ -63,6 +63,7 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 #endif
       {'H', MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING, MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING},
       {'I', MENU_ENUM_LABEL_NETWORK_SETTINGS, MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS},
+      {'J', MSG_OZONE_JOIN_ADDRESS, MSG_OZONE_JOIN_ADDRESS},
       {0}
    };
    static const struct ozone_net_slot link[] = {
@@ -74,6 +75,7 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
       {'F', MENU_ENUM_LABEL_SESSION_SETUP, MSG_OZONE_LINK_LOCAL},
 #endif
+      {'G', MSG_OZONE_JOIN_ADDRESS, MSG_OZONE_JOIN_ADDRESS},
       {0}
    };
    static const struct ozone_net_slot rooms[] = {
@@ -86,6 +88,7 @@ static const struct ozone_net_slot *ozone_net_slots(unsigned page)
       {'D', MSG_PROFILE_QR_JOIN_PASTE, MSG_OZONE_ROOM_PASTE},
       {'E', MSG_PROFILE_QR_JOIN_SCAN, MSG_OZONE_ROOM_SCAN},
 #endif
+      {'F', MSG_OZONE_JOIN_ADDRESS, MSG_OZONE_JOIN_ADDRESS},
       {0}
    };
 #ifdef HAVE_PYROWAVE

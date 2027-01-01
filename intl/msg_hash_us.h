@@ -43754,6 +43754,22 @@ MSG_HASH(
    "Local session running. Use the in-game link feature to connect."
    )
 MSG_HASH(
+   MSG_OZONE_JOIN_ADDRESS,
+   "Enter Address"
+   )
+MSG_HASH(
+   MSG_OZONE_JOIN_SAVED,
+   "Join Saved Host"
+   )
+MSG_HASH(
+   MSG_OZONE_JOIN_ADDRESS_HELP,
+   "Enter a host address for this session without changing the saved server."
+   )
+MSG_HASH(
+   MSG_OZONE_JOIN_INVITE_HELP,
+   "Find online rooms first. The invitation selects a matching room for you to review."
+   )
+MSG_HASH(
    MSG_OZONE_DIRECT_CONNECT,
    "Direct Connect"
    )

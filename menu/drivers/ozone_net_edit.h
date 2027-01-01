@@ -85,6 +85,12 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    for (slot = ozone_net_slots(e->page); slot->key; slot++)
    {
       unsigned key = slot->key - 'A';
+      enum msg_hash_enums label = slot->label;
+      if (slot->id == MSG_OZONE_JOIN_ADDRESS && e->page != OZ_NET_ROOMS
+            && !*config_get_ptr()->paths.netplay_server)
+         continue;
+      if (slot->id == MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT && *config_get_ptr()->paths.netplay_server)
+         label = MSG_OZONE_JOIN_SAVED;
 #ifdef HAVE_PYROWAVE
       if (slot->id == MENU_ENUM_LABEL_RECORDING_SETTINGS && !config_get_ptr()->bools.settings_show_recording)
          continue;
@@ -102,7 +108,7 @@ static void ozone_net_edit(ozone_handle_t *ozone)
          continue;
 #endif
       e->available |= 1u << key;
-      strlcpy(e->labels[key], msg_hash_to_str(slot->label), sizeof(e->labels[key]));
+      strlcpy(e->labels[key], msg_hash_to_str(label), sizeof(e->labels[key]));
    }
    menu_main_index(e);
 #endif

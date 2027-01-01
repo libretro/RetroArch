@@ -52,6 +52,9 @@ static ozone_room_layout_t ozone_room_layout(ozone_handle_t *ozone, unsigned dim
    r.width = w - 2 * r.left;
    r.columns = MAX(1, MIN(r.actions, MAX(2, r.width / (10 * line))));
    bands = MAX(1, (r.actions + r.columns - 1) / r.columns);
+   /* Balance wrapped tools so Enter Address never sits alone on a
+    * second row when two equal rows fit. */
+   r.columns = MAX(1, (r.actions + bands - 1) / bands);
    r.gap = MAX(1, line * (int)ozone->net_scale[2] / 300);
    r.top = ozone->dimensions.header_height + r.gap * 2;
    r.button = MAX(1, MIN(target, space / (bands + 2)));
@@ -191,6 +194,10 @@ static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
             color = 0x32C99D;
             break;
 #endif
+         case MSG_OZONE_JOIN_ADDRESS:
+            icon = icons[OZONE_ENTRIES_ICONS_TEXTURE_ROOM_RELAY];
+            color = 0x50CADB;
+            break;
          case MENU_ENUM_LABEL_NETPLAY_LOBBY_FILTERS:
             label = msg_hash_to_str(MSG_OZONE_ROOM_FILTER);
             if (active)
@@ -213,7 +220,15 @@ static void ozone_draw_rooms(ozone_handle_t *ozone, const uintptr_t *icons,
             break;
       }
       if (focus)
+      {
          hint = row->path;
+         if (id == MSG_OZONE_JOIN_ADDRESS)
+            hint = msg_hash_to_str(MSG_OZONE_JOIN_ADDRESS_HELP);
+#ifdef HAVE_RQR
+         else if (id == MSG_PROFILE_QR_JOIN_PASTE || id == MSG_PROFILE_QR_JOIN_SCAN)
+            hint = msg_hash_to_str(MSG_OZONE_JOIN_INVITE_HELP);
+#endif
+      }
       ozone_home_tint(tint, color);
       gfx_display_blend_begin(disp->dispctx, userdata);
       if (focus)

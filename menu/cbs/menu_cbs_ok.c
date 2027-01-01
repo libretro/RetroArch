@@ -10224,31 +10224,24 @@ static void action_ok_netplay_enable_client_hostname_cb(void *userdata,
       menu_input_dialog_end();
 }
 
+static int action_ok_netplay_enter_address(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t hostname = {0};
+   hostname.label         = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_IP_ADDRESS);
+   hostname.label_setting = "no_setting";
+   hostname.cb            = action_ok_netplay_enable_client_hostname_cb;
+   return menu_input_dialog_start(&hostname) ? 0 : -1;
+}
+
 static int action_ok_netplay_enable_client(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   settings_t *settings       = config_get_ptr();
-   const char *netplay_server = settings->paths.netplay_server;
-
-   if (netplay_server && *netplay_server)
-   {
-      action_ok_netplay_enable_client_hostname_cb(NULL, netplay_server);
-      return 0;
-   }
-   else
-   {
-      menu_input_ctx_line_t hostname = {0};
-
-      hostname.label         =
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_IP_ADDRESS);
-      hostname.label_setting = "no_setting";
-      hostname.cb            = action_ok_netplay_enable_client_hostname_cb;
-
-      if (menu_input_dialog_start(&hostname))
-         return 0;
-   }
-
-   return -1;
+   const char *netplay_server = config_get_ptr()->paths.netplay_server;
+   if (!*netplay_server)
+      return action_ok_netplay_enter_address(path, label, type, idx, entry_idx);
+   action_ok_netplay_enable_client_hostname_cb(NULL, netplay_server);
+   return 0;
 }
 
 static int action_ok_netplay_disconnect(const char *path,
@@ -11191,6 +11184,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_UPDATE_AUTOCONFIG_PROFILES,          action_ok_update_autoconfig_profiles},
          {MENU_ENUM_LABEL_UPDATE_ASSETS,                       action_ok_update_assets},
 #ifdef HAVE_OZONE
+         {MSG_OZONE_JOIN_ADDRESS,                              action_ok_netplay_enter_address},
          {MSG_OZONE_FILTER_CLEAR,                              action_ok_clear_room_filters},
 #endif
          {MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST,                 action_ok_netplay_enable_host},

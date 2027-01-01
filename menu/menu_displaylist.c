@@ -11746,6 +11746,17 @@ const char *menu_link_play_hint(void)
 #ifdef HAVE_OZONE
 #include "ozone_net_layout.h"
 
+/* Direct Connect already prompts unless a server is configured. Keep
+ * the alternate address shortcut last to match its saved layout key. */
+static void ozone_net_alternate_address(menu_rows_t *list, const settings_t *settings)
+{
+   if (*settings->paths.netplay_server && !settings->bools.kiosk_mode_enable
+         && !settings->uints.menu_ozone_main_menu_layout
+         && string_is_equal(menu_driver_ident(), "ozone"))
+      menu_entries_append_action(list, MSG_OZONE_JOIN_ADDRESS,
+            "ozone_netplay_address", MSG_OZONE_JOIN_ADDRESS);
+}
+
 static bool ozone_net_home(const settings_t *settings)
 {
    menu_list_t *lists = menu_state_get_ptr()->entries.list;
@@ -11866,6 +11877,8 @@ static unsigned menu_displaylist_link_play(menu_rows_t *list,
             MENU_ENUM_LABEL_SESSION_SETUP_STR, MENU_ENUM_LABEL_SESSION_SETUP);
 #endif
 #ifdef HAVE_OZONE
+   if (ready)
+      ozone_net_alternate_address(list, settings);
    count = ozone_net_arrange(list, OZ_NET_LINK);
 #endif
    return count;
@@ -11923,6 +11936,7 @@ static unsigned menu_displaylist_netplay_hub(menu_rows_t *list,
             MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS,
             MENU_ENUM_LABEL_NETWORK_SETTINGS_STR, MENU_ENUM_LABEL_NETWORK_SETTINGS);
 #ifdef HAVE_OZONE
+   ozone_net_alternate_address(list, settings);
    count = ozone_net_arrange(list, OZ_NET_HUB);
 #endif
    return count;
@@ -12013,7 +12027,12 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 #endif
 #ifdef HAVE_OZONE
    if (browser)
+   {
+      if (!settings->bools.kiosk_mode_enable)
+         count += menu_entries_append_action(list, MSG_OZONE_JOIN_ADDRESS,
+               "ozone_netplay_address", MSG_OZONE_JOIN_ADDRESS);
       count = ozone_net_arrange(list, OZ_NET_ROOMS);
+   }
 #endif
    core_info_get_list(&coreinfos);
 
