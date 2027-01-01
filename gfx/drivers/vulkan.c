@@ -4748,6 +4748,11 @@ static INLINE void vulkan_font_update_dirty(vulkan_raster_t *font)
    size_t esz  = (font->atlas->format == FONT_ATLAS_FORMAT_A16)
          ? sizeof(uint16_t) : sizeof(uint8_t);
 
+   /* The first upload takes the whole atlas after layout, including
+    * any glyphs requested while measuring text. */
+   if (font->texture_optimal.layout == VK_IMAGE_LAYOUT_UNDEFINED)
+      return;
+
    for (i = 0; i < n; i++)
    {
       unsigned xy0, xy1, x0, y0, x1, y1;
@@ -4790,7 +4795,7 @@ static void vulkan_font_follow_atlas(vulkan_raster_t *font)
          ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
    staging = vulkan_create_texture(font->vk, NULL,
          font->atlas->width, font->atlas->height, tex_fmt,
-         font->atlas->buffer, NULL, VULKAN_TEXTURE_STAGING);
+         NULL, NULL, VULKAN_TEXTURE_STAGING);
    if (staging.memory == VK_NULL_HANDLE)
       return;
    if (vkMapMemory(font->vk->context->device, staging.memory,
@@ -4882,9 +4887,9 @@ static void *vulkan_font_init(void *data,
                   == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
          fmt = FONT_ATLAS_FORMAT_A16;
 #endif
-      if (!font_renderer_create_default(
+      if (!font_renderer_create_with_preload(
                &font->font_driver,
-               &font->font_data, font_path, font_size, fmt))
+               &font->font_data, font_path, font_size, fmt, false))
       {
          free(font);
          return NULL;
@@ -4898,7 +4903,7 @@ static void *vulkan_font_init(void *data,
       VkFormat tex_fmt = (font->atlas->format == FONT_ATLAS_FORMAT_A16)
             ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
       font->texture = vulkan_create_texture(font->vk, NULL,
-            font->atlas->width, font->atlas->height, tex_fmt, font->atlas->buffer,
+            font->atlas->width, font->atlas->height, tex_fmt, NULL,
             NULL, VULKAN_TEXTURE_STAGING);
 
       /* vulkan_create_texture() fails soft (it returns a zeroed
@@ -5027,6 +5032,15 @@ static void vulkan_font_upload_atlas(vk_t *vk, vulkan_raster_t *font)
                   & VK_TEX_FLAG_NEED_MANUAL_CACHE_MANAGEMENT)
                && staging_tex->memory != VK_NULL_HANDLE;
          bool full_copy;
+
+         /* New images start undefined. Fill their persistent staging
+          * mapping just once, using the CPU pitch even if atlas growth
+          * outpaced a failed texture replacement. */
+         if (dynamic_tex->layout == VK_IMAGE_LAYOUT_UNDEFINED)
+            for (i = 0; i < sh; i++)
+               memcpy((uint8_t*)staging_tex->mapped + i * staging_tex->stride,
+                     font->atlas->buffer + (size_t)i * font->atlas->width * bpp,
+                     (size_t)sw * bpp);
 
          for (i = 0; i < font->dirty_rects && i < FONT_ATLAS_DIRTY_MAX; i++)
          {
