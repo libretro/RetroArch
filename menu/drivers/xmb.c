@@ -1755,6 +1755,14 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
             && VIDEO_POS_Y(xmb->pointer.pos) < y + line_height * 0.5f;
       if (pointed)
          hover = i;
+      /* Keep keyboard/pad focus distinct from hover even without bloom. */
+      if ((int)i == buttons->highlight)
+      {
+         int bar = MAX(2, thickness * 2);
+         gfx_display_draw_quad(display, userdata, video->dims, positions[i],
+               y + line_height * 0.3f, VIDEO_SCALE_PACK(widths[i], bar),
+               video->dims, ink, NULL);
+      }
       if (xmb->font_bloom && !video->menu.xmb_hide_selection_glow
             && ((int)i == buttons->highlight || pointed))
          gfx_display_draw_text(xmb->font_bloom, label, x, y,

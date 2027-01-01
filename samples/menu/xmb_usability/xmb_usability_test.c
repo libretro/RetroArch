@@ -75,6 +75,7 @@ static bool dialog_legend_size_audit;
 static bool dialog_legend_draw_state;
 static unsigned dialog_rules, dialog_panels;
 static unsigned dialog_quads;
+static float dialog_focus_x;
 static float dialog_rule_top, dialog_rule_bottom, dialog_prompt_scale;
 static float dialog_prompt_x, dialog_prompt_y;
 static const font_data_t *dialog_bloom_font;
@@ -259,13 +260,15 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
       CHECK(x >= 0 && y >= 0 && x + (int)VIDEO_SCALE_W(dims) <= (int)VIDEO_SCALE_W(video_dims)
             && y + (int)VIDEO_SCALE_H(dims) <= (int)VIDEO_SCALE_H(video_dims),
             "dialog geometry stays on screen");
-      if (VIDEO_SCALE_H(dims) <= 2)
+      if (VIDEO_SCALE_H(dims) <= 2 && color[3] < 1.0f)
       {
          if (!dialog_rules)
             dialog_rule_top = y;
          dialog_rule_bottom = y;
          dialog_rules++;
       }
+      else if (VIDEO_SCALE_H(dims) <= 2)
+         dialog_focus_x = x + VIDEO_SCALE_W(dims) * 0.5f;
       else if (VIDEO_SCALE_H(dims) > 40)
          dialog_panels++;
    }
@@ -2991,6 +2994,7 @@ static void xmb_test_dialog_contrast(void)
       for (i = 0; i < 16; i++)
          xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
       audit.calls = dialog_rules = dialog_panels = dialog_quads = 0;
+      dialog_focus_x = -1;
       dialog_legend_size_audit = layout != 0;
       dialog_audit = true;
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
@@ -3002,8 +3006,9 @@ static void xmb_test_dialog_contrast(void)
       CHECK(audit.calls == 2, "Quit renders both guides without extra material passes");
       if (layout)
       {
-         CHECK(dialog_quads == 2,
-               "PS3 confirmation choices have no filled focus or hover boxes");
+         CHECK(dialog_quads == 3 && dialog_focus_x >= 0
+               && (named ? dialog_focus_x < 480 : dialog_focus_x > 480),
+               "PS3 confirmation underlines the selected choice without a bloom font");
          CHECK(dialog_rule_top == 101 && dialog_rule_bottom == 445,
                "PS3 confirmation rules frame the screen instead of the buttons");
          CHECK(dialog_prompt_scale == 0.75f && dialog_prompt_x == 480
@@ -3035,11 +3040,18 @@ static void xmb_test_dialog_contrast(void)
             video.dims, xmb, "Press again to quit...", false, &matrix);
       CHECK(dialog_bloom_draws == 3 && dialog_bloom_color == peak,
             "PS3 confirmation choice glow repeats without restarting");
+      video.menu.xmb_hide_selection_glow = true;
+      menu->dialog_st.button_highlight = 1;
+      dialog_focus_x = 0;
       xmb->pointer.pos = VIDEO_POS_PACK((int)dialog_cancel_x, (int)dialog_cancel_y);
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
             video.dims, xmb, "Press again to quit...", false, &matrix);
       CHECK(menu->dialog_st.button_hover == 0,
             "plain PS3 choices retain pointer hit areas at their rendered positions");
+      CHECK(dialog_focus_x > 480 && dialog_bloom_draws == 3,
+            "with glow disabled hovering Cancel leaves OK visibly selected");
+      video.menu.xmb_hide_selection_glow = false;
+      menu->dialog_st.button_highlight = 0;
       xmb->pointer.pos = VIDEO_POS_PACK(0, 0);
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
             video.dims, xmb, "Press again to quit...", false, &matrix);
@@ -3052,7 +3064,7 @@ static void xmb_test_dialog_contrast(void)
          dialog_quads = 0;
          xmb_render_messagebox_internal(&audit, &video, display, &backend,
                video.dims, xmb, "Press again to quit...", false, &matrix);
-         CHECK(dialog_quads == 2, "PS3 confirmation rules fit compact and portrait views");
+         CHECK(dialog_quads == 3, "PS3 confirmation rules and focus fit compact and portrait views");
       }
       dialog_audit = false;
       dialog_bloom_font = NULL;
