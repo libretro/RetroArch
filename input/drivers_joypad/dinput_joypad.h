@@ -128,6 +128,9 @@ struct dinput_enum_job
    unsigned                  cnt;
    /* Hybrid driver: snapshot of the XInput state the walk reads. */
    unsigned                  next_xuser;
+   /* Hybrid driver: next port for a DirectInput-only pad, after the
+    * XInput ports. */
+   unsigned                  next_dinput;
    bool                      xinput_connected[4];
    bool                      block_xinput;
    dinput_enum_fn            run;
