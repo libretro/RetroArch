@@ -1,10 +1,11 @@
 /* The HEVC decoder's sample kernels, which are vectors where the CPU has
  * them, against the formulas of the standard worked a sample at a time:
  * the inverse transform, interpolation in each direction and both with
- * one or two references, weighted and not, residuals and edge offset, at
- * 8, 10 and 12 bits, over noise and over what reaches the largest and the
+ * one or two references, weighted and not, residuals, edge offset and
+ * deblocking, at 8, 10 and 12 bits, over noise and over what reaches the largest and the
  * smallest sums. Blocks sit in allocations of their size, so that a
- * sanitizer sees a read or a write past one. */
+ * sanitizer sees a read or a write past one. The arithmetic decoder's
+ * bins are checked against the standard's procedure, a bit at a time. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ static void *need(size_t size)
 
 static void idct(void)
 {
-   static int16_t scratch[2 * 32 * 32 + 32 * 16];
+   static int16_t scratch[32 * 32];
    int log2, bd, n, k, x, y, i;
    for (log2 = 2; log2 <= 5; log2++)
       for (bd = 8; bd <= 12; bd += 2)
@@ -83,7 +84,19 @@ static void idct(void)
                sum += (int64_t)t[y * size + k] * rh265_t32[k * step][i];
             e[y * size + i] = (int32_t)(sum >> shift);
          }
-      rh265_idct(c, log2, bd, 15, scratch);
+      {
+         /* the least the decoder would pass */
+         int rows = 1, cols = 1;
+         for (i = 1; i < (int)all; i++)
+            if (c[i])
+            {
+               if (rows < (i / size & ~3) + 4)
+                  rows = (i / size & ~3) + 4;
+               if (cols < (i % size & ~3) + 4)
+                  cols = (i % size & ~3) + 4;
+            }
+         rh265_idct(c, log2, bd, 15, rows, cols, scratch);
+      }
       if (memcmp(c, e, all * sizeof(*c)))
          FAIL("%dx%d transform, %d bits, case %d", size, size, bd, n);
       free(c);
@@ -277,6 +290,308 @@ static void motion_##bd(rh265_dec *d) \
    free(e1); \
 }
 
+/* 8.7.2.5.3, .6 and .7 over one segment of four lines */
+static void luma_segment(int *at, int xs, int ys, int beta, int tc, int max,
+      int kp, int kq)
+{
+   int dp[2], dq[2], k, j, strong = 1;
+#define P(n) at[j * ys - ((n) + 1) * xs]
+#define Q(n) at[j * ys + (n) * xs]
+   if (!tc)
+      return;
+   for (k = 0; k < 2; k++)
+   {
+      j     = 3 * k;
+      dp[k] = abs(P(2) - 2 * P(1) + P(0));
+      dq[k] = abs(Q(2) - 2 * Q(1) + Q(0));
+   }
+   if (dp[0] + dq[0] + dp[1] + dq[1] >= beta)
+      return;
+   for (k = 0; k < 2; k++)
+   {
+      j = 3 * k;
+      if (     2 * (dp[k] + dq[k]) >= (beta >> 2)
+            || abs(P(3) - P(0)) + abs(Q(0) - Q(3)) >= (beta >> 3)
+            || abs(P(0) - Q(0)) >= ((5 * tc + 1) >> 1))
+         strong = 0;
+   }
+   for (j = 0; j < 4; j++)
+   {
+      int p0 = P(0), p1 = P(1), p2 = P(2), p3 = P(3);
+      int q0 = Q(0), q1 = Q(1), q2 = Q(2), q3 = Q(3);
+      int np[3], nq[3], delta = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
+      np[0] = p0; np[1] = p1; np[2] = p2;
+      nq[0] = q0; nq[1] = q1; nq[2] = q2;
+      if (strong)
+      {
+         np[0] = clip((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3, p0 - 2 * tc, p0 + 2 * tc);
+         np[1] = clip((p2 + p1 + p0 + q0 + 2) >> 2, p1 - 2 * tc, p1 + 2 * tc);
+         np[2] = clip((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, p2 - 2 * tc, p2 + 2 * tc);
+         nq[0] = clip((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3, q0 - 2 * tc, q0 + 2 * tc);
+         nq[1] = clip((p0 + q0 + q1 + q2 + 2) >> 2, q1 - 2 * tc, q1 + 2 * tc);
+         nq[2] = clip((p0 + q0 + q1 + 3 * q2 + 2 * q3 + 4) >> 3, q2 - 2 * tc, q2 + 2 * tc);
+      }
+      else if (abs(delta) < tc * 10)
+      {
+         delta = clip(delta, -tc, tc);
+         np[0] = clip(p0 + delta, 0, max);
+         nq[0] = clip(q0 - delta, 0, max);
+         if (dp[0] + dp[1] < ((beta + (beta >> 1)) >> 3))
+            np[1] = clip(p1 + clip((((p2 + p0 + 1) >> 1) - p1 + delta) >> 1,
+                     -(tc >> 1), tc >> 1), 0, max);
+         if (dq[0] + dq[1] < ((beta + (beta >> 1)) >> 3))
+            nq[1] = clip(q1 + clip((((q2 + q0 + 1) >> 1) - q1 - delta) >> 1,
+                     -(tc >> 1), tc >> 1), 0, max);
+      }
+      for (k = 0; k < 3; k++)
+      {
+         if (!kp) P(k) = np[k];
+         if (!kq) Q(k) = nq[k];
+      }
+   }
+}
+
+/* 8.7.2.5.8 */
+static void chroma_segment(int *at, int xs, int ys, int tc, int max,
+      int kp, int kq)
+{
+   int j;
+   for (j = 0; j < 4; j++)
+   {
+      int p0 = P(0), q0 = Q(0);
+      int delta = clip((((q0 - p0) * 4) + P(1) - Q(1) + 4) >> 3, -tc, tc);
+      if (!kp) P(0) = clip(p0 + delta, 0, max);
+      if (!kq) Q(0) = clip(q0 - delta, 0, max);
+   }
+#undef P
+#undef Q
+}
+
+#define DEBLOCK(bd, pel) \
+static void deblock_##bd(void) \
+{ \
+   int n, i; \
+   for (n = 0; n < 40000; n++) \
+   { \
+      int max = (1 << bd) - 1, up = n & 1, kind = (int)rnd() % 6; \
+      int xs = up ? 8 : 1, ys = up ? 1 : 8, s = 1 << (bd - 8); \
+      int luma = n & 2, side = luma ? 4 : 2; \
+      int size = luma ? 64 : 32, want[2][64], tc[2], beta; \
+      int kp = rnd() % 8 == 0, kq = rnd() % 8 == 0, base = (int)rnd() & max; \
+      int rise = (int)(rnd() % 17) - 8, c, off = side * xs; \
+      pel *pix[2], *at[2]; \
+      tc[0] = rh265_tctable[rnd() % 54] * s; \
+      tc[1] = rnd() & 1 ? tc[0] : rh265_tctable[rnd() % 54] * s; \
+      beta  = rh265_betatable[rnd() % 52] * s; \
+      for (c = 0; c < 2; c++) \
+      { \
+         pix[c] = (pel*)need((size_t)size * sizeof(pel)); \
+         for (i = 0; i < size; i++) \
+         { \
+            int across = (up ? i >> 3 : i & 7) - side, v; \
+            /* flat, a step, a slope, noise, and the ends alone */ \
+            v = base + (across >= 0 ? rise * s * (kind & 3) : 0) \
+               + across * s * (kind == 2) \
+               + (int)(rnd() % (unsigned)(kind == 0 ? 1 + s : 1 + 2 * s)) ; \
+            if (kind == 4) \
+               v = (int)rnd() & max; \
+            if (kind == 5) \
+               v = (rnd() % 16 == 0) != (across >= 0) ? max : 0; \
+            want[c][i] = pix[c][i] = (pel)clip(v, 0, max); \
+         } \
+         at[c] = pix[c] + off; \
+      } \
+      if (luma) \
+      { \
+         rh265_luma_edge_##bd(at[0], xs, ys, beta, tc, kp, kq); \
+         for (i = 0; i < 2; i++) \
+            luma_segment(want[0] + off + 4 * i * ys, xs, ys, beta, tc[i], max, kp, kq); \
+      } \
+      else \
+      { \
+         rh265_chroma_edge_##bd(at, xs, ys, tc, kp, kq); \
+         for (c = 0; c < 2; c++) \
+            chroma_segment(want[c] + off, xs, ys, tc[c], max, kp, kq); \
+      } \
+      for (c = 0; c < (luma ? 1 : 2); c++) \
+         for (i = 0; i < size; i++) \
+            if (pix[c][i] != want[c][i]) \
+            { \
+               FAIL("%d-bit %s edge, %s, kind %d, tc %d %d beta %d keep %d %d, at %d: %d, not %d", \
+                     bd, luma ? "luma" : "chroma", up ? "across" : "down", \
+                     kind, tc[0], tc[1], beta, kp, kq, i, pix[c][i], want[c][i]); \
+               break; \
+            } \
+      free(pix[0]); \
+      free(pix[1]); \
+   } \
+}
+
+DEBLOCK(8,  uint8_t)
+DEBLOCK(10, uint16_t)
+DEBLOCK(12, uint16_t)
+
+/* 9.3.4.3, as it is written */
+typedef struct
+{
+   const uint8_t *data;
+   size_t bit, size;
+   unsigned range, offset;
+   uint8_t state[RH265_CTX_COUNT], mps[RH265_CTX_COUNT];
+} plain;
+
+static unsigned plain_bit(plain *c)
+{
+   size_t at = c->bit++;
+   return at >> 3 < c->size ? (c->data[at >> 3] >> (7 - (at & 7))) & 1u : 0;
+}
+
+static void plain_start(plain *c, size_t pos)
+{
+   int i;
+   c->bit    = pos * 8;
+   c->range  = 510;
+   c->offset = 0;
+   for (i = 0; i < 9; i++)
+      c->offset = c->offset * 2 + plain_bit(c);
+}
+
+static void plain_renorm(plain *c)
+{
+   while (c->range < 256)
+   {
+      c->range *= 2;
+      c->offset = c->offset * 2 + plain_bit(c);
+   }
+}
+
+static int plain_bypass(plain *c)
+{
+   c->offset = c->offset * 2 + plain_bit(c);
+   if (c->offset < c->range)
+      return 0;
+   c->offset -= c->range;
+   return 1;
+}
+
+static int plain_decode(plain *c, int ctx)
+{
+   int s = c->state[ctx], bin = c->mps[ctx];
+   unsigned lps = rh265_rangeTabLPS[s][(c->range >> 6) & 3];
+   c->range -= lps;
+   if (c->offset >= c->range)
+   {
+      c->offset -= c->range;
+      c->range   = lps;
+      if (!s)
+         c->mps[ctx] ^= 1;
+      c->state[ctx] = rh265_transIdxLPS[s];
+      bin ^= 1;
+   }
+   else
+      c->state[ctx] = rh265_transIdxMPS[s];
+   plain_renorm(c);
+   return bin;
+}
+
+/* 9.3.3.11 with its escape of 32 or more refused */
+static int plain_remaining(plain *c, int rice, int range)
+{
+   int prefix = 0, limit = range ? 32 - range : 31, k, v = 0, i;
+   while (prefix < limit && plain_bypass(c))
+      prefix++;
+   k = prefix < 3 ? rice : range && prefix == limit ? range : prefix - 3 + rice;
+   if (prefix == 31 || k > 22)
+      return 0;
+   for (i = 0; i < k; i++)
+      v = v * 2 + plain_bypass(c);
+   return ((prefix < 3 ? prefix : (1 << (prefix - 3)) + 2) << rice) + v;
+}
+
+static void cabac(void)
+{
+   int n, i;
+   for (n = 0; n < 2000; n++)
+   {
+      size_t size   = 1 + rnd() % 300;
+      uint8_t *data = (uint8_t*)need(size);
+      rh265_cabac c;
+      plain e;
+      for (i = 0; i < (int)size; i++)
+         /* ones in a row make long prefixes */
+         data[i] = (uint8_t)(n % 3 == 0 ? (rnd() % 8 ? 0xff : rnd()) : rnd());
+      if (data[0] == 0xff)
+         data[0] = 0xfe;
+      memset(&c, 0, sizeof(c));
+      rh265_cabac_init_engine(&c, data, 0, size);
+      e.data = data;
+      e.size = size;
+      plain_start(&e, 0);
+      for (i = 0; i < RH265_CTX_COUNT; i++)
+      {
+         c.state[i] = e.state[i] = (uint8_t)(rnd() % 63);
+         c.mps[i]   = e.mps[i]   = (uint8_t)(rnd() & 1);
+      }
+      /* and on, past the end */
+      for (i = 0; i < 1200; i++)
+      {
+         int got, want = 0, k, op = (int)rnd() % 8;
+         if (op < 4)
+         {
+            k    = (int)rnd() % RH265_CTX_COUNT;
+            got  = rh265_cabac_decode(&c, k);
+            want = plain_decode(&e, k);
+         }
+         else if (op == 4)
+         {
+            got  = rh265_cabac_bypass(&c);
+            want = plain_bypass(&e);
+         }
+         else if (op == 5)
+         {
+            int bits = 1 + (int)rnd() % 16;
+            got = (int)rh265_cabac_bypass_bits(&c, bits);
+            for (k = 0; k < bits; k++)
+               want = want * 2 + plain_bypass(&e);
+         }
+         else if (op == 6)
+         {
+            int rice = (int)rnd() % 5, range = rnd() % 4 ? 0 : 15 + (int)rnd() % 8;
+            got  = rh265_coeff_abs_remaining(&c, rice, range);
+            want = plain_remaining(&e, rice, range);
+         }
+         else
+         {
+            size_t next;
+            got      = rh265_cabac_terminate(&c);
+            e.range -= 2;
+            want     = e.offset >= e.range;
+            next     = (e.bit + 7) / 8;
+            if (next > size)
+               next = size;
+            if (got && rh265_cabac_next_byte(&c) != next)
+               FAIL("the byte after the end is %u, not %u",
+                     (unsigned)rh265_cabac_next_byte(&c), (unsigned)next);
+            if (got && want && next + 2 < size && data[next] != 0xff)
+            {
+               rh265_cabac_init_engine(&c, data, next, size);
+               plain_start(&e, next);
+            }
+            else if (got)
+               break;
+            else
+               plain_renorm(&e);
+         }
+         if (got != want)
+         {
+            FAIL("bin %d of stream %d, a %d: %d, not %d", i, n, op, got, want);
+            break;
+         }
+      }
+      free(data);
+   }
+}
+
 KERNELS(8,  uint8_t)
 KERNELS(10, uint16_t)
 KERNELS(12, uint16_t)
@@ -287,6 +602,10 @@ int main(void)
    if (!d)
       return 1;
    idct();
+   cabac();
+   deblock_8();
+   deblock_10();
+   deblock_12();
    motion_8(d);
    motion_10(d);
    motion_12(d);
