@@ -205,6 +205,7 @@ typedef struct d3d9_video
 
    size_t overlays_size;
 
+   unsigned max_texture_dims; /* VIDEO_SCALE_PACK, fixed for the device */
    unsigned cur_mon_id;
    unsigned dev_rotation;
 
@@ -308,6 +309,17 @@ typedef struct d3d9_video
    } hw;
 #endif
 } d3d9_video_t;
+
+/* Read once before sharing the device with a core. Font creation
+ * can then set the atlas growth limit without taking a device turn. */
+static INLINE unsigned d3d9_texture_limits(LPDIRECT3DDEVICE9 dev)
+{
+   D3DCAPS9 caps;
+   if (     SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dev, &caps))
+         && caps.MaxTextureWidth > 0 && caps.MaxTextureHeight > 0)
+      return VIDEO_SCALE_PACK(caps.MaxTextureWidth, caps.MaxTextureHeight);
+   return 0;
+}
 
 /* The menu's vertex ring: dynamic, so a lock that starts it over
  * (DISCARD) gets fresh memory and one that appends (NOOVERWRITE) does

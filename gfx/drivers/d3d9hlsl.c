@@ -1652,18 +1652,7 @@ static void *d3d9_font_init(void *data,
 
    font->d3d        = d3d;
    font->atlas      = font->font_driver->get_atlas(font->font_data);
-   d3d9_device_begin(d3d);
-   /* The atlas may grow, up to the largest texture the device takes;
-    * the draw remakes the texture when the atlas's size has changed */
-   {
-      D3DCAPS9 caps;
-      if (     SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(d3d->dev, &caps))
-            && caps.MaxTextureWidth  > 0
-            && caps.MaxTextureHeight > 0)
-         font->atlas->max_dims = VIDEO_SCALE_PACK(
-               caps.MaxTextureWidth, caps.MaxTextureHeight);
-   }
-   d3d9_device_end(d3d);
+   font->atlas->max_dims = d3d->max_texture_dims;
 
    return font;
 }
@@ -7440,6 +7429,7 @@ static bool d3d9_hlsl_init_base(
             d3d->cur_mon_id)
       )
       return false;
+   d3d->max_texture_dims = d3d9_texture_limits(d3d->dev);
    d3d->present_interval = d3dpp.PresentationInterval;
    return true;
 }

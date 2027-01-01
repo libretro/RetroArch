@@ -1047,9 +1047,9 @@ static DWORD WINAPI outside_use_thread(void *data)
    return 0;
 }
 
-/* None of it while the core has the device: two threads in one Direct3D 9
- * device hung in the display driver when a core loaded its textures as
- * the notifications' fonts were made. */
+/* CPU-side font creation can finish while the core owns the device.
+ * Actual device calls must still wait their turn. Concurrent texture
+ * creation by the core and frontend has hung the display driver. */
 static void outside_frame_run(HWND w, bool ex)
 {
    static d3d9_video_t d3d;
@@ -1064,6 +1064,8 @@ static void outside_frame_run(HWND w, bool ex)
    CHECK(d3d.dev != NULL, "device for the uses outside a frame");
    if (!d3d.dev)
       return;
+   d3d.max_texture_dims = d3d9_texture_limits(d3d.dev);
+   CHECK(d3d.max_texture_dims != 0, "device reports its texture limits");
    d3d.hw.enable = d3d.hw.shared = true;
    if (!retro_eventcount_init(&d3d.hw.turn_ec))
       ExitProcess(1);
@@ -1088,7 +1090,9 @@ static void outside_frame_run(HWND w, bool ex)
          if (GetTickCount() - start >= 5000)
             ExitProcess(1);
       }
-      if (early)
+      if (i == OUTSIDE_FONT_INIT)
+         CHECK(early, "font creation completes while the core owns the device");
+      else if (early)
       {
          fails++;
          printf("[FAIL] D3D9%s: %s while the core had the device\n",
@@ -1101,13 +1105,14 @@ static void outside_frame_run(HWND w, bool ex)
       CHECK(!d3d.hw.fe_depth
             && !retro_atomic_load_acquire_int(&d3d.hw.turn),
             "the device is given back after it");
-      CHECK(early || d3d9_hw_lock_context(&d3d),
-            "and the core told that it was used");
-      if (!early)
-         d3d9_hw_unlock_context(&d3d);
+      CHECK(d3d9_hw_lock_context(&d3d) == (i != OUTSIDE_FONT_INIT),
+            "only device work signals a state change to the core");
+      d3d9_hw_unlock_context(&d3d);
       if (i == OUTSIDE_FONT_INIT && t.font)
       {
          d3d9_font_t *font = (d3d9_font_t*)t.font;
+         CHECK(font->atlas->max_dims == d3d.max_texture_dims,
+               "font uses the cached texture limits");
          /* Layout supplies a glyph before the first bind. Give the
           * free test a real texture to release on its device turn. */
          test_atlas_pixels[0] = 255;
