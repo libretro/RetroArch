@@ -286,10 +286,20 @@ bool verbosity_is_enabled(void) { return false; }
 static settings_t *pushed;
 settings_t *config_get_ptr(void) { return pushed; }
 /* The save directory, and whether the command line or an override set it */
-static char *save_dir;
+static char *save_dir, *state_dir;
 static bool save_dir_set, overridden;
 char *dir_get_ptr(enum rarch_dir_type type)
-{ return type == RARCH_DIR_SAVEFILE ? save_dir : NULL; }
+{
+   return type == RARCH_DIR_SAVEFILE ? save_dir
+      : type == RARCH_DIR_SAVESTATE ? state_dir : NULL;
+}
+/* or is used while the drive of the one in the config is away */
+static bool saves_away, states_away;
+void config_dirs_away_get(bool *savefiles, bool *savestates)
+{
+   *savefiles  = saves_away;
+   *savestates = states_away;
+}
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data)
 { (void)data; return save_dir_set && enum_idx == RARCH_OVERRIDE_SETTING_SAVE_PATH; }
@@ -959,6 +969,8 @@ static const struct entry *journaled;
 /* Which directory is synced, and whether the local manifest is the one
  * the last sync wrote */
 static const char *synced = "disk";
+/* and which as "states", if any is */
+static const char *states_in;
 static bool        wrote;
 static const char *server_id = "";
 
@@ -977,13 +989,17 @@ static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
 {
    unsigned i;
-   char root_path[640], manifest[640];
+   char root_path[640], states_path[160], manifest[640];
    static settings_t settings;
    retro_task_t *task      = task_init();
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    snprintf(root_path, sizeof(root_path), "%s/%s", directory, synced);
    save_dir                = root_path;
+   snprintf(states_path, sizeof(states_path), "%s/%s", directory,
+         states_in ? states_in : "");
+   state_dir               = states_path;
    settings.bools.cloud_sync_sync_save_files = true;
+   settings.bools.cloud_sync_sync_save_states = states_in != NULL;
    settings.bools.cloud_sync_sync_configs    = config_dir != NULL;
    settings.bools.cloud_sync_sync_thumbs     = thumbs != NULL;
    snprintf(settings.paths.directory_thumbnails, sizeof(settings.paths.directory_thumbnails),
@@ -3292,6 +3308,136 @@ static void leave_manifest(const struct entry *manifest)
       cloud_manifest_free(m);
       free(st);
    }
+}
+
+static void put_in(const char *dir, const char *name, const char *text)
+{
+   const char *was = synced;
+   synced          = dir;
+   put(name, text);
+   synced          = was;
+}
+
+/* A directory that is used while the drive of another is away is left out,
+ * with any choice, and the other goes on from where it was */
+static void away_lanes(void)
+{
+   static const struct entry had[]   = {
+      { "saves/a.srm", ONE },    { "saves/b.srm", TWO },
+      { "states/a.state", ONE }, { "states/b.state", TWO }, { NULL, NULL } };
+   static const struct entry newer[] = {
+      { "saves/a.srm", ONE },    { "saves/b.srm", NEW },
+      { "states/a.state", ONE }, { "states/b.state", NEW }, { NULL, NULL } };
+   static const struct entry a_gone[] = {
+      { "saves/a.srm", "" },     { "saves/b.srm", NEW },
+      { "states/a.state", "" },  { "states/b.state", NEW }, { NULL, NULL } };
+   static const struct stored files[] = {
+      { "saves/b.srm", "new" },  { "states/b.state", "new" }, { NULL, NULL } };
+   char played[2][160];
+   int  which, mode;
+
+   snprintf(played[0], sizeof(played[0]), "%s/other/a.srm", directory);
+   snprintf(played[1], sizeof(played[1]), "%s/states_other/a.state", directory);
+   server      = SERVER_OK;
+   destructive = true;
+   for (which = 1; which < 4; which++)
+   {
+      int before = failures;
+      put_in("disk", "a.srm", "one");
+      put_in("disk", "b.srm", "two");
+      put_in("states", "a.state", "one");
+      put_in("states", "b.state", "two");
+      synced      = "disk";
+      states_in   = "states";
+      wrote       = true;
+      WANT(had, had, false);
+      diff("away, before", had, had, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+
+      /* Played there, while another device has sent newer ones */
+      put_in("other", "a.srm", "new");
+      put_in("states_other", "a.state", "new");
+      saves_away  = (which & 1) != 0;
+      states_away = (which & 2) != 0;
+      synced      = saves_away  ? "other"        : "disk";
+      states_in   = states_away ? "states_other" : "states";
+      served      = files;
+      for (mode = 0; mode < 3; mode++)
+      {
+         WANT(newer, had, false);
+         if (!saves_away)
+            want_local[1].hash = NEW;
+         if (!states_away)
+            want_local[3].hash = NEW;
+         diff("away", newer, NULL, mode);
+         CHECK(!*sent && !*deleted && fetches == (unsigned)(!mode && which != 3));
+         CHECK(!strcmp(title, "Cloud Sync finished"));
+      }
+
+      saves_away  = states_away = false;
+      synced      = "disk";
+      states_in   = "states";
+      WANT(newer, newer, false);
+      diff("away, back", newer, NULL, 0);
+      CHECK(!*sent && !*deleted && fetches == (which == 3 ? 2u : 1u));
+      CHECK(!strcmp(title, "Cloud Sync finished"));
+      CHECK(holds(played[0], "new") && holds(played[1], "new"));
+      /* What is deleted since was here */
+      put_in("disk", "a.srm", NULL);
+      put_in("states", "a.state", NULL);
+      WANT(a_gone, a_gone, false);
+      diff("away, back, a delete", newer, NULL, 0);
+      CHECK(!*sent && !fetches && !strcmp(deleted, "saves/a.srm states/a.state "));
+      if (failures != before)
+         fprintf(stderr, "  with %s away\n", which == 1 ? "the saves"
+               : which == 2 ? "the states" : "both");
+   }
+   states_in = NULL;
+   put_in("states", "b.state", NULL);
+   put_in("states_other", "a.state", NULL);
+
+   /* The drive was pulled first, which is told of: a choice is not for what
+    * is left out */
+   {
+      static const struct entry all[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "saves/c.srm", ONE }, { NULL, NULL } };
+      put("a.srm", "one");
+      put("b.srm", "two");
+      put("c.srm", "one");
+      WANT(all, all, false);
+      diff("pulled, before", all, all, 0);
+      put("a.srm", NULL);
+      put("b.srm", NULL);
+      put("c.srm", NULL);
+      WANT(all, all, true);
+      diff("pulled", all, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves"));
+      saves_away = true;
+      synced     = "other";
+      for (mode = 2; mode >= 0; mode--)
+      {
+         WANT(all, all, false);
+         diff("pulled, then away", all, NULL, mode);
+         CHECK(!*sent && !*deleted && !fetches);
+         CHECK(!strcmp(title, "Cloud Sync finished"));
+      }
+      saves_away = false;
+      synced     = "disk";
+      put("a.srm", "one");
+      put("b.srm", "two");
+      put("c.srm", "one");
+      WANT(all, all, false);
+      diff("pulled, back", all, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches && !recorded_held());
+      CHECK(!strcmp(title, "Cloud Sync finished"));
+   }
+   put_in("other", "a.srm", NULL);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+   served      = NULL;
+   destructive = wrote = false;
+   leave_manifest(NULL);
 }
 
 static void leave_files(const struct entry *manifest, const char *journal)
@@ -6979,6 +7125,7 @@ int main(void)
    selected_lane();
    moved_lanes();
    temporary_lanes();
+   away_lanes();
    cut_off_lanes();
    untold_lane();
    same_name_lanes();

@@ -110,6 +110,8 @@ settings_t *config_get_ptr(void)      { return test_settings; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data) { (void)enum_idx; (void)data; return false; }
+void config_dirs_away_get(bool *savefiles, bool *savestates)
+{ *savefiles = *savestates = false; }
 uint32_t runloop_get_flags(void) { return 0; }
 /* The file a running core owns, if any. */
 static char live_path[256];

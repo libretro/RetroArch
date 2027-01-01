@@ -147,7 +147,8 @@ struct tcs_root
 {
    const char *name;
    const char *path;
-   /* From the command line or an override, not where the player keeps it */
+   /* From the command line or an override, or used while the drive of the
+    * configured one is away: not where the player keeps it */
    bool temporary;
 };
 
@@ -1368,15 +1369,19 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
 {
    char dir[DIR_MAX_LENGTH];
    bool active = (runloop_get_flags() & RUNLOOP_FLAG_OVERRIDES_ACTIVE) != 0;
+   bool saves_away, states_away;
    struct tcs_root roots[] = {
       { "config", NULL, false }, { "saves", NULL, false },
       { "states", NULL, false }, { "thumbnails", NULL, false },
       { "system", NULL, false }
    };
-   roots[1].temporary = active || retroarch_override_setting_is_set(
-         RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
-   roots[2].temporary = active || retroarch_override_setting_is_set(
-         RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
+   config_dirs_away_get(&saves_away, &states_away);
+   roots[1].temporary = active || saves_away
+         || retroarch_override_setting_is_set(
+            RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
+   roots[2].temporary = active || states_away
+         || retroarch_override_setting_is_set(
+            RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
    roots[3].temporary = active;
    roots[4].temporary = active;
    if (settings->bools.cloud_sync_sync_configs)
@@ -1557,12 +1562,13 @@ static void task_cloud_sync_dir_id(char *s, const char *path)
    task_cloud_sync_path_id(s, NULL, path);
 }
 
-/* Leaves out the roots that this run or this game has elsewhere, as if they
- * were switched off: what the last sync recorded is where the player keeps
- * them, and the whole library has no business in the other directory. With
- * nothing recorded, or what may be this directory or another, it is synced
- * as for the first time. The notes of a sync that was cut off leave out a
- * root as well, but say nothing of the files in the manifest. */
+/* Leaves out the roots that this run or this game has elsewhere, or that
+ * are elsewhere until their drive is back, as if they were switched off:
+ * what the last sync recorded is where the player keeps them, and the whole
+ * library has no business in the other directory. With nothing recorded, or
+ * what may be this directory or another, it is synced as for the first
+ * time. The notes of a sync that was cut off leave out a root as well, but
+ * say nothing of the files in the manifest. */
 static void task_cloud_sync_leave_temporary(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_root *root = sync_state->dirlist;
