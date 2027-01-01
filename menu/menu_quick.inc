@@ -28,6 +28,8 @@ struct quick_page
    unsigned dims;
    int row, left, rail, slide, width, mouse_x, mouse_y;
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
+   char slot_label[2][96];
+   bool slot_actions;
    float focus;
    size_t level;
    bool pix16, shader_picker, slot_picker, preset_browser;
@@ -38,6 +40,8 @@ static retro_atomic_int_t quick_lock, quick_visible;
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
+static int quick_pressed_slot;
+enum { QUICK_HIT_PREVIEW = -5, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
 static retro_time_t quick_candidate_since;
 static bool quick_preview_active;
@@ -762,6 +766,23 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    if (!software)
       quick_preview_request(q->preview_slot);
+   q->slot_actions = false;
+   if (q->preview_width)
+   {
+      q->slot_actions = !software
+            && q->preview_slot == retro_atomic_load_acquire_int(&quick_preview_slot)
+            && retro_atomic_load_acquire_int(&quick_preview.status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
+      for (i = 0; i < 2; i++)
+      {
+         const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
+         const char *verb = msg_hash_to_str(i ? MENU_ENUM_LABEL_VALUE_DELETE
+               : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN);
+         if (string_is_empty(key))
+            strlcpy(q->slot_label[i], verb, sizeof(q->slot_label[i]));
+         else
+            snprintf(q->slot_label[i], sizeof(q->slot_label[i]), "[%s] %s", key, verb);
+      }
+   }
    if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
    {
       quick_edit_column(col,quick_editor.mode,quick_editor.index);
@@ -912,9 +933,19 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
    if (col->pinned && hit >= col->count-1)
       hit = hit == QUICK_ROWS-1 ? col->count-1 : QUICK_ROWS;
+   if (q->slot_actions)
+   {
+      int end = q->left + q->slide + q->width;
+      if (y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row && x >= 0 && x < end)
+         hit = x < end/2 ? QUICK_HIT_FULLSCREEN : QUICK_HIT_DELETE;
+      else if (x >= q->preview_x && x < q->preview_x + q->preview_width
+            && y >= q->preview_y && y < q->preview_y + q->preview_height)
+         hit = QUICK_HIT_PREVIEW;
+   }
    if (down)
    {
       quick_press = hit;
+      quick_pressed_slot = q->preview_slot;
       return true;
    }
    quick_press = -1;
@@ -934,6 +965,15 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
+   if (hit <= QUICK_HIT_DELETE)
+   {
+      bool dropdown;
+      if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
+            || quick_pressed_slot != q->preview_slot
+            || quick_pressed_slot != menu_savestate_row_slot(st->selection_ptr,
+               config_get_ptr()->ints.state_slot, &dropdown))
+         return true;
+   }
    if (custom && hit >= 0)
       quick_edit_select((int)col->start+hit);
    else if (hit >= 0)
@@ -944,6 +984,8 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    menu_entry_keep_label(&entry, label);
    *result = menu_entry_action(&entry, st->selection_ptr,
+         hit == QUICK_HIT_DELETE ? MENU_ACTION_SCAN :
+         hit == QUICK_HIT_FULLSCREEN || hit == QUICK_HIT_PREVIEW ? MENU_ACTION_SEARCH :
          hit < 0 ? MENU_ACTION_CANCEL :
          (gesture == MENU_INPUT_GESTURE_LONG_PRESS && q->preset_browser &&
           entry.type == FILE_TYPE_SHADER_PRESET &&

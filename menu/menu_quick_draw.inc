@@ -436,6 +436,24 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
    menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
+   if (q->slot_actions)
+   {
+      int i, y = (QUICK_ROWS+1)*u;
+      scale = u*0.36f/font->size;
+      for (i = 0; i < 2; i++)
+      {
+         int left = i*end/2, width = end/2;
+         bool hover = q->mouse_x >= left && q->mouse_x < left + width
+               && q->mouse_y >= y && q->mouse_y < y+u;
+         menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
+               hover ? theme->selection : theme->header,0.92f,NULL);
+         strlcpy(title,q->slot_label[i],sizeof(title));
+         menu_tile_clip(font,title,sizeof(title),width-4*gap,scale);
+         gfx_display_draw_text(font,title,left+width/2,y+u*5/8,info->dims,
+               hover ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+      }
+      footer = "";
+   }
    if (!footer)
       footer = q->hint;
    if (*footer)
@@ -513,7 +531,7 @@ static const char *quick_bitmap_label(const char *title, int cells,
 
 void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
 {
-   const struct quick_page *q = &quick_main;
+   struct quick_page *q = &quick_main;
    int u = q->row;
    int slide = q->slide;
    int n, i;
@@ -537,7 +555,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    }
 
    if (q->preview_width)
-      canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
+      q->slot_actions = canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
             q->preview_width,q->preview_height);
    for (n = 0; n < 3; n++)
    {
@@ -625,7 +643,17 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
    }
-   if (*footer)
+   if (q->slot_actions)
+   {
+      int width = (q->left+slide+q->width)/2;
+      int y = (QUICK_ROWS+1)*u;
+      for (i = 0; i < 2; i++)
+      {
+         canvas->rect(data,i*width+1,y+1,width-2,u-2,QUICK_TILE);
+         canvas->text(data,i*width+3,y,width-6,q->slot_label[i],QUICK_TEXT);
+      }
+   }
+   else if (*footer)
       canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,footer,QUICK_TEXT);
 }
 #endif

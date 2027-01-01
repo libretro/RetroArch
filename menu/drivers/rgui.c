@@ -7405,7 +7405,7 @@ static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
 
 static void rgui_update_savestate_thumbnail_image(void *data);
 
-static void rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
+static bool rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
 {
    rgui_t *rgui = (rgui_t*)data;
    thumbnail_t *thumb = &rgui->mini_left_thumbnail;
@@ -7419,11 +7419,11 @@ static void rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
    }
    if (!thumb->is_valid || !thumb->data ||
          !string_is_equal(thumb->path, rgui->savestate_thumbnail_file_path))
-      return;
+      return false;
    sw = VIDEO_SCALE_W(thumb->dims);
    sh = VIDEO_SCALE_H(thumb->dims);
    if (!sw || !sh)
-      return;
+      return false;
    width  = MIN(w, h*sw/sh);
    height = MIN(h, w*sh/sw);
    x += (w-width)/2;
@@ -7435,6 +7435,7 @@ static void rgui_quick_preview(void *data, int slot, int x, int y, int w, int h)
       for (i = 0; i < width; i++)
          dst[i] = src[i*sw/width];
    }
+   return true;
 }
 
 static void rgui_quick_rect(void *data, int x, int y, int w, int h, unsigned role)
