@@ -1342,7 +1342,7 @@ bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat)
 
 bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail)
 {
-#ifdef HAVE_AUDIOMIXER
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (thumbnail && thumbnail->music_player)
       return gfx_music_player_take_completed((gfx_music_player_t*)thumbnail->music_player);
 #endif

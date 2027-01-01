@@ -43,6 +43,12 @@ void companion_cheats_test_seed(void)
    runloop->system.mmaps.num_descriptors = 1;
 }
 
+bool path_dir_is_away(const char *dir)
+{
+   (void)dir;
+   return false;
+}
+
 void runloop_msg_save_failed(const char *path)
 {
    (void)path;

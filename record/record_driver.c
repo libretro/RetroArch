@@ -65,7 +65,7 @@ static const record_driver_t record_null = {
    NULL, /* push_video */
    NULL, /* push_audio */
    NULL, /* finalize */
-   "null", NULL, NULL, NULL,
+   "null", NULL, NULL, NULL, NULL,
 };
 
 const record_driver_t *record_drivers[] = {

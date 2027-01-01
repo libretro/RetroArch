@@ -1361,6 +1361,8 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    uint32_t *scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch));
    menu_icon_batch_t *batch;
    unsigned i;
+   /* A context reset can rebuild the theme without a destroy. */
+   menu_quick_icons_free(theme);
    *theme = menu_tiles_default_theme;
    if (!scratch)
       return NULL;
