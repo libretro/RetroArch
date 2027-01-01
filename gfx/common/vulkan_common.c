@@ -1070,42 +1070,12 @@ static bool vulkan_gpu_not_moltenvk(gfx_ctx_vulkan_data_t *vk,
 }
 #endif
 
-static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
+static bool vulkan_context_select_gpu(gfx_ctx_vulkan_data_t *vk,
+      const VkPhysicalDevice *gpus, uint32_t gpu_count)
 {
    unsigned i;
-   uint32_t gpu_count               = 0;
-   VkPhysicalDevice *gpus           = NULL;
-
-   settings_t *settings             = config_get_ptr();
-   int gpu_index                    = settings->ints.vulkan_gpu_index;
-
-   if (vkEnumeratePhysicalDevices(vk->context.instance,
-            &gpu_count, NULL) != VK_SUCCESS)
-   {
-      RARCH_ERR("[Vulkan] Failed to enumerate physical devices.\n");
-      return false;
-   }
-
-   if (!(gpus = (VkPhysicalDevice*)calloc(gpu_count, sizeof(*gpus))))
-   {
-      RARCH_ERR("[Vulkan] Failed to enumerate physical devices.\n");
-      return false;
-   }
-
-   if (vkEnumeratePhysicalDevices(vk->context.instance,
-            &gpu_count, gpus) != VK_SUCCESS)
-   {
-      RARCH_ERR("[Vulkan] Failed to enumerate physical devices.\n");
-      free(gpus);
-      return false;
-   }
-
-   if (gpu_count < 1)
-   {
-      RARCH_ERR("[Vulkan] Failed to enumerate Vulkan physical device.\n");
-      free(gpus);
-      return false;
-   }
+   settings_t *settings = config_get_ptr();
+   int gpu_index        = settings->ints.vulkan_gpu_index;
 
    if (vk->gpu_list)
       free(vk->gpu_list);
@@ -1131,14 +1101,12 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
    {
       vk->context.gpu       = cached_gpu_vk;
       vk->context.gpu_index = cached_gpu_index_vk;
-      free(gpus);
       return true;
    }
 
 #ifdef HAVE_OPENXR
    if (vk->context.xr && vulkan_context_openxr_gpu(vk, gpus, gpu_count))
    {
-      free(gpus);
       return true;
    }
 #endif
@@ -1158,8 +1126,6 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
       RARCH_WARN("[Vulkan] Invalid GPU index %d, using first device found.\n", gpu_index);
       vk->context.gpu = gpus[0];
    }
-
-   free(gpus);
 
 #ifdef __APPLE__
    /* MoltenVK encodes its version into VkPhysicalDeviceProperties's
@@ -1190,6 +1156,36 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
 #endif
 
    return true;
+}
+
+static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
+{
+   VkPhysicalDevice local[8];
+   VkPhysicalDevice *gpus = local;
+   uint32_t count         = ARRAY_SIZE(local);
+   VkInstance instance    = vk->context.instance;
+   VkResult res           = vkEnumeratePhysicalDevices(instance, &count, local);
+   bool ok;
+
+   /* Most devices fit in one loader call. Never publish a partial list:
+    * a configured GPU or the headset's adapter may be beyond it. */
+   if (res == VK_INCOMPLETE)
+   {
+      if (vkEnumeratePhysicalDevices(instance, &count, NULL) != VK_SUCCESS
+            || !count || !(gpus = (VkPhysicalDevice*)calloc(count, sizeof(*gpus))))
+      {
+         RARCH_ERR("[Vulkan] Failed to enumerate physical devices.\n");
+         return false;
+      }
+      res = vkEnumeratePhysicalDevices(instance, &count, gpus);
+   }
+
+   ok = res == VK_SUCCESS && count && vulkan_context_select_gpu(vk, gpus, count);
+   if (gpus != local)
+      free(gpus);
+   if (!ok)
+      RARCH_ERR("[Vulkan] Failed to enumerate physical devices.\n");
+   return ok;
 }
 
 static const char *vulkan_device_extensions[]  = {
