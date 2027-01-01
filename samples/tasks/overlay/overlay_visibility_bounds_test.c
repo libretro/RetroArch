@@ -407,6 +407,64 @@ static void stub_key_geom(void *data, unsigned image,
          "key keeps its width and bottom edge");
 }
 
+static unsigned previews;
+static float preview_x, preview_y, preview_w, preview_h;
+
+static void stub_preview(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   if (image != 4)
+      return;
+   previews++;
+   preview_x = x;
+   preview_y = y;
+   preview_w = w;
+   preview_h = h;
+}
+
+static void test_key_preview(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   build(NULL);
+   stub_iface.vertex_geom = stub_preview;
+   m.keycap = true;
+   m.duration_ms = 90;
+   m.preview_index = 4;
+   key->mod_x = 0;
+   key->mod_y = 0.6f;
+   key->mod_h = key->mod_w = 0.1f;
+   key->touch_mask = 1u << OVERLAY_MAX_TOUCH;
+   input_overlay_key_feedback(&pack, key, &m, 0, true);
+   key->touch_mask = 1;
+   input_overlay_key_feedback(&pack, key, &m, 1, false);
+   pack.flags |= INPUT_OVERLAY_BLOCKED;
+   input_overlay_key_feedback(&pack, key, &m, 2, true);
+   pack.flags &= ~INPUT_OVERLAY_BLOCKED;
+   check(!previews, "physical, hidden and blocked inputs have no preview");
+   input_overlay_key_feedback(&pack, key, &m, 3, true);
+   input_overlay_key_feedback(&pack, key, &m, 4, true);
+   check(previews == 1 && preview_x == 0 && preview_y + preview_h < key->mod_y
+         && preview_h > key->mod_h && preview_w > key->mod_w,
+         "enlarged preview stays above the key and inside the left edge");
+   key->touch_mask = 0;
+   input_overlay_key_feedback(&pack, key, &m, 5, true);
+   check(previews == 2 && !preview_w && !preview_h && key->sent_level,
+         "preview disappears immediately while key rises");
+   key->touch_mask = 1;
+   key->mod_x = 0.9f;
+   input_overlay_key_feedback(&pack, key, &m, 6, true);
+   check(previews == 3 && preview_x + preview_w == 1.0f,
+         "right edge preview stays on screen");
+   input_overlay_key_feedback(&pack, key, &m, 7, false);
+   key->mod_y = 0.05f;
+   input_overlay_key_feedback(&pack, key, &m, 8, true);
+   check(previews == 4 && !preview_w && !preview_h,
+         "hidden feedback clears and insufficient headroom suppresses preview");
+   stub_iface.vertex_geom = NULL;
+}
+
 static void test_key_feedback(void)
 {
    struct overlay_v2_motion m = {0};
@@ -676,6 +734,7 @@ int main(void)
    test_pressed_leds();
    test_alpha_no_cache();
    test_key_feedback();
+   test_key_preview();
    test_one_handed();
    test_keyboard_repeat();
    test_keyboard_locks();

@@ -280,6 +280,12 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
+   if (len == 1 && *str >= 'a' && *str <= 'z')
+      return RETROK_a + *str - 'a';
+   if (len == 4 && !strncmp(str, "num", 3) && str[3] >= '0' && str[3] <= '9')
+      return RETROK_0 + str[3] - '0';
+   if (len == 7 && !strncmp(str, "keypad", 6) && str[6] >= '0' && str[6] <= '9')
+      return RETROK_KP0 + str[6] - '0';
    return len == 5 && !strcmp(str, "space") ? RETROK_SPACE : 0;
 }
 
@@ -495,6 +501,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          struct overlay *ol = data->overlays + i;
          struct overlay_desc *d = ol->descs;
          unsigned j;
+         CHECK(ol->load_images_size == ol->size + (disable_motion ? 0 : i ? 10 : 36),
+               "keyboard preview slots");
          CHECK(ol->size == 56 + i && (ol->flags & OVERLAY_HAS_SHAPES)
                && d[i ? 53 : 51].retro_key_idx == RETROK_SPACE
                && BIT256_GET(d[49].button_mask, RARCH_OVERLAY_NEXT)
@@ -504,6 +512,11 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned k;
             const struct overlay_desc *key = d + j;
+            unsigned slot = ol->motions ? ol->motions[j].preview_index : 0;
+            if (slot)
+               CHECK(slot >= ol->size && slot < ol->load_images_size
+                     && ol->load_images[slot].pixels == ol->load_images[key->image_index].pixels,
+                     "preview must borrow its key artwork after the last key");
             CHECK(ol->motions && ol->motions[j].keycap && key->alpha_mod > 1.0f &&
                   ol->motions[j].duration_ms == (disable_motion ? 0 : 90),
                   "keyboard press settings");

@@ -153,7 +153,7 @@ struct overlay_loader
    overlay_predecoded_t *results;
    unsigned remaining;
    unsigned format_version;
-   unsigned extra_rims;
+   unsigned extra_slots;
 
    unsigned size;
    unsigned pos;
@@ -981,6 +981,16 @@ static bool task_overlay_set_target(overlay_loader_t *loader,
    return false;
 }
 
+static bool task_overlay_key_preview(const struct overlay *page, size_t i)
+{
+   unsigned key = page->descs[i].retro_key_idx;
+   return page->motions && page->motions[i].keycap
+         && page->motions[i].duration_ms
+         && ((key >= RETROK_a && key <= RETROK_z)
+            || (key >= RETROK_0 && key <= RETROK_9)
+            || (key >= RETROK_KP0 && key <= RETROK_KP9));
+}
+
 static bool task_overlay_load_desc(
       overlay_loader_t *loader,
       struct overlay_desc *desc,
@@ -1511,9 +1521,9 @@ static bool task_overlay_load_desc(
          desc->grip = !strcmp(style.kind, "stick-handle");
          desc->shaft = desc->grip || !strcmp(style.kind, "stick-ball");
          if (desc->shaft)
-            loader->extra_rims++;
+            loader->extra_slots++;
          if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
-            loader->extra_rims++;
+            loader->extra_slots++;
       }
    }
    if (input_overlay->motions && input_overlay->motions[desc_idx].depth &&
@@ -1526,9 +1536,11 @@ static bool task_overlay_load_desc(
       if (entry && input_overlay_v2_has_rim(entry->value))
       {
          input_overlay->motions[desc_idx].fixed_rim = true;
-         loader->extra_rims++;
+         loader->extra_slots++;
       }
    }
+   if (task_overlay_key_preview(input_overlay, desc_idx))
+      loader->extra_slots++;
    input_overlay->pos ++;
 
    return true;
@@ -1577,7 +1589,7 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
                      }
             }
          }
-         loader->extra_rims = 0;
+         loader->extra_slots = 0;
          task_overlay_image_done(&loader->overlays[loader->pos]);
          /* V2 capsule rasterization needs the final visual extents. */
          loader->loading_status = loader->format_version == 2 ?
@@ -1589,6 +1601,23 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
          {
             if (overlay->pos >= overlay->size)
             {
+               /* Draw previews last so a lower row can cover the row above.
+                * Borrow the pixels and pack texture of the original cap. */
+               if (overlay->motions && overlay->size && overlay->motions[0].keycap)
+               {
+                  size_t j;
+                  for (j = 0; j < overlay->size; j++)
+                  {
+                     const struct overlay_desc *key = &overlay->descs[j];
+                     if ((key->flags & OVERLAY_DESC_HAS_IMAGE)
+                           && task_overlay_key_preview(overlay, j))
+                     {
+                        unsigned slot = overlay->load_images_size++;
+                        overlay->load_images[slot] = overlay->load_images[key->image_index];
+                        overlay->motions[j].preview_index = slot;
+                     }
+                  }
+               }
                overlay->pos           = 0;
                loader->loading_status = loader->format_version == 2 ?
                      OVERLAY_IMAGE_TRANSFER_DESC_DONE : OVERLAY_IMAGE_TRANSFER_DESC_ITERATE;
@@ -1630,12 +1659,12 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             {
                /* Only a background can already be borrowed by the pack.
                 * Resolve the final slot count before publishing any buttons. */
-               if (loader->format_version == 2 && (!overlay->load_images || loader->extra_rims))
+               if (loader->format_version == 2 && (!overlay->load_images || loader->extra_slots))
                {
                   size_t count = overlay->size + overlay->load_images_size;
                   struct texture_image *slots;
-                  if (count > UINT_MAX - loader->extra_rims ||
-                        !(slots = (struct texture_image*)calloc(count + loader->extra_rims,
+                  if (count > UINT_MAX - loader->extra_slots ||
+                        !(slots = (struct texture_image*)calloc(count + loader->extra_slots,
                               sizeof(*slots))))
                   {
                      loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;

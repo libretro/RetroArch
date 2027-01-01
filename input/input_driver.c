@@ -7341,6 +7341,11 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
          if (m && m->keycap)
          {
             m->pressed = false;
+            if (m->preview_index)
+            {
+               m->preview_visible = false;
+               ol->iface->vertex_geom(ol->iface_data, m->preview_index, 0, 0, 0, 0);
+            }
             desc->sent_level = 0;
             if (ol->iface->set_tint)
                ol->iface->set_tint(ol->iface_data, desc->image_index, 0xffffffu);

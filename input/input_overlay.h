@@ -872,6 +872,30 @@ static INLINE void input_overlay_one_handed(struct overlay_key_chord *chord,
    state->keys[word] |= (uint32_t)(chord->applied | (down & ~chord->unused)) << shift;
 }
 
+/* Keep the preview independent of the key's release animation. Never
+ * move a hitbox or cover the touched key if there is no space above. */
+static INLINE void input_overlay_key_preview(struct input_overlay *ol,
+      const struct overlay_desc *desc, struct overlay_v2_motion *m, bool show)
+{
+   float w = desc->mod_w * 1.45f;
+   float h = desc->mod_h * 1.45f;
+   float y = desc->mod_y - h - desc->mod_h * 0.12f;
+   float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
+   /* The extra bit for a physical keyboard is only a highlight. */
+   bool visible = show && (desc->touch_mask & ((1u << OVERLAY_MAX_TOUCH) - 1))
+         && !(ol->flags & INPUT_OVERLAY_BLOCKED)
+         && y >= 0 && w <= 1.0f && y + h <= 1.0f;
+   if (visible == m->preview_visible || !ol->iface->vertex_geom)
+      return;
+   if (x < 0)
+      x = 0;
+   else if (x + w > 1.0f)
+      x = 1.0f - w;
+   ol->iface->vertex_geom(ol->iface_data, m->preview_index,
+         visible ? x : 0, visible ? y : 0, visible ? w : 0, visible ? h : 0);
+   m->preview_visible = visible;
+}
+
 static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
       struct overlay_desc *desc, struct overlay_v2_motion *m,
       int64_t now, bool show)
@@ -882,6 +906,8 @@ static INLINE void input_overlay_key_feedback(struct input_overlay *ol,
          && (ol->keyboard_locks & input_overlay_lock_bit(desc->retro_key_idx));
    uint8_t level = overlay_key_level(m, now, show && (locked || armed || desc->touch_mask)
          && !(ol->flags & INPUT_OVERLAY_BLOCKED));
+   if (m->preview_index)
+      input_overlay_key_preview(ol, desc, m, show);
    if (level == desc->sent_level || !(desc->flags & OVERLAY_DESC_HAS_IMAGE))
       return;
    if (ol->iface->set_tint)

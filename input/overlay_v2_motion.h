@@ -204,6 +204,8 @@ struct overlay_v2_motion
    int64_t last_us;
    bool loop, pressed, started, rainbow;
    bool keycap;
+   bool preview_visible;
+   unsigned preview_index; /* Nonzero for a borrowed keycap above the keys. */
    bool latched;
    bool fixed_rim; /* The stationary housing immediately precedes the cap. */
    uint8_t depth, threshold;
