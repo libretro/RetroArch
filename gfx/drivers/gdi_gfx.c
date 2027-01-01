@@ -1830,9 +1830,9 @@ static void *gdi_font_init(void *data,
 
    font->gdi = (gdi_t*)data;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -1843,7 +1843,7 @@ static void *gdi_font_init(void *data,
     * its size changes */
    font->atlas->max_dims = VIDEO_SCALE_PACK(2048, 2048);
 
-   /* The atlas DIB is created lazily on first render_msg, since
+   /* The atlas DIB is created lazily for white text, since
     * gdi->memDC may not exist yet at font init time (font_driver
     * is initialised before the first frame in some code paths). */
    return font;
@@ -1919,8 +1919,8 @@ static void gdi_font_render_line(
    const struct font_glyph *glyph_q;
    const struct font_glyph* (*get_glyph)(void*, uint32_t);
    void    *font_data;
-   HDC      atlas_dc;
-   HBITMAP  atlas_old;
+   HDC      atlas_dc  = NULL;
+   HBITMAP  atlas_old = NULL;
    BLENDFUNCTION blend;
    struct font_line_metrics *metrics = NULL;
    uint32_t pre_a    = 0;
@@ -1952,24 +1952,26 @@ static void gdi_font_render_line(
 
    if (!font->atlas)
       return;
-   if (font->atlas->dirty)
-   {
-      gdi_font_upload_atlas(font);
-      font->atlas->dirty = false;
-   }
-   if (!font->atlas_bmp || !font->atlas_pixels)
-      return;
-
    plain_white = (r == 255 && g == 255 && b == 255);
    get_glyph   = font->font_driver->get_glyph;
    font_data   = font->font_data;
    glyph_q     = get_glyph(font_data, '?');
 
-   atlas_dc = CreateCompatibleDC(dst_dc);
-   if (!atlas_dc)
-      return;
-
-   atlas_old = (HBITMAP)SelectObject(atlas_dc, font->atlas_bmp);
+   /* Tinted runs read A8 directly. Leave any dirty rectangles for
+    * the next white run, which needs the premultiplied mirror. */
+   if (plain_white)
+   {
+      if (!font->atlas_bmp || font->atlas->dirty)
+      {
+         if (!gdi_font_upload_atlas(font))
+            return;
+         font->atlas->dirty = false;
+      }
+      atlas_dc = CreateCompatibleDC(dst_dc);
+      if (!atlas_dc)
+         return;
+      atlas_old = (HBITMAP)SelectObject(atlas_dc, font->atlas_bmp);
+   }
 
    /* Untinted text is AlphaBlended a glyph at a time straight from the
     * atlas; AC_SRC_ALPHA + SourceConstantAlpha=a gives per-glyph alpha
@@ -1991,14 +1993,15 @@ static void gdi_font_render_line(
    do \
    { \
       (void)(gl); \
-      if (font->atlas->dirty) \
+      if (plain_white && line_ok && font->atlas->dirty) \
       { \
          SelectObject(atlas_dc, atlas_old); \
-         gdi_font_upload_atlas(font); \
-         font->atlas->dirty = false; \
-         if (font->atlas_bmp && font->atlas_pixels) \
+         if (gdi_font_upload_atlas(font)) \
+         { \
+            font->atlas->dirty = false; \
             SelectObject(atlas_dc, font->atlas_bmp); \
-         else if (plain_white) \
+         } \
+         else \
             line_ok = false; \
       } \
    } while (0)
@@ -2028,7 +2031,7 @@ static void gdi_font_render_line(
       if (!gdi_font_ensure_scratch(font, (unsigned)line_w, (unsigned)line_h)) \
          break; \
       memset(font->scratch_pixels, 0, \
-            VIDEO_SCALE_AREA(font->scratch_dims) * sizeof(uint32_t)); \
+            (size_t)line_h * VIDEO_SCALE_W(font->scratch_dims) * sizeof(uint32_t)); \
       pre_a   = a; \
       pre_r   = GDI_DIV255((uint32_t)r * a); \
       pre_g   = GDI_DIV255((uint32_t)g * a); \
@@ -2083,7 +2086,7 @@ static void gdi_font_render_line(
                   continue; \
                src_y2  = gy_src + (int)((float)yy \
                      * (float)VIDEO_SCALE_H((gl)->dims) / (float)gh); \
-               if (src_y2 < 0 || src_y2 >= (int)VIDEO_SCALE_H(font->atlas_dims)) \
+               if (src_y2 < 0 || src_y2 >= (int)font->atlas->height) \
                   continue; \
                dst_row = font->scratch_pixels \
                   + (size_t)dst_y2 * VIDEO_SCALE_W(font->scratch_dims); \
@@ -2099,7 +2102,7 @@ static void gdi_font_render_line(
                      continue; \
                   src_x2 = gx_src + (int)((float)xx \
                         * (float)VIDEO_SCALE_W((gl)->dims) / (float)gw); \
-                  if (src_x2 < 0 || src_x2 >= (int)VIDEO_SCALE_W(font->atlas_dims)) \
+                  if (src_x2 < 0 || src_x2 >= (int)font->atlas->width) \
                      continue; \
                   alpha = src_row[src_x2]; \
                   if (alpha == 0) \
@@ -2157,8 +2160,11 @@ static void gdi_font_render_line(
    } while (0)
 #include "../font_layout.h"
 
-   SelectObject(atlas_dc, atlas_old);
-   DeleteDC(atlas_dc);
+   if (atlas_dc)
+   {
+      SelectObject(atlas_dc, atlas_old);
+      DeleteDC(atlas_dc);
+   }
 #endif /* GDI_HAS_ALPHABLEND */
 }
 
@@ -2270,16 +2276,6 @@ static void gdi_font_render_msg(
    /* Asked for first: it may have grown, which marks it dirty */
    if (font->font_driver && font->font_data)
       font->atlas = font->font_driver->get_atlas(font->font_data);
-
-   /* Refresh the atlas if the backend reports new glyphs.  We do
-    * this once per render_msg, before any line rendering, so the
-    * scratch path can rely on font->atlas being in sync with
-    * font->atlas_bmp. */
-   if (font->atlas && font->atlas->dirty)
-   {
-      gdi_font_upload_atlas(font);
-      font->atlas->dirty = false;
-   }
 
    font->font_driver->get_line_metrics(font->font_data, &line_metrics);
    line_h = line_metrics ? (int)(line_metrics->height * scale + 0.5f) : 16;
