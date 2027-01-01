@@ -291,6 +291,7 @@ extern midi_driver_t midi_winmm;
 extern midi_driver_t midi_alsa;
 extern midi_driver_t midi_coremidi;
 extern midi_driver_t midi_fmsynth;
+extern midi_driver_t midi_pipewire;
 
 extern midi_driver_t *midi_drivers[];
 

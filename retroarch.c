@@ -808,6 +808,9 @@ midi_driver_t *midi_drivers[]   = {
 #if defined(HAVE_ALSA) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
    &midi_alsa,
 #endif
+#if defined(HAVE_PIPEWIRE) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
+   &midi_pipewire,
+#endif
 #ifdef HAVE_WINMM
    &midi_winmm,
 #endif

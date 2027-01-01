@@ -1538,8 +1538,8 @@ typedef struct settings
       char ui_companion_driver[32];
       char desktop_menu_hidden_playlists[PATH_MAX_LENGTH]; /* comma-separated .lpl names */
       char desktop_menu_highlight_color[32];              /* "#rrggbb" */
-      char midi_input[32];
-      char midi_output[32];
+      char midi_input[NAME_MAX_LENGTH];
+      char midi_output[NAME_MAX_LENGTH];
       char ai_service_backend[32];
 #ifdef HAVE_LAKKA
       char cpu_main_gov[32];

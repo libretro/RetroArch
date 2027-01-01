@@ -1458,6 +1458,17 @@ jobs:
           make clean
           make check SANITIZER=thread
 
+      - name: Build and run PipeWire MIDI driver test (ASan + UBSan, TSan)
+        working-directory: samples/midi/pipewire_driver
+        run: |
+          # midi/drivers/pipewire_midi.c in a stand-in for the graph: the
+          # right device is linked, a missing one refused, all sound off
+          # sent before a device is let go of, and time kept at any
+          # quantum.
+          make check SANITIZER=address,undefined
+          make clean
+          make check SANITIZER=thread
+
       - name: ccache statistics
         if: ${{ !cancelled() }}
         continue-on-error: true
