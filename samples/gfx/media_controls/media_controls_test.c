@@ -319,12 +319,28 @@ enum image_type_enum image_texture_get_type(const char *path)
 #ifdef HAVE_AUDIOMIXER
 struct defaults g_defaults;
 bool path_is_valid(const char *path) { (void)path; abort(); return false; }
-const char *gfx_music_player_path(const gfx_music_player_t *p) { (void)p; abort(); return NULL; }
+size_t fill_pathname_join(char *s, const char *dir, const char *name, size_t size)
+{ return snprintf(s, size, "%s/%s", dir, name); }
+struct gfx_music_player { const char *path; };
+static gfx_music_player_t song = { "/album/track1.mp3" }, staged = { "/album/track2.wav" };
+static unsigned preparations, discards, offers;
+static gfx_music_player_t *linked;
+void gfx_music_player_close(gfx_music_player_t *p)
+{ CHECK(p == &staged); discards++; }
+void gfx_music_player_link(gfx_music_player_t *p, gfx_music_player_t *next)
+{ CHECK(p == &song); linked = next; }
+void gfx_music_player_offer(gfx_music_player_t **p)
+{ CHECK(*p == &staged); offers++; *p = NULL; }
+bool gfx_music_player_near_end(gfx_music_player_t *p) { return true; }
+gfx_music_player_t *gfx_music_player_prepare_next(const char *path)
+{ CHECK(!strcmp(path, staged.path)); preparations++; return &staged; }
+const char *gfx_music_player_path(const gfx_music_player_t *p) { return p->path; }
 playlist_t *playlist_get_cached(void) { return NULL; }
 char *playlist_get_conf_path(playlist_t *playlist) { (void)playlist; abort(); return NULL; }
 void playlist_get_index(playlist_t *playlist, size_t index, const struct playlist_entry **entry)
 { (void)playlist; (void)index; (void)entry; abort(); }
-const char *path_basename(const char *path) { (void)path; abort(); return NULL; }
+const char *path_basename(const char *path)
+{ const char *slash = strrchr(path, '/'); return slash ? slash + 1 : path; }
 size_t fill_pathname_basedir(char *out, const char *path, size_t size)
 { (void)out; (void)path; (void)size; abort(); return 0; }
 const char *path_get_archive_delim(const char *path) { (void)path; abort(); return NULL; }
@@ -433,7 +449,22 @@ static void music_folder_queue(void)
       CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 2);
       CHECK(menu_media_queue_directions(queue) == 2);
       CHECK(!menu_media_queue_step(queue, &test_menu, -1));
+      test_settings.bools.media_player_continuous = true;
+      menu_media_queue_prepare(queue, &song);
+      menu_media_queue_prepare(queue, &song);
+      CHECK(preparations == 1 && linked == &staged);
+      test_settings.bools.media_player_continuous = false;
+      menu_media_queue_prepare(queue, &song);
+      CHECK(!linked && discards == 1 && !offers);
+      test_settings.bools.media_player_continuous = true;
+      menu_media_queue_prepare(queue, &song);
+      CHECK(menu_media_queue_step(queue, &test_menu, 1));
+      CHECK(offers == 1 && preparations == 2);
+      menu_media_queue_prepare(queue, &staged);
+      CHECK(preparations == 2); /* Next is a movie. */
+      test_settings.bools.media_player_continuous = false;
       menu_media_queue_free(queue);
+      CHECK(discards == 1);
    }
    test_settings.bools.multimedia_builtin_mediaplayer_enable = false;
    CHECK(!menu_media_queue_new(&test_menu));

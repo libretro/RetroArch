@@ -184,6 +184,10 @@ bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
       gfx_thumbnail_t *secondary, const char *path);
 typedef struct menu_media_queue menu_media_queue_t;
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st);
+#ifdef HAVE_AUDIOMIXER
+struct gfx_music_player;
+void menu_media_queue_prepare(menu_media_queue_t *queue, struct gfx_music_player *player);
+#endif
 void menu_media_queue_free(menu_media_queue_t *queue);
 void menu_media_queue_position(const menu_media_queue_t *queue, unsigned *position, unsigned *count);
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue);

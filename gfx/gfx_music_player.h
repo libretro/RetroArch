@@ -5,6 +5,12 @@
 typedef struct gfx_music_player gfx_music_player_t;
 /* Main thread. Close retires asynchronously; reap during ticks and teardown. */
 gfx_music_player_t *gfx_music_player_new(const char *path);
+/* One paused successor per folder queue. The offer is borrowed only
+ * until claimed by the matching open or withdrawn by that queue. */
+bool gfx_music_player_near_end(gfx_music_player_t *player);
+gfx_music_player_t *gfx_music_player_prepare_next(const char *path);
+void gfx_music_player_link(gfx_music_player_t *player, gfx_music_player_t *next);
+void gfx_music_player_offer(gfx_music_player_t **next);
 void gfx_music_player_close(gfx_music_player_t *player);
 void gfx_music_player_reap(void);
 /* Render at packed size @dims and the carried frame time @now_us. */

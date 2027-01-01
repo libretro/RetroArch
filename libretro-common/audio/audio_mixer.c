@@ -276,6 +276,7 @@ struct audio_mixer_voice
     * The owner requests it; the mixer samples it once per block. */
    retro_atomic_int_t paused;
    retro_atomic_int_t repeat;
+   size_t next_serial;
    size_t mixed_frames;              /* mix owner's, modulo SIZE_MAX+1 */
    retro_atomic_size_t clock_frames; /* published output-frame count */
    retro_atomic_int_t clock_rate;    /* output Hz, fixed for this play */
@@ -2715,7 +2716,7 @@ audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
       }
 
       /* claim the voice, also helps with cleanup on error */
-      audio_mixer_feed_reset(voice, sound->initial_paused);
+      audio_mixer_feed_reset(voice, sound->initial_paused || sound->observer.start_paused);
       retro_atomic_store_release_int(&voice->type, sound->type);
 
       switch (sound->type)
@@ -2859,7 +2860,7 @@ audio_mixer_voice_t* audio_mixer_play_s16(audio_mixer_sound_t* sound,
        * unlocked voice counts read the flag only once type says the
        * voice is claimed, so it has to be set by then. */
       voice->is_s16 = true;
-      audio_mixer_feed_reset(voice, sound->initial_paused);
+      audio_mixer_feed_reset(voice, sound->initial_paused || sound->observer.start_paused);
       retro_atomic_store_release_int(&voice->type, sound->type);
 
       switch (sound->type)
@@ -3097,7 +3098,7 @@ again:
       }
 
       if (voice->sound->observer.finished)
-         voice->sound->observer.finished(voice->sound->observer.user);
+         voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3291,7 +3292,7 @@ again:
       }
 
       if (voice->sound->observer.finished)
-         voice->sound->observer.finished(voice->sound->observer.user);
+         voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
       if (voice->stop_cb)
          voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3399,7 +3400,7 @@ again:
          }
 
          if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
-            voice->sound->observer.finished(voice->sound->observer.user);
+            voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
 
@@ -3549,7 +3550,7 @@ again:
             goto again;
          }
          if (st == AUDIO_PROCESS_END && voice->sound->observer.finished)
-            voice->sound->observer.finished(voice->sound->observer.user);
+            voice->next_serial = voice->sound->observer.finished(voice->sound->observer.user);
          if (voice->stop_cb)
             voice->stop_cb(voice->sound, AUDIO_MIXER_SOUND_FINISHED);
          audio_mixer_release(voice);
@@ -3645,15 +3646,47 @@ static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,
    }
 }
 
-void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
-      float volume_override, bool override)
+/* Only a prepared play can be handed off. Check the generation again
+ * under ownership: a stopped slot may already belong to another sound.
+ * Never wait on the mixer thread. The viewer can still start a late
+ * successor when it advances normally. */
+static audio_mixer_voice_t *audio_mixer_successor(size_t serial, bool s16,
+      unsigned *handled)
 {
    unsigned i;
-   audio_mixer_voice_t* voice = s_voices;
-
-   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
    {
+      audio_mixer_voice_t *v = &s_voices[i];
+      if ((*handled & (1u << i)) ||
+            retro_atomic_load_acquire_size(&v->clock_serial) != serial ||
+            !audio_mixer_voice_try_own(v))
+         continue;
+      if (retro_atomic_load_relaxed_int(&v->type) != AUDIO_MIXER_TYPE_NONE &&
+            retro_atomic_load_acquire_size(&v->clock_serial) == serial &&
+            v->is_s16 == s16 && v->sound->observer.start_paused)
+      {
+         *handled |= 1u << i;
+         retro_atomic_store_release_int(&v->paused, 0);
+         return v;
+      }
+      audio_mixer_voice_disown(v);
+   }
+   return NULL;
+}
+
+void audio_mixer_mix_unclipped(float* output, size_t frames,
+      float volume_override, bool override)
+{
+   unsigned i, handled = 0;
+
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
+   {
+      audio_mixer_voice_t *voice = &s_voices[i];
+      float *buffer = output;
+      size_t num_frames = frames;
+      size_t before, serial;
       float volume;
+      if (handled & (1u << i)) continue;
 
       /* An idle voice holds nothing to mix, and one a caller holds is
        * not ready to be: both are passed over, the second without
@@ -3670,6 +3703,10 @@ void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
          continue;
       }
 
+      handled |= 1u << i;
+mix_voice:
+      before = voice->mixed_frames;
+      voice->next_serial = 0;
       volume = (override) ? volume_override
          : audio_mixer_bits_float(
                retro_atomic_load_relaxed_int(&voice->volume));
@@ -3744,7 +3781,16 @@ void audio_mixer_mix_unclipped(float* buffer, size_t num_frames,
       }
 
       audio_mixer_feed_publish(voice);
+      serial = voice->next_serial;
+      if (serial) before = voice->mixed_frames - before;
       audio_mixer_voice_disown(voice);
+      if (serial && before <= num_frames &&
+            (voice = audio_mixer_successor(serial, false, &handled)) != NULL)
+      {
+         buffer += before * 2;
+         num_frames -= before;
+         goto mix_voice;
+      }
    }
 }
 
@@ -3766,15 +3812,19 @@ void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
    audio_mixer_base_flush();
 }
 
-void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
+void audio_mixer_mix_s16(int16_t* output, size_t frames,
       int32_t gain_override, bool override)
 {
-   unsigned i;
-   audio_mixer_voice_t* voice = s_voices;
+   unsigned i, handled = 0;
 
-   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++, voice++)
+   for (i = 0; i < AUDIO_MIXER_MAX_VOICES; i++)
    {
+      audio_mixer_voice_t *voice = &s_voices[i];
+      int16_t *buffer = output;
+      size_t num_frames = frames;
+      size_t before, serial;
       int32_t gain_q16;
+      if (handled & (1u << i)) continue;
 
       /* Idle voices and ones a caller holds are passed over, as in
        * audio_mixer_mix() above */
@@ -3789,6 +3839,10 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
          continue;
       }
 
+      handled |= 1u << i;
+mix_voice:
+      before = voice->mixed_frames;
+      voice->next_serial = 0;
       /* Already Q16 on both sides, so nothing is computed here. This
        * used to convert a float per voice per mix call, on the audio
        * thread, in the pipeline that exists to avoid float. */
@@ -3869,7 +3923,16 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
       if (mix_base && mix_base != mix_base_start)
          audio_mixer_base_flush();
       audio_mixer_feed_publish(voice);
+      serial = voice->next_serial;
+      if (serial) before = voice->mixed_frames - before;
       audio_mixer_voice_disown(voice);
+      if (serial && before <= num_frames &&
+            (voice = audio_mixer_successor(serial, true, &handled)) != NULL)
+      {
+         buffer += before * 2;
+         num_frames -= before;
+         goto mix_voice;
+      }
    }
    /* No final clamp: audio_mixer_mix_*_s16 saturate as they accumulate. */
 }

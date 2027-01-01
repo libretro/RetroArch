@@ -3636,6 +3636,9 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    }
    if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
    {
+#ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(rgui->media.queue, (struct gfx_music_player*)rgui->media_gpu.music_player);
+#endif
       gfx_thumbnail_set_repeat(&rgui->media_gpu, !once);
       gfx_thumbnail_animate(&rgui->media_gpu, now);
       if (!rgui->media.settings_open && gfx_thumbnail_take_completed(&rgui->media_gpu) && once)
@@ -3656,6 +3659,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
       video_player_set_threads(gfx_thumbnail_anim_threads_wanted());
       gfx_media_cpu_set_repeat(rgui->media_player, !once);
 #ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(rgui->media.queue, gfx_media_cpu_music(rgui->media_player));
       gfx_media_cpu_set_music_dims(rgui->media_player, rgui_media_music_dims());
 #endif
       if (gfx_media_cpu_poll(rgui->media_player, now) == VIDEO_PLAYER_ENDED)

@@ -1494,6 +1494,11 @@ gfx_media_cpu_t *gfx_media_cpu_new_music(const char *path,
    return p;
 }
 
+struct gfx_music_player *gfx_media_cpu_music(gfx_media_cpu_t *p)
+{
+   return p ? p->music : NULL;
+}
+
 void gfx_media_cpu_set_music_dims(gfx_media_cpu_t *p, unsigned dims)
 {
    if (p && p->music) p->music_dims = dims;

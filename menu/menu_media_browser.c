@@ -30,6 +30,9 @@
 #include "../gfx/video_driver.h"
 #include "../gfx/gfx_display.h"
 #include "../gfx/gfx_surface.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../gfx/gfx_music_player.h"
+#endif
 #include "../msg_hash_lbl_str.h"
 #include "../configuration.h"
 #include "../defaults.h"
@@ -45,6 +48,10 @@ struct menu_media_queue
    char **names;
    char *directory;
    size_t count, position;
+#ifdef HAVE_AUDIOMIXER
+   gfx_music_player_t *prepared;
+   bool attempted;
+#endif
 };
 
 bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
@@ -141,11 +148,59 @@ static bool menu_media_queue_item(const struct menu_row *item)
    return image_type_is_movie(type) || menu_media_music_supported(item->path);
 }
 
+#ifdef HAVE_AUDIOMIXER
+static void menu_media_queue_discard(menu_media_queue_t *q)
+{
+   if (q->prepared) gfx_music_player_close(q->prepared);
+   q->prepared = NULL;
+   q->attempted = false;
+}
+
+void menu_media_queue_prepare(menu_media_queue_t *q, gfx_music_player_t *player)
+{
+   const char *name;
+   char *path;
+   size_t size;
+   if (!q) return;
+   if (!config_get_ptr()->bools.media_player_continuous || !player)
+   {
+      if (q->attempted)
+      {
+         gfx_music_player_link(player, NULL);
+         menu_media_queue_discard(q);
+      }
+      return;
+   }
+   if (q->position + 1 >= q->count) return;
+   if (!q->attempted)
+   {
+      if (!gfx_music_player_near_end(player) ||
+            strcmp(path_basename(gfx_music_player_path(player)), q->names[q->position]))
+         return;
+      /* A failed open can leave an offer unclaimed. Retire it before
+       * preparing another file or publishing a new queue slot. */
+      if (q->prepared) menu_media_queue_discard(q);
+      q->attempted = true;
+      name = q->names[q->position + 1];
+      if (!menu_media_music_supported(name)) return;
+      size = strlen(q->directory) + strlen(name) + 2;
+      if (!(path = (char*)malloc(size))) return;
+      fill_pathname_join_special(path, q->directory, name, size);
+      q->prepared = gfx_music_player_prepare_next(path);
+      free(path);
+   }
+   if (q->prepared) gfx_music_player_link(player, q->prepared);
+}
+#endif
+
 void menu_media_queue_free(menu_media_queue_t *queue)
 {
    size_t i;
    if (!queue)
       return;
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_discard(queue);
+#endif
    for (i = 0; i < queue->count; i++)
       free(queue->names[i]);
    free(queue->names);
@@ -245,6 +300,13 @@ bool menu_media_queue_step(
       if (menu_media_queue_item(&list->list[i])
             && string_is_equal(list->list[i].path, queue->names[next]))
       {
+#ifdef HAVE_AUDIOMIXER
+         if (direction > 0 && queue->attempted && queue->prepared)
+            gfx_music_player_offer(&queue->prepared);
+         else
+            menu_media_queue_discard(queue);
+         queue->attempted = false;
+#endif
          queue->position = next;
          menu_st->selection_ptr = i;
          if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)

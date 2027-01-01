@@ -183,7 +183,12 @@ bool menu_media_controls_complete(menu_media_controls_t *media)
 {
    if (!config_get_ptr()->bools.media_player_continuous || !media->queue
          || !menu_media_queue_step(media->queue, menu_state_get_ptr(), 1))
+   {
+#ifdef HAVE_AUDIOMIXER
+      menu_media_queue_prepare(media->queue, NULL);
+#endif
       return false;
+   }
    /* The completed file can remain the playback target until the next frame. */
    gfx_media_controls_cancel_pointer(&media->controls);
    return true;
@@ -218,6 +223,9 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
       media->settings_open = false;
       return false;
    }
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_prepare(media->queue, NULL);
+#endif
    media->statusbars_active = false;
    menu_media_display_publish(media, true);
    media_pick_close(media);
@@ -686,6 +694,11 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       return;
    }
    once = menu_media_controls_continuous(media, shown);
+#ifdef HAVE_AUDIOMIXER
+   menu_media_queue_prepare(media->queue, (struct gfx_music_player*)(
+         primary && primary->music_player ? primary->music_player :
+         secondary ? secondary->music_player : NULL));
+#endif
    completed = gfx_thumbnail_take_completed(primary);
    completed = gfx_thumbnail_take_completed(secondary) || completed;
    memset(&target, 0, sizeof(target));

@@ -20,6 +20,7 @@ gfx_media_cpu_t *gfx_media_cpu_new(gfx_anim_preview_t *session,
 gfx_media_cpu_t *gfx_media_cpu_new_music(const char *path,
       gfx_media_cpu_present_t present, void *user, unsigned dims);
 /* Frames from the next poll on are of packed size @dims. */
+struct gfx_music_player *gfx_media_cpu_music(gfx_media_cpu_t *player);
 void gfx_media_cpu_set_music_dims(gfx_media_cpu_t *player, unsigned dims);
 #endif
 /* Before the first poll: the caller keeps no more of a frame than fits
