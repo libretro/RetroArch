@@ -755,13 +755,18 @@ static void check_shared_icons(ozone_handle_t *ozone)
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] = NULL;
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] = NULL;
       ozone_generate_icons(ozone->icons_textures, OZONE_ENTRIES_ICONS_TEXTURE_LAST,
-            false, false, &scratch, ozone);
+            false, false, &scratch, ozone, NULL);
       CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] == &folder,
             "entry uses the generated Home folder");
       CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] == &tab &&
             ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] == &play,
             "built-in shapes reuse sidebar and pending entry uploads");
+      ozone->tab_textures[OZONE_TAB_TEXTURE_MAIN_MENU] = &tab;
+      ozone->textures[OZONE_TEXTURE_RETROARCH] = i ? &other : &tab;
       ozone_detach_icons(ozone);
+      CHECK(ozone->tab_textures[OZONE_TAB_TEXTURE_MAIN_MENU] == &tab &&
+            ozone->textures[OZONE_TEXTURE_RETROARCH] == (i ? &other : NULL),
+            "detach a borrowed logo and preserve a separate custom logo");
       CHECK(!ozone->home.icons[OZ_HOME_HISTORY] &&
             !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] &&
             ozone->home.icons[OZ_HOME_LOAD] == &folder &&

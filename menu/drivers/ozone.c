@@ -3754,6 +3754,9 @@ static void ozone_icons_snapshot(gfx_surface_t *const *slots,
 static void ozone_detach_icons(ozone_handle_t *ozone)
 {
    unsigned i;
+   if (ozone->textures[OZONE_TEXTURE_RETROARCH] ==
+         ozone->tab_textures[OZONE_TAB_TEXTURE_MAIN_MENU])
+      ozone->textures[OZONE_TEXTURE_RETROARCH] = NULL;
    for (i = 0; i < OZ_HOME_COUNT; i++)
       if (ozone->borrowed_home[i])
       {
@@ -14417,14 +14420,12 @@ static void ozone_thumbnails_reload(ozone_handle_t *ozone)
 
 static void ozone_generate_icons(gfx_surface_t **slots,
       unsigned count, bool sidebar, bool supports_rgba, uint32_t **scratch,
-      ozone_handle_t *shared)
+      ozone_handle_t *shared, menu_icon_batch_t *batch)
 {
    /* One-based entry indices keep the lookup small on 64-bit targets.
     * Custom packs may assign distinct images to any two slots. */
    uint16_t owners[OZONE_SHAPE_LAST] = {0};
    unsigned i;
-   unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
-   menu_icon_batch_t *batch = menu_icon_batch_begin(size * size, true, true);
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
@@ -14458,7 +14459,7 @@ static void ozone_generate_icons(gfx_surface_t **slots,
       if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
          ozone_upload_mask(&slots[i], shape, supports_rgba, scratch, 0, batch);
    }
-   menu_icon_batch_end(batch);
+   menu_icon_batch_flush(batch);
    /* A pending owner may have failed even at the smallest size. */
    if (shared)
       for (i = 0; i < count; i++)
@@ -14475,6 +14476,7 @@ struct ozone_reset_work
 {
    ozone_handle_t *ozone;
    uint32_t *scratch;
+   menu_icon_batch_t *batch;
    bool is_threaded;
    bool supports_rgba;
 };
@@ -14485,6 +14487,7 @@ static void ozone_reset_layout_and_textures(void *data)
    ozone_handle_t *ozone         = work->ozone;
    settings_t *settings          = config_get_ptr();
    bool supports_rgba            = work->supports_rgba;
+   unsigned size                 = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
 
    ozone_set_layout(ozone, settings->paths.directory_assets,
          settings->bools.ozone_collapse_sidebar, work->is_threaded);
@@ -14496,12 +14499,8 @@ static void ozone_reset_layout_and_textures(void *data)
       gfx_surface_submit_named_now(ozone->textures, ARRAY_SIZE(OZONE_TEXTURES_FILES),
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
    else
-   {
-      ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_RETROARCH],
-            OZONE_TAB_TEXTURE_MAIN_MENU, supports_rgba, &work->scratch, 0, NULL);
       ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
             OZONE_SHAPE_BORDER, supports_rgba, &work->scratch, 0, NULL);
-   }
 
 #ifdef HAVE_LIBNX
    if (work->scratch)
@@ -14521,13 +14520,25 @@ static void ozone_reset_layout_and_textures(void *data)
    if (settings->bools.ozone_custom_icons)
       gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_tab_texture_path, ozone, supports_rgba);
+   work->batch = menu_icon_batch_begin(size * size, true, true);
    ozone_generate_icons(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
-         true, supports_rgba, &work->scratch, NULL);
+         true, supports_rgba, &work->scratch, NULL, work->batch);
+
+   /* The built-in header logo is the main tab's exact mask. Custom
+    * packs supply their own logo and the sidebar owns its surface. */
+   if (!settings->bools.ozone_custom_icons)
+   {
+      gfx_surface_t *main_tab = ozone->tab_textures[OZONE_TAB_TEXTURE_MAIN_MENU];
+      if (!ozone->textures[OZONE_TEXTURE_RETROARCH] && GFX_SURFACE_HANDLE(main_tab))
+         ozone->textures[OZONE_TEXTURE_RETROARCH] = main_tab;
+      else
+         ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_RETROARCH],
+               OZONE_TAB_TEXTURE_MAIN_MENU, supports_rgba, &work->scratch, 0, NULL);
+   }
 
    {
       unsigned i;
-      menu_icon_batch_t *batch = menu_icon_batch_begin(
-            OZONE_ICON_SIZE * OZONE_ICON_SIZE, true, true);
+      menu_icon_batch_t *batch = work->batch;
       for (i = 0; i < OZ_HOME_COUNT; i++)
       {
          unsigned shape = ozone_home_style[i].shape;
@@ -14544,7 +14555,7 @@ static void ozone_reset_layout_and_textures(void *data)
                   &work->scratch, 0, batch);
       }
       ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch);
-      menu_icon_batch_end(batch);
+      menu_icon_batch_flush(batch);
    }
 
    /* Theme textures */
@@ -14567,6 +14578,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       menu_button_textures_init();
       work.ozone         = ozone;
       work.scratch       = NULL;
+      work.batch         = NULL;
       work.is_threaded   = is_threaded;
       work.supports_rgba = gfx_surface_wants_rgba();
       ozone->flags |= OZONE_FLAG_HAS_ALL_ASSETS;
@@ -14592,7 +14604,8 @@ static void ozone_context_reset(void *data, bool is_threaded)
       }
       ozone_generate_icons(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST, false, work.supports_rgba, &work.scratch,
-            settings->bools.ozone_custom_icons ? NULL : ozone);
+            settings->bools.ozone_custom_icons ? NULL : ozone, work.batch);
+      menu_icon_batch_end(work.batch);
 
 #ifdef HAVE_RQR
       menu_qr_icons_load(ozone->icons_textures + OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST);

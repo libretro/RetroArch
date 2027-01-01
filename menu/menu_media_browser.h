@@ -31,6 +31,8 @@ void menu_icon_batch_submit(menu_icon_batch_t *batch, struct gfx_surface *surfac
 typedef void (*menu_icon_render_t)(struct texture_image *, unsigned, unsigned);
 bool menu_icon_batch_mask(menu_icon_batch_t *batch, struct gfx_surface *surface,
       menu_icon_render_t render, unsigned shape, unsigned limit, bool rgba);
+/* Finish pending uploads but retain the canvases for the next group. */
+void menu_icon_batch_flush(menu_icon_batch_t *batch);
 void menu_icon_batch_end(menu_icon_batch_t *batch);
 bool menu_icon_submit(struct gfx_surface *surface,
       struct texture_image *image, size_t count);

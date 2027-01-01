@@ -911,11 +911,11 @@ static void menu_icon_render_mask(unsigned i, void *data)
 }
 #endif
 
-static void menu_icon_batch_flush(menu_icon_batch_t *batch)
+void menu_icon_batch_flush(menu_icon_batch_t *batch)
 {
 #ifdef HAVE_THREADS
    unsigned i;
-   if (!batch->count)
+   if (!batch || !batch->count)
       return;
    for (i = 0; i < batch->count; i++)
       if (batch->masks[i].render)
