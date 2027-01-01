@@ -6,6 +6,8 @@ struct quick_item
    char title[192], value[96];
    enum msg_hash_enums id;
    enum menu_button_symbol button;
+   float fraction;
+   bool slider;
 };
 
 struct quick_column
@@ -19,7 +21,7 @@ struct quick_column
 struct quick_page
 {
    struct quick_column root, middle, child;
-   char middle_title[192];
+   char middle_title[192], preset[192];
    char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
    unsigned dims;
    int row, left, rail, slide, width, mouse_x, mouse_y;
@@ -125,10 +127,14 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    menu_entry_get(&entry, 0, index, NULL, true);
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
+   item->slider = menu_shader_slider(&entry);
+   item->fraction = item->slider ? entry.shader_fraction : 0.0f;
    item->button = quick_binding_symbol(entry.type);
    item->id = entry.type >= MENU_SETTINGS_REMAPPING_PORT_BEGIN
          && entry.type < MENU_SETTINGS_REMAPPING_PORT_END
          ? MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS : entry.enum_idx;
+   if (item->slider)
+      item->id = MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS;
    strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
    strlcpy(item->value, (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? "[x]" :
          entry.value, sizeof(item->value));
@@ -355,7 +361,7 @@ static void quick_edit_column(struct quick_column *col, enum quick_mode mode, in
       else
       {
          item->id = n == 2 ? MENU_ENUM_LABEL_RESTART_CONTENT :
-               n == 0 ? MENU_ENUM_LABEL_CORE_OPTIONS : MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS;
+               n == 0 ? MENU_ENUM_LABEL_CORE_OPTIONS : MSG_QUICK_EDIT_SORT;
          title = msg_hash_to_str(quick_choices[n]);
          strlcpy(item->value,"...",sizeof(item->value));
       }
@@ -487,6 +493,18 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    q->mouse_y = VIDEO_POS_Y(pos);
    q->preview_slot = MENU_SAVESTATE_ROW_NONE;
    q->preview_width = 0;
+   q->preset[0] = 0;
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   /* Show the running preset, even when the pass list has pending edits. */
+   if (level && config_get_ptr()->bools.video_shader_enable &&
+         string_is_equal(list->list[0].label,MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE_STR))
+   {
+      video_shader_ctx_t live = {0};
+      video_shader_driver_get_current_shader(&live);
+      if (live.data && *live.data->loaded_preset_path)
+         strlcpy(q->preset,path_basename(live.data->loaded_preset_path),sizeof(q->preset));
+   }
+#endif
    if (level && !quick_editor.mode && config_get_ptr()->bools.savestate_thumbnail_enable)
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);

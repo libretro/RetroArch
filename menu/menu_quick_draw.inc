@@ -2,6 +2,40 @@ static unsigned quick_glyph(enum msg_hash_enums id)
 {
    switch (id)
    {
+      case MSG_QUICK_EDIT_SORT: return QUICK_ICON_SORT;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION:
+      case MENU_ENUM_LABEL_INFORMATION: return QUICK_ICON_INFO;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_REWIND:
+      case MENU_ENUM_LABEL_REWIND_SETTINGS: return QUICK_ICON_REWIND;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY: return QUICK_ICON_CLOCK;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_OVERLAYS: return QUICK_ICON_DISPLAY;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
+      case MENU_ENUM_LABEL_PLAY_REPLAY: return QUICK_ICON_PLAY;
+      case MENU_ENUM_LABEL_RECORD_REPLAY: return QUICK_ICON_RECORD;
+      case MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING:
+      case MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING:
+      case MENU_ENUM_LABEL_HALT_REPLAY: return QUICK_ICON_STOP;
+      case MENU_ENUM_LABEL_SHADER_APPLY_CHANGES: return QUICK_ICON_CHECK;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER: return QUICK_ICON_FOLDER;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET: return QUICK_ICON_LOAD;
+      case MSG_PROFILE_QR_SHARE: return QUICK_ICON_SIGNAL;
+      case MSG_PROFILE_QR_SCAN: return QUICK_ICON_CAMERA;
+      case MSG_PROFILE_QR_PASTE: return QUICK_ICON_LOAD;
+      case MSG_PROFILE_QR_UNDO: return QUICK_ICON_RESET;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME: return QUICK_ICON_SAVE;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND: return QUICK_ICON_PREPEND;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND: return QUICK_ICON_ADD;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS: return QUICK_ICON_SCALE;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS: return QUICK_ICON_OPTIONS;
+      case MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_PASS:
+      case MENU_ENUM_LABEL_VIDEO_SHADER_NUM_PASSES: return QUICK_ICON_SHADER;
       case MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS: return QUICK_ICON_EDIT;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
       case MENU_ENUM_LABEL_RESUME_CONTENT: return QUICK_ICON_PLAY;
@@ -105,7 +139,14 @@ static void quick_icon(void *ctx,
       { 0, 16, 124, 146, 341, 16, 16, 16, 16 },
       { 511, 257, 257, 257, 257, 257, 511, 16, 124 },
       { 0, 511, 0, 31, 128, 479, 128, 0, 0 },
-      { 63, 0, 15, 256, 135, 192, 96, 48, 24 }
+      { 63, 0, 15, 256, 135, 192, 96, 48, 24 },
+      { 124, 130, 273, 257, 273, 273, 273, 130, 124 },
+      { 0, 264, 396, 462, 495, 462, 396, 264, 0 },
+      { 0, 159, 128, 143, 128, 323, 128, 0, 0 },
+      { 0, 256, 384, 192, 97, 51, 30, 12, 0 },
+      { 0, 15, 511, 257, 257, 257, 257, 511, 0 },
+      { 480, 384, 320, 32, 16, 8, 5, 3, 15 },
+      { 0, 0, 128, 479, 128, 31, 0, 511, 0 }
    };
    int i, j;
    unsigned shape = quick_glyph(id);
@@ -138,7 +179,7 @@ static void quick_icon(void *ctx,
 
 static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme, const struct quick_column *col,
-      int left, int width, bool active, bool labels)
+      int origin, int span, bool active, bool labels)
 {
    int u = quick_view.row, i, gap = MAX(1,u/16);
    float scale = u * 0.39f / font->size;
@@ -151,9 +192,19 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
       unsigned glyph = quick_glyph(item->id);
+      bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
+      bool detail = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS ||
+            item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS ||
+            item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS;
+      int left = origin, width = span;
       int end = left + width - 4*gap;
       unsigned ink = selected ? theme->selected_text : theme->text;
       char text[sizeof(item->title)];
+      if (detail && width >= 4*u)
+      {
+         left += u/3;
+         width -= u/3;
+      }
       if (!labels)
       {
          unsigned tint = selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,ink >> 8,30);
@@ -164,6 +215,18 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
             inset = gap;
          menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
                selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
+         if (pass && width >= 2*u)
+            menu_tile_rect(info,left+inset,y+inset,width-2*inset,MAX(1,gap/2),theme->accent);
+         if (item->slider && active && width >= 3*u)
+         {
+            int track = end-left-u;
+            int fill = (int)(item->fraction*track);
+            int bar = y+u-3*gap;
+            menu_tile_quad(info,left+u,bar,track,gap,ink>>8,0.28f,NULL);
+            if (fill)
+               menu_tile_rect(info,left+u,bar,fill,gap,theme->accent);
+            menu_tile_rect(info,left+u+fill-gap,bar-gap,2*gap,3*gap,ink>>8);
+         }
          if (selected && active)
             menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
          if (selected && col->moving)
@@ -193,7 +256,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       else if (labels && *item->value && active)
       {
          strlcpy(text,item->value,sizeof(text));
-         menu_tile_clip(font,text,sizeof(text),width/3,scale);
+         menu_tile_clip(font,text,sizeof(text),pass ? width/2 : width/3,scale);
          gfx_display_draw_text(font,text,end,y+u*5/8,info->dims,
                ink,TEXT_ALIGN_RIGHT,scale,false,0.0f,false);
          end -= font_driver_get_message_width((void*)font,text,strlen(text),scale)+3*gap;
@@ -209,7 +272,7 @@ static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
    {
       int track = (col->count-col->pinned)*u;
       int height = MAX(gap,(int)(track*col->count/col->total));
-      menu_tile_rect(info,left+width-gap,u+(int)((track-height)*col->start/
+      menu_tile_rect(info,origin+span-gap,u+(int)((track-height)*col->start/
                (col->total-col->count)),gap,height,theme->scrollbar);
    }
 }
@@ -276,8 +339,18 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    }
    if (q->width >= 2*u)
    {
+      int room = q->width-u;
+      if (*q->preset && q->width >= 5*u)
+      {
+         float preset_scale = u*0.34f/font->size;
+         strlcpy(title,q->preset,sizeof(title));
+         menu_tile_clip(font,title,sizeof(title),room/2,preset_scale);
+         gfx_display_draw_text(font,title,x+q->width-u/2,u*2/3,info->dims,
+               theme->hint,TEXT_ALIGN_RIGHT,preset_scale,false,0.0f,false);
+         room -= font_driver_get_message_width((void*)font,title,strlen(title),preset_scale)+u/3;
+      }
       strlcpy(title,q->title,sizeof(title));
-      menu_tile_clip(font,title,sizeof(title),q->width-u,scale);
+      menu_tile_clip(font,title,sizeof(title),room,scale);
       gfx_display_draw_text(font,title,x+u/2,u*2/3,info->dims,theme->header_text,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
@@ -349,7 +422,16 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    else if (q->left > u)
       canvas->text(data,u/2,0,q->left-u,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),QUICK_ACCENT);
    if (q->width >= 2*u)
-      canvas->text(data,q->left+slide+u/2,0,q->width-u,q->title,QUICK_ACCENT);
+   {
+      int start = q->left+slide+u/2;
+      int room = q->width-u;
+      if (*q->preset && room >= 5*u)
+      {
+         canvas->text(data,start+3*u,0,room-3*u,q->preset,QUICK_TEXT);
+         room = 3*u;
+      }
+      canvas->text(data,start,0,room,q->title,QUICK_ACCENT);
+   }
    if (*q->hint)
       canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,q->hint,QUICK_TEXT);
    if (q->preview_width)
@@ -371,10 +453,35 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          bool focus = i == col->focus;
          int gap = focus && active && q->focus > 0.5f ? 1 : 2;
          int icon = MAX(9,u/2-gap+1);
+         bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
+         const char *caption = item->title;
          int value = active && *item->value && strcmp(item->value,"...") ? width/3 : 0;
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
+         /* The bitmap font can fit the pass number or the filename
+          * prefix, but rarely both beside a repeated Shader label. */
+         if (pass && width >= 2*u)
+         {
+            const char *number = strrchr(caption,'#');
+            if (number)
+            {
+               caption = number;
+               if (value)
+                  value = MAX(value,width-3*u);
+            }
+            canvas->rect(data,x+gap,y+gap,width-2*gap,1,QUICK_ACCENT);
+         }
+         else if (item->id == MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS)
+            caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER);
+         else if (item->id == MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS)
+            caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCALE);
+         if (item->slider && active && width >= 3*u)
+         {
+            int track = width-u-2*gap;
+            canvas->rect(data,x+u,y+u-gap-2,track,1,QUICK_TEXT);
+            canvas->rect(data,x+u+(int)(track*item->fraction)-1,y+u-gap-3,2,3,QUICK_ACCENT);
+         }
          if (focus && col->moving)
          {
             canvas->rect(data,x+gap,y+gap,width-2*gap,1,QUICK_ACCENT);
@@ -385,7 +492,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          else
             quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
-            canvas->text(data,x+u,y,width-u-value-gap,item->title,color);
+            canvas->text(data,x+u,y,width-u-value-gap,caption,color);
          if (value && width >= 2*u)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }

@@ -20,6 +20,8 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
       {24,42},{40,42},{43,45}, {54,57},{64,55},{58,31},
       {54,7},{41,15},{32,15}
    };
+   static const ozone_point_t back_left[] = {{4,32},{29,12},{29,52}};
+   static const ozone_point_t back_right[] = {{31,32},{56,12},{56,52}};
    int i;
    (void)limit;
    image->width = image->height = MENU_ART_SIZE;
@@ -137,6 +139,13 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_BOX(32,50,4,5,0,false);
          QM_BOX(32,54,15,2.5,2.5,false);
          break;
+      case QUICK_ICON_PREPEND:
+         QM_LINE(43,10,43,34,3);
+         QM_LINE(31,22,55,22,3);
+         QM_LINE(10,20,19,20,3);
+         QM_LINE(10,34,27,34,3);
+         QM_LINE(10,48,50,48,3);
+         break;
       case QUICK_ICON_ADD:
          QM_LINE(43,28,43,52,3);
          QM_LINE(31,40,55,40,3);
@@ -151,6 +160,40 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_LINE(31,49,49,31,5);
          QM_LINE(54,24,57,27,3);
          QM_DISC(26,54,3,false);
+         break;
+      case QUICK_ICON_INFO:
+         QM_DISC(32,32,26,false);
+         QM_DISC(32,32,20,true);
+         QM_DISC(32,22,4,false);
+         QM_LINE(32,32,32,44,3.5);
+         break;
+      case QUICK_ICON_REWIND:
+         QM_POLY(back_left);
+         QM_POLY(back_right);
+         break;
+      case QUICK_ICON_SORT:
+         QM_LINE(8,15,34,15,3);
+         QM_LINE(8,31,26,31,3);
+         QM_LINE(8,47,18,47,3);
+         QM_LINE(46,12,46,51,3);
+         QM_LINE(35,40,46,51,3);
+         QM_LINE(57,40,46,51,3);
+         break;
+      case QUICK_ICON_CHECK:
+         QM_LINE(10,32,25,47,5);
+         QM_LINE(25,47,54,16,5);
+         break;
+      case QUICK_ICON_FOLDER:
+         QM_BOX(19,20,13,9,4,false);
+         QM_BOX(32,35,26,18,5,false);
+         QM_BOX(32,35,20,12,1,true);
+         break;
+      case QUICK_ICON_SCALE:
+         QM_LINE(11,53,53,11,3);
+         QM_LINE(35,11,53,11,3);
+         QM_LINE(53,11,53,29,3);
+         QM_LINE(11,35,11,53,3);
+         QM_LINE(11,53,29,53,3);
          break;
       case QUICK_ICON_MOVE:
          QM_LINE(15,24,32,8,4);
