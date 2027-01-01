@@ -713,7 +713,7 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
 #endif
 }
 
-/* None here: the stream's own handle lets no other write the file */
+/* None here: the caller seeks and writes */
 int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
       const void *s, uint64_t len, int64_t offset)
 {
@@ -870,7 +870,10 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         return stream;
     }
 
-    if ((stream->fh = uwp_open_handle(path, access, FILE_SHARE_READ,
+    /* Others may read and write the file, but not rename or replace it:
+     * uwp_positional_handle() opens it by its path again */
+    if ((stream->fh = uwp_open_handle(path, access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 disposition, 0)) == INVALID_HANDLE_VALUE)
         goto error;
 

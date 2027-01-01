@@ -56,8 +56,7 @@ static HANDLE counted_open(const wchar_t *path, DWORD access, DWORD share,
    InterlockedIncrement(&opens);
    if (overlapped)
       InterlockedIncrement(&overlapped_opens);
-   if ((overlapped && refuse_overlapped)
-         || (refuse_second && (share & FILE_SHARE_WRITE)))
+   if ((overlapped && refuse_overlapped) || refuse_second)
    {
       SetLastError(ERROR_ACCESS_DENIED);
       return INVALID_HANDLE_VALUE;
@@ -935,9 +934,9 @@ static void check_read_at(void)
    refuse_overlapped = false;
 
    /* No second handle at all: the caller seeks, and it is asked once */
-   refuse_second = true;
    CHECK((f = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0))
          != NULL);
+   refuse_second = true;
    opens = 0;
    if (f)
    {
@@ -951,12 +950,57 @@ static void check_read_at(void)
    free(big);
 }
 
+/* A file being read can be opened to be written, and the reverse; what
+ * is open can't be renamed away or replaced */
+static void check_sharing(void)
+{
+   libretro_vfs_implementation_file *r, *w;
+   char path[MAX_PATH + 32], other[MAX_PATH + 32];
+   char buf[8];
+   scheme = "local";
+   local_path(path, sizeof(path), "vfs_uwp_share.bin");
+   local_path(other, sizeof(other), "vfs_uwp_other.bin");
+   CHECK(filestream_write_file(path, "01234567", 8));
+   CHECK(filestream_write_file(other, "other", 5));
+   r = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   w = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ_WRITE
+         | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+   CHECK(r && w);
+   if (r && w)
+   {
+      CHECK(retro_vfs_file_write_impl(w, "xy", 2) == 2);
+      CHECK(retro_vfs_file_read_impl(r, buf, 4) == 4 && !memcmp(buf, "xy23", 4));
+      CHECK(retro_vfs_file_read_at_impl(r, buf, 2, 0) == 2 && !memcmp(buf, "xy", 2));
+      CHECK(retro_vfs_file_truncate_impl(w, 6) == 0);
+      CHECK(retro_vfs_file_read_impl(r, buf, 8) == 2 && !memcmp(buf, "45", 2));
+   }
+   if (r)
+      retro_vfs_file_close_impl(r);
+   if (w)
+      retro_vfs_file_close_impl(w);
+   w = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+   CHECK(w && retro_vfs_file_write_impl(w, "log", 3) == 3);
+   r = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(r && retro_vfs_file_read_impl(r, buf, 8) == 3 && !memcmp(buf, "log", 3));
+   if (w)
+      retro_vfs_file_close_impl(w);
+   CHECK(retro_vfs_file_rename_impl(path, other) != 0);
+   CHECK(retro_vfs_file_rename_impl(other, path) != 0);
+   CHECK(retro_vfs_file_remove_impl(path) != 0);
+   if (r)
+      retro_vfs_file_close_impl(r);
+   CHECK(path_get_size(path) == 3 && path_get_size(other) == 5);
+   CHECK(retro_vfs_file_remove_impl(path) == 0);
+   CHECK(retro_vfs_file_remove_impl(other) == 0);
+}
+
 int main(void)
 {
    static const char *const schemes[] = { "smb", "nfs" };
    int i;
    check_local();
    check_read_at();
+   check_sharing();
    for (i = 0; i < 2; i++)
    {
       scheme = schemes[i];
