@@ -2134,6 +2134,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
 
 static void overlay_canvas_save(bool copy)
 {
+   const char *msg;
    bool ok;
    copy = copy || overlay_editor_draft();
    ok = !copy && overlay_editor_save();
@@ -2143,7 +2144,7 @@ static void overlay_canvas_save(bool copy)
       retro_atomic_fetch_and_int(&canvas_visible, ~1);
       return;
    }
-   const char *msg = msg_hash_to_str(ok
+   msg = msg_hash_to_str(ok
          ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_ERROR);
    runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);

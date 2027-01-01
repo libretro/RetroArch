@@ -55,7 +55,7 @@ def griffin_errors():
             '-DD3DCOLORVALUE_DEFINED', '-Dsmall=char',
             '-I.', '-Ilibretro-common/include', '-Ideps', '-Ideps/rcheevos/include',
             '-Iinput/include', '-Igfx/include', '-fsyntax-only', '-Xclang',
-            '-ast-dump'] + defines + ['griffin/griffin.c']
+            '-ast-dump', '-Werror=declaration-after-statement'] + defines + ['griffin/griffin.c']
     errors = []
     function = b''
     casts = 0
@@ -73,7 +73,7 @@ def griffin_errors():
             if pending:
                 casts += 1
         if proc.wait() or not casts:
-            sys.exit('Could not inspect Windows Griffin implicit void pointer casts')
+            sys.exit('Windows Griffin syntax or implicit pointer cast scan failed')
     return errors
 
 
