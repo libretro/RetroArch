@@ -1,4 +1,5 @@
 # Future
+- D3D12: The menu no longer waits for the GPU for every font it makes again when its size or layout changes, nor does a frame when a hardware core moves to new textures
 - GL/GLCORE: Movies and pictures shown with a shader preset no longer have OpenGL asked for its state a dozen times or more a frame, which can make its driver thread catch up each time, nor is it asked once a frame while a game runs with a GLSL preset
 - GL/GLCORE: The menu's glow, backdrop blur, 3D models and game preview no longer ask OpenGL for its state while they draw, which can make its driver thread catch up each time
 - GLCORE: Movies in the menu are uploaded and drawn without asking OpenGL for its state, which made its driver thread catch up several times a frame. GL asks less when a movie's frame is uploaded

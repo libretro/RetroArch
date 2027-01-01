@@ -4029,26 +4029,17 @@ static void d3d12_font_free(void* data, bool is_threaded)
    if (!font)
       return;
 
-   /* Wait for the GPU to finish any in-flight commands that
-    * might still reference the font texture.  Without this,
-    * releasing the texture while the GPU is drawing with it
-    * causes a crash (e.g. when changing Font Scale in XMB). */
-   if (font->d3d12)
-   {
-      d3d12_video_t *d3d12 = font->d3d12;
-      d3d12_queue_drain(d3d12);
-   }
-
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
 
-   /* Drained above */
+   /* The menu makes its fonts again when its layout changes: what the
+    * GPU still draws from goes once it is done, no frame waits for it */
    d3d12_font_unmap(font);
-   d3d12_release_texture(NULL, &font->texture);
+   d3d12_release_texture(font->d3d12, &font->texture);
    {
       unsigned i;
       for (i = 0; i < font->retired_count; i++)
-         d3d12_release_texture(NULL, &font->retired[i].texture);
+         d3d12_release_texture(font->d3d12, &font->retired[i].texture);
    }
 
    free(font->acc);
@@ -8546,6 +8537,30 @@ static void d3d12_hw_direct_slot_free(d3d12_video_t *d3d12,
    memset(entry, 0, sizeof(*entry));
 }
 
+/* The same of an entry a frame up to @read may have been recorded with:
+ * its descriptor and its hold on the texture go once that is done */
+static void d3d12_hw_direct_slot_retire(d3d12_video_t *d3d12,
+      d3d12_frame_srv_t *entry, UINT64 read)
+{
+   d3d12_texture_t *old = NULL;
+   if (     d3d12->queue.fence
+         && d3d12->queue.fence->lpVtbl->GetCompletedValue(
+               d3d12->queue.fence) < read
+         && (old = (d3d12_texture_t*)calloc(1, sizeof(*old))))
+   {
+      AddRef(entry->resource);
+      old->handle            = entry->resource;
+      old->srv_heap          = &d3d12->desc.srv_heap;
+      old->desc.MipLevels    = 1;
+      old->cpu_descriptor[0] = entry->cpu;
+      entry->cpu.ptr         = 0; /* the retired one's to give back */
+      d3d12_retire(d3d12, old, NULL, read);
+   }
+   else if (d3d12->queue.fence)
+      d3d12_fence_wait(d3d12, read);
+   d3d12_hw_direct_slot_free(d3d12, entry);
+}
+
 /* ID3D12Resource::GetDesc is struct-by-value in the C vtable and
  * mingw cannot call it as declared; called as what it is. */
 static void d3d12_resource_get_desc(D3D12Resource resource,
@@ -8676,13 +8691,10 @@ static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
    if (d3d12->hw_direct.cache[i].resource)
    {
       /* All taken: a core's textures changed, which is a change of
-       * resolution. The descriptor unread longest is written over, which
-       * a frame still on the queue may have been recorded with. */
-      if (     d3d12->queue.fence
-            && d3d12->queue.fence->lpVtbl->GetCompletedValue(
-                  d3d12->queue.fence) < d3d12->hw_direct.cache_read[i])
-         d3d12_queue_drain(d3d12);
-      d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.cache[i]);
+       * resolution. The one unread longest makes room; a frame still on
+       * the queue may have been recorded with it, and is not waited for. */
+      d3d12_hw_direct_slot_retire(d3d12, &d3d12->hw_direct.cache[i],
+            d3d12->hw_direct.cache_read[i]);
    }
 
    if (!d3d12_frame_srv_make(d3d12, resource, format,

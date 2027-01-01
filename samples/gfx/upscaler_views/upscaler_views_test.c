@@ -573,6 +573,7 @@ typedef struct
    void *srv_heap;
    bool media_storage_only;
    D3D12_CPU_DESCRIPTOR_HANDLE rt_view;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu_descriptor[1];
    D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor[1];
 } d3d12_texture_t;
 
@@ -634,6 +635,7 @@ typedef unsigned DWORD;
 typedef struct
 {
    D3D12Resource resource;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu;
    D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 } d3d12_frame_srv_t;
 
@@ -937,7 +939,10 @@ static const d3d12_cmd_vtbl_t fake_cmd_vtbl = {
 #define vkCmdSetBlendConstants(cmd, values) ((void)(values))
 #define d3d12_chain_history(c) ((c)->shader_preset->history_size)
 #define d3d12_own_filter(driver, chain, nearest) ((void)0)
-static unsigned srv_made, srv_freed, queue_drains;
+static unsigned srv_made, srv_freed, srv_retired, retired_holds, fence_waits;
+static UINT64 retired_fence;
+#define AddRef(resource) ((void)(resource), retired_holds++)
+typedef void IUnknown;
 
 static uint64_t test_completed(struct test_fence *f) { return f->done; }
 
@@ -948,6 +953,7 @@ static bool d3d12_frame_srv_make(d3d12_video_t *d, D3D12Resource res,
    (void)fmt;
    entry->resource = res;
    entry->gpu.ptr  = ++srv_made;
+   entry->cpu.ptr  = srv_made;
    return true;
 }
 
@@ -964,10 +970,22 @@ static bool vulkan_filter_chain_reads_in_place(vulkan_filter_chain_t *c)
    return c->reads;
 }
 
-static void d3d12_queue_drain(d3d12_video_t *d)
+static void d3d12_fence_wait(d3d12_video_t *d, UINT64 value)
 {
-   queue_drains++;
-   d->queue.fence->done = ++d->queue.fenceValue;
+   if (d->queue.fence->done < value)
+      fence_waits++;
+}
+
+static void d3d12_retire(d3d12_video_t *d, d3d12_texture_t *texture,
+      IUnknown *object, UINT64 fence)
+{
+   (void)d;
+   (void)object;
+   CHECK(texture->handle && texture->cpu_descriptor[0].ptr
+         && texture->srv_heap && texture->desc.MipLevels == 1);
+   srv_retired++;
+   retired_fence = fence;
+   free(texture);
 }
 
 /* The swap chain's latency object: a turn for each present that has left
@@ -1067,8 +1085,8 @@ static void test_output_retirement(void)
 }
 
 /* A core's textures: found again without a new descriptor, and when all
- * the places are taken the one unread longest goes, with a drain only
- * while a frame that read it is still the GPU's. */
+ * the places are taken the one unread longest goes, behind the frame that
+ * read it while that is still the GPU's: nothing is waited for. */
 static void test_core_textures(void)
 {
    d3d12_video_t d;
@@ -1090,16 +1108,17 @@ static void test_core_textures(void)
       d.queue.frameSignal = ++d.queue.fenceValue;
       d3d12_hw_direct_submitted(&d);
    }
-   CHECK(srv_made == made + 8 && srv_freed == freed && !queue_drains);
-   /* tex[0] was read last by frame 33: done, so no drain for its place */
+   CHECK(srv_made == made + 8 && srv_freed == freed && !srv_retired);
+   /* tex[0] was read last by frame 33: done, so it goes at once */
    fence.done = 33;
    CHECK(d3d12_hw_direct_lookup(&d, &tex[8], 1, &gpu));
-   CHECK(srv_freed == freed + 1 && !queue_drains);
+   CHECK(srv_freed == freed + 1 && !srv_retired);
    for (i = 0; i < 8; i++)
       CHECK(d.hw_direct.cache[i].resource != &tex[0]);
    /* tex[1]'s frame is not */
    CHECK(d3d12_hw_direct_lookup(&d, &tex[9], 1, &gpu));
-   CHECK(srv_freed == freed + 2 && queue_drains == 1);
+   CHECK(srv_freed == freed + 2 && srv_retired == 1 && retired_holds == 1);
+   CHECK(retired_fence == 34 && !fence_waits);
    /* the new one waits its turn like the rest */
    for (i = 0; i < 8; i++)
       CHECK(d.hw_direct.cache[i].resource != &tex[1]);
