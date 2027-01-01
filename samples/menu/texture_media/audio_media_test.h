@@ -54,6 +54,12 @@ static bool media_test_audio_tracks(menu_media_controls_t *media,
                   menu_st->current_time_us))
             return media_audio_failure(__LINE__);
       }
+      if (media->picker != GFX_PICK_AUDIO || media->pick_count != supported)
+         return media_audio_failure(__LINE__);
+      menu_media_controls_action(media, MENU_ACTION_DOWN, menu_st->current_time_us);
+      menu_media_controls_action(media, MENU_ACTION_OK, menu_st->current_time_us);
+      if (media->picker)
+         return media_audio_failure(__LINE__);
       deadline = cpu_features_get_time_usec() + 5000000;
       do
       {
