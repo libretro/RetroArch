@@ -9467,6 +9467,9 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
 
    e->mvp_last_pass = view->context->uniforms_no_rotate.projectionMatrix;
    int rot = e->media ? 0 : (int)(e->rot & 3u);
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   NSUInteger turned_w = (rot & 1) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   NSUInteger turned_h = (rot & 1) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
 
    width  = src_w;
    height = src_h;
@@ -9484,7 +9487,7 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = (NSUInteger)((rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims)) * shader_pass->fbo.scale_x);
+               width = (NSUInteger)(turned_w * shader_pass->fbo.scale_x);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9509,7 +9512,7 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = (NSUInteger)((rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims)) * shader_pass->fbo.scale_y);
+               height = (NSUInteger)(turned_h * shader_pass->fbo.scale_y);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9529,8 +9532,8 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       }
       else if (i == (e->shader->passes - 1))
       {
-         width  = rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
-         height = rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       /* Updating framebuffer size */
@@ -9560,8 +9563,8 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       if (   (!lastPass)
           || forceAllocForHDR
           || metal_engine_feedback(e, (unsigned)i)
-          || (width  != VIDEO_SCALE_W(vp_dims))
-          || (height != VIDEO_SCALE_H(vp_dims))
+          || width  != turned_w
+          || height != turned_h
           || fmt != MTLPixelFormatBGRA8Unorm)
       {
          e->pass[i].viewport.width  = width;
@@ -9593,13 +9596,6 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       }
       else
       {
-         if (rot % 2)
-         {
-             NSUInteger tmp = width;
-             width = height;
-             height = tmp;
-         }
-
          e->mvp_last_pass = *metal_turn_mvp(
                &view->context->uniforms_no_rotate.projectionMatrix,
                (unsigned)rot);
