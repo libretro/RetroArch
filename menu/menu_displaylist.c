@@ -9040,6 +9040,18 @@ static const char *menu_core_system_label(const char *name)
    return sep + 2;
 }
 
+/* Some .info files (e.g. 3DEngine) explicitly set database = "null". */
+static bool menu_core_metadata_missing(const char *value)
+{
+   return string_is_empty(value) || string_is_equal_noncase(value, "null")
+         || string_is_equal_noncase(value, "N/A");
+}
+
+static const char *menu_core_systems(const char *databases, const char *system)
+{
+   return menu_core_metadata_missing(databases) ? system : databases;
+}
+
 /* With no selection, append unique tiles. Otherwise match the stored
  * category against the current installed or downloadable core. */
 static bool menu_core_categories(menu_rows_t *rows,
@@ -9049,8 +9061,7 @@ static bool menu_core_categories(menu_rows_t *rows,
    const char *p;
    size_t len;
    char name[256];
-   if (string_is_empty(cursor) || !cursor[strspn(cursor, "|")]
-         || string_is_equal_noncase(cursor, "N/A"))
+   if (menu_core_metadata_missing(cursor) || !cursor[strspn(cursor, "|")])
       cursor = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
 
    while ((p = core_info_next_token(&cursor, &len)))
@@ -9061,6 +9072,9 @@ static bool menu_core_categories(menu_rows_t *rows,
                sizeof(name));
       else
          core_info_copy_token(name, sizeof(name), p, len);
+
+      if (menu_core_metadata_missing(name))
+         continue;
 
       if (systems)
       {
@@ -9114,7 +9128,7 @@ static bool menu_core_categories(menu_rows_t *rows,
 static void menu_core_sidebar_index(size_t index, const char *categories, const char *systems)
 {
    menu_core_categories(NULL, categories, false, NULL, NULL, index);
-   if (!string_is_empty(systems) && !string_is_equal_noncase(systems, "N/A"))
+   if (!menu_core_metadata_missing(systems))
       menu_core_categories(NULL, systems, true, NULL, NULL, index);
 }
 #endif
@@ -9137,7 +9151,7 @@ static void menu_core_sidebar_build(menu_rows_t *rows)
          if (core_info_find(path, &core) && core)
          {
             categories = core->categories;
-            systems = string_is_empty(core->databases) ? core->systemname : core->databases;
+            systems = menu_core_systems(core->databases, core->systemname);
          }
       }
       else
@@ -9393,7 +9407,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
                   core ? core->categories : NULL, false, category, search, 0))
             continue;
          if (systems && core && !menu_core_categories(info->list,
-                  string_is_empty(core->databases) ? core->systemname : core->databases,
+                  menu_core_systems(core->databases, core->systemname),
                   true, system_name, search, 0))
             continue;
       }
@@ -21055,8 +21069,8 @@ static bool menu_displaylist_ctl_internal(
                               !menu_core_categories(info->list, entry->categories, false, category, search_terms, 0))
                            continue;
                         if (systems &&
-                              !menu_core_categories(info->list, string_is_empty(entry->databases)
-                                    ? entry->system_name : entry->databases, true, system_name, search_terms, 0))
+                              !menu_core_categories(info->list, menu_core_systems(entry->databases,
+                                    entry->system_name), true, system_name, search_terms, 0))
                            continue;
 
                         if (search_terms)
@@ -21116,7 +21130,7 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_OZONE
                            if (split)
                               menu_core_sidebar_index(count, entry->categories,
-                                    string_is_empty(entry->databases) ? entry->system_name : entry->databases);
+                                    menu_core_systems(entry->databases, entry->system_name));
 #endif
                            count++;
                         }
