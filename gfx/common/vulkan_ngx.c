@@ -1277,7 +1277,18 @@ bool vulkan_ngx_upscale(vulkan_ngx_t *ngx, VkCommandBuffer cmd,
    if (!vulkan_ngx_optimal(ngx, quality, out_dims, &render_dims, &min_dims,
             &max_dims))
       return false;
-   if ((quality = vulkan_ngx_mode_for(ngx, quality, out_dims, color->dims,
+   /* Native AA operates on the core's grid. A fixed-step renderer can
+    * supply a smaller image than the viewport. Keep DLAA at 1:1 and
+    * leave presentation scaling to the driver. Output-sized motion
+    * vectors still require the original output dimensions. */
+   if (     NGX_MODE_QUALITY(quality) == NGX_PERF_QUALITY_DLAA
+         && !(inputs->flags & RETRO_HW_UPSCALER_MV_OUTPUT_RES)
+         && VIDEO_SCALE_W(color->dims) >= VIDEO_SCALE_W(min_dims)
+         && VIDEO_SCALE_H(color->dims) >= VIDEO_SCALE_H(min_dims)
+         && VIDEO_SCALE_W(color->dims) <= VIDEO_SCALE_W(max_dims)
+         && VIDEO_SCALE_H(color->dims) <= VIDEO_SCALE_H(max_dims))
+      max_dims = out_dims = color->dims;
+   else if ((quality = vulkan_ngx_mode_for(ngx, quality, out_dims, color->dims,
                &max_dims)) == ~0u)
    {
       unsigned unfit = color->dims ^ (out_dims * 31u);

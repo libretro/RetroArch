@@ -1178,6 +1178,19 @@ static void test_mode_for(image_t *color, image_t *mv, image_t *depth)
    vulkan_ngx_frame_done(ngx);
    CHECK(rec->creates == creates + 2 && rec->evals == evals + 2);
 
+   /* Native keeps the core's grid even when the viewport is larger. */
+   in.dims = VIDEO_SCALE_PACK(1280, 720);
+   begin_frame();
+   CHECK(vulkan_ngx_upscale(ngx, cmd, &in, &inputs, NGX_PERF_QUALITY_DLAA, 0,
+            VIDEO_SCALE_PACK(1920, 1080), &out));
+   end_frame();
+   vulkan_ngx_frame_done(ngx);
+   CHECK(out.dims == in.dims);
+   CHECK(rec->creates == creates + 3 && rec->evals == evals + 3);
+   CHECK(rec->create[(creates + 2) % FAKE_NGX_MAX].quality == NGX_PERF_QUALITY_DLAA
+         && rec->create[(creates + 2) % FAKE_NGX_MAX].width == 1280
+         && rec->create[(creates + 2) % FAKE_NGX_MAX].out_width == 1280);
+
    vkDeviceWaitIdle(device);
    vulkan_ngx_free(ngx);
 }
