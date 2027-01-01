@@ -664,7 +664,8 @@ typedef struct ozone_dropdown
    size_t depth, first, visible, pressed;
    int x, y, width, row, anchor, drag_y;
    uint32_t pos;
-   bool dragged, scrollbar;
+   retro_time_t opened;
+   bool captured, dragged, scrollbar;
 } ozone_dropdown_t;
 
 struct ozone_handle
@@ -12915,14 +12916,31 @@ static void ozone_dropdown_layout(ozone_handle_t *ozone, size_t count,
    int top = ozone->dimensions.header_height + 3 * ozone->dimensions.spacer_5px;
    int bottom = VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
          - 3 * ozone->dimensions.spacer_5px;
-   int margin = ozone_get_entries_padding(ozone);
+   int margin = MIN(w / 8, ozone_get_entries_padding(ozone));
    int available = MAX(1, bottom - top);
+   int width = w < (int)VIDEO_SCALE_H(ozone->last_dims) ? w / 2 : w / 3;
+   size_t previous = d->visible;
 
    d->row = MAX(1, MIN(available, ozone->dimensions.entry_height * 5 / 4));
    d->visible = MIN(count, (size_t)MAX(1, available / d->row));
-   d->width = MAX(1, MIN(w - 2 * margin, MAX(w / 3, 5 * d->row)));
+   if (w < (int)VIDEO_SCALE_H(ozone->last_dims) && count <= d->visible
+         && d->anchor + ((int)count + 1) * d->row <= bottom)
+   {
+      /* A compact portrait list fits below the label, leaving room for
+       * longer choices such as audio device names. */
+      width = w * 2 / 3;
+      top = MAX(top, d->anchor + d->row);
+   }
+   d->width = MAX(1, MIN(w - 2 * margin, MAX(width, 5 * d->row)));
    d->x = MAX(0, w - margin - d->width);
    d->y = MAX(top, MIN(d->anchor, bottom - (int)d->visible * d->row));
+   /* Centre the initial selection and keep its neighbours in view on resize. */
+   if (previous != d->visible)
+   {
+      d->first = focus > d->visible / 2 ? focus - d->visible / 2 : 0;
+      if (d->captured)
+         d->dragged = true;
+   }
    if (focus < d->first)
       d->first = focus;
    else if (d->visible && focus - d->first >= d->visible)
@@ -13029,6 +13047,8 @@ static void ozone_dropdown_pointer(ozone_handle_t *ozone)
    y = VIDEO_POS_Y(ozone->pointer.pos);
    if (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
    {
+      if (!d->captured)
+         return;
       if (d->scrollbar)
          ozone_dropdown_track(ozone, y);
       else if (d->pressed != OZONE_ENTRY_NONE && (ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
@@ -13069,6 +13089,8 @@ static int ozone_menu_entry_action(
    size_t new_selection;
    if (ozone->dropdown.depth)
    {
+      if (action != MENU_ACTION_NOOP && ozone->dropdown.captured)
+         ozone->dropdown.dragged = true;
       /* Keep repeat acceleration, sounds and narration for normal navigation. */
       switch (action)
       {
@@ -14722,6 +14744,7 @@ static int ozone_list_push(void *data, void *userdata,
    d = &ozone->dropdown;
    memset(d, 0, sizeof(*d));
    d->depth = MENU_LIST_GET(st->entries.list, 0)->size;
+   d->opened = menu_driver_get_current_time();
    d->anchor = (int)ozone_entry_top(ozone, node);
    d->pos = ozone->pointer.pos;
    d->pressed = OZONE_ENTRY_NONE;
@@ -14774,6 +14797,8 @@ static bool ozone_wheel_scroll(void *data, int notches)
    {
       ozone_dropdown_t *d = &ozone->dropdown;
       size_t first = d->first;
+      if (d->captured)
+         d->dragged = true;
       ozone_dropdown_move(ozone, notches);
       ozone_dropdown_scroll(d, (int64_t)first + notches);
       return true;
@@ -17656,23 +17681,33 @@ static void ozone_navigation_alphabet(void *data, size_t *unused)
    ozone_selection_changed(ozone, true);
 }
 
-/* Use the same small corner steps at every UI scale. */
+/* Batch adjacent scanlines of equal width into a single strip. */
 static void ozone_dropdown_panel(gfx_display_t *disp, void *userdata, unsigned dims,
       int x, int y, int width, int height, int gap, float *color)
 {
-   int i;
-   int edge = MAX(1, gap / 2);
-   gfx_display_draw_quad(disp, userdata, dims, x, y + 2 * edge,
-         VIDEO_SCALE_PACK(width, height - 4 * edge), dims, color, NULL);
-   for (i = 0; i < 2; i++)
+   int radius = MIN(2 * gap, MIN(width, height) / 2);
+   int i = 0;
+   while (i < radius)
    {
-      int inset = i ? edge : gap;
-      unsigned strip = VIDEO_SCALE_PACK(width - 2 * inset, edge);
-      gfx_display_draw_quad(disp, userdata, dims, x + inset, y + i * edge,
+      int start = i;
+      float dy = radius - i - 0.5f;
+      int inset = radius - (int)(sqrtf(radius * radius - dy * dy) + 0.5f);
+      unsigned strip;
+      if (!inset)
+         break;
+      do
+      {
+         i++;
+         dy -= 1.0f;
+      } while (i < radius && radius - (int)(sqrtf(radius * radius - dy * dy) + 0.5f) == inset);
+      strip = VIDEO_SCALE_PACK(width - 2 * inset, i - start);
+      gfx_display_draw_quad(disp, userdata, dims, x + inset, y + start,
             strip, dims, color, NULL);
-      gfx_display_draw_quad(disp, userdata, dims, x + inset, y + height - (i + 1) * edge,
+      gfx_display_draw_quad(disp, userdata, dims, x + inset, y + height - i,
             strip, dims, color, NULL);
    }
+   gfx_display_draw_quad(disp, userdata, dims, x, y + i,
+         VIDEO_SCALE_PACK(width, height - 2 * i), dims, color, NULL);
 }
 
 static void ozone_draw_dropdown(ozone_handle_t *ozone, gfx_display_t *disp,
@@ -17691,12 +17726,27 @@ static void ozone_draw_dropdown(ozone_handle_t *ozone, gfx_display_t *disp,
    gfx_animation_ctx_ticker_smooth_t ticker = {0};
    unsigned offset = 0;
    rarch_setting_t *setting = NULL;
+   retro_time_t elapsed = menu_driver_get_current_time() - d->opened;
+   bool reveal = !ozone->reduce_motion && elapsed >= 0 && elapsed < 120000
+         && disp->dispctx && disp->dispctx->scissor_begin && disp->dispctx->scissor_end;
    if (height <= 2 * gap || !list->size || d->width <= gap * 4)
       return;
 
-   gfx_display_set_alpha(shadow, 0.30f);
+   /* Reveal around the active row without moving the hit targets. */
+   if (reveal)
+   {
+      float t = 1.0f - (float)elapsed / 120000.0f;
+      int trim = (int)(height * 0.24f * t * t);
+      int above = trim * MAX(0, MIN(height, d->anchor - d->y)) / height;
+      gfx_display_scissor_begin(disp, userdata, dims, 0, d->y - gap * 2 + above,
+            VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height + 5 * gap - trim));
+   }
+   gfx_display_set_alpha(shadow, 0.10f);
    ozone_dropdown_panel(disp, userdata, dims, d->x - gap, d->y - gap,
          d->width + 2 * gap, height + 4 * gap, gap, shadow);
+   gfx_display_set_alpha(shadow, 0.16f);
+   ozone_dropdown_panel(disp, userdata, dims, d->x - gap / 2, d->y - gap,
+         d->width + 2 * (gap / 2), height + 3 * gap, gap, shadow);
    ozone_dropdown_panel(disp, userdata, dims, d->x, d->y - gap,
          d->width, height + 2 * gap, gap, ozone->theme->message_background);
    if (st->selection_ptr >= d->first && st->selection_ptr - d->first < d->visible)
@@ -17754,6 +17804,8 @@ static void ozone_draw_dropdown(ozone_handle_t *ozone, gfx_display_t *disp,
       gfx_display_draw_quad(disp, userdata, dims, d->x + d->width - gap, y,
             VIDEO_SCALE_PACK(gap, thumb), dims, ozone->theme->text, NULL);
    }
+   if (reveal)
+      disp->dispctx->scissor_end(userdata, dims);
 }
 
 static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
@@ -19892,9 +19944,11 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (!ozone)
       return -1;
 
+   ozone->dropdown.captured = false;
    if (ozone->dropdown.depth)
    {
       ozone_dropdown_t *d = &ozone->dropdown;
+      d->captured = true;
       d->pressed = ozone_dropdown_hit(d, x, y);
       d->drag_y = y;
       d->scrollbar = d->pressed != OZONE_ENTRY_NONE
@@ -20049,11 +20103,16 @@ static int ozone_pointer_up(void *userdata,
    if (!ozone)
       return -1;
 
-   if (ozone->dropdown.depth)
+   /* A controller may have closed the popup while the pointer was down.
+    * Consume that release even when the parent is already visible. */
+   if (ozone->dropdown.depth || ozone->dropdown.captured)
    {
       ozone_dropdown_t *d = &ozone->dropdown;
       size_t hit = ozone_dropdown_hit(d, x, y);
-      if (d->dragged || hit != d->pressed || (gesture != MENU_INPUT_GESTURE_TAP
+      if (!d->captured)
+         return 0;
+      d->captured = false;
+      if (!d->depth || d->dragged || hit != d->pressed || (gesture != MENU_INPUT_GESTURE_TAP
                && gesture != MENU_INPUT_GESTURE_SHORT_PRESS))
          return 0;
       if (hit == OZONE_ENTRY_NONE)

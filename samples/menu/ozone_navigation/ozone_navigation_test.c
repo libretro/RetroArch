@@ -4004,6 +4004,8 @@ static void check_pad_label(void *ctx, unsigned dims, int x, int y,
 #endif
 
 static size_t dropdown_choice;
+static unsigned dropdown_type;
+static size_t dropdown_value;
 static unsigned dropdown_cancelled;
 
 static int dropdown_ok(const char *path, const char *label, unsigned type,
@@ -4011,6 +4013,8 @@ static int dropdown_ok(const char *path, const char *label, unsigned type,
 {
    CHECK(string_is_equal(label, "123") && string_is_equal(path, "choice"),
          "dropdown confirmation passes the original setting label and path");
+   dropdown_type = type;
+   dropdown_value = entry_idx;
    dropdown_choice = idx;
    return 0;
 }
@@ -4109,6 +4113,70 @@ static void check_dropdown(ozone_handle_t *ozone)
    ozone_pointer_down(ozone, 5, y, 0, NULL, NULL, 0);
    ozone_pointer_up(ozone, 5, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
    CHECK(dropdown_cancelled == 1 && dropdown_choice == rows.size - 1, "outside click only cancels");
+   ozone_pointer_up(ozone, 5, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_cancelled == 1, "unpaired release cannot dismiss another popup");
+   dropdown_choice = OZONE_ENTRY_NONE;
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   ozone_wheel_scroll(ozone, -3);
+   ozone_wheel_scroll(ozone, 3);
+   ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(dropdown_choice == OZONE_ENTRY_NONE, "wheel reversal cancels an outstanding press");
+   ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+   d->depth = 0;
+   ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(!d->captured && dropdown_choice == OZONE_ENTRY_NONE,
+         "closing with a controller absorbs the remaining pointer release");
+
+   for (i = 1; i <= 3; i++)
+   {
+      int width = 320 * i, height = 560 * i;
+      ozone->dimensions.header_height = ozone->dimensions.footer_height = 40 * i;
+      ozone->dimensions.entry_height = 32 * i;
+      ozone->dimensions.entry_padding_horizontal_full = 48 * i;
+      ozone->dimensions.spacer_5px = 5 * i;
+      ozone->last_dims = VIDEO_SCALE_PACK(width, height);
+      d->visible = 0;
+      d->anchor = -100;
+      ozone_dropdown_layout(ozone, 10000, 7543);
+      CHECK(d->first + d->visible / 2 == 7543 && d->width >= width / 2
+            && d->x >= 0 && d->x + d->width <= width
+            && d->y >= ozone->dimensions.header_height, "portrait popup centres a deep choice");
+      d->anchor = height;
+      ozone_dropdown_layout(ozone, 10000, 9999);
+      CHECK(d->first + d->visible == 10000 &&
+            d->y + (int)d->visible * d->row <= height - ozone->dimensions.footer_height,
+            "bottom-edge popup is inside the viewport at each scale");
+   }
+   {
+      static const struct { unsigned display, type; } cases[] = {
+         { DISPLAYLIST_DROPDOWN_LIST, MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM },
+         { DISPLAYLIST_DROPDOWN_LIST_SPECIAL, MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM_SPECIAL },
+         { DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER, MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM },
+         { DISPLAYLIST_DROPDOWN_LIST_INPUT_RETROPAD_BIND, MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND },
+         { DISPLAYLIST_DROPDOWN_LIST_AUDIO_DEVICE, MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE }
+      };
+      menu_displaylist_info_t info = {0};
+      ozone_node_t node = {0};
+      info.list = &rows;
+      items[0].userdata = &node;
+      for (i = 0; i < ARRAY_SIZE(cases); i++)
+      {
+         d->depth = 0;
+         st->selection_ptr = 0;
+         ozone_list_push(NULL, ozone, &info, cases[i].display);
+         CHECK(d->depth == rows.size, "specialised dropdown opens over the parent");
+         items[1].type = cases[i].type;
+         items[1].entry_idx = 42 + i;
+         ozone_dropdown_layout(ozone, rows.size, 0);
+         x = d->x + 10;
+         y = d->y + d->row + 10;
+         ozone_pointer_down(ozone, x, y, 0, NULL, NULL, 0);
+         ozone_pointer_up(ozone, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK(dropdown_choice == 1 && dropdown_type == cases[i].type && dropdown_value == 42 + i,
+               "specialised choice preserves its action type and original value");
+      }
+      free(ozone->entries_old);
+   }
    st->input_state.pointer = pointer;
    st->entries.list = saved;
    st->driver_ctx = driver;
