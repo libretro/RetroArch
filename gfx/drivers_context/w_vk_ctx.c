@@ -281,11 +281,24 @@ static bool gfx_ctx_w_vk_set_video_mode(void *data,
 
    if (win32_set_video_mode(NULL, dims, fullscreen))
    {
-      /* Create a new swapchain in order to prevent fullscreen
-       * emulated mailbox crash caused by refresh rate change */
-      vulkan_create_swapchain(&win32_vk, dims, win32_vk_interval);
-
-      gfx_ctx_w_vk_swap_interval(data, win32_vk_interval);
+      /* WM_CREATE already created the swapchain and acquired its
+       * first image. INVALID_SWAPCHAIN tells the video driver to pick
+       * up those images, and is only cleared when its setup finishes.
+       * Keep the refresh-rate workaround for exclusive and mailbox
+       * modes, and recheck any change in size or presentation. */
+      RECT client;
+      if (     !(win32_vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN)
+            || !(win32_vk.context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN)
+            || (win32_vk.flags & (VK_DATA_FLAG_NEED_NEW_SWAPCHAIN
+                                 | VK_DATA_FLAG_EMULATING_MAILBOX))
+            || win32_vk.mailbox.swapchain != VK_NULL_HANDLE
+            || win32_vk.dxgi_presenter
+            || (fullscreen && !config_get_ptr()->bools.video_windowed_fullscreen)
+            || win32_vk.context.swap_interval != win32_vk_interval
+            || win32_vk.context.swapchain_dims != dims
+            || !GetClientRect(win32_get_window(), &client)
+            || VIDEO_SCALE_PACK(client.right, client.bottom) != dims)
+         vulkan_create_swapchain(&win32_vk, dims, win32_vk_interval);
       return true;
    }
 
