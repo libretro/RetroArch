@@ -26,6 +26,7 @@
 #include <compat/strl.h>
 
 #include "paths.h"
+#include "file_path_special.h"
 #include "retroarch.h"
 #include "verbosity.h"
 #include "msg_hash.h"
@@ -340,6 +341,51 @@ static size_t disk_control_get_index_set_msg(
    return _len;
 }
 
+/* Whether the image at @path went with its drive. In an archive, whether
+ * that did. What only the core knows how to open is not looked for. */
+static bool disk_control_path_is_away(char *path)
+{
+   bool ret;
+   char *delim;
+   if (!path_is_absolute(path) || strstr(path, "://"))
+      return false;
+   if ((delim = (char*)path_get_archive_delim(path)))
+      *delim = '\0';
+   ret = path_dir_is_away(path);
+   if (delim)
+      *delim = '#';
+   return ret;
+}
+
+/* Says so when image @index went with its drive */
+static bool disk_control_tell_away(
+      disk_control_interface_t *disk_control, unsigned index)
+{
+   char msg[PATH_MAX_LENGTH + 256];
+   size_t _len;
+   if (     !disk_control->cb.get_image_path
+         || !disk_control->cb.get_num_images
+         || index >= disk_control->cb.get_num_images())
+      return false;
+   _len = snprintf(msg, sizeof(msg), "%s \"",
+         msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY));
+   if (_len >= sizeof(msg) - 2)
+      return false;
+   msg[_len + 1] = '\0';
+   msg[_len]     = '\0';
+   if (     !disk_control->cb.get_image_path(index,
+               msg + _len, sizeof(msg) - 1 - _len)
+         || !disk_control_path_is_away(msg + _len))
+      return false;
+   _len       += strlen(msg + _len);
+   msg[_len++] = '"';
+   msg[_len]   = '\0';
+   RARCH_ERR("[Disc] %s\n", msg);
+   runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return true;
+}
+
 /**
  * disk_control_set_eject_state:
  *
@@ -349,7 +395,8 @@ bool disk_control_set_eject_state(
       disk_control_interface_t *disk_control,
       bool eject, bool verbosity)
 {
-   bool err = false;
+   bool err  = false;
+   bool away = false;
    char msg[128];
    size_t _len;
 
@@ -405,6 +452,11 @@ bool disk_control_set_eject_state(
             sizeof(msg));
    }
 
+   /* A core may close the tray on a disc it could not open */
+   if (!eject && disk_control->cb.get_image_index)
+      away = disk_control_tell_away(disk_control,
+            disk_control->cb.get_image_index());
+
    if (_len > 0)
    {
       if (err)
@@ -413,7 +465,7 @@ bool disk_control_set_eject_state(
          RARCH_LOG("[Disc] %s\n", msg);
 
       /* Errors should always be displayed */
-      if (verbosity || err)
+      if ((verbosity || err) && !away)
          runloop_msg_queue_push(
                msg, _len, 2, err ? 180 : 60, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT,
@@ -421,7 +473,7 @@ bool disk_control_set_eject_state(
    }
 
 #ifdef HAVE_CHEEVOS
-   if (!err && !eject)
+   if (!err && !eject && !away)
    {
       if (disk_control->cb.get_image_index && disk_control->cb.get_image_path)
       {
@@ -468,6 +520,11 @@ bool disk_control_set_index(
    /* Do nothing if the desired disc is already in */
    if (disk_control->cb.get_image_index() == index)
       return !err;
+
+   /* The disc in the tray stays there when the other one cannot be put
+    * in its place: most cores open it only once the tray is closed */
+   if (disk_control_tell_away(disk_control, index))
+      return false;
 
    /* An automatic insert already scheduled carries over to
     * the new selection. A closed tray is ejected silently and
@@ -897,14 +954,21 @@ bool disk_control_verify_initial_index(
       runloop_msg_queue_push(_msg, _len, 0, 60, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 
-      /* Since a failure here typically means that the
-       * original M3U content file has been altered,
-       * any existing disk index record file will be
-       * invalid. We therefore 'reset' and save the disk
-       * index record to prevent a repeat of the error on
-       * the next run */
-      disk_index_file_set(&disk_control->index_record, 0, NULL);
-      disk_index_file_save(&disk_control->index_record);
+      /* The disc last used went with its drive: it is the one to start
+       * with again when that is back */
+      if (disk_control_path_is_away(disk_control->index_record.image_path))
+         disk_control->record_enabled = false;
+      else
+      {
+         /* Since a failure here typically means that the
+          * original M3U content file has been altered,
+          * any existing disk index record file will be
+          * invalid. We therefore 'reset' and save the disk
+          * index record to prevent a repeat of the error on
+          * the next run */
+         disk_index_file_set(&disk_control->index_record, 0, NULL);
+         disk_index_file_save(&disk_control->index_record);
+      }
    }
 
    /* If current disk is correct and recorded image

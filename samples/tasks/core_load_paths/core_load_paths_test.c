@@ -1344,6 +1344,105 @@ static unsigned told_with(enum msg_hash_enums label, const char *path)
    return n;
 }
 
+static char tray_discs[2][PATH_MAX_LENGTH];
+static unsigned tray_index, tray_ejects;
+static bool tray_open;
+static bool tray_set_eject(bool open)
+{
+   if (open)
+      tray_ejects++;
+   tray_open = open;
+   return true;
+}
+static bool tray_get_eject(void) { return tray_open; }
+static unsigned tray_get_index(void) { return tray_index; }
+static bool tray_set_index(unsigned i) { tray_index = i; return true; }
+static unsigned tray_get_num(void) { return 2; }
+static bool tray_initial(unsigned i, const char *path)
+{
+   (void)i;
+   (void)path;
+   return true;
+}
+static bool tray_get_path(unsigned i, char *s, size_t len)
+{
+   return strlcpy(s, tray_discs[i], len) < len;
+}
+
+/* Two discs, the second on the drive that is gone */
+static void drive_away_disc_checks(void)
+{
+   static disk_control_interface_t tray;
+   memset(&tray, 0, sizeof(tray));
+   tray.cb.set_eject_state   = tray_set_eject;
+   tray.cb.get_eject_state   = tray_get_eject;
+   tray.cb.get_image_index   = tray_get_index;
+   tray.cb.set_image_index   = tray_set_index;
+   tray.cb.get_num_images    = tray_get_num;
+   tray.cb.set_initial_image = tray_initial;
+   tray.cb.get_image_path    = tray_get_path;
+   strlcpy(tray_discs[0], game, sizeof(tray_discs[0]));
+   snprintf(tray_discs[1], sizeof(tray_discs[1]), "%s/usb/discs/2.zip#a/2.bin",
+         dir);
+   told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
+
+   CHECK(!disk_control_set_index(&tray, 1, false)
+         && tray_index == 0 && !tray_ejects && !tray_open,
+         "a disc that is gone took the place of the one in the tray");
+   CHECK(told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, tray_discs[1]) == 1,
+         "the disc that is gone was not named");
+
+   /* The one to start with is kept for when the drive is back */
+   tray.record_enabled           = true;
+   tray.index_record.image_index = 1;
+   strlcpy(tray.index_record.image_path, tray_discs[1],
+         sizeof(tray.index_record.image_path));
+   CHECK(!disk_control_verify_initial_index(&tray, false, true)
+         && tray.index_record.image_index == 1 && !tray.record_enabled,
+         "the disc last used was forgotten with its drive");
+
+   /* Only deleted, the core is asked as ever */
+   snprintf(tray_discs[1], sizeof(tray_discs[1]), "%s/no-such-disc.bin", dir);
+   CHECK(disk_control_set_index(&tray, 1, false)
+         && tray_index == 1 && tray_ejects == 1,
+         "a disc whose folder is there was not asked for");
+   runloop_state_get_ptr()->pending_disk_control_insert = 0;
+   told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
+}
+
+/* A core option changed after its file went with the drive */
+static void drive_away_option_checks(void)
+{
+   static const struct retro_variable vars[] = {
+      { "away_speed", "Speed; one|two" }, { NULL, NULL }
+   };
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   core_option_manager_t *was  = runloop_st->core_options;
+   const char *set             = path_get(RARCH_PATH_CORE_OPTIONS);
+   char was_path[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   strlcpy(was_path, set ? set : "", sizeof(was_path));
+   path_clear(RARCH_PATH_CORE_OPTIONS);
+   snprintf(path, sizeof(path), "%s/usb/config/core/core.opt", dir);
+   runloop_st->core_options = core_option_manager_new_vars(path, NULL, vars);
+   CHECK(runloop_st->core_options != NULL, "no options to change");
+   if (runloop_st->core_options)
+   {
+      told_with(MSG_CORE_OPTIONS_FLUSH_FAILED, "");
+      runloop_core_options_save();
+      CHECK(told_with(MSG_CORE_OPTIONS_FLUSH_FAILED, "") == 0,
+            "options nobody changed were said to be lost");
+      runloop_st->core_options->opts[0].index = 1;
+      runloop_core_options_save();
+      CHECK(told_with(MSG_CORE_OPTIONS_FLUSH_FAILED, "core.opt") == 1,
+            "a changed option that was not saved was not told");
+      core_option_manager_free(runloop_st->core_options);
+   }
+   runloop_st->core_options = was;
+   if (*was_path)
+      path_set(RARCH_PATH_CORE_OPTIONS, was_path);
+}
+
 /* The folders and the core that went with a drive, whose mount point is
  * gone too */
 static void drive_away_checks(void)
@@ -1433,6 +1532,8 @@ static void mode_fw_null(void)
    strlcpy(settings->paths.directory_system, was,
          sizeof(settings->paths.directory_system));
    drive_away_checks();
+   drive_away_disc_checks();
+   drive_away_option_checks();
 
    /* The file is there, or the notification is off: nothing to tell.
     * Each load runs other content than the one before it. */

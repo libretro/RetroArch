@@ -8739,8 +8739,28 @@ void runloop_core_options_save(void)
       path = opt->conf_path;
    if (     (path && path_is_unanswered(path))
          || !runloop_core_options_write(&path))
+   {
+      size_t i;
       RARCH_ERR("[Core] Failed to save core options to \"%s\".\n",
             path ? path : "UNKNOWN");
+      /* Said on the screen when a change is lost with it, unless the
+       * start of the content said that none is saved */
+      for (i = 0; opt && !opt->values_unread && i < opt->size; i++)
+      {
+         char msg[256];
+         size_t _len;
+         if (opt->opts[i].index == opt->opts[i].saved_index)
+            continue;
+         _len = snprintf(msg, sizeof(msg), "%s \"%s\"",
+               msg_hash_to_str(MSG_CORE_OPTIONS_FLUSH_FAILED),
+               path ? path_basename_nocompression(path) : "");
+         runloop_msg_queue_push(msg,
+               (_len < sizeof(msg)) ? _len : sizeof(msg) - 1,
+               2, 180, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         break;
+      }
+   }
 }
 
 #ifdef HAVE_CONFIGFILE
