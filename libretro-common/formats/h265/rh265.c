@@ -1950,6 +1950,8 @@ typedef struct
 } rh265_pic;
 
 #define RH265_MAX_PB 64
+/* No slice's offsets, which pack to 0xcc at most */
+#define RH265_NO_DEBLOCK 0xff
 
 /* An SPS/PPS pair as one picture decodes against it. Snapshots are
  * shared: every picture whose parameter sets are unchanged holds the
@@ -2007,7 +2009,7 @@ typedef struct
    rh265_mvfield *mvf;        /* alias of cur->mvf */
 
    /* per-4x4 (luma coords >> 2) metadata */
-   /* The per-block and per-CTB maps from ipm through ctb_lf_across are
+   /* The per-block and per-CTB maps from ipm through ctb_deblock are
     * views into this one block, sized from the SPS geometry. */
    uint8_t *meta;
    uint8_t *ipm;              /* luma intra prediction mode */
@@ -2055,6 +2057,9 @@ typedef struct
     * the 8.7.2/8.7.3 slice-boundary filtering restriction */
    uint16_t *ctb_slice;
    uint8_t  *ctb_lf_across;
+   /* the slice's deblocking offsets, halved and raised by 6, beta's in
+    * the high nibble; RH265_NO_DEBLOCK */
+   uint8_t  *ctb_deblock;
    int       slice_seq;
 
    /* WPP row-context storage (9.3.2.3) */
@@ -4609,7 +4614,7 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
          int shift = plane && sps->chroma_format_idc != 3;
          int size = cb_size >> shift;
          int vshift = shift && sps->chroma_format_idc != 2;
-         int bits = sps->pcm_depth[shift];
+         int bits = sps->pcm_depth[plane != 0];
          for (i = 0; i < (cb_size >> vshift); i++)
          {
             int pos = ((y0 >> vshift) + i) * d->strd[plane] + (x0 >> shift);
@@ -5172,6 +5177,7 @@ static void rh265_dec_free_meta(rh265_dec *d)
    d->sao   = NULL;
    d->ctb_slice     = NULL;
    d->ctb_lf_across = NULL;
+   d->ctb_deblock   = NULL;
 }
 
 /* A picture arena may outlive its decoder while a consumer uploads its
@@ -5219,7 +5225,7 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
 {
    rh265_dec *d = v->cur;
    size_t n4, o_ctd, o_vedge, o_hedge, o_nzc, o_skipm, o_qpy, o_sao,
-          o_slice, o_lfa, o_byp, len;
+          o_slice, o_lfa, o_dbk, o_byp, len;
    d->bd        = s->bit_depth_luma;
    d->pel_bytes = 1 + (d->bd > 8);
    d->fns       = rh265_get_fns(d->bd);
@@ -5248,7 +5254,7 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
    d->h4 = (s->height + 3) >> 2;
    d->w8 = (s->width + 7) >> 3;
    d->h8 = (s->height + 7) >> 3;
-   /* Six 4x4-granular maps, the 8x8 QP map and three per-CTB tables out
+   /* Six 4x4-granular maps, the 8x8 QP map and four per-CTB tables out
     * of one block. */
    n4      = (size_t)d->w4 * d->h4;
    o_ctd   = RH265_ARENA_NEXT(0,       n4);
@@ -5262,7 +5268,8 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
          (size_t)s->pic_size_ctbs * sizeof(rh265_sao_params));
    o_lfa   = RH265_ARENA_NEXT(o_slice,
          (size_t)s->pic_size_ctbs * sizeof(uint16_t));
-   o_byp   = RH265_ARENA_NEXT(o_lfa,   (size_t)s->pic_size_ctbs);
+   o_dbk   = RH265_ARENA_NEXT(o_lfa,   (size_t)s->pic_size_ctbs);
+   o_byp   = RH265_ARENA_NEXT(o_dbk,   (size_t)s->pic_size_ctbs);
    len     = RH265_ARENA_NEXT(o_byp,   (size_t)d->w8 * d->h8);
    if (!(d->meta = (uint8_t*)malloc(len)))
       goto fail;
@@ -5276,6 +5283,7 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
    d->sao   = (rh265_sao_params*)(d->meta + o_sao);
    d->ctb_slice     = (uint16_t*)(d->meta + o_slice);
    d->ctb_lf_across = d->meta + o_lfa;
+   d->ctb_deblock   = d->meta + o_dbk;
    d->bypm          = d->meta + o_byp;
    d->meta_ctbs     = s->pic_size_ctbs;
    v->alloc_w = s->width;
@@ -5789,6 +5797,10 @@ static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *
       d->ctb_slice[ctb_addr]     = (uint16_t)d->slice_seq;
       d->ctb_lf_across[ctb_addr] =
             (uint8_t)d->sh.loop_filter_across_slices;
+      d->ctb_deblock[ctb_addr]   = d->sh.deblocking_filter_disabled
+            ? RH265_NO_DEBLOCK
+            : (uint8_t)(((rh265_clip3(-6, 6, d->sh.beta_offset_div2) + 6) << 4)
+                  | (rh265_clip3(-6, 6, d->sh.tc_offset_div2) + 6));
       d->cur_zaddr = rh265_zaddr(d, x0, y0);
       if (sps->sao_enabled)
          rh265_sao_param(d, rx, ry);

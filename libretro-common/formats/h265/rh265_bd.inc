@@ -1052,7 +1052,8 @@ static void RH265_FN(chroma_edge)(RH265_PEL *const *pix, int xs, int ys,
 }
 #endif
 
-static int RH265_FN(deblock_chroma_tc)(rh265_dec *d, int qp_y, int c_idx)
+static int RH265_FN(deblock_chroma_tc)(rh265_dec *d, int qp_y, int c_idx,
+      int tc_off)
 {
    int off = (c_idx == 1) ? d->pps->cb_qp_offset : d->pps->cr_qp_offset;
    /* deblocking's qPi floor is 0 at every depth (8.7.2.5.5), unlike
@@ -1061,7 +1062,7 @@ static int RH265_FN(deblock_chroma_tc)(rh265_dec *d, int qp_y, int c_idx)
    int qp = rh265_chroma_qp(qp_y, off, 8, d->sps->chroma_format_idc);
    /* bS is always 2 for intra: intra tc offset 2*(bS-1) = 2 */
    return rh265_tctable[rh265_clip3(0, 53, qp + 2
-         + d->sh.tc_offset_div2 * 2)] << (RH265_BD - 8);
+         + tc_off)] << (RH265_BD - 8);
 }
 
 /* The edge along the left (@down) or the top of the 8x8 luma block at
@@ -1074,18 +1075,22 @@ static void RH265_FN(deblock_edge)(rh265_dec *d, int x, int y, int down,
    const rh265_sps *sps = d->sps;
    int px = x - down, py = y - !down;     /* in the block before the edge */
    int q  = (y >> 3) * d->w8 + (x >> 3), p = (py >> 3) * d->w8 + (px >> 3);
+   int log2 = sps->log2_ctb;
+   int qc = (y >> log2) * sps->ctb_w + (x >> log2);
+   /* the offsets are those of the slice past the edge */
+   int offsets = d->ctb_deblock[qc];
+   int beta_off = 2 * (offsets >> 4) - 12, tc_off = 2 * (offsets & 15) - 12;
    int qp, kp, kq, tc[2], c;
    RH265_PEL *pix;
 
-   if (d->slice_seq || d->pps->tiles_enabled)
-   {
-      /* 8.7.2: both slice and tile permissions restrict
-       * filtering; untiled single-slice pictures skip lookups. */
-      int log2 = sps->log2_ctb;
-      if (!rh265_filter_avail(d, (py >> log2) * sps->ctb_w + (px >> log2),
-               (y >> log2) * sps->ctb_w + (x >> log2)))
-         return;
-   }
+   if (offsets == RH265_NO_DEBLOCK)
+      return;
+   /* 8.7.2: both slice and tile permissions restrict
+    * filtering; untiled single-slice pictures skip lookups. */
+   if (     (d->slice_seq || d->pps->tiles_enabled)
+         && !rh265_filter_avail(d,
+               (py >> log2) * sps->ctb_w + (px >> log2), qc))
+      return;
    qp  = (d->qpy[p] + d->qpy[q] + 1) >> 1;
    kp  = kq = 0;
    if (d->pps->transquant_bypass_enabled || sps->pcm_filter_disabled)
@@ -1095,9 +1100,7 @@ static void RH265_FN(deblock_edge)(rh265_dec *d, int x, int y, int down,
       if (kp && kq)
          return;
    }
-   /* the div2 offsets are se(v) values in -6..6; scale by
-    * multiplication, not by a shift of a possibly negative value */
-   c     = qp + d->sh.tc_offset_div2 * 2;
+   c     = qp + tc_off;
    tc[0] = bs0 ? rh265_tctable[rh265_clip3(0, 53, c + 2 * (bs0 - 1))]
          << (RH265_BD - 8) : 0;
    tc[1] = bs1 ? rh265_tctable[rh265_clip3(0, 53, c + 2 * (bs1 - 1))]
@@ -1105,7 +1108,7 @@ static void RH265_FN(deblock_edge)(rh265_dec *d, int x, int y, int down,
    if (tc[0] | tc[1])
    {
       int beta = rh265_betatable[rh265_clip3(0, 51,
-            qp + d->sh.beta_offset_div2 * 2)] << (RH265_BD - 8);
+            qp + beta_off)] << (RH265_BD - 8);
       pix = (RH265_PEL*)d->pl[0] + y * d->strd[0] + x;
       if (beta)
          RH265_FN(luma_edge)(pix, down ? 1 : d->strd[0],
@@ -1121,8 +1124,8 @@ static void RH265_FN(deblock_edge)(rh265_dec *d, int x, int y, int down,
       int i, tcc[2];
       if ((down ? x : y) & ((8 << across) - 1))
          return;
-      tcc[0] = RH265_FN(deblock_chroma_tc)(d, qp, 1);
-      tcc[1] = RH265_FN(deblock_chroma_tc)(d, qp, 2);
+      tcc[0] = RH265_FN(deblock_chroma_tc)(d, qp, 1, tc_off);
+      tcc[1] = RH265_FN(deblock_chroma_tc)(d, qp, 2, tc_off);
       if (!(tcc[0] | tcc[1]))
          return;
       /* where chroma has half the lines, four of them make a segment
@@ -1155,7 +1158,8 @@ static void RH265_FN(deblock_rows)(rh265_dec *d, int y_lo, int y_hi)
    int w = d->sps->width;
    int x, y;
 
-   if (d->sh.deblocking_filter_disabled)
+   /* the only slice's, or else each CTB has its own */
+   if (d->sh.deblocking_filter_disabled && !d->slice_seq)
       return;
    if (y_hi > d->sps->height)
       y_hi = d->sps->height;
