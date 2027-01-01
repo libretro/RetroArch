@@ -2729,7 +2729,7 @@ static void d3d11_font_update_atlas_region(
       D3D11DeviceContext ctx, d3d11_font_t *font, unsigned xy0, unsigned xy1);
 
 /* (Re)makes the font texture at the atlas's size and uploads all of
- * it: at init, and when the atlas has grown. The context keeps a
+ * it: on first draw, and when the atlas has grown. The context keeps a
  * released texture alive for draws already recorded against it. When
  * the new texture cannot be made the old one stays, and the cells it
  * holds keep being uploaded into it. */
@@ -2817,8 +2817,8 @@ static void * d3d11_font_init(void* data, const char* font_path,
          max_tex = 4096;
       font->atlas->max_dims = VIDEO_SCALE_PACK(max_tex, max_tex);
    }
-   d3d11_font_make_texture(d3d11, font);
-
+   /* Measuring text needs the CPU atlas only. The first draw creates
+    * the texture at the size reached during layout. */
    return font;
 }
 
@@ -3036,6 +3036,8 @@ static void d3d11_font_render_msg(
             || font->texture.desc.Height != font->atlas->height)
          d3d11_font_make_texture(d3d11, font);
    }
+   if (!font->texture.view)
+      return;
 
    font_driver_resolve_params(params, &rp);
    x          = rp.x;
