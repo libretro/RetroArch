@@ -42,7 +42,6 @@ typedef CUresult CUDAAPI nv_surf_create_t(uint64_t*, const CUDA_RESOURCE_DESC*);
 static struct
 {
    HMODULE cuda, video;
-   CUdevice device;
 #define NV_MEMBER(name, type, symbol) type *name;
    NV_CUDA_FUNCTIONS(NV_MEMBER)
    NV_VIDEO_FUNCTIONS(NV_MEMBER)
@@ -109,7 +108,6 @@ static bool nvdec_load(void)
    if (!nvd.name) goto fail;
    NV_VIDEO_FUNCTIONS(NV_LOAD_VIDEO)
 #undef NV_LOAD_VIDEO
-   if (nvd.Init(0) != CUDA_SUCCESS) goto fail;
    nvd.loaded = true;
    return true;
 fail:
@@ -119,28 +117,23 @@ fail:
    return false;
 }
 
-/* Cold capability query, matched to the renderer's DXGI adapter. */
+/* Advertise a candidate from the render adapter and driver exports.
+ * Only the decode worker needs CUDA. Check the actual codec and bit
+ * depth in its session context instead of probing H.264 in a throwaway
+ * context every time the video driver starts. */
 bool d3d11_video_decode_nvdec_available(void *adapter)
 {
-   CUcontext context = NULL;
-   CUVIDDECODECAPS caps;
-   bool ok = false;
-   if (!adapter || !nvdec_load()) return false;
-   if (nvd.Adapter(&nvd.device, adapter) == CUDA_SUCCESS
-         && nvd.CreateContext(&context, CU_CTX_SCHED_BLOCKING_SYNC, nvd.device) == CUDA_SUCCESS)
-   {
-      memset(&caps, 0, sizeof(caps));
-      caps.eCodecType = cudaVideoCodec_H264;
-      caps.eChromaFormat = cudaVideoChromaFormat_420;
-      ok = nvd.Caps(&caps) == CUDA_SUCCESS && caps.bIsSupported;
-      nvd.DestroyContext(context);
-   }
+   IDXGIAdapter *a = (IDXGIAdapter*)adapter;
+   DXGI_ADAPTER_DESC desc;
+   if (!a || FAILED(a->lpVtbl->GetDesc(a, &desc))
+         || desc.VendorId != 0x10de || !nvdec_load())
+      return false;
    if (!d3d11vd.up)
    {
       FreeLibrary(nvd.video); FreeLibrary(nvd.cuda);
       memset(&nvd, 0, sizeof(nvd));
    }
-   return ok;
+   return true;
 }
 
 static void nvdec_close(void *opaque)
@@ -172,6 +165,7 @@ static nvdec_session_t *nvdec_open(cudaVideoCodec codec, unsigned width,
 {
    nvdec_session_t *d;
    d3d11vd_dec_t *e;
+   CUdevice device;
    CUVIDDECODECREATEINFO create;
    CUVIDDECODECAPS caps;
    CUDA_EXTERNAL_MEMORY_HANDLE_DESC memory;
@@ -184,9 +178,14 @@ static nvdec_session_t *nvdec_open(cudaVideoCodec codec, unsigned width,
    if (!d3d11vd.up || !nvd.offered || !width || !height || !slots || slots > 32
          || width > 16384 || height > 16384 || coded_width > 16384 || coded_height > 16384
          || (depth != 8 && depth != 10) || ((width | height) & 1)) return NULL;
+   /* The adapter is retained until all sessions close. Keep the CUDA
+    * ordinal local so concurrent opens only read the dispatch table. */
+   if (!NV_OK(nvd.Init(0))
+         || !NV_OK(nvd.Adapter(&device, d3d11vd.adapter)))
+      return NULL;
    d = (nvdec_session_t*)calloc(1, sizeof(*d));
    if (!d) return NULL;
-   if (!NV_OK(nvd.CreateContext(&d->context, CU_CTX_SCHED_BLOCKING_SYNC, nvd.device))) goto fail;
+   if (!NV_OK(nvd.CreateContext(&d->context, CU_CTX_SCHED_BLOCKING_SYNC, device))) goto fail;
    memset(&caps, 0, sizeof(caps));
    caps.eCodecType = codec; caps.eChromaFormat = cudaVideoChromaFormat_420;
    caps.nBitDepthMinus8 = depth - 8;
