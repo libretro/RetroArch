@@ -3894,7 +3894,7 @@ static void d3d12_font_update_atlas_region(d3d12_font_t *font,
 
 
 /* Makes the font texture at the atlas's size and stages all of it for
- * the copy at first draw: at init, and when the atlas has grown. */
+ * the copy on first draw and after the atlas grows. */
 static void d3d12_font_make_texture(d3d12_video_t *d3d12,
       d3d12_font_t *font)
 {
@@ -3949,7 +3949,8 @@ static void d3d12_font_reap(d3d12_video_t *d3d12, d3d12_font_t *font)
    font->retired_count = kept;
 }
 
-/* The atlas grew: a texture at its new size, the old one retired until
+/* On first draw or growth, make a texture at the current size.
+ * Retire any previous texture until
  * the frames still drawing from it are done - this frame's command
  * list, which signals the next fence value at its end, names only the
  * new one. With both retirement slots taken, or when the new texture
@@ -3959,7 +3960,8 @@ static void d3d12_font_follow_atlas(d3d12_video_t *d3d12,
       d3d12_font_t *font)
 {
    d3d12_texture_t old;
-   d3d12_font_reap(d3d12, font);
+   if (font->retired_count)
+      d3d12_font_reap(d3d12, font);
    if (     font->texture.desc.Width  == font->atlas->width
          && font->texture.desc.Height == font->atlas->height)
       return;
@@ -3977,6 +3979,8 @@ static void d3d12_font_follow_atlas(d3d12_video_t *d3d12,
       font->texture = old;
       return;
    }
+   if (!old.handle)
+      return;
    font->retired[font->retired_count].texture = old;
    font->retired[font->retired_count].fence   =
       d3d12->queue.fenceValue + 1;
@@ -4016,9 +4020,7 @@ static void * d3d12_font_init(void* data, const char* font_path,
    font->atlas->max_dims = VIDEO_SCALE_PACK(
          D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
          D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-   d3d12_release_texture(d3d12, &font->texture);
-   d3d12_font_make_texture(d3d12, font);
-
+   /* Measuring text needs only the CPU atlas. */
    return font;
 }
 
@@ -4188,6 +4190,8 @@ static void d3d12_font_render_msg(
       font->atlas = font->font_driver->get_atlas(font->font_data);
       d3d12_font_follow_atlas(d3d12, font);
    }
+   if (!font->texture.handle)
+      return;
 
    width  = VIDEO_SCALE_W(d3d12->vp.full_dims);
    height = VIDEO_SCALE_H(d3d12->vp.full_dims);
