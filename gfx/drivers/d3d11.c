@@ -5618,6 +5618,7 @@ static void d3d11_gfx_free(void* data)
    Release(d3d11->pyrowave_capture);
 #endif
    Release(d3d11->swapChain);
+   Release(d3d11->factory);
    /* Direct3D 11 puts off destroying what is released until the
     * context is flushed, and the context can outlive this driver (it
     * is cached for a hardware-rendered core). A swap chain that is
@@ -6033,14 +6034,17 @@ static bool d3d11_init_swapchain(d3d11_video_t* d3d11,
          d3d11->hdr.max_fall,
          d3d11->hdr.display_peak);
 
-   memset(&d3d11->back_buffer, 0, sizeof(d3d11->back_buffer));
-   d3d11->back_buffer.desc.Width              = width;
-   d3d11->back_buffer.desc.Height             = height;
-   d3d11->back_buffer.desc.Format             = d3d11_back_buffer_format(d3d11, false);
-   d3d11->back_buffer_req                     = d3d11->back_buffer.desc.Format;
-   d3d11->back_buffer.desc.BindFlags          = D3D11_BIND_RENDER_TARGET;
-   d3d11_release_texture(&d3d11->back_buffer);
-   d3d11_init_texture(d3d11->device, &d3d11->back_buffer);
+   /* SDR draws directly into the swap chain. A later switch to HDR
+    * creates the composite target in the resize path. */
+   if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+   {
+      d3d11->back_buffer.desc.Width              = width;
+      d3d11->back_buffer.desc.Height             = height;
+      d3d11->back_buffer.desc.Format             = d3d11_back_buffer_format(d3d11, false);
+      d3d11->back_buffer_req                     = d3d11->back_buffer.desc.Format;
+      d3d11->back_buffer.desc.BindFlags          = D3D11_BIND_RENDER_TARGET;
+      d3d11_init_texture(d3d11->device, &d3d11->back_buffer);
+   }
 #endif
 
 #ifdef HAVE_RECORD_PYROWAVE_D3D11
@@ -11965,6 +11969,11 @@ static bool d3d11_gfx_frame_body(
       }
       else
       {
+         if (d3d11->back_buffer.handle)
+         {
+            d3d11_release_texture(&d3d11->back_buffer);
+            memset(&d3d11->back_buffer, 0, sizeof(d3d11->back_buffer));
+         }
          dxgi_swapchain_color_space(
                d3d11->swapChain,
                &d3d11->chain_color_space,
