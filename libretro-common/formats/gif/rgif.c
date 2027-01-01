@@ -326,17 +326,16 @@ static int rg_lzw_run(rgif_t *g, struct rg_in *in, struct rg_raster *r,
             return 0; /* stb_image wants a clear code first */
          if (z->oldcode >= 0)
          {
-            /* past 4096 a code can never be named; stb_image still
-             * counts them, up to 8192 */
+            /* a full table stays as it is until the next clear code,
+             * however many codes come before that one */
             if (z->avail < RG_CODES)
             {
                g->prefix[z->avail] = (int16_t)z->oldcode;
                g->first[z->avail]  = g->first[z->oldcode];
                g->suffix[z->avail] = code == z->avail ? g->first[z->oldcode]
                   : g->first[code];
+               z->avail++;
             }
-            if (++z->avail > 8192)
-               return 0;
          }
          else if (code == z->avail)
             return 0;

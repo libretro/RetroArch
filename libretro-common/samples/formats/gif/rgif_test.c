@@ -896,7 +896,7 @@ int main(void)
       d.full_clear = 1;
       check_gif(g, &d, "a table that fills, cleared");
       free((void*)d.idx);
-      d.w = d.iw = 70; d.h = d.ih = 40; d.full_clear = 0;
+      d.full_clear = 0;
       d.idx = noise(d.iw * d.ih, 256, 9, 0);
       check_gif(g, &d, "a table that fills and stays full");
       free((void*)d.idx);
