@@ -2069,7 +2069,6 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       switch (sh_buffer_length)
       {
          case WASAPI_SH_BUFFER_AUDIO_LATENCY:
-         case WASAPI_SH_BUFFER_CLIENT_BUFFER:
             /* Under IAudioClient3 the engine sizes its own buffer to the
              * small period, so frame_count is a few ms and no longer
              * reflects audio_latency. Keep the FIFO at the latency the
@@ -2132,6 +2131,9 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
                else
                   sh_buffer_length = floor_frames;
             }
+            break;
+         case WASAPI_SH_BUFFER_CLIENT_BUFFER:
+            sh_buffer_length = frame_count;
             break;
          case WASAPI_SH_BUFFER_DEVICE_PERIOD:
             hr = _IAudioClient_GetDevicePeriod(w->client, &dev_period, NULL);
