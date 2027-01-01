@@ -617,6 +617,7 @@ static bool task_overlay_load_image_texture(
    if (layer != OVERLAY_ART_WHOLE)
    {
       int len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%s/%s",
+            layer == OVERLAY_ART_KEY_PAIR ? "pair" :
             layer == OVERLAY_ART_CAP ? "cap" : "rim", rel_path + 7);
       if (len < 0 || (size_t)len >= sizeof(capsule_key))
          return false;
@@ -739,6 +740,29 @@ static bool task_overlay_load_image_texture(
    return true;
 }
 
+static bool task_overlay_has_shift_legend(unsigned key)
+{
+   if ((key >= RETROK_a && key <= RETROK_z)
+         || (key >= RETROK_0 && key <= RETROK_9))
+      return true;
+   switch (key)
+   {
+      case RETROK_BACKQUOTE:
+      case RETROK_MINUS:
+      case RETROK_EQUALS:
+      case RETROK_LEFTBRACKET:
+      case RETROK_RIGHTBRACKET:
+      case RETROK_BACKSLASH:
+      case RETROK_SEMICOLON:
+      case RETROK_QUOTE:
+      case RETROK_COMMA:
+      case RETROK_PERIOD:
+      case RETROK_SLASH:
+         return true;
+   }
+   return false;
+}
+
 static void task_overlay_load_desc_image(
       overlay_loader_t *loader,
       struct overlay_desc *desc,
@@ -764,6 +788,8 @@ static void task_overlay_load_desc_image(
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
       struct overlay_v2_motion *m = overlay->motions ? &overlay->motions[desc_idx] : NULL;
       bool split = m && m->fixed_rim;
+      bool pair = (loader->flags & OVERLAY_LOADER_KEY_LEGENDS)
+            && m && m->keycap && task_overlay_has_shift_legend(desc->retro_key_idx);
       if (desc->shaft)
       {
          if (!task_overlay_load_image_texture(loader, overlay, image,
@@ -786,9 +812,11 @@ static void task_overlay_load_desc_image(
       }
       if (task_overlay_load_image_texture(loader, overlay, image,
                ref, ref == image_path, &desc->pack_image_index, desc,
-               split ? OVERLAY_ART_CAP : OVERLAY_ART_WHOLE))
+               pair ? OVERLAY_ART_KEY_PAIR : split ? OVERLAY_ART_CAP : OVERLAY_ART_WHOLE))
       {
          desc->image_index = overlay->load_images_size - 1;
+         if (pair)
+            m->paired_legend = true;
          /* The grip light follows the handle, leaving the shaft at index - 1. */
          if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF &&
                !task_overlay_load_image_texture(loader, overlay, image + 1,
@@ -802,7 +830,7 @@ static void task_overlay_load_desc_image(
          if (OVERLAY_HAS_IMAGE(image))
             desc->flags |= OVERLAY_DESC_HAS_IMAGE;
       }
-      else if (split || desc->shaft)
+      else if (pair || split || desc->shaft)
       {
          loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
          return;
@@ -2304,7 +2332,7 @@ bool task_push_overlay_load_default(
    }
 
    loader->flags           |= (uint8_t)(flags
-         & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM));
+         & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM | OVERLAY_LOADER_KEY_LEGENDS));
 #ifdef RARCH_INTERNAL
    gfx_surface_image_request(&loader->req, gfx_surface_wants_rgba(),
          GFX_SURFACE_REQ_COMPRESSED);

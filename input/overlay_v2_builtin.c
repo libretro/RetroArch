@@ -825,7 +825,11 @@ void overlay_builtin_keyboard_size(const struct overlay_builtin_keyboard *keyboa
       float aspect, float *width, float *height)
 {
    float columns = 10.0f + keyboard->gap;
-   float h = 0.99f * aspect * 6.0f * 1.25f / columns;
+   /* On portrait phones preserve at least 44 pixels of row height at
+    * 360 pixels across. On tablets ease towards square caps. */
+   float ratio = aspect < 0.55f ? 1.25f : aspect < 1.0f
+         ? 1.25f - (aspect - 0.55f) * 0.5f : 1.025f;
+   float h = 0.99f * aspect * 6.0f * ratio / columns;
    float w;
    if (aspect <= 0.0f)
    {
@@ -834,7 +838,7 @@ void overlay_builtin_keyboard_size(const struct overlay_builtin_keyboard *keyboa
    }
    if (h > 0.70f)
       h = 0.70f;
-   w = h * 1.4f * columns / (6.0f * aspect);
+   w = h * 1.16f * columns / (6.0f * aspect);
    *width  = (w < 0.99f ? w : 0.99f) * keyboard->scale;
    *height = h * keyboard->scale;
 }

@@ -1298,7 +1298,9 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    if (!strncmp(name, "@shape/", 7))
       name += 7;
    if (!strncmp(name, "keyboard/", 9))
-      return overlay_keyboard_render(image, name + 9, width, height, tile);
+      return layer == OVERLAY_ART_KEY_PAIR
+            ? (!width && !tile && overlay_keyboard_pair(image, name + 9))
+            : overlay_keyboard_render(image, name + 9, width, height, tile, false, false);
    if (!strncmp(name, "path/", 5))
    {
       uint32_t colors[OVERLAY_PATH_COLORS] = {0};

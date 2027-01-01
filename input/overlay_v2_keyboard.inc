@@ -81,6 +81,48 @@ static const char *const keyboard_shift_digits[] = {
    "505A 1288 8218", "70q057A"
 };
 
+/* Lowercase letters share the capitals' baseline, with descenders
+ * extending three grid units below it. */
+static const char *const keyboard_lower[] = {
+   "838A 87q8343q0307q0A4Aq8A87",
+   "000A 07q0343q8387q8A4Aq0A07",
+   "84q6343q0307q0A4Aq6A89",
+   "808A 87q8343q0307q0A4Aq8A87",
+   "0686q8343q0307q0A4Aq6A89",
+   "80q30343A 0464",
+   "838Aq8D4Dq2D1C 87q8343q0307q0A4Aq8A87",
+   "000A 07q0343q83878A",
+   "4040 24444A 2A6A",
+   "6060 336368q6B3Bq1B0A",
+   "000A 8308 468A",
+   "204048q4A6A",
+   "030A 06q0333q43464A 46q4363q83868A",
+   "030A 06q0343q83868A",
+   "43q8387q8A4Aq0A07q0343",
+   "030D 07q0343q8387q8A4Aq0A07",
+   "838D 87q8343q0307q0A4Aq8A87",
+   "131A 17q1363q7384",
+   "84q6343q0305q0546q8888q8A4Aq2A09",
+   "3038q3A6Aq7A89 0373",
+   "0307q0A4Aq8A8783 878A",
+   "034A83", "032A466A83", "038A 830A",
+   "034A 834Aq2D0D", "03830A8A"
+};
+
+/* Shifted punctuation on the main and function pages. */
+static const struct
+{
+   const char *name;
+   const char *path;
+} keyboard_shift_icons[] = {
+   { "COM", "A125A9" }, { "DOT", "41C549" },
+   { "QUO", "5154 9194" }, { "SL", "32q3070qB0B3qB47577 797A" },
+   { "TIL", "26q4256qA8C4" }, { "SUB", "2ACA" },
+   { "EQ", "25C5 707A" }, { "LB", "A0q606365q6567q6AAA 3565" },
+   { "RB", "40q808385q8587q8A4A 85B5" },
+   { "BSL", "707A" }, { "SEM", "7273 7778" }
+};
+
 static unsigned keyboard_coordinate(char c)
 {
    return c <= '9' ? c - '0' : c - 'A' + 10;
@@ -157,7 +199,7 @@ static uint32_t keyboard_rgb(uint32_t color, bool rgba)
 }
 
 static bool overlay_keyboard_render(struct texture_image *image, const char *name,
-      unsigned width, unsigned height, uint32_t *tile)
+      unsigned width, unsigned height, uint32_t *tile, bool paired, bool upper)
 {
    const char *icon = NULL;
    const char *shift = NULL;
@@ -197,6 +239,34 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
             return false;
          glyphs[i] = keyboard_glyphs[j].path;
       }
+   if (paired)
+   {
+      if (span != 1)
+         return false;
+      if (shift)
+      {
+         if (upper)
+         {
+            icon = shift;
+            shift = NULL;
+         }
+      }
+      else if (n == 1 && *name >= 'A' && *name <= 'Z')
+      {
+         if (!upper)
+            glyphs[0] = keyboard_lower[*name - 'A'];
+      }
+      else
+      {
+         for (i = 0; i < ARRAY_SIZE(keyboard_shift_icons); i++)
+            if (!strcmp(name, keyboard_shift_icons[i].name))
+               break;
+         if (i == ARRAY_SIZE(keyboard_shift_icons))
+            return false;
+         if (upper)
+            icon = keyboard_shift_icons[i].path;
+      }
+   }
    if (!width)
    {
       width = 128 * span;
@@ -250,7 +320,7 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
                rgb | ((uint32_t)(edge*255 + 0.5f) << 24) : 0;
       }
    }
-   length = icon ? 14.0f : 12.0f*n - 4;
+   length = icon ? (paired && upper && n == 1 ? 10.0f : 14.0f) : 12.0f*n - 4;
    unit = height * (icon ? 0.035f : n == 1 ? 0.036f : 0.026f);
    if (unit*(length+3) > width * 0.72f)
       unit = width * 0.72f / (length + 3);
@@ -273,5 +343,23 @@ static bool overlay_keyboard_render(struct texture_image *image, const char *nam
          keyboard_stroke(image, glyphs[i], left + 12*i*unit,
                height*0.46f - 5*unit*stretch, unit, stretch, radius, ink);
       }
+   return true;
+}
+
+/* Stack both states once. Switching legends only changes UV coordinates. */
+static bool overlay_keyboard_pair(struct texture_image *image, const char *name)
+{
+   uint32_t *pixels = (uint32_t*)malloc(128 * 256 * sizeof(*pixels));
+   struct texture_image face = {0};
+   face.supports_rgba = image->supports_rgba;
+   if (!pixels || !overlay_keyboard_render(&face, name, 128, 128, pixels, true, false)
+         || !overlay_keyboard_render(&face, name, 128, 128, pixels + 128*128, true, true))
+   {
+      free(pixels);
+      return false;
+   }
+   image->pixels = pixels;
+   image->width  = 128;
+   image->height = 256;
    return true;
 }

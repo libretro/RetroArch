@@ -205,6 +205,7 @@ struct overlay_v2_motion
    bool loop, pressed, started, rainbow;
    bool keycap;
    bool preview_visible;
+   bool paired_legend, upper_legend;
    unsigned preview_index; /* Nonzero for a borrowed keycap above the keys. */
    bool latched;
    bool fixed_rim; /* The stationary housing immediately precedes the cap. */

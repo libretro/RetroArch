@@ -7341,6 +7341,8 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
          if (m && m->keycap)
          {
             m->pressed = false;
+            input_overlay_key_legend(ol, desc, m,
+                  input_overlay_shift_active(ol, INPUT_OVERLAY_ST(ol)), true);
             if (m->preview_index)
             {
                m->preview_visible = false;
@@ -8631,6 +8633,7 @@ INPUT_NOINLINE static void input_poll_overlay(
    {
       size_t d;
       retro_time_t now = cpu_features_get_time_usec();
+      bool shift = ol->builtin_keyboard && input_overlay_shift_active(ol, ol_state);
       for (d = 0; d < ol->active->size; d++)
       {
          struct overlay_v2_motion *m = &ol->active->motions[d];
@@ -8638,6 +8641,7 @@ INPUT_NOINLINE static void input_poll_overlay(
          enum overlay_type type = desc->type;
          if (m->keycap)
          {
+            input_overlay_key_legend(ol, desc, m, shift, false);
             input_overlay_key_feedback(ol, desc, m, now,
                   input_overlay_show_inputs != OVERLAY_SHOW_INPUT_NONE);
             continue;
@@ -15628,10 +15632,18 @@ void input_overlay_init(void)
    else
       input_overlay_deinit();
 
-   task_push_overlay_load_default(input_overlay_loaded, path_overlay,
+   {
+      const video_overlay_interface_t *iface = NULL;
+      void *iface_data = NULL;
+      bool legends = overlay_builtin_keyboard_find(path_overlay)
+            && video_driver_get_overlay_interface(&iface, &iface_data)
+            && iface && iface->tex_geom;
+      task_push_overlay_load_default(input_overlay_loaded, path_overlay,
             (want_osk ? OVERLAY_LOADER_IS_OSK : 0)
+          | (legends ? OVERLAY_LOADER_KEY_LEGENDS : 0)
           | (no_anim  ? OVERLAY_LOADER_NO_ANIM : 0),
             (void*)input_overlay_load_generation);
+   }
 }
 
 void input_overlay_reload_preset(void)

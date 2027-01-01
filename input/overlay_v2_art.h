@@ -56,7 +56,7 @@ bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name);
  * Two zero dimensions select the native size. Explicit axes are 1..4096. */
 enum overlay_art_layer
 {
-   OVERLAY_ART_WHOLE, OVERLAY_ART_RIM, OVERLAY_ART_CAP
+   OVERLAY_ART_WHOLE, OVERLAY_ART_RIM, OVERLAY_ART_CAP, OVERLAY_ART_KEY_PAIR
 };
 
 bool input_overlay_v2_has_rim(const char *ref);

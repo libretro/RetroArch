@@ -423,6 +423,56 @@ static void stub_preview(void *data, unsigned image,
    preview_h = h;
 }
 
+static float legend_row[IMAGES];
+static unsigned legend_calls;
+
+static void stub_legend(void *data, unsigned image,
+      float x, float y, float w, float h)
+{
+   (void)data;
+   if (image < IMAGES && x == 0 && w == 1 && h == 0.5f)
+   {
+      legend_row[image] = y;
+      legend_calls++;
+   }
+}
+
+static void test_key_legends(void)
+{
+   struct overlay_v2_motion m = {0};
+   struct overlay_desc *key = &descs[1];
+   input_overlay_state_t state = {0};
+   build(NULL);
+   stub_iface.tex_geom = stub_legend;
+   key->retro_key_idx = RETROK_g;
+   m.paired_legend = true;
+   m.preview_index = 4;
+   input_overlay_key_legend(&pack, key, &m, false, true);
+   input_overlay_key_legend(&pack, key, &m, false, false);
+   check(legend_calls == 2 && !legend_row[1] && !legend_row[4],
+         "lowercase key and preview initialized once");
+   pack.chord.pending = input_overlay_modifier_bit(RETROK_LSHIFT);
+   input_overlay_key_legend(&pack, key, &m,
+         input_overlay_shift_active(&pack, &state), false);
+   check(legend_calls == 4 && legend_row[1] == 0.5f && legend_row[4] == 0.5f,
+         "one-handed Shift changes both legends");
+   pack.chord.pending = 0;
+   pack.keyboard_locks = RETROKMOD_CAPSLOCK;
+   input_overlay_key_legend(&pack, key, &m, false, false);
+   check(legend_calls == 4 && m.upper_legend, "Caps keeps uppercase");
+   OVERLAY_SET_KEY(&state, RETROK_RSHIFT);
+   input_overlay_key_legend(&pack, key, &m,
+         input_overlay_shift_active(&pack, &state), false);
+   check(legend_calls == 6 && !legend_row[1] && !legend_row[4],
+         "Shift plus Caps restores lowercase");
+   key->retro_key_idx = RETROK_SLASH;
+   m.preview_index = 0;
+   input_overlay_key_legend(&pack, key, &m, true, false);
+   check(legend_calls == 7 && legend_row[1] == 0.5f,
+         "Caps does not invert shifted punctuation");
+   stub_iface.tex_geom = NULL;
+}
+
 static void test_key_preview(void)
 {
    struct overlay_v2_motion m = {0};
@@ -735,6 +785,7 @@ int main(void)
    test_alpha_no_cache();
    test_key_feedback();
    test_key_preview();
+   test_key_legends();
    test_one_handed();
    test_keyboard_repeat();
    test_keyboard_locks();

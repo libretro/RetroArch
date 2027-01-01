@@ -118,6 +118,7 @@ enum OVERLAY_LOADER_FLAGS
    /* Animated images load as stills: no file bytes are kept. */
    OVERLAY_LOADER_NO_ANIM      = (1 << 0),
    OVERLAY_LOADER_IS_OSK       = (1 << 1),
+   OVERLAY_LOADER_KEY_LEGENDS  = (1 << 2),
    /* A desc of the pack names the LED its image shows (_led). */
    OVERLAY_LOADER_HAS_LEDS     = (1 << 3),
    /* The pack's images were decoded together before the first
@@ -870,6 +871,36 @@ static INLINE void input_overlay_one_handed(struct overlay_key_chord *chord,
    }
    /* A real chord keeps its modifier down between letters until lift. */
    state->keys[word] |= (uint32_t)(chord->applied | (down & ~chord->unused)) << shift;
+}
+
+static INLINE void input_overlay_key_legend(struct input_overlay *ol,
+      const struct overlay_desc *desc, struct overlay_v2_motion *m,
+      bool shift, bool force)
+{
+   bool upper = shift;
+   float v;
+   if (!m->paired_legend || !ol->iface->tex_geom)
+      return;
+   if (desc->retro_key_idx >= RETROK_a && desc->retro_key_idx <= RETROK_z
+         && (ol->keyboard_locks & RETROKMOD_CAPSLOCK))
+      upper = !upper;
+   if (!force && upper == m->upper_legend)
+      return;
+   v = upper ? 0.5f : 0.0f;
+   ol->iface->tex_geom(ol->iface_data, desc->image_index, 0, v, 1, 0.5f);
+   if (m->preview_index)
+      ol->iface->tex_geom(ol->iface_data, m->preview_index, 0, v, 1, 0.5f);
+   m->upper_legend = upper;
+}
+
+static INLINE bool input_overlay_shift_active(const struct input_overlay *ol,
+      const input_overlay_state_t *state)
+{
+   unsigned shifts = input_overlay_modifier_bit(RETROK_LSHIFT)
+         | input_overlay_modifier_bit(RETROK_RSHIFT);
+   return OVERLAY_GET_KEY(state, RETROK_LSHIFT)
+         || OVERLAY_GET_KEY(state, RETROK_RSHIFT)
+         || ((ol->chord.pending | ol->chord.down) & shifts);
 }
 
 /* Keep the preview independent of the key's release animation. Never

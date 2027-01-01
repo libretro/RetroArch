@@ -280,6 +280,18 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
 
 unsigned input_config_translate_str_to_rk(const char *str, size_t len)
 {
+   static const struct { const char *name; unsigned key; } punctuation[] = {
+      { "period", RETROK_PERIOD }, { "comma", RETROK_COMMA },
+      { "slash", RETROK_SLASH }, { "quote", RETROK_QUOTE },
+      { "minus", RETROK_MINUS }, { "equals", RETROK_EQUALS },
+      { "backquote", RETROK_BACKQUOTE }, { "semicolon", RETROK_SEMICOLON },
+      { "leftbracket", RETROK_LEFTBRACKET }, { "rightbracket", RETROK_RIGHTBRACKET },
+      { "backslash", RETROK_BACKSLASH }
+   };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(punctuation); i++)
+      if (len == strlen(punctuation[i].name) && !strncmp(str, punctuation[i].name, len))
+         return punctuation[i].key;
    if (len == 1 && *str >= 'a' && *str <= 'z')
       return RETROK_a + *str - 'a';
    if (len == 4 && !strncmp(str, "num", 3) && str[3] >= '0' && str[3] <= '9')
@@ -491,16 +503,18 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (overlay_builtin_keyboard_find(data->overlay_path))
    {
       const struct overlay_builtin_keyboard *keyboard = overlay_builtin_keyboard_find(data->overlay_path);
+      bool paired = (data->flags & OVERLAY_LOADER_KEY_LEGENDS) != 0;
       static const unsigned displays[][2] = {
-         {390, 844}, {844, 390}, {768, 1024}, {1920, 1080}, {3440, 1440}
+         {360, 800}, {390, 844}, {844, 390}, {768, 1024},
+         {1024, 768}, {1920, 1080}, {3440, 1440}, {5120, 1440}
       };
       CHECK(data->size == 2 && (data->flags & OVERLAY_LOADER_IS_OSK)
-            && data->image_count == 102, "missing keyboard pages or caps");
+            && data->image_count == (paired ? 104 : 102), "missing keyboard pages or caps");
       for (i = 0; i < data->size; i++)
       {
          struct overlay *ol = data->overlays + i;
          struct overlay_desc *d = ol->descs;
-         unsigned j;
+         unsigned j, pairs = 0;
          CHECK(ol->load_images_size == ol->size + (disable_motion ? 0 : i ? 10 : 36),
                "keyboard preview slots");
          CHECK(ol->size == 56 + i && (ol->flags & OVERLAY_HAS_SHAPES)
@@ -513,6 +527,14 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             unsigned k;
             const struct overlay_desc *key = d + j;
             unsigned slot = ol->motions ? ol->motions[j].preview_index : 0;
+            if (ol->motions && ol->motions[j].paired_legend)
+            {
+               const struct texture_image *cap = &ol->load_images[key->image_index];
+               pairs++;
+               CHECK(cap->width == 128 && cap->height == 256 && cap->pixels
+                     && memcmp(cap->pixels, cap->pixels + 128*128, 128*128*sizeof(uint32_t)),
+                     "legend states must differ");
+            }
             if (slot)
                CHECK(slot >= ol->size && slot < ol->load_images_size
                      && ol->load_images[slot].pixels == ol->load_images[key->image_index].pixels,
@@ -532,6 +554,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                      || fabsf(key->y - d[k].y) + 0.000001f >= key->range_y + d[k].range_y,
                      "overlapping keys");
          }
+         CHECK(pairs == (paired ? (i ? 7 : 40) : 0), "keyboard legend count");
          CHECK((d[5].x - d[4].x > 0.2f) == (keyboard->gap != 0), "keyboard split");
          for (j = 0; j < ARRAY_SIZE(displays); j++)
          {
@@ -540,10 +563,11 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                   (float)displays[j][0] / displays[j][1], &w, &h);
             x = 2 * d[0].range_x * w * displays[j][0];
             y = 2 * d[0].range_y * h * displays[j][1];
-            CHECK(w <= 1 && h <= 0.701f && x >= 0.79f * y && x <= 1.41f * y,
+            CHECK(w <= 1 && h <= 0.701f && x >= 0.79f * y && x <= 1.161f * y,
                   "squashed keyboard");
             if (keyboard == overlay_builtin_keyboards)
-               CHECK(x >= 38 && y >= 44, "small default key target");
+               CHECK(x >= (displays[j][0] == 360 ? 35 : 38) && y >= 44,
+                     "small default key target");
          }
       }
    }
@@ -1902,14 +1926,16 @@ int main(void)
    }
    {
       unsigned key;
-      for (key = 0; key <= ARRAY_SIZE(overlay_builtin_keyboards); key++)
+      for (key = 0; key <= ARRAY_SIZE(overlay_builtin_keyboards) + 1; key++)
       {
          disable_motion = key == ARRAY_SIZE(overlay_builtin_keyboards);
          loaded_overlays = loaded_descs = images_loaded = 0;
          task_queue_init(false, NULL);
          CHECK(task_push_overlay_load_default(overlay_cb,
-                  overlay_builtin_keyboards[disable_motion ? 0 : key].path,
-                  OVERLAY_LOADER_IS_OSK | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0), NULL), "built-in keyboard unavailable");
+                  overlay_builtin_keyboards[key % ARRAY_SIZE(overlay_builtin_keyboards)].path,
+                  OVERLAY_LOADER_IS_OSK | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0)
+                  | (key <= ARRAY_SIZE(overlay_builtin_keyboards) ? OVERLAY_LOADER_KEY_LEGENDS : 0),
+                  NULL), "built-in keyboard unavailable");
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
