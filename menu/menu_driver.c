@@ -4810,6 +4810,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
 #endif
       case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
          return 15;
+      case MENU_ENUM_LABEL_MENU_QUICK_CLASSIC:
       case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
       case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
       case MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT:
@@ -10948,6 +10949,8 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
    if (menu_pad_action(entry, action))
       return 0;
 #endif
+   if (menu_quick_active())
+      return generic_menu_entry_action(menu_st->userdata, entry, i, action);
    if (menu_tiles_action(action))
       return 0;
    /* A filtered archive can have no rows at all. Back still belongs
@@ -16561,6 +16564,8 @@ void menu_driver_toggle(
    bool video_vsync                   = false;
    bool video_frame_delay_auto        = false;
 
+   if (!on)
+      menu_quick_hide();
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
    if (!on)

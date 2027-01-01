@@ -13579,6 +13579,8 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    if (menu_tiles_update(&pix->media, dims, pix->media_active, false,
             &pix->media_image, &pix->media_secondary))
    {
+      if (!retro_atomic_load_relaxed_int(&pix->media_resources_tried))
+         pix16_prepare_media_resources(pix);
       /* Tiles draw directly behind the cached software menu texture. */
       pix->tiles_active = true;
       pix16_preview_reset(pix);

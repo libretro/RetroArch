@@ -1,0 +1,271 @@
+static unsigned quick_glyph(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_RESUME_CONTENT: return QUICK_ICON_PLAY;
+      case MENU_ENUM_LABEL_CLOSE_CONTENT: return QUICK_ICON_STOP;
+      case MENU_ENUM_LABEL_SAVESTATE_LIST:
+      case MENU_ENUM_LABEL_SAVE_STATE: return QUICK_ICON_SAVE;
+      case MENU_ENUM_LABEL_LOAD_STATE: return QUICK_ICON_LOAD;
+      case MENU_ENUM_LABEL_RESTART_CONTENT:
+      case MENU_ENUM_LABEL_UNDO_LOAD_STATE:
+      case MENU_ENUM_LABEL_UNDO_SAVE_STATE: return QUICK_ICON_RESET;
+      case MENU_ENUM_LABEL_CORE_OPTIONS:
+      case MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS: return QUICK_ICON_OPTIONS;
+      case MENU_ENUM_LABEL_ADD_TO_FAVORITES: return QUICK_ICON_HEART;
+      case MENU_ENUM_LABEL_ACHIEVEMENT_LIST: return QUICK_ICON_CUP;
+      case MENU_ENUM_LABEL_DISK_OPTIONS: return QUICK_ICON_DISC;
+      case MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS: return QUICK_ICON_PAD;
+      case MENU_ENUM_LABEL_TAKE_SCREENSHOT: return QUICK_ICON_CAMERA;
+      case MENU_ENUM_LABEL_SHADER_OPTIONS: return QUICK_ICON_SHADER;
+      case MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS: return QUICK_ICON_CHEAT;
+      case MENU_ENUM_LABEL_LATENCY_SETTINGS: return QUICK_ICON_CLOCK;
+      case MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING: return QUICK_ICON_RECORD;
+      case MENU_ENUM_LABEL_PYROWAVE_DEVICES:
+      case MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING: return QUICK_ICON_SIGNAL;
+      case MENU_ENUM_LABEL_STATE_SLOT:
+      case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
+      case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS: return QUICK_ICON_DISPLAY;
+      case MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU: return QUICK_ICON_ADD;
+      default: return QUICK_ICON_LIST;
+   }
+}
+
+#ifdef HAVE_RGUI
+/* Unit-grid silhouettes are emitted as horizontal runs. No icon files,
+ * texture uploads or font-specific symbols are required. */
+static void quick_icon(void *ctx,
+      void (*rect)(void *, int, int, int, int, unsigned), enum msg_hash_enums id,
+      int x, int y, int size, unsigned ink)
+{
+   static const unsigned short shapes[][9] = {
+      { 0, 0x1ff, 0, 0, 0x1ff, 0, 0, 0x1ff, 0 },
+      { 2, 14, 62, 254, 510, 254, 62, 14, 2 },
+      { 0, 254, 254, 254, 254, 254, 254, 254, 0 },
+      { 0x1fe, 0x10a, 0x10a, 0x10a, 0x1fe, 0x102, 0x17a, 0x17a, 0xfe },
+      { 16, 16, 16, 84, 56, 16, 0, 257, 511 },
+      { 0, 121, 133, 259, 15, 256, 129, 126, 0 },
+      { 0, 68, 511, 68, 0, 16, 511, 16, 0 },
+      { 0, 238, 511, 511, 511, 254, 124, 56, 16 },
+      { 56, 68, 254, 387, 325, 387, 254, 0, 0 },
+      { 124, 130, 273, 297, 341, 297, 273, 130, 124 },
+      { 0, 254, 257, 389, 335, 261, 387, 0, 0 },
+      { 0, 56, 511, 313, 325, 325, 313, 511, 0 },
+      { 16, 16, 511, 257, 511, 257, 511, 16, 16 },
+      { 0, 0, 0, 0, 170, 0, 0, 0, 0 },
+      { 124, 146, 273, 273, 305, 321, 257, 130, 124 },
+      { 56, 254, 254, 511, 511, 511, 254, 254, 56 },
+      { 0, 16, 124, 146, 341, 16, 16, 16, 16 },
+      { 511, 257, 257, 257, 257, 257, 511, 16, 124 },
+      { 0, 511, 0, 31, 128, 479, 128, 0, 0 }
+   };
+   int i, j;
+   unsigned shape = quick_glyph(id);
+   if (shape >= ARRAY_SIZE(shapes))
+      shape = QUICK_ICON_LIST;
+   for (i = 0; i < 9; i++)
+   {
+      unsigned bits = shapes[shape][i];
+      for (j = 0; bits; )
+      {
+         int first;
+         while (!(bits & 1))
+         {
+            bits >>= 1;
+            j++;
+         }
+         first = j;
+         while (bits & 1)
+         {
+            bits >>= 1;
+            j++;
+         }
+         rect(ctx, x + first*size/9, y + i*size/9,
+               MAX(1,j*size/9-first*size/9), MAX(1,(i+1)*size/9-i*size/9), ink);
+      }
+   }
+}
+
+#endif
+
+static void quick_column_draw(video_frame_info_t *info, const font_data_t *font,
+      const menu_tiles_theme_t *theme, const struct quick_column *col,
+      int left, int width, bool active, bool labels)
+{
+   int u = quick_view.row, i, gap = MAX(1,u/16);
+   float scale = u * 0.39f / font->size;
+   for (i = 0; i < col->count; i++)
+   {
+      const struct quick_item *item = &col->items[i];
+      bool selected = i == col->focus;
+      float grow = selected && active ? quick_view.focus : 0.0f;
+      int inset = gap + (int)((1.0f-grow)*gap);
+      int y = (i+1)*u;
+      int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
+      unsigned glyph = quick_glyph(item->id);
+      uintptr_t texture = GFX_SURFACE_HANDLE(theme->quick[glyph]);
+      int end = left + width - 4*gap;
+      unsigned ink = selected ? theme->selected_text : theme->text;
+      char text[sizeof(item->title)];
+      if (!labels)
+      {
+         if (width <= u)
+            inset = gap;
+         menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
+               selected ? theme->selection : theme->header,selected ? 1.0f : 0.72f,NULL);
+         if (selected && active)
+            menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
+         if (texture)
+            menu_tile_quad(info,left+(u-icon)/2,y+(u-icon)/2,icon,icon,
+                  selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,
+                     ink >> 8,30),1.0f,&texture);
+      }
+      if (width < 2*u)
+         continue;
+      if (!strcmp(item->value,"...") && active)
+      {
+         uintptr_t arrow = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_NEXT]);
+         int side = u/3;
+         if (!labels && arrow)
+            menu_tile_quad(info,end-side/2,y+(u-side)/2,side,side,ink>>8,1.0f,&arrow);
+         end -= side/2;
+      }
+      else if (labels && *item->value && active)
+      {
+         strlcpy(text,item->value,sizeof(text));
+         menu_tile_clip(font,text,sizeof(text),width/3,scale);
+         gfx_display_draw_text(font,text,end,y+u*5/8,info->dims,
+               ink,TEXT_ALIGN_RIGHT,scale,false,0.0f,false);
+         end -= font_driver_get_message_width((void*)font,text,strlen(text),scale)+3*gap;
+      }
+      if (!labels)
+         continue;
+      strlcpy(text,item->title,sizeof(text));
+      menu_tile_clip(font,text,sizeof(text),end-left-u,scale);
+      gfx_display_draw_text(font,text,left+u,y+u*5/8,info->dims,
+            ink,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+   }
+   if (!labels && active && col->total > (size_t)col->count)
+   {
+      int track = col->count*u;
+      int height = MAX(gap,(int)(track*col->count/col->total));
+      menu_tile_rect(info,left+width-gap,u+(int)((track-height)*col->start/
+               (col->total-col->count)),gap,height,theme->scrollbar);
+   }
+}
+
+static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
+      const menu_tiles_theme_t *theme)
+{
+   struct quick_page *q = &quick_view;
+   int u, x, end, gap, pass;
+   float scale;
+   static char title[sizeof(q->title)];
+   static menu_tiles_theme_t palette;
+   if (retro_atomic_cas_int(&quick_lock, 0, 1))
+   {
+      *q = quick_pending;
+      retro_atomic_store_release_int(&quick_lock, 0);
+   }
+   if (q->dims != info->dims || !font || font->size <= 0 || !disp_get_ptr()->dispctx)
+      return false;
+   if (!theme || !theme->text)
+      theme = &menu_tiles_default_theme;
+   if (q->xmb || q->pix16)
+   {
+      palette = *theme;
+      palette.background = q->xmb ? 0x091C40 : 0x191733;
+      palette.header = q->xmb ? 0x113360 : 0x2F2751;
+      palette.selection = q->xmb ? 0x155CA5 : 0x63449B;
+      palette.scrollbar = palette.accent = q->xmb ? 0x8EDBFF : 0xFFCE69;
+      theme = &palette;
+   }
+   u = q->row;
+   gap = MAX(1,u/16);
+   x = q->left + q->slide;
+   end = x+q->width;
+   scale = u*0.49f/font->size;
+   menu_tiles_viewport(info,true);
+   menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.94f,NULL);
+   /* Some font backends leave blending disabled. Submit the masks
+    * together before any text changes the graphics state. */
+   for (pass = 0; pass < 2; pass++)
+   {
+      if (q->level)
+         quick_column_draw(info,font,theme,&q->root,0,q->left,false,pass != 0);
+      quick_column_draw(info,font,theme,q->level ? &q->child : &q->root,
+            x,q->width,true,pass != 0);
+      if (!pass)
+         gfx_display_flush_batch(disp_get_ptr());
+   }
+   strlcpy(title,q->title,sizeof(title));
+   menu_tile_clip(font,title,sizeof(title),q->width-u,scale);
+   gfx_display_draw_text(font,title,x+u/2,u*2/3,info->dims,theme->header_text,
+         TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+   menu_tile_rect(info,x+gap,u-gap,q->width-2*gap,MAX(1,gap/2),theme->accent);
+   if (*q->hint)
+   {
+      char *line;
+      scale = u*0.30f/font->size;
+      strlcpy(title,q->hint,sizeof(title));
+      if ((line = strchr(title,'\n')) != NULL)
+         *line = 0;
+      menu_tile_clip(font,title,sizeof(title),end-u,scale);
+      gfx_display_draw_text(font,title,u/2,(QUICK_ROWS+1)*u+u*5/8,
+            info->dims,theme->hint,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+   }
+   if (info->menu_mouse_enable && (info->fullscreen || info->input_driver_grab_mouse_state)
+         && (unsigned)q->mouse_x < VIDEO_SCALE_W(info->dims)
+         && (unsigned)q->mouse_y < VIDEO_SCALE_H(info->dims))
+   {
+      menu_tile_rect(info,q->mouse_x-gap*2,q->mouse_y,gap*5,gap,theme->accent);
+      menu_tile_rect(info,q->mouse_x,q->mouse_y-gap*2,gap,gap*5,theme->accent);
+   }
+   menu_tiles_viewport(info,false);
+   return true;
+}
+
+#ifdef HAVE_RGUI
+bool menu_quick_software_update(unsigned dims, bool blocked)
+{
+   return quick_update(menu_state_get_ptr(), dims, blocked, true);
+}
+
+void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
+{
+   const struct quick_page *q = &quick_main;
+   int u = q->row;
+   int slide = q->slide;
+   int n, i;
+   void *data = canvas->data;
+   canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
+   canvas->text(data,q->left+slide+u/2,0,q->width-u,q->title,QUICK_ACCENT);
+   if (*q->hint)
+      canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,q->hint,QUICK_TEXT);
+   for (n = 0; n <= (q->level ? 1 : 0); n++)
+   {
+      const struct quick_column *col = n ? &q->child : &q->root;
+      bool active = n || !q->level;
+      int x = active ? q->left+slide : 0;
+      int width = active ? q->width : q->left;
+      for (i = 0; i < col->count; i++)
+      {
+         const struct quick_item *item = &col->items[i];
+         int y = (i+1)*u;
+         bool focus = i == col->focus;
+         int gap = focus && active && q->focus > 0.5f ? 1 : 2;
+         int icon = MAX(9,u/2-gap+1);
+         int value = active && *item->value && strcmp(item->value,"...") ? width/3 : 0;
+         unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
+         canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
+               focus ? QUICK_SELECTED : QUICK_TILE);
+         quick_icon(data,canvas->rect,item->id,x+(u-icon)/2,y+(u-icon)/2,icon,color);
+         if (width > u)
+            canvas->text(data,x+u,y,width-u-value-gap,item->title,color);
+         if (value)
+            canvas->text(data,x+width-value,y,value-gap,item->value,color);
+      }
+   }
+}
+#endif

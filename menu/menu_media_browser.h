@@ -37,6 +37,31 @@ bool menu_icon_submit(struct gfx_surface *surface,
 
 void menu_tiles_media_icon(const char *path, struct texture_image *image);
 
+enum menu_quick_glyph
+{
+   QUICK_ICON_LIST,
+   QUICK_ICON_PLAY,
+   QUICK_ICON_STOP,
+   QUICK_ICON_SAVE,
+   QUICK_ICON_LOAD,
+   QUICK_ICON_RESET,
+   QUICK_ICON_OPTIONS,
+   QUICK_ICON_HEART,
+   QUICK_ICON_CUP,
+   QUICK_ICON_DISC,
+   QUICK_ICON_PAD,
+   QUICK_ICON_CAMERA,
+   QUICK_ICON_SHADER,
+   QUICK_ICON_CHEAT,
+   QUICK_ICON_CLOCK,
+   QUICK_ICON_RECORD,
+   QUICK_ICON_SIGNAL,
+   QUICK_ICON_DISPLAY,
+   QUICK_ICON_ADD,
+   QUICK_ICON_NEXT,
+   QUICK_ICON_COUNT
+};
+
 typedef struct menu_tiles_theme
 {
    /* Surfaces and accents use RGB, text uses packed RGBA. */
@@ -63,7 +88,11 @@ typedef struct menu_tiles_theme
          int x, int y, unsigned size, bool on, float *progress);
    void (*draw_scrollbar)(void *userdata, video_frame_info_t *info,
          int right, int y, unsigned width, unsigned height, bool dragging, bool moving);
+   struct gfx_surface *quick[QUICK_ICON_COUNT];
 } menu_tiles_theme_t;
+
+void menu_quick_icons_init(menu_tiles_theme_t *theme);
+void menu_quick_icons_free(menu_tiles_theme_t *theme);
 
 int menu_browser_scrollbar_height(int track, int width, float fraction);
 int menu_browser_scrollbar_offset(int64_t position, int64_t range, int travel);
@@ -115,6 +144,8 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
 void menu_tiles_button(video_frame_info_t *info);
 void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
+bool menu_quick_active(void);
+void menu_quick_hide(void);
 bool menu_tiles_sort_action(enum menu_action action);
 bool menu_tiles_activation_visible(size_t index, bool list_visible);
 bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path);
@@ -131,6 +162,21 @@ bool menu_tiles_right_click(unsigned pos, unsigned dims);
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result);
 void menu_tiles_reset(void);
+
+#ifdef HAVE_RGUI
+enum menu_quick_color
+{
+   QUICK_BACKGROUND, QUICK_TILE, QUICK_SELECTED, QUICK_TEXT, QUICK_ACCENT
+};
+typedef struct menu_quick_canvas
+{
+   void *data;
+   void (*rect)(void *, int, int, int, int, unsigned);
+   void (*text)(void *, int, int, int, const char *, unsigned);
+} menu_quick_canvas_t;
+bool menu_quick_software_update(unsigned dims, bool blocked);
+void menu_quick_software_draw(const menu_quick_canvas_t *canvas);
+#endif
 bool menu_media_music_supported(const char *path);
 bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
       gfx_thumbnail_t *secondary, const char *path);

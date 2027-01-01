@@ -1,0 +1,199 @@
+/* Draw the whole set on one 64-unit design grid. Each sample records
+ * coverage until all cutouts and overlapping strokes have been combined. */
+#define QM_BOX(x,y,w,h,r,e) ozone_icon_box(p,x,y,w,h,r,r,e)
+#define QM_DISC(x,y,r,e) QM_BOX(x,y,r,r,r,e)
+#define QM_LINE(x,y,u,v,r) ozone_icon_stroke(p,x,y,u,v,r)
+#define QM_POLY(v) ozone_icon_polygon(p,v,ARRAY_SIZE(v),false)
+
+static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigned limit)
+{
+   uint32_t *p = image->pixels;
+   static const ozone_point_t play[] = {{16,7},{57,32},{16,57}};
+   static const ozone_point_t down[] = {{13,28},{51,28},{32,46}};
+   static const ozone_point_t arrow[] = {{6,8},{6,28},{26,28}};
+   static const ozone_point_t heart[] = {
+      {32,56}, {25,50},{6,36},{6,22}, {6,8},{23,3},{32,16},
+      {41,3},{58,8},{58,22}, {58,36},{39,50},{32,56}
+   };
+   static const ozone_point_t pad[] = {
+      {32,15}, {23,15},{10,7},{6,31}, {0,55},{10,57},{21,45},
+      {24,42},{40,42},{43,45}, {54,57},{64,55},{58,31},
+      {54,7},{41,15},{32,15}
+   };
+   int i;
+   (void)limit;
+   image->width = image->height = MENU_ART_SIZE;
+   memset(p,0,MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*p));
+   switch (glyph)
+   {
+      case QUICK_ICON_PLAY:
+         QM_POLY(play);
+         break;
+      case QUICK_ICON_STOP:
+         QM_BOX(32,32,20,20,5,false);
+         break;
+      case QUICK_ICON_SAVE:
+         QM_BOX(32,32,23,23,5,false);
+         QM_BOX(32,17,12,8,2,true);
+         QM_BOX(38,17,2.5,5,1,false);
+         QM_BOX(32,43,15,11,2,true);
+         QM_BOX(32,41,9,2,2,false);
+         break;
+      case QUICK_ICON_LOAD:
+         QM_BOX(32,45,24,10,5,false);
+         QM_BOX(32,40,18,9,1,true);
+         QM_BOX(32,20,5,13,2,false);
+         QM_POLY(down);
+         break;
+      case QUICK_ICON_RESET:
+         QM_DISC(32,32,24,false);
+         QM_DISC(32,32,17,true);
+         QM_BOX(10,32,10,3,0,true);
+         QM_POLY(arrow);
+         break;
+      case QUICK_ICON_OPTIONS:
+         for (i = 0; i < 3; i++)
+         {
+            int x = i == 1 ? 43 : 21;
+            QM_BOX(32,15+17*i,24,2.5,2.5,false);
+            QM_DISC(x,15+17*i,7,false);
+            QM_DISC(x,15+17*i,2.5,true);
+         }
+         break;
+      case QUICK_ICON_HEART:
+         ozone_icon_contour(p,heart,4,false,false);
+         break;
+      case QUICK_ICON_CUP:
+         QM_BOX(32,22,25,11,7,false);
+         QM_BOX(32,22,20,6,3,true);
+         QM_BOX(32,16,15,7,2,false);
+         QM_DISC(32,25,15,false);
+         QM_BOX(32,45,4,8,1,false);
+         QM_BOX(32,53,14,3,3,false);
+         break;
+      case QUICK_ICON_DISC:
+         QM_DISC(32,32,25,false);
+         QM_DISC(32,32,11,true);
+         QM_DISC(32,32,7,false);
+         QM_DISC(32,32,3,true);
+         break;
+      case QUICK_ICON_PAD:
+         ozone_icon_contour(p,pad,5,false,false);
+         QM_BOX(19,29,8,2.6,1,true);
+         QM_BOX(19,29,2.6,8,1,true);
+         QM_DISC(41,32,3.5,true);
+         QM_DISC(49,25,3.5,true);
+         break;
+      case QUICK_ICON_CAMERA:
+         QM_BOX(32,35,26,18,5,false);
+         QM_BOX(32,16,11,6,3,false);
+         QM_DISC(32,35,13,true);
+         QM_DISC(32,35,8,false);
+         QM_DISC(51,24,2.5,true);
+         break;
+      case QUICK_ICON_SHADER:
+         for (i=0; i<3; i++)
+         {
+            int y = 19+13*i;
+            QM_LINE(9,y,32,y+11,3);
+            QM_LINE(32,y+11,55,y,3);
+         }
+         QM_LINE(9,19,32,8,3);
+         QM_LINE(32,8,55,19,3);
+         break;
+      case QUICK_ICON_CHEAT:
+         QM_LINE(12,52,43,21,5);
+         QM_LINE(43,8,43,18,3);
+         QM_LINE(50,21,57,21,3);
+         QM_LINE(23,12,23,23,2.5);
+         QM_LINE(17,17.5,29,17.5,2.5);
+         QM_LINE(45,37,45,49,2.5);
+         QM_LINE(39,43,51,43,2.5);
+         break;
+      case QUICK_ICON_CLOCK:
+         QM_DISC(32,32,25,false);
+         QM_DISC(32,32,19,true);
+         QM_LINE(32,18,32,33,3);
+         QM_LINE(32,33,43,40,3);
+         break;
+      case QUICK_ICON_RECORD:
+         QM_DISC(32,32,24,false);
+         QM_DISC(32,32,19,true);
+         QM_DISC(32,32,13,false);
+         break;
+      case QUICK_ICON_SIGNAL:
+         QM_DISC(32,31,26,false);
+         QM_DISC(32,31,21,true);
+         QM_DISC(32,31,15,false);
+         QM_DISC(32,31,10,true);
+         QM_BOX(32,9,12,10,0,true);
+         QM_BOX(32,52,12,10,0,true);
+         QM_DISC(32,31,6,false);
+         QM_LINE(32,31,32,54,3);
+         break;
+      case QUICK_ICON_DISPLAY:
+         QM_BOX(32,28,26,19,5,false);
+         QM_BOX(32,28,20,13,1,true);
+         QM_BOX(32,50,4,5,0,false);
+         QM_BOX(32,54,15,2.5,2.5,false);
+         break;
+      case QUICK_ICON_ADD:
+         QM_LINE(43,28,43,52,3);
+         QM_LINE(31,40,55,40,3);
+         QM_LINE(10,14,50,14,3);
+         QM_LINE(10,28,27,28,3);
+         QM_LINE(10,42,19,42,3);
+         break;
+      case QUICK_ICON_NEXT:
+         QM_LINE(23,12,43,32,5);
+         QM_LINE(43,32,23,52,5);
+         break;
+      default:
+         for (i=0; i<3; i++)
+         {
+            QM_DISC(12,16+16*i,4,false);
+            QM_LINE(24,16+16*i,53,16+16*i,3);
+         }
+         break;
+   }
+   ozone_icon_resolve(p);
+}
+
+#undef QM_BOX
+#undef QM_DISC
+#undef QM_LINE
+#undef QM_POLY
+
+void menu_quick_icons_init(menu_tiles_theme_t *theme)
+{
+   unsigned i;
+   unsigned limit = MIN(128, menu_icon_limit(QUICK_ICON_COUNT));
+   unsigned area = MENU_ART_SIZE*MENU_ART_SIZE;
+   uint32_t *scratch = (uint32_t*)malloc(area*sizeof(*scratch));
+   menu_icon_batch_t *batch;
+   if (!scratch)
+      return;
+   batch = menu_icon_batch_begin(area,true,false);
+   for (i = 0; i < QUICK_ICON_COUNT; i++)
+   {
+      struct texture_image image = {0};
+      gfx_surface_t *surface = gfx_surface_still(&theme->quick[i], gfx_display_texture_filter());
+      if (menu_icon_batch_mask(batch,surface,menu_quick_mask,i,limit,false))
+         continue;
+      image.pixels = menu_icon_batch_pixels(batch,scratch);
+      menu_quick_mask(&image,i,limit);
+      menu_icon_batch_submit(batch,surface,&image,limit);
+   }
+   menu_icon_batch_end(batch);
+   free(scratch);
+}
+
+void menu_quick_icons_free(menu_tiles_theme_t *theme)
+{
+   unsigned i;
+   for (i = 0; i < QUICK_ICON_COUNT; i++)
+   {
+      gfx_surface_free(theme->quick[i]);
+      theme->quick[i] = NULL;
+   }
+}

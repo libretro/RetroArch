@@ -4977,6 +4977,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE:
          return MUI_TEXTURE_REMOVE;
 #endif
+      case MENU_ENUM_LABEL_MENU_QUICK_CLASSIC:
       case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
          return MUI_TEXTURE_PAUSE;
       case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
@@ -13916,7 +13917,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       mui->tile_theme.check_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]);
       mui->tile_theme.draw_switch = config_get_ptr()->bools.menu_materialui_switch_icons &&
             GFX_SURFACE_HANDLE(mui->textures.selection) ? materialui_sort_switch : NULL;
-      if (menu_tiles_draw_frame(video_info, mui->font_data.hint.font,
+      if (menu_tiles_draw_frame(video_info,
+               menu_quick_active() ? mui->font_data.list.font : mui->font_data.hint.font,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
                &mui->tile_theme))
          return;
@@ -15573,6 +15575,7 @@ static void materialui_free_textures(materialui_handle_t *mui)
    mui->textures.selection = NULL;
    gfx_surface_free(mui->textures.selection_medium);
    mui->textures.selection_medium = NULL;
+   menu_quick_icons_free(&mui->tile_theme);
    gfx_surface_free(mui->textures.tile_disc);
    mui->textures.tile_disc = NULL;
    gfx_surface_free(mui->textures.selection_large);
@@ -16511,6 +16514,7 @@ static void materialui_reset_layout_and_masks(void *data)
    /* The browser icons are the largest masks in this reset. */
    if (!scratch && !video_driver_thread_wrapper_active())
       scratch = (uint32_t*)malloc(MUI_BROWSER_ICON_SIZE * MUI_BROWSER_ICON_SIZE * sizeof(*scratch));
+   menu_quick_icons_init(&mui->tile_theme);
    materialui_init_round_mask(&mui->textures.tile_disc, 128, 64, scratch);
    materialui_init_selection_mask(&mui->textures.selection, 1, scratch);
    materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE, scratch);

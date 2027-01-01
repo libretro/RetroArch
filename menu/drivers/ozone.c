@@ -18102,7 +18102,8 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (!ozone)
       return;
 
-   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, ozone->fonts.footer.font,
+   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info,
+            menu_quick_active() ? ozone->fonts.entries_label.font : ozone->fonts.footer.font,
             GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
             ozone->dimensions.cursor_size, &ozone->browser_icons.theme))
       return;

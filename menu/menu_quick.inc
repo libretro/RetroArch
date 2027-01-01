@@ -1,0 +1,200 @@
+/* Keep the root rail when a child replaces the selection buffer.
+ * Only the main thread resolves callbacks and touches the menu stack. */
+#define QUICK_ROWS 10
+struct quick_item
+{
+   char title[192], value[96];
+   enum msg_hash_enums id;
+};
+
+struct quick_column
+{
+   struct quick_item items[QUICK_ROWS];
+   size_t start, total;
+   int count, focus;
+};
+
+struct quick_page
+{
+   struct quick_column root, child;
+   char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
+   unsigned dims;
+   int row, left, slide, width, mouse_x, mouse_y;
+   float expand, focus;
+   size_t level;
+   bool xmb, pix16;
+};
+
+static struct quick_page quick_main, quick_pending, quick_view;
+static retro_atomic_int_t quick_lock, quick_visible;
+static retro_time_t quick_opened, quick_selected;
+static size_t quick_root_depth;
+static int quick_press = -1;
+
+bool menu_quick_active(void)
+{
+   return retro_atomic_load_acquire_int(&quick_visible) != 0;
+}
+
+void menu_quick_hide(void)
+{
+   quick_press = -1;
+   retro_atomic_store_release_int(&quick_visible, 0);
+}
+
+static void quick_capture(struct quick_item *item, size_t index, char *hint)
+{
+   struct menu_row_view entry;
+   static char title[MENU_LABEL_MAX_LENGTH], path[NAME_MAX_LENGTH], value[NAME_MAX_LENGTH];
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.rich_label = title;
+   entry.sublabel_buffer = hint;
+   entry.value_buffer = value;
+   entry.path_buffer = path;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+   menu_entry_get(&entry, 0, index, NULL, true);
+   if (hint && entry.sublabel != hint)
+      strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
+   item->id = entry.enum_idx;
+   strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
+   strlcpy(item->value, (entry.flags & MENU_ENTRY_FLAG_CHECKED) ? "[x]" :
+         entry.value, sizeof(item->value));
+}
+
+static float quick_progress(retro_time_t elapsed)
+{
+   float t = elapsed <= 0 ? 0.0f : elapsed >= 180000 ? 1.0f : elapsed / 180000.0f;
+   return 1.0f - (1.0f-t)*(1.0f-t)*(1.0f-t);
+}
+
+static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, bool software)
+{
+   struct quick_page *q = &quick_main;
+   menu_rows_t *stack = st->entries.list ? MENU_LIST_GET(st->entries.list, 0) : NULL;
+   menu_rows_t *list = stack ? MENU_LIST_GET_SELECTION(st->entries.list, 0) : NULL;
+   size_t depth = stack ? stack->size : 0;
+   size_t selected = st->selection_ptr;
+   size_t level;
+   struct quick_column *col;
+   int i, w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   bool changed;
+   retro_time_t now = menu_driver_get_current_time();
+   unsigned pos = st->input_state.pointer.pos;
+   if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
+         config_get_ptr()->bools.menu_quick_classic || (!software && !disp_get_ptr()->dispctx) ||
+         menu_input_dialog_get_display_kb() || !st->driver_data ||
+         BIT64_GET(st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX))
+      goto inactive;
+
+   if (string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
+      quick_root_depth = depth;
+   else if (!quick_root_depth || depth <= quick_root_depth ||
+         !string_is_equal(stack->list[quick_root_depth-1].label, MENU_ENUM_LABEL_CONTENT_SETTINGS_STR))
+   {
+      quick_root_depth = 0;
+      goto inactive;
+   }
+   level = depth - quick_root_depth;
+   if (list->browser_sortable || list->browser_preview ||
+         string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CUSTOM_BIND_STR) ||
+         string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_CUSTOM_BIND_ALL_STR) ||
+         string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_INFO_SCREEN_STR) ||
+         string_is_equal(stack->list[depth-1].label, MENU_ENUM_LABEL_HELP_STR))
+      goto inactive;
+   changed = !retro_atomic_load_acquire_int(&quick_visible) || q->level != level || q->dims != dims;
+   col = level ? &q->child : &q->root;
+   if (changed)
+   {
+      quick_opened = now;
+      quick_press = -1;
+   }
+   if (changed || col->start + col->focus != selected)
+      quick_selected = now;
+   if (level && changed)
+   {
+      size_t parent = stack->list[quick_root_depth].directory_ptr;
+      if (parent >= q->root.start && parent - q->root.start < (size_t)q->root.count)
+         q->root.focus = (int)(parent - q->root.start);
+   }
+   q->xmb = string_is_equal(st->driver_ctx->ident, "xmb");
+   q->pix16 = string_is_equal(st->driver_ctx->ident, "pix16");
+   q->dims = dims;
+   q->level = level;
+   q->row = MIN(h / (QUICK_ROWS + 2), w / 8);
+   q->expand = quick_progress(now - quick_opened);
+   q->focus = quick_progress(now - quick_selected);
+   q->left = level ? (w >= 12*q->row && level == 1 ? 5*q->row : q->row) : 0;
+   q->width = MIN(w - q->left, level ? 9*q->row : 6*q->row);
+   q->slide = (int)((1.0f-q->expand)*q->width*0.18f);
+   q->width -= 2*q->slide;
+   q->mouse_x = VIDEO_POS_X(pos);
+   q->mouse_y = VIDEO_POS_Y(pos);
+   col->total = list->size;
+   col->count = (int)MIN(list->size, QUICK_ROWS);
+   col->start = selected > QUICK_ROWS/2 ? MIN(selected-QUICK_ROWS/2, list->size-col->count) : 0;
+   col->focus = (int)(selected - col->start);
+   q->hint[0] = 0;
+   for (i = 0; i < col->count; i++)
+      quick_capture(&col->items[i], col->start + i,
+            i == col->focus && config_get_ptr()->bools.menu_show_sublabels ? q->hint : NULL);
+   if (level)
+      menu_entries_get_title(q->title, sizeof(q->title));
+   else
+      strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
+   if (software)
+      retro_atomic_store_release_int(&quick_visible, 1);
+   else if (retro_atomic_cas_int(&quick_lock, 0, 1))
+   {
+      quick_pending = *q;
+      retro_atomic_store_release_int(&quick_lock, 0);
+      retro_atomic_store_release_int(&quick_visible, 1);
+   }
+   return true;
+inactive:
+   retro_atomic_store_release_int(&quick_visible, 0);
+   return false;
+}
+
+static bool quick_pointer(int x, int y, unsigned dims, bool down,
+      enum menu_input_pointer_gesture gesture, int *result)
+{
+   struct quick_page *q = &quick_main;
+   struct quick_column *col = q->level ? &q->child : &q->root;
+   struct menu_state *st = menu_state_get_ptr();
+   menu_rows_t *list = st->entries.list ? MENU_LIST_GET_SELECTION(st->entries.list, 0) : NULL;
+   struct menu_row_view entry;
+   static char path[NAME_MAX_LENGTH], label[MENU_LABEL_MAX_LENGTH];
+   int hit, press = quick_press;
+   *result = 0;
+   if (!list || list->size != col->total || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return true;
+   x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
+   y = y * (int)VIDEO_SCALE_H(q->dims) / (int)VIDEO_SCALE_H(dims);
+   hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
+   if (down)
+   {
+      quick_press = hit;
+      return true;
+   }
+   quick_press = -1;
+   if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+   {
+      size_t index = st->selection_ptr;
+      menu_tiles_select(gesture == MENU_INPUT_GESTURE_SWIPE_UP ?
+            MIN(index + 4, list->size - 1) : index > 4 ? index - 4 : 0);
+      return true;
+   }
+   if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||
+         (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+      return true;
+   if (hit >= 0)
+      menu_tiles_select(col->start + hit);
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer = path;
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
+   menu_entry_keep_label(&entry, label);
+   *result = menu_entry_action(&entry, st->selection_ptr,
+         hit < 0 ? MENU_ACTION_CANCEL : MENU_ACTION_OK);
+   return true;
+}

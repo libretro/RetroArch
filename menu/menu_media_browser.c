@@ -934,6 +934,9 @@ void menu_icon_batch_end(menu_icon_batch_t *batch)
 #include "menu_tiles.inc"
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16) || defined(HAVE_RGUI)
 #include "drivers/menu_system_art.inc"
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16) || defined(HAVE_MATERIALUI)
+#include "menu_quick_icons.inc"
+#endif
 #endif
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16)
@@ -1317,6 +1320,7 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
       menu_icon_batch_submit(batch, surface, &img, icon_policy.grid_limit);
    }
    menu_icon_batch_end(batch);
+   menu_quick_icons_init(theme);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
    theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
@@ -1353,6 +1357,7 @@ void menu_tile_icons_free(menu_tile_icon_set_t *icons)
       gfx_surface_free(icons->surfaces[i]);
       icons->surfaces[i] = NULL;
    }
+   menu_quick_icons_free(&icons->theme);
    icons->theme = menu_tiles_default_theme;
 }
 

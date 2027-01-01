@@ -12816,7 +12816,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (!xmb)
       return;
 
-   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, xmb->font2 ? xmb->font2 : xmb->font,
+   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info,
+            xmb->font2 && !menu_quick_active() ? xmb->font2 : xmb->font,
             GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size,
             &xmb->browser_icons.theme))
       return;

@@ -1073,6 +1073,7 @@ typedef struct settings
       bool menu_widget_scale_auto;
       bool menu_show_start_screen;
       bool menu_pause_libretro;
+      bool menu_quick_classic;
       bool menu_savestate_resume;
       bool menu_insert_disk_resume;
       bool menu_auto_insert_disk;

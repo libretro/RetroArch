@@ -36,9 +36,14 @@ S_BOOL(menu_texture_mipmapping, MENU_TEXTURE_MIPMAPPING,
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_BOOL(menu_quick_classic, MENU_QUICK_CLASSIC,
+      "menu_quick_classic",
+      false, SD_FLAG_NONE, 0, 0,
+      "Classic Quick Menu",
+      "Use the menu driver's standard lists instead of the expanding Quick Menu overlay.")
 S_BOOL(menu_pause_libretro, PAUSE_LIBRETRO,
       "menu_pause_libretro",
-      true, SD_FLAG_CMD_APPLY_AUTO, 0, CMD_EVENT_MENU_PAUSE_LIBRETRO,
+      false, SD_FLAG_CMD_APPLY_AUTO, 0, CMD_EVENT_MENU_PAUSE_LIBRETRO,
       "Pause Content When Menu Is Active",
       "Pause the content if the menu is active.")
 #endif

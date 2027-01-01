@@ -7369,6 +7369,32 @@ static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
          x, y, w, h, argb32_to_pixel_platform_format(argb));
 }
 
+static void rgui_quick_rect(void *data, int x, int y, int w, int h, unsigned role)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   uint16_t color = role == QUICK_ACCENT ? rgui->colors.hover_color :
+         role == QUICK_TEXT ? rgui->colors.normal_color :
+         role == QUICK_SELECTED ? rgui->colors.border_dark_color :
+         role == QUICK_TILE ? rgui->colors.bg_light_color : rgui->colors.bg_dark_color;
+   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+         disp_get_ptr()->framebuf_dims, x, y, w, h, color);
+}
+
+static void rgui_quick_text(void *data, int x, int y, int width, const char *s, unsigned role)
+{
+   rgui_t *rgui = (rgui_t*)data;
+   unsigned dims = disp_get_ptr()->framebuf_dims;
+   int row = MIN(VIDEO_SCALE_H(dims)/12, VIDEO_SCALE_W(dims)/8);
+   char line[192];
+   width = MIN(width, (int)VIDEO_SCALE_W(dims)-x);
+   if (width <= 0 || !rgui->font_width_stride)
+      return;
+   utf8cpy(line, sizeof(line), s, width/rgui->font_width_stride);
+   rgui_blit_line(rgui, x, y + MAX(0,(row-(int)rgui->font_height_stride)/2), line,
+         role == QUICK_ACCENT ? rgui->colors.hover_color : rgui->colors.normal_color,
+         rgui->colors.shadow_color);
+}
+
 static void rgui_render(void *data, unsigned dims,
       bool is_idle)
 {
@@ -7420,6 +7446,7 @@ static void rgui_render(void *data, unsigned dims,
 #endif
    const char *msgbox             = NULL;
    uint16_t *own_frame            = NULL;
+   bool quick;
 
    /* Sanity check */
    if (!rgui || !rgui->frame_buf.data)
@@ -7497,7 +7524,9 @@ static void rgui_render(void *data, unsigned dims,
          && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
       return;
 
-   if (menu_settings_take_redraw())
+   quick = menu_quick_software_update(p_disp->framebuf_dims,
+         show_fs_thumbnail || (msgbox && *msgbox) || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER));
+   if (menu_settings_take_redraw() || quick)
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
 #ifdef HAVE_REMOTE_RETROPAD
    if (menu_pad_visible())
@@ -7622,6 +7651,17 @@ static void rgui_render(void *data, unsigned dims,
          upscale_level);
 
    rgui->file_image_presented = false;
+   if (quick)
+   {
+      menu_quick_canvas_t canvas;
+      canvas.data = rgui;
+      canvas.rect = rgui_quick_rect;
+      canvas.text = rgui_quick_text;
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+            p_disp->framebuf_dims, 0, 0, fb_width, VIDEO_SCALE_H(p_disp->framebuf_dims), 0);
+      menu_quick_software_draw(&canvas);
+      goto draw_cursor;
+   }
 
    /* Render background */
    rgui_render_background(rgui, p_disp->framebuf_dims, fb_pitch);
@@ -8622,6 +8662,7 @@ static void rgui_render(void *data, unsigned dims,
    menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label,
          rgui_canvas_span, &rgui->grid_palette);
 
+draw_cursor:
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {
       bool cursor_visible   = video_fullscreen

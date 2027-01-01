@@ -461,6 +461,7 @@ static void menu_tiles_reset_browser(void)
 
 void menu_tiles_reset(void)
 {
+   menu_quick_hide();
    menu_tiles_clear_clipboard();
    menu_tiles_reset_browser();
 }
@@ -717,6 +718,8 @@ static size_t menu_tiles_last_start(const menu_tile_page_t *page)
    size_t rows = (page->total - 1) / page->columns + 1;
    return rows > page->rows ? rows - page->rows : 0;
 }
+
+#include "menu_quick.inc"
 
 bool menu_tiles_grid_active(void)
 {
@@ -2387,6 +2390,8 @@ bool menu_tiles_right_click(unsigned pos, unsigned dims)
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
+   if (retro_atomic_load_acquire_int(&quick_visible))
+      return quick_pointer(x,y,dims,down,gesture,result);
    return menu_tiles_handle_pointer(x, y, dims, down, gesture, result,
          tiles_flick.distance || tiles.pull);
 }
@@ -2447,6 +2452,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    blocked = blocked || fullscreen || (media->settings_open &&
          (!MENU_LIST_GET(st->entries.list, 0) || MENU_LIST_GET_STACK_SIZE(st->entries.list, 0)
           <= media->settings_depth));
+   if (quick_update(st, dims, blocked, false))
+   {
+      if (tiles.available)
+         menu_tiles_reset_browser();
+      return true;
+   }
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -3137,7 +3148,7 @@ const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL, NULL, {NULL}
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -3873,6 +3884,8 @@ static void menu_tiles_highlight(video_frame_info_t *info, int x, int y,
 
 static retro_time_t tiles_reveal_at;
 
+#include "menu_quick_draw.inc"
+
 bool menu_tiles_begin_frame(void)
 {
    tiles_list_search_x = -1;
@@ -3882,7 +3895,7 @@ bool menu_tiles_begin_frame(void)
       tiles_view.available = false;
       tiles_sort_progress = -1.0f;
       tiles_view.grid = false;
-      return false;
+      return retro_atomic_load_acquire_int(&quick_visible) != 0;
    }
    return true;
 }
@@ -3908,6 +3921,8 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    static char status[256];
    static size_t last_selected, last_total;
    static int last_unit;
+   if (retro_atomic_load_acquire_int(&quick_visible))
+      return quick_draw(info, font, theme);
    if (retro_atomic_cas_int(&tiles_lock, 0, 1))
    {
       if (tiles_pending.grid)
