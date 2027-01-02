@@ -2212,6 +2212,12 @@ static bool task_cloud_sync_backup_file(struct cloud_file *file,
    return ok;
 }
 
+/* A save or a state: what cannot be had again, and is never left empty */
+static bool task_cloud_sync_is_save(const char *key)
+{
+   return string_starts_with(key, "saves/") || string_starts_with(key, "states/");
+}
+
 /* Puts the backup @kept back at @path, as what was to take its place did
  * not: no game is to find its save gone until the next sync. */
 static void task_cloud_sync_restore_file(const char *kept, const char *path)
@@ -2378,6 +2384,10 @@ static bool task_cloud_sync_fetch_commit(
          return false;
       }
    }
+   /* On the disk ahead of the local manifest, which says that it is here.
+    * What can be fetched again is not waited for, there may be thousands. */
+   if (task_cloud_sync_is_save(key) && !task_is_on_main_thread())
+      path_sync(tmp);
    /* Nothing else takes the download from where it is: when it is gone, it
     * was moved, and only the answer was lost */
    if (     filestream_rename(tmp, fetch_state->local) != 0
@@ -3355,6 +3365,34 @@ static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state)
    task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, false);
 }
 
+/* Whether a power loss has left @item empty, or zeros for its contents.
+ * An empty one of another kind may be one that was cleared. */
+static bool task_cloud_sync_is_ruined(task_cloud_sync_state_t *sync_state,
+      const struct cloud_file *item)
+{
+   int64_t got  = 0;
+   int64_t size = 0;
+   bool    ret  = true;
+   RFILE  *file;
+   if (     !sync_state->hash_buf
+         && !(sync_state->hash_buf = (uint8_t*)malloc(CS_HASH_CHUNK)))
+      return false;
+   if (!(file = filestream_open(item->path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   while (ret && (got = filestream_read(file, sync_state->hash_buf,
+               size ? CS_HASH_CHUNK : 512)) > 0)
+   {
+      const uint8_t *s = sync_state->hash_buf;
+      /* each octet is the one before it, and the first is zero */
+      ret   = !s[0] && !memcmp(s, s + 1, (size_t)got - 1);
+      size += got;
+   }
+   filestream_close(file);
+   return ret && got == 0
+      && (size || task_cloud_sync_is_save(CS_FILE_KEY(item)));
+}
+
 static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_state, bool include_local)
 {
    bool server_changed, current_changed;
@@ -3405,6 +3443,18 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
       task_cloud_sync_add_server_row(sync_state, CS_FILE_KEY(current_file), CS_FILE_HASH(current_file),
             NULL, *was ? was : NULL, false);
       /* No need to mark need_manifest_uploaded, nothing changed */
+      return;
+   }
+
+   /* Nothing that the player has done: neither sent over the server's, nor
+    * a conflict with it. The player can still have the local side kept. */
+   if (     sync_state->conflict_resolution != 1
+         && !string_is_empty(CS_FILE_HASH(server_file))
+         && task_cloud_sync_is_ruined(sync_state, current_file))
+   {
+      RARCH_WARN(CSPFX "\"%s\" is empty or all zeros here, taking the server's.\n",
+            CS_FILE_KEY(server_file));
+      task_cloud_sync_fetch_server_file(sync_state);
       return;
    }
 
@@ -4166,6 +4216,7 @@ static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_
                sync_state->updated_local_manifest, tmp_path)))
    {
       if (     filestream_close(file) == 0
+            && path_sync(tmp_path)
             && filestream_rename(tmp_path, manifest_path) == 0)
       {
          task_cloud_sync_journal_settle(sync_state);

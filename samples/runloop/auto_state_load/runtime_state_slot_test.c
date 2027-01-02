@@ -87,10 +87,37 @@ bool path_mkdir(const char *dir)
    return mkdir_works;
 }
 
-bool filestream_write_file_atomic(const char *path, const void *data, int64_t size)
+/* What is beside the log until it is on the disk, and then the log */
+static char staged[512];
+static bool disk_takes = true;
+
+bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
 {
-   char *to = is_aside(path) ? aside : written;
-   if (size < 0 || size >= (int64_t)sizeof(written))
+   return snprintf(s, len, "%s.tmp", path) < (int)len;
+}
+
+bool filestream_write_file_staged(const char *path, const void *data, int64_t size)
+{
+   (void)path;
+   if (size < 0 || size >= (int64_t)sizeof(staged))
+      return false;
+   memcpy(staged, data, (size_t)size);
+   staged[size] = '\0';
+   return true;
+}
+
+bool path_sync(const char *path)
+{
+   (void)path;
+   return disk_takes;
+}
+
+bool content_finish_tmp(const char *path, bool ok)
+{
+   const void *data = staged;
+   int64_t size     = (int64_t)strlen(staged);
+   char *to         = is_aside(path) ? aside : written;
+   if (!ok)
       return false;
    if (to == aside)
       strlcpy(aside_path, path, sizeof(aside_path));
@@ -272,6 +299,12 @@ static void test_log_save(void)
    runtime_log_save(&log);
    CHECK_SLOT(!*written_path && !strcmp(log.path, "logs/Gambatte/game.lrtl"));
    mkdir_works   = true;
+
+   /* Nor where the disk does not take it: the last one stays */
+   disk_takes    = false;
+   runtime_log_save(&log);
+   CHECK_SLOT(!*written_path);
+   disk_takes    = true;
 }
 
 /* The time played is not lost with the rest of a damaged file, and a

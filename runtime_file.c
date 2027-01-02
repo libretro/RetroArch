@@ -36,6 +36,7 @@
 #include <time/rtime.h>
 
 #include "file_path_special.h"
+#include "content.h"
 #include "paths.h"
 #include "runloop.h"
 #include "core_info.h"
@@ -1204,6 +1205,7 @@ static bool runtime_log_write(const runtime_log_t *runtime_log,
 {
    /* Fixed text and eleven numbers of at most ten digits */
    char local[384];
+   char tmp_path[PATH_MAX_LENGTH];
    bool ret;
    /* An octet of @log takes two at most */
    size_t size = sizeof(local) + (log ? 2 * strlen(log) : 0);
@@ -1239,8 +1241,14 @@ static bool runtime_log_write(const runtime_log_t *runtime_log,
       _len += (int)strlcpy(buf + _len, "\"\n}\n", size - _len);
    }
 
+   /* On the disk before it replaces the one there, which holds all the
+    * hours so far */
    ret = _len > 0 && (size_t)_len < size
-         && filestream_write_file_atomic(runtime_log->path, buf, _len);
+         && filestream_atomic_temp_name(tmp_path, sizeof(tmp_path),
+               runtime_log->path)
+         && content_finish_tmp(runtime_log->path,
+                  filestream_write_file_staged(tmp_path, buf, _len)
+               && path_sync(tmp_path));
    if (buf != local)
       free(buf);
    return ret;

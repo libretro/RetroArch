@@ -17,6 +17,8 @@
 #    that goes away, or a retroarch that is killed, at each request.
 #  - cloudsync_missing_drive.py, likewise: what is synced is on a drive
 #    that is not there, or was deleted.
+#  - cloudsync_ruined_test.py, likewise: a save or a record of the last
+#    sync that a power loss left empty, or as zeros.
 #  - stack-check: no frame in tasks/task_cloudsync.c over the tree's
 #    4 KiB ceiling (CODING-GUIDELINES); its handler runs on a worker.
 #
