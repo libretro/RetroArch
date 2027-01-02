@@ -3422,6 +3422,13 @@ static void check_home_shortcuts(ozone_handle_t *ozone)
    ozone_home_build(ozone, &rows, settings);
    CHECK(h->dock[h->shortcuts - 1].id == OZ_HOME_EDIT, "Home keeps Edit available");
    {
+      unsigned i;
+      for (i = 0; i < h->shortcuts; i++)
+         if (string_is_equal(h->dock[i].label, "Video Views"))
+            break;
+      CHECK(i < h->shortcuts, "Home offers Video Views by default");
+   }
+   {
       unsigned old = settings->uints.ozone_home_thumbnail_size;
       int base;
       settings->uints.ozone_home_thumbnail_size = 100;

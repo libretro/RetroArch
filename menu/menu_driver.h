@@ -1103,8 +1103,8 @@ bool menu_grid_open(unsigned *draft);
 unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
 
-#define MENU_HOME_SHORTCUTS 10
-#define MENU_HOME_DEFAULT_ORDER "0123459678"
+#define MENU_HOME_SHORTCUTS 11
+#define MENU_HOME_DEFAULT_ORDER "0123459K678"
 enum menu_home_button_shape
 {
    MENU_HOME_CIRCLE, MENU_HOME_ROUNDED, MENU_HOME_SQUARE, MENU_HOME_SHAPES

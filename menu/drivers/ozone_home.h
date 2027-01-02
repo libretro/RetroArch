@@ -39,7 +39,8 @@ static const struct
    { OZONE_SHAPE_GRID_SORT, MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SORT, 0 },
    { OZONE_SHAPE_RENAME, MENU_ENUM_LABEL_VALUE_OZONE_EDIT_HOME, 0x53B7B0 },
    { OZONE_SHAPE_HOME_ROUNDED, MSG_UNKNOWN, 0 },
-   { OZONE_SHAPE_OVERLAY, MSG_OZONE_OVERLAY_HOME, 0x28B8A4 }
+   { OZONE_SHAPE_OVERLAY, MSG_OZONE_OVERLAY_HOME, 0x28B8A4 },
+   { OZONE_SHAPE_VIDEO_VIEWS, MSG_OZONE_VIDEO_VIEWS, 0x397ACB }
 };
 
 /* The owning slot alone uploads and frees the mask. */
@@ -407,7 +408,7 @@ static void ozone_home_return(ozone_handle_t *ozone)
 static const enum ozone_home_id ozone_home_shortcut_ids[OZONE_HOME_SHORTCUTS] = {
    OZ_HOME_LOAD, OZ_HOME_LIBRARY, OZ_HOME_HISTORY, OZ_HOME_FAVORITES,
    OZ_HOME_NETPLAY, OZ_HOME_UPDATE, OZ_HOME_SETTINGS, OZ_HOME_MENU, OZ_HOME_QUIT,
-   OZ_HOME_OVERLAYS
+   OZ_HOME_OVERLAYS, OZ_HOME_VIDEO_VIEWS
 };
 
 static void ozone_home_apply_dock(ozone_home_t *h, bool kiosk)
@@ -446,7 +447,8 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
    /* Ignore unknown and duplicate keys, then append missing defaults. */
    while (count < OZONE_HOME_SHORTCUTS)
    {
-      char key = *order ? *order++ : (char)('0' + next++);
+      /* Keep Video Views hidden on docks saved before its addition. */
+      char key = *order ? *order++ : "0123456789k"[next++];
       unsigned slot = menu_home_slot(key);
       ozone_home_shortcut_t *s;
       if (slot >= OZONE_HOME_SHORTCUTS || (used & (1u << slot)))
@@ -501,6 +503,11 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
 #else
             s->index = -2;
 #endif
+            break;
+         case OZ_HOME_VIDEO_VIEWS:
+            if (kiosk || (ozone_home_tab(ozone, OZONE_SYSTEM_TAB_SETTINGS) < 0
+                     && !string_is_empty(settings->paths.menu_content_show_settings_password)))
+               s->index = -2;
             break;
          case OZ_HOME_SETTINGS:
             s->visible = ozone_home_tab(ozone, OZONE_SYSTEM_TAB_SETTINGS) >= 0;
@@ -2046,6 +2053,10 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
                MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR, MENU_SETTING_ACTION,
                menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_ONSCREEN_OVERLAY_SETTINGS_LIST);
 #endif
+      case OZ_HOME_VIDEO_VIEWS:
+         return generic_action_ok_displaylist_push(NULL, NULL,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR, MENU_SETTING_ACTION,
+               menu_state_get_ptr()->selection_ptr, 0, ACTION_OK_DL_VIDEO_VIEWS_LIST);
       case OZ_HOME_SETTINGS:
          return ozone_home_open_settings(ozone);
       case OZ_HOME_HISTORY:

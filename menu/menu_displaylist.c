@@ -17248,6 +17248,22 @@ unsigned menu_displaylist_build_list(
                   dl_rows_next, (unsigned)ARRAY_SIZE(dl_rows_next));
          }
          break;
+      case DISPLAYLIST_VIDEO_VIEWS_LIST:
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS, PARSE_ACTION, false);
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS, PARSE_ACTION, false);
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
+               MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR,
+               MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS);
+#ifdef HAVE_AUDIOMIXER
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS, PARSE_ACTION, false);
+#endif
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_PAUSE_LIBRETRO, PARSE_ONLY_BOOL, false);
+         break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
          count += menu_displaylist_screen_layout_rows(list, settings, NULL,
                include_everything);
@@ -22419,6 +22435,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
+         case DISPLAYLIST_VIDEO_VIEWS_LIST:
          case DISPLAYLIST_VIDEO_LAYOUT_NEXT_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST:
          case DISPLAYLIST_VIDEO_DLSS_NR_SETTINGS_LIST:

@@ -44158,6 +44158,10 @@ MSG_HASH(
    "Start from Overlay File"
    )
 MSG_HASH(
+   MSG_OZONE_VIDEO_VIEWS,
+   "Video Views"
+   )
+MSG_HASH(
    MSG_OZONE_OVERLAY_HOME,
    "Overlays"
    )

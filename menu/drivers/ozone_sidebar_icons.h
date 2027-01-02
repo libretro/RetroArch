@@ -134,6 +134,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_FRAMESKIP,
    OZONE_SHAPE_LATENCY,
    OZONE_SHAPE_OVERLAY,
+   OZONE_SHAPE_VIDEO_VIEWS,
    OZONE_SHAPE_OVERRIDE,
    OZONE_SHAPE_STREAM,
    OZONE_SHAPE_SETTING,
@@ -760,6 +761,12 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
          ozone_icon_stroke(p,46,16,50,20,1.8);
          ozone_icon_stroke(p,32,35,40,26,1.9);
          OZ_DISC(32,35,3.3,false);
+         break;
+      case OZONE_SHAPE_VIDEO_VIEWS:
+         OZ_BOX(32,32,23,17,4,false);
+         OZ_BOX(25,32,12,13,1.5,true);
+         OZ_BOX(46,25,5,6,1,true);
+         OZ_BOX(46,39,5,5,1,true);
          break;
       case OZONE_SHAPE_OVERLAY:
          OZ_BOX(32,28,22,16,3,false);
