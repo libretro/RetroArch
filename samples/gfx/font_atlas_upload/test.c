@@ -151,10 +151,38 @@ typedef struct
 } wiiu_video_t;
 typedef struct
 {
-   struct
-   {
-      struct { void *image; unsigned width, height, pitch; } surface;
-   } texture;
+   void *image;
+   unsigned width, height, pitch, depth, dim, tileMode, format;
+   unsigned imageSize, alignment;
+} GX2Surface;
+typedef struct { GX2Surface surface; unsigned viewNumSlices, compMap; } GX2Texture;
+typedef struct { float width, height; } GX2_vec2;
+#define GX2_SURFACE_DIM_TEXTURE_2D 1
+#define GX2_TILE_MODE_LINEAR_ALIGNED 1
+#define GX2_SURFACE_FORMAT_UNORM_R8 1
+#define GX2_COMP_SEL(a,b,c,d) 0
+#define GX2_UNIFORM_BLOCK_ALIGNMENT 256
+#define GX2_INVALIDATE_MODE_CPU_UNIFORM_BLOCK 3
+#define GX2InitTextureRegs(t) ((void)0)
+static void GX2CalcSurfaceSizeAndAlignment(GX2Surface *s)
+{
+   s->pitch = s->width + 8;
+   s->imageSize = s->pitch * s->height;
+   s->alignment = 256;
+}
+static unsigned mem1_calls, mem1_fail;
+static void *MEM1_alloc(unsigned size, unsigned alignment)
+{
+   assert(alignment == 256);
+   return ++mem1_calls == mem1_fail ? NULL : malloc(size);
+}
+#define MEM1_free free
+typedef struct
+{
+   GX2Texture texture;
+   GX2_vec2 *ubo_tex;
+   void *retired[4];
+   unsigned retired_count;
    struct font_atlas *atlas;
 } gx2_font_t;
 #include "gx2.inc"
@@ -455,6 +483,23 @@ int main(void)
       assert(gx2_mode == GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER);
       assert(gx2_at == (const uint8_t*)&sprites[2]);
       assert(gx2_len == 3 * sizeof(sprite_vertex_t));
+
+      atlas_grown();
+      memset(&font, 0, sizeof(font));
+      font.atlas                    = &atlas;
+      /* Fail the image, then the uniform block, then retry. */
+      mem1_fail = 1;
+      assert(!gx2_font_prepare_texture(&font));
+      mem1_fail = 3;
+      assert(!gx2_font_prepare_texture(&font));
+      assert(!font.texture.surface.image && !font.ubo_tex && atlas.dirty);
+      assert(gx2_font_prepare_texture(&font));
+      assert(!atlas.dirty && !font.retired_count);
+      assert(font.ubo_tex->width == 32 && font.ubo_tex->height == 32);
+      check_texture(font.texture.surface.image, 32, 32, 40);
+      assert(gx2_font_prepare_texture(&font) && mem1_calls == 5);
+      free(font.texture.surface.image);
+      free(font.ubo_tex);
 
       atlas_grown();
       memset(&font, 0, sizeof(font));

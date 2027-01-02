@@ -36,7 +36,8 @@ def function(source, name):
 
 parts = {
     'gx2.inc':   ('gfx/drivers/gx2_gfx.c',
-                  ('gx2_font_invalidate_sprites(', 'gx2_font_upload_dirty(')),
+                  ('gx2_font_invalidate_sprites(', 'gx2_font_upload_dirty(',
+                   'gx2_font_make_texture(', 'gx2_font_prepare_texture(')),
     'gxm.inc':   ('gfx/drivers/gxm_gfx.c', ('gxm_font_upload_dirty(',)),
     'rsx.inc':   ('gfx/drivers/rsx_gfx.c', ('rsx_font_copy_dirty(',)),
     'd3d11.inc': ('gfx/drivers/d3d11.c', ('d3d11_font_make_texture(',)),

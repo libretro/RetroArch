@@ -1079,7 +1079,7 @@ static void gfx_display_wiiu_scissor_end(void *data, unsigned video_dims)
  */
 
 /* The texture image and its size block, made at the atlas's size and
- * filled with all of it: at init, and when the atlas has grown, the
+ * filled with all of it: on first draw, and when the atlas has grown, the
  * pair it replaces going to font->retired. False, with nothing
  * changed, when MEM1 has no room. */
 static bool gx2_font_make_texture(gx2_font_t *font)
@@ -1141,9 +1141,10 @@ static void* gx2_font_init(void* data, const char* font_path,
    if (!font)
       return NULL;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -1155,12 +1156,6 @@ static void* gx2_font_init(void* data, const char* font_path,
    /* Cells are copied into the texture the GPU samples, and the frame
     * swapped last may still be drawing from it */
    font->atlas->inflight = 1;
-   if (!gx2_font_make_texture(font))
-   {
-      font->font_driver->free(font->font_data);
-      free(font);
-      return NULL;
-   }
 
    return font;
 }
@@ -1177,10 +1172,11 @@ static void gx2_font_free(void* data, bool is_threaded)
 
    /* Ensure the GPU has finished any draws referencing the
     * font atlas and UBO before freeing the backing memory. */
-   GX2DrawDone();
-
    if (font->texture.surface.image)
+   {
+      GX2DrawDone();
       MEM1_free(font->texture.surface.image);
+   }
    if (font->ubo_tex)
       MEM1_free(font->ubo_tex);
    {
@@ -1247,6 +1243,17 @@ static void gx2_font_upload_dirty(gx2_font_t *font)
             (y1 - y0 - 1) * font->texture.surface.pitch + (x1 - x0));
    }
    font->atlas->dirty = false;
+}
+
+/* Include glyphs from the first line in the initial upload. A failed
+ * allocation leaves the atlas intact for a later draw to retry. */
+static bool gx2_font_prepare_texture(gx2_font_t *font)
+{
+   if (!font->texture.surface.image)
+      return gx2_font_make_texture(font);
+   if (font->atlas->dirty)
+      gx2_font_upload_dirty(font);
+   return true;
 }
 
 static void gx2_font_render_message(
@@ -1319,11 +1326,9 @@ static void gx2_font_render_message(
       if (!line_ok) \
          break; \
       count = v - wiiu->vertex_cache.v - wiiu->vertex_cache.current; \
-      if (!count) \
+      if (!count || !gx2_font_prepare_texture(font)) \
          break; \
       gx2_font_invalidate_sprites(wiiu, count); \
-      if (font->atlas->dirty) \
-         gx2_font_upload_dirty(font); \
       GX2SetPixelTexture(&font->texture, \
             sprite_shader.ps.samplerVars[0].location); \
       GX2SetVertexUniformBlock(sprite_shader.vs.uniformBlocks[1].offset, \
@@ -1363,7 +1368,8 @@ static void gx2_font_render_msg(
    if (font->font_driver && font->font_data)
    {
       font->atlas = font->font_driver->get_atlas(font->font_data);
-      if (     font->retired_count + 2 <= sizeof(font->retired)
+      if (     font->texture.surface.image
+            && font->retired_count + 2 <= sizeof(font->retired)
                / sizeof(font->retired[0])
             && (   font->texture.surface.width  != font->atlas->width
                 || font->texture.surface.height != font->atlas->height))
