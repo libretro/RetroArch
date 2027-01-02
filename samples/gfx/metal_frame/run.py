@@ -118,6 +118,15 @@ def main():
             flags += ["-fobjc-arc", "-mmacosx-version-min=10.14"]
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
         if args.mock:
+            sampler = (HERE / "sampler_mock.m").read_text(encoding="utf-8")
+            start = source.index("static id<MTLSamplerState> metal_main_view_sampler(")
+            end = source.index("static void metal_main_view_set_size(", start)
+            sampler = sampler.replace("/* SAMPLERS */", source[start:end])
+            sampler_unit, sampler_exe = tmp / "sampler.m", tmp / "sampler"
+            sampler_unit.write_text(sampler, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(sampler_unit), "-o", str(sampler_exe)] + libs)
+            run([str(sampler_exe)])
+
             chain = (HERE / "chain_mock.m").read_text(encoding="utf-8")
             start = source.index("typedef struct buffer_node")
             chain = chain.replace("/* TYPES */", source[start:source.index("/* Staging slots", start)])

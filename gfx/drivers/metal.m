@@ -5748,6 +5748,7 @@ struct metal_main_view
    NSUInteger           loan_width;
    NSUInteger           loan_height;
 
+   unsigned default_filter;
    __unsafe_unretained id<MTLSamplerState> samplers[RARCH_FILTER_MAX][RARCH_WRAP_MAX][2];
    struct video_shader *shader;
 
@@ -5796,7 +5797,6 @@ static metal_main_view_t *metal_main_view_new(const metal_view_desc_t *d,
 static id<MTLTexture> metal_main_view_shader_output(metal_main_view_t *view);
 static void metal_main_view_set_hdr_enabled(metal_main_view_t *view,
       BOOL enabled);
-static void metal_main_view_init_samplers(metal_main_view_t *view);
 static void metal_main_view_set_filtering(metal_main_view_t *view, int index,
       bool smooth);
 static void metal_main_view_set_size(metal_main_view_t *view, CGSize size);
@@ -7250,7 +7250,6 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          if (!_frameView)
             RARCH_RETURN_INIT_FAILURE();
          _frameView->viewport = _viewport;
-         metal_main_view_set_filtering(_frameView, 0, video->smooth);
          metal_main_view_set_hdr_enabled(_frameView, (_initial_hdr_mode != METAL_HDR_MODE_OFF));
       }
 
@@ -8217,8 +8216,7 @@ static void metal_main_view_free(metal_main_view_t *view)
       RARCH_STRUCT_ASSIGN(view->engine.frame.texture[i].view, nil);
       RARCH_STRUCT_ASSIGN(view->movie_previous[i].view, nil);
    }
-   /* The RARCH_FILTER_UNSPEC row is one of the two others again (see
-    * metal_main_view_set_filtering) and owns nothing */
+   /* Only explicit filters own cached samplers. */
    for (w = 0; w < RARCH_WRAP_MAX; w++)
    {
       for (i = 0; i < 2; i++)
@@ -8269,95 +8267,75 @@ static metal_main_view_t *metal_main_view_new(const metal_view_desc_t *d,
    memcpy(view->v, v, sizeof(v));
    memcpy(view->vertex, vertex, sizeof(vertex));
    metal_main_view_set_format(view, d->format);
-   metal_main_view_init_samplers(view);
+   metal_main_view_set_filtering(view, 0, d->filter == RTextureFilterLinear);
    return view;
 }
 
 
-static void metal_main_view_init_samplers(metal_main_view_t *view)
+/* Resolve the filter at bind time so a change of smoothing never
+ * invalidates a sampler. Edge-clamped states already belong to the
+ * context. Other wrap modes are needed only by shader presets. */
+static id<MTLSamplerState> metal_main_view_sampler(metal_main_view_t *view,
+      unsigned filter, unsigned wrap, bool mip)
 {
-   int i;
-   MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
+   if (filter == RARCH_FILTER_UNSPEC)
+      filter = view->default_filter;
+   if (filter >= RARCH_FILTER_MAX || wrap >= RARCH_WRAP_MAX)
+      return nil;
 
-   /* Initialize samplers */
-   for (i = 0; i < RARCH_WRAP_MAX; i++)
+   bool linear = filter == RARCH_FILTER_LINEAR;
+   if (wrap == RARCH_WRAP_EDGE)
    {
-      switch (i)
-      {
-         case RARCH_WRAP_BORDER:
-#if defined(HAVE_COCOATOUCH)
-            sd.sAddressMode = MTLSamplerAddressModeClampToZero;
-#else
-            /* The border is transparent black; before macOS 10.12 there
-             * is the mode that says so */
-            sd.sAddressMode = apple_runtime_available(APPLE_RUNTIME_VER(10, 12, 0), 0, 0)
-                  ? MTLSamplerAddressModeClampToBorderColor
-                  : MTLSamplerAddressModeClampToZero;
-#endif
-            break;
-
-         case RARCH_WRAP_EDGE:
-            sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
-            break;
-
-         case RARCH_WRAP_REPEAT:
-            sd.sAddressMode = MTLSamplerAddressModeRepeat;
-            break;
-
-         case RARCH_WRAP_MIRRORED_REPEAT:
-            sd.sAddressMode = MTLSamplerAddressModeMirrorRepeat;
-            break;
-
-         default:
-            continue;
-      }
-      sd.tAddressMode        = sd.sAddressMode;
-      sd.rAddressMode        = sd.sAddressMode;
-      sd.minFilter           = MTLSamplerMinMagFilterLinear;
-      sd.magFilter           = MTLSamplerMinMagFilterLinear;
-      sd.mipFilter           = MTLSamplerMipFilterNotMipmapped;
-
-      RARCH_STRUCT_ASSIGN(view->samplers[RARCH_FILTER_LINEAR][i][0],
-            RARCH_AUTORELEASE_R([view->context->device
-                  newSamplerStateWithDescriptor:sd]));
-
-      sd.mipFilter           = MTLSamplerMipFilterLinear;
-      RARCH_STRUCT_ASSIGN(view->samplers[RARCH_FILTER_LINEAR][i][1],
-            RARCH_AUTORELEASE_R([view->context->device
-                  newSamplerStateWithDescriptor:sd]));
-
-      sd.minFilter           = MTLSamplerMinMagFilterNearest;
-      sd.magFilter           = MTLSamplerMinMagFilterNearest;
-      sd.mipFilter           = MTLSamplerMipFilterNotMipmapped;
-
-      RARCH_STRUCT_ASSIGN(view->samplers[RARCH_FILTER_NEAREST][i][0],
-            RARCH_AUTORELEASE_R([view->context->device
-                  newSamplerStateWithDescriptor:sd]));
-
-      sd.mipFilter           = MTLSamplerMipFilterNearest;
-      RARCH_STRUCT_ASSIGN(view->samplers[RARCH_FILTER_NEAREST][i][1],
-            RARCH_AUTORELEASE_R([view->context->device
-                  newSamplerStateWithDescriptor:sd]));
+      unsigned index = linear
+            ? (mip ? TEXTURE_FILTER_MIPMAP_LINEAR : TEXTURE_FILTER_LINEAR)
+            : (mip ? TEXTURE_FILTER_MIPMAP_NEAREST : TEXTURE_FILTER_NEAREST);
+      if (view->context->samplers[index])
+         return view->context->samplers[index];
    }
+
+   id<MTLSamplerState> state = view->samplers[filter][wrap][mip];
+   if (state)
+      return state;
+
+   MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
+   switch (wrap)
+   {
+      case RARCH_WRAP_BORDER:
+#if defined(HAVE_COCOATOUCH)
+         sd.sAddressMode = MTLSamplerAddressModeClampToZero;
+#else
+         sd.sAddressMode = apple_runtime_available(APPLE_RUNTIME_VER(10, 12, 0), 0, 0)
+               ? MTLSamplerAddressModeClampToBorderColor
+               : MTLSamplerAddressModeClampToZero;
+#endif
+         break;
+      case RARCH_WRAP_EDGE:
+         sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+         break;
+      case RARCH_WRAP_REPEAT:
+         sd.sAddressMode = MTLSamplerAddressModeRepeat;
+         break;
+      case RARCH_WRAP_MIRRORED_REPEAT:
+         sd.sAddressMode = MTLSamplerAddressModeMirrorRepeat;
+         break;
+      default:
+         return nil;
+   }
+   sd.tAddressMode = sd.rAddressMode = sd.sAddressMode;
+   sd.minFilter = sd.magFilter = linear ? MTLSamplerMinMagFilterLinear
+                                       : MTLSamplerMinMagFilterNearest;
+   sd.mipFilter = !mip ? MTLSamplerMipFilterNotMipmapped
+         : linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+   state = RARCH_AUTORELEASE_R([view->context->device newSamplerStateWithDescriptor:sd]);
+   RARCH_STRUCT_ASSIGN(view->samplers[filter][wrap][mip], state);
+   return state;
 }
 
 static void metal_main_view_set_filtering(metal_main_view_t *view, int index,
       bool smooth)
 {
-   int i;
-   for (i = 0; i < RARCH_WRAP_MAX; i++)
-   {
-      if (smooth)
-      {
-         view->samplers[RARCH_FILTER_UNSPEC][i][0] = view->samplers[RARCH_FILTER_LINEAR][i][0];
-         view->samplers[RARCH_FILTER_UNSPEC][i][1] = view->samplers[RARCH_FILTER_LINEAR][i][1];
-      }
-      else
-      {
-         view->samplers[RARCH_FILTER_UNSPEC][i][0] = view->samplers[RARCH_FILTER_NEAREST][i][0];
-         view->samplers[RARCH_FILTER_UNSPEC][i][1] = view->samplers[RARCH_FILTER_NEAREST][i][1];
-      }
-   }
+   (void)index;
+   view->default_filter = smooth ? RARCH_FILTER_LINEAR : RARCH_FILTER_NEAREST;
 }
 
 static void metal_main_view_set_size(metal_main_view_t *view, CGSize size)
@@ -9154,9 +9132,12 @@ static BOOL metal_main_view_chain_bind(metal_main_view_t *view, engine_t *e,
       textures[binding]  = tex;
 
       /* an own chain's passes that set no filter take its view's */
-      samplers[binding]  = view->samplers[
-         e->lent && texture_sem->filter == RARCH_FILTER_UNSPEC
-         ? e->unspec : texture_sem->filter][texture_sem->wrap][tex.mipmapLevelCount > 1 ? 1 : 0];
+      samplers[binding] = metal_main_view_sampler(view,
+            e->lent && texture_sem->filter == RARCH_FILTER_UNSPEC
+               ? e->unspec : texture_sem->filter,
+            texture_sem->wrap, tex.mipmapLevelCount > 1);
+      if (!samplers[binding])
+         return NO;
       texture_sem++;
    }
 
