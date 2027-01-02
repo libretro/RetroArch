@@ -2308,6 +2308,17 @@ static bool hdr_resolves_to(const char *key, unsigned mode,
       && values.menu_nits == menu_nits;
 }
 
+static void test_hdr_scanlines_opt_in(void)
+{
+   load_fixture("video_hdr_mode = \"1\"\n");
+   CHECK(!config_get_ptr()->bools.video_hdr_scanlines);
+   load_fixture("video_hdr_mode = \"1\"\n"
+         "video_hdr_scanlines = \"true\"\n");
+   CHECK(config_get_ptr()->bools.video_hdr_scanlines);
+   load_fixture("video_hdr_mode = \"2\"\n");
+   CHECK(!config_get_ptr()->bools.video_hdr_scanlines);
+}
+
 static void test_hdr_display_resolve(void)
 {
    load_fixture(
@@ -27588,6 +27599,7 @@ int main(int argc, char **argv)
       test_override_remove_active();
       test_window_display_config();
       test_hdr_display_config();
+      test_hdr_scanlines_opt_in();
       test_hdr_display_resolve();
       test_hdr_display_slot();
       test_hdr_main_display();
