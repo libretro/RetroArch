@@ -475,6 +475,10 @@ static void test_abort(void)
    sleep_ms(5);
    companion_thumbs_cancel(t);
    drain(t, 1, 300);
+   /* On a busy machine the sleep can last longer than the decode, and
+    * the image is there already: a request for it is then refused. */
+   if (companion_thumbs_get(t, big[0], VIDEO_SCALE_PACK(64, 64)))
+      companion_thumbs_forget(t, big[0]);
    CHECK(companion_thumbs_request(t, big[0], VIDEO_SCALE_PACK(64, 64), 100, true, 0), "re-request after cancel mid-decode");
    CHECK(drain_tag(t, 100, 10000), "re-requested big image lands (its own delivery, tag 100)");
 
