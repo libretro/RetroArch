@@ -816,17 +816,16 @@ bool menu_quick_edit_action(enum menu_action *input)
       quick_overwrite_until = 0;
       if (pending && action == MENU_ACTION_CANCEL)
          return true;
-      /* Automatic saves advance to another slot before writing. */
+      /* Auto-index advances before writing. For a manual save, check
+       * the actual target even outside the picker range: another
+       * process may have populated a slot we cached as empty. */
       if (!pending && action == MENU_ACTION_OK && st->selection_ptr < list->size &&
             string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR) &&
-            !settings->bools.savestate_auto_index && slot >= -1 && slot < SAVESTATE_SLOT_COUNT_MAX)
+            !settings->bools.savestate_auto_index && runloop_savestate_exists(slot))
       {
-         if (runloop_state_slot_mtime(runloop_state_get_ptr()->name.savestate, slot))
-         {
-            quick_overwrite_slot = slot;
-            quick_overwrite_until = now + 8000000;
-            return true;
-         }
+         quick_overwrite_slot = slot;
+         quick_overwrite_until = now + 8000000;
+         return true;
       }
    }
    if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)

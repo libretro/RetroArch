@@ -9428,7 +9428,7 @@ bool runloop_state_slot_thumbnail_known(uint32_t name_hash,
    int files_gen = retro_atomic_load_acquire_int(
          &runloop_savestate_files_gen);
 
-   if (     state_slot < -1
+   if (     state_slot < -1 || state_slot >= SAVESTATE_SLOT_COUNT_MAX
          || !runloop_slot_mtime_table_valid(table, files_gen,
                name_hash, state_slot + 1))
       return false;
