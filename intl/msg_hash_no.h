@@ -446,10 +446,12 @@ static const struct
    char s_a670da0a[14];
    char s_d894f9b6[22];
    char s_164566fb[20];
+   char s_87a62928[9];
+   char s_ac1a8ec8[7];
+   char s_30015ffe[5];
    char s_d5e9dd0a[9];
    char s_bcdb0c89[11];
    char s_857c70d0[17];
-   char s_25fdba71[9];
    char s_705eee28[46];
    char s_0f1d488a[7];
    char s_b3cc8a43[13];
@@ -495,7 +497,6 @@ static const struct
    char s_d51f54a2[14];
    char s_aee9789b[13];
    char s_5f152b98[6];
-   char s_cb75ab99[7];
    char s_7c9d646a[14];
    char s_5f15f7a7[14];
    char s_f24476fa[10];
@@ -766,7 +767,6 @@ static const struct
    char s_7f2380a0[10];
    char s_e0609921[14];
    char s_b3c7fa93[19];
-   char s_9ea5154a[5];
    char s_a7468d68[28];
    char s_5a8511ce[39];
    char s_243da114[52];
@@ -1570,10 +1570,12 @@ static const struct
    "Skjermvisning",
    "Overlegg p\303\245 skjermen",
    "Bla gjennom arkivet",
+   "Klassisk",
+   "M\303\270rkt",
+   "Lyst",
    "Overlegg",
    "Skrifttype",
    "Skrift skalering",
-   "Klassisk",
    "Sett innholdet p\303\245 pause n\303\245r menyen er aktiv",
    "Ytelse",
    "Spillelister",
@@ -1619,7 +1621,6 @@ static const struct
    "Dokumentasjon",
    "Uthev farge:",
    "Tema:",
-   "M\303\270rkt",
    "Miniatyrbilde",
    "Innstillinger",
    "Flytt Ned",
@@ -1890,7 +1891,6 @@ static const struct
    "Koble fra",
    "Aktiver Wi-Fi",
    "Koble til nettverk",
-   "Lyst",
    "YouTube str\303\270mmningsn\303\270kkel",
    "Endre innstillinger for skjermleseren.",
    "Lag og oppdater spillelister ved \303\245 skanne innhold.",
@@ -2621,6 +2621,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_NAME),
@@ -3022,13 +3023,20 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OVERLAY_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OPEN_ARCHIVE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OVERLAY_DIRECTORY),
+   MSG_HASH_ALIAS(MSG_OZONE_OVERLAY_HOME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_FONT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_LIBRETRO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
@@ -3081,8 +3089,6 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP_DOCUMENTATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_HIGHLIGHT_COLOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS),
@@ -3114,6 +3120,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+   MSG_HASH_ALIAS(MSG_OZONE_PYRO_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_ON_CLOSE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ANALOG,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_BBFC_RATING,
@@ -3386,7 +3393,6 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORKS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_NETWORK_SCAN),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YOUTUBE_STREAM_KEY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ACCESSIBILITY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_ADD_CONTENT_LIST,

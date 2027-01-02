@@ -1492,6 +1492,9 @@ static const struct
    char s_f0fb57ce[31];
    char s_e2ff8b88[42];
    char s_a03291c6[24];
+   char s_87a62928[9];
+   char s_ac1a8ec8[5];
+   char s_30015ffe[5];
    char s_d5e9dd0a[14];
    char s_e6e43c7d[58];
    char s_c1ddd207[52];
@@ -1537,7 +1540,6 @@ static const struct
    char s_853efa07[9];
    char s_609cb392[9];
    char s_1225f32b[27];
-   char s_25fdba71[9];
    char s_833fe918[6];
    char s_9fcdb5e7[21];
    char s_6799135b[43];
@@ -1697,7 +1699,6 @@ static const struct
    char s_c471147e[50];
    char s_5f152b98[6];
    char s_7ea47472[17];
-   char s_cb75ab99[5];
    char s_b34abd00[25];
    char s_554a395a[41];
    char s_43a38c95[45];
@@ -2543,7 +2544,6 @@ static const struct
    char s_4874405a[10];
    char s_db6048a2[9];
    char s_ce7c87e4[8];
-   char s_9ea5154a[5];
    char s_b73b4ef9[11];
    char s_f6e6b693[13];
    char s_522b2492[13];
@@ -2892,7 +2892,6 @@ static const struct
    char s_9eb26572[35];
    char s_50707595[79];
    char s_976074ee[144];
-   char s_2269a679[413];
    char s_5c8a1d63[106];
    char s_56c3b5ab[290];
    char s_744c0f80[85];
@@ -2920,8 +2919,6 @@ static const struct
    char s_f96ddf69[100];
    char s_d84f519b[201];
    char s_5d20ea2c[54];
-   char s_b339b327[148];
-   char s_a9e0aaa3[79];
    char s_bd0737d6[46];
    char s_c4ade6bf[43];
    char s_c245fbde[63];
@@ -6343,6 +6340,9 @@ static const struct
    "Opacitat del teclat superposat",
    "Ajustament de la superposici\303\263 del teclat",
    "Superposici\303\263 de teclat",
+   "Cl\303\240ssic",
+   "Fosc",
+   "Clar",
    "Superposici\303\263",
    "Relaci\303\263 d'aspecte de la superposici\303\263 (mode horitzontal)",
    "Relaci\303\263 d'aspecte de superposici\303\263 (Mode vertical)",
@@ -6388,7 +6388,6 @@ static const struct
    "Din\303\240mic",
    "Corregit",
    "Separador de la cap\303\247alera",
-   "Cl\303\240ssic",
    "Inici",
    "Factor del farciment",
    "Mostra metadades de continguts en moviment",
@@ -6551,7 +6550,6 @@ static const struct
    "Suggereix el nucli carregat com a primera opci\303\263:",
    "Tema:",
    "Personalitzat...",
-   "Fosc",
    "<Predefinit pel sistema>",
    "L\303\255mit de la mem\303\262ria cau de miniatures:",
    "L\303\255mit de la mida de miniatures arrosegades:",
@@ -7407,7 +7405,6 @@ static const struct
    "Flamejant",
    "Lila Cub",
    "Gla\303\247at",
-   "Clar",
    "Verd llima",
    "Blau matinal",
    "Groc Pikachu",
@@ -7977,11 +7974,6 @@ static const struct
    "En executar contingut de diversos dics, es carregar\303\240 l'\303\272ltim disc utilitzat.",
    "Fes servir un joystick anal\303\262gic espec\303\255fic per l'entrada de la creueta digital. 'Fo"
    "r\303\247at' ignoren les entrades anal\303\262giques natives del nucli.",
-   "Permet utilitzar una palanca anal\303\262gica per apuntar amb la pistola de llum o el punter d'a"
-   "questa versi\303\263: el punt cap al qual s'orienta la palanca \303\251s on s'apunta a la pantal"
-   "la, prenent el centre de la palanca com a refer\303\250ncia central. D'aquesta manera, diversos "
-   "jugadors poden apuntar simult\303\240niament sense necessitat de tenir un ratol\303\255 cadascun"
-   ". Els botons de la pistola estan assignats tal com \303\251s habitual.",
    "Permet que qualsevol usuari controli el men\303\272. Si es desactiva, nom\303\251s l'usuari 1 po"
    "t controlar el men\303\272.",
    "Inicia el moviment de la palanca en aquest percentatge del recorregut total tan bon punt surti d"
@@ -8050,9 +8042,6 @@ static const struct
    "va una drecera, una ordre que no t\303\251 drecera o una de les teves macros. Els botons tamb"
    "\303\251 continuen arribant al joc.",
    "El controlador f\303\255sic tal qual el reconeix RetroArch.",
-   "Preferit: Si el controlador espec\303\255fic est\303\240 disponible, s'assignar\303\240 a aquest"
-   " jugador. Reservat: No s'assignar\303\240 cap controlador a aquest jugador.",
-   "Aquest controlador ser\303\240 assignat a aquest jugador seguint el mode de reserva.",
    "Espec\303\255fica el tipus de controlador a emular.",
    "Evita que aparegui el men\303\272 d'informaci\303\263.",
    "Evita que el joystick anal\303\262gic esquerre pugui moure el men\303\272.",
@@ -10599,7 +10588,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ca_blob_check[
-      (sizeof(msg_hash_ca_blob) == (237250u
+      (sizeof(msg_hash_ca_blob) == (236610u
 #ifdef ANDROID
        + 281u
 #endif
@@ -11507,6 +11496,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL),
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_TRACE_CANCEL),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CANCEL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_INFO,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INFORMATION),
@@ -11717,6 +11707,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_ENTRY_IDX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
@@ -12903,6 +12894,14 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_PRESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_LANDSCAPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_PORTRAIT,
@@ -12913,6 +12912,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_CONTACT_METHOD_VECTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_DIRECTORY,
+   MSG_HASH_ALIAS(MSG_OZONE_OVERLAY_HOME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_LIGHTGUN_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_MOUSE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_OPACITY,
@@ -12954,8 +12954,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DYNAMIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_FIXED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_HOME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
@@ -13043,6 +13041,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_UNKNOWN),
    MSG_HASH_ALIAS(MSG_UNKNOWN),
@@ -13135,8 +13134,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
@@ -13170,6 +13167,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_SAVE_SHORT),
 #ifdef HAVE_QT
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SCAN_FINISHED,
 #endif
@@ -13233,6 +13231,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+   MSG_HASH_ALIAS(MSG_OZONE_PYRO_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_VIEWS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_ON_CLOSE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_RETROARCH,
@@ -13994,6 +13993,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_N,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_O,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_QUALITY,
+   MSG_HASH_ALIAS(MSG_QUICK_UPSCALER_QUALITY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_DISPLAY_PACING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_PRESENT_REPEAT,
@@ -14057,7 +14057,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GAMECUBE_PURPLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW,
@@ -14409,7 +14408,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INFORMATION_LIST_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INITIAL_DISK_CHANGE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ADC_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_AIM_STICK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ALL_USERS_CONTROL_MENU,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ANALOG_ANTI_DEADZONE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ANALOG_DEADZONE,
@@ -14436,8 +14434,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_COMBO_HOLD_TIME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_COMBO_TARGET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_TYPE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU,
@@ -14563,6 +14559,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_GONE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_PLAYER,
+   MSG_HASH_ALIAS(MSG_OZONE_PAD_PLAYER),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_THIS_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_POLL_TYPE_BEHAVIOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_QUIT_GAMEPAD_COMBO,

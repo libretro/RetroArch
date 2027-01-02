@@ -1303,6 +1303,9 @@ static const struct
    char s_f0fb57ce[35];
    char s_e2ff8b88[35];
    char s_a03291c6[19];
+   char s_87a62928[8];
+   char s_ac1a8ec8[8];
+   char s_30015ffe[5];
    char s_d5e9dd0a[11];
    char s_e6e43c7d[49];
    char s_c1ddd207[47];
@@ -1350,7 +1353,6 @@ static const struct
    char s_1225f32b[21];
    char s_89034b68[10];
    char s_7206ddda[6];
-   char s_25fdba71[8];
    char s_9fcdb5e7[16];
    char s_6799135b[42];
    char s_1cdff4ac[23];
@@ -1482,7 +1484,6 @@ static const struct
    char s_c471147e[31];
    char s_5f152b98[7];
    char s_7ea47472[10];
-   char s_cb75ab99[8];
    char s_b34abd00[25];
    char s_554a395a[32];
    char s_43a38c95[44];
@@ -2169,7 +2170,6 @@ static const struct
    char s_4874405a[12];
    char s_db6048a2[13];
    char s_ce7c87e4[16];
-   char s_9ea5154a[5];
    char s_b73b4ef9[12];
    char s_f6e6b693[12];
    char s_522b2492[16];
@@ -2490,8 +2490,6 @@ static const struct
    char s_d0b943e8[69];
    char s_5b920f01[98];
    char s_5d20ea2c[47];
-   char s_b339b327[145];
-   char s_a9e0aaa3[77];
    char s_bd0737d6[41];
    char s_c4ade6bf[43];
    char s_c245fbde[61];
@@ -5371,6 +5369,9 @@ static const struct
    "Maldiafaneco de klavara surmeta\304\265o",
    "Anta\305\255agordo de klavara surmeta\304\265o",
    "Klavara surmeta\304\265o",
+   "Klasika",
+   "Malhela",
+   "Hela",
    "Surmeta\304\265o",
    "Al\304\235ustigo de surmeta\304\265a proporcio (horizontala)",
    "Al\304\235ustigo de surmeta\304\265a proporcio (vertikala)",
@@ -5418,7 +5419,6 @@ static const struct
    "Pa\304\235okapa apartigilo",
    "Maksimuma",
    "Nenia",
-   "Klasika",
    "\305\234topad-faktoro",
    "Uzi tekstrulumilon por enhava metadatumoj",
    "Montri la flankpanelon",
@@ -5550,7 +5550,6 @@ static const struct
    "Sugesti \305\235argitan kernon unue:",
    "Etoso:",
    "Propra...",
-   "Malhela",
    "<Defa\305\255lta la\305\255 sistemo>",
    "Ka\305\235mermora limigo de bildetoj:",
    "Limigo de bildeta grando por \305\235ov-demetilo:",
@@ -6246,7 +6245,6 @@ static const struct
    "Flame varma",
    "Kuba purpuro",
    "Glacie malvarma",
-   "Hela",
    "Citra verdo",
    "Matena bluo",
    "Pikachu-a flavo",
@@ -6670,10 +6668,6 @@ static const struct
    "Kiel malproksime akso devas esti inklinita por rezulti en premo de butono kiam uzante \"Bitigilo"
    "\".",
    "La fizika regilo, kiel agnoskita de RetroArch.",
-   "Preferata: se specifita aparato \304\211eestas, \304\235i estos asignita al \304\211i tiu ludant"
-   "o. Rezervita: neniu alia regilo estos asignita al \304\211i tiu ludanto.",
-   "\304\210i tiu regilo estos disponita por \304\211i tiu ludanto, la\305\255 la rezerva re\304\235"
-   "imo.",
    "Specifas la specon de la imitata regilo.",
    "Malhelpi la funkciadon de menuaj informoj.",
    "Malhelpi la enigon de la maldekstra analogstango en la menuo",
@@ -8482,7 +8476,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (164169u
+      (sizeof(msg_hash_eo_blob) == (163947u
 #ifdef ANDROID
        + 312u
 #endif
@@ -9483,6 +9477,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_DATABASE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_ENTRY_IDX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
@@ -10485,6 +10480,14 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_PRESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_LANDSCAPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_PORTRAIT,
@@ -10493,6 +10496,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_BOTH),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_DIRECTORY,
+   MSG_HASH_ALIAS(MSG_OZONE_OVERLAY_HOME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_LIGHTGUN_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_MOUSE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_OPACITY,
@@ -10537,8 +10541,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_MAXIMUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
@@ -10605,6 +10607,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_UNKNOWN),
    MSG_HASH_ALIAS(MSG_UNKNOWN),
@@ -10689,8 +10692,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
@@ -10725,6 +10726,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_SAVE_SHORT),
 #ifdef HAVE_QT
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SCAN_FINISHED,
 #endif
@@ -10782,6 +10784,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+   MSG_HASH_ALIAS(MSG_OZONE_PYRO_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_ON_CLOSE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RANDOM_SELECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ANALOG,
@@ -11441,7 +11444,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GAMECUBE_PURPLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW,
@@ -11768,8 +11770,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BIND_TIMEOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BUTTON_AXIS_THRESHOLD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_TYPE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU,

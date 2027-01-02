@@ -1527,6 +1527,9 @@ static const struct
    char s_f0fb57ce[32];
    char s_e2ff8b88[32];
    char s_a03291c6[17];
+   char s_87a62928[10];
+   char s_ac1a8ec8[7];
+   char s_30015ffe[5];
    char s_d5e9dd0a[9];
    char s_e6e43c7d[48];
    char s_c1ddd207[48];
@@ -1574,7 +1577,6 @@ static const struct
    char s_609cb392[8];
    char s_1225f32b[18];
    char s_7206ddda[5];
-   char s_25fdba71[10];
    char s_9fcdb5e7[15];
    char s_6799135b[41];
    char s_4452d554[6];
@@ -1751,7 +1753,6 @@ static const struct
    char s_c471147e[35];
    char s_5f152b98[7];
    char s_7ea47472[21];
-   char s_cb75ab99[7];
    char s_b34abd00[17];
    char s_554a395a[32];
    char s_43a38c95[50];
@@ -2652,7 +2653,6 @@ static const struct
    char s_15b274c8[13];
    char s_4874405a[15];
    char s_ce7c87e4[8];
-   char s_9ea5154a[5];
    char s_b73b4ef9[14];
    char s_f6e6b693[11];
    char s_522b2492[13];
@@ -3021,7 +3021,6 @@ static const struct
    char s_9eb26572[30];
    char s_50707595[76];
    char s_976074ee[140];
-   char s_2269a679[400];
    char s_5c8a1d63[108];
    char s_56c3b5ab[239];
    char s_744c0f80[64];
@@ -3049,8 +3048,6 @@ static const struct
    char s_d84f519b[220];
    char s_7ba567bc[72];
    char s_5d20ea2c[53];
-   char s_b339b327[155];
-   char s_a9e0aaa3[86];
    char s_bd0737d6[39];
    char s_c4ade6bf[32];
    char s_c245fbde[52];
@@ -3222,8 +3219,6 @@ static const struct
    char s_d1b3c47b[248];
    char s_27919f0b[244];
 #endif
-   MSG_HASH_CHUNK(s_96ff4e5d_0, 500);
-   char s_96ff4e5d_1[202];
    char s_a091c407[146];
    char s_b3390c7a[147];
    char s_f9db39ef[103];
@@ -3309,7 +3304,6 @@ static const struct
    char s_168498b2[331];
    char s_55248110[26];
    char s_f9fce5ac[153];
-   char s_072182b8[165];
    char s_a58207fb[213];
    char s_54d2607b[135];
    char s_a78b775b[207];
@@ -6794,6 +6788,9 @@ static const struct
    "Deckkraft des Tastatur-Overlays",
    "Tastatur-Overlay-Voreinstellung",
    "Tastatur-Overlay",
+   "Klassisch",
+   "Dunkel",
+   "Hell",
    "Overlays",
    "(Querformat) Overlay-Seitenverh\303\244ltnisanpassung",
    "(Hochformat) Overlay-Seitenverh\303\244ltnisanpassung",
@@ -6841,7 +6838,6 @@ static const struct
    "Fixiert",
    "Kopfzeilentrenner",
    "Ohne",
-   "Klassisch",
    "Auff\303\274llfaktor",
    "Lauftext f\303\274r Inhaltsmetadaten verwenden",
    "Kreis",
@@ -7021,7 +7017,6 @@ static const struct
    "Geladenen Core zuerst vorschlagen:",
    "Thema:",
    "Benutzerdefiniert...",
-   "Dunkel",
    "<Systemstandard>",
    "Maximaler Vorschaubilder-Cache:",
    "Maximale Gr\303\266\303\237e von Drag-n-Drop-Vorschaubildern:",
@@ -7931,7 +7926,6 @@ static const struct
    "Familien-Rot",
    "Flammend hei\303\237",
    "Eiskalt",
-   "Hell",
    "Limettengr\303\274n",
    "Morgenblau",
    "Pikachu Gelb",
@@ -8523,11 +8517,6 @@ static const struct
    "Wechselt beim Starten von Multi-Disc-Inhalten zur zuletzt verwendeten Disc.",
    "Verwendet angegebenen Analogstick f\303\274r Steuerkreuz-Eingabe. \342\200\236Erzwungene\342\200"
    "\234 Einstellung \303\274berschreibt die native Analogsteuerung des Core.",
-   "Erm\303\266glicht es einem Analogstick, die Lightgun oder den Zeiger dieses Anschlusses zu steue"
-   "rn: Die Position des Sticks bestimmt die Position des Zeigers auf dem Bildschirm, wobei die Mitt"
-   "elstellung des Sticks der Bildschirmmitte entspricht. Dadurch k\303\266nnen mehrere Spieler jewe"
-   "ils zielen, ohne dass jeder eine eigene Maus ben\303\266tigt. Die Tasten der Lightgun werden wie"
-   " \303\274blich weiter unten zugewiesen.",
    "Jedem Benutzer erm\303\266glichen, das Men\303\274 zu steuern. Wenn deaktiviert, kann nur Benutz"
    "er 1 das Men\303\274 steuern.",
    "Sobald der Stick die Deadzone verl\303\244sst, beginnt die Bewegung bei diesem Anteil des vollen"
@@ -8594,9 +8583,6 @@ static const struct
    "tzlich auch an das Spiel weitergegeben.",
    "Festlegen, welchem Spieler jeder verbundene Controller zugewiesen wird.",
    "Der physische Controller, wie von RetroArch erkannt.",
-   "Bevorzugt: Wenn das angegebene Ger\303\244t vorhanden ist, wird es diesem Spieler zugewiesen.Res"
-   "erviert: Diesem Spieler wird kein anderer Controller zugewiesen.",
-   "Dieser Controller wird diesem Spieler entsprechend dem Reservierungsmodus zugewiesen.",
    "Bestimmt den emulierten Controllertyp.",
    "Men\303\274-Info-Funktion verhindern.",
    "Eingabe von linkem Analogstick im Men\303\274 verhindern.",
@@ -8901,16 +8887,6 @@ static const struct
    "US: Der Stift kann einen Klick ausl\303\266sen, indem er den Bildschirm ber\303\274hrt ODER inde"
    "m er \303\274ber dem Bildschirm schwebt und die Seitentaste gedr\303\274ckt wird.",
 #endif
-   "Legt fest, wie das Touchpad des Controllers an diesem Port an den Core weitergegeben wird, bei e"
-   "inem DualShock 4 oder DualSense. \342\200\236Touchscreen\342\200\234: Ein Finger auf dem Touchpa"
-   "d ber\303\274hrt die entsprechende Stelle auf dem Bildschirm, zwei Finger ber\303\274hren zwei S"
-   "tellen. \342\200\236Maus\342\200\234: Durch Bewegen eines Fingers wird die Maus bewegt; durch Dr"
-   "\303\274cken des Touchpads wird geklickt. Liegen zwei Finger auf dem Touchpad, wird ein Rechtskl"
-   "ick ausgef\303\274hrt. \342\200\236Touchpadh\303\244lften als Tasten\342\200\234: Durch Dr\303"
-   "\274cken der lin",
-   "ken oder rechten Touchpadh\303\244lfte wird die f\303\274r diese H\303\244lfte festgelegte Taste"
-   " gedr\303\274ckt. Beide H\303\244lften k\303\266nnen gleichzeitig mit je einem Finger bedient we"
-   "rden. Erfordert \342\200\236Steuerung neu zuordnen\342\200\234.",
    "Bei \342\200\236Controller-Touchpad\342\200\234 auf \342\200\236Touchpadh\303\244lften als Taste"
    "n\342\200\234: RetroPad-Taste, die beim Dr\303\274cken der linken Touchpadh\303\244lfte bet\303"
    "\244tigt wird.",
@@ -9056,8 +9032,6 @@ static const struct
    "TCP-Port des MCP-Servers.",
    "Das Tr\303\244gertoken, das ein MCP-Client senden muss. Es wird beim ersten Start des Servers er"
    "stellt; es muss in den Client-Einstellungen eingegeben werden.",
-   "Die \303\274brigen Filme im aktuellen Ordner in nat\303\274rlicher Dateinamensreihenfolge wieder"
-   "geben. Die Wiedergabe endet am Ende des Ordners oder bei einem Wiedergabefehler.",
    "Vollbild-Steuerelemente bei Inaktivit\303\244t nach dieser Verz\303\266gerung ausblenden. Mit 0 "
    "bleiben sie sichtbar. W\303\244hrend der Wiedergabeunterbrechung, beim Spulen oder bei Verwendun"
    "g bleiben die Steuerelemente sichtbar.",
@@ -11663,7 +11637,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (273255u
+      (sizeof(msg_hash_de_blob) == (271747u
 #ifdef ANDROID
        + 358u
 #endif
@@ -12588,6 +12562,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL),
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_TRACE_CANCEL),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CANCEL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_QUIT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_META_QUIT_KEY),
@@ -12879,6 +12854,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SETTINGS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SIGNATURE_CHECK,
@@ -13999,6 +13975,14 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_PRESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_LANDSCAPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_PORTRAIT,
@@ -14052,8 +14036,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_FIXED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHAPE_CIRCLE,
@@ -14248,8 +14230,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
@@ -14283,9 +14263,11 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT,
+   MSG_HASH_ALIAS(MSG_QUICK_EDIT_RESET),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SAVING_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_SAVE_SHORT),
 #ifdef HAVE_QT
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SCAN_FINISHED,
 #endif
@@ -14360,6 +14342,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+   MSG_HASH_ALIAS(MSG_OZONE_PYRO_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_ON_CLOSE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RANDOM_SELECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ANALOG,
@@ -15140,6 +15123,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_NATIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_QUALITY,
+   MSG_HASH_ALIAS(MSG_QUICK_UPSCALER_QUALITY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_DISPLAY_PACING,
@@ -15214,7 +15198,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FAMICOM_RED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW,
@@ -15583,7 +15566,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INFORMATION_LIST_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INITIAL_DISK_CHANGE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ADC_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_AIM_STICK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ALL_USERS_CONTROL_MENU,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ANALOG_ANTI_DEADZONE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_ANALOG_DEADZONE,
@@ -15611,8 +15593,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_COMBO_TARGET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_CONTROLLERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_TYPE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU,
@@ -15749,6 +15729,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_GONE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_NO_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_PLAYER,
+   MSG_HASH_ALIAS(MSG_OZONE_PAD_PLAYER),
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARED_BINDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARING,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_THIS_PORT,
@@ -15785,7 +15766,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_STYLUS_PRESSURE_SENSITIVITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_STYLUS_REQUIRE_CONTACT_FOR_CLICK,
 #endif
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD_RIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_TOUCH_SCALE,
@@ -15874,7 +15854,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MCP_SERVER_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MCP_SERVER_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MCP_SERVER_TOKEN,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_CONTINUOUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_CRT_SWITCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_REFRESH_RATE,

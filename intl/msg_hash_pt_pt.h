@@ -469,6 +469,7 @@ static const struct
    char s_ee71e86e[24];
    char s_d894f9b6[18];
    char s_164566fb[18];
+   char s_ac1a8ec8[7];
    char s_d5e9dd0a[17];
    char s_ded83500[45];
    char s_7895cc5b[22];
@@ -501,7 +502,6 @@ static const struct
    char s_6cc148e7[21];
    char s_7534cfc9[7];
    char s_7ea47472[16];
-   char s_cb75ab99[7];
    char s_5f15f7a7[13];
    char s_b6761774[26];
    char s_725702e3[15];
@@ -1782,6 +1782,7 @@ static const struct
    "Notifica\303\247\303\265es no ecr\303\243",
    "Overlays no ecr\303\243",
    "Abrir um ficheiro",
+   "Escuro",
    "Pasta do overlay",
    "Prefer\303\252ncia de auto-carregamento de overlay",
    "Overlay para Lightgun",
@@ -1814,7 +1815,6 @@ static const struct
    "&Carregar n\303\272cleo...",
    "&Ajuda",
    "Personalizar...",
-   "Escuro",
    "Defini\303\247\303\265es",
    "Ver par\303\242metros de shader",
    "Base de dados:",
@@ -3058,6 +3058,7 @@ static const msg_hash_id_t msg_hash_pt_pt_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_DATABASE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
@@ -3418,6 +3419,9 @@ static const msg_hash_id_t msg_hash_pt_pt_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_NOTIFICATIONS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OPEN_ARCHIVE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_AUTOLOAD_PREFERRED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_LIGHTGUN_SETTINGS,
@@ -3456,8 +3460,6 @@ static const msg_hash_id_t msg_hash_pt_pt_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),

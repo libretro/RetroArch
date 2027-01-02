@@ -1281,6 +1281,9 @@ static const struct
    char s_f0fb57ce[42];
    char s_e2ff8b88[29];
    char s_a03291c6[22];
+   char s_87a62928[11];
+   char s_ac1a8ec8[8];
+   char s_30015ffe[9];
    char s_d5e9dd0a[20];
    char s_e6e43c7d[38];
    char s_c1ddd207[38];
@@ -1322,7 +1325,6 @@ static const struct
    char s_609cb392[12];
    char s_1225f32b[20];
    char s_89034b68[11];
-   char s_25fdba71[11];
    char s_9fcdb5e7[20];
    char s_6799135b[42];
    char s_1cdff4ac[33];
@@ -1454,7 +1456,6 @@ static const struct
    char s_c471147e[42];
    char s_5f152b98[8];
    char s_7ea47472[10];
-   char s_cb75ab99[8];
    char s_b34abd00[28];
    char s_554a395a[36];
    char s_43a38c95[47];
@@ -2102,7 +2103,6 @@ static const struct
    char s_226e4c6c[12];
    char s_3e3caa7d[38];
    char s_680d31ab[6];
-   char s_9ea5154a[9];
    char s_b8a131f0[19];
    char s_f9dd6e61[10];
    char s_f4b6d13e[40];
@@ -2418,8 +2418,6 @@ static const struct
    char s_d0b943e8[71];
    char s_5b920f01[125];
    char s_5d20ea2c[52];
-   char s_b339b327[171];
-   char s_a9e0aaa3[91];
    char s_bd0737d6[32];
    char s_c4ade6bf[43];
    char s_c245fbde[41];
@@ -5416,6 +5414,9 @@ static const struct
    "Billenty\305\261zet r\303\241t\303\251t \303\241tl\303\241tszatlans\303\241ga",
    "Billenty\305\261zet r\303\241t\303\251t preset",
    "Billenty\305\261zet r\303\241t\303\251t",
+   "Klasszikus",
+   "S\303\266t\303\251t",
+   "Vil\303\241gos",
    "K\303\251perny\305\221r\303\241t\303\251tek",
    "R\303\241t\303\251t k\303\251par\303\241ny hangol\303\241s (fekv\305\221)",
    "R\303\241t\303\251t k\303\251par\303\241ny hangol\303\241s (\303\241ll\303\263)",
@@ -5457,7 +5458,6 @@ static const struct
    "R\303\266gz\303\255tett",
    "Fejl\303\251celv\303\241laszt\303\263",
    "Maxim\303\241lis",
-   "Klasszikus",
    "Kit\303\266lt\303\251si szorz\303\263",
    "G\303\266rd\303\274l\305\221szalag a tartalom metaadataihoz",
    "Az oldals\303\263 s\303\241v megjelen\303\255t\303\251se",
@@ -5597,7 +5597,6 @@ static const struct
    "A m\303\241r bet\303\266lt\303\266tt aj\303\241nl\303\241sa els\305\221k\303\251nt:",
    "Sablon:",
    "Egyedi...",
-   "S\303\266t\303\251t",
    "<Rendszer alapbe\303\241ll\303\255t\303\241s>",
    "B\303\251lyegk\303\251pek t\303\241rol\303\241si korl\303\241tja:",
    "Beh\303\272zott b\303\251lyegk\303\251pek m\303\251ret\303\251nek korl\303\241tja:",
@@ -6273,7 +6272,6 @@ static const struct
    "Elrendez\303\251s",
    "A Be\303\241ll\303\255t\303\241sok f\303\274l enged\303\251lyez\303\251se",
    "Arany",
-   "Vil\303\241gos",
    "Shader feldolgoz\303\263",
    "Ikont\303\251ma",
    "B\303\251lyegk\303\251pek f\303\274gg\305\221leges elrendez\303\251se",
@@ -6835,11 +6833,6 @@ static const struct
    "Anal\303\263gr\303\263l digit\303\241lis bemenetre lek\303\251pez\303\251s eset\303\251n mennyir"
    "e kell a kart elmozd\303\255tani, hogy az gombnyom\303\241st eredm\303\251nyezzen.",
    "A RetroArch \303\241ltal felismert t\303\251nyleges kontroller.",
-   "El\305\221nyben r\303\251szes\303\255tett: ha a kiv\303\241lasztott eszk\303\266z jelen van, ehh"
-   "ez a j\303\241t\303\251koshoz lesz rendelve. Fenntartott: ehhez a j\303\241t\303\251koshoz m\303"
-   "\241s eszk\303\266z nem lesz hozz\303\241rendelve.",
-   "Ez a kontroller lesz ehhez a j\303\241t\303\251koshoz rendelve, ha a foglal\303\241si m\303\263d"
-   " be van \303\241ll\303\255tva.",
    "Az emul\303\241lt kontroller t\303\255pusa.",
    "Az Info funkci\303\263 kikapcsol\303\241sa a men\303\274ben.",
    "A bal anal\303\263g kar letilt\303\241sa a men\303\274ben.",
@@ -9131,7 +9124,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hu_blob_check[
-      (sizeof(msg_hash_hu_blob) == (178987u
+      (sizeof(msg_hash_hu_blob) == (178725u
 #ifdef ANDROID
        + 316u
 #endif
@@ -10200,6 +10193,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE,
 #ifdef HAVE_MIST
@@ -11088,8 +11082,17 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_PRESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_DARK,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OSK_THEME_LIGHT,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OVERLAY_DIRECTORY),
+   MSG_HASH_ALIAS(MSG_OZONE_OVERLAY_HOME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_LANDSCAPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_ASPECT_ADJUST_PORTRAIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OVERLAY_AUTOLOAD_PREFERRED,
@@ -11133,8 +11136,6 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_FIXED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_MAXIMUM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_PADDING_FACTOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SCROLL_CONTENT_METADATA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_SHOW_SIDEBAR,
@@ -11201,6 +11202,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
+   MSG_HASH_ALIAS(MSG_OZONE_LAYOUT_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_UNKNOWN),
    MSG_HASH_ALIAS(MSG_UNKNOWN),
@@ -11286,8 +11288,6 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
@@ -11323,6 +11323,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SAVING_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_SAVE_SHORT),
 #ifdef HAVE_QT
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SCAN_FINISHED,
 #endif
@@ -11379,6 +11380,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_START_STREAMING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_RECORDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_STOP_STREAMING,
+   MSG_HASH_ALIAS(MSG_OZONE_PYRO_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUIT_ON_CLOSE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RANDOM_SELECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_ANALOG,
@@ -11995,7 +11997,6 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MAIN_MENU_ENABLE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GOLDEN,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_VERTICAL_THUMBNAILS,
@@ -12316,8 +12317,6 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BIND_TIMEOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_BUTTON_AXIS_THRESHOLD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DEVICE_TYPE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU,
