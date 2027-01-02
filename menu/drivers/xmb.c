@@ -10484,6 +10484,24 @@ static void xmb_settings_mask(struct texture_image *image,
          menu_settings_icon_render(image->pixels, glyph, limit);
 }
 
+#ifdef HAVE_THREADS
+struct xmb_settings_job
+{
+   struct texture_image images[MENU_GLYPH_COUNT];
+   unsigned limit;
+};
+
+static void xmb_settings_render_owned(unsigned i, void *data)
+{
+   struct xmb_settings_job *job = (struct xmb_settings_job*)data;
+   struct texture_image *image = &job->images[i];
+   image->pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE
+         * sizeof(*image->pixels));
+   if (image->pixels)
+      xmb_settings_mask(image, i, job->limit);
+}
+#endif
+
 static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
@@ -10522,13 +10540,43 @@ static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char
    if (work)
    {
       unsigned limit = menu_icon_limit(0);
-      menu_icon_batch_t *batch = menu_icon_batch_begin(
-            MENU_ART_SIZE * MENU_ART_SIZE, true, true);
+      menu_icon_batch_t *batch = NULL;
+#ifdef HAVE_THREADS
+      struct xmb_settings_job job = {0};
+      bool queued = video_driver_thread_wrapper_active();
+      /* Settings look up the handle at draw time. Give each upload its
+       * own canvas so the video thread can finish after this loop. */
+      if (queued)
+      {
+         job.limit = limit;
+         image_texture_set_run_pooled(MENU_GLYPH_COUNT,
+               xmb_settings_render_owned, &job);
+      }
+      else
+#endif
+         batch = menu_icon_batch_begin(MENU_ART_SIZE * MENU_ART_SIZE, true, true);
       for (i = 0; i < MENU_GLYPH_COUNT; i++)
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(
                &xmb->textures.list[XMB_TEXTURE_GLYPH_FIRST + i], filter);
+#ifdef HAVE_THREADS
+         if (queued && job.images[i].pixels)
+         {
+            struct texture_image *owned = &job.images[i];
+            owned->supports_rgba = rgba;
+            if (surface && !surface->handle && !surface->inflight)
+            {
+               surface->menu_mask = 1;
+               if (gfx_surface_submit_image_borrowed(surface, owned,
+                        owned->pixels, free))
+                  continue;
+            }
+            menu_icon_submit(surface, owned, 0);
+            free(owned->pixels);
+            continue;
+         }
+#endif
          if (menu_icon_batch_mask(batch, surface, xmb_settings_mask, i, limit, rgba))
             continue;
          image.pixels = menu_icon_batch_pixels(batch, work->pixels);
