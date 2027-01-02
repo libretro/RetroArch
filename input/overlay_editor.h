@@ -179,6 +179,9 @@ bool overlay_editor_move_layer(unsigned index, unsigned target, unsigned *select
 /* One-based controller style, or zero to inherit global settings. */
 unsigned overlay_editor_layout_style(void);
 bool overlay_editor_set_layout_style(unsigned style);
+/* Zero inherits the layout style, including its global fallback. */
+unsigned overlay_editor_page_style(void);
+bool overlay_editor_set_page_style(unsigned style);
 bool overlay_editor_rename_layer(unsigned index, const char *name);
 bool overlay_editor_hidden(unsigned index);
 bool overlay_editor_toggle_layer(unsigned index, bool visibility);

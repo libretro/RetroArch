@@ -143,7 +143,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 22
+#define CANVAS_TOOL_ROWS 23
 enum canvas_group_menu
 {
    CANVAS_GROUP_NONE = 0,
@@ -305,7 +305,8 @@ struct canvas_frame
    struct canvas_camera camera;
    bool navigating, pinching, map_settings;
    unsigned style_focus, style_current, style_auto;
-   bool layout_selector, original_art;
+   enum msg_hash_enums style_scope;
+   bool original_art;
    unsigned map_size, map_corner, map_focus;
    struct canvas_group_box group;
    struct canvas_context context, twin;
@@ -366,7 +367,7 @@ static struct
    float pinch_distance, pinch_scale, pinch_x, pinch_y;
    int pan_x, pan_y;
    bool map_settings, pan_tap;
-   bool layout_selector;
+   enum msg_hash_enums style_scope;
    unsigned style_focus; /* One-based, zero closes the selector. */
    unsigned map_focus;
    retro_time_t pan_start, pan_last;
@@ -828,7 +829,8 @@ static unsigned overlay_canvas_configured_style(void)
 
 static unsigned overlay_canvas_button_style(const struct menu_state *menu)
 {
-   unsigned layout = overlay_editor_layout_style();
+   unsigned page = overlay_editor_page_style();
+   unsigned layout = page ? page : overlay_editor_layout_style();
    unsigned style = layout ? layout - 1 : overlay_canvas_configured_style();
    return style == OVERLAY_BUTTONS_AUTO ? overlay_canvas_auto_style(menu) : style;
 }
@@ -1050,13 +1052,17 @@ static void overlay_canvas_publish(void)
    {
       unsigned global = overlay_canvas_configured_style();
       unsigned layout = overlay_editor_layout_style();
-      frame->layout_selector = overlay_canvas.layout_selector;
-      frame->style_current = frame->layout_selector
-            ? (layout ? layout - 1 : OVERLAY_BUTTONS_AUTO) : global;
+      bool page = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE;
+      bool local = page || overlay_canvas.style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE;
+      unsigned current = page ? overlay_editor_page_style() : layout;
+      unsigned inherited = page && layout ? layout - 1 : global;
+      frame->style_scope = overlay_canvas.style_scope;
+      frame->style_current = local
+            ? (current ? current - 1 : OVERLAY_BUTTONS_AUTO) : global;
       bank->preview_style = overlay_canvas_auto_style(menu_state_get_ptr());
-      frame->style_auto = frame->layout_selector && global != OVERLAY_BUTTONS_AUTO
-            ? global : bank->preview_style;
-      frame->original_art = frame->layout_selector &&
+      frame->style_auto = local && inherited != OVERLAY_BUTTONS_AUTO
+            ? inherited : bank->preview_style;
+      frame->original_art = local && !(page && layout) &&
             !config_get_ptr()->bools.input_overlay_use_editor_button_style;
       overlay_canvas_publish_marks(bank, frame);
       overlay_canvas_style_layout(bank, frame->style_focus == OVERLAY_BUTTONS_AUTO + 1

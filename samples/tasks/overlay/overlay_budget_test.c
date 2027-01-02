@@ -421,6 +421,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             "overlay0_desc0_anim_opacity = 0.5\n", f);
    if (check_game_style)
       fputs("overlay_format_version = 2\n", f);
+   if (check_game_style && overlays == 3)
+      fputs("overlay0_button_style = nintendo\noverlay2_button_style = invalid\n", f);
    if (layout_token)
       fprintf(f, "overlay_button_style = %s\n", layout_token);
    fprintf(f, "overlays = %u\n", overlays);
@@ -446,8 +448,8 @@ static bool write_fixture(const char *path, unsigned overlays,
          if (check_game_style)
          {
             static const char *const binds[] = {"a", "b", "a|b", "l", "r2", "start"};
-            fprintf(f, "overlay0_desc%u = \"%s,0.5,0.5,rect,0.1,0.1\"\n"
-                  "overlay0_desc%u_overlay = \"@shape/button_b\"\n", d, binds[d], d);
+            fprintf(f, "overlay%u_desc%u = \"%s,0.5,0.5,rect,0.1,0.1\"\n"
+                  "overlay%u_desc%u_overlay = \"@shape/button_b\"\n", o, d, binds[d], o, d);
          }
          else if (check_targets)
          {
@@ -543,19 +545,25 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {"button_circle", "button_cross", "button_b", "button_l1", "button_r2", "button_start"},
          {"button_a", "button_b", "button_b", "button_l", "label_ZR", "label_ADD"}
       };
-      const struct overlay *ol = data->overlays;
+      unsigned page;
       CHECK(data->button_style == game_style, "game style lost in task");
-      for (i = 0; i < 6; i++)
+      for (page = 0; page < data->size; page++)
       {
-         struct texture_image expected = {0};
-         const struct texture_image *img = &ol->load_images[ol->descs[i].image_index];
-         expected.supports_rgba = img->supports_rgba;
-         CHECK(input_overlay_v2_render_art(&expected, kinds[layout_expected ? layout_expected : game_style][i])
-               && img->width == expected.width && img->height == expected.height
-               && img->pixels && !memcmp(img->pixels, expected.pixels,
-                  img->width * img->height * sizeof(uint32_t)),
-               "wrong gameplay art for style %u control %u", game_style, i);
-         free(expected.pixels);
+         const struct overlay *ol = data->overlays + page;
+         unsigned style = data->size == 3 && !page ? 4 :
+               layout_expected ? layout_expected : game_style;
+         for (i = 0; i < 6; i++)
+         {
+            struct texture_image expected = {0};
+            const struct texture_image *img = &ol->load_images[ol->descs[i].image_index];
+            expected.supports_rgba = img->supports_rgba;
+            CHECK(input_overlay_v2_render_art(&expected, kinds[style][i])
+                  && img->width == expected.width && img->height == expected.height
+                  && img->pixels && !memcmp(img->pixels, expected.pixels,
+                     img->width * img->height * sizeof(uint32_t)),
+                  "wrong gameplay art for style %u control %u", style, i);
+            free(expected.pixels);
+         }
       }
    }
    if (overlay_builtin_keyboard_find(data->overlay_path))
@@ -2058,6 +2066,8 @@ int main(void)
    game_style = 2;
    run_load(1, 6, 0);
    CHECK(loaded_descs == 6, "explicit layout with conflicting global style");
+   run_load(3, 6, 0);
+   CHECK(loaded_descs == 18, "page override and inheritance");
    layout_expected = 0;
    layout_token = "unknown";
    run_load(1, 6, 0);

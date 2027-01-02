@@ -16207,7 +16207,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE,
-   "Use the editor style for procedural buttons in games. Turn off to keep the original artwork. A saved Layout Button Style overrides this setting."
+   "Use the editor style for procedural buttons in games. Turn off to keep the original artwork. Saved page styles take priority over layout styles, which override this setting."
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_LABELS,
@@ -43444,6 +43444,14 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_TRANSFORM_LIMIT,
    "No room or no change for this selection."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PAGE_STYLE,
+   "Page Button Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_USE_LAYOUT,
+   "Use Layout Style"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_LAYOUT_STYLE,

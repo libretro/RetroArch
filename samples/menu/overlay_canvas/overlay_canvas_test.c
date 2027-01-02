@@ -494,7 +494,13 @@ bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibili
 }
 const char *overlay_editor_control_label(unsigned i) { return layer_name; }
 const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
-static unsigned layout_style;
+static unsigned layout_style, page_style;
+unsigned overlay_editor_page_style(void) { return page_style; }
+bool overlay_editor_set_page_style(unsigned style)
+{
+   page_style = style;
+   return true;
+}
 unsigned overlay_editor_layout_style(void) { return layout_style; }
 bool overlay_editor_set_layout_style(unsigned style)
 {
@@ -2871,7 +2877,7 @@ static void check_style_selector(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    }
    overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_LAYOUT_STYLE, MENU_ACTION_OK);
-   assert(overlay_canvas.layout_selector && overlay_canvas.style_focus == OVERLAY_BUTTONS_AUTO+1);
+   assert(overlay_canvas.style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE && overlay_canvas.style_focus == OVERLAY_BUTTONS_AUTO+1);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!layout_style);
@@ -2880,6 +2886,21 @@ static void check_style_selector(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(layout_style == OVERLAY_BUTTONS_NINTENDO+1 && *style == OVERLAY_BUTTONS_AUTO);
    assert(overlay_canvas_button_style(&menu) == OVERLAY_BUTTONS_NINTENDO);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_PAGE_STYLE, MENU_ACTION_OK);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->style_auto == OVERLAY_BUTTONS_NINTENDO && !frame->original_art);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!page_style);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_PAGE_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(page_style == OVERLAY_BUTTONS_RETROPAD+1);
+   assert(overlay_canvas_button_style(&menu) == OVERLAY_BUTTONS_RETROPAD);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_PAGE_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!page_style && overlay_canvas_button_style(&menu) == OVERLAY_BUTTONS_NINTENDO);
    overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_LAYOUT_STYLE, MENU_ACTION_OK);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);

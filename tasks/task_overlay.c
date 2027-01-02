@@ -171,7 +171,7 @@ struct overlay_loader
    uint16_t overlay_types;
 
    uint8_t button_style; /* Request identity for the overlay cache. */
-   uint8_t render_style;
+   uint8_t layout_style, render_style;
    uint8_t flags;
 };
 
@@ -822,6 +822,13 @@ static void task_overlay_load_desc_image(
    bool hidden = false;
    char image_path[PATH_MAX_LENGTH];
    const char *ref;
+
+   /* Resolve once per page, including pages that revert to inheritance. */
+   if (!desc_idx && loader->format_version == 2 && !(loader->flags & OVERLAY_LOADER_IS_OSK))
+   {
+      unsigned style = overlay_preset_page_style(loader->conf, ol_idx);
+      loader->render_style = style ? style : loader->layout_style;
+   }
 
    /* Hidden artwork keeps the descriptor and its input region active. */
    snprintf(overlay_desc_image_key, sizeof(overlay_desc_image_key),
@@ -2187,8 +2194,8 @@ static bool task_overlay_set_config(overlay_loader_t *loader,
    config_get_uint(conf, "overlay_format_version", &loader->format_version);
    if (loader->format_version == 2 && !(loader->flags & OVERLAY_LOADER_IS_OSK))
    {
-      unsigned style = overlay_preset_style(conf);
-      loader->render_style = style ? style : loader->button_style;
+      unsigned style = overlay_preset_style(conf, OVERLAY_BUTTON_STYLE_KEY);
+      loader->layout_style = style ? style : loader->button_style;
    }
    loader->state            = OVERLAY_STATUS_DEFERRED_LOAD;
    return true;

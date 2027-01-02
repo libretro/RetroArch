@@ -245,17 +245,34 @@ static bool editor_set(const char *key, const char *value)
 
 unsigned overlay_editor_layout_style(void)
 {
-   return overlay_preset_style(editor_doc);
+   return overlay_preset_style(editor_doc, OVERLAY_BUTTON_STYLE_KEY);
+}
+
+unsigned overlay_editor_page_style(void)
+{
+   return overlay_preset_page_style(editor_doc, editor_page);
+}
+
+static bool editor_set_button_style(const char *key, unsigned style)
+{
+   if (!editor_doc || editor_saving || editor_gesture || style > OVERLAY_BUTTONS_AUTO)
+      return false;
+   if (style == overlay_preset_style(editor_doc, key))
+      return true;
+   editor_start_change();
+   return editor_set(key, overlay_preset_styles[style]);
 }
 
 bool overlay_editor_set_layout_style(unsigned style)
 {
-   if (!editor_doc || editor_saving || editor_gesture || style > OVERLAY_BUTTONS_AUTO)
-      return false;
-   if (style == overlay_editor_layout_style())
-      return true;
-   editor_start_change();
-   return editor_set(OVERLAY_BUTTON_STYLE_KEY, overlay_preset_styles[style]);
+   return editor_set_button_style(OVERLAY_BUTTON_STYLE_KEY, style);
+}
+
+bool overlay_editor_set_page_style(unsigned style)
+{
+   char key[64];
+   snprintf(key, sizeof(key), OVERLAY_PAGE_STYLE_KEY, editor_page);
+   return editor_set_button_style(key, style);
 }
 
 void overlay_editor_begin_gesture(void)

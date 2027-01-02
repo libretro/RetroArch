@@ -651,9 +651,12 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
    if (accept && focus)
    {
       settings_t *settings = config_get_ptr();
-      if (overlay_canvas.layout_selector)
+      if (overlay_canvas.style_scope != MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE)
       {
-         if (!overlay_editor_set_layout_style(focus == OVERLAY_BUTTONS_AUTO + 1 ? 0 : focus))
+         unsigned style = focus == OVERLAY_BUTTONS_AUTO + 1 ? 0 : focus;
+         bool ok = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE
+               ? overlay_editor_set_page_style(style) : overlay_editor_set_layout_style(style);
+         if (!ok)
          {
             overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
             return;
@@ -730,8 +733,7 @@ static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
    label(ctx, dims, w/10, h/20, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff48dacc);
    label(ctx, dims, w/2, h/20, font,
-         msg_hash_to_str(frame->layout_selector ? MSG_OVERLAY_EDIT_LAYOUT_STYLE
-            : MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE), 0xffffffff);
+         msg_hash_to_str(frame->style_scope), 0xffffffff);
    label(ctx, dims, w*9/10, h/20, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK), 0xff48dacc);
    overlay_canvas_style_page(ctx, dims, rect, blend, frame, h/10, list);
@@ -751,8 +753,10 @@ static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
       if (current)
          label(ctx, dims, w/24, mid, font, "*", 0xffffce54);
       label(ctx, dims, w/6, i == OVERLAY_BUTTONS_AUTO ? mid-font/2 : mid,
-            font, msg_hash_to_str(i == OVERLAY_BUTTONS_AUTO && frame->layout_selector
-                  ? MSG_OVERLAY_EDIT_USE_GLOBAL : names[i]), ink);
+            font, msg_hash_to_str(i != OVERLAY_BUTTONS_AUTO ? names[i] :
+                  frame->style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE ? MSG_OVERLAY_EDIT_USE_LAYOUT :
+                  frame->style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE ? MSG_OVERLAY_EDIT_USE_GLOBAL :
+                  names[i]), ink);
       if (i == OVERLAY_BUTTONS_AUTO)
       {
          label(ctx, dims, w/6, mid+font, MAX(1,font*3/4),

@@ -50,7 +50,7 @@ S_BOOL(input_overlay_use_editor_button_style, INPUT_OVERLAY_USE_EDITOR_BUTTON_ST
       "input_overlay_use_editor_button_style",
       false, SD_FLAG_NONE, 0, 0,
       "Use Editor Button Style in Games",
-      "Use the editor style for procedural buttons in games. Turn off to keep the original artwork. A saved Layout Button Style overrides this setting.")
+      "Use the editor style for procedural buttons in games. Turn off to keep the original artwork. Saved page styles take priority over layout styles, which override this setting.")
 S_BOOL(input_overlay_editor_labels, INPUT_OVERLAY_EDITOR_LABELS,
       "input_overlay_editor_labels",
       true, SD_FLAG_NONE, 0, 0,
