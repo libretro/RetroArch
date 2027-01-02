@@ -15982,6 +15982,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    static uint16_t dy_start_up_max                 = 0;
    static uint16_t dy_start_down_max               = 0;
    static uint8_t press_epoch                      = 0;
+   static bool press_dialog                        = false;
    static bool last_left_pressed                   = false;
    static bool last_right_pressed                  = false;
    static retro_time_t last_left_action_time       = 0;
@@ -16081,6 +16082,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
             accel1                    = 0.0f;
             last_press_direction_time = 0;
             press_epoch               = menu_st->dialog_st.button_epoch;
+            press_dialog              = messagebox_active && !osk_active &&
+                  (menu_st->dialog_st.confirm_cmd || menu_st->dialog_st.button_count);
 
             /* If we are not currently showing the onscreen
              * keyboard or a message box, trigger a 'pointer
@@ -16325,8 +16328,33 @@ MENU_NOINLINE static int menu_input_post_iterate(
          point.action  = action;
          point.gesture = MENU_INPUT_GESTURE_NONE;
 
-         /* On screen keyboard overrides normal menu input... */
-         if (osk_active)
+         /* A dialog owns the entire press, even if another input closes
+          * it before release. Never send that release to the picker or
+          * let a drag or a press from another screen answer a new box. */
+         if (press_dialog || (messagebox_active && !osk_active &&
+               (menu_st->dialog_st.confirm_cmd || menu_st->dialog_st.button_count)))
+         {
+            if (press_dialog && messagebox_active && !osk_active &&
+                  press_epoch == menu_st->dialog_st.button_epoch &&
+                  !(menu_input->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+            {
+               if (menu_st->dialog_st.button_count)
+               {
+                  int hover = menu_st->dialog_st.button_hover;
+                  menu_dialog_press(menu_st, hover >= 0 ? hover : 0);
+               }
+               else if (menu_st->dialog_st.confirm_cmd)
+               {
+                  bool ok = menu_st->dialog_st.confirm_hover_ok;
+                  menu_input_pointer_close_messagebox(menu_st);
+                  if (ok)
+                     menu_dialog_confirm(menu_st);
+                  else
+                     menu_dialog_confirm_clear(menu_st);
+               }
+            }
+         }
+         else if (osk_active)
          {
             /* If pointer has been 'dragged', then it counts as
              * a miss. Only register 'release' event if pointer
@@ -16364,39 +16392,9 @@ MENU_NOINLINE static int menu_input_post_iterate(
                }
             }
          }
-         /* Message boxes override normal menu input...
-          * > If a message box is shown, any kind of pointer
-          *   gesture should close it
-          * > If a confirmation box is show, ignore gestures
-          *   outside of Back/OK buttons */
+         /* Any gesture dismisses a plain message. */
          else if (messagebox_active)
-         {
-            /* A confirm dialog is answered by any tap: OK confirms,
-             * anywhere else cancels, so it cannot be left half-closed */
-            unsigned confirm_cmd = menu_st->dialog_st.confirm_cmd;
-            bool hover_ok        = menu_st->dialog_st.confirm_hover_ok;
-            int hover            = menu_st->dialog_st.button_hover;
-
-            /* Named buttons: the one tapped, anywhere else Cancel; a
-             * press that began on a box since replaced chooses nothing */
-            if (menu_st->dialog_st.button_count)
-            {
-               if (press_epoch == menu_st->dialog_st.button_epoch)
-                  menu_dialog_press(menu_st, (hover >= 0) ? hover : 0);
-            }
-            else
-            {
-               menu_input_pointer_close_messagebox(menu_st);
-
-               if (confirm_cmd)
-               {
-                  if (hover_ok)
-                     menu_dialog_confirm(menu_st);
-                  else
-                     menu_dialog_confirm_clear(menu_st);
-               }
-            }
-         }
+            menu_input_pointer_close_messagebox(menu_st);
          /* Normal menu input */
          else
          {
