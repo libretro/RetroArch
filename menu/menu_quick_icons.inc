@@ -396,8 +396,15 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
 #ifdef HAVE_THREADS
+static const unsigned quick_cells[][4] = {
+   { QUICK_ICON_STOP, QUICK_ICON_SAVE, QUICK_ICON_RESET, QUICK_ICON_OPTIONS },
+   { QUICK_ICON_CAMERA, QUICK_ICON_SIGNAL, QUICK_ICON_RECORD, QUICK_ICON_HEART },
+   { QUICK_ICON_CLOCK, QUICK_ICON_REWIND, QUICK_ICON_CHEAT, QUICK_ICON_SHADER }
+};
+
 struct quick_atlas_build
 {
+   const unsigned *glyphs;
    unsigned side;
    uint32_t *pixels;
 };
@@ -409,39 +416,47 @@ static void quick_render_cell(unsigned i, void *data)
    unsigned y, side = build->side;
    uint32_t *dst = build->pixels + (i&1)*side + (i>>1)*side*side*2;
    image.pixels = build->pixels + 4*side*side + i*MENU_ART_SIZE*MENU_ART_SIZE;
-   menu_quick_mask(&image,quick_cells[i],side);
+   menu_quick_mask(&image,build->glyphs[i],side);
    for (y = 0; y < side; y++)
       memcpy(dst+y*side*2,image.pixels+y*side,side*sizeof(*dst));
 }
 
-/* Only pack the four well-padded root glyphs, and only when all four
- * are needed. Their transparent margins isolate neighbouring mip levels. */
-static void quick_build_atlas(menu_tiles_theme_t *theme, const bool *wanted)
+/* Only pack a sheet when the current request needs all four icons. */
+static bool quick_build_atlas(menu_tiles_theme_t *theme, bool *wanted, unsigned sheet)
 {
    gfx_display_ctx_driver_t *ctx = disp_get_ptr()->dispctx;
    struct quick_atlas_build build;
    struct texture_image image = {0};
    unsigned i;
+   build.glyphs = quick_cells[sheet];
    if (!ctx || !ctx->handles_vertex_strip || !image_texture_set_has_pool() ||
          (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL))
-      return;
-   for (i = 0; i < ARRAY_SIZE(quick_cells); i++)
-      if (!wanted[quick_cells[i]] || theme->quick[quick_cells[i]])
-         return;
+      return false;
+   for (i = 0; i < ARRAY_SIZE(quick_cells[0]); i++)
+      if (!wanted[build.glyphs[i]] || theme->quick[build.glyphs[i]])
+         return false;
    build.side = MIN(128,menu_icon_limit(QUICK_ICON_COUNT));
    if (build.side != 64 && build.side != 128)
-      return;
-   if (!gfx_surface_still(&theme->quick_atlas,gfx_display_texture_filter()))
-      return;
+      return false;
+   if (!gfx_surface_still(&theme->quick_atlas[sheet],gfx_display_texture_filter()))
+      return false;
    build.pixels = (uint32_t*)malloc(4*(build.side*build.side+
             MENU_ART_SIZE*MENU_ART_SIZE)*sizeof(uint32_t));
    if (!build.pixels)
-      return;
-   image_texture_set_run_pooled(ARRAY_SIZE(quick_cells),quick_render_cell,&build);
+      return false;
+   image_texture_set_run_pooled(ARRAY_SIZE(quick_cells[0]),quick_render_cell,&build);
    image.pixels = build.pixels;
    image.width = image.height = 2*build.side;
-   gfx_surface_submit_stills_now(&theme->quick_atlas,&image,1,menu_icon_load_masks);
+   gfx_surface_submit_stills_now(&theme->quick_atlas[sheet],&image,1,menu_icon_load_masks);
    free(build.pixels);
+   if (!GFX_SURFACE_HANDLE(theme->quick_atlas[sheet]))
+      return false;
+   for (i = 0; i < ARRAY_SIZE(quick_cells[0]); i++)
+   {
+      theme->quick_cell[build.glyphs[i]] = (uint8_t)(4*sheet+i+1);
+      wanted[build.glyphs[i]] = false;
+   }
+   return true;
 }
 #endif
 
@@ -478,20 +493,13 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
             wanted[quick_glyph(item)] = true;
       }
    }
-#ifdef HAVE_THREADS
-   if (!GFX_SURFACE_HANDLE(theme->quick_atlas))
-      quick_build_atlas(theme,wanted);
-   if (GFX_SURFACE_HANDLE(theme->quick_atlas))
-      for (c = 0; c < ARRAY_SIZE(quick_cells); c++)
-         wanted[quick_cells[c]] = false;
-#endif
    /* Scrolling usually exposes just one new icon. Reserve a canvas
     * only for each missing mask, up to the normal batch limit. */
    for (glyph = 0; glyph < QUICK_ICON_COUNT; glyph++)
    {
       if (!wanted[glyph])
          continue;
-      if (GFX_SURFACE_HANDLE(theme->quick[glyph]))
+      if (quick_cell(theme,glyph,q->row) || GFX_SURFACE_HANDLE(theme->quick[glyph]))
          wanted[glyph] = false;
       else
          missing++;
@@ -508,20 +516,22 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
       struct menu_state *st = menu_state_get_ptr();
       const menu_rows_t *list = MENU_LIST_GET_SELECTION(st->entries.list, 0);
       size_t row = q->root.start + q->root.count - q->root.pinned;
-      size_t end = row + 4 - missing;
+      /* Repeated or already loaded glyphs need no canvas. Look past
+       * up to two such rows without growing the four-icon budget. */
+      size_t end = row + 6 - missing;
       if (!missing && q->focus == 0.0f)
       {
          quick_icons_dirty = true;
          return;
       }
-      for (; list && row < list->size && row < end; row++)
+      for (; list && row < list->size && row < end && missing < 4; row++)
       {
          const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
                list->list[row].actiondata;
          if (!cbs)
             continue;
          glyph = quick_action_glyph((enum msg_hash_enums)cbs->enum_idx);
-         if (GFX_SURFACE_HANDLE(theme->quick_atlas) && quick_cell(glyph) >= 0)
+         if (quick_cell(theme,glyph,q->row))
             continue;
          /* Do not start a batch until the next row needs an icon. */
          if (!missing && GFX_SURFACE_HANDLE(theme->quick[glyph]))
@@ -532,6 +542,13 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
             missing++;
          }
       }
+   }
+   for (c = 0; missing >= 4 && c < ARRAY_SIZE(quick_cells); c++)
+   {
+      if (c && q->row < 30)
+         break;
+      if (!theme->quick_atlas[c] && quick_build_atlas(theme,wanted,c))
+         missing -= 4;
    }
 #endif
    if (missing)
@@ -577,6 +594,10 @@ void menu_quick_icons_free(menu_tiles_theme_t *theme)
       gfx_surface_free(theme->quick[i]);
       theme->quick[i] = NULL;
    }
-   gfx_surface_free(theme->quick_atlas);
-   theme->quick_atlas = NULL;
+   for (i = 0; i < ARRAY_SIZE(theme->quick_atlas); i++)
+   {
+      gfx_surface_free(theme->quick_atlas[i]);
+      theme->quick_atlas[i] = NULL;
+   }
+   memset(theme->quick_cell,0,sizeof(theme->quick_cell));
 }

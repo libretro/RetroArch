@@ -342,17 +342,13 @@ struct quick_stamp
    int cell;
 };
 
-static const unsigned quick_cells[] = {
-   QUICK_ICON_STOP, QUICK_ICON_SAVE, QUICK_ICON_RESET, QUICK_ICON_OPTIONS
-};
-
-static int quick_cell(unsigned glyph)
+/* The first sheet has an eighth of a tile clear on every side.
+ * The others need at least 16 rendered pixels to isolate adjacent
+ * masks under trilinear filtering, including after a resize. */
+static unsigned quick_cell(const menu_tiles_theme_t *theme, unsigned glyph, int row)
 {
-   unsigned i;
-   for (i = 0; i < ARRAY_SIZE(quick_cells); i++)
-      if (quick_cells[i] == glyph)
-         return (int)i;
-   return -1;
+   unsigned cell = theme->quick_cell[glyph];
+   return cell <= 4 || row >= 30 ? cell : 0;
 }
 
 /* Leading icons occupy separate cells across at most three columns.
@@ -363,15 +359,16 @@ struct quick_masks
    int nicons, narrows, right;
 };
 
-/* Pack up to four atlas stamps per strip. The repeated vertices
- * between rectangles form degenerate triangles. */
+/* Allow a column of repeated glyphs (such as shader presets) plus
+ * the four matching rail icons. The render thread reuses the strip. */
 static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks,
       int first)
 {
    gfx_display_t *disp = disp_get_ptr();
    gfx_display_ctx_draw_t draw = {0};
    struct video_coords coords = {0};
-   float xy[48], uv[48], rgba[96];
+   enum { capacity = QUICK_ROWS + 4 };
+   static float xy[12*capacity], uv[12*capacity], rgba[24*capacity];
    int i, n = 0;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    coords.vertex = xy;
@@ -381,7 +378,7 @@ static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks
    draw.texture = masks->icons[first].texture;
    draw.dims = info->dims;
    draw.scale_factor = 1.0f;
-   for (i = first; i < masks->nicons && n < 4; i++)
+   for (i = first; i < masks->nicons && n < capacity; i++)
    {
       struct quick_stamp *s = &masks->icons[i];
       int v;
@@ -487,9 +484,9 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       {
          unsigned tint = selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,ink >> 8,30);
          unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
-         uintptr_t atlas = GFX_SURFACE_HANDLE(theme->quick_atlas);
-         int cell = atlas && item->button == MENU_SYMBOL_NONE ? quick_cell(glyph) : -1;
-         uintptr_t texture = cell >= 0 ? atlas : item->button != MENU_SYMBOL_NONE
+         unsigned cell = item->button == MENU_SYMBOL_NONE ? quick_cell(theme,glyph,u) : 0;
+         uintptr_t texture = cell ? GFX_SURFACE_HANDLE(theme->quick_atlas[(cell-1)/4])
+               : item->button != MENU_SYMBOL_NONE
                ? menu_button_texture(item->button, (float)MIN(icon,120))
                : GFX_SURFACE_HANDLE(theme->quick[glyph]);
          int stripe = selected && active ? gap : 0;
@@ -540,7 +537,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          {
             struct quick_stamp *stamp = &masks->icons[masks->nicons++];
             stamp->texture = texture;
-            stamp->cell = cell;
+            stamp->cell = cell ? (int)((cell-1)%4) : -1;
             stamp->x = left+(u-icon)/2;
             stamp->y = y+(u-icon)/2;
             stamp->side = icon;
