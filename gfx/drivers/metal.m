@@ -7126,7 +7126,6 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    id<MTLRenderPipelineState> _t_pipelineStateNoAlpha;
    /* The HDR UI overlay's */
    id<MTLRenderPipelineState> _t_pipelineStateF16;
-   id<MTLRenderPipelineState> _t_pipelineStateNoAlphaF16;
 
 
    /* other state */
@@ -7491,7 +7490,6 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    [(id)_t_pipelineState release];
    [(id)_t_pipelineStateNoAlpha release];
    [(id)_t_pipelineStateF16 release];
-   [(id)_t_pipelineStateNoAlphaF16 release];
    [(id)_layer release];
    [(id)_hwTexture release];
    [(id)_library release];
@@ -7575,11 +7573,10 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          return NO;
       }
 
+      /* HDR composites the core texture directly. Only SDR blits it. */
       psd.label               = @"Pipeline+No Alpha";
       ca.blendingEnabled      = NO;
       _t_pipelineStateNoAlpha = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-      if (_initial_hdr_mode != METAL_HDR_MODE_OFF)
-         _t_pipelineStateNoAlphaF16 = metal_context_twin_f16(_context, psd);
       if (err != nil)
       {
          RARCH_ERR("[Metal] Error creating pipeline state (no alpha) %s.\n", err.localizedDescription.UTF8String);
@@ -7883,9 +7880,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
       if (!hdrOn && !views && (_frameView->draw_state & ViewDrawStateEncoder) != 0)
       {
          rce = [self _drawEncoder];
-         [rce setRenderPipelineState:(_context->hdr_enabled
-               && _t_pipelineStateNoAlphaF16)
-            ? _t_pipelineStateNoAlphaF16 : _t_pipelineStateNoAlpha];
+         [rce setRenderPipelineState:_t_pipelineStateNoAlpha];
          if (_frameView->filter == RTextureFilterNearest)
             [rce setFragmentSamplerState:_context->samplers[TEXTURE_FILTER_NEAREST] atIndex:SamplerIndexDraw];
          else
