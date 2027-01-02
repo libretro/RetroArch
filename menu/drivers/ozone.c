@@ -703,7 +703,7 @@ static unsigned ozone_game_share(const settings_t *settings)
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
 
-enum { OZONE_PIP_FIRST = 1, OZONE_PIP_LAST = 4, OZONE_MEDIA_FIRST = 0x100 };
+enum { OZONE_PIP_FIRST = 1, OZONE_PIP_LAST = 12, OZONE_MEDIA_FIRST = 0x100 };
 
 static unsigned ozone_pip_corner(const settings_t *settings)
 {
@@ -711,15 +711,31 @@ static unsigned ozone_pip_corner(const settings_t *settings)
    return corner < 4 ? corner : 0;
 }
 
-/* Clockwise from bottom right. The card and player use the same anchors. */
-static void ozone_pip_position(unsigned corner, unsigned w, unsigned h,
-      unsigned *x, unsigned *y)
+static unsigned ozone_pip_divisor(const settings_t *settings)
 {
-   *x = corner == 1 || corner == 2 ? w / 60 : w - w / 3 - w / 60;
-   *y = corner >= 2 ? h / 60 : h - h / 3 - h / 60;
+   unsigned divisor = settings->uints.media_player_pip_divisor;
+   return divisor >= 2 && divisor <= 4 ? divisor : 3;
 }
 
-/* 0 hidden, 1..4 inset corners, 30..70 game percentage with optional order bit.
+static unsigned ozone_pip_layout(const settings_t *settings)
+{
+   return OZONE_PIP_FIRST + 4 * (ozone_pip_divisor(settings) - 2)
+         + ozone_pip_corner(settings);
+}
+
+/* Clockwise from bottom right. The card and player use the same bounds. */
+static unsigned ozone_pip_bounds(unsigned layout, unsigned w, unsigned h,
+      unsigned *x, unsigned *y)
+{
+   unsigned corner = (layout - OZONE_PIP_FIRST) % 4;
+   unsigned divisor = 2 + (layout - OZONE_PIP_FIRST) / 4;
+   unsigned pw = MAX(1U, w / divisor), ph = MAX(1U, h / divisor);
+   *x = corner == 1 || corner == 2 ? w / 60 : w - pw - w / 60;
+   *y = corner >= 2 ? h / 60 : h - ph - h / 60;
+   return VIDEO_SCALE_PACK(pw, ph);
+}
+
+/* 0 hidden, 1..12 inset sizes and corners, 30..70 game percentage with optional order bit.
  * Publish both in one atomic operation. Only a split changes the
  * cached game viewport. Publish before asking drivers to resize. */
 static void ozone_side_set_layout(int layout)
@@ -12411,9 +12427,11 @@ void ozone_game_media_draw(video_frame_info_t *info)
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
       return;
    }
-   ozone_pip_position(layout - OZONE_PIP_FIRST, w, h, &x, &y);
+   if (layout > OZONE_PIP_LAST || !w || !h)
+      return;
+   area = ozone_pip_bounds(layout, w, h, &x, &y);
    gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media, x, y,
-         VIDEO_SCALE_PACK(w / 3, h / 3), GFX_THUMBNAIL_ALIGN_CENTRE,
+         area, GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
 }
 #endif
@@ -20411,7 +20429,7 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
          && !runloop_is_content_switching())
    {
       const settings_t *settings = config_get_ptr();
-      int layout = OZONE_PIP_FIRST + (int)ozone_pip_corner(settings);
+      int layout = (int)ozone_pip_layout(settings);
       if (settings->bools.media_player_split_game)
       {
          layout = (int)ozone_game_share(settings);

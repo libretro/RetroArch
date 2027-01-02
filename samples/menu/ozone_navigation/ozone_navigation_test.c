@@ -3440,13 +3440,15 @@ static void check_video_views(ozone_handle_t *ozone)
       if (token)
       {
          menu_displaylist_build_list(&rows, settings, DISPLAYLIST_VIDEO_VIEWS_LIST, false);
-         CHECK(rows.size >= 2 * OZONE_VIEW_MODES + 1 && rows.size <= 2 * OZONE_VIEW_MODES + 2 && rows.list[1].label
+         CHECK(rows.size >= 3 * OZONE_VIEW_MODES - 2 && rows.size <= 3 * OZONE_VIEW_MODES - 1 && rows.list[1].label
                && string_is_equal(rows.list[1].label, "media_player_beside_menu")
                && string_is_equal(rows.list[2].label, "media_player_split_queue"),
                "Layout choices precede the shortcuts");
 #if OZONE_VIEW_MODES == 4
          CHECK(rows.size > 4 && string_is_equal(rows.list[4].label, "media_player_swap_panes"),
                "Swap Panes follows the layout choices");
+         CHECK(rows.size > 5 && string_is_equal(rows.list[5].label, "media_player_pip_divisor"),
+               "PiP Size follows Swap Panes");
 #endif
          menu_setting_free(token);
          free(token);
@@ -3523,6 +3525,8 @@ static void check_video_views(ozone_handle_t *ozone)
 #if OZONE_VIEW_MODES == 4
       {
          unsigned saved_corner = settings->uints.media_player_pip_corner;
+         unsigned saved_divisor = settings->uints.media_player_pip_divisor;
+         settings->uints.media_player_pip_divisor = 3;
          settings->uints.media_player_pip_corner = 0;
          menu->selection_ptr = 1;
          for (i = 0; i <= 4; i++)
@@ -3530,16 +3534,29 @@ static void check_video_views(ozone_handle_t *ozone)
             unsigned x, y, corner = i % 4;
             CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
                   && ozone_pip_corner(settings) == corner, "Cycle all four inset corners");
-            ozone_player_toggle(ozone, false);
-            CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1200,600), &media_first)
-                  == VIDEO_SCALE_PACK(1200,600), "Inset leaves the game viewport intact");
-            ozone_pip_position(retro_atomic_load_acquire_int(&ozone_side_visible)
-                  - OZONE_PIP_FIRST, 1200, 600, &x, &y);
-            CHECK(x == (corner == 1 || corner == 2 ? 20U : 780U)
-                  && y == (corner < 2 ? 390U : 10U), "Resume uses the preview corner");
-            ozone_player_toggle(ozone, true);
+            menu->selection_ptr = OZONE_VIEW_MODES + 1;
+            for (j = 0; j < 3; j++)
+            {
+               unsigned divisor = j == 0 ? 2 : j == 1 ? 4 : 3;
+               unsigned bounds;
+               CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
+                     && ozone_pip_divisor(settings) == divisor && ozone_views_mode(settings) == 1,
+                     "PiP Size cycles independently of the layout");
+               ozone_player_toggle(ozone, false);
+               CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1200,600), &media_first)
+                     == VIDEO_SCALE_PACK(1200,600), "Inset leaves the game viewport intact");
+               bounds = ozone_pip_bounds(retro_atomic_load_acquire_int(&ozone_side_visible),
+                     1200, 600, &x, &y);
+               CHECK(bounds == VIDEO_SCALE_PACK(1200 / divisor, 600 / divisor)
+                     && x == (corner == 1 || corner == 2 ? 20U : 1180U - 1200 / divisor)
+                     && y == (corner < 2 ? 590U - 600 / divisor : 10U),
+                     "Resume uses the preview size and corner");
+               ozone_player_toggle(ozone, true);
+            }
+            menu->selection_ptr = 1;
          }
          settings->uints.media_player_pip_corner = saved_corner;
+         settings->uints.media_player_pip_divisor = saved_divisor;
       }
 #endif
       if (!loaded)

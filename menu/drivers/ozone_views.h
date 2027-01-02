@@ -76,6 +76,14 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    if (i < 0 || i >= count)
       return false;
 #if OZONE_VIEW_MODES == 4
+   if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i == OZONE_VIEW_MODES + 1)
+   {
+      settings_t *settings = config_get_ptr();
+      unsigned divisor = ozone_pip_divisor(settings);
+      settings->uints.media_player_pip_divisor = divisor == 2 ? 4 : divisor - 1;
+      settings->flags |= SETTINGS_FLG_MODIFIED;
+      return true;
+   }
    if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i == OZONE_VIEW_MODES)
    {
       settings_t *settings = config_get_ptr();
@@ -196,6 +204,16 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       else switch (id)
       {
+#if OZONE_VIEW_MODES == 4
+         case MENU_ENUM_LABEL_MEDIA_PLAYER_PIP_DIVISOR:
+            color = 0x28C8A1;
+            help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_PIP_DIVISOR;
+            snprintf(value, sizeof(value), "%s  1/%u",
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_PIP_DIVISOR),
+                  ozone_pip_divisor(settings));
+            label = value;
+            break;
+#endif
          case MENU_ENUM_LABEL_MEDIA_PLAYER_SWAP_PANES:
             glyph = OZ_VIEW_SWAP;
             color = ozone_home_style[glyph].color;
@@ -247,22 +265,24 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, c.x, c.y, c.w, c.h, tint);
       gfx_display_set_alpha(tint, 1.0f);
 #if OZONE_VIEW_MODES == 4
-      if (glyph == OZ_VIEW_MENU && checked && size >= 16)
+      if (((glyph == OZ_VIEW_MENU && checked)
+               || id == MENU_ENUM_LABEL_MEDIA_PLAYER_PIP_DIVISOR) && size >= 16)
       {
          int pw = size * 9 / 10, ph = size * 2 / 3;
          int cy = c.y + (label_y - c.y - line / 2) / 2;
          int left = cx - pw / 2, top = cy - ph / 2;
          unsigned px, py;
-         ozone_pip_position(ozone_pip_corner(settings), pw, ph, &px, &py);
+         unsigned bounds = ozone_pip_bounds(ozone_pip_layout(settings), pw, ph, &px, &py);
+         int iw = VIDEO_SCALE_W(bounds), ih = VIDEO_SCALE_H(bounds);
          gfx_display_set_alpha(tint, 0.24f);
          ozone_grid_panel(ozone, disp, userdata, dims, matrix, left, top, pw, ph, tint);
          gfx_display_set_alpha(tint, 1.0f);
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_GAME,
                cx, cy, ph / 2, tint);
          ozone_grid_panel(ozone, disp, userdata, dims, matrix,
-               left + (int)px, top + (int)py, pw / 3, ph / 3, tint);
+               left + (int)px, top + (int)py, iw, ih, tint);
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_RESUME,
-               left + (int)px + pw / 6, top + (int)py + ph / 6, ph / 3, base);
+               left + (int)px + iw / 2, top + (int)py + ih / 2, ih, base);
       }
       else
 #endif

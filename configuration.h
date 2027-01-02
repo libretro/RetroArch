@@ -446,6 +446,7 @@ typedef struct settings
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_game_share;
       unsigned media_player_pip_corner;
+      unsigned media_player_pip_divisor;
       unsigned media_player_seek_seconds;
       unsigned media_player_controls_scale;
       unsigned ozone_grid_slider;
