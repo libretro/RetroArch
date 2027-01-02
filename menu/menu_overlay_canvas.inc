@@ -220,7 +220,8 @@ struct canvas_frame
    unsigned lab_stick, trial_page, trial_pages;
    bool paired_page;
    char test_binding[48];
-   bool show_grid;
+   bool show_grid, snap_bar;
+   unsigned snap_focus, snap_mode, grid_divisions, snap_radius;
    float guide_x, guide_y;
 };
 
@@ -244,7 +245,8 @@ static struct
 #endif
    bool apply;
    retro_time_t tap_time;
-   unsigned tap_index, snap;
+   unsigned tap_index, snap, snap_focus;
+   bool snap_bar;
    /* Own the style across page switches and edits of the source button. */
    struct overlay_v2_style copied_style;
    uint32_t tap_pos;
@@ -426,6 +428,7 @@ static void overlay_canvas_close(void)
       input_overlay_editor_suspend(false);
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
+   overlay_canvas.snap_bar = false;
    overlay_canvas.tap_time = 0;
    overlay_canvas.context.open = false;
    overlay_canvas.renaming = overlay_canvas.renaming_group = false;
@@ -591,6 +594,24 @@ static bool overlay_canvas_travel_panel(const struct canvas_context *ctx)
          ctx->tools[0] == MSG_OVERLAY_EDIT_TEST_TRAVEL);
 }
 
+static unsigned overlay_canvas_divisions(void)
+{
+   unsigned n = config_get_ptr()->uints.input_overlay_editor_grid_divisions;
+   return n == 10 || n == 40 ? n : 20;
+}
+
+static unsigned overlay_canvas_radius(void)
+{
+   unsigned n = config_get_ptr()->uints.input_overlay_editor_snap_radius;
+   return n == 3 || n == 12 ? n : 6;
+}
+
+static float overlay_canvas_grid_point(float position)
+{
+   float n = (float)overlay_canvas_divisions();
+   return roundf(position * n) / n;
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -707,6 +728,11 @@ static void overlay_canvas_publish(void)
    }
    frame->selected = selected;
    frame->multi = bank->marked_count > 1;
+   frame->snap_bar = overlay_canvas.snap_bar;
+   frame->snap_focus = overlay_canvas.snap_focus;
+   frame->snap_mode = overlay_canvas.snap;
+   frame->grid_divisions = overlay_canvas_divisions();
+   frame->snap_radius = overlay_canvas_radius();
    frame->show_grid = overlay_canvas.snap == 2 && !frame->lab &&
          !frame->trial && !frame->context.open;
    frame->guide_x = overlay_canvas.guide_x;
@@ -2750,6 +2776,14 @@ static void overlay_canvas_preview_choice(bool software)
    }
 }
 
+static void overlay_canvas_snap_open(void)
+{
+   overlay_canvas.snap_bar = true;
+   overlay_canvas.snap_focus = overlay_canvas.snap + 1;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -3012,11 +3046,11 @@ static float overlay_canvas_grip_snap(bool horizontal, bool edge,
       float position, int pixels)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
-   float best = 6.0f / pixels, target = -1;
+   float best = (float)overlay_canvas_radius() / pixels, target = -1;
    unsigned i;
    overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
    if (overlay_canvas.snap == 2)
-      target = roundf(position * 20) / 20;
+      target = overlay_canvas_grid_point(position);
    else if (overlay_canvas.snap == 1)
       for (i = 0; i <= bank->count; i++)
       {
@@ -3173,6 +3207,44 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
    return true;
 }
 
+/* Selecting an active mode again cycles its sensitivity or grid pitch. */
+static void overlay_canvas_snap_input(enum menu_action action, bool down,
+      bool right, int x, int y, int width, int bar)
+{
+   bool press = down && !overlay_canvas.pressed;
+   unsigned focus = overlay_canvas.snap_focus;
+   settings_t *settings = config_get_ptr();
+   overlay_canvas.pressed = down;
+   if (right || action == MENU_ACTION_CANCEL ||
+         (press && (y >= bar || x < 0 || x >= width)))
+      overlay_canvas.snap_bar = false;
+   else if (press || (!down && action == MENU_ACTION_OK))
+   {
+      if (press)
+         focus = x * 4 / width;
+      if (!focus)
+         overlay_canvas.snap_bar = false;
+      else if (focus == 2 && overlay_canvas.snap == 1)
+      {
+         unsigned radius = overlay_canvas_radius();
+         settings->uints.input_overlay_editor_snap_radius = radius == 12 ? 3 : radius * 2;
+      }
+      else if (focus == 3 && overlay_canvas.snap == 2)
+      {
+         unsigned divisions = overlay_canvas_divisions();
+         settings->uints.input_overlay_editor_grid_divisions =
+               divisions == 40 ? 10 : divisions * 2;
+      }
+      if (focus)
+         overlay_canvas.snap = focus - 1;
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      focus = (focus + (action == MENU_ACTION_LEFT ? 3 : 1)) % 4;
+   overlay_canvas.snap_focus = focus;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -3232,6 +3304,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (!w || (int)h <= bar)
    {
       overlay_canvas_close();
+      return;
+   }
+   if (overlay_canvas.snap_bar)
+   {
+      /* Finish any pending artwork while the toolbar owns input. */
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_snap_input(action, down, right, pointer_x, pointer_y, w, bar);
       return;
    }
    /* Touch-up may have no coordinates. Never complete a pending
@@ -3314,6 +3394,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       return;
    toolbar_down = down && !overlay_canvas.pressed && pointer_y < bar;
    tool = toolbar_down ? (pointer_x * 5) / (int)w : -1;
+   if (toolbar_down && !overlay_canvas.lab && !ctx->open && w >= 320 &&
+         pointer_x * 64 >= (int)w * 48 && pointer_x * 64 < (int)w * 54)
+   {
+      overlay_canvas.pressed = true;
+      overlay_canvas_snap_open();
+      return;
+   }
    /* Split the space between Back and Contrast for direct page access.
     * Keep the lab and read-only trial controls independent. */
    if (!overlay_canvas.lab && !ctx->open && toolbar_down &&
@@ -4509,6 +4596,43 @@ static void overlay_canvas_draw_pages(void *ctx, unsigned dims,
    }
 }
 
+static void overlay_canvas_snap_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_frame *frame)
+{
+   static const enum msg_hash_enums modes[] = {
+      MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_OVERLAY_EDIT_NO_SNAP,
+      MSG_OVERLAY_EDIT_SNAP, MSG_OVERLAY_EDIT_GRID
+   };
+   int width = VIDEO_SCALE_W(dims), bar = overlay_canvas_bar(VIDEO_SCALE_H(dims));
+   unsigned j;
+   for (j = 0; j < 4; j++)
+   {
+      int left = width*j/4, span = width*(j+1)/4 - left;
+      bool active = j == frame->snap_mode + 1;
+      const char *text = msg_hash_to_str(modes[j]);
+      int font = MAX(1, MIN(bar*2/5, span / (int)MAX(1, strlen(text))));
+      if (span < 4)
+         continue;
+      if (j == frame->snap_focus)
+         rect(ctx, dims, left, 0, span, bar, 0xff21505b);
+      if (active)
+         rect(ctx, dims, left, bar-3, span, 3, 0xff48dacc);
+      label(ctx, dims, left + span/2, j < 2 ? bar/2 : bar/4,
+            font, text, active ? 0xff48dacc : 0xffffffff);
+      if (j >= 2)
+      {
+         char value[32];
+         if (j == 2)
+            snprintf(value, sizeof(value), "%u px", frame->snap_radius);
+         else
+            snprintf(value, sizeof(value), "%s", frame->grid_divisions == 40 ? "2.5%" :
+                  frame->grid_divisions == 10 ? "10%" : "5%");
+         label(ctx, dims, left + span/2, bar*7/10, MAX(1, MIN(bar/3, span/6)),
+               value, 0xffffffff);
+      }
+   }
+}
+
 static void overlay_canvas_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
       const struct canvas_frame *frame, bool game)
@@ -4584,6 +4708,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_ADD_CONTROL), 0xff101418);
    }
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
+   if (frame->snap_bar)
+   {
+      overlay_canvas_snap_draw(ctx, dims, rect, label, frame);
+      goto draw_controls;
+   }
    if (!frame->lab && w >= 80)
    {
       int size, edge, left, top;
@@ -4600,6 +4729,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             { 30, MSG_OVERLAY_EDIT_LAB },
             { 37, MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION },
             { 45, MSG_OVERLAY_EDIT_SAVE_SHORT },
+            { 51, MSG_OVERLAY_EDIT_SNAPPING },
             { 58, MSG_OZONE_FOOTER_MORE }
          };
          unsigned j;
@@ -4691,15 +4821,28 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       rect(ctx, dims, left + unit, top + size - 4 * unit,
             size - 2 * unit, 3 * unit, 0xff343c47);
    }
+   if (!frame->lab && w >= 320)
+   {
+      int side = MAX(3, MIN(bar/2, (int)w/20)), j;
+      int left = 51*w/64 - side/2, top = (bar-side)/2;
+      uint32_t color = frame->snap_mode ? 0xff48dacc : 0xffffffff;
+      for (j = 0; j <= 3; j++)
+      {
+         rect(ctx, dims, left + j*side/3, top, 1, side+1, color);
+         rect(ctx, dims, left, top + j*side/3, side+1, 1, color);
+      }
+   }
+draw_controls:
    bar = view.bar;
    w = view.w;
    h = view.h;
    if (frame->show_grid && w >= 80 && h >= 80)
-      for (i = 1; i < 20; i++)
+      for (i = 1; i < frame->grid_divisions; i++)
       {
-         uint32_t color = i == 10 ? 0x805eb5b0 : i % 5 ? 0x303f9095 : 0x506fa5aa;
-         rect(ctx, dims, view.x + i*(w-1)/20, view.y, 1, h, color);
-         rect(ctx, dims, view.x, view.y + i*(h-1)/20, w, 1, color);
+         uint32_t color = i * 2 == frame->grid_divisions ? 0x805eb5b0 :
+               (i * 4) % frame->grid_divisions ? 0x303f9095 : 0x506fa5aa;
+         rect(ctx, dims, view.x + i*(w-1)/frame->grid_divisions, view.y, 1, h, color);
+         rect(ctx, dims, view.x, view.y + i*(h-1)/frame->grid_divisions, w, 1, color);
       }
    for (i = 0; i < n; i++)
    {

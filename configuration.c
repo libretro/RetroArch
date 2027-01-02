@@ -5005,6 +5005,8 @@ static const struct config_uint_row config_uint_rows[] = {
    CFG_ROW(uints.input_osk_overlay_theme, OSK_OVERLAY_THEME, OVERLAY_KEYBOARD_CLASSIC),
    CFG_ROW(uints.input_overlay_abxy_diagonal_sensitivity, INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY, DEFAULT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY),
    CFG_ROW(uints.input_overlay_abxy_method, INPUT_OVERLAY_ABXY_METHOD, DEFAULT_OVERLAY_ABXY_METHOD),
+   CFG_ROW(uints.input_overlay_editor_grid_divisions, INPUT_OVERLAY_EDITOR_GRID_DIVISIONS, 20),
+   CFG_ROW(uints.input_overlay_editor_snap_radius, INPUT_OVERLAY_EDITOR_SNAP_RADIUS, 6),
    CFG_ROW(uints.input_overlay_analog_recenter_zone, INPUT_OVERLAY_ANALOG_RECENTER_ZONE, DEFAULT_INPUT_OVERLAY_ANALOG_RECENTER_ZONE),
    CFG_ROW(uints.input_overlay_contact_scale, INPUT_OVERLAY_CONTACT_SCALE, DEFAULT_OVERLAY_CONTACT_SCALE),
    CFG_ROW(uints.input_overlay_dpad_diagonal_sensitivity, INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY, DEFAULT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY),

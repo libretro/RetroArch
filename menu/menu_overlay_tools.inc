@@ -2,15 +2,16 @@
 static void overlay_canvas_snap(const struct canvas_view *view, unsigned index,
       float *x, float *y)
 {
-   float best_x = 6.0f / view->w, best_y = 6.0f / view->h;
+   float radius = (float)overlay_canvas_radius();
+   float best_x = radius / view->w, best_y = radius / view->h;
    float dx = 0, dy = 0;
    float left = -1, right = 2, top = -1, bottom = 2;
    unsigned i, parent = overlay_editor_group_parent(index);
    overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
    if (overlay_canvas.snap == 2)
    {
-      *x = overlay_canvas.guide_x = roundf(*x * 20) / 20;
-      *y = overlay_canvas.guide_y = roundf(*y * 20) / 20;
+      *x = overlay_canvas.guide_x = overlay_canvas_grid_point(*x);
+      *y = overlay_canvas.guide_y = overlay_canvas_grid_point(*y);
       return;
    }
    for (i = 0; i <= overlay_canvas.bank->count; i++)
@@ -429,11 +430,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_FRONT;
       rows[n++] = MSG_OVERLAY_EDIT_BACK;
       rows[n++] = locked ? MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK;
-      if (!multi)
-         rows[n++] = MSG_OVERLAY_EDIT_SNAPPING;
+      rows[n++] = MSG_OVERLAY_EDIT_SNAPPING;
    }
    else if (choice == MSG_OVERLAY_EDIT_SNAPPING)
    {
+      rows[n++] = MSG_OVERLAY_EDIT_SNAP_BAR;
       if (overlay_canvas.snap != 1)
          rows[n++] = MSG_OVERLAY_EDIT_SNAP;
       if (overlay_canvas.snap != 2)
@@ -691,11 +692,18 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
    }
    else if (choice == MSG_OVERLAY_EDIT_BINDING)
       changed = overlay_editor_bind(index, ctx->binding_first + ctx->focus);
+   else if (choice == MSG_OVERLAY_EDIT_SNAP_BAR)
+   {
+      overlay_canvas_snap_open();
+      return;
+   }
    else if (choice == MSG_OVERLAY_EDIT_SNAP || choice == MSG_OVERLAY_EDIT_GRID ||
          choice == MSG_OVERLAY_EDIT_NO_SNAP)
    {
       overlay_canvas.snap = choice == MSG_OVERLAY_EDIT_SNAP ? 1 :
             choice == MSG_OVERLAY_EDIT_GRID ? 2 : 0;
+      bank->refresh = true;
+      overlay_canvas_publish();
       return;
    }
    else if (choice >= MSG_OVERLAY_EDIT_ROW && choice <= MSG_OVERLAY_EDIT_SHORTER)

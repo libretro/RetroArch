@@ -562,6 +562,8 @@ typedef struct settings
       unsigned input_overlay_show_inputs_port;
       unsigned input_overlay_dpad_diagonal_sensitivity;
       unsigned input_overlay_abxy_diagonal_sensitivity;
+      unsigned input_overlay_editor_grid_divisions;
+      unsigned input_overlay_editor_snap_radius;
       unsigned input_overlay_analog_recenter_zone;
       unsigned input_overlay_dpad_method;
       unsigned input_overlay_abxy_method;
