@@ -11048,7 +11048,7 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
          if (menu_savestate_row_slot(i, config_get_ptr()->ints.state_slot,
                   &dropdown) != MENU_SAVESTATE_ROW_NONE)
          {
-            if (action == MENU_ACTION_SCAN && dropdown)
+            if (action == MENU_ACTION_SCAN)
             {
                action_delete_savestate(NULL, NULL, 0, 0);
                return 0;

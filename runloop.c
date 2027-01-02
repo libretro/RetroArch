@@ -9323,6 +9323,7 @@ void runloop_savestate_files_changed(void)
  * of file, slot, content or date style. */
 static struct runloop_slot_date_cache
 {
+   int64_t  mtime;
    uint32_t name_hash;
    uint32_t style_key;
    int      files_gen;
@@ -9475,54 +9476,56 @@ size_t runloop_state_mtime_append_date(char *s, size_t len,
    return _len + 2;
 }
 
-/* Appends ": <date>" holding the slot's save state modification time;
- * appends nothing for an empty slot. Kept: see the cache above. */
-VIDEO_NOINLINE size_t runloop_state_slot_append_date(
-      char *s, size_t len, const char *name_savestate, int state_slot,
-      const settings_t *settings)
+VIDEO_NOINLINE int64_t runloop_state_slot_mtime(
+      const char *name_savestate, int state_slot)
 {
    struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
    char path[PATH_MAX_LENGTH];
    int files_gen      = retro_atomic_load_acquire_int(
          &runloop_savestate_files_gen);
    uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
-   uint32_t style_key = 0;
-
-#ifdef HAVE_MENU
-   style_key = settings->uints.menu_timedate_style
-      | (settings->uints.menu_timedate_date_separator << 16);
-#endif
-
    if (     !cache->valid
          || cache->files_gen != files_gen
          || cache->slot      != state_slot
-         || cache->name_hash != name_hash
-         || cache->style_key != style_key)
+         || cache->name_hash != name_hash)
    {
       cache->valid     = true;
       cache->files_gen = files_gen;
       cache->slot      = state_slot;
       cache->name_hash = name_hash;
-      cache->style_key = style_key;
-      cache->text[0]   = '\0';
+      cache->len       = 0;
       /* A slot the last folder walk covered still has that time: no
        * path and no stat */
-      if (     state_slot >= -1
+      if (     state_slot >= -1 && state_slot < SAVESTATE_SLOT_COUNT_MAX
             && runloop_slot_mtime_table_valid(&runloop_slot_mtime_table,
                files_gen, name_hash, state_slot + 1))
-      {
-         int64_t mtime = runloop_slot_mtime_table.mtimes[state_slot + 1];
-         cache->len    = (uint8_t)(mtime
-            ? runloop_state_mtime_append_date(cache->text,
-               sizeof(cache->text), mtime, settings)
-            : 0);
-      }
-      else
-         cache->len    = (uint8_t)(runloop_savestate_name_slot_path(
-                  path, sizeof(path), name_savestate, state_slot)
-            ? runloop_state_path_append_date(cache->text,
-                  sizeof(cache->text), path, settings)
-            : 0);
+         cache->mtime = runloop_slot_mtime_table.mtimes[state_slot + 1];
+      else if (!runloop_savestate_name_slot_path(path, sizeof(path), name_savestate, state_slot)
+            || !path_get_mtime(path, &cache->mtime))
+         cache->mtime = 0;
+   }
+   return cache->mtime;
+}
+
+/* Format only when a caller wants the date, not for presence checks. */
+size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings)
+{
+   struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
+   int64_t mtime = runloop_state_slot_mtime(name_savestate, state_slot);
+   uint32_t style_key = 0;
+#ifdef HAVE_MENU
+   style_key = settings->uints.menu_timedate_style
+      | (settings->uints.menu_timedate_date_separator << 16);
+#endif
+   if (!mtime)
+      return 0;
+   if (!cache->len || cache->style_key != style_key)
+   {
+      cache->style_key = style_key;
+      cache->len = (uint8_t)runloop_state_mtime_append_date(cache->text,
+            sizeof(cache->text), mtime, settings);
    }
 
    if (!cache->len || len <= cache->len)

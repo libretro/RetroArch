@@ -1327,8 +1327,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
       q->slot_picker = dropdown;
-      if (dropdown)
-         q->preview_slot = slot;
+      q->preview_slot = slot;
       if (slot != MENU_SAVESTATE_ROW_NONE && config_get_ptr()->bools.savestate_thumbnail_enable)
       {
          /* A wide picker leaves the Save States actions in the middle.
@@ -1340,7 +1339,6 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             rows = 6;
          if ((beside || dropdown || list->size <= 6) && width >= 3*q->row)
          {
-            q->preview_slot = slot;
             q->preview_width = MIN(width - q->row/2, 5*q->row);
             q->preview_height = 3*q->row + (software ? 0 : (int)(q->focus*q->row*0.75f));
             q->preview_x = start + (width-q->preview_width)/2;
@@ -1351,8 +1349,11 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (!software && q->preview_width)
       visible_images |= quick_preview_request(q->preview_slot);
    q->slot_preview = q->slot_saved = false;
-   if (q->preview_width || q->slot_picker)
+   if (q->preview_slot != MENU_SAVESTATE_ROW_NONE)
    {
+      if (!q->slot_picker && !quick_overwrite_until)
+         q->slot_saved = runloop_state_slot_mtime(
+               runloop_state_get_ptr()->name.savestate, q->preview_slot) != 0;
       q->slot_preview = !software && q->preview_width && quick_image_ready(q->preview_slot);
       for (i = 0; i < 2; i++)
       {
