@@ -19869,6 +19869,7 @@ int generic_menu_entry_action(
          unsigned old_type     = 0;
          uint32_t old_hash     = 0;
          bool keep_cursor      = false;
+         bool slot_row         = false;
          /* Unsorted staged rows retain their positions as the list
           * grows. Playlist views may move rows, so retain their source
           * index below. */
@@ -19915,7 +19916,13 @@ int generic_menu_entry_action(
             }
             if (!preview_path && action == MENU_ACTION_NOOP)
             {
-               old_hash = djb2_calculate(selected->path);
+               /* Slot rows have fixed indices. Their displayed path
+                * changes when a save date becomes an empty marker. */
+               if (old_type == MENU_SETTING_ACTION_STATE_SLOT_RUN ||
+                     old_type == MENU_SETTING_DROPDOWN_SETTING_INT_ITEM ||
+                     old_type == MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL)
+                  menu_savestate_row_slot(old_selection, 0, &slot_row);
+               old_hash = djb2_calculate(slot_row ? selected->label : selected->path);
                keep_cursor = true;
             }
          }
@@ -19980,8 +19987,9 @@ int generic_menu_entry_action(
                      || (rows_in_place && old_selection < new_buf->size))
                   && new_buf->list[old_selection].type == old_type
                   && new_buf->list[old_selection].path
-                  && djb2_calculate(new_buf->list[old_selection].path)
-                     == old_hash)
+                  && (!slot_row || new_buf->list[old_selection].label)
+                  && djb2_calculate(slot_row ? new_buf->list[old_selection].label
+                     : new_buf->list[old_selection].path) == old_hash)
             {
                menu_st->selection_ptr = old_selection;
                if (     menu_st->driver_ctx
