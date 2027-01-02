@@ -276,7 +276,7 @@ static void sdl1_input_poll(void *data)
       if (next_event == count)
       {
          count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
-               SDL_GETEVENT, SDL_KEYEVENTMASK);
+               SDL_GETEVENT, SDL_KEYEVENTMASK | SDL_MOUSEEVENTMASK);
          if (count <= 0)
             break;
          next_event = 0;

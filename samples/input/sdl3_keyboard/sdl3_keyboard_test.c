@@ -118,6 +118,38 @@ int main(void)
       bad += run(sdl, (SDL_Scancode)sc, SDL_KMOD_LSHIFT, want, "shift press");
    }
 
+   /* A key spanning several batches of motion, with a wheel notch
+    * among them. Neither the motion nor the notch should carry over. */
+   {
+      SDL_Event e;
+      int i;
+      edges = 0;
+      push_key(true, SDL_SCANCODE_A, SDL_KMOD_NONE);
+      SDL_zero(e);
+      e.type = SDL_EVENT_MOUSE_MOTION;
+      for (i = 0; i < 127; i++)
+         if (!SDL_PushEvent(&e))
+            bad++;
+      SDL_zero(e);
+      e.type = SDL_EVENT_MOUSE_WHEEL;
+      e.wheel.y = 1;
+#if SDL_VERSION_ATLEAST(3, 2, 12)
+      e.wheel.integer_y = 1;
+#endif
+      SDL_PushEvent(&e);
+      push_key(false, SDL_SCANCODE_A, SDL_KMOD_NONE);
+      sdl3_input_poll(sdl);
+      if (edges != 2 || !edge_down[0] || edge_down[1]
+            || !sdl->mouse_wu || SDL_HasEvent(SDL_EVENT_MOUSE_MOTION))
+      {
+         printf("FAIL mixed mouse and key events\n");
+         bad++;
+      }
+      sdl3_input_poll(sdl);
+      if (sdl->mouse_wu || edges != 2)
+         bad++;
+   }
+
    sdl3_input_free(sdl);
    SDL_Quit();
 

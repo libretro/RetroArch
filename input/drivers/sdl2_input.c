@@ -412,6 +412,11 @@ static void sdl2_input_poll(void *data)
 
    sdl2_poll_mouse(sdl);
 
+   /* The snapshot already contains the motion. Remove those events
+    * in one pass, leaving keys and wheel notches in order: the loop
+    * below stops at the first notch and must not read past it. */
+   SDL_FlushEvent(SDL_MOUSEMOTION);
+
    while (SDL_PeepEvents(&event, 1,
             SDL_GETEVENT, SDL_KEYDOWN, SDL_MOUSEWHEEL) > 0)
    {

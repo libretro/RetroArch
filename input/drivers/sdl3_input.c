@@ -1147,7 +1147,9 @@ static void sdl3_publish_pointers(sdl3_input_t *sdl)
 
 static void sdl3_input_poll(void *data)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int next_event = 0;
+   int count = 0;
    sdl3_input_t *sdl = (sdl3_input_t*)data;
    bool pumped;
 
@@ -1190,14 +1192,26 @@ static void sdl3_input_poll(void *data)
    sdl->mouse_wl = false;
    sdl->mouse_wr = false;
 
-   while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_REMOVED) > 0)
+   /* Motion is already in the mouse snapshot. Drain it together with
+    * keys and wheel events without taking the queue lock per report. */
+   for (;;)
    {
-      if (     event.type == SDL_EVENT_KEY_DOWN
-            || event.type == SDL_EVENT_KEY_UP)
+      const SDL_Event *event;
+      if (next_event == count)
       {
-         uint16_t mod        = sdl3_translate_mod(event.key.mod);
+         count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+               SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_REMOVED);
+         if (count <= 0)
+            break;
+         next_event = 0;
+      }
+      event = &events[next_event++];
+      if (     event->type == SDL_EVENT_KEY_DOWN
+            || event->type == SDL_EVENT_KEY_UP)
+      {
+         uint16_t mod        = sdl3_translate_mod(event->key.mod);
          unsigned code       = sdl3_translate_scancode(sdl,
-               event.key.scancode, event.key.key);
+               event->key.scancode, event->key.key);
          uint32_t character  = 0;
 
 #ifdef WEBOS
@@ -1206,12 +1220,12 @@ static void sdl3_input_poll(void *data)
          if (!osk_active)
             sdl_webos_phys_kbd_typing = false;
 
-         switch ((int) event.key.scancode)
+         switch ((int) event->key.scancode)
          {
             case SDL_SCANCODE_WEBOS_BACK:
                /* Because webOS is sending DOWN/UP at the same time,
                   we save this flag for later */
-               sdl_webos_special_keymap[sdl_webos_spkey_back] |= event.type == SDL_EVENT_KEY_DOWN;
+               sdl_webos_special_keymap[sdl_webos_spkey_back] |= event->type == SDL_EVENT_KEY_DOWN;
                code = RETROK_BACKSPACE;
                break;
             case SDL_SCANCODE_WEBOS_RED:
@@ -1237,13 +1251,13 @@ static void sdl3_input_poll(void *data)
                 * ←/→ move the caret and ↑/↓ act as home/end. */
                if (osk_active && !sdl_webos_phys_kbd_typing)
                {
-                  if (event.type == SDL_EVENT_KEY_DOWN)
+                  if (event->type == SDL_EVENT_KEY_DOWN)
                   {
-                     if (event.key.scancode == SDL_SCANCODE_UP)
+                     if (event->key.scancode == SDL_SCANCODE_UP)
                         sdl_webos_special_keymap[sdl_webos_spkey_up] = 1;
-                     else if (event.key.scancode == SDL_SCANCODE_DOWN)
+                     else if (event->key.scancode == SDL_SCANCODE_DOWN)
                         sdl_webos_special_keymap[sdl_webos_spkey_down] = 1;
-                     else if (event.key.scancode == SDL_SCANCODE_LEFT)
+                     else if (event->key.scancode == SDL_SCANCODE_LEFT)
                         sdl_webos_special_keymap[sdl_webos_spkey_left] = 1;
                      else
                         sdl_webos_special_keymap[sdl_webos_spkey_right] = 1;
@@ -1255,7 +1269,7 @@ static void sdl3_input_poll(void *data)
                /* Default: remote OK → OSK select. After BT typing → save. */
                if (osk_active && !sdl_webos_phys_kbd_typing)
                {
-                  if (event.type == SDL_EVENT_KEY_DOWN)
+                  if (event->type == SDL_EVENT_KEY_DOWN)
                      sdl_webos_special_keymap[sdl_webos_spkey_return] = 1;
                   continue;
                }
@@ -1267,8 +1281,8 @@ static void sdl3_input_poll(void *data)
          /* Letters / numpad / backspace / punctuation ⇒ BT keyboard session.
           * Remote digit row is excluded (see sdl_webos_scancode_enables_phys_kbd). */
          if (osk_active
-               && event.type == SDL_EVENT_KEY_DOWN
-               && sdl_webos_scancode_enables_phys_kbd(event.key.scancode))
+               && event->type == SDL_EVENT_KEY_DOWN
+               && sdl_webos_scancode_enables_phys_kbd(event->key.scancode))
             sdl_webos_phys_kbd_typing = true;
 
          /* Disable cursor when using the buttons */
@@ -1286,34 +1300,34 @@ static void sdl3_input_poll(void *data)
             sdl_webos_phys_kbd_typing = true;
 #endif
 
-         input_keyboard_event(event.type == SDL_EVENT_KEY_DOWN,
+         input_keyboard_event(event->type == SDL_EVENT_KEY_DOWN,
                code, character, mod,
                RETRO_DEVICE_KEYBOARD);
       }
-      else if (event.type == SDL_EVENT_TEXT_INPUT)
+      else if (event->type == SDL_EVENT_TEXT_INPUT)
       {
-         const char *text = event.text.text;
+         const char *text = event->text.text;
          uint16_t mod = sdl3_translate_mod(SDL_GetModState());
 
          while (text && *text)
             input_keyboard_event(true, RETROK_UNKNOWN,
                   utf8_walk(&text), mod, RETRO_DEVICE_KEYBOARD);
       }
-      else if (event.type == SDL_EVENT_MOUSE_WHEEL)
+      else if (event->type == SDL_EVENT_MOUSE_WHEEL)
       {
 #if SDL_VERSION_ATLEAST(3, 2, 12)
          /* Whole ticks, so a smooth wheel's fractions don't each
           * count as one. */
-         float wx = (float)event.wheel.integer_x;
-         float wy = (float)event.wheel.integer_y;
+         float wx = (float)event->wheel.integer_x;
+         float wy = (float)event->wheel.integer_y;
 #else
-         float wx = event.wheel.x;
-         float wy = event.wheel.y;
+         float wx = event->wheel.x;
+         float wy = event->wheel.y;
 #endif
 
          /* FLIPPED = "natural" scrolling: SDL delivers inverted
           * signs and expects the caller to negate them. */
-         if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+         if (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
          {
             wx = -wx;
             wy = -wy;
@@ -1323,7 +1337,7 @@ static void sdl3_input_poll(void *data)
          sdl->mouse_wl |= wx < 0;
          sdl->mouse_wr |= wx > 0;
       }
-      else if (event.type == SDL_EVENT_KEYMAP_CHANGED)
+      else if (event->type == SDL_EVENT_KEYMAP_CHANGED)
          sdl3_build_scancode_lut(sdl);
    }
 
