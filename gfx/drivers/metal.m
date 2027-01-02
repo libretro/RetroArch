@@ -1446,6 +1446,8 @@ struct metal_context
    /* The drawable has been drawn into this frame: a pass on it again
     * loads it */
    bool drawable_begun;
+   bool drawable_missed;
+   bool presented_once;
 
    __unsafe_unretained id<MTLCommandBuffer> blit_command_buffer;
 
@@ -2687,8 +2689,17 @@ static Texture *metal_context_new_compressed_texture(metal_context_t *context,
 
 static id<CAMetalDrawable> metal_context_next_drawable(metal_context_t *context)
 {
-   if (context->drawable == nil)
+   /* A timeout drops the whole frame. Retrying for each UI draw can
+    * multiply the wait and present a partially rendered frame. */
+   if (!context->drawable && !context->drawable_missed)
+   {
       RARCH_STRUCT_ASSIGN(context->drawable, context->layer.nextDrawable);
+      if (!context->drawable)
+      {
+         context->drawable_missed = true;
+         RARCH_WARN("[Metal] Failed to acquire drawable - frame dropped\n");
+      }
+   }
    return context->drawable;
 }
 
@@ -3638,10 +3649,7 @@ static id<MTLRenderCommandEncoder> metal_context_rce(metal_context_t *context)
 
       id<CAMetalDrawable> drawable = metal_context_next_drawable(context);
       if (!drawable || !drawable.texture)
-      {
-         RARCH_WARN("[Metal] Failed to acquire drawable - frame dropped\n");
          return nil;
-      }
 
       metal_context_draw_into(context, drawable.texture,
             context->drawable_begun ? MTLLoadActionLoad : MTLLoadActionClear,
@@ -4082,26 +4090,18 @@ static void metal_context_end_recording(metal_context_t *context,
    RARCH_STRUCT_ASSIGN(context->command_buffer, nil);
 }
 
-/* swapBuffers acquires the next drawable, blocking if needed for vsync.
- *  This should be called after end to match Vulkan's swap_buffers timing. */
-static void metal_context_swap_buffers(metal_context_t *context)
+/* Return the first frame without waiting for a second drawable. After
+ * startup, acquire after presenting for ProMotion pacing unless the
+ * threaded presenter already paces us. A missed frame retries on demand. */
+static void metal_context_swap_buffers(metal_context_t *context, bool paced)
 {
-   /* Acquire the next drawable after presentation, matching Vulkan's
-    * swap_buffers timing where acquisition happens AFTER presenting.
-    *
-    * We explicitly clear context->drawable first to force a fresh acquisition.
-    * nextDrawable will block if no drawable is available (all 3 are
-    * in-flight), which naturally paces us to the display refresh rate.
-    * This blocking behavior is intentional for proper frame pacing. */
+   context->drawable_missed = false;
+   if (!context->drawable)
+      return;
    RARCH_STRUCT_ASSIGN(context->drawable, nil);
-   RARCH_STRUCT_ASSIGN(context->drawable, context->layer.nextDrawable);
-}
-
-/* Lets go of the drawable just presented without taking the next
- *  one: the next frame acquires its own when it first draws. */
-static void metal_context_release_drawable(metal_context_t *context)
-{
-   RARCH_STRUCT_ASSIGN(context->drawable, nil);
+   if (context->presented_once && !paced)
+      RARCH_STRUCT_ASSIGN(context->drawable, context->layer.nextDrawable);
+   context->presented_once = true;
 }
 
 /* When the last presented drawable reached the display, on the
@@ -10882,19 +10882,6 @@ static uint32_t metal_get_flags(void *data);
 
 #pragma mark Graphics Context for Metal
 
-/* Metal context data for swap_buffers */
-static void *metal_ctx_data = NULL;
-
-static void metal_ctx_swap_buffers(void *data)
-{
-   @autoreleasepool
-   {
-      MetalDriver *md = (__bridge MetalDriver *)metal_ctx_data;
-      if (md)
-         metal_context_swap_buffers(md.context);
-   }
-}
-
 static bool metal_set_shader(void *data,
       enum rarch_shader_type type, const char *path);
 
@@ -10932,8 +10919,6 @@ static void metal_init_mainthread(void *userdata)
       return;
    }
 
-   /* Store reference for context swap_buffers calls */
-   metal_ctx_data = (__bridge void *)md;
    if (metal_hw_driver_up((__bridge void *)md))
       video_driver_cache_context_ack_set();
    [md startUpscaler];
@@ -11000,24 +10985,10 @@ static bool metal_frame(void *data, const void *frame,
                    info:video_info])
       return false;
 
-   /* Call swap_buffers to acquire next drawable. This moves the blocking
-    * acquisition to AFTER presenting (like Vulkan), instead of BEFORE
-    * rendering. This is critical for proper 120Hz on ProMotion displays.
-    * Under the threaded display pacer the push is already timed to the
-    * display, so the next drawable is taken when the next frame draws:
-    * held from here it would sit idle for a period, leave one drawable
-    * on screen and one queued, and block this thread until the next
-    * vblank on every frame - which the pacer reads as a frame queued
-    * behind another. */
-   if (video_info->threaded_display_pacing)
+   @autoreleasepool
    {
-      @autoreleasepool
-      {
-         metal_context_release_drawable(md.context);
-      }
+      metal_context_swap_buffers(context, video_info->threaded_display_pacing);
    }
-   else
-      metal_ctx_swap_buffers(NULL);
 
    /* Frame duping for shader_subframes - present multiple times per core frame
     * to match high refresh rate displays (e.g., 60fps core on 120Hz display).
@@ -11174,7 +11145,6 @@ static void metal_free(void *data)
 #ifdef METAL_HEVC_DRIVER
       metal_hevc_stop((__bridge void*)md);
 #endif
-      metal_ctx_data = NULL;
       [md stopUpscaler];
       metal_hw_driver_down(((uint32_t)retro_atomic_load_relaxed_int(
                   &video_state_get_ptr()->flags)

@@ -59,8 +59,29 @@ enum { MTLCommandBufferStatusCompleted = 4 };
 - (int)status { return status; }
 @end
 typedef struct { void *data; NSUInteger offset; id<MTLBuffer> buffer; } BufferRange;
+@protocol CAMetalDrawable <NSObject>
+@end
+@interface Layer : NSObject <CAMetalDrawable>
+{
+@public
+   unsigned calls;
+   bool unavailable;
+}
+- (id<CAMetalDrawable>)nextDrawable;
+@end
+@implementation Layer
+- (id<CAMetalDrawable>)nextDrawable
+{
+   calls++;
+   return unavailable ? nil : self;
+}
+@end
+#define RARCH_WARN(...) ((void)0)
 /* TYPES */
 typedef struct {
+   Layer *layer;
+   id<CAMetalDrawable> drawable;
+   bool drawable_missed, presented_once;
    NSUInteger current_chain;
    buffer_chain_t chain[CHAIN_LENGTH];
    id<MTLCommandBuffer> chain_reader[CHAIN_LENGTH];
@@ -68,6 +89,36 @@ typedef struct {
 /* CHAIN */
 /* NEXT */
 /* ALLOC */
+/* DRAWABLE */
+/* SWAP */
+
+static void check_drawables(void)
+{
+   metal_context_t ctx = {0};
+   Layer *layer = [Layer new];
+   ctx.layer = layer;
+   layer->unavailable = true;
+   for (unsigned i = 0; i < 100; i++)
+      assert(!metal_context_next_drawable(&ctx));
+   metal_context_swap_buffers(&ctx, false);
+   assert(layer->calls == 1 && !ctx.presented_once);
+   layer->unavailable = false;
+   assert(metal_context_next_drawable(&ctx) == layer);
+   metal_context_swap_buffers(&ctx, false);
+   assert(layer->calls == 2 && !ctx.drawable);
+   assert(metal_context_next_drawable(&ctx) == layer);
+   metal_context_swap_buffers(&ctx, false);
+   assert(layer->calls == 4 && ctx.drawable == layer);
+   assert(metal_context_next_drawable(&ctx) == layer);
+   metal_context_swap_buffers(&ctx, true);
+   assert(layer->calls == 4 && !ctx.drawable);
+   layer->unavailable = true;
+   assert(!metal_context_next_drawable(&ctx));
+   metal_context_swap_buffers(&ctx, false);
+   assert(layer->calls == 5 && !ctx.drawable);
+   [layer release];
+   puts("Metal drawable startup, timeout, retry and pacing passed");
+}
 
 static void cycle(metal_context_t *ctx, Reader *reader)
 {
@@ -79,6 +130,7 @@ static void cycle(metal_context_t *ctx, Reader *reader)
 int main(void)
 {
    @autoreleasepool {
+      check_drawables();
       Device *device = [Device new];
       Reader *reader = [Reader new];
       metal_context_t ctx = {0};

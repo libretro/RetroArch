@@ -134,6 +134,8 @@ def main():
             start = source.rindex("static void buffer_chain_init(")
             chain = chain.replace("/* CHAIN */", source[start:source.index("/*", source.index("return buffer_chain_sub_alloc(", start))])
             for marker, start in (("NEXT", "static void metal_context_next_chain("),
+                                  ("DRAWABLE", "static id<CAMetalDrawable> metal_context_next_drawable("),
+                                  ("SWAP", "static void metal_context_swap_buffers("),
                                   ("ALLOC", "static bool metal_context_alloc_range(")):
                 pos = source.rindex(start)
                 chain = chain.replace("/* " + marker + " */", source[pos:source.index("\n}", pos) + 2])
