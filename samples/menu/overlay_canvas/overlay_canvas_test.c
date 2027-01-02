@@ -2790,6 +2790,53 @@ static void check_editor_button_styles(void)
    assert(!strcmp(captions, "Z"));
 }
 
+static void check_style_selector(unsigned dims)
+{
+   unsigned *style = &stick_settings.uints.input_overlay_editor_button_style;
+   unsigned saved = *style, i;
+   unsigned saved_flags = stick_settings.flags;
+   unsigned pad = menu.legend_pad, profile = menu.legend_profile, family = menu.legend_family;
+   const struct canvas_frame *frame;
+   *style = OVERLAY_BUTTONS_RETROPAD;
+   stick_settings.flags &= ~SETTINGS_FLG_MODIFIED;
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_TOOLS, MENU_ACTION_OK);
+   for (i = 0; i < overlay_canvas.context.tool_count; i++)
+      if (overlay_canvas.context.tools[i] == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE)
+         break;
+   assert(i < overlay_canvas.context.tool_count && overlay_canvas.context.tool_count <= CANVAS_TOOL_ROWS);
+   overlay_canvas_tool_action(&menu, dims, overlay_canvas.context.tools[i], MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   assert(overlay_canvas.style_focus == OVERLAY_BUTTONS_AUTO+1 && !*style);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   assert(overlay_canvas_try_draw(NULL, VIDEO_SCALE_PACK(240,320), paint, label, NULL));
+   menu.legend_pad = 0;
+   menu.legend_profile = 1;
+   menu.legend_family = MENU_BUTTONS_XBOX;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->style_auto == OVERLAY_BUTTONS_XBOX && frame->style_current == OVERLAY_BUTTONS_RETROPAD);
+   menu.legend_pad = pad;
+   menu.legend_profile = profile;
+   menu.legend_family = family;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!(stick_settings.flags & SETTINGS_FLG_MODIFIED));
+   assert(!overlay_canvas.style_focus && !*style);
+   overlay_canvas_tool_action(&menu, dims, MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!overlay_canvas.style_focus && *style == OVERLAY_BUTTONS_XBOX);
+   assert(stick_settings.flags & SETTINGS_FLG_MODIFIED);
+   for (i = 0; i < OVERLAY_BUTTONS_LAST; i++)
+   {
+      overlay_canvas_tool_action(&menu, dims, MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE, MENU_ACTION_OK);
+      point(&menu, dims, 100, (i+1)*VIDEO_SCALE_H(dims)/(OVERLAY_BUTTONS_LAST+1), true, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.style_focus && *style == i);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   }
+   *style = saved;
+   stick_settings.flags = saved_flags;
+}
+
 static void check_auto_button_style(unsigned dims)
 {
    static const struct {
@@ -2899,6 +2946,7 @@ static void check_marquee_move(bool reverse)
    assert(menu_overlay_canvas_open(&selected));
    {
       struct canvas_repeat *r = &overlay_canvas.repeat;
+      check_style_selector(dims);
       assert(overlay_canvas_same_binding("a|b|x", "x|a|b"));
       assert(!overlay_canvas_same_binding("a|b", "b|x"));
       assert(!overlay_canvas_same_binding("a", "a|b"));

@@ -81,7 +81,7 @@ struct canvas_bank
    struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
-   unsigned view_w, view_h, next_preview, button_style;
+   unsigned view_w, view_h, next_preview, button_style, preview_style;
    /* Translation changes frame bounds but leaves the raster budget valid. */
    bool planned;
    bool refresh;
@@ -136,7 +136,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 20
+#define CANVAS_TOOL_ROWS 21
 enum canvas_group_menu
 {
    CANVAS_GROUP_NONE = 0,
@@ -297,6 +297,7 @@ struct canvas_frame
    struct canvas_layers layers;
    struct canvas_camera camera;
    bool navigating, pinching, map_settings;
+   unsigned style_focus, style_current, style_auto;
    unsigned map_size, map_corner, map_focus;
    struct canvas_group_box group;
    struct canvas_context context, twin;
@@ -356,6 +357,7 @@ static struct
    float pinch_distance, pinch_scale, pinch_x, pinch_y;
    int pan_x, pan_y;
    bool map_settings, pan_tap;
+   unsigned style_focus; /* One-based, zero closes the selector. */
    unsigned map_focus;
    retro_time_t pan_start, pan_last;
    int pan_start_x, pan_start_y, pan_last_x, pan_last_y;
@@ -562,6 +564,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas_capture_end(&overlay_canvas.repeat);
+   overlay_canvas.style_focus = 0;
    overlay_canvas.repeat.testing = false;
    overlay_canvas.repeat.batch_count = 0;
    overlay_canvas.repeat.direct = false;
@@ -670,7 +673,7 @@ static bool overlay_canvas_twin_active(void)
 static bool overlay_canvas_camera_enabled(void)
 {
    return overlay_canvas.selection && !overlay_canvas.lab && !overlay_canvas.trial &&
-         !overlay_canvas.repeat.batch_count &&
+         !overlay_canvas.style_focus && !overlay_canvas.repeat.batch_count &&
          !overlay_canvas.repeat.direct && !overlay_canvas.repeat.copies && !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
          !overlay_canvas.renaming && !overlay_canvas.comparison &&
 #ifdef HAVE_RQR
@@ -787,11 +790,8 @@ static void overlay_canvas_review_snapshot(struct canvas_frame *frame);
 
 /* The input poll already resolves the menu pad family. Keep keyboard
  * and touch navigation from changing the controller being illustrated. */
-static unsigned overlay_canvas_button_style(const struct menu_state *menu)
+static unsigned overlay_canvas_auto_style(const struct menu_state *menu)
 {
-   unsigned style = config_get_ptr()->uints.input_overlay_editor_button_style;
-   if (style != OVERLAY_BUTTONS_AUTO)
-      return style < OVERLAY_BUTTONS_LAST ? style : OVERLAY_BUTTONS_RETROPAD;
    if (menu->legend_pad >= MAX_USERS || menu->legend_profile != menu->legend_pad+1)
       return OVERLAY_BUTTONS_RETROPAD;
    switch (menu->legend_family)
@@ -805,6 +805,18 @@ static unsigned overlay_canvas_button_style(const struct menu_state *menu)
       default:
          return OVERLAY_BUTTONS_RETROPAD;
    }
+}
+
+static unsigned overlay_canvas_configured_style(void)
+{
+   unsigned style = config_get_ptr()->uints.input_overlay_editor_button_style;
+   return style < OVERLAY_BUTTONS_LAST ? style : OVERLAY_BUTTONS_RETROPAD;
+}
+
+static unsigned overlay_canvas_button_style(const struct menu_state *menu)
+{
+   unsigned style = overlay_canvas_configured_style();
+   return style == OVERLAY_BUTTONS_AUTO ? overlay_canvas_auto_style(menu) : style;
 }
 
 static void overlay_canvas_publish(void)
@@ -928,6 +940,13 @@ static void overlay_canvas_publish(void)
    {
       frame->camera.scale = 1;
       frame->camera.x = frame->camera.y = 0;
+   }
+   frame->style_focus = overlay_canvas.style_focus;
+   if (frame->style_focus)
+   {
+      frame->style_current = overlay_canvas_configured_style();
+      bank->preview_style = overlay_canvas_auto_style(menu_state_get_ptr());
+      frame->style_auto = bank->preview_style;
    }
    frame->map_settings = overlay_canvas.map_settings;
    frame->map_size = overlay_canvas_map_size();
@@ -4914,6 +4933,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
+   if (overlay_canvas.style_focus)
+   {
+      overlay_canvas.delete_held = delete_down;
+      overlay_canvas_style_selector_input(action, down, right, pointer_x, pointer_y, w, h);
+      return;
+   }
    /* Idle pickers and review screens can return without publishing.
     * Refresh their snapshot on a pad change even without a menu action. */
    if (overlay_canvas.bank->button_style != overlay_canvas_button_style(menu_st))
@@ -6518,6 +6543,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
+   if (frame->style_focus)
+   {
+      overlay_canvas_style_selector_draw(ctx, dims, rect, label, frame);
+      return;
+   }
    if (frame->repeat.batch_count && frame->repeat.reviewing)
    {
       overlay_canvas_review_draw(ctx, dims, rect, label, frame);

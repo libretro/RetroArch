@@ -622,6 +622,92 @@ static void overlay_canvas_binding_glyphs(void *ctx, unsigned dims,
    }
 }
 
+static void overlay_canvas_style_selector_input(enum menu_action action,
+      bool down, bool right, int x, int y, int w, int h)
+{
+   bool press = down && !overlay_canvas.pressed;
+   unsigned focus = overlay_canvas.style_focus;
+   bool accept = !down && action == MENU_ACTION_OK;
+   overlay_canvas.pressed = down;
+   if (right || action == MENU_ACTION_CANCEL)
+      focus = 0;
+   else if (press && x >= 0 && x < w && y >= 0 && y < h)
+   {
+      /* Match the rounded row boundaries used for painting. */
+      focus = ((y+1)*(OVERLAY_BUTTONS_LAST+1)-1)/h;
+      accept = focus != 0;
+   }
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_LEFT)
+      focus = focus == 1 ? OVERLAY_BUTTONS_LAST : focus-1;
+   else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_RIGHT)
+      focus = focus % OVERLAY_BUTTONS_LAST + 1;
+   if (accept && focus)
+   {
+      settings_t *settings = config_get_ptr();
+      if (settings->uints.input_overlay_editor_button_style != focus-1)
+         configuration_set_uint(settings, settings->uints.input_overlay_editor_button_style, focus-1);
+      focus = 0;
+   }
+   if (focus == overlay_canvas.style_focus &&
+         overlay_canvas.bank->preview_style == overlay_canvas_auto_style(menu_state_get_ptr()))
+      return;
+   overlay_canvas.style_focus = focus;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
+static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_frame *frame)
+{
+   static const enum msg_hash_enums names[] = {
+      MENU_ENUM_LABEL_VALUE_RETROPAD, MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX,
+      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION, MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO,
+      MENU_ENUM_LABEL_VALUE_AUTO
+   };
+   static const char *const buttons[] = {
+      "y", "x", "b", "a", "l", "r", "l2", "r2", "select", "start"
+   };
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int rows = OVERLAY_BUTTONS_LAST+1;
+   int font = MAX(1, MIN(w/60, h/(rows*4)));
+   unsigned i;
+   rect(ctx, dims, 0, 0, w, h, 0xff101418);
+   label(ctx, dims, w/10, h/(2*rows), font,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff48dacc);
+   label(ctx, dims, w/2, h/(2*rows), font,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE), 0xffffffff);
+   for (i = 0; i < OVERLAY_BUTTONS_LAST; i++)
+   {
+      int top = (i+1)*h/rows, bottom = (i+2)*h/rows;
+      int mid = (top+bottom)/2, height = bottom-top;
+      int size = MIN(height*2/5, w/19);
+      bool focus = i+1 == frame->style_focus;
+      bool current = i == frame->style_current;
+      unsigned style = i == OVERLAY_BUTTONS_AUTO ? frame->style_auto : i;
+      uint32_t ink = focus ? 0xff48dacc : 0xffc7d2de;
+      int j;
+      rect(ctx, dims, 0, top, w, height, focus ? 0xff204957 : i%2 ? 0xff1c222b : 0xff222a33);
+      if (focus)
+         rect(ctx, dims, 0, top, MAX(1,w/160), height, ink);
+      if (current)
+         label(ctx, dims, w/24, mid, font, "*", 0xffffce54);
+      label(ctx, dims, w/6, i == OVERLAY_BUTTONS_AUTO ? mid-font/2 : mid,
+            font, msg_hash_to_str(names[i]), ink);
+      if (i == OVERLAY_BUTTONS_AUTO)
+         label(ctx, dims, w/6, mid+font, MAX(1,font*3/4), msg_hash_to_str(names[style]), 0xffffffff);
+      for (j = 0; j < (int)ARRAY_SIZE(buttons); j++)
+      {
+         int x = j < 4 ? w*7/20 + (j == 0 ? -size : j == 3 ? size : 0) :
+               j < 8 ? w*(j%2 ? 62 : 52)/100 : w*(j == 8 ? 75 : 91)/100;
+         int y = j < 4 ? mid + (j == 1 ? -size*2/3 : j == 2 ? size*2/3 : 0) :
+               j < 8 ? mid + (j < 6 ? -height/5 : height/5) : mid;
+         overlay_canvas_binding_glyphs(ctx, dims, rect, label, style, x, y,
+               j < 4 ? size : j < 8 ? w/12 : w/7,
+               j < 4 ? size : height/3, buttons[j], ink);
+      }
+   }
+}
+
 static void overlay_canvas_mask_binding(unsigned mask, char *out, size_t size)
 {
    unsigned i;
