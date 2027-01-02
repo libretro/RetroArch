@@ -151,6 +151,9 @@ enum overlay_arrange_action
 };
 bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       enum overlay_arrange_action action, unsigned *first, unsigned *total);
+/* Resize from the selection's top left during a canvas gesture. */
+bool overlay_editor_scale_selection(unsigned index, const bool *marked,
+      unsigned count, float factor);
 bool overlay_editor_locked(unsigned index);
 bool overlay_editor_grouped(unsigned index);
 unsigned overlay_editor_binding_count(void);

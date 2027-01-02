@@ -86,13 +86,15 @@ static bool editor_transform_positions(struct editor_arrange_item *items,
    return true;
 }
 
-bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
-      enum overlay_arrange_action action, unsigned *first, unsigned *total)
+static bool editor_arrange(unsigned index, const bool *marked, unsigned count,
+      enum overlay_arrange_action action, unsigned *first, unsigned *total,
+      float drag_factor)
 {
    struct editor_arrange_item *items;
    unsigned i, j, size = 0, units = 0;
    float left = 400, right = -400, top = 400, bottom = -400;
    float factor = action == OVERLAY_ARRANGE_GROW ? 1.1f : 1.0f / 1.1f;
+   float anchor_x = 400, anchor_y = 400;
    bool scale = action == OVERLAY_ARRANGE_GROW || action == OVERLAY_ARRANGE_SHRINK;
    bool transform = action >= OVERLAY_ARRANGE_TURN_RIGHT;
    bool align = action <= OVERLAY_ARRANGE_SPACE_Y;
@@ -125,6 +127,11 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
          goto done;
       if (align && item->parent != i)
          continue;
+      if (drag_factor > 0)
+      {
+         anchor_x = MIN(anchor_x, item->x - w);
+         anchor_y = MIN(anchor_y, item->y - h);
+      }
       units++;
       left = MIN(left, item->x); right = MAX(right, item->x);
       top = MIN(top, item->y); bottom = MAX(bottom, item->y);
@@ -145,6 +152,13 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
    if (transform && !editor_transform_positions(items, size, action,
             (left + right) * 0.5f, (top + bottom) * 0.5f))
       goto done;
+   if (drag_factor > 0)
+      factor = drag_factor;
+   else
+   {
+      anchor_x = (left + right) * 0.5f;
+      anchor_y = (top + bottom) * 0.5f;
+   }
    if (align || scale)
       for (i = 0; i < size; i++)
       {
@@ -155,8 +169,8 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
          if (scale)
          {
             float x, y, w, h;
-            item->dx = (item->x - (left + right) * 0.5f) * (factor - 1);
-            item->dy = (item->y - (top + bottom) * 0.5f) * (factor - 1);
+            item->dx = (item->x - anchor_x) * (factor - 1);
+            item->dy = (item->y - anchor_y) * (factor - 1);
             if (editor_gesture && factor > 1 &&
                   (!overlay_editor_bounds(item->index, true, &x, &y, &w, &h) ||
                    x + item->dx < w * factor || x + item->dx > 1 - w * factor ||
@@ -241,4 +255,20 @@ rollback:
 done:
    free(items);
    return ok;
+}
+
+bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
+      enum overlay_arrange_action action, unsigned *first, unsigned *total)
+{
+   return editor_arrange(index, marked, count, action, first, total, 0);
+}
+
+bool overlay_editor_scale_selection(unsigned index, const bool *marked,
+      unsigned count, float factor)
+{
+   unsigned first, total;
+   if (!editor_gesture || !marked || !(factor > 0 && factor <= 400) || factor == 1)
+      return false;
+   return editor_arrange(index, marked, count, factor > 1 ?
+         OVERLAY_ARRANGE_GROW : OVERLAY_ARRANGE_SHRINK, &first, &total, factor);
 }

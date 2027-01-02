@@ -792,6 +792,23 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &rw, &rh) && bx != ax);
       REQUIRE(overlay_editor_undo());
       REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &rw, &rh) && bx == ax && by == ay);
+      {
+         bool *marked = (bool*)calloc(n+6, sizeof(bool));
+         float tw, th;
+         REQUIRE(marked);
+         marked[n] = true;
+         overlay_editor_begin_gesture();
+         REQUIRE(overlay_editor_scale_selection(n, marked, n+6, 1.035f));
+         REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &tw, &th));
+         REQUIRE(fabs(tw-rw*1.035f) < 0.00001f && fabs(th-rh*1.035f) < 0.00001f);
+         REQUIRE(fabs((bx-tw)-(ax-rw)) < 0.00001f && fabs((by-th)-(ay-rh)) < 0.00001f);
+         REQUIRE(overlay_editor_scale_selection(n, marked, n+6, 0.95f));
+         overlay_editor_end_gesture();
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &tw, &th));
+         REQUIRE(bx == ax && by == ay && tw == rw && th == rh);
+         free(marked);
+      }
       for (op = OVERLAY_ARRANGE_TURN_RIGHT; op <= OVERLAY_ARRANGE_SHORTER; op += 2)
       {
          float tx, ty, tw, th;

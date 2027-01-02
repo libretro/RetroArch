@@ -254,6 +254,7 @@ static struct
    bool marquee;
    enum canvas_grip grip;
    int grip_x, grip_y, grip_step;
+   float grip_width, grip_height, grip_scale;
    float box[4];
    unsigned *selection;
    struct canvas_bank *bank;
@@ -3019,6 +3020,9 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
          return false;
       overlay_canvas.grip = grip;
       overlay_canvas.grip_step = p.radius;
+      overlay_canvas.grip_width = bank->group.r - bank->group.l;
+      overlay_canvas.grip_height = bank->group.b - bank->group.t;
+      overlay_canvas.grip_scale = 1;
       overlay_canvas.grip_x = x;
       overlay_canvas.grip_y = y;
       overlay_canvas.touching = false;
@@ -3037,16 +3041,46 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
                bank->count, OVERLAY_ARRANGE_TURN_RIGHT, &first, &total);
       overlay_canvas_stop_drag();
    }
+   else if (grip == GRIP_SIZE)
+   {
+      /* Project motion onto the original diagonal. Use the press position
+       * rather than the padded handle so a stationary pointer never drifts. */
+      float w = overlay_canvas.grip_width, h = overlay_canvas.grip_height;
+      float pw = w * (view->w - 1), ph = h * (view->h - 1);
+      float l = bank->group.l, t = bank->group.t;
+      if (pw > 0 && ph > 0 && (overlay_canvas.gesture || abs(dx) + abs(dy) >= 2))
+      {
+         float scale = 1 + (dx*pw + dy*ph) / (pw*pw + ph*ph);
+         /* Leave room for descriptor rounding at the page boundary. */
+         float limit = MIN((0.99999f-l) / w, (0.99999f-t) / h);
+         if (overlay_canvas.snap == 2)
+         {
+            float origin = pw >= ph ? l : t;
+            float span = pw >= ph ? w : h;
+            scale = (roundf((origin + span*scale) * 20) / 20 - origin) / span;
+         }
+         scale = MAX(MIN(1.0f, 12.0f / MIN(pw, ph)), MIN(limit, scale));
+         if (fabsf(scale - overlay_canvas.grip_scale) > 0.00001f)
+         {
+            if (!overlay_canvas.gesture)
+            {
+               overlay_editor_begin_gesture();
+               overlay_canvas.gesture = true;
+            }
+            changed = overlay_editor_scale_selection(*overlay_canvas.selection,
+                  bank->marked, bank->count, scale / overlay_canvas.grip_scale);
+            if (changed)
+               overlay_canvas.grip_scale = scale;
+         }
+      }
+   }
    else if (grip != GRIP_TURN)
    {
-      int distance = grip == GRIP_X ? dx : grip == GRIP_Y ? dy :
-            (abs(dx) > abs(dy) ? dx : dy);
+      int distance = grip == GRIP_X ? dx : dy;
       int steps = MIN(8, abs(distance) / step);
       enum overlay_arrange_action op = grip == GRIP_X ?
             (distance > 0 ? OVERLAY_ARRANGE_WIDEN : OVERLAY_ARRANGE_NARROW) :
-            grip == GRIP_Y ?
-            (distance > 0 ? OVERLAY_ARRANGE_TALLER : OVERLAY_ARRANGE_SHORTER) :
-            (distance > 0 ? OVERLAY_ARRANGE_GROW : OVERLAY_ARRANGE_SHRINK);
+            (distance > 0 ? OVERLAY_ARRANGE_TALLER : OVERLAY_ARRANGE_SHORTER);
       while (steps-- > 0)
       {
          if (!overlay_canvas.gesture)
@@ -3062,10 +3096,10 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
             break;
          }
          changed = true;
-         if (grip != GRIP_Y)
-            overlay_canvas.grip_x += dx * step / abs(distance);
-         if (grip != GRIP_X)
-            overlay_canvas.grip_y += dy * step / abs(distance);
+         if (grip == GRIP_X)
+            overlay_canvas.grip_x += distance > 0 ? step : -step;
+         else
+            overlay_canvas.grip_y += distance > 0 ? step : -step;
       }
    }
    if (changed)
@@ -4740,6 +4774,18 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          rect(ctx, dims, p.l, bottom, right-p.l, 1, line);
          rect(ctx, dims, p.l, p.t, 1, bottom-p.t, line);
          rect(ctx, dims, right, p.t, 1, bottom-p.t, line);
+         if (frame->group.active >= GRIP_SIZE && view.w >= 12*r)
+         {
+            const struct canvas_group_box *g = &frame->group;
+            char size[48];
+            int x = MIN(p.l, view.x + view.w - 10*r);
+            int y = p.t >= view.y + 2*r ? p.t - 2*r : p.t + 1;
+            snprintf(size, sizeof(size), "%d x %d px",
+                  (int)((g->r-g->l) * view.w + 0.5f),
+                  (int)((g->b-g->t) * view.h + 0.5f));
+            rect(ctx, dims, x, y, 10*r, 2*r, ink);
+            label(ctx, dims, x + 5*r, y + r, r, size, 0xffffffff);
+         }
          for (k = GRIP_TURN; k < GRIP_COUNT; k++)
          {
             int x = p.x[k], y = p.y[k], j;

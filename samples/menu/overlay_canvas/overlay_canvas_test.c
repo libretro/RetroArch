@@ -426,6 +426,16 @@ const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, 
    return buf;
 }
 bool overlay_editor_bind(unsigned i, unsigned option) { bound_option = option; return true; }
+static float last_factor;
+bool overlay_editor_scale_selection(unsigned i, const bool *marked,
+      unsigned count, float factor)
+{
+   assert(marked && count == control_count && factor > 0);
+   last_factor = factor;
+   arranged = factor > 1 ? OVERLAY_ARRANGE_GROW : OVERLAY_ARRANGE_SHRINK;
+   return true;
+}
+
 bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
       enum overlay_arrange_action op, unsigned *first, unsigned *total)
 {
@@ -2129,7 +2139,16 @@ static void check_marquee_move(bool reverse)
       x = p.x[GRIP_SIZE];
       y = p.y[GRIP_SIZE];
       point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, x+3, y+3, true, MENU_ACTION_NOOP);
+      assert(last_factor > 1 && last_factor < 1.1f);
+      overlay_canvas.snap = 2;
       point(&menu, dims, x+p.radius, y+p.radius, true, MENU_ACTION_NOOP);
+      {
+         float edge = overlay_canvas.bank->group.l +
+               overlay_canvas.grip_width * overlay_canvas.grip_scale;
+         assert(fabsf(edge*20 - roundf(edge*20)) < 0.0001f);
+      }
+      overlay_canvas.snap = 0;
       assert(arranged == OVERLAY_ARRANGE_GROW && !overlay_canvas.touching);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(begins == before + 2 && begins == ends);
