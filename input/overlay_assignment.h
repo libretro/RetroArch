@@ -4,6 +4,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include "overlay_editor.h"
 #include "../paths.h"
 #include "../configuration.h"
 
@@ -102,7 +103,7 @@ static INLINE void overlay_assignment_move(const char *old_path, const char *new
    {
       do
       {
-         if (entry.value && !strcmp(entry.value, old_path))
+         if (overlay_editor_path_equal(entry.value, old_path))
          {
             if (new_path)
                config_set_string(conf, entry.key, new_path);

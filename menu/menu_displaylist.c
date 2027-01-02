@@ -11740,7 +11740,7 @@ static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
    for (i = 0; i < layouts->size; i++)
    {
       const char *path = layouts->elems[i].data;
-      bool active = string_is_equal(path, selected);
+      bool active = overlay_editor_path_equal(path, selected);
       if ((!hidden || active) && menu_entries_append(list, path, "",
                remote ? MSG_REMOTE_PAD_CURRENT : MSG_UNKNOWN,
                remote ? MENU_SETTING_ACTION : FILE_TYPE_OVERLAY_BUILTIN,

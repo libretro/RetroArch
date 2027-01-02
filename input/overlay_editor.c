@@ -1774,6 +1774,27 @@ static bool editor_style_path(char *path, size_t size, unsigned slot)
 
 #define EDITOR_LIBRARY "RetroArch-Layouts.list"
 
+/* A browser selection and a library entry may differ only by Windows
+ * separators. Keep case and the spelling of archive members significant. */
+bool overlay_editor_path_equal(const char *a, const char *b)
+{
+   if (!a || !b)
+      return false;
+#ifdef _WIN32
+   {
+      const char *member = path_get_archive_delim(a);
+      while (*a && *b && a != member)
+      {
+         if (*a != *b && !(PATH_CHAR_IS_SLASH(*a) && PATH_CHAR_IS_SLASH(*b)))
+            return false;
+         a++;
+         b++;
+      }
+   }
+#endif
+   return !strcmp(a, b);
+}
+
 static struct string_list *editor_read_library(const char *path)
 {
    struct string_list *list = string_list_new();
@@ -1829,7 +1850,7 @@ static bool editor_record_layout(const char *library, const char *path)
       size_t i;
       bool ok = !path || filestream_printf(out, "%s\n", path) > 0;
       for (i = 0; ok && i < list->size; i++)
-         if (!path || strcmp(path, list->elems[i].data))
+         if (!path || !overlay_editor_path_equal(path, list->elems[i].data))
             ok = filestream_printf(out, "%s\n", list->elems[i].data) > 0;
       committed = filestream_commit_atomic(out, library, ok) == 0;
    }
@@ -4345,7 +4366,7 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
                save->registered ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_WARNING);
       }
 #endif
-      if (!strcmp(editor_selection_path(save->remote), save->selection))
+      if (overlay_editor_path_equal(editor_selection_path(save->remote), save->selection))
       {
          /* Editing a scoped layout must not replace the global default. */
          if (!save->remote && input_overlay_assigned())
@@ -4450,13 +4471,13 @@ bool overlay_editor_manage(const char *path, const char *new_name)
          || !(layouts = editor_read_library(library)))
       return false;
    for (i = 0; i < layouts->size; i++)
-      if (!strcmp(layouts->elems[i].data, path))
+      if (overlay_editor_path_equal(layouts->elems[i].data, path))
          found = true;
    string_list_free(layouts);
    if (!found)
       return false;
    assigned = input_overlay_assigned();
-   reload = assigned && !strcmp(assigned, path);
+   reload = assigned && overlay_editor_path_equal(assigned, path);
    if (new_name)
    {
       strlcpy(dest, path, sizeof(dest));
@@ -4469,14 +4490,14 @@ bool overlay_editor_manage(const char *path, const char *new_name)
    /* Rebuild after removal, before another file can reuse the old name. */
    editor_record_layout(library, new_name ? dest : NULL);
    overlay_assignment_move(path, new_name ? dest : NULL);
-   if (!strcmp(editor_origin, path))
+   if (overlay_editor_path_equal(editor_origin, path))
       overlay_editor_close();
-   if (!strcmp(config_overlay_path(), path))
+   if (overlay_editor_path_equal(config_overlay_path(), path))
       editor_activate(new_name ? dest : OVERLAY_V2_BUILTIN_PATH, false);
    else if (reload)
       input_overlay_reload_preset();
 #ifdef HAVE_REMOTE_RETROPAD
-   if (!strcmp(config_remote_overlay_path(), path))
+   if (overlay_editor_path_equal(config_remote_overlay_path(), path))
       editor_activate(new_name ? dest : "", true);
 #endif
    return true;
@@ -4492,7 +4513,7 @@ static bool editor_queue_save(bool copy, const char *name)
       return false;
    /* A remote preset can start from the gameplay file. Never overwrite it. */
    save->remote = editor_remote;
-   if (editor_remote && !strcmp(editor_origin, config_overlay_path()))
+   if (editor_remote && overlay_editor_path_equal(editor_origin, config_overlay_path()))
       copy = true;
    if ((pad = overlay_builtin_find(!strcmp(editor_origin, "builtin:blank")
                ? OVERLAY_V2_BUILTIN_PATH : editor_origin)))

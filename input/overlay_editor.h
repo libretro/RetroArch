@@ -52,6 +52,7 @@ void overlay_editor_remote(bool remote, const char *automatic);
 bool overlay_editor_open(void);
 bool overlay_editor_target(const char *path, bool draft);
 bool overlay_editor_draft(void);
+bool overlay_editor_path_equal(const char *a, const char *b);
 bool overlay_editor_manage(const char *path, const char *new_name);
 bool overlay_editor_use(const char *path, bool remote);
 bool overlay_editor_busy(void);

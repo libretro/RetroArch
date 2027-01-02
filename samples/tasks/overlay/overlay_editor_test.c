@@ -1938,7 +1938,25 @@ bool overlay_editor_include(const char *dir)
    REQUIRE(!overlay_editor_manage(path, "My Layout"));
    REQUIRE(!overlay_editor_manage(path, "../bad"));
    REQUIRE(!overlay_editor_manage(base, NULL));
-   REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/a/demo.rom", path));
+   /* The file browser and library can spell the same Windows path
+    * with different directory separators. */
+   {
+      char browser[PATH_MAX_LENGTH];
+      REQUIRE(!overlay_editor_path_equal("pads.zip#abc/d.cfg", "pads.zip#abc\\d.cfg"));
+      REQUIRE(!overlay_editor_path_equal("pads/A.cfg", "pads/a.cfg"));
+      strlcpy(browser, path, sizeof(browser));
+#ifdef _WIN32
+      REQUIRE(overlay_editor_path_equal("pads#1/a.cfg", "pads#1\\a.cfg"));
+      {
+         size_t pos = path_basename(browser) - browser;
+         REQUIRE(pos > 0);
+         browser[pos - 1] = browser[pos - 1] == '/' ? '\\' : '/';
+      }
+#else
+      REQUIRE(!overlay_editor_path_equal("pads/a.cfg", "pads\\a.cfg"));
+#endif
+      REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/a/demo.rom", browser));
+   }
    REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_GAME, "/b/demo.rom", "builtin:snes"));
    REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_CORE, "demo", path));
    REQUIRE(overlay_assignment_set(OVERLAY_ASSIGN_SYSTEM, "demo", "builtin:nes"));
