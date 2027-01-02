@@ -743,7 +743,8 @@ static bool quick_confirm_dialog(video_frame_info_t *info, const font_data_t *fo
             theme->selection : theme->header,selected ? 0.96f : 0.55f,NULL);
       if (selected)
          menu_tile_rect(info,x,y+u-gap,width,gap,theme->accent);
-      strlcpy(line,msg_hash_to_str(buttons.label[i]),sizeof(line));
+      strlcpy(line,msg_hash_to_str((enum msg_hash_enums)buttons.label[i]),
+            sizeof(line));
       menu_tile_clip(font,line,sizeof(line),width-2*gap,scale);
       gfx_display_draw_text(font,line,x+width/2,y+u*2/3,info->dims,
             selected ? theme->selected_text : theme->text,
