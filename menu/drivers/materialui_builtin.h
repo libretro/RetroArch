@@ -3573,18 +3573,27 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
                                      bool threaded, uint32_t *scratch)
 {
    struct mui_icon_block *block = NULL;
+   menu_icon_batch_t *categories = NULL;
    unsigned i;
+   /* The 64px category masks fit eight at a time in 128 KiB.
+    * Threaded video groups queued masks without borrowing scratch. */
+   if (!threaded && video_state_get_ptr()->poke
+         && video_state_get_ptr()->poke->load_menu_masks)
+      categories = menu_icon_batch_begin(64 * 64, false, true);
    for (i = 0; i < MUI_TEXTURE_QR_FIRST; i++)
    {
       struct texture_image img = {0};
       gfx_surface_t **slot = &mui->textures.list[i];
       uint32_t *pixels;
       unsigned size;
+      bool category;
 
       /* A custom image may still be on its way to the video thread. */
       if (*slot && ((*slot)->handle || (*slot)->inflight))
          continue;
       size = mui_icon_size(i);
+      /* The D-pad has transparent black edges. Preserve their RGB. */
+      category = categories && size == 64 && i != MUI_TEXTURE_DPAD;
       /* Render into the unused tail. In-place reduction leaves the
        * rest of that space available to the following icons. */
       if (threaded)
@@ -3597,6 +3606,8 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
          pixels = block ? (uint32_t*)(block + 1) + block->used
                         : (uint32_t*)malloc(size * size * sizeof(*pixels));
       }
+      else if (category)
+         pixels = menu_icon_batch_pixels(categories, NULL);
       else
       {
          if (!scratch)
@@ -3617,22 +3628,30 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       img.supports_rgba = rgba;
       if (threaded)
       {
+         gfx_surface_t *surface = gfx_surface_still(slot, filter);
+         if (surface && i != MUI_TEXTURE_KEY && i != MUI_TEXTURE_KEY_HOVER
+               && i != MUI_TEXTURE_POINTER && i != MUI_TEXTURE_DPAD
+               && i != MUI_TEXTURE_SWITCH_ON && i != MUI_TEXTURE_SWITCH_OFF)
+            surface->menu_mask = 1;
          menu_icon_reduce(&img, menu_icon_limit(0));
          if (block)
          {
             block->refs++;
-            if (gfx_surface_submit_image_borrowed(gfx_surface_still(slot, filter),
+            if (gfx_surface_submit_image_borrowed(surface,
                      &img, block, mui_icon_block_release))
                block->used += img.width * img.height;
             else
                mui_icon_block_release(block);
          }
-         else if (!gfx_surface_take_image(gfx_surface_still(slot, filter), &img))
+         else if (!gfx_surface_take_image(surface, &img))
             image_texture_free(&img);
       }
+      else if (category)
+         menu_icon_batch_submit(categories, gfx_surface_still(slot, filter), &img, 64);
       else
          menu_icon_submit(gfx_surface_still(slot, filter), &img, 0);
    }
+   menu_icon_batch_end(categories);
    mui_icon_block_release(block);
    free(scratch);
 }

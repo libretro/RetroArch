@@ -3329,8 +3329,13 @@ static void materialui_submit_mask(gfx_surface_t *surface,
 {
    if (img->pixels == scratch)
       gfx_surface_submit_image_now_borrowed(surface, img);
-   else if (!gfx_surface_take_image(surface, img))
-      image_texture_free(img);
+   else
+   {
+      if (surface)
+         surface->menu_mask = 1;
+      if (!gfx_surface_take_image(surface, img))
+         image_texture_free(img);
+   }
 }
 
 static void materialui_init_round_mask(gfx_surface_t **slot,
