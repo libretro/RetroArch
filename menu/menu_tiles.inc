@@ -721,6 +721,10 @@ static size_t menu_tiles_last_start(const menu_tile_page_t *page)
 
 #include "menu_quick.inc"
 
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+static void menu_quick_icons_visible(menu_tiles_theme_t *theme);
+#endif
+
 bool menu_tiles_grid_active(void)
 {
    return tiles.available && tiles.grid;
@@ -2467,10 +2471,10 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    {
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
       /* Only direct video defers these. Finish before drawing this frame. */
-      if (media->pending_quick)
+      if (media->pending_quick && quick_icons_dirty)
       {
-         menu_quick_icons_init(media->pending_quick);
-         media->pending_quick = NULL;
+         quick_icons_dirty = false;
+         menu_quick_icons_visible(media->pending_quick);
       }
 #endif
       if (tiles.available)

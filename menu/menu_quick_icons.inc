@@ -350,7 +350,7 @@ static bool menu_quick_masks_queue(menu_tiles_theme_t *theme, unsigned limit)
 }
 #endif
 
-void menu_quick_icons_init(menu_tiles_theme_t *theme)
+static void menu_quick_icons_build(menu_tiles_theme_t *theme, const bool *wanted)
 {
    unsigned i;
    unsigned limit = MIN(128, menu_icon_limit(QUICK_ICON_COUNT));
@@ -360,7 +360,7 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
 #ifdef HAVE_THREADS
    /* Packing requires a resolve that produces exactly the requested side.
     * Draws read the handle from the surface, so it may arrive later. */
-   if ((limit == 64 || limit == 128) && video_driver_thread_wrapper_active()
+   if (!wanted && (limit == 64 || limit == 128) && video_driver_thread_wrapper_active()
          && menu_quick_masks_queue(theme, limit))
       return;
 #endif
@@ -372,7 +372,10 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    for (i = 0; i < QUICK_ICON_COUNT; i++)
    {
       struct texture_image image = {0};
-      gfx_surface_t *surface = gfx_surface_still(&theme->quick[i], gfx_display_texture_filter());
+      gfx_surface_t *surface;
+      if (wanted && !wanted[i])
+         continue;
+      surface = gfx_surface_still(&theme->quick[i], gfx_display_texture_filter());
       if (!surface || surface->handle || surface->inflight)
          continue;
       if (menu_icon_batch_mask(batch,surface,menu_quick_mask,i,limit,false))
@@ -385,6 +388,50 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    free(scratch);
 }
 
+void menu_quick_icons_init(menu_tiles_theme_t *theme)
+{
+   menu_quick_icons_build(theme, NULL);
+}
+
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
+{
+   const struct quick_page *q = &quick_main;
+   const struct quick_column *columns[] = { &q->root, &q->middle, &q->child };
+   bool wanted[QUICK_ICON_COUNT] = {false};
+   unsigned c, glyph;
+
+   /* Include the rails and the entire incoming column, even while the
+    * panel is still sliding open. Shared masks need only one upload. */
+   wanted[QUICK_ICON_NEXT] = true;
+   wanted[QUICK_ICON_CHECK] = q->slot_picker || q->shader_picker;
+   wanted[QUICK_ICON_COMPARE] = q->preset_browser;
+   for (c = 0; c < ARRAY_SIZE(columns); c++)
+   {
+      int i;
+      const struct quick_column *col = columns[c];
+      if ((c == 1 && q->left <= q->rail) || (c == 2 && !q->level))
+         continue;
+      if (col->sorting)
+         wanted[QUICK_ICON_MOVE] = true;
+      for (i = 0; i < col->count; i++)
+      {
+         const struct quick_item *item = &col->items[i];
+         if (item->running)
+            wanted[QUICK_ICON_CHECK] = true;
+         if (item->button == MENU_SYMBOL_NONE)
+            wanted[quick_glyph(item)] = true;
+      }
+   }
+   for (glyph = 0; glyph < QUICK_ICON_COUNT; glyph++)
+      if (wanted[glyph] && !GFX_SURFACE_HANDLE(theme->quick[glyph]))
+      {
+         menu_quick_icons_build(theme, wanted);
+         break;
+      }
+}
+#endif
+
 void menu_quick_icons_defer(menu_tiles_theme_t *theme, menu_media_controls_t *media, bool display)
 {
    /* Threaded uploads complete on a later frame. Queue them at reset
@@ -396,6 +443,7 @@ void menu_quick_icons_defer(menu_tiles_theme_t *theme, menu_media_controls_t *me
       return;
    }
    media->pending_quick = theme;
+   quick_icons_dirty = true;
    /* Ozone and XMB also use the monitor on their Settings pages. */
    if (display)
    {

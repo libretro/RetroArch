@@ -81,7 +81,7 @@ typedef struct menu_media_controls
    unsigned button_count;
    float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
    unsigned pending_icon_styles; /* Main thread, one bit per style. */
-   struct menu_tiles_theme *pending_quick; /* Borrowed until first Quick Menu update. */
+   struct menu_tiles_theme *pending_quick; /* Direct video borrows the theme until context reset. */
    struct menu_tile_icon_set *pending_tiles; /* Borrowed until first browser update. */
    retro_atomic_int_t uploading_icon_styles;
    struct gfx_surface *icons[MEDIA_ICON_COUNT];

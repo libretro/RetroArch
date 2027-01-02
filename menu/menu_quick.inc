@@ -47,6 +47,8 @@ enum { QUICK_HIDDEN, QUICK_ACTIVE, QUICK_BACKDROP };
 /* Protected by quick_lock. The render thread retains its previous snapshot
  * while the main thread continues to resolve live settings and input. */
 static bool quick_dirty;
+/* Main thread only. A new page or theme may need other glyphs. */
+static bool quick_icons_dirty;
 
 static void quick_copy_motion(struct quick_page *dst, const struct quick_page *src)
 {
@@ -1684,6 +1686,7 @@ publish:
       {
          quick_pending = *q;
          quick_dirty = true;
+         quick_icons_dirty = true;
       }
       else
          quick_copy_motion(&quick_pending,q);
