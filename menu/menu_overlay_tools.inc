@@ -503,6 +503,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
          rows[n++] = MSG_OVERLAY_EDIT_GROUP;
       if (grouped)
          rows[n++] = MSG_OVERLAY_EDIT_UNGROUP;
+      rows[n++] = MSG_OVERLAY_EDIT_BATCH_OVERVIEW;
       rows[n++] = MSG_OVERLAY_EDIT_BATCH_OPEN;
       rows[n++] = MSG_OVERLAY_EDIT_REPEAT_OPEN;
       rows[n++] = MSG_OVERLAY_EDIT_FRONT;
@@ -513,10 +514,10 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_FIT_SELECTION;
       rows[n++] = MSG_OVERLAY_EDIT_LAYERS;
    }
-   else if (choice == MSG_OVERLAY_EDIT_BATCH_OPEN)
+   else if (choice == MSG_OVERLAY_EDIT_BATCH_OPEN || choice == MSG_OVERLAY_EDIT_BATCH_OVERVIEW)
    {
       ctx->open = false;
-      overlay_canvas_batch_open(menu_st, index);
+      overlay_canvas_batch_open(menu_st, index, choice == MSG_OVERLAY_EDIT_BATCH_OPEN);
       return;
    }
    else if (choice == MSG_OVERLAY_EDIT_REPEAT_OPEN)

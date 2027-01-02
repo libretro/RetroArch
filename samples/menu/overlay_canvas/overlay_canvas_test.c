@@ -2740,7 +2740,14 @@ static void check_marquee_move(bool reverse)
       assert(overlay_canvas_same_binding("a|b|x", "x|a|b"));
       assert(!overlay_canvas_same_binding("a|b", "b|x"));
       assert(!overlay_canvas_same_binding("a", "a|b"));
-      overlay_canvas_batch_open(&menu, selected);
+      overlay_canvas_batch_open(&menu, selected, false);
+      assert(!mapping_blocked && !r->duplicates && !r->modified && !r->unassigned);
+      point(&menu, dims, 120, 210, false, MENU_ACTION_NOOP);
+      point(&menu, dims, 120, 210, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 120, 210, false, MENU_ACTION_NOOP);
+      assert(r->batch_active == 0 && !mapping_blocked);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+      overlay_canvas_batch_open(&menu, selected, true);
       assert(mapping_blocked && r->batch_count == 3);
       /* A match outside the queue must never offer to change that control. */
       r->batch_count = 1;
@@ -2760,6 +2767,9 @@ static void check_marquee_move(bool reverse)
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       assert(!strcmp(overlay_canvas.bank->edits[1].binding, reverse ? "nul" : "b"));
       assert(r->batch_done == 2 && !r->conflict_options);
+      assert(!r->duplicates && r->modified == 2 && r->unassigned == (unsigned)reverse);
+      assert(overlay_canvas.bank->binding_flags[0] == (CANVAS_MODIFIED |
+            (reverse ? CANVAS_UNASSIGNED : 0)));
       assert(mapping_blocked && r->batch_pos == 1);
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
@@ -2776,7 +2786,15 @@ static void check_marquee_move(bool reverse)
          point(&menu, dims, 0, 100, false, MENU_ACTION_RIGHT);
          point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
          assert(!r->conflict_options && r->batch_done == 3);
+         assert(r->duplicates == 2 && r->modified == 3 && !r->unassigned);
+         assert(overlay_canvas.bank->binding_flags[2] == (CANVAS_DUPLICATE | CANVAS_MODIFIED));
          assert(!strcmp(overlay_canvas.bank->edits[2].binding, "a"));
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         point(&menu, dims, 470, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 470, 2, false, MENU_ACTION_NOOP);
+         assert(!r->duplicates && r->modified == 2 && !r->unassigned);
+         assert(!overlay_canvas.bank->binding_flags[1]);
+         assert(overlay_canvas.bank->binding_flags[2] == CANVAS_MODIFIED);
       }
       else
       {

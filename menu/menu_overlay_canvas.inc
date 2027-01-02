@@ -73,6 +73,7 @@ struct canvas_layer_index
 struct canvas_bank
 {
    struct overlay_binding_edit *edits;
+   unsigned char *binding_flags;
    struct canvas_layer_index *layer_index;
    struct overlay_arrange_preview *alignment;
    struct canvas_group_box group;
@@ -106,6 +107,7 @@ struct canvas_control
 {
    struct canvas_preview *preview;
    bool marked, hidden, repeat;
+   unsigned char binding_flags;
    struct overlay_arrange_preview offset;
    float bounds[4]; /* Visual footprint. */
    float scale, opacity;
@@ -133,7 +135,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 19
+#define CANVAS_TOOL_ROWS 20
 enum canvas_group_menu
 {
    CANVAS_GROUP_NONE = 0,
@@ -252,6 +254,7 @@ struct canvas_repeat
    bool picking, pick_tabs;
    bool direct, combine, footer, changed;
    unsigned batch_count, batch_pos, batch_done, batch_active;
+   unsigned duplicates, unassigned, modified;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];
@@ -482,6 +485,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    overlay_canvas_preview_release(bank->rim);
    overlay_canvas_preview_release(bank->cap);
    free(bank->alignment);
+   free(bank->binding_flags);
    free(bank->edits);
    free(bank->layer_index);
    free(bank->marked);
@@ -919,7 +923,8 @@ static void overlay_canvas_publish(void)
    for (i = 0; i < frame->count; i++)
    {
       struct canvas_control *c = &frame->controls[i];
-      c->marked = !frame->lab && bank->marked[i];
+      c->binding_flags = frame->repeat.batch_count ? bank->binding_flags[i] : 0;
+      c->marked = !frame->lab && !frame->repeat.batch_count && bank->marked[i];
       c->repeat = frame->repeat.copies && bank->modified[i];
       if (frame->align_valid)
          c->offset = bank->alignment[i];
@@ -3195,7 +3200,7 @@ static void overlay_canvas_repeat_open(unsigned index)
 }
 
 static void overlay_canvas_binding_open(unsigned index);
-static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index);
+static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index, bool listen);
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -4870,7 +4875,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.pressed = down;
       overlay_canvas.delete_held = delete_down;
       overlay_canvas_batch_input(menu_st, action, press, down, right,
-            pointer_x, pointer_y, w, view.bar);
+            pointer_x, pointer_y, w, &view);
       return;
    }
    if (overlay_canvas.repeat.direct)

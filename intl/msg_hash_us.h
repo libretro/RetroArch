@@ -43526,6 +43526,14 @@ MSG_HASH(
    "Replace (Unbind Other)"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_OVERVIEW,
+   "Binding Overview"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_SUMMARY,
+   "! Duplicate %u     - Unassigned %u     * Modified %u"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_OPEN,
    "Sequential Capture..."
    )
