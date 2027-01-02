@@ -18048,6 +18048,21 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       }
       label->x = x;
    }
+   /* Preserve the overflow priority when moving Resume to the right edge. */
+   if (ozone->footer_labels.resume.show)
+   {
+      ozone_footer_label_t *resume = &ozone->footer_labels.resume;
+      float span = resume->width + icon_spacer;
+      resume->x = (float)video_width - footer_margin - resume->width
+            - ozone->footer_labels.text_offset;
+      right->x -= span;
+      if (show_ok)
+         left->x -= span;
+      if (ozone->footer_labels.more.show)
+         ozone->footer_labels.more.x -= span;
+      if (prioritize_manage && ozone->footer_labels.manage.show)
+         ozone->footer_labels.manage.x -= span;
+   }
    if (!ozone->more_open && game_options)
    {
       const ozone_footer_label_t *options = &ozone->footer_labels.confirm[OZONE_CONFIRM_OPTIONS];
