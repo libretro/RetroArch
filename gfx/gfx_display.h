@@ -404,6 +404,8 @@ struct gfx_display
    /* The mesh an effect is being drawn over, for the driver's pipeline
     * code to draw from; NULL outside that draw. */
    const struct gfx_display_mesh *effect_mesh;
+   /* Non-NULL while the effect mesh borrows the tail of another mesh. */
+   const struct gfx_display_mesh *effect_parent;
    /* How many of its vertices the effect draws, from the first */
    unsigned effect_vertices;
    /* The ribbon the next prepass draws the glow of, its alpha, whether
@@ -616,6 +618,10 @@ const gfx_display_mesh_t *gfx_display_mesh_fullscreen(void);
  * positions as coordinates, for drivers that stream them; NULL when
  * the mesh keeps none. Drawing thread only. */
 struct video_coords *gfx_display_effect_coords(gfx_display_t *p_disp);
+/* For drivers caching vertex buffers by mesh ID. Draw effect_vertices
+ * vertices starting at @first in the returned mesh. Drawing thread only. */
+const gfx_display_mesh_t *gfx_display_effect_mesh_range(
+      const gfx_display_t *p_disp, unsigned *first);
 /* Borrowed until the next effect draw, on the drawing thread.
  * gfx_display_ribbon_data is GFX_DISPLAY_RIBBON_BYTES long: 50 vec4s. */
 #define GFX_DISPLAY_RIBBON_BYTES (50 * 4 * sizeof(float))

@@ -4637,10 +4637,11 @@ static void metal_display_draw(metal_display_t *disp,
    if (     draw->effect
          && (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_MESH))
    {
-      const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
+      unsigned first;
+      const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(disp_get_ptr(), &first);
       if (!mesh)
          return;
-      /* The whole mesh, once: effects draw the first vertex_count */
+      /* The sheet, glow and fine lights share one immutable buffer. */
       if (!disp->ribbon_vbo || disp->ribbon_mesh_id != mesh->id)
       {
          RARCH_STRUCT_ASSIGN(disp->ribbon_vbo, RARCH_AUTORELEASE_R([disp->context->device
@@ -4659,7 +4660,7 @@ static void metal_display_draw(metal_display_t *disp,
          disp->ribbon_mesh_id = mesh->id;
       }
       range.buffer = disp->ribbon_vbo;
-      range.offset = 0;
+      range.offset = (NSUInteger)first * sizeof(SpriteVertex);
    }
    else
    {

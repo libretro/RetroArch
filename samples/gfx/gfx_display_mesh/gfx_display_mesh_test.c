@@ -134,6 +134,8 @@ static const float *rec_effect_vertex;
 static unsigned     rec_effect_vertices;
 static float        rec_effect_time;
 static unsigned rec_dust_draws;
+static uint32_t rec_cached_mesh;
+static unsigned rec_mesh_uploads;
 static unsigned rec_dust_soft_lights;
 static unsigned rec_dust_airborne;
 static unsigned rec_dust_undersampled;
@@ -147,6 +149,19 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
 {
    struct video_coords *ec = gfx_display_effect_coords(p);
    (void)data; (void)vd;
+   if (ec)
+   {
+      unsigned first;
+      const gfx_display_mesh_t *source = gfx_display_effect_mesh_range(p, &first);
+      CHECK(source && first + ec->vertices <= source->vertex_count
+            && source->positions + first * 2 == ec->vertex,
+            "cached mesh range matches the streamed effect coordinates");
+      if (source && rec_cached_mesh != source->id)
+      {
+         rec_cached_mesh = source->id;
+         rec_mesh_uploads++;
+      }
+   }
    rec_pipeline_calls++;
    rec_pipeline_effect = d->effect;
    rec_effect_vertex   = ec ? ec->vertex : NULL;
@@ -1320,10 +1335,14 @@ int main(void)
          {
             md.bloom = true;
             md.time = test_time;
+            rec_cached_mesh = rec_mesh_uploads = 0;
             rec_dust_draws = rec_distinct_dust = 0;
             rec_dust_soft_lights = rec_dust_airborne = 0;
             rec_dust_phase_matches = true;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
+            CHECK(rec_mesh_uploads == 1 && rec_cached_mesh == stars->id
+                  && !p_disp->effect_parent,
+                  "sheet, glow and seven light cohorts use one cached mesh");
             CHECK(rec_bloom_vertices == 4,
                   "inline bloom captures the sheet without sparkle boxes");
             CHECK(rec_effect_vertices == GFX_DISPLAY_RIBBON_STAR_VERTICES
@@ -1354,6 +1373,9 @@ int main(void)
             rec_ctx.bloom_composite = rec_bloom_composite;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             gfx_display_bloom_prepass(NULL, test_time);
+            CHECK(rec_mesh_uploads == 1 && rec_cached_mesh == stars->id
+                  && !p_disp->effect_parent,
+                  "output size changes and deferred glow reuse the same mesh");
             CHECK(rec_bloom_vertices == 4,
                   "deferred bloom also captures the sheet alone");
             md.vertex_count = 2;
