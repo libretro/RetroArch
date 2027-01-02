@@ -10935,6 +10935,9 @@ void video_driver_update_viewport(
    const gfx_ctx_driver_t *ctx     = &video_st->current_video_context;
    void *ctx_data                  = (void*)video_st->context_data;
    unsigned dims                   = vp->full_dims;
+#if defined(HAVE_MENU) && defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+   bool media_first;
+#endif
 
    vp->pos  = VIDEO_POS_PACK(0, 0);
    vp->dims = vp->full_dims;
@@ -10950,12 +10953,13 @@ void video_driver_update_viewport(
    /* Fit inside the game pane even with integer scaling, a custom
     * viewport or a bezel that would otherwise overlap the player.
     * Full-window UI passes already returned above. */
-   dims = ozone_game_media_area(vp->full_dims);
+   dims = ozone_game_media_area(vp->full_dims, &media_first);
    if (dims != vp->full_dims)
    {
       unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
       unsigned sw = w, sh = h;
-      unsigned top = y_down ? 0 : VIDEO_SCALE_H(vp->full_dims) - h;
+      unsigned left = media_first ? VIDEO_SCALE_W(vp->full_dims) - w : 0;
+      unsigned top = y_down == media_first ? VIDEO_SCALE_H(vp->full_dims) - h : 0;
       if (video_driver_aspect_ratio > 0.0f)
       {
          if (video_driver_aspect_ratio > (float)w / h)
@@ -10964,7 +10968,7 @@ void video_driver_update_viewport(
             sw = (unsigned)(h * video_driver_aspect_ratio);
       }
       vp->dims = VIDEO_SCALE_PACK(MAX(1, sw), MAX(1, sh));
-      vp->pos  = VIDEO_POS_PACK((w - sw) / 2, top + (h - sh) / 2);
+      vp->pos  = VIDEO_POS_PACK(left + (w - sw) / 2, top + (h - sh) / 2);
       return;
    }
 #endif

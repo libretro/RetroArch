@@ -1335,6 +1335,7 @@ typedef struct settings
       bool multimedia_builtin_imageviewer_enable;
       bool media_player_beside_menu;
       bool media_player_split_game;
+      bool media_player_swap_panes;
       bool media_player_split_queue;
       bool media_player_continuous;
       bool media_player_crt_switch;

@@ -139,6 +139,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_VIEW_MENU,
    OZONE_SHAPE_VIEW_QUEUE,
    OZONE_SHAPE_VIEW_GAME,
+   OZONE_SHAPE_VIEW_SWAP,
    OZONE_SHAPE_VIEW_STEREO,
    OZONE_SHAPE_OVERRIDE,
    OZONE_SHAPE_STREAM,
@@ -790,6 +791,16 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
                else
                   OZ_POLY(queue,false);
             }
+         }
+         break;
+      case OZONE_SHAPE_VIEW_SWAP:
+         {
+            static const ozone_point_t right[] = {{40,9},{57,21},{40,33}};
+            static const ozone_point_t left[] = {{24,31},{7,43},{24,55}};
+            OZ_BOX(26,21,17,3,2,false);
+            OZ_BOX(38,43,17,3,2,false);
+            OZ_POLY(right,false);
+            OZ_POLY(left,false);
          }
          break;
       case OZONE_SHAPE_VIEW_GAME:

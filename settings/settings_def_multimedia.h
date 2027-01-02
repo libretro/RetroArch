@@ -39,6 +39,12 @@ S_UINT(media_player_game_share, MEDIA_PLAYER_GAME_SHARE,
       "Game Screen Share",
       "Select Game + Media again to change the split. Open a movie or song from Load Content, then resume the game.")
 
+S_BOOL(media_player_swap_panes, MEDIA_PLAYER_SWAP_PANES,
+      "media_player_swap_panes",
+      false, SD_FLAG_NONE, 0, 0,
+      "Swap Panes",
+      "In Game + Media, place the game on the right in landscape or below the player in portrait.")
+
 S_BOOL(media_player_split_game, MEDIA_PLAYER_SPLIT_GAME,
       "media_player_split_game",
       false, SD_FLAG_NONE, 0, 0,

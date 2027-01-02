@@ -75,6 +75,15 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    ozone_views_cell_t c;
    if (i < 0 || i >= count)
       return false;
+#if OZONE_VIEW_MODES == 4
+   if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i == OZONE_VIEW_MODES)
+   {
+      settings_t *settings = config_get_ptr();
+      settings->bools.media_player_swap_panes = !settings->bools.media_player_swap_panes;
+      settings->flags |= SETTINGS_FLG_MODIFIED;
+      return true;
+   }
+#endif
    if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i < OZONE_VIEW_MODES)
    {
       settings_t *settings = config_get_ptr();
@@ -179,6 +188,13 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       else switch (id)
       {
+         case MENU_ENUM_LABEL_MEDIA_PLAYER_SWAP_PANES:
+            glyph = OZ_VIEW_SWAP;
+            color = ozone_home_style[glyph].color;
+            label = msg_hash_to_str(ozone_home_style[glyph].label);
+            help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SWAP_PANES;
+            checked = settings->bools.media_player_swap_panes;
+            break;
          case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
             help = MENU_ENUM_SUBLABEL_VIDEO_GAME_SCREENS_SETTINGS;
             break;
@@ -234,7 +250,9 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          for (pane = 0; pane < 2; pane++)
          {
             int length = pane ? span - gutter - game : game;
-            int offset = (pane ? game + gutter : 0) - span / 2;
+            int start = pane ? game + gutter : 0;
+            int offset = (settings->bools.media_player_swap_panes
+                  ? span - start - length : start) - span / 2;
             int x = cx + (wide ? offset : -cross / 2);
             int y = cy + (wide ? -cross / 2 : offset);
             int pw = wide ? length : cross;

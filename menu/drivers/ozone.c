@@ -703,7 +703,10 @@ static unsigned ozone_game_share(const settings_t *settings)
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
 
-/* 0 hidden, 1 inset, 30..70 game percentage. Only the latter changes the
+enum { OZONE_MEDIA_FIRST = 0x100 };
+
+/* 0 hidden, 1 inset, 30..70 game percentage with optional order bit.
+ * Publish both in one atomic operation. Only a split changes the
  * cached game viewport. Publish before asking drivers to resize. */
 static void ozone_side_set_layout(int layout)
 {
@@ -712,10 +715,12 @@ static void ozone_side_set_layout(int layout)
       video_driver_apply_state_changes();
 }
 
-unsigned ozone_game_media_area(unsigned dims)
+unsigned ozone_game_media_area(unsigned dims, bool *media_first)
 {
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned share = retro_atomic_load_acquire_int(&ozone_side_visible);
+   *media_first = (share & OZONE_MEDIA_FIRST) != 0;
+   share &= ~OZONE_MEDIA_FIRST;
    if (share <= 1 || w < 2 || h < 2)
       return dims;
    return w >= h ? VIDEO_SCALE_PACK(MAX(1U, w * share / 100), h)
@@ -12370,15 +12375,16 @@ void ozone_game_media_draw(video_frame_info_t *info)
    unsigned w = VIDEO_SCALE_W(info->dims);
    unsigned h = VIDEO_SCALE_H(info->dims);
    unsigned area, x, y;
+   bool media_first;
    if (!ozone_game_media_showing() || (info->menu_st_flags & MENU_ST_FLAG_ALIVE))
       return;
-   area = ozone_game_media_area(info->dims);
+   area = ozone_game_media_area(info->dims, &media_first);
    if (area != info->dims)
    {
       x = w >= h ? VIDEO_SCALE_W(area) : 0;
       y = w >= h ? 0 : VIDEO_SCALE_H(area);
       gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media,
-            x, y, VIDEO_SCALE_PACK(w - x, h - y),
+            media_first ? 0 : x, media_first ? 0 : y, VIDEO_SCALE_PACK(w - x, h - y),
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
       return;
    }
@@ -20381,10 +20387,17 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
    else if (ozone->player.active && runloop_content_loaded()
          && !runloop_is_content_switching())
    {
+      const settings_t *settings = config_get_ptr();
+      int layout = 1;
+      if (settings->bools.media_player_split_game)
+      {
+         layout = (int)ozone_game_share(settings);
+         if (settings->bools.media_player_swap_panes)
+            layout |= OZONE_MEDIA_FIRST;
+      }
       ozone->player.focus = 0;
       ozone->player.pressed = false;
-      ozone_side_set_layout(config_get_ptr()->bools.media_player_split_game
-            ? (int)ozone_game_share(config_get_ptr()) : 1);
+      ozone_side_set_layout(layout);
    }
    else
 #endif

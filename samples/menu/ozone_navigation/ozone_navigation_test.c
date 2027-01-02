@@ -3411,7 +3411,7 @@ static void check_video_views(ozone_handle_t *ozone)
    size_t selection = menu->selection_ptr;
    bool init = !config_get_ptr();
    settings_t *settings;
-   bool beside, queue, split_game;
+   bool beside, queue, split_game, swap;
    unsigned share;
    unsigned flags, i, j;
    if (init)
@@ -3419,6 +3419,8 @@ static void check_video_views(ozone_handle_t *ozone)
    settings = config_get_ptr();
    share = settings->uints.media_player_game_share;
    settings->uints.media_player_game_share = 60;
+   swap = settings->bools.media_player_swap_panes;
+   settings->bools.media_player_swap_panes = false;
    split_game = settings->bools.media_player_split_game;
    beside = settings->bools.media_player_beside_menu;
    queue = settings->bools.media_player_split_queue;
@@ -3438,10 +3440,14 @@ static void check_video_views(ozone_handle_t *ozone)
       if (token)
       {
          menu_displaylist_build_list(&rows, settings, DISPLAYLIST_VIDEO_VIEWS_LIST, false);
-         CHECK(rows.size >= OZONE_VIEW_MODES + 4 && rows.size <= OZONE_VIEW_MODES + 5 && rows.list[1].label
+         CHECK(rows.size >= 2 * OZONE_VIEW_MODES + 1 && rows.size <= 2 * OZONE_VIEW_MODES + 2 && rows.list[1].label
                && string_is_equal(rows.list[1].label, "media_player_beside_menu")
                && string_is_equal(rows.list[2].label, "media_player_split_queue"),
                "Layout choices precede the shortcuts");
+#if OZONE_VIEW_MODES == 4
+         CHECK(rows.size > 4 && string_is_equal(rows.list[4].label, "media_player_swap_panes"),
+               "Swap Panes follows the layout choices");
+#endif
          menu_setting_free(token);
          free(token);
       }
@@ -3475,11 +3481,12 @@ static void check_video_views(ozone_handle_t *ozone)
    {
       runloop_state_t *runloop = runloop_state_get_ptr();
       bool loaded = runloop_content_loaded();
+      bool media_first;
       runloop->current_core.flags |= RETRO_CORE_FLAG_GAME_LOADED;
       ozone_player_toggle(ozone, false);
 #if OZONE_VIEW_MODES == 4
-      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720)) == VIDEO_SCALE_PACK(768,720)
-            && ozone_game_media_area(VIDEO_SCALE_PACK(540,960)) == VIDEO_SCALE_PACK(540,576),
+      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720), &media_first) == VIDEO_SCALE_PACK(768,720)
+            && ozone_game_media_area(VIDEO_SCALE_PACK(540,960), &media_first) == VIDEO_SCALE_PACK(540,576),
             "Game and media share the long axis in either orientation");
       for (i = 0; i < 5; i++)
       {
@@ -3488,15 +3495,28 @@ static void check_video_views(ozone_handle_t *ozone)
          CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
                && ozone_game_share(settings) == percent, "Cycle split proportions");
          ozone_player_toggle(ozone, false);
-         CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1000,600)) == VIDEO_SCALE_PACK(percent*10,600)
-               && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000)) == VIDEO_SCALE_PACK(600,percent*10),
+         CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first) == VIDEO_SCALE_PACK(percent*10,600)
+               && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000), &media_first) == VIDEO_SCALE_PACK(600,percent*10),
                "Resume uses the selected game percentage");
+         ozone_player_toggle(ozone, true);
+         menu->selection_ptr = OZONE_VIEW_MODES;
+         CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && ozone_views_mode(settings) == 3,
+               "Swap preserves Game + Media");
+         ozone_player_toggle(ozone, false);
+         CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)
+               == VIDEO_SCALE_PACK(percent*10,600) && media_first,
+               "Swapping retains game size and moves media first");
+         ozone_player_toggle(ozone, true);
+         CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && !settings->bools.media_player_swap_panes,
+               "Swap again restores pane order");
+         menu->selection_ptr = 3;
+         ozone_player_toggle(ozone, false);
       }
 #endif
       CHECK(ozone_game_media_showing() && ozone->player.active && !ozone->player.focus,
             "Resume transfers playback to the game and releases controls");
       ozone_player_toggle(ozone, true);
-      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720)) == VIDEO_SCALE_PACK(1280,720),
+      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720), &media_first) == VIDEO_SCALE_PACK(1280,720),
             "Reopening the menu restores the full viewport");
       CHECK(!ozone_game_media_showing() && ozone->player.active,
             "Reopening the menu retains playback without a second picture");
@@ -3512,6 +3532,7 @@ static void check_video_views(ozone_handle_t *ozone)
    ozone_player_action(ozone, MENU_ACTION_OK);
    CHECK(!ozone->player.active && !ozone->player.focus, "Stop releases the player");
    settings->uints.media_player_game_share = share;
+   settings->bools.media_player_swap_panes = swap;
    settings->bools.media_player_split_game = split_game;
    settings->bools.media_player_beside_menu = beside;
    settings->bools.media_player_split_queue = queue;
