@@ -421,9 +421,11 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          uintptr_t texture = item->button != MENU_SYMBOL_NONE
                ? menu_button_texture(item->button, (float)MIN(icon,120))
                : GFX_SURFACE_HANDLE(theme->quick[glyph]);
+         int stripe = selected && active ? gap : 0;
          if (width <= u)
             inset = gap;
-         menu_tile_quad(info,left+inset,y+inset,width-2*inset,u-2*inset,
+         /* The opaque selection stripe covers the full tile height. */
+         menu_tile_quad(info,left+inset+stripe,y+inset,width-2*inset-stripe,u-2*inset,
                selected ? theme->selection : theme->header,selected ? 0.92f : 0.24f,NULL);
          if (item->running && width >= 2*u)
          {
@@ -688,6 +690,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
 {
    struct quick_page *q = &quick_view;
    int u, x, end, gap, pass;
+   bool actions;
    struct quick_masks masks;
    float scale;
    const char *footer = NULL;
@@ -803,6 +806,12 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       return true;
    }
    menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.78f,NULL);
+   actions = q->slot_preview || q->slot_saved || q->slot_overwrite ||
+         q->favorite_action || q->compare_action;
+   /* Batch the divider with the panel or with the footer actions.
+    * Keep footer backgrounds after the text pass for blend state. */
+   if (!actions)
+      menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
    if (quick_layout.caption_font != font || quick_layout.generation != font_driver_get_generation())
    {
       memset(quick_layout.columns,0,sizeof(quick_layout.columns));
@@ -929,15 +938,16 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             quick_layout.stacked ? u*2/5 : u*2/3,info->dims,theme->header_text,
             TEXT_ALIGN_LEFT,quick_layout.heading_scale,false,0.0f,false);
    }
-   menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
+   if (actions)
+      menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
    if (menu_quick_backdrop())
    {
       menu_tiles_viewport(info,false);
       return true;
    }
-   if (q->slot_preview || q->slot_saved || q->slot_overwrite || q->favorite_action || q->compare_action)
+   if (actions)
    {
-      int i, y = (QUICK_ROWS+1)*u;
+      int i, y = (QUICK_ROWS+1)*u, hover = -1;
       int first = q->compare_action && !q->favorite_action ? 1 : 0;
       int last = q->favorite_action && !q->compare_action ? 1 : 2;
       int width = end/(last-first);
@@ -977,12 +987,17 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       for (i = first; i < last; i++)
       {
          int left = (q->slot_saved ? i : i-first)*width;
-         bool hover = q->mouse_x >= left && q->mouse_x < left + width
-               && q->mouse_y >= y && q->mouse_y < y+u;
+         if (q->mouse_x >= left && q->mouse_x < left+width &&
+               q->mouse_y >= y && q->mouse_y < y+u)
+            hover = i;
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
-               hover ? theme->selection : theme->header,0.92f,NULL);
+               hover == i ? theme->selection : theme->header,0.92f,NULL);
+      }
+      for (i = first; i < last; i++)
+      {
+         int left = (q->slot_saved ? i : i-first)*width;
          gfx_display_draw_text(font,quick_layout.footer[i],left+width/2,y+u*5/8,info->dims,
-               hover ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,
+               hover == i ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,
                quick_layout.action_scale,false,0.0f,false);
       }
       footer = "";
