@@ -417,6 +417,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
          rows[n++] = MSG_OVERLAY_EDIT_STYLES;
       if (!locked)
       {
+         if (multi || grouped)
+            rows[n++] = MSG_OVERLAY_EDIT_TRANSFORM;
          rows[n++] = MSG_OVERLAY_EDIT_GROW;
          rows[n++] = MSG_OVERLAY_EDIT_SHRINK;
       }
@@ -448,6 +450,19 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
          overlay_canvas_style_feedback(MSG_OVERLAY_STYLE_COPIED);
          return;
       }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_TRANSFORM)
+   {
+      rows[n++] = MSG_OVERLAY_EDIT_GROW;
+      rows[n++] = MSG_OVERLAY_EDIT_SHRINK;
+      rows[n++] = MSG_OVERLAY_EDIT_TURN_RIGHT;
+      rows[n++] = MSG_OVERLAY_EDIT_TURN_LEFT;
+      rows[n++] = MSG_OVERLAY_EDIT_MIRROR_X;
+      rows[n++] = MSG_OVERLAY_EDIT_MIRROR_Y;
+      rows[n++] = MSG_OVERLAY_EDIT_WIDEN;
+      rows[n++] = MSG_OVERLAY_EDIT_NARROW;
+      rows[n++] = MSG_OVERLAY_EDIT_TALLER;
+      rows[n++] = MSG_OVERLAY_EDIT_SHORTER;
    }
    else if (choice == MSG_OVERLAY_EDIT_ALIGN)
    {
@@ -683,17 +698,33 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
             choice == MSG_OVERLAY_EDIT_GRID ? 2 : 0;
       return;
    }
-   else if (choice >= MSG_OVERLAY_EDIT_ROW && choice <= MSG_OVERLAY_EDIT_BACK)
+   else if (choice >= MSG_OVERLAY_EDIT_ROW && choice <= MSG_OVERLAY_EDIT_SHORTER)
    {
       static const enum overlay_arrange_action actions[] = {
          OVERLAY_ARRANGE_ROW, OVERLAY_ARRANGE_COLUMN, OVERLAY_ARRANGE_SPACE_X,
          OVERLAY_ARRANGE_SPACE_Y, OVERLAY_ARRANGE_GROW, OVERLAY_ARRANGE_SHRINK,
          OVERLAY_ARRANGE_GROUP, OVERLAY_ARRANGE_UNGROUP, OVERLAY_ARRANGE_LOCK,
-         OVERLAY_ARRANGE_UNLOCK, OVERLAY_ARRANGE_FRONT, OVERLAY_ARRANGE_BACK
+         OVERLAY_ARRANGE_UNLOCK, OVERLAY_ARRANGE_FRONT, OVERLAY_ARRANGE_BACK,
+         OVERLAY_ARRANGE_TURN_RIGHT, OVERLAY_ARRANGE_TURN_LEFT,
+         OVERLAY_ARRANGE_MIRROR_X, OVERLAY_ARRANGE_MIRROR_Y,
+         OVERLAY_ARRANGE_WIDEN, OVERLAY_ARRANGE_NARROW,
+         OVERLAY_ARRANGE_TALLER, OVERLAY_ARRANGE_SHORTER
       };
       enum overlay_arrange_action op = actions[choice - MSG_OVERLAY_EDIT_ROW];
       changed = overlay_editor_arrange(index, bank->marked_count > 1 ? bank->marked : NULL,
             bank->count, op, &first, &total);
+      /* Keep the same action focused for repeated adjustments. */
+      if (ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_GROW)
+      {
+         ctx->open = true;
+         if (!changed)
+         {
+            overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_TRANSFORM_LIMIT);
+            bank->refresh = true;
+            overlay_canvas_publish();
+            return;
+         }
+      }
       if (changed && (op == OVERLAY_ARRANGE_GROW || op == OVERLAY_ARRANGE_SHRINK))
          bank->planned = false;
       if (changed && (op == OVERLAY_ARRANGE_FRONT || op == OVERLAY_ARRANGE_BACK))

@@ -2113,6 +2113,16 @@ static void check_marquee_move(bool reverse)
    assert(input_overlay_v2_style_parse("circle", &overlay_canvas.copied_style));
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TRANSFORM);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TURN_RIGHT);
+   assert(arranged == OVERLAY_ARRANGE_TURN_RIGHT && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_MIRROR_Y);
+   assert(arranged == OVERLAY_ARRANGE_MIRROR_Y && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_WIDEN);
+   assert(arranged == OVERLAY_ARRANGE_WIDEN && overlay_canvas.bank->marked_count == 2);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STYLES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
    assert(!overlay_canvas.context.open && style_pastes == 2);

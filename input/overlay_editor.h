@@ -139,7 +139,15 @@ enum overlay_arrange_action
    OVERLAY_ARRANGE_LOCK,
    OVERLAY_ARRANGE_UNLOCK,
    OVERLAY_ARRANGE_FRONT,
-   OVERLAY_ARRANGE_BACK
+   OVERLAY_ARRANGE_BACK,
+   OVERLAY_ARRANGE_TURN_RIGHT,
+   OVERLAY_ARRANGE_TURN_LEFT,
+   OVERLAY_ARRANGE_MIRROR_X,
+   OVERLAY_ARRANGE_MIRROR_Y,
+   OVERLAY_ARRANGE_WIDEN,
+   OVERLAY_ARRANGE_NARROW,
+   OVERLAY_ARRANGE_TALLER,
+   OVERLAY_ARRANGE_SHORTER
 };
 bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       enum overlay_arrange_action action, unsigned *first, unsigned *total);

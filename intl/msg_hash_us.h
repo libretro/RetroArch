@@ -43354,6 +43354,46 @@ MSG_HASH(
    "Send to Back"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TURN_RIGHT,
+   "Rotate 90° Right"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TURN_LEFT,
+   "Rotate 90° Left"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MIRROR_X,
+   "Mirror Left and Right"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MIRROR_Y,
+   "Mirror Top and Bottom"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_WIDEN,
+   "Wider Spacing"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_NARROW,
+   "Narrower Spacing"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TALLER,
+   "More Vertical Space"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SHORTER,
+   "Less Vertical Space"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRANSFORM,
+   "Transform Selection..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRANSFORM_LIMIT,
+   "No room or no change for this selection."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TOOLS,
    "Edit Button..."
    )

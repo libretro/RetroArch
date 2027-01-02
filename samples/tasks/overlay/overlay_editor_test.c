@@ -766,6 +766,45 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       }
    }
+   /* Rotate the four-button row at a corner without changing physical
+    * spacing. Its group must follow even from a single child selection. */
+   {
+      unsigned first = n, total = 0, op;
+      float ax, ay, bx, by, rw, rh, span;
+      REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_FOUR, 0, 1, &added));
+      REQUIRE(overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
+      REQUIRE(overlay_editor_bounds(n+3, true, &bx, &by, &rw, &rh));
+      span = (bx - ax) * overlay_editor_aspect();
+      REQUIRE(!overlay_editor_arrange(n, NULL, n+4, OVERLAY_ARRANGE_TALLER, &first, &total));
+      REQUIRE(overlay_editor_arrange(n+2, NULL, n+4, OVERLAY_ARRANGE_TURN_RIGHT, &first, &total));
+      REQUIRE(total == 4 && overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
+      REQUIRE(overlay_editor_bounds(n+3, true, &bx, &by, &rw, &rh));
+      REQUIRE(fabs(ax-bx) < 0.00001f && fabs(by-ay-span) < 0.00001f && by+rh <= 1.00001f);
+      REQUIRE(overlay_editor_undo() && overlay_editor_redo() && overlay_editor_undo());
+      while (overlay_editor_count() > n)
+         REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
+      REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_SIX, 0.5f, 0.5f, &added));
+      for (op = OVERLAY_ARRANGE_TURN_RIGHT; op <= OVERLAY_ARRANGE_SHORTER; op += 2)
+      {
+         float tx, ty, tw, th;
+         REQUIRE(overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
+         REQUIRE(overlay_editor_arrange(n, NULL, n+6, (enum overlay_arrange_action)op, &first, &total));
+         REQUIRE(overlay_editor_bounds(n, true, &tx, &ty, &tw, &th));
+         REQUIRE(rw == tw && rh == th && (ax != tx || ay != ty));
+         REQUIRE(overlay_editor_arrange(n, NULL, n+6, (enum overlay_arrange_action)
+               (op == OVERLAY_ARRANGE_MIRROR_X ? op : op + 1), &first, &total));
+         REQUIRE(overlay_editor_bounds(n, true, &tx, &ty, &tw, &th));
+         REQUIRE(fabs(ax-tx) < 0.00001f && fabs(ay-ty) < 0.00001f);
+      }
+      REQUIRE(overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_MIRROR_Y, &first, &total));
+      REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &rw, &rh) && by > ay);
+      REQUIRE(overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_LOCK, &first, &total));
+      REQUIRE(!overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_TURN_LEFT, &first, &total));
+      REQUIRE(overlay_editor_undo() && !overlay_editor_locked(n));
+      while (overlay_editor_count() > n)
+         REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
+      REQUIRE(overlay_editor_count() == n);
+   }
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
    REQUIRE(added == n + 1 && overlay_editor_count() == n + 9);
    REQUIRE(overlay_editor_group_parent(added) == n && overlay_editor_group_parent(added+2) == n+2);

@@ -1696,7 +1696,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       panel->y = sheet ? h - height : bar;
    }
    /* Put the live shape controls opposite the selected button. */
-   if (ctx->browsing_styles || (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE))
+   if (ctx->browsing_styles || (ctx->tool_count && (ctx->tools[0] == MSG_OVERLAY_EDIT_GROW ||
+         (ctx->style && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE))))
    {
       if (sheet && ctx->y > 0.5f)
          panel->y = bar;
@@ -3199,7 +3200,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       enum msg_hash_enums choice;
       unsigned added;
-      if (ctx->style)
+      if (ctx->style || (ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_GROW))
       {
          overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
          overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);

@@ -29,6 +29,63 @@ static bool editor_layer_selection(struct editor_arrange_item *items,
    return true;
 }
 
+/* Rotate in page pixels, then translate the whole selection just enough
+ * to fit. Never clamp individual buttons and distort their spacing. */
+static bool editor_transform_positions(struct editor_arrange_item *items,
+      unsigned size, enum overlay_arrange_action action, float cx, float cy)
+{
+   float aspect = overlay_editor_aspect();
+   float min_x = -400, max_x = 400, min_y = -400, max_y = 400;
+   float shift_x, shift_y;
+   unsigned i;
+   bool changed = false;
+   if (size < 2 || !(aspect > 0))
+      return false;
+   for (i = 0; i < size; i++)
+   {
+      struct editor_arrange_item *item = &items[i];
+      float x = item->x - cx, y = item->y - cy;
+      float tx = x, ty = y, px, py, w, h, vw, vh;
+      switch (action)
+      {
+         case OVERLAY_ARRANGE_TURN_RIGHT: tx = -y / aspect; ty = x * aspect; break;
+         case OVERLAY_ARRANGE_TURN_LEFT:  tx = y / aspect; ty = -x * aspect; break;
+         case OVERLAY_ARRANGE_MIRROR_X:   tx = -x; break;
+         case OVERLAY_ARRANGE_MIRROR_Y:   ty = -y; break;
+         case OVERLAY_ARRANGE_WIDEN:      tx *= 1.1f; break;
+         case OVERLAY_ARRANGE_NARROW:     tx /= 1.1f; break;
+         case OVERLAY_ARRANGE_TALLER:     ty *= 1.1f; break;
+         case OVERLAY_ARRANGE_SHORTER:    ty /= 1.1f; break;
+         default: return false;
+      }
+      item->dx = tx - x;
+      item->dy = ty - y;
+      if (!overlay_editor_bounds(item->index, false, &px, &py, &w, &h) ||
+          !overlay_editor_bounds(item->index, true, &px, &py, &vw, &vh))
+         return false;
+      w = MAX(w, vw);
+      h = MAX(h, vh);
+      px = cx + tx;
+      py = cy + ty;
+      min_x = MAX(min_x, w - px);
+      max_x = MIN(max_x, 1 - w - px);
+      min_y = MAX(min_y, h - py);
+      max_y = MIN(max_y, 1 - h - py);
+      if (fabs(item->dx) > 0.000001f || fabs(item->dy) > 0.000001f)
+         changed = true;
+   }
+   if (!changed || min_x > max_x || min_y > max_y)
+      return false;
+   shift_x = MAX(min_x, MIN(0.0f, max_x));
+   shift_y = MAX(min_y, MIN(0.0f, max_y));
+   for (i = 0; i < size; i++)
+   {
+      items[i].dx += shift_x;
+      items[i].dy += shift_y;
+   }
+   return true;
+}
+
 bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       enum overlay_arrange_action action, unsigned *first, unsigned *total)
 {
@@ -37,6 +94,7 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
    float left = 400, right = -400, top = 400, bottom = -400;
    float factor = action == OVERLAY_ARRANGE_GROW ? 1.1f : 1.0f / 1.1f;
    bool scale = action == OVERLAY_ARRANGE_GROW || action == OVERLAY_ARRANGE_SHRINK;
+   bool transform = action >= OVERLAY_ARRANGE_TURN_RIGHT;
    bool align = action <= OVERLAY_ARRANGE_SPACE_Y;
    bool horizontal = action == OVERLAY_ARRANGE_COLUMN || action == OVERLAY_ARRANGE_SPACE_X;
    bool layer = action == OVERLAY_ARRANGE_FRONT || action == OVERLAY_ARRANGE_BACK;
@@ -60,7 +118,7 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       item = &items[size++];
       item->index = i;
       item->parent = overlay_editor_group_parent(i);
-      if ((scale || align) && overlay_editor_locked(i))
+      if ((scale || align || transform) && overlay_editor_locked(i))
          goto done;
       if (!overlay_editor_bounds(i, true, &item->x, &item->y, &w, &h))
          goto done;
@@ -83,6 +141,9 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
                break;
       } while (j < count);
    }
+   if (transform && !editor_transform_positions(items, size, action,
+            (left + right) * 0.5f, (top + bottom) * 0.5f))
+      goto done;
    if (align || scale)
       for (i = 0; i < size; i++)
       {
@@ -138,7 +199,7 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
    else for (i = 0; i < size; i++)
    {
       unsigned id = items[i].index;
-      if (align || scale)
+      if (align || scale || transform)
       {
          if (!editor_move_one(id, items[i].dx, items[i].dy))
             goto rollback;
