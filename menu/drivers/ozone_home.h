@@ -105,11 +105,11 @@ static void ozone_home_scene_pixels(uint32_t *pixels, unsigned scene, unsigned f
       pixels[x] = 0xffffffu;
 }
 
-/* Twice the native resolution of Retro. Shape the skyline once per
- * column. Only the star intensity depends on the animation frame. */
-static void ozone_home_detailed_pixels(uint32_t *pixels, unsigned scene, unsigned frame)
+/* Build one coverage map per landscape. Values 0..2 encode star
+ * phases, below the darkest sky (9). Opaque scenery hides stars. */
+#define OZONE_HOME_DETAIL_PIXELS (164 * 256)
+static void ozone_home_detailed_map(uint8_t *map, unsigned scene)
 {
-   static const unsigned glow[] = {185, 245, 145};
    unsigned seed = 43 + 37 * scene;
    int sun = scene & 1 ? 166 : 90;
    int x, y;
@@ -129,27 +129,6 @@ static void ozone_home_detailed_pixels(uint32_t *pixels, unsigned scene, unsigne
          int r2 = dx * dx + dy * dy;
          unsigned a = 9 + y / 2;
          seed = seed * 1664525u + 1013904223u;
-         if (r2 < 6400)
-         {
-            unsigned halo = (6400 - r2) / 64;
-            a += halo * halo / 105;
-         }
-         if (y < 87 && (seed >> 24) < 2)
-            a = glow[((seed >> 16) + frame) % ARRAY_SIZE(glow)];
-         if (r2 < 1681 && (dy < 0 || dy % 8 < 7 - dy / 10))
-            a = 255;
-         if (y >= peak)
-            a = y < peak + 2 ? 103 : 69;
-         if (scene & 2)
-         {
-            if (y >= roof)
-               a = y > tower && u % 11 < 9 && u % 3 && y % 4 < 2
-                     && (seed >> 30) ? 148 : 34;
-         }
-         else if (y >= ridge)
-            a = y < ridge + 2 ? 65 : 38;
-         if (y >= shore || y >= shore - tree)
-            a = 13;
          if (y >= 147)
          {
             int distance = abs(dx + (y * 13 % 9) - 4);
@@ -159,11 +138,43 @@ static void ozone_home_detailed_pixels(uint32_t *pixels, unsigned scene, unsigne
             else if ((seed >> 26) == 0)
                a += 18;
          }
-         pixels[y * 256 + x] = (a << 24) | 0xffffffu;
+         else if (y >= shore || y >= shore - tree)
+            a = 13;
+         else if ((scene & 2) && y >= roof)
+            a = y > tower && u % 11 < 9 && u % 3 && y % 4 < 2
+                  && (seed >> 30) ? 148 : 34;
+         else if (!(scene & 2) && y >= ridge)
+            a = y < ridge + 2 ? 65 : 38;
+         else if (y >= peak)
+            a = y < peak + 2 ? 103 : 69;
+         else if (r2 < 1681 && (dy < 0 || dy % 8 < 7 - dy / 10))
+            a = 255;
+         else if (y < 87 && (seed >> 24) < 2)
+            a = (seed >> 16) % OZONE_HOME_SCENE_FRAMES;
+         else if (r2 < 6400)
+         {
+            unsigned halo = (6400 - r2) / 64;
+            a += halo * halo / 105;
+         }
+         map[y * 256 + x] = (uint8_t)a;
       }
    }
-   for (x = 164 * 256; x < 256 * 256; x++)
-      pixels[x] = 0xffffffu;
+}
+
+static void ozone_home_detailed_pixels(uint32_t *pixels,
+      const uint8_t *map, unsigned frame)
+{
+   static const unsigned glow[] = {185, 245, 145};
+   uint32_t palette[256];
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(glow); i++)
+      palette[i] = (glow[(i + frame) % ARRAY_SIZE(glow)] << 24) | 0xffffffu;
+   for (; i < ARRAY_SIZE(palette); i++)
+      palette[i] = (i << 24) | 0xffffffu;
+   for (i = 0; i < OZONE_HOME_DETAIL_PIXELS; i++)
+      pixels[i] = palette[map[i]];
+   for (; i < 256 * 256; i++)
+      pixels[i] = 0xffffffu;
 }
 
 /* Small, reusable pixel landscapes for titles with no local art.
@@ -175,6 +186,7 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
    unsigned side = detailed ? 256 : 128;
    menu_icon_batch_t *local = NULL;
    uint32_t *temp = NULL;
+   uint8_t *map = NULL;
 
    /* Live previews have no reset workspace. Small icon canvases on
     * handhelds also need a separate buffer for the detailed raster. */
@@ -188,18 +200,34 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
             return;
       }
    }
+   /* A batch owns its upload canvas, leaving the reset scratch
+    * available for the 41 KiB map. Serial uploads need both. */
+   if (detailed)
+   {
+      map = batch && scratch ? (uint8_t*)scratch
+            : (uint8_t*)malloc(OZONE_HOME_DETAIL_PIXELS);
+      if (!map)
+      {
+         menu_icon_batch_end(local);
+         free(temp);
+         return;
+      }
+   }
    if (h->detailed_landscapes != detailed)
       ozone_home_free_scenes(h);
    h->detailed_landscapes = detailed;
-   for (frame = 0; frame < ARRAY_SIZE(h->scenes[0]); frame++)
-      for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
+   for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
+   {
+      if (map)
+         ozone_home_detailed_map(map, scene);
+      for (frame = 0; frame < ARRAY_SIZE(h->scenes[scene]); frame++)
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
          uint32_t *owned = ozone_queued_pixels(surface, side);
          uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
          if (detailed)
-            ozone_home_detailed_pixels(pixels, scene, frame);
+            ozone_home_detailed_pixels(pixels, map, frame);
          else
             ozone_home_scene_pixels(pixels, scene, frame);
          image.width = image.height = side;
@@ -213,6 +241,9 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
          else
             menu_icon_batch_submit(batch, surface, &image, menu_icon_limit(0));
       }
+   }
+   if (map != (uint8_t*)scratch)
+      free(map);
    menu_icon_batch_end(local);
    free(temp);
 }

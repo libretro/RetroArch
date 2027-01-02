@@ -5144,18 +5144,24 @@ static void check_home_scenes(void)
       CHECK(!memcmp(still, pixels, sizeof(still)), "landscape loop closes");
    }
    {
+      uint8_t *map = (uint8_t*)pixels; /* Reuse the Retro frame buffer. */
       uint32_t *detail = (uint32_t*)malloc(256 * 256 * sizeof(*detail));
       CHECK(detail, "detailed landscape workspace");
       if (!detail)
          return;
       for (scene = 0; scene < 4; scene++)
       {
-         ozone_home_detailed_pixels(detail, scene, 0);
-         memcpy(still, detail + 128 * 256, sizeof(still));
+         ozone_home_detailed_map(map, scene);
+         ozone_home_detailed_pixels(detail, map, 0);
+         /* Keep 32 rows each of sky and shoreline. */
+         memcpy(still, detail, sizeof(still) / 2);
+         memcpy(still + 32 * 256, detail + 132 * 256, sizeof(still) / 2);
          for (frame = 1; frame < OZONE_HOME_SCENE_FRAMES; frame++)
          {
-            ozone_home_detailed_pixels(detail, scene, frame);
-            CHECK(!memcmp(still, detail + 128 * 256, sizeof(still)),
+            ozone_home_detailed_pixels(detail, map, frame);
+            CHECK(memcmp(still, detail, sizeof(still) / 2) != 0,
+                  "detailed stars twinkle");
+            CHECK(!memcmp(still + 32 * 256, detail + 132 * 256, sizeof(still) / 2),
                   "detailed reflections stay still");
             CHECK(detail[164 * 256] == 0xffffffu, "caption area stays clear");
          }
