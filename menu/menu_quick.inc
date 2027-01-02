@@ -23,8 +23,8 @@ struct quick_column
 
 struct quick_page
 {
-   struct quick_column root, middle, child;
-   char middle_title[192], preset[192];
+   struct quick_column root;
+   char preset[192];
    char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
    unsigned dims;
    int row, left, rail, slide, width;
@@ -36,6 +36,10 @@ struct quick_page
    int split_left, split_width;
    size_t level;
    bool pix16, shader_picker, slot_picker, preset_browser, compare_loading;
+   /* Keep optional columns last so an idle page compares only the
+    * visible layout. Level and rail geometry above detect transitions. */
+   struct quick_column child, middle;
+   char middle_title[192];
    /* Motion is published separately. Keep layout fields above this point. */
    int mouse_x, mouse_y, split_x;
    float focus;
@@ -1740,7 +1744,10 @@ publish:
       retro_atomic_store_release_int(&quick_visible, QUICK_ACTIVE);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
-      if (memcmp(&quick_pending,q,offsetof(struct quick_page, mouse_x)))
+      size_t bytes = !q->level ? offsetof(struct quick_page, child)
+            : q->left <= q->rail ? offsetof(struct quick_page, middle)
+            : offsetof(struct quick_page, mouse_x);
+      if (memcmp(&quick_pending,q,bytes))
       {
          quick_pending = *q;
          quick_dirty = true;
