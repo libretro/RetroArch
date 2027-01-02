@@ -8118,7 +8118,8 @@ static void d3d12_init_base(d3d12_video_t* d3d12)
 #ifdef __WINRT__
    DXGICreateFactory2(&d3d12->factory);
 #else
-   DXGICreateFactory1(&d3d12->factory);
+   if (!d3d12->factory && FAILED(DXGICreateFactory1(&d3d12->factory)))
+      return;
 #endif
    {
       settings_t *settings = config_get_ptr();
@@ -9097,12 +9098,19 @@ static void *d3d12_gfx_init(const video_info_t* video)
    settings_t*    settings = config_get_ptr();
    d3d12_video_t* d3d12    = (d3d12_video_t*)calloc(1, sizeof(*d3d12));
 
+#if defined(HAVE_THREADS) && !defined(__WINRT__) && !defined(DEBUG)
+   bool factory_started;
+#endif
    if (!d3d12)
       return NULL;
 #ifdef HAVE_DXGI_HDR
    d3d12->hdr_mode_latched = video_driver_hdr_main()->mode;
 #endif
 
+#if defined(HAVE_THREADS) && !defined(__WINRT__) && !defined(DEBUG)
+   /* Leave debug builds to enable the debug layer before creating DXGI. */
+   factory_started = dxgi_factory_start();
+#endif
 #ifdef HAVE_WINDOW
    win32_window_reset();
 #endif
@@ -9135,6 +9143,10 @@ static void *d3d12_gfx_init(const video_info_t* video)
    if (!win32_set_video_mode(d3d12, d3d12->vp.full_dims, video->fullscreen))
    {
       RARCH_ERR("[D3D12] win32_set_video_mode failed.\n");
+#if defined(HAVE_THREADS) && !defined(__WINRT__) && !defined(DEBUG)
+      if (factory_started)
+         d3d12->factory = dxgi_factory_take();
+#endif
       goto error;
    }
 
@@ -9167,6 +9179,10 @@ static void *d3d12_gfx_init(const video_info_t* video)
     * one that goes with a Windows window */
    input_driver_video_window(INPUT_WINDOW_WINDOWS, NULL);
 
+#if defined(HAVE_THREADS) && !defined(__WINRT__) && !defined(DEBUG)
+   if (factory_started)
+      d3d12->factory = dxgi_factory_take();
+#endif
    d3d12_init_base(d3d12);
 
    if (!d3d12->device)
