@@ -330,7 +330,7 @@ static int bz2_stream_decompress_data_to_file_iterate(
       size_t         len;
       int            e = bz2_src_next(&ctx->src, &blk, &len);
       if (e == RBZIP2_PENDING)
-         return file_archive_write_all(ctx->state->pending_sink, blk, len) ? 0 : -1;
+         return file_archive_write_sink(ctx->state, blk, len) ? 0 : -1;
       ctx->streaming = false;
       handle->data   = NULL;
       return e == RBZIP2_OK ? 1 : -1;

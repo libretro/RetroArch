@@ -24,8 +24,6 @@
 #include "../file_path_special.h"
 #include "../msg_hash.h"
 
-#define CALLBACK_ERROR_SIZE 4200
-
 static int file_decompressed_target_file(const char *name,
       const char *valid_exts, const uint8_t *cdata,
       unsigned cmode, uint64_t csize, uint64_t size,
@@ -175,6 +173,22 @@ static const char *task_decompress_filter(const char *name,
    }
 }
 
+/* Names the member at pending_path, and whether it is the archive or the
+ * disk that it failed on. Without the memory for that, the caller's. */
+static void task_decompress_member_error(decompress_state_t *dec,
+      bool write_failed)
+{
+   const char *why  = msg_hash_to_str(write_failed
+         ? MSG_EXTRACTION_WRITE_FAILED : MSG_DECOMPRESSION_FAILED);
+   const char *path = dec->archive.pending_path;
+   size_t len;
+   if (dec->callback_error || !why)
+      return;
+   len = strlen(why) + strlen(path) + sizeof(" \"\"");
+   if ((dec->callback_error = (char*)malloc(len)))
+      snprintf(dec->callback_error, len, "%s \"%s\"", why, path);
+}
+
 static int file_decompressed(const char *name, const char *valid_exts,
    const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
    uint32_t crc32, struct archive_extract_userdata *userdata)
@@ -187,7 +201,7 @@ static int file_decompressed(const char *name, const char *valid_exts,
    bool truncated;
    size_t prefix = storage->phase.dirs.prefix_len;
    size_t len;
-   size_t _len;
+   bool made;
 
    if (!archive_name_is_safe(name, &len))
       return 1;
@@ -212,7 +226,8 @@ static int file_decompressed(const char *name, const char *valid_exts,
             truncated ? 0 : len, path, size, crc32))
       return 1;
 
-   if (     task_decompress_mkdir_parent(storage, path)
+   made = task_decompress_mkdir_parent(storage, path);
+   if (     made
          && file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
    {
@@ -221,19 +236,7 @@ static int file_decompressed(const char *name, const char *valid_exts,
       return 1;
    }
    decompress_manifest_abort(m);
-
-   dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
-   if (dec->callback_error)
-   {
-      _len  = strlcpy_lit(dec->callback_error, "Failed to deflate ",
-              CALLBACK_ERROR_SIZE);
-      _len += strlcpy(dec->callback_error + _len,
-              path, CALLBACK_ERROR_SIZE     - _len);
-      dec->callback_error[  _len] = '.';
-      dec->callback_error[++_len] = '\n';
-      dec->callback_error[++_len] = '\0';
-   }
-
+   task_decompress_member_error(dec, !made || dec->archive.write_failed);
    return 0;
 }
 
@@ -326,6 +329,8 @@ static int task_decompress_iterate(decompress_state_t *dec,
        * the memory for the message */
       decompress_manifest_abort(
             (decompress_manifest_t*)dec->userdata->cb_data);
+      if (dec->archive.write_failed)
+         task_decompress_member_error(dec, true);
       if (!dec->callback_error)
          dec->callback_error = strdup(
                msg_hash_to_str(MSG_DECOMPRESSION_FAILED));

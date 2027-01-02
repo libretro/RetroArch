@@ -46,6 +46,10 @@
  * of the machine running them.
  */
 
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,7 +195,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    if (refuse_failed_msg && msg == MSG_DECOMPRESSION_FAILED)
       refuse_next_strdup = true;
-   return "";
+   return msg == MSG_EXTRACTION_WRITE_FAILED ? "cannot-write" : "";
 }
 
 /* Fixture */
@@ -722,6 +726,7 @@ static bool file_matches(const char *path, const member_t *m)
 
 static bool done;
 static bool done_ok;
+static bool done_unwritten; /* the error was of the disk, not the archive */
 static int  last_progress;
 static bool opt_in;   /* extract through task_push_decompress_skip_unchanged */
 static const char *fixture_src = FIXTURE_ZIP;
@@ -733,6 +738,7 @@ static void extract_cb(retro_task_t *task, void *task_data,
 
    done          = true;
    done_ok       = (!err && dec);
+   done_unwritten = err && strstr(err, "cannot-write");
    last_progress = task_get_progress(task);
 
    if (dec)
@@ -1462,10 +1468,50 @@ int main(void)
                done_ok ? "accepted" : "rejected");
          CHECK(checks != 0, "extraction with a bad CRC never completed");
          CHECK(!done_ok, "a member failing its CRC was not reported");
+         CHECK(!done_unwritten, "a member failing its CRC was put on the disk");
          CHECK(!path_is_valid(path), "a member failing its CRC was written");
       }
       corrupt_member = -1;
    }
+
+#ifndef _WIN32
+   /* full disk: a small member, then the one written a window at a time */
+   {
+      static const unsigned room[2] = { 1, BIG_SIZE / 2 };
+      struct rlimit limit, small;
+      unsigned k;
+
+      signal(SIGXFSZ, SIG_IGN);
+      getrlimit(RLIMIT_FSIZE, &limit);
+      if (!write_zip())
+         CHECK(false, "could not rewrite the fixture archive");
+      for (k = 0; k < 2; k++)
+      {
+         char path[PATH_MAX_LENGTH];
+         const member_t *m = &members[k ? N_SMALL : 0];
+
+         clear_outputs();
+         path_mkdir(FIXTURE_OUT);
+         out_path(path, sizeof(path), m->name);
+         CHECK(filestream_write_file(path, "old", 3), "no file to keep");
+         small          = limit;
+         small.rlim_cur = room[k];
+         setrlimit(RLIMIT_FSIZE, &small);
+         checks = run_extract(STEP_UNBOUNDED, NULL, 1000, 0);
+         setrlimit(RLIMIT_FSIZE, &limit);
+         printf("[full]    room for %u bytes: %s\n", room[k],
+               done_unwritten ? "told" : "not told");
+         CHECK(checks && !done_ok, "a full disk was not reported");
+         CHECK(done_unwritten, "a full disk was taken for a bad archive");
+         if (k)
+         {
+            CHECK(path_get_size(path) == 3, "the file there was lost");
+         }
+         strlcat(path, ".tmp", sizeof(path));
+         CHECK(!path_is_valid(path), "a part of the member was left");
+      }
+   }
+#endif
 
    /* stream */
    {

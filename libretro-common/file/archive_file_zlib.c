@@ -718,7 +718,7 @@ static bool zip_context_flush_window(zip_context_t *zip_context)
 #else
    filled = zip_context->win_pos;
 #endif
-   if (!file_archive_write_all(zip_context->state->pending_sink,
+   if (!file_archive_write_sink(zip_context->state,
             zip_context->decompressed_data, filled))
       return false;
 #ifdef ARCHIVE_HAVE_ZLIB
@@ -764,7 +764,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          n = (size_t)rd;
       }
       zip_context->crc      = encoding_crc32(zip_context->crc, src, n);
-      if (!file_archive_write_all(state->pending_sink, src, n))
+      if (!file_archive_write_sink(state, src, n))
          return -1;
       zip_context->out_off += n;
       if (zip_context->out_off < zip_context->usize)
@@ -995,7 +995,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
             zip_context->decompressed_data, got);
       zip_context->out_off += got;
       if (     zip_context->out_off > zip_context->usize
-            || !file_archive_write_all(state->pending_sink,
+            || !file_archive_write_sink(state,
                   zip_context->decompressed_data, got))
          return -1;
 #ifdef VFS_HAVE_FILE_MAPPING
@@ -1071,7 +1071,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
       zip_context->crc      = encoding_crc32(zip_context->crc,
             zip_context->decompressed_data + zip_context->win_pos, made);
       zip_context->out_off += made;
-      if (!file_archive_write_all(state->pending_sink,
+      if (!file_archive_write_sink(state,
                zip_context->decompressed_data + zip_context->win_pos, made))
          return -1;
       /* the dictionary wraps where it ends */
@@ -1159,7 +1159,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
          zip_context->out_off += len;
          if (     zip_context->out_off > zip_context->usize
-               || !file_archive_write_all(state->pending_sink, blk, len))
+               || !file_archive_write_sink(state, blk, len))
             return -1;
       }
       if (e == RZSTD_PROCESS_NEXT)
@@ -1244,7 +1244,7 @@ static int zlib_stream_decompress_data_to_file_iterate(
          zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
          zip_context->out_off += len;
          if (     zip_context->out_off > zip_context->usize
-               || !file_archive_write_all(state->pending_sink, blk, len))
+               || !file_archive_write_sink(state, blk, len))
             return -1;
          return 0;
       }

@@ -1128,7 +1128,7 @@ static void cb_decompress_task_core_updater_download(
 
    /* Log any error messages */
    if (err && *err)
-      RARCH_ERR("[Core Updater] %s", err);
+      RARCH_ERR("[Core Updater] %s\n", err);
 }
 #endif
 

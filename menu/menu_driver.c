@@ -10255,13 +10255,15 @@ static void bundle_decompressed(retro_task_t *task,
 {
    settings_t        *settings = config_get_ptr();
    if (err)
-      RARCH_ERR("[Bundle] %s", err);
+      RARCH_ERR("[Bundle] %s\n", err);
    else if (task_data)
       command_event(CMD_EVENT_REINIT, NULL);
 
+   /* What did not all get there, as on a full disk, is extracted again
+    * with the next start: no version is 0 */
    configuration_set_uint(settings,
          settings->uints.bundle_assets_extract_last_version,
-         settings->uints.bundle_assets_extract_version_current);
+         err ? 0 : settings->uints.bundle_assets_extract_version_current);
 
    configuration_set_bool(settings, settings->bools.bundle_finished, true);
 

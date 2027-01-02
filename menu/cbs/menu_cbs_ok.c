@@ -6371,7 +6371,7 @@ static void cb_decompressed(retro_task_t *task,
    }
 
    if (err)
-      RARCH_ERR("%s", err);
+      RARCH_ERR("[Updater] %s\n", err);
 
    if (dec)
    {

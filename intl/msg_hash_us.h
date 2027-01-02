@@ -34930,6 +34930,10 @@ MSG_HASH(
    "Decompression already in progress."
    )
 MSG_HASH(
+   MSG_EXTRACTION_WRITE_FAILED,
+   "Extraction stopped, a file could not be written. Is the disk full?"
+   )
+MSG_HASH(
    MSG_DECOMPRESSION_FAILED,
    "Decompression failed."
    )

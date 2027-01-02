@@ -61,7 +61,7 @@ struct rar_context_t
 
 static int rar_sink_write(void *ud, const uint8_t *data, size_t len)
 {
-   return !file_archive_write_all((RFILE*)ud, data, len);
+   return !file_archive_write_sink((file_archive_transfer_t*)ud, data, len);
 }
 
 static int rar_crc_write(void *ud, const uint8_t *data, size_t len)
@@ -243,7 +243,7 @@ static int rar_stream_decompress_data_to_file_iterate(
    if (ctx->to_sink)
    {
       if (rrar_archive_extract_sink(ctx->archive, ctx->decompress_index,
-               rar_sink_write, ctx->state->pending_sink) != RRAR_OK)
+               rar_sink_write, ctx->state) != RRAR_OK)
          return -1;
       if (handle)
          handle->data = NULL;

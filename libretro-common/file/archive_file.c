@@ -297,6 +297,15 @@ bool file_archive_write_all(RFILE *out, const uint8_t *blk, size_t len)
    return true;
 }
 
+bool file_archive_write_sink(file_archive_transfer_t *state,
+      const uint8_t *blk, size_t len)
+{
+   if (file_archive_write_all(state->pending_sink, blk, len))
+      return true;
+   state->write_failed = true;
+   return false;
+}
+
 /* Keep the exact sibling name until close, even across yields. This
  * avoids allocating on the error path when a write must be abandoned. */
 static char *file_archive_pending_temp(file_archive_transfer_t *state)
@@ -790,7 +799,10 @@ int file_archive_perform_mode_step(file_archive_transfer_t *state)
       return -1;
    }
 
-   return file_archive_pending_commit(state);
+   ret = file_archive_pending_commit(state);
+   if (ret == -1)
+      state->write_failed = true;
+   return ret;
 }
 
 /* Begin decoding a member into the transfer's pending slot.
@@ -817,6 +829,7 @@ int file_archive_perform_mode_start(const char *path, const char *valid_exts,
 
    state->pending_handle.data          = NULL;
    state->pending_handle.real_checksum = 0;
+   state->write_failed                 = false;
 
    /* The output file comes first: a backend that can stream sees it
     * at init and sizes its buffers for a window, not the member */

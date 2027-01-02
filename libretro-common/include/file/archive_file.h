@@ -106,6 +106,9 @@ typedef struct file_archive_transfer
     * is honoured once the pending decode has drained, not before, or
     * the member would be dropped half-written. */
    bool     pending_stop;
+   /* The last member failed as it could not be written, not as it could
+    * not be decoded: a full disk, a folder that takes no files */
+   bool     write_failed;
    /* The scan already counted this member towards progress. A callback
     * that parks a member and lets the scan continue is counted when it
     * is found; one that parks and stops is counted when it drains. */
@@ -282,6 +285,11 @@ int64_t file_archive_read_at_cursor(struct RFILE *file, uint64_t off,
 
 /* Consume a complete decoder block before its loan expires. */
 bool file_archive_write_all(struct RFILE *out, const uint8_t *blk, size_t len);
+
+/* As file_archive_write_all(), to the pending member's file. What fails
+ * is noted in write_failed. */
+bool file_archive_write_sink(file_archive_transfer_t *state,
+      const uint8_t *blk, size_t len);
 
 /**
  * file_archive_perform_mode_start:

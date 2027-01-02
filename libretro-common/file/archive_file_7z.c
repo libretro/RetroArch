@@ -415,7 +415,7 @@ static int sevenzip_stream_decompress_data_to_file_iterate(
       res = r7z_archive_stream_step(sevenzip_context->archive,
             &member, &member_len);
       if (res == R7Z_PENDING)
-         return file_archive_write_all(sevenzip_context->state->pending_sink,
+         return file_archive_write_sink(sevenzip_context->state,
                member, member_len) ? 0 : -1;
       sevenzip_context->streaming = false;
       if (res != R7Z_OK)
