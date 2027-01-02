@@ -1993,7 +1993,10 @@ static bool win32_display_server_idle_wait(void *data, unsigned ms)
    (void)data;
 #ifdef QS_RAWINPUT
    if (WIN32_RAW_INPUT_IS_POLLED())
-      wake &= ~QS_RAWINPUT;
+      /* A mouse also produces legacy motion. Let the next poll pick
+       * it up within 10 ms instead of waking for every movement.
+       * Keep button, wheel and keyboard messages in the wake mask. */
+      wake &= ~(QS_RAWINPUT | QS_MOUSEMOVE);
 #endif
    MsgWaitForMultipleObjectsEx(0, NULL, ms, wake, MWMO_INPUTAVAILABLE);
    return true;

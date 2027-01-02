@@ -779,7 +779,7 @@ int main(void)
             any_ms = GetTickCount() - t0;
             t0 = GetTickCount();
             MsgWaitForMultipleObjectsEx(0, NULL, 300,
-                  QS_ALLINPUT & ~QS_RAWINPUT, MWMO_INPUTAVAILABLE);
+                  QS_ALLINPUT & ~(QS_RAWINPUT | QS_MOUSEMOVE), MWMO_INPUTAVAILABLE);
             bound_ms = GetTickCount() - t0;
             CHECK(any_ms < 100, "a wait for any input, with a report waiting, took %lu ms",
                   (unsigned long)any_ms);
