@@ -3437,6 +3437,17 @@ static void test_cpu_eyes(unsigned stereo_mode)
       CHECK(cpu.canvas_size == (stereo_mode == VIDEO_STEREO_MODE_ANAGLYPH
                ? 2 * W * VIDEO_VIEWS_CPU_BAND * sizeof(uint32_t) : 0));
       cpu.rot           = l.turn;
+      /* The second view a see-through inset, over the first's edge */
+      cpu.translucent   = kind == 2;
+      for (i = 0; kind == 2 && i < l.num_placements; i++)
+         if (l.placements[i].view == 1)
+         {
+            l.placements[i].flags   |= VIDEO_VIEWS_PLACEMENT_INSET
+               | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(n & 1 ? 90u : 200u);
+            l.placements[i].dst.pos  = VIDEO_POS_PACK(
+                  VIDEO_POS_X(l.placements[i].dst.pos) - 9,
+                  VIDEO_POS_Y(l.placements[i].dst.pos) - 21);
+         }
       memset(want, 0xa5, sizeof(want));
       memset(out, 0xa5, sizeof(out));
       video_views_cpu_draw_placements(&cpu, &map, &l, frame, 2048 * 2,
@@ -3453,6 +3464,77 @@ static void test_cpu_eyes(unsigned stereo_mode)
       video_views_cpu_free(&cpu);
    }
    CHECK(drawn > 0);
+}
+
+/* A translucent view is the solid one mixed into what is there, pixel by
+ * pixel, and a blank one is black so mixed; past its part, and between
+ * an interlaced eye's rows, nothing is written. */
+static void test_cpu_translucent(void)
+{
+   enum { W = 97, H = 131 };
+   static uint32_t frame[64 * 64];
+   static uint32_t solid[W * H];
+   static uint32_t back[W * H];
+   static uint32_t out[W * H];
+   unsigned i, n;
+   for (i = 0; i < 64 * 64; i++)
+      frame[i] = i * 2654435761u >> 8;
+   for (i = 0; i < W * H; i++)
+      back[i] = (i + 7) * 2246822519u >> 8;
+   for (n = 0; n < 2 * 3 * 4 * 2 * 9; n++)
+   {
+      video_views_cpu_t cpu;
+      struct retro_video_view v;
+      video_views_rect_t dst, cut;
+      unsigned bad   = 0;
+      unsigned alpha = (n * 37 + 1) % 255;
+      bool blank     = n % 9 == 8;
+      unsigned odd   = n % 9 & 1;
+      memset(&cpu, 0, sizeof(cpu));
+      memset(&v, 0, sizeof(v));
+      v.x = 3; v.y = 5; v.width = 40; v.height = 30;
+      cpu.lines = n / 18 % 3;
+      cpu.rot   = n / 54 % 4;
+      dst.pos   = VIDEO_POS_PACK(-5, (int)odd - 4);
+      dst.dims  = VIDEO_SCALE_PACK(90, 120);
+      cut.pos   = VIDEO_POS_PACK(2, odd + n % 5);
+      cut.dims  = VIDEO_SCALE_PACK(71, 1 + n * 7 % 110);
+      memcpy(out, back, sizeof(out));
+      memcpy(solid, back, sizeof(solid));
+      if (blank)
+         video_views_cpu_black(solid, W, &cut, cpu.lines);
+      else
+         CHECK(video_views_cpu_draw_view(&cpu, SCALER_FMT_ARGB8888,
+                  n / 9 & 1 ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT, &v,
+                  frame, 64 * 4, (uint8_t*)solid, W * 4, &dst, &cut));
+      CHECK(video_views_cpu_blend(&cpu, SCALER_FMT_ARGB8888,
+               n / 9 & 1 ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+               blank ? NULL : &v, frame, 64 * 4, out, W, &dst, &cut,
+               alpha));
+      for (i = 0; i < W * H; i++)
+      {
+         unsigned c;
+         int x = (int)(i % W);
+         int y = (int)(i / W);
+         if (     x < 2 || x >= 73 || y < VIDEO_POS_Y(cut.pos)
+               || y >= VIDEO_POS_Y(cut.pos) + (int)VIDEO_SCALE_H(cut.dims)
+               || (cpu.lines && (y & 1) != (int)cpu.lines - 1))
+         {
+            bad += out[i] != back[i];
+            continue;
+         }
+         for (c = 0; c < 24; c += 8)
+         {
+            double a    = alpha / 256.0;
+            double want = (back[i] >> c & 0xff) * (1 - a)
+               + (solid[i] >> c & 0xff) * a;
+            double off  = want - (out[i] >> c & 0xff);
+            bad += off < -0.01 || off > 1.01;
+         }
+      }
+      CHECK(!bad);
+      video_views_cpu_free(&cpu);
+   }
 }
 
 /* The CPU drivers' blend of a canvas's halves. */
@@ -12206,6 +12288,7 @@ int main(void)
    test_cpu_eyes(VIDEO_STEREO_MODE_INTERLACED);
    test_cpu_eyes(VIDEO_STEREO_MODE_ANAGLYPH);
    test_cpu_anaglyph();
+   test_cpu_translucent();
    test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();

@@ -43,6 +43,9 @@ typedef struct video_views_cpu
    /* A band of both eyes side by side, for anaglyph */
    uint32_t *canvas;
    size_t canvas_size;
+   /* Some rows of a translucent inset, ahead of their blend */
+   uint32_t *aside;
+   size_t aside_size;
    unsigned next;
    /* Quarter turns counter-clockwise each view is drawn at, in its own
     * placement, as the layout laid it out for the core's rotation; set
@@ -54,6 +57,9 @@ typedef struct video_views_cpu
    /* The surface is its rows from @top on, @rows of them; 0 is all */
    unsigned top;
    unsigned rows;
+   /* Insets are blended at their opacity; else they are solid. Set by a
+    * driver whose surface is memory quick to read */
+   bool translucent;
 } video_views_cpu_t;
 
 /* The rows of a band */
@@ -66,10 +72,13 @@ static INLINE void video_views_cpu_free(video_views_cpu_t *cpu)
       scaler_ctx_gen_reset(&cpu->scalers[i]);
    free(cpu->turned);
    free(cpu->canvas);
+   free(cpu->aside);
    cpu->turned      = NULL;
    cpu->turned_size = 0;
    cpu->canvas      = NULL;
    cpu->canvas_size = 0;
+   cpu->aside       = NULL;
+   cpu->aside_size  = 0;
 }
 
 /* A scaler from @in_w x @in_h to @out_w x @out_h through @type: one
@@ -545,6 +554,56 @@ static INLINE bool video_views_cpu_place(const video_views_cpu_t *cpu,
    return true;
 }
 
+/* @v over @dst, or black with no @v, the part in @cut blended into
+ * @target at @alpha, below 255, of the rows the composer draws. False
+ * with nothing drawn. */
+static INLINE bool video_views_cpu_blend(video_views_cpu_t *cpu,
+      enum scaler_pix_fmt fmt, enum scaler_type type,
+      const struct retro_video_view *v, const void *frame, unsigned pitch,
+      uint32_t *target, unsigned tstride, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, unsigned alpha)
+{
+   int y;
+   unsigned w  = VIDEO_SCALE_W(cut->dims);
+   int h       = (int)VIDEO_SCALE_H(cut->dims);
+   int step    = cpu->lines ? 2 : 1;
+   /* Even rows stay even ones */
+   int odd     = VIDEO_POS_Y(cut->pos) & 1;
+   size_t size = (size_t)w * (VIDEO_VIEWS_CPU_BAND + 1) * sizeof(uint32_t);
+
+   if (size > cpu->aside_size)
+   {
+      uint32_t *grown = (uint32_t*)realloc(cpu->aside, size);
+      if (!grown)
+         return false;
+      cpu->aside      = grown;
+      cpu->aside_size = size;
+   }
+   if (!v)
+      memset(cpu->aside, 0, size);
+   for (y = 0; y < h; y += VIDEO_VIEWS_CPU_BAND)
+   {
+      int row, rows;
+      video_views_rect_t at, part;
+      int top   = VIDEO_POS_Y(cut->pos) + y - odd;
+      part.pos  = VIDEO_POS_PACK(0, odd);
+      part.dims = VIDEO_SCALE_PACK(w, h - y < VIDEO_VIEWS_CPU_BAND
+            ? h - y : VIDEO_VIEWS_CPU_BAND);
+      at.pos    = VIDEO_POS_PACK(VIDEO_POS_X(dst->pos)
+            - VIDEO_POS_X(cut->pos), VIDEO_POS_Y(dst->pos) - top);
+      at.dims   = dst->dims;
+      if (v && !video_views_cpu_draw_view(cpu, fmt, type, v, frame, pitch,
+               (uint8_t*)cpu->aside, w * sizeof(uint32_t), &at, &part))
+         return false;
+      rows      = (int)video_views_cpu_lines(cpu->lines, &part, &row);
+      for (; rows > 0; rows--, row += step)
+         video_views_mix_row(target + (size_t)(top + row) * tstride
+               + VIDEO_POS_X(cut->pos), cpu->aside + (size_t)row * w, w,
+               alpha);
+   }
+   return true;
+}
+
 /* @layout's placements drawn at @scale into the XRGB8888 @target, rows
  * @tstride pixels apart: the layout's size at that scale, @dims, or with
  * @offscreen the canvas of both eyes side by side, unblended. Black
@@ -581,12 +640,19 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
    {
       video_views_rect_t dst, cut;
       const video_views_placement_t *p = &layout->placements[i];
+      unsigned alpha = cpu->translucent
+         ? VIDEO_VIEWS_PLACEMENT_ALPHA(p->flags) : 255;
       /* A blank root's place is black already; a blank inset's is over
        * its base */
       if (     ((p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
                && !(p->flags & VIDEO_VIEWS_PLACEMENT_INSET))
             || !video_views_cpu_place(cpu, layout, p, scale, dims, offscreen,
                &dst, &cut))
+         continue;
+      if (alpha < 255 && video_views_cpu_blend(cpu, fmt, type,
+               (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+               ? NULL : &map->views[p->view], frame, pitch, target, tstride,
+               &dst, &cut, alpha))
          continue;
       if (     (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
             || !video_views_cpu_draw_view(cpu, fmt, type,

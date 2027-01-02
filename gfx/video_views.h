@@ -773,6 +773,10 @@ void video_views_blend_xrgb8888(const uint32_t *canvas,
       size_t canvas_stride, uint32_t *out, size_t out_stride,
       unsigned dims, unsigned stereo_mode);
 
+/* @w XRGB8888 pixels at @in over those at @out, at @alpha of 255 */
+void video_views_mix_row(uint32_t *out, const uint32_t *in, unsigned w,
+      unsigned alpha);
+
 /* ---- The compositor: what drivers that draw views share ----
  * A driver keeps the GPU objects; the decisions are written once, in
  * gfx/video_views_draw.h, which each driver instantiates with its own

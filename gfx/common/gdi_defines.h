@@ -27,6 +27,7 @@
 
 #include "../video_defines.h"
 #include "../video_views.h"
+#include "../video_views_cpu.h"
 #include "../video_frame_held.h"
 
 /* A DIB section views draw into, and its pixels */
@@ -203,14 +204,13 @@ typedef struct gdi
    struct
    {
       video_views_chains_t  chains;
-      video_views_target_t  canvas_target;
       video_views_target_t  ui_target;
       video_views_ui_dims_t saved;
-      /* Both eyes side by side, blended into the window by the CPU */
-      struct gdi_views_dib  canvas;
+      /* Draws anaglyph and interlaced, whose eyes the CPU mixes */
+      video_views_cpu_t     cpu;
       /* The UI, drawn once and placed in each eye */
       struct gdi_views_dib  ui;
-      /* The DC the canvas draws through, and the window surface while
+      /* The DC the UI layer draws through, and the window surface while
        * the UI layer stands in for it */
       HDC                   dc;
       HBITMAP               surface;

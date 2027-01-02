@@ -2897,6 +2897,55 @@ static void video_views_anaglyph_row(const uint32_t *l, const uint32_t *r,
    }
 }
 
+void video_views_mix_row(uint32_t *out, const uint32_t *in, unsigned w,
+      unsigned alpha)
+{
+   unsigned x = 0;
+#if defined(VIDEO_VIEWS_SSE2)
+   const __m128i zero = _mm_setzero_si128();
+   const __m128i rgb  = _mm_set1_epi32(0x00ffffff);
+   const __m128i over = _mm_set1_epi16((short)alpha);
+   const __m128i kept = _mm_set1_epi16((short)(256 - alpha));
+   for (; x + 4 <= w; x += 4)
+   {
+      __m128i s  = _mm_loadu_si128((const __m128i*)(in + x));
+      __m128i d  = _mm_loadu_si128((const __m128i*)(out + x));
+      __m128i lo = _mm_add_epi16(
+            _mm_mullo_epi16(_mm_unpacklo_epi8(s, zero), over),
+            _mm_mullo_epi16(_mm_unpacklo_epi8(d, zero), kept));
+      __m128i hi = _mm_add_epi16(
+            _mm_mullo_epi16(_mm_unpackhi_epi8(s, zero), over),
+            _mm_mullo_epi16(_mm_unpackhi_epi8(d, zero), kept));
+      _mm_storeu_si128((__m128i*)(out + x), _mm_and_si128(rgb,
+               _mm_packus_epi16(_mm_srli_epi16(lo, 8),
+                  _mm_srli_epi16(hi, 8))));
+   }
+#elif defined(VIDEO_VIEWS_NEON)
+   const uint32x4_t rgb = vdupq_n_u32(0x00ffffff);
+   for (; x + 4 <= w; x += 4)
+   {
+      uint8x16_t s  = vreinterpretq_u8_u32(vld1q_u32(in + x));
+      uint8x16_t d  = vreinterpretq_u8_u32(vld1q_u32(out + x));
+      uint16x8_t lo = vmlaq_n_u16(
+            vmulq_n_u16(vmovl_u8(vget_low_u8(s)), (uint16_t)alpha),
+            vmovl_u8(vget_low_u8(d)), (uint16_t)(256 - alpha));
+      uint16x8_t hi = vmlaq_n_u16(
+            vmulq_n_u16(vmovl_u8(vget_high_u8(s)), (uint16_t)alpha),
+            vmovl_u8(vget_high_u8(d)), (uint16_t)(256 - alpha));
+      vst1q_u32(out + x, vandq_u32(rgb, vreinterpretq_u32_u8(
+                  vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8)))));
+   }
+#endif
+   for (; x < w; x++)
+   {
+      uint32_t rb = (in[x] & 0xff00ff) * alpha
+         + (out[x] & 0xff00ff) * (256 - alpha);
+      uint32_t g  = (in[x] & 0x00ff00) * alpha
+         + (out[x] & 0x00ff00) * (256 - alpha);
+      out[x]      = ((rb >> 8) & 0xff00ff) | ((g >> 8) & 0x00ff00);
+   }
+}
+
 void video_views_blend_xrgb8888(const uint32_t *canvas,
       size_t canvas_stride, uint32_t *out, size_t out_stride,
       unsigned dims, unsigned stereo_mode)
