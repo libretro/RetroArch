@@ -95,7 +95,8 @@ static const char *const gfx_widgets_icons_names[MENU_WIDGETS_ICON_LAST] = {
    "queue_up.png",
    "queue_down.png",
    "queue_playing.png",
-   "queue_paused.png"
+   "queue_paused.png",
+   "queue_list.png"
 };
 
 static void gfx_widgets_upgrade_icon(dispgfx_widget_t *p_dispwidget);
@@ -2711,12 +2712,25 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
          enum msg_hash_enums label = i ? MSG_OZONE_PLAYBACK_QUEUE
                : (track->paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
                   : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE);
-         int width, n = snprintf(hint, sizeof(hint), "%c  %s", key, msg_hash_to_str(label));
-         if (n <= 0 || (size_t)n >= sizeof(hint))
-            continue;
-         width = font_driver_get_message_width(font->font, hint, n, 1.0f);
+         int n = snprintf(hint, sizeof(hint), "%c  %s", key, msg_hash_to_str(label));
+         int width = n > 0 && (size_t)n < sizeof(hint)
+               ? font_driver_get_message_width(font->font, hint, n, 1.0f) : 0;
          if (width <= 0 || (unsigned)width > room)
+         {
+            /* Keep the queue shortcut beside the transport hint even
+             * when the translated queue label is too wide. */
+            if (i && drawn && room > line + pad)
+            {
+               int key_width = font_driver_get_message_width(font->font, "Y", 1, 1.0f);
+               unsigned icon_x = x + w - pad - line;
+               if (key_width > 0 && (unsigned)key_width <= room - line - pad
+                     && gfx_widgets_player_icon(info, MENU_WIDGETS_ICON_QUEUE_LIST,
+                        icon_x, y + pad, line, progress))
+                  gfx_widgets_draw_text(font, "Y", icon_x - pad, baseline,
+                        info->dims, 0x40ffdaff, TEXT_ALIGN_RIGHT, true);
+            }
             continue;
+         }
          if (!drawn)
             gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
                   VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
