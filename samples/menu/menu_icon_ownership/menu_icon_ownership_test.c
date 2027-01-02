@@ -550,6 +550,27 @@ static void button_texture_test(struct menu_state *menu)
    menu_event(config_get_ptr(), &held, &pressed, false);
    CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_X, 30),
          "pad switch should upload once (%u loads)", loads - before);
+
+   menu_button_textures_free();
+   before = loads;
+   menu_button_textures_init();
+   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_Y, 60),
+         "controller legends loaded %u textures, want 24", loads - before);
+   CHECK(!menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30)
+         && menu_button_texture(MENU_SYMBOL_A, 30) && loads == before + 24,
+         "key request should leave pad textures available without uploading");
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
+         "requested key set missing or duplicated (%u loads)", loads - before);
+
+   menu_button_textures_free();
+   before = loads;
+   menu_button_textures_init();
+   menu->legend_keyboard = true;
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_KEY_RSHIFT, 60),
+         "keyboard switch should upload once (%u loads)", loads - before);
 }
 
 static void one_frame(void)
