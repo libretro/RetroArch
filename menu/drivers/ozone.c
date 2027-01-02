@@ -716,7 +716,7 @@ typedef struct ozone_music_info
    unsigned selected, count, playing;
    char title[NAME_MAX_LENGTH];
    int64_t position_us, duration_us;
-   bool paused;
+   bool paused, focused, has_queue;
 } ozone_music_info_t;
 
 static gfx_media_slots_t ozone_music_slots;
@@ -738,6 +738,8 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    info = &ozone_music_pages[slot];
    showing = music;
    info->selected = 0;
+   info->focused = retro_atomic_load_acquire_int(&ozone_side_controls) != 0;
+   info->has_queue = view && view->directions != 0;
    if (browsing)
    {
       const ozone_queue_page_t *page = &view->queue;
@@ -756,7 +758,7 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    else if (music)
    {
 #ifdef HAVE_AUDIOMIXER
-      if (retro_atomic_load_acquire_int(&ozone_side_controls))
+      if (info->focused)
       {
          int len = snprintf(info->title, sizeof(info->title), "%u%%  ", view->volume);
          utf8cpy(info->title + len, sizeof(info->title) - len, view->title,
@@ -12596,6 +12598,8 @@ void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *capti
          caption->position_us = music->position_us;
          caption->duration_us = music->duration_us;
          caption->paused = music->paused;
+         caption->focused = music->focused;
+         caption->has_queue = music->has_queue;
          caption->x = x;
          caption->y = y;
          caption->dims = area;

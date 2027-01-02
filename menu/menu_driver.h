@@ -2487,7 +2487,7 @@ typedef struct menu_music_caption
    unsigned selected, count, playing;
    int64_t position_us, duration_us;
    unsigned x, y, dims;
-   bool paused;
+   bool paused, focused, has_queue;
 } menu_music_caption_t;
 
 void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *caption);

@@ -2509,7 +2509,14 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned w = VIDEO_SCALE_W(track->dims), h = VIDEO_SCALE_H(track->dims);
    unsigned line = (unsigned)font->line_height, pad = line / 3;
    unsigned band = line + 2 * pad, bar = MAX(2U, line / 9);
-   unsigned bottom = track->y + h;
+   unsigned bottom = track->y + h, x = track->x;
+   unsigned vw = VIDEO_SCALE_W(info->dims), vh = VIDEO_SCALE_H(info->dims);
+   bool inset = w < vw && h < vh;
+   bool detached = inset && track->focused;
+   unsigned first = track->selected && *track->above ? 0 : 1;
+   unsigned end = track->selected && *track->below ? 3 : 2;
+   unsigned y = 0, height = (end - first) * band;
+   char hint[128] = {0};
    unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
    unsigned room, clock_width, baseline;
    char time[40], clipped[192];
@@ -2517,16 +2524,17 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    size_t len;
    if (!font->font || !line)
       return;
-   if (track->selected)
+   if (detached && !track->selected && track->has_queue && vh >= 2 * band)
    {
-      unsigned vw = VIDEO_SCALE_W(info->dims), vh = VIDEO_SCALE_H(info->dims);
-      unsigned first = *track->above ? 0 : 1;
-      unsigned end = *track->below ? 3 : 2;
-      unsigned height = (end - first) * band;
-      unsigned cursor = track->selected - 1;
+      int n = snprintf(hint, sizeof(hint), "Y  %s", msg_hash_to_str(MSG_OZONE_PLAYBACK_QUEUE));
+      if (n > 0 && (size_t)n < sizeof(hint))
+         height += band;
+      else
+         hint[0] = 0;
+   }
+   if (track->selected || detached)
+   {
       unsigned right = track->x + w;
-      bool inset = w < vw && h < vh;
-      unsigned x, y, i;
       /* Keep the queue legible even when the inset is very small. */
       if (vh < height || vw < line * 6)
          return;
@@ -2555,6 +2563,12 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
          else if (track->y >= height + pad)
             y = track->y - height - pad;
       }
+      bottom = y + height;
+   }
+   if (track->selected)
+   {
+      unsigned cursor = track->selected - 1;
+      unsigned i;
       snprintf(time, sizeof(time), "%u/%u", track->selected, track->count);
       clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
       gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
@@ -2619,7 +2633,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       }
       return;
    }
-   if (h < 3 * band || w < 6 * line)
+   if ((!detached && h < 3 * band) || w < 6 * line)
       return;
    snprintf(time, sizeof(time), "%s%u:%02u", track->paused ? "II  " : "",
          seconds / 60, seconds % 60);
@@ -2630,19 +2644,27 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    len = gfx_widgets_track_fit(font, &title, room, clipped, sizeof(clipped));
    if (!len)
       return;
-   gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - band,
+   if (hint[0] && font_driver_get_message_width(font->font, hint, strlen(hint), 1.0f)
+         <= (int)(w - 2 * pad))
+   {
+      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
+            VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
+      gfx_widgets_draw_text(font, hint, x + pad, y + band / 2 + (int)font->line_centre_offset,
+            info->dims, 0x40ffdaff, TEXT_ALIGN_LEFT, true);
+   }
+   gfx_display_draw_quad(disp, info->userdata, info->dims, x, bottom - band,
          VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
    if (track->duration_us > 0 && track->position_us > 0)
    {
       unsigned fill = (unsigned)(w * MIN(1.0, (double)track->position_us / track->duration_us));
       if (fill)
-         gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - bar,
+         gfx_display_draw_quad(disp, info->userdata, info->dims, x, bottom - bar,
                VIDEO_SCALE_PACK(fill, bar), info->dims, progress, NULL);
    }
    baseline = bottom - band / 2 + (int)font->line_centre_offset;
-   gfx_widgets_draw_text_len(font, title, len, track->x + pad, baseline,
+   gfx_widgets_draw_text_len(font, title, len, x + pad, baseline,
          info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
-   gfx_widgets_draw_text(font, time, track->x + w - pad, baseline, info->dims,
+   gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
          0xffffffff, TEXT_ALIGN_RIGHT, true);
 }
 #endif

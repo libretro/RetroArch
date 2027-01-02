@@ -4011,7 +4011,8 @@ static void check_split_queue(ozone_handle_t *ozone)
       gfx_media_receive_slot(&ozone_music_slots);
       caption = &ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)];
       menu_media_queue_position(ozone->player.queue, &playing, &count);
-      CHECK(!ozone->player.queue_follow && playing == 1 && count == 10
+      CHECK(caption->focused && caption->has_queue
+            && !ozone->player.queue_follow && playing == 1 && count == 10
             && caption->playing == playing
             && caption->selected == 2
             && string_is_equal(caption->above, "episode1.mp4")
