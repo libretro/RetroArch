@@ -5931,6 +5931,7 @@ struct metal_main_view
    texture_t movie_previous[GFX_MAX_FRAME_HISTORY + 1];
 
    bool resize_render_targets;
+   uint8_t rt_rot; /* the rotation the targets are sized for */
    bool init_history;
    BOOL movie_frame;
    BOOL movie_hdr;
@@ -8803,7 +8804,8 @@ static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
 static void metal_main_view_sync_viewport(metal_main_view_t *view)
 {
    if (view->shader && (view->engine.frame.output_size.x != VIDEO_SCALE_W(view->viewport->dims)
-               ||  view->engine.frame.output_size.y != VIDEO_SCALE_H(view->viewport->dims)))
+               ||  view->engine.frame.output_size.y != VIDEO_SCALE_H(view->viewport->dims)
+               ||  ((view->rt_rot ^ view->context->rotation) & 1u)))
       view->resize_render_targets = YES;
 
    view->engine.frame.viewport.originX = VIDEO_POS_X(view->viewport->pos);
@@ -9439,6 +9441,7 @@ static void metal_main_view_update_render_targets(metal_main_view_t *view)
       return;
 
    view->engine.rot = (uint8_t)(view->context->rotation & 3u);
+   view->rt_rot     = view->engine.rot;
    metal_main_view_chain_targets(view, &view->engine, (NSUInteger)view->size.width,
          (NSUInteger)view->size.height, view->viewport->dims, view->hdr_enabled);
 

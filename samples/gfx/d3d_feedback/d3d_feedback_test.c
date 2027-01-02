@@ -186,6 +186,39 @@ static void d3d12_generate_mipmaps(struct context *cmd,
 }
 
 static bool dxgi_format_is_integer(unsigned format) { (void)format; return false; }
+/* Metal's main view, as far as sizing its chain's targets reads it */
+typedef int BOOL;
+typedef unsigned long NSUInteger;
+#define YES 1
+#define NO 0
+typedef struct { uint8_t rot; struct
+{
+   struct { double originX, originY, width, height, znear, zfar; } viewport;
+   struct { float x, y, z, w; } output_size;
+} frame; } engine_t;
+typedef struct metal_main_view
+{
+   engine_t engine;
+   struct { double width, height; } size;
+   struct video_shader *shader;
+   const struct video_viewport *viewport;
+   struct { unsigned rotation; } *context;
+   bool resize_render_targets, hdr_enabled;
+   uint8_t rt_rot;
+} metal_main_view_t;
+
+static void metal_main_view_update_render_targets(metal_main_view_t *view);
+
+static unsigned metal_sized, metal_sized_rot;
+static void metal_main_view_chain_targets(metal_main_view_t *view,
+      engine_t *e, NSUInteger width, NSUInteger height, unsigned vp_dims,
+      BOOL hdr)
+{
+   (void)view; (void)width; (void)height; (void)vp_dims; (void)hdr;
+   metal_sized++;
+   metal_sized_rot = e->rot;
+}
+
 #include "driver_code.inc"
 
 static void run_case(int api, unsigned passes, unsigned feedback_pass,
@@ -367,6 +400,40 @@ static void check_turns(int api)
    CHECK(!c.pass[0].rt.handle);
 }
 
+/* A viewport of the same size in each turn: the targets are sized again
+ * when the turn's axes change, also after a frame drawn again moved the
+ * chain's rotation on, and not otherwise */
+static void check_metal_turns(void)
+{
+   static const unsigned turns[] = { 0, 1, 1, 3, 2, 0, 3, 0 };
+   static const unsigned sized[] = { 1, 2, 2, 2, 3, 3, 4, 5 };
+   metal_main_view_t view;
+   struct video_shader preset;
+   struct video_viewport vp;
+   struct { unsigned rotation; } context;
+   unsigned i;
+
+   memset(&view, 0, sizeof(view));
+   memset(&preset, 0, sizeof(preset));
+   memset(&vp, 0, sizeof(vp));
+   preset.passes    = 1;
+   vp.dims          = 80 | (60 << 16);
+   view.size.width  = 80;
+   view.size.height = 60;
+   view.shader      = &preset;
+   view.viewport    = &vp;
+   view.context     = (void*)&context;
+   metal_sized      = 0;
+   for (i = 0; i < sizeof(turns) / sizeof(turns[0]); i++)
+   {
+      context.rotation = turns[i];
+      view.engine.rot  = (uint8_t)turns[i];
+      metal_main_view_sync_viewport(&view);
+      CHECK(metal_sized == sized[i]);
+      CHECK((metal_sized_rot & 1u) == (turns[i] & 1u));
+   }
+}
+
 int main(void)
 {
    int api;
@@ -384,8 +451,10 @@ int main(void)
    run_case(12, 3, 2, true);
    for (api = 10; api <= 12; api++)
       check_turns(api);
+   check_metal_turns();
    if (!failures)
       puts("ok: D3D11/12 feedback allocation, initial contents, states, swaps and"
-            " resize; D3D10/11/12 last pass in each turn");
+            " resize; D3D10/11/12 last pass in each turn; Metal targets"
+            " follow the turn");
    return failures ? 1 : 0;
 }

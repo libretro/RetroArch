@@ -9,7 +9,7 @@ TARGET = d3d_feedback_test$(EXE)
 
 all: $(TARGET)
 
-driver_code.inc: extract.py ../../../gfx/drivers/d3d10.c ../../../gfx/drivers/d3d11.c ../../../gfx/drivers/d3d12.c
+driver_code.inc: extract.py ../../../gfx/drivers/d3d10.c ../../../gfx/drivers/d3d11.c ../../../gfx/drivers/d3d12.c ../../../gfx/drivers/metal.m
 	$(PYTHON) extract.py
 
 $(TARGET): d3d_feedback_test.c driver_code.inc

@@ -61,4 +61,12 @@ for name in ('static bool d3d10_chain_feedback(',
              '      d3d10_chain_t *c, unsigned width'):
     parts.append(block(source, source.index(name)))
 
+# Metal: when its main chain's targets are sized again
+source = (root / 'gfx' / 'drivers' / 'metal.m').read_text()
+for name in ('static void metal_main_view_update_render_targets('
+             'metal_main_view_t *view)\n{',
+             'static void metal_main_view_sync_viewport('
+             'metal_main_view_t *view)\n{'):
+    parts.append(block(source, source.index(name)))
+
 (here / 'driver_code.inc').write_text('\n\n'.join(parts) + '\n')
