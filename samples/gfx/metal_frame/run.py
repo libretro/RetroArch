@@ -118,6 +118,20 @@ def main():
             flags += ["-fobjc-arc", "-mmacosx-version-min=10.14"]
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
         if args.mock:
+            chain = (HERE / "chain_mock.m").read_text(encoding="utf-8")
+            start = source.index("typedef struct buffer_node")
+            chain = chain.replace("/* TYPES */", source[start:source.index("/* Staging slots", start)])
+            start = source.rindex("static void buffer_chain_init(")
+            chain = chain.replace("/* CHAIN */", source[start:source.index("/*", source.index("return buffer_chain_sub_alloc(", start))])
+            for marker, start in (("NEXT", "static void metal_context_next_chain("),
+                                  ("ALLOC", "static bool metal_context_alloc_range(")):
+                pos = source.rindex(start)
+                chain = chain.replace("/* " + marker + " */", source[pos:source.index("\n}", pos) + 2])
+            chain_unit, chain_exe = tmp / "chain.m", tmp / "chain"
+            chain_unit.write_text(chain, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(chain_unit), "-o", str(chain_exe)] + libs)
+            run([str(chain_exe)])
+
             font = (HERE / "font_mock.m").read_text(encoding="utf-8")
             for marker, start, end in (
                 ("SHADERS", "enum metal_font_shader\n{", "};"),

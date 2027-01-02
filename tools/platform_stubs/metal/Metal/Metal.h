@@ -153,7 +153,21 @@ static inline MTLRegion MTLRegionMake2D(NSUInteger x, NSUInteger y, NSUInteger w
 @property (readonly) MTLStorageMode storageMode;
 @property (readonly) id<MTLDevice> device;
 @end
+@class MTLRenderPipelineDescriptor;
+enum { MTLGPUFamilyApple2 = 1002, MTLGPUFamilyMac2 = 2002 };
+typedef NS_ENUM(NSUInteger, MTLTextureSwizzle) {
+   MTLTextureSwizzleOne = 1, MTLTextureSwizzleRed = 2
+};
+typedef struct {
+   MTLTextureSwizzle red, green, blue, alpha;
+} MTLTextureSwizzleChannels;
+MTLTextureSwizzleChannels MTLTextureSwizzleChannelsMake(MTLTextureSwizzle,
+      MTLTextureSwizzle, MTLTextureSwizzle, MTLTextureSwizzle);
+
 @protocol MTLTexture <MTLResource>
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format
+      textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices
+      swizzle:(MTLTextureSwizzleChannels)channels;
 @property (readonly) MTLTextureType textureType;
 @property (readonly) MTLTextureUsage usage;
 @property (readonly) NSUInteger sampleCount, arrayLength, depth;
@@ -269,6 +283,10 @@ typedef NS_ENUM(NSUInteger, MTLCommandBufferStatus) {
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)u error:(NSError **)e;
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)e;
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(id)d error:(NSError **)e;
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function
+      completionHandler:(void (^)(id<MTLComputePipelineState>, NSError *))handler;
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+      completionHandler:(void (^)(id<MTLRenderPipelineState>, NSError *))handler;
 - (BOOL)supportsFamily:(NSInteger)f;
 @property (readonly) BOOL supportsBCTextureCompression;
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f;

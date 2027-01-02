@@ -1290,7 +1290,7 @@ typedef struct buffer_chain
 
 static void buffer_chain_init(buffer_chain_t *chain,
       id<MTLDevice> device, NSUInteger block_len);
-static bool buffer_chain_begin(buffer_chain_t *chain);
+static void buffer_chain_clear(buffer_chain_t *chain);
 static void buffer_chain_destroy(buffer_chain_t *chain);
 static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       BufferRange *range, NSUInteger length);
@@ -1734,10 +1734,7 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
    }
 
    for (i = 0; i < CHAIN_LENGTH; i++)
-   {
       buffer_chain_init(&context->chain[i], context->device, 65536);
-      buffer_chain_begin(&context->chain[i]);
-   }
 
 #if METAL_HDR_AVAILABLE
    /* HDR composite & tonemap pipelines are compiled lazily the first
@@ -3177,9 +3174,13 @@ static id<MTLCommandBuffer> metal_context_blit_command_buffer(metal_context_t *c
 static void metal_context_next_chain(metal_context_t *context,
       id<MTLCommandBuffer> cb)
 {
-   RARCH_STRUCT_ASSIGN(context->chain_reader[context->current_chain], cb);
+   /* An empty frame does not supersede the last actual reader. */
+   if (context->chain[context->current_chain].allocated)
+      RARCH_STRUCT_ASSIGN(context->chain_reader[context->current_chain], cb);
    context->current_chain = (context->current_chain + 1) % CHAIN_LENGTH;
    buffer_chain_discard(&context->chain[context->current_chain]);
+   if (!context->chain[context->current_chain].head)
+      RARCH_STRUCT_ASSIGN(context->chain_reader[context->current_chain], nil);
 }
 
 /* The drawables from here on are ones that can be read. On iOS and tvOS a
@@ -4406,10 +4407,11 @@ static bool metal_context_alloc_range(metal_context_t *context,
    id<MTLCommandBuffer> reader = context->chain_reader[context->current_chain];
    if (reader)
    {
-      /* Only with a GPU that is as many frames behind as there are
-       * drawables, where nextDrawable would wait as well */
+      /* Both command buffers come from -commandBuffer and retain the
+       * resources they use. If the GPU is still reading, relinquish our
+       * references and start a fresh chain without waiting for it. */
       if (reader.status < MTLCommandBufferStatusCompleted)
-         [reader waitUntilCompleted];
+         buffer_chain_clear(&context->chain[context->current_chain]);
       RARCH_STRUCT_ASSIGN(context->chain_reader[context->current_chain], nil);
    }
    return buffer_chain_alloc_range(&context->chain[context->current_chain], range, length);
@@ -4441,7 +4443,7 @@ static void buffer_chain_init(buffer_chain_t *chain,
    chain->block_len = block_len;
 }
 
-static void buffer_chain_destroy(buffer_chain_t *chain)
+static void buffer_chain_clear(buffer_chain_t *chain)
 {
    buffer_node_t *n = chain->head;
    while (n)
@@ -4451,8 +4453,16 @@ static void buffer_chain_destroy(buffer_chain_t *chain)
       free(n);
       n = next;
    }
-   chain->head = NULL;
-   chain->cur  = NULL;
+   chain->head      = NULL;
+   chain->cur       = NULL;
+   chain->length    = 0;
+   chain->offset    = 0;
+   chain->allocated = 0;
+}
+
+static void buffer_chain_destroy(buffer_chain_t *chain)
+{
+   buffer_chain_clear(chain);
    RARCH_STRUCT_ASSIGN(chain->device, nil);
 }
 
@@ -4466,19 +4476,6 @@ static buffer_node_t *buffer_node_new(id<MTLBuffer> src)
    }
    RARCH_STRUCT_ASSIGN(n->src, src);
    return n;
-}
-
-/* The first block, made ahead of the first frame that needs it */
-static bool buffer_chain_begin(buffer_chain_t *chain)
-{
-   if (!(chain->head = buffer_node_new(RARCH_AUTORELEASE_R(
-                  [chain->device newBufferWithLength:chain->block_len
-                     options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]))))
-      return false;
-   chain->length = chain->block_len;
-   chain->cur    = chain->head;
-   chain->offset = 0;
-   return true;
 }
 
 static void buffer_chain_commit_ranges(buffer_chain_t *chain)
@@ -4496,7 +4493,7 @@ static void buffer_chain_commit_ranges(buffer_chain_t *chain)
 static void buffer_chain_discard(buffer_chain_t *chain)
 {
    buffer_node_t *n;
-   buffer_node_t *keep = chain->head;
+   buffer_node_t *keep = NULL;
 
    /* What a frame needed is kept for the next ones: a buffer made and let
     * go of again and again costs more than it holds. One that has not been
@@ -4508,7 +4505,12 @@ static void buffer_chain_discard(buffer_chain_t *chain)
       if (n->idle < CHAIN_IDLE_FRAMES / CHAIN_LENGTH)
          keep      = n;
    }
-   while (keep && keep->next)
+   if (!keep)
+   {
+      buffer_chain_clear(chain);
+      return;
+   }
+   while (keep->next)
    {
       n             = keep->next;
       keep->next    = n->next;
@@ -4543,38 +4545,33 @@ static BOOL buffer_chain_sub_alloc(buffer_chain_t *chain,
 static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       BufferRange *range, NSUInteger length)
 {
-   MTLResourceOptions opts = PLATFORM_METAL_RESOURCE_STORAGE_MODE;
+   buffer_node_t *node;
+   NSUInteger block_len = length > chain->block_len ? length : chain->block_len;
    memset(range, 0, sizeof(*range));
 
-   if (!chain->head && !buffer_chain_begin(chain))
-      return false;
-
-   if (buffer_chain_sub_alloc(chain, range, length))
-      return true;
-
-   while (chain->cur->next)
+   while (chain->cur)
    {
-      chain->cur    = chain->cur->next;
-      chain->offset = 0;
       if (buffer_chain_sub_alloc(chain, range, length))
          return true;
-   }
-
-   {
-      NSUInteger block_len = chain->block_len;
-      if (length > block_len)
-         block_len = length;
-
-      chain->cur->next = buffer_node_new(RARCH_AUTORELEASE_R(
-            [chain->device newBufferWithLength:block_len options:opts]));
       if (!chain->cur->next)
-         return false;
-
-      chain->length += block_len;
+         break;
+      chain->cur    = chain->cur->next;
+      chain->offset = 0;
    }
 
-   chain->cur    = chain->cur->next;
-   chain->offset = 0;
+   /* A large first upload needs just one allocation, with no unused
+    * default-sized block ahead of it. */
+   node = buffer_node_new(RARCH_AUTORELEASE_R([chain->device
+            newBufferWithLength:block_len options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
+   if (!node)
+      return false;
+   if (chain->cur)
+      chain->cur->next = node;
+   else
+      chain->head = node;
+   chain->length += block_len;
+   chain->cur     = node;
+   chain->offset  = 0;
    return buffer_chain_sub_alloc(chain, range, length);
 }
 
