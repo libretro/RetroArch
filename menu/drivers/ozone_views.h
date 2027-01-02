@@ -443,6 +443,7 @@ static bool ozone_player_box(const ozone_handle_t *ozone, unsigned dims,
 enum ozone_player_target
 {
    OZ_PLAYER_NONE, OZ_PLAYER_TITLE, OZ_PLAYER_PICTURE, OZ_PLAYER_SEEK,
+   OZ_PLAYER_SEEK_BACK, OZ_PLAYER_SEEK_FORWARD,
    OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_VOLUME, OZ_PLAYER_FOCUS, OZ_PLAYER_PREVIOUS, OZ_PLAYER_NEXT,
    OZ_PLAYER_PAGE_BACK, OZ_PLAYER_PAGE_NEXT, OZ_PLAYER_QUEUE_CLOSE, OZ_PLAYER_QUEUE_ITEM
 };
@@ -475,6 +476,21 @@ static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
    return OZ_PLAYER_FOCUS;
 }
 
+/* Keep the full width of the progress bar for absolute seeking.
+ * The arrows occupy only the ends of the time label below it. */
+static unsigned ozone_player_seek_target(const ozone_player_box_t *b, int x, int y)
+{
+   int edge = MIN(b->row, b->w / 5);
+   if (y >= b->controls - b->row * 3 / 4)
+   {
+      if (x < b->x + edge)
+         return OZ_PLAYER_SEEK_BACK;
+      if (x >= b->x + b->w - edge)
+         return OZ_PLAYER_SEEK_FORWARD;
+   }
+   return OZ_PLAYER_SEEK;
+}
+
 static int64_t ozone_player_seek_time(const ozone_player_box_t *b, int x, int64_t duration)
 {
    int pad = MAX(2, b->w / 24);
@@ -491,6 +507,13 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
    unsigned target = OZ_PLAYER_NONE;
    if (p->active && ozone_player_box(ozone, ozone->last_dims, p->focus, &box))
       target = ozone_player_target(&box, x, y);
+   if (target == OZ_PLAYER_SEEK && p->focus == 1)
+   {
+      gfx_thumbnail_playback_state_t state;
+      if (gfx_thumbnail_get_playback_state(&ozone_side_media, menu_driver_get_current_time(), &state)
+            && state.seekable && state.duration_us > 0)
+         target = ozone_player_seek_target(&box, x, y);
+   }
    if (target && p->focus == 3)
    {
       unsigned playing, count;
@@ -538,6 +561,9 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
          ozone_player_queue_action(p, target == OZ_PLAYER_PAGE_BACK ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
       else if (target == OZ_PLAYER_TITLE)
          ozone_player_queue_open(p);
+      else if (target == OZ_PLAYER_SEEK_BACK || target == OZ_PLAYER_SEEK_FORWARD)
+         ozone_player_action(ozone, target == OZ_PLAYER_SEEK_BACK
+               ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
       else if (target == OZ_PLAYER_SEEK)
       {
          gfx_thumbnail_playback_state_t state;
@@ -666,8 +692,20 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    }
    else
       strlcpy(time, msg_hash_to_str(MSG_LOADING), sizeof(time));
-   ozone_home_text(ozone, dims, time, cx, b.controls - b.row / 2,
-         width, ozone->theme->text_rgba, false);
+   {
+      int edge = view->focus == 1 && view->ready && view->state.seekable
+            && view->state.duration_us > 0 ? MIN(b.row, b.w / 5) : 0;
+      int y = b.controls - b.row / 2;
+      if (edge)
+      {
+         ozone_home_text(ozone, dims, "<", b.x + edge / 2, y,
+               edge, ozone->theme->text_selected_rgba, false);
+         ozone_home_text(ozone, dims, ">", b.x + b.w - edge / 2, y,
+               edge, ozone->theme->text_selected_rgba, false);
+      }
+      ozone_home_text(ozone, dims, time, cx, y,
+            MIN(width, b.w - 2 * edge), ozone->theme->text_rgba, false);
+   }
    for (i = 0; i < 2; i++)
    {
       int top = b.controls + i * b.row;

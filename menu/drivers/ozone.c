@@ -12642,8 +12642,8 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
       ozone_player_step(p, action == MENU_ACTION_SCROLL_UP ? -1 : 1);
    else if (action == MENU_ACTION_OK && p->focus == 2)
       ozone_player_stop(ozone);
-   else if (action == MENU_ACTION_OK || action == MENU_ACTION_LEFT
-         || action == MENU_ACTION_RIGHT)
+   else if (p->focus == 1 && (action == MENU_ACTION_OK || action == MENU_ACTION_LEFT
+         || action == MENU_ACTION_RIGHT))
    {
       now = menu_driver_get_current_time();
       if (gfx_thumbnail_get_playback_state(&ozone_side_media, now, &state))

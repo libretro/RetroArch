@@ -3599,6 +3599,12 @@ static void check_video_views(ozone_handle_t *ozone)
             && ozone_player_target(&box, 220, 350) == OZ_PLAYER_PAUSE
             && ozone_player_target(&box, 220, 390) == OZ_PLAYER_STOP,
             "Timeline, pause and stop have separate touch targets");
+      CHECK(ozone_player_seek_target(&box, 101, 330) == OZ_PLAYER_SEEK_BACK
+            && ozone_player_seek_target(&box, 339, 330) == OZ_PLAYER_SEEK_FORWARD
+            && ozone_player_seek_target(&box, 220, 330) == OZ_PLAYER_SEEK
+            && ozone_player_seek_target(&box, 101, 310) == OZ_PLAYER_SEEK
+            && ozone_player_seek_target(&box, 339, 310) == OZ_PLAYER_SEEK,
+            "Seek arrows leave both ends of the timeline accessible");
       CHECK(ozone_player_seek_time(&box, 100, 9000000) == 0
             && ozone_player_seek_time(&box, 220, 9000000) == 4500000
             && ozone_player_seek_time(&box, 339, 9000000) == 9000000,
