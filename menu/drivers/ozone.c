@@ -3977,6 +3977,12 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
    pixels = menu_icon_batch_pixels(batch, *scratch);
    img.width = img.height = ozone_sidebar_mask(pixels, shape, menu_icon_limit(count));
    img.pixels = pixels;
+   if (!batch && shape == OZONE_SHAPE_BORDER && !surface->handle
+         && video_driver_thread_wrapper_active())
+   {
+      *scratch = NULL;
+      return ozone_submit_owned(surface, &img, count);
+   }
    if (!batch)
       return menu_icon_submit(surface, &img, count);
    menu_icon_batch_submit(batch, surface, &img, menu_icon_limit(count));
@@ -14573,9 +14579,6 @@ static void ozone_reset_layout_and_textures(void *data)
    if (settings->bools.ozone_custom_icons)
       gfx_surface_submit_named_now(ozone->textures, ARRAY_SIZE(OZONE_TEXTURES_FILES),
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
-   else
-      ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
-            OZONE_SHAPE_BORDER, supports_rgba, &work->scratch, 0, NULL);
 
 #ifdef HAVE_LIBNX
    if (work->scratch)
@@ -14691,6 +14694,10 @@ static void ozone_context_reset(void *data, bool is_threaded)
       ozone_context_reset_horizontal_list(ozone, &work.scratch);
       ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
             &work.scratch);
+      /* Rasterize the border last so the upload can take the scratch buffer. */
+      if (!settings->bools.ozone_custom_icons)
+         ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
+               OZONE_SHAPE_BORDER, work.supports_rgba, &work.scratch, 0, NULL);
       free(work.scratch);
 
       /* State reset */
