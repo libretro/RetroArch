@@ -5090,6 +5090,35 @@ static void check_dropdown(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_home_scenes(void)
+{
+   static uint32_t still[128 * 128], pixels[128 * 128];
+   unsigned scene, frame, i;
+   for (scene = 0; scene < 4; scene++)
+   {
+      ozone_home_scene_pixels(still, scene, 0);
+      for (frame = 1; frame < OZONE_HOME_SCENE_FRAMES; frame++)
+      {
+         unsigned stars = 0, water = 0, other = 0;
+         ozone_home_scene_pixels(pixels, scene, frame);
+         for (i = 0; i < ARRAY_SIZE(still); i++)
+         {
+            if (pixels[i] == still[i])
+               continue;
+            if (i / 128 < 48 && (still[i] >> 24) == 205)
+               stars++;
+            else if (i / 128 > 73 && i / 128 < 82)
+               water++;
+            else
+               other++;
+         }
+         CHECK(stars && water && !other, "only stars and water animate");
+      }
+      ozone_home_scene_pixels(pixels, scene, frame);
+      CHECK(!memcmp(still, pixels, sizeof(still)), "landscape loop closes");
+   }
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -5097,6 +5126,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_home_scenes();
    check_dropdown(ozone);
 #ifdef HAVE_REMOTE_RETROPAD
    {

@@ -1,6 +1,7 @@
 /* Home is a projection of visible menu entries and tabs. Only the main
  * thread resolves playlists and dispatches actions. */
 #define OZONE_HOME_RECENT 12
+#define OZONE_HOME_SCENE_FRAMES 3
 /* Allow partial rows at both edges during a swipe. */
 #define OZONE_HOME_PAGE 80
 #define OZONE_HOME_SHORTCUTS MENU_HOME_SHORTCUTS
@@ -115,7 +116,7 @@ typedef struct ozone_home
    bool requested[OZONE_HOME_PAGE];
    retro_time_t download_after, grid_settled;
 #endif
-   gfx_surface_t *scenes[4];
+   gfx_surface_t *scenes[4][OZONE_HOME_SCENE_FRAMES]; /* landscape, animation frame */
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
    struct ozone_home_catalog *catalog;
    char *pending_path;

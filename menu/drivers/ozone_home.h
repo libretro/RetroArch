@@ -64,60 +64,79 @@ static unsigned ozone_home_icon_slot(unsigned id)
    return id;
 }
 
+/* Bake three poses once. Frame zero preserves the original still for
+ * reduced motion and while the other uploads are pending. */
+static void ozone_home_scene_pixels(uint32_t *pixels, unsigned scene, unsigned frame)
+{
+   static const int glow[] = {0, 25, -25};
+   static const int wave[] = {0, 1, -1};
+   unsigned seed = 43 + 37 * scene;
+   int x, y;
+   for (y = 0; y < 82; y++)
+   {
+      /* Below the peaks the whole row has the same background.
+       * Shift the scattered highlights together, wrapping only water. */
+      unsigned row = (y / 2) % ARRAY_SIZE(wave);
+      unsigned shift = y > 73
+            ? wave[(frame + row) % ARRAY_SIZE(wave)] - wave[row] : 0;
+      for (x = 0; x < 128; x++)
+      {
+         int dx = x - (scene & 1 ? 83 : 45);
+         int dy = y - 41;
+         int ridge = 52 + abs((x + 11 * (int)scene) % 52 - 26) / 2;
+         int near_y = 63 + abs((x + 19 * (int)scene) % 64 - 32) / 3;
+         unsigned a;
+         seed = seed * 1664525u + 1013904223u;
+         a = 10 + y;
+         if ((seed >> 24) < 3 && y < 48)
+         {
+            unsigned phase = (seed >> 16) % ARRAY_SIZE(glow);
+            a = 205 + glow[(phase + frame) % ARRAY_SIZE(glow)] - glow[phase];
+         }
+         if (dx * dx + dy * dy < 420 && (dy < 0 || dy % 5 < 3))
+            a = 255;
+         if (scene & 2)
+            ridge = 46 + (int)((37u * (x / 8 + scene)) % 21);
+         if (y >= ridge)
+            a = scene & 2 && x % 4 == 1 && y % 5 < 2 ? 150 : 38;
+         if (y >= near_y)
+            a = 12;
+         if (y > 73 && y % 3 && abs(dx) < 9 + (int)(seed >> 27))
+            a = 125;
+         pixels[y * 128 + ((x + shift) & 127)] = (a << 24) | 0xffffffu;
+      }
+   }
+   for (x = 82 * 128; x < 128 * 128; x++)
+      pixels[x] = 0xffffffu;
+}
+
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
 static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
       menu_icon_batch_t *batch)
 {
-   unsigned scene;
+   unsigned scene, frame;
    if (!batch && !scratch)
       return;
-   for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
-   {
-      int x, y;
-      struct texture_image image = {0};
-      gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene], TEXTURE_FILTER_NEAREST);
-      unsigned seed = 43 + 37 * scene;
-      uint32_t *owned = ozone_queued_pixels(surface, 128);
-      uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
-      for (y = 0; y < 128; y++)
-         for (x = 0; x < 128; x++)
-         {
-            int dx = x - (scene & 1 ? 83 : 45);
-            int dy = y - 41;
-            int ridge = 52 + abs((x + 11 * (int)scene) % 52 - 26) / 2;
-            int near_y = 63 + abs((x + 19 * (int)scene) % 64 - 32) / 3;
-            unsigned a = 0;
-            seed = seed * 1664525u + 1013904223u;
-            if (y < 82)
-            {
-               a = 10 + y;
-               if ((seed >> 24) < 3 && y < 48)
-                  a = 205;
-               if (dx * dx + dy * dy < 420 && (dy < 0 || dy % 5 < 3))
-                  a = 255;
-               if (scene & 2)
-                  ridge = 46 + (int)((37u * (x / 8 + scene)) % 21);
-               if (y >= ridge)
-                  a = scene & 2 && x % 4 == 1 && y % 5 < 2 ? 150 : 38;
-               if (y >= near_y)
-                  a = 12;
-               if (y > 73 && y % 3 && abs(dx) < 9 + (int)(seed >> 27))
-                  a = 125;
-            }
-            pixels[y * 128 + x] = (a << 24) | 0xffffffu;
-         }
-      image.width = image.height = 128;
-      image.pixels = pixels;
-      image.supports_rgba = rgba;
-      if (owned)
+   for (frame = 0; frame < ARRAY_SIZE(h->scenes[0]); frame++)
+      for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
       {
-         surface->menu_mask = 1;
-         ozone_submit_owned(surface, &image, 0);
+         struct texture_image image = {0};
+         gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
+         uint32_t *owned = ozone_queued_pixels(surface, 128);
+         uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
+         ozone_home_scene_pixels(pixels, scene, frame);
+         image.width = image.height = 128;
+         image.pixels = pixels;
+         image.supports_rgba = rgba;
+         if (owned)
+         {
+            surface->menu_mask = 1;
+            ozone_submit_owned(surface, &image, 0);
+         }
+         else
+            menu_icon_batch_submit(batch, surface, &image, menu_icon_limit(0));
       }
-      else
-         menu_icon_batch_submit(batch, surface, &image, menu_icon_limit(0));
-   }
 }
 
 
@@ -3119,6 +3138,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    bool clip = h->grid && disp->dispctx && disp->dispctx->scissor_begin
          && disp->dispctx->scissor_end;
    float ink[16], accent[16], surface[16];
+   unsigned tick = (unsigned)(menu_driver_get_current_time() / 250000);
    memcpy(ink, ozone->theme->text, sizeof(ink));
    memcpy(accent, ozone->theme_dynamic.cursor_border, sizeof(accent));
    gfx_display_set_alpha(ink, 1.0f);
@@ -3254,8 +3274,12 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          if (item->id == OZ_HOME_RECENT)
          {
             unsigned scene = (item->seed >> 5) % ARRAY_SIZE(h->scenes);
+            unsigned frame = ozone->reduce_motion ? 0 : (tick + item->seed) % OZONE_HOME_SCENE_FRAMES;
+            uintptr_t art = GFX_SURFACE_HANDLE(h->scenes[scene][frame]);
+            if (!art && frame)
+               art = GFX_SURFACE_HANDLE(h->scenes[scene][0]);
             ozone_draw_icon(disp, userdata, dims, size, size,
-                  GFX_SURFACE_HANDLE(h->scenes[scene]), x, y, 0, 1, tint, matrix);
+                  art, x, y, 0, 1, tint, matrix);
          }
          else if (icon)
             ozone_draw_icon(disp, userdata, dims, size / 2, size / 2,

@@ -3992,8 +3992,12 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
    }
    for (i = 0; i < ARRAY_SIZE(ozone->home.scenes); i++)
    {
-      gfx_surface_free(ozone->home.scenes[i]);
-      ozone->home.scenes[i] = NULL;
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(ozone->home.scenes[i]); j++)
+      {
+         gfx_surface_free(ozone->home.scenes[i][j]);
+         ozone->home.scenes[i][j] = NULL;
+      }
    }
    gfx_surface_free(ozone->playlist_default_icon);
    gfx_surface_free(ozone->playlist_default_content_icon);
