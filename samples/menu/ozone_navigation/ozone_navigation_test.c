@@ -3851,12 +3851,33 @@ static void check_video_views(ozone_handle_t *ozone)
          CHECK(ozone_game_media_input(ozone, down, false, 500)
                && settings->uints.media_player_side_volume == 60,
                "Focused Down adjusts side volume");
+         {
+            retro_time_t due = 500 + (retro_time_t)settings->uints.menu_scroll_delay * 1000;
+            if (due > 500)
+               ozone_game_media_input(ozone, down, false, due - 1);
+            CHECK(settings->uints.media_player_side_volume == 60,
+                  "Holding a direction respects the menu delay");
+            ozone_game_media_input(ozone, down, false, due);
+            ozone_game_media_input(ozone, down, false, due + 124999);
+            CHECK(settings->uints.media_player_side_volume == 55,
+                  "A held direction repeats once per interval");
+            ozone_game_media_input(ozone, down, false, due + 1000000);
+            CHECK(settings->uints.media_player_side_volume == 50,
+                  "A stalled frame does not replay missed volume steps");
+            ozone_game_media_input(ozone, down | (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT),
+                  false, due + 1000100);
+            ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_RIGHT,
+                  false, due + 1000200);
+            CHECK(ozone->player.game_repeat_button == (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                  && ozone->player.game_repeat_at > due + 1000100,
+                  "Rolling from volume to seek starts a new delay");
+         }
          settings->uints.media_player_side_volume = volume;
 #endif
-         CHECK(ozone_game_media_input(ozone, back, false, 600)
-               && !ozone_game_media_input(ozone, 0, false, 700)
+         CHECK(ozone_game_media_input(ozone, back, false, 5000000)
+               && !ozone_game_media_input(ozone, 0, false, 5000100)
                && ozone_game_media_showing(), "Back leaves media running and releases controls");
-         CHECK(ozone_game_media_input(ozone, 0, true, 800),
+         CHECK(ozone_game_media_input(ozone, 0, true, 5000200),
                "Focus can be reacquired");
       }
       ozone_player_toggle(ozone, true);

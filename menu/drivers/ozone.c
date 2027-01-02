@@ -815,7 +815,8 @@ typedef struct ozone_player
    char title[NAME_MAX_LENGTH];
    unsigned focus, cursor, unmute, queue_return_focus;
 #ifdef HAVE_GFX_WIDGETS
-   unsigned game_buttons;
+   retro_time_t game_repeat_at;
+   unsigned game_buttons, game_repeat_button;
    bool game_toggle;
 #endif
    unsigned pressed;
@@ -12701,6 +12702,36 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    swap = config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons;
    ok = 1U << (swap ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A);
    back = 1U << (swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+   /* Only a fresh direction can start repeating. A direction held
+    * when focus changed belongs to the game until released. */
+   if (edge || (pressed & (back | ok)))
+      p->game_repeat_button = 0;
+   else
+   {
+      unsigned horizontal = (1U << RETRO_DEVICE_ID_JOYPAD_LEFT)
+            | (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      unsigned directions = horizontal | (1U << RETRO_DEVICE_ID_JOYPAD_UP)
+            | (1U << RETRO_DEVICE_ID_JOYPAD_DOWN);
+      unsigned held = buttons & directions;
+      if (!held)
+         p->game_repeat_button = 0;
+      else if (held & (held - 1))
+         pressed &= ~directions;
+      else if ((pressed & held) || (p->game_repeat_button && p->game_repeat_button != held))
+      {
+         /* A roll through a diagonal settles on the new direction. */
+         pressed |= held;
+         p->game_repeat_button = held;
+         p->game_repeat_at = now + (retro_time_t)config_get_ptr()->uints.menu_scroll_delay * 1000;
+      }
+      else if (p->game_repeat_button == held && now >= p->game_repeat_at)
+      {
+         /* Seek in larger time steps than volume. Never replay a
+          * backlog of commands after a slow frame. */
+         pressed |= held;
+         p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
+      }
+   }
    /* Consume the activating chord and the press that hands control back. */
    if (edge || (pressed & back))
    {
@@ -20749,6 +20780,7 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
 {
 #ifdef HAVE_GFX_WIDGETS
    ozone->views_edit.mode = 0;
+   ozone->player.game_repeat_button = 0;
    ozone->player.game_buttons = 0;
    ozone->player.game_toggle = false;
    if (menu_on)
