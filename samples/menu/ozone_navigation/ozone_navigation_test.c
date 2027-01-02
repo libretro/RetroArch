@@ -3993,6 +3993,11 @@ static void check_split_queue(ozone_handle_t *ozone)
          && !strcmp(label, "A...Z"), "queue clips both UTF-8 boundaries");
    CHECK(gfx_media_title_copy(label, sizeof(label), "009.mp4", 7) == 7
          && !strcmp(label, "009.mp4"), "queue keeps exact fit");
+   name = "Long-Album-Track-003.mp4";
+   CHECK(gfx_media_title_copy(label, sizeof(label), name, strlen(name)) == 7
+         && !strcmp(label, "L...003"), "narrow queue preserves track number");
+   CHECK(gfx_media_title_copy(label, 6, "009.mp4", 7) == 3
+         && !strcmp(label, "009"), "short numeric stem fits without extension");
    if (init)
       retroarch_config_init();
    memset(ozone, 0, sizeof(*ozone));
