@@ -45,7 +45,7 @@ S_UINT_EX(input_overlay_editor_button_style, INPUT_OVERLAY_EDITOR_BUTTON_STYLE,
       "input_overlay_editor_button_style",
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, OVERLAY_BUTTONS_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_overlay_button_style, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Editor Button Style",
-      "Choose the controller symbols shown in the overlay editor. This leaves input bindings and overlay artwork unchanged.")
+      "Choose controller symbols for the overlay editor. Auto follows the menu controller and uses RetroPad symbols for unknown controllers. Bindings and artwork stay unchanged.")
 S_BOOL(input_overlay_editor_labels, INPUT_OVERLAY_EDITOR_LABELS,
       "input_overlay_editor_labels",
       true, SD_FLAG_NONE, 0, 0,

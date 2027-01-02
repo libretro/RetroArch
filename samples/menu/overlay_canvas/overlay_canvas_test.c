@@ -2790,6 +2790,46 @@ static void check_editor_button_styles(void)
    assert(!strcmp(captions, "Z"));
 }
 
+static void check_auto_button_style(unsigned dims)
+{
+   static const struct {
+      unsigned pad, profile, family, style, expected;
+   } cases[] = {
+      {0, 0, MENU_BUTTONS_PLAYSTATION, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_RETROPAD},
+      {0, 1, MENU_BUTTONS_XBOX, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_XBOX},
+      {1, 1, MENU_BUTTONS_XBOX, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_RETROPAD},
+      {1, 2, MENU_BUTTONS_PLAYSTATION, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_PLAYSTATION},
+      {1, 2, MENU_BUTTONS_NINTENDO, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_NINTENDO},
+      {1, 2, MENU_BUTTONS_AUTO, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_RETROPAD},
+      {0, 1, MENU_BUTTONS_XBOX, OVERLAY_BUTTONS_NINTENDO, OVERLAY_BUTTONS_NINTENDO},
+      {MAX_USERS, MAX_USERS+1, MENU_BUTTONS_XBOX, OVERLAY_BUTTONS_AUTO, OVERLAY_BUTTONS_RETROPAD},
+      {0, 1, MENU_BUTTONS_XBOX, OVERLAY_BUTTONS_LAST, OVERLAY_BUTTONS_RETROPAD}
+   };
+   unsigned pad = menu.legend_pad, profile = menu.legend_profile;
+   unsigned family = menu.legend_family, i;
+   bool keyboard = menu.legend_keyboard;
+   unsigned style = stick_settings.uints.input_overlay_editor_button_style;
+   menu.legend_keyboard = true;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      const struct canvas_frame *frame;
+      menu.legend_pad = cases[i].pad;
+      menu.legend_profile = cases[i].profile;
+      menu.legend_family = cases[i].family;
+      stick_settings.uints.input_overlay_editor_button_style = cases[i].style;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+      assert(frame->repeat.button_style == cases[i].expected);
+      assert(frame->repeat.reviewing && frame->repeat.modified == 2);
+      assert(stick_settings.uints.input_overlay_editor_button_style == cases[i].style);
+   }
+   menu.legend_pad = pad;
+   menu.legend_profile = profile;
+   menu.legend_family = family;
+   menu.legend_keyboard = keyboard;
+   stick_settings.uints.input_overlay_editor_button_style = style;
+}
+
 static void check_binding_glyphs(void)
 {
    static const char *const bindings[] = {
@@ -3084,6 +3124,7 @@ static void check_marquee_move(bool reverse)
       point(&menu, dims, 550, 2, true, MENU_ACTION_NOOP);
       point(&menu, dims, 550, 2, false, MENU_ACTION_NOOP);
       assert(r->reviewing && r->modified == 2 && !mapping_blocked);
+      check_auto_button_style(dims);
       point(&menu, dims, 385, 2, true, MENU_ACTION_NOOP);
       assert(r->testing && !r->reviewing && mapping_blocked && !r->capture_ready);
       point(&menu, dims, 385, 2, false, MENU_ACTION_NOOP);

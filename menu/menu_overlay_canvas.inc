@@ -81,7 +81,7 @@ struct canvas_bank
    struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
-   unsigned view_w, view_h, next_preview;
+   unsigned view_w, view_h, next_preview, button_style;
    /* Translation changes frame bounds but leaves the raster budget valid. */
    bool planned;
    bool refresh;
@@ -785,6 +785,28 @@ static float overlay_canvas_grid_point(float position)
 
 static void overlay_canvas_review_snapshot(struct canvas_frame *frame);
 
+/* The input poll already resolves the menu pad family. Keep keyboard
+ * and touch navigation from changing the controller being illustrated. */
+static unsigned overlay_canvas_button_style(const struct menu_state *menu)
+{
+   unsigned style = config_get_ptr()->uints.input_overlay_editor_button_style;
+   if (style != OVERLAY_BUTTONS_AUTO)
+      return style < OVERLAY_BUTTONS_LAST ? style : OVERLAY_BUTTONS_RETROPAD;
+   if (menu->legend_pad >= MAX_USERS || menu->legend_profile != menu->legend_pad+1)
+      return OVERLAY_BUTTONS_RETROPAD;
+   switch (menu->legend_family)
+   {
+      case MENU_BUTTONS_XBOX:
+         return OVERLAY_BUTTONS_XBOX;
+      case MENU_BUTTONS_PLAYSTATION:
+         return OVERLAY_BUTTONS_PLAYSTATION;
+      case MENU_BUTTONS_NINTENDO:
+         return OVERLAY_BUTTONS_NINTENDO;
+      default:
+         return OVERLAY_BUTTONS_RETROPAD;
+   }
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -921,7 +943,8 @@ static void overlay_canvas_publish(void)
    frame->repeat.batch_count = 0;
    if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct || overlay_canvas.repeat.batch_count)
       frame->repeat = overlay_canvas.repeat;
-   frame->repeat.button_style = config_get_ptr()->uints.input_overlay_editor_button_style;
+   bank->button_style = overlay_canvas_button_style(menu_state_get_ptr());
+   frame->repeat.button_style = bank->button_style;
    if (frame->repeat.batch_count && frame->repeat.reviewing)
       overlay_canvas_review_snapshot(frame);
    frame->align_tool = overlay_canvas.align_tool;
@@ -4890,6 +4913,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       overlay_canvas_close();
       return;
+   }
+   /* Idle pickers and review screens can return without publishing.
+    * Refresh their snapshot on a pad change even without a menu action. */
+   if (overlay_canvas.bank->button_style != overlay_canvas_button_style(menu_st))
+   {
+      overlay_canvas.bank->refresh = true;
+      overlay_canvas_publish();
    }
    if (overlay_canvas.repeat.batch_count)
    {

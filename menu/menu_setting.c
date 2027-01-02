@@ -9434,7 +9434,8 @@ static size_t setting_get_string_representation_uint_overlay_button_style(
       MENU_ENUM_LABEL_VALUE_RETROPAD,
       MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX,
       MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION,
-      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO
+      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO,
+      MENU_ENUM_LABEL_VALUE_AUTO
    };
    unsigned value = setting ? *setting->value.target.unsigned_integer : 0;
    return setting_copy_message(styles[value < ARRAY_SIZE(styles) ? value : 0], s, len);

@@ -16195,7 +16195,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_BUTTON_STYLE,
-   "Choose the controller symbols shown in the overlay editor. This leaves input bindings and overlay artwork unchanged."
+   "Choose controller symbols for the overlay editor. Auto follows the menu controller and uses RetroPad symbols for unknown controllers. Bindings and artwork stay unchanged."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_LABELS,

@@ -471,7 +471,7 @@ static const char *overlay_canvas_button_caption(unsigned id, unsigned style)
       RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R3,
       RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_START
    };
-   if (id < ARRAY_SIZE(positions) && style && style < OVERLAY_BUTTONS_LAST)
+   if (id < ARRAY_SIZE(positions) && style && style < OVERLAY_BUTTONS_AUTO)
    {
       unsigned family = style == OVERLAY_BUTTONS_XBOX ? MENU_BUTTONS_XBOX :
             style == OVERLAY_BUTTONS_PLAYSTATION ? MENU_BUTTONS_PLAYSTATION : MENU_BUTTONS_NINTENDO;
