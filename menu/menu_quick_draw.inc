@@ -266,6 +266,7 @@ static struct
    const char *footer_source;
    char footer[2][MENU_LABEL_MAX_LENGTH];
    bool two_lines;
+   float action_scale;
    char parent[sizeof(quick_view.title)];
    char heading[sizeof(quick_view.title)];
    char preset[sizeof(quick_view.title)];
@@ -693,23 +694,33 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       int last = q->favorite_action && !q->compare_action ? 1 : 2;
       int width = end/(last-first);
       int room = width-4*gap;
-      const char *labels[2];
-      scale = u*0.36f/font->size;
-      /* Keep both actions at the same size. Drop a shortcut only if
-       * keeping it would make the action too small to read. */
-      for (i = first; i < last; i++)
+      /* Actions replace the help text, so both can use the same buffers. */
+      if (!quick_layout.font)
       {
-         float minimum = u*0.30f/font->size;
-         labels[i] = q->action_label[i];
-         if (font_driver_get_message_width((void*)font,
-                  labels[i],strlen(labels[i]),minimum) > room)
-            labels[i] = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
-                  labels[i] + q->action_prefix[i];
+         const char *labels[2];
+         scale = u*0.36f/font->size;
+         /* Keep both actions at the same size. Drop a shortcut only if
+          * keeping it would make the action too small to read. */
+         for (i = first; i < last; i++)
          {
-            int measured = font_driver_get_message_width((void*)font,
-                  labels[i],strlen(labels[i]),scale);
-            if (measured > room && measured > 0)
-               scale = MAX(minimum,scale*(room-1)/measured);
+            float minimum = u*0.30f/font->size;
+            labels[i] = q->action_label[i];
+            if (font_driver_get_message_width((void*)font,
+                     labels[i],strlen(labels[i]),minimum) > room)
+               labels[i] = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
+                     labels[i] + q->action_prefix[i];
+            {
+               int measured = font_driver_get_message_width((void*)font,
+                     labels[i],strlen(labels[i]),scale);
+               if (measured > room && measured > 0)
+                  scale = MAX(minimum,scale*(room-1)/measured);
+            }
+         }
+         quick_layout.action_scale = scale;
+         for (i = first; i < last; i++)
+         {
+            strlcpy(quick_layout.footer[i],labels[i],sizeof(quick_layout.footer[i]));
+            menu_tile_clip(font,quick_layout.footer[i],sizeof(quick_layout.footer[i]),room,scale);
          }
       }
       for (i = first; i < last; i++)
@@ -719,10 +730,9 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
                && q->mouse_y >= y && q->mouse_y < y+u;
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
                hover ? theme->selection : theme->header,0.92f,NULL);
-         strlcpy(title,labels[i],sizeof(title));
-         menu_tile_clip(font,title,sizeof(title),room,scale);
-         gfx_display_draw_text(font,title,left+width/2,y+u*5/8,info->dims,
-               hover ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+         gfx_display_draw_text(font,quick_layout.footer[i],left+width/2,y+u*5/8,info->dims,
+               hover ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,
+               quick_layout.action_scale,false,0.0f,false);
       }
       footer = "";
    }

@@ -1403,8 +1403,27 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    col->focus = (int)(selected - col->start);
    q->hint[0] = 0;
    for (i = 0; i < col->count; i++)
-      quick_capture(&col->items[i], col->start + i,
-            i == col->focus && config_get_ptr()->bools.menu_show_sublabels ? q->hint : NULL);
+   {
+      size_t row = col->start + i;
+      struct quick_item *item = &col->items[i];
+      char *hint = i == col->focus && config_get_ptr()->bools.menu_show_sublabels
+            ? q->hint : NULL;
+      /* The preset browser supplies its own filename and format below.
+       * Keep the normal callbacks for focused help and directory rows. */
+      if (presets && !hint && list->list[row].type == FILE_TYPE_SHADER_PRESET
+            && list->list[row].path)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               list->list[row].actiondata;
+         memset(item,0,sizeof(*item));
+         item->file_type = FILE_TYPE_SHADER_PRESET;
+         item->id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
+         item->checked = cbs && cbs->checked;
+         item->button = MENU_SYMBOL_NONE;
+      }
+      else
+         quick_capture(item,row,hint);
+   }
    if (quick_overwrite_until)
    {
       struct quick_item *item = &col->items[col->focus];
