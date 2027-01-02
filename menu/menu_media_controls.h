@@ -75,6 +75,7 @@ typedef struct menu_media_controls
    bool image_editing;
    bool native_edit_button;
    bool edit_pressed;
+   unsigned content_width; /* Render thread, zero uses the full output. */
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;

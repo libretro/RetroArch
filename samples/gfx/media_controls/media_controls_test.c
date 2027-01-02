@@ -405,6 +405,15 @@ static void folder_queue(void)
    CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 3);
    CHECK(!menu_media_queue_step(queue, &test_menu, -1));
    CHECK(navigations == 5);
+   CHECK(!menu_media_queue_name(queue, 0) && !menu_media_queue_name(queue, 5));
+   CHECK(!strcmp(menu_media_queue_name(queue, 4), "episode10.mp4"));
+   CHECK(!menu_media_queue_select(queue, &test_menu, 0));
+   CHECK(!menu_media_queue_select(queue, &test_menu, 5));
+   CHECK(menu_media_queue_select(queue, &test_menu, 4));
+   CHECK(test_menu.selection_ptr == 0 && navigations == 6);
+   CHECK(!menu_media_queue_select(queue, &test_menu, 4));
+   CHECK(menu_media_queue_select(queue, &test_menu, 1));
+   CHECK(test_menu.selection_ptr == 3 && navigations == 7);
    test_menu.selection_ptr = 2;
    CHECK(!menu_media_queue_step(queue, &test_menu, 1));
    menu_media_queue_free(queue);
@@ -3638,22 +3647,22 @@ static void home_edits(void)
    memset(cards, 0, sizeof(cards));
    for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
    {
-      cards[i].label = MENU_ENUM_LABEL_VALUE_SETTINGS_TAB;
+      cards[i].label = i < 9 ? MENU_ENUM_LABEL_VALUE_SETTINGS_TAB : MSG_UNKNOWN;
       cards[i].visible = true;
    }
    test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
    test_settings.uints.ozone_home_thumbnail_size = 100;
    test_settings.arrays.ozone_home_shortcuts[0] = '\0';
-   menu_home_placement_open(cards, "012345678", 40, 40);
+   menu_home_placement_open(cards, "0123456789k", 40, 40);
    widget_action(MENU_ACTION_NOOP, 0, 0, false);
    widget_action(MENU_ACTION_NOOP, 41, 352, true);
    widget_action(MENU_ACTION_NOOP, 165, 352, true);
    widget_action(MENU_ACTION_NOOP, 165, 352, false);
-   CHECK(!strcmp(home_order, "120345678") && widget_cursor == 1);
+   CHECK(!strcmp(home_order, "1203456789k") && widget_cursor == 1);
    widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
-   CHECK(!strcmp(home_order, "012345678"));
+   CHECK(!strcmp(home_order, "0123456789k"));
    widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
-   CHECK(!strcmp(home_order, "120345678"));
+   CHECK(!strcmp(home_order, "1203456789k"));
    widget_action(MENU_ACTION_NOOP, 440, 60, true);
    widget_action(MENU_ACTION_NOOP, 440, 60, false);
    CHECK(home_scale == 110 && test_settings.uints.ozone_home_thumbnail_size == 100);
@@ -3664,22 +3673,22 @@ static void home_edits(void)
    widget_action(MENU_ACTION_CANCEL, 0, 0, false);
    CHECK(!test_settings.arrays.ozone_home_shortcuts[0]);
    CHECK(test_settings.uints.ozone_home_thumbnail_size == 100);
-   menu_home_placement_open(cards, "012345678", 40, 40);
+   menu_home_placement_open(cards, "0123456789k", 40, 40);
    widget_action(MENU_ACTION_SCAN, 0, 0, false);
    widget_action(MENU_ACTION_RIGHT, 0, 0, false);
    widget_action(MENU_ACTION_SCAN, 0, 0, false);
    widget_action(MENU_ACTION_OK, 0, 0, false);
    widget_action(MENU_ACTION_NOOP, 590, 12, true);
    widget_action(MENU_ACTION_NOOP, 590, 12, false);
-   CHECK(!strcmp(test_settings.arrays.ozone_home_shortcuts, "1a2345678"));
-   menu_home_placement_open(cards, "012345678", 40, 40);
+   CHECK(!strcmp(test_settings.arrays.ozone_home_shortcuts, "1a23456789k"));
+   menu_home_placement_open(cards, "0123456789k", 40, 40);
    widget_action(MENU_ACTION_UP, 0, 0, false);
    widget_action(MENU_ACTION_LEFT, 0, 0, false);
    widget_action(MENU_ACTION_NOOP, 590, 12, true);
    widget_action(MENU_ACTION_NOOP, 590, 12, false);
    CHECK(test_settings.uints.ozone_home_thumbnail_size == 90);
    /* Preview, cancel, then apply a shape after reordering the dock. */
-   menu_home_placement_open(cards, "120345678", 40, 40);
+   menu_home_placement_open(cards, "1203456789k", 40, 40);
    widget_action(MENU_ACTION_INFO, 0, 0, false);
    widget_action(MENU_ACTION_DOWN, 0, 0, false);
    CHECK(home_view.shape_choice == MENU_HOME_ROUNDED && home_view.shapes == 4);
@@ -3705,7 +3714,7 @@ static void home_edits(void)
    CHECK(home_view.focus == 0 && home_view.shape_choice == MENU_HOME_CIRCLE);
    widget_action(MENU_ACTION_NOOP, 320, 184, true);
    widget_action(MENU_ACTION_NOOP, 0, 0, false);
-   CHECK(home_shapes == 6 && !strcmp(home_order, "120345678"));
+   CHECK(home_shapes == 6 && !strcmp(home_order, "1203456789k"));
    widget_action(MENU_ACTION_START, 0, 0, false);
    CHECK(!home_shapes);
    widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);

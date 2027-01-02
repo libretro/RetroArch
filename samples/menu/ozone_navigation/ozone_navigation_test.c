@@ -3401,6 +3401,66 @@ static void check_classic_edit(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_split_queue(ozone_handle_t *ozone)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t lists = {0};
+   menu_rows_t rows = {0}, stack = {0};
+   menu_rows_t *items = &rows, *top = &stack;
+   menu_list_t *saved = menu->entries.list;
+   size_t selection = menu->selection_ptr;
+   const ozone_queue_page_t *page;
+   unsigned dims = VIDEO_SCALE_PACK(960, 540);
+   unsigned i;
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   lists.selection_buf = &items;
+   lists.menu_stack = &top;
+   lists.selection_buf_size = lists.menu_stack_size = 1;
+   menu->entries.list = &lists;
+   menu->selection_ptr = 0;
+   menu_rows_append(&stack, "/movies", "", FILE_TYPE_DIRECTORY, 0, 0);
+   for (i = 1; i <= 10; i++)
+   {
+      char name[32];
+      snprintf(name, sizeof(name), "episode%u.mp4", i);
+      menu_rows_append(&rows, name, "", FILE_TYPE_MOVIE, 0, 0);
+   }
+   ozone->media.queue = menu_media_queue_new(menu);
+   CHECK(ozone_queue_update(ozone, dims, false) == 960, "Queue starts disabled");
+   CHECK(ozone_queue_update(ozone, dims, true) == 640, "Player reserves the queue column");
+   for (i = 0; i < 9; i++)
+      ozone_queue_action(ozone, MENU_ACTION_DOWN);
+   ozone_queue_update(ozone, dims, true);
+   gfx_media_receive_slot(&ozone->queue_slots);
+   page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
+   CHECK(menu->selection_ptr == 0 && page->playing == 1 && page->focus == 10
+         && page->first == 4 && string_is_equal(page->names[6], "episode10.mp4"),
+         "Queue scroll leaves the playing file alone");
+   CHECK(ozone_queue_action(ozone, MENU_ACTION_OK) && menu->selection_ptr == 9,
+         "Queue confirmation selects a distant movie");
+   ozone->last_dims = dims;
+   ozone->flags2 |= OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
+   ozone->media.controls.held = true;
+   ozone_pointer_up(ozone, 800, page->top + page->row * 3 / 2, 0,
+         MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   CHECK(menu->selection_ptr == 3 && !ozone->media.controls.held,
+         "Tap selects the first visible queue row and releases the pointer");
+   CHECK(ozone_queue_update(ozone, VIDEO_SCALE_PACK(540, 960), true) == 540
+         && !ozone_queue_action(ozone, MENU_ACTION_UP),
+         "Portrait restores the normal viewer and controls");
+   menu_media_queue_free(ozone->media.queue);
+   ozone->media.queue = NULL;
+   menu_rows_deinitialize(&rows);
+   menu_rows_deinitialize(&stack);
+   menu->entries.list = saved;
+   menu->selection_ptr = selection;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_shortcuts(ozone_handle_t *ozone)
 {
    bool init = !config_get_ptr();
@@ -4490,6 +4550,7 @@ int main(void)
    check_home_dock_press(ozone);
    check_classic_edit(ozone);
    check_home_shortcuts(ozone);
+   check_split_queue(ozone);
 #ifdef HAVE_HOME_PLACEMENT
    check_media_edit_pencil(ozone);
 #endif

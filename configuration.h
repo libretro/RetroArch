@@ -1332,6 +1332,7 @@ typedef struct settings
       /* Multimedia */
       bool multimedia_builtin_mediaplayer_enable;
       bool multimedia_builtin_imageviewer_enable;
+      bool media_player_split_queue;
       bool media_player_continuous;
       bool media_player_crt_switch;
       bool media_player_refresh_rate;

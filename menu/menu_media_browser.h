@@ -215,6 +215,10 @@ void menu_media_queue_prepare(menu_media_queue_t *queue, struct gfx_music_player
 void menu_media_queue_free(menu_media_queue_t *queue);
 void menu_media_queue_position(const menu_media_queue_t *queue, unsigned *position, unsigned *count);
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
+/* One-based like menu_media_queue_position. Names live with the queue. */
+const char *menu_media_queue_name(const menu_media_queue_t *queue, unsigned position);
+bool menu_media_queue_select(menu_media_queue_t *queue,
+      struct menu_state *menu_st, unsigned position);
 bool menu_media_queue_step(menu_media_queue_t *queue,
       struct menu_state *menu_st, int direction);
 

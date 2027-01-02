@@ -274,12 +274,28 @@ unsigned menu_media_queue_directions(const menu_media_queue_t *queue)
       | (queue->position + 1 < queue->count ? 2u : 0u);
 }
 
+const char *menu_media_queue_name(const menu_media_queue_t *queue, unsigned position)
+{
+   return queue && position && position <= queue->count
+      ? queue->names[position - 1] : NULL;
+}
+
 bool menu_media_queue_step(
       menu_media_queue_t *queue, struct menu_state *menu_st, int direction)
 {
+   if (!queue || !direction)
+      return false;
+   return menu_media_queue_select(queue, menu_st,
+         (unsigned)queue->position + (direction > 0 ? 2 : 0));
+}
+
+bool menu_media_queue_select(menu_media_queue_t *queue,
+      struct menu_state *menu_st, unsigned position)
+{
    menu_rows_t *list, *stack;
-   size_t next, i;
-   if (!queue || !menu_st || !menu_st->entries.list || !direction)
+   size_t next = position - 1, i;
+   if (!queue || !position || !menu_st || !menu_st->entries.list
+         || next >= queue->count || next == queue->position)
       return false;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
@@ -289,24 +305,12 @@ bool menu_media_queue_step(
          || !string_is_equal(list->list[menu_st->selection_ptr].path,
                queue->names[queue->position]))
       return false;
-   if (direction < 0)
-   {
-      if (!queue->position)
-         return false;
-      next = queue->position - 1;
-   }
-   else
-   {
-      next = queue->position + 1;
-      if (next >= queue->count)
-         return false;
-   }
    for (i = 0; i < list->size; i++)
       if (menu_media_queue_item(&list->list[i])
             && string_is_equal(list->list[i].path, queue->names[next]))
       {
 #ifdef HAVE_AUDIOMIXER
-         if (direction > 0 && queue->attempted && queue->prepared)
+         if (next == queue->position + 1 && queue->attempted && queue->prepared)
             gfx_music_player_offer(&queue->prepared);
          else
             menu_media_queue_discard(queue);

@@ -26,6 +26,12 @@ S_BOOL(multimedia_builtin_imageviewer_enable, USE_BUILTIN_IMAGE_VIEWER,
 #endif
 #endif
 
+S_BOOL(media_player_split_queue, MEDIA_PLAYER_SPLIT_QUEUE,
+      "media_player_split_queue",
+      false, SD_FLAG_NONE, 0, 0,
+      "Show Playback Queue Beside Media",
+      "In Ozone, browse music and movies beside the player in landscape. Use Up and Down to browse, OK to play or Back to return to the controls.")
+
 S_BOOL(media_player_continuous, MEDIA_PLAYER_CONTINUOUS,
       "media_player_continuous",
       true, SD_FLAG_NONE, 0, 0,
