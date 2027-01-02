@@ -4,15 +4,18 @@
  * (pulled out by extract_scanline.awk) against a scripted beam, a
  * clock and a perf counter of the test's own:
  *
- *   1. The beam reaching the target ends the wait, and the line it was
- *      seen on is what is stored.
- *   2. A display that cannot report the beam ends it at once.
+ *   1. The beam reaching the target ends the wait.
+ *   2. A display that cannot report the beam ends it at once, and is
+ *      left alone for about a second before its lines are read again.
  *   3. The beam wrapping above the target twice ends it.
  *   4. A beam that never arrives is waited for one frame's time and no
  *      longer, with the clock not read once a poll where the perf
  *      counter is a register read.
  *   5. While the perf counter's rate is not known, the clock holds the
- *      same bound. */
+ *      same bound.
+ *   6. The target is found for a mode without blanking lines, and
+ *      there is none for a core slower than many refreshes or a frame
+ *      time of zero. */
 
 #include <stdio.h>
 #include <string.h>
@@ -65,6 +68,17 @@ static int16_t video_driver_scanline_get(void)
 }
 
 #define VIDEO_NOINLINE
+#define VIDEO_SCALE_W(d) ((d) & 0xffff)
+#define VIDEO_SCALE_H(d) ((d) >> 16)
+
+/* What the automatic offset is made from, and the setting that
+ * replaces it */
+static unsigned frame_cache_dims = (224u << 16) | 256;
+static struct { struct { unsigned video_scanline_sync_offset; } uints; } t_settings;
+#define config_get_ptr() (&t_settings)
+#define video_driver_is_hw_context() false
+
+static void video_driver_scanline_init(void);
 
 /* The slice of video_driver_state_t the wait reads; room for its
  * indices is checked below, once the driver's own are in. */
@@ -91,14 +105,30 @@ typedef struct { unsigned flags; } test_input_t;
 static void test_video_sample(test_loop_t *runloop_st, retro_time_t new_time);
 #include "scanline_wait_driver.h"
 
+/* What the display server answers */
+static unsigned inits;
+static video_driver_state_t *t_state;
+static void video_driver_scanline_init(void)
+{
+   inits++;
+   t_state->scanline[SCANLINE_ACTIVE] = 1080;
+   t_state->scanline[SCANLINE_TOTAL]  = 1125;
+}
+
 static unsigned failures;
 #define CHECK(c, m) do { if (!(c)) { printf("   FAIL: %s\n", m); failures++; } } while (0)
 
 #define FRAME_USEC 16667
 #define ACTIVE     1080
+#define TOTAL      1125
 #define TARGET     600
+#define CORE_USEC  4000
 
-/* One wait: the beam's script, the core having run @core_usec */
+/* The offset that puts the target on TARGET for CORE_USEC */
+#define OFFSET     (ACTIVE - TOTAL * CORE_USEC / FRAME_USEC - TARGET)
+
+/* One wait: the beam's script, the core having run @core_usec. The
+ * frame before has left a target, without which there is no wait. */
 static retro_time_t wait_for(video_driver_state_t *st, const int16_t *lines,
       unsigned n, uint16_t core_usec, retro_time_t *polled)
 {
@@ -106,6 +136,7 @@ static retro_time_t wait_for(video_driver_state_t *st, const int16_t *lines,
    memset(st, 0, sizeof(*st));
    st->scanline[SCANLINE_TARGET] = TARGET;
    st->scanline[SCANLINE_ACTIVE] = ACTIVE;
+   st->scanline[SCANLINE_TOTAL]  = TOTAL;
    beam        = lines;
    beam_len    = n;
    beam_at     = 0;
@@ -129,6 +160,8 @@ int main(void)
    static const int16_t stuck[]       = { 200 };
 
    CHECK(SCANLINE_LAST <= SCANLINE_ROOM, "the test's state is too small");
+   t_settings.uints.video_scanline_sync_offset = OFFSET;
+   t_state = &st;
    t_now = 1000000;
    {
       test_loop_t loop = { 0, 990000, 0 };
@@ -140,6 +173,7 @@ int main(void)
       memset(&st, 0, sizeof(st));
       st.scanline[SCANLINE_TARGET] = TARGET;
       st.scanline[SCANLINE_ACTIVE] = ACTIVE;
+      st.scanline[SCANLINE_TOTAL]  = TOTAL;
       beam = arrives + 3;
       beam_len = 1;
       beam_at = 0;
@@ -147,18 +181,33 @@ int main(void)
       CHECK(t_now - 1000000 + 5000 < 8333, "menu sleep fits the 120 Hz frame");
    }
 
-   wait_for(&st, arrives, 5, 4000, &polled);
-   CHECK(polls == 4 && st.scanline[SCANLINE_TARGET] == 640,
-         "the beam at the target ends the wait, on the line it was seen");
+   wait_for(&st, arrives, 5, CORE_USEC, &polled);
+   CHECK(polls == 4 && st.scanline[SCANLINE_TARGET] == TARGET,
+         "the beam at the target ends the wait");
 
-   wait_for(&st, unsupported, 1, 4000, &polled);
+   wait_for(&st, unsupported, 1, CORE_USEC, &polled);
    CHECK(polls == 1 && st.scanline[SCANLINE_TARGET] == 0,
          "a display that cannot report the beam ends the wait at once");
+   {
+      int i;
+      for (i = 0; i < 59; i++)
+         video_driver_scanline_after_frame(&st, FRAME_USEC, CORE_USEC);
+      CHECK(polls == 1 && !inits && !st.scanline[SCANLINE_TARGET],
+            "and it is not asked again for about a second");
+      for (i = 0; i < 2; i++)
+         video_driver_scanline_after_frame(&st, FRAME_USEC, CORE_USEC);
+      CHECK(polls == 1 && inits == 1, "then its lines are read again");
+      beam = arrives + 3;
+      for (i = 0; i < 2; i++)
+         video_driver_scanline_after_frame(&st, FRAME_USEC, CORE_USEC);
+      CHECK(polls == 2 && st.scanline[SCANLINE_TARGET] == TARGET,
+            "and a beam that is back is waited for");
+   }
 
-   wait_for(&st, wraps, 6, 4000, &polled);
+   wait_for(&st, wraps, 6, CORE_USEC, &polled);
    CHECK(polls == 4, "the beam wrapping twice ends the wait");
 
-   wait_for(&st, stuck, 1, 4000, &polled);
+   wait_for(&st, stuck, 1, CORE_USEC, &polled);
    CHECK(polled >= FRAME_USEC && polled <= FRAME_USEC + POLL_USEC,
          "a beam that never arrives is polled for a frame's time");
 #ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
@@ -166,11 +215,34 @@ int main(void)
 #endif
 
    rate_known = false;
-   wait_for(&st, stuck, 1, 4000, &polled);
+   wait_for(&st, stuck, 1, CORE_USEC, &polled);
    CHECK(polled >= FRAME_USEC - POLL_USEC && polled <= FRAME_USEC + POLL_USEC,
          "with no rate for the counter the clock holds the same bound");
    CHECK(clock_reads > 1, "and it is the clock that holds it");
    rate_known = true;
+
+   /* The automatic offset, for a mode without blanking lines */
+   t_settings.uints.video_scanline_sync_offset = 0;
+   memset(&st, 0, sizeof(st));
+   st.scanline[SCANLINE_ACTIVE] = ACTIVE;
+   st.scanline[SCANLINE_TOTAL]  = ACTIVE;
+   video_driver_scanline_after_frame(&st, FRAME_USEC, CORE_USEC);
+   CHECK(st.scanline[SCANLINE_TARGET] > 0 && st.scanline[SCANLINE_TARGET] < ACTIVE,
+         "a mode without blanking lines has a target");
+
+   /* 2160 lines at 240 Hz, the core taking 15 refreshes */
+   memset(&st, 0, sizeof(st));
+   st.scanline[SCANLINE_ACTIVE] = 2160;
+   st.scanline[SCANLINE_TOTAL]  = 2250;
+   video_driver_scanline_after_frame(&st, 4166, 65000);
+   CHECK(!st.scanline[SCANLINE_TARGET] && st.scanline[SCANLINE_HOLD],
+         "a core many refreshes long has no target");
+
+   memset(&st, 0, sizeof(st));
+   st.scanline[SCANLINE_ACTIVE] = ACTIVE;
+   st.scanline[SCANLINE_TOTAL]  = TOTAL;
+   video_driver_scanline_after_frame(&st, 0, CORE_USEC);
+   CHECK(!st.scanline[SCANLINE_TARGET], "a frame time of zero has no target");
 
    if (failures)
    {

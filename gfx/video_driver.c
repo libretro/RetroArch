@@ -17843,7 +17843,7 @@ VIDEO_NOINLINE static void video_driver_scanline_after_frame(video_driver_state_
    retro_time_t deadline    = 0;
    int16_t scanline         = 0;
    int16_t scanline_last    = -1;
-   int16_t scanline_target  = video_st->scanline[SCANLINE_TARGET];
+   int scanline_target      = video_st->scanline[SCANLINE_TARGET];
    uint16_t scanline_active = video_st->scanline[SCANLINE_ACTIVE];
    uint16_t scanline_hold   = video_st->scanline[SCANLINE_HOLD];
    uint16_t scanline_total  = video_st->scanline[SCANLINE_TOTAL];
@@ -17865,15 +17865,19 @@ VIDEO_NOINLINE static void video_driver_scanline_after_frame(video_driver_state_
    }
 
    /* Allow change */
-   if (!scanline_hold && scanline_active)
+   if (!scanline_hold && scanline_active && frame_time_target)
    {
-      int16_t corelines       = scanline_total * ((double)core_run_time / (double)frame_time_target);
-      int16_t scanline_offset = config_get_ptr()->uints.video_scanline_sync_offset;
+      /* More lines than 16 bits hold when one frame takes many
+       * refreshes of a tall mode */
+      int corelines           = scanline_total * ((double)core_run_time / (double)frame_time_target);
+      int scanline_offset     = config_get_ptr()->uints.video_scanline_sync_offset;
 
       /* Automatic offset */
       if (!scanline_offset)
       {
-         double scanline_ratio = 1 + ((double)(scanline_total / scanline_blank) / 100);
+         /* A mode can have no blanking lines: simpledrm's do not */
+         double scanline_ratio = 1 + (scanline_blank
+               ? (double)(scanline_total / scanline_blank) / 100 : 0);
 
          scanline_offset       = (VIDEO_SCALE_W(frame_cache_dims) * VIDEO_SCALE_H(frame_cache_dims))
                / ((double)frame_time_target / scanline_ratio);
@@ -17938,6 +17942,16 @@ VIDEO_NOINLINE static void video_driver_scanline_after_frame(video_driver_state_
    while (wait)
    {
       scanline = video_driver_scanline_get();
+
+      /* No beam to wait for: leave the pacing to what else there is,
+       * and ask the display again in about a second */
+      if (scanline < 0)
+      {
+         video_st->scanline[SCANLINE_TARGET] = 0;
+         video_st->scanline[SCANLINE_ACTIVE] = 0;
+         video_st->scanline[SCANLINE_HOLD]   = 60;
+         break;
+      }
 
       /* Never wait for a missed target */
       if (scanline >= scanline_target)

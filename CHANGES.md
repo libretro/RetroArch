@@ -1,4 +1,5 @@
 # Future
+- VIDEO: Scanline Sync no longer crashes on a display mode without blanking lines, and no longer waits out a whole frame on a display that cannot report its beam, such as with variable refresh on
 - H.264: Interlaced video plays. Its frames are coded in pairs of macroblocks, each pair as a frame or as two fields (MBAFF), and most field pairs were refused, so a movie stopped after a few frames or showed half-decoded ones. Macroblocks stored as raw samples no longer have the blocks next to them smoothed too much
 - D3D12: A movie's frames take less time and memory to show. They are converted straight from where the decoder's planes were written, without being copied into a texture first
 - VULKAN: A frame after repeats, as in 20 and 30 fps games, no longer waits for the GPU to be done with the last repeat, and a frame a core draws into RetroArch's memory is shown from there, not copied by the GPU first, on devices that sample frames where they are written
