@@ -1,0 +1,218 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The same rectangles drive focus, pointer input and rendering. */
+struct canvas_pick_key
+{
+   int x, y, w, h;
+   unsigned id;
+};
+
+/* Stable sequence IDs: pad, directional combinations, hotkeys, keyboard. */
+static const unsigned canvas_pick_first[] = { 0, 12, 20, 26, ARRAY_SIZE(canvas_sequence_buttons) };
+#define CANVAS_PICK_CAPACITY (ARRAY_SIZE(canvas_sequence_buttons) - 26)
+
+static unsigned overlay_canvas_picker_keys(unsigned tab, int w, int h,
+      struct canvas_pick_key *keys)
+{
+   /* Physical positions in a 1000 x 520 RetroPad. */
+   static const unsigned pad[][5] = {
+      { 0, 882, 264, 86, 86 }, { 1, 792, 354, 86, 86 },
+      { 2, 792, 174, 86, 86 }, { 3, 702, 264, 86, 86 },
+      { 4, 188, 107, 200, 57 }, { 5, 812, 107, 200, 57 },
+      { 6, 188, 39, 170, 55 }, { 7, 812, 39, 170, 55 },
+      { 8, 356, 420, 116, 100 }, { 9, 644, 420, 116, 100 },
+      { 10, 428, 258, 124, 54 }, { 11, 572, 258, 124, 54 },
+      { 13, 208, 178, 86, 82 }, { 15, 122, 264, 82, 86 },
+      { 16, 294, 264, 82, 86 }, { 18, 208, 350, 86, 82 }
+   };
+   unsigned i, n = tab ? canvas_pick_first[tab+1]-canvas_pick_first[tab] : ARRAY_SIZE(pad);
+   int width = MIN(w, h*14/10);
+   int height = width*52/100;
+   for (i = 0; i < n; i++)
+   {
+      struct canvas_pick_key *k = &keys[i];
+      if (!tab)
+      {
+         k->id = pad[i][0];
+         k->x = (w-width)/2 + width*pad[i][1]/1000;
+         k->y = (h-height)/2 + height*pad[i][2]/520;
+         k->w = MAX(1, width*pad[i][3]/1000);
+         k->h = MAX(1, height*pad[i][4]/520);
+      }
+      else
+      {
+         int cols = tab == 3 ? 10 : 3;
+         int rows = tab == 3 ? 5 : tab == 2 ? 2 : 3;
+         int cell = (int)i + (tab == 1 && i >= 4);
+         int dx = (tab == 1 ? MIN(w*9/10,h*7/10) : w*96/100)/cols;
+         int dy = tab == 1 ? dx : (h*68/100)/rows;
+         k->id = canvas_pick_first[tab]+i;
+         k->x = (w-cols*dx)/2 + (cell%cols)*dx + dx/2;
+         k->y = (h-rows*dy)/2 + (cell/cols)*dy + dy/2;
+         k->w = MAX(1, dx*93/100);
+         k->h = MAX(1, dy*90/100);
+      }
+   }
+   return n;
+}
+
+static void overlay_canvas_picker_open(struct canvas_repeat *r)
+{
+   unsigned id = overlay_canvas_binding_id(r->custom.buttons[r->cell]);
+   r->picking = true;
+   r->pick_tabs = false;
+   r->pick_tab = 0;
+   while (r->pick_tab < 3 && id >= canvas_pick_first[r->pick_tab+1])
+      r->pick_tab++;
+   r->pick_key = id - canvas_pick_first[r->pick_tab];
+}
+
+static void overlay_canvas_picker_input(struct canvas_repeat *r,
+      enum menu_action action, bool press, bool apply, bool cancel,
+      int x, int y, int w, int h)
+{
+   struct canvas_pick_key keys[CANVAS_PICK_CAPACITY];
+   unsigned i, n = overlay_canvas_picker_keys(r->pick_tab, w, h, keys);
+   if (cancel)
+   {
+      r->picking = false;
+      return;
+   }
+   if (press)
+   {
+      if (x < 0 || x >= w || y < 0 || y >= h)
+         return;
+      if (y < h/8)
+      {
+         unsigned slot = (unsigned)x*5/w;
+         if (!slot)
+            r->picking = false;
+         else
+         {
+            r->pick_tab = slot-1;
+            r->pick_key = 0;
+            r->pick_tabs = false;
+         }
+         return;
+      }
+      for (i = 0; i < n; i++)
+         if (abs(keys[i].x-x) <= keys[i].w/2 && abs(keys[i].y-y) <= keys[i].h/2)
+            break;
+      if (i == n)
+         return;
+      r->pick_key = i;
+      r->pick_tabs = false;
+      apply = true;
+   }
+   if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN ||
+         (r->pick_tabs && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)))
+   {
+      bool next = action == MENU_ACTION_SCROLL_DOWN || action == MENU_ACTION_RIGHT;
+      r->pick_tab = (r->pick_tab + (next ? 1 : 3))%4;
+      r->pick_key = 0;
+      return;
+   }
+   if (r->pick_tabs)
+   {
+      if (apply || action == MENU_ACTION_DOWN)
+         r->pick_tabs = false;
+      return;
+   }
+   if (apply)
+   {
+      r->custom.buttons[r->cell] = canvas_sequence_buttons[keys[r->pick_key].id];
+      r->picking = false;
+   }
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN ||
+            action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+   {
+      bool horizontal = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
+      int sign = action == MENU_ACTION_LEFT || action == MENU_ACTION_UP ? -1 : 1;
+      const struct canvas_pick_key *from = &keys[r->pick_key];
+      int best = 0;
+      for (i = 0; i < n; i++)
+      {
+         int dx = keys[i].x-from->x, dy = keys[i].y-from->y;
+         int along = sign*(horizontal ? dx : dy);
+         int across = abs(horizontal ? dy : dx);
+         int score = along + 2*across;
+         if (along > 0 && across <= along*2 && (!best || score < best))
+         {
+            best = score;
+            r->pick_key = i;
+         }
+      }
+      if (!best && action == MENU_ACTION_UP)
+         r->pick_tabs = true;
+   }
+}
+
+static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_repeat *r)
+{
+   static const enum msg_hash_enums tabs[] = {
+      MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK,
+      MENU_ENUM_LABEL_VALUE_RETROPAD, MSG_OVERLAY_EDIT_PICK_DIRECTIONS,
+      MSG_OVERLAY_EDIT_PICK_HOTKEYS, MSG_OVERLAY_EDIT_PICK_KEYBOARD
+   };
+   struct canvas_pick_key keys[CANVAS_PICK_CAPACITY];
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int font = MAX(1, MIN(w/38, h/23));
+   unsigned i, n = overlay_canvas_picker_keys(r->pick_tab, w, h, keys);
+   unsigned current = overlay_canvas_binding_id(r->custom.buttons[r->cell]);
+   char text[96];
+   uint32_t accent = 0xff48dacc;
+   rect(ctx, dims, 0, 0, w, h, 0xff101820);
+   if (w < 80 || h < 60)
+      return;
+   for (i = 0; i < 5; i++)
+   {
+      const char *name = msg_hash_to_str(tabs[i]);
+      bool active = i == r->pick_tab+1;
+      rect(ctx, dims, i*w/5, 0, w/5, h/8, active ? 0xff204957 : 0xff1a2934);
+      if (active)
+         rect(ctx, dims, i*w/5, h/8-3, w/5, 3, accent);
+      label(ctx, dims, (2*i+1)*w/10, h/16, MAX(1, MIN(font, (int)(w/5/MAX(1,strlen(name))))),
+            name, active && r->pick_tabs ? 0xffffce64 : active ? accent : 0xffedf4fa);
+   }
+   if (!r->pick_tab)
+   {
+      int width = MIN(w, h*14/10), height = width*52/100;
+      int left = (w-width)/2, top = (h-height)/2;
+      /* Shoulder bridge and two stepped grips. */
+      int j;
+      rect(ctx, dims, left+width/6, top+height/4, width*2/3, height/2, 0xff293c4b);
+      for (j = 0; j < 12; j++)
+      {
+         int inset = width*(j < 4 ? 6-j : 2)/100;
+         int span = width*(j < 8 ? 35 : 35-(j-7)*3)/100;
+         int y = top+height*(24+j*6)/100;
+         rect(ctx, dims, left+inset, y, span, height*6/100+1, 0xff293c4b);
+         rect(ctx, dims, left+width-inset-span, y, span, height*6/100+1, 0xff293c4b);
+      }
+   }
+   for (i = 0; i < n; i++)
+   {
+      const struct canvas_pick_key *k = &keys[i];
+      const char *name = canvas_sequence_captions[k->id];
+      bool focus = !r->pick_tabs && i == r->pick_key;
+      int x = k->x-k->w/2, y = k->y-k->h/2;
+      int size = MIN(font, MIN(k->h/2, (int)(k->w/strlen(name))));
+      uint32_t color = focus ? accent : current == k->id ? 0xff895d24 : 0xff3a5061;
+      if (!r->pick_tab && (i < 4 || i == 8 || i == 9))
+      {
+         int j, radius = MIN(k->w,k->h)/2;
+         for (j = -8; j < 8; j++)
+         {
+            float t = (j+0.5f)/8;
+            int half = (int)(radius*sqrtf(1-t*t));
+            rect(ctx, dims, k->x-half, k->y+j*radius/8, 2*half, radius/8+1, color);
+         }
+      }
+      else
+         rect(ctx, dims, x, y, k->w, k->h, color);
+      label(ctx, dims, k->x, k->y, MAX(1,size), name, focus ? 0xff101820 : 0xffffffff);
+   }
+   snprintf(text, sizeof(text), "%u / %u    %s    >    %s", r->cell+1, r->custom.count,
+         canvas_sequence_captions[current], canvas_sequence_captions[keys[r->pick_key].id]);
+   label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/strlen(text)))), text, 0xffedf4fa);
+}

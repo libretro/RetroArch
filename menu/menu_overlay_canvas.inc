@@ -241,6 +241,8 @@ struct canvas_repeat
    struct overlay_repeat_sequence custom;
    unsigned cell, slot;
    bool editing, confirm, occupied;
+   bool picking, pick_tabs;
+   unsigned pick_tab, pick_key;
 };
 
 struct canvas_gap
@@ -4428,7 +4430,23 @@ static void overlay_canvas_snap_input(enum menu_action action, bool down,
    overlay_canvas_publish();
 }
 
-static const char *const canvas_sequence_buttons[] = { OVERLAY_SEQUENCE_BUTTONS };
+#define CANVAS_BINDING(binding, caption, shape) binding,
+static const char *const canvas_sequence_buttons[] = { OVERLAY_SEQUENCE_BUTTONS(CANVAS_BINDING) };
+#undef CANVAS_BINDING
+#define CANVAS_CAPTION(binding, caption, shape) caption,
+static const char *const canvas_sequence_captions[] = { OVERLAY_SEQUENCE_BUTTONS(CANVAS_CAPTION) };
+#undef CANVAS_CAPTION
+
+static unsigned overlay_canvas_binding_id(const char *binding)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(canvas_sequence_buttons); i++)
+      if (!strcmp(binding, canvas_sequence_buttons[i]))
+         return i;
+   return 0;
+}
+
+#include "menu_overlay_picker.inc"
 
 static void overlay_canvas_sequence_open(struct canvas_repeat *r)
 {
@@ -4463,13 +4481,19 @@ static void overlay_canvas_sequence_open(struct canvas_repeat *r)
 
 static void overlay_canvas_sequence_input(struct canvas_repeat *r,
       enum menu_action action, bool press, bool apply, bool cancel,
-      int x, int y, int w, const struct canvas_view *view)
+      int x, int y, int w, int h, const struct canvas_view *view)
 {
    unsigned count = r->custom.count;
    bool confirm = r->confirm;
    if (!press && !cancel && action == MENU_ACTION_NOOP)
       return;
    r->confirm = false;
+   if (r->picking)
+   {
+      overlay_canvas_picker_input(r, action, press, apply, cancel, x, y, w, h);
+      overlay_canvas.bank->refresh = true;
+      return;
+   }
    if (press && x >= 0 && x < w && y >= 0 && y < view->bar)
    {
       r->focus = (unsigned)x*8/w;
@@ -4515,15 +4539,8 @@ static void overlay_canvas_sequence_input(struct canvas_repeat *r,
             r->cell = (r->cell + (r->focus == 1 ? count-1 : 1)) % count;
             break;
          case 2:
-         {
-            unsigned i, n = ARRAY_SIZE(canvas_sequence_buttons);
-            for (i = 0; i < n; i++)
-               if (!strcmp(r->custom.buttons[r->cell], canvas_sequence_buttons[i]))
-                  break;
-            r->custom.buttons[r->cell] = canvas_sequence_buttons[
-                  (i + (action == MENU_ACTION_UP ? n-1 : 1)) % n];
+            overlay_canvas_picker_open(r);
             break;
-         }
          case 4:
             r->slot = (r->slot+1)%OVERLAY_SEQUENCE_SLOTS;
             r->occupied = overlay_editor_sequence_exists(r->slot);
@@ -4573,7 +4590,7 @@ static void overlay_canvas_sequence_input(struct canvas_repeat *r,
 }
 
 static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_action action,
-      bool down, bool right, int x, int y, int w, const struct canvas_view *view)
+      bool down, bool right, int x, int y, int w, int h, const struct canvas_view *view)
 {
    struct canvas_repeat *r = &overlay_canvas.repeat;
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -4584,7 +4601,7 @@ static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_ac
    if (r->editing)
    {
       overlay_canvas_sequence_input(r, action, press, apply,
-            right || action == MENU_ACTION_CANCEL, x, y, w, view);
+            right || action == MENU_ACTION_CANCEL, x, y, w, h, view);
       overlay_canvas_publish();
       return;
    }
@@ -4808,7 +4825,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
       overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
-      overlay_canvas_repeat_input(menu_st, action, down, right, pointer_x, pointer_y, w, &view);
+      overlay_canvas_repeat_input(menu_st, action, down, right, pointer_x, pointer_y, w, h, &view);
       return;
    }
    if (overlay_canvas.align_tool)
@@ -6382,6 +6399,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
+   if (frame->repeat.copies && frame->repeat.picking)
+   {
+      overlay_canvas_picker_draw(ctx, dims, rect, label, &frame->repeat);
+      return;
+   }
 #ifdef HAVE_RQR
    if (frame->qr.mode)
    {
@@ -6507,8 +6529,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          {
             const char *button = r->custom.buttons[r->cell];
             if (i == 2)
-               snprintf(text, sizeof(text), "%u/%u  %c%s", r->cell+1, r->custom.count,
-                     button[0]-'a'+'A', button+1);
+               snprintf(text, sizeof(text), "%u/%u  %s", r->cell+1, r->custom.count,
+                     canvas_sequence_captions[overlay_canvas_binding_id(button)]);
             else if (i == 4)
                snprintf(text, sizeof(text), msg_hash_to_str(MSG_OVERLAY_EDIT_SEQUENCE_SLOT), r->slot+1);
             name = !i ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL) :
@@ -6999,12 +7021,12 @@ draw_controls:
                int size = MIN(bar/2, MIN((right-l)/3, (bottom-top)/3));
                int x = (right+l)/2, y = (bottom+top)/2;
                const char *binding = seq.buttons[j];
-               char cap[3] = { (char)(binding[0]-'a'+'A'), binding[1], 0 };
+               const char *cap = canvas_sequence_captions[overlay_canvas_binding_id(binding)];
                if (size > 0)
                {
                   bool active = r->editing && r->cell == j;
                   rect(ctx, dims, x-size, y-size, size*2, size*2, active ? 0xffffce64 : 0xff101418);
-                  label(ctx, dims, x, y, size, cap, active ? 0xff101418 : ink);
+                  label(ctx, dims, x, y, MAX(1, MIN(size, 3*size/(int)strlen(cap))), cap, active ? 0xff101418 : ink);
                }
             }
          }

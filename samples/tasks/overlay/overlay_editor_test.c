@@ -143,9 +143,16 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
    {
-      struct overlay_sequence_preset preset = {{4, {"r3","l2","a","b"}}, 1, 2, 3, 5};
+      struct overlay_sequence_preset preset = {{4, {"r3","up|left","menu_toggle","retrok_space"}}, 1, 2, 3, 5};
+#define TEST_BINDING_SHAPE(binding, caption, shape) "@shape/" shape,
+      static const char *const shapes[] = { OVERLAY_SEQUENCE_BUTTONS(TEST_BINDING_SHAPE) };
+#undef TEST_BINDING_SHAPE
+      struct overlay_v2_style style;
+      unsigned k;
       struct overlay_sequence_preset loaded = {0};
       char file[PATH_MAX_LENGTH];
+      for (k = 0; k < ARRAY_SIZE(shapes); k++)
+         REQUIRE(input_overlay_v2_style_parse(shapes[k], &style));
       REQUIRE(overlay_editor_store_sequence(2, &preset) && overlay_editor_sequence_exists(2));
       REQUIRE(!overlay_editor_store_sequence(3, &preset));
       preset.sequence.buttons[0] = "invalid";
@@ -153,6 +160,9 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_load_sequence(2, &loaded));
       REQUIRE(loaded.mode == 1 && loaded.columns == 2 && loaded.direction == 3 && loaded.gap == 5);
       REQUIRE(loaded.sequence.count == 4 && !strcmp(loaded.sequence.buttons[0], "r3"));
+      REQUIRE(!strcmp(loaded.sequence.buttons[1], "up|left"));
+      REQUIRE(!strcmp(loaded.sequence.buttons[2], "menu_toggle"));
+      REQUIRE(!strcmp(loaded.sequence.buttons[3], "retrok_space"));
       fill_pathname_join_special(file, dir, "RetroArch-Sequence-3.raseq", sizeof(file));
       REQUIRE(filestream_write_file_atomic(file, "bad", 3));
       REQUIRE(!overlay_editor_load_sequence(2, &loaded) && loaded.sequence.count == 4);
@@ -175,6 +185,16 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_art(n+2), "@shape/button_a"));
       REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
       REQUIRE(!strcmp(overlay_editor_art(i), "@shape/button_b"));
+      {
+         const struct overlay_repeat_sequence mixed = {4, {"up","up|right","pause_toggle","retrok_space"}};
+         REQUIRE(overlay_editor_repeat(selected, n, delta, 3, &mixed));
+         REQUIRE(!strcmp(overlay_editor_art(i), "@shape/dpad_up"));
+         REQUIRE(!strcmp(overlay_editor_art(n), "@shape/label_UR"));
+         REQUIRE(!strcmp(overlay_editor_art(n+1), "@shape/label_PAUSE"));
+         REQUIRE(!strcmp(overlay_editor_art(n+2), "@shape/label_SPACE"));
+         REQUIRE(overlay_editor_can_sequence(n+2));
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      }
    }
    {
       unsigned first = 0, total = 0;

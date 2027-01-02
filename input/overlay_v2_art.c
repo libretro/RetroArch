@@ -172,7 +172,8 @@ static const char *const primitives[] = {
    "label_MENU", "label_START", "label_L2", "label_R2",
    "label_SAVE", "label_LOAD", "label_NEXT", "label_SLOW",
    "label_LEFT_A", "label_LEFT_B", "label_LEFT_X", "label_LEFT_Y",
-   "label_RIGHT_A", "label_RIGHT_B", "label_RIGHT_X", "label_RIGHT_Y"
+   "label_RIGHT_A", "label_RIGHT_B", "label_RIGHT_X", "label_RIGHT_Y",
+   "label_UL", "label_UR", "label_DL", "label_DR"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)

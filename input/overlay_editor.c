@@ -2634,7 +2634,12 @@ static bool editor_append_copies(const struct editor_clip_control *clip,
    return true;
 }
 
-static const char *const editor_sequence_buttons[] = { OVERLAY_SEQUENCE_BUTTONS };
+#define SEQUENCE_BINDING(binding, caption, shape) binding,
+static const char *const editor_sequence_buttons[] = { OVERLAY_SEQUENCE_BUTTONS(SEQUENCE_BINDING) };
+#undef SEQUENCE_BINDING
+#define SEQUENCE_SHAPE(binding, caption, shape) shape,
+static const char *const editor_sequence_shapes[] = { OVERLAY_SEQUENCE_BUTTONS(SEQUENCE_SHAPE) };
+#undef SEQUENCE_SHAPE
 
 static unsigned editor_sequence_id(const char *binding)
 {
@@ -2728,10 +2733,14 @@ bool overlay_editor_load_sequence(unsigned slot, struct overlay_sequence_preset 
 bool overlay_editor_can_sequence(unsigned index)
 {
    const char *desc;
+   char binding[64];
    if (!overlay_editor_can_bind(index) || overlay_editor_grouped(index) ||
          *editor_desc(index, "_toggle"))
       return false;
    desc = editor_desc(index, "");
+   if (editor_sequence_id(overlay_editor_value(index, OVERLAY_EDIT_BINDING,
+            binding, sizeof(binding))) < ARRAY_SIZE(editor_sequence_buttons))
+      return true;
    return !strncmp(desc, "nul,", 4) ||
          editor_binding_index(desc, strcspn(desc, ",")) <= editor_binding_index("r3", 2);
 }
@@ -2747,19 +2756,24 @@ static bool editor_sequence_button(unsigned index, const char *binding)
    if (!editor_set_binding(index, binding))
       return false;
    art = editor_desc(index, "_overlay");
-   if (strncmp(art, "@shape/button_", 14))
+   if (strncmp(art, "@shape/", 7))
       return true;
-   suffix = art + 14;
-   len = strcspn(suffix, "/");
-   if (!((len == 1 && strchr("abxy", suffix[0])) ||
-         (len == 2 && strchr("lr", suffix[0]) && strchr("123", suffix[1]))))
-      return true;
-   suffix += len;
-   len = strlen(suffix) + 18;
-   if (!(ref = (char*)malloc(len)))
-      return false;
-   snprintf(ref, len, "@shape/button_%s%s%s", binding,
-         !strcmp(binding, "l") || !strcmp(binding, "r") ? "1" : "", suffix);
+   {
+      unsigned i, id = editor_sequence_id(binding);
+      suffix = art + 7;
+      len = strcspn(suffix, "/");
+      for (i = 0; i < ARRAY_SIZE(editor_sequence_shapes); i++)
+         if (strlen(editor_sequence_shapes[i]) == len &&
+               !memcmp(suffix, editor_sequence_shapes[i], len))
+            break;
+      if (i == ARRAY_SIZE(editor_sequence_shapes))
+         return true;
+      suffix += len;
+      len = sizeof("@shape/") + strlen(editor_sequence_shapes[id]) + strlen(suffix);
+      if (!(ref = (char*)malloc(len)))
+         return false;
+      snprintf(ref, len, "@shape/%s%s", editor_sequence_shapes[id], suffix);
+   }
    editor_key(key, sizeof(key), index, "_overlay");
    ok = editor_set(key, ref);
    free(ref);

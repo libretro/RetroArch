@@ -1479,6 +1479,33 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(overlay_canvas.repeat.editing);
       point(&menu, dims, x, y, false, MENU_ACTION_DOWN);
+      {
+         struct canvas_pick_key keys[CANVAS_PICK_CAPACITY];
+         unsigned tab;
+         assert(overlay_canvas.repeat.picking && overlay_canvas.repeat.pick_key == 3);
+         for (tab = 0; tab < 4; tab++)
+         {
+            unsigned j, n = overlay_canvas_picker_keys(tab, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), keys);
+            for (j = 0; j < n; j++)
+            {
+               struct canvas_repeat probe = overlay_canvas.repeat;
+               overlay_canvas_picker_input(&probe, MENU_ACTION_NOOP, true, false, false,
+                     keys[j].x, keys[j].y, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+               assert(!probe.picking && !strcmp(probe.custom.buttons[0], canvas_sequence_buttons[keys[j].id]));
+               overlay_canvas_picker_open(&probe);
+               assert(probe.pick_tab == (tab == 0 && j >= 12 ? 1 : tab));
+            }
+            assert(overlay_canvas.repeat.pick_tab == tab);
+            assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+            point(&menu, dims, x, y, false, MENU_ACTION_SCROLL_DOWN);
+         }
+         point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+         assert(!overlay_canvas.repeat.picking && !strcmp(overlay_canvas.repeat.custom.buttons[0], "y"));
+         point(&menu, dims, x, y, false, MENU_ACTION_OK);
+         overlay_canvas_picker_keys(0, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), keys);
+         point(&menu, dims, keys[4].x, keys[4].y, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      }
       assert(!strcmp(overlay_canvas.repeat.custom.buttons[0], "l"));
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, 13*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);
@@ -1489,7 +1516,10 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, x, y, false, MENU_ACTION_OK);
       assert(sequence_writes == 2);
       point(&menu, dims, x, y, false, MENU_ACTION_UP);
-      assert(!strcmp(overlay_canvas.repeat.custom.buttons[0], "y"));
+      point(&menu, dims, x, y, false, MENU_ACTION_SCROLL_UP);
+      point(&menu, dims, x, y, false, MENU_ACTION_RIGHT);
+      point(&menu, dims, x, y, false, MENU_ACTION_OK);
+      assert(!strcmp(overlay_canvas.repeat.custom.buttons[0], "retrok_num2"));
       point(&menu, dims, 11*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(!strcmp(overlay_canvas.repeat.custom.buttons[0], "l"));
@@ -1503,6 +1533,9 @@ static void check_tools(unsigned dims, bool touch)
          assert(overlay_canvas.repeat.cell == 1);
          point(&menu, dims, px, y, true, MENU_ACTION_NOOP);
          point(&menu, dims, px, y, false, MENU_ACTION_NOOP);
+         assert(overlay_canvas.repeat.picking);
+         point(&menu, dims, x, y, false, MENU_ACTION_LEFT);
+         point(&menu, dims, x, y, false, MENU_ACTION_OK);
          assert(!strcmp(overlay_canvas.repeat.custom.buttons[1], "y"));
       }
       point(&menu, dims, 15*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);

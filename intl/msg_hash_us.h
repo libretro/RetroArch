@@ -43486,6 +43486,18 @@ MSG_HASH(
    "No input preset in this slot."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_DIRECTIONS,
+   "Directions"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_HOTKEYS,
+   "Hotkeys"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_KEYBOARD,
+   "Keyboard"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_SEQUENCE_KEEP,
    "Same input"
    )

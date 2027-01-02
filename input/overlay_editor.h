@@ -245,7 +245,84 @@ struct overlay_repeat_sequence
    const char *buttons[OVERLAY_REPEAT_MAX + 1];
 };
 #define OVERLAY_SEQUENCE_SLOTS 3
-#define OVERLAY_SEQUENCE_BUTTONS "a", "b", "x", "y", "l", "r", "l2", "r2", "l3", "r3"
+/* Append only. The row number is the persistent .raseq binding ID. */
+#define OVERLAY_SEQUENCE_BUTTONS(X) \
+   X("a", "A", "button_a") \
+   X("b", "B", "button_b") \
+   X("x", "X", "button_x") \
+   X("y", "Y", "button_y") \
+   X("l", "L", "button_l1") \
+   X("r", "R", "button_r1") \
+   X("l2", "L2", "button_l2") \
+   X("r2", "R2", "button_r2") \
+   X("l3", "L3", "button_l3") \
+   X("r3", "R3", "button_r3") \
+   X("select", "SELECT", "button_select") \
+   X("start", "START", "button_start") \
+   X("up|left", "UL", "label_UL") \
+   X("up", "Up", "dpad_up") \
+   X("up|right", "UR", "label_UR") \
+   X("left", "Left", "dpad_left") \
+   X("right", "Right", "dpad_right") \
+   X("down|left", "DL", "label_DL") \
+   X("down", "Down", "dpad_down") \
+   X("down|right", "DR", "label_DR") \
+   X("menu_toggle", "Menu", "hotkey_menu") \
+   X("pause_toggle", "Pause", "label_PAUSE") \
+   X("toggle_fast_forward", "Fast Forward", "hotkey_fast_forward") \
+   X("save_state", "Save State", "label_SAVE") \
+   X("load_state", "Load State", "label_LOAD") \
+   X("osk_toggle", "Keyboard", "label_KB") \
+   X("retrok_num1", "1", "label_1") \
+   X("retrok_num2", "2", "label_2") \
+   X("retrok_num3", "3", "label_3") \
+   X("retrok_num4", "4", "label_4") \
+   X("retrok_num5", "5", "label_5") \
+   X("retrok_num6", "6", "label_6") \
+   X("retrok_num7", "7", "label_7") \
+   X("retrok_num8", "8", "label_8") \
+   X("retrok_num9", "9", "label_9") \
+   X("retrok_num0", "0", "label_0") \
+   X("retrok_q", "Q", "label_Q") \
+   X("retrok_w", "W", "label_W") \
+   X("retrok_e", "E", "label_E") \
+   X("retrok_r", "R", "label_R") \
+   X("retrok_t", "T", "label_T") \
+   X("retrok_y", "Y", "label_Y") \
+   X("retrok_u", "U", "label_U") \
+   X("retrok_i", "I", "label_I") \
+   X("retrok_o", "O", "label_O") \
+   X("retrok_p", "P", "label_P") \
+   X("retrok_a", "A", "label_A") \
+   X("retrok_s", "S", "label_S") \
+   X("retrok_d", "D", "label_D") \
+   X("retrok_f", "F", "label_F") \
+   X("retrok_g", "G", "label_G") \
+   X("retrok_h", "H", "label_H") \
+   X("retrok_j", "J", "label_J") \
+   X("retrok_k", "K", "label_K") \
+   X("retrok_l", "L", "label_L") \
+   X("retrok_backspace", "Bksp", "label_BS") \
+   X("retrok_shift", "SHIFT", "label_SH") \
+   X("retrok_z", "Z", "label_Z") \
+   X("retrok_x", "X", "label_X") \
+   X("retrok_c", "C", "label_C") \
+   X("retrok_v", "V", "label_V") \
+   X("retrok_b", "B", "label_B") \
+   X("retrok_n", "N", "label_N") \
+   X("retrok_m", "M", "label_M") \
+   X("retrok_space", "SPACE", "label_SPACE") \
+   X("retrok_enter", "ENTER", "label_RET") \
+   X("retrok_escape", "Esc", "label_ESC") \
+   X("retrok_tab", "TAB", "label_TAB") \
+   X("retrok_ctrl", "CTRL", "label_CTRL") \
+   X("retrok_alt", "ALT", "label_ALT") \
+   X("retrok_left", "LEFT", "label_LEFT") \
+   X("retrok_down", "DOWN", "label_DOWN") \
+   X("retrok_up", "UP", "label_UP") \
+   X("retrok_right", "RIGHT", "label_RIGHT") \
+   X("retrok_del", "DEL", "label_DEL") \
+   X("retrok_home", "HOME", "label_HOME")
 struct overlay_sequence_preset
 {
    struct overlay_repeat_sequence sequence;
