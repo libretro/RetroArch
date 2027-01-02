@@ -7092,9 +7092,15 @@ error:
 }
 
 #ifdef HAVE_DXGI_HDR
-/* (Re)create HDR pipeline state objects to match the given render target
- * format.  Called once during init and again whenever the swapchain format
- * changes (e.g. switching between HDR10 10-bit and scRGB 16-bit float). */
+/* Eight-bit targets use the SDR pipes. Keep the HDR set available for
+ * ten-bit targets unless the main swapchain itself uses scRGB. */
+static DXGI_FORMAT d3d12_hdr_pipe_format(const d3d12_video_t *d3d12)
+{
+   return (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+         ? d3d12->chain.formats[d3d12->chain.bit_depth]
+         : DXGI_FORMAT_R10G10B10A2_UNORM;
+}
+
 static bool d3d12_gfx_init_hdr_pipes(d3d12_video_t* d3d12, DXGI_FORMAT format)
 {
    D3DBlob vs_code = NULL;
@@ -7421,9 +7427,7 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc    = { d3d12->desc.rootSignature };
 
 #ifdef HAVE_DXGI_HDR
-   /* Create HDR pipes with initial 10-bit format — will be recreated if
-    * the swapchain format changes (e.g. scRGB uses 16-bit float). */
-   if (!d3d12_gfx_init_hdr_pipes(d3d12, DXGI_FORMAT_R10G10B10A2_UNORM))
+   if (!d3d12_gfx_init_hdr_pipes(d3d12, d3d12_hdr_pipe_format(d3d12)))
       goto error;
 #endif
 
@@ -7431,15 +7435,7 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
    /* Alpha keeps coverage, which the views UI layer is composited by;
     * the swap chain's alpha is not shown. */
    desc.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-   /* The format these draw into, not an assumption about it. Every
-    * pipeline below targets the swapchain, and the swapchain is not
-    * always 8-bit: with HDR off and video_swapchain_bit_depth set to
-    * 10, chain.bit_depth is DXGI_SWAPCHAIN_BIT_DEPTH_10 and the back
-    * buffer is R10G10B10A2. Hardcoding R8G8B8A8 here made every stock
-    * draw disagree with its render target, which D3D12 rejects - the
-    * frame is dropped and the screen stays black while audio and input
-    * carry on. The HDR pipes have always been built from the real
-    * format a few lines down; these now are too. */
+   /* Stock pipes must also match a ten-bit SDR swapchain. */
    desc.RTVFormats[0]              = d3d12->chain.formats[d3d12->chain.bit_depth];
 
    {
@@ -9220,16 +9216,6 @@ static void *d3d12_gfx_init(const video_info_t* video)
    /* After the swap chain: the pipes are made for its format. */
    if (!d3d12_gfx_init_pipelines(d3d12))
       goto error;
-
-#ifdef HAVE_DXGI_HDR
-   /* Now that the swapchain exists, recreate HDR pipes if the actual
-    * swapchain format differs from the initial 10-bit assumption. */
-   {
-      DXGI_FORMAT sc_fmt = d3d12->chain.formats[d3d12->chain.bit_depth];
-      if (d3d12->chain.hdr_pipe_format != sc_fmt)
-         d3d12_gfx_init_hdr_pipes(d3d12, sc_fmt);
-   }
-#endif
 
    d3d12_init_samplers(d3d12);
    d3d12_set_filtering(d3d12, 0, video->smooth, video->ctx_scaling);
@@ -14318,9 +14304,7 @@ static bool d3d12_gfx_frame_body(
              * (e.g. HDR10 10-bit ↔ scRGB 16-bit float). PSO RTVFormats must match
              * the render target at draw time. */
             {
-               DXGI_FORMAT new_hdr_format = (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
-                  ? d3d12->chain.formats[d3d12->chain.bit_depth]
-                  : DXGI_FORMAT_R10G10B10A2_UNORM;
+               DXGI_FORMAT new_hdr_format = d3d12_hdr_pipe_format(d3d12);
                if (d3d12->chain.hdr_pipe_format != new_hdr_format)
                   d3d12_gfx_init_hdr_pipes(d3d12, new_hdr_format);
             }
