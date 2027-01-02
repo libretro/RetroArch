@@ -253,6 +253,8 @@ static const struct retro_hw_upscaler_inputs *inputs;
 static unsigned output_told;
 const struct retro_hw_upscaler_inputs *video_upscaler_take_inputs(void)
 { const struct retro_hw_upscaler_inputs *in = inputs; inputs = NULL; return in; }
+void video_upscaler_note_output(bool used) { (void)used; }
+bool video_upscaler_show_original(void) { return false; }
 void video_upscaler_set_output(unsigned dims) { output_told = dims; }
 
 /* SHIPPING_FX */
