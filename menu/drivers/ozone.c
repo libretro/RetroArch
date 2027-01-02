@@ -3980,6 +3980,7 @@ static void ozone_detach_icons(ozone_handle_t *ozone)
 static void ozone_home_free_scenes(ozone_home_t *h)
 {
    unsigned i;
+   h->scene_mask = 0;
    for (i = 0; i < ARRAY_SIZE(h->scenes); i++)
    {
       unsigned j;
@@ -15615,10 +15616,6 @@ static void ozone_reset_layout_and_textures(void *data)
             ozone_upload_mask(&ozone->home.icons[i], shape, supports_rgba,
                   &work->scratch, 0, batch);
       }
-      /* Landscapes use nearest filtering, unlike the Home glyphs. */
-      menu_icon_batch_flush(batch);
-      ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch,
-            settings->bools.ozone_home_detailed_landscapes, settings->bools.ozone_reduce_motion);
       menu_icon_batch_flush(batch);
    }
 
@@ -16427,10 +16424,6 @@ static void ozone_render(void *data,
       if (ozone->reduce_motion)
       {
          uintptr_t tags[7];
-         /* Release animated layers even while the settings list is open.
-          * Recreate them only when Home is shown again. */
-         if (!ozone->home.still_landscapes)
-            ozone_home_refresh_scenes(&ozone->home, ozone->home.detailed_landscapes, true);
          tags[0] = (uintptr_t)ozone;
          tags[1] = (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0);
          tags[2] = (uintptr_t)&ozone->sidebar_collapsed;
@@ -16867,6 +16860,7 @@ static void ozone_render(void *data,
                && *MENU_STATE_TEXT(menu_st->driver_data));
 
    ozone_home_update(ozone, MENU_LIST_GET_SELECTION(menu_list, 0), settings, dims, pointer_enabled);
+   ozone_home_prepare_scenes(ozone, settings, VIDEO_SCALE_W(dims));
    if (ozone->home.panes.width)
    {
       ozone_settings_panes_t *p = &ozone->home.panes;

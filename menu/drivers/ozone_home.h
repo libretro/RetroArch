@@ -231,59 +231,48 @@ static void ozone_home_detailed_pixels(uint32_t *pixels,
 
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
-static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
-      menu_icon_batch_t *batch, bool detailed, bool still)
+static void ozone_home_scenes(ozone_home_t *h, unsigned needed)
 {
    unsigned scene, frame;
-   unsigned frames = still ? 1 : OZONE_HOME_SCENE_FRAMES;
+   bool detailed = h->detailed_landscapes;
+   bool rgba = gfx_surface_wants_rgba();
+   unsigned frames = h->still_landscapes ? 1 : OZONE_HOME_SCENE_FRAMES;
    unsigned side = detailed ? 256 : 128;
    unsigned limit = menu_icon_limit(0);
    unsigned queued_side = detailed && (limit == 64 || limit == 128) ? limit : side;
-   menu_icon_batch_t *local = NULL;
-   uint32_t *temp = NULL;
-   uint8_t *map = NULL;
+   menu_icon_batch_t *batch = NULL;
+   uint32_t *scratch = NULL;
+   uint8_t *map = detailed ? (uint8_t*)malloc(OZONE_HOME_DETAIL_PIXELS) : NULL;
+   if (detailed && !map)
+      return;
 
-   /* Live previews have no reset workspace. Small icon canvases on
-    * handhelds also need a separate buffer for the detailed raster. */
-   if ((!batch && !scratch) || side > MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE))
-   {
-      batch = local = menu_icon_batch_begin(side * side, false, true);
-      if (!batch)
-      {
-         scratch = temp = (uint32_t*)malloc(side * side * sizeof(*temp));
-         if (!scratch)
-            return;
-      }
-   }
-   /* A batch owns its upload canvas, leaving the reset scratch
-    * available for the 41 KiB map. Serial uploads need both. */
-   if (detailed)
-   {
-      map = batch && scratch ? (uint8_t*)scratch
-            : (uint8_t*)malloc(OZONE_HOME_DETAIL_PIXELS);
-      if (!map)
-      {
-         menu_icon_batch_end(local);
-         free(temp);
-         return;
-      }
-   }
-   /* Frame zero can share a driver texture array with the other poses.
-    * Replace the set together so a still never pins animated layers. */
-   if (h->detailed_landscapes != detailed || h->still_landscapes != still)
-      ozone_home_free_scenes(h);
-   h->detailed_landscapes = detailed;
-   h->still_landscapes = still;
+   /* Queued uploads already own a canvas. Only reserve batch storage
+    * for direct uploads, and allocate serial scratch on first use. */
+   if (!video_driver_thread_wrapper_active())
+      batch = menu_icon_batch_begin(side * side, false, true);
    for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
    {
+      if (!(needed & (1u << scene)))
+         continue;
       if (map)
          ozone_home_detailed_map(map, scene);
       for (frame = 0; frame < frames; frame++)
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
-         uint32_t *owned = ozone_queued_pixels(surface, queued_side);
-         uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
+         uint32_t *owned, *pixels;
+         if (!surface)
+            goto cleanup;
+         if (surface->handle || surface->inflight)
+            continue;
+         owned = ozone_queued_pixels(surface, queued_side);
+         if (!owned && !batch && !scratch)
+         {
+            scratch = (uint32_t*)malloc(side * side * sizeof(*scratch));
+            if (!scratch)
+               goto cleanup;
+         }
+         pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
          if (owned && detailed)
          {
             ozone_home_detail_coverage((uint8_t*)owned, map, frame, queued_side);
@@ -309,20 +298,12 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
          else
             menu_icon_batch_submit(batch, surface, &image, limit);
       }
+      h->scene_mask |= 1u << scene;
    }
-   if (map != (uint8_t*)scratch)
-      free(map);
-   menu_icon_batch_end(local);
-   free(temp);
-}
-
-static void ozone_home_refresh_scenes(ozone_home_t *h, bool detailed, bool still)
-{
-#ifdef HAVE_THREADS
-   /* Finish any frame still drawing the previous set before retiring it. */
-   video_thread_wait_idle();
-#endif
-   ozone_home_scenes(h, gfx_surface_wants_rgba(), NULL, NULL, detailed, still);
+cleanup:
+   free(map);
+   menu_icon_batch_end(batch);
+   free(scratch);
 }
 
 static int ozone_home_tab(const ozone_handle_t *ozone, unsigned tab)
@@ -1226,6 +1207,76 @@ static unsigned ozone_cover_slot(const ozone_home_t *h, unsigned i)
    return h->grid ? (h->page_start + i) % OZONE_HOME_PAGE : i;
 }
 
+static unsigned ozone_home_scene_index(const ozone_home_t *h, unsigned i)
+{
+   return (h->tiles[i].seed >> 5) % ARRAY_SIZE(h->scenes);
+}
+
+/* Cover streaming includes prefetch rows. Only the visible cards need
+ * placeholders, including partial tiles during a swipe. */
+static unsigned ozone_home_needed_scenes(const ozone_home_t *h, int width, unsigned cached)
+{
+   unsigned i, needed = 0;
+   if (!h->active || !h->columns || !h->size)
+      return 0;
+   for (i = 0; i < h->count; i++)
+   {
+      int x;
+      unsigned bit;
+      if (h->tiles[i].id != OZ_HOME_RECENT)
+         continue;
+      bit = 1u << ozone_home_scene_index(h, i);
+      if ((cached | needed) & bit)
+         continue;
+      if (h->covers && h->covers[ozone_cover_slot(h, i)].status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+         continue;
+      x = ozone_home_tile_x(h, i);
+      if (x + h->size <= 0 || x >= width)
+         continue;
+      if (h->grid)
+      {
+         int y = h->top + (int)(i / h->columns) * h->pitch - h->browser.offset;
+         if (y >= h->browser.bottom || y + h->size <= h->top)
+            continue;
+      }
+      needed |= bit;
+   }
+   return needed;
+}
+
+static void ozone_home_prepare_scenes(ozone_handle_t *ozone,
+      const settings_t *settings, int width)
+{
+   ozone_home_t *h = &ozone->home;
+   bool detailed = settings->bools.ozone_home_detailed_landscapes;
+   bool replace;
+   unsigned needed;
+#ifdef HAVE_HOME_PLACEMENT
+   if (h->active && h->editing_canvas)
+      detailed = menu_home_preview_detailed();
+#endif
+   replace = h->detailed_landscapes != detailed || h->still_landscapes != ozone->reduce_motion;
+   if (!replace && h->scene_mask == (1u << ARRAY_SIZE(h->scenes)) - 1)
+      return;
+   needed = ozone_home_needed_scenes(h, width, replace ? 0 : h->scene_mask);
+   if (!needed && !(replace && h->scene_mask))
+      return;
+
+#ifdef HAVE_THREADS
+   /* Only change the surface slots between frames. */
+   video_thread_wait_idle();
+#endif
+   if (replace)
+   {
+      /* A still may share a driver texture array with animated layers. */
+      ozone_home_free_scenes(h);
+      h->detailed_landscapes = detailed;
+      h->still_landscapes = ozone->reduce_motion;
+   }
+   if (needed)
+      ozone_home_scenes(h, needed);
+}
+
 /* History entries may lack a database and share a basename (EBOOT.BIN).
  * Key Home overrides by the complete content path, independent of order. */
 static bool ozone_home_art_path(playlist_t *pl, size_t index, char *out)
@@ -1529,7 +1580,6 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    gfx_thumbnail_cover_batch_t batch;
    struct image_png_batch png_batch;
    bool initial = !h->active;
-   bool detailed = settings->bools.ozone_home_detailed_landscapes;
 #ifdef HAVE_NETWORKING
    unsigned candidate = OZONE_HOME_PAGE;
    bool download = false;
@@ -1565,12 +1615,6 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          initial = true;
       }
    }
-#ifdef HAVE_HOME_PLACEMENT
-   if (h->editing_canvas)
-      detailed = menu_home_preview_detailed();
-#endif
-   if (h->detailed_landscapes != detailed || h->still_landscapes != ozone->reduce_motion)
-      ozone_home_refresh_scenes(h, detailed, ozone->reduce_motion);
    if (h->context.count)
    {
       ozone_home_context_t *p = &h->context;
@@ -3465,7 +3509,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
          gfx_display_set_alpha(tint, 1.0f);
          if (item->id == OZ_HOME_RECENT)
          {
-            unsigned scene = (item->seed >> 5) % ARRAY_SIZE(h->scenes);
+            unsigned scene = ozone_home_scene_index(h, i);
             unsigned frame = ozone->reduce_motion ? 0 : (tick + item->seed) % OZONE_HOME_SCENE_FRAMES;
             uintptr_t art = GFX_SURFACE_HANDLE(h->scenes[scene][frame]);
             if (!art && frame)

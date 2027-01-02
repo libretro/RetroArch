@@ -117,6 +117,7 @@ typedef struct ozone_home
    retro_time_t download_after, grid_settled;
 #endif
    gfx_surface_t *scenes[4][OZONE_HOME_SCENE_FRAMES]; /* landscape, animation frame */
+   unsigned scene_mask;
    bool detailed_landscapes;
    bool still_landscapes;
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;

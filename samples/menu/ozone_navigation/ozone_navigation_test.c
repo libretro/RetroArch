@@ -5139,6 +5139,40 @@ static void check_dropdown(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_home_scene_demand(void)
+{
+   ozone_home_t *h = (ozone_home_t*)calloc(1, sizeof(*h));
+   gfx_thumbnail_t covers[4] = {0};
+   unsigned i;
+   CHECK(h, "Home scene demand fixture");
+   if (!h)
+      return;
+   h->covers = covers;
+   h->columns = 2;
+   h->count = 4;
+   h->size = h->pitch = 100;
+   for (i = 0; i < h->count; i++)
+   {
+      h->tiles[i].id = OZ_HOME_RECENT;
+      h->tiles[i].seed = i << 5;
+      covers[i].status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   }
+   h->active = true;
+   CHECK(!ozone_home_needed_scenes(h, 200, 0), "complete covers need no scenes");
+   covers[1].status = covers[2].status = GFX_THUMBNAIL_STATUS_MISSING;
+   CHECK(ozone_home_needed_scenes(h, 200, 0) == 2, "skip off-screen covers");
+   h->scroll = 0.5f;
+   CHECK(ozone_home_needed_scenes(h, 200, 2) == 4, "only new partial tile needs art");
+   h->grid = true;
+   h->browser.bottom = 100;
+   CHECK(ozone_home_needed_scenes(h, 200, 0) == 2, "skip grid prefetch rows");
+   h->browser.offset = 10;
+   CHECK(ozone_home_needed_scenes(h, 200, 0) == 6, "include partial grid rows");
+   h->active = false;
+   CHECK(!ozone_home_needed_scenes(h, 200, 0), "inactive Home needs no artwork");
+   free(h);
+}
+
 static void check_home_scenes(void)
 {
    static uint32_t still[128 * 128], pixels[128 * 128];
@@ -5217,6 +5251,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_home_scene_demand();
    check_home_scenes();
    check_dropdown(ozone);
 #ifdef HAVE_REMOTE_RETROPAD
