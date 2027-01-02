@@ -391,6 +391,7 @@ static void x_pointer_event(x11_input_t *x11, XGenericEventCookie *cookie)
 static void x_events_drain(x11_input_t *x11)
 {
    Display *dpy = x11->event_display;
+   int pending = 0;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned i;
 
@@ -417,12 +418,15 @@ static void x_events_drain(x11_input_t *x11)
    }
 #endif
 
-   while (XPending(dpy))
+   /* Only this drain takes events from the private display. Use the
+    * count XPending returned before asking Xlib for the next batch. */
+   while (pending || (pending = XPending(dpy)) > 0)
    {
       XEvent event;
       unsigned keycode;
 
       XNextEvent(dpy, &event);
+      pending--;
 
       switch (event.type)
       {
