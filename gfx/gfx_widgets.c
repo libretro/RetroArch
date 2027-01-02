@@ -2453,6 +2453,20 @@ static void gfx_widgets_remote_pad(video_frame_info_t *info,
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
+/* Shorten long UTF-8 filenames in bounded steps on narrow insets. */
+static size_t gfx_widgets_track_length(gfx_widget_font_data_t *font,
+      const char *name, unsigned room)
+{
+   size_t len = strlen(name);
+   while (len && font_driver_get_message_width(font->font, name, len, 1.0f) > (int)room)
+   {
+      len -= MAX((size_t)1, len / 8);
+      while (len && ((unsigned char)name[len] & 0xc0) == 0x80)
+         len--;
+   }
+   return len;
+}
+
 static void gfx_widgets_music_caption(video_frame_info_t *info,
       gfx_widget_font_data_t *font, const menu_music_caption_t *track)
 {
@@ -2472,7 +2486,43 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned room, clock_width, baseline;
    char time[40];
    size_t len;
-   if (!font->font || !line || h < 3 * band || w < 6 * line)
+   if (!font->font || !line)
+      return;
+   if (track->selected)
+   {
+      unsigned vw = VIDEO_SCALE_W(info->dims), vh = VIDEO_SCALE_H(info->dims);
+      unsigned x, y, i;
+      /* Keep the queue legible even when the inset is very small. */
+      if (vh < band * 3 || vw < line * 6)
+         return;
+      w = MIN(vw, MAX(w, line * 12));
+      x = MIN(track->x, vw - w);
+      y = MIN(vh - 3 * band, bottom > 3 * band ? bottom - 3 * band : 0);
+      snprintf(time, sizeof(time), "%u/%u", track->selected, track->count);
+      clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
+      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
+            VIDEO_SCALE_PACK(w, 3 * band), info->dims, shade, NULL);
+      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y + band,
+            VIDEO_SCALE_PACK(bar, band), info->dims, progress, NULL);
+      for (i = 0; i < 3; i++)
+      {
+         const char *name = i == 0 ? track->above : i == 1 ? track->title : track->below;
+         baseline = y + i * band + band / 2 + (int)font->line_centre_offset;
+         room = w - 2 * pad;
+         if (i == 1 && clock_width + pad < room)
+         {
+            room -= clock_width + pad;
+            gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
+                  0xffffffff, TEXT_ALIGN_RIGHT, true);
+         }
+         len = gfx_widgets_track_length(font, name, room);
+         if (len)
+            gfx_widgets_draw_text_len(font, name, len, x + pad, baseline, info->dims,
+                  i == 1 ? 0x40ffdaff : 0xccccccff, TEXT_ALIGN_LEFT, true);
+      }
+      return;
+   }
+   if (h < 3 * band || w < 6 * line)
       return;
    snprintf(time, sizeof(time), "%s%u:%02u", track->paused ? "II  " : "",
          seconds / 60, seconds % 60);
@@ -2480,14 +2530,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    if (clock_width + 3 * pad >= w)
       return;
    room = w - clock_width - 3 * pad;
-   len = strlen(track->title);
-   /* Shorten long UTF-8 filenames in bounded steps on narrow insets. */
-   while (len && font_driver_get_message_width(font->font, track->title, len, 1.0f) > (int)room)
-   {
-      len -= MAX((size_t)1, len / 8);
-      while (len && ((unsigned char)track->title[len] & 0xc0) == 0x80)
-         len--;
-   }
+   len = gfx_widgets_track_length(font, track->title, room);
    if (!len)
       return;
    gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - band,

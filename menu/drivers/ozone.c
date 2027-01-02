@@ -55,6 +55,9 @@
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_display.h"
 #include "../../gfx/gfx_thumbnail.h"
+#ifdef HAVE_GFX_WIDGETS
+#include "../../gfx/gfx_widgets.h"
+#endif
 #include "../../gfx/gfx_thumbnail_results.h"
 #include <streams/file_stream.h>
 #include <streams/image_texture_file.h>
@@ -708,6 +711,8 @@ static retro_atomic_int_t ozone_side_controls;
 /* No menu handle or decoder pointers cross into the gameplay widget. */
 typedef struct ozone_music_info
 {
+   char above[192], below[192];
+   unsigned selected, count;
    char title[NAME_MAX_LENGTH];
    int64_t position_us, duration_us;
    bool paused;
@@ -721,13 +726,32 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    static bool showing;
    unsigned slot;
    ozone_music_info_t *info;
-   bool music = view && view->ready;
+   bool browsing = view && view->focus == 3 && view->queue.first
+         && view->queue.focus >= view->queue.first && view->queue.focus <= view->queue.count
+         && view->queue.focus - view->queue.first < OZONE_QUEUE_ROWS
+         && retro_atomic_load_acquire_int(&ozone_side_controls);
+   bool music = view && (view->ready || browsing);
    if (!music && !showing)
       return;
    slot = gfx_media_write_slot(&ozone_music_slots);
    info = &ozone_music_pages[slot];
    showing = music;
-   if (music)
+   info->selected = 0;
+   if (browsing)
+   {
+      const ozone_queue_page_t *page = &view->queue;
+      unsigned row = page->focus - page->first;
+      info->selected = page->focus;
+      info->count = page->count;
+      info->position_us = info->duration_us = 0;
+      info->paused = false;
+      utf8cpy(info->title, sizeof(info->title), page->names[row], sizeof(page->names[0]));
+      utf8cpy(info->above, sizeof(info->above), row ? page->names[row - 1] : "",
+            sizeof(info->above));
+      utf8cpy(info->below, sizeof(info->below), row + 1 < OZONE_QUEUE_ROWS && page->focus < page->count
+            ? page->names[row + 1] : "", sizeof(info->below));
+   }
+   else if (music)
    {
 #ifdef HAVE_AUDIOMIXER
       if (retro_atomic_load_acquire_int(&ozone_side_controls))
@@ -12550,6 +12574,13 @@ void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *capti
       if (*music->title)
       {
          caption->title = music->title;
+         caption->selected = music->selected;
+         if (music->selected)
+         {
+            caption->above = music->above;
+            caption->below = music->below;
+            caption->count = music->count;
+         }
          caption->position_us = music->position_us;
          caption->duration_us = music->duration_us;
          caption->paused = music->paused;
@@ -12693,7 +12724,8 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    unsigned pressed, ok, back;
    const unsigned previous = 1U << RETRO_DEVICE_ID_JOYPAD_L;
    const unsigned next = 1U << RETRO_DEVICE_ID_JOYPAD_R;
-   unsigned single = previous | next;
+   const unsigned queue = 1U << RETRO_DEVICE_ID_JOYPAD_Y;
+   unsigned single = previous | next | queue;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12741,6 +12773,31 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
          p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
       }
    }
+   /* The queue is a temporary layer over gameplay controls. Only
+    * open it when the widget renderer can display the selection. */
+   if (p->focus == 3 && (edge || !dispwidget_get_ptr()->active))
+      p->focus = 0;
+   if (!edge && p->focus == 3)
+   {
+      enum menu_action action = MENU_ACTION_NOOP;
+      if (pressed & (back | queue))
+         action = MENU_ACTION_CANCEL;
+      else if (pressed & ok)
+         action = MENU_ACTION_OK;
+      else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_UP))
+         action = MENU_ACTION_UP;
+      else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_DOWN))
+         action = MENU_ACTION_DOWN;
+      else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_LEFT))
+         action = MENU_ACTION_LEFT;
+      else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT))
+         action = MENU_ACTION_RIGHT;
+      if (action != MENU_ACTION_NOOP)
+         ozone_player_queue_action(p, action);
+      if (p->focus != 3)
+         p->focus = 0;
+      return true;
+   }
    /* Consume the activating chord and the press that hands control back. */
    if (edge || (pressed & back))
    {
@@ -12750,6 +12807,8 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    }
    else if (pressed & ok)
       ozone_player_transport(MENU_ACTION_OK, now);
+   else if ((pressed & queue) && dispwidget_get_ptr()->active)
+      ozone_player_queue_open(p);
    else if (pressed & (previous | next))
    {
       /* One file per press, even if a shoulder is held through load. */
@@ -20803,7 +20862,11 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
    ozone->player.game_buttons = 0;
    ozone->player.game_toggle = false;
    if (menu_on)
+   {
+      if (retro_atomic_load_acquire_int(&ozone_side_controls))
+         ozone->player.focus = 0;
       ozone_side_set_layout(0);
+   }
    else if (ozone->player.active && runloop_content_loaded()
          && !runloop_is_content_switching())
    {

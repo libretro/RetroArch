@@ -3987,6 +3987,43 @@ static void check_split_queue(ozone_handle_t *ozone)
    }
    ozone->player.queue = menu_media_queue_new(menu);
    ozone->player.active = true;
+#ifdef HAVE_GFX_WIDGETS
+   {
+      unsigned queue = 1U << RETRO_DEVICE_ID_JOYPAD_Y;
+      unsigned down = 1U << RETRO_DEVICE_ID_JOYPAD_DOWN;
+      unsigned back = 1U << (config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+      bool active = dispwidget_get_ptr()->active;
+      const ozone_music_info_t *caption;
+      unsigned playing, count;
+      dispwidget_get_ptr()->active = true;
+      gfx_thumbnail_init_blank(&ozone_side_media);
+      ozone_game_media_input(ozone, 0, true, 100);
+      ozone_game_media_input(ozone, queue, false, 200);
+      ozone_game_media_input(ozone, down, false, 300);
+      ozone_player_update(ozone, 300);
+      gfx_media_receive_slot(&ozone_music_slots);
+      caption = &ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)];
+      menu_media_queue_position(ozone->player.queue, &playing, &count);
+      CHECK(playing == 1 && count == 10 && caption->selected == 2
+            && string_is_equal(caption->above, "episode1.mp4")
+            && string_is_equal(caption->title, "episode2.mp4")
+            && string_is_equal(caption->below, "episode3.mp4"),
+            "Gameplay queue previews adjacent tracks without changing playback");
+      ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_RIGHT, false, 400);
+      CHECK(ozone->player.cursor == 2 + OZONE_QUEUE_ROWS, "Right pages through the gameplay queue");
+      ozone_game_media_input(ozone, back, false, 500);
+      CHECK(!ozone->player.focus && ozone_game_media_input(ozone, 0, false, 600),
+            "Back closes the queue and keeps player focus");
+      ozone_game_media_input(ozone, queue, false, 700);
+      CHECK(ozone->player.cursor == 1, "Reopening starts on the playing file");
+      ozone_player_toggle(ozone, true);
+      CHECK(!ozone->player.focus && !retro_atomic_load_acquire_int(&ozone_side_controls),
+            "Opening the menu dismisses gameplay queue controls");
+      ozone_music_publish(NULL);
+      dispwidget_get_ptr()->active = active;
+   }
+#endif
    ozone->player.focus = 2;
    ozone_player_action(ozone, MENU_ACTION_SEARCH);
    CHECK(ozone->player.focus == 3 && ozone->player.cursor == 1,

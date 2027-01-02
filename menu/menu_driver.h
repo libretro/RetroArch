@@ -2483,6 +2483,8 @@ void ozone_game_media_update(void *userdata, retro_time_t now);
 typedef struct menu_music_caption
 {
    const char *title;
+   const char *above, *below;
+   unsigned selected, count;
    int64_t position_us, duration_us;
    unsigned x, y, dims;
    bool paused;
