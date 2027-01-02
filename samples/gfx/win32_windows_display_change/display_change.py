@@ -22,6 +22,9 @@ with tempfile.TemporaryDirectory(prefix="retroarch-win32-display-") as directory
     (temp / "unsettled.inc").write_text(
         function("static void win32_video_windows_unsettled(void)"),
         encoding="utf-8")
+    (temp / "under.inc").write_text(
+        function("unsigned win32_video_window_under(POINT screen,"),
+        encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("display_change.exe" if os.name == "nt" or "mingw" in cc[0] else "display_change")
     flags = ["-std=gnu89", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",

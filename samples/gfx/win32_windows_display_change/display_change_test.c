@@ -44,9 +44,56 @@ static BOOL IsZoomed(HWND hwnd)
 
 #include "unsettled.inc"
 
+typedef struct { int x, y; } POINT;
+static size_t win32_video_window_hwnds[RETRO_VIDEO_VIEWS_MAX];
+static int win32_video_window_gens[RETRO_VIDEO_VIEWS_MAX];
+#define retro_atomic_load_acquire_size(p) (*(p))
+#define retro_atomic_load_acquire_int(p) (*(p))
+static HWND top_window;
+static unsigned hit_tests;
+
+static HWND WindowFromPoint(POINT screen)
+{
+   hit_tests++;
+   return top_window;
+}
+
+static void ScreenToClient(HWND hwnd, POINT *client)
+{
+   client->x -= 10;
+   client->y -= 20;
+}
+
+#include "under.inc"
+
 static int failures;
 #define CHECK(c) do { if (!(c)) { failures++; \
    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static void test_pointer_window(void)
+{
+   POINT screen = { 11, 22 };
+   POINT client = { 0, 0 };
+   unsigned generation = 99;
+
+   CHECK(!win32_video_window_under(screen, &generation, &client));
+   CHECK(!generation && !hit_tests);
+
+   /* The desktop decides which overlapping window gets the point. */
+   win32_video_window_hwnds[2] = (size_t)(uintptr_t)&windows[2];
+   win32_video_window_hwnds[7] = (size_t)(uintptr_t)&windows[7];
+   win32_video_window_gens[7] = 42;
+   top_window = &windows[7];
+   CHECK(win32_video_window_under(screen, &generation, &client) == 7);
+   CHECK(generation == 42 && client.x == 1 && client.y == 2 && hit_tests == 1);
+   top_window = &windows[0];
+   CHECK(!win32_video_window_under(screen, &generation, &client));
+   CHECK(!generation && hit_tests == 2);
+
+   win32_video_window_hwnds[2] = win32_video_window_hwnds[7] = 0;
+   CHECK(!win32_video_window_under(screen, &generation, &client));
+   CHECK(hit_tests == 2);
+}
 
 int main(void)
 {
@@ -74,6 +121,7 @@ int main(void)
    /* Ids with no window, and the main window's, untouched */
    CHECK(!windows[0].apply && !windows[6].apply && !windows[7].apply);
 
+   test_pointer_window();
    if (failures)
    {
       fprintf(stderr, "display_change: %d failed\n", failures);

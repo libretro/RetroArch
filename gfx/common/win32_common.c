@@ -2556,8 +2556,19 @@ unsigned win32_video_window_under(POINT screen, unsigned *generation,
       POINT *client)
 {
    unsigned i;
-   HWND hwnd   = WindowFromPoint(screen);
+   HWND hwnd;
    *generation = 0;
+
+   /* The setting can be on with just the main window. Avoid a desktop
+    * hit test then. The count belongs to the video thread, so use the
+    * handles it publishes to input. */
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (retro_atomic_load_acquire_size(&win32_video_window_hwnds[i]))
+         break;
+   if (i == RETRO_VIDEO_VIEWS_MAX)
+      return 0;
+
+   hwnd = WindowFromPoint(screen);
    if (!hwnd)
       return 0;
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
