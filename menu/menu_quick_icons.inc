@@ -398,9 +398,13 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
 static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
 {
    const struct quick_page *q = &quick_main;
-   const struct quick_column *columns[] = { &q->root, &q->middle, &q->child };
+   const struct quick_column *columns[3];
    bool wanted[QUICK_ICON_COUNT] = {false};
    unsigned c, glyph, missing = 0;
+
+   columns[0] = &q->root;
+   columns[1] = &q->middle;
+   columns[2] = &q->child;
 
    /* Include the rails and the entire incoming column, even while the
     * panel is still sliding open. Shared masks need only one upload. */

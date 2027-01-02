@@ -6864,7 +6864,10 @@ bool menu_overlay_canvas_game_frame(gfx_display_t *disp, void *userdata,
             retro_triple_buffer_front(&canvas_exchange);
       if (frame->game)
       {
-         struct grid_gpu_ctx ctx = {font, disp, userdata};
+         struct grid_gpu_ctx ctx;
+         ctx.font     = font;
+         ctx.disp     = disp;
+         ctx.userdata = userdata;
          if (font)
             font_driver_bind_block(font, NULL);
          overlay_canvas_draw(&ctx, dims, grid_gpu_rect, grid_gpu_label, NULL, frame, true);

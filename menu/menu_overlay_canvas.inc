@@ -133,6 +133,14 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 
 #define CANVAS_PAGE_ROWS 5
 #define CANVAS_TOOL_ROWS 18
+enum canvas_group_menu
+{
+   CANVAS_GROUP_NONE = 0,
+   CANVAS_GROUP_LIST,
+   CANVAS_GROUP_ACTION,
+   CANVAS_GROUP_CONFIRM
+};
+
 struct canvas_context
 {
    enum msg_hash_enums tools[CANVAS_TOOL_ROWS];
@@ -165,8 +173,7 @@ struct canvas_context
    float hue, saturation, brightness;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
-   enum { CANVAS_GROUP_NONE, CANVAS_GROUP_LIST, CANVAS_GROUP_ACTION,
-      CANVAS_GROUP_CONFIRM } group_menu;
+   enum canvas_group_menu group_menu;
    unsigned group_slot, group_mask;
    bool builtin_groups;
    enum msg_hash_enums group_operation;
@@ -3478,7 +3485,8 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
       if (!down || cancel || overlay_canvas.pressed ||
             !overlay_canvas_handles(view, &screen, &p))
          return false;
-      for (grip = GRIP_TURN; grip < GRIP_COUNT; grip++)
+      for (grip = GRIP_TURN; grip < GRIP_COUNT;
+            grip = (enum canvas_grip)(grip + 1))
          if ((bank->group.mask & (1u << grip)) &&
                abs(x - p.x[grip]) <= p.radius && abs(y - p.y[grip]) <= p.radius)
             break;
