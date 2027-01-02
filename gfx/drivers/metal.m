@@ -1041,20 +1041,6 @@ static bool metal_hevc_decode_enabled(void *unused)
 #define METAL_HDR_MODE_SCRGB  2u
 
 #if METAL_HDR_AVAILABLE
-/* Configure the CAMetalLayer's drawable pixel format, colour space, and
- * wantsExtendedDynamicRangeContent flag for the requested HDR mode.
- *
- * Call this BEFORE any render pipelines are compiled against the layer —
- * every MTLRenderPipelineState baked against _layer.pixelFormat needs to
- * know the final format up front.  That means pre-_initMetal for the
- * driver's own pipelines, before there is a context, for the menu/font
- * pipelines compiled inside _initMenuStates, and pre-metal_main_view_set_shader
- * for slang shader pipelines.
- *
- * At RetroArch's current deploy targets (macOS 10.13 / iOS 11 / tvOS 12.1)
- * the EDR APIs aren't available without a runtime check, so this function
- * no-ops on older OSes and leaves the layer as BGRA8.  The caller can
- * inspect the returned format to see what actually got applied. */
 /* Tell the display what luminances the frame carries, as the D3D and
  * Vulkan drivers do with their own metadata: the peak is the display's
  * where Use Display Peak supplies one, else the user's Peak Brightness.
@@ -1130,55 +1116,37 @@ static void metal_apply_hdr_metadata(CAMetalLayer *layer, unsigned hdr_mode)
          (hdr_mode == METAL_HDR_MODE_SCRGB) ? 80.0f : 10000.0f));
 }
 
-static MTLPixelFormat metal_apply_hdr_layer_config(CAMetalLayer *layer,
-      unsigned hdr_mode)
+/* Configure the layer before pipeline creation. Remember whether the
+ * requested colour space was installed, even when the layer already
+ * had a non-null colour space from an earlier driver. */
+static bool metal_apply_hdr_layer_config(CAMetalLayer *layer, unsigned mode)
 {
+   bool hdr = mode != METAL_HDR_MODE_OFF;
+   bool scrgb = mode == METAL_HDR_MODE_SCRGB;
    if (!layer)
-      return MTLPixelFormatBGRA8Unorm;
-
-   if (hdr_mode == METAL_HDR_MODE_OFF)
+      return false;
+   if (!apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0),
+            APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
    {
       layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-      if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
-      {
-         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-         if (cs)
-         {
-            layer.colorspace = cs;
-            CGColorSpaceRelease(cs);
-         }
-         metal_layer_set_wants_edr(layer, NO);
-         /* Claim no luminance range in SDR */
-         metal_layer_set_edr_metadata(layer, nil);
-      }
-      return MTLPixelFormatBGRA8Unorm;
+      return false;
    }
 
-   if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
+   CFStringRef name = !hdr ? kCGColorSpaceSRGB
+         : scrgb ? kCGColorSpaceExtendedLinearSRGB : metal_colorspace_name_pq();
+   CGColorSpaceRef cs = name ? CGColorSpaceCreateWithName(name) : NULL;
+   bool installed = cs != NULL;
+   layer.pixelFormat = !hdr ? MTLPixelFormatBGRA8Unorm
+         : scrgb ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGB10A2Unorm;
+   if (cs)
    {
-      MTLPixelFormat fmt = (hdr_mode == METAL_HDR_MODE_SCRGB)
-         ? MTLPixelFormatRGBA16Float
-         : MTLPixelFormatRGB10A2Unorm;
-      CFStringRef csName = (hdr_mode == METAL_HDR_MODE_SCRGB)
-         ? kCGColorSpaceExtendedLinearSRGB
-         : metal_colorspace_name_pq();
-
-      layer.pixelFormat = fmt;
-      CGColorSpaceRef cs = csName ? CGColorSpaceCreateWithName(csName) : NULL;
-      if (cs)
-      {
-         layer.colorspace = cs;
-         CGColorSpaceRelease(cs);
-      }
-      metal_layer_set_wants_edr(layer, YES);
-      metal_apply_hdr_metadata(layer, hdr_mode);
-      return fmt;
+      layer.colorspace = cs;
+      CGColorSpaceRelease(cs);
    }
-
-   /* HDR requested but OS too old: quietly fall back to SDR. */
-   RARCH_WARN("[Metal] HDR requested but OS is below the minimum for EDR APIs; falling back to SDR.\n");
-   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-   return MTLPixelFormatBGRA8Unorm;
+   metal_layer_set_wants_edr(layer, hdr);
+   if (!hdr)
+      metal_layer_set_edr_metadata(layer, nil);
+   return installed;
 }
 
 /* Query whether any connected display currently has EDR headroom above 1.0,
@@ -2298,116 +2266,32 @@ static void metal_context_resize_hdr(metal_context_t *context, NSUInteger w,
                                               1.0f / (float)w, 1.0f / (float)h);
 }
 
-/* Transition between HDR-off and HDR-on, or between HDR10 and scRGB.
- * Reconfigures the CAMetalLayer pixel format + colourspace + EDR flag,
- * compiles pipelines on demand, and sizes the offscreen buffers. */
-static void metal_context_set_hdr_output_mode(metal_context_t *context,
-      unsigned mode, unsigned w, unsigned h)
+/* Finish HDR startup using the format latched from the configured layer.
+ * Changing output mode creates a new driver. Resizes use resize_hdr. */
+static void metal_context_enable_hdr(metal_context_t *context,
+      unsigned mode, bool has_colorspace, unsigned w, unsigned h)
 {
-   if (mode == context->hdr_output_mode && context->hdr_enabled == (mode != METAL_HDR_OUTPUT_OFF))
+   unsigned output_mode;
+   if (context->hdr_drawable_format == MTLPixelFormatBGRA8Unorm
+         || !metal_context_init_hdr_pipelines(context, context->hdr_drawable_format))
    {
-      /* Same mode, just resize. */
-      metal_context_resize_hdr(context, w, h);
+      metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
       return;
    }
 
-   bool wantEnable = (mode != METAL_HDR_OUTPUT_OFF);
-   unsigned output_mode;
-
-   /* Pick drawable format + colourspace for the layer. */
-   MTLPixelFormat newFmt    = context->layer.pixelFormat;
-   CGColorSpaceRef newCS    = NULL;
-   BOOL wantEDR             = NO;
-
-   if (wantEnable)
-   {
-      if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
-      {
-         if (mode == METAL_HDR_OUTPUT_HDR10)
-         {
-            CFStringRef pq = metal_colorspace_name_pq();
-            newFmt   = MTLPixelFormatRGB10A2Unorm;
-            newCS    = pq ? CGColorSpaceCreateWithName(pq) : NULL;
-            wantEDR  = YES;
-         }
-         else /* scRGB */
-         {
-            newFmt   = MTLPixelFormatRGBA16Float;
-            newCS    = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
-            wantEDR  = YES;
-         }
-
-         if (!metal_context_init_hdr_pipelines(context, newFmt))
-         {
-            if (newCS) CGColorSpaceRelease(newCS);
-            metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
-            return;
-         }
-      }
-      else
-      {
-         /* HDR requested but OS too old.  Refuse quietly. */
-         RARCH_WARN("[Metal] HDR requested but the OS does not expose the required APIs.\n");
-         metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
-         return;
-      }
-   }
-   else
-   {
-      /* Back to SDR. Reset to BGRA8Unorm — the layer's original default. */
-      newFmt   = MTLPixelFormatBGRA8Unorm;
-      newCS    = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-      wantEDR  = NO;
-   }
-
-   /* Apply to layer.  On HDR enable we flip wantsEDR _after_ setting format
-    * + colourspace to avoid a momentary 1-frame state where the compositor
-    * treats sRGB 8-bit content as extended range. */
-   context->layer.pixelFormat = newFmt;
-#if METAL_HDR_AVAILABLE
-   if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
-   {
-      if (newCS)
-         context->layer.colorspace = newCS;
-      metal_layer_set_wants_edr(context->layer, wantEDR);
-      if (wantEDR)
-         metal_apply_hdr_metadata(context->layer, mode);
-      else
-         metal_layer_set_edr_metadata(context->layer, nil);
-   }
-#endif
-   output_mode = (!wantEnable || newCS) ? mode : 0;
+   metal_apply_hdr_metadata(context->layer, mode);
+   output_mode = has_colorspace ? mode : 0;
    context->hdr_active_output_mode = output_mode <= METAL_HDR_OUTPUT_SCRGB
       ? output_mode : METAL_HDR_OUTPUT_OFF;
-   if (newCS)
-      CGColorSpaceRelease(newCS);
-
-   context->hdr_drawable_format = newFmt;
-   context->hdr_output_mode     = mode;
-   context->hdr_enabled         = wantEnable;
+   context->hdr_output_mode = mode;
+   context->hdr_enabled = true;
    video_driver_set_hdr_output_mode(output_mode);
    metal_hdr_outcome_publish(output_mode, mode, VIDEO_HDR_REASON_NONE);
 
-   if (wantEnable)
-   {
-      context->hdr_offscreen_format = MTLPixelFormatRGBA16Float;
-      metal_context_resize_hdr(context, w, h);
-      /* Apply the current HDRMode + tonemap flags with the stored
-       * emits-hdr state.  Bounces through the existing setter to keep
-       * the logic in one place. */
-      metal_context_set_hdr_shader_emits(context, context->hdr_shader_emits_hdr10,
-            context->hdr_shader_emits_hdr16);
-   }
-   else
-   {
-      context->hdr_offscreen_format = MTLPixelFormatInvalid;
-      RARCH_STRUCT_ASSIGN(context->hdr_readback_tex,  nil);
-      RARCH_STRUCT_ASSIGN(context->sdr_overlay_tex,   nil);
-      context->sdr_overlay_w               = context->sdr_overlay_h  = 0;
-      context->hdr_uniforms.HDRMode        = 0u;
-      context->hdr_uniforms.InverseTonemap = 0.0f;
-      context->hdr_uniforms.HDR10          = 0.0f;
-   }
+   context->hdr_offscreen_format = MTLPixelFormatRGBA16Float;
+   metal_context_resize_hdr(context, w, h);
+   metal_context_set_hdr_shader_emits(context, context->hdr_shader_emits_hdr10,
+         context->hdr_shader_emits_hdr16);
 }
 
 /* Composite the core video and SDR UI overlay into the drawable.
@@ -7307,6 +7191,8 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
        * fixed for the lifetime of this driver instance — see comment on
        * metal_apply_hdr_layer_config. */
 #if METAL_HDR_AVAILABLE
+      bool edr_supported = metal_display_supports_edr();
+      bool has_colorspace;
       {
          unsigned initial_hdr_mode = video_driver_hdr_main()->mode;
          /* Clamp the request to the display before it configures the
@@ -7314,13 +7200,13 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
           * clamps, and latch the display SDR for the core-facing HDR
           * gates, as dxgi_check_display_hdr_support does. */
          if (     initial_hdr_mode != METAL_HDR_MODE_OFF
-               && !metal_display_supports_edr())
+               && !edr_supported)
          {
             RARCH_WARN("[Metal] HDR requested but the display reports no EDR headroom; forcing HDR off.\n");
             initial_hdr_mode = METAL_HDR_MODE_OFF;
             video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
          }
-         metal_apply_hdr_layer_config(_layer, initial_hdr_mode);
+         has_colorspace = metal_apply_hdr_layer_config(_layer, initial_hdr_mode);
          _initial_hdr_mode           = initial_hdr_mode;
       }
 #else
@@ -7390,7 +7276,6 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
        * user's selected mode to what the driver can actually do. */
       {
          uint32_t hdr_flags  = 0;
-         bool edr_supported  = metal_display_supports_edr();
          video_driver_set_hdr_display(edr_supported
                ? VIDEO_HDR_DISPLAY_HDR : VIDEO_HDR_DISPLAY_SDR);
          if (edr_supported)
@@ -7408,7 +7293,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          RARCH_LOG("[Metal] HDR capability: display EDR %s, advertising HDR support %s.\n",
                edr_supported ? "detected" : "not detected",
                edr_supported ? "YES (HDR10 + scRGB)" : "NO");
-         /* An HDR ask publishes from metal_context_set_hdr_output_mode below */
+         /* An HDR ask publishes from metal_context_enable_hdr below */
          if (_initial_hdr_mode == METAL_HDR_MODE_OFF)
             metal_hdr_outcome_publish(0, video_driver_hdr_main_mode(),
                   video_hdr_outcome_why(edr_supported,
@@ -7429,7 +7314,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          if (size.width == 0 || size.height == 0)
             size = CGSizeMake(VIDEO_SCALE_W(mode_dims),
                   VIDEO_SCALE_H(mode_dims));
-         metal_context_set_hdr_output_mode(_context, _initial_hdr_mode,
+         metal_context_enable_hdr(_context, _initial_hdr_mode, has_colorspace,
                (unsigned)size.width, (unsigned)size.height);
          /* Push initial paper-white, expand-gamut, scanlines, subpixel
           * layout from settings so the first composite frame uses the

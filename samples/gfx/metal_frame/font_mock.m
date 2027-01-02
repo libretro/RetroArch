@@ -195,6 +195,58 @@ static bool metal_font_make_texture(metal_font_t *font)
 static void metal_font_update_dirty(metal_font_t *font) { assert(font->texture); updates++; }
 /* FLUSH */
 
+enum { METAL_HDR_MODE_OFF, METAL_HDR_MODE_HDR10, METAL_HDR_MODE_SCRGB };
+typedef NSString *CFStringRef;
+typedef NSString *CGColorSpaceRef;
+#define kCGColorSpaceSRGB @"sRGB"
+#define kCGColorSpaceExtendedLinearSRGB @"linear"
+#define metal_colorspace_name_pq() @"PQ"
+static bool available, missing;
+static unsigned formats, spaces, flags, clears;
+#define apple_runtime_available(a,b,c) available
+#define CGColorSpaceCreateWithName(name) (missing ? nil : [(name) retain])
+#define CGColorSpaceRelease(space) [(space) release]
+#define metal_layer_set_wants_edr(layer, value) do { flags++; (layer)->edr = (value); } while (0)
+#define metal_layer_set_edr_metadata(layer, value) ((void)clears++)
+@interface CAMetalLayer : NSObject
+{
+@public
+   bool edr;
+   int format;
+   NSString *space;
+}
+@property int pixelFormat;
+@property(assign) NSString *colorspace;
+@end
+@implementation CAMetalLayer
+@dynamic pixelFormat, colorspace;
+- (void)setPixelFormat:(int)value { formats++; format = value; }
+- (void)setColorspace:(NSString *)value { spaces++; space = value; }
+@end
+/* LAYER */
+
+static void check_layer(void)
+{
+   CAMetalLayer *layer = [CAMetalLayer new];
+   available = true;
+   assert(metal_apply_hdr_layer_config(layer, METAL_HDR_MODE_HDR10));
+   assert(layer->format == MTLPixelFormatRGB10A2Unorm && [layer->space isEqual:@"PQ"]);
+   assert(layer->edr && formats == 1 && spaces == 1 && flags == 1);
+   assert(metal_apply_hdr_layer_config(layer, METAL_HDR_MODE_SCRGB));
+   assert(layer->format == MTLPixelFormatRGBA16Float && [layer->space isEqual:@"linear"]);
+   assert(layer->edr && formats == 2 && spaces == 2 && flags == 2);
+   missing = true;
+   assert(!metal_apply_hdr_layer_config(layer, METAL_HDR_MODE_HDR10));
+   assert([layer->space isEqual:@"linear"] && spaces == 2);
+   missing = false;
+   assert(metal_apply_hdr_layer_config(layer, METAL_HDR_MODE_OFF));
+   assert(!layer->edr && clears == 1 && [layer->space isEqual:@"sRGB"]);
+   available = false;
+   assert(!metal_apply_hdr_layer_config(layer, METAL_HDR_MODE_HDR10));
+   assert(layer->format == MTLPixelFormatBGRA8Unorm && flags == 4 && spaces == 3);
+   [layer release];
+}
+
 static void check_hdr_states(MTLPixelFormat format)
 {
    metal_context_t ctx = {0};
@@ -257,6 +309,7 @@ int main(void)
       atlas_t atlas = {0};
       metal_font_t a = {0}, b;
       unsigned i, j;
+      check_layer();
       check_hdr_states(MTLPixelFormatRGB10A2Unorm);
       check_hdr_states(MTLPixelFormatRGBA16Float);
       check_menu_states(false);

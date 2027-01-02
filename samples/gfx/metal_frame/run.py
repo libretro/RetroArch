@@ -137,6 +137,7 @@ def main():
                 ("SHADERS", "enum metal_font_shader\n{", "};"),
                 ("RESULT", "@interface RArchMetalPlasticPipeline", "#endif\n@end"),
                 ("DESCRIPTOR", "static MTLRenderPipelineDescriptor *metal_sprite_descriptor(", "\n}"),
+                ("LAYER", "static bool metal_apply_hdr_layer_config(", "\n}"),
                 ("HDR", "static bool metal_context_init_hdr_pipelines(", "\n}"),
                 ("MENU", "static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_requested)\n{", "\n}"),
                 ("PLASTIC", "static id<MTLRenderPipelineState> metal_plastic_pipeline(", "\n}"),

@@ -22,7 +22,7 @@ latch = re.search(r"      _frameView->hdr_paper_white_nits +=.*?"
                   r"      _frameView->hdr_expand_gamut +=.*?;", source, re.S)
 rebase = re.search(r"#define METAL_REBASE\(ptr\).*?\n\n", source, re.S).group()
 assert "u[k].data = METAL_REBASE(u[k].data);" in source
-publish = re.search(r"   output_mode = \(!wantEnable.*?;\n"
+publish = re.search(r"   output_mode = has_colorspace.*?;\n"
                     r"   context->hdr_active_output_mode =.*?;", source, re.S)
 assert "const HDRUniforms *hdr = &view->context->hdr_uniforms;" in source
 assert "context->hdr_uniforms.Scanlines = scanlines ? 1.0f : 0.0f;" in source
@@ -32,7 +32,7 @@ start = source.index("static void metal_hdr_outcome_publish(")
 outcome_helper = source[start:source.index("\n}\n", start) + 3]
 outcome_call = re.search(r"   metal_hdr_outcome_publish\(output_mode, mode,.*?;",
                          source, re.S)
-assert outcome_call, "metal_context_set_hdr_output_mode publishes no outcome"
+assert outcome_call, "metal_context_enable_hdr publishes no outcome"
 start = source.index("static void metal_context_set_hdr_shader_emits(metal_context_t *context,\n      bool emitsHDR10, bool emitsHDR16)\n{")
 policy = source[source.index("{", start) + 1:source.index("\n}", start)]
 
@@ -79,14 +79,12 @@ static unsigned output_mode(unsigned mode)
    return METAL_HDR_OUTPUT_OFF;
 #endif
 }
-static unsigned publish_mode(unsigned mode, int wantEnable, const void *newCS)
+static unsigned publish_mode(unsigned mode, bool has_colorspace)
 {
    metal_context_t kept = { 0 }, *context = &kept;
    unsigned output_mode = 0;
    (void)context;
    (void)mode;
-   (void)wantEnable;
-   (void)newCS;
    (void)output_mode;
 PUBLISH_CODE
    return kept.hdr_active_output_mode;
@@ -102,8 +100,8 @@ void video_driver_set_hdr_main_outcome(unsigned word)
    main_outcome = word;
 }
 OUTCOME_HELPER
-/* The word metal_context_set_hdr_output_mode publishes once the layer is set */
-static unsigned outcome_of(unsigned mode, int wantEnable, const void *newCS)
+/* The word metal_context_enable_hdr publishes once the layer is set */
+static unsigned outcome_of(unsigned mode, bool has_colorspace)
 {
    metal_context_t kept = { 0 }, *context = &kept;
    unsigned output_mode = 0;
@@ -164,25 +162,25 @@ int main(void)
    const char *hi = lo + sizeof(_engine);
    unsigned i, mode, encoding;
    struct values frame = latch_frame(203.0f, 2, 600.0f);
-   CHECK(publish_mode(2, 1, &view) == 2);
-   CHECK(publish_mode(1, 1, &view) == 1);
-   CHECK(publish_mode(2, 1, NULL) == 0);
-   CHECK(publish_mode(0, 0, NULL) == 0);
-   CHECK(publish_mode(3, 1, &view) == 0);
+   CHECK(publish_mode(2, true) == 2);
+   CHECK(publish_mode(1, true) == 1);
+   CHECK(publish_mode(2, false) == 0);
+   CHECK(publish_mode(0, false) == 0);
+   CHECK(publish_mode(3, true) == 0);
    pq_found = 1;
-   CHECK(outcome_of(1, 1, &view)
+   CHECK(outcome_of(1, true)
          == video_hdr_outcome_table(1, 1, 1, 2, VIDEO_HDR_REASON_NONE));
-   CHECK(outcome_of(2, 1, &view)
+   CHECK(outcome_of(2, true)
          == video_hdr_outcome_table(2, 2, 1, 2, VIDEO_HDR_REASON_NONE));
-   CHECK(outcome_of(0, 0, &view)
+   CHECK(outcome_of(0, true)
          == video_hdr_outcome_table(0, 0, 1, 2, VIDEO_HDR_REASON_NONE));
    /* No PQ colour space: HDR10 is not supported, scRGB still is */
    pq_found = 0;
-   CHECK(outcome_of(1, 1, NULL)
+   CHECK(outcome_of(1, false)
          == video_hdr_outcome_table(0, 1, 0, 2, VIDEO_HDR_REASON_NONE));
    CHECK(VIDEO_HDR_OUTCOME_REASON(main_outcome, 1)
          == VIDEO_HDR_REASON_NOT_SUPPORTED);
-   CHECK(outcome_of(2, 1, &view)
+   CHECK(outcome_of(2, true)
          == video_hdr_outcome_table(2, 2, 0, 2, VIDEO_HDR_REASON_NONE));
    /* An early return: no ask makes HDR */
    pq_found = 1;
@@ -248,7 +246,7 @@ ALIASES
             }
          }
       }
-      update(&_engine, i, publish_mode(2, 1, NULL), frame, &hdr);
+      update(&_engine, i, publish_mode(2, false), frame, &hdr);
       CHECK(_engine.pass[i].hdr_mode == 0 && _engine.pass[i].paper_white_nits == 0.0f);
       CHECK(_engine.pass[i].expand_gamut == 0);
       CHECK(_engine.pass[i].inverse_tonemap == 0.0f && _engine.pass[i].hdr10 == 0.0f);
