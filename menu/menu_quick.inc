@@ -167,20 +167,25 @@ void menu_quick_preview_reset(void)
       quick_image_reset(&quick_images[i]);
 }
 
-static unsigned quick_preview_request(int slot)
+static unsigned quick_preview_request(int slot, uint32_t name_hash)
 {
    static char path[PATH_MAX_LENGTH];
    struct quick_image *image = quick_image_for(slot);
+   uint64_t key = menu_savestate_thumbnail_key(name_hash,slot);
    if (!image->key)
       gfx_thumbnail_init_blank(&image->thumb);
-   if (menu_savestate_thumbnail_path_update(path, sizeof(path),
-            &image->key, slot, false) || gfx_thumbnail_reset_if_orphaned(&image->thumb))
+   if (image->key != key || gfx_thumbnail_reset_if_orphaned(&image->thumb))
    {
+      image->key = key;
       retro_atomic_store_release_int(&image->slot, MENU_SAVESTATE_ROW_NONE);
       if (menu_savestate_thumbnail_known_missing(image->key))
          gfx_thumbnail_reset(&image->thumb);
       else
       {
+         /* The path buffer is shared. An orphaned request must rebuild
+          * its own path even when the slot key has not changed. */
+         gfx_savestate_thumbnail_get_path(path, sizeof(path),
+               runloop_state_get_ptr()->name.savestate, slot);
          gfx_thumbnail_request_file(path, &image->thumb, 0);
          image->thumb.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
          retro_atomic_store_release_int(&image->slot, slot);
@@ -1083,6 +1088,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    int root_width, panel_limit, target;
    int rows = QUICK_ROWS;
    unsigned visible_images = 0;
+   uint32_t preview_hash = 0;
    bool dropdown = false;
    bool tuning, presets, candidate = false;
    static char running[PATH_MAX_LENGTH];
@@ -1346,7 +1352,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       }
    }
    if (!software && q->preview_width)
-      visible_images |= quick_preview_request(q->preview_slot);
+   {
+      preview_hash = runloop_savestate_name_hash(runloop_state_get_ptr()->name.savestate);
+      visible_images |= quick_preview_request(q->preview_slot,preview_hash);
+   }
    q->slot_preview = q->slot_saved = false;
    q->slot_overwrite = quick_overwrite_until != 0;
    if (q->preview_slot != MENU_SAVESTATE_ROW_NONE)
@@ -1511,7 +1520,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                   sizeof(item->title));
          }
          else if (!software && q->preview_width && i != col->focus && q->width >= 5*q->row)
-            visible_images |= quick_preview_request((int)row - 1);
+            visible_images |= quick_preview_request((int)row - 1,preview_hash);
       }
    }
    if (col->pinned)

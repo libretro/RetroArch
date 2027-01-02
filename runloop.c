@@ -9349,7 +9349,7 @@ static struct runloop_slot_mtime_table
    int      count;
 } runloop_slot_mtime_table;
 
-static uint32_t runloop_savestate_name_hash(const char *name_savestate)
+uint32_t runloop_savestate_name_hash(const char *name_savestate)
 {
    uint32_t name_hash = 5381;
    const char *c;
@@ -9393,7 +9393,7 @@ const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
    return table->mtimes;
 }
 
-bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+bool runloop_state_slot_thumbnail_known(uint32_t name_hash,
       int state_slot, bool *present)
 {
    const struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
@@ -9402,7 +9402,7 @@ bool runloop_state_slot_thumbnail_known(const char *name_savestate,
 
    if (     state_slot < -1
          || !runloop_slot_mtime_table_valid(table, files_gen,
-               runloop_savestate_name_hash(name_savestate), state_slot + 1))
+               name_hash, state_slot + 1))
       return false;
    *present = (table->png_bits[(state_slot + 1) >> 3]
          >> ((state_slot + 1) & 7)) & 1;

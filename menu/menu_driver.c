@@ -22084,25 +22084,28 @@ int menu_savestate_row_slot(size_t i, int current_slot,
  * slot: part of the key, so the thumbnail turning up changes it */
 #define MENU_SAVESTATE_THUMBNAIL_KEY_MISSING 0x40000000u
 
-bool menu_savestate_thumbnail_path_update(char *s, size_t len,
-      uint64_t *key, int state_slot, bool force)
+uint64_t menu_savestate_thumbnail_key(uint32_t name_hash, int state_slot)
 {
-   const char *name   = runloop_state_get_ptr()->name.savestate;
-   uint32_t name_hash = 5381;
    uint64_t next_key;
    bool present;
-   const char *c;
-
-   for (c = name; *c; c++)
-      name_hash = name_hash * 33 + (uint8_t)*c;
 
    /* Slots run from -1 (Auto): +1 keeps the low word positive */
    next_key = ((uint64_t)name_hash << 32)
             | MENU_SAVESTATE_THUMBNAIL_KEY_VALID
             | (uint32_t)(state_slot + 1);
-   if (     runloop_state_slot_thumbnail_known(name, state_slot, &present)
+   if (     runloop_state_slot_thumbnail_known(name_hash, state_slot, &present)
          && !present)
       next_key |= MENU_SAVESTATE_THUMBNAIL_KEY_MISSING;
+
+   return next_key;
+}
+
+bool menu_savestate_thumbnail_path_update(char *s, size_t len,
+      uint64_t *key, int state_slot, bool force)
+{
+   const char *name = runloop_state_get_ptr()->name.savestate;
+   uint64_t next_key = menu_savestate_thumbnail_key(
+         runloop_savestate_name_hash(name), state_slot);
 
    if (!force && *key == next_key)
       return false;

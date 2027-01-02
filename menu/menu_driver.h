@@ -2070,6 +2070,9 @@ const char *menu_entries_selection_label(size_t i);
 int menu_savestate_row_slot(size_t i, int current_slot,
       bool *slot_dropdown);
 
+/* Share the state name hash across all visible slots in one update. */
+uint64_t menu_savestate_thumbnail_key(uint32_t name_hash, int state_slot);
+
 /* Builds the thumbnail path of @state_slot of the running content's
  * states into @s - the path a driver keeps - only when the slot or the
  * content's state name differs from what *@key says @s holds, or
