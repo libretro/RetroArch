@@ -5127,7 +5127,7 @@ static void check_home_scenes(void)
       ozone_home_scene_pixels(still, scene, 0);
       for (frame = 1; frame < OZONE_HOME_SCENE_FRAMES; frame++)
       {
-         unsigned stars = 0, water = 0, other = 0;
+         unsigned stars = 0, other = 0;
          ozone_home_scene_pixels(pixels, scene, frame);
          for (i = 0; i < ARRAY_SIZE(still); i++)
          {
@@ -5135,16 +5135,10 @@ static void check_home_scenes(void)
                continue;
             if (i / 128 < 48 && (still[i] >> 24) == 205)
                stars++;
-            else if (i / 128 > 73 && i / 128 < 82)
-            {
-               CHECK((pixels[i] >> 24) > 12 && (pixels[i] >> 24) < 125,
-                     "ripple blends highlight edges without full pixel jumps");
-               water++;
-            }
             else
                other++;
          }
-         CHECK(stars && water && !other, "only stars and water animate");
+         CHECK(stars && !other, "stars twinkle while the reflection and scenery stay still");
       }
       ozone_home_scene_pixels(pixels, scene, frame);
       CHECK(!memcmp(still, pixels, sizeof(still)), "landscape loop closes");
