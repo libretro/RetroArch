@@ -850,6 +850,7 @@ typedef struct ozone_player
 #endif
    unsigned pressed;
    bool active;
+   bool queue_follow;
 } ozone_player_t;
 
 struct ozone_handle
@@ -12512,6 +12513,8 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
       unsigned i;
       ozone_queue_page_t *page = &view->queue;
       menu_media_queue_position(p->queue, &page->playing, &page->count);
+      if (p->queue_follow)
+         p->cursor = page->playing;
       page->focus = p->cursor;
       page->first = ozone_queue_first_row(p->cursor, page->count);
       for (i = 0; i < OZONE_QUEUE_ROWS && page->first + i <= page->count; i++)
@@ -12634,6 +12637,7 @@ static void ozone_player_queue_open(ozone_player_t *p)
    menu_media_queue_position(p->queue, &p->cursor, &count);
    if (count > 1)
    {
+      p->queue_follow = true;
       p->queue_return_focus = p->focus;
       p->focus = 3;
    }
@@ -12642,6 +12646,7 @@ static void ozone_player_queue_open(ozone_player_t *p)
 static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action)
 {
    unsigned playing, count;
+   unsigned previous = p->cursor;
    menu_media_queue_position(p->queue, &playing, &count);
    switch (action)
    {
@@ -12677,6 +12682,9 @@ static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action
       default:
          break;
    }
+   /* A deliberate selection stays put even if playback catches up. */
+   if (action == MENU_ACTION_START || p->cursor != previous)
+      p->queue_follow = action == MENU_ACTION_START;
 }
 
 #ifdef HAVE_AUDIOMIXER

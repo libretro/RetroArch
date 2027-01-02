@@ -4011,7 +4011,8 @@ static void check_split_queue(ozone_handle_t *ozone)
       gfx_media_receive_slot(&ozone_music_slots);
       caption = &ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)];
       menu_media_queue_position(ozone->player.queue, &playing, &count);
-      CHECK(playing == 1 && count == 10 && caption->playing == playing
+      CHECK(!ozone->player.queue_follow && playing == 1 && count == 10
+            && caption->playing == playing
             && caption->selected == 2
             && string_is_equal(caption->above, "episode1.mp4")
             && string_is_equal(caption->title, "episode2.mp4")
@@ -4021,7 +4022,8 @@ static void check_split_queue(ozone_handle_t *ozone)
       CHECK(ozone->player.cursor == 2 + OZONE_QUEUE_ROWS, "Right pages through the gameplay queue");
       ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_START, false, 450);
       menu_media_queue_position(ozone->player.queue, &playing, &count);
-      CHECK(ozone->player.focus == 3 && playing == 1 && ozone->player.cursor == playing,
+      CHECK(ozone->player.focus == 3 && ozone->player.queue_follow
+            && playing == 1 && ozone->player.cursor == playing,
             "Start returns to the current track without leaving the queue");
       ozone_game_media_input(ozone, back, false, 500);
       CHECK(!ozone->player.focus && ozone_game_media_input(ozone, 0, false, 600),
