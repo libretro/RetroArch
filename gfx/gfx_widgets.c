@@ -2481,7 +2481,7 @@ static size_t gfx_widgets_track_fit(gfx_widget_font_data_t *font,
    return size;
 }
 
-static bool gfx_widgets_queue_icon(video_frame_info_t *info,
+static bool gfx_widgets_player_icon(video_frame_info_t *info,
       enum gfx_widgets_icon id, unsigned x, unsigned y, unsigned side, float *color)
 {
    gfx_display_t *disp = (gfx_display_t*)info->disp_userdata;
@@ -2520,6 +2520,11 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
    unsigned room, clock_width, baseline;
    char time[40], clipped[192];
+   unsigned title_x, level_width = 0;
+#ifdef HAVE_AUDIOMIXER
+   char level[12];
+   unsigned speaker = 0;
+#endif
    const char *title = track->title;
    size_t len;
    if (!font->font || !line)
@@ -2587,7 +2592,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                      || track->playing >= cursor + end))
             {
                bool up = track->playing < track->selected;
-               if (!gfx_widgets_queue_icon(info,
+               if (!gfx_widgets_player_icon(info,
                         up ? MENU_WIDGETS_ICON_QUEUE_UP : MENU_WIDGETS_ICON_QUEUE_DOWN,
                         left + room - line, y + (i - first) * band + pad, line, progress))
                   gfx_widgets_draw_text(font, up ? "^" : "v", left + room - line / 2,
@@ -2612,7 +2617,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
          if (line >= 8 && track->playing == cursor + i
                && room > 3 * line)
          {
-            if (!gfx_widgets_queue_icon(info,
+            if (!gfx_widgets_player_icon(info,
                      track->paused ? MENU_WIDGETS_ICON_QUEUE_PAUSED : MENU_WIDGETS_ICON_QUEUE_PLAYING,
                      left, y + (i - first) * band + pad, line, progress))
                gfx_widgets_draw_text(font, track->paused ? "II" : ">", left + line / 2,
@@ -2635,8 +2640,28 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    if (clock_width + 3 * pad >= w)
       return;
    room = w - clock_width - 3 * pad;
+   title_x = x + pad;
+#ifdef HAVE_AUDIOMIXER
+   /* Clip only the filename. Leave the percentage intact at narrow widths. */
+   if (track->focused)
+   {
+      int width;
+      snprintf(level, sizeof(level), "%u%%", track->volume);
+      width = font_driver_get_message_width(font->font, level, strlen(level), 1.0f);
+      if (width > 0 && (unsigned)width + pad < room)
+      {
+         level_width = (unsigned)width + pad;
+         room -= level_width;
+         if (room >= band + 3 * line)
+         {
+            speaker = band;
+            room -= speaker;
+         }
+      }
+   }
+#endif
    len = gfx_widgets_track_fit(font, &title, room, clipped, sizeof(clipped));
-   if (!len)
+   if (!len && !level_width)
       return;
    if (hints)
    {
@@ -2677,8 +2702,26 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                VIDEO_SCALE_PACK(fill, bar), info->dims, progress, NULL);
    }
    baseline = bottom - band / 2 + (int)font->line_centre_offset;
-   gfx_widgets_draw_text_len(font, title, len, x + pad, baseline,
-         info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
+#ifdef HAVE_AUDIOMIXER
+   if (level_width)
+   {
+      if (speaker)
+      {
+         enum gfx_widgets_icon id = !track->volume ? MENU_WIDGETS_ICON_VOLUME_MUTE
+               : track->volume <= 33 ? MENU_WIDGETS_ICON_VOLUME_MIN
+               : track->volume <= 66 ? MENU_WIDGETS_ICON_VOLUME_MED
+               : MENU_WIDGETS_ICON_VOLUME_MAX;
+         if (!gfx_widgets_player_icon(info, id, x, bottom - band, speaker, progress))
+            speaker = 0;
+      }
+      gfx_widgets_draw_text(font, level, x + pad + speaker, baseline,
+            info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
+      title_x = x + pad + speaker + level_width;
+   }
+#endif
+   if (len)
+      gfx_widgets_draw_text_len(font, title, len, title_x, baseline,
+            info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
    gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
          0xffffffff, TEXT_ALIGN_RIGHT, true);
 }

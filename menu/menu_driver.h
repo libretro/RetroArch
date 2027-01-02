@@ -2487,6 +2487,7 @@ typedef struct menu_music_caption
    unsigned selected, count, playing;
    int64_t position_us, duration_us;
    unsigned x, y, dims;
+   unsigned volume;
    bool paused, focused, has_queue;
 } menu_music_caption_t;
 

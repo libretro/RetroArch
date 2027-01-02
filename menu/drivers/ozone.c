@@ -716,6 +716,7 @@ typedef struct ozone_music_info
    unsigned selected, count, playing;
    char title[NAME_MAX_LENGTH];
    int64_t position_us, duration_us;
+   unsigned volume;
    bool paused, focused, has_queue;
 } ozone_music_info_t;
 
@@ -758,15 +759,9 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    else if (music)
    {
 #ifdef HAVE_AUDIOMIXER
-      if (info->focused)
-      {
-         int len = snprintf(info->title, sizeof(info->title), "%u%%  ", view->volume);
-         utf8cpy(info->title + len, sizeof(info->title) - len, view->title,
-               sizeof(info->title) - len - 1);
-      }
-      else
+      info->volume = view->volume;
 #endif
-         utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
+      utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
       info->position_us = view->state.position_us;
       info->duration_us = view->state.duration_us;
       info->paused = view->state.paused;
@@ -12599,6 +12594,7 @@ void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *capti
          caption->duration_us = music->duration_us;
          caption->paused = music->paused;
          caption->focused = music->focused;
+         caption->volume = music->volume;
          caption->has_queue = music->has_queue;
          caption->x = x;
          caption->y = y;

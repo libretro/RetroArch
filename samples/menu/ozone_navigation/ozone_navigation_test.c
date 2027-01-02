@@ -3785,6 +3785,10 @@ static void check_video_views(ozone_handle_t *ozone)
          view->state.position_us = 3000000;
          view->state.duration_us = 9000000;
          view->state.paused = true;
+#ifdef HAVE_AUDIOMIXER
+         view->volume = 65;
+         retro_atomic_store_release_int(&ozone_side_controls, 1);
+#endif
          strlcpy(view->title, "Track 02", sizeof(view->title));
          ozone_music_publish(view);
          view->title[0] = 0;
@@ -3793,6 +3797,11 @@ static void check_video_views(ozone_handle_t *ozone)
          CHECK(string_is_equal(music->title, "Track 02") && music->paused
                && music->position_us == 3000000 && music->duration_us == 9000000,
                "Gameplay gets an independent music title, clock and pause state");
+#ifdef HAVE_AUDIOMIXER
+         CHECK(music->focused && music->volume == 65,
+               "Focused volume is independent of the track title");
+         retro_atomic_store_release_int(&ozone_side_controls, 0);
+#endif
          ozone_music_publish(NULL);
          gfx_media_receive_slot(&ozone_music_slots);
          CHECK(!ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)].title[0],
