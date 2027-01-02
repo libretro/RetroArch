@@ -1702,6 +1702,8 @@ typedef struct settings
       char smb_client_realm[128];
       char smb_client_kdc[256];
 #endif
+      char savefile_content_subdir[NAME_MAX_LENGTH];
+      char savestate_content_subdir[NAME_MAX_LENGTH];
 #ifdef HAVE_NFSCLIENT
       char nfs_server[256];
       char nfs_export[PATH_MAX_LENGTH];

@@ -125,3 +125,15 @@ S_UINT_EX(save_compression_codec, SAVE_COMPRESSION_CODEC,
       "Compression Codec",
       "The codec every compressed file is written with, including save files, save states, playlists, core backups and the core info cache. Zstandard loads several times faster than Deflate and saves somewhat faster, for files somewhat larger. Files written with either codec are read back; only new files change.")
 #endif
+#ifndef SETTINGS_DEF_CONFIG_PASS
+S_STRING(savefile_content_subdir, SAVEFILE_CONTENT_SUBDIR,
+      "savefile_content_subdir",
+      "", SD_FLAG_ALLOW_INPUT, 0, NULL, NULL, setting_generic_action_start_default, NULL, NULL, NULL, ST_UI_TYPE_STRING_LINE_EDIT,
+      "Save File: Content Subdirectory",
+      "Subdirectory of the content directory to write save files to, when they are written to the content directory. Leave empty to use the content directory itself.")
+S_STRING(savestate_content_subdir, SAVESTATE_CONTENT_SUBDIR,
+      "savestate_content_subdir",
+      "", SD_FLAG_ALLOW_INPUT, 0, NULL, NULL, setting_generic_action_start_default, NULL, NULL, NULL, ST_UI_TYPE_STRING_LINE_EDIT,
+      "Save State: Content Subdirectory",
+      "Subdirectory of the content directory to write save states to, when they are written to the content directory. Leave empty to use the content directory itself.")
+#endif

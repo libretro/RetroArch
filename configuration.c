@@ -2474,6 +2474,8 @@ static struct config_array_setting *populate_settings_array_into(
 #endif
    /* Arrays */
    SETTING_ARRAY("audio_driver",                 settings->arrays.audio_driver, false, NULL, true);
+   SETTING_ARRAY("savefile_content_subdir",      settings->arrays.savefile_content_subdir, true, "", true);
+   SETTING_ARRAY("savestate_content_subdir",     settings->arrays.savestate_content_subdir, true, "", true);
 #ifdef HAVE_COMPANION_WIMP
    SETTING_ARRAY("desktop_menu_dock_search",     settings->arrays.desktop_menu_dock_search, false, NULL, true);
    SETTING_ARRAY("desktop_menu_dock_playlists",  settings->arrays.desktop_menu_dock_playlists, false, NULL, true);

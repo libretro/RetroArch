@@ -5248,7 +5248,9 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_SYSTEM_DIRECTORY:
          return 92;
       case MENU_ENUM_LABEL_SAVEFILE_DIRECTORY:
+      case MENU_ENUM_LABEL_SAVEFILE_CONTENT_SUBDIR:
       case MENU_ENUM_LABEL_SAVESTATE_DIRECTORY:
+      case MENU_ENUM_LABEL_SAVESTATE_CONTENT_SUBDIR:
          return 93;
       case MENU_ENUM_LABEL_LIBRETRO_DIR_PATH:
       case MENU_ENUM_LABEL_LIBRETRO_INFO_PATH:

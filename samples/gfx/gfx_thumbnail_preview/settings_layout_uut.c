@@ -61,3 +61,10 @@ void layout_savestate_options(bool block, bool by_folder, bool by_core)
    settings->bools.sort_savestates_by_content_enable = by_folder;
    settings->bools.sort_savestates_enable = by_core;
 }
+
+void layout_savestate_subdir(const char *subdir)
+{
+   settings_t *settings = config_get_ptr();
+   strlcpy(settings->arrays.savestate_content_subdir, subdir,
+         sizeof(settings->arrays.savestate_content_subdir));
+}

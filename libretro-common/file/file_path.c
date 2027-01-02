@@ -1371,6 +1371,31 @@ size_t fill_pathname_join(char *s, const char *dir,
    return _len + strlcpy(s + _len, path, len - _len);
 }
 
+bool path_append_subdir(char *s, size_t len, const char *subdir)
+{
+   const char *part = subdir;
+   if (!*s || !*subdir || path_is_absolute(subdir))
+      return false;
+#ifdef _WIN32
+   /* A drive, or a stream of a file */
+   if (strchr(subdir, ':'))
+      return false;
+#endif
+   while (*part)
+   {
+      const char *end = part;
+      while (*end && !PATH_CHAR_IS_SLASH(*end))
+         end++;
+      if (end - part == 2 && part[0] == '.' && part[1] == '.')
+         return false;
+      part = *end ? end + 1 : end;
+   }
+   if (strlen(s) + strlen(subdir) + 2 > len)
+      return false;
+   fill_pathname_join(s, s, subdir, len);
+   return true;
+}
+
 /* fill_pathname_join_special() is a macro alias of
  * fill_pathname_join() - see file_path.h. Historically it was a
  * separate function whose copy could not take an overlapping @s

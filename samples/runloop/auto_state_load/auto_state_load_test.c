@@ -776,6 +776,10 @@ static void test_rolling_states(void)
 static void console_paths_clean(void)
 {
    static const char *const dirs[] = {
+      T "/roms/sub/srm/player2", T "/roms/sub/srm/player3",
+      T "/roms/sub/srm", T "/roms/sub",
+      T "/other/sub/srm/player2", T "/other/sub/srm/player3",
+      T "/other/sub/srm", T "/other/sub",
       T "/saves/player2", T "/saves/player3",
       T "/saves/roms/Harness/player2", T "/saves/roms/Harness",
       T "/saves/roms", T "/saves", T "/roms/player2", T "/roms/player3",
@@ -851,6 +855,30 @@ static void test_console_save_paths(void)
          && !strcmp(runloop_state.consoles[1].savefile, T "/roms/LeafGreen.srm")
          && !strcmp(runloop_state.consoles[2].savefile, T "/other/b.srm"),
          "console paths: not beside each console's own ROM, the archive's folder for a member");
+
+   for (k = 1; k < 3; k++)
+   {
+      free(runloop_state.consoles[k].savefile);
+      free(runloop_state.consoles[k].savefile_dir);
+      runloop_state.consoles[k].savefile     = NULL;
+      runloop_state.consoles[k].savefile_dir = NULL;
+   }
+   /* A subdirectory of the content's, made for each console's own ROM */
+   strcpy(test_settings.arrays.savefile_content_subdir, "sub/srm");
+   runloop_path_set_redirect(&test_settings, T "/other", T "/states");
+   CHECK_CONSOLE(!strcmp(runloop_state.name.savefile, T "/roms/sub/srm/FireRed.srm")
+         && runloop_state.consoles[1].savefile
+         && runloop_state.consoles[2].savefile
+         && !strcmp(runloop_state.consoles[1].savefile, T "/roms/sub/srm/LeafGreen.srm")
+         && !strcmp(runloop_state.consoles[2].savefile, T "/other/sub/srm/b.srm"),
+         "console paths: the content subdirectory");
+   /* One that leaves the content folder is not followed */
+   strcpy(test_settings.arrays.savefile_content_subdir, "sub/../../out");
+   runloop_path_set_redirect(&test_settings, T "/other", T "/states");
+   CHECK_CONSOLE(!strcmp(runloop_state.name.savefile, T "/roms/FireRed.srm")
+         && !path_is_directory(T "/out"),
+         "console paths: a content subdirectory climbed out");
+   *test_settings.arrays.savefile_content_subdir = '\0';
 
    for (k = 1; k < 3; k++)
    {

@@ -6109,8 +6109,10 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SYSTEM_DIRECTORY:
          return MUI_TEXTURE_DRIVERS;
       case MENU_ENUM_LABEL_SAVEFILE_DIRECTORY:
+      case MENU_ENUM_LABEL_SAVEFILE_CONTENT_SUBDIR:
          return MUI_TEXTURE_SAVE_STATE;
       case MENU_ENUM_LABEL_SAVESTATE_DIRECTORY:
+      case MENU_ENUM_LABEL_SAVESTATE_CONTENT_SUBDIR:
          return MUI_TEXTURE_STATE_SLOT;
       case MENU_ENUM_LABEL_LIBRETRO_DIR_PATH:
          return MUI_TEXTURE_CORES;
