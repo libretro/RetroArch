@@ -32,6 +32,13 @@ S_BOOL(media_player_beside_menu, MEDIA_PLAYER_BESIDE_MENU,
       "Play Media Beside Menu",
       "Open a movie or song from the Ozone file browser beside the menu. Press RetroPad Y for playback controls and Back to resume browsing. Resume a game to keep playing in picture-in-picture.")
 
+S_UINT(media_player_game_share, MEDIA_PLAYER_GAME_SHARE,
+      "media_player_game_share",
+      60, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 30, 70, 10, 0,
+      setting_action_ok_uint, setting_get_string_representation_percentage,
+      "Game Screen Share",
+      "Select Game + Media again to change the split. Open a movie or song from Load Content, then resume the game.")
+
 S_BOOL(media_player_split_game, MEDIA_PLAYER_SPLIT_GAME,
       "media_player_split_game",
       false, SD_FLAG_NONE, 0, 0,

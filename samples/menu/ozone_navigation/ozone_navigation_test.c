@@ -3412,10 +3412,13 @@ static void check_video_views(ozone_handle_t *ozone)
    bool init = !config_get_ptr();
    settings_t *settings;
    bool beside, queue, split_game;
+   unsigned share;
    unsigned flags, i, j;
    if (init)
       retroarch_config_init();
    settings = config_get_ptr();
+   share = settings->uints.media_player_game_share;
+   settings->uints.media_player_game_share = 60;
    split_game = settings->bools.media_player_split_game;
    beside = settings->bools.media_player_beside_menu;
    queue = settings->bools.media_player_split_queue;
@@ -3478,6 +3481,17 @@ static void check_video_views(ozone_handle_t *ozone)
       CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720)) == VIDEO_SCALE_PACK(768,720)
             && ozone_game_media_area(VIDEO_SCALE_PACK(540,960)) == VIDEO_SCALE_PACK(540,576),
             "Game and media share the long axis in either orientation");
+      for (i = 0; i < 5; i++)
+      {
+         unsigned percent = 30 + ((i + 4) % 5) * 10;
+         ozone_player_toggle(ozone, true);
+         CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
+               && ozone_game_share(settings) == percent, "Cycle split proportions");
+         ozone_player_toggle(ozone, false);
+         CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1000,600)) == VIDEO_SCALE_PACK(percent*10,600)
+               && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000)) == VIDEO_SCALE_PACK(600,percent*10),
+               "Resume uses the selected game percentage");
+      }
 #endif
       CHECK(ozone_game_media_showing() && ozone->player.active && !ozone->player.focus,
             "Resume transfers playback to the game and releases controls");
@@ -3497,6 +3511,7 @@ static void check_video_views(ozone_handle_t *ozone)
    ozone_player_action(ozone, MENU_ACTION_DOWN);
    ozone_player_action(ozone, MENU_ACTION_OK);
    CHECK(!ozone->player.active && !ozone->player.focus, "Stop releases the player");
+   settings->uints.media_player_game_share = share;
    settings->bools.media_player_split_game = split_game;
    settings->bools.media_player_beside_menu = beside;
    settings->bools.media_player_split_queue = queue;

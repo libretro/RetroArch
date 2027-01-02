@@ -78,6 +78,11 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i < OZONE_VIEW_MODES)
    {
       settings_t *settings = config_get_ptr();
+      if (i == 3 && ozone_views_mode(settings) == 3)
+      {
+         unsigned share = ozone_game_share(settings);
+         settings->uints.media_player_game_share = share >= 70 ? 30 : share + 10;
+      }
       settings->bools.media_player_beside_menu = i == 1 || i == 3;
       settings->bools.media_player_split_game = i == 3;
       settings->bools.media_player_split_queue = i == 2;
@@ -163,6 +168,14 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          help = i == 0 ? MSG_OZONE_VIEW_FULL_HELP : i == 1
                ? MSG_OZONE_VIEW_MENU_HELP : i == 2 ? MSG_OZONE_VIEW_QUEUE_HELP
                : MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SPLIT_GAME;
+         if (glyph == OZ_VIEW_GAME)
+         {
+            unsigned share = ozone_game_share(settings);
+            snprintf(value, sizeof(value), "%s  %u/%u", label, share, 100 - share);
+            label = value;
+            if (checked)
+               help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_GAME_SHARE;
+         }
       }
       else switch (id)
       {
@@ -209,8 +222,37 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       gfx_display_set_alpha(tint, checked ? 0.26f : focus ? 0.18f : 0.08f);
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, c.x, c.y, c.w, c.h, tint);
       gfx_display_set_alpha(tint, 1.0f);
-      ozone_home_glyph(ozone, disp, userdata, dims, matrix, glyph, cx,
-            c.y + (label_y - c.y - line / 2) / 2, MAX(1, size), tint);
+      if (glyph == OZ_VIEW_GAME && size >= 16)
+      {
+         bool wide = w >= h;
+         int cy = c.y + (label_y - c.y - line / 2) / 2;
+         int span = size * 9 / 10;
+         int cross = span * 2 / 3;
+         int gutter = MAX(1, span / 24);
+         int game = (span - gutter) * ozone_game_share(settings) / 100;
+         int pane;
+         for (pane = 0; pane < 2; pane++)
+         {
+            int length = pane ? span - gutter - game : game;
+            int offset = (pane ? game + gutter : 0) - span / 2;
+            int x = cx + (wide ? offset : -cross / 2);
+            int y = cy + (wide ? -cross / 2 : offset);
+            int pw = wide ? length : cross;
+            int ph = wide ? cross : length;
+            if (pane)
+               ozone_home_tint(tint, ozone_home_style[OZ_HOME_RESUME].color);
+            gfx_display_set_alpha(tint, 0.24f);
+            ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, pw, ph, tint);
+            gfx_display_set_alpha(tint, 1.0f);
+            ozone_home_glyph(ozone, disp, userdata, dims, matrix,
+                  pane ? OZ_HOME_RESUME : OZ_VIEW_GAME, x + pw / 2, y + ph / 2,
+                  MIN(pw, ph) * 3 / 4, tint);
+         }
+         ozone_home_tint(tint, color);
+      }
+      else
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, glyph, cx,
+               c.y + (label_y - c.y - line / 2) / 2, MAX(1, size), tint);
       if (checked)
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_CHECK,
                c.x + c.w - line, c.y + line, line * 3 / 2, tint);

@@ -770,7 +770,6 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
       case OZONE_SHAPE_VIEW_FULL:
       case OZONE_SHAPE_VIEW_MENU:
       case OZONE_SHAPE_VIEW_QUEUE:
-      case OZONE_SHAPE_VIEW_GAME:
          {
             static const ozone_point_t full[] = {{27,22},{42,31},{27,40}};
             static const ozone_point_t menu[] = {{39,24},{51,31},{39,38}};
@@ -779,13 +778,6 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
             OZ_BOX(32,32,26,17,2,true);
             if (icon == OZONE_SHAPE_VIEW_FULL)
                OZ_POLY(full,false);
-            else if (icon == OZONE_SHAPE_VIEW_GAME)
-            {
-               OZ_BOX(33,32,1.4,18,0,false);
-               OZ_BOX(19,32,8,2,1,false);
-               OZ_BOX(19,32,2,8,1,false);
-               OZ_POLY(menu,false);
-            }
             else
             {
                bool left = icon == OZONE_SHAPE_VIEW_MENU;
@@ -799,6 +791,10 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
                   OZ_POLY(queue,false);
             }
          }
+         break;
+      case OZONE_SHAPE_VIEW_GAME:
+         OZ_BOX(32,32,23,7,2,false);
+         OZ_BOX(32,32,7,23,2,false);
          break;
       case OZONE_SHAPE_VIEW_STEREO:
          OZ_BOX(32,32,27,15,5,false);

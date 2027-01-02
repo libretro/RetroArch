@@ -693,25 +693,33 @@ typedef struct ozone_player_view
 /* The widget can finish a frame after the menu handle goes away.
  * Keep its texture descriptor alive like the camera preview's. */
 static gfx_thumbnail_t ozone_side_media;
+
+static unsigned ozone_game_share(const settings_t *settings)
+{
+   unsigned share = settings->uints.media_player_game_share;
+   return share >= 30 && share <= 70 ? share : 60;
+}
+
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
 
-/* 0 hidden, 1 inset, 2 separate panes. Only the latter changes the
+/* 0 hidden, 1 inset, 30..70 game percentage. Only the latter changes the
  * cached game viewport. Publish before asking drivers to resize. */
 static void ozone_side_set_layout(int layout)
 {
    int old = retro_atomic_exchange_int(&ozone_side_visible, layout);
-   if ((old == 2) != (layout == 2))
+   if (old != layout && (old > 1 || layout > 1))
       video_driver_apply_state_changes();
 }
 
 unsigned ozone_game_media_area(unsigned dims)
 {
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   if (retro_atomic_load_acquire_int(&ozone_side_visible) != 2 || w < 2 || h < 2)
+   unsigned share = retro_atomic_load_acquire_int(&ozone_side_visible);
+   if (share <= 1 || w < 2 || h < 2)
       return dims;
-   return w >= h ? VIDEO_SCALE_PACK(w * 3 / 5, h)
-                 : VIDEO_SCALE_PACK(w, h * 3 / 5);
+   return w >= h ? VIDEO_SCALE_PACK(MAX(1U, w * share / 100), h)
+                 : VIDEO_SCALE_PACK(w, MAX(1U, h * share / 100));
 }
 #endif
 
@@ -20372,7 +20380,8 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
    {
       ozone->player.focus = 0;
       ozone->player.pressed = false;
-      ozone_side_set_layout(config_get_ptr()->bools.media_player_split_game ? 2 : 1);
+      ozone_side_set_layout(config_get_ptr()->bools.media_player_split_game
+            ? (int)ozone_game_share(config_get_ptr()) : 1);
    }
    else
 #endif
