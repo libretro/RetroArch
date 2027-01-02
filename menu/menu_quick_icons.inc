@@ -437,7 +437,8 @@ static bool quick_build_atlas(menu_tiles_theme_t *theme, bool *wanted, unsigned 
          wanted[QUICK_ICON_EDIT])
       build->glyphs[3] = QUICK_ICON_EDIT;
    if (!ctx || !ctx->handles_vertex_strip || !image_texture_set_has_pool() ||
-         (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL))
+         (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL &&
+          ctx->type != GFX_VIDEO_DRIVER_OPENGL_CORE))
       return false;
    for (i = 0; i < ARRAY_SIZE(quick_cells[0]); i++)
       if (!wanted[build->glyphs[i]] || theme->quick[build->glyphs[i]])
