@@ -1199,6 +1199,7 @@ void menu_picker_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, int marker, int thumb);
 bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
+bool menu_overlay_canvas_visible(void);
 bool menu_overlay_canvas_open(unsigned *selection);
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
 #ifdef HAVE_GFX_WIDGETS

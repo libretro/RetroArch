@@ -309,6 +309,11 @@ static struct canvas_labels *overlay_canvas_begin_labels(struct canvas_context *
 static retro_atomic_int_t canvas_visible;
 static bool canvas_initialized;
 
+bool menu_overlay_canvas_visible(void)
+{
+   return (retro_atomic_load_acquire_int(&canvas_visible) & 1) != 0;
+}
+
 static void overlay_canvas_clear_drafts(struct canvas_bank *bank)
 {
    unsigned i;
@@ -4317,7 +4322,7 @@ static bool overlay_canvas_try_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
    bool visible;
-   if (!(retro_atomic_load_acquire_int(&canvas_visible) & 1))
+   if (!menu_overlay_canvas_visible())
       return false;
    visible = (retro_atomic_fetch_add_int(&canvas_visible, 2) & 1) != 0;
    if (visible)

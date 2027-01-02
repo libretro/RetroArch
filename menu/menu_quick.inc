@@ -719,6 +719,12 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    bool parameter_title = false;
    retro_time_t now = menu_driver_get_current_time();
    unsigned pos = st->input_state.pointer.pos;
+#ifdef HAVE_OVERLAY
+   /* The Quick Menu completes the frame before the driver can draw
+    * the layout editor. Yield while the canvas owns the input. */
+   if (menu_overlay_canvas_visible())
+      goto inactive;
+#endif
    if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
          config_get_ptr()->bools.menu_quick_classic || (!software && !disp_get_ptr()->dispctx) ||
          menu_input_dialog_get_display_kb() || !st->driver_data ||

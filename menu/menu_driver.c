@@ -6860,7 +6860,7 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
 #ifdef HAVE_GFX_WIDGETS
          && !retro_atomic_load_acquire_int(&widget_anchor)
 #endif
-         && !(retro_atomic_load_acquire_int(&canvas_visible) & 1)
+         && !menu_overlay_canvas_visible()
 #endif
       )
       return;

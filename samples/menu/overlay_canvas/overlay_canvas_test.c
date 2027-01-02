@@ -2522,7 +2522,9 @@ int main(void)
    point(&menu, dims, 150, 180, false, MENU_ACTION_NOOP);
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(!frame->controls[0].tint);
+   assert(menu_overlay_canvas_visible());
    overlay_canvas_close();
+   assert(!menu_overlay_canvas_visible());
 
    /* Standalone trials must not expose the editor or Save. */
    menu.overlay_canvas_action = MSG_OZONE_LAYOUT_TRY;

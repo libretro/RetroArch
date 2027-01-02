@@ -3889,6 +3889,11 @@ static retro_time_t tiles_reveal_at;
 bool menu_tiles_begin_frame(void)
 {
    tiles_list_search_x = -1;
+#ifdef HAVE_OVERLAY
+   /* A canvas may have opened since the last Quick Menu update. */
+   if (menu_overlay_canvas_visible())
+      return false;
+#endif
    if (!retro_atomic_load_acquire_int(&tiles_active))
    {
       tiles_reveal_at = 0;
