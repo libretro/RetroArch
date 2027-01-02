@@ -387,16 +387,17 @@ static INLINE unsigned ozone_icon_alpha_sum(uint32_t a, uint32_t b,
         + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
 }
 
-/* Resolve directly into the upload-sized prefix of the mask. A 4x
+/* Resolve directly into the mask prefix or a strided atlas cell. A 4x
  * reduction averages all 16 alpha values before rounding, just once. */
-static INLINE unsigned ozone_icon_resolve_size(uint32_t *p, unsigned limit)
+static INLINE unsigned ozone_icon_resolve_into(uint32_t *p, unsigned limit,
+      uint32_t *dst, unsigned stride)
 {
-   uint32_t *out = p;
    unsigned x, y;
    if (limit == OZONE_ICON_SIZE / 2)
    {
       for (y = 0; y < OZONE_ICON_SIZE; y += 2)
       {
+         uint32_t *out = dst + (y / 2) * stride;
          const uint32_t *row = p + y * OZONE_ICON_SIZE;
          for (x = 0; x < OZONE_ICON_SIZE; x += 4)
          {
@@ -421,6 +422,7 @@ static INLINE unsigned ozone_icon_resolve_size(uint32_t *p, unsigned limit)
    {
       for (y = 0; y < OZONE_ICON_SIZE; y += 4)
       {
+         uint32_t *out = dst + (y / 4) * stride;
          const uint32_t *row = p + y * OZONE_ICON_SIZE;
          for (x = 0; x < OZONE_ICON_SIZE; x += 4)
          {
@@ -436,7 +438,16 @@ static INLINE unsigned ozone_icon_resolve_size(uint32_t *p, unsigned limit)
       return limit;
    }
    ozone_icon_resolve(p);
+   if (dst != p)
+      for (y = 0; y < OZONE_ICON_SIZE; y++)
+         memcpy(dst + y * stride, p + y * OZONE_ICON_SIZE,
+               OZONE_ICON_SIZE * sizeof(*p));
    return OZONE_ICON_SIZE;
+}
+
+static INLINE unsigned ozone_icon_resolve_size(uint32_t *p, unsigned limit)
+{
+   return ozone_icon_resolve_into(p, limit, p, limit);
 }
 
 #endif

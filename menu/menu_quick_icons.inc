@@ -5,9 +5,8 @@
 #define QM_LINE(x,y,u,v,r) ozone_icon_stroke(p,x,y,u,v,r)
 #define QM_POLY(v) ozone_icon_polygon(p,v,ARRAY_SIZE(v),false)
 
-static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigned limit)
+static void menu_quick_coverage(uint32_t *p, unsigned glyph)
 {
-   uint32_t *p = image->pixels;
    static const ozone_point_t play[] = {{16,7},{57,32},{16,57}};
    static const ozone_point_t down[] = {{13,28},{51,28},{32,46}};
    static const ozone_point_t arrow[] = {{6,8},{6,28},{26,28}};
@@ -268,7 +267,12 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          }
          break;
    }
-   image->width = image->height = ozone_icon_resolve_size(p, limit);
+}
+
+static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigned limit)
+{
+   menu_quick_coverage(image->pixels,glyph);
+   image->width = image->height = ozone_icon_resolve_size(image->pixels, limit);
 }
 
 #undef QM_BOX
@@ -412,13 +416,11 @@ struct quick_atlas_build
 static void quick_render_cell(unsigned i, void *data)
 {
    struct quick_atlas_build *build = (struct quick_atlas_build*)data;
-   struct texture_image image = {0};
-   unsigned y, side = build->side;
+   unsigned side = build->side;
    uint32_t *dst = build->pixels + (i&1)*side + (i>>1)*side*side*2;
-   image.pixels = build->pixels + 4*side*side + i*MENU_ART_SIZE*MENU_ART_SIZE;
-   menu_quick_mask(&image,build->glyphs[i],side);
-   for (y = 0; y < side; y++)
-      memcpy(dst+y*side*2,image.pixels+y*side,side*sizeof(*dst));
+   uint32_t *mask = build->pixels + 4*side*side + i*MENU_ART_SIZE*MENU_ART_SIZE;
+   menu_quick_coverage(mask,build->glyphs[i]);
+   ozone_icon_resolve_into(mask,side,dst,2*side);
 }
 
 /* Only pack a sheet when the current request needs all four icons. */
