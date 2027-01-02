@@ -910,7 +910,15 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          size_t capacity = sizeof(q->action_label[i]);
          size_t prefix = string_is_empty(key) ? 0 : strlen(key)+3;
          if (prefix && prefix + strlen(verb) < capacity)
-            snprintf(q->action_label[i], capacity, "[%s] %s", key, verb);
+         {
+            /* "[key] verb" */
+            char *label       = q->action_label[i];
+            label[0]          = '[';
+            memcpy(label + 1, key, prefix - 3);
+            label[prefix - 2] = ']';
+            label[prefix - 1] = ' ';
+            strlcpy(label + prefix, verb, capacity - prefix);
+         }
          else
          {
             prefix = 0;

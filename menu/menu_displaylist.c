@@ -11750,7 +11750,8 @@ static unsigned ozone_saved_layouts(menu_rows_t *list, const char *selected,
       bool active = overlay_editor_path_equal(path, selected);
       if ((!hidden || active) && menu_entries_append(list, path, "",
                remote ? MSG_REMOTE_PAD_CURRENT : MSG_UNKNOWN,
-               remote ? MENU_SETTING_ACTION : FILE_TYPE_OVERLAY_BUILTIN,
+               remote ? (unsigned)MENU_SETTING_ACTION
+                      : (unsigned)FILE_TYPE_OVERLAY_BUILTIN,
                0, ARRAY_SIZE(overlay_builtin_pads) + (remote ? 2 : 0), NULL))
       {
          menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
