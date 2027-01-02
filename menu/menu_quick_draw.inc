@@ -780,12 +780,18 @@ static bool quick_confirm_dialog(video_frame_info_t *info, const font_data_t *fo
 
 static font_data_impl_t quick_labels;
 
+static void quick_flush_labels(unsigned dims)
+{
+   font_flush(dims, &quick_labels);
+   font_driver_bind_block(quick_labels.font, NULL);
+}
+
 static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme)
 {
    struct quick_page *q = &quick_view;
    int u, x, end, gap, pass;
-   bool actions, batch_labels;
+   bool actions, batch_labels, backdrop;
    struct quick_masks masks;
    float scale;
    const char *footer = NULL;
@@ -944,11 +950,6 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
          }
       }
    }
-   if (batch_labels)
-   {
-      font_flush(info->dims, &quick_labels);
-      font_driver_bind_block(quick_labels.font, NULL);
-   }
    if (q->preview_width)
    {
       bool saved = q->slot_saved || q->slot_overwrite;
@@ -1049,9 +1050,17 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             quick_layout.stacked ? u*2/5 : u*2/3,info->dims,theme->header_text,
             TEXT_ALIGN_LEFT,quick_layout.heading_scale,false,0.0f,false);
    }
+   /* Keep the heading and help in the row batch until another layer
+    * needs to draw over them or the dialog takes over the viewport. */
+   backdrop = menu_quick_backdrop();
+   if (batch_labels && (actions || backdrop))
+   {
+      quick_flush_labels(info->dims);
+      batch_labels = false;
+   }
    if (actions)
       menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
-   if (menu_quick_backdrop())
+   if (backdrop)
    {
       menu_tiles_viewport(info,false);
       return true;
@@ -1165,6 +1174,8 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    else
       quick_layout.footer_source = NULL;
    quick_layout.font = font;
+   if (batch_labels)
+      quick_flush_labels(info->dims);
    quick_cursor(info,theme,q->mouse_x,q->mouse_y,gap);
    menu_tiles_viewport(info,false);
    return true;
