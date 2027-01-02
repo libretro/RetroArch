@@ -382,6 +382,7 @@ typedef struct
    DXGI_FORMAT           format;
    float                 clearcolor[4];
    unsigned              swap_interval;
+   bool                  presented;
    d3d10_shader_t        shaders[GFX_MAX_SHADERS];
 #ifdef __WINRT__
    DXGIFactory2 factory;
@@ -6059,6 +6060,15 @@ static bool d3d10_gfx_frame(
    {
       D3D10Texture2D backBuffer = NULL;
 
+      /* WM_SIZE may describe the buffers we just created. ResizeBuffers
+       * takes its size from the window, so check the live client too. */
+      if (     !d3d10->presented && video_width && video_height
+            && video_width == d3d10->viewport.Width
+            && video_height == d3d10->viewport.Height
+            && d3d10->renderTargetView
+            && win32_window_client_dims(0) == VIDEO_SCALE_PACK(video_width, video_height))
+         goto update_viewport;
+
       Release(d3d10->renderTargetView);
       /* The blur's view of the buffer is a reference to it */
       Release(d3d10->blur.target_view);
@@ -6080,6 +6090,7 @@ static bool d3d10_gfx_frame(
 
       d3d10->device->lpVtbl->OMSetRenderTargets(d3d10->device, 1,
             &d3d10->renderTargetView, NULL);
+update_viewport:
       d3d10->viewport.Width               = video_width;
       d3d10->viewport.Height              = video_height;
 
@@ -6511,6 +6522,7 @@ static bool d3d10_gfx_frame(
       d3d10_record_free(d3d10);
 
    DXGIPresent(d3d10->swapChain, d3d10->swap_interval, 0);
+   d3d10->presented = true;
 
    if (
            black_frame_insertion

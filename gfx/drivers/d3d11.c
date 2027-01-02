@@ -890,6 +890,7 @@ typedef struct
    DXGI_FORMAT           format;
    float                 clearcolor[4];
    unsigned              swap_interval;
+   bool                  presented;
    int8_t                wait_for_vblank;
    uint32_t              flags;
    retro_atomic_int_t     texture_hdr_enabled;
@@ -7516,6 +7517,7 @@ static void d3d11_present(d3d11_video_t *d3d11, unsigned sync_interval,
 {
    d3d_driver_pacing_present_begin(&d3d11->driver_pacing, d3d11->device);
    DXGIPresent(d3d11->swapChain, sync_interval, flags);
+   d3d11->presented = true;
    d3d_driver_pacing_present_end(&d3d11->driver_pacing, d3d11->device);
 }
 
@@ -11831,19 +11833,12 @@ static bool d3d11_gfx_frame_body(
    if (d3d11->flags & D3D11_ST_FLAG_RESIZE_CHAIN)
 #endif
    {
+      DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
       UINT swapchain_flags        = (d3d11->flags & D3D11_ST_FLAG_HAS_ALLOW_TEARING)
             ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
 
       if (d3d11->flags & D3D11_ST_FLAG_WAITABLE_SWAPCHAINS)
          swapchain_flags         |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-#ifdef HAVE_RECORD_PYROWAVE_D3D11
-      video_d3d11_pyrowave_source_detach(d3d11);
-#endif
-      /* The blur's view of the buffer is a reference to it */
-      Release(d3d11->blur.target_view);
-      d3d11->blur.target_view = NULL;
-      d3d11->blur.target_res  = NULL;
-
 #ifdef HAVE_DXGI_HDR
       /* The display first: the depth follows what it shows now, or a
        * move onto an HDR display rebuilds the chain twice */
@@ -11859,40 +11854,49 @@ static bool d3d11_gfx_frame_body(
          d3d11->flags &= ~D3D11_ST_FLAG_HDR_SUPPORT;
 #endif
       desired_bit_depth = d3d11_chain_bit_depth(d3d11, video_info->hdr_mode);
-
-      /* Unbind all render targets before ResizeBuffers â€”
-       * the debug layer requires no outstanding references
-       * to back buffer resources during the resize */
-      {
-         D3D11RenderTargetView null_rt = NULL;
-         context->lpVtbl->OMSetRenderTargets(context, 1, &null_rt, NULL);
-      }
-      context->lpVtbl->Flush(context);
-
-      if (FAILED(DXGIResizeBuffers(d3d11->swapChain, 0, 0, 0,
-                  d3d11->chain_formats[desired_bit_depth], swapchain_flags)))
-      {
-         video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
-         return false;
-      }
-#else
-      /* Unbind all render targets before ResizeBuffers â€”
-       * the debug layer requires no outstanding references
-       * to back buffer resources during the resize */
-      {
-         D3D11RenderTargetView null_rt = NULL;
-         context->lpVtbl->OMSetRenderTargets(context, 1, &null_rt, NULL);
-      }
-      context->lpVtbl->Flush(context);
-
-      if (FAILED(DXGIResizeBuffers(d3d11->swapChain, 0, 0, 0,
-                  DXGI_FORMAT_UNKNOWN, swapchain_flags)))
-      {
-         video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
-         return false;
-      }
+      format = d3d11->chain_formats[desired_bit_depth];
 #endif
 
+      /* WM_SIZE may describe the buffers we just created. ResizeBuffers
+       * takes its size from the window, so check the live client too. */
+      if (     !d3d11->presented && video_width && video_height
+            && video_width == d3d11->viewport.Width
+            && video_height == d3d11->viewport.Height
+#ifdef HAVE_DXGI_HDR
+            && !video_hdr_enable && !d3d11->hdr_mode_latched
+            && d3d11->chain_bit_depth == desired_bit_depth
+#endif
+#ifdef HAVE_RECORD_PYROWAVE_D3D11
+            && !video_info->recording_pyrowave
+#endif
+            && win32_window_client_dims(0) == VIDEO_SCALE_PACK(video_width, video_height))
+         goto update_viewport;
+
+#ifdef HAVE_RECORD_PYROWAVE_D3D11
+      video_d3d11_pyrowave_source_detach(d3d11);
+#endif
+      /* The blur's view of the buffer is a reference to it */
+      Release(d3d11->blur.target_view);
+      d3d11->blur.target_view = NULL;
+      d3d11->blur.target_res  = NULL;
+
+      /* Unbind all render targets before ResizeBuffers â€”
+       * the debug layer requires no outstanding references
+       * to back buffer resources during the resize */
+      {
+         D3D11RenderTargetView null_rt = NULL;
+         context->lpVtbl->OMSetRenderTargets(context, 1, &null_rt, NULL);
+      }
+      context->lpVtbl->Flush(context);
+
+      if (FAILED(DXGIResizeBuffers(d3d11->swapChain, 0, 0, 0,
+                  format, swapchain_flags)))
+      {
+         video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
+         return false;
+      }
+
+update_viewport:
 #ifdef HAVE_DXGI_HDR
       if (video_hdr_enable)
          d3d11->flags |=  D3D11_ST_FLAG_HDR_ENABLE;
