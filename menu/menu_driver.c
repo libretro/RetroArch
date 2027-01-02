@@ -23515,19 +23515,14 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
 static gfx_surface_t *menu_button_cache[MENU_SYMBOL_KEY_RSHIFT + 1][3];
 
 /* Fill the union of the strokes so overlapping joins stay opaque. */
-static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
+static void menu_button_strokes(uint8_t *mask, unsigned side,
+      const float (*quads)[8], unsigned count)
 {
-   const menu_button_shape_t *shape = menu_button_shape(id);
-   const float (*outline)[8] = id >= MENU_SYMBOL_KEY_SLASH ? menu_key_frame : menu_button_ring;
-   unsigned ring = menu_button_outline(id);
    unsigned i;
-   unsigned side = id >= MENU_SYMBOL_KEY_SLASH
-         ? MENU_BUTTON_MASK_SIDE / 2 : MENU_BUTTON_MASK_SIDE;
    unsigned grid = side * 2;
-   memset(mask, 0, side * side);
-   for (i = 0; i < ring + shape->count; i++)
+   for (i = 0; i < count; i++)
    {
-      const float *q = i < ring ? outline[i] : shape->quads[i - ring];
+      const float *q = quads[i];
       static const unsigned order[] = {0, 2, 6, 4, 0};
       float low = MIN(MIN(q[1], q[3]), MIN(q[5], q[7]));
       float high = MAX(MAX(q[1], q[3]), MAX(q[5], q[7]));
@@ -23573,6 +23568,40 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
          }
       }
    }
+}
+
+static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id,
+      uint8_t *frame, unsigned *frame_side)
+{
+   const menu_button_shape_t *shape = menu_button_shape(id);
+   const float (*outline)[8] = id >= MENU_SYMBOL_KEY_SLASH ? menu_key_frame : menu_button_ring;
+   unsigned ring = menu_button_outline(id);
+   unsigned side = id >= MENU_SYMBOL_KEY_SLASH
+         ? MENU_BUTTON_MASK_SIDE / 2 : MENU_BUTTON_MASK_SIDE;
+
+   /* Cache the raw samples so intersecting strokes still form a union.
+    * The ring and key frame have distinct sizes and are used in order. */
+   if (shape->quads == menu_button_ring)
+      ring = shape->count;
+   if (ring && frame)
+   {
+      if (*frame_side != side)
+      {
+         memset(frame, 0, side * side);
+         menu_button_strokes(frame, side, outline, ring);
+         *frame_side = side;
+      }
+      memcpy(mask, frame, side * side);
+   }
+   else
+   {
+      memset(mask, 0, side * side);
+      if (ring)
+         menu_button_strokes(mask, side, outline, ring);
+   }
+   if (shape->quads != menu_button_ring)
+      menu_button_strokes(mask, side, shape->quads, shape->count);
+
    /* Resolve coverage during the first reduction. Round each group
     * of four samples exactly as before averaging the four groups. */
    {
@@ -23624,7 +23653,8 @@ static void menu_button_reduce(uint8_t *mask, unsigned size)
 
 void menu_button_textures_init(void)
 {
-   unsigned id, level;
+   unsigned id, level, frame_side = 0;
+   uint8_t *frame = NULL;
    uint8_t *mask = NULL;
    uint32_t *pixels = NULL;
    menu_icon_batch_t *batches[3] = {NULL};
@@ -23652,6 +23682,8 @@ void menu_button_textures_init(void)
                mask = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
                if (!mask)
                   return;
+               frame = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE
+                     / (key ? 4 : 1));
                /* Group equal-sized sprites for single-channel uploads.
                 * Threaded video keeps its asynchronous ownership path. */
                if (!threaded && video_state_get_ptr()->poke
@@ -23665,7 +23697,7 @@ void menu_button_textures_init(void)
                   }
                }
             }
-            menu_button_mask(mask, (enum menu_button_symbol)id);
+            menu_button_mask(mask, (enum menu_button_symbol)id, frame, &frame_side);
             side = key ? MENU_BUTTON_SIZE / 2 : MENU_BUTTON_SIZE;
          }
          while (side > size)
@@ -23721,6 +23753,7 @@ void menu_button_textures_init(void)
    for (level = 0; level < ARRAY_SIZE(batches); level++)
       menu_icon_batch_end(batches[level]);
    free(pixels);
+   free(frame);
    free(mask);
 }
 
