@@ -26,6 +26,12 @@ S_BOOL(multimedia_builtin_imageviewer_enable, USE_BUILTIN_IMAGE_VIEWER,
 #endif
 #endif
 
+S_BOOL(media_player_beside_menu, MEDIA_PLAYER_BESIDE_MENU,
+      "media_player_beside_menu",
+      false, SD_FLAG_NONE, 0, 0,
+      "Play Media Beside Menu",
+      "Open a movie or song from the Ozone file browser beside the menu. Press RetroPad Y for playback controls and Back to resume browsing. Closing the menu stops playback.")
+
 S_BOOL(media_player_split_queue, MEDIA_PLAYER_SPLIT_QUEUE,
       "media_player_split_queue",
       false, SD_FLAG_NONE, 0, 0,

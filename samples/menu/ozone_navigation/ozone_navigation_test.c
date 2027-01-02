@@ -3401,6 +3401,89 @@ static void check_classic_edit(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_video_views(ozone_handle_t *ozone)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t lists = {0};
+   menu_rows_t rows = {0}, stack = {0};
+   menu_rows_t *items = &rows, *top = &stack;
+   menu_list_t *saved = menu->entries.list;
+   size_t selection = menu->selection_ptr;
+   bool init = !config_get_ptr();
+   settings_t *settings;
+   bool beside, queue;
+   unsigned flags, i, j;
+   if (init)
+      retroarch_config_init();
+   settings = config_get_ptr();
+   beside = settings->bools.media_player_beside_menu;
+   queue = settings->bools.media_player_split_queue;
+   flags = settings->flags;
+   memset(ozone, 0, sizeof(*ozone));
+   lists.selection_buf = &items;
+   lists.menu_stack = &top;
+   lists.selection_buf_size = lists.menu_stack_size = 1;
+   menu->entries.list = &lists;
+   ozone->depth = 2;
+   menu_rows_append(&stack, "", MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR, 0, 0, 0);
+   CHECK(ozone_views_open(ozone), "Video Views uses its dedicated screen");
+   {
+      rarch_setting_t *token = menu_setting_new();
+      rows.userdata_free = free;
+      CHECK(token != NULL, "Settings available for Video Views");
+      if (token)
+      {
+         menu_displaylist_build_list(&rows, settings, DISPLAYLIST_VIDEO_VIEWS_LIST, false);
+         CHECK(rows.size >= 7 && rows.size <= 8 && rows.list[1].label
+               && string_is_equal(rows.list[1].label, "media_player_beside_menu")
+               && string_is_equal(rows.list[2].label, "media_player_split_queue"),
+               "All three layout choices precede the shortcuts");
+         menu_setting_free(token);
+         free(token);
+      }
+   }
+   for (j = 0; j < 2; j++)
+   {
+      ozone->last_dims = j ? VIDEO_SCALE_PACK(540, 960) : VIDEO_SCALE_PACK(1280, 720);
+      ozone->dimensions.header_height = ozone->dimensions.footer_height = 48;
+      for (i = 0; i < rows.size; i++)
+      {
+         ozone_views_cell_t c = ozone_views_cell(ozone, ozone->last_dims, (int)rows.size, i);
+         CHECK(ozone_views_hit(ozone, c.x + c.w / 2, c.y + c.h / 2) == (int)i,
+               "Every card owns its center");
+         CHECK(c.y >= 48 && c.y + c.h <= (int)VIDEO_SCALE_H(ozone->last_dims) - 48,
+               "Video Views leaves both status bars clear");
+      }
+   }
+   for (i = 0; i < 3; i++)
+   {
+      menu->selection_ptr = i;
+      CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && ozone_views_mode(settings) == i
+            && !(settings->bools.media_player_beside_menu && settings->bools.media_player_split_queue),
+            "Selecting a layout replaces the previous mode");
+   }
+   ozone->player.active = true;
+   gfx_thumbnail_init_blank(&ozone->player.media);
+   CHECK(!ozone_player_action(ozone, MENU_ACTION_DOWN), "The menu owns navigation during playback");
+   CHECK(ozone_player_action(ozone, MENU_ACTION_SCAN) && ozone->player.focus == 1,
+         "Y focuses the player");
+   CHECK(ozone_player_action(ozone, MENU_ACTION_CANCEL) && !ozone->player.focus
+         && ozone->player.active, "Back leaves playback running");
+   ozone_player_action(ozone, MENU_ACTION_SCAN);
+   ozone_player_action(ozone, MENU_ACTION_DOWN);
+   ozone_player_action(ozone, MENU_ACTION_OK);
+   CHECK(!ozone->player.active && !ozone->player.focus, "Stop releases the player");
+   settings->bools.media_player_beside_menu = beside;
+   settings->bools.media_player_split_queue = queue;
+   settings->flags = flags;
+   menu_rows_deinitialize(&rows);
+   menu_rows_deinitialize(&stack);
+   menu->entries.list = saved;
+   menu->selection_ptr = selection;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_split_queue(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -4562,6 +4645,7 @@ int main(void)
    check_home_dock_press(ozone);
    check_classic_edit(ozone);
    check_home_shortcuts(ozone);
+   check_video_views(ozone);
    check_split_queue(ozone);
 #ifdef HAVE_HOME_PLACEMENT
    check_media_edit_pencil(ozone);

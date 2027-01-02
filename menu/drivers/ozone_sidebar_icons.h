@@ -135,6 +135,10 @@ enum ozone_entry_shape
    OZONE_SHAPE_LATENCY,
    OZONE_SHAPE_OVERLAY,
    OZONE_SHAPE_VIDEO_VIEWS,
+   OZONE_SHAPE_VIEW_FULL,
+   OZONE_SHAPE_VIEW_MENU,
+   OZONE_SHAPE_VIEW_QUEUE,
+   OZONE_SHAPE_VIEW_STEREO,
    OZONE_SHAPE_OVERRIDE,
    OZONE_SHAPE_STREAM,
    OZONE_SHAPE_SETTING,
@@ -761,6 +765,37 @@ static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
          ozone_icon_stroke(p,46,16,50,20,1.8);
          ozone_icon_stroke(p,32,35,40,26,1.9);
          OZ_DISC(32,35,3.3,false);
+         break;
+      case OZONE_SHAPE_VIEW_FULL:
+      case OZONE_SHAPE_VIEW_MENU:
+      case OZONE_SHAPE_VIEW_QUEUE:
+         {
+            static const ozone_point_t full[] = {{27,22},{42,31},{27,40}};
+            static const ozone_point_t menu[] = {{39,24},{51,31},{39,38}};
+            static const ozone_point_t queue[] = {{15,24},{27,31},{15,38}};
+            OZ_BOX(32,32,29,20,4,false);
+            OZ_BOX(32,32,26,17,2,true);
+            if (icon == OZONE_SHAPE_VIEW_FULL)
+               OZ_POLY(full,false);
+            else
+            {
+               bool left = icon == OZONE_SHAPE_VIEW_MENU;
+               int cx = left ? 16 : 48;
+               OZ_BOX(left ? 27 : 37,32,1.4,18,0,false);
+               for (i = 0; i < 4; i++)
+                  OZ_BOX(cx,21 + 7*i,6,1.4,1,false);
+               if (left)
+                  OZ_POLY(menu,false);
+               else
+                  OZ_POLY(queue,false);
+            }
+         }
+         break;
+      case OZONE_SHAPE_VIEW_STEREO:
+         OZ_BOX(32,32,27,15,5,false);
+         OZ_BOX(19,31,9,9,3,true);
+         OZ_BOX(45,31,9,9,3,true);
+         OZ_DISC(32,48,5,true);
          break;
       case OZONE_SHAPE_VIDEO_VIEWS:
          OZ_BOX(32,32,23,17,4,false);

@@ -682,11 +682,30 @@ typedef struct ozone_queue_page
    char names[OZONE_QUEUE_ROWS][192];
 } ozone_queue_page_t;
 
+typedef struct ozone_player_view
+{
+   gfx_thumbnail_playback_state_t state;
+   char title[NAME_MAX_LENGTH];
+   unsigned focus;
+   bool active, ready;
+} ozone_player_view_t;
+
+typedef struct ozone_player
+{
+   gfx_thumbnail_t media;
+   ozone_player_view_t pages[3];
+   gfx_media_slots_t slots;
+   char title[NAME_MAX_LENGTH];
+   unsigned focus;
+   bool active, pressed;
+} ozone_player_t;
+
 struct ozone_handle
 {
    menu_input_pointer_t pointer; /* retro_time_t alignment */
    uintptr_t search_press_node;
    menu_media_controls_t media;
+   ozone_player_t player;
    ozone_queue_page_t queue_pages[3];
    gfx_media_slots_t queue_slots;
    unsigned queue_focus, queue_first, queue_dims;
@@ -2549,6 +2568,8 @@ static bool ozone_thumbnail_bar_wanted(const ozone_handle_t *ozone)
 {
    if (ozone->hide_thumbnail_bar && !ozone->media.settings_open)
       return false;
+   if (ozone->player.active)
+      return true;
    if (ozone->shader_parameters && !ozone->media.settings_open)
       return ozone->game_preview;
    if (ozone_uses_cover_details(ozone))
@@ -5348,6 +5369,14 @@ static void ozone_entries_update_thumbnail_bar(ozone_handle_t *ozone,
 
    gfx_animation_kill_by_tag(&tag);
 
+   if (ozone->player.active && !ozone->hide_thumbnail_bar)
+   {
+      ozone->animations.thumbnail_bar_position = ozone->dimensions.thumbnail_bar_width;
+      ozone->show_thumbnail_bar = true;
+      ozone->flags &= ~OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR;
+      return;
+   }
+
    /* Show it
     * > We only want to trigger a 'show' animation
     *   if 'show_thumbnail_bar' is currently false.
@@ -6597,11 +6626,12 @@ static void ozone_refresh_sidebars(ozone_handle_t *ozone,
    }
 
    /* Set thumbnail bar position */
-   if (     (!ozone->hide_thumbnail_bar || ozone->media.settings_open)
+   if (     (ozone->player.active && !ozone->hide_thumbnail_bar)
+         || ((!ozone->hide_thumbnail_bar || ozone->media.settings_open)
          && ( !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && (ozone_uses_cover_details(ozone) ? ozone->cover_details_open
                : (!(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
-                     || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)))
+                     || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT))))
       )
    {
       ozone->animations.thumbnail_bar_position = ozone->dimensions.thumbnail_bar_width;
@@ -10590,6 +10620,21 @@ static void ozone_set_thumbnail_delay(ozone_handle_t *ozone, bool on)
 
 static void ozone_update_thumbnail_image(void *data);
 
+static void ozone_player_stop(ozone_handle_t *ozone)
+{
+   ozone_player_t *p = &ozone->player;
+   unsigned slot;
+   if (!p->active)
+      return;
+   p->active = p->pressed = false;
+   p->focus = 0;
+   slot = gfx_media_write_slot(&p->slots);
+   p->pages[slot].active = false;
+   gfx_media_publish_slot(&p->slots, slot);
+   gfx_thumbnail_reset(&p->media);
+   ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+}
+
 static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate)
 {
    uintptr_t alpha_tag                = (uintptr_t)
@@ -10677,6 +10722,8 @@ static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone)
    menu_rows_t *selection_buf         = MENU_LIST_GET_SELECTION(menu_list, 0);
    uintptr_t alpha_tag                = (uintptr_t)&ozone->animations.fullscreen_thumbnail_alpha;
    uintptr_t scroll_tag               = (uintptr_t)selection_buf;
+
+   ozone_player_stop(ozone);
 
    /* Before showing fullscreen thumbnails, must
     * ensure that any existing fullscreen thumbnail
@@ -12207,6 +12254,104 @@ static bool ozone_queue_action(ozone_handle_t *ozone, enum menu_action action)
    return action == MENU_ACTION_RIGHT;
 }
 
+/* The browser owns left/right. The side player survives selection changes
+ * and list teardown, and closes with the menu or a fullscreen viewer. */
+static bool ozone_player_open(ozone_handle_t *ozone, struct menu_state *menu,
+      const settings_t *settings)
+{
+   ozone_player_t *p = &ozone->player;
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   const char *path;
+   if (!settings->bools.media_player_beside_menu || ozone->hide_thumbnail_bar
+         || !settings->bools.multimedia_builtin_mediaplayer_enable
+         || !rows || menu->selection_ptr >= rows->size
+         || !menu_media_selected_is_viewable(menu))
+      return false;
+   path = rows->list[menu->selection_ptr].path;
+   if (string_is_empty(path) || strstr(path, "://")
+         || (!image_type_is_movie(image_texture_get_type(path))
+            && !menu_media_music_supported(path)))
+      return false;
+
+   /* Do not let the viewer reuse a browser slot as the playback owner. */
+   gfx_thumbnail_reset(&ozone->thumbnails.left);
+   gfx_thumbnail_reset(&ozone->thumbnails.right);
+   if (!menu_media_open_selected_file(menu, &p->media, &ozone->thumbnails.left,
+            p->title, sizeof(p->title)))
+   {
+      ozone_player_stop(ozone);
+      return false;
+   }
+   p->active = true;
+   p->focus = 0;
+   ozone->thumbnails.pending = OZONE_PENDING_THUMBNAIL_NONE;
+   ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+   ozone_entries_update_thumbnail_bar(ozone, true, false, false);
+   return true;
+}
+
+static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
+{
+   ozone_player_t *p = &ozone->player;
+   unsigned slot = gfx_media_write_slot(&p->slots);
+   ozone_player_view_t *view = &p->pages[slot];
+   if (p->media.status == GFX_THUMBNAIL_STATUS_MISSING
+         || gfx_thumbnail_take_completed(&p->media))
+   {
+      ozone_player_stop(ozone);
+      return;
+   }
+   gfx_thumbnail_set_repeat(&p->media, false);
+   view->ready = gfx_thumbnail_get_playback_state(&p->media, now, &view->state);
+   view->active = true;
+   view->focus = p->focus;
+   strlcpy(view->title, p->title, sizeof(view->title));
+   gfx_media_publish_slot(&p->slots, slot);
+}
+
+static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
+{
+   ozone_player_t *p = &ozone->player;
+   gfx_thumbnail_playback_state_t state;
+   retro_time_t now;
+   if (!p->active)
+      return false;
+   if (action == MENU_ACTION_SCAN)
+   {
+      p->focus = p->focus ? 0 : 1;
+      return true;
+   }
+   if (!p->focus)
+      return false;
+   if (action == MENU_ACTION_CANCEL)
+      p->focus = 0;
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+      p->focus = 3 - p->focus;
+   else if (action == MENU_ACTION_OK && p->focus == 2)
+      ozone_player_stop(ozone);
+   else if (action == MENU_ACTION_OK || action == MENU_ACTION_LEFT
+         || action == MENU_ACTION_RIGHT)
+   {
+      now = menu_driver_get_current_time();
+      if (gfx_thumbnail_get_playback_state(&p->media, now, &state))
+      {
+         if (action == MENU_ACTION_OK)
+            gfx_thumbnail_set_paused(&p->media, !state.paused, now);
+         else if (state.seekable && state.duration_us > 0)
+         {
+            int64_t step = (int64_t)config_get_ptr()->uints.media_player_seek_seconds * 1000000;
+            int64_t pos = state.seeking ? state.seek_target_us : state.position_us;
+            pos = MAX(0, MIN(pos, state.duration_us));
+            gfx_thumbnail_seek(&p->media, action == MENU_ACTION_LEFT
+                  ? MAX(0, pos - step) : pos + MIN(step, state.duration_us - pos), now);
+         }
+      }
+   }
+   else if (action == MENU_ACTION_RESUME)
+      return false;
+   return true;
+}
+
 static enum menu_action ozone_parse_menu_entry_action(
       ozone_handle_t *ozone,
       bool menu_navigation_wraparound_enable,
@@ -12223,6 +12368,12 @@ static enum menu_action ozone_parse_menu_entry_action(
    enum menu_action new_action    = action;
    menu_rows_t *selection_buf     = NULL;
    unsigned horizontal_list_size  = 0;
+
+   if (action == MENU_ACTION_OK && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && ozone_player_open(ozone, menu_st, settings))
+      return MENU_ACTION_NOOP;
 
    if (((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
             || ((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
@@ -13189,6 +13340,7 @@ static void ozone_queue_draw(ozone_handle_t *ozone, gfx_display_t *disp,
 }
 
 #include "ozone_netplay.h"
+#include "ozone_views.h"
 #ifdef HAVE_OVERLAY
 #include "ozone_layouts.h"
 #endif
@@ -13411,6 +13563,9 @@ static int ozone_menu_entry_action(
       menu_main_input(&ozone->classic_editor, action);
       return 0;
    }
+   if (ozone->player.active && !ozone->more_open && !ozone->home.context.count
+         && !menu_input_dialog_get_display_kb() && ozone_player_action(ozone, action))
+      return 0;
    /* Commit a dock press once, only while the same shortcut is selected. */
    if (ozone->home.dock_press_time)
    {
@@ -13527,6 +13682,9 @@ static int ozone_menu_entry_action(
          return 0;
       }
    }
+   if (ozone_views_open(ozone) && !ozone->more_open
+         && !menu_input_dialog_get_display_kb() && ozone_views_action(ozone, action))
+      return 0;
    if (ozone_net_root(ozone) && !ozone->more_open
          && !menu_input_dialog_get_display_kb())
    {
@@ -13734,6 +13892,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
 
    p_disp->scale_policy = &policy;
 
+   gfx_thumbnail_init_blank(&ozone->player.media);
    gfx_thumbnail_init_blank(&ozone->thumbnails.previous_picture);
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    ozone->more_ticker_selection = OZONE_ENTRY_NONE;
@@ -13924,6 +14083,7 @@ static void ozone_free(void *data)
 
    if (ozone)
    {
+      ozone_player_stop(ozone);
       gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
       menu_displaylist_playlist_view_set_title_order(false);
       ozone_home_cancel_pending(&ozone->home);
@@ -14977,6 +15137,7 @@ static void ozone_context_destroy(void *data)
     * the video thread when this runs on the main thread. */
    menu_media_icons_free(&ozone->media);
    menu_media_controls_context_reset(&ozone->media, true);
+   ozone_player_stop(ozone);
    gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    ozone->context_generation++;
    menu_button_textures_free();
@@ -15583,10 +15744,12 @@ static void ozone_render(void *data,
       return;
 
 
+   if (ozone->player.active && !settings->bools.media_player_beside_menu)
+      ozone_player_stop(ozone);
    if (menu_tiles_update(&ozone->media, dims,
             (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
-            || ozone->more_open,
+            || ozone->more_open || ozone->player.active,
             &ozone->thumbnails.left, &ozone->thumbnails.right))
       return;
    if (ozone->reduce_motion != settings->bools.ozone_reduce_motion)
@@ -15716,8 +15879,10 @@ static void ozone_render(void *data,
          && !ozone_picture_transition_pending(&ozone->thumbnails.right))
       gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    gfx_thumbnail_animate_group(&ozone->thumbnails.right,
-         &ozone->thumbnails.left, NULL,
+         &ozone->thumbnails.left, ozone->player.active ? &ozone->player.media : NULL,
          menu_driver_get_current_time());
+   if (ozone->player.active)
+      ozone_player_update(ozone, menu_driver_get_current_time());
 
    /* Check whether screen dimensions or menu scale
     * factor have changed */
@@ -16093,6 +16258,12 @@ static void ozone_render(void *data,
          ozone_pad_preview_prepare(ozone, ozone->last_dims);
    }
 #endif
+   if (pointer_enabled && ozone_views_open(ozone))
+   {
+      ozone_net_focus(ozone, ozone_views_hit(ozone,
+               VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos)));
+      pointer_enabled = false;
+   }
    if (pointer_enabled && ozone_net_root(ozone))
    {
       ozone_net_focus(ozone, ozone_net_hit(ozone,
@@ -16519,7 +16690,8 @@ static void ozone_render(void *data,
             menu_st, settings);
 
    /* Handle any pending thumbnail load requests */
-   if (      (ozone->show_thumbnail_bar
+   if (      !ozone->player.active
+         && (ozone->show_thumbnail_bar
                || (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
          && (ozone->thumbnails.pending != OZONE_PENDING_THUMBNAIL_NONE))
    {
@@ -16794,6 +16966,9 @@ OZONE_NOINLINE static void ozone_draw_header(
    if (video_info->menu.ozone_header_icon != OZONE_HEADER_ICON_NONE
          && ((ozone->depth == 1 && ozone_net_root(ozone)) || ozone_home_link_visible(ozone)) && ozone->home.icons[OZ_HOME_BACK])
       header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_BACK]);
+
+   if (video_info->menu.ozone_header_icon != OZONE_HEADER_ICON_NONE && ozone_views_open(ozone))
+      header_icon = GFX_SURFACE_HANDLE(ozone->home.icons[OZ_HOME_VIDEO_VIEWS]);
 
    logo_icon_size                           = (header_icon) ? 60 * scale_factor : 0;
    status_row_size                          = 160 * scale_factor;
@@ -17561,7 +17736,7 @@ static void ozone_draw_footer(
                ((video_info->menu.flags & VIDEO_MENU_FLAG_KIOSK_MODE_ENABLE) ? true : false));
 
    ozone->footer_labels.search.show                =
-            !ozone->dropdown.depth
+            !ozone_views_open(ozone) && !ozone->dropdown.depth
          && !((video_info->menu.disable_search_button) ? true : false)
          && !((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
          && !menu_is_running_quick_menu())
@@ -18971,10 +19146,17 @@ setup_transform:
          || video_info->menu.msgbox || draw_osk)
       ozone->header_ticker.valid = false;
 
+   gfx_media_receive_slot(&ozone->player.slots);
+
    /* Skip the covered layers and their paired scissor calls together. */
    if (coverage != OZONE_COVERS_NONE)
       goto flush_first_layer;
 
+   if (ozone_views_open(ozone))
+   {
+      ozone_views_draw(ozone, p_disp, userdata, video_info->dims, mymat);
+      goto flush_first_layer;
+   }
    if (ozone->home.active)
    {
       ozone_draw_home(ozone, p_disp, userdata, VIDEO_SCALE_PACK(video_width, video_height), mymat);
@@ -19101,6 +19283,7 @@ setup_transform:
 
    /* Thumbnail bar */
    if (     ozone->show_thumbnail_bar
+         && !ozone->player.pages[gfx_media_read_slot(&ozone->player.slots)].active
          && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
       ozone_draw_thumbnail_bar(ozone,
             menu_st,
@@ -19180,6 +19363,8 @@ flush_first_layer:
       }
    }
 
+   if (!draw_osk && !video_info->menu.msgbox)
+      ozone_player_draw(ozone, p_disp, userdata, video_info->dims);
    gfx_media_receive_slot(&ozone->queue_slots);
    {
       const ozone_queue_page_t *page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
@@ -20117,6 +20302,9 @@ static void ozone_toggle(void *userdata, bool menu_on)
    ozone->more_open = false;
    ozone->more_count = 0;
 
+   if (!menu_on)
+      ozone_player_stop(ozone);
+
    /* Resuming from an open grid does not dispatch a playlist entry.
     * Keep its catalog and selection just as for a launch from a tile.
     * Rebuilding by index can select another game after History moves
@@ -20654,6 +20842,8 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (!ozone)
       return -1;
 
+   if (ozone_player_pointer(ozone, x, y, true, false))
+      return 0;
    ozone->dropdown.captured = false;
    if (ozone->dropdown.depth)
    {
@@ -20689,6 +20879,13 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    ozone_home_cancel_pending(&ozone->home);
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
+   if (ozone_views_open(ozone) && !ozone->more_open
+         && y >= (unsigned)ozone->dimensions.header_height
+         && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height)
+   {
+      ozone->net_press = ozone_views_hit(ozone, x, y) + 1;
+      return 0;
+   }
    if (ozone_net_root(ozone) && !ozone->more_open)
    {
       ozone->net_press = ozone_net_hit(ozone, x, y) + 1;
@@ -20820,6 +21017,9 @@ static int ozone_pointer_up(void *userdata,
    if (!ozone)
       return -1;
 
+   if (ozone_player_pointer(ozone, x, y, false, gesture == MENU_INPUT_GESTURE_TAP
+            || gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
+      return 0;
    /* A controller may have closed the popup while the pointer was down.
     * Consume that release even when the parent is already visible. */
    if (ozone->dropdown.depth || ozone->dropdown.captured)
@@ -20866,6 +21066,24 @@ static int ozone_pointer_up(void *userdata,
    }
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
+   if (ozone_views_open(ozone) && !ozone->more_open
+         && (ozone->net_press || (y >= (unsigned)ozone->dimensions.header_height
+            && y < height - ozone->dimensions.footer_height)))
+   {
+      int hit = ozone_views_hit(ozone, x, y);
+      int press = ozone->net_press - 1;
+      ozone->net_press = 0;
+      if (hit >= 0 && hit == press && (gesture == MENU_INPUT_GESTURE_TAP
+            || gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
+      {
+         struct menu_row_view tile;
+         MENU_ENTRY_INITIALIZE(tile);
+         ozone_net_focus(ozone, hit);
+         menu_entry_get(&tile, 0, hit, NULL, true);
+         return ozone_menu_entry_action(ozone, &tile, hit, MENU_ACTION_OK);
+      }
+      return 0;
+   }
    if (ozone_net_root(ozone) && !ozone->more_open
          && (ozone->net_press || (y >= (unsigned)ozone->dimensions.header_height
             && y < height - ozone->dimensions.footer_height)))

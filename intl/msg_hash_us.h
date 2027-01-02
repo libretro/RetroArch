@@ -44254,6 +44254,34 @@ MSG_HASH(
    "Playback Queue"
    )
 MSG_HASH(
+   MSG_OZONE_VIEW_MENU,
+   "Menu + Media"
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_QUEUE,
+   "Media + Queue"
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_PAUSE,
+   "Pause in Menu"
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_FULL_HELP,
+   "Open movies and music in the fullscreen player."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_MENU_HELP,
+   "Play a file beside the menu. Press Y for controls and Back to browse."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_QUEUE_HELP,
+   "Browse the folder alongside playback in landscape. Press OK to play a file."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_CONTROLS,
+   "Y  /  Playback Controls"
+   )
+MSG_HASH(
    MSG_OZONE_VIDEO_VIEWS,
    "Video Views"
    )

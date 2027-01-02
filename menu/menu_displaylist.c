@@ -17249,6 +17249,11 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_VIDEO_VIEWS_LIST:
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN,
+               "ozone_view_fullscreen", MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN);
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_MEDIA_PLAYER_BESIDE_MENU, PARSE_ONLY_BOOL, false);
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_MEDIA_PLAYER_SPLIT_QUEUE, PARSE_ONLY_BOOL, false);
          count += menu_displaylist_add_setting(list, settings,
