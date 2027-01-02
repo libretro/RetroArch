@@ -3808,6 +3808,36 @@ static void check_split_queue(ozone_handle_t *ozone)
       snprintf(name, sizeof(name), "episode%u.mp4", i);
       menu_rows_append(&rows, name, "", FILE_TYPE_MOVIE, 0, 0);
    }
+   ozone->player.queue = menu_media_queue_new(menu);
+   ozone->player.active = true;
+   ozone->player.focus = 2;
+   ozone_player_action(ozone, MENU_ACTION_SEARCH);
+   CHECK(ozone->player.focus == 3 && ozone->player.cursor == 1,
+         "Queue opens on the playing track");
+   ozone_player_action(ozone, MENU_ACTION_RIGHT);
+   CHECK(ozone->player.cursor == 1 + OZONE_QUEUE_ROWS, "Right advances one page");
+   ozone_player_action(ozone, MENU_ACTION_RIGHT);
+   CHECK(ozone->player.cursor == 10, "Right stops at the last track");
+   ozone_player_action(ozone, MENU_ACTION_CANCEL);
+   CHECK(ozone->player.focus == 2, "Back restores Stop without selecting a track");
+#ifdef HAVE_AUDIOMIXER
+   ozone->player.focus = 4;
+   ozone_player_action(ozone, MENU_ACTION_SEARCH);
+   ozone_player_action(ozone, MENU_ACTION_SEARCH);
+   CHECK(ozone->player.focus == 4, "Closing the queue restores Volume");
+#endif
+   ozone->player.focus = 0;
+   ozone_player_queue_open(&ozone->player);
+   ozone_player_action(ozone, MENU_ACTION_CANCEL);
+   CHECK(!ozone->player.focus, "Closing a pointer-opened queue returns to the menu");
+   ozone->player.focus = 2;
+   ozone_player_action(ozone, MENU_ACTION_SEARCH);
+   ozone_player_action(ozone, MENU_ACTION_OK);
+   CHECK(ozone->player.focus == 1, "Confirming the playing track focuses Play");
+   menu_media_queue_free(ozone->player.queue);
+   ozone->player.queue = NULL;
+   ozone->player.active = false;
+   ozone->player.focus = 0;
    ozone->media.queue = menu_media_queue_new(menu);
    CHECK(ozone_queue_update(ozone, dims, false) == 960, "Queue starts disabled");
    CHECK(ozone_queue_update(ozone, dims, true) == 640, "Player reserves the queue column");

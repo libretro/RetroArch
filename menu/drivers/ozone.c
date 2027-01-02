@@ -804,7 +804,7 @@ typedef struct ozone_player
    menu_media_queue_t *queue;
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
-   unsigned focus, cursor, unmute;
+   unsigned focus, cursor, unmute, queue_return_focus;
    unsigned pressed;
    bool active;
 } ozone_player_t;
@@ -12542,7 +12542,10 @@ static void ozone_player_queue_open(ozone_player_t *p)
    unsigned count;
    menu_media_queue_position(p->queue, &p->cursor, &count);
    if (count > 1)
+   {
+      p->queue_return_focus = p->focus;
       p->focus = 3;
+   }
 }
 
 static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action)
@@ -12553,7 +12556,7 @@ static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action
    {
       case MENU_ACTION_CANCEL:
       case MENU_ACTION_SEARCH:
-         p->focus = 1;
+         p->focus = p->queue_return_focus;
          break;
       case MENU_ACTION_UP:
          if (p->cursor > 1)
