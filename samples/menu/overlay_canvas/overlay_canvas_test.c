@@ -2771,10 +2771,32 @@ static void check_marquee_move(bool reverse)
       assert(overlay_canvas.bank->binding_flags[0] == (CANVAS_MODIFIED |
             (reverse ? CANVAS_UNASSIGNED : 0)));
       assert(mapping_blocked && r->batch_pos == 1);
+      if (reverse)
+      {
+         point(&menu, dims, 300, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 300, 2, false, MENU_ACTION_NOOP);
+         point(&menu, dims, 430, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 430, 2, false, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(!mapping_blocked && r->batch_filter == 2 && r->issue_target);
+         assert(r->batch_pos == 1 && !r->no_match);
+         point(&menu, dims, 230, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 230, 2, false, MENU_ACTION_NOOP);
+      }
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       capture_code = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      if (reverse)
+      {
+         assert(!mapping_blocked && r->batch_pos == 1 && !r->unassigned);
+         point(&menu, dims, 165, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 165, 2, false, MENU_ACTION_NOOP);
+         point(&menu, dims, 230, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 230, 2, false, MENU_ACTION_NOOP);
+      }
       assert(r->batch_done == 2 && r->batch_pos == 2);
       menu.legend_held[0] = 1u << 8;
       point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
@@ -2790,11 +2812,40 @@ static void check_marquee_move(bool reverse)
          assert(overlay_canvas.bank->binding_flags[2] == (CANVAS_DUPLICATE | CANVAS_MODIFIED));
          assert(!strcmp(overlay_canvas.bank->edits[2].binding, "a"));
          assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
-         point(&menu, dims, 470, 2, true, MENU_ACTION_NOOP);
-         point(&menu, dims, 470, 2, false, MENU_ACTION_NOOP);
+         /* Jump wraps, skips the unrelated keyboard draft and keeps
+          * capture paused after repairing one duplicate. */
+         point(&menu, dims, 500, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 500, 2, false, MENU_ACTION_NOOP);
+         assert(r->batch_pos == 0 && r->issue_target);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_LEFT);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(r->batch_filter == 1);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(r->batch_pos == 2 && r->issue_target);
+         point(&menu, dims, 230, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 230, 2, false, MENU_ACTION_NOOP);
+         menu.legend_held[0] = 1u << 9;
+         point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+         menu.legend_held[0] = 0;
+         point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+         assert(!mapping_blocked && !r->duplicates && r->tool == 7);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(r->no_match && r->batch_pos == 2);
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         point(&menu, dims, 365, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 365, 2, false, MENU_ACTION_NOOP);
          assert(!r->duplicates && r->modified == 2 && !r->unassigned);
          assert(!overlay_canvas.bank->binding_flags[1]);
          assert(overlay_canvas.bank->binding_flags[2] == CANVAS_MODIFIED);
+         point(&menu, dims, 430, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 430, 2, false, MENU_ACTION_NOOP);
+         assert(r->batch_filter == 2 && !r->no_match);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(r->batch_filter == 3 && r->batch_pos == 0);
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       }
       else
       {

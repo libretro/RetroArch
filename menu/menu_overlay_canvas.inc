@@ -255,6 +255,8 @@ struct canvas_repeat
    bool direct, combine, footer, changed;
    unsigned batch_count, batch_pos, batch_done, batch_active;
    unsigned duplicates, unassigned, modified;
+   unsigned batch_filter;
+   bool issue_target, no_match;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];

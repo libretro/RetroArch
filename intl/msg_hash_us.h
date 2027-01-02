@@ -43526,6 +43526,38 @@ MSG_HASH(
    "Replace (Unbind Other)"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_ALL,
+   "All Badges"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_DUPES,
+   "Duplicates"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_UNBOUND,
+   "Unassigned"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_CHANGED,
+   "Modified"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_ISSUE,
+   "Next Issue"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_NEXT_EDIT,
+   "Next Edit"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_NO_ISSUE,
+   "No matching issues"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_NO_EDIT,
+   "No modified bindings"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_OVERVIEW,
    "Binding Overview"
    )

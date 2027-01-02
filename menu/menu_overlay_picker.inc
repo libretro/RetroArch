@@ -794,6 +794,34 @@ static bool overlay_canvas_batch_conflict(struct canvas_repeat *r)
    return true;
 }
 
+/* The filter changes review navigation and badges only. The queue stays
+ * intact so Apply includes drafts outside the current filter. */
+static const unsigned canvas_batch_filters[] = {
+   0, CANVAS_DUPLICATE, CANVAS_UNASSIGNED, CANVAS_MODIFIED
+};
+
+static void overlay_canvas_batch_jump(struct canvas_repeat *r)
+{
+   const struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned mask = canvas_batch_filters[r->batch_filter];
+   unsigned i, pos = r->batch_pos;
+   if (!mask)
+      mask = CANVAS_DUPLICATE | CANVAS_UNASSIGNED;
+   for (i = 0; i < r->batch_count; i++)
+   {
+      pos = (pos+1) % r->batch_count;
+      if (bank->binding_flags[bank->edits[pos].index] & mask)
+      {
+         r->batch_pos = pos;
+         r->issue_target = true;
+         r->no_match = false;
+         return;
+      }
+   }
+   r->issue_target = false;
+   r->no_match = true;
+}
+
 static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice)
 {
    struct overlay_binding_edit *edits = overlay_canvas.bank->edits;
@@ -812,9 +840,15 @@ static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice
    snprintf(target->binding, sizeof(target->binding), "%s", r->binding);
    if (!overlay_canvas_batch_scan(r))
       overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
+   if (r->issue_target)
+   {
+      r->issue_target = false;
+      r->tool = 7;
+      return false;
+   }
    if (r->batch_pos+1 == r->batch_count)
    {
-      r->tool = 6;
+      r->tool = 8;
       return false;
    }
    r->batch_pos++;
@@ -864,6 +898,8 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
                fabsf(px-cx) <= rw && fabsf(py-cy) <= rh)
          {
             best = id;
+            r->no_match = false;
+            r->issue_target = false;
             r->batch_pos = i;
             r->tool = 3;
          }
@@ -897,16 +933,23 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    {
       overlay_canvas_capture_end(r);
       if (tap)
-         r->tool = (unsigned)x*7/w;
+      {
+         r->tool = (unsigned)x*(listen ? 7 : 9)/w;
+         if (listen && r->tool == 6)
+            r->tool = 8;
+      }
+      r->no_match = false;
       switch (r->tool)
       {
          case 0:
             r->batch_count = 0;
             break;
          case 1:
+            r->issue_target = false;
             r->batch_pos = (r->batch_pos+r->batch_count-1) % r->batch_count;
             break;
          case 2:
+            r->issue_target = false;
             r->batch_pos = (r->batch_pos+1) % r->batch_count;
             break;
          case 3:
@@ -925,6 +968,13 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
             }
             break;
          case 6:
+            r->batch_filter = (r->batch_filter+1) % ARRAY_SIZE(canvas_batch_filters);
+            r->issue_target = false;
+            break;
+         case 7:
+            overlay_canvas_batch_jump(r);
+            break;
+         case 8:
             listen = false;
             if (!r->batch_done)
                break;
@@ -940,7 +990,10 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
       }
    }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-      r->tool = (r->tool + (action == MENU_ACTION_LEFT ? 6 : 1)) % 7;
+   {
+      r->no_match = false;
+      r->tool = (r->tool + (action == MENU_ACTION_LEFT ? 8 : 1)) % 9;
+   }
    else
       return;
    if (listen && r->batch_count)
@@ -967,7 +1020,12 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
    int i, font = MAX(1, MIN(bar/3,w/72));
    int banner = y > (int)VIDEO_SCALE_H(dims)/2 ? bar : (int)VIDEO_SCALE_H(dims)-bar;
    char status[256], count[80];
-   int slots = r->conflict_options ? (int)r->conflict_options : 7;
+   int slots = r->conflict_options ? (int)r->conflict_options : r->capture_until ? 7 : 9;
+   unsigned filter = canvas_batch_filters[r->batch_filter];
+   static const enum msg_hash_enums filters[] = {
+      MSG_OVERLAY_EDIT_BATCH_ALL, MSG_OVERLAY_EDIT_BATCH_DUPES,
+      MSG_OVERLAY_EDIT_BATCH_UNBOUND, MSG_OVERLAY_EDIT_BATCH_CHANGED
+   };
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_BATCH_RETRY, MSG_OVERLAY_EDIT_BATCH_KEEP,
       MSG_OVERLAY_EDIT_BATCH_SWAP, MSG_OVERLAY_EDIT_BATCH_REPLACE
@@ -979,11 +1037,15 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
             i == 2 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_SKIP : MSG_OVERLAY_EDIT_BATCH_NEXT) :
             i == 3 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_PAUSE : MSG_OVERLAY_EDIT_PICK_CAPTURE) :
             i == 4 ? (r->combine ? MSG_OVERLAY_EDIT_PICK_SINGLE : MSG_OVERLAY_EDIT_PICK_COMBINE) :
-            i == 5 ? MSG_OVERLAY_EDIT_BATCH_CLEAR : MSG_OVERLAY_EDIT_REPEAT_APPLY;
+            i == 5 ? MSG_OVERLAY_EDIT_BATCH_CLEAR :
+            i == 6 && slots == 9 ? filters[r->batch_filter] :
+            i == 7 ? (filter == CANVAS_MODIFIED ? MSG_OVERLAY_EDIT_BATCH_NEXT_EDIT :
+                  MSG_OVERLAY_EDIT_BATCH_ISSUE) : MSG_OVERLAY_EDIT_REPEAT_APPLY;
       bool focus = (unsigned)i == r->tool;
       if (focus)
          rect(ctx, dims, i*w/slots, 0, w/slots, bar, 0xff48dacc);
-      label(ctx, dims, (2*i+1)*w/(2*slots), bar/2, font, msg_hash_to_str(id),
+      label(ctx, dims, (2*i+1)*w/(2*slots), bar/2,
+            MAX(1, MIN(font, w/(slots*10))), msg_hash_to_str(id),
             focus ? 0xff101418 : 0xffffffff);
    }
    /* Paint after artwork so neighbouring sprites cannot cover a badge. */
@@ -994,7 +1056,7 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
       int bx, by, size, width;
       const char *symbol;
       uint32_t color;
-      if (!flags || c->hidden || c->bounds[2] <= 0 || c->bounds[3] <= 0)
+      if (!flags || (filter && !(flags & filter)) || c->hidden || c->bounds[2] <= 0 || c->bounds[3] <= 0)
          continue;
       symbol = flags & CANVAS_DUPLICATE ? (flags & CANVAS_MODIFIED ? "!*" : "!") :
             flags & CANVAS_UNASSIGNED ? (flags & CANVAS_MODIFIED ? "-*" : "-") : "*";
@@ -1031,6 +1093,9 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
       snprintf(status, sizeof(status), "%s   %s  %us", count,
             msg_hash_to_str(r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
             r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN), r->seconds);
+   else if (r->no_match)
+      snprintf(status, sizeof(status), "%s", msg_hash_to_str(filter == CANVAS_MODIFIED ?
+            MSG_OVERLAY_EDIT_BATCH_NO_EDIT : MSG_OVERLAY_EDIT_BATCH_NO_ISSUE));
    else
       snprintf(status, sizeof(status), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_SUMMARY),
             r->duplicates, r->unassigned, r->modified);
