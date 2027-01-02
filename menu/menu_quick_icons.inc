@@ -404,7 +404,7 @@ static const unsigned quick_cells[][4] = {
 
 struct quick_atlas_build
 {
-   const unsigned *glyphs;
+   unsigned glyphs[4];
    unsigned side;
    uint32_t *pixels;
 };
@@ -428,7 +428,12 @@ static bool quick_build_atlas(menu_tiles_theme_t *theme, bool *wanted, unsigned 
    struct quick_atlas_build build;
    struct texture_image image = {0};
    unsigned i;
-   build.glyphs = quick_cells[sheet];
+   memcpy(build.glyphs,quick_cells[sheet],sizeof(build.glyphs));
+   /* The recording icons can share the first page with pinned Edit
+    * while Favorites is still offscreen. Pack only requested masks. */
+   if (build.glyphs[3] == QUICK_ICON_HEART && !wanted[QUICK_ICON_HEART] &&
+         wanted[QUICK_ICON_EDIT])
+      build.glyphs[3] = QUICK_ICON_EDIT;
    if (!ctx || !ctx->handles_vertex_strip || !image_texture_set_has_pool() ||
          (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL))
       return false;
