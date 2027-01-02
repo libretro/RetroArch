@@ -3929,6 +3929,8 @@ static void check_video_views(ozone_handle_t *ozone)
             {
                unsigned divisor = j == 0 ? 2 : j == 1 ? 4 : 3;
                unsigned bounds;
+               unsigned l2 = 1U << RETRO_DEVICE_ID_JOYPAD_L2;
+               unsigned r2 = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
                CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
                      && ozone_pip_divisor(settings) == divisor && ozone_views_mode(settings) == 1,
                      "PiP Size cycles independently of the layout");
@@ -3941,6 +3943,24 @@ static void check_video_views(ozone_handle_t *ozone)
                      && x == (corner == 1 || corner == 2 ? 20U : 1180U - 1200 / divisor)
                      && y == (corner < 2 ? 590U - 600 / divisor : 10U),
                      "Resume uses the preview size and corner");
+               CHECK(!ozone_game_media_input(ozone, r2, false, 100),
+                     "The game owns triggers before player focus");
+               ozone_game_media_input(ozone, r2, true, 200);
+               ozone_game_media_input(ozone, r2, false, 300);
+               CHECK(ozone_pip_corner(settings) == corner, "Held trigger does not move on focus");
+               ozone_game_media_input(ozone, 0, false, 400);
+               ozone_game_media_input(ozone, r2, false, 500);
+               ozone_game_media_input(ozone, r2, false, 900000);
+               CHECK(ozone_pip_corner(settings) == (corner + 1) % 4
+                     && ozone_pip_divisor(settings) == divisor
+                     && (unsigned)retro_atomic_load_acquire_int(&ozone_side_visible)
+                        == ozone_pip_layout(settings), "R2 moves one corner clockwise at the same size");
+               ozone_game_media_input(ozone, l2 | r2, false, 910000);
+               CHECK(ozone_pip_corner(settings) == (corner + 1) % 4,
+                     "Opposing triggers leave the inset alone");
+               ozone_game_media_input(ozone, 0, false, 920000);
+               ozone_game_media_input(ozone, l2, false, 930000);
+               CHECK(ozone_pip_corner(settings) == corner, "L2 reverses the move");
                ozone_player_toggle(ozone, true);
             }
             menu->selection_ptr = 1;

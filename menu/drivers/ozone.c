@@ -12747,7 +12747,9 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    const unsigned previous = 1U << RETRO_DEVICE_ID_JOYPAD_L;
    const unsigned next = 1U << RETRO_DEVICE_ID_JOYPAD_R;
    const unsigned queue = 1U << RETRO_DEVICE_ID_JOYPAD_Y;
-   unsigned single = previous | next | queue;
+   const unsigned ccw = 1U << RETRO_DEVICE_ID_JOYPAD_L2;
+   const unsigned cw = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
+   unsigned single = previous | next | queue | ccw | cw;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12793,6 +12795,21 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
           * backlog of commands after a slow frame. */
          pressed |= held;
          p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
+      }
+   }
+   /* Move the inset and its queue together without changing the game
+    * viewport. Ignore held triggers and opposing presses. */
+   if (!edge && (pressed & (ccw | cw)) && !(pressed & (back | ok | queue))
+         && (buttons & (ccw | cw)) != (ccw | cw))
+   {
+      unsigned layout = retro_atomic_load_acquire_int(&ozone_side_visible);
+      if (layout >= OZONE_PIP_FIRST && layout <= OZONE_PIP_LAST)
+      {
+         unsigned corner = (layout - OZONE_PIP_FIRST) % 4;
+         unsigned target = (corner + ((pressed & cw) ? 1 : 3)) % 4;
+         config_get_ptr()->uints.media_player_pip_corner = target;
+         ozone_side_set_layout(layout - corner + target);
+         return true;
       }
    }
    /* The queue is a temporary layer over gameplay controls. Only
