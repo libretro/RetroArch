@@ -3599,6 +3599,14 @@ static void check_video_views(ozone_handle_t *ozone)
             && ozone_player_target(&box, 220, 350) == OZ_PLAYER_PAUSE
             && ozone_player_target(&box, 220, 390) == OZ_PLAYER_STOP,
             "Timeline, pause and stop have separate touch targets");
+#ifdef HAVE_AUDIOMIXER
+      CHECK(ozone_player_target(&box, 101, 450) == OZ_PLAYER_QUIETER
+            && ozone_player_target(&box, 220, 450) == OZ_PLAYER_MUTE
+            && ozone_player_target(&box, 339, 450) == OZ_PLAYER_LOUDER
+            && ozone_player_target(&box, 101, 468) == OZ_PLAYER_VOLUME
+            && ozone_player_target(&box, 339, 468) == OZ_PLAYER_VOLUME,
+            "Volume buttons leave the full slider accessible");
+#endif
       CHECK(ozone_player_seek_target(&box, 101, 330) == OZ_PLAYER_SEEK_BACK
             && ozone_player_seek_target(&box, 339, 330) == OZ_PLAYER_SEEK_FORWARD
             && ozone_player_seek_target(&box, 220, 330) == OZ_PLAYER_SEEK
@@ -3627,6 +3635,22 @@ static void check_video_views(ozone_handle_t *ozone)
       CHECK(!settings->uints.media_player_side_volume, "Mute side audio");
       ozone_player_action(ozone, MENU_ACTION_OK);
       CHECK(settings->uints.media_player_side_volume == 60, "Unmute restores the prior level");
+      {
+         ozone_player_box_t b;
+         CHECK(ozone_player_box(ozone, ozone->last_dims, 4, &b), "Volume panel is visible");
+         {
+            int y = b.controls + 2 * b.row + b.row / 2;
+            int x = b.x + b.w / 2;
+            ozone_player_pointer(ozone, x, y, true, false);
+            ozone_player_pointer(ozone, x, y, false, true);
+            CHECK(!settings->uints.media_player_side_volume, "Tap volume label to mute");
+            ozone_player_action(ozone, MENU_ACTION_OK);
+            ozone_player_pointer(ozone, b.x + b.w - 1, y, true, false);
+            ozone_player_pointer(ozone, b.x + b.w - 1, y, false, true);
+            CHECK(settings->uints.media_player_side_volume == 65 && ozone->player.focus == 4,
+                  "Controller restores volume and plus raises it without moving focus");
+         }
+      }
       ozone_player_action(ozone, MENU_ACTION_DOWN);
       settings->uints.media_player_side_volume = volume;
    }

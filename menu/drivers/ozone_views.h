@@ -444,6 +444,7 @@ enum ozone_player_target
 {
    OZ_PLAYER_NONE, OZ_PLAYER_TITLE, OZ_PLAYER_PICTURE, OZ_PLAYER_SEEK,
    OZ_PLAYER_SEEK_BACK, OZ_PLAYER_SEEK_FORWARD,
+   OZ_PLAYER_QUIETER, OZ_PLAYER_LOUDER, OZ_PLAYER_MUTE,
    OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_VOLUME, OZ_PLAYER_FOCUS, OZ_PLAYER_PREVIOUS, OZ_PLAYER_NEXT,
    OZ_PLAYER_PAGE_BACK, OZ_PLAYER_PAGE_NEXT, OZ_PLAYER_QUEUE_CLOSE, OZ_PLAYER_QUEUE_ITEM
 };
@@ -471,7 +472,17 @@ static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
       return OZ_PLAYER_STOP;
 #ifdef HAVE_AUDIOMIXER
    if (y < b->controls + 3 * b->row)
-      return OZ_PLAYER_VOLUME;
+   {
+      int edge = MIN(b->row, b->w / 5);
+      /* Give the narrow slider a larger touch area below the label. */
+      if (y >= b->controls + 3 * b->row - b->row / 4)
+         return OZ_PLAYER_VOLUME;
+      if (x < b->x + edge)
+         return OZ_PLAYER_QUIETER;
+      if (x >= b->x + b->w - edge)
+         return OZ_PLAYER_LOUDER;
+      return OZ_PLAYER_MUTE;
+   }
 #endif
    return OZ_PLAYER_FOCUS;
 }
@@ -578,6 +589,10 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
       else if (target == OZ_PLAYER_FOCUS)
          p->focus = p->focus ? 0 : 1;
 #ifdef HAVE_AUDIOMIXER
+      else if (target == OZ_PLAYER_QUIETER || target == OZ_PLAYER_LOUDER
+            || target == OZ_PLAYER_MUTE)
+         ozone_player_volume_action(p, target == OZ_PLAYER_MUTE ? MENU_ACTION_OK
+               : target == OZ_PLAYER_QUIETER ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
       else if (target == OZ_PLAYER_VOLUME)
          ozone_player_volume(p, (unsigned)ozone_player_seek_time(&box, x, 20) * 5);
 #endif
@@ -733,15 +748,19 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       int top = b.controls + 2 * b.row;
       int bar = MAX(2, b.row / 10);
       int fill = width * view->volume / 100;
+      int edge = MIN(b.row, b.w / 5);
+      int y = top + (b.row - bar) / 2;
+      uint32_t color = view->focus == 4 ? ozone->theme->text_selected_rgba
+            : ozone->theme->text_rgba;
       char label[96];
       if (view->focus == 4)
          gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top,
                VIDEO_SCALE_PACK(width, b.row), dims, ozone->theme->selection, NULL);
       snprintf(label, sizeof(label), "%s  %u%%",
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SIDE_VOLUME), view->volume);
-      ozone_home_text(ozone, dims, label, cx, top + (b.row - bar) / 2,
-            width - pad, view->focus == 4 ? ozone->theme->text_selected_rgba
-            : ozone->theme->text_rgba, false);
+      ozone_home_text(ozone, dims, "-", b.x + edge / 2, y, edge, color, false);
+      ozone_home_text(ozone, dims, "+", b.x + b.w - edge / 2, y, edge, color, false);
+      ozone_home_text(ozone, dims, label, cx, y, b.w - 2 * edge, color, false);
       gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top + b.row - bar,
             VIDEO_SCALE_PACK(width, bar), dims, ozone->theme->selection_border, NULL);
       if (fill)

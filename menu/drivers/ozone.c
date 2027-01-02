@@ -12591,6 +12591,18 @@ static void ozone_player_volume(ozone_player_t *p, unsigned level)
    settings->flags |= SETTINGS_FLG_MODIFIED;
    gfx_thumbnail_set_audio_level(&ozone_side_media, settings->uints.media_player_side_volume);
 }
+
+static void ozone_player_volume_action(ozone_player_t *p, enum menu_action action)
+{
+   unsigned volume = MIN(100U, config_get_ptr()->uints.media_player_side_volume);
+   if (action == MENU_ACTION_OK)
+      volume = volume ? 0 : (p->unmute ? p->unmute : 100);
+   else if (action == MENU_ACTION_LEFT)
+      volume = volume > 5 ? volume - 5 : 0;
+   else
+      volume = MIN(100U, volume + 5);
+   ozone_player_volume(p, volume);
+}
 #endif
 
 static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
@@ -12627,16 +12639,7 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
 #ifdef HAVE_AUDIOMIXER
    else if (p->focus == 4 && (action == MENU_ACTION_LEFT
             || action == MENU_ACTION_RIGHT || action == MENU_ACTION_OK))
-   {
-      unsigned volume = MIN(100U, config_get_ptr()->uints.media_player_side_volume);
-      if (action == MENU_ACTION_OK)
-         volume = volume ? 0 : (p->unmute ? p->unmute : 100);
-      else if (action == MENU_ACTION_LEFT)
-         volume = volume > 5 ? volume - 5 : 0;
-      else
-         volume = MIN(100U, volume + 5);
-      ozone_player_volume(p, volume);
-   }
+      ozone_player_volume_action(p, action);
 #endif
    else if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
       ozone_player_step(p, action == MENU_ACTION_SCROLL_UP ? -1 : 1);
