@@ -12748,7 +12748,10 @@ static void test_window_menu_game_screens_route(void)
    CHECK(count == 1);
    CHECK(window_menu_has(shown, controls) && window_menu_has(shown, game_screens)
          && window_menu_index(shown, game_screens)
-         == window_menu_index(shown, controls) + 1);
+         == window_menu_index(shown, controls) + 1
+            + (settings->bools.quick_menu_show_scaling ? 1u : 0u)
+            + (settings->bools.quick_menu_show_hdr && video_driver_hdr_menu_offered()
+                  ? 1u : 0u));
    window_menu_check_game_screens(MENU_ENUM_LABEL_CONTENT_SETTINGS);
 
    settings->bools.kiosk_mode_enable = true;

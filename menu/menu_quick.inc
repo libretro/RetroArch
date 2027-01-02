@@ -1459,8 +1459,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (quick_overwrite_until)
    {
       struct quick_item *item = &col->items[col->focus];
-      q->slot_preview = false;
       char number[16];
+      q->slot_preview = false;
       if (quick_overwrite_slot >= 0)
          snprintf(number,sizeof(number),"#%d",quick_overwrite_slot);
       snprintf(item->title,sizeof(item->title),"%s  %s",
