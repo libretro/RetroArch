@@ -22,7 +22,7 @@ enum menu_settings_glyph
    MENU_GLYPH_COUNT
 };
 
-/* Render into the driver's existing MENU_ART_SIZE square staging area. */
-void menu_settings_icon_render(uint32_t *pixels, unsigned glyph);
+/* Return the resolved side in the driver's MENU_ART_SIZE square canvas. */
+unsigned menu_settings_icon_render(uint32_t *pixels, unsigned glyph, unsigned limit);
 
 #endif

@@ -10477,6 +10477,13 @@ static MENU_ICON_GCC_SIZE void xmb_detach_mono_icons(xmb_handle_t *xmb)
    }
 }
 
+static void xmb_settings_mask(struct texture_image *image,
+      unsigned glyph, unsigned limit)
+{
+   image->width = image->height =
+         menu_settings_icon_render(image->pixels, glyph, limit);
+}
+
 static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
@@ -10513,12 +10520,24 @@ static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char
       }
    }
    if (work)
+   {
+      unsigned limit = menu_icon_limit(0);
+      menu_icon_batch_t *batch = menu_icon_batch_begin(
+            MENU_ART_SIZE * MENU_ART_SIZE, true, true);
       for (i = 0; i < MENU_GLYPH_COUNT; i++)
       {
-         menu_settings_icon_render(work->pixels, i);
-         xmb_mono_submit(work, &xmb->textures.list[XMB_TEXTURE_GLYPH_FIRST + i],
-               MENU_ART_SIZE, rgba, 0);
+         struct texture_image image = {0};
+         gfx_surface_t *surface = gfx_surface_still(
+               &xmb->textures.list[XMB_TEXTURE_GLYPH_FIRST + i], filter);
+         if (menu_icon_batch_mask(batch, surface, xmb_settings_mask, i, limit, rgba))
+            continue;
+         image.pixels = menu_icon_batch_pixels(batch, work->pixels);
+         image.supports_rgba = rgba;
+         xmb_settings_mask(&image, i, limit);
+         menu_icon_batch_submit(batch, surface, &image, limit);
       }
+      menu_icon_batch_end(batch);
+   }
    free(work);
 }
 

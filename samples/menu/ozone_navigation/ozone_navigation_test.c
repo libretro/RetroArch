@@ -46,27 +46,41 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
       } \
    } while (0)
 
-static void check_home_masks(void)
+static void check_reduced_masks(void)
 {
    unsigned i;
    uint32_t *full = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*full));
    uint32_t *reduced = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*reduced));
-   CHECK(full && reduced, "Home mask allocation");
-   for (i = 0; full && reduced && i < OZ_HOME_COUNT; i++)
+   CHECK(full && reduced, "mask allocation");
+   for (i = 0; full && reduced && i < OZ_HOME_COUNT + MENU_GLYPH_COUNT; i++)
    {
       unsigned step;
-      unsigned icon = ozone_home_style[i].shape;
-      unsigned slot = ozone_home_icon_slot(i);
-      CHECK(slot <= i && ozone_home_style[slot].shape == icon,
-            "Home mask owner has the same shape");
+      if (i < OZ_HOME_COUNT)
+      {
+         unsigned slot = ozone_home_icon_slot(i);
+         CHECK(slot <= i && ozone_home_style[slot].shape == ozone_home_style[i].shape,
+               "Home mask owner has the same shape");
+      }
       for (step = 2; step <= 4; step *= 2)
       {
          unsigned side = OZONE_ICON_SIZE / step;
          unsigned x, y, j = 0;
-         CHECK(ozone_sidebar_mask(full, icon, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
-               "native Home mask size");
-         CHECK(ozone_sidebar_mask(reduced, icon, side) == side,
-               "reduced Home mask size");
+         if (i < OZ_HOME_COUNT)
+         {
+            unsigned icon = ozone_home_style[i].shape;
+            CHECK(ozone_sidebar_mask(full, icon, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
+                  "native Home mask size");
+            CHECK(ozone_sidebar_mask(reduced, icon, side) == side,
+                  "reduced Home mask size");
+         }
+         else
+         {
+            unsigned glyph = i - OZ_HOME_COUNT;
+            CHECK(menu_settings_icon_render(full, glyph, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
+                  "native settings mask size");
+            CHECK(menu_settings_icon_render(reduced, glyph, side) == side,
+                  "reduced settings mask size");
+         }
          for (y = 0; y < OZONE_ICON_SIZE; y += step)
             for (x = 0; x < OZONE_ICON_SIZE; x += step)
             {
@@ -78,7 +92,7 @@ static void check_home_masks(void)
                full[j++] = 0xffffffu | (((sum + count / 2) / count) << 24);
             }
          CHECK(!memcmp(full, reduced, j * sizeof(*reduced)),
-               "Home mask reduction matches full coverage");
+               "mask reduction matches full coverage");
       }
    }
    CHECK(ozone_home_icon_slot(OZ_HOME_MENU) == OZ_HOME_RECENT
@@ -4405,7 +4419,7 @@ int main(void)
    check_sidebar_label_collision();
    check_header_ticker(ozone);
    check_icon_masks();
-   check_home_masks();
+   check_reduced_masks();
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);

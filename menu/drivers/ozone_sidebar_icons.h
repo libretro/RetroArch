@@ -949,10 +949,7 @@ static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
 {
    unsigned i;
    if (icon >= OZONE_SHAPE_SETTINGS_FIRST && icon < OZONE_SHAPE_BORDER)
-   {
-      menu_settings_icon_render(p, icon - OZONE_SHAPE_SETTINGS_FIRST);
-      return OZONE_ICON_SIZE;
-   }
+      return menu_settings_icon_render(p, icon - OZONE_SHAPE_SETTINGS_FIRST, limit);
    if (icon >= OZ_SYS_CPC && icon != OZONE_SHAPE_LAST)
    {
       unsigned id = icon - OZ_SYS_CPC + (icon < OZONE_SHAPE_LAST ? 1 : 0);

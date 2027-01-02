@@ -5,7 +5,7 @@
 #if defined(HAVE_OZONE) || defined(HAVE_XMB)
 #include "menu_settings_icons.h"
 
-void menu_settings_icon_render(uint32_t *p, unsigned glyph)
+unsigned menu_settings_icon_render(uint32_t *p, unsigned glyph, unsigned limit)
 {
    unsigned i;
    memset(p, 0, MENU_ART_SIZE * MENU_ART_SIZE * sizeof(*p));
@@ -142,7 +142,7 @@ void menu_settings_icon_render(uint32_t *p, unsigned glyph)
          OZ_BOX(43,31,7,7,2,true);
          break;
    }
-   ozone_icon_resolve(p);
+   return ozone_icon_resolve_size(p, limit);
 }
 #endif
 
