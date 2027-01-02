@@ -16,7 +16,7 @@ MODES  := startup startup-always startup-outside startup-cached \
           seed-said runahead \
           load-once park-ends builtin clipboard-image builtin-first-press fw-stack fw-contentless \
           fw-hidden-confirm fw-null fw-twice fw-cancel-restores \
-          fw-load-once fw-builtin missing-keeps \
+          fw-load-once fw-builtin missing-keeps share-keeps \
           warn-cancel-restores warn-cancel-live warn-cancel-startup fw-cancel-startup \
           session-park
 

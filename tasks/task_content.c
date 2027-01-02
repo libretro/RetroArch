@@ -132,6 +132,7 @@ void win32_window_release_kept(void);
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../share_cancel.h"
 #include "../core_session.h"
 #include "../verbosity.h"
 
@@ -2262,7 +2263,10 @@ enum content_load_stage
     * and whatever the entry point asked for after the load. */
    CONTENT_LOAD_STAGE_DRIVERS,
    CONTENT_LOAD_STAGE_FIRMWARE,
-   CONTENT_LOAD_STAGE_SESSION
+   CONTENT_LOAD_STAGE_SESSION,
+   /* Ahead of all others: a share is asked for the content on a task
+    * worker, presenting, with the old session still up. */
+   CONTENT_LOAD_STAGE_SHARE
 };
 
 /* What an entry point wants done once the load is through. */
@@ -2396,6 +2400,14 @@ struct content_load_job
    unsigned after;
    unsigned session_count;
    enum content_load_stage stage;
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+   enum content_load_stage share_next; /* the stage after the share's */
+   retro_time_t share_since;
+   uint32_t share_ask;   /* the task whose answer is waited for */
+   unsigned share_rom;   /* of a subsystem's, the one asked for */
+   int  share_there;     /* path_presence()'s answer */
+   bool share_told;      /* the player knows what is waited for */
+#endif
    bool staged;     /* advanced from the frame loop; else run in one go */
    bool verbosity;
    bool ok;
@@ -3104,11 +3116,28 @@ bool task_content_session_waiting(void)
    return content_load_job.stage == CONTENT_LOAD_STAGE_SESSION;
 }
 
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+static void content_load_cancel_before_core(struct content_load_job *job,
+      content_state_t *p_content, const char *error);
+#endif
+
 bool task_content_cancel_session_load(enum content_session_cancel reason)
 {
    retro_task_t *task = content_load_validation;
    struct content_load_job *job = &content_load_job;
    content_load_validation = NULL;
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+   /* Nothing is done yet for one that waits for a share */
+   if (job->stage == CONTENT_LOAD_STAGE_SHARE)
+   {
+      if (job->share_ask)
+         task_queue_cancel_ident(job->share_ask);
+      if (content_state_get_ptr()->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+         content_clear_subsystem();
+      job->after &= ~CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+      content_load_cancel_before_core(job, content_state_get_ptr(), NULL);
+   }
+#endif
    /* Validation never parks, so it does not need a queue wake. */
    if (task)
    {
@@ -4159,23 +4188,11 @@ static void content_load_cancel_before_core(struct content_load_job *job,
 }
 
 #ifdef CONTENT_LOAD_HAS_SNAPSHOT
-/* Whether the file at @path, or the archive it is in, is not there, and a
- * load of it is bound to fail for that. @core opens its content itself, or
- * is not known not to: it may make something else of a name, other than
- * where the folder went with its drive. */
-static bool content_load_path_is_gone(content_state_t *p_content,
+/* Whether @path is read into memory for @core. One that opens its content
+ * itself, or is not known not to, may make something else of a name. */
+static bool content_load_reads_path(content_state_t *p_content,
       const char *path, const char *core)
 {
-   char file[PATH_MAX_LENGTH];
-   char *slash;
-   char *delim;
-   if (     !path || !path_is_absolute(path) || strstr(path, "://")
-         || strlcpy(file, path, sizeof(file)) >= sizeof(file))
-      return false;
-   if ((delim = (char*)path_get_archive_delim(file)))
-      *delim = '\0';
-   if (path_is_valid(file))
-      return false;
 #ifdef HAVE_DYNAMIC
    if (core)
    {
@@ -4191,24 +4208,224 @@ static bool content_load_path_is_gone(content_state_t *p_content,
                   path_get_extension(path), &override))
             need_fullpath = override->need_fullpath;
       }
-      if (!need_fullpath)
-         return true;
+      return !need_fullpath;
    }
 #endif
+   return false;
+}
+
+/* Whether the file at @path, or the archive it is in, is not there, and a
+ * load of it is bound to fail for that: it is read for @core, or its folder
+ * went with its drive. */
+static bool content_load_path_is_gone(content_state_t *p_content,
+      const char *path, const char *core)
+{
+   char file[PATH_MAX_LENGTH];
+   char *slash;
+   char *delim;
+   if (     !path || !path_is_absolute(path) || strstr(path, "://")
+         || strlcpy(file, path, sizeof(file)) >= sizeof(file))
+      return false;
+   if ((delim = (char*)path_get_archive_delim(file)))
+      *delim = '\0';
+   if (path_is_valid(file))
+      return false;
+   if (content_load_reads_path(p_content, path, core))
+      return true;
    if (!(slash = (char*)find_last_slash(file)) || slash == file)
       return false;
    *slash = '\0';
    return path_dir_is_away(file);
 }
 
-/* A game that is running is not closed for one that is not there: says
- * which, and the load ends before anything is done for it. */
+/* Says that @path is not there, and ends the load before anything is done
+ * for it. */
+static void content_load_refuse_path(struct content_load_job *job,
+      content_state_t *p_content, const char *path)
+{
+   const char *why = msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY);
+   size_t _len     = strlen(why) + strlen(path) + 4;
+   char *msg       = (char*)malloc(_len);
+   if (msg)
+   {
+      snprintf(msg, _len, "%s \"%s\"", why, path);
+      RARCH_ERR("[Content] %s\n", msg);
+      runloop_msg_queue_push(msg, _len - 1, 2, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+      content_clear_subsystem();
+   /* The game goes on, with no menu over it for a load from outside the
+    * menu. With no game, there is only the menu to go back to. */
+   if (!content_load_prev_ran())
+      job->after |=  CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+   else if (job->after & CONTENT_LOAD_AFTER_HISTORY_UI)
+      job->after &= ~CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+   content_load_cancel_before_core(job, p_content, msg);
+   free(msg);
+}
+
+/* The core the load is for, NULL for one that is built in, or for a
+ * subsystem's content */
+static const char *content_load_core_path(const content_state_t *p_content)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   enum rarch_core_type type   = runloop_st->current_core_type;
+   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+      return NULL;
+   if (runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+      type = runloop_st->explicit_current_core_type;
+   /* Still the session's that is up, where no game is running */
+   return (type == CORE_TYPE_PLAIN || type == CORE_TYPE_DUMMY)
+      ? path_get(RARCH_PATH_CORE) : NULL;
+}
+
+/* What is loaded from a share RetroArch's own client reaches, from
+ * job->share_rom on: NULL for nothing more */
+static const char *content_load_share_path(struct content_load_job *job,
+      content_state_t *p_content)
+{
+   const char *path;
+   if (!content_load_prev.valid || job->session_count)
+      return NULL;
+   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+   {
+      for (; (int)job->share_rom < p_content->pending_subsystem_rom_num;
+            job->share_rom++)
+         if (path_is_share(
+               p_content->pending_subsystem_content_paths[job->share_rom]))
+            return p_content->pending_subsystem_content_paths[job->share_rom];
+      return NULL;
+   }
+   path = path_get(RARCH_PATH_CONTENT);
+   return (!job->share_rom && path_is_share(path)) ? path : NULL;
+}
+
+/* A question to a share. It may outlive the load that asked. */
+struct content_load_ask
+{
+   int there;
+   char path[1];
+};
+
+static bool content_load_ask_cancelled(void *data)
+{
+   return (task_get_flags((retro_task_t*)data)
+         & RETRO_TASK_FLG_CANCELLED) != 0;
+}
+
+static void content_load_ask_handler(retro_task_t *task)
+{
+   struct content_load_ask *ask = (struct content_load_ask*)task->state;
+   vfs_cancel_t scope;
+   share_cancel_begin(&scope, content_load_ask_cancelled, task);
+   ask->there = path_presence(ask->path);
+   share_cancel_end();
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void content_load_ask_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   struct content_load_ask *ask = (struct content_load_ask*)task->state;
+   struct content_load_job *job = &content_load_job;
+   (void)task_data; (void)user_data; (void)err;
+   if (     job->stage     == CONTENT_LOAD_STAGE_SHARE
+         && job->share_ask == task->ident)
+   {
+      job->share_there = ask->there;
+      job->share_ask   = 0;
+   }
+}
+
+static void content_load_ask_cleanup(retro_task_t *task)
+{
+   free(task->state);
+}
+
+/* On an extra worker where there is one: the others' work does not wait
+ * for the share, nor this for theirs. */
+static bool content_load_ask_push(struct content_load_job *job,
+      const char *path)
+{
+   char *delim;
+   retro_task_t *task;
+   size_t _len                  = strlen(path) + 1;
+   struct content_load_ask *ask = (struct content_load_ask*)
+      calloc(1, sizeof(*ask) + _len);
+   if (!ask)
+      return false;
+   if (!(task = task_init()))
+   {
+      free(ask);
+      return false;
+   }
+   memcpy(ask->path, path, _len);
+   if ((delim = (char*)path_get_archive_delim(ask->path)))
+      *delim = '\0';
+   task->state     = ask;
+   task->handler   = content_load_ask_handler;
+   task->callback  = content_load_ask_done;
+   task->cleanup   = content_load_ask_cleanup;
+   task->flags    |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+   job->share_ask  = task->ident;
+   if (task_queue_push(task))
+      return true;
+   job->share_ask  = 0;
+   free(task);
+   free(ask);
+   return false;
+}
+
+/* The share stage: waits for the answer, and ends the load for content
+ * that is not there, or a share that does not say. */
+static void content_load_share_step(struct content_load_job *job,
+      content_state_t *p_content)
+{
+   const char *path = content_load_share_path(job, p_content);
+   if (job->share_ask)
+   {
+      /* A share that answers at once has nothing said about it */
+      if (     !job->share_told && path
+            && cpu_features_get_time_usec() - job->share_since > 500000)
+      {
+         char msg[NAME_MAX_LENGTH + 64];
+         size_t _len     = snprintf(msg, sizeof(msg), "%s: \"%s\"",
+               msg_hash_to_str(MSG_LOADING_CONTENT_FILE),
+               path_basename(path));
+         job->share_told = true;
+         runloop_msg_queue_push(msg, MIN(_len, sizeof(msg) - 1), 1, 180,
+               false, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+               MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+      return;
+   }
+   if (path && job->share_since)
+   {
+      if (     job->share_there < 0
+            || (  !job->share_there
+               && content_load_reads_path(p_content, path,
+                     content_load_core_path(p_content))))
+      {
+         content_load_refuse_path(job, p_content, path);
+         return;
+      }
+      job->share_rom++;
+      path = content_load_share_path(job, p_content);
+   }
+   if (path && content_load_ask_push(job, path))
+   {
+      if (!job->share_since)
+         job->share_since = cpu_features_get_time_usec();
+      return;
+   }
+   job->stage = job->share_next;
+}
+
+/* A game that is running is not closed for one that is not there. */
 static bool content_load_keeps_game(struct content_load_job *job,
       content_state_t *p_content)
 {
-   const char *why;
-   char *msg;
-   size_t _len;
    int i;
    const char *path = NULL;
    if (     !content_load_prev.valid
@@ -4230,20 +4447,7 @@ static bool content_load_keeps_game(struct content_load_job *job,
       path = path_get(RARCH_PATH_CONTENT);
    if (!path)
       return false;
-
-   why  = msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY);
-   _len = strlen(why) + strlen(path) + 4;
-   if ((msg = (char*)malloc(_len)))
-   {
-      snprintf(msg, _len, "%s \"%s\"", why, path);
-      RARCH_ERR("[Content] %s\n", msg);
-      runloop_msg_queue_push(msg, _len - 1, 2, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-   }
-   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
-      content_clear_subsystem();
-   content_load_cancel_before_core(job, p_content, msg);
-   free(msg);
+   content_load_refuse_path(job, p_content, path);
    return true;
 }
 #endif
@@ -4257,6 +4461,11 @@ static void content_load_step(struct content_load_job *job,
 
    switch (job->stage)
    {
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+      case CONTENT_LOAD_STAGE_SHARE:
+         content_load_share_step(job, p_content);
+         break;
+#endif
       case CONTENT_LOAD_STAGE_FIRMWARE:
 #ifdef HAVE_MENU
 #ifdef CONTENT_LOAD_HAS_SNAPSHOT
@@ -4471,6 +4680,8 @@ bool task_content_is_load_stage(const retro_task_t *task)
        && (enum content_load_stage)(uintptr_t)task->state
           != CONTENT_LOAD_STAGE_CLOSE_WAIT
        && (enum content_load_stage)(uintptr_t)task->state
+          != CONTENT_LOAD_STAGE_SHARE
+       && (enum content_load_stage)(uintptr_t)task->state
           != CONTENT_LOAD_STAGE_FIRMWARE;
 }
 
@@ -4577,6 +4788,13 @@ static bool content_load_session(content_ctx_info_t *info,
 
    if (staged)
    {
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+      if (!session_core && content_load_share_path(job, p_content))
+      {
+         job->share_next = job->stage;
+         job->stage      = CONTENT_LOAD_STAGE_SHARE;
+      }
+#endif
       if (!content_load_push_stage(job))
       {
          content_load_job_free(job);

@@ -1075,6 +1075,32 @@ bool __wrap_core_info_find(const char *core_path, core_info_t **core_info)
 }
 #endif
 
+#ifdef CORE_LOAD_PATHS_WRAP
+/* What the share says to path_presence(), SHARE_SILENT while it has yet
+ * to, and how often it was asked */
+#define SHARE_SILENT 2
+static retro_atomic_int_t share_says;
+static retro_atomic_int_t share_asked;
+
+int __real_path_presence(const char *path);
+int __wrap_path_presence(const char *path);
+int __wrap_path_presence(const char *path)
+{
+   int i;
+   if (!path_is_share(path))
+      return __real_path_presence(path);
+   retro_atomic_fetch_add_int(&share_asked, 1);
+   for (i = 0; i < 5000; i++)
+   {
+      int says = retro_atomic_load_acquire_int(&share_says);
+      if (says != SHARE_SILENT)
+         return says;
+      retro_sleep(1);
+   }
+   return -1;
+}
+#endif
+
 static bool fw_box_up(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1906,6 +1932,98 @@ static void mode_missing_keeps(void)
    CHECK(!told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, ""),
          "a game that is there was said not to be");
 }
+
+#ifdef CORE_LOAD_PATHS_WRAP
+/* A Run of @path by @core from a share that does not answer yet: frames go
+ * on meanwhile, with the running game still loaded */
+static void share_run(const char *core, const char *path)
+{
+   content_ctx_info_t info;
+   int asked = retro_atomic_load_acquire_int(&share_asked);
+   memset(&info, 0, sizeof(info));
+   retro_atomic_store_release_int(&share_says, SHARE_SILENT);
+   task_push_load_content_from_playlist_from_menu(core, path, "share",
+         &info, NULL, NULL);
+   fw_pump(40);
+   CHECK(task_content_load_pending() && runloop_is_content_switching(),
+         "the Run did not wait for the share");
+   CHECK(retro_atomic_load_acquire_int(&share_asked) == asked + 1,
+         "the share was not asked once");
+   CHECK(runloop_state_get_ptr()->lib_handle == fw_ran.handle
+         && runloop_is_inited(), "the game closed ahead of the answer");
+}
+
+static bool share_past(void)
+{
+   return !task_content_load_pending()
+      || runloop_state_get_ptr()->lib_handle != fw_ran.handle;
+}
+
+/* A share is asked for the game with the running one still up */
+static void mode_share_keeps(void)
+{
+   content_ctx_info_t info;
+   const char *game_b = "smb://127.0.0.1/none/games/other.bin";
+   const char *zip_b  = "nfs://127.0.0.1/games/other.zip#other.bin";
+   snprintf(game, sizeof(game), "%s/title.bin", dir);
+   write_file(game);
+   set_threaded();
+   pump(2);
+   staged_trust(good_core);
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_content_from_playlist_from_menu(good_core, game,
+            "first", &info, NULL, NULL), "the first Run was not started");
+   CHECK(wait_for(good_runs_game, 600), "the first Run did not run");
+   fw_record(&fw_ran);
+   told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
+
+   share_run(good_core, game_b);
+   retro_atomic_store_release_int(&share_says, -1);
+   missing_check_kept(game_b, "a silent share's game closed the running one");
+
+   share_run(good_core, zip_b);
+   retro_atomic_store_release_int(&share_says, 0);
+   missing_check_kept(zip_b, "a game not on its share closed the running one");
+
+   /* Closing or quitting does not wait for it, nor does its late answer
+    * say anything to the load after it */
+   share_run(good_core, game_b);
+   task_content_cancel_session_load(CONTENT_SESSION_CANCEL_CLOSE);
+   CHECK(!task_content_load_pending() && !runloop_is_content_switching(),
+         "a cancelled Run still waited for the share");
+   CHECK(good_runs_game()
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), fw_ran.content)
+         && string_is_equal(path_get(RARCH_PATH_BASENAME), fw_ran.basename),
+         "a cancelled Run changed the session");
+   CHECK(!told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, ""),
+         "a cancelled Run was said to have failed");
+   retro_atomic_store_release_int(&share_says, 0);
+   fw_pump(30);
+   CHECK(good_runs_game() && !told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, ""),
+         "the late answer did something");
+
+   /* One that is there goes on to load */
+   share_run(good_core, game_b);
+   retro_atomic_store_release_int(&share_says, 1);
+   CHECK(wait_for(share_past, 600), "the Run did not go on");
+   CHECK(!told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, ""),
+         "a game that is there was said not to be");
+   for (; task_content_load_pending();)
+      pump(1);
+
+   /* With no game running either, the core is not started for it */
+   CHECK(is_dummy(), "a game no server has was loaded");
+   told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
+   retro_atomic_store_release_int(&share_says, -1);
+   memset(&info, 0, sizeof(info));
+   task_push_load_content_from_playlist_from_menu(good_core, game_b, "share",
+         &info, NULL, NULL);
+   for (; task_content_load_pending();)
+      pump(1);
+   CHECK(is_dummy() && told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, game_b) == 1,
+         "the game on the silent share was not named");
+}
+#endif
 
 /* core's Run, cancelled at its box, leaves the session fw_ran
  * recorded, the running core or the dummy session, and its subsystem;
@@ -4243,6 +4361,12 @@ int main(int argc, char *argv[])
          mode_fw_contentless();
       else if (string_is_equal(mode, "missing-keeps"))
          mode_missing_keeps();
+      else if (string_is_equal(mode, "share-keeps"))
+#ifdef CORE_LOAD_PATHS_WRAP
+         mode_share_keeps();
+#else
+         fprintf(stderr, "share-keeps: needs ld's --wrap\n");
+#endif
       else if (string_is_equal(mode, "fw-hidden-confirm"))
          mode_fw_hidden_confirm();
       else if (string_is_equal(mode, "fw-null"))

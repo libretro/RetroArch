@@ -61,7 +61,7 @@ wrap_cflags=
 wrap_ldflags=
 if [ "$(uname -s)" != Darwin ]; then
    wrap_cflags=-DCORE_LOAD_PATHS_WRAP
-   wrap_ldflags=-Wl,--wrap=core_check_quick,--wrap=libretro_get_system_info,--wrap=core_info_find
+   wrap_ldflags=-Wl,--wrap=core_check_quick,--wrap=libretro_get_system_info,--wrap=core_info_find,--wrap=path_presence
 fi
 
 sed -e "s#-o $objdir/retroarch\.o#$wrap_cflags -o $out/harness_main.o#" \
