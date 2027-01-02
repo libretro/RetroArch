@@ -84,6 +84,26 @@ static UINT WINAPI test_raw_buffer(PRAWINPUT buf, PUINT size, UINT header)
    unsigned i;
    if (!test_bulk)
       return GetRawInputBuffer(buf, size, header);
+   if (test_bulk == 2)
+   {
+      static const int dx[] = { 32760, 20, -3, 0, -5, -1, 6 };
+      if (*size < 7 * 64)
+         return (UINT)-1;
+      memset(buf, 0, 7 * 64);
+      for (i = 0; i < 7; i++)
+      {
+         RAWINPUT *ri = (RAWINPUT*)((BYTE*)buf + i * 64);
+         RAWMOUSE *m  = (RAWMOUSE*)((BYTE*)&ri->data + test_shift);
+         ri->header.dwType  = RIM_TYPEMOUSE;
+         ri->header.dwSize  = 64;
+         ri->header.hDevice = (HANDLE)(uintptr_t)(i == 6 ? 2 : 1);
+         m->lLastX = dx[i];
+         m->lLastY = -dx[i];
+         if (i == 3)
+            m->usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN;
+      }
+      return 7;
+   }
    if (*size < 3 * 64)
       return (UINT)-1;
    memset(buf, 0, 3 * 64);
@@ -484,6 +504,33 @@ static void winraw_test_press(winraw_input_t *input, unsigned mcode)
    input->kb_keys[bit >> 3] |= (uint8_t)(1 << (bit & 7));
 }
 
+static void test_mouse_motion(void)
+{
+   static winraw_input_t input;
+   static winraw_mouse_t mice[2];
+   winraw_mouse_t *saved = g_mice;
+   unsigned i;
+   g_mice = mice;
+   input.mouse_cnt = 2;
+   for (i = 0; i < 2; i++)
+      mice[i].hnd = (HANDLE)(uintptr_t)(i + 1);
+   test_shift = winraw_wow64_shift();
+   test_bulk  = 2;
+   winraw_drain(&input);
+   CHECK(input.drained == 7, "mouse report count");
+   CHECK(retro_atomic_load_relaxed_int(&mice[0].buttons), "lost click");
+   CHECK(retro_atomic_load_relaxed_int(&mice[1].dlt)
+         == (int)VIDEO_POS_PACK(6, -6), "mixed mice");
+   CHECK(retro_atomic_load_relaxed_int(&mice[0].dlt)
+         == (int)VIDEO_POS_PACK(32758, -32759), "motion after click");
+   retro_atomic_store_relaxed_int(&mice[0].device, RETRO_DEVICE_LIGHTGUN);
+   winraw_drain(&input);
+   CHECK(retro_atomic_load_relaxed_int(&mice[0].dlt)
+         == (int)VIDEO_POS_PACK(-1, 1), "lightgun last movement");
+   test_bulk = 0;
+   g_mice = saved;
+}
+
 int main(void)
 {
    DWORD  main_tid = GetCurrentThreadId();
@@ -492,6 +539,7 @@ int main(void)
    unsigned i;
    bool   raw_arrives = false;
 
+   test_mouse_motion();
    vt_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
    vt_quit  = CreateEventA(NULL, TRUE, FALSE, NULL);
    vt       = CreateThread(NULL, 0, video_thread, NULL, 0, NULL);
