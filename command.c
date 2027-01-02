@@ -7148,13 +7148,13 @@ static size_t command_event_delete_state(char *s, size_t len, bool *ret)
       filestream_delete(path);
    }
 
+   /* Refresh even on failure. The file may have disappeared while
+    * the delete confirmation was open. */
+   runloop_savestate_files_changed();
+   command_event_refresh_savestate_thumbnail();
+
    if (*ret)
    {
-      runloop_savestate_files_changed();
-
-      /* Menu must be refreshed because delete does not resume */
-      command_event_refresh_savestate_thumbnail();
-
       if (state_slot < 0)
          return strlcpy(s,
                msg_hash_to_str(MSG_DELETED_STATE_AUTO), len);
