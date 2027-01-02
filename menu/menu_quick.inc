@@ -42,6 +42,12 @@ static retro_atomic_int_t quick_lock, quick_visible;
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
+static struct
+{
+   bool bar, moved;
+   int y, offset;
+   size_t start, index;
+} quick_drag;
 static int quick_pressed_slot;
 enum { QUICK_HIT_COMPARE = -7, QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
@@ -698,6 +704,73 @@ static float quick_progress(retro_time_t elapsed)
    return 1.0f - (1.0f-t)*(1.0f-t)*(1.0f-t);
 }
 
+/* The pinned Edit tile is outside both the track and its range. */
+static int quick_thumb(const struct quick_column *col, int row, int *height)
+{
+   int track = (col->count - col->pinned) * row;
+   *height = MAX(MAX(1, row/16), (int)((size_t)track *
+         (col->count - col->pinned) / (col->total - col->pinned)));
+   return row + (int)((track - *height) * col->start / (col->total - col->count));
+}
+
+static bool quick_custom_list(void)
+{
+   return quick_editor.mode && quick_editor.mode != QUICK_ITEMS;
+}
+
+static void quick_scroll_to(struct menu_state *st, int64_t index)
+{
+   bool custom = quick_custom_list();
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   size_t count = custom ? (size_t)quick_edit_count() : (list ? list->size : 0);
+   if (!count)
+      return;
+   index = MAX(0, MIN(index, (int64_t)count - 1));
+   if (custom)
+      quick_edit_select((int)index);
+   else
+      menu_tiles_select((size_t)index);
+}
+
+/* Keep the grab point fixed even if the pointer leaves the narrow bar.
+ * The list normally centres its selection, so select the middle row of
+ * the requested window except at the two ends. */
+static void quick_drag_to(struct menu_state *st, const struct quick_column *col,
+      int row, int y)
+{
+   int rows = col->count - col->pinned;
+   int delta = quick_drag.y - y;
+   int64_t first, last = (int64_t)col->total - col->count;
+   if (last <= 0 || !rows)
+      return;
+   if (quick_drag.bar)
+   {
+      int height, travel, pos;
+      quick_thumb(col, row, &height);
+      travel = rows * row - height;
+      if (travel <= 0)
+         return;
+      pos = MAX(0, MIN(travel, y - row - quick_drag.offset));
+      first = (last * pos + travel/2) / travel;
+   }
+   else
+   {
+      int steps = (delta + (delta < 0 ? -row/2 : row/2)) / row;
+      if (!steps && !quick_drag.moved)
+         return;
+      first = MAX(0, MIN(last, (int64_t)quick_drag.start + steps));
+   }
+   if (first == (int64_t)quick_drag.start)
+   {
+      if (quick_drag.moved)
+         quick_scroll_to(st, quick_drag.index);
+      return;
+   }
+   quick_drag.moved = true;
+   quick_scroll_to(st, !first ? 0 : first == last ?
+         last + rows - 1 : first + rows/2);
+}
+
 static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, bool software)
 {
    struct quick_page *q = &quick_main;
@@ -773,6 +846,13 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             ? q->left + q->slide + q->width : 0;
       quick_opened = now;
       quick_press = -1;
+   }
+   if (quick_press >= 0 && (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED) &&
+         (quick_drag.bar || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)) &&
+         (unsigned)VIDEO_POS_Y(pos) < (unsigned)h)
+   {
+      quick_drag_to(st, col, q->row, VIDEO_POS_Y(pos));
+      selected = st->selection_ptr;
    }
    if (quick_overwrite_until && (now >= quick_overwrite_until ||
          quick_overwrite_slot != config_get_ptr()->ints.state_slot ||
@@ -1151,7 +1231,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    struct menu_row_view entry;
    static char path[NAME_MAX_LENGTH], label[MENU_LABEL_MAX_LENGTH];
    int hit, press = quick_press;
-   bool custom = quick_editor.mode && quick_editor.mode != QUICK_ITEMS;
+   bool custom = quick_custom_list();
    *result = 0;
    if (!list || (!custom && list->size != col->total) || q->width < 2*q->row ||
          !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
@@ -1190,22 +1270,30 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    }
    if (down)
    {
+      int edge = q->left + q->slide + q->width;
+      int reach = MAX(4, q->row / (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN ? 4 : 7));
+      quick_drag.bar = quick_drag.moved = false;
+      quick_drag.y = y;
+      quick_drag.start = col->start;
+      quick_drag.index = custom ? (size_t)quick_editor.index : st->selection_ptr;
+      if (col->total > (size_t)col->count && x >= edge - reach && x < edge &&
+            y >= q->row && y < (col->count-col->pinned+1)*q->row)
+      {
+         int height, top = quick_thumb(col, q->row, &height);
+         quick_drag.bar = true;
+         quick_drag.offset = y >= top && y < top + height ? y - top : height/2;
+         quick_drag_to(st, col, q->row, y);
+      }
       quick_press = hit;
       quick_pressed_slot = q->preview_slot;
       return true;
    }
    quick_press = -1;
-   if (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
+   if (press >= 0 && (quick_drag.bar || quick_drag.moved ||
+         gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN ||
+         (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)))
    {
-      size_t index = custom ? (size_t)quick_editor.index : st->selection_ptr;
-      if (custom)
-      {
-         quick_edit_select(gesture == MENU_INPUT_GESTURE_SWIPE_UP ?
-               MIN((int)index+4,quick_edit_count()-1) : MAX((int)index-4,0));
-         return true;
-      }
-      menu_tiles_select(gesture == MENU_INPUT_GESTURE_SWIPE_UP ?
-            MIN(index + 4, list->size - 1) : index > 4 ? index - 4 : 0);
+      quick_drag_to(st, col, q->row, y);
       return true;
    }
    if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||

@@ -347,10 +347,8 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
    }
    if (!labels && active && col->total > (size_t)col->count)
    {
-      int track = (col->count-col->pinned)*u;
-      int height = MAX(gap,(int)(track*col->count/col->total));
-      menu_tile_rect(info,origin+span-gap,u+(int)((track-height)*col->start/
-               (col->total-col->count)),gap,height,theme->scrollbar);
+      int height, top = quick_thumb(col, u, &height);
+      menu_tile_rect(info,origin+span-gap,top,gap,height,theme->scrollbar);
    }
    return overflow;
 }
@@ -723,6 +721,12 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             canvas->text(data,x+padding,y,width-padding-value-gap-(item->running ? u : 0),caption,color);
          if (value && width >= 2*u)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
+      }
+      if (active && col->total > (size_t)col->count)
+      {
+         int height, top = quick_thumb(col, u, &height);
+         int bar = MAX(1,u/16);
+         canvas->rect(data,x+width-bar,top,bar,height,QUICK_ACCENT);
       }
    }
    if (q->slot_actions || q->compare_action)

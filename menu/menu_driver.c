@@ -14958,7 +14958,10 @@ unsigned menu_event(
    unsigned menu_cancel_btn = menu_button_id(MENU_ACTION_CANCEL, settings);
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
+         /* Quick Menu taps dispatch on release. A synthetic OK on
+          * press would activate the focused row before a drag starts. */
          || (   !active_pointer_disabled
+             && !menu_quick_active()
              && menu_input->pointer.type != MENU_POINTER_DISABLED
              && !menu_input->select_inhibit
              && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
