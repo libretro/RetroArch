@@ -2529,7 +2529,10 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned first = track->selected && *track->above ? 0 : 1;
    unsigned end = track->selected && *track->below ? 3 : 2;
    unsigned y = 0, height = (end - first) * band;
-   bool hints = detached && !track->selected && vh >= 2 * band;
+   /* In a split the two control rows overlay the movie. Keep at least
+    * two thirds of the pane clear, even when the display is portrait. */
+   bool hints = track->focused && !track->selected
+         && (inset ? vh >= 2 * band : h >= 6 * band);
    char stamp[24];
    unsigned room, clock_width, baseline;
    unsigned pause_width = track->paused ? line : 0;
@@ -2543,7 +2546,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    size_t len;
    if (!font->font || !line)
       return;
-   if (hints)
+   if (detached && hints)
       height += band;
    if (track->selected || detached)
    {
@@ -2697,6 +2700,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    {
       unsigned i;
       bool drawn = false;
+      y = bottom - 2 * band;
       baseline = y + band / 2 + (int)font->line_centre_offset;
       room = w - 2 * pad;
       /* Prioritize transport when both localized hints cannot fit. */
