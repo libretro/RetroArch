@@ -354,37 +354,80 @@ static bool ozone_player_box(const ozone_handle_t *ozone, unsigned dims,
    return box->w >= 64 && box->h >= 100;
 }
 
+enum ozone_player_target
+{
+   OZ_PLAYER_NONE, OZ_PLAYER_TITLE, OZ_PLAYER_PICTURE, OZ_PLAYER_SEEK,
+   OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_FOCUS
+};
+
+static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
+{
+   if (x < b->x || x >= b->x + b->w || y < b->y || y >= b->y + b->h)
+      return OZ_PLAYER_NONE;
+   if (y < b->y + b->row)
+      return OZ_PLAYER_TITLE;
+   if (y < b->controls - b->row - b->row / 2)
+      return OZ_PLAYER_PICTURE;
+   if (y < b->controls)
+      return OZ_PLAYER_SEEK;
+   if (y < b->controls + b->row)
+      return OZ_PLAYER_PAUSE;
+   if (y < b->controls + 2 * b->row)
+      return OZ_PLAYER_STOP;
+   return OZ_PLAYER_FOCUS;
+}
+
+static int64_t ozone_player_seek_time(const ozone_player_box_t *b, int x, int64_t duration)
+{
+   int pad = MAX(2, b->w / 24);
+   int width = b->w - 2 * pad;
+   int offset = MAX(0, MIN(width, x - b->x - pad));
+   return duration / width * offset + (duration % width) * offset / width;
+}
+
 static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down, bool tap)
 {
    ozone_player_t *p = &ozone->player;
    ozone_player_box_t box;
-   bool inside = p->active && ozone_player_box(ozone, ozone->last_dims, p->focus, &box)
-         && x >= box.x && y >= box.y && y < box.y + box.h;
+   unsigned pressed = p->pressed;
+   unsigned target = p->active && ozone_player_box(ozone, ozone->last_dims, p->focus, &box)
+         ? ozone_player_target(&box, x, y) : OZ_PLAYER_NONE;
    if (down)
    {
-      p->pressed = inside;
-      return inside;
+      p->pressed = target;
+      return target != OZ_PLAYER_NONE;
    }
-   if (!p->pressed)
+   p->pressed = OZ_PLAYER_NONE;
+   if (!pressed)
       return false;
-   p->pressed = false;
-   if (inside && tap)
+   if (tap && target == pressed)
    {
-      int row = (y - box.controls) / box.row;
-      if (row >= 2)
-         p->focus = p->focus ? 0 : 1;
-      else
+      if (target == OZ_PLAYER_SEEK)
       {
-         p->focus = row == 1 ? 2 : 1;
+         gfx_thumbnail_playback_state_t state;
+         retro_time_t now = menu_driver_get_current_time();
+         if (gfx_thumbnail_get_playback_state(&ozone_side_media, now, &state)
+               && state.seekable && state.duration_us > 0)
+            gfx_thumbnail_seek(&ozone_side_media,
+                  ozone_player_seek_time(&box, x, state.duration_us), now);
+      }
+      else if (target == OZ_PLAYER_FOCUS)
+         p->focus = p->focus ? 0 : 1;
+      else if (target == OZ_PLAYER_STOP)
+         ozone_player_stop(ozone);
+      else if (target == OZ_PLAYER_PAUSE || target == OZ_PLAYER_PICTURE)
+      {
+         unsigned focus = p->focus;
+         p->focus = 1;
          ozone_player_action(ozone, MENU_ACTION_OK);
-         p->focus = 0;
+         p->focus = focus;
       }
    }
    return true;
 }
 
 static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
-      void *userdata, unsigned dims)
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix)
 {
    ozone_player_t *p = &ozone->player;
    const ozone_player_view_t *view;
@@ -409,7 +452,8 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          1.0f, 1.0f, NULL);
    if (view->ready)
    {
-      int64_t pos = view->state.position_us;
+      int64_t pos = view->state.seeking
+            ? view->state.seek_target_us : view->state.position_us;
       int64_t duration = view->state.duration_us;
       menu_media_controls_time(time, sizeof(time), pos, duration);
       if (duration > 0)
@@ -422,6 +466,15 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             gfx_display_draw_quad(disp, userdata, dims, b.x + pad, y,
                   VIDEO_SCALE_PACK(progress, MAX(2, pad / 4)), dims,
                   ozone->theme_dynamic.cursor_border, NULL);
+         if (view->state.seekable)
+         {
+            int knob = MAX(6, MIN(pad * 2, b.row / 3));
+            gfx_display_blend_begin(disp->dispctx, userdata);
+            ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_CIRCLE,
+                  b.x + pad + progress, y + MAX(2, pad / 4) / 2,
+                  knob, ozone->theme_dynamic.cursor_border);
+            gfx_display_blend_end(disp->dispctx, userdata);
+         }
       }
    }
    else
@@ -432,14 +485,22 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    {
       int top = b.controls + i * b.row;
       bool focused = view->focus == (unsigned)i + 1;
+      int icon = MIN(b.row * 3 / 4, width / 5);
+      float ink[16];
       enum msg_hash_enums label = i ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP
             : view->ready && view->state.paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
             : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE;
       if (focused)
          gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top,
                VIDEO_SCALE_PACK(width, b.row), dims, ozone->theme->selection, NULL);
+      ozone_home_tint(ink, i ? 0xED7086 : 0x28C8A1);
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix,
+            i ? OZ_HOME_CARD : view->ready && view->state.paused ? OZ_HOME_RESUME : OZ_VIEW_PAUSE,
+            b.x + pad + icon / 2, top + b.row / 2, i ? icon * 3 / 5 : icon, ink);
+      gfx_display_blend_end(disp->dispctx, userdata);
       ozone_home_text(ozone, dims, msg_hash_to_str(label), cx, top + b.row / 2,
-            width - pad, focused ? ozone->theme->text_selected_rgba
+            width - 2 * icon, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, false);
    }
    ozone_home_text(ozone, dims, msg_hash_to_str(view->focus

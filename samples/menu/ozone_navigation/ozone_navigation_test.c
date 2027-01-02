@@ -3476,6 +3476,17 @@ static void check_video_views(ozone_handle_t *ozone)
    }
    ozone->player.active = true;
    gfx_thumbnail_init_blank(&ozone_side_media);
+   {
+      ozone_player_box_t box = { 100, 50, 240, 420, 40, 350 };
+      CHECK(ozone_player_target(&box, 220, 310) == OZ_PLAYER_SEEK
+            && ozone_player_target(&box, 220, 350) == OZ_PLAYER_PAUSE
+            && ozone_player_target(&box, 220, 390) == OZ_PLAYER_STOP,
+            "Timeline, pause and stop have separate touch targets");
+      CHECK(ozone_player_seek_time(&box, 100, 9000000) == 0
+            && ozone_player_seek_time(&box, 220, 9000000) == 4500000
+            && ozone_player_seek_time(&box, 339, 9000000) == 9000000,
+            "Timeline maps the midpoint and clamps both margins");
+   }
    CHECK(!ozone_player_action(ozone, MENU_ACTION_DOWN), "The menu owns navigation during playback");
    CHECK(ozone_player_action(ozone, MENU_ACTION_SCAN) && ozone->player.focus == 1,
          "Y focuses the player");

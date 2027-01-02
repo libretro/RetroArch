@@ -769,7 +769,8 @@ typedef struct ozone_player
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
    unsigned focus;
-   bool active, pressed;
+   unsigned pressed;
+   bool active;
 } ozone_player_t;
 
 struct ozone_handle
@@ -10701,7 +10702,8 @@ static void ozone_player_stop(ozone_handle_t *ozone)
    unsigned slot;
    if (!p->active)
       return;
-   p->active = p->pressed = false;
+   p->active = false;
+   p->pressed = 0;
    p->focus = 0;
    slot = gfx_media_write_slot(&p->slots);
    p->pages[slot].active = false;
@@ -19505,7 +19507,7 @@ flush_first_layer:
    }
 
    if (!draw_osk && !video_info->menu.msgbox)
-      ozone_player_draw(ozone, p_disp, userdata, video_info->dims);
+      ozone_player_draw(ozone, p_disp, userdata, video_info->dims, mymat);
    gfx_media_receive_slot(&ozone->queue_slots);
    {
       const ozone_queue_page_t *page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
@@ -20449,7 +20451,7 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
             layout |= OZONE_MEDIA_FIRST;
       }
       ozone->player.focus = 0;
-      ozone->player.pressed = false;
+      ozone->player.pressed = 0;
       ozone_side_set_layout(layout);
    }
    else
