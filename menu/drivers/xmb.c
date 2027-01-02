@@ -10516,10 +10516,13 @@ static void xmb_load_mono_masks(xmb_handle_t *xmb, bool *built,
 {
    unsigned i, j;
    unsigned limit = menu_icon_limit(0);
-   menu_icon_batch_t *batch = menu_icon_batch_begin(
-         sizeof(struct gfx_mono_work) / sizeof(uint32_t), true, true);
+   unsigned canvas = sizeof(struct gfx_mono_work) / sizeof(uint32_t);
+   menu_icon_batch_t *batch = menu_icon_batch_begin(canvas, true, true);
+   menu_icon_batch_t *spare = NULL;
    if (!batch)
       return;
+   if (video_driver_thread_wrapper_active())
+      spare = menu_icon_batch_begin(canvas, true, true);
    for (i = 0; i < XMB_TEXTURE_GLYPH_FIRST; i++)
    {
       const char *name = xmb_texture_path(i);
@@ -10540,6 +10543,7 @@ static void xmb_load_mono_masks(xmb_handle_t *xmb, bool *built,
       surface = gfx_surface_still(&xmb->textures.list[i], filter);
       if (!surface)
          continue;
+      menu_icon_batch_advance(&batch, &spare);
       if (!menu_icon_batch_mask(batch, surface,
                xmb_mono_mask, (unsigned)icon, limit, rgba))
       {
@@ -10554,6 +10558,7 @@ static void xmb_load_mono_masks(xmb_handle_t *xmb, bool *built,
       built[i] = true;
    }
    menu_icon_batch_end(batch);
+   menu_icon_batch_end(spare);
 }
 
 static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)

@@ -31,6 +31,9 @@ void menu_icon_batch_submit(menu_icon_batch_t *batch, struct gfx_surface *surfac
 typedef void (*menu_icon_render_t)(struct texture_image *, unsigned, unsigned);
 bool menu_icon_batch_mask(menu_icon_batch_t *batch, struct gfx_surface *surface,
       menu_icon_render_t render, unsigned shape, unsigned limit, bool rgba);
+/* Before reserving a new canvas, post a full batch and rotate to an
+ * identical spare. End both batches before using their surfaces. */
+void menu_icon_batch_advance(menu_icon_batch_t **current, menu_icon_batch_t **spare);
 /* Finish pending uploads but retain the canvases for the next group. */
 void menu_icon_batch_flush(menu_icon_batch_t *batch);
 void menu_icon_batch_end(menu_icon_batch_t *batch);

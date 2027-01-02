@@ -591,6 +591,7 @@ opened:
 #endif
 #include "../tasks/task_image_art_path.h"
 #include <memory/mem_stats.h>
+#include <retro_atomic.h>
 #include "menu_icon_policy.h"
 
 static struct menu_icon_policy icon_policy = {256, 0, 256, 256};
@@ -611,6 +612,10 @@ struct menu_icon_batch
    bool sprite_masks;
    unsigned canvas;
    unsigned capacity;
+#ifdef HAVE_THREADS
+   retro_atomic_int_t uploaded;
+   bool queued;
+#endif
 };
 
 void menu_icon_configure(void)
@@ -871,6 +876,8 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
             + capacity * sizeof(uint32_t));
       if (batch)
       {
+         retro_atomic_int_init(&batch->uploaded, 0);
+         batch->queued = false;
          batch->sprite_masks = sprite_masks;
          batch->parallel = parallel;
          batch->canvas   = canvas_pixels;
@@ -909,22 +916,63 @@ static void menu_icon_render_mask(unsigned i, void *data)
       menu_icon_reduce(img, limit);
    }
 }
-#endif
 
-void menu_icon_batch_flush(menu_icon_batch_t *batch)
+static void menu_icon_batch_render(menu_icon_batch_t *batch)
 {
-#ifdef HAVE_THREADS
    unsigned i;
-   if (!batch || !batch->count)
-      return;
    for (i = 0; i < batch->count; i++)
       if (batch->masks[i].render)
       {
          image_texture_set_run_pooled(batch->count, menu_icon_render_mask, batch);
          break;
       }
-   if (gfx_surface_submit_stills_now(batch->slots, batch->images,
-            batch->count, batch->sprite_masks ? menu_icon_load_masks : NULL) != batch->count)
+}
+
+static unsigned menu_icon_batch_upload(menu_icon_batch_t *batch)
+{
+   return gfx_surface_submit_stills_now(batch->slots, batch->images,
+         batch->count, batch->sprite_masks ? menu_icon_load_masks : NULL);
+}
+
+static uintptr_t menu_icon_batch_post(void *data)
+{
+   menu_icon_batch_t *batch = (menu_icon_batch_t*)data;
+   unsigned uploaded = menu_icon_batch_upload(batch);
+   retro_atomic_store_release_int(&batch->uploaded, (int)uploaded);
+   return 0;
+}
+
+static uintptr_t menu_icon_batch_fence(void *data)
+{
+   (void)data;
+   return 0;
+}
+#endif
+
+void menu_icon_batch_flush(menu_icon_batch_t *batch)
+{
+#ifdef HAVE_THREADS
+   unsigned i, uploaded;
+   if (!batch || !batch->count)
+      return;
+   if (batch->queued)
+   {
+      int done = retro_atomic_load_acquire_int(&batch->uploaded);
+      if (done < 0)
+      {
+         /* Deferred commands precede a later mailbox command. */
+         video_thread_run_blocking(menu_icon_batch_fence, NULL);
+         done = retro_atomic_load_acquire_int(&batch->uploaded);
+      }
+      uploaded = (unsigned)done;
+      batch->queued = false;
+   }
+   else
+   {
+      menu_icon_batch_render(batch);
+      uploaded = menu_icon_batch_upload(batch);
+   }
+   if (uploaded != batch->count)
       for (i = 0; i < batch->count; i++)
       {
          struct texture_image *img = &batch->images[i];
@@ -935,6 +983,29 @@ void menu_icon_batch_flush(menu_icon_batch_t *batch)
    batch->count = batch->used = 0;
 #else
    (void)batch;
+#endif
+}
+
+void menu_icon_batch_advance(menu_icon_batch_t **current, menu_icon_batch_t **spare)
+{
+#ifdef HAVE_THREADS
+   menu_icon_batch_t *batch = *current;
+   if (!*spare || (batch->count < ARRAY_SIZE(batch->slots)
+            && batch->capacity - batch->used >= batch->canvas))
+      return;
+   menu_icon_batch_render(batch);
+   /* Finish the previous upload only after rasterizing the next
+    * group. Its surfaces are now safe to retry and its pixels reusable. */
+   menu_icon_batch_flush(*spare);
+   retro_atomic_store_release_int(&batch->uploaded, -1);
+   if (!video_thread_run_queued(menu_icon_batch_post, batch))
+      menu_icon_batch_post(batch);
+   batch->queued = true;
+   *current = *spare;
+   *spare = batch;
+#else
+   (void)current;
+   (void)spare;
 #endif
 }
 
