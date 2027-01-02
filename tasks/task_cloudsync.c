@@ -409,6 +409,8 @@ static INLINE enum task_cloud_sync_phase task_cloud_sync_phase_get(
 /* Forward declarations for conflict resolution */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_state);
+static bool task_cloud_sync_is_ruined(task_cloud_sync_state_t *sync_state,
+      const struct cloud_file *item);
 static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state);
@@ -4166,6 +4168,11 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    bool                     outdated   = false;
    const struct cloud_file *synced;
    size_t                   idx;
+   /* As in task_cloud_sync_check_server_current(): the next sync fetches */
+   bool                     ruined     = there && !rec->deleting && !same
+      && !string_is_empty(hash) && !string_is_equal(hash, CS_HASH_EMPTY)
+      && sync_state->conflict_resolution != 1
+      && task_cloud_sync_is_ruined(sync_state, rec->server_file);
 
    task_cloud_sync_large_end(rec);
    if (!there || (hash && !*hash))
@@ -4186,7 +4193,7 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
    /* This device's own, of a sync that was cut off before the manifest said
     * so, or empty as this device last had it: replaced as the one just read,
     * or as none, once */
-   if (     !rec->deleting && !same && !rec->again
+   if (     !rec->deleting && !same && !rec->again && !ruined
          && (  task_cloud_sync_journal_has(sync_state, key, hash)
             || (  string_is_equal(hash, CS_HASH_EMPTY)
                && (synced = cloud_manifest_find(sync_state->local_manifest, key))
@@ -4286,7 +4293,9 @@ static bool task_cloud_sync_refused(task_cloud_sync_fetch_state_t *rec,
          task_cloud_sync_add_to_updated_manifest(sync_state, key, was, false);
    }
    sync_state->need_manifest_uploaded = true;
-   if (outdated)
+   if (ruined)
+      RARCH_WARN(CSPFX "\"%s\" is empty or all zeros here, the next sync takes the server's.\n", key);
+   else if (outdated)
       RARCH_LOG(CSPFX "The server has a newer \"%s\", for the next sync.\n", key);
    else
    {
@@ -4382,7 +4391,8 @@ static void task_cloud_sync_version_to_replace(
  * on the server first: the manifest can have been lost and made again by
  * a device that does not know the file. A server that refuses to replace
  * another device's makes a conflict of it even where this device changed
- * nothing, and one that cannot refuse loses it.
+ * nothing, and one that cannot refuse loses it. One that a power loss has
+ * ruined is looked for too: a sync that was cut off can have sent it whole.
  */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state)
 {
@@ -4392,7 +4402,7 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
    RFILE            *file;
    char              name[48];
    size_t            cap;
-   const struct cloud_file       *synced;
+   const struct cloud_file       *row, *synced;
    task_cloud_sync_fetch_state_t *rec;
 
    if (task_cloud_sync_should_ignore_file(path))
@@ -4450,11 +4460,13 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
 
    task_cloud_sync_waiting_inc(sync_state);
    /* A server without a manifest was asked for every file already */
+   row    = cloud_manifest_find(sync_state->server_manifest, path);
+   synced = cloud_manifest_find(sync_state->local_manifest, path);
    if (     rec && sync_state->conflict_resolution != 1
          && !sync_state->server_unlisted
-         && !cloud_manifest_find(sync_state->server_manifest, path)
-         && (synced = cloud_manifest_find(sync_state->local_manifest, path))
-         && !string_is_empty(synced->hash))
+         && (  (!row && !string_is_empty(CS_FILE_HASH(synced)))
+            || (  string_is_empty(CS_FILE_HASH(row))
+               && task_cloud_sync_is_ruined(sync_state, item))))
    {
       rec->look = CS_LOOK_ASK;
       task_cloud_sync_large_begin(rec);

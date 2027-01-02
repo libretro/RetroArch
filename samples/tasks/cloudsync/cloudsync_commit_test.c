@@ -4697,6 +4697,87 @@ static void refused_empty_lanes(void)
    afresh();
 }
 
+/* A save that a power loss left empty or as zeros does not take the place
+ * of a good one on the server that its manifest does not have, nor is it a
+ * conflict with that. */
+static void ruined_lanes(void)
+{
+#define B_TWO { "saves/b.srm", TWO }, { NULL, NULL }
+   static const struct entry b_only[]  = { B_TWO };
+   static const struct entry both[]    = { { "saves/a.srm", ONE }, B_TWO };
+   static const struct entry theirs[]  = { { "saves/a.srm", NEW }, B_TWO };
+   static const struct entry gone[]    = { { "saves/a.srm", "" }, B_TWO };
+   static const struct entry ruins[][3] = {
+      { { "saves/a.srm", "693e9af84d3dfcc71e640e005bdc5e2e" }, B_TWO },
+      { { "saves/a.srm", NONE }, B_TWO } };
+#undef B_TWO
+   static const struct entry had[]     = { { "saves/a.srm", ONE },
+      { "saves/c.srm", ONE }, { "saves/d.srm", ONE }, { "saves/e.srm", ONE },
+      { NULL, NULL } };
+   static const struct stored none[]   = { { NULL, NULL } };
+   static const struct stored one_a[]  = { { "saves/a.srm", "one" }, { NULL, NULL } };
+   static const struct stored new_a[]  = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   char path[160];
+   int  empty;
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   for (empty = 0; empty < 2; empty++)
+   {
+      afresh();
+      put("b.srm", "two");
+      if (empty)
+         put_empty("a.srm");
+      else
+         put("a.srm", "\0\0\0");
+
+      /* Sent whole by a sync that was cut off, as a new one or after a
+       * delete */
+      there     = one_a;
+      journaled = a_one;
+      WANT(both, b_only, false);
+      diff("ruined, sent before", b_only, b_only, 0);
+      CHECK(!*sent && fetches == 1);
+      WANT(both, gone, false);
+      diff("ruined, sent before, anew", gone, gone, 0);
+      CHECK(!*sent && fetches == 1);
+      /* The choice is the player's */
+      WANT(ruins[empty], ruins[empty], false);
+      diff("ruined, keep local", b_only, b_only, 1);
+      CHECK(!strcmp(sent, "saves/a.srm ") && !fetches);
+      journaled = NULL;
+      WANT(both, both, false);
+      diff("ruined, one the manifest has forgotten", b_only, both, 0);
+      CHECK(!*sent && fetches == 1);
+
+      /* None there, and one that another device sends just then */
+      there      = none;
+      WANT(ruins[empty], ruins[empty], false);
+      diff("ruined, none there", b_only, b_only, 0);
+      CHECK(!strcmp(sent, "saves/a.srm ") && !strcmp(asked, "saves/a.srm=none "));
+      refuse     = "saves/a.srm";
+      there_then = new_a;
+      WANT(theirs, b_only, false);
+      diff("ruined, another's just then", b_only, b_only, 0);
+      CHECK(!strcmp(sent, "saves/a.srm "));
+      refuse     = NULL;
+      there      = there_then = NULL;
+
+      /* Alone in a directory that has lost the others: left alone as they
+       * are */
+      put("b.srm", NULL);
+      served     = one_a;
+      WANT(had, had, true);
+      diff("ruined, in a lost directory", had, had, 0);
+      CHECK(!*sent && !*deleted && !fetches && !drop_backups());
+
+      /* Synced as for the first time: the server's, and a backup */
+      put("b.srm", "two");
+      WANT(both, both, false);
+      diff("ruined, without a record", both, b_only, 0);
+      CHECK(!*sent && holds(path, "one") && drop_backups() == 1);
+   }
+   afresh();
+}
+
 /* A save that is left out of the server's manifest for it has gone with its
  * directory all the same, which the server's others must not pay for */
 #define TOP_FOUR { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, \
@@ -7292,6 +7373,7 @@ int main(void)
    deleted_with_unlisted_lanes();
    listed_whole_empty_there_lanes();
    look_lanes();
+   ruined_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();
