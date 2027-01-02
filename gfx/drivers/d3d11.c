@@ -84,7 +84,7 @@
 #include <libretro_d3d11.h>
 #include "../common/d3dcompiler_common.h"
 #include "../common/d3d_pass_code.h"
-#include "../common/d3d_builtin.h"
+#include "../common/d3d_shader_stage.h"
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
 #include "../common/d3d11_deferred_proxy.h"
@@ -1304,10 +1304,8 @@ static bool d3d11_init_shader(
       d3d11_shader_t*                 out,
       enum d3d11_feature_level_hint   hint)
 {
-   D3DBlob vs_code    = NULL;
-   D3DBlob ps_code    = NULL;
-   D3DBlob gs_code    = NULL;
-   bool success       = true;
+   d3d_shader_stage_t vs = {0}, ps = {0}, gs = {0};
+   bool success = true;
    const char *vs_str = NULL;
    const char *ps_str = NULL;
    const char *gs_str = NULL;
@@ -1331,61 +1329,36 @@ static bool d3d11_init_shader(
          break;
    }
 
-   if (!src) /* LPCWSTR filename */
-   {
-      if (vs_entry && !d3d_compile_from_file((LPCWSTR)src_name, vs_entry, vs_str, &vs_code))
-         success = false;
-      if (ps_entry && !d3d_compile_from_file((LPCWSTR)src_name, ps_entry, ps_str, &ps_code))
-         success = false;
-      if (gs_entry && !d3d_compile_from_file((LPCWSTR)src_name, gs_entry, gs_str, &gs_code))
-         success = false;
-   }
-   else if (!src_name) /* immutable built-in program */
-   {
-      if (vs_entry && !d3d_builtin_shader_named(src, vs_entry, vs_str, &vs_code))
-         success = false;
-      if (ps_entry && !d3d_builtin_shader_named(src, ps_entry, ps_str, &ps_code))
-         success = false;
-      if (gs_entry && !d3d_builtin_shader_named(src, gs_entry, gs_str, &gs_code))
-         success = false;
-   }
-   else /* char array */
-   {
-      if (vs_entry && !d3d_compile(src, size, (LPCSTR)src_name, vs_entry, vs_str, &vs_code))
-         success = false;
-      if (ps_entry && !d3d_compile(src, size, (LPCSTR)src_name, ps_entry, ps_str, &ps_code))
-         success = false;
-      if (gs_entry && !d3d_compile(src, size, (LPCSTR)src_name, gs_entry, gs_str, &gs_code))
-         success = false;
-   }
+   if (!d3d_shader_stage_load(&vs, src, size, src_name, vs_entry, vs_str))
+      success = false;
+   if (!d3d_shader_stage_load(&ps, src, size, src_name, ps_entry, ps_str))
+      success = false;
+   if (!d3d_shader_stage_load(&gs, src, size, src_name, gs_entry, gs_str))
+      success = false;
 
-   if (ps_code)
+   if (ps.data)
       device->lpVtbl->CreatePixelShader(
             device,
-            ps_code->lpVtbl->GetBufferPointer(ps_code),
-            ps_code->lpVtbl->GetBufferSize(ps_code),
+            ps.data, ps.size,
             NULL, &out->ps);
 
-   if (gs_code)
+   if (gs.data)
       device->lpVtbl->CreateGeometryShader(
             device,
-            gs_code->lpVtbl->GetBufferPointer(gs_code),
-            gs_code->lpVtbl->GetBufferSize(gs_code),
+            gs.data, gs.size,
             NULL, &out->gs);
 
-   if (vs_code)
+   if (vs.data)
    {
-      LPVOID buf_ptr  = vs_code->lpVtbl->GetBufferPointer(vs_code);
-      SIZE_T buf_size = vs_code->lpVtbl->GetBufferSize(vs_code);
-      device->lpVtbl->CreateVertexShader(device, buf_ptr, buf_size, NULL, &out->vs);
+      device->lpVtbl->CreateVertexShader(device, vs.data, vs.size, NULL, &out->vs);
       if (input_element_descs)
          device->lpVtbl->CreateInputLayout(device, input_element_descs, num_elements,
-               buf_ptr, buf_size, &out->layout);
+               vs.data, vs.size, &out->layout);
    }
 
-   Release(vs_code);
-   Release(ps_code);
-   Release(gs_code);
+   Release(vs.owner);
+   Release(ps.owner);
+   Release(gs.owner);
 
    return success;
 }
@@ -13528,19 +13501,19 @@ static const char d3d11_planar_cs_src[] =
  * failure turns planar textures off */
 static bool d3d11_planar_init(d3d11_video_t *d3d11)
 {
-   D3DBlob blob = NULL;
+   const void *bytes;
+   size_t length;
    D3D11_BUFFER_DESC desc;
    if (d3d11->planar_cs)
       return true;
    if (retro_atomic_load_acquire_int(&d3d11->planar_failed))
       return false;
    retro_atomic_store_release_int(&d3d11->planar_failed, 1);
-   if (!d3d_builtin_shader_named(d3d11_planar_cs_src, "main", "cs_5_0", &blob))
+   bytes = d3d_builtin_shader_data(d3d11_planar_cs_src, "main", "cs_5_0", &length);
+   if (!bytes)
       return false;
    d3d11->device->lpVtbl->CreateComputeShader(d3d11->device,
-         blob->lpVtbl->GetBufferPointer(blob),
-         blob->lpVtbl->GetBufferSize(blob), NULL, &d3d11->planar_cs);
-   Release(blob);
+         bytes, length, NULL, &d3d11->planar_cs);
    if (!d3d11->planar_cs)
       return false;
    desc.ByteWidth           = 80;
@@ -13565,15 +13538,15 @@ static bool d3d11_planar_init(d3d11_video_t *d3d11)
 
 static bool d3d11_planar_array_init(d3d11_video_t *video)
 {
-   D3DBlob blob = NULL;
+   const void *bytes;
+   size_t length;
    if (video->planar_array_cs)
       return true;
-   if (!d3d_builtin_shader_named("planar11_array", "main", "cs_5_0", &blob))
+   bytes = d3d_builtin_shader_data("planar11_array", "main", "cs_5_0", &length);
+   if (!bytes)
       return false;
    video->device->lpVtbl->CreateComputeShader(video->device,
-         blob->lpVtbl->GetBufferPointer(blob),
-         blob->lpVtbl->GetBufferSize(blob), NULL, &video->planar_array_cs);
-   Release(blob);
+         bytes, length, NULL, &video->planar_array_cs);
    if (!video->planar_array_cs)
       return false;
    return true;
@@ -15140,13 +15113,13 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
       return false;
    if (!video->sprites.mask_ps)
    {
-      D3DBlob blob = NULL;
-      if (!d3d_builtin_shader_named("mask_array", "PSMain", "ps_4_0", &blob))
+      const void *bytes;
+      size_t length;
+      bytes = d3d_builtin_shader_data("mask_array", "PSMain", "ps_4_0", &length);
+      if (!bytes)
          return false;
       video->device->lpVtbl->CreatePixelShader(video->device,
-            blob->lpVtbl->GetBufferPointer(blob),
-            blob->lpVtbl->GetBufferSize(blob), NULL, &video->sprites.mask_ps);
-      Release(blob);
+            bytes, length, NULL, &video->sprites.mask_ps);
       if (!video->sprites.mask_ps)
          return false;
    }

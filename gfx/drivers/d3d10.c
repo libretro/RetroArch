@@ -65,7 +65,7 @@
 #include "../common/d3d_pass_code.h"
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
-#include "../common/d3d_builtin.h"
+#include "../common/d3d_shader_stage.h"
 /* slang_process.h is self-contained - it only defines types and
  * constants used by pass state.  The actual slang_process() call
  * sites remain guarded with HAVE_SLANG and a compiler that prints
@@ -1219,68 +1219,39 @@ static bool d3d10_init_shader(
       UINT                            num_elements,
       d3d10_shader_t*                 out)
 {
-   D3DBlob vs_code = NULL;
-   D3DBlob ps_code = NULL;
-   D3DBlob gs_code = NULL;
+   d3d_shader_stage_t vs = {0}, ps = {0}, gs = {0};
+   bool success = true;
 
-   bool success    = true;
+   if (!d3d_shader_stage_load(&vs, src, size, src_name, vs_entry, "vs_4_0"))
+      success = false;
+   if (!d3d_shader_stage_load(&ps, src, size, src_name, ps_entry, "ps_4_0"))
+      success = false;
+   if (!d3d_shader_stage_load(&gs, src, size, src_name, gs_entry, "gs_4_0"))
+      success = false;
 
-   if (!src) /* LPCWSTR filename */
-   {
-      if (vs_entry && !d3d_compile_from_file((LPCWSTR)src_name, vs_entry, "vs_4_0", &vs_code))
-         success = false;
-      if (ps_entry && !d3d_compile_from_file((LPCWSTR)src_name, ps_entry, "ps_4_0", &ps_code))
-         success = false;
-      if (gs_entry && !d3d_compile_from_file((LPCWSTR)src_name, gs_entry, "gs_4_0", &gs_code))
-         success = false;
-   }
-   else if (!src_name) /* immutable built-in program */
-   {
-      if (vs_entry && !d3d_builtin_shader_named(src, vs_entry, "vs_4_0", &vs_code))
-         success = false;
-      if (ps_entry && !d3d_builtin_shader_named(src, ps_entry, "ps_4_0", &ps_code))
-         success = false;
-      if (gs_entry && !d3d_builtin_shader_named(src, gs_entry, "gs_4_0", &gs_code))
-         success = false;
-   }
-   else /* char array */
-   {
-      if (vs_entry && !d3d_compile(src, size, (LPCSTR)src_name, vs_entry, "vs_4_0", &vs_code))
-         success = false;
-      if (ps_entry && !d3d_compile(src, size, (LPCSTR)src_name, ps_entry, "ps_4_0", &ps_code))
-         success = false;
-      if (gs_entry && !d3d_compile(src, size, (LPCSTR)src_name, gs_entry, "gs_4_0", &gs_code))
-         success = false;
-   }
-
-
-   if (ps_code)
+   if (ps.data)
       device->lpVtbl->CreatePixelShader(device,
-            ps_code->lpVtbl->GetBufferPointer(ps_code),
-            ps_code->lpVtbl->GetBufferSize(ps_code),
+            ps.data, ps.size,
             &out->ps);
 
-   if (gs_code)
+   if (gs.data)
       device->lpVtbl->CreateGeometryShader(
             device,
-            gs_code->lpVtbl->GetBufferPointer(gs_code),
-            gs_code->lpVtbl->GetBufferSize(gs_code),
+            gs.data, gs.size,
             &out->gs);
 
-   if (vs_code)
+   if (vs.data)
    {
-      LPVOID buf_ptr  = vs_code->lpVtbl->GetBufferPointer(vs_code);
-      SIZE_T buf_size = vs_code->lpVtbl->GetBufferSize(vs_code);
-      device->lpVtbl->CreateVertexShader(device, buf_ptr, buf_size, &out->vs);
+      device->lpVtbl->CreateVertexShader(device, vs.data, vs.size, &out->vs);
       if (input_element_descs)
          device->lpVtbl->CreateInputLayout(
                device, (D3D10_INPUT_ELEMENT_DESC*)input_element_descs,
-               num_elements, buf_ptr, buf_size, &out->layout);
+               num_elements, vs.data, vs.size, &out->layout);
    }
 
-   Release(vs_code);
-   Release(ps_code);
-   Release(gs_code);
+   Release(vs.owner);
+   Release(ps.owner);
+   Release(gs.owner);
 
    return success;
 }
@@ -7621,13 +7592,13 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
       return false;
    if (!video->sprites.mask_ps)
    {
-      D3DBlob blob = NULL;
-      if (!d3d_builtin_shader_named("mask_array", "PSMain", "ps_4_0", &blob))
+      const void *bytes;
+      size_t length;
+      bytes = d3d_builtin_shader_data("mask_array", "PSMain", "ps_4_0", &length);
+      if (!bytes)
          return false;
       video->device->lpVtbl->CreatePixelShader(video->device,
-            blob->lpVtbl->GetBufferPointer(blob),
-            blob->lpVtbl->GetBufferSize(blob), &video->sprites.mask_ps);
-      Release(blob);
+            bytes, length, &video->sprites.mask_ps);
       if (!video->sprites.mask_ps)
          return false;
    }
