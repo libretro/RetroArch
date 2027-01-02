@@ -5114,7 +5114,7 @@ typedef struct
 /* The blended stock shader multiplies the sampled color by the tint.
  * Present R8/R16 coverage as white with alpha, sharing the original
  * storage. Plastic text still samples red from the original texture. */
-static id<MTLTexture> metal_font_coverage_view(id<MTLTexture> texture)
+static id<MTLTexture> metal_coverage_view(id<MTLTexture> texture)
 {
 #if (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 101500) \
    || (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000) \
@@ -5166,7 +5166,7 @@ static bool metal_font_make_texture(metal_font_t *font)
               mipmapLevel:0
                 withBytes:font->atlas->buffer
               bytesPerRow:(NSUInteger)font->atlas->width * font->sample_size];
-   RARCH_STRUCT_ASSIGN(font->coverage_view, metal_font_coverage_view(texture));
+   RARCH_STRUCT_ASSIGN(font->coverage_view, metal_coverage_view(texture));
    RARCH_STRUCT_ASSIGN(font->texture, texture);
    font->atlas->dirty = false;
    return true;
@@ -11362,6 +11362,53 @@ static void metal_unload_texture(void *data,
    }
 }
 
+#include "../gfx_menu_mask.h"
+
+/* Reuse the font swizzle for immutable sprites. Publish handles only
+ * after the entire batch has a usable view and sampler. */
+static bool metal_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   metal_context_t *context = md.context;
+   unsigned i, size;
+   uint8_t *packed = NULL;
+   if (!context || !ids || (filter != TEXTURE_FILTER_NEAREST && filter != TEXTURE_FILTER_LINEAR)
+         || !context->samplers[filter] || !(size = gfx_menu_mask_size(images, count)))
+      return false;
+   if (!r8 && !(packed = gfx_menu_mask_pack(images, count)))
+      return false;
+
+   @autoreleasepool
+   {
+      Texture *sprites[8];
+      MTLTextureDescriptor *desc = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+            width:size height:size mipmapped:NO];
+      desc.usage = MTLTextureUsageShaderRead;
+      for (i = 0; i < count; i++)
+      {
+         id<MTLTexture> texture = RARCH_AUTORELEASE_R(
+               [context->device newTextureWithDescriptor:desc]);
+         id<MTLTexture> view = metal_coverage_view(texture);
+         if (!view || !(sprites[i] = RARCH_AUTORELEASE_R([Texture new])))
+            break;
+         [texture replaceRegion:MTLRegionMake2D(0, 0, size, size)
+               mipmapLevel:0
+               withBytes:(r8 ? (const uint8_t*)images[i].pixels : packed + i * size * size)
+               bytesPerRow:size];
+         sprites[i].texture = view;
+         sprites[i].sampler = context->samplers[filter];
+      }
+      free(packed);
+      if (i != count)
+         return false;
+      for (i = 0; i < count; i++)
+         ids[i] = (uintptr_t)RARCH_BRIDGE_RETAINED(sprites[i]);
+   }
+   return true;
+}
+
 /* Same-size contents into a texture metal_load_texture made, the way
  * the menu frame and an animated preview stream into the one texture
  * every frame.
@@ -12343,7 +12390,7 @@ static const video_poke_interface_t metal_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
    metal_read_viewport_begin,
-   NULL, /* load_menu_masks */
+   metal_load_menu_masks,
    metal_record_acquire,
    NULL, /* grow_view_count */
    true, /* shader_off_posts */

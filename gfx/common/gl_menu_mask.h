@@ -3,7 +3,7 @@
 
 #include "../gfx_menu_mask.h"
 
-/* Nearest-filtered menu art (including Home landscapes) is immutable.
+/* Single-level menu art is immutable. Leave mipmaps to the normal path.
  * Sample a single coverage byte as white with alpha. Keep each texture
  * independently unloadable, including a lone reduced-motion still. */
 static bool gl_upload_menu_masks(const struct texture_image *images,
@@ -14,7 +14,8 @@ static bool gl_upload_menu_masks(const struct texture_image *images,
    GLint previous, alignment, row_length;
    unsigned i, size;
    uint8_t *packed = NULL;
-   if (!ids || filter != TEXTURE_FILTER_NEAREST
+   GLint sampling = filter == TEXTURE_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
+   if (!ids || (filter != TEXTURE_FILTER_NEAREST && filter != TEXTURE_FILTER_LINEAR)
          || !(size = gfx_menu_mask_size(images, count)) || (size & 3))
       return false;
    if (!r8 && !(packed = gfx_menu_mask_pack(images, count)))
@@ -29,8 +30,8 @@ static bool gl_upload_menu_masks(const struct texture_image *images,
    for (i = 0; i < count && textures[i]; i++)
    {
       glBindTexture(GL_TEXTURE_2D, textures[i]);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampling);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampling);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);

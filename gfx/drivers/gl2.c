@@ -12542,10 +12542,12 @@ static uintptr_t video_texture_unload_wrap_gl2(void *data)
 }
 #endif
 
-#if defined(GL2_FONT_COVERAGE_TEXTURE) && defined(HAVE_GLSL)
+#if defined(HAVE_GLSL) && defined(GL_R8) && defined(GL_TEXTURE_SWIZZLE_A) \
+      && !defined(HAVE_PSGL) && (!defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3))
+#define GL2_MENU_MASKS
 #include "../common/gl_menu_mask.h"
 
-/* Texture swizzles are core in desktop GL 3.3, before immutable
+/* Texture swizzles are core in ES 3.0 and desktop GL 3.3, before immutable
  * storage is guaranteed. Upload the single level directly. */
 static void gl2_upload_menu_mask(unsigned size, const uint8_t *pixels)
 {
@@ -12558,8 +12560,12 @@ static bool gl2_load_menu_masks(void *data, const struct texture_image *images,
 {
    gl2_t *gl = (gl2_t*)data;
    if (!gl || !gl->shader || gl->shader->type != RARCH_SHADER_GLSL
-         || gl->version_major < 3 || (gl->version_major == 3 && gl->version_minor < 3))
+         || gl->version_major < 3)
       return false;
+#ifndef HAVE_OPENGLES
+   if (gl->version_major == 3 && gl->version_minor < 3)
+      return false;
+#endif
    return gl_upload_menu_masks(images, count, filter, ids, r8, gl2_upload_menu_mask);
 }
 #endif
@@ -13439,7 +13445,7 @@ static const video_poke_interface_t gl2_poke_interface = {
 #else
    NULL, /* read_viewport_begin */
 #endif
-#if defined(GL2_FONT_COVERAGE_TEXTURE) && defined(HAVE_GLSL)
+#ifdef GL2_MENU_MASKS
    gl2_load_menu_masks,
 #else
    NULL, /* load_menu_masks */
