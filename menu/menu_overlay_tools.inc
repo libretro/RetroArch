@@ -1,13 +1,110 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Capture the visible envelope once at pointer down. The scratch mask
+ * is indexed by group parent, including unmarked linked members. */
+static void overlay_canvas_snap_selection(unsigned index)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   float l = 400, r = -400, t = 400, b = -400;
+   unsigned i;
+   memset(bank->modified, 0, bank->count * sizeof(*bank->modified));
+   bank->modified[overlay_editor_group_parent(index)] = true;
+   for (i = 0; i < bank->count; i++)
+      if (bank->marked[i])
+         bank->modified[overlay_editor_group_parent(i)] = true;
+   for (i = 0; i < bank->count; i++)
+   {
+      float x, y, w, h;
+      /* The first descriptor is its own parent. Expand the scratch mask
+       * here so pointer moves need no group scans. */
+      bank->modified[i] = bank->modified[overlay_editor_group_parent(i)];
+      if (!bank->modified[i] ||
+            (i != index && (overlay_editor_hidden(i) || !*overlay_editor_art(i))) ||
+            !overlay_editor_bounds(i, true, &x, &y, &w, &h))
+         continue;
+      x += overlay_editor_switch_offset(i);
+      l = MIN(l, x-w);
+      r = MAX(r, x+w);
+      t = MIN(t, y-h);
+      b = MAX(b, y+h);
+   }
+   if (l > r || t > b)
+      return;
+   overlay_canvas.snap_selection = true;
+   overlay_canvas.snap_x = (l+r)*0.5f;
+   overlay_canvas.snap_y = (t+b)*0.5f;
+   overlay_canvas.w = (r-l)*0.5f;
+   overlay_canvas.h = (b-t)*0.5f;
+}
+
+struct canvas_neighbors
+{
+   float near_edge, far_edge, next;
+   unsigned count;
+};
+
+/* Use increasing coordinates towards the dragged selection on either side. */
+static void overlay_canvas_neighbor(struct canvas_neighbors *side, float center, float radius)
+{
+   float edge = center + radius;
+   if (!side->count || edge > side->near_edge)
+   {
+      side->next = side->near_edge;
+      side->near_edge = edge;
+      side->far_edge = center - radius;
+   }
+   else if (side->count == 1 || edge > side->next)
+      side->next = edge;
+   side->count++;
+}
+
+static void overlay_canvas_match_gap(const struct canvas_neighbors *s,
+      float pos, float radius, float best, float *delta, float *guide,
+      struct canvas_gap *gap)
+{
+   unsigned i;
+   float left = s[0].near_edge, right = -s[1].near_edge;
+   float target = (left+right)*0.5f;
+   if (s[0].count && s[1].count && right-left >= 2*radius &&
+         fabsf(target-pos) <= best)
+   {
+      gap->a = left;
+      gap->b = target-radius;
+      gap->c = target+radius;
+      gap->d = right;
+      *guide = target;
+      *delta = target-pos;
+      return;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      float space = s[i].far_edge - s[i].next;
+      if (s[i].count < 2 || space <= 0)
+         continue;
+      target = (i ? -1 : 1)*(s[i].near_edge + space + radius);
+      if (target < radius || target > 1-radius || fabsf(target-pos) >= best ||
+            (s[1-i].count && (i ? target-radius < left : target+radius > right)))
+         continue;
+      best = fabsf(target-pos);
+      gap->a = i ? target+radius : s[i].next;
+      gap->b = i ? -s[i].near_edge : s[i].far_edge;
+      gap->c = i ? -s[i].far_edge : s[i].near_edge;
+      gap->d = i ? -s[i].next : target-radius;
+      *guide = target;
+      *delta = target-pos;
+   }
+}
+
 static void overlay_canvas_snap(const struct canvas_view *view, unsigned index,
       float *x, float *y)
 {
    float radius = (float)overlay_canvas_radius();
    float best_x = radius / view->w, best_y = radius / view->h;
    float dx = 0, dy = 0;
-   float left = -1, right = 2, top = -1, bottom = 2;
-   unsigned i, parent = overlay_editor_group_parent(index);
+   struct canvas_neighbors horizontal[2] = {{0}}, vertical[2] = {{0}};
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned i, parent = overlay_canvas.snap_selection ? 0 : overlay_editor_group_parent(index);
    overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+   memset(overlay_canvas.gaps, 0, sizeof(overlay_canvas.gaps));
    if (overlay_canvas.snap == 2)
    {
       *x = overlay_canvas.guide_x = overlay_canvas_grid_point(*x);
@@ -20,26 +117,18 @@ static void overlay_canvas_snap(const struct canvas_view *view, unsigned index,
       float cx = 0.5f, cy = 0.5f, w = 0.5f, h = 0.5f;
       if (i < overlay_canvas.bank->count &&
             (i == index || !*overlay_editor_art(i) ||
-             overlay_editor_group_parent(i) == parent ||
+             (overlay_canvas.snap_selection ? bank->modified[i] :
+                  overlay_editor_group_parent(i) == parent) || overlay_editor_hidden(i) ||
              !overlay_editor_bounds(i, true, &cx, &cy, &w, &h)))
          continue;
       /* Track the nearest flanking edges in the same row or column. */
       if (i < overlay_canvas.bank->count)
       {
-         if (fabsf(cy - *y) < h + overlay_canvas.h)
-         {
-            if (cx < *x)
-               left = MAX(left, cx + w);
-            else if (cx > *x)
-               right = MIN(right, cx - w);
-         }
-         if (fabsf(cx - *x) < w + overlay_canvas.w)
-         {
-            if (cy < *y)
-               top = MAX(top, cy + h);
-            else if (cy > *y)
-               bottom = MIN(bottom, cy - h);
-         }
+         cx += overlay_editor_switch_offset(i);
+         if (fabsf(cy - *y) < h + overlay_canvas.h && cx != *x)
+            overlay_canvas_neighbor(&horizontal[cx > *x], cx > *x ? -cx : cx, w);
+         if (fabsf(cx - *x) < w + overlay_canvas.w && cy != *y)
+            overlay_canvas_neighbor(&vertical[cy > *y], cy > *y ? -cy : cy, h);
       }
       for (edge = -1; edge <= 1; edge++)
       {
@@ -60,18 +149,12 @@ static void overlay_canvas_snap(const struct canvas_view *view, unsigned index,
          }
       }
    }
-   if (left >= 0 && right <= 1 && right - left >= 2 * overlay_canvas.w &&
-         fabsf((left + right) * 0.5f - *x) < best_x)
-   {
-      overlay_canvas.guide_x = (left + right) * 0.5f;
-      dx = overlay_canvas.guide_x - *x;
-   }
-   if (top >= 0 && bottom <= 1 && bottom - top >= 2 * overlay_canvas.h &&
-         fabsf((top + bottom) * 0.5f - *y) < best_y)
-   {
-      overlay_canvas.guide_y = (top + bottom) * 0.5f;
-      dy = overlay_canvas.guide_y - *y;
-   }
+   overlay_canvas_match_gap(horizontal, *x, overlay_canvas.w, best_x,
+         &dx, &overlay_canvas.guide_x, &overlay_canvas.gaps[0]);
+   overlay_canvas_match_gap(vertical, *y, overlay_canvas.h, best_y,
+         &dy, &overlay_canvas.guide_y, &overlay_canvas.gaps[1]);
+   overlay_canvas.gaps[0].cross = *y + dy;
+   overlay_canvas.gaps[1].cross = *x + dx;
    *x += dx;
    *y += dy;
 }

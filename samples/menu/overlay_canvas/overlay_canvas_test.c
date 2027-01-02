@@ -2441,6 +2441,43 @@ static void check_marquee_move(bool reverse)
       overlay_canvas_snap(&view, 1, &tx, &ty);
       assert(fabsf(tx - 0.52f) < 0.0001f && overlay_canvas.guide_x == tx);
       assert(fabsf(ty - 0.50f) < 0.0001f && overlay_canvas.guide_y == ty);
+      assert(fabsf(overlay_canvas.gaps[0].a - 0.30f) < 0.0001f);
+      assert(fabsf(overlay_canvas.gaps[0].d - 0.74f) < 0.0001f);
+      /* Continue the gap after two existing controls, in either direction. */
+      tx = 0.743f;
+      overlay_canvas_snap(&view, 2, &tx, &ty);
+      assert(fabsf(tx - 0.74f) < 0.0001f);
+      assert(fabsf(overlay_canvas.gaps[0].b - overlay_canvas.gaps[0].a - 0.07f) < 0.0001f);
+      group_x[1] = 0.57f;
+      tx = 0.303f;
+      overlay_canvas_snap(&view, 0, &tx, &ty);
+      assert(fabsf(tx - 0.30f) < 0.0001f);
+      assert(fabsf(overlay_canvas.gaps[0].d - overlay_canvas.gaps[0].c - 0.07f) < 0.0001f);
+      group_x[1] = 0.47f;
+      group_y[0] = 0.16f;
+      group_y[1] = 0.50f;
+      group_x[0] = group_x[1] = group_x[2] = 0.4f;
+      overlay_canvas.h = 0.14f;
+      tx = 0.4f;
+      ty = 0.843f;
+      overlay_canvas_snap(&view, 2, &tx, &ty);
+      assert(fabsf(ty - 0.84f) < 0.0001f && overlay_canvas.gaps[1].b > 0);
+      layer_hidden = true;
+      ty = 0.843f;
+      overlay_canvas_snap(&view, 2, &tx, &ty);
+      assert(fabsf(ty - 0.843f) < 0.0001f && !overlay_canvas.gaps[1].b);
+      layer_hidden = false;
+      group_x[0] = 0.20f;
+      group_x[1] = 0.47f;
+      group_x[2] = 0.84f;
+      group_y[0] = 0.50f;
+      linked_layers = true;
+      overlay_canvas_snap_selection(1);
+      assert(fabsf(overlay_canvas.w - 0.42f) < 0.0001f);
+      assert(overlay_canvas.bank->modified[0] && overlay_canvas.bank->modified[2]);
+      linked_layers = false;
+      overlay_canvas_stop_drag();
+      assert(overlay_canvas.gaps[0].b == 0);
    }
    point(&menu, dims, x0, y0, false, MENU_ACTION_NOOP);
    point(&menu, dims, x0, y0, true, MENU_ACTION_NOOP);
@@ -2456,6 +2493,26 @@ static void check_marquee_move(bool reverse)
       unsigned before = begins;
       int x, y;
       overlay_canvas_view(dims, overlay_editor_aspect(), &v);
+      {
+         int px = v.x + (int)(0.20f*v.w);
+         int py = v.y + v.h/2;
+         int shift = (int)(0.165f*v.w);
+         int j;
+         overlay_canvas.snap = 1;
+         point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+         assert(overlay_canvas.snap_selection && fabsf(overlay_canvas.w-0.235f) < 0.0001f);
+         point(&menu, dims, px+shift, py, true, MENU_ACTION_NOOP);
+         assert(fabsf(group_x[0]-0.365f) < 0.0001f);
+         for (j = 1; j <= 16; j++)
+            point(&menu, dims, px+shift+j, py, true, MENU_ACTION_NOOP);
+         assert(group_x[0] > 0.38f && fabsf(group_x[1]-group_x[0]-0.27f) < 0.0001f);
+         point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+         point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+         assert(!overlay_canvas.snap_selection && overlay_canvas.guide_y < 0);
+         assert(fabsf(group_x[0]-0.2f) < 0.0001f);
+         overlay_canvas.snap = 0;
+         before = begins;
+      }
       assert(overlay_canvas_handles(&v, &overlay_canvas.bank->group, &p));
       x = p.x[GRIP_X];
       y = p.y[GRIP_X];

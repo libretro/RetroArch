@@ -231,8 +231,14 @@ struct canvas_layers
    char query[96];
 };
 
+struct canvas_gap
+{
+   float a, b, c, d, cross;
+};
+
 struct canvas_frame
 {
+   struct canvas_gap gaps[2];
    struct canvas_layers layers;
    struct canvas_camera camera;
    bool navigating, pinching, map_settings;
@@ -316,6 +322,9 @@ static struct
    uint32_t last_pos;
    float origin_x, origin_y;
    float cx, cy, w, h;
+   float snap_x, snap_y;
+   struct canvas_gap gaps[2];
+   bool snap_selection;
    bool pressed, dragging, resizing, test_press, tap_parent, light, game, game_available, delete_held;
 } overlay_canvas;
 
@@ -447,6 +456,8 @@ static void overlay_canvas_stop_drag(void)
    if (overlay_canvas.gesture)
       overlay_editor_end_gesture();
    overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+   overlay_canvas.snap_selection = false;
+   memset(overlay_canvas.gaps, 0, sizeof(overlay_canvas.gaps));
    overlay_canvas.grip = GRIP_NONE;
    overlay_canvas.gesture = false;
    overlay_canvas.dragging = false;
@@ -836,6 +847,7 @@ static void overlay_canvas_publish(void)
    frame->snap_radius = overlay_canvas_radius();
    frame->show_grid = overlay_canvas.snap == 2 && !frame->lab &&
          !frame->trial && !frame->context.open;
+   memcpy(frame->gaps, overlay_canvas.gaps, sizeof(frame->gaps));
    frame->guide_x = overlay_canvas.guide_x * frame->camera.scale - frame->camera.x;
    frame->guide_y = overlay_canvas.guide_y * frame->camera.scale - frame->camera.y;
    frame->marquee = overlay_canvas.marquee;
@@ -5204,6 +5216,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas.cy = cy;
          overlay_canvas.w = rw;
          overlay_canvas.h = rh;
+         if (!overlay_canvas.resizing && overlay_canvas.snap == 1)
+            overlay_canvas_snap_selection(i);
       }
    }
    if (overlay_canvas.marquee)
@@ -5238,6 +5252,33 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       {
          if (overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy))
             overlay_canvas.bank->planned = false;
+      }
+      else if (overlay_canvas.snap_selection)
+      {
+         struct canvas_view scaled = view;
+         float tx = overlay_canvas.snap_x + dx;
+         float ty = overlay_canvas.snap_y + dy;
+         bool moved;
+         scaled.w = MAX(1, (int)(view.w * overlay_canvas.camera.scale));
+         scaled.h = MAX(1, (int)(view.h * overlay_canvas.camera.scale));
+         overlay_canvas_snap(&scaled, i, &tx, &ty);
+         tx += overlay_canvas.cx - overlay_canvas.snap_x;
+         ty += overlay_canvas.cy - overlay_canvas.snap_y;
+         if (overlay_canvas.bank->marked_count > 1)
+         {
+            /* Use the original pointer anchor so small motions can escape
+             * the magnet even if the previous update snapped in place. */
+            float cx, cy, rw, rh;
+            moved = overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh) &&
+                  overlay_editor_move_selection(overlay_canvas.bank->marked, n, tx-cx, ty-cy);
+         }
+         else
+            moved = overlay_editor_place(i, tx, ty);
+         if (!moved)
+         {
+            overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+            memset(overlay_canvas.gaps, 0, sizeof(overlay_canvas.gaps));
+         }
       }
       else if (overlay_canvas.bank->marked_count > 1)
       {
@@ -5291,6 +5332,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          *overlay_canvas.selection = overlay_editor_group_parent(i);
          overlay_canvas.bank->refresh = true;
       }
+      if (overlay_canvas.guide_x >= 0 || overlay_canvas.guide_y >= 0)
+         overlay_canvas.bank->refresh = true;
       overlay_canvas_stop_drag();
    }
    overlay_canvas.pressed = down;
@@ -6344,6 +6387,38 @@ draw_controls:
       rect(ctx, dims, view.x + (int)(frame->guide_x * (w-1)), view.y, 1, h, 0xff48dacc);
    if (frame->guide_y >= 0 && frame->guide_y <= 1)
       rect(ctx, dims, view.x, view.y + (int)(frame->guide_y * (h-1)), w, 1, 0xff48dacc);
+   for (i = 0; i < 2; i++)
+   {
+      const struct canvas_gap *gap = &frame->gaps[i];
+      int j, span = i ? h : w, across = i ? w : h;
+      int mid = (int)((gap->cross*cam->scale - (i ? cam->x : cam->y))*(across-1));
+      float pan = i ? cam->y : cam->x;
+      int tick = MAX(2, bar/12);
+      if (gap->b <= gap->a || mid < tick || mid+tick >= across)
+         continue;
+      for (j = 0; j < 2; j++)
+      {
+         float a = (j ? gap->c : gap->a)*cam->scale - pan;
+         float b = (j ? gap->d : gap->b)*cam->scale - pan;
+         int begin = (int)(MAX(0.0f, a)*(span-1));
+         int end = (int)(MIN(1.0f, b)*(span-1));
+         uint32_t gold = 0xffffce64;
+         if (begin >= end)
+            continue;
+         if (i)
+         {
+            rect(ctx, dims, view.x+mid, view.y+begin, 1, end-begin, gold);
+            rect(ctx, dims, view.x+mid-tick, view.y+begin, 2*tick+1, 1, gold);
+            rect(ctx, dims, view.x+mid-tick, view.y+end, 2*tick+1, 1, gold);
+         }
+         else
+         {
+            rect(ctx, dims, view.x+begin, view.y+mid, end-begin, 1, gold);
+            rect(ctx, dims, view.x+begin, view.y+mid-tick, 1, 2*tick+1, gold);
+            rect(ctx, dims, view.x+end, view.y+mid-tick, 1, 2*tick+1, gold);
+         }
+      }
+   }
    if (frame->align_valid)
    {
       unsigned tool = frame->align_tool;
