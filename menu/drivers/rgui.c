@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "../../verbosity.h"
+#include "../../retroarch.h"
 #include <formats/rpdf.h>
 #include <limits.h>
 
@@ -8874,9 +8875,7 @@ static void rgui_get_video_config(
       settings_t *settings,
       unsigned video_aspect_ratio_idx)
 {
-   /* Could use settings->video_vp_custom directly,
-    * but this seems to be the standard way of doing it... */
-   video_viewport_settings_t *custom_vp      = &settings->video_vp_custom;
+   video_viewport_settings_t *custom_vp      = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    video_settings->aspect_ratio_idx = video_aspect_ratio_idx;
    video_settings->vp.dims          = custom_vp->dims;
    video_settings->vp.pos           = custom_vp->pos;
@@ -8888,9 +8887,7 @@ static void rgui_apply_video_config(
       const rgui_video_settings_t *video_settings)
 {
    settings_t *settings                   = config_get_ptr();
-   /* Could use settings->video_vp_custom directly,
-    * but this seems to be the standard way of doing it... */
-   video_viewport_settings_t *custom_vp            = &settings->video_vp_custom;
+   video_viewport_settings_t *custom_vp            = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    settings->uints.video_aspect_ratio_idx = video_settings->aspect_ratio_idx;
    custom_vp->dims                        = video_settings->vp.dims;
    custom_vp->pos                         = video_settings->vp.pos;

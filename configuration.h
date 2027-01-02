@@ -664,6 +664,7 @@ typedef struct settings
       size_t rewind_buffer_size;
    } sizes;
 
+   video_viewport_settings_t video_vp_custom_vertical;
    video_viewport_settings_t video_vp_custom; /* int alignment */
 
    struct
@@ -929,6 +930,7 @@ typedef struct settings
       bool video_record_hw_encoder;
       bool video_gpu_screenshot;
       bool video_allow_rotate;
+      bool video_custom_viewport_vertical;
       bool video_shared_context;
       bool video_force_srgb_disable;
       bool video_fps_show;
@@ -2156,6 +2158,12 @@ void config_set_overlay_path(const char *path);
 #endif
 
 settings_t *config_get_ptr(void);
+
+/* Select by content orientation, independent of display rotation.
+ * Keep the caller's const qualification on the selected viewport. */
+#define VIDEO_CUSTOM_VIEWPORT(settings, core_rotation) \
+   (((settings)->bools.video_custom_viewport_vertical && ((core_rotation) & 1u)) \
+      ? &(settings)->video_vp_custom_vertical : &(settings)->video_vp_custom)
 
 #ifdef HAVE_LAKKA
 const char *config_get_all_timezones(void);

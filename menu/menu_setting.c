@@ -9918,7 +9918,7 @@ static int setting_uint_action_left_custom_vp_width(
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
    settings_t                 *settings = config_get_ptr();
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned width                 = VIDEO_SCALE_W(custom->dims);
 
    if (!settings || !av_info)
@@ -9965,7 +9965,7 @@ static int setting_uint_action_left_custom_vp_height(
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
    settings_t                 *settings = config_get_ptr();
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned height                = VIDEO_SCALE_H(custom->dims);
 
    if (!settings || !av_info)
@@ -10261,7 +10261,7 @@ static int setting_uint_action_right_custom_vp_width(
    settings_t                 *settings = config_get_ptr();
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned width                 = VIDEO_SCALE_W(custom->dims);
 
    if (!settings || !av_info)
@@ -10296,7 +10296,7 @@ static int setting_uint_action_right_custom_vp_height(
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
    settings_t                 *settings = config_get_ptr();
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned height                = VIDEO_SCALE_H(custom->dims);
 
    if (!av_info)
@@ -12820,7 +12820,7 @@ static int setting_action_start_custom_vp_width(rarch_setting_t *setting)
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
    settings_t                 *settings = config_get_ptr();
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned width                 = VIDEO_SCALE_W(custom->dims);
 
    if (!settings || !av_info)
@@ -12857,7 +12857,7 @@ static int setting_action_start_custom_vp_height(rarch_setting_t *setting)
    video_driver_state_t *video_st       = video_state_get_ptr();
    struct retro_system_av_info *av_info = &video_st->av_info;
    settings_t                 *settings = config_get_ptr();
-   video_viewport_settings_t   *custom  = &settings->video_vp_custom;
+   video_viewport_settings_t   *custom  = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned height                = VIDEO_SCALE_H(custom->dims);
    bool video_scale_integer             = settings->bools.video_scale_integer;
 
@@ -13997,7 +13997,7 @@ static void general_write_handler(rarch_setting_t *setting)
          {
             video_driver_state_t *video_st       = video_state_get_ptr();
             struct retro_system_av_info *av_info = &video_st->av_info;
-            video_viewport_settings_t *custom_vp     = &settings->video_vp_custom;
+            video_viewport_settings_t *custom_vp     = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
 
             if (*setting->value.target.boolean)
             {
@@ -14422,7 +14422,7 @@ static void general_write_handler(rarch_setting_t *setting)
             rarch_system_info_t *sys_info        = &runloop_state_get_ptr()->system;
             video_driver_state_t *video_st       = video_state_get_ptr();
             struct retro_system_av_info *av_info = &video_st->av_info;
-            video_viewport_settings_t *custom_vp          = &settings->video_vp_custom;
+            video_viewport_settings_t *custom_vp          = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
 
             if (sys_info)
             {
@@ -14890,7 +14890,7 @@ static void general_write_handler(rarch_setting_t *setting)
             /* Whenever custom viewport dimensions are
              * changed, ASPECT_RATIO_CUSTOM must be
              * recalculated */
-            video_viewport_settings_t *custom_vp = &settings->video_vp_custom;
+            video_viewport_settings_t *custom_vp = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
             float default_aspect        = aspectratio_lut[ASPECT_RATIO_CORE].value;
 
             aspectratio_lut[ASPECT_RATIO_CUSTOM].value =

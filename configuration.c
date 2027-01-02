@@ -5191,6 +5191,8 @@ static struct config_uint_setting *populate_settings_uint_into(
 
    SETTING_UINT_HALF("custom_viewport_width",    &settings->video_vp_custom.dims, CFG_HALF_HI, false, 0 /* TODO */, false);
    SETTING_UINT_HALF("custom_viewport_height",   &settings->video_vp_custom.dims, CFG_HALF_LO, false, 0 /* TODO */, false);
+   SETTING_UINT_HALF("custom_viewport_vertical_width",    &settings->video_vp_custom_vertical.dims, CFG_HALF_HI, false, 0, false);
+   SETTING_UINT_HALF("custom_viewport_vertical_height",   &settings->video_vp_custom_vertical.dims, CFG_HALF_LO, false, 0, false);
    SETTING_UINT_HALF("video_windowed_position_width",  &settings->uints.window_position_dims, CFG_HALF_HI, true, DEFAULT_WINDOW_WIDTH, false);
    SETTING_UINT_HALF("video_windowed_position_height", &settings->uints.window_position_dims, CFG_HALF_LO, true, DEFAULT_WINDOW_HEIGHT, false);
    /* The auto-resize ceiling was config-bound through the S_UINT pass,
@@ -5956,6 +5958,10 @@ static struct config_int_setting *populate_settings_int_into(
    SETTING_INT_HALF("custom_viewport_x", (int*)&settings->video_vp_custom.pos,
          CFG_HALF_HI, false, 0, false);
    SETTING_INT_HALF("custom_viewport_y", (int*)&settings->video_vp_custom.pos,
+         CFG_HALF_LO, false, 0, false);
+   SETTING_INT_HALF("custom_viewport_vertical_x", (int*)&settings->video_vp_custom_vertical.pos,
+         CFG_HALF_HI, false, 0, false);
+   SETTING_INT_HALF("custom_viewport_vertical_y", (int*)&settings->video_vp_custom_vertical.pos,
          CFG_HALF_LO, false, 0, false);
    /* The window's origin, signed for the same reason: a display
     * left of or above the primary one puts an axis negative. */
@@ -7262,6 +7268,7 @@ static void config_set_defaults_with_rows(settings_t *target,
 
    custom_vp->dims   = 0;
    custom_vp->pos    = 0;
+   settings->video_vp_custom_vertical = *custom_vp;
 
    /* Make sure settings from other configs carry over into defaults
     * for another config. */

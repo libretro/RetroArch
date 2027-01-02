@@ -264,6 +264,10 @@ const char* config_get_microphone_driver_options(void);
 */
 unsigned int retroarch_get_core_requested_rotation(void);
 
+/* Main thread only, like the core rotation accessor. */
+#define VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings) \
+   VIDEO_CUSTOM_VIEWPORT(settings, retroarch_get_core_requested_rotation())
+
 /*
    Returns final rotation including both user chosen video rotation
    and core requested rotation if allowed by video_allow_rotate

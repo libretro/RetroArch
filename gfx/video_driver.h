@@ -3290,6 +3290,8 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end);
  * load (shader_load_deferred_t.offers_away). */
 void video_driver_shader_deferred_release(shader_load_deferred_t *d);
 
+void video_driver_publish_rotation(void);
+
 bool video_driver_set_rotation(unsigned rotation);
 
 /* The size, packed with VIDEO_SCALE_PACK, the video driver would ask

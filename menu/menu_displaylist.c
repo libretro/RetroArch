@@ -17491,6 +17491,24 @@ unsigned menu_displaylist_build_list(
                            { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH, PARSE_ONLY_UINT, false },
                            { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT, PARSE_ONLY_UINT, false },
                         };
+                        video_viewport_settings_t *custom =
+                              VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
+                        unsigned i;
+                        count += menu_displaylist_add_setting(list, settings,
+                              MENU_ENUM_LABEL_VIDEO_CUSTOM_VIEWPORT_VERTICAL, PARSE_ONLY_BOOL, false);
+                        /* The setting descriptors outlive the content. Bind both
+                         * halves of each packed word when rebuilding Scaling. */
+                        for (i = 0; i < ARRAY_SIZE(dl_rows_11); i++)
+                        {
+                           rarch_setting_t *row = menu_setting_find_enum(
+                                 (enum msg_hash_enums)dl_rows_11[i].label);
+                           if (!row)
+                              continue;
+                           if (dl_rows_11[i].parse_type == PARSE_ONLY_INT)
+                              row->value.target.integer = (int*)&custom->pos;
+                           else
+                              row->value.target.unsigned_integer = &custom->dims;
+                        }
                         count += menu_displaylist_parse_settings_rows(list, settings,
                               dl_rows_11, (unsigned)ARRAY_SIZE(dl_rows_11));
                      }

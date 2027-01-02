@@ -19,6 +19,7 @@
 #if defined(HAVE_CONFIG_H)
 #include "../config.h"
 #endif
+#include "../retroarch.h"
 
 #include <retro_timers.h>
 #include <features/features_cpu.h>
@@ -7315,7 +7316,7 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y)
    {
       bool vertical = id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
-      unsigned size = settings->video_vp_custom.dims;
+      unsigned size = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings)->dims;
       int pixels = (int)scalar;
       unsigned extent = vertical ? VIDEO_SCALE_H(size) : VIDEO_SCALE_W(size);
       /* Each half of the ruler represents one viewport dimension. */
@@ -8511,7 +8512,7 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
       }
       if (idx == ASPECT_RATIO_CUSTOM)
       {
-         unsigned vp = settings->video_vp_custom.dims;
+         unsigned vp = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings)->dims;
          if (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
             ratio = (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp);
          else if (window || !entry)
@@ -8538,7 +8539,7 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
                || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X;
          if (id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH
                || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT)
-            size = settings->video_vp_custom.dims;
+            size = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings)->dims;
          else if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
                || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX)
             size = settings->uints.window_auto_dims_max;

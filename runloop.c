@@ -3292,7 +3292,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             sys_info->core_requested_rotation = rotation;
 
          if (!video_allow_rotate)
+         {
+            /* The request still identifies the game's orientation. */
+            if (settings->bools.video_custom_viewport_vertical)
+               video_driver_publish_rotation();
             return false;
+         }
 
          if (sys_info)
             sys_info->rotation = rotation;

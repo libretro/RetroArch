@@ -152,6 +152,10 @@ int main(int argc, char *argv[])
          fprintf(cfg, "input_driver = \"null\"\n");
          fprintf(cfg, "input_joypad_driver = \"null\"\n");
          fprintf(cfg, "menu_driver = \"rgui\"\n");
+         fprintf(cfg, "custom_viewport_vertical_width = \"540\"\n");
+         fprintf(cfg, "custom_viewport_vertical_height = \"960\"\n");
+         fprintf(cfg, "custom_viewport_vertical_x = \"24\"\n");
+         fprintf(cfg, "custom_viewport_vertical_y = \"-8\"\n");
          fprintf(cfg, "custom_viewport_width = \"960\"\n");
          fprintf(cfg, "custom_viewport_height = \"720\"\n");
          fprintf(cfg, "custom_viewport_x = \"-12\"\n");
@@ -182,6 +186,19 @@ int main(int argc, char *argv[])
    CHECK(VIDEO_SCALE_W(settings->video_vp_custom.dims) == 960
          && VIDEO_SCALE_H(settings->video_vp_custom.dims) == 720,
          "fixture: custom viewport size did not load as 960x720");
+
+   CHECK(VIDEO_CUSTOM_VIEWPORT(settings, 1) == &settings->video_vp_custom,
+         "vertical games should share the regular viewport by default");
+   settings->bools.video_custom_viewport_vertical = true;
+   CHECK(VIDEO_CUSTOM_VIEWPORT(settings, 0) == &settings->video_vp_custom
+         && VIDEO_CUSTOM_VIEWPORT(settings, 2) == &settings->video_vp_custom,
+         "horizontal games must retain the regular viewport");
+   CHECK(VIDEO_SCALE_W(VIDEO_CUSTOM_VIEWPORT(settings, 1)->dims) == 540
+         && VIDEO_SCALE_H(VIDEO_CUSTOM_VIEWPORT(settings, 3)->dims) == 960
+         && VIDEO_POS_X(VIDEO_CUSTOM_VIEWPORT(settings, 3)->pos) == 24
+         && VIDEO_POS_Y(VIDEO_CUSTOM_VIEWPORT(settings, 1)->pos) == -8,
+         "quarter turns must select the saved vertical size and offsets");
+   settings->bools.video_custom_viewport_vertical = false;
 
    /* Each row shows its own axis. */
    CHECK(shown(w) == 960, "width row shows %ld, not 960", shown(w));

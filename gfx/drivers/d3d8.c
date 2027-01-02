@@ -937,7 +937,7 @@ static bool d3d8_setup_init(void *data,
    LPDIRECT3DDEVICE8 d3dr                 = (LPDIRECT3DDEVICE8)d3d->dev;
    d3d8_renderchain_t *chain              = (d3d8_renderchain_t*)d3d->renderchain_data;
    unsigned fmt                           = (rgb32) ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
-   video_viewport_settings_t *custom_vp            = &settings->video_vp_custom;
+   video_viewport_settings_t *custom_vp            = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
    unsigned width                         = VIDEO_SCALE_W(d3d->vp.full_dims);
    unsigned height                        = VIDEO_SCALE_H(d3d->vp.full_dims);
 

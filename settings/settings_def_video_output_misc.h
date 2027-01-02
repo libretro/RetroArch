@@ -9,6 +9,11 @@ S_BOOL_EX(video_scale_integer, VIDEO_SCALE_INTEGER,
       DEFAULT_SCALE_INTEGER, SD_FLAG_NONE, 0, CMD_EVENT_VIDEO_APPLY_STATE_CHANGES, setting_bool_action_left_with_refresh, NULL, NULL, NULL, setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,
       "Integer Scale",
       "Scale video in integer steps only. The base size depends on core-reported geometry and aspect ratio.")
+S_BOOL_EX(video_custom_viewport_vertical, VIDEO_CUSTOM_VIEWPORT_VERTICAL,
+      "video_custom_viewport_vertical",
+      false, SD_FLAG_NONE, 0, CMD_EVENT_VIDEO_SET_ASPECT_RATIO, setting_bool_action_left_with_refresh, NULL, NULL, NULL, setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,
+      "Separate Custom Aspect Ratio for Vertical Games",
+      "Use separate size and position settings when the core requests 90° or 270° rotation. Adjust them while a vertical game is running.")
 S_UINT_EX(video_scale_integer_axis, VIDEO_SCALE_INTEGER_AXIS,
       "video_scale_integer_axis",
       DEFAULT_SCALE_INTEGER_AXIS, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_VIDEO_APPLY_STATE_CHANGES, 0, VIDEO_SCALE_INTEGER_AXIS_LAST - 1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_video_scale_integer_axis, NULL, NULL, NULL, NULL, 0,

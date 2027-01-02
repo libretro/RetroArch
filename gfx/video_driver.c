@@ -6480,6 +6480,34 @@ static void video_driver_set_viewport_square_pixel(
    aspectratio_lut[ASPECT_RATIO_SQUARE].value = (float)aspect_x / aspect_y;
 }
 
+/* The first switch can happen mid-game, after init seeded only the
+ * regular viewport. Start from that size until the user edits it. */
+static float video_custom_aspect(settings_t *settings)
+{
+   video_viewport_settings_t *vp = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
+   if (!vp->dims && settings->bools.video_custom_viewport_vertical)
+      vp->dims = vp == &settings->video_vp_custom_vertical
+         ? settings->video_vp_custom.dims : settings->video_vp_custom_vertical.dims;
+
+   return VIDEO_SCALE_W(vp->dims) && VIDEO_SCALE_H(vp->dims)
+      ? (float)VIDEO_SCALE_W(vp->dims) / VIDEO_SCALE_H(vp->dims)
+      : aspectratio_lut[ASPECT_RATIO_CORE].value;
+}
+
+void video_driver_publish_rotation(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   settings_t *settings           = config_get_ptr();
+   if (settings->bools.video_custom_viewport_vertical
+         && settings->uints.video_aspect_ratio_idx == ASPECT_RATIO_CUSTOM)
+   {
+      aspectratio_lut[ASPECT_RATIO_CUSTOM].value = video_custom_aspect(settings);
+      video_driver_aspect_ratio_put(&video_st->aspect_ratio_bits,
+            aspectratio_lut[ASPECT_RATIO_CUSTOM].value);
+   }
+   video_driver_publish_vp_params();
+}
+
 bool video_driver_set_rotation(unsigned rotation)
 {
    video_driver_state_t *video_st   = &video_driver_st;
@@ -6487,7 +6515,7 @@ bool video_driver_set_rotation(unsigned rotation)
    /* Publish before the driver call: under the wrapper the call is a
     * blocking command, so the video thread observes the new snapshot
     * before it can act on the new rotation. */
-   video_driver_publish_vp_params();
+   video_driver_publish_rotation();
    if (!vid || !vid->set_rotation)
       return false;
    /* No instance yet (a core's SET_ROTATION from retro_load_game):
@@ -8244,11 +8272,12 @@ static void video_driver_views_params(const settings_t *settings,
 
    if (aspect_idx == ASPECT_RATIO_CUSTOM)
    {
-      if (     VIDEO_SCALE_W(settings->video_vp_custom.dims)
-            && VIDEO_SCALE_H(settings->video_vp_custom.dims))
+      const video_viewport_settings_t *custom = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
+      if (     VIDEO_SCALE_W(custom->dims)
+            && VIDEO_SCALE_H(custom->dims))
       {
-         out->custom_vp.pos  = settings->video_vp_custom.pos;
-         out->custom_vp.dims = settings->video_vp_custom.dims;
+         out->custom_vp.pos  = custom->pos;
+         out->custom_vp.dims = custom->dims;
       }
    }
    /* The core's geometry covers the whole packed frame, so "core
@@ -10357,6 +10386,10 @@ void video_driver_set_aspect_ratio(void)
          video_driver_set_viewport_core();
          break;
 
+      case ASPECT_RATIO_CUSTOM:
+         aspectratio_lut[ASPECT_RATIO_CUSTOM].value = video_custom_aspect(settings);
+         break;
+
       case ASPECT_RATIO_CONFIG:
          video_driver_set_viewport_config(
                &video_st->av_info.geometry,
@@ -10875,6 +10908,7 @@ void video_driver_publish_vp_params(void)
    video_driver_state_t *video_st = &video_driver_st;
    settings_t *settings           = config_get_ptr();
    retro_atomic_int_t *b          = video_st->vp_params_bits;
+   const video_viewport_settings_t *custom;
    int v[VIDEO_VP_PARAM_SLOTS];
    int i;
    int seq;
@@ -10895,8 +10929,9 @@ void video_driver_publish_vp_params(void)
    /* The custom viewport's own setting rows bound it to -9999..9999
     * on each axis of the origin and 1..9999 on each of the size, so
     * neither pack can reach its clamp. */
-   v[6]  = (int)settings->video_vp_custom.pos;
-   v[7]  = (int)settings->video_vp_custom.dims;
+   custom = VIDEO_CUSTOM_VIEWPORT(settings, v[2]);
+   v[6]  = (int)custom->pos;
+   v[7]  = (int)custom->dims;
 #if defined(RARCH_MOBILE)
    v[VIDEO_VP_SLOT_BIAS_PORTRAIT_X] =
          video_float_bits(settings->floats.video_vp_bias_portrait_x);
@@ -12874,7 +12909,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    disp_flags                              =
          (uint32_t)retro_atomic_load_acquire_int(&video_st->flags);
 
-   custom_vp                               = &settings->video_vp_custom;
+   custom_vp                               = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
 #ifdef HAVE_GFX_WIDGETS
    video_info->widgets_active              = p_dispwidget->active;
    /* With the widgets off, their pass still draws the camera's picture */
@@ -14071,7 +14106,7 @@ static void video_driver_window_fit_size(settings_t *settings,
          break;
       case ASPECT_RATIO_CUSTOM:
          {
-            unsigned vp = settings->video_vp_custom.dims;
+            unsigned vp = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings)->dims;
             aspect      = (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
                ? (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp)
                : aspectratio_lut[ASPECT_RATIO_CORE].value;
@@ -14432,18 +14467,10 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
          settings->bools.video_aspect_ratio_auto);
 
    /* Update CUSTOM viewport. */
-   custom_vp = &settings->video_vp_custom;
+   custom_vp = VIDEO_ACTIVE_CUSTOM_VIEWPORT(settings);
 
    if (settings->uints.video_aspect_ratio_idx == ASPECT_RATIO_CUSTOM)
-   {
-      float default_aspect = aspectratio_lut[ASPECT_RATIO_CORE].value;
-      aspectratio_lut[ASPECT_RATIO_CUSTOM].value =
-         (custom_vp->dims
-          && VIDEO_SCALE_W(custom_vp->dims)
-          && VIDEO_SCALE_H(custom_vp->dims))
-         ? (float)VIDEO_SCALE_W(custom_vp->dims)
-               / VIDEO_SCALE_H(custom_vp->dims) : default_aspect;
-   }
+      aspectratio_lut[ASPECT_RATIO_CUSTOM].value = video_custom_aspect(settings);
 
    {
       /* Guard against aspect ratio index possibly being out of bounds */
@@ -14837,6 +14864,12 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       custom_vp->pos    = vp.pos;
       custom_vp->dims   = vp.dims;
    }
+
+   /* Starting with vertical content can leave the regular viewport
+    * empty. Keep switching the option off usable in the same session. */
+   if (custom_vp == &settings->video_vp_custom_vertical
+         && !settings->video_vp_custom.dims)
+      settings->video_vp_custom.dims = custom_vp->dims;
 
    video_driver_set_rotation(rotation % 4);
 
