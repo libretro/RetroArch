@@ -321,11 +321,13 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       }
       if (width < 2*u)
          continue;
-      if (active && ((selected && col->moving) || !strcmp(item->value,"...")))
+      if (active && (col->sorting || !strcmp(item->value,"...")))
       {
-         unsigned shape = col->moving ? QUICK_ICON_MOVE : QUICK_ICON_NEXT;
+         unsigned shape = col->sorting ? QUICK_ICON_MOVE : QUICK_ICON_NEXT;
          uintptr_t arrow = GFX_SURFACE_HANDLE(theme->quick[shape]);
-         int side = u/3;
+         int side = col->sorting ? u/2 : u/3;
+         if (col->sorting)
+            end = left + width - u/2;
          if (!labels && arrow)
             menu_tile_quad(info,end-side/2,y+(u-side)/2,side,side,ink>>8,1.0f,&arrow);
          end -= side/2;
@@ -761,6 +763,12 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             quick_icon(data,canvas->rect,QUICK_ICON_CHECK,
                   x+width-u+(u-icon)/2,y+(u-icon)/2,icon,QUICK_ACCENT);
          }
+         if (active && col->sorting && width >= 2*u)
+         {
+            value = u;
+            quick_icon(data,canvas->rect,QUICK_ICON_MOVE,
+                  x+width-u+(u-icon)/2,y+(u-icon)/2,icon,color);
+         }
          if (focus && col->moving)
          {
             canvas->rect(data,x+gap,y+gap,width-2*gap,1,QUICK_ACCENT);
@@ -773,7 +781,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
                   x+(u-icon)/2,y+(u-icon)/2,icon,color);
          if (width >= 2*u)
             canvas->text(data,x+padding,y,width-padding-value-gap-(item->running ? u : 0),caption,color);
-         if (value && width >= 2*u)
+         if (value && !col->sorting && width >= 2*u)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
       if (active && col->total > (size_t)col->count)

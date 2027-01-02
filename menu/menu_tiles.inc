@@ -776,7 +776,7 @@ bool menu_tiles_scroll(int rows)
    if (menu_quick_active())
    {
       struct menu_state *st = menu_state_get_ptr();
-      if (rows && !quick_compare && !quick_main.upscale_compare &&
+      if (rows && !quick_compare && !quick_main.upscale_compare && !quick_drag.sorting &&
             !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
          quick_scroll_to(st, (quick_custom_list() ? (int64_t)quick_editor.index :
                (int64_t)st->selection_ptr) + rows);

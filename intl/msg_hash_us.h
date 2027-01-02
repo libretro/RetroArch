@@ -34136,7 +34136,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_QUICK_EDIT_PICK,
-   "Select an item to move it."
+   "Drag a handle or select an item to move it."
    )
 MSG_HASH(
    MSG_QUICK_EDIT_MOVE,

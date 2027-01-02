@@ -17,7 +17,7 @@ struct quick_column
    struct quick_item items[QUICK_ROWS];
    size_t start, total;
    int count, focus;
-   bool pinned, moving;
+   bool pinned, moving, sorting;
 };
 
 struct quick_page
@@ -45,7 +45,8 @@ static size_t quick_root_depth;
 static int quick_press = -1;
 static struct
 {
-   bool bar, moved;
+   bool bar, moved, sorting;
+   retro_time_t scroll_at;
    int y, offset;
    size_t start, index;
 } quick_drag;
@@ -184,8 +185,11 @@ static void quick_upscale_preview(bool active, bool original)
 }
 #endif
 
+static void quick_sort_drag_end(bool commit);
+
 void menu_quick_hide(void)
 {
+   quick_sort_drag_end(false);
 #ifdef HAVE_TEMPORAL_UPSCALER
    if (quick_main.upscale_compare)
       quick_upscale_preview(false, false);
@@ -441,6 +445,51 @@ static void quick_edit_select(int index)
    quick_editor.index = index;
 }
 
+static void quick_sort_drag_end(bool commit)
+{
+   if (!quick_drag.sorting)
+      return;
+   if (quick_drag.moved && quick_editor.picked >= 0)
+   {
+      if (!commit)
+         quick_edit_select(quick_editor.picked);
+      else if (quick_editor.index != quick_editor.picked)
+         quick_save_order();
+      quick_editor.picked = -1;
+   }
+   quick_drag.sorting = false;
+   quick_press = -1;
+}
+
+/* Keep the list still under the grab point. Only scroll at an edge,
+ * one row at a time, independently of the display refresh rate. */
+static void quick_sort_drag_to(const struct quick_column *col, int row, int y)
+{
+   int delta = y - quick_drag.y;
+   int steps = (delta + (delta < 0 ? -row/2 : row/2)) / row;
+   int target = quick_press + steps;
+   retro_time_t now = menu_driver_get_current_time();
+   if (!quick_drag.moved)
+   {
+      if (!steps)
+         return;
+      quick_editor.index = (int)quick_drag.start + quick_press;
+      quick_editor.picked = quick_editor.index;
+      quick_drag.moved = true;
+      quick_drag.scroll_at = now + 300000;
+   }
+   if (now >= quick_drag.scroll_at)
+   {
+      if (y < row + row/3 && quick_drag.start)
+         quick_drag.start--;
+      else if (y > (col->count+1)*row-row/3 &&
+               quick_drag.start + col->count < col->total)
+         quick_drag.start++;
+      quick_drag.scroll_at = now + 130000;
+   }
+   quick_edit_select((int)quick_drag.start + MAX(0, MIN(col->count-1, target)));
+}
+
 /* Paths here are identifiers only. The browser always opens a real row
  * from the current directory, never a path taken from configuration. */
 static char quick_recent[4096];
@@ -613,6 +662,12 @@ bool menu_quick_edit_action(enum menu_action *input)
    enum menu_action action = *input;
    size_t i;
    int index = quick_editor.index;
+   if (quick_drag.sorting && action != MENU_ACTION_NOOP)
+   {
+      if (action == MENU_ACTION_CANCEL)
+         quick_sort_drag_end(false);
+      return true;
+   }
    if (!stack || !list || !stack->size || !list->size)
       return false;
 #ifdef HAVE_TEMPORAL_UPSCALER
@@ -786,10 +841,13 @@ static void quick_edit_column(struct quick_column *col, enum quick_mode mode, in
 {
    int i;
    col->pinned = false;
-   col->moving = mode == QUICK_SORT && quick_editor.picked >= 0;
+   col->sorting = mode == QUICK_SORT;
+   col->moving = col->sorting && quick_editor.picked >= 0;
    col->total = mode == QUICK_EDIT ? 3 : quick_edit_count();
    col->count = (int)MIN(col->total,QUICK_ROWS);
    col->start = MIN(MAX(index-QUICK_ROWS/2,0),(int)col->total-col->count);
+   if (col->sorting && quick_drag.sorting)
+      col->start = quick_drag.start;
    col->focus = index-(int)col->start;
    for (i = 0; i < col->count; i++)
    {
@@ -961,6 +1019,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    col = level ? &q->child : &q->root;
    if (changed)
    {
+      quick_sort_drag_end(false);
       quick_start_edge = menu_quick_active() && q->dims == dims
             ? q->left + q->slide + q->width : 0;
       quick_opened = now;
@@ -970,8 +1029,11 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          (quick_drag.bar || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)) &&
          (unsigned)VIDEO_POS_Y(pos) < (unsigned)h)
    {
-      quick_drag_to(st, col, q->row, VIDEO_POS_Y(pos));
-      selected = st->selection_ptr;
+      if (quick_drag.sorting)
+         quick_sort_drag_to(col, q->row, VIDEO_POS_Y(pos));
+      else
+         quick_drag_to(st, col, q->row, VIDEO_POS_Y(pos));
+      selected = quick_custom_list() ? (size_t)quick_editor.index : st->selection_ptr;
    }
    if (quick_overwrite_until && (now >= quick_overwrite_until ||
          quick_overwrite_slot != config_get_ptr()->ints.state_slot ||
@@ -1173,7 +1235,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          strlcpy(q->hint,msg_hash_to_str(MSG_QUICK_EDIT_CONFIRM),sizeof(q->hint));
       goto publish;
    }
-   col->moving = false;
+   col->sorting = col->moving = false;
    col->total = list->size;
    /* Edit stays last in the actual list for normal navigation, but
     * occupies a fixed row outside the scrolling viewport. */
@@ -1480,6 +1542,12 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    {
       int edge = q->left + q->slide + q->width;
       int reach = MAX(4, q->row / (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN ? 4 : 7));
+      /* A lost release must not carry a drag into the next press. */
+      if (quick_drag.sorting)
+      {
+         quick_sort_drag_end(false);
+         return true;
+      }
       quick_drag.bar = quick_drag.moved = false;
       quick_drag.y = y;
       quick_drag.start = col->start;
@@ -1492,9 +1560,24 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          quick_drag.offset = y >= top && y < top + height ? y - top : height/2;
          quick_drag_to(st, col, q->row, y);
       }
+      else if (col->sorting && !col->moving && hit >= 0 && hit < col->count &&
+               x >= edge - q->row)
+         quick_drag.sorting = true;
       quick_press = hit;
       quick_pressed_slot = q->preview_slot;
       return true;
+   }
+   if (quick_drag.sorting)
+   {
+      if (!col->sorting || quick_editor.mode != QUICK_SORT)
+      {
+         quick_sort_drag_end(false);
+         return true;
+      }
+      quick_sort_drag_to(col, q->row, y);
+      quick_sort_drag_end(true);
+      if (quick_drag.moved)
+         return true;
    }
    quick_press = -1;
    if (press >= 0 && (quick_drag.bar || quick_drag.moved ||
