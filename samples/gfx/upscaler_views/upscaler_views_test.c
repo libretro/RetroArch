@@ -353,6 +353,16 @@ static void video_upscaler_set_output(unsigned out_dims)
    (void)out_dims;
 }
 
+static void video_upscaler_note_output(bool used)
+{
+   (void)used;
+}
+
+static bool video_upscaler_show_original(void)
+{
+   return false;
+}
+
 static unsigned video_upscaler_mode(unsigned out_dims)
 {
    (void)out_dims;
