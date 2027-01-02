@@ -43511,11 +43511,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_DUPLICATE,
-   "%s already assigned to %s (#%u)"
+   "Already assigned to #%u %s"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_MULTIPLE,
-   "%s already assigned to %u controls"
+   "Already assigned to %u controls"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_RETRY,

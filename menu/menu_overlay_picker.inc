@@ -574,6 +574,30 @@ static void overlay_canvas_binding_glyphs(void *ctx, unsigned dims,
    }
 }
 
+static void overlay_canvas_mask_binding(unsigned mask, char *out, size_t size)
+{
+   unsigned i;
+   *out = 0;
+   for (i = 0; i < canvas_pick_first[2]; i++)
+   {
+      unsigned bit = overlay_canvas_picker_mask(i);
+      if (!(bit & (bit-1)) && (bit & mask))
+      {
+         size_t len = strlen(out);
+         snprintf(out+len, size-len, "%s%s", len ? "|" : "", canvas_sequence_buttons[i]);
+      }
+   }
+}
+
+static const char *overlay_canvas_capture_caption(const struct canvas_repeat *r,
+      char *out, size_t size)
+{
+   if (r->capture_key)
+      return canvas_sequence_buttons[r->capture_key];
+   overlay_canvas_mask_binding(r->capture_mask, out, size);
+   return out;
+}
+
 static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_repeat *r)
 {
@@ -650,12 +674,16 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
    {
       if (r->capture_until)
       {
-         const char *prompt = r->capture_key ? canvas_sequence_captions[r->capture_key] :
-               msg_hash_to_str(!r->capture_ready ? MSG_INPUT_BIND_RELEASE :
+         char binding[96];
+         const char *prompt = msg_hash_to_str(!r->capture_ready ? MSG_INPUT_BIND_RELEASE :
                   r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
                   r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN);
-         label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/MAX(1,strlen(prompt))))),
-               prompt, r->capture_invalid ? 0xffffce64 : accent);
+         if (r->capture_key || r->capture_mask)
+            overlay_canvas_binding_glyphs(ctx, dims, rect, label, w/2, h*15/16,
+                  w*3/4, h/12, overlay_canvas_capture_caption(r, binding, sizeof(binding)), accent);
+         else
+            label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/MAX(1,strlen(prompt))))),
+                  prompt, r->capture_invalid ? 0xffffce64 : accent);
       }
       else if (r->test_until)
       {
@@ -682,8 +710,8 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
                   disabled ? 0xff85939e : active ? accent :
                   i == 1 && r->combine ? 0xffffce64 : 0xffedf4fa);
             if (i == 4 && *r->binding)
-               label(ctx, dims, 9*w/10, h*31/32, MAX(1, MIN(font*3/4,
-                     (int)(span/strlen(r->binding)))), r->binding, accent);
+               overlay_canvas_binding_glyphs(ctx, dims, rect, label, 9*w/10, h*31/32,
+                     span*9/10, h/20, r->binding, accent);
          }
       }
       return;
@@ -701,11 +729,17 @@ static void overlay_canvas_batch_publish(void)
    {
       char value[96];
       struct overlay_binding_edit *e = &overlay_canvas.bank->edits[r->batch_pos];
+      const char *binding = *e->binding ? e->binding :
+            overlay_editor_value(e->index, OVERLAY_EDIT_BINDING, value, sizeof(value));
       r->batch_active = e->index;
-      snprintf(r->batch_label, sizeof(r->batch_label), "%u/%u  %s  %s%s",
-            r->batch_pos+1, r->batch_count, overlay_editor_name(e->index),
-            *e->binding ? "> " : "", *e->binding ? e->binding :
-            overlay_editor_value(e->index, OVERLAY_EDIT_BINDING, value, sizeof(value)));
+      if (r->conflict_options)
+         binding = r->binding;
+      else if (r->capture_until && (r->capture_key || r->capture_mask))
+         binding = overlay_canvas_capture_caption(r, value, sizeof(value));
+      snprintf(r->display_binding, sizeof(r->display_binding), "%s", binding);
+      snprintf(r->batch_label, sizeof(r->batch_label), "%u/%u   #%u %s%s",
+            r->batch_pos+1, r->batch_count, e->index+1, overlay_editor_control_label(e->index),
+            *e->binding ? " *" : "");
    }
    overlay_canvas.bank->refresh = true;
    overlay_canvas_publish();
@@ -916,10 +950,10 @@ static bool overlay_canvas_batch_conflict(struct canvas_repeat *r)
    if (matches == 1)
       snprintf(r->conflict_label, sizeof(r->conflict_label),
             msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_DUPLICATE),
-            r->binding, overlay_editor_name(other), other+1);
+            other+1, overlay_editor_control_label(other));
    else
       snprintf(r->conflict_label, sizeof(r->conflict_label),
-            msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_MULTIPLE), r->binding, matches);
+            msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_MULTIPLE), matches);
    return true;
 }
 
@@ -1033,7 +1067,7 @@ static bool overlay_canvas_guide_next(struct canvas_repeat *r, retro_time_t now)
       snprintf(r->batch_label, sizeof(r->batch_label),
             msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_TARGET), edit->index+1,
             overlay_editor_control_label(edit->index));
-      snprintf(r->guide_binding, sizeof(r->guide_binding), "%s", edit->binding);
+      snprintf(r->display_binding, sizeof(r->display_binding), "%s", edit->binding);
       r->seconds = 20;
       r->capture_until = now + 20000000;
       return true;
@@ -1080,6 +1114,7 @@ static void overlay_canvas_batch_test_begin(struct menu_state *menu_st, bool dow
    }
    r->reviewing = false;
    r->testing = true;
+   r->live_count = 0;
    r->guided = guided;
    r->guide_next = 0;
    r->batch_label[0] = 0;
@@ -1120,20 +1155,7 @@ static void overlay_canvas_guide_sample(struct canvas_repeat *r, unsigned pad,
    if (r->capture_key)
       snprintf(r->binding, sizeof(r->binding), "%s", canvas_sequence_buttons[r->capture_key]);
    else if (r->capture_mask)
-   {
-      unsigned i;
-      r->binding[0] = 0;
-      for (i = 0; i < canvas_pick_first[2]; i++)
-      {
-         unsigned bit = overlay_canvas_picker_mask(i);
-         if (!(bit & (bit-1)) && (bit & r->capture_mask))
-         {
-            size_t len = strlen(r->binding);
-            snprintf(r->binding+len, sizeof(r->binding)-len, "%s%s",
-                  len ? "|" : "", canvas_sequence_buttons[i]);
-         }
-      }
-   }
+      overlay_canvas_mask_binding(r->capture_mask, r->binding, sizeof(r->binding));
    overlay_canvas_capture_end(r);
    r->mismatch = true;
    r->tool = 0;
@@ -1241,9 +1263,8 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
    }
    if (r->capture_ready)
    {
-      size_t used = 0;
       if (!r->guided)
-         r->batch_label[0] = 0;
+         r->live_count = 0;
       else
          key = overlay_canvas_first_key(keys);
       for (i = 0; i < bank->count; i++)
@@ -1289,20 +1310,23 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
             if (r->guided)
             {
                r->capture_ready = false;
-               r->guide_binding[0] = 0;
+               r->display_binding[0] = 0;
                snprintf(r->batch_label, sizeof(r->batch_label), "%s",
                      msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_RELEASE));
             }
             bank->refresh = true;
          }
-         if (!r->guided && hit && s->test_edit && used+1 < sizeof(r->batch_label))
+         if (!r->guided && hit && s->test_edit)
          {
-            char value[96];
-            const char *binding = overlay_canvas_batch_value(&bank->edits[s->test_edit-1],
-                  value, sizeof(value));
-            snprintf(r->batch_label+used, sizeof(r->batch_label)-used,
-                  "%s#%u %s", used ? "   " : "", i+1, binding);
-            used = strlen(r->batch_label);
+            if (r->live_count < ARRAY_SIZE(r->live))
+            {
+               char value[96];
+               struct overlay_binding_edit *live = &r->live[r->live_count];
+               live->index = i;
+               snprintf(live->binding, sizeof(live->binding), "%s",
+                     overlay_canvas_batch_value(&bank->edits[s->test_edit-1], value, sizeof(value)));
+            }
+            r->live_count++;
          }
       }
       if (r->guided && r->capture_ready)
@@ -1336,7 +1360,7 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
          label(ctx, dims, w/10, bar+row/2, font,
                msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_EXPECTED), 0xffadb6c0);
          overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*7/20, bar+row/2,
-               w/4, row*3/4, r->guide_binding, 0xff48dacc);
+               w/4, row*3/4, r->display_binding, 0xff48dacc);
          label(ctx, dims, w*6/10, bar+row/2, font,
                msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_RECEIVED), 0xffadb6c0);
          if (*r->binding)
@@ -1352,16 +1376,38 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
          r->tested, r->testable);
    snprintf(timer, sizeof(timer), "%us", r->seconds);
    rect(ctx, dims, 0, 0, w/6, bar, 0xff48dacc);
-   label(ctx, dims, w/12, bar/2, font,
+   label(ctx, dims, w/12, r->live_count > ARRAY_SIZE(r->live) ? bar/4 : bar/2, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff101418);
-   label(ctx, dims, 11*w/12, bar/2, font, timer, 0xffffffff);
-   if (r->guided && *r->guide_binding)
+   label(ctx, dims, 11*w/12, r->live_count ? bar/4 : bar/2, font, timer, 0xffffffff);
+   if (!r->guided && r->live_count)
+   {
+      unsigned i, shown = MIN(r->live_count, ARRAY_SIZE(r->live));
+      int span = (w*2/3)/(int)shown;
+      char number[32];
+      label(ctx, dims, 11*w/12, bar*3/4, MAX(1, MIN(font, w/96)), progress, 0xff48dacc);
+      for (i = 0; i < shown; i++)
+      {
+         int left = w/6+(int)i*span;
+         snprintf(number, sizeof(number), "#%u", r->live[i].index+1);
+         label(ctx, dims, left+span/8, bar/2, MAX(1, MIN(font, (span/4)/((int)strlen(number)+1))),
+               number, 0xffadb6c0);
+         overlay_canvas_binding_glyphs(ctx, dims, rect, label, left+span*5/8,
+               bar/2, span*2/3, bar*3/4, r->live[i].binding, 0xff48dacc);
+      }
+      if (shown < r->live_count)
+      {
+         snprintf(number, sizeof(number), "+%u", r->live_count-shown);
+         label(ctx, dims, w/12, bar*3/4, font, number, 0xff101418);
+      }
+      return;
+   }
+   if (r->guided && *r->display_binding)
    {
       label(ctx, dims, w/3, bar/4, font, progress, 0xffffce54);
       label(ctx, dims, w/3, 3*bar/4, MAX(1, MIN(font, (w/3)/((int)strlen(r->batch_label)+1))),
             r->batch_label, 0xffffffff);
       overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*2/3, bar/2,
-            w/4, bar*3/4, r->guide_binding, 0xffffce54);
+            w/4, bar*3/4, r->display_binding, 0xffffce54);
       return;
    }
    label(ctx, dims, w/2, bar/4, font, progress,
@@ -1613,12 +1659,13 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    }
    else if (listen && !tap)
    {
-      unsigned seconds = r->seconds;
+      unsigned seconds = r->seconds, key = r->capture_key, mask = r->capture_mask;
       bool invalid = r->capture_invalid;
       overlay_canvas_capture_input(r, menu_st, right);
       if (r->capture_until)
       {
-         if (seconds != r->seconds || invalid != r->capture_invalid)
+         if (seconds != r->seconds || invalid != r->capture_invalid ||
+               key != r->capture_key || mask != r->capture_mask)
             overlay_canvas_batch_publish();
          return;
       }
@@ -1803,6 +1850,10 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
       snprintf(status, sizeof(status), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_SUMMARY),
             r->duplicates, r->unassigned, r->modified);
    rect(ctx, dims, 0, banner, w, bar, 0xee101418);
-   label(ctx, dims, w/2, banner+bar/4, font, r->batch_label, 0xffffce54);
-   label(ctx, dims, w/2, banner+3*bar/4, font, status, r->conflict_options ? 0xffff926a : 0xffffffff);
+   label(ctx, dims, w/3, banner+bar/4, MAX(1, MIN(font, (w*3/5)/((int)strlen(r->batch_label)+1))),
+         r->batch_label, 0xffffce54);
+   label(ctx, dims, w/3, banner+3*bar/4, MAX(1, MIN(font, (w*3/5)/((int)strlen(status)+1))),
+         status, r->conflict_options ? 0xffff926a : 0xffffffff);
+   overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*5/6, banner+bar/2,
+         w*3/10, bar*3/4, r->display_binding, r->conflict_options ? 0xffff926a : 0xff48dacc);
 }

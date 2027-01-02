@@ -2927,6 +2927,12 @@ static void check_marquee_move(bool reverse)
       menu.legend_held[0] = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       assert(!mapping_blocked && r->conflict_options == 4 && r->conflict_pos == 1);
+      {
+         char captions[128] = {0};
+         assert(!strcmp(r->display_binding, "a"));
+         assert(overlay_canvas_try_draw(captions, dims, paint, collect_binding_caption, NULL));
+         assert(strchr(captions, 'A') && !strchr(captions, '|'));
+      }
       assert(!r->batch_done && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, reverse ? 525 : 375, 2, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
@@ -2953,6 +2959,12 @@ static void check_marquee_move(bool reverse)
       }
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      {
+         char captions[128] = {0};
+         assert(!strcmp(r->display_binding, "retrok_z") && !strstr(r->batch_label, "retrok_"));
+         assert(overlay_canvas_try_draw(captions, dims, paint, collect_binding_caption, NULL));
+         assert(strchr(captions, 'Z') && !strstr(captions, "retrok_"));
+      }
       capture_code = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       if (reverse)
@@ -3055,7 +3067,23 @@ static void check_marquee_move(bool reverse)
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
       assert(overlay_canvas.bank->sprites[2].lab_down && overlay_canvas.bank->sprites[0].lab_down);
-      assert(strstr(r->batch_label, "retrok_z") && strstr(r->batch_label, "#3 a"));
+      assert(r->live_count == 2 && !strcmp(r->live[0].binding, "retrok_z"));
+      assert(r->live[1].index == 2 && !strcmp(r->live[1].binding, "a"));
+      {
+         char captions[128] = {0};
+         overlay_canvas_batch_test_draw(captions, dims, paint, collect_binding_caption, r, 33);
+         assert(strstr(captions, "#1Z") && strstr(captions, "#3A") && !strstr(captions, "retrok_"));
+         {
+            struct canvas_repeat extra = *r;
+            extra.live_count = 5;
+            extra.live[2].index = 3;
+            strcpy(extra.live[2].binding, "a|x");
+            captions[0] = 0;
+            overlay_canvas_batch_test_draw(captions, VIDEO_SCALE_PACK(320,240), paint,
+                  collect_binding_caption, &extra, 20);
+            assert(strstr(captions, "#4A+X") && strstr(captions, "+2"));
+         }
+      }
       assert(r->tested == 2 && r->testable == 2);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       menu.legend_held[0] = 1;
@@ -3064,7 +3092,7 @@ static void check_marquee_move(bool reverse)
       assert(r->testing && !overlay_canvas.bank->sprites[2].lab_down);
       menu.legend_held[0] = 0;
       point(&menu, dims, 120, 215, true, MENU_ACTION_NOOP);
-      assert(overlay_canvas.bank->sprites[0].lab_down && strstr(r->batch_label, "retrok_z"));
+      assert(overlay_canvas.bank->sprites[0].lab_down && r->live_count == 1 && !strcmp(r->live[0].binding, "retrok_z"));
       menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
       overlay_canvas.second_down = true;
       overlay_canvas.second_pos = VIDEO_POS_PACK(504, 215);
