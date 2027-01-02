@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <assert.h>
 #include <stdbool.h>
+#include <Block.h>
 
 /* SHADERS */
 enum { MTLPixelFormatBGRA8Unorm, MTLBlendFactorSourceAlpha,
@@ -13,8 +14,22 @@ enum { MTLPixelFormatBGRA8Unorm, MTLBlendFactorSourceAlpha,
 #define metal_context_sprite_vertex_descriptor(c) nil
 #define metal_context_reset_viewport(c, v) ((void)0)
 
-@protocol MTLRenderPipelineState
+@protocol MTLRenderPipelineState <NSObject>
 @end
+#define RARCH_RETAIN(x) [(x) retain]
+/* RESULT */
+enum { MTLBlendFactorOne = 10, MTLPixelFormatRGBA16Float,
+   VIDEO_SHADER_STOCK_BLEND = 1, VIDEO_SHADER_XMB_PLASTIC, VIDEO_SHADER_PROGRAM_COUNT };
+typedef void (^Completion)(id<MTLRenderPipelineState>, NSError *);
+static Completion pending;
+static unsigned requests;
+static void complete(id state)
+{
+   assert(pending);
+   pending(state, nil);
+   Block_release(pending);
+   pending = NULL;
+}
 @interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
 @property int pixelFormat, blendingEnabled, sourceAlphaBlendFactor, sourceRGBBlendFactor;
 @property int destinationAlphaBlendFactor, destinationRGBBlendFactor;
@@ -37,12 +52,21 @@ enum { MTLPixelFormatBGRA8Unorm, MTLBlendFactorSourceAlpha,
 - (void)setSampleCount:(int)n {}
 - (MTLRenderPipelineColorAttachmentDescriptor **)colorAttachments { return attachments; }
 - (id)newFunctionWithName:(NSString *)name { return [name retain]; }
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)psd
+      completionHandler:(Completion)handler
+{
+   assert(!pending);
+   assert([psd.fragmentFunction isEqual:requests ? @"xmb_plastic_fragment" : @"xmb_font_fragment"]);
+   requests++;
+   pending = Block_copy(handler);
+}
 @end
 
 typedef struct {
-   MTLRenderPipelineDescriptor *library;
+   MTLRenderPipelineDescriptor *library, *device;
+   RArchMetalPlasticPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
-   id states[1][2], states_f16[1][2];
+   id states[2][2], states_f16[2][2];
    id samplers[1];
    bool hdr_enabled;
 } metal_context_t;
@@ -56,10 +80,13 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 }
 #define metal_context_twin_f16(c, d) compile_state(d, true)
 #define metal_context_sdr_state(c, d, e) ((void)(e), compile_state(d, false))
+/* DESCRIPTOR */
+/* PLASTIC */
+/* STOCK */
 /* PIPELINE */
 
 #define __IPHONE_OS_VERSION_MAX_ALLOWED 130000
-enum { VIDEO_SHADER_STOCK_BLEND, MTLGPUFamilyApple2, MTLGPUFamilyMac2,
+enum { MTLGPUFamilyApple2 = 1, MTLGPUFamilyMac2,
    MTLTextureSwizzleOne, MTLTextureSwizzleRed, MTLTextureType2D };
 typedef struct { int r, g, b, a; } MTLTextureSwizzleChannels;
 #define MTLTextureSwizzleChannelsMake(r,g,b,a) ((MTLTextureSwizzleChannels){r,g,b,a})
@@ -135,7 +162,7 @@ int main(void)
       atlas_t atlas = {0};
       metal_font_t a = {0}, b;
       unsigned i, j;
-      ctx.library = [MTLRenderPipelineDescriptor new];
+      ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
       a.context = &ctx;
       a.atlas = &atlas;
       metal_font_flush(&a);
@@ -163,17 +190,20 @@ int main(void)
       b.xmb_plastic = true;
       b.vertices = 6;
       metal_font_flush(&b);
-      assert([(id)ctx.font_states[METAL_FONT_PLASTIC][1] isEqual:@"xmb_font_fragment-1"]);
-      assert(builds == 5 && updates == 4);
+      assert([bound_state isEqual:@"sprite_fragment_a16-1"]);
+      b.vertices = 6;
+      metal_font_flush(&b);
+      assert(builds == 4 && requests == 1 && updates == 5);
+      complete(@"xmb_font_fragment-1");
       a.texture = [[[Atlas alloc] init] autorelease];
       assert(!metal_font_coverage_view(a.texture));
       family = MTLGPUFamilyApple2;
       a.coverage_view = metal_font_coverage_view(a.texture);
-      ctx.states_f16[0][1] = @"stock HDR";
-      ctx.states[0][1] = @"stock SDR";
+      ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][1] = @"stock HDR";
+      ctx.states[VIDEO_SHADER_STOCK_BLEND][1] = @"stock SDR";
       a.vertices = 6;
       metal_font_flush(&a);
-      assert(builds == 5 && [bound_state isEqual:@"stock HDR"]);
+      assert(builds == 4 && [bound_state isEqual:@"stock HDR"]);
       assert([bound_texture isEqual:@"coverage"]);
       a.xmb_plastic = true;
       a.vertices = 6;
@@ -185,8 +215,25 @@ int main(void)
       ctx.hdr_enabled = false;
       a.vertices = 6;
       metal_font_flush(&a);
-      assert(builds == 5 && [bound_state isEqual:@"stock SDR"]);
+      assert(builds == 4 && [bound_state isEqual:@"stock SDR"]);
       assert([bound_texture isEqual:@"coverage"]);
+      assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, false)
+            isEqual:@"stock SDR"]);
+      assert(requests == 2);
+      complete(nil);
+      assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, true)
+            isEqual:@"stock SDR"]);
+      assert(requests == 2);
+      ctx.hdr_enabled = true;
+      assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, true)
+            isEqual:@"stock HDR"]);
+      complete(@"plastic HDR");
+      assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, true)
+            isEqual:@"plastic HDR"]);
+      assert(requests == 3);
+      for (i = 0; i < 2; i++)
+         for (j = 0; j < 2; j++)
+            [ctx.plastic[i][j] release];
       for (i = 0; i < METAL_FONT_COUNT; i++)
          for (j = 0; j < 2; j++)
             [(id)ctx.font_states[i][j] release];

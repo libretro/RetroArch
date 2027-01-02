@@ -1360,11 +1360,30 @@ static void metal_effect_free(metal_effect_t *fx)
    free(fx);
 }
 
+/* The completion block owns this result independently of the context.
+ * Publish once, after the pipeline has been retained. */
+@interface RArchMetalPlasticPipeline : NSObject
+{
+@public
+   bool ready;
+   id<MTLRenderPipelineState> state;
+}
+@end
+
+@implementation RArchMetalPlasticPipeline
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [state release];
+   [super dealloc];
+}
+#endif
+@end
+
 enum metal_font_shader
 {
    METAL_FONT_A8,
    METAL_FONT_A16,
-   METAL_FONT_PLASTIC,
    METAL_FONT_COUNT
 };
 
@@ -1409,6 +1428,7 @@ struct metal_context
    __unsafe_unretained CAMetalLayer *layer;
    __unsafe_unretained id<CAMetalDrawable> drawable;
    video_viewport_t viewport;
+   __unsafe_unretained RArchMetalPlasticPipeline *plastic[2][2]; /* text, HDR */
    /* Shared across font faces and sizes, indexed by shader and HDR target. */
    __unsafe_unretained id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
@@ -1564,6 +1584,9 @@ static void metal_context_free(metal_context_t *context)
       buffer_chain_destroy(&context->chain[i]);
       RARCH_STRUCT_ASSIGN(context->chain_reader[i], nil);
    }
+   for (i = 0; i < 2; i++)
+      for (j = 0; j < 2; j++)
+         RARCH_STRUCT_ASSIGN(context->plastic[i][j], nil);
    for (i = 0; i < METAL_FONT_COUNT; i++)
       for (j = 0; j < 2; j++)
          RARCH_STRUCT_ASSIGN(context->font_states[i][j], nil);
@@ -1897,27 +1920,71 @@ static void metal_context_set_display_sync(metal_context_t *context,
 
 #pragma mark - shaders
 
+static MTLRenderPipelineDescriptor *metal_sprite_descriptor(metal_context_t *context,
+      NSString *vertex, NSString *fragment)
+{
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.label = fragment;
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   /* HDR callers switch this descriptor to the RGBA16Float overlay. */
+   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
+   ca.blendingEnabled             = YES;
+   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
+   psd.sampleCount                = 1;
+   psd.vertexDescriptor           = metal_context_sprite_vertex_descriptor(context);
+   psd.vertexFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:vertex]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:fragment]);
+   return psd;
+}
+
+/* Start only the effect requested by this draw. Use stock blending while
+ * compilation is pending or if this library lacks the optional effect. */
+static id<MTLRenderPipelineState> metal_plastic_pipeline(metal_context_t *context,
+      bool text)
+{
+   bool hdr = context->hdr_enabled;
+   RArchMetalPlasticPipeline *result = context->plastic[text][hdr];
+   if (!result)
+   {
+      MTLRenderPipelineDescriptor *psd;
+      result = RARCH_AUTORELEASE_R([RArchMetalPlasticPipeline new]);
+      if (!result)
+         return nil;
+      RARCH_STRUCT_ASSIGN(context->plastic[text][hdr], result);
+      psd = metal_sprite_descriptor(context, text ? @"sprite_vertex" : @"stock_vertex",
+            text ? @"xmb_font_fragment" : @"xmb_plastic_fragment");
+      if (!psd.vertexFunction || !psd.fragmentFunction)
+         return nil;
+      if (hdr)
+         psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+      else
+         psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+      [context->device newRenderPipelineStateWithDescriptor:psd
+            completionHandler:^(id<MTLRenderPipelineState> pipeline, NSError *error) {
+               (void)error;
+               result->state = RARCH_RETAIN(pipeline);
+               __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
+            }];
+   }
+   return __atomic_load_n(&result->ready, __ATOMIC_ACQUIRE) ? result->state : nil;
+}
+
 static id<MTLRenderPipelineState> metal_context_stock_shader(metal_context_t *context,
       int index, bool blend)
 {
    assert(index > 0 && index < VIDEO_SHADER_PROGRAM_COUNT);
 
-   switch (index)
-   {
-      case VIDEO_SHADER_STOCK_BLEND:
-      case VIDEO_SHADER_XMB_PLASTIC:
-         break;
-      default:
-         index = VIDEO_SHADER_STOCK_BLEND;
-         break;
-   }
-
    if (index == VIDEO_SHADER_XMB_PLASTIC)
    {
+      id<MTLRenderPipelineState> state = metal_plastic_pipeline(context, false);
+      if (state)
+         return state;
       blend = YES;
-      if (!context->states[index][1] || (context->hdr_enabled && !context->states_f16[index][1]))
-         index = VIDEO_SHADER_STOCK_BLEND;
    }
+   index = VIDEO_SHADER_STOCK_BLEND;
    return context->hdr_enabled && context->states_f16[index][blend ? 1 : 0]
       ? context->states_f16[index][blend ? 1 : 0]
       : context->states[index][blend ? 1 : 0];
@@ -2160,18 +2227,6 @@ static bool metal_context_init_menu_states(metal_context_t *context)
       RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
       return NO;
    }
-
-   psd.label = @"xmb_plastic";
-   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library
-         newFunctionWithName:@"xmb_plastic_fragment"]);
-   if (psd.fragmentFunction)
-   {
-      RARCH_STRUCT_ASSIGN(context->states[VIDEO_SHADER_XMB_PLASTIC][1],
-            RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err)));
-      RARCH_STRUCT_ASSIGN(context->states_f16[VIDEO_SHADER_XMB_PLASTIC][1],
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-   }
-   err = nil;
 
    return YES;
 }
@@ -5359,22 +5414,8 @@ static id<MTLRenderPipelineState> metal_font_pipeline(metal_context_t *context,
    if (state)
       return state;
 
-   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-   psd.label = @"font pipeline";
-   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
-   /* The HDR helper switches this descriptor to the RGBA16Float overlay. */
-   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
-   ca.blendingEnabled             = YES;
-   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
-   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
-   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-   psd.sampleCount                = 1;
-   psd.vertexDescriptor           = metal_context_sprite_vertex_descriptor(context);
-   psd.vertexFunction             = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"sprite_vertex"]);
-   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:
-         shader == METAL_FONT_PLASTIC ? @"xmb_font_fragment" :
-         shader == METAL_FONT_A16 ? @"sprite_fragment_a16" : @"sprite_fragment_a8"]);
+   MTLRenderPipelineDescriptor *psd = metal_sprite_descriptor(context,
+         @"sprite_vertex", shader == METAL_FONT_A16 ? @"sprite_fragment_a16" : @"sprite_fragment_a8");
    if (!psd.vertexFunction || !psd.fragmentFunction)
       return nil;
 
@@ -5525,7 +5566,7 @@ static void metal_font_flush(metal_font_t *font)
 
    texture = font->texture;
    if (font->xmb_plastic)
-      state = metal_font_pipeline(context, METAL_FONT_PLASTIC, hdr);
+      state = metal_plastic_pipeline(context, true);
    if (!state && font->coverage_view)
    {
       state = hdr ? context->states_f16[VIDEO_SHADER_STOCK_BLEND][1]
