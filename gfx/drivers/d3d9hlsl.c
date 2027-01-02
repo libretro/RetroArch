@@ -10139,8 +10139,19 @@ static bool d3d9_hlsl_alive(void *data)
             d3d->needs_restore = true;
       }
 #endif
-      d3d9_hlsl_set_resize(d3d, temp_dims);
-      d3d9_hlsl_restore(d3d);
+      /* The initial WM_SIZE can match the chain just built. Refresh
+       * the viewport, but keep the passes and fonts in that case. */
+      if (     d3d->needs_restore
+            || temp_dims != d3d->vp.full_dims
+            || temp_dims != d3d->video_info.dims
+#ifdef D3D9_HW_RENDER
+            || d3d->hw.enable
+#endif
+         )
+      {
+         d3d9_hlsl_set_resize(d3d, temp_dims);
+         d3d9_hlsl_restore(d3d);
+      }
    }
 
    ret = !quit;
