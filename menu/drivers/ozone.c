@@ -713,7 +713,7 @@ static retro_atomic_int_t ozone_side_controls;
 typedef struct ozone_music_info
 {
    char above[192], below[192];
-   unsigned selected, count;
+   unsigned selected, count, playing;
    char title[NAME_MAX_LENGTH];
    int64_t position_us, duration_us;
    bool paused;
@@ -744,8 +744,9 @@ static void ozone_music_publish(const ozone_player_view_t *view)
       unsigned row = page->focus - page->first;
       info->selected = page->focus;
       info->count = page->count;
+      info->playing = page->playing;
       info->position_us = info->duration_us = 0;
-      info->paused = false;
+      info->paused = view->ready && view->state.paused;
       utf8cpy(info->title, sizeof(info->title), page->names[row], sizeof(page->names[0]));
       utf8cpy(info->above, sizeof(info->above), row ? page->names[row - 1] : "",
             sizeof(info->above));
@@ -12587,6 +12588,7 @@ void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *capti
             caption->above = music->above;
             caption->below = music->below;
             caption->count = music->count;
+            caption->playing = music->playing;
          }
          caption->position_us = music->position_us;
          caption->duration_us = music->duration_us;

@@ -2484,7 +2484,7 @@ typedef struct menu_music_caption
 {
    const char *title;
    const char *above, *below;
-   unsigned selected, count;
+   unsigned selected, count, playing;
    int64_t position_us, duration_us;
    unsigned x, y, dims;
    bool paused;

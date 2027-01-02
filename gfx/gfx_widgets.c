@@ -2545,6 +2545,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       for (i = first; i < end; i++)
       {
          const char *name = i == 0 ? track->above : i == 1 ? track->title : track->below;
+         unsigned left = x + pad;
          baseline = y + (i - first) * band + band / 2 + (int)font->line_centre_offset;
          room = w - 2 * pad;
          if (i == 1 && clock_width + pad < room)
@@ -2553,9 +2554,28 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
             gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
                   0xffffffff, TEXT_ALIGN_RIGHT, true);
          }
+         /* The cursor can move independently of the current track. */
+         if (line >= 8 && track->playing == track->selected + i - 1
+               && room > 3 * line)
+         {
+            unsigned j;
+            unsigned unit = MAX(1U, line / 8);
+            unsigned base = y + (i - first) * band + band / 2 + 3 * unit;
+            for (j = 0; j < 3; j++)
+            {
+               unsigned bars = track->paused ? 6 : (j == 0 ? 3 : j == 1 ? 6 : 4);
+               if (track->paused && j == 1)
+                  continue;
+               gfx_display_draw_quad(disp, info->userdata, info->dims,
+                     left + 3 * unit * j, base - bars * unit,
+                     VIDEO_SCALE_PACK(2 * unit, bars * unit), info->dims, progress, NULL);
+            }
+            left += line + pad;
+            room -= line + pad;
+         }
          len = gfx_widgets_track_fit(font, &name, room, clipped, sizeof(clipped));
          if (len)
-            gfx_widgets_draw_text_len(font, name, len, x + pad, baseline, info->dims,
+            gfx_widgets_draw_text_len(font, name, len, left, baseline, info->dims,
                   i == 1 ? 0x40ffdaff : 0xccccccff, TEXT_ALIGN_LEFT, true);
       }
       return;
