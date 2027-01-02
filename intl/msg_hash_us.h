@@ -14120,6 +14120,38 @@ MSG_HASH(
    "Sort save states in folders named after the directory in which the content is located."
    )
 MSG_HASH(
+   MSG_SORT_PRECEDENCE_CONTENT_CORE,
+   "Content Directory / Core Name"
+   )
+MSG_HASH(
+   MSG_SORT_PRECEDENCE_CORE_CONTENT,
+   "Core Name / Content Directory"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SORT_SAVEFILES_BY_CONTENT_SUBFOLDERS_ENABLE,
+   "Save File: Honor Content Subfolders"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SORT_SAVEFILES_BY_CONTENT_SUBFOLDERS_ENABLE,
+   "Sort save files into the same subfolders as the content, starting from the 'Start Directory' defined in Settings > Directory. When sorting by core name is also enabled, the order set by 'Save File: Folder Sorting Precedence' is honored. If no 'Start Directory' is set, or the content is not inside one of its subfolders, only the name of the folder directly containing the content is used."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SORT_SAVEFILES_BY_CONTENT_PARENT_LOOKUP_ENABLE,
+   "Save File: Look in Parent Folder if Content Folder Has No Save Data"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SORT_SAVEFILES_BY_CONTENT_PARENT_LOOKUP_ENABLE,
+   "If the subfolder matching the content holds no save data for it, use the closest parent subfolder that holds save data with the same file name. Allows versions of a game kept in separate folders to share their saves. Unrelated content with the same file name will also share them."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SORT_SAVESTATES_BY_CONTENT_SUBFOLDERS_ENABLE,
+   "Save State: Honor Content Subfolders"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SORT_SAVESTATES_BY_CONTENT_SUBFOLDERS_ENABLE,
+   "Sort save states into the same subfolders as the content, starting from the 'Start Directory' defined in Settings > Directory. When sorting by core name is also enabled, the order set by 'Save State: Folder Sorting Precedence' is honored. If no 'Start Directory' is set, or the content is not inside one of its subfolders, only the name of the folder directly containing the content is used."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_BLOCK_SRAM_OVERWRITE,
    "Save File: Don't Overwrite SaveRAM on Loading Save State"
    )
