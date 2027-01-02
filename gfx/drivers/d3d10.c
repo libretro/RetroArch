@@ -167,6 +167,7 @@ typedef struct
    D3D10Texture2D          staging;
    d3d10_texture_lend_t   *lend;
    D3D10_TEXTURE2D_DESC    desc;
+   bool                   menu_mask;
    D3D10RenderTargetView   rt_view;
    D3D10ShaderResourceView view;
    D3D10SamplerStateRef    sampler;
@@ -1985,7 +1986,7 @@ static void gfx_display_d3d10_draw(gfx_display_ctx_draw_t *draw,
 
    texture = draw->texture ? (d3d10_texture_t*)draw->texture : &d3d10->sprites.white;
    d3d10_set_texture_and_sampler(d3d10->device, 0, texture);
-   mask = texture->desc.ArraySize > 1 && texture->desc.Format == DXGI_FORMAT_R8_UNORM;
+   mask = texture->menu_mask;
    if (mask)
       d3d10->device->lpVtbl->PSSetShader(d3d10->device, d3d10->sprites.mask_ps);
    else if (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC
@@ -7610,7 +7611,7 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
    bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
    bool ok = false;
 
-   if (!video || !video->device || count < 2 || count > 8
+   if (!video || !video->device || !count || count > 8
          || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST))
       return false;
    if (mip)
@@ -7667,6 +7668,8 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
       if (!texture)
          goto end;
       ids[i] = (uintptr_t)texture;
+      /* Even a single still binds a Texture2DArray view. */
+      texture->menu_mask = true;
       texture->desc    = desc;
       texture->handle  = array;
       array->lpVtbl->AddRef(array);
