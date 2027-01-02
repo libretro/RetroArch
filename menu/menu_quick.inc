@@ -71,6 +71,7 @@ static struct
    size_t start, index;
 } quick_drag;
 static int quick_pressed_slot;
+static retro_time_t quick_pressed_overwrite_until;
 enum { QUICK_HIT_OVERWRITE = -9, QUICK_HIT_CANCEL_SAVE, QUICK_HIT_COMPARE,
    QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
@@ -1842,6 +1843,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          quick_drag.sorting = true;
       quick_press = hit;
       quick_pressed_slot = q->preview_slot;
+      quick_pressed_overwrite_until = quick_overwrite_until;
       return true;
    }
    if (quick_drag.sorting)
@@ -1882,6 +1884,14 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       }
       return true;
    }
+   /* The same slot can be cancelled and reopened by another input
+    * while the pointer is held. Neither the footer nor the save row
+    * may answer a different prompt on release. */
+   if (quick_pressed_overwrite_until != quick_overwrite_until ||
+         (quick_pressed_overwrite_until &&
+          (quick_pressed_overwrite_until <= menu_driver_get_current_time() ||
+           quick_pressed_slot != config_get_ptr()->ints.state_slot)))
+      return true;
    if (quick_drag.braking || press != hit || hit >= col->count || st->selection_ptr >= list->size ||
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
@@ -1911,8 +1921,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    else if (hit <= QUICK_HIT_DELETE)
    {
       bool dropdown;
-      if (hit == QUICK_HIT_OVERWRITE && (quick_overwrite_until <= menu_driver_get_current_time()
-            || quick_overwrite_slot != quick_pressed_slot
+      if (hit == QUICK_HIT_OVERWRITE && (!quick_pressed_overwrite_until
             || !string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR)))
          return true;
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
