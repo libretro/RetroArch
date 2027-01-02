@@ -35,7 +35,7 @@ struct quick_page
    bool upscale_action, upscale_compare, original;
    int split_left, split_width;
    size_t level;
-   bool pix16, shader_picker, slot_picker, preset_browser;
+   bool pix16, shader_picker, slot_picker, preset_browser, compare_loading;
    /* Motion is published separately. Keep layout fields above this point. */
    int mouse_x, mouse_y, split_x;
    float focus;
@@ -87,7 +87,11 @@ int menu_quick_shader_split(unsigned dims, bool available)
    unsigned w = VIDEO_SCALE_W(quick_main.dims);
    quick_split_available = available;
    if (!available)
+   {
       quick_compare = 0;
+      if (quick_preview_active)
+         quick_compare_pending = 0;
+   }
    if (!quick_compare || !quick_preview_active || !w || !menu_quick_active())
       return 0;
    return (int)((unsigned)quick_main.split_x * VIDEO_SCALE_W(dims) / w);
@@ -1679,6 +1683,13 @@ publish:
       quick_compare = quick_compare_pending;
       quick_compare_pending = 0;
    }
+   /* Keep the comparison header through the debounce and deferred build.
+    * Unsupported or failed presets must give the browser back. */
+   if (quick_compare_pending && !quick_preview_active &&
+         now - quick_candidate_since >= 1000000 &&
+         !video_state_get_ptr()->shader_deferred.preview)
+      quick_compare_pending = 0;
+   q->compare_loading = quick_compare_pending != 0;
    if (!candidate || !quick_preview_active)
       quick_compare = 0;
    q->split_x = 0;
@@ -1737,8 +1748,6 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    int hit, press = quick_press;
    bool custom = quick_custom_list();
    *result = 0;
-   if (down)
-      quick_compare_pending = 0;
    if (!list || (!custom && list->size != col->total) || q->width < 2*q->row ||
          !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
@@ -1761,6 +1770,12 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       return true;
    }
 #endif
+   if (q->compare_loading)
+   {
+      if (!down && y < q->row)
+         quick_compare_pending = 0;
+      return true;
+   }
    if (quick_preview_active && quick_split_available && q->preset_browser && *quick_candidate &&
          (quick_compare || x >= q->left + q->slide + q->width))
    {

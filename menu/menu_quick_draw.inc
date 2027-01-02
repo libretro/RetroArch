@@ -735,23 +735,26 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       menu_tiles_viewport(info,false);
       return true;
    }
-   if (q->split_x)
+   if (q->split_x || q->compare_loading)
    {
       int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
       int line = MAX(1,u/28), center = q->split_x;
       int pad = u/3, i, back = MIN(3*u,w/4);
       uintptr_t grip = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_COMPARE]);
       const char *names[2];
-      names[0] = msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL);
+      names[0] = msg_hash_to_str(q->compare_loading ? MSG_LOADING : MSG_QUICK_SHADER_ORIGINAL);
       names[1] = q->child.items[q->child.focus].title;
       menu_tile_quad(info,0,0,w,u,theme->background,0.86f,NULL);
-      menu_tile_quad(info,center-line,u,3*line,h-u,0,0.55f,NULL);
-      menu_tile_rect(info,center,u,line,h-u,theme->accent);
-      menu_tile_quad(info,center-pad,h/2-pad,2*pad,2*pad,
-            theme->background,0.94f,NULL);
-      if (grip)
+      if (q->split_x)
+      {
+         menu_tile_quad(info,center-line,u,3*line,h-u,0,0.55f,NULL);
+         menu_tile_rect(info,center,u,line,h-u,theme->accent);
          menu_tile_quad(info,center-pad,h/2-pad,2*pad,2*pad,
-               theme->text>>8,1.0f,&grip);
+               theme->background,0.94f,NULL);
+         if (grip)
+            menu_tile_quad(info,center-pad,h/2-pad,2*pad,2*pad,
+                  theme->text>>8,1.0f,&grip);
+      }
       menu_tile_quad(info,(w-back)/2,gap,back,u-2*gap,
             theme->selection,0.92f,NULL);
       strlcpy(title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
@@ -1055,16 +1058,20 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             q->original ? QUICK_TEXT : QUICK_ACCENT);
       return;
    }
-   if (q->split_x)
+   if (q->split_x || q->compare_loading)
    {
       int w = VIDEO_SCALE_W(q->dims), h = VIDEO_SCALE_H(q->dims);
       canvas->rect(data,0,0,w,u,QUICK_BACKGROUND);
-      canvas->text(data,u/2,0,w/3-u/2,msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL),QUICK_TEXT);
+      canvas->text(data,u/2,0,w/3-u/2,msg_hash_to_str(
+            q->compare_loading ? MSG_LOADING : MSG_QUICK_SHADER_ORIGINAL),QUICK_TEXT);
       canvas->text(data,w/2-u,0,w/6+u,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),QUICK_TEXT);
       canvas->text(data,2*w/3,0,w/3,q->child.items[q->child.focus].title,QUICK_ACCENT);
-      canvas->rect(data,q->split_x-1,u,3,h-u,QUICK_BACKGROUND);
-      canvas->rect(data,q->split_x,u,1,h-u,QUICK_ACCENT);
+      if (q->split_x)
+      {
+         canvas->rect(data,q->split_x-1,u,3,h-u,QUICK_BACKGROUND);
+         canvas->rect(data,q->split_x,u,1,h-u,QUICK_ACCENT);
+      }
       return;
    }
    canvas->rect(data,0,0,q->left+q->width+slide,VIDEO_SCALE_H(q->dims),QUICK_BACKGROUND);
