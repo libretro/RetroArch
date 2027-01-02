@@ -144,6 +144,9 @@ def main():
 
             font = (HERE / "font_mock.m").read_text(encoding="utf-8")
             for marker, start, end in (
+                ("BLOOM_TYPE", "enum metal_bloom_shader\n{", "};"),
+                ("BLOOM_PREPARE", "static bool metal_bloom_prepare(", "\n}"),
+                ("BLOOM_ADD", "static bool metal_context_bloom_add_state(", "\n}"),
                 ("SHADERS", "enum metal_font_shader\n{", "};"),
                 ("RESULT", "@interface RArchMetalRenderPipeline", "#endif\n@end"),
                 ("DESCRIPTOR", "static MTLRenderPipelineDescriptor *metal_sprite_descriptor(", "\n}"),

@@ -18,6 +18,8 @@ enum { MTLPixelFormatBGRA8Unorm, MTLBlendFactorSourceAlpha,
 @end
 #define RARCH_RETAIN(x) [(x) retain]
 /* RESULT */
+/* BLOOM_TYPE */
+enum { MTLBlendFactorZero = 0, MTLBlendFactorOneMinusBlendColor = 30 };
 enum { MTLBlendFactorOne = 10, MTLPixelFormatRGBA16Float,
    VIDEO_SHADER_STOCK_BLEND = 1, VIDEO_SHADER_XMB_PLASTIC, VIDEO_SHADER_PROGRAM_COUNT };
 typedef void (^Completion)(id<MTLRenderPipelineState>, NSError *);
@@ -83,7 +85,23 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
       completionHandler:(Completion)handler
 {
    assert(!pending);
-   if ([psd.fragmentFunction isEqual:@"effect"])
+   if ([psd.fragmentFunction isEqual:@"bloom_fragment"])
+   {
+      MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+      assert([psd.vertexFunction isEqual:@"bloom_vertex"]);
+      assert(ca.pixelFormat == (requests == 2 || requests == 3
+               ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Float));
+      assert(ca.blendingEnabled == (requests != 0));
+      if (ca.blendingEnabled)
+      {
+         assert(ca.sourceRGBBlendFactor == MTLBlendFactorOne);
+         assert(ca.destinationRGBBlendFactor == (requests >= 3
+                  ? MTLBlendFactorOneMinusBlendColor : MTLBlendFactorOne));
+         assert(ca.sourceAlphaBlendFactor == MTLBlendFactorZero);
+         assert(ca.destinationAlphaBlendFactor == MTLBlendFactorOne);
+      }
+   }
+   else if ([psd.fragmentFunction isEqual:@"effect"])
    {
       MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
       assert(ca.pixelFormat == (effect_fp16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm));
@@ -112,6 +130,9 @@ typedef struct {
    MTLRenderPipelineDescriptor *library, *device;
    struct metal_effect *effects;
    unsigned bloom_dims;
+   RArchMetalRenderPipeline *bloom[METAL_BLOOM_COUNT];
+   MTLPixelFormat bloom_formats[METAL_BLOOM_COUNT];
+   enum metal_bloom_shader bloom_output;
    RArchMetalRenderPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    id stock[2];
@@ -153,6 +174,36 @@ typedef struct {
    unsigned flags;
 } gfx_display_effect_desc_t;
 /* COMPILE */
+/* BLOOM_PREPARE */
+/* BLOOM_ADD */
+
+static void check_bloom(void)
+{
+   metal_context_t ctx = {0};
+   ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
+   assert(!metal_bloom_prepare(&ctx, METAL_BLOOM_PLAIN, MTLPixelFormatRGBA16Float));
+   assert(!metal_bloom_prepare(&ctx, METAL_BLOOM_PLAIN, MTLPixelFormatRGBA16Float));
+   complete(@"plain");
+   assert(metal_bloom_prepare(&ctx, METAL_BLOOM_PLAIN, MTLPixelFormatRGBA16Float));
+   assert(!metal_bloom_prepare(&ctx, METAL_BLOOM_ADD_FP16, MTLPixelFormatRGBA16Float));
+   complete(@"add");
+   assert(metal_context_bloom_add_state(&ctx, MTLPixelFormatRGBA16Float));
+   assert(ctx.bloom_output == METAL_BLOOM_ADD_FP16 && requests == 2);
+   assert(!metal_context_bloom_add_state(&ctx, MTLPixelFormatBGRA8Unorm));
+   complete(@"output");
+   assert(metal_context_bloom_add_state(&ctx, MTLPixelFormatBGRA8Unorm));
+   assert(!metal_bloom_prepare(&ctx, METAL_BLUR_MIX, MTLPixelFormatBGRA8Unorm));
+   complete(nil);
+   assert(!metal_bloom_prepare(&ctx, METAL_BLUR_MIX, MTLPixelFormatBGRA8Unorm));
+   assert(!metal_bloom_prepare(&ctx, METAL_BLUR_MIX, MTLPixelFormatRGBA16Float));
+   complete(@"mix");
+   assert(metal_bloom_prepare(&ctx, METAL_BLUR_MIX, MTLPixelFormatRGBA16Float));
+   assert(requests == 5 && !builds);
+   for (unsigned i = 0; i < METAL_BLOOM_COUNT; i++)
+      [ctx.bloom[i] release];
+   [ctx.library release];
+   requests = 0;
+}
 /* EFFECT_TYPE */
 /* EFFECT_INSTALL */
 /* EFFECT_STATE */
@@ -196,7 +247,7 @@ static void check_effect(bool hdr, unsigned flags)
    requests = 0;
 }
 typedef int MTLBlendFactor;
-enum { MTLBlendFactorZero = 0 };
+
 typedef struct {
    metal_context_t *context;
    RArchMetalRenderPipeline *media_pipeline[2];
@@ -401,6 +452,7 @@ int main(void)
          check_effect(hdr, GFX_EFFECT_MESH);
          check_effect(hdr, GFX_EFFECT_MESH | GFX_EFFECT_RIBBON);
       }
+      check_bloom();
       check_menu_states(false);
       check_menu_states(true);
       ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];

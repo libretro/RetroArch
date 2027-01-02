@@ -1377,6 +1377,15 @@ static void metal_effect_free(metal_effect_t *fx)
 @end
 /* METAL_CONVERSION_RESULT_END */
 
+enum metal_bloom_shader
+{
+   METAL_BLOOM_PLAIN,
+   METAL_BLOOM_ADD_FP16,
+   METAL_BLOOM_ADD_OUTPUT,
+   METAL_BLUR_MIX,
+   METAL_BLOOM_COUNT
+};
+
 enum metal_font_shader
 {
    METAL_FONT_A8,
@@ -1402,22 +1411,19 @@ struct metal_context
    __unsafe_unretained id<MTLTexture> target;
    __unsafe_unretained id<MTLTexture> bloom_restore;
    __unsafe_unretained id<MTLTexture> bloom_tex[2];
-   __unsafe_unretained id<MTLRenderPipelineState> bloom_state;
-   __unsafe_unretained id<MTLRenderPipelineState> bloom_small_add_state;
-   __unsafe_unretained id<MTLRenderPipelineState> bloom_add_state;
+   __unsafe_unretained RArchMetalRenderPipeline *bloom[METAL_BLOOM_COUNT];
+   MTLPixelFormat bloom_formats[METAL_BLOOM_COUNT];
+   enum metal_bloom_shader bloom_output;
    menu_bloom_pass_t bloom_plan[MENU_BLOOM_PASSES];
    unsigned bloom_passes;
-   MTLPixelFormat bloom_format;
    unsigned bloom_dims;
    BOOL bloom_failed;
    /* The menu's backdrop blur: the rect halved into
     * blur_tex[MENU_BLUR_COPY] from the target itself where it can be
     * read and is drawn whole, else from blur_copy; blurred between
-    * blur_tex[0] and [1], laid back over the rect by blur_mix_state */
+    * blur_tex[0] and [1], laid back over the rect by METAL_BLUR_MIX */
    __unsafe_unretained id<MTLTexture> blur_tex[3];
    __unsafe_unretained id<MTLTexture> blur_copy;
-   __unsafe_unretained id<MTLRenderPipelineState> blur_mix_state;
-   MTLPixelFormat blur_mix_format;
    unsigned blur_dims;
    BOOL blur_failed;
    void *frame_sdr_pipeline;
@@ -1586,11 +1592,9 @@ static void metal_context_free(metal_context_t *context)
    RARCH_STRUCT_ASSIGN(context->pass, nil);
    RARCH_STRUCT_ASSIGN(context->target, nil);
    RARCH_STRUCT_ASSIGN(context->bloom_restore, nil);
-   RARCH_STRUCT_ASSIGN(context->bloom_state, nil);
-   RARCH_STRUCT_ASSIGN(context->bloom_small_add_state, nil);
-   RARCH_STRUCT_ASSIGN(context->bloom_add_state, nil);
+   for (i = 0; i < METAL_BLOOM_COUNT; i++)
+      RARCH_STRUCT_ASSIGN(context->bloom[i], nil);
    RARCH_STRUCT_ASSIGN(context->blur_copy, nil);
-   RARCH_STRUCT_ASSIGN(context->blur_mix_state, nil);
    RARCH_STRUCT_ASSIGN(context->drawable, nil);
    RARCH_STRUCT_ASSIGN(context->filter_src, nil);
    RARCH_STRUCT_ASSIGN(context->rce, nil);
@@ -3650,54 +3654,48 @@ static id<MTLRenderCommandEncoder> metal_context_rce(metal_context_t *context)
    return context->rce;
 }
 
-/* The additive glow into the target's format, made when it changes */
-static BOOL metal_context_bloom_add_state(metal_context_t *context,
-      MTLPixelFormat format)
+/* Keep the current pass intact while optional shaders compile. A
+ * completion owns only its result, even if the target format changes. */
+static bool metal_bloom_prepare(metal_context_t *context,
+      enum metal_bloom_shader shader, MTLPixelFormat format)
 {
-   MTLRenderPipelineDescriptor *psd;
-   if (context->bloom_add_state && context->bloom_format == format)
-      return YES;
-   psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-   psd.vertexFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_vertex"]);
-   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_fragment"]);
-   psd.colorAttachments[0].pixelFormat = format;
-   psd.colorAttachments[0].blendingEnabled = YES;
-   psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-   psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
-   psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
-   psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-   RARCH_STRUCT_ASSIGN(context->bloom_add_state, nil);
-   RARCH_STRUCT_ASSIGN(context->bloom_add_state,
-         RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:nil]));
-   if (!context->bloom_add_state)
-      return NO;
-   context->bloom_format = format;
-   return YES;
-}
-
-/* The passes into the small RGBA16Float images, plain and added; the
- * backdrop blur draws with the first */
-static BOOL metal_context_bloom_small_states(metal_context_t *context)
-{
-   if (!context->bloom_state || !context->bloom_small_add_state)
+   RArchMetalRenderPipeline *result = context->bloom[shader];
+   if (!result || context->bloom_formats[shader] != format)
    {
-      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+      MTLRenderPipelineDescriptor *psd;
+      MTLRenderPipelineColorAttachmentDescriptor *ca;
+      result = RARCH_AUTORELEASE_R([RArchMetalRenderPipeline new]);
+      if (!result)
+         return false;
+      RARCH_STRUCT_ASSIGN(context->bloom[shader], result);
+      context->bloom_formats[shader] = format;
+      psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
       psd.vertexFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_vertex"]);
       psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_fragment"]);
-      psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-      RARCH_STRUCT_ASSIGN(context->bloom_state, nil);
-      RARCH_STRUCT_ASSIGN(context->bloom_small_add_state, nil);
-      RARCH_STRUCT_ASSIGN(context->bloom_state,
-            RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:nil]));
-      psd.colorAttachments[0].blendingEnabled = YES;
-      psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-      psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
-      psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
-      psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-      RARCH_STRUCT_ASSIGN(context->bloom_small_add_state,
-            RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:nil]));
+      if (!psd.vertexFunction || !psd.fragmentFunction)
+         return false;
+      ca = psd.colorAttachments[0];
+      ca.pixelFormat = format;
+      if (shader != METAL_BLOOM_PLAIN)
+      {
+         ca.blendingEnabled = YES;
+         ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+         ca.destinationRGBBlendFactor = shader == METAL_BLUR_MIX
+               ? MTLBlendFactorOneMinusBlendColor : MTLBlendFactorOne;
+         ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
+         ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+      }
+      metal_compile_render_pipeline(context, result, psd);
    }
-   return context->bloom_state && context->bloom_small_add_state;
+   return __atomic_load_n(&result->ready, __ATOMIC_ACQUIRE) && result->state;
+}
+
+static bool metal_context_bloom_add_state(metal_context_t *context,
+      MTLPixelFormat format)
+{
+   context->bloom_output = format == MTLPixelFormatRGBA16Float
+         ? METAL_BLOOM_ADD_FP16 : METAL_BLOOM_ADD_OUTPUT;
+   return metal_bloom_prepare(context, context->bloom_output, format);
 }
 
 /* Deferred, called before the frame's encoder exists: the small passes
@@ -3710,15 +3708,13 @@ static unsigned metal_context_begin_bloom(metal_context_t *context,
       return 0;
    if (defer ? context->rce != nil : !metal_context_rce(context))
       return 0;
-   if (!metal_context_bloom_small_states(context))
+   /* Queue all required variants on the first attempt. */
    {
-      context->bloom_failed = YES;
-      return 0;
-   }
-   if (!defer && !metal_context_bloom_add_state(context, context->target.pixelFormat))
-   {
-      context->bloom_failed = YES;
-      return 0;
+      bool plain = metal_bloom_prepare(context, METAL_BLOOM_PLAIN, MTLPixelFormatRGBA16Float);
+      bool add = metal_bloom_prepare(context, METAL_BLOOM_ADD_FP16, MTLPixelFormatRGBA16Float);
+      bool output = defer || metal_context_bloom_add_state(context, context->target.pixelFormat);
+      if (!plain || !add || !output)
+         return 0;
    }
    if (!context->bloom_tex[0] || context->bloom_tex[0].width != VIDEO_SCALE_W(small_dims)
          || context->bloom_tex[0].height != VIDEO_SCALE_H(small_dims)
@@ -3779,8 +3775,8 @@ static void metal_context_end_bloom(metal_context_t *context, unsigned dims,
                MTLLoadActionDontCare, context->clear_color);
       encoder = context->rce;
       [encoder setViewport:vp];
-      [encoder setRenderPipelineState:output ? context->bloom_add_state
-         : (pass->add ? context->bloom_small_add_state : context->bloom_state)];
+      [encoder setRenderPipelineState:context->bloom[output ? context->bloom_output
+            : (pass->add ? METAL_BLOOM_ADD_FP16 : METAL_BLOOM_PLAIN)]->state];
       [encoder setFragmentTexture:context->bloom_tex[pass->src] atIndex:0];
       [encoder setFragmentBytes:pass->params length:sizeof(pass->params) atIndex:0];
       [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -3804,7 +3800,7 @@ static void metal_context_composite_bloom(metal_context_t *context,
       return;
    pass = &context->bloom_plan[context->bloom_passes - 1];
    [encoder setViewport:vp];
-   [encoder setRenderPipelineState:context->bloom_add_state];
+   [encoder setRenderPipelineState:context->bloom[context->bloom_output]->state];
    [encoder setFragmentTexture:context->bloom_tex[pass->src] atIndex:0];
    [encoder setFragmentBytes:pass->params length:sizeof(pass->params) atIndex:0];
    [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -3829,7 +3825,7 @@ static void metal_context_blur_pass(metal_context_t *context,
    MTLViewport vp = {0, 0, dst.width, dst.height, 0, 1};
    metal_context_draw_into(context, dst, MTLLoadActionDontCare, context->clear_color);
    [context->rce setViewport:vp];
-   [context->rce setRenderPipelineState:context->bloom_state];
+   [context->rce setRenderPipelineState:context->bloom[METAL_BLOOM_PLAIN]->state];
    [context->rce setFragmentTexture:src atIndex:0];
    [context->rce setFragmentBytes:params length:4 * sizeof(float) atIndex:0];
    [context->rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -3865,31 +3861,11 @@ static BOOL metal_context_blur_rect(metal_context_t *context,
       return NO;
    rect  = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
    blur_size = menu_blur_dims(rect);
-   if (!metal_context_bloom_small_states(context))
    {
-      context->blur_failed = YES;
-      return NO;
-   }
-   if (!context->blur_mix_state || context->blur_mix_format != target.pixelFormat)
-   {
-      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-      psd.vertexFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_vertex"]);
-      psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"bloom_fragment"]);
-      psd.colorAttachments[0].pixelFormat = target.pixelFormat;
-      psd.colorAttachments[0].blendingEnabled = YES;
-      psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-      psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusBlendColor;
-      psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
-      psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-      RARCH_STRUCT_ASSIGN(context->blur_mix_state, nil);
-      RARCH_STRUCT_ASSIGN(context->blur_mix_state,
-            RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:nil]));
-      if (!context->blur_mix_state)
-      {
-         context->blur_failed = YES;
+      bool plain = metal_bloom_prepare(context, METAL_BLOOM_PLAIN, MTLPixelFormatRGBA16Float);
+      bool mix = metal_bloom_prepare(context, METAL_BLUR_MIX, target.pixelFormat);
+      if (!plain || !mix)
          return NO;
-      }
-      context->blur_mix_format = target.pixelFormat;
    }
    if (blur_size != context->blur_dims)
    {
@@ -3971,7 +3947,7 @@ static BOOL metal_context_blur_rect(metal_context_t *context,
       params[3] = (1.0f - dim) * alpha;
       c         = 1.0f - (1.0f - alpha) * (1.0f - dim);
       [encoder setViewport:vp];
-      [encoder setRenderPipelineState:context->blur_mix_state];
+      [encoder setRenderPipelineState:context->bloom[METAL_BLUR_MIX]->state];
       [encoder setBlendColorRed:c green:c blue:c alpha:c];
       [encoder setFragmentTexture:context->blur_tex[0] atIndex:0];
       [encoder setFragmentBytes:params length:sizeof(params) atIndex:0];
