@@ -63,7 +63,6 @@
 #include <GLES/glext.h>
 #else
 #if defined(_WIN32) && !defined(_XBOX)
-#define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX   /* MSVC defines min/max as macros in C++ too */
 #endif
