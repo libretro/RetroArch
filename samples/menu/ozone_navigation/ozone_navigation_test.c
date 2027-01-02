@@ -3831,6 +3831,24 @@ static void check_video_views(ozone_handle_t *ozone)
          CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first) == VIDEO_SCALE_PACK(percent*10,600)
                && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000), &media_first) == VIDEO_SCALE_PACK(600,percent*10),
                "Resume uses the selected game percentage");
+         ozone_game_media_input(ozone, 0, true, 100);
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L2, false, 200);
+         CHECK(settings->bools.media_player_swap_panes
+               && ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)
+                  == VIDEO_SCALE_PACK(percent*10,600) && media_first
+               && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000), &media_first)
+                  == VIDEO_SCALE_PACK(600,percent*10) && media_first,
+               "L2 puts media on the left or top without resizing the game");
+         ozone_game_media_input(ozone, 0, false, 300);
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L2, false, 400);
+         CHECK(settings->bools.media_player_swap_panes, "L2 again keeps media first");
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_R2, false, 500);
+         CHECK(!settings->bools.media_player_swap_panes
+               && ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)
+                  == VIDEO_SCALE_PACK(percent*10,600) && !media_first
+               && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000), &media_first)
+                  == VIDEO_SCALE_PACK(600,percent*10) && !media_first,
+               "R2 puts media on the right or bottom without resizing the game");
          ozone_player_toggle(ozone, true);
          menu->selection_ptr = OZONE_VIEW_MODES;
          CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && ozone_views_mode(settings) == 3,

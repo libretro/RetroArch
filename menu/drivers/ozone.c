@@ -12747,9 +12747,9 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    const unsigned previous = 1U << RETRO_DEVICE_ID_JOYPAD_L;
    const unsigned next = 1U << RETRO_DEVICE_ID_JOYPAD_R;
    const unsigned queue = 1U << RETRO_DEVICE_ID_JOYPAD_Y;
-   const unsigned ccw = 1U << RETRO_DEVICE_ID_JOYPAD_L2;
-   const unsigned cw = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
-   unsigned single = previous | next | queue | ccw | cw;
+   const unsigned l2 = 1U << RETRO_DEVICE_ID_JOYPAD_L2;
+   const unsigned r2 = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
+   unsigned single = previous | next | queue | l2 | r2;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12797,16 +12797,25 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
          p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
       }
    }
-   /* Move the inset and its queue together without changing the game
-    * viewport. Ignore held triggers and opposing presses. */
-   if (!edge && (pressed & (ccw | cw)) && !(pressed & (back | ok | queue))
-         && (buttons & (ccw | cw)) != (ccw | cw))
+   /* Move the player and its queue together. Ignore held triggers and
+    * opposing presses. */
+   if (!edge && (pressed & (l2 | r2)) && !(pressed & (back | ok | queue))
+         && (buttons & (l2 | r2)) != (l2 | r2))
    {
       unsigned layout = retro_atomic_load_acquire_int(&ozone_side_visible);
-      if (layout >= OZONE_PIP_FIRST && layout <= OZONE_PIP_LAST)
+      if (layout > OZONE_PIP_LAST)
+      {
+         /* Choose a side directly, retaining the current game share. */
+         bool first = (pressed & l2) != 0;
+         config_get_ptr()->bools.media_player_swap_panes = first;
+         ozone_side_set_layout((layout & ~OZONE_MEDIA_FIRST)
+               | (first ? OZONE_MEDIA_FIRST : 0));
+         return true;
+      }
+      if (layout >= OZONE_PIP_FIRST)
       {
          unsigned corner = (layout - OZONE_PIP_FIRST) % 4;
-         unsigned target = (corner + ((pressed & cw) ? 1 : 3)) % 4;
+         unsigned target = (corner + ((pressed & r2) ? 1 : 3)) % 4;
          config_get_ptr()->uints.media_player_pip_corner = target;
          ozone_side_set_layout(layout - corner + target);
          return true;
