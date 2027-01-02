@@ -540,8 +540,57 @@ bool menu_quick_shader_preview_take(char **path)
    return true;
 }
 
+bool menu_quick_shader_collection(const char *path)
+{
+   return path && (string_is_equal(path, QUICK_SHADER_FAVORITES) ||
+         string_is_equal(path, QUICK_SHADER_RECENT));
+}
+
+/* Collection rows carry the full path, even for identically named
+ * presets in different directories. Only offer the driver's formats. */
+void menu_quick_shader_collect(menu_rows_t *list, const char *path, const char *extensions)
+{
+   settings_t *settings = config_get_ptr();
+   bool recent = string_is_equal(path, QUICK_SHADER_RECENT);
+   const char *paths = recent ? quick_recent : settings->arrays.menu_shader_favorites;
+   if (settings->bools.kiosk_mode_enable || (recent && !settings->bools.history_list_enable))
+      return;
+   while (*paths)
+   {
+      size_t len = strcspn(paths,"|");
+      if (len && len < PATH_MAX_LENGTH)
+      {
+         static char full[PATH_MAX_LENGTH];
+         const char *format = extensions;
+         const char *ext;
+         memcpy(full,paths,len);
+         full[len] = 0;
+         ext = path_get_extension(full);
+         while (format && *format)
+         {
+            size_t n = strcspn(format,"|");
+            if (n == strlen(ext) && string_starts_with_case_insensitive(format,ext))
+            {
+               if (path_is_absolute(full) && path_is_valid(full))
+                  menu_entries_append(list,full,"",MSG_UNKNOWN,
+                        FILE_TYPE_SHADER_PRESET,0,0,NULL);
+               break;
+            }
+            format += n;
+            if (*format)
+               format++;
+         }
+      }
+      paths += len;
+      if (*paths)
+         paths++;
+   }
+}
+
 static bool quick_preset_path(char *out, const char *directory, const char *name)
 {
+   if (menu_quick_shader_collection(directory))
+      return name && strlcpy(out,name,PATH_MAX_LENGTH) < PATH_MAX_LENGTH;
    if (!directory || !name || !*name ||
          fill_pathname_join_special(out,directory,name,PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
       return false;
@@ -620,6 +669,19 @@ void menu_quick_preset_order(menu_rows_t *list, const char *directory)
    size_t prefix_len;
    if (!menu_quick_active() || !quick_preset_path(prefix,directory,"_"))
       return;
+   /* Only the first Load Preset page gets the two shortcuts. */
+   {
+      menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list,0);
+      if (stack && stack->size >= 2 &&
+            !string_is_equal(stack->list[stack->size-2].label,MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR))
+      {
+         if (settings->bools.history_list_enable && *quick_recent)
+            menu_entries_prepend(list,msg_hash_to_str(MSG_QUICK_SHADER_RECENT),
+                  QUICK_SHADER_RECENT,MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,FILE_TYPE_DIRECTORY,0,0);
+         menu_entries_prepend(list,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB),
+               QUICK_SHADER_FAVORITES,MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,FILE_TYPE_DIRECTORY,0,0);
+      }
+   }
    prefix_len = strlen(prefix)-1;
    while (dst < list->size && list->list[dst].type != FILE_TYPE_SHADER_PRESET)
       dst++;
@@ -751,6 +813,8 @@ bool menu_quick_edit_action(enum menu_action *input)
                runloop_msg_queue_push(msg,strlen(msg),1,120,true,NULL,
                      MESSAGE_QUEUE_ICON_DEFAULT,MESSAGE_QUEUE_CATEGORY_INFO);
             }
+            else if (string_is_equal(stack->list[stack->size-1].path, QUICK_SHADER_FAVORITES))
+               st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
             return true;
          }
          if (settings->bools.history_list_enable)
@@ -1336,12 +1400,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       {
          struct quick_item *item = &col->items[i];
          const char *name = list->list[col->start+i].path;
+         const char *label = list->list[col->start+i].label;
+         if (item->file_type == FILE_TYPE_DIRECTORY && menu_quick_shader_collection(label))
+            item->picker_icon = string_is_equal(label, QUICK_SHADER_RECENT) ?
+                  QUICK_ICON_CLOCK : QUICK_ICON_HEART;
          if (item->file_type == FILE_TYPE_DIRECTORY ||
                item->file_type == FILE_TYPE_PARENT_DIRECTORY)
             item->value[0] = 0;
          if (item->file_type != FILE_TYPE_SHADER_PRESET || !name)
             continue;
-         strlcpy(item->title,name,sizeof(item->title));
+         strlcpy(item->title,path_basename(name),sizeof(item->title));
          path_remove_extension(item->title);
          strlcpy(item->value,path_get_extension(name),sizeof(item->value));
          string_to_upper(item->value);
@@ -1350,6 +1418,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             item->value[strlen(item->value)-1] = 0;
          if (!quick_preset_path(full,folder,name))
             continue;
+         if (menu_quick_shader_collection(folder))
+            fill_pathname_parent_dir_name(item->value,full,sizeof(item->value));
          item->running = string_is_equal(running,full);
          if (i == col->focus && !item->running &&
                settings->bools.video_shader_enable)
@@ -1395,7 +1465,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                   MSG_QUICK_SHADER_COMPARE : MSG_QUICK_COMPARE),sizeof(q->action_label[1]));
       }
       strlcpy(q->title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),sizeof(q->title));
-      if (folder && *folder)
+      if (menu_quick_shader_collection(folder))
+         strlcpy(q->preset,msg_hash_to_str(string_is_equal(folder, QUICK_SHADER_RECENT) ?
+               MSG_QUICK_SHADER_RECENT : MENU_ENUM_LABEL_VALUE_FAVORITES_TAB),sizeof(q->preset));
+      else if (folder && *folder)
       {
          size_t len = strlcpy(full,folder,sizeof(full));
          if (len && len < sizeof(full) && (full[len-1] == '/' || full[len-1] == '\\'))

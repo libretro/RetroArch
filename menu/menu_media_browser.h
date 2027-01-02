@@ -174,6 +174,10 @@ void menu_quick_shader_preview_set_active(bool active);
 bool menu_quick_shader_preview_matches(const char *path);
 bool menu_quick_shader_preview_take(char **path);
 int menu_quick_shader_split(unsigned dims, bool available);
+#define QUICK_SHADER_FAVORITES "quick-shaders://favorites"
+#define QUICK_SHADER_RECENT    "quick-shaders://recent"
+bool menu_quick_shader_collection(const char *path);
+void menu_quick_shader_collect(menu_rows_t *list, const char *path, const char *extensions);
 void menu_quick_preset_order(menu_rows_t *list, const char *directory);
 bool menu_quick_edit_action(enum menu_action *input);
 void menu_quick_hide(void);

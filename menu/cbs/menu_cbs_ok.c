@@ -2044,6 +2044,16 @@ int generic_action_ok_displaylist_push(
          dl_type            = DISPLAYLIST_GENERIC;
          break;
       case ACTION_OK_DL_DIRECTORY_PUSH:
+         if (string_is_equal(menu_label,MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR) &&
+               menu_quick_shader_collection(label))
+         {
+            info.type          = type;
+            info.directory_ptr = idx;
+            info_path          = label;
+            info_label         = menu_label;
+            dl_type            = DISPLAYLIST_GENERIC;
+            break;
+         }
 #ifdef HAVE_SMBCLIENT
          if (string_is_equal(menu_path, "smb://") && path && *path
                && !strchr(path, '/') && !strchr(path, '\\'))
@@ -3027,7 +3037,9 @@ static int generic_action_ok(const char *path,
       return menu_session_stage_rom(action_path, len);
    }
 
-   if (path && *path)
+   if (id == ACTION_OK_LOAD_PRESET && path && menu_quick_shader_collection(menu_path))
+      strlcpy(action_path,path,sizeof(action_path));
+   else if (path && *path)
       fill_pathname_join_special(action_path,
             menu_path, path, sizeof(action_path));
    else

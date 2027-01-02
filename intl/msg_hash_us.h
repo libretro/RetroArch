@@ -30207,6 +30207,10 @@ MSG_HASH(
    "Preview"
    )
 MSG_HASH(
+   MSG_QUICK_SHADER_RECENT,
+   "Recent"
+   )
+MSG_HASH(
    MSG_QUICK_SHADER_ORIGINAL,
    "Original"
    )

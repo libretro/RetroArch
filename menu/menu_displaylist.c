@@ -23413,6 +23413,13 @@ static bool menu_displaylist_ctl_internal(
                      !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG),
                      !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL),
                      !!BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG));
+               if (type == DISPLAYLIST_SHADER_PRESET && menu_quick_shader_collection(info->path))
+               {
+                  menu_quick_shader_collect(info->list,info->path,browser_exts);
+                  menu_displaylist_no_entries_fallback(info->list,info->list->size,FILE_TYPE_NONE);
+                  info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+                  break;
+               }
                goto parse_browser;
             }
 #endif
