@@ -51,6 +51,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_views_cpu.h"
+#include "../video_views_held.h"
 #include "../../verbosity.h"
 
 #include "../../configuration.h"
@@ -826,6 +827,7 @@ typedef struct omap_video
 
    /* A core's views, composed into the page the plane scales to the
     * screen: straight in at 32 bits a pixel, through a buffer at 16 */
+   video_views_held_t views_held;   /* what cur_page holds */
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
    size_t views_pixels_size;
@@ -1160,7 +1162,8 @@ static bool omap_frame(void *data, const void *frame,
    unsigned views_dims = 0;
    unsigned views_rot  = 0;
    omap_video_t  *vid = (omap_video_t*)data;
-   bool views;
+   unsigned core_dims  = dims;
+   bool views, held;
 #ifdef HAVE_MENU
    bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 #endif
@@ -1180,6 +1183,7 @@ static bool omap_frame(void *data, const void *frame,
          && (height > 4)
          && (dims != vid->dims))
    {
+      vid->views_held.frame.held_src = NULL;
       RARCH_LOG("[Omap] Mode set (resolution changed by core).\n");
 
       if (omapfb_set_mode(vid->omap, width, height) != 0)
@@ -1192,11 +1196,27 @@ static bool omap_frame(void *data, const void *frame,
    }
 
    vid->views_on = views;
-   omapfb_prepare(vid->omap);
-   if (views)
-      omap_views_draw(vid, frame, pitch, video_info, views_scale, views_rot);
+   /* The frame drawn again with nothing over it: the page holds its
+    * views, and goes up */
+   held = views && !vid->menu.active && !msg
+      && video_views_held_is(&vid->views_held, vid->omap->cur_page,
+         vid->dims, views_rot, video_info->video_smooth, frame, core_dims,
+         pitch, video_info);
+   if (held)
+      omapfb_page_flip(vid->omap);
    else
-      omapfb_blit_frame(vid->omap, frame, width, height, pitch);
+   {
+      omapfb_prepare(vid->omap);
+      if (views)
+         omap_views_draw(vid, frame, pitch, video_info, views_scale,
+               views_rot);
+      else
+         omapfb_blit_frame(vid->omap, frame, width, height, pitch);
+      video_views_held_set(&vid->views_held, vid->omap->cur_page, vid->dims,
+            views_rot, video_info->video_smooth,
+            (views && !vid->menu.active && !msg) ? frame : NULL, core_dims,
+            pitch, video_info);
+   }
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);

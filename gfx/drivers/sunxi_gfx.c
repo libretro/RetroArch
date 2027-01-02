@@ -43,6 +43,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -499,6 +500,7 @@ struct sunxi_video
    unsigned shown;
    /* The frame the shown page holds, for its redraws */
    video_frame_held_t frame_held;
+   video_views_held_t views_held;
    /* A core's views, composed straight into the pages the scaler
     * enlarges to the whole screen: the size they are composed at, 0
     * while the frame is drawn whole */
@@ -653,7 +655,8 @@ static bool sunxi_setup_pages(struct sunxi_video *_dispvars, unsigned dims)
    _dispvars->page_stride = stride;
    /* The menu finds its place past these when it next draws */
    _dispvars->menu_dims   = 0;
-   _dispvars->frame_held.held_src = NULL;
+   _dispvars->frame_held.held_src       = NULL;
+   _dispvars->views_held.frame.held_src = NULL;
    return true;
 }
 
@@ -1041,6 +1044,17 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
       RARCH_LOG("[Sunxi] Views drawn straight from the frame.\n");
    }
 
+   /* The frame drawn again: the page shown holds its views */
+   if (video_views_held_is(&_dispvars->views_held,
+            _dispvars->pages[_dispvars->shown].address, cdims, rot,
+            info->video_smooth, frame, dims, pitch, info))
+   {
+      sunxi_full_viewport(_dispvars, &full);
+      sunxi_flip(_dispvars, _dispvars->pages[_dispvars->shown].offset,
+            _dispvars->page_stride, cdims, &full);
+      return true;
+   }
+
    /* Each view turned in its own place, as the layout laid them out */
    _dispvars->views_cpu.rot = rot;
    video_views_cpu_compose(&_dispvars->views_cpu, &info->views, layout,
@@ -1050,6 +1064,9 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, cdims, _dispvars->pages[_dispvars->next].address,
          _dispvars->page_stride);
+   video_views_held_set(&_dispvars->views_held,
+         _dispvars->pages[_dispvars->next].address, cdims, rot,
+         info->video_smooth, frame, dims, pitch, info);
 
    sunxi_full_viewport(_dispvars, &full);
    sunxi_flip(_dispvars, _dispvars->pages[_dispvars->next].offset,
@@ -1091,7 +1108,12 @@ static bool sunxi_frame(void *data, const void *frame,
    /* Without vsync, a frame that meets a flip in flight is dropped */
    if (     _dispvars->nonblock
          && retro_atomic_load_acquire_int(&_dispvars->pageflip_pending))
+   {
+      /* What is held is not the last frame now */
+      _dispvars->frame_held.held_src       = NULL;
+      _dispvars->views_held.frame.held_src = NULL;
       return true;
+   }
 
    if (sunxi_views_frame(_dispvars, frame, dims, pitch, video_info))
       return true;

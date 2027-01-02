@@ -915,6 +915,49 @@ int main(void)
             "the frame's surface and the views': %u buffers, %u fbs",
             count(dumb_alive), count(fb_alive));
 
+      /* drawn again, they are flipped to where they are; a new frame, a
+       * filter and a message are composed, and the message comes off */
+      if (v->views_surface)
+      {
+         static const char steps[] = "f  s f m  ";
+         for (i = 0; steps[i]; i++)
+         {
+            bool again = steps[i] == ' ' && (!i || steps[i - 1] != 'm');
+            uint32_t *mark;
+            page  = v->views_surface->current_page;
+            mark  = (uint32_t*)page->buf.map + (size_t)192
+               * (page->buf.stride / 4);
+            *mark = 0xabcdef;
+            info.frame_repeat = steps[i] != 'f';
+            if (steps[i] == 's')
+               info.video_smooth = true;
+            drm_frame(v, frame_px, VIDEO_SCALE_PACK(256, 384), 0, 256 * 4,
+                  steps[i] == 'm' ? "x" : NULL, &info);
+            CHECK((v->views_surface->current_page == page) == again,
+                  "views redraw step %u: %s", i,
+                  again ? "composed again" : "not composed");
+            CHECK(plane_fb == v->views_surface->current_page->buf.fb_id,
+                  "views redraw step %u: not the page shown", i);
+         }
+         /* under the menu the next page is the one that goes up when it
+          * closes: it is given them once */
+         drm_set_texture_enable(v, true, false);
+         drm_frame(v, frame_px, VIDEO_SCALE_PACK(256, 384), 0, 256 * 4, NULL,
+               &info);
+         page = &v->views_surface->pages[v->views_surface->flip_page];
+         CHECK(v->views_surface->held_page == page,
+               "the page the menu leaves does not hold the views");
+         ((uint32_t*)page->buf.map)[0] = 0xabcdef;
+         drm_frame(v, frame_px, VIDEO_SCALE_PACK(256, 384), 0, 256 * 4, NULL,
+               &info);
+         CHECK(((uint32_t*)page->buf.map)[0] == 0xabcdef,
+               "views composed again under the menu");
+         drm_set_texture_enable(v, false, false);
+         CHECK(plane_fb == page->buf.fb_id, "the menu left another page up");
+         info.frame_repeat = false;
+         info.video_smooth = false;
+      }
+
       /* a core's rotation: laid out turned, each view turned in its
        * own place - its top left the view's top right */
       drm_set_rotation(v, 1);

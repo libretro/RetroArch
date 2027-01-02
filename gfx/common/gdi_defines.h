@@ -29,6 +29,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 
 /* A DIB section views draw into, and its pixels */
 struct gdi_views_dib
@@ -208,6 +209,8 @@ typedef struct gdi
       video_views_ui_dims_t saved;
       /* Draws anaglyph and interlaced, whose eyes the CPU mixes */
       video_views_cpu_t     cpu;
+      /* What the window surface holds, with no UI over it */
+      video_views_held_t    held;
       /* The UI, drawn once and placed in each eye */
       struct gdi_views_dib  ui;
       /* The DC the UI layer draws through, and the window surface while

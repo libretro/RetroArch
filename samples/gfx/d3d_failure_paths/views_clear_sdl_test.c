@@ -4,8 +4,8 @@
  * same way with nothing drawn past it since - each of the window
  * surface's buffers kept apart, by their pixels - so a
  * new layout, the menu, a message or a frame drawn whole leave nothing
- * behind. And its frame: the core's drawn again is not scaled again
- * while it is in the window surface with nothing over it. */
+ * behind. And its frame: the core's drawn again is not scaled again, nor
+ * its views, while it is in the window surface with nothing over it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,9 +54,12 @@ typedef struct
    struct { bool active; SDL_Surface *frame; } menu;
    SDL_Surface *screen;
    video_frame_held_t frame_held;
+   video_views_held_t views_held;
 } sdl_video_t;
 
 static video_views_picks_t picks;
+static unsigned draws;
+static bool views_on;
 
 /* Each placement filled with its view's number plus one */
 static void sdl_vv_draw_placements(sdl_video_t *vid,
@@ -65,6 +68,7 @@ static void sdl_vv_draw_placements(sdl_video_t *vid,
       const video_views_picks_t *picks, unsigned b)
 {
    unsigned i, x, y;
+   draws++;
    for (i = 0; i < layout->num_placements; i++)
    {
       const video_views_rect_t *r = &layout->placements[i].dst;
@@ -81,14 +85,15 @@ static void sdl_vv_draw_placements(sdl_video_t *vid,
    (void)(c); (void)(m); (void)(f); (void)(p); (void)(t); (void)(y); \
    for (n_ = 0; n_ < (unsigned)VIDEO_SCALE_AREA(d); n_++) \
       (o)[n_] = 9; } while (0)
-static unsigned video_driver_get_rotation_snapshot(void) { return 0; }
+static unsigned rotation;
+static unsigned video_driver_get_rotation_snapshot(void) { return rotation; }
 
 #include "views_clear.inc"
 
 static unsigned scales, flips, texts;
 #define video_frame_scale(s, o, i, f, w, h, p, iw, ih, ip) \
    ((void)(iw), (void)(ih), scales++)
-#define sdl_views_setup(v, i, c, p)             ((void)(c), (void)(p), false)
+#define sdl_views_setup(v, i, c, p)             ((void)(c), (void)(p), views_on)
 #define sdl_vv_target_drop(v, t, s)             ((void)0)
 #define video_driver_lend_window_title(l, c)    NULL
 #define sdl_views_msg(v, l, m, i)               ((void)0)
@@ -204,6 +209,51 @@ int main(void)
          {
             fprintf(stderr, "FAIL frame step %u: %u scales, %u flips\n",
                   i, scales, flips);
+            failures++;
+         }
+      }
+   }
+
+   {
+      static const uint32_t px[4] = {0};
+      /* What changes before each frame, drawn again but for the first */
+      static const struct { char what; unsigned drawn; } steps[] = {
+         { 'f', 1 }, { ' ', 0 }, { ' ', 0 },
+         { 'f', 1 },             /* the same memory, a new frame */
+         { 'm', 0 },             /* text goes over them */
+         { ' ', 1 }, { ' ', 0 }, /* and comes off */
+         { 'l', 1 }, { ' ', 0 }, /* another layout */
+         { 'v', 1 }, { ' ', 0 }, /* another part of the frame */
+         { 'r', 1 }, { ' ', 0 }, /* turned */
+         { 's', 1 }, { ' ', 0 }, /* filtered */
+         { 'w', 0 },             /* the frame drawn whole */
+         { ' ', 1 }, { ' ', 0 }
+      };
+      unsigned i;
+      screen.flags        = 0;
+      vid.menu.active     = false;
+      vid.scaler.scaler_type = SCALER_TYPE_POINT;
+      one(&info, 4, 8);
+      info.views.num_views = 1;
+      for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+      {
+         char what         = steps[i].what;
+         draws             = 0;
+         views_on          = what != 'w';
+         info.frame_repeat = what != 'f';
+         if (what == 'l')
+            one(&info, 2, 8);
+         else if (what == 'v')
+            info.views.views[0].x = 1;
+         else if (what == 'r')
+            rotation = 1;
+         else if (what == 's')
+            vid.scaler.scaler_type = SCALER_TYPE_BILINEAR;
+         sdl_gfx_frame(&vid, px, VIDEO_SCALE_PACK(2, 2), i, 8,
+               what == 'm' ? "msg" : NULL, &info);
+         if (draws != steps[i].drawn)
+         {
+            fprintf(stderr, "FAIL views step %u: drawn %u times\n", i, draws);
             failures++;
          }
       }

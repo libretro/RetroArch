@@ -44,6 +44,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 #include "../common/cpu_menu_memory.h"
 #include "../video_views_cpu.h"
 
@@ -171,6 +172,8 @@ typedef struct xv
    /* The frame the image shown holds, the menu over it or nothing, for
     * its redraws */
    video_frame_held_t frame_held;
+   video_views_held_t views_held;
+   struct video_viewport held_fit;   /* where the menu went over them */
    bool held_menu;
    /* The menu is not in the image shown as it is now */
    bool menu_changed;
@@ -876,7 +879,8 @@ static void xv_images_free(xv_t *xv)
          XFree(im->image);
       memset(im, 0, sizeof(*im));
    }
-   xv->frame_held.held_src = NULL;
+   xv->frame_held.held_src       = NULL;
+   xv->views_held.frame.held_src = NULL;
    xv->cur    = NULL;
    xv->image  = NULL;
    xv->width  = 0;
@@ -1420,19 +1424,29 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
    }
 }
 
-/* The menu over the views: where the game's viewport would be in the
- * window or, laid out at one eye's UI size, in each eye */
+/* Where the menu goes over the views: where the game's viewport would be
+ * in the window or, laid out at one eye's UI size, in each eye, true */
+static bool xv_views_fit(const video_frame_info_t *info, unsigned cdims,
+      struct video_viewport *fit)
+{
+   bool per_eye = video_views_ui_per_eye(&info->views, &info->views_layout,
+         true);
+   memset(fit, 0, sizeof(*fit));
+   fit->full_dims = per_eye ? info->views_layout.ui_dims : cdims;
+   video_driver_update_viewport(fit, false, true, true);
+   return per_eye;
+}
+
+/* The menu over the views */
 static void xv_views_menu(xv_t *xv, const video_frame_info_t *info,
       unsigned cdims)
 {
    unsigned a;
    struct video_viewport fit;
    const video_views_layout_t *layout = &info->views_layout;
-   bool per_eye = video_views_ui_per_eye(&info->views, layout, true);
+   bool per_eye = xv_views_fit(info, cdims, &fit);
 
-   memset(&fit, 0, sizeof(fit));
-   fit.full_dims = per_eye ? layout->ui_dims : cdims;
-   video_driver_update_viewport(&fit, false, true, true);
+   xv->held_fit = fit;
    if (!per_eye)
    {
       xv_views_blend_menu(xv, VIDEO_POS_X(fit.pos), VIDEO_POS_Y(fit.pos),
@@ -1486,11 +1500,13 @@ static bool xv_views_failed_again(const xv_t *xv,
  * converted into the image at twice that, which the adaptor scales to
  * the window. Each view straight from the frame, interlaced's into its
  * eye's rows; anaglyph's eyes drawn side by side and blended a row at a
- * time into the image.
+ * time into the image. With @again, the views drawn again under the same
+ * menu, or none, stay in the image shown, and *held is set.
  * Returns the canvas's size, 0 when the frame is to be drawn whole. */
 static unsigned xv_views_frame(xv_t *xv, const void *frame,
       unsigned dims, unsigned pitch, bool rgb32,
-      const video_frame_info_t *info, bool menu, bool *skip)
+      const video_frame_info_t *info, bool menu, bool again, bool *held,
+      bool *skip)
 {
    unsigned i, cdims;
    float scale;
@@ -1511,6 +1527,24 @@ static unsigned xv_views_frame(xv_t *xv, const void *frame,
 
    scale = menu ? 1.0f : video_views_cpu_scale(&info->views, layout);
    cdims = video_views_cpu_dims(info->dims, scale);
+   if (     again && xv->image
+         && video_views_held_is(&xv->views_held,
+            xv->images[xv->shown].image, cdims, 0, info->video_smooth,
+            frame, dims, pitch, info))
+   {
+      struct video_viewport fit;
+      if (menu)
+         xv_views_fit(info, cdims, &fit);
+      if (     !menu
+            || (   fit.pos  == xv->held_fit.pos
+                && fit.dims == xv->held_fit.dims))
+      {
+         xv->cur   = &xv->images[xv->shown];
+         xv->image = xv->cur->image;
+         *held     = true;
+         return cdims;
+      }
+   }
    if (!xv_check_resize(xv, VIDEO_SCALE_W(cdims), VIDEO_SCALE_H(cdims)))
    {
       /* Every image still read: this frame is not shown */
@@ -1695,6 +1729,7 @@ static bool xv_frame(void *data, const void *frame,
    unsigned views_dims       = 0;
    bool menu                 = false;
    bool skip                 = false;
+   bool views_held           = false;
    /* No text over the frame */
    bool plain                = !(msg && *msg) && !(video_info->statistics_show
          && video_info->stat_text && *video_info->stat_text);
@@ -1726,7 +1761,8 @@ static bool xv_frame(void *data, const void *frame,
    }
 
    views_dims = xv_views_frame(xv, frame, dims, pitch, rgb32, video_info,
-         menu, &skip);
+         menu, plain && menu == xv->held_menu && !(menu && xv->menu_changed),
+         &views_held, &skip);
    if (skip)
    {
       video_info->frame_not_consumed = true;
@@ -1735,7 +1771,7 @@ static bool xv_frame(void *data, const void *frame,
 
    if (views_dims)
    {
-      if (menu)
+      if (menu && !views_held)
          xv_views_menu(xv, video_info, views_dims);
       /* The whole window */
       width              = VIDEO_SCALE_W(views_dims);
@@ -1743,6 +1779,9 @@ static bool xv_frame(void *data, const void *frame,
       xv->vp.pos         = VIDEO_POS_PACK(0, 0);
       xv->vp.dims        = window;
       xv->vp.full_dims   = window;
+      /* The server is reading it for the window already */
+      if (views_held && xv->cur->pending)
+         return true;
    }
    else
    {
@@ -1838,6 +1877,9 @@ static bool xv_frame(void *data, const void *frame,
    xv->shown        = (unsigned)(xv->cur - xv->images);
    video_frame_held_set(&xv->frame_held,
          (plain && !views_dims) ? frame : NULL, dims, pitch, video_info);
+   video_views_held_set(&xv->views_held, xv->image, views_dims, 0,
+         video_info->video_smooth, (plain && views_dims) ? frame : NULL,
+         dims, pitch, video_info);
    xv->held_menu    = menu;
    xv->menu_changed = false;
 

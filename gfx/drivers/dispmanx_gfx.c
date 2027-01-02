@@ -42,6 +42,7 @@
 #include "../video_views_cpu.h"
 #include "../video_turn.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 #include "../font_driver.h"
 #include "../../configuration.h"
 
@@ -204,6 +205,7 @@ struct dispmanx_video
    struct dispmanx_surface *views_surface;
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
+   video_views_held_t views_held;   /* what they hold */
    size_t views_pixels_size;
    /* What a core renders into, rows at the resource's pitch, so its
     * frame goes to the firmware as it is */
@@ -1232,7 +1234,11 @@ static void dispmanx_surface_update(struct dispmanx_video *_dispvars,
 
    if (     _dispvars->nonblock
          && retro_atomic_load_acquire_int(&_dispvars->pageflip_pending) > 0)
+   {
+      /* What a page holds is not the last frame now */
+      surface->frame_held.held_src = NULL;
       return;
+   }
 
    /* Frame blitting, unless a page holds the frame already */
    held = info && video_frame_held_is(&surface->frame_held, frame,
@@ -1488,15 +1494,23 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
       RARCH_LOG("[Dispmanx] Views drawn straight from the frame.\n");
    }
 
-   /* Each view turned in its own place, as the layout laid them out */
-   _dispvars->views_cpu.rot = rot;
-   video_views_cpu_compose(&_dispvars->views_cpu, &info->views, layout,
-         frame, pitch,
-         _dispvars->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
-         info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
-         scale, cdims, _dispvars->views_pixels, cpitch / 4);
+   /* The frame drawn again is composed already, and in a page */
+   if (!video_views_held_is(&_dispvars->views_held, _dispvars->views_pixels,
+            cdims, rot, info->video_smooth, frame, dims, pitch, info))
+   {
+      /* Each view turned in its own place, as the layout laid them out */
+      _dispvars->views_cpu.rot = rot;
+      video_views_cpu_compose(&_dispvars->views_cpu, &info->views, layout,
+            frame, pitch,
+            _dispvars->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
+            info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+            scale, cdims, _dispvars->views_pixels, cpitch / 4);
+      video_views_held_set(&_dispvars->views_held, _dispvars->views_pixels,
+            cdims, rot, info->video_smooth, frame, dims, pitch, info);
+      _dispvars->views_surface->frame_held.held_src = NULL;
+   }
    dispmanx_surface_update(_dispvars, _dispvars->views_pixels, cpitch,
-         _dispvars->views_surface, NULL);
+         _dispvars->views_surface, info);
    return true;
 
 whole:

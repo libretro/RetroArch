@@ -327,6 +327,7 @@ static void gdi_release_menu_surface(gdi_t *gdi)
    gdi->bmp_menu          = NULL;
    gdi->menu_pixels       = NULL;
    gdi->menu_surface_dims = 0;
+   gdi->views.held.frame.held_src = NULL;
 }
 
 /* Allocate (or reuse) a BGRA32 scratch DIB section of at least
@@ -2911,6 +2912,7 @@ static bool gdi_frame(void *data, const void *frame,
    bool views_fallback              = false;
    bool views_per_eye               = false;
    bool views_ui                    = false;
+   bool views_plain                 = false;
 
    /* GDI has no programmable shader pipeline, so the animated XMB
     * backgrounds (Ribbon / Snow / Bokeh / etc.) can't run — force
@@ -3050,6 +3052,11 @@ static bool gdi_frame(void *data, const void *frame,
          need_bmp_menu = true;
       if (show_stats)
          need_bmp_menu = true;
+      views_plain = views && !need_bmp_menu;
+#ifdef HAVE_MENU
+      if (menu_is_alive)
+         views_plain = false;
+#endif
       /* Views draw into the window surface. */
       if (views)
          need_bmp_menu = true;
@@ -3073,10 +3080,19 @@ static bool gdi_frame(void *data, const void *frame,
       /* Opaque black background.  Premultiplication doesn't matter
        * here because the clear is a fully-opaque FillRect, not an
        * AlphaBlend source. */
-      gdi_menu_surface_clear(gdi, 0, 0, 0);
-      if (views)
-         gdi_views_render(gdi, video_info, view_chains, &view_picks,
-               views_blend, frame, pitch, gdi->frame_bits);
+      if (     !views_plain
+            || !video_views_held_is(&gdi->views.held, gdi->menu_pixels,
+               gdi->menu_surface_dims, 0, false, frame, dims, frame_pitch,
+               video_info))
+      {
+         gdi_menu_surface_clear(gdi, 0, 0, 0);
+         if (views)
+            gdi_views_render(gdi, video_info, view_chains, &view_picks,
+                  views_blend, frame, pitch, gdi->frame_bits);
+         video_views_held_set(&gdi->views.held, gdi->menu_pixels,
+               gdi->menu_surface_dims, 0, false, views_plain ? frame : NULL,
+               dims, frame_pitch, video_info);
+      }
    }
    else if (views)
       views = false;

@@ -45,6 +45,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 #include "../common/cpu_readback.h"
 #include "../common/cpu_menu_memory.h"
 #include "../video_views_cpu.h"
@@ -125,6 +126,8 @@ typedef struct xshm
    /* The frame the image shown holds, the menu over it or nothing, for
     * its redraws */
    video_frame_held_t frame_held;
+   video_views_held_t views_held;
+   video_viewport_t held_fit;   /* where the menu went over the views */
    /* For a core that sends dupes: the last frame as it was before the
     * menu or text went over it, and how it was laid out */
    uint32_t *under;
@@ -540,14 +543,32 @@ static bool xshm_views_setup(xshm_t *xshm,
    return views;
 }
 
+/* The quarter turns each view is drawn at */
+static unsigned xshm_views_rot(const video_frame_info_t *video_info)
+{
+   return (video_driver_get_rotation_snapshot()
+         + video_info->views_layout.turn) & 3u;
+}
+
+/* Where the menu goes over the views: where the game's viewport would be
+ * in the window or, @per_eye, in an eye's UI */
+static void xshm_views_fit(const xshm_t *xshm,
+      const video_views_layout_t *layout, bool per_eye,
+      video_viewport_t *fit)
+{
+   memset(fit, 0, sizeof(*fit));
+   fit->full_dims = per_eye ? layout->ui_dims
+      : VIDEO_SCALE_PACK(xshm->width, xshm->height);
+   video_driver_update_viewport(fit, false, true, true);
+}
+
 /* The frame's views scaled into the image */
 static void xshm_views_render(xshm_t *xshm,
       const video_frame_info_t *video_info, const void *frame,
       unsigned pitch)
 {
    /* Each view turned in its own place, as the layout laid them out */
-   xshm->cpu.rot = (video_driver_get_rotation_snapshot()
-         + video_info->views_layout.turn) & 3u;
+   xshm->cpu.rot = xshm_views_rot(video_info);
    video_views_cpu_compose(&xshm->cpu, &video_info->views,
          &video_info->views_layout, frame, pitch, xshm->fmt,
          xshm->smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT, 1.0f,
@@ -700,10 +721,30 @@ static bool xshm_frame_again(xshm_t *xshm, const void *frame,
       const video_frame_info_t *info)
 {
    struct xshm_image *im = &xshm->images[xshm->shown];
-   if (     info->views.num_views || (msg && *msg)
+   if (     (msg && *msg)
          || xshm->menu.enable != xshm->held_menu
          || (xshm->menu.enable ? xshm->menu.changed : info->statistics_show))
       return false;
+   if (info->views.num_views)
+   {
+      if (!video_views_held_is(&xshm->views_held, im->image->data,
+               VIDEO_SCALE_PACK(xshm->width, xshm->height),
+               xshm_views_rot(info), xshm->smooth, frame, dims, pitch,
+               info))
+         return false;
+      if (xshm->menu.enable)
+      {
+         video_viewport_t fit;
+         xshm_views_fit(xshm, &info->views_layout, xshm->last_per_eye,
+               &fit);
+         if (     fit.pos  != xshm->held_fit.pos
+               || fit.dims != xshm->held_fit.dims)
+            return false;
+      }
+      if (!im->pending)
+         xshm_image_put(xshm, im);
+      return true;
+   }
    video_driver_update_viewport(&xshm->vp, false, true, true);
    if (     im->clean_pos  != xshm->vp.pos
          || im->clean_dims != xshm->vp.dims
@@ -831,7 +872,6 @@ static bool xshm_frame(void *data, const void *frame,
       video_driver_update_viewport(&xshm->vp, views, true, true);
       if (views)
       {
-         memset(xshm->fbptr, 0, (size_t)xshm->height * XSHM_STRIDE(xshm));
          im->clean = false;
          xshm_views_render(xshm, video_info, frame, pitch);
       }
@@ -893,10 +933,8 @@ static bool xshm_frame(void *data, const void *frame,
       fit = xshm->vp;
       if (views)
       {
-         memset(&fit, 0, sizeof(fit));
-         fit.full_dims = per_eye ? layout->ui_dims
-            : VIDEO_SCALE_PACK(xshm->width, xshm->height);
-         video_driver_update_viewport(&fit, false, true, true);
+         xshm_views_fit(xshm, layout, per_eye, &fit);
+         xshm->held_fit = fit;
       }
       if (!per_eye)
          xshm_draw_menu(xshm, VIDEO_POS_X(fit.pos), VIDEO_POS_Y(fit.pos),
@@ -950,9 +988,15 @@ static bool xshm_frame(void *data, const void *frame,
    }
 
    xshm_image_put(xshm, im);
-   /* The menu over the frame is kept with it, not text or views */
+   /* The menu over the frame or its views is kept with it, not text */
    video_frame_held_set(&xshm->frame_held,
          (im->clean || (xshm->menu.enable && !views && !(msg && *msg)))
+         ? frame : NULL, dims, pitch, video_info);
+   video_views_held_set(&xshm->views_held, im->image->data,
+         VIDEO_SCALE_PACK(xshm->width, xshm->height),
+         xshm_views_rot(video_info), xshm->smooth,
+         (views && !(msg && *msg)
+          && (xshm->menu.enable || !video_info->statistics_show))
          ? frame : NULL, dims, pitch, video_info);
    xshm->held_menu    = xshm->menu.enable;
    xshm->menu.changed = false;

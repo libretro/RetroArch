@@ -44,6 +44,7 @@
 #include "../video_views.h"
 #include "../video_views_cpu.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -95,8 +96,10 @@ typedef struct sdl_video
       bool direct_seen;
    } views;
    SDL_Surface *screen;
-   /* The frame the window surface has, with nothing over it */
+   /* The frame the window surface has, with nothing over it, whole or
+    * as its views */
    video_frame_held_t frame_held;
+   video_views_held_t views_held;
 
    void *font;
    const font_renderer_driver_t *font_driver;
@@ -696,6 +699,7 @@ static bool sdl_gfx_frame(void *data, const void *frame,
    video_views_picks_t picks;
    bool views         = false;
    bool per_eye       = false;
+   unsigned rot       = 0;
    sdl_video_t   *vid = (sdl_video_t*)data;
 #ifdef HAVE_MENU
    bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
@@ -719,10 +723,19 @@ static bool sdl_gfx_frame(void *data, const void *frame,
    if (SDL_MUSTLOCK(vid->screen))
       SDL_LockSurface(vid->screen);
 
-   if (views)
-      sdl_views_render(vid, video_info, chains, &picks, frame, pitch);
    /* The frame drawn again is there already, unless SDL_Flip() swaps
     * the surface for another */
+   if (views)
+   {
+      rot = (video_driver_get_rotation_snapshot()
+            + video_info->views_layout.turn) & 3u;
+      if (     (vid->screen->flags & SDL_DOUBLEBUF)
+            || !video_views_held_is(&vid->views_held, vid->screen->pixels,
+               VIDEO_SCALE_PACK(vid->screen->w, vid->screen->h), rot,
+               vid->scaler.scaler_type == SCALER_TYPE_BILINEAR, frame,
+               dims, pitch, video_info))
+         sdl_views_render(vid, video_info, chains, &picks, frame, pitch);
+   }
    else if (  (vid->screen->flags & SDL_DOUBLEBUF)
          || !video_frame_held_is(&vid->frame_held, frame, dims, pitch,
             video_info))
@@ -769,6 +782,11 @@ static bool sdl_gfx_frame(void *data, const void *frame,
 
    video_frame_held_set(&vid->frame_held,
          (views || vid->menu.active || msg) ? NULL : frame,
+         dims, pitch, video_info);
+   video_views_held_set(&vid->views_held, vid->screen->pixels,
+         VIDEO_SCALE_PACK(vid->screen->w, vid->screen->h), rot,
+         vid->scaler.scaler_type == SCALER_TYPE_BILINEAR,
+         (!views || vid->menu.active || msg) ? NULL : frame,
          dims, pitch, video_info);
 
    if (title)

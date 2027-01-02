@@ -29,8 +29,11 @@ with tempfile.TemporaryDirectory(prefix="retroarch-sdl-views-clear-") as directo
         function("static void sdl_views_clean_drop("),
         function("static void sdl_views_render("))), encoding="utf-8")
     held = (root / "gfx/video_frame_held.h").read_text(encoding="utf-8")
-    (temp / "frame_held.inc").write_text(
-        held[held.index("typedef struct video_frame_held"):held.index("#endif", held.index("static INLINE void"))],
+    views_held = (root / "gfx/video_views_held.h").read_text(encoding="utf-8")
+    (temp / "frame_held.inc").write_text("".join(
+        text[text.index(first):text.index("#endif", text.index("static INLINE void"))]
+        for text, first in ((held, "typedef struct video_frame_held"),
+            (views_held, "typedef struct video_views_held"))),
         encoding="utf-8")
     (temp / "frame.inc").write_text(function("static bool sdl_gfx_frame("), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))

@@ -48,6 +48,7 @@
 #include "../video_views_cpu.h"
 #include "../video_turn.h"
 #include "../video_frame_held.h"
+#include "../video_views_held.h"
 #include "../font_driver.h"
 #ifdef HAVE_OVERLAY
 #include "../../input/input_overlay.h"
@@ -361,6 +362,7 @@ struct drm_video
 #ifdef HAVE_OVERLAY
    struct drm_overlay ov;
 #endif
+   video_views_held_t views_held;   /* what a page of it holds */
    video_views_cpu_t views_cpu;
    /* For get_flags: the last frame with a map was drawn whole */
    retro_atomic_int_t views_fallback;
@@ -2393,7 +2395,9 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
 {
    float scale;
    unsigned cdims, rot;
+   bool plain;
    struct drm_page *page;
+   struct drm_surface *surface;
    const video_views_layout_t *layout;
    bool views = info && frame && info->views.num_views
       && video_views_fit_frame(&info->views, dims);
@@ -2413,6 +2417,11 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    }
 
    layout = &info->views_layout;
+   plain  = !v->msg;
+#ifdef HAVE_OVERLAY
+   if (v->ov.enabled && v->ov.count && v->ov.mode != DRM_OVERLAY_PLANE)
+      plain = false;
+#endif
    rot    = (v->rotation + layout->turn) & 3u;
    scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
    cdims  = video_views_cpu_dims(info->dims, scale);
@@ -2420,6 +2429,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    {
       struct drm_surface *old = v->views_surface;
       v->views_surface        = NULL;
+      v->views_held.frame.held_src = NULL;
       if (!drm_surface_setup(v, cdims, VIDEO_SCALE_W(cdims) * 4, 4,
                DRM_FORMAT_XRGB8888, 255,
                (float)VIDEO_SCALE_W(v->kms_dims) / VIDEO_SCALE_H(v->kms_dims),
@@ -2445,7 +2455,23 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
       RARCH_LOG("[DRM] Views drawn straight from the frame.\n");
    }
 
-   page = &v->views_surface->pages[v->views_surface->flip_page];
+   surface = v->views_surface;
+   page    = &surface->pages[surface->flip_page];
+   /* The frame drawn again is in a page already. The menu closing puts
+    * the next page up, so under it it is to be in that one. */
+   if (     plain && surface->held_page
+         && (surface->held_page == page || !v->menu_active)
+         && video_views_held_is(&v->views_held, surface->held_page, cdims,
+            rot, info->video_smooth, frame, dims, pitch, info))
+   {
+#ifdef HAVE_OVERLAY
+      drm_overlay_prepare(v, surface);
+#endif
+      if (!v->menu_active)
+         drm_page_flip_to(surface, surface->held_page);
+      return true;
+   }
+
    /* Each view turned in its own place, as the layout laid them out:
     * the views surface itself is never turned */
    v->views_cpu.rot = rot;
@@ -2455,16 +2481,19 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
          scale, cdims, (uint32_t*)page->buf.map, page->buf.stride / 4);
 #ifdef HAVE_OVERLAY
    /* Laid out over the views as over a frame, the plane showing them */
-   drm_overlay_prepare(v, v->views_surface);
-   drm_overlay_blend(v, v->views_surface);
+   drm_overlay_prepare(v, surface);
+   drm_overlay_blend(v, surface);
 #endif
    if (v->msg)
       drm_draw_msg(v, &page->buf, VIDEO_SCALE_W(cdims), VIDEO_SCALE_H(cdims),
             4, 0, v->msg, v->msg_info);
+   surface->held_page = page;
+   video_views_held_set(&v->views_held, page, cdims, rot,
+         info->video_smooth, plain ? frame : NULL, dims, pitch, info);
    /* Under the menu the page is not shown: the next is written over it,
     * and it goes up when the menu closes */
    if (!v->menu_active)
-      drm_page_flip(v->views_surface);
+      drm_page_flip(surface);
    return true;
 
 whole:

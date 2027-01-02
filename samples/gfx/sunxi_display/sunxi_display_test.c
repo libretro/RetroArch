@@ -848,6 +848,82 @@ static void test_redraw(void)
    sunxi_free(v);
 }
 
+/* Two screens of @w x @h one over the other in the frame */
+static void frame_views(video_frame_info_t *fi, unsigned w, unsigned h,
+      unsigned layout)
+{
+   struct retro_video_view vv[2];
+   video_views_layout_params_t lp;
+   memset(vv, 0, sizeof(vv));
+   vv[0].width  = vv[1].width  = w;
+   vv[0].height = vv[1].height = h;
+   vv[1].y      = h;
+   vv[1].screen = 1;
+   video_views_validate(vv, 2, &fi->views);
+   memset(&lp, 0, sizeof(lp));
+   lp.map           = &fi->views;
+   lp.dims          = VIDEO_SCALE_PACK(XRES, YRES);
+   lp.stereo_mode   = VIDEO_STEREO_MODE_2D;
+   lp.screen_layout = layout;
+   video_views_layout(&lp, &fi->views_layout);
+   fi->dims         = lp.dims;
+}
+
+/* A core's views redrawn: flipped to where they are, composed again only
+ * for what would change them. A mark in the page shows which. */
+static void test_views_redraw(void)
+{
+   static const char steps[] = "  l v s f ";
+   struct sunxi_video *v = open_driver(true);
+   static uint32_t own[64 * 64];
+   video_frame_info_t fi;
+   unsigned i;
+
+   frame_info(&fi);
+   frame_views(&fi, 64, 32, VIDEO_SCREEN_LAYOUT_VERTICAL);
+   sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 64), 0, 256, NULL, &fi);
+   check(__LINE__, v->views_dims != 0, "views not drawn");
+   for (i = 0; steps[i]; i++)
+   {
+      uint32_t *mark = v->pages[v->shown].address
+         + v->page_stride * (VIDEO_SCALE_H(v->views_dims) / 2)
+         + VIDEO_SCALE_W(v->views_dims) / 2;
+      unsigned f      = set_fbs;
+      fi.frame_repeat = steps[i] != 'f';
+      *mark           = 0xabcdef;
+      if (steps[i] == 'l')
+         frame_views(&fi, 64, 32, VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      else if (steps[i] == 'v')
+         fi.views.views[0].height = 31;
+      else if (steps[i] == 's')
+         fi.video_smooth = true;
+      sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 64), 0, 256, NULL, &fi);
+      mark = v->pages[v->shown].address
+         + v->page_stride * (VIDEO_SCALE_H(v->views_dims) / 2)
+         + VIDEO_SCALE_W(v->views_dims) / 2;
+      check(__LINE__, set_fbs == f + 1, "step %u not flipped", i);
+      check(__LINE__, (*mark == 0xabcdef) == (steps[i] == ' '),
+            "step %u '%c': views %s", i, steps[i],
+            steps[i] == ' ' ? "composed again" : "not composed");
+   }
+   /* One dropped on its way: what is shown is not the last frame */
+   sunxi_set_nonblock_state(v, true, false, 1);
+   fi.frame_repeat = false;
+   for (i = 0; i < 100000; i++)
+   {
+      /* The vsync thread may take the flip first */
+      unsigned f = set_fbs;
+      retro_atomic_store_release_int(&v->pageflip_pending, 1);
+      sunxi_frame(v, own, VIDEO_SCALE_PACK(64, 64), 0, 256, NULL, &fi);
+      if (set_fbs == f)
+         break;
+   }
+   check(__LINE__, i < 100000, "no frame dropped");
+   check(__LINE__, !v->views_held.frame.held_src, "a dropped frame held");
+   retro_atomic_store_release_int(&v->pageflip_pending, 0);
+   sunxi_free(v);
+}
+
 int main(void)
 {
    fbmem = (uint8_t*)malloc(smem_len);
@@ -860,6 +936,7 @@ int main(void)
    test_menu();
    test_lend_shot_text();
    test_redraw();
+   test_views_redraw();
    check(__LINE__, fds_open == 0 && mapped == 0, "fds %d maps %d left",
          fds_open, mapped);
    free(fbmem);

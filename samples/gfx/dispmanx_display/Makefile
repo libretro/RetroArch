@@ -35,6 +35,8 @@ endif
 all: $(TARGET)
 $(TARGET): $(SOURCES) $(REPO_ROOT)/gfx/drivers/dispmanx_gfx.c \
            $(REPO_ROOT)/gfx/video_turn.h \
+           $(REPO_ROOT)/gfx/video_views_cpu.h \
+           $(REPO_ROOT)/gfx/video_views_held.h \
            $(REPO_ROOT)/tools/platform_stubs/videocore/bcm_host.h
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDFLAGS)
 check: $(TARGET)
