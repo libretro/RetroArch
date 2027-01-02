@@ -1380,6 +1380,29 @@ static void metal_effect_free(metal_effect_t *fx)
 #endif
 @end
 
+/* METAL_CONVERSION_RESULT_BEGIN */
+/* Completion can outlive the context. The render thread reads state only
+ * after the completion handler publishes it. */
+@interface RArchMetalConversion : NSObject
+{
+@public
+   bool ready;
+   bool from_buffer;
+   id<MTLComputePipelineState> state;
+}
+@end
+
+@implementation RArchMetalConversion
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [state release];
+   [super dealloc];
+}
+#endif
+@end
+/* METAL_CONVERSION_RESULT_END */
+
 enum metal_font_shader
 {
    METAL_FONT_A8,
@@ -1434,8 +1457,7 @@ struct metal_context
    __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
    /* 16-bit pixels to BGRA8888, out of a buffer; and out of a texture, for
     * a library that has no such kernels, with that texture */
-   __unsafe_unretained id<MTLComputePipelineState> buffer_filters[RPixelFormatCount];
-   __unsafe_unretained id<MTLComputePipelineState> filters[RPixelFormatCount];
+   __unsafe_unretained RArchMetalConversion *conversion[RPixelFormatCount];
    __unsafe_unretained id<MTLTexture> filter_src;
 
    /* Main render pass state */
@@ -1547,7 +1569,6 @@ static id<MTLRenderPipelineState> metal_context_twin_f16(metal_context_t *contex
 static MTLVertexDescriptor *metal_context_sprite_vertex_descriptor(metal_context_t *context);
 static bool metal_context_init_clear_state(metal_context_t *context);
 static bool metal_context_init_menu_states(metal_context_t *context);
-static void metal_context_init_conversion_filters(metal_context_t *context);
 static id<MTLTexture> metal_context_new_image(metal_context_t *context,
       struct texture_image image, bool mipmapped);
 static id<CAMetalDrawable> metal_context_next_drawable(metal_context_t *context);
@@ -1593,10 +1614,7 @@ static void metal_context_free(metal_context_t *context)
    for (i = 0; i <= TEXTURE_FILTER_MIPMAP_NEAREST; i++)
       RARCH_STRUCT_ASSIGN(context->samplers[i], nil);
    for (i = 0; i < RPixelFormatCount; i++)
-   {
-      RARCH_STRUCT_ASSIGN(context->filters[i], nil);
-      RARCH_STRUCT_ASSIGN(context->buffer_filters[i], nil);
-   }
+      RARCH_STRUCT_ASSIGN(context->conversion[i], nil);
    for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
    {
       for (j = 0; j < 2; j++)
@@ -1707,8 +1725,6 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
       RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_MIPMAP_LINEAR],
             RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
    }
-
-   metal_context_init_conversion_filters(context);
 
    if (  !metal_context_init_clear_state(context)
        || !metal_context_init_menu_states(context))
@@ -2229,47 +2245,6 @@ static bool metal_context_init_menu_states(metal_context_t *context)
    }
 
    return YES;
-}
-
-static id<MTLComputePipelineState> metal_context_new_kernel(metal_context_t *context,
-      NSString *name)
-{
-   NSError *err             = nil;
-   id<MTLFunction> function = RARCH_AUTORELEASE_R(
-         [context->library newFunctionWithName:name]);
-   id<MTLComputePipelineState> kernel;
-   /* A pipeline from no function asserts rather than errors */
-   if (!function)
-      return nil;
-   if (!(kernel = [context->device newComputePipelineStateWithFunction:function
-                                                         error:&err]))
-      RARCH_LOG("[Metal] Unable to create \"%s\" conversion filter: %s.\n",
-            name.UTF8String, err ? err.localizedDescription.UTF8String : "");
-   return kernel;
-}
-
-/* What makes BGRA8888 of 16-bit frames in @format. Without either, frames
- * in the format are not converted; all else works. */
-static void metal_context_init_conversion_filter(metal_context_t *context,
-      RPixelFormat format, NSString *buffer, NSString *texture)
-{
-   RARCH_STRUCT_ASSIGN(context->buffer_filters[format],
-         RARCH_AUTORELEASE_R(metal_context_new_kernel(context, buffer)));
-   if (context->buffer_filters[format])
-      return;
-   RARCH_STRUCT_ASSIGN(context->filters[format],
-         RARCH_AUTORELEASE_R(metal_context_new_kernel(context, texture)));
-   if (!context->filters[format])
-      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
-            texture.UTF8String, context->library ? "loaded" : "is NIL");
-}
-
-static void metal_context_init_conversion_filters(metal_context_t *context)
-{
-   metal_context_init_conversion_filter(context, RPixelFormatBGRA4Unorm,
-         @"convert_bgra4444_buffer", @"convert_bgra4444_to_bgra8888");
-   metal_context_init_conversion_filter(context, RPixelFormatB5G6R5Unorm,
-         @"convert_rgb565_buffer", @"convert_rgb565_to_bgra8888");
 }
 
 #if METAL_HDR_AVAILABLE
@@ -2969,11 +2944,83 @@ static id<CAMetalDrawable> metal_context_next_drawable(metal_context_t *context)
 }
 
 /* METAL_FRAME_WRITE_BEGIN */
+/* Request only the format in use. Try the older texture kernel once if
+ * the buffer kernel is missing or fails to compile. */
+static RArchMetalConversion *metal_conversion(metal_context_t *context,
+      RPixelFormat format)
+{
+   bool rgb565 = format == RPixelFormatB5G6R5Unorm;
+   RArchMetalConversion *result = context->conversion[format];
+   if (result)
+   {
+      if (!__atomic_load_n(&result->ready, __ATOMIC_ACQUIRE))
+         return nil;
+      if (result->state)
+         return result;
+      if (!result->from_buffer)
+         return nil;
+   }
+
+   bool buffer = !result;
+   result = RARCH_AUTORELEASE_R([RArchMetalConversion new]);
+   if (!result)
+      return nil;
+   RARCH_STRUCT_ASSIGN(context->conversion[format], result);
+   for (;;)
+   {
+      NSString *name = buffer
+            ? (rgb565 ? @"convert_rgb565_buffer" : @"convert_bgra4444_buffer")
+            : (rgb565 ? @"convert_rgb565_to_bgra8888" : @"convert_bgra4444_to_bgra8888");
+      id<MTLFunction> function = RARCH_AUTORELEASE_R(
+            [context->library newFunctionWithName:name]);
+      if (function)
+      {
+         result->from_buffer = buffer;
+         [context->device newComputePipelineStateWithFunction:function
+               completionHandler:^(id<MTLComputePipelineState> pipeline, NSError *error) {
+                  (void)error;
+                  result->state = RARCH_RETAIN(pipeline);
+                  __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
+               }];
+         break;
+      }
+      if (!buffer)
+         break;
+      buffer = false;
+   }
+   return nil;
+}
+
+/* While compilation is pending, expand straight into the upload range.
+ * Match the shaders' normalized channels rounded to BGRA8. */
+static void metal_expand_16(uint32_t *out, const uint8_t *src, NSUInteger pitch,
+      unsigned width, unsigned height, RPixelFormat format)
+{
+   unsigned x, y;
+   for (y = 0; y < height; y++)
+      for (x = 0; x < width; x++)
+      {
+         uint16_t p;
+         memcpy(&p, src + y * pitch + x * 2, sizeof(p));
+         if (format == RPixelFormatB5G6R5Unorm)
+         {
+            unsigned r = ((p >> 11) * 255 + 15) / 31;
+            unsigned g = (((p >> 5) & 63) * 255 + 31) / 63;
+            unsigned b = ((p & 31) * 255 + 15) / 31;
+            *out++ = 0xff000000u | (r << 16) | (g << 8) | b;
+         }
+         else
+            *out++ = (((uint32_t)(p & 15) << 24) | ((p & 240u) << 12)
+                  | (p & 3840u) | (p >> 12)) * 17u;
+      }
+}
+
+
 /* 16-bit pixels, by a shader library from before the kernels that read them
  * out of a buffer: through a texture */
 static void metal_context_convert_through(metal_context_t *context,
       id<MTLBuffer> buffer, NSUInteger offset, NSUInteger pitch, unsigned dims,
-      RPixelFormat format, id<MTLTexture> dst)
+      id<MTLComputePipelineState> state, id<MTLTexture> dst)
 {
    NSUInteger width              = VIDEO_SCALE_W(dims);
    NSUInteger height             = VIDEO_SCALE_H(dims);
@@ -2997,7 +3044,7 @@ static void metal_context_convert_through(metal_context_t *context,
          destinationOrigin:MTLOriginMake(0, 0, 0)];
    [bce endEncoding];
    ce = [cb computeCommandEncoder];
-   [ce setComputePipelineState:context->filters[format]];
+   [ce setComputePipelineState:state];
    [ce setTexture:context->filter_src atIndex:0];
    [ce setTexture:dst atIndex:1];
    [ce dispatchThreadgroups:MTLSizeMake((width + 15) / 16,
@@ -3009,17 +3056,59 @@ static void metal_context_convert_through(metal_context_t *context,
 /* @width by @height pixels in @format of @buffer into @dst, by the
  * GPU: in order with the frames before, which may still be drawing from
  * @dst. False when they cannot be. */
-static bool metal_context_write_buffer(metal_context_t *context,
+static bool metal_context_write_frame(metal_context_t *context,
       id<MTLTexture> dst, unsigned dims, id<MTLBuffer> buffer,
-      NSUInteger offset, NSUInteger pitch, RPixelFormat format)
+      NSUInteger offset, NSUInteger pitch, RPixelFormat format, const void *pixels)
 {
    NSUInteger width  = VIDEO_SCALE_W(dims);
    NSUInteger height = VIDEO_SCALE_H(dims);
 
-   if (     !dst || !buffer || !width || !height
+   RArchMetalConversion *conversion = nil;
+   if (     !dst || (!buffer && !pixels) || !width || !height
          || dst.width < width || dst.height < height)
       return false;
-   if (metal_format_direct(format))
+   if (!metal_format_direct(format))
+   {
+      if (format != RPixelFormatBGRA4Unorm && format != RPixelFormatB5G6R5Unorm)
+         return false;
+      conversion = metal_conversion(context, format);
+      if (!conversion)
+      {
+         BufferRange range;
+         if (!pixels)
+         {
+            const uint8_t *base = (const uint8_t *)buffer.contents;
+            if (!base)
+               return false;
+            pixels = base + offset;
+         }
+         if (!metal_context_alloc_range(context, &range, width * height * 4))
+            return false;
+         metal_expand_16((uint32_t *)range.data, (const uint8_t *)pixels,
+               pitch, width, height, format);
+         buffer = range.buffer;
+         offset = range.offset;
+         pitch  = width * 4;
+         pixels = NULL;
+      }
+   }
+   if (pixels)
+   {
+      BufferRange range;
+      NSUInteger y, row = width * RPixelFormatToBPP(format);
+      if (!metal_context_alloc_range(context, &range, row * height))
+         return false;
+      if (pitch == row)
+         memcpy(range.data, pixels, row * height);
+      else
+         for (y = 0; y < height; y++)
+            memcpy((uint8_t *)range.data + y * row,
+                  (const uint8_t *)pixels + y * pitch, row);
+      buffer = range.buffer;
+      offset = range.offset;
+      pitch  = row;
+   }
+   if (!conversion)
    {
       id<MTLBlitCommandEncoder> bce =
          [metal_context_blit_command_buffer(context) blitCommandEncoder];
@@ -3030,7 +3119,7 @@ static bool metal_context_write_buffer(metal_context_t *context,
       [bce endEncoding];
       return true;
    }
-   if (context->buffer_filters[format])
+   if (conversion->from_buffer)
    {
       /* A buffer is bound at a multiple of four bytes; the rest of the
        * way is the first pixel */
@@ -3042,7 +3131,7 @@ static bool metal_context_write_buffer(metal_context_t *context,
       source[1] = (uint32_t)(pitch / sizeof(uint16_t));
       source[2] = (uint32_t)width;
       source[3] = (uint32_t)height;
-      [ce setComputePipelineState:context->buffer_filters[format]];
+      [ce setComputePipelineState:conversion->state];
       [ce setBuffer:buffer offset:bound atIndex:0];
       [ce setBytes:source length:sizeof(source) atIndex:1];
       [ce setTexture:dst atIndex:0];
@@ -3052,36 +3141,25 @@ static bool metal_context_write_buffer(metal_context_t *context,
       [ce endEncoding];
       return true;
    }
-   if (!context->filters[format])
-   {
-      RARCH_ERR("[Metal] No filter for pixel format %u.\n", (unsigned)format);
-      return false;
-   }
-   metal_context_convert_through(context, buffer, offset, pitch, dims, format, dst);
+   metal_context_convert_through(context, buffer, offset, pitch, dims,
+         conversion->state, dst);
    return true;
 }
 
-/* The same of @pixels, copied into the frame's memory */
+static bool metal_context_write_buffer(metal_context_t *context,
+      id<MTLTexture> dst, unsigned dims, id<MTLBuffer> buffer,
+      NSUInteger offset, NSUInteger pitch, RPixelFormat format)
+{
+   return metal_context_write_frame(context, dst, dims, buffer, offset, pitch,
+         format, NULL);
+}
+
 static bool metal_context_write_pixels(metal_context_t *context,
       id<MTLTexture> dst, unsigned dims, const void *pixels, NSUInteger pitch,
       RPixelFormat format)
 {
-   BufferRange range;
-   unsigned y;
-   unsigned height = VIDEO_SCALE_H(dims);
-   NSUInteger row  = VIDEO_SCALE_W(dims) * RPixelFormatToBPP(format);
-
-   if (!pixels || !row || !height || !metal_context_alloc_range(context, &range,
-         row * height))
-      return false;
-   if (pitch == row)
-      memcpy(range.data, pixels, row * height);
-   else
-      for (y = 0; y < height; y++)
-         memcpy((uint8_t *)range.data + y * row,
-               (const uint8_t *)pixels + y * pitch, row);
-   return metal_context_write_buffer(context, dst, dims, range.buffer,
-         range.offset, row, format);
+   return metal_context_write_frame(context, dst, dims, nil, 0, pitch,
+         format, pixels);
 }
 /* METAL_FRAME_WRITE_END */
 

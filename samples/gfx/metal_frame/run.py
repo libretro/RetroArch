@@ -173,6 +173,7 @@ def main():
         if args.mock:
             write = (HERE / "frame_write_mock.m").read_text(encoding="utf-8")
             write = write.replace("/* DISPLAY_HEADER */", '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')
+            write = write.replace("/* CONVERSION_RESULT */", source.split("/* METAL_CONVERSION_RESULT_BEGIN */", 1)[1].split("/* METAL_CONVERSION_RESULT_END */", 1)[0])
             write = write.replace("/* SHIPPING_WRITE */", source.split("/* METAL_FRAME_WRITE_BEGIN */", 1)[1].split("/* METAL_FRAME_WRITE_END */", 1)[0])
             write_unit, write_exe = tmp / "frame_write.m", tmp / "frame_write"
             write_unit.write_text(write, encoding="utf-8")

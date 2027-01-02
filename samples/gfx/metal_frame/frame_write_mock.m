@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <Foundation/Foundation.h>
+#include <Block.h>
 #include <boolean.h>
 #include <defines/cocoa_defines.h>
 /* DISPLAY_HEADER */
@@ -61,16 +62,41 @@ static unsigned failures;
       height:(NSUInteger)h mipmapped:(BOOL)mipmapped
 { CHECK(format == MTLPixelFormatR16Uint && w == WIDTH && h == HEIGHT && !mipmapped, "the staging texture"); return [[self new] autorelease]; }
 @end
+@protocol MTLComputePipelineState <NSObject>
+@end
+@protocol MTLFunction <NSObject>
+@end
+/* CONVERSION_RESULT */
+typedef void (^Completion)(id<MTLComputePipelineState>, NSError *);
+static Completion pending;
+static unsigned requests;
+static void complete(id<MTLComputePipelineState> state)
+{
+   pending(state, nil);
+   Block_release(pending);
+   pending = NULL;
+}
 @protocol MTLDevice <NSObject>
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)td;
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function
+      completionHandler:(Completion)completion;
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name;
 @end
 @interface WriteDevice : NSObject <MTLDevice>
 @end
 @implementation WriteDevice
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)td
 { CHECK(td.storageMode == MTLStorageModePrivate, "private storage"); return [WriteTexture new]; }
-@end
-@protocol MTLComputePipelineState <NSObject>
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name { return (id)[name retain]; }
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function
+      completionHandler:(Completion)completion
+{
+   static NSString *names[] = { @"convert_rgb565_buffer", @"convert_bgra4444_buffer",
+         @"convert_bgra4444_to_bgra8888" };
+   CHECK(!pending && requests < 3 && [function isEqual:names[requests]], "kernel selection");
+   requests++;
+   pending = Block_copy(completion);
+}
 @end
 @interface WriteKernel : NSObject <MTLComputePipelineState> { @public bool from_buffer; }
 @end
@@ -154,7 +180,8 @@ typedef struct { void *data; NSUInteger offset; __unsafe_unretained id<MTLBuffer
 typedef struct
 {
    __unsafe_unretained id<MTLDevice> device;
-   __unsafe_unretained id<MTLComputePipelineState> buffer_filters[RPixelFormatCount], filters[RPixelFormatCount];
+   __unsafe_unretained id<MTLDevice> library;
+   __unsafe_unretained RArchMetalConversion *conversion[RPixelFormatCount];
    __unsafe_unretained id<MTLTexture> filter_src;
    WriteCommands *commands;
    WriteBuffer *ring;
@@ -185,6 +212,25 @@ static bool shows(WriteTexture *t, const uint8_t *from, NSUInteger pitch)
    return true;
 }
 
+static void check_expansion(void)
+{
+   unsigned i;
+   for (i = 0; i <= 65535; i++)
+   {
+      uint16_t p = (uint16_t)i;
+      uint32_t v;
+      unsigned r = (unsigned)((p >> 11) * 255.0 / 31 + 0.5);
+      unsigned g = (unsigned)(((p >> 5) & 63) * 255.0 / 63 + 0.5);
+      unsigned b = (unsigned)((p & 31) * 255.0 / 31 + 0.5);
+      metal_expand_16(&v, (const uint8_t*)&p, 2, 1, 1, RPixelFormatB5G6R5Unorm);
+      CHECK(v == (0xff000000u | r << 16 | g << 8 | b), "RGB565 normalized");
+      metal_expand_16(&v, (const uint8_t*)&p, 2, 1, 1, RPixelFormatBGRA4Unorm);
+      CHECK((v >> 24) == (p & 15) * 17u && ((v >> 16) & 255) == ((p >> 4) & 15) * 17u
+            && ((v >> 8) & 255) == ((p >> 8) & 15) * 17u && (v & 255) == (p >> 12) * 17u,
+            "BGRA4444 normalized");
+   }
+}
+
 int main(void)
 {
    @autoreleasepool
@@ -203,13 +249,43 @@ int main(void)
       for (i = 0; i < sizeof(mem->bytes); i++)
          mem->bytes[i] = (uint8_t)(i * 31 + (i >> 8) * 7);
 
+      check_expansion();
+      context->library = context->device;
+      bpp = 4;
+      CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes, WIDTH * 4,
+            RPixelFormatBGRA8Unorm) && !requests, "direct frames need no kernel");
+      mem->bytes[2] = 0;
+      mem->bytes[3] = 0xf8;
+      CHECK(metal_context_write_buffer(context, dst, dims, mem, 2, WIDTH * 2 + 2,
+            RPixelFormatB5G6R5Unorm) && dst->pixels[0][0] == 0xffff0000u, "first borrowed frame");
+      CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes + 2, WIDTH * 2 + 2,
+            RPixelFormatB5G6R5Unorm) && dst->pixels[0][0] == 0xffff0000u && requests == 1,
+            "host frame during compilation");
+      complete(from_buffer);
+      bpp = 2;
+      CHECK(metal_context_write_buffer(context, dst, dims, mem, 2, WIDTH * 2 + 2,
+            RPixelFormatB5G6R5Unorm) && shows(dst, mem->bytes + 2, WIDTH * 2 + 2), "buffer kernel ready");
+      bpp = 4;
+      CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes + 2, WIDTH * 2,
+            RPixelFormatBGRA4Unorm) && dst->pixels[0][0] == 0x000088ffu, "first menu frame");
+      complete(nil);
+      CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes + 2, WIDTH * 2,
+            RPixelFormatBGRA4Unorm) && requests == 3, "try older library kernel");
+      complete(nil);
+      CHECK(metal_context_write_pixels(context, dst, dims, mem->bytes + 2, WIDTH * 2,
+            RPixelFormatBGRA4Unorm) && requests == 3 && dst->pixels[0][0] == 0x000088ffu,
+            "no repeated compilation after failure");
       for (k = 0; k < 2; k++)
       {
          for (i = 0; i < 3; i++)
          {
             RPixelFormat format = formats[i];
-            context->buffer_filters[format] = (k || !i) ? nil : from_buffer;
-            context->filters[format]       = (k && i) ? from_texture : nil;
+            if (i)
+            {
+               RArchMetalConversion *result = context->conversion[format];
+               result->from_buffer = !k;
+               RARCH_ASSIGN(result->state, k ? from_texture : from_buffer);
+            }
             bpp = RPixelFormatToBPP(format);
             for (extra = 0; extra < 4; extra++)
             {
@@ -225,8 +301,8 @@ int main(void)
          }
       }
       bpp = 2;
-      context->filters[RPixelFormatB5G6R5Unorm] = nil;
-      CHECK(!metal_context_write_buffer(context, dst, dims, mem, 0, WIDTH * 2, RPixelFormatB5G6R5Unorm), "no kernel");
+      for (i = 0; i < RPixelFormatCount; i++)
+         RARCH_STRUCT_ASSIGN(context->conversion[i], nil);
       CHECK(!metal_context_write_buffer(context, nil, dims, mem, 0, WIDTH * 2, RPixelFormatBGRA8Unorm), "no texture");
       CHECK(!metal_context_write_buffer(context, dst, VIDEO_SCALE_PACK(WIDTH + 1, HEIGHT), mem, 0, WIDTH * 8,
             RPixelFormatBGRA8Unorm), "a frame larger than its texture");
