@@ -1501,6 +1501,16 @@ static void ozone_home_edit_input(ozone_handle_t *ozone, enum menu_action action
    ozone_home_layout(ozone, ozone->last_dims);
 }
 
+static bool ozone_home_context_available(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   return h->active && !h->lower && !h->browser.focus && !h->browser.popup
+         && !h->context.count && h->tile < h->count
+         && (h->tiles[h->tile].id == OZ_HOME_RECENT
+            || h->tiles[h->tile].id == OZ_HOME_RESUME
+            || ozone_home_playlist_file(ozone, h->tile));
+}
+
 static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
       const settings_t *settings)
 {
@@ -2206,6 +2216,13 @@ static int ozone_home_shortcut_action(enum ozone_home_id id)
    return 0;
 }
 
+/* Parsing can finish before the native playlist publishes all rows.
+ * A sorted preview may omit the selected path or move it on refresh. */
+static bool ozone_home_playlist_pending(void)
+{
+   return playlist_init_cached_pending() || menu_displaylist_staged_pending();
+}
+
 static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums action)
 {
    ozone_home_t *h = &ozone->home;
@@ -2358,7 +2375,7 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
          h->pending_tab = (unsigned)tab;
          ozone_sidebar_goto(ozone, (unsigned)tab);
          ozone->categories_active_idx_old = ozone->categories_selection_ptr;
-         if (game_path && playlist_init_cached_pending())
+         if (game_path && ozone_home_playlist_pending())
          {
             h->pending_path = game_path;
             h->pending_action = action;
@@ -2572,7 +2589,7 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
       ozone_home_edit(ozone, h->button);
       return 0;
    }
-   if (action == MENU_ACTION_SCAN && !h->lower && !h->browser.focus
+   if (action == MENU_ACTION_SCAN && ozone_home_context_available(ozone)
          && ozone_home_context_open(ozone, (int)h->tile, settings))
       return 0;
    if (h->grid)

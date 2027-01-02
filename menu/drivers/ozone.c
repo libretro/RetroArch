@@ -909,7 +909,7 @@ struct ozone_handle
       ozone_footer_label_t confirm[OZONE_CONFIRM_LAST];
       ozone_footer_label_t back, home;
       ozone_footer_label_t cancel;
-      ozone_footer_label_t scan;
+      ozone_footer_label_t scan, scan_default;
       ozone_footer_label_t clear_setting;
       ozone_footer_label_t random_select;
       ozone_footer_label_t random_generic;
@@ -14314,7 +14314,7 @@ static int ozone_menu_entry_action(
             || ozone->categories_selection_ptr != ozone->home.pending_tab
             || ozone->more_open || settings->uints.menu_ozone_main_menu_layout)
          ozone_home_cancel_pending(&ozone->home);
-      else if (!playlist_init_cached_pending())
+      else if (!ozone_home_playlist_pending())
       {
          char *path = ozone->home.pending_path;
          ozone->home.pending_path = NULL;
@@ -15156,7 +15156,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          MENU_ENUM_LABEL_VALUE_DELETE);
 
    ozone_cache_footer_label(ozone,
-         &ozone->footer_labels.scan,
+         &ozone->footer_labels.scan_default,
          MENU_ENUM_LABEL_VALUE_SCAN_ENTRY);
 
    ozone_cache_footer_label(ozone,
@@ -18253,6 +18253,25 @@ static bool ozone_footer_needs_key_text(void)
    return false;
 }
 
+static void ozone_footer_scan_action(ozone_handle_t *ozone,
+      const struct menu_row_view *selected_entry)
+{
+   if (ozone_home_context_available(ozone))
+   {
+      ozone->footer_labels.scan = ozone->footer_labels.confirm[OZONE_CONFIRM_OPTIONS];
+      ozone->footer_labels.scan.show = true;
+      ozone->footer_labels.clear_setting.show = false;
+      ozone->footer_labels.cycle_thumbnails.show = false;
+   }
+   else
+   {
+      ozone->footer_labels.scan = ozone->footer_labels.scan_default;
+      ozone->footer_labels.scan.show = !ozone->footer_labels.cycle_thumbnails.show
+            && !ozone->footer_labels.clear_setting.show
+            && ozone_scan_available(selected_entry);
+   }
+}
+
 static void ozone_draw_footer(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -18392,10 +18411,7 @@ static void ozone_draw_footer(
    ozone->footer_labels.delete_state.show =
             *ozone->savestate_thumbnail_file_path;
 
-   ozone->footer_labels.scan.show                  =
-            !ozone->footer_labels.cycle_thumbnails.show
-         && !ozone->footer_labels.clear_setting.show
-         && ozone_scan_available(selected_entry);
+   ozone_footer_scan_action(ozone, selected_entry);
 
    ozone->footer_labels.reset_to_default.show      = is_setting;
 

@@ -1,6 +1,15 @@
 /* Exercises the shipping footer layout and pointer dispatch.
  * Build RetroArch without Qt, then run ./build.sh from this directory. */
+#define menu_displaylist_staged_pending ozone_test_rows_pending
 #include "../../../menu/drivers/ozone.c"
+#undef menu_displaylist_staged_pending
+
+static bool ozone_test_preview;
+bool ozone_test_rows_pending(void)
+{
+   return ozone_test_preview;
+}
+
 #ifdef HAVE_REMOTE_RETROPAD
 #include "../../../menu/drivers/menu_pad_raster.h"
 #include "../../../menu/menu_cbs.h"
@@ -4431,6 +4440,25 @@ static void check_home_game_context(ozone_handle_t *ozone)
    menu->input_pointer_hw_state = saved;
    CHECK(h->context.count, "right click opens the game menu");
    ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   {
+      struct menu_row_view underlying = {0};
+      ozone->footer_labels.confirm[OZONE_CONFIRM_OPTIONS].str = "Options";
+      ozone_footer_scan_action(ozone, &underlying);
+      ozone_layout_footer(ozone, 1920, 40, 35, 1.6f, 51, false, false);
+      CHECK(ozone->footer_labels.scan.show
+            && ozone->footer_labels.scan.action == MENU_ACTION_SCAN
+            && string_is_equal(ozone->footer_labels.scan.str, "Options"),
+            "All Games shows the gamepad action that opens the context menu");
+      h->browser.focus = 1;
+      ozone_footer_scan_action(ozone, &underlying);
+      CHECK(!ozone->footer_labels.scan.show, "no game options on the toolbar");
+      h->browser.focus = 0;
+      ozone_test_preview = true;
+      CHECK(ozone_home_playlist_pending(),
+            "a parsed playlist preview cannot resolve a game outside the first batch");
+      ozone_test_preview = false;
+      CHECK(!ozone_home_playlist_pending(), "published rows allow game actions");
+   }
    ozone_home_input(ozone, MENU_ACTION_SCAN, config_get_ptr());
    CHECK(h->context.count && h->tile == 1, "Y opens actions for the focused game");
    ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
