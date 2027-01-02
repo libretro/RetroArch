@@ -660,7 +660,8 @@ bool gfx_ctx_wl_init_webos(
 
    wl_surface_commit(wl->surface);
 
-   wl_display_dispatch(wl->input.dpy);
+   /* not a dispatch: with the input on its own queue there may be no event to wait for */
+   wl_display_roundtrip(wl->input.dpy);
    wl->configured = true;
 
    wl_display_roundtrip(wl->input.dpy);
