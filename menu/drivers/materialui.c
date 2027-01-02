@@ -3397,7 +3397,8 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale,
 
 /* Draw the browser symbols once on a 24-unit grid. Their white masks
  * take the current theme colour at draw time, just like back.png. */
-static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *scratch)
+static void materialui_init_browser_icons(materialui_handle_t *mui,
+      uint32_t *scratch, menu_icon_batch_t *batch)
 {
    enum { scale = MUI_BROWSER_ICON_SCALE, size = MUI_BROWSER_ICON_SIZE };
    /* Transparent margins in whole design units. Keep the fractional
@@ -3429,6 +3430,7 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
       img.width = img.height = size;
       surface = gfx_surface_still(&mui->textures.browser_icons[icon],
             gfx_display_texture_filter());
+      scratch = menu_icon_batch_pixels(batch, scratch);
       img.pixels = materialui_mask_pixels(surface, size, scratch);
       if (!img.pixels)
          return;
@@ -3523,7 +3525,7 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
                img.pixels[(size - 1 - y) * size + x] = img.pixels[y * size + x];
          }
       if (img.pixels == scratch)
-         menu_icon_submit(surface, &img, 0);
+         menu_icon_batch_submit(batch, surface, &img, menu_icon_limit(0));
       else
       {
          menu_icon_reduce(&img, menu_icon_limit(0));
@@ -16519,6 +16521,7 @@ struct materialui_reset_work
 {
    materialui_handle_t *mui;
    uint32_t *icon_scratch;
+   menu_icon_batch_t *icon_batch;
    bool is_threaded;
 };
 
@@ -16533,17 +16536,30 @@ static void materialui_reset_layout_and_masks(void *data)
          config_get_ptr(), work->is_threaded);
    mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
    materialui_context_bg_destroy(mui);
-   /* The browser icons are the largest masks in this reset. */
-   if (!scratch && !video_driver_thread_wrapper_active())
-      scratch = (uint32_t*)malloc(MUI_BROWSER_ICON_SIZE * MUI_BROWSER_ICON_SIZE * sizeof(*scratch));
    menu_quick_icons_init(&mui->tile_theme);
+
+   /* Reuse the direct batch canvas for round masks and keycaps.
+    * Queued uploads retain their own pixels until completion. */
+   if (!video_driver_thread_wrapper_active())
+   {
+      unsigned area = MUI_BUILTIN_ICON_SIZE * MUI_BUILTIN_ICON_SIZE;
+      if (!work->is_threaded && video_state_get_ptr()->poke
+            && video_state_get_ptr()->poke->load_menu_masks)
+         work->icon_batch = menu_icon_batch_begin(area, false, true);
+      if (work->icon_batch)
+         scratch = menu_icon_batch_pixels(work->icon_batch, NULL);
+      else
+      {
+         scratch = (uint32_t*)malloc(area * sizeof(*scratch));
+         work->icon_scratch = scratch;
+      }
+   }
    materialui_init_round_mask(&mui->textures.tile_disc, 128, 64, scratch);
    materialui_init_selection_mask(&mui->textures.selection, 1, scratch);
    materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE, scratch);
    materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE, scratch);
-   materialui_init_browser_icons(mui, scratch);
-   if (scratch != work->icon_scratch)
-      free(scratch);
+   materialui_init_browser_icons(mui, scratch, work->icon_batch);
+   menu_icon_batch_flush(work->icon_batch);
 }
 
 #include "materialui_builtin.h"
@@ -16564,6 +16580,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
    menu_media_icons_init(&mui->media);
    work.mui         = mui;
    work.is_threaded = is_threaded;
+   work.icon_batch   = NULL;
    work.icon_scratch = NULL;
 
    filter = gfx_display_texture_filter();
@@ -16577,19 +16594,14 @@ static void materialui_context_reset(void *data, bool is_threaded)
             materialui_reset_layout_and_masks, &work);
    }
    else
-   {
-      /* The built-in keyboard caps need more room than browser masks.
-       * Custom packs may supply every icon, so keep their fallback lazy. */
-      if (!is_threaded && !video_driver_thread_wrapper_active())
-         work.icon_scratch = (uint32_t*)malloc(MUI_BUILTIN_ICON_SIZE
-               * MUI_BUILTIN_ICON_SIZE * sizeof(*work.icon_scratch));
       materialui_reset_layout_and_masks(&work);
-   }
 
 #ifdef HAVE_RQR
    menu_qr_icons_load(mui->textures.list + MUI_TEXTURE_QR_FIRST);
 #endif
-   materialui_builtin_icons(mui, filter, rgba, is_threaded, work.icon_scratch);
+   materialui_builtin_icons(&work, filter, rgba);
+   menu_icon_batch_end(work.icon_batch);
+   free(work.icon_scratch);
 
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,

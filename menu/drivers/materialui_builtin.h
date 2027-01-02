@@ -3568,32 +3568,30 @@ static struct mui_icon_block *mui_icon_block_new(materialui_handle_t *mui,
    return block;
 }
 
-static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
-                                     enum texture_filter_type filter, bool rgba,
-                                     bool threaded, uint32_t *scratch)
+static MUI_ICON_ATTR void materialui_builtin_icons(struct materialui_reset_work *work,
+      enum texture_filter_type filter, bool rgba)
 {
+   materialui_handle_t *mui = work->mui;
+   menu_icon_batch_t *batch = work->icon_batch;
+   bool threaded = work->is_threaded;
    struct mui_icon_block *block = NULL;
-   menu_icon_batch_t *categories = NULL;
-   unsigned i;
-   /* The 64px category masks fit eight at a time in 128 KiB.
-    * Threaded video groups queued masks without borrowing scratch. */
-   if (!threaded && video_state_get_ptr()->poke
-         && video_state_get_ptr()->poke->load_menu_masks)
-      categories = menu_icon_batch_begin(64 * 64, false, true);
+   unsigned i, batch_size = 0;
    for (i = 0; i < MUI_TEXTURE_QR_FIRST; i++)
    {
       struct texture_image img = {0};
       gfx_surface_t **slot = &mui->textures.list[i];
       uint32_t *pixels;
       unsigned size;
-      bool category;
+      bool mask;
 
       /* A custom image may still be on its way to the video thread. */
       if (*slot && ((*slot)->handle || (*slot)->inflight))
          continue;
       size = mui_icon_size(i);
       /* The D-pad has transparent black edges. Preserve their RGB. */
-      category = categories && size == 64 && i != MUI_TEXTURE_DPAD;
+      mask = i != MUI_TEXTURE_KEY && i != MUI_TEXTURE_KEY_HOVER
+          && i != MUI_TEXTURE_POINTER && i != MUI_TEXTURE_DPAD
+          && i != MUI_TEXTURE_SWITCH_ON && i != MUI_TEXTURE_SWITCH_OFF;
       /* Render into the unused tail. In-place reduction leaves the
        * rest of that space available to the following icons. */
       if (threaded)
@@ -3606,14 +3604,21 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
          pixels = block ? (uint32_t*)(block + 1) + block->used
                         : (uint32_t*)malloc(size * size * sizeof(*pixels));
       }
-      else if (category)
-         pixels = menu_icon_batch_pixels(categories, NULL);
+      else if (batch)
+      {
+         if (mask && size != batch_size)
+         {
+            menu_icon_batch_flush(batch);
+            batch_size = size;
+         }
+         pixels = menu_icon_batch_pixels(batch, NULL);
+      }
       else
       {
-         if (!scratch)
-            scratch = (uint32_t *)malloc(MUI_BUILTIN_ICON_SIZE
-                  * MUI_BUILTIN_ICON_SIZE * sizeof(*scratch));
-         pixels = scratch;
+         if (!work->icon_scratch)
+            work->icon_scratch = (uint32_t*)malloc(MUI_BUILTIN_ICON_SIZE
+                  * MUI_BUILTIN_ICON_SIZE * sizeof(*pixels));
+         pixels = work->icon_scratch;
       }
       if (!pixels)
          break;
@@ -3629,9 +3634,7 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
       if (threaded)
       {
          gfx_surface_t *surface = gfx_surface_still(slot, filter);
-         if (surface && i != MUI_TEXTURE_KEY && i != MUI_TEXTURE_KEY_HOVER
-               && i != MUI_TEXTURE_POINTER && i != MUI_TEXTURE_DPAD
-               && i != MUI_TEXTURE_SWITCH_ON && i != MUI_TEXTURE_SWITCH_OFF)
+         if (surface && mask)
             surface->menu_mask = 1;
          menu_icon_reduce(&img, menu_icon_limit(0));
          if (block)
@@ -3646,14 +3649,12 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
          else if (!gfx_surface_take_image(surface, &img))
             image_texture_free(&img);
       }
-      else if (category)
-         menu_icon_batch_submit(categories, gfx_surface_still(slot, filter), &img, 64);
+      else if (batch && mask)
+         menu_icon_batch_submit(batch, gfx_surface_still(slot, filter), &img, menu_icon_limit(0));
       else
          menu_icon_submit(gfx_surface_still(slot, filter), &img, 0);
    }
-   menu_icon_batch_end(categories);
    mui_icon_block_release(block);
-   free(scratch);
 }
 
 #ifdef MUI_ICON_CLANG_PUSHED
