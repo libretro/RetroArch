@@ -1373,22 +1373,18 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          {
             const char *verb = msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
                   MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES);
-            if (settings->bools.menu_show_sublabels)
-               snprintf(q->hint,sizeof(q->hint),"%s - %s",
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),verb);
-            if (candidate && quick_preview_active && quick_split_available)
+            const char *key = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START);
+            size_t prefix = strlen(key) + 3;
+            q->favorite_action = true;
+            q->action_prefix[0] = 0;
+            if (settings->bools.menu_show_sublabels &&
+                  prefix + strlen(verb) < sizeof(q->action_label[0]))
             {
-               q->favorite_action = true;
-               q->action_prefix[0] = 0;
-               if (*q->hint && strlen(q->hint) < sizeof(q->action_label[0]) &&
-                     strlen(q->hint) >= strlen(verb))
-               {
-                  strlcpy(q->action_label[0],q->hint,sizeof(q->action_label[0]));
-                  q->action_prefix[0] = (uint8_t)(strlen(q->hint)-strlen(verb));
-               }
-               else
-                  strlcpy(q->action_label[0],verb,sizeof(q->action_label[0]));
+               snprintf(q->action_label[0],sizeof(q->action_label[0]),"%s - %s",key,verb);
+               q->action_prefix[0] = (uint8_t)prefix;
             }
+            else
+               strlcpy(q->action_label[0],verb,sizeof(q->action_label[0]));
          }
       }
       if (candidate && quick_preview_active && quick_split_available)
@@ -1526,9 +1522,10 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
    if (col->pinned && hit >= col->count-1)
       hit = hit == QUICK_ROWS-1 ? col->count-1 : QUICK_ROWS;
-   if (q->compare_action && y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row &&
+   if ((q->favorite_action || q->compare_action) &&
+         y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row &&
          x >= 0 && x < q->left + q->slide + q->width)
-      hit = q->favorite_action && x < (q->left + q->slide + q->width)/2 ?
+      hit = q->favorite_action && (!q->compare_action || x < (q->left + q->slide + q->width)/2) ?
             QUICK_HIT_FAVORITE : QUICK_HIT_COMPARE;
    if (q->slot_actions)
    {
@@ -1602,13 +1599,13 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       }
 #endif
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS) ||
-            !quick_preview_active || !quick_split_available || !*quick_candidate ||
             st->selection_ptr != col->start + col->focus ||
             list->list[st->selection_ptr].type != FILE_TYPE_SHADER_PRESET)
          return true;
       if (hit == QUICK_HIT_COMPARE)
       {
-         quick_compare = 50;
+         if (quick_preview_active && quick_split_available && *quick_candidate)
+            quick_compare = 50;
          return true;
       }
       if (config_get_ptr()->bools.kiosk_mode_enable)
