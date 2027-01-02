@@ -727,7 +727,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       menu_tiles_viewport(info,false);
       return true;
    }
-   if (q->slot_preview || q->slot_saved || q->favorite_action || q->compare_action)
+   if (q->slot_preview || q->slot_saved || q->slot_overwrite || q->favorite_action || q->compare_action)
    {
       int i, y = (QUICK_ROWS+1)*u;
       int first = q->compare_action && !q->favorite_action ? 1 : 0;
@@ -1022,7 +1022,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    /* A confirmation can reuse this layout without its input hints. */
    if (!menu_quick_active())
       return;
-   if (q->slot_preview || q->slot_saved || q->favorite_action || q->compare_action)
+   if (q->slot_preview || q->slot_saved || q->slot_overwrite || q->favorite_action || q->compare_action)
    {
       int first = q->compare_action && !q->favorite_action ? 1 : 0;
       int last = q->favorite_action && !q->compare_action ? 1 : 2;

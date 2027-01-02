@@ -31,7 +31,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char action_label[2][96];
    uint8_t action_prefix[2];
-   bool slot_preview, slot_saved, compare_action, favorite_action;
+   bool slot_preview, slot_saved, slot_overwrite, compare_action, favorite_action;
    bool upscale_action, upscale_compare, original;
    int split_left, split_width;
    size_t level;
@@ -69,7 +69,8 @@ static struct
    size_t start, index;
 } quick_drag;
 static int quick_pressed_slot;
-enum { QUICK_HIT_COMPARE = -7, QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
+enum { QUICK_HIT_OVERWRITE = -9, QUICK_HIT_CANCEL_SAVE, QUICK_HIT_COMPARE,
+   QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
 static retro_time_t quick_candidate_since;
 static bool quick_preview_active, quick_split_available;
@@ -804,9 +805,7 @@ bool menu_quick_edit_action(enum menu_action *input)
             string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR) &&
             !settings->bools.savestate_auto_index && slot >= -1 && slot < SAVESTATE_SLOT_COUNT_MAX)
       {
-         const int64_t *times = runloop_state_slot_mtimes(
-               runloop_state_get_ptr()->name.savestate, slot + 1, NULL);
-         if (times[slot + 1])
+         if (runloop_state_slot_mtime(runloop_state_get_ptr()->name.savestate, slot))
          {
             quick_overwrite_slot = slot;
             quick_overwrite_until = now + 8000000;
@@ -1349,6 +1348,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (!software && q->preview_width)
       visible_images |= quick_preview_request(q->preview_slot);
    q->slot_preview = q->slot_saved = false;
+   q->slot_overwrite = quick_overwrite_until != 0;
    if (q->preview_slot != MENU_SAVESTATE_ROW_NONE)
    {
       if (!q->slot_picker && !quick_overwrite_until)
@@ -1357,9 +1357,14 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       q->slot_preview = !software && q->preview_width && quick_image_ready(q->preview_slot);
       for (i = 0; i < 2; i++)
       {
-         const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
-         const char *verb = msg_hash_to_str(i ? MENU_ENUM_LABEL_VALUE_DELETE
-               : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN);
+         const char *key = menu_button_label(q->slot_overwrite
+               ? (i ? MENU_ACTION_OK : MENU_ACTION_CANCEL)
+               : (i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH));
+         const char *verb = msg_hash_to_str(q->slot_overwrite
+               ? (i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM
+                    : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
+               : (i ? MENU_ENUM_LABEL_VALUE_DELETE
+                    : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN));
          size_t capacity = sizeof(q->action_label[i]);
          size_t prefix = string_is_empty(key) ? 0 : strlen(key)+3;
          if (prefix && prefix + strlen(verb) < capacity)
@@ -1441,7 +1446,12 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    {
       struct quick_item *item = &col->items[col->focus];
       q->slot_preview = false;
-      strlcpy(item->title, msg_hash_to_str(MSG_QUICK_SAVE_OVERWRITE), sizeof(item->title));
+      char number[16];
+      if (quick_overwrite_slot >= 0)
+         snprintf(number,sizeof(number),"#%d",quick_overwrite_slot);
+      snprintf(item->title,sizeof(item->title),"%s  %s",
+            quick_overwrite_slot < 0 ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO) : number,
+            msg_hash_to_str(MSG_QUICK_SAVE_OVERWRITE));
       strlcpy(q->hint, msg_hash_to_str(MSG_QUICK_SAVE_AGAIN), sizeof(q->hint));
    }
 #ifdef HAVE_TEMPORAL_UPSCALER
@@ -1730,11 +1740,12 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          x >= 0 && x < q->left + q->slide + q->width)
       hit = q->favorite_action && (!q->compare_action || x < (q->left + q->slide + q->width)/2) ?
             QUICK_HIT_FAVORITE : QUICK_HIT_COMPARE;
-   if (q->slot_preview || q->slot_saved)
+   if (q->slot_preview || q->slot_saved || q->slot_overwrite)
    {
       int end = q->left + q->slide + q->width;
       if (y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row && x >= 0 && x < end)
-         hit = x >= end/2 ? QUICK_HIT_DELETE :
+         hit = q->slot_overwrite ? (x >= end/2 ? QUICK_HIT_OVERWRITE : QUICK_HIT_CANCEL_SAVE) :
+               x >= end/2 ? QUICK_HIT_DELETE :
                q->slot_preview ? QUICK_HIT_FULLSCREEN : QUICK_ROWS;
       else if (q->slot_preview && x >= q->preview_x && x < q->preview_x + q->preview_width
             && y >= q->preview_y && y < q->preview_y + q->preview_height)
@@ -1842,6 +1853,10 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    else if (hit <= QUICK_HIT_DELETE)
    {
       bool dropdown;
+      if (hit == QUICK_HIT_OVERWRITE && (quick_overwrite_until <= menu_driver_get_current_time()
+            || quick_overwrite_slot != quick_pressed_slot
+            || !string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR)))
+         return true;
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
             || quick_pressed_slot != q->preview_slot
             || quick_pressed_slot != menu_savestate_row_slot(st->selection_ptr,
@@ -1859,6 +1874,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    menu_entry_keep_label(&entry, label);
    *result = menu_entry_action(&entry, st->selection_ptr,
          hit == QUICK_HIT_FAVORITE ? MENU_ACTION_START :
+         hit == QUICK_HIT_OVERWRITE ? MENU_ACTION_OK :
          hit == QUICK_HIT_DELETE ? MENU_ACTION_SCAN :
          hit == QUICK_HIT_FULLSCREEN || hit == QUICK_HIT_PREVIEW ? MENU_ACTION_SEARCH :
          hit < 0 ? MENU_ACTION_CANCEL :
