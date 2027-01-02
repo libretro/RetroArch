@@ -243,6 +243,26 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
       strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_PRESET), sizeof(item->title));
    else if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS)
       strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_SHARPNESS), sizeof(item->title));
+   else if (hint && (item->id == MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY ||
+                     item->id == MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY ||
+                     item->id == MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY) &&
+         config_get_ptr()->bools.menu_show_full_paths)
+   {
+      /* The value column clips long paths and only says Default for
+       * bundled runtimes. Show the driver's resolved path on focus. */
+      enum video_temporal_upscaler kind = item->id == MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY
+            ? VIDEO_TEMPORAL_UPSCALER_DLSS
+            : item->id == MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY
+            ? VIDEO_TEMPORAL_UPSCALER_FSR : VIDEO_TEMPORAL_UPSCALER_XESS;
+      size_t len = video_upscaler_dir(kind, path, sizeof(path));
+      if (len && len < sizeof(path) && len < MENU_LABEL_MAX_LENGTH)
+      {
+#ifdef _WIN32
+         pathname_conform_slashes_to_os(path);
+#endif
+         strlcpy(hint, path, MENU_LABEL_MAX_LENGTH);
+      }
+   }
    else if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
    {
       unsigned kind = config_get_ptr()->uints.video_temporal_upscaler;
