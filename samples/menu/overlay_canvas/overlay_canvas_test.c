@@ -32,6 +32,7 @@ static enum msg_hash_enums last_message;
 #define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_GROUP_SAVED || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_SAVED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
 static unsigned preview_ticks;
 void input_driver_keypress_vibrate(void) { preview_ticks++; }
+#include <compat/strcasestr.h>
 #include "../../../menu/menu_overlay_canvas.inc"
 #include "../../../menu/menu_overlay_blend.h"
 
@@ -461,7 +462,7 @@ unsigned overlay_editor_binding_count(void) { return 7; }
 const char *overlay_editor_binding_label(unsigned i) { return i == 6 ? "start" : "a"; }
 const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, char *buf, size_t size)
 {
-   strcpy(buf, "a");
+   strcpy(buf, prop == OVERLAY_EDIT_BINDING && i == 1 ? "analog_left" : "a");
    return buf;
 }
 bool overlay_editor_bind(unsigned i, unsigned option) { bound_option = option; return true; }
@@ -2168,6 +2169,40 @@ static void check_page_cards(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(!overlay_canvas.layers.selected_count);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      assert(rename_done);
+      rename_done(NULL, "fAcE");
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.layers.total == 2);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+      assert(overlay_canvas.layers.total == 1 && selected == 0);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+      assert(overlay_canvas.layers.total == 1 && selected == 1);
+      assert(overlay_canvas.bank->marked[0] && !overlay_canvas.bank->marked[1]);
+      overlay_canvas.layers.action = 2;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!overlay_canvas.bank->marked[0] && overlay_canvas.bank->marked[1]);
+      ly = p.bottom + 2*p.row + p.row/2;
+      point(&menu, dims, lx, ly, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.layers.isolate);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+      assert(!overlay_canvas.layers.total);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      assert(!*overlay_canvas.layers.query && overlay_canvas.layers.total == 2);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      assert(rename_done);
+      rename_done(NULL, "LEFT");
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.layers.total == 1 && selected == 1);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      overlay_canvas_layers_open();
+      assert(!overlay_canvas.layers.isolate && overlay_canvas.layers.total == 2);
       linked_layers = false;
       layer_group_name[0] = 0;
    }

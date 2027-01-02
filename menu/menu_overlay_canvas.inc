@@ -224,6 +224,9 @@ struct canvas_layers
    bool locked[CANVAS_LAYER_ROWS];
    unsigned checks[CANVAS_LAYER_ROWS], selected_count;
    bool all_hidden, all_locked, naming_group;
+   bool searching, isolate;
+   unsigned filter;
+   char query[96];
 };
 
 struct canvas_frame
@@ -2797,7 +2800,12 @@ static bool overlay_canvas_compare(unsigned index, const struct canvas_view *vie
 
 static void overlay_canvas_rename_done(void *userdata, const char *name)
 {
-   if (overlay_canvas.renaming && overlay_canvas.layers.open && name)
+   if (overlay_canvas.renaming && overlay_canvas.layers.searching)
+   {
+      if (name && name != overlay_canvas.layers.query)
+         snprintf(overlay_canvas.layers.query, sizeof(overlay_canvas.layers.query), "%s", name);
+   }
+   else if (overlay_canvas.renaming && overlay_canvas.layers.open && name)
    {
       unsigned index = *overlay_canvas.selection;
       bool group = overlay_canvas.layers.naming_group;
@@ -3692,6 +3700,26 @@ static void overlay_canvas_navigate_input(enum menu_action action,
    overlay_canvas_publish();
 }
 
+static bool overlay_canvas_filtered(const struct canvas_layers *l)
+{
+   return l->filter || *l->query;
+}
+
+static bool overlay_canvas_matches(const struct canvas_layers *l, unsigned id)
+{
+   char binding[128];
+   unsigned type;
+   overlay_editor_value(id, OVERLAY_EDIT_BINDING, binding, sizeof(binding));
+   type = !*binding || !strcmp(binding, "nul") ? 4 :
+         !strncmp(binding, "analog_", 7) ? 2 :
+         (!strcmp(binding, "dpad_area") || !strcmp(binding, "abxy_area")) ? 3 : 1;
+   if (l->filter && type != l->filter)
+      return false;
+   return !*l->query || compat_strcasestr(binding, l->query) ||
+         compat_strcasestr(overlay_editor_name(id), l->query) ||
+         compat_strcasestr(overlay_editor_layer_group_name(id), l->query);
+}
+
 static bool overlay_canvas_layers_index(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -3710,17 +3738,26 @@ static bool overlay_canvas_layers_index(void)
          index[index[i].parent].count++;
       }
    }
-   l->total = 0;
+   if (!overlay_canvas_filtered(l) && index[index[selected].parent].folded)
+      index[index[selected].parent].folded = selected+1;
+   l->row = l->total = 0;
    for (i = bank->count; i > 0; i--)
    {
       unsigned id = i-1;
       unsigned folded = index[index[id].parent].folded;
-      if (folded && folded != id+1)
+      if (overlay_canvas_filtered(l))
+      {
+         if (!overlay_canvas_matches(l, id))
+            continue;
+      }
+      else if (folded && folded != id+1)
          continue;
       if (id == selected)
          l->row = l->total;
       index[l->total++].id = id;
    }
+   if (l->total)
+      *overlay_canvas.selection = index[l->row].id;
    return true;
 }
 
@@ -3758,12 +3795,13 @@ static void overlay_canvas_layers_refresh(void)
    {
       unsigned id = index[l->first+i].id;
       struct canvas_layer_index *group = &index[index[id].parent];
-      const char *name = group->folded ? overlay_editor_layer_group_name(id) : "";
+      bool folded = group->folded && !overlay_canvas_filtered(l);
+      const char *name = folded ? overlay_editor_layer_group_name(id) : "";
       l->ids[i] = id;
       l->members[i] = group->count;
-      l->folded[i] = group->folded != 0;
+      l->folded[i] = folded;
       l->checks[i] = !l->selected_count ? 0 :
-            group->folded ? group->checked : (unsigned)bank->marked[id];
+            folded ? group->checked : (unsigned)bank->marked[id];
       snprintf(l->names[i], sizeof(l->names[i]), "%s", *name ? name : overlay_editor_name(id));
       l->locked[i] = overlay_editor_locked(id);
    }
@@ -3781,13 +3819,9 @@ static void overlay_canvas_layers_open(void)
       return;
    if (*overlay_canvas.selection >= n)
       *overlay_canvas.selection = n - 1;
-   if (bank->layer_index)
-   {
-      struct canvas_layer_index *group = &bank->layer_index[
-            bank->layer_index[*overlay_canvas.selection].parent];
-      if (group->folded)
-         group->folded = *overlay_canvas.selection+1;
-   }
+   l->filter = 0;
+   l->query[0] = 0;
+   l->searching = l->isolate = false;
    if (!overlay_canvas_layers_index())
       return;
    overlay_canvas.snap_bar = false;
@@ -3810,7 +3844,7 @@ static void overlay_canvas_layer_layout(unsigned dims, bool left, struct canvas_
    p->w = MIN(w, MAX(320, w*2/5));
    p->x = left ? 0 : w - p->w;
    p->bar = overlay_canvas_bar(h);
-   p->row = MAX(1, (h - p->bar) / (CANVAS_LAYER_ROWS + 2));
+   p->row = MAX(1, (h - p->bar) / (CANVAS_LAYER_ROWS + 3));
    p->bottom = p->bar + CANVAS_LAYER_ROWS*p->row;
 }
 
@@ -3819,7 +3853,7 @@ static void overlay_canvas_layer_check(unsigned id)
    struct canvas_bank *bank = overlay_canvas.bank;
    struct canvas_layer_index *index = bank->layer_index;
    unsigned i, parent = index[id].parent;
-   bool group = index[parent].folded != 0;
+   bool group = index[parent].folded && !overlay_canvas_filtered(&overlay_canvas.layers);
    bool check = group ? !bank->marked_count || index[parent].checked < index[parent].count :
          !bank->marked[id];
    for (i = 0; i < bank->count; i++)
@@ -3845,6 +3879,7 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
    struct canvas_bank *bank = overlay_canvas.bank;
    bool check = action == MENU_ACTION_SCAN;
    bool bulk = bank->marked_count > 0;
+   bool filtered = overlay_canvas_filtered(l);
    unsigned actions = bulk ? 4 : 6;
    bool drop = false, release = l->tracking && !down;
    bool press = down && !overlay_canvas.pressed;
@@ -3929,10 +3964,13 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
             overlay_canvas.press_dims = dims;
             l->start_y = y;
             check = x >= p.w*5/6;
-            l->tracking = !check && !bulk;
+            l->tracking = !check && !bulk && !filtered;
             l->scroll_time = menu_st->current_time_us + 400000;
          }
       }
+      else if (y >= p.bottom + 2*p.row)
+         action = x < p.w/3 ? MENU_ACTION_SEARCH :
+               x < 2*p.w/3 ? MENU_ACTION_INFO : MENU_ACTION_START;
       else
       {
          unsigned cols = actions / 2;
@@ -3951,7 +3989,8 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
    if (page)
       row = (unsigned)MAX(0, MIN((int)l->total-1, (int)row + page*CANVAS_LAYER_ROWS));
    l->row = row;
-   *overlay_canvas.selection = id = index[row].id;
+   if (l->total)
+      *overlay_canvas.selection = id = index[row].id;
    if (close)
    {
       if (bulk && !bank->marked[id])
@@ -3971,13 +4010,50 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
       overlay_canvas_publish();
       return;
    }
+   if (action == MENU_ACTION_SEARCH)
+   {
+      menu_input_ctx_line_t line = {0};
+      if (*l->query)
+      {
+         l->query[0] = 0;
+         overlay_canvas_layers_index();
+         overlay_canvas_layers_refresh();
+         return;
+      }
+      line.label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH);
+      line.initial_text = "";
+      line.text_type = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+      line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+      line.cb = overlay_canvas_rename_done;
+      overlay_canvas.renaming = l->searching = true;
+      if (menu_input_dialog_start(&line))
+         retro_atomic_fetch_and_int(&canvas_visible, ~1);
+      else
+         overlay_canvas.renaming = l->searching = false;
+      return;
+   }
+   if (action == MENU_ACTION_INFO)
+   {
+      l->filter = (l->filter+1) % 5;
+      overlay_canvas_layers_index();
+      overlay_canvas_layers_refresh();
+      return;
+   }
+   if (action == MENU_ACTION_START)
+   {
+      l->isolate = !l->isolate;
+      overlay_canvas_layers_refresh();
+      return;
+   }
+   if (!l->total || (apply && filtered && !bulk && l->action >= 3))
+      return;
    if (check)
    {
       overlay_canvas_layer_check(id);
       overlay_canvas_layers_refresh();
       return;
    }
-   if (apply && (bulk || (l->action < 2 && index[index[id].parent].folded)))
+   if (apply && (bulk || (!filtered && l->action < 2 && index[index[id].parent].folded)))
    {
       const bool *mask = bank->marked;
       if (!bulk)
@@ -3991,9 +4067,22 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
       {
          unsigned i;
          bool all = l->action == 2;
-         for (i = 0; i < n; i++)
-            bank->marked[i] = all;
-         bank->marked_count = all ? n : 0;
+         overlay_canvas_unmark(bank);
+         if (all)
+         {
+            if (filtered)
+            {
+               for (i = 0; i < l->total; i++)
+                  bank->marked[index[i].id] = true;
+               bank->marked_count = l->total;
+            }
+            else
+            {
+               for (i = 0; i < n; i++)
+                  bank->marked[i] = true;
+               bank->marked_count = n;
+            }
+         }
          l->action = 0;
       }
       else if (overlay_editor_set_layers(mask, n, l->action == 0,
@@ -4008,7 +4097,7 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
    if (apply && l->action == 2)
    {
       menu_input_ctx_line_t line = {0};
-      l->naming_group = index[index[id].parent].folded != 0;
+      l->naming_group = !filtered && index[index[id].parent].folded != 0;
       line.label = msg_hash_to_str(l->naming_group ?
             MSG_OVERLAY_EDIT_GROUP_RENAME : MSG_OVERLAY_EDIT_RENAME_LAYER);
       line.initial_text = l->naming_group ?
@@ -4159,6 +4248,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas.renaming = false;
          if (overlay_canvas.layers.open)
          {
+            overlay_canvas.layers.searching = false;
+            overlay_canvas_layers_index();
             overlay_canvas_layers_refresh();
             return;
          }
@@ -5550,6 +5641,13 @@ static void overlay_canvas_snap_draw(void *ctx, unsigned dims,
    }
 }
 
+/* Isolation affects only the panel preview, never saved artwork. */
+static bool overlay_canvas_isolated_out(const struct canvas_frame *frame, unsigned i)
+{
+   return frame->layers.open && frame->layers.isolate &&
+         !(frame->layers.selected_count ? frame->controls[i].marked : i == frame->selected);
+}
+
 static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
       const struct canvas_frame *frame)
@@ -5577,7 +5675,7 @@ static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
             l->selected_count);
    else
       snprintf(title, sizeof(title), "%s   %u / %u",
-            msg_hash_to_str(MSG_OVERLAY_EDIT_LAYERS), l->row+1, l->total);
+            msg_hash_to_str(MSG_OVERLAY_EDIT_LAYERS), l->total ? l->row+1 : 0, l->total);
    label(ctx, dims, x+w/8, p.bar/2, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
    label(ctx, dims, x+w/2, p.bar/2, font, title, accent);
@@ -5654,20 +5752,43 @@ static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
                x+w/2-side/2, p.bottom+p.row-side/2, side, side);
       return;
    }
+   if (*l->query)
+      snprintf(title, sizeof(title), "%.90s  [x]", l->query);
+   for (i = 0; i < 3; i++)
+   {
+      const char *text = !i ? (*l->query ? title :
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)) :
+            i == 1 ? msg_hash_to_str((enum msg_hash_enums)(MSG_OVERLAY_EDIT_FILTER_ALL + l->filter)) :
+            msg_hash_to_str(l->isolate ? MSG_OVERLAY_EDIT_FILTER_RESTORE : MSG_OVERLAY_EDIT_FILTER_SOLO);
+      int y = p.bottom + 2*p.row;
+      int size = MIN(font, (int)(w / (2*MAX(1, strlen(text)))));
+      bool active = !i ? *l->query != 0 : i == 1 ? l->filter != 0 : l->isolate;
+      rect(ctx, dims, x+i*w/3+2, y+2, w/3-4, p.row-4, active ? 0xff245763 : 0xff344353);
+      label(ctx, dims, x+(2*i+1)*w/6, y+p.row/2, MAX(1,size), text, active ? accent : 0xffffffff);
+   }
+   if (!l->total)
+   {
+      label(ctx, dims, x+w/2, h/2, font,
+            msg_hash_to_str(MSG_OVERLAY_EDIT_FILTER_EMPTY), 0xffadb6c0);
+      return;
+   }
    if (l->row < l->first || l->row-l->first >= CANVAS_LAYER_ROWS)
       return;
    for (i = 0; i < (l->selected_count ? 4u : 6u); i++)
    {
       unsigned slot = l->row-l->first;
       unsigned cols = l->selected_count ? 2 : 3;
-      bool disabled = i == 5 && l->members[slot] < 2;
+      bool disabled = (i == 5 && l->members[slot] < 2) ||
+            (!l->selected_count && i >= 3 && overlay_canvas_filtered(l));
       bool many = l->selected_count || l->folded[slot];
       bool hidden = many ? l->all_hidden : frame->controls[selected].hidden;
       enum msg_hash_enums id = !i ? (hidden ?
             MSG_OVERLAY_EDIT_SHOW_ART : MSG_OVERLAY_EDIT_HIDE_ART) :
             i == 1 ? ((many ? l->all_locked : locked) ?
                   MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK) :
-            l->selected_count ? (i == 2 ? MSG_OVERLAY_EDIT_SELECT_ALL : MSG_OVERLAY_EDIT_CLEAR_SELECTION) :
+            l->selected_count ? (i == 2 ? (overlay_canvas_filtered(l) ?
+                  MSG_OVERLAY_EDIT_FILTER_MATCHES : MSG_OVERLAY_EDIT_SELECT_ALL) :
+                  MSG_OVERLAY_EDIT_CLEAR_SELECTION) :
             i == 2 ? (l->folded[slot] ? MSG_OVERLAY_EDIT_GROUP_RENAME : MSG_OVERLAY_EDIT_RENAME_LAYER) :
             i == 3 ? MSG_OVERLAY_EDIT_FRONT :
             i == 4 ? MSG_OVERLAY_EDIT_BACK :
@@ -5954,6 +6075,8 @@ draw_controls:
       bool split = selected && (frame->rim.texture || frame->rim.software) &&
             (frame->cap.texture || frame->cap.software);
       int pass;
+      if (overlay_canvas_isolated_out(frame, i))
+         continue;
       if (c->hidden && (frame->lab || !selected))
          continue;
       for (pass = split ? -1 : 0; pass <= (int)selected; pass++)
@@ -6168,7 +6291,7 @@ draw_controls:
             int y0 = (int)(MAX(0.0f, b[1]-b[3]) * mh);
             int x1 = (int)(MIN(1.0f, b[0]+b[2]) * mw);
             int y1 = (int)(MIN(1.0f, b[1]+b[3]) * mh);
-            if (x1 > x0 && y1 > y0)
+            if (x1 > x0 && y1 > y0 && !overlay_canvas_isolated_out(frame, i))
                rect(ctx, dims, map.x+x0, map.y+y0, x1-x0, y1-y0,
                      i == frame->selected || frame->controls[i].marked ?
                      0xffedb857 : 0xff85939e);

@@ -43494,6 +43494,42 @@ MSG_HASH(
    "Clear Selection"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_ALL,
+   "All types"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_BUTTONS,
+   "Buttons"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_ANALOG,
+   "Analog"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_AREAS,
+   "D-pad / ABXY"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_ART,
+   "Unbound"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_SOLO,
+   "Isolate"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_RESTORE,
+   "End isolation"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_EMPTY,
+   "No matching layers"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILTER_MATCHES,
+   "Select matches"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_SELECTED_COUNT,
    "%u selected"
    )
