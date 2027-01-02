@@ -71,6 +71,7 @@ static struct
    size_t start, index;
 } quick_drag;
 static int quick_pressed_slot;
+static char quick_pressed_base[PATH_MAX_LENGTH];
 static retro_time_t quick_pressed_overwrite_until;
 enum { QUICK_HIT_OVERWRITE = -9, QUICK_HIT_CANCEL_SAVE, QUICK_HIT_COMPARE,
    QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
@@ -1861,6 +1862,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          quick_drag.sorting = true;
       quick_press = hit;
       quick_pressed_slot = q->preview_slot;
+      if (hit <= QUICK_HIT_DELETE)
+         strlcpy(quick_pressed_base, runloop_state_get_ptr()->name.savestate,
+               sizeof(quick_pressed_base));
       quick_pressed_overwrite_until = quick_overwrite_until;
       return true;
    }
@@ -1939,6 +1943,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    else if (hit <= QUICK_HIT_DELETE)
    {
       bool dropdown;
+      /* The same slot number can now belong to different content. */
+      if (!string_is_equal(quick_pressed_base, runloop_state_get_ptr()->name.savestate))
+         return true;
       if (hit == QUICK_HIT_OVERWRITE && (!quick_pressed_overwrite_until
             || !string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR)))
          return true;
