@@ -143,6 +143,7 @@ struct canvas_context
    float hue, saturation, brightness;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
+   bool page_cards;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
    enum msg_hash_enums picker;
    unsigned destination;
@@ -279,8 +280,16 @@ static retro_triple_buffer_t canvas_exchange;
 /* The producer formats labels only when the panel changes. Each frame
  * borrows one immutable set by index. With one more set than frames,
  * there is always a free slot, even while the consumer holds a frame. */
+struct canvas_page_card
+{
+   float aspect;
+   unsigned count;
+   float bounds[64][4];
+};
+
 struct canvas_labels
 {
+   struct canvas_page_card cards[2];
    char rows[CANVAS_TOOL_ROWS - 1][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
@@ -1451,6 +1460,14 @@ static unsigned overlay_canvas_page_at(const struct canvas_context *ctx, unsigne
    return page + (ctx->picker != MSG_UNKNOWN && page >= ctx->page_current);
 }
 
+/* Snapshot on opening Pages. The render thread never selects a page or
+ * reads the editable document. Keep thumbnails in the frame's label slot. */
+static bool overlay_canvas_page_cards(const struct canvas_context *ctx)
+{
+   return ctx->pages && ctx->page_cards && !ctx->new_page && !ctx->transfer
+         && ctx->picker == MSG_UNKNOWN;
+}
+
 static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
 {
    unsigned i;
@@ -1477,6 +1494,34 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
       ctx->can_rotate = ctx->clear_pair;
       for (i = 0; !ctx->can_rotate && i < ctx->page_count; i++)
          ctx->can_rotate = overlay_editor_rotation_candidate(i);
+   }
+   ctx->page_cards = ctx->picker == MSG_UNKNOWN &&
+         (ctx->page_count == 2 || (ctx->page_count == 1 && overlay_editor_count()));
+   if (ctx->page_cards)
+   {
+      for (i = 0; i < ctx->page_count; i++)
+      {
+         struct canvas_page_card *card = &labels->cards[i];
+         unsigned j, count;
+         if (!overlay_editor_select_page(i))
+         {
+            ctx->page_cards = false;
+            break;
+         }
+         card->aspect = overlay_editor_aspect();
+         count = overlay_editor_count();
+         card->count = 0;
+         for (j = 0; j < MIN(count, ARRAY_SIZE(card->bounds)); j++)
+         {
+            float *b = card->bounds[card->count];
+            if (overlay_editor_bounds(j, true, b, b+1, b+2, b+3)
+                  && b[0] >= 0 && b[0] <= 1 && b[1] >= 0 && b[1] <= 1
+                  && b[2] > 0 && b[2] <= 1 && b[3] > 0 && b[3] <= 1)
+               card->count++;
+         }
+      }
+      overlay_editor_select_page(ctx->page_current);
+      ctx->fit_portrait = overlay_editor_aspect() >= 1.0f;
    }
    ctx->page_first = first;
    ctx->focus = 0;
@@ -1513,6 +1558,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    bool sheet = h > w && !ctx->at_pointer;
    int bar = overlay_canvas_bar(h);
+   bool cards = overlay_canvas_page_cards(ctx);
    int rows = 6 + (ctx->trace || ctx->shape) + (ctx->target ? 3 : 0) + ctx->history
          + (ctx->target && ctx->preview) + ctx->discard;
    int height;
@@ -1531,12 +1577,18 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       rows = ARRAY_SIZE(canvas_add_controls);
    if (ctx->tool_count)
       rows = ctx->tool_count;
+   /* Two logical choices share four rows. Reserve the same space during
+    * removal confirmation so Cancel stays under the original touch. */
+   if (cards)
+      rows += 4 - ctx->page_count;
    /* Keep finger-sized rows on small screens without scaling the
     * whitespace to a fixed fraction of a desktop or TV display. */
    panel->row = MAX(44, sheet ? w / 9 : MIN(w, h) / 20);
    panel->row = MIN(panel->row, (h - bar) / rows);
    height = panel->row * rows;
    panel->w = sheet ? w : MIN(w, MAX(240, MIN(w, h) / 3));
+   if (cards)
+      panel->w = MIN(w, MAX(panel->w, panel->row * 14));
    if (ctx->stick_test)
    {
       /* Keep the plot clear of the stick, including pointer-opened menus. */
@@ -1586,7 +1638,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       }
    }
    /* Keep Cancel under the original Discard row even near an edge. */
-   panel->count = ctx->confirm_discard || ctx->confirm_page ? 2 : rows;
+   panel->count = ctx->confirm_discard || ctx->confirm_page ? 2 : rows - (cards ? 2 : 0);
 #ifdef HAVE_RQR
    if (ctx->qr_options)
    {
@@ -1631,6 +1683,12 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
          return focus ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : MSG_OVERLAY_EDIT_CONFIRM_PAGE;
       if (focus < entries)
          return ctx->picker != MSG_UNKNOWN ? ctx->picker : MSG_OVERLAY_EDIT_PAGE;
+      if (overlay_canvas_page_cards(ctx) && entries == 1)
+      {
+         if (focus == 1)
+            return ctx->fit_portrait ? MSG_OVERLAY_EDIT_FIT_PORTRAIT : MSG_OVERLAY_EDIT_FIT_LANDSCAPE;
+         focus--;
+      }
       focus -= entries;
       if (ctx->page_count > CANVAS_PAGE_ROWS)
       {
@@ -1987,11 +2045,21 @@ static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
    return accept ? ctx->tools[ctx->focus] : MSG_UNKNOWN;
 }
 
+static unsigned overlay_canvas_panel_hit(const struct canvas_panel *panel,
+      bool cards, int x, int y)
+{
+   unsigned row = (y - panel->y) / panel->row;
+   if (!cards)
+      return row;
+   return row < 4 ? (unsigned)(x >= panel->x + panel->w / 2) : row - 2;
+}
+
 static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action action,
       bool down, bool right, bool hover, int px, int py)
 {
    struct canvas_context *ctx = &overlay_canvas.context;
    struct canvas_panel panel;
+   bool cards = overlay_canvas_page_cards(ctx) && !ctx->confirm_page;
    bool accept = action == MENU_ACTION_OK;
    bool dismiss = right || action == MENU_ACTION_CANCEL || action == MENU_ACTION_SEARCH;
    if (ctx->gallery)
@@ -2001,21 +2069,23 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       ctx->focus = (ctx->focus + panel.count - 1) % panel.count;
    if (action == MENU_ACTION_DOWN)
       ctx->focus = (ctx->focus + 1) % panel.count;
+   if (cards && ctx->focus < 2 && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
+      ctx->focus = action == MENU_ACTION_RIGHT;
    if (hover && !down && !overlay_canvas.pressed && px >= panel.x
          && px < panel.x + panel.w && py >= panel.y
-         && py < panel.y + (int)panel.count * panel.row)
+         && py < panel.y + ((int)panel.count + (cards ? 2 : 0)) * panel.row)
    {
-      ctx->focus = (py - panel.y) / panel.row;
+      ctx->focus = overlay_canvas_panel_hit(&panel, cards, px, py);
       overlay_canvas.bank->refresh = true;
    }
    if (down && !overlay_canvas.pressed)
    {
       if (px < panel.x || px >= panel.x + panel.w || py < panel.y
-            || py >= panel.y + (int)panel.count * panel.row)
+            || py >= panel.y + ((int)panel.count + (cards ? 2 : 0)) * panel.row)
          dismiss = true;
       else
       {
-         ctx->focus = (py - panel.y) / panel.row;
+         ctx->focus = overlay_canvas_panel_hit(&panel, cards, px, py);
          ctx->decrement = px < panel.x + panel.w / 2;
          overlay_canvas.choosing = true;
       }
@@ -2067,8 +2137,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    }
    if (overlay_canvas.choosing)
    {
-      int top = panel.y + (int)ctx->focus * panel.row;
-      if (down && (px < panel.x || px >= panel.x + panel.w || py < top || py >= top + panel.row))
+      if (down && (px < panel.x || px >= panel.x + panel.w || py < panel.y
+               || !panel.row || overlay_canvas_panel_hit(&panel, cards, px, py) != ctx->focus))
          overlay_canvas.choosing = false;
       else if (!down)
          accept = true;
@@ -3754,6 +3824,57 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
 }
 
+static void overlay_canvas_draw_pages(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label,
+      const struct canvas_context *context, const struct canvas_panel *panel)
+{
+   const struct canvas_labels *labels = &canvas_labels_pool[context->label_slot];
+   int row = panel->row, width = panel->w / 2;
+   unsigned i;
+   if (row < 4 || width < 12)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      bool create = i >= context->page_count;
+      bool focus = i == context->focus;
+      const struct canvas_page_card *card = &labels->cards[create ? 0 : i];
+      const char *title = create ? msg_hash_to_str(overlay_canvas_choice(context, i))
+            : labels->rows[i];
+      float aspect = create ? (context->fit_portrait ? 0.5625f : 1.7778f) : card->aspect;
+      int left = panel->x + i * width, top = panel->y;
+      int gap = MAX(1, row / 12), w, h, x, y;
+      unsigned j;
+      if (!(aspect >= 0.1f && aspect <= 10.0f))
+         aspect = 1;
+      w = MAX(1, MIN(width - gap * 6, (int)((3 * row - gap * 4) * aspect)));
+      h = MAX(1, (int)(w / aspect));
+      x = left + (width - w) / 2;
+      y = top + (3 * row - h) / 2;
+      rect(ctx, dims, left, top, width, row * 4, focus ? 0xff48dacc : 0xff101418);
+      rect(ctx, dims, left + gap, top + gap, width - gap * 2, row * 4 - gap * 2,
+            focus ? 0xff154451 : 0xff242e39);
+      rect(ctx, dims, x, y, w, h, 0xff101820);
+      if (create)
+      {
+         int radius = MAX(1, MIN(w, h) / 5);
+         rect(ctx, dims, x + w/2 - radius, y + h/2, 2 * radius, gap, 0xff48dacc);
+         rect(ctx, dims, x + w/2, y + h/2 - radius, gap, 2 * radius, 0xff48dacc);
+      }
+      for (j = 0; !create && j < card->count; j++)
+      {
+         const float *b = card->bounds[j];
+         int l = MAX(0, (int)((b[0] - b[2]) * w));
+         int t = MAX(0, (int)((b[1] - b[3]) * h));
+         int r = MIN(w, (int)((b[0] + b[2]) * w) + 1);
+         int bottom = MIN(h, (int)((b[1] + b[3]) * h) + 1);
+         rect(ctx, dims, x + l, y + t, r - l, bottom - t,
+               context->page_current == i ? 0xff48dacc : 0xffb3c9df);
+      }
+      label(ctx, dims, left + width / 2, top + 7 * row / 2,
+            MIN(row / 2, width / 14), title, 0xffffffff);
+   }
+}
+
 static void overlay_canvas_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
@@ -4110,7 +4231,14 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             overlay_canvas_stick_plot(ctx, dims, rect, label, &frame->context, &panel);
          return;
       }
-      for (i = 0; i < panel.count; i++)
+      i = 0;
+      if (overlay_canvas_page_cards(&frame->context) && !frame->context.confirm_page)
+      {
+         overlay_canvas_draw_pages(ctx, dims, rect, label, &frame->context, &panel);
+         panel.y += 2 * panel.row;
+         i = 2;
+      }
+      for (; i < panel.count; i++)
       {
          int top = panel.y + i * panel.row;
          bool focus = i == frame->context.focus;

@@ -1735,6 +1735,39 @@ static void check_tools(unsigned dims, bool touch)
    overlay_canvas_free();
 }
 
+static void check_page_cards(unsigned dims)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_panel panel;
+   unsigned selected = 0;
+   int x, y;
+   menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   test_page = 0;
+   test_pages = 1;
+   control_count = 2;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   assert(overlay_canvas_page_cards(ctx) && test_page == 0);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   assert(ctx->focus == 1 && overlay_canvas_choice(ctx, 1) == MSG_OVERLAY_EDIT_FIT_PORTRAIT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(test_pages == 2 && test_page == 1);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
+   assert(overlay_canvas_page_cards(ctx) && test_page == 1 && ctx->focus == 1);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   overlay_canvas_panel(dims, ctx, &panel);
+   x = panel.x + panel.w / 4;
+   y = panel.y + 3 * panel.row;
+   assert(overlay_canvas_panel_hit(&panel, true, x, y + panel.row) == 2);
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(!ctx->open && test_page == 0);
+   overlay_canvas_free();
+}
+
 static void check_pages(unsigned dims)
 {
    struct canvas_context *ctx = &overlay_canvas.context;
@@ -2718,6 +2751,8 @@ int main(void)
    check_color_conversion();
    check_tools(VIDEO_SCALE_PACK(800, 360), false);
    check_tools(VIDEO_SCALE_PACK(360, 800), true);
+   check_page_cards(VIDEO_SCALE_PACK(800, 360));
+   check_page_cards(VIDEO_SCALE_PACK(360, 800));
    check_pages(VIDEO_SCALE_PACK(800, 360));
    check_pages(VIDEO_SCALE_PACK(360, 800));
    puts("PASS overlay canvas input, preview, animation and teardown");
