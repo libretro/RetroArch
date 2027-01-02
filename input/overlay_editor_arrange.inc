@@ -32,7 +32,7 @@ static bool editor_layer_selection(struct editor_arrange_item *items,
 /* Rotate in page pixels, then translate the whole selection just enough
  * to fit. Never clamp individual buttons and distort their spacing. */
 static bool editor_transform_positions(struct editor_arrange_item *items,
-      unsigned size, enum overlay_arrange_action action, float cx, float cy)
+      unsigned size, enum overlay_arrange_action action, float cx, float cy, float spacing)
 {
    float aspect = overlay_editor_aspect();
    float min_x = -400, max_x = 400, min_y = -400, max_y = 400;
@@ -52,9 +52,9 @@ static bool editor_transform_positions(struct editor_arrange_item *items,
          case OVERLAY_ARRANGE_TURN_LEFT:  tx = y / aspect; ty = -x * aspect; break;
          case OVERLAY_ARRANGE_MIRROR_X:   tx = -x; break;
          case OVERLAY_ARRANGE_MIRROR_Y:   ty = -y; break;
-         case OVERLAY_ARRANGE_WIDEN:      tx *= 1.1f; break;
+         case OVERLAY_ARRANGE_WIDEN:      tx *= spacing > 0 ? spacing : 1.1f; break;
          case OVERLAY_ARRANGE_NARROW:     tx /= 1.1f; break;
-         case OVERLAY_ARRANGE_TALLER:     ty *= 1.1f; break;
+         case OVERLAY_ARRANGE_TALLER:     ty *= spacing > 0 ? spacing : 1.1f; break;
          case OVERLAY_ARRANGE_SHORTER:    ty /= 1.1f; break;
          default: return false;
       }
@@ -76,6 +76,10 @@ static bool editor_transform_positions(struct editor_arrange_item *items,
    }
    if (!changed || min_x > max_x || min_y > max_y)
       return false;
+   /* A spacing drag keeps the first row or column pinned. */
+   if (spacing > 0)
+      return min_x <= 0.000001f && max_x >= -0.000001f &&
+             min_y <= 0.000001f && max_y >= -0.000001f;
    shift_x = MAX(min_x, MIN(0.0f, max_x));
    shift_y = MAX(min_y, MIN(0.0f, max_y));
    for (i = 0; i < size; i++)
@@ -127,7 +131,7 @@ static bool editor_arrange(unsigned index, const bool *marked, unsigned count,
          goto done;
       if (align && item->parent != i)
          continue;
-      if (drag_factor > 0)
+      if (scale && drag_factor > 0)
       {
          anchor_x = MIN(anchor_x, item->x - w);
          anchor_y = MIN(anchor_y, item->y - h);
@@ -150,7 +154,8 @@ static bool editor_arrange(unsigned index, const bool *marked, unsigned count,
       } while (j < count);
    }
    if (transform && !editor_transform_positions(items, size, action,
-            (left + right) * 0.5f, (top + bottom) * 0.5f))
+            drag_factor > 0 ? left : (left + right) * 0.5f,
+            drag_factor > 0 ? top : (top + bottom) * 0.5f, drag_factor))
       goto done;
    if (drag_factor > 0)
       factor = drag_factor;
@@ -261,6 +266,16 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       enum overlay_arrange_action action, unsigned *first, unsigned *total)
 {
    return editor_arrange(index, marked, count, action, first, total, 0);
+}
+
+bool overlay_editor_space_selection(unsigned index, const bool *marked,
+      unsigned count, bool horizontal, float factor)
+{
+   unsigned first, total;
+   if (!editor_gesture || !marked || !(factor > 0 && factor <= 400) || factor == 1)
+      return false;
+   return editor_arrange(index, marked, count, horizontal ?
+         OVERLAY_ARRANGE_WIDEN : OVERLAY_ARRANGE_TALLER, &first, &total, factor);
 }
 
 bool overlay_editor_scale_selection(unsigned index, const bool *marked,

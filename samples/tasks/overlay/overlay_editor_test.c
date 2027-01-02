@@ -797,6 +797,23 @@ bool overlay_editor_test(const char *dir)
          float tw, th;
          REQUIRE(marked);
          marked[n] = true;
+         REQUIRE(overlay_editor_bounds(n+5, true, &bx, &by, &tw, &th));
+         overlay_editor_begin_gesture();
+         REQUIRE(overlay_editor_space_selection(n, marked, n+6, true, 1.037f));
+         REQUIRE(overlay_editor_space_selection(n, marked, n+6, false, 0.965f));
+         overlay_editor_end_gesture();
+         {
+            float x, y, w, h;
+            REQUIRE(overlay_editor_bounds(n, true, &x, &y, &w, &h));
+            REQUIRE(x == ax && y == ay && w == rw && h == rh);
+            REQUIRE(overlay_editor_bounds(n+5, true, &x, &y, &w, &h));
+            REQUIRE(fabs(x-ax-(bx-ax)*1.037f) < 0.00001f);
+            REQUIRE(fabs(y-ay-(by-ay)*0.965f) < 0.00001f);
+            REQUIRE(w == tw && h == th);
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(overlay_editor_bounds(n+5, true, &x, &y, &w, &h));
+            REQUIRE(x == bx && y == by);
+         }
          overlay_editor_begin_gesture();
          REQUIRE(overlay_editor_scale_selection(n, marked, n+6, 1.035f));
          REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &tw, &th));

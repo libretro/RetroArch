@@ -59,6 +59,7 @@ enum canvas_grip { GRIP_NONE, GRIP_TURN, GRIP_SIZE, GRIP_X, GRIP_Y, GRIP_COUNT }
 struct canvas_group_box
 {
    float l, t, r, b;
+   float first_x, first_y, last_x, last_y;
    unsigned mask;
    enum canvas_grip active;
 };
@@ -219,6 +220,7 @@ struct canvas_frame
    unsigned lab_stick, trial_page, trial_pages;
    bool paired_page;
    char test_binding[48];
+   bool show_grid;
    float guide_x, guide_y;
 };
 
@@ -705,6 +707,8 @@ static void overlay_canvas_publish(void)
    }
    frame->selected = selected;
    frame->multi = bank->marked_count > 1;
+   frame->show_grid = overlay_canvas.snap == 2 && !frame->lab &&
+         !frame->trial && !frame->context.open;
    frame->guide_x = overlay_canvas.guide_x;
    frame->guide_y = overlay_canvas.guide_y;
    frame->marquee = overlay_canvas.marquee;
@@ -809,6 +813,8 @@ static void overlay_canvas_publish(void)
          {
             cx = v[0];
             cy = v[1];
+            g->first_x = g->last_x = cx;
+            g->first_y = g->last_y = cy;
             g->l = g->r = cx;
             g->t = g->b = cy;
             g->mask = 1u << GRIP_SIZE;
@@ -817,6 +823,10 @@ static void overlay_canvas_publish(void)
             g->mask |= (1u << GRIP_X) | (1u << GRIP_TURN);
          if (fabsf(cy - v[1]) > 0.00001f)
             g->mask |= (1u << GRIP_Y) | (1u << GRIP_TURN);
+         g->first_x = MIN(g->first_x, v[0]);
+         g->last_x = MAX(g->last_x, v[0]);
+         g->first_y = MIN(g->first_y, v[1]);
+         g->last_y = MAX(g->last_y, v[1]);
          g->l = MIN(g->l, v[0] - v[2]);
          g->r = MAX(g->r, v[0] + v[2]);
          g->t = MIN(g->t, v[1] - v[3]);
@@ -2997,6 +3007,45 @@ static void overlay_canvas_cycle_background(void)
       overlay_canvas.light = true;
 }
 
+/* Snap the moving control centre (spacing) or outer edge (resize). */
+static float overlay_canvas_grip_snap(bool horizontal, bool edge,
+      float position, int pixels)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   float best = 6.0f / pixels, target = -1;
+   unsigned i;
+   overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+   if (overlay_canvas.snap == 2)
+      target = roundf(position * 20) / 20;
+   else if (overlay_canvas.snap == 1)
+      for (i = 0; i <= bank->count; i++)
+      {
+         float x = 0.5f, y = 0.5f, w = 0.5f, h = 0.5f, candidate;
+         if (i < bank->count)
+         {
+            if (bank->marked[i] || !*overlay_editor_art(i) ||
+                  !overlay_editor_bounds(i, true, &x, &y, &w, &h))
+               continue;
+            x += overlay_editor_switch_offset(i);
+         }
+         candidate = horizontal ? x : y;
+         if (edge)
+            candidate += horizontal ? w : h;
+         if (fabsf(position - candidate) < best)
+         {
+            target = candidate;
+            best = fabsf(position - candidate);
+         }
+      }
+   if (target < 0 || target > 1)
+      return position;
+   if (horizontal)
+      overlay_canvas.guide_x = target;
+   else
+      overlay_canvas.guide_y = target;
+   return target;
+}
+
 static bool overlay_canvas_grip_input(struct menu_state *menu_st,
       const struct canvas_view *view, unsigned dims, int x, int y,
       bool down, bool cancel)
@@ -3022,6 +3071,10 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
       overlay_canvas.grip_step = p.radius;
       overlay_canvas.grip_width = bank->group.r - bank->group.l;
       overlay_canvas.grip_height = bank->group.b - bank->group.t;
+      if (grip == GRIP_X)
+         overlay_canvas.grip_width = bank->group.last_x - bank->group.first_x;
+      if (grip == GRIP_Y)
+         overlay_canvas.grip_height = bank->group.last_y - bank->group.first_y;
       overlay_canvas.grip_scale = 1;
       overlay_canvas.grip_x = x;
       overlay_canvas.grip_y = y;
@@ -3053,13 +3106,13 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
          float scale = 1 + (dx*pw + dy*ph) / (pw*pw + ph*ph);
          /* Leave room for descriptor rounding at the page boundary. */
          float limit = MIN((0.99999f-l) / w, (0.99999f-t) / h);
-         if (overlay_canvas.snap == 2)
-         {
-            float origin = pw >= ph ? l : t;
-            float span = pw >= ph ? w : h;
-            scale = (roundf((origin + span*scale) * 20) / 20 - origin) / span;
-         }
-         scale = MAX(MIN(1.0f, 12.0f / MIN(pw, ph)), MIN(limit, scale));
+         float origin = pw >= ph ? l : t;
+         float span = pw >= ph ? w : h;
+         float target = overlay_canvas_grip_snap(pw >= ph, true,
+               origin + span*scale, pw >= ph ? view->w : view->h);
+         scale = MAX(MIN(1.0f, 12.0f / MIN(pw, ph)), MIN(limit, (target-origin)/span));
+         if (fabsf(origin + span*scale - target) > 0.0001f)
+            overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
          if (fabsf(scale - overlay_canvas.grip_scale) > 0.00001f)
          {
             if (!overlay_canvas.gesture)
@@ -3071,35 +3124,39 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
                   bank->marked, bank->count, scale / overlay_canvas.grip_scale);
             if (changed)
                overlay_canvas.grip_scale = scale;
+            else
+               overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
          }
       }
    }
    else if (grip != GRIP_TURN)
    {
-      int distance = grip == GRIP_X ? dx : dy;
-      int steps = MIN(8, abs(distance) / step);
-      enum overlay_arrange_action op = grip == GRIP_X ?
-            (distance > 0 ? OVERLAY_ARRANGE_WIDEN : OVERLAY_ARRANGE_NARROW) :
-            (distance > 0 ? OVERLAY_ARRANGE_TALLER : OVERLAY_ARRANGE_SHORTER);
-      while (steps-- > 0)
+      bool horizontal = grip == GRIP_X;
+      int distance = horizontal ? dx : dy;
+      int pixels = (horizontal ? view->w : view->h) - 1;
+      float span = horizontal ? overlay_canvas.grip_width : overlay_canvas.grip_height;
+      float origin = horizontal ? bank->group.first_x : bank->group.first_y;
+      if (span > 0 && (overlay_canvas.gesture || abs(distance) >= 2))
       {
-         if (!overlay_canvas.gesture)
+         float target = overlay_canvas_grip_snap(horizontal, false,
+               origin + span + (float)distance / pixels, pixels);
+         float scale = MAX(MIN(1.0f, 4.0f / (pixels*span)), (target-origin)/span);
+         if (fabsf(origin + span*scale - target) > 0.0001f)
+            overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+         if (fabsf(scale - overlay_canvas.grip_scale) > 0.00001f)
          {
-            overlay_editor_begin_gesture();
-            overlay_canvas.gesture = true;
+            if (!overlay_canvas.gesture)
+            {
+               overlay_editor_begin_gesture();
+               overlay_canvas.gesture = true;
+            }
+            changed = overlay_editor_space_selection(*overlay_canvas.selection,
+                  bank->marked, bank->count, horizontal, scale / overlay_canvas.grip_scale);
+            if (changed)
+               overlay_canvas.grip_scale = scale;
+            else
+               overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
          }
-         if (!overlay_editor_arrange(*overlay_canvas.selection, bank->marked,
-                  bank->count, op, &first, &total))
-         {
-            overlay_canvas.grip_x = x;
-            overlay_canvas.grip_y = y;
-            break;
-         }
-         changed = true;
-         if (grip == GRIP_X)
-            overlay_canvas.grip_x += distance > 0 ? step : -step;
-         else
-            overlay_canvas.grip_y += distance > 0 ? step : -step;
       }
    }
    if (changed)
@@ -4637,6 +4694,13 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    w = view.w;
    h = view.h;
+   if (frame->show_grid && w >= 80 && h >= 80)
+      for (i = 1; i < 20; i++)
+      {
+         uint32_t color = i == 10 ? 0x805eb5b0 : i % 5 ? 0x303f9095 : 0x506fa5aa;
+         rect(ctx, dims, view.x + i*(w-1)/20, view.y, 1, h, color);
+         rect(ctx, dims, view.x, view.y + i*(h-1)/20, w, 1, color);
+      }
    for (i = 0; i < n; i++)
    {
       const struct canvas_control *c = &frame->controls[i];
