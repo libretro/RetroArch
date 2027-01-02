@@ -71,6 +71,7 @@ static struct
    size_t start, index;
 } quick_drag;
 static int quick_pressed_slot;
+static unsigned quick_pressed_action;
 static char quick_pressed_base[PATH_MAX_LENGTH];
 static retro_time_t quick_pressed_overwrite_until;
 enum { QUICK_HIT_OVERWRITE = -9, QUICK_HIT_CANCEL_SAVE, QUICK_HIT_COMPARE,
@@ -1763,6 +1764,14 @@ static int quick_pointer_slot(size_t index)
    return menu_savestate_row_slot(index, config_get_ptr()->ints.state_slot, &dropdown);
 }
 
+/* Save and Load share a slot and path. Keep the action ID, since a
+ * list rebuild can replace the row and its callbacks during a press. */
+static unsigned quick_row_action(const struct menu_row *row)
+{
+   const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)row->actiondata;
+   return cbs ? cbs->enum_idx : MSG_UNKNOWN;
+}
+
 static bool quick_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
@@ -1872,6 +1881,8 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
                x >= edge - q->row)
          quick_drag.sorting = true;
       quick_press = hit;
+      quick_pressed_action = row_index < list->size
+            ? quick_row_action(&list->list[row_index]) : MSG_UNKNOWN;
       quick_pressed_slot = row_index < list->size
             ? quick_pointer_slot(row_index) : q->preview_slot;
       if (quick_pressed_slot != MENU_SAVESTATE_ROW_NONE)
@@ -1954,7 +1965,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    }
    else if (hit >= 0 && !custom)
    {
-      if (row_index >= list->size || quick_pressed_slot != quick_pointer_slot(row_index) ||
+      if (row_index >= list->size ||
+            quick_pressed_action != quick_row_action(&list->list[row_index]) ||
+            quick_pressed_slot != quick_pointer_slot(row_index) ||
             (quick_pressed_slot != MENU_SAVESTATE_ROW_NONE &&
              !string_is_equal(quick_pressed_base, runloop_state_get_ptr()->name.savestate)))
          return true;
