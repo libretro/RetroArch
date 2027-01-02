@@ -1675,6 +1675,27 @@ static bool xmb_legend_is_text(const char *key)
    return menu_button_symbol_id(key) == MENU_SYMBOL_NONE;
 }
 
+static float xmb_confirmation_scale(xmb_handle_t *xmb, unsigned width,
+      unsigned height, char **lines, unsigned count)
+{
+   float scale = 0.75f;
+   unsigned i;
+   /* In portrait the base XMB font can be only a few pixels high.
+    * Fit the actual wrapped lines before enlarging the dialog. */
+   if (height > width && xmb->font->size > 0)
+   {
+      scale = MAX(scale, MIN(width / 26.0f, height / 36.0f) / xmb->font->size);
+      for (i = 0; i < count && scale > 0.75f; i++)
+      {
+         int pixels = font_driver_get_message_width(xmb->font,
+               lines[i], strlen(lines[i]), 1.0f);
+         if (pixels > 0)
+            scale = MAX(0.75f, MIN(scale, width * 0.90f / pixels));
+      }
+   }
+   return scale;
+}
+
 XMB_NOINLINE static void xmb_render_ps3_confirmation(
       void *userdata, const video_frame_info_t *video,
       gfx_display_t *display, gfx_display_ctx_driver_t *backend,
@@ -1690,7 +1711,7 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
    float ink[16] = {1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1};
    unsigned width = VIDEO_SCALE_W(video->dims);
    unsigned height = VIDEO_SCALE_H(video->dims);
-   float scale = 0.75f;
+   float scale = xmb_confirmation_scale(xmb, width, height, lines, line_count);
    float line_height = xmb->font->size * scale * 1.3f;
    float icon_size = MAX(1, xmb->font->size * scale);
    float text_center = xmb->font->metrics.ascender > 0
