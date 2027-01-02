@@ -13,6 +13,7 @@ enum { MTLSamplerAddressModeClampToZero, MTLSamplerAddressModeClampToBorderColor
    MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat };
 enum { MTLSamplerMinMagFilterNearest, MTLSamplerMinMagFilterLinear };
 enum { MTLSamplerMipFilterNotMipmapped, MTLSamplerMipFilterLinear, MTLSamplerMipFilterNearest };
+#define CFRelease(p) [(id)(p) release]
 #define apple_runtime_available(a,b,c) true
 
 @protocol MTLSamplerState <NSObject>
@@ -22,8 +23,11 @@ enum { MTLSamplerMipFilterNotMipmapped, MTLSamplerMipFilterLinear, MTLSamplerMip
    int sAddressMode, tAddressMode, rAddressMode, minFilter, magFilter, mipFilter;
 }
 @property int sAddressMode, tAddressMode, rAddressMode, minFilter, magFilter, mipFilter;
+@property(assign) NSString *label;
 @end
 @implementation MTLSamplerDescriptor
+@dynamic label;
+- (void)setLabel:(NSString *)label {}
 @synthesize sAddressMode, tAddressMode, rAddressMode, minFilter, magFilter, mipFilter;
 @end
 
@@ -38,7 +42,8 @@ static unsigned attempts;
 @end
 typedef struct {
    Device *device;
-   id<MTLSamplerState> samplers[4];
+   id<MTLSamplerState> samplers[2];
+   void *mip_samplers[2];
 } metal_context_t;
 typedef struct {
    metal_context_t *context;
@@ -58,7 +63,7 @@ int main(void)
          MTLSamplerAddressModeMirrorRepeat };
       ctx.device = [Device new];
       view.context = &ctx;
-      for (m = 0; m < 4; m++)
+      for (m = 0; m < 2; m++)
          ctx.samplers[m] = [MTLSamplerDescriptor new];
       metal_main_view_set_filtering(&view, 0, true);
       assert(!attempts);
@@ -74,7 +79,10 @@ int main(void)
                assert(sd && sd == metal_main_view_sampler(&view, RARCH_FILTER_UNSPEC, w, m));
                if (w == RARCH_WRAP_EDGE)
                {
-                  assert(sd == ctx.samplers[2 * m + !linear]);
+                  assert(sd == (m ? (id)ctx.mip_samplers[linear] : (id)ctx.samplers[!linear]));
+                  if (m)
+                     assert(sd.mipFilter == (int)f && sd.minFilter == (int)linear
+                           && sd.magFilter == (int)linear);
                   assert(!view.samplers[f][w][m]);
                   continue;
                }
@@ -84,15 +92,18 @@ int main(void)
                assert(sd.mipFilter == (m ? (int)f : MTLSamplerMipFilterNotMipmapped));
             }
       }
-      assert(attempts == 13);
+      assert(attempts == 15);
       for (f = RARCH_FILTER_LINEAR; f < RARCH_FILTER_MAX; f++)
          for (w = 0; w < RARCH_WRAP_MAX; w++)
             for (m = 0; m < 2; m++)
                [view.samplers[f][w][m] release];
-      for (m = 0; m < 4; m++)
+      for (m = 0; m < 2; m++)
+      {
          [ctx.samplers[m] release];
+         CFRelease(ctx.mip_samplers[m]);
+      }
       [ctx.device release];
-      puts("Metal preset samplers: 12 cached, 4 borrowed, allocation retry passed");
+      puts("Metal preset samplers: 12 cached, 2 borrowed, 2 lazy shared, allocation retry passed");
    }
    return 0;
 }

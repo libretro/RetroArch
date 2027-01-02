@@ -1422,7 +1422,8 @@ struct metal_context
    __unsafe_unretained RArchMetalRenderPipeline *plastic[2][2]; /* text, HDR */
    /* Shared across font faces and sizes, indexed by shader and HDR target. */
    __unsafe_unretained id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
-   __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
+   __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_NEAREST + 1];
+   void *mip_samplers[2];
    /* 16-bit pixels to BGRA8888, out of a buffer; and out of a texture, for
     * a library that has no such kernels, with that texture */
    __unsafe_unretained RArchMetalConversion *conversion[RPixelFormatCount];
@@ -1567,7 +1568,10 @@ static void metal_context_free(metal_context_t *context)
    for (i = 0; i < METAL_FONT_COUNT; i++)
       for (j = 0; j < 2; j++)
          RARCH_STRUCT_ASSIGN(context->font_states[i][j], nil);
-   for (i = 0; i <= TEXTURE_FILTER_MIPMAP_NEAREST; i++)
+   for (i = 0; i < 2; i++)
+      if (context->mip_samplers[i])
+         CFRelease(context->mip_samplers[i]);
+   for (i = 0; i <= TEXTURE_FILTER_NEAREST; i++)
       RARCH_STRUCT_ASSIGN(context->samplers[i], nil);
    for (i = 0; i < RPixelFormatCount; i++)
       RARCH_STRUCT_ASSIGN(context->conversion[i], nil);
@@ -1659,23 +1663,12 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
       RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_NEAREST],
             RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
 
-      sd.mipFilter = MTLSamplerMipFilterNearest;
-      sd.label = @"MIPMAP_NEAREST";
-      RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_MIPMAP_NEAREST],
-            RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
-
-      sd.mipFilter = MTLSamplerMipFilterNotMipmapped;
       sd.minFilter = MTLSamplerMinMagFilterLinear;
       sd.magFilter = MTLSamplerMinMagFilterLinear;
       sd.label = @"LINEAR";
       sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
       sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
       RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_LINEAR],
-            RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
-
-      sd.mipFilter = MTLSamplerMipFilterLinear;
-      sd.label = @"MIPMAP_LINEAR";
-      RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_MIPMAP_LINEAR],
             RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
    }
 
@@ -2491,6 +2484,43 @@ static id<MTLTexture> metal_context_tonemap(metal_context_t *context,
 
 #endif /* METAL_HDR_AVAILABLE */
 
+/* Uploads and shader draws can request the same mip sampler concurrently.
+ * Publish one retained state per filter until context teardown. */
+static id<MTLSamplerState> metal_context_sampler(metal_context_t *context,
+      unsigned filter)
+{
+   bool linear;
+   void **slot;
+   void *state;
+   if (filter <= TEXTURE_FILTER_NEAREST)
+      return context->samplers[filter];
+
+   linear = filter == TEXTURE_FILTER_MIPMAP_LINEAR;
+   slot = &context->mip_samplers[linear];
+   state = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+   if (!state)
+   {
+      MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
+      void *candidate;
+      sd.label = linear ? @"MIPMAP_LINEAR" : @"MIPMAP_NEAREST";
+      sd.minFilter = sd.magFilter = linear ? MTLSamplerMinMagFilterLinear
+                                          : MTLSamplerMinMagFilterNearest;
+      sd.mipFilter = linear ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+      sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+      candidate = RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(
+               [context->device newSamplerStateWithDescriptor:sd]));
+      if (candidate)
+      {
+         if (__atomic_compare_exchange_n(slot, &state, candidate, false,
+                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            state = candidate;
+         else
+            CFRelease(candidate);
+      }
+   }
+   return (__bridge id<MTLSamplerState>)state;
+}
+
 static Texture *metal_context_new_texture(metal_context_t *context,
       struct texture_image image, enum texture_filter_type filter)
 {
@@ -2524,7 +2554,7 @@ static Texture *metal_context_new_texture(metal_context_t *context,
    Texture *tex   = [Texture new];
    tex.texture    = RARCH_AUTORELEASE_R(metal_context_new_image(context, image,
          mipmapped));
-   tex.sampler    = context->samplers[filter];
+   tex.sampler    = metal_context_sampler(context, filter);
    return tex;
 }
 
@@ -2682,7 +2712,7 @@ static Texture *metal_context_new_compressed_texture(metal_context_t *context,
 
    tex         = [Texture new];
    tex.texture = RARCH_AUTORELEASE_R(t);
-   tex.sampler = context->samplers[filter];
+   tex.sampler = metal_context_sampler(context, filter);
    return tex;
 }
 #endif
@@ -8327,8 +8357,9 @@ static id<MTLSamplerState> metal_main_view_sampler(metal_main_view_t *view,
       unsigned index = linear
             ? (mip ? TEXTURE_FILTER_MIPMAP_LINEAR : TEXTURE_FILTER_LINEAR)
             : (mip ? TEXTURE_FILTER_MIPMAP_NEAREST : TEXTURE_FILTER_NEAREST);
-      if (view->context->samplers[index])
-         return view->context->samplers[index];
+      id<MTLSamplerState> shared = metal_context_sampler(view->context, index);
+      if (shared)
+         return shared;
    }
 
    id<MTLSamplerState> state = view->samplers[filter][wrap][mip];

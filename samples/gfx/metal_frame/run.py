@@ -121,7 +121,8 @@ def main():
             sampler = (HERE / "sampler_mock.m").read_text(encoding="utf-8")
             start = source.index("static id<MTLSamplerState> metal_main_view_sampler(")
             end = source.index("static void metal_main_view_set_size(", start)
-            sampler = sampler.replace("/* SAMPLERS */", source[start:end])
+            shared = source.index("static id<MTLSamplerState> metal_context_sampler(")
+            sampler = sampler.replace("/* SAMPLERS */", source[shared:source.index("\n}", shared) + 2] + "\n" + source[start:end])
             sampler_unit, sampler_exe = tmp / "sampler.m", tmp / "sampler"
             sampler_unit.write_text(sampler, encoding="utf-8")
             run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(sampler_unit), "-o", str(sampler_exe)] + libs)
