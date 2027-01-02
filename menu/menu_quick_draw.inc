@@ -368,9 +368,23 @@ static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks
    gfx_display_ctx_draw_t draw = {0};
    struct video_coords coords = {0};
    enum { capacity = QUICK_ROWS + 4 };
-   static float xy[12*capacity], uv[12*capacity], rgba[24*capacity];
+   /* Keep one strip per sheet. Geometry is independent of the texture
+    * handle, which may change when the video context is recreated. */
+   static struct quick_strip
+   {
+      unsigned dims;
+      struct quick_stamp stamps[capacity];
+      float xy[12*capacity], uv[12*capacity], rgba[24*capacity];
+   } strips[ARRAY_SIZE(((menu_tiles_theme_t*)0)->quick_atlas)];
+   struct quick_strip *strip = &strips[masks->icons[first].cell / 4];
+   float *xy = strip->xy, *uv = strip->uv, *rgba = strip->rgba;
    int i, n = 0;
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
+   if (strip->dims != info->dims)
+   {
+      strip->dims = info->dims;
+      memset(strip->stamps, 0, sizeof(strip->stamps));
+   }
    coords.vertex = xy;
    coords.tex_coord = uv;
    coords.color = rgba;
@@ -381,9 +395,18 @@ static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks
    for (i = first; i < masks->nicons && n < capacity; i++)
    {
       struct quick_stamp *s = &masks->icons[i];
+      struct quick_stamp *last = &strip->stamps[n];
       int v;
       if (s->texture != draw.texture)
          continue;
+      if (last->side == s->side && last->x == s->x && last->y == s->y &&
+            last->cell == s->cell && last->tint == s->tint)
+      {
+         n++;
+         s->texture = 0;
+         continue;
+      }
+      *last = *s;
       for (v = n ? -1 : 0; v <= 4; v++)
       {
          int k = n*6+v;
@@ -393,7 +416,7 @@ static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks
          xy[2*k]   = (float)(s->x+right*s->side)/w;
          xy[2*k+1] = (float)(h-s->y-bottom*s->side)/h;
          uv[2*k]   = ((s->cell&1)+right)*0.5f;
-         uv[2*k+1] = ((s->cell>>1)+bottom)*0.5f;
+         uv[2*k+1] = (((s->cell>>1)&1)+bottom)*0.5f;
          rgba[4*k]   = (s->tint>>16)/255.0f;
          rgba[4*k+1] = ((s->tint>>8)&255)/255.0f;
          rgba[4*k+2] = (s->tint&255)/255.0f;
@@ -537,7 +560,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          {
             struct quick_stamp *stamp = &masks->icons[masks->nicons++];
             stamp->texture = texture;
-            stamp->cell = cell ? (int)((cell-1)%4) : -1;
+            stamp->cell = (int)cell - 1;
             stamp->x = left+(u-icon)/2;
             stamp->y = y+(u-icon)/2;
             stamp->side = icon;
