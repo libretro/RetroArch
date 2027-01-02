@@ -7567,6 +7567,10 @@ int action_delete_savestate(const char *path, const char *label, unsigned type, 
    /* Match command_event_delete_state even outside the slot picker. */
    if (!dropdown)
       slot = current;
+   /* Only probe on an explicit delete request. A preview is optional
+    * and the file may have changed since the picker was populated. */
+   if (!runloop_savestate_exists(slot))
+      return 0;
    if (slot >= 0)
       snprintf(number, sizeof(number), "#%d", slot);
    if (action == msg_hash_to_str_us(MSG_CONFIRM_DELETE_STATE))
