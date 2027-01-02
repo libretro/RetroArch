@@ -1,4 +1,5 @@
 # Future
+- MP4: Seeking in H.264 and HEVC videos whose key frames are shown after pictures that follow them (open GOP) lands on the right picture
 - VIDEO: Scanline Sync no longer crashes on a display mode without blanking lines, and no longer waits out a whole frame on a display that cannot report its beam, such as with variable refresh on
 - H.264: Videos that use several sets of decoding parameters play. Only the last set sent was kept, so pictures coded with another came out garbled, and one that changed its size by switching sets stopped
 - H.264: Pictures made of intra and predicted slices together decode, and streams with redundant slices play. Both were refused

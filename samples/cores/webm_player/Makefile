@@ -299,7 +299,7 @@ ifeq ($(MP4),1)
 	$(RUNNER) ./$(PLANES_TARGET) fixtures/h264-aac.mp4 2
 	$(RUNNER) ./$(PLANES_TARGET) fixtures/hevc-aac.mp4 2
 	$(RUNNER) ./$(MP4_SEEK_TARGET) --profiles
-	$(RUNNER) ./$(MP4_SEEK_TARGET) fixtures/h264-seek-aac.mp4 fixtures/hevc-seek-aac.mp4 fixtures/h264-long-seek.mp4 fixtures/video-timeline-1.mp4
+	$(RUNNER) ./$(MP4_SEEK_TARGET) fixtures/h264-seek-aac.mp4 fixtures/hevc-seek-aac.mp4 fixtures/h264-long-seek.mp4 fixtures/video-timeline-1.mp4 fixtures/h264-open-gop.mp4 fixtures/hevc-open-gop.mp4
 	$(RUNNER) ./$(MP4_PREFETCH_TARGET)
 	$(RUNNER) ./$(HW_TARGET)
 endif

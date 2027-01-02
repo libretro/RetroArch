@@ -18,6 +18,8 @@ cases = [
     ("vp8-opus.webm", ["-c:v", "libvpx", "-deadline", "best", "-c:a", "libopus"]),
     ("vp9-vorbis.webm", ["-c:v", "libvpx-vp9", "-c:a", "libvorbis"]),
     ("vp9-prefetch.mp4", ["-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-g", "12", "-lag-in-frames", "0", "-auto-alt-ref", "0", "-an", "-movflags", "+faststart"]),
+    ("h264-open-gop.mp4", ["-c:v", "libx264", "-bf", "2", "-g", "12", "-x264-params", "open-gop=1:scenecut=0", "-an", "-movflags", "+faststart"]),
+    ("hevc-open-gop.mp4", ["-c:v", "libx265", "-x265-params", "pools=1:frame-threads=1:keyint=12:min-keyint=12:bframes=2:log-level=error", "-an", "-movflags", "+faststart"]),
     ("h264-aac.mp4", ["-c:v", "libx264", "-bf", "2", "-g", "12", "-c:a", "aac", "-movflags", "+faststart"]),
     ("h264-aac.mkv", ["-c:v", "libx264", "-bf", "2", "-g", "12", "-c:a", "aac"]),
     ("hevc-aac.mp4", ["-c:v", "libx265", "-x265-params", "pools=1:frame-threads=1:log-level=error", "-c:a", "aac"]),

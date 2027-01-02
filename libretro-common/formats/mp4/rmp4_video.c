@@ -3669,7 +3669,9 @@ int rmp4_video_stream_seek_step(rmp4_video_stream_t *s, int64_t *position_us)
                if (s->ts[mid] < start_ns) lo = mid + 1;
                else hi = mid;
             }
-            s->disp_idx = lo;
+            /* H.264 hands out the pictures an open GOP shows before its
+             * key frame, and they take their slots; HEVC skips them. */
+            s->disp_idx = s->codec == RMP4_CODEC_H264 ? sample : lo;
             s->h265_decode_sample = (uint32_t)sample;
             s->seek_state = 2;
             return 0;
@@ -3741,7 +3743,9 @@ failed:
 
 int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
 {
-   int tidx, kf, n;
+   int tidx, kf, n, shown;
+   uint32_t count = 0;
+   const int64_t *pts;
    rmp4_packet pkt;
 
    if (!s || s->ts_count <= 0)
@@ -3750,11 +3754,11 @@ int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
    if (tidx >= s->ts_count)
       tidx = s->ts_count - 1;
 
-   /* Pass 1: the last key frame at or before the target, by sample
-    * ordinal.  Decode order stands in for the display slot here; with
-    * B-frame reordering that is off by at most the reorder depth
-    * around the cut, and the key frame itself always displays before
-    * everything decoded after it. */
+   /* Pass 1: the last key frame shown at or before the target.  None
+    * is further in decode order than in display order, but one can be
+    * shown after pictures that follow it (an open GOP). */
+   pts   = rmp4_track_pts(s->demux, s->track, &count);
+   shown = 0;
    rmp4_video_stream_rewind(s);
    kf = 0;
    n  = 0;
@@ -3763,15 +3767,28 @@ int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
    {
       if (pkt.track != s->track)
          continue;
-      if (pkt.keyframe)
+      if (pkt.keyframe && (!pts || (uint32_t)n >= count
+               || pts[n] <= s->ts[tidx]))
          kf = n;
       n++;
    }
+   /* HEVC skips the pictures an open GOP shows before its key frame;
+    * H.264 hands them out, and they take their slots. */
+   if (kf && s->codec == RMP4_CODEC_H265 && pts && (uint32_t)kf < count)
+   {
+      int hi = tidx;
+      while (shown < hi)
+      {
+         int mid = shown + (hi - shown) / 2;
+         if (s->ts[mid] < pts[kf]) shown = mid + 1;
+         else hi = mid;
+      }
+   }
+   else
+      shown = kf;
 
-   /* Pass 2: skip undecoded up to the key frame - its slot count is
-    * exactly the display slots consumed for H.264 and VP9 - then
-    * decode forward, discarding pictures, until the target slot has
-    * been presented. */
+   /* Pass 2: skip undecoded up to the key frame, then decode forward,
+    * discarding pictures, until the target slot has been presented. */
    rmp4_video_stream_rewind(s);
    n = 0;
    while (n < kf && rmp4_read_packet(s->demux, &pkt) == 1)
@@ -3780,7 +3797,7 @@ int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
          continue;
       n++;
    }
-   s->disp_idx = kf;
+   s->disp_idx = shown;
    s->h265_decode_sample = (uint32_t)kf;
    while (s->disp_idx < tidx)
       if (rmp4_video_stream_discard(s, NULL) != 1)
