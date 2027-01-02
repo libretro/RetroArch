@@ -77,6 +77,9 @@ static char quick_candidate[PATH_MAX_LENGTH];
 static retro_time_t quick_candidate_since;
 static bool quick_preview_active, quick_split_available;
 static int quick_compare;
+/* Up/down can cross several presets before a preview finishes loading.
+ * Keep the requested divider separate from the live renderer split. */
+static int quick_compare_pending;
 
 /* The software menu may have a different resolution from the game. */
 int menu_quick_shader_split(unsigned dims, bool available)
@@ -229,6 +232,7 @@ void menu_quick_hide(void)
 #endif
    quick_overwrite_until = 0;
    quick_candidate[0] = 0;
+   quick_compare_pending = 0;
    quick_compare = 0;
    menu_quick_preview_reset();
    quick_press = -1;
@@ -819,6 +823,18 @@ bool menu_quick_edit_action(enum menu_action *input)
             return true;
          }
       }
+   }
+   if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+   {
+      if (quick_compare)
+         quick_compare_pending = quick_compare;
+   }
+   else if (quick_compare_pending && action != MENU_ACTION_NOOP)
+   {
+      quick_compare_pending = 0;
+      /* Back exits comparison even during the preview delay. */
+      if (action == MENU_ACTION_CANCEL)
+         return true;
    }
    if (quick_preview_active && quick_split_available && *quick_candidate && quick_main.preset_browser &&
          st->selection_ptr < list->size &&
@@ -1654,7 +1670,15 @@ publish:
       if (quick_images[i].key && !(visible_images & (1u << i)))
          quick_image_reset(&quick_images[i]);
    if (!candidate)
+   {
       quick_candidate[0] = 0;
+      quick_compare_pending = 0;
+   }
+   else if (quick_compare_pending && quick_preview_active && quick_split_available)
+   {
+      quick_compare = quick_compare_pending;
+      quick_compare_pending = 0;
+   }
    if (!candidate || !quick_preview_active)
       quick_compare = 0;
    q->split_x = 0;
@@ -1713,6 +1737,8 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    int hit, press = quick_press;
    bool custom = quick_custom_list();
    *result = 0;
+   if (down)
+      quick_compare_pending = 0;
    if (!list || (!custom && list->size != col->total) || q->width < 2*q->row ||
          !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return true;
