@@ -242,8 +242,18 @@ struct overlay_repeat_offset { float x, y; };
 struct overlay_repeat_sequence
 {
    unsigned count;
-   const char *buttons[8];
+   const char *buttons[OVERLAY_REPEAT_MAX + 1];
 };
+#define OVERLAY_SEQUENCE_SLOTS 3
+#define OVERLAY_SEQUENCE_BUTTONS "a", "b", "x", "y", "l", "r", "l2", "r2", "l3", "r3"
+struct overlay_sequence_preset
+{
+   struct overlay_repeat_sequence sequence;
+   unsigned mode, columns, direction, gap;
+};
+bool overlay_editor_sequence_exists(unsigned slot);
+bool overlay_editor_store_sequence(unsigned slot, const struct overlay_sequence_preset *preset);
+bool overlay_editor_load_sequence(unsigned slot, struct overlay_sequence_preset *preset);
 bool overlay_editor_can_sequence(unsigned index);
 bool overlay_editor_repeat(const bool *selected, unsigned count,
       const struct overlay_repeat_offset *offsets, unsigned copies,

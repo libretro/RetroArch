@@ -43454,6 +43454,38 @@ MSG_HASH(
    "Centers Y"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_EDIT,
+   "Edit inputs"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_CUSTOM,
+   "Custom"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_SLOT,
+   "Slot %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_LOAD,
+   "Load"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_REPLACE,
+   "Replace?"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_DONE,
+   "Done"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_SAVED,
+   "Input preset saved."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_EMPTY,
+   "No input preset in this slot."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_SEQUENCE_KEEP,
    "Same input"
    )

@@ -2634,6 +2634,97 @@ static bool editor_append_copies(const struct editor_clip_control *clip,
    return true;
 }
 
+static const char *const editor_sequence_buttons[] = { OVERLAY_SEQUENCE_BUTTONS };
+
+static unsigned editor_sequence_id(const char *binding)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(editor_sequence_buttons); i++)
+      if (binding && !strcmp(binding, editor_sequence_buttons[i]))
+         return i;
+   return ARRAY_SIZE(editor_sequence_buttons);
+}
+
+static bool editor_sequence_path(char *path, size_t size, unsigned slot)
+{
+   char name[48];
+   if (slot >= OVERLAY_SEQUENCE_SLOTS)
+      return false;
+   snprintf(name, sizeof(name), "RetroArch-Sequence-%u.raseq", slot+1);
+   return editor_data_path(path, size, name);
+}
+
+bool overlay_editor_sequence_exists(unsigned slot)
+{
+   char path[PATH_MAX_LENGTH];
+   return editor_sequence_path(path, sizeof(path), slot) && path_is_valid(path);
+}
+
+static bool editor_sequence_valid(const struct overlay_sequence_preset *p)
+{
+   return p && p->sequence.count >= 2 && p->sequence.count <= ARRAY_SIZE(p->sequence.buttons)
+         && p->mode < 3 && p->columns && p->columns <= p->sequence.count &&
+         p->direction < 4 && p->gap <= 100;
+}
+
+/* Versioned bytes, independent of host integer size and byte order.
+ * Keep the button IDs in OVERLAY_SEQUENCE_BUTTONS append-only. */
+bool overlay_editor_store_sequence(unsigned slot, const struct overlay_sequence_preset *p)
+{
+   char path[PATH_MAX_LENGTH];
+   uint8_t data[8 + OVERLAY_REPEAT_MAX + 1] = { 'R', 'A', 'S', 1 };
+   unsigned i;
+   if (!editor_sequence_valid(p) || !editor_sequence_path(path, sizeof(path), slot))
+      return false;
+   data[4] = p->mode;
+   data[5] = p->columns;
+   data[6] = p->direction;
+   data[7] = p->gap;
+   for (i = 0; i < p->sequence.count; i++)
+   {
+      unsigned id = editor_sequence_id(p->sequence.buttons[i]);
+      if (id >= ARRAY_SIZE(editor_sequence_buttons))
+         return false;
+      data[8+i] = id;
+   }
+   return filestream_write_file_atomic(path, data, 8+p->sequence.count);
+}
+
+bool overlay_editor_load_sequence(unsigned slot, struct overlay_sequence_preset *p)
+{
+   char path[PATH_MAX_LENGTH];
+   uint8_t data[8 + OVERLAY_REPEAT_MAX + 1];
+   struct overlay_sequence_preset tmp = {0};
+   unsigned i;
+   RFILE *file;
+   int64_t n;
+   if (!p || !editor_sequence_path(path, sizeof(path), slot) ||
+         !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   n = filestream_get_size(file);
+   if (n < 10 || n > (int64_t)sizeof(data) || filestream_read(file, data, n) != n)
+      n = 0;
+   filestream_close(file);
+   if (!n || memcmp(data, "RAS", 3) || data[3] != 1)
+      return false;
+   tmp.mode = data[4];
+   tmp.columns = data[5];
+   tmp.direction = data[6];
+   tmp.gap = data[7];
+   tmp.sequence.count = (unsigned)n-8;
+   if (!editor_sequence_valid(&tmp))
+      return false;
+   for (i = 0; i < tmp.sequence.count; i++)
+   {
+      if (data[8+i] >= ARRAY_SIZE(editor_sequence_buttons))
+         return false;
+      tmp.sequence.buttons[i] = editor_sequence_buttons[data[8+i]];
+   }
+   *p = tmp;
+   return true;
+}
+
 bool overlay_editor_can_sequence(unsigned index)
 {
    const char *desc;
@@ -2710,8 +2801,7 @@ bool overlay_editor_repeat(const bool *selected, unsigned count,
       for (k = 0; k < sequence->count; k++)
       {
          const char *button = sequence->buttons[k];
-         if (!button || !((strlen(button) == 1 && strchr("abxylr", button[0])) ||
-               !strcmp(button, "l2") || !strcmp(button, "r2")))
+         if (editor_sequence_id(button) >= ARRAY_SIZE(editor_sequence_buttons))
             return false;
       }
    }

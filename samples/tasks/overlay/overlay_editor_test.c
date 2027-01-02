@@ -143,6 +143,22 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
    {
+      struct overlay_sequence_preset preset = {{4, {"r3","l2","a","b"}}, 1, 2, 3, 5};
+      struct overlay_sequence_preset loaded = {0};
+      char file[PATH_MAX_LENGTH];
+      REQUIRE(overlay_editor_store_sequence(2, &preset) && overlay_editor_sequence_exists(2));
+      REQUIRE(!overlay_editor_store_sequence(3, &preset));
+      preset.sequence.buttons[0] = "invalid";
+      REQUIRE(!overlay_editor_store_sequence(2, &preset));
+      REQUIRE(overlay_editor_load_sequence(2, &loaded));
+      REQUIRE(loaded.mode == 1 && loaded.columns == 2 && loaded.direction == 3 && loaded.gap == 5);
+      REQUIRE(loaded.sequence.count == 4 && !strcmp(loaded.sequence.buttons[0], "r3"));
+      fill_pathname_join_special(file, dir, "RetroArch-Sequence-3.raseq", sizeof(file));
+      REQUIRE(filestream_write_file_atomic(file, "bad", 3));
+      REQUIRE(!overlay_editor_load_sequence(2, &loaded) && loaded.sequence.count == 4);
+      filestream_delete(file);
+   }
+   {
       const struct overlay_repeat_sequence seq = {4, {"y","x","b","a"}};
       const struct overlay_repeat_offset delta[] = {{-0.1f,0}, {-0.2f,0}, {-0.3f,0}};
       unsigned n = overlay_editor_count(), i;
