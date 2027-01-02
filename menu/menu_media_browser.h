@@ -227,6 +227,9 @@ bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
       gfx_thumbnail_t *secondary, const char *path);
 typedef struct menu_media_queue menu_media_queue_t;
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st);
+struct menu_row;
+bool menu_media_picture_supported(const struct menu_row *item);
+menu_media_queue_t *menu_picture_queue_new(struct menu_state *menu_st);
 #ifdef HAVE_AUDIOMIXER
 struct gfx_music_player;
 void menu_media_queue_prepare(menu_media_queue_t *queue, struct gfx_music_player *player);

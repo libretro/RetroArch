@@ -4079,6 +4079,27 @@ static void check_split_queue(ozone_handle_t *ozone)
       snprintf(name, sizeof(name), "episode%u.mp4", i);
       menu_rows_append(&rows, name, "", FILE_TYPE_MOVIE, 0, 0);
    }
+   menu_rows_append(&rows, "atlas.png", "", FILE_TYPE_IMAGEVIEWER, 0, 0);
+   menu_rows_append(&rows, "manual.pdf", "", FILE_TYPE_IMAGEVIEWER, 0, 0);
+   menu_rows_append(&rows, "guide.jpg", "", FILE_TYPE_IMAGEVIEWER, 0, 0);
+   menu->selection_ptr = 10;
+   ozone->player.queue = menu_picture_queue_new(menu);
+   ozone->player.picture = ozone->player.active = true;
+   ozone->player.focus = 1;
+   ozone_player_action(ozone, MENU_ACTION_DOWN);
+   ozone_player_action(ozone, MENU_ACTION_DOWN);
+   CHECK(ozone->player.focus == 1, "Picture controls skip volume");
+   ozone_player_action(ozone, MENU_ACTION_OK);
+   CHECK(ozone->player.focus == 3 && ozone->player.cursor == 1
+         && string_is_equal(menu_media_queue_name(ozone->player.queue, 2), "guide.jpg")
+         && !menu_media_queue_name(ozone->player.queue, 3),
+         "Pictures have a separate queue without movies or documents");
+   CHECK(menu_media_queue_select(ozone->player.queue, menu, 2)
+         && menu->selection_ptr == 12, "Picture queue selects the matching browser row");
+   menu_media_queue_free(ozone->player.queue);
+   ozone->player.picture = false;
+   ozone->player.focus = 0;
+   menu->selection_ptr = 0;
    ozone->player.queue = menu_media_queue_new(menu);
    ozone->player.active = true;
 #ifdef HAVE_GFX_WIDGETS

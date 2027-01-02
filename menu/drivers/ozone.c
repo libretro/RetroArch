@@ -692,7 +692,7 @@ typedef struct ozone_player_view
    char title[NAME_MAX_LENGTH];
    unsigned focus, directions, volume;
    ozone_queue_page_t queue;
-   bool active, ready;
+   bool active, ready, picture;
 } ozone_player_view_t;
 
 /* The widget can finish a frame after the menu handle goes away.
@@ -856,7 +856,7 @@ typedef struct ozone_player
 #endif
    unsigned pressed;
    bool active;
-   bool queue_follow;
+   bool queue_follow, picture;
 } ozone_player_t;
 
 struct ozone_handle
@@ -12464,15 +12464,19 @@ static bool ozone_player_open(ozone_handle_t *ozone, struct menu_state *menu,
    ozone_player_t *p = &ozone->player;
    menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
    const char *path;
+   bool picture;
    if (!settings->bools.media_player_beside_menu || ozone->hide_thumbnail_bar
-         || !settings->bools.multimedia_builtin_mediaplayer_enable
          || !rows || menu->selection_ptr >= rows->size
          || !menu_media_selected_is_viewable(menu))
       return false;
    path = rows->list[menu->selection_ptr].path;
-   if (string_is_empty(path) || strstr(path, "://")
-         || (!image_type_is_movie(image_texture_get_type(path))
-            && !menu_media_music_supported(path)))
+   picture = menu_media_picture_supported(&rows->list[menu->selection_ptr]);
+   if (string_is_empty(path) || strstr(path, "://"))
+      return false;
+   if (picture ? !settings->bools.multimedia_builtin_imageviewer_enable
+         : (!settings->bools.multimedia_builtin_mediaplayer_enable
+            || (!image_type_is_movie(image_texture_get_type(path))
+               && !menu_media_music_supported(path))))
       return false;
 
    /* Do not let the viewer reuse a browser slot as the playback owner. */
@@ -12487,7 +12491,8 @@ static bool ozone_player_open(ozone_handle_t *ozone, struct menu_state *menu,
    if (!p->title[0])
       utf8cpy(p->title, sizeof(p->title), path_basename(path), sizeof(p->title) - 1);
    menu_media_queue_free(p->queue);
-   p->queue = menu_media_queue_new(menu);
+   p->picture = picture;
+   p->queue = picture ? menu_picture_queue_new(menu) : menu_media_queue_new(menu);
    p->pressed = 0;
    p->active = true;
    p->focus = 0;
@@ -12521,17 +12526,19 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    gfx_thumbnail_set_repeat(&ozone_side_media, false);
    view->ready = gfx_thumbnail_get_playback_state(&ozone_side_media, now, &view->state);
    view->active = true;
+   view->picture = p->picture;
    view->focus = p->focus;
    view->directions = menu_media_queue_directions(p->queue);
 #ifdef HAVE_AUDIOMIXER
    view->volume = MIN(100U, config_get_ptr()->uints.media_player_side_volume);
    gfx_thumbnail_set_audio_level(&ozone_side_media, view->volume);
 #endif
+   if (p->picture || p->focus == 3)
+      menu_media_queue_position(p->queue, &view->queue.playing, &view->queue.count);
    if (p->focus == 3)
    {
       unsigned i;
       ozone_queue_page_t *page = &view->queue;
-      menu_media_queue_position(p->queue, &page->playing, &page->count);
       if (p->queue_follow)
          p->cursor = page->playing;
       page->focus = p->cursor;
@@ -12657,7 +12664,7 @@ static void ozone_player_queue_open(ozone_player_t *p)
 {
    unsigned count;
    menu_media_queue_position(p->queue, &p->cursor, &count);
-   if (count > 1)
+   if (count > 1 || (p->picture && count))
    {
       p->queue_follow = true;
       p->queue_return_focus = p->focus;
@@ -12914,6 +12921,8 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
       if (focused)
          input_driver_hold_held_input();
    }
+   else if (p->picture && (pressed & ok) && dispwidget_get_ptr()->active)
+      ozone_player_queue_open(p);
    else if (pressed & ok)
       ozone_player_transport(MENU_ACTION_OK, now);
    else if ((pressed & queue) && dispwidget_get_ptr()->active)
@@ -12923,6 +12932,13 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
       /* One file per press, even if a shoulder is held through load. */
       if ((buttons & (previous | next)) != (previous | next))
          ozone_player_step(p, (pressed & previous) ? -1 : 1);
+   }
+   else if (p->picture)
+   {
+      unsigned left = 1U << RETRO_DEVICE_ID_JOYPAD_LEFT;
+      unsigned right = 1U << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+      if ((pressed & (left | right)) && (buttons & (left | right)) != (left | right))
+         ozone_player_step(p, (pressed & left) ? -1 : 1);
    }
 #ifdef HAVE_AUDIOMIXER
    else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_X))
@@ -12960,10 +12976,16 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
       ozone_player_queue_open(p);
    else if (action == MENU_ACTION_CANCEL)
       p->focus = 0;
+   else if (p->picture && action == MENU_ACTION_OK && p->focus == 1)
+      ozone_player_queue_open(p);
+   else if (p->picture && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
+      ozone_player_step(p, action == MENU_ACTION_LEFT ? -1 : 1);
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
    {
 #ifdef HAVE_AUDIOMIXER
-      if (action == MENU_ACTION_UP)
+      if (p->picture)
+         p->focus = 3 - p->focus;
+      else if (action == MENU_ACTION_UP)
          p->focus = p->focus == 1 ? 4 : p->focus == 4 ? 2 : 1;
       else
          p->focus = p->focus == 1 ? 2 : p->focus == 2 ? 4 : 1;
@@ -16740,6 +16762,11 @@ static void ozone_render(void *data,
          ozone->home.browser.source_w && !ozone->home.browser.popup);
 #endif
    ozone->media.statusbar_height = ozone->dimensions.footer_height;
+   if (settings->bools.media_player_split_queue && !ozone->media.queue
+         && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+         && menu_media_selected_is_image(menu_st))
+      ozone->media.queue = menu_picture_queue_new(menu_st);
    menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
          &ozone->thumbnails.right,
          (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
@@ -16749,7 +16776,6 @@ static void ozone_render(void *data,
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
             && (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
             && !ozone->media.settings_open && !ozone->media.artwork
-            && !ozone->media.controls.target.image
             && !menu_input_dialog_get_display_kb()),
          VIDEO_SCALE_H(dims),
          ozone->more_open || menu_grid_captures_pointer() ? NULL : &ozone->pointer,

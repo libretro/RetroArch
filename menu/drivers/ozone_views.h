@@ -331,7 +331,8 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             && ozone_side_media.texture && ozone_side_media.alpha > 0.0f;
       if (player)
       {
-         glyph = view->active ? (view->ready && view->state.paused
+         glyph = view->active && view->picture ? OZ_VIEW_QUEUE
+               : view->active ? (view->ready && view->state.paused
                ? OZ_VIEW_PAUSE : OZ_HOME_RESUME) : OZ_HOME_LOAD;
          color = ozone_home_style[glyph].color;
          label = view->active && view->title[0] ? view->title
@@ -669,6 +670,9 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
             && state.seekable && state.duration_us > 0)
          target = ozone_player_seek_target(&box, x, y);
    }
+   if (p->picture && (target == OZ_PLAYER_VOLUME || target == OZ_PLAYER_MUTE
+         || target == OZ_PLAYER_QUIETER || target == OZ_PLAYER_LOUDER))
+      target = OZ_PLAYER_NONE;
    if (target && p->focus == 3)
    {
       unsigned playing, count;
@@ -743,6 +747,8 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
 #endif
       else if (target == OZ_PLAYER_STOP)
          ozone_player_stop(ozone);
+      else if (p->picture && (target == OZ_PLAYER_PAUSE || target == OZ_PLAYER_PICTURE))
+         ozone_player_queue_open(p);
       else if (target == OZ_PLAYER_PAUSE || target == OZ_PLAYER_PICTURE)
       {
          unsigned focus = p->focus;
@@ -809,7 +815,7 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       }
       gfx_display_blend_end(disp->dispctx, userdata);
    }
-   if (view->directions && view->focus)
+   if (view->directions && view->focus && !view->picture)
    {
       char queue_label[128];
       snprintf(queue_label, sizeof(queue_label), "X  /  %s", msg_hash_to_str(MSG_OZONE_PLAYBACK_QUEUE));
@@ -823,7 +829,9 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    gfx_thumbnail_draw(userdata, dims, &ozone_side_media, b.x + pad, b.y + b.row,
          VIDEO_SCALE_PACK(width, b.h - (OZONE_PLAYER_ROWS + 2) * b.row), GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
-   if (view->ready)
+   if (view->picture)
+      snprintf(time, sizeof(time), "%u / %u", view->queue.playing, view->queue.count);
+   else if (view->ready)
    {
       int64_t pos = view->state.seeking
             ? view->state.seek_target_us : view->state.position_us;
@@ -873,6 +881,7 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       int icon = MIN(b.row * 3 / 4, width / 5);
       float ink[16];
       enum msg_hash_enums label = i ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP
+            : view->picture ? MENU_ENUM_LABEL_VALUE_IMAGES_TAB
             : view->ready && view->state.paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
             : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE;
       if (focused)
@@ -881,7 +890,8 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       ozone_home_tint(ink, i ? 0xED7086 : 0x28C8A1);
       gfx_display_blend_begin(disp->dispctx, userdata);
       ozone_home_glyph(ozone, disp, userdata, dims, matrix,
-            i ? OZ_HOME_CARD : view->ready && view->state.paused ? OZ_HOME_RESUME : OZ_VIEW_PAUSE,
+            i ? OZ_HOME_CARD : view->picture ? OZ_VIEW_QUEUE
+            : view->ready && view->state.paused ? OZ_HOME_RESUME : OZ_VIEW_PAUSE,
             b.x + pad + icon / 2, top + b.row / 2, i ? icon * 3 / 5 : icon, ink);
       gfx_display_blend_end(disp->dispctx, userdata);
       ozone_home_text(ozone, dims, msg_hash_to_str(label), cx, top + b.row / 2,
@@ -889,6 +899,7 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             : ozone->theme->text_rgba, false);
    }
 #ifdef HAVE_AUDIOMIXER
+   if (!view->picture)
    {
       int top = b.controls + 2 * b.row;
       int bar = MAX(2, b.row / 10);

@@ -54,6 +54,7 @@ struct menu_media_queue
    char **names;
    char *directory;
    size_t count, position;
+   bool pictures;
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_t *prepared;
    bool attempted;
@@ -145,12 +146,17 @@ static int menu_media_name_compare(const void *left, const void *right)
    return strcmp(a, b);
 }
 
-static bool menu_media_queue_item(const struct menu_row *item)
+static bool menu_media_queue_item(const struct menu_row *item, bool pictures)
 {
    enum image_type_enum type;
    if (!item->path || item->type == FILE_TYPE_DIRECTORY)
       return false;
    type = image_texture_get_type(item->path);
+   if (pictures)
+      return item->type == FILE_TYPE_IMAGEVIEWER
+         && (type == IMAGE_TYPE_PNG || type == IMAGE_TYPE_JPEG
+            || type == IMAGE_TYPE_BMP || type == IMAGE_TYPE_TGA
+            || type == IMAGE_TYPE_WEBP || type == IMAGE_TYPE_GIF);
    return image_type_is_movie(type) || menu_media_music_supported(item->path);
 }
 
@@ -214,7 +220,12 @@ void menu_media_queue_free(menu_media_queue_t *queue)
    free(queue);
 }
 
-menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
+bool menu_media_picture_supported(const struct menu_row *item)
+{
+   return menu_media_queue_item(item, true);
+}
+
+static menu_media_queue_t *menu_media_queue_build(struct menu_state *menu_st, bool pictures)
 {
    menu_media_queue_t *queue;
    menu_rows_t *list, *stack;
@@ -227,7 +238,7 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    if (!list || !stack || !stack->size || menu_st->selection_ptr >= list->size)
       return NULL;
    selected = list->list[menu_st->selection_ptr].path;
-   if (!menu_media_queue_item(&list->list[menu_st->selection_ptr]))
+   if (!menu_media_queue_item(&list->list[menu_st->selection_ptr], pictures))
       return NULL;
    directory = stack->list[stack->size - 1].path;
    if (!directory || !*directory || list->size > (size_t)-1 / sizeof(char *))
@@ -235,12 +246,13 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    queue = (menu_media_queue_t *)calloc(1, sizeof(*queue));
    if (!queue)
       return NULL;
+   queue->pictures = pictures;
    queue->names = (char **)calloc(list->size, sizeof(char *));
    queue->directory = menu_media_name_copy(directory);
    if (!queue->names || !queue->directory)
       goto failed;
    for (i = 0; i < list->size; i++)
-      if (menu_media_queue_item(&list->list[i]))
+      if (menu_media_queue_item(&list->list[i], pictures))
       {
          const char *name = list->list[i].path;
          char *copy = menu_media_name_copy(name);
@@ -258,6 +270,16 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
 failed:
    menu_media_queue_free(queue);
    return NULL;
+}
+
+menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
+{
+   return menu_media_queue_build(menu_st, false);
+}
+
+menu_media_queue_t *menu_picture_queue_new(struct menu_state *menu_st)
+{
+   return menu_media_queue_build(menu_st, true);
 }
 
 void menu_media_queue_position(const menu_media_queue_t *queue,
@@ -311,7 +333,7 @@ bool menu_media_queue_play_at(menu_media_queue_t *queue, unsigned position,
       opened = gfx_thumbnail_request_music_file(path, player);
    else
 #endif
-   if (image_type_is_movie(image_texture_get_type(name)))
+   if (queue->pictures || image_type_is_movie(image_texture_get_type(name)))
       gfx_thumbnail_request_file(path, player,
             config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
    else
@@ -351,7 +373,7 @@ bool menu_media_queue_select(menu_media_queue_t *queue,
                queue->names[queue->position]))
       return false;
    for (i = 0; i < list->size; i++)
-      if (menu_media_queue_item(&list->list[i])
+      if (menu_media_queue_item(&list->list[i], queue->pictures)
             && string_is_equal(list->list[i].path, queue->names[next]))
       {
 #ifdef HAVE_AUDIOMIXER

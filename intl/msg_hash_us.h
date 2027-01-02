@@ -13341,7 +13341,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_META_SIDE_PLAYER_FOCUS,
-   "Switch between the game and Ozone's side player. OK plays or pauses, Left/Right seek, L/R change tracks, Up/Down adjust volume, X toggles mute and Back returns to the game. Select switches between PiP and split-screen. L2/R2 move PiP between corners or place split media on the left/right (top/bottom in portrait). L3 shrinks the player and R3 enlarges it. Y opens the queue. Press Start in the queue to highlight the current track."
+   "Switch between the game and Ozone's side player. OK plays or pauses, Left/Right seek, L/R change tracks, Up/Down adjust volume, X toggles mute and Back returns to the game. For pictures, Left/Right browse and OK opens the image list. Select switches between PiP and split-screen. L2/R2 move PiP between corners or place split media on the left/right (top/bottom in portrait). L3 shrinks the player and R3 enlarges it. Y opens the queue. Press Start in the queue to highlight the current track."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_META_OSK,
@@ -44847,7 +44847,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OZONE_VIEW_QUEUE_HELP,
-   "Browse the folder alongside playback in landscape. Press OK to play a file."
+   "Browse pictures, movies or music in landscape. Press OK to open a file."
    )
 MSG_HASH(
    MSG_OZONE_VIEW_PLAYBACK,
@@ -44855,7 +44855,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OZONE_VIEW_BROWSE_HELP,
-   "Choose a movie or song to play with the selected layout."
+   "Choose a picture, movie or song for the selected layout."
    )
 MSG_HASH(
    MSG_OZONE_VIEW_PLAYBACK_HELP,
