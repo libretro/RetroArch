@@ -44,6 +44,7 @@ static void complete(id state)
 - (MTLRenderPipelineColorAttachmentDescriptor **)colorAttachments;
 - (id)newFunctionWithName:(NSString *)name;
 @end
+static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
 @implementation MTLRenderPipelineDescriptor
 @dynamic label, vertexDescriptor, sampleCount;
 @synthesize vertexFunction = vertex, fragmentFunction = fragment;
@@ -52,6 +53,10 @@ static void complete(id state)
 - (void)setSampleCount:(int)n {}
 - (MTLRenderPipelineColorAttachmentDescriptor **)colorAttachments { return attachments; }
 - (id)newFunctionWithName:(NSString *)name { return [name retain]; }
+- (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)psd error:(NSError **)error
+{
+   return compile_state(psd, false);
+}
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)psd
       completionHandler:(Completion)handler
 {
@@ -67,7 +72,7 @@ typedef struct {
    RArchMetalPlasticPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    id states[2][2], states_f16[2][2];
-   id samplers[1];
+   id samplers[1], linear_state_f16;
    bool hdr_enabled;
 } metal_context_t;
 static unsigned builds, uploads, updates;
@@ -75,12 +80,15 @@ static bool fail;
 static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 {
    builds++;
-   assert([psd.vertexFunction isEqual:@"sprite_vertex"]);
+   assert([psd.vertexFunction isEqual:@"sprite_vertex"] ||
+         [psd.vertexFunction isEqual:@"stock_vertex"]);
    return fail ? nil : [[NSString alloc] initWithFormat:@"%@-%d", psd.fragmentFunction, hdr];
 }
 #define metal_context_twin_f16(c, d) compile_state(d, true)
 #define metal_context_sdr_state(c, d, e) ((void)(e), compile_state(d, false))
 /* DESCRIPTOR */
+#define RARCH_ERR(...) ((void)0)
+/* MENU */
 /* PLASTIC */
 /* STOCK */
 /* PIPELINE */
@@ -155,6 +163,32 @@ static bool metal_font_make_texture(metal_font_t *font)
 static void metal_font_update_dirty(metal_font_t *font) { assert(font->texture); updates++; }
 /* FLUSH */
 
+static void check_menu_states(bool hdr)
+{
+   metal_context_t ctx = {0};
+   unsigned i;
+   ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
+   assert(metal_context_init_menu_states(&ctx, hdr));
+   assert(builds == (hdr ? 5u : 2u));
+   for (i = 0; i < 2; i++)
+   {
+      assert([ctx.states[VIDEO_SHADER_STOCK_BLEND][i] isEqual:@"stock_fragment-0"]);
+      if (hdr)
+         assert([ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i] isEqual:@"stock_fragment-1"]);
+      else
+         assert(!ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i]);
+      [ctx.states[VIDEO_SHADER_STOCK_BLEND][i] release];
+      [ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i] release];
+   }
+   if (hdr)
+      assert([ctx.linear_state_f16 isEqual:@"stock_fragment_linear-1"]);
+   else
+      assert(!ctx.linear_state_f16);
+   [ctx.linear_state_f16 release];
+   [ctx.library release];
+   builds = 0;
+}
+
 int main(void)
 {
    @autoreleasepool {
@@ -162,6 +196,8 @@ int main(void)
       atlas_t atlas = {0};
       metal_font_t a = {0}, b;
       unsigned i, j;
+      check_menu_states(false);
+      check_menu_states(true);
       ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
       a.context = &ctx;
       a.atlas = &atlas;

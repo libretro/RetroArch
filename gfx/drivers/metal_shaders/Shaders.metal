@@ -162,11 +162,6 @@ fragment float4 xmb_font_fragment(FontFragmentIn in [[stage_in]],
 #undef vec3
 #undef vec4
 
-fragment half4 stock_fragment_color(FontFragmentIn in [[ stage_in ]])
-{
-    return half4(in.color);
-}
-
 #pragma mark - filter kernels
 
 static inline half4 bgra4444_to_half4(ushort pix)
