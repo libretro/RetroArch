@@ -275,6 +275,7 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
       return RETRO_DEVICE_ID_JOYPAD_A;
    if (!strcmp(str, "b"))
       return RETRO_DEVICE_ID_JOYPAD_B;
+   if (!strcmp(str, "start")) return RETRO_DEVICE_ID_JOYPAD_START;
    if (!strcmp(str, "x")) return RETRO_DEVICE_ID_JOYPAD_X;
    if (!strcmp(str, "y")) return RETRO_DEVICE_ID_JOYPAD_Y;
    if (!strcmp(str, "l")) return RETRO_DEVICE_ID_JOYPAD_L;
@@ -374,6 +375,8 @@ static unsigned keyboard_theme;
 static bool disable_motion;
 static bool check_eightway;
 static bool check_bindings;
+static bool check_game_style;
+static unsigned game_style;
 static bool check_targets;
 static bool missing_target;
 
@@ -414,6 +417,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             "overlay0_desc0_anim_ms = 80\n"
             "overlay0_desc0_anim_scale = 1.5\n"
             "overlay0_desc0_anim_opacity = 0.5\n", f);
+   if (check_game_style)
+      fputs("overlay_format_version = 2\n", f);
    fprintf(f, "overlays = %u\n", overlays);
    for (o = 0; o < overlays; o++)
    {
@@ -427,14 +432,20 @@ static bool write_fixture(const char *path, unsigned overlays,
          fprintf(f, "overlay%u_rect = \"0.125,0.25,0.5,0.75\"\n", o);
       else
          fprintf(f, "overlay%u_rect = \"0.0,0.0,1.0,1.0\"\n", o);
-      if (check_bindings || !descs)
+      if (check_bindings || check_game_style || !descs)
          fprintf(f, "overlay%u_normalized = true\n", o);
       else
          fprintf(f, "overlay%u_overlay = img.png\n", o);
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
       {
-         if (check_targets)
+         if (check_game_style)
+         {
+            static const char *const binds[] = {"a", "b", "a|b", "l", "r2", "start"};
+            fprintf(f, "overlay0_desc%u = \"%s,0.5,0.5,rect,0.1,0.1\"\n"
+                  "overlay0_desc%u_overlay = \"@shape/button_b\"\n", d, binds[d], d);
+         }
+         else if (check_targets)
          {
             fprintf(f, "overlay%u_desc%u = \"overlay_next,0.5,0.5,rect,0.1,0.1\"\n", o, d);
             if (!d)
@@ -519,6 +530,30 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
+   if (check_game_style && data->size && data->overlays[0].size == 6)
+   {
+      static const char *const kinds[][6] = {
+         {"button_b", "button_b", "button_b", "button_b", "button_b", "button_b"},
+         {"button_a", "button_b", "button_b", "button_l", "button_r2", "button_start"},
+         {"button_b", "button_a", "button_b", "label_PAD_LB", "label_RT", "label_MENU"},
+         {"button_circle", "button_cross", "button_b", "button_l1", "button_r2", "button_start"},
+         {"button_a", "button_b", "button_b", "button_l", "label_ZR", "label_ADD"}
+      };
+      const struct overlay *ol = data->overlays;
+      CHECK(data->button_style == game_style, "game style lost in task");
+      for (i = 0; i < 6; i++)
+      {
+         struct texture_image expected = {0};
+         const struct texture_image *img = &ol->load_images[ol->descs[i].image_index];
+         expected.supports_rgba = img->supports_rgba;
+         CHECK(input_overlay_v2_render_art(&expected, kinds[game_style][i])
+               && img->width == expected.width && img->height == expected.height
+               && img->pixels && !memcmp(img->pixels, expected.pixels,
+                  img->width * img->height * sizeof(uint32_t)),
+               "wrong gameplay art for style %u control %u", game_style, i);
+         free(expected.pixels);
+      }
+   }
    if (overlay_builtin_keyboard_find(data->overlay_path))
    {
       const struct overlay_builtin_keyboard *keyboard = overlay_builtin_keyboard_find(data->overlay_path);
@@ -1147,7 +1182,8 @@ static unsigned run_load(unsigned overlays, unsigned descs,
    clock_step = step;
 
    if (!task_push_overlay_load_default(overlay_cb, cfg,
-            disable_motion ? OVERLAY_LOADER_NO_ANIM : 0, NULL))
+            (game_style << OVERLAY_LOADER_BUTTON_SHIFT)
+            | (disable_motion ? OVERLAY_LOADER_NO_ANIM : 0), NULL))
    {
       CHECK(false, "overlay task push failed");
       task_queue_deinit();
@@ -2004,6 +2040,14 @@ int main(void)
       return 1;
    }
 
+   check_game_style = true;
+   for (game_style = 0; game_style <= 4; game_style++)
+   {
+      run_load(1, 6, 0);
+      CHECK(loaded_descs == 6, "game style fixture failed to load");
+   }
+   game_style = 0;
+   check_game_style = false;
    lane_preferred_gamepad();
    lane_shape_style();
    lane_motion_time();

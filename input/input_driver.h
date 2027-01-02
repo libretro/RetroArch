@@ -2632,6 +2632,7 @@ const char *input_overlay_assigned(void);
 const char *input_overlay_gameplay_path(void);
 
 void input_overlay_init(void);
+bool input_overlay_button_style_changed(void);
 
 void input_overlay_check_mouse_cursor(void);
 #endif

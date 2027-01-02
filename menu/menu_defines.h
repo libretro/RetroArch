@@ -22,6 +22,7 @@
 #include <retro_common_api.h>
 
 #include "../audio/audio_defines.h"
+#include "../input/overlay_button_style.h"
 
 RETRO_BEGIN_DECLS
 
@@ -546,16 +547,6 @@ enum rgui_aspect_ratio_lock
    RGUI_ASPECT_RATIO_LOCK_INTEGER,
    RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN,
    RGUI_ASPECT_RATIO_LOCK_LAST
-};
-
-enum overlay_editor_button_style
-{
-   OVERLAY_BUTTONS_RETROPAD = 0,
-   OVERLAY_BUTTONS_XBOX,
-   OVERLAY_BUTTONS_PLAYSTATION,
-   OVERLAY_BUTTONS_NINTENDO,
-   OVERLAY_BUTTONS_AUTO,
-   OVERLAY_BUTTONS_LAST
 };
 
 enum menu_button_style

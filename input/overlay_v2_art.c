@@ -169,6 +169,8 @@ static const char *const primitives[] = {
    "pad-classic", "pad-split", "pad-disc",
    "pad-fight", "pad-square", "pad-sectors",
    "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft",
+   "label_PAD_LB", "label_PAD_RB", "label_LT", "label_RT",
+   "label_ZL", "label_ZR", "label_VIEW",
    "label_MENU", "label_START", "label_L2", "label_R2",
    "label_SAVE", "label_LOAD", "label_NEXT", "label_SLOW",
    "label_LEFT_A", "label_LEFT_B", "label_LEFT_X", "label_LEFT_Y",
@@ -775,6 +777,7 @@ static const char *overlay_art_key_legend(const char *text)
       { "LEFT", "<" }, { "RIGHT", ">" }, { "UP", "^" }, { "DOWN", "v" },
       { "QUO", "'" }, { "COM", "," }, { "DOT", "." }, { "SL", "/" },
       { "DIV", "/" }, { "MUL", "*" }, { "SUB", "-" }, { "ADD", "+" },
+      { "PAD_LB", "LB" }, { "PAD_RB", "RB" },
       { "LB", "[" }, { "RB", "]" }, { "SEM", ";" }, { "EQ", "=" },
       { "BSL", "\\" }, { "TIL", "`" }, { "BS", "~" }, { "SH", "!" }
    };

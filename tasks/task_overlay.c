@@ -41,6 +41,7 @@
 #include "../gfx/gfx_surface.h"
 #include "../input/input_driver.h"
 #include "../input/input_overlay.h"
+#include "../input/overlay_button_style.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/input_remapping.h"
 #include "../led/led_defines.h"
@@ -168,6 +169,7 @@ struct overlay_loader
 
    uint16_t overlay_types;
 
+   uint8_t button_style;
    uint8_t flags;
 };
 
@@ -585,6 +587,62 @@ static void task_overlay_image_done(struct overlay *overlay)
    overlay->pos           = 0;
 }
 
+/* Only replace standard gamepad marks. Custom art and chord bindings
+ * have no unambiguous single controller legend. Keep the style suffix
+ * and use the rendered reference as the texture cache key. */
+static bool task_overlay_button_ref(const struct overlay_desc *desc,
+      unsigned style, const char *ref, char *out, size_t size)
+{
+   static const struct
+   {
+      unsigned id;
+      const char *kind[OVERLAY_BUTTONS_AUTO];
+   } marks[] = {
+      { RETRO_DEVICE_ID_JOYPAD_A, {"button_a", "button_b", "button_circle", "button_a"} },
+      { RETRO_DEVICE_ID_JOYPAD_B, {"button_b", "button_a", "button_cross", "button_b"} },
+      { RETRO_DEVICE_ID_JOYPAD_X, {"button_x", "button_y", "button_triangle", "button_x"} },
+      { RETRO_DEVICE_ID_JOYPAD_Y, {"button_y", "button_x", "button_square", "button_y"} },
+      { RETRO_DEVICE_ID_JOYPAD_L, {"button_l", "label_PAD_LB", "button_l1", "button_l"} },
+      { RETRO_DEVICE_ID_JOYPAD_R, {"button_r", "label_PAD_RB", "button_r1", "button_r"} },
+      { RETRO_DEVICE_ID_JOYPAD_L2, {"button_l2", "label_LT", "button_l2", "label_ZL"} },
+      { RETRO_DEVICE_ID_JOYPAD_R2, {"button_r2", "label_RT", "button_r2", "label_ZR"} },
+      { RETRO_DEVICE_ID_JOYPAD_START, {"button_start", "label_MENU", "button_start", "label_ADD"} },
+      { RETRO_DEVICE_ID_JOYPAD_SELECT, {"button_select", "label_VIEW", "button_select", "label_SUB"} }
+   };
+   static const char *const standard[] = {
+      "button_a", "button_b", "button_x", "button_y", "button_circle",
+      "button_cross", "button_triangle", "button_square", "button_l",
+      "button_r", "button_l1", "button_r1", "button_l2", "button_r2",
+      "button_select", "button_start", "round_L1", "round_R1", "round_L2",
+      "round_R2", "label_START", "label_SELECT", "label_L2", "label_R2"
+   };
+   unsigned i;
+   size_t n;
+   if (!style || style > OVERLAY_BUTTONS_AUTO || desc->type != OVERLAY_TYPE_BUTTONS
+         || strncmp(ref, "@shape/", 7))
+      return false;
+   ref += 7;
+   n = strcspn(ref, "/");
+   for (i = 0; i < ARRAY_SIZE(standard); i++)
+      if (strlen(standard[i]) == n && !strncmp(standard[i], ref, n))
+         break;
+   if (i == ARRAY_SIZE(standard))
+      return false;
+   for (i = 0; i < ARRAY_SIZE(marks); i++)
+      if (BIT256_GET(desc->button_mask, marks[i].id))
+      {
+         int len;
+         input_bits_t single;
+         BIT256_CLEAR_ALL(single);
+         BIT256_SET(single, marks[i].id);
+         if (memcmp(single.data, desc->button_mask.data, sizeof(single.data)))
+            return false;
+         len = snprintf(out, size, "@shape/%s%s", marks[i].kind[style - 1], ref + n);
+         return len > 0 && (size_t)len < size;
+      }
+   return false;
+}
+
 static bool task_overlay_load_image_texture(
       overlay_loader_t *loader,
       struct overlay *overlay,
@@ -594,9 +652,18 @@ static bool task_overlay_load_image_texture(
       enum overlay_art_layer layer)
 {
    char capsule_key[128];
+   char styled_ref[256];
    const char *cache_key = rel_path;
    unsigned w = 0, h = 0;
    size_t img_idx;
+   if (loader->button_style && desc && loader->format_version == 2
+         && layer == OVERLAY_ART_WHOLE
+         && task_overlay_button_ref(desc, loader->button_style, rel_path,
+               styled_ref, sizeof(styled_ref)))
+   {
+      cache_key = rel_path = styled_ref;
+      copy_path = true;
+   }
    if (desc && loader->format_version == 2 && !strncmp(rel_path, "@shape/capsule", 14)
          && (!rel_path[14] || rel_path[14] == '/'))
    {
@@ -2241,6 +2308,7 @@ static void task_overlay_handler(retro_task_t *task)
       data->overlays                    = loader->overlays;
       data->active                      = loader->active;
       data->size                        = loader->size;
+      data->button_style                = loader->button_style;
       data->flags                       = loader->flags;
       data->overlay_types               = loader->overlay_types;
       data->overlay_path                = loader->overlay_path;
@@ -2344,6 +2412,7 @@ bool task_push_overlay_load_default(
       }
    }
 
+   loader->button_style = (flags >> OVERLAY_LOADER_BUTTON_SHIFT) & 7;
    loader->flags           |= (uint8_t)(flags
          & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM
             | OVERLAY_LOADER_KEY_LEGENDS | OVERLAY_LOADER_THEME_MASK));

@@ -17439,7 +17439,8 @@ void retroarch_menu_running_finished(bool quit)
             false, false);
 #ifdef HAVE_OVERLAY
    if (menu_st->overlay_reload_pending
-         || (settings && settings->bools.input_overlay_hide_in_menu))
+         || (settings && (settings->bools.input_overlay_hide_in_menu
+               || input_overlay_button_style_changed())))
    {
       menu_st->overlay_reload_pending = false;
       if (!quit && settings)

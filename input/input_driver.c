@@ -46,6 +46,7 @@
 #endif
 
 #include "input_driver.h"
+#include "overlay_button_style.h"
 #ifdef HAVE_THREADS
 #include "input_key_lane.h"
 #endif
@@ -15386,6 +15387,7 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->builtin_keyboard = overlay_builtin_keyboard_find(ol->path) != NULL;
    if (ol->builtin_keyboard)
    {
+      ol->button_style = data->button_style;
       ol->keyboard_theme = (data->flags & OVERLAY_LOADER_THEME_MASK)
             >> OVERLAY_LOADER_THEME_SHIFT;
       ol->one_handed = string_is_equal(ol->path, OVERLAY_V2_OSK_ONE_HANDED);
@@ -15735,6 +15737,38 @@ static const char *input_overlay_path(bool want_osk)
    return input_overlay_gameplay_path();
 }
 
+/* Zero preserves preset artwork. Resolve Auto on the main thread before
+ * handing the immutable style to the overlay task. */
+static unsigned input_overlay_requested_style;
+
+static unsigned input_overlay_game_style(settings_t *settings)
+{
+   unsigned style = settings->uints.input_overlay_editor_button_style;
+   if (!settings->bools.input_overlay_use_editor_button_style)
+      return 0;
+#ifdef HAVE_MENU
+   if (style == OVERLAY_BUTTONS_AUTO)
+   {
+      const struct menu_state *menu = menu_state_get_ptr();
+      unsigned pad = menu->legend_pad;
+      if (pad >= MAX_USERS || menu->legend_profile != pad + 1)
+         pad = settings->uints.input_joypad_index[0];
+      switch (pad < MAX_USERS ? menu_button_pad_family(pad) : MENU_BUTTONS_AUTO)
+      {
+         case MENU_BUTTONS_XBOX:        return OVERLAY_BUTTONS_XBOX + 1;
+         case MENU_BUTTONS_NINTENDO:    return OVERLAY_BUTTONS_NINTENDO + 1;
+         case MENU_BUTTONS_PLAYSTATION: return OVERLAY_BUTTONS_PLAYSTATION + 1;
+      }
+   }
+#endif
+   return style < OVERLAY_BUTTONS_AUTO ? style + 1 : OVERLAY_BUTTONS_RETROPAD + 1;
+}
+
+bool input_overlay_button_style_changed(void)
+{
+   return input_overlay_requested_style != input_overlay_game_style(config_get_ptr());
+}
+
 void input_overlay_init(void)
 {
    settings_t *settings           = config_get_ptr();
@@ -15747,6 +15781,8 @@ void input_overlay_init(void)
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
    bool builtin_keyboard          = overlay_builtin_keyboard_find(path_overlay) != NULL;
+   unsigned button_style          = want_osk || builtin_keyboard || input_remote_pad_active()
+         ? 0 : input_overlay_game_style(settings);
    unsigned theme                 = builtin_keyboard
          && settings->uints.input_osk_overlay_theme < OVERLAY_KEYBOARD_THEME_COUNT
          ? settings->uints.input_osk_overlay_theme : OVERLAY_KEYBOARD_CLASSIC;
@@ -15758,6 +15794,7 @@ void input_overlay_init(void)
          && (ol->flags & INPUT_OVERLAY_ENABLE)
          && (ol->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
          && ol->keyboard_theme == theme
+         && ol->button_style == button_style
          && string_is_equal(path_overlay, ol->path);
    /* A cached pack is reusable only while it still has something to
     * upload from: the pixels are released once they are on the GPU,
@@ -15767,6 +15804,7 @@ void input_overlay_init(void)
          && (ol_cache->flags & INPUT_OVERLAY_ALIVE)
          && (ol_cache->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
          && ol_cache->keyboard_theme == theme
+         && ol_cache->button_style == button_style
          && string_is_equal(path_overlay, ol_cache->path)
          && input_overlay_has_source(ol_cache);
    bool overlay_hidden            = !ol && overlay_cached;
@@ -15784,6 +15822,12 @@ void input_overlay_init(void)
          && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
       return;
 #endif
+
+   if (input_overlay_requested_style != button_style)
+   {
+      input_overlay_requested_style = button_style;
+      input_overlay_load_generation++;
+   }
 
    /* Cancel if overlays disabled or task already done */
    if (     (!settings->bools.input_overlay_enable && !input_remote_pad_active())
@@ -15813,6 +15857,7 @@ void input_overlay_init(void)
       task_push_overlay_load_default(input_overlay_loaded, path_overlay,
             (want_osk ? OVERLAY_LOADER_IS_OSK : 0)
           | (theme << OVERLAY_LOADER_THEME_SHIFT)
+          | (button_style << OVERLAY_LOADER_BUTTON_SHIFT)
           | (legends ? OVERLAY_LOADER_KEY_LEGENDS : 0)
           | (no_anim  ? OVERLAY_LOADER_NO_ANIM : 0),
             (void*)input_overlay_load_generation);

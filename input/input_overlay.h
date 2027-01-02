@@ -126,6 +126,7 @@ enum OVERLAY_LOADER_FLAGS
    OVERLAY_LOADER_PREDECODED   = (1 << 4),
    /* Snapshot the built-in keyboard theme for the asynchronous loader. */
    OVERLAY_LOADER_THEME_SHIFT  = 5,
+   OVERLAY_LOADER_BUTTON_SHIFT = 8,
    OVERLAY_LOADER_THEME_MASK   = (3 << OVERLAY_LOADER_THEME_SHIFT)
 };
 
@@ -762,6 +763,7 @@ struct input_overlay
    bool builtin_keyboard;
    bool one_handed;
    uint8_t keyboard_theme;
+   uint8_t button_style;
    uint8_t keyboard_locks;
    unsigned edit_repeat_key;
    int64_t edit_repeat_due;
@@ -1042,6 +1044,7 @@ typedef struct
    size_t image_count;
    size_t size;
    uint16_t overlay_types;
+   uint8_t button_style;
    uint8_t flags;
 } overlay_task_data_t;
 

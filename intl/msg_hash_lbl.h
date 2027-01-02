@@ -1824,6 +1824,10 @@ MSG_HASH(
    "input_overlay_editor_button_style"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE,
+   "input_overlay_use_editor_button_style"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OVERLAY_EDITOR_LABELS,
    "input_overlay_editor_labels"
    )

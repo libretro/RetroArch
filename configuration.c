@@ -3487,6 +3487,7 @@ static const struct config_bool_row config_bool_rows[] = {
 #endif
 #ifdef HAVE_OVERLAY
    CFG_ROW(bools.input_osk_overlay_auto_scale, INPUT_OSK_OVERLAY_AUTO_SCALE, DEFAULT_INPUT_OVERLAY_AUTO_SCALE),
+   CFG_ROW(bools.input_overlay_use_editor_button_style, INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE, false),
    CFG_ROW(bools.input_overlay_editor_labels, INPUT_OVERLAY_EDITOR_LABELS, true),
    CFG_ROW(bools.input_overlay_auto_rotate, INPUT_OVERLAY_AUTO_ROTATE, DEFAULT_OVERLAY_AUTO_ROTATE),
    CFG_ROW(bools.input_overlay_touch_screen, INPUT_OVERLAY_TOUCH_SCREEN, DEFAULT_OVERLAY_TOUCH_SCREEN),

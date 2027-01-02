@@ -16195,11 +16195,19 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_BUTTON_STYLE,
-   "Choose controller symbols for the overlay editor. Auto follows the menu controller and uses RetroPad symbols for unknown controllers. Bindings and artwork stay unchanged."
+   "Choose controller symbols for the overlay editor. Auto follows the menu controller and uses RetroPad symbols for unknown controllers. This leaves bindings and preset files unchanged."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE,
+   "Use Editor Button Style in Games"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_LABELS,
    "Editor Toolbar Labels"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE,
+   "Match standard procedural gamepad buttons to the editor style. Turn off to keep the original overlay artwork. Input bindings stay unchanged."
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_LABELS,
