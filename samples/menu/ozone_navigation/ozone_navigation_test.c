@@ -6,6 +6,7 @@
 #include "../../../menu/menu_cbs.h"
 #endif
 #include "../../../input/input_keymaps.h"
+#include "../../../runloop.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -3640,6 +3641,7 @@ static void check_home_game_context(ozone_handle_t *ozone)
             && ozone_grid_hit(h, 400, h->browser.zoom_y) == OZ_GRID_ZOOM
             && ozone_grid_hit(h, 640, h->browser.zoom_y) == OZ_GRID_SORT,
             "All Games toolbar targets follow their values");
+      h->pending_tab = 1; /* A game launched via a playlist tab. */
       h->return_depth = 2;
       h->page_start = 18;
       h->tile = 13;
@@ -3654,6 +3656,34 @@ static void check_home_game_context(ozone_handle_t *ozone)
       CHECK(h->active && h->grid && h->browser.filter && !h->return_depth
             && !h->context.count && h->page_start == 18 && h->tile == 13,
             "Back from gameplay restores the scrolled Favorites grid directly");
+      {
+         runloop_state_t *runloop = runloop_state_get_ptr();
+         struct menu_state *menu = menu_state_get_ptr();
+         uint64_t saved_flags = menu->flags;
+         bool loaded = runloop_content_loaded();
+         runloop->current_core.flags |= RETRO_CORE_FLAG_GAME_LOADED;
+         ozone_toggle(ozone, false);
+         menu->flags &= ~MENU_ST_FLAG_ALIVE;
+         ozone_home_restore_game(ozone);
+         CHECK(!h->active && h->return_depth == 2, "A closing frame cannot consume Back");
+         menu->flags |= MENU_ST_FLAG_PENDING_QUICK_MENU;
+         ozone_toggle(ozone, true);
+         menu->flags |= MENU_ST_FLAG_ALIVE;
+         ozone_home_restore_game(ozone);
+         menu->flags &= ~MENU_ST_FLAG_PENDING_QUICK_MENU;
+         CHECK(h->return_depth == 2 && !h->active && h->grid && h->browser.filter,
+               "Resuming from Favorites keeps the grid through another menu toggle");
+         ozone->depth = 2;
+         ozone_home_restore_game(ozone);
+         CHECK(!h->active, "The suspended grid stays behind Quick Menu");
+         ozone->depth = 1;
+         ozone_home_restore_game(ozone);
+         CHECK(h->active && h->browser.filter && h->page_start == 18 && h->tile == 13,
+               "Repeated Back preserves the selected Favorites tile and page");
+         menu->flags = saved_flags;
+         if (!loaded)
+            runloop->current_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
+      }
       h->page_start = h->tile = 0;
       h->browser.focus = OZ_GRID_FILTER;
       ozone_grid_input(ozone, MENU_ACTION_RIGHT);

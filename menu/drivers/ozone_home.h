@@ -1698,6 +1698,12 @@ static void ozone_home_restore_game(ozone_handle_t *ozone)
    struct menu_state *menu = menu_state_get_ptr();
    if (!h->return_depth || ozone->depth >= h->return_depth)
       return;
+   /* An F1 resume from the grid leaves Home at depth one until the
+    * pending Quick Menu push. A closing frame is not a Back action. */
+   if (h->grid && !h->pending_tab && !h->return_count &&
+         (!(menu->flags & MENU_ST_FLAG_ALIVE) ||
+          (menu->flags & MENU_ST_FLAG_PENDING_QUICK_MENU)))
+      return;
    if (ozone->depth == 2)
       menu_entries_pop_stack(&menu->selection_ptr, 0, false);
    ozone_home_cancel_pending(h);

@@ -19937,6 +19937,18 @@ static void ozone_toggle(void *userdata, bool menu_on)
    ozone->more_open = false;
    ozone->more_count = 0;
 
+   /* Resuming from an open grid does not dispatch a playlist entry.
+    * Keep its catalog and selection just as for a launch from a tile.
+    * Rebuilding by index can select another game after History moves
+    * the running game to the front. */
+   if (!menu_on && ozone->home.active && ozone->home.grid &&
+         !ozone->home.return_depth && ozone_home_root(ozone) &&
+         runloop_content_loaded() && !runloop_is_content_switching())
+   {
+      ozone->home.pending_tab = ozone->categories_selection_ptr;
+      ozone->home.return_depth = 2;
+      ozone->home.context.count = 0;
+   }
    ozone->home.active = false;
    ozone_home_cancel_pending(&ozone->home);
    ozone_home_suspend(&ozone->home);
