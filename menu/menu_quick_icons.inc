@@ -466,6 +466,9 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
    const struct quick_column *columns[3];
    bool wanted[QUICK_ICON_COUNT] = {false};
    unsigned c, glyph, missing = 0;
+#ifdef HAVE_THREADS
+   unsigned extra[2], added = 0;
+#endif
 
    columns[0] = &q->root;
    columns[1] = &q->middle;
@@ -508,7 +511,7 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
    /* At the scrolling boundary, prepare the next group on the first
     * animation frame after input. If scrolling overtakes us, include
     * the newly visible icon in the same batch as before. */
-   if (missing <= 1 && !q->level && quick_selected != quick_opened &&
+   if (missing < 4 && !q->level && quick_selected != quick_opened &&
          q->root.focus == (q->root.count - q->root.pinned) / 2 &&
          q->root.start + q->root.count < q->root.total &&
          image_texture_set_has_pool() && !menu_quick_backdrop())
@@ -519,6 +522,7 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
       /* Repeated or already loaded glyphs need no canvas. Look past
        * up to two such rows without growing the four-icon budget. */
       size_t end = row + 6 - missing;
+      bool jump = missing > 1;
       if (!missing && q->focus == 0.0f)
       {
          quick_icons_dirty = true;
@@ -538,6 +542,8 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
             break;
          if (!wanted[glyph] && !GFX_SURFACE_HANDLE(theme->quick[glyph]))
          {
+            if (jump)
+               extra[added++] = glyph;
             wanted[glyph] = true;
             missing++;
          }
@@ -549,6 +555,14 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
          break;
       if (!theme->quick_atlas[c] && quick_build_atlas(theme,wanted,c))
          missing -= 4;
+   }
+   /* A multi-row jump may expose half a sheet. Only pay for the extra
+    * icons if they completed it. A successful pack consumed all four. */
+   if (missing && added)
+   {
+      missing -= added;
+      while (added)
+         wanted[extra[--added]] = false;
    }
 #endif
    if (missing)
