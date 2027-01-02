@@ -315,7 +315,8 @@ static void pr_float(struct rslc_pr *p, float f)
       pr_s(p, p->hlsl ? "asfloat(0x7fc00000u)" : p->msl ? "as_type<float>(0x7fc00000u)" : "(0.0 / 0.0)");
       return;
    }
-   if (f > 3.4e38f || f < -3.4e38f)
+   memcpy(&bits, &f, sizeof(bits));
+   if ((bits & 0x7fffffffu) == 0x7f800000u)
    {
       if (p->hlsl)
          pr_s(p, f < 0 ? "asfloat(0xff800000u)" : "asfloat(0x7f800000u)");
@@ -326,7 +327,6 @@ static void pr_float(struct rslc_pr *p, float f)
       return;
    }
    n = 0;
-   memcpy(&bits, &f, sizeof(bits));
    if (bits >> 31)   /* -0.0 too */
    {
       buf[n++] = '-';

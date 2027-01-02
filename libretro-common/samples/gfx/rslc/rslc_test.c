@@ -1418,7 +1418,18 @@ static void test_float_literals(void)
       0x00000001u, 0x00800000u, 0x38d1b716u, 0x38d1b717u, 0x38d1b718u, 0x3a83126fu,
       0x3dcccccdu, 0x3eaaaaabu, 0x3f7fffffu, 0x3f800000u, 0x3f800001u, 0x411fffffu,
       0x42f6e979u, 0x437f0000u, 0x477fff00u, 0x4b7fffffu, 0x4cbebc20u, 0x4e6e6b27u,
-      0x4e6e6b28u, 0x4e6e6b29u, 0x501502f9u, 0x7f000000u
+      0x4e6e6b28u, 0x4e6e6b29u, 0x501502f9u, 0x7f000000u, 0x7f7fc99eu, 0x7f7fffffu
+   };
+   static const struct
+   {
+      enum rslc_dst dst;
+      unsigned      version;
+      const char   *largest;
+      const char   *infinity;
+   } ends[] = {
+      { RSLC_DST_GLSL, 330, "* 3.40282347e+", "(1.0 / 0.0)" },
+      { RSLC_DST_HLSL, 50, "* 3.40282347e+", "asfloat(0x7f800000u)" },
+      { RSLC_DST_MSL, 20, "* 3.40282347e+", "as_type<float>(0x7f800000u)" }
    };
    char     body[256], want[64], text[2][16384];
    char     err[256];
@@ -1455,6 +1466,22 @@ static void test_float_literals(void)
          CHECK(false);
       }
       rslc_result_free(&r, &o);
+   }
+
+   /* the largest there is, and what is past it, which each has a form for */
+   for (i = 0; i < sizeof(ends) / sizeof(ends[0]); i++)
+   {
+      for (k = 0; k < 2; k++)
+      {
+         sprintf(body, "void main() { o = v * %s; }", k ? "(1.0 / 0.0)" : "3.40282347e+38");
+         if (!stage_of(body, RSLC_STAGE_FRAGMENT, ends[i].dst, ends[i].version, &o, &r, err))
+         {
+            CHECK(false);
+            continue;
+         }
+         CHECK(strstr(r.text, k ? ends[i].infinity : ends[i].largest) != NULL);
+         rslc_result_free(&r, &o);
+      }
    }
 
    strcpy(body, "void main() { o = v * vec4(0.5, 1.25e-7, .75, 3.0) + 16.0 / 255.0; }");
