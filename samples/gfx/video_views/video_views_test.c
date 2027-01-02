@@ -3259,6 +3259,98 @@ static void test_views_cpu_odd_rot_scale(void)
    video_views_cpu_free(&cpu);
 }
 
+/* At its own size a view is turned, or cut, straight into the surface:
+ * every pixel the view's, none past the cut, and no buffer made aside. */
+static void test_cpu_own_size(void)
+{
+   enum { VW = 301, VH = 37, PITCH = 320, W = 320, H = 320 };
+   static uint32_t frame[PITCH * (VH + 2)];
+   static uint32_t out[W * H];
+   unsigned i, x, y, rot, cut565;
+
+   for (rot = 0; rot < 4; rot++)
+      for (cut565 = 0; cut565 < 4; cut565++)
+      {
+         video_views_cpu_t cpu;
+         struct retro_video_view v;
+         video_views_rect_t dst, cut;
+         bool is565  = (cut565 & 1) != 0;
+         bool ok     = true;
+         unsigned tw = (rot & 1) ? VH : VW;
+         unsigned th = (rot & 1) ? VW : VH;
+         int l       = (cut565 & 2) ? 5 : 0;
+         int t       = (cut565 & 2) ? 3 : 0;
+         int r       = (cut565 & 2) ? 7 : 0;
+
+         memset(&cpu, 0, sizeof(cpu));
+         memset(&v, 0, sizeof(v));
+         v.x      = 2;
+         v.y      = 1;
+         v.width  = VW;
+         v.height = VH;
+         cpu.rot  = rot;
+         dst.pos  = VIDEO_POS_PACK(4, 6);
+         dst.dims = VIDEO_SCALE_PACK(tw, th);
+         cut.pos  = VIDEO_POS_PACK(4 + l, 6 + t);
+         cut.dims = VIDEO_SCALE_PACK(tw - l - r, th - t);
+         for (i = 0; i < PITCH * (VH + 2); i++)
+            if (is565)
+               ((uint16_t*)frame)[i] = (uint16_t)(i * 40503u);
+            else
+               frame[i] = 0xff000000u | (i * 2654435761u >> 8);
+         for (i = 0; i < W * H; i++)
+            out[i] = 0x12345678;
+         CHECK(video_views_cpu_draw_view(&cpu,
+                  is565 ? SCALER_FMT_RGB565 : SCALER_FMT_ARGB8888,
+                  SCALER_TYPE_BILINEAR, &v, frame,
+                  PITCH * (is565 ? 2 : 4), (uint8_t*)out, W * 4,
+                  &dst, &cut));
+         for (y = 0; y < H; y++)
+            for (x = 0; x < W; x++)
+            {
+               uint32_t want = 0x12345678;
+               int ox = (int)x - 4, oy = (int)y - 6;
+               if (     ox >= l && oy >= t
+                     && ox < (int)tw - r && oy < (int)th)
+               {
+                  int sx = ox, sy = oy;
+                  if (rot == 1)
+                  {
+                     sx = VW - 1 - oy;
+                     sy = ox;
+                  }
+                  else if (rot == 2)
+                  {
+                     sx = VW - 1 - ox;
+                     sy = VH - 1 - oy;
+                  }
+                  else if (rot == 3)
+                  {
+                     sx = oy;
+                     sy = VH - 1 - ox;
+                  }
+                  i = (unsigned)((sy + 1) * PITCH + sx + 2);
+                  if (is565)
+                  {
+                     uint32_t c = ((uint16_t*)frame)[i];
+                     uint32_t cr = c >> 11, cg = (c >> 5) & 63, cb = c & 31;
+                     want = 0xff000000u
+                        | ((cr << 3 | cr >> 2) << 16)
+                        | ((cg << 2 | cg >> 4) << 8)
+                        |  (cb << 3 | cb >> 2);
+                  }
+                  else
+                     want = frame[i];
+               }
+               if (out[y * W + x] != want)
+                  ok = false;
+            }
+         CHECK(ok);
+         CHECK(!cpu.turned && !cpu.scratch);
+         video_views_cpu_free(&cpu);
+      }
+}
+
 /* The CPU drivers' blend of a canvas's halves. */
 static void test_blend(void)
 {
@@ -11946,6 +12038,7 @@ int main(void)
    test_cpu_compose_over();
    test_layout_copy();
    test_cpu_scale_none();
+   test_cpu_own_size();
    test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();
