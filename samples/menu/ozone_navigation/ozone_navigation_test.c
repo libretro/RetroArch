@@ -3802,6 +3802,14 @@ static void check_video_views(ozone_handle_t *ozone)
                "Focused volume is independent of the track title");
          retro_atomic_store_release_int(&ozone_side_controls, 0);
 #endif
+         view->state.seeking = true;
+         view->state.seek_target_us = 7000000;
+         strlcpy(view->title, "Track 02", sizeof(view->title));
+         ozone_music_publish(view);
+         gfx_media_receive_slot(&ozone_music_slots);
+         CHECK(ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)].position_us == 7000000,
+               "Gameplay clock previews the pending seek");
+         view->state.seeking = false;
          ozone_music_publish(NULL);
          gfx_media_receive_slot(&ozone_music_slots);
          CHECK(!ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)].title[0],

@@ -47,6 +47,9 @@
 #ifdef HAVE_MENU
 #include "../menu/menu_defines.h"
 #include "../menu/menu_driver.h"
+#ifdef HAVE_OZONE
+#include "../menu/menu_media_controls.h"
+#endif
 #endif
 
 #include "../configuration.h"
@@ -2458,6 +2461,16 @@ static void gfx_widgets_remote_pad(video_frame_info_t *info,
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
+/* Keep minutes compact below one hour, including fractional seconds. */
+static const char *gfx_widgets_track_time(char *buf, size_t size,
+      int64_t us, int64_t duration)
+{
+   menu_media_controls_time(buf, size, us, duration);
+   if (buf[0] == '0' && buf[1] == ':')
+      return buf + (buf[2] == '0' ? 3 : 2);
+   return buf;
+}
+
 /* Shorten long UTF-8 filenames in bounded steps on narrow insets. */
 static size_t gfx_widgets_track_fit(gfx_widget_font_data_t *font,
       const char **name, unsigned room, char *buf, size_t capacity)
@@ -2517,7 +2530,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned end = track->selected && *track->below ? 3 : 2;
    unsigned y = 0, height = (end - first) * band;
    bool hints = detached && !track->selected && vh >= 2 * band;
-   unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
+   char stamp[24];
    unsigned room, clock_width, baseline;
    char time[40], clipped[192];
    unsigned title_x, level_width = 0;
@@ -2634,8 +2647,8 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    }
    if ((!detached && h < 3 * band) || w < 6 * line)
       return;
-   snprintf(time, sizeof(time), "%s%u:%02u", track->paused ? "II  " : "",
-         seconds / 60, seconds % 60);
+   snprintf(time, sizeof(time), "%s%s", track->paused ? "II  " : "",
+         gfx_widgets_track_time(stamp, sizeof(stamp), track->position_us, track->duration_us));
    clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
    if (clock_width + 3 * pad >= w)
       return;
@@ -2660,6 +2673,19 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       }
    }
 #endif
+   /* Reserve space for the title before adding the optional duration. */
+   if (track->focused && track->duration_us > 0 && room > 5 * line)
+   {
+      size_t used = strlen(time);
+      int n = snprintf(time + used, sizeof(time) - used, " / %s",
+            gfx_widgets_track_time(stamp, sizeof(stamp), track->duration_us, track->duration_us));
+      int width = n > 0 && (size_t)n < sizeof(time) - used
+            ? font_driver_get_message_width(font->font, time, used + n, 1.0f) : 0;
+      if (width > (int)clock_width && (unsigned)width - clock_width <= room - 5 * line)
+         room -= (unsigned)width - clock_width;
+      else
+         time[used] = 0;
+   }
    len = gfx_widgets_track_fit(font, &title, room, clipped, sizeof(clipped));
    if (!len && !level_width)
       return;

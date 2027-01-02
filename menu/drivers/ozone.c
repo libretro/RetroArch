@@ -762,7 +762,8 @@ static void ozone_music_publish(const ozone_player_view_t *view)
       info->volume = view->volume;
 #endif
       utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
-      info->position_us = view->state.position_us;
+      info->position_us = view->state.seeking
+            ? view->state.seek_target_us : view->state.position_us;
       info->duration_us = view->state.duration_us;
       info->paused = view->state.paused;
    }
