@@ -654,7 +654,9 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
       if (overlay_canvas.style_scope != MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE)
       {
          unsigned style = focus == OVERLAY_BUTTONS_AUTO + 1 ? 0 : focus;
-         bool ok = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE
+         bool ok = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_CONTROL_STYLE
+               ? overlay_editor_set_control_style(*overlay_canvas.selection, style)
+               : overlay_canvas.style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE
                ? overlay_editor_set_page_style(style) : overlay_editor_set_layout_style(style);
          if (!ok)
          {
@@ -711,6 +713,13 @@ static void overlay_canvas_style_page(void *ctx, unsigned dims,
       crop[3] = MIN(1.0f, (1-v[1]+b) / (2*b));
       overlay_canvas_sprite(ctx, dims, rect, blend, crop, c,
             x+l, y+t, r-l, d-t);
+      if (frame->style_scope == MSG_OVERLAY_EDIT_CONTROL_STYLE && i == frame->selected)
+      {
+         rect(ctx, dims, x+l, y+t, r-l, 1, 0xff48dacc);
+         rect(ctx, dims, x+l, y+d-1, r-l, 1, 0xff48dacc);
+         rect(ctx, dims, x+l, y+t, 1, d-t, 0xff48dacc);
+         rect(ctx, dims, x+r-1, y+t, 1, d-t, 0xff48dacc);
+      }
    }
 }
 
@@ -754,6 +763,7 @@ static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
          label(ctx, dims, w/24, mid, font, "*", 0xffffce54);
       label(ctx, dims, w/6, i == OVERLAY_BUTTONS_AUTO ? mid-font/2 : mid,
             font, msg_hash_to_str(i != OVERLAY_BUTTONS_AUTO ? names[i] :
+                  frame->style_scope == MSG_OVERLAY_EDIT_CONTROL_STYLE ? MSG_OVERLAY_EDIT_USE_PAGE :
                   frame->style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE ? MSG_OVERLAY_EDIT_USE_LAYOUT :
                   frame->style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE ? MSG_OVERLAY_EDIT_USE_GLOBAL :
                   names[i]), ink);

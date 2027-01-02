@@ -143,7 +143,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 23
+#define CANVAS_TOOL_ROWS 24
 enum canvas_group_menu
 {
    CANVAS_GROUP_NONE = 0,
@@ -870,10 +870,14 @@ static void overlay_canvas_publish_marks(struct canvas_bank *bank,
 
 /* Reuse the comparison marks for plain controls. Custom finishes need
  * their own raster. Frame references keep those alive across focus changes. */
-static void overlay_canvas_style_layout(struct canvas_bank *bank, unsigned style)
+static void overlay_canvas_style_layout(struct canvas_bank *bank,
+      unsigned style, unsigned selected, unsigned inherited)
 {
    unsigned i, budget = 3;
-   if (bank->layout_style != style)
+   /* Keep a preview of original artwork distinct from closing the picker. */
+   unsigned key = overlay_canvas.style_focus
+         ? 1 + style + inherited * (OVERLAY_BUTTONS_AUTO + 1) : 0;
+   if (bank->layout_style != key)
    {
       for (i = 0; i < bank->layout_ready; i++)
       {
@@ -882,15 +886,24 @@ static void overlay_canvas_style_layout(struct canvas_bank *bank, unsigned style
          bank->sprites[i].style_mark = 0;
       }
       bank->layout_ready = 0;
-      bank->layout_style = style;
+      bank->layout_style = key;
    }
-   if (!style)
+   if (!key)
       return;
    while (bank->layout_ready < bank->prepared && budget)
    {
       unsigned index = bank->layout_ready;
       const char *paint = overlay_button_paint(overlay_editor_art(index));
-      if (paint)
+      unsigned effective = style;
+      if (overlay_canvas.style_scope != MSG_OVERLAY_EDIT_CONTROL_STYLE || index != selected)
+      {
+         unsigned specific = overlay_editor_control_style(index);
+         if (specific)
+            effective = specific;
+         else if (overlay_canvas.style_scope == MSG_OVERLAY_EDIT_CONTROL_STYLE)
+            effective = inherited;
+      }
+      if (effective && paint)
       {
          char binding[96];
          overlay_editor_value(index, OVERLAY_EDIT_BINDING, binding, sizeof(binding));
@@ -902,14 +915,14 @@ static void overlay_canvas_style_layout(struct canvas_bank *bank, unsigned style
             if (!*paint)
             {
                bank->sprites[index].style_mark =
-                     (style - 1) * ARRAY_SIZE(overlay_button_marks) + i + 1;
+                     (effective - 1) * ARRAY_SIZE(overlay_button_marks) + i + 1;
                break;
             }
             else
             {
                char ref[256];
                int n = snprintf(ref, sizeof(ref), "%s%s",
-                     overlay_button_marks[i].ref[style - 1], paint);
+                     overlay_button_marks[i].ref[effective - 1], paint);
                if (n <= 0 || (size_t)n >= sizeof(ref))
                   break;
                p = overlay_canvas_make_preview(ref, 128, 128, bank->software);
@@ -1053,23 +1066,30 @@ static void overlay_canvas_publish(void)
       unsigned global = overlay_canvas_configured_style();
       unsigned layout = overlay_editor_layout_style();
       bool page = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_PAGE_STYLE;
-      bool local = page || overlay_canvas.style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE;
-      unsigned current = page ? overlay_editor_page_style() : layout;
-      unsigned inherited = page && layout ? layout - 1 : global;
+      bool control = overlay_canvas.style_scope == MSG_OVERLAY_EDIT_CONTROL_STYLE;
+      bool local = control || page || overlay_canvas.style_scope == MSG_OVERLAY_EDIT_LAYOUT_STYLE;
+      unsigned current = control ? overlay_editor_control_style(selected)
+            : page ? overlay_editor_page_style() : layout;
+      unsigned parent = control ? overlay_editor_page_style() : 0;
+      unsigned inherited;
+      if (!parent && (control || page))
+         parent = layout;
+      inherited = parent ? parent - 1 : global;
       frame->style_scope = overlay_canvas.style_scope;
       frame->style_current = local
             ? (current ? current - 1 : OVERLAY_BUTTONS_AUTO) : global;
       bank->preview_style = overlay_canvas_auto_style(menu_state_get_ptr());
       frame->style_auto = local && inherited != OVERLAY_BUTTONS_AUTO
             ? inherited : bank->preview_style;
-      frame->original_art = local && !(page && layout) &&
+      frame->original_art = local && !parent &&
             !config_get_ptr()->bools.input_overlay_use_editor_button_style;
       overlay_canvas_publish_marks(bank, frame);
       overlay_canvas_style_layout(bank, frame->style_focus == OVERLAY_BUTTONS_AUTO + 1
-            ? (frame->original_art ? 0 : frame->style_auto + 1) : frame->style_focus);
+            ? (frame->original_art ? 0 : frame->style_auto + 1) : frame->style_focus,
+            selected, frame->original_art ? 0 : frame->style_auto + 1);
    }
    else if (bank->layout_style)
-      overlay_canvas_style_layout(bank, 0);
+      overlay_canvas_style_layout(bank, 0, 0, 0);
    frame->map_settings = overlay_canvas.map_settings;
    frame->map_size = overlay_canvas_map_size();
    frame->map_corner = overlay_canvas_map_corner();

@@ -391,6 +391,22 @@ static void editor_key(char *buf, size_t size, unsigned index, const char *suffi
    snprintf(buf, size, "overlay%u_desc%u%s", editor_page, index, suffix);
 }
 
+unsigned overlay_editor_control_style(unsigned index)
+{
+   char key[64];
+   editor_key(key, sizeof(key), index, OVERLAY_CONTROL_STYLE_SUFFIX);
+   return overlay_preset_style(editor_doc, key);
+}
+
+bool overlay_editor_set_control_style(unsigned index, unsigned style)
+{
+   char key[64];
+   if (index >= overlay_editor_count())
+      return false;
+   editor_key(key, sizeof(key), index, OVERLAY_CONTROL_STYLE_SUFFIX);
+   return editor_set_button_style(key, style);
+}
+
 static const char *editor_desc(unsigned index, const char *suffix)
 {
    char key[64];

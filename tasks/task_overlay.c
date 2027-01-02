@@ -171,7 +171,7 @@ struct overlay_loader
    uint16_t overlay_types;
 
    uint8_t button_style; /* Request identity for the overlay cache. */
-   uint8_t layout_style, render_style;
+   uint8_t layout_style, page_style, render_style;
    uint8_t flags;
 };
 
@@ -827,7 +827,7 @@ static void task_overlay_load_desc_image(
    if (!desc_idx && loader->format_version == 2 && !(loader->flags & OVERLAY_LOADER_IS_OSK))
    {
       unsigned style = overlay_preset_page_style(loader->conf, ol_idx);
-      loader->render_style = style ? style : loader->layout_style;
+      loader->page_style = style ? style : loader->layout_style;
    }
 
    /* Hidden artwork keeps the descriptor and its input region active. */
@@ -849,6 +849,18 @@ static void task_overlay_load_desc_image(
       bool split = m && m->fixed_rim;
       bool pair = (loader->flags & OVERLAY_LOADER_KEY_LEGENDS)
             && m && m->keycap && task_overlay_has_shift_legend(desc->retro_key_idx);
+      loader->render_style = loader->page_style;
+      if (loader->format_version == 2 && !(loader->flags & OVERLAY_LOADER_IS_OSK)
+            && desc->type == OVERLAY_TYPE_BUTTONS && !strncmp(ref, "@shape/", 7))
+      {
+         unsigned style;
+         snprintf(overlay_desc_image_key, sizeof(overlay_desc_image_key),
+               "overlay%u_desc%u" OVERLAY_CONTROL_STYLE_SUFFIX, ol_idx, desc_idx);
+         style = overlay_preset_style(loader->conf, overlay_desc_image_key);
+         if (style)
+            loader->render_style = style;
+      }
+
       if (desc->shaft)
       {
          if (!task_overlay_load_image_texture(loader, overlay, image,

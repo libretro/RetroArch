@@ -1571,7 +1571,13 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_set_page_style(2));
    REQUIRE(overlay_editor_undo() && !overlay_editor_page_style());
    REQUIRE(overlay_editor_redo() && overlay_editor_page_style() == 2);
+   REQUIRE(!overlay_editor_set_control_style(overlay_editor_count(), 1));
+   REQUIRE(!overlay_editor_set_control_style(0, 5));
+   REQUIRE(overlay_editor_set_control_style(0, 3));
+   REQUIRE(overlay_editor_undo() && !overlay_editor_control_style(0));
+   REQUIRE(overlay_editor_redo() && overlay_editor_control_style(0) == 3);
    REQUIRE(overlay_editor_duplicate_page() && overlay_editor_page_count() == 14);
+   REQUIRE(overlay_editor_control_style(0) == 3 && overlay_editor_set_control_style(0, 1));
    REQUIRE(overlay_editor_page_style() == 2 && overlay_editor_set_page_style(4));
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/circle/ff4040e6/ff4040e6/0"));
    REQUIRE(overlay_editor_transfer(1, false, n, NULL, overlay_editor_count(), &transferred));
@@ -1592,8 +1598,11 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
    REQUIRE(overlay_editor_layout_style() == 3);
    REQUIRE(overlay_editor_select_page(0) && overlay_editor_page_style() == 2);
+   REQUIRE(overlay_editor_control_style(0) == 3 && !overlay_editor_control_style(1));
    REQUIRE(overlay_editor_select_page(1) && !overlay_editor_page_style());
    REQUIRE(overlay_editor_select_page(13) && overlay_editor_page_style() == 4);
+   REQUIRE(overlay_editor_control_style(0) == 1 && overlay_editor_set_control_style(0, 0));
+   REQUIRE(!overlay_editor_control_style(0));
    REQUIRE(overlay_editor_set_page_style(0) && !overlay_editor_page_style());
    REQUIRE(overlay_editor_select_page(0) && overlay_editor_page_style() == 2);
    REQUIRE(overlay_editor_set_layout_style(0) && !overlay_editor_layout_style());

@@ -182,6 +182,9 @@ bool overlay_editor_set_layout_style(unsigned style);
 /* Zero inherits the layout style, including its global fallback. */
 unsigned overlay_editor_page_style(void);
 bool overlay_editor_set_page_style(unsigned style);
+/* Zero inherits the page style. */
+unsigned overlay_editor_control_style(unsigned index);
+bool overlay_editor_set_control_style(unsigned index, unsigned style);
 bool overlay_editor_rename_layer(unsigned index, const char *name);
 bool overlay_editor_hidden(unsigned index);
 bool overlay_editor_toggle_layer(unsigned index, bool visibility);

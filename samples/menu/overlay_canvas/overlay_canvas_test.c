@@ -494,7 +494,17 @@ bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibili
 }
 const char *overlay_editor_control_label(unsigned i) { return layer_name; }
 const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
-static unsigned layout_style, page_style;
+static unsigned layout_style, page_style, control_style;
+unsigned overlay_editor_control_style(unsigned index)
+{
+   return index == 2 ? control_style : 0;
+}
+bool overlay_editor_set_control_style(unsigned index, unsigned style)
+{
+   assert(index == 2);
+   control_style = style;
+   return true;
+}
 unsigned overlay_editor_page_style(void) { return page_style; }
 bool overlay_editor_set_page_style(unsigned style)
 {
@@ -2816,6 +2826,10 @@ static void check_style_selector(unsigned dims)
    stick_settings.flags &= ~SETTINGS_FLG_MODIFIED;
    overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_TOOLS, MENU_ACTION_OK);
    for (i = 0; i < overlay_canvas.context.tool_count; i++)
+      if (overlay_canvas.context.tools[i] == MSG_OVERLAY_EDIT_CONTROL_STYLE)
+         break;
+   assert(i < overlay_canvas.context.tool_count);
+   for (i = 0; i < overlay_canvas.context.tool_count; i++)
       if (overlay_canvas.context.tools[i] == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE)
          break;
    assert(i < overlay_canvas.context.tool_count && overlay_canvas.context.tool_count <= CANVAS_TOOL_ROWS);
@@ -2896,6 +2910,32 @@ static void check_style_selector(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(page_style == OVERLAY_BUTTONS_RETROPAD+1);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_CONTROL_STYLE, MENU_ACTION_OK);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->style_auto == OVERLAY_BUTTONS_RETROPAD && !frame->original_art);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!control_style);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_CONTROL_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->controls[2].software ==
+         frame->marks[OVERLAY_BUTTONS_PLAYSTATION * ARRAY_SIZE(overlay_button_marks) + 2].software);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(control_style == OVERLAY_BUTTONS_PLAYSTATION+1);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_PAGE_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->controls[2].software ==
+         frame->marks[OVERLAY_BUTTONS_PLAYSTATION * ARRAY_SIZE(overlay_button_marks) + 2].software);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_CONTROL_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!control_style && page_style == OVERLAY_BUTTONS_RETROPAD+1);
    assert(overlay_canvas_button_style(&menu) == OVERLAY_BUTTONS_RETROPAD);
    overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_PAGE_STYLE, MENU_ACTION_OK);
    point(&menu, dims, 0, 0, false, MENU_ACTION_UP);

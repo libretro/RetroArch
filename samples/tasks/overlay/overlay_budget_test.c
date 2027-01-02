@@ -422,7 +422,11 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_game_style)
       fputs("overlay_format_version = 2\n", f);
    if (check_game_style && overlays == 3)
-      fputs("overlay0_button_style = nintendo\noverlay2_button_style = invalid\n", f);
+      fputs("overlay0_button_style = nintendo\noverlay2_button_style = invalid\n"
+            "overlay0_desc0_button_style = playstation\n"
+            "overlay0_desc1_button_style = invalid\n"
+            "overlay0_desc2_button_style = xbox\n"
+            "overlay0_desc3_button_style = xbox\n", f);
    if (layout_token)
       fprintf(f, "overlay_button_style = %s\n", layout_token);
    fprintf(f, "overlays = %u\n", overlays);
@@ -550,18 +554,19 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       for (page = 0; page < data->size; page++)
       {
          const struct overlay *ol = data->overlays + page;
-         unsigned style = data->size == 3 && !page ? 4 :
-               layout_expected ? layout_expected : game_style;
+         unsigned style = layout_expected ? layout_expected : game_style;
          for (i = 0; i < 6; i++)
          {
             struct texture_image expected = {0};
             const struct texture_image *img = &ol->load_images[ol->descs[i].image_index];
+            static const unsigned mixed[] = {3, 4, 2, 2, 4, 4};
+            unsigned effective = data->size == 3 && !page ? mixed[i] : style;
             expected.supports_rgba = img->supports_rgba;
-            CHECK(input_overlay_v2_render_art(&expected, kinds[style][i])
+            CHECK(input_overlay_v2_render_art(&expected, kinds[effective][i])
                   && img->width == expected.width && img->height == expected.height
                   && img->pixels && !memcmp(img->pixels, expected.pixels,
                      img->width * img->height * sizeof(uint32_t)),
-                  "wrong gameplay art for style %u control %u", style, i);
+                  "wrong gameplay art for style %u control %u", effective, i);
             free(expected.pixels);
          }
       }

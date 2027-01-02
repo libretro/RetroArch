@@ -506,6 +506,24 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE;
       rows[n++] = MSG_OVERLAY_EDIT_LAYOUT_STYLE;
       rows[n++] = MSG_OVERLAY_EDIT_PAGE_STYLE;
+      if (!multi && !locked)
+      {
+         bool eligible = overlay_editor_control_style(index) != 0;
+         if (!eligible && overlay_button_paint(overlay_editor_art(index)))
+         {
+            char binding[96];
+            unsigned j;
+            overlay_editor_value(index, OVERLAY_EDIT_BINDING, binding, sizeof(binding));
+            for (j = 0; j < ARRAY_SIZE(overlay_button_marks); j++)
+               if (!strcmp(binding, overlay_button_marks[j].binding))
+               {
+                  eligible = true;
+                  break;
+               }
+         }
+         if (eligible)
+            rows[n++] = MSG_OVERLAY_EDIT_CONTROL_STYLE;
+      }
       rows[n++] = MSG_OVERLAY_EDIT_BATCH_OVERVIEW;
       rows[n++] = MSG_OVERLAY_EDIT_BATCH_OPEN;
       rows[n++] = MSG_OVERLAY_EDIT_REPEAT_OPEN;
@@ -518,9 +536,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_LAYERS;
    }
    else if (choice == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE
-         || choice == MSG_OVERLAY_EDIT_LAYOUT_STYLE || choice == MSG_OVERLAY_EDIT_PAGE_STYLE)
+         || choice == MSG_OVERLAY_EDIT_LAYOUT_STYLE || choice == MSG_OVERLAY_EDIT_PAGE_STYLE
+         || choice == MSG_OVERLAY_EDIT_CONTROL_STYLE)
    {
-      unsigned current = choice == MSG_OVERLAY_EDIT_PAGE_STYLE
+      unsigned current = choice == MSG_OVERLAY_EDIT_CONTROL_STYLE
+            ? overlay_editor_control_style(index) : choice == MSG_OVERLAY_EDIT_PAGE_STYLE
             ? overlay_editor_page_style() : overlay_editor_layout_style();
       ctx->open = false;
       overlay_canvas.style_scope = choice;

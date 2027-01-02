@@ -25,6 +25,7 @@ static unsigned overlay_preset_style(config_file_t *conf, const char *key)
    return 0;
 }
 
+#define OVERLAY_CONTROL_STYLE_SUFFIX "_button_style"
 #define OVERLAY_PAGE_STYLE_KEY "overlay%u_button_style"
 
 static unsigned overlay_preset_page_style(config_file_t *conf, unsigned page)
