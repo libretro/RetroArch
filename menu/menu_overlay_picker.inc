@@ -611,6 +611,8 @@ static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index
    bank->edits = (struct overlay_binding_edit*)calloc(bank->count, sizeof(*bank->edits));
    if (!bank->binding_flags)
       bank->binding_flags = (unsigned char*)calloc(bank->count, 1);
+   if (bank->binding_flags)
+      memset(bank->binding_flags, 0, bank->count);
    if (bank->edits && bank->binding_flags)
       for (j = 0; j < bank->count; j++)
       {
@@ -674,7 +676,8 @@ enum canvas_binding_flag
 {
    CANVAS_DUPLICATE = 1,
    CANVAS_UNASSIGNED = 2,
-   CANVAS_MODIFIED = 4
+   CANVAS_MODIFIED = 4,
+   CANVAS_TESTED = 8
 };
 
 /* Only rebuild on entry or a draft change. Match against the whole page,
@@ -693,9 +696,12 @@ static bool overlay_canvas_batch_scan(struct canvas_repeat *r)
    struct binding_slot *slots = (struct binding_slot*)calloc(capacity, sizeof(*slots));
    unsigned j, pos = 0;
    r->duplicates = r->unassigned = r->modified = 0;
-   memset(bank->binding_flags, 0, bank->count);
+   r->tested = r->testable = 0;
    if (!slots)
+   {
+      memset(bank->binding_flags, 0, bank->count);
       return false;
+   }
    for (j = 0; j < bank->count; j++)
    {
       unsigned index = (edits[0].index+j) % bank->count;
@@ -706,6 +712,8 @@ static bool overlay_canvas_batch_scan(struct canvas_repeat *r)
       const unsigned char *p;
       size_t hash = 0;
       struct binding_slot *slot;
+      bool tested = (*flags & CANVAS_TESTED) != 0;
+      *flags = 0;
       if (editable)
       {
          const char *draft = edits[pos++].binding;
@@ -724,6 +732,15 @@ static bool overlay_canvas_batch_scan(struct canvas_repeat *r)
             r->unassigned++;
          }
          continue;
+      }
+      if (*flags & CANVAS_MODIFIED)
+      {
+         r->testable++;
+         if (tested)
+         {
+            *flags |= CANVAS_TESTED;
+            r->tested++;
+         }
       }
       /* Order-independent hash for chords. Resolve collisions by comparing
        * complete bindings, including token boundaries. */
@@ -822,6 +839,18 @@ static void overlay_canvas_batch_jump(struct canvas_repeat *r)
    r->no_match = true;
 }
 
+/* Coverage belongs to a particular control and binding, including when
+ * a swap changes a second control. Preserve it for equivalent chords. */
+static void overlay_canvas_batch_stage(struct canvas_repeat *r,
+      struct overlay_binding_edit *edit, const char *binding)
+{
+   if (!*edit->binding)
+      r->batch_done++;
+   if (!overlay_canvas_same_binding(binding, edit->binding))
+      overlay_canvas.bank->binding_flags[edit->index] &= ~CANVAS_TESTED;
+   snprintf(edit->binding, sizeof(edit->binding), "%s", binding);
+}
+
 static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice)
 {
    struct overlay_binding_edit *edits = overlay_canvas.bank->edits;
@@ -830,14 +859,10 @@ static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice
    {
       struct overlay_binding_edit *other = &edits[r->conflict_pos];
       char value[96];
-      if (!*other->binding)
-         r->batch_done++;
-      snprintf(other->binding, sizeof(other->binding), "%s", choice == 2 ?
+      overlay_canvas_batch_stage(r, other, choice == 2 ?
             overlay_canvas_batch_value(target, value, sizeof(value)) : "nul");
    }
-   if (!*target->binding)
-      r->batch_done++;
-   snprintf(target->binding, sizeof(target->binding), "%s", r->binding);
+   overlay_canvas_batch_stage(r, target, r->binding);
    if (!overlay_canvas_batch_scan(r))
       overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
    if (r->issue_target)
@@ -985,6 +1010,13 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
          if (hit != s->lab_down)
             bank->refresh = true;
          s->lab_down = hit;
+         if (hit && (bank->binding_flags[i] & CANVAS_MODIFIED) &&
+               !(bank->binding_flags[i] & (CANVAS_TESTED | CANVAS_UNASSIGNED)))
+         {
+            bank->binding_flags[i] |= CANVAS_TESTED;
+            r->tested++;
+            bank->refresh = true;
+         }
          if (hit && s->test_edit && used+1 < sizeof(r->batch_label))
          {
             char value[96];
@@ -1004,16 +1036,20 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
 {
    int w = VIDEO_SCALE_W(dims);
    int font = MAX(1, MIN(w/64, bar/3));
-   char timer[16];
+   char timer[16], progress[96];
+   snprintf(progress, sizeof(progress), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_COVERAGE),
+         r->tested, r->testable);
    snprintf(timer, sizeof(timer), "%us", r->seconds);
    rect(ctx, dims, 0, 0, w/6, bar, 0xff48dacc);
    label(ctx, dims, w/12, bar/2, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff101418);
+   label(ctx, dims, 11*w/12, bar/2, font, timer, 0xffffffff);
+   label(ctx, dims, w/2, bar/4, font, progress,
+         r->tested < r->testable ? 0xffffce54 : 0xff48dacc);
    if (*r->batch_label)
       font = MAX(1, MIN(font, (w*2/3)/((int)strlen(r->batch_label)+1)));
-   label(ctx, dims, w/2, bar/2, font, *r->batch_label ? r->batch_label :
+   label(ctx, dims, w/2, 3*bar/4, font, *r->batch_label ? r->batch_label :
          msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_TEST_HINT), 0xffffffff);
-   label(ctx, dims, 11*w/12, bar/2, font, timer, 0xffffffff);
 }
 
 static void overlay_canvas_review_input(struct menu_state *menu_st,
@@ -1122,7 +1158,8 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
       MSG_OVERLAY_EDIT_BATCH_TEST, MSG_OVERLAY_EDIT_REPEAT_APPLY
    };
    static const enum msg_hash_enums columns[] = {
-      MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_BATCH_BEFORE, MSG_OVERLAY_EDIT_BATCH_AFTER
+      MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_BATCH_BEFORE, MSG_OVERLAY_EDIT_BATCH_AFTER,
+      MSG_OVERLAY_EDIT_BATCH_STATUS
    };
    const struct canvas_repeat *r = &frame->repeat;
    unsigned first = r->review_pos / CANVAS_REVIEW_ROWS * CANVAS_REVIEW_ROWS;
@@ -1139,8 +1176,8 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
       label(ctx, dims, (2*i+1)*w/12, h/(2*lines), MIN(font, MAX(1, w/72)), msg_hash_to_str(tools[i]),
             focus ? 0xff101418 : 0xffffffff);
    }
-   for (i = 0; i < 3; i++)
-      label(ctx, dims, (2*i+1)*w/6, 3*h/(2*lines), font, msg_hash_to_str(columns[i]), 0xffadb6c0);
+   for (i = 0; i < 4; i++)
+      label(ctx, dims, (2*i+1)*w/8, 3*h/(2*lines), font, msg_hash_to_str(columns[i]), 0xffadb6c0);
    for (i = 0; i < CANVAS_REVIEW_ROWS && first+i < r->modified; i++)
    {
       const struct canvas_review_row *row = &frame->review[i];
@@ -1150,19 +1187,27 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
       rect(ctx, dims, 0, top, w, height, selected ? 0xff25444c : i%2 ? 0xff1c222b : 0xff222a33);
       if (selected)
          rect(ctx, dims, 0, top, MAX(1, w/160), height, 0xff48dacc);
-      for (j = 0; j < 3; j++)
+      for (j = 0; j < 4; j++)
       {
-         const char *value = !j ? row->name : j == 1 ? row->before : row->after;
+         const char *value = !j ? row->name : j == 1 ? row->before : j == 2 ? row->after :
+               msg_hash_to_str(row->flags & CANVAS_UNASSIGNED ? MSG_OVERLAY_EDIT_BATCH_UNBOUND :
+               row->flags & CANVAS_TESTED ? MSG_OVERLAY_EDIT_BATCH_TESTED : MSG_OVERLAY_EDIT_BATCH_UNTESTED);
          uint32_t color = !j ? 0xffffffff : j == 1 ? 0xffadb6c0 :
+               j == 3 && !(row->flags & CANVAS_UNASSIGNED) ?
+                  (row->flags & CANVAS_TESTED ? 0xff48dacc : 0xffffce54) :
                row->flags & CANVAS_DUPLICATE ? 0xffff926a :
                row->flags & CANVAS_UNASSIGNED ? 0xffc7b5ff : 0xff48dacc;
-         int size = MAX(1, MIN(font, w/(3*((int)strlen(value)+1))));
-         label(ctx, dims, (2*j+1)*w/6, top+height/2, size, value, color);
+         int size = MAX(1, MIN(font, w/(4*((int)strlen(value)+1))));
+         label(ctx, dims, (2*j+1)*w/8, top+height/2, size, value, color);
       }
    }
    snprintf(status, sizeof(status), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_CHANGES),
          r->review_pos+1, r->modified);
-   label(ctx, dims, w/2, h-h/(2*lines), font, status, 0xffffffff);
+   label(ctx, dims, w/4, h-h/(2*lines), font, status, 0xffffffff);
+   snprintf(status, sizeof(status), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_COVERAGE),
+         r->tested, r->testable);
+   label(ctx, dims, 3*w/4, h-h/(2*lines), font, status,
+         r->tested < r->testable ? 0xffffce54 : 0xff48dacc);
 }
 
 static void overlay_canvas_batch_input(struct menu_state *menu_st,

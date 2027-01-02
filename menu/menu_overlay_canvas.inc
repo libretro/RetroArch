@@ -258,7 +258,7 @@ struct canvas_repeat
    unsigned duplicates, unassigned, modified;
    unsigned batch_filter;
    bool issue_target, no_match, reviewing, testing;
-   unsigned review_pos, review_tool;
+   unsigned review_pos, review_tool, tested, testable;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];
@@ -6881,7 +6881,11 @@ draw_controls:
          const float *v = pass > 0 ? frame->hitbox : c->bounds;
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
-         uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
+         bool pending = frame->repeat.batch_count && frame->repeat.testing &&
+               (c->binding_flags & CANVAS_MODIFIED) &&
+               !(c->binding_flags & (CANVAS_TESTED | CANVAS_UNASSIGNED));
+         uint32_t color = pending ? 0xffffce54 :
+               pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
          if (rw <= 0.0f || rh <= 0.0f)
             continue;
          if (pass <= 0 && stick->stick_test &&
@@ -6962,13 +6966,22 @@ draw_controls:
                      rect(ctx, dims, px-dx, py+dy, 2*dx+1, 1, 0xfffff9ea);
                }
             }
-            if (!selected && !c->marked)
+            if (!selected && !c->marked && !pending)
                continue;
          }
          rect(ctx, dims, x0, y0, x1-x0, 1, color);
          rect(ctx, dims, x0, y1, x1-x0, 1, color);
          rect(ctx, dims, x0, y0, 1, y1-y0, color);
          rect(ctx, dims, x1, y0, 1, y1-y0, color);
+         if (pending)
+         {
+            int side = MIN(bar/2, MIN(x1-x0, y1-y0));
+            if (side > 2)
+            {
+               rect(ctx, dims, x1-side, y0, side, side, color);
+               label(ctx, dims, x1-side/2, y0+side/2, MAX(1, side*2/3), "?", 0xff101418);
+            }
+         }
          if (!pass && selected && !frame->multi && !frame->navigating && !frame->pinching &&
                cx+rw <= 1 && cy+rh <= 1 && x1-x0 >= 4 && y1-y0 >= 4)
          {

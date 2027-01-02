@@ -2808,6 +2808,7 @@ static void check_marquee_move(bool reverse)
       assert(!strcmp(overlay_canvas.bank->edits[1].binding, reverse ? "nul" : "b"));
       assert(r->batch_done == 2 && !r->conflict_options);
       assert(!r->duplicates && r->modified == 2 && r->unassigned == (unsigned)reverse);
+      assert(!r->tested && r->testable == (reverse ? 1u : 2u));
       assert(overlay_canvas.bank->binding_flags[0] == (CANVAS_MODIFIED |
             (reverse ? CANVAS_UNASSIGNED : 0)));
       assert(mapping_blocked && r->batch_pos == 1);
@@ -2901,10 +2902,36 @@ static void check_marquee_move(bool reverse)
       point(&menu, dims, 450, 2, false, MENU_ACTION_NOOP);
       assert(r->capture_ready && overlay_canvas_two_touches());
       menu.legend_held[0] = 1u << 8;
+      assert(!r->tested && r->testable == 2);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      if (reverse)
+      {
+         menu.legend_held[0] = 0;
+         menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+         point(&menu, dims, 504, 215, true, MENU_ACTION_NOOP);
+         assert(r->tested == 1 && (overlay_canvas.bank->binding_flags[2] & CANVAS_TESTED));
+         point(&menu, dims, 504, 215, false, MENU_ACTION_NOOP);
+         menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+         menu.legend_held[0] = 1u << 8;
+      }
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      assert(r->tested == 1 && (overlay_canvas.bank->binding_flags[2] & CANVAS_TESTED));
+      assert(!(overlay_canvas.bank->binding_flags[0] & CANVAS_TESTED));
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 20, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 20, 2, false, MENU_ACTION_NOOP);
+      assert(r->reviewing && !mapping_blocked && r->tested == 1);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 450, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 450, 2, false, MENU_ACTION_NOOP);
+      assert(r->testing && r->tested == 1);
+      menu.legend_held[0] = 1u << 8;
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
       assert(overlay_canvas.bank->sprites[2].lab_down && overlay_canvas.bank->sprites[0].lab_down);
       assert(strstr(r->batch_label, "retrok_z") && strstr(r->batch_label, "#3 a"));
+      assert(r->tested == 2 && r->testable == 2);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       menu.legend_held[0] = 1;
       capture_code = 0;
@@ -2927,6 +2954,7 @@ static void check_marquee_move(bool reverse)
       point(&menu, dims, 120, 215, false, MENU_ACTION_NOOP);
       capture_code = 0;
       assert(!r->testing && r->reviewing && !mapping_blocked && r->modified == 2);
+      assert(r->tested == 2 && r->testable == 2);
       assert(!overlay_canvas.bank->sprites[0].lab_down);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, 0, 100, false, MENU_ACTION_DOWN);
@@ -2942,8 +2970,13 @@ static void check_marquee_move(bool reverse)
          assert(r->review_pos == 1 && r->review_tool == 3);
          point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
          assert(r->reviewing && r->modified == 1 && !r->review_pos);
-         assert(!*overlay_canvas.bank->edits[1].binding);
+         assert(r->tested == 1 && r->testable == 1);
          assert(!strcmp(overlay_canvas.bank->edits[0].binding, "a"));
+         overlay_canvas_batch_stage(r, &overlay_canvas.bank->edits[0], "x");
+         assert(overlay_canvas_batch_scan(r));
+         assert(!r->tested && r->testable == 1);
+         assert(!*overlay_canvas.bank->edits[1].binding);
+         assert(!strcmp(overlay_canvas.bank->edits[0].binding, "x"));
          point(&menu, dims, 350, 2, true, MENU_ACTION_NOOP);
          point(&menu, dims, 350, 2, false, MENU_ACTION_NOOP);
          assert(!r->reviewing && !r->modified && !r->batch_done);

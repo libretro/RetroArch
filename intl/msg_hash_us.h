@@ -43566,6 +43566,22 @@ MSG_HASH(
    "No modified bindings"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_COVERAGE,
+   "Tested %u of %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_STATUS,
+   "Test Status"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_TESTED,
+   "Tested"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_UNTESTED,
+   "Untested"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_TEST,
    "Test Layout"
    )
