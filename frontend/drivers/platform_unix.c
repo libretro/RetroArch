@@ -3561,12 +3561,10 @@ static void frontend_unix_get_env(int *argc,
 #endif
 #endif
 
-#ifndef IS_SALAMANDER
-#if defined(ANDROID)
-   dir_check_defaults("host0:app/custom.ini");
-#else
+#if !defined(IS_SALAMANDER) && !defined(ANDROID)
+   /* Android makes the directories its config points at instead,
+    * once the config is loaded (dir_check_config) */
    dir_check_defaults("custom.ini");
-#endif
 #endif
 }
 
