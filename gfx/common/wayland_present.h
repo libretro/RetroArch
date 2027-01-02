@@ -91,6 +91,11 @@ void wl_frame_request(wl_frame_t *frame, struct wl_display *dpy,
 bool wl_frame_wait(wl_frame_t *frame, struct wl_display *dpy,
       retro_time_t timeout_us);
 
+/* The same, but a callback that did not come stays pending; true if
+ * none is. A timeout of 0 only looks. */
+bool wl_frame_wait_keep(wl_frame_t *frame, struct wl_display *dpy,
+      retro_time_t timeout_us);
+
 void wl_frame_cancel(wl_frame_t *frame);
 
 void wl_frame_destroy(wl_frame_t *frame);

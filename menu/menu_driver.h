@@ -1469,6 +1469,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
 #endif
           || id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP
           || id == MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES
+          || id == MENU_ENUM_LABEL_VIDEO_SKIP_LATE_FRAMES
           || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER
           || id == MENU_ENUM_LABEL_VIDEO_SMOOTH
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS
