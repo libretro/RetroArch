@@ -5,6 +5,24 @@
 #include "menu_icon_size.h"
 #include "menu_pointer.h"
 
+#define MUI_ICON_CLEAR 0x00ffffffu
+
+/* Keep this fill outside the size pragmas below so speed builds can
+ * vectorize the stores without reading back partially filled masks. */
+static void mui_icon_clear(uint32_t *out, unsigned count)
+{
+   unsigned i;
+#ifdef __OPTIMIZE_SIZE__
+   for (i = 0; i < 64; i++)
+      out[i] = MUI_ICON_CLEAR;
+   for (i = 64; i < count; i *= 2)
+      memmove(out + i, out, MIN(i, count - i) * sizeof(*out));
+#else
+   for (i = 0; i < count; i++)
+      out[i] = MUI_ICON_CLEAR;
+#endif
+}
+
 /* Fixed MaterialUI textures. Most are 192px white alpha masks tinted
  * by the menu. Optimize these setup functions for size where supported.
  * Old preprocessors must skip the attribute probes entirely. */
@@ -55,19 +73,7 @@ static MUI_ICON_ATTR void mui_icon_list(uint32_t *out, int x, int y, int size, i
       MUI_ICON_BOX(x + size + 8, y, length, size);
    }
 }
-#define MUI_ICON_CLEAR 0x00ffffffu
 #define MUI_ICON_SOLID 0xffffffffu
-
-/* Seed the first 64 transparent white pixels, then double the
- * initialized area with non-overlapping copies. */
-static MUI_ICON_ATTR void mui_icon_clear(uint32_t *out, unsigned count)
-{
-   unsigned i;
-   for (i = 0; i < 64; i++)
-      out[i] = MUI_ICON_CLEAR;
-   for (i = 64; i < count; i *= 2)
-      memmove(out + i, out, MIN(i, count - i) * sizeof(*out));
-}
 
 static MUI_ICON_ATTR void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
 {
