@@ -387,6 +387,11 @@ static INLINE unsigned ozone_icon_alpha_sum(uint32_t a, uint32_t b,
         + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
 }
 
+static INLINE uint32_t ozone_icon_row_bits(const uint32_t *p)
+{
+   return p[0] | p[1] | p[2] | p[3];
+}
+
 /* Resolve directly into the mask prefix or a strided atlas cell. A 4x
  * reduction averages all 16 alpha values before rounding, just once. */
 static INLINE unsigned ozone_icon_resolve_into(uint32_t *p, unsigned limit,
@@ -426,10 +431,21 @@ static INLINE unsigned ozone_icon_resolve_into(uint32_t *p, unsigned limit,
          const uint32_t *row = p + y * OZONE_ICON_SIZE;
          for (x = 0; x < OZONE_ICON_SIZE; x += 4)
          {
+            const uint32_t *block = row + x;
             unsigned i, sum = 0;
+            /* Most of the canvas is transparent. Check all four rows
+             * before counting samples in individual groups. */
+            if (!(ozone_icon_row_bits(block) |
+                  ozone_icon_row_bits(block + OZONE_ICON_SIZE) |
+                  ozone_icon_row_bits(block + 2 * OZONE_ICON_SIZE) |
+                  ozone_icon_row_bits(block + 3 * OZONE_ICON_SIZE)))
+            {
+               *out++ = 0xffffffu;
+               continue;
+            }
             for (i = 0; i < 4; i++)
             {
-               const uint32_t *q = row + x + i * OZONE_ICON_SIZE;
+               const uint32_t *q = block + i * OZONE_ICON_SIZE;
                sum += ozone_icon_alpha_sum(q[0], q[1], q[2], q[3]);
             }
             *out++ = 0xffffffu | (((sum + 8) >> 4) << 24);
