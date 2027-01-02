@@ -3818,6 +3818,35 @@ static void check_split_queue(ozone_handle_t *ozone)
    CHECK(ozone->player.cursor == 1 + OZONE_QUEUE_ROWS, "Right advances one page");
    ozone_player_action(ozone, MENU_ACTION_RIGHT);
    CHECK(ozone->player.cursor == 10, "Right stops at the last track");
+   ozone->last_dims = dims;
+   ozone->hide_thumbnail_bar = true;
+   {
+      ozone_player_box_t b = {0};
+      if (ozone_player_box(ozone, dims, 3, &b))
+      {
+         int y = b.y + b.h - 1;
+         int right = b.x + b.w - 1;
+         ozone_player_pointer(ozone, right, y, true, false);
+         ozone_player_pointer(ozone, right, y, false, true);
+         CHECK(ozone->player.focus == 3 && ozone->player.cursor == 10,
+               "Tapping the last page arrow again keeps the queue open");
+         ozone_player_action(ozone, MENU_ACTION_UP);
+         ozone_player_pointer(ozone, right, y, true, false);
+         ozone_player_pointer(ozone, right, y, false, true);
+         CHECK(ozone->player.focus == 3 && ozone->player.cursor == 10,
+               "Right arrow reaches the last visible track");
+         for (i = 0; i < 3; i++)
+         {
+            ozone_player_pointer(ozone, b.x, y, true, false);
+            ozone_player_pointer(ozone, b.x, y, false, true);
+         }
+         CHECK(ozone->player.focus == 3 && ozone->player.cursor == 1,
+               "Repeated left arrow taps stop at the first track");
+      }
+      else
+         CHECK(false, "Queue controls are visible");
+   }
+   ozone->hide_thumbnail_bar = false;
    ozone_player_action(ozone, MENU_ACTION_CANCEL);
    CHECK(ozone->player.focus == 2, "Back restores Stop without selecting a track");
 #ifdef HAVE_AUDIOMIXER

@@ -533,10 +533,11 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
       if (row > OZONE_QUEUE_ROWS)
       {
          int edge = MIN(box.h / (OZONE_QUEUE_ROWS + 2), box.w / 4);
-         unsigned first = ozone_queue_first_row(p->cursor, count);
-         target = first > 1 && x < box.x + edge ? OZ_PLAYER_PAGE_BACK
-               : first + OZONE_QUEUE_ROWS <= count && x >= box.x + box.w - edge
-               ? OZ_PLAYER_PAGE_NEXT : OZ_PLAYER_QUEUE_CLOSE;
+         /* Use the same clamped page actions as the D-pad. A second
+          * tap at either limit must not fall through to Back. */
+         target = x < box.x + edge ? OZ_PLAYER_PAGE_BACK
+               : x >= box.x + box.w - edge ? OZ_PLAYER_PAGE_NEXT
+               : OZ_PLAYER_QUEUE_CLOSE;
       }
       else if (row)
       {
@@ -638,12 +639,12 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       ozone_queue_draw(ozone, disp, userdata, dims, page, b.x, b.y, row);
       ozone_home_tint(ink, 0x28C8A1);
       gfx_display_blend_begin(disp->dispctx, userdata);
-      if (page->first > 1)
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_PREVIOUS,
-               b.x + edge / 2, y, edge, ink);
-      if (page->first + OZONE_QUEUE_ROWS <= page->count)
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_NEXT,
-               b.x + b.w - edge / 2, y, edge, ink);
+      gfx_display_set_alpha(ink, page->focus > 1 ? 1.0f : 0.25f);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_PREVIOUS,
+            b.x + edge / 2, y, edge, ink);
+      gfx_display_set_alpha(ink, page->focus < page->count ? 1.0f : 0.25f);
+      ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_NEXT,
+            b.x + b.w - edge / 2, y, edge, ink);
       gfx_display_blend_end(disp->dispctx, userdata);
       ozone_home_text(ozone, dims, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
             cx, y, b.w - 2 * edge, ozone->theme->text_rgba, false);
