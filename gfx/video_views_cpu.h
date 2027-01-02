@@ -15,9 +15,9 @@
 
 /* What the drivers that draw views on the CPU share: a rectangle of the
  * frame scaled straight into a rectangle of an XRGB8888 surface, by a
- * scaler kept while its sizes stay, and one the surface cuts scaled
- * aside with the part shown copied. At its own size a view is turned or
- * cut straight into the surface. Included by each such driver. */
+ * scaler kept while its sizes stay, and of one the surface cuts only
+ * the part shown. At its own size a view is turned straight into the
+ * surface. Included by each such driver. */
 
 #ifndef __VIDEO_VIEWS_CPU_H
 #define __VIDEO_VIEWS_CPU_H
@@ -37,9 +37,6 @@
 typedef struct video_views_cpu
 {
    struct scaler_ctx scalers[VIDEO_VIEWS_MAX_PLACEMENTS];
-   /* A placement the surface cuts, scaled whole */
-   uint32_t *scratch;
-   size_t scratch_size;
    /* A view turned, ahead of its scaling to another size */
    uint8_t *turned;
    size_t turned_size;
@@ -55,12 +52,9 @@ static INLINE void video_views_cpu_free(video_views_cpu_t *cpu)
    unsigned i;
    for (i = 0; i < VIDEO_VIEWS_MAX_PLACEMENTS; i++)
       scaler_ctx_gen_reset(&cpu->scalers[i]);
-   free(cpu->scratch);
    free(cpu->turned);
-   cpu->scratch      = NULL;
-   cpu->scratch_size = 0;
-   cpu->turned       = NULL;
-   cpu->turned_size  = 0;
+   cpu->turned      = NULL;
+   cpu->turned_size = 0;
 }
 
 /* A scaler from @in_w x @in_h to @out_w x @out_h through @type: one
@@ -114,7 +108,6 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
       uint8_t *pixels, unsigned stride,
       const video_views_rect_t *dst, const video_views_rect_t *cut)
 {
-   unsigned y;
    struct scaler_ctx *ctx;
    int dw      = (int)VIDEO_SCALE_W(dst->dims);
    int dh      = (int)VIDEO_SCALE_H(dst->dims);
@@ -122,7 +115,6 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
    int cy      = VIDEO_POS_Y(cut->pos);
    unsigned cw = VIDEO_SCALE_W(cut->dims);
    unsigned ch = VIDEO_SCALE_H(cut->dims);
-   size_t size = (size_t)dw * dh * sizeof(uint32_t);
    bool whole  = cut->pos == dst->pos && cut->dims == dst->dims;
 
    /* At its own size the part shown is a rectangle of the source */
@@ -147,27 +139,14 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
             + (size_t)cx * sizeof(uint32_t), in);
       return true;
    }
-   /* Cut: scaled whole aside, the part shown copied */
-   if (size > cpu->scratch_size)
-   {
-      uint32_t *grown = (uint32_t*)realloc(cpu->scratch, size);
-      if (!grown)
-         return false;
-      cpu->scratch      = grown;
-      cpu->scratch_size = size;
-   }
+   /* Cut: the part shown alone */
    if (!(ctx = video_views_cpu_scaler(cpu, fmt, type, (int)in_w,
-            (int)in_h, (int)in_stride, dw, dh,
-            dw * (int)sizeof(uint32_t))))
+            (int)in_h, (int)in_stride, dw, dh, (int)stride)))
       return false;
-   scaler_ctx_scale_direct(ctx, cpu->scratch, in);
-   for (y = 0; y < ch; y++)
-      memcpy(pixels + (size_t)(cy + y) * stride
-            + (size_t)cx * sizeof(uint32_t),
-            cpu->scratch + (size_t)(cy - VIDEO_POS_Y(dst->pos) + y) * dw
-            + (cx - VIDEO_POS_X(dst->pos)),
-            cw * sizeof(uint32_t));
-   return true;
+   return scaler_ctx_scale_part(ctx, pixels + (size_t)cy * stride
+         + (size_t)cx * sizeof(uint32_t), in,
+         cx - VIDEO_POS_X(dst->pos), cy - VIDEO_POS_Y(dst->pos),
+         (int)cw, (int)ch);
 }
 
 /* The @w x @h rectangle at @in (of @fmt, rows @pitch bytes apart) turned

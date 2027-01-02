@@ -3346,9 +3346,58 @@ static void test_cpu_own_size(void)
                   ok = false;
             }
          CHECK(ok);
-         CHECK(!cpu.turned && !cpu.scratch);
+         CHECK(!cpu.turned);
          video_views_cpu_free(&cpu);
       }
+}
+
+/* One the surface cuts is scaled as the whole is, only the part shown */
+static void test_cpu_scaled_cut(void)
+{
+   enum { VW = 64, VH = 48, W = 240, H = 240 };
+   static uint32_t frame[VW * VH];
+   static uint32_t whole[W * H];
+   static uint32_t out[W * H];
+   unsigned i, x, y, n;
+   for (i = 0; i < VW * VH; i++)
+      frame[i] = i * 2654435761u;
+   for (n = 0; n < 16; n++)
+   {
+      video_views_cpu_t cpu;
+      struct retro_video_view v;
+      video_views_rect_t dst, cut;
+      bool ok = true;
+      enum scaler_type type   = (n & 1) ? SCALER_TYPE_BILINEAR
+         : SCALER_TYPE_POINT;
+      enum scaler_pix_fmt fmt = (n & 2) ? SCALER_FMT_RGB565
+         : SCALER_FMT_ARGB8888;
+      unsigned pitch          = VW * ((n & 2) ? 2 : 4);
+      memset(&cpu, 0, sizeof(cpu));
+      memset(&v, 0, sizeof(v));
+      v.width  = VW;
+      v.height = VH;
+      cpu.rot  = n >> 2;
+      dst.pos  = VIDEO_POS_PACK(5, 3);
+      dst.dims = (n >> 2 & 1) ? VIDEO_SCALE_PACK(149, 211)
+         : VIDEO_SCALE_PACK(211, 149);
+      for (i = 0; i < W * H; i++)
+         whole[i] = out[i] = 0x12345678;
+      CHECK(video_views_cpu_draw_view(&cpu, fmt, type, &v, frame, pitch,
+               (uint8_t*)whole, W * 4, &dst, &dst));
+      cut.pos  = VIDEO_POS_PACK(22, 14);
+      cut.dims = VIDEO_SCALE_PACK(101, 98);
+      CHECK(video_views_cpu_draw_view(&cpu, fmt, type, &v, frame, pitch,
+               (uint8_t*)out, W * 4, &dst, &cut));
+      for (y = 0; y < H; y++)
+         for (x = 0; x < W; x++)
+            if (out[y * W + x] != ((x >= 22 && x < 123 && y >= 14 && y < 112)
+                     ? whole[y * W + x] : 0x12345678))
+               ok = false;
+      CHECK(ok);
+      /* The whole's scaler, not one more */
+      CHECK(cpu.next == 1);
+      video_views_cpu_free(&cpu);
+   }
 }
 
 /* The CPU drivers' blend of a canvas's halves. */
@@ -12039,6 +12088,7 @@ int main(void)
    test_layout_copy();
    test_cpu_scale_none();
    test_cpu_own_size();
+   test_cpu_scaled_cut();
    test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();

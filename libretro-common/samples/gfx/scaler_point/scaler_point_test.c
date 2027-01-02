@@ -287,6 +287,90 @@ static void centres(void)
    }
 }
 
+/* A part is the whole's pixels, written nowhere else, reading only the
+ * input rows it needs and allocating nothing */
+static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
+      int iw, int ih, int ow, int oh, int want)
+{
+   static const int cuts[][4] = {
+      {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0},
+      {0, 0, 0, 1}, {3, 2, 1, 4}, {2, 3, 5, 1}
+   };
+   struct scaler_ctx ctx;
+   enum scaler_pix_fmt to = fmt == SCALER_FMT_XRGB2101010 ? fmt
+      : SCALER_FMT_ARGB8888;
+   int bpp         = fmt == SCALER_FMT_RGB565 ? 2
+      : fmt == SCALER_FMT_BGR24 ? 3 : 4;
+   int ip          = iw * bpp + 4;
+   size_t os       = (size_t)(ow + 3) * oh;
+   uint8_t *in     = (uint8_t*)malloc((size_t)ip * ih + 4);
+   uint32_t *whole = (uint32_t*)malloc(os * 4);
+   uint32_t *out   = (uint32_t*)malloc(os * 4);
+   unsigned c, calls;
+   int i, x, y;
+   assert(in && whole && out);
+   if (bpp == 2)
+      ip &= ~1;
+   else if (bpp == 4)
+      ip &= ~3;
+   for (i = 0; i < ip * ih; i++)
+      in[i] = (uint8_t)((unsigned)i * 2654435761u >> 21);
+   init(&ctx, type, fmt, to, iw, ih, ow, oh, ip, (ow + 3) * 4);
+   assert(scaler_ctx_gen_filter(&ctx));
+   scaler_ctx_scale(&ctx, whole, in);
+   calls = frame_calls;
+   for (c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++)
+   {
+      int l = cuts[c][0], t = cuts[c][1];
+      int w = ow - l - cuts[c][2], h = oh - t - cuts[c][3];
+      int ok;
+      if (w <= 0 || h <= 0)
+         continue;
+      memset(out, 0x5a, os * 4);
+      if (!ctx.unscaled && ctx.frame_arena && ctx.scaled.frame)
+         memset(ctx.scaled.frame, 0xa5, (size_t)ctx.scaled.stride * ih);
+      ok = scaler_ctx_scale_part(&ctx, out + t * (ow + 3) + l, in,
+            l, t, w, h);
+      assert(ok == want);
+      for (y = 0; y < oh; y++)
+         for (x = 0; x < ow + 3; x++)
+         {
+            int shown = ok && x >= l && x < l + w && y >= t && y < t + h;
+            assert(out[y * (ow + 3) + x] == (shown
+                     ? whole[y * (ow + 3) + x] : 0x5a5a5a5au));
+         }
+   }
+   assert(frame_calls == calls);
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow + 1, oh));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 1, 0, ow, oh));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, -1, ow, oh));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, 0, oh));
+   scaler_ctx_gen_reset(&ctx);
+   free(in);
+   free(whole);
+   free(out);
+}
+
+static void parts_all(void)
+{
+   static const enum scaler_pix_fmt fmts[] = {
+      SCALER_FMT_ARGB8888, SCALER_FMT_RGB565, SCALER_FMT_BGR24,
+      SCALER_FMT_0RGB1555, SCALER_FMT_XRGB2101010
+   };
+   static const int sizes[][4] = {
+      {64, 48, 97, 131}, {64, 48, 256, 192}, {64, 48, 31, 17},
+      {64, 48, 64, 47}, {101, 77, 102, 20}, {64, 48, 64, 48}
+   };
+   unsigned f, n;
+   int type;
+   for (type = SCALER_TYPE_POINT; type <= SCALER_TYPE_SINC; type++)
+      for (f = 0; f < sizeof(fmts) / sizeof(fmts[0]); f++)
+         for (n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++)
+            parts((enum scaler_type)type, fmts[f],
+                  sizes[n][0], sizes[n][1], sizes[n][2], sizes[n][3],
+                  sizes[n][0] != sizes[n][2] || sizes[n][1] != sizes[n][3]);
+}
+
 int main(int argc, char **argv)
 {
    static const enum scaler_pix_fmt fmts[][2] = {
@@ -340,5 +424,6 @@ int main(int argc, char **argv)
    all_rgb565_values(SCALER_FMT_BGR24);
    all_rgb565_values(SCALER_FMT_ABGR8888);
    puts("PASS: point pixels at the nearest centres, pixels/strides, native and converted formats incl. one-pass ABGR8888, mode changes, allocation failure and bounds");
+   parts_all();
    return 0;
 }

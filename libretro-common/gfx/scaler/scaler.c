@@ -991,3 +991,92 @@ void scaler_ctx_scale(struct scaler_ctx *ctx,
             ctx->out_width, ctx->out_height,
             ctx->out_stride, ctx->output.stride);
 }
+
+bool scaler_ctx_scale_part(const struct scaler_ctx *ctx,
+      void *output, const void *input,
+      int x, int y, int width, int height)
+{
+   int h, w, first, last;
+   int in_stride          = ctx->in_stride;
+   const uint8_t *in      = (const uint8_t*)input;
+   struct scaler_ctx part;
+
+   if (     ctx->streaming || ctx->unscaled
+         || (     ctx->out_fmt != SCALER_FMT_ARGB8888
+               && ctx->out_fmt != SCALER_FMT_XRGB2101010)
+         || x < 0 || y < 0 || width <= 0 || height <= 0
+         || width  > ctx->out_width  - x
+         || height > ctx->out_height - y)
+      return false;
+   if (ctx->scaler_special == scaler_argb8888_point_special)
+   {
+      /* Its own steps, no tables */
+      int x_step = (1 << 16) * ctx->in_width  / ctx->out_width;
+      int y_step = (1 << 16) * ctx->in_height / ctx->out_height;
+      int x_pos  = (1 << 15) * ctx->in_width  / ctx->out_width  + x * x_step;
+      int y_pos  = (1 << 15) * ctx->in_height / ctx->out_height + y * y_step;
+      uint32_t *out = (uint32_t*)output;
+      first         = y_pos >> 16;
+      last          = ((y_pos + (height - 1) * y_step) >> 16) + 1;
+      if (       ctx->in_fmt != SCALER_FMT_ARGB8888
+              && ctx->in_fmt != SCALER_FMT_XRGB2101010)
+      {
+         ctx->in_pixconv((uint8_t*)ctx->input.frame
+               + (ptrdiff_t)first * ctx->input.stride,
+               in + (ptrdiff_t)first * in_stride,
+               ctx->in_width, last - first, ctx->input.stride, in_stride);
+         in        = (const uint8_t*)ctx->input.frame;
+         in_stride = ctx->input.stride;
+      }
+      for (h = 0; h < height; h++, y_pos += y_step,
+            out += ctx->out_stride >> 2)
+      {
+         int pos             = x_pos;
+         const uint32_t *row = (const uint32_t*)(in
+               + (ptrdiff_t)(y_pos >> 16) * in_stride);
+         for (w = 0; w < width; w++, pos += x_step)
+            out[w] = row[pos >> 16];
+      }
+      return true;
+   }
+   if (!ctx->scaler_horiz || !ctx->scaler_vert || !ctx->vert.filter_pos)
+      return false;
+
+   /* The same tables from the part's first column and row on */
+   part                   = *ctx;
+   part.out_width         = width;
+   part.out_height        = height;
+   part.horiz.filter     += (ptrdiff_t)x * ctx->horiz.filter_stride;
+   part.horiz.filter_pos += x;
+   part.vert.filter      += (ptrdiff_t)y * ctx->vert.filter_stride;
+   part.vert.filter_pos  += y;
+   if (ctx->scaler_special == scaler_point_convert)
+   {
+      scaler_point_convert(&part, output, input, width, height,
+            ctx->in_width, ctx->in_height, ctx->out_stride, in_stride);
+      return true;
+   }
+   if (ctx->scaler_special || !ctx->scaled.frame)
+      return false;
+   first = part.vert.filter_pos[0];
+   last  = part.vert.filter_pos[height - 1] + ctx->vert.filter_len;
+   in   += (ptrdiff_t)first * in_stride;
+   if (       ctx->in_fmt != SCALER_FMT_ARGB8888
+           && ctx->in_fmt != SCALER_FMT_XRGB2101010)
+   {
+      uint8_t *rows = (uint8_t*)ctx->input.frame
+         + (ptrdiff_t)first * ctx->input.stride;
+      ctx->in_pixconv(rows, in, ctx->in_width, last - first,
+            ctx->input.stride, in_stride);
+      in            = rows;
+      in_stride     = ctx->input.stride;
+   }
+   part.scaled.width  = width;
+   part.scaled.height = last - first;
+   part.scaled.frame  = (uint64_t*)((uint8_t*)ctx->scaled.frame
+         + (ptrdiff_t)first * ctx->scaled.stride);
+   ctx->scaler_horiz(&part, in, in_stride);
+   part.scaled.frame  = ctx->scaled.frame;
+   ctx->scaler_vert(&part, output, ctx->out_stride);
+   return true;
+}
