@@ -1095,6 +1095,10 @@ bool input_remote_pad_active(void)
 
 static input_driver_state_t input_driver_st; /* double alignment */
 
+#ifdef HAVE_MENU
+static bool input_menu_search_pending;
+#endif
+
 /* --- The snapshot bridge ------------------------------------------------
  *
  * Everything that reads a controller - a core's state query, the
@@ -23300,6 +23304,9 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
    bool menu_input_active              = menu_is_alive &&
          !(settings->bools.menu_unified_controls && !display_kb);
+   bool menu_search_pending            = input_menu_search_pending;
+
+   input_menu_search_pending = false;
 #endif
 
    input_st->system_buttons_not_overlay = 0;
@@ -23604,6 +23611,11 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             }
             keys |= 1U << id;
             BIT256_SET_PTR(current_bits, id);
+         }
+         if (menu_search_pending)
+         {
+            keys |= 1U << RETRO_DEVICE_ID_JOYPAD_X;
+            BIT256_SET_PTR(current_bits, RETRO_DEVICE_ID_JOYPAD_X);
          }
          if (keys & ~menu_st->legend_keys)
          {
@@ -24008,6 +24020,30 @@ static void input_keyboard_event_now(bool down, unsigned code,
       input_keyboard_text_take(character);
       return;
    }
+#ifdef HAVE_MENU
+   /* Feed the layout's slash into the same menu action as the
+    * polled slash key, once per press. */
+   if (down && character == '/' && code != RETROK_SLASH
+         && code < RETROK_LAST && device == RETRO_DEVICE_KEYBOARD
+         && !(mod & (RETROKMOD_CTRL | RETROKMOD_ALT | RETROKMOD_META))
+         && !input_driver_st.keyboard_line.enabled
+         && !input_driver_st.keyboard_press_cb
+         && !(input_driver_st.flags & INP_FLAG_DEFERRED_WAIT_KEYS))
+   {
+      unsigned flags = menu_state_get_ptr()->flags;
+#ifdef HAVE_THREADS
+      const uint32_t *keys_down = input_key_lane.keys_down;
+#else
+      const uint32_t *keys_down = input_keys_down;
+#endif
+      if ((flags & MENU_ST_FLAG_ALIVE)
+            && !(flags & (MENU_ST_FLAG_INP_DLG_KB_DISPLAY
+                  | MENU_ST_FLAG_SCREENSAVER_ACTIVE))
+            && (code == RETROK_UNKNOWN
+                  || !(keys_down[code >> 5] & (1u << (code & 31)))))
+         input_menu_search_pending = true;
+   }
+#endif
 #ifdef HAVE_THREADS
    input_key_lane_note(&input_key_lane, down, code, false);
 #else
