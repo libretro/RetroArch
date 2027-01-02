@@ -7570,7 +7570,16 @@ int action_delete_savestate(const char *path, const char *label, unsigned type, 
    /* Only probe on an explicit delete request. A preview is optional
     * and the file may have changed since the picker was populated. */
    if (!runloop_savestate_exists(slot))
+   {
+      /* An external removal can leave a cached date and Delete
+       * action visible. Leave already empty slots alone. */
+      if (runloop_state_slot_mtime(runloop_state_get_ptr()->name.savestate, slot))
+      {
+         runloop_savestate_files_changed();
+         command_event_refresh_savestate_thumbnail();
+      }
       return 0;
+   }
    if (slot >= 0)
       snprintf(number, sizeof(number), "#%d", slot);
    if (action == msg_hash_to_str_us(MSG_CONFIRM_DELETE_STATE))
