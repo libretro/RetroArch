@@ -28,6 +28,7 @@
 #include "../retroarch.h"
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
+#include "../runloop.h"
 #include "../frontend/clipboard.h"
 #endif
 
@@ -128,7 +129,7 @@ bool overlay_editor_target(const char *path, bool draft)
 struct overlay_editor_write
 {
    config_file_t *doc;
-   bool copy, written, remote;
+   bool copy, written, registered, remote;
    char *selection;
    char library[PATH_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
@@ -1782,15 +1783,27 @@ static struct string_list *editor_read_library(const char *path)
    {
       union string_list_elem_attr attr = {0};
       char *line;
-      while ((line = filestream_getline(file)))
+      bool ok = true;
+      while (ok && (line = filestream_getline(file)))
       {
          line[strcspn(line, "\r\n")] = '\0';
          if (strlen(line) < PATH_MAX_LENGTH && !strcasecmp(path_get_extension(line), "cfg")
                && path_is_valid(line))
-            string_list_append(list, line, attr);
+            ok = string_list_append(list, line, attr);
          free(line);
       }
+      /* Never replace a library with a partially read list. */
+      if (!ok || filestream_error(file) || !filestream_eof(file))
+      {
+         string_list_free(list);
+         list = NULL;
+      }
       filestream_close(file);
+   }
+   else if (list && path_presence(path) != 0)
+   {
+      string_list_free(list);
+      list = NULL;
    }
    return list;
 }
@@ -1804,12 +1817,13 @@ struct string_list *overlay_editor_layouts(void)
 
 /* Index successful saves on the writer thread. Never move a preset away
  * from the artwork it references. */
-static void editor_record_layout(const char *library, const char *path)
+static bool editor_record_layout(const char *library, const char *path)
 {
    struct string_list *list;
    RFILE *out;
+   bool committed = false;
    if (!*library || (path && strpbrk(path, "\r\n")) || !(list = editor_read_library(library)))
-      return;
+      return false;
    if ((out = filestream_open_atomic(library)))
    {
       size_t i;
@@ -1817,9 +1831,10 @@ static void editor_record_layout(const char *library, const char *path)
       for (i = 0; ok && i < list->size; i++)
          if (!path || strcmp(path, list->elems[i].data))
             ok = filestream_printf(out, "%s\n", list->elems[i].data) > 0;
-      filestream_commit_atomic(out, library, ok);
+      committed = filestream_commit_atomic(out, library, ok) == 0;
    }
    string_list_free(list);
+   return committed;
 }
 
 bool overlay_editor_store_style(unsigned index, unsigned slot)
@@ -4292,7 +4307,7 @@ static void editor_write(retro_task_t *task)
    }
    free(dir);
    if (ok)
-      editor_record_layout(save->library, save->path);
+      save->registered = editor_record_layout(save->library, save->path);
    save->written = ok;
    if (!ok)
       task_set_error(task, strdup("Could not save overlay preset"));
@@ -4319,6 +4334,17 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
       if (*editor_target)
          strlcpy(editor_target, save->path, sizeof(editor_target));
       editor_draft = false;
+#ifdef HAVE_MENU
+      {
+         char message[PATH_MAX_LENGTH + 128];
+         snprintf(message, sizeof(message), msg_hash_to_str(save->registered
+               ? MSG_OVERLAY_EDIT_SAVED : MSG_OVERLAY_EDIT_UNLISTED),
+               path_basename(save->path));
+         runloop_msg_queue_push(message, strlen(message), 1,
+               save->registered ? 180 : 300, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+               save->registered ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_WARNING);
+      }
+#endif
       if (!strcmp(editor_selection_path(save->remote), save->selection))
       {
          /* Editing a scoped layout must not replace the global default. */
@@ -4329,6 +4355,14 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
       }
    }
 #ifdef HAVE_MENU
+   else if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   {
+      char message[PATH_MAX_LENGTH + 128];
+      snprintf(message, sizeof(message), "%s: %s", msg_hash_to_str(MSG_FAILED_TO_SAVE),
+            path_basename(save->path));
+      runloop_msg_queue_push(message, strlen(message), 1, 300, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
    menu_driver_request_entries_refresh();
 #endif
    free(save->selection);

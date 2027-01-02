@@ -44463,6 +44463,14 @@ MSG_HASH(
    MSG_OVERLAY_EDIT_SAVING,
    "Saving overlay preset…"
    )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SAVED,
+   "Saved layout: %s"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNLISTED,
+   "Saved %s, but could not add it to the Layout Library."
+   )
 
 MSG_HASH(
    MSG_OVERLAY_EDIT_SOURCE,

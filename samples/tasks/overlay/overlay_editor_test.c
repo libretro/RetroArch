@@ -1890,6 +1890,22 @@ bool overlay_editor_include(const char *dir)
    REQUIRE(!overlay_editor_save_as("../outside"));
    REQUIRE(!overlay_editor_save_as("bad\\name"));
    REQUIRE(!overlay_editor_save_as(".cfg"));
+   /* The copy belongs beside its artwork. Point the library at a regular
+    * file so registration fails independently of the preset write. */
+   strlcpy(settings.paths.directory_overlay, base, sizeof(settings.paths.directory_overlay));
+   was = activated;
+   REQUIRE(overlay_editor_save_as("Recovered") && editor_wait(was));
+   REQUIRE(!strcmp(path_basename(config_overlay_path()), "Recovered.cfg"));
+   REQUIRE(path_is_valid(config_overlay_path()));
+   strlcpy(settings.paths.directory_overlay, dir, sizeof(settings.paths.directory_overlay));
+   REQUIRE(!overlay_editor_manage(config_overlay_path(), "Unlisted"));
+   was = activated;
+   REQUIRE(overlay_editor_save() && editor_wait(was));
+   {
+      struct string_list *layouts = overlay_editor_layouts();
+      REQUIRE(layouts && layouts->size && !strcmp(layouts->elems[0].data, config_overlay_path()));
+      string_list_free(layouts);
+   }
    was = activated;
    REQUIRE(overlay_editor_save_as("My Layout.cfg") && editor_wait(was));
    REQUIRE(!strcmp(path_basename(config_overlay_path()), "My Layout.cfg"));
