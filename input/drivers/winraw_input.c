@@ -1608,6 +1608,17 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
    return true;
 }
 
+#ifndef MOUSE_MOVE_NOCOALESCE
+#define MOUSE_MOVE_NOCOALESCE 0x08
+#endif
+
+/* NOCOALESCE describes how Windows delivered the movement. Its X and Y
+ * are still relative deltas, and each is applied in report order. */
+static INLINE bool winraw_relative_motion(const RAWMOUSE *m)
+{
+   return !(m->usFlags & ~MOUSE_MOVE_NOCOALESCE);
+}
+
 /* The first relative movement has already set the pending position
  * flags. Fold subsequent motion from this mouse into the same frame.
  * The queue and the frame snapshot belong to this thread, so no poll
@@ -1635,7 +1646,7 @@ static unsigned winraw_more_motion(winraw_mouse_t *mouse, BYTE **next,
       if (ri->header.dwType != RIM_TYPEMOUSE || ri->header.hDevice != mouse->hnd)
          break;
       m = (const RAWMOUSE*)((const BYTE*)&ri->data + shift);
-      if (m->usFlags || m->usButtonFlags)
+      if (!winraw_relative_motion(m) || m->usButtonFlags)
          break;
       x = VIDEO_POS_CLAMP(x + m->lLastX);
       y = VIDEO_POS_CLAMP(y + m->lLastY);
@@ -1720,7 +1731,8 @@ static void winraw_drain(winraw_input_t *wr)
             {
                winraw_mouse_t *mouse = &g_mice[wr->last_mouse_index];
                const RAWMOUSE *m = (const RAWMOUSE*)payload;
-               if (mouse->hnd == ri->header.hDevice && !m->usFlags
+               if (mouse->hnd == ri->header.hDevice
+                     && winraw_relative_motion(m)
                      && (m->lLastX || m->lLastY))
                {
                   unsigned extra = winraw_more_motion(mouse, &p,

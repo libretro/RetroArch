@@ -515,6 +515,27 @@ static void test_mouse_motion(void)
    for (i = 0; i < 2; i++)
       mice[i].hnd = (HANDLE)(uintptr_t)(i + 1);
    test_shift = winraw_wow64_shift();
+   /* A run may mix individually delivered and ordinary deltas. The
+    * first absolute point must remain for the regular handler. */
+   {
+      RAWINPUT reports[3];
+      BYTE *next = (BYTE*)reports;
+      memset(reports, 0, sizeof(reports));
+      for (i = 0; i < 3; i++)
+      {
+         reports[i].header.dwType  = RIM_TYPEMOUSE;
+         reports[i].header.dwSize  = sizeof(RAWINPUT);
+         reports[i].header.hDevice = mice[0].hnd;
+         reports[i].data.mouse.lLastX = 3;
+      }
+      reports[0].data.mouse.usFlags = MOUSE_MOVE_NOCOALESCE;
+      reports[2].data.mouse.usFlags = MOUSE_MOVE_NOCOALESCE | MOUSE_MOVE_ABSOLUTE;
+      CHECK(winraw_more_motion(&mice[0], &next, 3, 0, sizeof(void*)) == 2
+            && next == (BYTE*)&reports[2]
+            && retro_atomic_load_relaxed_int(&mice[0].dlt) == (int)VIDEO_POS_PACK(6, 0),
+            "mixed relative reports or absolute boundary");
+      retro_atomic_store_relaxed_int(&mice[0].dlt, 0);
+   }
    test_bulk  = 2;
    winraw_drain(&input);
    CHECK(input.drained == 7, "mouse report count");
