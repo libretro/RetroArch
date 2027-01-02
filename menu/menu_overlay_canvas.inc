@@ -251,7 +251,9 @@ struct canvas_repeat
    bool picking, pick_tabs;
    bool direct, combine, footer, changed;
    unsigned tool, selected_mask, held_mask;
-   retro_time_t test_until;
+   retro_time_t test_until, capture_until;
+   unsigned capture_mask, capture_key;
+   bool capture_ready, capture_invalid;
    unsigned seconds;
    char binding[96];
    unsigned pick_tab, pick_key;
@@ -360,6 +362,8 @@ bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift)
 {
    struct menu_state *menu = menu_state_get_ptr();
    unsigned bit;
+   if (overlay_canvas.repeat.capture_until && down)
+      return true;
    switch (code)
    {
       case RETROK_c: bit = CANVAS_COPY; break;
@@ -514,12 +518,22 @@ static void overlay_canvas_qr_end(void)
 }
 #endif
 
+static void overlay_canvas_capture_end(struct canvas_repeat *r)
+{
+   if (r->capture_until)
+   {
+      r->capture_until = 0;
+      input_driver_set_keyboard_mapping_blocked(false);
+   }
+}
+
 static void overlay_canvas_close(void)
 {
    if (overlay_canvas.selection)
       input_overlay_editor_suspend(false);
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
+   overlay_canvas_capture_end(&overlay_canvas.repeat);
    overlay_canvas.repeat.direct = false;
    overlay_canvas.repeat.copies = 0;
    overlay_canvas.align_tool = 0;

@@ -220,6 +220,104 @@ static void overlay_canvas_picker_input(struct canvas_repeat *r,
    }
 }
 
+/* Poll the same physical keyboard state as the menu bind screen.
+ * Mapped keyboard bits in legend_held must not become pad assignments. */
+static unsigned overlay_canvas_capture_key(void)
+{
+   uint32_t keys[(RETROK_LAST+31)/32] = {0};
+   unsigned i;
+   if (!input_driver_has_device_state())
+      return 0;
+   input_driver_bind_capture_keys(0, keys);
+   for (i = 0; i < ARRAY_SIZE(keys); i++)
+      if (keys[i])
+      {
+         unsigned bit;
+         for (bit = 0; bit < 32; bit++)
+            if (keys[i] & (1u << bit))
+               return 32*i+bit;
+      }
+   return 0;
+}
+
+static unsigned overlay_canvas_capture_id(unsigned key)
+{
+   unsigned i;
+   for (i = canvas_pick_first[3]; i < ARRAY_SIZE(canvas_sequence_buttons); i++)
+   {
+      const char *name = canvas_sequence_buttons[i] + sizeof("retrok_")-1;
+      if ((unsigned)input_config_translate_str_to_rk(name, strlen(name)) == key)
+         return i;
+   }
+   return 0;
+}
+
+static void overlay_canvas_capture_input(struct canvas_repeat *r,
+      const struct menu_state *menu, bool pointer_cancel)
+{
+   unsigned pad = menu->legend_held[0] & 0xffff;
+   unsigned key = overlay_canvas_capture_key();
+   retro_time_t now = menu->current_time_us;
+   if (pointer_cancel || now >= r->capture_until ||
+         (r->capture_ready && key == RETROK_ESCAPE))
+   {
+      overlay_canvas_capture_end(r);
+      return;
+   }
+   r->seconds = (unsigned)((r->capture_until-now+999999)/1000000);
+   if (!r->capture_ready)
+   {
+      r->capture_ready = !key && !pad && !overlay_canvas.pressed;
+      return;
+   }
+   if (key || pad)
+   {
+      if (r->capture_key)
+         return;
+      if (key && !r->capture_mask)
+      {
+         r->capture_key = overlay_canvas_capture_id(key);
+         r->capture_invalid = !r->capture_key;
+      }
+      else if (pad)
+      {
+         r->capture_invalid = false;
+         if (!r->combine)
+         {
+            if (!r->capture_mask)
+               r->capture_mask = pad & (0u-pad);
+         }
+         else if ((pad & r->capture_mask) == r->capture_mask)
+            r->capture_mask = pad;
+      }
+      return;
+   }
+   if (r->capture_key || r->capture_mask)
+   {
+      unsigned i, focus = r->capture_key;
+      /* Replace the draft only on release, so the captured button never
+       * doubles as navigation, Back or Apply. */
+      r->selected_mask = 0;
+      if (r->capture_key)
+         overlay_canvas_binding_choose(r, r->capture_key);
+      else
+         for (i = 0; i < canvas_pick_first[2]; i++)
+         {
+            unsigned bit = overlay_canvas_picker_mask(i);
+            if (!(bit & (bit-1)) && (bit & r->capture_mask))
+            {
+               if (!r->selected_mask)
+                  focus = i;
+               overlay_canvas_binding_choose(r, i);
+            }
+         }
+      r->custom.buttons[0] = canvas_sequence_buttons[focus];
+      overlay_canvas_picker_open(r);
+      r->tool = 4;
+      overlay_canvas_capture_end(r);
+   }
+}
+
 static void overlay_canvas_binding_input(struct menu_state *menu_st,
       enum menu_action action, bool press, bool down, bool right,
       int x, int y, int w, int h)
@@ -229,7 +327,9 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
    bool apply = !down && action == MENU_ACTION_OK;
    uint32_t sources = menu_st->legend_held[0];
    unsigned held = (sources | (sources >> 16)) & 0xffff;
-   if (r->test_until)
+   if (r->capture_until)
+      overlay_canvas_capture_input(r, menu_st, right || (press && y < h/8));
+   else if (r->test_until)
    {
       /* Ignore navigation while sampling the pad, including OK and Back.
        * A timed return keeps every button available for testing. */
@@ -275,7 +375,7 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
          if (r->footer)
          {
             r->pick_tabs = false;
-            r->tool = (unsigned)x*4/w;
+            r->tool = (unsigned)x*5/w;
             apply = true;
          }
       }
@@ -286,7 +386,7 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
       else if (action == MENU_ACTION_UP)
          r->footer = false;
       else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-         r->tool = (r->tool + (action == MENU_ACTION_LEFT ? 3 : 1)) % 4;
+         r->tool = (r->tool + (action == MENU_ACTION_LEFT ? 4 : 1)) % 5;
       else if (apply)
       {
          unsigned index = *overlay_canvas.selection;
@@ -313,7 +413,17 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
             r->pick_tab = r->pick_key = 0;
             r->held_mask = 0;
          }
-         else if (r->tool == 3 && *r->binding)
+         else if (r->tool == 3)
+         {
+            r->capture_key = r->capture_mask = 0;
+            r->capture_invalid = false;
+            r->capture_ready = !down && !(sources & 0xffff) && !overlay_canvas_capture_key();
+            r->seconds = 10;
+            r->capture_until = menu_st->current_time_us + 10000000;
+            r->pick_tab = r->pick_key = 0;
+            input_driver_set_keyboard_mapping_blocked(true);
+         }
+         else if (r->tool == 4 && *r->binding)
          {
             if (!r->changed)
                r->picking = false;
@@ -353,9 +463,10 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
    rect(ctx, dims, 0, 0, w, h, 0xff101820);
    if (w < 80 || h < 60)
       return;
-   if (r->test_until)
+   if (r->capture_until || r->test_until)
    {
-      snprintf(text, sizeof(text), "%s   %u", msg_hash_to_str(MSG_OVERLAY_EDIT_PICK_LIVE),
+      snprintf(text, sizeof(text), "%s   %u", msg_hash_to_str(r->capture_until ?
+               MSG_OVERLAY_EDIT_PICK_CAPTURE : MSG_OVERLAY_EDIT_PICK_LIVE),
             r->seconds);
       label(ctx, dims, w/8, h/16, font,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
@@ -395,7 +506,8 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
       bool focus = !r->test_until && !r->footer && !r->pick_tabs && i == r->pick_key;
       bool bound = r->direct ? (mask ? (r->selected_mask & mask) == mask :
             !strcmp(r->binding, canvas_sequence_buttons[k->id])) : current == k->id;
-      bool held = r->test_until && mask && (r->held_mask & mask) == mask;
+      unsigned live = r->capture_until ? r->capture_mask : r->held_mask;
+      bool held = (r->capture_until || r->test_until) && mask && (live & mask) == mask;
       int x = k->x-k->w/2, y = k->y-k->h/2;
       int size = MIN(font, MIN(k->h/2, (int)(k->w/strlen(name))));
       uint32_t color = focus || held ? accent : bound ? 0xff895d24 : 0xff3a5061;
@@ -415,7 +527,16 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
    }
    if (r->direct)
    {
-      if (r->test_until)
+      if (r->capture_until)
+      {
+         const char *prompt = r->capture_key ? canvas_sequence_captions[r->capture_key] :
+               msg_hash_to_str(!r->capture_ready ? MSG_INPUT_BIND_RELEASE :
+                  r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
+                  r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN);
+         label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/MAX(1,strlen(prompt))))),
+               prompt, r->capture_invalid ? 0xffffce64 : accent);
+      }
+      else if (r->test_until)
       {
          bool matched = (r->held_mask & r->selected_mask) == r->selected_mask;
          label(ctx, dims, w/2, h*15/16, font, msg_hash_to_str(matched ?
@@ -424,22 +545,23 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
       }
       else
       {
-         for (i = 0; i < 4; i++)
+         for (i = 0; i < 5; i++)
          {
-            int span = w/4;
+            int span = w/5;
             const char *name = msg_hash_to_str(!i ? MSG_OVERLAY_EDIT_MORE_BINDS :
                   i == 1 ? (r->combine ? MSG_OVERLAY_EDIT_PICK_SINGLE :
                      MSG_OVERLAY_EDIT_PICK_COMBINE) :
-                  i == 2 ? MSG_OVERLAY_EDIT_PICK_LIVE : MSG_OVERLAY_EDIT_REPEAT_APPLY);
+                  i == 2 ? MSG_OVERLAY_EDIT_PICK_LIVE :
+                  i == 3 ? MSG_OVERLAY_EDIT_PICK_CAPTURE : MSG_OVERLAY_EDIT_REPEAT_APPLY);
             bool active = r->footer && r->tool == i;
-            bool disabled = (i == 2 && !r->selected_mask) || (i == 3 && !*r->binding);
-            rect(ctx, dims, i*w/4, h*7/8, span, h/8, active ? 0xff204957 : 0xff1a2934);
-            label(ctx, dims, (2*i+1)*w/8, i == 3 ? h*29/32 : h*15/16,
+            bool disabled = (i == 2 && !r->selected_mask) || (i == 4 && !*r->binding);
+            rect(ctx, dims, i*w/5, h*7/8, span, h/8, active ? 0xff204957 : 0xff1a2934);
+            label(ctx, dims, (2*i+1)*w/10, i == 4 ? h*29/32 : h*15/16,
                   MAX(1, MIN(font, (int)(span/MAX(1,strlen(name))))), name,
                   disabled ? 0xff85939e : active ? accent :
                   i == 1 && r->combine ? 0xffffce64 : 0xffedf4fa);
-            if (i == 3 && *r->binding)
-               label(ctx, dims, 7*w/8, h*31/32, MAX(1, MIN(font*3/4,
+            if (i == 4 && *r->binding)
+               label(ctx, dims, 9*w/10, h*31/32, MAX(1, MIN(font*3/4,
                      (int)(span/strlen(r->binding)))), r->binding, accent);
          }
       }

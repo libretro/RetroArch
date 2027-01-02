@@ -43494,6 +43494,22 @@ MSG_HASH(
    "Single"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_CAPTURE,
+   "Capture"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_LISTEN,
+   "Press a controller button or key"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_CHORD,
+   "Hold buttons together, then release"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_UNSUPPORTED,
+   "Key unavailable. Try another key."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PICK_LIVE,
    "Test inputs"
    )

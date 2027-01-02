@@ -30,6 +30,25 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 #endif
 static enum msg_hash_enums last_message;
 #define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_SEQUENCE_SAVED || last_message == MSG_OVERLAY_EDIT_GROUP_SAVED || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_SAVED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
+static unsigned capture_code;
+static bool mapping_blocked;
+bool input_driver_has_device_state(void) { return true; }
+void input_driver_bind_capture_keys(unsigned port, uint32_t *keys)
+{
+   assert(port == 0);
+   if (capture_code)
+      keys[capture_code/32] |= 1u << (capture_code%32);
+}
+enum retro_key input_config_translate_str_to_rk(const char *name, size_t len)
+{
+   assert(len == strlen(name));
+   return !strcmp(name, "z") ? RETROK_z : RETROK_UNKNOWN;
+}
+void input_driver_set_keyboard_mapping_blocked(bool blocked)
+{
+   assert(mapping_blocked != blocked);
+   mapping_blocked = blocked;
+}
 static unsigned preview_ticks;
 void input_driver_keypress_vibrate(void) { preview_ticks++; }
 #include <compat/strcasestr.h>
@@ -1483,7 +1502,7 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, keys[1].x, keys[1].y, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(!strcmp(overlay_canvas.repeat.binding, "a|b"));
-      point(&menu, dims, width*5/8, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, width*5/10, bottom, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(overlay_canvas.repeat.test_until && overlay_canvas_two_touches());
       if (touch)
@@ -1506,12 +1525,76 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, width*7/8, bottom, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(!overlay_canvas.repeat.direct && !strcmp(named_binding, "a|b"));
+      /* The button opening Capture must be released. A held chord
+       * includes both OK and Back without applying or cancelling. */
+      point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_BINDING);
+      point(&menu, dims, width*3/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.legend_held[0] = 1u << 8;
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(mapping_blocked && !overlay_canvas.repeat.capture_ready);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.repeat.capture_ready);
+      menu.legend_held[0] = 1;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      menu.legend_held[0] |= (1u<<8) | (1u<<12);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      menu.legend_held[0] = 1;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && !strcmp(overlay_canvas.repeat.binding, "a|b|l2"));
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      capture_code = RETROK_F12;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(mapping_blocked && overlay_canvas.repeat.capture_invalid);
+      capture_code = RETROK_z;
+      menu.legend_held[0] = 1u << 16;
+      assert(menu_overlay_canvas_key(true, RETROK_z, true, false));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      capture_code = menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && !strcmp(overlay_canvas.repeat.binding, "retrok_z"));
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.current_time_us += 10000001;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && !strcmp(overlay_canvas.repeat.binding, "retrok_z"));
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      capture_code = RETROK_ESCAPE;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      capture_code = 0;
+      assert(!mapping_blocked && overlay_canvas.repeat.direct);
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.legend_held[0] = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && !strcmp(overlay_canvas.repeat.binding, "r2"));
+      assert(overlay_canvas.repeat.pick_tab == 0 && overlay_canvas.repeat.pick_key == 7);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!overlay_canvas.repeat.direct && !strcmp(named_binding, "a|b"));
       point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
       choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
       choose_context_item(dims, MSG_OVERLAY_EDIT_BINDING);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       assert(!overlay_canvas.repeat.direct && !strcmp(named_binding, "a|b"));
+      overlay_canvas_binding_open(selected);
+      point(&menu, dims, width*7/10, bottom, true, MENU_ACTION_NOOP);
+      assert(mapping_blocked);
+      overlay_canvas_close();
+      assert(!mapping_blocked);
+      assert(menu_overlay_canvas_open(&selected));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    }
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
