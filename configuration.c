@@ -5008,6 +5008,7 @@ static const struct config_uint_row config_uint_rows[] = {
    CFG_ROW(uints.input_overlay_abxy_method, INPUT_OVERLAY_ABXY_METHOD, DEFAULT_OVERLAY_ABXY_METHOD),
    CFG_ROW(uints.input_overlay_editor_map_size, INPUT_OVERLAY_EDITOR_MAP_SIZE, 20),
    CFG_ROW(uints.input_overlay_editor_map_corner, INPUT_OVERLAY_EDITOR_MAP_CORNER, 0),
+   CFG_ROW(uints.input_overlay_editor_button_style, INPUT_OVERLAY_EDITOR_BUTTON_STYLE, 0),
    CFG_ROW(uints.input_overlay_editor_grid_divisions, INPUT_OVERLAY_EDITOR_GRID_DIVISIONS, 20),
    CFG_ROW(uints.input_overlay_editor_snap_radius, INPUT_OVERLAY_EDITOR_SNAP_RADIUS, 6),
    CFG_ROW(uints.input_overlay_analog_recenter_zone, INPUT_OVERLAY_ANALOG_RECENTER_ZONE, DEFAULT_INPUT_OVERLAY_ANALOG_RECENTER_ZONE),

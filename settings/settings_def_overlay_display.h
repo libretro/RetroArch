@@ -41,6 +41,11 @@ S_BOOL_CH(input_overlay_allow_animated_images, INPUT_OVERLAY_ALLOW_ANIMATED_IMAG
       DEFAULT_OVERLAY_ALLOW_ANIMATED_IMAGES, SD_FLAG_NONE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, overlay_enable_toggle_change_handler,
       "Animated Overlay Images",
       "Play animated overlay images. When off, each shows its first frame.")
+S_UINT_EX(input_overlay_editor_button_style, INPUT_OVERLAY_EDITOR_BUTTON_STYLE,
+      "input_overlay_editor_button_style",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, OVERLAY_BUTTONS_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_overlay_button_style, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Editor Button Style",
+      "Choose the controller symbols shown in the overlay editor. This leaves input bindings and overlay artwork unchanged.")
 S_BOOL(input_overlay_editor_labels, INPUT_OVERLAY_EDITOR_LABELS,
       "input_overlay_editor_labels",
       true, SD_FLAG_NONE, 0, 0,

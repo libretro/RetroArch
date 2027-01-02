@@ -2740,6 +2740,56 @@ static void collect_binding_caption(void *ctx, unsigned dims,
    memcpy(captions+n, text, strlen(text)+1);
 }
 
+/* The standalone canvas harness does not link the menu driver. Record
+ * which physical position and symbol the editor asks it to draw. */
+static unsigned legend_position, legend_family;
+static enum menu_button_symbol legend_symbol;
+const char *menu_button_default_label(unsigned pos, unsigned family)
+{
+   legend_position = pos;
+   legend_family = family;
+   if (family == MENU_BUTTONS_XBOX)
+      return pos == RETRO_DEVICE_ID_JOYPAD_A ? "B" : "A";
+   if (family == MENU_BUTTONS_NINTENDO)
+      return "ZL";
+   return "Cross";
+}
+
+const uint8_t *menu_button_pixels(enum menu_button_symbol id)
+{
+   static const uint8_t pixels[6] = {33, 18, 12, 12, 18, 33};
+   legend_symbol = id;
+   return pixels;
+}
+
+static void check_editor_button_styles(void)
+{
+   static const enum menu_button_symbol symbols[] = {
+      MENU_SYMBOL_CIRCLE, MENU_SYMBOL_CROSS, MENU_SYMBOL_TRIANGLE, MENU_SYMBOL_SQUARE
+   };
+   const unsigned dims = VIDEO_SCALE_PACK(160,48);
+   char captions[128] = {0};
+   unsigned i;
+   assert(!strcmp(overlay_canvas_button_caption(0, OVERLAY_BUTTONS_LAST), "A"));
+   assert(!strcmp(overlay_canvas_button_caption(6, OVERLAY_BUTTONS_NINTENDO), "ZL"));
+   assert(legend_position == RETRO_DEVICE_ID_JOYPAD_L2 && legend_family == MENU_BUTTONS_NINTENDO);
+   overlay_canvas_binding_glyphs(captions, dims, paint, collect_binding_caption,
+         OVERLAY_BUTTONS_XBOX, 80, 24, 152, 40, "a|b", 0xffffffff);
+   assert(!strcmp(captions, "B+A") && legend_family == MENU_BUTTONS_XBOX);
+   assert(legend_position == RETRO_DEVICE_ID_JOYPAD_B);
+   for (i = 0; i < ARRAY_SIZE(symbols); i++)
+   {
+      legend_symbol = MENU_SYMBOL_NONE;
+      captions[0] = 0;
+      overlay_canvas_binding_glyphs(captions, dims, paint, collect_binding_caption,
+            OVERLAY_BUTTONS_PLAYSTATION, 80, 24, 152, 40, canvas_sequence_buttons[i], 0xffffffff);
+      assert(legend_symbol == symbols[i] && !*captions && legend_family == MENU_BUTTONS_PLAYSTATION);
+   }
+   overlay_canvas_binding_glyphs(captions, dims, paint, collect_binding_caption,
+         OVERLAY_BUTTONS_PLAYSTATION, 80, 24, 152, 40, "retrok_z", 0xffffffff);
+   assert(!strcmp(captions, "Z"));
+}
+
 static void check_binding_glyphs(void)
 {
    static const char *const bindings[] = {
@@ -2755,7 +2805,7 @@ static void check_binding_glyphs(void)
       {
          char captions[128] = {0};
          overlay_canvas_binding_glyphs(captions, VIDEO_SCALE_PACK(w,32),
-               paint, collect_binding_caption, w/2, 16, w, 32, bindings[i], 0xffffffff);
+               paint, collect_binding_caption, OVERLAY_BUTTONS_RETROPAD, w/2, 16, w, 32, bindings[i], 0xffffffff);
          assert(!strcmp(captions, expected[i]));
       }
 }
@@ -4104,6 +4154,7 @@ int main(void)
    check_resize_upload();
    check_primitive_coverage();
    check_button_coverage();
+   check_editor_button_styles();
    check_binding_glyphs();
    check_binding_review_pages();
    check_marquee_move(false);

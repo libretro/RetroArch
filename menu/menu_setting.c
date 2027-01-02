@@ -9427,6 +9427,19 @@ static size_t setting_get_string_representation_uint_osk_theme(
    return setting_copy_message(themes[value < ARRAY_SIZE(themes) ? value : 0], s, len);
 }
 
+static size_t setting_get_string_representation_uint_overlay_button_style(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   static const enum msg_hash_enums styles[] = {
+      MENU_ENUM_LABEL_VALUE_RETROPAD,
+      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX,
+      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION,
+      MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO
+   };
+   unsigned value = setting ? *setting->value.target.unsigned_integer : 0;
+   return setting_copy_message(styles[value < ARRAY_SIZE(styles) ? value : 0], s, len);
+}
+
 static size_t setting_get_string_representation_uint_input_overlay_show_inputs(
       rarch_setting_t *setting, char *s, size_t len)
 {

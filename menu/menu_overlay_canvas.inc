@@ -259,6 +259,7 @@ struct canvas_repeat
    unsigned batch_filter;
    bool issue_target, no_match, reviewing, testing;
    unsigned review_pos, review_tool, tested, testable;
+   unsigned button_style;
    unsigned guide_next;
    char display_binding[96];
    unsigned live_count;
@@ -920,6 +921,7 @@ static void overlay_canvas_publish(void)
    frame->repeat.batch_count = 0;
    if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct || overlay_canvas.repeat.batch_count)
       frame->repeat = overlay_canvas.repeat;
+   frame->repeat.button_style = config_get_ptr()->uints.input_overlay_editor_button_style;
    if (frame->repeat.batch_count && frame->repeat.reviewing)
       overlay_canvas_review_snapshot(frame);
    frame->align_tool = overlay_canvas.align_tool;
@@ -6624,7 +6626,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             const char *button = r->custom.buttons[r->cell];
             if (i == 2)
                snprintf(text, sizeof(text), "%u/%u  %s", r->cell+1, r->custom.count,
-                     canvas_sequence_captions[overlay_canvas_binding_id(button)]);
+                     overlay_canvas_button_caption(overlay_canvas_binding_id(button), r->button_style));
             else if (i == 4)
                snprintf(text, sizeof(text), msg_hash_to_str(MSG_OVERLAY_EDIT_SEQUENCE_SLOT), r->slot+1);
             name = !i ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL) :
@@ -7137,7 +7139,7 @@ draw_controls:
                int size = MIN(bar/2, MIN((right-l)/3, (bottom-top)/3));
                int x = (right+l)/2, y = (bottom+top)/2;
                const char *binding = seq.buttons[j];
-               const char *cap = canvas_sequence_captions[overlay_canvas_binding_id(binding)];
+               const char *cap = overlay_canvas_button_caption(overlay_canvas_binding_id(binding), r->button_style);
                if (size > 0)
                {
                   bool active = r->editing && r->cell == j;

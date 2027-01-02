@@ -566,6 +566,7 @@ typedef struct settings
       unsigned input_overlay_abxy_diagonal_sensitivity;
       unsigned input_overlay_editor_map_size;
       unsigned input_overlay_editor_map_corner;
+      unsigned input_overlay_editor_button_style;
       unsigned input_overlay_editor_grid_divisions;
       unsigned input_overlay_editor_snap_radius;
       unsigned input_overlay_analog_recenter_zone;

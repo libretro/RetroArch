@@ -459,6 +459,50 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
    overlay_canvas_publish();
 }
 
+/* Only the legend changes. Keep the picker IDs and saved binding tokens
+ * in RetroPad order regardless of the controller family. */
+static const char *overlay_canvas_button_caption(unsigned id, unsigned style)
+{
+   static const unsigned positions[] = {
+      RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
+      RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
+      RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+      RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2,
+      RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R3,
+      RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_START
+   };
+   if (id < ARRAY_SIZE(positions) && style && style < OVERLAY_BUTTONS_LAST)
+   {
+      unsigned family = style == OVERLAY_BUTTONS_XBOX ? MENU_BUTTONS_XBOX :
+            style == OVERLAY_BUTTONS_PLAYSTATION ? MENU_BUTTONS_PLAYSTATION : MENU_BUTTONS_NINTENDO;
+      const char *name = menu_button_default_label(positions[id], family);
+      if (name && *name)
+         return name;
+   }
+   return canvas_sequence_captions[id];
+}
+
+static bool overlay_canvas_face_symbol(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      unsigned style, unsigned id, int x, int y, int size, uint32_t color)
+{
+   static const enum menu_button_symbol symbols[] = {
+      MENU_SYMBOL_CIRCLE, MENU_SYMBOL_CROSS, MENU_SYMBOL_TRIANGLE, MENU_SYMBOL_SQUARE
+   };
+   const uint8_t *pixels;
+   int row, col;
+   if (style != OVERLAY_BUTTONS_PLAYSTATION || id >= ARRAY_SIZE(symbols) || size < 6)
+      return false;
+   pixels = menu_button_pixels(symbols[id]);
+   if (!pixels)
+      return false;
+   for (row = 0; row < 6; row++)
+      for (col = 0; col < 6; col++)
+         if (pixels[row] & (1u << col))
+            rect(ctx, dims, x-size/2+col*size/6, y-size/2+row*size/6,
+                  (col+1)*size/6-col*size/6, (row+1)*size/6-row*size/6, color);
+   return true;
+}
+
 static void overlay_canvas_round_button(void *ctx, unsigned dims,
       menu_grid_rect_t rect, int x, int y, int radius, uint32_t color)
 {
@@ -476,13 +520,14 @@ static void overlay_canvas_round_button(void *ctx, unsigned dims,
 /* The canvas only has rectangle and text callbacks on some drivers.
  * Lay out a chord as a single centered run, with no texture dependency. */
 static void overlay_canvas_binding_glyphs(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, int cx, int cy,
+      menu_grid_rect_t rect, menu_grid_label_t label, unsigned style, int cx, int cy,
       int width, int height, const char *binding, uint32_t ink)
 {
    struct binding_cap
    {
       const char *caption;
       int units;
+      unsigned id;
       bool round, key;
    } caps[16];
    char text[96];
@@ -506,10 +551,11 @@ static void overlay_canvas_binding_glyphs(void *ctx, unsigned dims,
       if (next)
          *next++ = 0;
       id = overlay_canvas_binding_id(part);
+      cap->id = id;
       cap->key = !strncmp(part, "retrok_", 7);
       cap->round = id < 4 && !strcmp(canvas_sequence_buttons[id], part);
       if (!strcmp(canvas_sequence_buttons[id], part))
-         cap->caption = canvas_sequence_captions[id];
+         cap->caption = overlay_canvas_button_caption(id, style);
       else if (cap->key && part[7])
       {
          char *c;
@@ -568,8 +614,10 @@ static void overlay_canvas_binding_glyphs(void *ctx, unsigned dims,
             rect(ctx, dims, x+edge, top+edge, end-x-2*edge, size-3*edge, 0xff172332);
          }
       }
-      label(ctx, dims, mid, cy, MAX(1,size/2), cap->caption,
-            cap->key && size >= 6 ? ink : 0xff101418);
+      if (!cap->round || !overlay_canvas_face_symbol(ctx, dims, rect, style,
+               cap->id, mid, cy, size*3/5, 0xff101418))
+         label(ctx, dims, mid, cy, MAX(1, MIN(size/2, (end-x)/MAX(1,(int)strlen(cap->caption)))),
+               cap->caption, cap->key && size >= 6 ? ink : 0xff101418);
       x = end;
    }
 }
@@ -654,7 +702,7 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
    for (i = 0; i < n; i++)
    {
       const struct canvas_pick_key *k = &keys[i];
-      const char *name = canvas_sequence_captions[k->id];
+      const char *name = overlay_canvas_button_caption(k->id, r->button_style);
       unsigned mask = overlay_canvas_picker_mask(k->id);
       bool focus = !r->test_until && !r->footer && !r->pick_tabs && i == r->pick_key;
       bool bound = r->direct ? (mask ? (r->selected_mask & mask) == mask :
@@ -668,7 +716,9 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
          overlay_canvas_round_button(ctx, dims, rect, k->x, k->y, MIN(k->w,k->h)/2, color);
       else
          rect(ctx, dims, x, y, k->w, k->h, color);
-      label(ctx, dims, k->x, k->y, MAX(1,size), name, focus || held ? 0xff101820 : 0xffffffff);
+      if (!overlay_canvas_face_symbol(ctx, dims, rect, r->button_style, k->id,
+               k->x, k->y, MIN(k->w,k->h)*3/5, focus || held ? 0xff101820 : 0xffffffff))
+         label(ctx, dims, k->x, k->y, MAX(1,size), name, focus || held ? 0xff101820 : 0xffffffff);
    }
    if (r->direct)
    {
@@ -679,7 +729,7 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
                   r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
                   r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN);
          if (r->capture_key || r->capture_mask)
-            overlay_canvas_binding_glyphs(ctx, dims, rect, label, w/2, h*15/16,
+            overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, w/2, h*15/16,
                   w*3/4, h/12, overlay_canvas_capture_caption(r, binding, sizeof(binding)), accent);
          else
             label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/MAX(1,strlen(prompt))))),
@@ -710,14 +760,15 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
                   disabled ? 0xff85939e : active ? accent :
                   i == 1 && r->combine ? 0xffffce64 : 0xffedf4fa);
             if (i == 4 && *r->binding)
-               overlay_canvas_binding_glyphs(ctx, dims, rect, label, 9*w/10, h*31/32,
+               overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, 9*w/10, h*31/32,
                      span*9/10, h/20, r->binding, accent);
          }
       }
       return;
    }
    snprintf(text, sizeof(text), "%u / %u    %s    >    %s", r->cell+1, r->custom.count,
-         canvas_sequence_captions[current], canvas_sequence_captions[keys[r->pick_key].id]);
+         overlay_canvas_button_caption(current, r->button_style),
+         overlay_canvas_button_caption(keys[r->pick_key].id, r->button_style));
    label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/strlen(text)))), text, 0xffedf4fa);
 }
 
@@ -1359,12 +1410,12 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
          rect(ctx, dims, 0, bar, w, row, 0xff101418);
          label(ctx, dims, w/10, bar+row/2, font,
                msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_EXPECTED), 0xffadb6c0);
-         overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*7/20, bar+row/2,
+         overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, w*7/20, bar+row/2,
                w/4, row*3/4, r->display_binding, 0xff48dacc);
          label(ctx, dims, w*6/10, bar+row/2, font,
                msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_RECEIVED), 0xffadb6c0);
          if (*r->binding)
-            overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*17/20, bar+row/2,
+            overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, w*17/20, bar+row/2,
                   w/4, row*3/4, r->binding, 0xffff926a);
          else
             label(ctx, dims, w*17/20, bar+row/2, MAX(1, MIN(font,w/72)),
@@ -1391,7 +1442,7 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
          snprintf(number, sizeof(number), "#%u", r->live[i].index+1);
          label(ctx, dims, left+span/8, bar/2, MAX(1, MIN(font, (span/4)/((int)strlen(number)+1))),
                number, 0xffadb6c0);
-         overlay_canvas_binding_glyphs(ctx, dims, rect, label, left+span*5/8,
+         overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, left+span*5/8,
                bar/2, span*2/3, bar*3/4, r->live[i].binding, 0xff48dacc);
       }
       if (shown < r->live_count)
@@ -1406,7 +1457,7 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
       label(ctx, dims, w/3, bar/4, font, progress, 0xffffce54);
       label(ctx, dims, w/3, 3*bar/4, MAX(1, MIN(font, (w/3)/((int)strlen(r->batch_label)+1))),
             r->batch_label, 0xffffffff);
-      overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*2/3, bar/2,
+      overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, w*2/3, bar/2,
             w/4, bar*3/4, r->display_binding, 0xffffce54);
       return;
    }
@@ -1566,7 +1617,7 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
                row->flags & CANVAS_UNASSIGNED ? 0xffc7b5ff : 0xff48dacc;
          int size = MAX(1, MIN(font, w/(4*((int)strlen(value)+1))));
          if (j == 1 || j == 2)
-            overlay_canvas_binding_glyphs(ctx, dims, rect, label, (2*j+1)*w/8,
+            overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, (2*j+1)*w/8,
                   top+height/2, w*7/32, MIN(height*2/3, font*2), value, color);
          else
             label(ctx, dims, (2*j+1)*w/8, top+height/2, size, value, color);
@@ -1854,6 +1905,6 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
          r->batch_label, 0xffffce54);
    label(ctx, dims, w/3, banner+3*bar/4, MAX(1, MIN(font, (w*3/5)/((int)strlen(status)+1))),
          status, r->conflict_options ? 0xffff926a : 0xffffffff);
-   overlay_canvas_binding_glyphs(ctx, dims, rect, label, w*5/6, banner+bar/2,
+   overlay_canvas_binding_glyphs(ctx, dims, rect, label, r->button_style, w*5/6, banner+bar/2,
          w*3/10, bar*3/4, r->display_binding, r->conflict_options ? 0xffff926a : 0xff48dacc);
 }
