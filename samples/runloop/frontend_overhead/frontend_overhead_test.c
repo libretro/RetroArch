@@ -112,6 +112,7 @@
 #include "../../../verbosity.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../../gfx/video_display_server.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../audio/audio_driver.h"
 #include "../../../camera/camera_driver.h"
@@ -7041,6 +7042,108 @@ static void lane_override_sparse(void)
       printf("[pass] override: over a configuration with only what was"
             " changed, it has what differs and no more, and the binds"
             " and macros in use stay\n");
+#endif
+}
+
+/* Saves the core's override over a configuration at 60 Hz, and returns
+ * the refresh rate it has, 0.0f when it has none */
+static float override_saved_rate(const char *path)
+{
+   float hz = 0.0f;
+   config_file_t *conf;
+   filestream_delete(path);
+   config_save_overrides(OVERRIDE_CORE, &runloop_state_get_ptr()->system,
+         false, NULL);
+   if ((conf = config_file_new_from_path_to_string(path)))
+   {
+      if (!config_get_float(conf, "video_refresh_rate", &hz))
+         hz = 0.0f;
+      config_file_free(conf);
+   }
+   return hz;
+}
+
+/* The display runs at another rate for the content: neither an override
+ * nor the configuration takes that for the configured one, or the next
+ * load has nothing to switch from. */
+static void lane_save_switched_rate(void)
+{
+#if !defined(_WIN32) && defined(HAVE_CONFIGFILE)
+   video_driver_state_t *video_st = video_state_get_ptr();
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   const char *core               = runloop_st->system.info.library_name;
+   float saved_hz                 = settings->floats.video_refresh_rate;
+   float saved_original           = video_st->video_refresh_rate_original;
+   float saved_switched           = video_st->video_refresh_rate_switched;
+   unsigned had                   = failures;
+   float hz                       = 0.0f;
+   char dir[256], cfg[512], path[1024];
+   char was_dir[PATH_MAX_LENGTH], was_cfg[PATH_MAX_LENGTH];
+   config_file_t *conf;
+   FILE *f;
+
+   if (!core || !*core || !sample_fixture_make(dir, sizeof(dir), "harness_rate"))
+   {
+      CHECK(false, "switched rate: no core, or no directory");
+      return;
+   }
+   strlcpy(was_dir, settings->paths.directory_menu_config, sizeof(was_dir));
+   strlcpy(was_cfg, path_get(RARCH_PATH_CONFIG), sizeof(was_cfg));
+   snprintf(cfg, sizeof(cfg), "%s/base.cfg", dir);
+   snprintf(path, sizeof(path), "%s/%s/%s.cfg", dir, core, core);
+   if ((f = fopen(cfg, "w")))
+   {
+      fputs("video_refresh_rate = \"60.000000\"\n", f);
+      fclose(f);
+   }
+   strlcpy(settings->paths.directory_menu_config, dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, cfg);
+
+   video_st->video_refresh_rate_original = 60.0f;
+   video_st->video_refresh_rate_switched = 50.0f;
+   settings->floats.video_refresh_rate   = 50.0f;
+   CHECK(override_saved_rate(path) == 0.0f,
+         "switched rate: the override has the content's rate");
+   CHECK(config_save_file(cfg), "switched rate: no configuration saved");
+   if ((conf = config_file_new_from_path_to_string(cfg)))
+   {
+      config_get_float(conf, "video_refresh_rate", &hz);
+      config_file_free(conf);
+   }
+   CHECK(hz == 60.0f, "switched rate: the configuration has the content's rate");
+   CHECK(settings->floats.video_refresh_rate == 50.0f,
+         "switched rate: a save changed the rate in use");
+
+   /* An override's own rate, switched away from */
+   video_st->video_refresh_rate_original = 75.0f;
+   CHECK(override_saved_rate(path) == 75.0f,
+         "switched rate: the override lost its own rate");
+
+   /* Picked in the menu while switched */
+   settings->floats.video_refresh_rate   = 120.0f;
+   CHECK(override_saved_rate(path) == 120.0f,
+         "switched rate: the override lost the rate picked since");
+
+   /* Back at the configured rate, nothing is switched */
+   settings->floats.video_refresh_rate   = 75.0f;
+   video_display_server_restore_refresh_rate();
+   settings->floats.video_refresh_rate   = 50.0f;
+   CHECK(override_saved_rate(path) == 50.0f,
+         "switched rate: a rate picked after the content closed was lost");
+
+   filestream_delete(path);
+   filestream_delete(cfg);
+   settings->floats.video_refresh_rate   = saved_hz;
+   video_st->video_refresh_rate_original = saved_original;
+   video_st->video_refresh_rate_switched = saved_switched;
+   strlcpy(settings->paths.directory_menu_config, was_dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_set(RARCH_PATH_CONFIG, was_cfg);
+   if (failures == had)
+      printf("[pass] switched rate: an override and the configuration save"
+            " the configured refresh rate, not the content's\n");
 #endif
 }
 
@@ -19498,6 +19601,7 @@ int main(int argc, char *argv[])
       lane_hotkeys_one_set();
       lane_save_minimal_binds();
       lane_override_sparse();
+      lane_save_switched_rate();
       lane_bind_names();
       lane_profile_and_options();
       lane_binds_shared_rows();

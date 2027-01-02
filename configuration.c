@@ -50,6 +50,7 @@
 #include "camera/drivers/mf_camera.h"
 #endif
 #include "configuration_baseline.h"
+#include "gfx/video_display_server.h"
 #include "gfx/video_views.h"
 #include "gfx/video_windows.h"
 #include "content.h"
@@ -1088,6 +1089,15 @@ static void *config_row_twin(const settings_t *from, settings_t *to,
    if (!to || !config_row_in(from, ptr))
       return NULL;
    return (uint8_t*)to + ((uintptr_t)ptr - (uintptr_t)from);
+}
+
+/* What a save writes for a float: the display's rate as configured, not
+ * the one it was switched to for the running content */
+static float config_float_saved(const settings_t *settings, const float *ptr)
+{
+   if (ptr == &settings->floats.video_refresh_rate)
+      return video_display_server_get_saved_refresh_rate();
+   return *ptr;
 }
 
 static void config_settings_list_full(const char *key, unsigned cap)
@@ -12457,14 +12467,16 @@ bool config_save_file(const char *path)
          {
             const float *def = (const float*)config_row_twin(
                   settings, defaults, float_settings[i].ptr);
+            float val        = config_float_saved(settings,
+                  float_settings[i].ptr);
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
                 || !def
-                || *float_settings[i].ptr != *def)
+                || val != *def)
             {
                config_set_float(conf,
                      float_settings[i].ident,
-                     *float_settings[i].ptr);
+                     val);
             }
             else
             {
@@ -13752,14 +13764,14 @@ int8_t config_save_overrides(enum override_type type,
          const struct config_float_setting *row = &rows->floats[i];
          const float *base = (const float*)config_row_twin(
                overrides, settings, row->ptr);
+         float val         = config_float_saved(overrides, row->ptr);
          if (!base)
             continue;
-         if (*base != *row->ptr)
+         if (*base != val)
          {
-            config_set_float(conf, row->ident,
-                  *row->ptr);
+            config_set_float(conf, row->ident, val);
             RARCH_DBG("[Override] %s = \"%f\"\n",
-                  row->ident, *row->ptr);
+                  row->ident, val);
          }
       }
 
