@@ -118,18 +118,69 @@ typedef enum hdr_root_constants
 #if defined(HAVE_DYLIB) && !defined(__WINRT__)
 #include <dynamic/dylib.h>
 
-HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void** ppFactory)
+static HRESULT (WINAPI *dxgi_factory_proc)(REFIID, void**);
+
+static HRESULT dxgi_resolve_factory(void)
 {
-   static HRESULT(WINAPI * fp)(REFIID, void**);
    static dylib_t dxgi_dll;
    if (!dxgi_dll)
       if (!(dxgi_dll = dylib_load("dxgi.dll")))
          return TYPE_E_CANTLOADLIBRARY;
-   if (!fp)
-      if (!(fp = (HRESULT(WINAPI*)(REFIID, void**))dylib_proc(dxgi_dll,
-                  "CreateDXGIFactory1")))
+   if (!dxgi_factory_proc)
+      if (!(dxgi_factory_proc = (HRESULT(WINAPI*)(REFIID, void**))dylib_proc(
+                  dxgi_dll, "CreateDXGIFactory1")))
          return TYPE_E_DLLFUNCTIONNOTFOUND;
-   return fp(riid, ppFactory);
+   return S_OK;
+}
+
+HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void** ppFactory)
+{
+   HRESULT hr = dxgi_resolve_factory();
+   if (FAILED(hr))
+      return hr;
+   return dxgi_factory_proc(riid, ppFactory);
+}
+#endif
+
+#if defined(HAVE_THREADS) && !defined(__WINRT__)
+/* The first DXGI factory can enumerate adapters while the window opens.
+ * The caller takes the result once, never waiting for the worker. */
+static void *volatile dxgi_first_factory;
+static LONG volatile dxgi_factory_started;
+
+static DWORD WINAPI dxgi_factory_worker(void *unused)
+{
+   DXGIFactory1 factory = NULL;
+   (void)unused;
+   if (SUCCEEDED(DXGICreateFactory1(&factory)) && factory
+         && InterlockedCompareExchangePointer(&dxgi_first_factory, factory, NULL))
+   {
+#ifdef __cplusplus
+      factory->Release();
+#else
+      factory->lpVtbl->Release(factory);
+#endif
+   }
+   return 0;
+}
+
+bool dxgi_factory_start(void)
+{
+   if (InterlockedCompareExchange(&dxgi_factory_started, 1, 0))
+      return false;
+#ifdef HAVE_DYLIB
+   /* Resolve the lazy entry point before the two threads can call it. */
+   if (FAILED(dxgi_resolve_factory()))
+      return false;
+#endif
+   return QueueUserWorkItem(dxgi_factory_worker, NULL, WT_EXECUTEDEFAULT) != 0;
+}
+
+DXGIFactory1 dxgi_factory_take(void)
+{
+   /* A late worker sees the sentinel and releases its own reference. */
+   return (DXGIFactory1)InterlockedExchangePointer(&dxgi_first_factory,
+         (void*)&dxgi_factory_started);
 }
 #endif
 

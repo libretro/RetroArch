@@ -506,6 +506,13 @@ RETRO_BEGIN_DECLS
 
 DXGI_FORMAT* dxgi_get_format_fallback_list(DXGI_FORMAT format);
 
+#if defined(HAVE_THREADS) && !defined(__WINRT__)
+/* Pair each successful start with one take, even on window failure.
+ * A NULL result means the caller must create its own factory. */
+bool dxgi_factory_start(void);
+DXGIFactory1 dxgi_factory_take(void);
+#endif
+
 /* Whether a shader reads @format as int or uint. Those can be loaded
  * but not filtered, so they have no SHADER_SAMPLE support and no mips. */
 bool dxgi_format_is_integer(DXGI_FORMAT format);
