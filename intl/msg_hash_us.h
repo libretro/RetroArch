@@ -30203,6 +30203,18 @@ MSG_HASH(
    "Original"
    )
 MSG_HASH(
+   MSG_QUICK_UPSCALER_QUALITY,
+   "Quality"
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_PRESET,
+   "DLSS Preset"
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_SHARPNESS,
+   "Sharpness"
+   )
+MSG_HASH(
    MSG_QUICK_UPSCALER_UNUSED,
    "Temporal upscaling is inactive for this core."
    )

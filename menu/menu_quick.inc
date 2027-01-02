@@ -34,7 +34,7 @@ struct quick_page
    int split_x, split_left, split_width;
    float focus;
    size_t level;
-   bool pix16, shader_picker, slot_picker, preset_browser;
+   bool pix16, shader_picker, slot_picker, upscaler_picker, preset_browser;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -237,7 +237,13 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    strlcpy(item->value, item->checked ? "[x]" :
          entry.value, sizeof(item->value));
 #ifdef HAVE_TEMPORAL_UPSCALER
-   if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
+   if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY)
+      strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_QUALITY), sizeof(item->title));
+   else if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_PRESET)
+      strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_PRESET), sizeof(item->title));
+   else if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS)
+      strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_SHARPNESS), sizeof(item->title));
+   else if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
    {
       unsigned kind = config_get_ptr()->uints.video_temporal_upscaler;
       if (kind)
@@ -970,6 +976,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
 #endif
    q->slot_picker = false;
+   q->upscaler_picker = false;
    if (level && !quick_editor.mode)
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
@@ -1059,6 +1066,34 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       strlcpy(item->title, msg_hash_to_str(MSG_QUICK_SAVE_OVERWRITE), sizeof(item->title));
       strlcpy(q->hint, msg_hash_to_str(MSG_QUICK_SAVE_AGAIN), sizeof(q->hint));
    }
+#ifdef HAVE_TEMPORAL_UPSCALER
+   /* The dropdown stores the setting ID in its label and the actual
+    * mode in entry_idx. MetalFX, for example, need not be row four. */
+   if (level && list->list[0].type == MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM &&
+         list->list[0].label && string_to_unsigned(list->list[0].label) ==
+               MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
+   {
+      q->upscaler_picker = true;
+      for (i = 0; i < col->count; i++)
+      {
+         struct quick_item *item = &col->items[i];
+         size_t mode = list->list[col->start + i].entry_idx;
+         if (!mode || mode >= VIDEO_TEMPORAL_UPSCALER_LAST)
+            continue;
+         if (i == col->focus && config_get_ptr()->bools.menu_show_sublabels)
+         {
+            strlcpy(q->hint, item->title, sizeof(q->hint));
+            if (!video_upscaler_wanted())
+            {
+               strlcat(q->hint, "   ", sizeof(q->hint));
+               strlcat(q->hint, msg_hash_to_str(MSG_QUICK_UPSCALER_UNUSED), sizeof(q->hint));
+            }
+         }
+         strlcpy(item->title, video_upscaler_name((enum video_temporal_upscaler)mode),
+               sizeof(item->title));
+      }
+   }
+#endif
    if (q->slot_picker && list->size <= SAVESTATE_SLOT_COUNT_MAX + 1)
    {
       const int64_t *times = runloop_state_slot_mtimes(

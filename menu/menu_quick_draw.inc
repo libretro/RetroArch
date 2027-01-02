@@ -246,7 +246,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       int inset = gap + (int)((1.0f-grow)*gap);
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
-      bool choice = active && (quick_view.shader_picker || quick_view.slot_picker);
+      bool choice = active && (quick_view.shader_picker || quick_view.slot_picker || quick_view.upscaler_picker);
       unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
       bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
       int padding = metadata ? u/3 : u;
@@ -666,7 +666,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
          char compact[sizeof(item->title)];
          const char *caption = item->title;
-         bool choice = active && (q->shader_picker || q->slot_picker);
+         bool choice = active && (q->shader_picker || q->slot_picker || q->upscaler_picker);
          bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
          bool meter = item->slider_type && active && width >= 3*u;
          int padding = meter ? MAX(3,u/4) : metadata ? u/3 : u;
