@@ -3411,11 +3411,12 @@ static void check_video_views(ozone_handle_t *ozone)
    size_t selection = menu->selection_ptr;
    bool init = !config_get_ptr();
    settings_t *settings;
-   bool beside, queue;
+   bool beside, queue, split_game;
    unsigned flags, i, j;
    if (init)
       retroarch_config_init();
    settings = config_get_ptr();
+   split_game = settings->bools.media_player_split_game;
    beside = settings->bools.media_player_beside_menu;
    queue = settings->bools.media_player_split_queue;
    flags = settings->flags;
@@ -3434,10 +3435,10 @@ static void check_video_views(ozone_handle_t *ozone)
       if (token)
       {
          menu_displaylist_build_list(&rows, settings, DISPLAYLIST_VIDEO_VIEWS_LIST, false);
-         CHECK(rows.size >= 7 && rows.size <= 8 && rows.list[1].label
+         CHECK(rows.size >= OZONE_VIEW_MODES + 4 && rows.size <= OZONE_VIEW_MODES + 5 && rows.list[1].label
                && string_is_equal(rows.list[1].label, "media_player_beside_menu")
                && string_is_equal(rows.list[2].label, "media_player_split_queue"),
-               "All three layout choices precede the shortcuts");
+               "Layout choices precede the shortcuts");
          menu_setting_free(token);
          free(token);
       }
@@ -3455,7 +3456,7 @@ static void check_video_views(ozone_handle_t *ozone)
                "Video Views leaves both status bars clear");
       }
    }
-   for (i = 0; i < 3; i++)
+   for (i = 0; i < OZONE_VIEW_MODES; i++)
    {
       menu->selection_ptr = i;
       CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && ozone_views_mode(settings) == i
@@ -3473,9 +3474,16 @@ static void check_video_views(ozone_handle_t *ozone)
       bool loaded = runloop_content_loaded();
       runloop->current_core.flags |= RETRO_CORE_FLAG_GAME_LOADED;
       ozone_player_toggle(ozone, false);
+#if OZONE_VIEW_MODES == 4
+      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720)) == VIDEO_SCALE_PACK(768,720)
+            && ozone_game_media_area(VIDEO_SCALE_PACK(540,960)) == VIDEO_SCALE_PACK(540,576),
+            "Game and media share the long axis in either orientation");
+#endif
       CHECK(ozone_game_media_showing() && ozone->player.active && !ozone->player.focus,
             "Resume transfers playback to the game and releases controls");
       ozone_player_toggle(ozone, true);
+      CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720)) == VIDEO_SCALE_PACK(1280,720),
+            "Reopening the menu restores the full viewport");
       CHECK(!ozone_game_media_showing() && ozone->player.active,
             "Reopening the menu retains playback without a second picture");
       if (!loaded)
@@ -3489,6 +3497,7 @@ static void check_video_views(ozone_handle_t *ozone)
    ozone_player_action(ozone, MENU_ACTION_DOWN);
    ozone_player_action(ozone, MENU_ACTION_OK);
    CHECK(!ozone->player.active && !ozone->player.focus, "Stop releases the player");
+   settings->bools.media_player_split_game = split_game;
    settings->bools.media_player_beside_menu = beside;
    settings->bools.media_player_split_queue = queue;
    settings->flags = flags;

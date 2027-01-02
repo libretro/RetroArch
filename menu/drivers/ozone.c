@@ -695,6 +695,24 @@ typedef struct ozone_player_view
 static gfx_thumbnail_t ozone_side_media;
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
+
+/* 0 hidden, 1 inset, 2 separate panes. Only the latter changes the
+ * cached game viewport. Publish before asking drivers to resize. */
+static void ozone_side_set_layout(int layout)
+{
+   int old = retro_atomic_exchange_int(&ozone_side_visible, layout);
+   if ((old == 2) != (layout == 2))
+      video_driver_apply_state_changes();
+}
+
+unsigned ozone_game_media_area(unsigned dims)
+{
+   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   if (retro_atomic_load_acquire_int(&ozone_side_visible) != 2 || w < 2 || h < 2)
+      return dims;
+   return w >= h ? VIDEO_SCALE_PACK(w * 3 / 5, h)
+                 : VIDEO_SCALE_PACK(w, h * 3 / 5);
+}
 #endif
 
 typedef struct ozone_player
@@ -10638,7 +10656,7 @@ static void ozone_player_stop(ozone_handle_t *ozone)
    p->pages[slot].active = false;
    gfx_media_publish_slot(&p->slots, slot);
 #ifdef HAVE_GFX_WIDGETS
-   retro_atomic_store_release_int(&ozone_side_visible, 0);
+   ozone_side_set_layout(0);
 #endif
    gfx_thumbnail_reset(&ozone_side_media);
    ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
@@ -12343,8 +12361,19 @@ void ozone_game_media_draw(video_frame_info_t *info)
 {
    unsigned w = VIDEO_SCALE_W(info->dims);
    unsigned h = VIDEO_SCALE_H(info->dims);
+   unsigned area, x, y;
    if (!ozone_game_media_showing() || (info->menu_st_flags & MENU_ST_FLAG_ALIVE))
       return;
+   area = ozone_game_media_area(info->dims);
+   if (area != info->dims)
+   {
+      x = w >= h ? VIDEO_SCALE_W(area) : 0;
+      y = w >= h ? 0 : VIDEO_SCALE_H(area);
+      gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media,
+            x, y, VIDEO_SCALE_PACK(w - x, h - y),
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      return;
+   }
    gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media,
          w - w / 3 - w / 60, h - h / 3 - h / 60,
          VIDEO_SCALE_PACK(w / 3, h / 3), GFX_THUMBNAIL_ALIGN_CENTRE,
@@ -20337,13 +20366,13 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
 {
 #ifdef HAVE_GFX_WIDGETS
    if (menu_on)
-      retro_atomic_store_release_int(&ozone_side_visible, 0);
+      ozone_side_set_layout(0);
    else if (ozone->player.active && runloop_content_loaded()
          && !runloop_is_content_switching())
    {
       ozone->player.focus = 0;
       ozone->player.pressed = false;
-      retro_atomic_store_release_int(&ozone_side_visible, 1);
+      ozone_side_set_layout(config_get_ptr()->bools.media_player_split_game ? 2 : 1);
    }
    else
 #endif

@@ -1,3 +1,9 @@
+#if defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+#define OZONE_VIEW_MODES 4
+#else
+#define OZONE_VIEW_MODES 3
+#endif
+
 /* Video Views uses the actual menu indices for focus, narration and
  * submenu callbacks. Drawing and pointer input share the same cells. */
 typedef struct ozone_views_cell
@@ -22,19 +28,19 @@ static ozone_views_cell_t ozone_views_cell(const ozone_handle_t *ozone,
    int top = ozone->dimensions.header_height;
    int body = MAX(1, h - top - (int)ozone->dimensions.footer_height);
    int gap = MAX(2, MIN(w, body) / 42);
-   int cols = w < h ? 2 : MAX(1, count - 3);
-   int rows = MAX(1, (count - 3 + cols - 1) / cols);
+   int cols = w < h ? 2 : MAX(1, count - OZONE_VIEW_MODES);
+   int rows = MAX(1, (count - OZONE_VIEW_MODES + cols - 1) / cols);
    int bottom = top + body - MAX(body / 7, gap * 3);
    int split = top + (bottom - top) * (w < h ? 35 : 59) / 100;
-   int row = i < 3 ? 0 : (i - 3) / cols;
+   int row = i < OZONE_VIEW_MODES ? 0 : (i - OZONE_VIEW_MODES) / cols;
    int pitch;
-   c.first = i < 3 ? 0 : 3 + row * cols;
-   c.columns = MIN(i < 3 ? 3 : cols, count - c.first);
+   c.first = i < OZONE_VIEW_MODES ? 0 : OZONE_VIEW_MODES + row * cols;
+   c.columns = MIN(i < OZONE_VIEW_MODES ? OZONE_VIEW_MODES : cols, count - c.first);
    pitch = (w - gap * 2) / MAX(1, c.columns);
    c.x = gap * 2 + (i - c.first) * pitch;
-   c.y = (i < 3 ? top : split + row * ((bottom - split) / rows)) + gap;
+   c.y = (i < OZONE_VIEW_MODES ? top : split + row * ((bottom - split) / rows)) + gap;
    c.w = MAX(1, pitch - 2 * gap);
-   c.h = MAX(1, (i < 3 ? split - top : (bottom - split) / rows) - 2 * gap);
+   c.h = MAX(1, (i < OZONE_VIEW_MODES ? split - top : (bottom - split) / rows) - 2 * gap);
    return c;
 }
 
@@ -53,6 +59,10 @@ static int ozone_views_hit(ozone_handle_t *ozone, int x, int y)
 
 static unsigned ozone_views_mode(const settings_t *settings)
 {
+#if OZONE_VIEW_MODES == 4
+   if (settings->bools.media_player_split_game)
+      return 3;
+#endif
    return settings->bools.media_player_beside_menu ? 1 :
       settings->bools.media_player_split_queue ? 2 : 0;
 }
@@ -65,10 +75,11 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    ozone_views_cell_t c;
    if (i < 0 || i >= count)
       return false;
-   if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i < 3)
+   if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i < OZONE_VIEW_MODES)
    {
       settings_t *settings = config_get_ptr();
-      settings->bools.media_player_beside_menu = i == 1;
+      settings->bools.media_player_beside_menu = i == 1 || i == 3;
+      settings->bools.media_player_split_game = i == 3;
       settings->bools.media_player_split_queue = i == 2;
       settings->flags |= SETTINGS_FLG_MODIFIED;
       return true;
@@ -143,13 +154,15 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       float tint[16];
       char value[128];
       uint32_t color = 0x4DA8FF;
-      if (i < 3)
+      if (i < OZONE_VIEW_MODES)
       {
-         glyph = i == 0 ? OZ_VIEW_FULL : i == 1 ? OZ_VIEW_MENU : OZ_VIEW_QUEUE;
+         glyph = i == 0 ? OZ_VIEW_FULL : i == 1 ? OZ_VIEW_MENU :
+               i == 2 ? OZ_VIEW_QUEUE : OZ_VIEW_GAME;
          color = ozone_home_style[glyph].color;
          label = msg_hash_to_str(ozone_home_style[glyph].label);
          help = i == 0 ? MSG_OZONE_VIEW_FULL_HELP : i == 1
-               ? MSG_OZONE_VIEW_MENU_HELP : MSG_OZONE_VIEW_QUEUE_HELP;
+               ? MSG_OZONE_VIEW_MENU_HELP : i == 2 ? MSG_OZONE_VIEW_QUEUE_HELP
+               : MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SPLIT_GAME;
       }
       else switch (id)
       {
@@ -203,7 +216,7 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
                c.x + c.w - line, c.y + line, line * 3 / 2, tint);
       gfx_display_blend_end(disp->dispctx, userdata);
       ozone_home_text(ozone, dims, label, cx, label_y, c.w - 2 * gap,
-            ozone->theme->text_rgba, i < 3 && w > h);
+            ozone->theme->text_rgba, i < OZONE_VIEW_MODES && w > h);
    }
    if (hint != MSG_UNKNOWN)
       ozone_home_text(ozone, dims, msg_hash_to_str(hint), w / 2,

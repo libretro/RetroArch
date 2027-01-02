@@ -30,7 +30,13 @@ S_BOOL(media_player_beside_menu, MEDIA_PLAYER_BESIDE_MENU,
       "media_player_beside_menu",
       false, SD_FLAG_NONE, 0, 0,
       "Play Media Beside Menu",
-      "Open a movie or song from the Ozone file browser beside the menu. Press RetroPad Y for playback controls and Back to resume browsing. Closing the menu stops playback.")
+      "Open a movie or song from the Ozone file browser beside the menu. Press RetroPad Y for playback controls and Back to resume browsing. Resume a game to keep playing in picture-in-picture.")
+
+S_BOOL(media_player_split_game, MEDIA_PLAYER_SPLIT_GAME,
+      "media_player_split_game",
+      false, SD_FLAG_NONE, 0, 0,
+      "Game + Media",
+      "Open a movie or song from Load Content, then resume the game. Press Y in the menu for controls.")
 
 S_BOOL(media_player_split_queue, MEDIA_PLAYER_SPLIT_QUEUE,
       "media_player_split_queue",

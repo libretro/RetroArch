@@ -17256,6 +17256,10 @@ unsigned menu_displaylist_build_list(
                MENU_ENUM_LABEL_MEDIA_PLAYER_BESIDE_MENU, PARSE_ONLY_BOOL, false);
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_MEDIA_PLAYER_SPLIT_QUEUE, PARSE_ONLY_BOOL, false);
+#if defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_MEDIA_PLAYER_SPLIT_GAME, PARSE_ONLY_BOOL, false);
+#endif
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS, PARSE_ACTION, false);
          count += menu_displaylist_add_setting(list, settings,

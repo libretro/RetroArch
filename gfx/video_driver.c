@@ -10946,6 +10946,29 @@ void video_driver_update_viewport(
    rotation                        = ps.rotation;
    video_driver_aspect_ratio       = ps.aspect;
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+   /* Fit inside the game pane even with integer scaling, a custom
+    * viewport or a bezel that would otherwise overlap the player.
+    * Full-window UI passes already returned above. */
+   dims = ozone_game_media_area(vp->full_dims);
+   if (dims != vp->full_dims)
+   {
+      unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+      unsigned sw = w, sh = h;
+      unsigned top = y_down ? 0 : VIDEO_SCALE_H(vp->full_dims) - h;
+      if (video_driver_aspect_ratio > 0.0f)
+      {
+         if (video_driver_aspect_ratio > (float)w / h)
+            sh = (unsigned)(w / video_driver_aspect_ratio);
+         else
+            sw = (unsigned)(h * video_driver_aspect_ratio);
+      }
+      vp->dims = VIDEO_SCALE_PACK(MAX(1, sw), MAX(1, sh));
+      vp->pos  = VIDEO_POS_PACK((w - sw) / 2, top + (h - sh) / 2);
+      return;
+   }
+#endif
+
 #ifdef HAVE_OVERLAY
    /* The active overlay's viewport override, if it has one: from the
     * copy the main thread publishes, never the overlay, which it frees
