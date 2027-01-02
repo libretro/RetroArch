@@ -539,6 +539,100 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
    return overflow;
 }
 
+/* Only the video thread reads this result, immediately after drawing. */
+static bool quick_dialog_drawn;
+
+bool menu_quick_dialog_drawn(void)
+{
+   return quick_dialog_drawn;
+}
+
+static void quick_cursor(video_frame_info_t *info, const menu_tiles_theme_t *theme,
+      int x, int y, int gap)
+{
+   if (info->menu_mouse_enable && (info->fullscreen || info->input_driver_grab_mouse_state)
+         && (unsigned)x < VIDEO_SCALE_W(info->dims)
+         && (unsigned)y < VIDEO_SCALE_H(info->dims))
+   {
+      menu_tile_rect(info,x-gap*2,y,gap*5,gap,theme->accent);
+      menu_tile_rect(info,x,y-gap*2,gap,gap*5,theme->accent);
+   }
+}
+
+static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font,
+      const menu_tiles_theme_t *theme, struct quick_masks *masks, int u, int gap)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_dialog_buttons_t buttons;
+   unsigned pos = st->input_state.pointer.pos;
+   int mx = VIDEO_POS_X(pos), my = VIDEO_POS_Y(pos);
+   int end = MIN(8*u,(int)VIDEO_SCALE_W(info->dims)*4/5);
+   int left = u+u/3, room = end-left-u/3;
+   int i, hover = -1, y = 2*u;
+   float scale = u*0.46f/font->size;
+   char line[MENU_LABEL_MAX_LENGTH];
+   const char *text = msg_hash_to_str(MENU_ENUM_SUBLABEL_CLOSE_CONTENT);
+
+   if (room < 2*u || st->dialog_st.confirm_cmd != CMD_EVENT_CLOSE_CONTENT ||
+       st->dialog_st.button_count)
+      return false;
+   menu_dialog_get_buttons(st,&buttons);
+   if (!buttons.classic)
+      return false;
+
+   menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.88f,NULL);
+   masks->nicons = masks->narrows = masks->right = 0;
+   quick_column_draw(info,font,theme,&quick_view.root,0,u,false,masks);
+   quick_draw_masks(info,masks);
+   gfx_display_flush_batch(disp_get_ptr());
+   menu_tile_rect(info,u,u-gap,end-u,gap,theme->accent);
+   strlcpy(line,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLOSE_CONTENT),sizeof(line));
+   menu_tile_clip(font,line,sizeof(line),room,scale);
+   gfx_display_draw_text(font,line,left,u*2/3,info->dims,
+         theme->header_text,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+
+   scale = u*0.36f/font->size;
+   while (*text && y < (QUICK_ROWS-1)*u)
+   {
+      size_t fit = menu_tile_fit(font,text,strlen(text),room,scale);
+      size_t n = fit;
+      while (n && text[n] && text[n] != ' ')
+         n--;
+      if (!n)
+         n = fit;
+      if (!n)
+         break;
+      strlcpy(line,text,MIN(n+1,sizeof(line)));
+      gfx_display_draw_text(font,line,left,y,info->dims,
+            theme->text,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
+      text += n;
+      while (*text == ' ')
+         text++;
+      y += u*3/5;
+   }
+
+   for (i = 0; i < 2; i++)
+   {
+      int width = (room-gap)/2;
+      int x = left+i*(width+gap);
+      bool selected = buttons.highlight == i;
+      if (mx >= x && mx < x+width && my >= y && my < y+u)
+         hover = i;
+      menu_tile_quad(info,x,y,width,u,selected || hover == i ?
+            theme->selection : theme->header,selected ? 0.96f : 0.55f,NULL);
+      if (selected)
+         menu_tile_rect(info,x,y+u-gap,width,gap,theme->accent);
+      strlcpy(line,msg_hash_to_str(buttons.label[i]),sizeof(line));
+      menu_tile_clip(font,line,sizeof(line),width-2*gap,scale);
+      gfx_display_draw_text(font,line,x+width/2,y+u*2/3,info->dims,
+            selected ? theme->selected_text : theme->text,
+            TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+   }
+   menu_dialog_set_hover(st,hover);
+   quick_cursor(info,theme,mx,my,gap);
+   return true;
+}
+
 static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme)
 {
@@ -549,6 +643,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    const char *footer = NULL;
    static char title[sizeof(q->title)];
    static menu_tiles_theme_t palette;
+   quick_dialog_drawn = false;
    if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
       if (quick_dirty)
@@ -580,6 +675,12 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    end = x+q->width;
    scale = u*0.49f/font->size;
    menu_tiles_viewport(info,true);
+   if (menu_quick_backdrop() && quick_close_dialog(info,font,theme,&masks,u,gap))
+   {
+      quick_dialog_drawn = true;
+      menu_tiles_viewport(info,false);
+      return true;
+   }
    if (q->upscale_compare)
    {
       int w = VIDEO_SCALE_W(info->dims), third = w/3, i;
@@ -835,13 +936,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    else
       quick_layout.footer_source = NULL;
    quick_layout.font = font;
-   if (info->menu_mouse_enable && (info->fullscreen || info->input_driver_grab_mouse_state)
-         && (unsigned)q->mouse_x < VIDEO_SCALE_W(info->dims)
-         && (unsigned)q->mouse_y < VIDEO_SCALE_H(info->dims))
-   {
-      menu_tile_rect(info,q->mouse_x-gap*2,q->mouse_y,gap*5,gap,theme->accent);
-      menu_tile_rect(info,q->mouse_x,q->mouse_y-gap*2,gap,gap*5,theme->accent);
-   }
+   quick_cursor(info,theme,q->mouse_x,q->mouse_y,gap);
    menu_tiles_viewport(info,false);
    return true;
 }

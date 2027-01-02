@@ -13949,7 +13949,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
                &mui->tile_theme))
       {
-         if (!quick || !video_info->menu.msgbox)
+         if (!quick || !video_info->menu.msgbox || menu_quick_dialog_drawn())
             return;
          quick_dialog = true;
       }

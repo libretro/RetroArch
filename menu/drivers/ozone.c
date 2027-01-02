@@ -19304,7 +19304,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
                GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
                ozone->dimensions.cursor_size, theme))
       {
-         if (!quick || !video_info->menu.msgbox)
+         if (!quick || !video_info->menu.msgbox || menu_quick_dialog_drawn())
             return;
          quick_dialog = true;
       }

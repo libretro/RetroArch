@@ -13015,7 +13015,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       if (menu_tiles_draw_frame(video_info, xmb->font2 && !quick ? xmb->font2 : xmb->font,
                GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size, theme))
       {
-         if (!quick || !video_info->menu.msgbox)
+         if (!quick || !video_info->menu.msgbox || menu_quick_dialog_drawn())
             return;
          quick_dialog = true;
       }
