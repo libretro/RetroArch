@@ -273,6 +273,7 @@ static struct
    char footer[2][MENU_LABEL_MAX_LENGTH];
    bool two_lines;
    float action_scale;
+   int action_width[2];
    char parent[sizeof(quick_view.title)];
    char heading[sizeof(quick_view.title)];
    char preset[sizeof(quick_view.title)];
@@ -1072,6 +1073,8 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       int last = q->favorite_action && !q->compare_action ? 1 : 2;
       int width = end/(last-first);
       int room = width-4*gap;
+      int icon = MIN(u/2, room/3);
+      int advance = icon >= 6 ? icon + u/8 : 0;
       /* Keep Delete in the right half while the preview loads. */
       if (q->slot_saved && !q->slot_preview)
          first = 1;
@@ -1085,23 +1088,27 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
          for (i = first; i < last; i++)
          {
             float minimum = u*0.30f/font->size;
+            int space = room - (q->action_button[i] ? advance : 0);
             labels[i] = q->action_label[i];
             if (font_driver_get_message_width((void*)font,
-                     labels[i],strlen(labels[i]),minimum) > room)
+                     labels[i],strlen(labels[i]),minimum) > space)
                labels[i] = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
                      labels[i] + q->action_prefix[i];
             {
                int measured = font_driver_get_message_width((void*)font,
                      labels[i],strlen(labels[i]),scale);
-               if (measured > room && measured > 0)
-                  scale = MAX(minimum,scale*(room-1)/measured);
+               if (measured > space && measured > 0)
+                  scale = MAX(minimum,scale*(space-1)/measured);
             }
          }
          quick_layout.action_scale = scale;
          for (i = first; i < last; i++)
          {
             strlcpy(quick_layout.footer[i],labels[i],sizeof(quick_layout.footer[i]));
-            menu_tile_clip(font,quick_layout.footer[i],sizeof(quick_layout.footer[i]),room,scale);
+            menu_tile_clip(font,quick_layout.footer[i],sizeof(quick_layout.footer[i]),
+                  room - (q->action_button[i] ? advance : 0),scale);
+            quick_layout.action_width[i] = font_driver_get_message_width((void*)font,
+                  quick_layout.footer[i],strlen(quick_layout.footer[i]),scale);
          }
       }
       for (i = first; i < last; i++)
@@ -1113,11 +1120,29 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
                hover == i ? theme->selection : theme->header,0.92f,NULL);
       }
+      /* Font drivers can disable blending without updating blend_on.
+       * Restore it once and submit both legends before the captions. */
+      gfx_display_blend_begin(disp_get_ptr()->dispctx,info->userdata);
       for (i = first; i < last; i++)
       {
          int left = (q->slot_saved ? i : i-first)*width;
-         gfx_display_draw_text(font,quick_layout.footer[i],left+width/2,y+u*5/8,info->dims,
-               hover == i ? theme->selected_text : theme->text,TEXT_ALIGN_CENTER,
+         unsigned color = hover == i ? theme->selected_text : theme->text;
+         int offset = q->action_button[i] ? advance : 0;
+         if (offset)
+         {
+            int x = left + (width - quick_layout.action_width[i] - offset)/2;
+            menu_bind_key_draw(disp_get_ptr(),info->userdata,info->dims,
+                  q->action_button[i],x,y+u/2,icon,color);
+         }
+      }
+      gfx_display_flush_batch(disp_get_ptr());
+      for (i = first; i < last; i++)
+      {
+         int left = (q->slot_saved ? i : i-first)*width;
+         unsigned color = hover == i ? theme->selected_text : theme->text;
+         int offset = q->action_button[i] ? advance : 0;
+         gfx_display_draw_text(font,quick_layout.footer[i],left+(width+offset)/2,y+u*5/8,info->dims,
+               color,TEXT_ALIGN_CENTER,
                quick_layout.action_scale,false,0.0f,false);
       }
       footer = "";
@@ -1378,7 +1403,10 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          int left = (q->slot_saved ? i : i-first)*width;
          char compact[96];
          const char *label = q->action_label[i];
-         if (canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width)
+         int icon = MIN(u-4, MAX(6,u/2));
+         int offset = q->action_button[i] && icon >= 6 ? icon + 3 : 0;
+         int room = width-6-offset;
+         if (canvas->cell_width > 0 && (int)utf8len(label) > room/canvas->cell_width)
          {
             label = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
                   label + q->action_prefix[i];
@@ -1391,8 +1419,11 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             }
          }
          canvas->rect(data,left+1,y+1,width-2,u-2,QUICK_TILE);
-         canvas->text(data,left+3,y,width-6,label,
-               canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width
+         if (offset)
+            quick_binding_pixels(data,canvas->rect,q->action_button[i],
+                  left+3,y+(u-icon)/2,icon,QUICK_TEXT);
+         canvas->text(data,left+3+offset,y,room,label,
+               canvas->cell_width > 0 && (int)utf8len(label) > room/canvas->cell_width
                ? QUICK_HINT : QUICK_TEXT);
       }
    }

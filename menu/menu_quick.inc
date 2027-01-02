@@ -39,6 +39,7 @@ struct quick_page
    int row, left, rail, slide, width;
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char action_label[2][96];
+   enum menu_button_symbol action_button[2];
    uint8_t action_prefix[2];
    bool slot_preview, slot_saved, slot_overwrite, compare_action, favorite_action;
    bool upscale_action, upscale_compare, original;
@@ -55,6 +56,26 @@ struct quick_page
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
+
+/* Resolve input on the menu thread. Only the symbol and copied caption
+ * survive a controller profile change on the render thread. */
+static void quick_action_label(struct quick_page *q, int i,
+      enum menu_action action, const char *verb)
+{
+   const char *key = menu_button_label(action);
+   size_t capacity = sizeof(q->action_label[i]);
+   q->action_button[i] = menu_button_uses_keyboard(menu_state_get_ptr())
+         ? menu_key_symbol_id(key) : menu_button_symbol_id(key);
+   q->action_prefix[i] = 0;
+   if (!q->action_button[i] && !string_is_empty(key) &&
+         strlen(key) + 3 + strlen(verb) < capacity)
+   {
+      q->action_prefix[i] = (uint8_t)(strlen(key) + 3);
+      snprintf(q->action_label[i], capacity, "[%s] %s", key, verb);
+   }
+   else
+      strlcpy(q->action_label[i], verb, capacity);
+}
 static retro_atomic_int_t quick_lock, quick_visible;
 enum { QUICK_HIDDEN, QUICK_ACTIVE, QUICK_BACKDROP };
 /* Protected by quick_lock. The render thread retains its previous snapshot
@@ -1335,14 +1356,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                !config_get_ptr()->bools.menu_pause_libretro &&
                video_upscaler_get_status(kind) == VIDEO_UPSCALER_ACTIVE)
          {
-            const char *key = menu_button_label(MENU_ACTION_SCAN);
-            const char *verb = msg_hash_to_str(MSG_QUICK_COMPARE);
             q->compare_action = q->upscale_action = true;
-            q->action_prefix[1] = 0;
-            if (!string_is_empty(key))
-               snprintf(q->action_label[1], sizeof(q->action_label[1]), "[%s] %s", key, verb);
-            else
-               strlcpy(q->action_label[1], verb, sizeof(q->action_label[1]));
+            quick_action_label(q, 1, MENU_ACTION_SCAN, msg_hash_to_str(MSG_QUICK_COMPARE));
             if (q->upscale_compare)
                strlcpy(q->preset, video_upscaler_name(kind), sizeof(q->preset));
          }
@@ -1417,32 +1432,15 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                runloop_state_get_ptr()->name.savestate, q->preview_slot) != 0;
       for (i = 0; i < 2; i++)
       {
-         const char *key = menu_button_label(q->slot_overwrite
+         enum menu_action action = q->slot_overwrite
                ? (i ? MENU_ACTION_OK : MENU_ACTION_CANCEL)
-               : (i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH));
+               : (i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
          const char *verb = msg_hash_to_str(q->slot_overwrite
                ? (i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM
                     : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
                : (i ? MENU_ENUM_LABEL_VALUE_DELETE
                     : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN));
-         size_t capacity = sizeof(q->action_label[i]);
-         size_t prefix = string_is_empty(key) ? 0 : strlen(key)+3;
-         if (prefix && prefix + strlen(verb) < capacity)
-         {
-            /* "[key] verb" */
-            char *label       = q->action_label[i];
-            label[0]          = '[';
-            memcpy(label + 1, key, prefix - 3);
-            label[prefix - 2] = ']';
-            label[prefix - 1] = ' ';
-            strlcpy(label + prefix, verb, capacity - prefix);
-         }
-         else
-         {
-            prefix = 0;
-            strlcpy(q->action_label[i], verb, capacity);
-         }
-         q->action_prefix[i] = (uint8_t)prefix;
+         quick_action_label(q, i, action, verb);
       }
    }
    if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
@@ -1648,6 +1646,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             const char *key = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START);
             size_t prefix = strlen(key) + 3;
             q->favorite_action = true;
+            q->action_button[0] = MENU_SYMBOL_NONE;
             q->action_prefix[0] = 0;
             if (settings->bools.menu_show_sublabels &&
                   prefix + strlen(verb) < sizeof(q->action_label[0]))
@@ -1662,6 +1661,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       if (candidate && quick_preview_active && quick_split_available)
       {
          q->compare_action = true;
+         q->action_button[1] = MENU_SYMBOL_NONE;
          q->action_prefix[1] = 0;
          strlcpy(q->action_label[1],msg_hash_to_str(settings->bools.menu_show_sublabels ?
                   MSG_QUICK_SHADER_COMPARE : MSG_QUICK_COMPARE),sizeof(q->action_label[1]));
