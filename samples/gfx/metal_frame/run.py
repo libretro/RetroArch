@@ -118,6 +118,20 @@ def main():
             flags += ["-fobjc-arc", "-mmacosx-version-min=10.14"]
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
         if args.mock:
+            font = (HERE / "font_mock.m").read_text(encoding="utf-8")
+            for marker, start, end in (
+                ("SHADERS", "enum metal_font_shader\n{", "};"),
+                ("PIPELINE", "static id<MTLRenderPipelineState> metal_font_pipeline(", "\n}"),
+                ("FLUSH", "static void metal_font_flush(", "\n}"),
+            ):
+                pos = source.index(start)
+                font = font.replace("/* " + marker + " */",
+                                    source[pos:source.index(end, pos) + len(end)])
+            font_unit, font_exe = tmp / "font.m", tmp / "font"
+            font_unit.write_text(font, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(font_unit), "-o", str(font_exe)] + libs)
+            run([str(font_exe)])
+
             capture = (HERE / "readback_mock.m").read_text(encoding="utf-8")
             capture = capture.replace("/* SHIPPING_READBACK */", source.split("/* METAL_READBACK_BEGIN */", 1)[1].split("/* METAL_READBACK_END */", 1)[0])
             capture = capture.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')

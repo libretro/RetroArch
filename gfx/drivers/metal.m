@@ -1360,6 +1360,14 @@ static void metal_effect_free(metal_effect_t *fx)
    free(fx);
 }
 
+enum metal_font_shader
+{
+   METAL_FONT_A8,
+   METAL_FONT_A16,
+   METAL_FONT_PLASTIC,
+   METAL_FONT_COUNT
+};
+
 /* What the frames are drawn with: the queue, the drawables and the memory
  * the CPU writes for them, and the pipelines the menu and the text share.
  * One for as long as the driver; whoever else has it has it borrowed. The
@@ -1401,6 +1409,8 @@ struct metal_context
    __unsafe_unretained CAMetalLayer *layer;
    __unsafe_unretained id<CAMetalDrawable> drawable;
    video_viewport_t viewport;
+   /* Shared across font faces and sizes, indexed by shader and HDR target. */
+   __unsafe_unretained id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
    /* 16-bit pixels to BGRA8888, out of a buffer; and out of a texture, for
     * a library that has no such kernels, with that texture */
@@ -1554,6 +1564,9 @@ static void metal_context_free(metal_context_t *context)
       buffer_chain_destroy(&context->chain[i]);
       RARCH_STRUCT_ASSIGN(context->chain_reader[i], nil);
    }
+   for (i = 0; i < METAL_FONT_COUNT; i++)
+      for (j = 0; j < 2; j++)
+         RARCH_STRUCT_ASSIGN(context->font_states[i][j], nil);
    for (i = 0; i <= TEXTURE_FILTER_MIPMAP_NEAREST; i++)
       RARCH_STRUCT_ASSIGN(context->samplers[i], nil);
    for (i = 0; i < RPixelFormatCount; i++)
@@ -5267,11 +5280,6 @@ typedef struct
    size_t sample_size;
 
    __unsafe_unretained id<MTLTexture> texture;
-   __unsafe_unretained id<MTLRenderPipelineState> state;
-   __unsafe_unretained id<MTLRenderPipelineState> state_f16; /* the HDR UI overlay's */
-   __unsafe_unretained id<MTLRenderPipelineState> plastic;
-   __unsafe_unretained id<MTLRenderPipelineState> plastic_f16;
-   __unsafe_unretained id<MTLSamplerState> sampler;
 
    Uniforms uniforms;
    BufferRange range;
@@ -5279,7 +5287,7 @@ typedef struct
    bool xmb_plastic;
 } metal_font_t;
 
-/* A texture holding all of the atlas, at its size: at init, and when
+/* A texture holding all of the atlas, at its size: on first draw, and when
  * the atlas has grown. Filled from the CPU while no command buffer
  * names it; a command buffer still drawing from the old one keeps that
  * alive. When the new one cannot be made the old one stays, and the
@@ -5314,87 +5322,39 @@ static bool metal_font_make_texture(metal_font_t *font)
    return true;
 }
 
-/* Asked for before a message is laid out: when the atlas has grown,
- * the texture is made again at its size before any texture coordinate
- * is taken from it */
-static void metal_font_follow_atlas(metal_font_t *font)
+/* Only the render thread populates this cache. Font size and face affect
+ * the texture and vertices, never the pipeline descriptor. */
+static id<MTLRenderPipelineState> metal_font_pipeline(metal_context_t *context,
+      enum metal_font_shader shader, bool hdr)
 {
-   font->atlas = font->font_driver->get_atlas(font->font_data);
-   if (     font->atlas->width  != font->texture.width
-         || font->atlas->height != font->texture.height)
-      metal_font_make_texture(font);
-}
+   NSError *err = nil;
+   id<MTLRenderPipelineState> state = context->font_states[shader][hdr];
+   if (state)
+      return state;
 
-static bool metal_font_init_state(metal_font_t *font)
-{
-   {
-      NSError *err               = nil;
-      MTLVertexDescriptor *vd    = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.label = @"font pipeline";
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   /* The HDR helper switches this descriptor to the RGBA16Float overlay. */
+   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
+   ca.blendingEnabled             = YES;
+   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
+   psd.sampleCount                = 1;
+   psd.vertexDescriptor           = metal_context_sprite_vertex_descriptor(context);
+   psd.vertexFunction             = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"sprite_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library newFunctionWithName:
+         shader == METAL_FONT_PLASTIC ? @"xmb_font_fragment" :
+         shader == METAL_FONT_A16 ? @"sprite_fragment_a16" : @"sprite_fragment_a8"]);
+   if (!psd.vertexFunction || !psd.fragmentFunction)
+      return nil;
 
-      vd.attributes[0].offset    = 0;
-      vd.attributes[0].format    = MTLVertexFormatFloat2;
-      vd.attributes[1].offset    = offsetof(SpriteVertex, texCoord);
-      vd.attributes[1].format    = MTLVertexFormatFloat2;
-      vd.attributes[2].offset    = offsetof(SpriteVertex, color);
-      vd.attributes[2].format    = MTLVertexFormatUShort4Normalized;
-      vd.layouts[0].stride       = sizeof(SpriteVertex);
-      vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
-
-      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-      psd.label = @"font pipeline";
-
-      MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
-      /* Always BGRA8Unorm.  Font glyphs render into the drawable in SDR
-       * mode (drawable is BGRA8) or into the SDR overlay offscreen in HDR
-       * mode (also BGRA8).  Keeping this a compile-time constant avoids
-       * the mode-dependent validation failures we'd get if we tried to
-       * match the HDR drawable format, and keeps font rendering visually
-       * consistent with the rest of the SDR UI pipeline. */
-      ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
-      ca.blendingEnabled             = YES;
-      ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
-      ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
-      ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-      ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-
-      psd.sampleCount                = 1;
-      psd.vertexDescriptor           = vd;
-      psd.vertexFunction             = RARCH_AUTORELEASE_R([font->context->library newFunctionWithName:@"sprite_vertex"]);
-      psd.fragmentFunction           = RARCH_AUTORELEASE_R([font->context->library newFunctionWithName:
-            (font->atlas->format == FONT_ATLAS_FORMAT_A16)
-                  ? @"sprite_fragment_a16"
-                  : @"sprite_fragment_a8"]);
-
-      if (!psd.vertexFunction || !psd.fragmentFunction)
-         return false;
-
-      RARCH_STRUCT_ASSIGN(font->state,
-            RARCH_AUTORELEASE_R(metal_context_sdr_state(font->context, psd,
-                  &err)));
-      RARCH_STRUCT_ASSIGN(font->state_f16,
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(font->context, psd)));
-      if (!font->state)
-         return false;
-      psd.fragmentFunction = RARCH_AUTORELEASE_R([font->context->library
-            newFunctionWithName:@"xmb_font_fragment"]);
-      if (psd.fragmentFunction)
-      {
-         RARCH_STRUCT_ASSIGN(font->plastic,
-               RARCH_AUTORELEASE_R(metal_context_sdr_state(font->context, psd,
-                     &err)));
-         RARCH_STRUCT_ASSIGN(font->plastic_f16,
-               RARCH_AUTORELEASE_R(metal_context_twin_f16(font->context, psd)));
-      }
-   }
-
-   {
-      MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
-      sd.minFilter             = MTLSamplerMinMagFilterLinear;
-      sd.magFilter             = MTLSamplerMinMagFilterLinear;
-      RARCH_STRUCT_ASSIGN(font->sampler, RARCH_AUTORELEASE_R(
-               [font->context->device newSamplerStateWithDescriptor:sd]));
-   }
-   return true;
+   state = hdr ? RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd))
+               : RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err));
+   RARCH_STRUCT_ASSIGN(context->font_states[shader][hdr], state);
+   return state;
 }
 
 /* Copies the atlas's dirty region into the buffer the texture is made
@@ -5441,8 +5401,9 @@ static void metal_font_update_dirty(metal_font_t *font)
                   font->atlas->buffer
                      + ((size_t)row * font->atlas->width + x0) * font->sample_size,
                   (size_t)(x1 - x0) * font->sample_size);
-         if (!bce)
-            bce = [metal_context_blit_command_buffer(font->context) blitCommandEncoder];
+         if (!bce && !(bce = [metal_context_blit_command_buffer(font->context)
+                     blitCommandEncoder]))
+            break;
          [bce copyFromBuffer:range.buffer
                 sourceOffset:range.offset
            sourceBytesPerRow:pitch
@@ -5464,41 +5425,19 @@ static int metal_raster_font_get_message_width(void *data, const char *msg,
       size_t msg_len, float scale)
 {
    metal_font_t *font = (metal_font_t *)data;
-   const struct font_glyph* (*get_glyph)(void*, uint32_t);
-   const struct font_glyph* glyph_q;
-   void *font_data;
-   int width      = 0;
-
    if (!font)
       return 0;
-
-   get_glyph = font->font_driver->get_glyph;
-   font_data = font->font_data;
-   glyph_q   = get_glyph(font_data, '?');
-   /* Every lookup, the fallback glyph's included (it can itself have
-    * just been rasterized after eviction), is paired with an update of
-    * its cell, so no cell is stranded when an unrelated glyph clears
-    * the dirty flag. */
-   if (glyph_q)
-      metal_font_update_dirty(font);
-#define FONT_MEASURE_DIRTY(glyph) \
-   do { (void)(glyph); metal_font_update_dirty(font); } while (0)
-#define FONT_MEASURE_SUM width
-#include "../font_measure.h"
-   return (int)(width * scale);
+   return font_renderer_get_message_width(font->font_driver,
+         font->font_data, msg, msg_len, scale);
 }
 
 static const struct font_glyph *metal_raster_font_get_glyph(
    void *data, uint32_t code)
 {
    metal_font_t *font = (metal_font_t *)data;
-   const struct font_glyph *glyph;
    if (!font)
       return NULL;
-   glyph = font->font_driver->get_glyph(font->font_data, code);
-   if (glyph)
-      metal_font_update_dirty(font);
-   return glyph;
+   return font->font_driver->get_glyph(font->font_data, code);
 }
 
 static bool metal_get_line_metrics(void *data,
@@ -5543,32 +5482,43 @@ static void metal_font_flush(metal_font_t *font)
    if (font->vertices == 0)
       return;
 
-   id<MTLRenderCommandEncoder> rce = metal_context_rce(font->context);
-
-   metal_context_reset_viewport(font->context, kFullscreenViewport);
-   id<MTLRenderPipelineState> state = (font->context->hdr_enabled && font->state_f16)
-      ? font->state_f16 : font->state;
+   metal_context_t *context = font->context;
+   bool hdr = context->hdr_enabled;
+   id<MTLRenderPipelineState> state = nil;
    if (font->xmb_plastic)
+      state = metal_font_pipeline(context, METAL_FONT_PLASTIC, hdr);
+   if (!state)
    {
-      id<MTLRenderPipelineState> plastic = font->context->hdr_enabled
-         ? font->plastic_f16 : font->plastic;
-      if (plastic)
-         state = plastic;
+      enum metal_font_shader shader = font->atlas->format == FONT_ATLAS_FORMAT_A16
+            ? METAL_FONT_A16 : METAL_FONT_A8;
+      state = metal_font_pipeline(context, shader, hdr);
    }
+   if (!state)
+      return;
+
+   /* The first upload includes both shadow and foreground glyphs. Later
+    * messages stage all accumulated dirty cells in one blit encoder. */
+   if (!font->texture)
+   {
+      if (!metal_font_make_texture(font))
+         return;
+   }
+   else
+      metal_font_update_dirty(font);
+
+   id<MTLRenderCommandEncoder> rce = metal_context_rce(context);
+   metal_context_reset_viewport(context, kFullscreenViewport);
    [rce setRenderPipelineState:state];
    [rce setVertexBytes:&font->uniforms length:sizeof(Uniforms) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:font->range.buffer offset:font->range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:font->texture atIndex:TextureIndexColor];
-   [rce setFragmentSamplerState:font->sampler atIndex:SamplerIndexDraw];
+   [rce setFragmentSamplerState:context->samplers[TEXTURE_FILTER_LINEAR] atIndex:SamplerIndexDraw];
    [rce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:font->vertices];
 
    font->vertices = 0;
 }
 
-/* Lays a message out through gfx/font_layout.h, appending its glyph
- * quads to the vertex range; every glyph lookup, the '?' stand-in's
- * included, is paired with an update of that glyph's atlas cell, so a
- * cell is never stranded when a later lookup clears the dirty flag. */
+/* Append glyph quads without touching the GPU during lookup. */
 static void metal_font_lay_out(metal_font_t *font,
       const char *msg, size_t msg_len, unsigned width, unsigned height,
       float scale, float x_scale, const float *rgba,
@@ -5590,8 +5540,6 @@ static void metal_font_lay_out(metal_font_t *font,
    int x                                  = 0;
    int y                                  = 0;
 
-   metal_font_follow_atlas(font);
-
    get_glyph        = font->font_driver->get_glyph;
    font_data        = font->font_data;
    font->font_driver->get_line_metrics(font->font_data, &line_metrics);
@@ -5600,21 +5548,17 @@ static void metal_font_lay_out(metal_font_t *font,
    packed           = rgba16_pack(rgba);
    full_w           = width / x_scale;
    full_h           = height;
-   inv_tex_size_x   = 1.0f / font->texture.width;
-   inv_tex_size_y   = 1.0f / font->texture.height;
+   inv_tex_size_x   = 1.0f / (font->texture ? font->texture.width : font->atlas->width);
+   inv_tex_size_y   = 1.0f / (font->texture ? font->texture.height : font->atlas->height);
    inv_win_width    = 1.0f / full_w;
    inv_win_height   = 1.0f / full_h;
 
    glyph_q          = get_glyph(font_data, '?');
-   if (glyph_q)
-      metal_font_update_dirty(font);
 
    v                = (SpriteVertex *)font->range.data + font->vertices;
 
 #define FONT_LAYOUT_ALIGNED (aligned == TEXT_ALIGN_RIGHT \
       || aligned == TEXT_ALIGN_CENTER)
-#define FONT_LAYOUT_DIRTY(glyph) \
-   do { (void)(glyph); metal_font_update_dirty(font); } while (0)
 #define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
    do \
    { \
@@ -5680,6 +5624,13 @@ static void metal_raster_font_render_msg(
             max_glyphs * 6 * sizeof(SpriteVertex)))
          return;
 
+      /* Fix the UV scale for both passes. If growth fails, keep using
+       * the old texture and clip dirty uploads to its bounds. */
+      font->atlas = font->font_driver->get_atlas(font->font_data);
+      if (font->texture && (font->atlas->width != font->texture.width
+               || font->atlas->height != font->texture.height))
+         metal_font_make_texture(font);
+
       font->vertices = 0;
 
       if (rp.drop_x || rp.drop_y)
@@ -5708,11 +5659,6 @@ static void metal_raster_font_free(void *data, bool is_threaded)
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
    RARCH_STRUCT_ASSIGN(font->texture, nil);
-   RARCH_STRUCT_ASSIGN(font->state, nil);
-   RARCH_STRUCT_ASSIGN(font->state_f16, nil);
-   RARCH_STRUCT_ASSIGN(font->plastic, nil);
-   RARCH_STRUCT_ASSIGN(font->plastic_f16, nil);
-   RARCH_STRUCT_ASSIGN(font->sampler, nil);
    free(font);
 }
 
@@ -5732,16 +5678,13 @@ static void *metal_raster_font_init(void *data,
       /* When outputting HDR (scRGB or HDR10), ask the font
        * renderer for a higher-precision coverage atlas; same
        * policy as the d3d12 and vulkan drivers. */
-      if (font_renderer_create_default(&font->font_driver, &font->font_data,
+      if (font_renderer_create_with_preload(&font->font_driver, &font->font_data,
                font_path, (unsigned)font_size, font->context->hdr_enabled
-               ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
+               ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8, false))
       {
          font->atlas = font->font_driver->get_atlas(font->font_data);
-         /* The atlas may grow, up to a texture every Metal GPU makes; the
-          * buffer and texture follow it (metal_font_follow_atlas) */
          font->atlas->max_dims = VIDEO_SCALE_PACK(8192, 8192);
-         if (metal_font_make_texture(font) && metal_font_init_state(font))
-            return font;
+         return font;
       }
    }
    metal_raster_font_free(font, is_threaded);
