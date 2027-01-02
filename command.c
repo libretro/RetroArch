@@ -1832,22 +1832,82 @@ bool command_menu(command_t *cmd, const char *arg)
 #endif
 }
 
+/* @arg past its leading spaces into @s, its trailing ones dropped: a
+ * word or a name, or "" for none. False where it does not fit. */
+static bool command_arg_name(const char *arg, char *s, size_t len)
+{
+   size_t n;
+   while (arg && *arg == ' ')
+      arg++;
+   if ((n = strlcpy(s, arg ? arg : "", len)) >= len)
+      return false;
+   for (; n && s[n - 1] == ' '; n--)
+      s[n - 1] = '\0';
+   return true;
+}
+
+/* Changing the disc calls the core, so this runs from the reply's main
+ * thread task. The core may have closed since it was asked for. */
+static bool command_disk_start(struct command_reply *r)
+{
+   disk_control_interface_t *disk =
+      &runloop_state_get_ptr()->system.disk_control;
+   const char *error              = NULL;
+   bool        quiet              = false;
+
+   if (!disk_control_enabled(disk))
+      error = "this core has no disk control";
+   else if (r->event == CMD_EVENT_DISK_EJECT_TOGGLE)
+   {
+      bool out = disk_control_get_eject_state(disk);
+      if (command_event(r->event, &quiet))
+         snprintf(r->ok, sizeof(r->ok), "DISK eject %s",
+               out ? "inserted" : "ejected");
+      else
+         error = out ? "the core would not insert the disc"
+                     : "the core would not eject the disc";
+   }
+   else if (command_event(r->event, &quiet))
+      snprintf(r->ok, sizeof(r->ok), "DISK %s %u of %u",
+            r->event == CMD_EVENT_DISK_NEXT ? "next" : "prev",
+            disk_control_get_image_index(disk) + 1,
+            disk_control_get_num_images(disk));
+   else
+      error = "the core would not change the disc";
+   command_reply_done(NULL, NULL, r, error);
+   return true;
+}
+
+/* DISK <eject|next|prev>
+ *
+ * Answers with where it left the disc, rather than pressing the hotkey
+ * for it: a hotkey is read only while the content runs, and a client
+ * that steps frames leaves it paused. */
 bool command_disk(command_t *cmd, const char *arg)
 {
-   static const struct cmd_choice choices[] = {
-      { "eject", "DISK_EJECT_TOGGLE", false },
-      { "next",  "DISK_NEXT",         false },
-      { "prev",  "DISK_PREV",         false }
+   static const struct { const char *word; enum event_command event; }
+   choices[] = {
+      { "eject", CMD_EVENT_DISK_EJECT_TOGGLE },
+      { "next",  CMD_EVENT_DISK_NEXT },
+      { "prev",  CMD_EVENT_DISK_PREV }
    };
-   /* the hotkeys are pressed regardless; the tool says when they can
-    * do nothing */
-   if (!disk_control_enabled(&runloop_state_get_ptr()->system.disk_control))
-   {
-      command_reply_error(cmd, "DISK", "this core has no disk control");
-      return false;
-   }
-   return command_run_choice(cmd, "DISK", choices, ARRAY_SIZE(choices),
-         COMMAND_DISK_ACTIONS, arg);
+   char   word[8];
+   size_t i;
+
+   if (command_arg_name(arg, word, sizeof(word)))
+      for (i = 0; i < ARRAY_SIZE(choices); i++)
+         if (string_is_equal(word, choices[i].word))
+         {
+            struct command_reply *r = command_reply_new("DISK");
+            if (r)
+            {
+               r->event = choices[i].event;
+               r->start = command_disk_start;
+            }
+            return command_reply_push(cmd, r);
+         }
+   command_reply_error(cmd, "DISK", "one of %s", COMMAND_DISK_ACTIONS);
+   return false;
 }
 
 bool command_reinit(command_t *cmd, const char *arg)
@@ -1866,8 +1926,10 @@ bool command_state(command_t *cmd, const char *arg)
    static const struct cmd_choice choices[] = {
       { "save",       "SAVE_STATE_SLOT",  true  },
       { "load",       "LOAD_STATE_SLOT",  true  },
-      { "checkpoint", "CHECKPOINT_STATE", false },
-      { "rollback",   "ROLLBACK_STATE",   false },
+      { "checkpoint", "CHECKPOINT_STATE", true  },
+      { "rollback",   "ROLLBACK_STATE",   true  },
+      { "checkpoints", "LIST_CHECKPOINTS", false },
+      { "forget",     "FORGET_CHECKPOINT", true },
       { "rewind",     "REWIND_SECONDS",   true  }
    };
    return command_run_choice(cmd, "STATE", choices, ARRAY_SIZE(choices),
@@ -2222,75 +2284,178 @@ static bool command_state_slot(command_t *cmd, const char *arg, bool load)
    return false;
 }
 
-/* The state STATE checkpoint keeps, in memory rather than a slot's
- * file, for STATE rollback; dropped when the content closes. The next
- * one is serialized into @spare and the two swap once it is whole, so
- * a checkpoint reuses the buffer of the one before last and a failed
- * one leaves the last as it was. */
-static struct
+/* The states STATE checkpoint keeps, in memory rather than a slot's
+ * file, for STATE rollback; dropped when the content closes. The
+ * first is the unnamed one, the rest those kept by name, in the order
+ * their names were first taken. The next state is serialized into
+ * @spare and swapped with the one it replaces once it is whole, so a
+ * checkpoint reuses the buffer the last one let go of, and a failed
+ * one leaves the state it would have replaced as it was. */
+struct command_checkpoint
 {
+   char   name[COMMAND_CHECKPOINT_NAME_MAX + 1]; /* empty: the unnamed one */
    void  *data;
-   void  *spare;
    size_t size;
    size_t cap;       /* what @data holds */
+};
+
+/* room for every name, separated by spaces */
+#define COMMAND_CHECKPOINT_NAMES_LEN \
+   (COMMAND_CHECKPOINTS_MAX * (COMMAND_CHECKPOINT_NAME_MAX + 1))
+
+static struct
+{
+   struct command_checkpoint kept[1 + COMMAND_CHECKPOINTS_MAX];
+   void  *spare;
    size_t spare_cap; /* what @spare holds */
-} command_checkpoint;
+} command_checkpoints;
 
 void command_checkpoint_clear(void)
 {
-   free(command_checkpoint.data);
-   free(command_checkpoint.spare);
-   command_checkpoint.data      = NULL;
-   command_checkpoint.spare     = NULL;
-   command_checkpoint.size      = 0;
-   command_checkpoint.cap       = 0;
-   command_checkpoint.spare_cap = 0;
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+      free(command_checkpoints.kept[i].data);
+   free(command_checkpoints.spare);
+   memset(&command_checkpoints, 0, sizeof(command_checkpoints));
 }
 
-/* Keeps the core's state as the checkpoint. Serializing re-enters the
- * core, so only with the core off the stack. */
-static bool command_checkpoint_take(void)
+/* The length of @s where it is all letters, digits, "_", "-" and ".",
+ * else 0: a checkpoint's name, or a file's with no directory in it. */
+static size_t command_name_len(const char *s)
+{
+   size_t n;
+   for (n = 0; s[n]; n++)
+      if (     !ISALNUM((unsigned char)s[n])
+            && s[n] != '_' && s[n] != '-' && s[n] != '.')
+         return 0;
+   return n;
+}
+
+/* A checkpoint name: a letter, then letters, digits, "_", "-" and "."
+ * - nothing a slot number, a STEPS list or a "|" could be read as, nor
+ * "none" or "unnamed", which STATE checkpoints answers with. */
+#define COMMAND_CHECKPOINT_NAME_RULE "a name of up to %u letters, " \
+   "digits, \"_\", \"-\" and \".\", starting with a letter, other " \
+   "than none and unnamed"
+static bool command_checkpoint_name_valid(const char *s)
+{
+   size_t n = command_name_len(s);
+   return n && n <= COMMAND_CHECKPOINT_NAME_MAX
+         && ISALPHA((unsigned char)*s)
+         && !string_is_equal(s, "none")
+         && !string_is_equal(s, "unnamed");
+}
+
+/* The checkpoint kept as @name, "" being the unnamed one, or NULL; with
+ * @make, a free one where it is not kept yet, NULL where all are in use. */
+static struct command_checkpoint *command_checkpoint_find(const char *name,
+      bool make)
+{
+   size_t i;
+   for (i = *name ? 1 : 0; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+   {
+      struct command_checkpoint *c = &command_checkpoints.kept[i];
+      if (!c->data)
+         return make ? c : NULL;
+      if (string_is_equal(c->name, name))
+         return c;
+   }
+   return NULL;
+}
+
+/* The names kept, oldest first and separated by spaces, or "none". */
+static void command_checkpoint_names(char *s, size_t len)
+{
+   size_t i;
+   size_t _len = 0;
+   *s = '\0';
+   for (i = 1; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+   {
+      if (!command_checkpoints.kept[i].data)
+         break;
+      if (_len)
+         strlcpy_append(s, len, &_len, " ");
+      strlcpy_append(s, len, &_len, command_checkpoints.kept[i].name);
+   }
+   if (!_len)
+      strlcpy(s, "none", len);
+}
+
+/* Why @name, "" being the unnamed one, cannot be rolled back to or
+ * forgotten: it is not kept, and these are. */
+static void command_checkpoint_missing(const char *name, char *s,
+      size_t len)
+{
+   char names[COMMAND_CHECKPOINT_NAMES_LEN];
+   command_checkpoint_names(names, sizeof(names));
+   snprintf(s, len, "no checkpoint %s%.*s; named: %s",
+         *name ? "named " : "without a name",
+         (int)COMMAND_CHECKPOINT_NAME_MAX, name, names);
+}
+
+/* Keeps the core's state as the checkpoint @name, "" for the unnamed
+ * one, replacing what that name kept. Serializing re-enters the core,
+ * so only with the core off the stack. False with the reason in @why. */
+static bool command_checkpoint_take(const char *name, char *why,
+      size_t why_len)
 {
    retro_ctx_serialize_info_t info;
+   struct command_checkpoint *c;
    size_t len = core_serialize_size();
    void  *buf;
+   if (!(c = command_checkpoint_find(name, true)))
+   {
+      char names[COMMAND_CHECKPOINT_NAMES_LEN];
+      command_checkpoint_names(names, sizeof(names));
+      snprintf(why, why_len, "%u named checkpoints at most: take one "
+            "of %s again", (unsigned)COMMAND_CHECKPOINTS_MAX, names);
+      return false;
+   }
+   strlcpy(why, "this core cannot save a state right now", why_len);
    /* console 0's alone, which a session's load refuses */
    if (!len || core_session_pending())
       return false;
-   if (command_checkpoint.spare_cap < len)
+   if (command_checkpoints.spare_cap < len)
    {
       /* nothing in it is kept, so no realloc to copy it */
-      free(command_checkpoint.spare);
-      command_checkpoint.spare     = malloc(len);
-      command_checkpoint.spare_cap = command_checkpoint.spare ? len : 0;
-      if (!command_checkpoint.spare)
+      free(command_checkpoints.spare);
+      command_checkpoints.spare     = malloc(len);
+      command_checkpoints.spare_cap = command_checkpoints.spare ? len : 0;
+      if (!command_checkpoints.spare)
          return false;
    }
    info.data_const = NULL;
-   info.data       = command_checkpoint.spare;
+   info.data       = command_checkpoints.spare;
    info.size       = len;
    if (!core_serialize(&info))
       return false;
-   buf                          = command_checkpoint.data;
-   command_checkpoint.data      = command_checkpoint.spare;
-   command_checkpoint.spare     = buf;
-   command_checkpoint.size      = len;
-   len                          = command_checkpoint.cap;
-   command_checkpoint.cap       = command_checkpoint.spare_cap;
-   command_checkpoint.spare_cap = len;
+   buf                           = c->data;
+   c->data                       = command_checkpoints.spare;
+   command_checkpoints.spare     = buf;
+   c->size                       = len;
+   len                           = c->cap;
+   c->cap                        = command_checkpoints.spare_cap;
+   command_checkpoints.spare_cap = len;
+   strlcpy(c->name, name, sizeof(c->name));
    return true;
 }
 
 /* Serializing re-enters the core, so this runs from the reply's main
- * thread task, as a save to a slot does. */
+ * thread task, as a save to a slot does. The checkpoint's name is in
+ * @path, empty for the unnamed one. */
 static bool command_checkpoint_start(struct command_reply *r)
 {
+   char        why[COMMAND_CHECKPOINT_NAMES_LEN + 128];
    const char *error = NULL;
    if (r->state_loaded)
    {
+      struct command_checkpoint *c = command_checkpoint_find(r->path, false);
       bool ramped;
-      if (!command_checkpoint.data)
-         error = "no checkpoint to roll back to; STATE checkpoint keeps one";
+      if (!c)
+      {
+         command_checkpoint_missing(r->path, why, sizeof(why));
+         error = why;
+      }
       /* as a load from a slot is refused: the recording would go on
        * from a state it never saw */
       else if (input_driver_replay_recording())
@@ -2301,30 +2466,49 @@ static bool command_checkpoint_start(struct command_reply *r)
           * which resets the achievements and stops a replay playing,
           * as a load does */
          ramped = audio_driver_jump_fade_begin();
-         if (!content_deserialize_state(command_checkpoint.data,
-                  command_checkpoint.size))
+         if (!content_deserialize_state(c->data, c->size))
             error = "the core could not restore the checkpoint";
          audio_driver_jump_fade_end(ramped);
       }
    }
-   else if (!command_checkpoint_take())
-      error = "this core cannot save a state right now";
+   else if (!command_checkpoint_take(r->path, why, sizeof(why)))
+      error = why;
    command_reply_done(NULL, NULL, r, error);
    return true;
+}
+
+/* Runs @start for the checkpoint named in @arg, or the unnamed one, and
+ * answers as @name. From the reply's main thread task, so each answers
+ * after the checkpoints asked before it. */
+static bool command_checkpoint_push(command_t *cmd, const char *name,
+      const char *arg, bool (*start)(struct command_reply *r), bool load)
+{
+   char cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
+   struct command_reply *r;
+   if (     !command_arg_name(arg, cp, sizeof(cp))
+         || (*cp && !command_checkpoint_name_valid(cp)))
+   {
+      command_reply_error(cmd, name, COMMAND_CHECKPOINT_NAME_RULE
+            ", or no name", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      return false;
+   }
+   if (!(r = command_reply_new(name)))
+   {
+      command_reply_error(cmd, name, "out of memory");
+      return false;
+   }
+   strlcpy(r->path, cp, sizeof(r->path));
+   if (*cp)
+      snprintf(r->ok, sizeof(r->ok), "%s %s", name, cp);
+   r->state_loaded = load;
+   r->start        = start;
+   return command_reply_push(cmd, r);
 }
 
 static bool command_checkpoint_state(command_t *cmd, const char *arg,
       bool rollback)
 {
    const char *name = rollback ? "ROLLBACK_STATE" : "CHECKPOINT_STATE";
-   struct command_reply *r;
-   while (arg && *arg == ' ')
-      arg++;
-   if (arg && *arg)
-   {
-      command_reply_error(cmd, name, "nothing after it");
-      return false;
-   }
    if (core_session_pending())
    {
       command_reply_error(cmd, name, "%s", core_session_linked()
@@ -2345,14 +2529,73 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       return false;
    }
 #endif
-   if (!(r = command_reply_new(name)))
+   return command_checkpoint_push(cmd, name, arg, command_checkpoint_start,
+         rollback);
+}
+
+/* The names kept, oldest first, then whether the unnamed one is. */
+static bool command_checkpoint_list_start(struct command_reply *r)
+{
+   char names[COMMAND_CHECKPOINT_NAMES_LEN + 16];
+   bool unnamed = command_checkpoints.kept[0].data != NULL;
+   if (unnamed && !command_checkpoints.kept[1].data)
+      strlcpy(names, "unnamed", sizeof(names));
+   else
    {
-      command_reply_error(cmd, name, "out of memory");
+      command_checkpoint_names(names, sizeof(names));
+      if (unnamed)
+         strlcat(names, ", unnamed", sizeof(names));
+   }
+   command_reply_done(NULL, names, r, NULL);
+   return true;
+}
+
+bool command_checkpoint_list(command_t *cmd, const char *arg)
+{
+   while (arg && *arg == ' ')
+      arg++;
+   if (arg && *arg)
+   {
+      command_reply_error(cmd, "LIST_CHECKPOINTS", "nothing after it");
       return false;
    }
-   r->state_loaded = rollback;
-   r->start        = command_checkpoint_start;
-   return command_reply_push(cmd, r);
+   return command_checkpoint_push(cmd, "LIST_CHECKPOINTS", NULL,
+         command_checkpoint_list_start, false);
+}
+
+/* Frees the state kept under the name in @path, or the unnamed one.
+ * The names after it move up, so those kept stay in the order they
+ * were first taken. */
+static bool command_checkpoint_forget_start(struct command_reply *r)
+{
+   char   why[COMMAND_CHECKPOINT_NAMES_LEN + 64];
+   size_t i;
+   struct command_checkpoint *c = command_checkpoint_find(r->path, false);
+   if (!c)
+   {
+      command_checkpoint_missing(r->path, why, sizeof(why));
+      command_reply_done(NULL, NULL, r, why);
+      return true;
+   }
+   free(c->data);
+   i = (size_t)(c - command_checkpoints.kept);
+   if (i)
+   {
+      size_t last = ARRAY_SIZE(command_checkpoints.kept) - 1;
+      memmove(c, c + 1, (last - i) * sizeof(*c));
+      c = &command_checkpoints.kept[last];
+   }
+   memset(c, 0, sizeof(*c));
+   command_reply_done(NULL, NULL, r, NULL);
+   return true;
+}
+
+/* FORGET_CHECKPOINT [name]: for a core whose states are too large to
+ * keep them all until the content closes. */
+bool command_checkpoint_forget(command_t *cmd, const char *arg)
+{
+   return command_checkpoint_push(cmd, "FORGET_CHECKPOINT", arg,
+         command_checkpoint_forget_start, false);
 }
 
 bool command_checkpoint_save(command_t *cmd, const char *arg)
@@ -2669,6 +2912,10 @@ bool command_load_savefiles(command_t *cmd, const char* arg)
  * keeps `nbytes * 3` far from wrapping in unsigned int, which a request
  * of ~1431655766 bytes did, allocating a few bytes and writing 4 GiB. */
 #define COMMAND_READ_NBYTES_MAX 16384u
+/* DUMP_CORE_MEMORY: nothing goes back in the reply, so all of a 64K
+ * bank, or a megabyte of a core's RAM, in one request */
+#define COMMAND_DUMP_NBYTES_MAX 0x100000u
+#define COMMAND_DUMP_NAME_MAX   128u
 
 /* A system or achievement address in hexadecimal, range-checked before
  * it is narrowed, so 100001001 is refused rather than read as 1001. */
@@ -2896,6 +3143,7 @@ enum cmd_option_id
    CMD_OPT_REPLAY_SLOT,
    CMD_OPT_ACTIVE_REPLAY,
    CMD_OPT_SYSTEM,
+   CMD_OPT_CORE,
    CMD_OPT_CONTENT,
    CMD_OPT_DIR_SAVEFILE,
    CMD_OPT_DIR_SAVESTATE,
@@ -2903,6 +3151,10 @@ enum cmd_option_id
    CMD_OPT_DIR_LOG,
    CMD_OPT_DIR_CACHE,
    CMD_OPT_DIR_SYSTEM,
+   CMD_OPT_DIR_SCREENSHOT,
+   CMD_OPT_DIR_PLAYLIST,
+   CMD_OPT_DIR_LIBRETRO,
+   CMD_OPT_PATH_CHEATS,
    CMD_OPT_NICKNAME,
    /* a number they take */
    CMD_OPT_VOLUME
@@ -3072,6 +3324,11 @@ static bool command_option_read(const struct cmd_option_map *o,
                text = runloop_st->system.info.library_name;
          }
          break;
+      case CMD_OPT_CORE:
+         /* nothing a client loaded, where only the dummy core runs */
+         if (runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY)
+            text = path_get(RARCH_PATH_CORE);
+         break;
       case CMD_OPT_CONTENT:
          text = path_get(RARCH_PATH_BASENAME);
          break;
@@ -3092,6 +3349,18 @@ static bool command_option_read(const struct cmd_option_map *o,
          break;
       case CMD_OPT_DIR_SYSTEM:
          text = settings->paths.directory_system;
+         break;
+      case CMD_OPT_DIR_SCREENSHOT:
+         text = settings->paths.directory_screenshot;
+         break;
+      case CMD_OPT_DIR_PLAYLIST:
+         text = settings->paths.directory_playlist;
+         break;
+      case CMD_OPT_DIR_LIBRETRO:
+         text = settings->paths.directory_libretro;
+         break;
+      case CMD_OPT_PATH_CHEATS:
+         text = settings->paths.path_cheat_database;
          break;
       case CMD_OPT_NICKNAME:
          text = settings->paths.username;
@@ -3233,6 +3502,9 @@ static const struct cmd_option_map option_map[] = {
       "The open replay: its identifier, state flags and frame, or zeroes." },
    { "system", NULL, CMD_OPT_SYSTEM, false, CMD_EVENT_NONE,
       "The running core's system, or empty when none is loaded." },
+   { "core", NULL, CMD_OPT_CORE, false, CMD_EVENT_NONE,
+      "The running core's path, as LOAD_CONTENT takes it, or empty when "
+      "none is loaded." },
    { "content", NULL, CMD_OPT_CONTENT, false, CMD_EVENT_NONE,
       "The running content's path, or empty when none is loaded." },
    { "savefile_directory", "savefile_directory", CMD_OPT_DIR_SAVEFILE,
@@ -3248,6 +3520,15 @@ static const struct cmd_option_map option_map[] = {
       CMD_EVENT_NONE, "Where extracted content is cached." },
    { "system_directory", "system_directory", CMD_OPT_DIR_SYSTEM, false,
       CMD_EVENT_NONE, "Where cores look for system files." },
+   { "screenshot_directory", "screenshot_directory",
+      CMD_OPT_DIR_SCREENSHOT, false, CMD_EVENT_NONE,
+      "Where screenshots and DUMP_CORE_MEMORY's files are written." },
+   { "playlist_directory", "playlist_directory", CMD_OPT_DIR_PLAYLIST,
+      false, CMD_EVENT_NONE, "Where playlists are kept." },
+   { "libretro_directory", "libretro_directory", CMD_OPT_DIR_LIBRETRO,
+      false, CMD_EVENT_NONE, "Where cores are installed." },
+   { "cheat_database_path", "cheat_database_path", CMD_OPT_PATH_CHEATS,
+      false, CMD_EVENT_NONE, "Where cheat files are kept, by system." },
    { "netplay_nickname", "netplay_nickname", CMD_OPT_NICKNAME, false,
       CMD_EVENT_NONE, "The name shown to netplay peers." }
 };
@@ -3528,6 +3809,10 @@ struct command_mem
    struct command_ram_block   blocks[2];
    bool                       asked;
    bool                       any;
+   /* The region the last lookup to find one read: its first address,
+    * and its address space, "" where the core names none. */
+   size_t                     start;
+   const char                *space;
 };
 
 #define COMMAND_MEM_INIT(m) \
@@ -3914,6 +4199,8 @@ struct command_step
    uint8_t             kind;   /* enum cmd_step_kind */
    uint8_t             idx;    /* its number in its list, from 1; a
                                   STOP's among the stops */
+   /* CHECKPOINT: the name it is kept as, empty for the unnamed one */
+   char                name[COMMAND_CHECKPOINT_NAME_MAX + 1];
 };
 
 #define COMMAND_STEPS_MAX 32
@@ -3969,9 +4256,9 @@ static struct
    bool                queued;
    /* how a queued list stopped, gave up or failed, as one PREVIOUS
     * line, until the next call that runs frames carries it */
-   char                prev[192];
+   char                prev[256];
    /* the PREVIOUS line this job's answer carries */
-   char                carry[192];
+   char                carry[256];
    /* queued: when it ran dry, and the content paused waiting for more */
    retro_time_t        dry_since;
 } command_run_frames_st;
@@ -4106,7 +4393,7 @@ static void command_run_frames_end(const char *how)
  * one's goes to the next call as a PREVIOUS ERROR line. */
 void command_run_frames_cancel(const char *why)
 {
-   char msg[128];
+   char msg[256];
    if (command_run_frames_st.queued)
    {
       snprintf(command_run_frames_st.prev,
@@ -4240,12 +4527,12 @@ static void command_run_frames_enter(bool safe)
       }
       if (s->kind == CMD_STEP_CHECKPOINT)
       {
+         char lost[COMMAND_CHECKPOINT_NAMES_LEN + 96];
          if (!safe)
             return;
-         if (!command_checkpoint_take())
+         if (!command_checkpoint_take(s->name, lost, sizeof(lost)))
          {
-            command_run_frames_cancel("the core could not keep a "
-                  "checkpoint");
+            command_run_frames_cancel(lost);
             return;
          }
          command_run_frames_st.cur++;
@@ -4366,6 +4653,11 @@ static void command_run_frames_queue(const struct command_step *steps,
    }
    command_run_frames_start(NULL, "STEPS", steps, count, 0,
          CMD_ANSWER_STEPS, NULL);
+}
+
+bool command_run_frames_queued(void)
+{
+   return command_run_frames_st.queued;
 }
 
 void command_run_frames_between(void)
@@ -5174,7 +5466,8 @@ static bool command_steps_parse(command_t *cmd, const char *arg,
       {
          s      = &first[count++];
          s->idx = (uint8_t)count;
-         if (string_is_equal(entry, "checkpoint"))
+         if (     string_is_equal(entry, "checkpoint")
+               || !strncmp(entry, "checkpoint ", 11))
          {
             if (!core_info_current_supports_savestate())
             {
@@ -5182,6 +5475,18 @@ static bool command_steps_parse(command_t *cmd, const char *arg,
                      "cannot save a state", count);
                return false;
             }
+            /* "checkpoint <name>" keeps it as STATE checkpoint <name>
+             * does, bare "checkpoint" as the unnamed one */
+            for (entry += 10; *entry == ' '; entry++)
+               ;
+            if (*entry && !command_checkpoint_name_valid(entry))
+            {
+               command_reply_error(cmd, "STEPS", "step %u: checkpoint "
+                     "takes " COMMAND_CHECKPOINT_NAME_RULE, count,
+                     (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+               return false;
+            }
+            strlcpy(s->name, entry, sizeof(s->name));
             s->kind = CMD_STEP_CHECKPOINT;
          }
          else if (!strncmp(entry, "until ", 6))
@@ -5585,6 +5890,379 @@ bool command_set_core_option(command_t *cmd, const char *arg)
    cmd->replier(cmd, reply, _len);
    return true;
 }
+
+#ifdef HAVE_CHEATS
+/* CHEAT's actions, in the order of COMMAND_CHEAT_ACTIONS */
+enum cmd_cheat_action
+{
+   CMD_CHEAT_SHOW = 0,
+   CMD_CHEAT_LOAD,
+   CMD_CHEAT_APPEND,
+   CMD_CHEAT_SET,
+   CMD_CHEAT_ADD,
+   CMD_CHEAT_APPLY,
+   CMD_CHEAT_CLEAR,
+   CMD_CHEAT_ACTIONS
+};
+
+/* @src onto @s at *@len, a tab or line end in it as a space: either
+ * would split the row. False where @s has no room. */
+static bool command_cheat_field(char *s, size_t size, size_t *len,
+      const char *src)
+{
+   for (; src && *src; src++)
+   {
+      if (*len + 1 >= size)
+         return false;
+      s[(*len)++] = (unsigned char)*src < ' ' ? ' ' : *src;
+   }
+   return true;
+}
+
+/* Cheat @i's row onto @s at *@len, its code left empty without @code.
+ * False, with nothing added, where it did not fit. */
+static bool command_cheat_row(char *s, size_t size, size_t *len,
+      unsigned i, bool code)
+{
+   const struct item_cheat *c = &cheat_manager_state.cheats[i];
+   size_t at                  = *len;
+   int    n                   = snprintf(s + at, size - at, "%u\t%s\t", i,
+         c->state ? "on" : "off");
+
+   if (n > 0 && (size_t)n < size - at)
+   {
+      *len += (size_t)n;
+      if (     command_cheat_field(s, size, len, c->desc)
+            && *len + 1 < size)
+      {
+         s[(*len)++] = '\t';
+         if (     command_cheat_field(s, size, len, code ? c->code : NULL)
+               && *len + 1 < size)
+         {
+            s[(*len)++] = '\n';
+            s[*len]     = '\0';
+            return true;
+         }
+      }
+   }
+   *len  = at;
+   s[at] = '\0';
+   return false;
+}
+
+/* Gives the core the list from a main-thread task, outside the core's
+ * run: a command can arrive from the core's own input poll. */
+static void command_cheat_apply_handler(retro_task_t *task)
+{
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      return;
+   /* cheat_manager_apply_cheats() does nothing without a list */
+   if (cheat_manager_state.cheats)
+      cheat_manager_apply_cheats(
+            config_get_ptr()->bools.notification_show_cheats_applied);
+   else
+      core_reset_cheat();
+}
+
+static bool command_cheat_apply_push(void)
+{
+   retro_task_t *task = task_init();
+   if (!task)
+      return false;
+   task->handler = command_cheat_apply_handler;
+   task->flags  |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(task))
+   {
+      free(task);
+      return false;
+   }
+   return true;
+}
+
+/* CHEAT <show|load|append|set|add|apply|clear> ...
+ *
+ * A cheat is a row: index, on or off, description, code, tab separated.
+ * Every reply ends "COUNT <cheats>" and "ON <those on>"; show adds
+ * "FILE <path>" and "MORE <next>".
+ *
+ * All but show give the core the list as it then is, once the frame the
+ * command came in has run: the menu leaves that to Apply Changes, which
+ * a client would have to know to ask for. */
+bool command_cheat(command_t *cmd, const char *arg)
+{
+   static const char *const words[CMD_CHEAT_ACTIONS] = {
+      "show", "load", "append", "set", "add", "apply", "clear"
+   };
+   char             path[PATH_MAX_LENGTH];
+   cheat_manager_t *cheat_st = &cheat_manager_state;
+   settings_t      *settings = config_get_ptr();
+   bool             notify   = settings->bools.notification_show_cheats_applied;
+   const char      *search   = NULL;
+   const char      *rest;
+   char            *reply;
+   char            *end      = NULL;
+   size_t           size     = COMMAND_LIST_REPLY_MAX + PATH_MAX_LENGTH + 64;
+   size_t           _len     = 0;
+   size_t           n;
+   unsigned         w;
+   unsigned         i;
+   unsigned         index    = 0;
+   unsigned         rows     = 0;
+   unsigned         on       = 0;
+   unsigned         next     = 0;
+   bool             more     = false;
+   bool             lent;
+   int              tail;
+
+   while (arg && *arg == ' ')
+      arg++;
+   if (!arg)
+      arg = "";
+   /* "show|lives": a search follows the word with no space */
+   for (rest = arg; *rest && *rest != ' ' && *rest != '|'; rest++)
+      ;
+   n = (size_t)(rest - arg);
+   for (w = 0; w < CMD_CHEAT_ACTIONS; w++)
+      if (!strncmp(arg, words[w], n) && !words[w][n])
+         break;
+   if (w == CMD_CHEAT_ACTIONS)
+   {
+      command_reply_error(cmd, "CHEAT", "one of %s", COMMAND_CHEAT_ACTIONS);
+      return false;
+   }
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+   {
+      command_reply_error(cmd, "CHEAT", "no core is running: LOAD_CONTENT "
+            "starts one");
+      return false;
+   }
+   while (*rest == ' ')
+      rest++;
+
+   switch (w)
+   {
+      case CMD_CHEAT_SHOW:
+         if (*rest >= '0' && *rest <= '9')
+         {
+            unsigned long v;
+            errno = 0;
+            v     = strtoul(rest, &end, 10);
+            /* past any list there is: no cheats, rather than the first */
+            index = (errno == ERANGE || v > UINT_MAX) ? UINT_MAX : (unsigned)v;
+            for (rest = end; *rest == ' '; rest++)
+               ;
+         }
+         if (*rest == '|')
+            search = rest + 1;
+         else if (*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "show [first][|<search>], "
+                  "not %s", rest);
+            return false;
+         }
+         break;
+      case CMD_CHEAT_LOAD:
+      case CMD_CHEAT_APPEND:
+         if (!*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "%s takes a cheat file's path, "
+                  "absolute or under the cheat directory", words[w]);
+            return false;
+         }
+         if (path_is_absolute(rest))
+            strlcpy(path, rest, sizeof(path));
+         else
+            fill_pathname_join_special(path,
+                  settings->paths.path_cheat_database, rest, sizeof(path));
+         /* blanks ending the line are not the file's name, unless a
+          * file is named so */
+         if (!path_is_valid(path))
+            path[command_path_unblanked(path)] = '\0';
+         if (!path_is_valid(path))
+         {
+            command_reply_error(cmd, "CHEAT", "no cheat file at %s", path);
+            return false;
+         }
+         /* a file with no cheats to give leaves the list as it was */
+         if (!cheat_manager_load(path, w == CMD_CHEAT_APPEND))
+         {
+            command_reply_error(cmd, "CHEAT", "%s holds no cheats", path);
+            return false;
+         }
+         break;
+      case CMD_CHEAT_SET:
+      {
+         bool state = false;
+         bool valid = *rest >= '0' && *rest <= '9';
+         if (valid)
+         {
+            unsigned long v;
+            errno = 0;
+            v     = strtoul(rest, &end, 10);
+            index = (unsigned)v;
+            valid = errno != ERANGE && v <= UINT_MAX && *end == ' ';
+            while (*end == ' ')
+               end++;
+            n     = command_path_unblanked(end);
+            state = n == 2 && !strncmp(end, "on", 2);
+            valid = valid && (state || (n == 3 && !strncmp(end, "off", 3)));
+         }
+         if (!valid)
+         {
+            command_reply_error(cmd, "CHEAT", "set takes a cheat's index, "
+                  "as show numbers it, then on or off");
+            return false;
+         }
+         if (!cheat_st->cheats || index >= cheat_st->size)
+         {
+            command_reply_error(cmd, "CHEAT", "no cheat %u: the list has %u",
+                  index, cheat_st->cheats ? cheat_st->size : 0);
+            return false;
+         }
+         /* one already as asked is still given to the core: a file's
+          * cheat may be on in the list and never have been applied */
+         if (cheat_st->cheats[index].state != state)
+            cheat_manager_toggle_index(false, notify, index);
+         break;
+      }
+      case CMD_CHEAT_ADD:
+      {
+         const char *bar  = strchr(rest, '|');
+         const char *desc = bar ? bar + 1 : NULL;
+         char       *code;
+         char       *name;
+         n = bar ? (size_t)(bar - rest) : strlen(rest);
+         while (n && (rest[n - 1] == ' ' || rest[n - 1] == '\t'))
+            n--;
+         if (!n || n >= CHEAT_CODE_SCRATCH_SIZE)
+         {
+            command_reply_error(cmd, "CHEAT", "add takes a code, as the "
+                  "core reads it, of under %u characters",
+                  (unsigned)CHEAT_CODE_SCRATCH_SIZE);
+            return false;
+         }
+         while (desc && *desc == ' ')
+            desc++;
+         if (!(code = (char*)malloc(n + 1)))
+         {
+            command_reply_error(cmd, "CHEAT", "out of memory");
+            return false;
+         }
+         memcpy(code, rest, n);
+         code[n] = '\0';
+         /* a description is one line, in the list and in a cheat file */
+         if ((name = strdup(desc && *desc ? desc : code)))
+         {
+            char *p;
+            for (p = name; *p; p++)
+               if ((unsigned char)*p < ' ')
+                  *p = ' ';
+         }
+         index = cheat_st->cheats ? cheat_st->size : 0;
+         if (!name || !cheat_manager_insert(index, (unsigned)-1,
+                  CHEAT_HANDLER_TYPE_EMU))
+         {
+            free(code);
+            free(name);
+            command_reply_error(cmd, "CHEAT", "out of memory");
+            return false;
+         }
+         cheat_st->cheats[index].code  = code;
+         cheat_st->cheats[index].desc  = name;
+         cheat_st->cheats[index].state = true;
+         cheat_st->gen++;
+         break;
+      }
+      default:
+         if (*rest)
+         {
+            command_reply_error(cmd, "CHEAT", "nothing after %s", words[w]);
+            return false;
+         }
+         if (w == CMD_CHEAT_CLEAR && cheat_manager_get_size())
+            cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
+         break;
+   }
+
+   if (w != CMD_CHEAT_SHOW && !command_cheat_apply_push())
+   {
+      command_reply_error(cmd, "CHEAT", "out of memory");
+      return false;
+   }
+
+   if (!(reply = command_reply_alloc(cmd, size, &lent)))
+   {
+      command_reply_error(cmd, "CHEAT", "out of memory");
+      return false;
+   }
+   reply[0] = '\0';
+
+   switch (w)
+   {
+      case CMD_CHEAT_SHOW:
+         for (i = index; cheat_st->cheats && i < cheat_st->size; i++)
+         {
+            const char *desc = cheat_st->cheats[i].desc;
+            if (     search && *search
+                  && !(desc && compat_strcasestr(desc, search)))
+               continue;
+            if (     rows == COMMAND_CHEAT_PAGE
+                  || !command_cheat_row(reply, COMMAND_LIST_REPLY_MAX,
+                     &_len, i, true))
+            {
+               if (rows)
+               {
+                  more = true;
+                  next = i;
+                  break;
+               }
+               /* a code no reply holds: the cheat is listed without it
+                * rather than ending every page at it */
+               command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, i,
+                     false);
+            }
+            rows++;
+         }
+         break;
+      case CMD_CHEAT_SET:
+      case CMD_CHEAT_ADD:
+         if (!command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, index,
+                  true))
+            command_cheat_row(reply, COMMAND_LIST_REPLY_MAX, &_len, index,
+                  false);
+         break;
+      default:
+         break;
+   }
+
+   for (i = 0; cheat_st->cheats && i < cheat_st->size; i++)
+      if (cheat_st->cheats[i].state)
+         on++;
+   if (w <= CMD_CHEAT_APPEND && cheat_st->current_file[0])
+   {
+      tail = snprintf(reply + _len, size - _len, "FILE %s\n",
+            cheat_st->current_file);
+      if (tail > 0 && (size_t)tail < size - _len)
+         _len += (size_t)tail;
+   }
+   tail = snprintf(reply + _len, size - _len, "COUNT %u\nON %u\n",
+         cheat_st->cheats ? cheat_st->size : 0, on);
+   if (tail > 0 && (size_t)tail < size - _len)
+      _len += (size_t)tail;
+   if (more)
+   {
+      tail = snprintf(reply + _len, size - _len, "MORE %u\n", next);
+      if (tail > 0 && (size_t)tail < size - _len)
+         _len += (size_t)tail;
+   }
+
+   cmd->replier(cmd, reply, _len);
+   if (!lent)
+      free(reply);
+   return true;
+}
+#endif
 
 /* GET_CONFIG_PARAM <param name>
  *
@@ -6501,6 +7179,8 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
          {
             *max_bytes = (unsigned int)(blocks[n].start + blocks[n].size
                   - address);
+            m->start   = blocks[n].start;
+            m->space   = "core";
             return blocks[n].data + (address - blocks[n].start);
          }
       if (m->any)
@@ -6523,6 +7203,8 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
       else
       {
          *max_bytes = (unsigned int)(desc->len - offset);
+         m->start   = desc->start;
+         m->space   = desc->addrspace ? desc->addrspace : "";
          return (uint8_t*)desc->ptr + desc->offset + offset;
       }
    }
@@ -6552,7 +7234,54 @@ static void command_hex(char *s, size_t v)
  * the first system address READ_CORE_MEMORY takes in it, its length,
  * its select and disconnect masks (all hexadecimal), what it holds
  * (system, save, video or other), rw, ro, or none when nothing backs
- * it, its byte order, and its address space name. */
+ * it, its byte order, and its address space name. The masks are cut to
+ * the 32 bits an address a command takes can have.
+ *
+ * A ninth field follows on a region a client should not trust as it is
+ * listed: one the frontend could not prepare - "malformed: ..." - or
+ * one whose first or last address an earlier region answers for -
+ * "hidden: 80000000 reads region 0" - which a mirror with too few bits
+ * in its select does to every region above it. */
+static const char *command_memory_map_problem(
+      const rarch_memory_map_t *mmap, unsigned i, char *s, size_t len)
+{
+   const struct retro_memory_descriptor *d = &mmap->descriptors[i];
+   size_t at[2];
+   unsigned k;
+
+   /* A map the frontend could not prepare is no problem by itself: a
+    * region is marked only where its own addresses do not read from
+    * it. */
+   if (!d->len)
+      return "malformed: no length";
+   /* the last address is start + len - 1 only where no bit between is
+    * left out */
+   at[0] = d->start;
+   at[1] = d->disconnect ? d->start : d->start + d->len - 1;
+   for (k = 0; k < 2; k++)
+   {
+      size_t off = 0;
+      const struct retro_memory_descriptor *f;
+      char a[24], b[24];
+      if ((at[k] >> 16) >> 16)
+         continue;
+      f = memdesc_find(mmap->descriptors, mmap->num_descriptors,
+            at[k], &off);
+      if (f == d && off == at[k] - d->start)
+         continue;
+      command_hex(a, at[k]);
+      if (f && f != d)
+      {
+         command_hex(b, f->start);
+         snprintf(s, len, "hidden: %s reads region %s", a, b);
+      }
+      else
+         snprintf(s, len, "malformed: %s does not read from it", a);
+      return s;
+   }
+   return NULL;
+}
+
 bool command_get_memory_map(command_t *cmd, const char *arg)
 {
    unsigned i;
@@ -6610,17 +7339,20 @@ bool command_get_memory_map(command_t *cmd, const char *arg)
                          : "other";
       const char *access = !d->ptr ? "none"
                          : (d->flags & RETRO_MEMDESC_CONST) ? "ro" : "rw";
-      char start[24], len[24], sel[24], disc[24];
+      char start[24], len[24], sel[24], disc[24], why[80];
+      const char *problem = command_memory_map_problem(mmap, i, why,
+            sizeof(why));
       int n;
       command_hex(start,      d->start);
       command_hex(len,        d->len);
-      command_hex(sel,        d->select);
-      command_hex(disc,       d->disconnect);
+      command_hex(sel,        d->select     & 0xFFFFFFFFUL);
+      command_hex(disc,       d->disconnect & 0xFFFFFFFFUL);
       n = snprintf(reply + _len, COMMAND_LIST_REPLY_MAX + 1 - _len,
-            "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+            "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s%s\n",
             start, len, sel, disc, kind, access,
             (d->flags & RETRO_MEMDESC_BIGENDIAN) ? "big" : "little",
-            d->addrspace ? d->addrspace : "");
+            d->addrspace ? d->addrspace : "",
+            problem ? "\t" : "", problem ? problem : "");
       if (n < 0 || (size_t)n >= COMMAND_LIST_REPLY_MAX + 1 - _len)
       {
          if (!lent)
@@ -6710,11 +7442,18 @@ bool command_get_status(command_t *cmd, const char* arg)
    return true;
 }
 
-/* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
+/* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...[|on]
  *
  * Each range a line of its own, in the order asked, so the arrays a
  * step needs - positions, health - are one request rather than one
- * apiece. Where nothing maps one, that line alone is the answer. */
+ * apiece. Where nothing maps a range its line says so, as it always
+ * has, and the others still answer; where nothing maps any of them,
+ * the first one's line alone is the answer, and an error.
+ *
+ * With |on, each range that was read is followed by the region its
+ * first byte came from - "REGION 7e0000", and "SPACE OAM" where the
+ * core names its address space - so a read that a mirror answered in
+ * another region's place shows. */
 #define COMMAND_READ_RANGES_MAX 16
 
 bool command_read_memory(command_t *cmd, const char *arg)
@@ -6732,6 +7471,8 @@ bool command_read_memory(command_t *cmd, const char *arg)
    unsigned int address               = -1;
    size_t _len                        = 0;
    unsigned int max_bytes             = 0;
+   unsigned int failed                = 0;
+   bool regions                       = false;
    bool lent;
    struct command_mem mem;
 
@@ -6740,6 +7481,19 @@ bool command_read_memory(command_t *cmd, const char *arg)
    {
       char *end       = NULL;
       unsigned long num;
+      /* the ranges end on whether to name their regions */
+      if (*arg == '|' && nranges)
+      {
+         if (string_is_equal(arg + 1, "on"))
+            regions = true;
+         else if (!string_is_equal(arg + 1, "off"))
+         {
+            command_reply_error(cmd, "READ_CORE_MEMORY",
+                  "on or off after the |");
+            return false;
+         }
+         break;
+      }
       if (nranges >= COMMAND_READ_RANGES_MAX)
       {
          command_reply_error(cmd, "READ_CORE_MEMORY",
@@ -6776,8 +7530,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
       return false;
    }
 
-   /* Ensure large enough to return all requested bytes or an error message */
-   alloc_size = 96 * nranges + total * 3;
+   /* Ensure large enough to return all requested bytes, with the lines
+    * that follow a range, or an error message */
+   alloc_size = 224 * nranges + total * 3;
    reply      = command_reply_alloc(cmd, alloc_size, &lent);
 
    if (!reply)
@@ -6799,8 +7554,11 @@ bool command_read_memory(command_t *cmd, const char *arg)
                   0, reply_at, alloc_size - (size_t)(reply_at - reply))))
       {
          char         why[128];
-         char        *end  = reply_at;
-         unsigned int read = 0;
+         char         start[24];
+         char        *end   = reply_at;
+         unsigned int read  = 0;
+         const char  *space = mem.space;
+         command_hex(start, mem.start);
          /* on into the region that follows, as a core that splits its RAM
           * maps it; where nothing maps the rest, how much was read */
          while (data)
@@ -6820,24 +7578,135 @@ bool command_read_memory(command_t *cmd, const char *arg)
          if (read < nbytes)
             end += snprintf(end, alloc_size - (size_t)(end - reply),
                   "TRUNCATED %u\n", read);
+         if (regions)
+         {
+            end += snprintf(end, alloc_size - (size_t)(end - reply),
+                  "REGION %s\n", start);
+            if (*space)
+               end += snprintf(end, alloc_size - (size_t)(end - reply),
+                     "SPACE %.63s\n", space);
+         }
          _len                 = (size_t)(end - reply);
       }
       else
       {
          /* command_memory_get_pointer() has put the reason in the reply,
-          * in the form line clients have always read: this range's line
-          * alone */
-         _len                 = strlen(line);
-         memmove(reply, line, _len + 1);
-         cmd->error           = true;
-         break;
+          * in the form line clients have always read */
+         _len                += strlen(line);
+         failed++;
       }
+   }
+   /* nothing was read: the first range's line alone, as one range's
+    * has always been */
+   if (failed == nranges)
+   {
+      const char *eol = (const char*)memchr(reply, '\n', _len);
+      if (eol)
+         _len          = (size_t)(eol - reply) + 1;
+      cmd->error       = true;
    }
 
    cmd->replier(cmd, reply, _len);
    if (!lent)
       free(reply);
    return !cmd->error;
+}
+
+/* DUMP_CORE_MEMORY <address> <bytes> file <name>
+ *
+ * The bytes raw to <name> in the screenshot directory rather than into
+ * a reply, for a block too large to read: up to a megabyte, on into
+ * the regions that follow as READ_CORE_MEMORY reads. Answers the
+ * address and the file's path, then WROTE and how many bytes the file
+ * holds - short of those asked where memory ended. The name is only a
+ * name and always ends ".bin", so nothing is written elsewhere; a
+ * ".bin" file already there of that name is replaced, whatever wrote
+ * it, but a screenshot never is.
+ * A command of its own, so that the one that reads writes nothing. */
+bool command_dump_memory(command_t *cmd, const char *arg)
+{
+   static const char name[]  = "DUMP_CORE_MEMORY";
+   /* the answer, the file's path in its place in it */
+   char           reply[PATH_MAX_LENGTH + 64];
+   char          *path;
+   char           why[128];
+   char           file[COMMAND_DUMP_NAME_MAX + 2];
+   const char    *dir        = config_get_ptr()->paths.directory_screenshot;
+   char          *end        = NULL;
+   unsigned       address    = 0;
+   unsigned       max_bytes  = 0;
+   unsigned       copied     = 0;
+   unsigned long  num        = 0;
+   size_t         name_len;
+   size_t         _len;
+   uint8_t       *buf;
+   const uint8_t *data;
+   struct command_mem mem;
+
+   if (     !command_parse_address(arg, &address, &end) || *end != ' '
+         || !(num = strtoul(end + 1, &end, 10))
+         || num > COMMAND_DUMP_NBYTES_MAX
+         || strncmp(end, " file ", 6))
+   {
+      command_reply_error(cmd, name, "a hexadecimal address, a byte count "
+            "from 1 to %u, and file <name>", COMMAND_DUMP_NBYTES_MAX);
+      return false;
+   }
+   /* a name and nothing more: no directory, so nowhere but this one */
+   if (     !command_arg_name(end + 6, file, sizeof(file))
+         || !(name_len = command_name_len(file))
+         || name_len > COMMAND_DUMP_NAME_MAX || *file == '.')
+   {
+      command_reply_error(cmd, name, "a file name of up to %u letters, "
+            "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
+            "goes in the screenshot directory, as <name>.bin",
+            COMMAND_DUMP_NAME_MAX);
+      return false;
+   }
+   if (!*dir || (!path_is_directory(dir) && !path_mkdir(dir)))
+   {
+      command_reply_error(cmd, name, "no screenshot directory to write in");
+      return false;
+   }
+   path = reply + snprintf(reply, sizeof(reply), "%s %x ", name, address);
+   fill_pathname_join_special(path, dir, file, PATH_MAX_LENGTH);
+   if (!string_ends_with_size(path, ".bin", strlen(path), 4))
+      strlcat(path, ".bin", PATH_MAX_LENGTH);
+
+   COMMAND_MEM_INIT(&mem);
+   if (!(data = command_memory_get_pointer(&mem, address, &max_bytes, 0,
+               why, sizeof(why))))
+   {
+      command_reply_error(cmd, name, "%s", command_memory_why(why));
+      return false;
+   }
+   if (!(buf = (uint8_t*)malloc(num)))
+   {
+      command_reply_error(cmd, name, "out of memory");
+      return false;
+   }
+   while (data && copied < num && max_bytes)
+   {
+      unsigned chunk = num - copied < max_bytes
+         ? (unsigned)(num - copied) : max_bytes;
+      memcpy(buf + copied, data, chunk);
+      copied += chunk;
+      if (copied < num)
+         data = command_memory_get_pointer(&mem, address + copied,
+               &max_bytes, 0, why, sizeof(why));
+   }
+   if (!filestream_write_file(path, buf, copied))
+   {
+      free(buf);
+      command_reply_error(cmd, name, "could not write %s", path);
+      return false;
+   }
+   free(buf);
+   _len  = strlen(reply);
+   _len += (size_t)snprintf(reply + _len, sizeof(reply) - _len,
+         "\nWROTE %u\n", copied);
+   cmd->replier(cmd, reply, _len);
+   return true;
 }
 
 bool command_write_memory(command_t *cmd, const char *arg)
