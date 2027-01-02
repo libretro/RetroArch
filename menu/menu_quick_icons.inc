@@ -422,44 +422,46 @@ static void quick_render_cell(unsigned i, void *data)
 }
 
 /* Only pack a sheet when the current request needs all four icons. */
-static bool quick_build_atlas(menu_tiles_theme_t *theme, bool *wanted, unsigned sheet)
+static bool quick_build_atlas(menu_tiles_theme_t *theme, bool *wanted, unsigned sheet,
+      struct quick_atlas_build *build)
 {
    gfx_display_ctx_driver_t *ctx = disp_get_ptr()->dispctx;
-   struct quick_atlas_build build;
    struct texture_image image = {0};
    unsigned i;
-   memcpy(build.glyphs,quick_cells[sheet],sizeof(build.glyphs));
+   memcpy(build->glyphs,quick_cells[sheet],sizeof(build->glyphs));
    /* The recording icons can share the first page with pinned Edit
     * while Favorites is still offscreen. Pack only requested masks. */
-   if (build.glyphs[3] == QUICK_ICON_HEART && !wanted[QUICK_ICON_HEART] &&
+   if (build->glyphs[3] == QUICK_ICON_HEART && !wanted[QUICK_ICON_HEART] &&
          wanted[QUICK_ICON_EDIT])
-      build.glyphs[3] = QUICK_ICON_EDIT;
+      build->glyphs[3] = QUICK_ICON_EDIT;
    if (!ctx || !ctx->handles_vertex_strip || !image_texture_set_has_pool() ||
          (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL))
       return false;
    for (i = 0; i < ARRAY_SIZE(quick_cells[0]); i++)
-      if (!wanted[build.glyphs[i]] || theme->quick[build.glyphs[i]])
+      if (!wanted[build->glyphs[i]] || theme->quick[build->glyphs[i]])
          return false;
-   build.side = MIN(128,menu_icon_limit(QUICK_ICON_COUNT));
-   if (build.side != 64 && build.side != 128)
-      return false;
+   if (!build->pixels)
+   {
+      build->side = MIN(128,menu_icon_limit(QUICK_ICON_COUNT));
+      if (build->side != 64 && build->side != 128)
+         return false;
+      build->pixels = (uint32_t*)malloc(4*(build->side*build->side+
+               MENU_ART_SIZE*MENU_ART_SIZE)*sizeof(uint32_t));
+      if (!build->pixels)
+         return false;
+   }
    if (!gfx_surface_still(&theme->quick_atlas[sheet],gfx_display_texture_filter()))
       return false;
-   build.pixels = (uint32_t*)malloc(4*(build.side*build.side+
-            MENU_ART_SIZE*MENU_ART_SIZE)*sizeof(uint32_t));
-   if (!build.pixels)
-      return false;
-   image_texture_set_run_pooled(ARRAY_SIZE(quick_cells[0]),quick_render_cell,&build);
-   image.pixels = build.pixels;
-   image.width = image.height = 2*build.side;
+   image_texture_set_run_pooled(ARRAY_SIZE(quick_cells[0]),quick_render_cell,build);
+   image.pixels = build->pixels;
+   image.width = image.height = 2*build->side;
    gfx_surface_submit_stills_now(&theme->quick_atlas[sheet],&image,1,menu_icon_load_masks);
-   free(build.pixels);
    if (!GFX_SURFACE_HANDLE(theme->quick_atlas[sheet]))
       return false;
    for (i = 0; i < ARRAY_SIZE(quick_cells[0]); i++)
    {
-      theme->quick_cell[build.glyphs[i]] = (uint8_t)(4*sheet+i+1);
-      wanted[build.glyphs[i]] = false;
+      theme->quick_cell[build->glyphs[i]] = (uint8_t)(4*sheet+i+1);
+      wanted[build->glyphs[i]] = false;
    }
    return true;
 }
@@ -472,6 +474,7 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
    bool wanted[QUICK_ICON_COUNT] = {false};
    unsigned c, glyph, missing = 0;
 #ifdef HAVE_THREADS
+   struct quick_atlas_build build = {0};
    unsigned extra[2], added = 0;
 #endif
 
@@ -558,9 +561,12 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
    {
       if (c && q->row < 30)
          break;
-      if (!theme->quick_atlas[c] && quick_build_atlas(theme,wanted,c))
+      if (!theme->quick_atlas[c] && quick_build_atlas(theme,wanted,c,&build))
          missing -= 4;
    }
+   /* Immediate uploads consume the pixels before the next sheet reuses
+    * the same atlas and four worker canvases. */
+   free(build.pixels);
    /* A multi-row jump may expose half a sheet. Only pay for the extra
     * icons if they completed it. A successful pack consumed all four. */
    if (missing && added)
