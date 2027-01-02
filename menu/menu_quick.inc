@@ -236,6 +236,17 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    item->checked = (entry.flags & MENU_ENTRY_FLAG_CHECKED) != 0;
    strlcpy(item->value, item->checked ? "[x]" :
          entry.value, sizeof(item->value));
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
+   {
+      unsigned kind = config_get_ptr()->uints.video_temporal_upscaler;
+      if (kind)
+         strlcpy(item->value, video_upscaler_name((enum video_temporal_upscaler)kind),
+               sizeof(item->value));
+      if (hint && !video_upscaler_wanted())
+         strlcpy(hint, msg_hash_to_str(MSG_QUICK_UPSCALER_UNUSED), MENU_LABEL_MAX_LENGTH);
+   }
+#endif
 }
 
 /* The visibility page owns the actual settings and Back stack. */

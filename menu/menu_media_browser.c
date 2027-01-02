@@ -29,6 +29,9 @@
 #include "../runloop.h"
 #include "menu_media_controls.h"
 #include "../gfx/video_driver.h"
+#ifdef HAVE_TEMPORAL_UPSCALER
+#include "../gfx/video_upscaler.h"
+#endif
 #include "../gfx/video_shader_parse.h"
 #include "../gfx/gfx_display.h"
 #include "../gfx/gfx_surface.h"

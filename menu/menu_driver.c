@@ -5735,6 +5735,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH:
          return 346;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
          return 185;
 #ifdef HAVE_SCREENSHOTS

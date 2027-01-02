@@ -30203,6 +30203,10 @@ MSG_HASH(
    "Original"
    )
 MSG_HASH(
+   MSG_QUICK_UPSCALER_UNUSED,
+   "Temporal upscaling is inactive for this core."
+   )
+MSG_HASH(
    MSG_QUICK_COMPARE,
    "Compare"
    )

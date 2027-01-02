@@ -8097,6 +8097,12 @@ static int menu_displaylist_parse_load_content_settings(
                   MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS);
          }
 
+         if (     settings->bools.quick_menu_show_scaling
+               && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                  MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS,
+                  PARSE_ACTION, false) == 0)
+            count++;
+
          if (     settings->bools.quick_menu_show_game_screens
                && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                   MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS,
@@ -17523,6 +17529,14 @@ unsigned menu_displaylist_build_list(
                };
                count += menu_displaylist_parse_settings_rows(list, settings,
                      dl_rows_12, (unsigned)ARRAY_SIZE(dl_rows_12));
+#ifdef HAVE_TEMPORAL_UPSCALER
+               /* Keep Video > Scaling in its normal order. Promote only
+                * controls the active backend actually supplied. */
+               if (menu_quick_active())
+                  quick_apply_order(list, "video_temporal_upscaler,"
+                        "video_temporal_upscaler_quality,video_temporal_upscaler_preset,"
+                        "video_temporal_upscaler_sharpness,video_dlss_nr_settings");
+#endif
             }
          }
          break;
@@ -18835,6 +18849,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS,                PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH,     PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS,               PARSE_ONLY_BOOL},
+               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING,                PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS,           PARSE_ONLY_BOOL},
 #ifdef HAVE_SCREENSHOTS
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT,        PARSE_ONLY_BOOL},

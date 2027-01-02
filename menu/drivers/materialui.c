@@ -4928,6 +4928,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_CRT_SWITCH_WRITE_EDID:
          return MUI_TEXTURE_SAVE_STATE;
 #endif
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
       case MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT:
