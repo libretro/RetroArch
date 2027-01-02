@@ -295,8 +295,9 @@ void cloud_sync_find_driver(const char *drv, const char *prefix,
 /**
  * cloud_sync_capture:
  *
- * Main thread, before the sync's task is pushed: the driver copies the
- * settings its calls will read.
+ * Main thread, before the sync's task is pushed and with no other sync
+ * running: the calls below go to the driver now selected until the next
+ * capture, and it copies the settings they will read.
  **/
 void cloud_sync_capture(void);
 

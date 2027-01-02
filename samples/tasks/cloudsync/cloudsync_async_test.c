@@ -198,6 +198,16 @@ static bool drv_free(const char *path, cloud_sync_version_t *version, cloud_sync
    return true;
 }
 
+static unsigned other_frees;
+static bool other_free(const char *path, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)version;
+   other_frees++;
+   cb(ud, path, true, NULL);
+   return true;
+}
+
 static unsigned  captures;
 static uintptr_t capture_thread;
 static void drv_capture(void)
@@ -433,6 +443,7 @@ static void test_silent(void)
       tell_wrong++;
    close(fd);
    cloud_sync_state_get_ptr()->driver = &tells;
+   cloud_sync_capture();
    for (i = 0; i <= sizeof(c) / sizeof(c[0]); i++)
    {
       static cloud_sync_version_t v[16];
@@ -547,6 +558,7 @@ static void test_silent(void)
    CHECK(!strcmp(tell_said, "A") && cloud_sync_server_status() == CLOUD_SYNC_SERVER_OK, "it came");
    quiet       = false;
    cloud_sync_state_get_ptr()->driver = &blocking;
+   cloud_sync_capture();
 }
 
 int main(void)
@@ -562,6 +574,7 @@ int main(void)
    gate_lock = slock_new();
    gate_cond = scond_new();
    cloud_sync_state_get_ptr()->driver = &blocking;
+   cloud_sync_capture();
 
    /* a whole sync, every call returning while the driver blocks */
    reset();
@@ -898,6 +911,27 @@ int main(void)
    CHECK(cloud_sync_free("direct", NULL, on_done, (void*)9), "direct call");
    CHECK(nresults == 1 && results[0].tag == 9 && results[0].thread == me
          && driver_thread == me, "direct call completes inline on this thread");
+
+   /* another driver is selected while a sync runs: its calls go on to the
+    * one it was queued with, and those of the next sync to the other */
+   {
+      static cloud_sync_driver_t other;
+      reset();
+      other           = blocking;
+      other.cloud_sync_free = other_free;
+      other.transfers = 9;
+      cloud_sync_state_get_ptr()->driver = &other;
+      gate_release(1);
+      CHECK(cloud_sync_free("its own", NULL, on_done, (void*)1)
+            && entered_count() == 1 && !other_frees,
+            "a sync's calls stay with its driver");
+      CHECK(cloud_sync_transfers() == 5, "and what that one allows");
+      cloud_sync_capture();
+      CHECK(cloud_sync_free("the next", NULL, on_done, (void*)2)
+            && other_frees == 1 && cloud_sync_transfers() == 9,
+            "the next sync's go to the driver selected");
+      cloud_sync_state_get_ptr()->driver = &blocking;
+   }
 
    /* the settings a driver's calls read are copied on the caller's
     * thread, once per sync, and a driver without the hook is skipped */

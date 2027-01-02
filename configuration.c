@@ -1496,6 +1496,14 @@ void config_dirs_away_check(void)
    }
 }
 
+void config_dirs_away_get(bool *savefiles, bool *savestates)
+{
+   *savefiles  = config_dir_away_is_used(CONFIG_DIR_AWAY_SAVEFILE,
+         dir_get_ptr(RARCH_DIR_SAVEFILE));
+   *savestates = config_dir_away_is_used(CONFIG_DIR_AWAY_SAVESTATE,
+         dir_get_ptr(RARCH_DIR_SAVESTATE));
+}
+
 /* Forward declarations */
 #ifdef HAVE_CONFIGFILE
 /* What the config is to have for a setting whose folder is away: not what

@@ -139,6 +139,10 @@ bool config_missed_notify(enum config_missed_kind kind,
  * on the screen which are not. */
 void config_dirs_away_check(void);
 
+/* Whether the folder in use for save files, and for save states, is such
+ * another one. Main thread only. */
+void config_dirs_away_get(bool *savefiles, bool *savestates);
+
 enum override_type
 {
    OVERRIDE_NONE = 0,

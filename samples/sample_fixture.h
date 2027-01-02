@@ -55,4 +55,18 @@ static bool sample_fixture_make(char *s, size_t len, const char *name)
    return path_mkdir(s);
 }
 
+/* For a test that asks for it: the others would have it unused */
+#ifdef SAMPLE_FIXTURE_HOME
+static void sample_fixture_set_home(const char *path)
+{
+#ifdef _WIN32
+   static char env[1100];
+   snprintf(env, sizeof(env), "HOME=%s", path);
+   _putenv(env);
+#else
+   setenv("HOME", path, 1);
+#endif
+}
+#endif
+
 #endif

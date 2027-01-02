@@ -95,6 +95,13 @@ static const char *rel(const char *url)
    return strncmp(url, BASE, sizeof(BASE) - 1) ? url : url + sizeof(BASE) - 1;
 }
 
+/* The settings as they are now are the sync's */
+static void capture(void)
+{
+   if (cloud_sync_webdav.cloud_sync_capture)
+      cloud_sync_webdav.cloud_sync_capture();
+}
+
 static void run_update(const char *path, bool destructive,
       const script_t *script, run_t *run, const char *tmp)
 {
@@ -105,6 +112,7 @@ static void run_update(const char *path, bool destructive,
 
    memset(run, 0, sizeof(*run));
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
+   capture();
 
    /* A fresh sync, as webdav_sync_begin() leaves it: basic auth until
     * a Digest challenge says otherwise, no collections known yet. */
@@ -333,6 +341,7 @@ static void start_fresh(run_t *run, bool destructive)
    webdav_state_t *webdav_st = webdav_state_get_ptr();
    memset(run, 0, sizeof(*run));
    config_get_ptr()->bools.cloud_sync_destructive = destructive;
+   capture();
    webdav_cleanup_digest();
    webdav_st->basic        = true;
    webdav_dirs_free(webdav_st);
@@ -793,6 +802,7 @@ static void test_requests_that_cannot_start(const char *tmp)
    start_fresh(&run, false);
    strlcpy(config_get_ptr()->arrays.webdav_url, BASE,
          sizeof(config_get_ptr()->arrays.webdav_url));
+   capture();
    stub_fail_start = 1;
    CHECK(!webdav_sync_begin(on_done, &run) && !run.calls,
          "a sync whose first request cannot start must not begin");
@@ -1681,6 +1691,7 @@ int main(void)
          sizeof(settings->arrays.webdav_username));
    strlcpy(settings->arrays.webdav_password, "pass",
          sizeof(settings->arrays.webdav_password));
+   capture();
    strlcpy(webdav_st->url, BASE, sizeof(webdav_st->url));
    webdav_st->dav_verified = true;
 

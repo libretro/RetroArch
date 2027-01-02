@@ -49,6 +49,15 @@ def delete(case, names):
         os.unlink(os.path.join(case.saves, n))
 
 
+def unlink_usb(case):
+    """Most of a folder at once is asked about first, so two files and then
+    the link with the two that are left."""
+    delete(case, SUB[:2])
+    case.sync()
+    time.sleep(1.1)
+    os.unlink(case.usb)
+
+
 # What happens, and what the server loses or what drive is plugged in again
 MISSING = (
     ("the saves folder is gone", lambda c: c.saves, False),
@@ -64,7 +73,7 @@ DELETED = (
     ("the files of a folder are deleted", lambda c: delete(c, DEEP), DEEP),
     ("a folder is deleted",
      lambda c: shutil.rmtree(os.path.join(c.drive, "deep")), DEEP),
-    ("a link to a folder is deleted", lambda c: os.unlink(c.usb), SUB + DEEP),
+    ("a link to a folder is deleted", unlink_usb, SUB + DEEP),
     ("a link to a file is deleted", lambda c: delete(c, LINK), LINK),
 )
 
@@ -185,8 +194,11 @@ def run_deleted_there(case, name, drive, mount, gone, threaded):
     other.sync()
     time.sleep(1.1)
     away(drive, case.away, mount)
-    delete(other, gone)
-    other.sync()
+    # two at a time: most of a folder at once is asked about first
+    for i in range(0, len(gone), 2):
+        delete(other, gone[i:i + 2])
+        other.sync()
+        time.sleep(1.1)
     if not tell(other, name, threaded, case.server(), want, "the other device"):
         return False
     for _ in range(2):

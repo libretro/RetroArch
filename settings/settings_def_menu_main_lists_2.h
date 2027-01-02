@@ -18,7 +18,7 @@ S_ACTION_EX(CLOUD_SYNC_SYNC_NOW,
 S_ACTION_EX(CLOUD_SYNC_RESOLVE_KEEP_LOCAL,
       "cloud_sync_resolve_keep_local", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_LOCAL,
       "Resolve Conflicts: Keep Local",
-      "Resolve all conflicts by uploading local files to the server.")
+      "Resolve all conflicts by uploading local files to the server. Files missing on this device are deleted from the server.")
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_CLOUDSYNC; the string
  * tables always carry this row via the strings pass. */
@@ -26,7 +26,7 @@ S_ACTION_EX(CLOUD_SYNC_RESOLVE_KEEP_LOCAL,
 S_ACTION_EX(CLOUD_SYNC_RESOLVE_KEEP_SERVER,
       "cloud_sync_resolve_keep_server", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_SERVER,
       "Resolve Conflicts: Keep Server",
-      "Resolve all conflicts by downloading server files, replacing local copies.")
+      "Resolve all conflicts by downloading server files, replacing local copies. Files missing from a folder left alone are downloaded again.")
 #endif
 S_ACTION_EX(CONFIGURATIONS_LIST,
       "configurations_list", SD_FLAG_LAKKA_ADVANCED, NULL, NULL, 0,

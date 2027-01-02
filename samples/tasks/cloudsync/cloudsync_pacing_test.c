@@ -81,6 +81,7 @@ static bool test_dirent_error(struct RDIR *rdir)
 #include "../../../tasks/task_cloudsync.c"
 #undef retro_readdir
 #undef retro_dirent_error
+#define SAMPLE_FIXTURE_HOME
 #include "../../sample_fixture.h"
 
 /* The locked hand-over (TASK_CLOUDSYNC_FORCE_LOCK, or a backend with no
@@ -98,6 +99,7 @@ static unsigned transfers;
 
 /* --- what the task links against and this test never reaches ---------- */
 
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }
@@ -106,6 +108,11 @@ bool verbosity_is_enabled(void)       { return false; }
 static settings_t *test_settings;
 settings_t *config_get_ptr(void)      { return test_settings; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
+      void *data) { (void)enum_idx; (void)data; return false; }
+void config_dirs_away_get(bool *savefiles, bool *savestates)
+{ *savefiles = *savestates = false; }
+uint32_t runloop_get_flags(void) { return 0; }
 /* The file a running core owns, if any. */
 static char live_path[256];
 bool content_savefile_is_live(const char *path)
@@ -121,8 +128,15 @@ void cloud_sync_find_driver(const char *drv, const char *prefix,
 { (void)drv; (void)prefix; (void)verbosity_enabled; }
 void cloud_sync_capture(void) { }
 static unsigned begins;
+static int      begun_mode;
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
-{ (void)cb; (void)user_data; begins++; return false; }
+{
+   (void)cb;
+   begun_mode = ((task_cloud_sync_state_t*)
+         ((retro_task_t*)user_data)->state)->conflict_resolution;
+   begins++;
+   return false;
+}
 /* Nonzero: the driver ends the sync, and reports it at once. */
 static int end_ok;
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
@@ -152,6 +166,7 @@ static void write_file(const char *path, size_t size, unsigned seed);
 /* Nonzero: a fetch writes half its bytes and then reports failure, as
  * a transfer cut off part-way. */
 static int fetch_fail;
+static bool fetch_missing;
 /* What a fetch was asked, and whether it says to have gone on from what
  * was there; that many times, with other bytes each time */
 static char fetch_file[256];
@@ -183,6 +198,11 @@ bool cloud_sync_read(const char *path, const char *file,
 {
    fetch_job_t *job;
    sthread_t   *t;
+   if (fetch_missing && string_starts_with(path, "saves/"))
+   {
+      cb(user_data, path, true, NULL);
+      return true;
+   }
    if (!fetch_size || !(job = (fetch_job_t*)calloc(1, sizeof(*job))))
    {
       transfers++;
@@ -241,11 +261,26 @@ bool cloud_sync_update(const char *path, RFILE *file,
    return true;
 }
 
-/* The oldest one under way */
-static void upload_finish(int ok)
+/* The named upload, or the oldest one still under way. */
+static bool upload_finish(const char *key, int ok)
 {
-   unsigned i = uploads_finished++;
-   uploads[i].cb(uploads[i].ud, uploads[i].key, ok != 0, uploads[i].file);
+   unsigned i;
+   for (i = 0; i < uploads_started; i++)
+      if (uploads[i].file && (!key || string_is_equal(key, uploads[i].key)))
+      {
+         RFILE *file = uploads[i].file;
+         uploads[i].file = NULL;
+         uploads_finished++;
+         if (ok < 0)
+         {
+            task_cloud_sync_fetch_state_t *rec =
+               (task_cloud_sync_fetch_state_t*)uploads[i].ud;
+            rec->version.refused = true;
+         }
+         uploads[i].cb(uploads[i].ud, uploads[i].key, ok > 0, file);
+         return true;
+      }
+   return false;
 }
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *user_data)
@@ -548,10 +583,12 @@ static void partial_lane(void)
    {
       task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
       retro_task_t            *task = task_init();
+      task_cloud_sync_fetch_state_t *rec;
       char path[300], part[340];
 
       snprintf(path, sizeof(path), "%s/p.state", dir);
-      snprintf(part, sizeof(part), "%s.01234567.rafetching", path);
+      pathname_conform_slashes_to_os(path);
+      strlcpy(st->server_id, "server-a", sizeof(st->server_id));
       st->dirlist                 = test_roots(dir, NULL);
       st->server_manifest         = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
       st->local_manifest          = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
@@ -562,6 +599,9 @@ static void partial_lane(void)
       retro_atomic_int_init(&st->waiting, 0);
       retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_DIFF);
       list_add(st->server_manifest, "saves/p.state", NULL, strdup(hash));
+      rec = task_cloud_sync_fetch_beside(st, dir, "p.state", st->server_manifest->list);
+      strlcpy(part, rec->fetching, sizeof(part));
+      free(rec);
       task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
       grant         = 50;
       transfers     = 0;
@@ -584,7 +624,8 @@ static void partial_lane(void)
       if (k < 2)
       {
          check("partial: named for the hash it is to have, and to be kept",
-               fetch_kept && !strcmp(fetch_file, part));
+               fetch_kept && !strcmp(fetch_file, part)
+               && string_starts_with(part, path) && string_ends_with(part, ".rafetching"));
          check(k ? "partial: a small one goes" : "partial: what came is left there",
                (path_get_size(part) == (k ? -1 : 150 * 1024)) && st->failures);
          unlink(part);
@@ -608,11 +649,72 @@ static void partial_lane(void)
    }
 }
 
+/* Only another read of the same file can continue a partial. */
+static void partial_scope_lane(void)
+{
+   static const char hash[] = "0123456789abcdef0123456789abcdef";
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   task_cloud_sync_fetch_state_t *first, *same, *server, *file, *version, *folder;
+   struct cloud_file row = {0};
+   char child[160];
+
+   snprintf(child, sizeof(child), "%s/sub", dir);
+   row.key  = (char*)"saves/sub/p.state";
+   row.hash = (char*)hash;
+   strlcpy(st->server_id, "server-a", sizeof(st->server_id));
+   first = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   same  = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   folder = task_cloud_sync_fetch_beside(st, child, "p.state", &row);
+   strlcpy(st->server_id, "server-b", sizeof(st->server_id));
+   server = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   strlcpy(st->server_id, "server-a", sizeof(st->server_id));
+   row.key = (char*)"states/sub/p.state";
+   file = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   row.key = (char*)"saves/sub/p.state";
+   row.hash = (char*)"0123456789abcdef0123456789abcdee";
+   version = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   check("partial: the same file can be resumed on the same server",
+         first && same && first->version.keep && same->version.keep
+         && !strcmp(first->fetching, same->fetching));
+   check("partial: another server cannot resume this download",
+         first && server && strcmp(first->fetching, server->fetching));
+   check("partial: another server key cannot resume this download",
+         first && file && strcmp(first->fetching, file->fetching));
+   check("partial: a different sync root cannot resume, even at the same local path",
+         first && folder && !strcmp(first->local, folder->local)
+         && strcmp(first->fetching, folder->fetching));
+   check("partial: a different hash with the same prefix starts from scratch",
+         first && version && strcmp(first->fetching, version->fetching));
+   free(version);
+   free(folder);
+   free(file);
+   free(server);
+   free(same);
+   free(first);
+   /* One in the user's directory, and one beside it that begins the same */
+   {
+      const char *home = getenv("HOME");
+      char        was[1024];
+      strlcpy(was, home ? home : "", sizeof(was));
+      sample_fixture_set_home("/x/ann");
+      first  = task_cloud_sync_fetch_beside(st, "/x/ann" PATH_DEFAULT_SLASH() "saves", "p.state", &row);
+      folder = task_cloud_sync_fetch_beside(st, "/x/annsaves", "p.state", &row);
+      sample_fixture_set_home(was);
+      check("partial: a directory beside the user's is not one in it",
+            first && folder && first->version.keep && folder->version.keep
+            && strcmp(strstr(first->fetching, "p.state"), strstr(folder->fetching, "p.state")));
+      free(folder);
+      free(first);
+   }
+   free(st);
+   rmdir(child);
+}
+
 /* A partial is there for a week as long as the server has the file */
 static void leftover_lane(void)
 {
    static const char *const names[] = {
-      "a.state.01234567.rafetching",  /* as the server's */
+      NULL,                         /* as the server's */
       "a.state.89abcdef.rafetching",  /* another version */
       "b.state.01234567.rafetching",  /* no such file */
       "a.state.rafetching" };
@@ -623,25 +725,32 @@ static void leftover_lane(void)
    {
       int is = 0;
       task_cloud_sync_state_t st;
+      task_cloud_sync_fetch_state_t *rec;
       memset(&st, 0, sizeof(st));
+      strlcpy(st.server_id, "server-a", sizeof(st.server_id));
       st.server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
       list_add(st.server_manifest, "saves/a.state", NULL,
             strdup("0123456789abcdef0123456789abcdef"));
+      rec = task_cloud_sync_fetch_beside(&st, dir, "a.state", st.server_manifest->list);
       for (i = 0; i < 4; i++)
       {
-         char path[300], key[64];
+         char path[300], key[80];
          struct utimbuf t;
-         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
-         snprintf(key, sizeof(key), "saves/%s", names[i]);
+         if (names[i])
+            snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+         else
+            strlcpy(path, rec->fetching, sizeof(path));
+         snprintf(key, sizeof(key), "saves/%s", path_basename_nocompression(path));
          write_file(path, 10, 1);
          t.actime = t.modtime = time(NULL) - days[k] * 86400;
          utime(path, &t);
-         task_cloud_sync_drop_unfinished(&st, path, key);
+         task_cloud_sync_drop_unfinished(&st, dir, path, key);
          if (access(path, F_OK) == 0)
             is |= 1 << i;
          unlink(path);
       }
       check("leftovers: gone with their age, one of use after a week", is == left[k]);
+      free(rec);
       cloud_manifest_free(st.server_manifest);
    }
 }
@@ -991,7 +1100,7 @@ static void queue_run(int ends)
 
 /* Large files, one that the server has already among them, and small ones,
  * all uploads left under way by the server. */
-static void large_lane(void)
+static void large_lane(bool look)
 {
    /* L: 1 MiB, new; S: the same, synced already; s: small, new */
    static const char files[] = "LLSssLLsL";
@@ -1022,35 +1131,41 @@ static void large_lane(void)
          list_add(st->server_manifest, key, NULL, hash_of(path));
          list_add(st->local_manifest,  key, NULL, hash_of(path));
       }
+      else if (look && files[i] == 'L')
+         list_add(st->local_manifest, key, NULL, hash_of(path));
    }
 
    task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
    grant           = 100;
    transfers       = 0;
    uploads_hold    = 1;
+   fetch_missing   = look;
    uploads_started = uploads_finished = 0;
 #define LARGE_RUN() for (i = 0; i < 200; i++) task_cloud_sync_task_handler(task)
    LARGE_RUN();
    check("large uploads: two under way, small ones next to them",
          uploads_started == 4 && st->large == 2);
-   upload_finish(1);
+   check("large uploads: the first large file is in flight",
+         upload_finish("saves/l0.srm", look ? -1 : 1));
+   if (look)
+      check("large uploads: a refusal keeps its slot until the lookup settles",
+            st->large == 2);
    LARGE_RUN();
    check("large uploads: one through, the next starts",
          uploads_started == 5 && st->large == 2);
-   upload_finish(0);
+   check("large uploads: the second large file is in flight",
+         upload_finish("saves/l1.srm", 0));
    LARGE_RUN();
    check("large uploads: one failed, likewise, and what follows it",
          uploads_started == 7 && st->large == 2);
-   while (uploads_finished < uploads_started)
-   {
-      upload_finish(1);
+   while (upload_finish(NULL, 1))
       LARGE_RUN();
-   }
 #undef LARGE_RUN
    check("large uploads: every one is sent, and none left counted",
-         uploads_started == 8 && !st->large
+         uploads_started == 8 && uploads_finished == 8 && !st->large
          && task_cloud_sync_phase_get(st) != CLOUD_SYNC_PHASE_DIFF);
    uploads_hold = 0;
+   fetch_missing = false;
 
    for (i = 0; i < sizeof(files) - 1; i++)
    {
@@ -1114,7 +1229,6 @@ static void followup_lane(void)
          sizeof(s.paths.directory_core_assets));
    test_settings     = &s;
    begins            = 0;
-   tcs_followup_mode = -1;
 
    task_queue_init(false, NULL);
    check("follow-up: the automatic sync is pushed",
@@ -1122,13 +1236,12 @@ static void followup_lane(void)
    task_push_cloud_sync_resolve_keep_local();
    check("follow-up: Sync Now during it is taken, not refused",
          task_push_cloud_sync(NULL, NULL));
-   check("follow-up: and keeps the resolution asked for before it",
-         tcs_followup_mode == 1);
    for (i = 0; i < 1000; i++)
       task_queue_check();
    check("follow-up: one more sync runs once the first is through",
          begins == 2);
-   check("follow-up: and none is left owed", tcs_followup_mode == -1);
+   check("follow-up: and keeps the resolution asked for before Sync Now",
+         begun_mode == 1);
    task_queue_deinit();
    test_settings = NULL;
 }
@@ -1170,13 +1283,15 @@ int main(void)
          "fetch: a download cut off part-way leaves the save as it was",
          "fetch: ... and is fetched again next sync");
    partial_lane();
+   partial_scope_lane();
    leftover_lane();
    walk_lane();
    server_aside_lane("saves/x.srm.prev");
 #ifdef OLD_ASIDES
    server_aside_lane("saves/x.srm.old2");
 #endif
-   large_lane();
+   large_lane(false);
+   large_lane(true);
    queue_lane();
    begin_lane();
    followup_lane();

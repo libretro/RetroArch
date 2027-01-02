@@ -374,6 +374,7 @@ int main(void)
     * it was, not as what is used for it, unless that was changed since */
    {
       unsigned minimal;
+      bool saves, states;
       for (minimal = 0; minimal < 2; minimal++)
       {
          live->bools.config_save_minimal = minimal != 0;
@@ -387,6 +388,8 @@ int main(void)
          fe_notices = 0;
          config_dirs_away_check();
          expect(fe_notices == 2, "the folders that are away were not told of");
+         config_dirs_away_get(&saves, &states);
+         expect(saves && states, "the folders in use are not told apart");
          expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else"),
                "a folder that is away is used");
          expect(config_save_file("minimal.cfg"), "the save with folders away failed");
@@ -402,6 +405,8 @@ int main(void)
                "a folder that is back is not used");
          expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
                "a folder chosen since was replaced");
+         config_dirs_away_get(&saves, &states);
+         expect(!saves && !states, "a folder that is configured is not told apart");
          expect(config_save_file("minimal.cfg"), "the save with folders back failed");
          expect_key("savefile_directory", "/drive/saves");
          expect_key("savestate_directory", "/mine");
@@ -414,6 +419,8 @@ int main(void)
          expect(fe_notices == 1 && !strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/else")
                && !strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/mine"),
                "a folder that went is used");
+         config_dirs_away_get(&saves, &states);
+         expect(saves && !states, "the folder that went is not told apart");
          expect(config_save_file("minimal.cfg"), "the save with a folder gone failed");
          expect_key("savefile_directory", "/drive/saves");
          fe_plugged = true;

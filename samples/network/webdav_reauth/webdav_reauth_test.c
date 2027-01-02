@@ -88,6 +88,13 @@ static webdav_cb_state_t *new_cb_state(const char *path, const char *file,
    return st;
 }
 
+/* The settings as they are now are the sync's */
+static void capture(void)
+{
+   if (cloud_sync_webdav.cloud_sync_capture)
+      cloud_sync_webdav.cloud_sync_capture();
+}
+
 static void make_response(http_transfer_data_t *resp, int status,
       char *headers, char *body, size_t len)
 {
@@ -546,6 +553,7 @@ static void test_digest_answers(void)
       blk[n + 1] = '\0';
       strlcpy(settings->arrays.webdav_username, c[i].user,
             sizeof(settings->arrays.webdav_username));
+      capture();
       make_response(&resp, 401, blk, NULL, 0);
       CHECK(webdav_needs_reauth(&resp), "digest[%u]: challenge refused", i);
       strlcpy(webdav_st->cnonce, "0a4f113b", sizeof(webdav_st->cnonce));
@@ -574,6 +582,58 @@ static void test_digest_answers(void)
          sizeof(settings->arrays.webdav_username));
    strlcpy(settings->arrays.webdav_password, saved_pass,
          sizeof(settings->arrays.webdav_password));
+   capture();
+}
+
+/* The account is changed while a sync runs. What is left of that sync asks
+ * as the account it began with, on a fresh challenge too. */
+static void test_account_changed(void)
+{
+   static char ask[] = "WWW-Authenticate: Digest realm=\"r\", nonce=\"n1\"\0";
+   settings_t           *settings  = config_get_ptr();
+   webdav_state_t       *webdav_st = webdav_state_get_ptr();
+   http_transfer_data_t  resp;
+   char                 *basic[3];
+   char                  ha1[2][33];
+   const char           *h;
+   unsigned              i;
+
+   for (i = 0; i < 3; i++)
+   {
+      /* 0: before the change, 1: after it, 2: the next sync */
+      if (i == 1)
+      {
+         strlcpy(settings->arrays.webdav_username, "other",
+               sizeof(settings->arrays.webdav_username));
+         strlcpy(settings->arrays.webdav_password, "secret",
+               sizeof(settings->arrays.webdav_password));
+      }
+      else
+         capture();
+      basic[i] = webdav_create_basic_auth();
+      make_response(&resp, 401, ask, NULL, 0);
+      CHECK(webdav_needs_reauth(&resp), "account changed: challenge refused");
+      h = webdav_get_auth_header("GET", "http://host.com/dav/a");
+      CHECK(h && strstr(h, i == 2 ? "username=\"other\"" : "username=\"user\""),
+            "account changed, %u: asked as %s", i, h ? h : "nobody");
+      if (i < 2)
+         strlcpy(ha1[i], webdav_st->ha1hash ? webdav_st->ha1hash : "",
+               sizeof(ha1[i]));
+      webdav_cleanup_digest();
+   }
+   CHECK(*ha1[0] && !strcmp(ha1[0], ha1[1]),
+         "account changed: the password's hash must stay the sync's");
+   CHECK(basic[0] && basic[1] && basic[2] && !strcmp(basic[0], basic[1])
+         && strcmp(basic[0], basic[2]),
+         "account changed: basic auth must stay the sync's");
+   for (i = 0; i < 3; i++)
+      free(basic[i]);
+
+   strlcpy(settings->arrays.webdav_username, "user",
+         sizeof(settings->arrays.webdav_username));
+   strlcpy(settings->arrays.webdav_password, "wrong",
+         sizeof(settings->arrays.webdav_password));
+   capture();
 }
 
 /* Basic auth with both fields at their configured maximum: the
@@ -597,6 +657,7 @@ static void test_basic_auth_full_length(void)
    settings->arrays.webdav_username[ulen] = '\0';
    memset(settings->arrays.webdav_password, 'p', plen);
    settings->arrays.webdav_password[plen] = '\0';
+   capture();
 
    webdav_cleanup_digest();
    free(webdav_st->basic_auth_header);
@@ -629,6 +690,7 @@ static void test_basic_auth_full_length(void)
          sizeof(settings->arrays.webdav_username));
    strlcpy(settings->arrays.webdav_password, saved_pass,
          sizeof(settings->arrays.webdav_password));
+   capture();
 }
 
 int main(void)
@@ -645,6 +707,7 @@ int main(void)
          sizeof(settings->arrays.webdav_username));
    strlcpy(settings->arrays.webdav_password, "wrong",
          sizeof(settings->arrays.webdav_password));
+   capture();
    strlcpy(webdav_st->url, "http://127.0.0.1/dav/", sizeof(webdav_st->url));
 
    /* one-line header block: the line, its NUL, the closing NUL */
@@ -664,6 +727,7 @@ int main(void)
    test_malformed_challenges();
    test_rejected_challenge_after_digest();
    test_digest_answers();
+   test_account_changed();
    test_basic_auth_full_length();
 
    stub_reset();
