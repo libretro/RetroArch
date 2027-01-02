@@ -1846,7 +1846,8 @@ static void check_tools(unsigned dims, bool touch)
       assert(overlay_canvas.camera.scale == 2.5f);
       {
          struct canvas_map map;
-         if (overlay_canvas_map(&view, &map))
+         stick_settings.uints.input_overlay_editor_map_size = 20;
+         if (overlay_canvas_map(&view, &map, 20, 0))
          {
             point(&menu, dims, map.x+1, map.y+1, true, MENU_ACTION_NOOP);
             assert(overlay_canvas.map_drag && overlay_canvas.camera.x == 0);
@@ -1859,6 +1860,42 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, 0, 0, false, MENU_ACTION_START);
       assert(overlay_canvas.camera.scale == 1 && overlay_canvas.camera.x == 0 &&
             overlay_canvas.camera.y == 0);
+      {
+         int k;
+         struct canvas_map map;
+         unsigned edits = begins;
+         menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+         for (k = 0; k < 6; k++)
+         {
+            menu.current_time_us += 100000;
+            point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+            point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+            if (k == 1) assert(overlay_canvas.camera.scale == 2);
+            if (k == 3) assert(overlay_canvas.camera.scale == 4);
+         }
+         assert(overlay_canvas.camera.scale == 1 && begins == edits);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+         assert(overlay_canvas.camera.scale > 1 && begins == edits);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+         assert(overlay_canvas.map_settings);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(overlay_canvas_map_size() == 30);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(!overlay_canvas_map(&view, &map, overlay_canvas_map_size(), 0));
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(overlay_canvas_map_size() == 15);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+         for (k = 1; k <= 4; k++)
+         {
+            point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+            assert(overlay_canvas_map_corner() == (unsigned)k%4);
+            assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         }
+         point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+         assert(!overlay_canvas.map_settings && overlay_canvas.navigating);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_START);
+      }
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
       px = view.x + view.w/2;

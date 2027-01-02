@@ -43454,6 +43454,22 @@ MSG_HASH(
    "View"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_FIT_SELECTION,
+   "Fit Selection"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_OVERVIEW,
+   "Overview"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MAP_SIZE,
+   "Overview Size"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MAP_CORNER,
+   "Position"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ZOOM,
    "Zoom & Pan"
    )

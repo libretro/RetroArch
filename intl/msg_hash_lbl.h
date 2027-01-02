@@ -1800,6 +1800,14 @@ MSG_HASH(
    "input_overlay_allow_animated_images"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_EDITOR_MAP_SIZE,
+   "input_overlay_editor_map_size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_EDITOR_MAP_CORNER,
+   "input_overlay_editor_map_corner"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OVERLAY_EDITOR_GRID_DIVISIONS,
    "input_overlay_editor_grid_divisions"
    )
