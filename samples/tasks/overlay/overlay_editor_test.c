@@ -784,6 +784,14 @@ bool overlay_editor_test(const char *dir)
       while (overlay_editor_count() > n)
          REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
       REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_SIX, 0.5f, 0.5f, &added));
+      REQUIRE(overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
+      overlay_editor_begin_gesture();
+      REQUIRE(overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_GROW, &first, &total));
+      REQUIRE(overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_GROW, &first, &total));
+      overlay_editor_end_gesture();
+      REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &rw, &rh) && bx != ax);
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(overlay_editor_bounds(n, true, &bx, &by, &rw, &rh) && bx == ax && by == ay);
       for (op = OVERLAY_ARRANGE_TURN_RIGHT; op <= OVERLAY_ARRANGE_SHORTER; op += 2)
       {
          float tx, ty, tw, th;

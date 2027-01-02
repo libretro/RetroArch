@@ -2108,6 +2108,36 @@ static void check_marquee_move(bool reverse)
    assert(overlay_canvas.bank->marked_count == 2);
    assert(overlay_canvas.bank->marked[0] && overlay_canvas.bank->marked[1]);
    assert(!overlay_canvas.bank->marked[2]);
+   {
+      struct canvas_view v;
+      struct canvas_handles p;
+      unsigned before = begins;
+      int x, y;
+      overlay_canvas_view(dims, overlay_editor_aspect(), &v);
+      assert(overlay_canvas_handles(&v, &overlay_canvas.bank->group, &p));
+      x = p.x[GRIP_X];
+      y = p.y[GRIP_X];
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, x - 2*p.radius, y, true, MENU_ACTION_NOOP);
+      assert(arranged == OVERLAY_ARRANGE_NARROW);
+      point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+      assert(begins == before + 1 && ends == begins);
+      point(&menu, dims, p.x[GRIP_TURN], p.y[GRIP_TURN], true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(arranged == OVERLAY_ARRANGE_TURN_RIGHT);
+      menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+      x = p.x[GRIP_SIZE];
+      y = p.y[GRIP_SIZE];
+      point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+      point(&menu, dims, x+p.radius, y+p.radius, true, MENU_ACTION_NOOP);
+      assert(arranged == OVERLAY_ARRANGE_GROW && !overlay_canvas.touching);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(begins == before + 2 && begins == ends);
+      point(&menu, dims, p.x[GRIP_TURN], p.y[GRIP_TURN], true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(arranged == OVERLAY_ARRANGE_GROW && !overlay_canvas.grip);
+      menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   }
 
    style_pastes = 0;
    assert(input_overlay_v2_style_parse("circle", &overlay_canvas.copied_style));

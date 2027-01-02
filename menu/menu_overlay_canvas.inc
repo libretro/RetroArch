@@ -55,8 +55,17 @@ struct canvas_sprite
 
 #define CANVAS_GROUP_ART 32
 #define CANVAS_GROUP_FULL ((1u << OVERLAY_EDITOR_GROUP_SLOTS) - 1)
+enum canvas_grip { GRIP_NONE, GRIP_TURN, GRIP_SIZE, GRIP_X, GRIP_Y, GRIP_COUNT };
+struct canvas_group_box
+{
+   float l, t, r, b;
+   unsigned mask;
+   enum canvas_grip active;
+};
+
 struct canvas_bank
 {
+   struct canvas_group_box group;
    struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
@@ -190,6 +199,7 @@ struct canvas_qr_view
 
 struct canvas_frame
 {
+   struct canvas_group_box group;
    struct canvas_context context, twin;
    unsigned twin_index;
 #ifdef HAVE_RQR
@@ -242,6 +252,8 @@ static struct
    bool touching, right_held, gesture, choosing, renaming, renaming_group;
    unsigned press_dims;
    bool marquee;
+   enum canvas_grip grip;
+   int grip_x, grip_y, grip_step;
    float box[4];
    unsigned *selection;
    struct canvas_bank *bank;
@@ -377,6 +389,7 @@ static void overlay_canvas_stop_drag(void)
    if (overlay_canvas.gesture)
       overlay_editor_end_gesture();
    overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
+   overlay_canvas.grip = GRIP_NONE;
    overlay_canvas.gesture = false;
    overlay_canvas.dragging = false;
    overlay_canvas.touching = false;
@@ -774,6 +787,43 @@ static void overlay_canvas_publish(void)
             v[0] += overlay_editor_switch_offset(i);
       }
    }
+   /* Publish the same selection envelope used for pointer picking. */
+   memset(&bank->group, 0, sizeof(bank->group));
+   if (frame->multi && !frame->lab && !frame->trial && !frame->marquee &&
+         !frame->context.open)
+   {
+      struct canvas_group_box *g = &bank->group;
+      float cx = 0, cy = 0;
+      for (i = 0; i < frame->count; i++)
+      {
+         const float *v = frame->controls[i].bounds;
+         if (!bank->marked[i])
+            continue;
+         if (overlay_editor_locked(i))
+         {
+            g->mask = 0;
+            break;
+         }
+         if (!g->mask)
+         {
+            cx = v[0];
+            cy = v[1];
+            g->l = g->r = cx;
+            g->t = g->b = cy;
+            g->mask = 1u << GRIP_SIZE;
+         }
+         if (fabsf(cx - v[0]) > 0.00001f)
+            g->mask |= (1u << GRIP_X) | (1u << GRIP_TURN);
+         if (fabsf(cy - v[1]) > 0.00001f)
+            g->mask |= (1u << GRIP_Y) | (1u << GRIP_TURN);
+         g->l = MIN(g->l, v[0] - v[2]);
+         g->r = MAX(g->r, v[0] + v[2]);
+         g->t = MIN(g->t, v[1] - v[3]);
+         g->b = MAX(g->b, v[1] + v[3]);
+      }
+      g->active = overlay_canvas.grip;
+   }
+   frame->group = bank->group;
    if (frame->context.open && frame->context.tool_count && frame->context.track_light &&
          selected && selected < frame->count &&
          (overlay_canvas_travel_panel(&frame->context) ||
@@ -1053,6 +1103,33 @@ static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view 
    }
    view->x = (w - view->w) / 2;
    view->y = view->bar + (h - view->h) / 2;
+}
+
+struct canvas_handles
+{
+   int x[GRIP_COUNT], y[GRIP_COUNT], l, t, radius;
+};
+
+static bool overlay_canvas_handles(const struct canvas_view *v,
+      const struct canvas_group_box *g, struct canvas_handles *p)
+{
+   int r = MAX(9, v->bar / 3);
+   int right, bottom;
+   if (!g->mask || v->w < 9*r || v->h < 9*r)
+      return false;
+   p->radius = r;
+   right = MIN(v->x + v->w - r - 1, v->x + (int)(g->r * (v->w-1)) + r);
+   bottom = MIN(v->y + v->h - r - 1, v->y + (int)(g->b * (v->h-1)) + r);
+   right = MAX(right, v->x + 7*r);
+   bottom = MAX(bottom, v->y + 7*r);
+   p->l = MAX(v->x, MIN(right - 6*r, v->x + (int)(g->l * (v->w-1)) - r));
+   p->t = MAX(v->y + r, MIN(bottom - 6*r, v->y + (int)(g->t * (v->h-1)) - r));
+   p->x[GRIP_TURN] = p->x[GRIP_X] = p->x[GRIP_SIZE] = right;
+   p->y[GRIP_TURN] = p->t;
+   p->y[GRIP_SIZE] = p->y[GRIP_Y] = bottom;
+   p->x[GRIP_Y] = (p->l + right) / 2;
+   p->y[GRIP_X] = (p->t + bottom) / 2;
+   return true;
 }
 
 static struct canvas_preview *overlay_canvas_make_layer(const char *art,
@@ -2919,6 +2996,92 @@ static void overlay_canvas_cycle_background(void)
       overlay_canvas.light = true;
 }
 
+static bool overlay_canvas_grip_input(struct menu_state *menu_st,
+      const struct canvas_view *view, unsigned dims, int x, int y,
+      bool down, bool cancel)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   enum canvas_grip grip = overlay_canvas.grip;
+   unsigned first, total;
+   bool changed = false;
+   int dx, dy, step;
+   if (!grip)
+   {
+      struct canvas_handles p;
+      if (!down || cancel || overlay_canvas.pressed ||
+            !overlay_canvas_handles(view, &bank->group, &p))
+         return false;
+      for (grip = GRIP_TURN; grip < GRIP_COUNT; grip++)
+         if ((bank->group.mask & (1u << grip)) &&
+               abs(x - p.x[grip]) <= p.radius && abs(y - p.y[grip]) <= p.radius)
+            break;
+      if (grip == GRIP_COUNT)
+         return false;
+      overlay_canvas.grip = grip;
+      overlay_canvas.grip_step = p.radius;
+      overlay_canvas.grip_x = x;
+      overlay_canvas.grip_y = y;
+      overlay_canvas.touching = false;
+   }
+   overlay_canvas.pressed = down;
+   dx = x - overlay_canvas.grip_x;
+   dy = y - overlay_canvas.grip_y;
+   step = overlay_canvas.grip_step;
+   if (cancel || dims != overlay_canvas.press_dims ||
+         (grip == GRIP_TURN && down && (abs(dx) > step || abs(dy) > step)))
+      overlay_canvas_stop_drag();
+   else if (!down)
+   {
+      if (grip == GRIP_TURN)
+         changed = overlay_editor_arrange(*overlay_canvas.selection, bank->marked,
+               bank->count, OVERLAY_ARRANGE_TURN_RIGHT, &first, &total);
+      overlay_canvas_stop_drag();
+   }
+   else if (grip != GRIP_TURN)
+   {
+      int distance = grip == GRIP_X ? dx : grip == GRIP_Y ? dy :
+            (abs(dx) > abs(dy) ? dx : dy);
+      int steps = MIN(8, abs(distance) / step);
+      enum overlay_arrange_action op = grip == GRIP_X ?
+            (distance > 0 ? OVERLAY_ARRANGE_WIDEN : OVERLAY_ARRANGE_NARROW) :
+            grip == GRIP_Y ?
+            (distance > 0 ? OVERLAY_ARRANGE_TALLER : OVERLAY_ARRANGE_SHORTER) :
+            (distance > 0 ? OVERLAY_ARRANGE_GROW : OVERLAY_ARRANGE_SHRINK);
+      while (steps-- > 0)
+      {
+         if (!overlay_canvas.gesture)
+         {
+            overlay_editor_begin_gesture();
+            overlay_canvas.gesture = true;
+         }
+         if (!overlay_editor_arrange(*overlay_canvas.selection, bank->marked,
+                  bank->count, op, &first, &total))
+         {
+            overlay_canvas.grip_x = x;
+            overlay_canvas.grip_y = y;
+            break;
+         }
+         changed = true;
+         if (grip != GRIP_Y)
+            overlay_canvas.grip_x += dx * step / abs(distance);
+         if (grip != GRIP_X)
+            overlay_canvas.grip_y += dy * step / abs(distance);
+      }
+   }
+   if (changed)
+   {
+      bank->geometry_revision++;
+      if (grip == GRIP_SIZE)
+         bank->planned = false;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   }
+   bank->refresh = true;
+   overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+   overlay_canvas_resize_preview(view, menu_st->driver_ctx->set_texture != NULL);
+   overlay_canvas_publish();
+   return true;
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -3053,6 +3216,11 @@ static void overlay_canvas_input(struct menu_state *menu_st,
 #endif
    x = (float)(pointer_x - view.x) / view.w;
    y = (float)(pointer_y - view.y) / view.h;
+   /* Keep a captured drag independent of toolbar and page changes. */
+   if (!ctx->open && !overlay_canvas.lab &&
+         overlay_canvas_grip_input(menu_st, &view, dims, pointer_x, pointer_y,
+            down, right || action == MENU_ACTION_CANCEL))
+      return;
    toolbar_down = down && !overlay_canvas.pressed && pointer_y < bar;
    tool = toolbar_down ? (pointer_x * 5) / (int)w : -1;
    /* Split the space between Back and Contrast for direct page access.
@@ -4559,6 +4727,56 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       rect(ctx, dims, view.x + (int)(frame->guide_x * (w-1)), view.y, 1, h, 0xff48dacc);
    if (frame->guide_y >= 0)
       rect(ctx, dims, view.x, view.y + (int)(frame->guide_y * (h-1)), w, 1, 0xff48dacc);
+   if (frame->group.mask)
+   {
+      struct canvas_handles p;
+      if (overlay_canvas_handles(&view, &frame->group, &p))
+      {
+         int r = p.radius, s = MAX(1, r / 6), a = 3*s;
+         int right = p.x[GRIP_SIZE], bottom = p.y[GRIP_SIZE];
+         unsigned k;
+         uint32_t ink = 0xff101418, line = 0xff48dacc;
+         rect(ctx, dims, p.l, p.t, right-p.l, 1, line);
+         rect(ctx, dims, p.l, bottom, right-p.l, 1, line);
+         rect(ctx, dims, p.l, p.t, 1, bottom-p.t, line);
+         rect(ctx, dims, right, p.t, 1, bottom-p.t, line);
+         for (k = GRIP_TURN; k < GRIP_COUNT; k++)
+         {
+            int x = p.x[k], y = p.y[k], j;
+            if (!(frame->group.mask & (1u << k)))
+               continue;
+            rect(ctx, dims, x-r, y-r, 2*r+1, 2*r+1, ink);
+            rect(ctx, dims, x-r+s, y-r+s, 2*(r-s)+1, 2*(r-s)+1,
+                  frame->group.active == k ? 0xffffce64 : line);
+            if (k == GRIP_SIZE)
+            {
+               for (j = -a; j <= a; j++)
+                  rect(ctx, dims, x+j, y+j-s, 1, 2*s, ink);
+               rect(ctx, dims, x-a, y-a, a, s, ink);
+               rect(ctx, dims, x-a, y-a, s, a, ink);
+               rect(ctx, dims, x, y+a-s, a+s, s, ink);
+               rect(ctx, dims, x+a, y, s, a, ink);
+            }
+            else if (k == GRIP_TURN)
+            {
+               rect(ctx, dims, x-a, y-a, 2*a, s, ink);
+               rect(ctx, dims, x-a, y-a, s, 2*a, ink);
+               rect(ctx, dims, x-a, y+a-s, a+s, s, ink);
+               rect(ctx, dims, x+a-s, y-a, s, a, ink);
+               for (j = 0; j < 2*s; j++)
+                  rect(ctx, dims, x+a-2*s+j, y+j, 4*s-2*j, 1, ink);
+            }
+            else for (j = -a; j <= a; j++)
+            {
+               int half = abs(j) < s ? s : a-abs(j)+1;
+               if (k == GRIP_X)
+                  rect(ctx, dims, x+j, y-half, 1, 2*half, ink);
+               else
+                  rect(ctx, dims, x-half, y+j, 2*half, 1, ink);
+            }
+         }
+      }
+   }
    if (frame->marquee)
    {
       int x0 = view.x + (int)(frame->box[0] * (w-1));

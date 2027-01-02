@@ -101,7 +101,8 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
    bool ok = false;
    char group[48], key[64];
    const char *single;
-   if (!editor_doc || editor_saving || editor_gesture || index >= count ||
+   if (!editor_doc || editor_saving || index >= count ||
+         (editor_gesture && !scale && action < OVERLAY_ARRANGE_WIDEN) ||
          count != overlay_editor_count() || count > 65535 || !first || !total)
       return false;
    single = editor_desc(index, "_group");
@@ -153,8 +154,14 @@ bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
          float target = (low + high) * 0.5f;
          if (scale)
          {
+            float x, y, w, h;
             item->dx = (item->x - (left + right) * 0.5f) * (factor - 1);
             item->dy = (item->y - (top + bottom) * 0.5f) * (factor - 1);
+            if (editor_gesture && factor > 1 &&
+                  (!overlay_editor_bounds(item->index, true, &x, &y, &w, &h) ||
+                   x + item->dx < w * factor || x + item->dx > 1 - w * factor ||
+                   y + item->dy < h * factor || y + item->dy > 1 - h * factor))
+               goto done;
          }
          else if (item->parent != item->index)
          {
