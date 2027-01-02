@@ -97,43 +97,69 @@ bool menu_quick_shader_preview_changed(char **last, const char *extension)
 }
 
 static int quick_start_edge;
-static gfx_thumbnail_t quick_preview;
-static uint64_t quick_preview_key;
-static retro_atomic_int_t quick_preview_slot;
-
-void menu_quick_preview_reset(void)
+static retro_time_t quick_overwrite_until;
+static int quick_overwrite_slot;
+/* Consecutive visible slots never collide. Scrolling one row reuses
+ * all overlapping thumbnails, including the enlarged preview. */
+struct quick_image
 {
-   if (quick_preview_key)
+   gfx_thumbnail_t thumb;
+   uint64_t key;
+   retro_atomic_int_t slot;
+};
+static struct quick_image quick_images[QUICK_ROWS];
+
+static struct quick_image *quick_image_for(int slot)
+{
+   return &quick_images[((unsigned)slot + 1u) % QUICK_ROWS];
+}
+
+static gfx_thumbnail_t *quick_image_ready(int slot)
+{
+   struct quick_image *image = quick_image_for(slot);
+   if (slot != retro_atomic_load_acquire_int(&image->slot) ||
+         retro_atomic_load_acquire_int(&image->thumb.status) != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return NULL;
+   return &image->thumb;
+}
+
+static void quick_image_reset(struct quick_image *image)
+{
+   if (image->key)
    {
-      retro_atomic_store_release_int(&quick_preview_slot, MENU_SAVESTATE_ROW_NONE);
-      gfx_thumbnail_reset(&quick_preview);
-      quick_preview_key = 0;
+      retro_atomic_store_release_int(&image->slot, MENU_SAVESTATE_ROW_NONE);
+      gfx_thumbnail_reset(&image->thumb);
+      image->key = 0;
    }
 }
 
-static void quick_preview_request(int slot)
+void menu_quick_preview_reset(void)
+{
+   int i;
+   for (i = 0; i < QUICK_ROWS; i++)
+      quick_image_reset(&quick_images[i]);
+}
+
+static unsigned quick_preview_request(int slot)
 {
    static char path[PATH_MAX_LENGTH];
-   if (slot == MENU_SAVESTATE_ROW_NONE)
-   {
-      menu_quick_preview_reset();
-      return;
-   }
-   if (!quick_preview_key)
-      gfx_thumbnail_init_blank(&quick_preview);
+   struct quick_image *image = quick_image_for(slot);
+   if (!image->key)
+      gfx_thumbnail_init_blank(&image->thumb);
    if (menu_savestate_thumbnail_path_update(path, sizeof(path),
-            &quick_preview_key, slot, false) || gfx_thumbnail_reset_if_orphaned(&quick_preview))
+            &image->key, slot, false) || gfx_thumbnail_reset_if_orphaned(&image->thumb))
    {
-      retro_atomic_store_release_int(&quick_preview_slot, MENU_SAVESTATE_ROW_NONE);
-      if (menu_savestate_thumbnail_known_missing(quick_preview_key))
-         gfx_thumbnail_reset(&quick_preview);
+      retro_atomic_store_release_int(&image->slot, MENU_SAVESTATE_ROW_NONE);
+      if (menu_savestate_thumbnail_known_missing(image->key))
+         gfx_thumbnail_reset(&image->thumb);
       else
       {
-         gfx_thumbnail_request_file(path, &quick_preview, 0);
-         quick_preview.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
-         retro_atomic_store_release_int(&quick_preview_slot, slot);
+         gfx_thumbnail_request_file(path, &image->thumb, 0);
+         image->thumb.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
+         retro_atomic_store_release_int(&image->slot, slot);
       }
    }
+   return 1u << (image - quick_images);
 }
 
 bool menu_quick_active(void)
@@ -143,6 +169,7 @@ bool menu_quick_active(void)
 
 void menu_quick_hide(void)
 {
+   quick_overwrite_until = 0;
    quick_candidate[0] = 0;
    quick_compare = 0;
    menu_quick_preview_reset();
@@ -484,6 +511,30 @@ bool menu_quick_edit_action(enum menu_action *input)
    int index = quick_editor.index;
    if (!stack || !list || !stack->size || !list->size)
       return false;
+   if (action != MENU_ACTION_NOOP && !quick_editor.mode)
+   {
+      settings_t *settings = config_get_ptr();
+      int slot = settings->ints.state_slot;
+      retro_time_t now = menu_driver_get_current_time();
+      bool pending = quick_overwrite_until > now && slot == quick_overwrite_slot;
+      quick_overwrite_until = 0;
+      if (pending && action == MENU_ACTION_CANCEL)
+         return true;
+      /* Automatic saves advance to another slot before writing. */
+      if (!pending && action == MENU_ACTION_OK && st->selection_ptr < list->size &&
+            string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR) &&
+            !settings->bools.savestate_auto_index && slot >= -1 && slot < SAVESTATE_SLOT_COUNT_MAX)
+      {
+         const int64_t *times = runloop_state_slot_mtimes(
+               runloop_state_get_ptr()->name.savestate, slot + 1, NULL);
+         if (times[slot + 1])
+         {
+            quick_overwrite_slot = slot;
+            quick_overwrite_until = now + 8000000;
+            return true;
+         }
+      }
+   }
    if (quick_preview_active && quick_split_available && *quick_candidate && quick_main.preset_browser &&
          st->selection_ptr < list->size &&
          list->list[st->selection_ptr].type == FILE_TYPE_SHADER_PRESET)
@@ -661,6 +712,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    float expand;
    int root_width, panel_limit, target;
    int rows = QUICK_ROWS;
+   unsigned visible_images = 0;
    bool dropdown = false;
    bool tuning, presets, candidate = false;
    static char running[PATH_MAX_LENGTH];
@@ -715,6 +767,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       quick_opened = now;
       quick_press = -1;
    }
+   if (quick_overwrite_until && (now >= quick_overwrite_until ||
+         quick_overwrite_slot != config_get_ptr()->ints.state_slot ||
+         !string_is_equal(list->list[selected].label, MENU_ENUM_LABEL_SAVE_STATE_STR)))
+      quick_overwrite_until = 0;
    if (changed || col->start + col->focus != selected)
       quick_selected = now;
    if (level < 2)
@@ -833,20 +889,18 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          {
             q->preview_slot = slot;
             q->preview_width = MIN(width - q->row/2, 5*q->row);
-            q->preview_height = 3*q->row;
+            q->preview_height = 3*q->row + (software ? 0 : (int)(q->focus*q->row*0.75f));
             q->preview_x = start + (width-q->preview_width)/2;
-            q->preview_y = 7*q->row + q->row/2;
+            q->preview_y = 9*q->row - q->preview_height/2;
          }
       }
    }
-   if (!software)
-      quick_preview_request(q->preview_slot);
+   if (!software && q->preview_width)
+      visible_images |= quick_preview_request(q->preview_slot);
    q->slot_actions = false;
    if (q->preview_width)
    {
-      q->slot_actions = !software
-            && q->preview_slot == retro_atomic_load_acquire_int(&quick_preview_slot)
-            && retro_atomic_load_acquire_int(&quick_preview.status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
+      q->slot_actions = !software && quick_image_ready(q->preview_slot);
       for (i = 0; i < 2; i++)
       {
          const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
@@ -892,6 +946,31 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    for (i = 0; i < col->count; i++)
       quick_capture(&col->items[i], col->start + i,
             i == col->focus && config_get_ptr()->bools.menu_show_sublabels ? q->hint : NULL);
+   if (quick_overwrite_until)
+   {
+      struct quick_item *item = &col->items[col->focus];
+      q->slot_actions = false;
+      strlcpy(item->title, msg_hash_to_str(MSG_QUICK_SAVE_OVERWRITE), sizeof(item->title));
+      strlcpy(q->hint, msg_hash_to_str(MSG_QUICK_SAVE_AGAIN), sizeof(q->hint));
+   }
+   if (q->slot_picker && list->size <= SAVESTATE_SLOT_COUNT_MAX + 1)
+   {
+      const int64_t *times = runloop_state_slot_mtimes(
+            runloop_state_get_ptr()->name.savestate, (int)list->size - 1, NULL);
+      for (i = 0; i < col->count; i++)
+      {
+         size_t row = col->start + i;
+         struct quick_item *item = &col->items[i];
+         if (!times[row])
+         {
+            strlcat(item->title, "   ", sizeof(item->title));
+            strlcat(item->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_EMPTY),
+                  sizeof(item->title));
+         }
+         else if (!software && q->preview_width && i != col->focus && q->width >= 5*q->row)
+            visible_images |= quick_preview_request((int)row - 1);
+      }
+   }
    if (col->pinned)
    {
       if (selected == list->size-1)
@@ -985,6 +1064,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    else
       strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
 publish:
+   /* Drop off-screen requests and their textures as the list moves. */
+   for (i = 0; i < QUICK_ROWS; i++)
+      if (quick_images[i].key && !(visible_images & (1u << i)))
+         quick_image_reset(&quick_images[i]);
    if (!candidate)
       quick_candidate[0] = 0;
    if (!candidate || !quick_preview_active)

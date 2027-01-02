@@ -34051,6 +34051,14 @@ MSG_HASH(
    "Reset to Default"
    )
 MSG_HASH(
+   MSG_QUICK_SAVE_OVERWRITE,
+   "Overwrite save?"
+   )
+MSG_HASH(
+   MSG_QUICK_SAVE_AGAIN,
+   "Select again to overwrite. Back cancels."
+   )
+MSG_HASH(
    MSG_QUICK_EDIT_CONFIRM,
    "Reset Quick Menu order and visibility?"
    )

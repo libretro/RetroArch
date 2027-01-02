@@ -321,7 +321,18 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       if (!labels)
          continue;
       strlcpy(text,item->title,sizeof(text));
-      if (item->slider_type && active)
+      if (active && quick_view.slot_picker && quick_view.preview_width && width >= 5*u)
+      {
+         gfx_thumbnail_t *thumb = quick_image_ready((int)col->start + i - 1);
+         if (thumb)
+         {
+            int side = u - 2*inset;
+            gfx_thumbnail_draw_rounded(info->userdata, info->dims, thumb,
+                  end-u, y+inset, VIDEO_SCALE_PACK(u,side), MAX(1,u/12));
+            end -= u + gap;
+         }
+      }
+      if ((item->slider_type || quick_view.slot_picker) && active)
       {
          int room = end-left-padding;
          int measured = font_driver_get_message_width((void*)font,text,strlen(text),scale);
@@ -427,11 +438,14 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       if (!pass)
          gfx_display_flush_batch(disp_get_ptr());
    }
-   if (q->preview_width && q->preview_slot == retro_atomic_load_acquire_int(&quick_preview_slot)
-         && retro_atomic_load_acquire_int(&quick_preview.status) == GFX_THUMBNAIL_STATUS_AVAILABLE)
-      gfx_thumbnail_draw_rounded(info->userdata, info->dims, &quick_preview,
-            q->preview_x, q->preview_y, VIDEO_SCALE_PACK(q->preview_width, q->preview_height),
-            MAX(1,u/8));
+   if (q->preview_width)
+   {
+      gfx_thumbnail_t *thumb = quick_image_ready(q->preview_slot);
+      if (thumb)
+         gfx_thumbnail_draw_rounded(info->userdata, info->dims, thumb,
+               q->preview_x, q->preview_y, VIDEO_SCALE_PACK(q->preview_width, q->preview_height),
+               MAX(1,u/8));
+   }
    if (q->left > u)
    {
       int start = q->left > q->rail ? q->rail : 0;
@@ -621,7 +635,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
 
    if (q->preview_width)
       q->slot_actions = canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
-            q->preview_width,q->preview_height);
+            q->preview_width,q->preview_height) && !quick_overwrite_until;
    for (n = 0; n < 3; n++)
    {
       bool active = n == 2;
