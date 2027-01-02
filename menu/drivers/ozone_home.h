@@ -232,9 +232,10 @@ static void ozone_home_detailed_pixels(uint32_t *pixels,
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
 static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
-      menu_icon_batch_t *batch, bool detailed)
+      menu_icon_batch_t *batch, bool detailed, bool still)
 {
    unsigned scene, frame;
+   unsigned frames = still ? 1 : OZONE_HOME_SCENE_FRAMES;
    unsigned side = detailed ? 256 : 128;
    unsigned limit = menu_icon_limit(0);
    unsigned queued_side = detailed && (limit == 64 || limit == 128) ? limit : side;
@@ -267,14 +268,17 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
          return;
       }
    }
-   if (h->detailed_landscapes != detailed)
+   /* Frame zero can share a driver texture array with the other poses.
+    * Replace the set together so a still never pins animated layers. */
+   if (h->detailed_landscapes != detailed || h->still_landscapes != still)
       ozone_home_free_scenes(h);
    h->detailed_landscapes = detailed;
+   h->still_landscapes = still;
    for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
    {
       if (map)
          ozone_home_detailed_map(map, scene);
-      for (frame = 0; frame < ARRAY_SIZE(h->scenes[scene]); frame++)
+      for (frame = 0; frame < frames; frame++)
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
@@ -312,6 +316,14 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
    free(temp);
 }
 
+static void ozone_home_refresh_scenes(ozone_home_t *h, bool detailed, bool still)
+{
+#ifdef HAVE_THREADS
+   /* Finish any frame still drawing the previous set before retiring it. */
+   video_thread_wait_idle();
+#endif
+   ozone_home_scenes(h, gfx_surface_wants_rgba(), NULL, NULL, detailed, still);
+}
 
 static int ozone_home_tab(const ozone_handle_t *ozone, unsigned tab)
 {
@@ -1557,14 +1569,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    if (h->editing_canvas)
       detailed = menu_home_preview_detailed();
 #endif
-   if (h->detailed_landscapes != detailed)
-   {
-#ifdef HAVE_THREADS
-      /* Finish any frame still drawing the previous set before retiring it. */
-      video_thread_wait_idle();
-#endif
-      ozone_home_scenes(h, gfx_surface_wants_rgba(), NULL, NULL, detailed);
-   }
+   if (h->detailed_landscapes != detailed || h->still_landscapes != ozone->reduce_motion)
+      ozone_home_refresh_scenes(h, detailed, ozone->reduce_motion);
    if (h->context.count)
    {
       ozone_home_context_t *p = &h->context;

@@ -15596,7 +15596,7 @@ static void ozone_reset_layout_and_textures(void *data)
       /* Landscapes use nearest filtering, unlike the Home glyphs. */
       menu_icon_batch_flush(batch);
       ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch,
-            settings->bools.ozone_home_detailed_landscapes);
+            settings->bools.ozone_home_detailed_landscapes, settings->bools.ozone_reduce_motion);
       menu_icon_batch_flush(batch);
    }
 
@@ -16405,6 +16405,10 @@ static void ozone_render(void *data,
       if (ozone->reduce_motion)
       {
          uintptr_t tags[7];
+         /* Release animated layers even while the settings list is open.
+          * Recreate them only when Home is shown again. */
+         if (!ozone->home.still_landscapes)
+            ozone_home_refresh_scenes(&ozone->home, ozone->home.detailed_landscapes, true);
          tags[0] = (uintptr_t)ozone;
          tags[1] = (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0);
          tags[2] = (uintptr_t)&ozone->sidebar_collapsed;

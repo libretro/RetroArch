@@ -118,6 +118,7 @@ typedef struct ozone_home
 #endif
    gfx_surface_t *scenes[4][OZONE_HOME_SCENE_FRAMES]; /* landscape, animation frame */
    bool detailed_landscapes;
+   bool still_landscapes;
    unsigned count, shortcuts, tile, button, first, columns, dock_columns;
    struct ozone_home_catalog *catalog;
    char *pending_path;
