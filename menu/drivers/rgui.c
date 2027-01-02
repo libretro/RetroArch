@@ -8765,6 +8765,7 @@ draw_messagebox:
       rgui->msgbox_hover     = rgui_msgbox_hover(d);
    }
 
+   rgui->grid_palette.font_stride = rgui->font_width_stride;
    menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label,
          rgui_canvas_span, &rgui->grid_palette);
 

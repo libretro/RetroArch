@@ -290,8 +290,13 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       g->pitch = MIN(g->pitch * 6 / 5,
             MIN(area / g->rows, g->width / g->columns));
    }
-   g->pitch = MIN(MIN(area, g->width),
-         MAX(1, (int)roundf(g->pitch * (1.0f - zoom / 4.0f))));
+   /* RGUI's fixed bitmap font needs room for a caption and icon.
+    * Spread the full slider travel over the legible range. */
+   if (zoom > 0 && g->pitch < 128 && string_is_equal(menu_driver_ident(), "rgui"))
+      g->pitch -= (int)roundf(MAX(0, g->pitch - 64) * zoom / 2.0f);
+   else
+      g->pitch = MIN(MIN(area, g->width),
+            MAX(1, (int)roundf(g->pitch * (1.0f - zoom / 4.0f))));
    g->columns = MIN(8, g->width / g->pitch);
    g->rows = MIN(6, area / g->pitch);
    core_grid_balance(g, rows->size);
@@ -1066,11 +1071,10 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
 }
 
 /* Measure first so only long captions take space from the icon. */
-static int core_grid_wrap_label(const char *name, int side, char lines[3][96])
+static int core_grid_wrap_label(const char *name, int side, size_t columns, char lines[3][96])
 {
-   size_t columns = MAX(1, (side - 4) / 8);
    int count = 0;
-   int limit = side >= 64 ? 3 : 2;
+   int limit = side >= 60 ? 3 : 2;
    while (count + 1 < limit && utf8len(name) > columns)
    {
       const char *split = utf8skip(name, columns);
@@ -1539,8 +1543,10 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       int h = MAX(12, side / (material ? 5 : style == MENU_GRID_XMB ? 6 : 10));
       int icon = material && !list ? side / 2 : side * 3 / 5;
       char lines[3][96];
-      int line_count = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8
-            ? core_grid_wrap_label(short_name, side, lines) : 0;
+      size_t columns = style == MENU_GRID_RGUI && palette->font_stride
+            ? MAX(1, (side - 2) / (int)palette->font_stride) : MAX(1, (side - 4) / 8);
+      int line_count = software && !list && utf8len(short_name) > columns
+            ? core_grid_wrap_label(short_name, side, columns, lines) : 0;
       int width = list ? g.width - 2 * x : side;
       if (g.split)
       {
@@ -1598,6 +1604,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             label(ctx, dims, x + side / 2, y + side - 8 - 12 * (line_count - line - 1),
                   12, lines[line], text_color);
       }
+      else if (style == MENU_GRID_RGUI)
+         label(ctx, dims, x + side / 2, y + side * 4 / 5, h, short_name, text_color);
       else
          core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
                material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, CORE_GRID_CENTER);

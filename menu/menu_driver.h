@@ -1060,6 +1060,7 @@ typedef struct menu_grid_palette
    void (*rounded)(void *, gfx_display_t *, void *, unsigned,
          int, int, unsigned, unsigned, unsigned, float *);
    void (*core_tabs)(void *, void *, unsigned, int, int, int, int, bool);
+   unsigned font_stride; /* RGUI bitmap character width, including spacing */
 } menu_grid_palette_t;
 
 static INLINE uint32_t menu_grid_rgb(const float *rgb)
