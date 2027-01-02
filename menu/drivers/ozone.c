@@ -19210,7 +19210,10 @@ setup_transform:
             timedate_enable,
             mymat);
 
-      if (!(hidden & 2))
+      /* A modal confirmation owns input and draws its own choices.
+       * Don't advertise actions from the list behind it. */
+      if (!(hidden & 2) && !(video_info->menu.msgbox &&
+            (menu_st->dialog_st.confirm_cmd || menu_st->dialog_st.button_count)))
          ozone_draw_footer(ozone,
             icons_tex,
             menu_st,
