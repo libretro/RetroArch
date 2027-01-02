@@ -2532,6 +2532,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    bool hints = detached && !track->selected && vh >= 2 * band;
    char stamp[24];
    unsigned room, clock_width, baseline;
+   unsigned pause_width = track->paused ? line : 0;
    char time[40], clipped[192];
    unsigned title_x, level_width = 0;
 #ifdef HAVE_AUDIOMIXER
@@ -2647,12 +2648,12 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    }
    if ((!detached && h < 3 * band) || w < 6 * line)
       return;
-   snprintf(time, sizeof(time), "%s%s", track->paused ? "II  " : "",
-         gfx_widgets_track_time(stamp, sizeof(stamp), track->position_us, track->duration_us));
+   strlcpy(time, gfx_widgets_track_time(stamp, sizeof(stamp),
+            track->position_us, track->duration_us), sizeof(time));
    clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
-   if (clock_width + 3 * pad >= w)
+   if (clock_width + pause_width + 3 * pad >= w)
       return;
-   room = w - clock_width - 3 * pad;
+   room = w - clock_width - pause_width - 3 * pad;
    title_x = x + pad;
 #ifdef HAVE_AUDIOMIXER
    /* Clip only the filename. Leave the percentage intact at narrow widths. */
@@ -2682,7 +2683,10 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       int width = n > 0 && (size_t)n < sizeof(time) - used
             ? font_driver_get_message_width(font->font, time, used + n, 1.0f) : 0;
       if (width > (int)clock_width && (unsigned)width - clock_width <= room - 5 * line)
+      {
          room -= (unsigned)width - clock_width;
+         clock_width = (unsigned)width;
+      }
       else
          time[used] = 0;
    }
@@ -2720,9 +2724,14 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    }
    gfx_display_draw_quad(disp, info->userdata, info->dims, x, bottom - band,
          VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
-   if (track->duration_us > 0 && track->position_us > 0)
+   if (track->duration_us > 0 && bottom >= bar)
    {
-      unsigned fill = (unsigned)(w * MIN(1.0, (double)track->position_us / track->duration_us));
+      static float remaining[16] = COLOR_HEX_TO_FLOAT(0xffffff, 0.22f);
+      unsigned fill = track->position_us <= 0 ? 0
+            : (unsigned)(w * MIN(1.0, (double)track->position_us / track->duration_us));
+      if (fill < w)
+         gfx_display_draw_quad(disp, info->userdata, info->dims, x + fill, bottom - bar,
+               VIDEO_SCALE_PACK(w - fill, bar), info->dims, remaining, NULL);
       if (fill)
          gfx_display_draw_quad(disp, info->userdata, info->dims, x, bottom - bar,
                VIDEO_SCALE_PACK(fill, bar), info->dims, progress, NULL);
@@ -2748,6 +2757,14 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    if (len)
       gfx_widgets_draw_text_len(font, title, len, title_x, baseline,
             info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
+   if (track->paused)
+   {
+      unsigned icon_x = x + w - pad - clock_width - pause_width;
+      if (!gfx_widgets_player_icon(info, MENU_WIDGETS_ICON_QUEUE_PAUSED,
+               icon_x, bottom - band + pad, line, progress))
+         gfx_widgets_draw_text(font, "II", icon_x + line / 2, baseline,
+               info->dims, 0x40ffdaff, TEXT_ALIGN_CENTER, true);
+   }
    gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
          0xffffffff, TEXT_ALIGN_RIGHT, true);
 }
