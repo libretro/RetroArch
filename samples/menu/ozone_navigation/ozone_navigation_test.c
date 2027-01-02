@@ -3417,6 +3417,46 @@ static void views_pad(ozone_handle_t *ozone, unsigned button, enum menu_action e
       ozone_menu_entry_action(ozone, NULL, menu->selection_ptr, action);
 }
 
+static void views_preview_game(void *driver, void *chain, unsigned dims,
+      unsigned pos, unsigned size)
+{
+   unsigned *calls = (unsigned*)driver;
+   (void)chain;
+   (void)dims;
+   CHECK(VIDEO_POS_X(pos) == 40 && VIDEO_POS_Y(pos) == 40
+         && size == VIDEO_SCALE_PACK(160, 120), "Game preview fits inside its pane");
+   (*calls)++;
+}
+
+static void check_views_preview(void)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = disp->dispctx;
+   const gfx_game_preview_t *old = disp->game_preview;
+   gfx_display_ctx_driver_t ctx = {0};
+   unsigned games = 0, frames = 0;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   gfx_game_preview_t preview = {views_preview_game, &games, NULL, VIDEO_SCALE_PACK(320, 240)};
+   ctx.draw = check_glyph_quad;
+   ctx.blend_begin = ctx.blend_end = check_glyph_blend;
+   disp->dispctx = &ctx;
+   disp->game_preview = &preview;
+   gfx_thumbnail_init_blank(&ozone_side_media);
+   ozone_side_media.texture = 1;
+   ozone_side_media.dims = VIDEO_SCALE_PACK(320, 180);
+   ozone_side_media.alpha = 1.0f;
+   ozone_side_media.status = GFX_THUMBNAIL_STATUS_AVAILABLE;
+   gfx_display_blend_begin(&ctx, &frames);
+   ozone_views_preview(disp, &frames, dims, true, 40, 20, 160, 160);
+   ozone_views_preview(disp, &frames, dims, false, 210, 20, 120, 160);
+   CHECK(games == 1 && frames == 1 && disp->blend_on,
+         "Game and media previews leave blending active for the card");
+   gfx_display_blend_end(&ctx, &frames);
+   gfx_thumbnail_init_blank(&ozone_side_media);
+   disp->game_preview = old;
+   disp->dispctx = saved;
+}
+
 static void check_video_views(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -5001,6 +5041,7 @@ int main(void)
    check_home_dock_press(ozone);
    check_classic_edit(ozone);
    check_home_shortcuts(ozone);
+   check_views_preview();
    check_video_views(ozone);
    check_split_queue(ozone);
 #ifdef HAVE_HOME_PLACEMENT

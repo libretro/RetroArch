@@ -185,8 +185,25 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    return true;
 }
 
+/* Reuse the current frame only. Neither preview owns a texture or
+ * advances playback. The enclosing card resumes blending afterwards. */
+static void ozone_views_preview(gfx_display_t *disp, void *userdata,
+      unsigned dims, bool game, int x, int y, int w, int h)
+{
+   unsigned box = VIDEO_SCALE_PACK(w, h);
+   if (game)
+   {
+      gfx_display_blend_end(disp->dispctx, userdata);
+      gfx_thumbnail_draw_game_preview(dims, x, y, box);
+      gfx_display_blend_begin(disp->dispctx, userdata);
+   }
+   else
+      gfx_thumbnail_draw(userdata, dims, &ozone_side_media, x, y, box,
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+}
+
 static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
-      void *userdata, unsigned dims, math_matrix_4x4 *matrix)
+      void *userdata, unsigned dims, math_matrix_4x4 *matrix, bool running)
 {
    struct menu_state *st = menu_state_get_ptr();
    menu_rows_t *rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
@@ -222,6 +239,11 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       uint32_t color = 0x4DA8FF;
       bool player = i == count - 1 && ozone_views_has_player(rows);
       const ozone_player_view_t *view = &ozone->player.pages[gfx_media_read_slot(&ozone->player.slots)];
+      bool preview = focus && size >= 32 && !view->focus && !ozone->more_open;
+      bool game_frame = preview && running && disp->game_preview;
+      bool media_frame = preview && view->active
+            && retro_atomic_load_acquire_int(&ozone_side_media.status) == GFX_THUMBNAIL_STATUS_AVAILABLE
+            && ozone_side_media.texture && ozone_side_media.alpha > 0.0f;
       if (player)
       {
          glyph = view->active ? (view->ready && view->state.paused
@@ -357,12 +379,19 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          gfx_display_set_alpha(tint, 0.24f);
          ozone_grid_panel(ozone, disp, userdata, dims, matrix, left, top, pw, ph, tint);
          gfx_display_set_alpha(tint, 1.0f);
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_GAME,
-               cx, cy, ph / 2, tint);
+         if (game_frame)
+            ozone_views_preview(disp, userdata, dims, true, left, top, pw, ph);
+         else
+            ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_GAME,
+                  cx, cy, ph / 2, tint);
          ozone_grid_panel(ozone, disp, userdata, dims, matrix,
                left + (int)px, top + (int)py, iw, ih, tint);
-         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_RESUME,
-               left + (int)px + iw / 2, top + (int)py + ih / 2, ih, base);
+         if (media_frame && iw > 2 && ih > 2)
+            ozone_views_preview(disp, userdata, dims, false,
+                  left + (int)px + 1, top + (int)py + 1, iw - 2, ih - 2);
+         else
+            ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_RESUME,
+                  left + (int)px + iw / 2, top + (int)py + ih / 2, ih, base);
       }
       else
 #endif
@@ -390,11 +419,34 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             gfx_display_set_alpha(tint, 0.24f);
             ozone_grid_panel(ozone, disp, userdata, dims, matrix, x, y, pw, ph, tint);
             gfx_display_set_alpha(tint, 1.0f);
-            ozone_home_glyph(ozone, disp, userdata, dims, matrix,
-                  pane ? OZ_HOME_RESUME : OZ_VIEW_GAME, x + pw / 2, y + ph / 2,
-                  MIN(pw, ph) * 3 / 4, tint);
+            if (pane ? media_frame : game_frame)
+               ozone_views_preview(disp, userdata, dims, !pane, x, y, pw, ph);
+            else
+               ozone_home_glyph(ozone, disp, userdata, dims, matrix,
+                     pane ? OZ_HOME_RESUME : OZ_VIEW_GAME, x + pw / 2, y + ph / 2,
+                     MIN(pw, ph) * 3 / 4, tint);
          }
          ozone_home_tint(tint, color);
+      }
+      else if (media_frame && (glyph == OZ_VIEW_FULL
+               || glyph == OZ_VIEW_MENU || glyph == OZ_VIEW_QUEUE))
+      {
+         int span = size * 9 / 10;
+         int height = span * 2 / 3;
+         int left = cx - span / 2;
+         int top = c.y + (label_y - c.y - line / 2 - height) / 2;
+         int list = glyph == OZ_VIEW_FULL ? 0 : span / 3;
+         if (list)
+         {
+            int x = glyph == OZ_VIEW_MENU ? left : left + span - list;
+            int j;
+            for (j = 0; j < 4; j++)
+               ozone_grid_panel(ozone, disp, userdata, dims, matrix,
+                     x + list / 6, top + (2 * j + 1) * height / 9,
+                     list * 2 / 3, MAX(1, height / 12), tint);
+         }
+         ozone_views_preview(disp, userdata, dims, false,
+               left + (glyph == OZ_VIEW_MENU ? list : 0), top, span - list, height);
       }
       else
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, glyph, cx,

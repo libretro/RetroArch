@@ -19494,7 +19494,7 @@ setup_transform:
 
    if (ozone_views_open(ozone))
    {
-      ozone_views_draw(ozone, p_disp, userdata, video_info->dims, mymat);
+      ozone_views_draw(ozone, p_disp, userdata, video_info->dims, mymat, libretro_running);
       goto flush_first_layer;
    }
    if (ozone->home.active)
