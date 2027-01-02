@@ -261,11 +261,13 @@ struct quick_caption
    float scale;
    int room;
    unsigned second;
+   bool fits;
 };
 
 static struct
 {
    const font_data_t *font;
+   const font_data_t *caption_font;
    uint32_t generation;
    const char *footer_source;
    char footer[2][MENU_LABEL_MAX_LENGTH];
@@ -292,6 +294,12 @@ static void quick_fit_caption(struct quick_caption *caption,
       int room, int u, float scale, bool shrink)
 {
    char *text = caption->text;
+   /* A plain, unmodified caption already fits at this size, regardless
+    * of whether the new row permits shrinking or wrapping. */
+   if (caption->fits && caption->room == room && caption->scale == scale &&
+         !strcmp(text,item->title))
+      return;
+   caption->fits = false;
    caption->room = room;
    caption->scale = scale;
    caption->second = 0;
@@ -301,7 +309,10 @@ static void quick_fit_caption(struct quick_caption *caption,
       size_t len = strlen(text);
       int measured = font_driver_get_message_width((void*)font,text,len,scale);
       if (measured <= room)
+      {
+         caption->fits = true;
          return;
+      }
       if (measured > 0)
          caption->scale = MAX(u*0.34f/font->size,scale*(room-1)/measured);
       /* Wrap within the tile, keeping the bottom of meters clear. */
@@ -396,8 +407,8 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       int left = origin, width = span;
       int end = left + width - 4*gap - (item->running ? u*2/3 : 0);
       unsigned ink = selected ? theme->selected_text : theme->text;
-      struct quick_caption *caption = &quick_layout.columns[
-            active ? 0 : col == &quick_view.root ? 1 : 2][i];
+      struct quick_caption *caption;
+      size_t slot;
       if (detail && width >= 4*u)
       {
          left += u/3;
@@ -519,6 +530,13 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
                retro_atomic_load_acquire_int(&image->thumb.status) == GFX_THUMBNAIL_STATUS_PENDING))
             end -= u + gap;
       }
+      /* Consecutive visible rows occupy distinct slots. Keep a row's
+       * caption in the same slot when the viewport moves by one. */
+      if (col->pinned)
+         slot = i == col->count-1 ? QUICK_ROWS-1 : (col->start+i) % (QUICK_ROWS-1);
+      else
+         slot = (col->start+i) % QUICK_ROWS;
+      caption = &quick_layout.columns[active ? 0 : col == &quick_view.root ? 1 : 2][slot];
       if (!reuse || caption->room != end-left-padding)
          quick_fit_caption(caption,item,font,end-left-padding,u,scale,
                active && (item->slider || quick_view.slot_picker || width < 9*u));
@@ -785,8 +803,10 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       return true;
    }
    menu_tile_quad(info,0,0,end,VIDEO_SCALE_H(info->dims),theme->background,0.78f,NULL);
-   if (quick_layout.font != font || quick_layout.generation != font_driver_get_generation())
+   if (quick_layout.caption_font != font || quick_layout.generation != font_driver_get_generation())
    {
+      memset(quick_layout.columns,0,sizeof(quick_layout.columns));
+      quick_layout.caption_font = font;
       quick_layout.font = NULL;
       quick_layout.generation = font_driver_get_generation();
    }
