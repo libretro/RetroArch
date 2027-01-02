@@ -40,6 +40,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char action_label[2][96];
    enum menu_button_symbol action_button[2];
+   enum menu_button_symbol compare_right;
    uint8_t action_prefix[2];
    bool slot_preview, slot_saved, slot_overwrite, compare_action, favorite_action;
    bool upscale_action, upscale_compare, original;
@@ -62,7 +63,7 @@ static struct quick_page quick_main, quick_pending, quick_view;
 static void quick_action_label(struct quick_page *q, int i,
       enum menu_action action, const char *verb)
 {
-   const char *key = menu_button_label(action);
+   const char *key = action == MENU_ACTION_NOOP ? NULL : menu_button_label(action);
    size_t capacity = sizeof(q->action_label[i]);
    q->action_button[i] = menu_button_uses_keyboard(menu_state_get_ptr())
          ? menu_key_symbol_id(key) : menu_button_symbol_id(key);
@@ -1210,6 +1211,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR);
    q->preset_browser = presets;
    q->compare_action = q->favorite_action = false;
+   q->compare_right = MENU_SYMBOL_NONE;
    q->upscale_action = false;
    q->shader_picker = level >= 2 &&
          (list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM ||
@@ -1643,28 +1645,31 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          {
             const char *verb = msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
                   MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES);
-            const char *key = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START);
-            size_t prefix = strlen(key) + 3;
             q->favorite_action = true;
-            q->action_button[0] = MENU_SYMBOL_NONE;
-            q->action_prefix[0] = 0;
-            if (settings->bools.menu_show_sublabels &&
-                  prefix + strlen(verb) < sizeof(q->action_label[0]))
-            {
-               snprintf(q->action_label[0],sizeof(q->action_label[0]),"%s - %s",key,verb);
-               q->action_prefix[0] = (uint8_t)prefix;
-            }
-            else
-               strlcpy(q->action_label[0],verb,sizeof(q->action_label[0]));
+            quick_action_label(q, 0, settings->bools.menu_show_sublabels
+                  ? MENU_ACTION_START : MENU_ACTION_NOOP, verb);
          }
       }
       if (candidate && quick_preview_active && quick_split_available)
       {
          q->compare_action = true;
-         q->action_button[1] = MENU_SYMBOL_NONE;
-         q->action_prefix[1] = 0;
-         strlcpy(q->action_label[1],msg_hash_to_str(settings->bools.menu_show_sublabels ?
-                  MSG_QUICK_SHADER_COMPARE : MSG_QUICK_COMPARE),sizeof(q->action_label[1]));
+         quick_action_label(q, 1, MENU_ACTION_NOOP, msg_hash_to_str(MSG_QUICK_COMPARE));
+         if (settings->bools.menu_show_sublabels && !menu_button_touch_only(st))
+         {
+            bool keyboard = menu_button_uses_keyboard(st);
+            enum menu_button_symbol left = keyboard
+                  ? menu_key_symbol_id(menu_button_label(MENU_ACTION_LEFT)) : MENU_SYMBOL_KEY_LEFT;
+            enum menu_button_symbol right = keyboard
+                  ? menu_key_symbol_id(menu_button_label(MENU_ACTION_RIGHT)) : MENU_SYMBOL_KEY_RIGHT;
+            if (left && right)
+            {
+               q->action_button[1] = left;
+               q->compare_right = right;
+            }
+            else
+               strlcpy(q->action_label[1],msg_hash_to_str(MSG_QUICK_SHADER_COMPARE),
+                     sizeof(q->action_label[1]));
+         }
       }
       strlcpy(q->title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),sizeof(q->title));
       if (menu_quick_shader_collection(folder))
