@@ -11938,6 +11938,7 @@ static void anchor_lane(const char *root, const char *pl_dir)
    path_mkdir(p);
 #ifndef _WIN32
    sprintf(p, "%s/drive", saved);
+   filestream_delete(p); /* of a run before, in the same folder */
    if (symlink("/nowhere/drive", p) != 0)
       goto fixture;
 #endif
