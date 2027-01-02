@@ -820,6 +820,9 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          canvas->rect(data,x+width-bar,top,bar,height,QUICK_ACCENT);
       }
    }
+   /* A confirmation can reuse this layout without its input hints. */
+   if (!menu_quick_active())
+      return;
    if (q->slot_actions || q->favorite_action || q->compare_action)
    {
       int first = q->compare_action && !q->favorite_action ? 1 : 0;

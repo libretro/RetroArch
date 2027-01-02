@@ -391,6 +391,7 @@ typedef struct
    /* The dialog's buttons as the framebuffer shows them */
    menu_button_state_t msgbox_legend;
    bool msgbox_pointer;
+   bool quick_backdrop;
    int msgbox_highlight;
    int msgbox_hover;
    uint8_t msgbox_epoch;
@@ -7609,8 +7610,17 @@ static void rgui_render(void *data, unsigned dims,
          && !*rgui->media_requested_path && menu_media_selected_is_image(menu_st))
       return;
 
+   /* The confirmation pushes a stack entry one frame before its text
+    * arrives. Don't rebuild the compact layout from that entry. */
    quick = menu_quick_software_update(p_disp->framebuf_dims,
-         show_fs_thumbnail || (msgbox && *msgbox) || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER));
+         show_fs_thumbnail || menu_st->dialog_st.confirm_cmd || (msgbox && *msgbox)
+         || (rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER));
+   /* Reuse the last compact layout under a confirmation. The update
+    * above still deactivates the picker so only the dialog takes input. */
+   rgui->quick_backdrop = quick || (rgui->quick_backdrop
+         && menu_st->dialog_st.confirm_cmd && !show_fs_thumbnail
+         && !(rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
+         && rgui->last_dims == p_disp->framebuf_dims);
    if (menu_settings_take_redraw() || quick)
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
 #ifdef HAVE_REMOTE_RETROPAD
@@ -7736,7 +7746,7 @@ static void rgui_render(void *data, unsigned dims,
          upscale_level);
 
    rgui->file_image_presented = false;
-   if (quick)
+   if (rgui->quick_backdrop)
    {
       menu_quick_canvas_t canvas;
       canvas.data = rgui;
@@ -7747,6 +7757,8 @@ static void rgui_render(void *data, unsigned dims,
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
             p_disp->framebuf_dims, 0, 0, fb_width, VIDEO_SCALE_H(p_disp->framebuf_dims), 0);
       menu_quick_software_draw(&canvas);
+      if (!quick)
+         goto draw_messagebox;
       goto draw_cursor;
    }
 
@@ -8730,6 +8742,7 @@ static void rgui_render(void *data, unsigned dims,
    }
    if (!show_fs_thumbnail)
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
+draw_messagebox:
    if (msgbox && *msgbox)
    {
       const menu_dialog_t *d = &menu_st->dialog_st;
