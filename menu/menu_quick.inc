@@ -823,6 +823,11 @@ bool menu_quick_edit_action(enum menu_action *input)
             string_is_equal(list->list[st->selection_ptr].label, MENU_ENUM_LABEL_SAVE_STATE_STR) &&
             !settings->bools.savestate_auto_index && runloop_savestate_exists(slot))
       {
+         /* A newly occupied slot needs its date and actions back
+          * even if the user cancels the overwrite. */
+         if (quick_main.preview_slot == slot && !quick_main.slot_saved &&
+               !quick_main.slot_overwrite)
+            runloop_savestate_files_changed();
          quick_overwrite_slot = slot;
          quick_overwrite_until = now + 8000000;
          return true;
