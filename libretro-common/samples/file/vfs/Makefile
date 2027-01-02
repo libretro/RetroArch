@@ -34,6 +34,7 @@ TARGET_TEST28 := vfs_rename_replace_test_3ds
 TARGET_TEST29 := vfs_rename_replace_test_wiiu
 TARGET_TEST30 := vfs_rename_replace_test_ps2
 TARGET_TEST31 := vfs_readdir_error_test_ps2
+TARGET_TEST32 := vfs_seek_inplace_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -212,7 +213,7 @@ all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) \
 	$(TARGET_TEST10) $(TARGET_TEST11) $(TARGET_TEST12) $(TARGET_TEST13) \
 	$(TARGET_TEST14) $(TARGET_TEST15) $(TARGET_TEST16) $(TARGET_TEST17) \
 	$(TARGET_TEST18) $(TARGET_TEST19) $(TARGET_TEST20) $(TARGET_TEST21) $(TARGET_TEST22) $(TARGET_TEST23) $(TARGET_TEST24) $(TARGET_TEST25) $(BENCH_CRT) $(BENCH_NATIVE) \
-	$(TARGET_TEST26) $(TARGET_TEST27) $(RENAME_TARGET)
+	$(TARGET_TEST26) $(TARGET_TEST27) $(TARGET_TEST32) $(RENAME_TARGET)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -307,6 +308,17 @@ $(TARGET_TEST19): vfs_positional_wide.o $(COMMON_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) -lpthread
 
 $(TARGET_TEST20): vfs_seek_read_mix_test.o $(COMMON_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
+# vfs_seek_inplace_test counts the seeks that reach stdio, so it links its
+# own vfs_implementation.o, on the C runtime on Windows too.
+SEEK_VFS_OBJ := vfs_implementation_seek_hook.o
+
+$(SEEK_VFS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c seek_hook.h
+	$(CC) -c -o $@ $< $(CFLAGS) -DVFS_WIN32_NO_NATIVE -I. -include seek_hook.h
+
+$(TARGET_TEST32): vfs_seek_inplace_test.o $(SEEK_VFS_OBJ) \
+		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 $(TARGET_TEST21): vfs_write_mix_test.o $(COMMON_OBJS)
@@ -495,6 +507,7 @@ clean:
 		$(TARGET_TEST11) $(TARGET_TEST12) $(TARGET_TEST13) $(TARGET_TEST14) $(TARGET_TEST15) $(TARGET_TEST16) $(TARGET_TEST17) $(TARGET_TEST18) $(TARGET_TEST19) \
 	$(TARGET_TEST20) vfs_seek_read_mix_test.o \
 	$(TARGET_TEST21) vfs_write_mix_test.o \
+	$(TARGET_TEST32) vfs_seek_inplace_test.o $(SEEK_VFS_OBJ) \
 	$(TARGET_TEST22) vfs_stable_test.o \
 	$(TARGET_TEST23) vfs_size_contract_test.o \
 	$(TARGET_TEST24) vfs_positional_size_test.o \
@@ -514,7 +527,7 @@ clean:
 	rm -f rbuf_fault.txt vfs_readahead_fixture.bin vfs_prefetch_offthread.bin
 	rm -f vfs_view_fixture.bin vfs_view_update.bin vfs_view_empty.bin
 	rm -f rename_replace.bin rename_replace.bin.old* rename_replace.bin.tmp RENAME_REPLACE.BIN.OLD
-	rm -f close_result.bin close_result_w.bin
+	rm -f close_result.bin close_result_w.bin seek_inplace.bin
 	rm -f atomic.bin atomic.bin.prev atomic.bin.*.prev atomic.bin.tmp
 	rm -rf readdir_error_dir
 	rm -f bulk_select.bin bulk_select_w.bin bulk_roundtrip.bin \

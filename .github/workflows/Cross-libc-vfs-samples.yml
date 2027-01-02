@@ -109,6 +109,7 @@ jobs:
             make "$@" SANITIZER=address,undefined
             ASAN_OPTIONS=${{ matrix.asan_opts }} ./vfs_bulk_read_test
             ./vfs_seek_contract_test
+            ./vfs_seek_inplace_test
             ./vfs_mapped_ptr_test
             ./vfs_v5_metadata_test
             ./vfs_readahead_test

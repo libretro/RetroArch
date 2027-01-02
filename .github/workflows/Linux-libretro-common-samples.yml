@@ -348,6 +348,8 @@ jobs:
             vfs_positional_wide_test
             # seeks and reads of every size, every byte checked
             vfs_seek_read_mix_test
+            # seeks to where a read-only stream stands never reach stdio
+            vfs_seek_inplace_test
             # writes, seeks, reads, truncates and holes in every write
             # mode, checked against a copy of the file
             vfs_write_mix_test

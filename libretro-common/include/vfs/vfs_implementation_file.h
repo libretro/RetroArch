@@ -88,6 +88,7 @@ struct libretro_vfs_implementation_file
    int fd;
    unsigned hints;
    enum vfs_scheme scheme;
+   bool stdio_readonly_file;
 #ifdef HAVE_CDROM
    /* Allocated by retro_vfs_file_open_impl() only when the path
     * carries the cdrom:// scheme, and freed by
