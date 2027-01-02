@@ -3543,6 +3543,19 @@ static void check_video_views(ozone_handle_t *ozone)
                "Active row opens controls");
          CHECK(ozone_player_action(ozone, MENU_ACTION_CANCEL) && !ozone->player.focus
                && menu->selection_ptr == rows.size - 1, "Back retains the playback row");
+         ozone->player.focus = 2;
+         CHECK(ozone_player_pointer(ozone, 100, 100, true, false)
+               && ozone_player_pointer(ozone, 100, 100, false, true)
+               && ozone->player.active && !ozone->player.focus,
+               "Tapping a background card dismisses controls without activating Stop");
+         ozone->flags |= OZONE_FLAG_CURSOR_MODE;
+         ozone->net_press = 1;
+         ozone_menu_entry_action(ozone, NULL, menu->selection_ptr, MENU_ACTION_SCAN);
+         ozone_menu_entry_action(ozone, NULL, menu->selection_ptr, MENU_ACTION_CANCEL);
+         CHECK(!ozone->player.focus && !ozone->net_press
+               && !(ozone->flags & OZONE_FLAG_CURSOR_MODE)
+               && menu->selection_ptr == rows.size - 1,
+               "Controller Back keeps focus on the strip and cancels stale pointer input");
          ozone->player.active = false;
 #if OZONE_VIEW_MODES == 4
          CHECK(rows.size > 4 && string_is_equal(rows.list[4].label, "media_player_swap_panes"),

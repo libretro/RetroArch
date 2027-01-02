@@ -13874,7 +13874,14 @@ static int ozone_menu_entry_action(
    }
    if (ozone->player.active && !ozone->more_open && !ozone->home.context.count
          && !menu_input_dialog_get_display_kb() && ozone_player_action(ozone, action))
+   {
+      if (action != MENU_ACTION_NOOP && ozone_views_open(ozone))
+      {
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         ozone->net_press = 0;
+      }
       return 0;
+   }
    /* Commit a dock press once, only while the same shortcut is selected. */
    if (ozone->home.dock_press_time)
    {
@@ -16569,9 +16576,12 @@ static void ozone_render(void *data,
 #endif
    if (pointer_enabled && ozone_views_open(ozone))
    {
-      ozone->views_columns = 0;
-      ozone_net_focus(ozone, ozone_views_hit(ozone,
-               VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos)));
+      if (!ozone->player.focus)
+      {
+         ozone->views_columns = 0;
+         ozone_net_focus(ozone, ozone_views_hit(ozone,
+                  VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos)));
+      }
       pointer_enabled = false;
    }
    if (pointer_enabled && ozone_net_root(ozone))
