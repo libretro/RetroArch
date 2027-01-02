@@ -3749,7 +3749,10 @@ static void gfx_display_d3d12_draw_pipeline(gfx_display_ctx_draw_t *draw,
    if (fx->flags & GFX_EFFECT_MESH)
    {
       /* From the mesh's own buffer, its position only */
-      const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+      unsigned first;
+      const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
+      D3D12_VERTEX_BUFFER_VIEW view;
+      UINT offset;
       int slot;
       /* Nothing to draw it from */
       if (!mesh || (slot = d3d12_mesh_slot(d3d12, mesh)) < 0)
@@ -3758,8 +3761,11 @@ static void gfx_display_d3d12_draw_pipeline(gfx_display_ctx_draw_t *draw,
          return;
       }
       d3d12->meshes[slot].last_draw = ++d3d12->mesh_draws;
-      cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1,
-            &d3d12->meshes[slot].view);
+      view = d3d12->meshes[slot].view;
+      offset = first * view.StrideInBytes;
+      view.BufferLocation += offset;
+      view.SizeInBytes -= offset;
+      cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &view);
       draw->coords->vertices = p_disp->effect_vertices;
    }
    else

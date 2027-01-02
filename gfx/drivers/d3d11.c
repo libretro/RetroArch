@@ -2606,9 +2606,10 @@ static void gfx_display_d3d11_draw_pipeline(gfx_display_ctx_draw_t *draw,
    if (fx->flags & GFX_EFFECT_MESH)
    {
       /* From the mesh's own buffer, its position only */
-      const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+      unsigned first;
+      const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
       UINT stride = sizeof(gfx_display_mesh_vertex_t);
-      UINT offset = 0;
+      UINT offset = first * stride;
       int slot;
       /* Nothing to draw it from */
       if (!mesh || (slot = d3d11_mesh_slot(d3d11, mesh)) < 0)

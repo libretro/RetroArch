@@ -17,10 +17,12 @@
 typedef struct { float x,y,z,u,v; uint32_t color; } Vertex;
 typedef struct buffer { Vertex *data; unsigned count; } *LPDIRECT3DVERTEXBUFFER9;
 struct video_coords { const float *vertex; unsigned vertices; };
-typedef struct { uint32_t id; unsigned vertex_count; } gfx_display_mesh_t;
-typedef struct { const gfx_display_mesh_t *effect_mesh; } gfx_display_t;
+typedef struct { uint32_t id; unsigned vertex_count; const float *positions; } gfx_display_mesh_t;
+typedef struct { const gfx_display_mesh_t *effect_mesh, *effect_parent; } gfx_display_t;
 typedef struct { struct video_coords *coords; unsigned which; } gfx_display_ctx_draw_t;
 typedef struct { void *dev; } d3d9_video_t;
+
+#include "range.inc"
 
 static unsigned creates, releases, locks, unlocks;
 static bool fail_create, fail_lock, fail_unlock;
@@ -94,6 +96,29 @@ static void pipeline(gfx_display_ctx_draw_t *draw, gfx_display_t *p_disp,
    }
 }
 
+#define GFX_EFFECT_MESH 1
+#define disp_get_ptr() display
+#define IDirect3DDevice9_DrawPrimitive(dev, prim, start, count) check_draw(draw, start, count)
+
+static void check_draw(gfx_display_ctx_draw_t *draw, unsigned start, unsigned count)
+{
+   unsigned i;
+   assert(bound && start + count + 2 <= bound->count);
+   assert(count + 2 == draw->coords->vertices);
+   for (i = 0; i < count + 2; i++)
+   {
+      assert(bound->data[start + i].x == draw->coords->vertex[2 * i]);
+      assert(bound->data[start + i].y == draw->coords->vertex[2 * i + 1]);
+   }
+}
+
+static void draw_mesh(gfx_display_ctx_draw_t *draw, gfx_display_t *display)
+{
+   struct effect { unsigned flags; } mesh_effect = { GFX_EFFECT_MESH };
+   const struct effect *fx = &mesh_effect;
+#include "ribbon_draw.inc"
+}
+
 static void check_buffer(const struct video_coords *coords)
 {
    unsigned i;
@@ -108,8 +133,8 @@ static void check_buffer(const struct video_coords *coords)
 int main(void)
 {
    unsigned i, mode;
-   gfx_display_mesh_t mesh = {1, 0};
-   gfx_display_t display = {&mesh};
+   gfx_display_mesh_t mesh = {1, 0, NULL};
+   gfx_display_t display = {&mesh, NULL};
    d3d9_video_t driver = {NULL};
    struct video_coords coords;
    gfx_display_ctx_draw_t draw;
@@ -117,7 +142,7 @@ int main(void)
    assert(positions);
    for (i = 0; i < 8352 * 2; i++)
       positions[i] = (float)i;
-   coords.vertex = positions;
+   mesh.positions = coords.vertex = positions;
    coords.vertices = 8064;
    mesh.vertex_count = coords.vertices;
    draw.which = TEST_RIBBON_SIMPLE;
@@ -133,6 +158,23 @@ int main(void)
    pipeline(&draw, &display, &driver, &coords);
    check_buffer(&coords);
    assert(creates == 2 && locks == 2 && releases == 1);
+   {
+      gfx_display_mesh_t tail = {77, 288, positions + 8064 * 2};
+      struct video_coords lights = {tail.positions, tail.vertex_count};
+      display.effect_parent = &mesh;
+      display.effect_mesh = &tail;
+      for (i = 0; i < 7; i++)
+      {
+         pipeline(&draw, &display, &driver, &lights);
+         draw_mesh(&draw, &display);
+      }
+      display.effect_parent = NULL;
+      display.effect_mesh = &mesh;
+      pipeline(&draw, &display, &driver, &coords);
+      draw_mesh(&draw, &display);
+      assert(creates == 2 && locks == 2 && releases == 1);
+      check_buffer(&coords);
+   }
 
    mesh.id++;
    positions[0] = -7.0f;

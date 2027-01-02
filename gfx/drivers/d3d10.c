@@ -2227,7 +2227,8 @@ static void gfx_display_d3d10_draw_pipeline(gfx_display_ctx_draw_t* draw,
    if (fx->flags & GFX_EFFECT_MESH)
    {
       /* From the mesh's own buffer, its position only */
-      const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+      unsigned first;
+      const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
       int slot;
       /* Nothing to draw it from */
       if (!mesh || (slot = d3d10_mesh_slot(d3d10, mesh)) < 0)
@@ -2237,6 +2238,7 @@ static void gfx_display_d3d10_draw_pipeline(gfx_display_ctx_draw_t* draw,
       }
       d3d10->meshes[slot].last_draw = ++d3d10->mesh_draws;
       stride = sizeof(gfx_display_mesh_vertex_t);
+      offset = first * stride;
       d3d10->device->lpVtbl->IASetVertexBuffers(
             d3d10->device, 0, 1,
             (D3D10Buffer* const)&d3d10->meshes[slot].vbo,

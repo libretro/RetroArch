@@ -910,8 +910,14 @@ static void gfx_display_d3d9_cg_draw(gfx_display_ctx_draw_t *draw,
                cgUpdateProgramParameters(prog->fprg);
             }
 
-            IDirect3DDevice9_DrawPrimitive(dev, D3DPT_TRIANGLESTRIP,
-                  0, draw->coords->vertices - 2);
+            /* StartVertex also works on devices without stream offsets. */
+            {
+               unsigned first = 0;
+               if (fx->flags & GFX_EFFECT_MESH)
+                  gfx_display_effect_mesh_range(disp_get_ptr(), &first);
+               IDirect3DDevice9_DrawPrimitive(dev, D3DPT_TRIANGLESTRIP,
+                     first, draw->coords->vertices - 2);
+            }
          }
 
          /* Re-enable alpha blending after pipeline draw */
@@ -1216,7 +1222,9 @@ static void gfx_display_d3d9_cg_draw_pipeline(gfx_display_ctx_draw_t *draw,
    {
       case 1:
       {
-         uint32_t mesh_id = p_disp->effect_mesh->id;
+         unsigned first;
+         const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
+         uint32_t mesh_id = mesh->id;
 
          if (     d3d9_cg_menu_pipeline_vbo
                && d3d9_cg_menu_pipeline_mesh_id != mesh_id)
@@ -1231,7 +1239,7 @@ static void gfx_display_d3d9_cg_draw_pipeline(gfx_display_ctx_draw_t *draw,
             Vertex *verts = NULL;
 
             if (FAILED(IDirect3DDevice9_CreateVertexBuffer(
-                        d3d->dev, p_disp->effect_mesh->vertex_count * sizeof(Vertex),
+                        d3d->dev, mesh->vertex_count * sizeof(Vertex),
                         D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT,
                         &d3d9_cg_menu_pipeline_vbo, NULL)))
             {
@@ -1249,10 +1257,10 @@ static void gfx_display_d3d9_cg_draw_pipeline(gfx_display_ctx_draw_t *draw,
                return;
             }
 
-            for (i = 0; i < p_disp->effect_mesh->vertex_count; i++)
+            for (i = 0; i < mesh->vertex_count; i++)
             {
-               verts[i].x     = ca->vertex[i * 2 + 0];
-               verts[i].y     = ca->vertex[i * 2 + 1];
+               verts[i].x     = mesh->positions[i * 2 + 0];
+               verts[i].y     = mesh->positions[i * 2 + 1];
                verts[i].z     = 0.5f;
                verts[i].u     = 0.0f;
                verts[i].v     = 0.0f;

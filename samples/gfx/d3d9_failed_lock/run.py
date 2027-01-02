@@ -47,12 +47,16 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(cc + flags + [str(pixconv), '-I' + str(tmp), '-I' + str(root / 'libretro-common/include'),
                    str(Path(__file__).with_name('test.c')), '-o', str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)], check=True)
+    source = (root / 'gfx/gfx_display.c').read_text()
+    (tmp / 'range.inc').write_text(block(source.index('const gfx_display_mesh_t *gfx_display_effect_mesh_range(')))
     for backend in ('hlsl', 'cg'):
         source = (root / ('gfx/drivers/d3d9' + backend + '.c')).read_text()
         start = source.index('static void gfx_display_d3d9_' + backend + '_draw_pipeline(')
         # The mesh effects' case, which the ribbon falls into
-        start = source.index('      case 1:\n      {\n         uint32_t mesh_id', start)
+        start = source.index('      case 1:\n      {\n         unsigned first', start)
         (tmp / 'ribbon.inc').write_text(block(start))
+        start = source.index('/* StartVertex also works')
+        (tmp / 'ribbon_draw.inc').write_text(block(start))
         prefix = 'd3d9_' + backend + '_menu_pipeline_'
         declarations = '\n'.join(line for line in source.splitlines()
                                  if line.startswith('static ') and prefix in line)
