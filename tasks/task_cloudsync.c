@@ -754,15 +754,43 @@ static bool task_cloud_sync_journal_has(const task_cloud_sync_state_t *sync_stat
    return false;
 }
 
+/* Whole or not at all: should it not fit, the file there has to go on saying
+ * what an earlier sync that was cut off did, and where. */
+static bool task_cloud_sync_journal_write(
+      const task_cloud_sync_state_t *sync_state, const char *path)
+{
+   const cloud_manifest_t *journal = sync_state->journal;
+   char                   *text;
+   size_t                  _len    = 0;
+   size_t                  cap     = 1;
+   size_t                  i;
+   int                     pass;
+   bool                    ok;
+
+   for (i = 0; i < journal->size; i++)
+      cap += strlen(journal->list[i].hash) + strlen(journal->list[i].key) + 2;
+   if (!(text = (char*)malloc(cap)))
+      return false;
+   /* The records first: cut off by a power loss, the notes alone would count
+    * anywhere */
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < journal->size; i++)
+         if (string_starts_with(journal->list[i].key, CS_RECORD) == !pass)
+            _len += snprintf(text + _len, cap - _len, "%s %s\n",
+                  journal->list[i].hash, journal->list[i].key);
+   ok = filestream_write_file_atomic(path, text, (int64_t)_len);
+   free(text);
+   return ok;
+}
+
 /* Ahead of what changes the server's file, since that may be done without
  * this device hearing of it; and once a file fetched is in place, since it
  * is not this device's before. */
 static void task_cloud_sync_journal_add(task_cloud_sync_state_t *sync_state,
       const char *key, const char *hash)
 {
-   size_t i, r;
-   int    pass = 1;
-   bool   ok   = true;
+   char *path;
+   bool  ok = false;
 
    if (     !key || strchr(key, '\n')
          || task_cloud_sync_journal_has(sync_state, key, hash))
@@ -775,31 +803,40 @@ static void task_cloud_sync_journal_add(task_cloud_sync_state_t *sync_state,
       RARCH_WARN(CSPFX "Could not note what is done with \"%s\".\n", key);
       return;
    }
-   i = sync_state->journal->size;
    if (!cloud_manifest_append(sync_state->journal, NULL, key, hash))
    {
       RARCH_WARN(CSPFX "Could not note what is done with \"%s\".\n", key);
       return;
    }
-   if (!sync_state->journal_file)
+   if (sync_state->journal_file)
    {
-      /* Written anew: the file can have notes that no longer count */
-      char *path = task_cloud_sync_journal_path(sync_state);
-      if (path)
-         sync_state->journal_file = filestream_open(path,
-               RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      free(path);
-      i    = 0;
-      pass = 0;
+      ok = filestream_printf(sync_state->journal_file, "%s %s\n", hash, key) >= 0
+         && filestream_flush(sync_state->journal_file) == 0;
+      /* Can be cut off in that name: the next note writes them all anew */
+      if (!ok)
+      {
+         filestream_close(sync_state->journal_file);
+         sync_state->journal_file = NULL;
+      }
    }
-   /* The records first: cut off here, the notes alone would count anywhere */
-   for (; pass < 2; pass++)
-      for (r = i; sync_state->journal_file && ok && r < sync_state->journal->size; r++)
-         if (string_starts_with(sync_state->journal->list[r].key, CS_RECORD) == !pass)
-            ok = filestream_printf(sync_state->journal_file, "%s %s\n",
-                  sync_state->journal->list[r].hash, sync_state->journal->list[r].key) >= 0;
-   if (     !sync_state->journal_file || !ok
-         || filestream_flush(sync_state->journal_file) != 0)
+   /* Written anew: the file can have notes that no longer count */
+   else if ((path = task_cloud_sync_journal_path(sync_state)))
+   {
+      ok = task_cloud_sync_journal_write(sync_state, path);
+      if (     ok
+            && (sync_state->journal_file = filestream_open(path,
+                  RETRO_VFS_FILE_ACCESS_READ_WRITE
+                  | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE))
+            && filestream_seek(sync_state->journal_file, 0,
+                  RETRO_VFS_SEEK_POSITION_END) < 0)
+      {
+         filestream_close(sync_state->journal_file);
+         sync_state->journal_file = NULL;
+      }
+      free(path);
+   }
+   if (!ok)
       RARCH_WARN(CSPFX "Could not note what is done with \"%s\".\n", key);
 }
 

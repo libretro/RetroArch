@@ -454,6 +454,8 @@ static char sent[256], deleted[256];
 /* The journal as the last upload was asked for, where that is wanted */
 static char noted[512];
 static bool want_noted;
+/* Called once the next upload was asked for */
+static void (*on_upload)(void);
 /* The version each upload of a save was to replace; the one the server
  * names for what it stored; and the save it refuses as not that version */
 static char asked[256];
@@ -488,6 +490,11 @@ bool cloud_sync_update(const char *path, RFILE *file,
          CHECK(filestream_read_file(journal, &buf, &len));
          strlcpy(noted, buf ? (char*)buf : "", sizeof(noted));
          free(buf);
+      }
+      if (on_upload)
+      {
+         on_upload();
+         on_upload = NULL;
       }
       strlcat(sent, path, sizeof(sent));
       strlcat(sent, " ", sizeof(sent));
@@ -5417,6 +5424,145 @@ static void journal_full_disk_lane(void)
    cloud_manifest_free(st.journal);
    cloud_manifest_free(st.updated_local_manifest);
 }
+
+/* A file can have so many bytes, until there is room again */
+static struct rlimit room;
+static void room_again(void)
+{
+   setrlimit(RLIMIT_FSIZE, &room);
+}
+
+static void room_again_noted(void)
+{
+   room_again();
+   want_noted = true;
+}
+
+static void room_for(size_t bytes)
+{
+   struct rlimit small;
+   getrlimit(RLIMIT_FSIZE, &room);
+   small          = room;
+   small.rlim_cur = bytes;
+   setrlimit(RLIMIT_FSIZE, &small);
+}
+
+/* The disk is full for some of a sync's notes, and the sync is cut off:
+ * what the journal has is never without the server and directory it is of,
+ * and nothing that was noted before is lost */
+static void journal_no_room_lanes(void)
+{
+   static const char *const name[]    = { "room again, the same",
+      "room again, another server", "room again, elsewhere" };
+   static const struct entry server_has[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", NEW }, { NULL, NULL } };
+   static const struct entry one[]    = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct entry two[]    = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", ONE }, { NULL, NULL } };
+   task_cloud_sync_state_t *st;
+   struct entry known[5];
+   char  disk[33], path[160], journal[160], text[256];
+   int   i;
+
+   snprintf(path, sizeof(path), "%s/disk", directory);
+   task_cloud_sync_dir_id(disk, path);
+   effects_only = true;
+   wrote        = true;
+
+   /* None for the first note, and room for the next */
+   for (i = 0; i < 3; i++)
+   {
+      leave_files(NULL, NULL);
+      server_id  = ONE;
+      put("a.srm", "one");
+      put("b.srm", "new");
+      server     = SERVER_REFUSES;
+      on_upload  = room_again_noted;
+      room_for(0);
+      diff("no room for a note", no_rows, NULL, 0);
+      room_again();
+      want_noted = false;
+      CHECK(!strcmp(sent, "saves/a.srm saves/b.srm "));
+      CHECK(strstr(noted, ONE " saves/a.srm\n") && strstr(noted, NEW " saves/b.srm\n"));
+
+      leave_files(NULL, noted);
+      server     = SERVER_OK;
+      server_id  = i == 1 ? TWO : ONE;
+      synced     = i == 2 ? "other" : "disk";
+      put("a.srm", "one");
+      put("b.srm", "two");
+      diff(name[i], server_has, NULL, 0);
+      CHECK(!strcmp(sent, i ? "" : "saves/b.srm ") && !*deleted && !fetches);
+      put("a.srm", NULL);
+      put("b.srm", NULL);
+      synced     = "disk";
+   }
+
+   /* None at all, after a sync with another server that was cut off once it
+    * had put a file here: that is still no change to this one's */
+   memset(known, 0, sizeof(known));
+   memcpy(known, one, 2 * sizeof(*known));
+   known[2].key  = "sync-server";
+   known[2].hash = ONE;
+   known[3].key  = "sync-root/saves";
+   known[3].hash = disk;
+   snprintf(text, sizeof(text), TWO " sync-server\n%s sync-root/saves\n"
+         NEW " saves/a.srm\n", disk);
+   leave_files(known, text);
+   put("a.srm", "new");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   server_id  = TWO;
+   server     = SERVER_REFUSES;
+   want_noted = true;
+   room_for(0);
+   diff("no room for any note", two, NULL, 0);
+   room_again();
+   want_noted = false;
+   CHECK(!strcmp(sent, "saves/c.srm ") && !strcmp(noted, text));
+   leave_files(known, noted);
+   put("c.srm", NULL);
+   server_id  = ONE;
+   server     = SERVER_OK;
+   diff("no room for any note, back", one, NULL, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+
+   /* Room for half a line: the next note is not joined to it */
+   leave_files(NULL, NULL);
+   snprintf(journal, sizeof(journal), "%s/" CS_JOURNAL_FILENAME, directory);
+   for (i = 0; i < 2; i++)
+   {
+      st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+      if (i)
+      {
+         CHECK(task_cloud_sync_journal_read(st));
+         CHECK(task_cloud_sync_journal_has(st, "saves/a.srm", ONE));
+         CHECK(task_cloud_sync_journal_has(st, "saves/b.srm", TWO));
+         CHECK(task_cloud_sync_journal_has(st, "saves/c.srm", NEW));
+      }
+      else
+      {
+         task_cloud_sync_journal_add(st, "saves/a.srm", ONE);
+         room_for((size_t)path_get_size(journal) + 20);
+         task_cloud_sync_journal_add(st, "saves/b.srm", TWO);
+         room_again();
+         task_cloud_sync_journal_add(st, "saves/c.srm", NEW);
+         if (st->journal_file)
+            filestream_close(st->journal_file);
+      }
+      cloud_manifest_free(st->journal);
+      free(st);
+   }
+
+   leave_files(NULL, NULL);
+   server_id    = "";
+   effects_only = false;
+   wrote        = false;
+}
 #endif
 
 static void overlap_lanes(void)
@@ -7155,6 +7301,7 @@ int main(void)
    journal_lanes();
 #ifndef _WIN32
    journal_full_disk_lane();
+   journal_no_room_lanes();
 #endif
    version_lanes();
    delete_lanes();
