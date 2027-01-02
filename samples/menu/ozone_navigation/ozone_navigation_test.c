@@ -3517,6 +3517,26 @@ static void check_video_views(ozone_handle_t *ozone)
       runloop_state_t *runloop = runloop_state_get_ptr();
       bool loaded = runloop_content_loaded();
       bool media_first;
+      {
+         ozone_player_view_t *view = &ozone->player.pages[0];
+         const ozone_music_info_t *music;
+         view->ready = true;
+         view->state.position_us = 3000000;
+         view->state.duration_us = 9000000;
+         view->state.paused = true;
+         strlcpy(view->title, "Track 02", sizeof(view->title));
+         ozone_music_publish(view);
+         view->title[0] = 0;
+         gfx_media_receive_slot(&ozone_music_slots);
+         music = &ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)];
+         CHECK(string_is_equal(music->title, "Track 02") && music->paused
+               && music->position_us == 3000000 && music->duration_us == 9000000,
+               "Gameplay gets an independent music title, clock and pause state");
+         ozone_music_publish(NULL);
+         gfx_media_receive_slot(&ozone_music_slots);
+         CHECK(!ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)].title[0],
+               "Leaving music clears the gameplay caption");
+      }
       runloop->current_core.flags |= RETRO_CORE_FLAG_GAME_LOADED;
       ozone_player_toggle(ozone, false);
 #if OZONE_VIEW_MODES == 4

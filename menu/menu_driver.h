@@ -2473,7 +2473,15 @@ extern menu_ctx_driver_t menu_ctx_ozone;
 bool ozone_game_media_showing(void);
 unsigned ozone_game_media_area(unsigned dims, bool *media_first);
 void ozone_game_media_update(void *userdata, retro_time_t now);
-void ozone_game_media_draw(video_frame_info_t *info);
+typedef struct menu_music_caption
+{
+   const char *title;
+   int64_t position_us, duration_us;
+   unsigned x, y, dims;
+   bool paused;
+} menu_music_caption_t;
+
+void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *caption);
 #endif
 extern menu_ctx_driver_t menu_ctx_rgui;
 extern menu_ctx_driver_t menu_ctx_pix16;

@@ -2452,6 +2452,61 @@ static void gfx_widgets_remote_pad(video_frame_info_t *info,
    }
 }
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+static void gfx_widgets_music_caption(video_frame_info_t *info,
+      gfx_widget_font_data_t *font, const menu_music_caption_t *track)
+{
+   static float shade[16] = {
+      0,0,0,0.82f, 0,0,0,0.82f, 0,0,0,0.82f, 0,0,0,0.82f
+   };
+   static float progress[16] = {
+      0.15f,0.8f,0.65f,1, 0.15f,0.8f,0.65f,1,
+      0.15f,0.8f,0.65f,1, 0.15f,0.8f,0.65f,1
+   };
+   gfx_display_t *disp = (gfx_display_t*)info->disp_userdata;
+   unsigned w = VIDEO_SCALE_W(track->dims), h = VIDEO_SCALE_H(track->dims);
+   unsigned line = (unsigned)font->line_height, pad = line / 3;
+   unsigned band = line + 2 * pad, bar = MAX(2U, line / 9);
+   unsigned bottom = track->y + h;
+   unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
+   unsigned room, clock_width, baseline;
+   char time[40];
+   size_t len;
+   if (!font->font || !line || h < 3 * band || w < 6 * line)
+      return;
+   snprintf(time, sizeof(time), "%s%u:%02u", track->paused ? "II  " : "",
+         seconds / 60, seconds % 60);
+   clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
+   if (clock_width + 3 * pad >= w)
+      return;
+   room = w - clock_width - 3 * pad;
+   len = strlen(track->title);
+   /* Shorten long UTF-8 filenames in bounded steps on narrow insets. */
+   while (len && font_driver_get_message_width(font->font, track->title, len, 1.0f) > (int)room)
+   {
+      len -= MAX((size_t)1, len / 8);
+      while (len && ((unsigned char)track->title[len] & 0xc0) == 0x80)
+         len--;
+   }
+   if (!len)
+      return;
+   gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - band,
+         VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
+   if (track->duration_us > 0 && track->position_us > 0)
+   {
+      unsigned fill = (unsigned)(w * MIN(1.0, (double)track->position_us / track->duration_us));
+      if (fill)
+         gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - bar,
+               VIDEO_SCALE_PACK(fill, bar), info->dims, progress, NULL);
+   }
+   baseline = bottom - band / 2 + (int)font->line_centre_offset;
+   gfx_widgets_draw_text_len(font, track->title, len, track->x + pad, baseline,
+         info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
+   gfx_widgets_draw_text(font, time, track->x + w - pad, baseline, info->dims,
+         0xffffffff, TEXT_ALIGN_RIGHT, true);
+}
+#endif
+
 static void gfx_widgets_frame_state(void *data)
 {
    size_t i;
@@ -2469,6 +2524,9 @@ static void gfx_widgets_frame_state(void *data)
    int status_left = 0, status_right = 0;
    void *userdata                   = video_info->userdata;
    unsigned output_dims             = video_info->dims;
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   menu_music_caption_t track = {0};
+#endif
    unsigned layout_dims             = gfx_widgets_layout_dims(output_dims,
          video_info->widget_display_aspect);
    unsigned video_width             = VIDEO_SCALE_W(layout_dims);
@@ -2523,7 +2581,7 @@ static void gfx_widgets_frame_state(void *data)
             video_st->data, output_dims, true, false);
 
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
-   ozone_game_media_draw(video_info);
+   ozone_game_media_draw(video_info, &track);
 #endif
    /* Laid out at layout_dims, stretched across the output */
    if (layout_dims != output_dims)
@@ -2547,6 +2605,19 @@ static void gfx_widgets_frame_state(void *data)
    p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr.coords.vertices = 0;
    p_dispwidget->gfx_widget_fonts.msg_queue.usage_count                       = 0;
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (track.title)
+   {
+      if (layout_dims != output_dims)
+      {
+         unsigned out = VIDEO_SCALE_W(output_dims);
+         track.x = track.x * video_width / out;
+         track.dims = VIDEO_SCALE_PACK(VIDEO_SCALE_W(track.dims) * video_width / out,
+               VIDEO_SCALE_H(track.dims));
+      }
+      gfx_widgets_music_caption(video_info, &p_dispwidget->gfx_widget_fonts.regular, &track);
+   }
+#endif
    if (notifications_hidden)
       goto remote_controls;
 
@@ -2886,7 +2957,7 @@ static void gfx_widgets_frame_camera_pip(video_frame_info_t *video_info)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
-   ozone_game_media_draw(video_info);
+   ozone_game_media_draw(video_info, NULL);
 #endif
    gfx_widget_camera_pip.frame(video_info, NULL);
    gfx_display_flush_batch(disp_get_ptr());

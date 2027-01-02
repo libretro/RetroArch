@@ -704,6 +704,40 @@ static unsigned ozone_game_share(const settings_t *settings)
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
 
+/* No menu handle or decoder pointers cross into the gameplay widget. */
+typedef struct ozone_music_info
+{
+   char title[NAME_MAX_LENGTH];
+   int64_t position_us, duration_us;
+   bool paused;
+} ozone_music_info_t;
+
+static gfx_media_slots_t ozone_music_slots;
+static ozone_music_info_t ozone_music_pages[3];
+
+static void ozone_music_publish(const ozone_player_view_t *view)
+{
+   static bool showing;
+   unsigned slot;
+   ozone_music_info_t *info;
+   bool music = view && view->ready;
+   if (!music && !showing)
+      return;
+   slot = gfx_media_write_slot(&ozone_music_slots);
+   info = &ozone_music_pages[slot];
+   showing = music;
+   if (music)
+   {
+      utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
+      info->position_us = view->state.position_us;
+      info->duration_us = view->state.duration_us;
+      info->paused = view->state.paused;
+   }
+   else
+      info->title[0] = 0;
+   gfx_media_publish_slot(&ozone_music_slots, slot);
+}
+
 enum { OZONE_PIP_FIRST = 1, OZONE_PIP_LAST = 12, OZONE_MEDIA_FIRST = 0x100 };
 
 static unsigned ozone_pip_corner(const settings_t *settings)
@@ -10712,6 +10746,7 @@ static void ozone_player_stop(ozone_handle_t *ozone)
    gfx_media_publish_slot(&p->slots, slot);
 #ifdef HAVE_GFX_WIDGETS
    ozone_side_set_layout(0);
+   ozone_music_publish(NULL);
 #endif
    gfx_thumbnail_reset(&ozone_side_media);
    menu_media_queue_free(p->queue);
@@ -12373,6 +12408,8 @@ static bool ozone_player_open(ozone_handle_t *ozone, struct menu_state *menu,
       ozone_player_stop(ozone);
       return false;
    }
+   if (!p->title[0])
+      utf8cpy(p->title, sizeof(p->title), path_basename(path), sizeof(p->title) - 1);
    menu_media_queue_free(p->queue);
    p->queue = menu_media_queue_new(menu);
    p->pressed = 0;
@@ -12426,6 +12463,9 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
                sizeof(page->names[i]));
    }
    strlcpy(view->title, p->title, sizeof(view->title));
+#ifdef HAVE_GFX_WIDGETS
+   ozone_music_publish(ozone_side_media.music_player ? view : NULL);
+#endif
    gfx_media_publish_slot(&p->slots, slot);
 }
 
@@ -12450,7 +12490,7 @@ void ozone_game_media_update(void *userdata, retro_time_t now)
    ozone_player_update(ozone, now);
 }
 
-void ozone_game_media_draw(video_frame_info_t *info)
+void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *caption)
 {
    unsigned w = VIDEO_SCALE_W(info->dims);
    unsigned h = VIDEO_SCALE_H(info->dims);
@@ -12464,14 +12504,32 @@ void ozone_game_media_draw(video_frame_info_t *info)
    {
       x = w >= h ? VIDEO_SCALE_W(area) : 0;
       y = w >= h ? 0 : VIDEO_SCALE_H(area);
-      gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media,
-            media_first ? 0 : x, media_first ? 0 : y, VIDEO_SCALE_PACK(w - x, h - y),
-            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
-      return;
+      area = VIDEO_SCALE_PACK(w - x, h - y);
+      if (media_first)
+         x = y = 0;
    }
-   if (layout > OZONE_PIP_LAST || !w || !h)
-      return;
-   area = ozone_pip_bounds(layout, w, h, &x, &y);
+   else
+   {
+      if (layout > OZONE_PIP_LAST || !w || !h)
+         return;
+      area = ozone_pip_bounds(layout, w, h, &x, &y);
+   }
+   if (caption)
+   {
+      const ozone_music_info_t *music;
+      gfx_media_receive_slot(&ozone_music_slots);
+      music = &ozone_music_pages[gfx_media_read_slot(&ozone_music_slots)];
+      if (*music->title)
+      {
+         caption->title = music->title;
+         caption->position_us = music->position_us;
+         caption->duration_us = music->duration_us;
+         caption->paused = music->paused;
+         caption->x = x;
+         caption->y = y;
+         caption->dims = area;
+      }
+   }
    gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media, x, y,
          area, GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
