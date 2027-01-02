@@ -374,6 +374,71 @@ static void ozone_icon_resolve(uint32_t *p)
    }
 }
 
+/* Match both rounding steps of a full resolve followed by reduction.
+ * Only mixed groups need their individual sample counts. */
+static INLINE unsigned ozone_icon_alpha_sum(uint32_t a, uint32_t b,
+      uint32_t c, uint32_t d)
+{
+   if (!(a | b | c | d))
+      return 0;
+   if ((a & b & c & d) == 0xffffffffu)
+      return 4 * 255;
+   return (ozone_icon_color(a) >> 24) + (ozone_icon_color(b) >> 24)
+        + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
+}
+
+/* Resolve directly into the upload-sized prefix of the mask. A 4x
+ * reduction averages all 16 alpha values before rounding, just once. */
+static INLINE unsigned ozone_icon_resolve_size(uint32_t *p, unsigned limit)
+{
+   uint32_t *out = p;
+   unsigned x, y;
+   if (limit == OZONE_ICON_SIZE / 2)
+   {
+      for (y = 0; y < OZONE_ICON_SIZE; y += 2)
+      {
+         const uint32_t *row = p + y * OZONE_ICON_SIZE;
+         for (x = 0; x < OZONE_ICON_SIZE; x += 4)
+         {
+            const uint32_t *q = row + x;
+            const uint32_t *r = q + OZONE_ICON_SIZE;
+            unsigned sum;
+            if (!(q[0] | q[1] | q[2] | q[3] | r[0] | r[1] | r[2] | r[3]))
+            {
+               out[0] = out[1] = 0xffffffu;
+               out += 2;
+               continue;
+            }
+            sum = ozone_icon_alpha_sum(q[0], q[1], r[0], r[1]);
+            *out++ = 0xffffffu | (((sum + 2) >> 2) << 24);
+            sum = ozone_icon_alpha_sum(q[2], q[3], r[2], r[3]);
+            *out++ = 0xffffffu | (((sum + 2) >> 2) << 24);
+         }
+      }
+      return limit;
+   }
+   if (limit == OZONE_ICON_SIZE / 4)
+   {
+      for (y = 0; y < OZONE_ICON_SIZE; y += 4)
+      {
+         const uint32_t *row = p + y * OZONE_ICON_SIZE;
+         for (x = 0; x < OZONE_ICON_SIZE; x += 4)
+         {
+            unsigned i, sum = 0;
+            for (i = 0; i < 4; i++)
+            {
+               const uint32_t *q = row + x + i * OZONE_ICON_SIZE;
+               sum += ozone_icon_alpha_sum(q[0], q[1], q[2], q[3]);
+            }
+            *out++ = 0xffffffu | (((sum + 8) >> 4) << 24);
+         }
+      }
+      return limit;
+   }
+   ozone_icon_resolve(p);
+   return OZONE_ICON_SIZE;
+}
+
 #endif
 
 #define OZ_BOX(x,y,w,h,r,e) ozone_icon_box(p,x,y,w,h,r,r,e)

@@ -50,33 +50,41 @@ static void check_home_masks(void)
 {
    unsigned i;
    uint32_t *full = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*full));
-   uint32_t *half = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*half));
-   CHECK(full && half, "Home mask allocation");
-   for (i = 0; full && half && i < OZ_HOME_COUNT; i++)
+   uint32_t *reduced = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*reduced));
+   CHECK(full && reduced, "Home mask allocation");
+   for (i = 0; full && reduced && i < OZ_HOME_COUNT; i++)
    {
-      unsigned x, y, j = 0;
+      unsigned step;
       unsigned icon = ozone_home_style[i].shape;
       unsigned slot = ozone_home_icon_slot(i);
       CHECK(slot <= i && ozone_home_style[slot].shape == icon,
             "Home mask owner has the same shape");
-      CHECK(ozone_sidebar_mask(full, icon, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
-            "native Home mask size");
-      CHECK(ozone_sidebar_mask(half, icon, OZONE_ICON_SIZE / 2) == OZONE_ICON_SIZE / 2,
-            "half Home mask size");
-      for (y = 0; y < OZONE_ICON_SIZE; y += 2)
-         for (x = 0; x < OZONE_ICON_SIZE; x += 2)
-         {
-            const uint32_t *q = full + y * OZONE_ICON_SIZE + x;
-            unsigned sum = (q[0] >> 24) + (q[1] >> 24)
-                         + (q[OZONE_ICON_SIZE] >> 24) + (q[OZONE_ICON_SIZE + 1] >> 24);
-            full[j++] = 0xffffffu | (((sum + 2) >> 2) << 24);
-         }
-      CHECK(!memcmp(full, half, j * sizeof(*half)), "Home mask reduction matches full coverage");
+      for (step = 2; step <= 4; step *= 2)
+      {
+         unsigned side = OZONE_ICON_SIZE / step;
+         unsigned x, y, j = 0;
+         CHECK(ozone_sidebar_mask(full, icon, OZONE_ICON_SIZE) == OZONE_ICON_SIZE,
+               "native Home mask size");
+         CHECK(ozone_sidebar_mask(reduced, icon, side) == side,
+               "reduced Home mask size");
+         for (y = 0; y < OZONE_ICON_SIZE; y += step)
+            for (x = 0; x < OZONE_ICON_SIZE; x += step)
+            {
+               unsigned dx, dy, sum = 0;
+               unsigned count = step * step;
+               for (dy = 0; dy < step; dy++)
+                  for (dx = 0; dx < step; dx++)
+                     sum += full[(y + dy) * OZONE_ICON_SIZE + x + dx] >> 24;
+               full[j++] = 0xffffffu | (((sum + count / 2) / count) << 24);
+            }
+         CHECK(!memcmp(full, reduced, j * sizeof(*reduced)),
+               "Home mask reduction matches full coverage");
+      }
    }
    CHECK(ozone_home_icon_slot(OZ_HOME_MENU) == OZ_HOME_RECENT
          && ozone_home_icon_slot(OZ_HOME_COLLECTION) == OZ_HOME_LIBRARY,
          "duplicate Home masks share one owner");
-   free(half);
+   free(reduced);
    free(full);
 }
 

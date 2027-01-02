@@ -944,33 +944,6 @@ static MENU_ICON_GCC_SIZE unsigned ozone_core_shape(const char *display)
 
 #undef OZ_CONTOUR
 
-/* Match the two rounding steps of a full resolve followed by 2x reduction. */
-static void ozone_icon_resolve_half(uint32_t *p)
-{
-   uint32_t *out = p;
-   unsigned x, y;
-   for (y = 0; y < OZONE_ICON_SIZE; y += 2)
-   {
-      const uint32_t *row = p + y * OZONE_ICON_SIZE;
-      for (x = 0; x < OZONE_ICON_SIZE; x += 2)
-      {
-         const uint32_t *q = row + x;
-         uint32_t a = q[0], b = q[1];
-         uint32_t c = q[OZONE_ICON_SIZE], d = q[OZONE_ICON_SIZE + 1];
-         if (!(a | b | c | d))
-            *out++ = 0xffffffu;
-         else if ((a & b & c & d) == 0xffffffffu)
-            *out++ = 0xffffffffu;
-         else
-         {
-            unsigned sum = (ozone_icon_color(a) >> 24) + (ozone_icon_color(b) >> 24)
-                         + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
-            *out++ = 0xffffffu | (((sum + 2) >> 2) << 24);
-         }
-      }
-   }
-}
-
 static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
       unsigned icon, unsigned limit)
 {
@@ -1441,13 +1414,7 @@ static MENU_ICON_GCC_SIZE unsigned ozone_sidebar_mask(uint32_t *p,
          break;
    }
 
-   if (limit == OZONE_ICON_SIZE / 2)
-   {
-      ozone_icon_resolve_half(p);
-      return OZONE_ICON_SIZE / 2;
-   }
-   ozone_icon_resolve(p);
-   return OZONE_ICON_SIZE;
+   return ozone_icon_resolve_size(p, limit);
 }
 
 #undef OZ_BOX

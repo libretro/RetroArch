@@ -23,8 +23,6 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
    static const ozone_point_t back_left[] = {{4,32},{29,12},{29,52}};
    static const ozone_point_t back_right[] = {{31,32},{56,12},{56,52}};
    int i;
-   (void)limit;
-   image->width = image->height = MENU_ART_SIZE;
    memset(p,0,MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*p));
    switch (glyph)
    {
@@ -219,7 +217,7 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          }
          break;
    }
-   ozone_icon_resolve(p);
+   image->width = image->height = ozone_icon_resolve_size(p, limit);
 }
 
 #undef QM_BOX
