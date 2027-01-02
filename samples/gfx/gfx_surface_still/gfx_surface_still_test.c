@@ -1185,6 +1185,36 @@ int main(void)
       gfx_surface_free(stills[0]);
    }
 
+   {
+      uint32_t pixels[7][2] = {{0}};
+      struct texture_image imgs[7] = {{0}};
+      gfx_surface_t *stills[7];
+      unsigned i, before = st_batches, sets = st_sets;
+      uintptr_t next = st_next;
+      /* Two matching pairs, a nearest-filtered singleton and a taller
+       * pair. A declined first pair must not suppress the later sets. */
+      for (i = 0; i < 7; i++)
+      {
+         stills[i] = gfx_surface_new_still(i == 2
+               ? TEXTURE_FILTER_NEAREST : TEXTURE_FILTER_LINEAR);
+         imgs[i].width = 1;
+         imgs[i].height = i < 5 ? 1 : 2;
+         imgs[i].pixels = pixels[i];
+      }
+      st_load_fail = 1;
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 7, st_load_set) == 6
+            && st_batches == before + 1 && st_sets == sets + 3
+            && !stills[0]->handle && stills[2]->texture_filter == TEXTURE_FILTER_NEAREST,
+            "mixed stills retain compatible sets in one handoff");
+      for (i = 0; i < 7; i++)
+      {
+         CHECK(imgs[i].pixels == pixels[i] && (!i || (stills[i]->handle == next + i - 1
+               && stills[i]->dims == VIDEO_SCALE_PACK(1, imgs[i].height))),
+               "mixed set handles and borrowed pixels stay in order");
+         gfx_surface_free(stills[i]);
+      }
+   }
+
    /* The immediate caller owns the descriptor and pixels on both paths. */
    {
       uint32_t pixels[4] = {0};

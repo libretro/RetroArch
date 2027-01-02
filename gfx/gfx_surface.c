@@ -1774,29 +1774,40 @@ static uintptr_t gfx_surface_upload_batch(void *data)
 {
    gfx_surface_upload_batch_t *batch = (gfx_surface_upload_batch_t*)data;
    unsigned i, done = 0;
-   if (batch->load_set && batch->count > 1 && batch->count <= 8)
+   for (i = 0; i < batch->count; )
    {
-      uintptr_t ids[8];
-      enum texture_filter_type filter = batch->slots[0]->filter;
-      for (i = 1; i < batch->count; i++)
-         if (batch->slots[i]->filter != filter)
-            break;
-      if (i == batch->count && batch->load_set(batch->imgs, i, filter, ids))
+      unsigned end = batch->count;
+      if (batch->load_set)
       {
-         for (i = 0; i < batch->count; i++)
+         uintptr_t ids[8];
+         enum texture_filter_type filter = batch->slots[i]->filter;
+         /* Keep differently sized sprites (e.g. the archive zipper)
+          * from forcing ordinary uploads for adjacent matching masks. */
+         end = i + 1;
+         while (end < batch->count && end - i < ARRAY_SIZE(ids)
+               && batch->slots[end]->filter == filter
+               && batch->imgs[end].width == batch->imgs[i].width
+               && batch->imgs[end].height == batch->imgs[i].height)
+            end++;
+         if (end - i > 1 && batch->load_set(batch->imgs + i, end - i, filter, ids))
          {
-            gfx_surface_t *s = batch->slots[i];
-            s->handle         = ids[i];
-            s->texture_filter = filter;
-            s->dims           = VIDEO_SCALE_PACK(batch->imgs[i].width, batch->imgs[i].height);
-            s->fmt            = GFX_SURFACE_FMT_NONE;
+            unsigned first = i;
+            done += end - i;
+            for (; i < end; i++)
+            {
+               gfx_surface_t *s = batch->slots[i];
+               s->handle         = ids[i - first];
+               s->texture_filter = filter;
+               s->dims           = VIDEO_SCALE_PACK(batch->imgs[i].width, batch->imgs[i].height);
+               s->fmt            = GFX_SURFACE_FMT_NONE;
+            }
+            continue;
          }
-         return batch->count;
       }
+      for (; i < end; i++)
+         if (gfx_surface_submit_image_now_borrowed(batch->slots[i], &batch->imgs[i]))
+            done++;
    }
-   for (i = 0; i < batch->count; i++)
-      if (gfx_surface_submit_image_now_borrowed(batch->slots[i], &batch->imgs[i]))
-         done++;
    return done;
 }
 
