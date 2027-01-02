@@ -3176,7 +3176,7 @@ static void vita_lane(const char *root, const char *pl_dir,
       uint8_t out[0x100] = {0};
       unsigned i;
       recs[8].name   = "PS3 Game";
-      recs[8].serial = "NPUB12345";
+      recs[8].serial = "NPUB-12345";
       recs[9].name   = "PS4 Game";
       recs[9].serial = "CUSA12345";
       recs[10].name  = "PS4 Patch";
@@ -3243,7 +3243,7 @@ static void vita_lane(const char *root, const char *pl_dir,
    check(   file_contains(p, "84_dlc.pkg")
          && file_contains(p, "Costume The Pack"),
          "PKG of add-on content matches as itself", "84_dlc.pkg");
-   check(file_contains(p, "88_ps3.pkg") && file_contains(p, "NPUB12345|serial"),
+   check(file_contains(p, "88_ps3.pkg") && file_contains(p, "NPUB-12345|serial"),
          "PS3 game matches by title ID", p);
    check(file_contains(p, "89_ps4.pkg") && file_contains(p, "CUSA12345|serial"),
          "PS4 game matches by title ID", p);
