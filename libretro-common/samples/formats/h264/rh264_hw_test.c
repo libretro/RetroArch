@@ -103,6 +103,8 @@ typedef struct
    int sample[FAKE_SLOTS];    /* decode index of its picture          */
    int ndecoded;
    int idr_pic_id;
+   int pps_id[4];             /* of the first pictures, and their       */
+   unsigned params_gen[4];    /* parameter set generation               */
    int errors;
    char first_error[160];
    /* the shown pictures' decode indices, in order */
@@ -213,6 +215,11 @@ static int fake_decode(void *dec, const rh264_hw_pic_t *pic)
    fake.poc1[pic->slot]    = pic->poc[1];
    fake.sample[pic->slot]  = cur_sample;
    if (pic->idr) fake.idr_pic_id = pic->idr_pic_id;
+   if (fake.ndecoded < 4 && pic->pps)
+   {
+      fake.pps_id[fake.ndecoded]     = pic->pps->pps_id;
+      fake.params_gen[fake.ndecoded] = pic->params_gen;
+   }
    fake.ndecoded++;
    return 0;
 }
@@ -627,6 +634,44 @@ static void escaped_header_case(void)
    if (v) rh264_video_close(v);
 }
 
+/* The same sequence with two picture parameter sets, sent once, that its
+ * pictures name in turn: the backend gets each picture with its own. */
+static void parameter_sets_case(void)
+{
+   static const uint8_t avcc[] = {
+      1, 66, 0, 10, 0xff, 0xe1, 0, 7, 0x67, 66, 0, 10, 0x8d, 0xd3, 0xc8,
+      2, 0, 4, 0x68, 0xce, 0x38, 0x80, 0, 4, 0x68, 0x53, 0x8e, 0x20
+   };
+   static const uint8_t first[]  = { 0x65, 0xb8, 0, 0x04, 0x08, 0x68 };
+   static const uint8_t second[] = { 0x65, 0xb4, 0, 0, 0x80, 0x86, 0x80 };
+   uint8_t packet[4 + sizeof(second) + 384 + 1];
+   rh264_video *v = rh264_video_open();
+   int i, ok;
+   memset(&fake, 0, sizeof(fake));
+   ok = v && rh264_video_set_extradata(v, avcc, sizeof(avcc)) == 0
+      && rh264_video_set_hw(v, 1);
+   for (i = 0; ok && i < 3; i++)
+   {
+      const uint8_t *head = i & 1 ? second : first;
+      size_t n   = i & 1 ? sizeof(second) : sizeof(first);
+      size_t len = n + 384 + 1;
+      packet[0] = packet[1] = 0;
+      packet[2] = (uint8_t)(len >> 8);
+      packet[3] = (uint8_t)len;
+      memcpy(packet + 4, head, n);
+      memset(packet + 4 + n, 0x80, 385);
+      ok = rh264_video_decode(v, packet, len + 4) >= 0;
+   }
+   if (ok)
+      while (rh264_video_drain(v) == 0);
+   check("each picture reaches the backend with the PPS it names",
+         ok && fake.ndecoded == 3 && !fake.errors
+         && fake.pps_id[0] == 0 && fake.pps_id[1] == 1 && fake.pps_id[2] == 0
+         && fake.params_gen[0] != fake.params_gen[1]
+         && fake.params_gen[1] != fake.params_gen[2]);
+   if (v) rh264_video_close(v);
+}
+
 int main(void)
 {
    result_t r;
@@ -643,6 +688,7 @@ int main(void)
    rh264_set_hw_backend(&fake_ops);
 
    escaped_header_case();
+   parameter_sets_case();
    hw_case("baseline", "testsrc2=s=176x144:r=25", 40,
          "-profile:v baseline -preset medium -g 12", 1);
    hw_case("main_bpyr", "testsrc2=s=176x144:r=25", 60,

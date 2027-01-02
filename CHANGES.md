@@ -1,5 +1,7 @@
 # Future
 - VIDEO: Scanline Sync no longer crashes on a display mode without blanking lines, and no longer waits out a whole frame on a display that cannot report its beam, such as with variable refresh on
+- H.264: Videos that use several sets of decoding parameters play. Only the last set sent was kept, so pictures coded with another came out garbled, and one that changed its size by switching sets stopped
+- H.264: Pictures made of intra and predicted slices together decode, and streams with redundant slices play. Both were refused
 - H.264: A video that changes its size on the way keeps the pictures before the change, and no longer stops there when it decodes on several threads
 - H.264: Interlaced video stored one field at a time plays, alone or mixed with frames, as broadcast and disc recordings have it. Fields predicted from two directions, reordered references and long-term ones came out as noise, and a file holding both fields in one sample showed only half its pictures
 - H.264: Direct prediction with a long-term reference, and blocks blended from two references on the same side of a picture, no longer come out slightly wrong
