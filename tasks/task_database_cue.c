@@ -242,13 +242,16 @@ static int64_t task_database_cue_get_token(cue_tok_stream_t *t, char *s,
          int rv = cue_tok_fill(t);
          if (rv < 0)
             return -1;
-         /* EOF with a partial token accumulated discards the token,
-          * as the unbuffered tokenizer always has.  A sheet whose
-          * final line lacks a trailing newline loses its last token
-          * either way; changing that is a parsing-behavior decision,
-          * not an I/O one. */
+         /* EOF ends a token as whitespace does, since the final line
+          * of a sheet may lack its newline.  An unclosed string is
+          * still discarded. */
          if (rv == 0)
-            return 0;
+         {
+            if (_len == 0 || in_string)
+               return 0;
+            s[_len] = '\0';
+            return _len;
+         }
       }
 
       ch = t->buf[t->pos++];
