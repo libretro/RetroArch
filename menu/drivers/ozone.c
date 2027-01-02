@@ -3921,6 +3921,28 @@ static void ozone_render_mask(struct texture_image *img, unsigned shape, unsigne
    img->width = img->height = ozone_sidebar_mask(img->pixels, shape, limit);
 }
 
+/* Only fresh surfaces whose handles are read at draw time can defer
+ * their upload. Give them private pixels until the video thread finishes. */
+static uint32_t *ozone_queued_pixels(gfx_surface_t *surface, unsigned side)
+{
+   if (!surface || surface->handle || surface->inflight
+         || !video_driver_thread_wrapper_active())
+      return NULL;
+   return (uint32_t*)malloc(side * side * sizeof(uint32_t));
+}
+
+static bool ozone_submit_owned(gfx_surface_t *surface,
+      struct texture_image *image, size_t count)
+{
+   bool ok;
+   menu_icon_reduce(image, menu_icon_limit(count));
+   if (gfx_surface_submit_image_borrowed(surface, image, image->pixels, free))
+      return true;
+   ok = menu_icon_submit(surface, image, count);
+   free(image->pixels);
+   return ok;
+}
+
 static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
       bool supports_rgba, uint32_t **scratch, size_t count, menu_icon_batch_t *batch)
 {
@@ -3941,17 +3963,20 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
    if (!pointer && menu_icon_batch_mask(batch, surface, ozone_render_mask,
             shape, menu_icon_limit(count), supports_rgba))
       return true;
-   pixels = menu_icon_batch_pixels(batch, *scratch);
+   img.supports_rgba = supports_rgba;
+   /* Keep the full-colour pointer out of single-channel mask batches. */
    if (pointer)
    {
-      menu_pointer_render(pixels);
+      uint32_t *owned = batch ? ozone_queued_pixels(surface, MENU_POINTER_SIZE) : NULL;
+      img.pixels = owned ? owned : menu_icon_batch_pixels(batch, *scratch);
+      menu_pointer_render(img.pixels);
       img.width = img.height = MENU_POINTER_SIZE;
+      return owned ? ozone_submit_owned(surface, &img, count)
+                   : menu_icon_submit(surface, &img, count);
    }
-   else
-      img.width = img.height = ozone_sidebar_mask(pixels, shape,
-            menu_icon_limit(count));
+   pixels = menu_icon_batch_pixels(batch, *scratch);
+   img.width = img.height = ozone_sidebar_mask(pixels, shape, menu_icon_limit(count));
    img.pixels = pixels;
-   img.supports_rgba = supports_rgba;
    if (!batch)
       return menu_icon_submit(surface, &img, count);
    menu_icon_batch_submit(batch, surface, &img, menu_icon_limit(count));
@@ -14604,6 +14629,8 @@ static void ozone_reset_layout_and_textures(void *data)
             ozone_upload_mask(&ozone->home.icons[i], shape, supports_rgba,
                   &work->scratch, 0, batch);
       }
+      /* Landscapes use nearest filtering, unlike the Home glyphs. */
+      menu_icon_batch_flush(batch);
       ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch);
       menu_icon_batch_flush(batch);
    }
