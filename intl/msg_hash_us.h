@@ -44378,6 +44378,18 @@ MSG_HASH(
    "Browse the folder alongside playback in landscape. Press OK to play a file."
    )
 MSG_HASH(
+   MSG_OZONE_VIEW_PLAYBACK,
+   "Media Playback"
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_BROWSE_HELP,
+   "Choose a movie or song to play with the selected layout."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_PLAYBACK_HELP,
+   "Open playback controls. Press Back to return to Video Views."
+   )
+MSG_HASH(
    MSG_OZONE_VIEW_CONTROLS,
    "Y  /  Playback Controls"
    )

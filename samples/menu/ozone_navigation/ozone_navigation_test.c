@@ -3411,12 +3411,14 @@ static void check_video_views(ozone_handle_t *ozone)
    size_t selection = menu->selection_ptr;
    bool init = !config_get_ptr();
    settings_t *settings;
-   bool beside, queue, split_game, swap;
+   bool beside, queue, split_game, swap, show_load;
    unsigned share;
    unsigned flags, i, j;
    if (init)
       retroarch_config_init();
    settings = config_get_ptr();
+   show_load = settings->bools.menu_show_load_content;
+   settings->bools.menu_show_load_content = true;
    share = settings->uints.media_player_game_share;
    settings->uints.media_player_game_share = 60;
    swap = settings->bools.media_player_swap_panes;
@@ -3440,10 +3442,19 @@ static void check_video_views(ozone_handle_t *ozone)
       if (token)
       {
          menu_displaylist_build_list(&rows, settings, DISPLAYLIST_VIDEO_VIEWS_LIST, false);
-         CHECK(rows.size >= 3 * OZONE_VIEW_MODES - 2 && rows.size <= 3 * OZONE_VIEW_MODES - 1 && rows.list[1].label
+         CHECK(rows.size >= 3 * OZONE_VIEW_MODES - 1 && rows.size <= 3 * OZONE_VIEW_MODES && rows.list[1].label
                && string_is_equal(rows.list[1].label, "media_player_beside_menu")
                && string_is_equal(rows.list[2].label, "media_player_split_queue"),
                "Layout choices precede the shortcuts");
+         CHECK(ozone_views_has_player(&rows), "Playback row routes to Load Content");
+         menu->selection_ptr = rows.size - 1;
+         CHECK(!ozone_views_action(ozone, MENU_ACTION_OK), "Idle row uses the browser callback");
+         ozone->player.active = true;
+         CHECK(ozone_views_action(ozone, MENU_ACTION_OK) && ozone->player.focus == 1,
+               "Active row opens controls");
+         CHECK(ozone_player_action(ozone, MENU_ACTION_CANCEL) && !ozone->player.focus
+               && menu->selection_ptr == rows.size - 1, "Back retains the playback row");
+         ozone->player.active = false;
 #if OZONE_VIEW_MODES == 4
          CHECK(rows.size > 4 && string_is_equal(rows.list[4].label, "media_player_swap_panes"),
                "Swap Panes follows the layout choices");
@@ -3623,6 +3634,7 @@ static void check_video_views(ozone_handle_t *ozone)
    ozone_player_action(ozone, MENU_ACTION_DOWN);
    ozone_player_action(ozone, MENU_ACTION_OK);
    CHECK(!ozone->player.active && !ozone->player.focus, "Stop releases the player");
+   settings->bools.menu_show_load_content = show_load;
    settings->uints.media_player_game_share = share;
    settings->bools.media_player_swap_panes = swap;
    settings->bools.media_player_split_game = split_game;

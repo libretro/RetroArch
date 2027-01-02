@@ -20,6 +20,12 @@ static bool ozone_views_open(const ozone_handle_t *ozone)
    return string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR);
 }
 
+static bool ozone_views_has_player(const menu_rows_t *rows)
+{
+   return rows && rows->size && string_is_equal(rows->list[rows->size - 1].label,
+         MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR);
+}
+
 static ozone_views_cell_t ozone_views_cell(const ozone_handle_t *ozone,
       unsigned dims, int count, int i)
 {
@@ -28,14 +34,28 @@ static ozone_views_cell_t ozone_views_cell(const ozone_handle_t *ozone,
    int top = ozone->dimensions.header_height;
    int body = MAX(1, h - top - (int)ozone->dimensions.footer_height);
    int gap = MAX(2, MIN(w, body) / 42);
-   int cols = w < h ? 2 : MAX(1, count - OZONE_VIEW_MODES);
-   int rows = MAX(1, (count - OZONE_VIEW_MODES + cols - 1) / cols);
-   int bottom = top + body - MAX(body / 7, gap * 3);
+   bool player = ozone_views_has_player(MENU_LIST_GET_SELECTION(
+         menu_state_get_ptr()->entries.list, 0));
+   int cards = player ? count - 1 : count;
+   int cols = w < h ? 2 : MAX(1, cards - OZONE_VIEW_MODES);
+   int rows = MAX(1, (cards - OZONE_VIEW_MODES + cols - 1) / cols);
+   int strip = player ? body / 6 : 0;
+   int bottom = top + body - MAX(body / 7, gap * 3) - strip;
    int split = top + (bottom - top) * (w < h ? 35 : 59) / 100;
    int row = i < OZONE_VIEW_MODES ? 0 : (i - OZONE_VIEW_MODES) / cols;
    int pitch;
+   if (player && i == cards)
+   {
+      c.first = i;
+      c.columns = 1;
+      c.x = 2 * gap;
+      c.y = bottom + gap;
+      c.w = MAX(1, w - 4 * gap);
+      c.h = MAX(1, strip - 2 * gap);
+      return c;
+   }
    c.first = i < OZONE_VIEW_MODES ? 0 : OZONE_VIEW_MODES + row * cols;
-   c.columns = MIN(i < OZONE_VIEW_MODES ? OZONE_VIEW_MODES : cols, count - c.first);
+   c.columns = MIN(i < OZONE_VIEW_MODES ? OZONE_VIEW_MODES : cols, cards - c.first);
    pitch = (w - gap * 2) / MAX(1, c.columns);
    c.x = gap * 2 + (i - c.first) * pitch;
    c.y = (i < OZONE_VIEW_MODES ? top : split + row * ((bottom - split) / rows)) + gap;
@@ -70,11 +90,20 @@ static unsigned ozone_views_mode(const settings_t *settings)
 static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
 {
    struct menu_state *st = menu_state_get_ptr();
-   int count = (int)MENU_LIST_GET_SELECTION(st->entries.list, 0)->size;
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+   int count = (int)rows->size;
    int i = (int)st->selection_ptr;
    ozone_views_cell_t c;
    if (i < 0 || i >= count)
       return false;
+   if (i == count - 1 && ozone_views_has_player(rows)
+         && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT))
+   {
+      if (!ozone->player.active)
+         return false; /* Use the normal Load Content callback. */
+      ozone->player.focus = 1;
+      return true;
+   }
 #if OZONE_VIEW_MODES == 4
    if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i == OZONE_VIEW_MODES + 1)
    {
@@ -180,7 +209,19 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       float tint[16];
       char value[128];
       uint32_t color = 0x4DA8FF;
-      if (i < OZONE_VIEW_MODES)
+      bool player = i == count - 1 && ozone_views_has_player(rows);
+      const ozone_player_view_t *view = &ozone->player.pages[gfx_media_read_slot(&ozone->player.slots)];
+      if (player)
+      {
+         glyph = view->active ? (view->ready && view->state.paused
+               ? OZ_VIEW_PAUSE : OZ_HOME_RESUME) : OZ_HOME_LOAD;
+         color = ozone_home_style[glyph].color;
+         label = view->active && view->title[0] ? view->title
+               : msg_hash_to_str(view->active ? MSG_OZONE_VIEW_PLAYBACK
+                  : MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST);
+         help = view->active ? MSG_OZONE_VIEW_PLAYBACK_HELP : MSG_OZONE_VIEW_BROWSE_HELP;
+      }
+      else if (i < OZONE_VIEW_MODES)
       {
          glyph = i == 0 ? OZ_VIEW_FULL : i == 1 ? OZ_VIEW_MENU :
                i == 2 ? OZ_VIEW_QUEUE : OZ_VIEW_GAME;
@@ -264,6 +305,34 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       gfx_display_set_alpha(tint, checked ? 0.26f : focus ? 0.18f : 0.08f);
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, c.x, c.y, c.w, c.h, tint);
       gfx_display_set_alpha(tint, 1.0f);
+      if (player)
+      {
+         int cy = c.y + c.h / 2;
+         int icon = MIN(c.h, c.w / 6);
+         int text_x = c.x + icon + gap;
+         int clock_width = view->active && view->ready && c.w > 12 * line ? 6 * line : 0;
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, glyph,
+               c.x + icon / 2, cy, icon * 3 / 4, tint);
+         if (view->active && view->ready && view->state.duration_us > 0)
+         {
+            int fill = (int)(c.w * MIN(1.0, MAX(0.0,
+                  (double)view->state.position_us / view->state.duration_us)));
+            if (fill)
+               gfx_display_draw_quad(disp, userdata, dims, c.x, c.y + c.h - border,
+                     VIDEO_SCALE_PACK(fill, border), dims, tint, NULL);
+         }
+         gfx_display_blend_end(disp->dispctx, userdata);
+         ozone_home_text_aligned(ozone, dims, label, text_x, cy,
+               MAX(1, c.w - icon - clock_width - 3 * gap), ozone->theme->text_rgba, false, true);
+         if (clock_width)
+         {
+            menu_media_controls_time(value, sizeof(value), view->state.position_us,
+                  view->state.duration_us);
+            ozone_home_text(ozone, dims, value, c.x + c.w - gap - clock_width / 2,
+                  cy, clock_width, ozone->theme->text_rgba, false);
+         }
+         continue;
+      }
 #if OZONE_VIEW_MODES == 4
       if (((glyph == OZ_VIEW_MENU && checked)
                || id == MENU_ENUM_LABEL_MEDIA_PLAYER_PIP_DIVISOR) && size >= 16)

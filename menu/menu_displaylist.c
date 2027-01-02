@@ -17285,6 +17285,9 @@ unsigned menu_displaylist_build_list(
 #endif
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_PAUSE_LIBRETRO, PARSE_ONLY_BOOL, false);
+         if (settings->bools.menu_show_load_content)
+            count += menu_entries_append_action(list, MSG_OZONE_VIEW_PLAYBACK,
+                  MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
          break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
          count += menu_displaylist_screen_layout_rows(list, settings, NULL,
