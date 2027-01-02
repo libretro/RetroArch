@@ -179,6 +179,13 @@ def main():
             run([str(exe_capture)])
 
             mesh = (HERE / "mesh_stream_mock.m").read_text(encoding="utf-8")
+            for marker, start, end in (
+                ("PIPELINE_RESULT", "@interface RArchMetalRenderPipeline", "#endif\n@end"),
+                ("MESH_PREPARE", "static enum video_texture_update metal_mesh_prepare(", "\n}"),
+            ):
+                pos = source.index(start)
+                mesh = mesh.replace("/* " + marker + " */",
+                                    source[pos:source.index(end, pos) + len(end)])
             start = source.index('static bool metal_display_draw_mesh(')
             method = source[start:source.index('static void metal_display_draw(', start)]
             mesh = mesh.replace('/* SHIPPING_MESH_DRAW */', method)

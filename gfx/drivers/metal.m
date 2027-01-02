@@ -313,6 +313,8 @@ typedef struct
 
 #define METAL_DISPLAY_MESHES 4
 
+@class RArchMetalRenderPipeline;
+
 /* What gfx_display draws with */
 typedef struct
 {
@@ -320,10 +322,7 @@ typedef struct
    MTLScissorRect scissor;
    Uniforms uniforms;
    /* gfx_display meshes: the pipelines, and each mesh's buffers by id */
-   __unsafe_unretained id<MTLRenderPipelineState> mesh_state;
-   __unsafe_unretained id<MTLRenderPipelineState> mesh_state_f16; /* the HDR UI overlay's */
-   __unsafe_unretained id<MTLRenderPipelineState> music_state;
-   __unsafe_unretained id<MTLRenderPipelineState> music_state_f16;
+   __unsafe_unretained RArchMetalRenderPipeline *mesh_pipeline[2]; /* regular, music */
    __unsafe_unretained id<MTLBuffer> mesh_vbo[METAL_DISPLAY_MESHES];
    __unsafe_unretained id<MTLBuffer> mesh_ibo[METAL_DISPLAY_MESHES];
    uint64_t mesh_last[METAL_DISPLAY_MESHES];
@@ -335,8 +334,6 @@ typedef struct
    __unsafe_unretained Texture *white;
    bool blend;
    bool scissor_on;
-   bool mesh_state_failed;
-   bool music_state_failed;
 } metal_display_t;
 
 @interface MetalDriver : NSObject<MTKViewDelegate>
@@ -1318,8 +1315,6 @@ static void buffer_chain_discard(buffer_chain_t *chain);
  * kept, since a streaming texture updates every frame. */
 @property (nonatomic, readwrite, strong) id<MTLBuffer> staging;
 @end
-
-@class RArchMetalRenderPipeline;
 
 /* Effect descriptors are immutable for the lifetime of the process. */
 typedef struct metal_effect
@@ -4347,10 +4342,8 @@ static void metal_display_free(metal_display_t *disp)
       RARCH_STRUCT_ASSIGN(disp->mesh_ibo[i], nil);
    }
    RARCH_STRUCT_ASSIGN(disp->ribbon_vbo, nil);
-   RARCH_STRUCT_ASSIGN(disp->music_state, nil);
-   RARCH_STRUCT_ASSIGN(disp->music_state_f16, nil);
-   RARCH_STRUCT_ASSIGN(disp->mesh_state, nil);
-   RARCH_STRUCT_ASSIGN(disp->mesh_state_f16, nil);
+   RARCH_STRUCT_ASSIGN(disp->mesh_pipeline[0], nil);
+   RARCH_STRUCT_ASSIGN(disp->mesh_pipeline[1], nil);
    RARCH_STRUCT_ASSIGN(disp->white, nil);
 }
 
@@ -4418,96 +4411,62 @@ static void metal_display_draw_pipeline(metal_display_t *disp,
    disp->uniforms.time = disp_get_ptr()->effect_time;
 }
 
-/* gfx_display meshes. The shader is compiled here from its source
- * rather than taken from the library the others come from, so a device
- * or OS that cannot compile it draws its meshes streamed instead. */
-static bool metal_display_init_mesh(metal_display_t *disp)
+/* Both mesh layouts start with position and normalized texture coordinates.
+ * Only ordinary meshes read the packed vertex color. */
+static MTLRenderPipelineDescriptor *metal_mesh_descriptor(metal_context_t *context,
+      bool music)
 {
-   NSError *err                     = nil;
-   id<MTLLibrary> lib               = disp->context->library;
-   MTLVertexDescriptor *vd;
-   MTLRenderPipelineDescriptor *psd;
-   MTLRenderPipelineColorAttachmentDescriptor *ca;
-
-   disp->mesh_state_failed = YES;
-
-   /* Read as stored: three floats, then two 16-bit and four 8-bit
-    * normalised integers */
-   vd                                      = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
-   vd.attributes[0].offset                 = 0;
-   vd.attributes[0].format                 = MTLVertexFormatFloat3;
-   vd.attributes[0].bufferIndex            = BufferIndexPositions;
-   vd.attributes[1].offset                 = 12;
-   vd.attributes[1].format                 = MTLVertexFormatUShort2Normalized;
-   vd.attributes[1].bufferIndex            = BufferIndexPositions;
-   vd.attributes[2].offset                 = 16;
-   vd.attributes[2].format                 = MTLVertexFormatUChar4Normalized;
-   vd.attributes[2].bufferIndex            = BufferIndexPositions;
+   MTLVertexDescriptor *vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   vd.attributes[0].format      = MTLVertexFormatFloat3;
+   vd.attributes[0].bufferIndex = BufferIndexPositions;
+   vd.attributes[1].offset      = 12;
+   vd.attributes[1].format      = MTLVertexFormatUShort2Normalized;
+   vd.attributes[1].bufferIndex = BufferIndexPositions;
+   if (!music)
+   {
+      vd.attributes[2].offset      = 16;
+      vd.attributes[2].format      = MTLVertexFormatUChar4Normalized;
+      vd.attributes[2].bufferIndex = BufferIndexPositions;
+   }
    vd.layouts[BufferIndexPositions].stride = sizeof(gfx_display_mesh_vertex_t);
-
-   psd                            = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-   psd.label                      = @"mesh";
-   ca                             = psd.colorAttachments[0];
-   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
+   ca.pixelFormat = context->hdr_enabled ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
    ca.blendingEnabled             = YES;
    ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
    ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+   ca.sourceAlphaBlendFactor      = context->hdr_enabled ? MTLBlendFactorSourceAlpha : MTLBlendFactorOne;
    ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-   psd.sampleCount                = 1;
-   psd.vertexDescriptor           = vd;
-   psd.vertexFunction             = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"mesh_vertex"]);
-   psd.fragmentFunction           = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"mesh_fragment"]);
-   if (!psd.vertexFunction || !psd.fragmentFunction)
-      return NO;
-   RARCH_STRUCT_ASSIGN(disp->mesh_state, RARCH_AUTORELEASE_R(
-            metal_context_sdr_state(disp->context, psd, &err)));
-   RARCH_STRUCT_ASSIGN(disp->mesh_state_f16,
-         RARCH_AUTORELEASE_R(metal_context_twin_f16(disp->context, psd)));
-   if (!disp->mesh_state)
-   {
-      RARCH_WARN("[Metal] Mesh pipeline unavailable, meshes are streamed: %s.\n",
-            err ? err.localizedDescription.UTF8String : "");
-      return NO;
-   }
-   disp->mesh_state_failed = NO;
-   return YES;
+   psd.label            = music ? @"music" : @"mesh";
+   psd.vertexDescriptor = vd;
+   psd.vertexFunction   = RARCH_AUTORELEASE_R([context->library
+         newFunctionWithName:(music ? @"music_vertex" : @"mesh_vertex")]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library
+         newFunctionWithName:(music ? @"music_fragment" : @"mesh_fragment")]);
+   return psd.vertexFunction && psd.fragmentFunction ? psd : nil;
 }
 
-/* The slot whose buffers hold @mesh, made the first time it is drawn;
- * the one drawn longest ago gives way when all are taken. A command
- * buffer keeps what it draws from alive, so letting go of a buffer here
- * is safe while a frame still reads it. -1 when none can be had. */
-static bool metal_display_init_music(metal_display_t *disp)
+/* Return a temporary drop while compiling so music can retry the same
+ * spectrum row. A permanent refusal selects the CPU path. */
+static enum video_texture_update metal_mesh_prepare(metal_display_t *disp, bool music)
 {
-   NSError *err = nil;
-   id<MTLLibrary> lib = disp->context->library;
-   MTLVertexDescriptor *vd;
-   MTLRenderPipelineDescriptor *psd;
-   disp->music_state_failed = YES;
-   vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
-   vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;
-   vd.attributes[0].bufferIndex = BufferIndexPositions;
-   vd.attributes[1].format = MTLVertexFormatUShort2Normalized; vd.attributes[1].offset = 12;
-   vd.attributes[1].bufferIndex = BufferIndexPositions;
-   vd.layouts[BufferIndexPositions].stride = sizeof(gfx_display_mesh_vertex_t);
-   psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-   psd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-   psd.colorAttachments[0].blendingEnabled = YES;
-   psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-   psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-   psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
-   psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-   psd.vertexDescriptor = vd;
-   psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_vertex"]);
-   psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_fragment"]);
-   if (!psd.vertexFunction || !psd.fragmentFunction) return NO;
-   RARCH_STRUCT_ASSIGN(disp->music_state, RARCH_AUTORELEASE_R(
-            metal_context_sdr_state(disp->context, psd, &err)));
-   RARCH_STRUCT_ASSIGN(disp->music_state_f16,
-         RARCH_AUTORELEASE_R(metal_context_twin_f16(disp->context, psd)));
-   disp->music_state_failed = disp->music_state == nil;
-   return disp->music_state != nil;
+   RArchMetalRenderPipeline *result = disp->mesh_pipeline[music];
+   if (!result)
+   {
+      MTLRenderPipelineDescriptor *psd;
+      result = RARCH_AUTORELEASE_R([RArchMetalRenderPipeline new]);
+      if (!result)
+         return VIDEO_TEXTURE_UPDATE_DROPPED;
+      RARCH_STRUCT_ASSIGN(disp->mesh_pipeline[music], result);
+      psd = metal_mesh_descriptor(disp->context, music);
+      if (psd)
+         metal_compile_render_pipeline(disp->context, result, psd);
+      else
+         __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
+   }
+   if (!__atomic_load_n(&result->ready, __ATOMIC_ACQUIRE))
+      return VIDEO_TEXTURE_UPDATE_DROPPED;
+   return result->state ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
 }
 
 static enum video_texture_update metal_display_update_music(
@@ -4516,11 +4475,14 @@ static enum video_texture_update metal_display_update_music(
 {
    BufferRange range;
    id<MTLBlitCommandEncoder> bce;
-   if (!disp->music_state && !disp->music_state_failed) metal_display_init_music(disp);
-   if (!disp->music_state || !texture || !pixels || row >= 256
+   enum video_texture_update status;
+   if (!texture || !pixels || row >= 256
          || texture.texture.width != 484 || texture.texture.height != 256
          || (texture.texture.pixelFormat != MTLPixelFormatBGRA8Unorm
             && texture.texture.pixelFormat != MTLPixelFormatRGBA8Unorm)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   status = metal_mesh_prepare(disp, true);
+   if (status != VIDEO_TEXTURE_UPDATE_DONE)
+      return status;
    if (!metal_context_alloc_range(disp->context, &range, 2048)) return VIDEO_TEXTURE_UPDATE_DROPPED;
    memcpy(range.data, pixels, 484 * 4);
    bce = [metal_context_blit_command_buffer(disp->context) blitCommandEncoder];
@@ -4605,17 +4567,9 @@ static bool metal_display_draw_mesh(metal_display_t *disp,
 
    if (!mesh || tex == nil || !rce)
       return NO;
-   if (mesh->music)
-   {
-      if (!disp->music_state && !disp->music_state_failed) metal_display_init_music(disp);
-      state = (disp->context->hdr_enabled && disp->music_state_f16) ? disp->music_state_f16 : disp->music_state;
-   }
-   else
-   {
-      if (!disp->mesh_state && !disp->mesh_state_failed) metal_display_init_mesh(disp);
-      state = (disp->context->hdr_enabled && disp->mesh_state_f16) ? disp->mesh_state_f16 : disp->mesh_state;
-   }
-   if (!state) return NO;
+   if (metal_mesh_prepare(disp, mesh->music != NULL) != VIDEO_TEXTURE_UPDATE_DONE)
+      return NO;
+   state = disp->mesh_pipeline[mesh->music != NULL]->state;
    if (!mesh->id)
    {
       const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;

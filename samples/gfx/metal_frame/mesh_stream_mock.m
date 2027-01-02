@@ -6,7 +6,7 @@ typedef struct { float v[4]; } vector_float4;
 typedef struct { vector_float4 columns[4]; } matrix_float4x4;
 static vector_float4 simd_make_float4(float a, float b, float c, float d)
 { vector_float4 v = { { a, b, c, d } }; return v; }
-@protocol MTLRenderPipelineState
+@protocol MTLRenderPipelineState <NSObject>
 @end
 typedef struct { NSUInteger width, height, depth; } MTLSize;
 typedef struct { NSUInteger x, y, z; } MTLOrigin;
@@ -98,19 +98,39 @@ static id<MTLRenderCommandEncoder> metal_context_rce(metal_context_t *context) {
 static MeshContext *metal_context_blit_command_buffer(metal_context_t *context) { return context; }
 static bool metal_context_alloc_range(metal_context_t *context, BufferRange *range, NSUInteger length)
 { if (context->refuse) return false; assert(length == 60 || length == 2048); MeshBuffer *b = [MeshBuffer new]; memset(b->bytes, 0xab, sizeof(b->bytes)); [context->stores addObject:b]; range->buffer = b; range->offset = 128; range->data = b->bytes + 128; [b release]; return true; }
+/* PIPELINE_RESULT */
 typedef struct
 {
    metal_context_t *context;
-   id mesh_state, mesh_state_f16, music_state, music_state_f16;
+   RArchMetalRenderPipeline *mesh_pipeline[2];
    id mesh_vbo[4], mesh_ibo[4];
    uint64_t mesh_last[4], mesh_draws;
    struct { matrix_float4x4 projectionMatrix; } uniforms;
    unsigned scissor;
-   bool scissor_on, mesh_state_failed, music_state_failed;
+   bool scissor_on;
 } metal_display_t;
 static Texture *metal_display_white(metal_display_t *disp) { (void)disp; return nil; }
-static bool metal_display_init_mesh(metal_display_t *disp) { (void)disp; return false; }
-static bool metal_display_init_music(metal_display_t *disp) { disp->music_state = disp->context; return true; }
+#define RARCH_AUTORELEASE_R(x) [(x) autorelease]
+#define RARCH_STRUCT_ASSIGN(dst, src) do { (dst) = [(src) retain]; } while (0)
+typedef NSObject MTLRenderPipelineDescriptor;
+static unsigned requests;
+static MTLRenderPipelineDescriptor *metal_mesh_descriptor(metal_context_t *ctx, bool music)
+{
+   assert(music == (requests != 0));
+   return ctx;
+}
+static void metal_compile_render_pipeline(metal_context_t *ctx,
+      RArchMetalRenderPipeline *result, MTLRenderPipelineDescriptor *psd)
+{
+   assert(ctx == psd && !result->ready);
+   requests++;
+}
+static void finish_pipeline(RArchMetalRenderPipeline *result, id state)
+{
+   result->state = [state retain];
+   __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
+}
+/* MESH_PREPARE */
 /* SHIPPING_MUSIC_UPLOAD */
 static int metal_display_mesh_slot(metal_display_t *disp, const gfx_display_mesh_t *mesh) { (void)disp; (void)mesh; return -1; }
 /* SHIPPING_MESH_DRAW */
@@ -129,8 +149,11 @@ int main(void)
    float mvp[16] = { [12] = 3, -1, 5, 2 }, tint[4] = { 1, 1, 1, 1 };
    MeshBuffer *first;
    uint8_t row[1936];
-   memset(&display, 0, sizeof(display)); display.context = context; display.mesh_state = context;
+   memset(&display, 0, sizeof(display)); display.context = context;
    memset(&mesh, 0, sizeof(mesh)); mesh.vertices = (gfx_display_mesh_vertex_t*)&stream; mesh.vertex_count = 3;
+   assert(!metal_display_draw_mesh(&display, &mesh, mvp, (uintptr_t)texture, tint, VIDEO_SCALE_PACK(640, 480)));
+   assert(!writes && requests == 1 && !context->encoder->draws);
+   finish_pipeline(display.mesh_pipeline[0], context);
    assert(metal_display_draw_mesh(&display, &mesh, mvp, (uintptr_t)texture, tint, VIDEO_SCALE_PACK(640, 480)));
    first = context->encoder->buffer;
    assert(context->encoder->offset == 128 && context->encoder->draws == 1);
@@ -142,6 +165,10 @@ int main(void)
    context->refuse = NO; short_write = true;
    assert(!metal_display_draw_mesh(&display, &mesh, mvp, (uintptr_t)texture, tint, VIDEO_SCALE_PACK(640, 480)) && context->encoder->draws == 2);
    memset(row, 0x37, sizeof(row));
+   assert(metal_display_update_music(&display, texture, 255, row) == VIDEO_TEXTURE_UPDATE_DROPPED);
+   assert(metal_display_update_music(&display, texture, 255, row) == VIDEO_TEXTURE_UPDATE_DROPPED);
+   assert(requests == 2 && !context->blit->rows);
+   finish_pipeline(display.mesh_pipeline[1], context);
    assert(metal_display_update_music(&display, texture, 255, row) == VIDEO_TEXTURE_UPDATE_DONE);
    memset(row, 0, sizeof(row));
    assert(context->blit->rows == 1 && context->blit->offset == 128);
@@ -149,6 +176,13 @@ int main(void)
    context->refuse = YES;
    assert(metal_display_update_music(&display, texture, 0, row) == VIDEO_TEXTURE_UPDATE_DROPPED);
    assert(metal_display_update_music(&display, texture, 256, row) == VIDEO_TEXTURE_UPDATE_REFUSED);
+   [display.mesh_pipeline[0] release];
+   [display.mesh_pipeline[1] release];
+   display.mesh_pipeline[1] = nil;
+   assert(metal_mesh_prepare(&display, true) == VIDEO_TEXTURE_UPDATE_DROPPED);
+   finish_pipeline(display.mesh_pipeline[1], nil);
+   assert(metal_mesh_prepare(&display, true) == VIDEO_TEXTURE_UPDATE_REFUSED && requests == 3);
+   [display.mesh_pipeline[1] release];
    [texture release]; [context release]; [pool drain];
    puts("PASS: shipping Metal mesh draw uses the offset frame lend and preserves queued geometry");
    return 0;
