@@ -22,6 +22,8 @@
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
+#include <compat/strl.h>
 #include <time/rtime.h>
 #include <retro_miscellaneous.h>
 
@@ -30,6 +32,9 @@
 #include "verbosity.h"
 
 #include "core_backup.h"
+#ifdef HAVE_CORE_SIGNATURES
+#include "core_install_check.h"
+#endif
 
 /* Holds all entries in a core backup list */
 struct core_backup_list
@@ -348,6 +353,106 @@ enum core_backup_type core_backup_get_core_path(
 
 /*************************/
 /* Backup List Functions */
+/* Heap: this runs on the task thread's small stack as well */
+static char *core_backup_note_path(const char *staged_path)
+{
+   size_t len = strlen(staged_path);
+   char  *s   = (char*)malloc(len + sizeof(".moved"));
+   if (s)
+   {
+      memcpy(s, staged_path, len);
+      memcpy(s + len, ".moved", sizeof(".moved"));
+   }
+   return s;
+}
+
+void core_backup_note_move(const char *staged_path, const char *backup_path)
+{
+   char *note = core_backup_note_path(staged_path);
+   /* Without one there is only no putting back */
+   if (note && !filestream_write_file(note, backup_path, strlen(backup_path)))
+      filestream_delete(note);
+   free(note);
+}
+
+void core_backup_note_done(const char *staged_path)
+{
+   char *note = core_backup_note_path(staged_path);
+   if (note && path_is_valid(note))
+      filestream_delete(note);
+   free(note);
+}
+
+/* @folder is .<core filename>.staging in @dir */
+static void core_backup_recover_one(const char *dir, const char *folder,
+      size_t name_len)
+{
+   char name[NAME_MAX_LENGTH];
+   char core_path[PATH_MAX_LENGTH];
+   void *backup  = NULL;
+   int64_t len   = 0;
+   char *note;
+
+   if (name_len >= sizeof(name))
+      return;
+   memcpy(name, folder + 1, name_len);
+   name[name_len] = '\0';
+   fill_pathname_join_special(core_path, dir, folder, sizeof(core_path));
+   fill_pathname_slash(core_path, sizeof(core_path));
+   strlcat(core_path, name, sizeof(core_path));
+   if (!(note = core_backup_note_path(core_path)))
+      return;
+   fill_pathname_join_special(core_path, dir, name, sizeof(core_path));
+   /* Only a backup, and only one of this core: an archive may have put
+    * anything in there */
+   if (     path_is_valid(note)
+         && filestream_read_file(note, &backup, &len)
+         && len > 0
+         && strlen((const char*)backup) == (size_t)len
+         && core_backup_get_core_path((const char*)backup, dir,
+               core_path, sizeof(core_path)) == CORE_BACKUP_TYPE_ARCHIVE
+         && string_is_equal(path_basename(core_path), name)
+         && !path_is_valid(core_path))
+   {
+      if (filestream_rename((const char*)backup, core_path) == 0)
+      {
+         RARCH_WARN("[Core Backup] The update of \"%s\" was cut off, the core it was to replace is put back.\n",
+               core_path);
+#ifdef HAVE_CORE_SIGNATURES
+         core_install_end_aside_sig(core_path, false);
+         core_install_drop_sig((const char*)backup);
+#endif
+      }
+      else
+         RARCH_ERR("[Core Backup] Cannot put back \"%s\" from \"%s\".\n",
+               core_path, (const char*)backup);
+   }
+   /* Kept while the backup is on a drive that is not there */
+   if (backup && (path_is_valid(core_path) || !*(const char*)backup
+            || !path_dir_is_away((const char*)backup)))
+      filestream_delete(note);
+   free(backup);
+   free(note);
+}
+
+void core_backup_recover_moved(const char *dir_libretro)
+{
+   static const char ext[] = ".staging";
+   struct RDIR *rdir;
+   if (     !dir_libretro || !*dir_libretro || path_is_share(dir_libretro)
+         || !(rdir = retro_opendir_include_hidden(dir_libretro, true)))
+      return;
+   while (retro_readdir(rdir))
+   {
+      const char *name = retro_dirent_get_name(rdir);
+      size_t len       = name ? strlen(name) : 0;
+      if (     len > sizeof(ext) && *name == '.'
+            && !memcmp(name + len - (sizeof(ext) - 1), ext, sizeof(ext)))
+         core_backup_recover_one(dir_libretro, name, len - sizeof(ext));
+   }
+   retro_closedir(rdir);
+}
+
 /*************************/
 
 /**************************************/

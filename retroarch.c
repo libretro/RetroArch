@@ -229,6 +229,7 @@
 #include "config.features.h"
 #include "content.h"
 #include "core_info.h"
+#include "core_backup.h"
 #include "core_session.h"
 #include "gfx/video_session_hw.h"
 #include "dynamic.h"
@@ -5662,6 +5663,15 @@ bool command_event(enum event_command cmd, void *data)
             if (dir_libretro && *dir_libretro)
             {
                bool cache_supported = false;
+#if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_DYNAMIC)
+               /* Once a start, ahead of any update */
+               static bool recovered;
+               if (!recovered)
+               {
+                  recovered = true;
+                  core_backup_recover_moved(dir_libretro);
+               }
+#endif
 
                core_info_init_list(path_libretro_info,
                      dir_libretro,

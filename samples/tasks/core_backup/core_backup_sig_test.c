@@ -58,7 +58,8 @@ static int  g_err_count;
 static char g_err_last[256];
 static bool g_err_expected;
 
-bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+static bool g_away;
+bool path_dir_is_away(const char *dir) { (void)dir; return g_away; }
 settings_t *config_get_ptr(void)
 {
    static settings_t settings;
@@ -581,6 +582,100 @@ static void test_move_fails_cancelled(void)
    CHECK(count(g_backups, ".tmp", NULL, 0) == 0);
    path_rmdir(staging);
 }
+
+#ifndef _WIN32
+#include <sys/wait.h>
+
+static int RETRO_CALLCONV die_at_core(const char *old_path,
+      const char *new_path)
+{
+   if (!strcmp(new_path, g_core))
+      _exit(7);
+   return retro_vfs_file_rename_impl(old_path, new_path);
+}
+
+static const char *staging_aside(const char *path)
+{
+   static char s[300];
+   snprintf(s, sizeof(s), "%s.aside", path);
+   return s;
+}
+
+/* An update cut off with the old core in the backups and the new one not
+ * in yet: the next start puts the old one back, its .sig with it */
+static void test_move_cut_off(void)
+{
+   char staging[300];
+   char staged[300];
+   char note[300];
+   char b[300];
+   int status = 0;
+   pid_t pid;
+   printf("[install cut off between the moves]\n");
+   empty_backups();
+   install(9, fx_sig_older, sizeof(fx_sig_older));
+   fill_pathname_join_special(staging, g_cores, "." FX_NAME ".staging",
+         sizeof(staging));
+   fill_pathname_join_special(staged, staging, FX_NAME, sizeof(staged));
+   snprintf(note, sizeof(note), "%s.moved", staged);
+   path_mkdir(staging);
+   put(staged, fx_core, FX_CORE_SIZE);
+   fflush(NULL);
+   if ((pid = fork()) == 0)
+   {
+      static struct retro_vfs_interface iface;
+      struct retro_vfs_interface_info info;
+      iface.rename                    = die_at_core;
+      info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+      info.iface                      = &iface;
+      filestream_vfs_init(&info);
+      task_push_core_backup_install(g_core, staged, "Test Core", 0, 1,
+            g_assets, true, NULL, NULL);
+      pump();
+      _exit(1);
+   }
+   CHECK(pid > 0 && waitpid(pid, &status, 0) == pid
+         && WIFEXITED(status) && WEXITSTATUS(status) == 7);
+   CHECK(!path_is_valid(g_core) && path_is_valid(note));
+   CHECK(count(g_backups, ".lcbk", b, sizeof(b)) == 1);
+
+   /* The backup is not there, and may come back with its drive */
+   CHECK(filestream_rename(b, staging_aside(b)) == 0);
+   g_away = true;
+   core_backup_recover_moved(g_cores);
+   CHECK(!path_is_valid(g_core) && path_is_valid(note));
+   CHECK(filestream_rename(staging_aside(b), b) == 0);
+
+   /* The folder it leaves empty looks like a drive that is gone */
+   core_backup_recover_moved(g_cores);
+   g_away = false;
+   fx_core[9] ^= 0x01;
+   CHECK(same(g_core, fx_core, FX_CORE_SIZE));
+   fx_core[9] ^= 0x01;
+   CHECK(same(g_core_sig, fx_sig_older, sizeof(fx_sig_older)));
+   CHECK(!path_is_valid(g_core_old) && !path_is_valid(note));
+   CHECK(count(g_backups, ".lcbk", NULL, 0) == 0);
+   CHECK(count(g_backups, ".sig", NULL, 0) == 0);
+
+   /* A note of something else than a backup of this core does nothing */
+   filestream_delete(g_core);
+   put(note, staged, strlen(staged));
+   core_backup_recover_moved(g_cores);
+   CHECK(!path_is_valid(g_core) && path_is_valid(staged));
+   CHECK(!path_is_valid(note));
+
+   /* nor does any, once there is a core */
+   put(g_core, g_old, sizeof(g_old));
+   make_backup(b, sizeof(b), g_backups, fx_core, FX_CORE_SIZE, NULL, 0);
+   put(note, b, strlen(b));
+   core_backup_recover_moved(g_cores);
+   CHECK(same(g_core, g_old, sizeof(g_old)) && path_is_valid(b));
+   CHECK(!path_is_valid(note));
+   filestream_delete(staged);
+   path_rmdir(staging);
+   empty_backups();
+}
+#endif
 
 /* A .sig.old a crash left beside a core with none never comes back as
  * its .sig when the new core can't go in */
@@ -1215,6 +1310,9 @@ int main(void)
    test_move_fails_keeps_sig();
    test_move_fails_stray();
    test_move_fails_cancelled();
+#ifndef _WIN32
+   test_move_cut_off();
+#endif
    test_backed_up_install_drops_sig();
 #ifdef HAVE_CORE_SIGNING_TEST_KEY
    CHECK(core_trust_runtime_init(store, g_cores, "so"));

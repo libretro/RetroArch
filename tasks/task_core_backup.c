@@ -765,6 +765,8 @@ static void task_core_backup_handler(retro_task_t *task)
                   backup_handle->core_file = NULL;
                }
 
+               core_backup_note_move(backup_handle->staged_path,
+                     backup_handle->backup_path);
                if (filestream_rename(backup_handle->core_path,
                         backup_handle->backup_path) == 0)
                {
@@ -788,6 +790,7 @@ static void task_core_backup_handler(retro_task_t *task)
 #endif
                   if (moved)
                   {
+                     core_backup_note_done(backup_handle->staged_path);
                      backup_handle->installed = true;
                      backup_handle->success   = true;
                      backup_handle->status    =
@@ -798,6 +801,7 @@ static void task_core_backup_handler(retro_task_t *task)
                   filestream_rename(backup_handle->backup_path,
                         backup_handle->core_path);
                }
+               core_backup_note_done(backup_handle->staged_path);
 
                RARCH_LOG("[Core Backup] Cannot move \"%s\" into the backups; copying it instead.\n",
                      backup_handle->core_path);

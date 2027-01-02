@@ -98,6 +98,15 @@ enum core_backup_type core_backup_get_backup_type(const char *backup_path);
  * Returns true if successful */
 bool core_backup_get_backup_crc(char *backup_path, uint32_t *crc);
 
+/* An update moves the old core into the backups, and then the new one,
+ * @staged_path, into its place. Where the old one went is noted beside
+ * the new one in between, for a start after it was cut off there. */
+void core_backup_note_move(const char *staged_path, const char *backup_path);
+void core_backup_note_done(const char *staged_path);
+
+/* Puts back the cores in @dir_libretro that such a note is left of */
+void core_backup_recover_moved(const char *dir_libretro);
+
 /* Fetches core path associated with specified core
  * backup file. Returns detected type of backup
  * file - CORE_BACKUP_TYPE_INVALID indicates that
