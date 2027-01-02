@@ -1193,8 +1193,8 @@ static void gxm_free_texture(gxm_texture_t *texture)
    }
 }
 
-static gxm_texture_t *gxm_create_empty_texture_format(unsigned int w,
-      unsigned int h, SceGxmTextureFormat format)
+static gxm_texture_t *gxm_create_texture_format(unsigned int w,
+      unsigned int h, SceGxmTextureFormat format, bool clear)
 {
    gxm_texture_t *texture;
    void *texture_data;
@@ -1225,8 +1225,8 @@ static gxm_texture_t *gxm_create_empty_texture_format(unsigned int w,
       return NULL;
    }
 
-   /* Clear the texture */
-   memset(texture_data, 0, tex_size);
+   if (clear)
+      memset(texture_data, 0, tex_size);
 
    /* Create the gxm texture */
    sceGxmTextureInitLinear(
@@ -1263,6 +1263,12 @@ static gxm_texture_t *gxm_create_empty_texture_format(unsigned int w,
       texture->palette_UID = 0;
 
    return texture;
+}
+
+static gxm_texture_t *gxm_create_empty_texture_format(unsigned int w,
+      unsigned int h, SceGxmTextureFormat format)
+{
+   return gxm_create_texture_format(w, h, format, true);
 }
 
 static unsigned int gxm_texture_get_stride(const gxm_texture_t *texture)
@@ -1601,15 +1607,10 @@ static void gfx_display_gxm_scissor_end(void *data, unsigned video_dims)
 /* A texture holding all of @atlas, at its size */
 static gxm_texture_t *gxm_font_make_texture(struct font_atlas *atlas)
 {
-   unsigned j, k;
-   unsigned stride;
-   uint8_t *tex32;
-   const uint8_t *frame32;
-   unsigned pitch;
-   gxm_texture_t *texture = gxm_create_empty_texture_format(
-         atlas->width,
-         atlas->height,
-         SCE_GXM_TEXTURE_FORMAT_U8_R111);
+   unsigned j, stride;
+   uint8_t *dst;
+   gxm_texture_t *texture = gxm_create_texture_format(
+         atlas->width, atlas->height, SCE_GXM_TEXTURE_FORMAT_U8_R111, false);
 
    if (!texture)
       return NULL;
@@ -1618,14 +1619,17 @@ static gxm_texture_t *gxm_font_make_texture(struct font_atlas *atlas)
          SCE_GXM_TEXTURE_FILTER_POINT,
          SCE_GXM_TEXTURE_FILTER_LINEAR);
 
-   stride  = gxm_texture_get_stride(texture);
-   tex32   = sceGxmTextureGetData(&texture->gxm_tex);
-   frame32 = atlas->buffer;
-   pitch   = atlas->width;
-
-   for (j = 0; j < atlas->height; j++)
-      for (k = 0; k < atlas->width; k++)
-         tex32[k + j * stride] = frame32[k + j * pitch];
+   /* Every texel is supplied by the atlas. Only row padding needs clearing. */
+   stride = gxm_texture_get_stride(texture);
+   dst    = sceGxmTextureGetData(&texture->gxm_tex);
+   if (stride == atlas->width)
+      memcpy(dst, atlas->buffer, stride * atlas->height);
+   else
+      for (j = 0; j < atlas->height; j++, dst += stride)
+      {
+         memcpy(dst, atlas->buffer + j * atlas->width, atlas->width);
+         memset(dst + atlas->width, 0, stride - atlas->width);
+      }
 
    atlas->dirty = false;
    return texture;
@@ -1674,6 +1678,15 @@ static void gxm_font_upload_dirty(vita_font_t *font)
    font->atlas->dirty = false;
 }
 
+static bool gxm_font_prepare_texture(vita_font_t *font)
+{
+   if (!font->texture)
+      font->texture = gxm_font_make_texture(font->atlas);
+   else if (font->atlas->dirty)
+      gxm_font_upload_dirty(font);
+   return font->texture != NULL;
+}
+
 static void *gxm_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
@@ -1686,9 +1699,10 @@ static void *gxm_font_init(void *data,
 
    font->vita                     = (vita_video_t*)data;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
       goto error;
 
    font->atlas   = font->font_driver->get_atlas(font->font_data);
@@ -1703,14 +1717,11 @@ static void *gxm_font_init(void *data,
     * frames as swaps may be pending can still be drawing from it */
    atlas->inflight = DISPLAY_MAX_PENDING_SWAPS;
 
-   if (!(font->texture = gxm_font_make_texture(atlas)))
-      goto error;
-
-   font->atlas->dirty = false;
-
    return font;
 
 error:
+   if (font->font_driver && font->font_data)
+      font->font_driver->free(font->font_data);
    free(font);
    return NULL;
 }
@@ -1724,7 +1735,7 @@ static void gxm_font_free(void *data, bool is_threaded)
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
 
-   if (gxm_initialized)
+   if (font->texture && gxm_initialized)
       sceGxmFinish(gxm_context);
    gxm_free_texture(font->texture);
    {
@@ -1782,8 +1793,8 @@ static void gxm_font_render_message(
 #define FONT_LAYOUT_GLYPH(glyph, pen_x, pen_y) \
    do \
    { \
-      if (font->atlas->dirty) \
-         gxm_font_upload_dirty(font); \
+      if (!gxm_font_prepare_texture(font)) \
+         return; \
       gxm_draw_texture_tint_part_scale(font->texture, \
             x + ((glyph)->draw_offset_x + (pen_x)) * scale, \
             y + ((glyph)->draw_offset_y + (pen_y)) * scale, \
@@ -1835,7 +1846,8 @@ static void gxm_font_render_msg(
    if (font->font_driver && font->font_data)
    {
       font->atlas = font->font_driver->get_atlas(font->font_data);
-      if (     font->retired_count < 2
+      if (     font->texture
+            && font->retired_count < 2
             && (   sceGxmTextureGetWidth(&font->texture->gxm_tex)  != font->atlas->width
                 || sceGxmTextureGetHeight(&font->texture->gxm_tex) != font->atlas->height))
       {

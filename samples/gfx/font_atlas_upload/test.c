@@ -203,6 +203,24 @@ typedef struct
    gxm_texture_t *texture;
    struct font_atlas *atlas;
 } vita_font_t;
+#define SCE_GXM_TEXTURE_FORMAT_U8_R111 1
+#define gxm_texture_set_filters(t, min_filter, mag_filter) ((void)0)
+static unsigned gxm_creates;
+static gxm_texture_t *gxm_create_texture_format(unsigned w, unsigned h,
+      unsigned format, bool clear)
+{
+   static gxm_texture_t t;
+   size_t size;
+   assert(!clear && format == SCE_GXM_TEXTURE_FORMAT_U8_R111);
+   if (++gxm_creates == 1)
+      return NULL;
+   t.gxm_tex.width  = w;
+   t.gxm_tex.height = h;
+   size = gxm_texture_get_stride(&t) * h;
+   t.gxm_tex.data = malloc(size);
+   memset(t.gxm_tex.data, 0xEE, size);
+   return &t;
+}
 #include "gxm.inc"
 
 /* ---- RSX ---------------------------------------------------------- */
@@ -527,6 +545,32 @@ int main(void)
       check_two_cells(image, 32);
       assert(gx2_at == image + 26 * 32 + 24 && gx2_len == 5 * 32 + 8);
       free(image);
+   }
+
+   /* GXM: retry the first glyph and initialize even the row padding. */
+   {
+      vita_font_t font;
+      unsigned y;
+      uint8_t *pixels;
+      atlas_grown();
+      font.atlas   = &atlas;
+      font.texture = NULL;
+      assert(!gxm_font_prepare_texture(&font) && atlas.dirty);
+      assert(gxm_font_prepare_texture(&font) && !atlas.dirty);
+      check_texture(font.texture->gxm_tex.data, 32, 32, 32);
+      assert(gxm_font_prepare_texture(&font) && gxm_creates == 2);
+      free(font.texture->gxm_tex.data);
+
+      font.texture = NULL;
+      atlas.width  = 29;
+      assert(gxm_font_prepare_texture(&font));
+      pixels = font.texture->gxm_tex.data;
+      for (y = 0; y < 32; y++, pixels += 32)
+      {
+         assert(!memcmp(pixels, atlas.buffer + y * 29, 29));
+         assert(!pixels[29] && !pixels[30] && !pixels[31]);
+      }
+      free(font.texture->gxm_tex.data);
    }
 
    /* GXM: a texture the atlas outgrew, and an empty dirty box */
