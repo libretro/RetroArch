@@ -23,6 +23,7 @@
 #include <boolean.h>
 
 #include <string/stdstring.h>
+#include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
@@ -100,6 +101,7 @@ enum core_backup_status
    CORE_RESTORE_CHECK_CRC,
    CORE_RESTORE_PRE_ITERATE,
    CORE_RESTORE_ITERATE,
+   CORE_RESTORE_VERIFY,
    CORE_RESTORE_CHECK,
    CORE_RESTORE_END
 };
@@ -125,9 +127,10 @@ typedef struct core_backup_handle
    char *core_name;
    char *backup_path;
    /* Restore only: the file the core is written to - core_path with
-    * any symbolic link resolved - and the temporary beside it that
-    * the restore writes and then renames over it */
+    * any symbolic link resolved */
    char *core_target_path;
+   /* The temporary beside the core, or the backup, that is written and
+    * then renamed to it */
    char *core_tmp_path;
    /* Install mode only: the new core, extracted beside core_path,
     * which this task moves into place once the old core is backed up
@@ -162,6 +165,7 @@ typedef struct core_backup_handle
    bool crc_match;
    bool success;
    bool partial;      /* the backup file is begun, and not whole yet */
+   bool damaged;      /* the backup is not what its name says */
 #ifdef HAVE_CORE_SIGNATURES
    /* A checked restore: the store as the push saw it (NULL: today's
     * restore), the folder it stages in, and for Install and Trust the
@@ -243,6 +247,53 @@ static int core_backup_copy_run(core_backup_handle_t *backup_handle)
       status = RETRO_VFS_COPY_FAILED;
    backup_handle->copy = NULL;
    return status;
+}
+
+/* A backup gets its name once it is whole: one that is cut off, by a
+ * crash or with the power, is not listed, and not taken for the backup
+ * of this core the next time. The same name for each of a core's, so
+ * that what is left of one goes with the next. */
+static bool core_backup_set_tmp_path(core_backup_handle_t *backup_handle)
+{
+   const char *name = path_basename(backup_handle->core_path);
+   size_t dir_len   = path_basename(backup_handle->backup_path)
+         - backup_handle->backup_path;
+   size_t name_len  = strlen(name);
+   if (!(backup_handle->core_tmp_path = (char*)malloc(
+               dir_len + name_len + sizeof(".tmp"))))
+      return false;
+   memcpy(backup_handle->core_tmp_path, backup_handle->backup_path, dir_len);
+   memcpy(backup_handle->core_tmp_path + dir_len, name, name_len);
+   memcpy(backup_handle->core_tmp_path + dir_len + name_len,
+         ".tmp", sizeof(".tmp"));
+   return true;
+}
+
+static void core_backup_whole(retro_task_t *task,
+      core_backup_handle_t *backup_handle)
+{
+   if (filestream_rename(backup_handle->core_tmp_path,
+            backup_handle->backup_path) != 0)
+   {
+      RARCH_ERR("[Core Backup] Failed to write to core backup file: \"%s\".\n",
+            backup_handle->backup_path);
+      task_free_error(task);
+      task_set_error(task, strdup("Failed to write to core backup file."));
+      backup_handle->status = CORE_BACKUP_END;
+      return;
+   }
+   backup_handle->success = true;
+   backup_handle->partial = false;
+#ifdef HAVE_CORE_SIGNATURES
+   core_install_copy_sig(backup_handle->core_path,
+         backup_handle->backup_path);
+#endif
+   /* If this is an automatic backup, check whether
+    * any old backup files should be deleted.
+    * In all other cases, backup is complete */
+   backup_handle->status  = (backup_handle->backup_mode ==
+         CORE_BACKUP_MODE_AUTO) ?
+               CORE_BACKUP_CHECK_HISTORY : CORE_BACKUP_END;
 }
 
 /* These input strings stay with the task through its final callback. */
@@ -762,14 +813,19 @@ static void task_core_backup_handler(retro_task_t *task)
             }
 
             /* Open backup file */
+            if (!core_backup_set_tmp_path(backup_handle))
+            {
+               backup_handle->status = CORE_BACKUP_END;
+               break;
+            }
             backup_handle->partial     = true;
 #if defined(HAVE_COMPRESSION)
             backup_handle->backup_file = intfstream_open_rzip_file(
-                  backup_handle->backup_path, RETRO_VFS_FILE_ACCESS_WRITE);
+                  backup_handle->core_tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
 #else
             /* An uncompressed backup is a plain copy of the core */
             if ((backup_handle->copy = filestream_copy_begin(
-                        backup_handle->core_path, backup_handle->backup_path,
+                        backup_handle->core_path, backup_handle->core_tmp_path,
                         RETRO_VFS_COPY_OVERWRITE)))
             {
                if (backup_handle->core_file)
@@ -781,7 +837,7 @@ static void task_core_backup_handler(retro_task_t *task)
             }
             else
                backup_handle->backup_file = intfstream_open_file(
-                     backup_handle->backup_path, RETRO_VFS_FILE_ACCESS_WRITE,
+                     backup_handle->core_tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
                      RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 #endif
             if (!backup_handle->backup_file && !backup_handle->copy)
@@ -828,17 +884,7 @@ static void task_core_backup_handler(retro_task_t *task)
                   backup_handle->status = CORE_BACKUP_END;
                }
                else if (status == RETRO_VFS_COPY_DONE)
-               {
-                  backup_handle->success = true;
-                  backup_handle->partial = false;
-#ifdef HAVE_CORE_SIGNATURES
-                  core_install_copy_sig(backup_handle->core_path,
-                        backup_handle->backup_path);
-#endif
-                  backup_handle->status  = (backup_handle->backup_mode ==
-                        CORE_BACKUP_MODE_AUTO) ?
-                              CORE_BACKUP_CHECK_HISTORY : CORE_BACKUP_END;
-               }
+                  core_backup_whole(task, backup_handle);
                else
                   task_set_progress(task, (int8_t)((backup_handle->file_data_read * 100)
                         / backup_handle->core_file_size));
@@ -921,19 +967,7 @@ static void task_core_backup_handler(retro_task_t *task)
                   break;
                }
 
-               backup_handle->success = true;
-               backup_handle->partial = false;
-#ifdef HAVE_CORE_SIGNATURES
-               core_install_copy_sig(backup_handle->core_path,
-                     backup_handle->backup_path);
-#endif
-
-               /* If this is an automatic backup, check whether
-                * any old backup files should be deleted.
-                * In all other cases, backup is complete */
-               backup_handle->status  = (backup_handle->backup_mode ==
-                     CORE_BACKUP_MODE_AUTO) ?
-                           CORE_BACKUP_CHECK_HISTORY : CORE_BACKUP_END;
+               core_backup_whole(task, backup_handle);
                break;
             }
 
@@ -1124,7 +1158,7 @@ task_finished:
       core_backup_handle_release_io(backup_handle);
       /* Left there it would be listed, and restored, as a backup */
       if (backup_handle->partial)
-         filestream_delete(backup_handle->backup_path);
+         filestream_delete(backup_handle->core_tmp_path);
    }
    if (task)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -1468,6 +1502,44 @@ static bool core_restore_to_check(core_backup_handle_t *backup_handle)
 }
 #endif
 
+/* Whole, and what its name says: only now does it replace the core */
+static void core_restore_finish(retro_task_t *task,
+      core_backup_handle_t *backup_handle)
+{
+#ifdef HAVE_CORE_SIGNATURES
+   if (core_restore_to_check(backup_handle))
+      return;
+#endif
+   if (filestream_rename(backup_handle->core_tmp_path,
+            backup_handle->core_target_path) != 0)
+   {
+      RARCH_ERR("[Core Restore] Failed to replace core file: \"%s\".\n",
+            backup_handle->core_target_path);
+      task_free_error(task);
+      task_set_error(task, strdup("Failed to replace core file."));
+   }
+   else
+      backup_handle->success = true;
+   backup_handle->status = CORE_RESTORE_END;
+}
+
+/* A backup has the CRC of its core in its name. A library that is
+ * installed from a file has none, and its own was what was compared. */
+static bool core_restore_is_damaged(retro_task_t *task,
+      core_backup_handle_t *backup_handle)
+{
+   if (     backup_handle->backup_type != CORE_BACKUP_TYPE_ARCHIVE
+         || backup_handle->crc_accumulator == backup_handle->backup_crc)
+      return false;
+   RARCH_ERR("[Core Restore] Core backup file is damaged: \"%s\".\n",
+         backup_handle->backup_path);
+   task_free_error(task);
+   task_set_error(task, strdup("Core backup file is damaged."));
+   backup_handle->damaged = true;
+   backup_handle->status  = CORE_RESTORE_END;
+   return true;
+}
+
 static void task_core_restore_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -1790,7 +1862,8 @@ static void task_core_restore_handler(retro_task_t *task)
             task_set_title(task, strdup(task_title));
 
             /* Go to iteration phase */
-            backup_handle->status = CORE_RESTORE_ITERATE;
+            backup_handle->crc_accumulator = 0;
+            backup_handle->status          = CORE_RESTORE_ITERATE;
          }
          break;
       case CORE_RESTORE_ITERATE:
@@ -1818,23 +1891,13 @@ static void task_core_restore_handler(retro_task_t *task)
                         backup_handle->core_path);
                   task_free_error(task);
                   task_set_error(task, strdup("Failed to open core file."));
+                  backup_handle->status = CORE_RESTORE_END;
                }
-#ifdef HAVE_CORE_SIGNATURES
-               else if (core_restore_to_check(backup_handle))
-                  break;
-#endif
-               /* Complete: only now does it replace the core */
-               else if (filestream_rename(backup_handle->core_tmp_path,
-                        backup_handle->core_target_path) != 0)
-               {
-                  RARCH_ERR("[Core Restore] Failed to replace core file: \"%s\".\n",
-                        backup_handle->core_target_path);
-                  task_free_error(task);
-                  task_set_error(task, strdup("Failed to replace core file."));
-               }
+               /* No byte of a copy was seen: the file is read for it */
+               else if (backup_handle->backup_type == CORE_BACKUP_TYPE_ARCHIVE)
+                  backup_handle->status = CORE_RESTORE_VERIFY;
                else
-                  backup_handle->success = true;
-               backup_handle->status = CORE_RESTORE_END;
+                  core_restore_finish(task, backup_handle);
                break;
             }
 
@@ -1868,6 +1931,10 @@ static void task_core_restore_handler(retro_task_t *task)
                   failed_write = true;
                   break;
                }
+               if (backup_handle->backup_type == CORE_BACKUP_TYPE_ARCHIVE)
+                  backup_handle->crc_accumulator = encoding_crc32(
+                        backup_handle->crc_accumulator,
+                        span, (size_t)data_written);
 #ifdef HAVE_CORE_SIGNATURES
                if (backup_handle->check.streamed)
                   core_install_check_stream(&backup_handle->check,
@@ -1925,31 +1992,53 @@ static void task_core_restore_handler(retro_task_t *task)
                   break;
                }
 
-#ifdef HAVE_CORE_SIGNATURES
-               if (core_restore_to_check(backup_handle))
-                  break;
-#endif
-
-               /* Complete: only now does it replace the core */
-               if (filestream_rename(backup_handle->core_tmp_path,
-                        backup_handle->core_target_path) != 0)
-               {
-                  RARCH_ERR("[Core Restore] Failed to replace core file: \"%s\".\n",
-                        backup_handle->core_target_path);
-                  task_free_error(task);
-                  task_set_error(task, strdup("Failed to replace core file."));
-                  backup_handle->status = CORE_RESTORE_END;
-                  break;
-               }
-
-               backup_handle->success = true;
-               backup_handle->status  = CORE_RESTORE_END;
+               if (!core_restore_is_damaged(task, backup_handle))
+                  core_restore_finish(task, backup_handle);
                break;
             }
 
             /* Update progress display */
             task_set_progress(task,
                   (int8_t)((backup_handle->file_data_read * 100) / backup_handle->backup_file_size));
+         }
+         break;
+      case CORE_RESTORE_VERIFY:
+         {
+            int64_t hashed = -1;
+            nbio_budget_t budget;
+
+            if (!backup_handle->core_file)
+               backup_handle->core_file = intfstream_open_file(
+                     backup_handle->core_tmp_path,
+                     RETRO_VFS_FILE_ACCESS_READ,
+                     RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+            task_nbio_slice_open(&budget);
+            while (     backup_handle->core_file
+                  && task_nbio_slice_within_budget(&budget, 0, 0))
+               if ((hashed = intfstream_crc_step(backup_handle->core_file,
+                           &backup_handle->crc_accumulator,
+                           CORE_BACKUP_CRC_CHUNK)) <= 0)
+                  break;
+            task_nbio_slice_close(&budget);
+            /* Not finished: resume on the next tick. */
+            if (hashed > 0)
+               break;
+            if (backup_handle->core_file)
+            {
+               intfstream_close(backup_handle->core_file);
+               free(backup_handle->core_file);
+               backup_handle->core_file = NULL;
+            }
+            if (hashed < 0)
+            {
+               RARCH_ERR("[Core Restore] Failed to read \"%s\".\n",
+                     backup_handle->core_tmp_path);
+               task_free_error(task);
+               task_set_error(task, strdup("Failed to open core file."));
+               backup_handle->status = CORE_RESTORE_END;
+            }
+            else if (!core_restore_is_damaged(task, backup_handle))
+               core_restore_finish(task, backup_handle);
          }
          break;
 #ifdef HAVE_CORE_SIGNATURES
@@ -2019,8 +2108,9 @@ static void task_core_restore_handler(retro_task_t *task)
                         sizeof(task_title));
             }
             else
-               _len = strlcpy(task_title,
-                     (backup_handle->backup_type == CORE_BACKUP_TYPE_ARCHIVE)
+               _len = strlcpy(task_title, backup_handle->damaged
+                     ? msg_hash_to_str(MSG_CORE_BACKUP_DAMAGED)
+                     : (backup_handle->backup_type == CORE_BACKUP_TYPE_ARCHIVE)
                      ? msg_hash_to_str(MSG_CORE_RESTORATION_FAILED)
                      : msg_hash_to_str(MSG_CORE_INSTALLATION_FAILED),
                      sizeof(task_title));

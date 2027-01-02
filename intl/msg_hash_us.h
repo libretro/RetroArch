@@ -37246,6 +37246,10 @@ MSG_HASH(
    "Core backup failed: "
    )
 MSG_HASH(
+   MSG_CORE_BACKUP_DAMAGED,
+   "The core backup is damaged, the core was not replaced: "
+   )
+MSG_HASH(
    MSG_CORE_RESTORATION_FAILED,
    "Core restoration failed: "
    )

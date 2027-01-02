@@ -1098,6 +1098,88 @@ static void test_backup_full_disk(bool at_close)
          (unsigned long)count_backups(), (unsigned long)before);
 }
 
+/* A backup is listed once it is whole: what a crash leaves of one is not */
+static void test_backup_listed_when_whole(void)
+{
+   task_finder_data_t find_data;
+   struct run_stats st;
+   size_t before;
+   long ticks;
+   uint8_t *payload = make_payload(INSTALLED_CORE_SIZE);
+
+   printf("  backup is listed once it is whole\n");
+   if (payload)
+      payload[0] ^= 0x33;
+   if (!payload || !write_file_bytes(g_core_path, payload, INSTALLED_CORE_SIZE))
+   {
+      CHECK(0, "backup, part-way: fixture");
+      free(payload);
+      return;
+   }
+   free(payload);
+   before       = count_backups();
+   g_clock_now  = 1000000;
+   g_clock_step = BACKUP_TICK_BUDGET_US * 2;
+   task_queue_init(false, NULL);
+   io_reset();
+   CHECK(task_push_core_backup(g_core_path, "Test Core", 0,
+            CORE_BACKUP_MODE_MANUAL, 1, g_assets_dir, true, NULL, NULL) != NULL,
+         "backup, part-way: not started");
+   find_data.func     = backup_task_finder;
+   find_data.userdata = NULL;
+   for (ticks = 0; ticks < 256 && !g_io_write_bytes; ticks++)
+      task_queue_check();
+   CHECK(g_io_write_bytes > 0 && task_queue_find(&find_data),
+         "backup, part-way: nothing was written");
+   CHECK(count_backups() == before, "a backup that is not whole is listed");
+   drive(&st, 4096);
+   io_stop();
+   task_queue_deinit();
+   CHECK(st.completed, "backup, part-way: did not retire");
+   CHECK(count_backups() == before + 1, "the whole backup is not listed");
+}
+
+/* A backup that is not what its name says leaves the core alone.
+ * @raw: not compressed, as the core an update replaced is kept */
+static void test_restore_damaged(bool raw)
+{
+   core_backup_list_t *list = core_backup_list_init(g_core_path, g_assets_dir);
+   const core_backup_list_entry_t *entry = NULL;
+   char path[1024];
+   uint8_t *installed = make_installed_core();
+   uint8_t *bytes     = NULL;
+   size_t len         = 0;
+   bool core_loaded   = false;
+   struct run_stats st;
+
+   printf("  restore of a damaged backup, %s\n", raw ? "raw" : "compressed");
+   *path = '\0';
+   if (list && core_backup_list_get_index(list,
+            core_backup_list_size(list) - 1, &entry) && entry)
+      strlcpy(path, entry->backup_path, sizeof(path));
+   core_backup_list_free(list);
+   if (raw)
+      bytes = make_payload(len = INSTALLED_CORE_SIZE / 2);
+   else if (*path && (bytes = read_file_bytes(path, &len)) && len)
+      len  -= len / 3;
+   if (     !installed || !bytes || !len
+         || !write_file_bytes(path, bytes, len)
+         || !write_file_bytes(g_core_path, installed, INSTALLED_CORE_SIZE))
+      CHECK(0, "restore, damaged: fixture");
+   else
+   {
+      task_queue_init(false, NULL);
+      CHECK(task_push_core_restore(path, g_tmpdir, &core_loaded, true, NULL),
+            "restore, damaged: refused");
+      drive(&st, 4096);
+      task_queue_deinit();
+      CHECK(st.completed, "restore, damaged: did not retire");
+      check_core_untouched(installed, raw ? "damaged, raw" : "damaged, compressed");
+   }
+   free(bytes);
+   free(installed);
+}
+
 static void test_restore_stopped_part_way(bool cancel, bool at_close)
 {
    const char *lane = cancel ? "cancelled" : at_close ? "close error" : "write error";
@@ -1443,6 +1525,9 @@ int main(int argc, char **argv)
    test_restore_stopped_part_way(false, true);
    test_backup_full_disk(false);
    test_backup_full_disk(true);
+   test_backup_listed_when_whole();
+   test_restore_damaged(false);
+   test_restore_damaged(true);
    test_restore_through_symlink();
 
    printf("\n[task lifetime]\n");

@@ -564,8 +564,9 @@ static void test_move_fails_cancelled(void)
    CHECK((task = (retro_task_t*)task_push_core_backup_install(g_core,
             staged, "Test Core", 0, 1, g_assets, true, NULL, NULL)) != NULL);
    filestream_delete(staged);
-   /* The copy opens the backup once the move is rolled back */
-   for (i = 0; i < 1000 && !count(g_backups, ".lcbk", NULL, 0); i++)
+   /* The copy is begun once the move is rolled back, under a name of
+    * its own until it is whole */
+   for (i = 0; i < 1000 && !count(g_backups, ".tmp", NULL, 0); i++)
       task_queue_check();
    CHECK(i < 1000);
    if (task)
@@ -576,6 +577,8 @@ static void test_move_fails_cancelled(void)
    fx_core[8] ^= 0x01;
    CHECK(same(g_core_sig, fx_sig_older, sizeof(fx_sig_older)));
    CHECK(count(g_backups, ".sig", NULL, 0) == 0);
+   CHECK(count(g_backups, ".lcbk", NULL, 0) == 0);
+   CHECK(count(g_backups, ".tmp", NULL, 0) == 0);
    path_rmdir(staging);
 }
 
@@ -765,7 +768,9 @@ static void test_changed_after_warning(void)
    memset(data, 0x33, sizeof(data));
    memset(swapped, 0x44, sizeof(swapped));
    install_old();
-   make_backup(b, sizeof(b), g_downloads, data, sizeof(data), NULL, 0);
+   /* A core by its own name: a backup has a CRC in its to go by */
+   fill_pathname_join_special(b, g_downloads, FX_NAME, sizeof(b));
+   put(b, data, sizeof(data));
    CHECK(restore(b, false));
    CHECK(warning(CORE_CHECK_UNSIGNED));
    put(b, swapped, sizeof(swapped));
