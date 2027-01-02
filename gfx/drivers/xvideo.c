@@ -138,13 +138,11 @@ typedef struct xv
    unsigned tex_rgb32;
    float tex_alpha;
 
-   /* Anaglyph's eyes side by side and the row they blend to, and the
-    * menu scaled over the views */
+   /* The row anaglyph's eyes blend to, and the menu scaled over the
+    * views */
    video_views_cpu_t views_cpu;
    uint32_t *views_row;
    size_t views_row_size;
-   uint32_t *views_canvas;
-   size_t views_canvas_size;
    /* RGUI's frame when it is not in menu_mem */
    uint32_t *menu_copy;
    size_t menu_copy_size;
@@ -1525,9 +1523,7 @@ static unsigned xv_views_frame(xv_t *xv, const void *frame,
          || xv->height != VIDEO_SCALE_H(cdims) << 1
          || (   layout->offscreen
              && layout->stereo_mode != VIDEO_STEREO_MODE_INTERLACED
-             && (   !xv_grow(&xv->views_canvas, &xv->views_canvas_size,
-                       (size_t)2 * VIDEO_SCALE_AREA(cdims)
-                       * sizeof(uint32_t))
+             && (   !video_views_cpu_ready(&xv->views_cpu, layout, cdims)
                  || !xv_grow(&xv->views_row, &xv->views_row_size,
                        VIDEO_SCALE_W(cdims) * sizeof(uint32_t)))))
    {
@@ -1588,23 +1584,27 @@ static unsigned xv_views_frame(xv_t *xv, const void *frame,
    {
       struct retro_video_view row;
       video_views_rect_t at;
-      unsigned y, w = VIDEO_SCALE_W(cdims);
-      video_views_cpu_draw_placements(&xv->views_cpu, &info->views, layout,
-            frame, pitch, rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
-            info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
-            scale, cdims, true, xv->views_canvas, 2 * w);
+      unsigned y, top, rows, w = VIDEO_SCALE_W(cdims);
       memset(&row, 0, sizeof(row));
       row.width  = w;
       row.height = 1;
-      for (y = 0; y < VIDEO_SCALE_H(cdims); y++)
+      for (top = 0; top < VIDEO_SCALE_H(cdims); top += rows)
       {
-         video_views_blend_xrgb8888(xv->views_canvas + (size_t)y * 2 * w,
-               2 * w, xv->views_row, w, VIDEO_SCALE_PACK(w, 1),
-               layout->stereo_mode);
-         at.pos  = VIDEO_POS_PACK(0, y);
-         at.dims = VIDEO_SCALE_PACK(w, 1);
-         xv_views_place(xv, xv->views_row, w * 4, true, &row, &at, &at,
-               0, -1);
+         rows = video_views_cpu_band(&xv->views_cpu, &info->views, layout,
+               frame, pitch, rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
+               info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+               scale, cdims, top);
+         for (y = 0; y < rows; y++)
+         {
+            video_views_blend_xrgb8888(
+                  xv->views_cpu.canvas + (size_t)y * 2 * w, 2 * w,
+                  xv->views_row, w, VIDEO_SCALE_PACK(w, 1),
+                  layout->stereo_mode);
+            at.pos  = VIDEO_POS_PACK(0, top + y);
+            at.dims = VIDEO_SCALE_PACK(w, 1);
+            xv_views_place(xv, xv->views_row, w * 4, true, &row, &at, &at,
+                  0, -1);
+         }
       }
       /* Laid out anew when the eyes are no longer blended */
       xv->cur->views_last_count = (unsigned)-1;
@@ -1873,7 +1873,6 @@ static void xv_free(void *data)
    free(xv->yuv_table);
    video_views_cpu_free(&xv->views_cpu);
    free(xv->views_row);
-   free(xv->views_canvas);
    free(xv->menu_scaled);
    free(xv->menu_copy);
    gfx_cpu_menu_memory_destroy(&xv->menu_mem);

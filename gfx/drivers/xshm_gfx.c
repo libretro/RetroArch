@@ -82,8 +82,6 @@ typedef struct xshm
    Display *dpy;
    /* The image drawn last, XRGB8888 rows width apart */
    uint32_t *fbptr;
-   /* Both eyes side by side, for anaglyph and interlaced */
-   uint32_t *canvas;
    GC gc;
 
    struct
@@ -114,7 +112,6 @@ typedef struct xshm
    int height;
    int completion;
    unsigned shown;
-   unsigned canvas_dims;
    /* For get_flags: the last frame with a map was drawn whole */
    retro_atomic_int_t fallback;
    enum scaler_pix_fmt fmt;
@@ -524,31 +521,15 @@ static void xshm_draw_menu(xshm_t *xshm, int x0, int y0, int width,
  * VIEWS
  */
 
-/* Whether this frame draws its views. Anaglyph needs the canvas, both
- * eyes side by side. */
+/* Whether this frame draws its views */
 static bool xshm_views_setup(xshm_t *xshm,
       const video_frame_info_t *video_info, unsigned frame_dims)
 {
-   const video_views_layout_t *layout = &video_info->views_layout;
    bool views = video_info->views.num_views
-      && video_views_fit_frame(&video_info->views, frame_dims);
-   bool canvas = views && VIDEO_VIEWS_CPU_CANVAS(layout);
+      && video_views_fit_frame(&video_info->views, frame_dims)
+      && video_views_cpu_ready(&xshm->cpu, &video_info->views_layout,
+            VIDEO_SCALE_PACK(xshm->width, xshm->height));
 
-   if (canvas && xshm->canvas_dims != layout->canvas_dims)
-   {
-      free(xshm->canvas);
-      xshm->canvas_dims = 0;
-      if ((xshm->canvas = (uint32_t*)malloc(VIDEO_SCALE_AREA(
-                  layout->canvas_dims) * sizeof(uint32_t))))
-         xshm->canvas_dims = layout->canvas_dims;
-      views = xshm->canvas != NULL;
-   }
-   else if (!canvas)
-   {
-      free(xshm->canvas);
-      xshm->canvas      = NULL;
-      xshm->canvas_dims = 0;
-   }
    retro_atomic_store_release_int(&xshm->fallback,
          (video_info->views.num_views && !views) ? 1 : 0);
    if (views && !xshm->direct_seen)
@@ -559,8 +540,7 @@ static bool xshm_views_setup(xshm_t *xshm,
    return views;
 }
 
-/* The frame's views scaled into the image, or into the canvas whose
- * halves are blended into it */
+/* The frame's views scaled into the image */
 static void xshm_views_render(xshm_t *xshm,
       const video_frame_info_t *video_info, const void *frame,
       unsigned pitch)
@@ -572,7 +552,7 @@ static void xshm_views_render(xshm_t *xshm,
          &video_info->views_layout, frame, pitch, xshm->fmt,
          xshm->smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT, 1.0f,
          VIDEO_SCALE_PACK(xshm->width, xshm->height), xshm->fbptr,
-         (unsigned)xshm->width, xshm->canvas);
+         (unsigned)xshm->width);
 }
 
 /*
@@ -1008,7 +988,6 @@ static void xshm_free(void *data)
    if (xshm->font)
       xshm->font_driver->free(xshm->font);
    video_views_cpu_free(&xshm->cpu);
-   free(xshm->canvas);
    free(xshm->under);
    gfx_cpu_menu_memory_destroy(&xshm->menu_mem);
    free(xshm->menu.frame);

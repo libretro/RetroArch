@@ -13,6 +13,15 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define VIDEO_VIEWS_SSE2
+#elif (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(MSB_FIRST) \
+   && !defined(__ARM_BIG_ENDIAN)
+#include <arm_neon.h>
+#define VIDEO_VIEWS_NEON
+#endif
+
 #include <string.h>
 #include <limits.h>
 #include <float.h>
@@ -2789,11 +2798,110 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
    return false;
 }
 
+/* What each of a pixel's channels takes of the left eye's red, green and
+ * blue and of the right's, in 1/16384ths: the shaders' matrix */
+static const int16_t views_anaglyph[3][6] = {
+   { 7473, 8200, 2890,  -712, -1441,   -25 },
+   { -657, -620, -258,  6201, 12020,  -302 },
+   { -249, -337,  -90, -1182, -1851, 20093 }
+};
+
+/* @w pixels of the left eye at @l and the right at @r, as anaglyph: the
+ * same pixels with and without vectors */
+static void video_views_anaglyph_row(const uint32_t *l, const uint32_t *r,
+      uint32_t *out, unsigned w)
+{
+   unsigned k;
+   unsigned x = 0;
+#if defined(VIDEO_VIEWS_SSE2)
+   __m128i m[3][3];
+   const __m128i rb    = _mm_set1_epi32(0x00ff00ff);
+   const __m128i g     = _mm_set1_epi32(0x0000ff00);
+   const __m128i half  = _mm_set1_epi32(1 << 13);
+   const __m128i full  = _mm_set1_epi32(0xff);
+   const __m128i zero  = _mm_setzero_si128();
+   for (k = 0; k < 3; k++)
+   {
+      const int16_t *c = views_anaglyph[k];
+      m[k][0] = _mm_set_epi16(c[0], c[2], c[0], c[2], c[0], c[2], c[0], c[2]);
+      m[k][1] = _mm_set_epi16(c[3], c[5], c[3], c[5], c[3], c[5], c[3], c[5]);
+      m[k][2] = _mm_set_epi16(c[4], c[1], c[4], c[1], c[4], c[1], c[4], c[1]);
+   }
+   for (; x + 4 <= w; x += 4)
+   {
+      __m128i px  = zero;
+      __m128i vl  = _mm_loadu_si128((const __m128i*)(l + x));
+      __m128i vr  = _mm_loadu_si128((const __m128i*)(r + x));
+      __m128i lrb = _mm_and_si128(vl, rb);
+      __m128i rrb = _mm_and_si128(vr, rb);
+      __m128i gg  = _mm_or_si128(_mm_srli_epi32(_mm_and_si128(vl, g), 8),
+            _mm_slli_epi32(_mm_and_si128(vr, g), 8));
+      for (k = 0; k < 3; k++)
+      {
+         __m128i v = _mm_add_epi32(_mm_add_epi32(
+                  _mm_madd_epi16(lrb, m[k][0]), _mm_madd_epi16(rrb, m[k][1])),
+               _mm_add_epi32(_mm_madd_epi16(gg, m[k][2]), half));
+         /* Within 16 bits, so their minimum and maximum serve */
+         v  = _mm_srai_epi32(v, 14);
+         v  = _mm_min_epi16(_mm_max_epi16(v, zero), full);
+         px = _mm_or_si128(_mm_slli_epi32(px, 8), v);
+      }
+      _mm_storeu_si128((__m128i*)(out + x), px);
+   }
+#elif defined(VIDEO_VIEWS_NEON)
+   for (; x + 8 <= w; x += 8)
+   {
+      uint8x8x4_t px;
+      int16x8_t v[6];
+      uint8x8x4_t vl = vld4_u8((const uint8_t*)(l + x));
+      uint8x8x4_t vr = vld4_u8((const uint8_t*)(r + x));
+      for (k = 0; k < 3; k++)
+      {
+         v[k]     = vreinterpretq_s16_u16(vmovl_u8(vl.val[2 - k]));
+         v[k + 3] = vreinterpretq_s16_u16(vmovl_u8(vr.val[2 - k]));
+      }
+      for (k = 0; k < 3; k++)
+      {
+         unsigned i;
+         const int16_t *c = views_anaglyph[k];
+         int32x4_t lo     = vmull_n_s16(vget_low_s16(v[0]), c[0]);
+         int32x4_t hi     = vmull_n_s16(vget_high_s16(v[0]), c[0]);
+         for (i = 1; i < 6; i++)
+         {
+            lo = vmlal_n_s16(lo, vget_low_s16(v[i]), c[i]);
+            hi = vmlal_n_s16(hi, vget_high_s16(v[i]), c[i]);
+         }
+         px.val[2 - k] = vqmovun_s16(vcombine_s16(vrshrn_n_s32(lo, 14),
+                  vrshrn_n_s32(hi, 14)));
+      }
+      px.val[3] = vdup_n_u8(0);
+      vst4_u8((uint8_t*)(out + x), px);
+   }
+#endif
+   for (; x < w; x++)
+   {
+      uint32_t px = 0;
+      for (k = 0; k < 3; k++)
+      {
+         const int16_t *c = views_anaglyph[k];
+         int v = c[0] * (int)((l[x] >> 16) & 0xff)
+               + c[1] * (int)((l[x] >>  8) & 0xff)
+               + c[2] * (int)( l[x]        & 0xff)
+               + c[3] * (int)((r[x] >> 16) & 0xff)
+               + c[4] * (int)((r[x] >>  8) & 0xff)
+               + c[5] * (int)( r[x]        & 0xff) + (1 << 13);
+         v  = (v < 0) ? 0 : v >> 14;
+         px = (px << 8) | (uint32_t)(v > 255 ? 255 : v);
+      }
+      out[x] = px;
+   }
+}
+
 void video_views_blend_xrgb8888(const uint32_t *canvas,
       size_t canvas_stride, uint32_t *out, size_t out_stride,
       unsigned dims, unsigned stereo_mode)
 {
-   unsigned x, y;
+   unsigned y;
    unsigned w = VIDEO_SCALE_W(dims);
    unsigned h = VIDEO_SCALE_H(dims);
    for (y = 0; y < h; y++, canvas += canvas_stride, out += out_stride)
@@ -2805,31 +2913,7 @@ void video_views_blend_xrgb8888(const uint32_t *canvas,
          memcpy(out, (y & 1) ? r : l, (size_t)w * sizeof(uint32_t));
          continue;
       }
-      for (x = 0; x < w; x++)
-      {
-         unsigned k;
-         float c[3];
-         uint32_t px = 0;
-         float lr    = (float)((l[x] >> 16) & 0xff);
-         float lg    = (float)((l[x] >>  8) & 0xff);
-         float lb    = (float)( l[x]        & 0xff);
-         float rr    = (float)((r[x] >> 16) & 0xff);
-         float rg    = (float)((r[x] >>  8) & 0xff);
-         float rb    = (float)( r[x]        & 0xff);
-         c[0] =  0.456100f * lr + 0.500484f * lg + 0.176381f * lb
-               - 0.0434706f * rr - 0.0879388f * rg - 0.00155529f * rb;
-         c[1] = -0.0400822f * lr - 0.0378246f * lg - 0.0157589f * lb
-               + 0.378476f * rr + 0.73364f * rg - 0.0184503f * rb;
-         c[2] = -0.0152161f * lr - 0.0205971f * lg - 0.00546856f * lb
-               - 0.0721527f * rr - 0.112961f * rg + 1.2264f * rb;
-         for (k = 0; k < 3; k++)
-         {
-            int v = (int)(c[k] + 0.5f);
-            v     = (v < 0) ? 0 : (v > 255) ? 255 : v;
-            px    = (px << 8) | (uint32_t)v;
-         }
-         out[x] = px;
-      }
+      video_views_anaglyph_row(l, r, out, w);
    }
 }
 

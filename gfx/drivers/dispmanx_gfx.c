@@ -205,9 +205,6 @@ struct dispmanx_video
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
    size_t views_pixels_size;
-   /* Both eyes side by side, for anaglyph */
-   uint32_t *views_canvas;
-   size_t views_canvas_size;
    /* What a core renders into, rows at the resource's pitch, so its
     * frame goes to the firmware as it is */
    uint8_t *lend;
@@ -1482,10 +1479,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
             &_dispvars->views_pixels_size,
             (size_t)cpitch * VIDEO_SCALE_H(cdims)))
       goto whole;
-   if (     VIDEO_VIEWS_CPU_CANVAS(layout)
-         && !dispmanx_views_grow(&_dispvars->views_canvas,
-            &_dispvars->views_canvas_size,
-            (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t)))
+   if (!video_views_cpu_ready(&_dispvars->views_cpu, layout, cdims))
       goto whole;
    retro_atomic_store_release_int(&_dispvars->views_fallback, 0);
    if (!_dispvars->views_seen)
@@ -1500,8 +1494,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
          frame, pitch,
          _dispvars->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
-         scale, cdims, _dispvars->views_pixels, cpitch / 4,
-         VIDEO_VIEWS_CPU_CANVAS(layout) ? _dispvars->views_canvas : NULL);
+         scale, cdims, _dispvars->views_pixels, cpitch / 4);
    dispmanx_surface_update(_dispvars, _dispvars->views_pixels, cpitch,
          _dispvars->views_surface, NULL);
    return true;
@@ -1959,7 +1952,6 @@ static void dispmanx_free(void *data)
       dispmanx_surface_free(_dispvars, &_dispvars->back_surface);
    video_views_cpu_free(&_dispvars->views_cpu);
    free(_dispvars->views_pixels);
-   free(_dispvars->views_canvas);
    free(_dispvars->lend);
 
    if (_dispvars->menu_surface)

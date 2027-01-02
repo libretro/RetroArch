@@ -829,9 +829,6 @@ typedef struct omap_video
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
    size_t views_pixels_size;
-   /* Both eyes side by side, for anaglyph */
-   uint32_t *views_canvas;
-   size_t views_canvas_size;
    /* For get_flags: a map is drawn whole: the last frame's, or with
     * none what one would get */
    retro_atomic_int_t views_fallback;
@@ -855,7 +852,6 @@ static void omap_free(void *data)
    free(vid->menu.frame);
    video_views_cpu_free(&vid->views_cpu);
    free(vid->views_pixels);
-   free(vid->views_canvas);
 
    free(vid);
 }
@@ -1116,9 +1112,7 @@ static bool omap_views_dims(omap_video_t *vid, const void *frame,
             && !omap_views_grow(&vid->views_pixels, &vid->views_pixels_size,
                (size_t)VIDEO_SCALE_AREA(*cdims) * sizeof(uint32_t)))
          views    = false;
-      else if (VIDEO_VIEWS_CPU_CANVAS(layout)
-            && !omap_views_grow(&vid->views_canvas, &vid->views_canvas_size,
-               (size_t)2 * VIDEO_SCALE_AREA(*cdims) * sizeof(uint32_t)))
+      else if (!video_views_cpu_ready(&vid->views_cpu, layout, *cdims))
          views    = false;
    }
    else if (info && !info->views.num_views)
@@ -1150,8 +1144,7 @@ static void omap_views_draw(omap_video_t *vid, const void *frame,
    video_views_cpu_compose(&vid->views_cpu, &info->views, layout,
          frame, pitch, direct ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
-         scale, vid->dims, out, w,
-         VIDEO_VIEWS_CPU_CANVAS(layout) ? vid->views_canvas : NULL);
+         scale, vid->dims, out, w);
    if (!direct)
       conv_argb8888_rgb565(vid->omap->cur_page->buf, out, w,
             VIDEO_SCALE_H(vid->dims), w * sizeof(uint16_t),

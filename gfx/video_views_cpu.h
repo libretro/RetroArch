@@ -40,6 +40,9 @@ typedef struct video_views_cpu
    /* A row of a view turned, as the scaler reads it */
    uint8_t *turned;
    size_t turned_size;
+   /* A band of both eyes side by side, for anaglyph */
+   uint32_t *canvas;
+   size_t canvas_size;
    unsigned next;
    /* Quarter turns counter-clockwise each view is drawn at, in its own
     * placement, as the layout laid it out for the core's rotation; set
@@ -48,7 +51,13 @@ typedef struct video_views_cpu
    /* 0: every row of the surface is drawn; else its even (1) or odd (2)
     * ones alone, an interlaced eye's */
    unsigned lines;
+   /* The surface is its rows from @top on, @rows of them; 0 is all */
+   unsigned top;
+   unsigned rows;
 } video_views_cpu_t;
+
+/* The rows of a band */
+#define VIDEO_VIEWS_CPU_BAND 32
 
 static INLINE void video_views_cpu_free(video_views_cpu_t *cpu)
 {
@@ -56,8 +65,11 @@ static INLINE void video_views_cpu_free(video_views_cpu_t *cpu)
    for (i = 0; i < VIDEO_VIEWS_MAX_PLACEMENTS; i++)
       scaler_ctx_gen_reset(&cpu->scalers[i]);
    free(cpu->turned);
+   free(cpu->canvas);
    cpu->turned      = NULL;
    cpu->turned_size = 0;
+   cpu->canvas      = NULL;
+   cpu->canvas_size = 0;
 }
 
 /* A scaler from @in_w x @in_h to @out_w x @out_h through @type: one
@@ -144,15 +156,20 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
    /* At its own size the part shown is a rectangle of the source */
    if (!whole && in_w == (unsigned)dw && in_h == (unsigned)dh)
    {
-      in    = (const uint8_t*)in
+      unsigned y;
+      const uint8_t *src = (const uint8_t*)in
          + (size_t)(cy - VIDEO_POS_Y(dst->pos)) * in_stride
          + (size_t)(cx - VIDEO_POS_X(dst->pos)) * VIDEO_VIEWS_CPU_BPP(fmt);
-      in_w       = cw;
-      in_h       = ch;
-      in_stride *= step;
-      dw         = (int)cw;
-      dh         = (int)ch;
-      whole      = true;
+      uint8_t *out       = pixels + (size_t)cy * stride
+         + (size_t)cx * sizeof(uint32_t);
+      if (fmt == SCALER_FMT_RGB565)
+         conv_rgb565_argb8888(out, src, (int)cw, (int)ch,
+               (int)stride * step, (int)in_stride * step);
+      else
+         for (y = 0; y < ch; y++, out += stride * step,
+               src += in_stride * step)
+            memcpy(out, src, cw * sizeof(uint32_t));
+      return true;
    }
    /* Whole: straight into the surface */
    if (whole)
@@ -490,11 +507,49 @@ static INLINE void video_views_cpu_clear_around(uint32_t *target,
    }
 }
 
+/* @r moved @x left and the composer's band up */
+static INLINE void video_views_cpu_move(const video_views_cpu_t *cpu,
+      video_views_rect_t *r, int x)
+{
+   r->pos = VIDEO_POS_PACK(VIDEO_POS_X(r->pos) - x,
+         VIDEO_POS_Y(r->pos) - (int)cpu->top);
+}
+
+/* video_views_cpu_cut(), in the surface the composer draws: of one
+ * eye's half with its lines set, and of its band */
+static INLINE bool video_views_cpu_place(const video_views_cpu_t *cpu,
+      const video_views_layout_t *layout, const video_views_placement_t *p,
+      float scale, unsigned dims, bool offscreen,
+      video_views_rect_t *dst, video_views_rect_t *cut)
+{
+   int y0, y1;
+   int shift = (cpu->lines == 2) ? (int)VIDEO_SCALE_W(dims) : 0;
+   if (     (cpu->lines && p->area != cpu->lines - 1)
+         || !video_views_cpu_cut(layout, p, scale, dims, offscreen,
+            dst, cut))
+      return false;
+   video_views_cpu_move(cpu, dst, shift);
+   video_views_cpu_move(cpu, cut, shift);
+   if (!cpu->rows)
+      return true;
+   y0 = VIDEO_POS_Y(cut->pos);
+   y1 = y0 + (int)VIDEO_SCALE_H(cut->dims);
+   if (y0 < 0)
+      y0 = 0;
+   if (y1 > (int)cpu->rows)
+      y1 = (int)cpu->rows;
+   if (y1 <= y0)
+      return false;
+   cut->pos  = VIDEO_POS_PACK(VIDEO_POS_X(cut->pos), y0);
+   cut->dims = VIDEO_SCALE_PACK(VIDEO_SCALE_W(cut->dims), y1 - y0);
+   return true;
+}
+
 /* @layout's placements drawn at @scale into the XRGB8888 @target, rows
  * @tstride pixels apart: the layout's size at that scale, @dims, or with
  * @offscreen the canvas of both eyes side by side, unblended. Black
  * where none is. Each view straight from the frame. With the composer's
- * lines set, one eye's alone, into those rows. */
+ * lines set, one eye's alone, into those rows; with a band, that. */
 static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
       const video_views_map_t *map, const video_views_layout_t *layout,
       const void *frame, unsigned pitch, enum scaler_pix_fmt fmt,
@@ -507,8 +562,6 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
    unsigned count = 0;
    unsigned tw    = (offscreen && !lines)
       ? 2 * VIDEO_SCALE_W(dims) : VIDEO_SCALE_W(dims);
-   /* One eye's: back from its half of the canvas */
-   int shift      = (lines == 2) ? (int)VIDEO_SCALE_W(dims) : 0;
 
    for (i = 0; i < layout->num_placements; i++)
    {
@@ -517,18 +570,13 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
       /* An inset is over its base */
       if (     !(p->flags & (VIDEO_VIEWS_PLACEMENT_BLANK
                   | VIDEO_VIEWS_PLACEMENT_INSET))
-            && (!lines || p->area == lines - 1)
-            && video_views_cpu_cut(layout, p, scale, dims, offscreen,
+            && video_views_cpu_place(cpu, layout, p, scale, dims, offscreen,
                &dst, &covered[count]))
-      {
-         covered[count].pos = VIDEO_POS_PACK(
-               VIDEO_POS_X(covered[count].pos) - shift,
-               VIDEO_POS_Y(covered[count].pos));
          count++;
-      }
    }
    video_views_cpu_clear_around(target, tstride, (int)tw,
-         (int)VIDEO_SCALE_H(dims), covered, count, lines);
+         (int)(cpu->rows ? cpu->rows : VIDEO_SCALE_H(dims)), covered, count,
+         lines);
    for (i = 0; i < layout->num_placements; i++)
    {
       video_views_rect_t dst, cut;
@@ -537,14 +585,9 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
        * its base */
       if (     ((p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
                && !(p->flags & VIDEO_VIEWS_PLACEMENT_INSET))
-            || (lines && p->area != lines - 1)
-            || !video_views_cpu_cut(layout, p, scale, dims, offscreen,
+            || !video_views_cpu_place(cpu, layout, p, scale, dims, offscreen,
                &dst, &cut))
          continue;
-      dst.pos = VIDEO_POS_PACK(VIDEO_POS_X(dst.pos) - shift,
-            VIDEO_POS_Y(dst.pos));
-      cut.pos = VIDEO_POS_PACK(VIDEO_POS_X(cut.pos) - shift,
-            VIDEO_POS_Y(cut.pos));
       if (     (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
             || !video_views_cpu_draw_view(cpu, fmt, type,
                &map->views[p->view], frame, pitch, (uint8_t*)target,
@@ -553,41 +596,77 @@ static INLINE void video_views_cpu_draw_placements(video_views_cpu_t *cpu,
    }
 }
 
-/* Whether a composer of @layout takes a canvas */
-#define VIDEO_VIEWS_CPU_CANVAS(layout) ((layout)->offscreen \
-      && (layout)->stereo_mode != VIDEO_STEREO_MODE_INTERLACED)
+/* Whether @layout can be composed at @dims: anaglyph takes a canvas of
+ * a band, made here. Asked before video_views_cpu_compose(). */
+static INLINE bool video_views_cpu_ready(video_views_cpu_t *cpu,
+      const video_views_layout_t *layout, unsigned dims)
+{
+   uint32_t *grown;
+   size_t size = (size_t)2 * VIDEO_SCALE_W(dims) * VIDEO_VIEWS_CPU_BAND
+      * sizeof(uint32_t);
+   if (     !layout->offscreen
+         || layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED
+         || size <= cpu->canvas_size)
+      return true;
+   if (!(grown = (uint32_t*)realloc(cpu->canvas, size)))
+      return false;
+   cpu->canvas      = grown;
+   cpu->canvas_size = size;
+   return true;
+}
+
+/* Both eyes side by side in the composer's canvas, from row @top on:
+ * the rows drawn, up to a band of them */
+static INLINE unsigned video_views_cpu_band(video_views_cpu_t *cpu,
+      const video_views_map_t *map, const video_views_layout_t *layout,
+      const void *frame, unsigned pitch, enum scaler_pix_fmt fmt,
+      enum scaler_type type, float scale, unsigned dims, unsigned top)
+{
+   unsigned rows = VIDEO_SCALE_H(dims) - top;
+   if (rows > VIDEO_VIEWS_CPU_BAND)
+      rows = VIDEO_VIEWS_CPU_BAND;
+   cpu->top  = top;
+   cpu->rows = rows;
+   video_views_cpu_draw_placements(cpu, map, layout, frame, pitch, fmt,
+         type, scale, dims, true, cpu->canvas, 2 * VIDEO_SCALE_W(dims));
+   cpu->top  = 0;
+   cpu->rows = 0;
+   return rows;
+}
 
 /* @layout's views composed at @scale into the XRGB8888 surface at
  * @pixels, rows @stride pixels apart, of the layout's size at that
- * scale (video_views_cpu_dims). Anaglyph through @canvas, the canvas's
- * size at that scale, whose halves are blended in; interlaced, each
- * eye's rows are drawn in place.
+ * scale (video_views_cpu_dims), once video_views_cpu_ready(). Anaglyph
+ * blends the eyes a band at a time; interlaced, each eye's rows are
+ * drawn in place.
  * Each view straight from the frame. */
 static INLINE void video_views_cpu_compose(video_views_cpu_t *cpu,
       const video_views_map_t *map, const video_views_layout_t *layout,
       const void *frame, unsigned pitch, enum scaler_pix_fmt fmt,
       enum scaler_type type, float scale, unsigned dims,
-      uint32_t *pixels, unsigned stride, uint32_t *canvas)
+      uint32_t *pixels, unsigned stride)
 {
-   bool offscreen = layout->offscreen && canvas;
-   if (layout->offscreen && !VIDEO_VIEWS_CPU_CANVAS(layout))
+   unsigned y, rows;
+   unsigned w = VIDEO_SCALE_W(dims);
+   if (!layout->offscreen)
+      video_views_cpu_draw_placements(cpu, map, layout, frame, pitch, fmt,
+            type, scale, dims, false, pixels, stride);
+   else if (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED)
    {
       for (cpu->lines = 1; cpu->lines <= 2; cpu->lines++)
          video_views_cpu_draw_placements(cpu, map, layout, frame, pitch,
                fmt, type, scale, dims, true, pixels, stride);
       cpu->lines = 0;
-      return;
    }
-   if (!offscreen)
-   {
-      video_views_cpu_draw_placements(cpu, map, layout, frame, pitch, fmt,
-            type, scale, dims, false, pixels, stride);
-      return;
-   }
-   video_views_cpu_draw_placements(cpu, map, layout, frame, pitch, fmt,
-         type, scale, dims, true, canvas, 2 * VIDEO_SCALE_W(dims));
-   video_views_blend_xrgb8888(canvas, 2 * VIDEO_SCALE_W(dims), pixels,
-         stride, dims, layout->stereo_mode);
+   else
+      for (y = 0; y < VIDEO_SCALE_H(dims); y += rows)
+      {
+         rows = video_views_cpu_band(cpu, map, layout, frame, pitch, fmt,
+               type, scale, dims, y);
+         video_views_blend_xrgb8888(cpu->canvas, 2 * w,
+               pixels + (size_t)y * stride, stride,
+               VIDEO_SCALE_PACK(w, rows), layout->stereo_mode);
+      }
 }
 
 #endif

@@ -463,9 +463,6 @@ struct sunxi_video
    void *font;
    /* The console as it was, put back on exit */
    char *screen_bck;
-   /* Both eyes side by side, for anaglyph */
-   uint32_t *views_canvas;
-   size_t views_canvas_size;
    sthread_t *vsync_thread;
    video_views_cpu_t views_cpu;
    retro_eventcount_t vsync_ec;
@@ -981,7 +978,6 @@ static void sunxi_free(void *data)
    retro_eventcount_free(&_dispvars->vsync_ec);
 
    video_views_cpu_free(&_dispvars->views_cpu);
-   free(_dispvars->views_canvas);
    if (_dispvars->font)
       _dispvars->font_driver->free(_dispvars->font);
 
@@ -1014,22 +1010,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
       rot    = (video_driver_get_rotation_snapshot() + layout->turn) & 3u;
       scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
       cdims  = video_views_cpu_dims(info->dims, scale);
-      if (VIDEO_VIEWS_CPU_CANVAS(layout))
-      {
-         size_t size = (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t);
-         if (size > _dispvars->views_canvas_size)
-         {
-            uint32_t *grown = (uint32_t*)realloc(_dispvars->views_canvas,
-                  size);
-            if (grown)
-            {
-               _dispvars->views_canvas      = grown;
-               _dispvars->views_canvas_size = size;
-            }
-            else
-               views = false;
-         }
-      }
+      views  = video_views_cpu_ready(&_dispvars->views_cpu, layout, cdims);
    }
    retro_atomic_store_release_int(&_dispvars->views_fallback,
          (info && info->views.num_views && !views) ? 1 : 0);
@@ -1068,8 +1049,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
          ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, cdims, _dispvars->pages[_dispvars->next].address,
-         _dispvars->page_stride,
-         VIDEO_VIEWS_CPU_CANVAS(layout) ? _dispvars->views_canvas : NULL);
+         _dispvars->page_stride);
 
    sunxi_full_viewport(_dispvars, &full);
    sunxi_flip(_dispvars, _dispvars->pages[_dispvars->next].offset,

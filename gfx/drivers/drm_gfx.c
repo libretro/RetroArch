@@ -362,9 +362,6 @@ struct drm_video
    struct drm_overlay ov;
 #endif
    video_views_cpu_t views_cpu;
-   /* Both eyes side by side, for anaglyph */
-   uint32_t *views_canvas;
-   size_t views_canvas_size;
    /* For get_flags: the last frame with a map was drawn whole */
    retro_atomic_int_t views_fallback;
    bool views_seen;
@@ -2439,18 +2436,8 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
       }
       drm_surface_free(v, &old);
    }
-   if (VIDEO_VIEWS_CPU_CANVAS(layout))
-   {
-      size_t size = (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t);
-      if (size > v->views_canvas_size)
-      {
-         uint32_t *grown = (uint32_t*)realloc(v->views_canvas, size);
-         if (!grown)
-            goto whole;
-         v->views_canvas      = grown;
-         v->views_canvas_size = size;
-      }
-   }
+   if (!video_views_cpu_ready(&v->views_cpu, layout, cdims))
+      goto whole;
    retro_atomic_store_release_int(&v->views_fallback, 0);
    if (!v->views_seen)
    {
@@ -2465,8 +2452,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    video_views_cpu_compose(&v->views_cpu, &info->views, layout, frame,
          pitch, v->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
-         scale, cdims, (uint32_t*)page->buf.map, page->buf.stride / 4,
-         VIDEO_VIEWS_CPU_CANVAS(layout) ? v->views_canvas : NULL);
+         scale, cdims, (uint32_t*)page->buf.map, page->buf.stride / 4);
 #ifdef HAVE_OVERLAY
    /* Laid out over the views as over a frame, the plane showing them */
    drm_overlay_prepare(v, v->views_surface);
@@ -3121,7 +3107,6 @@ static void drm_gfx_free(void *data)
       drm_surface_free(_drmvars, &_drmvars->menu_surface);
    drm_surface_free(_drmvars, &_drmvars->views_surface);
    video_views_cpu_free(&_drmvars->views_cpu);
-   free(_drmvars->views_canvas);
    if (_drmvars->font)
       _drmvars->font_driver->free(_drmvars->font);
 

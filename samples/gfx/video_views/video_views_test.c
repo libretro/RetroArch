@@ -2846,8 +2846,7 @@ static void test_cpu_compose(void)
    dims  = video_views_cpu_dims(p.dims, scale);
    CHECK(dims == VIDEO_SCALE_PACK(256, 384));
    video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
-         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 256,
-         NULL);
+         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 256);
    /* The screens stacked as they are packed: the frame itself */
    for (i = 0; i < 256 * 384; i++)
       if ((out[i] & 0xffffff) != (frame[i] & 0xffffff))
@@ -2859,8 +2858,7 @@ static void test_cpu_compose(void)
    p.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
    video_views_layout(&p, &l);
    video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
-         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims, out, 512,
-         NULL);
+         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims, out, 512);
    /* Both halves show the top screen at their top left */
    CHECK((out[0] & 0xffffff) == (frame[0] & 0xffffff));
    CHECK((out[256] & 0xffffff) == (frame[0] & 0xffffff));
@@ -2875,8 +2873,7 @@ static void test_cpu_compose(void)
    cpu.rot       = 1;
    memset(out, 0, sizeof(out));
    video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
-         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims, out, 384,
-         NULL);
+         SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims, out, 384);
    {
       video_views_rect_t r = l.placements[0].dst;
       int px = VIDEO_POS_X(r.pos), py = VIDEO_POS_Y(r.pos);
@@ -2925,7 +2922,7 @@ static void test_cpu_draw_blank(void)
    CHECK(l.num_placements == 2);
    video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
          SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f,
-         VIDEO_SCALE_PACK(1600, 960), out, 1600, NULL);
+         VIDEO_SCALE_PACK(1600, 960), out, 1600);
    r = &l.placements[1].dst;
    for (y = 0; y < VIDEO_SCALE_H(r->dims); y++)
       for (x = 0; x < VIDEO_SCALE_W(r->dims); x++)
@@ -2961,7 +2958,7 @@ static void test_cpu_draw_blank_inset(void)
    CHECK(l.num_placements == 2);
    video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
          SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f,
-         VIDEO_SCALE_PACK(1600, 960), out, 1600, NULL);
+         VIDEO_SCALE_PACK(1600, 960), out, 1600);
    base = &l.placements[0].dst;
    in   = &l.placements[1].dst;
    CHECK(rect_is(in, 1120, 720, 320, 240));
@@ -3072,10 +3069,10 @@ static void test_cpu_compose_over(void)
          memset(over, 0xa5, sizeof(over));
          video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
                SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims,
-               black, W, NULL);
+               black, W);
          video_views_cpu_compose(&cpu, &map, &l, frame, 256 * 4,
                SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, 1.0f, p.dims,
-               over, W, NULL);
+               over, W);
          CHECK(!memcmp(black, over, sizeof(over)));
       }
    video_views_cpu_free(&cpu);
@@ -3187,8 +3184,7 @@ static void test_views_cpu_odd_rot_scale(void)
    if (dims == VIDEO_SCALE_PACK(240, 320))
    {
       video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
-            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240,
-            NULL);
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240);
       for (y = 0; y < 320; y++)
          for (x = 0; x < 240; x++)
             if ((out[y * 240 + x] & 0xffffff)
@@ -3213,8 +3209,7 @@ static void test_views_cpu_odd_rot_scale(void)
    if (dims == VIDEO_SCALE_PACK(240, 320))
    {
       video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
-            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240,
-            NULL);
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 240);
       for (y = 0; y < 320; y++)
          for (x = 0; x < 240; x++)
             if ((out[y * 240 + x] & 0xffffff)
@@ -3238,8 +3233,7 @@ static void test_views_cpu_odd_rot_scale(void)
    if (dims == VIDEO_SCALE_PACK(320, 240))
    {
       video_views_cpu_compose(&cpu, &map, &l, frame, 320 * 4,
-            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 320,
-            NULL);
+            SCALER_FMT_ARGB8888, SCALER_TYPE_POINT, scale, dims, out, 320);
       for (y = 0; y < 240; y++)
          for (x = 0; x < 320; x++)
             if ((out[y * 320 + x] & 0xffffff)
@@ -3401,9 +3395,10 @@ static void test_cpu_scaled_cut(void)
    }
 }
 
-/* Interlaced, each eye's rows drawn in place are those a canvas of both
- * eyes gives, over whatever the surface held, and take no canvas */
-static void test_cpu_interlaced(void)
+/* Interlaced, its eyes' rows drawn in place, and anaglyph, blended a band
+ * at a time, are what a whole canvas of both eyes gives, over whatever
+ * the surface held, and hold no more than a band */
+static void test_cpu_eyes(unsigned stereo_mode)
 {
    enum { W = 211, H = 149 };
    static uint32_t frame[1024 * 1024];
@@ -3433,12 +3428,14 @@ static void test_cpu_interlaced(void)
       memset(&p, 0, sizeof(p));
       p.map             = &map;
       p.dims            = VIDEO_SCALE_PACK(W, H - (kind == 2));
-      p.stereo_mode     = VIDEO_STEREO_MODE_INTERLACED;
+      p.stereo_mode     = stereo_mode;
       p.screen_layout   = layout;
       p.ratio           = 2.0f;
       p.layout_rotation = n >> 2 & 3;
       video_views_layout(&p, &l);
-      CHECK(l.offscreen && !VIDEO_VIEWS_CPU_CANVAS(&l));
+      CHECK(l.offscreen && video_views_cpu_ready(&cpu, &l, p.dims));
+      CHECK(cpu.canvas_size == (stereo_mode == VIDEO_STEREO_MODE_ANAGLYPH
+               ? 2 * W * VIDEO_VIEWS_CPU_BAND * sizeof(uint32_t) : 0));
       cpu.rot           = l.turn;
       memset(want, 0xa5, sizeof(want));
       memset(out, 0xa5, sizeof(out));
@@ -3447,9 +3444,9 @@ static void test_cpu_interlaced(void)
       video_views_blend_xrgb8888(canvas, 2 * W, want, W, p.dims,
             l.stereo_mode);
       video_views_cpu_compose(&cpu, &map, &l, frame, 2048 * 2, fmt, type,
-            1.0f, p.dims, out, W, NULL);
+            1.0f, p.dims, out, W);
       CHECK(!memcmp(want, out, sizeof(out)));
-      CHECK(!cpu.lines);
+      CHECK(!cpu.lines && !cpu.rows && !cpu.top);
       for (i = 0; i < W * 2; i++)
          if (out[(H / 2) * W + i] & 0xffffff)
             drawn++;
@@ -3491,6 +3488,65 @@ static void test_blend(void)
    /* Row 0 from the left half, row 1 from the right. */
    CHECK(out[0] == 0xffffff && out[1] == 0x000000);
    CHECK(out[3] == 0x00ff00 && out[4] == 0xffffff);
+}
+
+/* A row of any length is its pixels blended one by one, with vectors or
+ * without, each within one step of the shaders' matrix */
+static void test_cpu_anaglyph(void)
+{
+   enum { W = 67 };
+   static const float m[3][6] = {
+      {  0.456100f,   0.500484f,   0.176381f,
+        -0.0434706f, -0.0879388f, -0.00155529f },
+      { -0.0400822f, -0.0378246f, -0.0157589f,
+         0.378476f,   0.73364f,   -0.0184503f },
+      { -0.0152161f, -0.0205971f, -0.00546856f,
+        -0.0721527f, -0.112961f,   1.2264f }
+   };
+   uint32_t canvas[2 * W];
+   uint32_t row[W + 1];
+   uint32_t seed = 1;
+   unsigned n, w, x, k;
+   for (n = 0; n < 2000; n++)
+   {
+      w = n % W + 1;
+      for (x = 0; x < 2 * w; x++)
+      {
+         seed      = seed * 1664525u + 1013904223u;
+         canvas[x] = seed ^ (seed >> 15);
+         /* The ends of the range, which clamp */
+         if (n & 1)
+            canvas[x] = ((seed >> 24) & 1 ? 0xff0000ffu : 0)
+               | ((seed >> 25) & 1 ? 0xff00u : 0)
+               | ((seed >> 26) & 1 ? 0xff0000u : 0);
+      }
+      row[w] = 0x123456;
+      video_views_blend_xrgb8888(canvas, 2 * w, row, w,
+            VIDEO_SCALE_PACK(w, 1), VIDEO_STEREO_MODE_ANAGLYPH);
+      CHECK(row[w] == 0x123456);
+      for (x = 0; x < w; x++)
+      {
+         uint32_t one[2];
+         uint32_t px;
+         one[0] = canvas[x];
+         one[1] = canvas[w + x];
+         video_views_blend_xrgb8888(one, 2, &px, 1, VIDEO_SCALE_PACK(1, 1),
+               VIDEO_STEREO_MODE_ANAGLYPH);
+         CHECK(px == row[x] && !(px >> 24));
+         for (k = 0; k < 3; k++)
+         {
+            float v = m[k][0] * ((one[0] >> 16) & 0xff)
+                    + m[k][1] * ((one[0] >>  8) & 0xff)
+                    + m[k][2] * ( one[0]        & 0xff)
+                    + m[k][3] * ((one[1] >> 16) & 0xff)
+                    + m[k][4] * ((one[1] >>  8) & 0xff)
+                    + m[k][5] * ( one[1]        & 0xff);
+            float d = (float)((px >> (16 - 8 * k)) & 0xff);
+            v       = v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v;
+            CHECK(d - v < 0.55f && v - d < 0.55f);
+         }
+      }
+   }
 }
 
 /* ---- the compositor, instantiated over fakes ---- */
@@ -12147,7 +12203,9 @@ int main(void)
    test_cpu_scale_none();
    test_cpu_own_size();
    test_cpu_scaled_cut();
-   test_cpu_interlaced();
+   test_cpu_eyes(VIDEO_STEREO_MODE_INTERLACED);
+   test_cpu_eyes(VIDEO_STEREO_MODE_ANAGLYPH);
+   test_cpu_anaglyph();
    test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();
