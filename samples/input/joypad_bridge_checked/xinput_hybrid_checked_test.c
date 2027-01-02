@@ -133,6 +133,168 @@ static unsigned check_hid_paths(void)
    return errors;
 }
 
+/* A disconnected XInput slot leaves its port empty instead of moving
+ * the next pad down into it. */
+static unsigned check_stable_xinput_ports(void)
+{
+   static const GUID xinput_guid = {
+      MAKELONG(0x045E, 0x028E), 0x0000, 0x0000,
+      { 0x00, 0x00, 0x50, 0x49, 0x44, 0x56, 0x49, 0x44 }
+   };
+   static struct dinput_enum_job job;
+   DIDEVICEINSTANCE inst;
+   unsigned i, errors = 0;
+
+   memset(&job, 0, sizeof(job));
+   for (i = 0; i < MAX_USERS; i++)
+      job.xuser[i] = -1;
+   job.block_xinput        = true;
+   job.xinput_connected[1] = true;
+   job.xinput_connected[3] = true;
+   job.next_xuser          = 0;
+   job.next_dinput         = 4;
+
+   memset(&inst, 0, sizeof(inst));
+   inst.guidProduct = xinput_guid;
+   memcpy(inst.tszInstanceName, TEXT("pad instance"),
+         sizeof(TEXT("pad instance")));
+   memcpy(inst.tszProductName, TEXT("pad"), sizeof(TEXT("pad")));
+
+   if (enum_joypad_cb_hybrid(&inst, &job) != DIENUM_CONTINUE)
+      errors++;
+   if (enum_joypad_cb_hybrid(&inst, &job) != DIENUM_CONTINUE)
+      errors++;
+
+   if (     job.xuser[0] != -1 || job.xuser[1] != 1
+         || job.xuser[2] != -1 || job.xuser[3] != 3
+         || job.cnt != 4
+         || job.pads[0].joy_name || job.pads[2].joy_name
+         || !job.pads[1].joy_name || !job.pads[3].joy_name)
+      errors++;
+
+   for (i = 0; i < MAX_USERS; i++)
+      dinput_pad_release(&job.pads[i]);
+   return errors;
+}
+
+static HRESULT WINAPI accept_set_data_format(LPDIRECTINPUTDEVICE8 dev,
+      LPCDIDATAFORMAT format)
+{
+   (void)dev; (void)format;
+   return DI_OK;
+}
+
+static HRESULT WINAPI accept_set_cooperative_level(LPDIRECTINPUTDEVICE8 dev,
+      HWND hwnd, DWORD flags)
+{
+   (void)dev; (void)hwnd; (void)flags;
+   return DI_OK;
+}
+
+static HRESULT WINAPI accept_enum_objects(LPDIRECTINPUTDEVICE8 dev,
+      LPDIENUMDEVICEOBJECTSCALLBACK callback, LPVOID ctx, DWORD flags)
+{
+   (void)dev; (void)callback; (void)ctx; (void)flags;
+   return DI_OK;
+}
+
+static HRESULT WINAPI accept_create_effect(LPDIRECTINPUTDEVICE8 dev,
+      REFGUID guid, LPCDIEFFECT effect, LPDIRECTINPUTEFFECT *out,
+      LPUNKNOWN outer)
+{
+   (void)dev; (void)guid; (void)effect; (void)outer;
+   *out = NULL;
+   return E_NOTIMPL;
+}
+
+static HRESULT WINAPI accept_get_property(LPDIRECTINPUTDEVICE8 dev,
+      REFGUID guid, LPDIPROPHEADER prop)
+{
+   (void)dev; (void)guid; (void)prop;
+   return E_NOTIMPL;
+}
+
+static HRESULT WINAPI accept_unacquire(LPDIRECTINPUTDEVICE8 dev)
+{
+   (void)dev;
+   return DI_OK;
+}
+
+static ULONG WINAPI accept_release(LPDIRECTINPUTDEVICE8 dev)
+{
+   (void)dev;
+   return 0;
+}
+
+static HRESULT WINAPI accept_create_device(LPDIRECTINPUT8 ctx, REFGUID guid,
+      LPDIRECTINPUTDEVICE8 *out_dev, LPUNKNOWN outer)
+{
+#ifdef UNICODE
+   static IDirectInputDevice8WVtbl methods;
+   static IDirectInputDevice8W dev;
+#else
+   static IDirectInputDevice8AVtbl methods;
+   static IDirectInputDevice8A dev;
+#endif
+   (void)ctx; (void)guid; (void)outer;
+   methods.Unacquire        = accept_unacquire;
+   methods.Release          = accept_release;
+   methods.SetDataFormat    = accept_set_data_format;
+   methods.SetCooperativeLevel = accept_set_cooperative_level;
+   methods.EnumObjects      = accept_enum_objects;
+   methods.CreateEffect     = accept_create_effect;
+   methods.GetProperty      = accept_get_property;
+   dev.lpVtbl               = &methods;
+   *out_dev                 = &dev;
+   return DI_OK;
+}
+
+/* DirectInput-only pads take the ports above the XInput ones. */
+static unsigned check_dinput_port(void)
+{
+#ifdef UNICODE
+   static IDirectInput8WVtbl ctx_methods;
+   static IDirectInput8W ctx;
+#else
+   static IDirectInput8AVtbl ctx_methods;
+   static IDirectInput8A ctx;
+#endif
+   static struct dinput_enum_job job;
+   DIDEVICEINSTANCE inst;
+   unsigned i, errors = 0;
+
+   memset(&ctx, 0, sizeof(ctx));
+   ctx_methods.CreateDevice = accept_create_device;
+   ctx.lpVtbl               = &ctx_methods;
+
+   memset(&job, 0, sizeof(job));
+   for (i = 0; i < MAX_USERS; i++)
+      job.xuser[i] = -1;
+   job.ctx           = &ctx;
+   job.block_xinput  = true;
+   job.next_xuser    = 4;
+   job.next_dinput   = 4;
+
+   memset(&inst, 0, sizeof(inst));
+   inst.guidProduct.Data1 = MAKELONG(0x2345, 0x6789);
+   memcpy(inst.tszInstanceName, TEXT("dinput instance"),
+         sizeof(TEXT("dinput instance")));
+   memcpy(inst.tszProductName, TEXT("dinput pad"),
+         sizeof(TEXT("dinput pad")));
+
+   if (enum_joypad_cb_hybrid(&inst, &job) != DIENUM_CONTINUE)
+      errors++;
+   if (     job.xuser[4] != -1 || job.xuser[0] != -1
+         || job.cnt != 5 || job.next_dinput != 5
+         || !job.pads[4].joy_name || !job.pads[4].joypad
+         || job.pads[0].joy_name)
+      errors++;
+
+   for (i = 0; i < MAX_USERS; i++)
+      dinput_pad_release(&job.pads[i]);
+   return errors;
+}
+
 int main(void)
 {
    static const uint16_t expected_buttons[] = {
@@ -156,6 +318,8 @@ int main(void)
    bad += check_device_list(65, 65, 2);
    bad += check_device_list(65, 3, 2); /* devices left before the retry */
    bad += check_ignored_pad(enum_joypad_cb_hybrid);
+   bad += check_stable_xinput_ports();
+   bad += check_dinput_port();
    for (n = 0; n < 4000; n++)
    {
       unsigned port = n % 4;

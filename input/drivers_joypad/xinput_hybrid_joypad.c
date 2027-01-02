@@ -1,6 +1,7 @@
 /*  RetroArch - A frontend for libretro.
  *  Copyright (C) 2013-2015 - pinumbernumber
  *  Copyright (C) 2011-2020 - Daniel De Matteis
+ *  Copyright (C) 2027 - Patrick Nery Nogueira
  *
  *  RetroArch is free software: you can redistribute it and/or modify it under the terms
  *  of the GNU General Public License as published by the Free Software Found-
@@ -605,13 +606,8 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
    struct dinput_joypad_data *pad = NULL;
    unsigned idx;
 
-   if (retro_atomic_load_acquire_int(&job->abandoned) || job->cnt == MAX_USERS)
+   if (retro_atomic_load_acquire_int(&job->abandoned))
       return DIENUM_STOP;
-
-   idx = job->cnt;
-   pad = &job->pads[idx];
-   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
-   pad->pid = inst->guidProduct.Data1 >> 16;
 
    /* XInput supplies both state and rumble. Only the identity from
     * DirectInput enumeration is needed for a mapped controller. */
@@ -624,10 +620,27 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
          job->next_xuser++;
       if (job->next_xuser < ARRAY_SIZE(job->xinput_connected))
       {
-         job->xuser[idx] = (int)job->next_xuser++;
-         goto enum_iteration_done;
+         /* Keep the XInput user as the port, so disconnecting one pad
+          * does not move the others. */
+         idx = job->next_xuser++;
+         pad = &job->pads[idx];
+         pad->vid = inst->guidProduct.Data1 & 0xFFFF;
+         pad->pid = inst->guidProduct.Data1 >> 16;
+         dinput_pad_copy_names(pad, inst);
+         job->xuser[idx] = (int)idx;
+         if (job->cnt <= idx)
+            job->cnt = idx + 1;
+         return DIENUM_CONTINUE;
       }
    }
+
+   if (job->next_dinput >= MAX_USERS)
+      return DIENUM_STOP;
+
+   idx = job->next_dinput;
+   pad = &job->pads[idx];
+   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
+   pad->pid = inst->guidProduct.Data1 >> 16;
 
 #ifdef __cplusplus
    if (FAILED(IDirectInput8_CreateDevice(
@@ -655,11 +668,12 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 
    dinput_create_rumble_effects(pad, dev);
 
-enum_iteration_done:
    /* Only accepted pads outlive the enumeration callback. */
    dinput_pad_copy_names(pad, inst);
    pad->joypad = dev;
-   job->cnt++;
+   job->next_dinput++;
+   if (job->cnt <= idx)
+      job->cnt = idx + 1;
    return DIENUM_CONTINUE;
 }
 
@@ -744,6 +758,7 @@ static void dinput_joypad_init_hybrid(void *data)
    for (i = 0; i < 4; ++i)
       job->xinput_connected[i] = g_xinput_states[i].connected;
    job->block_xinput = g_xinput_block_pads;
+   job->next_dinput  = 4;
 
    dinput_enum_job_start(job, dinput_enum_hybrid_run,
          dinput_enum_hybrid_done);
@@ -755,8 +770,11 @@ static const char *xinput_joypad_name(unsigned pad)
 {
    /* On platforms with dinput support, we are able
     * to get a name from the device itself */
-   if (pad >= g_joypad_cnt && pad < MAX_USERS && g_xinput_pad_indexes[pad] >= 0)
-      return "XInput Controller";
+   if (pad < MAX_USERS && g_xinput_pad_indexes[pad] >= 0)
+   {
+      const char *name = dinput_joypad_name(pad);
+      return name ? name : "XInput Controller";
+   }
    return dinput_joypad_name(pad);
 }
 
@@ -931,8 +949,7 @@ static int16_t xinput_joypad_state_func(
    return v ? input_pad_view_state(v, joypad_info, joykeys, joyaxes) : 0;
 }
 
-/* DirectInput enumerates all pads, so its port can differ from the
- * XInput user when both kinds of controller are attached. */
+/* XInput pads keep their user index as their port. */
 static unsigned xinput_hybrid_port(unsigned xuser)
 {
    unsigned port;
@@ -991,15 +1008,16 @@ static void xinput_joypad_poll(void)
          if (!xinput_active_port[i])
          {
             unsigned port = xinput_hybrid_port(i);
-            /* A pad first seen after enumeration needs its own free port. */
+            /* A pad first seen after enumeration takes its own XInput
+             * slot as its port. */
             if (port == MAX_USERS)
             {
-               for (port = g_joypad_cnt; port < MAX_USERS; port++)
-                  if (g_xinput_pad_indexes[port] < 0)
-                     break;
-               if (port == MAX_USERS)
+               port = i;
+               if (g_xinput_pad_indexes[port] >= 0)
                   continue;
                g_xinput_pad_indexes[port] = (int)i;
+               if (g_joypad_cnt <= port)
+                  g_joypad_cnt = port + 1;
             }
             xinput_active_port[i] = true;
             input_autoconfigure_connect(xinput_joypad_name(port),
