@@ -3463,10 +3463,26 @@ static void check_video_views(ozone_handle_t *ozone)
             "Selecting a layout replaces the previous mode");
    }
    ozone->player.active = true;
-   gfx_thumbnail_init_blank(&ozone->player.media);
+   gfx_thumbnail_init_blank(&ozone_side_media);
    CHECK(!ozone_player_action(ozone, MENU_ACTION_DOWN), "The menu owns navigation during playback");
    CHECK(ozone_player_action(ozone, MENU_ACTION_SCAN) && ozone->player.focus == 1,
          "Y focuses the player");
+#ifdef HAVE_GFX_WIDGETS
+   {
+      runloop_state_t *runloop = runloop_state_get_ptr();
+      bool loaded = runloop_content_loaded();
+      runloop->current_core.flags |= RETRO_CORE_FLAG_GAME_LOADED;
+      ozone_player_toggle(ozone, false);
+      CHECK(ozone_game_media_showing() && ozone->player.active && !ozone->player.focus,
+            "Resume transfers playback to the game and releases controls");
+      ozone_player_toggle(ozone, true);
+      CHECK(!ozone_game_media_showing() && ozone->player.active,
+            "Reopening the menu retains playback without a second picture");
+      if (!loaded)
+         runloop->current_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
+      ozone_player_action(ozone, MENU_ACTION_SCAN);
+   }
+#endif
    CHECK(ozone_player_action(ozone, MENU_ACTION_CANCEL) && !ozone->player.focus
          && ozone->player.active, "Back leaves playback running");
    ozone_player_action(ozone, MENU_ACTION_SCAN);

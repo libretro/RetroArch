@@ -10085,6 +10085,11 @@ static enum runloop_state_enum runloop_check_state(
 #endif
    /* The camera picture is fed here, the widget only draws it */
    gfx_widget_camera_pip_update(widgets_active);
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (menu_st->driver_ctx == &menu_ctx_ozone
+         && !(menu_st->flags & MENU_ST_FLAG_ALIVE) && ozone_game_media_showing())
+      ozone_game_media_update(menu_st->userdata, current_time);
+#endif
 #endif
 
 #ifdef HAVE_MENU

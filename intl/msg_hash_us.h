@@ -44295,7 +44295,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OZONE_VIEW_MENU_HELP,
-   "Play a file beside the menu. Press Y for controls and Back to browse."
+   "Play a file beside the menu. Resume a game for picture-in-picture. Press Y in the menu for controls."
    )
 MSG_HASH(
    MSG_OZONE_VIEW_QUEUE_HELP,

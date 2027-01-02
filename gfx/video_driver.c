@@ -12756,7 +12756,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->widgets_active              = p_dispwidget->active;
    /* With the widgets off, their pass still draws the camera's picture */
    video_info->camera_pip_only             = !video_info->widgets_active
-      && gfx_widget_camera_pip_showing();
+      && (gfx_widget_camera_pip_showing()
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+            || ozone_game_media_showing()
+#endif
+         );
    if (video_info->camera_pip_only)
       video_info->widgets_active           = true;
 #else

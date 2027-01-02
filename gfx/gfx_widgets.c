@@ -2344,6 +2344,10 @@ bool gfx_widgets_visible(void *data)
       return false;
 #endif
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (ozone_game_media_showing())
+      return true;
+#endif
    if (video_info->remote_pad_bar)
       return true;
    if (notifications_hidden)
@@ -2507,14 +2511,20 @@ static void gfx_widgets_frame_state(void *data)
    if (menu_screensaver_active)
       return;
 #endif
-   /* If notifications are hidden, draw nothing */
-   if (notifications_hidden && !video_info->remote_pad_bar)
+   if (notifications_hidden && !video_info->remote_pad_bar
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+         && !ozone_game_media_showing()
+#endif
+      )
       return;
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
             video_st->data, output_dims, true, false);
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   ozone_game_media_draw(video_info);
+#endif
    /* Laid out at layout_dims, stretched across the output */
    if (layout_dims != output_dims)
    {
@@ -2875,6 +2885,9 @@ static void gfx_widgets_frame_camera_pip(video_frame_info_t *video_info)
    if (viewport)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   ozone_game_media_draw(video_info);
+#endif
    gfx_widget_camera_pip.frame(video_info, NULL);
    gfx_display_flush_batch(disp_get_ptr());
    if (viewport)

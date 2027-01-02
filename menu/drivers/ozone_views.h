@@ -283,7 +283,7 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          VIDEO_SCALE_PACK(b.w, b.h), dims, bg, NULL);
    ozone_home_text(ozone, dims, view->title, cx, b.y + b.row / 2,
          width, ozone->theme->text_rgba, false);
-   gfx_thumbnail_draw(userdata, dims, &p->media, b.x + pad, b.y + b.row,
+   gfx_thumbnail_draw(userdata, dims, &ozone_side_media, b.x + pad, b.y + b.row,
          VIDEO_SCALE_PACK(width, b.h - 5 * b.row), GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
    if (view->ready)

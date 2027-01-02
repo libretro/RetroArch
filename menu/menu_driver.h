@@ -2461,6 +2461,11 @@ void menu_dialog_confirm(struct menu_state *menu_st);
 extern const menu_ctx_driver_t *menu_ctx_drivers[];
 
 extern menu_ctx_driver_t menu_ctx_ozone;
+#if defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+bool ozone_game_media_showing(void);
+void ozone_game_media_update(void *userdata, retro_time_t now);
+void ozone_game_media_draw(video_frame_info_t *info);
+#endif
 extern menu_ctx_driver_t menu_ctx_rgui;
 extern menu_ctx_driver_t menu_ctx_pix16;
 extern menu_ctx_driver_t menu_ctx_mui;
