@@ -225,6 +225,80 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
 #undef QM_LINE
 #undef QM_POLY
 
+#ifdef HAVE_THREADS
+struct menu_quick_masks
+{
+   unsigned refs;
+   unsigned limit;
+   unsigned groups;
+   uint32_t *pixels[QUICK_ICON_COUNT];
+};
+
+/* Each worker needs one native canvas beyond its retained prefixes.
+ * The next glyph starts immediately after the previous upload pixels. */
+static void menu_quick_render_group(unsigned group, void *data)
+{
+   struct menu_quick_masks *masks = (struct menu_quick_masks*)data;
+   unsigned area = masks->limit * masks->limit;
+   unsigned i = group * QUICK_ICON_COUNT / masks->groups;
+   unsigned end = (group + 1) * QUICK_ICON_COUNT / masks->groups;
+   uint32_t *pixels = (uint32_t*)(masks + 1) + i * area
+         + group * (MENU_ART_SIZE * MENU_ART_SIZE - area);
+   for (; i < end; i++, pixels += area)
+   {
+      struct texture_image image = {0};
+      image.pixels = masks->pixels[i] = pixels;
+      menu_quick_mask(&image, i, masks->limit);
+   }
+}
+
+/* Both submission and surface completion release on the main thread. */
+static void menu_quick_masks_release(void *data)
+{
+   struct menu_quick_masks *masks = (struct menu_quick_masks*)data;
+   if (!--masks->refs)
+      free(masks);
+}
+
+static bool menu_quick_masks_queue(menu_tiles_theme_t *theme, unsigned limit)
+{
+   unsigned i;
+   unsigned groups = image_texture_set_has_pool() ? 4 : 1;
+   unsigned pixels = groups * MENU_ART_SIZE * MENU_ART_SIZE
+         + (QUICK_ICON_COUNT - groups) * limit * limit;
+   enum texture_filter_type filter = gfx_display_texture_filter();
+   struct menu_quick_masks *masks = (struct menu_quick_masks*)malloc(
+         sizeof(*masks) + pixels * sizeof(uint32_t));
+   if (!masks)
+      return false;
+   masks->refs = 1;
+   masks->groups = groups;
+   masks->limit = limit;
+   image_texture_set_run_pooled(groups, menu_quick_render_group, masks);
+   for (i = 0; i < QUICK_ICON_COUNT; i++)
+   {
+      struct texture_image image = {0};
+      gfx_surface_t *surface = gfx_surface_still(&theme->quick[i], filter);
+      if (!surface || surface->inflight)
+         continue;
+      image.width = image.height = limit;
+      image.pixels = masks->pixels[i];
+      if (!surface->handle)
+      {
+         surface->menu_mask = 1;
+         masks->refs++;
+         if (gfx_surface_submit_image_borrowed(surface, &image,
+                  masks, menu_quick_masks_release))
+            continue;
+         masks->refs--;
+      }
+      menu_icon_submit_limit(surface, &image, limit);
+   }
+   menu_quick_masks_release(masks);
+   return true;
+}
+#endif
+
 void menu_quick_icons_init(menu_tiles_theme_t *theme)
 {
    unsigned i;
@@ -232,6 +306,13 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    unsigned area = MENU_ART_SIZE*MENU_ART_SIZE;
    uint32_t *scratch = NULL;
    menu_icon_batch_t *batch;
+#ifdef HAVE_THREADS
+   /* Packing requires a resolve that produces exactly the requested side.
+    * Draws read the handle from the surface, so it may arrive later. */
+   if ((limit == 64 || limit == 128) && video_driver_thread_wrapper_active()
+         && menu_quick_masks_queue(theme, limit))
+      return;
+#endif
    /* These immutable white sprites use the batch canvas directly.
     * Only the unbatched path needs its own raster buffer. */
    batch = menu_icon_batch_begin(area, true, true);
