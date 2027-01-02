@@ -49,7 +49,7 @@ static void ozone_layout_rules(ozone_handle_t *ozone)
    };
    struct overlay_assignment_info info;
    unsigned i;
-   if (!input_overlay_assignments(&info))
+   if (!input_overlay_assignments(&info, NULL))
       return;
    for (i = 0; i < OVERLAY_ASSIGN_COUNT; i++)
    {
@@ -78,6 +78,7 @@ static void ozone_layout_rules(ozone_handle_t *ozone)
 static void ozone_layout_panel(ozone_handle_t *ozone, struct menu_state *st,
       enum msg_hash_enums title)
 {
+   ozone->layout_direct = false;
    ozone->layout_menu = title;
    ozone->more_count = 0;
    ozone->more_label_width = VIDEO_PX(480 * ozone->last_scale_factor);
@@ -104,6 +105,34 @@ static void ozone_layout_panel(ozone_handle_t *ozone, struct menu_state *st,
       if (config_get_ptr()->bools.qr_code_enable)
          ozone_layout_add(ozone, MSG_OVERLAY_QR_IMPORT);
 #endif
+   }
+   else if (ozone_overlay_picker())
+   {
+      const struct menu_row *row = &MENU_LIST_GET_SELECTION(st->entries.list, 0)->list[st->selection_ptr];
+      bool saved = row->entry_idx == ARRAY_SIZE(overlay_builtin_pads);
+      unsigned char order[OZ_NET_KEYS];
+      unsigned hidden, i;
+      struct overlay_assignment_info info;
+      const char *preset = saved ? row->path : overlay_builtin_pads[row->entry_idx].path;
+      ozone->detail_scopes = input_overlay_assignments(&info, preset) ? info.matching_scopes : 0;
+      ozone_net_order(OZ_OVERLAY_DETAILS, order, &hidden);
+      ozone_net_scale(OZ_OVERLAY_DETAILS, ozone->detail_scale);
+      for (i = 0; i < OZ_NET_KEYS; i++)
+      {
+         unsigned key = order[i];
+         enum msg_hash_enums id;
+         if (key >= ARRAY_SIZE(ozone_detail_actions) || (hidden & (1u << key)))
+            continue;
+         id = ozone_detail_actions[key];
+         if ((!saved && (id == MSG_OZONE_LAYOUT_RENAME || id == MSG_OZONE_LAYOUT_DELETE
+                        || id == MSG_OVERLAY_EDIT_LAYOUT))
+               || (id == MSG_OVERLAY_QR_SHARE_PAGE && !ozone_overlay_qr_enabled())
+               || (id == MSG_OZONE_LAYOUT_ASSIGN && path_is_empty(RARCH_PATH_CORE)))
+            continue;
+         ozone_layout_add(ozone, id);
+      }
+      /* Always leave a way to restore hidden actions. */
+      ozone_layout_add(ozone, MSG_OZONE_LAYOUT_CUSTOMIZE);
    }
    else
    {
@@ -147,9 +176,17 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
    if (st->selection_ptr >= ozone->more_target_list->size)
       return;
    row = &ozone->more_target_list->list[st->selection_ptr];
-   path = row->path;
+   path = row->type == FILE_TYPE_OVERLAY_BUILTIN && row->entry_idx < ARRAY_SIZE(overlay_builtin_pads)
+         ? overlay_builtin_pads[row->entry_idx].path : row->path;
    switch (choice)
    {
+      case MSG_OZONE_LAYOUT_CUSTOMIZE:
+         ozone_net_edit(ozone, true);
+         return;
+      case MSG_OZONE_LAYOUT_ASSIGN:
+         ozone_layout_panel(ozone, st, MSG_OZONE_LAYOUT_ASSIGN);
+         ozone->layout_direct = true;
+         return;
       case MSG_OZONE_LAYOUT_GAME:
       case MSG_OZONE_LAYOUT_CORE:
       case MSG_OZONE_LAYOUT_SYSTEM:
@@ -158,6 +195,8 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
          ozone->layout_assign = ozone->layout_scope[ozone->more_selection] + 1;
          if (choice == MSG_OZONE_LAYOUT_CLEAR)
             ozone_layout_apply_rule(ozone, NULL);
+         else if (ozone->layout_direct)
+            ozone_layout_apply_rule(ozone, path);
          else
          {
             snprintf(ozone->layout_prompt, sizeof(ozone->layout_prompt),
@@ -353,7 +392,8 @@ static bool ozone_layout_input(ozone_handle_t *ozone, struct menu_state *st,
    if (ozone->layout_template && key <= ARRAY_SIZE(overlay_builtin_pads))
       ozone_layout_edit(ozone, st, key == ARRAY_SIZE(overlay_builtin_pads)
             ? row->path : overlay_builtin_pads[key].path, MSG_OZONE_LAYOUT_COPY);
-   else if (key == ARRAY_SIZE(overlay_builtin_pads))
+   else if (key == ARRAY_SIZE(overlay_builtin_pads) ||
+            (page == OZ_OVERLAY_PICKER && key < ARRAY_SIZE(overlay_builtin_pads)))
       ozone_layout_panel(ozone, st, MSG_OZONE_LAYOUT_MANAGE);
    else
       return false;

@@ -15537,7 +15537,7 @@ static bool input_overlay_context(struct overlay_assignment_context *ctx)
 
 /* Called on overlay initialization or when opening the assignment menu,
  * never from the input polling or network discovery loop. */
-static const char *input_overlay_rules(struct overlay_assignment_info *info)
+static const char *input_overlay_rules(struct overlay_assignment_info *info, const char *preset)
 {
    static char active[PATH_MAX_LENGTH];
    struct overlay_assignment_context ctx;
@@ -15580,8 +15580,12 @@ static const char *input_overlay_rules(struct overlay_assignment_info *info)
             const char *value = entry->value;
             const struct overlay_builtin_pad *pad = overlay_builtin_find(value);
             if (info)
+            {
                strlcpy(info->layout[i], pad ? pad->name : path_basename(value),
                      sizeof(info->layout[i]));
+               if (preset && overlay_editor_path_equal(value, preset))
+                  info->matching_scopes |= 1u << i;
+            }
             if (!*active && strlen(value) < sizeof(active) && (pad || path_is_valid(value)))
             {
                strlcpy(active, value, sizeof(active));
@@ -15601,12 +15605,12 @@ static const char *input_overlay_rules(struct overlay_assignment_info *info)
 
 const char *input_overlay_assigned(void)
 {
-   return input_overlay_rules(NULL);
+   return input_overlay_rules(NULL, NULL);
 }
 
-bool input_overlay_assignments(struct overlay_assignment_info *info)
+bool input_overlay_assignments(struct overlay_assignment_info *info, const char *preset)
 {
-   input_overlay_rules(info);
+   input_overlay_rules(info, preset);
    return *info->target[OVERLAY_ASSIGN_CORE] != 0;
 }
 

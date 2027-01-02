@@ -112,6 +112,14 @@ static ozone_net_grid_t ozone_net_layout(ozone_handle_t *ozone, unsigned dims)
       g.columns = 2;
    across = MIN(g.columns, MAX(1, g.count));
    down = MAX(1, MIN(w < height ? 4 : 3, (height - 2 * line) / MAX(1, 4 * line * (int)ozone->net_scale[1] / 100)));
+#ifdef HAVE_OVERLAY
+   if (page == OZ_OVERLAY_PICKER)
+   {
+      g.columns = w < height || w < 12 * line ? 2 : 3;
+      across = MIN(g.columns, MAX(1, g.count));
+      down = MIN(down, w < height ? 3 : 2);
+   }
+#endif
    g.page = down * g.columns;
    g.first = (int)st->selection_ptr / g.page * g.page;
    n = MAX(1, MIN(down, (g.count + g.columns - 1) / g.columns));
@@ -213,7 +221,7 @@ static void ozone_overlay_home_preview(ozone_handle_t *ozone, unsigned dims)
       strlcpy(ozone->overlay_home_name, pad ? pad->name : path_basename_nocompression(path),
             sizeof(ozone->overlay_home_name));
       ozone_pad_preview_load(preview, pad ? (unsigned)(pad - overlay_builtin_pads) : 0,
-            pad ? NULL : path, portrait);
+            pad ? NULL : path, portrait, false);
       preview->key = 1;
    }
 }
@@ -731,7 +739,8 @@ static void ozone_draw_net_grid(ozone_handle_t *ozone, const uintptr_t *icons,
    {
       const struct menu_row *row = &rows->list[st->selection_ptr];
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)row->actiondata;
-      const char *group = msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT);
+      const char *group = msg_hash_to_str(ozone_overlay_picker()
+            ? MSG_OZONE_PICK_MINE : MSG_REMOTE_PAD_LAYOUT);
       size_t key = row->type == FILE_TYPE_OVERLAY_BUILTIN
             ? row->entry_idx : row->entry_idx >= 2 ? row->entry_idx - 2 : ARRAY_SIZE(overlay_builtin_pads);
       if (key < ARRAY_SIZE(overlay_builtin_pads))

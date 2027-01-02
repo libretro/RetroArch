@@ -97,7 +97,7 @@ static void ozone_net_scale(unsigned page, unsigned *scale)
 }
 #endif
 
-static void ozone_net_edit(ozone_handle_t *ozone)
+static void ozone_net_edit(ozone_handle_t *ozone, bool details)
 {
 #if defined(HAVE_NETWORKING) || defined(HAVE_OVERLAY)
    menu_main_editor_t *e = &ozone->classic_editor;
@@ -106,7 +106,7 @@ static void ozone_net_edit(ozone_handle_t *ozone)
 #endif
    if (config_get_ptr()->bools.kiosk_mode_enable)
       return;
-   e->page = ozone_net_page_id(ozone);
+   e->page = details ? OZ_OVERLAY_DETAILS : ozone_net_page_id(ozone);
    e->save_layout = ozone_net_save;
    e->open = true;
    e->advanced = false;
@@ -117,6 +117,19 @@ static void ozone_net_edit(ozone_handle_t *ozone)
    ozone_net_order(e->page, e->history->order, &e->history->hidden);
    ozone_net_scale(e->page, e->history->scale);
 #ifdef HAVE_OVERLAY
+   if (e->page == OZ_OVERLAY_DETAILS)
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(ozone_detail_actions); i++)
+      {
+         if (ozone_detail_actions[i] == MSG_OVERLAY_QR_SHARE_PAGE && !ozone_overlay_qr_enabled())
+            continue;
+         e->available |= 1u << i;
+         strlcpy(e->labels[i], msg_hash_to_str(ozone_detail_actions[i]), sizeof(e->labels[i]));
+      }
+      menu_main_index(e);
+      return;
+   }
    if (e->page == OZ_OVERLAY_HOME)
    {
       unsigned i;

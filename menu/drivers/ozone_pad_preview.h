@@ -81,12 +81,14 @@ static unsigned ozone_pad_page(config_file_t *cfg, bool portrait,
 /* Cache visible cells only. Saved rows use a list-relative key and
  * are invalidated when the picker is populated again. */
 static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index,
-      const char *saved, bool portrait)
+      const char *saved, bool portrait, bool enlarged)
 {
    config_file_t *cfg;
    struct texture_image image = {0};
    bool complete = true;
    unsigned i, count = 0, page = 0;
+   unsigned edge = enlarged ? 768 : 384;
+   preview->enlarged = enlarged;
    preview->key = 0;
    preview->portrait = portrait;
    preview->rendered = false;
@@ -108,8 +110,8 @@ static void ozone_pad_preview_load(ozone_pad_preview_t *preview, unsigned index,
       config_file_free(cfg);
       return;
    }
-   image.width = MIN(384, (unsigned)(384 * preview->aspect));
-   image.height = MIN(384, (unsigned)(384 / preview->aspect));
+   image.width = MIN(edge, (unsigned)(edge * preview->aspect));
+   image.height = MIN(edge, (unsigned)(edge / preview->aspect));
    image.supports_rgba = gfx_surface_wants_rgba();
    image.pixels = (uint32_t*)calloc(image.width * image.height, sizeof(uint32_t));
    complete = image.pixels != NULL;
@@ -166,6 +168,8 @@ static void ozone_pad_preview_prepare(ozone_handle_t *ozone, unsigned dims)
       ozone_pad_preview_t *preview;
       size_t key = row->entry_idx;
       const char *saved = NULL;
+      bool detail = ozone->more_open && ozone->layout_menu == MSG_OZONE_LAYOUT_MANAGE
+            && ozone->detail_width && i == (int)ozone->more_target_selection;
       if ((unsigned)(i - g.first) >= ARRAY_SIZE(ozone->pad_previews))
          break;
       if (cbs && cbs->enum_idx == MSG_REMOTE_PAD_CURRENT && key >= 2)
@@ -180,10 +184,11 @@ static void ozone_pad_preview_prepare(ozone_handle_t *ozone, unsigned dims)
          saved = row->path;
       }
       preview = &ozone->pad_previews[i - g.first];
-      if (preview->key == key + 1 && preview->portrait == portrait)
+      if (preview->key == key + 1 && preview->portrait == portrait
+            && (!detail || preview->enlarged))
          continue;
       /* Publish the key only once the geometry is complete. */
-      ozone_pad_preview_load(preview, (unsigned)key, saved, portrait);
+      ozone_pad_preview_load(preview, (unsigned)key, saved, portrait, detail);
       preview->key = (unsigned)key + 1;
       budget--;
    }
@@ -196,7 +201,8 @@ static void ozone_pad_preview_draw(ozone_handle_t *ozone,
 {
    float screen[16] = COLOR_HEX_TO_FLOAT(0x101822, 0.90f);
    float white[16] = COLOR_HEX_TO_FLOAT(0xFFFFFF, 0.88f);
-   int scale = MIN(110, (int)ozone->net_scale[0]);
+   int scale = MIN(110, (int)(ozone->more_open && ozone->layout_menu == MSG_OZONE_LAYOUT_MANAGE
+         && ozone->detail_width ? ozone->detail_scale[0] : ozone->net_scale[0]));
    int w = MIN(width * 4 / 5, (int)(height * preview->aspect)) * scale / 100;
    int h;
    unsigned i;

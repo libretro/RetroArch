@@ -2622,9 +2622,10 @@ struct overlay_assignment_info
 {
    char target[OVERLAY_ASSIGN_COUNT][256];
    char layout[OVERLAY_ASSIGN_COUNT][256];
+   unsigned matching_scopes; /* Exact preset matches for the current context. */
 };
 
-bool input_overlay_assignments(struct overlay_assignment_info *info);
+bool input_overlay_assignments(struct overlay_assignment_info *info, const char *preset);
 bool input_overlay_assign(unsigned scope, const char *preset);
 const char *input_overlay_assigned(void);
 /* Resolve gameplay independently of transient keyboard and remote pad modes. */

@@ -44079,7 +44079,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OZONE_LAYOUT_MANAGE,
-   "Manage Layout"
+   "Layout Details"
+   )
+MSG_HASH(
+   MSG_OZONE_LAYOUT_CUSTOMIZE,
+   "Customize Actions"
    )
 MSG_HASH(
    MSG_OZONE_LAYOUT_ERROR,

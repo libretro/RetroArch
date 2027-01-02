@@ -2575,6 +2575,7 @@ static struct config_array_setting *populate_settings_array_into(
    SETTING_ARRAY("ozone_room_filters_layout", settings->arrays.ozone_net_layout[7], true, "", true);
    SETTING_ARRAY("ozone_controller_picker_layout", settings->arrays.ozone_net_layout[8], true, "", true);
    SETTING_ARRAY("ozone_overlay_picker_layout", settings->arrays.ozone_net_layout[9], true, "", true);
+   SETTING_ARRAY("ozone_layout_actions", settings->arrays.ozone_net_layout[11], true, "", true);
    SETTING_ARRAY("ozone_overlays_layout", settings->arrays.ozone_net_layout[10], true, "", true);
    SETTING_ARRAY("ozone_rooms_layout", settings->arrays.ozone_net_layout[2], true, "", true);
    SETTING_ARRAY("ozone_home_shortcuts", settings->arrays.ozone_home_shortcuts, true, "", true);
