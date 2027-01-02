@@ -311,11 +311,26 @@ static void overlay_canvas_capture_input(struct canvas_repeat *r,
                overlay_canvas_binding_choose(r, i);
             }
          }
-      r->custom.buttons[0] = canvas_sequence_buttons[focus];
-      overlay_canvas_picker_open(r);
-      r->tool = 4;
+      if (!r->batch_count)
+      {
+         r->custom.buttons[0] = canvas_sequence_buttons[focus];
+         overlay_canvas_picker_open(r);
+         r->tool = 4;
+      }
       overlay_canvas_capture_end(r);
    }
+}
+
+static void overlay_canvas_capture_begin(struct canvas_repeat *r,
+      const struct menu_state *menu_st, bool down)
+{
+   r->capture_key = r->capture_mask = 0;
+   r->capture_invalid = false;
+   r->capture_ready = !down && !(menu_st->legend_held[0] & 0xffff) && !overlay_canvas_capture_key();
+   r->seconds = 10;
+   r->capture_until = menu_st->current_time_us + 10000000;
+   r->pick_tab = r->pick_key = 0;
+   input_driver_set_keyboard_mapping_blocked(true);
 }
 
 static void overlay_canvas_binding_input(struct menu_state *menu_st,
@@ -415,13 +430,7 @@ static void overlay_canvas_binding_input(struct menu_state *menu_st,
          }
          else if (r->tool == 3)
          {
-            r->capture_key = r->capture_mask = 0;
-            r->capture_invalid = false;
-            r->capture_ready = !down && !(sources & 0xffff) && !overlay_canvas_capture_key();
-            r->seconds = 10;
-            r->capture_until = menu_st->current_time_us + 10000000;
-            r->pick_tab = r->pick_key = 0;
-            input_driver_set_keyboard_mapping_blocked(true);
+            overlay_canvas_capture_begin(r, menu_st, down);
          }
          else if (r->tool == 4 && *r->binding)
          {
@@ -570,4 +579,199 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
    snprintf(text, sizeof(text), "%u / %u    %s    >    %s", r->cell+1, r->custom.count,
          canvas_sequence_captions[current], canvas_sequence_captions[keys[r->pick_key].id]);
    label(ctx, dims, w/2, h*15/16, MAX(1, MIN(font, (int)(w/strlen(text)))), text, 0xffedf4fa);
+}
+
+/* Only the current target and caption cross into the render snapshot. */
+static void overlay_canvas_batch_publish(void)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   if (r->batch_count)
+   {
+      char value[96];
+      struct overlay_binding_edit *e = &overlay_canvas.bank->edits[r->batch_pos];
+      r->batch_active = e->index;
+      snprintf(r->batch_label, sizeof(r->batch_label), "%u/%u  %s  %s%s",
+            r->batch_pos+1, r->batch_count, overlay_editor_name(e->index),
+            *e->binding ? "> " : "", *e->binding ? e->binding :
+            overlay_editor_value(e->index, OVERLAY_EDIT_BINDING, value, sizeof(value)));
+   }
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
+static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   unsigned j;
+   memset(r, 0, sizeof(*r));
+   free(bank->edits);
+   bank->edits = (struct overlay_binding_edit*)calloc(bank->count, sizeof(*bank->edits));
+   if (bank->edits)
+      for (j = 0; j < bank->count; j++)
+      {
+         unsigned i = (index+j) % bank->count;
+         if ((bank->marked_count > 1 && !bank->marked[i]) ||
+               overlay_editor_hidden(i) || overlay_editor_locked(i) ||
+               !overlay_editor_can_sequence(i))
+            continue;
+         bank->edits[r->batch_count++].index = i;
+      }
+   if (r->batch_count)
+   {
+      r->tool = 3;
+      overlay_canvas_capture_begin(r, menu_st, overlay_canvas.pressed);
+   }
+   else
+      overlay_canvas_style_feedback(bank->edits ? MSG_OVERLAY_EDIT_BATCH_EMPTY :
+            MSG_OVERLAY_EDIT_ERROR);
+   overlay_canvas_batch_publish();
+}
+
+static void overlay_canvas_batch_input(struct menu_state *menu_st,
+      enum menu_action action, bool press, bool down, bool right,
+      int x, int y, int w, int bar)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   struct overlay_binding_edit *edits = overlay_canvas.bank->edits;
+   char *draft = edits[r->batch_pos].binding;
+   bool listen = r->capture_until != 0;
+   bool tap = press && x >= 0 && x < w && y >= 0 && y < bar;
+   if (listen && !tap)
+   {
+      unsigned seconds = r->seconds;
+      bool invalid = r->capture_invalid;
+      overlay_canvas_capture_input(r, menu_st, right);
+      if (r->capture_until)
+      {
+         if (seconds != r->seconds || invalid != r->capture_invalid)
+            overlay_canvas_batch_publish();
+         return;
+      }
+      if (!r->changed)
+         listen = false;
+      else
+      {
+         if (!*draft)
+            r->batch_done++;
+         snprintf(draft, sizeof(edits[0].binding), "%s", r->binding);
+         r->changed = false;
+         if (r->batch_pos+1 < r->batch_count)
+            r->batch_pos++;
+         else
+         {
+            listen = false;
+            r->tool = 6;
+         }
+      }
+   }
+   else if (right || action == MENU_ACTION_CANCEL)
+   {
+      overlay_canvas_capture_end(r);
+      r->batch_count = 0;
+   }
+   else if (tap || (!down && action == MENU_ACTION_OK))
+   {
+      overlay_canvas_capture_end(r);
+      if (tap)
+         r->tool = (unsigned)x*7/w;
+      switch (r->tool)
+      {
+         case 0:
+            r->batch_count = 0;
+            break;
+         case 1:
+            r->batch_pos = (r->batch_pos+r->batch_count-1) % r->batch_count;
+            break;
+         case 2:
+            r->batch_pos = (r->batch_pos+1) % r->batch_count;
+            break;
+         case 3:
+            listen = !listen;
+            break;
+         case 4:
+            r->combine = !r->combine;
+            break;
+         case 5:
+            if (*draft)
+            {
+               *draft = 0;
+               r->batch_done--;
+            }
+            break;
+         case 6:
+            listen = false;
+            if (!r->batch_done)
+               break;
+            if (overlay_editor_bind_batch(edits, r->batch_count))
+            {
+               r->batch_count = 0;
+               overlay_canvas_inserted(menu_st, *overlay_canvas.selection, true);
+               overlay_canvas.pressed = down;
+               return;
+            }
+            overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
+            break;
+      }
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      r->tool = (r->tool + (action == MENU_ACTION_LEFT ? 6 : 1)) % 7;
+   else
+      return;
+   if (listen && r->batch_count)
+   {
+      r->tool = 3;
+      overlay_canvas_capture_begin(r, menu_st, down);
+   }
+   overlay_canvas_batch_publish();
+}
+
+static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_frame *frame,
+      const struct canvas_view *view)
+{
+   const struct canvas_repeat *r = &frame->repeat;
+   const float *v = frame->controls[r->batch_active].bounds;
+   int w = VIDEO_SCALE_W(dims), bar = view->bar;
+   int x = view->x + (int)(v[0]*(view->w-1));
+   int y = view->y + (int)(v[1]*(view->h-1));
+   int dx = MAX(4, (int)(v[2]*view->w)+3);
+   int dy = MAX(4, (int)(v[3]*view->h)+3);
+   int l = MAX(0,x-dx), t = MAX(bar,y-dy);
+   int right = MIN(w-1,x+dx), bottom = MIN((int)VIDEO_SCALE_H(dims)-1,y+dy);
+   int i, font = MAX(1, MIN(bar/3,w/72));
+   int banner = y > (int)VIDEO_SCALE_H(dims)/2 ? bar : (int)VIDEO_SCALE_H(dims)-bar;
+   char status[256], count[80];
+   for (i = 0; i < 7; i++)
+   {
+      enum msg_hash_enums id = !i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL :
+            i == 1 ? MSG_OVERLAY_EDIT_BATCH_PREV :
+            i == 2 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_SKIP : MSG_OVERLAY_EDIT_BATCH_NEXT) :
+            i == 3 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_PAUSE : MSG_OVERLAY_EDIT_PICK_CAPTURE) :
+            i == 4 ? (r->combine ? MSG_OVERLAY_EDIT_PICK_SINGLE : MSG_OVERLAY_EDIT_PICK_COMBINE) :
+            i == 5 ? MSG_OVERLAY_EDIT_BATCH_CLEAR : MSG_OVERLAY_EDIT_REPEAT_APPLY;
+      bool focus = (unsigned)i == r->tool;
+      if (focus)
+         rect(ctx, dims, i*w/7, 0, w/7, bar, 0xff48dacc);
+      label(ctx, dims, (2*i+1)*w/14, bar/2, font, msg_hash_to_str(id),
+            focus ? 0xff101418 : 0xffffffff);
+   }
+   if (right > l && bottom > t)
+   {
+      rect(ctx, dims, l, t, right-l, 2, 0xffffce54);
+      rect(ctx, dims, l, bottom-1, right-l, 2, 0xffffce54);
+      rect(ctx, dims, l, t, 2, bottom-t, 0xffffce54);
+      rect(ctx, dims, right-1, t, 2, bottom-t, 0xffffce54);
+   }
+   snprintf(count, sizeof(count), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_COUNT),
+         r->batch_done, r->batch_count);
+   if (r->capture_until)
+      snprintf(status, sizeof(status), "%s   %s  %us", count,
+            msg_hash_to_str(r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
+            r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN), r->seconds);
+   else
+      snprintf(status, sizeof(status), "%s", count);
+   rect(ctx, dims, 0, banner, w, bar, 0xee101418);
+   label(ctx, dims, w/2, banner+bar/4, font, r->batch_label, 0xffffce54);
+   label(ctx, dims, w/2, banner+3*bar/4, font, status, 0xffffffff);
 }

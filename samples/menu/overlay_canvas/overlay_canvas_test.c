@@ -517,6 +517,14 @@ const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, 
    return buf;
 }
 static char named_binding[96];
+bool overlay_editor_bind_batch(const struct overlay_binding_edit *edits, unsigned count)
+{
+   assert(count == 3 && edits[0].index == 2 && edits[1].index == 0);
+   assert(!strcmp(edits[0].binding, "a") && !strcmp(edits[1].binding, "retrok_z"));
+   assert(!*edits[2].binding);
+   return true;
+}
+
 bool overlay_editor_bind_named(unsigned i, const char *binding)
 {
    snprintf(named_binding, sizeof(named_binding), "%s", binding);
@@ -2726,6 +2734,26 @@ static void check_marquee_move(bool reverse)
    group_y[0] = group_y[1] = group_y[2] = 0.50f;
    menu.input_state.pointer.type = MENU_POINTER_MOUSE;
    assert(menu_overlay_canvas_open(&selected));
+   {
+      struct canvas_repeat *r = &overlay_canvas.repeat;
+      overlay_canvas_batch_open(&menu, selected);
+      assert(mapping_blocked && r->batch_count == 3);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      menu.legend_held[0] = 1u << 8;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(mapping_blocked && r->batch_pos == 1);
+      capture_code = RETROK_z;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      capture_code = 0;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(r->batch_done == 2 && r->batch_pos == 2);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, reverse ? 550 : 30, 2, true, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && !r->batch_count);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+   }
    {
       struct canvas_view view;
       float tx = 0.523f, ty = 0.504f;

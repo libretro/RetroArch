@@ -206,6 +206,20 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bind(0, 0) && overlay_editor_bind(1, 1) && overlay_editor_bind(2, 2));
       REQUIRE(!overlay_editor_bind(0, overlay_editor_binding_count()));
       {
+         struct overlay_binding_edit edits[3] = {{0,"a|x"}, {1,""}, {2,"retrok_z"}};
+         char value[96];
+         REQUIRE(overlay_editor_bind_batch(edits, 3));
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a|x"));
+         REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "retrok_z"));
+         edits[2].index = 99;
+         REQUIRE(!overlay_editor_bind_batch(edits, 3));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+         REQUIRE(overlay_editor_redo() && overlay_editor_undo());
+      }
+      {
          struct overlay_lab_binding binding;
          char name[64];
          REQUIRE(overlay_editor_bind_named(0, "a|x|l2"));

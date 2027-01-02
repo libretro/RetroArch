@@ -185,6 +185,12 @@ const char *overlay_editor_binding_label(unsigned option);
 bool overlay_editor_can_bind(unsigned index);
 bool overlay_editor_bind(unsigned index, unsigned option);
 bool overlay_editor_bind_named(unsigned index, const char *binding);
+struct overlay_binding_edit
+{
+   unsigned index;
+   char binding[96];
+};
+bool overlay_editor_bind_batch(const struct overlay_binding_edit *edits, unsigned count);
 bool overlay_editor_move_selection(const bool *selected, unsigned count, float dx, float dy);
 bool overlay_editor_place(unsigned index, float cx, float cy);
 bool overlay_editor_resize(unsigned index, float half_w, float half_h);

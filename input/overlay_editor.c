@@ -2782,10 +2782,9 @@ static bool editor_sequence_button(unsigned index, const char *binding)
 
 /* Allow picker entries and chords of distinct digital RetroPad buttons.
  * Do not interpret arbitrary descriptor fields as binding strings. */
-bool overlay_editor_bind_named(unsigned index, const char *binding)
+static bool editor_binding_valid(unsigned index, const char *binding)
 {
    unsigned id;
-   bool ok;
    if (!binding || !*binding || editor_gesture || !overlay_editor_can_bind(index))
       return false;
    id = editor_sequence_id(binding);
@@ -2809,12 +2808,56 @@ bool overlay_editor_bind_named(unsigned index, const char *binding)
          part = part[len] ? part+len+1 : NULL;
       } while (part);
    }
-   editor_start_change();
-   ok = id < ARRAY_SIZE(editor_sequence_buttons) ?
+   return true;
+}
+
+static bool editor_binding_write(unsigned index, const char *binding)
+{
+   return editor_sequence_id(binding) < ARRAY_SIZE(editor_sequence_buttons) ?
          editor_sequence_button(index, binding) : editor_set_binding(index, binding);
+}
+
+bool overlay_editor_bind_named(unsigned index, const char *binding)
+{
+   bool ok;
+   if (!editor_binding_valid(index, binding))
+      return false;
+   editor_start_change();
+   ok = editor_binding_write(index, binding);
    if (!ok)
       editor_clear_changes(&editor_previous, true);
    return ok;
+}
+
+/* Validate all staged assignments before replacing the previous undo
+ * record. Empty entries represent controls skipped during the pass. */
+bool overlay_editor_bind_batch(const struct overlay_binding_edit *edits, unsigned count)
+{
+   unsigned i;
+   bool any = false;
+   if (!edits || !count || count > overlay_editor_count())
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      const struct overlay_binding_edit *e = &edits[i];
+      if (!*e->binding)
+         continue;
+      if (!memchr(e->binding, 0, sizeof(e->binding)) ||
+            !editor_binding_valid(e->index, e->binding) ||
+            overlay_editor_hidden(e->index) || overlay_editor_locked(e->index))
+         return false;
+      any = true;
+   }
+   if (!any)
+      return false;
+   editor_start_change();
+   for (i = 0; i < count; i++)
+      if (*edits[i].binding && !editor_binding_write(edits[i].index, edits[i].binding))
+      {
+         editor_clear_changes(&editor_previous, true);
+         return false;
+      }
+   return true;
 }
 
 bool overlay_editor_repeat(const bool *selected, unsigned count,

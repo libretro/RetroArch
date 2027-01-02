@@ -43502,6 +43502,38 @@ MSG_HASH(
    "Single"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_OPEN,
+   "Sequential Capture..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_PREV,
+   "Previous"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_SKIP,
+   "Skip"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_NEXT,
+   "Next"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_PAUSE,
+   "Pause"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_CLEAR,
+   "Clear"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_EMPTY,
+   "No visible, unlocked buttons available."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_COUNT,
+   "%u of %u assigned"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PICK_CAPTURE,
    "Capture"
    )

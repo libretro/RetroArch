@@ -72,6 +72,7 @@ struct canvas_layer_index
 
 struct canvas_bank
 {
+   struct overlay_binding_edit *edits;
    struct canvas_layer_index *layer_index;
    struct overlay_arrange_preview *alignment;
    struct canvas_group_box group;
@@ -132,7 +133,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 18
+#define CANVAS_TOOL_ROWS 19
 enum canvas_group_menu
 {
    CANVAS_GROUP_NONE = 0,
@@ -250,6 +251,8 @@ struct canvas_repeat
    bool editing, confirm, occupied;
    bool picking, pick_tabs;
    bool direct, combine, footer, changed;
+   unsigned batch_count, batch_pos, batch_done, batch_active;
+   char batch_label[192];
    unsigned tool, selected_mask, held_mask;
    retro_time_t test_until, capture_until;
    unsigned capture_mask, capture_key;
@@ -477,6 +480,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    overlay_canvas_preview_release(bank->rim);
    overlay_canvas_preview_release(bank->cap);
    free(bank->alignment);
+   free(bank->edits);
    free(bank->layer_index);
    free(bank->marked);
    free(bank->sprites);
@@ -534,6 +538,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas_capture_end(&overlay_canvas.repeat);
+   overlay_canvas.repeat.batch_count = 0;
    overlay_canvas.repeat.direct = false;
    overlay_canvas.repeat.copies = 0;
    overlay_canvas.align_tool = 0;
@@ -640,6 +645,7 @@ static bool overlay_canvas_twin_active(void)
 static bool overlay_canvas_camera_enabled(void)
 {
    return overlay_canvas.selection && !overlay_canvas.lab && !overlay_canvas.trial &&
+         !overlay_canvas.repeat.batch_count &&
          !overlay_canvas.repeat.direct && !overlay_canvas.repeat.copies && !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
          !overlay_canvas.renaming && !overlay_canvas.comparison &&
 #ifdef HAVE_RQR
@@ -869,7 +875,7 @@ static void overlay_canvas_publish(void)
    frame->selected = selected;
    frame->multi = bank->marked_count > 1;
    frame->camera = overlay_canvas.camera;
-   if (frame->lab || frame->trial)
+   if (frame->lab || frame->trial || overlay_canvas.repeat.batch_count)
    {
       frame->camera.scale = 1;
       frame->camera.x = frame->camera.y = 0;
@@ -885,7 +891,8 @@ static void overlay_canvas_publish(void)
       frame->layers = overlay_canvas.layers;
    frame->repeat.copies = 0;
    frame->repeat.direct = false;
-   if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct)
+   frame->repeat.batch_count = 0;
+   if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct || overlay_canvas.repeat.batch_count)
       frame->repeat = overlay_canvas.repeat;
    frame->align_tool = overlay_canvas.align_tool;
    frame->align_valid = frame->align_tool && overlay_canvas.align_valid;
@@ -3186,6 +3193,7 @@ static void overlay_canvas_repeat_open(unsigned index)
 }
 
 static void overlay_canvas_binding_open(unsigned index);
+static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index);
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -4852,6 +4860,17 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
+   if (overlay_canvas.repeat.batch_count)
+   {
+      bool press = down && !overlay_canvas.pressed;
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas.pressed = down;
+      overlay_canvas.delete_held = delete_down;
+      overlay_canvas_batch_input(menu_st, action, press, down, right,
+            pointer_x, pointer_y, w, view.bar);
+      return;
+   }
    if (overlay_canvas.repeat.direct)
    {
       bool press = down && !overlay_canvas.pressed;
@@ -6506,6 +6525,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_ADD_CONTROL), 0xff101418);
    }
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
+   if (frame->repeat.batch_count)
+      goto draw_controls;
    if (frame->layers.open)
       goto draw_controls;
    if (frame->map_settings)
@@ -6813,7 +6834,7 @@ draw_controls:
    for (i = 0; i < n; i++)
    {
       const struct canvas_control *c = &frame->controls[i];
-      bool selected = i == frame->selected;
+      bool selected = !frame->repeat.batch_count && i == frame->selected;
       bool twin = frame->twin_index < n &&
             (i == frame->twin_index || i == frame->twin.stick_parent);
       bool handle = twin ? i == frame->twin_index :
@@ -6926,6 +6947,11 @@ draw_controls:
             rect(ctx, dims, x1-grip, y1-grip, grip, grip, color);
          }
       }
+   }
+   if (frame->repeat.batch_count)
+   {
+      overlay_canvas_batch_draw(ctx, dims, rect, label, frame, &view);
+      return;
    }
    if (frame->pressed && !frame->context.open && *frame->test_binding &&
          strcmp(frame->test_binding, "nul"))
