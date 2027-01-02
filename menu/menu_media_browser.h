@@ -1,5 +1,6 @@
 #ifndef MENU_MEDIA_BROWSER_H
 #define MENU_MEDIA_BROWSER_H
+#include <retro_atomic.h>
 #include "menu_driver.h"
 #include "../gfx/gfx_thumbnail.h"
 RETRO_BEGIN_DECLS
@@ -10,6 +11,7 @@ void menu_icon_layout(unsigned pixels);
 unsigned menu_icon_limit(size_t count);
 void menu_icon_reduce(struct texture_image *image, unsigned limit);
 struct gfx_surface;
+struct menu_media_controls;
 #ifdef HAVE_RQR
 #define MENU_QR_ICON_COUNT (MENU_SETTING_QR_UNDO - MENU_SETTING_QR_SHARE + 1)
 void menu_qr_icons_load(struct gfx_surface **icons);
@@ -137,12 +139,12 @@ typedef struct menu_tile_icon_set
 {
    menu_tiles_theme_t theme;
    struct gfx_surface *surfaces[MENU_TILE_ICON_COUNT];
+   retro_atomic_int_t ready;
 } menu_tile_icon_set_t;
 
 void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid);
-/* Build full-size tiles and return the 256x256 upload buffer for reuse.
- * The caller frees it after its last synchronous upload. */
-uint32_t *menu_tile_icons_init_reuse(menu_tile_icon_set_t *icons);
+void menu_tile_icons_defer(menu_tile_icon_set_t *icons, struct menu_media_controls *media);
+const menu_tiles_theme_t *menu_tile_icons_theme(menu_tile_icon_set_t *icons);
 void menu_tile_icons_free(menu_tile_icon_set_t *icons);
 #endif
 
@@ -153,7 +155,6 @@ void menu_tiles_list_header(int x, int y, int width, int height,
       int bar_width, int bar_margin);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color, int search_hover_x);
-struct menu_media_controls;
 bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fullscreen, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary);
 /* Call once per frame, even when inactive, to reset transient state.

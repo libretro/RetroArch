@@ -12972,7 +12972,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    if (menu_tiles_begin_frame())
    {
-      const menu_tiles_theme_t *theme = &xmb->browser_icons.theme;
+      const menu_tiles_theme_t *theme = menu_tile_icons_theme(&xmb->browser_icons);
       bool quick = menu_quick_active();
       if (quick)
       {
@@ -14437,7 +14437,7 @@ static void xmb_context_reset(void *data, bool is_threaded)
       xmb_context_reset_internal(xmb, is_threaded,
             config_get_ptr()->uints.menu_xmb_theme);
       menu_media_icons_init(&xmb->media);
-      menu_tile_icons_init(&xmb->browser_icons, false);
+      menu_tile_icons_defer(&xmb->browser_icons, &xmb->media);
    }
 
    video_driver_monitor_reset();

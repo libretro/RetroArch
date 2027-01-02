@@ -14730,12 +14730,13 @@ static void ozone_reset_layout_and_textures(void *data)
 
    /* Textures init */
    menu_media_icons_init(&ozone->media);
-   work->scratch = menu_tile_icons_init_reuse(&ozone->browser_icons);
+   menu_tile_icons_defer(&ozone->browser_icons, &ozone->media);
    if (settings->bools.ozone_custom_icons)
       gfx_surface_submit_named_now(ozone->textures, ARRAY_SIZE(OZONE_TEXTURES_FILES),
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
 
 #ifdef HAVE_LIBNX
+   work->scratch = (uint32_t*)malloc(size * size * sizeof(*work->scratch));
    if (work->scratch)
    {
       struct texture_image img = {0};
@@ -18625,7 +18626,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
 
    if (menu_tiles_begin_frame())
    {
-      const menu_tiles_theme_t *theme = &ozone->browser_icons.theme;
+      const menu_tiles_theme_t *theme = menu_tile_icons_theme(&ozone->browser_icons);
       bool quick = menu_quick_active();
       if (quick && ozone->theme)
       {

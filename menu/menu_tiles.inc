@@ -2487,6 +2487,15 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          tiles_return_path = 0;
       return false;
    }
+#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+   /* Prepare once, after Quick Menu and inactive frames have returned,
+    * before publishing the first file browser page. */
+   if (media->pending_tiles)
+   {
+      menu_tile_icons_build(media->pending_tiles, false);
+      media->pending_tiles = NULL;
+   }
+#endif
    if (tiles_path != (uintptr_t)path)
       menu_tiles_clear_marks();
    if (!tiles.sort.actions && tiles_single_drop.count)

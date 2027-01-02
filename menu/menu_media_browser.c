@@ -1093,6 +1093,9 @@ void menu_icon_batch_end(menu_icon_batch_t *batch)
    }
 }
 
+#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+static void menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid);
+#endif
 #include "menu_tiles.inc"
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16) || defined(HAVE_RGUI)
 #include "drivers/menu_system_art.inc"
@@ -1454,10 +1457,8 @@ static void menu_tile_render_mask(struct texture_image *img, unsigned i, unsigne
    menu_tile_render(img, i, false);
 }
 
-static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid,
-      bool reuse_scratch)
+static void menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
-   menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
    /* Pix16 uploads 64-cell masks. Keep only the four largest source
     * rows needed to resolve one output row alongside the upload. */
@@ -1466,18 +1467,9 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    menu_icon_batch_t *batch;
    menu_icon_batch_t *spare = NULL;
    unsigned i;
-   /* A context reset can rebuild the theme without a destroy. */
-   menu_quick_icons_free(theme);
-   *theme = menu_tiles_default_theme;
    batch = menu_icon_batch_begin((unsigned)pixel_count, !pixel_grid, !pixel_grid);
-   /* Batched tiles rasterize directly into their upload canvases.
-    * Ozone also needs a full canvas for the icons that follow. */
-   if (!batch || reuse_scratch)
-   {
-      scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch));
-      if (!scratch && !batch)
-         return NULL;
-   }
+   if (!batch && !(scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch))))
+      return;
    if (batch && !pixel_grid && video_driver_thread_wrapper_active())
       spare = menu_icon_batch_begin((unsigned)pixel_count, true, true);
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
@@ -1496,7 +1488,17 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    }
    menu_icon_batch_end(batch);
    menu_icon_batch_end(spare);
-   menu_quick_icons_init(theme);
+   free(scratch);
+   retro_atomic_store_release_int(&icons->ready, 1);
+}
+
+/* Cache handles on the drawing thread. A Quick Menu frame may copy
+ * this theme while the menu thread is still preparing the surfaces. */
+const menu_tiles_theme_t *menu_tile_icons_theme(menu_tile_icon_set_t *icons)
+{
+   menu_tiles_theme_t *theme = &icons->theme;
+   if (theme->icon_texture || !retro_atomic_load_acquire_int(&icons->ready))
+      return theme;
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
    theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
@@ -1512,17 +1514,29 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    theme->sort_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_DESCENDING]);
    theme->view_icon[0] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_GRID]);
    theme->view_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LIST]);
-   return scratch;
+   return theme;
 }
 
 void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
-   free(menu_tile_icons_build(icons, pixel_grid, false));
+   menu_tile_icons_free(icons);
+   menu_tile_icons_build(icons, pixel_grid);
+   menu_quick_icons_init(&icons->theme);
+   menu_tile_icons_theme(icons);
 }
 
-uint32_t *menu_tile_icons_init_reuse(menu_tile_icon_set_t *icons)
+void menu_tile_icons_defer(menu_tile_icon_set_t *icons, menu_media_controls_t *media)
 {
-   return menu_tile_icons_build(icons, false, true);
+   menu_tile_icons_free(icons);
+   menu_quick_icons_init(&icons->theme);
+   /* A video reset may leave the current browser page visible. */
+   if (retro_atomic_load_acquire_int(&tiles_active))
+   {
+      media->pending_tiles = NULL;
+      menu_tile_icons_build(icons, false);
+   }
+   else
+      media->pending_tiles = icons;
 }
 
 void menu_tile_icons_free(menu_tile_icon_set_t *icons)
@@ -1535,6 +1549,7 @@ void menu_tile_icons_free(menu_tile_icon_set_t *icons)
    }
    menu_quick_icons_free(&icons->theme);
    icons->theme = menu_tiles_default_theme;
+   retro_atomic_int_init(&icons->ready, 0);
 }
 
 #endif
