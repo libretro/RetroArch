@@ -2518,10 +2518,19 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
        * For PiP, open toward the centre and keep the movie visible. */
       if (inset)
       {
+         /* Keep the queue steady while scrolling. Give long titles up
+          * to half the screen without growing beyond the free space. */
+         unsigned preferred = MAX(w, MIN(vw / 2, line * 21));
          if (right + pad + w <= vw)
+         {
             x = right + pad;
+            w = MIN(preferred, vw - x);
+         }
          else if (track->x >= w + pad)
+         {
+            w = MIN(preferred, track->x - pad);
             x = track->x - w - pad;
+         }
          else if (bottom + pad + height <= vh)
             y = bottom + pad;
          else if (track->y >= height + pad)
