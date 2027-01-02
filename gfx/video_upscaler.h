@@ -171,6 +171,17 @@ void video_upscaler_note_optiscaler(void);
  * retro_load_game): only then are its libraries loaded and the
  * context made for it. Cleared when the core unloads. */
 bool video_upscaler_wanted(void);
+
+enum video_upscaler_status
+{
+   VIDEO_UPSCALER_INACTIVE,
+   VIDEO_UPSCALER_CORE_UNUSED,
+   VIDEO_UPSCALER_RUNTIME_MISSING,
+   VIDEO_UPSCALER_ACTIVE
+};
+
+void video_upscaler_note_output(bool used);
+enum video_upscaler_status video_upscaler_get_status(enum video_temporal_upscaler kind);
 void video_upscaler_note_wanted(void);
 void video_upscaler_clear_wanted(void);
 

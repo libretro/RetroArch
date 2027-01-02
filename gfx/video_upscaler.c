@@ -450,6 +450,30 @@ static uint32_t upscaler_dlss_version;
 static char upscaler_dlss_version_dir[DIR_MAX_LENGTH];
 /* UPSCALER_FLAG_* */
 static retro_atomic_int_t upscaler_flags;
+/* Signed backend kind. Positive when the last frame used its output,
+ * negative on attach or fallback, zero when detached. */
+static retro_atomic_int_t upscaler_output;
+static retro_atomic_int_t upscaler_missing_runtime;
+
+void video_upscaler_note_output(bool used)
+{
+   int state = retro_atomic_load_acquire_int(&upscaler_output);
+   if (state && (state > 0) != used)
+      retro_atomic_cas_int(&upscaler_output, state, -state);
+}
+
+enum video_upscaler_status video_upscaler_get_status(enum video_temporal_upscaler kind)
+{
+   if (!kind)
+      return VIDEO_UPSCALER_INACTIVE;
+   if (!video_upscaler_wanted())
+      return VIDEO_UPSCALER_CORE_UNUSED;
+   if (retro_atomic_load_acquire_int(&upscaler_output) == (int)kind)
+      return VIDEO_UPSCALER_ACTIVE;
+   if (retro_atomic_load_acquire_int(&upscaler_missing_runtime) == (int)kind)
+      return VIDEO_UPSCALER_RUNTIME_MISSING;
+   return VIDEO_UPSCALER_INACTIVE;
+}
 #define UPSCALER_FLAG_WANTED     0x1u
 #define UPSCALER_FLAG_OPTISCALER 0x2u
 
@@ -590,6 +614,7 @@ void video_upscaler_note_wanted(void)
 
 void video_upscaler_clear_wanted(void)
 {
+   retro_atomic_store_release_int(&upscaler_missing_runtime, 0);
    retro_atomic_fetch_and_int(&upscaler_flags, ~UPSCALER_FLAG_WANTED);
 }
 
@@ -703,6 +728,7 @@ size_t video_upscaler_status_string(char *s, size_t len)
 void video_upscaler_log_probe(enum video_temporal_upscaler kind)
 {
    char dir[DIR_MAX_LENGTH];
+   retro_atomic_store_release_int(&upscaler_missing_runtime, 0);
    if (!video_upscaler_wanted())
    {
       RARCH_LOG("[Video] Temporal Upscaler: not loaded, the core does not ask for it.\n");
@@ -721,8 +747,13 @@ void video_upscaler_log_probe(enum video_temporal_upscaler kind)
                   (unsigned)NGX_VERSION_MAJOR(version), (unsigned)NGX_VERSION_MINOR(version),
                   (unsigned)NGX_VERSION_PATCH(version), dir);
          else
+         {
+            bool present = ngx_dlss_feature_in(dir);
+            if (!present)
+               retro_atomic_store_release_int(&upscaler_missing_runtime, kind);
             RARCH_LOG("[Video] Temporal Upscaler: DLSS runtime (nvngx_dlss.dll / libnvidia-ngx-dlss.so) %s in \"%s\".\n",
-                  ngx_dlss_feature_in(dir) ? "found" : "NOT found", dir);
+                  present ? "found" : "NOT found", dir);
+         }
          if (ngx_dlssnr_feature_in(dir))
          {
             uint32_t nr = video_upscaler_dlssnr_version();
@@ -735,12 +766,14 @@ void video_upscaler_log_probe(enum video_temporal_upscaler kind)
       case VIDEO_TEMPORAL_UPSCALER_FSR:
       {
          enum ffx_api api = video_upscaler_ffx_api();
-         ffx_lib_get(api, dir);
+         if (!ffx_lib_get(api, dir) && !ffx_runtime_in(api, dir))
+            retro_atomic_store_release_int(&upscaler_missing_runtime, kind);
          RARCH_LOG("[Video] Temporal Upscaler: %s.\n", ffx_lib_status(api));
          break;
       }
       case VIDEO_TEMPORAL_UPSCALER_XESS:
-         xess_lib_get(dir);
+         if (!xess_lib_get(dir) && !xess_runtime_in(dir))
+            retro_atomic_store_release_int(&upscaler_missing_runtime, kind);
          RARCH_LOG("[Video] Temporal Upscaler: %s.\n", xess_lib_status());
          break;
       default:
@@ -862,11 +895,14 @@ unsigned video_upscaler_mode_xess(unsigned mode)
 void video_upscaler_attach(const video_upscaler_backend_t *backend)
 {
    upscaler_backend = backend;
+   retro_atomic_store_release_int(&upscaler_output,
+         config_get_ptr() ? -(int)config_get_ptr()->uints.video_temporal_upscaler : 0);
 }
 
 void video_upscaler_detach(void)
 {
    upscaler_backend = NULL;
+   retro_atomic_store_release_int(&upscaler_output, 0);
    upscaler_inputs  = NULL;
    upscaler_carried = NULL;
    upscaler_carrying = false;

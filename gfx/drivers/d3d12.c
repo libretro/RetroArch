@@ -9023,6 +9023,7 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
       if (VIDEO_SCALE_W(*dims) && VIDEO_SCALE_H(*dims))
       {
          d3d12->ngx_out.texture = NULL;
+         video_upscaler_note_output(false);
          d3d12->ngx_in_dims     = 0;
       }
       return;
@@ -9039,9 +9040,11 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
                video_upscaler_mode(out_dims), out_dims, &d3d12->ngx_out))
       {
          d3d12->ngx_out.texture = NULL;
+         video_upscaler_note_output(false);
          d3d12->ngx_in_dims     = 0;
          return;
       }
+      video_upscaler_note_output(true);
       d3d12->ngx_in_dims = color.dims;
    }
    else if (!d3d12->ngx_out.texture)

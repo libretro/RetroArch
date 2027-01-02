@@ -30223,6 +30223,22 @@ MSG_HASH(
    "Sharpness"
    )
 MSG_HASH(
+   MSG_QUICK_UPSCALER_ACTIVE,
+   "Active"
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_INACTIVE,
+   "Inactive"
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_MISSING,
+   "Runtime missing"
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_CORE,
+   "Unused by core"
+   )
+MSG_HASH(
    MSG_QUICK_UPSCALER_UNUSED,
    "Temporal upscaling is inactive for this core."
    )

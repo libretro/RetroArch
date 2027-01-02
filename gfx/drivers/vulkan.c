@@ -10442,9 +10442,11 @@ static void vulkan_upscale_input(vk_t *vk, const void *frame,
                video_upscaler_mode(out_dims), out_dims, &vk->ngx_out))
       {
          vk->ngx_out.image = VK_NULL_HANDLE;
+         video_upscaler_note_output(false);
          vk->ngx_in_dims   = 0;
          return;
       }
+      video_upscaler_note_output(true);
       vk->ngx_in_dims = color.dims;
    }
    else if (!vk->ngx_out.image)

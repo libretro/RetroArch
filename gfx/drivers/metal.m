@@ -7164,6 +7164,7 @@ static id<MTLTexture> metal_fx_frame(metal_fx_t *fx, metal_context_t *context,
    }
    else if (fx->source != source)
       fx->source = NULL;
+   video_upscaler_note_output(fx->source != NULL);
    if (!fx->source)
       return color;
    *dims = fx->key.out_dims;

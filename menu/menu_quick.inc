@@ -942,6 +942,34 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    q->preview_width = 0;
    q->preset[0] = 0;
    running[0] = 0;
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (level && string_is_equal(stack->list[depth-1].label,
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR))
+   {
+      enum video_temporal_upscaler kind = (enum video_temporal_upscaler)
+            config_get_ptr()->uints.video_temporal_upscaler;
+      if (kind && kind < VIDEO_TEMPORAL_UPSCALER_LAST)
+      {
+         enum msg_hash_enums status = MSG_QUICK_UPSCALER_INACTIVE;
+         switch (video_upscaler_get_status(kind))
+         {
+            case VIDEO_UPSCALER_ACTIVE:
+               status = MSG_QUICK_UPSCALER_ACTIVE;
+               break;
+            case VIDEO_UPSCALER_CORE_UNUSED:
+               status = MSG_QUICK_UPSCALER_CORE;
+               break;
+            case VIDEO_UPSCALER_RUNTIME_MISSING:
+               status = MSG_QUICK_UPSCALER_MISSING;
+               break;
+            default:
+               break;
+         }
+         snprintf(q->preset, sizeof(q->preset), "%s - %s",
+               video_upscaler_name(kind), msg_hash_to_str(status));
+      }
+   }
+#endif
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Show the running preset, even when the pass list has pending edits. */
    if (level && config_get_ptr()->bools.video_shader_enable &&
