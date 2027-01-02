@@ -3,7 +3,6 @@
 #define QUICK_ROWS 10
 struct quick_item
 {
-   char title[192], value[96];
    enum msg_hash_enums id;
    enum menu_button_symbol button;
    float fraction;
@@ -11,7 +10,17 @@ struct quick_item
    bool slider;
    bool checked, favorite, recent, running;
    unsigned file_type;
+   char title[192], value[96];
 };
+
+/* Simple rows are rebuilt every frame. Reset their metadata and
+ * terminate both strings without clearing the unused text capacity. */
+static void quick_item_reset(struct quick_item *item)
+{
+   memset(item, 0, offsetof(struct quick_item, title));
+   item->button = MENU_SYMBOL_NONE;
+   item->title[0] = item->value[0] = 0;
+}
 
 struct quick_column
 {
@@ -1007,8 +1016,7 @@ static void quick_edit_column(struct quick_column *col, enum quick_mode mode, in
       struct quick_item *item = &col->items[i];
       int n = (int)col->start+i;
       const char *title;
-      memset(item,0,sizeof(*item));
-      item->button = MENU_SYMBOL_NONE;
+      quick_item_reset(item);
       if (mode == QUICK_SORT)
       {
          item->id = quick_editor.rows[n].id;
@@ -1480,11 +1488,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
                (q->slot_picker && (type == MENU_SETTING_DROPDOWN_SETTING_INT_ITEM ||
                      type == MENU_SETTING_ACTION_STATE_SLOT_RUN))))
       {
-         memset(item,0,sizeof(*item));
+         quick_item_reset(item);
          item->file_type = type;
          item->id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
          item->checked = cbs && cbs->checked;
-         item->button = MENU_SYMBOL_NONE;
          if (!preset)
          {
             strlcpy(item->title,list->list[row].path,sizeof(item->title));
