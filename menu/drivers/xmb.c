@@ -460,6 +460,7 @@ typedef struct xmb_handle
    unsigned main_scale[3];
    /* The ribbon's grid, drawn by the ribbon programs */
    gfx_display_mesh_t *ribbon_mesh;
+   bool ribbon_mesh_attempted;
    gfx_thumbnail_path_data_t *icon_paths;
 #ifdef HAVE_SHADERPIPELINE
    /* The background effects, installed once */
@@ -12019,12 +12020,31 @@ static void xmb_render(void *data,
    gfx_thumbnail_flush_requests();
 }
 
+static gfx_display_mesh_t *xmb_create_ribbon(void);
+
+/* The two ribbon effects share one immutable grid. Other backgrounds
+ * only need the display's fullscreen quad. */
+static INLINE const gfx_display_mesh_t *xmb_background_mesh(xmb_handle_t *xmb,
+      unsigned pipeline, float ribbon_opacity)
+{
+   if (pipeline == XMB_SHADER_PIPELINE_RIBBON && ribbon_opacity <= 0.0f)
+      return NULL;
+   if (pipeline != XMB_SHADER_PIPELINE_RIBBON
+         && pipeline != XMB_SHADER_PIPELINE_SIMPLE_RIBBON)
+      return gfx_display_mesh_fullscreen();
+   if (!xmb->ribbon_mesh_attempted)
+   {
+      xmb->ribbon_mesh_attempted = true;
+      xmb->ribbon_mesh = xmb_create_ribbon();
+   }
+   return xmb->ribbon_mesh;
+}
+
 XMB_NOINLINE static void xmb_draw_bg(
       void *userdata,
       gfx_display_t *p_disp,
       gfx_display_ctx_driver_t *dispctx,
-      const gfx_display_mesh_t *ribbon_mesh,
-      const gfx_display_effect_t *const *effects,
+      xmb_handle_t *xmb,
       retro_time_t frame_time,
       unsigned video_dims,
       unsigned menu_shader_pipeline,
@@ -12087,10 +12107,11 @@ XMB_NOINLINE static void xmb_draw_bg(
 
 #ifdef HAVE_SHADERPIPELINE
    /* Draw pipeline */
-   if (menu_shader_pipeline > XMB_SHADER_PIPELINE_WALLPAPER)
+   if (dispctx->effect_install && menu_shader_pipeline > XMB_SHADER_PIPELINE_WALLPAPER)
    {
       gfx_display_mesh_draw_t md;
-      const gfx_display_mesh_t *mesh = gfx_display_mesh_fullscreen();
+      const gfx_display_mesh_t *mesh = xmb_background_mesh(xmb,
+            menu_shader_pipeline, ribbon_opacity);
       float effect_alpha = draw.color[3];
 
       md.vertex_count = 0;
@@ -12100,32 +12121,27 @@ XMB_NOINLINE static void xmb_draw_bg(
       switch (menu_shader_pipeline)
       {
          case XMB_SHADER_PIPELINE_RIBBON:
-            /* Nothing to draw, nor to glow, at no opacity */
-            if (ribbon_opacity <= 0.0f)
-               break;
-            md.effect  = effects[XMB_EFFECT_RIBBON];
-            mesh       = ribbon_mesh;
+            md.effect  = xmb->effects[XMB_EFFECT_RIBBON];
             /* The dust follows the sheet in the mesh */
             if (!particles)
                md.vertex_count = XMB_RIBBON_VERTICES;
             break;
          case XMB_SHADER_PIPELINE_SIMPLE_RIBBON:
             /* The sheet alone: the grid comes before the dust */
-            md.effect       = effects[XMB_EFFECT_RIBBON_SIMPLE];
+            md.effect       = xmb->effects[XMB_EFFECT_RIBBON_SIMPLE];
             md.vertex_count = XMB_RIBBON_VERTICES;
-            mesh            = ribbon_mesh;
             break;
          case XMB_SHADER_PIPELINE_SIMPLE_SNOW:
-            md.effect = effects[XMB_EFFECT_SNOW_SIMPLE];
+            md.effect = xmb->effects[XMB_EFFECT_SNOW_SIMPLE];
             break;
          case XMB_SHADER_PIPELINE_SNOW:
-            md.effect = effects[XMB_EFFECT_SNOW];
+            md.effect = xmb->effects[XMB_EFFECT_SNOW];
             break;
          case XMB_SHADER_PIPELINE_BOKEH:
-            md.effect = effects[XMB_EFFECT_BOKEH];
+            md.effect = xmb->effects[XMB_EFFECT_BOKEH];
             break;
          case XMB_SHADER_PIPELINE_SNOWFLAKE:
-            md.effect = effects[XMB_EFFECT_SNOWFLAKE];
+            md.effect = xmb->effects[XMB_EFFECT_SNOWFLAKE];
             break;
          default:
             break;
@@ -13176,12 +13192,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             userdata,
             p_disp,
             dispctx,
-            xmb->ribbon_mesh,
-#ifdef HAVE_SHADERPIPELINE
-            xmb->effects,
-#else
-            NULL,
-#endif
+            xmb,
             video_info->frame_time,
             video_info->dims,
             menu_shader_pipeline,
@@ -14288,7 +14299,6 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
 
    xmb_init_horizontal_list(xmb);
 
-   xmb->ribbon_mesh = xmb_create_ribbon();
 #ifdef HAVE_SHADERPIPELINE
    xmb_effects_describe();
    {

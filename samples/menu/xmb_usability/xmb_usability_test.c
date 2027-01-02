@@ -1608,11 +1608,26 @@ static void xmb_test_actions(xmb_handle_t *xmb, menu_rows_t *list)
 
 static void xmb_test_sparkle_mesh(void)
 {
-   gfx_display_mesh_t *mesh = xmb_create_ribbon();
+   xmb_handle_t *owner = (xmb_handle_t*)calloc(1, sizeof(*owner));
+   const gfx_display_mesh_t *mesh;
    unsigned i, triangles = 0;
+   CHECK(owner != NULL, "allocate ribbon owner");
+   if (!owner)
+      return;
+   CHECK(xmb_background_mesh(owner, XMB_SHADER_PIPELINE_SNOW, 1.0f)
+         == gfx_display_mesh_fullscreen()
+         && !xmb_background_mesh(owner, XMB_SHADER_PIPELINE_RIBBON, 0.0f)
+         && !owner->ribbon_mesh_attempted,
+         "snow and invisible ribbons leave the grid unallocated");
+   mesh = xmb_background_mesh(owner, XMB_SHADER_PIPELINE_SIMPLE_RIBBON, 0.0f);
+   CHECK(mesh == xmb_background_mesh(owner, XMB_SHADER_PIPELINE_RIBBON, 1.0f),
+         "switching ribbon programs reuses the same grid");
    CHECK(mesh != NULL, "allocate sparkle mesh");
    if (!mesh)
+   {
+      free(owner);
       return;
+   }
    CHECK(mesh->vertex_count == XMB_RIBBON_VERTICES + 696,
          "sparkles have a fixed geometry budget");
    for (i = XMB_RIBBON_VERTICES; i + 2 < mesh->vertex_count; i++)
@@ -1637,7 +1652,8 @@ static void xmb_test_sparkle_mesh(void)
    }
    CHECK(triangles == 12 * 8 + 36 * 2,
          "twelve tapered glints and thirty-six soft motes");
-   gfx_display_mesh_free(mesh);
+   gfx_display_mesh_free(owner->ribbon_mesh);
+   free(owner);
 }
 
 static void xmb_test_context_icons(xmb_handle_t *xmb)
