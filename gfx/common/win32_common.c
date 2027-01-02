@@ -3854,7 +3854,9 @@ void win32_set_window(unsigned *width, unsigned *height,
          RECT rc_temp;
          rc_temp.left   = 0;
          rc_temp.top    = 0;
-         rc_temp.right  = (LONG)*height;
+         /* The menu may wrap. Measure it at the same outer width
+          * SetWindowPos will use so every row fits above the game. */
+         rc_temp.right  = (LONG)*width;
          rc_temp.bottom = 0x7FFF;
 
          /* (a window that has one keeps it) */
