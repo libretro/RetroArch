@@ -673,7 +673,9 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    struct quick_masks masks;
    float scale;
    const char *footer = NULL;
-   static char title[sizeof(q->title)];
+   static const font_data_t *compare_font;
+   static uint32_t compare_generation;
+   static char compare_labels[3][sizeof(q->preset)];
    static menu_tiles_theme_t palette;
    quick_dialog_drawn = false;
    if (retro_atomic_cas_int(&quick_lock, 0, 1))
@@ -681,6 +683,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       if (quick_dirty)
       {
          *q = quick_pending;
+         compare_font = NULL;
          quick_layout.font = NULL;
          quick_dirty = false;
       }
@@ -713,22 +716,38 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       menu_tiles_viewport(info,false);
       return true;
    }
+   if (q->upscale_compare || q->split_x || q->compare_loading)
+   {
+      uint32_t generation = font_driver_get_generation();
+      /* Divider motion leaves the published page and label widths intact. */
+      if (compare_font != font || compare_generation != generation)
+      {
+         int w = VIDEO_SCALE_W(info->dims), back = MIN(3*u,w/4), i;
+         int side = (w-back)/2-2*(u/3);
+         const char *names[3];
+         names[0] = msg_hash_to_str(q->compare_loading ? MSG_LOADING : MSG_QUICK_SHADER_ORIGINAL);
+         names[1] = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
+         names[2] = q->upscale_compare ? q->preset : q->child.items[q->child.focus].title;
+         for (i = 0; i < 3; i++)
+         {
+            int room = q->upscale_compare ? w/3-2*gap : (i == 1 ? back-2*gap : side);
+            strlcpy(compare_labels[i],names[i],sizeof(compare_labels[i]));
+            menu_tile_clip(font,compare_labels[i],sizeof(compare_labels[i]),room,scale);
+         }
+         compare_font = font;
+         compare_generation = generation;
+      }
+   }
    if (q->upscale_compare)
    {
       int w = VIDEO_SCALE_W(info->dims), third = w/3, i;
-      const char *names[3];
-      names[0] = msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL);
-      names[1] = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
-      names[2] = q->preset;
       menu_tile_quad(info,0,0,w,u,theme->background,0.86f,NULL);
       menu_tile_quad(info,q->original ? 0 : 2*third,0,third,u,
             theme->selection,0.94f,NULL);
       menu_tile_rect(info,q->original ? 0 : 2*third,u-gap,third,gap,theme->accent);
       for (i = 0; i < 3; i++)
       {
-         strlcpy(title,names[i],sizeof(title));
-         menu_tile_clip(font,title,sizeof(title),third-2*gap,scale);
-         gfx_display_draw_text(font,title,i*third+third/2,u*2/3,info->dims,
+         gfx_display_draw_text(font,compare_labels[i],i*third+third/2,u*2/3,info->dims,
                i == (q->original ? 0 : 2) ? theme->selected_text : theme->text,
                TEXT_ALIGN_CENTER,scale,false,0.0f,false);
       }
@@ -741,9 +760,6 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       int line = MAX(1,u/28), center = q->split_x;
       int pad = u/3, i, back = MIN(3*u,w/4);
       uintptr_t grip = GFX_SURFACE_HANDLE(theme->quick[QUICK_ICON_COMPARE]);
-      const char *names[2];
-      names[0] = msg_hash_to_str(q->compare_loading ? MSG_LOADING : MSG_QUICK_SHADER_ORIGINAL);
-      names[1] = q->child.items[q->child.focus].title;
       menu_tile_quad(info,0,0,w,u,theme->background,0.86f,NULL);
       if (q->split_x)
       {
@@ -757,16 +773,11 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       }
       menu_tile_quad(info,(w-back)/2,gap,back,u-2*gap,
             theme->selection,0.92f,NULL);
-      strlcpy(title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
-            sizeof(title));
-      menu_tile_clip(font,title,sizeof(title),back-2*gap,scale);
-      gfx_display_draw_text(font,title,w/2,u*2/3,info->dims,
+      gfx_display_draw_text(font,compare_labels[1],w/2,u*2/3,info->dims,
             theme->selected_text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
       for (i = 0; i < 2; i++)
       {
-         strlcpy(title,names[i],sizeof(title));
-         menu_tile_clip(font,title,sizeof(title),(w-back)/2-2*pad,scale);
-         gfx_display_draw_text(font,title,i ? w-pad : pad,u*2/3,info->dims,
+         gfx_display_draw_text(font,compare_labels[2*i],i ? w-pad : pad,u*2/3,info->dims,
                i ? theme->header_text : theme->text,
                i ? TEXT_ALIGN_RIGHT : TEXT_ALIGN_LEFT,scale,false,0.0f,false);
       }
@@ -849,8 +860,8 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       if (!quick_layout.font)
       {
          strlcpy(quick_layout.parent,start ? q->middle_title :
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),sizeof(title));
-         menu_tile_clip(font,quick_layout.parent,sizeof(title),q->left-start-u,scale);
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),sizeof(q->title));
+         menu_tile_clip(font,quick_layout.parent,sizeof(q->title),q->left-start-u,scale);
       }
       gfx_display_draw_text(font,quick_layout.parent,start+u/2,u*2/3,info->dims,
             theme->header_text,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
@@ -870,14 +881,14 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             int heading = font_driver_get_message_width((void*)font,
                   q->title,strlen(q->title),scale);
             quick_layout.stacked = heading + preset_width + u/3 > room;
-            strlcpy(quick_layout.preset,q->preset,sizeof(title));
-            menu_tile_clip(font,quick_layout.preset,sizeof(title),room,preset_scale);
+            strlcpy(quick_layout.preset,q->preset,sizeof(q->title));
+            menu_tile_clip(font,quick_layout.preset,sizeof(q->title),room,preset_scale);
             if (quick_layout.stacked)
                scale = u*0.39f/font->size;
             else
                room -= preset_width+u/3;
          }
-         strlcpy(quick_layout.heading,q->title,sizeof(title));
+         strlcpy(quick_layout.heading,q->title,sizeof(q->title));
          if (q->width < 9*u && !*q->preset)
          {
             int measured = font_driver_get_message_width((void*)font,
@@ -885,7 +896,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             if (measured > room && measured > 0)
                scale = MAX(u*0.36f/font->size,scale*(room-1)/measured);
          }
-         menu_tile_clip(font,quick_layout.heading,sizeof(title),room,scale);
+         menu_tile_clip(font,quick_layout.heading,sizeof(q->title),room,scale);
          quick_layout.heading_scale = scale;
       }
       if (show_preset)
