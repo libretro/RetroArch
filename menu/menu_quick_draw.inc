@@ -517,6 +517,8 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
          quick_layout.font = NULL;
          quick_dirty = false;
       }
+      else
+         quick_copy_motion(q,&quick_pending);
       retro_atomic_store_release_int(&quick_lock, 0);
    }
    if (q->dims != info->dims || !font || font->size <= 0 || !disp_get_ptr()->dispctx)

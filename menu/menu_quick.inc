@@ -27,16 +27,18 @@ struct quick_page
    char middle_title[192], preset[192];
    char title[MENU_LABEL_MAX_LENGTH], hint[MENU_LABEL_MAX_LENGTH];
    unsigned dims;
-   int row, left, rail, slide, width, mouse_x, mouse_y;
+   int row, left, rail, slide, width;
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char action_label[2][96];
    uint8_t action_prefix[2];
    bool slot_actions, compare_action, favorite_action;
    bool upscale_action, upscale_compare, original;
-   int split_x, split_left, split_width;
-   float focus;
+   int split_left, split_width;
    size_t level;
    bool pix16, shader_picker, slot_picker, preset_browser;
+   /* Motion is published separately. Keep layout fields above this point. */
+   int mouse_x, mouse_y, split_x;
+   float focus;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -45,6 +47,15 @@ enum { QUICK_HIDDEN, QUICK_ACTIVE, QUICK_BACKDROP };
 /* Protected by quick_lock. The render thread retains its previous snapshot
  * while the main thread continues to resolve live settings and input. */
 static bool quick_dirty;
+
+static void quick_copy_motion(struct quick_page *dst, const struct quick_page *src)
+{
+   dst->mouse_x = src->mouse_x;
+   dst->mouse_y = src->mouse_y;
+   dst->split_x = src->split_x;
+   dst->focus   = src->focus;
+}
+
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
@@ -1613,11 +1624,13 @@ publish:
       retro_atomic_store_release_int(&quick_visible, QUICK_ACTIVE);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
-      if (memcmp(&quick_pending,q,sizeof(*q)))
+      if (memcmp(&quick_pending,q,offsetof(struct quick_page, mouse_x)))
       {
          quick_pending = *q;
          quick_dirty = true;
       }
+      else
+         quick_copy_motion(&quick_pending,q);
       retro_atomic_store_release_int(&quick_lock, 0);
       retro_atomic_store_release_int(&quick_visible, QUICK_ACTIVE);
    }
