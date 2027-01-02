@@ -3798,7 +3798,8 @@ rewait:
 #endif
       {
          int j, len;
-         struct input_event input_events[32];
+         /* A mouse can send X, Y and SYN_REPORT for every sample. */
+         struct input_event input_events[128];
          udev_input_device_t *device = UDEV_EVENT_DEVICE(events[i]);
 
          while ((len = (int)read(device->fd,
@@ -3807,6 +3808,14 @@ rewait:
             len /= sizeof(*input_events);
             for (j = 0; j < len; j++)
                device->handle_cb(udev, &input_events[j], device);
+#ifdef __linux__
+            /* A short evdev read reached the end of the available
+             * reports. The mouse handler only updates local state,
+             * so avoid a second syscall just to get EAGAIN. */
+            if (len < (int)ARRAY_SIZE(input_events)
+                  && device->handle_cb == udev_handle_mouse)
+               break;
+#endif
          }
       }
    }
