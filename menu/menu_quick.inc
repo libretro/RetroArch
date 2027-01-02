@@ -28,9 +28,9 @@ struct quick_page
    unsigned dims;
    int row, left, rail, slide, width, mouse_x, mouse_y;
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
-   char slot_label[2][96];
-   uint8_t slot_prefix[2];
-   bool slot_actions;
+   char action_label[2][96];
+   uint8_t action_prefix[2];
+   bool slot_actions, compare_action, favorite_action;
    int split_x, split_left, split_width;
    float focus;
    size_t level;
@@ -43,7 +43,7 @@ static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
 static int quick_pressed_slot;
-enum { QUICK_HIT_PREVIEW = -5, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
+enum { QUICK_HIT_COMPARE = -7, QUICK_HIT_FAVORITE, QUICK_HIT_PREVIEW, QUICK_HIT_FULLSCREEN, QUICK_HIT_DELETE };
 static char quick_candidate[PATH_MAX_LENGTH];
 static retro_time_t quick_candidate_since;
 static bool quick_preview_active, quick_split_available;
@@ -741,6 +741,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    presets = level >= 2 && string_is_equal(stack->list[depth-1].label,
          MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR);
    q->preset_browser = presets;
+   q->compare_action = q->favorite_action = false;
    q->shader_picker = level >= 2 &&
          (list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM ||
           list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM);
@@ -906,16 +907,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
          const char *verb = msg_hash_to_str(i ? MENU_ENUM_LABEL_VALUE_DELETE
                : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN);
-         size_t capacity = sizeof(q->slot_label[i]);
+         size_t capacity = sizeof(q->action_label[i]);
          size_t prefix = string_is_empty(key) ? 0 : strlen(key)+3;
          if (prefix && prefix + strlen(verb) < capacity)
-            snprintf(q->slot_label[i], capacity, "[%s] %s", key, verb);
+            snprintf(q->action_label[i], capacity, "[%s] %s", key, verb);
          else
          {
             prefix = 0;
-            strlcpy(q->slot_label[i], verb, capacity);
+            strlcpy(q->action_label[i], verb, capacity);
          }
-         q->slot_prefix[i] = (uint8_t)prefix;
+         q->action_prefix[i] = (uint8_t)prefix;
       }
    }
    if (quick_editor.mode && quick_editor.mode != QUICK_ITEMS)
@@ -1024,17 +1025,34 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             continue;
          item->favorite = quick_saved(settings->arrays.menu_shader_favorites,full) != NULL;
          item->recent = settings->bools.history_list_enable && quick_saved(quick_recent,full);
-         if (i == col->focus && settings->bools.menu_show_sublabels)
-            snprintf(q->hint,sizeof(q->hint),"%s  -  %s",
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),
-                  msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
-                     MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES));
+         if (i == col->focus)
+         {
+            const char *verb = msg_hash_to_str(item->favorite ? MSG_PIX16_REMOVE_FROM_FAVORITES :
+                  MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES);
+            if (settings->bools.menu_show_sublabels)
+               snprintf(q->hint,sizeof(q->hint),"%s - %s",
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START),verb);
+            if (candidate && quick_preview_active && quick_split_available)
+            {
+               q->favorite_action = true;
+               q->action_prefix[0] = 0;
+               if (*q->hint && strlen(q->hint) < sizeof(q->action_label[0]) &&
+                     strlen(q->hint) >= strlen(verb))
+               {
+                  strlcpy(q->action_label[0],q->hint,sizeof(q->action_label[0]));
+                  q->action_prefix[0] = (uint8_t)(strlen(q->hint)-strlen(verb));
+               }
+               else
+                  strlcpy(q->action_label[0],verb,sizeof(q->action_label[0]));
+            }
+         }
       }
-      if (candidate && quick_preview_active && quick_split_available && settings->bools.menu_show_sublabels)
+      if (candidate && quick_preview_active && quick_split_available)
       {
-         if (*q->hint)
-            strlcat(q->hint,"   ",sizeof(q->hint));
-         strlcat(q->hint,msg_hash_to_str(MSG_QUICK_SHADER_COMPARE),sizeof(q->hint));
+         q->compare_action = true;
+         q->action_prefix[1] = 0;
+         strlcpy(q->action_label[1],msg_hash_to_str(settings->bools.menu_show_sublabels ?
+                  MSG_QUICK_SHADER_COMPARE : MSG_QUICK_COMPARE),sizeof(q->action_label[1]));
       }
       strlcpy(q->title,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),sizeof(q->title));
       if (folder && *folder)
@@ -1143,6 +1161,10 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    hit = x < q->left + q->slide || x >= q->left + q->slide + q->width || y < q->row ? -2 : y/q->row - 1;
    if (col->pinned && hit >= col->count-1)
       hit = hit == QUICK_ROWS-1 ? col->count-1 : QUICK_ROWS;
+   if (q->compare_action && y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row &&
+         x >= 0 && x < q->left + q->slide + q->width)
+      hit = q->favorite_action && x < (q->left + q->slide + q->width)/2 ?
+            QUICK_HIT_FAVORITE : QUICK_HIT_COMPARE;
    if (q->slot_actions)
    {
       int end = q->left + q->slide + q->width;
@@ -1175,7 +1197,22 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
-   if (hit <= QUICK_HIT_DELETE)
+   if (hit == QUICK_HIT_COMPARE || hit == QUICK_HIT_FAVORITE)
+   {
+      if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS) ||
+            !quick_preview_active || !quick_split_available || !*quick_candidate ||
+            st->selection_ptr != col->start + col->focus ||
+            list->list[st->selection_ptr].type != FILE_TYPE_SHADER_PRESET)
+         return true;
+      if (hit == QUICK_HIT_COMPARE)
+      {
+         quick_compare = 50;
+         return true;
+      }
+      if (config_get_ptr()->bools.kiosk_mode_enable)
+         return true;
+   }
+   else if (hit <= QUICK_HIT_DELETE)
    {
       bool dropdown;
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
@@ -1194,6 +1231,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    menu_entry_keep_label(&entry, label);
    *result = menu_entry_action(&entry, st->selection_ptr,
+         hit == QUICK_HIT_FAVORITE ? MENU_ACTION_START :
          hit == QUICK_HIT_DELETE ? MENU_ACTION_SCAN :
          hit == QUICK_HIT_FULLSCREEN || hit == QUICK_HIT_PREVIEW ? MENU_ACTION_SEARCH :
          hit < 0 ? MENU_ACTION_CANCEL :

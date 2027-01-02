@@ -30203,6 +30203,10 @@ MSG_HASH(
    "Original"
    )
 MSG_HASH(
+   MSG_QUICK_COMPARE,
+   "Compare"
+   )
+MSG_HASH(
    MSG_QUICK_SHADER_COMPARE,
    "Left / Right - Compare"
    )

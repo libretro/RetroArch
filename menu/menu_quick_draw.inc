@@ -485,21 +485,24 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
    menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
-   if (q->slot_actions)
+   if (q->slot_actions || q->compare_action)
    {
       int i, y = (QUICK_ROWS+1)*u;
-      int room = end/2-4*gap;
+      int first = q->compare_action && !q->favorite_action ? 1 : 0;
+      int width = end/(2-first);
+      int room = width-4*gap;
       const char *labels[2];
       scale = u*0.36f/font->size;
       /* Keep both actions at the same size. Drop a shortcut only if
        * keeping it would make the action too small to read. */
-      for (i = 0; i < 2; i++)
+      for (i = first; i < 2; i++)
       {
          float minimum = u*0.30f/font->size;
-         labels[i] = q->slot_label[i];
-         if (q->slot_prefix[i] && font_driver_get_message_width((void*)font,
+         labels[i] = q->action_label[i];
+         if (font_driver_get_message_width((void*)font,
                   labels[i],strlen(labels[i]),minimum) > room)
-            labels[i] += q->slot_prefix[i];
+            labels[i] = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
+                  labels[i] + q->action_prefix[i];
          {
             int measured = font_driver_get_message_width((void*)font,
                   labels[i],strlen(labels[i]),scale);
@@ -507,9 +510,9 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
                scale = MAX(minimum,scale*(room-1)/measured);
          }
       }
-      for (i = 0; i < 2; i++)
+      for (i = first; i < 2; i++)
       {
-         int left = i*end/2, width = end/2;
+         int left = (i-first)*width;
          bool hover = q->mouse_x >= left && q->mouse_x < left + width
                && q->mouse_y >= y && q->mouse_y < y+u;
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
@@ -722,17 +725,30 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             canvas->text(data,x+width-value,y,value-gap,item->value,color);
       }
    }
-   if (q->slot_actions)
+   if (q->slot_actions || q->compare_action)
    {
-      int width = (q->left+slide+q->width)/2;
+      int first = q->compare_action && !q->favorite_action ? 1 : 0;
+      int width = (q->left+slide+q->width)/(2-first);
       int y = (QUICK_ROWS+1)*u;
-      for (i = 0; i < 2; i++)
+      for (i = first; i < 2; i++)
       {
-         const char *label = q->slot_label[i];
+         int left = (i-first)*width;
+         char compact[96];
+         const char *label = q->action_label[i];
          if (canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width)
-            label += q->slot_prefix[i];
-         canvas->rect(data,i*width+1,y+1,width-2,u-2,QUICK_TILE);
-         canvas->text(data,i*width+3,y,width-6,label,QUICK_TEXT);
+         {
+            label = q->compare_action && i ? msg_hash_to_str(MSG_QUICK_COMPARE) :
+                  label + q->action_prefix[i];
+            if (q->compare_action && !i && (int)utf8len(label) > (width-6)/canvas->cell_width)
+            {
+               snprintf(compact,sizeof(compact),"%c %s",
+                     q->child.items[q->child.focus].favorite ? '-' : '+',
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB));
+               label = compact;
+            }
+         }
+         canvas->rect(data,left+1,y+1,width-2,u-2,QUICK_TILE);
+         canvas->text(data,left+3,y,width-6,label,QUICK_TEXT);
       }
    }
    else if (*footer)
