@@ -12649,6 +12649,10 @@ static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action
       case MENU_ACTION_SEARCH:
          p->focus = p->queue_return_focus;
          break;
+      case MENU_ACTION_START:
+         if (playing && playing <= count)
+            p->cursor = playing;
+         break;
       case MENU_ACTION_UP:
          if (p->cursor > 1)
             p->cursor--;
@@ -12793,6 +12797,8 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
          action = MENU_ACTION_CANCEL;
       else if (pressed & ok)
          action = MENU_ACTION_OK;
+      else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_START))
+         action = MENU_ACTION_START;
       else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_UP))
          action = MENU_ACTION_UP;
       else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_DOWN))
