@@ -440,17 +440,28 @@ static void ozone_home_build_dock(ozone_handle_t *ozone, const menu_rows_t *rows
    bool kiosk = settings->bools.kiosk_mode_enable;
    const char *order = kiosk ? "" : settings->arrays.ozone_home_shortcuts;
    unsigned used = 0, next = 0, count = 0;
+   bool add_views;
    /* -1 means the native action is available without a classic row.
     * -2 excludes unavailable or restricted items from the editor. */
    if (!*order)
       order = MENU_HOME_DEFAULT_ORDER;
+   /* Older docks have no Video Views key. Insert it before Settings
+    * without disturbing an explicit position or visibility choice. */
+   add_views = !strchr(order, 'K') && !strchr(order, 'k');
    /* Ignore unknown and duplicate keys, then append missing defaults. */
    while (count < OZONE_HOME_SHORTCUTS)
    {
-      /* Keep Video Views hidden on docks saved before its addition. */
-      char key = *order ? *order++ : "0123456789k"[next++];
-      unsigned slot = menu_home_slot(key);
+      char key;
+      unsigned slot;
       ozone_home_shortcut_t *s;
+      if (add_views && *order && menu_home_slot(*order) == 6)
+      {
+         key = 'K';
+         add_views = false;
+      }
+      else
+         key = *order ? *order++ : MENU_HOME_DEFAULT_ORDER[next++];
+      slot = menu_home_slot(key);
       if (slot >= OZONE_HOME_SHORTCUTS || (used & (1u << slot)))
          continue;
       used |= 1u << slot;

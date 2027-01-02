@@ -3487,6 +3487,11 @@ static void check_home_shortcuts(ozone_handle_t *ozone)
          if (string_is_equal(h->dock[i].label, "Video Views"))
             break;
       CHECK(i < h->shortcuts, "Home offers Video Views by default");
+      for (i = 1; i < OZONE_HOME_SHORTCUTS; i++)
+         if (h->shortcuts_order[i].id == OZ_HOME_SETTINGS)
+            break;
+      CHECK(i < OZONE_HOME_SHORTCUTS && h->shortcuts_order[i - 1].id == OZ_HOME_VIDEO_VIEWS,
+            "Video Views immediately precedes Settings by default");
    }
    {
       unsigned old = settings->uints.ozone_home_thumbnail_size;
@@ -3516,7 +3521,14 @@ static void check_home_shortcuts(ozone_handle_t *ozone)
    ozone_home_build(ozone, &rows, settings);
    CHECK(h->dock[0].id == OZ_HOME_LOAD && h->dock[0].index == INT_MAX,
          "saved order and visibility survive without a classic Load row");
-   strlcpy(settings->arrays.ozone_home_shortcuts, "aabbcdefghi!",
+   strlcpy(settings->arrays.ozone_home_shortcuts, "45G012378j",
+         sizeof(settings->arrays.ozone_home_shortcuts));
+   ozone_home_build(ozone, &rows, settings);
+   CHECK(h->shortcuts_order[2].id == OZ_HOME_VIDEO_VIEWS
+         && h->shortcuts_order[2].visible
+         && h->shortcuts_order[3].id == OZ_HOME_SETTINGS,
+         "Older docks gain Video Views immediately before Settings");
+   strlcpy(settings->arrays.ozone_home_shortcuts, "aabbcdefghijk!",
          sizeof(settings->arrays.ozone_home_shortcuts));
    ozone_home_build(ozone, &rows, settings);
    CHECK(h->shortcuts == 1 && h->dock[0].id == OZ_HOME_EDIT,
