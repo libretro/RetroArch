@@ -1075,7 +1075,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
     * in place when both columns fit, otherwise retain their icon rail. */
    root_width = MIN(6*q->row, w*3/5);
    panel_limit = w*4/5;
-   q->left = level ? (level == 1 && panel_limit >= root_width + 6*q->row
+   /* Fixed-width bitmap captions need more room than scalable text. */
+   q->left = level ? (level == 1 && panel_limit >= root_width + (software ? 8 : 6)*q->row
          ? root_width : q->row) : 0;
    q->rail = q->left;
    target = level ? MIN(panel_limit, q->left + 9*q->row) : root_width;

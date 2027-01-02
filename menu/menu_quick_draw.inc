@@ -354,12 +354,32 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             end -= u + gap;
          }
       }
-      if ((item->slider_type || quick_view.slot_picker) && active)
+      if (active && (item->slider_type || quick_view.slot_picker || width < 9*u))
       {
          int room = end-left-padding;
          int measured = font_driver_get_message_width((void*)font,text,strlen(text),scale);
          if (measured > room && measured > 0)
             caption_scale = MAX(u*0.34f/font->size,scale*(room-1)/measured);
+         /* Wrap within the tile without moving neighbouring rows or
+          * changing hit targets. Leave the bottom of meters clear. */
+         if (!item->slider_type && room >= 2*u && measured > room
+               && font_driver_get_message_width((void*)font,text,strlen(text),caption_scale) > room)
+         {
+            size_t split = menu_tile_fit(font,text,strlen(text),room,caption_scale);
+            while (split && text[split] != ' ')
+               split--;
+            if (split)
+            {
+               char *tail = text+split+1;
+               text[split] = '\0';
+               menu_tile_clip(font,tail,sizeof(text)-split-1,room,caption_scale);
+               gfx_display_draw_text(font,text,left+padding,y+u*7/16,info->dims,
+                     ink,TEXT_ALIGN_LEFT,caption_scale,false,0.0f,false);
+               gfx_display_draw_text(font,tail,left+padding,y+u*13/16,info->dims,
+                     ink,TEXT_ALIGN_LEFT,caption_scale,false,0.0f,false);
+               continue;
+            }
+         }
       }
       menu_tile_clip(font,text,sizeof(text),end-left-padding,caption_scale);
       if (selected && item->slider_type && strcmp(text,item->title))
@@ -522,6 +542,12 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             room -= preset_width+u/3;
       }
       strlcpy(title,q->title,sizeof(title));
+      if (q->width < 9*u && !*q->preset)
+      {
+         int measured = font_driver_get_message_width((void*)font,title,strlen(title),scale);
+         if (measured > room && measured > 0)
+            scale = MAX(u*0.36f/font->size,scale*(room-1)/measured);
+      }
       menu_tile_clip(font,title,sizeof(title),room,scale);
       gfx_display_draw_text(font,title,x+u/2,baseline,info->dims,theme->header_text,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
@@ -718,6 +744,8 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          int padding = meter ? MAX(3,u/4) : metadata ? u/3 : u;
          int value = active && !choice && *item->value && strcmp(item->value,"...") ? width/3 : 0;
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
+         if (value && item->id == MENU_ENUM_LABEL_STATE_SLOT && canvas->cell_width > 0)
+            value = MIN(value,(int)utf8len(item->value)*canvas->cell_width+2);
          canvas->rect(data,x+gap,y+gap,width-2*gap,u-2*gap,
                focus ? QUICK_SELECTED : QUICK_TILE);
          /* The bitmap font can fit the pass number or the filename
@@ -814,7 +842,9 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
             }
          }
          canvas->rect(data,left+1,y+1,width-2,u-2,QUICK_TILE);
-         canvas->text(data,left+3,y,width-6,label,QUICK_TEXT);
+         canvas->text(data,left+3,y,width-6,label,
+               canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width
+               ? QUICK_HINT : QUICK_TEXT);
       }
    }
    else if (*footer)
