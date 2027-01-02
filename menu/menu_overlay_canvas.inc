@@ -259,6 +259,8 @@ struct canvas_repeat
    unsigned batch_filter;
    bool issue_target, no_match, reviewing, testing;
    unsigned review_pos, review_tool, tested, testable;
+   unsigned guide_next;
+   bool guided;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];
@@ -6882,6 +6884,7 @@ draw_controls:
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
          bool pending = frame->repeat.batch_count && frame->repeat.testing &&
+               (!frame->repeat.guided || i == frame->repeat.batch_active) &&
                (c->binding_flags & CANVAS_MODIFIED) &&
                !(c->binding_flags & (CANVAS_TESTED | CANVAS_UNASSIGNED));
          uint32_t color = pending ? 0xffffce54 :

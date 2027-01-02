@@ -43582,6 +43582,22 @@ MSG_HASH(
    "Untested"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_GUIDED,
+   "Guided Test"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_TARGET,
+   "Try #%u %s  (%s)"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_RELEASE,
+   "Release inputs to continue"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_COMPLETE,
+   "All pending bindings tested"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_TEST,
    "Test Layout"
    )
