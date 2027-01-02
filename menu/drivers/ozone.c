@@ -14506,7 +14506,15 @@ static void ozone_generate_icons(gfx_surface_t **slots,
    /* One-based entry indices keep the lookup small on 64-bit targets.
     * Custom packs may assign distinct images to any two slots. */
    uint16_t owners[OZONE_SHAPE_LAST] = {0};
+   menu_icon_batch_t *extra = NULL;
+   menu_icon_batch_t *spare;
    unsigned i;
+   if (shared && batch && video_driver_thread_wrapper_active())
+   {
+      unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
+      extra = menu_icon_batch_begin(size * size, true, true);
+   }
+   spare = extra;
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
@@ -14528,7 +14536,8 @@ static void ozone_generate_icons(gfx_surface_t **slots,
                }
             owners[shape] = i + 1;
          }
-         if (!slots[i] && owner && (owner->handle || owner->inflight || batch))
+         /* The video thread may still be writing the owner's handle. */
+         if (!slots[i] && owner && (batch || owner->handle || owner->inflight))
          {
             slots[i] = owner;
             shared->borrowed_icon[i] = true;
@@ -14538,9 +14547,19 @@ static void ozone_generate_icons(gfx_surface_t **slots,
       if (slots[i] && (slots[i]->handle || slots[i]->inflight))
          continue;
       if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
+      {
+         if (spare)
+            menu_icon_batch_advance(&batch, &spare);
          ozone_upload_mask(&slots[i], shape, supports_rgba, scratch, 0, batch);
+      }
    }
    menu_icon_batch_flush(batch);
+   if (extra)
+   {
+      /* Either batch may now hold the caller's original canvas. */
+      menu_icon_batch_flush(spare);
+      menu_icon_batch_end(extra);
+   }
    /* A pending owner may have failed even at the smallest size. */
    if (shared)
       for (i = 0; i < count; i++)
