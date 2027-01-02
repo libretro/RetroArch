@@ -2164,7 +2164,10 @@ static bool metal_context_init_hdr_pipelines(metal_context_t *context,
    id<MTLFunction> vs = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"hdr_composite_vertex"]);
    id<MTLFunction> fsComp = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"hdr_composite_fragment"]);
    id<MTLFunction> fsTone = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"hdr_tonemap_fragment"]);
-   id<MTLFunction> fsMovie = RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"hdr_movie_fragment"]);
+   /* Only imported frames can carry HDR movie data. CPU I420 is SDR. */
+   id<MTLFunction> fsMovie = context->frame_sdr_pipeline
+         ? RARCH_AUTORELEASE_R([context->library newFunctionWithName:@"hdr_movie_fragment"])
+         : nil;
    if (!vs || !fsComp || !fsTone)
    {
       RARCH_ERR("[Metal] HDR pipelines: missing shader functions.\n");

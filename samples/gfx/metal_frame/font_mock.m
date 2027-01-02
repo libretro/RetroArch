@@ -104,6 +104,7 @@ typedef struct {
    MTLPixelFormat hdr_drawable_format;
    id hdr_composite_state, hdr_menu_composite_state;
    id hdr_tonemap_state, hdr_movie_composite_state;
+   void *frame_sdr_pipeline;
    bool hdr_enabled;
 } metal_context_t;
 static unsigned builds, uploads, updates;
@@ -267,7 +268,7 @@ static void check_layer(void)
    [layer release];
 }
 
-static void check_hdr_states(MTLPixelFormat format)
+static void check_hdr_states(MTLPixelFormat format, bool imports)
 {
    metal_context_t ctx = {0};
    NSString *core = [NSString stringWithFormat:@"hdr_composite_fragment-%d-0", format];
@@ -277,18 +278,19 @@ static void check_hdr_states(MTLPixelFormat format)
          ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGB10A2Unorm;
    ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
    ctx.hdr_drawable_format = format;
+   ctx.frame_sdr_pipeline = imports ? &ctx : NULL;
    assert(metal_context_init_hdr_pipelines(&ctx, format));
-   assert(builds == 4 && [ctx.hdr_composite_state isEqual:core]);
+   assert(builds == (imports ? 4u : 3u) && [ctx.hdr_composite_state isEqual:core]);
    assert([ctx.hdr_menu_composite_state isEqual:menu]);
-   assert([ctx.hdr_movie_composite_state isEqual:movie]);
+   assert(imports ? [ctx.hdr_movie_composite_state isEqual:movie] : !ctx.hdr_movie_composite_state);
    assert([ctx.hdr_tonemap_state isEqual:@"hdr_tonemap_fragment-0-0"]);
-   assert(metal_context_init_hdr_pipelines(&ctx, format) && builds == 4);
+   assert(metal_context_init_hdr_pipelines(&ctx, format) && builds == (imports ? 4u : 3u));
    fail_at = builds + 2;
    assert(!metal_context_init_hdr_pipelines(&ctx, other));
    assert([ctx.hdr_composite_state isEqual:core] && [ctx.hdr_menu_composite_state isEqual:menu]);
    fail_at = builds + 3;
    assert(metal_context_init_hdr_pipelines(&ctx, other));
-   assert(builds == 9 && !ctx.hdr_movie_composite_state);
+   assert(builds == (imports ? 9u : 7u) && !ctx.hdr_movie_composite_state);
    [ctx.hdr_composite_state release];
    [ctx.hdr_menu_composite_state release];
    [ctx.hdr_tonemap_state release];
@@ -330,8 +332,10 @@ int main(void)
       metal_font_t a = {0}, b;
       unsigned i, j;
       check_layer();
-      check_hdr_states(MTLPixelFormatRGB10A2Unorm);
-      check_hdr_states(MTLPixelFormatRGBA16Float);
+      check_hdr_states(MTLPixelFormatRGB10A2Unorm, false);
+      check_hdr_states(MTLPixelFormatRGB10A2Unorm, true);
+      check_hdr_states(MTLPixelFormatRGBA16Float, false);
+      check_hdr_states(MTLPixelFormatRGBA16Float, true);
       check_menu_states(false);
       check_menu_states(true);
       ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
