@@ -5165,6 +5165,25 @@ static void check_home_scenes(void)
                   "detailed reflections stay still");
             CHECK(detail[164 * 256] == 0xffffffu, "caption area stays clear");
          }
+         /* Compare the queued masks to the ordinary upload path. */
+         for (frame = 0; frame < OZONE_HOME_SCENE_FRAMES; frame++)
+         {
+            unsigned side;
+            for (side = 256; side >= 64; side /= 2)
+            {
+               struct texture_image image = {0};
+               uint8_t *coverage = (uint8_t*)still;
+               image.width = image.height = 256;
+               image.pixels = detail;
+               ozone_home_detailed_pixels(detail, map, frame);
+               menu_icon_reduce(&image, side);
+               ozone_home_detail_coverage(coverage, map, frame, side);
+               for (i = 0; i < side * side; i++)
+                  if (coverage[i] != (detail[i] >> 24))
+                     break;
+               CHECK(i == side * side, "compact landscape matches RGBA upload");
+            }
+         }
       }
       free(detail);
    }

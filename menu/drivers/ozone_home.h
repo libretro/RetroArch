@@ -161,14 +161,66 @@ static void ozone_home_detailed_map(uint8_t *map, unsigned scene)
    }
 }
 
+static unsigned ozone_home_star_glow(unsigned phase, unsigned frame)
+{
+   static const unsigned glow[OZONE_HOME_SCENE_FRAMES] = {185, 245, 145};
+   return glow[(phase + frame) % OZONE_HOME_SCENE_FRAMES];
+}
+
+/* The threaded mask loader accepts coverage directly and expands it
+ * in place if necessary. Match menu_icon_reduce_mask's box averages
+ * before queuing so the fallback allocation fits the final size. */
+static void ozone_home_detail_coverage(uint8_t *dst, const uint8_t *map,
+      unsigned frame, unsigned side)
+{
+   uint8_t palette[256];
+   unsigned i, x, y;
+   for (i = 0; i < OZONE_HOME_SCENE_FRAMES; i++)
+      palette[i] = (uint8_t)ozone_home_star_glow(i, frame);
+   for (; i < ARRAY_SIZE(palette); i++)
+      palette[i] = (uint8_t)i;
+
+   i = 0;
+   if (side == 256)
+   {
+      for (; i < OZONE_HOME_DETAIL_PIXELS; i++)
+         dst[i] = palette[map[i]];
+   }
+   else if (side == 128)
+   {
+      for (y = 0; y < 164; y += 2)
+         for (x = 0; x < 256; x += 2)
+         {
+            const uint8_t *p = map + y * 256 + x;
+            unsigned sum = palette[p[0]] + palette[p[1]]
+                  + palette[p[256]] + palette[p[257]];
+            dst[i++] = (uint8_t)((sum + 2) >> 2);
+         }
+   }
+   else
+   {
+      for (y = 0; y < 164; y += 4)
+         for (x = 0; x < 256; x += 4)
+         {
+            unsigned j, sum = 0;
+            for (j = 0; j < 4; j++)
+            {
+               const uint8_t *p = map + (y + j) * 256 + x;
+               sum += palette[p[0]] + palette[p[1]] + palette[p[2]] + palette[p[3]];
+            }
+            dst[i++] = (uint8_t)((sum + 8) >> 4);
+         }
+   }
+   memset(dst + i, 0, side * side - i);
+}
+
 static void ozone_home_detailed_pixels(uint32_t *pixels,
       const uint8_t *map, unsigned frame)
 {
-   static const unsigned glow[] = {185, 245, 145};
    uint32_t palette[256];
    unsigned i;
-   for (i = 0; i < ARRAY_SIZE(glow); i++)
-      palette[i] = (glow[(i + frame) % ARRAY_SIZE(glow)] << 24) | 0xffffffu;
+   for (i = 0; i < OZONE_HOME_SCENE_FRAMES; i++)
+      palette[i] = (ozone_home_star_glow(i, frame) << 24) | 0xffffffu;
    for (; i < ARRAY_SIZE(palette); i++)
       palette[i] = (i << 24) | 0xffffffu;
    for (i = 0; i < OZONE_HOME_DETAIL_PIXELS; i++)
@@ -184,6 +236,8 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
 {
    unsigned scene, frame;
    unsigned side = detailed ? 256 : 128;
+   unsigned limit = menu_icon_limit(0);
+   unsigned queued_side = detailed && (limit == 64 || limit == 128) ? limit : side;
    menu_icon_batch_t *local = NULL;
    uint32_t *temp = NULL;
    uint8_t *map = NULL;
@@ -224,8 +278,18 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
-         uint32_t *owned = ozone_queued_pixels(surface, side);
+         uint32_t *owned = ozone_queued_pixels(surface, queued_side);
          uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
+         if (owned && detailed)
+         {
+            ozone_home_detail_coverage((uint8_t*)owned, map, frame, queued_side);
+            image.width = image.height = queued_side;
+            image.pixels = owned;
+            image.supports_rgba = rgba;
+            if (!gfx_surface_take_coverage(surface, &image))
+               image_texture_free(&image);
+            continue;
+         }
          if (detailed)
             ozone_home_detailed_pixels(pixels, map, frame);
          else
@@ -239,7 +303,7 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
             ozone_submit_owned(surface, &image, 0);
          }
          else
-            menu_icon_batch_submit(batch, surface, &image, menu_icon_limit(0));
+            menu_icon_batch_submit(batch, surface, &image, limit);
       }
    }
    if (map != (uint8_t*)scratch)
