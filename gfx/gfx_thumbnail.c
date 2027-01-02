@@ -46,6 +46,7 @@
 #include "gfx_instrument.h"
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 #include "gfx_music_player.h"
+#include <audio/audio_mixer.h>
 #include "gfx_music_gpu.h"
 #include "gfx_music_visualizer.h"
 #endif
@@ -1351,6 +1352,19 @@ bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail)
    thumbnail->flags &= ~GFX_THUMB_FLAG_MEDIA_COMPLETED;
    return true;
 }
+
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+void gfx_thumbnail_set_audio_level(gfx_thumbnail_t *thumbnail, unsigned percent)
+{
+   if (thumbnail->music_player)
+      gfx_music_player_set_level((gfx_music_player_t*)thumbnail->music_player, percent);
+   else if (thumbnail->anim_sess)
+   {
+      gfx_anim_preview_t *session = (gfx_anim_preview_t*)thumbnail->anim_sess;
+      audio_mixer_voice_set_level(session->audio_voice, session->audio_serial, percent);
+   }
+}
+#endif
 
 bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
       retro_time_t current_time)

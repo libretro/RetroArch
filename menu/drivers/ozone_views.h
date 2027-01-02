@@ -332,6 +332,12 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             w - gap * 4, ozone->theme->text_rgba, false);
 }
 
+#ifdef HAVE_AUDIOMIXER
+#define OZONE_PLAYER_ROWS 4
+#else
+#define OZONE_PLAYER_ROWS 3
+#endif
+
 typedef struct ozone_player_box
 {
    int x, y, w, h, row, controls;
@@ -349,15 +355,15 @@ static bool ozone_player_box(const ozone_handle_t *ozone, unsigned dims,
    box->x = w - box->w;
    box->y = ozone->dimensions.header_height;
    box->h = h - box->y - ozone->dimensions.footer_height;
-   box->row = MIN(box->h / 7, MAX(24, ozone->fonts.footer.line_height * 2));
-   box->controls = box->y + box->h - 3 * box->row;
+   box->row = MIN(box->h / (OZONE_PLAYER_ROWS + 4), MAX(24, ozone->fonts.footer.line_height * 2));
+   box->controls = box->y + box->h - OZONE_PLAYER_ROWS * box->row;
    return box->w >= 64 && box->h >= 100;
 }
 
 enum ozone_player_target
 {
    OZ_PLAYER_NONE, OZ_PLAYER_TITLE, OZ_PLAYER_PICTURE, OZ_PLAYER_SEEK,
-   OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_FOCUS, OZ_PLAYER_PREVIOUS, OZ_PLAYER_NEXT,
+   OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_VOLUME, OZ_PLAYER_FOCUS, OZ_PLAYER_PREVIOUS, OZ_PLAYER_NEXT,
    OZ_PLAYER_PAGE_BACK, OZ_PLAYER_PAGE_NEXT, OZ_PLAYER_QUEUE_CLOSE, OZ_PLAYER_QUEUE_ITEM
 };
 
@@ -382,6 +388,10 @@ static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
       return OZ_PLAYER_PAUSE;
    if (y < b->controls + 2 * b->row)
       return OZ_PLAYER_STOP;
+#ifdef HAVE_AUDIOMIXER
+   if (y < b->controls + 3 * b->row)
+      return OZ_PLAYER_VOLUME;
+#endif
    return OZ_PLAYER_FOCUS;
 }
 
@@ -456,6 +466,10 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
          ozone_player_step(p, target == OZ_PLAYER_PREVIOUS ? -1 : 1);
       else if (target == OZ_PLAYER_FOCUS)
          p->focus = p->focus ? 0 : 1;
+#ifdef HAVE_AUDIOMIXER
+      else if (target == OZ_PLAYER_VOLUME)
+         ozone_player_volume(p, (unsigned)ozone_player_seek_time(&box, x, 20) * 5);
+#endif
       else if (target == OZ_PLAYER_STOP)
          ozone_player_stop(ozone);
       else if (target == OZ_PLAYER_PAUSE || target == OZ_PLAYER_PICTURE)
@@ -536,7 +550,7 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             view->directions ? b.w - 2 * MIN(b.row, b.w / 4) : width,
             ozone->theme->text_rgba, false);
    gfx_thumbnail_draw(userdata, dims, &ozone_side_media, b.x + pad, b.y + b.row,
-         VIDEO_SCALE_PACK(width, b.h - 5 * b.row), GFX_THUMBNAIL_ALIGN_CENTRE,
+         VIDEO_SCALE_PACK(width, b.h - (OZONE_PLAYER_ROWS + 2) * b.row), GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
    if (view->ready)
    {
@@ -591,7 +605,28 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             width - 2 * icon, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, false);
    }
+#ifdef HAVE_AUDIOMIXER
+   {
+      int top = b.controls + 2 * b.row;
+      int bar = MAX(2, b.row / 10);
+      int fill = width * view->volume / 100;
+      char label[96];
+      if (view->focus == 4)
+         gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top,
+               VIDEO_SCALE_PACK(width, b.row), dims, ozone->theme->selection, NULL);
+      snprintf(label, sizeof(label), "%s  %u%%",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SIDE_VOLUME), view->volume);
+      ozone_home_text(ozone, dims, label, cx, top + (b.row - bar) / 2,
+            width - pad, view->focus == 4 ? ozone->theme->text_selected_rgba
+            : ozone->theme->text_rgba, false);
+      gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top + b.row - bar,
+            VIDEO_SCALE_PACK(width, bar), dims, ozone->theme->selection_border, NULL);
+      if (fill)
+         gfx_display_draw_quad(disp, userdata, dims, b.x + pad, top + b.row - bar,
+               VIDEO_SCALE_PACK(fill, bar), dims, ozone->theme_dynamic.cursor_border, NULL);
+   }
+#endif
    ozone_home_text(ozone, dims, msg_hash_to_str(view->focus
          ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK : MSG_OZONE_VIEW_CONTROLS),
-         cx, b.controls + b.row * 5 / 2, width, ozone->theme->text_rgba, false);
+         cx, b.y + b.h - b.row / 2, width, ozone->theme->text_rgba, false);
 }

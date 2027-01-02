@@ -686,7 +686,7 @@ typedef struct ozone_player_view
 {
    gfx_thumbnail_playback_state_t state;
    char title[NAME_MAX_LENGTH];
-   unsigned focus, directions;
+   unsigned focus, directions, volume;
    ozone_queue_page_t queue;
    bool active, ready;
 } ozone_player_view_t;
@@ -770,7 +770,7 @@ typedef struct ozone_player
    menu_media_queue_t *queue;
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
-   unsigned focus, cursor;
+   unsigned focus, cursor, unmute;
    unsigned pressed;
    bool active;
 } ozone_player_t;
@@ -12410,6 +12410,10 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    view->active = true;
    view->focus = p->focus;
    view->directions = menu_media_queue_directions(p->queue);
+#ifdef HAVE_AUDIOMIXER
+   view->volume = MIN(100U, config_get_ptr()->uints.media_player_side_volume);
+   gfx_thumbnail_set_audio_level(&ozone_side_media, view->volume);
+#endif
    if (p->focus == 3)
    {
       unsigned i;
@@ -12518,6 +12522,18 @@ static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action
    }
 }
 
+#ifdef HAVE_AUDIOMIXER
+static void ozone_player_volume(ozone_player_t *p, unsigned level)
+{
+   settings_t *settings = config_get_ptr();
+   if (!level && settings->uints.media_player_side_volume)
+      p->unmute = MIN(100U, settings->uints.media_player_side_volume);
+   settings->uints.media_player_side_volume = MIN(100U, level);
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   gfx_thumbnail_set_audio_level(&ozone_side_media, settings->uints.media_player_side_volume);
+}
+#endif
+
 static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
 {
    ozone_player_t *p = &ozone->player;
@@ -12539,7 +12555,30 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
    else if (action == MENU_ACTION_CANCEL)
       p->focus = 0;
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+   {
+#ifdef HAVE_AUDIOMIXER
+      if (action == MENU_ACTION_UP)
+         p->focus = p->focus == 1 ? 4 : p->focus == 4 ? 2 : 1;
+      else
+         p->focus = p->focus == 1 ? 2 : p->focus == 2 ? 4 : 1;
+#else
       p->focus = 3 - p->focus;
+#endif
+   }
+#ifdef HAVE_AUDIOMIXER
+   else if (p->focus == 4 && (action == MENU_ACTION_LEFT
+            || action == MENU_ACTION_RIGHT || action == MENU_ACTION_OK))
+   {
+      unsigned volume = MIN(100U, config_get_ptr()->uints.media_player_side_volume);
+      if (action == MENU_ACTION_OK)
+         volume = volume ? 0 : (p->unmute ? p->unmute : 100);
+      else if (action == MENU_ACTION_LEFT)
+         volume = volume > 5 ? volume - 5 : 0;
+      else
+         volume = MIN(100U, volume + 5);
+      ozone_player_volume(p, volume);
+   }
+#endif
    else if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
       ozone_player_step(p, action == MENU_ACTION_SCROLL_UP ? -1 : 1);
    else if (action == MENU_ACTION_OK && p->focus == 2)

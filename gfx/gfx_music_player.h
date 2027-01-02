@@ -21,6 +21,7 @@ bool gfx_music_player_render(gfx_music_player_t *player,
 void gfx_music_player_invalidate(gfx_music_player_t *player);
 bool gfx_music_player_take_completed(gfx_music_player_t *player);
 bool gfx_music_player_pause(gfx_music_player_t *player, bool paused);
+void gfx_music_player_set_level(gfx_music_player_t *player, unsigned percent);
 bool gfx_music_player_seek(gfx_music_player_t *player, int64_t target_us);
 bool gfx_music_player_state(gfx_music_player_t *player,
       gfx_media_playback_state_t *state);

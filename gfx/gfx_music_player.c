@@ -328,6 +328,14 @@ const char *gfx_music_player_path(const gfx_music_player_t *p)
    return p ? p->path : NULL;
 }
 
+void gfx_music_player_set_level(gfx_music_player_t *p, unsigned percent)
+{
+   if (p->current)
+      p = p->current;
+   if (retro_atomic_load_acquire_int(&p->bound))
+      audio_mixer_voice_set_level(p->voice, p->serial, percent);
+}
+
 bool gfx_music_player_pause(gfx_music_player_t *p, bool paused)
 {
    size_t serial;

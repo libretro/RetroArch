@@ -3497,6 +3497,21 @@ static void check_video_views(ozone_handle_t *ozone)
    CHECK(!ozone_player_action(ozone, MENU_ACTION_DOWN), "The menu owns navigation during playback");
    CHECK(ozone_player_action(ozone, MENU_ACTION_SCAN) && ozone->player.focus == 1,
          "Y focuses the player");
+#ifdef HAVE_AUDIOMIXER
+   {
+      unsigned volume = settings->uints.media_player_side_volume;
+      settings->uints.media_player_side_volume = 65;
+      ozone_player_action(ozone, MENU_ACTION_UP);
+      ozone_player_action(ozone, MENU_ACTION_LEFT);
+      CHECK(settings->uints.media_player_side_volume == 60, "Side volume steps by five");
+      ozone_player_action(ozone, MENU_ACTION_OK);
+      CHECK(!settings->uints.media_player_side_volume, "Mute side audio");
+      ozone_player_action(ozone, MENU_ACTION_OK);
+      CHECK(settings->uints.media_player_side_volume == 60, "Unmute restores the prior level");
+      ozone_player_action(ozone, MENU_ACTION_DOWN);
+      settings->uints.media_player_side_volume = volume;
+   }
+#endif
 #ifdef HAVE_GFX_WIDGETS
    {
       runloop_state_t *runloop = runloop_state_get_ptr();

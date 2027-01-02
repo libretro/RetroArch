@@ -272,6 +272,7 @@ struct audio_mixer_voice
     * volume holds the float's bits, gain the Q16.16 value. */
    retro_atomic_int_t volume;
    retro_atomic_int_t gain;
+   retro_atomic_int_t level_q16;
    /* A transport pause preserves decoder, resampler and buffered PCM.
     * The owner requests it; the mixer samples it once per block. */
    retro_atomic_int_t paused;
@@ -1907,6 +1908,7 @@ static void audio_mixer_feed_reset(audio_mixer_voice_t *voice, bool paused)
       serial = retro_atomic_fetch_add_size(&s_clock_serial, 1) + 1;
    retro_atomic_store_release_size(&voice->clock_serial, 0);
    retro_atomic_store_relaxed_int(&voice->paused, paused ? 1 : 0);
+   retro_atomic_store_relaxed_int(&voice->level_q16, AUDIO_MIXER_GAIN_UNITY);
    voice->mixed_frames = 0;
    /* A reader that sees either new field must also see the invalid
     * serial before it, even if it began on the preceding play. */
@@ -3710,6 +3712,11 @@ mix_voice:
       volume = (override) ? volume_override
          : audio_mixer_bits_float(
                retro_atomic_load_relaxed_int(&voice->volume));
+      {
+         int level = retro_atomic_load_relaxed_int(&voice->level_q16);
+         if (level != AUDIO_MIXER_GAIN_UNITY)
+            volume *= (float)level / AUDIO_MIXER_GAIN_UNITY;
+      }
 
       audio_mixer_feed_apply(voice);
 
@@ -3848,6 +3855,11 @@ mix_voice:
        * thread, in the pipeline that exists to avoid float. */
       gain_q16 = (override) ? gain_override
          : (int32_t)retro_atomic_load_relaxed_int(&voice->gain);
+      {
+         int level = retro_atomic_load_relaxed_int(&voice->level_q16);
+         if (level != AUDIO_MIXER_GAIN_UNITY)
+            gain_q16 = (int32_t)(((int64_t)gain_q16 * level) >> 16);
+      }
 
       audio_mixer_feed_apply(voice);
 
@@ -3986,6 +3998,18 @@ void audio_mixer_voice_set_repeat(audio_mixer_voice_t *voice, bool repeat)
 {
    if (voice)
       retro_atomic_store_release_int(&voice->repeat, repeat ? 1 : 0);
+}
+
+void audio_mixer_voice_set_level(audio_mixer_voice_t *voice,
+      size_t serial, unsigned percent)
+{
+   int level;
+   if (!voice || !serial || retro_atomic_load_acquire_size(&voice->clock_serial) != serial)
+      return;
+   level = percent >= 100 ? AUDIO_MIXER_GAIN_UNITY
+         : (int)((percent * AUDIO_MIXER_GAIN_UNITY + 50) / 100);
+   if (retro_atomic_load_relaxed_int(&voice->level_q16) != level)
+      retro_atomic_store_relaxed_int(&voice->level_q16, level);
 }
 
 void audio_mixer_voice_set_paused(audio_mixer_voice_t *voice, bool paused)

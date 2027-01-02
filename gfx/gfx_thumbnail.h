@@ -679,6 +679,9 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
  * thumbnail whose animation session has not been installed yet. */
 bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat);
 bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail);
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+void gfx_thumbnail_set_audio_level(gfx_thumbnail_t *thumbnail, unsigned percent);
+#endif
 bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
       retro_time_t current_time);
 

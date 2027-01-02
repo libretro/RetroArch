@@ -240,6 +240,10 @@ void audio_mixer_voice_set_repeat(audio_mixer_voice_t *voice, bool repeat);
  * The caller owns this live voice until stopped, as for gain/volume.
  * NULL is harmless. A new voice uses the sound's initial pause setting. */
 void audio_mixer_voice_set_paused(audio_mixer_voice_t *voice, bool paused);
+/* Independent attenuation after the mixer override. A new play starts
+ * at unity. Ignore retired bindings to a reused voice slot. */
+void audio_mixer_voice_set_level(audio_mixer_voice_t *voice,
+      size_t serial, unsigned percent);
 
 /* PCM frames contributed to the mix, at the output sample rate. This
  * advances only for actual PCM, not pauses, starvation or decode-ahead,

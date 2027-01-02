@@ -46,6 +46,13 @@ S_UINT(media_player_pip_corner, MEDIA_PLAYER_PIP_CORNER,
       "Picture-in-Picture Corner",
       "Select Menu + Media again to move the picture. Resume a game to see it. Press Y in the menu for controls.")
 
+S_UINT(media_player_side_volume, MEDIA_PLAYER_SIDE_VOLUME,
+      "media_player_side_volume",
+      100, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 100, 5, 0,
+      setting_action_ok_uint, setting_get_string_representation_percentage,
+      "Media Volume",
+      "Change the side player's volume without affecting game audio.")
+
 S_UINT(media_player_game_share, MEDIA_PLAYER_GAME_SHARE,
       "media_player_game_share",
       60, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 30, 70, 10, 0,
