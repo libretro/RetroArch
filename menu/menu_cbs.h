@@ -365,6 +365,9 @@ int generic_action_ok_displaylist_push(const char *path, const char *new_path,
 int generic_action_cheat_toggle(size_t idx, unsigned type, const char *label,
       bool wraparound);
 
+int action_delete_savestate(const char *path, const char *label,
+      unsigned type, size_t idx);
+
 int action_ok_path_use_directory(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx);
 

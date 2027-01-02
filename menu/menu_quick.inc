@@ -31,7 +31,7 @@ struct quick_page
    int preview_slot, preview_x, preview_y, preview_width, preview_height;
    char action_label[2][96];
    uint8_t action_prefix[2];
-   bool slot_actions, compare_action, favorite_action;
+   bool slot_preview, slot_saved, compare_action, favorite_action;
    bool upscale_action, upscale_compare, original;
    int split_left, split_width;
    size_t level;
@@ -1327,6 +1327,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
       q->slot_picker = dropdown;
+      if (dropdown)
+         q->preview_slot = slot;
       if (slot != MENU_SAVESTATE_ROW_NONE && config_get_ptr()->bools.savestate_thumbnail_enable)
       {
          /* A wide picker leaves the Save States actions in the middle.
@@ -1348,10 +1350,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
    if (!software && q->preview_width)
       visible_images |= quick_preview_request(q->preview_slot);
-   q->slot_actions = false;
-   if (q->preview_width)
+   q->slot_preview = q->slot_saved = false;
+   if (q->preview_width || q->slot_picker)
    {
-      q->slot_actions = !software && quick_image_ready(q->preview_slot);
+      q->slot_preview = !software && q->preview_width && quick_image_ready(q->preview_slot);
       for (i = 0; i < 2; i++)
       {
          const char *key = menu_button_label(i ? MENU_ACTION_SCAN : MENU_ACTION_SEARCH);
@@ -1437,7 +1439,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (quick_overwrite_until)
    {
       struct quick_item *item = &col->items[col->focus];
-      q->slot_actions = false;
+      q->slot_preview = false;
       strlcpy(item->title, msg_hash_to_str(MSG_QUICK_SAVE_OVERWRITE), sizeof(item->title));
       strlcpy(q->hint, msg_hash_to_str(MSG_QUICK_SAVE_AGAIN), sizeof(q->hint));
    }
@@ -1485,6 +1487,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    {
       const int64_t *times = runloop_state_slot_mtimes(
             runloop_state_get_ptr()->name.savestate, (int)list->size - 1, NULL);
+      /* Delete belongs to the save itself, even without a PNG. */
+      q->slot_saved = !quick_overwrite_until && times[selected] != 0;
       for (i = 0; i < col->count; i++)
       {
          size_t row = col->start + i;
@@ -1725,12 +1729,13 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          x >= 0 && x < q->left + q->slide + q->width)
       hit = q->favorite_action && (!q->compare_action || x < (q->left + q->slide + q->width)/2) ?
             QUICK_HIT_FAVORITE : QUICK_HIT_COMPARE;
-   if (q->slot_actions)
+   if (q->slot_preview || q->slot_saved)
    {
       int end = q->left + q->slide + q->width;
       if (y >= (QUICK_ROWS+1)*q->row && y < (QUICK_ROWS+2)*q->row && x >= 0 && x < end)
-         hit = x < end/2 ? QUICK_HIT_FULLSCREEN : QUICK_HIT_DELETE;
-      else if (x >= q->preview_x && x < q->preview_x + q->preview_width
+         hit = x >= end/2 ? QUICK_HIT_DELETE :
+               q->slot_preview ? QUICK_HIT_FULLSCREEN : QUICK_ROWS;
+      else if (q->slot_preview && x >= q->preview_x && x < q->preview_x + q->preview_width
             && y >= q->preview_y && y < q->preview_y + q->preview_height)
          hit = QUICK_HIT_PREVIEW;
    }

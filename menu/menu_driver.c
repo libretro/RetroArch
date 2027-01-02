@@ -11039,8 +11039,8 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
    {
       if (menu_quick_edit_action(&action))
          return 0;
-      /* Save slot shortcuts and fullscreen transitions belong to the
-       * native driver, just as in the classic Quick Menu. */
+      /* Delete works even when the driver has no thumbnail path.
+       * Fullscreen transitions still belong to the native driver. */
       if ((action == MENU_ACTION_SCAN || action == MENU_ACTION_SEARCH)
             && menu_st->driver_ctx && menu_st->driver_ctx->entry_action)
       {
@@ -11048,6 +11048,11 @@ int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action ac
          if (menu_savestate_row_slot(i, config_get_ptr()->ints.state_slot,
                   &dropdown) != MENU_SAVESTATE_ROW_NONE)
          {
+            if (action == MENU_ACTION_SCAN && dropdown)
+            {
+               action_delete_savestate(NULL, NULL, 0, 0);
+               return 0;
+            }
             /* The compact view maintains a separate preview. Refresh the
              * native driver's slot before it checks the thumbnail path. */
             if (menu_st->driver_ctx->update_savestate_thumbnail_path)

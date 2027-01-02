@@ -687,13 +687,16 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       menu_tiles_viewport(info,false);
       return true;
    }
-   if (q->slot_actions || q->favorite_action || q->compare_action)
+   if (q->slot_preview || q->slot_saved || q->favorite_action || q->compare_action)
    {
       int i, y = (QUICK_ROWS+1)*u;
       int first = q->compare_action && !q->favorite_action ? 1 : 0;
       int last = q->favorite_action && !q->compare_action ? 1 : 2;
       int width = end/(last-first);
       int room = width-4*gap;
+      /* Keep Delete in the right half while the preview loads. */
+      if (q->slot_saved && !q->slot_preview)
+         first = 1;
       /* Actions replace the help text, so both can use the same buffers. */
       if (!quick_layout.font)
       {
@@ -725,7 +728,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       }
       for (i = first; i < last; i++)
       {
-         int left = (i-first)*width;
+         int left = (q->slot_saved ? i : i-first)*width;
          bool hover = q->mouse_x >= left && q->mouse_x < left + width
                && q->mouse_y >= y && q->mouse_y < y+u;
          menu_tile_quad(info,left+gap,y+gap,width-2*gap,u-2*gap,
@@ -874,7 +877,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    }
 
    if (q->preview_width)
-      q->slot_actions = canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
+      q->slot_preview = canvas->preview(data,q->preview_slot,q->preview_x,q->preview_y,
             q->preview_width,q->preview_height) && !quick_overwrite_until;
    for (n = 0; n < 3; n++)
    {
@@ -979,15 +982,17 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    /* A confirmation can reuse this layout without its input hints. */
    if (!menu_quick_active())
       return;
-   if (q->slot_actions || q->favorite_action || q->compare_action)
+   if (q->slot_preview || q->slot_saved || q->favorite_action || q->compare_action)
    {
       int first = q->compare_action && !q->favorite_action ? 1 : 0;
       int last = q->favorite_action && !q->compare_action ? 1 : 2;
       int width = (q->left+slide+q->width)/(last-first);
       int y = (QUICK_ROWS+1)*u;
+      if (q->slot_saved && !q->slot_preview)
+         first = 1;
       for (i = first; i < last; i++)
       {
-         int left = (i-first)*width;
+         int left = (q->slot_saved ? i : i-first)*width;
          char compact[96];
          const char *label = q->action_label[i];
          if (canvas->cell_width > 0 && (int)utf8len(label) > (width-6)/canvas->cell_width)
