@@ -174,6 +174,7 @@ struct gfx_surface
     * it goes up when that one completes, and replaces it. */
    struct texture_image *next_img;
    uint8_t can_update; /* driver updates in place */
+   uint8_t menu_mask; /* immutable white sprite, eligible for grouped loads */
    /* Set while release() runs for a dropped submit. */
    uint8_t dropped;
    /* A planar surface (I420, NV12): the colour space its frames are

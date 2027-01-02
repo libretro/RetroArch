@@ -251,7 +251,8 @@ enum video_thread_async_kind
    VIDEO_THREAD_ASYNC_LOAD = 0,
    VIDEO_THREAD_ASYNC_UPDATE,
    VIDEO_THREAD_ASYNC_IMPORT,
-   VIDEO_THREAD_ASYNC_JOB
+   VIDEO_THREAD_ASYNC_JOB,
+   VIDEO_THREAD_ASYNC_MASK /* LOAD, may share storage with adjacent masks */
 };
 
 /* Cold render-owner job. Payload and node survive through done/release.

@@ -23455,7 +23455,9 @@ void menu_button_textures_init(void)
    uint8_t *mask = NULL;
    uint32_t *pixels = NULL;
    menu_icon_batch_t *batches[3] = {NULL};
+   uint32_t *pending[3][MENU_SYMBOL_KEY_RSHIFT + 1] = {{NULL}};
    bool threaded = video_driver_thread_wrapper_active();
+   bool rgba = gfx_surface_wants_rgba();
    for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
    {
       /* A single 60px level covers the small keyboard legends. */
@@ -23510,7 +23512,7 @@ void menu_button_textures_init(void)
          if (!img.pixels)
             continue;
          img.width = img.height = size;
-         img.supports_rgba = gfx_surface_wants_rgba();
+         img.supports_rgba = rgba;
          for (i = 0; i < size * size; i++)
             img.pixels[i] = ((uint32_t)mask[i] << 24) | 0xffffffu;
          if (batches[level])
@@ -23519,10 +23521,30 @@ void menu_button_textures_init(void)
          else if (pixels)
             gfx_surface_submit_image_now_borrowed(
                   gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img);
+         else if (threaded)
+            pending[level][id] = img.pixels;
          else if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
             image_texture_free(&img);
       }
    }
+   /* Post equal sizes together. Each surface still owns its pixels
+    * and receives its own completion, even if the driver cannot batch. */
+   if (threaded)
+      for (level = 0; level < ARRAY_SIZE(pending); level++)
+         for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
+            if (pending[level][id])
+            {
+               struct texture_image img = {0};
+               gfx_surface_t *surface = gfx_surface_still(
+                     &menu_button_cache[id][level], TEXTURE_FILTER_LINEAR);
+               img.pixels = pending[level][id];
+               img.width = img.height = MENU_BUTTON_SIZE >> level;
+               img.supports_rgba = rgba;
+               if (surface)
+                  surface->menu_mask = 1;
+               if (!gfx_surface_take_image(surface, &img))
+                  image_texture_free(&img);
+            }
    for (level = 0; level < ARRAY_SIZE(batches); level++)
       menu_icon_batch_end(batches[level]);
    free(pixels);

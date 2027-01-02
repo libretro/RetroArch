@@ -5465,9 +5465,9 @@ static uintptr_t asyncwin_main_thread;
 
 /* A load posted the way gfx_surface posts one: a node the caller owns,
  * filled in full, handed to the video thread and back through done(). */
-static bool async_post_load(video_thread_async_load_t *n, void *img,
+static bool async_post_kind(video_thread_async_load_t *n, void *img,
       video_thread_async_done_t done, void *user,
-      video_thread_async_release_t release)
+      video_thread_async_release_t release, enum video_thread_async_kind kind)
 {
    memset(n, 0, sizeof(*n));
    n->img         = img;
@@ -5475,9 +5475,16 @@ static bool async_post_load(video_thread_async_load_t *n, void *img,
    n->done        = done;
    n->release     = release;
    n->filter      = TEXTURE_FILTER_LINEAR;
-   n->kind        = VIDEO_THREAD_ASYNC_LOAD;
+   n->kind        = kind;
    n->lent_idx[0] = n->lent_idx[1] = -1;
    return video_thread_async_post(n);
+}
+
+static bool async_post_load(video_thread_async_load_t *n, void *img,
+      video_thread_async_done_t done, void *user,
+      video_thread_async_release_t release)
+{
+   return async_post_kind(n, img, done, user, release, VIDEO_THREAD_ASYNC_LOAD);
 }
 
 static uintptr_t asyncwin_load(void *data, void *img, bool threaded,
@@ -11807,10 +11814,29 @@ static void async_fake_unload(void *data, bool threaded, uintptr_t id)
       async_inner_poke->unload_texture(data, threaded, id);
 }
 
+static unsigned async_mask_calls, async_mask_count;
+
+static bool async_fake_masks(void *data, const struct texture_image *imgs,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   unsigned i;
+   (void)data;
+   (void)imgs;
+   (void)filter;
+   /* Accept the first pair and force the second down the ordinary path. */
+   async_mask_count += count;
+   if (++async_mask_calls != 1)
+      return false;
+   for (i = 0; i < count; i++)
+      ids[i] = 0x1000 + ++async_uploads;
+   return true;
+}
+
 static void async_get_poke(void *data, const video_poke_interface_t **iface)
 {
    async_inner->poke_interface(data, &async_inner_poke);
    async_poke = *async_inner_poke;
+   async_poke.load_menu_masks = async_fake_masks;
    async_poke.load_texture   = async_fake_load;
    async_poke.unload_texture = async_fake_unload;
    *iface = &async_poke;
@@ -11921,6 +11947,7 @@ static void lane_async_texture_load(void)
     * if it were the driver's; the null driver has no such poke, so
     * only a real driver showed it, as a write past the wrapper. */
 
+   async_mask_calls = async_mask_count = 0;
    async_uploads = async_done_count = async_released = 0;
    for (i = 0; i < ASYNC_N; i++)
    {
@@ -11944,8 +11971,9 @@ static void lane_async_texture_load(void)
 
    t0 = cpu_features_get_time_usec();
    for (i = 1; i < ASYNC_N; i++)
-      CHECK(async_post_load(&nodes[i], &imgs[i],
-               async_done_cb, (void*)(uintptr_t)i, async_release_cb),
+      CHECK(async_post_kind(&nodes[i], &imgs[i],
+               async_done_cb, (void*)(uintptr_t)i, async_release_cb,
+               i == 3 ? VIDEO_THREAD_ASYNC_LOAD : VIDEO_THREAD_ASYNC_MASK),
             "async load %u refused", i);
    t1 = cpu_features_get_time_usec();
    CHECK(retro_atomic_load_acquire_int(&async_in_upload),
@@ -11958,6 +11986,9 @@ static void lane_async_texture_load(void)
    video_thread_wait_idle();
    run_frames(1);
 
+   CHECK(async_mask_calls == 2 && async_mask_count == 4,
+         "ordinary load must separate two mask pairs, got %u calls for %u masks",
+         async_mask_calls, async_mask_count);
    CHECK(async_uploads == ASYNC_N, "%u of %u uploads reached the driver",
          async_uploads, ASYNC_N);
    CHECK(async_upload_thread != main_thread,

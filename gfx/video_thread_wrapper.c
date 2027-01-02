@@ -2426,11 +2426,38 @@ static void video_thread_lend_forget(thread_video_t *thr, uintptr_t id)
       }
 }
 
+/* Only combine adjacent immutable sprites already in this drain.
+ * Never wait for more work. Convert the nodes to ordinary loads before
+ * publishing them, including when a driver declines the group. */
+static unsigned video_thread_load_masks(thread_video_t *thr,
+      video_thread_async_load_t *first, uintptr_t *ids)
+{
+   struct texture_image images[8];
+   video_thread_async_load_t *n = first;
+   unsigned count = 0;
+   while (n && n->kind == VIDEO_THREAD_ASYNC_MASK
+         && n->filter == first->filter && count < ARRAY_SIZE(images))
+   {
+      const struct texture_image *img = (const struct texture_image*)n->img;
+      if (count && img->width != images[0].width)
+         break;
+      images[count++] = *img;
+      n->kind = VIDEO_THREAD_ASYNC_LOAD;
+      n = VIDEO_THREAD_ASYNC_NEXT(n);
+   }
+   if (count > 1 && thr->driver_data && thr->poke && thr->poke->load_menu_masks
+         && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids))
+      return count;
+   return 0;
+}
+
 /* Video thread: take the whole in list, upload each
  * node with the driver directly (this is the driver's thread), release
  * the image, and queue the handle for the main thread. */
 static void video_thread_async_run(thread_video_t *thr)
 {
+   uintptr_t masks[8];
+   unsigned mask_count = 0, mask_index = 0;
    video_thread_async_load_t *n;
    /* The driver to upload through, taken once for the batch. Both are
     * this thread's: they change only on it, through a command. */
@@ -2512,9 +2539,16 @@ static void video_thread_async_run(thread_video_t *thr)
           * list never passes through it. */
          GFX_INSTR_INC(GFX_INSTR_TEX_LOAD);
          n->handle = 0;
+         if (n->kind == VIDEO_THREAD_ASYNC_MASK)
+         {
+            mask_count = video_thread_load_masks(thr, n, masks);
+            mask_index = 0;
+         }
+         if (mask_index < mask_count)
+            n->handle = masks[mask_index++];
          /* A payload the driver samples as it is; 0 if it no longer
           * does, and the poster decodes it */
-         if (ti && ti->compressed && !ti->pixels)
+         else if (ti && ti->compressed && !ti->pixels)
          {
             if (     driver_data && poke
                   && poke->load_texture_compressed

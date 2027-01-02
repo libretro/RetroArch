@@ -678,7 +678,8 @@ static void gfx_surface_done(void *user, uintptr_t handle)
          s->dropped = 1;
       }
    }
-   else if (s->node.kind == VIDEO_THREAD_ASYNC_LOAD)
+   else if (s->node.kind == VIDEO_THREAD_ASYNC_LOAD
+         || s->node.kind == VIDEO_THREAD_ASYNC_MASK)
    {
       /* A compressed payload was only lent to the upload */
       s->img.compressed = NULL;
@@ -849,8 +850,8 @@ static enum gfx_surface_submit_result gfx_surface_submit_img(
          return GFX_SURFACE_SUBMIT_FAILED;
       if (need_load)
          gfx_surface_pack(s);
-      s->node.kind    = need_load
-            ? VIDEO_THREAD_ASYNC_LOAD : VIDEO_THREAD_ASYNC_UPDATE;
+      s->node.kind    = !need_load ? VIDEO_THREAD_ASYNC_UPDATE
+            : s->menu_mask ? VIDEO_THREAD_ASYNC_MASK : VIDEO_THREAD_ASYNC_LOAD;
       /* An update of a streaming texture asks for its upload memory:
        * the same-numbered driver slot for a surface of two, both for a
        * surface of one, until they are lent */
