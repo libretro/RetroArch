@@ -23585,9 +23585,27 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
       for (y = 0; y < side; y += 2)
       {
          const uint8_t *row = mask + y * side;
-         for (x = 0; x < side; x += 2)
-            *out++ = (alpha[row[x]] + alpha[row[x + 1]]
-                  + alpha[row[side + x]] + alpha[row[side + x + 1]] + 2) / 4;
+         /* Both mask widths are multiples of eight. Four adjacent
+          * pixels need no coverage lookups when both rows are empty. */
+         for (x = 0; x < side; x += 8)
+         {
+            uint64_t top, bottom;
+            memcpy(&top, row + x, sizeof(top));
+            memcpy(&bottom, row + side + x, sizeof(bottom));
+            if (!(top | bottom))
+               memset(out, 0, 4);
+            else
+            {
+               unsigned j;
+               for (j = 0; j < 4; j++)
+               {
+                  const uint8_t *p = row + x + 2 * j;
+                  out[j] = (alpha[p[0]] + alpha[p[1]]
+                        + alpha[p[side]] + alpha[p[side + 1]] + 2) / 4;
+               }
+            }
+            out += 4;
+         }
       }
    }
 }
