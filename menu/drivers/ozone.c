@@ -7280,12 +7280,15 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    {
       if (ozone_is_quick_menu_link(entry->enum_idx)
             || (*entry->value && menu_entry_is_settings_link(entry)))
+      {
+         float scale = ozone->font_unicode ? 1.6f : 1.0f;
          gfx_display_draw_text(ozone->fonts.entries_label.font,
-               "\xe2\x80\xba", x,
-               (int)y + ozone->fonts.entries_label.line_centre_offset * 0.6f,
+               ozone->font_unicode ? "\xe2\x80\xba" : ">", x,
+               (int)y + ozone->fonts.entries_label.line_centre_offset * (scale - 1.0f),
                video_dims, focused ? COLOR_TEXT_ALPHA(value_color, alpha_uint32)
                      : COLOR_TEXT_ALPHA(ozone->theme->text_rgba, alpha_uint32 * 2 / 3),
-               TEXT_ALIGN_RIGHT, 1.6f, false, 1.0f, false);
+               TEXT_ALIGN_RIGHT, scale, false, 1.0f, false);
+      }
       return;
    }
 

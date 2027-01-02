@@ -7337,13 +7337,14 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
 {
    rgui_t *rgui = (rgui_t*)ctx;
    uint16_t color = argb32_to_pixel_platform_format(argb);
-   int half = ((int)strlen(hex) * (int)rgui->font_width_stride + 1) / 2;
+   int width = (int)utf8len(hex) * (int)rgui->font_width_stride;
+   int half = (width + 1) / 2;
    int half_h = (rgui->font_height_stride + 1) / 2;
    if (height >= (int)rgui->font_height_stride &&
          x >= half && x + half <= (int)VIDEO_SCALE_W(dims) &&
          y >= half_h && y + half_h <= (int)VIDEO_SCALE_H(dims))
-      rgui_blit_line(rgui, x - (int)strlen(hex) * (int)rgui->font_width_stride / 2,
-            y - (int)rgui->font_height_stride / 2, hex, color, color);
+      rgui_blit_line(rgui, x - width / 2,
+            y - (int)rgui->font_height_stride / 2, hex, color, rgui->colors.shadow_color);
 }
 
 /* Use the gutter between the cursor and the title. Keep the ends open

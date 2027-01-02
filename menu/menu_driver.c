@@ -481,7 +481,7 @@ static struct
    int press_x, press_y;
    uint32_t pointer;
    enum menu_pointer_type press_device;
-   bool pressed, dragged, closing, sliding, switch_held;
+   bool pressed, dragged, closing, sliding, switch_held, all_focused;
 } core_grid;
 #endif
 static gfx_surface_t *pad_disc;

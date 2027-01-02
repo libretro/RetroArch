@@ -467,6 +467,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
    bool toggle = false;
    size_t index, cols;
    struct core_grid_layout g;
+   if (!grid || list || core_grid_category())
+      core_grid.all_focused = false;
    if (!grid && (!rows || !rows->size || rows->list[0].type != FILE_TYPE_CORE_VIEW))
       return action;
    /* Both shoulder pairs generate scroll actions. L2/R2 select the
@@ -796,6 +798,23 @@ static enum menu_action core_grid_input(struct menu_state *st,
       if (rows->list[0].type == FILE_TYPE_CORE_EMPTY
             && action != MENU_ACTION_CANCEL && action != MENU_ACTION_SEARCH)
          return MENU_ACTION_NOOP;
+      /* RGUI keyboards may have neither trigger bound. Up from the
+       * first row focuses All Cores. Down or Back returns to the tile. */
+      if (pressed || hover || toggle || scroll)
+         core_grid.all_focused = false;
+      if (core_grid.all_focused)
+      {
+         if (action == MENU_ACTION_UP || action == MENU_ACTION_NOOP)
+            return MENU_ACTION_NOOP;
+         core_grid.all_focused = false;
+         if (action == MENU_ACTION_OK)
+         {
+            toggle = true;
+            action = MENU_ACTION_NOOP;
+         }
+         else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_CANCEL)
+            return MENU_ACTION_NOOP;
+      }
 #ifdef HAVE_HOME_PLACEMENT
       if (action == MENU_ACTION_INFO && core_grid_has_layout()
             && !config_get_ptr()->bools.kiosk_mode_enable)
@@ -824,6 +843,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
          case MENU_ACTION_UP:
             if (index >= cols && (!g.split || index > 1))
                index -= cols;
+            else if (!list && !core_grid_category() && string_is_equal(menu_driver_ident(), "rgui"))
+               core_grid.all_focused = true;
             break;
          case MENU_ACTION_DOWN:
             index = MIN(index + cols, count - 1);
@@ -1041,22 +1062,25 @@ static void core_grid_fit_label(void *ctx, unsigned dims,
    }
 }
 
-/* Fixed-size fonts need room below the icon for a second line. */
-static void core_grid_wrap_label(void *ctx, unsigned dims, menu_grid_label_t label,
-      int x, int y, int side, const char *name, uint32_t color)
+/* Measure first so only long captions take space from the icon. */
+static int core_grid_wrap_label(const char *name, int side, char lines[3][96])
 {
-   char line[96];
    size_t columns = MAX(1, (side - 4) / 8);
-   const char *split = utf8skip(name, columns);
-   const char *word = split;
-   while (word > name && *word != ' ')
-      word--;
-   if (word > name && utf8len(word + 1) <= columns)
-      split = word;
-   strlcpy(line, name, MIN(sizeof(line), (size_t)(split - name) + 1));
-   label(ctx, dims, x, y + side - 20, 12, line, color);
-   utf8cpy(line, sizeof(line), split + (*split == ' '), columns);
-   label(ctx, dims, x, y + side - 8, 12, line, color);
+   int count = 0;
+   int limit = side >= 64 ? 3 : 2;
+   while (count + 1 < limit && utf8len(name) > columns)
+   {
+      const char *split = utf8skip(name, columns);
+      const char *word = split;
+      while (word > name && *word != ' ')
+         word--;
+      if (word > name && utf8len(word + 1) <= columns * (limit - count - 1))
+         split = word;
+      strlcpy(lines[count++], name, MIN(sizeof(lines[0]), (size_t)(split - name) + 1));
+      name = split + (*split == ' ');
+   }
+   utf8cpy(lines[count++], sizeof(lines[0]), name, columns);
+   return count;
 }
 
 static int core_grid_luma(uint32_t color)
@@ -1292,6 +1316,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       tile    |= ((7 * bg + accent) / 8) << shift;
       surface |= ((15 * bg + accent) / 16) << shift;
    }
+   if (style == MENU_GRID_RGUI && abs(core_grid_luma(text_color) - core_grid_luma(tile)) < 110)
+      text_color = core_grid_luma(tile) < 128 ? 0xffffffffu : 0xff000000u;
 
 #ifdef HAVE_HOME_PLACEMENT
    if (style == MENU_GRID_OZONE || style == MENU_GRID_XMB)
@@ -1370,10 +1396,15 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R2", text_color);
       }
       label(ctx, dims, g.width / 4, bar / 2, bar,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), ink);
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
+            core_grid.all_focused ? text_color : ink);
+      if (core_grid.all_focused)
+         rect(ctx, dims, g.width * 5 / 8, 0, g.width / 4, bar, tile);
       label(ctx, dims, 3 * g.width / 4, bar / 2, bar,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), text_color);
-      rect(ctx, dims, g.width / 8, bar - 2, g.width / 4, 2, ink);
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL),
+            core_grid.all_focused ? ink : text_color);
+      rect(ctx, dims, core_grid.all_focused ? g.width * 5 / 8 : g.width / 8,
+            bar - 2, g.width / 4, 2, ink);
    }
    if (!material)
    {
@@ -1504,7 +1535,9 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       int y = g.top + (int)(i / g.columns) * g.pitch + gap;
       int h = MAX(12, side / (material ? 5 : style == MENU_GRID_XMB ? 6 : 10));
       int icon = material && !list ? side / 2 : side * 3 / 5;
-      bool wrap = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8;
+      char lines[3][96];
+      int line_count = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8
+            ? core_grid_wrap_label(short_name, side, lines) : 0;
       int width = list ? g.width - 2 * x : side;
       if (g.split)
       {
@@ -1530,7 +1563,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       }
       else
       {
-         if (g.first + i == selection && !(g.split && core_sidebar.focused))
+         if (g.first + i == selection && !core_grid.all_focused && !(g.split && core_sidebar.focused))
             rect(ctx, dims, x - gap, y - gap, width + gap * 2, g.pitch, ink);
          rect(ctx, dims, x, y, width, side, tile);
       }
@@ -1545,8 +1578,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
                software ? 0 : palette->check, material ? palette : NULL);
          continue;
       }
-      if (wrap)
-         icon = MIN(icon, MAX(1, side - 28 - side / 12));
+      if (line_count)
+         icon = MIN(icon, MAX(1, side - 12 * line_count - 4 - side / 12));
       if (!id)
          id = menu_core_art_platform(name);
       if (!id)
@@ -1555,8 +1588,13 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
             id, x + (side - icon) / 2, y + (style == MENU_GRID_OZONE || style == MENU_GRID_XMB
                   ? MAX(0, side / 12 + (side * 3 / 5 - icon) / 2)
                   : side / (material ? 7 : 12)), icon, ink, software, &generated);
-      if (wrap)
-         core_grid_wrap_label(ctx, dims, label, x + side / 2, y, side, short_name, text_color);
+      if (line_count)
+      {
+         int line;
+         for (line = 0; line < line_count; line++)
+            label(ctx, dims, x + side / 2, y + side - 8 - 12 * (line_count - line - 1),
+                  12, lines[line], text_color);
+      }
       else
          core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
                material ? side * 7 / 8 : side - 4, h, short_name, text_color, software, CORE_GRID_CENTER);
@@ -1565,6 +1603,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    if (clip)
       clip->disp->dispctx->scissor_end(clip->userdata, dims);
    core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2, g.width - 8, bar,
+         core_grid.all_focused ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL) :
          g.split && core_sidebar.focused ? core_sidebar_label(core_sidebar.focus) :
          list && rows->list[selection].alt ? rows->list[selection].alt
                : rows->list[selection].path, text_color, software,

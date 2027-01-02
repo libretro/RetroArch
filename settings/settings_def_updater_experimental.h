@@ -11,7 +11,7 @@ S_BOOL(core_updater_categories, CORE_UPDATER_CATEGORIES,
       "core_updater_categories",
       true, SD_FLAG_NONE, 0, 0,
       "Browse Cores by Category",
-      "Browse by core category, then by system for emulators. Use L or R to switch between categories and all cores.")
+      "Browse by category in Load Core and Core Downloader. Press L2 or R2 to switch views.")
 S_BOOL(network_buildbot_show_experimental_cores, CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
       "core_updater_show_experimental_cores",
       DEFAULT_NETWORK_BUILDBOT_SHOW_EXPERIMENTAL_CORES, SD_FLAG_NONE, 0, 0,

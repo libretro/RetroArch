@@ -14916,6 +14916,12 @@ static void general_write_handler(rarch_setting_t *setting)
                            default_aspect;
          }
          break;
+      case MENU_ENUM_LABEL_CORE_UPDATER_CATEGORIES:
+         /* Apply an explicit preference to both browsers. Their view
+          * shortcuts still remember each browser independently. */
+         configuration_set_bool(settings, settings->bools.load_core_categories,
+               settings->bools.core_updater_categories);
+         break;
       case MENU_ENUM_LABEL_DYNAMIC_WALLPAPER:
       case MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS:
 #ifdef HAVE_XMB
