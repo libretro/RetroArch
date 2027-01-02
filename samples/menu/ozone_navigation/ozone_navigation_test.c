@@ -3851,6 +3851,17 @@ static void check_video_views(ozone_handle_t *ozone)
          ozone_game_media_input(ozone, 0, false, 300);
          ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L2, false, 400);
          CHECK(settings->bools.media_player_swap_panes, "L2 again keeps media first");
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_SELECT, false, 410);
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_SELECT, false, 420);
+         CHECK(!settings->bools.media_player_split_game
+               && (unsigned)retro_atomic_load_acquire_int(&ozone_side_visible)
+                  == ozone_pip_layout(settings), "Held Select switches to PiP once");
+         ozone_game_media_input(ozone, 0, false, 430);
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_SELECT, false, 440);
+         CHECK(settings->bools.media_player_split_game
+               && ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)
+                  == VIDEO_SCALE_PACK(percent*10,600) && media_first,
+               "Select restores the split ratio and pane order");
          ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_R2, false, 500);
          CHECK(!settings->bools.media_player_swap_panes
                && ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)

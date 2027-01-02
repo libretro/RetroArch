@@ -792,6 +792,14 @@ static unsigned ozone_pip_layout(const settings_t *settings)
          + ozone_pip_corner(settings);
 }
 
+static int ozone_game_layout(const settings_t *settings)
+{
+   if (!settings->bools.media_player_split_game)
+      return (int)ozone_pip_layout(settings);
+   return (int)ozone_game_share(settings)
+         | (settings->bools.media_player_swap_panes ? OZONE_MEDIA_FIRST : 0);
+}
+
 /* Clockwise from bottom right. The card and player use the same bounds. */
 static unsigned ozone_pip_bounds(unsigned layout, unsigned w, unsigned h,
       unsigned *x, unsigned *y)
@@ -12755,7 +12763,8 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    const unsigned r2 = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
    const unsigned smaller = 1U << RETRO_DEVICE_ID_JOYPAD_L3;
    const unsigned larger = 1U << RETRO_DEVICE_ID_JOYPAD_R3;
-   unsigned single = previous | next | queue | l2 | r2 | smaller | larger;
+   const unsigned mode = 1U << RETRO_DEVICE_ID_JOYPAD_SELECT;
+   unsigned single = previous | next | queue | mode | l2 | r2 | smaller | larger;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12802,6 +12811,17 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
          pressed |= held;
          p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
       }
+   }
+   if (!edge && (pressed & mode) && !(pressed & (back | ok | queue)))
+   {
+      unsigned layout = retro_atomic_load_acquire_int(&ozone_side_visible);
+      if (layout)
+      {
+         settings_t *settings = config_get_ptr();
+         settings->bools.media_player_split_game = layout <= OZONE_PIP_LAST;
+         ozone_side_set_layout(ozone_game_layout(settings));
+      }
+      return true;
    }
    /* A larger media pane means a smaller game share or PiP divisor. */
    if (!edge && (pressed & (smaller | larger))
@@ -20950,17 +20970,9 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
    else if (ozone->player.active && runloop_content_loaded()
          && !runloop_is_content_switching())
    {
-      const settings_t *settings = config_get_ptr();
-      int layout = (int)ozone_pip_layout(settings);
-      if (settings->bools.media_player_split_game)
-      {
-         layout = (int)ozone_game_share(settings);
-         if (settings->bools.media_player_swap_panes)
-            layout |= OZONE_MEDIA_FIRST;
-      }
       ozone->player.focus = 0;
       ozone->player.pressed = 0;
-      ozone_side_set_layout(layout);
+      ozone_side_set_layout(ozone_game_layout(config_get_ptr()));
    }
    else
 #endif
