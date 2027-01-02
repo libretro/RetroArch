@@ -456,6 +456,7 @@ static void cheat_manager_free(void)
    cheat_st->cheats                    = NULL;
    cheat_st->emptied                   = false;
    cheat_st->current_file[0]           = '\0';
+   cheat_st->ptr                       = 0;
    cheat_st->size                      = 0;
    cheat_st->buf_size                  = 0;
    cheat_st->prev_memory_buf           = NULL;
@@ -744,6 +745,10 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
          cheat_st->cheats = NULL;
       }
    }
+
+   /* the selected cheat stays within the list */
+   if (!cheat_st->cheats || cheat_st->ptr >= new_size)
+      cheat_st->ptr = 0;
 
    cheat_st->gen++;
    if (!cheat_st->cheats)
