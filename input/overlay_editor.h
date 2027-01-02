@@ -132,6 +132,14 @@ enum overlay_arrange_action
    OVERLAY_ARRANGE_COLUMN,
    OVERLAY_ARRANGE_SPACE_X,
    OVERLAY_ARRANGE_SPACE_Y,
+   OVERLAY_ARRANGE_LEFT,
+   OVERLAY_ARRANGE_CENTER_X,
+   OVERLAY_ARRANGE_RIGHT,
+   OVERLAY_ARRANGE_TOP,
+   OVERLAY_ARRANGE_CENTER_Y,
+   OVERLAY_ARRANGE_BOTTOM,
+   OVERLAY_ARRANGE_GAP_X,
+   OVERLAY_ARRANGE_GAP_Y,
    OVERLAY_ARRANGE_GROW,
    OVERLAY_ARRANGE_SHRINK,
    OVERLAY_ARRANGE_GROUP,
@@ -149,6 +157,13 @@ enum overlay_arrange_action
    OVERLAY_ARRANGE_TALLER,
    OVERLAY_ARRANGE_SHORTER
 };
+struct overlay_arrange_preview
+{
+   float dx, dy;
+   bool included;
+};
+bool overlay_editor_arrange_preview(unsigned index, const bool *marked, unsigned count,
+      enum overlay_arrange_action action, struct overlay_arrange_preview *preview);
 bool overlay_editor_arrange(unsigned index, const bool *marked, unsigned count,
       enum overlay_arrange_action action, unsigned *first, unsigned *total);
 /* Resize from the selection's top left during a canvas gesture. */

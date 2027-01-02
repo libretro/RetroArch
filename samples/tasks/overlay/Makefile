@@ -61,6 +61,9 @@ endif
 
 all: $(TARGET)
 
+overlay_editor_test.o $(filter %/overlay_editor.o,$(OBJS)): $(REPO_ROOT)/input/overlay_editor.h
+$(filter %/overlay_editor.o,$(OBJS)): $(REPO_ROOT)/input/overlay_editor_arrange.inc
+
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 

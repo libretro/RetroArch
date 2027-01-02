@@ -73,6 +73,7 @@ struct canvas_layer_index
 struct canvas_bank
 {
    struct canvas_layer_index *layer_index;
+   struct overlay_arrange_preview *alignment;
    struct canvas_group_box group;
    struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
@@ -104,6 +105,7 @@ struct canvas_control
 {
    struct canvas_preview *preview;
    bool marked, hidden;
+   struct overlay_arrange_preview offset;
    float bounds[4]; /* Visual footprint. */
    float scale, opacity;
    uint32_t tint;
@@ -256,6 +258,8 @@ struct canvas_frame
    bool paired_page;
    char test_binding[48];
    bool show_grid, snap_bar;
+   unsigned align_tool;
+   bool align_valid;
    unsigned snap_focus, snap_mode, grid_divisions, snap_radius;
    float guide_x, guide_y;
 };
@@ -283,6 +287,8 @@ static struct
    unsigned tap_index, snap, snap_focus;
    struct canvas_layers layers;
    bool snap_bar;
+   unsigned align_tool;
+   bool align_valid, align_drag;
    struct canvas_camera camera;
    bool navigating, panning, map_drag, pinching;
    unsigned pinch_dims;
@@ -429,6 +435,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
       overlay_canvas_preview_release(bank->group_art[i]);
    overlay_canvas_preview_release(bank->rim);
    overlay_canvas_preview_release(bank->cap);
+   free(bank->alignment);
    free(bank->layer_index);
    free(bank->marked);
    free(bank->sprites);
@@ -474,6 +481,8 @@ static void overlay_canvas_close(void)
       input_overlay_editor_suspend(false);
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
+   overlay_canvas.align_tool = 0;
+   overlay_canvas.align_drag = false;
    overlay_canvas.layers.open = false;
    overlay_canvas.snap_bar = false;
    overlay_canvas.navigating = overlay_canvas.panning = false;
@@ -576,7 +585,7 @@ static bool overlay_canvas_twin_active(void)
 static bool overlay_canvas_camera_enabled(void)
 {
    return overlay_canvas.selection && !overlay_canvas.lab && !overlay_canvas.trial &&
-         !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
+         !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
          !overlay_canvas.renaming && !overlay_canvas.comparison &&
 #ifdef HAVE_RQR
          !overlay_canvas.qr.mode &&
@@ -818,6 +827,8 @@ static void overlay_canvas_publish(void)
    frame->layers.open = overlay_canvas.layers.open;
    if (frame->layers.open)
       frame->layers = overlay_canvas.layers;
+   frame->align_tool = overlay_canvas.align_tool;
+   frame->align_valid = frame->align_tool && overlay_canvas.align_valid;
    frame->snap_bar = overlay_canvas.snap_bar;
    frame->snap_focus = overlay_canvas.snap_focus;
    frame->snap_mode = overlay_canvas.snap;
@@ -839,6 +850,8 @@ static void overlay_canvas_publish(void)
    {
       struct canvas_control *c = &frame->controls[i];
       c->marked = !frame->lab && bank->marked[i];
+      if (frame->align_valid)
+         c->offset = bank->alignment[i];
       c->scale = c->opacity = 1.0f;
       c->tint = 0;
       c->texture = 0;
@@ -2941,6 +2954,26 @@ static void overlay_canvas_snap_open(void)
 static void overlay_canvas_layers_open(void);
 static void overlay_canvas_navigate_open(void);
 static void overlay_canvas_fit_selection(void);
+/* Slot zero closes the toolbar. Keep the two center-spacing operations
+ * separate from spacing the visible edges of differently sized controls. */
+static const enum overlay_arrange_action canvas_align_actions[] = {
+   OVERLAY_ARRANGE_LEFT, OVERLAY_ARRANGE_CENTER_X, OVERLAY_ARRANGE_RIGHT,
+   OVERLAY_ARRANGE_TOP, OVERLAY_ARRANGE_CENTER_Y, OVERLAY_ARRANGE_BOTTOM,
+   OVERLAY_ARRANGE_GAP_X, OVERLAY_ARRANGE_GAP_Y,
+   OVERLAY_ARRANGE_SPACE_X, OVERLAY_ARRANGE_SPACE_Y
+};
+
+static void overlay_canvas_align_focus(unsigned tool)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   overlay_canvas.align_tool = tool;
+   overlay_canvas.align_valid = tool && overlay_editor_arrange_preview(
+         *overlay_canvas.selection, bank->marked, bank->count,
+         canvas_align_actions[tool-1], bank->alignment);
+   bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -4215,6 +4248,63 @@ static void overlay_canvas_snap_input(enum menu_action action, bool down,
    overlay_canvas_publish();
 }
 
+static void overlay_canvas_align_input(struct menu_state *menu_st, enum menu_action action,
+      bool down, bool right, int x, int y, int w, int bar)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned tool = overlay_canvas.align_tool;
+   unsigned count = ARRAY_SIZE(canvas_align_actions);
+   bool press = down && !overlay_canvas.pressed;
+   bool apply = !down && action == MENU_ACTION_OK;
+   overlay_canvas.pressed = down;
+   if (right || action == MENU_ACTION_CANCEL || (press && y >= bar))
+   {
+      overlay_canvas.align_drag = false;
+      overlay_canvas_align_focus(0);
+      return;
+   }
+   if (press)
+      overlay_canvas.align_drag = true;
+   if (overlay_canvas.align_drag)
+   {
+      if (down)
+      {
+         if (x < 0 || x >= w || y < 0 || y >= bar)
+            overlay_canvas.align_drag = false;
+         else
+            tool = (unsigned)x * (count+1) / w;
+         if (!tool)
+            overlay_canvas.align_drag = false;
+      }
+      else
+      {
+         overlay_canvas.align_drag = false;
+         apply = true;
+      }
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP)
+      tool = tool == 1 ? count : tool-1;
+   else if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_DOWN)
+      tool = tool == count ? 1 : tool+1;
+   if (tool != overlay_canvas.align_tool)
+      overlay_canvas_align_focus(tool);
+   else if (apply)
+   {
+      unsigned first, total;
+      if (overlay_canvas.align_valid && overlay_editor_arrange(*overlay_canvas.selection,
+               bank->marked, bank->count, canvas_align_actions[tool-1], &first, &total))
+      {
+         bank->geometry_revision++;
+         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+         overlay_canvas_align_focus(tool);
+      }
+      else
+         overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_TRANSFORM_LIMIT);
+   }
+   else
+      overlay_canvas_publish();
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -4281,6 +4371,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (!w || (int)h <= bar)
    {
       overlay_canvas_close();
+      return;
+   }
+   if (overlay_canvas.align_tool)
+   {
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_align_input(menu_st, action, down, right, pointer_x, pointer_y, w, bar);
       return;
    }
    if (overlay_canvas.layers.open)
@@ -5923,6 +6020,56 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_OVERVIEW), 0xffffffff);
       goto draw_controls;
    }
+   if (frame->align_tool)
+   {
+      int slots = ARRAY_SIZE(canvas_align_actions) + 1;
+      int cell = w / slots;
+      int unit = MIN(cell / 12, bar / 14);
+      bool captions = frame->toolbar_labels && cell >= 48 && bar >= 32;
+      for (i = 0; i < (unsigned)slots; i++)
+      {
+         int left = i*w/slots, cx = left + cell/2;
+         int cy = captions ? bar/3 : bar/2;
+         bool focus = i == frame->align_tool;
+         uint32_t ink = focus ? (frame->align_valid ? 0xff48dacc : 0xffffb859) : 0xffffffff;
+         const char *name = msg_hash_to_str(i ?
+               (enum msg_hash_enums)(MSG_OVERLAY_EDIT_ALIGN_LEFT + i-1) :
+               MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
+         if (focus)
+            rect(ctx, dims, left, 0, cell, bar, 0xff23404b);
+         if (!i || !unit || captions)
+            label(ctx, dims, cx, !i || !unit ? bar/2 : 5*bar/6,
+                  MAX(1, MIN(bar/4, (int)(cell / MAX(1, strlen(name))))), name, ink);
+         if (i && unit)
+         {
+            bool vertical = i <= 6 ? i > 3 : !(i & 1);
+            int k, anchor = ((int)i-1)%3 - 1;
+            for (k = -1; k <= 1; k++)
+            {
+               int half = (k == 0 ? 2 : k < 0 ? 3 : 4)*unit;
+               int a = i <= 6 ? anchor*(4*unit-half)-half : k*3*unit-unit;
+               int b = i <= 6 ? k*3*unit-unit : -half;
+               int len = i <= 6 ? 2*half : 2*unit;
+               int thick = i <= 6 ? 2*unit : 2*half;
+               rect(ctx, dims, cx+(vertical ? b : a), cy+(vertical ? a : b),
+                     vertical ? thick : len, vertical ? len : thick, ink);
+            }
+            if (i >= 9)
+            {
+               /* Mark the equally spaced centers, not the intervening gaps. */
+               for (k = -1; k <= 1; k++)
+                  rect(ctx, dims, cx+(vertical ? -5 : k*3)*unit,
+                        cy+(vertical ? k*3 : -5)*unit,
+                        vertical ? 10*unit : 1, vertical ? 1 : 10*unit, ink);
+            }
+            if (i <= 6)
+               rect(ctx, dims, cx+(vertical ? -5 : anchor*4)*unit,
+                     cy+(vertical ? anchor*4 : -5)*unit,
+                     vertical ? 10*unit : 1, vertical ? 1 : 10*unit, ink);
+         }
+      }
+      goto draw_controls;
+   }
    if (frame->snap_bar)
    {
       overlay_canvas_snap_draw(ctx, dims, rect, label, frame);
@@ -6197,7 +6344,48 @@ draw_controls:
       rect(ctx, dims, view.x + (int)(frame->guide_x * (w-1)), view.y, 1, h, 0xff48dacc);
    if (frame->guide_y >= 0 && frame->guide_y <= 1)
       rect(ctx, dims, view.x, view.y + (int)(frame->guide_y * (h-1)), w, 1, 0xff48dacc);
-   if (frame->group.mask && !frame->navigating && !frame->pinching)
+   if (frame->align_valid)
+   {
+      unsigned tool = frame->align_tool;
+      bool vertical = tool > 3;
+      float low = 400, high = -400;
+      /* Draw proposed footprints over the original controls, in the same
+       * camera space as the artwork. Clip to the inset canvas. */
+      for (i = 0; i < n; i++)
+      {
+         const struct canvas_control *c = &frame->controls[i];
+         float cx = (c->bounds[0] + c->offset.dx)*cam->scale - cam->x;
+         float cy = (c->bounds[1] + c->offset.dy)*cam->scale - cam->y;
+         float rx = c->bounds[2]*cam->scale, ry = c->bounds[3]*cam->scale;
+         int l = view.x + (int)(MAX(0.0f, cx-rx)*(w-1));
+         int r = view.x + (int)(MIN(1.0f, cx+rx)*(w-1));
+         int t = view.y + (int)(MAX(0.0f, cy-ry)*(h-1));
+         int b = view.y + (int)(MIN(1.0f, cy+ry)*(h-1));
+         uint32_t ink = 0xffffce64;
+         if (!c->offset.included)
+            continue;
+         low = MIN(low, vertical ? cy-ry : cx-rx);
+         high = MAX(high, vertical ? cy+ry : cx+rx);
+         if (r <= l || b <= t)
+            continue;
+         rect(ctx, dims, l, t, r-l, 1, ink);
+         rect(ctx, dims, l, b, r-l, 1, ink);
+         rect(ctx, dims, l, t, 1, b-t, ink);
+         rect(ctx, dims, r, t, 1, b-t, ink);
+      }
+      if (tool <= 6 && low <= high)
+      {
+         float guide = low + (high-low) * ((tool-1)%3) * 0.5f;
+         if (guide >= 0 && guide <= 1)
+         {
+            if (vertical)
+               rect(ctx, dims, view.x, view.y + (int)(guide*(h-1)), w, 1, 0xffffce64);
+            else
+               rect(ctx, dims, view.x + (int)(guide*(w-1)), view.y, 1, h, 0xffffce64);
+         }
+      }
+   }
+   if (frame->group.mask && !frame->align_tool && !frame->navigating && !frame->pinching)
    {
       struct canvas_handles p;
       struct canvas_group_box screen = overlay_canvas_screen_group(

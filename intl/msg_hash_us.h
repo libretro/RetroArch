@@ -43406,6 +43406,46 @@ MSG_HASH(
    "Arrange Selection..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_LEFT,
+   "Left"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_CENTER_X,
+   "Center X"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_RIGHT,
+   "Right"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_TOP,
+   "Top"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_CENTER_Y,
+   "Center Y"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_BOTTOM,
+   "Bottom"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_GAP_X,
+   "Gaps X"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_GAP_Y,
+   "Gaps Y"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_SPACE_H,
+   "Centers X"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ALIGN_SPACE_V,
+   "Centers Y"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ALIGN,
    "Align and Space..."
    )

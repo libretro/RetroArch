@@ -151,6 +151,36 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_add_at(0.8f, 0.7f, &added));
       REQUIRE(overlay_editor_bind(0, 0) && overlay_editor_bind(1, 1) && overlay_editor_bind(2, 2));
       REQUIRE(!overlay_editor_bind(0, overlay_editor_binding_count()));
+      {
+         struct overlay_arrange_preview preview[3];
+         float left, right;
+         REQUIRE(overlay_editor_arrange(0, NULL, 3, OVERLAY_ARRANGE_GROW, &first, &total));
+         REQUIRE(overlay_editor_bounds(0, true, &x, &y, &w, &h));
+         left = x + w;
+         REQUIRE(overlay_editor_bounds(2, true, &dx, &dy, &dw, &dh));
+         right = dx - dw;
+         REQUIRE(overlay_editor_arrange_preview(0, mask, 3, OVERLAY_ARRANGE_GAP_X, preview));
+         REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+         REQUIRE(fabs(dx-0.4f) < 0.00001 && fabs(dx + preview[1].dx - (left+right)/2) < 0.00001);
+         REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_GAP_X, &first, &total));
+         REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh));
+         REQUIRE(fabs((dx-dw-left) - (right-dx-dw)) < 0.00001);
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_LEFT, &first, &total));
+         REQUIRE(overlay_editor_bounds(2, true, &dx, &dy, &dw, &dh));
+         REQUIRE(fabs((dx-dw) - (x-w)) < 0.00001);
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_arrange(0, NULL, 3, OVERLAY_ARRANGE_SHRINK, &first, &total));
+         mask[2] = false;
+         REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_GROUP, &first, &total));
+         mask[0] = false;
+         mask[2] = true;
+         REQUIRE(overlay_editor_arrange_preview(1, mask, 3, OVERLAY_ARRANGE_RIGHT, preview));
+         REQUIRE(preview[0].included && preview[0].dx == preview[1].dx && preview[0].dx > 0);
+         REQUIRE(!overlay_editor_arrange_preview(1, mask, 3, OVERLAY_ARRANGE_GAP_X, preview));
+         REQUIRE(overlay_editor_undo());
+         mask[0] = true;
+      }
       REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_ROW, &first, &total));
       REQUIRE(total == 3 && overlay_editor_bounds(0, true, &x, &y, &w, &h));
       REQUIRE(fabs(y-0.5) < 0.00001);

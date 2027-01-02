@@ -486,6 +486,16 @@ bool overlay_editor_scale_selection(unsigned i, const bool *marked,
    return true;
 }
 
+bool overlay_editor_arrange_preview(unsigned i, const bool *marked, unsigned count,
+      enum overlay_arrange_action op, struct overlay_arrange_preview *preview)
+{
+   assert(count == control_count && marked && preview);
+   memset(preview, 0, count * sizeof(*preview));
+   preview[0].included = true;
+   preview[0].dx = 0.02f;
+   return op < OVERLAY_ARRANGE_GAP_X && op > OVERLAY_ARRANGE_SPACE_Y;
+}
+
 bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
       enum overlay_arrange_action op, unsigned *first, unsigned *total)
 {
@@ -2490,6 +2500,20 @@ static void check_marquee_move(bool reverse)
 
    style_pastes = 0;
    assert(input_overlay_v2_style_parse("circle", &overlay_canvas.copied_style));
+   point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ALIGN);
+   assert(overlay_canvas.align_tool == 1 && overlay_canvas.align_valid);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(arranged == OVERLAY_ARRANGE_CENTER_X);
+   point(&menu, dims, VIDEO_SCALE_W(dims)/2, 6, true, MENU_ACTION_NOOP);
+   assert(overlay_canvas.align_tool == 5 && arranged == OVERLAY_ARRANGE_CENTER_X);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(arranged == OVERLAY_ARRANGE_CENTER_Y);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.align_tool && overlay_canvas.bank->marked_count == 2);
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TRANSFORM);

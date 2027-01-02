@@ -470,12 +470,15 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
    }
    else if (choice == MSG_OVERLAY_EDIT_ALIGN)
    {
-      rows[n++] = MSG_OVERLAY_EDIT_ROW;
-      rows[n++] = MSG_OVERLAY_EDIT_COLUMN;
-      if (bank->marked_count >= 3)
+      if (!bank->alignment)
+         bank->alignment = (struct overlay_arrange_preview*)calloc(
+               bank->count, sizeof(*bank->alignment));
+      if (bank->alignment)
       {
-         rows[n++] = MSG_OVERLAY_EDIT_SPACE_X;
-         rows[n++] = MSG_OVERLAY_EDIT_SPACE_Y;
+         ctx->open = false;
+         overlay_canvas.align_drag = false;
+         overlay_canvas_align_focus(1);
+         return;
       }
    }
    else if (choice == MSG_OVERLAY_EDIT_ANALOG_SETTINGS)
