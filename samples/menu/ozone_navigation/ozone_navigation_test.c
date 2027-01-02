@@ -3848,6 +3848,14 @@ static void check_video_views(ozone_handle_t *ozone)
 #ifdef HAVE_AUDIOMIXER
          CHECK(settings->uints.media_player_side_volume == 65,
                "Switching focus ignores held directions");
+         CHECK(ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_X, false, 410)
+               && ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_X, false, 420)
+               && !settings->uints.media_player_side_volume,
+               "Holding X mutes the side player only once");
+         ozone_game_media_input(ozone, 0, false, 430);
+         CHECK(ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_X, false, 440)
+               && settings->uints.media_player_side_volume == 65,
+               "A fresh X press restores the previous volume");
          CHECK(ozone_game_media_input(ozone, down, false, 500)
                && settings->uints.media_player_side_volume == 60,
                "Focused Down adjusts side volume");

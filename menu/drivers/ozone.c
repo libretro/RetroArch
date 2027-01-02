@@ -731,8 +731,11 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    {
 #ifdef HAVE_AUDIOMIXER
       if (retro_atomic_load_acquire_int(&ozone_side_controls))
-         snprintf(info->title, sizeof(info->title), "%s  %u%%",
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SIDE_VOLUME), view->volume);
+      {
+         int len = snprintf(info->title, sizeof(info->title), "%u%%  ", view->volume);
+         utf8cpy(info->title + len, sizeof(info->title) - len, view->title,
+               sizeof(info->title) - len - 1);
+      }
       else
 #endif
          utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
@@ -12688,6 +12691,9 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
    ozone_player_t *p;
    unsigned pressed, ok, back;
+   const unsigned previous = 1U << RETRO_DEVICE_ID_JOYPAD_L;
+   const unsigned next = 1U << RETRO_DEVICE_ID_JOYPAD_R;
+   unsigned single = previous | next;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12704,7 +12710,10 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    back = 1U << (swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
    /* Only a fresh direction can start repeating. A direction held
     * when focus changed belongs to the game until released. */
-   if (edge || (pressed & (back | ok)))
+#ifdef HAVE_AUDIOMIXER
+   single |= 1U << RETRO_DEVICE_ID_JOYPAD_X;
+#endif
+   if (edge || (pressed & (back | ok | single)))
       p->game_repeat_button = 0;
    else
    {
@@ -12741,6 +12750,16 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    }
    else if (pressed & ok)
       ozone_player_transport(MENU_ACTION_OK, now);
+   else if (pressed & (previous | next))
+   {
+      /* One file per press, even if a shoulder is held through load. */
+      if ((buttons & (previous | next)) != (previous | next))
+         ozone_player_step(p, (pressed & previous) ? -1 : 1);
+   }
+#ifdef HAVE_AUDIOMIXER
+   else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_X))
+      ozone_player_volume_action(p, MENU_ACTION_OK);
+#endif
    else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_LEFT))
       ozone_player_transport(MENU_ACTION_LEFT, now);
    else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT))

@@ -13333,7 +13333,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_META_SIDE_PLAYER_FOCUS,
-   "Switch control between the game and Ozone's side player. OK pauses or resumes, Left/Right seek, Up/Down adjust volume and Back returns to the game."
+   "Switch between the game and Ozone's side player. OK plays or pauses, Left/Right seek, L/R change tracks, Up/Down adjust volume, X toggles mute and Back returns to the game."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_META_OSK,
