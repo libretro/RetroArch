@@ -975,6 +975,60 @@ bool overlay_editor_rename_layer(unsigned index, const char *name)
    return editor_set(key, *name ? name : NULL);
 }
 
+const char *overlay_editor_layer_group_name(unsigned index)
+{
+   return index < overlay_editor_count() && *editor_desc(index, "_group")
+         ? editor_desc(index, "_layer_group_name") : "";
+}
+
+/* A display name must never replace the mechanical group identifier.
+ * Keep it on each member so removing the first control preserves it. */
+bool overlay_editor_name_layer_group(unsigned index, const char *name)
+{
+   unsigned i, n = overlay_editor_count();
+   const char *group;
+   char key[64];
+   if (!editor_doc || editor_saving || editor_gesture || index >= n ||
+         !name || strlen(name) >= 96 || strpbrk(name, "\r\n\t\"") ||
+         !strcmp(name, overlay_editor_layer_group_name(index)))
+      return false;
+   group = editor_desc(index, "_group");
+   if (!*group)
+      return false;
+   editor_start_change();
+   for (i = 0; i < n; i++)
+      if (!strcmp(group, editor_desc(i, "_group")))
+      {
+         editor_key(key, sizeof(key), i, "_layer_group_name");
+         if (!editor_set(key, *name ? name : NULL))
+            return false;
+      }
+   return true;
+}
+
+/* Apply exactly the checked rows in one undo record. Expanded groups
+ * allow individual members to be edited independently. */
+bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibility, bool on)
+{
+   unsigned i;
+   bool changed = false;
+   char key[64];
+   if (!editor_doc || editor_saving || editor_gesture || !marked ||
+         count != overlay_editor_count())
+      return false;
+   for (i = 0; i < count; i++)
+      if (marked[i] && (visibility ? overlay_editor_hidden(i) : overlay_editor_locked(i)) != on)
+      {
+         if (!changed)
+            editor_start_change();
+         changed = true;
+         editor_key(key, sizeof(key), i, visibility ? "_hidden" : "_locked");
+         if (!editor_set(key, on ? "true" : NULL))
+            return false;
+      }
+   return changed;
+}
+
 bool overlay_editor_hidden(unsigned index)
 {
    return index < overlay_editor_count() && !strcmp(editor_desc(index, "_hidden"), "true");

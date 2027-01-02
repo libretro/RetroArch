@@ -293,6 +293,12 @@ static bool editor_arrange(unsigned index, const bool *marked, unsigned count,
       }
       else if (action == OVERLAY_ARRANGE_GROUP || action == OVERLAY_ARRANGE_UNGROUP)
       {
+         if (*editor_desc(id, "_layer_group_name"))
+         {
+            editor_key(key, sizeof(key), id, "_layer_group_name");
+            if (!editor_set(key, NULL))
+               goto rollback;
+         }
          editor_key(key, sizeof(key), id, "_group");
          if (!editor_set(key, action == OVERLAY_ARRANGE_GROUP ? group : NULL))
             goto rollback;

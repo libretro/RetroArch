@@ -43486,6 +43486,18 @@ MSG_HASH(
    "Use a layer name under 96 bytes without quotes or line breaks."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_SELECT_ALL,
+   "Select All"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CLEAR_SELECTION,
+   "Clear Selection"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SELECTED_COUNT,
+   "%u selected"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_LAYERS,
    "Layers"
    )

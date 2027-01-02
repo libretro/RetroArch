@@ -410,7 +410,25 @@ bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 static bool layer_hidden, layer_locked;
-static char layer_name[96];
+static char layer_name[96], layer_group_name[96];
+static unsigned bulk_count;
+const char *overlay_editor_layer_group_name(unsigned index) { return layer_group_name; }
+bool overlay_editor_name_layer_group(unsigned index, const char *name)
+{
+   snprintf(layer_group_name, sizeof(layer_group_name), "%s", name);
+   return true;
+}
+bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibility, bool on)
+{
+   unsigned i;
+   bulk_count = 0;
+   for (i = 0; i < count; i++)
+      if (marked[i])
+         bulk_count++;
+   if (visibility) layer_hidden = on;
+   else layer_locked = on;
+   return bulk_count > 0;
+}
 const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
 bool overlay_editor_rename_layer(unsigned i, const char *name)
 {
@@ -2112,9 +2130,46 @@ static void check_page_cards(unsigned dims)
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(overlay_canvas.layers.total == 1 && overlay_canvas.layers.folded[0]);
       assert(overlay_canvas.layers.ids[0] == selected);
+      overlay_canvas.layers.action = 2;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(rename_done);
+      rename_done(NULL, "Face Buttons");
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!strcmp(overlay_canvas.layers.names[0], "Face Buttons"));
+      overlay_canvas.layers.action = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(bulk_count == 2 && layer_hidden && !overlay_canvas.layers.selected_count);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!layer_hidden);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      assert(overlay_canvas.layers.selected_count == 2 && overlay_canvas.layers.checks[0] == 2);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(bulk_count == 2 && layer_locked);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!layer_locked);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      assert(!overlay_canvas.layers.selected_count);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(overlay_canvas.layers.total == 2 && !overlay_canvas.layers.folded[0]);
+      overlay_canvas_layer_layout(dims, overlay_canvas.layers.left, &p);
+      lx = p.x + 11*p.w/12;
+      ly = p.bar + p.row/2;
+      point(&menu, dims, lx, ly, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.layers.selected_count == 1 && overlay_canvas.layers.checks[0] == 1);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(bulk_count == 1 && layer_hidden);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      overlay_canvas.layers.action = 2;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.layers.selected_count == 2);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!overlay_canvas.layers.selected_count);
       linked_layers = false;
+      layer_group_name[0] = 0;
    }
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.layers.open);

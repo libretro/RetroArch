@@ -160,6 +160,9 @@ bool overlay_editor_move_layer(unsigned index, unsigned target, unsigned *select
 bool overlay_editor_rename_layer(unsigned index, const char *name);
 bool overlay_editor_hidden(unsigned index);
 bool overlay_editor_toggle_layer(unsigned index, bool visibility);
+bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibility, bool on);
+const char *overlay_editor_layer_group_name(unsigned index);
+bool overlay_editor_name_layer_group(unsigned index, const char *name);
 bool overlay_editor_locked(unsigned index);
 bool overlay_editor_grouped(unsigned index);
 unsigned overlay_editor_binding_count(void);

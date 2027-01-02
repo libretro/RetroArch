@@ -801,9 +801,16 @@ bool overlay_editor_test(const char *dir)
       while (overlay_editor_count() > n)
          REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
       REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_SIX, 0.5f, 0.5f, &added));
+      REQUIRE(!overlay_editor_name_layer_group(n, "Bad\nName"));
+      REQUIRE(overlay_editor_name_layer_group(n+2, "Face Buttons"));
+      REQUIRE(!strcmp(overlay_editor_layer_group_name(n), "Face Buttons"));
+      REQUIRE(!strcmp(overlay_editor_layer_group_name(n+5), "Face Buttons"));
+      REQUIRE(overlay_editor_undo() && !*overlay_editor_layer_group_name(n));
+      REQUIRE(overlay_editor_redo() && !strcmp(overlay_editor_layer_group_name(n+4), "Face Buttons"));
       REQUIRE(!overlay_editor_move_layer(n, n+1, &first));
       REQUIRE(overlay_editor_move_layer(n+2, 0, &first) && first == 2);
       REQUIRE(overlay_editor_group_parent(5) == 0);
+      REQUIRE(!strcmp(overlay_editor_layer_group_name(5), "Face Buttons"));
       REQUIRE(overlay_editor_undo() && overlay_editor_group_parent(n+5) == n);
       REQUIRE(overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
       overlay_editor_begin_gesture();
@@ -817,7 +824,16 @@ bool overlay_editor_test(const char *dir)
          bool *marked = (bool*)calloc(n+6, sizeof(bool));
          float tw, th;
          REQUIRE(marked);
-         marked[n] = true;
+         marked[n] = marked[n+3] = true;
+         REQUIRE(overlay_editor_toggle_layer(n, true));
+         REQUIRE(overlay_editor_set_layers(marked, n+6, true, true));
+         REQUIRE(overlay_editor_hidden(n) && overlay_editor_hidden(n+3) && !overlay_editor_hidden(n+1));
+         REQUIRE(overlay_editor_undo() && overlay_editor_hidden(n) && !overlay_editor_hidden(n+3));
+         REQUIRE(overlay_editor_toggle_layer(n, true));
+         REQUIRE(overlay_editor_set_layers(marked, n+6, false, true));
+         REQUIRE(overlay_editor_locked(n) && overlay_editor_locked(n+3) && !overlay_editor_locked(n+1));
+         REQUIRE(overlay_editor_undo() && !overlay_editor_locked(n) && !overlay_editor_locked(n+3));
+         marked[n+3] = false;
          REQUIRE(overlay_editor_bounds(n+5, true, &bx, &by, &tw, &th));
          overlay_editor_begin_gesture();
          REQUIRE(overlay_editor_space_selection(n, marked, n+6, true, 1.037f));
@@ -1841,6 +1857,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TRACK_WIDTH, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_HOLD_POSITION, 1));
    REQUIRE(overlay_editor_undo() && overlay_editor_redo());
+   REQUIRE(overlay_editor_name_layer_group(added, "Throttle"));
+   REQUIRE(overlay_editor_rename_layer(added, "Slider"));
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -1862,6 +1880,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(strstr(overlay_editor_art(added - 2), "@shape/knob/"));
    REQUIRE(strstr(overlay_editor_art(added), "@shape/fader-v/"));
    REQUIRE(overlay_editor_group_parent(added) == added - 1);
+   REQUIRE(!strcmp(overlay_editor_layer_group_name(added - 1), "Throttle"));
+   REQUIRE(!strcmp(overlay_editor_name(added), "Slider"));
    overlay_editor_pedal_offset(added, &dx, &dy);
    REQUIRE(dx == 0 && dy < -0.19f);
    REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "25%"));
