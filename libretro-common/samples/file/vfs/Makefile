@@ -34,6 +34,7 @@ TARGET_TEST28 := vfs_rename_replace_test_3ds
 TARGET_TEST29 := vfs_rename_replace_test_wiiu
 TARGET_TEST30 := vfs_rename_replace_test_ps2
 TARGET_TEST31 := vfs_readdir_error_test_ps2
+TARGET_TEST32 := vfs_map_lost_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -248,6 +249,18 @@ $(TARGET_TEST14): vfs_positional_test.o $(COMMON_OBJS)
 NOMMAP_VFS_OBJ := vfs_implementation_nommap.o
 NOMMAP_OBJS    := $(filter-out %/vfs_implementation.o,$(COMMON_OBJS)) \
 	$(NOMMAP_VFS_OBJ)
+
+# The frontend's, which alone guards what it maps against a drive that
+# is pulled out. By name (make vfs_map_lost_test): it needs mappings and
+# fork().
+FRONTEND_VFS_OBJ := vfs_implementation_frontend.o
+
+$(FRONTEND_VFS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
+	$(CC) -c -o $@ $< $(CFLAGS) -DRARCH_INTERNAL
+
+$(TARGET_TEST32): vfs_map_lost_test.o $(FRONTEND_VFS_OBJ) \
+		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS)
 
 $(NOMMAP_VFS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 	$(CC) -c -o $@ $< $(filter-out -DHAVE_MMAP,$(CFLAGS))
@@ -488,6 +501,7 @@ vfs_uwp_test: vfs_uwp_test.c uwp_sim/fileapifromapp.h \
 
 clean:
 	rm -f vfs_eintr_test vfs_uwp_test
+	rm -f $(TARGET_TEST32) vfs_map_lost_test.o $(FRONTEND_VFS_OBJ)
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) \
 		$(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) \

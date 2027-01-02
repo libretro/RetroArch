@@ -882,6 +882,154 @@ static FILE *retro_vfs_file_reopen_aside(const char *path,
  * Returns a pointer to an RFILE if opened successfully, otherwise NULL.
  **/
 
+#if defined(_WIN32) && !defined(_XBOX)
+/* The drive type of a path's drive letter (X:\ or \\?\X:\), or that
+ * of a share's (\\server\...) */
+static uint8_t vfs_volume_kind(const char *path)
+{
+   char root[4];
+   if (!path)
+      return 0;
+   if (     (path[0] == '\\' || path[0] == '/')
+         && (path[1] == '\\' || path[1] == '/')
+         && path[2] == '?' && (path[3] == '\\' || path[3] == '/'))
+      path += 4;
+   else if (  (path[0] == '\\' || path[0] == '/')
+         &&   (path[1] == '\\' || path[1] == '/')
+         && path[2] && path[2] != '.' && path[2] != '?')
+      return RETRO_VFS_VOLUME_REMOTE;
+   if (     !(     (path[0] >= 'A' && path[0] <= 'Z')
+               ||  (path[0] >= 'a' && path[0] <= 'z'))
+         || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
+      return 0;
+   root[0] = path[0];
+   root[1] = ':';
+   root[2] = '\\';
+   root[3] = '\0';
+   switch (GetDriveTypeA(root))
+   {
+      case DRIVE_FIXED:     return RETRO_VFS_VOLUME_FIXED;
+      case DRIVE_REMOVABLE:
+      case DRIVE_CDROM:     return RETRO_VFS_VOLUME_REMOVABLE;
+      case DRIVE_REMOTE:    return RETRO_VFS_VOLUME_REMOTE;
+      case DRIVE_RAMDISK:   return RETRO_VFS_VOLUME_RAM;
+      default:              break;
+   }
+   return 0;
+}
+#endif
+
+/* A mapped file whose drive is pulled out, or that is cut short, faults
+ * where it is touched next, and that ends the process with the game in it.
+ * The pages that are no more are replaced with zeros there and then, and
+ * the file says from then on that it cannot be read.
+ *
+ * In the frontend only: a core may be unloaded, and its handler with it. */
+#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP) \
+   && defined(RARCH_INTERNAL) \
+   && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+      || defined(__NetBSD__) || defined(__OpenBSD__))
+#define VFS_MAP_GUARD
+#include <signal.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#define VFS_MAP_GUARDS 64
+
+struct vfs_map_guard
+{
+   retro_atomic_int_t claimed;
+   retro_atomic_ptr_t base;     /* NULL while it is not to be looked at */
+   size_t             size;
+   retro_atomic_int_t lost;
+};
+
+static struct vfs_map_guard vfs_map_guards[VFS_MAP_GUARDS];
+static retro_atomic_int_t   vfs_map_guard_installed;
+static struct sigaction     vfs_map_old_bus;
+static size_t               vfs_map_page;
+
+/* Nothing but what a signal handler may do */
+static void vfs_map_on_fault(int sig, siginfo_t *si, void *ctx)
+{
+   unsigned  i;
+   int       err  = errno;
+   uintptr_t addr = (uintptr_t)si->si_addr;
+   for (i = 0; i < VFS_MAP_GUARDS; i++)
+   {
+      struct vfs_map_guard *g = &vfs_map_guards[i];
+      uintptr_t base = (uintptr_t)retro_atomic_load_acquire_ptr(&g->base);
+      if (base && addr >= base && addr - base < g->size)
+      {
+         /* to the end of it: what follows is no more there than this */
+         uintptr_t at = addr & ~(uintptr_t)(vfs_map_page - 1);
+         retro_atomic_store_release_int(&g->lost, 1);
+         if (mmap((void*)at, g->size - (at - base), PROT_READ,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+            break;
+         errno = err;
+         return;
+      }
+   }
+   errno = err;
+   if ((vfs_map_old_bus.sa_flags & SA_SIGINFO) && vfs_map_old_bus.sa_sigaction)
+      vfs_map_old_bus.sa_sigaction(sig, si, ctx);
+   else if (   vfs_map_old_bus.sa_handler != SIG_DFL
+            && vfs_map_old_bus.sa_handler != SIG_IGN)
+      vfs_map_old_bus.sa_handler(sig);
+   else /* it faults again, and for good */
+      signal(sig, SIG_DFL);
+}
+
+static int vfs_map_guard_add(void *base, uint64_t size)
+{
+   unsigned i;
+   if (retro_atomic_cas_int(&vfs_map_guard_installed, 0, 1))
+   {
+      struct sigaction sa;
+      long page = sysconf(_SC_PAGESIZE);
+      vfs_map_page = page > 0 ? (size_t)page : 4096;
+      memset(&sa, 0, sizeof(sa));
+      sigemptyset(&sa.sa_mask);
+      sa.sa_sigaction = vfs_map_on_fault;
+      sa.sa_flags     = SA_SIGINFO | SA_NODEFER;
+      if (sigaction(SIGBUS, &sa, &vfs_map_old_bus) == 0)
+         retro_atomic_store_release_int(&vfs_map_guard_installed, 2);
+   }
+   if (retro_atomic_load_acquire_int(&vfs_map_guard_installed) != 2)
+      return 0;
+   for (i = 0; i < VFS_MAP_GUARDS; i++)
+   {
+      struct vfs_map_guard *g = &vfs_map_guards[i];
+      if (!retro_atomic_cas_int(&g->claimed, 0, 1))
+         continue;
+      g->size = (size_t)size;
+      retro_atomic_store_release_int(&g->lost, 0);
+      retro_atomic_store_release_ptr(&g->base, base);
+      return (int)i + 1;
+   }
+   return 0;
+}
+
+static void vfs_map_guard_drop(int guard)
+{
+   if (!guard)
+      return;
+   retro_atomic_store_release_ptr(&vfs_map_guards[guard - 1].base, NULL);
+   retro_atomic_store_release_int(&vfs_map_guards[guard - 1].claimed, 0);
+}
+
+static INLINE bool vfs_map_lost(const libretro_vfs_implementation_file *stream)
+{
+   return stream->map_guard && retro_atomic_load_acquire_int(
+         &vfs_map_guards[stream->map_guard - 1].lost);
+}
+#else
+#define vfs_map_guard_add(base, size) 0
+#define vfs_map_guard_drop(guard)     ((void)0)
+#define vfs_map_lost(stream)          false
+#endif
+
 /* Where positional I/O is had: see retro_vfs_file_read_at_impl.
  * pread()/pwrite() are POSIX.1-2001 and on every Unix host whether or
  * not the build maps files (Android's does not), so the hosts are named
@@ -1705,6 +1853,17 @@ static libretro_vfs_implementation_file *vfs_file_open(
 #endif
 
 #ifdef VFS_HAVE_FILE_MAPPING
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
+   /* One that is pulled out takes the process with it where its file is
+    * mapped; reads only fail */
+   if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+   {
+      uint8_t kind = vfs_volume_kind(path);
+      if (     kind == RETRO_VFS_VOLUME_REMOVABLE
+            || kind == RETRO_VFS_VOLUME_REMOTE)
+         stream->hints &= ~RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
+   }
+#endif
    /* Only a descriptor can be mapped: plain files, and SAF, which the
     * descriptor branch opens. cdrom://, smb:// and nfs:// streams are
     * opened by their own backends in the buffered branch and read
@@ -2179,6 +2338,8 @@ static libretro_vfs_implementation_file *vfs_file_open(
             stream->mapped = NULL;
             stream->hints &= ~RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
          }
+         else
+            stream->map_guard = vfs_map_guard_add(stream->mapped, stream->mapsize);
 #else
          {
             /* Win32 file mapping.  A zero-length file cannot be mapped
@@ -2423,6 +2584,7 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
                   | RFILE_HINT_LENT_MAP)))
       {
 #if defined(HAVE_MMAP)
+         vfs_map_guard_drop(stream->map_guard);
          munmap(stream->mapped, stream->mapsize);
 #else
 #ifdef HAVE_THREADS
@@ -3721,12 +3883,14 @@ int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
          && (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
    {
       if (stream->mappos >= stream->mapsize)
-         return stream->mappos == stream->mapsize ? 0 : -1;
+         return stream->mappos == stream->mapsize && !vfs_map_lost(stream) ? 0 : -1;
       if (len > stream->mapsize - stream->mappos)
          len = stream->mapsize - stream->mappos;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
       vfs_win32_readahead(stream, stream->mappos, len);
 #endif
+      if (vfs_map_lost(stream))
+         return -1;
       *ptr             = &stream->mapped[stream->mappos];
       stream->mappos  += len;
       return (int64_t)len;
@@ -3813,7 +3977,7 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
          /* At or past EOF: 0 bytes is the correct return for
           * fread-style semantics on a legitimate read that reached
           * EOF, -1 if we were already past EOF (corrupt state). */
-         if (stream->mappos == stream->mapsize)
+         if (stream->mappos == stream->mapsize && !vfs_map_lost(stream))
             return 0;
          return -1;
       }
@@ -3833,6 +3997,8 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
       vfs_win32_readahead(stream, stream->mappos, len);
 #endif
       memcpy(s, &stream->mapped[stream->mappos], (size_t)len);
+      if (vfs_map_lost(stream))
+         return -1;
       stream->mappos += len;
 
       return (int64_t)len;
@@ -4384,7 +4550,7 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
       if (len > stream->mapsize - (uint64_t)offset)
          len = stream->mapsize - (uint64_t)offset;
       memcpy(s, &stream->mapped[offset], (size_t)len);
-      return (int64_t)len;
+      return vfs_map_lost(stream) ? -1 : (int64_t)len;
    }
 #endif
 
@@ -5481,6 +5647,8 @@ const uint8_t *retro_vfs_file_get_mapped_ptr_impl(
          && stream->mapped
          && (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
    {
+      if (vfs_map_lost(stream))
+         return NULL;
       if (len)
          *len = (int64_t)stream->mapsize;
       return stream->mapped;
@@ -5719,36 +5887,6 @@ static void vfs_volume_statfs(const struct statfs *fs,
 #endif
 
 #if defined(_WIN32) && !defined(_XBOX)
-/* The drive type of a path's drive letter (X:\ or \\?\X:\) */
-static uint8_t vfs_volume_kind(const char *path)
-{
-   char root[4];
-   if (!path)
-      return 0;
-   if (     (path[0] == '\\' || path[0] == '/')
-         && (path[1] == '\\' || path[1] == '/')
-         && path[2] == '?' && (path[3] == '\\' || path[3] == '/'))
-      path += 4;
-   if (     !(     (path[0] >= 'A' && path[0] <= 'Z')
-               ||  (path[0] >= 'a' && path[0] <= 'z'))
-         || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
-      return 0;
-   root[0] = path[0];
-   root[1] = ':';
-   root[2] = '\\';
-   root[3] = '\0';
-   switch (GetDriveTypeA(root))
-   {
-      case DRIVE_FIXED:     return RETRO_VFS_VOLUME_FIXED;
-      case DRIVE_REMOVABLE:
-      case DRIVE_CDROM:     return RETRO_VFS_VOLUME_REMOVABLE;
-      case DRIVE_REMOTE:    return RETRO_VFS_VOLUME_REMOTE;
-      case DRIVE_RAMDISK:   return RETRO_VFS_VOLUME_RAM;
-      default:              break;
-   }
-   return 0;
-}
-
 /* GetVolumeInformationByHandleW, Vista and later, by name; looked up
  * once, lock-free: a caller that finds nothing published looks it up
  * itself, and the first to claim the slot publishes */
@@ -6102,6 +6240,8 @@ const uint8_t *retro_vfs_file_map_impl(libretro_vfs_implementation_file *stream,
    if (stream->mapped && (stream->hints
             & (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS | RFILE_HINT_LENT_MAP)))
    {
+      if (vfs_map_lost(stream))
+         return NULL;
       if (len)
          *len = (int64_t)stream->mapsize;
       return stream->mapped;
@@ -6118,7 +6258,8 @@ const uint8_t *retro_vfs_file_map_impl(libretro_vfs_implementation_file *stream,
             stream->fd, 0);
       if (p == MAP_FAILED)
          return NULL;
-      stream->mapped = (uint8_t*)p;
+      stream->mapped    = (uint8_t*)p;
+      stream->map_guard = vfs_map_guard_add(p, size);
    }
 #else
    {

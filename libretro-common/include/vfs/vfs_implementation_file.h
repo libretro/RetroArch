@@ -86,6 +86,7 @@ struct libretro_vfs_implementation_file
 #endif
    uint8_t *mapped;
    int fd;
+   int map_guard; /* its place among the guarded mappings, 0 none */
    unsigned hints;
    enum vfs_scheme scheme;
 #ifdef HAVE_CDROM
