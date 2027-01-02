@@ -616,6 +616,8 @@ void menu_quick_icons_defer(menu_tiles_theme_t *theme, menu_media_controls_t *me
 void menu_quick_icons_free(menu_tiles_theme_t *theme)
 {
    unsigned i;
+   video_coord_array_free(&quick_labels.raster_block.carr);
+   memset(&quick_labels, 0, sizeof(quick_labels));
    for (i = 0; i < QUICK_ICON_COUNT; i++)
    {
       gfx_surface_free(theme->quick[i]);

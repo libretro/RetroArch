@@ -778,12 +778,14 @@ static bool quick_confirm_dialog(video_frame_info_t *info, const font_data_t *fo
    return true;
 }
 
+static font_data_impl_t quick_labels;
+
 static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme)
 {
    struct quick_page *q = &quick_view;
    int u, x, end, gap, pass;
-   bool actions;
+   bool actions, batch_labels;
    struct quick_masks masks;
    float scale;
    const char *footer = NULL;
@@ -912,6 +914,12 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       quick_layout.font = NULL;
       quick_layout.generation = font_driver_get_generation();
    }
+   /* The GL font renderers otherwise submit each row separately.
+    * Slot thumbnails interleave with text and must keep their draw order. */
+   batch_labels = !q->preview_width && !font->block_bound &&
+         (disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_OPENGL ||
+          disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_OPENGL_CORE) &&
+         font->renderer && font->renderer->bind_block && font->renderer->flush;
    /* Some font backends leave blending disabled. Submit the masks
     * together before any text changes the graphics state. */
    masks.nicons = masks.narrows = masks.right = 0;
@@ -929,7 +937,17 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       {
          quick_draw_masks(info,&masks);
          gfx_display_flush_batch(disp_get_ptr());
+         if (batch_labels)
+         {
+            quick_labels.font = (font_data_t*)font;
+            font_driver_bind_block(quick_labels.font, &quick_labels.raster_block);
+         }
       }
+   }
+   if (batch_labels)
+   {
+      font_flush(info->dims, &quick_labels);
+      font_driver_bind_block(quick_labels.font, NULL);
    }
    if (q->preview_width)
    {
