@@ -90,7 +90,9 @@ static const char *const gfx_widgets_icons_names[MENU_WIDGETS_ICON_LAST] = {
    "menu_volume_min.png",
    "menu_volume_mute.png",
    "queue_up.png",
-   "queue_down.png"
+   "queue_down.png",
+   "queue_playing.png",
+   "queue_paused.png"
 };
 
 static void gfx_widgets_upgrade_icon(dispgfx_widget_t *p_dispwidget);
@@ -2479,6 +2481,20 @@ static size_t gfx_widgets_track_fit(gfx_widget_font_data_t *font,
    return size;
 }
 
+static bool gfx_widgets_queue_icon(video_frame_info_t *info,
+      enum gfx_widgets_icon id, unsigned x, unsigned y, unsigned side, float *color)
+{
+   gfx_display_t *disp = (gfx_display_t*)info->disp_userdata;
+   uintptr_t icon = GFX_SURFACE_HANDLE(dispwidget_st.gfx_widgets_icons_textures[id]);
+   if (!icon)
+      return false;
+   gfx_display_blend_begin(disp->dispctx, info->userdata);
+   gfx_widgets_draw_icon(info->userdata, disp, info->dims,
+         VIDEO_SCALE_PACK(side, side), icon, x, y, 0.0f, 1.0f, 0.0f, color);
+   gfx_display_blend_end(disp->dispctx, info->userdata);
+   return true;
+}
+
 static void gfx_widgets_music_caption(video_frame_info_t *info,
       gfx_widget_font_data_t *font, const menu_music_caption_t *track)
 {
@@ -2563,18 +2579,9 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                      || track->playing >= cursor + end))
             {
                bool up = track->playing < track->selected;
-               unsigned id = up ? MENU_WIDGETS_ICON_QUEUE_UP : MENU_WIDGETS_ICON_QUEUE_DOWN;
-               uintptr_t icon = GFX_SURFACE_HANDLE(dispwidget_st.gfx_widgets_icons_textures[id]);
-               unsigned top = y + (i - first) * band + pad;
-               if (icon)
-               {
-                  gfx_display_blend_begin(disp->dispctx, info->userdata);
-                  gfx_widgets_draw_icon(info->userdata, disp, info->dims,
-                        VIDEO_SCALE_PACK(line, line), icon, left + room - line,
-                        top, 0.0f, 1.0f, 0.0f, progress);
-                  gfx_display_blend_end(disp->dispctx, info->userdata);
-               }
-               else
+               if (!gfx_widgets_queue_icon(info,
+                        up ? MENU_WIDGETS_ICON_QUEUE_UP : MENU_WIDGETS_ICON_QUEUE_DOWN,
+                        left + room - line, y + (i - first) * band + pad, line, progress))
                   gfx_widgets_draw_text(font, up ? "^" : "v", left + room - line / 2,
                         baseline, info->dims, 0x40ffdaff, TEXT_ALIGN_CENTER, true);
                room -= line + pad;
@@ -2597,18 +2604,11 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
          if (line >= 8 && track->playing == cursor + i
                && room > 3 * line)
          {
-            unsigned j;
-            unsigned unit = MAX(1U, line / 8);
-            unsigned base = y + (i - first) * band + band / 2 + 3 * unit;
-            for (j = 0; j < 3; j++)
-            {
-               unsigned bars = track->paused ? 6 : (j == 0 ? 3 : j == 1 ? 6 : 4);
-               if (track->paused && j == 1)
-                  continue;
-               gfx_display_draw_quad(disp, info->userdata, info->dims,
-                     left + 3 * unit * j, base - bars * unit,
-                     VIDEO_SCALE_PACK(2 * unit, bars * unit), info->dims, progress, NULL);
-            }
+            if (!gfx_widgets_queue_icon(info,
+                     track->paused ? MENU_WIDGETS_ICON_QUEUE_PAUSED : MENU_WIDGETS_ICON_QUEUE_PLAYING,
+                     left, y + (i - first) * band + pad, line, progress))
+               gfx_widgets_draw_text(font, track->paused ? "II" : ">", left + line / 2,
+                     baseline, info->dims, 0x40ffdaff, TEXT_ALIGN_CENTER, true);
             left += line + pad;
             room -= line + pad;
          }

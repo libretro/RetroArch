@@ -195,6 +195,14 @@ def notification_paths(name):
 
 
 def playback_paths(name):
+    if name == "queue_playing.png":
+        for x, top in ((36, 112), (108, 28), (180, 76)):
+            yield box(x, top, 40, 228-top, 20)
+        return
+    if name == "queue_paused.png":
+        for x in (60, 156):
+            yield box(x, 28, 40, 200, 20)
+        return
     if name in ("queue_up.png", "queue_down.png"):
         # A continuous rounded stroke keeps the stem and head joined
         # at small widget sizes. Mirror the contour for the lower cue.
@@ -5032,7 +5040,8 @@ def asset_paths(name):
     elif name in ("menu_add.png", "menu_exit.png", "menu_info.png", "menu_check.png"):
         paths = notification_paths(name)
     elif name in ("menu_pause.png", "run.png", "resume.png", "menu_frameskip.png",
-                "menu_rewind.png", "menu_record.png", "queue_up.png", "queue_down.png"):
+                "menu_rewind.png", "menu_record.png", "queue_up.png", "queue_down.png",
+                "queue_playing.png", "queue_paused.png"):
         paths = playback_paths(name)
     elif name == "clock.png" or name.startswith("battery-"):
         paths = status_paths(name)
@@ -5523,7 +5532,7 @@ for name in sorted(("menu_pause", "menu_frameskip", "menu_rewind", "resume",
                     "menu_hourglass", "menu_check", "menu_add", "menu_exit",
                     "menu_info", "menu_achievements", "menu_volume_med",
                     "menu_volume_max", "menu_volume_min", "menu_volume_mute",
-                    "queue_up", "queue_down")):
+                    "queue_up", "queue_down", "queue_playing", "queue_paused")):
     add_asset(name + ".png")
 write_table(root.parents[1] / "gfx/widget_monochrome.inc", "widget_mono",
             list(unique.values()))
