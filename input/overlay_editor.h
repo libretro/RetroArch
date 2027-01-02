@@ -160,6 +160,11 @@ bool overlay_editor_can_discard(void);
 bool overlay_editor_can_redo(void);
 bool overlay_editor_redo(void);
 bool overlay_editor_discard(void);
+#define OVERLAY_EDITOR_GROUP_SLOTS 3
+bool overlay_editor_group_exists(unsigned slot);
+bool overlay_editor_store_group(unsigned slot, unsigned index,
+      const bool *marked, unsigned count, bool replace);
+bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_index);
 bool overlay_editor_copy_selection(const bool *selected, unsigned count);
 bool overlay_editor_copy(unsigned index);
 #ifdef HAVE_RQR

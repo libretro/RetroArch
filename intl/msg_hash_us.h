@@ -43726,6 +43726,46 @@ MSG_HASH(
    "Hold Position"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUPS,
+   "Saved Groups..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_SLOT,
+   "Group %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_EMPTY,
+   "Group %u (Empty)"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_INSERT,
+   "Insert Group %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_SAVE,
+   "Save Selection to Group %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_REPLACE,
+   "Replace Group %u..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_CONFIRM,
+   "Replace Group %u?"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_SAVED,
+   "Control group saved."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_FAILED,
+   "Could not save or insert the control group."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_NEED,
+   "Select controls before saving a group."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_CONTROL,
    "Add Control"
    )

@@ -984,6 +984,21 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h) && x == child_x);
       REQUIRE(overlay_editor_bounds(n, false, &x, &y, &w, &h) && x == added_x);
       REQUIRE(overlay_editor_copy_selection(mask, n + 1));
+      REQUIRE(!overlay_editor_store_group(OVERLAY_EDITOR_GROUP_SLOTS, 0, mask, n + 1, true));
+      REQUIRE(overlay_editor_store_group(0, 0, mask, n + 1, true));
+      REQUIRE(overlay_editor_group_exists(0));
+      REQUIRE(!overlay_editor_store_group(0, 0, NULL, n + 1, false));
+      REQUIRE(overlay_editor_insert_group(0, 0.5f, 0.5f, &added) && added == n + 1);
+      REQUIRE(overlay_editor_count() == n + 4);
+      REQUIRE(overlay_editor_group_parent(added + 1) == added);
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
+      REQUIRE(overlay_editor_store_group(0, 1, NULL, n + 1, true));
+      REQUIRE(overlay_editor_insert_group(0, 0.5f, 0.5f, &added));
+      REQUIRE(overlay_editor_group_parent(added + 1) == added && overlay_editor_undo());
+      REQUIRE(overlay_editor_store_group(0, n, NULL, n + 1, true));
+      REQUIRE(overlay_editor_insert_group(0, 0.5f, 0.5f, &added));
+      REQUIRE(overlay_editor_count() == n + 2 && overlay_editor_undo());
+      /* The original three-control clipboard survives both slot operations. */
       REQUIRE(overlay_editor_paste(1.0f, 0.5f, &added) && added == n + 1);
       REQUIRE(overlay_editor_count() == n + 4);
       REQUIRE(overlay_editor_group_parent(added + 1) == added);
@@ -1933,6 +1948,10 @@ bool overlay_editor_include(const char *dir)
       REQUIRE(!strcmp(had[i], overlay_editor_value(i, OVERLAY_EDIT_BINDING, value, sizeof(value))));
       REQUIRE(!strcmp(had[2 + i], overlay_editor_value(i, OVERLAY_EDIT_Y, value, sizeof(value))));
    }
+   {
+      bool pair[2] = {true, true};
+      REQUIRE(overlay_editor_store_group(1, 0, pair, 2, true));
+   }
    overlay_editor_close();
    strlcpy(path, config_overlay_path(), sizeof(path));
    REQUIRE(!overlay_editor_manage(path, "My Layout"));
@@ -1986,6 +2005,10 @@ bool overlay_editor_include(const char *dir)
    }
    REQUIRE(overlay_editor_target("builtin:blank", true));
    REQUIRE(overlay_editor_open() && overlay_editor_draft());
+   REQUIRE(overlay_editor_insert_group(1, 0.5f, 0.5f, &i) && !i);
+   REQUIRE(overlay_editor_count() == 2 && strstr(overlay_editor_art(0), "/11223344/"));
+   REQUIRE(!strcmp(had[1], overlay_editor_value(1, OVERLAY_EDIT_BINDING, value, sizeof(value))));
+   REQUIRE(overlay_editor_undo());
    REQUIRE(!overlay_editor_count() && overlay_editor_add(&i));
    REQUIRE(!overlay_editor_save() && !strcmp(path, config_overlay_path()));
    REQUIRE(overlay_editor_fit_page() && overlay_editor_aspect() < 1);

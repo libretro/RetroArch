@@ -143,6 +143,9 @@ struct canvas_context
    float hue, saturation, brightness;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
+   enum { CANVAS_GROUP_NONE, CANVAS_GROUP_LIST, CANVAS_GROUP_ACTION,
+      CANVAS_GROUP_CONFIRM } group_menu;
+   unsigned group_slot, group_mask;
    bool page_cards;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
    enum msg_hash_enums picker;
@@ -1563,7 +1566,8 @@ static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
    MSG_OVERLAY_EDIT_ADD_SELECTOR, MSG_OVERLAY_EDIT_ADD_DPAD,
    MSG_OVERLAY_EDIT_ADD_ARCADE_STICK, MSG_OVERLAY_EDIT_ADD_TWINS,
-   MSG_OVERLAY_EDIT_ADD, MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
+   MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_GROUPS,
+   MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
 };
 
 static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx,
@@ -1588,7 +1592,11 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
             + (ctx->picker != MSG_UNKNOWN ? 0 : 3 + ctx->can_rotate + (ctx->page_count > 1) * (1 + ctx->target)
                   + ctx->can_link + 2 * ctx->linked);
    if (ctx->adding)
-      rows = ARRAY_SIZE(canvas_add_controls);
+      rows = ctx->group_menu == CANVAS_GROUP_LIST ? OVERLAY_EDITOR_GROUP_SLOTS + 1
+            : ctx->group_menu == CANVAS_GROUP_CONFIRM ? 2
+            : ctx->group_menu == CANVAS_GROUP_ACTION ? 2 + (ctx->target &&
+                  (ctx->group_mask & (1u << ctx->group_slot)))
+            : (int)ARRAY_SIZE(canvas_add_controls);
    if (ctx->tool_count)
       rows = ctx->tool_count;
    /* Two logical choices share four rows. Reserve the same space during
@@ -1674,7 +1682,23 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_PAGES, MSG_OVERLAY_EDIT_DISCARD
    };
    if (ctx->adding)
+   {
+      enum msg_hash_enums cancel = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+      if (ctx->group_menu == CANVAS_GROUP_LIST)
+         return focus >= OVERLAY_EDITOR_GROUP_SLOTS ? cancel :
+               (ctx->group_mask & (1u << focus)) ? MSG_OVERLAY_EDIT_GROUP_SLOT : MSG_OVERLAY_EDIT_GROUP_EMPTY;
+      if (ctx->group_menu == CANVAS_GROUP_CONFIRM)
+         return focus ? cancel : MSG_OVERLAY_EDIT_GROUP_CONFIRM;
+      if (ctx->group_menu == CANVAS_GROUP_ACTION)
+      {
+         if (!(ctx->group_mask & (1u << ctx->group_slot)))
+            return focus ? cancel : MSG_OVERLAY_EDIT_GROUP_SAVE;
+         if (!focus)
+            return MSG_OVERLAY_EDIT_GROUP_INSERT;
+         return focus == 1 && ctx->target ? MSG_OVERLAY_EDIT_GROUP_REPLACE : cancel;
+      }
       return canvas_add_controls[focus];
+   }
    if (ctx->tool_count)
       return ctx->tools[focus];
    if (ctx->pages)
@@ -2196,6 +2220,31 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          overlay_canvas_stick_art(ctx, *overlay_canvas.selection);
          overlay_canvas_pair_grip(ctx, *overlay_canvas.selection);
          ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
+         return MSG_UNKNOWN;
+      }
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_GROUPS)
+      {
+         unsigned slot;
+         ctx->group_menu = CANVAS_GROUP_LIST;
+         ctx->group_mask = 0;
+         for (slot = 0; slot < OVERLAY_EDITOR_GROUP_SLOTS; slot++)
+            if (overlay_editor_group_exists(slot))
+               ctx->group_mask |= 1u << slot;
+         ctx->focus = 0;
+         return MSG_UNKNOWN;
+      }
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_SLOT ||
+               (choice == MSG_OVERLAY_EDIT_GROUP_EMPTY && ctx->target)))
+      {
+         ctx->group_slot = ctx->focus;
+         ctx->group_menu = CANVAS_GROUP_ACTION;
+         ctx->focus = 0;
+         return MSG_UNKNOWN;
+      }
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_GROUP_REPLACE)
+      {
+         ctx->group_menu = CANVAS_GROUP_CONFIRM;
+         ctx->focus = 1;
          return MSG_UNKNOWN;
       }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_ADD_CONTROL)
@@ -3138,6 +3187,27 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas_save(choice == MSG_OVERLAY_EDIT_SAVE_COPY);
          return;
       }
+      if (choice == MSG_OVERLAY_EDIT_GROUP_EMPTY)
+      {
+         overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_GROUP_NEED);
+         return;
+      }
+      if (choice == MSG_OVERLAY_EDIT_GROUP_SAVE || choice == MSG_OVERLAY_EDIT_GROUP_CONFIRM)
+      {
+         bool ok = overlay_editor_store_group(ctx->group_slot, i,
+               ctx->multi ? overlay_canvas.bank->marked : NULL, n,
+               choice == MSG_OVERLAY_EDIT_GROUP_CONFIRM);
+         overlay_canvas_style_feedback(ok ? MSG_OVERLAY_EDIT_GROUP_SAVED : MSG_OVERLAY_EDIT_GROUP_FAILED);
+         return;
+      }
+      if (choice == MSG_OVERLAY_EDIT_GROUP_INSERT)
+      {
+         if (overlay_editor_insert_group(ctx->group_slot, x, y, &added))
+            overlay_canvas_inserted(menu_st, added, false);
+         else
+            overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_GROUP_FAILED);
+         return;
+      }
       if (choice == MSG_OVERLAY_EDIT_ADD || ctx->adding)
       {
          bool ok;
@@ -3256,6 +3326,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->gallery = ctx->style = ctx->bindings = false;
       ctx->multi = overlay_canvas.bank->marked_count > 1;
       overlay_canvas.tap_time = 0;
+      ctx->group_menu = CANVAS_GROUP_NONE;
       ctx->adding = tool == 5;
       ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
       ctx->picker = MSG_UNKNOWN;
@@ -4338,7 +4409,13 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          char prompt[128];
          int size = MIN(panel.row / 2, panel.w / 9);
          const char *text = msg_hash_to_str(choice);
-         if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
+         if (choice >= MSG_OVERLAY_EDIT_GROUP_SLOT && choice <= MSG_OVERLAY_EDIT_GROUP_CONFIRM)
+         {
+            unsigned slot = frame->context.group_menu == CANVAS_GROUP_LIST ? i : frame->context.group_slot;
+            snprintf(prompt, sizeof(prompt), text, slot + 1);
+            text = prompt;
+         }
+         else if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
                || choice == MSG_OVERLAY_EDIT_PAIR_WITH
                || choice == MSG_OVERLAY_EDIT_COPY_TO || choice == MSG_OVERLAY_EDIT_MOVE_TO)
             text = canvas_labels_pool[frame->context.label_slot].rows[i];

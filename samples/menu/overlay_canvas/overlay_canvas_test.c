@@ -29,7 +29,7 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 }
 #endif
 static enum msg_hash_enums last_message;
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_SAVED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_GROUP_SAVED || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_SAVED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
 static unsigned preview_ticks;
 void input_driver_keypress_vibrate(void) { preview_ticks++; }
 #include "../../../menu/menu_overlay_canvas.inc"
@@ -296,6 +296,22 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    return true;
 }
 static unsigned style_pastes;
+static bool group_stored;
+bool overlay_editor_group_exists(unsigned slot) { return !slot && group_stored; }
+bool overlay_editor_store_group(unsigned slot, unsigned index,
+      const bool *marked, unsigned count, bool replace)
+{
+   assert(!slot && index < count && replace == group_stored);
+   group_stored = true;
+   return true;
+}
+bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *index)
+{
+   assert(!slot && group_stored);
+   *index = control_count;
+   control_count += 2;
+   return true;
+}
 bool overlay_editor_store_style(unsigned index, unsigned slot) { return slot < 3; }
 bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style)
 {
@@ -1735,6 +1751,41 @@ static void check_tools(unsigned dims, bool touch)
    overlay_canvas_free();
 }
 
+static void check_saved_groups(unsigned dims)
+{
+   unsigned selected = 0, step;
+   struct canvas_context *ctx = &overlay_canvas.context;
+   group_stored = false;
+   control_count = 1;
+   assert(menu_overlay_canvas_open(&selected));
+   for (step = 0; step < 3; step++)
+   {
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_CONTROL);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_GROUPS);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      choose_context_item(dims, step ? MSG_OVERLAY_EDIT_GROUP_SLOT : MSG_OVERLAY_EDIT_GROUP_EMPTY);
+      if (!step)
+      {
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SAVE);
+         assert(group_stored && !ctx->open);
+      }
+      else if (step == 1)
+      {
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_REPLACE);
+         assert(ctx->group_menu == CANVAS_GROUP_CONFIRM && ctx->focus == 1);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(!ctx->open && control_count == 1);
+      }
+      else
+      {
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_INSERT);
+         assert(control_count == 3 && selected == 1 && overlay_canvas.bank->marked_count == 2);
+      }
+   }
+   overlay_canvas_free();
+}
+
 static void check_page_cards(unsigned dims)
 {
    struct canvas_context *ctx = &overlay_canvas.context;
@@ -2787,6 +2838,7 @@ int main(void)
    check_color_conversion();
    check_tools(VIDEO_SCALE_PACK(800, 360), false);
    check_tools(VIDEO_SCALE_PACK(360, 800), true);
+   check_saved_groups(VIDEO_SCALE_PACK(800, 360));
    check_page_cards(VIDEO_SCALE_PACK(800, 360));
    check_page_cards(VIDEO_SCALE_PACK(360, 800));
    check_pages(VIDEO_SCALE_PACK(800, 360));

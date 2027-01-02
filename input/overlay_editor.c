@@ -2183,38 +2183,37 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    return input_overlay_v2_style_format(&style, ref, sizeof(ref)) && editor_set(key, ref);
 }
 
-#ifdef HAVE_MENU
 #define EDITOR_CLIP_TAG "RetroArch Overlay Control v2 "
 /* The first tab separates a descriptor suffix from its value; the empty
  * suffix denotes the descriptor itself. No CFG directives are evaluated. */
 #define EDITOR_GROUP_TAG "RetroArch Overlay Selection v2\n"
 
-static bool editor_offer_clip(void)
+static char *editor_format_clip(struct editor_clip_control *clip)
 {
    struct editor_clip_control *c;
    struct overlay_editor_change *f;
    size_t size = sizeof(EDITOR_GROUP_TAG);
    char *text, *out;
-   for (c = editor_clipboard; c; c = c->next)
+   for (c = clip; c; c = c->next)
    {
       size += sizeof(EDITOR_CLIP_TAG) + 32;
       for (f = c->fields; f; f = f->next)
       {
          size_t n = strlen(f->key + c->prefix) + strlen(f->value) + 2;
          if (n > 65536 || size > 65536 - n || strpbrk(f->value, "\r\n\""))
-            return false;
+            return NULL;
          size += n;
       }
    }
    if (!(text = (char*)malloc(size)))
-      return false;
+      return NULL;
    out = text;
-   if (editor_clipboard->next)
+   if (clip->next)
    {
       memcpy(out, EDITOR_GROUP_TAG, sizeof(EDITOR_GROUP_TAG)-1);
       out += sizeof(EDITOR_GROUP_TAG)-1;
    }
-   for (c = editor_clipboard; c; c = c->next)
+   for (c = clip; c; c = c->next)
    {
       out += snprintf(out, size - (out - text), EDITOR_CLIP_TAG "%u\n", c->dims);
       for (f = c->fields; f; f = f->next)
@@ -2230,10 +2229,7 @@ static bool editor_offer_clip(void)
       }
    }
    *out = 0;
-   if (frontend_clipboard_take_text(text))
-      return true;
-   free(text);
-   return false;
+   return text;
 }
 
 static bool editor_parse_control(char *text, struct editor_clip_control *control)
@@ -2289,14 +2285,14 @@ fail:
    return false;
 }
 
-static bool editor_parse_clip(char *text)
+static struct editor_clip_control *editor_parse_clip(char *text)
 {
    struct editor_clip_control *head = NULL, **tail = &head;
    size_t tag = sizeof(EDITOR_GROUP_TAG)-2;
    bool group = !strncmp(text, EDITOR_GROUP_TAG, tag)
          && (text[tag] == '\r' || text[tag] == '\n');
    if (strlen(text) > 65536)
-      return false;
+      return NULL;
    if (group)
       text += tag + strspn(text + tag, "\r\n");
    do
@@ -2308,16 +2304,13 @@ static bool editor_parse_clip(char *text)
       if (!*tail || !editor_parse_control(text, *tail))
       {
          editor_free_clip(head);
-         return false;
+         return NULL;
       }
       tail = &(*tail)->next;
       text = next;
    } while (text);
-   editor_free_clip(editor_clipboard);
-   editor_clipboard = head;
-   return true;
+   return head;
 }
-#endif
 
 static bool editor_copy_control(unsigned index, struct editor_clip_control *control)
 {
@@ -2345,7 +2338,7 @@ static bool editor_copy_control(unsigned index, struct editor_clip_control *cont
    return true;
 }
 
-static bool editor_copy_controls(const bool *selected, unsigned count, unsigned first)
+static struct editor_clip_control *editor_snapshot_controls(const bool *selected, unsigned count, unsigned first)
 {
    struct editor_clip_control *head = NULL, **tail = &head;
    unsigned i;
@@ -2357,16 +2350,27 @@ static bool editor_copy_controls(const bool *selected, unsigned count, unsigned 
       if (!*tail || !editor_copy_control(i, *tail))
       {
          editor_free_clip(head);
-         return false;
+         return NULL;
       }
       tail = &(*tail)->next;
    }
+   return head;
+}
+
+static bool editor_copy_controls(const bool *selected, unsigned count, unsigned first)
+{
+   struct editor_clip_control *head = editor_snapshot_controls(selected, count, first);
    if (!head)
       return false;
    editor_free_clip(editor_clipboard);
    editor_clipboard = head;
 #ifdef HAVE_MENU
-   editor_clip_local = !editor_offer_clip();
+   {
+      char *text = editor_format_clip(head);
+      editor_clip_local = !text || !frontend_clipboard_take_text(text);
+      if (editor_clip_local)
+         free(text);
+   }
 #endif
    return true;
 }
@@ -2575,16 +2579,96 @@ static bool editor_insert_clip(struct editor_clip_control *clip,
    return true;
 }
 
+static bool editor_group_path(char *path, size_t size, unsigned slot)
+{
+   char name[] = "RetroArch-Group-1.ragroup";
+   if (slot >= OVERLAY_EDITOR_GROUP_SLOTS)
+      return false;
+   name[sizeof("RetroArch-Group-") - 1] += slot;
+   return editor_data_path(path, size, name);
+}
+
+bool overlay_editor_group_exists(unsigned slot)
+{
+   char path[PATH_MAX_LENGTH];
+   return editor_group_path(path, sizeof(path), slot) && path_is_valid(path);
+}
+
+/* Use the clipboard wire format without touching either clipboard. */
+bool overlay_editor_store_group(unsigned slot, unsigned index,
+      const bool *marked, unsigned count, bool replace)
+{
+   char path[PATH_MAX_LENGTH], *text;
+   struct editor_clip_control *clip;
+   bool ok;
+   if (!editor_group_path(path, sizeof(path), slot) ||
+         (!replace && path_is_valid(path)) || count != overlay_editor_count() ||
+         (!marked && index >= count))
+      return false;
+   /* Selecting one part of a composite control saves the whole unit.
+    * An explicit marquee selection always wins. */
+   if (!marked && *editor_desc(index, "_group"))
+   {
+      unsigned i;
+      const char *group = editor_desc(index, "_group");
+      bool *members = (bool*)calloc(count, sizeof(*members));
+      if (!members)
+         return false;
+      for (i = 0; i < count; i++)
+         members[i] = !strcmp(group, editor_desc(i, "_group"));
+      clip = editor_snapshot_controls(members, count, 0);
+      free(members);
+   }
+   else
+      clip = editor_snapshot_controls(marked, marked ? count : index + 1, marked ? 0 : index);
+   if (!clip)
+      return false;
+   text = editor_format_clip(clip);
+   editor_free_clip(clip);
+   ok = text && filestream_write_file_atomic(path, text, strlen(text));
+   free(text);
+   return ok;
+}
+
+bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_index)
+{
+   char path[PATH_MAX_LENGTH], *text = NULL;
+   struct editor_clip_control *clip = NULL;
+   int64_t n;
+   RFILE *file;
+   bool ok;
+   if (!editor_group_path(path, sizeof(path), slot) ||
+         !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   n = filestream_get_size(file);
+   if (n > 0 && n <= 65536 && (text = (char*)malloc((size_t)n + 1)) &&
+         filestream_read(file, text, n) == n && !memchr(text, 0, (size_t)n))
+   {
+      text[n] = 0;
+      clip = editor_parse_clip(text);
+   }
+   filestream_close(file);
+   free(text);
+   if (!clip)
+      return false;
+   ok = editor_insert_clip(clip, x, y, new_index);
+   editor_free_clip(clip);
+   return ok;
+}
+
 bool overlay_editor_paste(float x, float y, unsigned *new_index)
 {
 #ifdef HAVE_MENU
    if (!editor_clip_local || !editor_clipboard)
    {
       char *text = frontend_clipboard_get_text();
-      bool parsed = text && editor_parse_clip(text);
+      struct editor_clip_control *clip = text ? editor_parse_clip(text) : NULL;
       free(text);
-      if (!parsed)
+      if (!clip)
          return false;
+      editor_free_clip(editor_clipboard);
+      editor_clipboard = clip;
    }
 #endif
    return editor_insert_clip(editor_clipboard, x, y, new_index);
