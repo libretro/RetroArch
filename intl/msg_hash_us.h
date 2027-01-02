@@ -43470,6 +43470,18 @@ MSG_HASH(
    "Position"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_LAYERS,
+   "Layers"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HIDE_ART,
+   "Hide Artwork"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SHOW_ART,
+   "Show Artwork"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ZOOM,
    "Zoom & Pan"
    )

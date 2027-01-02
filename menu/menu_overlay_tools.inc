@@ -433,6 +433,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_SNAPPING;
       rows[n++] = MSG_OVERLAY_EDIT_ZOOM;
       rows[n++] = MSG_OVERLAY_EDIT_FIT_SELECTION;
+      rows[n++] = MSG_OVERLAY_EDIT_LAYERS;
    }
    else if (choice == MSG_OVERLAY_EDIT_SNAPPING)
    {
@@ -694,6 +695,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
    }
    else if (choice == MSG_OVERLAY_EDIT_BINDING)
       changed = overlay_editor_bind(index, ctx->binding_first + ctx->focus);
+   else if (choice == MSG_OVERLAY_EDIT_LAYERS)
+   {
+      overlay_canvas_layers_open();
+      return;
+   }
    else if (choice == MSG_OVERLAY_EDIT_FIT_SELECTION)
    {
       overlay_canvas_fit_selection();

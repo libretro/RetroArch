@@ -960,6 +960,23 @@ bool overlay_editor_grouped(unsigned index)
    return *editor_desc(index, "_group") != 0;
 }
 
+bool overlay_editor_hidden(unsigned index)
+{
+   return index < overlay_editor_count() && !strcmp(editor_desc(index, "_hidden"), "true");
+}
+
+bool overlay_editor_toggle_layer(unsigned index, bool visibility)
+{
+   char key[64];
+   bool on;
+   if (!editor_doc || editor_saving || editor_gesture || index >= overlay_editor_count())
+      return false;
+   on = visibility ? overlay_editor_hidden(index) : overlay_editor_locked(index);
+   editor_key(key, sizeof(key), index, visibility ? "_hidden" : "_locked");
+   editor_start_change();
+   return editor_set(key, on ? NULL : "true");
+}
+
 bool overlay_editor_locked(unsigned index)
 {
    return !strcmp(editor_desc(index, "_locked"), "true");

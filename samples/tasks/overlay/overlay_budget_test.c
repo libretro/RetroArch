@@ -448,6 +448,8 @@ static bool write_fixture(const char *path, unsigned overlays,
                fprintf(f, "overlay0_viewport = \"0.25, 0.5 0.75,1,extra\"\n");
                fprintf(f, "overlay0_desc0 = \"a_enable|nul|b_enable,0.5,0.5,rect,0.1,0.1\"\n");
             }
+            else if (d == 2)
+               fputs("overlay0_desc2 = \"x,0.5,0.5,rect,0.1,0.1\"\noverlay0_desc2_hidden = true\n", f);
             else
                fprintf(f, "overlay0_desc1 = \"retrok_space , 0.5,0.5,rect,0.1,0.1\"\n");
          }
@@ -1057,7 +1059,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                "incorrect page targets on overlay %u", i);
       }
    }
-   if (check_bindings && data->size && data->overlays[0].size == 2)
+   if (check_bindings && data->size && data->overlays[0].size == 3)
    {
       const struct overlay *ol = &data->overlays[0];
       CHECK(!(ol->flags & OVERLAY_HAS_BASE_IMAGE)
@@ -1068,6 +1070,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             && (ol->descs[1].flags & OVERLAY_DESC_HAS_IMAGE)
             && ol->descs[0].image_index == 0 && ol->descs[1].image_index == 1,
             "shared button image did not use the first page slot");
+      CHECK(!(ol->descs[2].flags & OVERLAY_DESC_HAS_IMAGE)
+            && BIT256_GET(ol->descs[2].button_mask, RETRO_DEVICE_ID_JOYPAD_X),
+            "hidden artwork must keep its input binding");
       CHECK(!strcmp(ol->name, "ol0")
             && ol->x == 0.125f && ol->y == 0.25f
             && ol->w == 0.5f && ol->h == 0.75f,
@@ -2006,8 +2011,8 @@ int main(void)
    CHECK(loaded_overlays == 2 && !loaded_descs && !images_loaded,
          "blank pages must load without controls or artwork");
    check_bindings = true;
-   run_load(1, 2, 0);
-   CHECK(loaded_descs == 2, "binding descriptors missing");
+   run_load(1, 3, 0);
+   CHECK(loaded_descs == 3, "binding descriptors missing");
    check_bindings = false;
    check_eightway = true;
    run_load(1, 1, 0);

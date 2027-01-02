@@ -408,7 +408,16 @@ static unsigned bound_option;
 bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
-bool overlay_editor_locked(unsigned i) { return false; }
+static bool layer_hidden, layer_locked;
+const char *overlay_editor_name(unsigned i) { return "Button"; }
+bool overlay_editor_hidden(unsigned i) { return layer_hidden; }
+bool overlay_editor_toggle_layer(unsigned i, bool visibility)
+{
+   if (visibility) layer_hidden = !layer_hidden;
+   else layer_locked = !layer_locked;
+   return true;
+}
+bool overlay_editor_locked(unsigned i) { return layer_locked; }
 bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) {
    if (prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
       return pedal_fixture;
@@ -451,6 +460,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 {
    assert(count == control_count);
    arranged = op;
+   if (op == OVERLAY_ARRANGE_FRONT || op == OVERLAY_ARRANGE_BACK)
+      *first = op == OVERLAY_ARRANGE_FRONT ? count - 1 : 0;
    *total = 1;
    return true;
 }
@@ -1799,6 +1810,19 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_SNAPPING);
    choose_context_item(dims, MSG_OVERLAY_EDIT_SNAP_BAR);
    assert(overlay_canvas.snap_bar && !overlay_canvas.context.open);
+   point(&menu, dims, VIDEO_SCALE_W(dims)*11/12, 4, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.layers.open && !overlay_canvas.snap_bar);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(layer_hidden);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!layer_hidden);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(layer_locked);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!layer_locked);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
@@ -1839,7 +1863,7 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, px+view.w/10, py, false, MENU_ACTION_NOOP);
       assert(fabsf(center_x - 0.55f) < 0.003f && begins == before+1);
       overlay_canvas_snap_open();
-      point(&menu, dims, VIDEO_SCALE_W(dims)*9/10, 4, true, MENU_ACTION_NOOP);
+      point(&menu, dims, VIDEO_SCALE_W(dims)*3/4, 4, true, MENU_ACTION_NOOP);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
       assert(overlay_canvas.navigating && !overlay_canvas.snap_bar);
       point(&menu, dims, 0, 0, false, MENU_ACTION_SCROLL_UP);
@@ -2038,6 +2062,21 @@ static void check_page_cards(unsigned dims)
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.snap_bar && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, VIDEO_SCALE_W(dims)*11/12, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.layers.open && selected == 0);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   assert(selected == 1);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(arranged == OVERLAY_ARRANGE_BACK && selected == 0 && overlay_canvas.layers.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(arranged == OVERLAY_ARRANGE_FRONT && selected == 1 && overlay_canvas.layers.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.layers.open);
+   overlay_canvas_snap_open();
+   x = VIDEO_SCALE_W(dims) * 7 / 12;
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    assert(overlay_canvas.snap == 2);

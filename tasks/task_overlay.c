@@ -779,17 +779,20 @@ static void task_overlay_load_desc_image(
       struct overlay *overlay,
       unsigned ol_idx, unsigned desc_idx)
 {
-   char overlay_desc_image_key[32];
+   char overlay_desc_image_key[64];
+   bool hidden = false;
    char image_path[PATH_MAX_LENGTH];
    const char *ref;
 
-   overlay_desc_image_key[0]        = '\0';
-   image_path[0]                    = '\0';
-
+   /* Hidden artwork keeps the descriptor and its input region active. */
+   snprintf(overlay_desc_image_key, sizeof(overlay_desc_image_key),
+         "overlay%u_desc%u_hidden", ol_idx, desc_idx);
+   config_get_bool(loader->conf, overlay_desc_image_key, &hidden);
+   image_path[0] = '\0';
    snprintf(overlay_desc_image_key, sizeof(overlay_desc_image_key),
          "overlay%u_desc%u_overlay", ol_idx, desc_idx);
 
-   ref = task_overlay_image_ref(loader, overlay_desc_image_key,
+   ref = hidden ? NULL : task_overlay_image_ref(loader, overlay_desc_image_key,
          image_path, sizeof(image_path));
    if (ref)
    {

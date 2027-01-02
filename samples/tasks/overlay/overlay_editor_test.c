@@ -282,12 +282,19 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, 1, &limit, modified));
          REQUIRE(modified[0] && !modified[2]);
       }
+      REQUIRE(overlay_editor_toggle_layer(0, false) && overlay_editor_locked(0));
+      REQUIRE(overlay_editor_undo() && !overlay_editor_locked(0));
+      REQUIRE(overlay_editor_toggle_layer(0, true) && overlay_editor_hidden(0));
+      REQUIRE(overlay_editor_undo() && !overlay_editor_hidden(0));
+      REQUIRE(overlay_editor_redo() && overlay_editor_hidden(0));
       REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_FRONT, &first, &total));
       REQUIRE(first == 1 && total == 2);
+      REQUIRE(overlay_editor_hidden(1) && !overlay_editor_hidden(0));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
       REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
       REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
       REQUIRE(overlay_editor_undo() && overlay_editor_redo());
+      REQUIRE(overlay_editor_toggle_layer(1, true) && !overlay_editor_hidden(1));
       REQUIRE(overlay_editor_arrange(2, NULL, 3, OVERLAY_ARRANGE_BACK, &first, &total));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
       REQUIRE(overlay_editor_choose_color(0, OVERLAY_EDIT_STROKE, 0x40bafaffu));

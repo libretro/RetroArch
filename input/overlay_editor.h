@@ -156,6 +156,8 @@ bool overlay_editor_scale_selection(unsigned index, const bool *marked,
       unsigned count, float factor);
 bool overlay_editor_space_selection(unsigned index, const bool *marked,
       unsigned count, bool horizontal, float factor);
+bool overlay_editor_hidden(unsigned index);
+bool overlay_editor_toggle_layer(unsigned index, bool visibility);
 bool overlay_editor_locked(unsigned index);
 bool overlay_editor_grouped(unsigned index);
 unsigned overlay_editor_binding_count(void);
