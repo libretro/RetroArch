@@ -1404,19 +1404,33 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
       MENU_ACTION_RIGHT, MENU_ACTION_LEFT, MENU_ACTION_START,
       MENU_ACTION_INFO, MENU_ACTION_START, MENU_ACTION_START, MENU_ACTION_INFO
    };
-   float ok_x, back_x;
+   float ok_x, back_x, resume_span;
    size_t i, j;
 
    ozone->last_scale_factor = scale;
    for (i = 0; i < ARRAY_SIZE(labels); i++)
    {
-      labels[i]->width = (i == 2) ? 0 : (int)(60 * scale);
+      labels[i]->width = (int)(60 * scale);
       labels[i]->show = true;
    }
+   ozone->footer_labels.resume.str = "Resume";
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
          1.6f * scale, 51 * scale, swap, false);
    ok_x   = ozone->footer_labels.ok.x;
    back_x = ozone->footer_labels.back.x;
+   resume_span = ozone->footer_labels.resume.show
+         ? ozone->footer_labels.resume.width + 51 * scale : 0;
+   CHECK(width < 640 || ozone->footer_labels.resume.show,
+         "Resume is missing from a footer with room");
+   if (ozone->footer_labels.resume.show)
+      CHECK(ozone->footer_labels.resume.x > MAX(ok_x, back_x)
+            && (!ozone->footer_labels.more.show
+                  || ozone->footer_labels.resume.x > ozone->footer_labels.more.x),
+            "Resume must be the rightmost footer action");
+   else
+      CHECK(ozone->footer_labels.more.show && ozone->more_count
+            && ozone->more_items[0].action == MENU_ACTION_RESUME,
+            "Resume must remain available in More when it does not fit");
 
    for (i = 0; i < ARRAY_SIZE(labels); i++)
    {
@@ -1460,10 +1474,12 @@ static void check_footer(ozone_handle_t *ozone, unsigned width,
    ozone->footer_labels.resume.show = false;
    ozone_layout_footer(ozone, width, 40 * scale, 35 * scale,
          1.6f * scale, 51 * scale, swap, false);
-   CHECK(ozone->footer_labels.ok.x == ok_x,
-         "OK moves when Resume disappears");
-   CHECK(ozone->footer_labels.back.x == back_x,
-         "Back moves when Resume disappears");
+   CHECK(fabs(ozone->footer_labels.ok.x - ok_x - resume_span) < 0.01,
+         "OK must regain the space used by visible Resume");
+   CHECK(fabs(ozone->footer_labels.back.x - back_x - resume_span) < 0.01,
+         "Back must regain the space used by visible Resume");
+   ok_x = ozone->footer_labels.ok.x;
+   back_x = ozone->footer_labels.back.x;
    CHECK(swap ? back_x > ok_x : ok_x > back_x,
          "OK/Back swap preference is ignored");
 
@@ -4397,6 +4413,9 @@ int main(void)
       check_footer(ozone, widths[i], 0.75f, false);
       check_footer(ozone, widths[i], 0.75f, true);
    }
+   ozone->flags |= OZONE_FLAG_CURSOR_IN_SIDEBAR;
+   check_footer(ozone, 640, 1.0f, false);
+   ozone->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
    check_browser_values();
    check_media_tiles();
    check_browser_preview();
