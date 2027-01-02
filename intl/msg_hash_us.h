@@ -43486,6 +43486,26 @@ MSG_HASH(
    "No input preset in this slot."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_COMBINE,
+   "Combine"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_SINGLE,
+   "Single"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_LIVE,
+   "Test inputs"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_MATCH,
+   "Matched"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PICK_HOLD,
+   "Press the selected buttons"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PICK_DIRECTIONS,
    "Directions"
    )

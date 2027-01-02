@@ -184,6 +184,7 @@ unsigned overlay_editor_binding_count(void);
 const char *overlay_editor_binding_label(unsigned option);
 bool overlay_editor_can_bind(unsigned index);
 bool overlay_editor_bind(unsigned index, unsigned option);
+bool overlay_editor_bind_named(unsigned index, const char *binding);
 bool overlay_editor_move_selection(const bool *selected, unsigned count, float dx, float dy);
 bool overlay_editor_place(unsigned index, float cx, float cy);
 bool overlay_editor_resize(unsigned index, float half_w, float half_h);

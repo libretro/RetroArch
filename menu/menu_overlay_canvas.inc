@@ -242,6 +242,11 @@ struct canvas_repeat
    unsigned cell, slot;
    bool editing, confirm, occupied;
    bool picking, pick_tabs;
+   bool direct, combine, footer, changed;
+   unsigned tool, selected_mask, held_mask;
+   retro_time_t test_until;
+   unsigned seconds;
+   char binding[96];
    unsigned pick_tab, pick_key;
 };
 
@@ -508,6 +513,7 @@ static void overlay_canvas_close(void)
       input_overlay_editor_suspend(false);
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
+   overlay_canvas.repeat.direct = false;
    overlay_canvas.repeat.copies = 0;
    overlay_canvas.align_tool = 0;
    overlay_canvas.align_drag = false;
@@ -613,7 +619,7 @@ static bool overlay_canvas_twin_active(void)
 static bool overlay_canvas_camera_enabled(void)
 {
    return overlay_canvas.selection && !overlay_canvas.lab && !overlay_canvas.trial &&
-         !overlay_canvas.repeat.copies && !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
+         !overlay_canvas.repeat.direct && !overlay_canvas.repeat.copies && !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
          !overlay_canvas.renaming && !overlay_canvas.comparison &&
 #ifdef HAVE_RQR
          !overlay_canvas.qr.mode &&
@@ -624,6 +630,7 @@ static bool overlay_canvas_camera_enabled(void)
 static bool overlay_canvas_two_touches(void)
 {
    return overlay_canvas.lab || overlay_canvas_twin_active() ||
+         (overlay_canvas.repeat.direct && overlay_canvas.repeat.test_until) ||
          overlay_canvas_camera_enabled();
 }
 
@@ -856,7 +863,8 @@ static void overlay_canvas_publish(void)
    if (frame->layers.open)
       frame->layers = overlay_canvas.layers;
    frame->repeat.copies = 0;
-   if (overlay_canvas.repeat.copies)
+   frame->repeat.direct = false;
+   if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct)
       frame->repeat = overlay_canvas.repeat;
    frame->align_tool = overlay_canvas.align_tool;
    frame->align_valid = frame->align_tool && overlay_canvas.align_valid;
@@ -3156,6 +3164,7 @@ static void overlay_canvas_repeat_open(unsigned index)
    overlay_canvas_publish();
 }
 
+static void overlay_canvas_binding_open(unsigned index);
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -4821,6 +4830,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
+   if (overlay_canvas.repeat.direct)
+   {
+      bool press = down && !overlay_canvas.pressed;
+      overlay_canvas.pressed = down;
+      overlay_canvas.delete_held = delete_down;
+      overlay_canvas_binding_input(menu_st, action, press, down, right, pointer_x, pointer_y, w, h);
+      return;
+   }
    if (overlay_canvas.repeat.copies)
    {
       overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
@@ -6399,7 +6416,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
-   if (frame->repeat.copies && frame->repeat.picking)
+   if ((frame->repeat.copies || frame->repeat.direct) && frame->repeat.picking)
    {
       overlay_canvas_picker_draw(ctx, dims, rect, label, &frame->repeat);
       return;

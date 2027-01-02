@@ -206,6 +206,22 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bind(0, 0) && overlay_editor_bind(1, 1) && overlay_editor_bind(2, 2));
       REQUIRE(!overlay_editor_bind(0, overlay_editor_binding_count()));
       {
+         struct overlay_lab_binding binding;
+         char name[64];
+         REQUIRE(overlay_editor_bind_named(0, "a|x|l2"));
+         overlay_editor_lab_binding(0, &binding);
+         REQUIRE(binding.mask == ((1u<<8) | (1u<<9) | (1u<<12)));
+         REQUIRE(!overlay_editor_bind_named(0, "a|a"));
+         REQUIRE(!overlay_editor_bind_named(0, "a|"));
+         REQUIRE(!overlay_editor_bind_named(0, "a|menu_toggle"));
+         REQUIRE(!overlay_editor_bind_named(0, "b,0,0"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, name, sizeof(name)), "a"));
+         REQUIRE(overlay_editor_bind_named(0, "retrok_enter"));
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, name, sizeof(name)), "retrok_enter"));
+         REQUIRE(overlay_editor_undo());
+      }
+      {
          const struct overlay_repeat_sequence seq = {6, {"y","x","l","b","a","r"}};
          const struct overlay_repeat_offset delta[] = {
             {0.15f,0}, {0.3f,0}, {0,0.2f}, {0.15f,0.2f}, {0.3f,0.2f}

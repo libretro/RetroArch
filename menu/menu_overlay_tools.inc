@@ -756,8 +756,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       else
          n = overlay_canvas_shape_rows(rows, index, true);
    }
-   else if ((choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings) ||
-         choice == MSG_OVERLAY_EDIT_MORE_BINDS)
+   else if (choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings)
+   {
+      ctx->open = false;
+      overlay_canvas_binding_open(index);
+      return;
+   }
+   else if (choice == MSG_OVERLAY_EDIT_MORE_BINDS)
    {
       unsigned count = overlay_editor_binding_count();
       unsigned start = ctx->bindings ? ctx->binding_first + 6 : 0;

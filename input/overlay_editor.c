@@ -2780,6 +2780,43 @@ static bool editor_sequence_button(unsigned index, const char *binding)
    return ok;
 }
 
+/* Allow picker entries and chords of distinct digital RetroPad buttons.
+ * Do not interpret arbitrary descriptor fields as binding strings. */
+bool overlay_editor_bind_named(unsigned index, const char *binding)
+{
+   unsigned id;
+   bool ok;
+   if (!binding || !*binding || editor_gesture || !overlay_editor_can_bind(index))
+      return false;
+   id = editor_sequence_id(binding);
+   if (id == ARRAY_SIZE(editor_sequence_buttons))
+   {
+      const char *part = binding;
+      unsigned used = 0;
+      do
+      {
+         char token[8];
+         size_t len = strcspn(part, "|");
+         unsigned bit;
+         if (!len || len >= sizeof(token) || memchr(part, ',', len))
+            return false;
+         memcpy(token, part, len);
+         token[len] = 0;
+         bit = editor_lab_mask(token);
+         if (!bit || (used & bit))
+            return false;
+         used |= bit;
+         part = part[len] ? part+len+1 : NULL;
+      } while (part);
+   }
+   editor_start_change();
+   ok = id < ARRAY_SIZE(editor_sequence_buttons) ?
+         editor_sequence_button(index, binding) : editor_set_binding(index, binding);
+   if (!ok)
+      editor_clear_changes(&editor_previous, true);
+   return ok;
+}
+
 bool overlay_editor_repeat(const bool *selected, unsigned count,
       const struct overlay_repeat_offset *offsets, unsigned copies,
       const struct overlay_repeat_sequence *sequence)
