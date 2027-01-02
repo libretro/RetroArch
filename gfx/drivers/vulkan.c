@@ -4559,13 +4559,14 @@ static void gfx_display_vk_draw(gfx_display_ctx_draw_t *draw,
          & GFX_EFFECT_MESH);
    if (is_mesh)
    {
-      const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
+      unsigned first;
+      const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(disp_get_ptr(), &first);
       int slot;
       if (!mesh || (slot = vulkan_mesh_slot(vk, mesh)) < 0)
          return;
       vk->meshes[slot].last_frame = vk->mesh_frame;
       range.buffer = vk->meshes[slot].buffer;
-      range.offset = 0;
+      range.offset = (VkDeviceSize)first * sizeof(gfx_display_mesh_vertex_t);
       range.data   = NULL;
    }
    else

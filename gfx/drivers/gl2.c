@@ -1112,7 +1112,8 @@ static void gl2_draw_cg_effect(gl2_t *gl, const struct gl2_effect *fx,
       const gfx_display_ctx_draw_t *draw, const video_coords_t *coords)
 {
    gfx_display_t *p_disp          = disp_get_ptr();
-   const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+   unsigned first;
+   const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
    int slot;
    if (     !gl->shader || gl->shader->type != RARCH_SHADER_CG
          || !mesh || (slot = gl2_mesh_slot(gl, mesh)) < 0)
@@ -1125,7 +1126,7 @@ static void gl2_draw_cg_effect(gl2_t *gl, const struct gl2_effect *fx,
          : NULL,
          (float)VIDEO_SCALE_W(draw->dims), (float)VIDEO_SCALE_H(draw->dims),
          sizeof(gfx_display_mesh_vertex_t));
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, coords->vertices);
+   glDrawArrays(GL_TRIANGLE_STRIP, (GLint)first, coords->vertices);
    gl_cg_effect_end(&fx->cg);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    gl->shader->use(gl, gl->shader_data, VIDEO_SHADER_STOCK_BLEND, true);
@@ -1140,7 +1141,8 @@ static void gl2_draw_effect(gl2_t *gl, const struct gl2_effect *fx,
 #ifdef HAVE_GLSL
    gfx_display_t *p_disp          = disp_get_ptr();
    const gl_glsl_effect_t *prg    = &fx->glsl;
-   const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+   unsigned first;
+   const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
    unsigned vertices              = coords->vertices;
    int slot                       = -1;
 
@@ -1185,7 +1187,7 @@ static void gl2_draw_effect(gl2_t *gl, const struct gl2_effect *fx,
    else
       vertices = 0;
    if (vertices)
-      glDrawArrays(GL_TRIANGLE_STRIP, 0, vertices);
+      glDrawArrays(GL_TRIANGLE_STRIP, slot >= 0 ? (GLint)first : 0, vertices);
    glDisableVertexAttribArray(prg->vertex_coord);
    if (prg->tex_coord >= 0)
       glDisableVertexAttribArray(prg->tex_coord);

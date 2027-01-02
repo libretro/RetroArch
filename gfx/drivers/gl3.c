@@ -1476,7 +1476,8 @@ static void gl3_draw_glsl_effect(gl3_t *gl,
 {
    gfx_display_t *p_disp          = disp_get_ptr();
    const gl_glsl_effect_t *prg    = &fx->glsl;
-   const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+   unsigned first;
+   const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
    int slot;
 
    if (     prg->vertex_coord < 0 || !mesh || !draw->coords
@@ -1508,7 +1509,7 @@ static void gl3_draw_glsl_effect(gl3_t *gl,
    glEnableVertexAttribArray(prg->vertex_coord);
    glVertexAttribPointer(prg->vertex_coord, 2, GL_FLOAT, GL_FALSE,
          sizeof(gfx_display_mesh_vertex_t), (const GLvoid*)0);
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, draw->coords->vertices);
+   glDrawArrays(GL_TRIANGLE_STRIP, (GLint)first, draw->coords->vertices);
    glDisableVertexAttribArray(prg->vertex_coord);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
@@ -1889,7 +1890,9 @@ static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
       if (fx && (fx->flags & GFX_EFFECT_MESH))
       {
          /* From the mesh's own buffer, its position only */
-         const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
+         unsigned first;
+         gfx_display_t *p_disp = disp_get_ptr();
+         const gfx_display_mesh_t *mesh = gfx_display_effect_mesh_range(p_disp, &first);
          int slot;
          if (mesh && (slot = gl3_mesh_slot(gl, mesh)) >= 0)
          {
@@ -1898,8 +1901,7 @@ static void gfx_display_gl3_draw(gfx_display_ctx_draw_t *draw,
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
                   sizeof(gfx_display_mesh_vertex_t), (void *)(uintptr_t)0);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0,
-                  disp_get_ptr()->effect_vertices);
+            glDrawArrays(GL_TRIANGLE_STRIP, (GLint)first, p_disp->effect_vertices);
             glDisableVertexAttribArray(0);
          }
       }
