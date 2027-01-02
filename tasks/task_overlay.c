@@ -41,7 +41,7 @@
 #include "../gfx/gfx_surface.h"
 #include "../input/input_driver.h"
 #include "../input/input_overlay.h"
-#include "../input/overlay_button_style.h"
+#include "../input/overlay_button_marks.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/input_remapping.h"
 #include "../led/led_defines.h"
@@ -593,22 +593,6 @@ static void task_overlay_image_done(struct overlay *overlay)
 static bool task_overlay_button_ref(const struct overlay_desc *desc,
       unsigned style, const char *ref, char *out, size_t size)
 {
-   static const struct
-   {
-      unsigned id;
-      const char *kind[OVERLAY_BUTTONS_AUTO];
-   } marks[] = {
-      { RETRO_DEVICE_ID_JOYPAD_A, {"button_a", "button_b", "button_circle", "button_a"} },
-      { RETRO_DEVICE_ID_JOYPAD_B, {"button_b", "button_a", "button_cross", "button_b"} },
-      { RETRO_DEVICE_ID_JOYPAD_X, {"button_x", "button_y", "button_triangle", "button_x"} },
-      { RETRO_DEVICE_ID_JOYPAD_Y, {"button_y", "button_x", "button_square", "button_y"} },
-      { RETRO_DEVICE_ID_JOYPAD_L, {"button_l", "label_PAD_LB", "button_l1", "button_l"} },
-      { RETRO_DEVICE_ID_JOYPAD_R, {"button_r", "label_PAD_RB", "button_r1", "button_r"} },
-      { RETRO_DEVICE_ID_JOYPAD_L2, {"button_l2", "label_LT", "button_l2", "label_ZL"} },
-      { RETRO_DEVICE_ID_JOYPAD_R2, {"button_r2", "label_RT", "button_r2", "label_ZR"} },
-      { RETRO_DEVICE_ID_JOYPAD_START, {"button_start", "label_MENU", "button_start", "label_ADD"} },
-      { RETRO_DEVICE_ID_JOYPAD_SELECT, {"button_select", "label_VIEW", "button_select", "label_SUB"} }
-   };
    static const char *const standard[] = {
       "button_a", "button_b", "button_x", "button_y", "button_circle",
       "button_cross", "button_triangle", "button_square", "button_l",
@@ -628,16 +612,16 @@ static bool task_overlay_button_ref(const struct overlay_desc *desc,
          break;
    if (i == ARRAY_SIZE(standard))
       return false;
-   for (i = 0; i < ARRAY_SIZE(marks); i++)
-      if (BIT256_GET(desc->button_mask, marks[i].id))
+   for (i = 0; i < ARRAY_SIZE(overlay_button_marks); i++)
+      if (BIT256_GET(desc->button_mask, overlay_button_marks[i].id))
       {
          int len;
          input_bits_t single;
          BIT256_CLEAR_ALL(single);
-         BIT256_SET(single, marks[i].id);
+         BIT256_SET(single, overlay_button_marks[i].id);
          if (memcmp(single.data, desc->button_mask.data, sizeof(single.data)))
             return false;
-         len = snprintf(out, size, "@shape/%s%s", marks[i].kind[style - 1], ref + n);
+         len = snprintf(out, size, "%s%s", overlay_button_marks[i].ref[style - 1], ref + n);
          return len > 0 && (size_t)len < size;
       }
    return false;

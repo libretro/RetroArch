@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../configuration.h"
 #include "../input/overlay_editor.h"
+#include "../input/overlay_button_marks.h"
+
+#define CANVAS_STYLE_MARKS (OVERLAY_BUTTONS_AUTO * ARRAY_SIZE(overlay_button_marks))
 #include "../input/common/overlay_contact.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/overlay_v2_motion.h"
@@ -95,6 +98,7 @@ struct canvas_bank
    struct canvas_preview *rim, *cap;
    unsigned test_index; /* Selected index plus one, zero invalidates the pair. */
    bool software;
+   struct canvas_preview *marks[CANVAS_STYLE_MARKS];
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
    struct canvas_preview *finishes[OVERLAY_FINISH_COUNT];
    struct overlay_v2_style slots[3];
@@ -309,6 +313,7 @@ struct canvas_frame
    struct canvas_control *controls;
    struct canvas_control comparison, rim, cap;
    struct canvas_control group_art[CANVAS_GROUP_ART];
+   struct canvas_control marks[CANVAS_STYLE_MARKS];
    struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
@@ -497,6 +502,8 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    }
    for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       overlay_canvas_preview_release(bank->tiles[i]);
+   for (i = 0; i < CANVAS_STYLE_MARKS; i++)
+      overlay_canvas_preview_release(bank->marks[i]);
    for (i = 0; i < OVERLAY_FINISH_COUNT; i++)
       overlay_canvas_preview_release(bank->finishes[i]);
    overlay_canvas_clear_drafts(bank);
@@ -819,6 +826,39 @@ static unsigned overlay_canvas_button_style(const struct menu_state *menu)
    return style == OVERLAY_BUTTONS_AUTO ? overlay_canvas_auto_style(menu) : style;
 }
 
+static struct canvas_preview *overlay_canvas_make_preview(const char *art,
+      unsigned w, unsigned h, bool software);
+
+/* The published frame retains the bank. Borrow immutable marks just as
+ * for the shape gallery, building the focused row first over several ticks. */
+static void overlay_canvas_publish_marks(struct canvas_bank *bank,
+      struct canvas_frame *frame)
+{
+   unsigned first = frame->style_focus - 1;
+   unsigned i, budget = 4;
+   if (first == OVERLAY_BUTTONS_AUTO)
+      first = frame->style_auto;
+   for (i = 0; i < CANVAS_STYLE_MARKS; i++)
+   {
+      unsigned n = (first * ARRAY_SIZE(overlay_button_marks) + i) % CANVAS_STYLE_MARKS;
+      unsigned j = n % ARRAY_SIZE(overlay_button_marks);
+      unsigned style = n / ARRAY_SIZE(overlay_button_marks);
+      struct canvas_control *tile = &frame->marks[n];
+      struct canvas_preview *p = bank->marks[n];
+      if (!p && budget)
+      {
+         budget--;
+         p = bank->marks[n] = overlay_canvas_make_preview(
+               overlay_button_marks[j].ref[style], 96, 96, bank->software);
+      }
+      tile->opacity = 1.0f;
+      tile->software = p && p->image.pixels ? &p->image : NULL;
+      tile->texture = p ? GFX_SURFACE_HANDLE(p->surface) : 0;
+      if ((!p && !budget) || (p && p->surface && p->surface->inflight))
+         bank->refresh = true;
+   }
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -947,6 +987,7 @@ static void overlay_canvas_publish(void)
       frame->style_current = overlay_canvas_configured_style();
       bank->preview_style = overlay_canvas_auto_style(menu_state_get_ptr());
       frame->style_auto = bank->preview_style;
+      overlay_canvas_publish_marks(bank, frame);
    }
    frame->map_settings = overlay_canvas.map_settings;
    frame->map_size = overlay_canvas_map_size();
@@ -4558,6 +4599,10 @@ static unsigned overlay_canvas_binding_id(const char *binding)
    return 0;
 }
 
+static void overlay_canvas_sprite(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      menu_grid_span_t blend, const float crop[4],
+      const struct canvas_control *c, int x, int y, unsigned w, unsigned h);
+
 #include "menu_overlay_picker.inc"
 
 static void overlay_canvas_sequence_open(struct canvas_repeat *r)
@@ -6545,7 +6590,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       return;
    if (frame->style_focus)
    {
-      overlay_canvas_style_selector_draw(ctx, dims, rect, label, frame);
+      overlay_canvas_style_selector_draw(ctx, dims, rect, label, blend, frame);
       return;
    }
    if (frame->repeat.batch_count && frame->repeat.reviewing)

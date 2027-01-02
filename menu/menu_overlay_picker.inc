@@ -648,7 +648,7 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
          configuration_set_uint(settings, settings->uints.input_overlay_editor_button_style, focus-1);
       focus = 0;
    }
-   if (focus == overlay_canvas.style_focus &&
+   if (!overlay_canvas.bank->refresh && focus == overlay_canvas.style_focus &&
          overlay_canvas.bank->preview_style == overlay_canvas_auto_style(menu_state_get_ptr()))
       return;
    overlay_canvas.style_focus = focus;
@@ -657,16 +657,15 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
 }
 
 static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_frame *frame)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
+      const struct canvas_frame *frame)
 {
    static const enum msg_hash_enums names[] = {
       MENU_ENUM_LABEL_VALUE_RETROPAD, MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX,
       MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION, MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO,
       MENU_ENUM_LABEL_VALUE_AUTO
    };
-   static const char *const buttons[] = {
-      "y", "x", "b", "a", "l", "r", "l2", "r2", "select", "start"
-   };
+   static const float full[] = {0, 0, 1, 1};
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int rows = OVERLAY_BUTTONS_LAST+1;
    int font = MAX(1, MIN(w/60, h/(rows*4)));
@@ -695,15 +694,22 @@ static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
             font, msg_hash_to_str(names[i]), ink);
       if (i == OVERLAY_BUTTONS_AUTO)
          label(ctx, dims, w/6, mid+font, MAX(1,font*3/4), msg_hash_to_str(names[style]), 0xffffffff);
-      for (j = 0; j < (int)ARRAY_SIZE(buttons); j++)
+      for (j = 0; j < (int)ARRAY_SIZE(overlay_button_marks); j++)
       {
          int x = j < 4 ? w*7/20 + (j == 0 ? -size : j == 3 ? size : 0) :
                j < 8 ? w*(j%2 ? 62 : 52)/100 : w*(j == 8 ? 75 : 91)/100;
          int y = j < 4 ? mid + (j == 1 ? -size*2/3 : j == 2 ? size*2/3 : 0) :
                j < 8 ? mid + (j < 6 ? -height/5 : height/5) : mid;
-         overlay_canvas_binding_glyphs(ctx, dims, rect, label, style, x, y,
-               j < 4 ? size : j < 8 ? w/12 : w/7,
-               j < 4 ? size : height/3, buttons[j], ink);
+         const struct canvas_control *tile =
+               &frame->marks[style * ARRAY_SIZE(overlay_button_marks) + j];
+         int a = j < 4 ? size : j < 8 ? MIN(w/12, height/2) : MIN(w/7, height);
+         int b = j < 4 ? size : j < 8 ? MIN(a, height/3) : MIN(a*2/3, height/2);
+         if (tile->texture || tile->software)
+            overlay_canvas_sprite(ctx, dims, rect, blend, full, tile,
+                  x-a/2, y-b/2, a, b);
+         else
+            overlay_canvas_binding_glyphs(ctx, dims, rect, label, style, x, y,
+                  a, b, overlay_button_marks[j].binding, ink);
       }
    }
 }

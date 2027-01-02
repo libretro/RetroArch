@@ -2807,6 +2807,19 @@ static void check_style_selector(unsigned dims)
    overlay_canvas_tool_action(&menu, dims, overlay_canvas.context.tools[i], MENU_ACTION_OK);
    point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
    assert(overlay_canvas.style_focus == OVERLAY_BUTTONS_AUTO+1 && !*style);
+   for (i = 0; i < CANVAS_STYLE_MARKS / 4; i++)
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   for (i = 0; i < CANVAS_STYLE_MARKS; i++)
+      assert(frame->marks[i].software && frame->marks[i].software->pixels);
+   {
+      struct texture_image expected = {0};
+      const struct texture_image *mark =
+            frame->marks[OVERLAY_BUTTONS_PLAYSTATION * ARRAY_SIZE(overlay_button_marks) + 2].software;
+      assert(input_overlay_v2_render_art_sized(&expected, "button_cross", mark->width, mark->height));
+      assert(!memcmp(mark->pixels, expected.pixels, mark->width * mark->height * sizeof(uint32_t)));
+      image_texture_free(&expected);
+   }
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    assert(overlay_canvas_try_draw(NULL, VIDEO_SCALE_PACK(240,320), paint, label, NULL));
    menu.legend_pad = 0;
@@ -2946,6 +2959,7 @@ static void check_marquee_move(bool reverse)
    assert(menu_overlay_canvas_open(&selected));
    {
       struct canvas_repeat *r = &overlay_canvas.repeat;
+      overlay_canvas_prepare(true);
       check_style_selector(dims);
       assert(overlay_canvas_same_binding("a|b|x", "x|a|b"));
       assert(!overlay_canvas_same_binding("a|b", "b|x"));
