@@ -1101,7 +1101,7 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, x - 40, y, false, MENU_ACTION_NOOP);
    assert(!overlay_canvas.bank->sprites[0].lab_down && !overlay_canvas.bank->sprites[1].lab_down);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
-   assert(!overlay_canvas_two_touches());
+   assert(!overlay_canvas.lab && overlay_canvas_two_touches());
 
    /* A held disk press saves in place once, even after the task finishes. */
    x = VIDEO_SCALE_W(dims) * 5 / 8;
@@ -1844,9 +1844,49 @@ static void check_tools(unsigned dims, bool touch)
       assert(overlay_canvas.navigating && !overlay_canvas.snap_bar);
       point(&menu, dims, 0, 0, false, MENU_ACTION_SCROLL_UP);
       assert(overlay_canvas.camera.scale == 2.5f);
+      {
+         struct canvas_map map;
+         if (overlay_canvas_map(&view, &map))
+         {
+            point(&menu, dims, map.x+1, map.y+1, true, MENU_ACTION_NOOP);
+            assert(overlay_canvas.map_drag && overlay_canvas.camera.x == 0);
+            point(&menu, dims, map.x+map.w, map.y+map.h, true, MENU_ACTION_NOOP);
+            assert(overlay_canvas.camera.x == 1.5f && overlay_canvas.camera.y == 1.5f);
+            point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+            assert(!overlay_canvas.map_drag);
+         }
+      }
       point(&menu, dims, 0, 0, false, MENU_ACTION_START);
       assert(overlay_canvas.camera.scale == 1 && overlay_canvas.camera.x == 0 &&
             overlay_canvas.camera.y == 0);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+      px = view.x + view.w/2;
+      before = begins;
+      overlay_canvas.second_down = true;
+      overlay_canvas.second_pos = VIDEO_POS_PACK(px+20, py);
+      point(&menu, dims, px-20, py, true, MENU_ACTION_NOOP);
+      overlay_canvas.second_pos = VIDEO_POS_PACK(px+40, py);
+      point(&menu, dims, px-40, py, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.pinching && overlay_canvas.camera.scale == 2);
+      assert(fabsf(overlay_canvas.camera.x-0.5f) < 0.01f);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      overlay_canvas.second_down = false;
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px+40, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.pinching && !overlay_canvas.dragging && begins == before);
+      menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+      overlay_canvas_zoom(1);
+      menu.input_pointer_hw_state.pos = VIDEO_POS_PACK(view.x+view.w/4, py);
+      menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_UP;
+      overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
+      assert(overlay_canvas.camera.scale == 1.5f);
+      assert(fabsf(overlay_canvas.camera.x - 0.125f) < 0.01f);
+      menu.input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_DOWN;
+      overlay_canvas_input(&menu, MENU_ACTION_NOOP, dims);
+      assert(overlay_canvas.camera.scale == 1 && overlay_canvas.camera.x == 0);
+      menu.input_pointer_hw_state.flags = 0;
       center_x = 0.5f;
    }
    overlay_canvas_free();
