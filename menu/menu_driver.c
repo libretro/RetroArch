@@ -15476,7 +15476,22 @@ unsigned menu_event(
       navigation_reset_delay        = true;
 
       /* Store first direction in order to block "diagonals" */
-      if (!navigation_initial || (views_grid && !(navigation_initial & navigation_current)))
+      if (views_grid && navigation_initial != navigation_current
+            && !(navigation_current & (navigation_current - 1))
+            && (navigation_current & ((1U << RETRO_DEVICE_ID_JOYPAD_UP)
+               | (1U << RETRO_DEVICE_ID_JOYPAD_DOWN)
+               | (1U << RETRO_DEVICE_ID_JOYPAD_LEFT)
+               | (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT))))
+      {
+         /* Rolling the D-pad through a diagonal can consume the edge
+          * of the new direction while the previous one is still held.
+          * Step once when the direction settles, then start its delay. */
+         if (holding && navigation_initial)
+            p_trigger_input->data[0] |= navigation_current;
+         navigation_initial = navigation_current;
+         holding = false;
+      }
+      else if (!navigation_initial)
          navigation_initial         = navigation_current;
 
       if (!holding)

@@ -3494,6 +3494,43 @@ static void check_video_views(ozone_handle_t *ozone)
                views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
                CHECK(menu->selection_ptr == i, "Up restores the original column");
             }
+            /* Roll Left to Down without a neutral frame. */
+            {
+               input_bits_t held = {{0}}, pressed = {{0}};
+               unsigned delay = settings->uints.menu_scroll_delay;
+               settings->uints.menu_scroll_delay = 250;
+               menu->selection_ptr = 2;
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_LEFT, MENU_ACTION_LEFT);
+               BIT256_SET(held, RETRO_DEVICE_ID_JOYPAD_LEFT);
+               BIT256_SET(held, RETRO_DEVICE_ID_JOYPAD_DOWN);
+               BIT256_SET(pressed, RETRO_DEVICE_ID_JOYPAD_DOWN);
+               menu->input_time_us += 16667;
+               CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_NOOP,
+                     "Diagonal does not step twice");
+               BIT256_CLEAR(held, RETRO_DEVICE_ID_JOYPAD_LEFT);
+               BIT256_CLEAR(pressed, RETRO_DEVICE_ID_JOYPAD_DOWN);
+               menu->input_time_us += 16667;
+               CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_DOWN,
+                     "Rolling to Down steps as soon as Left releases");
+               BIT256_CLEAR(pressed, RETRO_DEVICE_ID_JOYPAD_DOWN);
+               menu->input_time_us += 200000;
+               CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_NOOP,
+                     "New direction gets its own repeat delay");
+               menu->input_time_us += 50000;
+               CHECK(menu_event(settings, &held, &pressed, false) == MENU_ACTION_DOWN,
+                     "Held direction repeats after the delay");
+               settings->uints.menu_scroll_delay = delay;
+            }
+            ozone->last_dims = VIDEO_SCALE_PACK(540, 960);
+            for (i = 0; i < OZONE_VIEW_MODES; i++)
+            {
+               menu->selection_ptr = i;
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_DOWN, MENU_ACTION_DOWN);
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_DOWN, MENU_ACTION_DOWN);
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
+               CHECK(menu->selection_ptr == i, "Portrait rows preserve the layout column");
+            }
             menu->driver_ctx = driver;
             hotkey->joykey = old_key;
             menu->flags = old_flags;
