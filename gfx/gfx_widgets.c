@@ -88,7 +88,9 @@ static const char *const gfx_widgets_icons_names[MENU_WIDGETS_ICON_LAST] = {
    "menu_volume_med.png",
    "menu_volume_max.png",
    "menu_volume_min.png",
-   "menu_volume_mute.png"
+   "menu_volume_mute.png",
+   "queue_up.png",
+   "queue_down.png"
 };
 
 static void gfx_widgets_upgrade_icon(dispgfx_widget_t *p_dispwidget);
@@ -2561,18 +2563,20 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                      || track->playing >= cursor + end))
             {
                bool up = track->playing < track->selected;
-               unsigned unit = line / 8;
-               unsigned cx = left + room - line / 2;
-               unsigned cy = y + (i - first) * band + band / 2;
-               unsigned j;
-               for (j = 0; j < 4; j++)
+               unsigned id = up ? MENU_WIDGETS_ICON_QUEUE_UP : MENU_WIDGETS_ICON_QUEUE_DOWN;
+               uintptr_t icon = GFX_SURFACE_HANDLE(dispwidget_st.gfx_widgets_icons_textures[id]);
+               unsigned top = y + (i - first) * band + pad;
+               if (icon)
                {
-                  unsigned half = (j + 1) * unit;
-                  unsigned top = cy - 2 * unit + (up ? j : 3 - j) * unit;
-                  gfx_display_draw_quad(disp, info->userdata, info->dims,
-                        cx - half, top, VIDEO_SCALE_PACK(2 * half, unit),
-                        info->dims, progress, NULL);
+                  gfx_display_blend_begin(disp->dispctx, info->userdata);
+                  gfx_widgets_draw_icon(info->userdata, disp, info->dims,
+                        VIDEO_SCALE_PACK(line, line), icon, left + room - line,
+                        top, 0.0f, 1.0f, 0.0f, progress);
+                  gfx_display_blend_end(disp->dispctx, info->userdata);
                }
+               else
+                  gfx_widgets_draw_text(font, up ? "^" : "v", left + room - line / 2,
+                        baseline, info->dims, 0x40ffdaff, TEXT_ALIGN_CENTER, true);
                room -= line + pad;
                /* Keep the direction alone when the localized button
                 * name would crowd the filename. */

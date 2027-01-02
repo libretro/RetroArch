@@ -195,6 +195,14 @@ def notification_paths(name):
 
 
 def playback_paths(name):
+    if name in ("queue_up.png", "queue_down.png"):
+        # A continuous rounded stroke keeps the stem and head joined
+        # at small widget sizes. Mirror the contour for the lower cue.
+        arrow = (arc(128, 40, 17, 2.5, 3.5) + arc(211, 123, 17, 3.5, 5.5)
+                 + [(145, 81)] + arc(128, 216, 17, 0, 2)
+                 + [(111, 81)] + arc(45, 123, 17, 0.5, 2.5))
+        yield arrow if name == "queue_up.png" else [(x, 256-y) for x, y in arrow]
+        return
     from math import atan2, pi
 
     def arrow(left, right, half_height, r):
@@ -5024,7 +5032,7 @@ def asset_paths(name):
     elif name in ("menu_add.png", "menu_exit.png", "menu_info.png", "menu_check.png"):
         paths = notification_paths(name)
     elif name in ("menu_pause.png", "run.png", "resume.png", "menu_frameskip.png",
-                "menu_rewind.png", "menu_record.png"):
+                "menu_rewind.png", "menu_record.png", "queue_up.png", "queue_down.png"):
         paths = playback_paths(name)
     elif name == "clock.png" or name.startswith("battery-"):
         paths = status_paths(name)
@@ -5514,7 +5522,8 @@ paths, index, unique = [], [], {}
 for name in sorted(("menu_pause", "menu_frameskip", "menu_rewind", "resume",
                     "menu_hourglass", "menu_check", "menu_add", "menu_exit",
                     "menu_info", "menu_achievements", "menu_volume_med",
-                    "menu_volume_max", "menu_volume_min", "menu_volume_mute")):
+                    "menu_volume_max", "menu_volume_min", "menu_volume_mute",
+                    "queue_up", "queue_down")):
     add_asset(name + ".png")
 write_table(root.parents[1] / "gfx/widget_monochrome.inc", "widget_mono",
             list(unique.values()))
