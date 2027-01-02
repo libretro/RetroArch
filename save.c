@@ -393,6 +393,8 @@ static void autosave_thread(void *data)
             if (intfstream_close(file) != 0)
                written = false;
             free(file);
+            if (written)
+               written = path_sync(save->temp_path);
             ret = filestream_finish_atomic_temp(save->path,
                   save->temp_path, written);
             if (ret == 0)
@@ -1129,6 +1131,26 @@ static void savefile_recovered(const char *save, const char *path)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
+/* Writes a save beside the one before it, and only when it is whole and
+ * on the disk in its place: a crash or a power loss leaves the old one */
+static bool savefile_write(const char *path, const void *data, int64_t len,
+      bool compress)
+{
+   char tmp_path[PATH_MAX_LENGTH];
+   bool ok;
+   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+      return false;
+#if defined(HAVE_COMPRESSION)
+   if (compress)
+      ok = rzipstream_write_file(tmp_path, data, len);
+   else
+#else
+   (void)compress;
+#endif
+      ok = filestream_write_file(tmp_path, data, len);
+   return content_finish_tmp(path, ok && path_sync(tmp_path));
+}
+
 /**
  * dump_to_file_desperate:
  * @save         : the save that could not be written, to tell the player.
@@ -1302,24 +1324,8 @@ static bool content_save_ram_file(unsigned console, unsigned slot,
       s->unread = false;
    }
 
-   /* Write via a temporary file, so a crash or power loss mid-save
-    * leaves the previous save intact instead of a truncated one. */
-#if defined(HAVE_COMPRESSION)
-   if (compress)
-   {
-      char tmp_path[PATH_MAX_LENGTH];
-      if (     !filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), ram.path)
-            || !content_finish_tmp(ram.path, rzipstream_write_file(
-                  tmp_path, mem_info.data, mem_info.size)))
-         goto fail;
-   }
-   else
-#endif
-   {
-      if (!filestream_write_file_atomic(
-            ram.path, mem_info.data, mem_info.size))
-         goto fail;
-   }
+   if (!savefile_write(ram.path, mem_info.data, mem_info.size, compress))
+      goto fail;
 
    RARCH_LOG("[SRAM] %s \"%s\".\n",
          msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
@@ -1736,17 +1742,7 @@ static enum kept_result savefile_send_kept(const char *path, bool compress)
    {
       if (!savefile_file_is(&now, &note->file))
          goto end;
-#if defined(HAVE_COMPRESSION)
-      if (compress)
-      {
-         char tmp_path[PATH_MAX_LENGTH];
-         ok =  filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), note->save)
-            && content_finish_tmp(note->save,
-                  rzipstream_write_file(tmp_path, buf, len));
-      }
-      else
-#endif
-         ok = filestream_write_file_atomic(note->save, buf, len);
+      ok = savefile_write(note->save, buf, len, compress);
    }
    ret = KEPT_NO_ANSWER;
    if (ok)

@@ -183,12 +183,8 @@ bool config_append_file(config_file_t *conf, const char *path)
    return config_file_append_conf(conf, new_conf);
 }
 
-/**
- * config_file_write:
- *
- * Write the current config to a file.
- **/
-bool config_file_write(config_file_t *conf, const char *path, bool sort)
+static bool config_file_write_to(config_file_t *conf, const char *path,
+      bool sort, bool sync)
 {
    if (!conf)
       return false;
@@ -266,21 +262,16 @@ bool config_file_write(config_file_t *conf, const char *path, bool sort)
           * instead of a truncated one, and reports failure instead
           * of silently replacing a good config with a partial one.
           *
-          * Note what this does NOT cover, because the comment here
-          * used to claim it: sudden power loss.  Durability across
-          * that needs the data on the medium before the rename and
-          * the rename itself on the medium after - fsync() on the
-          * temporary before close and fsync() on the parent
-          * directory after - and neither happens here.  What
-          * survives a power cut is whatever the filesystem's own
+          * A power loss is covered for a caller that asks (@sync):
+          * the data is on the medium before the rename. Without
+          * it, what is left is whatever the filesystem's own
           * ordering happened to give, which on ext4 data=ordered is
           * usually the old file or the new one and on others is not
-          * promised at all.  Adding the two fsync()s unconditionally
-          * is not the answer either: config writes run from task
-          * handlers and land on flash on most targets, where the
-          * stall is measured in hundreds of milliseconds.  If a
-          * caller needs the guarantee it should ask for it
-          * explicitly. */
+          * promised at all.  It is not done for all: config writes
+          * run from task handlers and land on flash on most targets,
+          * where the stall is measured in hundreds of milliseconds.
+          * The directory is not synced: a rename that is lost leaves
+          * the old file. */
          _len     = strlen(path);
          tmp_path = (char*)malloc(_len + sizeof(".tmp"));
 
@@ -308,6 +299,8 @@ bool config_file_write(config_file_t *conf, const char *path, bool sort)
             wr_ok = !ferror(file);
          if (fclose(file) != 0)
             wr_ok = false;
+         if (wr_ok && sync)
+            wr_ok = path_sync(tmp_path);
 
          if (!wr_ok || filestream_rename(tmp_path, path) != 0)
          {
@@ -322,4 +315,19 @@ bool config_file_write(config_file_t *conf, const char *path, bool sort)
       }
    }
    return true;
+}
+
+/**
+ * config_file_write:
+ *
+ * Write the current config to a file.
+ **/
+bool config_file_write(config_file_t *conf, const char *path, bool sort)
+{
+   return config_file_write_to(conf, path, sort, false);
+}
+
+bool config_file_write_synced(config_file_t *conf, const char *path, bool sort)
+{
+   return config_file_write_to(conf, path, sort, true);
 }

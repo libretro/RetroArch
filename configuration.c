@@ -9262,6 +9262,90 @@ static void config_set_video_screen_inset(config_file_t *conf,
       config_unset(conf, key);
 }
 
+/* A file a power loss has emptied, or left its size and only zeros of:
+ * a config has neither */
+static bool config_file_is_ruined(const char *path)
+{
+   char ends[2][64];
+   int64_t size;
+   bool ruined = false;
+   RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!file)
+      return false;
+   size = filestream_get_size(file);
+   if (size == 0)
+      ruined = true;
+   else if (size >= (int64_t)sizeof(ends))
+      ruined =    filestream_read(file, ends[0], sizeof(ends[0]))
+                  == (int64_t)sizeof(ends[0])
+               && filestream_seek(file, size - (int64_t)sizeof(ends[1]),
+                     RETRO_VFS_SEEK_POSITION_START) == 0
+               && filestream_read(file, ends[1], sizeof(ends[1]))
+                  == (int64_t)sizeof(ends[1])
+               && (  memchr(ends[0], 0, sizeof(ends[0]))
+                  || memchr(ends[1], 0, sizeof(ends[1])));
+   filestream_close(file);
+   return ruined;
+}
+
+/* @src in the place of @dst, which stays should that fail */
+static bool config_file_put_copy(const char *src, const char *dst)
+{
+   char tmp[PATH_MAX_LENGTH];
+   return   filestream_atomic_temp_name(tmp, sizeof(tmp), dst)
+         && filestream_finish_atomic_temp(dst, tmp,
+               filestream_copy(src, tmp) == 0 && path_sync(tmp)) == 0;
+}
+
+/* The main config is kept as <config>.bak as a run found it, once, ahead
+ * of the first save. What a run starts from is long on the disk, and was
+ * good enough to start from. */
+static void config_main_keep(const char *path)
+{
+   static bool kept;
+   char bak[PATH_MAX_LENGTH];
+   size_t _len;
+   if (     kept || path_is_share(path) || !path_is_valid(path)
+         || config_file_is_ruined(path))
+      return;
+   kept = true;
+   _len = strlcpy(bak, path, sizeof(bak));
+   if (     _len + sizeof(".bak") <= sizeof(bak)
+         && strlcpy_lit(bak + _len, ".bak", sizeof(bak) - _len)
+         && !config_file_put_copy(path, bak))
+      RARCH_WARN("[Config] Could not write \"%s\".\n", bak);
+}
+
+/* and put back when the config is ruined. Not when there is none: that is
+ * how a player resets the settings. */
+static bool config_main_put_back(const char *path)
+{
+   char bak[PATH_MAX_LENGTH];
+   const char *msg;
+   size_t _len;
+   if (     path_is_share(path) || !path_is_valid(path)
+         || !config_file_is_ruined(path))
+      return false;
+   _len = strlcpy(bak, path, sizeof(bak));
+   if (_len + sizeof(".bak") > sizeof(bak))
+      return false;
+   strlcpy_lit(bak + _len, ".bak", sizeof(bak) - _len);
+   if (     !path_is_valid(bak) || config_file_is_ruined(bak)
+         || !config_file_put_copy(bak, path))
+   {
+      RARCH_ERR("[Config] \"%s\" is damaged, this session starts with the default settings.\n",
+            path);
+      return false;
+   }
+   RARCH_WARN("[Config] \"%s\" was damaged, \"%s\" is put in its place.\n",
+         path, bak);
+   msg = msg_hash_to_str(MSG_CONFIG_PUT_BACK);
+   runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   return true;
+}
+
 /* The configuration file at @path, or the default one */
 static config_file_t *config_open_file(const char *path, bool *unread)
 {
@@ -9270,6 +9354,16 @@ static config_file_t *config_open_file(const char *path, bool *unread)
    conf    = path
          ? config_file_new_present(path, unread)
          : open_default_config_file(unread);
+   {
+      const char *main_path = path_get(RARCH_PATH_CONFIG);
+      if (     conf && main_path && *main_path
+            && (!path || string_is_equal(path, main_path))
+            && config_main_put_back(main_path))
+      {
+         config_file_free(conf);
+         conf = config_file_new_present(main_path, unread);
+      }
+   }
 
 #if TARGET_OS_TV
    if (!conf && path && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
@@ -13010,7 +13104,13 @@ bool config_save_file(const char *path)
          config_unset(conf, tmp->key);
    }
 
-   ret = config_file_write(conf, path, true);
+   if (string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
+   {
+      config_main_keep(path);
+      ret = config_file_write_synced(conf, path, true);
+   }
+   else
+      ret = config_file_write(conf, path, true);
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
    /* What was just written is the baseline: no read back */
    if (ret && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))

@@ -174,6 +174,22 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 void config_file_free(config_file_t *conf) { (void)conf; }
 bool config_file_write(config_file_t *conf, const char *path, bool val)
 { (void)conf; (void)path; (void)val; return true; }
+bool config_file_write_synced(config_file_t *conf, const char *path, bool val)
+{ (void)conf; (void)path; (void)val; return true; }
+bool path_sync(const char *path) { (void)path; return true; }
+bool path_is_valid(const char *path) { (void)path; return false; }
+RFILE *filestream_open(const char *path, unsigned mode, unsigned hints)
+{ (void)path; (void)mode; (void)hints; return NULL; }
+int filestream_close(RFILE *file) { (void)file; return 0; }
+int64_t filestream_get_size(RFILE *file) { (void)file; return 0; }
+int64_t filestream_read(RFILE *file, void *data, int64_t len)
+{ (void)file; (void)data; (void)len; return -1; }
+int64_t filestream_seek(RFILE *file, int64_t offset, int whence)
+{ (void)file; (void)offset; (void)whence; return -1; }
+bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
+{ (void)s; (void)len; (void)path; return false; }
+int filestream_finish_atomic_temp(const char *path, const char *temp, bool ok)
+{ (void)path; (void)temp; (void)ok; return -1; }
 struct config_entry_list *config_get_entry(const config_file_t *conf, const char *key)
 { (void)conf; (void)key; return NULL; }
 bool config_get_uint(config_file_t *conf, const char *entry, unsigned *val)

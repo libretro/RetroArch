@@ -27,6 +27,8 @@
 #include <string.h>
 #include <time.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 /* MinGW's <sys/stat.h> defines stat (and in some configs mkdir) as
@@ -55,6 +57,8 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
+#include <compat/fopen_utf8.h>
 #if !defined(_XBOX)
 #include <windows.h>
 #endif
@@ -606,4 +610,39 @@ int64_t path_get_free_space(const char *path)
 char *path_resolve_realpath_weak(char *s, size_t len)
 {
    return (s && retro_vfs_resolve_path_impl(s, len) == 0) ? s : NULL;
+}
+
+bool path_sync(const char *path)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   FILE *file;
+   bool ok = true;
+   if (!path || !*path || strstr(path, "://"))
+      return true;
+   /* Only a handle that can write is flushed */
+   if (!(file = (FILE*)fopen_utf8(path, "rb+")))
+      return true;
+   if (_commit(_fileno(file)) != 0)
+      ok = errno != EIO && errno != ENOSPC;
+   fclose(file);
+   return ok;
+#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+   || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__HAIKU__)
+   int fd;
+   bool ok = true;
+   if (!path || !*path || strstr(path, "://"))
+      return true;
+   if ((fd = open(path, O_RDONLY)) < 0)
+      return true;
+#ifdef F_BARRIERFSYNC
+   if (fcntl(fd, F_BARRIERFSYNC) != 0)
+#endif
+   if (fsync(fd) != 0)
+      ok = errno != EIO && errno != ENOSPC;
+   close(fd);
+   return ok;
+#else
+   (void)path;
+   return true;
+#endif
 }

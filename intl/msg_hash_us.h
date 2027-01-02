@@ -35230,6 +35230,10 @@ MSG_HASH(
    "There is a newer save state in the default folder. It is not used:"
    )
 MSG_HASH(
+   MSG_CONFIG_PUT_BACK,
+   "The settings file was damaged. An earlier copy of it is used instead."
+   )
+MSG_HASH(
    MSG_CONFIG_DIRECTORY_AWAY,
    "This folder is not there. The core options, overrides and remaps in it are not used or changed until it is back:"
    )

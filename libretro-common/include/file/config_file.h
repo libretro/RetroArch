@@ -612,6 +612,10 @@ void config_unset(config_file_t *conf, const char *key);
  **/
 bool config_file_write(config_file_t *conf, const char *path, bool val);
 
+/* As config_file_write(), and the file is on the disk before it takes
+ * the place of the one before it: see path_sync(). */
+bool config_file_write_synced(config_file_t *conf, const char *path, bool val);
+
 /**
  * config_file_dump:
  *

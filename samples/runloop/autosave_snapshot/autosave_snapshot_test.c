@@ -102,6 +102,14 @@ int intfstream_close(intfstream_t *file)
    return result;
 }
 
+static char synced[PATH_MAX_LENGTH];
+static bool fail_sync;
+bool __wrap_path_sync(const char *path)
+{
+   strlcpy(synced, path, sizeof(synced));
+   return !fail_sync;
+}
+
 /* file_stream.c's, for the worker's save */
 int __real_filestream_finish_atomic_temp(const char *path,
       const char *temp_path, bool ok);
@@ -109,6 +117,12 @@ int __wrap_filestream_finish_atomic_temp(const char *path,
       const char *temp_path, bool ok)
 {
    int ret;
+   /* A save is on the disk before it takes the place of another */
+   if (ok && string_ends_with(path, ".srm"))
+   {
+      assert(!strcmp(synced, temp_path) && "a save was not synced");
+      *synced = '\0';
+   }
    if (strcmp(path, "unused.srm"))
       return __real_filestream_finish_atomic_temp(path, temp_path, ok);
    assert(!strcmp(temp_path, "unused.srm.tmp"));
@@ -328,6 +342,18 @@ static bool file_is(const char *path, int value)
       && bytes_are((const unsigned char*)buf, sizeof(mem0), value);
    free(buf);
    return ok;
+}
+
+/* As in tasks/task_save.c */
+bool content_finish_tmp(const char *path, bool ok)
+{
+   char tmp_path[PATH_MAX_LENGTH];
+   int ret;
+   assert(filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path));
+   ret = filestream_finish_atomic_temp(path, tmp_path, ok);
+   if (ret == 1 && path_is_valid(path))
+      filestream_delete(tmp_path);
+   return ret == 0;
 }
 
 static void remove_save_files(void)
@@ -806,6 +832,20 @@ static void test_recovery_loaded(void)
       assert(event_save_files(true, false, NULL, NULL)
             && started_with(0x14) && !told_load);
    }
+
+   /* The disk did not take it: the save before it stays */
+   memset(mem0, 0x11, sizeof(mem0));
+   assert(filestream_write_file(T "/a.srm", mem0, sizeof(mem0)));
+   assert(started_with(0x11) && !told_load);
+   memset(mem0, 0x12, sizeof(mem0));
+   fail_sync    = true;
+   told_path[0] = '\0';
+   assert(!event_save_files(true, false, NULL, NULL) && *told_path);
+   fail_sync    = false;
+   assert(file_is(T "/a.srm", 0x11) && file_is(told_path, 0x12));
+   assert(!path_is_valid(T "/a.srm.tmp"));
+   assert(event_save_files(true, false, NULL, NULL)
+         && file_is(T "/a.srm", 0x12) && !path_is_valid(told_path));
 
    /* Another device saved meanwhile */
    session_not_saved(0x11, 0x12);
