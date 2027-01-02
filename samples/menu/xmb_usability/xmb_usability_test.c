@@ -16,6 +16,8 @@
 #include "../../../menu/drivers/xmb.c"
 #include "../../../menu/menu_icon_policy.h"
 #include "../../../menu/menu_cbs.h"
+#include "../../../paths.h"
+#include "../../../runloop.h"
 #undef gfx_animation_ticker_smooth_view
 #undef gfx_animation_ticker_view
 #undef gfx_animation_ticker_smooth
@@ -5992,7 +5994,13 @@ static void test_playlist_action(xmb_handle_t *xmb)
 static void test_quick_menu_detection(menu_rows_t *stack, menu_rows_t *list,
       menu_handle_t *driver)
 {
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   enum rarch_core_type core = runloop->current_core_type;
+   char content[PATH_MAX_LENGTH];
+   char deferred[sizeof(driver->deferred_path)];
    const char *saved = list->list[0].label;
+   strlcpy(content, path_get(RARCH_PATH_CONTENT), sizeof(content));
+   strlcpy(deferred, driver->deferred_path, sizeof(deferred));
    list->list[0].label = (char*)MENU_ENUM_LABEL_RESTART_CONTENT_STR;
    menu_rows_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, 0, 0, 0);
    CHECK(!menu_is_running_quick_menu() && !menu_quick_stack_root(stack, driver),
@@ -6011,9 +6019,26 @@ static void test_quick_menu_detection(menu_rows_t *stack, menu_rows_t *list,
    menu_rows_pop(stack, NULL);
    menu_rows_pop(stack, NULL);
    menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 0, 0);
+   runloop->current_core_type = CORE_TYPE_PLAIN;
+   path_set(RARCH_PATH_CONTENT, "Alpha.nes");
+   strlcpy(driver->deferred_path, "Beta.nes", sizeof(driver->deferred_path));
    list->list[0].label = (char*)MENU_ENUM_LABEL_RUN_STR;
    CHECK(!menu_is_running_quick_menu() && !menu_quick_stack_root(stack, driver),
          "Inactive playlist actions are separate from the running game");
+   strlcpy(driver->deferred_path, "Alpha.nes", sizeof(driver->deferred_path));
+   list->list[0].label = (char*)MENU_ENUM_LABEL_RESTART_CONTENT_STR;
+   CHECK(menu_is_running_quick_menu() && menu_quick_stack_root(stack, driver) == 2,
+         "Running History entry is the Quick Menu even with Resume hidden");
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_SAVESTATE_LIST_STR, 0, 0, 0);
+   CHECK(menu_quick_stack_root(stack, driver) == 2,
+         "Reopening History Save States preserves the running entry");
+   runloop->current_core_type = CORE_TYPE_DUMMY;
+   CHECK(!menu_quick_stack_root(stack, driver),
+         "A stale History path cannot identify a game after unload");
+   menu_rows_pop(stack, NULL);
+   runloop->current_core_type = core;
+   path_set(RARCH_PATH_CONTENT, content);
+   strlcpy(driver->deferred_path, deferred, sizeof(driver->deferred_path));
    menu_rows_pop(stack, NULL);
    menu_rows_pop(stack, NULL);
    list->list[0].label = (char*)saved;
