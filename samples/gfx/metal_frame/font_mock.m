@@ -97,6 +97,8 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
 
 typedef struct {
    MTLRenderPipelineDescriptor *library, *device;
+   struct metal_effect *effects;
+   unsigned bloom_dims;
    RArchMetalRenderPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    id stock[2];
@@ -132,6 +134,45 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 #define RARCH_WARN(...) ((void)0)
 /* HDR */
 /* MENU */
+enum { GFX_EFFECT_MESH = 1, GFX_EFFECT_RIBBON = 8 };
+typedef struct {
+   const char *metal_vertex, *metal_fragment;
+   unsigned flags;
+} gfx_display_effect_desc_t;
+/* EFFECT_TYPE */
+/* EFFECT_INSTALL */
+/* EFFECT_STATE */
+
+static void check_effect(bool hdr, unsigned flags)
+{
+   metal_context_t ctx = {0};
+   gfx_display_effect_desc_t desc = { "stock_vertex", "effect", flags };
+   bool mesh = (flags & GFX_EFFECT_MESH) != 0;
+   bool glow = (flags & GFX_EFFECT_RIBBON) != 0;
+   ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
+   ctx.hdr_enabled = hdr;
+   metal_effect_t *fx = metal_context_install_effect(&ctx, &desc);
+   assert(fx && builds == (mesh ? 2u : 1u) * (!hdr && glow ? 2u : 1u));
+   for (unsigned i = 0; i < 2; i++)
+   {
+      id state = metal_context_effect_state(&ctx, fx, i);
+      assert([state isEqual:hdr ? @"effect-1" : @"effect-0"]);
+      assert(state == (hdr ? fx->states_f16[mesh ? i : 1] : fx->states[mesh ? i : 1]));
+      if (glow)
+      {
+         ctx.bloom_dims = 1;
+         assert([(id)metal_context_effect_state(&ctx, fx, i) isEqual:@"effect-1"]);
+         ctx.bloom_dims = 0;
+      }
+   }
+   metal_effect_free(fx);
+   ctx.effects = NULL;
+   fail = true;
+   assert(!metal_context_install_effect(&ctx, &desc) && !ctx.effects);
+   fail = false;
+   [ctx.library release];
+   builds = 0;
+}
 typedef int MTLBlendFactor;
 enum { MTLBlendFactorZero = 0 };
 typedef struct {
@@ -333,6 +374,12 @@ int main(void)
       check_hdr_states(MTLPixelFormatRGB10A2Unorm, true);
       check_hdr_states(MTLPixelFormatRGBA16Float, false);
       check_hdr_states(MTLPixelFormatRGBA16Float, true);
+      for (unsigned hdr = 0; hdr < 2; hdr++)
+      {
+         check_effect(hdr, 0);
+         check_effect(hdr, GFX_EFFECT_MESH);
+         check_effect(hdr, GFX_EFFECT_MESH | GFX_EFFECT_RIBBON);
+      }
       check_menu_states(false);
       check_menu_states(true);
       ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];

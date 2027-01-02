@@ -1947,13 +1947,15 @@ static void *metal_context_install_effect(metal_context_t *context,
    metal_effect_t *fx;
    MTLRenderPipelineDescriptor *psd;
    MTLRenderPipelineColorAttachmentDescriptor *ca;
-   bool mesh;
+   bool mesh, need_f16;
    if (!desc || !desc->metal_vertex || !desc->metal_fragment || !context->library)
       return NULL;
    mesh = (desc->flags & GFX_EFFECT_MESH) != 0;
+   /* Only ribbon glow draws into an FP16 target in SDR mode. */
+   need_f16 = context->hdr_enabled || (desc->flags & GFX_EFFECT_RIBBON);
    psd  = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    ca   = psd.colorAttachments[0];
-   /* As the stock pipelines: BGRA8Unorm, the SDR overlay or the drawable */
+   /* The FP16 helper temporarily overrides the SDR target format. */
    ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
    ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
    ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
@@ -1977,19 +1979,25 @@ static void *metal_context_install_effect(metal_context_t *context,
    if (mesh)
    {
       ca.blendingEnabled           = NO;
-      RARCH_STRUCT_ASSIGN(fx->states[0], RARCH_AUTORELEASE_R(
-               [context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
-      RARCH_STRUCT_ASSIGN(fx->states_f16[0],
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
+      if (!context->hdr_enabled)
+         RARCH_STRUCT_ASSIGN(fx->states[0], RARCH_AUTORELEASE_R(
+                  [context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
+      if (need_f16)
+         RARCH_STRUCT_ASSIGN(fx->states_f16[0],
+               RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
       ca.sourceRGBBlendFactor      = MTLBlendFactorOne;
       ca.destinationRGBBlendFactor = MTLBlendFactorOne;
    }
    ca.blendingEnabled              = YES;
-   RARCH_STRUCT_ASSIGN(fx->states[1],
-         RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err)));
-   RARCH_STRUCT_ASSIGN(fx->states_f16[1],
-         RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-   if (!fx->states[1] || (mesh && !fx->states[0]))
+   if (!context->hdr_enabled)
+      RARCH_STRUCT_ASSIGN(fx->states[1],
+            RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err)));
+   if (need_f16)
+      RARCH_STRUCT_ASSIGN(fx->states_f16[1],
+            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
+   if (context->hdr_enabled
+         ? (!fx->states_f16[1] || (mesh && !fx->states_f16[0]))
+         : (!fx->states[1] || (mesh && !fx->states[0])))
    {
       RARCH_ERR("[Metal] Error creating a menu effect's pipeline state %s.\n",
             err ? err.localizedDescription.UTF8String : "");
@@ -2009,12 +2017,12 @@ static id<MTLRenderPipelineState> metal_context_effect_state(metal_context_t *co
    unsigned i               = blend ? 1 : 0;
    if (!fx)
       return nil;
-   if (!fx->states[i])
+   if (!(fx->flags & GFX_EFFECT_MESH))
       i = 1;
    /* The glow's small images are RGBA16Float */
-   if (context->bloom_dims)
+   if (context->hdr_enabled || context->bloom_dims)
       return fx->states_f16[i];
-   return context->hdr_enabled && fx->states_f16[i] ? fx->states_f16[i] : fx->states[i];
+   return fx->states[i];
 }
 
 /* The overlay pipeline for an RGBA16Float (linear scRGB) texture while
