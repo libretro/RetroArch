@@ -1012,8 +1012,8 @@ typedef struct
 
    struct
    {
-      D3D12Resource            vbo;
-      D3D12_VERTEX_BUFFER_VIEW vbo_view;
+      d3d12_vertex_t          *quads;
+      float                    quad_alpha[D3D12_FRAMES];
       d3d12_texture_t          texture;
 
       DXGI_FORMAT             source_format;
@@ -7747,10 +7747,11 @@ static void d3d12_gfx_free(void* data)
    Release(d3d12->hdr.pso_readback);
 #endif
 
+   if (d3d12->menu.quads)
+      D3D12Unmap(d3d12->frame.vbo, 0, NULL);
    Release(d3d12->frame.vbo);
    Release(d3d12->filter.history[0].handle);
    Release(d3d12->filter.history[0].upload_buffer);
-   Release(d3d12->menu.vbo);
    d3d12_release_texture(d3d12, &d3d12->menu.texture);
    d3d12_release_texture(d3d12, &d3d12->sprites.white);
 
@@ -8524,11 +8525,12 @@ static void d3d12_init_queue(d3d12_video_t* d3d12)
    d3d12->queue.fenceEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
 }
 
-static void d3d12_create_fullscreen_quad_vbo(D3D12Device device,
-      D3D12_HEAP_TYPE type, D3D12_VERTEX_BUFFER_VIEW* view, D3D12Resource* vbo)
+static bool d3d12_create_fullscreen_quad_vbo(d3d12_video_t *d3d12)
 {
-   D3D12_RANGE read_range;
-   void *vertex_data_begin                = NULL;
+   D3D12_VERTEX_BUFFER_VIEW *view = &d3d12->frame.vbo_view;
+   D3D12_RANGE read_range = {0, 0};
+   d3d12_vertex_t *mapped = NULL;
+   unsigned i;
    static const d3d12_vertex_t vertices[] = {
       { { 0.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
       { { 0.0f, 1.0f }, { 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
@@ -8541,16 +8543,23 @@ static void d3d12_create_fullscreen_quad_vbo(D3D12Device device,
       { { 1.0f,   1.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
    };
 
-   view->SizeInBytes    = sizeof(vertices);
-   view->StrideInBytes  = sizeof(*vertices);
-   view->BufferLocation = d3d12_create_buffer(device, type, view->SizeInBytes, vbo);
-
-   read_range.Begin     = 0;
-   read_range.End       = 0;
-
-   D3D12Map(*vbo, 0, &read_range, &vertex_data_begin);
-   memcpy(vertex_data_begin, vertices, sizeof(vertices));
-   D3D12Unmap(*vbo, 0, NULL);
+   /* Keep the two immutable frame quads first. Each in-flight frame
+    * owns four more vertices for the software menu's opacity. */
+   view->SizeInBytes = sizeof(vertices) + D3D12_FRAMES * 4 * sizeof(*vertices);
+   view->StrideInBytes = sizeof(*vertices);
+   view->BufferLocation = d3d12_create_buffer(d3d12->device, d3d12->cpu_write_heap,
+         view->SizeInBytes, &d3d12->frame.vbo);
+   if (!view->BufferLocation || FAILED(D3D12Map(d3d12->frame.vbo, 0,
+               &read_range, (void**)&mapped)) || !mapped)
+      return false;
+   memcpy(mapped, vertices, sizeof(vertices));
+   d3d12->menu.quads = mapped + countof(vertices);
+   for (i = 0; i < D3D12_FRAMES; i++)
+   {
+      memcpy(d3d12->menu.quads + 4 * i, vertices, 4 * sizeof(*vertices));
+      d3d12->menu.quad_alpha[i] = 1.0f;
+   }
+   return true;
 }
 
 static void d3d12_set_hw_render_texture(void* data, ID3D12Resource* texture, DXGI_FORMAT format)
@@ -9234,8 +9243,8 @@ static void *d3d12_gfx_init(const video_info_t* video)
                &white, &d3d12->sprites.white);
    }
 
-   d3d12_create_fullscreen_quad_vbo(d3d12->device, d3d12->cpu_write_heap, &d3d12->frame.vbo_view, &d3d12->frame.vbo);
-   d3d12_create_fullscreen_quad_vbo(d3d12->device, d3d12->cpu_write_heap, &d3d12->menu.vbo_view, &d3d12->menu.vbo);
+   if (!d3d12_create_fullscreen_quad_vbo(d3d12))
+      goto error;
 
    /* capacity sprites a slot */
    d3d12->sprites.capacity                = 16 * 1024;
@@ -13012,6 +13021,21 @@ static void d3d12_sprites_begin(d3d12_video_t *d3d12)
 }
 
 #ifdef HAVE_MENU
+/* Frame begin has retired this slot. Change only its four alpha
+ * values, leaving the previous frame and both stock quads untouched. */
+static unsigned d3d12_menu_quad(d3d12_video_t *d3d12)
+{
+   unsigned slot = d3d12->queue.slot;
+   if (d3d12->menu.quad_alpha[slot] != d3d12->menu.alpha)
+   {
+      unsigned i;
+      for (i = 0; i < 4; i++)
+         d3d12->menu.quads[4 * slot + i].color[3] = d3d12->menu.alpha;
+      d3d12->menu.quad_alpha[slot] = d3d12->menu.alpha;
+   }
+   return 8 + 4 * slot;
+}
+
 static void d3d12_menu_texture_draw(d3d12_video_t *d3d12)
 {
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
@@ -13074,9 +13098,9 @@ static void d3d12_menu_texture_draw(d3d12_video_t *d3d12)
             d3d12->menu.texture.gpu_descriptor[0]);
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_SAMPLER_T,
             d3d12->menu.texture.sampler);
-      cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->menu.vbo_view);
+      cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
       cmd->lpVtbl->IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-      cmd->lpVtbl->DrawInstanced(cmd, 4, 1, 0, 0);
+      cmd->lpVtbl->DrawInstanced(cmd, 4, 1, d3d12_menu_quad(d3d12), 0);
       d3d12_sprites_begin(d3d12);
       cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->chain.viewport);
       cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->chain.scissorRect);
@@ -16221,7 +16245,6 @@ static void d3d12_set_menu_texture_frame(
    unsigned slot;
    unsigned upload = 0;
    bool loan = false;
-   bool update_quad;
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
    d3d12_video_t* d3d12    = (d3d12_video_t*)data;
@@ -16263,14 +16286,13 @@ static void d3d12_set_menu_texture_frame(
       d3d12->menu.upload = 0;
       d3d12->menu.texture.dirty = false;
    }
-   update_quad = d3d12->menu.alpha != alpha
-      || !(loan || (upload
+   /* Only a replacement texture or a shared upload needs the last
+    * frame to finish. A retired loan has its own storage. */
+   if (!loan && !(upload
             && d3d12->menu.texture.desc.Width == width
             && d3d12->menu.texture.desc.Height == height
             && d3d12->menu.source_format == format
-            && d3d12->menu.texture.desc.Format == native_format));
-   /* Retired loans need no wait unless the shared quad changes. */
-   if (update_quad)
+            && d3d12->menu.texture.desc.Format == native_format))
       d3d12_fence_wait(d3d12, d3d12->queue.frameSignal);
 
    if (
@@ -16321,25 +16343,6 @@ static void d3d12_set_menu_texture_frame(
    }
 
    d3d12->menu.alpha = alpha;
-
-   if (update_quad)
-   {
-      D3D12_RANGE read_range;
-      d3d12_vertex_t* v          = NULL;
-
-      read_range.Begin           = 0;
-      read_range.End             = 0;
-      /* (a removed device maps nothing) */
-      if (     SUCCEEDED(D3D12Map(d3d12->menu.vbo, 0, &read_range, (void**)&v))
-            && v)
-      {
-         v[0].color[3]           = alpha;
-         v[1].color[3]           = alpha;
-         v[2].color[3]           = alpha;
-         v[3].color[3]           = alpha;
-         D3D12Unmap(d3d12->menu.vbo, 0, NULL);
-      }
-   }
 
    d3d12->menu.texture.sampler = settings->bools.menu_linear_filter
       ? d3d12->samplers[RARCH_FILTER_LINEAR][RARCH_WRAP_DEFAULT]

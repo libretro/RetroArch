@@ -9,7 +9,8 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/d3d12.c").read_text(encoding="utf-8")
 functions = ""
-for name in ("static void d3d12_menu_mapping(",
+for name in ("static unsigned d3d12_menu_quad(",
+             "static void d3d12_menu_mapping(",
              "static void *d3d12_get_menu_framebuffer(",
              "static void d3d12_set_menu_texture_frame(",
              "static bool d3d12_frame_mem_ready(",
@@ -76,8 +77,8 @@ static void create_srv(struct device *device, void *resource,
    mappings++;
 }
 typedef struct {
-   struct { d3d12_texture_t texture; DXGI_FORMAT source_format; void *vbo; float alpha; unsigned upload; } menu;
-   struct { struct fence *fence; UINT64 frameSignal, fenceValue; } queue;
+   struct { d3d12_texture_t texture; DXGI_FORMAT source_format; d3d12_vertex_t *quads; float quad_alpha[2], alpha; unsigned upload; } menu;
+   struct { struct fence *fence; UINT64 frameSignal, fenceValue; unsigned slot; } queue;
    struct { D3D12Resource buffer; void *mapped; UINT64 size, fence; bool menu, pending; } frame_mem[D3D12_FRAME_MEM_MAX];
    struct { int srv_heap; } desc;
    void *device;
@@ -91,7 +92,7 @@ static int copied_src_pitch;
 static unsigned copied_format;
 static unsigned refuse;
 static uint8_t uploads[2][512 * 4];
-static d3d12_vertex_t vertices[4];
+static d3d12_vertex_t vertices[8];
 static settings_t *config_get_ptr(void) { return &settings; }
 static UINT64 get_completed(struct fence *fence) { (void)fence; return completed; }
 static void d3d12_fence_wait(d3d12_video_t *d, UINT64 value)
@@ -138,8 +139,6 @@ static void dxgi_copy(unsigned w, unsigned h, DXGI_FORMAT src_format,
    copied_format = src_format;
 }
 #define SUCCEEDED(hr) ((hr) >= 0)
-#define D3D12Map(vbo, sub, range, out) ((void)(vbo), (void)(sub), (void)(range), *(out) = vertices, 0)
-#define D3D12Unmap(vbo, sub, range) ((void)(vbo), (void)(sub), (void)(range))
 static void *d3d12_texture_lend(void *data, uintptr_t id, unsigned slot,
       size_t tight_pitch, size_t *out_pitch)
 {
@@ -220,9 +219,16 @@ int main(void)
             for (x = 0; x < 65; x++)
                ((uint16_t*)((uint8_t*)loan + y * pitch))[x] = 0x1234;
       }
+      d.menu.quads = vertices;
+      maps = waits;
       d3d12_set_menu_texture_frame(&d, loan, mode, dims, 0.5f);
+      assert(waits == maps && d3d12_menu_quad(&d) == 8);
       assert(copies == 1 && t->pending == 1 && t->dirty);
-      assert(vertices[0].color[3] == 0.5f);
+      d.queue.slot = 1;
+      d.menu.alpha = 0.25f;
+      assert(d3d12_menu_quad(&d) == 12);
+      assert(vertices[0].color[3] == 0.5f && vertices[3].color[3] == 0.5f);
+      assert(vertices[4].color[3] == 0.25f && vertices[7].color[3] == 0.25f);
       assert(mappings == (mode ? 0 : 1));
       if (!mode)
       {
