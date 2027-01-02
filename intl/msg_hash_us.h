@@ -43582,6 +43582,18 @@ MSG_HASH(
    "Untested"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_MISMATCH,
+   "Expected %s     Received %s"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_USE_INPUT,
+   "Use Received Input"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_UNKNOWN,
+   "Unsupported key"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_GUIDED,
    "Guided Test"
    )

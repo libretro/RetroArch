@@ -222,14 +222,10 @@ static void overlay_canvas_picker_input(struct canvas_repeat *r,
 
 /* Poll the same physical keyboard state as the menu bind screen.
  * Mapped keyboard bits in legend_held must not become pad assignments. */
-static unsigned overlay_canvas_capture_key(void)
+static unsigned overlay_canvas_first_key(const uint32_t *keys)
 {
-   uint32_t keys[(RETROK_LAST+31)/32] = {0};
    unsigned i;
-   if (!input_driver_has_device_state())
-      return 0;
-   input_driver_bind_capture_keys(0, keys);
-   for (i = 0; i < ARRAY_SIZE(keys); i++)
+   for (i = 0; i < (RETROK_LAST+31)/32; i++)
       if (keys[i])
       {
          unsigned bit;
@@ -238,6 +234,15 @@ static unsigned overlay_canvas_capture_key(void)
                return 32*i+bit;
       }
    return 0;
+}
+
+static unsigned overlay_canvas_capture_key(void)
+{
+   uint32_t keys[(RETROK_LAST+31)/32] = {0};
+   if (!input_driver_has_device_state())
+      return 0;
+   input_driver_bind_capture_keys(0, keys);
+   return overlay_canvas_first_key(keys);
 }
 
 static unsigned overlay_canvas_capture_id(unsigned key)
@@ -915,6 +920,9 @@ static bool overlay_canvas_guide_next(struct canvas_repeat *r, retro_time_t now)
       if (!(flags & CANVAS_MODIFIED) || (flags & (CANVAS_TESTED | CANVAS_UNASSIGNED)))
          continue;
       r->batch_active = edit->index;
+      r->binding[0] = 0;
+      r->capture_key = r->capture_mask = 0;
+      r->capture_invalid = false;
       snprintf(r->batch_label, sizeof(r->batch_label),
             msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_TARGET), edit->index+1,
             overlay_editor_name(edit->index), edit->binding);
@@ -979,10 +987,104 @@ static void overlay_canvas_batch_test_end(struct canvas_repeat *r)
    struct canvas_bank *bank = overlay_canvas.bank;
    unsigned i;
    overlay_canvas_capture_end(r);
-   r->testing = r->guided = false;
+   r->testing = r->guided = r->mismatch = false;
    r->reviewing = true;
    for (i = 0; i < bank->count; i++)
       bank->sprites[i].lab_down = false;
+   overlay_canvas_batch_publish();
+}
+
+/* Record the fullest chord seen before release. A partial chord can
+ * still become the expected input, so it must not open a dialog yet. */
+static void overlay_canvas_guide_sample(struct canvas_repeat *r, unsigned pad,
+      unsigned key, bool neutral)
+{
+   if (key && !r->capture_mask && !r->capture_key)
+   {
+      r->capture_key = overlay_canvas_capture_id(key);
+      r->capture_invalid = !r->capture_key;
+   }
+   if (pad && !r->capture_key && (pad & r->capture_mask) == r->capture_mask)
+      r->capture_mask = pad;
+   if (!neutral || (!r->capture_key && !r->capture_mask &&
+            !r->capture_invalid && !*r->binding))
+      return;
+   if (r->capture_key)
+      snprintf(r->binding, sizeof(r->binding), "%s", canvas_sequence_buttons[r->capture_key]);
+   else if (r->capture_mask)
+   {
+      unsigned i;
+      r->binding[0] = 0;
+      for (i = 0; i < canvas_pick_first[2]; i++)
+      {
+         unsigned bit = overlay_canvas_picker_mask(i);
+         if (!(bit & (bit-1)) && (bit & r->capture_mask))
+         {
+            size_t len = strlen(r->binding);
+            snprintf(r->binding+len, sizeof(r->binding)-len, "%s%s",
+                  len ? "|" : "", canvas_sequence_buttons[i]);
+         }
+      }
+   }
+   overlay_canvas_capture_end(r);
+   r->mismatch = true;
+   r->tool = 0;
+   snprintf(r->conflict_label, sizeof(r->conflict_label),
+         msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_MISMATCH),
+         overlay_canvas.bank->edits[r->guide_next-1].binding,
+         *r->binding ? r->binding : msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_UNKNOWN));
+   overlay_canvas.bank->refresh = true;
+}
+
+/* Return corrections to Review, including changes to a second control
+ * made by Swap or Replace. Nothing is applied to the document here. */
+static void overlay_canvas_guide_correct(struct canvas_repeat *r, unsigned choice)
+{
+   r->correcting = false;
+   r->issue_target = true;
+   overlay_canvas_batch_accept(r, choice);
+   r->reviewing = r->modified != 0;
+   r->review_pos = 0;
+   r->review_tool = 5;
+}
+
+static void overlay_canvas_guide_prompt(struct menu_state *menu_st,
+      enum menu_action action, bool tap, bool down, bool right, int x, int w)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   unsigned slots = *r->binding ? 3 : 2;
+   if (right || action == MENU_ACTION_CANCEL)
+      r->tool = slots-1;
+   else if (tap)
+      r->tool = (unsigned)x*slots/w;
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+   {
+      r->tool = (r->tool + (action == MENU_ACTION_LEFT ? slots-1 : 1)) % slots;
+      overlay_canvas_batch_publish();
+      return;
+   }
+   else if (down || action != MENU_ACTION_OK)
+      return;
+   if (!r->tool)
+   {
+      r->mismatch = false;
+      r->guide_next--;
+      overlay_canvas_capture_begin(r, menu_st, down);
+      overlay_canvas_guide_next(r, menu_st->current_time_us);
+   }
+   else if (r->tool == slots-1)
+   {
+      overlay_canvas_batch_test_end(r);
+      return;
+   }
+   else
+   {
+      r->testing = r->guided = r->mismatch = false;
+      r->batch_pos = r->guide_next-1;
+      r->correcting = overlay_canvas_batch_conflict(r);
+      if (!r->correcting)
+         overlay_canvas_guide_correct(r, 1);
+   }
    overlay_canvas_batch_publish();
 }
 
@@ -999,7 +1101,7 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
    float sy = ((int)VIDEO_POS_Y(pos)-view->y)/(float)MAX(1, view->h);
    bool second = overlay_canvas.second_down &&
          menu_st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
-   unsigned i, buttons = 0, pad = menu_st->legend_held[0] & 0xffff;
+   unsigned i, key = 0, buttons = 0, pad = menu_st->legend_held[0] & 0xffff;
    retro_time_t remain = r->capture_until-menu_st->current_time_us;
    if (input_driver_has_device_state())
       input_driver_bind_capture_keys(0, keys);
@@ -1038,6 +1140,8 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
       size_t used = 0;
       if (!r->guided)
          r->batch_label[0] = 0;
+      else
+         key = overlay_canvas_first_key(keys);
       for (i = 0; i < bank->count; i++)
       {
          const struct canvas_sprite *s = &bank->sprites[i];
@@ -1059,7 +1163,17 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
                (s->test_key && s->test_key < RETROK_LAST &&
                   (keys[s->test_key/32] & (1u << (s->test_key%32))));
          if (r->guided && i != r->batch_active)
+         {
+            if (hit && (down || second) && s->test_edit && (mask || s->test_key))
+            {
+               char value[96];
+               const char *binding = overlay_canvas_batch_value(&bank->edits[s->test_edit-1],
+                     value, sizeof(value));
+               if (!overlay_canvas_same_binding(binding, bank->edits[r->guide_next-1].binding))
+                  snprintf(r->binding, sizeof(r->binding), "%s", binding);
+            }
             hit = false;
+         }
          if (hit != s->lab_down)
             bank->refresh = true;
          s->lab_down = hit;
@@ -1086,6 +1200,8 @@ static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
             used = strlen(r->batch_label);
          }
       }
+      if (r->guided && r->capture_ready)
+         overlay_canvas_guide_sample(r, pad, key, !pad && !key && !down && !second);
    }
    overlay_canvas_publish();
 }
@@ -1096,6 +1212,24 @@ static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
    int w = VIDEO_SCALE_W(dims);
    int font = MAX(1, MIN(w/64, bar/3));
    char timer[16], progress[96];
+   if (r->mismatch)
+   {
+      unsigned i, slots = *r->binding ? 3 : 2;
+      for (i = 0; i < slots; i++)
+      {
+         enum msg_hash_enums id = !i ? MSG_OVERLAY_EDIT_BATCH_RETRY :
+               i == slots-1 ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK :
+               MSG_OVERLAY_EDIT_BATCH_USE_INPUT;
+         bool focus = i == r->tool;
+         rect(ctx, dims, i*w/slots, 0, w/slots, bar, focus ? 0xff48dacc : 0xff343c47);
+         label(ctx, dims, (2*i+1)*w/(2*slots), bar/2, font,
+               msg_hash_to_str(id), focus ? 0xff101418 : 0xffffffff);
+      }
+      rect(ctx, dims, 0, bar, w, bar, 0xff101418);
+      label(ctx, dims, w/2, bar+bar/2, MAX(1, MIN(font, w/((int)strlen(r->conflict_label)+1))),
+            r->conflict_label, 0xffff926a);
+      return;
+   }
    snprintf(progress, sizeof(progress), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_COVERAGE),
          r->tested, r->testable);
    snprintf(timer, sizeof(timer), "%us", r->seconds);
@@ -1282,7 +1416,10 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    bool tap = press && x >= 0 && x < w && y >= 0 && y < bar;
    if (r->testing)
    {
-      overlay_canvas_batch_test_input(menu_st, tap, down, right, x, y, view);
+      if (r->mismatch)
+         overlay_canvas_guide_prompt(menu_st, action, tap, down, right, x, w);
+      else
+         overlay_canvas_batch_test_input(menu_st, tap, down, right, x, y, view);
       return;
    }
    if (r->reviewing)
@@ -1296,13 +1433,26 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
       if (right || action == MENU_ACTION_CANCEL)
       {
          r->conflict_options = 0;
+         if (r->correcting)
+         {
+            r->correcting = false;
+            r->reviewing = true;
+         }
          r->tool = 3;
       }
       else if (tap || (!down && action == MENU_ACTION_OK))
       {
          unsigned choice = tap ? (unsigned)x*n/w : r->tool;
          r->conflict_options = 0;
-         listen = !choice || overlay_canvas_batch_accept(r, choice);
+         if (r->correcting && choice)
+            overlay_canvas_guide_correct(r, choice);
+         else if (r->correcting)
+         {
+            r->correcting = false;
+            overlay_canvas_batch_test_begin(menu_st, down, true);
+         }
+         else
+            listen = !choice || overlay_canvas_batch_accept(r, choice);
       }
       else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
          r->tool = (r->tool + (action == MENU_ACTION_LEFT ? n-1 : 1)) % n;

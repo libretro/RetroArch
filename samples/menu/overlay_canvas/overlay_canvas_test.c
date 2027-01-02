@@ -2786,6 +2786,54 @@ static void check_marquee_move(bool reverse)
       point(&menu, dims, 120, 210, true, MENU_ACTION_NOOP);
       point(&menu, dims, 120, 210, false, MENU_ACTION_NOOP);
       assert(r->batch_active == 0 && !mapping_blocked);
+      /* Corrections are explicit, remain drafts, and use the same
+       * conflict policy as capture. */
+      overlay_canvas_batch_stage(r, &overlay_canvas.bank->edits[0], reverse ? "a" : "retrok_z");
+      if (reverse)
+         overlay_canvas_batch_stage(r, &overlay_canvas.bank->edits[1], "retrok_z");
+      assert(overlay_canvas_batch_scan(r));
+      point(&menu, dims, 550, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 550, 2, false, MENU_ACTION_NOOP);
+      point(&menu, dims, 470, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 470, 2, false, MENU_ACTION_NOOP);
+      assert(r->guided && r->batch_active == 2);
+      menu.legend_held[0] = 1;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+      assert(!r->mismatch && mapping_blocked);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      assert(r->mismatch && !mapping_blocked && !r->tested && !strcmp(r->binding, "b"));
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      assert(r->guided && !r->mismatch && mapping_blocked);
+      if (reverse)
+         capture_code = RETROK_z;
+      else
+      {
+         menu.legend_held[0] = 1u << 8;
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         menu.legend_held[0] |= 1u << 9;
+      }
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(!r->mismatch);
+      capture_code = menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(r->mismatch && !strcmp(r->binding, reverse ? "retrok_z" : "a|x"));
+      assert(!strcmp(overlay_canvas.bank->edits[0].binding, reverse ? "a" : "retrok_z"));
+      point(&menu, dims, 300, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 300, 2, false, MENU_ACTION_NOOP);
+      if (reverse)
+      {
+         assert(r->correcting && r->conflict_options == 4 && r->conflict_pos == 1);
+         point(&menu, dims, 375, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 375, 2, false, MENU_ACTION_NOOP);
+         assert(!strcmp(overlay_canvas.bank->edits[1].binding, "a"));
+      }
+      assert(r->reviewing && !r->testing && !r->correcting && !mapping_blocked);
+      assert(!r->tested && !strcmp(overlay_canvas.bank->edits[0].binding, reverse ? "retrok_z" : "a|x"));
+      point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+      overlay_canvas_batch_open(&menu, selected, false);
       /* A shared key must be released between guided targets. */
       overlay_canvas_batch_stage(r, &overlay_canvas.bank->edits[0], "retrok_z");
       overlay_canvas_batch_stage(r, &overlay_canvas.bank->edits[1], "nul");

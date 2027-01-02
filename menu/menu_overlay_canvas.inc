@@ -260,7 +260,7 @@ struct canvas_repeat
    bool issue_target, no_match, reviewing, testing;
    unsigned review_pos, review_tool, tested, testable;
    unsigned guide_next;
-   bool guided;
+   bool guided, mismatch, correcting;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];
