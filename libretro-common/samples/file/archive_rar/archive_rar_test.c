@@ -186,15 +186,16 @@ static void check_list(const char *dir)
       free(list);
    }
 
-   /* Solid: only the first member stands alone, the rest are passed
-    * over rather than listed and then refused. */
+   /* Solid: each member goes on from those before it */
    archive_path(path, sizeof(path), dir, "rar5_multiple_files_solid.rar", NULL);
    if (!(list = file_archive_read_paths(path, NULL)))
       fail("list rar5_multiple_files_solid.rar", "no list");
    else
    {
-      if (list->size != 1 || !list_has(list, "test1.bin"))
-         fail("list rar5_multiple_files_solid.rar", "not its first member alone");
+      if (     list->size != 4
+            || !list_has(list, "test1.bin")
+            || !list_has(list, "test4.bin"))
+         fail("list rar5_multiple_files_solid.rar", "not its four members");
       free(list);
    }
 }
@@ -326,19 +327,11 @@ static void check_extract_streamed(const char *dir)
    filestream_delete(bad);
 }
 
-static void check_refused(const char *dir)
+static void check_refused(void)
 {
-   char path[2048];
-   void *buf   = NULL;
-   int64_t len = 0;
    RFILE *f;
    struct file_archive_paths *list;
    const char *junk = "archive_rar_test_junk.rar";
-
-   archive_path(path, sizeof(path), dir, "rar5_multiple_files_solid.rar", "test2.bin");
-   if (file_archive_compressed_read(path, &buf, NULL, &len))
-      fail("solid member", "read where it cannot be unpacked alone");
-   free(buf);
 
    /* Named .rar, not a RAR archive. */
    if ((f = filestream_open(junk, RETRO_VFS_FILE_ACCESS_WRITE,
@@ -371,9 +364,13 @@ int main(int argc, char *argv[])
    check_read(dir, "filter.rar", "bsdcat.exe", 204288, 0x4db10349u);
    /* BLAKE2 in place of a CRC: the CRC is had by unpacking */
    check_read(dir, "rar5_blake2.rar", "cebula.txt", 814, 0x7e5ec49eu);
+   /* solid: a later member, and the last, read by themselves */
+   check_read(dir, "rar5_multiple_files_solid.rar", "test2.bin", 4096, 0xf166afcbu);
+   check_read(dir, "rar5_multiple_files_solid.rar", "test4.bin", 4096, 0x10c43ed4u);
+   check_read(dir, "solid_ppmd.rar", "8.txt", 69999, 0x31acb271u);
    check_extract(dir);
    check_extract_streamed(dir);
-   check_refused(dir);
+   check_refused();
 
    if (failures)
    {

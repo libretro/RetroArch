@@ -90,6 +90,14 @@ static int64_t read_cb(void *ud, uint64_t off, void *dst, size_t len)
    return (int64_t)len;
 }
 
+static int64_t count_reads(void *ud, uint64_t off, void *dst, size_t len)
+{
+   file_t *f = (file_t *)ud;
+   f->calls++;
+   f->bytes += len;
+   return read_cb(ud, off, dst, len);
+}
+
 /* A watcher of a member being decoded: what it is told is final has to
  * be the member's bytes then and there, and only ever more of them. */
 typedef struct
@@ -302,8 +310,51 @@ static void check(const char *dir, const char *file,
    check_mode(dir, file, want, num_want, 1);
 }
 
+/* A solid archive, its members taken in their order: each packed octet is
+ * read once. Then from the last to the first, where each has to begin
+ * again, and a few in no order. */
+static void check_solid(const char *dir, const char *file)
+{
+   size_t          len  = 0;
+   uint8_t        *data = read_file(dir, file, &len);
+   rrar_archive_t *a    = NULL;
+   file_t          f;
+   uint32_t        i, n, pass, solid = 0;
+
+   CHECK(data != NULL, file);
+   if (!data)
+      return;
+   f.data  = data;
+   f.len   = len;
+   CHECK(rrar_archive_open_read(&a, len, count_reads, &f) == RRAR_OK, file);
+   f.bytes = 0;
+   n       = rrar_archive_num_entries(a);
+   for (pass = 0; pass < 3; pass++)
+   {
+      for (i = 0; i < n; i++)
+      {
+         uint32_t k = pass == 0 ? i : pass == 1 ? n - 1 - i : (i * 5 + 3) % n;
+         const rrar_entry_t *e = rrar_archive_entry(a, k);
+         uint8_t *out     = NULL;
+         size_t   out_len = 0;
+
+         CHECK(e->supported, e->name);
+         solid += e->solid;
+         CHECK(rrar_archive_extract(a, k, &out, &out_len) == RRAR_OK
+               && out_len == e->size
+               && encoding_crc32(0, out, out_len) == e->crc, e->name);
+         free(out);
+      }
+      if (!pass)
+         CHECK(f.bytes <= len, "a member decoded again for the next");
+   }
+   CHECK(solid > 0, file);
+   rrar_archive_close(a);
+   free(data);
+}
+
 /* The archive cut short and with bytes changed. */
-static void mangle(const char *dir, const char *file)
+static void mangle(const char *dir, const char *file, unsigned rounds)
 {
    size_t   len = 0;
    uint8_t *data = read_file(dir, file, &len);
@@ -316,7 +367,7 @@ static void mangle(const char *dir, const char *file)
       free(data);
       return;
    }
-   for (round = 0; round < 300; round++)
+   for (round = 0; round < rounds; round++)
    {
       rrar_archive_t *a = NULL;
       size_t          use = len;
@@ -455,14 +506,6 @@ static void written(const char *what, unsigned dict, size_t n,
    free(d);
 }
 
-static int64_t count_reads(void *ud, uint64_t off, void *dst, size_t len)
-{
-   file_t *f = (file_t *)ud;
-   f->calls++;
-   f->bytes += len;
-   return read_cb(ud, off, dst, len);
-}
-
 /* Grow the entry array and name storage repeatedly, with one header
  * larger than the read-ahead buffer between runs of short headers. */
 static void check_header_walk(void)
@@ -584,15 +627,29 @@ int main(int argc, char **argv)
       { "elf-Linux-ARMv7-ls", 90808, 0x886f91ebu, 0, 0 },
    };
    static const struct expect five_solid[] = {
-      /* the first member of a solid archive stands by itself */
       { "test1.bin", 4096, 0x7e13b2c6u, 0, 0 },
-      { "test2.bin", 4096, 0xf166afcbu, 0, 1 },
-      { "test4.bin", 4096, 0x10c43ed4u, 0, 1 },
+      { "test2.bin", 4096, 0xf166afcbu, 0, 0 },
+      { "test4.bin", 4096, 0x10c43ed4u, 0, 0 },
+   };
+   /* the same files in each: what goes on from one member to the next */
+   static const struct expect solid[] = {
+      { "1.txt", 60000, 0x4f252823u, 0, 0 },
+      { "2.exe", 60000, 0x9954c332u, 0, 0 },
+      { "3.empty", 0, 0, 0, 0 },
+      { "4.sto", 900, 0xd4c87a57u, 0, 0 },
+      { "5.wav", 24044, 0x2c032a39u, 0, 0 },
+      { "6.dat", 5900000, 0x9172bc55u, 0, 0 },
+      { "7.exe", 59000, 0x948825e9u, 0, 0 },
+      { "8.txt", 69999, 0x31acb271u, 0, 0 },
+   };
+   static const char *const solids[] = {
+      "solid_lz.rar", "solid_ppmd.rar", "rar5_solid_filters.rar"
    };
    static const struct expect five_blake2[] = {
       { "cebula.txt", 814, 0x7e5ec49eu, 0, 0 },
    };
    const char *dir;
+   unsigned    i;
 
    if (argc > 2)
    {
@@ -614,15 +671,23 @@ int main(int argc, char **argv)
    check(dir, "rar5_multiple_files_solid.rar", five_solid, sizeof(five_solid) / sizeof(five_solid[0]));
    check(dir, "rar5_blake2.rar", five_blake2, sizeof(five_blake2) / sizeof(five_blake2[0]));
 
-   mangle(dir, "rar5_stored.rar");
-   mangle(dir, "rar5_compressed.rar");
-   mangle(dir, "rar5_arm.rar");
-   mangle(dir, "rar5_multiple_files_solid.rar");
-   mangle(dir, "rar5_blake2.rar");
-   mangle(dir, "lowdist_reset.rar");
-   mangle(dir, "compress_best.rar");
-   mangle(dir, "filter.rar");
-   mangle(dir, "unicode.rar");
+   for (i = 0; i < sizeof(solids) / sizeof(solids[0]); i++)
+   {
+      check(dir, solids[i], solid, sizeof(solid) / sizeof(solid[0]));
+      check_solid(dir, solids[i]);
+      mangle(dir, solids[i], 30);
+   }
+   check_solid(dir, "rar5_multiple_files_solid.rar");
+
+   mangle(dir, "rar5_stored.rar", 300);
+   mangle(dir, "rar5_compressed.rar", 300);
+   mangle(dir, "rar5_arm.rar", 300);
+   mangle(dir, "rar5_multiple_files_solid.rar", 300);
+   mangle(dir, "rar5_blake2.rar", 300);
+   mangle(dir, "lowdist_reset.rar", 300);
+   mangle(dir, "compress_best.rar", 300);
+   mangle(dir, "filter.rar", 300);
+   mangle(dir, "unicode.rar", 300);
 
    {
       /* what is no RAR, and what is one of a kind not read */

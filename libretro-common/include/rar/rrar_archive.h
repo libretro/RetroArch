@@ -39,11 +39,12 @@
  *     and the standard filters (delta, x86 E8 and E8/E9, RGB, audio)
  *   - members packed by RAR 5 and later in the RAR 5 format, all five
  *     methods, with its filters (delta, x86 E8 and E8/E9, ARM)
+ *   - solid archives of both, best from first to last: what a member
+ *     goes on from has to be decoded before it
  *
  * Not supported, and said so per entry or at open: members packed by
- * RAR 1.5 or 2.x, the RAR 7 format for dictionaries over 4 GB, solid
- * archives (but for their first member), encryption, multi-volume and
- * self-extracting archives, and for RAR 2.9 filter programs other than
+ * RAR 1.5 or 2.x, the RAR 7 format for dictionaries over 4 GB,
+ * encryption, multi-volume and self-extracting archives, and for RAR 2.9 filter programs other than
  * the standard ones (there is no RAR virtual machine here).
  *
  * A RAR 5 archive can be made with BLAKE2 hashes in place of CRC-32s.
@@ -109,6 +110,8 @@ typedef struct rrar_entry
    /* 0: the archive has no CRC-32 for the entry (a RAR 5 archive made to
     * carry BLAKE2 hashes only), and extraction checks nothing */
    uint8_t     has_crc;
+   /* 1: in a solid archive, packed to go on from the members before it */
+   uint8_t     solid;
    uint32_t    name_len;     /* bytes in the UTF-8 name, excluding NUL */
    /* How far back the packed data can refer: its dictionary size. */
    uint64_t    window;
@@ -224,7 +227,11 @@ typedef struct rrar_watch
  * has filters, since a filter is run over its block only once nothing
  * can refer back into it - and with the whole size once the CRC has
  * been checked. A member is decoded in the calling thread from start to
- * end; an archive may have several decoded at once, each on a thread.
+ * end; an archive may have several decoded at once, each on a thread,
+ * unless it is solid. There the archive keeps the decoder between calls,
+ * so that members taken in their order are each decoded once; the watcher
+ * is called about every MiB, and with 0 while what the member goes on
+ * from is decoded.
  *
  * Returns: RRAR_OK, RRAR_ERROR_CANCELLED if the watcher stopped it, or
  * another negative RRAR_ERROR_* code. On an error what the watcher was

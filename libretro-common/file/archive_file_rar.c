@@ -337,8 +337,8 @@ static int rar_parse_file_iterate_step(void *context,
 
    ctx->state->rar_directory = entry && entry->is_dir;
 
-   /* Directories and members this reader cannot unpack (solid,
-    * encrypted, an older packer) are passed over: the rest of the
+   /* Directories and members this reader cannot unpack
+    * (encrypted, an older packer) are passed over: the rest of the
     * archive stays usable. */
    if (entry && !entry->is_dir && entry->supported)
    {

@@ -71,8 +71,7 @@
  * members, RAR 2.9/3.6 and RAR 5 decompression and standard filters.
  *
  * What it does not implement: older compressed methods, general RAR VM
- * programs, solid continuation, encryption, multi-volume/SFX archives
- * or BLAKE2 verification.
+ * programs, encryption, multi-volume/SFX archives or BLAKE2 verification.
  */
 
 #include <stdlib.h>
@@ -91,7 +90,6 @@
 #define RAR_HEAD_END       0x7b
 
 #define RAR_MAIN_VOLUME    0x0001
-#define RAR_MAIN_SOLID     0x0008
 #define RAR_MAIN_PASSWORD  0x0080
 
 #define RAR_FILE_SPLIT_BEFORE 0x0001
@@ -203,6 +201,9 @@ typedef struct rrar_unpack
    uint32_t    last_low_offset;
    uint32_t    low_offset_repeats;
 
+   int         in_run;        /* other members go on from this one */
+   int         broken;        /* but cannot: its data has no proper end */
+   int         have_tables;   /* or a model: the next block needs none */
    int         is_ppmd;
    int         ppmd_valid;
    int         ppmd_escape;
@@ -233,6 +234,7 @@ typedef struct rrar_unpack
     * been handed over, and to whom; out is a ring, and ext where it
     * ended the last time round, 0 before it has come round */
    uint64_t            base;
+   uint64_t            member;    /* where the member starts: 0 but in a run */
    uint64_t            flushed;
    size_t              cap;       /* the size of out */
    size_t              ext;
@@ -241,6 +243,15 @@ typedef struct rrar_unpack
    uint8_t            *fbuf;      /* a filter's block, filtered */
    uint32_t            crc;       /* of what has been handed over */
 } rrar_unpack_t;
+
+/* A member of a solid run on its way to the caller's buffer */
+typedef struct rrar_into
+{
+   uint8_t            *dst;
+   size_t              at;
+   size_t              size;
+   const rrar_watch_t *watch;
+} rrar_into_t;
 
 /* Names never move once published into the entry array. */
 typedef struct rrar_names
@@ -263,6 +274,11 @@ struct rrar_archive
    uint32_t       cap_entries;
    size_t         names_len;
    size_t         names_cap;
+   /* The decoder of a solid run, kept for the member that goes on from
+    * the last one decoded: the entry after that, and the run's first */
+   rrar_unpack_t *run;
+   uint32_t       run_next;
+   uint32_t       run_first;
    /* Most ROM archives fit without a separate directory or name block. */
    rrar_entry_t   first_entry;
    char           first_names[128];
@@ -1015,9 +1031,9 @@ static int filter_apply(rrar_unpack_t *u, const rrar_filter_t *f,
       /* RAR 5's: their blocks are up to 4 MB, and nothing but the
        * delta filter needs a second copy */
       if (f->kind == FILTER5_E8 || f->kind == FILTER5_E8E9)
-         filter5_e8(block, length, f->start, f->kind == FILTER5_E8E9);
+         filter5_e8(block, length, f->start - u->member, f->kind == FILTER5_E8E9);
       else if (f->kind == FILTER5_ARM)
-         filter5_arm(block, length, f->start);
+         filter5_arm(block, length, f->start - u->member);
       else
       {
          uint8_t *copy = (uint8_t *)malloc(length ? length : 1);
@@ -1039,7 +1055,7 @@ static int filter_apply(rrar_unpack_t *u, const rrar_filter_t *f,
    {
       if (length > FILTER_WORK_SIZE)
          return RRAR_ERROR_DATA;
-      filter_e8(block, length, (uint32_t)f->start, f->kind == FILTER_E8E9);
+      filter_e8(block, length, (uint32_t)(f->start - u->member), f->kind == FILTER_E8E9);
       return RRAR_OK;
    }
 
@@ -1104,7 +1120,7 @@ static int unpack_watch(rrar_unpack_t *u)
    uint32_t n;
    int      r;
 
-   if (u->sink)
+   if (u->cap)
       return unpack_flush(u);
 
    if (!u->watch)
@@ -1171,6 +1187,15 @@ static int unpack_flush(rrar_unpack_t *u)
 {
    uint64_t at = u->base + u->pos;
    int      r;
+
+   if (!u->sink)
+   {
+      /* nobody wants it: a member passed over, for its run's next */
+      u->flushed     = at;
+      u->next_filter = u->num_filters;
+      if (u->watch && u->watch->progress(u->watch->ud, 0))
+         return RRAR_ERROR_CANCELLED;
+   }
 
    for (;;)
    {
@@ -1540,7 +1565,6 @@ static int unpack_lz(rrar_unpack_t *u)
  * them, to the member's size or the end of its data. */
 static int unpack29(rrar_unpack_t *u)
 {
-   int new_table = 1;
    int r;
 
    while (u->pos < u->size)
@@ -1552,18 +1576,18 @@ static int unpack29(rrar_unpack_t *u)
          return RRAR_ERROR_DATA;
       if (u->pos >= u->watch_at && (r = unpack_watch(u)) != RRAR_OK)
          return r;
-      if (new_table)
+      if (!u->have_tables)
       {
          if ((r = unpack_tables(u)) != RRAR_OK)
             return r;
-         new_table = 0;
+         u->have_tables = 1;
       }
 
       if (!u->is_ppmd)
       {
          r = unpack_lz(u);
          if (r == LZ_NEW_TABLE)
-            new_table = 1;
+            u->have_tables = 0;
          else if (r != LZ_PAUSE)
             return r == LZ_END_OF_FILE ? RRAR_OK : r;
          continue;
@@ -1582,7 +1606,7 @@ static int unpack29(rrar_unpack_t *u)
       switch (code)
       {
          case 0:     /* a new block */
-            new_table = 1;
+            u->have_tables = 0;
             break;
          case 2:     /* the end of the data */
             return RRAR_OK;
@@ -1613,6 +1637,53 @@ static int unpack29(rrar_unpack_t *u)
       }
    }
    return RRAR_OK;
+}
+
+/* What is behind a full member of a solid run: the end of its data, which
+ * says whether the next one has tables of its own, and any tables before
+ * that. Data that just stops leaves the tables as they are. */
+static int unpack29_end(rrar_unpack_t *u)
+{
+   for (;;)
+   {
+      int symbol, r;
+
+      if (!u->have_tables)
+      {
+         if (u->br.p >= u->br.end && u->br.bits <= 8 * (int)u->br.past)
+            return RRAR_OK;
+         if ((r = unpack_tables(u)) != RRAR_OK)
+            return r;
+         u->have_tables = 1;
+      }
+      if (u->is_ppmd)
+      {
+         /* (the next one starts a block of its own, if not a new model) */
+         u->have_tables = 0;
+         if ((symbol = rrar_ppmd7_decode_symbol(&u->ppmd, &u->range)) < 0)
+            return RRAR_ERROR_DATA;
+         if (symbol != u->ppmd_escape)
+            return unpack_overrun(u) ? RRAR_OK : RRAR_ERROR_DATA;
+         if ((symbol = rrar_ppmd7_decode_symbol(&u->ppmd, &u->range)) == 2)
+            return RRAR_OK;
+         if (symbol)
+            return RRAR_ERROR_DATA;
+      }
+      else
+      {
+         if (huff_decode(&u->br, &u->main_code) != 256)
+            return rrar_br_overrun(&u->br) ? RRAR_OK : RRAR_ERROR_DATA;
+         if (rrar_br_get(&u->br, 1))
+            u->have_tables = 0;
+         else
+         {
+            u->have_tables = !rrar_br_get(&u->br, 1);
+            return RRAR_OK;
+         }
+      }
+      if (unpack_overrun(u))
+         return RRAR_ERROR_DATA;
+   }
 }
 
 /* ----------------------------------------------------------------- RAR 5 */
@@ -1773,12 +1844,12 @@ static int unpack50(rrar_unpack_t *u)
    const uint8_t *p   = u->br.p;
    const uint8_t *end = u->br.end;
    uint8_t       *out  = u->out;
-   size_t         pos  = 0;
+   size_t         pos  = (size_t)u->pos;
    size_t         size = (size_t)u->size;
-   int            have_tables = 0;
    int            r;
 
-   while (pos < size)
+   /* (a run's next member may use tables that come behind this one) */
+   while (pos < size || (u->in_run && end - p >= 3))
    {
       rrar_bits_t    br;
       const uint8_t *data;
@@ -1825,9 +1896,9 @@ static int unpack50(rrar_unpack_t *u)
       {
          if ((r = unpack5_tables(u, &br)) != RRAR_OK)
             return r;
-         have_tables = 1;
+         u->have_tables = 1;
       }
-      else if (!have_tables)
+      else if (!u->have_tables)
          return RRAR_ERROR_DATA;
 
       for (;;)
@@ -1955,7 +2026,7 @@ static int unpack50(rrar_unpack_t *u)
 
       if (rrar_br_overrun(&br))
          return RRAR_ERROR_DATA;
-      if (!block_done)
+      if (!block_done && !u->in_run)
          break;                     /* the member is full */
       if (flags & 0x40)
          break;                     /* the last block */
@@ -2009,34 +2080,55 @@ static uint64_t unpack_sink_cap(uint64_t window)
    return keep + 2 * RRAR_SINK_STEP + 2 * RRAR_SINK_SLACK;
 }
 
-/* A member of @size unpacked through a buffer of unpack_sink_cap(),
- * handed to @sink in order; *@crc receives the CRC of it all. */
-static int unpack_member_sink(const uint8_t *packed, size_t packed_len,
-      uint64_t size, int rar5, uint64_t window,
-      int (*sink)(void *ud, const uint8_t *data, size_t len), void *ud,
-      uint32_t *crc)
+static void unpack_ring_free(rrar_unpack_t *u)
 {
-   rrar_unpack_t *u = (rrar_unpack_t *)calloc(1, sizeof(*u));
+   if (!u)
+      return;
+   rrar_ppmd7_free(&u->ppmd);
+   free(u->programs);
+   free(u->filters);
+   free(u->work);
+   free(u->fbuf);
+   free(u->out);
+   free(u);
+}
+
+static rrar_unpack_t *unpack_ring_init(uint64_t window)
+{
+   rrar_unpack_t *u   = (rrar_unpack_t *)calloc(1, sizeof(*u));
    uint64_t       cap = unpack_sink_cap(window);
-   int r;
 
    if (!u)
-      return RRAR_ERROR_MEM;
+      return NULL;
    if (cap > (uint64_t)((size_t)-1) || !(u->out = (uint8_t *)malloc((size_t)cap)))
    {
       free(u);
-      return RRAR_ERROR_MEM;
+      return NULL;
    }
-   u->br.p        = packed;
-   u->br.end      = packed + packed_len;
    u->cap         = (size_t)cap;
-   u->size        = size;
    u->ppmd_escape = 2;
    u->watch_at    = RRAR_SINK_STEP;
    u->window      = window;
-   u->sink        = sink;
-   u->sink_ud     = ud;
    rrar_ppmd7_construct(&u->ppmd);
+   return u;
+}
+
+/* The next member through the ring, @size octets of it, handed to
+ * u->sink in order; u->crc is then the CRC of it all. */
+static int unpack_ring_member(rrar_unpack_t *u, const uint8_t *packed,
+      size_t packed_len, uint64_t size, int rar5)
+{
+   int r;
+
+   memset(&u->br, 0, sizeof(u->br));
+   u->br.p        = packed;
+   u->br.end      = packed + packed_len;
+   u->is_ppmd     = 0;
+   u->member      = u->base + u->pos;
+   u->size        = u->pos + size;
+   u->num_filters = 0;
+   u->next_filter = 0;
+   u->crc         = 0;
 
    r = rar5 ? unpack50(u) : unpack29(u);
    if (r == RRAR_OK && u->pos != u->size)
@@ -2047,15 +2139,8 @@ static int unpack_member_sink(const uint8_t *packed, size_t packed_len,
    if (     r == RRAR_OK && (u->flushed != u->base + u->size
          || u->next_filter != u->num_filters))
       r = RRAR_ERROR_DATA;
-   *crc = u->crc;
-
-   rrar_ppmd7_free(&u->ppmd);
-   free(u->programs);
-   free(u->filters);
-   free(u->work);
-   free(u->fbuf);
-   free(u->out);
-   free(u);
+   if (r == RRAR_OK && u->in_run && !rar5 && unpack29_end(u) != RRAR_OK)
+      u->broken = 1;
    return r;
 }
 
@@ -2338,7 +2423,7 @@ static int parse_headers(rrar_archive_t *a)
 {
    size_t         len = a->len;
    size_t         pos = RRAR_SIGNATURE_SIZE;
-   int            solid = 0, seen_main = 0;
+   int            seen_main = 0;
    int            r = RRAR_OK;
 
    while (pos + 7 <= len)
@@ -2384,7 +2469,6 @@ static int parse_headers(rrar_archive_t *a)
             r = RRAR_ERROR_UNSUPPORTED;
             break;
          }
-         solid     = (flags & RAR_MAIN_SOLID) != 0;
          seen_main = 1;
       }
       else if (type == RAR_HEAD_FILE)
@@ -2440,13 +2524,13 @@ static int parse_headers(rrar_archive_t *a)
          e->method      = h[25];
          e->is_dir      = (uint8_t)is_dir;
          e->window      = 0x400000;       /* RAR 4's largest dictionary */
+         e->solid       = (flags & RAR_FILE_SOLID) != 0;
          e->supported   = !is_dir
             && !(flags & (RAR_FILE_SPLIT_BEFORE | RAR_FILE_SPLIT_AFTER | RAR_FILE_PASSWORD))
             && unpacked <= (uint64_t)((size_t)-1) / 2
             && (e->method == RAR_METHOD_STORED
                   ? packed == unpacked
-                  : (!solid && !(flags & RAR_FILE_SOLID)
-                     && e->method >= 0x31 && e->method <= 0x35
+                  : (e->method >= 0x31 && e->method <= 0x35
                      && (e->version == 29 || e->version == 36)));
       }
       else if (flags & RAR_HEAD_ADD_SIZE)
@@ -2651,7 +2735,8 @@ static int parse_headers5(rrar_archive_t *a)
                && unpacked <= (uint64_t)((size_t)-1) / 2
                && (method == 0
                      ? data_size == unpacked
-                     : (version == 0 && !(info & 0x40) && method <= 5));
+                     : (version == 0 && method <= 5));
+            e->solid       = (info & 0x40) != 0;
             (void)attr;
             (void)host;
             break;
@@ -2667,6 +2752,36 @@ static int parse_headers5(rrar_archive_t *a)
    if (r == RRAR_OK && !seen_main)
       r = RRAR_ERROR_DATA;
    return r;
+}
+
+/* Is it one that a solid run is of? (What is stored is not, and has no
+ * part in the window.) */
+static INLINE int rrar_in_run(const rrar_entry_t *e)
+{
+   return !e->is_dir && e->method != RAR_METHOD_STORED && e->packed_size;
+}
+
+/* A solid member can be unpacked if all its run up to it can be. One with
+ * nothing before it to go on from begins a run. */
+static void rrar_solid_runs(rrar_archive_t *a)
+{
+   uint32_t i;
+   int      good = -1;
+
+   for (i = 0; i < a->num_entries; i++)
+   {
+      rrar_entry_t *e = &a->entries[i];
+      if (!rrar_in_run(e))
+         e->solid = 0;
+      else
+      {
+         if (good < 0)
+            e->solid = 0;
+         if (e->solid && !good)
+            e->supported = 0;
+         good = e->supported;
+      }
+   }
 }
 
 /* ------------------------------------------------------------------ API */
@@ -2705,6 +2820,8 @@ static int rrar_open(rrar_archive_t **out, const uint8_t *data, size_t len,
          r = RRAR_ERROR_UNSUPPORTED;
       else
          r = sig[6] ? parse_headers5(a) : parse_headers(a);
+      if (r == RRAR_OK)
+         rrar_solid_runs(a);
    }
    /* (the buffer the headers were read into has done its work) */
    free(a->head);
@@ -2750,6 +2867,7 @@ void rrar_archive_close(rrar_archive_t *a)
       free(a->names);
       a->names = prev;
    }
+   unpack_ring_free(a->run);
    free(a->head);
    free(a);
 }
@@ -2766,36 +2884,163 @@ const rrar_entry_t *rrar_archive_entry(const rrar_archive_t *a, uint32_t index)
    return &a->entries[index];
 }
 
+/* The packed octets of @e: where they lie, or read into *@in, which the
+ * caller frees. */
+static int rrar_packed(rrar_archive_t *a, const rrar_entry_t *e,
+      const uint8_t **packed, uint8_t **in)
+{
+   int r;
+
+   *in = NULL;
+   if (a->data)
+   {
+      *packed = a->data + (size_t)e->data_offset;
+      return RRAR_OK;
+   }
+   if (     e->packed_size > (uint64_t)((size_t)-1)
+         || !(*in = (uint8_t *)malloc((size_t)e->packed_size
+               ? (size_t)e->packed_size : 1)))
+      return RRAR_ERROR_MEM;
+   if ((r = rrar_fetch(a, e->data_offset, *in, (size_t)e->packed_size)) != RRAR_OK)
+   {
+      free(*in);
+      *in = NULL;
+   }
+   *packed = *in;
+   return r;
+}
+
+/* The entry after @index that goes on from it, or 0 */
+static uint32_t rrar_run_after(const rrar_archive_t *a, uint32_t index)
+{
+   while (++index < a->num_entries)
+      if (rrar_in_run(&a->entries[index]))
+         return a->entries[index].solid ? index : 0;
+   return 0;
+}
+
+/* Does @index go on from another member, or another from it? */
+static int rrar_is_solid(const rrar_archive_t *a, uint32_t index)
+{
+   return rrar_in_run(&a->entries[index])
+      && (a->entries[index].solid || rrar_run_after(a, index));
+}
+
+/* A member of a solid run, to @sink, and its CRC. What the run has
+ * before it is decoded first, from where the last call got to if that is
+ * not past it. */
+static int rrar_extract_run(rrar_archive_t *a, uint32_t index,
+      int (*sink)(void *ud, const uint8_t *data, size_t len), void *ud,
+      const rrar_watch_t *watch, uint32_t *crc)
+{
+   uint32_t i = index;
+   int      r = RRAR_OK;
+
+   while (a->entries[i].solid || !rrar_in_run(&a->entries[i]))
+      i--;
+   if (!a->run || a->run_first != i || a->run_next > index)
+   {
+      uint64_t window = 0, total = 0;
+      uint32_t k      = i;
+
+      do
+      {
+         if (!a->entries[k].supported)
+            break;
+         if (a->entries[k].window > window)
+            window = a->entries[k].window;
+         total += a->entries[k].size;
+      } while ((k = rrar_run_after(a, k)));
+      /* (none reaches back before the run) */
+      if (window > total)
+         window = total;
+      unpack_ring_free(a->run);
+      if (!(a->run = unpack_ring_init(window)))
+         return RRAR_ERROR_MEM;
+      a->run->in_run = 1;
+      a->run_first   = i;
+   }
+   else
+      i = a->run_next;
+
+   for (; r == RRAR_OK && i <= index; i++)
+   {
+      const rrar_entry_t *e = &a->entries[i];
+      const uint8_t      *packed;
+      uint8_t            *in;
+
+      if (!rrar_in_run(e))
+         continue;
+      a->run->sink    = i == index ? sink : NULL;
+      a->run->sink_ud = ud;
+      a->run->watch   = i == index ? NULL : watch;
+      if ((r = rrar_packed(a, e, &packed, &in)) == RRAR_OK)
+         r = unpack_ring_member(a->run, packed, (size_t)e->packed_size,
+               e->size, e->version == 50);
+      free(in);
+      /* (the member is whole, and none can go on from it) */
+      if (r == RRAR_OK && a->run->broken && i < index)
+         r = RRAR_ERROR_DATA;
+   }
+   *crc        = a->run->crc;
+   a->run_next = index + 1;
+   if (r != RRAR_OK || a->run->broken || !rrar_run_after(a, index))
+   {
+      unpack_ring_free(a->run);
+      a->run = NULL;
+   }
+   return r;
+}
+
+static int rrar_into(void *ud, const uint8_t *data, size_t len)
+{
+   rrar_into_t *t = (rrar_into_t *)ud;
+   memcpy(t->dst + t->at, data, len);
+   t->at += len;
+   /* (that it is all there is told once its CRC is known to be right) */
+   return t->watch && t->at < t->size
+      && t->watch->progress(t->watch->ud, t->at);
+}
+
 /* Member @e decoded to @buf, which has room for it. */
-static int rrar_extract_into(rrar_archive_t *a, const rrar_entry_t *e,
+static int rrar_extract_into(rrar_archive_t *a, uint32_t index,
       uint8_t *buf, const rrar_watch_t *watch)
 {
-   size_t size = (size_t)e->size;
-   int    r    = RRAR_OK;
+   const rrar_entry_t *e = &a->entries[index];
+   size_t   size = (size_t)e->size;
+   uint32_t crc  = 0;
+   int      run  = size && rrar_is_solid(a, index);
+   int      r    = RRAR_OK;
 
    if (e->method == RAR_METHOD_STORED)
       /* (straight to where it goes, from memory or from the file) */
       r = rrar_fetch(a, e->data_offset, buf, size);
-   else if (size && a->data)
-      r = unpack_member(a->data + (size_t)e->data_offset,
-            (size_t)e->packed_size, buf, size, e->version == 50,
-            e->window, watch);
+   else if (run)
+   {
+      rrar_into_t into;
+      into.dst   = buf;
+      into.at    = 0;
+      into.size  = size;
+      into.watch = watch;
+      r = rrar_extract_run(a, index, rrar_into, &into, watch, &crc);
+   }
    else if (size)
    {
-      /* An archive that is read: the member's packed bytes are read in
-       * for as long as it takes to decode them. */
-      uint8_t *in = (uint8_t *)malloc((size_t)e->packed_size ? (size_t)e->packed_size : 1);
-
-      if (!in)
-         r = RRAR_ERROR_MEM;
-      else if ((r = rrar_fetch(a, e->data_offset, in, (size_t)e->packed_size)) == RRAR_OK)
-         r = unpack_member(in, (size_t)e->packed_size, buf, size,
+      const uint8_t *packed;
+      uint8_t       *in;
+      if ((r = rrar_packed(a, e, &packed, &in)) == RRAR_OK)
+         r = unpack_member(packed, (size_t)e->packed_size, buf, size,
                e->version == 50, e->window, watch);
       free(in);
    }
 
-   if (r == RRAR_OK && e->has_crc && encoding_crc32(0, buf, size) != e->crc)
-      r = RRAR_ERROR_CRC;
+   if (r == RRAR_OK && e->has_crc)
+   {
+      if (!run)
+         crc = encoding_crc32(0, buf, size);
+      if (crc != e->crc)
+         r = RRAR_ERROR_CRC;
+   }
    /* all of it, now that it is known to be right */
    if (r == RRAR_OK && watch)
       watch->progress(watch->ud, size);
@@ -2822,7 +3067,7 @@ int rrar_archive_extract(rrar_archive_t *a, uint32_t index,
    /* an octet to spare, for a NUL */
    if (size == (size_t)-1 || !(buf = (uint8_t *)malloc(size + 1)))
       return RRAR_ERROR_MEM;
-   if ((r = rrar_extract_into(a, e, buf, NULL)) != RRAR_OK)
+   if ((r = rrar_extract_into(a, index, buf, NULL)) != RRAR_OK)
    {
       free(buf);
       return r;
@@ -2871,6 +3116,8 @@ int rrar_archive_extract_sink(rrar_archive_t *a, uint32_t index,
       }
       free(buf);
    }
+   else if (e->size && rrar_is_solid(a, index))
+      r = rrar_extract_run(a, index, sink, ud, NULL, &crc);
 #ifndef RRAR_SINK_ALWAYS
    else if (e->size <= unpack_sink_cap(e->window))
    {
@@ -2886,27 +3133,19 @@ int rrar_archive_extract_sink(rrar_archive_t *a, uint32_t index,
 #endif
    else
    {
-      const uint8_t *packed = a->data
-         ? a->data + (size_t)e->data_offset : NULL;
-      uint8_t       *in     = NULL;
-      if (!packed)
-      {
-         /* An archive that is read: the member's packed bytes are read
-          * in for as long as it takes to decode them. */
-         if (     e->packed_size > (uint64_t)((size_t)-1)
-               || !(in = (uint8_t *)malloc((size_t)e->packed_size
-                     ? (size_t)e->packed_size : 1)))
-            return RRAR_ERROR_MEM;
-         if ((r = rrar_fetch(a, e->data_offset, in, (size_t)e->packed_size))
-               != RRAR_OK)
-         {
-            free(in);
-            return r;
-         }
-         packed = in;
-      }
-      r = unpack_member_sink(packed, (size_t)e->packed_size, e->size,
-            e->version == 50, e->window, sink, ud, &crc);
+      const uint8_t *packed;
+      uint8_t       *in;
+      rrar_unpack_t *u = unpack_ring_init(e->window);
+
+      if (!u)
+         return RRAR_ERROR_MEM;
+      u->sink    = sink;
+      u->sink_ud = ud;
+      if ((r = rrar_packed(a, e, &packed, &in)) == RRAR_OK)
+         r = unpack_ring_member(u, packed, (size_t)e->packed_size,
+               e->size, e->version == 50);
+      crc = u->crc;
+      unpack_ring_free(u);
       free(in);
    }
 
@@ -2927,5 +3166,5 @@ int rrar_archive_extract_to(rrar_archive_t *a, uint32_t index,
       return RRAR_ERROR_UNSUPPORTED;
    if (e->size > (uint64_t)dst_size)
       return RRAR_ERROR_PARAM;
-   return rrar_extract_into(a, e, dst, watch);
+   return rrar_extract_into(a, index, dst, watch);
 }

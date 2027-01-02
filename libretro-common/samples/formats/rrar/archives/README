@@ -11,5 +11,13 @@ They are test data of libarchive (libarchive/test/test_read_format_rar*.rar.uu a
   rar5_stored.rar                 RAR 5, a stored member
   rar5_compressed.rar             RAR 5, one packed member
   rar5_arm.rar                    RAR 5: an ARM program, with delta and ARM filters
-  rar5_multiple_files_solid.rar   RAR 5, solid: only its first member stands alone
+  rar5_multiple_files_solid.rar   RAR 5, solid, four small members
   rar5_blake2.rar                 RAR 5 with BLAKE2 hashes and no CRC-32
+
+These are of made-up files, packed by RAR 4.20 and 6.23, all solid, with a
+stored member and an empty one among them, call filters in later members
+and more data than the ring holds:
+
+  solid_lz.rar            RAR 2.9, LZ blocks
+  solid_ppmd.rar          RAR 2.9, PPMd blocks, the model going on over members
+  rar5_solid_filters.rar  RAR 5
