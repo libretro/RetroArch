@@ -3401,6 +3401,22 @@ static void check_classic_edit(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void views_pad(ozone_handle_t *ozone, unsigned button, enum menu_action expected)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   input_bits_t held = {{0}}, pressed = {{0}};
+   enum menu_action action;
+   menu->input_time_us += 16667;
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   BIT256_SET(held, button);
+   BIT256_SET(pressed, button);
+   menu->input_time_us += 16667;
+   action = menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(action == expected, "Video Views receives the D-pad direction");
+   if (action == expected)
+      ozone_menu_entry_action(ozone, NULL, menu->selection_ptr, action);
+}
+
 static void check_video_views(ozone_handle_t *ozone)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -3447,6 +3463,42 @@ static void check_video_views(ozone_handle_t *ozone)
                && string_is_equal(rows.list[2].label, "media_player_split_queue"),
                "Layout choices precede the shortcuts");
          CHECK(ozone_views_has_player(&rows), "Playback row routes to Load Content");
+         {
+            const menu_ctx_driver_t *driver = menu->driver_ctx;
+            uint64_t old_flags = menu->flags;
+            struct retro_keybind *hotkey = input_config_bind_edit(0, RARCH_ENABLE_HOTKEY);
+            uint16_t old_key = hotkey->joykey;
+            retro_time_t old_time = menu->input_time_us;
+            hotkey->joykey = NO_BTN;
+            menu->driver_ctx = &menu_ctx_ozone;
+            menu->flags |= MENU_ST_FLAG_ALIVE;
+            ozone->last_dims = VIDEO_SCALE_PACK(1280, 720);
+            settings->bools.media_player_split_queue = false;
+            menu->selection_ptr = 2;
+            views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_LEFT, MENU_ACTION_LEFT);
+            CHECK(menu->selection_ptr == 1, "Left from inactive Queue reaches Menu + Media");
+            views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_RIGHT, MENU_ACTION_RIGHT);
+            CHECK(menu->selection_ptr == 2, "Right returns to Queue");
+            views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_DOWN, MENU_ACTION_DOWN);
+            CHECK(menu->selection_ptr == OZONE_VIEW_MODES
+                  + 5 * (rows.size - 1 - OZONE_VIEW_MODES) / (2 * OZONE_VIEW_MODES),
+                  "Down reaches the shortcut below Queue");
+            views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
+            CHECK(menu->selection_ptr == 2 && !settings->bools.media_player_split_queue,
+                  "Up returns without changing the layout");
+            for (i = OZONE_VIEW_MODES; i + 1 < rows.size; i++)
+            {
+               menu->selection_ptr = i;
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_DOWN, MENU_ACTION_DOWN);
+               CHECK(menu->selection_ptr == rows.size - 1, "Down reaches Load Content");
+               views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
+               CHECK(menu->selection_ptr == i, "Up restores the original column");
+            }
+            menu->driver_ctx = driver;
+            hotkey->joykey = old_key;
+            menu->flags = old_flags;
+            menu->input_time_us = old_time;
+         }
          menu->selection_ptr = rows.size - 1;
          CHECK(!ozone_views_action(ozone, MENU_ACTION_OK), "Idle row uses the browser callback");
          ozone->player.active = true;

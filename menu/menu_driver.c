@@ -15071,6 +15071,16 @@ unsigned menu_event(
       RETRO_DEVICE_ID_JOYPAD_Y
    };
 
+   bool views_grid = false;
+#ifdef HAVE_OZONE
+   if (menu_st->driver_ctx == &menu_ctx_ozone && menu_st->entries.list)
+   {
+      const char *label = NULL;
+      menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+      views_grid = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR);
+   }
+#endif
+
    if (menu_event_starts_afresh)
    {
       menu_event_starts_afresh = false;
@@ -15466,7 +15476,7 @@ unsigned menu_event(
       navigation_reset_delay        = true;
 
       /* Store first direction in order to block "diagonals" */
-      if (!navigation_initial)
+      if (!navigation_initial || (views_grid && !(navigation_initial & navigation_current)))
          navigation_initial         = navigation_current;
 
       if (!holding)
@@ -15764,8 +15774,11 @@ unsigned menu_event(
             ok_trigger = ok_trigger_release;
       }
 
-      /* Prevent holding down left/right with boolean settings */
-      if (switch_current)
+      /* Video Views uses Left/Right for focus even on boolean cards.
+       * Only OK changes the layout. */
+      if (switch_current && views_grid)
+         switch_trigger = 1;
+      else if (switch_current)
       {
          uint8_t setting_type   = 0;
          struct menu_row_view     entry;

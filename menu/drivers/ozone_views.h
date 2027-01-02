@@ -159,7 +159,15 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
             {
                ozone_views_cell_t other = ozone_views_cell(ozone,
                      ozone->last_dims, count, target);
-               i = other.first + ((i - c.first) * 2 + 1) * other.columns / (2 * c.columns);
+               /* Keep the original horizontal center across narrower
+                * rows, including the full-width playback strip. */
+               if (!ozone->views_columns || ozone->views_focus != i)
+               {
+                  ozone->views_column  = (i - c.first) * 2 + 1;
+                  ozone->views_columns = 2 * c.columns;
+               }
+               i = other.first + ozone->views_column * other.columns / ozone->views_columns;
+               ozone->views_focus = i;
             }
          }
          break;
@@ -169,6 +177,9 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
       default:
          return false;
    }
+   if ((action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         && i != (int)st->selection_ptr)
+      ozone->views_columns = 0;
    ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
    ozone_net_focus(ozone, i);
    return true;

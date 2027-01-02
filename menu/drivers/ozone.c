@@ -1194,6 +1194,7 @@ struct ozone_handle
 #endif
    ozone_home_t home;
    int net_press;
+   int views_column, views_columns, views_focus;
    unsigned net_scale[3];
 #ifdef HAVE_OVERLAY
    ozone_pad_preview_t pad_previews[12];
@@ -16568,6 +16569,7 @@ static void ozone_render(void *data,
 #endif
    if (pointer_enabled && ozone_views_open(ozone))
    {
+      ozone->views_columns = 0;
       ozone_net_focus(ozone, ozone_views_hit(ozone,
                VIDEO_POS_X(ozone->pointer.pos), VIDEO_POS_Y(ozone->pointer.pos)));
       pointer_enabled = false;
@@ -21424,6 +21426,7 @@ static int ozone_pointer_up(void *userdata,
    {
       int hit = ozone_views_hit(ozone, x, y);
       int press = ozone->net_press - 1;
+      ozone->views_columns = 0;
       ozone->net_press = 0;
       if (hit >= 0 && hit == press && (gesture == MENU_INPUT_GESTURE_TAP
             || gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
