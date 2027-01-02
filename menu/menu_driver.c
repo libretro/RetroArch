@@ -6848,6 +6848,33 @@ static void grid_gpu_label(void *ctx, unsigned dims, int x, int y, int height,
          dims, (argb << 8) | 255, TEXT_ALIGN_CENTER, scale, false, 0, false);
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_OZONE)
+/* Borrow the same published frame as the normal grid pass, but before
+ * the menu covers the game. A solid canvas stays on the normal path. */
+bool menu_overlay_canvas_game_frame(gfx_display_t *disp, void *userdata,
+      unsigned dims, font_data_t *font)
+{
+   bool drawn = false;
+   if (!menu_overlay_canvas_visible())
+      return false;
+   if (retro_atomic_fetch_add_int(&canvas_visible, 2) & 1)
+   {
+      const struct canvas_frame *frame = (const struct canvas_frame*)
+            retro_triple_buffer_front(&canvas_exchange);
+      if (frame->game)
+      {
+         struct grid_gpu_ctx ctx = {font, disp, userdata};
+         if (font)
+            font_driver_bind_block(font, NULL);
+         overlay_canvas_draw(&ctx, dims, grid_gpu_rect, grid_gpu_label, NULL, frame, true);
+         drawn = true;
+      }
+   }
+   retro_atomic_fetch_sub_int(&canvas_visible, 2);
+   return drawn;
+}
+#endif
+
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
       enum menu_grid_style style, font_data_t *font,
       const menu_grid_palette_t *palette)
@@ -18687,6 +18714,11 @@ static int generic_menu_iterate(
 #endif
    if (overlay_canvas.selection)
    {
+#ifdef HAVE_OZONE
+      overlay_canvas.game_available = menu_st->driver_ctx == &menu_ctx_ozone &&
+            runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN &&
+            (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING);
+#endif
       /* The canvas normally consumes raw pointer input. Let the OSK
        * handle its own taps until the page name dialog closes. */
       if (overlay_canvas.renaming && menu_input_dialog_get_display_kb())

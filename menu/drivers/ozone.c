@@ -18665,6 +18665,12 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       goto ctx_destroyed;
 
    coverage = ozone_get_artwork_coverage(ozone, video_width, video_height);
+#ifdef HAVE_OVERLAY
+   if (libretro_running && !draw_osk && !video_info->menu.msgbox &&
+         menu_overlay_canvas_game_frame(p_disp, userdata, video_info->dims,
+            ozone->fonts.entries_label.font))
+      goto draw_canvas_cursor;
+#endif
    /* Clear text */
    font_driver_bind_block(ozone->fonts.footer.font,
          &ozone->fonts.footer.raster_block);
@@ -19158,6 +19164,9 @@ flush_first_layer:
 #endif
    }
 
+#ifdef HAVE_OVERLAY
+draw_canvas_cursor:
+#endif
    /* Cursor */
    if (     (ozone->flags & OZONE_FLAG_SHOW_CURSOR)
          && (ozone->pointer.type != MENU_POINTER_DISABLED))

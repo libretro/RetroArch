@@ -195,8 +195,8 @@ struct canvas_frame
    float hitbox[4]; /* Only the selected control displays its input area. */
    float aspect;
    float box[4];
-   bool pressed, light, marquee, multi, lab, trial, toolbar_labels;
-   unsigned trial_stick, trial_page, trial_pages;
+   bool pressed, light, game, marquee, multi, lab, trial, toolbar_labels;
+   unsigned lab_stick, trial_page, trial_pages;
    bool paired_page;
    char test_binding[48];
    float guide_x, guide_y;
@@ -210,7 +210,7 @@ static struct
    struct canvas_qr_view qr;
 #endif
    bool lab, second_down, trial;
-   unsigned trial_stick;
+   unsigned lab_stick;
    unsigned orientation;
    bool paired_page;
    uint32_t second_pos;
@@ -238,7 +238,7 @@ static struct
    uint32_t last_pos;
    float origin_x, origin_y;
    float cx, cy, w, h;
-   bool pressed, dragging, resizing, test_press, tap_parent, light, delete_held;
+   bool pressed, dragging, resizing, test_press, tap_parent, light, game, game_available, delete_held;
 } overlay_canvas;
 
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift)
@@ -404,7 +404,7 @@ static void overlay_canvas_close(void)
 #endif
    overlay_canvas_end_comparison();
    overlay_canvas.marquee = false;
-   if (overlay_canvas.trial)
+   if (overlay_canvas.lab)
    {
       memset(&overlay_canvas.context, 0, sizeof(overlay_canvas.context));
       memset(&overlay_canvas.twin, 0, sizeof(overlay_canvas.twin));
@@ -483,7 +483,7 @@ static void overlay_canvas_test_layers(struct canvas_bank *bank,
 
 static bool overlay_canvas_twin_active(void)
 {
-   return overlay_canvas.bank && (overlay_canvas.context.open || overlay_canvas.trial) &&
+   return overlay_canvas.bank && (overlay_canvas.context.open || overlay_canvas.lab) &&
          overlay_canvas.context.stick_test && overlay_canvas.twin.stick_test;
 }
 
@@ -633,14 +633,15 @@ static void overlay_canvas_publish(void)
    overlay_canvas_publish_preview(&frame->comparison, overlay_canvas.comparison, bank);
    frame->paired_page = overlay_canvas.paired_page;
    frame->trial = overlay_canvas.trial;
+   frame->lab_stick = overlay_canvas.lab_stick;
    if (frame->trial)
    {
-      frame->trial_stick = overlay_canvas.trial_stick;
       frame->trial_page = overlay_editor_page_index();
       frame->trial_pages = overlay_editor_page_count();
    }
    frame->lab = overlay_canvas.lab;
    frame->light = overlay_canvas.light;
+   frame->game = overlay_canvas.game && overlay_canvas.game_available && !frame->trial;
    frame->toolbar_labels = config_get_ptr()->bools.input_overlay_editor_labels;
    frame->count = bank->count;
    selected = (frame->lab || bank->empty_box) ? bank->count : *overlay_canvas.selection;
@@ -761,6 +762,8 @@ static void overlay_canvas_publish(void)
             overlay_stick_level(frame->twin.stick.gate,
                frame->twin.stick_out_x, frame->twin.stick_out_y));
    }
+   if (frame->lab)
+      selected = frame->lab_stick;
    if (frame->context.stick_test && frame->context.stick.reactive &&
          selected < frame->count)
    {
@@ -899,13 +902,12 @@ static void overlay_canvas_lab_init(struct canvas_bank *bank)
    }
 }
 
-/* A library trial uses the editor's renderer and stick response, but
- * never selects controls or exposes an editing or save command. */
-static void overlay_canvas_trial_init(struct canvas_bank *bank)
+/* Test and Try Layout share input visualization. Only Try Layout
+ * owns the document and page navigation. */
+static void overlay_canvas_test_init(struct canvas_bank *bank)
 {
    unsigned j;
-   overlay_canvas.trial = overlay_canvas.lab = true;
-   overlay_canvas.trial_stick = bank->count;
+   overlay_canvas.lab_stick = bank->count;
    memset(&overlay_canvas.context, 0, sizeof(overlay_canvas.context));
    memset(&overlay_canvas.twin, 0, sizeof(overlay_canvas.twin));
    overlay_canvas_lab_init(bank);
@@ -926,7 +928,7 @@ static void overlay_canvas_trial_init(struct canvas_bank *bank)
          overlay_canvas.twin_index = j;
          break;
       }
-      overlay_canvas.trial_stick = j;
+      overlay_canvas.lab_stick = j;
    }
 }
 
@@ -940,7 +942,10 @@ bool menu_overlay_canvas_open(unsigned *selection)
    /* Reopening after a manual page selection must not snap back to the
     * window orientation until the window actually rotates. */
    if (!overlay_canvas.selection)
+   {
       overlay_canvas.orientation = 0;
+      overlay_canvas.game = false;
+   }
    overlay_canvas_close();
    if (count && SIZE_MAX / count < sizeof(struct canvas_control))
       return false;
@@ -977,7 +982,10 @@ bool menu_overlay_canvas_open(unsigned *selection)
    overlay_canvas.selection = selection;
    overlay_canvas.paired_page = overlay_editor_rotation_partner() < overlay_editor_page_count();
    if (action == MSG_OZONE_LAYOUT_TRY)
-      overlay_canvas_trial_init(bank);
+   {
+      overlay_canvas.trial = overlay_canvas.lab = true;
+      overlay_canvas_test_init(bank);
+   }
 #ifdef HAVE_RQR
    else if ((action == MSG_OVERLAY_QR_IMPORT || action == MSG_OVERLAY_QR_SHARE_PAGE)
          && config_get_ptr()->bools.qr_code_enable)
@@ -2483,7 +2491,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
          float dx = (x - bx) / rw, dy = (y - by) / rh;
          if (dx * dx + dy * dy > 1.0f)
          {
-            if (overlay_canvas.trial)
+            if (overlay_canvas.lab)
                return;
             stop = true;
          }
@@ -2578,7 +2586,7 @@ static void overlay_canvas_test_twins(unsigned index, float x, float y,
       bool held = down && (!use_second || second);
       float px = use_second ? x2 : x;
       float py = use_second ? y2 : y;
-      if (overlay_canvas.trial && held && !c->stick_drag)
+      if (overlay_canvas.lab && held && !c->stick_drag)
          held = overlay_canvas_lab_hit(&overlay_canvas.bank->sprites[
                hand ? overlay_canvas.twin_index : index], px, py);
       overlay_canvas_test_stick(c, hand ? overlay_canvas.twin_index : index,
@@ -2685,6 +2693,20 @@ static bool overlay_canvas_rotate_page(struct menu_state *menu_st)
    else
       overlay_canvas_inserted(menu_st, 0, true);
    return true;
+}
+
+static void overlay_canvas_cycle_background(void)
+{
+   /* Dark -> light -> game (when available) -> dark. */
+   if (overlay_canvas.game)
+      overlay_canvas.game = false;
+   else if (overlay_canvas.light)
+   {
+      overlay_canvas.light = false;
+      overlay_canvas.game = overlay_canvas.game_available && !overlay_canvas.trial;
+   }
+   else
+      overlay_canvas.light = true;
 }
 
 static void overlay_canvas_input(struct menu_state *menu_st,
@@ -2874,11 +2896,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             }
          }
          toggle = false;
+      }
+      if (overlay_canvas.lab && !toggle)
+      {
          if (pointer_y < bar && !overlay_canvas.context.stick_drag && !overlay_canvas.twin.stick_drag)
             down = false;
          if (overlay_canvas.context.stick_test)
          {
-            unsigned index = overlay_canvas.trial_stick;
+            unsigned index = overlay_canvas.lab_stick;
             if (overlay_canvas.twin.stick_test)
                overlay_canvas_test_twins(index, x, y, down, touch && overlay_canvas.second_down,
                      sx, sy, false, MENU_ACTION_NOOP);
@@ -2893,7 +2918,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             }
          }
       }
-      else if (tool == 3)
+      if (!overlay_canvas.trial && tool == 3)
       {
          overlay_canvas.pressed = true;
          overlay_canvas_save(false);
@@ -2901,7 +2926,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       }
       if (tool == (overlay_canvas.trial ? 2 : 1) || action == MENU_ACTION_INFO)
       {
-         overlay_canvas.light = !overlay_canvas.light;
+         overlay_canvas_cycle_background();
          bank->refresh = true;
       }
       if (toggle)
@@ -2912,7 +2937,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas.marquee = false;
          overlay_canvas.lab = !overlay_canvas.lab;
          if (overlay_canvas.lab)
-            overlay_canvas_lab_init(bank);
+            overlay_canvas_test_init(bank);
+         else
+         {
+            memset(&overlay_canvas.context, 0, sizeof(overlay_canvas.context));
+            memset(&overlay_canvas.twin, 0, sizeof(overlay_canvas.twin));
+         }
          bank->refresh = true;
       }
       for (j = 0; j < n; j++)
@@ -2935,7 +2965,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
                (touch && overlay_canvas.second_down && overlay_canvas_lab_hit(sprite, sx, sy)));
          if (sprite->lab_box[2] <= 0 && mask)
             hit = (buttons & mask) == mask;
-         if (overlay_canvas.trial && mask && (menu_st->legend_held[0] & mask) == mask)
+         if (overlay_canvas.lab && mask && (menu_st->legend_held[0] & mask) == mask)
             hit = true;
          if (hit != sprite->lab_down)
             bank->refresh = true;
@@ -3324,7 +3354,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    if (action == MENU_ACTION_INFO || tool == 1)
    {
-      overlay_canvas.light = !overlay_canvas.light;
+      overlay_canvas_cycle_background();
       overlay_canvas.bank->refresh = true;
       overlay_canvas.pressed = down;
    }
@@ -3889,11 +3919,10 @@ static void overlay_canvas_draw_pages(void *ctx, unsigned dims,
 }
 
 static void overlay_canvas_draw(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
+      const struct canvas_frame *frame, bool game)
 {
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   const struct canvas_frame *frame = (const struct canvas_frame*)
-         retro_triple_buffer_front(&canvas_exchange);
    unsigned n = frame->count, i;
    struct canvas_view view;
    int bar;
@@ -3945,9 +3974,14 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       }
       return;
    }
-   rect(ctx, dims, 0, 0, w, h, 0xff101418);
-   rect(ctx, dims, view.x, view.y, view.w, view.h,
-         frame->light ? 0xffe6e2d7u : 0xff191e24u);
+   if (game)
+      rect(ctx, dims, 0, 0, w, h, 0x58101418);
+   else
+   {
+      rect(ctx, dims, 0, 0, w, h, 0xff101418);
+      rect(ctx, dims, view.x, view.y, view.w, view.h,
+            frame->light ? 0xffe6e2d7u : 0xff191e24u);
+   }
    if (!n && !frame->lab && !frame->context.open)
    {
       int width = view.w * 2 / 5;
@@ -4076,7 +4110,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       bool twin = frame->twin_index < n &&
             (i == frame->twin_index || i == frame->twin.stick_parent);
       bool handle = twin ? i == frame->twin_index :
-            frame->trial ? i == frame->trial_stick : selected;
+            frame->lab ? i == frame->lab_stick : selected;
       const struct canvas_context *stick = twin ? &frame->twin : &frame->context;
       bool split = selected && (frame->rim.texture || frame->rim.software) &&
             (frame->cap.texture || frame->cap.software);
@@ -4379,7 +4413,8 @@ static bool overlay_canvas_try_draw(void *ctx, unsigned dims,
       return false;
    visible = (retro_atomic_fetch_add_int(&canvas_visible, 2) & 1) != 0;
    if (visible)
-      overlay_canvas_draw(ctx, dims, rect, label, blend);
+      overlay_canvas_draw(ctx, dims, rect, label, blend,
+            (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange), false);
    retro_atomic_fetch_sub_int(&canvas_visible, 2);
    return visible;
 }
