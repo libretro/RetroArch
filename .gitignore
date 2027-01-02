@@ -490,6 +490,8 @@ samples/gfx/gfx_thumbnail_preview/preview_audio_feed_test_ac3
 /libretro-common/samples/formats/h264/rh264_field_test.exe
 /libretro-common/samples/formats/h264/rh264_sets_test
 /libretro-common/samples/formats/h264/rh264_sets_test.exe
+/libretro-common/samples/formats/h264/rh264_slices_test
+/libretro-common/samples/formats/h264/rh264_slices_test.exe
 /libretro-common/samples/formats/vp9/rvp9_kernels_test
 /libretro-common/samples/formats/vp9/rvp9_kernels_test.exe
 /libretro-common/samples/formats/vp9/rvp9_scaled_fixture

@@ -19,6 +19,8 @@ TARGET_MBAFF := rh264_mbaff_test
 TARGET_FIELD := rh264_field_test
 # Several parameter sets, slices of several types, redundant ones.
 TARGET_SETS := rh264_sets_test
+# Many slices to a picture, and pictures of I slices alone.
+TARGET_SLICES := rh264_slices_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -41,6 +43,8 @@ FIELD_SOURCES := rh264_field_test.c $(filter-out rh264_lossless_test.c,$(SOURCES
 FIELD_OBJS    := $(call sample_objs,$(FIELD_SOURCES:.c=.o))
 SETS_SOURCES := rh264_sets_test.c $(filter-out rh264_lossless_test.c,$(SOURCES))
 SETS_OBJS    := $(call sample_objs,$(SETS_SOURCES:.c=.o))
+SLICES_SOURCES := rh264_slices_test.c $(filter-out rh264_lossless_test.c,$(SOURCES))
+SLICES_OBJS    := $(call sample_objs,$(SLICES_SOURCES:.c=.o))
 NOTHREADS_SOURCES := $(filter-out %/rthreads.c %/retro_eventcount.c %/tpool.c,$(SOURCES))
 NOTHREADS_OBJS    := $(call sample_objs,$(NOTHREADS_SOURCES:.c=.nt.o))
 VOLATILE_OBJS     := $(call sample_objs,$(SOURCES:.c=.vo.o))
@@ -59,7 +63,7 @@ endif
 
 LDLIBS += -lm -lpthread
 
-all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2) $(TARGET_KERNELS) $(TARGET_MBAFF) $(TARGET_FIELD) $(TARGET_SETS)
+all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2) $(TARGET_KERNELS) $(TARGET_MBAFF) $(TARGET_FIELD) $(TARGET_SETS) $(TARGET_SLICES)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -86,7 +90,10 @@ $(TARGET_FIELD): $(FIELD_OBJS)
 $(TARGET_SETS): $(SETS_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-$(filter %_test.o,$(MBAFF_OBJS) $(FIELD_OBJS) $(SETS_OBJS)): rh264_stream_check.h
+$(TARGET_SLICES): $(SLICES_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+$(filter %_test.o,$(MBAFF_OBJS) $(FIELD_OBJS) $(SETS_OBJS) $(SLICES_OBJS)): rh264_stream_check.h
 
 # The decoder is part of the test, for its kernels; what a build leaves
 # of it is unused.
@@ -123,6 +130,6 @@ clean:
 	   $(TARGET_VOLATILE) $(VOLATILE_OBJS) $(TARGET_HW) $(HW_OBJS) \
 	   $(TARGET_TEST2) $(STATE_OBJS) $(TARGET_KERNELS) \
 	   $(TARGET_MBAFF) $(MBAFF_OBJS) $(TARGET_FIELD) $(FIELD_OBJS) \
-	   $(TARGET_SETS) $(SETS_OBJS)
+	   $(TARGET_SETS) $(SETS_OBJS) $(TARGET_SLICES) $(SLICES_OBJS)
 
 .PHONY: clean

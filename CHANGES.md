@@ -1,4 +1,6 @@
 # Future
+- H.264: Video of several slices a picture, and video of key frames alone, decodes faster on several threads
+- H.264: Pictures of more than 64 slices, as made for streaming over a network, decode
 - H.264: Interlaced video stored one field at a time decodes on several threads
 - VIDEO: A movie the graphics card cannot decode all of plays on in software from the same spot. MP4 videos stood still until the next key frame or stopped there, and menu previews ended
 - MP4: Seeking in H.264 and HEVC videos whose key frames are shown after pictures that follow them (open GOP) lands on the right picture

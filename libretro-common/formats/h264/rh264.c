@@ -1491,7 +1491,7 @@ typedef struct {
    uint8_t *nzC[2];
    uint8_t *mbqp;     /* per-MB luma QP (mbw x mbh)                     */
    uint8_t *mbt8;     /* per-MB 8x8-transform flag (mbw x mbh)          */
-   uint8_t *mbslice;  /* per-MB slice index (mbw x mbh), for deblocking */
+   uint16_t *mbslice; /* per-MB slice index (mbw x mbh), for deblocking */
    uint8_t w4[6][16]; /* effective 4x4 weight matrices (raster)         */
    uint8_t w8[6][64]; /* effective 8x8 weight matrices (raster): Y intra/
                        * inter, then Cb and Cr pairs (4:4:4)          */
@@ -5982,7 +5982,9 @@ typedef struct {
    int32_t  cr_dcs[2][8], cr_cdc[2][8], cr_cac[2][8][16];
 } rh264_cabac;
 
-#define RH264_MAX_SLICES 64
+/* what the hardware path gathers for one picture; the software decoder
+ * takes one slice for every macroblock */
+#define RH264_HW_MAX_SLICES 64
 
 /* One slice's data decode, queued on its picture's context: the RBSP
  * (owned for work on the pool, borrowed for synchronous decoding),
@@ -6040,9 +6042,11 @@ typedef struct rh264_pic_ctx
    int       pic_ref;           /* nal_ref_idc of the picture         */
    int       pic_end;           /* first undecoded MB address         */
    int       pic_nslices;
-   int       pic_first[RH264_MAX_SLICES];  /* first_mb per slice      */
-   rh264_slice_filter pic_filter[RH264_MAX_SLICES];
-   uint8_t   pic_intra[RH264_MAX_SLICES];  /* an I slice              */
+   /* per slice, and grown for the picture that has most of them */
+   int       slices_cap;
+   int      *pic_first;         /* first_mb                           */
+   rh264_slice_filter *pic_filter;
+   uint8_t  *pic_intra;         /* an I slice                         */
    int       pic_scaling;       /* pps_id f.w4 and f.w8 were made from */
    rh264_mv *pic_mvg;           /* picture MV grid accumulated across
                                    slices (v->cur->mvg is per-slice scratch) */
@@ -6052,6 +6056,8 @@ typedef struct rh264_pic_ctx
     * picture's first slice, mvg (other slices' cells "not decoded")
     * for any later one, which is then folded in */
    rh264_mv  *slice_mvg;
+   int        run_slice;        /* the slice now decoding             */
+   int        settled;          /* macroblocks rh264_ctx_settle did   */
    struct
    {
       rh264_slice_hdr sh;
@@ -6730,7 +6736,7 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    o_mbqp    = RH264_ARENA_NEXT(o_nzc1,    grid);
    o_mbt8    = RH264_ARENA_NEXT(o_mbqp,    mbs);
    o_mbslice = RH264_ARENA_NEXT(o_mbt8,    mbs);
-   o_mvg     = RH264_ARENA_NEXT(o_mbslice, mbs);
+   o_mvg     = RH264_ARENA_NEXT(o_mbslice, mbs * sizeof(*f->mbslice));
    o_mvg2    = RH264_ARENA_NEXT(o_mvg,     mvlen);
    o_row     = RH264_ARENA_NEXT(o_mvg2,    mvlen);
    rowlen    = with_scratch ? ((size_t)mbw + 2) * sizeof(struct rh264_cbf_s) : 0;
@@ -6769,7 +6775,7 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    f->nzC[1] = f->meta + o_nzc1;
    f->mbqp   = f->meta + o_mbqp;
    f->mbt8   = f->meta + o_mbt8;
-   f->mbslice= f->meta + o_mbslice;
+   f->mbslice= (uint16_t*)(f->meta + o_mbslice);
    if (with_mv)
    {
       f->mvg  = NULL;
@@ -6821,7 +6827,7 @@ static void rh264_frame_reset_ex(rh264_frame *f, int keep)
    rh264_clear_chroma_counts(f, mbh);
    memset(f->mbqp, 0, (size_t)mbw * mbh);
    memset(f->mbt8, 0, (size_t)mbw * mbh);
-   memset(f->mbslice, 0, (size_t)mbw * mbh);
+   memset(f->mbslice, 0, (size_t)mbw * mbh * sizeof(*f->mbslice));
 }
 
 static void rh264_frame_set_field(rh264_frame *f, int fl)
@@ -7076,6 +7082,9 @@ void rh264_video_close(rh264_video *v)
          rh264_ctx_release_refs(&v->ctx[i]);
          rh264_frame_free(&v->ctx[i].f);
          free(v->ctx[i].rbsp_scratch);
+         free(v->ctx[i].pic_first);
+         free(v->ctx[i].pic_filter);
+         free(v->ctx[i].pic_intra);
          free(v->ctx[i].mvg);
          rh264_mvg_release(v->ctx[i].pic_mvg);
       }
@@ -10463,6 +10472,27 @@ static void rh264_mvg_set_intra_mbs(rh264_mv *mvg, int mbw, int mbaff,
    }
 }
 
+/* Room for more slices. The picture is not on the pool yet, so nothing
+ * reads what moves. */
+static int rh264_ctx_grow_slices(rh264_pic_ctx *c)
+{
+   int cap = c->slices_cap ? c->slices_cap * 2 : 16;
+   void *p;
+   if (cap > 65536)             /* what the slice map can name */
+      return -1;
+   if (!(p = realloc(c->pic_first, (size_t)cap * sizeof(*c->pic_first))))
+      return -1;
+   c->pic_first = (int*)p;
+   if (!(p = realloc(c->pic_filter, (size_t)cap * sizeof(*c->pic_filter))))
+      return -1;
+   c->pic_filter = (rh264_slice_filter*)p;
+   if (!(p = realloc(c->pic_intra, (size_t)cap * sizeof(*c->pic_intra))))
+      return -1;
+   c->pic_intra  = (uint8_t*)p;
+   c->slices_cap = cap;
+   return 0;
+}
+
 /* Record one decoded slice on the picture being assembled: its first
  * macroblock (slice extents come from consecutive slices' first addresses)
  * and its deblocking parameters, which clause 8.7 applies per macroblock
@@ -10470,7 +10500,8 @@ static void rh264_mvg_set_intra_mbs(rh264_mv *mvg, int mbw, int mbaff,
 static int rh264_video_note_slice(rh264_video *v, const rh264_slice_hdr *sh)
 {
    int n = v->cur->pic_nslices;
-   if (n >= RH264_MAX_SLICES) return -1;
+   if (n >= v->cur->slices_cap && rh264_ctx_grow_slices(v->cur) != 0)
+      return -1;
    v->cur->pic_first[n] = sh->first_mb_in_slice;
    v->cur->pic_filter[n].idc = (signed char)sh->disable_deblocking_filter_idc;
    v->cur->pic_filter[n].a   = (signed char)sh->slice_alpha_c0_offset;
@@ -10622,6 +10653,7 @@ static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
    }
    v->cur->pic_open = 1; v->cur->pic_kind = kind; v->cur->pic_ref = nri;
    v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
+   v->cur->run_slice = 0; v->cur->settled = 0;
    v->cur->f.rows_deblocked = 0;
    v->cur->f.row_user       = v->cur;
    v->cur->f.row_done       = v->cur->f.mbaff ? NULL : rh264_video_row_done;
@@ -10639,9 +10671,9 @@ static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
    v->cur->job_rc    = 0;
    v->cur->completed = 0;
    v->cur->pic_scaling = -1;
-   /* rows are filtered while the first slice still decodes, before the
-    * picture's slices are entered here */
-   memset(v->cur->f.mbslice, 0, (size_t)v->cur->f.mbw * v->cur->f.mbh_frame);
+   /* what a picture comes up short of counts as its first slice's */
+   memset(v->cur->f.mbslice, 0, (size_t)v->cur->f.mbw * v->cur->f.mbh_frame
+         * sizeof(*v->cur->f.mbslice));
    return 0;
 }
 
@@ -11317,53 +11349,64 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
  * the loop filter with per-slice parameters, and do the reference/output
  * bookkeeping that depends on the whole picture existing. */
 
+/* The macroblocks up to @end are decoded, the last of them by the slice
+ * now running: enter them in the slice map the filter goes by, and their
+ * motion in the picture's grid, where the filter and a later picture's
+ * temporal direct read it. Not for pair-scanned pictures, which keep
+ * their own grid and have the map made at completion. */
+static void rh264_ctx_settle(rh264_pic_ctx *c, int end)
+{
+   int from = c->settled, mbw = c->f.mbw, i;
+   if (end <= from)
+      return;
+   for (i = from; i < end; i++)
+      c->f.mbslice[i] = (uint16_t)c->run_slice;
+   if (c->pic_mvg)
+   {
+      if (!c->pic_intra[c->run_slice])
+      {
+         if (c->slice_mvg != c->pic_mvg)
+            rh264_ctx_fold_mvg(c, from, end);
+      }
+      else if (from % mbw || end % mbw)
+         rh264_mvg_set_intra_mbs(c->pic_mvg, mbw, 0, from, end);
+      else
+         rh264_mvg_set_intra(c->pic_mvg + (size_t)from * 16, mbw * 4,
+               (end - from) / mbw * 4);
+   }
+   c->settled = end;
+}
+
 /* The slice decoders call this as each macroblock row completes (see
- * rh264_frame::row_done). Filters the row above the one just finished,
- * with the picture's first slice's parameters: the hook is only armed
- * while the picture has a single slice, and a row that completed
- * inside slice 0 has slice 0 above it, so the parameters are the ones
- * the whole-picture pass would use. A second slice disarms it and the
- * finish takes the rest. */
+ * rh264_frame::row_done). Filters the row above the one just finished:
+ * all it reads is in that row and the one above it, whichever slices
+ * those belong to. */
 static void rh264_video_row_done(void *user, int mby)
 {
    /* The context, not the decoder: on a pool thread the decoder's
     * current picture is a later one. */
    rh264_pic_ctx *c = (rh264_pic_ctx*)user;
-   rh264_mv *g;
-   /* pic_open is the sequence's flag and the sequence may have closed
-    * this picture already - it closes it when the next one opens,
-    * which on a pool thread is while this one still decodes. */
-   if (!c || c->pic_nslices != 1 || mby < 1)
+   int cb, cr;
+   if (!c)
       return;
-   if (c->f.rows_deblocked != mby - 1)
-      return;                         /* a gap: leave it to the finish */
-   g = c->slice_mvg ? c->slice_mvg : c->mvg;
+   rh264_ctx_settle(c, (mby + 1) * c->f.mbw);
+   if (     c->slice_mvg != c->pic_mvg && mby + 1 < c->f.mbh
+         && !c->pic_intra[c->run_slice])
+      rh264_mvg_reset(c->slice_mvg + (size_t)(mby + 1) * 16 * c->f.mbw,
+            (size_t)c->f.mbw * 16);
+   if (mby < 1 || c->f.rows_deblocked != mby - 1)
+      return;
+   /* the filter leaves the offsets of the last slice it came by, and
+    * the slice that decodes on needs its own */
+   cb = c->f.chroma_qp_offset;
+   cr = c->f.chroma_qp_offset2;
    if (c->pic_kind <= 2)
       rh264_deblock(&c->f, c->pic_filter, mby - 1, mby);
    else
-   {
-      /* The boundary strengths read the motion vectors of the rows
-       * being filtered and the row above them, in the grid the slice
-       * writes; the finish reads pic_mvg, by then the same. */
-      if (!g)
-         return;
-      rh264_deblock_pslice(&c->f, c->pic_filter,
-            g, mby - 1, mby);
-   }
-   c->f.rows_deblocked = mby;
-   /* The row's motion goes into the picture grid with it, so a later
-    * picture's temporal direct finds the co-located cells final along
-    * with the samples: an I picture's row all intra, as the finish
-    * leaves the whole grid, and a P or B row folded from the working
-    * grid unless the slice wrote the picture grid itself. */
-   if (c->pic_kind <= 2)
-   {
-      if (c->pic_mvg)
-         rh264_mvg_set_intra(c->pic_mvg + (size_t)(mby - 1) * 4 * c->f.mbw * 4,
-               c->f.mbw * 4, 4);
-   }
-   else if (g != c->pic_mvg)
-      rh264_ctx_fold_mvg(c, (mby - 1) * c->f.mbw, mby * c->f.mbw);
+      rh264_deblock_pslice(&c->f, c->pic_filter, c->pic_mvg, mby - 1, mby);
+   c->f.chroma_qp_offset  = cb;
+   c->f.chroma_qp_offset2 = cr;
+   c->f.rows_deblocked    = mby;
    /* Row mby-1 is filtered; filtering row mby will still touch its
     * last lines through their shared edge, so what is final is
     * everything above it. */
@@ -11372,8 +11415,8 @@ static void rh264_video_row_done(void *user, int mby)
             c->f.field ? 2 * (mby - 1) : mby - 1, c->f.field);
 }
 
-/* The picture's own completion: the slice map for the filter, the rows
- * the row hook did not filter, the intra marks in the motion grid, the
+/* The picture's own completion: the rows the row hook did not filter, for
+ * a pair-scanned picture the slice map and intra marks that takes, the
  * block's row count set to the whole picture, the references let go.
  * Nothing here touches the sequence, and nothing after the last slice
  * of the picture reads the sequence to do it: this is the part a pool
@@ -11381,38 +11424,39 @@ static void rh264_video_row_done(void *user, int mby)
 static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
 {
    int total = c->f.mbw * c->f.mbh, s;
-   for (s = 0; s < c->pic_nslices; s++)
-   {
-      int lo = c->pic_first[s];
-      int hi = (s + 1 < c->pic_nslices) ? c->pic_first[s + 1] : c->pic_end;
-      int mb;
-      if (hi > total) hi = total;
-      /* mbslice is read by raster position (deblocking walks the
-       * picture, not the bitstream), while a slice covers a range of
-       * ADDRESSES - and under pair scanning those differ. */
-      for (mb = lo; mb < hi; mb++)
-      {
-         int mx, my;
-         rh264_mb_pos(mb, c->f.mbw, c->f.mbaff, &mx, &my);
-         c->f.mbslice[my * c->f.mbw + mx] = (uint8_t)s;
-      }
-      if (c->pic_kind > 2 && c->pic_intra[s] && c->pic_mvg)
-         rh264_mvg_set_intra_mbs(c->pic_mvg, c->f.mbw, c->f.mbaff, lo, hi);
-   }
-   /* The rows the slice decoders already filtered on the way through
-    * stay filtered; the rest is done here, which is all of it for a
-    * picture the row hook could not take (pair-scanned, or more than
-    * one slice by the time a row completed). */
    if (c->f.mbaff)
+   {
+      for (s = 0; s < c->pic_nslices; s++)
+      {
+         int lo = c->pic_first[s];
+         int hi = (s + 1 < c->pic_nslices) ? c->pic_first[s + 1] : c->pic_end;
+         int mb;
+         if (hi > total) hi = total;
+         /* mbslice is read by raster position (deblocking walks the
+          * picture, not the bitstream), while a slice covers a range of
+          * ADDRESSES - and under pair scanning those differ. */
+         for (mb = lo; mb < hi; mb++)
+         {
+            int mx, my;
+            rh264_mb_pos(mb, c->f.mbw, 1, &mx, &my);
+            c->f.mbslice[my * c->f.mbw + mx] = (uint16_t)s;
+         }
+         if (c->pic_kind > 2 && c->pic_intra[s] && c->pic_mvg)
+            rh264_mvg_set_intra_mbs(c->pic_mvg, c->f.mbw, 1, lo, hi);
+      }
       rh264_deblock_pairs(&c->f, c->pic_filter,
             c->pic_kind <= 2 ? NULL : c->pic_mvg);
+   }
+   /* The rows the slice decoders filtered on the way through stay
+    * filtered; the rest, usually the last one, is done here. */
    else if (c->pic_kind <= 2)
       rh264_deblock(&c->f, c->pic_filter,
             c->f.rows_deblocked, c->f.mbh);
    else
       rh264_deblock_pslice(&c->f, c->pic_filter,
             c->pic_mvg, c->f.rows_deblocked, c->f.mbh);
-   if (c->pic_kind <= 2 && c->pic_mvg)
+   /* an I picture's grid is all intra, what a short one lacks too */
+   if (c->pic_kind <= 2 && c->pic_mvg && c->settled < total)
       rh264_mvg_set_intra(c->pic_mvg, c->f.mbw * 4, c->f.mbh * 4);
    c->f.rows_deblocked = 0;
    c->f.row_done       = NULL;
@@ -11596,6 +11640,7 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
                && !c->f.mbaff)
             g = c->pic_mvg;
          c->slice_mvg = g;
+         c->run_slice = j->slice_index;
          /* every cell "not decoded" (ref -2) before the slice: the
           * other slices' macroblocks then read as unavailable (6.4.8),
           * the decoded ones fill in in raster order, and a list a
@@ -11615,7 +11660,22 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
             m->mvg = j->kind != 0 ? c->pic_mvg : NULL;
          }
          else if (j->kind != 0)
-            rh264_mvg_reset(g, (size_t)(c->f.mbw * 4) * (c->f.mbh * 4));
+         {
+            size_t mbrow = (size_t)c->f.mbw * 16;
+            int row  = 0;
+            int rows = c->f.mbh;
+            /* A later slice looks no further than the row above its
+             * own: that one and its first now, and the others as it
+             * gets to them. */
+            if (g != c->pic_mvg)
+            {
+               row  = j->sh.first_mb_in_slice / c->f.mbw;
+               rows = row ? 2 : 1;
+               if (row)
+                  row--;
+            }
+            rh264_mvg_reset(g + mbrow * row, mbrow * rows);
+         }
          rh264_bits_init(&b, immediate_rbsp && !j->next ? immediate_rbsp : j->rbsp,
                j->rbsp_len);
          b.bitpos = j->bitpos;
@@ -11649,15 +11709,8 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
          }
          if (rc == 0)
          {
-            if (j->kind != 0 && g != c->pic_mvg && !c->f.mbaff)
-            {
-               /* the rows the row hook filtered went into the picture
-                * grid with their filtering; the rest of the slice goes
-                * in now */
-               int from = j->sh.first_mb_in_slice;
-               int done = c->f.rows_deblocked * c->f.mbw;
-               rh264_ctx_fold_mvg(c, from > done ? from : done, end);
-            }
+            if (!c->f.mbaff)
+               rh264_ctx_settle(c, end);
             c->pic_end = end;
          }
          else
@@ -11728,8 +11781,7 @@ static void rh264_ctx_join(rh264_video *v, rh264_pic_ctx *c)
 #endif
 
 /* Hand the current picture's queued slices to the pool, or run them
- * here, as for an intra picture, whose grid is marked at completion. Nothing is
- * queued for the picture after this. */
+ * here. Nothing is queued for the picture after this. */
 static void rh264_video_post_picture(rh264_video *v)
 {
    rh264_pic_ctx *c = v->cur;
@@ -11737,7 +11789,7 @@ static void rh264_video_post_picture(rh264_video *v)
       return;
    c->posted = 1;
 #ifdef HAVE_THREADS
-   if (v->threaded && c->pic_kind > 2)
+   if (v->threaded)
    {
       retro_atomic_store_release_int(&c->busy, 1);
       if (tpool_add_work((tpool_t*)v->pool, rh264_ctx_job, c))
@@ -11804,7 +11856,6 @@ static void rh264_video_finish_picture(rh264_video *v, int *got_pic)
             v->prev_poc_msb = 0; v->prev_poc_lsb = v->poc_top;
             v->prev_frame_num = 0; v->fn_offset = 0;
             v->last_picnum = 0;
-            v->cur->f.poc = 0;
          }
          rh264_dpb_insert(v, epoch ? 0 : v->last_picnum, cur_lt);
       }
@@ -11851,7 +11902,7 @@ typedef struct rh264_hw
    /* the picture being gathered */
    uint8_t *bs;
    size_t bs_len, bs_cap;
-   uint32_t offs[RH264_MAX_SLICES];
+   uint32_t offs[RH264_HW_MAX_SLICES];
    unsigned nslices;
    int ref_list_modifications;
    uint64_t pic_tag, shown_tag;
@@ -12398,8 +12449,8 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       hw->intra = 0;
 
    hw->ref_list_modifications |= sh->nmod != 0 || sh->nmod1 != 0;
-   if (hw->nslices >= RH264_MAX_SLICES)
-      return -1;
+   if (hw->nslices >= RH264_HW_MAX_SLICES)
+      return rh264_hw_refuse(v);
    need = hw->bs_len + 3 + len;
    if (need > hw->bs_cap)
    {
