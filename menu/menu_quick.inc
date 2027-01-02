@@ -1354,10 +1354,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       }
    }
    if (!software && q->preview_width)
-   {
       preview_hash = runloop_savestate_name_hash(runloop_state_get_ptr()->name.savestate);
-      visible_images |= quick_preview_request(q->preview_slot,preview_hash);
-   }
    q->slot_preview = q->slot_saved = false;
    q->slot_overwrite = quick_overwrite_until != 0;
    if (q->preview_slot != MENU_SAVESTATE_ROW_NONE)
@@ -1365,7 +1362,6 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       if (!q->slot_picker && !quick_overwrite_until)
          q->slot_saved = runloop_state_slot_mtime(
                runloop_state_get_ptr()->name.savestate, q->preview_slot) != 0;
-      q->slot_preview = !software && q->preview_width && quick_image_ready(q->preview_slot);
       for (i = 0; i < 2; i++)
       {
          const char *key = menu_button_label(q->slot_overwrite
@@ -1460,7 +1456,6 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    {
       struct quick_item *item = &col->items[col->focus];
       char number[16];
-      q->slot_preview = false;
       if (quick_overwrite_slot >= 0)
          snprintf(number,sizeof(number),"#%d",quick_overwrite_slot);
       snprintf(item->title,sizeof(item->title),"%s  %s",
@@ -1527,6 +1522,13 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          else if (!software && q->preview_width && i != col->focus && q->width >= 5*q->row)
             visible_images |= quick_preview_request((int)row - 1,preview_hash);
       }
+   }
+   /* An orphaned screenshot must never make an empty slot appear
+    * loadable. Wait for the picker timestamp cache before requesting it. */
+   if (!software && q->preview_width && (q->slot_saved || q->slot_overwrite))
+   {
+      visible_images |= quick_preview_request(q->preview_slot,preview_hash);
+      q->slot_preview = !q->slot_overwrite && quick_image_ready(q->preview_slot);
    }
    if (col->pinned)
    {

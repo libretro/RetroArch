@@ -274,6 +274,8 @@ static struct
    char parent[sizeof(quick_view.title)];
    char heading[sizeof(quick_view.title)];
    char preset[sizeof(quick_view.title)];
+   char slot_name[64], slot_status[128];
+   enum msg_hash_enums slot_message;
    float heading_scale;
    bool stacked;
    struct quick_caption columns[3][QUICK_ROWS];
@@ -503,14 +505,19 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          continue;
       if (active && quick_view.slot_picker && quick_view.preview_width && width >= 5*u)
       {
-         gfx_thumbnail_t *thumb = quick_image_ready((int)col->start + i - 1);
+         int slot = (int)col->start + i - 1;
+         struct quick_image *image = quick_image_for(slot);
+         gfx_thumbnail_t *thumb = quick_image_ready(slot);
          if (thumb)
          {
             int side = u - 2*inset;
             gfx_thumbnail_draw_rounded(info->userdata, info->dims, thumb,
                   end-u, y+inset, VIDEO_SCALE_PACK(u,side), MAX(1,u/12));
-            end -= u + gap;
          }
+         /* Keep the date and slot label still as the image arrives. */
+         if (thumb || (retro_atomic_load_acquire_int(&image->slot) == slot &&
+               retro_atomic_load_acquire_int(&image->thumb.status) == GFX_THUMBNAIL_STATUS_PENDING))
+            end -= u + gap;
       }
       if (!reuse || caption->room != end-left-padding)
          quick_fit_caption(caption,item,font,end-left-padding,u,scale,
@@ -790,11 +797,48 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    }
    if (q->preview_width)
    {
-      gfx_thumbnail_t *thumb = quick_image_ready(q->preview_slot);
+      bool saved = q->slot_saved || q->slot_overwrite;
+      gfx_thumbnail_t *thumb = saved ? quick_image_ready(q->preview_slot) : NULL;
       if (thumb)
+      {
+         quick_layout.slot_message = MSG_UNKNOWN;
          gfx_thumbnail_draw_rounded(info->userdata, info->dims, thumb,
                q->preview_x, q->preview_y, VIDEO_SCALE_PACK(q->preview_width, q->preview_height),
                MAX(1,u/8));
+      }
+      else
+      {
+         int cx = q->preview_x + q->preview_width/2;
+         int cy = q->preview_y + q->preview_height/2;
+         float status_scale = u*0.32f/font->size;
+         enum msg_hash_enums status = MENU_ENUM_LABEL_VALUE_SESSION_EMPTY;
+         if (saved)
+         {
+            struct quick_image *image = quick_image_for(q->preview_slot);
+            status = retro_atomic_load_acquire_int(&image->thumb.status) ==
+                  GFX_THUMBNAIL_STATUS_PENDING ? MSG_LOADING : MSG_NO_THUMBNAIL_AVAILABLE;
+         }
+         menu_tile_quad(info,q->preview_x,q->preview_y,q->preview_width,q->preview_height,
+               theme->header,0.55f,NULL);
+         if (!quick_layout.font || quick_layout.slot_message != status)
+         {
+            quick_layout.slot_message = status;
+            if (q->preview_slot < 0)
+               strlcpy(quick_layout.slot_name,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO),
+                     sizeof(quick_layout.slot_name));
+            else
+               snprintf(quick_layout.slot_name,sizeof(quick_layout.slot_name),"#%d",q->preview_slot);
+            menu_tile_clip(font,quick_layout.slot_name,sizeof(quick_layout.slot_name),
+                  q->preview_width-2*gap,scale);
+            strlcpy(quick_layout.slot_status,msg_hash_to_str(status),sizeof(quick_layout.slot_status));
+            menu_tile_clip(font,quick_layout.slot_status,sizeof(quick_layout.slot_status),
+                  q->preview_width-2*gap,status_scale);
+         }
+         gfx_display_draw_text(font,quick_layout.slot_name,cx,cy-gap,info->dims,
+               theme->header_text,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+         gfx_display_draw_text(font,quick_layout.slot_status,cx,cy+u/2,info->dims,
+               theme->hint,TEXT_ALIGN_CENTER,status_scale,false,0.0f,false);
+      }
    }
    if (q->left > u)
    {
