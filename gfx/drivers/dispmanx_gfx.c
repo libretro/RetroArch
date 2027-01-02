@@ -205,7 +205,7 @@ struct dispmanx_video
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
    size_t views_pixels_size;
-   /* Both eyes side by side, for anaglyph and interlaced */
+   /* Both eyes side by side, for anaglyph */
    uint32_t *views_canvas;
    size_t views_canvas_size;
    /* What a core renders into, rows at the resource's pitch, so its
@@ -1482,7 +1482,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
             &_dispvars->views_pixels_size,
             (size_t)cpitch * VIDEO_SCALE_H(cdims)))
       goto whole;
-   if (     layout->offscreen
+   if (     VIDEO_VIEWS_CPU_CANVAS(layout)
          && !dispmanx_views_grow(&_dispvars->views_canvas,
             &_dispvars->views_canvas_size,
             (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t)))
@@ -1501,7 +1501,7 @@ static bool dispmanx_views_frame(struct dispmanx_video *_dispvars,
          _dispvars->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, cdims, _dispvars->views_pixels, cpitch / 4,
-         layout->offscreen ? _dispvars->views_canvas : NULL);
+         VIDEO_VIEWS_CPU_CANVAS(layout) ? _dispvars->views_canvas : NULL);
    dispmanx_surface_update(_dispvars, _dispvars->views_pixels, cpitch,
          _dispvars->views_surface, NULL);
    return true;

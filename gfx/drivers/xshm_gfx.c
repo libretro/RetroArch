@@ -524,16 +524,17 @@ static void xshm_draw_menu(xshm_t *xshm, int x0, int y0, int width,
  * VIEWS
  */
 
-/* Whether this frame draws its views. Anaglyph and interlaced need the
- * canvas, both eyes side by side. */
+/* Whether this frame draws its views. Anaglyph needs the canvas, both
+ * eyes side by side. */
 static bool xshm_views_setup(xshm_t *xshm,
       const video_frame_info_t *video_info, unsigned frame_dims)
 {
    const video_views_layout_t *layout = &video_info->views_layout;
    bool views = video_info->views.num_views
       && video_views_fit_frame(&video_info->views, frame_dims);
+   bool canvas = views && VIDEO_VIEWS_CPU_CANVAS(layout);
 
-   if (views && layout->offscreen && xshm->canvas_dims != layout->canvas_dims)
+   if (canvas && xshm->canvas_dims != layout->canvas_dims)
    {
       free(xshm->canvas);
       xshm->canvas_dims = 0;
@@ -542,7 +543,7 @@ static bool xshm_views_setup(xshm_t *xshm,
          xshm->canvas_dims = layout->canvas_dims;
       views = xshm->canvas != NULL;
    }
-   else if (!views || !layout->offscreen)
+   else if (!canvas)
    {
       free(xshm->canvas);
       xshm->canvas      = NULL;

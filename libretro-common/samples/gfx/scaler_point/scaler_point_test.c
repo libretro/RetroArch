@@ -344,14 +344,17 @@ static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
    rows.pitch = (size_t)ip;
    rows.row   = (uint8_t*)malloc((size_t)ip);
    assert(rows.row);
-   for (c = 0; c < 2 * sizeof(cuts) / sizeof(cuts[0]); c++)
+   for (c = 0; c < 6 * sizeof(cuts) / sizeof(cuts[0]); c++)
    {
-      const int *cut = cuts[c / 2];
+      const int *cut = cuts[c / 6];
+      int step       = (int)(c / 2 % 3) + 1;
       int l = cut[0], t = cut[1];
       int w = ow - l - cut[2], h = oh - t - cut[3];
       int ok;
       if (w <= 0 || h <= 0)
          continue;
+      /* The rows @step apart, written one after the other */
+      h = (h + step - 1) / step;
       memset(out, 0x5a, os * 4);
       if (!ctx.unscaled && ctx.frame_arena && ctx.scaled.frame)
          memset(ctx.scaled.frame, 0xa5, (size_t)ctx.scaled.stride * ih);
@@ -359,29 +362,32 @@ static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
       rows.stop = ih;
       if (c & 1)
          ok = scaler_ctx_scale_part_from(&ctx, out + t * (ow + 3) + l,
-               next_row, &rows, l, t, w, h);
+               next_row, &rows, l, t, w, h, step);
       else
          ok = scaler_ctx_scale_part(&ctx, out + t * (ow + 3) + l, in,
-               l, t, w, h);
+               l, t, w, h, step);
       assert(ok == want);
       for (y = 0; y < oh; y++)
          for (x = 0; x < ow + 3; x++)
          {
             int shown = ok && x >= l && x < l + w && y >= t && y < t + h;
             assert(out[y * (ow + 3) + x] == (shown
-                     ? whole[y * (ow + 3) + x] : 0x5a5a5a5au));
+                     ? whole[(t + (y - t) * step) * (ow + 3) + x]
+                     : 0x5a5a5a5au));
          }
    }
    assert(frame_calls == calls);
    rows.last = -1;
    rows.stop = ih / 2;
    assert(!scaler_ctx_scale_part_from(&ctx, out, next_row, &rows,
-            0, 0, ow, oh));
+            0, 0, ow, oh, 1));
    free(rows.row);
-   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow + 1, oh));
-   assert(!scaler_ctx_scale_part(&ctx, out, in, 1, 0, ow, oh));
-   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, -1, ow, oh));
-   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, 0, oh));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow + 1, oh, 1));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 1, 0, ow, oh, 1));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, -1, ow, oh, 1));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, 0, oh, 1));
+   assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow, oh, 0));
+   assert(oh < 2 || !scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow, oh, 2));
    scaler_ctx_gen_reset(&ctx);
    free(in);
    free(whole);

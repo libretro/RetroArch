@@ -463,7 +463,7 @@ struct sunxi_video
    void *font;
    /* The console as it was, put back on exit */
    char *screen_bck;
-   /* Both eyes side by side, for anaglyph and interlaced */
+   /* Both eyes side by side, for anaglyph */
    uint32_t *views_canvas;
    size_t views_canvas_size;
    sthread_t *vsync_thread;
@@ -910,7 +910,7 @@ static void sunxi_draw_frame(struct sunxi_video *_dispvars,
    whole.pos  = VIDEO_POS_PACK(0, 0);
    whole.dims = _dispvars->page_dims;
    video_views_cpu_turn(bpp == 4 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
-         (const uint8_t*)frame, w, h, pitch, rot, (uint8_t*)page,
+         (const uint8_t*)frame, w, h, pitch, rot, 0, (uint8_t*)page,
          _dispvars->page_stride * 4, &whole, &whole);
 }
 
@@ -1014,7 +1014,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
       rot    = (video_driver_get_rotation_snapshot() + layout->turn) & 3u;
       scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
       cdims  = video_views_cpu_dims(info->dims, scale);
-      if (layout->offscreen)
+      if (VIDEO_VIEWS_CPU_CANVAS(layout))
       {
          size_t size = (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t);
          if (size > _dispvars->views_canvas_size)
@@ -1069,7 +1069,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, cdims, _dispvars->pages[_dispvars->next].address,
          _dispvars->page_stride,
-         layout->offscreen ? _dispvars->views_canvas : NULL);
+         VIDEO_VIEWS_CPU_CANVAS(layout) ? _dispvars->views_canvas : NULL);
 
    sunxi_full_viewport(_dispvars, &full);
    sunxi_flip(_dispvars, _dispvars->pages[_dispvars->next].offset,

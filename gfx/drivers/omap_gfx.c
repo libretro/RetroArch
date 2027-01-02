@@ -829,7 +829,7 @@ typedef struct omap_video
    video_views_cpu_t views_cpu;
    uint32_t *views_pixels;
    size_t views_pixels_size;
-   /* Both eyes side by side, for anaglyph and interlaced */
+   /* Both eyes side by side, for anaglyph */
    uint32_t *views_canvas;
    size_t views_canvas_size;
    /* For get_flags: a map is drawn whole: the last frame's, or with
@@ -1116,7 +1116,7 @@ static bool omap_views_dims(omap_video_t *vid, const void *frame,
             && !omap_views_grow(&vid->views_pixels, &vid->views_pixels_size,
                (size_t)VIDEO_SCALE_AREA(*cdims) * sizeof(uint32_t)))
          views    = false;
-      else if (layout->offscreen
+      else if (VIDEO_VIEWS_CPU_CANVAS(layout)
             && !omap_views_grow(&vid->views_canvas, &vid->views_canvas_size,
                (size_t)2 * VIDEO_SCALE_AREA(*cdims) * sizeof(uint32_t)))
          views    = false;
@@ -1151,7 +1151,7 @@ static void omap_views_draw(omap_video_t *vid, const void *frame,
          frame, pitch, direct ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, vid->dims, out, w,
-         layout->offscreen ? vid->views_canvas : NULL);
+         VIDEO_VIEWS_CPU_CANVAS(layout) ? vid->views_canvas : NULL);
    if (!direct)
       conv_argb8888_rgb565(vid->omap->cur_page->buf, out, w,
             VIDEO_SCALE_H(vid->dims), w * sizeof(uint16_t),

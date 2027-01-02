@@ -3014,7 +3014,7 @@ static void test_cpu_clear_around(void)
                1 + (seed >> 22) % (H - top));
       }
       memset(out, 0xa5, sizeof(out));
-      video_views_cpu_clear_around(out, STRIDE, W, H, r, count);
+      video_views_cpu_clear_around(out, STRIDE, W, H, r, count, 0);
       for (y = 0; y < H; y++)
          for (x = 0; x < STRIDE; x++)
          {
@@ -3399,6 +3399,63 @@ static void test_cpu_scaled_cut(void)
       CHECK(cpu.turned_size <= VW * 4);
       video_views_cpu_free(&cpu);
    }
+}
+
+/* Interlaced, each eye's rows drawn in place are those a canvas of both
+ * eyes gives, over whatever the surface held, and take no canvas */
+static void test_cpu_interlaced(void)
+{
+   enum { W = 211, H = 149 };
+   static uint32_t frame[1024 * 1024];
+   static uint32_t canvas[2 * W * H];
+   static uint32_t want[W * H];
+   static uint32_t out[W * H];
+   unsigned i, n;
+   unsigned drawn = 0;
+   for (i = 0; i < 1024 * 1024; i++)
+      frame[i] = 0xff000000u | (i * 2654435761u >> 8);
+   for (n = 0; n < 4 * 4 * 3 * VIDEO_SCREEN_LAYOUT_LAST; n++)
+   {
+      video_views_map_t map;
+      video_views_layout_params_t p;
+      video_views_layout_t l;
+      video_views_cpu_t cpu;
+      enum scaler_type type   = (n & 1) ? SCALER_TYPE_BILINEAR
+         : SCALER_TYPE_POINT;
+      enum scaler_pix_fmt fmt = (n & 2) ? SCALER_FMT_RGB565
+         : SCALER_FMT_ARGB8888;
+      unsigned layout         = n / 48;
+      unsigned kind           = n / 16 % 3;
+      memset(&cpu, 0, sizeof(cpu));
+      map_3ds(&map);
+      if (kind == 1)
+         map.blank |= 2;
+      memset(&p, 0, sizeof(p));
+      p.map             = &map;
+      p.dims            = VIDEO_SCALE_PACK(W, H - (kind == 2));
+      p.stereo_mode     = VIDEO_STEREO_MODE_INTERLACED;
+      p.screen_layout   = layout;
+      p.ratio           = 2.0f;
+      p.layout_rotation = n >> 2 & 3;
+      video_views_layout(&p, &l);
+      CHECK(l.offscreen && !VIDEO_VIEWS_CPU_CANVAS(&l));
+      cpu.rot           = l.turn;
+      memset(want, 0xa5, sizeof(want));
+      memset(out, 0xa5, sizeof(out));
+      video_views_cpu_draw_placements(&cpu, &map, &l, frame, 2048 * 2,
+            fmt, type, 1.0f, p.dims, true, canvas, 2 * W);
+      video_views_blend_xrgb8888(canvas, 2 * W, want, W, p.dims,
+            l.stereo_mode);
+      video_views_cpu_compose(&cpu, &map, &l, frame, 2048 * 2, fmt, type,
+            1.0f, p.dims, out, W, NULL);
+      CHECK(!memcmp(want, out, sizeof(out)));
+      CHECK(!cpu.lines);
+      for (i = 0; i < W * 2; i++)
+         if (out[(H / 2) * W + i] & 0xffffff)
+            drawn++;
+      video_views_cpu_free(&cpu);
+   }
+   CHECK(drawn > 0);
 }
 
 /* The CPU drivers' blend of a canvas's halves. */
@@ -12090,6 +12147,7 @@ int main(void)
    test_cpu_scale_none();
    test_cpu_own_size();
    test_cpu_scaled_cut();
+   test_cpu_interlaced();
    test_views_cpu_odd_rot_scale();
    test_cut_source();
    test_touch();

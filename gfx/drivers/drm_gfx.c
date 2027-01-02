@@ -362,7 +362,7 @@ struct drm_video
    struct drm_overlay ov;
 #endif
    video_views_cpu_t views_cpu;
-   /* Both eyes side by side, for anaglyph and interlaced */
+   /* Both eyes side by side, for anaglyph */
    uint32_t *views_canvas;
    size_t views_canvas_size;
    /* For get_flags: the last frame with a map was drawn whole */
@@ -2439,7 +2439,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
       }
       drm_surface_free(v, &old);
    }
-   if (layout->offscreen)
+   if (VIDEO_VIEWS_CPU_CANVAS(layout))
    {
       size_t size = (size_t)2 * VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t);
       if (size > v->views_canvas_size)
@@ -2466,7 +2466,7 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
          pitch, v->rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
          scale, cdims, (uint32_t*)page->buf.map, page->buf.stride / 4,
-         layout->offscreen ? v->views_canvas : NULL);
+         VIDEO_VIEWS_CPU_CANVAS(layout) ? v->views_canvas : NULL);
 #ifdef HAVE_OVERLAY
    /* Laid out over the views as over a frame, the plane showing them */
    drm_overlay_prepare(v, v->views_surface);

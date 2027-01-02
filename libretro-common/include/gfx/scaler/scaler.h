@@ -152,12 +152,12 @@ void scaler_ctx_scale(struct scaler_ctx *ctx,
 
 /* The @width x @height part at (@x, @y) of what scaler_ctx_scale() would
  * make, the same pixels, its first at @output and its rows out_stride
- * apart. Only the input rows it reads are looked at, and nothing is
- * allocated. False, with nothing written, for a part outside the output,
+ * apart; with @step 2 or more, @height rows of it that many apart. Only
+ * the input rows it reads are looked at, and nothing is allocated. False, with nothing written, for a part outside the output,
  * an unscaled or streaming context, or output that needs converting. */
 bool scaler_ctx_scale_part(const struct scaler_ctx *ctx,
       void *output, const void *input,
-      int x, int y, int width, int height);
+      int x, int y, int width, int height, int step);
 
 /* scaler_ctx_scale_part() from input rows the caller makes: @source gives
  * row @y of the input, in_width pixels of in_fmt, which stay until its
@@ -166,7 +166,7 @@ bool scaler_ctx_scale_part(const struct scaler_ctx *ctx,
 typedef const void *(*scaler_input_row_t)(void *user, unsigned y);
 bool scaler_ctx_scale_part_from(const struct scaler_ctx *ctx,
       void *output, scaler_input_row_t source, void *user,
-      int x, int y, int width, int height);
+      int x, int y, int width, int height, int step);
 
 /* ARGB8888 bilinear/sinc output, one borrowed row per callback in y order.
  * Scratch holds out_width pixels, aliases no input/workspace, and is reused
