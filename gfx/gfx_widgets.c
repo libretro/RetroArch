@@ -2516,7 +2516,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned first = track->selected && *track->above ? 0 : 1;
    unsigned end = track->selected && *track->below ? 3 : 2;
    unsigned y = 0, height = (end - first) * band;
-   char hint[128] = {0};
+   bool hints = detached && !track->selected && vh >= 2 * band;
    unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
    unsigned room, clock_width, baseline;
    char time[40], clipped[192];
@@ -2524,14 +2524,8 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    size_t len;
    if (!font->font || !line)
       return;
-   if (detached && !track->selected && track->has_queue && vh >= 2 * band)
-   {
-      int n = snprintf(hint, sizeof(hint), "Y  %s", msg_hash_to_str(MSG_OZONE_PLAYBACK_QUEUE));
-      if (n > 0 && (size_t)n < sizeof(hint))
-         height += band;
-      else
-         hint[0] = 0;
-   }
+   if (hints)
+      height += band;
    if (track->selected || detached)
    {
       unsigned right = track->x + w;
@@ -2644,13 +2638,34 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    len = gfx_widgets_track_fit(font, &title, room, clipped, sizeof(clipped));
    if (!len)
       return;
-   if (hint[0] && font_driver_get_message_width(font->font, hint, strlen(hint), 1.0f)
-         <= (int)(w - 2 * pad))
+   if (hints)
    {
-      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
-            VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
-      gfx_widgets_draw_text(font, hint, x + pad, y + band / 2 + (int)font->line_centre_offset,
-            info->dims, 0x40ffdaff, TEXT_ALIGN_LEFT, true);
+      unsigned i;
+      bool drawn = false;
+      baseline = y + band / 2 + (int)font->line_centre_offset;
+      room = w - 2 * pad;
+      /* Prioritize transport when both localized hints cannot fit. */
+      for (i = 0; i < (track->has_queue ? 2U : 1U); i++)
+      {
+         char hint[128];
+         char key = i ? 'Y' : (info->input_menu_swap_ok_cancel_buttons ? 'B' : 'A');
+         enum msg_hash_enums label = i ? MSG_OZONE_PLAYBACK_QUEUE
+               : (track->paused ? MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY
+                  : MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PAUSE);
+         int width, n = snprintf(hint, sizeof(hint), "%c  %s", key, msg_hash_to_str(label));
+         if (n <= 0 || (size_t)n >= sizeof(hint))
+            continue;
+         width = font_driver_get_message_width(font->font, hint, n, 1.0f);
+         if (width <= 0 || (unsigned)width > room)
+            continue;
+         if (!drawn)
+            gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
+                  VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
+         gfx_widgets_draw_text(font, hint, i ? x + w - pad : x + pad, baseline,
+               info->dims, 0x40ffdaff, i ? TEXT_ALIGN_RIGHT : TEXT_ALIGN_LEFT, true);
+         drawn = true;
+         room -= MIN(room, (unsigned)width + line);
+      }
    }
    gfx_display_draw_quad(disp, info->userdata, info->dims, x, bottom - band,
          VIDEO_SCALE_PACK(w, band), info->dims, shade, NULL);
