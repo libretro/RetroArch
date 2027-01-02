@@ -42,7 +42,6 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_views_cpu.h"
-#include "../video_turn.h"
 #include "../video_frame_held.h"
 
 #include "../../configuration.h"
@@ -464,9 +463,6 @@ struct sunxi_video
    void *font;
    /* The console as it was, put back on exit */
    char *screen_bck;
-   /* A 16-bit frame turned, ahead of its blit */
-   uint8_t *turned;
-   size_t turned_size;
    /* Both eyes side by side, for anaglyph and interlaced */
    uint32_t *views_canvas;
    size_t views_canvas_size;
@@ -900,6 +896,7 @@ static void sunxi_draw_frame(struct sunxi_video *_dispvars,
    unsigned h   = VIDEO_SCALE_H(_dispvars->frame_dims);
    unsigned bpp = _dispvars->bytes_per_pixel;
    unsigned rot = _dispvars->page_rot;
+   video_views_rect_t whole;
 
    if ((const void*)page == frame)
       return;
@@ -909,30 +906,12 @@ static void sunxi_draw_frame(struct sunxi_video *_dispvars,
             (uint16_t*)frame, (int)(pitch / bpp));
       return;
    }
-   /* XRGB8888 is turned straight into the page */
-   if (bpp == 4)
-   {
-      video_turn_copy((uint8_t*)page, (size_t)_dispvars->page_stride * 4,
-            (const uint8_t*)frame, pitch, w, h, 4, rot);
-      return;
-   }
-   /* RGB565 turned aside, then blitted */
-   if ((size_t)w * h * 2 > _dispvars->turned_size)
-   {
-      uint8_t *grown = (uint8_t*)realloc(_dispvars->turned,
-            (size_t)w * h * 2);
-      if (!grown)
-         return;
-      _dispvars->turned      = grown;
-      _dispvars->turned_size = (size_t)w * h * 2;
-   }
-   video_turn_copy(_dispvars->turned,
-         (size_t)VIDEO_SCALE_W(_dispvars->page_dims) * 2,
-         (const uint8_t*)frame, pitch, w, h, 2, rot);
-   _dispvars->blit((int)VIDEO_SCALE_W(_dispvars->page_dims),
-         (int)VIDEO_SCALE_H(_dispvars->page_dims), page,
-         (int)_dispvars->page_stride, (uint16_t*)_dispvars->turned,
-         (int)VIDEO_SCALE_W(_dispvars->page_dims));
+   /* Turned straight into the page */
+   whole.pos  = VIDEO_POS_PACK(0, 0);
+   whole.dims = _dispvars->page_dims;
+   video_views_cpu_turn(bpp == 4 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
+         (const uint8_t*)frame, w, h, pitch, rot, (uint8_t*)page,
+         _dispvars->page_stride * 4, &whole, &whole);
 }
 
 static void *sunxi_init(const video_info_t *video)
@@ -1003,7 +982,6 @@ static void sunxi_free(void *data)
 
    video_views_cpu_free(&_dispvars->views_cpu);
    free(_dispvars->views_canvas);
-   free(_dispvars->turned);
    if (_dispvars->font)
       _dispvars->font_driver->free(_dispvars->font);
 

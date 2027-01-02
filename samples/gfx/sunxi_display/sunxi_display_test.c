@@ -629,6 +629,33 @@ static void test_rotation(void)
       sunxi_free(v);
    }
    free(f);
+
+   /* Wider than one run of the conversion, its rows padded: every pixel,
+    * turned into the page with no blit from a copy */
+   f = make565(300, 270, 640);
+   for (r = 1; r < 4; r++)
+   {
+      unsigned x, y;
+      unsigned bad = 0;
+      unsigned b   = blits;
+      unsigned w   = (r & 1) ? 270 : 300;
+      unsigned h   = (r & 1) ? 300 : 270;
+      struct sunxi_video *v = open_driver(false);
+      sunxi_set_rotation(v, r);
+      push(v, f, 300, 270, 640);
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+         {
+            unsigned sx = (r == 1) ? 299 - y : (r == 2) ? 299 - x : y;
+            unsigned sy = (r == 1) ? x : (r == 2) ? 269 - y : 269 - x;
+            if (shown_px(x, y) != expand565(f[sy * 320 + sx]))
+               bad++;
+         }
+      check(__LINE__, !bad, "565 rotation %u: %u pixels wrong", r, bad);
+      check(__LINE__, blits == b, "565 rotation %u: turned aside", r);
+      sunxi_free(v);
+   }
+   free(f);
 }
 
 static void test_no_vsync(void)
