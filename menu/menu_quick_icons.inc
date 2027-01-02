@@ -436,16 +436,23 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
          missing++;
    }
 #ifdef HAVE_THREADS
-   /* A downward scroll usually uncovers one glyph. Let the same worker
-    * batch prepare the next three rows without resolving any callbacks.
-    * Leave the first open and serial rasterizers alone. */
-   if (missing == 1 && !q->level && q->root.start &&
+   /* At the scrolling boundary, prepare the next group on the first
+    * animation frame after input. If scrolling overtakes us, include
+    * the newly visible icon in the same batch as before. */
+   if (missing <= 1 && !q->level && quick_selected != quick_opened &&
+         q->root.focus == (q->root.count - q->root.pinned) / 2 &&
+         q->root.start + q->root.count < q->root.total &&
          image_texture_set_has_pool() && !menu_quick_backdrop())
    {
       struct menu_state *st = menu_state_get_ptr();
       const menu_rows_t *list = MENU_LIST_GET_SELECTION(st->entries.list, 0);
       size_t row = q->root.start + q->root.count - q->root.pinned;
-      size_t end = row + 3;
+      size_t end = row + 4 - missing;
+      if (!missing && q->focus == 0.0f)
+      {
+         quick_icons_dirty = true;
+         return;
+      }
       for (; list && row < list->size && row < end; row++)
       {
          const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
@@ -453,6 +460,9 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
          if (!cbs)
             continue;
          glyph = quick_action_glyph((enum msg_hash_enums)cbs->enum_idx);
+         /* Do not start a batch until the next row needs an icon. */
+         if (!missing && GFX_SURFACE_HANDLE(theme->quick[glyph]))
+            break;
          if (!wanted[glyph] && !GFX_SURFACE_HANDLE(theme->quick[glyph]))
          {
             wanted[glyph] = true;
