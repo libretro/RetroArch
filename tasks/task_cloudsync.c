@@ -4571,8 +4571,10 @@ static bool task_cloud_sync_is_ruined(task_cloud_sync_state_t *sync_state,
       ret   = !s[0] && !memcmp(s, s + 1, (size_t)got - 1);
       size += got;
    }
+   /* A share that is gone can end a read early without an error */
+   ret = ret && got == 0 && filestream_get_size(file) == size;
    filestream_close(file);
-   return ret && got == 0
+   return ret
       && (size || task_cloud_sync_is_save(CS_FILE_KEY(item)));
 }
 

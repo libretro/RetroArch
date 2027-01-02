@@ -132,6 +132,8 @@ static int test_presence(const char *path)
  * fails as it is read. */
 #include <retro_dirent.h>
 static const char *no_dir, *no_file, *no_read;
+/* One whose reads end early, without an error: after so many */
+static int ends_after = -1;
 static struct RDIR *test_opendir(const char *path, bool hidden)
 {
    if (no_dir && strstr(path, no_dir))
@@ -156,6 +158,8 @@ static int64_t test_view(RFILE *f, uint64_t len, const uint8_t **ptr)
 }
 static int64_t test_read(RFILE *f, void *s, int64_t len)
 {
+   if (ends_after >= 0 && !ends_after--)
+      return 0;
    return unreadable(f) ? -1 : filestream_read(f, s, len);
 }
 /* A file that what is written to it does not fit, as its flush or only its
@@ -4778,6 +4782,45 @@ static void ruined_lanes(void)
    afresh();
 }
 
+/* A file that cannot be read is not one that a power loss has ruined */
+static void not_ruined_lane(void)
+{
+   static char zeros[1024];
+   char path[160], key[] = "saves/a.srm";
+   int  i;
+   struct cloud_file        item = {0};
+   task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   afresh();
+   put("a.srm", "one");
+   item.key  = key;
+   item.path = path;
+   CHECK(!task_cloud_sync_is_ruined(st, &item));
+   ends_after = 0;
+   CHECK(!task_cloud_sync_is_ruined(st, &item));
+   zeros[sizeof(zeros) - 1] = 1;
+   for (i = 0; i < 2; i++)
+   {
+      CHECK(filestream_write_file(path, zeros, sizeof(zeros)));
+      CHECK(task_cloud_sync_is_ruined(st, &item) == (i == 1));
+      ends_after = 1;
+      CHECK(!task_cloud_sync_is_ruined(st, &item));
+      no_read    = "disk/a.srm";
+      CHECK(!task_cloud_sync_is_ruined(st, &item));
+      no_read    = NULL;
+      no_file    = "disk/a.srm";
+      CHECK(!task_cloud_sync_is_ruined(st, &item));
+      no_file    = NULL;
+      zeros[sizeof(zeros) - 1] = 0;
+   }
+   CHECK(filestream_write_file(path, "", 0));
+   CHECK(task_cloud_sync_is_ruined(st, &item));
+   CHECK(ends_after < 0);
+   free(st->hash_buf);
+   free(st);
+   afresh();
+}
+
 /* A save that is left out of the server's manifest for it has gone with its
  * directory all the same, which the server's others must not pay for */
 #define TOP_FOUR { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, \
@@ -7374,6 +7417,7 @@ int main(void)
    listed_whole_empty_there_lanes();
    look_lanes();
    ruined_lanes();
+   not_ruined_lane();
    full_disk_lanes();
    recording_lane();
    memory_lanes();
