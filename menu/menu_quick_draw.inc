@@ -317,22 +317,57 @@ static void quick_fit_caption(struct quick_caption *caption,
    menu_tile_clip(font,text,sizeof(caption->text),room,caption->scale);
 }
 
+struct quick_stamp
+{
+   uintptr_t texture;
+   int x, y, side;
+   unsigned tint;
+};
+
+/* Leading icons occupy separate cells across at most three columns.
+ * Only the active column has arrows, drawn after the leading icons. */
+struct quick_masks
+{
+   struct quick_stamp icons[3 * QUICK_ROWS], arrows[QUICK_ROWS];
+   int nicons, narrows, right;
+};
+
+static void quick_draw_masks(video_frame_info_t *info, struct quick_masks *masks)
+{
+   int i, j;
+   /* Keep equal textures adjacent for gfx_display's quad batch. */
+   for (i = 0; i < masks->nicons; i++)
+   {
+      uintptr_t texture = masks->icons[i].texture;
+      if (!texture)
+         continue;
+      for (j = i; j < masks->nicons; j++)
+      {
+         struct quick_stamp *stamp = &masks->icons[j];
+         if (stamp->texture == texture)
+         {
+            menu_tile_quad(info,stamp->x,stamp->y,stamp->side,stamp->side,
+                  stamp->tint,1.0f,&stamp->texture);
+            stamp->texture = 0;
+         }
+      }
+   }
+   for (i = 0; i < masks->narrows; i++)
+   {
+      struct quick_stamp *stamp = &masks->arrows[i];
+      menu_tile_quad(info,stamp->x,stamp->y,stamp->side,stamp->side,
+            stamp->tint,1.0f,&stamp->texture);
+   }
+   masks->nicons = masks->narrows = 0;
+}
+
 static const char *quick_column_draw(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme, const struct quick_column *col,
-      int origin, int span, bool active, bool labels)
+      int origin, int span, bool active, struct quick_masks *masks)
 {
    int u = quick_view.row, i, gap = MAX(1,u/16);
    float scale = u * 0.39f / font->size;
-   /* Keep non-overlapping row backgrounds in one solid batch. Hold the
-    * leading glyphs and trailing arrows until all backgrounds are drawn,
-    * so consecutive arrows can share a texture submission too. */
-   struct quick_stamp
-   {
-      uintptr_t texture;
-      int x, y, side;
-      unsigned tint;
-   } icons[QUICK_ROWS], arrows[QUICK_ROWS];
-   int nicons = 0, narrows = 0;
+   bool labels = !masks;
    const char *overflow = NULL;
    if (labels && span < 2*u)
       return NULL;
@@ -413,12 +448,13 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          }
          if (texture && !metadata && (!choice || item->checked))
          {
-            struct quick_stamp *stamp = &icons[nicons++];
+            struct quick_stamp *stamp = &masks->icons[masks->nicons++];
             stamp->texture = texture;
             stamp->x = left+(u-icon)/2;
             stamp->y = y+(u-icon)/2;
             stamp->side = icon;
             stamp->tint = tint;
+            masks->right = MAX(masks->right,stamp->x + icon);
          }
          else if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(info,quick_binding_rect,item->button,
@@ -434,12 +470,13 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             end = left + width - u/2;
          if (!labels && GFX_SURFACE_HANDLE(theme->quick[shape]))
          {
-            struct quick_stamp *stamp = &arrows[narrows++];
+            struct quick_stamp *stamp = &masks->arrows[masks->narrows++];
             stamp->texture = GFX_SURFACE_HANDLE(theme->quick[shape]);
             stamp->x = end-side/2;
             stamp->y = y+(u-side)/2;
             stamp->side = side;
             stamp->tint = ink>>8;
+            masks->right = MAX(masks->right,stamp->x + side);
          }
          end -= side/2;
       }
@@ -487,15 +524,12 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       gfx_display_draw_text(font,caption->text,left+padding,y+u*5/8,info->dims,
             ink,TEXT_ALIGN_LEFT,caption->scale,false,0.0f,false);
    }
-   for (i = 0; i < nicons + narrows; i++)
-   {
-      struct quick_stamp *stamp = i < nicons ? &icons[i] : &arrows[i-nicons];
-      menu_tile_quad(info,stamp->x,stamp->y,stamp->side,stamp->side,
-            stamp->tint,1.0f,&stamp->texture);
-   }
    if (!labels && active && col->total > (size_t)col->count)
    {
       int height, top = quick_thumb(col, u, &height);
+      /* Small rows can leave a mask under the scrollbar. */
+      if (masks->right > origin+span-gap)
+         quick_draw_masks(info,masks);
       menu_tile_rect(info,origin+span-gap,top,gap,height,theme->scrollbar);
    }
    return overflow;
@@ -506,6 +540,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
 {
    struct quick_page *q = &quick_view;
    int u, x, end, gap, pass;
+   struct quick_masks masks;
    float scale;
    const char *footer = NULL;
    static char title[sizeof(q->title)];
@@ -606,17 +641,22 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    }
    /* Some font backends leave blending disabled. Submit the masks
     * together before any text changes the graphics state. */
+   masks.nicons = masks.narrows = masks.right = 0;
    for (pass = 0; pass < 2; pass++)
    {
+      struct quick_masks *pending = pass ? NULL : &masks;
       if (q->level)
-         quick_column_draw(info,font,theme,&q->root,0,q->rail,false,pass != 0);
+         quick_column_draw(info,font,theme,&q->root,0,q->rail,false,pending);
       if (q->left > q->rail)
-         quick_column_draw(info,font,theme,&q->middle,q->rail,q->left-q->rail,false,pass != 0);
+         quick_column_draw(info,font,theme,&q->middle,q->rail,q->left-q->rail,false,pending);
       if (q->width >= u)
          footer = quick_column_draw(info,font,theme,q->level ? &q->child : &q->root,
-               x,q->width,true,pass != 0);
+               x,q->width,true,pending);
       if (!pass)
+      {
+         quick_draw_masks(info,&masks);
          gfx_display_flush_batch(disp_get_ptr());
+      }
    }
    if (q->preview_width)
    {
