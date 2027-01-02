@@ -39,6 +39,7 @@ typedef struct
    struct retro_disk_control_ext_callback cb; /* ptr alignment */
    disk_index_file_t index_record;            /* unsigned alignment */
    unsigned initial_num_images;
+   unsigned swap_from;  /* index + 1 of the disc to go back to, 0 none */
    bool record_enabled;
 } disk_control_interface_t;
 
@@ -169,6 +170,17 @@ void disk_control_get_image_label(
 bool disk_control_set_eject_state(
       disk_control_interface_t *disk_control,
       bool eject, bool verbosity);
+
+/**
+ * disk_control_insert_pending:
+ *
+ * Closes the tray on the disc that disk_control_set_index() has put in it.
+ * The one before it goes back in where that cannot be read.
+ *
+ * @return true if the disc that was asked for is in
+ **/
+bool disk_control_insert_pending(
+      disk_control_interface_t *disk_control);
 
 /**
  * disk_control_set_index:

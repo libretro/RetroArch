@@ -59,6 +59,7 @@ static void disk_control_reset_callback(
 
    memset(&disk_control->cb, 0,
          sizeof(struct retro_disk_control_ext_callback));
+   disk_control->swap_from = 0;
 }
 
 /**
@@ -357,7 +358,23 @@ static bool disk_control_path_is_away(char *path)
    return ret;
 }
 
-/* Says so when image @index went with its drive */
+/* Says so when the image, whose path is at @at of @s, went with its drive.
+ * @s has room for a last '"' */
+static bool disk_control_tell_path_away(char *s, size_t at)
+{
+   size_t _len;
+   if (!disk_control_path_is_away(s + at))
+      return false;
+   _len      = at + strlen(s + at);
+   s[_len++] = '"';
+   s[_len]   = '\0';
+   RARCH_ERR("[Disc] %s\n", s);
+   runloop_msg_queue_push(s, _len, 2, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return true;
+}
+
+/* As above for image @index */
 static bool disk_control_tell_away(
       disk_control_interface_t *disk_control, unsigned index)
 {
@@ -373,17 +390,31 @@ static bool disk_control_tell_away(
       return false;
    msg[_len + 1] = '\0';
    msg[_len]     = '\0';
-   if (     !disk_control->cb.get_image_path(index,
+   return disk_control->cb.get_image_path(index,
                msg + _len, sizeof(msg) - 1 - _len)
-         || !disk_control_path_is_away(msg + _len))
-      return false;
-   _len       += strlen(msg + _len);
-   msg[_len++] = '"';
-   msg[_len]   = '\0';
-   RARCH_ERR("[Disc] %s\n", msg);
-   runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-   return true;
+         && disk_control_tell_path_away(msg, _len);
+}
+
+/* The disc that is selected is the one to start with the next time */
+static void disk_control_record_index(disk_control_interface_t *disk_control)
+{
+   /* The index changed, so the record is modified whatever
+    * the path: the core writes the path into it in place */
+   disk_index_file_t *record = &disk_control->index_record;
+   if (     !disk_control->record_enabled
+         || !disk_control->cb.get_image_index
+         || !disk_control->cb.get_image_path)
+      return;
+   record->image_index       = disk_control->cb.get_image_index();
+   record->modified          = true;
+   if (disk_control->cb.get_image_path(record->image_index,
+            record->image_path, sizeof(record->image_path)))
+      record->image_path[sizeof(record->image_path) - 1] = '\0';
+   else
+   {
+      record->image_index    = 0;
+      record->image_path[0]  = '\0';
+   }
 }
 
 /**
@@ -408,6 +439,7 @@ bool disk_control_set_eject_state(
    {
       /* An explicit tray action replaces any scheduled insert */
       runloop_state_get_ptr()->pending_disk_control_insert = 0;
+      disk_control->swap_from = 0;
       _len = strlcpy(msg,
             eject ? msg_hash_to_str(MSG_DISK_EJECTED) : msg_hash_to_str(MSG_DISK_CLOSED),
             sizeof(msg));
@@ -505,6 +537,7 @@ bool disk_control_set_index(
    unsigned num_images   = 0;
    unsigned msg_duration       = 0;
    bool insert                 = false;
+   unsigned swap_from          = 0;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    char msg[128];
 
@@ -531,7 +564,10 @@ bool disk_control_set_index(
     * closed again after a delay, so the core can observe the
     * open tray; the delayed insert is kept even if the new
     * selection fails, closing the tray on the disc still in. */
-   insert = runloop_st->pending_disk_control_insert != 0;
+   insert    = runloop_st->pending_disk_control_insert != 0;
+   /* The last one that the tray was closed on */
+   swap_from = (insert && disk_control->swap_from)
+         ? disk_control->swap_from : disk_control->cb.get_image_index() + 1;
    runloop_st->pending_disk_control_insert = 0;
 
    if (!disk_control->cb.get_eject_state())
@@ -548,7 +584,10 @@ bool disk_control_set_index(
    err = !disk_control->cb.set_image_index(index);
 
    if (insert)
+   {
       runloop_st->pending_disk_control_insert = 100;
+      disk_control->swap_from                 = swap_from;
+   }
 
    /* Get log/notification message */
    _len = disk_control_get_index_set_msg(
@@ -578,28 +617,60 @@ bool disk_control_set_index(
 
    /* If operation was successful, update disk
     * index record (if enabled) */
-   if (!err && disk_control->record_enabled)
-   {
-      if (   disk_control->cb.get_image_index
-          && disk_control->cb.get_image_path)
-      {
-         /* The index changed, so the record is modified whatever
-          * the path: the core writes the path into it in place */
-         disk_index_file_t *record = &disk_control->index_record;
-         record->image_index       = disk_control->cb.get_image_index();
-         record->modified          = true;
-         if (disk_control->cb.get_image_path(record->image_index,
-                  record->image_path, sizeof(record->image_path)))
-            record->image_path[sizeof(record->image_path) - 1] = '\0';
-         else
-         {
-            record->image_index   = 0;
-            record->image_path[0] = '\0';
-         }
-      }
-   }
+   if (!err)
+      disk_control_record_index(disk_control);
 
    return !err;
+}
+
+/**
+ * disk_control_insert_pending:
+ *
+ * Closes the tray on the disc that disk_control_set_index() has put in it.
+ * The one before it goes back in where that cannot be read.
+ **/
+bool disk_control_insert_pending(
+      disk_control_interface_t *disk_control)
+{
+   char msg[128];
+   size_t _len;
+   unsigned msg_duration = 0;
+   unsigned from         = disk_control->swap_from;
+
+   disk_control->swap_from = 0;
+
+   /* A core may close the tray on a disc that is not there */
+   if (     disk_control->cb.get_image_index
+         && disk_control_tell_away(disk_control,
+               disk_control->cb.get_image_index()))
+   {
+      if (!from)
+         return false;
+   }
+   else if (disk_control_set_eject_state(disk_control, false, true))
+      return true;
+
+   if (     !from
+         || !disk_control->cb.set_image_index
+         || !disk_control->cb.get_image_index
+         || (   !disk_control_get_eject_state(disk_control)
+             && !disk_control_set_eject_state(disk_control, true, false))
+         || (    disk_control->cb.get_image_index() != from - 1
+             && !disk_control->cb.set_image_index(from - 1)))
+      return false;
+
+   disk_control_record_index(disk_control);
+   if (!disk_control_set_eject_state(disk_control, false, false))
+      return false;
+
+   /* After the error, which says why */
+   _len = disk_control_get_index_set_msg(disk_control,
+         disk_control_get_num_images(disk_control), from - 1, true,
+         &msg_duration, msg, sizeof(msg));
+   RARCH_LOG("[Disc] %s\n", msg);
+   runloop_msg_queue_push(msg, _len, 1, msg_duration, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return false;
 }
 
 /**
@@ -696,7 +767,7 @@ bool disk_control_append_image(
    unsigned new_index          = 0;
    const char *image_filename  = NULL;
    struct retro_game_info info = {0};
-   char msg[128];
+   char msg[PATH_MAX_LENGTH + 256];
 
    /* Sanity check. If any of these fail then a
     * frontend error has occurred - we will not
@@ -717,6 +788,15 @@ bool disk_control_append_image(
    image_filename = path_basename(image_path);
 
    if (!image_filename || !*image_filename)
+      return false;
+
+   /* Gone since it was picked: nothing is touched for it */
+   _len = snprintf(msg, sizeof(msg), "%s \"",
+         msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY));
+   if (     _len < sizeof(msg) - 2
+         && strlcpy(msg + _len, image_path, sizeof(msg) - 1 - _len)
+               < sizeof(msg) - 1 - _len
+         && disk_control_tell_path_away(msg, _len))
       return false;
 
    /* Get initial disk eject state */
@@ -777,6 +857,11 @@ error:
     * just display the error notification and
     * hope for the best... */
    disk_control_set_index(disk_control, initial_index, false);
+   /* It may be selected still, with the tray open */
+   if (     !initial_disk_ejected
+         && !runloop_state_get_ptr()->pending_disk_control_insert
+         && disk_control_get_eject_state(disk_control))
+      disk_control_set_eject_state(disk_control, false, false);
 
    _len        = strlcpy(msg,
          msg_hash_to_str(MSG_FAILED_TO_APPEND_DISK), sizeof(msg) - 3);

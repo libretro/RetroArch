@@ -11198,7 +11198,7 @@ static enum runloop_state_enum runloop_check_state(
          rarch_system_info_t *sys_info = &runloop_st->system;
 
          if (sys_info)
-            disk_control_set_eject_state(&sys_info->disk_control, false, true);
+            disk_control_insert_pending(&sys_info->disk_control);
 #ifdef HAVE_MENU
          menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                      | MENU_ST_FLAG_PREVENT_POPULATE;

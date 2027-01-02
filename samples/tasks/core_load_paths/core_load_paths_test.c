@@ -1347,10 +1347,15 @@ static unsigned told_with(enum msg_hash_enums label, const char *path)
 static char tray_discs[2][PATH_MAX_LENGTH];
 static unsigned tray_index, tray_ejects;
 static bool tray_open;
+/* The disc that the core cannot read: it does not close the tray on it */
+static int tray_unreadable = -1;
+static unsigned tray_added;
 static bool tray_set_eject(bool open)
 {
    if (open)
       tray_ejects++;
+   else if ((int)tray_index == tray_unreadable)
+      return false;
    tray_open = open;
    return true;
 }
@@ -1358,6 +1363,13 @@ static bool tray_get_eject(void) { return tray_open; }
 static unsigned tray_get_index(void) { return tray_index; }
 static bool tray_set_index(unsigned i) { tray_index = i; return true; }
 static unsigned tray_get_num(void) { return 2; }
+static bool tray_add(void) { tray_added++; return true; }
+static bool tray_replace(unsigned i, const struct retro_game_info *info)
+{
+   (void)i;
+   (void)info;
+   return false;
+}
 static bool tray_initial(unsigned i, const char *path)
 {
    (void)i;
@@ -1406,6 +1418,54 @@ static void drive_away_disc_checks(void)
    CHECK(disk_control_set_index(&tray, 1, false)
          && tray_index == 1 && tray_ejects == 1,
          "a disc whose folder is there was not asked for");
+
+   /* ... and the one before it goes back in when it cannot be read */
+   tray_unreadable          = 1;
+   tray.record_enabled      = true;
+   CHECK(!disk_control_insert_pending(&tray) && tray_index == 0 && !tray_open
+         && !runloop_state_get_ptr()->pending_disk_control_insert,
+         "an unreadable disc left the tray without the one before it");
+   CHECK(tray.index_record.image_index == 0
+         && string_is_equal(tray.index_record.image_path, tray_discs[0]),
+         "an unreadable disc is the one to start with the next time");
+   CHECK(told_with(MSG_VIRTUAL_DISK_TRAY_CLOSE, "") == 1,
+         "nothing said that the disc could not be put in");
+
+   /* Two on, before the tray closes: back to the one it closed on last */
+   tray_index               = 1;
+   tray_unreadable          = -1;
+   CHECK(disk_control_set_index(&tray, 0, false)
+         && disk_control_set_index(&tray, 1, false)
+         && tray.swap_from == 2, "the disc to go back to is not the last in");
+   CHECK(disk_control_insert_pending(&tray) && tray_index == 1 && !tray_open
+         && !tray.swap_from, "a disc that can be read did not go in");
+
+   /* Its drive is pulled out while the tray is open */
+   CHECK(disk_control_set_index(&tray, 0, false) && tray_open,
+         "the swap did not start");
+   snprintf(tray_discs[0], sizeof(tray_discs[0]), "%s/usb/discs/1.bin", dir);
+   CHECK(!disk_control_insert_pending(&tray) && tray_index == 1 && !tray_open,
+         "the tray closed on a disc that is gone");
+   strlcpy(tray_discs[0], game, sizeof(tray_discs[0]));
+
+   /* Appending: one that is gone is not begun with, and one that the core
+    * refuses leaves the disc that is in */
+   tray.cb.add_image_index     = tray_add;
+   tray.cb.replace_image_index = tray_replace;
+   tray_ejects                 = 0;
+   {
+      char gone[PATH_MAX_LENGTH];
+      snprintf(gone, sizeof(gone), "%s/usb/discs/3.bin", dir);
+      told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
+      CHECK(!disk_control_append_image(&tray, gone)
+            && !tray_ejects && !tray_added && !tray_open
+            && told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, gone) == 1,
+            "a disc that is gone was appended");
+   }
+   CHECK(!disk_control_append_image(&tray, game)
+         && tray_ejects == 1 && tray_added == 1
+         && tray_index == 1 && !tray_open,
+         "a disc that was refused left the tray open");
    runloop_state_get_ptr()->pending_disk_control_insert = 0;
    told_with(MSG_NOT_FOUND_OR_DRIVE_AWAY, "");
 }
