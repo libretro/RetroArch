@@ -1988,10 +1988,30 @@ bool overlay_editor_include(const char *dir)
    REQUIRE(overlay_editor_open() && overlay_editor_draft());
    REQUIRE(!overlay_editor_count() && overlay_editor_add(&i));
    REQUIRE(!overlay_editor_save() && !strcmp(path, config_overlay_path()));
+   REQUIRE(overlay_editor_fit_page() && overlay_editor_aspect() < 1);
+   REQUIRE(overlay_editor_rotation_partner() == 0);
+   REQUIRE(overlay_editor_undo() && overlay_editor_page_count() == 1);
+   REQUIRE(!overlay_editor_has_rotation_override());
+   REQUIRE(overlay_editor_redo() && overlay_editor_rotation_partner() == 0);
+   {
+      float x, y, w, h, new_x;
+      REQUIRE(overlay_editor_bounds(0, true, &x, &y, &w, &h));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_X, 1));
+      REQUIRE(overlay_editor_bounds(0, true, &new_x, &y, &w, &h) && new_x != x);
+      REQUIRE(overlay_editor_select_page(0) && overlay_editor_rotation_partner() == 1);
+      REQUIRE(overlay_editor_bounds(0, true, &new_x, &y, &w, &h) && fabs(new_x - x) < 0.00001);
+   }
    was = activated;
    REQUIRE(overlay_editor_save_as("New Layout") && editor_wait(was));
    REQUIRE(!overlay_editor_draft() && overlay_editor_open() && overlay_editor_count() == 1);
    REQUIRE(overlay_editor_target(NULL, false));
+   if (!overlay_editor_open())
+      for (n = 0; overlay_editor_loading() && n < 1000; n++)
+         task_queue_check();
+   REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 2);
+   REQUIRE(overlay_editor_select_page(0) && overlay_editor_rotation_partner() == 1);
+   REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
+   overlay_editor_close();
    REQUIRE(overlay_editor_manage(path, NULL) && !path_is_valid(path));
    REQUIRE(!overlay_editor_manage(path, NULL));
    {

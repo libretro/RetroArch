@@ -712,6 +712,7 @@ static void check_qr_actions(unsigned dims)
 #endif
 
 static unsigned test_page, test_pages = 12;
+static bool rotation_fixture;
 static input_keyboard_line_complete_t rename_done;
 static bool renamed;
 bool menu_input_dialog_start(menu_input_ctx_line_t *line)
@@ -723,7 +724,10 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 }
 bool menu_input_dialog_get_display_kb(void) { return rename_done != NULL; }
 void menu_input_dialog_end(void) { rename_done = NULL; }
-const char *overlay_editor_page_name(void) { return "landscape-digital"; }
+const char *overlay_editor_page_name(void)
+{
+   return rotation_fixture && test_page == 1 ? "portrait-digital" : "landscape-digital";
+}
 bool overlay_editor_rename_page(const char *name)
 {
    renamed = !strcmp(name, "Custom");
@@ -772,7 +776,7 @@ bool overlay_editor_pair_rotation(unsigned page)
 bool overlay_editor_clear_rotation(void) { paired_page = 0; return true; }
 unsigned overlay_editor_rotation_partner(void)
 {
-   return paired_page ? paired_page : test_page == 0 ? 1 : test_pages;
+   return paired_page ? paired_page : test_page == 0 ? 1 : rotation_fixture && test_page == 1 ? 0 : test_pages;
 }
 bool overlay_editor_duplicate_pair(void)
 {
@@ -2511,6 +2515,28 @@ int main(void)
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(!frame->controls[0].tint && frame->controls[1].tint);
    menu.legend_held[0] = 0;
+   {
+      unsigned tall = VIDEO_SCALE_PACK(400, 600);
+      rotation_fixture = true;
+      stick_settings.bools.input_overlay_auto_rotate = true;
+      point(&menu, tall, 150, 180, false, MENU_ACTION_NOOP);
+      assert(test_page == 1 && overlay_canvas.trial);
+      point(&menu, tall, 150, 180, false, MENU_ACTION_NOOP);
+      point(&menu, tall, 240, 15, true, MENU_ACTION_NOOP);
+      assert(test_page == 0 && overlay_canvas.trial);
+      point(&menu, tall, 240, 15, false, MENU_ACTION_NOOP);
+      assert(test_page == 0); /* Manual selection survives the next frame. */
+      point(&menu, dims, 240, 15, false, MENU_ACTION_NOOP);
+      point(&menu, tall, 240, 15, false, MENU_ACTION_NOOP);
+      assert(test_page == 1);
+      point(&menu, dims, 240, 15, false, MENU_ACTION_NOOP);
+      assert(test_page == 0);
+      rotation_fixture = false;
+      stick_settings.bools.input_overlay_auto_rotate = false;
+      point(&menu, tall, 240, 15, false, MENU_ACTION_NOOP);
+      assert(test_page == 0);
+      point(&menu, dims, 240, 15, false, MENU_ACTION_NOOP);
+   }
    point(&menu, dims, 540, 15, true, MENU_ACTION_NOOP);
    point(&menu, dims, 540, 15, true, MENU_ACTION_NOOP);
    assert(test_page == 1 && overlay_canvas.trial);

@@ -409,6 +409,40 @@ static bool editor_change_page_count(enum editor_page_operation op)
          if (!editor_page_set(dest, suffix, value))
             goto fail;
       }
+      /* A fitted second page is the only possible partner. Keep the
+       * links and any required name qualification in the same undo step.
+       * Never replace the pairing of a multi-page controller. */
+      if (fit && editor_pages == 1)
+      {
+         enum overlay_orientation from = input_overlay_name_orientation(source);
+         if (!from)
+         {
+            int len = snprintf(other_name, sizeof(other_name), "%s%s%s",
+                  portrait ? "landscape" : "portrait", *source ? "-" : "", source);
+            if (len >= 0 && (size_t)len < sizeof(other_name))
+            {
+               if (*source)
+                  for (entry = editor_doc->entries; entry; entry = entry->next)
+                  {
+                     unsigned page;
+                     const char *suffix = editor_page_suffix(entry->key, &page);
+                     if (suffix && !page && editor_page_target_suffix(suffix) &&
+                           entry->value && !strcmp(entry->value, source) &&
+                           !editor_set(entry->key, other_name))
+                        goto fail;
+                  }
+               if (!editor_page_set(0, "_name", other_name))
+                  goto fail;
+               source = other_name;
+               from = input_overlay_name_orientation(source);
+            }
+         }
+         if (strlen(source) < 64 && from == (portrait
+                  ? OVERLAY_ORIENTATION_LANDSCAPE : OVERLAY_ORIENTATION_PORTRAIT))
+            if (!editor_page_set(0, "_rotation_target", name) ||
+                  !editor_page_set(editor_pages, "_rotation_target", source))
+               goto fail;
+      }
       if (!editor_page_set(editor_pages, "_name", name) ||
             (pair && !editor_page_set(editor_pages + 1, "_name", other_name)) ||
             (fit && !editor_fit_controls(editor_pages, portrait)))
