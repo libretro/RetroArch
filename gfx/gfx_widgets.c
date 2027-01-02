@@ -2505,6 +2505,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       unsigned first = *track->above ? 0 : 1;
       unsigned end = *track->below ? 3 : 2;
       unsigned height = (end - first) * band;
+      unsigned cursor = track->selected - 1;
       unsigned right = track->x + w;
       bool inset = w < vw && h < vh;
       unsigned x, y, i;
@@ -2553,9 +2554,30 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
             room -= clock_width + pad;
             gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
                   0xffffffff, TEXT_ALIGN_RIGHT, true);
+            /* Point toward the current track only when its playback
+             * marker is outside the visible rows. */
+            if (track->playing && line >= 8 && room > 3 * line
+                  && (track->playing < cursor + first
+                     || track->playing >= cursor + end))
+            {
+               bool up = track->playing < track->selected;
+               unsigned unit = line / 8;
+               unsigned cx = left + room - line / 2;
+               unsigned cy = y + (i - first) * band + band / 2;
+               unsigned j;
+               for (j = 0; j < 4; j++)
+               {
+                  unsigned half = (j + 1) * unit;
+                  unsigned top = cy - 2 * unit + (up ? j : 3 - j) * unit;
+                  gfx_display_draw_quad(disp, info->userdata, info->dims,
+                        cx - half, top, VIDEO_SCALE_PACK(2 * half, unit),
+                        info->dims, progress, NULL);
+               }
+               room -= line + pad;
+            }
          }
          /* The cursor can move independently of the current track. */
-         if (line >= 8 && track->playing == track->selected + i - 1
+         if (line >= 8 && track->playing == cursor + i
                && room > 3 * line)
          {
             unsigned j;
