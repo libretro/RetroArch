@@ -159,6 +159,15 @@ bool scaler_ctx_scale_part(const struct scaler_ctx *ctx,
       void *output, const void *input,
       int x, int y, int width, int height);
 
+/* scaler_ctx_scale_part() from input rows the caller makes: @source gives
+ * row @y of the input, in_width pixels of in_fmt, which stay until its
+ * next call. It is asked only for the rows the part reads, in order and
+ * once each. False as scale_part, or once a row is NULL. */
+typedef const void *(*scaler_input_row_t)(void *user, unsigned y);
+bool scaler_ctx_scale_part_from(const struct scaler_ctx *ctx,
+      void *output, scaler_input_row_t source, void *user,
+      int x, int y, int width, int height);
+
 /* ARGB8888 bilinear/sinc output, one borrowed row per callback in y order.
  * Scratch holds out_width pixels, aliases no input/workspace, and is reused
  * after each callback returns. Unscaled input rows are borrowed directly

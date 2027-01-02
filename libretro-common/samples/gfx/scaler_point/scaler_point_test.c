@@ -287,6 +287,26 @@ static void centres(void)
    }
 }
 
+/* One row at a time in the same memory, in order and once each */
+struct rows
+{
+   const uint8_t *in;
+   uint8_t *row;
+   size_t pitch;
+   int last, stop;
+};
+
+static const void *next_row(void *user, unsigned y)
+{
+   struct rows *r = (struct rows*)user;
+   assert((int)y > r->last);
+   if ((int)y >= r->stop)
+      return NULL;
+   r->last = (int)y;
+   memcpy(r->row, r->in + y * r->pitch, r->pitch);
+   return r->row;
+}
+
 /* A part is the whole's pixels, written nowhere else, reading only the
  * input rows it needs and allocating nothing */
 static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
@@ -308,6 +328,7 @@ static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
    uint32_t *out   = (uint32_t*)malloc(os * 4);
    unsigned c, calls;
    int i, x, y;
+   struct rows rows;
    assert(in && whole && out);
    if (bpp == 2)
       ip &= ~1;
@@ -318,19 +339,30 @@ static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
    init(&ctx, type, fmt, to, iw, ih, ow, oh, ip, (ow + 3) * 4);
    assert(scaler_ctx_gen_filter(&ctx));
    scaler_ctx_scale(&ctx, whole, in);
-   calls = frame_calls;
-   for (c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++)
+   calls      = frame_calls;
+   rows.in    = in;
+   rows.pitch = (size_t)ip;
+   rows.row   = (uint8_t*)malloc((size_t)ip);
+   assert(rows.row);
+   for (c = 0; c < 2 * sizeof(cuts) / sizeof(cuts[0]); c++)
    {
-      int l = cuts[c][0], t = cuts[c][1];
-      int w = ow - l - cuts[c][2], h = oh - t - cuts[c][3];
+      const int *cut = cuts[c / 2];
+      int l = cut[0], t = cut[1];
+      int w = ow - l - cut[2], h = oh - t - cut[3];
       int ok;
       if (w <= 0 || h <= 0)
          continue;
       memset(out, 0x5a, os * 4);
       if (!ctx.unscaled && ctx.frame_arena && ctx.scaled.frame)
          memset(ctx.scaled.frame, 0xa5, (size_t)ctx.scaled.stride * ih);
-      ok = scaler_ctx_scale_part(&ctx, out + t * (ow + 3) + l, in,
-            l, t, w, h);
+      rows.last = -1;
+      rows.stop = ih;
+      if (c & 1)
+         ok = scaler_ctx_scale_part_from(&ctx, out + t * (ow + 3) + l,
+               next_row, &rows, l, t, w, h);
+      else
+         ok = scaler_ctx_scale_part(&ctx, out + t * (ow + 3) + l, in,
+               l, t, w, h);
       assert(ok == want);
       for (y = 0; y < oh; y++)
          for (x = 0; x < ow + 3; x++)
@@ -341,6 +373,11 @@ static void parts(enum scaler_type type, enum scaler_pix_fmt fmt,
          }
    }
    assert(frame_calls == calls);
+   rows.last = -1;
+   rows.stop = ih / 2;
+   assert(!scaler_ctx_scale_part_from(&ctx, out, next_row, &rows,
+            0, 0, ow, oh));
+   free(rows.row);
    assert(!scaler_ctx_scale_part(&ctx, out, in, 0, 0, ow + 1, oh));
    assert(!scaler_ctx_scale_part(&ctx, out, in, 1, 0, ow, oh));
    assert(!scaler_ctx_scale_part(&ctx, out, in, 0, -1, ow, oh));

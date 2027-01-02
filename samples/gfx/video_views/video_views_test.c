@@ -3394,8 +3394,9 @@ static void test_cpu_scaled_cut(void)
                      ? whole[y * W + x] : 0x12345678))
                ok = false;
       CHECK(ok);
-      /* The whole's scaler, not one more */
+      /* The whole's scaler, not one more, and a row turned at most */
       CHECK(cpu.next == 1);
+      CHECK(cpu.turned_size <= VW * 4);
       video_views_cpu_free(&cpu);
    }
 }

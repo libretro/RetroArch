@@ -37,7 +37,7 @@
 typedef struct video_views_cpu
 {
    struct scaler_ctx scalers[VIDEO_VIEWS_MAX_PLACEMENTS];
-   /* A view turned, ahead of its scaling to another size */
+   /* A row of a view turned, as the scaler reads it */
    uint8_t *turned;
    size_t turned_size;
    unsigned next;
@@ -193,6 +193,31 @@ static INLINE void video_views_cpu_turn(enum scaler_pix_fmt fmt,
    }
 }
 
+/* A view's rows as they are once it is turned */
+struct video_views_cpu_rows
+{
+   const uint8_t *in;
+   uint8_t *row;
+   unsigned w, h, pitch, bpp, rot;
+};
+
+static INLINE const void *video_views_cpu_row(void *user, unsigned y)
+{
+   ptrdiff_t step;
+   const struct video_views_cpu_rows *r =
+      (const struct video_views_cpu_rows*)user;
+   unsigned x, n      = (r->rot & 1) ? r->h : r->w;
+   const uint8_t *src = video_turned_row(r->in, r->pitch, r->w, r->h,
+         r->bpp, r->rot, y, &step);
+   if (r->bpp == 4)
+      for (x = 0; x < n; x++, src += step)
+         ((uint32_t*)r->row)[x] = *(const uint32_t*)src;
+   else
+      for (x = 0; x < n; x++, src += step)
+         ((uint16_t*)r->row)[x] = *(const uint16_t*)src;
+   return r->row;
+}
+
 /* View @v of the frame at @frame (rows @pitch bytes apart, of @fmt)
  * over @dst, cut to @cut. False with nothing drawn. */
 static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
@@ -203,6 +228,8 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
 {
    unsigned tw, th;
    size_t size;
+   struct scaler_ctx *ctx;
+   struct video_views_cpu_rows rows;
    unsigned bpp      = VIDEO_VIEWS_CPU_BPP(fmt);
    const uint8_t *in = (const uint8_t*)frame + (size_t)v->y * pitch
       + (size_t)v->x * bpp;
@@ -218,8 +245,8 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
             cpu->rot & 3, pixels, stride, dst, cut);
       return true;
    }
-   /* Turned first, then scaled like any other */
-   size = (size_t)tw * th * bpp;
+   /* Turned a row at a time as the scaler asks for them */
+   size = (size_t)tw * bpp;
    if (size > cpu->turned_size)
    {
       uint8_t *grown = (uint8_t*)realloc(cpu->turned, size);
@@ -228,10 +255,24 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
       cpu->turned      = grown;
       cpu->turned_size = size;
    }
-   video_turn_copy(cpu->turned, (size_t)tw * bpp, in, pitch,
-         v->width, v->height, bpp, cpu->rot & 3);
-   return video_views_cpu_draw(cpu, fmt, type, cpu->turned, tw, th,
-         tw * bpp, pixels, stride, dst, cut);
+   if (!(ctx = video_views_cpu_scaler(cpu, fmt, type, (int)tw, (int)th,
+            (int)size, (int)VIDEO_SCALE_W(dst->dims),
+            (int)VIDEO_SCALE_H(dst->dims), (int)stride)))
+      return false;
+   rows.in    = in;
+   rows.row   = cpu->turned;
+   rows.w     = v->width;
+   rows.h     = v->height;
+   rows.pitch = pitch;
+   rows.bpp   = bpp;
+   rows.rot   = cpu->rot & 3;
+   return scaler_ctx_scale_part_from(ctx, pixels
+         + (size_t)VIDEO_POS_Y(cut->pos) * stride
+         + (size_t)VIDEO_POS_X(cut->pos) * sizeof(uint32_t),
+         video_views_cpu_row, &rows,
+         VIDEO_POS_X(cut->pos) - VIDEO_POS_X(dst->pos),
+         VIDEO_POS_Y(cut->pos) - VIDEO_POS_Y(dst->pos),
+         (int)VIDEO_SCALE_W(cut->dims), (int)VIDEO_SCALE_H(cut->dims));
 }
 
 /* The scale a driver whose display hardware scales a surface to the
