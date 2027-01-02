@@ -114,6 +114,7 @@ typedef struct menu_tiles_theme
 } menu_tiles_theme_t;
 
 void menu_quick_icons_init(menu_tiles_theme_t *theme);
+void menu_quick_icons_defer(menu_tiles_theme_t *theme, struct menu_media_controls *media, bool display);
 void menu_quick_icons_free(menu_tiles_theme_t *theme);
 
 int menu_browser_scrollbar_height(int track, int width, float fraction);

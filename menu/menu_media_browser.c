@@ -1528,7 +1528,7 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
 void menu_tile_icons_defer(menu_tile_icon_set_t *icons, menu_media_controls_t *media)
 {
    menu_tile_icons_free(icons);
-   menu_quick_icons_init(&icons->theme);
+   menu_quick_icons_defer(&icons->theme, media, true);
    /* A video reset may leave the current browser page visible. */
    if (retro_atomic_load_acquire_int(&tiles_active))
    {

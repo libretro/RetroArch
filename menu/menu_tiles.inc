@@ -2463,6 +2463,14 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
           <= media->settings_depth));
    if (quick_update(st, dims, blocked, false))
    {
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+      /* Only direct video defers these. Finish before drawing this frame. */
+      if (media->pending_quick)
+      {
+         menu_quick_icons_init(media->pending_quick);
+         media->pending_quick = NULL;
+      }
+#endif
       if (tiles.available)
          menu_tiles_reset_browser();
       return true;

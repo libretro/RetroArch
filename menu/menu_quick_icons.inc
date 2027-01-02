@@ -361,6 +361,8 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    {
       struct texture_image image = {0};
       gfx_surface_t *surface = gfx_surface_still(&theme->quick[i], gfx_display_texture_filter());
+      if (!surface || surface->handle || surface->inflight)
+         continue;
       if (menu_icon_batch_mask(batch,surface,menu_quick_mask,i,limit,false))
          continue;
       image.pixels = menu_icon_batch_pixels(batch,scratch);
@@ -369,6 +371,35 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
    }
    menu_icon_batch_end(batch);
    free(scratch);
+}
+
+void menu_quick_icons_defer(menu_tiles_theme_t *theme, menu_media_controls_t *media, bool display)
+{
+   /* Threaded uploads complete on a later frame. Queue them at reset
+    * so the first Quick Menu draw already has the full set. */
+   if (video_driver_thread_wrapper_active() || menu_quick_active())
+   {
+      media->pending_quick = NULL;
+      menu_quick_icons_init(theme);
+      return;
+   }
+   media->pending_quick = theme;
+   /* Ozone and XMB also use the monitor on their Settings pages. */
+   if (display)
+   {
+      unsigned limit = MIN(128, menu_icon_limit(QUICK_ICON_COUNT));
+      struct texture_image image = {0};
+      gfx_surface_t *surface = gfx_surface_still(&theme->quick[QUICK_ICON_DISPLAY],
+            gfx_display_texture_filter());
+      if (!surface || surface->handle || surface->inflight)
+         return;
+      image.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
+      if (!image.pixels)
+         return;
+      menu_quick_mask(&image, QUICK_ICON_DISPLAY, limit);
+      menu_icon_submit_limit(surface, &image, limit);
+      free(image.pixels);
+   }
 }
 
 void menu_quick_icons_free(menu_tiles_theme_t *theme)

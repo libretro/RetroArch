@@ -16537,7 +16537,7 @@ static void materialui_reset_layout_and_masks(void *data)
          config_get_ptr(), work->is_threaded);
    mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
    materialui_context_bg_destroy(mui);
-   menu_quick_icons_init(&mui->tile_theme);
+   menu_quick_icons_defer(&mui->tile_theme, &mui->media, false);
 
    /* Reuse the direct batch canvas for round masks and keycaps.
     * Queued uploads retain their own pixels until completion. */

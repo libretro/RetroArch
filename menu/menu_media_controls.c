@@ -1733,6 +1733,7 @@ static void menu_media_prepare_icons(menu_media_controls_t *media)
 void menu_media_icons_free(menu_media_controls_t *media)
 {
    unsigned i;
+   media->pending_quick = NULL;
    media->pending_tiles = NULL;
    media->pending_icon_styles = 0;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
