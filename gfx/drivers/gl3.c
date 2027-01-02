@@ -32,7 +32,6 @@
 #include "../common/hdr_readback.h"
 #include "../common/gl3_defines.h"
 #include "../gfx_instrument.h"
-#include "../gfx_menu_mask.h"
 #include "../video_frame_held.h"
 #include "../common/gl_common.h"
 #include "../common/gl_nvdec.h"
@@ -12293,57 +12292,20 @@ static uintptr_t video_texture_unload_wrap_gl3(void *data)
 }
 #endif
 
-/* Nearest-filtered menu art (including Home landscapes) is immutable.
- * Sample a single coverage byte as white with alpha. Keep each texture
- * independently unloadable, including a lone reduced-motion still. */
+#include "../common/gl_menu_mask.h"
+
+static void gl3_upload_menu_mask(unsigned size, const uint8_t *pixels)
+{
+   glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, size, size);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size, size, GL_RED,
+         GL_UNSIGNED_BYTE, pixels);
+}
+
 static bool gl3_load_menu_masks(void *data, const struct texture_image *images,
       unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
-   GLuint textures[8] = {0};
-   GLint previous, alignment, row_length;
-   unsigned i, size;
-   uint8_t *packed = NULL;
-   if (!data || !ids || filter != TEXTURE_FILTER_NEAREST
-         || !(size = gfx_menu_mask_size(images, count)) || (size & 3))
-      return false;
-   if (!r8 && !(packed = gfx_menu_mask_pack(images, count)))
-      return false;
-
-   glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-   glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
-   glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
-   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-   glGenTextures(count, textures);
-   for (i = 0; i < count && textures[i]; i++)
-   {
-      glBindTexture(GL_TEXTURE_2D, textures[i]);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
-      glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, size, size);
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size, size, GL_RED,
-            GL_UNSIGNED_BYTE, r8 ? (const uint8_t*)images[i].pixels
-                  : packed + i * size * size);
-   }
-   glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
-   glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
-   glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
-   free(packed);
-   if (glGetError() != GL_NO_ERROR || i != count)
-   {
-      glDeleteTextures(count, textures);
-      return false;
-   }
-   for (i = 0; i < count; i++)
-      ids[i] = textures[i];
-   return true;
+   return data && gl_upload_menu_masks(images, count, filter, ids, r8,
+         gl3_upload_menu_mask);
 }
 
 static uintptr_t gl3_load_texture(void *video_data, void *data,
