@@ -866,7 +866,7 @@ static float editor_reach(unsigned index, const char *suffix, float fallback)
    return *s ? (float)rstrtod(s, NULL) : fallback;
 }
 
-static unsigned editor_lab_mask(const char *desc)
+unsigned overlay_editor_lab_mask(const char *desc)
 {
    static const char *const names[] = {
       "b", "y", "select", "start", "up", "down", "left", "right",
@@ -910,18 +910,25 @@ void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *bind
       for (i = 0; i < 4; i++)
       {
          const char *value = editor_desc(index, keys[i]);
-         binding->directions[i] = editor_lab_mask(*value ? value : abxy ? face[i] : keys[i]+1);
+         binding->directions[i] = overlay_editor_lab_mask(*value ? value : abxy ? face[i] : keys[i]+1);
       }
    }
    else
-      binding->mask = editor_lab_mask(desc);
+      binding->mask = overlay_editor_lab_mask(desc);
 }
 
 bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial)
 {
+   return overlay_editor_lab_binding_box(index, NULL, box, radial);
+}
+
+bool overlay_editor_lab_binding_box(unsigned index, const char *binding,
+      float box[4], bool *radial)
+{
    const char *desc = editor_desc(index, "");
    const char *shape = editor_component(desc, 3);
-   if (!shape || !strncmp(shape, "none,", 5) || !strncmp(desc, "nul,", 4) || editor_led(index))
+   if (!shape || !strncmp(shape, "none,", 5) || editor_led(index) ||
+         (binding ? !strcmp(binding, "nul") : !strncmp(desc, "nul,", 4)))
       return false;
    *radial = !strncmp(shape, "radial,", 7);
    return overlay_editor_hitbox(index, box, box+1, box+2, box+3);
@@ -2801,7 +2808,7 @@ static bool editor_binding_valid(unsigned index, const char *binding)
             return false;
          memcpy(token, part, len);
          token[len] = 0;
-         bit = editor_lab_mask(token);
+         bit = overlay_editor_lab_mask(token);
          if (!bit || (used & bit))
             return false;
          used |= bit;

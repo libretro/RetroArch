@@ -585,7 +585,7 @@ static void overlay_canvas_picker_draw(void *ctx, unsigned dims,
 static void overlay_canvas_batch_publish(void)
 {
    struct canvas_repeat *r = &overlay_canvas.repeat;
-   if (r->batch_count)
+   if (r->batch_count && !r->testing)
    {
       char value[96];
       struct overlay_binding_edit *e = &overlay_canvas.bank->edits[r->batch_pos];
@@ -878,6 +878,144 @@ static void overlay_canvas_review_snapshot(struct canvas_frame *frame)
    }
 }
 
+/* Use the lab's hit boxes and transient input state. No descriptor writes
+ * or simulated gameplay input are needed to try the pending map. */
+static void overlay_canvas_batch_test_begin(struct menu_state *menu_st, bool down)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   unsigned i;
+   overlay_canvas_lab_init(bank);
+   for (i = 0; i < bank->count; i++)
+   {
+      struct canvas_sprite *s = &bank->sprites[i];
+      s->test_edit = s->test_key = 0;
+      s->lab_down = false;
+   }
+   for (i = 0; i < r->batch_count; i++)
+      bank->sprites[bank->edits[i].index].test_edit = i+1;
+   for (i = 0; i < bank->count; i++)
+   {
+      struct canvas_sprite *s = &bank->sprites[i];
+      char value[96];
+      const char *binding = s->test_edit ?
+            overlay_canvas_batch_value(&bank->edits[s->test_edit-1], value, sizeof(value)) :
+            overlay_editor_value(i, OVERLAY_EDIT_BINDING, value, sizeof(value));
+      if (s->test_edit)
+      {
+         s->lab_binding.mask = overlay_editor_lab_mask(binding);
+         if (!overlay_editor_lab_binding_box(i, binding, s->lab_box, &s->lab_radial))
+            s->lab_box[2] = 0;
+      }
+      if (!strncmp(binding, "retrok_", 7))
+         s->test_key = input_config_translate_str_to_rk(binding+7, strlen(binding+7));
+   }
+   r->reviewing = false;
+   r->testing = true;
+   r->batch_label[0] = 0;
+   overlay_canvas_capture_begin(r, menu_st, down);
+   r->seconds = 20;
+   r->capture_until = menu_st->current_time_us + 20000000;
+}
+
+static void overlay_canvas_batch_test_input(struct menu_state *menu_st,
+      bool tap, bool down, bool right, int px, int py, const struct canvas_view *view)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   uint32_t keys[(RETROK_LAST+31)/32] = {0};
+   uint32_t pos = overlay_canvas.second_pos;
+   float x = (px-view->x)/(float)MAX(1, view->w);
+   float y = (py-view->y)/(float)MAX(1, view->h);
+   float sx = ((int)VIDEO_POS_X(pos)-view->x)/(float)MAX(1, view->w);
+   float sy = ((int)VIDEO_POS_Y(pos)-view->y)/(float)MAX(1, view->h);
+   bool second = overlay_canvas.second_down &&
+         menu_st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
+   unsigned i, buttons = 0, pad = menu_st->legend_held[0] & 0xffff;
+   retro_time_t remain = r->capture_until-menu_st->current_time_us;
+   if (input_driver_has_device_state())
+      input_driver_bind_capture_keys(0, keys);
+   if (tap || right || remain <= 0 ||
+         (keys[RETROK_ESCAPE/32] & (1u << (RETROK_ESCAPE%32))))
+   {
+      overlay_canvas_capture_end(r);
+      r->testing = false;
+      r->reviewing = true;
+      for (i = 0; i < bank->count; i++)
+         bank->sprites[i].lab_down = false;
+      overlay_canvas_batch_publish();
+      return;
+   }
+   if (!r->capture_ready)
+   {
+      r->capture_ready = !pad && !down && !second;
+      for (i = 0; i < ARRAY_SIZE(keys); i++)
+         if (keys[i])
+            r->capture_ready = false;
+   }
+   if (r->seconds != (unsigned)((remain+999999)/1000000))
+   {
+      r->seconds = (unsigned)((remain+999999)/1000000);
+      bank->refresh = true;
+   }
+   if (r->capture_ready)
+   {
+      size_t used = 0;
+      r->batch_label[0] = 0;
+      for (i = 0; i < bank->count; i++)
+      {
+         const struct canvas_sprite *s = &bank->sprites[i];
+         if (!s->lab_binding.area)
+            continue;
+         if (down)
+            buttons |= overlay_canvas_lab_buttons(s, x, y);
+         if (second)
+            buttons |= overlay_canvas_lab_buttons(s, sx, sy);
+      }
+      for (i = 0; i < bank->count; i++)
+      {
+         struct canvas_sprite *s = &bank->sprites[i];
+         unsigned mask = s->lab_binding.mask;
+         bool hit = (down && overlay_canvas_lab_hit(s, x, y)) ||
+               (second && overlay_canvas_lab_hit(s, sx, sy)) ||
+               (mask && ((pad & mask) == mask ||
+                  (s->lab_box[2] <= 0 && (buttons & mask) == mask))) ||
+               (s->test_key && s->test_key < RETROK_LAST &&
+                  (keys[s->test_key/32] & (1u << (s->test_key%32))));
+         if (hit != s->lab_down)
+            bank->refresh = true;
+         s->lab_down = hit;
+         if (hit && s->test_edit && used+1 < sizeof(r->batch_label))
+         {
+            char value[96];
+            const char *binding = overlay_canvas_batch_value(&bank->edits[s->test_edit-1],
+                  value, sizeof(value));
+            snprintf(r->batch_label+used, sizeof(r->batch_label)-used,
+                  "%s#%u %s", used ? "   " : "", i+1, binding);
+            used = strlen(r->batch_label);
+         }
+      }
+   }
+   overlay_canvas_publish();
+}
+
+static void overlay_canvas_batch_test_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_repeat *r, int bar)
+{
+   int w = VIDEO_SCALE_W(dims);
+   int font = MAX(1, MIN(w/64, bar/3));
+   char timer[16];
+   snprintf(timer, sizeof(timer), "%us", r->seconds);
+   rect(ctx, dims, 0, 0, w/6, bar, 0xff48dacc);
+   label(ctx, dims, w/12, bar/2, font,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff101418);
+   if (*r->batch_label)
+      font = MAX(1, MIN(font, (w*2/3)/((int)strlen(r->batch_label)+1)));
+   label(ctx, dims, w/2, bar/2, font, *r->batch_label ? r->batch_label :
+         msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_TEST_HINT), 0xffffffff);
+   label(ctx, dims, 11*w/12, bar/2, font, timer, 0xffffffff);
+}
+
 static void overlay_canvas_review_input(struct menu_state *menu_st,
       enum menu_action action, bool press, bool down, bool right,
       int x, int y, int w, int h)
@@ -893,7 +1031,7 @@ static void overlay_canvas_review_input(struct menu_state *menu_st,
       unsigned line = (unsigned)y*(CANVAS_REVIEW_ROWS+3)/h;
       if (!line)
       {
-         r->review_tool = (unsigned)x*5/w;
+         r->review_tool = (unsigned)x*6/w;
          activate = true;
       }
       else if (line >= 2 && line < CANVAS_REVIEW_ROWS+2)
@@ -907,7 +1045,7 @@ static void overlay_canvas_review_input(struct menu_state *menu_st,
       }
    }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-      r->review_tool = (r->review_tool + (action == MENU_ACTION_LEFT ? 4 : 1)) % 5;
+      r->review_tool = (r->review_tool + (action == MENU_ACTION_LEFT ? 5 : 1)) % 6;
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
       r->review_pos = (r->review_pos + (action == MENU_ACTION_UP ? r->modified-1 : 1)) % r->modified;
    else if (!activate)
@@ -946,6 +1084,9 @@ static void overlay_canvas_review_input(struct menu_state *menu_st,
             }
             break;
          case 4:
+            overlay_canvas_batch_test_begin(menu_st, down);
+            break;
+         case 5:
             /* A repeated capture of the original binding must not
              * rewrite artwork or add an invisible change to Undo. */
             for (i = 0; i < r->batch_count; i++)
@@ -977,7 +1118,8 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
 {
    static const enum msg_hash_enums tools[] = {
       MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_OVERLAY_EDIT_BATCH_PREV,
-      MSG_OVERLAY_EDIT_BATCH_NEXT, MSG_OVERLAY_EDIT_BATCH_REVERT, MSG_OVERLAY_EDIT_REPEAT_APPLY
+      MSG_OVERLAY_EDIT_BATCH_NEXT, MSG_OVERLAY_EDIT_BATCH_REVERT,
+      MSG_OVERLAY_EDIT_BATCH_TEST, MSG_OVERLAY_EDIT_REPEAT_APPLY
    };
    static const enum msg_hash_enums columns[] = {
       MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_BATCH_BEFORE, MSG_OVERLAY_EDIT_BATCH_AFTER
@@ -990,11 +1132,11 @@ static void overlay_canvas_review_draw(void *ctx, unsigned dims,
    int i;
    char status[96];
    rect(ctx, dims, 0, 0, w, h, 0xff101418);
-   for (i = 0; i < 5; i++)
+   for (i = 0; i < 6; i++)
    {
       bool focus = (unsigned)i == r->review_tool;
-      rect(ctx, dims, i*w/5, 0, (i+1)*w/5-i*w/5, h/lines, focus ? 0xff48dacc : 0xff343c47);
-      label(ctx, dims, (2*i+1)*w/10, h/(2*lines), font, msg_hash_to_str(tools[i]),
+      rect(ctx, dims, i*w/6, 0, (i+1)*w/6-i*w/6, h/lines, focus ? 0xff48dacc : 0xff343c47);
+      label(ctx, dims, (2*i+1)*w/12, h/(2*lines), MIN(font, MAX(1, w/72)), msg_hash_to_str(tools[i]),
             focus ? 0xff101418 : 0xffffffff);
    }
    for (i = 0; i < 3; i++)
@@ -1033,6 +1175,11 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    char *draft = edits[r->batch_pos].binding;
    bool listen = r->capture_until != 0;
    bool tap = press && x >= 0 && x < w && y >= 0 && y < bar;
+   if (r->testing)
+   {
+      overlay_canvas_batch_test_input(menu_st, tap, down, right, x, y, view);
+      return;
+   }
    if (r->reviewing)
    {
       overlay_canvas_review_input(menu_st, action, press, down, right, x, y, w, h);

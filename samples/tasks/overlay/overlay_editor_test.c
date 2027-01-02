@@ -223,6 +223,14 @@ bool overlay_editor_test(const char *dir)
          strcpy(edits[2].binding, "nul");
          REQUIRE(overlay_editor_bind_batch(edits, 3));
          REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "nul"));
+         {
+            float box[4];
+            bool radial;
+            REQUIRE(!overlay_editor_lab_box(2, box, &radial));
+            REQUIRE(overlay_editor_lab_binding_box(2, "a", box, &radial));
+            REQUIRE(!overlay_editor_lab_binding_box(0, "nul", box, &radial));
+            REQUIRE(overlay_editor_lab_mask("a|x") == ((1u << 8) | (1u << 9)));
+         }
          REQUIRE(overlay_editor_undo());
          REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
       }

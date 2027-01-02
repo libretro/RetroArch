@@ -43558,6 +43558,14 @@ MSG_HASH(
    "No modified bindings"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_TEST,
+   "Test Layout"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_TEST_HINT,
+   "Press a button, key or on-screen control"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_REVIEW,
    "Review"
    )

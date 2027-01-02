@@ -112,7 +112,10 @@ struct overlay_lab_binding
    unsigned method;
    bool area;
 };
+unsigned overlay_editor_lab_mask(const char *desc);
 void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *binding);
+bool overlay_editor_lab_binding_box(unsigned index, const char *binding,
+      float box[4], bool *radial);
 bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
 unsigned overlay_editor_detents(unsigned index);

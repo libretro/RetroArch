@@ -35,6 +35,7 @@ struct canvas_sprite
    float lab_box[4];
    struct overlay_lab_binding lab_binding;
    bool lab_radial, lab_down;
+   unsigned test_key, test_edit;
    /* The zeroed sprite array doubles as a chained artwork index during
     * preparation. Sizing starts only after the last lookup on this page. */
    union
@@ -256,7 +257,7 @@ struct canvas_repeat
    unsigned batch_count, batch_pos, batch_done, batch_active;
    unsigned duplicates, unassigned, modified;
    unsigned batch_filter;
-   bool issue_target, no_match, reviewing;
+   bool issue_target, no_match, reviewing, testing;
    unsigned review_pos, review_tool;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
@@ -555,6 +556,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas_capture_end(&overlay_canvas.repeat);
+   overlay_canvas.repeat.testing = false;
    overlay_canvas.repeat.batch_count = 0;
    overlay_canvas.repeat.direct = false;
    overlay_canvas.repeat.copies = 0;
@@ -673,7 +675,7 @@ static bool overlay_canvas_camera_enabled(void)
 
 static bool overlay_canvas_two_touches(void)
 {
-   return overlay_canvas.lab || overlay_canvas_twin_active() ||
+   return overlay_canvas.lab || overlay_canvas.repeat.testing || overlay_canvas_twin_active() ||
          (overlay_canvas.repeat.direct && overlay_canvas.repeat.test_until) ||
          overlay_canvas_camera_enabled();
 }
@@ -867,7 +869,7 @@ static void overlay_canvas_publish(void)
       frame->trial_page = overlay_editor_page_index();
       frame->trial_pages = overlay_editor_page_count();
    }
-   frame->lab = overlay_canvas.lab;
+   frame->lab = overlay_canvas.lab || overlay_canvas.repeat.testing;
    frame->light = overlay_canvas.light;
    frame->game = overlay_canvas.game && overlay_canvas.game_available && !frame->trial;
    frame->toolbar_labels = config_get_ptr()->bools.input_overlay_editor_labels;
@@ -6977,7 +6979,10 @@ draw_controls:
    }
    if (frame->repeat.batch_count)
    {
-      overlay_canvas_batch_draw(ctx, dims, rect, label, frame, &view);
+      if (frame->repeat.testing)
+         overlay_canvas_batch_test_draw(ctx, dims, rect, label, &frame->repeat, bar);
+      else
+         overlay_canvas_batch_draw(ctx, dims, rect, label, frame, &view);
       return;
    }
    if (frame->pressed && !frame->context.open && *frame->test_binding &&
