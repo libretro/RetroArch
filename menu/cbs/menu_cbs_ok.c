@@ -7543,8 +7543,27 @@ static int action_ok_profile_qr(const char *path, const char *label,
 
 int action_delete_savestate(const char *path, const char *label, unsigned type, size_t idx)
 {
+   /* The dialog borrows this text until it closes. */
+   static char prompt[MENU_LABEL_MAX_LENGTH];
    struct menu_state *menu_st = menu_state_get_ptr();
+   const char *action = msg_hash_to_str(MSG_CONFIRM_DELETE_STATE);
+   int current = config_get_ptr()->ints.state_slot;
+   bool dropdown;
+   int slot = menu_savestate_row_slot(menu_st->selection_ptr, current, &dropdown);
+   char number[16];
+
+   /* Match command_event_delete_state even outside the slot picker. */
+   if (!dropdown)
+      slot = current;
+   if (slot >= 0)
+      snprintf(number, sizeof(number), "#%d", slot);
+   if (action == msg_hash_to_str_us(MSG_CONFIRM_DELETE_STATE))
+      action = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DELETE);
+   snprintf(prompt, sizeof(prompt), "%s\n%s %s", action,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
+         slot < 0 ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO) : number);
    menu_dialog_confirm_set(menu_st, MSG_CONFIRM_DELETE_STATE, CMD_EVENT_DELETE_STATE);
+   menu_st->dialog_st.confirm_text = prompt;
    return action_ok_dialog_init(menu_st);
 }
 
