@@ -153,7 +153,7 @@ static bool st_load_set(const struct texture_image *imgs, unsigned count,
 {
    unsigned i;
    st_sets++;
-   if (st_load_fail || filter != TEXTURE_FILTER_LINEAR || count != 2)
+   if (st_load_fail || filter != TEXTURE_FILTER_LINEAR || (count != 1 && count != 2))
       return false;
    for (i = 0; i < count; i++)
    {
@@ -1127,6 +1127,11 @@ int main(void)
          imgs[i].width = imgs[i].height = 1;
          imgs[i].pixels = pixels + i;
       }
+      CHECK(!gfx_menu_mask_size(imgs, 0), "reject an empty mask set");
+      coverage = gfx_menu_mask_pack(imgs + 1, 1);
+      CHECK(coverage && coverage[0] == 127 && pixels[1] == 0x7fffffffu,
+            "pack a single mask without changing its source");
+      free(coverage);
       coverage = gfx_menu_mask_pack(imgs, 2);
       CHECK(coverage && coverage[0] == 0 && coverage[1] == 127
             && pixels[1] == 0x7fffffffu, "pack white coverage in slot order");
@@ -1213,6 +1218,24 @@ int main(void)
                "mixed set handles and borrowed pixels stay in order");
          gfx_surface_free(stills[i]);
       }
+   }
+
+   {
+      uint32_t pixel = 0x7fffffffu;
+      struct texture_image img = {0};
+      unsigned sets = st_sets;
+      gfx_surface_t *still = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+      img.width = img.height = 1;
+      img.pixels = &pixel;
+      CHECK(gfx_surface_submit_stills_now(&still, &img, 1, st_load_set) == 1
+            && st_sets == sets + 1 && still->handle && img.pixels == &pixel,
+            "offer a single new icon to the mask loader");
+      gfx_surface_free(still);
+      still = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      CHECK(gfx_surface_submit_stills_now(&still, &img, 1, st_load_set) == 1
+            && st_sets == sets + 2 && still->handle && img.pixels == &pixel,
+            "a declined single mask falls back to the ordinary upload");
+      gfx_surface_free(still);
    }
 
    /* The immediate caller owns the descriptor and pixels on both paths. */

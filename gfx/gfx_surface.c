@@ -1789,7 +1789,11 @@ static uintptr_t gfx_surface_upload_batch(void *data)
                && batch->imgs[end].width == batch->imgs[i].width
                && batch->imgs[end].height == batch->imgs[i].height)
             end++;
-         if (end - i > 1 && batch->load_set(batch->imgs + i, end - i, filter, ids))
+         /* A single newly visible menu icon can still use a compact
+          * coverage texture. Keep isolated outliers in mixed sets on
+          * the ordinary path. */
+         if ((batch->count == 1 || end - i > 1)
+               && batch->load_set(batch->imgs + i, end - i, filter, ids))
          {
             unsigned first = i;
             done += end - i;

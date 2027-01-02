@@ -12,7 +12,7 @@ static unsigned gfx_menu_mask_size(const struct texture_image *images,
       unsigned count)
 {
    unsigned i, size;
-   if (!images || count < 2 || count > 8)
+   if (!images || !count || count > 8)
       return 0;
    size = images[0].width;
    if (!size || size > 256)
