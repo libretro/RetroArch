@@ -297,7 +297,24 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
 }
 static unsigned style_pastes;
 static bool group_stored;
-bool overlay_editor_group_exists(unsigned slot) { return !slot && group_stored; }
+static bool group_named;
+bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *preview)
+{
+   memset(preview, 0, sizeof(*preview));
+   if (slot || !group_stored)
+      return false;
+   preview->count = 1;
+   preview->bounds[0][0] = preview->bounds[0][1] = 0.5f;
+   preview->bounds[0][2] = preview->bounds[0][3] = 0.25f;
+   if (group_named)
+      strcpy(preview->name, "Arcade");
+   return true;
+}
+bool overlay_editor_rename_group(unsigned slot, const char *name)
+{
+   group_named = !slot && !strcmp(name, "Arcade");
+   return group_named;
+}
 bool overlay_editor_store_group(unsigned slot, unsigned index,
       const bool *marked, unsigned count, bool replace)
 {
@@ -1755,7 +1772,7 @@ static void check_saved_groups(unsigned dims)
 {
    unsigned selected = 0, step;
    struct canvas_context *ctx = &overlay_canvas.context;
-   group_stored = false;
+   group_stored = group_named = false;
    control_count = 1;
    assert(menu_overlay_canvas_open(&selected));
    for (step = 0; step < 3; step++)
@@ -1764,6 +1781,25 @@ static void check_saved_groups(unsigned dims)
       choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_CONTROL);
       choose_context_item(dims, MSG_OVERLAY_EDIT_GROUPS);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      if (!step)
+      {
+         struct canvas_panel panel;
+         unsigned k;
+         overlay_canvas_panel(dims, ctx, &panel);
+         assert(panel.group_grid && panel.count == 10);
+         for (k = 0; k < 9; k++)
+            assert(overlay_canvas_panel_hit(&panel, false,
+                     panel.x + (2 * (k % 3) + 1) * panel.w / 6,
+                     panel.y + (k / 3 * 3 + 1) * panel.row) == k);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         assert(ctx->focus == 8);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         assert(ctx->focus == 9);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         assert(ctx->focus == 0);
+      }
       choose_context_item(dims, step ? MSG_OVERLAY_EDIT_GROUP_SLOT : MSG_OVERLAY_EDIT_GROUP_EMPTY);
       if (!step)
       {
@@ -1772,6 +1808,14 @@ static void check_saved_groups(unsigned dims)
       }
       else if (step == 1)
       {
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_RENAME);
+         assert(rename_done && !menu_overlay_canvas_visible());
+         rename_done(NULL, "Arcade");
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(group_named && ctx->open && ctx->group_menu == CANVAS_GROUP_LIST);
+         assert(!strcmp(canvas_labels_pool[ctx->label_slot].groups[0].name, "Arcade"));
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SLOT);
          choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_REPLACE);
          assert(ctx->group_menu == CANVAS_GROUP_CONFIRM && ctx->focus == 1);
          point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
@@ -2839,6 +2883,7 @@ int main(void)
    check_tools(VIDEO_SCALE_PACK(800, 360), false);
    check_tools(VIDEO_SCALE_PACK(360, 800), true);
    check_saved_groups(VIDEO_SCALE_PACK(800, 360));
+   check_saved_groups(VIDEO_SCALE_PACK(360, 800));
    check_page_cards(VIDEO_SCALE_PACK(800, 360));
    check_page_cards(VIDEO_SCALE_PACK(360, 800));
    check_pages(VIDEO_SCALE_PACK(800, 360));

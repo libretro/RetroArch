@@ -2630,17 +2630,16 @@ bool overlay_editor_store_group(unsigned slot, unsigned index,
    return ok;
 }
 
-bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_index)
+static struct editor_clip_control *editor_read_group(unsigned slot)
 {
    char path[PATH_MAX_LENGTH], *text = NULL;
    struct editor_clip_control *clip = NULL;
    int64_t n;
    RFILE *file;
-   bool ok;
    if (!editor_group_path(path, sizeof(path), slot) ||
          !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-      return false;
+      return NULL;
    n = filestream_get_size(file);
    if (n > 0 && n <= 65536 && (text = (char*)malloc((size_t)n + 1)) &&
          filestream_read(file, text, n) == n && !memchr(text, 0, (size_t)n))
@@ -2650,6 +2649,82 @@ bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_
    }
    filestream_close(file);
    free(text);
+   return clip;
+}
+
+static bool editor_group_name_path(char *path, size_t size, unsigned slot)
+{
+   return editor_group_path(path, size, slot) &&
+         strlcat(path, ".name", size) < size;
+}
+
+bool overlay_editor_rename_group(unsigned slot, const char *name)
+{
+   char path[PATH_MAX_LENGTH];
+   return name && *name && strlen(name) < sizeof(((struct overlay_group_preview*)0)->name)
+         && !strpbrk(name, "\r\n\t") && overlay_editor_group_exists(slot)
+         && editor_group_name_path(path, sizeof(path), slot)
+         && filestream_write_file_atomic(path, name, strlen(name));
+}
+
+/* Read only when opening the library. Normalize the bounding box of the
+ * visible controls so even a small cluster fills its preview. */
+bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *preview)
+{
+   struct editor_clip_control *head, *c;
+   char path[PATH_MAX_LENGTH];
+   RFILE *file;
+   float left = 401, right = -401, top = 401, bottom = -401;
+   unsigned i;
+   memset(preview, 0, sizeof(*preview));
+   if (!overlay_editor_group_exists(slot))
+      return false;
+   if (editor_group_name_path(path, sizeof(path), slot) &&
+         (file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      int64_t n = filestream_get_size(file);
+      if (n > 0 && n < (int64_t)sizeof(preview->name) &&
+            filestream_read(file, preview->name, n) != n)
+         preview->name[0] = 0;
+      filestream_close(file);
+   }
+   head = editor_read_group(slot);
+   for (c = head; c && preview->count < ARRAY_SIZE(preview->bounds); c = c->next)
+   {
+      const char *desc = editor_clip_field(c, "");
+      const char *rw = editor_component(desc, 4), *rh = editor_component(desc, 5);
+      float *b = preview->bounds[preview->count];
+      if (!rw || !rh || !editor_clip_center(c, b, b+1))
+         continue;
+      b[2] = editor_clip_extent(c, rw, "_layout_scale_x", "_visual_scale_x",
+            c->dims ? VIDEO_SCALE_W(c->dims) : 1);
+      b[3] = editor_clip_extent(c, rh, "_layout_scale_y", "_visual_scale_y",
+            c->dims ? VIDEO_SCALE_H(c->dims) : 1);
+      if (!(b[2] > 0 && b[2] <= 1 && b[3] > 0 && b[3] <= 1))
+         continue;
+      left = MIN(left, b[0] - b[2]);
+      right = MAX(right, b[0] + b[2]);
+      top = MIN(top, b[1] - b[3]);
+      bottom = MAX(bottom, b[1] + b[3]);
+      preview->count++;
+   }
+   editor_free_clip(head);
+   for (i = 0; i < preview->count; i++)
+   {
+      float *b = preview->bounds[i];
+      float span = MAX(0.0001f, MAX(right - left, bottom - top));
+      b[0] = 0.5f + (b[0] - (left + right) * 0.5f) / span;
+      b[1] = 0.5f + (b[1] - (top + bottom) * 0.5f) / span;
+      b[2] /= span;
+      b[3] /= span;
+   }
+   return true;
+}
+
+bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_index)
+{
+   struct editor_clip_control *clip = editor_read_group(slot);
+   bool ok;
    if (!clip)
       return false;
    ok = editor_insert_clip(clip, x, y, new_index);

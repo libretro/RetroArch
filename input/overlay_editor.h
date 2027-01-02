@@ -160,7 +160,15 @@ bool overlay_editor_can_discard(void);
 bool overlay_editor_can_redo(void);
 bool overlay_editor_redo(void);
 bool overlay_editor_discard(void);
-#define OVERLAY_EDITOR_GROUP_SLOTS 3
+#define OVERLAY_EDITOR_GROUP_SLOTS 9
+struct overlay_group_preview
+{
+   char name[64];
+   unsigned count;
+   float bounds[32][4];
+};
+bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *preview);
+bool overlay_editor_rename_group(unsigned slot, const char *name);
 bool overlay_editor_group_exists(unsigned slot);
 bool overlay_editor_store_group(unsigned slot, unsigned index,
       const bool *marked, unsigned count, bool replace);

@@ -165,6 +165,7 @@ struct canvas_context
 struct canvas_panel
 {
    int x, y, w, row;
+   bool group_grid;
    unsigned count;
 };
 
@@ -232,7 +233,7 @@ static struct
    float guide_x, guide_y;
    retro_time_t touch_start;
    uint32_t touch_pos;
-   bool touching, right_held, gesture, choosing, renaming;
+   bool touching, right_held, gesture, choosing, renaming, renaming_group;
    unsigned press_dims;
    bool marquee;
    float box[4];
@@ -293,6 +294,7 @@ struct canvas_page_card
 struct canvas_labels
 {
    struct canvas_page_card cards[2];
+   struct overlay_group_preview groups[OVERLAY_EDITOR_GROUP_SLOTS];
    char rows[CANVAS_TOOL_ROWS - 1][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
@@ -401,7 +403,7 @@ static void overlay_canvas_close(void)
    overlay_canvas_stop_drag();
    overlay_canvas.tap_time = 0;
    overlay_canvas.context.open = false;
-   overlay_canvas.renaming = false;
+   overlay_canvas.renaming = overlay_canvas.renaming_group = false;
 #ifdef HAVE_RQR
    overlay_canvas_qr_end();
 #endif
@@ -1591,11 +1593,12 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
             + (ctx->picker == MSG_OVERLAY_EDIT_PAIR_WITH && ctx->clear_pair)
             + (ctx->picker != MSG_UNKNOWN ? 0 : 3 + ctx->can_rotate + (ctx->page_count > 1) * (1 + ctx->target)
                   + ctx->can_link + 2 * ctx->linked);
+   panel->group_grid = ctx->adding && ctx->group_menu == CANVAS_GROUP_LIST;
    if (ctx->adding)
       rows = ctx->group_menu == CANVAS_GROUP_LIST ? OVERLAY_EDITOR_GROUP_SLOTS + 1
             : ctx->group_menu == CANVAS_GROUP_CONFIRM ? 2
-            : ctx->group_menu == CANVAS_GROUP_ACTION ? 2 + (ctx->target &&
-                  (ctx->group_mask & (1u << ctx->group_slot)))
+            : ctx->group_menu == CANVAS_GROUP_ACTION ? 2 +
+                  ((ctx->group_mask & (1u << ctx->group_slot)) ? 1 + ctx->target : 0)
             : (int)ARRAY_SIZE(canvas_add_controls);
    if (ctx->tool_count)
       rows = ctx->tool_count;
@@ -1609,8 +1612,15 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    panel->row = MIN(panel->row, (h - bar) / rows);
    height = panel->row * rows;
    panel->w = sheet ? w : MIN(w, MAX(240, MIN(w, h) / 3));
-   if (cards)
+   if (cards || panel->group_grid)
       panel->w = MIN(w, MAX(panel->w, panel->row * 14));
+   if (panel->group_grid)
+   {
+      panel->x = (w - panel->w) / 2;
+      panel->y = bar + (h - bar - height) / 2;
+      panel->count = rows;
+      return;
+   }
    if (ctx->stick_test)
    {
       /* Keep the plot clear of the stick, including pointer-opened menus. */
@@ -1695,7 +1705,9 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
             return focus ? cancel : MSG_OVERLAY_EDIT_GROUP_SAVE;
          if (!focus)
             return MSG_OVERLAY_EDIT_GROUP_INSERT;
-         return focus == 1 && ctx->target ? MSG_OVERLAY_EDIT_GROUP_REPLACE : cancel;
+         if (focus == 1)
+            return MSG_OVERLAY_EDIT_GROUP_RENAME;
+         return focus == 2 && ctx->target ? MSG_OVERLAY_EDIT_GROUP_REPLACE : cancel;
       }
       return canvas_add_controls[focus];
    }
@@ -2087,9 +2099,23 @@ static unsigned overlay_canvas_panel_hit(const struct canvas_panel *panel,
       bool cards, int x, int y)
 {
    unsigned row = (y - panel->y) / panel->row;
+   if (panel->group_grid && row < OVERLAY_EDITOR_GROUP_SLOTS)
+      return row / 3 * 3 + (x - panel->x) * 3 / panel->w;
    if (!cards)
       return row;
    return row < 4 ? (unsigned)(x >= panel->x + panel->w / 2) : row - 2;
+}
+
+static void overlay_canvas_groups(struct canvas_context *ctx, unsigned focus)
+{
+   struct canvas_labels *labels = overlay_canvas_begin_labels(ctx);
+   unsigned slot;
+   ctx->group_menu = CANVAS_GROUP_LIST;
+   ctx->group_mask = 0;
+   for (slot = 0; slot < OVERLAY_EDITOR_GROUP_SLOTS; slot++)
+      if (overlay_editor_group_preview(slot, &labels->groups[slot]))
+         ctx->group_mask |= 1u << slot;
+   ctx->focus = focus;
 }
 
 static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action action,
@@ -2103,9 +2129,19 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    if (ctx->gallery)
       return overlay_canvas_gallery_input(dims, action, down, dismiss, hover, px, py);
    overlay_canvas_panel(dims, ctx, &panel);
-   if (action == MENU_ACTION_UP)
+   if (panel.group_grid)
+   {
+      unsigned f = ctx->focus, cancel = OVERLAY_EDITOR_GROUP_SLOTS;
+      if (action == MENU_ACTION_UP)
+         ctx->focus = f == cancel ? cancel - 3 : f < 3 ? cancel : f - 3;
+      else if (action == MENU_ACTION_DOWN)
+         ctx->focus = f == cancel ? 0 : MIN(f + 3, cancel);
+      else if (f < cancel && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
+         ctx->focus = f / 3 * 3 + (f + (action == MENU_ACTION_RIGHT ? 1 : 2)) % 3;
+   }
+   else if (action == MENU_ACTION_UP)
       ctx->focus = (ctx->focus + panel.count - 1) % panel.count;
-   if (action == MENU_ACTION_DOWN)
+   else if (action == MENU_ACTION_DOWN)
       ctx->focus = (ctx->focus + 1) % panel.count;
    if (cards && ctx->focus < 2 && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
       ctx->focus = action == MENU_ACTION_RIGHT;
@@ -2224,13 +2260,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_GROUPS)
       {
-         unsigned slot;
-         ctx->group_menu = CANVAS_GROUP_LIST;
-         ctx->group_mask = 0;
-         for (slot = 0; slot < OVERLAY_EDITOR_GROUP_SLOTS; slot++)
-            if (overlay_editor_group_exists(slot))
-               ctx->group_mask |= 1u << slot;
-         ctx->focus = 0;
+         overlay_canvas_groups(ctx, 0);
          return MSG_UNKNOWN;
       }
       if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_SLOT ||
@@ -2403,7 +2433,17 @@ static void overlay_canvas_rename_done(void *userdata, const char *name)
 {
    if (overlay_canvas.renaming && name && *name)
    {
-      if (overlay_editor_rename_page(name))
+      struct canvas_context *ctx = &overlay_canvas.context;
+      if (overlay_canvas.renaming_group)
+      {
+         if (!overlay_editor_rename_group(ctx->group_slot, name))
+         {
+            const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_GROUP_BAD_NAME);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+      }
+      else if (overlay_editor_rename_page(name))
          menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       else
       {
@@ -2789,6 +2829,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (!menu_input_dialog_get_display_kb())
       {
          overlay_canvas.renaming = false;
+         if (overlay_canvas.renaming_group)
+         {
+            overlay_canvas.renaming_group = false;
+            overlay_canvas_groups(ctx, ctx->group_slot);
+            ctx->open = true;
+            overlay_canvas.bank->refresh = true;
+         }
          overlay_canvas_publish();
       }
       return;
@@ -3124,11 +3171,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          }
          return;
       }
-      if (choice == MSG_OVERLAY_EDIT_RENAME_PAGE)
+      if (choice == MSG_OVERLAY_EDIT_RENAME_PAGE || choice == MSG_OVERLAY_EDIT_GROUP_RENAME)
       {
          menu_input_ctx_line_t line = {0};
          line.label = msg_hash_to_str(choice);
-         line.initial_text = overlay_editor_page_name();
+         overlay_canvas.renaming_group = choice == MSG_OVERLAY_EDIT_GROUP_RENAME;
+         line.initial_text = overlay_canvas.renaming_group
+               ? canvas_labels_pool[ctx->label_slot].groups[ctx->group_slot].name
+               : overlay_editor_page_name();
          line.text_type = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
          line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
          line.cb = overlay_canvas_rename_done;
@@ -3136,7 +3186,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          if (menu_input_dialog_start(&line))
             retro_atomic_fetch_and_int(&canvas_visible, ~1);
          else
-            overlay_canvas.renaming = false;
+            overlay_canvas.renaming = overlay_canvas.renaming_group = false;
          return;
       }
       if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE
@@ -3938,6 +3988,70 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
 }
 
+static void overlay_canvas_draw_groups(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label,
+      const struct canvas_context *context, const struct canvas_panel *panel)
+{
+   const struct canvas_labels *labels = &canvas_labels_pool[context->label_slot];
+   int row = panel->row, gap = MAX(1, row / 12);
+   unsigned i;
+   if (row < 4 || panel->w < 24)
+      return;
+   for (i = 0; i < OVERLAY_EDITOR_GROUP_SLOTS; i++)
+   {
+      const struct overlay_group_preview *group = &labels->groups[i];
+      int col = i % 3, x = panel->x + col * panel->w / 3;
+      int width = panel->x + (col + 1) * panel->w / 3 - x;
+      int y = panel->y + (i / 3) * row * 3;
+      int side = MIN(width - gap * 4, row * 2 - gap * 2);
+      int left = x + (width - side) / 2, top = y + gap * 2;
+      bool focused = context->focus == i;
+      uint32_t ink = focused ? 0xff48dacc : 0xffb3c9df;
+      char title[96];
+      unsigned j;
+      rect(ctx, dims, x, y, width, row * 3, focused ? ink : 0xff111820);
+      rect(ctx, dims, x + gap, y + gap, width - gap * 2, row * 3 - gap * 2,
+            focused ? 0xff154451 : 0xff242e39);
+      if (!(context->group_mask & (1u << i)))
+         label(ctx, dims, x + width / 2, y + row, row, "+", ink);
+      else if (!group->count)
+         label(ctx, dims, x + width / 2, y + row, row, "?", ink);
+      for (j = 0; j < group->count; j++)
+      {
+         const float *b = group->bounds[j];
+         int l = MAX(0, (int)((b[0] - b[2]) * side));
+         int t = MAX(0, (int)((b[1] - b[3]) * side));
+         int r = MIN(side, (int)((b[0] + b[2]) * side) + 1);
+         int bottom = MIN(side, (int)((b[1] + b[3]) * side) + 1);
+         if (r > l && bottom > t)
+         {
+            rect(ctx, dims, left + l, top + t, r - l, bottom - t, ink);
+            if (r - l > gap * 2 && bottom - t > gap * 2)
+               rect(ctx, dims, left + l + gap, top + t + gap,
+                     r - l - gap * 2, bottom - t - gap * 2, 0xff101820);
+         }
+      }
+      if (*group->name)
+      {
+         size_t len = strlen(group->name);
+         /* Keep the caption legible and never cut a UTF-8 sequence. */
+         if (len > 18)
+         {
+            len = 15;
+            while (len && ((unsigned char)group->name[len] & 0xc0) == 0x80)
+               len--;
+         }
+         snprintf(title, sizeof(title), "%u  %.*s%s", i + 1, (int)len,
+               group->name, group->name[len] ? "..." : "");
+      }
+      else
+         snprintf(title, sizeof(title), msg_hash_to_str(overlay_canvas_choice(context, i)), i + 1);
+      label(ctx, dims, x + width / 2, y + row * 5 / 2,
+            MAX(1, MIN(row / 2, (int)(width * 3 / (2 * (strlen(title) + 1))))),
+            title, 0xffffffff);
+   }
+}
+
 static void overlay_canvas_draw_pages(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label,
       const struct canvas_context *context, const struct canvas_panel *panel)
@@ -4395,7 +4509,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          return;
       }
       i = 0;
-      if (overlay_canvas_page_cards(&frame->context) && !frame->context.confirm_page)
+      if (panel.group_grid)
+      {
+         overlay_canvas_draw_groups(ctx, dims, rect, label, &frame->context, &panel);
+         i = OVERLAY_EDITOR_GROUP_SLOTS;
+      }
+      else if (overlay_canvas_page_cards(&frame->context) && !frame->context.confirm_page)
       {
          overlay_canvas_draw_pages(ctx, dims, rect, label, &frame->context, &panel);
          panel.y += 2 * panel.row;

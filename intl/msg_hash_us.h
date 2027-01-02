@@ -43730,6 +43730,14 @@ MSG_HASH(
    "Hold Position"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_RENAME,
+   "Rename Group..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_BAD_NAME,
+   "Could not save group name. Use up to 63 bytes of text."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_GROUPS,
    "Saved Groups..."
    )

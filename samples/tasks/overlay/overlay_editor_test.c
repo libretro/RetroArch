@@ -1951,6 +1951,10 @@ bool overlay_editor_include(const char *dir)
    {
       bool pair[2] = {true, true};
       REQUIRE(overlay_editor_store_group(1, 0, pair, 2, true));
+      REQUIRE(overlay_editor_store_group(8, 0, pair, 2, true));
+      REQUIRE(overlay_editor_rename_group(8, "Arcade"));
+      REQUIRE(!overlay_editor_rename_group(8, "bad\nname"));
+      REQUIRE(!overlay_editor_rename_group(9, "Invalid"));
    }
    overlay_editor_close();
    strlcpy(path, config_overlay_path(), sizeof(path));
@@ -2005,6 +2009,13 @@ bool overlay_editor_include(const char *dir)
    }
    REQUIRE(overlay_editor_target("builtin:blank", true));
    REQUIRE(overlay_editor_open() && overlay_editor_draft());
+   {
+      struct overlay_group_preview preview;
+      REQUIRE(overlay_editor_group_preview(8, &preview) && preview.count == 2);
+      REQUIRE(!strcmp(preview.name, "Arcade"));
+      REQUIRE(preview.bounds[0][0] >= 0 && preview.bounds[0][0] <= 1);
+      REQUIRE(!overlay_editor_group_preview(9, &preview));
+   }
    REQUIRE(overlay_editor_insert_group(1, 0.5f, 0.5f, &i) && !i);
    REQUIRE(overlay_editor_count() == 2 && strstr(overlay_editor_art(0), "/11223344/"));
    REQUIRE(!strcmp(had[1], overlay_editor_value(1, OVERLAY_EDIT_BINDING, value, sizeof(value))));
