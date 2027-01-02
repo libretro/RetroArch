@@ -625,6 +625,70 @@ static void lane_screen_layout(void)
          VIDEO_SCREEN_LAYOUT_VERTICAL);
 }
 
+/* Under null video driver Rotation is hidden even with the cap published;
+ * include_everything lists it after Screen Gap; values read Normal..270 deg. */
+static void lane_screen_rotation(void)
+{
+   static const char *const shown[] = {
+      "Normal", "90 deg", "180 deg", "270 deg" };
+   char s[64];
+   unsigned i;
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *setting;
+   menu_rows_t list;
+   int gap_row = -1, rot_row = -1;
+
+   video_driver_views_publish_caps(0);
+   configuration_set_uint(settings, settings->uints.video_screen_layout,
+         VIDEO_SCREEN_LAYOUT_VERTICAL);
+   open_game_screens_list();
+   CHECK(row(MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION_STR) < 0,
+         "Rotation is listed without VIDEO_VIEWS_CAP_ROTATION");
+
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
+   open_game_screens_list();
+   CHECK(row(MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION_STR) < 0,
+         "Rotation is listed under null driver");
+
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   for (i = 0; i < (unsigned)list.size; i++)
+   {
+      if (string_is_equal(list.list[i].label,
+               MENU_ENUM_LABEL_VIDEO_SCREEN_GAP_STR))
+         gap_row = (int)i;
+      else if (string_is_equal(list.list[i].label,
+               MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION_STR))
+         rot_row = (int)i;
+   }
+   menu_rows_deinitialize(&list);
+   CHECK(gap_row >= 0 && rot_row == gap_row + 1,
+         "include_everything: Gap at %d, Rotation at %d", gap_row, rot_row);
+
+   setting = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION);
+   CHECK(setting != NULL, "fixture: no Rotation setting");
+   if (setting)
+   {
+      CHECK(setting->aux.range.max == 3,
+            "Rotation stops at %g, want 3", setting->aux.range.max);
+      for (i = 0; i < ARRAY_SIZE(shown); i++)
+      {
+         configuration_set_uint(settings,
+               settings->uints.video_screen_rotation, i);
+         s[0] = '\0';
+         menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION);
+         setting->actions->repr(setting, s, sizeof(s));
+         CHECK(string_is_equal(s, shown[i]),
+               "rotation %u shows \"%s\", want \"%s\"", i, s, shown[i]);
+      }
+   }
+   configuration_set_uint(settings, settings->uints.video_screen_rotation, 0);
+   configuration_set_uint(settings, settings->uints.video_screen_layout,
+         VIDEO_SCREEN_LAYOUT_VERTICAL);
+   video_driver_views_publish_caps(0);
+}
+
 /* Right by default; each value shows its own name. */
 static void lane_small_position(void)
 {
@@ -2295,6 +2359,7 @@ int main(int argc, char *argv[])
    lane_headset_controls();
    lane_placement();
    lane_screen_layout();
+   lane_screen_rotation();
    lane_small_position();
    lane_touch_rows();
    lane_touch_button_offered();

@@ -2978,6 +2978,7 @@ static void *d3d8_init(const video_info_t *info)
    retro_atomic_store_release_int(&d3d->views.fallback,
          d3d8_views_whole(d3d, stereo, false) ? 1 : 0);
    retro_atomic_store_release_int(&d3d->views.allowed, 1);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 #endif
 
    return d3d;
@@ -3284,6 +3285,7 @@ struct d3d8_views_draw
 {
    const video_views_map_t *map;
    DWORD filter;
+   unsigned rotation;
 };
 
 struct d3d8_views_vertex
@@ -3446,7 +3448,7 @@ static void d3d8_views_draw_direct(d3d8_video_t *d3d,
    uv[2] = (float)v->width  / (float)next_pow2(v->width);
    uv[3] = (float)v->height / (float)next_pow2(v->height);
    d3d8_views_sample(d3d, d3d->views.tex[view], d->filter);
-   d3d8_views_quad(d3d, dst, cut, uv, d3d->dev_rotation,
+   d3d8_views_quad(d3d, dst, cut, uv, d->rotation,
          ((DWORD)d3d->views.alpha << 24) | 0xFFFFFF);
 }
 
@@ -3681,6 +3683,7 @@ static void d3d8_views_render(d3d8_video_t *d3d, DWORD filter)
 
    d.map            = &d3d->views.map;
    d.filter         = filter;
+   d.rotation       = (d3d->dev_rotation + layout->turn) & 3u;
    d3d->views.alpha = 255;
    IDirect3DDevice8_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
    IDirect3DDevice8_SetRenderState(dev, D3DRS_ZENABLE, FALSE);

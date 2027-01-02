@@ -1296,8 +1296,10 @@ static bool vulkan_output_retire(vulkan_output_t *output)
 
 static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       uintptr_t image_tex, const video_views_rect_t *dst,
-      const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc)
+      const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc,
+      unsigned turn)
 {
+   (void)turn;
    picture_screen = screen;
    picture_chain  = fc;
    if (fc)
@@ -1688,17 +1690,20 @@ static void test_compose_setup_failure(void)
    vk.views.compose_ready = true;
    context.swapchain_dims = VIDEO_SCALE_PACK(64, 32);
    vulkan_views_publish(&vk);
-   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT
+            | VIDEO_VIEWS_CAP_ROTATION | VIDEO_VIEWS_CAP_BLENDS));
    reject_final_target = true;
    vulkan_views_warm_compose(&vk, (vulkan_filter_chain_t*)(uintptr_t)1);
    reject_final_target = false;
    vulkan_views_publish(&vk);
-   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT
+            | VIDEO_VIEWS_CAP_ROTATION));
 
    vulkan_views_compose_reset(&vk);
    fail_allocation = 1;
    CHECK(!vulkan_views_stack_canvas(&vk, context.swapchain_dims));
-   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT
+            | VIDEO_VIEWS_CAP_ROTATION));
    CHECK(allocations == 1 && warnings == 1);
    CHECK(!vulkan_views_stack_canvas(&vk, context.swapchain_dims));
    CHECK(allocations == 1 && warnings == 1);
@@ -1707,7 +1712,8 @@ static void test_compose_setup_failure(void)
    vulkan_views_compose_reset(&vk);
    CHECK(vulkan_views_stack_canvas(&vk, context.swapchain_dims));
    vulkan_views_publish(&vk);
-   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_BLENDS));
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT
+            | VIDEO_VIEWS_CAP_ROTATION | VIDEO_VIEWS_CAP_BLENDS));
    CHECK(allocations == 2 && warnings == 1);
 }
 
@@ -1750,7 +1756,8 @@ static void test_compose_member_failure(void)
    CHECK(!vk.views.shaded_members && allocations == 1);
    vulkan_views_compose_fail(&vk);
    video_driver_views_without_blends(&info, dims);
-   CHECK(published_caps == VIDEO_VIEWS_CAP_UPRIGHT);
+   CHECK(published_caps == (VIDEO_VIEWS_CAP_UPRIGHT
+            | VIDEO_VIEWS_CAP_ROTATION));
    CHECK(info.views_layout.num_placements == 1
          && info.views_layout.placements[0].view == 0
          && info.views_layout.placements[0].dst.dims == dims);

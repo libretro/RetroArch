@@ -983,6 +983,7 @@ static void *sunxi_init(const video_info_t *video)
                _dispvars)))
       retro_atomic_store_release_int(&_dispvars->no_vsync, 1);
 
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    return _dispvars;
 }
 
@@ -1023,6 +1024,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
 {
    float scale;
    unsigned cdims;
+   unsigned rot = 0;
    video_viewport_t full;
    const video_views_layout_t *layout;
    bool views = info && frame && info->views.num_views
@@ -1031,7 +1033,8 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
    if (views)
    {
       layout = &info->views_layout;
-      scale  = video_views_cpu_scale(&info->views, layout);
+      rot    = (video_driver_get_rotation_snapshot() + layout->turn) & 3u;
+      scale  = video_views_cpu_scale_rot(&info->views, layout, rot);
       cdims  = video_views_cpu_dims(info->dims, scale);
       if (layout->offscreen)
       {
@@ -1080,7 +1083,7 @@ static bool sunxi_views_frame(struct sunxi_video *_dispvars,
    }
 
    /* Each view turned in its own place, as the layout laid them out */
-   _dispvars->views_cpu.rot = video_driver_get_rotation_snapshot();
+   _dispvars->views_cpu.rot = rot;
    video_views_cpu_compose(&_dispvars->views_cpu, &info->views, layout,
          frame, pitch,
          _dispvars->bytes_per_pixel == 4

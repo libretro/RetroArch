@@ -5019,7 +5019,7 @@ static bool d3d9_cg_frame_body(void *data, const void *frame,
       _chain->chain.prev.kept.held_src = NULL;
       d.tex_dims   = first->info.tex_dims;
       d.filter     = (DWORD)d3d_translate_filter(first->info.pass->filter);
-      d.rotation   = d3d->dev_rotation;
+      d.rotation   = (d3d->dev_rotation + video_info->views_layout.turn) & 3u;
 #ifdef D3D9_HW_RENDER
       /* The core's texture, as the first pass was sized for it */
       if (hw_frame)

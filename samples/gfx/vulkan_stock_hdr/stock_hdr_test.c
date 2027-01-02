@@ -119,6 +119,7 @@ struct vk_target_pass
 typedef struct vk
 {
    math_matrix_4x4 mvp, mvp_no_rot;
+   unsigned rotation_raw;
    VkViewport vk_vp;
    struct { VkRect2D scissor; unsigned dirty; VkPipeline pipeline;
       VkImageView view; } tracker;
@@ -150,6 +151,7 @@ typedef struct vk
 struct vulkan_views_draw_ctx
 {
    const video_frame_info_t *video_info;
+   const struct video_views_layout *layout;
    struct vk_texture *direct;
 };
 
@@ -191,6 +193,7 @@ typedef struct video_views_layout
    /* The params' stereo mode, so drivers pick the blend without reading
     * settings. */
    unsigned stereo_mode;
+   uint8_t turn;
    bool offscreen;
    /* The UI is drawn once and placed in each eye's area. */
    bool ui_per_eye;
@@ -460,6 +463,18 @@ static uint64_t rgba16_pack(const float *rgba)
    return r;
 }
 
+static const math_matrix_4x4 *vulkan_views_turn_mvp(const vk_t *vk,
+      unsigned turn)
+{
+   static const math_matrix_4x4 rotated[3] = {
+      {{ 0,-2,0,0,  2, 0,0,0,  0,0,-1,0, -1, 1,0,1 }},
+      {{-2, 0,0,0,  0,-2,0,0,  0,0,-1,0,  1, 1,0,1 }},
+      {{ 0, 2,0,0, -2, 0,0,0,  0,0,-1,0,  1,-1,0,1 }}
+   };
+   turn &= 3u;
+   return turn ? &rotated[turn - 1] : &vk->mvp_no_rot;
+}
+
 #include "production_stock_hdr.h"
 
 static void expect(const char *t, int ok, const char *what, double got)
@@ -525,6 +540,7 @@ static void draw_sampled(bool nearest)
    struct vulkan_views_draw_ctx d;
    video_views_rect_t rect;
    memset(&rect, 0, sizeof(rect));
+   memset(&d, 0, sizeof(d));
    info.views.views[0] = view;
    d.video_info        = &info;
    d.direct            = &frame;
@@ -553,7 +569,7 @@ static void image(void)
    dst.pos      = (8u << 16) | 4u;
    dst.dims     = VIDEO_SCALE_PACK(48, 32);
    vulkan_views_draw_image(&vk, 0, (uintptr_t)&picture, &dst, &dst, true,
-         NULL);
+         NULL, 0u);
 }
 
 /* The uniform shapes stock_rect_hdr.frag reads: SourceSize, where the
@@ -1008,9 +1024,9 @@ static void test_image_chain(void)
    dst.pos      = (8u << 16) | 4u;
    dst.dims     = VIDEO_SCALE_PACK(48, 32);
    vulkan_views_draw_image(&vk, 2, (uintptr_t)&picture, &dst, &dst, true,
-         chain);
+         chain, 0u);
    vulkan_views_draw_image(&vk, 2, (uintptr_t)&picture, &dst, &dst, true,
-         chain);
+         chain, 0u);
    expect(t, chain_pass.passes == 2 && chain_pass.again == 1,
          "its final pass, then again", chain_pass.again);
    expect(t, chain_pass.mvp == vk.mvp_no_rot.data, "never turned", 0);
@@ -1394,6 +1410,7 @@ static void test_window_screens_target(void)
    struct vulkan_views_draw_ctx d;
    video_views_layout_t layout;
    struct vk_window win;
+   memset(&d, 0, sizeof(d));
    d.video_info = &info;
    for (i = 0; i < 2; i++)
    {

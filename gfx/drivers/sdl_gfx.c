@@ -422,6 +422,7 @@ static void *sdl_gfx_init(const video_info_t *video)
       goto error;
    }
 
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    return vid;
 
 error:
@@ -654,6 +655,8 @@ static void sdl_views_render(sdl_video_t *vid,
    d.pitch  = pitch;
    d.fmt    = vid->scaler.in_fmt;
    d.target = target;
+   vid->views.cpu.rot = (video_driver_get_rotation_snapshot()
+         + layout->turn) & 3u;
    for (i = 0; i < SDL_VIEWS_CLEAN; i++)
       if (vid->views.clean[i].pixels == target->pixels)
          slot = i;

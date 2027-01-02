@@ -30,6 +30,7 @@
 
 #include <retro_inline.h>
 #include "../common/video_mvp.h"
+#include "../common/video_views_mvp.h"
 #include <retro_common_api.h>
 #include <retro_timers.h>
 
@@ -557,6 +558,12 @@ typedef struct d3d12_filter_chain
    d3d12_texture_t      luts[GFX_MAX_TEXTURES];
    /* FinalViewportSize */
    float4_t             output_size;
+   /* The last pass's MVP: the frame's for a pass drawing into the
+    * target, else the identity a render target's pass takes */
+   math_matrix_4x4      mvp_last_pass;
+   /* Rotation applied to this chain's views, 0..3 CCW */
+   uint8_t              rot;
+   uint8_t              rt_rot;
    /* Where the frame lies in the texture a preset's passes read it
     * from: slang_rect.h's three vec4s, for the passes slang_process()
     * rewrote to read it there. With no history the passes read
@@ -5284,6 +5291,17 @@ static void d3d12_gfx_set_rotation(void* data, unsigned rotation)
    }
    d3d12->frame.rotation  = rotation;
    d3d12->frame.mvp_stale = (1u << D3D12_FRAMES) - 1u;
+   if (     d3d12->filter.shader_preset
+         && d3d12->filter.shader_preset->passes
+         && !d3d12->filter.pass[d3d12->filter.shader_preset->passes - 1].rt.handle)
+      d3d12->filter.mvp_last_pass = d3d12->mvp;
+}
+
+static unsigned d3d12_base_rot(const d3d12_video_t *d3d12)
+{
+   return (d3d12->frame.rotation != ~0u)
+      ? (d3d12->frame.rotation & 3u)
+      : video_driver_get_rotation_snapshot();
 }
 
 static void d3d12_update_viewport(d3d12_video_t *d3d12, bool force_full)
@@ -6576,7 +6594,7 @@ static bool d3d12_shader_load_step(void *data,
             },
             {
                i == ds->shader_preset->passes - 1
-                  ? &d3d12->mvp : &d3d12->identity,
+                  ? &c->mvp_last_pass : &d3d12->identity,
                &c->pass[i].rt.size_data,
                &c->output_size,
                &c->pass[i].frame_count,
@@ -6910,7 +6928,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
                &d3d12->filter.luts[0].size_data, sizeof(*d3d12->filter.luts)},
          },
          {
-            i == d3d12->filter.shader_preset->passes - 1 ? &d3d12->mvp : &d3d12->identity,                     /* MVP */
+            i == d3d12->filter.shader_preset->passes - 1 ? &d3d12->filter.mvp_last_pass : &d3d12->identity,                     /* MVP */
             &d3d12->filter.pass[i].rt.size_data,    /* OutputSize */
             &d3d12->filter.output_size,       /* FinalViewportSize */
             &d3d12->filter.pass[i].frame_count,     /* FrameCount */
@@ -9580,7 +9598,12 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp->dims) : VIDEO_SCALE_W(vp->dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp->dims) : VIDEO_SCALE_H(vp->dims);
    d3d12_share_plan_t share_plan;
+   c->mvp_last_pass     = d3d12->unit_mvp;
+   c->rt_rot            = c->rot;
 
 #ifdef HAVE_DXGI_HDR
    media_target = c == d3d12->media_shader_chain
@@ -9610,7 +9633,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = VIDEO_SCALE_W(vp->dims) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9635,7 +9658,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = VIDEO_SCALE_H(vp->dims) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9655,80 +9678,91 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = VIDEO_SCALE_W(vp->dims);
-         height = VIDEO_SCALE_H(vp->dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_DBG("[D3D12] Updating framebuffer size %ux%u.\n", width, height);
 
-      if (     (i == (c->shader_preset->passes - 1))
-            && !d3d12_chain_feedback(c, i)
-            && !media_target)
       {
-         c->pass[i].viewport.TopLeftX    = VIDEO_POS_X(vp->pos);
-         c->pass[i].viewport.TopLeftY    = VIDEO_POS_Y(vp->pos);
-         c->pass[i].viewport.Width       = width;
-         c->pass[i].viewport.Height      = height;
-         c->pass[i].viewport.MinDepth    = 0.0f;
-         c->pass[i].viewport.MaxDepth    = 1.0f;
-         c->pass[i].scissorRect.left     = VIDEO_POS_X(vp->pos);
-         c->pass[i].scissorRect.top      = VIDEO_POS_Y(vp->pos);
-         c->pass[i].scissorRect.right    = VIDEO_POS_X(vp->pos) + width;
-         c->pass[i].scissorRect.bottom   = VIDEO_POS_Y(vp->pos) + height;
-      }
-      else
-      {
-         c->pass[i].viewport.TopLeftX    = 0.0f;
-         c->pass[i].viewport.TopLeftY    = 0.0f;
-         c->pass[i].viewport.Width       = width;
-         c->pass[i].viewport.Height      = height;
-         c->pass[i].viewport.MinDepth    = 0.0f;
-         c->pass[i].viewport.MaxDepth    = 1.0f;
-         c->pass[i].scissorRect.left     = 0;
-         c->pass[i].scissorRect.top      = 0;
-         c->pass[i].scissorRect.right    = width;
-         c->pass[i].scissorRect.bottom   = height;
-      }
-
-      if (     (i != (c->shader_preset->passes - 1))
+         bool has_rt = (i != (c->shader_preset->passes - 1))
             || d3d12_chain_feedback(c, i)
             || media_target
-            || (width  != VIDEO_SCALE_W(vp->dims))
-            || (height != VIDEO_SCALE_H(vp->dims)))
-      {
-         c->pass[i].rt.desc.Width      = width;
-         c->pass[i].rt.desc.Height     = height;
-         c->pass[i].rt.desc.Flags      = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-         c->pass[i].rt.srv_heap        = &d3d12->desc.srv_heap;
-         c->pass[i].rt.box_mips        = true;
-         c->pass[i].rt.desc.Format = glslang_format_to_dxgi(c->pass[i].semantics.format);
-         d3d12_release_texture(d3d12, &c->pass[i].rt);
-         c->pass[i].rt.desc.MipLevels =
-            i + 1 < c->shader_preset->passes
-               && c->shader_preset->pass[i + 1].mipmap
-               && !dxgi_format_is_integer(c->pass[i].rt.desc.Format)
-            ? UINT16_MAX : 1;
-         if (!d3d12_chain_borrow_target(c, (unsigned)i, &share_plan))
-            d3d12_init_texture(d3d12->device, &c->pass[i].rt);
+            || width  != turned_w
+            || height != turned_h;
 
-         if (d3d12_chain_feedback(c, i))
+         if (!has_rt)
          {
-            d3d12_release_texture(d3d12, &c->pass[i].feedback);
-            c->pass[i].feedback.desc     = c->pass[i].rt.desc;
-            c->pass[i].feedback.srv_heap = &d3d12->desc.srv_heap;
-            c->pass[i].feedback.box_mips = true;
-            d3d12_init_texture(d3d12->device, &c->pass[i].feedback);
+            c->pass[i].viewport.TopLeftX    = VIDEO_POS_X(vp->pos);
+            c->pass[i].viewport.TopLeftY    = VIDEO_POS_Y(vp->pos);
+            c->pass[i].viewport.Width       = VIDEO_SCALE_W(vp->dims);
+            c->pass[i].viewport.Height      = VIDEO_SCALE_H(vp->dims);
+            c->pass[i].viewport.MinDepth    = 0.0f;
+            c->pass[i].viewport.MaxDepth    = 1.0f;
+            c->pass[i].scissorRect.left     = VIDEO_POS_X(vp->pos);
+            c->pass[i].scissorRect.top      = VIDEO_POS_Y(vp->pos);
+            c->pass[i].scissorRect.right    = VIDEO_POS_X(vp->pos)
+               + VIDEO_SCALE_W(vp->dims);
+            c->pass[i].scissorRect.bottom   = VIDEO_POS_Y(vp->pos)
+               + VIDEO_SCALE_H(vp->dims);
          }
-      }
-      else
-      {
-         width = video_driver_get_rotation_snapshot() % 2 ? height : width;
-         height = video_driver_get_rotation_snapshot() % 2 ? width : height;
+         else
+         {
+            c->pass[i].viewport.TopLeftX    = 0.0f;
+            c->pass[i].viewport.TopLeftY    = 0.0f;
+            c->pass[i].viewport.Width       = width;
+            c->pass[i].viewport.Height      = height;
+            c->pass[i].viewport.MinDepth    = 0.0f;
+            c->pass[i].viewport.MaxDepth    = 1.0f;
+            c->pass[i].scissorRect.left     = 0;
+            c->pass[i].scissorRect.top      = 0;
+            c->pass[i].scissorRect.right    = width;
+            c->pass[i].scissorRect.bottom   = height;
+         }
 
-         c->pass[i].rt.size_data.x = width;
-         c->pass[i].rt.size_data.y = height;
-         c->pass[i].rt.size_data.z = 1.0f / width;
-         c->pass[i].rt.size_data.w = 1.0f / height;
+         if (has_rt)
+         {
+            c->pass[i].rt.desc.Width      = width;
+            c->pass[i].rt.desc.Height     = height;
+            c->pass[i].rt.desc.Flags      = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            c->pass[i].rt.srv_heap        = &d3d12->desc.srv_heap;
+            c->pass[i].rt.box_mips        = true;
+            c->pass[i].rt.desc.Format = glslang_format_to_dxgi(c->pass[i].semantics.format);
+            d3d12_release_texture(d3d12, &c->pass[i].rt);
+            c->pass[i].rt.desc.MipLevels =
+               i + 1 < c->shader_preset->passes
+                  && c->shader_preset->pass[i + 1].mipmap
+                  && !dxgi_format_is_integer(c->pass[i].rt.desc.Format)
+               ? UINT16_MAX : 1;
+            if (!d3d12_chain_borrow_target(c, (unsigned)i, &share_plan))
+               d3d12_init_texture(d3d12->device, &c->pass[i].rt);
+
+            if (d3d12_chain_feedback(c, i))
+            {
+               d3d12_release_texture(d3d12, &c->pass[i].feedback);
+               c->pass[i].feedback.desc     = c->pass[i].rt.desc;
+               c->pass[i].feedback.srv_heap = &d3d12->desc.srv_heap;
+               c->pass[i].feedback.box_mips = true;
+               d3d12_init_texture(d3d12->device, &c->pass[i].feedback);
+            }
+         }
+         else
+         {
+            if (c->pass[i].rt.handle)
+            {
+               D3D12_CPU_DESCRIPTOR_HANDLE rt_view = c->pass[i].rt.rt_view;
+               d3d12_release_texture(d3d12, &c->pass[i].rt);
+               memset(&c->pass[i].rt, 0, sizeof(c->pass[i].rt));
+               c->pass[i].rt.rt_view = rt_view;
+            }
+            c->mvp_last_pass = (c == &d3d12->filter)
+               ? d3d12->mvp : *video_views_turn_mvp(&d3d12->unit_mvp, c->rot);
+
+            c->pass[i].rt.size_data.x = width;
+            c->pass[i].rt.size_data.y = height;
+            c->pass[i].rt.size_data.z = 1.0f / width;
+            c->pass[i].rt.size_data.w = 1.0f / height;
+         }
       }
    }
 
@@ -10618,7 +10652,7 @@ static void d3d12_chain_frame(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
    unsigned passthrough = d3d12_chain_passthrough(d3d12, c);
    uint32_t frame_time_delta = (uint32_t)video_driver_get_frame_time_delta_usec();
    float    original_fps     = video_driver_get_original_fps();
-   uint32_t rotation         = video_driver_get_rotation_snapshot();
+   uint32_t rotation         = c->rot;
    float    core_aspect      = video_driver_get_core_aspect();
    float    core_aspect_rot  = core_aspect;
 #ifdef HAVE_REWIND
@@ -10966,9 +11000,11 @@ typedef struct
 struct d3d12_views_draw
 {
    const video_frame_info_t *video_info;
+   const video_views_layout_t *layout;
    D3D12_CPU_DESCRIPTOR_HANDLE target;
    D3D12_GPU_DESCRIPTOR_HANDLE src;
    unsigned src_dims;
+   unsigned base_rot;
 };
 
 static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
@@ -10977,7 +11013,8 @@ static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
       bool nearest);
 static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, d3d12_filter_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn);
 static void d3d12_views_alpha(d3d12_video_t *d3d12, unsigned alpha);
 static void d3d12_views_fill(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, const video_views_rect_t *cut,
@@ -11008,7 +11045,8 @@ static void d3d12_own_held(d3d12_video_t *d3d12,
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d12_views_draw
 #define VV_DIRECT(p, d, v, r, c, n)     d3d12_views_draw_direct(p, d, v, r, c, n)
-#define VV_PASS(p, d, f, r, c, a)       d3d12_views_draw_pass(p, d, f, r, c)
+#define VV_PASS(p, d, f, r, c, a)       d3d12_views_draw_pass(p, d, f, r, c, \
+      (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) : (d)->base_rot)
 #define VV_ALPHA(p, d, a)               d3d12_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d12_views_fill(p, d, c, a)
 #define VV_TARGET                       d3d12_texture_t
@@ -11094,12 +11132,14 @@ static bool d3d12_views_ui_per_eye_ok(const d3d12_video_t *d3d12)
 
 static void d3d12_views_publish(d3d12_video_t *d3d12)
 {
+   bool allowed = d3d12_views_allowed(d3d12);
 #ifdef HAVE_DXGI_HDR
    retro_atomic_store_release_int(&d3d12->texture_hdr_enabled,
          (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) != 0);
 #endif
    retro_atomic_store_release_int(&d3d12->views.allowed,
-         d3d12_views_allowed(d3d12) ? 1 : 0);
+         allowed ? 1 : 0);
+   video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
@@ -11877,7 +11917,10 @@ static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
    clamp[1] = rect[1] + 0.5f / th;
    clamp[2] = rect[2] - 0.5f / tw;
    clamp[3] = rect[3] - 0.5f / th;
-   if (!(cb = d3d12_views_cb(d3d12, &d3d12->mvp, rect, clamp)))
+   if (!(cb = d3d12_views_cb(d3d12,
+               video_views_turn_mvp(&d3d12->unit_mvp,
+                  d->layout ? ((d->base_rot + d->layout->turn) & 3u) : d->base_rot),
+               rect, clamp)))
       return;
    d3d12_views_vp(dst, &vp, &sc_dst);
    d3d12_views_vp(cut, &vp_cut, &sc);
@@ -12007,6 +12050,7 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
    c->lent          = src->lent;
    c->frame_rect    = src->frame_rect;
    c->output_size   = src->output_size;
+   c->mvp_last_pass = src->mvp_last_pass;
    memcpy(c->luts, src->luts, sizeof(c->luts));
 
    c->rtv_heap.desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -12470,7 +12514,8 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
 #endif
    }
 
-   if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
+   if (     c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims
+         || (c->rt_rot & 1u) != (c->rot & 1u))
    {
       struct video_viewport vp;
       vp.pos           = 0;
@@ -12479,6 +12524,7 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
       d3d12_chain_init_render_targets(d3d12, c, v->width, v->height, &vp);
       c->rt_frame_dims = dims;
       c->rt_vp_dims    = vp_dims;
+      c->rt_rot        = c->rot;
    }
    c->output_size.x = VIDEO_SCALE_W(vp_dims);
    c->output_size.y = VIDEO_SCALE_H(vp_dims);
@@ -12491,10 +12537,12 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
  * placement, or the render target it drew into placed there */
 static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, d3d12_filter_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn)
 {
    D3D12_RECT sc_dst, sc;
    D3D12_VIEWPORT vp, vp_cut;
+   const math_matrix_4x4 *mvp = video_views_turn_mvp(&d3d12->unit_mvp, turn);
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
 
    if (c->final)
@@ -12508,8 +12556,7 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       clamp[1] = 0.5f / th;
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
-      if (!(cb = d3d12_views_cb(d3d12, c == d3d12->media_shader_chain
-            ? &d3d12->unit_mvp : &d3d12->mvp, whole, clamp)))
+      if (!(cb = d3d12_views_cb(d3d12, mvp, whole, clamp)))
          return;
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.blended
@@ -12527,28 +12574,31 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
    {
       /* This placement's OutputSize and FinalViewportSize, for this
        * draw only: the passes ran sized for the first placement */
-      d3d12_pass_t *last = &c->pass[c->shader_preset->passes - 1];
-      float4_t out_size  = last->rt.size_data;
-      float4_t vp_size   = c->output_size;
-      bool turned        = c != d3d12->media_shader_chain
-            && (video_driver_get_rotation_snapshot() % 2);
+      d3d12_pass_t *last       = &c->pass[c->shader_preset->passes - 1];
+      float4_t out_size        = last->rt.size_data;
+      float4_t vp_size         = c->output_size;
+      math_matrix_4x4 old_mvp  = c->mvp_last_pass;
+      bool turned              = c != d3d12->media_shader_chain
+            && (turn & 1u);
       if (c->draws >= D3D12_CHAIN_DRAWS)
          return;
-      c->output_size.x     = (float)VIDEO_SCALE_W(dst->dims);
-      c->output_size.y     = (float)VIDEO_SCALE_H(dst->dims);
-      c->output_size.z     = 1.0f / c->output_size.x;
-      c->output_size.w     = 1.0f / c->output_size.y;
-      last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
-      last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
-      last->rt.size_data.z = 1.0f / last->rt.size_data.x;
-      last->rt.size_data.w = 1.0f / last->rt.size_data.y;
+      c->output_size.x         = (float)VIDEO_SCALE_W(dst->dims);
+      c->output_size.y         = (float)VIDEO_SCALE_H(dst->dims);
+      c->output_size.z         = 1.0f / c->output_size.x;
+      c->output_size.w         = 1.0f / c->output_size.y;
+      last->rt.size_data.x     = turned ? c->output_size.y : c->output_size.x;
+      last->rt.size_data.y     = turned ? c->output_size.x : c->output_size.y;
+      last->rt.size_data.z     = 1.0f / last->rt.size_data.x;
+      last->rt.size_data.w     = 1.0f / last->rt.size_data.y;
+      c->mvp_last_pass         = *mvp;
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetGraphicsRootSignature(cmd,
             d3d12->desc.sl_rootSignature);
       d3d12_chain_bind_pass(d3d12, c, c->shader_preset->passes - 1,
             c->frame_res, c->draws++);
-      last->rt.size_data = out_size;
-      c->output_size     = vp_size;
+      c->mvp_last_pass         = old_mvp;
+      last->rt.size_data       = out_size;
+      c->output_size           = vp_size;
       if (d3d12->views.blended && last->alpha_pipe)
          cmd->lpVtbl->SetPipelineState(cmd, last->alpha_pipe);
    }
@@ -12706,6 +12756,7 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
 {
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    unsigned i;
+   unsigned base_rot                  = d3d12_base_rot(d3d12);
    struct d3d12_views_draw d;
    bool copies[RETRO_VIDEO_VIEWS_MAX];
    bool copy                          = false;
@@ -12719,8 +12770,12 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
 
    for (i = 0; i < map->num_views; i++)
    {
-      copies[i] = chains[i] && !(direct & (1u << i))
-         && d3d12_views_chain_frame(d3d12, chains[i],
+      if (!chains[i] || (direct & (1u << i)))
+         copies[i] = false;
+      else
+      {
+         chains[i]->rot = (uint8_t)((base_rot + layout->turn) & 3u);
+         copies[i] = d3d12_views_chain_frame(d3d12, chains[i],
                &map->views[i], rects[i].dims, src_res,
                d3d12->views.src_dims,
                /* A borrowed frame remains readable even when another
@@ -12728,6 +12783,7 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
                d3d12->hw_direct.current
                   ? d3d12_view_reads_in_place(chains[i]) : src->in_place,
                src->fresh);
+      }
       copy     |= copies[i];
    }
    /* Each view written straight in: the frame is not copied */
@@ -12799,9 +12855,11 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
    }
 
    d.video_info = video_info;
+   d.layout     = layout;
    d.target     = blend ? canvas->rt_view : rtv;
    d.src        = src->view;
    d.src_dims   = d3d12->views.src_dims;
+   d.base_rot   = base_rot;
    cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &d.target, FALSE, NULL);
    if (blend)
       cmd->lpVtbl->ClearRenderTargetView(cmd, d.target, clear, 0, NULL);
@@ -14547,7 +14605,10 @@ recording_resize_deferred:;
       d3d12_frame_storage(d3d12, width, height, borrowed);
       d3d12_frame_remap(d3d12, front, frame != RETRO_HW_FRAME_BUFFER_VALID);
 
-      if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
+      d3d12->filter.rot = (uint8_t)d3d12_base_rot(d3d12);
+      if (     (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
+            || (   d3d12->filter.shader_preset
+                && (d3d12->filter.rt_rot & 1u) != (d3d12->filter.rot & 1u)))
       {
          d3d12_chain_init_render_targets(d3d12, &d3d12->filter, width,
                height, &d3d12->vp);
@@ -14754,6 +14815,19 @@ recording_resize_deferred:;
          d3d12->hw_v2.frame_took_texture = true;
       }
 
+      d3d12->filter.rot = (uint8_t)d3d12_base_rot(d3d12);
+      if ((d3d12->filter.rt_rot & 1u) != (d3d12->filter.rot & 1u))
+      {
+         unsigned fw = d3d12->filter.history[0].desc.Width
+            ? d3d12->filter.history[0].desc.Width
+            : VIDEO_SCALE_W(d3d12->views.frame_dims);
+         unsigned fh = d3d12->filter.history[0].desc.Height
+            ? d3d12->filter.history[0].desc.Height
+            : VIDEO_SCALE_H(d3d12->views.frame_dims);
+         if (fw && fh)
+            d3d12_chain_init_render_targets(d3d12, &d3d12->filter, fw, fh,
+                  &d3d12->vp);
+      }
       d3d12_chain_frame(d3d12, &d3d12->filter, video_info, frame_count,
             one_subframe);
       texture = d3d12_chain_render(d3d12, &d3d12->filter,
@@ -18868,6 +18942,7 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
    d3d12_views_bind(video);
    video->queue.cmd->lpVtbl->SetGraphicsRootSignature(video->queue.cmd,
          video->desc.sl_rootSignature);
+   chain->rot = 0;
    d3d12_chain_frame(video, chain, video->media_shader_info,
          video->media_shader_frame, true);
    for (pass_index = 0; pass_index < chain->shader_preset->passes; pass_index++)
@@ -18898,7 +18973,7 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
       rect.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), (int)VIDEO_SCALE_H(video_dims)
             - VIDEO_POS_Y(pos) - (int)VIDEO_SCALE_H(dims));
       rect.dims = dims;
-      d3d12_views_draw_pass(video, &view_draw, chain, &rect, &rect);
+      d3d12_views_draw_pass(video, &view_draw, chain, &rect, &rect, 0);
       d3d12_sprites_begin(video);
       video->effect_desc_valid = false;
       return true;

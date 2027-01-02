@@ -35,6 +35,7 @@ void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 static unsigned errors_logged;
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors_logged++; }
 void video_driver_set_output_dims(unsigned dims) { (void)dims; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
 static unsigned rotation_snap;
 unsigned video_driver_get_rotation_snapshot(void) { return rotation_snap; }
 bool video_driver_thread_wrapper_active(void) { return false; }

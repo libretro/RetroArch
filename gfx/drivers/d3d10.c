@@ -31,6 +31,7 @@
 
 #include <retro_inline.h>
 #include "../common/video_mvp.h"
+#include "../common/video_views_mvp.h"
 #include <boolean.h>
 #include <retro_math.h>
 #include <string/stdstring.h>
@@ -270,6 +271,12 @@ typedef struct d3d10_chain
    d3d10_texture_t      luts[GFX_MAX_TEXTURES];
    /* FinalViewportSize */
    float4_t             output_size;
+   /* The last pass's MVP: the frame's for a pass drawing into the
+    * target, else the identity a render target's pass takes */
+   math_matrix_4x4      mvp_last_pass;
+   /* Rotation applied to this chain's views, 0..3 CCW */
+   uint8_t              rot;
+   uint8_t              rt_rot;
    /* A view's chain: the view and viewport its render targets are sized
     * for, whether its history is made, and its last pass's render target
     * this frame, NULL when the last pass draws into each placement. */
@@ -3067,6 +3074,11 @@ static void d3d10_gfx_set_rotation(void* data, unsigned rotation)
    video_mvp_affine(d3d10->mvp.data, d3d10->ubo_values.mvp.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
 
+   d3d10->frame.rotation = (int)(rotation & 3u);
+   if (     d3d10->chain.shader_preset
+         && d3d10->chain.shader_preset->passes
+         && !d3d10->chain.pass[d3d10->chain.shader_preset->passes - 1].rt.handle)
+      d3d10->chain.mvp_last_pass = d3d10->mvp;
    if (FAILED(d3d10->frame.ubo->lpVtbl->Map(d3d10->frame.ubo,
                D3D10_MAP_WRITE_DISCARD, 0, (void**)&mapped_ubo)))
       return;
@@ -3760,7 +3772,8 @@ static bool d3d10_shader_load_step(void *data,
                   &c->luts[0].size_data, sizeof(*c->luts) },
             },
             {
-               &d3d10->mvp,
+               i == ds->shader_preset->passes - 1
+                  ? &c->mvp_last_pass : &d3d10->ubo_values.mvp,
                &c->pass[i].rt.size_data,
                &c->output_size,
                &c->pass[i].frame_count,
@@ -3950,7 +3963,8 @@ static bool d3d10_gfx_set_shader(void* data,
                &d3d10->chain.luts[0].size_data, sizeof(*d3d10->chain.luts)},
          },
          {
-            &d3d10->mvp,                     /* MVP */
+            i == d3d10->chain.shader_preset->passes - 1
+               ? &d3d10->chain.mvp_last_pass : &d3d10->ubo_values.mvp, /* MVP */
             &d3d10->chain.pass[i].rt.size_data,    /* OutputSize */
             &d3d10->chain.output_size,       /* FinalViewportSize */
             &d3d10->chain.pass[i].frame_count,     /* FrameCount */
@@ -4703,6 +4717,11 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
    size_t i;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+   c->mvp_last_pass     = d3d10->ubo_values.mvp;
+   c->rt_rot            = c->rot;
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       struct video_shader_pass* pass = &c->shader_preset->pass[i];
@@ -4716,7 +4735,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = VIDEO_SCALE_W(vp_dims) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -4741,7 +4760,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = VIDEO_SCALE_H(vp_dims) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -4761,8 +4780,8 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = VIDEO_SCALE_W(vp_dims);
-         height = VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_LOG("[D3D10] Updating framebuffer size %ux%u.\n", width, height);
@@ -4770,8 +4789,8 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
       /* A last pass reading its own feedback needs a target to keep */
       if (     (i != (c->shader_preset->passes - 1))
             || d3d10_chain_feedback(c, i)
-            || (width  != VIDEO_SCALE_W(vp_dims))
-            || (height != VIDEO_SCALE_H(vp_dims)))
+            || width  != turned_w
+            || height != turned_h)
       {
          c->pass[i].viewport.Width    = width;
          c->pass[i].viewport.Height   = height;
@@ -4809,6 +4828,10 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
       }
       else
       {
+         d3d10_release_texture(&c->pass[i].rt);
+         memset(&c->pass[i].rt, 0, sizeof(c->pass[i].rt));
+         c->mvp_last_pass = (c == &d3d10->chain)
+            ? d3d10->mvp : *video_views_turn_mvp(&d3d10->ubo_values.mvp, c->rot);
          c->pass[i].rt.size_data.x = width;
          c->pass[i].rt.size_data.y = height;
          c->pass[i].rt.size_data.z = 1.0f / width;
@@ -4826,7 +4849,7 @@ static void d3d10_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
    unsigned i;
    uint32_t frame_time_delta = (uint32_t)video_driver_get_frame_time_delta_usec();
    float    original_fps     = video_driver_get_original_fps();
-   uint32_t rotation         = retroarch_get_rotation();
+   uint32_t rotation         = c->rot;
    float    core_aspect      = video_driver_get_core_aspect();
    float    core_aspect_rot  = core_aspect;
 #ifdef HAVE_REWIND
@@ -5021,9 +5044,11 @@ typedef struct
 struct d3d10_views_draw
 {
    const video_frame_info_t *video_info;
+   const video_views_layout_t *layout;
    D3D10RenderTargetView target;
    D3D10ShaderResourceView src;
    unsigned src_dims;
+   unsigned base_rot;
 };
 
 static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
@@ -5032,7 +5057,8 @@ static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
       bool nearest);
 static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, d3d10_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn);
 static void d3d10_views_alpha(d3d10_video_t *d3d10, unsigned alpha);
 static void d3d10_views_fill(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, const video_views_rect_t *cut,
@@ -5057,7 +5083,8 @@ static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d10_views_draw
 #define VV_DIRECT(p, d, v, r, c, n)     d3d10_views_draw_direct(p, d, v, r, c, n)
-#define VV_PASS(p, d, f, r, c, a)       d3d10_views_draw_pass(p, d, f, r, c)
+#define VV_PASS(p, d, f, r, c, a)       d3d10_views_draw_pass(p, d, f, r, c, \
+      (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) : (d)->base_rot)
 #define VV_ALPHA(p, d, a)               d3d10_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d10_views_fill(p, d, c, a)
 #define VV_TARGET                       d3d10_texture_t
@@ -5077,8 +5104,10 @@ static bool d3d10_views_allowed(const d3d10_video_t *d3d10)
 
 static void d3d10_views_publish(d3d10_video_t *d3d10)
 {
+   bool allowed = d3d10_views_allowed(d3d10);
    retro_atomic_store_release_int(&d3d10->views.allowed,
-         d3d10_views_allowed(d3d10) ? 1 : 0);
+         allowed ? 1 : 0);
+   video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
@@ -5286,7 +5315,10 @@ static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
    clamp[2] = rect[2] - 0.5f / tw;
    clamp[3] = rect[3] - 0.5f / th;
    d3d10_views_bind(d3d10);
-   d3d10_views_ubo(d3d10, &d3d10->mvp, rect, clamp);
+   d3d10_views_ubo(d3d10,
+         video_views_turn_mvp(&d3d10->ubo_values.mvp,
+            d->layout ? ((d->base_rot + d->layout->turn) & 3u) : d->base_rot),
+         rect, clamp);
    dev->lpVtbl->PSSetShader(dev, d3d10->views.rect.ps);
    dev->lpVtbl->PSSetShaderResources(dev, 0, 1, &d->src);
    dev->lpVtbl->PSSetSamplers(dev, 0, 1,
@@ -5398,6 +5430,7 @@ static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
 
    c->shader_preset = src->shader_preset;
    c->lent          = src->lent;
+   c->mvp_last_pass = src->mvp_last_pass;
    for (i = 0; i < src->shader_preset->luts; i++)
    {
       c->luts[i] = src->luts[i];
@@ -5623,12 +5656,14 @@ static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
          d3d10_views_upload(d3d10, &c->history[0], v, frame, pitch);
    }
 
-   if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
+   if (     c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims
+         || (c->rt_rot & 1u) != (c->rot & 1u))
    {
       d3d10_chain_init_render_targets(d3d10, c, v->width, v->height,
             vp_dims);
       c->rt_frame_dims = dims;
       c->rt_vp_dims    = vp_dims;
+      c->rt_rot        = c->rot;
    }
    c->output_size.x = VIDEO_SCALE_W(vp_dims);
    c->output_size.y = VIDEO_SCALE_H(vp_dims);
@@ -5640,12 +5675,15 @@ static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
  * placement, or the render target it drew into placed there */
 static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, d3d10_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn)
 {
    D3D10_VIEWPORT vp;
-   UINT stride     = sizeof(d3d10_vertex_t);
-   UINT offset     = 0;
-   D3D10Device dev = d3d10->device;
+   UINT stride                = sizeof(d3d10_vertex_t);
+   UINT offset                = 0;
+   const math_matrix_4x4 *mvp = video_views_turn_mvp(&d3d10->ubo_values.mvp,
+         turn);
+   D3D10Device dev            = d3d10->device;
 
    if (c->final)
    {
@@ -5658,7 +5696,7 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
       d3d10_views_bind(d3d10);
-      d3d10_views_ubo(d3d10, &d3d10->mvp, whole, clamp);
+      d3d10_views_ubo(d3d10, mvp, whole, clamp);
       dev->lpVtbl->PSSetShader(dev, d3d10->views.rect.ps);
       dev->lpVtbl->PSSetShaderResources(dev, 0, 1, &c->final->view);
       dev->lpVtbl->PSSetSamplers(dev, 0, 1,
@@ -5668,17 +5706,24 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
    {
       /* This placement's OutputSize and FinalViewportSize, for this
        * draw only: the passes ran sized for the first placement */
-      d3d10_pass_t *last = &c->pass[c->shader_preset->passes - 1];
-      float4_t out_size  = last->rt.size_data;
-      float4_t vp_size   = c->output_size;
-      c->output_size.x   = (float)VIDEO_SCALE_W(dst->dims);
-      c->output_size.y   = (float)VIDEO_SCALE_H(dst->dims);
-      c->output_size.z   = 1.0f / c->output_size.x;
-      c->output_size.w   = 1.0f / c->output_size.y;
-      last->rt.size_data = c->output_size;
+      d3d10_pass_t *last      = &c->pass[c->shader_preset->passes - 1];
+      float4_t out_size       = last->rt.size_data;
+      float4_t vp_size        = c->output_size;
+      math_matrix_4x4 old_mvp = c->mvp_last_pass;
+      bool turned             = (turn & 1u) != 0;
+      c->output_size.x        = (float)VIDEO_SCALE_W(dst->dims);
+      c->output_size.y        = (float)VIDEO_SCALE_H(dst->dims);
+      c->output_size.z        = 1.0f / c->output_size.x;
+      c->output_size.w        = 1.0f / c->output_size.y;
+      last->rt.size_data.x    = turned ? c->output_size.y : c->output_size.x;
+      last->rt.size_data.y    = turned ? c->output_size.x : c->output_size.y;
+      last->rt.size_data.z    = turned ? c->output_size.w : c->output_size.z;
+      last->rt.size_data.w    = turned ? c->output_size.z : c->output_size.w;
+      c->mvp_last_pass        = *mvp;
       d3d10_chain_bind_pass(d3d10, c, c->shader_preset->passes - 1, NULL);
-      last->rt.size_data = out_size;
-      c->output_size     = vp_size;
+      c->mvp_last_pass        = old_mvp;
+      last->rt.size_data      = out_size;
+      c->output_size          = vp_size;
       dev->lpVtbl->IASetPrimitiveTopology(dev,
             D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
       dev->lpVtbl->IASetVertexBuffers(dev, 0, 1, &d3d10->frame.vbo,
@@ -5761,6 +5806,7 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
 {
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    unsigned i;
+   unsigned base_rot                  = (unsigned)(d3d10->frame.rotation & 3);
    struct d3d10_views_draw d;
    bool chained                       = false;
    D3D10Device dev                    = d3d10->device;
@@ -5789,6 +5835,7 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
       if (c->lent)
          c->unspec = (picks->nearest & (1u << i))
             ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
+      c->rot = (uint8_t)((base_rot + layout->turn) & 3u);
       d3d10_views_chain_frame(d3d10, c, &video_info->views.views[i],
             rects[i].dims, frame, pitch, direct ? src : NULL);
       d3d10_chain_frame(d3d10, c, video_info, frame_count, one_subframe);
@@ -5803,9 +5850,11 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
          D3D10_DEFAULT_SAMPLE_MASK);
 
    d.video_info = video_info;
+   d.layout     = layout;
    d.target     = target;
    d.src        = src->view;
    d.src_dims   = d3d10->views.frame_dims;
+   d.base_rot   = base_rot;
    d3d10_vv_draw_placements(d3d10, &d, layout, chains,
          blend || !layout->offscreen,
          blend ? layout->canvas_dims : video_info->dims, picks, direct);
@@ -6124,8 +6173,10 @@ static bool d3d10_gfx_frame(
    {
       if (d3d10->chain.shader_preset)
       {
+         d3d10->chain.rot = (uint8_t)(d3d10->frame.rotation & 3);
          if (     (d3d10->chain.history[0].desc.Width  != width)
-               || (d3d10->chain.history[0].desc.Height != height))
+               || (d3d10->chain.history[0].desc.Height != height)
+               || (d3d10->chain.rt_rot & 1u) != (d3d10->chain.rot & 1u))
             d3d10->flags |= D3D10_ST_FLAG_RESIZE_RTS;
 
          if (d3d10->flags & D3D10_ST_FLAG_RESIZE_RTS)
@@ -6172,6 +6223,7 @@ static bool d3d10_gfx_frame(
 
       if (d3d10->flags & D3D10_ST_FLAG_RESIZE_RTS)
       {
+         d3d10->chain.rot = (uint8_t)(d3d10->frame.rotation & 3);
          d3d10_chain_init_render_targets(d3d10, &d3d10->chain, width, height,
                d3d10->vp.dims);
          d3d10->flags &= ~D3D10_ST_FLAG_RESIZE_RTS;
@@ -6203,6 +6255,14 @@ static bool d3d10_gfx_frame(
             && video_info->scan_subframes)
          rolling = video_info;
 #endif
+      d3d10->chain.rot = (uint8_t)(d3d10->frame.rotation & 3);
+      if (     (d3d10->chain.rt_rot & 1u) != (d3d10->chain.rot & 1u)
+            && d3d10->chain.history[0].desc.Width
+            && d3d10->chain.history[0].desc.Height)
+         d3d10_chain_init_render_targets(d3d10, &d3d10->chain,
+               d3d10->chain.history[0].desc.Width,
+               d3d10->chain.history[0].desc.Height,
+               d3d10->vp.dims);
       d3d10_chain_frame(d3d10, &d3d10->chain, video_info, frame_count,
             one_subframe);
       texture = d3d10_chain_render(d3d10, &d3d10->chain,

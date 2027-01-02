@@ -331,7 +331,8 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       bool blank = (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK) != 0;
       bool compose = layer || (p->flags & VIDEO_VIEWS_PLACEMENT_STACK_ROOT)
          || (!(p->flags & VIDEO_VIEWS_PLACEMENT_INSET)
-            && VIDEO_VIEWS_PLACEMENT_TURN(p->flags));
+            && (VIDEO_VIEWS_PLACEMENT_TURN(p->flags)
+               || (p->flags & VIDEO_VIEWS_PLACEMENT_CUT)));
 #endif
 #ifdef VV_IMAGE
       const video_views_map_t *image_map = image

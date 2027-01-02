@@ -9356,7 +9356,7 @@ static void lane_views_layout_kept(void)
 {
    static const char *const changes[] = {
       "Large Screen Ratio", "Screen Gap", "Small Screen Position",
-      "Small Screen Size", "place", "swap", "emphasis" };
+      "Small Screen Size", "Rotation", "place", "swap", "emphasis" };
    static uint32_t pixels[128 * 32];
    settings_t *settings           = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -9415,15 +9415,17 @@ static void lane_views_layout_kept(void)
          case 1:  key->gap            += 8;    break;
          case 2:  key->small_position += 1;    break;
          case 3:  key->small_size     += 50;   break;
+         case 4:  key->layout_rotation = (key->layout_rotation + 1) & 3u;
+            break;
          default:
-            vkept_rearrange(&video_st->views_frame, change - 4);
-            vkept_rearrange(&video_st->views_published.core, change - 4);
+            vkept_rearrange(&video_st->views_frame, change - 5);
+            vkept_rearrange(&video_st->views_published.core, change - 5);
             break;
       }
       CHECK(vkept_frame(changes[change], frame, 32),
             "views kept lane: another %s kept the old layout (paused %d)",
             changes[change], (int)paused);
-      CHECK((video_st->views_core_gen != gen) == (change >= 4),
+      CHECK((video_st->views_core_gen != gen) == (change >= 5),
             "views kept lane: another %s moved the map's generation by %u",
             changes[change], video_st->views_core_gen - gen);
       CHECK(video_st->views_published.core_gen == video_st->views_core_gen

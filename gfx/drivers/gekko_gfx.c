@@ -431,8 +431,8 @@ static void quad(float x, float y, float w, float h, const float *u,
 /* The texture coordinates of the corners top-left, top-right,
  * bottom-right, bottom-left of the part of the frame from (u0, v0) to
  * (u1, v1); each quarter turn moves the texture one corner on. */
-static void corners(const gekko_video_t *gx, float u0, float v0,
-      float u1, float v1, float *u, float *v)
+static void corners(const gekko_video_t *gx, unsigned extra_turn,
+      float u0, float v0, float u1, float v1, float *u, float *v)
 {
    unsigned i, turn;
    const float cu[4] = { u0, u1, u1, u0 };
@@ -444,6 +444,7 @@ static void corners(const gekko_video_t *gx, float u0, float v0,
       case ORIENTATION_FLIPPED_ROTATED: turn = 3; break;
       default:                          turn = 0; break;
    }
+   turn = (turn + extra_turn) & 3u;
    for (i = 0; i < 4; i++)
    {
       u[i] = cu[(i + turn) & 3];
@@ -454,7 +455,7 @@ static void corners(const gekko_video_t *gx, float u0, float v0,
 static void draw_frame(gekko_video_t *gx)
 {
    float u[4], v[4];
-   corners(gx, 0, 0, 1, 1, u, v);
+   corners(gx, 0, 0, 0, 1, 1, u, v);
    gk_gx_tex_load(&gx->frame_tex, 0, 0);
    quad((float)VIDEO_POS_X(gx->vp.pos), (float)VIDEO_POS_Y(gx->vp.pos),
          (float)VIDEO_SCALE_W(gx->vp.dims), (float)VIDEO_SCALE_H(gx->vp.dims),
@@ -529,7 +530,7 @@ static void draw_views(gekko_video_t *gx, const video_frame_info_t *info)
          gk_gx_tev(0, GK_GX_PASSCLR);
       }
       else
-         corners(gx,
+         corners(gx, layout->turn,
                (float)rv->x / gx->tex_w, (float)rv->y / gx->tex_h,
                (float)(rv->x + rv->width)  / gx->tex_w,
                (float)(rv->y + rv->height) / gx->tex_h, u, v);
@@ -710,6 +711,7 @@ static void *gekko_init(const video_info_t *video)
    /* Read before the first frame */
    retro_atomic_store_release_int(&gx->views_fallback,
          gekko_views_whole(settings->uints.video_stereo_mode) ? 1 : 0);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    return gx;
 }
 

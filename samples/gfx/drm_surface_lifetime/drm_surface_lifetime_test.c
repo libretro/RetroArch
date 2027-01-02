@@ -39,6 +39,7 @@ void video_driver_cached_frame_retire(void) { retires++; }
 bool video_driver_thread_wrapper_active(void) { return false; }
 static unsigned output_dims;
 void video_driver_set_output_dims(unsigned dims) { output_dims = dims; }
+void video_driver_views_publish_caps(unsigned caps) { (void)caps; }
 static enum rarch_display_type display_type;
 void video_driver_display_type_set(enum rarch_display_type t) { display_type = t; }
 static settings_t settings;
@@ -924,7 +925,8 @@ int main(void)
       if (v->views_surface)
       {
          video_views_rect_t d;
-         float sc = video_views_cpu_scale(&info.views, &info.views_layout);
+         float sc = video_views_cpu_scale_rot(&info.views,
+               &info.views_layout, 1);
          video_views_cpu_rect(&info.views_layout.placements[0].dst, sc, &d);
          page = &v->views_surface->pages[!v->views_surface->flip_page];
          px   = ((const uint32_t*)page->buf.map)[(size_t)VIDEO_POS_Y(d.pos)

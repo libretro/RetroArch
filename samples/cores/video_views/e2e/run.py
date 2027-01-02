@@ -188,6 +188,45 @@ CASES = [
      [(800, 100, GREEN), (800, 900, YELLOW), (1500, 480, GREEN)]),
 ]
 
+# Drivers that clamp layout rotation to 0 (no VIDEO_VIEWS_CAP_ROTATION).
+NO_ROTATION_DRIVERS = ('gdi', 'xvideo', 'exynos', 'oga')
+# DS layouts turned CCW: Vertical (2x 256x192) is 720x960 per screen on
+# odd turns (x 80..800, 800..1520, marker 30x30) and 640x480 on 180 (x
+# 480..1120, marker 20x20); Single on 90 is (440, 0, 720, 960).
+ROTATION_CASES = [
+    ('ds-rot-90', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '0',
+      'video_screen_rotation': '1'},
+     [(440, 480, GREEN), (95, 945, WHITE),
+      (1160, 480, YELLOW), (815, 945, WHITE),
+      (40, 480, BLACK), (1560, 480, BLACK)]),
+    ('ds-rot-180', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '0',
+      'video_screen_rotation': '2'},
+     [(800, 240, YELLOW), (1110, 470, WHITE),
+      (800, 720, GREEN), (1110, 950, WHITE),
+      (400, 480, BLACK), (1200, 480, BLACK)]),
+    ('ds-rot-270', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '0',
+      'video_screen_rotation': '3'},
+     [(440, 480, YELLOW), (785, 15, WHITE),
+      (1160, 480, GREEN), (1505, 15, WHITE),
+      (40, 480, BLACK), (1560, 480, BLACK)]),
+    ('ds-single-rot-90', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '5',
+      'video_screen_rotation': '1'},
+     [(800, 480, GREEN), (460, 480, GREEN), (1140, 480, GREEN),
+      (455, 945, WHITE), (420, 480, BLACK), (1180, 480, BLACK)]),
+    # Plain non-stacked net-0 cancellation: video_rotation=2 + layout_rotation=2
+    # swaps Top/Bottom positions (180 CCW) while keeping content upright (TL markers).
+    ('ds-rot-cancel', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '0',
+      'video_rotation': '2', 'video_screen_rotation': '2'},
+     [(800, 240, YELLOW), (490, 10, WHITE),
+      (800, 720, GREEN), (490, 490, WHITE),
+      (400, 480, BLACK), (1200, 480, BLACK)]),
+]
+
 # The same cases drawn in hardware: through a GL compatibility context on
 # gl, a core context with each origin on glcore, and into the core's own
 # images on vulkan.
@@ -1169,7 +1208,24 @@ SCREENS_AIM_CASES += [
     ('screens-over-aim', 'over', 'bottom', SCREENS_INSET,
      {'aim': SCREENS_INSET_AIM}),
     ('screens-over-no-input-aim', 'over_no_input', 'top', SCREENS_INSET,
-     {'aim': SCREENS_INSET_AIM})]
+     {'aim': SCREENS_INSET_AIM}),
+    # Vertical layout turned 90 CCW: Bottom is (800, 0, 720, 960) at 3.75x,
+    # so (980, 720) maps to core (64, 192 + 48) = (64, 240).
+    ('screens-aim-layout-rot', 'shown', 'bottom',
+     [(440, 480, GREEN), (95, 945, WHITE),
+      (1160, 480, YELLOW), (815, 945, WHITE)],
+     {'settings': {'video_screen_layout': '0', 'video_screen_rotation': '1'},
+      'aim': ((440, 480), (980, 720)),
+      'aim_expect': ((128, 96), (64, 240))}),
+    # Choice A (libretro.h): Single plain screen with SET_ROTATION=1 and
+    # layout_rotation=1 draws at 180 CCW in (160, 0, 1280, 960), while
+    # touch undoes only layout_rotation=1: (1120, 240) -> (192, 144) and
+    # (480, 720) -> (64, 48).
+    ('screens-aim-core-layout-rot', 'image_turned', 'top',
+     [(800, 480, GREEN), (1420, 940, WHITE), (80, 480, BLACK)],
+     {'settings': {'video_screen_layout': '5', 'video_screen_rotation': '1'},
+      'aim': ((1120, 240), (480, 720)),
+      'aim_expect': ((192, 144), (64, 48))})]
 
 
 def screens_over_points(stereo, colour):
@@ -1213,6 +1269,13 @@ SCREENS_DRAW_CASES = [
      {'until': SCREENS_SWITCHED_RE}),
     ('screens-blank-null', 'blank_null', SCREENS_BOTTOM_BLANK,
      {'until': SCREENS_SWITCHED_RE}),
+    # Threaded NULL-refresh redraw keeps layout_rotation=1 on Top.
+    ('screens-rot-threaded', 'blank_null',
+     [(440, 480, GREEN), (95, 945, WHITE), (1160, 480, BLACK),
+      (40, 480, BLACK), (1560, 480, BLACK)],
+     {'until': SCREENS_SWITCHED_RE,
+      'settings': {'video_screen_layout': '0', 'video_screen_rotation': '1',
+                   'video_threaded': 'true'}}),
     ('screens-none-shown', 'none_shown', SCREENS_NONE, {}),
     ('screens-over', 'over', SCREENS_INSET, {}),
     ('screens-over-blank', 'over_blank', SCREENS_INSET_BLANK, {}),
@@ -1232,7 +1295,8 @@ SCREENS_DRAW_CASES = [
 # Not on the drivers that draw views straight from the frame and keep
 # nothing to draw them again from: a NULL refresh leaves their last
 # picture, or on XShm black.
-SCREENS_NULL_CASES = ('screens-hide-null', 'screens-blank-null')
+SCREENS_NULL_CASES = ('screens-hide-null', 'screens-blank-null',
+                      'screens-rot-threaded')
 NO_REDRAW_DRIVERS = ('sdl', 'x11', 'xvideo', 'gdi')
 # xvideo's interlaced path places and clears by itself: the late blank
 # again there, in each eye's rows. An entry as above.
@@ -1605,6 +1669,15 @@ SCREENS_LAYOUT_PRESET_CASES = [
       for x, y, red in ((266, 480, 66), (666, 380, 33), (666, 580, 33))],
      {'settings': dict(HYBRID_SHADER, video_stereo_mode='2'),
       'preset': 'output_size'}),
+    # 2-pass viewport-scaled preset on Vertical layout turned 90 CCW:
+    # Rotation=1 (R=64), OriginalAspectRotated==1/OriginalAspect (G=255),
+    # and pass-0 viewport-scaled OutputSize==480x360 (B=255) on all drivers.
+    ('ds-rot-shader', 'off',
+     [(440, 480, (64, 255, 255)), (1160, 480, (64, 255, 255))],
+     {'settings': {'video_screen_layout': '0', 'video_screen_rotation': '1',
+                   'video_shader_enable': 'true'},
+      'preset': 'rot_info',
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d10', 'd3d11', 'd3d12')}),
 ]
 # On xvideo: a layout whose image is larger than the adaptor gives, then no
 # map from the core. The SCREENS status stays off while the same settings
@@ -1654,10 +1727,18 @@ DISPLAY_LAYOUT_POINTS = {
     'Large + Small': [(533, 480, GREEN), (1333, 480, YELLOW),
                       (1333, 180, BLACK)],
     'Hybrid': [(533, 480, GREEN), (1333, 280, GREEN), (1333, 680, YELLOW)],
-    'Single': [(800, 480, GREEN), (100, 480, BLACK)]}
+    'Single': [(800, 480, GREEN), (100, 480, BLACK)],
+    'Vertical-rot-270': [(440, 480, YELLOW), (785, 15, WHITE),
+                         (1160, 480, GREEN), (1505, 15, WHITE),
+                         (40, 480, BLACK), (1560, 480, BLACK)]}
 DISPLAY_LAYOUT_FILE = ('# kept\nvideo_screen_layout = "%d"\n'
                        'video_layout_display1_name = "%s"\n'
                        'video_layout_display1_layout = "%d"\n')
+DISPLAY_ROT_FILE = ('# kept\nvideo_screen_layout = "0"\n'
+                    'video_screen_rotation = "%d"\n'
+                    'video_layout_display1_name = "%s"\n'
+                    'video_layout_display1_layout = "0"\n'
+                    'video_layout_display1_rotation = "%d"\n')
 GAME = 'Game.bin'
 GAME_FILE = os.path.join('video_views test', 'layouts', 'Game.layouts.cfg')
 DISPLAY_LAYOUT_CASES = [
@@ -1673,6 +1754,12 @@ DISPLAY_LAYOUT_CASES = [
      {CORE_FILE: DISPLAY_LAYOUT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 4),
       GAME: 'game',
       GAME_FILE: DISPLAY_LAYOUT_FILE % (5, DISPLAY_LAYOUT_MONITOR, 3)}, {}),
+    # Game RA-A rotation (3) beats core RA-A (2), defaults (0), and global (1).
+    ('screens-display-rot', 'Vertical-rot-270',
+     {CORE_FILE: DISPLAY_ROT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 2),
+      GAME: 'game',
+      GAME_FILE: DISPLAY_ROT_FILE % (0, DISPLAY_LAYOUT_MONITOR, 3)},
+     {'video_screen_layout': '0', 'video_screen_rotation': '1'}),
 ]
 # A LAYER while RetroArch draws no blend, on SCREENS_LAYER_DRIVERS: the
 # core that reads the status sends none and multiplies Top by Gel
@@ -1874,6 +1961,24 @@ SCREENS_STACK_CASES = [
         (720, 540, (200, 0, 0)), (880, 540, (0, 0, 200)),
         (1280, 840, (0, 200, 200)), (320, 120, STACK_GREY)],
      {'settings': {'video_rotation': '1'}}),
+    # stack_turn (core_rot=1) + layout_rotation=1: root and cyan layer turn
+    # by 2 (180 CCW) in (160, 0, 1280, 960); UPRIGHT art turns by 1 (90 CCW).
+    ('screens-stack-layout-rot', 'stack_turn', 0xc, [
+        (720, 420, (0, 200, 0)), (880, 420, (200, 200, 0)),
+        (720, 540, (200, 0, 0)), (880, 540, (0, 0, 200)),
+        (1280, 840, (0, 200, 200)), (320, 120, STACK_GREY),
+        (80, 480, BLACK), (1520, 480, BLACK)],
+     {'settings': {'video_screen_rotation': '1'}}),
+    # Net-0 cancellation: stack_turn (core_rot=1) + layout_rotation=3 ->
+    # root and cyan layer draw at 0 deg in (160, 0, 1280, 960); UPRIGHT art
+    # draws at 270 CCW.
+    ('screens-rot-cancel', 'stack_turn', 0xc, [
+        (720, 420, (0, 0, 200)), (880, 420, (200, 0, 0)),
+        (720, 540, (200, 200, 0)), (880, 540, (0, 200, 0)),
+        (320, 120, (0, 200, 200)), (1280, 840, STACK_GREY),
+        (80, 480, BLACK), (1520, 480, BLACK)],
+     {'settings': {'video_screen_rotation': '3'},
+      'gun': [((320, 120), (32, 24)), ((1280, 840), (224, 168))]}),
     ('screens-stack-turn-upright-root', 'stack_upright_root', 0xc, [
         (320, 120, (0, 200, 200)), (715, 420, (200, 0, 0)),
         (885, 540, (200, 200, 0)), (1280, 840, STACK_GREY)], {}),
@@ -2189,6 +2294,14 @@ SCREENS_IMAGE_CASES = [
     ('screens-image-rotated', 'image',
      screens_image_rotated(IMAGE_QUADRANTS),
      {'settings': {'video_rotation': '1'}}),
+    # video_rotation=1 + layout_rotation=1: Top turns by 2 (180 CCW),
+    # standalone image ignores video_rotation and turns by 1 (90 CCW).
+    ('screens-image-layout-rot', 'image',
+     [(800, 576, GREEN), (1296, 944, WHITE), (250, 480, BLACK),
+      (1350, 480, BLACK)]
+     + image_points((736, 0, 128, 192), (BLUE, MAGENTA, RED, WHITE),
+                    (BLACK, None, BLACK, GREEN)),
+     {'settings': {'video_rotation': '1', 'video_screen_rotation': '1'}}),
     # A core that turns itself turns Top, never the picture, UPRIGHT or
     # not.
     ('screens-image-turned', 'image_turned',
@@ -5437,17 +5550,38 @@ def run_screens_aim_case(retroarch, root, driver, case):
     name, mode, lands, points, extra = case
     extra = dict(extra)
     aim = extra.pop('aim', SCREENS_AIM)
+    aim_expect = extra.pop('aim_expect', None)
+    settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
     aimed = []
+
+    def aim_hit(i, report):
+        _, _, offscreen, _, x, y = map(int, report)
+        wx, wy = aim_expect[i]
+        return not offscreen and abs(x - wx) <= 3 and abs(y - wy) <= 3
+
     errors = run_case(retroarch, root, driver,
-                      (name, 'ds', SCREENS_AIM_SETTINGS, points),
+                      (name, 'ds', settings, points),
                       opts={'video_views_test_screens': mode},
-                      aim=aim, aimed=aimed, **extra)
+                      aim=aim, aimed=aimed,
+                      aim_check=aim_hit if aim_expect else None, **extra)
     guns = GUN_RE.findall(log_text(case_dir(root, driver, name)))
     if len(aimed) < len(aim):
         return errors + ['the pointer did not move']
     if len(guns) <= aimed[-1]:
-        return errors + ['no light gun line after the aim at the bottom '
-                         'screen']
+        return errors + ['no light gun line after the aim at the %s '
+                         'screen' % (lands or 'bottom')]
+    if aim_expect:
+        for i, (want_x, want_y) in enumerate(aim_expect):
+            if len(guns) <= aimed[i]:
+                errors.append('no light gun line for aim %s' % (aim[i],))
+                continue
+            gun = guns[aimed[i]]
+            offscreen, px, py = int(gun[2]), int(gun[4]), int(gun[5])
+            if offscreen or abs(px - want_x) > 3 or abs(py - want_y) > 3:
+                errors.append('aim %s packed=(%d, %d) offscreen=%d, '
+                              'want (%d, %d)'
+                              % (aim[i], px, py, offscreen, want_x, want_y))
+        return errors
     gun = guns[aimed[-1]]
     offscreen, px, py = int(gun[2]), int(gun[4]), int(gun[5])
     if lands == 'bottom' and not 192 <= py < 384:
@@ -6595,6 +6729,7 @@ def driver_jobs(retroarch, root, driver):
         name, mode, points, extra = case
         stem, ext = os.path.splitext(SCREENS_PRESETS[driver])
         extra = dict(extra)
+        extra.pop('drivers', None)
         preset = os.path.join(HERE, extra.pop('preset', stem) + ext)
         extra['args'] = ('--set-shader=' + preset,)
         errors = run_screens_show_case(retroarch, root, driver,
@@ -6645,6 +6780,8 @@ def driver_jobs(retroarch, root, driver):
 
     runs = [(case, 'off') for case in CASES
             if not (driver in WHOLE_ANAGLYPH_DRIVERS and 'anaglyph' in case[0])]
+    if driver not in NO_ROTATION_DRIVERS:
+        runs += [(case, 'off') for case in ROTATION_CASES]
     runs += [(case, hw) for name, hw in HW_CASES.get(driver, [])
              for case in CASES if case[0] == name]
     if driver == 'vulkan':
@@ -6698,7 +6835,9 @@ def driver_jobs(retroarch, root, driver):
              + ([SCREENS_KEY_CASE] if driver in SCREENS_DRIVERS
                 and XVFB and not WINE else [])
              if wanted(c[0]) and not (driver in NO_REDRAW_DRIVERS
-                                      and c[0] in SCREENS_NULL_CASES)]
+                                      and c[0] in SCREENS_NULL_CASES)
+             and not (driver in NO_ROTATION_DRIVERS
+                      and c[0] == 'screens-rot-threaded')]
     if (driver in SCREENS_DRIVERS and XVFB and not WINE
             and wanted(LAYOUT_TOUCH_CASE[0])):
         jobs.append(layout_touch)
@@ -6725,6 +6864,7 @@ def driver_jobs(retroarch, root, driver):
              for c in (SCREENS_PRESET_CASES + SCREENS_LAYOUT_PRESET_CASES
                        if driver in SCREENS_PRESETS else [])
              if wanted(c[0])
+             and driver in c[3].get('drivers', SCREENS_PRESETS)
              and c[0] not in SCREENS_PRESET_SOLID.get(driver, ())]
     jobs += [lambda c=c: screens_show(c)
              for c in (SCREENS_STATE_CASES if driver in SCREENS_DRIVERS

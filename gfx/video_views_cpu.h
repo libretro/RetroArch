@@ -16,7 +16,8 @@
 /* What the drivers that draw views on the CPU share: a rectangle of the
  * frame scaled straight into a rectangle of an XRGB8888 surface, by a
  * scaler kept while its sizes stay, and one the surface cuts scaled
- * aside with the part shown copied. Included by each such driver. */
+ * aside with the part shown copied. At its own size a view is turned or
+ * cut straight into the surface. Included by each such driver. */
 
 #ifndef __VIDEO_VIEWS_CPU_H
 #define __VIDEO_VIEWS_CPU_H
@@ -24,8 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <gfx/scaler/pixconv.h>
 #include <gfx/scaler/scaler.h>
 #include <gfx/video_frame.h>
+#include <retro_miscellaneous.h>
 
 #include "video_views.h"
 #include "video_defines.h"
@@ -37,7 +40,7 @@ typedef struct video_views_cpu
    /* A placement the surface cuts, scaled whole */
    uint32_t *scratch;
    size_t scratch_size;
-   /* A view turned, ahead of its scaling */
+   /* A view turned, ahead of its scaling to another size */
    uint8_t *turned;
    size_t turned_size;
    unsigned next;
@@ -100,6 +103,8 @@ static INLINE struct scaler_ctx *video_views_cpu_scaler(
    return ctx;
 }
 
+#define VIDEO_VIEWS_CPU_BPP(fmt) ((fmt) == SCALER_FMT_RGB565 ? 2u : 4u)
+
 /* The @in_w x @in_h rectangle at @in (of @fmt, rows @in_stride bytes
  * apart) scaled over @dst of the surface at @pixels (rows @stride bytes
  * apart), drawing only the part in @cut. False with nothing drawn. */
@@ -118,9 +123,22 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
    unsigned cw = VIDEO_SCALE_W(cut->dims);
    unsigned ch = VIDEO_SCALE_H(cut->dims);
    size_t size = (size_t)dw * dh * sizeof(uint32_t);
+   bool whole  = cut->pos == dst->pos && cut->dims == dst->dims;
 
+   /* At its own size the part shown is a rectangle of the source */
+   if (!whole && in_w == (unsigned)dw && in_h == (unsigned)dh)
+   {
+      in    = (const uint8_t*)in
+         + (size_t)(cy - VIDEO_POS_Y(dst->pos)) * in_stride
+         + (size_t)(cx - VIDEO_POS_X(dst->pos)) * VIDEO_VIEWS_CPU_BPP(fmt);
+      in_w  = cw;
+      in_h  = ch;
+      dw    = (int)cw;
+      dh    = (int)ch;
+      whole = true;
+   }
    /* Whole: straight into the surface */
-   if (cut->pos == dst->pos && cut->dims == dst->dims)
+   if (whole)
    {
       if (!(ctx = video_views_cpu_scaler(cpu, fmt, type, (int)in_w,
                (int)in_h, (int)in_stride, dw, dh, (int)stride)))
@@ -152,6 +170,50 @@ static INLINE bool video_views_cpu_draw(video_views_cpu_t *cpu,
    return true;
 }
 
+/* The @w x @h rectangle at @in (of @fmt, rows @pitch bytes apart) turned
+ * @rot quarter turns counter-clockwise straight into the surface, at its
+ * own size: the part of @dst in @cut */
+static INLINE void video_views_cpu_turn(enum scaler_pix_fmt fmt,
+      const uint8_t *in, unsigned w, unsigned h, unsigned pitch,
+      unsigned rot, uint8_t *pixels, unsigned stride,
+      const video_views_rect_t *dst, const video_views_rect_t *cut)
+{
+   uint16_t run[256];
+   unsigned x, y, i, n;
+   unsigned bpp = VIDEO_VIEWS_CPU_BPP(fmt);
+   unsigned ox  = (unsigned)(VIDEO_POS_X(cut->pos) - VIDEO_POS_X(dst->pos));
+   unsigned oy  = (unsigned)(VIDEO_POS_Y(cut->pos) - VIDEO_POS_Y(dst->pos));
+   unsigned cw  = VIDEO_SCALE_W(cut->dims);
+   unsigned ch  = VIDEO_SCALE_H(cut->dims);
+
+   pixels += (size_t)VIDEO_POS_Y(cut->pos) * stride
+      + (size_t)VIDEO_POS_X(cut->pos) * sizeof(uint32_t);
+   for (y = 0; y < ch; y++, pixels += stride)
+   {
+      ptrdiff_t step;
+      uint32_t *out      = (uint32_t*)pixels;
+      const uint8_t *src = video_turned_row(in, pitch, w, h, bpp, rot,
+            oy + y, &step);
+      src += (ptrdiff_t)ox * step;
+      if (bpp == 4)
+      {
+         for (x = 0; x < cw; x++, src += step)
+            out[x] = *(const uint32_t*)src;
+         continue;
+      }
+      for (x = 0; x < cw; x += n)
+      {
+         n = cw - x;
+         if (n > ARRAY_SIZE(run))
+            n = ARRAY_SIZE(run);
+         for (i = 0; i < n; i++, src += step)
+            run[i] = *(const uint16_t*)src;
+         conv_rgb565_argb8888(out + x, run, (int)n, 1,
+               (int)(n * sizeof(uint32_t)), (int)(n * sizeof(uint16_t)));
+      }
+   }
+}
+
 /* View @v of the frame at @frame (rows @pitch bytes apart, of @fmt)
  * over @dst, cut to @cut. False with nothing drawn. */
 static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
@@ -162,16 +224,22 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
 {
    unsigned tw, th;
    size_t size;
-   unsigned bpp      = (fmt == SCALER_FMT_RGB565) ? 2 : 4;
+   unsigned bpp      = VIDEO_VIEWS_CPU_BPP(fmt);
    const uint8_t *in = (const uint8_t*)frame + (size_t)v->y * pitch
       + (size_t)v->x * bpp;
 
    if (!(cpu->rot & 3))
       return video_views_cpu_draw(cpu, fmt, type, in, v->width, v->height,
             pitch, pixels, stride, dst, cut);
-   /* Turned first, then scaled like any other */
    tw   = (cpu->rot & 1) ? v->height : v->width;
    th   = (cpu->rot & 1) ? v->width  : v->height;
+   if (VIDEO_SCALE_W(dst->dims) == tw && VIDEO_SCALE_H(dst->dims) == th)
+   {
+      video_views_cpu_turn(fmt, in, v->width, v->height, pitch,
+            cpu->rot & 3, pixels, stride, dst, cut);
+      return true;
+   }
+   /* Turned first, then scaled like any other */
    size = (size_t)tw * th * bpp;
    if (size > cpu->turned_size)
    {
@@ -188,34 +256,45 @@ static INLINE bool video_views_cpu_draw_view(video_views_cpu_t *cpu,
 }
 
 /* The scale a driver whose display hardware scales a surface to the
- * screen composes the views at: the most any drawn placement shrinks its
- * view by, so that no view is drawn larger than it is and the hardware
- * does the enlarging; at most 1, and 1 for interlaced, whose rows are the
+ * screen composes the views at, with each view drawn turned by @rot
+ * quarter turns CCW: the most any drawn placement shrinks its view by,
+ * so that no view is drawn larger than it is and the hardware does the
+ * enlarging; at most 1, and 1 for interlaced, whose rows are the
  * screen's, or with nothing drawn. */
-static INLINE float video_views_cpu_scale(const video_views_map_t *map,
-      const video_views_layout_t *layout)
+static INLINE float video_views_cpu_scale_rot(const video_views_map_t *map,
+      const video_views_layout_t *layout, unsigned rot)
 {
    unsigned i;
    float scale = 0.0f;
+   bool odd    = (rot & 1u) != 0;
    if (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED)
       return 1.0f;
    for (i = 0; i < layout->num_placements; i++)
    {
       const video_views_placement_t *p  = &layout->placements[i];
       const struct retro_video_view *v = &map->views[p->view];
+      unsigned vw, vh;
       float sw, sh;
       if (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
          continue;
+      vw = odd ? v->height : v->width;
+      vh = odd ? v->width  : v->height;
       sw = VIDEO_SCALE_W(p->dst.dims)
-         ? (float)v->width  / VIDEO_SCALE_W(p->dst.dims) : 1.0f;
+         ? (float)vw / VIDEO_SCALE_W(p->dst.dims) : 1.0f;
       sh = VIDEO_SCALE_H(p->dst.dims)
-         ? (float)v->height / VIDEO_SCALE_H(p->dst.dims) : 1.0f;
+         ? (float)vh / VIDEO_SCALE_H(p->dst.dims) : 1.0f;
       if (sw > scale)
          scale = sw;
       if (sh > scale)
          scale = sh;
    }
    return (scale <= 0.0f || scale > 1.0f) ? 1.0f : scale;
+}
+
+static INLINE float video_views_cpu_scale(const video_views_map_t *map,
+      const video_views_layout_t *layout)
+{
+   return video_views_cpu_scale_rot(map, layout, layout->turn);
 }
 
 /* @dims scaled by @scale, at least 1x1 */

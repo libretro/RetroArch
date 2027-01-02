@@ -6239,6 +6239,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_GAP:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_ROTATION:
       case MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS:
          return 290;
       case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:

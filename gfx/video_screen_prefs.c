@@ -574,6 +574,8 @@ bool video_layout_pref_valid(const video_layout_values_t *values,
       case VIDEO_LAYOUT_PREF_SMALL_SIZE:
          return    values->small_size >= VIDEO_SMALL_SIZE_MIN
                 && values->small_size <= VIDEO_SMALL_SIZE_MAX;
+      case VIDEO_LAYOUT_PREF_ROTATION:
+         return values->rotation < 4;
       default:
          break;
    }
@@ -609,6 +611,10 @@ bool video_layout_prefs_take(video_layout_values_t *to,
       case VIDEO_LAYOUT_PREF_SMALL_SIZE:
          changed = to->small_size != from->small_size;
          to->small_size = from->small_size;
+         break;
+      case VIDEO_LAYOUT_PREF_ROTATION:
+         changed = to->rotation != from->rotation;
+         to->rotation = from->rotation;
          break;
       default:
          break;

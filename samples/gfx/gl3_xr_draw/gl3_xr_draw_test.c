@@ -448,7 +448,7 @@ void gl_openxr_slot_forget(gl_openxr_t *xr, unsigned slot)
 }
 static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
       unsigned image_dims, const struct gl3_viewport *vp,
-      const struct gl3_viewport *sc, bool blend, bool nearest)
+      const struct gl3_viewport *sc, bool blend, bool nearest, unsigned turn)
 {
    pictures++;
    last_picture      = image_tex;
@@ -456,8 +456,9 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
    last_picture_pos  = vp->pos;
    last_picture_size = vp->dims;
    picture_nearest   = nearest;
-   /* Into the runtime's texture, whole in its rect, opaque */
-   if (     target != gl->xr.fbo || blend
+   /* Into the runtime's texture, whole in its rect, opaque and never
+    * turned with a screen layout */
+   if (     target != gl->xr.fbo || blend || turn
          || sc->pos != vp->pos || sc->dims != vp->dims)
       picture_solid = false;
 }

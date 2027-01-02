@@ -225,6 +225,7 @@ typedef struct glsl_shader_data
    unsigned attribs_index;
    unsigned media_source_dims;
    float media_source_aspect;
+   uint8_t rotation_override; /* 0: none, 1..4: rot + 1 */
    unsigned active_idx;
    GLuint mvp_program;
    GLuint lut_textures[GFX_MAX_TEXTURES];
@@ -1746,8 +1747,10 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
       glUniform1f(uni->original_fps, video_driver_get_original_fps());
 
   if (uni->rotation >= 0)
-      glUniform1i(uni->rotation, (glsl->media_source_dims
-            ? 0 : video_driver_get_rotation_snapshot()));
+      glUniform1i(uni->rotation, (glsl->rotation_override
+            ? (int)(glsl->rotation_override - 1)
+            : (int)(glsl->media_source_dims
+               ? 0u : video_driver_get_rotation_snapshot())));
 
   if (uni->core_aspect >= 0)
       glUniform1f(uni->core_aspect, (glsl->media_source_dims
@@ -1760,8 +1763,10 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
      float core_aspect_rot = (glsl->media_source_dims
             ? gl_glsl_media_aspect(glsl)
             : video_driver_get_core_aspect());
-     uint32_t rot = (glsl->media_source_dims
-            ? 0 : video_driver_get_rotation_snapshot());
+     uint32_t rot = (glsl->rotation_override
+            ? (uint32_t)(glsl->rotation_override - 1)
+            : (glsl->media_source_dims
+               ? 0 : video_driver_get_rotation_snapshot()));
      if (rot == 1 || rot == 3)
         core_aspect_rot = 1/core_aspect_rot;
      glUniform1f(uni->core_aspect_rot, core_aspect_rot);
@@ -3517,6 +3522,12 @@ static void gl_glsl_set_media_source(void *data, unsigned dims)
 void gl_glsl_set_media_aspect(void *data, float aspect)
 {
    ((glsl_shader_data_t*)data)->media_source_aspect = aspect;
+}
+
+void gl_glsl_set_rotation_override(void *data, int rot)
+{
+   ((glsl_shader_data_t*)data)->rotation_override = (rot < 0)
+      ? 0 : (uint8_t)((rot & 3) + 1);
 }
 
 const shader_backend_t gl_glsl_backend = {

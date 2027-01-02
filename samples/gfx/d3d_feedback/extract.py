@@ -54,4 +54,19 @@ for driver in ('d3d11', 'd3d12'):
                  '{ ' + driver + '_pass_t *pass = &c->pass[i];\n'
                  + block(source, match.start(1)) + '\n} }')
 
+# D3D10 shares no targets: its allocation loop alone
+source = (root / 'gfx' / 'drivers' / 'd3d10.c').read_text()
+for name in ('static bool d3d10_chain_feedback(',
+             'static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,\n'
+             '      d3d10_chain_t *c, unsigned width'):
+    parts.append(block(source, source.index(name)))
+
+# Metal: when its main chain's targets are sized again
+source = (root / 'gfx' / 'drivers' / 'metal.m').read_text()
+for name in ('static void metal_main_view_update_render_targets('
+             'metal_main_view_t *view)\n{',
+             'static void metal_main_view_sync_viewport('
+             'metal_main_view_t *view)\n{'):
+    parts.append(block(source, source.index(name)))
+
 (here / 'driver_code.inc').write_text('\n\n'.join(parts) + '\n')

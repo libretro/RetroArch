@@ -1935,7 +1935,8 @@ static void ctr_views_quads(ctr_video_t *ctr, const video_views_map_t *map,
                continue;
             ctr->views.blank[targets[e]] |= 1u << *n;
          }
-         ctr_views_quad(&q[(*n)++], ctr->rotation, &p->dst, &map->views[k]);
+         ctr_views_quad(&q[(*n)++], (ctr->rotation + layout->turn) & 3u,
+               &p->dst, &map->views[k]);
       }
    }
 }
@@ -2090,6 +2091,8 @@ static void ctr_bottom_publish(ctr_video_t *ctr,
       layout->num_placements = 0;
       layout->num_areas      = 0;
       layout->offscreen      = false;
+      layout->turn           = 0;
+      layout->has_stacks     = false;
       layout->canvas_dims    = dims;
       layout->ui_dims        = dims;
    }
@@ -2130,8 +2133,14 @@ static void ctr_views_draw(ctr_video_t *ctr,
    for (t = CTR_VIEWS_TARGETS; t-- > 0; )
    {
       ctr_vertex_t *q = ctr->views.coords + t * VIDEO_VIEWS_MAX_SHOWN;
+      unsigned eff_rot;
       if (!ctr->views.count[t])
          continue;
+      eff_rot = (t == CTR_VIEWS_BOTTOM)
+         ? ((ctr->rotation + (ctr->bottom_layout
+                  ? ctr->bottom_layout->turn : 0)) & 3u)
+         : ((ctr->rotation + video_info->views_layout.turn) & 3u);
+      GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, eff_rot & 1u);
       if (t == CTR_VIEWS_BOTTOM)
       {
          ctr_scale_vector_t vec;
@@ -2176,6 +2185,7 @@ static void ctr_views_draw(ctr_video_t *ctr,
             GPU_SetTexEnv(3, GPU_PREVIOUS, GPU_PREVIOUS, 0, 0, 0, 0, 0);
       }
    }
+   GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, ctr->rotation & 1u);
 }
 
 static void* ctr_init(const video_info_t* video)
@@ -2388,6 +2398,7 @@ static void* ctr_init(const video_info_t* video)
          (ThreadFunc)ctr_vsync_hook, ctr, false);
 
    osSetSpeedupEnable(speedup_enable);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 
    return ctr;
 }

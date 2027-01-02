@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-gl3-windows-") as directory:
         "static void gl3_window_ui_layers(",
         "static void gl3_window_ui_draw(",
         "static VIDEO_NOINLINE void gl3_windows_ui(",
+        "static const float *gl3_views_turn_mvp(",
         "static void gl3_windows_draw(",
         "static void gl3_views_compose_fail(",
         "static bool gl3_views_prepare(",

@@ -630,6 +630,7 @@ static void *sdl2_gfx_init(const video_info_t *video)
          sdl2_views_whole(vid, settings->uints.video_stereo_mode, false)
          ? 1 : 0);
    retro_atomic_store_release_int(&vid->views.allowed, 1);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
 #endif
 
    return vid;
@@ -844,13 +845,18 @@ static void sdl2_views_draw_direct(sdl2_video_t *vid,
 {
    SDL_Rect r, c;
    int deg = ((int)vid->rotation) % 360;
+   unsigned base_rot, eff_rot;
+   double angle;
    if (!vid->views.tex[view])
       return;
    if (deg < 0)
       deg += 360;
+   base_rot = (4u - ((unsigned)deg / 90u)) & 3u;
+   eff_rot  = (base_rot + vid->views.layout.turn) & 3u;
+   angle    = (double)((270u * eff_rot) % 360u);
    sdl2_views_rect(dst, &r);
    sdl2_views_rect(cut, &c);
-   if (deg == 90 || deg == 270)
+   if (eff_rot & 1u)
    {
       int w = r.w;
       r.x  += (r.w - r.h) / 2;
@@ -864,7 +870,7 @@ static void sdl2_views_draw_direct(sdl2_video_t *vid,
          ? (Uint8)vid->views.alpha : 255);
    SDL_RenderSetClipRect(vid->renderer, &c);
    SDL_RenderCopyEx(vid->renderer, vid->views.tex[view], NULL, &r,
-         vid->rotation, NULL, SDL_FLIP_NONE);
+         angle, NULL, SDL_FLIP_NONE);
    SDL_RenderSetClipRect(vid->renderer, NULL);
 }
 

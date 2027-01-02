@@ -351,6 +351,7 @@ typedef struct settings
       unsigned video_screen_small_position;
       unsigned video_screen_small_size;
       unsigned video_screen_gap;
+      unsigned video_screen_rotation;
       unsigned video_split_screens;
       unsigned video_split_gap;
       unsigned video_screen_corner[RETRO_VIDEO_VIEWS_MAX];

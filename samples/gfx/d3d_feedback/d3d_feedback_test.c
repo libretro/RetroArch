@@ -14,6 +14,8 @@ enum { false = 0, true = 1 };
 #define RARCH_SCALE_VIEWPORT 2
 #define RARCH_SCALE_ABSOLUTE 3
 #define RARCH_SCALE_ORIGINAL 4
+#define D3D10_BIND_RENDER_TARGET 1
+#define D3D10_RESOURCE_MISC_GENERATE_MIPS 2
 #define D3D11_BIND_RENDER_TARGET 1
 #define D3D11_RESOURCE_MISC_GENERATE_MIPS 2
 #define D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET 1
@@ -26,6 +28,7 @@ enum { false = 0, true = 1 };
 #define VIDEO_POS_X(p) ((p) & 65535)
 #define VIDEO_POS_Y(p) ((p) >> 16)
 #define RARCH_DBG(a, b, c) ((void)0)
+#define RARCH_LOG(a, b, c) ((void)0)
 #define GFX_MAX_SHADERS 64
 
 static unsigned failures;
@@ -86,9 +89,10 @@ typedef struct chain
    d3d11_pass_t pass[3];
    int mvp_last_pass;
    bool rt_banded, rt_shared;
-   bool upright;
+   uint8_t rot, rt_rot;
 } d3d11_chain_t;
 typedef d3d11_chain_t d3d12_filter_chain_t;
+typedef d3d11_chain_t d3d10_chain_t;
 struct video_viewport { unsigned dims, pos; };
 struct context;
 struct context_vtable
@@ -102,17 +106,24 @@ typedef struct video
    struct { int srv_heap; } desc;
    struct { int mvp; } ubo_values;
    struct { D3D12GraphicsCommandList cmd; } queue;
-   int mvp, samplers[3][3];
+   int mvp, unit_mvp, samplers[3][3];
+   d3d11_chain_t filter, chain;
    unsigned flags;
-   void *device;
+   struct context *device;
    struct context *context;
 } d3d11_video_t;
 typedef d3d11_video_t d3d12_video_t;
+typedef d3d11_video_t d3d10_video_t;
+typedef struct context *D3D10Device;
+
+static const int *video_views_turn_mvp(const int *base, unsigned turn)
+{
+   (void)turn;
+   return base;
+}
 
 static struct resource resources[256];
 static unsigned created;
-
-static int test_rotation;
 
 static void clear(struct context *ctx, struct resource *r, const float *color, ...)
 {
@@ -157,13 +168,14 @@ static void release_texture(d3d11_texture_t *t)
       CHECK(t->desc.MipLevels == t->handle->mip_levels);
    t->handle = t->rt_view = NULL;
 }
+#define d3d10_init_texture init_texture
 #define d3d11_init_texture init_texture
 #define d3d12_init_texture init_texture
+#define d3d10_release_texture release_texture
 #define d3d11_release_texture release_texture
 /* D3D12's takes the driver too, to wait for frames in flight */
 #define d3d12_release_texture(d, t) ((void)(d), release_texture(t))
 static unsigned glslang_format_to_dxgi(unsigned format) { return format; }
-static int video_driver_get_rotation_snapshot(void) { return test_rotation; }
 
 static void d3d12_generate_mipmaps(struct context *cmd,
       d3d12_texture_t *texture, d3d12_video_t *video)
@@ -174,6 +186,39 @@ static void d3d12_generate_mipmaps(struct context *cmd,
 }
 
 static bool dxgi_format_is_integer(unsigned format) { (void)format; return false; }
+/* Metal's main view, as far as sizing its chain's targets reads it */
+typedef int BOOL;
+typedef unsigned long NSUInteger;
+#define YES 1
+#define NO 0
+typedef struct { uint8_t rot; struct
+{
+   struct { double originX, originY, width, height, znear, zfar; } viewport;
+   struct { float x, y, z, w; } output_size;
+} frame; } engine_t;
+typedef struct metal_main_view
+{
+   engine_t engine;
+   struct { double width, height; } size;
+   struct video_shader *shader;
+   const struct video_viewport *viewport;
+   struct { unsigned rotation; } *context;
+   bool resize_render_targets, hdr_enabled;
+   uint8_t rt_rot;
+} metal_main_view_t;
+
+static void metal_main_view_update_render_targets(metal_main_view_t *view);
+
+static unsigned metal_sized, metal_sized_rot;
+static void metal_main_view_chain_targets(metal_main_view_t *view,
+      engine_t *e, NSUInteger width, NSUInteger height, unsigned vp_dims,
+      BOOL hdr)
+{
+   (void)view; (void)width; (void)height; (void)vp_dims; (void)hdr;
+   metal_sized++;
+   metal_sized_rot = e->rot;
+}
+
 #include "driver_code.inc"
 
 static void run_case(int api, unsigned passes, unsigned feedback_pass,
@@ -287,35 +332,106 @@ static void run_case(int api, unsigned passes, unsigned feedback_pass,
    }
 }
 
-/* An image screen's chain is sized for its picture, never turned: under
- * a quarter turn its last pass still draws into each placement, where
- * the frame's takes a render target of the turned size */
-static void check_upright(void)
+static void init_targets(int api, struct video *v, d3d11_chain_t *c,
+      struct video_viewport *vp)
+{
+   if (api == 10)
+      d3d10_chain_init_render_targets(v, c, 40, 30, vp->dims);
+   else if (api == 11)
+      d3d11_chain_init_render_targets(v, c, 40, 30, vp->dims);
+   else
+      d3d12_chain_init_render_targets(v, c, 40, 30, vp);
+}
+
+/* A last pass the size of the viewport draws into each placement in every
+ * turn, its OutputSize the turned one; one of another size takes a render
+ * target, which goes once a later turn needs none */
+static void check_turns(int api)
 {
    struct context_vtable vtable = { clear };
    struct context context;
    struct video_shader preset;
+   struct video_viewport vp;
    struct video v;
    d3d11_chain_t c;
+   unsigned rot;
    memset(&preset, 0, sizeof(preset));
    memset(&v, 0, sizeof(v));
    context.lpVtbl  = &vtable;
    v.context       = &context;
+   v.device        = &context;
+   v.queue.cmd     = &context;
    preset.passes   = 1;
-   test_rotation   = 1;
+   vp.dims         = 80 | (60 << 16);
+   vp.pos          = 7 | (9 << 16);
+   for (rot = 0; rot < 4; rot++)
+   {
+      float w = (rot & 1u) ? 60.0f : 80.0f;
+      float h = (rot & 1u) ? 80.0f : 60.0f;
+      memset(&c, 0, sizeof(c));
+      c.shader_preset = &preset;
+      c.rot           = (uint8_t)rot;
+      init_targets(api, &v, &c, &vp);
+      CHECK(!c.pass[0].rt.handle);
+      CHECK(c.pass[0].rt.size_data.x == w && c.pass[0].rt.size_data.y == h);
+      CHECK(c.rt_rot == rot);
+      if (api == 12)
+      {
+         CHECK(c.pass[0].viewport.Width == 80.0f);
+         CHECK(c.pass[0].viewport.Height == 60.0f);
+         CHECK(c.pass[0].scissorRect.right == 87);
+         CHECK(c.pass[0].scissorRect.bottom == 69);
+      }
+   }
+
+   preset.pass[0].fbo.flags  = FBO_SCALE_FLAG_VALID;
+   preset.pass[0].fbo.type_x = preset.pass[0].fbo.type_y
+      = RARCH_SCALE_ABSOLUTE;
+   preset.pass[0].fbo.abs_x  = 80;
+   preset.pass[0].fbo.abs_y  = 60;
    memset(&c, 0, sizeof(c));
    c.shader_preset = &preset;
-   d3d11_chain_init_render_targets(&v, &c, 80, 60, 80 | (60 << 16));
-   CHECK(c.pass[0].rt.handle && c.pass[0].rt.desc.Width == 60
-         && c.pass[0].rt.desc.Height == 80);
-   memset(&c, 0, sizeof(c));
-   c.shader_preset = &preset;
-   c.upright       = true;
-   d3d11_chain_init_render_targets(&v, &c, 80, 60, 80 | (60 << 16));
+   c.rot           = 1;
+   init_targets(api, &v, &c, &vp);
+   CHECK(c.pass[0].rt.handle && c.pass[0].rt.desc.Width == 80
+         && c.pass[0].rt.desc.Height == 60);
+   c.rot           = 0;
+   init_targets(api, &v, &c, &vp);
    CHECK(!c.pass[0].rt.handle);
-   CHECK(c.pass[0].rt.size_data.x == 80.0f
-         && c.pass[0].rt.size_data.y == 60.0f);
-   test_rotation   = 0;
+}
+
+/* A viewport of the same size in each turn: the targets are sized again
+ * when the turn's axes change, also after a frame drawn again moved the
+ * chain's rotation on, and not otherwise */
+static void check_metal_turns(void)
+{
+   static const unsigned turns[] = { 0, 1, 1, 3, 2, 0, 3, 0 };
+   static const unsigned sized[] = { 1, 2, 2, 2, 3, 3, 4, 5 };
+   metal_main_view_t view;
+   struct video_shader preset;
+   struct video_viewport vp;
+   struct { unsigned rotation; } context;
+   unsigned i;
+
+   memset(&view, 0, sizeof(view));
+   memset(&preset, 0, sizeof(preset));
+   memset(&vp, 0, sizeof(vp));
+   preset.passes    = 1;
+   vp.dims          = 80 | (60 << 16);
+   view.size.width  = 80;
+   view.size.height = 60;
+   view.shader      = &preset;
+   view.viewport    = &vp;
+   view.context     = (void*)&context;
+   metal_sized      = 0;
+   for (i = 0; i < sizeof(turns) / sizeof(turns[0]); i++)
+   {
+      context.rotation = turns[i];
+      view.engine.rot  = (uint8_t)turns[i];
+      metal_main_view_sync_viewport(&view);
+      CHECK(metal_sized == sized[i]);
+      CHECK((metal_sized_rot & 1u) == (turns[i] & 1u));
+   }
 }
 
 int main(void)
@@ -333,8 +449,12 @@ int main(void)
    run_case(11, 3, 2, true);
    run_case(12, 1, 0, true);
    run_case(12, 3, 2, true);
-   check_upright();
+   for (api = 10; api <= 12; api++)
+      check_turns(api);
+   check_metal_turns();
    if (!failures)
-      puts("ok: D3D11/12 feedback allocation, initial contents, states, swaps and resize");
+      puts("ok: D3D11/12 feedback allocation, initial contents, states, swaps and"
+            " resize; D3D10/11/12 last pass in each turn; Metal targets"
+            " follow the turn");
    return failures ? 1 : 0;
 }

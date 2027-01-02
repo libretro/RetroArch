@@ -481,8 +481,9 @@ typedef struct d3d11_chain
    /* The last pass's MVP: the frame's for a pass drawing into the
     * target, else the identity a render target's pass takes */
    math_matrix_4x4      mvp_last_pass;
-   /* An image screen's: sized and drawn for its picture, never turned */
-   bool                 upright;
+   /* Rotation applied to this chain's views, 0..3 CCW */
+   uint8_t              rot;
+   uint8_t              rt_rot;
    /* A view's chain (d3d11_chain_clone): the frame and viewport its
     * render targets are sized for, whether its history is, the view
     * of the frame its first pass reads in place of history[0] or NULL,
@@ -4004,6 +4005,10 @@ static void d3d11_gfx_set_rotation(void* data, unsigned rotation)
    sine                    = sinf(radians);
    video_mvp_affine(d3d11->mvp.data, d3d11->ubo_values.mvp.data,
          cosine, -sine, sine, cosine, 0, 0, 0);
+   if (     d3d11->chain.shader_preset
+         && d3d11->chain.shader_preset->passes
+         && !d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].rt.handle)
+      d3d11->chain.mvp_last_pass = d3d11->mvp;
 
    /* Retry after a failed upload, even if the caller switches back. */
    d3d11->frame.rotation_valid = false;
@@ -6952,14 +6957,15 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       d3d11_chain_t *c, unsigned width, unsigned height, unsigned vp_dims)
 {
    size_t i;
-   int rot;
    bool last_pass;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   unsigned turned_w    = (c->rot & 1u) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   unsigned turned_h    = (c->rot & 1u) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
    d3d11_share_plan_t share_plan;
-   c->mvp_last_pass = d3d11->ubo_values.mvp;
-   rot                  = c->upright ? 0
-      : video_driver_get_rotation_snapshot();
+   c->mvp_last_pass     = d3d11->ubo_values.mvp;
+   c->rt_rot            = c->rot;
 
    /* Each pass's target made or borrowed in turn: a borrowed one let
     * go first, the plan worked out before any is made. */
@@ -6982,7 +6988,7 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = (rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims)) * pass->fbo.scale_x;
+               width = turned_w * pass->fbo.scale_x;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -7007,7 +7013,7 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = (rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims)) * pass->fbo.scale_y;
+               height = turned_h * pass->fbo.scale_y;
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -7027,8 +7033,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       }
       else if (i == (c->shader_preset->passes - 1))
       {
-         width  = rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
-         height = rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       RARCH_DBG("[D3D11] Updating framebuffer size %ux%u.\n", width, height);
@@ -7038,8 +7044,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
 
       if (     !last_pass
 			|| d3d11_chain_feedback(c, i)
-            || (width  != VIDEO_SCALE_W(vp_dims))
-            || (height != VIDEO_SCALE_H(vp_dims)))
+            || width  != turned_w
+            || height != turned_h)
       {
          c->pass[i].viewport.Width    = width;
          c->pass[i].viewport.Height   = height;
@@ -7081,15 +7087,9 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       }
       else
       {
-         c->mvp_last_pass = d3d11->mvp;
-
-		 if (rot % 2)
-		 {
-			unsigned tmp = width;
-			width = height;
-			height = tmp;
-		 }
-
+         d3d11_release_texture(&c->pass[i].rt);
+         memset(&c->pass[i].rt, 0, sizeof(c->pass[i].rt));
+         c->mvp_last_pass          = d3d11->mvp;
          c->pass[i].rt.size_data.x = width;
          c->pass[i].rt.size_data.y = height;
          c->pass[i].rt.size_data.z = 1.0f / width;
@@ -8233,7 +8233,7 @@ static void d3d11_chain_frame(d3d11_video_t *d3d11, d3d11_chain_t *c,
    unsigned passthrough = d3d11_chain_passthrough(d3d11, c);
    uint32_t frame_time_delta = (uint32_t)video_driver_get_frame_time_delta_usec();
    float    original_fps     = video_driver_get_original_fps();
-   uint32_t rotation         = video_driver_get_rotation_snapshot();
+   uint32_t rotation         = c->rot;
    float    core_aspect      = video_driver_get_core_aspect();
    float    core_aspect_rot  = core_aspect;
 #ifdef HAVE_REWIND
@@ -8475,11 +8475,13 @@ typedef struct
 struct d3d11_views_draw
 {
    const video_frame_info_t *video_info;
+   const video_views_layout_t *layout;
    D3D11RenderTargetView target;
    D3D11ShaderResourceView src;
    D3D11ShaderResourceView src_unorm;
    unsigned src_dims;
    unsigned src_unorm_dims;
+   unsigned base_rot;
    /* The views are read in the main preset's HDR encoding */
    bool hdr;
    bool compose_ready;
@@ -8495,7 +8497,13 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
       bool nearest, d3d11_chain_t *c);
 static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, d3d11_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn);
+static void d3d11_views_draw_last_pass(d3d11_video_t *d3d11,
+      d3d11_chain_t *c, D3D11RenderTargetView target,
+      D3D11BlendState blend_state, const math_matrix_4x4 *mvp,
+      unsigned turn, const video_views_rect_t *dst,
+      const video_views_rect_t *cut);
 static void d3d11_views_compose(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, const video_views_placement_t *p,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -8528,7 +8536,8 @@ static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d11_views_draw
 #define VV_DIRECT(p, d, v, r, c, n)     d3d11_views_draw_direct(p, d, v, r, c, n)
-#define VV_PASS(p, d, f, r, c, a)       d3d11_views_draw_pass(p, d, f, r, c)
+#define VV_PASS(p, d, f, r, c, a)       d3d11_views_draw_pass(p, d, f, r, c, \
+      (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) : (d)->base_rot)
 #define VV_COMPOSE(p, d, pl, r, c, f, n, a) \
    d3d11_views_compose(p, d, pl, r, c, f, n, a)
 #define VV_ALPHA(p, d, a)               d3d11_views_alpha(p, a)
@@ -8772,7 +8781,7 @@ static void d3d11_views_publish(d3d11_video_t *d3d11)
          d3d11_views_allowed(d3d11) ? 1 : 0);
    if (d3d11_views_allowed(d3d11) && d3d11->views.rect.ps)
    {
-      caps = VIDEO_VIEWS_CAP_UPRIGHT;
+      caps = VIDEO_VIEWS_CAP_UPRIGHT | VIDEO_VIEWS_CAP_ROTATION;
       if (d3d11_views_blends_ready(d3d11, d3d11->views.shader_active))
          caps |= VIDEO_VIEWS_CAP_BLENDS;
    }
@@ -9076,7 +9085,10 @@ static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
    clamp[2] = rect[2] - 0.5f / tw;
    clamp[3] = rect[3] - 0.5f / th;
    d3d11_views_bind(d3d11);
-   d3d11_views_ubo(d3d11, &d3d11->mvp, rect, clamp, NULL);
+   d3d11_views_ubo(d3d11,
+         video_views_turn_mvp(&d3d11->ubo_values.mvp,
+            d->layout ? ((d->base_rot + d->layout->turn) & 3u) : d->base_rot),
+         rect, clamp, NULL);
    ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &d->src);
    ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
@@ -9182,16 +9194,23 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
 {
    D3D11_VIEWPORT vp;
    D3D11_RECT sc;
-   D3D11DeviceContext ctx = d3d11->context;
-   d3d11_texture_t *tex   = (d3d11_texture_t*)
+   static const float whole[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+   unsigned turn               = d->layout ? (d->layout->turn & 3u) : 0u;
+   D3D11ShaderResourceView srv;
+   D3D11SamplerState sampler;
+   D3D11DeviceContext ctx      = d3d11->context;
+   d3d11_texture_t *tex        = (d3d11_texture_t*)
       d->video_info->views.image_tex[screen];
 
    if (c)
    {
-      d3d11_views_draw_pass(d3d11, d, c, dst, cut);
+      d3d11_views_draw_pass(d3d11, d, c, dst, cut, turn);
       return;
    }
    d3d11_views_bind(d3d11);
+   d3d11_views_ubo(d3d11,
+         video_views_turn_mvp(&d3d11->ubo_values.mvp, turn),
+         whole, whole, NULL);
    d3d11_views_vp(dst, &vp);
    sc.left   = VIDEO_POS_X(cut->pos);
    sc.top    = VIDEO_POS_Y(cut->pos);
@@ -9199,9 +9218,14 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
    sc.bottom = sc.top  + (LONG)VIDEO_SCALE_H(cut->dims);
    ctx->lpVtbl->RSSetScissorRects(ctx, 1, &sc);
    /* A null view samples black */
-   d3d11_views_quad(d3d11, &d3d11->views.rect, d->hdr ? NULL : tex->view,
-         d3d11->samplers[nearest ? RARCH_FILTER_NEAREST
-         : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE], &vp);
+   srv     = d->hdr ? NULL : tex->view;
+   sampler = d3d11->samplers[nearest ? RARCH_FILTER_NEAREST
+      : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE];
+   ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
+   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &srv);
+   ctx->lpVtbl->PSSetSamplers(ctx, 0, 1, &sampler);
+   ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
+   ctx->lpVtbl->Draw(ctx, 4, 0);
 }
 
 /* A COM reference more, where there is the object */
@@ -9531,12 +9555,14 @@ static void d3d11_views_chain_frame(d3d11_video_t *d3d11, d3d11_chain_t *c,
 #endif
    }
 
-   if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
+   if (     c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims
+         || (c->rt_rot & 1u) != (c->rot & 1u))
    {
       d3d11_chain_init_render_targets(d3d11, c, v->width, v->height,
             vp_dims);
       c->rt_frame_dims = dims;
       c->rt_vp_dims    = vp_dims;
+      c->rt_rot        = c->rot;
    }
    c->output_size.x = VIDEO_SCALE_W(vp_dims);
    c->output_size.y = VIDEO_SCALE_H(vp_dims);
@@ -9548,15 +9574,22 @@ static void d3d11_views_chain_frame(d3d11_video_t *d3d11, d3d11_chain_t *c,
  * placement, or the render target it drew into placed there */
 static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, d3d11_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      unsigned turn)
 {
    D3D11_VIEWPORT vp;
    D3D11_RECT sc;
-   UINT stride                = sizeof(d3d11_vertex_t);
-   UINT offset                = 0;
+   const math_matrix_4x4 *mvp = video_views_turn_mvp(&d3d11->ubo_values.mvp,
+         turn);
    D3D11DeviceContext context = d3d11->context;
 
-   if (c->final)
+   if (!c->final)
+   {
+      d3d11_views_draw_last_pass(d3d11, c, d->target, NULL, mvp, turn,
+            dst, cut);
+      return;
+   }
+
    {
       static const float whole[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
       float clamp[4];
@@ -9567,39 +9600,11 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
       d3d11_views_bind(d3d11);
-      d3d11_views_ubo(d3d11, c->upright || c == d3d11->media_shader_chain
-            ? &d3d11->ubo_values.mvp : &d3d11->mvp, whole, clamp, NULL);
+      d3d11_views_ubo(d3d11, mvp, whole, clamp, NULL);
       context->lpVtbl->PSSetShader(context, d3d11->views.rect.ps, NULL, 0);
       context->lpVtbl->PSSetShaderResources(context, 0, 1, &c->final->view);
       context->lpVtbl->PSSetSamplers(context, 0, 1,
             &d3d11->samplers[c->unspec][RARCH_WRAP_EDGE]);
-   }
-   else
-   {
-      /* This placement's OutputSize and FinalViewportSize, for this
-       * draw only: the passes ran sized for the first placement */
-      d3d11_pass_t *last = &c->pass[c->shader_preset->passes - 1];
-      float4_t out_size  = last->rt.size_data;
-      float4_t vp_size   = c->output_size;
-      /* Turned as d3d11_chain_init_render_targets turns it */
-      bool turned        = !c->upright
-            && (video_driver_get_rotation_snapshot() % 2);
-      c->output_size.x     = (float)VIDEO_SCALE_W(dst->dims);
-      c->output_size.y     = (float)VIDEO_SCALE_H(dst->dims);
-      c->output_size.z     = 1.0f / c->output_size.x;
-      c->output_size.w     = 1.0f / c->output_size.y;
-      last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
-      last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
-      last->rt.size_data.z = turned ? c->output_size.w : c->output_size.z;
-      last->rt.size_data.w = turned ? c->output_size.z : c->output_size.w;
-      d3d11_chain_bind_pass(d3d11, c, c->shader_preset->passes - 1,
-            c->frame_view);
-      last->rt.size_data   = out_size;
-      c->output_size       = vp_size;
-      context->lpVtbl->IASetPrimitiveTopology(context,
-            D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-      context->lpVtbl->IASetVertexBuffers(context, 0, 1, &d3d11->frame.vbo,
-            &stride, &offset);
    }
    context->lpVtbl->OMSetRenderTargets(context, 1, &d->target, NULL);
    d3d11_views_vp(dst, &vp);
@@ -10214,7 +10219,7 @@ struct d3d11_views_src
 static void d3d11_views_image_passes(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, d3d11_chain_t *c, unsigned s,
       unsigned vp_dims, bool fresh, uint64_t frame_count,
-      bool one_subframe)
+      bool one_subframe, unsigned turn)
 {
    unsigned i;
    struct retro_video_view v;
@@ -10228,7 +10233,7 @@ static void d3d11_views_image_passes(d3d11_video_t *d3d11,
    if (c->lent)
       c->unspec = (map->nearest & (1u << s))
          ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
-   c->upright              = true;
+   c->rot                  = (uint8_t)(turn & 3u);
    c->history[0].size_data = tex->size_data;
    /* history is taken from the picture once it can be, then again only
     * until each slot holds it after a change. Copied, not borrowed: an
@@ -10247,10 +10252,10 @@ static void d3d11_views_image_passes(d3d11_video_t *d3d11,
    d3d11_chain_frame(d3d11, c, video_info, frame_count, one_subframe);
    for (i = 0; i < c->shader_preset->passes; i++)
    {
-      c->pass[i].rotation        = 0;
+      float aspect               = map->image_aspect[s];
       c->pass[i].source_hdr      = 0;
-      c->pass[i].core_aspect     = map->image_aspect[s];
-      c->pass[i].core_aspect_rot = map->image_aspect[s];
+      c->pass[i].core_aspect     = aspect;
+      c->pass[i].core_aspect_rot = (c->rot & 1u) ? (1.0f / aspect) : aspect;
    }
    c->final = d3d11_chain_render(d3d11, c, c->frame_view, NULL);
 }
@@ -10274,6 +10279,8 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    static const float clear_opaque[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
    unsigned i;
+   unsigned base_rot                  = d3d11->frame.rotation_valid
+      ? (d3d11->frame.rotation & 3u) : video_driver_get_rotation_snapshot();
    struct d3d11_views_draw d;
    D3D11ShaderResourceView none       = NULL;
    D3D11DeviceContext ctx             = d3d11->context;
@@ -10320,6 +10327,7 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       if (c->lent)
          c->unspec = (picks->nearest & (1u << i))
             ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
+      c->rot = (uint8_t)((base_rot + layout->turn) & 3u);
       d3d11_views_chain_frame(d3d11, c, &video_info->views.views[i],
             rects[i].dims, view, d3d11->views.src_dims, src->in_place,
             src->fresh, src->sw, src->pitch);
@@ -10332,7 +10340,7 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       if (imaged & ~src->imaged & (1u << i))
          d3d11_views_image_passes(d3d11, video_info, image_chains[i], i,
                image_rects[i].dims, src->fresh, src->frame_count,
-               src->one_subframe);
+               src->one_subframe, layout->turn & 3u);
 #endif
 
    d3d11->views.alpha_value      = 255;
@@ -10441,9 +10449,11 @@ static unsigned d3d11_views_render(d3d11_video_t *d3d11,
    ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_enabled);
 
    d.video_info    = video_info;
+   d.layout        = layout;
    d.target        = target;
    d.src           = src->view;
    d.src_dims      = d3d11->views.src_dims;
+   d.base_rot      = base_rot;
    d.hdr           = src->hdr;
    d.compose_ready = views_stack;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
@@ -12164,7 +12174,10 @@ static bool d3d11_gfx_frame_body(
          d3d11_init_texture(d3d11->device, &d3d11->chain.history[0]);
       }
 
-      if (d3d11->flags & D3D11_ST_FLAG_RESIZE_RTS)
+      d3d11->chain.rot = (uint8_t)video_driver_get_rotation_snapshot();
+      if (     (d3d11->flags & D3D11_ST_FLAG_RESIZE_RTS)
+            || (   d3d11->chain.shader_preset
+                && (d3d11->chain.rt_rot & 1u) != (d3d11->chain.rot & 1u)))
       {
          d3d11_chain_init_render_targets(d3d11, &d3d11->chain, width, height,
                d3d11->vp.dims);
@@ -12421,6 +12434,7 @@ pick_views:
             && video_info->scan_subframes)
          rolling = video_info;
 #endif
+      d3d11->chain.rot = (uint8_t)video_driver_get_rotation_snapshot();
       d3d11_chain_frame(d3d11, &d3d11->chain, video_info, frame_count,
             one_subframe);
       texture = d3d11_chain_render(d3d11, &d3d11->chain,
@@ -15461,6 +15475,7 @@ static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
    chain->media_history = &texture->media_history;
    chain->media_owner = texture;
    chain->history[0].size_data = texture->size_data;
+   chain->rot = 0;
    d3d11_views_chain_frame(video, chain, &view, dims, texture->view,
          source_dims, chain->shader_preset->history_size == 0, true, NULL, 0);
    chain->media_history = NULL;
@@ -15497,7 +15512,7 @@ static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
    rect.dims = dims;
    ctx->lpVtbl->OMSetBlendState(ctx, video->blend_disable, NULL, D3D11_DEFAULT_SAMPLE_MASK);
    ctx->lpVtbl->RSSetState(ctx, video->scissor_enabled);
-   d3d11_views_draw_pass(video, &draw, chain, &rect, &rect);
+   d3d11_views_draw_pass(video, &draw, chain, &rect, &rect, 0);
    ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &target, depth);
    d3d11_sprites_begin(video);
    ctx->lpVtbl->RSSetViewports(ctx, nvp, &viewport);

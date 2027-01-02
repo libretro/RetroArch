@@ -2095,6 +2095,7 @@ typedef struct video_window_layout_key
    unsigned screen_layout;
    unsigned rotation;
    unsigned core_rotation;
+   unsigned layout_rotation;
    bool stretch;
    bool swap_eyes;
    bool scale_integer;
@@ -3350,6 +3351,8 @@ bool video_driver_set_views(struct retro_video_views *views);
 /* The active inner driver's complete mask for the current configuration.
  * Publish no blend bits when an active preset writes HDR10 or scRGB. */
 void video_driver_views_publish_caps(unsigned caps);
+/* Whether the active views driver supports layout rotation. */
+bool video_driver_views_has_rotation(void);
 
 /* A headset is showing the core's own stereo views. */
 bool video_driver_vr_content_active(void);
@@ -3426,6 +3429,9 @@ unsigned video_driver_screen_layout_unseen(const char *display);
  * RetroArch's display, or the one with the most screens. Copy it: the
  * next frame or write of a layout can change it. */
 const char *video_driver_screen_layout_instead(void);
+/* Main thread. The same for Rotation: the key of the display whose own
+ * rotation was used instead, "" when an edit would have shown. */
+const char *video_driver_screen_rotation_instead(void);
 /* Main thread. Whether the core has two screens or more and no display had
  * two to lay out in the last frame, so that no layout showed. */
 bool video_driver_screen_layouts_idle(void);
@@ -3471,6 +3477,17 @@ int video_driver_screen_names_stamp(void);
 int video_driver_screen_shown_read(unsigned screen, video_screen_shown_t *out);
 /* Any thread: moves when screen @screen's published values do. */
 int video_driver_screen_shown_stamp(unsigned screen);
+enum video_rotation_unseen
+{
+   VIDEO_ROTATION_UNSEEN_NONE = 0,
+   VIDEO_ROTATION_UNSEEN_IDLE,     /* display has no RetroArch or placed screen */
+   VIDEO_ROTATION_UNSEEN_IGNORED   /* headset or local multiplayer forces 0 deg */
+};
+
+/* Main thread. Why an edit of @display's layout rotation would have
+ * changed nothing in the last frame; an enum video_rotation_unseen. */
+unsigned video_driver_screen_rotation_unseen(const char *display);
+
 /* RETRO_VIDEO_VIEWS_STATUS_ flags for the current driver and settings. */
 unsigned video_driver_views_status(void);
 /* Restrict a driver-owned frame after its compositor setup fails. */

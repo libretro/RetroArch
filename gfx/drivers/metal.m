@@ -1219,6 +1219,18 @@ static matrix_float4x4 metal_unit_projection(void)
    return mat;
 }
 
+static const matrix_float4x4 *metal_turn_mvp(const matrix_float4x4 *base,
+      unsigned turn)
+{
+   static const matrix_float4x4 rotated[3] = {
+      { { {  0,  2, 0, 0 }, {  2,  0, 0, 0 }, { 0, 0, 1, 0 }, { -1, -1, 0, 1 } } },
+      { { { -2,  0, 0, 0 }, {  0,  2, 0, 0 }, { 0, 0, 1, 0 }, {  1, -1, 0, 1 } } },
+      { { {  0, -2, 0, 0 }, { -2,  0, 0, 0 }, { 0, 0, 1, 0 }, {  1,  1, 0, 1 } } }
+   };
+   turn &= 3u;
+   return turn ? &rotated[turn - 1] : base;
+}
+
 /*
  * CONTEXT
  */
@@ -5636,6 +5648,7 @@ typedef struct MTLALIGN(16)
    matrix_float4x4 mvp_last_pass;
    gfx_media_history_ring_t *history_ring;
    bool media;
+   uint8_t rot;
 
    struct
    {
@@ -5760,6 +5773,7 @@ struct metal_main_view
    texture_t movie_previous[GFX_MAX_FRAME_HISTORY + 1];
 
    bool resize_render_targets;
+   uint8_t rt_rot; /* the rotation the targets are sized for */
    bool init_history;
    BOOL movie_frame;
    BOOL movie_hdr;
@@ -5834,11 +5848,13 @@ static metal_view_chain_t *metal_main_view_chain_new_of(metal_main_view_t *view,
 static void metal_view_chain_free(metal_view_chain_t *c);
 static void metal_main_view_chain_render_view(metal_main_view_t *view,
       metal_view_chain_t *c, const struct retro_video_view *v,
-      unsigned vp_dims, bool fresh, bool nearest);
+      unsigned vp_dims, bool fresh, bool nearest, unsigned rot);
 static void metal_main_view_chain_render_external(metal_main_view_t *view,
       metal_view_chain_t *c, id<MTLTexture> external,
       const struct retro_video_view *v, unsigned vp_dims, bool fresh);
 static id<MTLTexture> metal_view_chain_final(metal_view_chain_t *c);
+static matrix_float4x4 metal_view_chain_swap_mvp(metal_view_chain_t *c,
+      const matrix_float4x4 *mvp);
 static BOOL metal_main_view_chain_bind_last(metal_main_view_t *view,
       metal_view_chain_t *c, unsigned vp_dims,
       id<MTLRenderCommandEncoder> rce);
@@ -5939,9 +5955,11 @@ typedef struct
 struct metal_views_draw
 {
    const video_frame_info_t *video_info;
+   const video_views_layout_t *layout;
    __unsafe_unretained id<MTLRenderCommandEncoder> rce;
    __unsafe_unretained id<MTLSamplerState>         sampler;
    unsigned src_dims;
+   unsigned base_rot;
 };
 
 static void metal_views_draw_direct(metal_views_t *vs,
@@ -6201,7 +6219,9 @@ static void metal_views_draw_direct(metal_views_t *vs,
    [d->rce setFragmentTexture:vs->frameView->engine.frame.texture[0].view atIndex:0];
    [d->rce setFragmentSamplerState:nearest ? vs->nearest : vs->linear
                            atIndex:0];
-   metal_views_ubo(d->rce, &vs->context->uniforms.projectionMatrix,
+   metal_views_ubo(d->rce,
+         metal_turn_mvp(&vs->context->uniforms_no_rotate.projectionMatrix,
+            d->layout ? ((d->base_rot + d->layout->turn) & 3u) : d->base_rot),
          rect, clamp);
    [d->rce setViewport:metal_views_vp(dst)];
    [d->rce setScissorRect:metal_views_sc(cut)];
@@ -6217,6 +6237,9 @@ static void metal_views_draw_pass(metal_views_t *vs,
       id<MTLRenderPipelineState> pipeline)
 {
    id<MTLTexture> final = metal_view_chain_final(c);
+   const matrix_float4x4 *mvp = metal_turn_mvp(
+         &vs->context->uniforms_no_rotate.projectionMatrix,
+         d->base_rot + (d->layout ? d->layout->turn : 0u));
 
    if (final)
    {
@@ -6226,14 +6249,20 @@ static void metal_views_draw_pass(metal_views_t *vs,
       [d->rce setFragmentTexture:final atIndex:0];
       [d->rce setFragmentSamplerState:metal_views_final_sampler(vs, d, c)
                               atIndex:0];
-      metal_views_ubo(d->rce, &vs->context->uniforms.projectionMatrix,
+      metal_views_ubo(d->rce, mvp,
             simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f),
             simd_make_float4(0.5f / tw, 0.5f / th,
                1.0f - 0.5f / tw, 1.0f - 0.5f / th));
    }
-   else if (!metal_main_view_chain_bind_last(vs->frameView, c, dst->dims,
-            d->rce))
-      return;
+   else
+   {
+      matrix_float4x4 old_mvp = metal_view_chain_swap_mvp(c, mvp);
+      BOOL bound = metal_main_view_chain_bind_last(vs->frameView, c,
+            dst->dims, d->rce);
+      metal_view_chain_swap_mvp(c, &old_mvp);
+      if (!bound)
+         return;
+   }
    [d->rce setViewport:metal_views_vp(dst)];
    [d->rce setScissorRect:metal_views_sc(cut)];
    [d->rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
@@ -6396,7 +6425,8 @@ static void metal_views_render(metal_views_t *vs,
    struct metal_views_draw d;
    id<MTLRenderCommandEncoder> rce;
    const video_views_layout_t *layout = &video_info->views_layout;
-   metal_context_t *ctx                       = vs->context;
+   metal_context_t *ctx               = vs->context;
+   unsigned base_rot                  = ctx->rotation & 3u;
    id<MTLTexture> src                 = vs->frameView->engine.frame.texture[0].view;
    CGSize size                        = vs->frameView->size;
 
@@ -6406,7 +6436,8 @@ static void metal_views_render(metal_views_t *vs,
       if (chains[i] && !(direct & (1u << i)))
          metal_main_view_chain_render_view(vs->frameView, chains[i],
                &video_info->views.views[i], rects[i].dims, fresh,
-               (picks->nearest & (1u << i)) != 0);
+               (picks->nearest & (1u << i)) != 0,
+               (base_rot + layout->turn) & 3u);
 
    if (blend)
    {
@@ -6429,10 +6460,12 @@ static void metal_views_render(metal_views_t *vs,
       return;
 
    d.video_info = video_info;
+   d.layout     = layout;
    d.rce        = rce;
    d.sampler    = smooth ? vs->linear : vs->nearest;
    d.src_dims   = VIDEO_SCALE_PACK((unsigned)size.width,
          (unsigned)size.height);
+   d.base_rot   = base_rot;
    metal_vv_draw_placements(vs, &d, layout, chains,
          blend || !layout->offscreen, dims, picks, direct);
 
@@ -7356,8 +7389,11 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          RARCH_RETURN_INIT_FAILURE();
 
       /* After HDR is set up: views are not drawn with it. */
-      retro_atomic_store_release_int(&_views.allowed,
-            metal_views_allowed(&_views) ? 1 : 0);
+      {
+         bool allowed = metal_views_allowed(&_views);
+         retro_atomic_store_release_int(&_views.allowed, allowed ? 1 : 0);
+         video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
+      }
    }
    return self;
 }
@@ -7806,8 +7842,11 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
          retro_atomic_store_release_int(&_views.fallback,
                (video_info->views.num_views ? !views
                 : metal_views_whole(&_views, video_info)) ? 1 : 0);
-      retro_atomic_store_release_int(&_views.allowed,
-            metal_views_allowed(&_views) ? 1 : 0);
+      {
+         bool allowed = metal_views_allowed(&_views);
+         retro_atomic_store_release_int(&_views.allowed, allowed ? 1 : 0);
+         video_driver_views_publish_caps(allowed ? VIDEO_VIEWS_CAP_ROTATION : 0);
+      }
 
       /* In SDR mode the frame's encoder draws into the drawable, which it
        * clears, and is begun whatever the frame has in it. In HDR mode it
@@ -8125,6 +8164,7 @@ struct metal_view_chain
    engine_t engine;
    unsigned rt_frame_dims;
    unsigned rt_vp_dims;
+   uint8_t rt_rot;
    /* Borrowed only while metal_main_view_chain_render_external encodes this image. */
    gfx_media_history_t *media_history;
    __unsafe_unretained Texture *media_owner;
@@ -8600,7 +8640,8 @@ static bool metal_main_view_read_viewport_hdr(metal_main_view_t *view,
 static void metal_main_view_sync_viewport(metal_main_view_t *view)
 {
    if (view->shader && (view->engine.frame.output_size.x != VIDEO_SCALE_W(view->viewport->dims)
-               ||  view->engine.frame.output_size.y != VIDEO_SCALE_H(view->viewport->dims)))
+               ||  view->engine.frame.output_size.y != VIDEO_SCALE_H(view->viewport->dims)
+               ||  ((view->rt_rot ^ view->context->rotation) & 1u)))
       view->resize_render_targets = YES;
 
    view->engine.frame.viewport.originX = VIDEO_POS_X(view->viewport->pos);
@@ -9019,6 +9060,11 @@ static void metal_main_view_draw(metal_main_view_t *view)
    if (!view->shader || view->shader->passes == 0)
       return;
 
+   view->engine.rot = (uint8_t)(view->context->rotation & 3u);
+   if (!view->engine.pass[view->shader->passes - 1].rt.view)
+      view->engine.mvp_last_pass = *metal_turn_mvp(
+            &view->context->uniforms_no_rotate.projectionMatrix,
+            view->engine.rot);
    metal_engine_feedback_swap(&view->engine);
    RARCH_STRUCT_ASSIGN(view->texture, metal_main_view_chain_render(view, &view->engine,
          YES));
@@ -9093,14 +9139,14 @@ static BOOL metal_main_view_chain_bind(metal_main_view_t *view, engine_t *e,
 #endif
    e->pass[i].frame_time_delta   = (uint32_t)video_driver_get_frame_time_delta_usec();
    e->pass[i].original_fps       = video_driver_get_original_fps();
-   e->pass[i].rotation           = retroarch_get_rotation();
+   uint32_t rot                  = e->media ? 0u : (e->rot & 3u);
+   e->pass[i].rotation           = rot;
    e->pass[i].core_aspect        = video_driver_get_core_aspect();
 
    /* OriginalAspectRotated: return 1 / aspect for 90 and 270 rotated content */
-   int rot                       = retroarch_get_rotation();
-   float core_aspect_rot         = video_driver_get_core_aspect();
-   if (rot == 1 || rot == 3)
-      core_aspect_rot            = 1 / core_aspect_rot;
+   float core_aspect_rot         = e->pass[i].core_aspect;
+   if (rot & 1u)
+      core_aspect_rot            = 1.0f / core_aspect_rot;
    e->pass[i].core_aspect_rot    = core_aspect_rot;
    if (e->media)
    {
@@ -9233,6 +9279,8 @@ static void metal_main_view_update_render_targets(metal_main_view_t *view)
    if (!view->shader || !view->resize_render_targets)
       return;
 
+   view->engine.rot = (uint8_t)(view->context->rotation & 3u);
+   view->rt_rot     = view->engine.rot;
    metal_main_view_chain_targets(view, &view->engine, (NSUInteger)view->size.width,
          (NSUInteger)view->size.height, view->viewport->dims, view->hdr_enabled);
 
@@ -9258,7 +9306,10 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
    }
 
    e->mvp_last_pass = view->context->uniforms_no_rotate.projectionMatrix;
-   int rot = e->media ? 0 : retroarch_get_rotation();
+   int rot = e->media ? 0 : (int)(e->rot & 3u);
+   /* The viewport as the last pass sees it, before its MVP turns it */
+   NSUInteger turned_w = (rot & 1) ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+   NSUInteger turned_h = (rot & 1) ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
 
    width  = src_w;
    height = src_h;
@@ -9276,7 +9327,7 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = (NSUInteger)((rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims)) * shader_pass->fbo.scale_x);
+               width = (NSUInteger)(turned_w * shader_pass->fbo.scale_x);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9301,7 +9352,7 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = (NSUInteger)((rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims)) * shader_pass->fbo.scale_y);
+               height = (NSUInteger)(turned_h * shader_pass->fbo.scale_y);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
@@ -9321,8 +9372,8 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       }
       else if (i == (e->shader->passes - 1))
       {
-         width  = rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
-         height = rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
+         width  = turned_w;
+         height = turned_h;
       }
 
       /* Updating framebuffer size */
@@ -9352,8 +9403,8 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       if (   (!lastPass)
           || forceAllocForHDR
           || metal_engine_feedback(e, (unsigned)i)
-          || (width  != VIDEO_SCALE_W(vp_dims))
-          || (height != VIDEO_SCALE_H(vp_dims))
+          || width  != turned_w
+          || height != turned_h
           || fmt != MTLPixelFormatBGRA8Unorm)
       {
          e->pass[i].viewport.width  = width;
@@ -9385,14 +9436,9 @@ static void metal_main_view_chain_targets(metal_main_view_t *view, engine_t *e,
       }
       else
       {
-         if (rot % 2)
-         {
-             NSUInteger tmp = width;
-             width = height;
-             height = tmp;
-         }
-
-         e->mvp_last_pass = view->context->uniforms.projectionMatrix;
+         e->mvp_last_pass = *metal_turn_mvp(
+               &view->context->uniforms_no_rotate.projectionMatrix,
+               (unsigned)rot);
          e->pass[i].rt.size_data.x = width;
          e->pass[i].rt.size_data.y = height;
          e->pass[i].rt.size_data.z = 1.0f / width;
@@ -9570,9 +9616,10 @@ static void metal_view_chain_free(metal_view_chain_t *c)
  * sample nearest with @nearest. */
 static void metal_main_view_chain_render_view(metal_main_view_t *view,
       metal_view_chain_t *c, const struct retro_video_view *v,
-      unsigned vp_dims, bool fresh, bool nearest)
+      unsigned vp_dims, bool fresh, bool nearest, unsigned rot)
 {
    c->engine.unspec = nearest ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
+   c->engine.rot    = (uint8_t)(rot & 3u);
    metal_main_view_chain_render_external(view, c, nil, v, vp_dims, fresh);
 }
 
@@ -9591,6 +9638,8 @@ static void metal_main_view_chain_render_external(metal_main_view_t *view,
    if (!history) c->history_ring.valid = false;
    c->engine.history_ring = history;
    c->engine.media = external != nil;
+   if (external)
+      c->engine.rot = 0;
    borrow = history && c->media_owner && c->media_owner->_mediaBorrowable;
    if (borrow && !c->media_owner->_mediaTextureCount)
    {
@@ -9719,12 +9768,14 @@ static void metal_main_view_chain_render_external(metal_main_view_t *view,
          gfx_media_history_ring_advance(history, slot);
    }
 
-   if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
+   if (     c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims
+         || (c->rt_rot & 1u) != (c->engine.rot & 1u))
    {
       metal_main_view_chain_targets(view, &c->engine, v->width, v->height,
             vp_dims, (external && view->context->hdr_enabled));
       c->rt_frame_dims = dims;
       c->rt_vp_dims    = vp_dims;
+      c->rt_rot        = c->engine.rot;
    }
    c->engine.frame.output_size.x = VIDEO_SCALE_W(vp_dims);
    c->engine.frame.output_size.y = VIDEO_SCALE_H(vp_dims);
@@ -9744,6 +9795,14 @@ static id<MTLTexture> metal_view_chain_final(metal_view_chain_t *c)
    if (!c->engine.frame.valid)
       return nil;
    return c->engine.pass[c->engine.shader->passes - 1].rt.view;
+}
+
+static matrix_float4x4 metal_view_chain_swap_mvp(metal_view_chain_t *c,
+      const matrix_float4x4 *mvp)
+{
+   matrix_float4x4 old = c->engine.mvp_last_pass;
+   c->engine.mvp_last_pass = *mvp;
+   return old;
 }
 
 static BOOL metal_main_view_chain_bind_last(metal_main_view_t *view,
@@ -9767,7 +9826,7 @@ static BOOL metal_main_view_chain_bind_last(metal_main_view_t *view,
    e->frame.output_size.z     = 1.0f / VIDEO_SCALE_W(vp_dims);
    e->frame.output_size.w     = 1.0f / VIDEO_SCALE_H(vp_dims);
    e->pass[last].rt.size_data = e->frame.output_size;
-   if (!e->media && retroarch_get_rotation() % 2)
+   if (!e->media && (e->rot & 1u))
    {
       e->pass[last].rt.size_data.x = e->frame.output_size.y;
       e->pass[last].rt.size_data.y = e->frame.output_size.x;
@@ -12589,9 +12648,11 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
    vs->media_chain->media_history = NULL;
    vs->media_chain->media_owner = nil;
    draw.video_info = NULL;
+   draw.layout = NULL;
    draw.rce = metal_context_rce(md.context);
    draw.sampler = texture.sampler;
    draw.src_dims = source_dims;
+   draw.base_rot = 0;
    rect.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), (int)VIDEO_SCALE_H(video_dims)
          - VIDEO_POS_Y(pos) - (int)VIDEO_SCALE_H(dims));
    rect.dims = dims;

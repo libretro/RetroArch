@@ -760,7 +760,7 @@ static int action_get_title_dropdown_item(
                         (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                          && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
                      || (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT
-                         && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP)
+                         && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_ROTATION)
                      || enum_idx - 2 == MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY)
                {
                   /* The row's own label */

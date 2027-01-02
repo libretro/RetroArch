@@ -1045,6 +1045,7 @@ static void *omap_init(const video_info_t *video)
    retro_atomic_store_release_int(&vid->views_fallback,
          omap_views_whole(vid, config_get_ptr()->uints.video_stereo_mode,
             vid->omap->nat_dims) ? 1 : 0);
+   video_driver_views_publish_caps(VIDEO_VIEWS_CAP_ROTATION);
    return vid;
 
 fail_omapfb:
@@ -1087,7 +1088,7 @@ static bool omap_views_whole(const omap_video_t *vid, unsigned stereo,
  * it. */
 static bool omap_views_dims(omap_video_t *vid, const void *frame,
       unsigned dims, const video_frame_info_t *info,
-      float *scale, unsigned *cdims)
+      float *scale, unsigned *cdims, unsigned *rot)
 {
    omapfb_data_t *omap = vid->omap;
    bool whole          = false;
@@ -1100,7 +1101,9 @@ static bool omap_views_dims(omap_video_t *vid, const void *frame,
       double room = (double)omap->current_state->mi.size
          / ((double)omap->num_pages * omap->bpp
                * VIDEO_SCALE_AREA(info->dims));
-      *scale      = video_views_cpu_scale(&info->views, layout);
+      *rot        = (video_driver_get_rotation_snapshot()
+            + layout->turn) & 3u;
+      *scale      = video_views_cpu_scale_rot(&info->views, layout, *rot);
       if (     layout->stereo_mode != VIDEO_STEREO_MODE_INTERLACED
             && (double)*scale * *scale > room)
          *scale   = (float)sqrt(room) * 0.999f;
@@ -1128,7 +1131,8 @@ static bool omap_views_dims(omap_video_t *vid, const void *frame,
 
 /* The views composed into the page, straight from the frame */
 static void omap_views_draw(omap_video_t *vid, const void *frame,
-      unsigned pitch, const video_frame_info_t *info, float scale)
+      unsigned pitch, const video_frame_info_t *info, float scale,
+      unsigned rot)
 {
    const video_views_layout_t *layout = &info->views_layout;
    unsigned w     = VIDEO_SCALE_W(vid->dims);
@@ -1142,7 +1146,7 @@ static void omap_views_draw(omap_video_t *vid, const void *frame,
       RARCH_LOG("[Omap] Views drawn straight from the frame.\n");
    }
    /* Each view turned in its own place, as the layout laid them out */
-   vid->views_cpu.rot = video_driver_get_rotation_snapshot();
+   vid->views_cpu.rot = rot;
    video_views_cpu_compose(&vid->views_cpu, &info->views, layout,
          frame, pitch, direct ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
          info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
@@ -1161,6 +1165,7 @@ static bool omap_frame(void *data, const void *frame,
    unsigned width, height;
    float views_scale   = 1.0f;
    unsigned views_dims = 0;
+   unsigned views_rot  = 0;
    omap_video_t  *vid = (omap_video_t*)data;
    bool views;
 #ifdef HAVE_MENU
@@ -1172,7 +1177,7 @@ static bool omap_frame(void *data, const void *frame,
 
    /* The plane's mode is the views' while they draw */
    views  = omap_views_dims(vid, frame, dims, video_info,
-         &views_scale, &views_dims);
+         &views_scale, &views_dims, &views_rot);
    if (views)
       dims = views_dims;
    width  = VIDEO_SCALE_W(dims);
@@ -1196,7 +1201,7 @@ static bool omap_frame(void *data, const void *frame,
    vid->views_on = views;
    omapfb_prepare(vid->omap);
    if (views)
-      omap_views_draw(vid, frame, pitch, video_info, views_scale);
+      omap_views_draw(vid, frame, pitch, video_info, views_scale, views_rot);
    else
       omapfb_blit_frame(vid->omap, frame, width, height, pitch);
 
