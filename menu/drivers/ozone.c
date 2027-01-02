@@ -686,7 +686,7 @@ typedef struct ozone_player_view
 {
    gfx_thumbnail_playback_state_t state;
    char title[NAME_MAX_LENGTH];
-   unsigned focus;
+   unsigned focus, directions;
    bool active, ready;
 } ozone_player_view_t;
 
@@ -766,6 +766,7 @@ unsigned ozone_game_media_area(unsigned dims, bool *media_first)
 typedef struct ozone_player
 {
    ozone_player_view_t pages[3];
+   menu_media_queue_t *queue;
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
    unsigned focus;
@@ -10712,6 +10713,8 @@ static void ozone_player_stop(ozone_handle_t *ozone)
    ozone_side_set_layout(0);
 #endif
    gfx_thumbnail_reset(&ozone_side_media);
+   menu_media_queue_free(p->queue);
+   p->queue = NULL;
    ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
 }
 
@@ -12362,11 +12365,23 @@ static bool ozone_player_open(ozone_handle_t *ozone, struct menu_state *menu,
       ozone_player_stop(ozone);
       return false;
    }
+   menu_media_queue_free(p->queue);
+   p->queue = menu_media_queue_new(menu);
+   p->pressed = 0;
    p->active = true;
    p->focus = 0;
    ozone->thumbnails.pending = OZONE_PENDING_THUMBNAIL_NONE;
    ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
    ozone_entries_update_thumbnail_bar(ozone, true, false, false);
+   return true;
+}
+
+static bool ozone_player_step(ozone_player_t *p, int direction)
+{
+   if (!menu_media_queue_play_adjacent(p->queue, direction,
+            &ozone_side_media, p->title, sizeof(p->title)))
+      return false;
+   p->pressed = 0;
    return true;
 }
 
@@ -12376,7 +12391,8 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    unsigned slot = gfx_media_write_slot(&p->slots);
    ozone_player_view_t *view = &p->pages[slot];
    if (ozone_side_media.status == GFX_THUMBNAIL_STATUS_MISSING
-         || gfx_thumbnail_take_completed(&ozone_side_media))
+         || (gfx_thumbnail_take_completed(&ozone_side_media)
+            && (!config_get_ptr()->bools.media_player_continuous || !ozone_player_step(p, 1))))
    {
       ozone_player_stop(ozone);
       return;
@@ -12385,6 +12401,7 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    view->ready = gfx_thumbnail_get_playback_state(&ozone_side_media, now, &view->state);
    view->active = true;
    view->focus = p->focus;
+   view->directions = menu_media_queue_directions(p->queue);
    strlcpy(view->title, p->title, sizeof(view->title));
    gfx_media_publish_slot(&p->slots, slot);
 }
@@ -12456,6 +12473,8 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
       p->focus = 0;
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
       p->focus = 3 - p->focus;
+   else if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
+      ozone_player_step(p, action == MENU_ACTION_SCROLL_UP ? -1 : 1);
    else if (action == MENU_ACTION_OK && p->focus == 2)
       ozone_player_stop(ozone);
    else if (action == MENU_ACTION_OK || action == MENU_ACTION_LEFT

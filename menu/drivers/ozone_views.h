@@ -357,7 +357,7 @@ static bool ozone_player_box(const ozone_handle_t *ozone, unsigned dims,
 enum ozone_player_target
 {
    OZ_PLAYER_NONE, OZ_PLAYER_TITLE, OZ_PLAYER_PICTURE, OZ_PLAYER_SEEK,
-   OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_FOCUS
+   OZ_PLAYER_PAUSE, OZ_PLAYER_STOP, OZ_PLAYER_FOCUS, OZ_PLAYER_PREVIOUS, OZ_PLAYER_NEXT
 };
 
 static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
@@ -365,7 +365,14 @@ static unsigned ozone_player_target(const ozone_player_box_t *b, int x, int y)
    if (x < b->x || x >= b->x + b->w || y < b->y || y >= b->y + b->h)
       return OZ_PLAYER_NONE;
    if (y < b->y + b->row)
+   {
+      int edge = MIN(b->row, b->w / 4);
+      if (x < b->x + edge)
+         return OZ_PLAYER_PREVIOUS;
+      if (x >= b->x + b->w - edge)
+         return OZ_PLAYER_NEXT;
       return OZ_PLAYER_TITLE;
+   }
    if (y < b->controls - b->row - b->row / 2)
       return OZ_PLAYER_PICTURE;
    if (y < b->controls)
@@ -388,7 +395,7 @@ static int64_t ozone_player_seek_time(const ozone_player_box_t *b, int x, int64_
 static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down, bool tap)
 {
    ozone_player_t *p = &ozone->player;
-   ozone_player_box_t box;
+   ozone_player_box_t box = {0};
    unsigned pressed = p->pressed;
    unsigned target = p->active && ozone_player_box(ozone, ozone->last_dims, p->focus, &box)
          ? ozone_player_target(&box, x, y) : OZ_PLAYER_NONE;
@@ -411,6 +418,8 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
             gfx_thumbnail_seek(&ozone_side_media,
                   ozone_player_seek_time(&box, x, state.duration_us), now);
       }
+      else if (target == OZ_PLAYER_PREVIOUS || target == OZ_PLAYER_NEXT)
+         ozone_player_step(p, target == OZ_PLAYER_PREVIOUS ? -1 : 1);
       else if (target == OZ_PLAYER_FOCUS)
          p->focus = p->focus ? 0 : 1;
       else if (target == OZ_PLAYER_STOP)
@@ -445,8 +454,24 @@ static void ozone_player_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    gfx_display_set_alpha(bg, 1.0f);
    gfx_display_draw_quad(disp, userdata, dims, b.x, b.y,
          VIDEO_SCALE_PACK(b.w, b.h), dims, bg, NULL);
+   if (view->directions)
+   {
+      int edge = MIN(b.row, b.w / 4);
+      float ink[16];
+      ozone_home_tint(ink, 0x28C8A1);
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      for (i = 0; i < 2; i++)
+      {
+         gfx_display_set_alpha(ink, (view->directions & (1u << i)) ? 1.0f : 0.25f);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix,
+               i ? OZ_VIEW_NEXT : OZ_VIEW_PREVIOUS,
+               b.x + (i ? b.w - edge / 2 : edge / 2), b.y + b.row / 2, edge, ink);
+      }
+      gfx_display_blend_end(disp->dispctx, userdata);
+   }
    ozone_home_text(ozone, dims, view->title, cx, b.y + b.row / 2,
-         width, ozone->theme->text_rgba, false);
+         view->directions ? b.w - 2 * MIN(b.row, b.w / 4) : width,
+         ozone->theme->text_rgba, false);
    gfx_thumbnail_draw(userdata, dims, &ozone_side_media, b.x + pad, b.y + b.row,
          VIDEO_SCALE_PACK(width, b.h - 5 * b.row), GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);

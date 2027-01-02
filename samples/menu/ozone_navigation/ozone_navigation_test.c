@@ -3478,6 +3478,10 @@ static void check_video_views(ozone_handle_t *ozone)
    gfx_thumbnail_init_blank(&ozone_side_media);
    {
       ozone_player_box_t box = { 100, 50, 240, 420, 40, 350 };
+      CHECK(ozone_player_target(&box, 101, 70) == OZ_PLAYER_PREVIOUS
+            && ozone_player_target(&box, 220, 70) == OZ_PLAYER_TITLE
+            && ozone_player_target(&box, 339, 70) == OZ_PLAYER_NEXT,
+            "Track buttons flank the side player title");
       CHECK(ozone_player_target(&box, 220, 310) == OZ_PLAYER_SEEK
             && ozone_player_target(&box, 220, 350) == OZ_PLAYER_PAUSE
             && ozone_player_target(&box, 220, 390) == OZ_PLAYER_STOP,

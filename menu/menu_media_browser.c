@@ -280,6 +280,42 @@ const char *menu_media_queue_name(const menu_media_queue_t *queue, unsigned posi
       ? queue->names[position - 1] : NULL;
 }
 
+/* Step a player that outlives the browser selection. */
+bool menu_media_queue_play_adjacent(menu_media_queue_t *queue, int direction,
+      gfx_thumbnail_t *player, char *title, size_t title_len)
+{
+   const char *name;
+   char *path;
+   size_t next, size;
+   bool opened = true;
+   if (!player || !direction || !(menu_media_queue_directions(queue)
+            & (direction < 0 ? 1u : 2u)))
+      return false;
+   next = direction < 0 ? queue->position - 1 : queue->position + 1;
+   name = queue->names[next];
+   size = strlen(queue->directory) + strlen(name) + 2;
+   if (!(path = (char*)malloc(size)))
+      return false;
+   fill_pathname_join_special(path, queue->directory, name, size);
+#ifdef HAVE_AUDIOMIXER
+   if (menu_media_music_supported(name))
+      opened = gfx_thumbnail_request_music_file(path, player);
+   else
+#endif
+   if (image_type_is_movie(image_texture_get_type(name)))
+      gfx_thumbnail_request_file(path, player,
+            config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
+   else
+      opened = false;
+   free(path);
+   if (opened)
+   {
+      queue->position = next;
+      strlcpy(title, name, title_len);
+   }
+   return opened;
+}
+
 bool menu_media_queue_step(
       menu_media_queue_t *queue, struct menu_state *menu_st, int direction)
 {

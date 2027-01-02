@@ -228,6 +228,9 @@ void menu_media_queue_prepare(menu_media_queue_t *queue, struct gfx_music_player
 void menu_media_queue_free(menu_media_queue_t *queue);
 void menu_media_queue_position(const menu_media_queue_t *queue, unsigned *position, unsigned *count);
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
+/* Step a player that outlives the browser selection. */
+bool menu_media_queue_play_adjacent(menu_media_queue_t *queue, int direction,
+      gfx_thumbnail_t *player, char *title, size_t title_len);
 /* One-based like menu_media_queue_position. Names live with the queue. */
 const char *menu_media_queue_name(const menu_media_queue_t *queue, unsigned position);
 bool menu_media_queue_select(menu_media_queue_t *queue,
