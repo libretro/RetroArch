@@ -250,10 +250,11 @@ typedef struct android_input
    state_device_t pad_states[MAX_USERS];        /* int alignment */
    uint32_t mouse_pos;     /* VIDEO_POS_PACK */
    uint32_t mouse_viewport_screen_pos;   /* VIDEO_POS_PACK */
-   uint32_t mouse_viewport_pos;          /* VIDEO_POS_PACK */
+   int mouse_map_x, mouse_map_y;
    uint32_t mouse_delta;   /* VIDEO_POS_PACK */
    int mouse_l, mouse_r, mouse_m, mouse_wu, mouse_wd;
    bool mouse_activated;
+   bool mouse_map_pending;
    unsigned pads_connected;
    unsigned pointer_count;
    sensor_t accelerometer_state;                /* float alignment */
@@ -1470,8 +1471,6 @@ static INLINE void android_mouse_calculate_deltas(android_input_t *android,
    float y_min   = 0;
    float y_max   = (float)video_height;
 
-   struct video_viewport vp = {0};
-
    /* AINPUT_SOURCE_MOUSE_RELATIVE is available on Oreo (SDK 26) and newer,
     * it passes the relative coordinates in the regular X and Y parts.
     * NOTE: AINPUT_SOURCE_* defines have multiple bits set so do full check */
@@ -1514,11 +1513,11 @@ static INLINE void android_mouse_calculate_deltas(android_input_t *android,
    if (!x) x = VIDEO_POS_X(android->mouse_pos) + x_delta;
    if (!y) y = VIDEO_POS_Y(android->mouse_pos) + y_delta;
 
-   {
-      input_driver_translate_coord_viewport_confined_wrap(&vp,
-            (int) x, (int) y, &android->mouse_viewport_pos,
-            &android->mouse_viewport_screen_pos);
-   }
+   /* Keep the pre-clamp point for the lightgun and screen mouse.
+    * Each move still starts at the preceding clamped position. */
+   android->mouse_map_x       = (int)x;
+   android->mouse_map_y       = (int)y;
+   android->mouse_map_pending = true;
 
    /* x and y are used for the screen mouse, so we want
     * to avoid values outside of the viewport resolution */
@@ -3260,6 +3259,17 @@ static void android_input_poll_events(android_input_t *android,
    }
    if (android_input_ring_reader_end(&ring))
       retro_eventcount_notify(&r->room);
+
+   /* Only the last point in the consumed part of the ring is read. */
+   if (android->mouse_map_pending)
+   {
+      struct video_viewport vp = {0};
+      uint32_t pos;
+      android->mouse_map_pending = false;
+      input_driver_translate_coord_viewport_confined_wrap(&vp,
+            android->mouse_map_x, android->mouse_map_y, &pos,
+            &android->mouse_viewport_screen_pos);
+   }
 }
 
 static void android_input_poll_user(android_input_t *android)
