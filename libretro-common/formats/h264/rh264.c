@@ -6867,46 +6867,48 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
    return 0;
 }
 
-/* The sequence's DPB and output queue for the current geometry, then
- * the current context's working frame. The DPB is remade only when
- * the geometry changed; a context arriving at a geometry the sequence
- * already has takes only its own frame. */
-static int rh264_frame_alloc_if_needed(rh264_video *v)
+static void rh264_video_leave_picture(rh264_video *v, int *got_pic);
+static void rh264_video_close_pair(rh264_video *v);
+
+/* The sequence's DPB for the current parameter set, then the current
+ * context's working frame. The DPB is remade only when the geometry or
+ * its size changed; a context arriving at a geometry the sequence
+ * already has takes only its own frame. Pictures of the old sequence
+ * that wait to be shown stay in the output queue, ahead of the new
+ * one's, each slot with a frame of its own geometry. */
+static int rh264_frame_alloc_if_needed(rh264_video *v, int *got_pic)
 {
+   int i, d, n = v->sps.max_num_ref_frames;
    if (!v->have_sps) return -1;
+   if (n < 1) n = 1;
+   if (n > RH264_MAX_REFS) n = RH264_MAX_REFS;
+   if (v->sps.vui_num_reorder >= 0) d = v->sps.vui_num_reorder;
+   else if (v->sps.profile_idc == 66) d = 0;
+   else d = v->sps.max_num_ref_frames;
+   if (d > RH264_MAX_REFS) d = RH264_MAX_REFS;
+   if (d < 0) d = 0;
    if (v->alloc_w != v->sps.frame_width || v->alloc_h != v->sps.frame_height ||
-       (v->dpb_size && !rh264_frame_matches_sps(&v->dpb[0], &v->sps)))
+       v->dpb_size != n || !rh264_frame_matches_sps(&v->dpb[0], &v->sps))
    {
-      int n = v->sps.max_num_ref_frames, i;
-      /* a picture of the old geometry still open has no place in the
-       * new DPB, nor has the other field of one */
+      /* the picture still open belongs to the DPB and queue as they were */
+      if (v->threaded)
+         rh264_video_leave_picture(v, got_pic);
+      if (v->pair_open)
+         rh264_video_close_pair(v);
       v->cur->pic_open = 0;
-      v->pair_open     = 0;
-      v->pair_slot     = -1;
-      if (n < 1) n = 1;
-      if (n > RH264_MAX_REFS) n = RH264_MAX_REFS;
       for (i = 0; i < v->dpb_size; i++) rh264_frame_free(&v->dpb[i]);
+      v->dpb_size = 0;
+      v->dpb_len  = 0;
       for (i = 0; i < n; i++)
          if (rh264_frame_alloc(&v->dpb[i], &v->sps, RH264_FRAME_ALLOC_REF) != 0) return -1;
       v->dpb_size = n;
-      v->dpb_len  = 0;
-      for (i = 0; i < RH264_OUT_SLOTS; i++)
-      { rh264_frame_free(&v->out[i]); v->out_used[i] = 0; }
-      v->out_len = 0; v->out_show = -1;
       v->max_lt_idx = -1;
       v->have_ref = 0;
-      {
-         int d;
-         if (v->sps.vui_num_reorder >= 0) d = v->sps.vui_num_reorder;
-         else if (v->sps.profile_idc == 66) d = 0;
-         else d = v->sps.max_num_ref_frames;
-         if (d > RH264_MAX_REFS) d = RH264_MAX_REFS;
-         if (d < 0) d = 0;
-         v->reorder_delay = d;
-      }
+      v->idr_gen++;
       v->alloc_w = v->sps.frame_width;
       v->alloc_h = v->sps.frame_height;
    }
+   v->reorder_delay = d;
    /* The context is readied when its picture opens (rh264_video_next_ctx);
     * here only a first frame, for a slice arriving before any open. */
    if (!v->cur->f.Yb)
@@ -10235,8 +10237,9 @@ static void rh264_out_queue(rh264_video *v, int poc)
    /* Field pictures reach the output queue only once both fields are
     * complete. Share the working block just as for a frame picture.
     * The next picture takes writable planes in rh264_ctx_prepare(). */
-   if (!v->out[slot].meta &&
-       rh264_frame_alloc(&v->out[slot], &v->sps, RH264_FRAME_ALLOC_SHELL) != 0)
+   if ((!v->out[slot].meta
+            || !rh264_frame_matches_sps(&v->out[slot], &v->cur->sps))
+         && rh264_frame_alloc(&v->out[slot], &v->cur->sps, RH264_FRAME_ALLOC_SHELL) != 0)
       return;
    rh264_share_picture_planes(v, &v->out[slot]);
    v->out[slot].w = v->cur->f.w; v->out[slot].h = v->cur->f.h;
@@ -10426,6 +10429,17 @@ static int rh264_video_next_ctx(rh264_video *v)
    return rh264_ctx_prepare(v, v->cur);
 }
 
+/* On a pool the picture leaving decodes there from here on; its place in
+ * the sequence is settled now, with its rows still counting up. */
+static void rh264_video_leave_picture(rh264_video *v, int *got_pic)
+{
+   rh264_video_post_picture(v);
+   rh264_video_finish_picture(v, got_pic);
+   if (v->pend_shown)
+      *got_pic = 1;
+   v->pend_shown = 0;
+}
+
 /* A picture's first slice opens it: on a context of its own, or for the
  * second field of a pair in the frame the first one left half filled.
  * The picture leaving is sequenced on the way, which needs it still
@@ -10436,15 +10450,7 @@ static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
    int fld = sh->field_pic_flag ? (sh->bottom_field_flag ? 2 : 1) : 0;
    int second;
    if (v->threaded)
-   {
-      /* The picture leaving decodes on the pool from here; its place in
-       * the sequence is settled now, with its rows still counting up. */
-      rh264_video_post_picture(v);
-      rh264_video_finish_picture(v, got_pic);
-      if (v->pend_shown)
-         *got_pic = 1;
-      v->pend_shown = 0;
-   }
+      rh264_video_leave_picture(v, got_pic);
    second = fld && v->pair_open && v->pair_frame_num == sh->frame_num
          && v->cur_field && v->cur_field != fld;
    if (second)
@@ -12572,7 +12578,7 @@ static int rh264_video_handle_slice_nal(rh264_video *v, const uint8_t *nal,
       if (!v->have_sps || !v->have_pps) return -1;
       if (rh264_separate_parent(v))
          return rh264_decode_separate(v, nal, nl, got_pic);
-      if (rh264_frame_alloc_if_needed(v) != 0) return -1;
+      if (rh264_frame_alloc_if_needed(v, got_pic) != 0) return -1;
       if (type == 5)
       { if (rh264_video_decode_idr(v, nal, nl, got_pic) != 0) return -1; }
       else
@@ -13460,7 +13466,7 @@ static void rh264_state_run(rh264_state_io *io, rh264_video *v, int component)
       return;
    if (io->src)
    {
-      int k;
+      int k, got = 0;
       if (geo[2] < 0 || geo[2] > RH264_MAX_REFS || (geo[0] > 0 && !v->have_sps))
       {
          io->fail = 1;
@@ -13473,7 +13479,7 @@ static void rh264_state_run(rh264_state_io *io, rh264_video *v, int component)
       if (geo[0] > 0)
       {
          v->alloc_w = -1;
-         if (rh264_frame_alloc_if_needed(v) != 0 || v->dpb_size != geo[2]
+         if (rh264_frame_alloc_if_needed(v, &got) != 0 || v->dpb_size != geo[2]
                || v->alloc_w != geo[0] || v->alloc_h != geo[1])
          {
             io->fail = 1;
@@ -13563,6 +13569,14 @@ static int rh264_state_ready(rh264_video *v)
    for (k = 0; k < 3; k++)
       if (v->plane_dec[k] && !rh264_state_ready(v->plane_dec[k]))
          return 0;
+   /* a state holds pictures of the sequence's one geometry */
+   for (k = 0; k < RH264_OUT_SLOTS; k++)
+      if (v->out[k].meta && !rh264_frame_matches_sps(&v->out[k], &v->sps))
+      {
+         if (v->out_used[k] || k == v->out_show)
+            return 0;
+         rh264_frame_free(&v->out[k]);   /* shown, and not needed again */
+      }
    /* A threaded decoder holds its last picture open until the next one
     * opens. Between access units it is whole: it is closed here, and
     * shown when the next one opens, as it would have been. */

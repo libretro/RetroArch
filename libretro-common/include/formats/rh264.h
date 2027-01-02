@@ -134,7 +134,8 @@ int rh264_video_drain(rh264_video *v);
  * pictures after it predict from and how they are ordered for output.
  * Pictures still decoding on a pool are finished first, so call these
  * between access units only. Size is 0 when
- * there is none to give: half a field pair, or a hardware session.
+ * there is none to give: half a field pair, pictures still to be shown
+ * of a size the stream has left, or a hardware session.
  * Save writes it and returns the bytes written, 0 if @size is short.
  * Load takes it into a software decoder, which then decodes on exactly
  * as the saved one would; on -1 the decoder starts over, as at a seek. */

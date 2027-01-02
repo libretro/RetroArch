@@ -79,15 +79,19 @@ static rh264_video *reload(rh264_video *v, result_t *r)
    return n;
 }
 
-/* One access unit at a time. */
+static void clear(result_t *r)
+{
+   r->hash   = ((uint64_t)0xcbf29ce4u << 32) | 0x84222325u;
+   r->frames = 0;
+   r->saves  = 0;
+}
+
+/* One access unit at a time, adding to what @r has. */
 static int decode(const stream_t *s, void *pool, int threads, int states,
       result_t *r)
 {
    size_t at = 0, i;
    rh264_video *v = rh264_video_open();
-   r->hash   = ((uint64_t)0xcbf29ce4u << 32) | 0x84222325u;
-   r->frames = 0;
-   r->saves  = 0;
    if (v && threads > 1)
       rh264_video_set_thread_pool(v, pool, threads);
    for (i = 1; v && i <= s->size; i++)
@@ -120,11 +124,50 @@ static int check(const stream_t *s, const char *how, void *pool, int threads,
       int states)
 {
    result_t r;
-   int ok = decode(s, pool, threads, states, &r) == 0
+   int ok;
+   clear(&r);
+   ok = decode(s, pool, threads, states, &r) == 0
          && r.frames == s->frames && (!states || r.saves * 3 >= r.frames)
          && r.hash == (((uint64_t)s->hi << 32) | s->lo);
    printf("  %-16s %-12s %s\n", s->name, how, ok ? "ok" : "FAIL");
    return !ok;
+}
+
+/* All the streams as one, which changes its size, its format and how many
+ * references it holds on the way: no picture may be lost at the seams. */
+static int check_joined(const stream_t *s, size_t n, void *pool)
+{
+   size_t i, at = 0;
+   int fails  = 0;
+   stream_t all;
+   result_t want;
+   uint8_t *data;
+   memset(&all, 0, sizeof(all));
+   clear(&want);
+   for (i = 0; i < n; i++)
+   {
+      all.size += s[i].size;
+      if (decode(&s[i], NULL, 1, 0, &want) != 0)
+         return 1;
+   }
+   if (!(data = (uint8_t*)malloc(all.size)))
+      return 1;
+   for (i = 0; i < n; i++)
+   {
+      memcpy(data + at, s[i].data, s[i].size);
+      at += s[i].size;
+   }
+   all.name   = "all in one";
+   all.data   = data;
+   all.frames = want.frames;
+   all.hi     = (uint32_t)(want.hash >> 32);
+   all.lo     = (uint32_t)want.hash;
+   fails += check(&all, "one thread", NULL, 1, 0);
+   fails += check(&all, "savestates", NULL, 1, 1);
+   if (pool)
+      fails += check(&all, "pool of 4", pool, 4, 0);
+   free(data);
+   return fails;
 }
 
 /* All of a test's streams; returns the process's exit code. */
@@ -147,6 +190,7 @@ static int check_all(const char *test, const stream_t *s, size_t n)
          fails += check(&s[i], "pool of 4", pool, 4, 0);
 #endif
    }
+   fails += check_joined(s, n, pool);
 #ifdef HAVE_THREADS
    tpool_destroy((tpool_t*)pool);
 #endif
