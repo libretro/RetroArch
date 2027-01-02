@@ -921,11 +921,13 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
       quick_layout.font = NULL;
       quick_layout.generation = font_driver_get_generation();
    }
-   /* The GL font renderers otherwise submit each row separately.
+   /* Gather labels on backends that otherwise submit each row separately.
     * Slot thumbnails interleave with text and must keep their draw order. */
    batch_labels = !q->preview_width && !font->block_bound &&
          (disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_OPENGL ||
-          disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_OPENGL_CORE) &&
+          disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_OPENGL_CORE ||
+          disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_DIRECT3D11 ||
+          disp_get_ptr()->dispctx->type == GFX_VIDEO_DRIVER_DIRECT3D12) &&
          font->renderer && font->renderer->bind_block && font->renderer->flush;
    /* Some font backends leave blending disabled. Submit the masks
     * together before any text changes the graphics state. */
