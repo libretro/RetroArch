@@ -15,6 +15,8 @@ TARGET_TEST2 := rh264_state_test
 TARGET_KERNELS := rh264_kernels_test
 # Interlaced video in macroblock pairs, against ffmpeg's output.
 TARGET_MBAFF := rh264_mbaff_test
+# And coded one field at a time, alone and mixed with frames.
+TARGET_FIELD := rh264_field_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -33,6 +35,8 @@ STATE_SOURCES := rh264_state_test.c $(filter-out rh264_lossless_test.c,$(SOURCES
 STATE_OBJS    := $(call sample_objs,$(STATE_SOURCES:.c=.o))
 MBAFF_SOURCES := rh264_mbaff_test.c $(filter-out rh264_lossless_test.c,$(SOURCES))
 MBAFF_OBJS    := $(call sample_objs,$(MBAFF_SOURCES:.c=.o))
+FIELD_SOURCES := rh264_field_test.c $(filter-out rh264_lossless_test.c,$(SOURCES))
+FIELD_OBJS    := $(call sample_objs,$(FIELD_SOURCES:.c=.o))
 NOTHREADS_SOURCES := $(filter-out %/rthreads.c %/retro_eventcount.c %/tpool.c,$(SOURCES))
 NOTHREADS_OBJS    := $(call sample_objs,$(NOTHREADS_SOURCES:.c=.nt.o))
 VOLATILE_OBJS     := $(call sample_objs,$(SOURCES:.c=.vo.o))
@@ -51,7 +55,7 @@ endif
 
 LDLIBS += -lm -lpthread
 
-all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2) $(TARGET_KERNELS) $(TARGET_MBAFF)
+all: $(TARGET) $(TARGET_TEST) $(TARGET_VOLATILE) $(TARGET_HW) $(TARGET_TEST2) $(TARGET_KERNELS) $(TARGET_MBAFF) $(TARGET_FIELD)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -71,6 +75,11 @@ $(TARGET_TEST2): $(STATE_OBJS)
 
 $(TARGET_MBAFF): $(MBAFF_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+$(TARGET_FIELD): $(FIELD_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+$(filter %_test.o,$(MBAFF_OBJS) $(FIELD_OBJS)): rh264_stream_check.h
 
 # The decoder is part of the test, for its kernels; what a build leaves
 # of it is unused.
@@ -106,6 +115,6 @@ clean:
 	rm -f $(TARGET) $(OBJS) $(TARGET_TEST) $(NOTHREADS_OBJS) \
 	   $(TARGET_VOLATILE) $(VOLATILE_OBJS) $(TARGET_HW) $(HW_OBJS) \
 	   $(TARGET_TEST2) $(STATE_OBJS) $(TARGET_KERNELS) \
-	   $(TARGET_MBAFF) $(MBAFF_OBJS)
+	   $(TARGET_MBAFF) $(MBAFF_OBJS) $(TARGET_FIELD) $(FIELD_OBJS)
 
 .PHONY: clean

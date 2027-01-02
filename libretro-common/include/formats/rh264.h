@@ -41,9 +41,11 @@
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
  * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
- * redundant pictures; field-coded B and CABAC pictures. Interlaced
- * video coded as frames of macroblock pairs, each pair frame or field
- * coded (MBAFF), decodes in full, as do CAVLC I/P field pictures.
+ * redundant pictures. Interlaced video decodes however it is coded: as
+ * pictures of one field each, as frames of macroblock pairs, each pair
+ * frame or field coded (MBAFF), and as any mix of these and plain frames.
+ * A picture handed out is always a whole frame; a field whose partner is
+ * missing fills in for it.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
  * libopenh264 (verified prefix-free); no table is hand-transcribed.

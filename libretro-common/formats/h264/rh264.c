@@ -67,13 +67,13 @@
  * modifications), weighted and implicit bi-prediction, spatial and
  * temporal direct; the in-loop deblocking filter; POC types 0/1/2
  * with display-order output; Annex-B and length-prefixed AVCC input.
- * Frames of macroblock pairs, each frame or field coded (MBAFF), decode,
- * as do CAVLC I/P field pictures.
+ * Interlaced video decodes however it is coded: as pictures of one field
+ * each, as frames of macroblock pairs, each pair frame or field coded
+ * (MBAFF), and as any mix of these and plain frames.
  *
  * Jointly coded pictures support unequal component depths. Separate colour
  * planes all use the luma depth. Unsupported syntax includes SP/SI switching
- * slices, FMO/ASO, redundant pictures, and field-coded B and CABAC
- * pictures.
+ * slices, FMO/ASO, and redundant pictures.
  * Constrained Baseline encoding lives
  * in rh264_encode.c. Out-of-scope streams are
  * refused at the parameter-set or slice level rather than decoded
@@ -568,6 +568,7 @@ static void rh264_resolve_scaling(const rh264_sps *s, const rh264_pps *p,
 /* ==================== rh264_slice.h ==================== */
 enum { RH264_SLICE_P=0,RH264_SLICE_B=1,RH264_SLICE_I=2,RH264_SLICE_SP=3,RH264_SLICE_SI=4 };
 #define RH264_MAX_REFS 16
+#define RH264_FIELDS_LONG 2   /* where dpb_fields keeps the long-term marks */
 #define RH264_OUT_SLOTS (RH264_MAX_REFS+2)
 typedef struct { int first_mb_in_slice,slice_type,pic_parameter_set_id,frame_num,
    idr_pic_id,poc_lsb,slice_qp,disable_deblocking_filter_idc,is_idr,
@@ -612,15 +613,12 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
          sh->poc_bottom_delta=rh264_se(b);
    } else if(sps->pic_order_cnt_type==1&&!sps->poc_type1_always_zero){
       sh->poc1_delta0=rh264_se(b);
-      if(pps->pic_order_present_flag) sh->poc1_delta1=rh264_se(b);
+      if(pps->pic_order_present_flag&&!sh->field_pic_flag)
+         sh->poc1_delta1=rh264_se(b);
    }
    sh->num_ref_idx_l0=1; sh->num_ref_idx_l1=1;
    if(sh->slice_type==RH264_SLICE_B)
       sh->direct_spatial_mv_pred_flag=rh264_u1(b);
-   /* Temporal direct prediction scales motion by picture order count
-    * distances that are derived differently for fields; only the
-    * spatial mode is handled for field pictures. */
-
    if(sh->slice_type==RH264_SLICE_P||sh->slice_type==RH264_SLICE_SP
          ||sh->slice_type==RH264_SLICE_B){
       /* num_ref_idx_active_override_flag + ref_pic_list_modification (7.3.3). */
@@ -741,10 +739,6 @@ static int rh264_parse_slice_header_adv(rh264_bits *b,int nal_unit_type,int nal_
          sh->slice_alpha_c0_offset=rh264_se(b)*2;
          sh->slice_beta_offset=rh264_se(b)*2; }
    }
-   if (sps->chroma_format_idc && sps->bit_depth_luma != sps->bit_depth_chroma &&
-       sh->field_pic_flag &&
-       (pps->entropy_coding_mode_flag || sh->slice_type == RH264_SLICE_B))
-      return 0;
    return 1;
 }
 
@@ -1437,8 +1431,8 @@ typedef struct {
                            * in a pair macroblock's view, its neighbours
                            * (RH264_NB_*) */
    size_t plane_len;      /* the plane block's length, for a fresh one */
-   struct rh264_mv_s *mvg_meta, *mvg2_meta; /* the grids carved out of meta */
-   int mvg_shared;        /* mvg/mvg2 are one counted block, not meta's */
+   struct rh264_mv_s *mvg_meta, *mvg2_meta; /* the slot's own grids, one per parity */
+   int mvg_shared;        /* mvg/mvg2 are one block, a frame picture's */
    size_t mvg_cells;      /* cells per grid, for making the frame's own */
    /* chroma rows per macroblock: 8 for 4:2:0, 16 for 4:2:2 and 4:4:4,
     * where chroma keeps the luma height */
@@ -3429,21 +3423,26 @@ typedef struct rh264_bctx_s {
    const rh264_frame *l0[34], *l1[34];
    int l0poc[34], l1poc[34];
    signed char pid0[34], pid1[34];
+   uint8_t lt0[34], lt1[34];  /* long-term references */
    int n0, n1;
    int currpoc;
    int direct_spatial;
    int d8x8;                  /* SPS direct_8x8_inference_flag */
    int wbidc;                 /* PPS weighted_bipred_idc */
    const rh264_mv *colg;      /* motion grid of RefPicList1[0] */
-   signed char w1imp[32][32]; /* implicit list 1 weight, list 0 = 64 - w1 */
+   signed char w1imp[32][32]; /* implicit list 1 weight (-64..128) less
+                               * 32; list 0's is 64 - w1 */
    int mvscale[32];           /* temporal DistScaleFactor per l0 index, 9999 = copy */
-   /* a picture of macroblock pairs: each frame's two field order
+   /* where fields come into it (pair): each frame's two field order
     * counts, the picture's own, and the kind of macroblock these lists
     * are for - 0 a frame's, 1 or 2 a top or bottom field's, which point
-    * back at the frame's.  colpar is the field of RefPicList1[0] nearer
-    * in time, colg2 its bottom field's grid where the two fields were
-    * coded as pictures. */
-   int pair, field, colpar;
+    * back at the frame's (frame, NULL in a field picture).  colpar is
+    * the field of RefPicList1[0] nearer in time, colg2 its bottom
+    * field's grid where the two fields were coded as pictures, and
+    * colfld says that a field picture's RefPicList1[0] was one too.
+    * l0frame holds the order count of the frame a field is from. */
+   int pair, field, colpar, colfld;
+   int l0frame[34];
    int l0fpoc[34][2], l1fpoc[34][2], curfpoc[2];
    const struct rh264_bctx_s *frame;
    const rh264_mv *colg2;
@@ -3909,6 +3908,11 @@ static const rh264_mv *rh264_pair_col(const rh264_bctx *bc, int gw,
    const int x    = mbx * 4 + ((bx4 >> 1) ? 3 : 0);
    const rh264_mv *g;
    int cfield, r;
+   if (bc->colfld)
+   {
+      *scale = 0;
+      return bc->colg + (size_t)(pr * 4 + half * 3) * gw + x;
+   }
    if (bc->colg2)
    {
       /* a pair of field pictures, each with a grid of its own */
@@ -3938,6 +3942,17 @@ static int rh264_pair_map(const rh264_bctx *bc, int poc, int parity,
 {
    int i;
    const rh264_bctx *fr = bc->field ? bc->frame : bc;
+   if (!fr)
+   {
+      /* a field picture lists the fields themselves */
+      if (scale < 0)
+         parity = bc->field - 1;
+      for (i = 0; i < bc->n0; i++)
+         if ((bc->pid0[i] & 1) == parity
+               && (scale < 0 ? bc->l0frame[i] : bc->l0poc[i]) == poc)
+            return i;
+      return -1;
+   }
    for (i = 0; i < fr->n0; i++)
    {
       if (scale < 0 || (!scale && !bc->field))
@@ -4274,7 +4289,8 @@ static void rh264_b_setup_scales(rh264_bctx *bc)
       {
          td = bc->l1poc[j] - bc->l0poc[i];
          if (td < -128) td = -128; else if (td > 127) td = 127;
-         if (td == 0) { bc->w1imp[i][j] = 32; continue; }
+         if (td == 0 || bc->lt0[i] || bc->lt1[j])
+         { bc->w1imp[i][j] = 0; continue; }
          tb = bc->currpoc - bc->l0poc[i];
          if (tb < -128) tb = -128; else if (tb > 127) tb = 127;
          tx = (16384 + (td < 0 ? (-td) / 2 : td / 2)) / td;
@@ -4282,11 +4298,11 @@ static void rh264_b_setup_scales(rh264_bctx *bc)
          if (dsf < -1024) dsf = -1024; else if (dsf > 1023) dsf = 1023;
          dsf >>= 2;
          if (dsf < -64 || dsf > 128) dsf = 32;
-         bc->w1imp[i][j] = (signed char)dsf;
+         bc->w1imp[i][j] = (signed char)(dsf - 32);
       }
       td = bc->l1poc[0] - bc->l0poc[i];
       if (td < -128) td = -128; else if (td > 127) td = 127;
-      if (td == 0) bc->mvscale[i] = 9999;
+      if (td == 0 || bc->lt0[i]) bc->mvscale[i] = 9999;
       else
       {
          tb = bc->currpoc - bc->l0poc[i];
@@ -4440,7 +4456,7 @@ static void rh264_b_pred_block(rh264_frame *f, const rh264_bctx *bc,
       }
       else if (bc->wbidc == 2)
       {
-         int w1 = bc->w1imp[r0 > 31 ? 31 : r0][r1 > 31 ? 31 : r1];
+         int w1 = bc->w1imp[r0 > 31 ? 31 : r0][r1 > 31 ? 31 : r1] + 32;
          int w0 = 64 - w1;
          if (w1 == 32)
          {
@@ -4576,7 +4592,7 @@ static int rh264_b_direct_cells(const rh264_bctx *bc, rh264_mv *mvg,
       if (r0 < 0 && r1 < 0) { r0 = 0; r1 = 0; m0x = m0y = m1x = m1y = 0; }
       else
       {
-         int colzero = rh264_col_zero(col);
+         int colzero = !bc->lt1[0] && rh264_col_zero(col);
          if (r0 < 0) { m0x = m0y = 0; }
          else if (colzero && r0 == 0) { m0x = m0y = 0; }
          if (r1 < 0) { m1x = m1y = 0; }
@@ -6030,12 +6046,9 @@ typedef struct rh264_pic_ctx
    {
       rh264_slice_hdr sh;
       rh264_bctx      bc;
-      const rh264_frame *ordered[RH264_MAX_REFS];
-      int opoc[RH264_MAX_REFS], opn[RH264_MAX_REFS];
-      int oslot[RH264_MAX_REFS];
-      int l0slot[34], l1slot[34];
-      int lpn0[34], lpn1[34];
-      int lpn[34], l0poc[34];
+      /* DPB slots, on their way to being lists */
+      int below[RH264_MAX_REFS], above[RH264_MAX_REFS], order[RH264_MAX_REFS];
+      int l0poc[34];
       signed char picid[34];
       const rh264_frame *l0[34];   /* a P slice's list, once built */
       rh264_cabac cb;
@@ -6184,23 +6197,19 @@ struct rh264_video
    int32_t    pend_mmco_a[RH264_MAX_REFS*2], pend_mmco_b[RH264_MAX_REFS*2];
    int        pend_idr_ltr;     /* IDR long_term_reference_flag           */
    signed char dpb_lt[RH264_MAX_REFS]; /* long_term_frame_idx/slot; -1 short */
-   /* Which fields of each stored frame hold decoded data: bit 0 top,
-    * bit 1 bottom.  A frame picture sets both; the two fields of a
-    * complementary pair fill one entry between them. */
+   /* Which fields of each stored frame are marked as references: bit 0
+    * top, bit 1 bottom, and RH264_FIELDS_LONG above them which of those
+    * are long-term ones, all under the frame's one index in dpb_lt.  A
+    * frame picture sets both; the two fields of a complementary pair
+    * fill one entry between them. */
    uint8_t     dpb_fields[RH264_MAX_REFS];
    /* Each field of a stored pair carries its own order count; dpb_poc
     * keeps the frame's (the smaller of the two), which is what frame
     * references compare against. */
    int         dpb_poc_fld[RH264_MAX_REFS][2];
-   /* Reference field views handed to the slice decoders; each aliases a
-    * stored frame with field strides. */
-   rh264_frame fieldview[68];   /* both B lists need their own views */
-   /* Identity of each view's picture, stable across lists: deblocking
-    * compares these to ask whether two blocks used the same reference,
-    * and the same field can sit at different view slots in list 0 and
-    * list 1.  Frames use their buffer slot, fields 32 + slot*2 +
-    * parity, which cannot collide with it. */
-   signed char fieldview_id[68];
+   /* The fields of the stored frames as pictures, top then bottom for
+    * each slot (rh264_dpb_field). */
+   rh264_frame fieldview[2 * RH264_MAX_REFS];
    int        max_lt_idx;       /* MaxLongTermFrameIdx; -1 none allowed   */
    /* The hardware path's state, while the pictures decode on a
     * backend (rh264_video_set_hw); NULL otherwise. */
@@ -6458,24 +6467,10 @@ static void rh264_frame_init_neutral_chroma(rh264_frame *f)
       memset(f->Vb, 128, n);
    }
 }
-
-/* The first field remains interleaved at its original parity in the new
- * working block. The incoming field reconstructs the intervening rows. */
-static void rh264_copy_field_rows(uint8_t *dst, const uint8_t *src,
-      size_t row_bytes, int rows, int parity)
-{
-   int y;
-   for (y = parity; y < rows; y += 2)
-   {
-      size_t offset = (size_t)y * row_bytes;
-      memcpy(dst + offset, src + offset, row_bytes);
-   }
-}
-
 /* A frame about to be written into needs a block of its own: while
  * another holder shares the one it has, it takes a fresh one, keeping
  * the layout (the plane views are offsets into the block). */
-static int rh264_frame_own_planes(rh264_frame *f, int preserve_field)
+static int rh264_frame_own_planes(rh264_frame *f)
 {
    uint8_t *fresh;
    size_t o_ub, o_vb;
@@ -6490,19 +6485,6 @@ static int rh264_frame_own_planes(rh264_frame *f, int preserve_field)
    fresh = rh264_planes_new(f->plane_len);
    if (!fresh)
       return -1;
-   if (preserve_field)
-   {
-      int parity = f->field - 1;
-      rh264_copy_field_rows(fresh, f->Yb, RH264_OFF(f, (size_t)f->ysb),
-            f->mbh_frame * 16, parity);
-      if (!f->mono)
-      {
-         size_t bytes = RH264_OFF(f, (size_t)f->csb);
-         int rows = f->mbh_frame * f->cmbh;
-         rh264_copy_field_rows(fresh + o_ub, f->Ub, bytes, rows, parity);
-         rh264_copy_field_rows(fresh + o_vb, f->Vb, bytes, rows, parity);
-      }
-   }
    rh264_planes_release(f->planes);
    f->planes = fresh;
    f->Yb = fresh; f->Ub = fresh + o_ub; f->Vb = fresh + o_vb;
@@ -6515,9 +6497,8 @@ static int rh264_frame_own_planes(rh264_frame *f, int preserve_field)
  * treatment as its samples: one counted block, shared with the
  * picture's working grid rather than copied into the slot. A frame
  * picture's motion stands for both parities, so mvg and mvg2 point at
- * the one block; field pairs keep the copy into the frame's own
- * grids, which stay carved out of meta. mvg_shared says which the
- * slot holds, since only a counted block is released. */
+ * the one block (mvg_shared); the two fields of a pair each leave a
+ * grid of their own, which the slot holds as mvg_meta and mvg2_meta. */
 static rh264_mv *rh264_mvg_new(size_t cells)
 {
    return (rh264_mv*)rh264_block_new(cells * sizeof(rh264_mv));
@@ -6545,22 +6526,33 @@ static void rh264_frame_share_mvg(rh264_frame *dst, rh264_mv *g)
    dst->mvg_shared = 1;
 }
 
-/* A field about to be copied into the slot's grids needs the frame's
- * own, meta-carved ones back. */
+/* The slot's own grids, one per parity: what a field picture's motion
+ * and a loaded state's go into. They are counted blocks too. */
 static void rh264_frame_own_mvg(rh264_frame *f)
 {
    if (!f->mvg_meta && f->mvg_cells)
-   {
-      /* first field into this slot: the slot's own grids, one per
-       * parity, made now and kept with the frame */
       f->mvg_meta  = rh264_mvg_new(f->mvg_cells);
+   if (!f->mvg2_meta && f->mvg_cells)
       f->mvg2_meta = rh264_mvg_new(f->mvg_cells);
-   }
    if (f->mvg_shared)
       rh264_mvg_release(f->mvg);
    f->mvg        = f->mvg_meta;
    f->mvg2       = f->mvg2_meta;
    f->mvg_shared = 0;
+}
+
+/* A field picture's motion, in the grid it was decoded into, becomes
+ * the slot's for its parity; the slot's former one is let go. */
+static void rh264_frame_take_field_mvg(rh264_frame *f, rh264_mv *g, int field)
+{
+   rh264_mv **own = (field == 2) ? &f->mvg2_meta : &f->mvg_meta;
+   if (*own != g)
+   {
+      retro_atomic_fetch_add_int(&rh264_block_of(g)->refs, 1);
+      rh264_mvg_release(*own);
+      *own = g;
+   }
+   rh264_frame_own_mvg(f);
 }
 
 /* A reference list entry becomes a snapshot held by the context: the
@@ -6581,11 +6573,21 @@ static const rh264_frame *rh264_ctx_snapshot(rh264_pic_ctx *c,
    *d = *src;
    if (d->planes)
       retro_atomic_fetch_add_int(&rh264_block_of(d->planes)->refs, 1);
-   if (d->mvg_shared && d->mvg)
-      retro_atomic_fetch_add_int(&rh264_block_of(d->mvg)->refs, 1);
    /* the snapshot owns nothing carved out of the slot's meta */
    d->meta = NULL;
-   d->mvg_meta = NULL; d->mvg2_meta = NULL;
+   if (d->mvg_shared)
+   {
+      if (d->mvg)
+         retro_atomic_fetch_add_int(&rh264_block_of(d->mvg)->refs, 1);
+      d->mvg_meta = d->mvg2_meta = NULL;
+   }
+   else
+   {
+      if (d->mvg_meta)
+         retro_atomic_fetch_add_int(&rh264_block_of(d->mvg_meta)->refs, 1);
+      if (d->mvg2_meta)
+         retro_atomic_fetch_add_int(&rh264_block_of(d->mvg2_meta)->refs, 1);
+   }
    return d;
 }
 
@@ -6606,8 +6608,11 @@ static void rh264_ctx_release_refs(rh264_pic_ctx *c)
       rh264_planes_release(c->refs[i].planes);
       if (c->refs[i].mvg_shared)
          rh264_mvg_release(c->refs[i].mvg);
-      c->refs[i].planes = NULL;
-      c->refs[i].mvg    = NULL;
+      rh264_mvg_release(c->refs[i].mvg_meta);
+      rh264_mvg_release(c->refs[i].mvg2_meta);
+      c->refs[i].planes   = NULL;
+      c->refs[i].mvg      = NULL;
+      c->refs[i].mvg_meta = c->refs[i].mvg2_meta = NULL;
    }
    c->nrefs = 0;
 }
@@ -6681,8 +6686,8 @@ static int rh264_frame_alloc(rh264_frame *f, const rh264_sps *sps,
    grid      = (size_t)mbw * 4 * mbh * 4;
    mbs       = (size_t)mbw * mbh;
    /* A reference's own grids are made on demand (rh264_frame_own_mvg):
-    * a frame picture shares the working grid, and only a field pair
-    * copies into grids of its own. Carving them here allocated and
+    * a picture's working grid is shared into the slot, a field pair's
+    * as one for each parity. Carving them here allocated and
     * zeroed two full grids per slot that nothing used. */
    mvlen     = 0;
    (void)with_mv;
@@ -6817,6 +6822,22 @@ static int rh264_frame_matches_sps(const rh264_frame *f, const rh264_sps *s)
  * geometry: made when the context has none, made afresh when the
  * geometry changed under it, and otherwise made the context's own
  * again where the last picture left them shared. */
+/* A motion grid of the context's own to write, where the DPB holds the
+ * last picture's. */
+static int rh264_ctx_own_mvg(rh264_pic_ctx *c)
+{
+   rh264_mv *fresh;
+   if (!c->pic_mvg || rh264_mvg_refs(c->pic_mvg) <= 1)
+      return 0;
+   fresh = rh264_mvg_new((size_t)(c->f.mbw * 4) * (c->f.mbh_frame * 4));
+   if (!fresh)
+      return -1;
+   rh264_mvg_release(c->pic_mvg);
+   c->pic_mvg   = fresh;
+   c->slice_mvg = NULL;
+   return 0;
+}
+
 static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
 {
    if (c->f.Yb && rh264_frame_matches_sps(&c->f, &v->sps)
@@ -6824,16 +6845,9 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
               && c->alloc_h == v->sps.frame_height
               && (c->f.scr_mbaff || !v->sps.mb_adaptive_frame_field_flag))
    {
-      if (c->pic_mvg && rh264_mvg_refs(c->pic_mvg) > 1)
-      {
-         rh264_mv *fresh = rh264_mvg_new((size_t)(c->f.mbw * 4) * (c->f.mbh * 4));
-         if (!fresh)
-            return -1;
-         rh264_mvg_release(c->pic_mvg);
-         c->pic_mvg = fresh;
-         c->slice_mvg = NULL;
-      }
-      return rh264_frame_own_planes(&c->f, 0);
+      if (rh264_ctx_own_mvg(c) != 0)
+         return -1;
+      return rh264_frame_own_planes(&c->f);
    }
    if (rh264_frame_alloc(&c->f, &v->sps, RH264_FRAME_ALLOC_WORKING) != 0) return -1;
    free(c->mvg);
@@ -6864,6 +6878,11 @@ static int rh264_frame_alloc_if_needed(rh264_video *v)
        (v->dpb_size && !rh264_frame_matches_sps(&v->dpb[0], &v->sps)))
    {
       int n = v->sps.max_num_ref_frames, i;
+      /* a picture of the old geometry still open has no place in the
+       * new DPB, nor has the other field of one */
+      v->cur->pic_open = 0;
+      v->pair_open     = 0;
+      v->pair_slot     = -1;
       if (n < 1) n = 1;
       if (n > RH264_MAX_REFS) n = RH264_MAX_REFS;
       for (i = 0; i < v->dpb_size; i++) rh264_frame_free(&v->dpb[i]);
@@ -10079,7 +10098,11 @@ static int rh264_derive_poc(rh264_video *v, const rh264_slice_hdr *sh,
       if (!nal_ref_idc) expected += sps->poc1_offset_non_ref;
       top = expected + sh->poc1_delta0;
       bottom = top + sps->poc1_offset_ttb + sh->poc1_delta1;
-      poc = (top < bottom) ? top : bottom;
+      if (sh->bottom_field_flag)
+         /* a bottom field sends its own delta first */
+         poc = bottom = expected + sps->poc1_offset_ttb + sh->poc1_delta0;
+      else
+         poc = (sh->field_pic_flag || top < bottom) ? top : bottom;
       v->poc_top = top;
       v->poc_bot = bottom;
       v->fn_offset = fno;
@@ -10088,93 +10111,91 @@ static int rh264_derive_poc(rh264_video *v, const rh264_slice_hdr *sh,
    return poc;
 }
 
-/* Build a P field picture's reference list (8.2.4.2.2 with 8.2.4.2.5).
- * Stored frames are visited most-recent-first and their fields taken
- * alternately, starting with the parity of the picture being decoded;
- * a field holding no decoded data - the partner of the field being
- * decoded, most obviously - is skipped.  Each entry is a view aliasing
- * the stored frame with field strides, so the slice decoders read it
- * exactly as they read a frame. */
-/* Convert an ordered list of reference FRAMES (given as DPB slots) into
- * a list of reference FIELDS per 8.2.4.2.5: alternate between the
- * parities, taking the next available field of each in turn, starting
- * with the parity of the picture being decoded.  Views are written into
- * v->fieldview from base so two lists can coexist. */
-static int rh264_fields_from_slots(rh264_video *v, const int *slots,
-      int ns, const rh264_frame **out, int *opn, int base, int max)
+/* What a stored frame's fields are marked as: bit 0 the top field's,
+ * bit 1 the bottom's. A frame picture refers to frames whose fields
+ * are both marked alike. */
+static int rh264_dpb_short(const rh264_video *v, int s)
 {
-   int n = 0, want = v->cur_field, other = (want == 1) ? 2 : 1;
-   int isame = 0, iopp = 0, parity = want;
-   while (n < max)
+   return v->dpb_fields[s] & ~(v->dpb_fields[s] >> RH264_FIELDS_LONG) & 3;
+}
+
+static int rh264_dpb_long(const rh264_video *v, int s)
+{
+   return (v->dpb_fields[s] >> RH264_FIELDS_LONG) & 3;
+}
+
+/* A stored frame's field as a picture: a view of the frame's block with
+ * the field's line spacing, so the slice decoders read it exactly as
+ * they read a frame. Each field has one view, whichever lists name it. */
+static const rh264_frame *rh264_dpb_field(rh264_video *v, int s, int parity)
+{
+   rh264_frame *f = &v->fieldview[s * 2 + parity];
+   *f = v->dpb[s];
+   rh264_frame_set_field(f, parity + 1);
+   f->poc = v->dpb_poc_fld[s][parity];
+   return f;
+}
+
+/* An ordered list of reference frames, given as DPB slots, becomes the
+ * list of their fields (8.2.4.2.5): the parities take turns, starting
+ * with that of the picture being decoded, each giving its next marked
+ * field, and once one has none left the other's follow. Goes on from
+ * the n fields already listed and returns the new count. */
+static int rh264_fields_from_slots(rh264_video *v, const int *slots,
+      int ns, int lt, const rh264_frame **out, int n, int max)
+{
+   int next[2], parity = v->cur_field - 1;
+   next[0] = next[1] = 0;
+   while (n < max && (next[0] < ns || next[1] < ns))
    {
-      int *ip = (parity == want) ? &isame : &iopp;
-      int found = 0;
-      while (*ip < ns)
+      while (next[parity] < ns)
       {
-         int s = slots[*ip];
-         (*ip)++;
-         if (!(v->dpb_fields[s] & (1 << (parity - 1)))) continue;
-         v->fieldview[base + n] = v->dpb[s];
-         rh264_frame_set_field(&v->fieldview[base + n], parity);
-         v->fieldview[base + n].poc = v->dpb_poc_fld[s][parity - 1];
-         v->fieldview_id[base + n] =
-               (signed char)(32 + s * 2 + (parity - 1));
-         out[n] = &v->fieldview[base + n];
-         if (opn)
-            opn[n] = v->dpb_pn[s] * 2 + (parity == want ? 1 : 0);
-         n++;
-         found = 1;
+         int s = slots[next[parity]++];
+         if (!((lt ? rh264_dpb_long(v, s) : rh264_dpb_short(v, s))
+                  & (1 << parity)))
+            continue;
+         out[n++] = rh264_dpb_field(v, s, parity);
          break;
       }
-      if (!found && isame >= ns && iopp >= ns)
-         break;
-      parity = (parity == want) ? other : want;
+      parity ^= 1;
    }
    return n;
 }
 
-static int rh264_build_field_list(rh264_video *v, const rh264_frame **l0,
-      int *lpn, int max)
+/* The DPB slots holding long-term references, ascending index, for a
+ * frame (both fields) or a field picture (either). */
+static int rh264_dpb_long_slots(const rh264_video *v, int *slots)
 {
-   int n = 0, want = v->cur_field, other = (want == 1) ? 2 : 1;
-   int isame = 0, iopp = 0, parity = want, i;
-   /* Long-term fields belong at the end of the list with their own
-    * numbering (8.2.4.2.2 with 8.2.4.2.5).  That is not built here, and
-    * silently leaving them out would hand the slice a list that names
-    * the wrong pictures, so refuse the picture instead. */
-   for (i = 0; i < v->dpb_len; i++)
-      if (v->dpb_lt[v->dpb_slot[i]] >= 0)
-         return 0;
-   /* 8.2.4.2.5 alternates between the parities, taking the next
-    * available field of each in turn - not every field of one parity
-    * followed by every field of the other. */
-   while (n < max)
-   {
-      int *ip = (parity == want) ? &isame : &iopp;
-      int found = 0;
-      while (*ip < v->dpb_len)
+   int idx, i, n = 0;
+   for (idx = 0; idx <= v->max_lt_idx; idx++)
+      for (i = 0; i < v->dpb_len; i++)
       {
-         int s = v->dpb_slot[*ip];
-         (*ip)++;
-         if (v->dpb_lt[s] >= 0) continue;
-         if (!(v->dpb_fields[s] & (1 << (parity - 1)))) continue;
-         v->fieldview[n] = v->dpb[s];
-         rh264_frame_set_field(&v->fieldview[n], parity);
-         v->fieldview[n].poc = v->dpb_poc_fld[s][parity - 1];
-         v->fieldview_id[n] = (signed char)(32 + s * 2 + (parity - 1));
-         l0[n]  = &v->fieldview[n];
-         /* PicNum is 2*FrameNumWrap + 1 for a field of the same parity
-          * as the current picture, 2*FrameNumWrap otherwise (8.2.4.1) */
-         lpn[n] = v->dpb_pn[s] * 2 + (parity == want ? 1 : 0);
-         n++;
-         found = 1;
-         break;
+         int s = v->dpb_slot[i], m = rh264_dpb_long(v, s);
+         if (v->dpb_lt[s] == idx && (v->cur_field ? m != 0 : m == 3))
+            slots[n++] = s;
       }
-      if (!found && isame >= v->dpb_len && iopp >= v->dpb_len)
-         break;
-      parity = (parity == want) ? other : want;
-   }
    return n;
+}
+
+/* What a list entry is: its identity for the deblocking filter - the
+ * DPB slot, or 32 + slot * 2 + parity for a field, the same whichever
+ * list names it - its order count, and whether it is long-term. */
+static int rh264_dpb_ident(const rh264_video *v, const rh264_frame *f,
+      int *poc, uint8_t *lt)
+{
+   int j;
+   if (f >= &v->fieldview[0]
+         && f < &v->fieldview[sizeof(v->fieldview) / sizeof(v->fieldview[0])])
+   {
+      j    = (int)(f - &v->fieldview[0]);
+      *poc = f->poc;
+      *lt  = (uint8_t)((rh264_dpb_long(v, j >> 1) >> (j & 1)) & 1);
+      return 32 + j;
+   }
+   j    = (int)(f - &v->dpb[0]);
+   *poc = v->dpb_poc[j];
+   *lt  = (uint8_t)(rh264_dpb_long(v, j) != 0);
+   return j;
 }
 
 /* A field reference or output shares the frame block and carries the
@@ -10191,15 +10212,13 @@ static void rh264_share_picture_planes(rh264_video *v, rh264_frame *dst)
    }
 }
 
-/* Queue the just-decoded picture for display. Returns the slot to show now
- * (lowest generation, then POC) once more than reorder_delay pictures wait,
- * or when an IDR arrives with nothing pending; -1 while buffering. */
-static int rh264_out_push(rh264_video *v, int poc, int is_idr)
+/* Queue the just-decoded picture for display. */
+static void rh264_out_queue(rh264_video *v, int poc)
 {
-   int i, slot = -1, bi;
+   int i, slot = -1;
    for (i = 0; i < RH264_OUT_SLOTS; i++)
       if (!v->out_used[i] && i != v->out_show) { slot = i; break; }
-   if (slot < 0) return -1;            /* cannot happen: delay < slot count */
+   if (slot < 0) return;            /* cannot happen: delay < slot count */
    /* A slot that has been shown and is not the one on show holds its
     * block for nothing: let it go now, so the block is back on the
     * free list for the next picture rather than pinned in a slot that
@@ -10218,18 +10237,25 @@ static int rh264_out_push(rh264_video *v, int poc, int is_idr)
     * The next picture takes writable planes in rh264_ctx_prepare(). */
    if (!v->out[slot].meta &&
        rh264_frame_alloc(&v->out[slot], &v->sps, RH264_FRAME_ALLOC_SHELL) != 0)
-      return -1;
+      return;
    rh264_share_picture_planes(v, &v->out[slot]);
    v->out[slot].w = v->cur->f.w; v->out[slot].h = v->cur->f.h;
    v->out_poc[slot] = poc; v->out_gen[slot] = v->idr_gen;
    v->out_tag[slot] = v->cur->pic_tag;
    v->out_used[slot] = 1;  v->out_len++;
+}
+
+/* The slot to show now (lowest generation, then POC) once more than
+ * reorder_delay pictures wait, or when an IDR arrives with nothing
+ * pending; -1 while buffering. */
+static int rh264_out_pop(rh264_video *v, int is_idr)
+{
+   int i, bi = -1;
    /* An IDR arriving with nothing pending can leave at once: no picture
     * after it in decode order may precede it in output order. Otherwise
     * hold pictures until more than reorder_delay wait. */
    if (v->out_len <= v->reorder_delay && !(is_idr && v->out_len == 1))
       return -1;
-   bi = -1;
    for (i = 0; i < RH264_OUT_SLOTS; i++)
    {
       if (!v->out_used[i]) continue;
@@ -10268,6 +10294,28 @@ static int rh264_out_push(rh264_video *v, int poc, int is_idr)
    v->out_used[bi] = 0; v->out_len--;
    v->out_show = bi;
    return bi;
+}
+
+/* A field whose partner never came is shown as a frame all the same,
+ * each of its lines standing in for the missing one beside it. */
+static void rh264_video_close_pair(rh264_video *v)
+{
+   rh264_frame *f = &v->cur->f;
+   if (v->pair_open && v->cur->completed && !v->cur->pic_open && f->planes)
+   {
+      int c, y;
+      for (c = 0; c < (f->mono ? 1 : 3); c++)
+      {
+         uint8_t *p   = c == 0 ? f->Yb : c == 1 ? f->Ub : f->Vb;
+         size_t bytes = RH264_OFF(f, (size_t)(c ? f->csb : f->ysb));
+         int rows     = f->mbh_frame * (c ? f->cmbh : 16);
+         for (y = v->cur_field - 1; y < rows; y += 2)
+            memcpy(p + (size_t)(y ^ 1) * bytes, p + (size_t)y * bytes, bytes);
+      }
+      rh264_out_queue(v, v->pair_poc);
+   }
+   v->pair_open = 0;
+   v->pair_slot = -1;
 }
 
 /* Mark every cell of the motion grid intra, the state an I picture leaves
@@ -10360,18 +10408,10 @@ static int rh264_video_slice_continues(const rh264_video *v, int first_mb)
  * sequence's geometry. The one it leaves keeps its frame: that is the
  * last picture's, shared into the DPB and the output queue, and the
  * context will take a block of its own when it comes round again. */
-static int rh264_video_next_ctx(rh264_video *v, int *got_pic)
+static int rh264_video_next_ctx(rh264_video *v)
 {
-   if (v->threaded)
-   {
-      /* The picture leaving decodes on the pool from here; its place in
-       * the sequence is settled now, with its rows still counting up. */
-      rh264_video_post_picture(v);
-      rh264_video_finish_picture(v, got_pic);
-      if (v->pend_shown)
-         *got_pic = 1;
-      v->pend_shown = 0;
-   }
+   if (v->pair_open)
+      rh264_video_close_pair(v);
    if (v->nctx > 1)
    {
       int i = (int)(v->cur - v->ctx);
@@ -10384,6 +10424,76 @@ static int rh264_video_next_ctx(rh264_video *v, int *got_pic)
 #endif
    v->cur->posted = 0;
    return rh264_ctx_prepare(v, v->cur);
+}
+
+/* A picture's first slice opens it: on a context of its own, or for the
+ * second field of a pair in the frame the first one left half filled.
+ * The picture leaving is sequenced on the way, which needs it still
+ * open. */
+static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
+      int nri, int kind, int *got_pic)
+{
+   int fld = sh->field_pic_flag ? (sh->bottom_field_flag ? 2 : 1) : 0;
+   int second;
+   if (v->threaded)
+   {
+      /* The picture leaving decodes on the pool from here; its place in
+       * the sequence is settled now, with its rows still counting up. */
+      rh264_video_post_picture(v);
+      rh264_video_finish_picture(v, got_pic);
+      if (v->pend_shown)
+         *got_pic = 1;
+      v->pend_shown = 0;
+   }
+   second = fld && v->pair_open && v->pair_frame_num == sh->frame_num
+         && v->cur_field && v->cur_field != fld;
+   if (second)
+   {
+      v->cur->posted = 0;
+      if (rh264_ctx_own_mvg(v->cur) != 0) return -1;
+   }
+   else if (rh264_video_next_ctx(v) != 0) return -1;
+   v->cur->pic_open = 0;
+   v->cur->sps = v->sps;
+   v->cur->pps = v->pps;
+   v->last_poc = rh264_derive_poc(v, sh, nri);
+   v->cur_field = fld;
+   rh264_frame_set_field(&v->cur->f, fld);
+   v->cur->f.mbaff = (!fld && v->sps.mb_adaptive_frame_field_flag) ? 1 : 0;
+   v->pair_open = fld && !second;
+   if (second)
+   {
+      if (v->last_poc < v->pair_poc)
+         v->pair_poc = v->last_poc;
+   }
+   else
+   {
+      v->pair_frame_num = sh->frame_num;
+      v->pair_poc       = v->last_poc;
+      v->pair_slot      = -1;
+      v->cur->pic_tag   = v->tag;
+   }
+   v->cur->pic_open = 1; v->cur->pic_kind = kind; v->cur->pic_ref = nri;
+   v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
+   v->cur->f.rows_deblocked = 0;
+   v->cur->f.row_user       = v->cur;
+   v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
+   /* The second field decodes before any picture that could wait on it
+    * is queued, in a block whose rows the first one handed over. */
+   if (v->cur->f.planes && !second)
+      rh264_block_publish_rows(v->cur->f.planes, 0);
+   /* what a picture given up on left queued is not this one's */
+   while (v->cur->jobs)
+   {
+      rh264_slice_job *j = v->cur->jobs;
+      v->cur->jobs = j->next;
+      rh264_job_park(v, j);
+   }
+   v->cur->jobs_tail = NULL;
+   v->cur->job_rc    = 0;
+   v->cur->completed = 0;
+   rh264_resolve_scaling(&v->sps, &v->pps, v->cur->f.w4, v->cur->f.w8);
+   return 0;
 }
 
 static rh264_slice_job *rh264_ctx_queue_slice(struct rh264_video *v, rh264_pic_ctx *c,
@@ -10411,42 +10521,10 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
    {
       /* first slice: a new picture begins (a picture left unfinished by a
        * truncated stream is discarded rather than shown half-decoded) */
-      int fld = sh.field_pic_flag ? (sh.bottom_field_flag ? 2 : 1) : 0;
-      int second = fld && v->pair_open && v->pair_frame_num == sh.frame_num
-            && v->cur_field && v->cur_field != fld;
-      /* The picture leaving is sequenced by the rotation, which needs
-       * it still open; it closes once the new one has its context. */
-      if (second)
-      {
-         if (rh264_frame_own_planes(&v->cur->f, 1) != 0) return -1;
-      }
-      else if (rh264_video_next_ctx(v, got_pic) != 0) return -1;
-      v->cur->pic_open = 0;
-      v->cur->sps = v->sps;
-      v->cur->pps = v->pps;
-      if (!second) v->idr_gen++;
-      v->last_poc = rh264_derive_poc(v, &sh, nri);
-      v->cur_field = fld;
-      rh264_frame_set_field(&v->cur->f, fld);
-      v->cur->f.mbaff = (!fld && v->sps.mb_adaptive_frame_field_flag) ? 1 : 0;
-      rh264_frame_reset_ex(&v->cur->f, second);
-      if (fld && second) { if(v->last_poc<v->pair_poc) v->pair_poc=v->last_poc;
-                           v->pair_open=0; }
-      else if (fld) { v->pair_open=1; v->pair_frame_num=sh.frame_num;
-                      v->pair_poc=v->last_poc; }
-      else v->pair_open=0;
-      if (!(fld && second)) v->cur->pic_tag = v->tag;
-      v->cur->pic_open = 1; v->cur->pic_kind = 1; v->cur->pic_ref = nri;
-      v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
-      v->cur->f.rows_deblocked = 0;
-      v->cur->f.row_user       = v->cur;
-      v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
-      if (v->cur->f.planes)
-         rh264_block_publish_rows(v->cur->f.planes, 0);
-      v->cur->job_rc    = 0;
-      v->cur->completed = 0;
+      if (rh264_video_open_picture(v, &sh, nri, 1, got_pic) != 0) return -1;
+      if (!v->cur_field || v->pair_open) v->idr_gen++;
+      rh264_frame_reset_ex(&v->cur->f, v->cur_field && !v->pair_open);
       v->pend_idr_ltr = sh.idr_ltr;
-      rh264_resolve_scaling(&v->sps, &v->pps, v->cur->f.w4, v->cur->f.w8);
    }
    else if (!v->cur->pic_open || v->cur->pic_kind != 1
          || !rh264_video_slice_continues(v, sh.first_mb_in_slice))
@@ -10466,35 +10544,72 @@ static int rh264_video_decode_idr(rh264_video *v, const uint8_t *nal, size_t len
    return rc;
 }
 
-/* Insert the just-decoded picture into the short-term reference list, which is
- * kept most-recent-first so reference index 0 names the newest picture -- the
- * order the default P list initialisation of 8.2.4.2.1 produces when there is
- * no list reordering. The oldest entry is evicted once the buffer is full
- * (the sliding window of 8.2.5.3). */
-/* Adaptive reference marking, op 1 only (8.2.5.4.1): unmark the short-term
- * picture whose PicNum is CurrPicNum minus the signalled difference. Runs
- * before the current picture is stored. */
 /* Remove list position j from the reference set. */
 static void rh264_dpb_unmark_at(rh264_video *v, int j)
 {
+   v->dpb_fields[v->dpb_slot[j]] = 0;
    memmove(&v->dpb_slot[j], &v->dpb_slot[j + 1],
          (size_t)(v->dpb_len - 1 - j) * sizeof(v->dpb_slot[0]));
    v->dpb_len--;
 }
 
-/* Find the held short-term picture with PicNum pn (FrameNumWrap of
- * 8.2.4.1); -1 when absent. */
-static int rh264_dpb_find_short(rh264_video *v, int currfn, int pn)
+/* The fields of @mask at list position j are references no longer; the
+ * frame leaves the list with the last of its fields. */
+static int rh264_dpb_unmark_fields(rh264_video *v, int j, int mask)
 {
-   int j, maxpn = 1 << v->sps.log2_max_frame_num;
+   int s = v->dpb_slot[j];
+   v->dpb_fields[s] &= (uint8_t)~(mask | (mask << RH264_FIELDS_LONG));
+   if (!rh264_dpb_long(v, s))
+      v->dpb_lt[s] = -1;
+   if (v->dpb_fields[s])
+      return 0;
+   rh264_dpb_unmark_at(v, j);
+   return 1;
+}
+
+/* Long-term index @idx is free for the frame in slot @keep: whichever
+ * other frame has it loses it. */
+static void rh264_dpb_free_lt(rh264_video *v, int idx, int keep)
+{
+   int j;
    for (j = 0; j < v->dpb_len; j++)
    {
       int s = v->dpb_slot[j];
-      int fn, fnw;
-      if (v->dpb_lt[s] >= 0) continue;
-      fn = v->dpb_pn[s];
-      fnw = (fn > currfn) ? (fn - maxpn) : fn;
-      if (fnw == pn) return j;
+      if (s == keep || v->dpb_lt[s] != idx)
+         continue;
+      rh264_dpb_unmark_fields(v, j, rh264_dpb_long(v, s));
+      break;
+   }
+}
+
+/* The reference a picture number names (8.2.4.1), as its position in
+ * the list, its fields in *mask; -1 when there is none. A frame picture
+ * counts frames, by FrameNumWrap or long-term index. A field picture
+ * counts fields: twice that, and one more for a field of its own
+ * parity. */
+static int rh264_dpb_find(const rh264_video *v, int currfn, int pn, int lt,
+      int *mask)
+{
+   int j, maxfn = 1 << v->sps.log2_max_frame_num;
+   *mask = 3;
+   if (v->cur_field)
+   {
+      int same = pn & 1;
+      *mask    = (v->cur_field == 1) == same ? 1 : 2;
+      pn       = (pn - same) / 2;
+   }
+   for (j = 0; j < v->dpb_len; j++)
+   {
+      int s = v->dpb_slot[j], num;
+      if (((lt ? rh264_dpb_long(v, s) : rh264_dpb_short(v, s)) & *mask)
+            != *mask)
+         continue;
+      if (lt)
+         num = v->dpb_lt[s];
+      else
+         num = v->dpb_pn[s] > currfn ? v->dpb_pn[s] - maxfn : v->dpb_pn[s];
+      if (num == pn)
+         return j;
    }
    return -1;
 }
@@ -10507,49 +10622,51 @@ static int rh264_dpb_find_short(rh264_video *v, int currfn, int pn)
 static int rh264_dpb_marking(rh264_video *v, int currfn, int *epoch)
 {
    int k, cur_lt = -1;
-   int maxpn = 1 << v->sps.log2_max_frame_num;
+   /* the second field of a pair goes with the first */
+   int own    = (v->cur_field && !v->pair_open) ? v->pair_slot : -1;
+   int currpn = v->cur_field ? 2 * currfn + 1 : currfn;
    for (k = 0; k < v->pend_n_mmco; k++)
    {
       int op = v->pend_mmco_op[k];
       int a  = v->pend_mmco_a[k];
-      int j;
+      int j, mask;
       if (op == 1 || op == 3)
       {
-         int pn = currfn - (a + 1);
-         if (pn < 0) pn += maxpn;
-         if (pn > currfn) pn -= maxpn;
-         j = rh264_dpb_find_short(v, currfn, pn);
+         /* picNumX, never wrapped: a held picture's number lies below
+          * the current one's, if need be below zero */
+         int pn = currpn - (a + 1);
+         j = rh264_dpb_find(v, currfn, pn, 0, &mask);
          if (j < 0) continue;
          if (op == 1)
-            rh264_dpb_unmark_at(v, j);
+            rh264_dpb_unmark_fields(v, j, mask);
          else
          {
-            /* short-term -> long-term with the given index; a held
-             * long-term under that index is dropped first (8.2.5.4.3) */
-            int idx = v->pend_mmco_b[k], m;
-            for (m = 0; m < v->dpb_len; m++)
-               if (v->dpb_lt[v->dpb_slot[m]] == idx)
-               { rh264_dpb_unmark_at(v, m); break; }
-            j = rh264_dpb_find_short(v, currfn, pn);
-            if (j >= 0) v->dpb_lt[v->dpb_slot[j]] = (signed char)idx;
+            /* short-term -> long-term with the given index; what else
+             * is held under that index is dropped first (8.2.5.4.3) */
+            int idx = v->pend_mmco_b[k], s = v->dpb_slot[j];
+            if (idx < 0 || idx >= RH264_MAX_REFS) continue;
+            rh264_dpb_free_lt(v, idx, s);
+            v->dpb_lt[s]      = (signed char)idx;
+            v->dpb_fields[s] |= (uint8_t)(mask << RH264_FIELDS_LONG);
          }
       }
       else if (op == 2)
       {
-         /* unmark the long-term picture with LongTermPicNum a (equal to
-          * long_term_frame_idx for frame coding) */
-         for (j = 0; j < v->dpb_len; j++)
-            if (v->dpb_lt[v->dpb_slot[j]] == a)
-            { rh264_dpb_unmark_at(v, j); break; }
+         /* unmark the picture with LongTermPicNum a */
+         j = rh264_dpb_find(v, currfn, a, 1, &mask);
+         if (j >= 0)
+            rh264_dpb_unmark_fields(v, j, mask);
       }
       else if (op == 4)
       {
+         if ((unsigned)a > RH264_MAX_REFS) a = RH264_MAX_REFS;
          v->max_lt_idx = a - 1;
          for (j = 0; j < v->dpb_len; )
          {
-            if (v->dpb_lt[v->dpb_slot[j]] > v->max_lt_idx)
-               rh264_dpb_unmark_at(v, j);
-            else j++;
+            int s = v->dpb_slot[j];
+            if (v->dpb_lt[s] <= v->max_lt_idx
+                  || !rh264_dpb_unmark_fields(v, j, rh264_dpb_long(v, s)))
+               j++;
          }
       }
       else if (op == 5)
@@ -10560,16 +10677,19 @@ static int rh264_dpb_marking(rh264_video *v, int currfn, int *epoch)
       }
       else if (op == 6)
       {
-         int idx = a, m;
-         for (m = 0; m < v->dpb_len; m++)
-            if (v->dpb_lt[v->dpb_slot[m]] == idx)
-            { rh264_dpb_unmark_at(v, m); break; }
-         cur_lt = idx;
+         if (a < 0 || a >= RH264_MAX_REFS) continue;
+         rh264_dpb_free_lt(v, a, own);
+         cur_lt = a;
       }
    }
    return cur_lt;
 }
 
+/* Store the just-decoded picture as a reference. The list is kept
+ * most-recent-first, so reference index 0 names the newest picture - the
+ * order the default P list initialisation of 8.2.4.2.1 produces when there
+ * is no list reordering. The oldest entry is evicted once the buffer is
+ * full (the sliding window of 8.2.5.3). */
 static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
 {
    int slot, i;
@@ -10579,21 +10699,35 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
     * than taking a slot of its own. */
    if (v->cur_field && !v->pair_open && v->pair_slot >= 0)
    {
+      int bit = 1 << (v->cur_field - 1);
       slot = v->pair_slot;
+      v->pair_slot = -1;
+      for (i = 0; i < v->dpb_len; i++)
+         if (v->dpb_slot[i] == slot) break;
+      if (i == v->dpb_len)
+      {
+         /* its own marking let the first field go: the slot, still
+          * free, holds this field alone */
+         v->dpb_fields[slot] = 0;
+         v->dpb_lt[slot]     = -1;
+         for (; i > 0; i--)
+            v->dpb_slot[i] = v->dpb_slot[i - 1];
+         v->dpb_slot[0] = slot;
+         v->dpb_len++;
+      }
       rh264_share_picture_planes(v, &v->dpb[slot]);
-      v->dpb_fields[slot] |= (uint8_t)(1 << (v->cur_field - 1));
+      v->dpb_fields[slot] |= (uint8_t)bit;
+      if (lt >= 0)
+      {
+         v->dpb_fields[slot] |= (uint8_t)(bit << RH264_FIELDS_LONG);
+         v->dpb_lt[slot]      = (signed char)lt;
+      }
       v->dpb_poc_fld[slot][v->cur_field - 1] = v->last_poc;
       if (v->last_poc < v->dpb_poc[slot])
       { v->dpb_poc[slot] = v->last_poc; v->dpb[slot].poc = v->last_poc; }
-      {
-         rh264_mv *g;
-         rh264_frame_own_mvg(&v->dpb[slot]);
-         g = (v->cur_field == 2) ? v->dpb[slot].mvg2 : v->dpb[slot].mvg;
-         if (g && v->cur->pic_mvg)
-            memcpy(g, v->cur->pic_mvg,
-                  (size_t)(v->cur->f.mbw * 4) * (v->cur->f.mbh * 4) * sizeof(rh264_mv));
-      }
-      v->pair_slot = -1;
+      if (v->cur->pic_mvg)
+         rh264_frame_take_field_mvg(&v->dpb[slot], v->cur->pic_mvg,
+               v->cur_field);
       return;
    }
    if (v->dpb_len >= v->dpb_size)
@@ -10601,8 +10735,11 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
       /* sliding window (8.2.5.3): the oldest short-term reference leaves;
        * long-term pictures stay until unmarked by an explicit operation */
       for (i = v->dpb_len - 1; i >= 0; i--)
-         if (v->dpb_lt[v->dpb_slot[i]] < 0)
-         { rh264_dpb_unmark_at(v, i); break; }
+      {
+         int m = rh264_dpb_short(v, v->dpb_slot[i]);
+         if (m && rh264_dpb_unmark_fields(v, i, m))
+            break;
+      }
       if (i < 0)   /* every held picture long-term: drop the tail */
          rh264_dpb_unmark_at(v, v->dpb_len - 1);
    }
@@ -10621,6 +10758,8 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
    rh264_share_picture_planes(v, &v->dpb[slot]);
    v->dpb_fields[slot] = (uint8_t)(v->cur_field ? (1 << (v->cur_field - 1))
                                                 : 3);
+   if (lt >= 0)
+      v->dpb_fields[slot] |= (uint8_t)(v->dpb_fields[slot] << RH264_FIELDS_LONG);
    v->pair_slot = (v->cur_field && v->pair_open) ? slot : -1;
    if (v->cur_field)
       v->dpb_poc_fld[slot][v->cur_field - 1] = v->last_poc;
@@ -10638,16 +10777,9 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
        * takes the working grid itself, for both */
       rh264_frame_share_mvg(&v->dpb[slot], v->cur->pic_mvg);
    }
-   else
-   {
-      /* a first field goes in the slot's own grid for its parity */
-      rh264_mv *g;
-      rh264_frame_own_mvg(&v->dpb[slot]);
-      g = (v->cur_field == 2) ? v->dpb[slot].mvg2 : v->dpb[slot].mvg;
-      if (g && v->cur->pic_mvg)
-         memcpy(g, v->cur->pic_mvg,
-               (size_t)(v->cur->f.mbw * 4) * (v->cur->f.mbh * 4) * sizeof(rh264_mv));
-   }
+   else if (v->cur->pic_mvg)
+      rh264_frame_take_field_mvg(&v->dpb[slot], v->cur->pic_mvg,
+            v->cur_field);
    v->dpb_lt[slot] = (signed char)lt;
    for (i = v->dpb_len; i > 0; i--)
       v->dpb_slot[i] = v->dpb_slot[i-1];
@@ -10656,62 +10788,47 @@ static void rh264_dpb_insert(rh264_video *v, int picnum, int lt)
    v->have_ref = 1;
 }
 
-/* Decode one non-IDR (type-1) slice. Only P-slices with CAVLC entropy coding
- * are currently supported; the previous decoded frame in v->ref is the single
- * reference. Returns 0 on success, negative otherwise (e.g. B-slice, CABAC P,
- * or no reference yet). */
-/* Apply ref_pic_list_modification (8.2.4.3.1) over a built list. PicNums
- * compare through FrameNumWrap: frame_num wraps at MaxFrameNum, so a
- * buffered picture's PicNum is relative to the current one (8.2.4.1). The
- * list may end up naming one picture at several indices, which is how
- * weighted prediction offers a weighted and an unweighted version of it.
- * The list is one entry longer than nref while this runs. */
+/* Apply ref_pic_list_modification (8.2.4.3.1) over a built list. The
+ * numbers it sends are those of rh264_dpb_find: frame_num wraps at
+ * MaxFrameNum, so a buffered picture's is relative to the current one
+ * (8.2.4.1). The list may end up naming one picture at several indices,
+ * which is how weighted prediction offers a weighted and an unweighted
+ * version of it. The list is one entry longer than nref while this
+ * runs. */
 static void rh264_apply_list_mods(rh264_video *v, const rh264_frame **l,
-      int *lpn, int nref, int currpn, int maxpn,
-      const int8_t *mod_op, const int32_t *mod_val, int nmod)
+      int nref, int currfn, const int8_t *mod_op, const int32_t *mod_val,
+      int nmod)
 {
+   int maxpn  = 1 << (v->sps.log2_max_frame_num + (v->cur_field != 0));
+   int currpn = v->cur_field ? 2 * currfn + 1 : currfn;
    int pred = currpn, k, ridx = 0;
    for (k = 0; k < nmod && ridx < nref; k++)
    {
-      int pn, is_lt = (mod_op[k] == 2);
-      if (is_lt)
-         pn = 0x10000 + mod_val[k];    /* LongTermPicNum (8.2.4.3.1) */
-      else
+      const rh264_frame *pic;
+      int pn = mod_val[k], is_lt = (mod_op[k] == 2), mask, j, nidx;
+      if (pn < 0 || pn >= (is_lt ? 2 * RH264_MAX_REFS : maxpn))
+         continue;                       /* no picture has that number */
+      if (!is_lt)
       {
          if (mod_op[k] == 0)
-         { pn = pred - (mod_val[k] + 1); if (pn < 0) pn += maxpn; }
+         { pn = pred - (pn + 1); if (pn < 0) pn += maxpn; }
          else
-         { pn = pred + (mod_val[k] + 1); if (pn >= maxpn) pn -= maxpn; }
+         { pn = pred + (pn + 1); if (pn >= maxpn) pn -= maxpn; }
          pred = pn;
          if (pn > currpn) pn -= maxpn;
       }
-      {
-         const rh264_frame *pic = NULL;
-         int j, nidx;
-         for (j = 0; j < v->dpb_len; j++)
-         {
-            int s = v->dpb_slot[j];
-            if (is_lt)
-            {
-               if (v->dpb_lt[s] == mod_val[k]) { pic = &v->dpb[s]; break; }
-            }
-            else if (v->dpb_lt[s] < 0)
-            {
-               int fn = v->dpb_pn[s];
-               int fnw = (fn > currpn) ? (fn - maxpn) : fn;
-               if (fnw == pn) { pic = &v->dpb[s]; break; }
-            }
-         }
-         if (!pic) continue;             /* names a picture we lack */
-         for (j = nref; j > ridx; j--)
-         { l[j] = l[j-1]; lpn[j] = lpn[j-1]; }
-         l[ridx] = pic; lpn[ridx] = pn;
-         ridx++;
-         nidx = ridx;
-         for (j = ridx; j <= nref; j++)
-            if (l[j] != pic)
-            { l[nidx] = l[j]; lpn[nidx] = lpn[j]; nidx++; }
-      }
+      j = rh264_dpb_find(v, currfn, pn, is_lt, &mask);
+      if (j < 0) continue;               /* names a picture we lack */
+      pic = v->cur_field ? rh264_dpb_field(v, v->dpb_slot[j], mask >> 1)
+                         : &v->dpb[v->dpb_slot[j]];
+      for (j = nref; j > ridx; j--)
+         l[j] = l[j-1];
+      l[ridx] = pic;
+      ridx++;
+      nidx = ridx;
+      for (j = ridx; j <= nref; j++)
+         if (l[j] != pic)
+            l[nidx++] = l[j];
    }
 }
 
@@ -10733,6 +10850,9 @@ static void rh264_list_field_pocs(const rh264_video *v,
    }
 }
 
+/* Decode one non-IDR (type-1) slice: I, P or B. Returns 0 on success,
+ * negative otherwise (a slice outside what is supported, or no reference
+ * to predict from yet). */
 static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t len, int *got_pic)
 {
    int nut, nri, rc, kind, end = 0;
@@ -10777,37 +10897,7 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
    }
    if (sh->first_mb_in_slice == 0)
    {
-      int fld = sh->field_pic_flag ? (sh->bottom_field_flag ? 2 : 1) : 0;
-      int second = fld && v->pair_open && v->pair_frame_num == sh->frame_num
-            && v->cur_field && v->cur_field != fld;
-      if (second)
-      {
-         if (rh264_frame_own_planes(&v->cur->f, 1) != 0) return -1;
-      }
-      else if (rh264_video_next_ctx(v, got_pic) != 0) return -1;
-      v->cur->pic_open = 0;
-      v->cur->sps = v->sps;
-      v->cur->pps = v->pps;
-      v->last_poc = rh264_derive_poc(v, sh, nri);
-      v->cur_field = fld;
-      rh264_frame_set_field(&v->cur->f, fld);
-      v->cur->f.mbaff = (!fld && v->sps.mb_adaptive_frame_field_flag) ? 1 : 0;
-      if (fld && second) { if(v->last_poc<v->pair_poc) v->pair_poc=v->last_poc;
-                           v->pair_open=0; }
-      else if (fld) { v->pair_open=1; v->pair_frame_num=sh->frame_num;
-                      v->pair_poc=v->last_poc; }
-      else v->pair_open=0;
-      if (!(fld && second)) v->cur->pic_tag = v->tag;
-      v->cur->pic_open = 1; v->cur->pic_kind = kind; v->cur->pic_ref = nri;
-      v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
-      v->cur->f.rows_deblocked = 0;
-      v->cur->f.row_user       = v->cur;
-      v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
-      if (v->cur->f.planes)
-         rh264_block_publish_rows(v->cur->f.planes, 0);
-      v->cur->job_rc    = 0;
-      v->cur->completed = 0;
-      rh264_resolve_scaling(&v->sps, &v->pps, v->cur->f.w4, v->cur->f.w8);
+      if (rh264_video_open_picture(v, sh, nri, kind, got_pic) != 0) return -1;
    }
    else if (!v->cur->pic_open || v->cur->pic_kind != kind
          || !rh264_video_slice_continues(v, sh->first_mb_in_slice))
@@ -10841,19 +10931,14 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
    if (sh->slice_type == RH264_SLICE_B)
    {
       /* B slice: both lists ordered by POC around the current picture
-       * (8.2.4.2.3), then per-list modification. list 1 starts as list 0
-       * mirrored; when that leaves the two identical, its first two entries
-       * swap. The first B slice of the stream raises the display delay to
-       * what the VUI promises, or the reference count when it is silent. */
+       * (8.2.4.2.3, for fields 8.2.4.2.4), then per-list modification.
+       * list 1 starts as list 0 mirrored; when that leaves the two
+       * identical, its first two entries swap. */
       rh264_bctx *bc = &v->cur->sscr.bc;
-      int i, n = 0, maxpn = 1 << v->sps.log2_max_frame_num;
-      int currpn = sh->frame_num_val;
-      const rh264_frame **ordered = v->cur->sscr.ordered;
-      int *opoc = v->cur->sscr.opoc, *opn = v->cur->sscr.opn;
-      int *oslot = v->cur->sscr.oslot;      /* DPB slot behind ordered[]     */
-      int *l0slot = v->cur->sscr.l0slot;    /* the two lists as slots        */
-      int *l1slot = v->cur->sscr.l1slot;
-      int *lpn0 = v->cur->sscr.lpn0, *lpn1 = v->cur->sscr.lpn1;
+      int *below = v->cur->sscr.below;      /* DPB slots by POC */
+      int *above = v->cur->sscr.above;
+      int *order = v->cur->sscr.order;
+      int i, l, nb = 0, na = 0, nl, fld = v->cur_field;
       int nref0 = sh->num_ref_idx_l0, nref1 = sh->num_ref_idx_l1;
       memset(bc, 0, sizeof(*bc));
       if (nref0 < 1)  nref0 = 1;
@@ -10862,67 +10947,47 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       if (nref1 > 32) nref1 = 32;
       for (i = 0; i < v->dpb_len; i++)
       {
-         int s = v->dpb_slot[i];
-         if (v->dpb_lt[s] >= 0) continue;
-         ordered[n] = &v->dpb[s];
-         opoc[n] = v->dpb_poc[s];
-         oslot[n] = s;
-         opn[n] = v->dpb_pn[s]; n++;
-      }
-      /* selection-sort the held pictures by POC, ascending */
-      for (i = 0; i < n; i++)
-      {
-         int j, m = i;
-         for (j = i + 1; j < n; j++) if (opoc[j] < opoc[m]) m = j;
-         if (m != i)
+         int s = v->dpb_slot[i], m = rh264_dpb_short(v, s), j;
+         int poc = v->dpb_poc[s];
+         if (fld ? !m : m != 3) continue;
+         /* insertion sort: nearest the current picture first. To a
+          * field, the first field of its own frame is among the earlier
+          * ones even where the two share an order count. */
+         if (fld ? poc <= v->last_poc : poc < v->last_poc)
          {
-            const rh264_frame *tf = ordered[i]; int tp = opoc[i], tn = opn[i];
-            int ts = oslot[i];
-            ordered[i] = ordered[m]; opoc[i] = opoc[m]; opn[i] = opn[m];
-            oslot[i] = oslot[m];
-            ordered[m] = tf; opoc[m] = tp; opn[m] = tn; oslot[m] = ts;
+            for (j = nb++; j > 0 && v->dpb_poc[below[j-1]] < poc; j--)
+               below[j] = below[j-1];
+            below[j] = s;
+         }
+         else if (poc > v->last_poc)
+         {
+            for (j = na++; j > 0 && v->dpb_poc[above[j-1]] > poc; j--)
+               above[j] = above[j-1];
+            above[j] = s;
          }
       }
-      /* list 0: below the current POC descending, then above ascending;
-       * list 1 the reverse */
-      bc->n0 = 0; bc->n1 = 0;
-      for (i = n - 1; i >= 0; i--) if (opoc[i] < v->last_poc)
-      { bc->l0[bc->n0] = ordered[i]; bc->l0poc[bc->n0] = opoc[i];
-        l0slot[bc->n0] = oslot[i]; lpn0[bc->n0] = opn[i]; bc->n0++; }
-      for (i = 0; i < n; i++) if (opoc[i] > v->last_poc)
-      { bc->l0[bc->n0] = ordered[i]; bc->l0poc[bc->n0] = opoc[i];
-        l0slot[bc->n0] = oslot[i]; lpn0[bc->n0] = opn[i]; bc->n0++; }
-      for (i = 0; i < n; i++) if (opoc[i] > v->last_poc)
-      { bc->l1[bc->n1] = ordered[i]; bc->l1poc[bc->n1] = opoc[i];
-        l1slot[bc->n1] = oslot[i]; lpn1[bc->n1] = opn[i]; bc->n1++; }
-      for (i = n - 1; i >= 0; i--) if (opoc[i] < v->last_poc)
-      { bc->l1[bc->n1] = ordered[i]; bc->l1poc[bc->n1] = opoc[i];
-        l1slot[bc->n1] = oslot[i]; lpn1[bc->n1] = opn[i]; bc->n1++; }
-      /* long-term pictures close both lists, ascending index (8.2.4.2.4);
-       * they take part in the identical-lists swap check below */
-      { int idx;
-        for (idx = 0; idx <= v->max_lt_idx; idx++)
-           for (i = 0; i < v->dpb_len; i++)
-           {
-              int s = v->dpb_slot[i];
-              if (v->dpb_lt[s] != idx) continue;
-              bc->l0[bc->n0] = &v->dpb[s]; bc->l0poc[bc->n0] = v->dpb_poc[s];
-              lpn0[bc->n0] = 0x10000 + idx; bc->n0++;
-              bc->l1[bc->n1] = &v->dpb[s]; bc->l1poc[bc->n1] = v->dpb_poc[s];
-              lpn1[bc->n1] = 0x10000 + idx; bc->n1++;
-           }
-      }
-      if (sh->field_pic_flag)
+      for (l = 0; l < 2; l++)
       {
-         /* the frame lists just built are refFrameList0/1 (8.2.4.2.4);
-          * each becomes a field list by the parity alternation */
-         int f0 = rh264_fields_from_slots(v, l0slot, bc->n0, bc->l0, lpn0,
-               0, 32);
-         int f1 = rh264_fields_from_slots(v, l1slot, bc->n1, bc->l1, lpn1,
-               34, 32);
-         for (i = 0; i < f0; i++) bc->l0poc[i] = bc->l0[i]->poc;
-         for (i = 0; i < f1; i++) bc->l1poc[i] = bc->l1[i]->poc;
-         bc->n0 = f0; bc->n1 = f1;
+         const rh264_frame **list = l ? bc->l1 : bc->l0;
+         int n = 0;
+         memcpy(order, l ? above : below, (size_t)(l ? na : nb) * sizeof(*order));
+         memcpy(order + (l ? na : nb), l ? below : above,
+               (size_t)(l ? nb : na) * sizeof(*order));
+         if (fld)
+            n = rh264_fields_from_slots(v, order, na + nb, 0, list, 0, 32);
+         else
+            for (; n < na + nb; n++)
+               list[n] = &v->dpb[order[n]];
+         /* long-term pictures close both lists, ascending index; they
+          * take part in the identical-lists swap check below */
+         nl = rh264_dpb_long_slots(v, order);
+         if (fld)
+            n = rh264_fields_from_slots(v, order, nl, 1, list, n, 32);
+         else
+            for (i = 0; i < nl; i++)
+               list[n++] = &v->dpb[order[i]];
+         if (l) bc->n1 = n;
+         else   bc->n0 = n;
       }
       if (bc->n0 < 1 || bc->n1 < 1) { return -1; }
       if (bc->n0 == bc->n1 && bc->n1 > 1)
@@ -10930,53 +10995,51 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
          for (i = 0; i < bc->n0; i++) if (bc->l0[i] != bc->l1[i]) break;
          if (i == bc->n0)
          {
-            const rh264_frame *tf = bc->l1[0]; int tp = bc->l1poc[0];
-            int tn = lpn1[0];
-            bc->l1[0] = bc->l1[1]; bc->l1poc[0] = bc->l1poc[1]; lpn1[0] = lpn1[1];
-            bc->l1[1] = tf; bc->l1poc[1] = tp; lpn1[1] = tn;
+            const rh264_frame *tf = bc->l1[0];
+            bc->l1[0] = bc->l1[1];
+            bc->l1[1] = tf;
          }
       }
       /* pad to the active counts, then modify */
-      while (bc->n0 < nref0)
-      { bc->l0[bc->n0] = bc->l0[bc->n0-1]; bc->l0poc[bc->n0] = bc->l0poc[bc->n0-1];
-        lpn0[bc->n0] = lpn0[bc->n0-1]; bc->n0++; }
-      while (bc->n1 < nref1)
-      { bc->l1[bc->n1] = bc->l1[bc->n1-1]; bc->l1poc[bc->n1] = bc->l1poc[bc->n1-1];
-        lpn1[bc->n1] = lpn1[bc->n1-1]; bc->n1++; }
+      for (; bc->n0 < nref0; bc->n0++) bc->l0[bc->n0] = bc->l0[bc->n0-1];
+      for (; bc->n1 < nref1; bc->n1++) bc->l1[bc->n1] = bc->l1[bc->n1-1];
       bc->n0 = nref0; bc->n1 = nref1;
-      rh264_apply_list_mods(v, bc->l0, lpn0, bc->n0, currpn, maxpn,
+      rh264_apply_list_mods(v, bc->l0, bc->n0, sh->frame_num_val,
             sh->mod_op, sh->mod_val, sh->nmod);
-      rh264_apply_list_mods(v, bc->l1, lpn1, bc->n1, currpn, maxpn,
+      rh264_apply_list_mods(v, bc->l1, bc->n1, sh->frame_num_val,
             sh->mod_op1, sh->mod_val1, sh->nmod1);
       /* picture ids and POCs follow whatever the modification placed */
       for (i = 0; i < bc->n0; i++)
       {
-         int j; bc->pid0[i] = 0; bc->l0poc[i] = 0;
-         for (j = 0; j < v->dpb_size; j++)
-            if (bc->l0[i] == &v->dpb[j])
-            { bc->pid0[i] = (signed char)j; bc->l0poc[i] = v->dpb_poc[j]; break; }
-         for (j = 0; j < 68; j++)
-            if (bc->l0[i] == &v->fieldview[j])
-            { bc->pid0[i] = v->fieldview_id[j];
-              bc->l0poc[i] = v->fieldview[j].poc; break; }
+         int id = rh264_dpb_ident(v, bc->l0[i], &bc->l0poc[i], &bc->lt0[i]);
+         bc->pid0[i] = (signed char)id;
+         if (fld)
+            bc->l0frame[i] = v->dpb_poc[(id - 32) >> 1];
       }
       for (i = 0; i < bc->n1; i++)
-      {
-         int j; bc->pid1[i] = 0; bc->l1poc[i] = 0;
-         for (j = 0; j < v->dpb_size; j++)
-            if (bc->l1[i] == &v->dpb[j])
-            { bc->pid1[i] = (signed char)j; bc->l1poc[i] = v->dpb_poc[j]; break; }
-         for (j = 0; j < 68; j++)
-            if (bc->l1[i] == &v->fieldview[j])
-            { bc->pid1[i] = v->fieldview_id[j];
-              bc->l1poc[i] = v->fieldview[j].poc; break; }
-      }
+         bc->pid1[i] = (signed char)rh264_dpb_ident(v, bc->l1[i],
+               &bc->l1poc[i], &bc->lt1[i]);
       bc->currpoc = v->last_poc;
       bc->direct_spatial = sh->direct_spatial_mv_pred_flag;
       bc->d8x8 = v->sps.direct_8x8_inference_flag;
       bc->wbidc = v->pps.weighted_bipred_idc;
-      bc->pair = v->cur->f.mbaff;
-      if (bc->pair)
+      {
+         /* the co-located picture: a frame, or two fields with a grid
+          * each. Only among frames alone is a block's co-located one
+          * simply the block in its place. */
+         const rh264_frame *col = bc->l1[0];
+         int id     = bc->pid1[0];
+         int fields = v->dpb[id >= 32 ? (id - 32) >> 1 : id].mvg2
+               != v->dpb[id >= 32 ? (id - 32) >> 1 : id].mvg;
+         bc->colg   = col->mvg;
+         bc->field  = fld;
+         bc->colfld = fld && fields;
+         bc->pair   = v->cur->f.mbaff || fld || fields;
+         if (!fld && fields)
+            bc->colg2 = col->mvg2;
+      }
+      if (!bc->colg) { return -1; }
+      if (bc->pair && !fld)
       {
          int d[2];
          rh264_list_field_pocs(v, bc->l0, bc->n0, bc->l0fpoc);
@@ -10992,10 +11055,6 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
       }
       rh264_ctx_snapshot_list(v->cur, bc->l0, bc->n0);
       rh264_ctx_snapshot_list(v->cur, bc->l1, bc->n1);
-      bc->colg = bc->l1[0]->mvg;
-      if (!bc->colg) { return -1; }
-      if (bc->pair && bc->l1[0]->mvg2 != bc->l1[0]->mvg)
-         bc->colg2 = bc->l1[0]->mvg2;
       rh264_b_setup_scales(bc);
       {
          rh264_slice_job *j = rh264_ctx_queue_slice(v, v->cur, &b, sh, 2,
@@ -11024,58 +11083,42 @@ static int rh264_video_decode_inter(rh264_video *v, const uint8_t *nal, size_t l
        * prediction offers a weighted and an unweighted version of it, so it
        * can be longer than the number of pictures held. */
       const rh264_frame **l0 = v->cur->sscr.l0;
-      int *lpn = v->cur->sscr.lpn;
       int *l0poc = v->cur->sscr.l0poc;
+      int *order = v->cur->sscr.order;
       signed char *picid = v->cur->sscr.picid;
-      int i, n = 0, nref = sh->num_ref_idx_l0;
-      int maxpn = 1 << v->sps.log2_max_frame_num;
-      int currpn = sh->frame_num_val;
+      int i, n = 0, nl = 0, nref = sh->num_ref_idx_l0;
       if (nref < 1) nref = 1;
       if (nref > 32) nref = 32;
-      if (sh->field_pic_flag)
-         n = rh264_build_field_list(v, l0, lpn, 32);
-      else
-      for (i = 0; i < v->dpb_len; i++)
+      if (v->cur_field)
       {
-         int s = v->dpb_slot[i];
-         if (v->dpb_lt[s] >= 0) continue;
-         l0[n] = &v->dpb[s]; lpn[n] = v->dpb_pn[s]; n++;
+         n  = rh264_fields_from_slots(v, v->dpb_slot, v->dpb_len, 0, l0, 0, 32);
+         nl = rh264_dpb_long_slots(v, order);
+         n  = rh264_fields_from_slots(v, order, nl, 1, l0, n, 32);
       }
-      /* long-term pictures follow, ascending LongTermPicNum (8.2.4.2.1) */
-      { int idx;
-        for (idx = 0; idx <= v->max_lt_idx; idx++)
-           for (i = 0; i < v->dpb_len; i++)
-           {
-              int s = v->dpb_slot[i];
-              if (v->dpb_lt[s] == idx)
-              { l0[n] = &v->dpb[s]; lpn[n] = 0x10000 + idx; n++; }
-           }
+      else
+      {
+         for (i = 0; i < v->dpb_len; i++)
+            if (rh264_dpb_short(v, v->dpb_slot[i]) == 3)
+               l0[n++] = &v->dpb[v->dpb_slot[i]];
+         /* long-term pictures follow, ascending LongTermPicNum */
+         nl = rh264_dpb_long_slots(v, order);
+         for (i = 0; i < nl; i++)
+            l0[n++] = &v->dpb[order[i]];
       }
       if (n == 0) { return -1; }
-      while (n < nref) { l0[n] = l0[n-1]; lpn[n] = lpn[n-1]; n++; }
-      rh264_apply_list_mods(v, l0, lpn, nref, currpn, maxpn,
+      for (; n < nref; n++) l0[n] = l0[n-1];
+      rh264_apply_list_mods(v, l0, nref, sh->frame_num_val,
             sh->mod_op, sh->mod_val, sh->nmod);
       /* Map each list position onto the picture it names, so deblocking can
        * ask whether two blocks used the same picture rather than the same
-       * index; list modification can place one picture at several indices. */
-      for (i = 0; i < nref && i < 34; i++)
+       * index; list modification can place one picture at several indices.
+       * The order count is what a later B picture's temporal direct
+       * prediction finds its co-located block's reference by. */
+      for (i = 0; i < nref; i++)
       {
-         int j; picid[i] = 0; l0poc[i] = 0;
-         for (j = 0; j < v->dpb_size; j++)
-            if (l0[i] == &v->dpb[j])
-            { picid[i] = (signed char)j; l0poc[i] = v->dpb_poc[j]; break; }
-         /* a field view aliases a stored frame, so it never matches a
-          * buffer slot above; take the identity AND the order count
-          * recorded with it.  The count is what a later B picture's
-          * temporal direct prediction matches its colocated block's
-          * reference against, so leaving it zero makes that lookup
-          * fail. */
-         for (j = 0; j < 68; j++)
-            if (l0[i] == &v->fieldview[j])
-            { picid[i] = v->fieldview_id[j];
-              l0poc[i] = v->fieldview[j].poc; break; }
+         uint8_t lt;
+         picid[i] = (signed char)rh264_dpb_ident(v, l0[i], &l0poc[i], &lt);
       }
-      (void)lpn;
       if (v->cur->f.mbaff)
          rh264_list_field_pocs(v, l0, nref, v->cur->sscr.bc.l0fpoc);
       rh264_ctx_snapshot_list(v->cur, l0, nref);
@@ -11351,6 +11394,8 @@ static int rh264_pair_lists(rh264_mbaff *m, const rh264_bctx *frame, int b)
             (list ? bc->l1 : bc->l0)[i]       = fl + p;
             (list ? bc->l1poc : bc->l0poc)[i] =
                   (list ? frame->l1fpoc : frame->l0fpoc)[i >> 1][p];
+            (list ? bc->lt1 : bc->lt0)[i]     =
+                  (list ? frame->lt1 : frame->lt0)[i >> 1];
             /* numbered as rh264_fields_from_slots numbers them */
             (list ? bc->pid1 : bc->pid0)[i]   = (signed char)(32 + p
                   + 2 * (list ? frame->pid1 : frame->pid0)[i >> 1]);
@@ -11557,6 +11602,7 @@ static void rh264_video_post_picture(rh264_video *v)
  * picture enters both with its rows still counting up. */
 static void rh264_video_finish_picture(rh264_video *v, int *got_pic)
 {
+   int epoch = 0;
    if (!v->cur->pic_open) return;
    if (!v->threaded && !v->cur->completed)
    {
@@ -11565,18 +11611,16 @@ static void rh264_video_finish_picture(rh264_video *v, int *got_pic)
    }
    if (v->cur->pic_kind == 1)
    {
-      v->dpb_len = 0;       /* an IDR empties the reference list (8.2.5.1) */
+      if (!v->cur_field || v->pair_open)
+         v->dpb_len = 0;    /* an IDR empties the reference list (8.2.5.1) */
       /* long_term_reference_flag: the IDR itself becomes the long-term
        * picture with index 0 and bounds the index space (8.2.5.1) */
       v->max_lt_idx = v->pend_idr_ltr ? 0 : -1;
       rh264_dpb_insert(v, 0, v->pend_idr_ltr ? 0 : -1);
-      if (!(v->cur_field && v->pair_open)
-            && rh264_out_push(v, v->cur_field?v->pair_poc:v->last_poc, 1) >= 0)
-         *got_pic = 1;
+      epoch = 1;
    }
    else
    {
-      int epoch = 0;
       if (v->cur->pic_ref)   /* nal_ref_idc: only reference pictures stored */
       {
          int cur_lt = rh264_dpb_marking(v, v->last_picnum, &epoch);
@@ -11592,17 +11636,22 @@ static void rh264_video_finish_picture(rh264_video *v, int *got_pic)
                v->poc_top -= m;
                v->poc_bot -= m;
             }
-            v->prev_poc_msb = 0; v->prev_poc_lsb = 0;
+            if (v->cur_field)
+               v->poc_top = v->poc_bot = v->pair_poc = v->pair_frame_num = 0;
+            v->prev_poc_msb = 0; v->prev_poc_lsb = v->poc_top;
             v->prev_frame_num = 0; v->fn_offset = 0;
             v->last_picnum = 0;
             v->cur->f.poc = 0;
          }
          rh264_dpb_insert(v, epoch ? 0 : v->last_picnum, cur_lt);
       }
-      if (!(v->cur_field && v->pair_open)
-            && rh264_out_push(v, v->cur_field?v->pair_poc:v->last_poc, epoch) >= 0)
-         *got_pic = 1;
    }
+   /* A pair is shown once both its fields are there. Its first field may
+    * have a picture leave that an unpaired one kept waiting. */
+   if (!v->pair_open)
+      rh264_out_queue(v, v->cur_field ? v->pair_poc : v->last_poc);
+   if (!*got_pic && rh264_out_pop(v, epoch && !v->pair_open) >= 0)
+      *got_pic = 1;
    /* The picture's samples now belong to the DPB and the output queue
     * as well; the next picture must not write over them. A frame
     * picture leaves the working frame holding a shared block, and the
@@ -11813,7 +11862,7 @@ static void rh264_hw_dpb_insert(rh264_video *v, int picnum, int lt)
    if (v->dpb_len >= v->dpb_size)
    {
       for (i = v->dpb_len - 1; i >= 0; i--)
-         if (v->dpb_lt[v->dpb_slot[i]] < 0)
+         if (!rh264_dpb_long(v, v->dpb_slot[i]))
          { rh264_dpb_unmark_at(v, i); break; }
       if (i < 0)
          rh264_dpb_unmark_at(v, v->dpb_len - 1);
@@ -11828,7 +11877,7 @@ static void rh264_hw_dpb_insert(rh264_video *v, int picnum, int lt)
    hw->dpb_hw[slot]      = hw->slot;
    hw->dpb_poc2[slot][0] = hw->poc[0];
    hw->dpb_poc2[slot][1] = hw->poc[1];
-   v->dpb_fields[slot]   = 3;
+   v->dpb_fields[slot]   = (uint8_t)(lt >= 0 ? 3 | (3 << RH264_FIELDS_LONG) : 3);
    v->dpb_pn[slot]       = picnum;
    v->dpb_poc[slot]      = v->last_poc;
    v->dpb_lt[slot]       = (signed char)lt;
@@ -12052,7 +12101,7 @@ static int rh264_hw_finish(rh264_video *v, int *got_pic)
             v->idr_gen++;
             v->last_poc       = 0;
             v->prev_poc_msb   = 0;
-            v->prev_poc_lsb   = 0;
+            v->prev_poc_lsb   = hw->poc[0];
             v->prev_frame_num = 0;
             v->fn_offset      = 0;
             v->last_picnum    = 0;
@@ -12535,7 +12584,9 @@ static int rh264_video_handle_slice_nal(rh264_video *v, const uint8_t *nal,
       if (v->cur->pic_open && v->cur->pic_end >= v->cur->f.mbw * v->cur->f.mbh)
       {
          rh264_video_finish_picture(v, got_pic);
-         return 1;   /* one coded picture per call */
+         /* one coded picture per call, which for field pictures is the
+          * pair: a sample may hold both its fields */
+         return !v->pair_open;
       }
       return 0;
    }
@@ -12954,6 +13005,8 @@ static int rh264_video_drain_internal(rh264_video *v)
          rh264_video_post_picture(v);
          rh264_video_finish_picture(v, &got);
       }
+      if (v->pair_open)
+         rh264_video_close_pair(v);
       if (got)
          return 0;
 #ifdef HAVE_THREADS
@@ -12961,6 +13014,8 @@ static int rh264_video_drain_internal(rh264_video *v)
          rh264_ctx_join(v, &v->ctx[i]);
 #endif
    }
+   else if (v->pair_open)
+      rh264_video_close_pair(v);
    for (i = 0; i < RH264_OUT_SLOTS; i++)
    {
       if (!v->out_used[i]) continue;
@@ -13249,7 +13304,7 @@ static void rh264_state_frame(rh264_state_io *io, rh264_video *v,
          io->fail = 1;
          return;
       }
-      if (have[1] && rh264_frame_own_planes(f, 0) != 0)
+      if (have[1] && rh264_frame_own_planes(f) != 0)
       {
          io->fail = 1;
          return;
@@ -13485,6 +13540,10 @@ static void rh264_state_run(rh264_state_io *io, rh264_video *v, int component)
             || v->out_len < 0 || v->out_len > RH264_OUT_SLOTS
             || v->out_show < -1 || v->out_show >= RH264_OUT_SLOTS))
       io->fail = 1;
+   /* States once kept the long-term mark by the frame alone. */
+   for (i = 0; io->src && i < RH264_MAX_REFS; i++)
+      if (v->dpb_lt[i] >= 0 && !rh264_dpb_long(v, i))
+         v->dpb_fields[i] |= (uint8_t)((v->dpb_fields[i] & 3) << RH264_FIELDS_LONG);
 
    for (i = 0; i < v->dpb_size && !io->fail; i++)
       rh264_state_frame(io, v, &v->dpb[i], 1);
