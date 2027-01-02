@@ -48,7 +48,7 @@ bool config_get_entry_list_head(config_file_t *c,
 bool config_get_entry_list_next(struct config_file_entry *e)
 { (void)e; return false; }
 void config_file_free(config_file_t *c) { (void)c; }
-bool config_file_write(config_file_t *c, const char *p, bool s)
+bool config_file_write_synced(config_file_t *c, const char *p, bool s)
 { (void)c; (void)p; (void)s; return false; }
 size_t config_set_int(config_file_t *c, const char *k, int v) { (void)c; (void)k; (void)v; return 0; }
 size_t config_set_uint(config_file_t *c, const char *k, unsigned v) { (void)c; (void)k; (void)v; return 0; }

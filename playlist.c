@@ -2513,7 +2513,8 @@ static void playlist_late_drop_kept(playlist_t *playlist)
 }
 
 /* Closes the temporary @file, whose last bytes may only be written now,
- * and moves it into the place of the playlist if all of it was. A damaged
+ * and moves it into the place of the playlist if all of it was, and is on
+ * the disk: a power loss is not to leave favorites empty. A damaged
  * playlist is moved aside first, as "<name>.bad": it may have entries that
  * could not be read. */
 static bool playlist_commit(playlist_t *playlist, intfstream_t *file,
@@ -2526,6 +2527,8 @@ static bool playlist_commit(playlist_t *playlist, intfstream_t *file,
    if (intfstream_close(file) != 0)
       ok = false;
    free(file);
+   if (ok && !path_sync(write_path))
+      ok = false;
 
    if (ok && (playlist->flags & CNT_PLAYLIST_FLG_DAMAGED))
    {

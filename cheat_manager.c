@@ -290,7 +290,7 @@ bool cheat_manager_save(
 
    }
 
-   ret = config_file_write(conf, cheats_file, true);
+   ret = config_file_write_synced(conf, cheats_file, true);
    config_file_free(conf);
    if (ret)
       strlcpy(cheat_st->current_file, cheats_file,

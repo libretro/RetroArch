@@ -11874,7 +11874,7 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
    if (valid)
    {
-      ret = config_file_write(conf, autoconf_file, false);
+      ret = config_file_write_synced(conf, autoconf_file, false);
 
       if (ret)
          RARCH_LOG("[Autoconf] Saved profile to \"%s\".\n", autoconf_file);
@@ -12067,7 +12067,7 @@ static bool config_save_credentials(
       }
    }
 
-   ret = config_file_write(conf, credentials_path, true);
+   ret = config_file_write_synced(conf, credentials_path, true);
    config_file_free(conf);
 
 #ifdef HAVE_KEYCHAIN
@@ -13321,7 +13321,7 @@ bool config_save_video_screen_prefs(const char *library_name,
          }
       }
    }
-   if ((ret = config_file_write(conf, path, true)))
+   if ((ret = config_file_write_synced(conf, path, true)))
       prefs->dirty = prefs->layouts.dirty = false;
    free(path);
    config_file_free(conf);
@@ -13349,7 +13349,7 @@ bool config_save_video_game_layouts(const char *library_name,
       {
          conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
          config_save_video_layouts(conf, set);
-         ret = config_file_write(conf, path, true);
+         ret = config_file_write_synced(conf, path, true);
          config_file_free(conf);
       }
    }
@@ -14158,7 +14158,7 @@ int8_t config_save_overrides(enum override_type type,
          }
          else if (conf->flags & CONF_FILE_FLG_MODIFIED)
          {
-            ret = config_file_write(conf, override_path, true);
+            ret = config_file_write_synced(conf, override_path, true);
 
             if (ret)
             {
@@ -14563,7 +14563,7 @@ bool input_remapping_save_file(const char *path)
    config_set_int(conf, "input_turbo_period", settings->uints.input_turbo_period);
    config_set_int(conf, "input_turbo_duty_cycle", settings->uints.input_turbo_duty_cycle);
 
-   ret = config_file_write(conf, path, true);
+   ret = config_file_write_synced(conf, path, true);
    config_file_free(conf);
 
    /* The remap in use, and written to as the content closes, is still

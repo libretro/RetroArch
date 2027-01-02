@@ -1930,7 +1930,7 @@ static void runloop_deinit_core_options(
           * a successful save before the write and then discarded
           * its result, so a failed one told the user their options
           * were saved. */
-         if (config_file_write(conf_tmp, path_core_options, true))
+         if (config_file_write_synced(conf_tmp, path_core_options, true))
             RARCH_LOG("[Core] Saved %s-specific core options to \"%s\".\n",
                   game_options_active ? "game" : "folder", path_core_options);
          else
@@ -1953,7 +1953,7 @@ static void runloop_deinit_core_options(
       /* Just tried by runloop_core_options_save(), perhaps */
       if (     !unread
             && !path_is_unanswered(path)
-            && config_file_write(core_options->conf, path, true))
+            && config_file_write_synced(core_options->conf, path, true))
          RARCH_LOG("[Core] Saved core options file to \"%s\".\n", path);
       else
          RARCH_ERR("[Core] Failed to save core options file to \"%s\".\n",
@@ -8352,7 +8352,7 @@ bool core_options_create_override(bool game_specific)
    /* Write config file */
    core_option_manager_flush(runloop_st->core_options, conf);
 
-   if (!config_file_write(conf, options_path, true))
+   if (!config_file_write_synced(conf, options_path, true))
       goto error;
    core_option_manager_mark_saved(runloop_st->core_options);
 
@@ -8693,7 +8693,7 @@ static bool runloop_core_options_write(const char **out_path)
       {
          core_option_manager_flush(coreopts, conf_tmp);
 
-         ret = config_file_write(conf_tmp, path_core_options, true);
+         ret = config_file_write_synced(conf_tmp, path_core_options, true);
          config_file_free(conf_tmp);
       }
    }
@@ -8715,7 +8715,7 @@ static bool runloop_core_options_write(const char **out_path)
          if (!path_is_valid(path_core_options))
             coreopts->conf->flags |= CONF_FILE_FLG_MODIFIED;
 
-         ret = config_file_write(coreopts->conf,
+         ret = config_file_write_synced(coreopts->conf,
                path_core_options, true);
       }
    }

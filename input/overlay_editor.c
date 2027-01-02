@@ -4998,7 +4998,7 @@ static void editor_write(retro_task_t *task)
 #ifdef HAVE_RPNG
             if (editor_write_assets(save->doc, dir))
 #endif
-               ok = config_file_write(save->doc, save->path, false);
+               ok = config_file_write_synced(save->doc, save->path, false);
          }
       }
    }

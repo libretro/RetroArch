@@ -1865,7 +1865,7 @@ static bool video_shader_write_root_preset(const struct video_shader *shader,
    }
 
    /* Write the File! */
-   ret = config_file_write(conf, path, false);
+   ret = config_file_write_synced(conf, path, false);
 
    config_file_free(conf);
    free(tmp);
@@ -2434,7 +2434,7 @@ static bool video_shader_write_referenced_preset(
 
    RARCH_DBG("[Shaders] Saving simple preset to: \"%s\"\n",
          path_to_save_conformed);
-   ret = config_file_write(conf, path_to_save_conformed, false);
+   ret = config_file_write_synced(conf, path_to_save_conformed, false);
 
 end:
 
