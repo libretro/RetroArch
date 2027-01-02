@@ -483,6 +483,7 @@ struct runloop
    char runtime_core_path[PATH_MAX_LENGTH];
    char savefile_dir[DIR_MAX_LENGTH];
    char savestate_dir[DIR_MAX_LENGTH];
+   int64_t content_since;  /* when it was loaded, 0 without any */
    char current_library_name[NAME_MAX_LENGTH];
    char current_valid_extensions[256];
    char subsystem_path[256];

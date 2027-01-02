@@ -626,8 +626,7 @@ bool path_sync(const char *path)
       ok = errno != EIO && errno != ENOSPC;
    fclose(file);
    return ok;
-#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
-   || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__HAIKU__)
+#elif defined(PATH_CAN_SYNC)
    int fd;
    bool ok = true;
    if (!path || !*path || strstr(path, "://"))

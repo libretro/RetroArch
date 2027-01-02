@@ -897,6 +897,13 @@ bool path_set_readonly(const char *path, bool readonly);
  **/
 bool path_get_mtime(const char *path, int64_t *mtime);
 
+/* Where path_sync() has a way to ask */
+#if (defined(_WIN32) && !defined(_XBOX)) || defined(__linux__) \
+   || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) \
+   || defined(__OpenBSD__) || defined(__HAIKU__)
+#define PATH_CAN_SYNC
+#endif
+
 /**
  * path_sync:
  * @path               : path of a file that is written and closed

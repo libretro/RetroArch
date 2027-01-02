@@ -6739,6 +6739,18 @@ void runloop_event_deinit_core(void)
       core_session_bus_end();
 #endif
 
+   /* The memory cards that it keeps itself are written by now, and where
+    * the power goes off next they would be empty */
+   if (runloop_st->content_since)
+   {
+      const char *dirs[3];
+      dirs[0] = runloop_st->savefile_dir;
+      dirs[1] = runloop_st->savestate_dir;
+      dirs[2] = settings->paths.directory_system;
+      savefile_sync_written(dirs, ARRAY_SIZE(dirs), runloop_st->content_since);
+      runloop_st->content_since = 0;
+   }
+
    /* A core may turn its LEDs or motors off as it unloads; no frame
     * follows to write that. */
    input_driver_flush_rumble();
@@ -12962,6 +12974,9 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
 #endif
 
    set_save_state_in_background(false);
+
+   runloop_st->content_since = runloop_st->current_core_type == CORE_TYPE_DUMMY
+      ? 0 : (int64_t)time(NULL);
 
    calendar_time_set_held(runloop_calendar_held());
    calendar_time_capture();

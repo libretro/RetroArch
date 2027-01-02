@@ -34,6 +34,7 @@
 #include <retro_dirent.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <features/features_cpu.h>
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -1900,3 +1901,78 @@ void kept_sender_stop(void)
 void kept_sender_start(void) { }
 void kept_sender_stop(void)  { }
 #endif
+
+#ifdef PATH_CAN_SYNC
+/* Folders under folders, and the time it may all take */
+#define SYNC_WRITTEN_DEPTH 8
+#define SYNC_WRITTEN_USEC  500000
+
+/* @path is the folder's, in a buffer of PATH_MAX_LENGTH, and is that again
+ * after it */
+static unsigned sync_written_in(char *path, int64_t since,
+      retro_time_t until, unsigned depth)
+{
+   unsigned     synced = 0;
+   size_t       _len   = strlen(path);
+   struct RDIR *dir    = retro_opendir(path);
+
+   if (!dir)
+      return 0;
+   if (!retro_dirent_error(dir))
+      while (cpu_features_get_time_usec() < until && retro_readdir(dir))
+      {
+         int64_t     mtime = 0;
+         const char *name  = retro_dirent_get_name(dir);
+         bool        sub   = retro_dirent_is_dir(dir, NULL);
+         if (     !strcmp(name, ".") || !strcmp(name, "..")
+               || _len + strlen(name) + 2 > PATH_MAX_LENGTH
+               || (sub && !depth))
+            continue;
+         path[_len] = PATH_DEFAULT_SLASH_C();
+         strlcpy(path + _len + 1, name, PATH_MAX_LENGTH - _len - 1);
+         if (sub)
+            synced += sync_written_in(path, since, until, depth - 1);
+         else if (   (  retro_dirent_stat(dir, NULL, &mtime)
+                     || path_get_mtime(path, &mtime))
+                  && mtime >= since)
+         {
+            if (!path_sync(path))
+               RARCH_ERR("[Save] The disk did not take all of \"%s\".\n", path);
+            synced++;
+         }
+         path[_len] = '\0';
+      }
+   retro_closedir(dir);
+   return synced;
+}
+#endif
+
+void savefile_sync_written(const char * const *dirs, size_t num, int64_t since)
+{
+#ifdef PATH_CAN_SYNC
+   size_t       i, j;
+   retro_time_t start = cpu_features_get_time_usec();
+   char        *path  = (char*)malloc(PATH_MAX_LENGTH);
+   if (!path)
+      return;
+   for (i = 0; i < num; i++)
+   {
+      unsigned synced;
+      if (!dirs[i] || !*dirs[i] || path_is_share(dirs[i]))
+         continue;
+      for (j = 0; j < i && !(dirs[j] && string_is_equal(dirs[i], dirs[j])); j++);
+      if (j < i || strlcpy(path, dirs[i], PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+         continue;
+      /* dates are of two seconds on some disks */
+      if ((synced = sync_written_in(path, since - 2,
+                  start + SYNC_WRITTEN_USEC, SYNC_WRITTEN_DEPTH)))
+         RARCH_LOG("[Save] Files of this session now on the disk, in \"%s\": %u.\n",
+               dirs[i], synced);
+   }
+   free(path);
+#else
+   (void)dirs;
+   (void)num;
+   (void)since;
+#endif
+}

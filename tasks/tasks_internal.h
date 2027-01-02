@@ -678,6 +678,12 @@ bool movie_is_recorded_to(const char *path);
 bool event_save_files(bool sram_used, bool compress_files,
       const char *path_cheat_database, const char *path_cheat_user);
 
+/* Waits for the disk to have what was written in @dirs, and the folders in
+ * them, since @since: a core's own saves, which are written in its way and
+ * not in one that outlasts a power loss. For half a second, and
+ * the file it is at, at most; not on a share. */
+void savefile_sync_written(const char * const *dirs, size_t num, int64_t since);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void path_init_savefile_new(void);

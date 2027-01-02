@@ -104,8 +104,12 @@ int intfstream_close(intfstream_t *file)
 
 static char synced[PATH_MAX_LENGTH];
 static bool fail_sync;
+static char sync_list[1024];
 bool __wrap_path_sync(const char *path)
 {
+   size_t _len = strlcat(sync_list, path, sizeof(sync_list));
+   if (_len < sizeof(sync_list))
+      strlcpy(sync_list + _len, "\n", sizeof(sync_list) - _len);
    strlcpy(synced, path, sizeof(synced));
    return !fail_sync;
 }
@@ -1118,6 +1122,52 @@ static void test_saves_elsewhere(void)
    on_share = was_share;
 }
 
+static void put_dated(const char *path, int64_t mtime)
+{
+   FILE *f = fopen(path, "wb");
+   struct utimbuf t;
+   assert(f);
+   fputs("card", f);
+   fclose(f);
+   t.actime = t.modtime = (time_t)mtime;
+   assert(!utime(path, &t));
+}
+
+/* What the core has written in the session, and nothing else */
+static void test_sync_written(void)
+{
+   const char *dirs[4];
+   int64_t now = 1700000000;
+   dirs[0] = "sync_test/saves";
+   dirs[1] = NULL;
+   dirs[2] = "sync_test/saves";
+   dirs[3] = "sync_test/system/";
+   assert(path_mkdir("sync_test/saves/User/GC") && path_mkdir("sync_test/system"));
+   put_dated("sync_test/saves/old.srm", now - 100);
+   put_dated("sync_test/saves/User/GC/MemoryCardA.raw", now + 5);
+   put_dated("sync_test/system/Mcd001.ps2", now);
+   put_dated("sync_test/system/bios.bin", now - 3);
+   *sync_list = '\0';
+   savefile_sync_written(dirs, 4, now);
+   assert(!strcmp(sync_list,
+         "sync_test/saves/User/GC/MemoryCardA.raw\n"
+         "sync_test/system//Mcd001.ps2\n"));
+   *sync_list = '\0';
+   dirs[0] = "smb://host/saves";
+   dirs[2] = "sync_test/none";
+   savefile_sync_written(dirs, 3, 0);
+   assert(!*sync_list && !path_is_directory("sync_test/none"));
+   filestream_delete("sync_test/saves/old.srm");
+   filestream_delete("sync_test/saves/User/GC/MemoryCardA.raw");
+   filestream_delete("sync_test/system/Mcd001.ps2");
+   filestream_delete("sync_test/system/bios.bin");
+   filestream_delete("sync_test/saves/User/GC");
+   filestream_delete("sync_test/saves/User");
+   filestream_delete("sync_test/saves");
+   filestream_delete("sync_test/system");
+   filestream_delete("sync_test");
+}
+
 int main(void)
 {
    unsigned i;
@@ -1254,6 +1304,7 @@ int main(void)
    test_recovery_loaded();
    test_larger_save();
    test_saves_elsewhere();
+   test_sync_written();
    scond_free(io_cond);
    slock_free(io_lock);
    puts("autosave snapshot tests passed");
