@@ -862,6 +862,115 @@ static void test_console_save_paths(void)
    console_paths_clean();
 }
 
+/* The game waits for its drive: what runloop_content_drive() starts, with
+ * the queue run by hand */
+static retro_task_t *drive_task;
+static int  drive_tasks;
+static bool drive_on_main;
+static bool drive_netplay;
+
+retro_task_t *task_init(void)
+{
+   return (retro_task_t*)calloc(1, sizeof(retro_task_t));
+}
+
+bool task_queue_push(retro_task_t *task)
+{
+   drive_task = task;
+   drive_tasks++;
+   return true;
+}
+
+void task_set_flags(retro_task_t *task, uint8_t flags, bool set)
+{
+   if (set)
+      task->flags |= flags;
+   else
+      task->flags &= ~flags;
+}
+
+uint8_t task_get_flags(retro_task_t *task) { return task->flags; }
+bool task_is_on_main_thread(void)          { return drive_on_main; }
+void task_queue_park(retro_task_t *task, retro_time_t usec) { task->park = usec; }
+
+bool command_event(enum event_command action, void *data)
+{
+   (void)data;
+   if (action == CMD_EVENT_PAUSE && !drive_netplay)
+      runloop_state.flags |=  RUNLOOP_FLAG_PAUSED;
+   else if (action == CMD_EVENT_UNPAUSE)
+      runloop_state.flags &= ~RUNLOOP_FLAG_PAUSED;
+   return true;
+}
+
+/* One pass; whether the task is finished by it */
+static bool drive_pass(void)
+{
+   retro_task_t *task = drive_task;
+   task->handler(task);
+   if (!(task->flags & RETRO_TASK_FLG_FINISHED))
+      return false;
+   drive_task = NULL;
+   task->callback(task, NULL, NULL, NULL);
+   task->cleanup(task);
+   free(task);
+   return true;
+}
+
+static void drive_gone(void)
+{
+   drive_tasks         = 0;
+   runloop_state.flags = 0;
+   retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_ASKED);
+   assert(drive_wait_push("test.auto", drive_wait_ask, drive_wait_pause));
+}
+
+static void test_drive_wait(void)
+{
+   int i;
+   bool was     = rolling;
+   rolling      = false;
+   /* paused, and looked for until it is back */
+   silent_share = true;
+   drive_gone();
+   assert(drive_pass() && (runloop_state.flags & RUNLOOP_FLAG_PAUSED));
+   assert(drive_task && !drive_pass() && !drive_pass());
+   assert(drive_task->park == DRIVE_WAIT_USEC);
+   silent_share = false;
+   assert(drive_pass() && !(runloop_state.flags & RUNLOOP_FLAG_PAUSED));
+
+   /* with no thread, now and then */
+   drive_on_main = true;
+   drive_gone();
+   assert(drive_pass());
+   for (i = 1; i < 31 && !drive_pass(); i++);
+   assert(i > 1 && i < 31 && !(runloop_state.flags & RUNLOOP_FLAG_PAUSED));
+   drive_on_main = false;
+
+   /* resumed by the player, or closed: given up, and nothing is resumed */
+   silent_share = true;
+   drive_gone();
+   assert(drive_pass() && !drive_pass());
+   retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_NONE);
+   assert(drive_pass() && (runloop_state.flags & RUNLOOP_FLAG_PAUSED));
+   assert(!drive_task);
+
+   /* paused by the player: theirs to resume */
+   drive_gone();
+   runloop_state.flags = RUNLOOP_FLAG_PAUSED;
+   assert(drive_pass() && !drive_task && drive_tasks == 1);
+   assert(retro_atomic_load_acquire_int(&drive_wait) == DRIVE_WAIT_NONE);
+
+   /* netplay is not held */
+   drive_netplay = true;
+   drive_gone();
+   assert(drive_pass() && !drive_task && !(runloop_state.flags & RUNLOOP_FLAG_PAUSED));
+   drive_netplay       = false;
+   silent_share        = false;
+   rolling             = was;
+   runloop_state.flags = 0;
+}
+
 int main(void)
 {
    unsigned i;
@@ -967,6 +1076,7 @@ int main(void)
 #endif
    test_rolling_states();
    test_console_save_paths();
+   test_drive_wait();
    if (console_failures)
    {
       puts("console-path failures");

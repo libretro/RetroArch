@@ -2684,9 +2684,97 @@ static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
 
 static bool runloop_calendar_held(void);
 
+/* While the drive that the game is read from is gone it is paused, rather
+ * than left to find its disc unreadable, and goes on when the file is back.
+ * Not in netplay, which cannot be held; and a player who resumes it
+ * meanwhile, or closes it, is not waited for. */
+enum drive_wait_state
+{
+   DRIVE_WAIT_NONE = 0,
+   DRIVE_WAIT_ASKED,       /* the main thread is to pause */
+   DRIVE_WAIT_PAUSED
+};
+#define DRIVE_WAIT_USEC 500000
+static retro_atomic_int_t drive_wait;
+
+static void drive_wait_cleanup(retro_task_t *task)
+{
+   free(task->state);
+   task->state = NULL;
+}
+
+/* Only there for its callback, which the main thread runs */
+static void drive_wait_ask(retro_task_t *task)
+{
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static bool drive_wait_push(const char *path, retro_task_handler_t handler,
+      retro_task_callback_t callback)
+{
+   retro_task_t *task = task_init();
+   char *copy         = strdup(path);
+   if (task && copy)
+   {
+      task->state     = copy;
+      task->handler   = handler;
+      task->callback  = callback;
+      task->cleanup   = drive_wait_cleanup;
+      task->flags    |= RETRO_TASK_FLG_MUTE;
+      if (task_queue_push(task))
+         return true;
+   }
+   free(copy);
+   free(task);
+   retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_NONE);
+   return false;
+}
+
+/* Looks for the file twice a second, or with no thread to do it, where a
+ * park is none, every thirtieth frame */
+static void drive_wait_look(retro_task_t *task)
+{
+   static unsigned frames;
+   if (task_is_on_main_thread() && ++frames % 30)
+      return;
+   if (     !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && retro_atomic_load_acquire_int(&drive_wait) == DRIVE_WAIT_PAUSED
+         && path_presence((const char*)task->state) != 1)
+      task_queue_park(task, DRIVE_WAIT_USEC);
+   else
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void drive_wait_resume(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   if (retro_atomic_load_acquire_int(&drive_wait) == DRIVE_WAIT_PAUSED)
+      command_event(CMD_EVENT_UNPAUSE, NULL);
+}
+
+static void drive_wait_pause(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   if (retro_atomic_load_acquire_int(&drive_wait) != DRIVE_WAIT_ASKED)
+      return;
+   /* One that is paused already is the player's to resume */
+   if (!(runloop_state.flags & RUNLOOP_FLAG_PAUSED))
+   {
+      command_event(CMD_EVENT_PAUSE, NULL);
+      if (runloop_state.flags & RUNLOOP_FLAG_PAUSED)
+      {
+         retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_PAUSED);
+         drive_wait_push((const char*)task->state, drive_wait_look,
+               drive_wait_resume);
+         return;
+      }
+   }
+   retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_NONE);
+}
+
 /* From any thread that reads: the game's file went with its drive, or can
  * be read again */
-static void runloop_content_drive(bool back)
+static void runloop_content_drive(const char *path, bool back)
 {
    const char *msg = msg_hash_to_str(
          back ? MSG_GAME_DRIVE_BACK : MSG_GAME_DRIVE_GONE);
@@ -2697,6 +2785,8 @@ static void runloop_content_drive(bool back)
    runloop_msg_queue_push(msg, strlen(msg), 2, back ? 180 : 600, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, back ? MESSAGE_QUEUE_CATEGORY_INFO
          : MESSAGE_QUEUE_CATEGORY_ERROR);
+   if (!back && retro_atomic_cas_int(&drive_wait, DRIVE_WAIT_NONE, DRIVE_WAIT_ASKED))
+      drive_wait_push(path, drive_wait_ask, drive_wait_pause);
 }
 
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
@@ -6694,6 +6784,7 @@ void runloop_event_deinit_core(void)
 #endif
 
    runloop_reset_auto_state_load(runloop_st);
+   retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_NONE);
 
    /* Remap save and cleanup logic should be placed before
     * core_unload_game(), to ensure that input description data
@@ -8177,6 +8268,9 @@ void runloop_pause_checks(void)
          video_st->main_flags &= ~VIDEO_FLAG_WIDGETS_PAUSED;
    }
 #endif
+
+   if (!is_paused)
+      retro_atomic_store_release_int(&drive_wait, DRIVE_WAIT_NONE);
 
    if (is_paused)
    {

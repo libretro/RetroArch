@@ -929,7 +929,7 @@ static uint8_t vfs_volume_kind(const char *path)
  *
  * In the frontend only: a core may be unloaded, and its handler with it. */
 #if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP) \
-   && defined(RARCH_INTERNAL) \
+   && defined(RARCH_INTERNAL) && defined(RETRO_ATOMIC_HAS_PTR) \
    && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
       || defined(__NetBSD__) || defined(__OpenBSD__))
 #define VFS_MAP_GUARD
@@ -1079,7 +1079,7 @@ static void vfs_gone_set(libretro_vfs_implementation_file *stream, int gone)
       return;
    stream->gone = gone;
    if (vfs_gone_cb && retro_atomic_cas_int(&vfs_gone_told, !gone, gone))
-      vfs_gone_cb(!gone);
+      vfs_gone_cb(stream->orig_path, !gone);
 }
 
 #if defined(VFS_MEND_POSIX) || defined(VFS_NATIVE)

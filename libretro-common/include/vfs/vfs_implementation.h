@@ -41,11 +41,11 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
 
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(const char *path, unsigned mode, unsigned hints);
 
-/* Called from the thread that reads, when a file that is open for reading
- * is found gone with its drive (@back false), and when it can be read
- * again. A local file is opened once more, as it was and where it was
+/* Called from the thread that reads, when the file at @path that is open
+ * for reading is found gone with its drive (@back false), and when it can
+ * be read again. A local file is opened once more, as it was and where it was
  * read, by the first read after its drive is back. */
-typedef void (*retro_vfs_gone_cb_t)(bool back);
+typedef void (*retro_vfs_gone_cb_t)(const char *path, bool back);
 void retro_vfs_set_gone_cb(retro_vfs_gone_cb_t cb);
 
 /* Deallocate a range of a file without changing its length; see

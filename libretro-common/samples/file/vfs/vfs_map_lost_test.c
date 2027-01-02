@@ -104,8 +104,9 @@ static void test_places(void)
 }
 
 static int told_gone, told_back;
-static void on_gone(bool back)
+static void on_gone(const char *path, bool back)
 {
+   CHECK(!strcmp(path, FILENAME));
    if (back)
       told_back++;
    else
