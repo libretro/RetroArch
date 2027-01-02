@@ -90,45 +90,15 @@ typedef struct sixel
    bool menu_changed;
 } sixel_t;
 
-typedef struct
-{
-   const font_renderer_driver_t *font_driver;
-   void *font_data;
-   sixel_t *sixel;
-} sixel_raster_t;
-
 static void *sixel_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
 {
-   sixel_raster_t *font  = (sixel_raster_t*)calloc(1, sizeof(*font));
-
-   if (!font)
-      return NULL;
-
-   font->sixel = (sixel_t*)data;
-
-   if (!font_renderer_create_default(
-            &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
-   {
-      free(font);
-      return NULL;
-   }
-
-   return font;
-}
-
-static void sixel_font_free(void *data, bool is_threaded)
-{
-  sixel_raster_t *font  = (sixel_raster_t*)data;
-  if (!font)
-     return;
-
-  if (font->font_driver && font->font_data && font->font_driver->free)
-     font->font_driver->free(font->font_data);
-
-  free(font);
+   /* The text callbacks do not use a font atlas. Borrow the video handle. */
+   (void)font_path;
+   (void)font_size;
+   (void)is_threaded;
+   return data;
 }
 
 static int sixel_font_get_message_width(void *data, const char *msg,
@@ -583,7 +553,7 @@ static void sixel_gfx_set_viewport(void *data, unsigned dims,
 
 static font_renderer_t sixel_font = {
    sixel_font_init,
-   sixel_font_free,
+   NULL,                      /* free */
    sixel_font_render_msg,
    "sixel",
    sixel_font_get_glyph,

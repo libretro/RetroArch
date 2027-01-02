@@ -1497,9 +1497,9 @@ static int exynos_init_font(struct exynos_video *vid,
    if (!video->font_enable)
       return 0;
 
-   if (font_renderer_create_default(&vid->font_driver, &vid->font,
+   if (font_renderer_create_with_preload(&vid->font_driver, &vid->font,
             (video->path_font && *video->path_font) ? video->path_font : NULL,
-            video->font_size, FONT_ATLAS_FORMAT_A8))
+            video->font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       /* The atlas may grow when a message needs more glyphs than it holds;
        * the glyphs are blitted from it in memory, so there is no texture

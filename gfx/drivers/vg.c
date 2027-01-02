@@ -124,8 +124,8 @@ static bool vg_font_init(vg_t *vg, const char *path, float size)
 {
    struct font_atlas *atlas;
 
-   if (!font_renderer_create_default(&vg->font_driver, &vg->font_data,
-            path, size, FONT_ATLAS_FORMAT_A8))
+   if (!font_renderer_create_with_preload(&vg->font_driver, &vg->font_data,
+            path, size, FONT_ATLAS_FORMAT_A8, false))
       return false;
    if ((atlas = vg->font_driver->get_atlas(vg->font_data)))
    {

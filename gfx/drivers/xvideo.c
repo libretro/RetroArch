@@ -259,11 +259,11 @@ static void xv_init_font(xv_t *xv, const char *font_path, unsigned font_size)
    if (!video_font_enable)
       return;
 
-   if (font_renderer_create_default(
+   if (font_renderer_create_with_preload(
             &xv->font_driver,
             &xv->font, *path_font
             ? path_font : NULL,
-            video_font_size, FONT_ATLAS_FORMAT_A8))
+            video_font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       int r = msg_color_r * 255;
       int g = msg_color_g * 255;

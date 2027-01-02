@@ -168,10 +168,10 @@ static void sdl_init_font(sdl_video_t *vid,
    if (!video_font_enable)
       return;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &vid->font_driver, &vid->font,
             *path_font ? path_font : NULL,
-            video_font_size, FONT_ATLAS_FORMAT_A8))
+            video_font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       RARCH_LOG("[SDL] Could not initialize fonts.\n");
       return;

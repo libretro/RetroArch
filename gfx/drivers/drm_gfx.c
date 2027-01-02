@@ -967,9 +967,9 @@ static void drm_draw_msg(struct drm_video *v, struct modeset_buf *buf,
       if (v->font)
          v->font_driver->free(v->font);
       v->font = NULL;
-      if (!font_renderer_create_default(&v->font_driver, &v->font,
+      if (!font_renderer_create_with_preload(&v->font_driver, &v->font,
                *v->font_path ? v->font_path : NULL,
-               px, FONT_ATLAS_FORMAT_A8))
+               px, FONT_ATLAS_FORMAT_A8, false))
       {
          v->font_enable = false;
          return;

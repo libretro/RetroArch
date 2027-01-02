@@ -579,19 +579,10 @@ static void *oga_init(const video_info_t *video)
 
    if (settings->bools.video_font_enable)
    {
-      /* Through font_renderer_create_default(), as every other driver
-       * does: it resolves the path, reads the file and picks a
-       * backend.  Reaching for &stb_font_renderer and calling its
-       * init() by hand meant this driver had to track that function's
-       * signature, and it stopped doing so - the call passed three
-       * arguments to a five-argument prototype and had not compiled
-       * for some time.  A NULL path still ends at stb's built-in
-       * glyphs when no font file is configured or found, which is the
-       * behaviour that was wanted here. */
-      if (!font_renderer_create_default(&vid->font_driver, &vid->font,
+      if (!font_renderer_create_with_preload(&vid->font_driver, &vid->font,
                *settings->paths.path_font ? settings->paths.path_font : NULL,
                (unsigned)settings->floats.video_font_size,
-               FONT_ATLAS_FORMAT_A8))
+               FONT_ATLAS_FORMAT_A8, false))
       {
          vid->font_driver = NULL;
          vid->font        = NULL;

@@ -54,10 +54,11 @@ void video_driver_set_output_dims(unsigned dims) { (void)dims; }
 void video_driver_display_type_set(enum rarch_display_type t) { (void)t; }
 static settings_t settings;
 settings_t *config_get_ptr(void) { return &settings; }
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *path, unsigned size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
+   (void)preload_ascii;
    (void)drv; (void)handle; (void)path; (void)size; (void)fmt;
    return 0;
 }

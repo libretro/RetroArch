@@ -328,9 +328,9 @@ static void xshm_init_font(xshm_t *xshm, settings_t *settings)
    const char *path_font = settings->paths.path_font;
    if (!settings->bools.video_font_enable)
       return;
-   if (!font_renderer_create_default(&xshm->font_driver, &xshm->font,
+   if (!font_renderer_create_with_preload(&xshm->font_driver, &xshm->font,
             *path_font ? path_font : NULL,
-            settings->floats.video_font_size, FONT_ATLAS_FORMAT_A8))
+            settings->floats.video_font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       RARCH_LOG("[XSHM] Could not initialize fonts.\n");
       return;

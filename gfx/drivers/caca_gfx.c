@@ -59,13 +59,6 @@ typedef struct caca
    bool rgb32;
 } caca_t;
 
-typedef struct
-{
-   const font_renderer_driver_t *font_driver;
-   void *font_data;
-   caca_t *caca;
-} caca_raster_t;
-
 /*
  * FORWARD DECLARATIONS
  */
@@ -79,35 +72,11 @@ static void *caca_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
 {
-   caca_raster_t *font  = (caca_raster_t*)calloc(1, sizeof(*font));
-
-   if (!font)
-      return NULL;
-
-   font->caca = (caca_t*)data;
-
-   if (!font_renderer_create_default(
-            &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
-   {
-      free(font);
-      return NULL;
-   }
-
-   return font;
-}
-
-static void caca_font_free(void *data, bool is_threaded)
-{
-  caca_raster_t *font = (caca_raster_t*)data;
-
-  if (!font)
-     return;
-
-  if (font->font_driver && font->font_data)
-     font->font_driver->free(font->font_data);
-
-  free(font);
+   /* libcaca draws text directly on its canvas. Borrow the video handle. */
+   (void)font_path;
+   (void)font_size;
+   (void)is_threaded;
+   return data;
 }
 
 static int caca_font_get_message_width(void *data, const char *msg,
@@ -124,12 +93,12 @@ static void caca_font_render_msg(
    unsigned width, height;
    unsigned newX, newY;
    unsigned align;
-   caca_raster_t              *font = (caca_raster_t*)data;
+   caca_t                     *caca = (caca_t*)data;
    settings_t *settings             = config_get_ptr();
    float video_msg_pos_x            = settings->floats.video_msg_pos_x;
    float video_msg_pos_y            = settings->floats.video_msg_pos_y;
 
-   if (!font || !msg || !*msg)
+   if (!caca || !caca->cv || !caca->display || !msg || !*msg)
       return;
 
    if (params)
@@ -147,15 +116,8 @@ static void caca_font_render_msg(
       align = TEXT_ALIGN_LEFT;
    }
 
-   if (   !font->caca
-       || !font->caca->cv
-       || !font->caca->display
-       || !font->caca->cv
-       || !font->caca->display)
-      return;
-
-   width    = caca_get_canvas_width(font->caca->cv);
-   height   = caca_get_canvas_height(font->caca->cv);
+   width    = caca_get_canvas_width(caca->cv);
+   height   = caca_get_canvas_height(caca->cv);
    newY     = height - (y * height * scale);
 
    switch (align)
@@ -172,9 +134,9 @@ static void caca_font_render_msg(
          break;
    }
 
-   caca_put_str(font->caca->cv, newX, newY, msg);
+   caca_put_str(caca->cv, newX, newY, msg);
 
-   caca_refresh_display(font->caca->display);
+   caca_refresh_display(caca->display);
 }
 
 /*
@@ -415,7 +377,7 @@ static void caca_set_viewport(void *data, unsigned dims,
 
 static font_renderer_t caca_font = {
    caca_font_init,
-   caca_font_free,
+   NULL,                      /* free */
    caca_font_render_msg,
    "caca",
    caca_font_get_glyph,

@@ -104,14 +104,21 @@ int main(void)
    vid.omap            = &data;
    vid.bytes_per_pixel = 4;
    vid.dims            = VIDEO_SCALE_PACK(PAGE_W, PAGE_H);
-   vid.font_rgb[0]     = vid.font_rgb[1] = vid.font_rgb[2] = 255;
-
-   if (!font_renderer_create_default(&vid.font_driver, &vid.font,
-            dejavu, 24, FONT_ATLAS_FORMAT_A8))
+   config_get_ptr()->bools.video_font_enable = true;
+   config_get_ptr()->floats.video_font_size = 24;
+   config_get_ptr()->floats.video_msg_color_r = 1.0f;
+   config_get_ptr()->floats.video_msg_color_g = 1.0f;
+   config_get_ptr()->floats.video_msg_color_b = 1.0f;
+   snprintf(config_get_ptr()->paths.path_font, sizeof(config_get_ptr()->paths.path_font),
+         "%s", dejavu);
+   omap_init_font(&vid);
+   if (!vid.font)
    {
       printf("  FAIL: the font\n");
       return 1;
    }
+
+   CHECK(!vid.font_driver->get_atlas(vid.font)->dirty, "no glyphs before first draw");
 
    /* At the top of the page: '-' lies above it, wholly clipped */
    config_get_ptr()->floats.video_msg_pos_x = 0.1f;

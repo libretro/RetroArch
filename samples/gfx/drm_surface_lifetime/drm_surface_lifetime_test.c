@@ -66,11 +66,13 @@ static void fake_font_metrics(void *d, struct font_line_metrics **m)
 static font_renderer_driver_t fake_font = { fake_font_init,
    fake_font_atlas, fake_font_glyph, fake_font_free, NULL, "fake",
    fake_font_metrics };
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *path, unsigned size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
    unsigned y, x;
+   if (preload_ascii)
+      return 0;
    (void)path; (void)fmt;
    font_made++;
    font_asked = size;

@@ -293,6 +293,7 @@ int main(void)
    vg_st.font_driver->get_line_metrics(vg_st.font_data, &lm);
    {
       struct font_atlas *a0 = vg_st.font_driver->get_atlas(vg_st.font_data);
+      CHECK(!a0->dirty, "no glyphs before first draw");
       first_w = a0->width;
       first_h = a0->height;
    }

@@ -911,10 +911,10 @@ static bool dispmanx_font(struct dispmanx_video *_dispvars, unsigned px)
    if (_dispvars->font)
       _dispvars->font_driver->free(_dispvars->font);
    _dispvars->font = NULL;
-   if (!font_renderer_create_default(&_dispvars->font_driver,
+   if (!font_renderer_create_with_preload(&_dispvars->font_driver,
             &_dispvars->font,
             *_dispvars->font_path ? _dispvars->font_path : NULL,
-            px, FONT_ATLAS_FORMAT_A8))
+            px, FONT_ATLAS_FORMAT_A8, false))
    {
       _dispvars->font_enable = false;
       return false;

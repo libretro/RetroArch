@@ -56,48 +56,15 @@ typedef struct vga
    bool vga_rgb32;
 } vga_t;
 
-typedef struct
-{
-   const font_renderer_driver_t *font_driver;
-   void *font_data;
-   vga_t *vga;
-} vga_raster_t;
-
 static void *vga_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
 {
-   vga_raster_t *font  = (vga_raster_t*)calloc(1, sizeof(*font));
-
-   if (!font)
-      return NULL;
-
-   font->vga = (vga_t*)data;
-
-   font_size = 1;
-
-   if (!font_renderer_create_default(
-            &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
-   {
-      free(font);
-      return NULL;
-   }
-
-   return font;
-}
-
-static void vga_font_render_free(void *data, bool is_threaded)
-{
-  vga_raster_t *font  = (vga_raster_t*)data;
-
-  if (!font)
-     return;
-
-  if (font->font_driver && font->font_data)
-     font->font_driver->free(font->font_data);
-
-  free(font);
+   /* The text callbacks do not use a font atlas. Borrow the video handle. */
+   (void)font_path;
+   (void)font_size;
+   (void)is_threaded;
+   return data;
 }
 
 static int vga_font_get_message_width(void *data, const char *msg,
@@ -517,7 +484,7 @@ static void vga_gfx_viewport_info(void *data, struct video_viewport *vp)
 
 static font_renderer_t vga_font = {
    vga_font_init,
-   vga_font_render_free,
+   NULL,                      /* free */
    vga_font_render_msg,
    "vga",
    vga_font_get_glyph,         /* get_glyph */
