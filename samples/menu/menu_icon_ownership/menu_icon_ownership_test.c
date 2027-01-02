@@ -523,6 +523,35 @@ static void fixture_remove(void)
 
 /* --- the lanes ----------------------------------------------------- */
 
+static void button_texture_test(struct menu_state *menu)
+{
+   input_bits_t held = {0}, pressed = {0};
+   unsigned before;
+   menu_button_textures_free();
+   menu->legend_keyboard = true;
+   before = loads;
+   menu_button_textures_init();
+   CHECK(loads == before + 12 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
+         "keyboard legends loaded %u textures, want 12", loads - before);
+   CHECK(!menu_button_texture(MENU_SYMBOL_A, 30) && loads == before + 12,
+         "pad lookup must defer uploading to the next input poll");
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_A, 30)
+         && menu_button_texture(MENU_SYMBOL_B, 60)
+         && menu_button_texture(MENU_SYMBOL_CIRCLE, 120),
+         "requested pad set missing or duplicated (%u loads)", loads - before);
+
+   menu_button_textures_free();
+   before = loads;
+   menu_button_textures_init();
+   menu->legend_keyboard = false;
+   menu->legend_pad = 0;
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_X, 30),
+         "pad switch should upload once (%u loads)", loads - before);
+}
+
 static void one_frame(void)
 {
    video_frame_info_t vinfo;
@@ -886,6 +915,9 @@ int main(int argc, char *argv[])
    }
    else if (!empty && string_is_equal(menu_driver, "xmb"))
       xmb_empty_assets_test(menu_st);
+
+   if (!empty && (string_is_equal(menu_driver, "ozone") || string_is_equal(menu_driver, "xmb")))
+      button_texture_test(menu_st);
 
    CHECK(dead_draws == 0, "%u draw(s) of a texture not live", dead_draws);
 

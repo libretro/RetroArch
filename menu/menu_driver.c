@@ -14922,18 +14922,35 @@ static unsigned menu_button_name_family(const char *name)
    return MENU_BUTTONS_AUTO;
 }
 
+/* Only menus that initialise button textures can request pad uploads.
+ * A render thread may ask for a pad symbol even with keyboard legends
+ * (e.g. the binding editor). Leave the upload to the input thread. */
+enum menu_pad_texture_state
+{
+   MENU_PAD_TEXTURE_OFF,
+   MENU_PAD_TEXTURE_DEFERRED,
+   MENU_PAD_TEXTURE_REQUESTED,
+   MENU_PAD_TEXTURE_READY
+};
+static retro_atomic_int_t menu_pad_textures = RETRO_ATOMIC_INT_INITIALIZER(MENU_PAD_TEXTURE_OFF);
+
 /* The name changes with Plays As, while the bind generation advances
  * every menu frame. Don't scan names on a bind edit. */
 static void menu_button_update(struct menu_state *menu)
 {
    unsigned pad = menu->legend_pad;
    unsigned generation = input_config_plays_as_generation();
-   if (menu->legend_profile == pad + 1
-         && menu->legend_generation == generation)
-      return;
-   menu->legend_profile    = pad + 1;
-   menu->legend_generation = generation;
-   menu->legend_family = menu_button_pad_family(pad);
+   int state = retro_atomic_load_acquire_int(&menu_pad_textures);
+   if (menu->legend_profile != pad + 1
+         || menu->legend_generation != generation)
+   {
+      menu->legend_profile    = pad + 1;
+      menu->legend_generation = generation;
+      menu->legend_family = menu_button_pad_family(pad);
+   }
+   if (state == MENU_PAD_TEXTURE_REQUESTED
+         || (state == MENU_PAD_TEXTURE_DEFERRED && !menu_button_uses_keyboard(menu)))
+      menu_button_textures_init();
 }
 
 unsigned menu_button_pad_family(unsigned pad)
@@ -23661,7 +23678,11 @@ void menu_button_textures_init(void)
    uint32_t *pending[3][MENU_SYMBOL_KEY_RSHIFT + 1] = {{NULL}};
    bool threaded = video_driver_thread_wrapper_active();
    bool rgba = gfx_surface_wants_rgba();
-   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
+   int state = retro_atomic_load_acquire_int(&menu_pad_textures);
+   bool keys_only = (state == MENU_PAD_TEXTURE_OFF || state == MENU_PAD_TEXTURE_DEFERRED)
+         && menu_button_uses_keyboard(menu_state_get_ptr());
+   unsigned first = keys_only ? MENU_SYMBOL_KEY_SLASH : MENU_SYMBOL_CIRCLE;
+   for (id = first; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
    {
       /* A single 60px level covers the small keyboard legends. */
       unsigned side = 0;
@@ -23679,18 +23700,19 @@ void menu_button_textures_init(void)
          {
             if (!mask)
             {
-               mask = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
+               unsigned area = MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE
+                     / (key ? 4 : 1);
+               mask = (uint8_t*)malloc(area);
                if (!mask)
                   return;
-               frame = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE
-                     / (key ? 4 : 1));
+               frame = (uint8_t*)malloc(area);
                /* Group equal-sized sprites for single-channel uploads.
                 * Threaded video keeps its asynchronous ownership path. */
                if (!threaded && video_state_get_ptr()->poke
                      && video_state_get_ptr()->poke->load_menu_masks)
                {
                   unsigned j;
-                  for (j = 0; j < ARRAY_SIZE(batches); j++)
+                  for (j = key ? 1u : 0u; j < (key ? 2u : 3u); j++)
                   {
                      unsigned edge = MENU_BUTTON_SIZE >> j;
                      batches[j] = menu_icon_batch_begin(edge * edge, false, true);
@@ -23711,7 +23733,7 @@ void menu_button_textures_init(void)
          {
             if (!pixels && !threaded)
                pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
-                     * sizeof(*pixels));
+                     / (key ? 4 : 1) * sizeof(*pixels));
             img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
          }
          if (!img.pixels)
@@ -23755,11 +23777,16 @@ void menu_button_textures_init(void)
    free(pixels);
    free(frame);
    free(mask);
+   if (!keys_only)
+      retro_atomic_store_release_int(&menu_pad_textures, MENU_PAD_TEXTURE_READY);
+   else if (state == MENU_PAD_TEXTURE_OFF)
+      retro_atomic_store_release_int(&menu_pad_textures, MENU_PAD_TEXTURE_DEFERRED);
 }
 
 void menu_button_textures_free(void)
 {
    unsigned id, level;
+   retro_atomic_store_release_int(&menu_pad_textures, MENU_PAD_TEXTURE_OFF);
 #ifdef HAVE_REMOTE_RETROPAD
    gfx_surface_free(pad_preview.shell);
    for (id = 0; id < 4; id++)
@@ -23791,6 +23818,12 @@ uintptr_t menu_button_texture(enum menu_button_symbol id, float size)
       return 0;
    if (id >= MENU_SYMBOL_KEY_SLASH)
       level = 1;
+   else if (retro_atomic_load_acquire_int(&menu_pad_textures) != MENU_PAD_TEXTURE_READY)
+   {
+      retro_atomic_cas_int(&menu_pad_textures, MENU_PAD_TEXTURE_DEFERRED,
+            MENU_PAD_TEXTURE_REQUESTED);
+      return 0;
+   }
    return GFX_SURFACE_HANDLE(menu_button_cache[id][level]);
 }
 
