@@ -5280,12 +5280,38 @@ typedef struct
    size_t sample_size;
 
    __unsafe_unretained id<MTLTexture> texture;
+   __unsafe_unretained id<MTLTexture> coverage_view;
 
    Uniforms uniforms;
    BufferRange range;
    unsigned vertices;
    bool xmb_plastic;
 } metal_font_t;
+
+/* The blended stock shader multiplies the sampled color by the tint.
+ * Present R8/R16 coverage as white with alpha, sharing the original
+ * storage. Plastic text still samples red from the original texture. */
+static id<MTLTexture> metal_font_coverage_view(id<MTLTexture> texture)
+{
+#if (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 101500) \
+   || (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000) \
+   || (defined(__TV_OS_VERSION_MAX_ALLOWED) && __TV_OS_VERSION_MAX_ALLOWED >= 130000)
+   if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *))
+   {
+      if ([texture.device supportsFamily:MTLGPUFamilyApple2]
+            || [texture.device supportsFamily:MTLGPUFamilyMac2])
+      {
+         MTLTextureSwizzleChannels channels = MTLTextureSwizzleChannelsMake(
+               MTLTextureSwizzleOne, MTLTextureSwizzleOne,
+               MTLTextureSwizzleOne, MTLTextureSwizzleRed);
+         return RARCH_AUTORELEASE_R([texture newTextureViewWithPixelFormat:texture.pixelFormat
+               textureType:MTLTextureType2D levels:NSMakeRange(0, 1)
+               slices:NSMakeRange(0, 1) swizzle:channels]);
+      }
+   }
+#endif
+   return nil;
+}
 
 /* A texture holding all of the atlas, at its size: on first draw, and when
  * the atlas has grown. Filled from the CPU while no command buffer
@@ -5317,6 +5343,7 @@ static bool metal_font_make_texture(metal_font_t *font)
               mipmapLevel:0
                 withBytes:font->atlas->buffer
               bytesPerRow:(NSUInteger)font->atlas->width * font->sample_size];
+   RARCH_STRUCT_ASSIGN(font->coverage_view, metal_font_coverage_view(texture));
    RARCH_STRUCT_ASSIGN(font->texture, texture);
    font->atlas->dirty = false;
    return true;
@@ -5485,17 +5512,7 @@ static void metal_font_flush(metal_font_t *font)
    metal_context_t *context = font->context;
    bool hdr = context->hdr_enabled;
    id<MTLRenderPipelineState> state = nil;
-   if (font->xmb_plastic)
-      state = metal_font_pipeline(context, METAL_FONT_PLASTIC, hdr);
-   if (!state)
-   {
-      enum metal_font_shader shader = font->atlas->format == FONT_ATLAS_FORMAT_A16
-            ? METAL_FONT_A16 : METAL_FONT_A8;
-      state = metal_font_pipeline(context, shader, hdr);
-   }
-   if (!state)
-      return;
-
+   id<MTLTexture> texture;
    /* The first upload includes both shadow and foreground glyphs. Later
     * messages stage all accumulated dirty cells in one blit encoder. */
    if (!font->texture)
@@ -5506,12 +5523,31 @@ static void metal_font_flush(metal_font_t *font)
    else
       metal_font_update_dirty(font);
 
+   texture = font->texture;
+   if (font->xmb_plastic)
+      state = metal_font_pipeline(context, METAL_FONT_PLASTIC, hdr);
+   if (!state && font->coverage_view)
+   {
+      state = hdr ? context->states_f16[VIDEO_SHADER_STOCK_BLEND][1]
+                  : context->states[VIDEO_SHADER_STOCK_BLEND][1];
+      if (state)
+         texture = font->coverage_view;
+   }
+   if (!state)
+   {
+      enum metal_font_shader shader = font->atlas->format == FONT_ATLAS_FORMAT_A16
+            ? METAL_FONT_A16 : METAL_FONT_A8;
+      state = metal_font_pipeline(context, shader, hdr);
+   }
+   if (!state)
+      return;
+
    id<MTLRenderCommandEncoder> rce = metal_context_rce(context);
    metal_context_reset_viewport(context, kFullscreenViewport);
    [rce setRenderPipelineState:state];
    [rce setVertexBytes:&font->uniforms length:sizeof(Uniforms) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:font->range.buffer offset:font->range.offset atIndex:BufferIndexPositions];
-   [rce setFragmentTexture:font->texture atIndex:TextureIndexColor];
+   [rce setFragmentTexture:texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:context->samplers[TEXTURE_FILTER_LINEAR] atIndex:SamplerIndexDraw];
    [rce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:font->vertices];
 
@@ -5658,6 +5694,7 @@ static void metal_raster_font_free(void *data, bool is_threaded)
       return;
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
+   RARCH_STRUCT_ASSIGN(font->coverage_view, nil);
    RARCH_STRUCT_ASSIGN(font->texture, nil);
    free(font);
 }

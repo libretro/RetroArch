@@ -122,6 +122,7 @@ def main():
             for marker, start, end in (
                 ("SHADERS", "enum metal_font_shader\n{", "};"),
                 ("PIPELINE", "static id<MTLRenderPipelineState> metal_font_pipeline(", "\n}"),
+                ("VIEW", "static id<MTLTexture> metal_font_coverage_view(", "\n}"),
                 ("FLUSH", "static void metal_font_flush(", "\n}"),
             ):
                 pos = source.index(start)
