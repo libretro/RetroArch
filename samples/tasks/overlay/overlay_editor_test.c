@@ -188,6 +188,18 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_bounds(1, true, &dx, &dy, &dw, &dh) && fabs(dx-0.5) < 0.00001);
       REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_GROUP, &first, &total));
       REQUIRE(overlay_editor_group_parent(2) == 0);
+      {
+         struct overlay_repeat_offset offsets[2] = {{0, -0.22f}, {0, 0.22f}};
+         REQUIRE(overlay_editor_repeat(mask, 3, offsets, 2));
+         REQUIRE(overlay_editor_count() == 9 && overlay_editor_group_parent(5) == 3);
+         REQUIRE(overlay_editor_group_parent(8) == 6 && overlay_editor_group_parent(2) == 0);
+         REQUIRE(overlay_editor_bounds(7, true, &dx, &dy, &dw, &dh) && fabs(dy-0.72f) < 0.00001);
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == 3);
+         REQUIRE(overlay_editor_redo() && overlay_editor_count() == 9);
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == 3);
+         offsets[1].y = 1;
+         REQUIRE(!overlay_editor_repeat(mask, 3, offsets, 2) && overlay_editor_count() == 3);
+      }
       REQUIRE(overlay_editor_arrange(1, NULL, 3, OVERLAY_ARRANGE_GROW, &first, &total));
       REQUIRE(overlay_editor_bounds(0, true, &dx, &dy, &dw, &dh));
       REQUIRE(fabs(dx-0.17) < 0.00001 && fabs(dw-w*1.1) < 0.00001);

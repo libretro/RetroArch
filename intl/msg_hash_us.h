@@ -43446,6 +43446,42 @@ MSG_HASH(
    "Centers Y"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_OPEN,
+   "Duplicate and Repeat..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_ROW,
+   "Row"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_GRID,
+   "Grid"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_CIRCLE,
+   "Circle"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_COPIES,
+   "Copies"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_GAP,
+   "Gap"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_TURN,
+   "Direction"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_APPLY,
+   "Apply"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REPEAT_FIT,
+   "Does not fit"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ALIGN,
    "Align and Space..."
    )

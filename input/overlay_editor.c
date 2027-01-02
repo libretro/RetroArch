@@ -2582,14 +2582,98 @@ static float editor_clip_offset(float target, float low, float high,
    return MAX(-start, MIN(1 - end, offset));
 }
 
+static bool editor_append_copies(const struct editor_clip_control *clip,
+      unsigned first, const struct overlay_repeat_offset *offsets, unsigned copies)
+{
+   unsigned n = first, serial = 0, k;
+   char key[64], value[32];
+   editor_start_change();
+   for (k = 0; k < copies; k++)
+   {
+      unsigned base = n;
+      float cx, cy;
+      const struct editor_clip_control *c;
+      for (c = clip; c; c = c->next, n++)
+      {
+         char group[64] = {0};
+         const char *source = editor_clip_field(c, "_group");
+         if (clip->next && *source)
+         {
+            const struct editor_clip_control *prior;
+            unsigned j = base;
+            for (prior = clip; prior != c; prior = prior->next, j++)
+               if (!strcmp(editor_clip_field(prior, "_group"), source))
+                  break;
+            if (prior != c)
+               strlcpy(group, editor_desc(j, "_group"), sizeof(group));
+            else
+            {
+               do {
+                  snprintf(group, sizeof(group), "paste-%u-%u", first, serial++);
+                  for (j = 0; j < first; j++)
+                     if (!strcmp(group, editor_desc(j, "_group")))
+                        break;
+               } while (j < first);
+            }
+         }
+         if (!editor_clip_center(c, &cx, &cy) ||
+               !editor_append_control(c, n, cx+offsets[k].x, cy+offsets[k].y, group))
+         {
+            editor_clear_changes(&editor_previous, true);
+            return false;
+         }
+      }
+   }
+   snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
+   snprintf(value, sizeof(value), "%u", n);
+   if (!editor_set(key, value))
+   {
+      editor_clear_changes(&editor_previous, true);
+      return false;
+   }
+   return true;
+}
+
+bool overlay_editor_repeat(const bool *selected, unsigned count,
+      const struct overlay_repeat_offset *offsets, unsigned copies)
+{
+   struct editor_clip_control *clip;
+   unsigned i, k, size = 0;
+   bool ok;
+   if (!editor_doc || editor_saving || editor_gesture || !selected || !offsets ||
+         !copies || copies > OVERLAY_REPEAT_MAX || count != overlay_editor_count() ||
+         count >= 65535)
+      return false;
+   for (i = 0; i < count; i++)
+      if (selected[i])
+      {
+         float x, y, w, h;
+         if (++size > (65535-count)/copies ||
+               !overlay_editor_bounds(i, true, &x, &y, &w, &h))
+            return false;
+         for (k = 0; k < copies; k++)
+         {
+            float cx = x + offsets[k].x, cy = y + offsets[k].y;
+            if (!(cx >= w-0.00001f && cx <= 1-w+0.00001f &&
+                  cy >= h-0.00001f && cy <= 1-h+0.00001f))
+               return false;
+         }
+      }
+   if (!size || !(clip = editor_snapshot_controls(selected, count, 0)))
+      return false;
+   ok = editor_append_copies(clip, count, offsets, copies);
+   editor_free_clip(clip);
+   return ok;
+}
+
 static bool editor_insert_clip(struct editor_clip_control *clip,
       float x, float y, unsigned *new_index)
 {
    struct editor_clip_control *c;
-   unsigned first = overlay_editor_count(), n = first, serial = 0;
+   unsigned first = overlay_editor_count(), n = first;
    float left = 400, right = -400, top = 400, bottom = -400, cx, cy;
    float x0 = 400, x1 = -400, y0 = 400, y1 = -400;
-   char key[64], value[32];
+   struct overlay_repeat_offset offset;
    if (!editor_doc || editor_saving || !clip || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
       return false;
    for (c = clip; c; c = c->next)
@@ -2624,41 +2708,9 @@ static bool editor_insert_clip(struct editor_clip_control *clip,
       return false;
    x = editor_clip_offset(x, left, right, x0, x1);
    y = editor_clip_offset(y, top, bottom, y0, y1);
-   editor_start_change();
-   n = first;
-   for (c = clip; c; c = c->next, n++)
-   {
-      char group[64] = {0};
-      const char *source = editor_clip_field(c, "_group");
-      if (clip->next && *source)
-      {
-         const struct editor_clip_control *prior;
-         unsigned j = first;
-         for (prior = clip; prior != c; prior = prior->next, j++)
-            if (!strcmp(editor_clip_field(prior, "_group"), source))
-               break;
-         if (prior != c)
-            strlcpy(group, editor_desc(j, "_group"), sizeof(group));
-         else
-         {
-            do {
-               snprintf(group, sizeof(group), "paste-%u-%u", first, serial++);
-               for (j = 0; j < first; j++)
-                  if (!strcmp(group, editor_desc(j, "_group")))
-                     break;
-            } while (j < first);
-         }
-      }
-      editor_clip_center(c, &cx, &cy);
-      if (!editor_append_control(c, n, cx+x, cy+y, group))
-      {
-         editor_clear_changes(&editor_previous, true);
-         return false;
-      }
-   }
-   snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
-   snprintf(value, sizeof(value), "%u", n);
-   if (!editor_set(key, value))
+   offset.x = x;
+   offset.y = y;
+   if (!editor_append_copies(clip, first, &offset, 1))
       return false;
    if (new_index)
       *new_index = first;

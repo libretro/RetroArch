@@ -180,6 +180,14 @@ bool overlay_editor_copy_selection(const bool *selected, unsigned count)
    return true;
 }
 
+bool overlay_editor_repeat(const bool *selected, unsigned count,
+      const struct overlay_repeat_offset *offsets, unsigned copies)
+{
+   assert(count == 1 && selected[0] && copies == 1 && offsets[0].x > 0);
+   control_count++;
+   return true;
+}
+
 bool overlay_editor_paste(float x, float y, unsigned *index)
 {
    if (!copies)
@@ -1427,6 +1435,34 @@ static void check_tools(unsigned dims, bool touch)
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    choose_context_item(dims, MSG_OVERLAY_EDIT_BINDING);
    assert(bound_option == 6 && !overlay_canvas.context.open);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_REPEAT_OPEN);
+   assert(overlay_canvas.repeat.copies == 1 && overlay_canvas.repeat.fits);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, x, y, false, MENU_ACTION_OK);
+   assert(overlay_canvas.repeat.mode == 1);
+   point(&menu, dims, 7*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.repeat.copies == 2 && overlay_canvas.repeat.offsets[1].y > 0);
+   point(&menu, dims, 15*VIDEO_SCALE_W(dims)/18, 5, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.repeat.columns == 3 && !overlay_canvas.repeat.offsets[1].y);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 3*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.repeat.mode == 2 && overlay_canvas.repeat.offsets[1].y < 0);
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.repeat.copies && control_count == 1);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_REPEAT_OPEN);
+   point(&menu, dims, 15*VIDEO_SCALE_W(dims)/16, 5, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.repeat.copies && control_count == 2 && selected == 1);
+   control_count = 1;
+   selected = 0;
+   assert(menu_overlay_canvas_open(&selected));
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_GROW);

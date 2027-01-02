@@ -6,17 +6,10 @@ static void overlay_canvas_snap_selection(unsigned index)
    struct canvas_bank *bank = overlay_canvas.bank;
    float l = 400, r = -400, t = 400, b = -400;
    unsigned i;
-   memset(bank->modified, 0, bank->count * sizeof(*bank->modified));
-   bank->modified[overlay_editor_group_parent(index)] = true;
-   for (i = 0; i < bank->count; i++)
-      if (bank->marked[i])
-         bank->modified[overlay_editor_group_parent(i)] = true;
+   overlay_canvas_selection_mask(bank, index);
    for (i = 0; i < bank->count; i++)
    {
       float x, y, w, h;
-      /* The first descriptor is its own parent. Expand the scratch mask
-       * here so pointer moves need no group scans. */
-      bank->modified[i] = bank->modified[overlay_editor_group_parent(i)];
       if (!bank->modified[i] ||
             (i != index && (overlay_editor_hidden(i) || !*overlay_editor_art(i))) ||
             !overlay_editor_bounds(i, true, &x, &y, &w, &h))
@@ -510,6 +503,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
          rows[n++] = MSG_OVERLAY_EDIT_GROUP;
       if (grouped)
          rows[n++] = MSG_OVERLAY_EDIT_UNGROUP;
+      rows[n++] = MSG_OVERLAY_EDIT_REPEAT_OPEN;
       rows[n++] = MSG_OVERLAY_EDIT_FRONT;
       rows[n++] = MSG_OVERLAY_EDIT_BACK;
       rows[n++] = locked ? MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK;
@@ -517,6 +511,12 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_ZOOM;
       rows[n++] = MSG_OVERLAY_EDIT_FIT_SELECTION;
       rows[n++] = MSG_OVERLAY_EDIT_LAYERS;
+   }
+   else if (choice == MSG_OVERLAY_EDIT_REPEAT_OPEN)
+   {
+      ctx->open = false;
+      overlay_canvas_repeat_open(index);
+      return;
    }
    else if (choice == MSG_OVERLAY_EDIT_SNAPPING)
    {

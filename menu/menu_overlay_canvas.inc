@@ -104,7 +104,7 @@ struct canvas_bank
 struct canvas_control
 {
    struct canvas_preview *preview;
-   bool marked, hidden;
+   bool marked, hidden, repeat;
    struct overlay_arrange_preview offset;
    float bounds[4]; /* Visual footprint. */
    float scale, opacity;
@@ -231,6 +231,14 @@ struct canvas_layers
    char query[96];
 };
 
+struct canvas_repeat
+{
+   struct overlay_repeat_offset offsets[OVERLAY_REPEAT_MAX];
+   unsigned copies, mode, direction, gap, focus, members, columns;
+   float left, right, top, bottom, aspect;
+   bool fits;
+};
+
 struct canvas_gap
 {
    float a, b, c, d, cross;
@@ -239,6 +247,7 @@ struct canvas_gap
 struct canvas_frame
 {
    struct canvas_gap gaps[2];
+   struct canvas_repeat repeat;
    struct canvas_layers layers;
    struct canvas_camera camera;
    bool navigating, pinching, map_settings;
@@ -325,6 +334,7 @@ static struct
    float snap_x, snap_y;
    struct canvas_gap gaps[2];
    bool snap_selection;
+   struct canvas_repeat repeat;
    bool pressed, dragging, resizing, test_press, tap_parent, light, game, game_available, delete_held;
 } overlay_canvas;
 
@@ -492,6 +502,7 @@ static void overlay_canvas_close(void)
       input_overlay_editor_suspend(false);
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
+   overlay_canvas.repeat.copies = 0;
    overlay_canvas.align_tool = 0;
    overlay_canvas.align_drag = false;
    overlay_canvas.layers.open = false;
@@ -596,7 +607,7 @@ static bool overlay_canvas_twin_active(void)
 static bool overlay_canvas_camera_enabled(void)
 {
    return overlay_canvas.selection && !overlay_canvas.lab && !overlay_canvas.trial &&
-         !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
+         !overlay_canvas.repeat.copies && !overlay_canvas.align_tool && !overlay_canvas.layers.open && !overlay_canvas.snap_bar && !overlay_canvas.map_settings && !overlay_canvas.context.open &&
          !overlay_canvas.renaming && !overlay_canvas.comparison &&
 #ifdef HAVE_RQR
          !overlay_canvas.qr.mode &&
@@ -838,6 +849,9 @@ static void overlay_canvas_publish(void)
    frame->layers.open = overlay_canvas.layers.open;
    if (frame->layers.open)
       frame->layers = overlay_canvas.layers;
+   frame->repeat.copies = 0;
+   if (overlay_canvas.repeat.copies)
+      frame->repeat = overlay_canvas.repeat;
    frame->align_tool = overlay_canvas.align_tool;
    frame->align_valid = frame->align_tool && overlay_canvas.align_valid;
    frame->snap_bar = overlay_canvas.snap_bar;
@@ -862,6 +876,7 @@ static void overlay_canvas_publish(void)
    {
       struct canvas_control *c = &frame->controls[i];
       c->marked = !frame->lab && bank->marked[i];
+      c->repeat = frame->repeat.copies && bank->modified[i];
       if (frame->align_valid)
          c->offset = bank->alignment[i];
       c->scale = c->opacity = 1.0f;
@@ -2986,6 +3001,119 @@ static void overlay_canvas_align_focus(unsigned tool)
    overlay_canvas_publish();
 }
 
+/* Positions are translations of the original selection, which remains
+ * the first cell. Compute distances in units of canvas height. */
+static void overlay_canvas_repeat_layout(struct canvas_repeat *r)
+{
+   unsigned i, cols = 1, total = r->copies + 1;
+   float width = (r->right-r->left)*r->aspect, height = r->bottom-r->top;
+   float gap = r->gap * 0.01f;
+   float radius = 0;
+   r->fits = r->members && r->members*r->copies + overlay_canvas.bank->count <= 65535;
+   if (r->mode == 1)
+   {
+      r->columns = MIN(r->columns, total);
+      cols = r->columns;
+   }
+   if (r->mode == 2)
+      radius = (MAX(width, height)+gap)/(2*sinf(3.14159265f/total));
+   for (i = 1; i < total; i++)
+   {
+      struct overlay_repeat_offset *o = &r->offsets[i-1];
+      float x, y;
+      if (r->mode == 2)
+      {
+         float angle = 6.28318531f*i/total;
+         x = radius*(1-cosf(angle));
+         y = radius*sinf(angle);
+      }
+      else if (r->mode == 1)
+      {
+         x = (width+gap)*(i%cols);
+         y = (height+gap)*(i/cols);
+      }
+      else
+      {
+         x = ((r->direction & 1 ? height : width)+gap)*i;
+         y = 0;
+      }
+      if (r->mode == 1)
+      {
+         if (r->direction == 1 || r->direction == 2)
+            x = -x;
+         if (r->direction >= 2)
+            y = -y;
+      }
+      else
+      {
+         unsigned turn;
+         for (turn = 0; turn < r->direction; turn++)
+         {
+            float tmp = x;
+            x = -y;
+            y = tmp;
+         }
+      }
+      o->x = x/r->aspect;
+      o->y = y;
+      if (r->left+o->x < -0.00001f || r->right+o->x > 1.00001f ||
+            r->top+o->y < -0.00001f || r->bottom+o->y > 1.00001f)
+         r->fits = false;
+   }
+}
+
+/* Expand the scratch mask once. Each parent is the first member of its group. */
+static void overlay_canvas_selection_mask(struct canvas_bank *bank, unsigned index)
+{
+   unsigned i;
+   memset(bank->modified, 0, bank->count*sizeof(*bank->modified));
+   bank->modified[overlay_editor_group_parent(index)] = true;
+   for (i = 0; i < bank->count; i++)
+      if (bank->marked[i])
+         bank->modified[overlay_editor_group_parent(i)] = true;
+   for (i = 0; i < bank->count; i++)
+      bank->modified[i] = bank->modified[overlay_editor_group_parent(i)];
+}
+
+static void overlay_canvas_repeat_open(unsigned index)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   unsigned i;
+   memset(r, 0, sizeof(*r));
+   r->left = r->top = 400;
+   r->right = r->bottom = -400;
+   r->aspect = overlay_editor_aspect();
+   if (!(r->aspect > 0))
+      r->aspect = 1;
+   overlay_canvas_selection_mask(bank, index);
+   for (i = 0; i < bank->count; i++)
+   {
+      float x, y, w, h;
+      if (!bank->modified[i])
+         continue;
+      if (!overlay_editor_bounds(i, true, &x, &y, &w, &h))
+         return;
+      r->members++;
+      r->left = MIN(r->left, x-w);
+      r->right = MAX(r->right, x+w);
+      r->top = MIN(r->top, y-h);
+      r->bottom = MAX(r->bottom, y+h);
+   }
+   r->copies = r->focus = 1;
+   r->columns = 2;
+   r->gap = 2;
+   for (i = 0; i < 4; i++)
+   {
+      r->direction = i;
+      overlay_canvas_repeat_layout(r);
+      if (r->fits)
+         break;
+   }
+   bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -4260,6 +4388,57 @@ static void overlay_canvas_snap_input(enum menu_action action, bool down,
    overlay_canvas_publish();
 }
 
+static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_action action,
+      bool down, bool right, int x, int y, int w, int bar)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned slots = r->mode == 1 ? 9 : 8;
+   bool press = down && !overlay_canvas.pressed;
+   bool apply = !down && action == MENU_ACTION_OK;
+   overlay_canvas.pressed = down;
+   if (right || action == MENU_ACTION_CANCEL)
+      r->copies = 0;
+   else if (press && x >= 0 && x < w && y >= 0 && y < bar)
+   {
+      r->focus = (unsigned)x*slots/w;
+      apply = true;
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      r->focus = (r->focus + (action == MENU_ACTION_LEFT ? slots-1 : 1)) % slots;
+   if (apply && r->copies)
+   {
+      switch (r->focus == slots-1 ? 8 : r->focus)
+      {
+         case 0: r->copies = 0; break;
+         case 1: r->mode = (r->mode+1)%3; break;
+         case 2: if (r->copies > 1) r->copies--; break;
+         case 3: if (r->copies < OVERLAY_REPEAT_MAX) r->copies++; break;
+         case 4: if (r->gap) r->gap--; break;
+         case 5: if (r->gap < 100) r->gap++; break;
+         case 6: r->direction = (r->direction+1)%4; break;
+         case 7: r->columns = r->columns > r->copies ? 1 : r->columns+1; break;
+         case 8:
+            if (r->fits && overlay_editor_repeat(bank->modified, bank->count,
+                     r->offsets, r->copies))
+            {
+               r->copies = 0;
+               overlay_canvas_inserted(menu_st, bank->count, false);
+               overlay_canvas.pressed = down;
+               return;
+            }
+            overlay_canvas_style_feedback(r->fits ? MSG_OVERLAY_EDIT_ERROR :
+                  MSG_OVERLAY_EDIT_REPEAT_FIT);
+            break;
+      }
+      if (r->copies)
+         overlay_canvas_repeat_layout(r);
+   }
+   if (press || right || action != MENU_ACTION_NOOP)
+      bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 static void overlay_canvas_align_input(struct menu_state *menu_st, enum menu_action action,
       bool down, bool right, int x, int y, int w, int bar)
 {
@@ -4383,6 +4562,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (!w || (int)h <= bar)
    {
       overlay_canvas_close();
+      return;
+   }
+   if (overlay_canvas.repeat.copies)
+   {
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
+      overlay_canvas_repeat_input(menu_st, action, down, right, pointer_x, pointer_y, w, bar);
       return;
    }
    if (overlay_canvas.align_tool)
@@ -6063,6 +6249,49 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_OVERVIEW), 0xffffffff);
       goto draw_controls;
    }
+   if (frame->repeat.copies)
+   {
+      static const char *directions[] = { ">", "v", "<", "^" };
+      static const char *corners[] = { "v >", "< v", "< ^", "^ >" };
+      const struct canvas_repeat *r = &frame->repeat;
+      unsigned slots = r->mode == 1 ? 9 : 8;
+      int span = w/slots;
+      for (i = 0; i < slots; i++)
+      {
+         int left = w*i/slots, cx = left + span/2;
+         char text[96];
+         const char *name;
+         if (i == r->focus)
+            rect(ctx, dims, left, 0, span, bar, 0xff23404b);
+         if (i >= 2 && i <= 5)
+         {
+            if (i == 3 || i == 5)
+            {
+               snprintf(text, sizeof(text), i == 3 ? "%s %u" : "%s %u%%",
+                     msg_hash_to_str(i == 3 ? MSG_OVERLAY_EDIT_REPEAT_COPIES :
+                        MSG_OVERLAY_EDIT_REPEAT_GAP), i == 3 ? r->copies : r->gap);
+               label(ctx, dims, left, bar/4, MAX(1, MIN(bar/3,
+                        (int)(2*span/MAX(1, strlen(text))))), text, 0xffffffff);
+            }
+            label(ctx, dims, cx, 3*bar/4, MAX(1, MIN(bar/2, span/2)),
+                  i%2 ? "+" : "-", i == r->focus ? 0xff48dacc : 0xffffffff);
+            continue;
+         }
+         if (i == 7 && r->mode == 1)
+            snprintf(text, sizeof(text), "%u x %u", r->columns, (r->copies+r->columns)/r->columns);
+         else if (i == 6)
+            snprintf(text, sizeof(text), "%s %s", msg_hash_to_str(MSG_OVERLAY_EDIT_REPEAT_TURN),
+                  r->mode == 1 ? corners[r->direction] : directions[r->direction]);
+         name = !i ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK) :
+               i == 1 ? msg_hash_to_str((enum msg_hash_enums)(MSG_OVERLAY_EDIT_REPEAT_ROW+r->mode)) :
+               i == slots-1 ? msg_hash_to_str(r->fits ? MSG_OVERLAY_EDIT_REPEAT_APPLY :
+                     MSG_OVERLAY_EDIT_REPEAT_FIT) : text;
+         label(ctx, dims, cx, bar/2, MAX(1, MIN(bar/2, (int)(span/MAX(1, strlen(name))))),
+               name, i == slots-1 && !r->fits ? 0xffffb859 :
+               i == r->focus || i == slots-1 ? 0xff48dacc : 0xffffffff);
+      }
+      goto draw_controls;
+   }
    if (frame->align_tool)
    {
       int slots = ARRAY_SIZE(canvas_align_actions) + 1;
@@ -6460,7 +6689,47 @@ draw_controls:
          }
       }
    }
-   if (frame->group.mask && !frame->align_tool && !frame->navigating && !frame->pinching)
+   if (frame->repeat.copies)
+   {
+      const struct canvas_repeat *r = &frame->repeat;
+      uint32_t ink = r->fits ? 0xff48dacc : 0xffffb859;
+      for (i = 0; i < n; i++)
+      {
+         struct canvas_control ghost;
+         unsigned j;
+         if (!frame->controls[i].repeat || frame->controls[i].hidden)
+            continue;
+         ghost = frame->controls[i];
+         ghost.opacity *= 0.6f;
+         for (j = 0; j < r->copies; j++)
+         {
+            float cx = (ghost.bounds[0]+r->offsets[j].x)*cam->scale - cam->x;
+            float cy = (ghost.bounds[1]+r->offsets[j].y)*cam->scale - cam->y;
+            float rx = ghost.bounds[2]*cam->scale, ry = ghost.bounds[3]*cam->scale;
+            int l = view.x + (int)(MAX(0.0f, cx-rx)*(w-1));
+            int right = view.x + (int)(MIN(1.0f, cx+rx)*(w-1));
+            int top = view.y + (int)(MAX(0.0f, cy-ry)*(h-1));
+            int bottom = view.y + (int)(MIN(1.0f, cy+ry)*(h-1));
+            if (right <= l || bottom <= top)
+               continue;
+            if (ghost.texture || ghost.software)
+            {
+               float crop[4];
+               crop[0] = MAX(0.0f, (rx-cx)/(2*rx));
+               crop[1] = MAX(0.0f, (ry-cy)/(2*ry));
+               crop[2] = MIN(1.0f, (1-cx+rx)/(2*rx));
+               crop[3] = MIN(1.0f, (1-cy+ry)/(2*ry));
+               overlay_canvas_sprite(ctx, dims, rect, blend, crop, &ghost, l, top,
+                     right-l, bottom-top);
+            }
+            rect(ctx, dims, l, top, right-l, 1, ink);
+            rect(ctx, dims, l, bottom, right-l, 1, ink);
+            rect(ctx, dims, l, top, 1, bottom-top, ink);
+            rect(ctx, dims, right, top, 1, bottom-top, ink);
+         }
+      }
+   }
+   if (frame->group.mask && !frame->repeat.copies && !frame->align_tool && !frame->navigating && !frame->pinching)
    {
       struct canvas_handles p;
       struct canvas_group_box screen = overlay_canvas_screen_group(
