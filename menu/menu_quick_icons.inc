@@ -350,7 +350,8 @@ static bool menu_quick_masks_queue(menu_tiles_theme_t *theme, unsigned limit)
 }
 #endif
 
-static void menu_quick_icons_build(menu_tiles_theme_t *theme, const bool *wanted)
+static void menu_quick_icons_build(menu_tiles_theme_t *theme,
+      const bool *wanted, unsigned count)
 {
    unsigned i;
    unsigned limit = MIN(128, menu_icon_limit(QUICK_ICON_COUNT));
@@ -366,7 +367,7 @@ static void menu_quick_icons_build(menu_tiles_theme_t *theme, const bool *wanted
 #endif
    /* These immutable white sprites use the batch canvas directly.
     * Only the unbatched path needs its own raster buffer. */
-   batch = menu_icon_batch_begin(area, true, true);
+   batch = menu_icon_batch_begin_sized(area, true, true, count);
    if (!batch && !(scratch = (uint32_t*)malloc(area * sizeof(*scratch))))
       return;
    for (i = 0; i < QUICK_ICON_COUNT; i++)
@@ -390,7 +391,7 @@ static void menu_quick_icons_build(menu_tiles_theme_t *theme, const bool *wanted
 
 void menu_quick_icons_init(menu_tiles_theme_t *theme)
 {
-   menu_quick_icons_build(theme, NULL);
+   menu_quick_icons_build(theme, NULL, QUICK_ICON_COUNT);
 }
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
@@ -399,7 +400,7 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
    const struct quick_page *q = &quick_main;
    const struct quick_column *columns[] = { &q->root, &q->middle, &q->child };
    bool wanted[QUICK_ICON_COUNT] = {false};
-   unsigned c, glyph;
+   unsigned c, glyph, missing = 0;
 
    /* Include the rails and the entire incoming column, even while the
     * panel is still sliding open. Shared masks need only one upload. */
@@ -423,12 +424,19 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
             wanted[quick_glyph(item)] = true;
       }
    }
+   /* Scrolling usually exposes just one new icon. Reserve a canvas
+    * only for each missing mask, up to the normal batch limit. */
    for (glyph = 0; glyph < QUICK_ICON_COUNT; glyph++)
-      if (wanted[glyph] && !GFX_SURFACE_HANDLE(theme->quick[glyph]))
-      {
-         menu_quick_icons_build(theme, wanted);
-         break;
-      }
+   {
+      if (!wanted[glyph])
+         continue;
+      if (GFX_SURFACE_HANDLE(theme->quick[glyph]))
+         wanted[glyph] = false;
+      else
+         missing++;
+   }
+   if (missing)
+      menu_quick_icons_build(theme, wanted, missing);
 }
 #endif
 

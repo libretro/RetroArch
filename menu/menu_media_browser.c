@@ -922,18 +922,18 @@ void menu_qr_icons_load(gfx_surface_t **icons)
 }
 #endif
 
-menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
-      bool sprite_masks)
+static menu_icon_batch_t *menu_icon_batch_begin_sized(unsigned canvas_pixels,
+      bool masks, bool sprite_masks, unsigned count)
 {
 #ifdef HAVE_THREADS
    bool parallel = masks && image_texture_set_has_pool();
    /* Allow a 256-square canvas plus XMB's eight crossing counts per
     * row. Serial batches pack reduced masks into at most 1 MiB. */
-   if (canvas_pixels && canvas_pixels <= 256 * 258
+   if (count && canvas_pixels && canvas_pixels <= 256 * 258
          && (parallel || (!masks && sprite_masks) || video_driver_thread_wrapper_active()))
    {
       menu_icon_batch_t *batch;
-      unsigned capacity = 8 * canvas_pixels;
+      unsigned capacity = MIN(count, 8u) * canvas_pixels;
       if (!parallel && capacity > 512 * 512)
       {
          /* Only the current raster needs a full canvas. Leave room
@@ -961,8 +961,15 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
    (void)canvas_pixels;
    (void)masks;
    (void)sprite_masks;
+   (void)count;
 #endif
    return NULL;
+}
+
+menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
+      bool sprite_masks)
+{
+   return menu_icon_batch_begin_sized(canvas_pixels, masks, sprite_masks, 8);
 }
 
 #ifdef HAVE_THREADS
