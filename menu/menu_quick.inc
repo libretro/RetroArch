@@ -1426,16 +1426,17 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       char *hint = i == col->focus && config_get_ptr()->bools.menu_show_sublabels
             ? q->hint : NULL;
       unsigned type = list->list[row].type;
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+            list->list[row].actiondata;
+      const char *action = !level && !hint ? menu_cbs_plain_action_value(cbs) : NULL;
       bool preset = presets && type == FILE_TYPE_SHADER_PRESET;
       /* Slot dates and shader parameter choices are formatted when the
        * list is built. Presets get their filename and format below.
        * Resolve focused help through the normal callbacks. */
-      if (!hint && list->list[row].path && (preset || q->shader_picker ||
+      if (!hint && list->list[row].path && (action || preset || q->shader_picker ||
                (q->slot_picker && (type == MENU_SETTING_DROPDOWN_SETTING_INT_ITEM ||
                      type == MENU_SETTING_ACTION_STATE_SLOT_RUN))))
       {
-         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-               list->list[row].actiondata;
          memset(item,0,sizeof(*item));
          item->file_type = type;
          item->id = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
@@ -1446,6 +1447,8 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
             strlcpy(item->title,list->list[row].path,sizeof(item->title));
             if (item->checked)
                strlcpy_lit(item->value,"[x]",sizeof(item->value));
+            else if (action && *action)
+               strlcpy(item->value,action,sizeof(item->value));
          }
       }
       else

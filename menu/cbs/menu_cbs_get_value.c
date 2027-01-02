@@ -2021,6 +2021,20 @@ static size_t menu_action_setting_disp_set_label(menu_rows_t* list,
    return _len;
 }
 
+const char *menu_cbs_plain_action_value(const menu_file_list_cbs_t *cbs)
+{
+   /* These callbacks copy the path verbatim for actions without a
+    * setting. Leave formatted titles and file metadata to the resolver. */
+   if (!cbs || cbs->setting || cbs->action_label || cbs->file_unit ||
+         cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
+      return NULL;
+   if (cbs->action_get_value == menu_action_setting_disp_set_label)
+      return "";
+   if (cbs->action_get_value == menu_action_setting_disp_set_label_menu_more)
+      return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE);
+   return NULL;
+}
+
 /* Device Index: "Pressed" while a press marks the controller it names */
 static size_t menu_action_setting_disp_set_label_input_device_index(
       menu_rows_t* list,

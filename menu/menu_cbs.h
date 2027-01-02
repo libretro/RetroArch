@@ -435,6 +435,9 @@ const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
 const char *menu_cbs_core_option_value(const menu_file_list_cbs_t *cbs,
       const struct core_option *option);
 
+/* Borrow a plain action value. NULL requests full row resolution. */
+const char *menu_cbs_plain_action_value(const menu_file_list_cbs_t *cbs);
+
 bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
       unsigned *width, char *value, size_t len);
 
