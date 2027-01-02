@@ -7414,14 +7414,26 @@ error:
 }
 #endif
 
+/* Built-in stages live in the executable for the lifetime of the device. */
+static bool d3d12_builtin_stage(const d3d12_video_t *d3d12,
+      const char *program, const char *entry, char stage,
+      D3D12_SHADER_BYTECODE *code)
+{
+   char profile[] = "vs_5_0";
+   profile[0] = stage;
+   if (d3d12->shader_model_6)
+      profile[3] = '6';
+   code->pShaderBytecode = d3d_builtin_shader_data(program, entry,
+         profile, &code->BytecodeLength);
+   return code->pShaderBytecode != NULL;
+}
+
 static bool d3d12_builtin_compute_pipe(d3d12_video_t *d3d12,
       const char *program, const char *entry, D3D12PipelineState *pipe)
 {
    D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
    *pipe = NULL;
-   desc.CS.pShaderBytecode = d3d_builtin_shader_data(program, entry,
-         d3d12->shader_model_6 ? "cs_6_0" : "cs_5_0", &desc.CS.BytecodeLength);
-   if (!desc.CS.pShaderBytecode)
+   if (!d3d12_builtin_stage(d3d12, program, entry, 'c', &desc.CS))
       return false;
    if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(
                d3d12->device, &desc, uuidof(ID3D12PipelineState), (void**)pipe)))
@@ -7431,15 +7443,12 @@ static bool d3d12_builtin_compute_pipe(d3d12_video_t *d3d12,
 
 static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
 {
-   D3DBlob                            vs_code = NULL;
-   D3DBlob                            ps_code = NULL;
-   D3DBlob                            gs_code = NULL;
    settings_t                  *     settings = config_get_ptr();
    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc    = { d3d12->desc.rootSignature };
 
 #ifdef HAVE_DXGI_HDR
    if (!d3d12_gfx_init_hdr_pipes(d3d12, d3d12_hdr_pipe_format(d3d12)))
-      goto error;
+      return false;
 #endif
 
    desc.BlendState.RenderTarget[0] = d3d12_blend_enable_desc;
@@ -7463,29 +7472,22 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
       };
 
-      if (!d3d12_builtin_shader(d3d12, shader, "VSMain", "vs_5_0", &vs_code))
-         goto error;
-      if (!d3d12_builtin_shader(d3d12, shader, "PSMain", "ps_5_0", &ps_code))
-         goto error;
+      if (!d3d12_builtin_stage(d3d12, shader, "VSMain", 'v', &desc.VS))
+         return false;
+      if (!d3d12_builtin_stage(d3d12, shader, "PSMain", 'p', &desc.PS))
+         return false;
 
       desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
       desc.InputLayout.pInputElementDescs = inputElementDesc;
       desc.InputLayout.NumElements        = countof(inputElementDesc);
 
-      d3d12_init_pipeline(
-            d3d12->device, vs_code, ps_code, NULL, &desc,
+      d3d12_create_pipeline(d3d12->device, &desc,
             &d3d12->pipes[VIDEO_SHADER_STOCK_BLEND]);
 
       desc.BlendState.RenderTarget[0].BlendEnable = false;
-      d3d12_init_pipeline(
-            d3d12->device, vs_code, ps_code, NULL, &desc,
+      d3d12_create_pipeline(d3d12->device, &desc,
             &d3d12->pipes[VIDEO_SHADER_STOCK_NOBLEND]);
 
-
-      Release(vs_code);
-      Release(ps_code);
-      vs_code = NULL;
-      ps_code = NULL;
    }
    /* gfx_display meshes, read as stored: three floats, then two 16-bit
     * and four 8-bit normalised integers. Without the pipeline or its
@@ -7502,26 +7504,20 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
          { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16,
             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
       };
-      if (     d3d12_builtin_shader(d3d12, shader, "VSMain", "vs_5_0", &vs_code)
-            && d3d12_builtin_shader(d3d12, shader, "PSMain", "ps_5_0", &ps_code))
+      if (     d3d12_builtin_stage(d3d12, shader, "VSMain", 'v', &desc.VS)
+            && d3d12_builtin_stage(d3d12, shader, "PSMain", 'p', &desc.PS))
       {
          desc.BlendState.RenderTarget[0]     = d3d12_blend_enable_desc;
          desc.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
          desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
          desc.InputLayout.pInputElementDescs = inputElementDesc;
          desc.InputLayout.NumElements        = countof(inputElementDesc);
-         d3d12_init_pipeline(
-               d3d12->device, vs_code, ps_code, NULL, &desc,
+         d3d12_create_pipeline(d3d12->device, &desc,
                &d3d12->mesh_pipe);
       }
-      Release(vs_code);
-      Release(ps_code);
-      vs_code = NULL;
-      ps_code = NULL;
-      if (d3d12_builtin_shader(d3d12, "music_mesh", "VSMain", "vs_5_0", &vs_code)
-            && d3d12_builtin_shader(d3d12, "music_mesh", "PSMain", "ps_5_0", &ps_code))
-         d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->music_pipe);
-      Release(vs_code); Release(ps_code); vs_code = NULL; ps_code = NULL;
+      if (d3d12_builtin_stage(d3d12, "music_mesh", "VSMain", 'v', &desc.VS)
+            && d3d12_builtin_stage(d3d12, "music_mesh", "PSMain", 'p', &desc.PS))
+         d3d12_create_pipeline(d3d12->device, &desc, &d3d12->music_pipe);
       if (d3d12->mesh_pipe)
       {
          D3D12_RANGE read_range;
@@ -7540,7 +7536,7 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
 "sprite"
          ;
 
-      D3D12_INPUT_ELEMENT_DESC inputElementDesc[] = {
+      static const D3D12_INPUT_ELEMENT_DESC inputElementDesc[] = {
          { "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(d3d12_sprite_t, pos),
             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
          { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(d3d12_sprite_t, coords),
@@ -7557,54 +7553,35 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
       };
 
-      if (!d3d12_builtin_shader(d3d12, shader, "VSMain", "vs_5_0", &vs_code))
-         goto error;
-      if (!d3d12_builtin_shader(d3d12, shader, "PSMain", "ps_5_0", &ps_code))
-         goto error;
-      if (!d3d12_builtin_shader(d3d12, shader, "GSMain", "gs_5_0", &gs_code))
-         goto error;
+      if (!d3d12_builtin_stage(d3d12, shader, "VSMain", 'v', &desc.VS))
+         return false;
+      if (!d3d12_builtin_stage(d3d12, shader, "PSMain", 'p', &desc.PS))
+         return false;
+      if (!d3d12_builtin_stage(d3d12, shader, "GSMain", 'g', &desc.GS))
+         return false;
 
       desc.BlendState.RenderTarget[0].BlendEnable = false;
       desc.PrimitiveTopologyType                  = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
       desc.InputLayout.pInputElementDescs         = inputElementDesc;
       desc.InputLayout.NumElements                = countof(inputElementDesc);
 
-      d3d12_init_pipeline(
-            d3d12->device, vs_code, ps_code, gs_code, &desc, &d3d12->sprites.pipe_noblend);
+      d3d12_create_pipeline(d3d12->device, &desc, &d3d12->sprites.pipe_noblend);
 
       desc.BlendState.RenderTarget[0].BlendEnable = true;
-      d3d12_init_pipeline(
-            d3d12->device, vs_code, ps_code, gs_code, &desc, &d3d12->sprites.pipe_blend);
+      d3d12_create_pipeline(d3d12->device, &desc, &d3d12->sprites.pipe_blend);
 
-      Release(ps_code);
-      ps_code = NULL;
+      if (!d3d12_builtin_stage(d3d12, shader, "PSMainA8", 'p', &desc.PS))
+         return false;
 
-      if (!d3d12_builtin_shader(d3d12, shader, "PSMainA8", "ps_5_0", &ps_code))
-         goto error;
+      d3d12_create_pipeline(d3d12->device, &desc, &d3d12->sprites.pipe_font);
 
-      d3d12_init_pipeline(
-            d3d12->device, vs_code, ps_code, gs_code, &desc, &d3d12->sprites.pipe_font);
+      if (d3d12_builtin_stage(d3d12, shader, "PSMainXMB", 'p', &desc.PS))
+         d3d12_create_pipeline(d3d12->device, &desc, &d3d12->sprites.pipe_plastic);
 
-      Release(ps_code);
-      ps_code = NULL;
-      if (d3d12_builtin_shader(d3d12, shader, "PSMainXMB", "ps_5_0", &ps_code))
-         d3d12_init_pipeline(d3d12->device, vs_code, ps_code, gs_code,
-               &desc, &d3d12->sprites.pipe_plastic);
-
-      Release(ps_code);
-      ps_code = NULL;
-      if (d3d12_builtin_shader(d3d12, shader, "PSMainXMBFont", "ps_5_0", &ps_code))
-         d3d12_init_pipeline(d3d12->device, vs_code, ps_code, gs_code,
-               &desc, &d3d12->sprites.pipe_font_plastic);
+      if (d3d12_builtin_stage(d3d12, shader, "PSMainXMBFont", 'p', &desc.PS))
+         d3d12_create_pipeline(d3d12->device, &desc, &d3d12->sprites.pipe_font_plastic);
 
       /* Sprite HDR pipes are created by d3d12_gfx_init_hdr_pipes() above */
-
-      Release(vs_code);
-      Release(ps_code);
-      Release(gs_code);
-      vs_code = NULL;
-      ps_code = NULL;
-      gs_code = NULL;
    }
 
    /* The menu effects' pipes are made from this; see
@@ -7615,7 +7592,7 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
 
    if (!d3d12_builtin_compute_pipe(d3d12, "mipmapgen", "CSMain",
             &d3d12->mipmapgen_pipe))
-      goto error;
+      return false;
 
    /* Planar and imported frames have CPU fallbacks. */
    d3d12_builtin_compute_pipe(d3d12, d3d12_planar_cs_src, "main",
@@ -7626,12 +7603,6 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
 #endif
 
    return true;
-
-error:
-   Release(vs_code);
-   Release(ps_code);
-   Release(gs_code);
-   return false;
 }
 
 static void d3d12_hw_ring_free(d3d12_video_t *d3d12);
