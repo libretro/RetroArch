@@ -1389,6 +1389,13 @@ SCREEN_NONE_CASES = [
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
+    # Bottom on Both (stock direct): shown in both the main window and
+    # its own window straight from the frame.
+    ('screens-shader-window-both', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen2_display = "both"\n'},
+      'window': {'wait': True}}),
 ]
 SCREEN_FILTER_CASES = [
     # No preset loaded: SHARP's Bottom nearest, Top bilinear.
@@ -2486,6 +2493,27 @@ SCREEN_OWN_CASES = [
       'cmds': ('MENU close',),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Bottom's own screen_once on Both: its passes run once a frame, and
+    # both windows draw what they drew; then screen_size at each window's
+    # own OutputSize
+    ('screens-shader-own-window-both', 'shown',
+     [(400, 480, GREEN), (1200, 480, GREEN)],
+     {'preset': True, 'drivers': ('vulkan',),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_once}"\n'
+                           'video_screen2_display = "both"\n'},
+      'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
+                 'wait': True},
+      'until': SCREEN_ONCE_BUILT_RE}),
+    ('screens-shader-own-window-both-size', 'shown',
+     [(400, 480, GREEN), (1200, 480, GREEN)],
+     {'preset': True, 'drivers': ('vulkan',),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_size}"\n'
+                           'video_screen2_display = "both"\n'},
+      'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
+                 'wait': True},
+      'until': SCREEN_SIZE_BUILT_RE}),
     # Top's own screen_subframe in three sub-frames: blue only while
     # the later two draw with their own numbers
     ('screens-shader-own-subframes', 'shown',
