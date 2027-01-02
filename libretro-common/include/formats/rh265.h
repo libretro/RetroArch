@@ -381,6 +381,9 @@ int rh265_unset_hw_backend(const struct rh265_hw_backend *backend);
  * hardware, 0 on software; disabling an active session requires reopen. */
 int rh265_video_set_hw(rh265_video *v, int enable);
 int rh265_video_is_hw(const rh265_video *v);
+/* Whether the backend has failed. A software decoder may go on from the
+ * key frame before. */
+int rh265_video_hw_failed(const rh265_video *v);
 /* Transfer the displayed lease once; caller imports or abandons it. */
 int rh265_video_hw_frame(rh265_video *v, video_hw_frame_t *out);
 

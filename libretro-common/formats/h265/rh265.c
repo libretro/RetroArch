@@ -6643,6 +6643,11 @@ int rh265_video_is_hw(const rh265_video *v)
    return v && v->hw;
 }
 
+int rh265_video_hw_failed(const rh265_video *v)
+{
+   return v && v->hw && v->hw->session.broken;
+}
+
 int rh265_video_set_hw(rh265_video *v, int enable)
 {
    const rh265_hw_backend_t *backend;

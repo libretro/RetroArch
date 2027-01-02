@@ -1,4 +1,5 @@
 # Future
+- VIDEO: A movie the graphics card cannot decode all of plays on in software from the same spot. MP4 videos stood still until the next key frame or stopped there, and menu previews ended
 - MP4: Seeking in H.264 and HEVC videos whose key frames are shown after pictures that follow them (open GOP) lands on the right picture
 - VIDEO: Scanline Sync no longer crashes on a display mode without blanking lines, and no longer waits out a whole frame on a display that cannot report its beam, such as with variable refresh on
 - H.264: Videos that use several sets of decoding parameters play. Only the last set sent was kept, so pictures coded with another came out garbled, and one that changed its size by switching sets stopped

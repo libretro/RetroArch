@@ -2044,6 +2044,73 @@ static void lane_hw_fallback(bool threaded, bool refused, bool decode_failed,
          "fallback: unused GPU lease lost or returned twice");
 }
 
+static enum video_player_present midway_present(void *user,
+      const video_player_frame_t *frame)
+{
+   return frame->hw ? sink_present_hw(user, frame) : sink_present(user, frame);
+}
+
+/* The GPU decode stops with the movie well under way: software goes on
+ * from the picture shown last, or from the start without a seek. */
+static void lane_hw_failure_midway(bool threaded, bool seekable)
+{
+   static const int with_seek[] = { 0, 1, 2, 2, 3, 4, 5 };
+   static const int without[]   = { 0, 1, 2, 0, 1, 2, 3, 4, 5 };
+   const int *want = seekable ? with_seek : without;
+   int count       = seekable ? 7 : 9;
+   fake_t f;
+   sink_t k;
+   seek_test_t seek;
+   video_player_sink_t sink;
+   video_player_t *p;
+   enum video_player_state state = VIDEO_PLAYER_PLAYING;
+   int i;
+   int64_t now = 1000000;
+   fake_init(&f, 6, 10);
+   f.hw_can       = true;
+   f.hw_fail_from = 4;
+   f.movie_ns     = 60000000;
+   sink_init_hw(&k, &sink);
+   sink.present        = midway_present;
+   k.fallback_stream   = &f;
+   k.fallback_threaded = threaded;
+#ifdef HAVE_THREADS
+   k.fallback_caller   = sthread_get_current_thread_id();
+#endif
+   memset(&seek, 0, sizeof(seek));
+   seek.stream = &f;
+   retro_atomic_int_init(&seek.steps, 0);
+   retro_atomic_int_init(&seek.gate, 1);
+   p = video_player_new(&f, IMAGE_TYPE_MP4, 1, &sink,
+         threaded ? 0 : VIDEO_PLAYER_INLINE);
+   CHECK(p && video_player_set_hw_fallback(p, fallback_restart, &k),
+         "midway: setup");
+   if (!p)
+      return;
+   if (seekable)
+      CHECK(video_player_set_seek_handler(p, seek_step, &seek),
+            "midway: seek handler");
+   settle_hw_start(p, now);
+   for (i = 0; i < 3000 && state == VIDEO_PLAYER_PLAYING; i++)
+   {
+      state = video_player_poll(p, now);
+      now  += 2000;
+      if (threaded)
+         retro_sleep(1);
+   }
+   CHECK(state == VIDEO_PLAYER_ENDED && video_player_completed(p),
+         "midway: state %d (thread %d seek %d)", state, threaded, seekable);
+   CHECK(k.nseen == count, "midway: %d pictures, not %d (thread %d seek %d)",
+         k.nseen, count, threaded, seekable);
+   for (i = 0; i < count && i < k.nseen; i++)
+      CHECK(k.seen[i] == want[i], "midway: picture %d is %d, not %d "
+            "(thread %d seek %d)", i, k.seen[i], want[i], threaded, seekable);
+   CHECK(k.fallback_calls == 1 && k.hw_started == 1 && !f.hw_on,
+         "midway: the GPU was tried again");
+   video_player_free(p);
+   CHECK(f.hw_made == f.hw_abandoned + k.hw_taken, "midway: GPU lease lost");
+}
+
 #ifdef VP_TEST_CALLOC_FAULTS
 static int lane_hw_alloc_failure(int fail_at)
 {
@@ -2728,6 +2795,12 @@ recovery_only:
    lane_empty_movie_deadline(true, true);
    lane_hw_failure_deadline(true);
    lane_hw_failure_deadline(false);
+#endif
+   lane_hw_failure_midway(false, true);
+   lane_hw_failure_midway(false, false);
+#ifdef HAVE_THREADS
+   lane_hw_failure_midway(true, true);
+   lane_hw_failure_midway(true, false);
 #endif
    lane_hw_start_result(true);
    lane_hw_start_result(false);

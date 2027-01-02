@@ -11814,6 +11814,7 @@ typedef struct rh264_hw
    unsigned params_gen;
    unsigned nslots;
    int broken;                 /* a decode or the stream failed     */
+   int refused;                /* the stream asks for what it lacks */
    /* the picture being gathered */
    uint8_t *bs;
    size_t bs_len, bs_cap;
@@ -12251,6 +12252,13 @@ static int rh264_hw_finish(rh264_video *v, int *got_pic)
  * sequencing, its bytes gathered for the backend. */
 static int rh264_hw_sync_ps(rh264_video *v);
 
+/* A picture the software decoder could still take. */
+static int rh264_hw_refuse(rh264_video *v)
+{
+   v->hw->refused = 1;
+   return -1;
+}
+
 static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       int *got_pic)
 {
@@ -12270,7 +12278,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
        * can name another, once the picture before it is done. */
       int r;
       if (first_mb)
-         return -1;
+         return rh264_hw_refuse(v);
       r = rh264_hw_finish(v, got_pic);
       if (r != 0)
          return r;
@@ -12300,7 +12308,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
       if (!parsed) return -1;
    }
    if (sh->field_pic_flag)
-      return -1;
+      return rh264_hw_refuse(v);
 
    if (sh->first_mb_in_slice == 0)
    {
@@ -12397,7 +12405,7 @@ static int rh264_hw_sync_ps(rh264_video *v)
    if (!v->have_sps || !v->have_pps)
       return 0;
    if (!rh264_hw_stream_ok(&v->sps) || v->pps.valid == RH264_PPS_REDUNDANT)
-      return -1;
+      return rh264_hw_refuse(v);
    rh264_hw_fill_sps(&sps, &v->sps);
    rh264_hw_fill_pps(&pps, &v->pps);
    if (     sps.width_in_mbs       != hw->sps.width_in_mbs
@@ -12411,12 +12419,12 @@ static int rh264_hw_sync_ps(rh264_video *v)
        * its session before retiring the old one; outstanding exported
        * frames keep their backend owner through their existing leases. */
       if (v->dpb_len || hw->out_len || hw->pic_open || hw->have_shown)
-         return -1;
+         return rh264_hw_refuse(v);
       v->hw = NULL;
       if (!rh264_video_set_hw(v, 1))
       {
          v->hw = hw;
-         return -1;
+         return rh264_hw_refuse(v);
       }
       {
          rh264_hw *replacement = v->hw;
@@ -12538,11 +12546,16 @@ int rh264_video_is_hw(const rh264_video *v)
    return (v && v->hw) ? 1 : 0;
 }
 
+int rh264_video_hw_failed(const rh264_video *v)
+{
+   return v && v->hw && (v->hw->broken || v->hw->refused);
+}
+
 int rh264_video_restart_hw(rh264_video **video)
 {
    rh264_video *old, *v;
    rh264_hw *hw;
-   if (!video || !(old = *video) || !old->hw || old->hw->broken)
+   if (!video || !(old = *video) || rh264_video_hw_failed(old) || !old->hw)
       return 0;
    if (!(v = rh264_video_open()))
       return 0;

@@ -101,6 +101,11 @@ rh264_video *rh264_video_open(void);
  * replaces *video; on failure leaves it unchanged. Software returns 0. */
 int rh264_video_restart_hw(rh264_video **video);
 
+/* Whether the backend has failed, or the stream has come to something it
+ * cannot do, such as a picture whose slices use different parameter
+ * sets. A software decoder may go on from the key frame before. */
+int rh264_video_hw_failed(const rh264_video *v);
+
 /* Supply the avcC (AVCDecoderConfigurationRecord) extradata from the sample
  * description, which carries the SPS/PPS and the NAL length size. Optional
  * for Annex-B input that carries in-band SPS/PPS, required for bare AVCC

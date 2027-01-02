@@ -137,6 +137,7 @@ struct video_player
    void *seek_user;
    video_player_hw_restart_t hw_restart;
    void *hw_restart_user;
+   int64_t shown_us;       /* time of the picture shown last        */
    bool hw_disabled, hw_fallback_pending, hw_fallback_active, preserve_origin;
    bool hw_checked, hw_starting, hw_available;
    int64_t seek_target, seek_run_target, seek_position;
@@ -365,7 +366,8 @@ static void vp_cadence_present(video_player_t *p, int64_t time_us)
  * frame that lands after its successor was due means the decode is
  * slower than the file: rather than show every frame late, the stream
  * passes over pictures nothing references until it is back on time. */
-static void vp_schedule(video_player_t *p, int duration_ms, int64_t now)
+static void vp_schedule(video_player_t *p, int duration_ms,
+      int64_t time_us, int64_t now)
 {
    unsigned behind = 0;
 
@@ -388,6 +390,8 @@ static void vp_schedule(video_player_t *p, int duration_ms, int64_t now)
 
    p->seek_show = false;
    p->presented = true;
+   if (time_us >= 0)
+      p->shown_us = time_us;
    if (p->paused)
       p->pause_left_us = (int64_t)duration_ms * 1000;
 
@@ -417,6 +421,25 @@ static int vp_step_hw(video_player_t *p, unsigned idx, int32_t *loops_left,
       return false;
    if (p->sink.decoded)
       p->sink.decoded(p->sink.user, VIDEO_PLAYER_DIRECT);
+   return true;
+}
+
+/* Polling thread: the GPU decode failed. Software goes on where the
+ * movie is, or from its start when it cannot be positioned. */
+static bool vp_hw_failed(video_player_t *p)
+{
+   bool presented = p->presented;
+   if (!(p->flags & VP_HW) || !video_player_request_software(p))
+      return false;
+   if (!presented)
+      return true;
+   if (p->seek_cb && p->movie_us)
+   {
+      p->seek_target = p->shown_us % p->movie_us;
+      p->seek_valid  = true;
+   }
+   else
+      p->preserve_origin = false;
    return true;
 }
 
@@ -959,8 +982,9 @@ static enum video_player_state vp_poll_threaded(video_player_t *p,
 
    if ((su == VP_JOB_FINISHED || su == VP_JOB_COMPLETED)
          && !p->presented)
-      return (p->flags & VP_HW) && video_player_request_software(p)
-         ? VIDEO_PLAYER_PLAYING : VIDEO_PLAYER_ENDED;
+      return vp_hw_failed(p) ? VIDEO_PLAYER_PLAYING : VIDEO_PLAYER_ENDED;
+   if (su == VP_JOB_FINISHED && vp_hw_failed(p))
+      return VIDEO_PLAYER_PLAYING;
    if (p->movie_us && (su == VP_JOB_READY || su == VP_JOB_FINISHED
             || su == VP_JOB_COMPLETED))
       vp_movie_deadline(p, ju->time_us, now);
@@ -1003,7 +1027,7 @@ static enum video_player_state vp_poll_threaded(video_player_t *p,
    }
    ju->hw         = false;   /* the sink's now */
    vp_cadence_present(p, fr.time_us);
-   vp_schedule(p, ju->duration_ms, now);
+   vp_schedule(p, ju->duration_ms, fr.time_us, now);
    /* a QUEUED frame keeps its slot until the sink lets it go */
    retro_atomic_store_relaxed_int(&ju->status,
          res == VIDEO_PLAYER_PRESENT_QUEUED ? VP_JOB_HELD : VP_JOB_IDLE);
@@ -1197,13 +1221,13 @@ present_frame:
    p->inline_held = res == VIDEO_PLAYER_PRESENT_QUEUED
       && (fr.hw || ((fr.pixels || fr.planar) && (p->flags & VIDEO_PLAYER_HOLD_CANVAS)));
    vp_cadence_present(p, fr.time_us);
-   vp_schedule(p, fr.duration_ms, now);
+   vp_schedule(p, fr.duration_ms, fr.time_us, now);
    return VIDEO_PLAYER_PLAYING;
 
 finished:
    p->completed = p->presented && p->loops_left == 0
          && image_transfer_anim_stream_completed(p->stream, p->type);
-   if ((p->flags & VP_HW) && !p->presented && video_player_request_software(p))
+   if (!p->completed && vp_hw_failed(p))
       return VIDEO_PLAYER_PLAYING;
    if (!p->presented)
       return VIDEO_PLAYER_ENDED;

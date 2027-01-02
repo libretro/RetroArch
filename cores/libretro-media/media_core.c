@@ -840,6 +840,35 @@ void media_suspend_video_hw(void)
    p->hw_video = p->hw_started = 0;
 }
 
+#ifdef HAVE_RMP4
+/* The hardware decoder cannot go on: the movie plays on in software,
+ * from the key frame before the picture that is next. The last picture
+ * stays up meanwhile. False when there is no software to turn to. */
+static bool media_mp4_leave_hw(media_player_t *p)
+{
+   if (!p->hw_video || p->mp4_hw_required
+         || rmp4_video_stream_completed(p->mp4vs))
+      return false;
+   if (MEDIA_CORE_PREFIX(log_cb))
+      MEDIA_CORE_PREFIX(log_cb)(RETRO_LOG_WARN,
+            "[media] The hardware decoder cannot go on, continuing in software.\n");
+#ifdef RARCH_INTERNAL
+   libretro_media_suspend_video_hw();
+#else
+   media_suspend_video_hw();
+#endif
+   /* not to be tried again until the video driver is another */
+   p->hw_started   = 1;
+   p->planes_shown = 1;
+#ifdef RARCH_INTERNAL
+   libretro_media_video_hw_ready();
+#else
+   media_video_hw_ready();
+#endif
+   return !p->eof;
+}
+#endif
+
 static bool media_make_framebuffer(media_player_t *p, bool blank)
 {
    if (!blank && (p->webm_hw_required
@@ -939,6 +968,8 @@ static void media_prefetch_mp4(media_player_t *p, int64_t target)
       if (ret == 2) return;
       if (ret != 1)
       {
+         if (media_mp4_leave_hw(p))
+            return;
          p->eof = 1;
          p->mp4_prefetching = 0;
          return;
@@ -1972,7 +2003,7 @@ static int media_mp4_restore_step(media_player_t *p)
       if (result == 2)
          return 0;
       if (result != 1)
-         return -1;
+         return media_mp4_leave_hw(p) ? 0 : -1;
       if (!--budget || cpu_features_get_time_usec() - started >= 4000)
          return 0;
    }
@@ -1980,7 +2011,7 @@ static int media_mp4_restore_step(media_player_t *p)
    if (result == 2)
       return 0;
    if (result != 1)
-      return -1;
+      return media_mp4_leave_hw(p) ? 0 : -1;
    if (p->hw_video)
    {
       if (!rmp4_video_stream_hw_frame(p->mp4vs, &p->hw_frame))
@@ -2021,6 +2052,8 @@ static int media_mp4_seek_step(media_player_t *p)
       if (ready || rmp4_video_stream_waiting(p->mp4vs))
          break;
    } while (--budget && cpu_features_get_time_usec() - started < 4000);
+   if (ready < 0 && media_mp4_leave_hw(p))
+      return 0;
    if (ready != 1)
       return ready;
    p->vshown = rmp4_video_stream_frame_index(p->mp4vs);
@@ -2493,6 +2526,8 @@ void media_video_hw_ready(void)
             int result = rmp4_video_stream_discard(p->mp4vs, NULL);
             if (result == 2)
                break;
+            if (result != 1 && media_mp4_leave_hw(p))
+               return;
             if (result != 1)
             {
                p->hw_restart = 0;
@@ -3162,6 +3197,14 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
                      || p->seeking == MEDIA_MP4_SEEK_DECODE)
                   p->play_ns -= p->frame_ns;
                break;
+            }
+            if (r < 0 && media_mp4_leave_hw(p))
+            {
+               /* what this run took from it has gone with it */
+               have = 0;
+               if (p->seeking)
+                  break;
+               continue;
             }
             if (r != 1)
             {

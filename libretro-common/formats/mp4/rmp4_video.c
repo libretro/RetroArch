@@ -211,6 +211,7 @@ struct rmp4_video_stream
    int          want_planar; /* 0: RGB, 1: I420, 2: borrow, 3: tight borrow */
    unsigned     planar_yuv; /* IMAGE_YUV_FLAG_* of the last such frame */
    int          want_hw;    /* H.264/HEVC/VP9/AV1 on the hardware backend */
+   int          hw_failed;  /* which cannot go on with the stream     */
    /* The hardware frame of the picture the last step produced
     * (rndr_kind 5), and whether the caller has yet to take it: one
     * passed over is given back to the decoder. */
@@ -2025,7 +2026,8 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
             return 2;
          if (dec < 0)
          {
-            if (pkt->keyframe)
+            s->hw_failed = rh264_video_hw_failed(s->h264);
+            if (pkt->keyframe || s->hw_failed)
                return -1;
             s->wait_key = 1;
             return 0;
@@ -2075,7 +2077,8 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       s->h265_decode_sample++;
       if (dec < 0)
       {
-         if (pkt->keyframe)
+         s->hw_failed = rh265_video_hw_failed(s->h265);
+         if (pkt->keyframe || s->hw_failed)
             return -1;
          s->wait_key = 1;
          return 0;
@@ -2118,6 +2121,8 @@ static int rmp4_video_stream_step(rmp4_video_stream_t *s,
    int av1_eof = 0;
 #endif
 
+   if (s->hw_failed)
+      return -1;
    if (s->h265_picture_pending)
       return rmp4_video_h265_picture(s, duration_ms);
 
@@ -3262,7 +3267,7 @@ void rmp4_video_stream_rewind(rmp4_video_stream_t *s)
    if (!s)
       return;
    s->completed = 0;
-   s->pending = s->waiting = s->seek_state = 0;
+   s->pending = s->waiting = s->seek_state = s->hw_failed = 0;
    s->h265_decode_sample = 0;
    s->h265_picture_pending = s->h265_timing_active = s->h265_have_time = 0;
    s->h265_need_lo = s->h265_need_hi = 0;

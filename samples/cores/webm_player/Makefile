@@ -231,6 +231,11 @@ $(MP4_PREFETCH_TARGET): mp4_hw_prefetch_test.c webm_vp9_hw_test.c $(ROOT)/cores/
 	$(CC) $(CFLAGS) -o $@ mp4_hw_prefetch_test.c $(RESIDENCY_OBJS) $(LDFLAGS) $(LDLIBS)
 all: $(MP4_PREFETCH_TARGET)
 check: $(MP4_PREFETCH_TARGET)
+MP4_SOFTWARE_TARGET := mp4_hw_software_test$(EXE)
+$(MP4_SOFTWARE_TARGET): mp4_hw_software_test.c webm_vp9_hw_test.c $(ROOT)/cores/libretro-media/media_core.c $(RESIDENCY_OBJS)
+	$(CC) $(CFLAGS) -o $@ mp4_hw_software_test.c $(RESIDENCY_OBJS) $(LDFLAGS) $(LDLIBS)
+all: $(MP4_SOFTWARE_TARGET)
+check: $(MP4_SOFTWARE_TARGET)
 endif
 
 DEVICE_TARGET := webm_vp9_device_test$(EXE)
@@ -301,12 +306,14 @@ ifeq ($(MP4),1)
 	$(RUNNER) ./$(MP4_SEEK_TARGET) --profiles
 	$(RUNNER) ./$(MP4_SEEK_TARGET) fixtures/h264-seek-aac.mp4 fixtures/hevc-seek-aac.mp4 fixtures/h264-long-seek.mp4 fixtures/video-timeline-1.mp4 fixtures/h264-open-gop.mp4 fixtures/hevc-open-gop.mp4
 	$(RUNNER) ./$(MP4_PREFETCH_TARGET)
+	$(RUNNER) ./$(MP4_SOFTWARE_TARGET)
 	$(RUNNER) ./$(HW_TARGET)
 endif
 
 clean:
 	rm -f webm_dts_timeline_test webm_dts_timeline_test.exe
 	rm -f mp4_hw_prefetch_test mp4_hw_prefetch_test.exe
+	rm -f mp4_hw_software_test mp4_hw_software_test.exe
 	rm -f webm_planes_test webm_planes_test.exe
 	rm -f wma_player_test wma_player_test.exe wma_player_disabled_test wma_player_disabled_test.exe
 	rm -f video_timeline_test video_timeline_test.exe

@@ -645,6 +645,7 @@ static void parameter_sets_case(void)
    static const uint8_t first[]  = { 0x65, 0xb8, 0, 0x04, 0x08, 0x68 };
    static const uint8_t second[] = { 0x65, 0xb4, 0, 0, 0x80, 0x86, 0x80 };
    uint8_t packet[4 + sizeof(second) + 384 + 1];
+   uint8_t two[2 * sizeof(packet)];
    rh264_video *v = rh264_video_open();
    int i, ok;
    memset(&fake, 0, sizeof(fake));
@@ -669,6 +670,24 @@ static void parameter_sets_case(void)
          && fake.pps_id[0] == 0 && fake.pps_id[1] == 1 && fake.pps_id[2] == 0
          && fake.params_gen[0] != fake.params_gen[1]
          && fake.params_gen[1] != fake.params_gen[2]);
+   ok = ok && !rh264_video_hw_failed(v);
+   if (ok)
+   {
+      /* a slice further into the picture that names the other PPS */
+      static const uint8_t further[] = { 0x65, 0x4d, 0, 0, 0x20, 0x21, 0xa0 };
+      size_t len = sizeof(first) + 384 + 1;
+      memcpy(packet + 4, first, sizeof(first));
+      memset(packet + 4 + sizeof(first), 0x80, 385);
+      packet[2] = (uint8_t)(len >> 8);
+      packet[3] = (uint8_t)len;
+      memcpy(two, packet, len + 4);
+      two[len + 4] = two[len + 5] = two[len + 6] = 0;
+      two[len + 7] = sizeof(further);
+      memcpy(two + len + 8, further, sizeof(further));
+      ok = rh264_video_decode(v, two, len + 8 + sizeof(further)) < 0
+         && rh264_video_hw_failed(v);
+   }
+   check("one picture with slices of two PPSs is refused, and told so", ok);
    if (v) rh264_video_close(v);
 }
 
