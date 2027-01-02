@@ -6126,8 +6126,7 @@ static void metal_views_draw_direct(metal_views_t *vs,
       bool nearest);
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      unsigned turn);
+      const video_views_rect_t *dst, const video_views_rect_t *cut);
 static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,
       const struct metal_views_draw *d, const metal_view_chain_t *c);
 static void metal_views_alpha(metal_views_t *vs,
@@ -6159,8 +6158,7 @@ static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
 #define VV_DRAW                         struct metal_views_draw
 #define VV_DIRECT(p, d, v, r, c, n) \
    metal_views_draw_direct(p, d, v, r, c, n)
-#define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c, \
-      (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) : (d)->base_rot)
+#define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               metal_views_alpha(p, d, a)
 #define VV_FILL(p, d, c, a)             metal_views_fill(p, d, c, a)
 #define VV_TARGET                       metal_views_texture_t
@@ -6365,12 +6363,12 @@ static void metal_views_draw_direct(metal_views_t *vs,
  * placement, or the render target it drew into placed there */
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      unsigned turn)
+      const video_views_rect_t *dst, const video_views_rect_t *cut)
 {
-   id<MTLTexture> final       = metal_view_chain_final(c);
+   id<MTLTexture> final = metal_view_chain_final(c);
    const matrix_float4x4 *mvp = metal_turn_mvp(
-         &vs->context->uniforms_no_rotate.projectionMatrix, turn);
+         &vs->context->uniforms_no_rotate.projectionMatrix,
+         d->base_rot + (d->layout ? d->layout->turn : 0u));
 
    if (final)
    {
@@ -12825,7 +12823,7 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
       colour[12] = (float)metal_main_view_viewer_output_mode(md.frameView);
       [draw.rce setFragmentBytes:colour length:sizeof(colour) atIndex:1];
    }
-   metal_views_draw_pass(vs, &draw, vs->media_chain, &rect, &rect, 0);
+   metal_views_draw_pass(vs, &draw, vs->media_chain, &rect, &rect);
    vs->rect = saved;
    return true;
 }

@@ -5909,6 +5909,10 @@ static void gl2_views_draw_direct(gl2_t *gl,
       const struct gl2_views_draw *d, unsigned view,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
       bool nearest);
+static void gl2_views_draw_turned(gl2_t *gl,
+      const struct gl2_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void gl2_views_draw_image(gl2_t *gl,
       const struct gl2_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -5964,7 +5968,7 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct gl2_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     gl2_views_draw_direct(p, d, v, r, c, n)
+#define VV_DIRECT(p, d, v, r, c, n)     gl2_views_draw_turned(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       gl2_views_draw_pass(p, d, r, c, \
       video_views_turn_mvp(&(p)->mvp_no_rot, \
          (d)->layout ? (((d)->base_rot + (d)->layout->turn) & 3u) \
@@ -6764,11 +6768,7 @@ static void gl2_views_draw_direct(gl2_t *gl,
       glUniform4f(gl->views.rect.loc_clamp,
             s0 + 0.5f / tw, MIN(t0, t1) + 0.5f / th,
             s1 - 0.5f / tw, MAX(t0, t1) - 0.5f / th);
-   gl2_views_quad(gl, &gl->views.rect,
-         video_views_turn_mvp(&gl->mvp_no_rot,
-            d->layout ? ((d->base_rot + d->layout->turn) & 3u)
-            : d->base_rot),
-         coords);
+   gl2_views_quad(gl, &gl->views.rect, gl->mvp, coords);
    glDisable(GL_SCISSOR_TEST);
    /* The frame's own, which a preset's first pass reads */
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
@@ -7143,6 +7143,19 @@ static void gl2_views_feedback(gl2_t *gl, unsigned i)
    SET_TEXTURE_COORDS(info->coord,
          (GLfloat)VIDEO_SCALE_W(r->img_dims) / VIDEO_SCALE_W(r->dims),
          (GLfloat)VIDEO_SCALE_H(r->img_dims) / VIDEO_SCALE_H(r->dims));
+}
+
+/* gl2_views_draw_direct(), the view turned with its layout */
+static void gl2_views_draw_turned(gl2_t *gl,
+      const struct gl2_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
+{
+   const math_matrix_4x4 *mvp = gl->mvp;
+   gl->mvp = video_views_turn_mvp(&gl->mvp_no_rot, (d->base_rot
+            + (d->layout ? d->layout->turn : 0u)) & 3u);
+   gl2_views_draw_direct(gl, d, view, dst, cut, nearest);
+   gl->mvp = mvp;
 }
 
 /* The quarter turns a preset's Rotation reads, -1 for the frame's own */
