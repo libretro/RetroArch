@@ -67,6 +67,9 @@
 #include "../../../core_updater_list.h"
 #include "../../../tasks/tasks_internal.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 #define CORE_NAME "bk_libretro.so"
 
 void get_list_test_set_buildbot_url(const char *url);

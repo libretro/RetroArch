@@ -41,6 +41,9 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../core_signature/core_signature_fixtures.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 #ifndef SHUT_RDWR
 #define SHUT_RDWR 2
 #endif

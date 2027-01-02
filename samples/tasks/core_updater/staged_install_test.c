@@ -70,6 +70,9 @@
 #include "../../../frontend/frontend_driver.h"
 #include "../../../retroarch.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 #define CORE_NAME  "st_libretro.so"
 #define CORE_SIZE  (600 * 1024)   /* several 256 KiB output windows */
 
@@ -114,14 +117,15 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 
 /* ---------------- refusing a rename at the link boundary --------- */
 
-/* 0 nothing refused; 1 moves into the backups; 2 moves out of staging */
+/* 0 nothing refused; 1 moves of a core into the backups; 2 moves out of staging */
 static retro_atomic_int_t refuse_rename;
 
 int __real_filestream_rename(const char *old_path, const char *new_path);
 int __wrap_filestream_rename(const char *old_path, const char *new_path)
 {
    int mode = retro_atomic_load_acquire_int(&refuse_rename);
-   if (mode == 1 && strstr(new_path, "core_backups"))
+   if (     mode == 1 && strstr(new_path, "core_backups")
+         && !strstr(old_path, "core_backups"))
       return -1;
    if (mode == 2 && strstr(old_path, ".staging"))
       return -1;

@@ -40,6 +40,9 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 void get_list_test_set_buildbot_url(const char *url);
 
 static int checks   = 0;

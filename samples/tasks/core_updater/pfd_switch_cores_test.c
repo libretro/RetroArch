@@ -69,6 +69,9 @@
 #include "../../../os/android/play_feature_delivery.h"
 #include "../../../tasks/tasks_internal.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 #define NUM_CORES 8
 
 /* Declared in tasks_internal.h under ANDROID, which only

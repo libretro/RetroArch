@@ -123,6 +123,9 @@
 #include "../../../msg_hash.h"
 #include "../../../tasks/tasks_internal.h"
 
+/* No drive is ever gone here */
+bool path_dir_is_away(const char *dir) { (void)dir; return false; }
+
 #define NUM_ENTRIES   512
 #define NUM_INSTALLED 2
 /* Several 4 ms windows' worth of hashing each on any runner */
