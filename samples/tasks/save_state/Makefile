@@ -82,6 +82,8 @@ LDFLAGS += -Wl,--wrap=retro_vfs_file_open_impl \
            -Wl,--wrap=retro_vfs_file_remove_impl \
            -Wl,--wrap=retro_vfs_get_mtime_impl \
            -Wl,--wrap=retro_vfs_stat_64_impl
+# ... or a disk that does not take the file
+LDFLAGS += -Wl,--wrap=path_sync
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
 
 # Extra flags for the caller; CFLAGS= on the command line would replace

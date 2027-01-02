@@ -35154,6 +35154,10 @@ MSG_HASH(
    "Keyboard overlay is not set."
    )
 MSG_HASH(
+   MSG_STATE_DAMAGED,
+   "This state is empty or damaged, and was not loaded:"
+   )
+MSG_HASH(
    MSG_FAILED_TO_LOAD_STATE,
    "Failed to load state from"
    )

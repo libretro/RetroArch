@@ -930,6 +930,58 @@ static void test_open_failure(void)
  *    assertion; the other half is that each truncation is rejected
  *    rather than accepted as a valid state.
  * ----------------------------------------------------------------- */
+/* What a power loss leaves: the file empty, or zeros in the place of all
+ * or the end of it. Not handed to the core, which takes them. */
+static void test_ruined_state(void)
+{
+   static const char *path = "sst_ruined.state";
+   const size_t sz = 3 * TEST_SAVE_STATE_CHUNK;
+   size_t i, full;
+   unsigned what;
+
+   frontend_reset();
+   core_fill(sz);
+   full = content_get_serialized_size();
+   filestream_delete(path);
+   content_save_state(path, true);
+   pump(1000);
+   for (what = 0; what < 3; what++)
+   {
+      int untouched = 1;
+      FILE *f       = fopen(path, what ? "rb+" : "wb");
+      if (f && what)
+      {
+         size_t from = what == 1 ? full / 2 : 0;
+         fseek(f, (long)from, SEEK_SET);
+         for (i = from; i < full; i++)
+            fputc(0, f);
+      }
+      if (f)
+         fclose(f);
+      if (!what)
+      {
+         okf(file_size(path) == 0, "the state is emptied");
+      }
+      memset(core_mem, 0x5A, sz);
+      content_load_state(path, false, false);
+      pump(1000);
+      for (i = 0; i < sz; i++)
+         if (core_mem[i] != 0x5A)
+            untouched = 0;
+      okf(untouched, what == 0 ? "an empty state is not loaded"
+            : what == 1 ? "a state whose end is zeros is not loaded"
+            : "a state of zeros is not loaded");
+      if (!what)
+      {
+         filestream_delete(path);
+         core_fill(sz);
+         content_save_state(path, true);
+         pump(1000);
+      }
+   }
+   filestream_delete(path);
+}
+
 static void test_truncated_state(void)
 {
    size_t   sz = 4096;
@@ -1175,6 +1227,52 @@ static void pump_threaded(void)
       retro_sleep(1);
    }
    fail("threaded queue drained within the spin bound");
+}
+
+/* Counted, or failed, by the lane below. Written and read while no
+ * task runs. */
+static int  sync_calls;
+static bool sync_fails;
+bool __real_path_sync(const char *path);
+bool __wrap_path_sync(const char *path);
+bool __wrap_path_sync(const char *path)
+{
+   sync_calls++;
+   return !sync_fails && __real_path_sync(path);
+}
+
+/* The new state is on the disk before it takes the name of the last one,
+ * which stays where the disk does not take it. */
+static void test_state_synced(void)
+{
+   const char *path = "sst_synced.state";
+   size_t sz        = 2 * TEST_SAVE_STATE_CHUNK;
+   uint8_t *first   = (uint8_t*)malloc(sz);
+
+   frontend_reset();
+   core_fill(sz);
+   memcpy(first, core_mem, sz);
+   filestream_delete(path);
+
+   sync_calls = 0;
+   content_save_state(path, true);
+   pump_threaded();
+   okf(sync_calls == 1, "a saved state is synced, by the worker");
+
+   sync_fails = true;
+   memset(core_mem, 0x33, sz);
+   content_save_state(path, true);
+   pump_threaded();
+   okf(!content_auto_save_state(path) && sync_calls == 3,
+         "the state of a close is synced too");
+   sync_fails = false;
+   memset(core_mem, 0xA5, sz);
+   content_load_state(path, false, false);
+   pump_threaded();
+   okf(!memcmp(first, core_mem, sz),
+         "a state the disk did not take leaves the last one");
+   free(first);
+   filestream_delete(path);
 }
 
 static void test_threaded_roundtrip(void)
@@ -3110,6 +3208,7 @@ static int run_default_lane(void)
 #endif
    test_open_failure();
    test_truncated_state();
+   test_ruined_state();
    test_short_file();
    test_blocking_exclusion();
    test_undo_snapshot_reuses();
@@ -3159,6 +3258,7 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_state_synced();
    test_background_blocks(false, true);
 #ifdef HAVE_COMPRESSION
    test_background_blocks(true, true);

@@ -7381,10 +7381,11 @@ bool command_event_load_auto_state(void)
    RARCH_LOG("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FOUND_AUTO_SAVESTATE_IN),
          savestate_name_auto);
-   RARCH_LOG("[State] %s \"%s\" %s.\n",
-         msg_hash_to_str(MSG_AUTOLOADING_SAVESTATE_FROM),
-         savestate_name_auto,
-         ret ? "succeeded" : "failed");
+   /* It is only on its way; what comes of it is logged as it is applied */
+   if (!ret)
+      RARCH_ERR("[State] %s \"%s\" failed.\n",
+            msg_hash_to_str(MSG_AUTOLOADING_SAVESTATE_FROM),
+            savestate_name_auto);
 
    return ret;
 }

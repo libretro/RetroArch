@@ -1065,7 +1065,10 @@ static void task_save_handler_finished(retro_task_t *task,
             task_set_error(task, strdup(
                   msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
       }
-      else if (!content_finish_tmp(state->path, !task_get_error(task))
+      /* On the disk first, where that holds up no frame: some file
+       * systems write the name ahead of what is in the file */
+      else if (!content_finish_tmp(state->path, !task_get_error(task)
+                  && (task_is_on_main_thread() || path_sync(tmp_path)))
             && !task_get_error(task))
          task_set_error(task, strdup(
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
@@ -1810,6 +1813,40 @@ static void task_load_handler_finished(retro_task_t *task,
    task_set_data(task, state);
 }
 
+static uint32_t content_read_le32(const unsigned char *p)
+{
+   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
+}
+
+/* Whether @s is of a file that a power loss has emptied, or left zeros
+ * in the place of its contents, all or the end of them. A core may well
+ * take those, and the game is gone. */
+static bool state_is_ruined(const unsigned char *s, size_t len)
+{
+   size_t at = 8;
+   if (len < 8 || memcmp(s, "RASTATE", 7) != 0)
+   {
+      /* only a core's data, which can be anything else */
+      for (at = 0; at < len; at++)
+         if (s[at])
+            return false;
+      return true;
+   }
+   while (at + 8 <= len && memcmp(s + at, RASTATE_END_BLOCK, 4) != 0)
+   {
+      size_t size = content_read_le32(s + at + 4);
+      if (!s[at] && !s[at + 1] && !s[at + 2] && !s[at + 3])
+         return true;
+      at += 8;
+      /* the walk that loads it refuses this */
+      if (size > len - at)
+         break;
+      at += MIN(CONTENT_ALIGN_SIZE(size), len - at);
+   }
+   return false;
+}
+
 /**
  * task_load_handler:
  * @task : the task being worked on
@@ -1942,6 +1979,22 @@ static void task_load_handler(retro_task_t *task)
       return;
    }
 
+   if (     state->bytes_read == state->size
+         && !(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
+         && state_is_ruined((const unsigned char*)state->data,
+               (size_t)state->size))
+   {
+      char msg[NAME_MAX_LENGTH + 128];
+      snprintf(msg, sizeof(msg), "%s \"%s\"",
+            msg_hash_to_str(MSG_STATE_DAMAGED), path_basename(state->path));
+      RARCH_ERR("[State] %s\n", msg);
+      task_set_error(task, strdup(msg));
+      free(state->data);
+      state->data = NULL;
+      task_load_handler_finished(task, state);
+      return;
+   }
+
    if (state->bytes_read == state->size)
    {
       task_free_title(task);
@@ -1985,12 +2038,6 @@ not_found:
 
 end:
    task_load_handler_finished(task, state);
-}
-
-static uint32_t content_read_le32(const unsigned char *p)
-{
-   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
-        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
 }
 
 /* Console 0's block and one block for each console 1..consoles-1, at
@@ -2767,7 +2814,7 @@ error:
  *
  * Returns: true if successful, false otherwise.
  **/
-bool content_auto_save_state(const char *path)
+static bool content_auto_save_state_to(const char *path, bool sync)
 {
    size_t _len;
    bool written;
@@ -2835,7 +2882,7 @@ bool content_auto_save_state(const char *path)
       written = filestream_write_file_staged(tmp_path, serial_data, _len);
 
    if (written)
-      written = content_finish_tmp(path, true);
+      written = content_finish_tmp(path, !sync || path_sync(tmp_path));
    if (state_kept_path(tmp_path, sizeof(tmp_path), path))
    {
       if (written)
@@ -2858,6 +2905,11 @@ bool content_auto_save_state(const char *path)
    }
 #endif
    return true;
+}
+
+bool content_auto_save_state(const char *path)
+{
+   return content_auto_save_state_to(path, true);
 }
 
 /**
@@ -3365,30 +3417,27 @@ bool content_ram_state_to_file(const char *path)
    {
       /* Write via a temporary file, so a crash or power loss mid-save
        * leaves the previous file intact instead of a truncated one. */
+      char tmp_path[PATH_MAX_LENGTH];
       bool written = false;
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+         return false;
 #if defined(HAVE_COMPRESSION)
-      settings_t *settings = config_get_ptr();
-      if (settings->bools.save_file_compression)
-      {
-         char tmp_path[PATH_MAX_LENGTH];
-         if (filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
-            written = content_finish_tmp(path, rzipstream_write_file(tmp_path,
-                  ram_buf.state_buf.data, ram_buf.state_buf.size));
-      }
+      if (config_get_ptr()->bools.save_file_compression)
+         written = rzipstream_write_file(tmp_path,
+               ram_buf.state_buf.data, ram_buf.state_buf.size);
       else
 #endif
-         written = filestream_write_file_atomic(path,
+         written = filestream_write_file_staged(tmp_path,
                ram_buf.state_buf.data, ram_buf.state_buf.size);
 
-      if (written)
-         goto success;
+      if (content_finish_tmp(path, written && path_sync(tmp_path)))
+      {
+         ram_buf.to_write_file = false;
+         return true;
+      }
    }
 
    return false;
-
-success:
-   ram_buf.to_write_file = false;
-   return true;
 }
 
 void set_save_state_in_background(bool state)
@@ -3441,5 +3490,6 @@ bool content_save_state_automatic(retro_time_t now_us)
    /* Update the last savestate time, rinse/repeat */
    last_savestate_automatic_time = now_us;
    
-   return content_auto_save_state(savestate_path);
+   /* Mid-game, on the main thread: not held up for the disk */
+   return content_auto_save_state_to(savestate_path, false);
 }
