@@ -1451,27 +1451,38 @@ static void menu_tile_render_mask(struct texture_image *img, unsigned i, unsigne
 }
 
 static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid,
-      bool sprite_masks)
+      bool reuse_scratch)
 {
    menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
    /* Pix16 uploads 64-cell masks. Keep only the four largest source
     * rows needed to resolve one output row alongside the upload. */
    size_t pixel_count = pixel_grid ? 64 * 64 + 4 * 256 : 256 * 256;
-   uint32_t *scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch));
+   uint32_t *scratch = NULL;
    menu_icon_batch_t *batch;
+   menu_icon_batch_t *spare = NULL;
    unsigned i;
    /* A context reset can rebuild the theme without a destroy. */
    menu_quick_icons_free(theme);
    *theme = menu_tiles_default_theme;
-   if (!scratch)
-      return NULL;
-   batch = menu_icon_batch_begin((unsigned)pixel_count, !pixel_grid, sprite_masks);
+   batch = menu_icon_batch_begin((unsigned)pixel_count, !pixel_grid, !pixel_grid);
+   /* Batched tiles rasterize directly into their upload canvases.
+    * Ozone also needs a full canvas for the icons that follow. */
+   if (!batch || reuse_scratch)
+   {
+      scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch));
+      if (!scratch && !batch)
+         return NULL;
+   }
+   if (batch && !pixel_grid && video_driver_thread_wrapper_active())
+      spare = menu_icon_batch_begin((unsigned)pixel_count, true, true);
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
       gfx_surface_t *surface = gfx_surface_still(&icons->surfaces[i],
             pixel_grid ? TEXTURE_FILTER_NEAREST : filter);
+      if (spare)
+         menu_icon_batch_advance(&batch, &spare);
       if (!pixel_grid && menu_icon_batch_mask(batch, surface,
                menu_tile_render_mask, i, icon_policy.grid_limit, false))
          continue;
@@ -1480,6 +1491,7 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
       menu_icon_batch_submit(batch, surface, &img, icon_policy.grid_limit);
    }
    menu_icon_batch_end(batch);
+   menu_icon_batch_end(spare);
    menu_quick_icons_init(theme);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
