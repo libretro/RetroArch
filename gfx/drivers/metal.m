@@ -1631,9 +1631,13 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
       return NULL;
 
    RARCH_STRUCT_ASSIGN(context->device, d);
+#ifdef METAL_HEVC_DRIVER
+   /* Only the VideoToolbox registry advertises NV12/P010 imports.
+    * CPU I420 frames use the separate planar kernel. */
    if (apple_runtime_available(APPLE_RUNTIME_VER(10, 14, 0), APPLE_RUNTIME_VER(12, 0, 0), APPLE_RUNTIME_VER(12, 0, 0)))
       context->frame_sdr_pipeline = metal_frame_sdr_pipeline_create(
             (__bridge void *)d, (__bridge void *)library);
+#endif
    RARCH_STRUCT_ASSIGN(context->layer, layer);
 #ifdef RETRO_ATOMIC_HAS_64
    retro_atomic_store_release_64(&metal_presented_at, 0);
