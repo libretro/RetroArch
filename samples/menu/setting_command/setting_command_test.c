@@ -3014,6 +3014,30 @@ static void lane_setting_meter(void)
       entry.enum_idx = MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO;
       CHECK(menu_setting_meter_fraction(&entry) < 0.0f, "ignore unrelated floats");
    }
+   {
+      static const enum msg_hash_enums ids[] = {
+         MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS
+      };
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(ids); i++)
+      {
+         s = menu_setting_find_enum(ids[i]);
+         if (s && s->type == ST_FLOAT && s->value.target.fraction)
+         {
+            float saved = *s->value.target.fraction;
+            entry.enum_idx = ids[i];
+            entry.setting_type = ST_FLOAT;
+            CHECK(menu_setting_slider_id(ids[i]), "HDR brightness slider");
+            *s->value.target.fraction = s->aux.range.min;
+            CHECK(menu_setting_meter_fraction(&entry) == 0.0f, "HDR minimum");
+            *s->value.target.fraction = i ? 1500.0f : 400.0f;
+            CHECK(menu_setting_meter_fraction(&entry) == 0.75f, "HDR fine range");
+            *s->value.target.fraction = s->aux.range.max;
+            CHECK(menu_setting_meter_fraction(&entry) == 1.0f, "HDR maximum");
+            *s->value.target.fraction = saved;
+         }
+      }
+   }
 }
 
 static void lane_settings_search(void)

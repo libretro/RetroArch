@@ -45,6 +45,12 @@ static unsigned quick_glyph(const struct quick_item *item)
       case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME: return QUICK_ICON_SAVE;
       case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND: return QUICK_ICON_PREPEND;
       case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND: return QUICK_ICON_ADD;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_HDR:
+      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK: return QUICK_ICON_HDR;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING:
       case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER:
@@ -179,7 +185,8 @@ static void quick_icon(void *ctx,
       { 0, 387, 387, 68, 56, 68, 387, 387, 0 },
       { 16, 40, 68, 130, 273, 40, 68, 130, 257 },
       { 481, 258, 324, 40, 16, 40, 324, 258, 481 },
-      { 16, 56, 84, 146, 511, 146, 84, 56, 16 }
+      { 16, 56, 84, 146, 511, 146, 84, 56, 16 },
+      { 16, 130, 56, 68, 325, 68, 56, 130, 16 }
    };
    int i, j;
    if (shape >= ARRAY_SIZE(shapes))
@@ -212,7 +219,7 @@ static void quick_icon(void *ctx,
 /* Register only the visible rail, leaving the label available for
  * opening the value picker. Native slider input validates the captured
  * row and shader type again before changing a live parameter. */
-static void quick_shader_track(const struct quick_page *page,
+static void quick_slider_track(const struct quick_page *page,
       const struct quick_item *item, size_t index,
       int x, int y, int width, int radius, int marker, int thumb)
 {
@@ -234,7 +241,7 @@ static void quick_shader_track(const struct quick_page *page,
       marker = (int)(item->fraction*width);
       thumb = MAX(1,thumb*fw/w);
    }
-   entry.type = item->slider_type;
+   entry.type = item->file_type;
    entry.idx = index;
    entry.enum_idx = item->id;
    entry.shader_fraction = item->fraction;
@@ -247,7 +254,19 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
 {
    int u = quick_view.row, i, gap = MAX(1,u/16);
    float scale = u * 0.39f / font->size;
+   /* Keep non-overlapping row backgrounds in one solid batch. Hold the
+    * leading glyphs and trailing arrows until all backgrounds are drawn,
+    * so consecutive arrows can share a texture submission too. */
+   struct quick_stamp
+   {
+      uintptr_t texture;
+      int x, y, side;
+      unsigned tint;
+   } icons[QUICK_ROWS], arrows[QUICK_ROWS];
+   int nicons = 0, narrows = 0;
    const char *overflow = NULL;
+   if (labels && span < 2*u)
+      return NULL;
    for (i = 0; i < col->count; i++)
    {
       const struct quick_item *item = &col->items[i];
@@ -257,7 +276,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
       bool choice = active && (quick_view.shader_picker || quick_view.slot_picker);
-      unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
+      bool caption_fits = false;
       bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
       int padding = metadata ? u/3 : u;
       bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
@@ -277,6 +296,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       if (!labels)
       {
          unsigned tint = selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,ink >> 8,30);
+         unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
          uintptr_t texture = item->button != MENU_SYMBOL_NONE
                ? menu_button_texture(item->button, (float)MIN(icon,120))
                : GFX_SURFACE_HANDLE(theme->quick[glyph]);
@@ -292,17 +312,27 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          }
          if (pass && width >= 2*u)
             menu_tile_rect(info,left+inset,y+inset,width-2*inset,MAX(1,gap/2),theme->accent);
-         if (item->slider_type && active && width >= 3*u)
+         if (item->slider && active && width >= 3*u)
          {
             int track = end-left-u;
             int fill = (int)(item->fraction*track);
             int bar = y+u-3*gap;
-            quick_shader_track(&quick_view,item,col->start+i,left+u,bar,track,
+            quick_slider_track(&quick_view,item,col->start+i,left+u,bar,track,
                   MAX(2,u/7),fill,2*gap);
-            menu_tile_quad(info,left+u,bar,track,gap,ink>>8,0.28f,NULL);
-            if (fill)
-               menu_tile_rect(info,left+u,bar,fill,gap,theme->accent);
-            menu_tile_rect(info,left+u+fill-gap,bar-gap,2*gap,3*gap,ink>>8);
+            if (menu_hdr_luminance(item->id))
+            {
+               menu_hdr_ramp(disp_get_ptr(),info->userdata,info->dims,
+                     left+u,bar,track,2*gap,1.0f);
+               menu_tile_rect(info,left+u+fill-gap,bar-2*gap,2*gap,4*gap,
+                     item->fraction > 0.5f ? 0 : 0xffffff);
+            }
+            else
+            {
+               menu_tile_quad(info,left+u,bar,track,gap,ink>>8,0.28f,NULL);
+               if (fill)
+                  menu_tile_rect(info,left+u,bar,fill,gap,theme->accent);
+               menu_tile_rect(info,left+u+fill-gap,bar-gap,2*gap,3*gap,ink>>8);
+            }
          }
          if (selected && active)
             menu_tile_rect(info,left+inset,y+inset,gap,u-2*inset,theme->accent);
@@ -313,8 +343,14 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             menu_tile_rect(info,left+width-inset-gap,y+inset,gap,u-2*inset,theme->accent);
          }
          if (texture && !metadata && (!choice || item->checked))
-            menu_tile_quad(info,left+(u-icon)/2,y+(u-icon)/2,icon,icon,
-                  tint,1.0f,&texture);
+         {
+            struct quick_stamp *stamp = &icons[nicons++];
+            stamp->texture = texture;
+            stamp->x = left+(u-icon)/2;
+            stamp->y = y+(u-icon)/2;
+            stamp->side = icon;
+            stamp->tint = tint;
+         }
          else if (item->button != MENU_SYMBOL_NONE)
             quick_binding_pixels(info,quick_binding_rect,item->button,
                   left+(u-icon)/2,y+(u-icon)/2,icon,tint);
@@ -324,12 +360,18 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       if (active && (col->sorting || !strcmp(item->value,"...")))
       {
          unsigned shape = col->sorting ? QUICK_ICON_MOVE : QUICK_ICON_NEXT;
-         uintptr_t arrow = GFX_SURFACE_HANDLE(theme->quick[shape]);
          int side = col->sorting ? u/2 : u/3;
          if (col->sorting)
             end = left + width - u/2;
-         if (!labels && arrow)
-            menu_tile_quad(info,end-side/2,y+(u-side)/2,side,side,ink>>8,1.0f,&arrow);
+         if (!labels && GFX_SURFACE_HANDLE(theme->quick[shape]))
+         {
+            struct quick_stamp *stamp = &arrows[narrows++];
+            stamp->texture = GFX_SURFACE_HANDLE(theme->quick[shape]);
+            stamp->x = end-side/2;
+            stamp->y = y+(u-side)/2;
+            stamp->side = side;
+            stamp->tint = ink>>8;
+         }
          end -= side/2;
       }
       else if (labels && *item->value && active && !choice)
@@ -354,15 +396,16 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             end -= u + gap;
          }
       }
-      if (active && (item->slider_type || quick_view.slot_picker || width < 9*u))
+      if (active && (item->slider || quick_view.slot_picker || width < 9*u))
       {
          int room = end-left-padding;
          int measured = font_driver_get_message_width((void*)font,text,strlen(text),scale);
+         caption_fits = measured <= room;
          if (measured > room && measured > 0)
             caption_scale = MAX(u*0.34f/font->size,scale*(room-1)/measured);
          /* Wrap within the tile without moving neighbouring rows or
           * changing hit targets. Leave the bottom of meters clear. */
-         if (!item->slider_type && room >= 2*u && measured > room
+         if (!item->slider && room >= 2*u && measured > room
                && font_driver_get_message_width((void*)font,text,strlen(text),caption_scale) > room)
          {
             size_t split = menu_tile_fit(font,text,strlen(text),room,caption_scale);
@@ -381,11 +424,18 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
             }
          }
       }
-      menu_tile_clip(font,text,sizeof(text),end-left-padding,caption_scale);
-      if (selected && item->slider_type && strcmp(text,item->title))
+      if (!caption_fits)
+         menu_tile_clip(font,text,sizeof(text),end-left-padding,caption_scale);
+      if (selected && item->slider && strcmp(text,item->title))
          overflow = item->title;
       gfx_display_draw_text(font,text,left+padding,y+u*5/8,info->dims,
             ink,TEXT_ALIGN_LEFT,caption_scale,false,0.0f,false);
+   }
+   for (i = 0; i < nicons + narrows; i++)
+   {
+      struct quick_stamp *stamp = i < nicons ? &icons[i] : &arrows[i-nicons];
+      menu_tile_quad(info,stamp->x,stamp->y,stamp->side,stamp->side,
+            stamp->tint,1.0f,&stamp->texture);
    }
    if (!labels && active && col->total > (size_t)col->count)
    {
@@ -406,7 +456,11 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    static menu_tiles_theme_t palette;
    if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
-      *q = quick_pending;
+      if (quick_dirty)
+      {
+         *q = quick_pending;
+         quick_dirty = false;
+      }
       retro_atomic_store_release_int(&quick_lock, 0);
    }
    if (q->dims != info->dims || !font || font->size <= 0 || !disp_get_ptr()->dispctx)
@@ -741,7 +795,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          const char *caption = item->title;
          bool choice = active && (q->shader_picker || q->slot_picker);
          bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
-         bool meter = item->slider_type && active && width >= 3*u;
+         bool meter = item->slider && active && width >= 3*u;
          int padding = meter ? MAX(3,u/4) : metadata ? u/3 : u;
          int value = active && !choice && *item->value && strcmp(item->value,"...") ? width/3 : 0;
          unsigned color = focus ? QUICK_ACCENT : QUICK_TEXT;
@@ -781,7 +835,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
                if (focus && caption == compact)
                   footer = item->title;
             }
-            quick_shader_track(q,item,col->start+i,x+padding,y+u-4,track,
+            quick_slider_track(q,item,col->start+i,x+padding,y+u-4,track,
                   MAX(1,u/7),fill,2);
             canvas->rect(data,x+padding,y+u-4,track,1,QUICK_TEXT);
             canvas->rect(data,x+padding+fill-1,y+u-5,2,3,QUICK_ACCENT);

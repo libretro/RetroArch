@@ -2957,6 +2957,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_HDR:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_VIDEO];
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
@@ -8195,10 +8196,12 @@ static void ozone_draw_slider(ozone_handle_t *ozone, gfx_display_t *disp,
          halo[j+1] = 0.45f;
       }
    }
-   if (cx < end)
+   if (menu_hdr_luminance(entry->enum_idx))
+      menu_hdr_ramp(disp,userdata,dims,x+radius,y,width-thumb,3*line,alpha);
+   else if (cx < end)
       gfx_display_draw_quad(disp, userdata, dims, cx, y - line / 2,
             VIDEO_SCALE_PACK(end - cx, line), dims, idle, NULL);
-   if (mark)
+   if (mark && !menu_hdr_luminance(entry->enum_idx))
       gfx_display_draw_quad(disp, userdata, dims, x + radius, y - line / 2,
             VIDEO_SCALE_PACK(mark, line), dims, fill, NULL);
    gfx_display_blend_begin(disp->dispctx, userdata);

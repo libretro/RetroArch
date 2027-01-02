@@ -177,6 +177,18 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_LINE(35,40,46,51,3);
          QM_LINE(57,40,46,51,3);
          break;
+      case QUICK_ICON_HDR:
+         QM_DISC(32,32,16,false);
+         QM_DISC(32,32,10,true);
+         QM_LINE(32,5,32,10,2.5);
+         QM_LINE(32,54,32,59,2.5);
+         QM_LINE(5,32,10,32,2.5);
+         QM_LINE(54,32,59,32,2.5);
+         QM_LINE(13,13,17,17,2.5);
+         QM_LINE(47,47,51,51,2.5);
+         QM_LINE(13,51,17,47,2.5);
+         QM_LINE(47,17,51,13,2.5);
+         break;
       case QUICK_ICON_NATIVE:
          QM_BOX(32,32,26,20,5,false);
          QM_BOX(32,32,20,14,1,true);

@@ -8103,6 +8103,13 @@ static int menu_displaylist_parse_load_content_settings(
                   PARSE_ACTION, false) == 0)
             count++;
 
+         if (     settings->bools.quick_menu_show_hdr
+               && video_driver_hdr_menu_offered()
+               && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                  MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS,
+                  PARSE_ACTION, false) == 0)
+            count++;
+
          if (     settings->bools.quick_menu_show_game_screens
                && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                   MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS,
@@ -18881,6 +18888,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH,     PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS,               PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING,                PARSE_ONLY_BOOL},
+               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_HDR,                    PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS,           PARSE_ONLY_BOOL},
 #ifdef HAVE_SCREENSHOTS
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT,        PARSE_ONLY_BOOL},

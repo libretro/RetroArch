@@ -1681,6 +1681,14 @@ int menu_materialui_slider_index(enum msg_hash_enums id);
 
 bool menu_slider_pointer_active(void);
 bool menu_setting_slider_id(enum msg_hash_enums id);
+static INLINE bool menu_hdr_luminance(enum msg_hash_enums id)
+{
+   return id == MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS ||
+          id == MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS;
+}
+
+void menu_hdr_ramp(gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, int width, int height, float alpha);
 /* Return the registered handle offset, or -1 for a preview-only meter. */
 int menu_slider_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, float fraction);

@@ -81,6 +81,7 @@ enum menu_quick_glyph
    QUICK_ICON_FSR,
    QUICK_ICON_XESS,
    QUICK_ICON_METALFX,
+   QUICK_ICON_HDR,
    QUICK_ICON_COUNT
 };
 

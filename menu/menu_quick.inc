@@ -7,7 +7,8 @@ struct quick_item
    enum msg_hash_enums id;
    enum menu_button_symbol button;
    float fraction;
-   unsigned slider_type, picker_icon;
+   unsigned picker_icon;
+   bool slider;
    bool checked, favorite, recent, running;
    unsigned file_type;
 };
@@ -40,6 +41,9 @@ struct quick_page
 
 static struct quick_page quick_main, quick_pending, quick_view;
 static retro_atomic_int_t quick_lock, quick_visible;
+/* Protected by quick_lock. The render thread retains its previous snapshot
+ * while the main thread continues to resolve live settings and input. */
+static bool quick_dirty;
 static retro_time_t quick_opened, quick_selected;
 static size_t quick_root_depth;
 static int quick_press = -1;
@@ -275,18 +279,30 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    item->file_type = entry.type;
    item->picker_icon = 0;
    item->favorite = item->recent = item->running = false;
-   item->slider_type = menu_shader_slider(&entry) ? entry.type : 0;
-   item->fraction = item->slider_type ? entry.shader_fraction : 0.0f;
+   item->slider = menu_shader_slider(&entry);
+   item->fraction = item->slider ? entry.shader_fraction : 0.0f;
    item->button = quick_binding_symbol(entry.type);
    item->id = entry.type >= MENU_SETTINGS_REMAPPING_PORT_BEGIN
          && entry.type < MENU_SETTINGS_REMAPPING_PORT_END
          ? MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS : entry.enum_idx;
-   if (item->slider_type)
+   if (item->slider)
       item->id = MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS;
+   else if (menu_hdr_luminance(item->id))
+   {
+      item->fraction = menu_setting_meter_fraction(&entry);
+      item->slider = item->fraction >= 0.0f;
+   }
    strlcpy(item->title, *title ? title : entry.path, sizeof(item->title));
    item->checked = (entry.flags & MENU_ENTRY_FLAG_CHECKED) != 0;
    strlcpy(item->value, item->checked ? "[x]" :
          entry.value, sizeof(item->value));
+   if (item->id == MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS)
+   {
+      unsigned mode = video_driver_hdr_main_mode();
+      strlcpy(item->value,msg_hash_to_str(mode == 2 ? MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB :
+               mode == 1 ? MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10 :
+               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF),sizeof(item->value));
+   }
 #ifdef HAVE_TEMPORAL_UPSCALER
    if (item->id == MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY)
       strlcpy(item->title, msg_hash_to_str(MSG_QUICK_UPSCALER_QUALITY), sizeof(item->title));
@@ -1581,7 +1597,11 @@ publish:
       retro_atomic_store_release_int(&quick_visible, 1);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
-      quick_pending = *q;
+      if (memcmp(&quick_pending,q,sizeof(*q)))
+      {
+         quick_pending = *q;
+         quick_dirty = true;
+      }
       retro_atomic_store_release_int(&quick_lock, 0);
       retro_atomic_store_release_int(&quick_visible, 1);
    }

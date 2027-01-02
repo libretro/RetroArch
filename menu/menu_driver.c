@@ -5736,6 +5736,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
          return 346;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SCALING:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_HDR:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
          return 185;
 #ifdef HAVE_SCREENSHOTS
@@ -6982,6 +6983,8 @@ unsigned menu_setting_choice_count(const struct menu_row_view *entry, unsigned *
  * modes can have bounds too, but do not describe a scale. */
 static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
 {
+   if (menu_hdr_luminance(id))
+      return type == ST_FLOAT;
    id = menu_analog_label(id);
 #ifdef HAVE_REWIND
    if (type == ST_SIZE)
@@ -9700,6 +9703,33 @@ void menu_dropdown_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
 }
 
 /* A colour meter uses the same draft for its gradient and marker. */
+/* Allocate three quarters of the track to fine adjustment, retaining
+ * the complete 10,000 nit range at the bright end. */
+static float menu_hdr_knee(enum msg_hash_enums id)
+{
+   return id == MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS ? 400.0f : 1500.0f;
+}
+
+/* A relative luminance scale, independent of the menu's own HDR level. */
+void menu_hdr_ramp(gfx_display_t *disp, void *userdata, unsigned dims,
+      int x, int y, int width, int height, float alpha)
+{
+   float rgba[16];
+   int i;
+   for (i = 0; i < 16; i += 4)
+   {
+      rgba[i] = rgba[i+1] = rgba[i+2] = (i & 4) ? 1.0f : 0.12f;
+      rgba[i+3] = alpha;
+   }
+   gfx_display_draw_quad(disp, userdata, dims, x, y - height/2,
+         VIDEO_SCALE_PACK(width,height), dims, rgba, NULL);
+   /* Mark the transition to the extended range. */
+   for (i = 0; i < 16; i += 4)
+      rgba[i] = rgba[i+1] = rgba[i+2] = 0.15f;
+   gfx_display_draw_quad(disp, userdata, dims, x + width*3/4, y - height/2,
+         VIDEO_SCALE_PACK(MAX(1,height/6),height), dims, rgba, NULL);
+}
+
 float menu_setting_meter_preview(const struct menu_row_view *entry, uint32_t *preview)
 {
    const rarch_setting_t *s;
@@ -9770,6 +9800,12 @@ float menu_setting_meter_preview(const struct menu_row_view *entry, uint32_t *pr
    }
    if (!(value >= s->aux.range.min && value <= s->aux.range.max))
       return -1.0f;
+   if (menu_hdr_luminance(entry->enum_idx))
+   {
+      float knee = menu_hdr_knee(entry->enum_idx);
+      return value <= knee ? 0.75f * (value - s->aux.range.min) / (knee - s->aux.range.min)
+            : 0.75f + 0.25f * (value - knee) / (s->aux.range.max - knee);
+   }
    if (menu_setting_is_gain(entry) && s->aux.range.min < 0 && s->aux.range.max > 0)
       return menu_gain_fraction(value, s->aux.range.min, s->aux.range.max);
    return (value - s->aux.range.min) / (s->aux.range.max - s->aux.range.min);
@@ -9861,6 +9897,21 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
    fraction = choices || input_travel ? 0.0f : menu_setting_meter_preview(entry, &preview);
    if (!(fraction >= 0.0f && fraction <= 1.0f))
       return;
+
+   if (menu_hdr_luminance(entry->enum_idx))
+   {
+      int pos = (int)(fraction * (width - 2*h) + 0.5f);
+      menu_input_meter_track(entry,x,y,width,MAX(6u,5*h),pos,2*h);
+      menu_hdr_ramp(disp,userdata,dims,x+h,y,width-2*h,4*h,alpha);
+      for (i = 0; i < 16; i += 4)
+      {
+         rgba[i] = rgba[i+1] = rgba[i+2] = fraction > 0.5f ? 0.0f : 1.0f;
+         rgba[i+3] = alpha;
+      }
+      gfx_display_draw_quad(disp,userdata,dims,x+pos,y-(int)(3*h),
+            VIDEO_SCALE_PACK(2*h,6*h),dims,rgba,NULL);
+      return;
+   }
 
    if (menu_picker_channel(entry))
    {
@@ -18042,7 +18093,7 @@ void menu_input_meter_track(const struct menu_row_view *entry, int x, int y,
    }
    else
 #endif
-   if (menu_shader_slider(entry)
+   if (menu_shader_slider(entry) || menu_hdr_luminance(entry->enum_idx)
 #ifdef HAVE_OZONE
          || (menu_state_get_ptr()->driver_ctx == &menu_ctx_ozone &&
             menu_setting_slider_id(entry->enum_idx))
@@ -18086,6 +18137,8 @@ int menu_response_track(const struct menu_row_view *entry, int x, int y,
  * do not restart audio or resize the menu on every pointer sample. */
 bool menu_setting_slider_id(enum msg_hash_enums id)
 {
+   if (menu_hdr_luminance(id))
+      return true;
    switch (id)
    {
 #ifdef HAVE_MATERIALUI
@@ -18182,7 +18235,13 @@ static float menu_gain_from_fraction(float fraction, float low, float high)
 static void menu_slider_apply(rarch_setting_t *s, float fraction)
 {
    float value = s->aux.range.min + fraction * (s->aux.range.max - s->aux.range.min);
-   if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
+   if (menu_hdr_luminance((enum msg_hash_enums)s->enum_idx))
+   {
+      float knee = menu_hdr_knee((enum msg_hash_enums)s->enum_idx);
+      value = fraction <= 0.75f ? s->aux.range.min + fraction * (knee - s->aux.range.min) / 0.75f
+            : knee + (fraction - 0.75f) * 4.0f * (s->aux.range.max - knee);
+   }
+   else if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
    {
       float rate = config_get_ptr()->floats.video_refresh_rate;
       /* Keep the starting unit where representable. Below 20% only
@@ -18552,7 +18611,8 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    /* The Quick Menu panel can still be expanding on press. Follow
     * its drawn bounds on horizontal movement only, so a held pointer
     * or a tap released after the animation keeps its original value. */
-   if (!picker && slider->shader_type && menu_quick_active()
+   if (!picker && (slider->shader_type || menu_hdr_luminance(picker_tracks.drag_id))
+         && menu_quick_active()
          && x != picker_tracks.shader_x)
    {
       unsigned i;
@@ -18560,6 +18620,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       {
          const struct picker_track *current = &picker_tracks.visible_tracks[i];
          if (current->shader_type == slider->shader_type &&
+               current->setting_id == slider->setting_id &&
                current->track_row == slider->track_row)
          {
             picker_tracks.drag = *current;

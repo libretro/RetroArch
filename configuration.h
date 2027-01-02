@@ -1239,6 +1239,7 @@ typedef struct settings
       bool quick_menu_show_core_options_flush;
       bool quick_menu_show_controls;
       bool quick_menu_show_scaling;
+      bool quick_menu_show_hdr;
       bool quick_menu_show_game_screens;
       bool quick_menu_show_cheats;
       bool quick_menu_show_shaders;
