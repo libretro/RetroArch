@@ -55,7 +55,7 @@
  * by reference, blocks as constant references, samplers as texture +
  * sampler pairs - and main0 holds them.  Arrays are metal::array. */
 
-#include <stdio.h>   /* sprintf: a float's nine digits and a version number */
+#include <stdio.h>   /* sprintf: a float far from 1 and a version number */
 #include <string.h>
 
 #include "rslc_share.h"
@@ -213,12 +213,102 @@ static void pr_nl(struct rslc_pr *p)
    }
 }
 
+/* A finite float that is not negative as "%.9g" has it in the C locale,
+ * in buf (24 bytes); its length.  From 1e-4 to 1e9 the nine digits are
+ * the float times a power of ten, which 64 bits hold exactly: what is
+ * rounded is the float itself, halves to even. */
+static size_t pr_float_digits(char *buf, float f)
+{
+   static const uint32_t pow10[10] = {
+      1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u,
+      100000000u, 1000000000u
+   };
+   char     digits[10];
+   uint32_t bits, whole;
+   uint64_t q = 0;
+   unsigned i, n, places = 0;
+   size_t   at = 0;
+
+   memcpy(&bits, &f, sizeof(bits));
+   if (f >= 1e-4f && f < 1e9f)
+   {
+      const uint32_t m = (bits & 0x7fffffu) | 0x800000u;
+      const int      e = (int)(bits >> 23) - 150;   /* f is m * 2^e */
+      if (e >= 0)
+         q = (uint64_t)m << e;
+      else
+      {
+         const unsigned s = (unsigned)-e;
+         uint64_t       scaled = 0, rest, half;
+         /* as many places as make nine digits of it */
+         for (places = f < 1.0f ? 9 : 0; places <= 12; places++)
+         {
+            scaled = (uint64_t)m * pow10[places < 9 ? places : 9];
+            if (places > 9)
+               scaled *= pow10[places - 9];
+            if ((scaled >> s) >= pow10[8])
+               break;
+         }
+         if (places <= 12)
+         {
+            q    = scaled >> s;
+            half = (uint64_t)1 << (s - 1);
+            rest = scaled & ((half << 1) - 1);
+            if (rest > half || (rest == half && (q & 1)))
+               q++;
+         }
+      }
+      while (places && q && q % 10 == 0)
+      {
+         q /= 10;
+         places--;
+      }
+   }
+   if (!q && f != 0.0f)
+   {
+      /* and whatever the locale has for the point */
+      const size_t len = (size_t)sprintf(buf, "%.9g", (double)f);
+      for (i = 0; i < len; i++)
+      {
+         if ((buf[i] >= '0' && buf[i] <= '9') || buf[i] == 'e'
+               || buf[i] == '+' || buf[i] == '-')
+            buf[at++] = buf[i];
+         else if (!at || buf[at - 1] != '.')
+            buf[at++] = '.';
+      }
+      return at;
+   }
+
+   whole = (uint32_t)q;
+   n     = 0;
+   do
+   {
+      digits[n++] = (char)('0' + whole % 10);
+      whole      /= 10;
+   } while (whole);
+   if (places >= n)
+   {
+      buf[at++] = '0';
+      buf[at++] = '.';
+      for (i = n; i < places; i++)
+         buf[at++] = '0';
+   }
+   while (n)
+   {
+      buf[at++] = digits[--n];
+      if (n && n == places)
+         buf[at++] = '.';
+   }
+   return at;
+}
+
 /* A float as a literal that reads back to the same float: nine
  * significant digits, always with a point or an exponent. */
 static void pr_float(struct rslc_pr *p, float f)
 {
    char buf[48];
    size_t i, n;
+   uint32_t bits;
    bool has_point = false;
    if (f != f)
    {
@@ -235,7 +325,14 @@ static void pr_float(struct rslc_pr *p, float f)
          pr_s(p, f < 0 ? "(-1.0 / 0.0)" : "(1.0 / 0.0)");
       return;
    }
-   n = (size_t)sprintf(buf, "%.9g", (double)f);   /* at most 16 chars */
+   n = 0;
+   memcpy(&bits, &f, sizeof(bits));
+   if (bits >> 31)   /* -0.0 too */
+   {
+      buf[n++] = '-';
+      f        = -f;
+   }
+   n += pr_float_digits(buf + n, f);
    for (i = 0; i < n; i++)
       if (buf[i] == '.' || buf[i] == 'e')
          has_point = true;
@@ -657,7 +754,7 @@ static bool pr_name_reserved(struct rslc_pr *p, const struct rslc_sym *name)
       return false;
    for (;;)
    {
-      if (!memcmp(word, name->str, len))
+      if (*word == *name->str && !memcmp(word, name->str, len))
          return true;
       if (!word[len])
          break;

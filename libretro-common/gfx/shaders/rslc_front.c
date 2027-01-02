@@ -44,11 +44,9 @@
  * nothing else. */
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef RSLC_SPV_TRACE
-#include <stdio.h>
-#endif
 
 #include "rslc_share.h"
 
@@ -3011,13 +3009,19 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
    unsigned          i, nc;
    struct rslc_cval a, b;
 
-   memset(out, 0, sizeof(*out));
    /* a failed compile's nodes may name lists and nodes never made */
    if (!e || p->c->failed || n->nonconstant)
       return false;
    /* a double is calculated where it runs: no constant has 64 bits here */
    if (n->type && RSLC_IS_DOUBLE(n->type->base))
       return false;
+   /* most of what is asked is no constant: told before out is cleared */
+   if (n->op == RSLC_OP_VAR)
+   {
+      const struct rslc_var *v = p->c->prog.vars[n->a];
+      return v->storage == RSLC_ST_CONST && v->init && rslc_p_eval(p, v->init, out);
+   }
+   memset(out, 0, sizeof(*out));
    switch (n->op)
    {
       case RSLC_OP_CONST:
@@ -3026,13 +3030,6 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
          if (n->type->base == RSLC_BASE_FLOAT)
             out->d[0] = rslc_p_const_double(n);
          return true;
-      case RSLC_OP_VAR:
-      {
-         struct rslc_var *v = p->c->prog.vars[n->a];
-         if (v->storage != RSLC_ST_CONST || !v->init)
-            return false;
-         return rslc_p_eval(p, v->init, out);
-      }
       case RSLC_OP_CONVERT:
       {
          if (!rslc_p_eval(p, n->a, &a))
@@ -3813,6 +3810,26 @@ static bool rslc_p_is_lvalue(struct rslc_parser *p, uint32_t e)
    }
 }
 
+/* strtod for a locale with another decimal point than the literal's,
+ * which *end is at: read with the locale's own in its place. */
+static RSLC_NOINLINE double rslc_p_strtod_point(const char *s, char **end)
+{
+   char   point[32];   /* 0.5: a zero, the point, a five */
+   char   buf[64 + sizeof(point)];
+   size_t at  = (size_t)(*end - s);
+   size_t len = (size_t)sprintf(point, "%.1f", 0.5) - 2;
+   memcpy(buf, s, at);
+   memcpy(buf + at, point + 1, len);
+   strcpy(buf + at + len, s + at + 1);
+   {
+      char        *stop;
+      const double d = strtod(buf, &stop);
+      /* in s again, whose end is all that is asked about */
+      *end += strlen(*end) - strlen(stop);
+      return d;
+   }
+}
+
 /* Number literal to a CONST node. */
 static uint32_t rslc_p_number(struct rslc_parser *p)
 {
@@ -3853,6 +3870,8 @@ static uint32_t rslc_p_number(struct rslc_parser *p)
          i--;
       buf[i] = '\0';
       d = strtod(buf, &end);
+      if (*end == '.')
+         d = rslc_p_strtod_point(buf, &end);
       if (*end)
       {
          rslc_err(p->c, "bad float literal ", rslc_intern(p->c, s, n), line);

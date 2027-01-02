@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <locale.h>
 
 #include <gfx/shaders/rslc.h>
 #include "rslc_share.h"
@@ -1404,6 +1405,84 @@ static void test_bias(void)
          RSLC_DST_SPIRV, 0, &o, &r, err));
    if (r.blob)
       rslc_result_free(&r, &o);
+}
+
+/* Floats as literals: as "%.9g" has them, with a point or an exponent,
+ * and the same, read and printed, whatever point the locale has. */
+static void test_float_literals(void)
+{
+   static const char *const locales[] = {
+      "de_DE.UTF-8", "nl_NL.UTF-8", "fr_FR.UTF-8", "de_DE", "de-DE", "German"
+   };
+   static const uint32_t edges[] = {
+      0x00000001u, 0x00800000u, 0x38d1b716u, 0x38d1b717u, 0x38d1b718u, 0x3a83126fu,
+      0x3dcccccdu, 0x3eaaaaabu, 0x3f7fffffu, 0x3f800000u, 0x3f800001u, 0x411fffffu,
+      0x42f6e979u, 0x437f0000u, 0x477fff00u, 0x4b7fffffu, 0x4cbebc20u, 0x4e6e6b27u,
+      0x4e6e6b28u, 0x4e6e6b29u, 0x501502f9u, 0x7f000000u
+   };
+   char     body[256], want[64], text[2][16384];
+   char     err[256];
+   unsigned i, k, seed = 1;
+   bool     has_comma = false;
+   struct rslc_opts   o;
+   struct rslc_result r;
+
+   for (i = 0; i < 2000; i++)
+   {
+      uint32_t bits;
+      float    f;
+      if (i / 2 < sizeof(edges) / sizeof(edges[0]))
+         bits = edges[i / 2];
+      else
+      {
+         seed = seed * 1103515245u + 12345u;
+         bits = (0x38000000u + (seed >> 4) % 0x17000000u) ^ (seed & 1);
+      }
+      bits |= (uint32_t)(i & 1) << 31;
+      memcpy(&f, &bits, sizeof(f));
+      sprintf(want, "%.9g", (double)f);
+      if (!strpbrk(want, ".e"))
+         strcat(want, ".0");
+      sprintf(body, "void main() { o = v * %s; }", want);
+      if (!stage_of(body, RSLC_STAGE_FRAGMENT, RSLC_DST_GLSL, 330, &o, &r, err))
+      {
+         CHECK(false);
+         continue;
+      }
+      if (!strstr(r.text, want))
+      {
+         fprintf(stderr, "no %s in %s\n", want, r.text);
+         CHECK(false);
+      }
+      rslc_result_free(&r, &o);
+   }
+
+   strcpy(body, "void main() { o = v * vec4(0.5, 1.25e-7, .75, 3.0) + 16.0 / 255.0; }");
+   for (k = 0; k < 2; k++)
+   {
+      text[k][0] = '\0';
+      for (i = 0; k && !has_comma && i < sizeof(locales) / sizeof(locales[0]); i++)
+      {
+         if (!setlocale(LC_NUMERIC, locales[i]))
+            continue;
+         sprintf(want, "%.1f", 0.5);
+         has_comma = want[1] == ',';
+      }
+      if (stage_of(body, RSLC_STAGE_FRAGMENT, RSLC_DST_GLSL, 330, &o, &r, err))
+      {
+         CHECK(r.text_len < sizeof(text[k]));
+         if (r.text_len < sizeof(text[k]))
+            strcpy(text[k], r.text);
+         rslc_result_free(&r, &o);
+      }
+      else
+         fprintf(stderr, "%s\n", err);
+   }
+   setlocale(LC_NUMERIC, "C");
+   CHECK(strstr(text[0], "0.5") != NULL);
+   CHECK(!strcmp(text[0], text[1]));
+   if (!has_comma)
+      printf("no locale with a decimal comma here: not tested in one\n");
 }
 
 /* --glsl <in> <version> [es]: print a stage as GLSL to stdout, with the
@@ -3119,6 +3198,7 @@ int main(int argc, char **argv)
    test_glsl_flatten();
    test_many_consts();
    test_skipped_lines();
+   test_float_literals();
    test_also();
    test_hlsl();
    test_hlsl_scoping();
