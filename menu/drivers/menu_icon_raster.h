@@ -409,7 +409,17 @@ static INLINE unsigned ozone_icon_resolve_into(uint32_t *p, unsigned limit,
             const uint32_t *q = row + x;
             const uint32_t *r = q + OZONE_ICON_SIZE;
             unsigned sum;
+#if defined(__LP64__) || defined(_WIN64)
+            /* Check two pixels per load without requiring 64-bit alignment. */
+            uint64_t a, b, c, d;
+            memcpy(&a, q, sizeof(a));
+            memcpy(&b, q + 2, sizeof(b));
+            memcpy(&c, r, sizeof(c));
+            memcpy(&d, r + 2, sizeof(d));
+            if (!(a | b | c | d))
+#else
             if (!(q[0] | q[1] | q[2] | q[3] | r[0] | r[1] | r[2] | r[3]))
+#endif
             {
                out[0] = out[1] = 0xffffffu;
                out += 2;
