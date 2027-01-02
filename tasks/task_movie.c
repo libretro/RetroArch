@@ -574,7 +574,7 @@ bool movie_stop_record(input_driver_state_t *input_st)
    bsv_movie_t *movie = input_st->bsv_movie_state_handle;
    uint32_t frame_count;
    int written;
-   const char *_msg = msg_hash_to_str(MSG_MOVIE_RECORD_STOPPED);
+   const char *_msg;
    /* The record task installs the handle as next_handle; the run loop
     * promotes it on the next frame (bsv_movie_dequeue_next).  Halted
     * before a frame has run - from the menu with the core paused, say
@@ -594,8 +594,14 @@ bool movie_stop_record(input_driver_state_t *input_st)
    else if (!written)
       RARCH_ERR("[Replay] Could not write all of the recording, it ends at frame %u.\n",
             (unsigned)movie->frame_counter);
+   /* One that could not be written is told from one that was stopped, and
+    * from one of which nothing is kept */
+   _msg = msg_hash_to_str(
+           (written < 0) ? MSG_FAILED_TO_START_MOVIE_RECORD
+         : !written ? MSG_RECORDING_STOPPED_BY_ERROR
+         : MSG_MOVIE_RECORD_STOPPED);
    runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, written > 0
+         MESSAGE_QUEUE_ICON_DEFAULT, (written > 0)
          ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
    RARCH_LOG("[Replay] %s\n", _msg);
 #ifdef HAVE_STATESTREAM

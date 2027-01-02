@@ -183,6 +183,7 @@ static input_driver_state_t input_st;
 
 static unsigned msgs_failed_load = 0;
 static unsigned msgs_ended       = 0;
+static unsigned msgs_cut_short, msgs_record_failed;
 static unsigned n_pause          = 0;
 static unsigned n_fail           = 0;
 
@@ -252,6 +253,8 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    {
       case MSG_FAILED_TO_LOAD_MOVIE_FILE: return "failed-to-load";
       case MSG_MOVIE_PLAYBACK_ENDED:      return "playback-ended";
+      case MSG_RECORDING_STOPPED_BY_ERROR: return "record-cut-short";
+      case MSG_FAILED_TO_START_MOVIE_RECORD: return "record-failed";
       default:                            return "msg";
    }
 }
@@ -265,6 +268,10 @@ void runloop_msg_queue_push(const char *msg, size_t len,
       msgs_failed_load++;
    else if (!strcmp(msg, "playback-ended"))
       msgs_ended++;
+   else if (!strcmp(msg, "record-cut-short"))
+      msgs_cut_short++;
+   else if (!strcmp(msg, "record-failed"))
+      msgs_record_failed++;
 }
 
 /* The write_checkpoint lane has the core ask for more than exists. */
@@ -326,6 +333,7 @@ static unsigned n_fail_at_lane_start = 0;
 static void reset_counters(void)
 {
    msgs_failed_load = msgs_ended = n_pause = 0;
+   msgs_cut_short = msgs_record_failed = 0;
    runloop_st.flags = 0;
    n_fail_at_lane_start = n_fail;
 }
@@ -2178,6 +2186,9 @@ static void lane_record_full_disk(const char *path, bool compress,
             "%u bytes: %u frames, %u played, not %u", room, frames, played, whole);
    }
    CHECK(kept > 20 && gone, "%u kept, %u gone", kept, gone);
+   CHECK(msgs_cut_short == kept && msgs_record_failed == gone,
+         "%u said to be cut short, %u to have failed",
+         msgs_cut_short, msgs_record_failed);
    settings.uints.replay_checkpoint_interval = 0;
    lane_done("record_full_disk", compress ? "zstd" : "raw");
 }

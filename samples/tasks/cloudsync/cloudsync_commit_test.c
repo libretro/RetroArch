@@ -1453,6 +1453,59 @@ static void journal_lanes(void)
    cloud_manifest_free(st.journal);
 }
 
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
+
+/* The journal is written over on a disk with no room: the one there stays */
+static void journal_full_disk_lane(void)
+{
+   static const struct entry lines[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", "-" }, { NULL, NULL } };
+   static const struct entry none[]  = { { NULL, NULL } };
+   static const char was[]  = ONE " saves/a.srm\n" TWO " saves/a.srm\n- saves/b.srm\n";
+   static const char left[] = ONE " saves/a.srm\n- saves/b.srm\n";
+   static task_cloud_sync_state_t st;
+   struct rlimit limit, small;
+   char *path;
+   char *text  = NULL;
+   int64_t len = 0;
+   memset(&st, 0, sizeof(st));
+   strlcpy(st.dir_core_assets, ".", sizeof(st.dir_core_assets));
+   st.journal                = manifest_of(lines);
+   st.updated_local_manifest = manifest_of(none);
+   path                      = task_cloud_sync_journal_path(&st);
+   CHECK(path && filestream_write_file(path, was, sizeof(was) - 1));
+
+   signal(SIGXFSZ, SIG_IGN);
+   getrlimit(RLIMIT_FSIZE, &limit);
+   small          = limit;
+   small.rlim_cur = 20;
+   setrlimit(RLIMIT_FSIZE, &small);
+   task_cloud_sync_journal_settle(&st);
+   setrlimit(RLIMIT_FSIZE, &limit);
+   CHECK(filestream_read_file(path, (void**)&text, &len)
+         && len == (int64_t)sizeof(was) - 1 && !memcmp(text, was, (size_t)len));
+   free(text);
+   text = NULL;
+
+   /* With room it has what is left */
+   task_cloud_sync_journal_settle(&st);
+   CHECK(filestream_read_file(path, (void**)&text, &len)
+         && len == (int64_t)sizeof(left) - 1 && !memcmp(text, left, (size_t)len));
+   free(text);
+
+   /* and is gone once the manifest has it all */
+   cloud_manifest_free(st.journal);
+   st.journal = manifest_of(none);
+   task_cloud_sync_journal_settle(&st);
+   CHECK(!path_is_valid(path));
+   free(path);
+   cloud_manifest_free(st.journal);
+   cloud_manifest_free(st.updated_local_manifest);
+}
+#endif
+
 static void overlap_lanes(void)
 {
 #define ROW(k, h) "{\"path\":\"saves/" k "\",\"hash\":\"" h "\"}"
@@ -2842,6 +2895,9 @@ int main(void)
    overlap_lanes();
    merge_lanes();
    journal_lanes();
+#ifndef _WIN32
+   journal_full_disk_lane();
+#endif
    version_lanes();
    delete_lanes();
    list_lanes();

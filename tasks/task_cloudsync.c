@@ -695,7 +695,9 @@ static void task_cloud_sync_journal_settle(task_cloud_sync_state_t *sync_state)
 {
    char                   *path;
    const cloud_manifest_t *local = sync_state->updated_local_manifest;
-   RFILE                  *file  = NULL;
+   char                   *text  = NULL;
+   size_t                  _len  = 0;
+   size_t                  cap   = 1;
    size_t                  i;
 
    if (sync_state->journal_file)
@@ -708,23 +710,30 @@ static void task_cloud_sync_journal_settle(task_cloud_sync_state_t *sync_state)
    cloud_manifest_sort(sync_state->journal);
    sync_state->journal_was = sync_state->journal->size;
    for (i = 0; i < sync_state->journal->size; i++)
+      cap += strlen(sync_state->journal->list[i].hash)
+           + strlen(sync_state->journal->list[i].key) + 2;
+   for (i = 0; i < sync_state->journal->size; i++)
    {
       const struct cloud_file *item = &sync_state->journal->list[i];
       const struct cloud_file *row  = cloud_manifest_find(local, item->key);
       if (row && task_cloud_sync_journal_has(sync_state, item->key, row->hash))
          continue;
-      if (!file && !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
-                  RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      if (!text && !(text = (char*)malloc(cap)))
       {
          free(path);
          return;
       }
-      filestream_printf(file, "%s %s\n", item->hash, item->key);
+      _len        += strlcpy(text + _len, item->hash, cap - _len);
+      text[_len++] = ' ';
+      _len        += strlcpy(text + _len, item->key, cap - _len);
+      text[_len++] = '\n';
    }
-   if (file)
-      filestream_close(file);
-   else
+   /* Whole or not at all: the one there says no less, should it stay */
+   if (!text)
       filestream_delete(path);
+   else if (!filestream_write_file_atomic(path, text, (int64_t)_len))
+      RARCH_WARN(CSPFX "Could not write \"%s\".\n", path);
+   free(text);
    free(path);
 }
 
