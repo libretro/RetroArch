@@ -249,8 +249,25 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
       if (kind)
          strlcpy(item->value, video_upscaler_name((enum video_temporal_upscaler)kind),
                sizeof(item->value));
-      if (hint && !video_upscaler_wanted())
-         strlcpy(hint, msg_hash_to_str(MSG_QUICK_UPSCALER_UNUSED), MENU_LABEL_MAX_LENGTH);
+      if (hint)
+      {
+         enum video_upscaler_status status = video_upscaler_get_status(
+               (enum video_temporal_upscaler)kind);
+         if (status == VIDEO_UPSCALER_RUNTIME_MISSING)
+         {
+            enum msg_hash_enums dir = kind == VIDEO_TEMPORAL_UPSCALER_DLSS
+                  ? MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_DIRECTORY
+                  : kind == VIDEO_TEMPORAL_UPSCALER_FSR
+                  ? MENU_ENUM_LABEL_VALUE_VIDEO_FSR_DIRECTORY
+                  : MENU_ENUM_LABEL_VALUE_VIDEO_XESS_DIRECTORY;
+            snprintf(hint, MENU_LABEL_MAX_LENGTH,
+                  msg_hash_to_str(MSG_QUICK_UPSCALER_RETRY), msg_hash_to_str(dir));
+         }
+         else
+            strlcpy(hint, msg_hash_to_str(status == VIDEO_UPSCALER_CORE_UNUSED
+                     ? MSG_QUICK_UPSCALER_UNUSED : MSG_QUICK_UPSCALER_SELECT),
+                  MENU_LABEL_MAX_LENGTH);
+      }
    }
 #endif
 }

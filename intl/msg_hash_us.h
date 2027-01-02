@@ -30239,6 +30239,14 @@ MSG_HASH(
    "Unused by core"
    )
 MSG_HASH(
+   MSG_QUICK_UPSCALER_SELECT,
+   "Choose an upscaler or select Off to use the original image."
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_RETRY,
+   "Set %s to the runtime folder, then switch upscaling off and back on."
+   )
+MSG_HASH(
    MSG_QUICK_UPSCALER_UNUSED,
    "Temporal upscaling is inactive for this core."
    )
