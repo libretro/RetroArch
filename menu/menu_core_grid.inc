@@ -799,12 +799,14 @@ static enum menu_action core_grid_input(struct menu_state *st,
             && action != MENU_ACTION_CANCEL && action != MENU_ACTION_SEARCH)
          return MENU_ACTION_NOOP;
       /* RGUI keyboards may have neither trigger bound. Up from the
-       * first row focuses All Cores. Down or Back returns to the tile. */
+       * first row focuses All Cores. Leave the tile selection in place
+       * while navigating the header. */
       if (pressed || hover || toggle || scroll)
          core_grid.all_focused = false;
       if (core_grid.all_focused)
       {
-         if (action == MENU_ACTION_UP || action == MENU_ACTION_NOOP)
+         if (action == MENU_ACTION_UP || action == MENU_ACTION_RIGHT ||
+               action == MENU_ACTION_NOOP)
             return MENU_ACTION_NOOP;
          core_grid.all_focused = false;
          if (action == MENU_ACTION_OK)
@@ -812,7 +814,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
             toggle = true;
             action = MENU_ACTION_NOOP;
          }
-         else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_CANCEL)
+         else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_LEFT ||
+               action == MENU_ACTION_CANCEL)
             return MENU_ACTION_NOOP;
       }
 #ifdef HAVE_HOME_PLACEMENT
