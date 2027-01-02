@@ -239,8 +239,15 @@ bool overlay_editor_qr_insert(struct editor_clip_control *selection,
 #endif
 #define OVERLAY_REPEAT_MAX 15
 struct overlay_repeat_offset { float x, y; };
+struct overlay_repeat_sequence
+{
+   unsigned count;
+   const char *buttons[8];
+};
+bool overlay_editor_can_sequence(unsigned index);
 bool overlay_editor_repeat(const bool *selected, unsigned count,
-      const struct overlay_repeat_offset *offsets, unsigned copies);
+      const struct overlay_repeat_offset *offsets, unsigned copies,
+      const struct overlay_repeat_sequence *sequence);
 bool overlay_editor_paste(float x, float y, unsigned *new_index);
 enum overlay_editor_control
 {

@@ -236,7 +236,8 @@ struct canvas_repeat
    struct overlay_repeat_offset offsets[OVERLAY_REPEAT_MAX];
    unsigned copies, mode, direction, gap, focus, members, columns;
    float left, right, top, bottom, aspect;
-   bool fits;
+   unsigned sequence, saved_copies, saved_mode, saved_columns, saved_direction;
+   bool fits, can_sequence;
 };
 
 struct canvas_gap
@@ -3001,6 +3002,38 @@ static void overlay_canvas_align_focus(unsigned tool)
    overlay_canvas_publish();
 }
 
+/* Match the built-in arcade-6 and leverless RetroPad mappings. */
+static const struct overlay_repeat_sequence canvas_sequences[] = {
+   { 0, { NULL } },
+   { 6, { "y", "x", "l", "b", "a", "r" } },
+   { 8, { "y", "x", "r", "l", "b", "a", "r2", "l2" } },
+   { 4, { "y", "x", "b", "a" } }
+};
+
+/* In a two-row grid, keep the same physical button order regardless of
+ * which corner is anchored. Other patterns follow creation order. */
+static struct overlay_repeat_sequence overlay_canvas_sequence(const struct canvas_repeat *r)
+{
+   struct overlay_repeat_sequence seq = canvas_sequences[r->sequence];
+   unsigned i;
+   if (r->mode == 1 && seq.count == 2*r->columns)
+      for (i = 0; i < seq.count; i++)
+      {
+         unsigned row = i / r->columns, col = i % r->columns;
+         if (r->direction == 1 || r->direction == 2)
+            col = r->columns-1-col;
+         if (r->direction >= 2)
+            row = 1-row;
+         seq.buttons[i] = canvas_sequences[r->sequence].buttons[row*r->columns+col];
+      }
+   return seq;
+}
+
+static unsigned overlay_canvas_repeat_slots(const struct canvas_repeat *r)
+{
+   return 8 + (r->mode == 1) + r->can_sequence;
+}
+
 /* Positions are translations of the original selection, which remains
  * the first cell. Compute distances in units of canvas height. */
 static void overlay_canvas_repeat_layout(struct canvas_repeat *r)
@@ -3100,6 +3133,7 @@ static void overlay_canvas_repeat_open(unsigned index)
       r->top = MIN(r->top, y-h);
       r->bottom = MAX(r->bottom, y+h);
    }
+   r->can_sequence = r->members == 1 && overlay_editor_can_sequence(index);
    r->copies = r->focus = 1;
    r->columns = 2;
    r->gap = 2;
@@ -4393,7 +4427,7 @@ static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_ac
 {
    struct canvas_repeat *r = &overlay_canvas.repeat;
    struct canvas_bank *bank = overlay_canvas.bank;
-   unsigned slots = r->mode == 1 ? 9 : 8;
+   unsigned slots = overlay_canvas_repeat_slots(r);
    bool press = down && !overlay_canvas.pressed;
    bool apply = !down && action == MENU_ACTION_OK;
    overlay_canvas.pressed = down;
@@ -4405,22 +4439,68 @@ static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_ac
       apply = true;
    }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+   {
       r->focus = (r->focus + (action == MENU_ACTION_LEFT ? slots-1 : 1)) % slots;
+      if (r->sequence && (r->focus == 2 || r->focus == 3))
+         r->focus = action == MENU_ACTION_LEFT ? 1 : 4;
+   }
    if (apply && r->copies)
    {
-      switch (r->focus == slots-1 ? 8 : r->focus)
+      unsigned tool = r->focus == slots-1 ? 9 :
+            r->focus == 7 && !r->can_sequence ? 8 : r->focus;
+      switch (tool)
       {
          case 0: r->copies = 0; break;
          case 1: r->mode = (r->mode+1)%3; break;
-         case 2: if (r->copies > 1) r->copies--; break;
-         case 3: if (r->copies < OVERLAY_REPEAT_MAX) r->copies++; break;
+         case 2:
+         case 3:
+            if (r->sequence)
+               r->focus = 7;
+            else if (tool == 2 && r->copies > 1)
+               r->copies--;
+            else if (tool == 3 && r->copies < OVERLAY_REPEAT_MAX)
+               r->copies++;
+            break;
          case 4: if (r->gap) r->gap--; break;
          case 5: if (r->gap < 100) r->gap++; break;
          case 6: r->direction = (r->direction+1)%4; break;
-         case 7: r->columns = r->columns > r->copies ? 1 : r->columns+1; break;
-         case 8:
+         case 7:
+            if (!r->sequence)
+            {
+               r->saved_copies = r->copies;
+               r->saved_mode = r->mode;
+               r->saved_columns = r->columns;
+               r->saved_direction = r->direction;
+            }
+            r->sequence = (r->sequence+1) % ARRAY_SIZE(canvas_sequences);
+            if (r->sequence)
+            {
+               unsigned j;
+               r->copies = canvas_sequences[r->sequence].count-1;
+               r->mode = 1;
+               r->columns = (r->copies+1)/2;
+               for (j = 0; j < 4; j++)
+               {
+                  r->direction = (r->saved_direction+j)%4;
+                  overlay_canvas_repeat_layout(r);
+                  if (r->fits)
+                     break;
+               }
+            }
+            else
+            {
+               r->copies = r->saved_copies;
+               r->mode = r->saved_mode;
+               r->columns = r->saved_columns;
+               r->direction = r->saved_direction;
+            }
+            break;
+         case 8: r->columns = r->columns > r->copies ? 1 : r->columns+1; break;
+         case 9:
+         {
+            struct overlay_repeat_sequence seq = overlay_canvas_sequence(r);
             if (r->fits && overlay_editor_repeat(bank->modified, bank->count,
-                     r->offsets, r->copies))
+                     r->offsets, r->copies, r->sequence ? &seq : NULL))
             {
                r->copies = 0;
                overlay_canvas_inserted(menu_st, bank->count, false);
@@ -4430,6 +4510,7 @@ static void overlay_canvas_repeat_input(struct menu_state *menu_st, enum menu_ac
             overlay_canvas_style_feedback(r->fits ? MSG_OVERLAY_EDIT_ERROR :
                   MSG_OVERLAY_EDIT_REPEAT_FIT);
             break;
+         }
       }
       if (r->copies)
          overlay_canvas_repeat_layout(r);
@@ -6254,7 +6335,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       static const char *directions[] = { ">", "v", "<", "^" };
       static const char *corners[] = { "v >", "< v", "< ^", "^ >" };
       const struct canvas_repeat *r = &frame->repeat;
-      unsigned slots = r->mode == 1 ? 9 : 8;
+      unsigned slots = overlay_canvas_repeat_slots(r);
       int span = w/slots;
       for (i = 0; i < slots; i++)
       {
@@ -6270,14 +6351,19 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                snprintf(text, sizeof(text), i == 3 ? "%s %u" : "%s %u%%",
                      msg_hash_to_str(i == 3 ? MSG_OVERLAY_EDIT_REPEAT_COPIES :
                         MSG_OVERLAY_EDIT_REPEAT_GAP), i == 3 ? r->copies : r->gap);
-               label(ctx, dims, left, bar/4, MAX(1, MIN(bar/3,
+               label(ctx, dims, left, r->sequence && i == 3 ? bar/2 : bar/4, MAX(1, MIN(bar/3,
                         (int)(2*span/MAX(1, strlen(text))))), text, 0xffffffff);
             }
+            if (r->sequence && i < 4)
+               continue;
             label(ctx, dims, cx, 3*bar/4, MAX(1, MIN(bar/2, span/2)),
                   i%2 ? "+" : "-", i == r->focus ? 0xff48dacc : 0xffffffff);
             continue;
          }
-         if (i == 7 && r->mode == 1)
+         if (i == 7 && r->can_sequence)
+            snprintf(text, sizeof(text), "%s", msg_hash_to_str(
+                  (enum msg_hash_enums)(MSG_OVERLAY_EDIT_SEQUENCE_KEEP+r->sequence)));
+         else if (i == 7u+r->can_sequence && r->mode == 1)
             snprintf(text, sizeof(text), "%u x %u", r->columns, (r->copies+r->columns)/r->columns);
          else if (i == 6)
             snprintf(text, sizeof(text), "%s %s", msg_hash_to_str(MSG_OVERLAY_EDIT_REPEAT_TURN),
@@ -6692,6 +6778,7 @@ draw_controls:
    if (frame->repeat.copies)
    {
       const struct canvas_repeat *r = &frame->repeat;
+      struct overlay_repeat_sequence seq = overlay_canvas_sequence(r);
       uint32_t ink = r->fits ? 0xff48dacc : 0xffffb859;
       for (i = 0; i < n; i++)
       {
@@ -6701,10 +6788,10 @@ draw_controls:
             continue;
          ghost = frame->controls[i];
          ghost.opacity *= 0.6f;
-         for (j = 0; j < r->copies; j++)
+         for (j = r->sequence ? 0 : 1; j <= r->copies; j++)
          {
-            float cx = (ghost.bounds[0]+r->offsets[j].x)*cam->scale - cam->x;
-            float cy = (ghost.bounds[1]+r->offsets[j].y)*cam->scale - cam->y;
+            float cx = (ghost.bounds[0]+(j ? r->offsets[j-1].x : 0))*cam->scale - cam->x;
+            float cy = (ghost.bounds[1]+(j ? r->offsets[j-1].y : 0))*cam->scale - cam->y;
             float rx = ghost.bounds[2]*cam->scale, ry = ghost.bounds[3]*cam->scale;
             int l = view.x + (int)(MAX(0.0f, cx-rx)*(w-1));
             int right = view.x + (int)(MIN(1.0f, cx+rx)*(w-1));
@@ -6712,7 +6799,7 @@ draw_controls:
             int bottom = view.y + (int)(MIN(1.0f, cy+ry)*(h-1));
             if (right <= l || bottom <= top)
                continue;
-            if (ghost.texture || ghost.software)
+            if (j && (ghost.texture || ghost.software))
             {
                float crop[4];
                crop[0] = MAX(0.0f, (rx-cx)/(2*rx));
@@ -6726,6 +6813,18 @@ draw_controls:
             rect(ctx, dims, l, bottom, right-l, 1, ink);
             rect(ctx, dims, l, top, 1, bottom-top, ink);
             rect(ctx, dims, right, top, 1, bottom-top, ink);
+            if (j < seq.count)
+            {
+               int size = MIN(bar/2, MIN((right-l)/3, (bottom-top)/3));
+               int x = (right+l)/2, y = (bottom+top)/2;
+               const char *binding = seq.buttons[j];
+               char cap[3] = { (char)(binding[0]-'a'+'A'), binding[1], 0 };
+               if (size > 0)
+               {
+                  rect(ctx, dims, x-size, y-size, size*2, size*2, 0xff101418);
+                  label(ctx, dims, x, y, size, cap, ink);
+               }
+            }
          }
       }
    }

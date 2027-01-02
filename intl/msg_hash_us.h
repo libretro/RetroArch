@@ -43454,6 +43454,22 @@ MSG_HASH(
    "Centers Y"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_KEEP,
+   "Same input"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_SIX,
+   "Arcade 6"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_EIGHT,
+   "Arcade 8"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SEQUENCE_FOUR,
+   "Face 4"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_REPEAT_OPEN,
    "Duplicate and Repeat..."
    )

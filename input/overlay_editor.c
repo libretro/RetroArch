@@ -2634,11 +2634,53 @@ static bool editor_append_copies(const struct editor_clip_control *clip,
    return true;
 }
 
+bool overlay_editor_can_sequence(unsigned index)
+{
+   const char *desc;
+   if (!overlay_editor_can_bind(index) || overlay_editor_grouped(index) ||
+         *editor_desc(index, "_toggle"))
+      return false;
+   desc = editor_desc(index, "");
+   return !strncmp(desc, "nul,", 4) ||
+         editor_binding_index(desc, strcspn(desc, ",")) <= editor_binding_index("r3", 2);
+}
+
+/* Retain colors and effects on procedural button caps. Leave custom
+ * images and generic shapes untouched. */
+static bool editor_sequence_button(unsigned index, const char *binding)
+{
+   const char *art, *suffix;
+   char key[64], *ref;
+   size_t len;
+   bool ok;
+   if (!editor_set_binding(index, binding))
+      return false;
+   art = editor_desc(index, "_overlay");
+   if (strncmp(art, "@shape/button_", 14))
+      return true;
+   suffix = art + 14;
+   len = strcspn(suffix, "/");
+   if (!((len == 1 && strchr("abxy", suffix[0])) ||
+         (len == 2 && strchr("lr", suffix[0]) && strchr("123", suffix[1]))))
+      return true;
+   suffix += len;
+   len = strlen(suffix) + 18;
+   if (!(ref = (char*)malloc(len)))
+      return false;
+   snprintf(ref, len, "@shape/button_%s%s%s", binding,
+         !strcmp(binding, "l") || !strcmp(binding, "r") ? "1" : "", suffix);
+   editor_key(key, sizeof(key), index, "_overlay");
+   ok = editor_set(key, ref);
+   free(ref);
+   return ok;
+}
+
 bool overlay_editor_repeat(const bool *selected, unsigned count,
-      const struct overlay_repeat_offset *offsets, unsigned copies)
+      const struct overlay_repeat_offset *offsets, unsigned copies,
+      const struct overlay_repeat_sequence *sequence)
 {
    struct editor_clip_control *clip;
-   unsigned i, k, size = 0;
+   unsigned i, k, size = 0, source = 0;
    bool ok;
    if (!editor_doc || editor_saving || editor_gesture || !selected || !offsets ||
          !copies || copies > OVERLAY_REPEAT_MAX || count != overlay_editor_count() ||
@@ -2648,6 +2690,7 @@ bool overlay_editor_repeat(const bool *selected, unsigned count,
       if (selected[i])
       {
          float x, y, w, h;
+         source = i;
          if (++size > (65535-count)/copies ||
                !overlay_editor_bounds(i, true, &x, &y, &w, &h))
             return false;
@@ -2659,10 +2702,31 @@ bool overlay_editor_repeat(const bool *selected, unsigned count,
                return false;
          }
       }
+   if (sequence)
+   {
+      if (size != 1 || !overlay_editor_can_sequence(source) ||
+            sequence->count != copies+1 || sequence->count > ARRAY_SIZE(sequence->buttons))
+         return false;
+      for (k = 0; k < sequence->count; k++)
+      {
+         const char *button = sequence->buttons[k];
+         if (!button || !((strlen(button) == 1 && strchr("abxylr", button[0])) ||
+               !strcmp(button, "l2") || !strcmp(button, "r2")))
+            return false;
+      }
+   }
    if (!size || !(clip = editor_snapshot_controls(selected, count, 0)))
       return false;
    ok = editor_append_copies(clip, count, offsets, copies);
    editor_free_clip(clip);
+   /* The source is cell zero. Keep its change in the append undo record. */
+   if (ok && sequence)
+      for (k = 0; k < sequence->count; k++)
+         if (!editor_sequence_button(k ? count+k-1 : source, sequence->buttons[k]))
+         {
+            editor_clear_changes(&editor_previous, true);
+            return false;
+         }
    return ok;
 }
 

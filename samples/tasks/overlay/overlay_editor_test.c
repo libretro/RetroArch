@@ -143,6 +143,24 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    REQUIRE(overlay_editor_page_count() == 12 && !overlay_editor_select_page(12));
    {
+      const struct overlay_repeat_sequence seq = {4, {"y","x","b","a"}};
+      const struct overlay_repeat_offset delta[] = {{-0.1f,0}, {-0.2f,0}, {-0.3f,0}};
+      unsigned n = overlay_editor_count(), i;
+      bool selected[128] = {false};
+      REQUIRE(n <= ARRAY_SIZE(selected));
+      for (i = 0; i < n; i++)
+         if (!strcmp(overlay_editor_art(i), "@shape/button_b"))
+            break;
+      REQUIRE(i < n && overlay_editor_can_sequence(i));
+      selected[i] = true;
+      REQUIRE(overlay_editor_repeat(selected, n, delta, 3, &seq));
+      REQUIRE(!strcmp(overlay_editor_art(i), "@shape/button_y"));
+      REQUIRE(!strcmp(overlay_editor_art(n), "@shape/button_x"));
+      REQUIRE(!strcmp(overlay_editor_art(n+2), "@shape/button_a"));
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      REQUIRE(!strcmp(overlay_editor_art(i), "@shape/button_b"));
+   }
+   {
       unsigned first = 0, total = 0;
       bool mask[3] = {true, true, true};
       REQUIRE(overlay_editor_new_page(false));
@@ -151,6 +169,27 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_add_at(0.8f, 0.7f, &added));
       REQUIRE(overlay_editor_bind(0, 0) && overlay_editor_bind(1, 1) && overlay_editor_bind(2, 2));
       REQUIRE(!overlay_editor_bind(0, overlay_editor_binding_count()));
+      {
+         const struct overlay_repeat_sequence seq = {6, {"y","x","l","b","a","r"}};
+         const struct overlay_repeat_offset delta[] = {
+            {0.15f,0}, {0.3f,0}, {0,0.2f}, {0.15f,0.2f}, {0.3f,0.2f}
+         };
+         bool single[3] = {true, false, false};
+         unsigned j;
+         char name[16];
+         REQUIRE(!overlay_editor_repeat(mask, 3, delta, 5, &seq));
+         REQUIRE(!overlay_editor_repeat(single, 3, delta, 4, &seq));
+         REQUIRE(overlay_editor_repeat(single, 3, delta, 5, &seq));
+         REQUIRE(overlay_editor_count() == 8);
+         for (j = 0; j < 6; j++)
+            REQUIRE(!strcmp(overlay_editor_value(j ? 2+j : 0, OVERLAY_EDIT_BINDING,
+                     name, sizeof(name)), seq.buttons[j]));
+         REQUIRE(!strcmp(overlay_editor_art(0), "@shape/circle"));
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == 3);
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, name, sizeof(name)), "a"));
+         REQUIRE(overlay_editor_redo() && overlay_editor_count() == 8);
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == 3);
+      }
       {
          struct overlay_arrange_preview preview[3];
          float left, right;
@@ -190,7 +229,7 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_group_parent(2) == 0);
       {
          struct overlay_repeat_offset offsets[2] = {{0, -0.22f}, {0, 0.22f}};
-         REQUIRE(overlay_editor_repeat(mask, 3, offsets, 2));
+         REQUIRE(overlay_editor_repeat(mask, 3, offsets, 2, NULL));
          REQUIRE(overlay_editor_count() == 9 && overlay_editor_group_parent(5) == 3);
          REQUIRE(overlay_editor_group_parent(8) == 6 && overlay_editor_group_parent(2) == 0);
          REQUIRE(overlay_editor_bounds(7, true, &dx, &dy, &dw, &dh) && fabs(dy-0.72f) < 0.00001);
@@ -198,7 +237,7 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_redo() && overlay_editor_count() == 9);
          REQUIRE(overlay_editor_undo() && overlay_editor_count() == 3);
          offsets[1].y = 1;
-         REQUIRE(!overlay_editor_repeat(mask, 3, offsets, 2) && overlay_editor_count() == 3);
+         REQUIRE(!overlay_editor_repeat(mask, 3, offsets, 2, NULL) && overlay_editor_count() == 3);
       }
       REQUIRE(overlay_editor_arrange(1, NULL, 3, OVERLAY_ARRANGE_GROW, &first, &total));
       REQUIRE(overlay_editor_bounds(0, true, &dx, &dy, &dw, &dh));
