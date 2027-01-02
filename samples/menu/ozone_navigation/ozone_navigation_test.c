@@ -5136,7 +5136,11 @@ static void check_home_scenes(void)
             if (i / 128 < 48 && (still[i] >> 24) == 205)
                stars++;
             else if (i / 128 > 73 && i / 128 < 82)
+            {
+               CHECK((pixels[i] >> 24) > 12 && (pixels[i] >> 24) < 125,
+                     "ripple blends highlight edges without full pixel jumps");
                water++;
+            }
             else
                other++;
          }

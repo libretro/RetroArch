@@ -69,16 +69,14 @@ static unsigned ozone_home_icon_slot(unsigned id)
 static void ozone_home_scene_pixels(uint32_t *pixels, unsigned scene, unsigned frame)
 {
    static const int glow[] = {0, 25, -25};
-   static const int wave[] = {0, 1, -1};
+   /* Relative offsets sampled along a travelling wave. The
+    * three poses are four samples apart. */
+   static const int wave[] = {0, 1, 2, 2, 2, 1, 0, -1, -2, -2, -2, -1};
    unsigned seed = 43 + 37 * scene;
    int x, y;
    for (y = 0; y < 82; y++)
    {
-      /* Below the peaks the whole row has the same background.
-       * Shift the scattered highlights together, wrapping only water. */
-      unsigned row = (y / 2) % ARRAY_SIZE(wave);
-      unsigned shift = y > 73
-            ? wave[(frame + row) % ARRAY_SIZE(wave)] - wave[row] : 0;
+      uint32_t *row = pixels + y * 128;
       for (x = 0; x < 128; x++)
       {
          int dx = x - (scene & 1 ? 83 : 45);
@@ -103,7 +101,26 @@ static void ozone_home_scene_pixels(uint32_t *pixels, unsigned scene, unsigned f
             a = 12;
          if (y > 73 && y % 3 && abs(dx) < 9 + (int)(seed >> 27))
             a = 125;
-         pixels[y * 128 + ((x + shift) & 127)] = (a << 24) | 0xffffffu;
+         row[x] = (a << 24) | 0xffffffu;
+      }
+
+      /* Let the crest travel down the reflection, with less motion
+       * near the shore. Blend only the edges of the highlights and
+       * walk against the displacement to keep source pixels intact. */
+      if (frame && y > 73 && y % 3)
+      {
+         unsigned phase = (82 - y) % ARRAY_SIZE(wave);
+         int shift = wave[(phase + frame * 4) % ARRAY_SIZE(wave)] - wave[phase];
+         int step = shift > 0 ? -1 : 1;
+         unsigned weight = abs(shift) * (y - 70);
+         if (weight)
+            for (x = step < 0 ? 126 : 1; x > 0 && x < 127; x += step)
+            {
+               unsigned a = row[x] >> 24;
+               unsigned b = row[x + step] >> 24;
+               a = (a * (64 - weight) + b * weight + 32) >> 6;
+               row[x] = (a << 24) | 0xffffffu;
+            }
       }
    }
    for (x = 82 * 128; x < 128 * 128; x++)
@@ -3138,7 +3155,7 @@ static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,
    bool clip = h->grid && disp->dispctx && disp->dispctx->scissor_begin
          && disp->dispctx->scissor_end;
    float ink[16], accent[16], surface[16];
-   unsigned tick = (unsigned)(menu_driver_get_current_time() / 250000);
+   unsigned tick = (unsigned)(menu_driver_get_current_time() / 500000);
    memcpy(ink, ozone->theme->text, sizeof(ink));
    memcpy(accent, ozone->theme_dynamic.cursor_border, sizeof(accent));
    gfx_display_set_alpha(ink, 1.0f);
