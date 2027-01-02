@@ -559,7 +559,7 @@ static void quick_cursor(video_frame_info_t *info, const menu_tiles_theme_t *the
    }
 }
 
-static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font,
+static bool quick_confirm_dialog(video_frame_info_t *info, const font_data_t *font,
       const menu_tiles_theme_t *theme, struct quick_masks *masks, int u, int gap)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -571,11 +571,35 @@ static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font
    int i, hover = -1, y = 2*u;
    float scale = u*0.46f/font->size;
    char line[MENU_LABEL_MAX_LENGTH];
-   const char *text = msg_hash_to_str(MENU_ENUM_SUBLABEL_CLOSE_CONTENT);
+   const char *text;
+   enum msg_hash_enums heading;
 
-   if (room < 2*u || st->dialog_st.confirm_cmd != CMD_EVENT_CLOSE_CONTENT ||
-       st->dialog_st.button_count)
+   if (room < 2*u || st->dialog_st.button_count)
       return false;
+   switch (st->dialog_st.confirm_msg)
+   {
+      case MSG_PRESS_AGAIN_TO_CLOSE_CONTENT:
+         heading = MENU_ENUM_LABEL_VALUE_CLOSE_CONTENT;
+         text = msg_hash_to_str(MENU_ENUM_SUBLABEL_CLOSE_CONTENT);
+         break;
+      case MSG_PRESS_AGAIN_TO_RESET:
+         heading = MENU_ENUM_LABEL_VALUE_RESTART_CONTENT;
+         text = msg_hash_to_str(MSG_PRESS_AGAIN_TO_RESET);
+         break;
+      case MSG_CONFIRM_DELETE_STATE:
+         heading = MENU_ENUM_LABEL_VALUE_DELETE;
+         /* Preserve the exact slot named by the delete action. */
+         text = st->dialog_st.confirm_text;
+         if (!text)
+            return false;
+         break;
+      case MSG_CONFIRM_PORT_RESET:
+         heading = MENU_ENUM_LABEL_VALUE_INPUT_BIND_DEFAULT_ALL;
+         text = msg_hash_to_str(MSG_CONFIRM_PORT_RESET);
+         break;
+      default:
+         return false;
+   }
    menu_dialog_get_buttons(st,&buttons);
    if (!buttons.classic)
       return false;
@@ -586,7 +610,7 @@ static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font
    quick_draw_masks(info,masks);
    gfx_display_flush_batch(disp_get_ptr());
    menu_tile_rect(info,u,u-gap,end-u,gap,theme->accent);
-   strlcpy(line,msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLOSE_CONTENT),sizeof(line));
+   strlcpy(line,msg_hash_to_str(heading),sizeof(line));
    menu_tile_clip(font,line,sizeof(line),room,scale);
    gfx_display_draw_text(font,line,left,u*2/3,info->dims,
          theme->header_text,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
@@ -594,9 +618,10 @@ static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font
    scale = u*0.36f/font->size;
    while (*text && y < (QUICK_ROWS-1)*u)
    {
-      size_t fit = menu_tile_fit(font,text,strlen(text),room,scale);
+      size_t length = strcspn(text,"\n");
+      size_t fit = menu_tile_fit(font,text,length,room,scale);
       size_t n = fit;
-      while (n && text[n] && text[n] != ' ')
+      while (n && n < length && text[n] != ' ')
          n--;
       if (!n)
          n = fit;
@@ -606,7 +631,7 @@ static bool quick_close_dialog(video_frame_info_t *info, const font_data_t *font
       gfx_display_draw_text(font,line,left,y,info->dims,
             theme->text,TEXT_ALIGN_LEFT,scale,false,0.0f,false);
       text += n;
-      while (*text == ' ')
+      while (*text == ' ' || *text == '\n')
          text++;
       y += u*3/5;
    }
@@ -675,7 +700,7 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    end = x+q->width;
    scale = u*0.49f/font->size;
    menu_tiles_viewport(info,true);
-   if (menu_quick_backdrop() && quick_close_dialog(info,font,theme,&masks,u,gap))
+   if (menu_quick_backdrop() && quick_confirm_dialog(info,font,theme,&masks,u,gap))
    {
       quick_dialog_drawn = true;
       menu_tiles_viewport(info,false);
