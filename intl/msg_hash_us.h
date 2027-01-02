@@ -30239,6 +30239,26 @@ MSG_HASH(
    "Unused by core"
    )
 MSG_HASH(
+   MSG_QUICK_UPSCALER_HINT_OFF,
+   "Use the original image without temporal upscaling."
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_HINT_DLSS,
+   "NVIDIA DLSS needs an NVIDIA driver and the DLSS runtime."
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_HINT_FSR,
+   "AMD FidelityFX uses FSR 4 where supported, otherwise FSR 3.1."
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_HINT_XESS,
+   "Intel XeSS uses the XeSS runtime and supports multiple GPU brands."
+   )
+MSG_HASH(
+   MSG_QUICK_UPSCALER_HINT_METALFX,
+   "Apple MetalFX is built into macOS 13 and iOS 16 or later."
+   )
+MSG_HASH(
    MSG_QUICK_UPSCALER_SELECT,
    "Choose an upscaler or select Off to use the original image."
    )

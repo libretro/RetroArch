@@ -7,7 +7,7 @@ struct quick_item
    enum msg_hash_enums id;
    enum menu_button_symbol button;
    float fraction;
-   unsigned slider_type;
+   unsigned slider_type, picker_icon;
    bool checked, favorite, recent, running;
    unsigned file_type;
 };
@@ -34,7 +34,7 @@ struct quick_page
    int split_x, split_left, split_width;
    float focus;
    size_t level;
-   bool pix16, shader_picker, slot_picker, upscaler_picker, preset_browser;
+   bool pix16, shader_picker, slot_picker, preset_browser;
 };
 
 static struct quick_page quick_main, quick_pending, quick_view;
@@ -209,6 +209,33 @@ static enum menu_button_symbol quick_binding_symbol(unsigned type)
    }
 }
 
+#ifdef HAVE_TEMPORAL_UPSCALER
+static void quick_upscaler_status(struct quick_page *q,
+      enum video_temporal_upscaler kind, bool applied)
+{
+   enum msg_hash_enums status = MSG_QUICK_UPSCALER_INACTIVE;
+   switch (video_upscaler_get_status(kind))
+   {
+      case VIDEO_UPSCALER_ACTIVE:
+         status = MSG_QUICK_UPSCALER_ACTIVE;
+         break;
+      case VIDEO_UPSCALER_CORE_UNUSED:
+         status = MSG_QUICK_UPSCALER_CORE;
+         break;
+      case VIDEO_UPSCALER_RUNTIME_MISSING:
+         status = MSG_QUICK_UPSCALER_MISSING;
+         break;
+      default:
+         /* No runtime probe for a highlighted but unselected mode. */
+         if (!applied)
+            return;
+         break;
+   }
+   snprintf(q->preset, sizeof(q->preset), "%s - %s",
+         video_upscaler_name(kind), msg_hash_to_str(status));
+}
+#endif
+
 static void quick_capture(struct quick_item *item, size_t index, char *hint)
 {
    struct menu_row_view entry;
@@ -223,6 +250,7 @@ static void quick_capture(struct quick_item *item, size_t index, char *hint)
    if (hint && entry.sublabel != hint)
       strlcpy(hint, entry.sublabel, MENU_LABEL_MAX_LENGTH);
    item->file_type = entry.type;
+   item->picker_icon = 0;
    item->favorite = item->recent = item->running = false;
    item->slider_type = menu_shader_slider(&entry) ? entry.type : 0;
    item->fraction = item->slider_type ? entry.shader_fraction : 0.0f;
@@ -986,25 +1014,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       enum video_temporal_upscaler kind = (enum video_temporal_upscaler)
             config_get_ptr()->uints.video_temporal_upscaler;
       if (kind && kind < VIDEO_TEMPORAL_UPSCALER_LAST)
-      {
-         enum msg_hash_enums status = MSG_QUICK_UPSCALER_INACTIVE;
-         switch (video_upscaler_get_status(kind))
-         {
-            case VIDEO_UPSCALER_ACTIVE:
-               status = MSG_QUICK_UPSCALER_ACTIVE;
-               break;
-            case VIDEO_UPSCALER_CORE_UNUSED:
-               status = MSG_QUICK_UPSCALER_CORE;
-               break;
-            case VIDEO_UPSCALER_RUNTIME_MISSING:
-               status = MSG_QUICK_UPSCALER_MISSING;
-               break;
-            default:
-               break;
-         }
-         snprintf(q->preset, sizeof(q->preset), "%s - %s",
-               video_upscaler_name(kind), msg_hash_to_str(status));
-      }
+         quick_upscaler_status(q, kind, true);
    }
 #endif
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -1041,7 +1051,6 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    }
 #endif
    q->slot_picker = false;
-   q->upscaler_picker = false;
    if (level && !quick_editor.mode)
    {
       int slot = menu_savestate_row_slot(selected, config_get_ptr()->ints.state_slot, &dropdown);
@@ -1138,24 +1147,36 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          list->list[0].label && string_to_unsigned(list->list[0].label) ==
                MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER)
    {
-      q->upscaler_picker = true;
+      static const struct
+      {
+         unsigned icon;
+         enum msg_hash_enums hint;
+      } modes[VIDEO_TEMPORAL_UPSCALER_LAST] = {
+         { QUICK_ICON_NATIVE,  MSG_QUICK_UPSCALER_HINT_OFF },
+         { QUICK_ICON_DLSS,    MSG_QUICK_UPSCALER_HINT_DLSS },
+         { QUICK_ICON_FSR,     MSG_QUICK_UPSCALER_HINT_FSR },
+         { QUICK_ICON_XESS,    MSG_QUICK_UPSCALER_HINT_XESS },
+         { QUICK_ICON_METALFX, MSG_QUICK_UPSCALER_HINT_METALFX }
+      };
       for (i = 0; i < col->count; i++)
       {
          struct quick_item *item = &col->items[i];
          size_t mode = list->list[col->start + i].entry_idx;
-         if (!mode || mode >= VIDEO_TEMPORAL_UPSCALER_LAST)
+         enum video_temporal_upscaler kind = (enum video_temporal_upscaler)mode;
+         if (mode >= VIDEO_TEMPORAL_UPSCALER_LAST)
             continue;
-         if (i == col->focus && config_get_ptr()->bools.menu_show_sublabels)
+         item->picker_icon = modes[mode].icon;
+         item->running = item->checked;
+         item->value[0] = 0;
+         if (i == col->focus)
          {
-            strlcpy(q->hint, item->title, sizeof(q->hint));
-            if (!video_upscaler_wanted())
-            {
-               strlcat(q->hint, "   ", sizeof(q->hint));
-               strlcat(q->hint, msg_hash_to_str(MSG_QUICK_UPSCALER_UNUSED), sizeof(q->hint));
-            }
+            if (mode)
+               quick_upscaler_status(q, kind, item->checked);
+            if (config_get_ptr()->bools.menu_show_sublabels)
+               strlcpy(q->hint, msg_hash_to_str(modes[mode].hint), sizeof(q->hint));
          }
-         strlcpy(item->title, video_upscaler_name((enum video_temporal_upscaler)mode),
-               sizeof(item->title));
+         if (mode)
+            strlcpy(item->title, video_upscaler_name(kind), sizeof(item->title));
       }
    }
 #endif

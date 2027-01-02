@@ -1,6 +1,8 @@
 static unsigned quick_glyph(const struct quick_item *item)
 {
    enum msg_hash_enums id = item->id;
+   if (item->picker_icon)
+      return item->picker_icon;
    if (item->file_type == FILE_TYPE_DIRECTORY || item->file_type == FILE_TYPE_PARENT_DIRECTORY)
       return QUICK_ICON_FOLDER;
    if (item->file_type == FILE_TYPE_SHADER_PRESET)
@@ -169,7 +171,15 @@ static void quick_icon(void *ctx,
       { 0, 256, 384, 192, 97, 51, 30, 12, 0 },
       { 0, 15, 511, 257, 257, 257, 257, 511, 0 },
       { 480, 384, 320, 32, 16, 8, 5, 3, 15 },
-      { 0, 0, 128, 479, 128, 31, 0, 511, 0 }
+      { 0, 0, 128, 479, 128, 31, 0, 511, 0 },
+      { 16, 56, 84, 16, 16, 16, 84, 56, 16 },
+      { 0, 8, 24, 48, 96, 48, 24, 8, 0 },
+      { 16, 16, 16, 16, 511, 16, 16, 16, 16 },
+      { 0, 511, 257, 257, 273, 257, 257, 511, 0 },
+      { 0, 387, 387, 68, 56, 68, 387, 387, 0 },
+      { 16, 40, 68, 130, 273, 40, 68, 130, 257 },
+      { 481, 258, 324, 40, 16, 40, 324, 258, 481 },
+      { 16, 56, 84, 146, 511, 146, 84, 56, 16 }
    };
    int i, j;
    if (shape >= ARRAY_SIZE(shapes))
@@ -246,7 +256,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       int inset = gap + (int)((1.0f-grow)*gap);
       int y = (col->pinned && i == col->count-1 ? QUICK_ROWS : i+1)*u;
       int icon = MAX(10,(int)(u*(0.56f+0.12f*grow)));
-      bool choice = active && (quick_view.shader_picker || quick_view.slot_picker || quick_view.upscaler_picker);
+      bool choice = active && (quick_view.shader_picker || quick_view.slot_picker);
       unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
       bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
       int padding = metadata ? u/3 : u;
@@ -666,7 +676,7 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
          bool pass = item->id == MENU_ENUM_LABEL_VIDEO_SHADER_PASS;
          char compact[sizeof(item->title)];
          const char *caption = item->title;
-         bool choice = active && (q->shader_picker || q->slot_picker || q->upscaler_picker);
+         bool choice = active && (q->shader_picker || q->slot_picker);
          bool metadata = !choice && item->id == MENU_ENUM_LABEL_CORE_INFO_ENTRY;
          bool meter = item->slider_type && active && width >= 3*u;
          int padding = meter ? MAX(3,u/4) : metadata ? u/3 : u;

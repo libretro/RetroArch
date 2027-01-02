@@ -177,6 +177,45 @@ static void menu_quick_mask(struct texture_image *image, unsigned glyph, unsigne
          QM_LINE(35,40,46,51,3);
          QM_LINE(57,40,46,51,3);
          break;
+      case QUICK_ICON_NATIVE:
+         QM_BOX(32,32,26,20,5,false);
+         QM_BOX(32,32,20,14,1,true);
+         QM_BOX(32,32,6,6,1,false);
+         break;
+      case QUICK_ICON_DLSS:
+         QM_LINE(11,19,32,32,2.5);
+         QM_LINE(11,45,32,32,2.5);
+         QM_LINE(32,32,53,19,2.5);
+         QM_LINE(32,32,53,45,2.5);
+         QM_DISC(11,19,6,false);
+         QM_DISC(11,45,6,false);
+         QM_DISC(53,19,6,false);
+         QM_DISC(53,45,6,false);
+         QM_DISC(32,32,9,false);
+         QM_DISC(32,32,3,true);
+         break;
+      case QUICK_ICON_FSR:
+         QM_LINE(10,30,32,11,3.5);
+         QM_LINE(32,11,54,30,3.5);
+         QM_LINE(10,51,32,32,3.5);
+         QM_LINE(32,32,54,51,3.5);
+         break;
+      case QUICK_ICON_XESS:
+         QM_LINE(11,11,53,53,3);
+         QM_LINE(11,53,53,11,3);
+         QM_LINE(37,11,53,11,3);
+         QM_LINE(53,11,53,27,3);
+         QM_LINE(37,53,53,53,3);
+         QM_LINE(53,53,53,37,3);
+         break;
+      case QUICK_ICON_METALFX:
+         QM_LINE(32,6,57,32,3);
+         QM_LINE(57,32,32,58,3);
+         QM_LINE(32,58,7,32,3);
+         QM_LINE(7,32,32,6,3);
+         QM_LINE(9,32,55,32,2.5);
+         QM_LINE(32,8,32,56,2.5);
+         break;
       case QUICK_ICON_CHECK:
          QM_LINE(10,32,25,47,5);
          QM_LINE(25,47,54,16,5);
