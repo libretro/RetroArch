@@ -45,8 +45,10 @@ static size_t quick_root_depth;
 static int quick_press = -1;
 static struct
 {
-   bool bar, moved, sorting;
-   retro_time_t scroll_at;
+   bool bar, moved, sorting, braking;
+   retro_time_t scroll_at, last_motion, released;
+   int last_y, glide;
+   float speed;
    int y, offset;
    size_t start, index;
 } quick_drag;
@@ -190,6 +192,7 @@ static void quick_sort_drag_end(bool commit);
 void menu_quick_hide(void)
 {
    quick_sort_drag_end(false);
+   quick_drag.glide = 0;
 #ifdef HAVE_TEMPORAL_UPSCALER
    if (quick_main.upscale_compare)
       quick_upscale_preview(false, false);
@@ -724,6 +727,8 @@ bool menu_quick_edit_action(enum menu_action *input)
    enum menu_action action = *input;
    size_t i;
    int index = quick_editor.index;
+   if (action != MENU_ACTION_NOOP)
+      quick_drag.glide = 0;
    if (quick_drag.sorting && action != MENU_ACTION_NOOP)
    {
       if (action == MENU_ACTION_CANCEL)
@@ -1011,6 +1016,26 @@ static void quick_drag_to(struct menu_state *st, const struct quick_column *col,
          last + rows - 1 : first + rows/2);
 }
 
+/* Sample recent motion in pixels per microsecond. A pause or reversal
+ * discards the old velocity, including when a swipe ends in a hold. */
+static void quick_track_touch(int y, retro_time_t now)
+{
+   retro_time_t elapsed = now - quick_drag.last_motion;
+   int delta = y - quick_drag.last_y;
+   if (!delta || elapsed <= 0)
+      return;
+   if (elapsed > 100000)
+      quick_drag.speed = 0.0f;
+   else
+   {
+      float speed = (float)delta / MAX(elapsed, 4000);
+      quick_drag.speed = speed * quick_drag.speed > 0.0f
+            ? 0.6f * speed + 0.4f * quick_drag.speed : speed;
+   }
+   quick_drag.last_motion = now;
+   quick_drag.last_y = y;
+}
+
 static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, bool software)
 {
    struct quick_page *q = &quick_main;
@@ -1084,6 +1109,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (changed)
    {
       quick_sort_drag_end(false);
+      quick_drag.glide = 0;
       quick_start_edge = menu_quick_active() && q->dims == dims
             ? q->left + q->slide + q->width : 0;
       quick_opened = now;
@@ -1096,8 +1122,29 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       if (quick_drag.sorting)
          quick_sort_drag_to(col, q->row, VIDEO_POS_Y(pos));
       else
+      {
+         if (!quick_drag.bar && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+            quick_track_touch(VIDEO_POS_Y(pos), now);
          quick_drag_to(st, col, q->row, VIDEO_POS_Y(pos));
+      }
       selected = quick_custom_list() ? (size_t)quick_editor.index : st->selection_ptr;
+   }
+   else if (quick_drag.glide)
+   {
+      retro_time_t elapsed = now - quick_drag.released;
+      if (elapsed < 0 || col->total != list->size || quick_custom_list())
+         quick_drag.glide = 0;
+      else
+      {
+         /* Integrate linear deceleration from the release position. */
+         float t = MIN(1.0f, elapsed / 300000.0f);
+         int y = quick_drag.last_y + (int)(quick_drag.glide * t * (2.0f-t));
+         quick_drag_to(st, col, q->row, y);
+         selected = st->selection_ptr;
+         if (t >= 1.0f || (!selected && quick_drag.glide > 0) ||
+               (selected + 1 + col->pinned >= list->size && quick_drag.glide < 0))
+            quick_drag.glide = 0;
+      }
    }
    if (quick_overwrite_until && (now >= quick_overwrite_until ||
          quick_overwrite_slot != config_get_ptr()->ints.state_slot ||
@@ -1620,7 +1667,13 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          return true;
       }
       quick_drag.bar = quick_drag.moved = false;
-      quick_drag.y = y;
+      /* A tap brakes the list without activating the row underneath.
+       * Keep tracking the press so a second swipe can start immediately. */
+      quick_drag.braking = quick_drag.glide && hit >= 0;
+      quick_drag.glide = 0;
+      quick_drag.last_motion = menu_driver_get_current_time();
+      quick_drag.speed = 0.0f;
+      quick_drag.last_y = quick_drag.y = y;
       quick_drag.start = col->start;
       quick_drag.index = custom ? (size_t)quick_editor.index : st->selection_ptr;
       if (col->total > (size_t)col->count && x >= edge - reach && x < edge &&
@@ -1656,9 +1709,27 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)))
    {
       quick_drag_to(st, col, q->row, y);
+      if (!custom && !quick_drag.bar && col->total > (size_t)col->count &&
+            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+            (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN))
+      {
+         retro_time_t now = menu_driver_get_current_time();
+         int limit = 6*q->row;
+         quick_track_touch(y, now);
+         if (now - quick_drag.last_motion < 80000 &&
+               (y-quick_drag.y)*quick_drag.speed > 0.0f)
+         {
+            int distance = (int)(quick_drag.speed * 150000.0f);
+            quick_drag.released = now;
+            if (abs(distance) >= q->row/2 &&
+                  (distance > 0 ? st->selection_ptr > 0 :
+                   st->selection_ptr + 1 + col->pinned < list->size))
+               quick_drag.glide = MAX(-limit, MIN(limit, distance));
+         }
+      }
       return true;
    }
-   if (press != hit || hit >= col->count || st->selection_ptr >= list->size ||
+   if (quick_drag.braking || press != hit || hit >= col->count || st->selection_ptr >= list->size ||
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
       return true;
    if (hit == QUICK_HIT_COMPARE || hit == QUICK_HIT_FAVORITE)
