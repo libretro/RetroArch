@@ -339,7 +339,21 @@ struct quick_stamp
    uintptr_t texture;
    int x, y, side;
    unsigned tint;
+   int cell;
 };
+
+static const unsigned quick_cells[] = {
+   QUICK_ICON_STOP, QUICK_ICON_SAVE, QUICK_ICON_RESET, QUICK_ICON_OPTIONS
+};
+
+static int quick_cell(unsigned glyph)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(quick_cells); i++)
+      if (quick_cells[i] == glyph)
+         return (int)i;
+   return -1;
+}
 
 /* Leading icons occupy separate cells across at most three columns.
  * Only the active column has arrows, drawn after the leading icons. */
@@ -348,6 +362,56 @@ struct quick_masks
    struct quick_stamp icons[3 * QUICK_ROWS], arrows[QUICK_ROWS];
    int nicons, narrows, right;
 };
+
+/* Pack up to four atlas stamps per strip. The repeated vertices
+ * between rectangles form degenerate triangles. */
+static void quick_draw_cells(video_frame_info_t *info, struct quick_masks *masks,
+      int first)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   gfx_display_ctx_draw_t draw = {0};
+   struct video_coords coords = {0};
+   float xy[48], uv[48], rgba[96];
+   int i, n = 0;
+   int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
+   coords.vertex = xy;
+   coords.tex_coord = uv;
+   coords.color = rgba;
+   draw.coords = &coords;
+   draw.texture = masks->icons[first].texture;
+   draw.dims = info->dims;
+   draw.scale_factor = 1.0f;
+   for (i = first; i < masks->nicons && n < 4; i++)
+   {
+      struct quick_stamp *s = &masks->icons[i];
+      int v;
+      if (s->texture != draw.texture)
+         continue;
+      for (v = n ? -1 : 0; v <= 4; v++)
+      {
+         int k = n*6+v;
+         int corner = v < 0 ? 0 : MIN(v,3);
+         int right = corner & 1;
+         int bottom = corner < 2;
+         xy[2*k]   = (float)(s->x+right*s->side)/w;
+         xy[2*k+1] = (float)(h-s->y-bottom*s->side)/h;
+         uv[2*k]   = ((s->cell&1)+right)*0.5f;
+         uv[2*k+1] = ((s->cell>>1)+bottom)*0.5f;
+         rgba[4*k]   = (s->tint>>16)/255.0f;
+         rgba[4*k+1] = ((s->tint>>8)&255)/255.0f;
+         rgba[4*k+2] = (s->tint&255)/255.0f;
+         rgba[4*k+3] = 1.0f;
+      }
+      n++;
+      s->texture = 0;
+   }
+   coords.vertices = n*6-2;
+   gfx_display_draw(disp->dispctx,&draw,info->userdata,info->dims);
+   disp->stats.v[GFX_DISPLAY_STAT_QUADS] += n;
+   disp->stats.v[GFX_DISPLAY_STAT_BATCHES]++;
+   if ((unsigned)n > disp->stats.v[GFX_DISPLAY_STAT_BATCH_MAX])
+      disp->stats.v[GFX_DISPLAY_STAT_BATCH_MAX] = n;
+}
 
 static void quick_draw_masks(video_frame_info_t *info, struct quick_masks *masks)
 {
@@ -358,6 +422,11 @@ static void quick_draw_masks(video_frame_info_t *info, struct quick_masks *masks
       uintptr_t texture = masks->icons[i].texture;
       if (!texture)
          continue;
+      if (masks->icons[i].cell >= 0)
+      {
+         quick_draw_cells(info,masks,i);
+         continue;
+      }
       for (j = i; j < masks->nicons; j++)
       {
          struct quick_stamp *stamp = &masks->icons[j];
@@ -418,7 +487,9 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
       {
          unsigned tint = selected ? ink >> 8 : menu_tiles_mix_color(theme->accent,ink >> 8,30);
          unsigned glyph = choice ? QUICK_ICON_CHECK : quick_glyph(item);
-         uintptr_t texture = item->button != MENU_SYMBOL_NONE
+         uintptr_t atlas = GFX_SURFACE_HANDLE(theme->quick_atlas);
+         int cell = atlas && item->button == MENU_SYMBOL_NONE ? quick_cell(glyph) : -1;
+         uintptr_t texture = cell >= 0 ? atlas : item->button != MENU_SYMBOL_NONE
                ? menu_button_texture(item->button, (float)MIN(icon,120))
                : GFX_SURFACE_HANDLE(theme->quick[glyph]);
          int stripe = selected && active ? gap : 0;
@@ -469,6 +540,7 @@ static const char *quick_column_draw(video_frame_info_t *info, const font_data_t
          {
             struct quick_stamp *stamp = &masks->icons[masks->nicons++];
             stamp->texture = texture;
+            stamp->cell = cell;
             stamp->x = left+(u-icon)/2;
             stamp->y = y+(u-icon)/2;
             stamp->side = icon;

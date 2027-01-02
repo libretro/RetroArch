@@ -112,6 +112,7 @@ typedef struct menu_tiles_theme
    void (*draw_scrollbar)(void *userdata, video_frame_info_t *info,
          int right, int y, unsigned width, unsigned height, bool dragging, bool moving);
    struct gfx_surface *quick[QUICK_ICON_COUNT];
+   struct gfx_surface *quick_atlas;
 } menu_tiles_theme_t;
 
 void menu_quick_icons_init(menu_tiles_theme_t *theme);

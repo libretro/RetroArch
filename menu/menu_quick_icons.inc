@@ -395,6 +395,56 @@ void menu_quick_icons_init(menu_tiles_theme_t *theme)
 }
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+#ifdef HAVE_THREADS
+struct quick_atlas_build
+{
+   unsigned side;
+   uint32_t *pixels;
+};
+
+static void quick_render_cell(unsigned i, void *data)
+{
+   struct quick_atlas_build *build = (struct quick_atlas_build*)data;
+   struct texture_image image = {0};
+   unsigned y, side = build->side;
+   uint32_t *dst = build->pixels + (i&1)*side + (i>>1)*side*side*2;
+   image.pixels = build->pixels + 4*side*side + i*MENU_ART_SIZE*MENU_ART_SIZE;
+   menu_quick_mask(&image,quick_cells[i],side);
+   for (y = 0; y < side; y++)
+      memcpy(dst+y*side*2,image.pixels+y*side,side*sizeof(*dst));
+}
+
+/* Only pack the four well-padded root glyphs, and only when all four
+ * are needed. Their transparent margins isolate neighbouring mip levels. */
+static void quick_build_atlas(menu_tiles_theme_t *theme, const bool *wanted)
+{
+   gfx_display_ctx_driver_t *ctx = disp_get_ptr()->dispctx;
+   struct quick_atlas_build build;
+   struct texture_image image = {0};
+   unsigned i;
+   if (!ctx || !ctx->handles_vertex_strip || !image_texture_set_has_pool() ||
+         (ctx->type != GFX_VIDEO_DRIVER_VULKAN && ctx->type != GFX_VIDEO_DRIVER_OPENGL))
+      return;
+   for (i = 0; i < ARRAY_SIZE(quick_cells); i++)
+      if (!wanted[quick_cells[i]] || theme->quick[quick_cells[i]])
+         return;
+   build.side = MIN(128,menu_icon_limit(QUICK_ICON_COUNT));
+   if (build.side != 64 && build.side != 128)
+      return;
+   if (!gfx_surface_still(&theme->quick_atlas,gfx_display_texture_filter()))
+      return;
+   build.pixels = (uint32_t*)malloc(4*(build.side*build.side+
+            MENU_ART_SIZE*MENU_ART_SIZE)*sizeof(uint32_t));
+   if (!build.pixels)
+      return;
+   image_texture_set_run_pooled(ARRAY_SIZE(quick_cells),quick_render_cell,&build);
+   image.pixels = build.pixels;
+   image.width = image.height = 2*build.side;
+   gfx_surface_submit_stills_now(&theme->quick_atlas,&image,1,menu_icon_load_masks);
+   free(build.pixels);
+}
+#endif
+
 static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
 {
    const struct quick_page *q = &quick_main;
@@ -428,6 +478,13 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
             wanted[quick_glyph(item)] = true;
       }
    }
+#ifdef HAVE_THREADS
+   if (!GFX_SURFACE_HANDLE(theme->quick_atlas))
+      quick_build_atlas(theme,wanted);
+   if (GFX_SURFACE_HANDLE(theme->quick_atlas))
+      for (c = 0; c < ARRAY_SIZE(quick_cells); c++)
+         wanted[quick_cells[c]] = false;
+#endif
    /* Scrolling usually exposes just one new icon. Reserve a canvas
     * only for each missing mask, up to the normal batch limit. */
    for (glyph = 0; glyph < QUICK_ICON_COUNT; glyph++)
@@ -464,6 +521,8 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
          if (!cbs)
             continue;
          glyph = quick_action_glyph((enum msg_hash_enums)cbs->enum_idx);
+         if (GFX_SURFACE_HANDLE(theme->quick_atlas) && quick_cell(glyph) >= 0)
+            continue;
          /* Do not start a batch until the next row needs an icon. */
          if (!missing && GFX_SURFACE_HANDLE(theme->quick[glyph]))
             break;
@@ -518,4 +577,6 @@ void menu_quick_icons_free(menu_tiles_theme_t *theme)
       gfx_surface_free(theme->quick[i]);
       theme->quick[i] = NULL;
    }
+   gfx_surface_free(theme->quick_atlas);
+   theme->quick_atlas = NULL;
 }
