@@ -2061,7 +2061,7 @@ static void winraw_publish_pointers(winraw_input_t *wr)
       enum winraw_mouse_position_source source;
 
       /* the frame's motion, both halves in one take */
-      dlt = retro_atomic_exchange_int(&g_mice[i].dlt, 0);
+      dlt = winraw_mouse_take_pending(&g_mice[i].dlt);
       dx  = VIDEO_POS_X(dlt);
       dy  = VIDEO_POS_Y(dlt);
 
@@ -2125,7 +2125,7 @@ static void winraw_publish_pointers(winraw_input_t *wr)
          g_mice[i].window.generation = 0;
       }
 
-      wheel = retro_atomic_exchange_int(&g_mice[i].whl, 0);
+      wheel = winraw_mouse_take_pending(&g_mice[i].whl);
       held  = winraw_mouse_buttons_snapshot(&g_mice[i].buttons, wr->kb_focus);
       /* Drain every mouse, but only write frames the frontend lent us. */
       if (i >= count)
@@ -2284,7 +2284,7 @@ static void winraw_poll(void *data)
          wr->rect_delay  = 0;
       }
    }
-   else if (retro_atomic_exchange_int(&wr->map_pending, 0))
+   else if (winraw_mouse_take_pending(&wr->map_pending))
       winraw_init_mouse_xy_mapping(wr);
 
    /* Sync coordinates when window regains focus */

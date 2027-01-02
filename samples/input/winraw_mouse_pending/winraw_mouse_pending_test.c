@@ -3,6 +3,17 @@
 
 static retro_atomic_int_t cursor_pending, absolute_pending;
 static unsigned exchanges, inject_after;
+static int inject_on_load;
+static int test_load(retro_atomic_int_t *value)
+{
+   int result = retro_atomic_load_relaxed_int(value);
+   if (inject_on_load)
+   {
+      retro_atomic_store_release_int(value, inject_on_load);
+      inject_on_load = 0;
+   }
+   return result;
+}
 static void after_drain(void)
 {
    exchanges++;
@@ -20,6 +31,8 @@ static void test_clear(retro_atomic_int_t *value, int replacement)
    retro_atomic_store_relaxed_int(value, replacement);
    after_drain();
 }
+#undef retro_atomic_load_relaxed_int
+#define retro_atomic_load_relaxed_int test_load
 #undef retro_atomic_exchange_int
 #define retro_atomic_exchange_int test_exchange
 #undef retro_atomic_store_relaxed_int
@@ -55,6 +68,16 @@ int main(void)
    CHECK(take() == WINRAW_MOUSE_DELTA, "cursor request repeated");
    setup(0, 0, 0);
    CHECK(take() == WINRAW_MOUSE_DELTA, "idle mouse changed source");
+   CHECK(!exchanges, "idle poll wrote empty flags");
+   inject_on_load = 1;
+   CHECK(!winraw_mouse_take_pending(&absolute_pending) && !exchanges,
+         "empty load cleared a later report");
+   CHECK(take() == WINRAW_MOUSE_ABSOLUTE && exchanges == 1,
+         "report after an empty poll was not taken once");
+   retro_atomic_store_release_int(&absolute_pending, 1);
+   inject_on_load = 3;
+   CHECK(winraw_mouse_take_pending(&absolute_pending) == 3,
+         "exchange lost bits added after the initial load");
    setup(1, 0, 1);
    CHECK(take() == WINRAW_MOUSE_CURSOR, "cursor priority changed during drain");
    inject_after = 0;
