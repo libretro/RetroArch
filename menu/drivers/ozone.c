@@ -12615,6 +12615,14 @@ static void ozone_player_volume_action(ozone_player_t *p, enum menu_action actio
 }
 #endif
 
+bool ozone_player_has_focus(const void *userdata)
+{
+   const ozone_handle_t *ozone = (const ozone_handle_t*)userdata;
+   return ozone && ozone->player.active && ozone->player.focus
+         && !ozone->more_open && !ozone->home.context.count
+         && !ozone->dropdown.depth && !ozone->classic_editor.open;
+}
+
 static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
 {
    ozone_player_t *p = &ozone->player;
@@ -13894,7 +13902,7 @@ static int ozone_menu_entry_action(
    if (ozone->player.active && !ozone->more_open && !ozone->home.context.count
          && !menu_input_dialog_get_display_kb() && ozone_player_action(ozone, action))
    {
-      if (action != MENU_ACTION_NOOP && ozone_views_open(ozone))
+      if (action != MENU_ACTION_NOOP)
       {
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
          ozone->net_press = 0;
@@ -16515,7 +16523,7 @@ static void ozone_render(void *data,
     * - Showing fullscreen thumbnails
     * - On-screen keyboard is active
     * - A message box is being displayed */
-   pointer_enabled = !ozone->more_open
+   pointer_enabled = !ozone->more_open && !ozone_player_has_focus(ozone)
          &&
               (ozone->flags  & OZONE_FLAG_CURSOR_MODE)
          && (!(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
@@ -16595,11 +16603,9 @@ static void ozone_render(void *data,
 #endif
    if (pointer_enabled && ozone_views_open(ozone))
    {
-      if (!ozone->player.focus
 #ifdef HAVE_GFX_WIDGETS
-            && !ozone->views_edit.mode
+      if (!ozone->views_edit.mode)
 #endif
-         )
       {
          ozone->views_columns = 0;
          ozone_net_focus(ozone, ozone_views_hit(ozone,

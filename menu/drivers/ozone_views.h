@@ -691,10 +691,10 @@ static bool ozone_player_pointer(ozone_handle_t *ozone, int x, int y, bool down,
       else
          target = OZ_PLAYER_QUEUE_CLOSE;
    }
-   /* A card tap outside the controls must never become OK on the
-    * focused player command (which may be Stop). */
-   if (!target && p->active && p->focus && ozone_views_open(ozone)
-         && ozone_views_hit(ozone, x, y) >= 0)
+   /* Dismiss the focused player before letting a tap activate the
+    * menu underneath. Never turn a background tap into Stop. */
+   if (!target && ozone_player_has_focus(ozone)
+         && !menu_input_dialog_get_display_kb())
       target = OZ_PLAYER_FOCUS;
    if (down)
    {

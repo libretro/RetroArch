@@ -3571,6 +3571,43 @@ static void check_video_views(ozone_handle_t *ozone)
                views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_UP, MENU_ACTION_UP);
                CHECK(menu->selection_ptr == i, "Portrait rows preserve the layout column");
             }
+            {
+               void *saved_data = menu->userdata;
+               menu->userdata = ozone;
+               menu_rows_append(&stack, "", "settings", 0, 0, 0);
+               menu->selection_ptr = 2;
+               ozone->player.active = true;
+               ozone->player.focus = 2;
+               CHECK(!ozone_views_open(ozone) && ozone_player_has_focus(ozone),
+                     "Player owns navigation outside Video Views");
+#ifdef HAVE_AUDIOMIXER
+               {
+                  unsigned volume = settings->uints.media_player_side_volume;
+                  settings->uints.media_player_side_volume = 60;
+                  ozone->player.focus = 4;
+                  settings->bools.media_player_split_queue = false;
+                  views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_LEFT, MENU_ACTION_LEFT);
+                  CHECK(settings->uints.media_player_side_volume == 55,
+                        "A background Off switch cannot block volume down");
+                  settings->bools.media_player_split_queue = true;
+                  views_pad(ozone, RETRO_DEVICE_ID_JOYPAD_RIGHT, MENU_ACTION_RIGHT);
+                  CHECK(settings->uints.media_player_side_volume == 60
+                        && settings->bools.media_player_split_queue,
+                        "A background On switch cannot block volume up");
+                  settings->uints.media_player_side_volume = volume;
+                  settings->bools.media_player_split_queue = false;
+               }
+#endif
+               ozone->player.focus = 2;
+               CHECK(ozone_player_pointer(ozone, 20, 200, true, false)
+                     && ozone_player_pointer(ozone, 20, 200, false, true)
+                     && !ozone_player_has_focus(ozone) && ozone->player.active
+                     && menu->selection_ptr == 2,
+                     "Background tap returns to the same menu entry without stopping");
+               ozone->player.active = false;
+               menu_rows_pop(&stack, NULL);
+               menu->userdata = saved_data;
+            }
             menu->driver_ctx = driver;
             hotkey->joykey = old_key;
             menu->flags = old_flags;

@@ -15071,13 +15071,14 @@ unsigned menu_event(
       RETRO_DEVICE_ID_JOYPAD_Y
    };
 
-   bool views_grid = false;
+   bool views_navigation = false;
 #ifdef HAVE_OZONE
    if (menu_st->driver_ctx == &menu_ctx_ozone && menu_st->entries.list)
    {
       const char *label = NULL;
       menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
-      views_grid = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR);
+      views_navigation = ozone_player_has_focus(menu_st->userdata)
+            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_VIEWS_LIST_STR);
    }
 #endif
 
@@ -15476,7 +15477,7 @@ unsigned menu_event(
       navigation_reset_delay        = true;
 
       /* Store first direction in order to block "diagonals" */
-      if (views_grid && navigation_initial != navigation_current
+      if (views_navigation && navigation_initial != navigation_current
             && !(navigation_current & (navigation_current - 1))
             && (navigation_current & ((1U << RETRO_DEVICE_ID_JOYPAD_UP)
                | (1U << RETRO_DEVICE_ID_JOYPAD_DOWN)
@@ -15789,9 +15790,9 @@ unsigned menu_event(
             ok_trigger = ok_trigger_release;
       }
 
-      /* Video Views uses Left/Right for focus even on boolean cards.
-       * Only OK changes the layout. */
-      if (switch_current && views_grid)
+      /* The grid and side player own Left/Right independently of
+       * the boolean value of the selected menu entry. */
+      if (switch_current && views_navigation)
          switch_trigger = 1;
       else if (switch_current)
       {

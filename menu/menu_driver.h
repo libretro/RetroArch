@@ -2472,6 +2472,9 @@ void menu_dialog_confirm(struct menu_state *menu_st);
 extern const menu_ctx_driver_t *menu_ctx_drivers[];
 
 extern menu_ctx_driver_t menu_ctx_ozone;
+#ifdef HAVE_OZONE
+bool ozone_player_has_focus(const void *userdata);
+#endif
 #if defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
 bool ozone_game_media_showing(void);
 unsigned ozone_game_media_area(unsigned dims, bool *media_first);
