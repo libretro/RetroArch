@@ -2574,6 +2574,19 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                         info->dims, progress, NULL);
                }
                room -= line + pad;
+               /* Keep the direction alone when the localized button
+                * name would crowd the filename. */
+               if (room > 7 * line)
+               {
+                  const char *key = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_START);
+                  int width = font_driver_get_message_width(font->font, key, strlen(key), 1.0f);
+                  if (width > 0 && (unsigned)width + pad <= room - 7 * line)
+                  {
+                     gfx_widgets_draw_text(font, key, left + room, baseline, info->dims,
+                           0x40ffdaff, TEXT_ALIGN_RIGHT, true);
+                     room -= (unsigned)width + pad;
+                  }
+               }
             }
          }
          /* The cursor can move independently of the current track. */
