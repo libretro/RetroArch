@@ -144,11 +144,14 @@ def main():
             font = (HERE / "font_mock.m").read_text(encoding="utf-8")
             for marker, start, end in (
                 ("SHADERS", "enum metal_font_shader\n{", "};"),
-                ("RESULT", "@interface RArchMetalPlasticPipeline", "#endif\n@end"),
+                ("RESULT", "@interface RArchMetalRenderPipeline", "#endif\n@end"),
                 ("DESCRIPTOR", "static MTLRenderPipelineDescriptor *metal_sprite_descriptor(", "\n}"),
                 ("LAYER", "static bool metal_apply_hdr_layer_config(", "\n}"),
                 ("HDR", "static bool metal_context_init_hdr_pipelines(", "\n}"),
                 ("MENU", "static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_requested)\n{", "\n}"),
+                ("COMPILE", "static void metal_compile_render_pipeline(", "\n}"),
+                ("VIEW_DESC", "static MTLRenderPipelineDescriptor *metal_views_descriptor(", "\n}"),
+                ("MEDIA_PIPE", "static id<MTLRenderPipelineState> metal_media_pipeline(", "\n}"),
                 ("PLASTIC", "static id<MTLRenderPipelineState> metal_plastic_pipeline(", "\n}"),
                 ("STOCK", "static id<MTLRenderPipelineState> metal_context_stock_shader(", "\n}"),
                 ("PIPELINE", "static id<MTLRenderPipelineState> metal_font_pipeline(", "\n}"),

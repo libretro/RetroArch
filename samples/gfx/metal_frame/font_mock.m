@@ -46,7 +46,10 @@ enum { MTLPixelFormatRGB10A2Unorm = 20 };
 @synthesize pixelFormat, blendingEnabled, sourceAlphaBlendFactor, sourceRGBBlendFactor;
 @synthesize destinationAlphaBlendFactor, destinationRGBBlendFactor;
 @end
-@interface MTLRenderPipelineDescriptor : NSObject
+@protocol MTLLibrary <NSObject>
+- (id)newFunctionWithName:(NSString *)name;
+@end
+@interface MTLRenderPipelineDescriptor : NSObject <MTLLibrary>
 {
    id vertex, fragment;
    MTLRenderPipelineColorAttachmentDescriptor *attachments[1];
@@ -79,7 +82,14 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
       completionHandler:(Completion)handler
 {
    assert(!pending);
-   assert([psd.fragmentFunction isEqual:requests ? @"xmb_plastic_fragment" : @"xmb_font_fragment"]);
+   if (requests < 3)
+      assert([psd.fragmentFunction isEqual:requests ? @"xmb_plastic_fragment" : @"xmb_font_fragment"]);
+   else
+   {
+      assert([psd.fragmentFunction isEqual:requests == 3 ? @"views_rect" : @"views_media"]);
+      assert(psd.colorAttachments[0].pixelFormat == (requests == 3
+               ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Float));
+   }
    requests++;
    pending = Block_copy(handler);
 }
@@ -87,7 +97,7 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
 
 typedef struct {
    MTLRenderPipelineDescriptor *library, *device;
-   RArchMetalPlasticPipeline *plastic[2][2];
+   RArchMetalRenderPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    id states[2][2], states_f16[2][2];
    id samplers[1], linear_state_f16;
@@ -121,6 +131,16 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 #define RARCH_WARN(...) ((void)0)
 /* HDR */
 /* MENU */
+typedef int MTLBlendFactor;
+enum { MTLBlendFactorZero = 0 };
+typedef struct {
+   metal_context_t *context;
+   RArchMetalRenderPipeline *media_pipeline[2];
+   id rect;
+} metal_views_t;
+/* COMPILE */
+/* VIEW_DESC */
+/* MEDIA_PIPE */
 /* PLASTIC */
 /* STOCK */
 /* PIPELINE */
@@ -383,6 +403,20 @@ int main(void)
       assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, true)
             isEqual:@"plastic HDR"]);
       assert(requests == 3);
+      {
+         metal_views_t vs = {0};
+         vs.context = &ctx;
+         assert(!metal_media_pipeline(&vs, false));
+         assert(!metal_media_pipeline(&vs, false));
+         complete(@"SDR");
+         assert([(id)metal_media_pipeline(&vs, false) isEqual:@"SDR"]);
+         assert(!metal_media_pipeline(&vs, true));
+         complete(nil);
+         assert(!metal_media_pipeline(&vs, true));
+         assert(requests == 5);
+         [vs.media_pipeline[0] release];
+         [vs.media_pipeline[1] release];
+      }
       for (i = 0; i < 2; i++)
          for (j = 0; j < 2; j++)
             [ctx.plastic[i][j] release];

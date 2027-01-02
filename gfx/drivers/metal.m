@@ -1330,7 +1330,7 @@ static void metal_effect_free(metal_effect_t *fx)
 
 /* The completion block owns this result independently of the context.
  * Publish once, after the pipeline has been retained. */
-@interface RArchMetalPlasticPipeline : NSObject
+@interface RArchMetalRenderPipeline : NSObject
 {
 @public
    bool ready;
@@ -1338,7 +1338,7 @@ static void metal_effect_free(metal_effect_t *fx)
 }
 @end
 
-@implementation RArchMetalPlasticPipeline
+@implementation RArchMetalRenderPipeline
 #if !__has_feature(objc_arc)
 - (void)dealloc
 {
@@ -1419,7 +1419,7 @@ struct metal_context
    __unsafe_unretained CAMetalLayer *layer;
    __unsafe_unretained id<CAMetalDrawable> drawable;
    video_viewport_t viewport;
-   __unsafe_unretained RArchMetalPlasticPipeline *plastic[2][2]; /* text, HDR */
+   __unsafe_unretained RArchMetalRenderPipeline *plastic[2][2]; /* text, HDR */
    /* Shared across font faces and sizes, indexed by shader and HDR target. */
    __unsafe_unretained id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    __unsafe_unretained id<MTLSamplerState> samplers[TEXTURE_FILTER_MIPMAP_NEAREST + 1];
@@ -1905,17 +1905,28 @@ static MTLRenderPipelineDescriptor *metal_sprite_descriptor(metal_context_t *con
    return psd;
 }
 
+static void metal_compile_render_pipeline(metal_context_t *context,
+      RArchMetalRenderPipeline *result, MTLRenderPipelineDescriptor *psd)
+{
+   [context->device newRenderPipelineStateWithDescriptor:psd
+         completionHandler:^(id<MTLRenderPipelineState> pipeline, NSError *error) {
+            (void)error;
+            result->state = RARCH_RETAIN(pipeline);
+            __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
+         }];
+}
+
 /* Start only the effect requested by this draw. Use stock blending while
  * compilation is pending or if this library lacks the optional effect. */
 static id<MTLRenderPipelineState> metal_plastic_pipeline(metal_context_t *context,
       bool text)
 {
    bool hdr = context->hdr_enabled;
-   RArchMetalPlasticPipeline *result = context->plastic[text][hdr];
+   RArchMetalRenderPipeline *result = context->plastic[text][hdr];
    if (!result)
    {
       MTLRenderPipelineDescriptor *psd;
-      result = RARCH_AUTORELEASE_R([RArchMetalPlasticPipeline new]);
+      result = RARCH_AUTORELEASE_R([RArchMetalRenderPipeline new]);
       if (!result)
          return nil;
       RARCH_STRUCT_ASSIGN(context->plastic[text][hdr], result);
@@ -1927,12 +1938,7 @@ static id<MTLRenderPipelineState> metal_plastic_pipeline(metal_context_t *contex
          psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
       else
          psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-      [context->device newRenderPipelineStateWithDescriptor:psd
-            completionHandler:^(id<MTLRenderPipelineState> pipeline, NSError *error) {
-               (void)error;
-               result->state = RARCH_RETAIN(pipeline);
-               __atomic_store_n(&result->ready, true, __ATOMIC_RELEASE);
-            }];
+      metal_compile_render_pipeline(context, result, psd);
    }
    return __atomic_load_n(&result->ready, __ATOMIC_ACQUIRE) ? result->state : nil;
 }
@@ -5899,8 +5905,7 @@ typedef struct metal_views
    video_views_own_t     own;
    metal_view_chain_t *media_chain;
    bool media_shader_enabled, media_shader_attempted;
-   bool rect_tried, media_rect16_tried;
-   __unsafe_unretained id<MTLRenderPipelineState> media_rect16;
+   __unsafe_unretained RArchMetalRenderPipeline *media_pipeline[2];
    metal_views_texture_t canvas;
    metal_views_texture_t ui;
    video_views_target_t  canvas_target;
@@ -6020,11 +6025,10 @@ static void metal_views_release(metal_views_t *vs)
 
 /* @fn's pipeline into @format, blended by @src and @dst unless they are
  * One and Zero */
-static id<MTLRenderPipelineState> metal_views_pipeline_format(id<MTLDevice> device,
+static MTLRenderPipelineDescriptor *metal_views_descriptor(
       id<MTLLibrary> lib, NSString *fn, MTLBlendFactor src,
       MTLBlendFactor dst, MTLPixelFormat format)
 {
-   NSError *err = nil;
    MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R(
          [MTLRenderPipelineDescriptor new]);
    MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
@@ -6042,44 +6046,44 @@ static id<MTLRenderPipelineState> metal_views_pipeline_format(id<MTLDevice> devi
    ca.destinationAlphaBlendFactor = dst;
    if (!psd.vertexFunction || !psd.fragmentFunction)
       return nil;
-   return RARCH_AUTORELEASE_R([device
-         newRenderPipelineStateWithDescriptor:psd error:&err]);
+   return psd;
 }
 
 static id<MTLRenderPipelineState> metal_views_pipeline(id<MTLDevice> device,
       id<MTLLibrary> lib, NSString *fn, MTLBlendFactor src,
       MTLBlendFactor dst)
 {
-   return metal_views_pipeline_format(device, lib, fn, src, dst,
-         MTLPixelFormatBGRA8Unorm);
+   NSError *err = nil;
+   MTLRenderPipelineDescriptor *psd = metal_views_descriptor(lib, fn, src,
+         dst, MTLPixelFormatBGRA8Unorm);
+   if (!psd)
+      return nil;
+   return RARCH_AUTORELEASE_R([device
+         newRenderPipelineStateWithDescriptor:psd error:&err]);
 }
 
-/* Media uses a single opaque rectangle. Share the SDR pipeline with
- * views without building the rest of the views compositor. */
-static id<MTLRenderPipelineState> metal_views_rect_pipeline(
-      metal_views_t *vs, bool hdr)
+/* The caller draws unfiltered media until the opaque rectangle is ready. */
+static id<MTLRenderPipelineState> metal_media_pipeline(metal_views_t *vs,
+      bool hdr)
 {
-   id<MTLLibrary> lib = vs->context->library;
-   if (!lib)
-      return nil;
-   if (hdr)
+   RArchMetalRenderPipeline *result = vs->media_pipeline[hdr];
+   if (!hdr && vs->rect)
+      return vs->rect;
+   if (!result)
    {
-      if (!vs->media_rect16_tried)
-      {
-         vs->media_rect16_tried = true;
-         RARCH_STRUCT_ASSIGN(vs->media_rect16, metal_views_pipeline_format(
-                  vs->device, lib, @"views_media", MTLBlendFactorOne,
-                  MTLBlendFactorZero, MTLPixelFormatRGBA16Float));
-      }
-      return vs->media_rect16;
+      MTLRenderPipelineDescriptor *psd;
+      result = RARCH_AUTORELEASE_R([RArchMetalRenderPipeline new]);
+      if (!result)
+         return nil;
+      RARCH_STRUCT_ASSIGN(vs->media_pipeline[hdr], result);
+      psd = metal_views_descriptor(vs->context->library,
+            hdr ? @"views_media" : @"views_rect", MTLBlendFactorOne,
+            MTLBlendFactorZero, hdr ? MTLPixelFormatRGBA16Float
+                                   : MTLPixelFormatBGRA8Unorm);
+      if (psd)
+         metal_compile_render_pipeline(vs->context, result, psd);
    }
-   if (!vs->rect_tried)
-   {
-      vs->rect_tried = true;
-      RARCH_STRUCT_ASSIGN(vs->rect, metal_views_pipeline(vs->device, lib,
-               @"views_rect", MTLBlendFactorOne, MTLBlendFactorZero));
-   }
-   return vs->rect;
+   return __atomic_load_n(&result->ready, __ATOMIC_ACQUIRE) ? result->state : nil;
 }
 
 /* The pipelines views draw with, made on first use: most sessions never
@@ -6089,8 +6093,14 @@ static void metal_views_init(metal_views_t *vs)
    id<MTLLibrary> lib = vs->context->library;
 
    vs->tried = true;
-   if (lib && metal_views_rect_pipeline(vs, false))
+   if (lib)
    {
+      id<MTLRenderPipelineState> rect = vs->media_pipeline[0]
+            ? metal_media_pipeline(vs, false) : nil;
+      if (!rect)
+         rect = metal_views_pipeline(vs->device, lib, @"views_rect",
+               MTLBlendFactorOne, MTLBlendFactorZero);
+      RARCH_STRUCT_ASSIGN(vs->rect, rect);
       RARCH_STRUCT_ASSIGN(vs->anaglyph, metal_views_pipeline(vs->device, lib,
                @"views_anaglyph", MTLBlendFactorOne, MTLBlendFactorZero));
       RARCH_STRUCT_ASSIGN(vs->interlaced, metal_views_pipeline(vs->device,
@@ -7401,7 +7411,8 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    metal_vv_own_clear(&_views, &_views.own, &_views.chains);
 #endif
    metal_views_release(&_views);
-   RARCH_STRUCT_ASSIGN(_views.media_rect16, nil);
+   RARCH_STRUCT_ASSIGN(_views.media_pipeline[0], nil);
+   RARCH_STRUCT_ASSIGN(_views.media_pipeline[1], nil);
    RARCH_STRUCT_ASSIGN(_views.rect, nil);
    metal_menu_free(&_menu);
    metal_display_free(&_display);
@@ -12577,7 +12588,7 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
       vs->media_chain = metal_main_view_chain_new_media(md.frameView, YES);
    }
    if (!vs->media_chain) return false;
-   pipeline = metal_views_rect_pipeline(vs, md.context->hdr_enabled);
+   pipeline = metal_media_pipeline(vs, md.context->hdr_enabled);
    if (!pipeline) return false;
    memset(&view, 0, sizeof(view));
    view.width = VIDEO_SCALE_W(source_dims);
