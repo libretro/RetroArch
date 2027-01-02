@@ -136,6 +136,7 @@ bool menu_quick_shader_preview_changed(char **last, const char *extension)
 static int quick_start_edge;
 static retro_time_t quick_overwrite_until;
 static int quick_overwrite_slot;
+static char quick_overwrite_base[PATH_MAX_LENGTH];
 /* Consecutive visible slots never collide. Scrolling one row reuses
  * all overlapping thumbnails, including the enlarged preview. */
 struct quick_image
@@ -812,9 +813,15 @@ bool menu_quick_edit_action(enum menu_action *input)
       settings_t *settings = config_get_ptr();
       int slot = settings->ints.state_slot;
       retro_time_t now = menu_driver_get_current_time();
-      bool pending = quick_overwrite_until > now && slot == quick_overwrite_slot;
+      bool pending = quick_overwrite_until > now;
       quick_overwrite_until = 0;
       if (pending && action == MENU_ACTION_CANCEL)
+         return true;
+      /* Confirm only the original manual save. The same slot number
+       * can refer to a different file after a content or path change. */
+      if (pending && action == MENU_ACTION_OK &&
+            (slot != quick_overwrite_slot || settings->bools.savestate_auto_index ||
+             !string_is_equal(quick_overwrite_base, runloop_state_get_ptr()->name.savestate)))
          return true;
       /* Auto-index advances before writing. For a manual save, check
        * the actual target even outside the picker range: another
@@ -829,6 +836,8 @@ bool menu_quick_edit_action(enum menu_action *input)
                !quick_main.slot_overwrite)
             runloop_savestate_files_changed();
          quick_overwrite_slot = slot;
+         strlcpy(quick_overwrite_base, runloop_state_get_ptr()->name.savestate,
+               sizeof(quick_overwrite_base));
          quick_overwrite_until = now + 8000000;
          return true;
       }
