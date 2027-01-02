@@ -10,7 +10,7 @@ enum { MTLPixelFormatBGRA8Unorm, MTLBlendFactorSourceAlpha,
    BufferIndexUniforms, BufferIndexPositions, TextureIndexColor,
    SamplerIndexDraw, MTLPrimitiveTypeTriangle, TEXTURE_FILTER_LINEAR = 0 };
 #define RARCH_AUTORELEASE_R(x) [(x) autorelease]
-#define RARCH_STRUCT_ASSIGN(dst, src) ((dst) = [(id)(src) retain])
+#define RARCH_STRUCT_ASSIGN(dst, src) do { id value = [(id)(src) retain]; [(id)(dst) release]; (dst) = value; } while (0)
 #define metal_context_sprite_vertex_descriptor(c) nil
 #define metal_context_reset_viewport(c, v) ((void)0)
 
@@ -30,9 +30,21 @@ static void complete(id state)
    Block_release(pending);
    pending = NULL;
 }
+typedef int MTLPixelFormat;
+enum { MTLPixelFormatRGB10A2Unorm = 20 };
+@protocol MTLFunction <NSObject>
+@end
 @interface MTLRenderPipelineColorAttachmentDescriptor : NSObject
+{
+   int pixelFormat, blendingEnabled, sourceAlphaBlendFactor, sourceRGBBlendFactor;
+   int destinationAlphaBlendFactor, destinationRGBBlendFactor;
+}
 @property int pixelFormat, blendingEnabled, sourceAlphaBlendFactor, sourceRGBBlendFactor;
 @property int destinationAlphaBlendFactor, destinationRGBBlendFactor;
+@end
+@implementation MTLRenderPipelineColorAttachmentDescriptor
+@synthesize pixelFormat, blendingEnabled, sourceAlphaBlendFactor, sourceRGBBlendFactor;
+@synthesize destinationAlphaBlendFactor, destinationRGBBlendFactor;
 @end
 @interface MTLRenderPipelineDescriptor : NSObject
 {
@@ -51,7 +63,13 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
 - (void)setLabel:(id)label {}
 - (void)setVertexDescriptor:(id)d {}
 - (void)setSampleCount:(int)n {}
-- (MTLRenderPipelineColorAttachmentDescriptor **)colorAttachments { return attachments; }
+- (MTLRenderPipelineColorAttachmentDescriptor **)colorAttachments
+{
+   if (!attachments[0])
+      attachments[0] = [MTLRenderPipelineColorAttachmentDescriptor new];
+   return attachments;
+}
+- (void)dealloc { [attachments[0] release]; [super dealloc]; }
 - (id)newFunctionWithName:(NSString *)name { return [name retain]; }
 - (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)psd error:(NSError **)error
 {
@@ -73,13 +91,25 @@ typedef struct {
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
    id states[2][2], states_f16[2][2];
    id samplers[1], linear_state_f16;
+   MTLPixelFormat hdr_drawable_format;
+   id hdr_composite_state, hdr_menu_composite_state;
+   id hdr_tonemap_state, hdr_movie_composite_state;
    bool hdr_enabled;
 } metal_context_t;
 static unsigned builds, uploads, updates;
 static bool fail;
+static unsigned fail_at;
 static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 {
    builds++;
+   if ([psd.vertexFunction isEqual:@"hdr_composite_vertex"])
+   {
+      MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+      if (builds == fail_at)
+         return nil;
+      return [[NSString alloc] initWithFormat:@"%@-%d-%d", psd.fragmentFunction,
+            ca.pixelFormat, ca.blendingEnabled];
+   }
    assert([psd.vertexFunction isEqual:@"sprite_vertex"] ||
          [psd.vertexFunction isEqual:@"stock_vertex"]);
    return fail ? nil : [[NSString alloc] initWithFormat:@"%@-%d", psd.fragmentFunction, hdr];
@@ -88,6 +118,8 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr)
 #define metal_context_sdr_state(c, d, e) ((void)(e), compile_state(d, false))
 /* DESCRIPTOR */
 #define RARCH_ERR(...) ((void)0)
+#define RARCH_WARN(...) ((void)0)
+/* HDR */
 /* MENU */
 /* PLASTIC */
 /* STOCK */
@@ -163,6 +195,35 @@ static bool metal_font_make_texture(metal_font_t *font)
 static void metal_font_update_dirty(metal_font_t *font) { assert(font->texture); updates++; }
 /* FLUSH */
 
+static void check_hdr_states(MTLPixelFormat format)
+{
+   metal_context_t ctx = {0};
+   NSString *core = [NSString stringWithFormat:@"hdr_composite_fragment-%d-0", format];
+   NSString *menu = [NSString stringWithFormat:@"hdr_composite_fragment-%d-1", format];
+   NSString *movie = [NSString stringWithFormat:@"hdr_movie_fragment-%d-0", format];
+   MTLPixelFormat other = format == MTLPixelFormatRGB10A2Unorm
+         ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGB10A2Unorm;
+   ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
+   ctx.hdr_drawable_format = format;
+   assert(metal_context_init_hdr_pipelines(&ctx, format));
+   assert(builds == 4 && [ctx.hdr_composite_state isEqual:core]);
+   assert([ctx.hdr_menu_composite_state isEqual:menu]);
+   assert([ctx.hdr_movie_composite_state isEqual:movie]);
+   assert([ctx.hdr_tonemap_state isEqual:@"hdr_tonemap_fragment-0-0"]);
+   assert(metal_context_init_hdr_pipelines(&ctx, format) && builds == 4);
+   fail_at = builds + 2;
+   assert(!metal_context_init_hdr_pipelines(&ctx, other));
+   assert([ctx.hdr_composite_state isEqual:core] && [ctx.hdr_menu_composite_state isEqual:menu]);
+   fail_at = builds + 3;
+   assert(metal_context_init_hdr_pipelines(&ctx, other));
+   assert(builds == 9 && !ctx.hdr_movie_composite_state);
+   [ctx.hdr_composite_state release];
+   [ctx.hdr_menu_composite_state release];
+   [ctx.hdr_tonemap_state release];
+   [ctx.library release];
+   builds = fail_at = 0;
+}
+
 static void check_menu_states(bool hdr)
 {
    metal_context_t ctx = {0};
@@ -196,6 +257,8 @@ int main(void)
       atlas_t atlas = {0};
       metal_font_t a = {0}, b;
       unsigned i, j;
+      check_hdr_states(MTLPixelFormatRGB10A2Unorm);
+      check_hdr_states(MTLPixelFormatRGBA16Float);
       check_menu_states(false);
       check_menu_states(true);
       ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];

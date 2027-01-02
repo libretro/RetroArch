@@ -1536,16 +1536,10 @@ struct metal_context
     * metal_context_hdr_composite skips the UI when this is false. */
    bool sdr_overlay_dirty;
 
-   /* Composite pipelines.  Forward-HDR-encode the core source into the
-    * drawable (blending off; drawable just got cleared), and then encode
-    * the BGRA8 SDR overlay on top with Metal alpha blending to composite
-    * the UI layer over the core.  Two variants per HDR output mode. */
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_composite_state_hdr10;
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_composite_state_scrgb;
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_movie_composite_state_hdr10;
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_movie_composite_state_scrgb;
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_menu_composite_state_hdr10;
-   __unsafe_unretained id<MTLRenderPipelineState> hdr_menu_composite_state_scrgb;
+   /* Only the current drawable format is used for compositing. */
+   __unsafe_unretained id<MTLRenderPipelineState> hdr_composite_state;
+   __unsafe_unretained id<MTLRenderPipelineState> hdr_movie_composite_state;
+   __unsafe_unretained id<MTLRenderPipelineState> hdr_menu_composite_state;
    /* Tonemap ("run HDR offscreen back down to BGRA8 for readback"). */
    __unsafe_unretained id<MTLRenderPipelineState> hdr_tonemap_state;
    HDRUniforms hdr_uniforms;
@@ -1640,12 +1634,9 @@ static void metal_context_free(metal_context_t *context)
    metal_context_record_free(context);
    RARCH_STRUCT_ASSIGN(context->hdr_readback_tex, nil);
    RARCH_STRUCT_ASSIGN(context->sdr_overlay_tex, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_composite_state_hdr10, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_composite_state_scrgb, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_hdr10, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_scrgb, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state_hdr10, nil);
-   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state_scrgb, nil);
+   RARCH_STRUCT_ASSIGN(context->hdr_composite_state, nil);
+   RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state, nil);
+   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state, nil);
    RARCH_STRUCT_ASSIGN(context->hdr_tonemap_state, nil);
    RARCH_STRUCT_ASSIGN(context->command_buffer, nil);
    RARCH_STRUCT_ASSIGN(context->command_queue, nil);
@@ -1754,7 +1745,7 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
 static BOOL metal_context_movie_hdr_supported(metal_context_t *context)
 {
 #if METAL_HDR_AVAILABLE
-   return context->hdr_enabled && context->hdr_movie_composite_state_hdr10 && context->hdr_movie_composite_state_scrgb;
+   return context->hdr_enabled && context->hdr_movie_composite_state;
 #else
    return NO;
 #endif
@@ -2189,24 +2180,13 @@ static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_re
 
 #if METAL_HDR_AVAILABLE
 
-/* Build the HDR composite + tonemap pipelines.
- *
- * Three render pipeline states are created up front:
- *   - composite(HDR10)  : offscreen (RGBA16Float) -> drawable (RGB10A2Unorm)
- *   - composite(scRGB)  : offscreen (RGBA16Float) -> drawable (RGBA16Float)
- *   - tonemap           : offscreen/drawable HDR -> BGRA8Unorm readback
- *
- * We need separate composite pipelines because the color attachment's pixel
- * format is baked into a MTLRenderPipelineState.  The fragment shader itself
- * is the same in both cases — the HDRMode uniform selects the math.
- *
- * hdr_drawable_format must be populated before calling this; metal_context_set_hdr_output_mode
- * takes care of that when it transitions from OFF -> on. */
-static bool metal_context_init_hdr_pipelines(metal_context_t *context)
+/* Build only for the selected drawable. Keep the current set intact if
+ * a required pipeline for a new format fails. */
+static bool metal_context_init_hdr_pipelines(metal_context_t *context,
+      MTLPixelFormat format)
 {
-   if (   context->hdr_composite_state_hdr10    && context->hdr_composite_state_scrgb
-       && context->hdr_menu_composite_state_hdr10 && context->hdr_menu_composite_state_scrgb
-       && context->hdr_tonemap_state)
+   if (context->hdr_drawable_format == format && context->hdr_composite_state
+         && context->hdr_menu_composite_state && context->hdr_tonemap_state)
       return YES;
 
    NSError *err = nil;
@@ -2220,95 +2200,60 @@ static bool metal_context_init_hdr_pipelines(metal_context_t *context)
       return NO;
    }
 
-   /* Helper block: create one composite pipeline variant with the given
-    * pixel format, label, and blend-enable flag.  Blend mode when
-    * enabled matches Vulkan's HDR pipeline (SRC_ALPHA / ONE_MINUS_SRC_ALPHA
-    * for both colour and alpha channels). */
-   id<MTLRenderPipelineState> (^makeComposite)(MTLPixelFormat, NSString *, BOOL, id<MTLFunction>) =
-   ^id<MTLRenderPipelineState>(MTLPixelFormat fmt, NSString *label, BOOL blend, id<MTLFunction> fragment)
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   id<MTLRenderPipelineState> core, menu, movie = nil;
+   id<MTLRenderPipelineState> tone = context->hdr_tonemap_state;
+
+   psd.vertexFunction = vs;
+   psd.fragmentFunction = fsComp;
+   psd.label = @"HDR composite core";
+   ca.pixelFormat = format;
+   core = RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+   if (!core)
+      goto error;
+
+   psd.label = @"HDR composite menu";
+   ca.blendingEnabled = YES;
+   ca.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+   ca.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   ca.sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   menu = RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+   if (!menu)
+      goto error;
+
+   ca.blendingEnabled = NO;
+   if (!tone)
    {
-      NSError *e = nil;
-      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-      psd.label            = label;
-      psd.vertexFunction   = vs;
-      psd.fragmentFunction = fragment;
-      MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
-      ca.pixelFormat = fmt;
-      if (blend)
-      {
-         ca.blendingEnabled             = YES;
-         ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
-         ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-         ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
-         ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-      }
-      id<MTLRenderPipelineState> s = [context->device newRenderPipelineStateWithDescriptor:psd error:&e];
-      if (e)
-      {
-         RARCH_ERR("[Metal] HDR %s pipeline: %s.\n",
-                   label.UTF8String, e.localizedDescription.UTF8String);
-      }
-      return s;
-   };
+      psd.label = @"HDR tonemap (readback)";
+      psd.fragmentFunction = fsTone;
+      ca.pixelFormat = MTLPixelFormatBGRA8Unorm;
+      tone = RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+      if (!tone)
+         goto error;
+      RARCH_STRUCT_ASSIGN(context->hdr_tonemap_state, tone);
+   }
 
-   RARCH_STRUCT_ASSIGN(context->hdr_composite_state_hdr10,
-         RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGB10A2Unorm,
-                                               @"HDR composite core (HDR10)",
-                                               NO, fsComp)));
-   if (!context->hdr_composite_state_hdr10) return NO;
-
-   RARCH_STRUCT_ASSIGN(context->hdr_composite_state_scrgb,
-         RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGBA16Float,
-                                               @"HDR composite core (scRGB)",
-                                               NO, fsComp)));
-   if (!context->hdr_composite_state_scrgb) return NO;
-
-   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state_hdr10,
-         RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGB10A2Unorm,
-                                               @"HDR composite menu (HDR10)",
-                                               YES, fsComp)));
-   if (!context->hdr_menu_composite_state_hdr10) return NO;
-
-   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state_scrgb,
-         RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGBA16Float,
-                                               @"HDR composite menu (scRGB)",
-                                               YES, fsComp)));
-   if (!context->hdr_menu_composite_state_scrgb) return NO;
-
-   /* Optional movie pipelines must not change the core HDR startup gate. */
+   /* Movies are optional and cannot prevent core or menu output. */
    if (fsMovie)
    {
-      RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_hdr10,
-            RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGB10A2Unorm,
-            @"HDR movie (linear scRGB to PQ)", NO, fsMovie)));
-      RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_scrgb,
-            RARCH_AUTORELEASE_R(makeComposite(MTLPixelFormatRGBA16Float,
-            @"HDR movie (linear scRGB)", NO, fsMovie)));
-      if (!context->hdr_movie_composite_state_hdr10 || !context->hdr_movie_composite_state_scrgb)
-      {
-         RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_hdr10, nil);
-         RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state_scrgb, nil);
-      }
+      psd.label = @"HDR movie";
+      psd.fragmentFunction = fsMovie;
+      ca.pixelFormat = format;
+      movie = RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]);
+      if (!movie)
+         RARCH_WARN("[Metal] HDR movie pipeline unavailable.\n");
    }
-
-   /* Tonemap (for screenshot/readback path). */
-   {
-      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-      psd.label                        = @"HDR tonemap (readback)";
-      psd.vertexFunction               = vs;
-      psd.fragmentFunction             = fsTone;
-      psd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-      RARCH_STRUCT_ASSIGN(context->hdr_tonemap_state,
-            RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
-      if (err)
-      {
-         RARCH_ERR("[Metal] HDR tonemap pipeline: %s.\n",
-                   err.localizedDescription.UTF8String);
-         return NO;
-      }
-   }
-
+   RARCH_STRUCT_ASSIGN(context->hdr_composite_state, core);
+   RARCH_STRUCT_ASSIGN(context->hdr_menu_composite_state, menu);
+   RARCH_STRUCT_ASSIGN(context->hdr_movie_composite_state, movie);
    return YES;
+
+error:
+   RARCH_ERR("[Metal] %s pipeline failed: %s.\n", psd.label.UTF8String,
+         err ? err.localizedDescription.UTF8String : "unknown error");
+   return NO;
 }
 
 /* (Re)allocate the HDR readback landing-pad + SDR overlay textures to
@@ -2392,18 +2337,11 @@ static void metal_context_set_hdr_output_mode(metal_context_t *context,
             wantEDR  = YES;
          }
 
-         if (   !context->hdr_composite_state_hdr10     || !context->hdr_composite_state_scrgb
-             || !context->hdr_menu_composite_state_hdr10 || !context->hdr_menu_composite_state_scrgb
-             || !context->hdr_tonemap_state)
+         if (!metal_context_init_hdr_pipelines(context, newFmt))
          {
-            if (!metal_context_init_hdr_pipelines(context))
-            {
-               if (newCS) CGColorSpaceRelease(newCS);
-               RARCH_ERR("[Metal] HDR enable failed: pipelines did not compile.\n");
-               metal_hdr_outcome_publish(0, mode,
-                     VIDEO_HDR_REASON_NOT_SUPPORTED);
-               return;
-            }
+            if (newCS) CGColorSpaceRelease(newCS);
+            metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
+            return;
          }
       }
       else
@@ -2531,9 +2469,8 @@ static void metal_context_hdr_composite(metal_context_t *context,
 
    if (source)
    {
-      id<MTLRenderPipelineState> state = scRGB
-         ? (movieLinear ? context->hdr_movie_composite_state_scrgb : context->hdr_composite_state_scrgb)
-         : (movieLinear ? context->hdr_movie_composite_state_hdr10 : context->hdr_composite_state_hdr10);
+      id<MTLRenderPipelineState> state = movieLinear
+         ? context->hdr_movie_composite_state : context->hdr_composite_state;
 
       /* Patch CoreViewport into a local uniforms copy; caller's buffer
        * stays untouched. */
@@ -2564,9 +2501,7 @@ static void metal_context_hdr_composite(metal_context_t *context,
          cre.label = @"HDR composite, UI";
          [cre setFragmentSamplerState:context->samplers[TEXTURE_FILTER_LINEAR] atIndex:0];
       }
-      id<MTLRenderPipelineState> state = scRGB
-         ? context->hdr_menu_composite_state_scrgb
-         : context->hdr_menu_composite_state_hdr10;
+      id<MTLRenderPipelineState> state = context->hdr_menu_composite_state;
 
       /* Menu uniforms: CoreViewport covers the FULL drawable so the
        * overlay is sampled everywhere without letterboxing.  Use the
