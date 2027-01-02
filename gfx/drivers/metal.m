@@ -1448,6 +1448,7 @@ struct metal_context
    bool drawable_begun;
    bool drawable_missed;
    bool presented_once;
+   bool legacy_quad;
 
    __unsafe_unretained id<MTLCommandBuffer> blit_command_buffer;
 
@@ -4798,17 +4799,20 @@ static void metal_menu_set_frame(metal_menu_t *menu, const void *frame,
             RPixelFormatToBPP(format) * VIDEO_SCALE_W(dims), format);
 }
 
-static void metal_menu_draw(const metal_menu_t *menu,
-      id<MTLRenderCommandEncoder> rce)
+/* Current libraries generate the strip from vertex_id. Older installed
+ * libraries still expect the same positions and UVs at buffer zero. */
+static void metal_draw_quad(metal_context_t *context,
+      id<MTLRenderCommandEncoder> rce, id<MTLTexture> texture)
 {
-   const Vertex v[4] = {
-      {simd_make_float3(0, 1, 0), simd_make_float2(0, 1)},
-      {simd_make_float3(1, 1, 0), simd_make_float2(1, 1)},
-      {simd_make_float3(0, 0, 0), simd_make_float2(0, 0)},
-      {simd_make_float3(1, 0, 0), simd_make_float2(1, 0)},
+   static const Vertex v[4] = {
+      {{0, 1, 0}, {0, 1}},
+      {{1, 1, 0}, {1, 1}},
+      {{0, 0, 0}, {0, 0}},
+      {{1, 0, 0}, {1, 0}},
    };
-   [rce setVertexBytes:v length:sizeof(v) atIndex:BufferIndexPositions];
-   [rce setFragmentTexture:menu->texture atIndex:TextureIndexColor];
+   if (context->legacy_quad)
+      [rce setVertexBytes:v length:sizeof(v) atIndex:BufferIndexPositions];
+   [rce setFragmentTexture:texture atIndex:TextureIndexColor];
    [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
            vertexCount:4];
 }
@@ -5651,8 +5655,6 @@ struct metal_main_view
    unsigned hdr_expand_gamut;
    metal_context_t *context;
    __unsafe_unretained id<MTLTexture> texture; /* final render texture */
-   Vertex v[4];
-   VertexSlang vertex[4];
    CGSize size; /* size of view in pixels */
    NSUInteger bpp;
 
@@ -7453,13 +7455,6 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    NSError *err = nil;
    MTLRenderPipelineDescriptor *psd;
    MTLRenderPipelineColorAttachmentDescriptor *ca;
-   MTLVertexDescriptor *vd        = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
-   vd.attributes[0].offset        = 0;
-   vd.attributes[0].format        = MTLVertexFormatFloat3;
-   vd.attributes[1].offset        = offsetof(Vertex, texCoord);
-   vd.attributes[1].format        = MTLVertexFormatFloat2;
-   vd.layouts[0].stride           = sizeof(Vertex);
-
    psd                            = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    psd.label                      = @"Pipeline+Alpha";
 
@@ -7473,8 +7468,19 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
 
    psd.sampleCount                = 1;
-   psd.vertexDescriptor           = vd;
-   psd.vertexFunction             = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_vertex_proj_tex"]);
+   psd.vertexFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_vertex_quad"]);
+   if (!psd.vertexFunction)
+   {
+      MTLVertexDescriptor *vd        = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+      vd.attributes[0].offset        = 0;
+      vd.attributes[0].format        = MTLVertexFormatFloat3;
+      vd.attributes[1].offset        = offsetof(Vertex, texCoord);
+      vd.attributes[1].format        = MTLVertexFormatFloat2;
+      vd.layouts[0].stride           = sizeof(Vertex);
+      psd.vertexDescriptor = vd;
+      psd.vertexFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_vertex_proj_tex"]);
+      _context->legacy_quad = true;
+   }
    psd.fragmentFunction           = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_fragment_proj_tex"]);
 
    if (!psd.vertexFunction || !psd.fragmentFunction)
@@ -7875,7 +7881,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
             }
             else /* the encoder may have been begun for it, as in HDR */
                metal_context_reset_viewport(_context, kVideoViewport);
-            metal_menu_draw(&_menu, rce);
+            metal_draw_quad(_context, rce, _menu.texture);
          }
 #if defined(HAVE_MENU)
          else
@@ -8232,18 +8238,6 @@ static void metal_main_view_free(metal_main_view_t *view)
 static metal_main_view_t *metal_main_view_new(const metal_view_desc_t *d,
       metal_context_t *context)
 {
-   static const Vertex v[4] = {
-      {{0, 1, 0}, {0, 1}},
-      {{1, 1, 0}, {1, 1}},
-      {{0, 0, 0}, {0, 0}},
-      {{1, 0, 0}, {1, 0}},
-   };
-   static const VertexSlang vertex[4] = {
-      {{0, 1, 0, 1}, {0, 1}},
-      {{1, 1, 0, 1}, {1, 1}},
-      {{0, 0, 0, 1}, {0, 0}},
-      {{1, 0, 0, 1}, {1, 0}},
-   };
    metal_main_view_t *view = (metal_main_view_t *)calloc(1, sizeof(*view));
 
    if (!view)
@@ -8257,8 +8251,6 @@ static metal_main_view_t *metal_main_view_new(const metal_view_desc_t *d,
    view->size                  = d->size;
    view->resize_render_targets = true;
    view->loan_last             = -1;
-   memcpy(view->v, v, sizeof(v));
-   memcpy(view->vertex, vertex, sizeof(vertex));
    metal_main_view_set_format(view, d->format);
    metal_main_view_set_filtering(view, 0, d->filter == RTextureFilterLinear);
    return view;
@@ -8971,9 +8963,7 @@ static void metal_main_view_draw_with_encoder(metal_main_view_t *view,
    if (view->texture)
    {
       [rce setViewport:view->engine.frame.viewport];
-      [rce setVertexBytes:&view->v length:sizeof(view->v) atIndex:BufferIndexPositions];
-      [rce setFragmentTexture:view->texture atIndex:TextureIndexColor];
-      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+      metal_draw_quad(view->context, rce, view->texture);
    }
 }
 
@@ -9023,6 +9013,12 @@ static void metal_engine_feedback_swap(engine_t *e)
 static BOOL metal_main_view_chain_bind(metal_main_view_t *view, engine_t *e,
       size_t i, id<MTLRenderCommandEncoder> rce)
 {
+   static const VertexSlang vertex[4] = {
+      {{0, 1, 0, 1}, {0, 1}},
+      {{1, 1, 0, 1}, {1, 1}},
+      {{0, 0, 0, 1}, {0, 0}},
+      {{1, 0, 0, 1}, {1, 0}},
+   };
    int j;
    const HDRUniforms *hdr = &view->context->hdr_uniforms;
    __unsafe_unretained id<MTLTexture> textures[SLANG_NUM_BINDINGS] = {NULL};
@@ -9143,7 +9139,7 @@ static BOOL metal_main_view_chain_bind(metal_main_view_t *view, engine_t *e,
 
    [rce setFragmentTextures:textures withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
    [rce setFragmentSamplerStates:samplers withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
-   [rce setVertexBytes:view->vertex length:sizeof(view->vertex) atIndex:4];
+   [rce setVertexBytes:vertex length:sizeof(vertex) atIndex:4];
    return YES;
 }
 

@@ -58,6 +58,15 @@ fragment float4 bloom_fragment(BloomVertex in [[stage_in]],
 
 #pragma mark - functions using projected coordinates
 
+vertex ColorInOut basic_vertex_quad(uint vid [[vertex_id]],
+                                   const device Uniforms &uniforms [[buffer(BufferIndexUniforms)]])
+{
+    ColorInOut out;
+    out.texCoord = float2(vid & 1, 1 - (vid >> 1));
+    out.position = uniforms.projectionMatrix * float4(out.texCoord, 0.0, 1.0);
+    return out;
+}
+
 vertex ColorInOut basic_vertex_proj_tex(const Vertex in [[ stage_in ]],
                                         const device Uniforms &uniforms [[ buffer(BufferIndexUniforms) ]])
 {
