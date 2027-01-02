@@ -556,7 +556,8 @@ static void *ctr_font_make_texture(ctr_font_t *font,
 
    if (!data)
       return NULL;
-   memset(data, 0, width * height);
+   if (width != atlas->width || height != atlas->height)
+      memset(data, 0, width * height);
 
    font->texture.width  = width;
    font->texture.height = height;
@@ -579,6 +580,40 @@ static void *ctr_font_make_texture(ctr_font_t *font,
    return data;
 }
 
+/* Include glyphs rasterized while laying out this line. Keep the old
+ * texture alive while earlier commands may still reference it. */
+static bool ctr_font_prepare_texture(ctr_font_t *font, struct font_atlas *atlas)
+{
+   void *old_data = font->texture.data;
+   if (!old_data || (font->retired_count < 2
+            && (   next_pow2(atlas->width)  != font->texture.width
+                || next_pow2(atlas->height) != font->texture.height)))
+   {
+      if (ctr_font_make_texture(font, atlas))
+      {
+         if (old_data)
+            font->retired[font->retired_count++] = old_data;
+         atlas->dirty = false;
+         return true;
+      }
+      if (!old_data)
+         return false;
+   }
+   if (atlas->dirty)
+   {
+      unsigned r, xy0, xy1;
+      for (r = 0; r < font_atlas_dirty_rects(atlas); r++)
+      {
+         font_atlas_dirty_rect(atlas, r, &xy0, &xy1);
+         ctr_font_upload(font, atlas, xy0, xy1);
+      }
+      GSPGPU_FlushDataCache(font->texture.data,
+            font->texture.width * font->texture.height);
+      atlas->dirty = false;
+   }
+   return true;
+}
+
 static void* ctr_font_init(void* data, const char* font_path,
       float font_size, bool is_threaded)
 {
@@ -589,9 +624,10 @@ static void* ctr_font_init(void* data, const char* font_path,
       return NULL;
 
    font_size                      = 10;
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -600,13 +636,6 @@ static void* ctr_font_init(void* data, const char* font_path,
    atlas                = font->font_driver->get_atlas(font->font_data);
    /* The atlas may grow, to the 3DS GPU's largest texture */
    atlas->max_dims = VIDEO_SCALE_PACK(1024, 1024);
-
-   if (!(font->texture.data = ctr_font_make_texture(font, atlas)))
-   {
-      font->font_driver->free(font->font_data);
-      free(font);
-      return NULL;
-   }
 
    return font;
 }
@@ -621,7 +650,8 @@ static void ctr_font_free(void* data, bool is_threaded)
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
 
-   linearFree(font->texture.data);
+   if (font->texture.data)
+      linearFree(font->texture.data);
    {
       unsigned i;
       for (i = 0; i < font->retired_count; i++)
@@ -707,7 +737,7 @@ static void ctr_font_draw_line(ctr_video_t *ctr, ctr_font_t *font,
 }
 
 static void ctr_font_render_message(
-      ctr_video_t *ctr,
+      ctr_video_t *ctr, struct font_atlas *atlas,
       ctr_font_t* font, const char* msg, size_t msg_len, float scale,
       const unsigned int color, float pos_x, float pos_y,
       unsigned width, unsigned height, unsigned text_align)
@@ -765,7 +795,8 @@ static void ctr_font_render_message(
 #define FONT_LAYOUT_LINE_END() \
    do \
    { \
-      if (v != ctr->vertex_cache.current) \
+      if (v != ctr->vertex_cache.current \
+            && ctr_font_prepare_texture(font, atlas)) \
          ctr_font_draw_line(ctr, font, v, color); \
    } while (0)
 #include "../font_layout.h"
@@ -776,6 +807,7 @@ static void ctr_font_render_msg(
       void* data, const char* msg, size_t msg_len,
       const struct font_params *params)
 {
+   struct font_atlas *atlas;
    font_params_resolved_t rp;
    int drop_x, drop_y;
    unsigned color, r, g, b, alpha;
@@ -791,37 +823,8 @@ static void ctr_font_render_msg(
    if (!font || !msg || !*msg)
       return;
 
-   /* Asked for before anything is laid out. Glyphs rasterized since
-    * the last message go up into the texture - before, only those
-    * there at init ever reached it - and an atlas that has grown gets
-    * texture memory of its size */
-   if (font->font_driver && font->font_data)
-   {
-      struct font_atlas *atlas = font->font_driver->get_atlas(font->font_data);
-      if (     font->retired_count < 2
-            && (   next_pow2(atlas->width)  != font->texture.width
-                || next_pow2(atlas->height) != font->texture.height))
-      {
-         void *old_data = font->texture.data;
-         if (ctr_font_make_texture(font, atlas))
-         {
-            font->retired[font->retired_count++] = old_data;
-            atlas->dirty = false;
-         }
-      }
-      if (atlas->dirty)
-      {
-         unsigned r, xy0, xy1;
-         for (r = 0; r < font_atlas_dirty_rects(atlas); r++)
-         {
-            font_atlas_dirty_rect(atlas, r, &xy0, &xy1);
-            ctr_font_upload(font, atlas, xy0, xy1);
-         }
-         GSPGPU_FlushDataCache(font->texture.data,
-               font->texture.width * font->texture.height);
-         atlas->dirty = false;
-      }
-   }
+   /* Apply pending growth before layout, then upload after glyph lookup. */
+   atlas = font->font_driver->get_atlas(font->font_data);
 
    font_driver_resolve_params(params, &rp);
    x          = rp.x;
@@ -855,13 +858,13 @@ static void ctr_font_render_msg(
       unsigned alpha_dark     = alpha * drop_alpha;
       unsigned color_dark     = COLOR_ABGR(r_dark, g_dark,
             b_dark, alpha_dark);
-      ctr_font_render_message(ctr, font, msg, msg_len, scale, color_dark,
+      ctr_font_render_message(ctr, atlas, font, msg, msg_len, scale, color_dark,
                               x + scale * drop_x / width, y +
                               scale * drop_y / height,
                               width, height, text_align);
    }
 
-   ctr_font_render_message(ctr, font, msg, msg_len, scale,
+   ctr_font_render_message(ctr, atlas, font, msg, msg_len, scale,
                            color, x, y,
                            width, height, text_align);
 }

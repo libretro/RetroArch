@@ -35,6 +35,10 @@ def function(source, name):
 
 
 parts = {
+    'swizzle.inc': ('gfx/drivers/ctr_gu.h', ('ctrgu_swizzle_coords(',)),
+    'ctr.inc': ('gfx/drivers/ctr_gfx.c',
+                ('ctr_font_upload(', 'ctr_font_make_texture(',
+                 'ctr_font_prepare_texture(')),
     'gx2.inc':   ('gfx/drivers/gx2_gfx.c',
                   ('gx2_font_invalidate_sprites(', 'gx2_font_upload_dirty(',
                    'gx2_font_make_texture(', 'gx2_font_prepare_texture(')),

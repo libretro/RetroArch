@@ -119,6 +119,84 @@ static void check_rows(const uint8_t *tex, unsigned w, unsigned y0,
 }
 #define check_texture(tex, w, h, pitch) check_rows(tex, w, 0, h, pitch)
 
+/* ---- 3DS ---------------------------------------------------------- */
+#ifndef INLINE
+#define INLINE
+#endif
+#include "swizzle.inc"
+typedef struct
+{
+   struct { void *data; unsigned width, height; } texture;
+   void *retired[2];
+   unsigned retired_count;
+} ctr_font_t;
+#define CTR_SET_SCALE_VECTOR(v,w,h,x,y) ((void)0)
+static unsigned next_pow2(unsigned n)
+{
+   unsigned x = 1;
+   while (x < n)
+      x *= 2;
+   return x;
+}
+static bool ctr_fail;
+static unsigned ctr_flushes;
+static void *linearAlloc(size_t size)
+{
+   void *p;
+   if (ctr_fail)
+      return NULL;
+   p = malloc(size);
+   memset(p, 0xEE, size);
+   return p;
+}
+static void GSPGPU_FlushDataCache(void *p, size_t size)
+{
+   assert(p && size);
+   ctr_flushes++;
+}
+#include "ctr.inc"
+
+static void test_ctr_font(void)
+{
+   ctr_font_t font;
+   unsigned x, y;
+   uint8_t *pixels;
+   memset(&font, 0, sizeof(font));
+   atlas_grown();
+   atlas.width = 13;
+   atlas.height = 15;
+   ctr_fail = true;
+   assert(!ctr_font_prepare_texture(&font, &atlas));
+   assert(!font.texture.data && atlas.dirty && !ctr_flushes);
+   ctr_fail = false;
+   assert(ctr_font_prepare_texture(&font, &atlas));
+   pixels = font.texture.data;
+   for (y = 0; y < 16; y++)
+      for (x = 0; x < 16; x++)
+         assert(pixels[ctrgu_swizzle_coords(x, y, 16)] ==
+               (x < 13 && y < 15 ? atlas.buffer[y * 13 + x] : 0));
+   assert(ctr_font_prepare_texture(&font, &atlas) && ctr_flushes == 1);
+   atlas_grown();
+   ctr_fail = true;
+   assert(ctr_font_prepare_texture(&font, &atlas));
+   assert(font.texture.data == pixels && !font.retired_count);
+   ctr_fail = false;
+   assert(ctr_font_prepare_texture(&font, &atlas));
+   assert(font.retired_count == 1 && font.retired[0] == pixels);
+   free(pixels);
+   pixels = font.texture.data;
+   for (y = 0; y < 32; y++)
+      for (x = 0; x < 32; x++)
+         assert(pixels[ctrgu_swizzle_coords(x, y, 32)] == texel(x, y));
+   atlas.buffer[33] = 123;
+   atlas.dirty = true;
+   atlas.dirty_xy0 = VIDEO_SCALE_PACK(1, 1);
+   atlas.dirty_xy1 = VIDEO_SCALE_PACK(2, 2);
+   assert(ctr_font_prepare_texture(&font, &atlas));
+   assert(pixels[ctrgu_swizzle_coords(1, 1, 32)] == 123 && ctr_flushes == 4);
+   free(pixels);
+}
+
 /* ---- GX2 ---------------------------------------------------------- */
 typedef unsigned u32;
 #define GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER 1
@@ -488,6 +566,7 @@ static void check_two_cells_rgba(const uint8_t *tex)
 
 int main(void)
 {
+   test_ctr_font();
    /* GX2: the sprites' bytes, and an image the atlas outgrew */
    {
       static sprite_vertex_t sprites[8];
