@@ -15625,6 +15625,13 @@ static void ozone_render(void *data,
       editor->refresh = editor->open = false;
       editor->save_layout = NULL;
    }
+   /* The shared Quick Menu pops its stack without going through
+    * ozone_menu_entry_action(). Restore a Home launch before drawing
+    * the playlist that dispatched it. */
+   if (ozone->home.return_depth && !ozone->home.pending_path &&
+         ozone->depth == 1 && ozone->categories_selection_ptr == ozone->home.pending_tab &&
+         !settings->uints.menu_ozone_main_menu_layout && !runloop_is_content_switching())
+      ozone_home_restore_game(ozone);
    if (!ozone->classic_editor.save_layout)
       ozone_classic_update(ozone, menu_st, settings);
    entries_end = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;

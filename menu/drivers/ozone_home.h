@@ -232,7 +232,7 @@ static void ozone_home_clear(ozone_home_t *h)
  * switch, but retain the selection and filters until Quick Menu closes. */
 static void ozone_home_suspend(ozone_home_t *h)
 {
-   if (h->return_depth && h->grid && !h->return_count)
+   if (h->return_depth && !h->return_count)
       ozone_home_clear_covers(h);
    else
       ozone_home_clear(h);
@@ -1702,7 +1702,16 @@ static void ozone_home_restore_game(ozone_handle_t *ozone)
    h->grid_game_running = false;
    h->context.pointer = h->pointer_pos = ozone->pointer.pos;
    h->context.press = h->press = -1;
-   h->active = true;
+   /* A launch promotes the game to the first (Resume) tile. Rebuild
+    * the carousel against the new history order on return. */
+   if (!h->grid && !h->context.count)
+   {
+      h->tile = 0;
+      h->lower = false;
+      h->active = false;
+   }
+   else
+      h->active = true;
 }
 
 /* Only invoke actions offered by the real submenu for this entry. */
@@ -1974,9 +1983,10 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums ac
       return 0;
    }
    h->active = false;
-   if (id == OZ_HOME_RECENT && h->grid && action == MENU_ENUM_LABEL_RUN)
+   if (id == OZ_HOME_RECENT && action == MENU_ENUM_LABEL_RUN)
    {
-      /* Back from Quick Menu returns directly to the launching grid. */
+      /* The playlist tab is only a launch detail. Back returns to
+       * the Home carousel or grid that supplied the game. */
       h->return_depth = 2;
       h->context.count = 0;
    }

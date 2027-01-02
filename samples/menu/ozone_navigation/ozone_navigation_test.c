@@ -3668,6 +3668,23 @@ static void check_home_game_context(ozone_handle_t *ozone)
       ozone_grid_back(h);
       CHECK(!h->grid && h->lower && !h->browser.filter,
             "Back returns to the Home dock and clears the Favorites filter");
+      h->return_depth = 2;
+      h->active = false;
+      h->tile = 1;
+      ozone->depth = 2;
+      ozone_home_suspend(h);
+      ozone_home_restore_game(ozone);
+      CHECK(h->return_depth == 2 && !h->grid && !h->active,
+            "The Quick Menu keeps a recent Home launch suspended");
+      ozone->depth = 1;
+      ozone_home_restore_game(ozone);
+      CHECK(!h->return_depth && !h->active && !h->classic && !h->lower && !h->tile,
+            "Back rebuilds Home with the newly running game first");
+      h->classic = true;
+      ozone_home_suspend(h);
+      ozone_home_restore_game(ozone);
+      CHECK(h->classic && !h->return_depth,
+            "Classic launches have no hidden Home playlist to unwind");
    }
    config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
    ozone_home_clear(h);
