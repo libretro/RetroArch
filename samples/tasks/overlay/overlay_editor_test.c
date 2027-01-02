@@ -218,6 +218,13 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
          REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
          REQUIRE(overlay_editor_redo() && overlay_editor_undo());
+         edits[2].index = 2;
+         strcpy(edits[0].binding, "x");
+         strcpy(edits[2].binding, "nul");
+         REQUIRE(overlay_editor_bind_batch(edits, 3));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "nul"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
       }
       {
          struct overlay_lab_binding binding;

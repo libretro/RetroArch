@@ -252,6 +252,8 @@ struct canvas_repeat
    bool picking, pick_tabs;
    bool direct, combine, footer, changed;
    unsigned batch_count, batch_pos, batch_done, batch_active;
+   unsigned conflict_options, conflict_pos;
+   char conflict_label[256];
    char batch_label[192];
    unsigned tool, selected_mask, held_mask;
    retro_time_t test_until, capture_until;

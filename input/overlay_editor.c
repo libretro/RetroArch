@@ -2835,7 +2835,7 @@ bool overlay_editor_bind_batch(const struct overlay_binding_edit *edits, unsigne
 {
    unsigned i;
    bool any = false;
-   if (!edits || !count || count > overlay_editor_count())
+   if (editor_gesture || !edits || !count || count > overlay_editor_count())
       return false;
    for (i = 0; i < count; i++)
    {
@@ -2843,7 +2843,8 @@ bool overlay_editor_bind_batch(const struct overlay_binding_edit *edits, unsigne
       if (!*e->binding)
          continue;
       if (!memchr(e->binding, 0, sizeof(e->binding)) ||
-            !editor_binding_valid(e->index, e->binding) ||
+            !overlay_editor_can_sequence(e->index) ||
+            (strcmp(e->binding, "nul") && !editor_binding_valid(e->index, e->binding)) ||
             overlay_editor_hidden(e->index) || overlay_editor_locked(e->index))
          return false;
       any = true;

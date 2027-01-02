@@ -513,7 +513,8 @@ unsigned overlay_editor_binding_count(void) { return 7; }
 const char *overlay_editor_binding_label(unsigned i) { return i == 6 ? "start" : "a"; }
 const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, char *buf, size_t size)
 {
-   strcpy(buf, prop == OVERLAY_EDIT_BINDING && i == 1 ? "analog_left" : "a");
+   strcpy(buf, prop == OVERLAY_EDIT_BINDING && marquee_fixture && i == 2 ? "b" :
+         prop == OVERLAY_EDIT_BINDING && i == 1 ? "analog_left" : "a");
    return buf;
 }
 static char named_binding[96];
@@ -2736,19 +2737,52 @@ static void check_marquee_move(bool reverse)
    assert(menu_overlay_canvas_open(&selected));
    {
       struct canvas_repeat *r = &overlay_canvas.repeat;
+      assert(overlay_canvas_same_binding("a|b|x", "x|a|b"));
+      assert(!overlay_canvas_same_binding("a|b", "b|x"));
+      assert(!overlay_canvas_same_binding("a", "a|b"));
       overlay_canvas_batch_open(&menu, selected);
       assert(mapping_blocked && r->batch_count == 3);
+      /* A match outside the queue must never offer to change that control. */
+      r->batch_count = 1;
+      strcpy(r->binding, "a");
+      assert(overlay_canvas_batch_conflict(r) && r->conflict_options == 2);
+      r->batch_count = 3;
+      r->conflict_options = 0;
+      r->tool = 3;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       menu.legend_held[0] = 1u << 8;
       point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
       menu.legend_held[0] = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(!mapping_blocked && r->conflict_options == 4 && r->conflict_pos == 1);
+      assert(!r->batch_done && overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, reverse ? 525 : 375, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(!strcmp(overlay_canvas.bank->edits[1].binding, reverse ? "nul" : "b"));
+      assert(r->batch_done == 2 && !r->conflict_options);
       assert(mapping_blocked && r->batch_pos == 1);
       capture_code = RETROK_z;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       capture_code = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       assert(r->batch_done == 2 && r->batch_pos == 2);
+      menu.legend_held[0] = 1u << 8;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      menu.legend_held[0] = 0;
+      point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
+      assert(r->conflict_options == 4 && r->conflict_pos == 0);
+      if (!reverse)
+      {
+         point(&menu, dims, 0, 100, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(!r->conflict_options && r->batch_done == 3);
+         assert(!strcmp(overlay_canvas.bank->edits[2].binding, "a"));
+      }
+      else
+      {
+         point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+         assert(!r->conflict_options && r->batch_done == 2);
+      }
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, reverse ? 550 : 30, 2, true, MENU_ACTION_NOOP);
       assert(!mapping_blocked && !r->batch_count);

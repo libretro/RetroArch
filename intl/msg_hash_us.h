@@ -43502,6 +43502,30 @@ MSG_HASH(
    "Single"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_DUPLICATE,
+   "%s already assigned to %s (#%u)"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_MULTIPLE,
+   "%s already assigned to %u controls"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_RETRY,
+   "Try Again"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_KEEP,
+   "Keep Both"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_SWAP,
+   "Swap"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_REPLACE,
+   "Replace (Unbind Other)"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_OPEN,
    "Sequential Capture..."
    )

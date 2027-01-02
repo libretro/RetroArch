@@ -628,6 +628,104 @@ static void overlay_canvas_batch_open(struct menu_state *menu_st, unsigned index
    overlay_canvas_batch_publish();
 }
 
+/* Chord order is immaterial. Compare whole tokens so a single button
+ * does not collide with a chord that contains it. */
+static bool overlay_canvas_same_binding(const char *a, const char *b)
+{
+   if (!strcmp(a, b))
+      return true;
+   if (!strchr(a, '|') || strlen(a) != strlen(b))
+      return false;
+   while (*a)
+   {
+      size_t len = strcspn(a, "|");
+      const char *part = b;
+      while (strcspn(part, "|") != len || strncmp(a, part, len))
+      {
+         part = strchr(part, '|');
+         if (!part)
+            return false;
+         part++;
+      }
+      a += len;
+      if (*a)
+         a++;
+   }
+   return true;
+}
+
+static const char *overlay_canvas_batch_value(const struct overlay_binding_edit *edit,
+      char *buf, size_t size)
+{
+   return *edit->binding ? edit->binding :
+         overlay_editor_value(edit->index, OVERLAY_EDIT_BINDING, buf, size);
+}
+
+static bool overlay_canvas_batch_conflict(struct canvas_repeat *r)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   const struct overlay_binding_edit *edits = bank->edits;
+   char value[96];
+   unsigned j, pos = 0, matches = 0, other = 0;
+   if (overlay_canvas_same_binding(r->binding,
+            overlay_canvas_batch_value(&edits[r->batch_pos], value, sizeof(value))))
+      return false;
+
+   /* Merge the sparse draft queue with the page in capture order. */
+   for (j = 0; j < bank->count; j++)
+   {
+      unsigned index = (edits[0].index+j) % bank->count;
+      bool editable = pos < r->batch_count && edits[pos].index == index;
+      const char *binding = editable ? overlay_canvas_batch_value(&edits[pos], value, sizeof(value)) :
+            overlay_editor_value(index, OVERLAY_EDIT_BINDING, value, sizeof(value));
+      if (index != edits[r->batch_pos].index && overlay_canvas_same_binding(r->binding, binding))
+      {
+         matches++;
+         other = index;
+         r->conflict_pos = editable ? pos : r->batch_count;
+      }
+      if (editable)
+         pos++;
+   }
+   if (!matches)
+      return false;
+   r->tool = 0;
+   r->conflict_options = matches == 1 && r->conflict_pos < r->batch_count ? 4 : 2;
+   if (matches == 1)
+      snprintf(r->conflict_label, sizeof(r->conflict_label),
+            msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_DUPLICATE),
+            r->binding, overlay_editor_name(other), other+1);
+   else
+      snprintf(r->conflict_label, sizeof(r->conflict_label),
+            msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_MULTIPLE), r->binding, matches);
+   return true;
+}
+
+static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice)
+{
+   struct overlay_binding_edit *edits = overlay_canvas.bank->edits;
+   struct overlay_binding_edit *target = &edits[r->batch_pos];
+   if (choice >= 2)
+   {
+      struct overlay_binding_edit *other = &edits[r->conflict_pos];
+      char value[96];
+      if (!*other->binding)
+         r->batch_done++;
+      snprintf(other->binding, sizeof(other->binding), "%s", choice == 2 ?
+            overlay_canvas_batch_value(target, value, sizeof(value)) : "nul");
+   }
+   if (!*target->binding)
+      r->batch_done++;
+   snprintf(target->binding, sizeof(target->binding), "%s", r->binding);
+   if (r->batch_pos+1 == r->batch_count)
+   {
+      r->tool = 6;
+      return false;
+   }
+   r->batch_pos++;
+   return true;
+}
+
 static void overlay_canvas_batch_input(struct menu_state *menu_st,
       enum menu_action action, bool press, bool down, bool right,
       int x, int y, int w, int bar)
@@ -637,7 +735,26 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    char *draft = edits[r->batch_pos].binding;
    bool listen = r->capture_until != 0;
    bool tap = press && x >= 0 && x < w && y >= 0 && y < bar;
-   if (listen && !tap)
+   if (r->conflict_options)
+   {
+      unsigned n = r->conflict_options;
+      if (right || action == MENU_ACTION_CANCEL)
+      {
+         r->conflict_options = 0;
+         r->tool = 3;
+      }
+      else if (tap || (!down && action == MENU_ACTION_OK))
+      {
+         unsigned choice = tap ? (unsigned)x*n/w : r->tool;
+         r->conflict_options = 0;
+         listen = !choice || overlay_canvas_batch_accept(r, choice);
+      }
+      else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         r->tool = (r->tool + (action == MENU_ACTION_LEFT ? n-1 : 1)) % n;
+      else
+         return;
+   }
+   else if (listen && !tap)
    {
       unsigned seconds = r->seconds;
       bool invalid = r->capture_invalid;
@@ -652,17 +769,8 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
          listen = false;
       else
       {
-         if (!*draft)
-            r->batch_done++;
-         snprintf(draft, sizeof(edits[0].binding), "%s", r->binding);
          r->changed = false;
-         if (r->batch_pos+1 < r->batch_count)
-            r->batch_pos++;
-         else
-         {
-            listen = false;
-            r->tool = 6;
-         }
+         listen = !overlay_canvas_batch_conflict(r) && overlay_canvas_batch_accept(r, 1);
       }
    }
    else if (right || action == MENU_ACTION_CANCEL)
@@ -742,9 +850,14 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
    int i, font = MAX(1, MIN(bar/3,w/72));
    int banner = y > (int)VIDEO_SCALE_H(dims)/2 ? bar : (int)VIDEO_SCALE_H(dims)-bar;
    char status[256], count[80];
-   for (i = 0; i < 7; i++)
+   int slots = r->conflict_options ? (int)r->conflict_options : 7;
+   static const enum msg_hash_enums choices[] = {
+      MSG_OVERLAY_EDIT_BATCH_RETRY, MSG_OVERLAY_EDIT_BATCH_KEEP,
+      MSG_OVERLAY_EDIT_BATCH_SWAP, MSG_OVERLAY_EDIT_BATCH_REPLACE
+   };
+   for (i = 0; i < slots; i++)
    {
-      enum msg_hash_enums id = !i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL :
+      enum msg_hash_enums id = r->conflict_options ? choices[i] : !i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL :
             i == 1 ? MSG_OVERLAY_EDIT_BATCH_PREV :
             i == 2 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_SKIP : MSG_OVERLAY_EDIT_BATCH_NEXT) :
             i == 3 ? (r->capture_until ? MSG_OVERLAY_EDIT_BATCH_PAUSE : MSG_OVERLAY_EDIT_PICK_CAPTURE) :
@@ -752,8 +865,8 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
             i == 5 ? MSG_OVERLAY_EDIT_BATCH_CLEAR : MSG_OVERLAY_EDIT_REPEAT_APPLY;
       bool focus = (unsigned)i == r->tool;
       if (focus)
-         rect(ctx, dims, i*w/7, 0, w/7, bar, 0xff48dacc);
-      label(ctx, dims, (2*i+1)*w/14, bar/2, font, msg_hash_to_str(id),
+         rect(ctx, dims, i*w/slots, 0, w/slots, bar, 0xff48dacc);
+      label(ctx, dims, (2*i+1)*w/(2*slots), bar/2, font, msg_hash_to_str(id),
             focus ? 0xff101418 : 0xffffffff);
    }
    if (right > l && bottom > t)
@@ -765,7 +878,9 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
    }
    snprintf(count, sizeof(count), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_COUNT),
          r->batch_done, r->batch_count);
-   if (r->capture_until)
+   if (r->conflict_options)
+      snprintf(status, sizeof(status), "%s", r->conflict_label);
+   else if (r->capture_until)
       snprintf(status, sizeof(status), "%s   %s  %us", count,
             msg_hash_to_str(r->capture_invalid ? MSG_OVERLAY_EDIT_PICK_UNSUPPORTED :
             r->combine ? MSG_OVERLAY_EDIT_PICK_CHORD : MSG_OVERLAY_EDIT_PICK_LISTEN), r->seconds);
@@ -773,5 +888,5 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
       snprintf(status, sizeof(status), "%s", count);
    rect(ctx, dims, 0, banner, w, bar, 0xee101418);
    label(ctx, dims, w/2, banner+bar/4, font, r->batch_label, 0xffffce54);
-   label(ctx, dims, w/2, banner+3*bar/4, font, status, 0xffffffff);
+   label(ctx, dims, w/2, banner+3*bar/4, font, status, r->conflict_options ? 0xffff926a : 0xffffffff);
 }
