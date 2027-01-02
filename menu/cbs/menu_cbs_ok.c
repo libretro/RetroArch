@@ -7557,6 +7557,7 @@ int action_delete_savestate(const char *path, const char *label, unsigned type, 
 {
    /* The dialog borrows this text until it closes. */
    static char prompt[MENU_LABEL_MAX_LENGTH];
+   static char target[PATH_MAX_LENGTH];
    struct menu_state *menu_st = menu_state_get_ptr();
    const char *action = msg_hash_to_str(MSG_CONFIRM_DELETE_STATE);
    int current = config_get_ptr()->ints.state_slot;
@@ -7569,7 +7570,8 @@ int action_delete_savestate(const char *path, const char *label, unsigned type, 
       slot = current;
    /* Only probe on an explicit delete request. A preview is optional
     * and the file may have changed since the picker was populated. */
-   if (!runloop_savestate_exists(slot))
+   if (!runloop_savestate_name_slot_path(target, sizeof(target),
+            runloop_state_get_ptr()->name.savestate, slot) || !path_is_valid(target))
    {
       /* An external removal can leave a cached date and Delete
        * action visible. Leave already empty slots alone. */
@@ -7588,6 +7590,7 @@ int action_delete_savestate(const char *path, const char *label, unsigned type, 
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
          slot < 0 ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO) : number);
    menu_dialog_confirm_set(menu_st, MSG_CONFIRM_DELETE_STATE, CMD_EVENT_DELETE_STATE);
+   menu_st->dialog_st.delete_state_path = target;
    menu_st->dialog_st.confirm_text = prompt;
    return action_ok_dialog_init(menu_st);
 }

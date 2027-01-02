@@ -7141,6 +7141,13 @@ static size_t command_event_delete_state(char *s, size_t len, bool *ret)
     * path is the state's with the extension written on its end */
    if (     (_len = runloop_savestate_name_slot_path(path, sizeof(path),
                runloop_state_get_ptr()->name.savestate, state_slot))
+#ifdef HAVE_MENU
+         /* A deferred confirmation authorizes only the displayed slot
+          * for the original content, even if the selection changed. */
+         && (menu_state_get_ptr()->dialog_st.pending_cmd != CMD_EVENT_DELETE_STATE
+            || (menu_state_get_ptr()->dialog_st.delete_state_path
+               && string_is_equal(path, menu_state_get_ptr()->dialog_st.delete_state_path)))
+#endif
          && !filestream_delete(path))
    {
       *ret = true;

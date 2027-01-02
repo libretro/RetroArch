@@ -22510,6 +22510,7 @@ void menu_dialog_confirm_set(struct menu_state *menu_st, unsigned msg, unsigned 
    menu_st->dialog_st.button_epoch++;
    menu_st->dialog_st.confirm_msg = msg;
    menu_st->dialog_st.confirm_cmd = cmd;
+   menu_st->dialog_st.delete_state_path = NULL;
    menu_st->dialog_st.pending_cmd = CMD_EVENT_NONE;
    menu_st->dialog_st.heading     = (msg == MSG_CORE_FIRMWARE_MISSING);
 }
