@@ -238,6 +238,14 @@ typedef struct
    bool l, r, m, b4, b5;
    bool wu, wd, whu, whd;
    bool pp;
+   /* The pointer is confined to the viewport, the lightgun can aim
+    * outside it. Each mapping also gives the screen coordinates. */
+   struct
+   {
+      int32_t x, y;
+      uint32_t pos, screen_pos;
+      bool valid;
+   } mapped[2]; /* indexed by confined */
 } udev_input_mouse_t;
 
 #ifdef UDEV_TOUCH_SUPPORT
@@ -816,16 +824,11 @@ static int16_t udev_mouse_get_y(const udev_input_mouse_t *mouse)
    return y + (y < 0 ? -0.5 : 0.5);
 }
 
-static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
-            bool screen, bool confined, uint32_t *ret_pos)
+static bool udev_mouse_map(const udev_input_mouse_t *mouse,
+      bool confined, uint32_t *pos, uint32_t *screen_pos)
 {
    int16_t scaled_x;
    int16_t scaled_y;
-   uint32_t res_pos               = 0;
-   uint32_t res_screen_pos = 0;
-
-   if (!udev_vp_ok)
-      return false;
 
    /* mouse coords are absolute? */
    if (mouse->abs)
@@ -842,18 +845,31 @@ static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
    }
 
    /* held to the viewport's edge, or -0x8000 outside it */
-   if (!video_driver_translate_coord_viewport(&udev_vp, scaled_x, scaled_y,
-            &res_pos, &res_screen_pos, !confined))
+   return video_driver_translate_coord_viewport(&udev_vp, scaled_x, scaled_y,
+         pos, screen_pos, !confined);
+}
+
+static bool udev_mouse_get_pointer(udev_input_mouse_t *mouse,
+      bool screen, bool confined, uint32_t *ret_pos)
+{
+   unsigned i = confined ? 1 : 0;
+   if (!udev_vp_ok)
       return false;
 
-   if (screen)
+   /* X, Y, pressed and offscreen queries share the same point. */
+   if (!mouse->mapped[i].valid
+         || mouse->mapped[i].x != mouse->x_abs
+         || mouse->mapped[i].y != mouse->y_abs)
    {
-      *ret_pos = res_screen_pos;
+      mouse->mapped[i].valid = false;
+      if (!udev_mouse_map(mouse, confined, &mouse->mapped[i].pos,
+               &mouse->mapped[i].screen_pos))
+         return false;
+      mouse->mapped[i].x     = mouse->x_abs;
+      mouse->mapped[i].y     = mouse->y_abs;
+      mouse->mapped[i].valid = true;
    }
-   else
-   {
-      *ret_pos = res_pos;
-   }
+   *ret_pos = screen ? mouse->mapped[i].screen_pos : mouse->mapped[i].pos;
    return true;
 }
 
@@ -3739,6 +3755,8 @@ static void udev_input_poll(void *data)
          continue;
 
       mouse = &udev->devices[i]->mouse;
+      /* Even a stationary pointer can have a new viewport. */
+      mouse->mapped[0].valid = mouse->mapped[1].valid = false;
 #ifdef HAVE_X11
       udev_input_adopt_rel_pointer_position_from_mouse(
             &udev->os_pointer_pos, mouse);

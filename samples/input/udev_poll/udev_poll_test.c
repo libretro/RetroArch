@@ -85,14 +85,23 @@ void linux_set_illuminance_sensor_rate(linux_illuminance_sensor_t *s, unsigned r
 
 enum rarch_display_type video_driver_display_type_get(void) { return RARCH_DISPLAY_NONE; }
 bool video_driver_has_focus(void) { return true; }
-bool video_driver_get_viewport_info(struct video_viewport *vp) { (void)vp; return false; }
+static unsigned viewport_width, translations;
+static bool fail_translation;
+bool video_driver_get_viewport_info(struct video_viewport *vp)
+{
+   vp->dims = vp->full_dims = VIDEO_SCALE_PACK(viewport_width, 480);
+   return viewport_width != 0;
+}
 bool video_driver_translate_coord_viewport(struct video_viewport *vp,
       int mouse_x, int mouse_y, uint32_t *res_pos, uint32_t *res_screen_pos,
       bool report_oob)
 {
-   (void)vp; (void)mouse_x; (void)mouse_y; (void)res_pos;
-   (void)res_screen_pos; (void)report_oob;
-   return false;
+   translations++;
+   if (fail_translation)
+      return false;
+   *res_pos = VIDEO_POS_PACK(report_oob ? -32768 : mouse_x, mouse_y);
+   *res_screen_pos = VIDEO_POS_PACK(VIDEO_SCALE_W(vp->full_dims), mouse_y);
+   return true;
 }
 
 /* what the driver lists: recorded as the menu would be given it */
@@ -289,6 +298,30 @@ int main(void)
       frame();
       CHECK(!device_reads && !dev->mouse.rel && !dev->mouse.wu && dev->mouse.l,
             "no repeated motion, wheel or read on the next poll");
+      viewport_width = 640;
+      frame();
+      udev_mouse_set_x(&dev->mouse, 10, true);
+      udev_mouse_set_y(&dev->mouse, 20, true);
+      CHECK(udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_X, false) == 10
+            && udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_Y, false) == 20
+            && udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_X, true) == 640
+            && udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_PRESSED, false)
+            && translations == 1, "one translation for pointer and screen queries");
+      CHECK(udev_lightgun_aiming_state(test_udev, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) == -32768
+            && udev_lightgun_aiming_state(test_udev, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) == 20
+            && translations == 2, "lightgun uses a separate offscreen mapping");
+      udev_mouse_set_x(&dev->mouse, 5, false);
+      CHECK(udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_X, false) == 15
+            && translations == 3, "motion invalidates the point");
+      viewport_width = 800;
+      frame();
+      fail_translation = true;
+      CHECK(!udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_X, true),
+            "failed mapping does not return the previous poll's point");
+      fail_translation = false;
+      CHECK(udev_pointer_state(test_udev, 0, 0, RETRO_DEVICE_ID_POINTER_X, true) == 800
+            && translations == 5, "retry uses the resized viewport without motion");
+      viewport_width = 0;
       dev->type      = UDEV_INPUT_KEYBOARD;
       dev->handle_cb = count_event;
    }
