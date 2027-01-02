@@ -687,6 +687,7 @@ typedef struct ozone_player_view
    gfx_thumbnail_playback_state_t state;
    char title[NAME_MAX_LENGTH];
    unsigned focus, directions;
+   ozone_queue_page_t queue;
    bool active, ready;
 } ozone_player_view_t;
 
@@ -769,7 +770,7 @@ typedef struct ozone_player
    menu_media_queue_t *queue;
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
-   unsigned focus;
+   unsigned focus, cursor;
    unsigned pressed;
    bool active;
 } ozone_player_t;
@@ -12256,6 +12257,17 @@ static bool ozone_media_edit_open(ozone_handle_t *ozone)
 
 /* Only the main thread touches the queue. The renderer owns a bounded
  * page of names even if playback ends while a frame is in flight. */
+static unsigned ozone_queue_first_row(unsigned cursor, unsigned count)
+{
+   unsigned first;
+   first = cursor > OZONE_QUEUE_ROWS / 2 ? cursor - OZONE_QUEUE_ROWS / 2 : 1;
+   if (count <= OZONE_QUEUE_ROWS)
+      first = 1;
+   else if (first > count - OZONE_QUEUE_ROWS + 1)
+      first = count - OZONE_QUEUE_ROWS + 1;
+   return first;
+}
+
 static unsigned ozone_queue_update(ozone_handle_t *ozone, unsigned dims, bool enabled)
 {
    menu_media_queue_t *queue = ozone->media.queue;
@@ -12279,11 +12291,7 @@ static unsigned ozone_queue_update(ozone_handle_t *ozone, unsigned dims, bool en
    if (!ozone->queue_dims || ozone->queue_focus > count)
       ozone->queue_focus = 0;
    cursor = ozone->queue_focus ? ozone->queue_focus : playing;
-   first = cursor > OZONE_QUEUE_ROWS / 2 ? cursor - OZONE_QUEUE_ROWS / 2 : 1;
-   if (count <= OZONE_QUEUE_ROWS)
-      first = 1;
-   else if (first > count - OZONE_QUEUE_ROWS + 1)
-      first = count - OZONE_QUEUE_ROWS + 1;
+   first = ozone_queue_first_row(cursor, count);
    slot = gfx_media_write_slot(&ozone->queue_slots);
    page = &ozone->queue_pages[slot];
    page->dims = ozone->queue_dims = dims;
@@ -12402,6 +12410,17 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    view->active = true;
    view->focus = p->focus;
    view->directions = menu_media_queue_directions(p->queue);
+   if (p->focus == 3)
+   {
+      unsigned i;
+      ozone_queue_page_t *page = &view->queue;
+      menu_media_queue_position(p->queue, &page->playing, &page->count);
+      page->focus = p->cursor;
+      page->first = ozone_queue_first_row(p->cursor, page->count);
+      for (i = 0; i < OZONE_QUEUE_ROWS && page->first + i <= page->count; i++)
+         strlcpy(page->names[i], menu_media_queue_name(p->queue, page->first + i),
+               sizeof(page->names[i]));
+   }
    strlcpy(view->title, p->title, sizeof(view->title));
    gfx_media_publish_slot(&p->slots, slot);
 }
@@ -12455,6 +12474,50 @@ void ozone_game_media_draw(video_frame_info_t *info)
 }
 #endif
 
+static void ozone_player_queue_open(ozone_player_t *p)
+{
+   unsigned count;
+   menu_media_queue_position(p->queue, &p->cursor, &count);
+   if (count > 1)
+      p->focus = 3;
+}
+
+static void ozone_player_queue_action(ozone_player_t *p, enum menu_action action)
+{
+   unsigned playing, count;
+   menu_media_queue_position(p->queue, &playing, &count);
+   switch (action)
+   {
+      case MENU_ACTION_CANCEL:
+      case MENU_ACTION_SEARCH:
+         p->focus = 1;
+         break;
+      case MENU_ACTION_UP:
+         if (p->cursor > 1)
+            p->cursor--;
+         break;
+      case MENU_ACTION_DOWN:
+         if (p->cursor < count)
+            p->cursor++;
+         break;
+      case MENU_ACTION_LEFT:
+      case MENU_ACTION_SCROLL_UP:
+         p->cursor = p->cursor > OZONE_QUEUE_ROWS ? p->cursor - OZONE_QUEUE_ROWS : 1;
+         break;
+      case MENU_ACTION_RIGHT:
+      case MENU_ACTION_SCROLL_DOWN:
+         p->cursor = MIN(count, p->cursor + OZONE_QUEUE_ROWS);
+         break;
+      case MENU_ACTION_OK:
+         if (p->cursor == playing || menu_media_queue_play_at(p->queue, p->cursor,
+                  &ozone_side_media, p->title, sizeof(p->title)))
+            p->focus = 1;
+         break;
+      default:
+         break;
+   }
+}
+
 static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
 {
    ozone_player_t *p = &ozone->player;
@@ -12467,9 +12530,13 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
       p->focus = p->focus ? 0 : 1;
       return true;
    }
-   if (!p->focus)
+   if (!p->focus || action == MENU_ACTION_RESUME)
       return false;
-   if (action == MENU_ACTION_CANCEL)
+   if (p->focus == 3)
+      ozone_player_queue_action(p, action);
+   else if (action == MENU_ACTION_SEARCH)
+      ozone_player_queue_open(p);
+   else if (action == MENU_ACTION_CANCEL)
       p->focus = 0;
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
       p->focus = 3 - p->focus;
@@ -12495,8 +12562,6 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
          }
       }
    }
-   else if (action == MENU_ACTION_RESUME)
-      return false;
    return true;
 }
 
@@ -13453,34 +13518,32 @@ static enum menu_action ozone_parse_menu_entry_action(
 #include "ozone_home.h"
 
 static void ozone_queue_draw(ozone_handle_t *ozone, gfx_display_t *disp,
-      void *userdata, unsigned dims)
+      void *userdata, unsigned dims, const ozone_queue_page_t *p,
+      int x, int top, int row)
 {
-   const ozone_queue_page_t *p = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
-   int w = (int)VIDEO_SCALE_W(dims) - p->x;
-   int pad = p->row / 4;
+   int w = (int)VIDEO_SCALE_W(dims) - x;
+   int pad = row / 4;
    unsigned i;
    char title[128];
-   if (p->dims != dims || !ozone->media.content_width)
-      return;
-   gfx_display_draw_quad(disp, userdata, dims, p->x, p->top,
-         VIDEO_SCALE_PACK(w, p->row * (OZONE_QUEUE_ROWS + 1)), dims,
+   gfx_display_draw_quad(disp, userdata, dims, x, top,
+         VIDEO_SCALE_PACK(w, row * (OZONE_QUEUE_ROWS + 1)), dims,
          ozone->theme->background, NULL);
    snprintf(title, sizeof(title), "%s   %u / %u",
          msg_hash_to_str(MSG_OZONE_PLAYBACK_QUEUE), p->playing, p->count);
-   ozone_home_text_aligned(ozone, dims, title, p->x + pad, p->top + p->row / 2,
+   ozone_home_text_aligned(ozone, dims, title, x + pad, top + row / 2,
          w - 2 * pad, ozone->theme->text_rgba, true, true);
    for (i = 0; i < OZONE_QUEUE_ROWS && i <= p->count - p->first; i++)
    {
-      int y = p->top + (i + 1) * p->row;
+      int y = top + (i + 1) * row;
       bool focused = p->first + i == p->focus;
       if (focused)
-         gfx_display_draw_quad(disp, userdata, dims, p->x, y,
-               VIDEO_SCALE_PACK(w, p->row), dims, ozone->theme->selection, NULL);
+         gfx_display_draw_quad(disp, userdata, dims, x, y,
+               VIDEO_SCALE_PACK(w, row), dims, ozone->theme->selection, NULL);
       if (p->first + i == p->playing)
-         gfx_display_draw_quad(disp, userdata, dims, p->x, y + pad / 2,
-               VIDEO_SCALE_PACK(MAX(2, pad / 3), p->row - pad), dims,
+         gfx_display_draw_quad(disp, userdata, dims, x, y + pad / 2,
+               VIDEO_SCALE_PACK(MAX(2, pad / 3), row - pad), dims,
                ozone->theme->selection_border, NULL);
-      ozone_home_text_aligned(ozone, dims, p->names[i], p->x + pad, y + p->row / 2,
+      ozone_home_text_aligned(ozone, dims, p->names[i], x + pad, y + row / 2,
             w - 2 * pad, focused ? ozone->theme->text_selected_rgba
             : ozone->theme->text_rgba, false, true);
    }
@@ -19541,7 +19604,11 @@ flush_first_layer:
          video_info->disp_userdata,
          VIDEO_SCALE_PACK(video_width, video_height), video_info->menu.right_thumbnails);
    if (ozone->media.content_width)
-      ozone_queue_draw(ozone, p_disp, userdata, video_info->dims);
+   {
+      const ozone_queue_page_t *page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
+      ozone_queue_draw(ozone, p_disp, userdata, video_info->dims, page,
+            page->x, page->top, page->row);
+   }
    ozone->media.animate_buttons = !ozone->reduce_motion;
    menu_media_controls_draw(&ozone->media, p_disp, userdata,
          video_info->dims, ozone->fonts.footer.font);

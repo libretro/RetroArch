@@ -3491,6 +3491,9 @@ static void check_video_views(ozone_handle_t *ozone)
             && ozone_player_seek_time(&box, 339, 9000000) == 9000000,
             "Timeline maps the midpoint and clamps both margins");
    }
+   CHECK(ozone_queue_first_row(1, 21) == 1 && ozone_queue_first_row(11, 21) == 8
+         && ozone_queue_first_row(21, 21) == 15 && ozone_queue_first_row(2, 3) == 1,
+         "Queue keeps the selected file visible at both ends and in the middle");
    CHECK(!ozone_player_action(ozone, MENU_ACTION_DOWN), "The menu owns navigation during playback");
    CHECK(ozone_player_action(ozone, MENU_ACTION_SCAN) && ozone->player.focus == 1,
          "Y focuses the player");

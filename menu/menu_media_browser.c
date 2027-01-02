@@ -284,14 +284,22 @@ const char *menu_media_queue_name(const menu_media_queue_t *queue, unsigned posi
 bool menu_media_queue_play_adjacent(menu_media_queue_t *queue, int direction,
       gfx_thumbnail_t *player, char *title, size_t title_len)
 {
+   if (!direction || !queue)
+      return false;
+   return menu_media_queue_play_at(queue,
+         (unsigned)queue->position + (direction < 0 ? 0 : 2), player, title, title_len);
+}
+
+bool menu_media_queue_play_at(menu_media_queue_t *queue, unsigned position,
+      gfx_thumbnail_t *player, char *title, size_t title_len)
+{
    const char *name;
    char *path;
-   size_t next, size;
+   size_t next = position - 1, size;
    bool opened = true;
-   if (!player || !direction || !(menu_media_queue_directions(queue)
-            & (direction < 0 ? 1u : 2u)))
+   if (!player || !queue || !position || next >= queue->count
+         || next == queue->position || !title || !title_len)
       return false;
-   next = direction < 0 ? queue->position - 1 : queue->position + 1;
    name = queue->names[next];
    size = strlen(queue->directory) + strlen(name) + 2;
    if (!(path = (char*)malloc(size)))
