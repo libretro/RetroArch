@@ -41,6 +41,7 @@ struct quick_page
 
 static struct quick_page quick_main, quick_pending, quick_view;
 static retro_atomic_int_t quick_lock, quick_visible;
+enum { QUICK_HIDDEN, QUICK_ACTIVE, QUICK_BACKDROP };
 /* Protected by quick_lock. The render thread retains its previous snapshot
  * while the main thread continues to resolve live settings and input. */
 static bool quick_dirty;
@@ -178,7 +179,12 @@ static unsigned quick_preview_request(int slot)
 
 bool menu_quick_active(void)
 {
-   return retro_atomic_load_acquire_int(&quick_visible) != 0;
+   return retro_atomic_load_acquire_int(&quick_visible) == QUICK_ACTIVE;
+}
+
+bool menu_quick_backdrop(void)
+{
+   return retro_atomic_load_acquire_int(&quick_visible) == QUICK_BACKDROP;
 }
 
 #ifdef HAVE_TEMPORAL_UPSCALER
@@ -207,7 +213,7 @@ void menu_quick_hide(void)
    quick_compare = 0;
    menu_quick_preview_reset();
    quick_press = -1;
-   retro_atomic_store_release_int(&quick_visible, 0);
+   retro_atomic_store_release_int(&quick_visible, QUICK_HIDDEN);
 }
 
 /* Remap labels can be supplied by a core or translated. Use the
@@ -1079,6 +1085,16 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    if (menu_overlay_canvas_visible())
       goto inactive;
 #endif
+   /* The confirmation pushes a new stack entry before its text arrives.
+    * Keep the published page and previews, but release all picker input. */
+   if (!software && !q->pix16 && st->dialog_st.confirm_cmd &&
+         !blocked && dims == q->dims && retro_atomic_load_acquire_int(&quick_visible))
+   {
+      quick_press = -1;
+      quick_drag.glide = 0;
+      retro_atomic_store_release_int(&quick_visible, QUICK_BACKDROP);
+      return true;
+   }
    if (!depth || !list || selected >= list->size || blocked || w < 160 || h < 120 ||
          config_get_ptr()->bools.menu_quick_classic || (!software && !disp_get_ptr()->dispctx) ||
          menu_input_dialog_get_display_kb() || !st->driver_data ||
@@ -1594,7 +1610,7 @@ publish:
       q->split_x = q->split_left + q->split_width*quick_compare/100;
    }
    if (software)
-      retro_atomic_store_release_int(&quick_visible, 1);
+      retro_atomic_store_release_int(&quick_visible, QUICK_ACTIVE);
    else if (retro_atomic_cas_int(&quick_lock, 0, 1))
    {
       if (memcmp(&quick_pending,q,sizeof(*q)))
@@ -1603,7 +1619,7 @@ publish:
          quick_dirty = true;
       }
       retro_atomic_store_release_int(&quick_lock, 0);
-      retro_atomic_store_release_int(&quick_visible, 1);
+      retro_atomic_store_release_int(&quick_visible, QUICK_ACTIVE);
    }
    return true;
 inactive:

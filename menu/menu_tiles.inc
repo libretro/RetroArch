@@ -2401,7 +2401,7 @@ bool menu_tiles_right_click(unsigned pos, unsigned dims)
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
-   if (retro_atomic_load_acquire_int(&quick_visible))
+   if (menu_quick_active())
       return quick_pointer(x,y,dims,down,gesture,result);
    return menu_tiles_handle_pointer(x, y, dims, down, gesture, result,
          tiles_flick.distance || tiles.pull);
@@ -2475,7 +2475,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
 #endif
       if (tiles.available)
          menu_tiles_reset_browser();
-      return true;
+      /* Let the driver update pointer state for its own dialog. */
+      return !menu_quick_backdrop();
    }
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {

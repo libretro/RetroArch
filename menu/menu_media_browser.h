@@ -168,6 +168,7 @@ void menu_tiles_button(video_frame_info_t *info);
 void menu_tiles_draw_transition(video_frame_info_t *info, unsigned background);
 bool menu_tiles_action(enum menu_action action);
 bool menu_quick_active(void);
+bool menu_quick_backdrop(void);
 bool menu_quick_playlist_running(const menu_handle_t *menu);
 size_t menu_quick_stack_root(const menu_rows_t *stack, const menu_handle_t *menu);
 bool menu_quick_shader_preview_changed(char **last, const char *extension);

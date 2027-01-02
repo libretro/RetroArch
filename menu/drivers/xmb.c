@@ -12988,6 +12988,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    bool render_background              = false;
    bool draw_caret                     = false;
    bool icon_thumbnail_drawn           = false;
+   bool quick_dialog                   = false;
 
    if (!xmb)
       return;
@@ -12995,7 +12996,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (menu_tiles_begin_frame())
    {
       const menu_tiles_theme_t *theme = menu_tile_icons_theme(&xmb->browser_icons);
-      bool quick = menu_quick_active();
+      bool quick = menu_quick_active() || menu_quick_backdrop();
       if (quick)
       {
          static menu_tiles_theme_t panel;
@@ -13013,7 +13014,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       }
       if (menu_tiles_draw_frame(video_info, xmb->font2 && !quick ? xmb->font2 : xmb->font,
                GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size, theme))
-         return;
+      {
+         if (!quick || !video_info->menu.msgbox)
+            return;
+         quick_dialog = true;
+      }
    }
    xmb->changed_setting_color = video_info->menu.changed_setting_color;
 
@@ -13084,6 +13089,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
 
+   if (quick_dialog)
+   {
+      mymat = gfx_display_icon_mvp(p_disp, userdata);
+      goto draw_confirmation;
+   }
    pseudo_font_length                      = xmb->icon_spacing_horizontal * 4 - xmb->icon_size / 4.0f;
    left_thumbnail_margin_width             = floorf(xmb->icon_size * (xmb->use_ps3_layout ? 3.3f : 2.0f));
    right_thumbnail_margin_width            =
@@ -14044,6 +14054,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       draw_caret                  = true;
    }
 
+draw_confirmation:
    if (video_info->menu.msgbox)
    {
       box               = video_info->menu.msgbox;

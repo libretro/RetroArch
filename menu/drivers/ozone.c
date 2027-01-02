@@ -18922,6 +18922,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    video_driver_state_t *video_st         = video_state_get_ptr();
    struct menu_state *menu_st             = menu_state_get_ptr();
    menu_list_t *menu_list                 = menu_st->entries.list;
+   bool quick_dialog                      = false;
 
    if (!ozone)
       return;
@@ -18929,7 +18930,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (menu_tiles_begin_frame())
    {
       const menu_tiles_theme_t *theme = menu_tile_icons_theme(&ozone->browser_icons);
-      bool quick = menu_quick_active();
+      bool quick = menu_quick_active() || menu_quick_backdrop();
       if (quick && ozone->theme)
       {
          static menu_tiles_theme_t panel;
@@ -18946,7 +18947,11 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
                quick ? ozone->fonts.entries_label.font : ozone->fonts.footer.font,
                GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
                ozone->dimensions.cursor_size, theme))
-         return;
+      {
+         if (!quick || !video_info->menu.msgbox)
+            return;
+         quick_dialog = true;
+      }
    }
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
    if (ozone->shader_parameters && !ozone->media.settings_open)
@@ -19138,6 +19143,12 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       font_driver_bind_block(ozone->fonts.sidebar.font,
             &ozone->fonts.sidebar.raster_block);
       ozone->fonts.sidebar.raster_block.carr.coords.vertices = 0;
+   }
+
+   if (quick_dialog)
+   {
+      mymat = gfx_display_icon_mvp(p_disp, userdata);
+      goto draw_confirmation;
    }
 
    /* Single-click playlist button hold delay */
@@ -19522,6 +19533,7 @@ flush_first_layer:
       ozone_draw_more(ozone, icons_tex, p_disp, p_anim, video_info, userdata,
             VIDEO_SCALE_PACK(video_width, video_height), mymat);
 
+draw_confirmation:
    /* Message box & OSK - second layer of text */
    if (video_info->menu.msgbox || draw_osk)
    {

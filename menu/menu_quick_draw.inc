@@ -607,6 +607,11 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
             TEXT_ALIGN_LEFT,scale,false,0.0f,false);
    }
    menu_tile_rect(info,gap,u-gap,end-2*gap,MAX(1,gap/2),theme->accent);
+   if (menu_quick_backdrop())
+   {
+      menu_tiles_viewport(info,false);
+      return true;
+   }
    if (q->slot_actions || q->favorite_action || q->compare_action)
    {
       int i, y = (QUICK_ROWS+1)*u;

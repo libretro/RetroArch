@@ -13914,6 +13914,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    bool cursor_visible            = video_info->menu_mouse_enable &&
          (video_info->fullscreen || video_info->input_driver_grab_mouse_state);
    gfx_animation_t *p_anim        = anim_get_ptr();
+   bool quick_dialog              = false;
 
    if (!mui)
       return;
@@ -13926,6 +13927,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    }
    if (menu_tiles_begin_frame())
    {
+      bool quick = menu_quick_active() || menu_quick_backdrop();
       mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
       mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
       mui->tile_theme.play_backplate = GFX_SURFACE_HANDLE(mui->textures.tile_disc);
@@ -13943,10 +13945,14 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       mui->tile_theme.draw_switch = config_get_ptr()->bools.menu_materialui_switch_icons &&
             GFX_SURFACE_HANDLE(mui->textures.selection) ? materialui_sort_switch : NULL;
       if (menu_tiles_draw_frame(video_info,
-               menu_quick_active() ? mui->font_data.list.font : mui->font_data.hint.font,
+               quick ? mui->font_data.list.font : mui->font_data.hint.font,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]), mui->cursor_size,
                &mui->tile_theme))
-         return;
+      {
+         if (!quick || !video_info->menu.msgbox)
+            return;
+         quick_dialog = true;
+      }
    }
    mui->changed_setting_color = video_info->menu.changed_setting_color;
    /* Keep automatic highlights within the Virtual Boy palette.
@@ -14018,6 +14024,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    font_driver_bind_block(mui->font_data.hint.font,
          &mui->font_data.hint.raster_block);
    mui->font_data.hint.raster_block.carr.coords.vertices = 0;
+
+   if (quick_dialog)
+      goto draw_confirmation;
 
    /* Single-click playlist button hold delay */
    if (     mui->transition_alpha_lock
@@ -14384,6 +14393,7 @@ draw_viewer:
    }
 
    /* Draw message box */
+draw_confirmation:
    if (video_info->menu.msgbox)
    {
       /* Darken screen */
