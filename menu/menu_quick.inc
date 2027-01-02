@@ -137,6 +137,15 @@ static int quick_start_edge;
 static retro_time_t quick_overwrite_until;
 static int quick_overwrite_slot;
 static char quick_overwrite_base[PATH_MAX_LENGTH];
+
+/* Drawing and input must agree on which manual save the prompt covers. */
+static bool quick_overwrite_matches(const settings_t *settings)
+{
+   return settings->ints.state_slot == quick_overwrite_slot &&
+         !settings->bools.savestate_auto_index &&
+         string_is_equal(quick_overwrite_base, runloop_state_get_ptr()->name.savestate);
+}
+
 /* Consecutive visible slots never collide. Scrolling one row reuses
  * all overlapping thumbnails, including the enlarged preview. */
 struct quick_image
@@ -817,11 +826,7 @@ bool menu_quick_edit_action(enum menu_action *input)
       quick_overwrite_until = 0;
       if (pending && action == MENU_ACTION_CANCEL)
          return true;
-      /* Confirm only the original manual save. The same slot number
-       * can refer to a different file after a content or path change. */
-      if (pending && action == MENU_ACTION_OK &&
-            (slot != quick_overwrite_slot || settings->bools.savestate_auto_index ||
-             !string_is_equal(quick_overwrite_base, runloop_state_get_ptr()->name.savestate)))
+      if (pending && action == MENU_ACTION_OK && !quick_overwrite_matches(settings))
          return true;
       /* Auto-index advances before writing. For a manual save, check
        * the actual target even outside the picker range: another
@@ -1231,7 +1236,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       }
    }
    if (quick_overwrite_until && (now >= quick_overwrite_until ||
-         quick_overwrite_slot != config_get_ptr()->ints.state_slot ||
+         !quick_overwrite_matches(config_get_ptr()) ||
          !string_is_equal(list->list[selected].label, MENU_ENUM_LABEL_SAVE_STATE_STR)))
       quick_overwrite_until = 0;
    if (changed || col->start + col->focus != selected)
