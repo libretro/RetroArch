@@ -492,6 +492,7 @@ bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibili
    else layer_locked = on;
    return bulk_count > 0;
 }
+const char *overlay_editor_control_label(unsigned i) { return layer_name; }
 const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
 bool overlay_editor_rename_layer(unsigned i, const char *name)
 {
@@ -2728,6 +2729,37 @@ static void check_pages(unsigned dims)
    overlay_canvas_free();
 }
 
+static void collect_binding_caption(void *ctx, unsigned dims,
+      int x, int y, int h, const char *text, uint32_t color)
+{
+   char *captions = (char*)ctx;
+   size_t n = strlen(captions);
+   assert(x >= 0 && x < (int)VIDEO_SCALE_W(dims));
+   assert(y >= 0 && y < (int)VIDEO_SCALE_H(dims) && h > 0);
+   assert(n+strlen(text) < 128);
+   memcpy(captions+n, text, strlen(text)+1);
+}
+
+static void check_binding_glyphs(void)
+{
+   static const char *const bindings[] = {
+      "a|x", "retrok_z", "retrok_f12", "retrok_space", "up|left", "start"
+   };
+   static const char *const expected[] = {
+      "A+X", "Z", "F12", "SPACE", "Up+Left", "START"
+   };
+   unsigned i;
+   int w;
+   for (w = 8; w <= 256; w *= 2)
+      for (i = 0; i < ARRAY_SIZE(bindings); i++)
+      {
+         char captions[128] = {0};
+         overlay_canvas_binding_glyphs(captions, VIDEO_SCALE_PACK(w,32),
+               paint, collect_binding_caption, w/2, 16, w, 32, bindings[i], 0xffffffff);
+         assert(!strcmp(captions, expected[i]));
+      }
+}
+
 static void check_binding_review_pages(void)
 {
    static struct canvas_frame frame;
@@ -2819,6 +2851,12 @@ static void check_marquee_move(bool reverse)
       capture_code = menu.legend_held[0] = 0;
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
       assert(r->mismatch && !strcmp(r->binding, reverse ? "retrok_z" : "a|x"));
+      {
+         char captions[128] = {0};
+         overlay_canvas_batch_test_draw(captions, dims, paint, collect_binding_caption, r, 33);
+         assert(strstr(captions, "Z") && strstr(captions, reverse ? "A" : "A+X"));
+         assert(!strstr(captions, "retrok_") && !strchr(captions, '|'));
+      }
       assert(!strcmp(overlay_canvas.bank->edits[0].binding, reverse ? "a" : "retrok_z"));
       point(&menu, dims, 300, 2, true, MENU_ACTION_NOOP);
       point(&menu, dims, 300, 2, false, MENU_ACTION_NOOP);
@@ -4038,6 +4076,7 @@ int main(void)
    check_resize_upload();
    check_primitive_coverage();
    check_button_coverage();
+   check_binding_glyphs();
    check_binding_review_pages();
    check_marquee_move(false);
    check_marquee_move(true);

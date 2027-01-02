@@ -738,13 +738,18 @@ static unsigned editor_led(unsigned index)
          && led <= MAX_LEDS ? led : 0;
 }
 
+const char *overlay_editor_control_label(unsigned index)
+{
+   return index < overlay_editor_count() ? editor_desc(index, "_layer_name") : "";
+}
+
 const char *overlay_editor_name(unsigned index)
 {
    static char name[96];
    const char *art = overlay_editor_art(index);
    const char *desc;
    size_t n;
-   const char *label = index < overlay_editor_count() ? editor_desc(index, "_layer_name") : "";
+   const char *label = overlay_editor_control_label(index);
    unsigned led = editor_led(index);
    if (*label)
       return label;

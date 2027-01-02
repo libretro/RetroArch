@@ -43582,8 +43582,12 @@ MSG_HASH(
    "Untested"
    )
 MSG_HASH(
-   MSG_OVERLAY_EDIT_BATCH_MISMATCH,
-   "Expected %s     Received %s"
+   MSG_OVERLAY_EDIT_BATCH_EXPECTED,
+   "Expected"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_RECEIVED,
+   "Received"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_USE_INPUT,
@@ -43599,7 +43603,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_TARGET,
-   "Try #%u %s  (%s)"
+   "Try #%u %s"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_RELEASE,

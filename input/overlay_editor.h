@@ -61,6 +61,7 @@ const char *overlay_editor_source(void);
 void overlay_editor_close(void);
 unsigned overlay_editor_count(void);
 unsigned overlay_editor_group_parent(unsigned index);
+const char *overlay_editor_control_label(unsigned index);
 const char *overlay_editor_name(unsigned index);
 void overlay_editor_page(int delta);
 unsigned overlay_editor_page_count(void);
