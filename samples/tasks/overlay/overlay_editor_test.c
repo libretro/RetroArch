@@ -282,6 +282,16 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, 1, &limit, modified));
          REQUIRE(modified[0] && !modified[2]);
       }
+      REQUIRE(!overlay_editor_rename_layer(0, "Bad\nName"));
+      REQUIRE(overlay_editor_rename_layer(0, "Jump"));
+      REQUIRE(!strcmp(overlay_editor_name(0), "Jump"));
+      REQUIRE(overlay_editor_move_layer(0, 1, &first) && first == 1);
+      REQUIRE(!strcmp(overlay_editor_name(1), "Jump"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
+      REQUIRE(overlay_editor_undo() && !strcmp(overlay_editor_name(0), "Jump"));
+      REQUIRE(overlay_editor_redo() && !strcmp(overlay_editor_name(1), "Jump"));
+      REQUIRE(overlay_editor_move_layer(1, 0, &first) && first == 0);
+      REQUIRE(overlay_editor_rename_layer(0, "") && strcmp(overlay_editor_name(0), "Jump"));
       REQUIRE(overlay_editor_toggle_layer(0, false) && overlay_editor_locked(0));
       REQUIRE(overlay_editor_undo() && !overlay_editor_locked(0));
       REQUIRE(overlay_editor_toggle_layer(0, true) && overlay_editor_hidden(0));
@@ -791,6 +801,10 @@ bool overlay_editor_test(const char *dir)
       while (overlay_editor_count() > n)
          REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
       REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_SIX, 0.5f, 0.5f, &added));
+      REQUIRE(!overlay_editor_move_layer(n, n+1, &first));
+      REQUIRE(overlay_editor_move_layer(n+2, 0, &first) && first == 2);
+      REQUIRE(overlay_editor_group_parent(5) == 0);
+      REQUIRE(overlay_editor_undo() && overlay_editor_group_parent(n+5) == n);
       REQUIRE(overlay_editor_bounds(n, true, &ax, &ay, &rw, &rh));
       overlay_editor_begin_gesture();
       REQUIRE(overlay_editor_arrange(n, NULL, n+6, OVERLAY_ARRANGE_GROW, &first, &total));

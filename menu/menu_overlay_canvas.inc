@@ -64,8 +64,15 @@ struct canvas_group_box
    enum canvas_grip active;
 };
 
+/* Producer-only layer order. Folded groups retain the selected member. */
+struct canvas_layer_index
+{
+   unsigned parent, count, folded, id;
+};
+
 struct canvas_bank
 {
+   struct canvas_layer_index *layer_index;
    struct canvas_group_box group;
    struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
@@ -208,7 +215,11 @@ struct canvas_camera
 struct canvas_layers
 {
    bool open, left;
-   unsigned first, action;
+   unsigned first, action, row, total, target;
+   unsigned ids[CANVAS_LAYER_ROWS], members[CANVAS_LAYER_ROWS];
+   bool folded[CANVAS_LAYER_ROWS], tracking, dragging;
+   int start_y;
+   retro_time_t scroll_time;
    char names[CANVAS_LAYER_ROWS][96];
    bool locked[CANVAS_LAYER_ROWS];
 };
@@ -413,6 +424,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
       overlay_canvas_preview_release(bank->group_art[i]);
    overlay_canvas_preview_release(bank->rim);
    overlay_canvas_preview_release(bank->cap);
+   free(bank->layer_index);
    free(bank->marked);
    free(bank->sprites);
    free(bank);
@@ -2783,7 +2795,19 @@ static bool overlay_canvas_compare(unsigned index, const struct canvas_view *vie
 
 static void overlay_canvas_rename_done(void *userdata, const char *name)
 {
-   if (overlay_canvas.renaming && name && *name)
+   if (overlay_canvas.renaming && overlay_canvas.layers.open && name)
+   {
+      unsigned index = *overlay_canvas.selection;
+      if (overlay_editor_rename_layer(index, name))
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      else if (*name && strcmp(name, overlay_editor_name(index)))
+      {
+         const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_LAYER_INVALID);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+   }
+   else if (overlay_canvas.renaming && name && *name)
    {
       struct canvas_context *ctx = &overlay_canvas.context;
       if (overlay_canvas.renaming_group)
@@ -3663,20 +3687,59 @@ static void overlay_canvas_navigate_input(enum menu_action action,
    overlay_canvas_publish();
 }
 
-/* The render thread only reads the six rows copied into its frame.
- * Row zero is the last descriptor drawn, i.e. the frontmost layer. */
+static bool overlay_canvas_layers_index(void)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   struct canvas_layers *l = &overlay_canvas.layers;
+   struct canvas_layer_index *index = bank->layer_index;
+   unsigned i, selected = *overlay_canvas.selection;
+   if (!index)
+   {
+      index = (struct canvas_layer_index*)calloc(bank->count, sizeof(*index));
+      if (!index)
+         return false;
+      bank->layer_index = index;
+      for (i = 0; i < bank->count; i++)
+      {
+         index[i].parent = overlay_editor_group_parent(i);
+         index[index[i].parent].count++;
+      }
+   }
+   l->total = 0;
+   for (i = bank->count; i > 0; i--)
+   {
+      unsigned id = i-1;
+      unsigned folded = index[index[id].parent].folded;
+      if (folded && folded != id+1)
+         continue;
+      if (id == selected)
+         l->row = l->total;
+      index[l->total++].id = id;
+   }
+   return true;
+}
+
+/* Snapshot only the visible rows for the render thread. */
 static void overlay_canvas_layers_refresh(void)
 {
    struct canvas_layers *l = &overlay_canvas.layers;
-   unsigned n = overlay_canvas.bank->count, i;
-   unsigned row = n - 1 - *overlay_canvas.selection;
-   if (row < l->first)
-      l->first = row;
-   else if (row >= l->first + CANVAS_LAYER_ROWS)
-      l->first = row + 1 - CANVAS_LAYER_ROWS;
-   for (i = 0; i < CANVAS_LAYER_ROWS && l->first + i < n; i++)
+   struct canvas_layer_index *index = overlay_canvas.bank->layer_index;
+   unsigned i;
+   if (!l->dragging)
    {
-      unsigned id = n - 1 - l->first - i;
+      if (l->row < l->first)
+         l->first = l->row;
+      else if (l->row >= l->first + CANVAS_LAYER_ROWS)
+         l->first = l->row + 1 - CANVAS_LAYER_ROWS;
+   }
+   l->first = MIN(l->first, l->total > CANVAS_LAYER_ROWS ? l->total-CANVAS_LAYER_ROWS : 0);
+   for (i = 0; i < CANVAS_LAYER_ROWS && l->first + i < l->total; i++)
+   {
+      unsigned id = index[l->first+i].id;
+      struct canvas_layer_index *group = &index[index[id].parent];
+      l->ids[i] = id;
+      l->members[i] = group->count;
+      l->folded[i] = group->folded != 0;
       snprintf(l->names[i], sizeof(l->names[i]), "%s", overlay_editor_name(id));
       l->locked[i] = overlay_editor_locked(id);
    }
@@ -3687,17 +3750,28 @@ static void overlay_canvas_layers_refresh(void)
 static void overlay_canvas_layers_open(void)
 {
    struct canvas_layers *l = &overlay_canvas.layers;
-   unsigned n = overlay_canvas.bank->count;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned n = bank->count;
    float x, y, w, h;
    if (!n)
       return;
-   overlay_canvas.snap_bar = false;
-   overlay_canvas_unmark(overlay_canvas.bank);
    if (*overlay_canvas.selection >= n)
       *overlay_canvas.selection = n - 1;
+   if (bank->layer_index)
+   {
+      struct canvas_layer_index *group = &bank->layer_index[
+            bank->layer_index[*overlay_canvas.selection].parent];
+      if (group->folded)
+         group->folded = *overlay_canvas.selection+1;
+   }
+   if (!overlay_canvas_layers_index())
+      return;
+   overlay_canvas.snap_bar = false;
+   overlay_canvas_unmark(bank);
    l->open = true;
+   l->tracking = l->dragging = false;
    l->action = 0;
-   l->first = (n - 1 - *overlay_canvas.selection) / CANVAS_LAYER_ROWS * CANVAS_LAYER_ROWS;
+   l->first = l->row / CANVAS_LAYER_ROWS * CANVAS_LAYER_ROWS;
    l->left = overlay_editor_bounds(*overlay_canvas.selection, true, &x, &y, &w, &h)
          && x*overlay_canvas.camera.scale - overlay_canvas.camera.x > 0.5f;
    overlay_canvas_layers_refresh();
@@ -3721,7 +3795,9 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
    struct canvas_layers *l = &overlay_canvas.layers;
    struct canvas_layer_panel p;
    unsigned n = overlay_canvas.bank->count, id = *overlay_canvas.selection;
-   unsigned row = n - 1 - id;
+   struct canvas_layer_index *index = overlay_canvas.bank->layer_index;
+   unsigned row = l->row;
+   bool drop = false, release = l->tracking && !down;
    bool press = down && !overlay_canvas.pressed;
    bool apply = !down && action == MENU_ACTION_OK;
    bool close = right || action == MENU_ACTION_CANCEL;
@@ -3729,7 +3805,61 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
    overlay_canvas.pressed = down;
    overlay_canvas_layer_layout(dims, l->left, &p);
    x -= p.x;
-   if (press)
+   if (l->tracking)
+   {
+      apply = false;
+      if (close || dims != overlay_canvas.press_dims)
+      {
+         l->tracking = l->dragging = false;
+         overlay_canvas_layers_refresh();
+         return;
+      }
+      if (!down)
+      {
+         /* A touch release can report (0,0). Use the last held target. */
+         drop = l->dragging && l->target < l->total && l->target != row;
+         l->tracking = l->dragging = false;
+      }
+      else
+      {
+         if (abs(y-l->start_y) >= MAX(5, p.row/5))
+            l->dragging = true;
+         if (l->dragging)
+         {
+            l->target = l->total;
+            if (x >= 0 && x < p.w && y >= p.bar && y < p.bottom)
+            {
+               if (menu_st->current_time_us >= l->scroll_time)
+               {
+                  if (y < p.bar+p.row/3 && l->first)
+                     l->first--;
+                  else if (y >= p.bottom-p.row/3 && l->first+CANVAS_LAYER_ROWS < l->total)
+                     l->first++;
+                  l->scroll_time = menu_st->current_time_us + 250000;
+               }
+               l->target = MIN(l->total-1, l->first + (unsigned)((y-p.bar)/p.row));
+               /* Show the insertion edge of the entire destination group.
+                * Dropping onto another member of the source is a no-op. */
+               if (index[index[l->target].id].parent == index[id].parent)
+                  l->target = row;
+               else
+               {
+                  unsigned parent = index[index[l->target].id].parent;
+                  if (l->target > row)
+                     while (l->target+1 < l->total &&
+                           index[index[l->target+1].id].parent == parent)
+                        l->target++;
+                  else
+                     while (l->target && index[index[l->target-1].id].parent == parent)
+                        l->target--;
+               }
+            }
+            overlay_canvas_layers_refresh();
+         }
+         return;
+      }
+   }
+   else if (press)
    {
       apply = false;
       if (x < 0 || x >= p.w || y < 0)
@@ -3744,26 +3874,33 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
       else if (y < p.bottom)
       {
          unsigned target = l->first + (y-p.bar)/p.row;
-         if (target < n)
+         if (target < l->total)
+         {
             row = target;
+            overlay_canvas.press_dims = dims;
+            l->start_y = y;
+            l->tracking = true;
+            l->scroll_time = menu_st->current_time_us + 400000;
+         }
       }
       else
       {
-         l->action = (x >= p.w/2) + (y >= p.bottom+p.row ? 2 : 0);
+         l->action = MIN(2, x*3/p.w) + (y >= p.bottom+p.row ? 3 : 0);
          apply = true;
       }
    }
    else if (action == MENU_ACTION_UP && row)
       row--;
-   else if (action == MENU_ACTION_DOWN && row+1 < n)
+   else if (action == MENU_ACTION_DOWN && row+1 < l->total)
       row++;
    else if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN)
       page = action == MENU_ACTION_SCROLL_UP ? -1 : 1;
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-      l->action = (l->action + (action == MENU_ACTION_LEFT ? 3 : 1)) % 4;
+      l->action = (l->action + (action == MENU_ACTION_LEFT ? 5 : 1)) % 6;
    if (page)
-      row = (unsigned)MAX(0, MIN((int)n-1, (int)row + page*CANVAS_LAYER_ROWS));
-   *overlay_canvas.selection = id = n - 1 - row;
+      row = (unsigned)MAX(0, MIN((int)l->total-1, (int)row + page*CANVAS_LAYER_ROWS));
+   l->row = row;
+   *overlay_canvas.selection = id = index[row].id;
    if (close)
    {
       l->open = false;
@@ -3771,7 +3908,31 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
       overlay_canvas_publish();
       return;
    }
-   if (apply && l->action < 2)
+   if (apply && l->action == 2)
+   {
+      menu_input_ctx_line_t line = {0};
+      line.label = msg_hash_to_str(MSG_OVERLAY_EDIT_RENAME_LAYER);
+      line.initial_text = overlay_editor_name(id);
+      line.text_type = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+      line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+      line.cb = overlay_canvas_rename_done;
+      overlay_canvas.renaming = true;
+      if (menu_input_dialog_start(&line))
+         retro_atomic_fetch_and_int(&canvas_visible, ~1);
+      else
+         overlay_canvas.renaming = false;
+      return;
+   }
+   if (apply && l->action == 5)
+   {
+      struct canvas_layer_index *group = &index[index[id].parent];
+      if (group->count > 1)
+      {
+         group->folded = group->folded ? 0 : id+1;
+         overlay_canvas_layers_index();
+      }
+   }
+   else if (apply && l->action < 2)
    {
       if (overlay_editor_toggle_layer(id, l->action == 0))
       {
@@ -3779,27 +3940,39 @@ static void overlay_canvas_layers_input(struct menu_state *menu_st, unsigned dim
          menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       }
    }
-   else if (apply)
+   else if (apply || drop)
    {
-      unsigned first = id, total = 0, offset = 0, i;
-      unsigned parent = overlay_editor_group_parent(id);
-      bool left = l->left;
-      for (i = parent; i < id; i++)
-         if (overlay_editor_group_parent(i) == parent)
-            offset++;
-      /* Keep mechanically linked parts adjacent and retain the same
-       * selected member when the bank is rebuilt in its new order. */
-      if (overlay_editor_arrange(id, NULL, n, l->action == 2 ?
-               OVERLAY_ARRANGE_FRONT : OVERLAY_ARRANGE_BACK, &first, &total))
+      unsigned dest = id, total = 0, offset = 0, i;
+      unsigned parent = index[id].parent;
+      bool folded = index[parent].folded != 0;
+      bool moved;
+      if (drop)
+         moved = overlay_editor_move_layer(id, index[l->target].id, &dest);
+      else
       {
-         overlay_canvas_inserted(menu_st, first + offset, true);
-         if (!overlay_canvas.bank)
+         for (i = parent; i < id; i++)
+            if (index[i].parent == parent)
+               offset++;
+         moved = overlay_editor_arrange(id, NULL, n, l->action == 3 ?
+               OVERLAY_ARRANGE_FRONT : OVERLAY_ARRANGE_BACK, &dest, &total);
+         dest += offset;
+      }
+      if (moved)
+      {
+         overlay_canvas_inserted(menu_st, dest, true);
+         overlay_canvas.pressed = down;
+         if (!overlay_canvas.bank || !overlay_canvas_layers_index())
             return;
+         index = overlay_canvas.bank->layer_index;
+         if (folded)
+         {
+            index[index[dest].parent].folded = dest+1;
+            overlay_canvas_layers_index();
+         }
          l->open = true;
-         l->left = left;
       }
    }
-   if (press || apply || page || action != MENU_ACTION_NOOP)
+   if (press || release || apply || page || action != MENU_ACTION_NOOP)
       overlay_canvas_layers_refresh();
    else
       overlay_canvas_publish();
@@ -3884,6 +4057,11 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (!menu_input_dialog_get_display_kb())
       {
          overlay_canvas.renaming = false;
+         if (overlay_canvas.layers.open)
+         {
+            overlay_canvas_layers_refresh();
+            return;
+         }
          if (overlay_canvas.renaming_group)
          {
             overlay_canvas.renaming_group = false;
@@ -5287,24 +5465,24 @@ static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
    overlay_canvas_layer_layout(dims, l->left, &p);
    x = p.x;
    w = p.w;
-   if (w < 80 || p.row < 12 || selected >= n ||
-         n-1-selected < l->first || n-1-selected-l->first >= CANVAS_LAYER_ROWS)
+   if (w < 80 || p.row < 12 || selected >= n)
       return;
-   locked = l->locked[n-1-selected-l->first];
+   locked = l->row >= l->first && l->row-l->first < CANVAS_LAYER_ROWS &&
+         l->locked[l->row-l->first];
    font = MAX(1, MIN(p.bar/2, w/24));
    rect(ctx, dims, x, 0, w, h, 0xff161e27);
    rect(ctx, dims, x, 0, w, p.bar, 0xff31404e);
    snprintf(title, sizeof(title), "%s   %u / %u",
-         msg_hash_to_str(MSG_OVERLAY_EDIT_LAYERS), n-selected, n);
+         msg_hash_to_str(MSG_OVERLAY_EDIT_LAYERS), l->row+1, l->total);
    label(ctx, dims, x+w/8, p.bar/2, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
    label(ctx, dims, x+w/2, p.bar/2, font, title, accent);
    label(ctx, dims, x+13*w/16, p.bar/2, font, "<", l->first ? 0xffffffff : 0xff758391);
    label(ctx, dims, x+15*w/16, p.bar/2, font, ">",
-         l->first+CANVAS_LAYER_ROWS < n ? 0xffffffff : 0xff758391);
-   for (i = 0; i < CANVAS_LAYER_ROWS && l->first+i < n; i++)
+         l->first+CANVAS_LAYER_ROWS < l->total ? 0xffffffff : 0xff758391);
+   for (i = 0; i < CANVAS_LAYER_ROWS && l->first+i < l->total; i++)
    {
-      unsigned id = n-1-l->first-i;
+      unsigned id = l->ids[i];
       const struct canvas_control *c = &frame->controls[id];
       int y = p.bar + p.row*i, mid = y+p.row/2;
       int side = MIN(p.row*3/4, w/6);
@@ -5326,6 +5504,14 @@ static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
       else
          label(ctx, dims, thumb, mid, font, "-", 0xffadb6c0);
       label(ctx, dims, x+w/2, mid, MAX(1, height), l->names[i], ink);
+      if (l->members[i] > 1)
+      {
+         char count[24];
+         snprintf(count, sizeof(count), "%s%u", l->folded[i] ? "+" : "", l->members[i]);
+         label(ctx, dims, x+3*w/4, mid, MAX(1,font*3/4), count, accent);
+      }
+      if (l->dragging && l->target == l->first+i && l->target != l->row)
+         rect(ctx, dims, x, y + (l->target > l->row ? p.row-4 : 0), w, 4, accent);
       if (c->hidden)
       {
          int j;
@@ -5340,19 +5526,35 @@ static void overlay_canvas_layers_draw(void *ctx, unsigned dims,
          rect(ctx, dims, cx-3*unit, mid, 6*unit, 4*unit, 0xffffce64);
       }
    }
-   for (i = 0; i < 4; i++)
+   if (l->dragging)
    {
+      const struct canvas_control *source = &frame->controls[selected];
+      int side = MIN(p.row, w/5);
+      if (source->texture || source->software)
+         overlay_canvas_sprite(ctx, dims, rect, blend, full, source,
+               x+w/2-side/2, p.bottom+p.row-side/2, side, side);
+      return;
+   }
+   if (l->row < l->first || l->row-l->first >= CANVAS_LAYER_ROWS)
+      return;
+   for (i = 0; i < 6; i++)
+   {
+      unsigned slot = l->row-l->first;
+      bool disabled = i == 5 && l->members[slot] < 2;
       enum msg_hash_enums id = !i ? (frame->controls[selected].hidden ?
             MSG_OVERLAY_EDIT_SHOW_ART : MSG_OVERLAY_EDIT_HIDE_ART) :
             i == 1 ? (locked ? MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK) :
-            i == 2 ? MSG_OVERLAY_EDIT_FRONT : MSG_OVERLAY_EDIT_BACK;
+            i == 2 ? MSG_OVERLAY_EDIT_RENAME_LAYER :
+            i == 3 ? MSG_OVERLAY_EDIT_FRONT :
+            i == 4 ? MSG_OVERLAY_EDIT_BACK :
+            l->folded[slot] ? MSG_OVERLAY_EDIT_UNFOLD : MSG_OVERLAY_EDIT_FOLD;
       const char *text = msg_hash_to_str(id);
-      int left = x + (i%2)*w/2, y = p.bottom + (i/2)*p.row;
-      int height = MIN(font, (int)(w*3 / (4*MAX(1, strlen(text)))));
-      rect(ctx, dims, left+2, y+2, w/2-4, p.row-4,
+      int left = x + (i%3)*w/3, y = p.bottom + (i/3)*p.row;
+      int height = MIN(font, (int)(w / (2*MAX(1, strlen(text)))));
+      rect(ctx, dims, left+2, y+2, w/3-4, p.row-4,
             l->action == i ? 0xff245763 : 0xff344353);
-      label(ctx, dims, left+w/4, y+p.row/2, MAX(1,height), text,
-            l->action == i ? accent : 0xffffffff);
+      label(ctx, dims, left+w/6, y+p.row/2, MAX(1,height), text,
+            disabled ? 0xff85939e : l->action == i ? accent : 0xffffffff);
    }
 }
 

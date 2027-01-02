@@ -744,7 +744,10 @@ const char *overlay_editor_name(unsigned index)
    const char *art = overlay_editor_art(index);
    const char *desc;
    size_t n;
+   const char *label = index < overlay_editor_count() ? editor_desc(index, "_layer_name") : "";
    unsigned led = editor_led(index);
+   if (*label)
+      return label;
    if (led)
    {
       snprintf(name, sizeof(name), "LED %u", led);
@@ -958,6 +961,18 @@ static bool editor_move_one(unsigned index, float dx, float dy)
 bool overlay_editor_grouped(unsigned index)
 {
    return *editor_desc(index, "_group") != 0;
+}
+
+bool overlay_editor_rename_layer(unsigned index, const char *name)
+{
+   char key[64];
+   if (!editor_doc || editor_saving || editor_gesture || index >= overlay_editor_count() ||
+         !name || strlen(name) >= 96 || strpbrk(name, "\r\n\t\"") ||
+         !strcmp(name, editor_desc(index, "_layer_name")))
+      return false;
+   editor_key(key, sizeof(key), index, "_layer_name");
+   editor_start_change();
+   return editor_set(key, *name ? name : NULL);
 }
 
 bool overlay_editor_hidden(unsigned index)

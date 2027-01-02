@@ -60,7 +60,8 @@ const char *overlay_editor_art(unsigned i)
       return edited_art[i];
    return raster && i == 1 ? "import.png" : names[i % 3];
 }
-unsigned overlay_editor_group_parent(unsigned i) { return i; }
+static bool linked_layers;
+unsigned overlay_editor_group_parent(unsigned i) { return linked_layers ? 0 : i; }
 
 static settings_t stick_settings;
 settings_t *config_get_ptr(void) { return &stick_settings; }
@@ -409,7 +410,18 @@ bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 static bool layer_hidden, layer_locked;
-const char *overlay_editor_name(unsigned i) { return "Button"; }
+static char layer_name[96];
+const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
+bool overlay_editor_rename_layer(unsigned i, const char *name)
+{
+   snprintf(layer_name, sizeof(layer_name), "%s", name);
+   return true;
+}
+bool overlay_editor_move_layer(unsigned i, unsigned target, unsigned *selected)
+{
+   *selected = target;
+   return i != target;
+}
 bool overlay_editor_hidden(unsigned i) { return layer_hidden; }
 bool overlay_editor_toggle_layer(unsigned i, bool visibility)
 {
@@ -810,7 +822,7 @@ static bool renamed;
 bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 {
    assert(line->dialog_type == MENU_INPUT_DIALOG_TYPE_EDIT);
-   assert(!*line->initial_text || !strcmp(line->initial_text, "landscape-digital"));
+   assert(!*line->initial_text || !strcmp(line->initial_text, "Button") || !strcmp(line->initial_text, "landscape-digital"));
    rename_done = line->cb;
    return true;
 }
@@ -2068,11 +2080,42 @@ static void check_page_cards(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
    assert(selected == 1);
    point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(arranged == OVERLAY_ARRANGE_BACK && selected == 0 && overlay_canvas.layers.open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(arranged == OVERLAY_ARRANGE_FRONT && selected == 1 && overlay_canvas.layers.open);
+   {
+      struct canvas_layer_panel p;
+      int lx, ly;
+      overlay_canvas_layer_layout(dims, overlay_canvas.layers.left, &p);
+      lx = p.x + p.w/2;
+      ly = p.bar + p.row/2;
+      point(&menu, dims, lx, ly, true, MENU_ACTION_NOOP);
+      point(&menu, dims, lx, ly+p.row, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.layers.dragging && selected == 1);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(selected == 0 && !overlay_canvas.layers.dragging);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(rename_done && overlay_canvas.layers.open);
+      rename_done(NULL, "Jump");
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!strcmp(overlay_canvas.layers.names[1], "Jump"));
+      layer_name[0] = 0;
+      linked_layers = true;
+      assert(menu_overlay_canvas_open(&selected));
+      overlay_canvas_layers_open();
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.layers.total == 1 && overlay_canvas.layers.folded[0]);
+      assert(overlay_canvas.layers.ids[0] == selected);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.layers.total == 2 && !overlay_canvas.layers.folded[0]);
+      linked_layers = false;
+   }
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.layers.open);
    overlay_canvas_snap_open();

@@ -43470,6 +43470,22 @@ MSG_HASH(
    "Position"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_RENAME_LAYER,
+   "Rename Layer"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FOLD,
+   "Collapse"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNFOLD,
+   "Expand"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LAYER_INVALID,
+   "Use a layer name under 96 bytes without quotes or line breaks."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_LAYERS,
    "Layers"
    )

@@ -739,6 +739,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       enum overlay_arrange_action op = actions[choice - MSG_OVERLAY_EDIT_ROW];
       changed = overlay_editor_arrange(index, bank->marked_count > 1 ? bank->marked : NULL,
             bank->count, op, &first, &total);
+      if (changed && (op == OVERLAY_ARRANGE_GROUP || op == OVERLAY_ARRANGE_UNGROUP))
+      {
+         free(bank->layer_index);
+         bank->layer_index = NULL;
+      }
       /* Keep the same action focused for repeated adjustments. */
       if (ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_GROW)
       {

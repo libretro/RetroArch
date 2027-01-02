@@ -29,6 +29,58 @@ static bool editor_layer_selection(struct editor_arrange_item *items,
    return true;
 }
 
+/* Insert the source as a block beyond the target group in the direction
+ * of travel. Stage only changed descriptors, preserving unknown fields. */
+bool overlay_editor_move_layer(unsigned index, unsigned target, unsigned *selected)
+{
+   unsigned n = overlay_editor_count(), i, j, at, size = 0, dest = 0;
+   unsigned *order;
+   const char *src, *dst;
+   bool forward = index < target;
+   if (!editor_doc || editor_saving || editor_gesture || !selected ||
+         n > 65535 || index >= n || target >= n || target == index)
+      return false;
+   src = editor_desc(index, "_group");
+   dst = editor_desc(target, "_group");
+   if (*src && !strcmp(src, dst))
+      return false;
+   order = (unsigned*)malloc(n * sizeof(*order));
+   if (!order)
+      return false;
+   at = target;
+   if (*dst)
+      for (i = 0; i < n; i++)
+         if (!strcmp(dst, editor_desc(i, "_group")))
+            at = forward ? MAX(at, i) : MIN(at, i);
+   for (i = 0; i <= n; i++)
+   {
+      if (i == at + (forward ? 1u : 0u))
+         for (j = 0; j < n; j++)
+            if (j == index || (*src && !strcmp(src, editor_desc(j, "_group"))))
+            {
+               if (j == index)
+                  dest = size;
+               order[size++] = j;
+            }
+      if (i < n && i != index && (!*src || strcmp(src, editor_desc(i, "_group"))))
+         order[size++] = i;
+   }
+   editor_start_change();
+   for (i = 0; i < n; i++)
+      if (order[i] != i && !editor_transfer_fields(order[i], editor_page, n+i, true, true))
+         goto rollback;
+   for (i = 0; i < n; i++)
+      if (order[i] != i && !editor_transfer_fields(n+i, editor_page, i, true, true))
+         goto rollback;
+   *selected = dest;
+   free(order);
+   return true;
+rollback:
+   editor_clear_changes(&editor_previous, true);
+   free(order);
+   return false;
+}
+
 /* Rotate in page pixels, then translate the whole selection just enough
  * to fit. Never clamp individual buttons and distort their spacing. */
 static bool editor_transform_positions(struct editor_arrange_item *items,
