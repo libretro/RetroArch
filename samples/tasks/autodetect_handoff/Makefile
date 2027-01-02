@@ -20,13 +20,9 @@ SOURCES := autodetect_handoff_test.c \
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DRARCH_INTERNAL \
-           -DHAVE_TEST_DRIVERS -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include
+           -DHAVE_TEST_DRIVERS -DHAVE_CONFIGFILE -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -Wl,--wrap=task_queue_find -Wl,--wrap=task_queue_push \
            -lpthread -lm
-
-# Without HAVE_MENU nothing it includes declares command_event().
-AUTODETECT_O := $(call sample_objs,$(REPO_ROOT)/tasks/task_autodetect.o)
-$(AUTODETECT_O): CFLAGS += -include $(REPO_ROOT)/command.h
 
 # The samples workflow passes SANITIZER=address,undefined; honour it.
 ifneq ($(SANITIZER),)
