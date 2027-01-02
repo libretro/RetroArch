@@ -149,7 +149,7 @@ def main():
                 ("DESCRIPTOR", "static MTLRenderPipelineDescriptor *metal_sprite_descriptor(", "\n}"),
                 ("LAYER", "static bool metal_apply_hdr_layer_config(", "\n}"),
                 ("HDR", "static bool metal_context_init_hdr_pipelines(", "\n}"),
-                ("MENU", "static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_requested)\n{", "\n}"),
+                ("MENU", "static bool metal_context_init_menu_states(metal_context_t *context)\n{", "\n}"),
                 ("COMPILE", "static void metal_compile_render_pipeline(", "\n}"),
                 ("VIEW_DESC", "static MTLRenderPipelineDescriptor *metal_views_descriptor(", "\n}"),
                 ("MEDIA_PIPE", "static id<MTLRenderPipelineState> metal_media_pipeline(", "\n}"),

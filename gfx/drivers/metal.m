@@ -1448,11 +1448,8 @@ struct metal_context
    __unsafe_unretained id<MTLCommandBuffer> chain_reader[CHAIN_LENGTH];
    MTLClearColor clear_color;
 
-   __unsafe_unretained id<MTLRenderPipelineState> states[VIDEO_SHADER_PROGRAM_COUNT][2];
-   /* The same for the HDR UI overlay, which is RGBA16Float: every UI
-    * draw goes there while HDR is on (see rce), and a pipeline's colour
-    * format must be its target's. metal_context_stock_shader picks one. */
-   __unsafe_unretained id<MTLRenderPipelineState> states_f16[VIDEO_SHADER_PROGRAM_COUNT][2];
+   /* Opaque and blended stock draws share the active UI target format. */
+   __unsafe_unretained id<MTLRenderPipelineState> stock[2];
    /* An RGBA16Float texture, linear scRGB, into the overlay */
    __unsafe_unretained id<MTLRenderPipelineState> linear_state_f16;
 
@@ -1525,7 +1522,6 @@ static id<MTLRenderPipelineState> metal_context_sdr_state(metal_context_t *conte
 static id<MTLRenderPipelineState> metal_context_twin_f16(metal_context_t *context,
       MTLRenderPipelineDescriptor *psd);
 static MTLVertexDescriptor *metal_context_sprite_vertex_descriptor(metal_context_t *context);
-static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_requested);
 static id<MTLTexture> metal_context_new_image(metal_context_t *context,
       struct texture_image image, bool mipmapped);
 static id<CAMetalDrawable> metal_context_next_drawable(metal_context_t *context);
@@ -1575,14 +1571,8 @@ static void metal_context_free(metal_context_t *context)
       RARCH_STRUCT_ASSIGN(context->samplers[i], nil);
    for (i = 0; i < RPixelFormatCount; i++)
       RARCH_STRUCT_ASSIGN(context->conversion[i], nil);
-   for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
-   {
-      for (j = 0; j < 2; j++)
-      {
-         RARCH_STRUCT_ASSIGN(context->states[i][j], nil);
-         RARCH_STRUCT_ASSIGN(context->states_f16[i][j], nil);
-      }
-   }
+   for (i = 0; i < 2; i++)
+      RARCH_STRUCT_ASSIGN(context->stock[i], nil);
    for (i = 0; i < 2; i++)
       RARCH_STRUCT_ASSIGN(context->bloom_tex[i], nil);
    for (i = 0; i < 3; i++)
@@ -1621,8 +1611,7 @@ static void metal_context_free(metal_context_t *context)
 /* NULL when the library has not the pipelines everything is drawn with. A
  * @queue is the one to go on with, that a core has; nil for a new one. */
 static metal_context_t *metal_context_new(id<MTLDevice> d,
-      id<MTLCommandQueue> queue, CAMetalLayer *layer, id<MTLLibrary> library,
-      bool hdr_requested)
+      id<MTLCommandQueue> queue, CAMetalLayer *layer, id<MTLLibrary> library)
 {
    unsigned i;
    metal_context_t *context = (metal_context_t *)calloc(1, sizeof(*context));
@@ -1674,12 +1663,6 @@ static metal_context_t *metal_context_new(id<MTLDevice> d,
       sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
       RARCH_STRUCT_ASSIGN(context->samplers[TEXTURE_FILTER_LINEAR],
             RARCH_AUTORELEASE_R([d newSamplerStateWithDescriptor:sd]));
-   }
-
-   if (!metal_context_init_menu_states(context, hdr_requested))
-   {
-      metal_context_free(context);
-      return NULL;
    }
 
    for (i = 0; i < CHAIN_LENGTH; i++)
@@ -1952,10 +1935,7 @@ static id<MTLRenderPipelineState> metal_context_stock_shader(metal_context_t *co
          return state;
       blend = YES;
    }
-   index = VIDEO_SHADER_STOCK_BLEND;
-   return context->hdr_enabled && context->states_f16[index][blend ? 1 : 0]
-      ? context->states_f16[index][blend ? 1 : 0]
-      : context->states[index][blend ? 1 : 0];
+   return context->stock[blend ? 1 : 0];
 }
 
 /* A menu effect's pipelines, made from its desc: an object the context
@@ -2099,7 +2079,7 @@ static MTLVertexDescriptor *metal_context_sprite_vertex_descriptor(metal_context
    return vd;
 }
 
-static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_requested)
+static bool metal_context_init_menu_states(metal_context_t *context)
 {
    NSError *err = nil;
    MTLRenderPipelineDescriptor *psd = metal_sprite_descriptor(context,
@@ -2113,37 +2093,28 @@ static bool metal_context_init_menu_states(metal_context_t *context, bool hdr_re
       return NO;
    }
 
-   RARCH_STRUCT_ASSIGN(context->states[VIDEO_SHADER_STOCK_BLEND][0],
-         RARCH_AUTORELEASE_R([context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
-   /* The output mode is fixed before context creation. Keep SDR states
-    * for fallback if HDR setup fails later. */
-   if (hdr_requested)
-      RARCH_STRUCT_ASSIGN(context->states_f16[VIDEO_SHADER_STOCK_BLEND][0],
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-   if (err != nil)
+   RARCH_STRUCT_ASSIGN(context->stock[0], RARCH_AUTORELEASE_R(
+         context->hdr_enabled ? metal_context_twin_f16(context, psd)
+         : [context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
+   psd.label = @"stock_blend";
+   ca.blendingEnabled = YES;
+   RARCH_STRUCT_ASSIGN(context->stock[1], RARCH_AUTORELEASE_R(
+         context->hdr_enabled ? metal_context_twin_f16(context, psd)
+         : metal_context_sdr_state(context, psd, &err)));
+   if (!context->stock[0] || !context->stock[1])
    {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
+      RARCH_ERR("[Metal] Failed to create stock menu pipelines: %s.\n",
+            err ? err.localizedDescription.UTF8String : "unknown error");
       return NO;
    }
 
-   psd.label                            = @"stock_blend";
-   ca.blendingEnabled                   = YES;
-   RARCH_STRUCT_ASSIGN(context->states[VIDEO_SHADER_STOCK_BLEND][1],
-         RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err)));
-   if (hdr_requested)
+   if (context->hdr_enabled)
    {
-      RARCH_STRUCT_ASSIGN(context->states_f16[VIDEO_SHADER_STOCK_BLEND][1],
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
       psd.fragmentFunction = RARCH_AUTORELEASE_R([context->library
             newFunctionWithName:@"stock_fragment_linear"]);
       if (psd.fragmentFunction)
          RARCH_STRUCT_ASSIGN(context->linear_state_f16,
                RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-   }
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
    }
 
    return YES;
@@ -5435,8 +5406,7 @@ static void metal_font_flush(metal_font_t *font)
       state = metal_plastic_pipeline(context, true);
    if (!state && font->coverage_view)
    {
-      state = hdr ? context->states_f16[VIDEO_SHADER_STOCK_BLEND][1]
-                  : context->states[VIDEO_SHADER_STOCK_BLEND][1];
+      state = context->stock[1];
       if (state)
          texture = font->coverage_view;
    }
@@ -7398,7 +7368,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
 #endif
       /* The output mode is fixed for this driver. Select the frame
        * pipelines after HDR setup so a failed request still gets SDR. */
-      if (![self _initFramePipelines])
+      if (!metal_context_init_menu_states(_context) || ![self _initFramePipelines])
          RARCH_RETURN_INIT_FAILURE();
 
       /* After HDR is set up: views are not drawn with it. */
@@ -7524,8 +7494,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    }
    _context = metal_context_new(_device,
          (__bridge id<MTLCommandQueue>)
-         metal_hw_kept_queue((__bridge void *)_device), _layer, _library,
-         _initial_hdr_mode != METAL_HDR_MODE_OFF);
+         metal_hw_kept_queue((__bridge void *)_device), _layer, _library);
    return _context != NULL;
 }
 

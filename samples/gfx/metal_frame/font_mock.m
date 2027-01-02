@@ -99,7 +99,7 @@ typedef struct {
    MTLRenderPipelineDescriptor *library, *device;
    RArchMetalRenderPipeline *plastic[2][2];
    id<MTLRenderPipelineState> font_states[METAL_FONT_COUNT][2];
-   id states[2][2], states_f16[2][2];
+   id stock[2];
    id samplers[1], linear_state_f16;
    MTLPixelFormat hdr_drawable_format;
    id hdr_composite_state, hdr_menu_composite_state;
@@ -303,17 +303,14 @@ static void check_menu_states(bool hdr)
    metal_context_t ctx = {0};
    unsigned i;
    ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
-   assert(metal_context_init_menu_states(&ctx, hdr));
-   assert(builds == (hdr ? 5u : 2u));
+   ctx.hdr_enabled = hdr;
+   assert(metal_context_init_menu_states(&ctx));
+   assert(builds == (hdr ? 3u : 2u));
    for (i = 0; i < 2; i++)
    {
-      assert([ctx.states[VIDEO_SHADER_STOCK_BLEND][i] isEqual:@"stock_fragment-0"]);
-      if (hdr)
-         assert([ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i] isEqual:@"stock_fragment-1"]);
-      else
-         assert(!ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i]);
-      [ctx.states[VIDEO_SHADER_STOCK_BLEND][i] release];
-      [ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][i] release];
+      assert([ctx.stock[i] isEqual:hdr ? @"stock_fragment-1" : @"stock_fragment-0"]);
+      assert(metal_context_stock_shader(&ctx, VIDEO_SHADER_STOCK_BLEND, i) == ctx.stock[i]);
+      [ctx.stock[i] release];
    }
    if (hdr)
       assert([ctx.linear_state_f16 isEqual:@"stock_fragment_linear-1"]);
@@ -375,8 +372,7 @@ int main(void)
       assert(!metal_font_coverage_view(a.texture));
       family = MTLGPUFamilyApple2;
       a.coverage_view = metal_font_coverage_view(a.texture);
-      ctx.states_f16[VIDEO_SHADER_STOCK_BLEND][1] = @"stock HDR";
-      ctx.states[VIDEO_SHADER_STOCK_BLEND][1] = @"stock SDR";
+      ctx.stock[1] = @"stock HDR";
       a.vertices = 6;
       metal_font_flush(&a);
       assert(builds == 4 && [bound_state isEqual:@"stock HDR"]);
@@ -389,6 +385,7 @@ int main(void)
       a.coverage_view = metal_font_coverage_view(a.texture);
       a.xmb_plastic = false;
       ctx.hdr_enabled = false;
+      ctx.stock[1] = @"stock SDR";
       a.vertices = 6;
       metal_font_flush(&a);
       assert(builds == 4 && [bound_state isEqual:@"stock SDR"]);
@@ -401,6 +398,7 @@ int main(void)
             isEqual:@"stock SDR"]);
       assert(requests == 2);
       ctx.hdr_enabled = true;
+      ctx.stock[1] = @"stock HDR";
       assert([(id)metal_context_stock_shader(&ctx, VIDEO_SHADER_XMB_PLASTIC, true)
             isEqual:@"stock HDR"]);
       complete(@"plastic HDR");
