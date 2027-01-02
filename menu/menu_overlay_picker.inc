@@ -633,9 +633,16 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
       focus = 0;
    else if (press && x >= 0 && x < w && y >= 0 && y < h)
    {
-      /* Match the rounded row boundaries used for painting. */
-      focus = ((y+1)*(OVERLAY_BUTTONS_LAST+1)-1)/h;
-      accept = focus != 0;
+      int top = h * 9 / 20;
+      if (y >= top)
+         focus = ((y - top + 1) * OVERLAY_BUTTONS_LAST - 1) / (h - top) + 1;
+      else if (y < h / 10)
+      {
+         if (x < w / 5)
+            focus = 0;
+         else if (x >= w * 4 / 5)
+            accept = true;
+      }
    }
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_LEFT)
       focus = focus == 1 ? OVERLAY_BUTTONS_LAST : focus-1;
@@ -656,6 +663,45 @@ static void overlay_canvas_style_selector_input(enum menu_action action,
    overlay_canvas_publish();
 }
 
+static void overlay_canvas_style_page(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_span_t blend, const struct canvas_frame *frame,
+      int top, int bottom)
+{
+   int w = VIDEO_SCALE_W(dims), h = bottom - top;
+   int x, y;
+   unsigned i;
+   if (w < 1 || h < 1)
+      return;
+   if (frame->aspect > 0)
+   {
+      w = MIN(w, MAX(1, (int)(h * frame->aspect + 0.5f)));
+      h = MIN(h, MAX(1, (int)(w / frame->aspect + 0.5f)));
+   }
+   x = (VIDEO_SCALE_W(dims) - w) / 2;
+   y = top + (bottom - top - h) / 2;
+   rect(ctx, dims, x, y, w, h, frame->light ? 0xffe6e2d7u : 0xff293440u);
+   for (i = 0; i < frame->count; i++)
+   {
+      const struct canvas_control *c = &frame->controls[i];
+      const float *v = c->bounds;
+      float crop[4], a = v[2] * c->scale, b = v[3] * c->scale;
+      int l, r, t, d;
+      if (c->hidden || (!c->texture && !c->software) || a <= 0 || b <= 0 ||
+            v[0]+a <= 0 || v[0]-a >= 1 || v[1]+b <= 0 || v[1]-b >= 1)
+         continue;
+      l = (int)(MAX(0.0f, v[0]-a) * w);
+      r = (int)(MIN(1.0f, v[0]+a) * w);
+      t = (int)(MAX(0.0f, v[1]-b) * h);
+      d = (int)(MIN(1.0f, v[1]+b) * h);
+      crop[0] = MAX(0.0f, (a-v[0]) / (2*a));
+      crop[1] = MAX(0.0f, (b-v[1]) / (2*b));
+      crop[2] = MIN(1.0f, (1-v[0]+a) / (2*a));
+      crop[3] = MIN(1.0f, (1-v[1]+b) / (2*b));
+      overlay_canvas_sprite(ctx, dims, rect, blend, crop, c,
+            x+l, y+t, r-l, d-t);
+   }
+}
+
 static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
       const struct canvas_frame *frame)
@@ -667,17 +713,21 @@ static void overlay_canvas_style_selector_draw(void *ctx, unsigned dims,
    };
    static const float full[] = {0, 0, 1, 1};
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   int rows = OVERLAY_BUTTONS_LAST+1;
-   int font = MAX(1, MIN(w/60, h/(rows*4)));
+   int rows = OVERLAY_BUTTONS_LAST;
+   int list = h * 9 / 20;
+   int font = MAX(1, MIN(w/60, (h-list)/(rows*4)));
    unsigned i;
    rect(ctx, dims, 0, 0, w, h, 0xff101418);
-   label(ctx, dims, w/10, h/(2*rows), font,
+   label(ctx, dims, w/10, h/20, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xff48dacc);
-   label(ctx, dims, w/2, h/(2*rows), font,
+   label(ctx, dims, w/2, h/20, font,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE), 0xffffffff);
+   label(ctx, dims, w*9/10, h/20, font,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK), 0xff48dacc);
+   overlay_canvas_style_page(ctx, dims, rect, blend, frame, h/10, list);
    for (i = 0; i < OVERLAY_BUTTONS_LAST; i++)
    {
-      int top = (i+1)*h/rows, bottom = (i+2)*h/rows;
+      int top = list + i*(h-list)/rows, bottom = list + (i+1)*(h-list)/rows;
       int mid = (top+bottom)/2, height = bottom-top;
       int size = MIN(height*2/5, w/19);
       bool focus = i+1 == frame->style_focus;

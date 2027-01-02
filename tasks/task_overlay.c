@@ -593,24 +593,10 @@ static void task_overlay_image_done(struct overlay *overlay)
 static bool task_overlay_button_ref(const struct overlay_desc *desc,
       unsigned style, const char *ref, char *out, size_t size)
 {
-   static const char *const standard[] = {
-      "button_a", "button_b", "button_x", "button_y", "button_circle",
-      "button_cross", "button_triangle", "button_square", "button_l",
-      "button_r", "button_l1", "button_r1", "button_l2", "button_r2",
-      "button_select", "button_start", "round_L1", "round_R1", "round_L2",
-      "round_R2", "label_START", "label_SELECT", "label_L2", "label_R2"
-   };
+   const char *paint;
    unsigned i;
-   size_t n;
    if (!style || style > OVERLAY_BUTTONS_AUTO || desc->type != OVERLAY_TYPE_BUTTONS
-         || strncmp(ref, "@shape/", 7))
-      return false;
-   ref += 7;
-   n = strcspn(ref, "/");
-   for (i = 0; i < ARRAY_SIZE(standard); i++)
-      if (strlen(standard[i]) == n && !strncmp(standard[i], ref, n))
-         break;
-   if (i == ARRAY_SIZE(standard))
+         || !(paint = overlay_button_paint(ref)))
       return false;
    for (i = 0; i < ARRAY_SIZE(overlay_button_marks); i++)
       if (BIT256_GET(desc->button_mask, overlay_button_marks[i].id))
@@ -621,7 +607,7 @@ static bool task_overlay_button_ref(const struct overlay_desc *desc,
          BIT256_SET(single, overlay_button_marks[i].id);
          if (memcmp(single.data, desc->button_mask.data, sizeof(single.data)))
             return false;
-         len = snprintf(out, size, "%s%s", overlay_button_marks[i].ref[style - 1], ref + n);
+         len = snprintf(out, size, "%s%s", overlay_button_marks[i].ref[style - 1], paint);
          return len > 0 && (size_t)len < size;
       }
    return false;

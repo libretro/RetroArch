@@ -2797,6 +2797,8 @@ static void check_style_selector(unsigned dims)
    unsigned saved_flags = stick_settings.flags;
    unsigned pad = menu.legend_pad, profile = menu.legend_profile, family = menu.legend_family;
    const struct canvas_frame *frame;
+   edited_art[0] = "@shape/button_a/282828ce/c0c0c0ff/4/s1";
+   edited_art[2] = "@shape/button_b";
    *style = OVERLAY_BUTTONS_RETROPAD;
    stick_settings.flags &= ~SETTINGS_FLG_MODIFIED;
    overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_TOOLS, MENU_ACTION_OK);
@@ -2828,6 +2830,17 @@ static void check_style_selector(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(frame->style_auto == OVERLAY_BUTTONS_XBOX && frame->style_current == OVERLAY_BUTTONS_RETROPAD);
+   {
+      struct texture_image expected = {0};
+      const struct texture_image *img = frame->controls[0].software;
+      assert(img && input_overlay_v2_render_art_sized(&expected,
+               "button_b/282828ce/c0c0c0ff/4/s1", img->width, img->height));
+      assert(!memcmp(img->pixels, expected.pixels, img->width * img->height * sizeof(uint32_t)));
+      image_texture_free(&expected);
+      assert(frame->controls[2].software ==
+            frame->marks[OVERLAY_BUTTONS_XBOX * ARRAY_SIZE(overlay_button_marks) + 2].software);
+      assert(!strcmp(overlay_editor_art(0), "@shape/button_a/282828ce/c0c0c0ff/4/s1"));
+   }
    menu.legend_pad = pad;
    menu.legend_profile = profile;
    menu.legend_family = family;
@@ -2842,10 +2855,15 @@ static void check_style_selector(unsigned dims)
    for (i = 0; i < OVERLAY_BUTTONS_LAST; i++)
    {
       overlay_canvas_tool_action(&menu, dims, MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE, MENU_ACTION_OK);
-      point(&menu, dims, 100, (i+1)*VIDEO_SCALE_H(dims)/(OVERLAY_BUTTONS_LAST+1), true, MENU_ACTION_NOOP);
+      int h = VIDEO_SCALE_H(dims), list = h * 9 / 20;
+      point(&menu, dims, 100, list + i*(h-list)/OVERLAY_BUTTONS_LAST, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.style_focus == i+1);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      point(&menu, dims, VIDEO_SCALE_W(dims)*9/10, h/20, true, MENU_ACTION_NOOP);
       assert(!overlay_canvas.style_focus && *style == i);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    }
+   edited_art[0] = edited_art[2] = NULL;
    *style = saved;
    stick_settings.flags = saved_flags;
 }

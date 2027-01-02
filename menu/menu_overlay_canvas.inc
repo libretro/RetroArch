@@ -49,6 +49,8 @@ struct canvas_sprite
    /* Circular list of controls sharing the original artwork. */
    unsigned next_copy;
    struct canvas_preview *preview, *last_ready, *draft;
+   struct canvas_preview *styled;
+   unsigned style_mark;
    struct canvas_bank *pending_bank;
    struct texture_image *external;
    bool software_menu, restyled;
@@ -98,6 +100,7 @@ struct canvas_bank
    struct canvas_preview *rim, *cap;
    unsigned test_index; /* Selected index plus one, zero invalidates the pair. */
    bool software;
+   unsigned layout_style, layout_ready;
    struct canvas_preview *marks[CANVAS_STYLE_MARKS];
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
    struct canvas_preview *finishes[OVERLAY_FINISH_COUNT];
@@ -490,6 +493,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    for (i = 0; i < bank->prepared; i++)
    {
       struct texture_image *external = bank->sprites[i].external;
+      overlay_canvas_preview_release(bank->sprites[i].styled);
       overlay_canvas_preview_release(bank->sprites[i].preview);
       overlay_canvas_preview_release(bank->sprites[i].last_ready);
       gfx_surface_free(bank->sprites[i].surface);
@@ -859,6 +863,63 @@ static void overlay_canvas_publish_marks(struct canvas_bank *bank,
    }
 }
 
+/* Reuse the comparison marks for plain controls. Custom finishes need
+ * their own raster. Frame references keep those alive across focus changes. */
+static void overlay_canvas_style_layout(struct canvas_bank *bank, unsigned style)
+{
+   unsigned i, budget = 3;
+   if (bank->layout_style != style)
+   {
+      for (i = 0; i < bank->layout_ready; i++)
+      {
+         overlay_canvas_preview_release(bank->sprites[i].styled);
+         bank->sprites[i].styled = NULL;
+         bank->sprites[i].style_mark = 0;
+      }
+      bank->layout_ready = 0;
+      bank->layout_style = style;
+   }
+   if (!style)
+      return;
+   while (bank->layout_ready < bank->prepared && budget)
+   {
+      unsigned index = bank->layout_ready;
+      const char *paint = overlay_button_paint(overlay_editor_art(index));
+      if (paint)
+      {
+         char binding[96];
+         overlay_editor_value(index, OVERLAY_EDIT_BINDING, binding, sizeof(binding));
+         for (i = 0; i < ARRAY_SIZE(overlay_button_marks); i++)
+         {
+            struct canvas_preview *p;
+            if (strcmp(binding, overlay_button_marks[i].binding))
+               continue;
+            if (!*paint)
+            {
+               bank->sprites[index].style_mark =
+                     (style - 1) * ARRAY_SIZE(overlay_button_marks) + i + 1;
+               break;
+            }
+            else
+            {
+               char ref[256];
+               int n = snprintf(ref, sizeof(ref), "%s%s",
+                     overlay_button_marks[i].ref[style - 1], paint);
+               if (n <= 0 || (size_t)n >= sizeof(ref))
+                  break;
+               p = overlay_canvas_make_preview(ref, 128, 128, bank->software);
+               budget--;
+            }
+            bank->sprites[index].styled = p;
+            break;
+         }
+      }
+      bank->layout_ready++;
+   }
+   if (bank->layout_ready < bank->prepared)
+      bank->refresh = true;
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -988,7 +1049,11 @@ static void overlay_canvas_publish(void)
       bank->preview_style = overlay_canvas_auto_style(menu_state_get_ptr());
       frame->style_auto = bank->preview_style;
       overlay_canvas_publish_marks(bank, frame);
+      overlay_canvas_style_layout(bank, frame->style_focus == OVERLAY_BUTTONS_AUTO + 1
+            ? frame->style_auto + 1 : frame->style_focus);
    }
+   else if (bank->layout_style)
+      overlay_canvas_style_layout(bank, 0);
    frame->map_settings = overlay_canvas.map_settings;
    frame->map_size = overlay_canvas_map_size();
    frame->map_corner = overlay_canvas_map_corner();
@@ -1088,6 +1153,19 @@ static void overlay_canvas_publish(void)
             if (sprite->draft->image.pixels || GFX_SURFACE_HANDLE(sprite->draft->surface))
                p = sprite->draft;
             else if (sprite->draft->surface && sprite->draft->surface->inflight)
+               bank->refresh = true;
+         }
+         if (frame->style_focus && (sprite->styled || sprite->style_mark))
+         {
+            struct canvas_preview *styled = sprite->style_mark
+                  ? bank->marks[sprite->style_mark - 1] : sprite->styled;
+            if (styled && (styled->image.pixels || GFX_SURFACE_HANDLE(styled->surface)))
+            {
+               p = styled;
+               c->texture = 0;
+               c->software = NULL;
+            }
+            else if (styled && styled->surface && styled->surface->inflight)
                bank->refresh = true;
          }
          overlay_canvas_publish_preview(c, p, bank);
@@ -4981,6 +5059,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (overlay_canvas.style_focus)
    {
       overlay_canvas.delete_held = delete_down;
+      overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
       overlay_canvas_style_selector_input(action, down, right, pointer_x, pointer_y, w, h);
       return;
    }
