@@ -12753,7 +12753,9 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
    const unsigned queue = 1U << RETRO_DEVICE_ID_JOYPAD_Y;
    const unsigned l2 = 1U << RETRO_DEVICE_ID_JOYPAD_L2;
    const unsigned r2 = 1U << RETRO_DEVICE_ID_JOYPAD_R2;
-   unsigned single = previous | next | queue | l2 | r2;
+   const unsigned smaller = 1U << RETRO_DEVICE_ID_JOYPAD_L3;
+   const unsigned larger = 1U << RETRO_DEVICE_ID_JOYPAD_R3;
+   unsigned single = previous | next | queue | l2 | r2 | smaller | larger;
    bool edge, focused, swap;
    if (!ozone || !ozone->player.active)
       return false;
@@ -12800,6 +12802,30 @@ bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro
          pressed |= held;
          p->game_repeat_at = now + ((held & horizontal) ? 250000 : 125000);
       }
+   }
+   /* A larger media pane means a smaller game share or PiP divisor. */
+   if (!edge && (pressed & (smaller | larger))
+         && !(pressed & (back | ok | queue | l2 | r2))
+         && (buttons & (smaller | larger)) != (smaller | larger))
+   {
+      unsigned layout = retro_atomic_load_acquire_int(&ozone_side_visible);
+      int step = (pressed & larger) ? -1 : 1;
+      if (layout > OZONE_PIP_LAST)
+      {
+         int share = (int)(layout & ~OZONE_MEDIA_FIRST) + step * 10;
+         share = MAX(30, MIN(70, share));
+         config_get_ptr()->uints.media_player_game_share = share;
+         ozone_side_set_layout(share | (layout & OZONE_MEDIA_FIRST));
+      }
+      else if (layout >= OZONE_PIP_FIRST)
+      {
+         unsigned offset = layout - OZONE_PIP_FIRST;
+         int divisor = 2 + (int)(offset / 4) + step;
+         divisor = MAX(2, MIN(4, divisor));
+         config_get_ptr()->uints.media_player_pip_divisor = divisor;
+         ozone_side_set_layout(OZONE_PIP_FIRST + 4 * (divisor - 2) + offset % 4);
+      }
+      return true;
    }
    /* Move the player and its queue together. Ignore held triggers and
     * opposing presses. */

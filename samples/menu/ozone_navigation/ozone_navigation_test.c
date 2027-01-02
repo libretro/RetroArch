@@ -3839,6 +3839,15 @@ static void check_video_views(ozone_handle_t *ozone)
                && ozone_game_media_area(VIDEO_SCALE_PACK(600,1000), &media_first)
                   == VIDEO_SCALE_PACK(600,percent*10) && media_first,
                "L2 puts media on the left or top without resizing the game");
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_R3, false, 210);
+         ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_R3, false, 220);
+         CHECK(ozone_game_share(settings) == MAX(30U, percent - 10)
+               && ozone_game_media_area(VIDEO_SCALE_PACK(1000,600), &media_first)
+                  == VIDEO_SCALE_PACK(MAX(30U, percent - 10)*10,600) && media_first,
+               "R3 enlarges split media once and preserves pane order");
+         if (percent > 30)
+            ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L3, false, 240);
+         CHECK(ozone_game_share(settings) == percent, "L3 restores the split ratio");
          ozone_game_media_input(ozone, 0, false, 300);
          ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L2, false, 400);
          CHECK(settings->bools.media_player_swap_panes, "L2 again keeps media first");
@@ -3979,6 +3988,14 @@ static void check_video_views(ozone_handle_t *ozone)
                ozone_game_media_input(ozone, 0, false, 920000);
                ozone_game_media_input(ozone, l2, false, 930000);
                CHECK(ozone_pip_corner(settings) == corner, "L2 reverses the move");
+               ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_L3, false, 940000);
+               CHECK(ozone_pip_divisor(settings) == MIN(4U, divisor + 1)
+                     && ozone_pip_corner(settings) == corner
+                     && (unsigned)retro_atomic_load_acquire_int(&ozone_side_visible)
+                        == ozone_pip_layout(settings), "L3 shrinks PiP in place");
+               if (divisor < 4)
+                  ozone_game_media_input(ozone, 1U << RETRO_DEVICE_ID_JOYPAD_R3, false, 950000);
+               CHECK(ozone_pip_divisor(settings) == divisor, "R3 restores PiP size");
                ozone_player_toggle(ozone, true);
             }
             menu->selection_ptr = 1;
