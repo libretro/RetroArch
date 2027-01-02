@@ -1746,9 +1746,14 @@ static void check_page_cards(unsigned dims)
    test_pages = 1;
    control_count = 2;
    assert(menu_overlay_canvas_open(&selected));
-   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
-   choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
-   assert(overlay_canvas_page_cards(ctx) && test_page == 0);
+   stick_settings.bools.input_overlay_editor_labels = true;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+   x = VIDEO_SCALE_W(dims) * 13 / 64;
+   y = overlay_canvas_bar(VIDEO_SCALE_H(dims)) / 2;
+   point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(ctx->open && overlay_canvas_page_cards(ctx) && test_page == 0);
+   stick_settings.bools.input_overlay_editor_labels = false;
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
    assert(ctx->focus == 1 && overlay_canvas_choice(ctx, 1) == MSG_OVERLAY_EDIT_FIT_PORTRAIT);

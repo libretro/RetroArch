@@ -16174,6 +16174,14 @@ MSG_HASH(
    "Play animated overlay images. When off, each shows its first frame."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_LABELS,
+   "Editor Toolbar Labels"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_LABELS,
+   "Show action names on the overlay editor toolbar. Turn off to show icons only."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_AUTO_ROTATE,
    "Auto-Rotate Overlay"
    )
@@ -44444,6 +44452,18 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_TRACE_FAILED,
    "Image unchanged. No matching procedural shape found."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BACKGROUND,
+   "Contrast"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LAB,
+   "Test"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SAVE_SHORT,
+   "Save"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TEST,

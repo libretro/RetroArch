@@ -41,6 +41,11 @@ S_BOOL_CH(input_overlay_allow_animated_images, INPUT_OVERLAY_ALLOW_ANIMATED_IMAG
       DEFAULT_OVERLAY_ALLOW_ANIMATED_IMAGES, SD_FLAG_NONE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, overlay_enable_toggle_change_handler,
       "Animated Overlay Images",
       "Play animated overlay images. When off, each shows its first frame.")
+S_BOOL(input_overlay_editor_labels, INPUT_OVERLAY_EDITOR_LABELS,
+      "input_overlay_editor_labels",
+      true, SD_FLAG_NONE, 0, 0,
+      "Editor Toolbar Labels",
+      "Show action names on the overlay editor toolbar. Turn off to show icons only.")
 S_BOOL_CH(input_overlay_auto_rotate, INPUT_OVERLAY_AUTO_ROTATE,
       "input_overlay_auto_rotate",
       DEFAULT_OVERLAY_AUTO_ROTATE, SD_FLAG_NONE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, overlay_enable_toggle_change_handler,

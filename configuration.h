@@ -1005,6 +1005,7 @@ typedef struct settings
       bool input_overlay_hide_when_gamepad_connected;
       bool input_overlay_show_mouse_cursor;
       bool input_overlay_allow_animated_images;
+      bool input_overlay_editor_labels;
       bool input_overlay_auto_rotate;
       bool input_overlay_auto_scale;
       bool input_osk_overlay_auto_scale;

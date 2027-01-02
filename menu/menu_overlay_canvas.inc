@@ -195,7 +195,7 @@ struct canvas_frame
    float hitbox[4]; /* Only the selected control displays its input area. */
    float aspect;
    float box[4];
-   bool pressed, light, marquee, multi, lab, trial;
+   bool pressed, light, marquee, multi, lab, trial, toolbar_labels;
    unsigned trial_stick, trial_page, trial_pages;
    bool paired_page;
    char test_binding[48];
@@ -641,6 +641,7 @@ static void overlay_canvas_publish(void)
    }
    frame->lab = overlay_canvas.lab;
    frame->light = overlay_canvas.light;
+   frame->toolbar_labels = config_get_ptr()->bools.input_overlay_editor_labels;
    frame->count = bank->count;
    selected = (frame->lab || bank->empty_box) ? bank->count : *overlay_canvas.selection;
    if (overlay_canvas.test_press && selected < bank->count)
@@ -2815,6 +2816,11 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    y = (float)(pointer_y - view.y) / view.h;
    toolbar_down = down && !overlay_canvas.pressed && pointer_y < bar;
    tool = toolbar_down ? (pointer_x * 5) / (int)w : -1;
+   /* Split the space between Back and Contrast for direct page access.
+    * Keep the lab and read-only trial controls independent. */
+   if (!overlay_canvas.lab && !ctx->open && toolbar_down &&
+         pointer_x * 64 >= (int)w * 9 && pointer_x * 64 < (int)w * 17)
+      tool = 6;
    if (!ctx->open && (!overlay_canvas.lab || overlay_canvas.trial)
          && !overlay_canvas.gesture && !overlay_canvas.dragging && !overlay_canvas.marquee)
    {
@@ -3198,7 +3204,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       tool = 5;
    }
    if ((right && !touch) || held || action == MENU_ACTION_SEARCH ||
-         tool == 4 || tool == 5)
+         tool == 4 || tool == 5 || tool == 6)
    {
       float cx, cy, rw, rh;
       overlay_canvas_stop_drag();
@@ -3279,6 +3285,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          }
       }
       ctx->focus = 0;
+      if (tool == 6)
+         overlay_canvas_pages(ctx, overlay_editor_page_index() / CANVAS_PAGE_ROWS * CANVAS_PAGE_ROWS);
       ctx->x = MAX(0.0f, MIN(1.0f, x));
       ctx->y = MAX(0.0f, MIN(1.0f, y));
       overlay_canvas.pressed = down;
@@ -3951,7 +3959,50 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_ADD_CONTROL), 0xff101418);
    }
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
-   label(ctx, dims, w / 10, bar / 2, bar, "<", 0xffffffff);
+   if (!frame->lab && w >= 80)
+   {
+      int size, edge, left, top;
+      if (frame->toolbar_labels && w >= 360 && bar >= 30)
+      {
+         static const struct
+         {
+            unsigned center;
+            enum msg_hash_enums id;
+         } actions[] = {
+            { 4, MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK },
+            { 13, MSG_OVERLAY_EDIT_PAGES },
+            { 21, MSG_OVERLAY_EDIT_BACKGROUND },
+            { 30, MSG_OVERLAY_EDIT_LAB },
+            { 37, MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION },
+            { 45, MSG_OVERLAY_EDIT_SAVE_SHORT },
+            { 58, MSG_OZONE_FOOTER_MORE }
+         };
+         unsigned j;
+         for (j = 0; j < ARRAY_SIZE(actions); j++)
+         {
+            const char *text;
+            int height;
+            if (actions[j].id == MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION && !frame->paired_page)
+               continue;
+            text = msg_hash_to_str(actions[j].id);
+            height = MIN(bar * 2 / 5, (int)w / (int)(6 * MAX(1, strlen(text))));
+            label(ctx, dims, actions[j].center * w / 64, bar * 3 / 4,
+                  MAX(1, height), text, actions[j].id == MSG_OVERLAY_EDIT_SAVE_SHORT ? 0xff48dacc : 0xffffffff);
+         }
+         bar /= 2;
+      }
+      /* Two overlapping sheets, centered in the Pages hit area. */
+      size = MAX(4, MIN(bar * 2 / 3, (int)w / 14));
+      edge = MAX(1, size / 10);
+      left = 13 * w / 64 - size / 2;
+      top = (bar - size) / 2;
+      rect(ctx, dims, left, top, size * 3 / 4, size * 3 / 4, 0xff48dacc);
+      rect(ctx, dims, left + size / 4 - edge, top + size / 4 - edge,
+            size * 3 / 4 + edge, size * 3 / 4 + edge, 0xff343c47);
+      rect(ctx, dims, left + size / 4, top + size / 4,
+            size * 3 / 4, size * 3 / 4, 0xffffffff);
+   }
+   label(ctx, dims, frame->lab ? w / 10 : w / 16, bar / 2, bar, "<", 0xffffffff);
    if (!frame->lab)
       label(ctx, dims, 9 * w / 10, bar / 2, bar, "...", 0xffffffff);
    if (frame->paired_page && (!frame->lab || frame->trial) && w >= 80)
@@ -3988,11 +4039,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       int left = 7 * w / 10 - size / 2;
       int top  = (bar - size) / 2;
       int unit = MAX(1, size / 8);
-      int mid = w / 2;
+      int mid = frame->lab ? w / 2 : 30 * w / 64;
       int row;
       uint32_t ink = frame->lab ? 0xff101418 : 0xffffffff;
-      rect(ctx, dims, 3 * w / 10 - size / 2, top, size, size, 0xffe6e2d7);
-      rect(ctx, dims, 3 * w / 10, top, size / 2, size, 0xff191e24);
+      int contrast = frame->lab ? 3 * w / 10 : 21 * w / 64;
+      rect(ctx, dims, contrast - size / 2, top, size, size, 0xffe6e2d7);
+      rect(ctx, dims, contrast, top, size / 2, size, 0xff191e24);
       if (frame->lab)
          rect(ctx, dims, 2 * w / 5, 0, w / 5, bar, 0xff48dacc);
       /* Flask with a narrow neck and a filled base. */
@@ -4014,6 +4066,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       rect(ctx, dims, left + unit, top + size - 4 * unit,
             size - 2 * unit, 3 * unit, 0xff343c47);
    }
+   bar = view.bar;
    w = view.w;
    h = view.h;
    for (i = 0; i < n; i++)
