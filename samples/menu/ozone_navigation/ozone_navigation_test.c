@@ -4096,6 +4096,14 @@ static void check_split_queue(ozone_handle_t *ozone)
          "Pictures have a separate queue without movies or documents");
    CHECK(menu_media_queue_select(ozone->player.queue, menu, 2)
          && menu->selection_ptr == 12, "Picture queue selects the matching browser row");
+   ozone->media.queue = ozone->player.queue;
+   ozone_queue_update(ozone, dims, true);
+   gfx_media_receive_slot(&ozone->queue_slots);
+   page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
+   CHECK(page->picture && page->playing == 2 && page->count == 2,
+         "Gallery publishes the image heading and picture number");
+   ozone_queue_update(ozone, dims, false);
+   ozone->media.queue = NULL;
    menu_media_queue_free(ozone->player.queue);
    ozone->player.picture = false;
    ozone->player.focus = 0;
@@ -4212,7 +4220,7 @@ static void check_split_queue(ozone_handle_t *ozone)
    ozone_queue_update(ozone, dims, true);
    gfx_media_receive_slot(&ozone->queue_slots);
    page = &ozone->queue_pages[gfx_media_read_slot(&ozone->queue_slots)];
-   CHECK(menu->selection_ptr == 0 && page->playing == 1 && page->focus == 10
+   CHECK(menu->selection_ptr == 0 && !page->picture && page->playing == 1 && page->focus == 10
          && page->first == 4 && string_is_equal(page->names[6], "episode10.mp4"),
          "Queue scroll leaves the playing file alone");
    CHECK(ozone_queue_action(ozone, MENU_ACTION_OK) && menu->selection_ptr == 9,

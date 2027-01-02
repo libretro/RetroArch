@@ -683,6 +683,7 @@ typedef struct ozone_queue_page
 {
    unsigned dims, first, count, playing, focus;
    int x, top, row;
+   bool picture;
    char names[OZONE_QUEUE_ROWS][192];
 } ozone_queue_page_t;
 
@@ -692,7 +693,7 @@ typedef struct ozone_player_view
    char title[NAME_MAX_LENGTH];
    unsigned focus, directions, volume;
    ozone_queue_page_t queue;
-   bool active, ready, picture;
+   bool active, ready;
 } ozone_player_view_t;
 
 /* The widget can finish a frame after the menu handle goes away.
@@ -12407,6 +12408,7 @@ static unsigned ozone_queue_update(ozone_handle_t *ozone, unsigned dims, bool en
    page->first = ozone->queue_first = first;
    page->count = count;
    page->playing = playing;
+   page->picture = menu_media_selected_is_image(menu_state_get_ptr());
    page->focus = ozone->queue_focus;
    page->x = ozone->queue_x = width - width / 3;
    page->row = ozone->queue_row = height / (OZONE_QUEUE_ROWS + 3);
@@ -12527,7 +12529,7 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    gfx_thumbnail_set_repeat(&ozone_side_media, false);
    view->ready = gfx_thumbnail_get_playback_state(&ozone_side_media, now, &view->state);
    view->active = true;
-   view->picture = p->picture;
+   view->queue.picture = p->picture;
    view->focus = p->focus;
    view->directions = menu_media_queue_directions(p->queue);
 #ifdef HAVE_AUDIOMIXER
@@ -13973,7 +13975,8 @@ static void ozone_queue_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          VIDEO_SCALE_PACK(w, row * (OZONE_QUEUE_ROWS + 1)), dims,
          ozone->theme->background, NULL);
    snprintf(title, sizeof(title), "%s   %u / %u",
-         msg_hash_to_str(MSG_OZONE_PLAYBACK_QUEUE), p->playing, p->count);
+         msg_hash_to_str(p->picture ? MENU_ENUM_LABEL_VALUE_IMAGES_TAB
+            : MSG_OZONE_PLAYBACK_QUEUE), p->playing, p->count);
    ozone_home_text_aligned(ozone, dims, title, x + pad, top + row / 2,
          w - 2 * pad, ozone->theme->text_rgba, true, true);
    for (i = 0; i < OZONE_QUEUE_ROWS && i <= p->count - p->first; i++)
