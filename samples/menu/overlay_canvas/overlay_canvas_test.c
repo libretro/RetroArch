@@ -494,6 +494,13 @@ bool overlay_editor_set_layers(const bool *marked, unsigned count, bool visibili
 }
 const char *overlay_editor_control_label(unsigned i) { return layer_name; }
 const char *overlay_editor_name(unsigned i) { return *layer_name ? layer_name : "Button"; }
+static unsigned layout_style;
+unsigned overlay_editor_layout_style(void) { return layout_style; }
+bool overlay_editor_set_layout_style(unsigned style)
+{
+   layout_style = style;
+   return true;
+}
 bool overlay_editor_rename_layer(unsigned i, const char *name)
 {
    snprintf(layer_name, sizeof(layer_name), "%s", name);
@@ -2863,6 +2870,20 @@ static void check_style_selector(unsigned dims)
       assert(!overlay_canvas.style_focus && *style == i);
       point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
    }
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_LAYOUT_STYLE, MENU_ACTION_OK);
+   assert(overlay_canvas.layout_selector && overlay_canvas.style_focus == OVERLAY_BUTTONS_AUTO+1);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!layout_style);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_LAYOUT_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(layout_style == OVERLAY_BUTTONS_NINTENDO+1 && *style == OVERLAY_BUTTONS_AUTO);
+   assert(overlay_canvas_button_style(&menu) == OVERLAY_BUTTONS_NINTENDO);
+   overlay_canvas_tool_action(&menu, dims, MSG_OVERLAY_EDIT_LAYOUT_STYLE, MENU_ACTION_OK);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!layout_style && *style == OVERLAY_BUTTONS_AUTO);
    edited_art[0] = edited_art[2] = NULL;
    *style = saved;
    stick_settings.flags = saved_flags;

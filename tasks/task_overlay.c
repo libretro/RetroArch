@@ -42,6 +42,7 @@
 #include "../input/input_driver.h"
 #include "../input/input_overlay.h"
 #include "../input/overlay_button_marks.h"
+#include "../input/overlay_button_preset.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/input_remapping.h"
 #include "../led/led_defines.h"
@@ -169,7 +170,8 @@ struct overlay_loader
 
    uint16_t overlay_types;
 
-   uint8_t button_style;
+   uint8_t button_style; /* Request identity for the overlay cache. */
+   uint8_t render_style;
    uint8_t flags;
 };
 
@@ -626,9 +628,9 @@ static bool task_overlay_load_image_texture(
    const char *cache_key = rel_path;
    unsigned w = 0, h = 0;
    size_t img_idx;
-   if (loader->button_style && desc && loader->format_version == 2
+   if (loader->render_style && desc && loader->format_version == 2
          && layer == OVERLAY_ART_WHOLE
-         && task_overlay_button_ref(desc, loader->button_style, rel_path,
+         && task_overlay_button_ref(desc, loader->render_style, rel_path,
                styled_ref, sizeof(styled_ref)))
    {
       cache_key = rel_path = styled_ref;
@@ -2183,6 +2185,11 @@ static bool task_overlay_set_config(overlay_loader_t *loader,
       return false;
 
    config_get_uint(conf, "overlay_format_version", &loader->format_version);
+   if (loader->format_version == 2 && !(loader->flags & OVERLAY_LOADER_IS_OSK))
+   {
+      unsigned style = overlay_preset_style(conf);
+      loader->render_style = style ? style : loader->button_style;
+   }
    loader->state            = OVERLAY_STATUS_DEFERRED_LOAD;
    return true;
 }

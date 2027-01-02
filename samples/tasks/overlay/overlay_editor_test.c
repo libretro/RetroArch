@@ -1549,6 +1549,11 @@ bool overlay_editor_test(const char *dir)
       overlay_editor_page(1);
       REQUIRE(!strcmp(overlay_editor_page_name(), "landscape-digital"));
    }
+   REQUIRE(!overlay_editor_layout_style());
+   REQUIRE(!overlay_editor_set_layout_style(5));
+   REQUIRE(overlay_editor_set_layout_style(3));
+   REQUIRE(overlay_editor_undo() && !overlay_editor_layout_style());
+   REQUIRE(overlay_editor_redo() && overlay_editor_layout_style() == 3);
    REQUIRE(overlay_editor_save());
    REQUIRE(!overlay_editor_open());
    for (ticks = 0; !activated && ticks < 1000; ticks++)
@@ -1580,6 +1585,8 @@ bool overlay_editor_test(const char *dir)
    for (ticks = 0; overlay_editor_loading() && ticks < 1000; ticks++)
       task_queue_check();
    REQUIRE(overlay_editor_open() && !strcmp(overlay_editor_source(), saved));
+   REQUIRE(overlay_editor_layout_style() == 3);
+   REQUIRE(overlay_editor_set_layout_style(0) && !overlay_editor_layout_style());
    REQUIRE(overlay_editor_page_target(15) == 12);
    REQUIRE(overlay_editor_select_page(1) && overlay_editor_count() == transferred + 1);
    REQUIRE(!strcmp(overlay_editor_art(transferred), "@shape/circle/ff4040e6/ff4040e6/0"));

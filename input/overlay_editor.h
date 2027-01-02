@@ -176,6 +176,9 @@ bool overlay_editor_scale_selection(unsigned index, const bool *marked,
 bool overlay_editor_space_selection(unsigned index, const bool *marked,
       unsigned count, bool horizontal, float factor);
 bool overlay_editor_move_layer(unsigned index, unsigned target, unsigned *selected);
+/* One-based controller style, or zero to inherit global settings. */
+unsigned overlay_editor_layout_style(void);
+bool overlay_editor_set_layout_style(unsigned style);
 bool overlay_editor_rename_layer(unsigned index, const char *name);
 bool overlay_editor_hidden(unsigned index);
 bool overlay_editor_toggle_layer(unsigned index, bool visibility);

@@ -504,6 +504,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       if (grouped)
          rows[n++] = MSG_OVERLAY_EDIT_UNGROUP;
       rows[n++] = MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE;
+      rows[n++] = MSG_OVERLAY_EDIT_LAYOUT_STYLE;
       rows[n++] = MSG_OVERLAY_EDIT_BATCH_OVERVIEW;
       rows[n++] = MSG_OVERLAY_EDIT_BATCH_OPEN;
       rows[n++] = MSG_OVERLAY_EDIT_REPEAT_OPEN;
@@ -515,10 +516,15 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_FIT_SELECTION;
       rows[n++] = MSG_OVERLAY_EDIT_LAYERS;
    }
-   else if (choice == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE)
+   else if (choice == MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_EDITOR_BUTTON_STYLE
+         || choice == MSG_OVERLAY_EDIT_LAYOUT_STYLE)
    {
+      unsigned layout = overlay_editor_layout_style();
       ctx->open = false;
-      overlay_canvas.style_focus = overlay_canvas_configured_style()+1;
+      overlay_canvas.layout_selector = choice == MSG_OVERLAY_EDIT_LAYOUT_STYLE;
+      overlay_canvas.style_focus = overlay_canvas.layout_selector
+            ? (layout ? layout : OVERLAY_BUTTONS_AUTO + 1)
+            : overlay_canvas_configured_style()+1;
       bank->refresh = true;
       overlay_canvas_publish();
       return;

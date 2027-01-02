@@ -16207,7 +16207,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_USE_EDITOR_BUTTON_STYLE,
-   "Match standard procedural gamepad buttons to the editor style. Turn off to keep the original overlay artwork. Input bindings stay unchanged."
+   "Use the editor style for procedural buttons in games. Turn off to keep the original artwork. A saved Layout Button Style overrides this setting."
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_EDITOR_LABELS,
@@ -43444,6 +43444,14 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_TRANSFORM_LIMIT,
    "No room or no change for this selection."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LAYOUT_STYLE,
+   "Layout Button Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_USE_GLOBAL,
+   "Use Global Settings"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TOOLS,

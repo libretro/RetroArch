@@ -377,6 +377,8 @@ static bool check_eightway;
 static bool check_bindings;
 static bool check_game_style;
 static unsigned game_style;
+static const char *layout_token;
+static unsigned layout_expected;
 static bool check_targets;
 static bool missing_target;
 
@@ -419,6 +421,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             "overlay0_desc0_anim_opacity = 0.5\n", f);
    if (check_game_style)
       fputs("overlay_format_version = 2\n", f);
+   if (layout_token)
+      fprintf(f, "overlay_button_style = %s\n", layout_token);
    fprintf(f, "overlays = %u\n", overlays);
    for (o = 0; o < overlays; o++)
    {
@@ -546,7 +550,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          struct texture_image expected = {0};
          const struct texture_image *img = &ol->load_images[ol->descs[i].image_index];
          expected.supports_rgba = img->supports_rgba;
-         CHECK(input_overlay_v2_render_art(&expected, kinds[game_style][i])
+         CHECK(input_overlay_v2_render_art(&expected, kinds[layout_expected ? layout_expected : game_style][i])
                && img->width == expected.width && img->height == expected.height
                && img->pixels && !memcmp(img->pixels, expected.pixels,
                   img->width * img->height * sizeof(uint32_t)),
@@ -2046,6 +2050,19 @@ int main(void)
       run_load(1, 6, 0);
       CHECK(loaded_descs == 6, "game style fixture failed to load");
    }
+   game_style = 0;
+   layout_token = "playstation";
+   layout_expected = 3;
+   run_load(1, 6, 0);
+   CHECK(loaded_descs == 6, "explicit layout with global styling off");
+   game_style = 2;
+   run_load(1, 6, 0);
+   CHECK(loaded_descs == 6, "explicit layout with conflicting global style");
+   layout_expected = 0;
+   layout_token = "unknown";
+   run_load(1, 6, 0);
+   CHECK(loaded_descs == 6, "unknown layout style must inherit");
+   layout_token = NULL;
    game_style = 0;
    check_game_style = false;
    lane_preferred_gamepad();

@@ -14,6 +14,7 @@
 #include <string/rstrtod.h>
 
 #include "overlay_editor.h"
+#include "overlay_button_preset.h"
 #include "common/overlay_contact.h"
 #include "overlay_v2_motion.h"
 #include "../led/led_defines.h"
@@ -240,6 +241,21 @@ static bool editor_set(const char *key, const char *value)
    editor_change_failed = true;
    editor_clear_changes(&editor_previous, true);
    return false;
+}
+
+unsigned overlay_editor_layout_style(void)
+{
+   return overlay_preset_style(editor_doc);
+}
+
+bool overlay_editor_set_layout_style(unsigned style)
+{
+   if (!editor_doc || editor_saving || editor_gesture || style > OVERLAY_BUTTONS_AUTO)
+      return false;
+   if (style == overlay_editor_layout_style())
+      return true;
+   editor_start_change();
+   return editor_set(OVERLAY_BUTTON_STYLE_KEY, overlay_preset_styles[style]);
 }
 
 void overlay_editor_begin_gesture(void)
