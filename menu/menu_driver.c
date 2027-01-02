@@ -23418,14 +23418,22 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
          }
       }
    }
-   /* Rounded average of four binary samples, indexed by occupancy. */
+   /* Resolve coverage during the first reduction. Round each group
+    * of four samples exactly as before averaging the four groups. */
    {
       static const uint8_t alpha[16] = {
          0, 64, 64, 128, 64, 128, 128, 191,
          64, 128, 128, 191, 128, 191, 191, 255
       };
-      for (i = 0; i < side * side; i++)
-         mask[i] = alpha[mask[i]];
+      unsigned x, y;
+      uint8_t *out = mask;
+      for (y = 0; y < side; y += 2)
+      {
+         const uint8_t *row = mask + y * side;
+         for (x = 0; x < side; x += 2)
+            *out++ = (alpha[row[x]] + alpha[row[x + 1]]
+                  + alpha[row[side + x]] + alpha[row[side + x + 1]] + 2) / 4;
+      }
    }
 }
 
@@ -23446,6 +23454,8 @@ void menu_button_textures_init(void)
    unsigned id, level;
    uint8_t *mask = NULL;
    uint32_t *pixels = NULL;
+   menu_icon_batch_t *batches[3] = {NULL};
+   bool threaded = video_driver_thread_wrapper_active();
    for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
    {
       /* A single 60px level covers the small keyboard legends. */
@@ -23467,34 +23477,54 @@ void menu_button_textures_init(void)
                mask = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
                if (!mask)
                   return;
+               /* Group equal-sized sprites for single-channel uploads.
+                * Threaded video keeps its asynchronous ownership path. */
+               if (!threaded && video_state_get_ptr()->poke
+                     && video_state_get_ptr()->poke->load_menu_masks)
+               {
+                  unsigned j;
+                  for (j = 0; j < ARRAY_SIZE(batches); j++)
+                  {
+                     unsigned edge = MENU_BUTTON_SIZE >> j;
+                     batches[j] = menu_icon_batch_begin(edge * edge, false, true);
+                  }
+               }
             }
             menu_button_mask(mask, (enum menu_button_symbol)id);
-            side = key ? MENU_BUTTON_MASK_SIDE / 2 : MENU_BUTTON_MASK_SIDE;
+            side = key ? MENU_BUTTON_SIZE / 2 : MENU_BUTTON_SIZE;
          }
          while (side > size)
          {
             side /= 2;
             menu_button_reduce(mask, side);
          }
-         /* Synchronous uploads finish before the next level. Keep
-          * the reduced mask intact for generating smaller levels. */
-         if (!pixels && !video_driver_thread_wrapper_active())
-            pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
-                  * sizeof(*pixels));
-         img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
+         if (batches[level])
+            img.pixels = menu_icon_batch_pixels(batches[level], NULL);
+         else
+         {
+            if (!pixels && !threaded)
+               pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
+                     * sizeof(*pixels));
+            img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
+         }
          if (!img.pixels)
             continue;
          img.width = img.height = size;
          img.supports_rgba = gfx_surface_wants_rgba();
          for (i = 0; i < size * size; i++)
             img.pixels[i] = ((uint32_t)mask[i] << 24) | 0xffffffu;
-         if (pixels)
+         if (batches[level])
+            menu_icon_batch_submit(batches[level],
+                  gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img, size);
+         else if (pixels)
             gfx_surface_submit_image_now_borrowed(
                   gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img);
          else if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
             image_texture_free(&img);
       }
    }
+   for (level = 0; level < ARRAY_SIZE(batches); level++)
+      menu_icon_batch_end(batches[level]);
    free(pixels);
    free(mask);
 }

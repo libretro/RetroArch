@@ -861,7 +861,7 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
    /* Parallel masks need one full canvas per slot (at most 2 MiB).
     * Serial batches pack reduced masks into at most 1 MiB. */
    if (canvas_pixels && canvas_pixels <= 256 * 256
-         && (parallel || video_driver_thread_wrapper_active()))
+         && (parallel || (!masks && sprite_masks) || video_driver_thread_wrapper_active()))
    {
       menu_icon_batch_t *batch;
       unsigned capacity = 8 * canvas_pixels;
