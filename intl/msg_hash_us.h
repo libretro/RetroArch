@@ -35170,6 +35170,14 @@ MSG_HASH(
    "Keyboard overlay is not set."
    )
 MSG_HASH(
+   MSG_GAME_DRIVE_GONE,
+   "The drive that the game is read from is gone. Plug it back in to go on."
+   )
+MSG_HASH(
+   MSG_GAME_DRIVE_BACK,
+   "The drive that the game is read from is back."
+   )
+MSG_HASH(
    MSG_STATE_DAMAGED,
    "This state is empty or damaged, and was not loaded:"
    )

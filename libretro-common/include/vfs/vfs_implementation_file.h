@@ -73,6 +73,7 @@ struct libretro_vfs_implementation_file
    uint64_t nbuf_at;
    size_t   nbuf_len;
    unsigned nbuf_capacity;
+   HANDLE   fh_gone; /* the one before its drive was back */
    int      nerr;
    int      ndirty;
 #if !defined(_XBOX) && !defined(HAVE_MMAP)
@@ -87,6 +88,7 @@ struct libretro_vfs_implementation_file
    uint8_t *mapped;
    int fd;
    int map_guard; /* its place among the guarded mappings, 0 none */
+   int gone;      /* its drive was not there as it was last read */
    unsigned hints;
    enum vfs_scheme scheme;
 #ifdef HAVE_CDROM

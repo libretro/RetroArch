@@ -2684,6 +2684,21 @@ static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
 
 static bool runloop_calendar_held(void);
 
+/* From any thread that reads: the game's file went with its drive, or can
+ * be read again */
+static void runloop_content_drive(bool back)
+{
+   const char *msg = msg_hash_to_str(
+         back ? MSG_GAME_DRIVE_BACK : MSG_GAME_DRIVE_GONE);
+   if (back)
+      RARCH_LOG("[Content] %s\n", msg);
+   else
+      RARCH_ERR("[Content] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 2, back ? 180 : 600, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, back ? MESSAGE_QUEUE_CATEGORY_INFO
+         : MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
@@ -4671,6 +4686,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
             vfs_iface_info->required_interface_version = supported_vfs_version;
             vfs_iface_info->iface                      = &vfs_iface;
+            retro_vfs_set_gone_cb(runloop_content_drive);
             sys_info->supports_vfs                     = true;
          }
          else

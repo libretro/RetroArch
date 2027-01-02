@@ -24,6 +24,9 @@
  * pulled out: cut short here, which faults in the same way. Reads fail and
  * nothing is lent, and a fault of something else still ends the process.
  *
+ * And a file whose drive is back: the next read goes on with it. Its
+ * descriptor is made one that fails with EIO, and its path moved away.
+ *
  * Built with the frontend's RARCH_INTERNAL, which has the guard. */
 
 #include <stdio.h>
@@ -31,11 +34,15 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <utime.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 
 #include <boolean.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 
 #define FILENAME "vfs_map_lost_test.bin"
 #define SIZE     (64 * 4096 + 100)
@@ -96,6 +103,105 @@ static void test_places(void)
    }
 }
 
+static int told_gone, told_back;
+static void on_gone(bool back)
+{
+   if (back)
+      told_back++;
+   else
+      told_gone++;
+}
+
+/* The descriptor of FILENAME: what its drive has left of it */
+static void drive_gone(void)
+{
+   char link[64], path[4096];
+   int  fd, bad = open("/proc/self/mem", O_RDONLY);
+   for (fd = 3; fd < 64; fd++)
+   {
+      ssize_t n;
+      snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+      if (fd == bad || (n = readlink(link, path, sizeof(path) - 1)) <= 0)
+         continue;
+      path[n] = '\0';
+      if (strstr(path, FILENAME))
+      {
+         off_t at = lseek(fd, 0, SEEK_CUR);
+         CHECK(dup2(bad, fd) == fd);
+         lseek(fd, at, SEEK_SET);
+      }
+   }
+   close(bad);
+   CHECK(!rename(FILENAME, FILENAME ".away"));
+}
+
+static void drive_back(void)
+{
+   CHECK(!rename(FILENAME ".away", FILENAME));
+}
+
+static bool is_good(const uint8_t *buf, size_t at, size_t len)
+{
+   size_t i;
+   for (i = 0; i < len; i++)
+      if (buf[i] != (uint8_t)((at + i) % 251 + 1))
+         return false;
+   return true;
+}
+
+static void test_back(unsigned hint)
+{
+   static uint8_t buf[SIZE];
+   struct stat st;
+   struct utimbuf t;
+   RFILE *file = open_mapped();
+   filestream_close(file);
+   told_gone   = told_back = 0;
+   file        = filestream_open(FILENAME, RETRO_VFS_FILE_ACCESS_READ, hint);
+   CHECK(filestream_read(file, buf, 5000) == 5000 && is_good(buf, 0, 5000));
+   CHECK(!stat(FILENAME, &st));
+   t.actime = t.modtime = st.st_mtime;
+   drive_gone();
+   if (hint & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+   {
+      CHECK(!truncate(FILENAME ".away", 0));
+      CHECK(filestream_read(file, buf, 100000) < 0);
+   }
+   else
+   {
+      int i;
+      /* stdio has some of it still */
+      for (i = 0; i < 2; i++)
+      {
+         filestream_seek(file, 100000, RETRO_VFS_SEEK_POSITION_START);
+         CHECK(filestream_read(file, buf, 50000) < 0);
+      }
+      filestream_seek(file, 5000, RETRO_VFS_SEEK_POSITION_START);
+   }
+   CHECK(told_gone == 1 && !told_back);
+   /* another file in its place is not it */
+   {
+      FILE *f = fopen(FILENAME, "wb");
+      fputs("another", f);
+      fclose(f);
+      CHECK(filestream_read(file, buf, 100000) < 0);
+      remove(FILENAME);
+   }
+   if (hint & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+   {
+      remove(FILENAME ".away");
+      filestream_close(open_mapped());
+      CHECK(!utime(FILENAME, &t));
+   }
+   else
+      drive_back();
+   CHECK(filestream_read(file, buf, 100000) == 100000 && is_good(buf, 5000, 100000));
+   CHECK(told_gone == 1 && told_back == 1);
+   CHECK(filestream_read(file, buf, SIZE) == SIZE - 105000
+         && is_good(buf, 105000, SIZE - 105000));
+   CHECK(filestream_close(file) == 0);
+}
+
 static void test_not_ours(void)
 {
    int status = 0;
@@ -115,6 +221,10 @@ int main(void)
 {
    test_read();
    test_places();
+   retro_vfs_set_gone_cb(on_gone);
+   test_back(RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   test_back(RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   test_back(RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
    test_not_ours();
    remove(FILENAME);
    printf("%s vfs_map_lost_test\n", failures ? "[FAIL]" : "[pass]");

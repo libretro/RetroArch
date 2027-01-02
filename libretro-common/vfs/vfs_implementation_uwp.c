@@ -775,6 +775,11 @@ bool retro_vfs_file_remove_if_exists_impl(const char *path)
    }
 }
 
+void retro_vfs_set_gone_cb(retro_vfs_gone_cb_t cb)
+{
+   (void)cb;   /* not told apart from any other failed read here */
+}
+
 libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     const char* path, unsigned mode, unsigned hints)
 {

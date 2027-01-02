@@ -379,6 +379,9 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
  * size is asked of the file when wanted (vfs_descriptor_size) rather than
  * the position before every write */
 #define RFILE_HINT_SIZE_STALE (1 << 14)
+/* opened to read alone: found again once a drive that was pulled out is
+ * back (vfs_mend) */
+#define RFILE_HINT_READ_ONLY  (1 << 15)
 
 /* A stream on Windows NT opens a handle of its own rather than a C
  * runtime FILE, keeps its own position and buffers up to 64 KiB.
@@ -1057,6 +1060,109 @@ static INLINE bool vfs_map_lost(const libretro_vfs_implementation_file *stream)
 #undef VFS_POSITIONAL_POSIX
 #endif
 
+#if defined(VFS_POSITIONAL_POSIX) && defined(F_DUPFD)
+#define VFS_MEND_POSIX
+#endif
+
+static retro_vfs_gone_cb_t vfs_gone_cb;
+static retro_atomic_int_t  vfs_gone_told;
+
+void retro_vfs_set_gone_cb(retro_vfs_gone_cb_t cb)
+{
+   vfs_gone_cb = cb;
+}
+
+/* Once for all the files of a drive */
+static void vfs_gone_set(libretro_vfs_implementation_file *stream, int gone)
+{
+   if (stream->gone == gone)
+      return;
+   stream->gone = gone;
+   if (vfs_gone_cb && retro_atomic_cas_int(&vfs_gone_told, !gone, gone))
+      vfs_gone_cb(!gone);
+}
+
+#if defined(VFS_MEND_POSIX) || defined(VFS_NATIVE)
+static bool vfs_mendable(const libretro_vfs_implementation_file *stream)
+{
+   return stream->scheme == VFS_SCHEME_NONE && stream->orig_path
+      && (stream->hints & RFILE_HINT_READ_ONLY)
+      && !(stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE);
+}
+#endif
+
+#ifdef VFS_MEND_POSIX
+/* A read of @stream failed with @err, or what it has mapped is gone. Opens
+ * the same file again in the place of its descriptor, whose offset it takes
+ * over: whatever is above it, stdio's buffer say, goes on as it was. False
+ * where the drive is not back, or the file is another one now. */
+static bool vfs_mend(libretro_vfs_implementation_file *stream, int err)
+{
+   struct stat was, now;
+   int64_t     at;
+   int         old, fd;
+   int         oflags = O_RDONLY;
+   switch (err)
+   {
+      case EIO:
+      case ENXIO:
+      case ENODEV:
+#ifdef ESTALE
+      case ESTALE:
+#endif
+      case ENOTCONN:
+         break;
+      default:
+         return false;
+   }
+   if (!vfs_mendable(stream))
+      return false;
+   old = (stream->hints & RFILE_HINT_UNBUFFERED) ? stream->fd
+      : (stream->fp ? fileno(stream->fp) : -1);
+#ifdef O_CLOEXEC
+   oflags |= O_CLOEXEC;
+#endif
+   if (old < 0 || (fd = open(stream->orig_path, oflags)) < 0)
+   {
+      if (old >= 0)
+         vfs_gone_set(stream, 1);
+      return false;
+   }
+   at = retro_vfs_fd_seek64(old, 0, SEEK_CUR);
+   if (     fstat(fd, &now) != 0
+         || !S_ISREG(now.st_mode)
+         || (int64_t)now.st_size != stream->size
+         /* what is kept of the old one after its drive is gone */
+         || (     fstat(old, &was) == 0
+               && (int64_t)was.st_size == stream->size
+               && was.st_mtime != now.st_mtime)
+         || at < 0
+         || retro_vfs_fd_seek64(fd, at, SEEK_SET) != at
+         || dup2(fd, old) != old)
+   {
+      close(fd);
+      return false;
+   }
+   close(fd);
+#ifdef FD_CLOEXEC
+   fcntl(old, F_SETFD, FD_CLOEXEC);
+#endif
+#ifdef VFS_MAP_GUARD
+   if (vfs_map_lost(stream))
+   {
+      if (mmap(stream->mapped, (size_t)stream->mapsize, PROT_READ,
+               MAP_SHARED | MAP_FIXED, old, 0) == MAP_FAILED)
+         return false;
+      retro_atomic_store_release_int(
+            &vfs_map_guards[stream->map_guard - 1].lost, 0);
+   }
+#endif
+   return true;
+}
+#else
+#define vfs_mend(stream, err) false
+#endif
+
 #ifdef VFS_POSITIONAL_WIN32
 /* @len bytes read into, or written from, @s at @offset of @h: with @ev
  * NULL a synchronous handle, its file pointer left to whatever ReadFile
@@ -1310,6 +1416,65 @@ static int64_t vfs_native_seek(libretro_vfs_implementation_file *stream,
    return 0;
 }
 
+/* After a read that failed: as vfs_mend(), with a handle in the place of
+ * the one before. That one is kept until the file is closed: another
+ * thread may be at a read of it. */
+static bool vfs_native_mend(libretro_vfs_implementation_file *stream)
+{
+   wchar_t  wide_buf[VFS_WIDE_STACK];
+   wchar_t *wide;
+   HANDLE   h;
+   FILETIME was, now;
+   DWORD    hi = 0, lo;
+   switch (GetLastError())
+   {
+      case ERROR_NOT_READY:
+      case ERROR_GEN_FAILURE:
+      case ERROR_WRONG_DISK:
+      case ERROR_BAD_NETPATH:
+      case ERROR_DEV_NOT_EXIST:
+      case ERROR_UNEXP_NET_ERR:
+      case ERROR_NETNAME_DELETED:
+      case 433:  /* ERROR_NO_SUCH_DEVICE */
+      case ERROR_FILE_INVALID:
+      case ERROR_MEDIA_CHANGED:
+      case ERROR_NO_MEDIA_IN_DRIVE:
+      case ERROR_IO_DEVICE:
+      case 1167: /* ERROR_DEVICE_NOT_CONNECTED */
+      case 1617: /* ERROR_DEVICE_REMOVED */
+         break;
+      default:
+         return false;
+   }
+   if (     !vfs_mendable(stream)
+         || !(wide = utf8_to_utf16_string_buf_or_alloc(stream->orig_path,
+               wide_buf, VFS_WIDE_STACK)))
+      return false;
+   h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE
+         | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+   vfs_wide_free(wide, wide_buf);
+   if (h == INVALID_HANDLE_VALUE)
+   {
+      vfs_gone_set(stream, 1);
+      return false;
+   }
+   lo = GetFileSize(h, &hi);
+   if (     (lo == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
+         || (int64_t)(((uint64_t)hi << 32) | lo) != stream->size
+         || (     GetFileTime(stream->fh, NULL, NULL, &was)
+               && GetFileTime(h, NULL, NULL, &now)
+               && CompareFileTime(&was, &now) != 0))
+   {
+      CloseHandle(h);
+      return false;
+   }
+   if (stream->fh_gone)
+      CloseHandle(stream->fh_gone);
+   stream->fh_gone = stream->fh;
+   stream->fh      = h;
+   return true;
+}
+
 /* From the buffer where it holds the position, else a read at the
  * position: straight into @s for a request as large as the buffer;
  * into the buffer for a smaller one - all of it where the read carries
@@ -1322,6 +1487,7 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
 {
    uint8_t *p     = (uint8_t*)s;
    uint64_t total = 0;
+   bool    mended = false;
    if (!(stream->hints & RFILE_HINT_NATIVE_READ))
    {
       stream->nerr = 1;
@@ -1389,7 +1555,12 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
       if (!stream->buf || len >= stream->nbuf_capacity)
       {
          if ((got = vfs_win32_io(stream->fh, NULL, p, len, at, false)) < 0)
+         {
+            if (!mended && (mended = vfs_native_mend(stream)))
+               continue;
             break;
+         }
+         vfs_gone_set(stream, 0);
          stream->npos += (uint64_t)got;
          /* A successful read beyond the opening size proves the file
           * grew. Buffer subsequent small reads through the new data. */
@@ -1426,8 +1597,13 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
       {
          if (got == 0)
             return (int64_t)total;
+         /* the buffer may have been read into */
+         stream->nbuf_len = 0;
+         if (!mended && (mended = vfs_native_mend(stream)))
+            continue;
          break;
       }
+      vfs_gone_set(stream, 0);
       stream->nbuf_at  = at;
       stream->nbuf_len = (size_t)got;
    }
@@ -1812,6 +1988,8 @@ static libretro_vfs_implementation_file *vfs_file_open(
       return NULL;
    stream->hints  = hints;
    stream->scheme = VFS_SCHEME_NONE;
+   if (mode == RETRO_VFS_FILE_ACCESS_READ)
+      stream->hints |= RFILE_HINT_READ_ONLY;
 
 #ifdef HAVE_CDROM
    if (cdrom)
@@ -2511,6 +2689,10 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
    if (!stream)
       return -1;
 
+   /* Closed and never read again: the next one is told of */
+   if (stream->gone)
+      retro_atomic_store_release_int(&vfs_gone_told, 0);
+
 #ifdef HAVE_CDROM
    if (stream->scheme == VFS_SCHEME_CDROM)
    {
@@ -2566,6 +2748,8 @@ int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
          result = -1;
       if (!CloseHandle(stream->fh))
          result = -1;
+      if (stream->fh_gone)
+         CloseHandle(stream->fh_gone);
       stream->fh = NULL;
    }
    else
@@ -3889,7 +4073,7 @@ int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
 #if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
       vfs_win32_readahead(stream, stream->mappos, len);
 #endif
-      if (vfs_map_lost(stream))
+      if (vfs_map_lost(stream) && !vfs_mend(stream, EIO))
          return -1;
       *ptr             = &stream->mapped[stream->mappos];
       stream->mappos  += len;
@@ -3945,6 +4129,12 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
       {
          uint8_t *p     = (uint8_t*)s;
          uint64_t total = 0;
+#ifdef VFS_MEND_POSIX
+         bool mended    = false;
+         int64_t from   = stream->stdio_pos;
+         if (from < 0)
+            from        = stream->stdio_pos = retro_vfs_fp_tell64(stream->fp);
+#endif
          while (len != 0)
          {
             size_t _chunk = (len > VFS_STDIO_IO_CHUNK_MAX)
@@ -3953,9 +4143,32 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
             total        += _got;
             if (_got < _chunk)
             {
-               /* past an error, where it stands is stdio's to say */
                if (ferror(stream->fp))
                {
+#ifdef VFS_MEND_POSIX
+                  int err  = errno;
+                  bool now = !mended && from >= 0 && vfs_mend(stream, err);
+                  if (now || stream->gone)
+                  {
+                     /* From what this read has of it on, or, for the next
+                      * one, from where it began */
+                     int64_t at = now ? from + (int64_t)total : from;
+                     clearerr(stream->fp);
+                     if (retro_vfs_fp_seek64(stream->fp, at, SEEK_SET) == 0)
+                     {
+                        if (now)
+                        {
+                           mended = true;
+                           p     += _got;
+                           len   -= _got;
+                           continue;
+                        }
+                        stream->stdio_pos = at;
+                        return -1;
+                     }
+                  }
+#endif
+                  /* past an error, where it stands is stdio's to say */
                   stream->stdio_pos = -1;
                   return -1;
                }
@@ -3966,6 +4179,7 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
          }
          if (stream->stdio_pos >= 0)
             stream->stdio_pos += (int64_t)total;
+         vfs_gone_set(stream, 0);
          return (int64_t)total;
       }
    }
@@ -3998,7 +4212,15 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
 #endif
       memcpy(s, &stream->mapped[stream->mappos], (size_t)len);
       if (vfs_map_lost(stream))
-         return -1;
+      {
+         /* zeros, if it was lost before: read anew once it is back */
+         if (!vfs_mend(stream, EIO))
+            return -1;
+         memcpy(s, &stream->mapped[stream->mappos], (size_t)len);
+         if (vfs_map_lost(stream))
+            return -1;
+      }
+      vfs_gone_set(stream, 0);
       stream->mappos += len;
 
       return (int64_t)len;
@@ -4011,6 +4233,9 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
    {
       uint8_t *p     = (uint8_t*)s;
       uint64_t total = 0;
+#ifdef VFS_MEND_POSIX
+      bool mended    = false;
+#endif
       while (len != 0)
       {
          size_t  _chunk = (len > VFS_STDIO_IO_CHUNK_MAX)
@@ -4028,6 +4253,13 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
             continue;
 #endif
 #endif
+#ifdef VFS_MEND_POSIX
+         if (_got < 0 && !mended && vfs_mend(stream, errno))
+         {
+            mended = true;
+            continue;
+         }
+#endif
          if (_got < 0)
             return (total != 0) ? (int64_t)total : -1;
          total += (uint64_t)_got;
@@ -4036,6 +4268,7 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
          p     += _got;
          len   -= (uint64_t)_got;
       }
+      vfs_gone_set(stream, 0);
       return (int64_t)total;
    }
 }
@@ -4550,7 +4783,15 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
       if (len > stream->mapsize - (uint64_t)offset)
          len = stream->mapsize - (uint64_t)offset;
       memcpy(s, &stream->mapped[offset], (size_t)len);
-      return vfs_map_lost(stream) ? -1 : (int64_t)len;
+      if (vfs_map_lost(stream))
+      {
+         if (!vfs_mend(stream, EIO))
+            return -1;
+         memcpy(s, &stream->mapped[offset], (size_t)len);
+         if (vfs_map_lost(stream))
+            return -1;
+      }
+      return (int64_t)len;
    }
 #endif
 
@@ -4558,6 +4799,9 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
    {
       uint8_t *p     = (uint8_t*)s;
       uint64_t total = 0;
+#ifdef VFS_MEND_POSIX
+      bool mended    = false;
+#endif
       int fd         = (stream->hints & RFILE_HINT_UNBUFFERED) ? stream->fd
          : (stream->fp ? fileno(stream->fp) : -1);
       if (fd < 0 || !VFS_POSITIONAL_FITS(offset, len))
@@ -4571,6 +4815,13 @@ int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
          {
             if (errno == EINTR)
                continue;
+#ifdef VFS_MEND_POSIX
+            if (!mended && vfs_mend(stream, errno))
+            {
+               mended = true;
+               continue;
+            }
+#endif
             return (total != 0) ? (int64_t)total : -1;
          }
          if (_got == 0)
