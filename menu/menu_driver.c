@@ -14927,16 +14927,26 @@ static unsigned menu_button_name_family(const char *name)
  * set visible while the input poll prepares the missing one. */
 enum menu_button_texture_flags
 {
-   MENU_BUTTON_PAD = 1,
-   MENU_BUTTON_KEYS = 2,
-   MENU_BUTTON_BOTH = MENU_BUTTON_PAD | MENU_BUTTON_KEYS,
-   MENU_BUTTON_REQUEST = 4
+   MENU_BUTTON_SHAPES = 1,
+   MENU_BUTTON_LETTERS = 2,
+   MENU_BUTTON_KEYS = 4,
+   /* Requests stay set until context teardown. Only missing sets need work. */
+   MENU_BUTTON_REQUEST_SHIFT = 3
 };
 static retro_atomic_int_t menu_button_textures = RETRO_ATOMIC_INT_INITIALIZER(0);
 
-static INLINE int menu_button_texture_set(const struct menu_state *menu)
+static INLINE int menu_button_texture_set(const struct menu_state *menu, int state)
 {
-   return menu_button_uses_keyboard(menu) ? MENU_BUTTON_KEYS : MENU_BUTTON_PAD;
+   int active = menu_button_uses_keyboard(menu) ? MENU_BUTTON_KEYS
+         : menu->legend_family == MENU_BUTTONS_PLAYSTATION
+         ? MENU_BUTTON_SHAPES : MENU_BUTTON_LETTERS;
+   return active | (state >> MENU_BUTTON_REQUEST_SHIFT);
+}
+
+static INLINE int menu_button_symbol_set(unsigned id)
+{
+   return id >= MENU_SYMBOL_KEY_SLASH ? MENU_BUTTON_KEYS
+         : id >= MENU_SYMBOL_A ? MENU_BUTTON_LETTERS : MENU_BUTTON_SHAPES;
 }
 
 /* The name changes with Plays As, while the bind generation advances
@@ -14953,8 +14963,7 @@ static void menu_button_update(struct menu_state *menu)
       menu->legend_generation = generation;
       menu->legend_family = menu_button_pad_family(pad);
    }
-   if (state && state != MENU_BUTTON_BOTH
-         && state != menu_button_texture_set(menu))
+   if (state && (menu_button_texture_set(menu, state) & ~state))
       menu_button_textures_init();
 }
 
@@ -23685,15 +23694,18 @@ void menu_button_textures_init(void)
    bool threaded = video_driver_thread_wrapper_active();
    bool rgba = gfx_surface_wants_rgba();
    int state = retro_atomic_load_acquire_int(&menu_button_textures);
-   int sets = (state & MENU_BUTTON_REQUEST)
-         ? MENU_BUTTON_BOTH : state | menu_button_texture_set(menu_state_get_ptr());
-   unsigned first = sets == MENU_BUTTON_KEYS ? MENU_SYMBOL_KEY_SLASH : MENU_SYMBOL_CIRCLE;
-   unsigned last = sets == MENU_BUTTON_PAD ? MENU_SYMBOL_Y : MENU_SYMBOL_KEY_RSHIFT;
+   int sets = menu_button_texture_set(menu_state_get_ptr(), state);
+   unsigned first = (sets & MENU_BUTTON_SHAPES) ? MENU_SYMBOL_CIRCLE
+         : (sets & MENU_BUTTON_LETTERS) ? MENU_SYMBOL_A : MENU_SYMBOL_KEY_SLASH;
+   unsigned last = (sets & MENU_BUTTON_KEYS) ? MENU_SYMBOL_KEY_RSHIFT
+         : (sets & MENU_BUTTON_LETTERS) ? MENU_SYMBOL_Y : MENU_SYMBOL_TRIANGLE;
    for (id = first; id <= last; id++)
    {
       /* A single 60px level covers the small keyboard legends. */
       unsigned side = 0;
       bool key = id >= MENU_SYMBOL_KEY_SLASH;
+      if (!(sets & menu_button_symbol_set(id)))
+         continue;
       for (level = key ? 1u : 0u; level < (key ? 2u : 3u); level++)
       {
          unsigned size = MENU_BUTTON_SIZE >> level;
@@ -23784,9 +23796,8 @@ void menu_button_textures_init(void)
    free(pixels);
    free(frame);
    free(mask);
-   /* Do not overwrite a concurrent request when refreshing the same set. */
-   if (sets != state)
-      retro_atomic_store_release_int(&menu_button_textures, sets);
+   /* Preserve any other request made while preparing these symbols. */
+   retro_atomic_fetch_or_int(&menu_button_textures, sets);
 }
 
 void menu_button_textures_free(void)
@@ -23819,17 +23830,19 @@ void menu_button_textures_free(void)
 
 uintptr_t menu_button_texture(enum menu_button_symbol id, float size)
 {
-   int state;
+   int state, set;
    unsigned level = size <= 30.5f ? 2 : size <= 60.5f ? 1 : 0;
    if (id <= MENU_SYMBOL_NONE || id > MENU_SYMBOL_KEY_RSHIFT || size > MENU_BUTTON_SIZE)
       return 0;
    if (id >= MENU_SYMBOL_KEY_SLASH)
       level = 1;
    state = retro_atomic_load_acquire_int(&menu_button_textures);
-   if (!(state & (id >= MENU_SYMBOL_KEY_SLASH ? MENU_BUTTON_KEYS : MENU_BUTTON_PAD)))
+   set = menu_button_symbol_set(id);
+   if (!(state & set))
    {
-      if (state && !(state & MENU_BUTTON_REQUEST))
-         retro_atomic_cas_int(&menu_button_textures, state, state | MENU_BUTTON_REQUEST);
+      int request = set << MENU_BUTTON_REQUEST_SHIFT;
+      if (state && !(state & request))
+         retro_atomic_fetch_or_int(&menu_button_textures, request);
       return 0;
    }
    return GFX_SURFACE_HANDLE(menu_button_cache[id][level]);

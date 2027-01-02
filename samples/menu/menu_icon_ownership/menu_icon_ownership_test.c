@@ -533,7 +533,8 @@ static void button_texture_test(struct menu_state *menu)
    menu_button_textures_init();
    CHECK(loads == before + 12 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
          "keyboard legends loaded %u textures, want 12", loads - before);
-   CHECK(!menu_button_texture(MENU_SYMBOL_A, 30) && loads == before + 12,
+   CHECK(!menu_button_texture(MENU_SYMBOL_A, 30)
+         && !menu_button_texture(MENU_SYMBOL_CIRCLE, 120) && loads == before + 12,
          "pad lookup must defer uploading to the next input poll");
    menu_event(config_get_ptr(), &held, &pressed, false);
    CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_A, 30)
@@ -546,21 +547,23 @@ static void button_texture_test(struct menu_state *menu)
    menu_button_textures_init();
    menu->legend_keyboard = false;
    menu->legend_pad = 0;
+   menu->legend_profile = 1;
+   menu->legend_family = MENU_BUTTONS_XBOX;
    menu_event(config_get_ptr(), &held, &pressed, false);
    menu_event(config_get_ptr(), &held, &pressed, false);
-   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_X, 30),
+   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_X, 30),
          "pad switch should upload once (%u loads)", loads - before);
 
    menu_button_textures_free();
    before = loads;
    menu_button_textures_init();
-   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_Y, 60),
-         "controller legends loaded %u textures, want 24", loads - before);
+   CHECK(loads == before + 12 && menu_button_texture(MENU_SYMBOL_Y, 60),
+         "controller legends loaded %u textures, want 12", loads - before);
    CHECK(!menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30)
-         && menu_button_texture(MENU_SYMBOL_A, 30) && loads == before + 24,
+         && menu_button_texture(MENU_SYMBOL_A, 30) && loads == before + 12,
          "key request should leave pad textures available without uploading");
    menu_event(config_get_ptr(), &held, &pressed, false);
-   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
+   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
          "requested key set missing or duplicated (%u loads)", loads - before);
 
    menu_button_textures_free();
@@ -569,8 +572,21 @@ static void button_texture_test(struct menu_state *menu)
    menu->legend_keyboard = true;
    menu_event(config_get_ptr(), &held, &pressed, false);
    menu_event(config_get_ptr(), &held, &pressed, false);
-   CHECK(loads == before + 36 && menu_button_texture(MENU_SYMBOL_KEY_RSHIFT, 60),
+   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_KEY_RSHIFT, 60),
          "keyboard switch should upload once (%u loads)", loads - before);
+
+   menu_button_textures_free();
+   menu->legend_keyboard = false;
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   before = loads;
+   menu_button_textures_init();
+   CHECK(loads == before + 12 && menu_button_texture(MENU_SYMBOL_TRIANGLE, 60),
+         "shape legends loaded %u textures, want 12", loads - before);
+   menu->legend_family = MENU_BUTTONS_NINTENDO;
+   menu_event(config_get_ptr(), &held, &pressed, false);
+   CHECK(loads == before + 24 && menu_button_texture(MENU_SYMBOL_A, 60)
+         && menu_button_texture(MENU_SYMBOL_CROSS, 30),
+         "family switch lost or duplicated textures (%u loads)", loads - before);
 }
 
 static void one_frame(void)
