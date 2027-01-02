@@ -1209,6 +1209,7 @@ typedef struct
     * the device maps all of its memory (resizable BAR), else the
     * upload heap. Set as soon as there is a device. */
    D3D12_HEAP_TYPE                 cpu_write_heap;
+   bool                            shader_model_6;
    D3D12Resource                   mesh_cb;
    uint8_t                        *mesh_cb_mapped;
    D3D12_GPU_VIRTUAL_ADDRESS       mesh_cb_va;
@@ -3176,13 +3177,9 @@ static bool d3d12_builtin_shader(d3d12_video_t *d3d12,
       const char *program, const char *entry,
       const char *profile, D3DBlob *out)
 {
-   D3D12_FEATURE_DATA_SHADER_MODEL model;
    char native_profile[7];
-   model.HighestShaderModel = D3D_SHADER_MODEL_6_0;
    memcpy(native_profile, profile, sizeof(native_profile));
-   if (SUCCEEDED(d3d12->device->lpVtbl->CheckFeatureSupport(d3d12->device,
-            D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model)))
-         && model.HighestShaderModel >= D3D_SHADER_MODEL_6_0)
+   if (d3d12->shader_model_6)
       native_profile[3] = '6';
    return d3d_builtin_shader_named(program, entry, native_profile, out);
 }
@@ -7417,12 +7414,26 @@ error:
 }
 #endif
 
+static bool d3d12_builtin_compute_pipe(d3d12_video_t *d3d12,
+      const char *program, const char *entry, D3D12PipelineState *pipe)
+{
+   D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
+   *pipe = NULL;
+   desc.CS.pShaderBytecode = d3d_builtin_shader_data(program, entry,
+         d3d12->shader_model_6 ? "cs_6_0" : "cs_5_0", &desc.CS.BytecodeLength);
+   if (!desc.CS.pShaderBytecode)
+      return false;
+   if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(
+               d3d12->device, &desc, uuidof(ID3D12PipelineState), (void**)pipe)))
+      *pipe = NULL;
+   return *pipe != NULL;
+}
+
 static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
 {
    D3DBlob                            vs_code = NULL;
    D3DBlob                            ps_code = NULL;
    D3DBlob                            gs_code = NULL;
-   D3DBlob                            cs_code = NULL;
    settings_t                  *     settings = config_get_ptr();
    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc    = { d3d12->desc.rootSignature };
 
@@ -7602,55 +7613,16 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
    d3d12->effect_desc_valid = true;
    d3d12_effects_release_pipes(d3d12);
 
-   {
-      static const char shader[] =
-"mipmapgen"
-         ;
-      D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
-      if (!d3d12_builtin_shader(d3d12, shader, "CSMain", "cs_5_0", &cs_code))
-         goto error;
+   if (!d3d12_builtin_compute_pipe(d3d12, "mipmapgen", "CSMain",
+            &d3d12->mipmapgen_pipe))
+      goto error;
 
-      desc.CS.pShaderBytecode = cs_code->lpVtbl->GetBufferPointer(cs_code);
-      desc.CS.BytecodeLength  = cs_code->lpVtbl->GetBufferSize(cs_code);
-      if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(d3d12->device, &desc,
-                  uuidof(ID3D12PipelineState), (void**)&d3d12->mipmapgen_pipe)))
-         Release(cs_code);
-      cs_code = NULL;
-   }
-
-   /* Planar textures are converted on the CPU without it */
-   {
-      D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
-      d3d12->planar_pipe = NULL;
-      if (d3d12_builtin_shader(d3d12, d3d12_planar_cs_src, "main", "cs_5_0", &cs_code))
-      {
-         desc.CS.pShaderBytecode = cs_code->lpVtbl->GetBufferPointer(cs_code);
-         desc.CS.BytecodeLength  = cs_code->lpVtbl->GetBufferSize(cs_code);
-         if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(
-                     d3d12->device, &desc, uuidof(ID3D12PipelineState),
-                     (void**)&d3d12->planar_pipe)))
-            d3d12->planar_pipe = NULL;
-         Release(cs_code);
-         cs_code = NULL;
-      }
-   }
+   /* Planar and imported frames have CPU fallbacks. */
+   d3d12_builtin_compute_pipe(d3d12, d3d12_planar_cs_src, "main",
+         &d3d12->planar_pipe);
 #ifdef D3D12_FRAME_IMPORT
-   /* Imported frames stay on the CPU path without it */
-   {
-      D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
-      d3d12->nv12_pipe = NULL;
-      if (d3d12_builtin_shader(d3d12, d3d12_nv12_cs_src, "main", "cs_5_0", &cs_code))
-      {
-         desc.CS.pShaderBytecode = cs_code->lpVtbl->GetBufferPointer(cs_code);
-         desc.CS.BytecodeLength  = cs_code->lpVtbl->GetBufferSize(cs_code);
-         if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(
-                     d3d12->device, &desc, uuidof(ID3D12PipelineState),
-                     (void**)&d3d12->nv12_pipe)))
-            d3d12->nv12_pipe = NULL;
-         Release(cs_code);
-         cs_code = NULL;
-      }
-   }
+   d3d12_builtin_compute_pipe(d3d12, d3d12_nv12_cs_src, "main",
+         &d3d12->nv12_pipe);
 #endif
 
    return true;
@@ -7659,7 +7631,6 @@ error:
    Release(vs_code);
    Release(ps_code);
    Release(gs_code);
-   Release(cs_code);
    return false;
 }
 
@@ -9192,6 +9163,13 @@ static void *d3d12_gfx_init(const video_info_t* video)
 
    if (!d3d12->device)
       goto error;
+
+   {
+      D3D12_FEATURE_DATA_SHADER_MODEL model = { D3D_SHADER_MODEL_6_0 };
+      d3d12->shader_model_6 = SUCCEEDED(d3d12->device->lpVtbl->CheckFeatureSupport(
+            d3d12->device, D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model)))
+         && model.HighestShaderModel >= D3D_SHADER_MODEL_6_0;
+   }
 
    d3d12->cpu_write_heap = d3d12_cpu_write_heap_type(d3d12->device);
    if (d3d12->cpu_write_heap != D3D12_HEAP_TYPE_UPLOAD)
