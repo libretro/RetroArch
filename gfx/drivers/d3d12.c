@@ -14170,6 +14170,13 @@ static bool d3d12_gfx_frame_body(
          if (d3d12->flags & D3D12_ST_FLAG_RESIZE_CHAIN)
 #endif
          {
+            /* The initial WM_SIZE can arrive after swapchain creation.
+             * Keep the new buffers on a matching first SDR frame, but
+             * still refresh the display state and viewport below. */
+            bool keep_buffers = !d3d12->queue.frameSignal
+                  && video_width && video_height
+                  && video_width == d3d12->chain.viewport.Width
+                  && video_height == d3d12->chain.viewport.Height;
             UINT swapchain_flags        = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
             if (video_info->recording_gpu_pending
                   || (!video_info->recording_pyrowave
@@ -14180,6 +14187,10 @@ static bool d3d12_gfx_frame_body(
                swapchain_flags         |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 #ifdef HAVE_DXGI_HDR
+            keep_buffers = keep_buffers && !video_hdr_enable
+                  && !d3d12->hdr_mode_latched
+                  && d3d12->chain.bit_depth == desired_bit_depth;
+
             /* The display first: the depth follows what it shows now, or
              * a move onto an HDR display rebuilds the chain twice */
 #ifdef __WINRT__
@@ -14203,6 +14214,9 @@ static bool d3d12_gfx_frame_body(
                   video_info->hdr_mode);
             d3d12->hdr_mode_latched    = video_info->hdr_mode;
 #endif
+
+            if (keep_buffers)
+               goto update_viewport;
 
             /* frameSignal is behind the last list, not its Present,
              * which still holds a back buffer */
@@ -14238,6 +14252,7 @@ static bool d3d12_gfx_frame_body(
 
             d3d12_chain_buffers(d3d12);
 
+update_viewport:
             d3d12->chain.viewport.Width         = video_width;
             d3d12->chain.viewport.Height        = video_height;
 
