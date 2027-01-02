@@ -15764,6 +15764,323 @@ end:
          sizeof(config_get_ptr()->paths.directory_playlist));
 }
 
+/* Repro for the reported "total keeps growing" progress bug: a
+ * directory of N archives, each holding exactly one member, scanned
+ * with no database (so every archive's member gets spliced onto
+ * content_list - see MANUAL_SCAN_ITERATE_CONTENT in task_database.c)
+ * and "search archives" on. Captures the scanner's own cli progress
+ * lines ("index/total: \"name\"...") and shows that total is not
+ * fixed at the archive count, but keeps rising as each archive is
+ * reached and expanded - exactly what was reported against a real,
+ * much larger NFS-hosted collection. */
+static void archive_total_inflation_repro(const char *root, const char *pl_dir)
+{
+   char     dir[512], out[512], err[512], p[1024];
+   uint8_t  data[64];
+   unsigned i;
+   unsigned totals[64];
+   unsigned n_totals = 0;
+   unsigned max_total = 0;
+   const unsigned NZIPS = 8;
+
+   sprintf(dir, "%s/archive_inflation", root);
+   sprintf(out, "%s/archive_inflation.out", root);
+   sprintf(err, "%s/archive_inflation.err", root);
+   path_mkdir(dir);
+
+   for (i = 0; i < NZIPS; i++)
+   {
+      char member[32];
+      memset(data, (int)(0x30 + i), sizeof(data));
+      sprintf(p, "%s/game%u.zip", dir, i);
+      sprintf(member, "game%u.rom", i);
+      if (!write_zip(p, member, data, sizeof(data), crc_of(data, sizeof(data))))
+      {
+         check(0, "archive total inflation", "could not write fixture zip");
+         return;
+      }
+   }
+
+   manual_content_scan_set_menu_scan_method(
+         MANUAL_CONTENT_SCAN_METHOD_CUSTOM);
+   manual_content_scan_set_menu_scan_use_db(
+         MANUAL_CONTENT_SCAN_USE_DB_NONE);
+   manual_content_scan_set_menu_system_name(
+         MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR, NULL);
+   *manual_content_scan_get_search_archives_ptr() = true;
+
+   if (capture_scan(dir, out, err, true))
+   {
+      FILE *f = fopen(out, "r");
+      char  line[512];
+
+      printf("\n[archive_total_inflation_repro] raw scanner progress lines "
+             "for %u archives, each with 1 member, no DB, search-archives on:\n",
+             NZIPS);
+      if (f)
+      {
+         while (fgets(line, sizeof(line), f))
+         {
+            unsigned idx, tot;
+            if (sscanf(line, "%u/%u:", &idx, &tot) == 2)
+            {
+               printf("    %s", line);
+               if (n_totals < 64)
+                  totals[n_totals++] = tot;
+               if (tot > max_total)
+                  max_total = tot;
+            }
+         }
+         fclose(f);
+      }
+
+      {
+         char detail[128];
+         bool total_stayed_fixed = n_totals > 1 && max_total == NZIPS;
+         unsigned j;
+
+         for (j = 0; j < n_totals; j++)
+            if (totals[j] != NZIPS)
+               total_stayed_fixed = false;
+
+         sprintf(detail, "first total %u, highest seen %u, over %u lines (archives: %u)",
+               n_totals ? totals[0] : 0, max_total, n_totals, NZIPS);
+         check(total_stayed_fixed,
+               "archive scan (no DB): progress total stays fixed at the archive count",
+               detail);
+      }
+   }
+
+   manual_content_scan_reset_settings();
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+}
+
+/* Companion to archive_total_inflation_repro(): drives the same kind of
+ * scan but samples the task's own reported percent (task_get_progress(),
+ * what the menu reads to draw the bar) every tick instead of parsing the
+ * printed lines, and checks it never goes backward - the user-visible
+ * fix for the "stuck around 57%" report. */
+/* A third companion: unlike the previous fixture (one member per
+ * archive, so content_list grows in lockstep with being consumed and
+ * the total never actually has far to outrun it), this one gives the
+ * scan a big archive sandwiched between two small ones - the shape
+ * that would have made the old content_list_index/content_list->size
+ * total jump by nine members all at once partway through, far more
+ * than the one-at-a-time growth the other fixture exercises. Confirms
+ * the fixed total holds up against non-uniform archives too. */
+static void archive_total_stays_fixed_nonuniform(const char *root,
+      const char *pl_dir)
+{
+   char     dir[512], out[512], err[512], p[1024];
+   uint8_t  data[64];
+   unsigned i;
+   unsigned totals[256];
+   unsigned n_totals = 0;
+   unsigned max_total = 0;
+   const unsigned NARCHIVES   = 3;
+   const unsigned BIG_MEMBERS = 9;
+
+   sprintf(dir, "%s/archive_nonuniform", root);
+   sprintf(out, "%s/archive_nonuniform.out", root);
+   sprintf(err, "%s/archive_nonuniform.err", root);
+   path_mkdir(dir);
+
+   memset(data, 0x61, sizeof(data));
+   sprintf(p, "%s/a0.zip", dir);
+   if (!write_zip(p, "a0.rom", data, sizeof(data), crc_of(data, sizeof(data))))
+   {
+      check(0, "archive nonuniform", "could not write fixture zip a0");
+      return;
+   }
+
+   {
+      zip_entry_t e[9];
+      uint8_t     member_data[9][64];
+      char        names[9][32];
+
+      for (i = 0; i < BIG_MEMBERS; i++)
+      {
+         memset(member_data[i], (int)(0x62 + i), sizeof(member_data[i]));
+         sprintf(names[i], "big%u.rom", i);
+         e[i].name   = names[i];
+         e[i].data   = member_data[i];
+         e[i].len    = sizeof(member_data[i]);
+         e[i].crc    = crc_of(member_data[i], sizeof(member_data[i]));
+         e[i].method = 0;
+         e[i].clen   = sizeof(member_data[i]);
+      }
+      sprintf(p, "%s/a1.zip", dir);
+      if (!write_zip_entries(p, e, BIG_MEMBERS))
+      {
+         check(0, "archive nonuniform", "could not write fixture zip a1");
+         return;
+      }
+   }
+
+   memset(data, 0x7a, sizeof(data));
+   sprintf(p, "%s/a2.zip", dir);
+   if (!write_zip(p, "a2.rom", data, sizeof(data), crc_of(data, sizeof(data))))
+   {
+      check(0, "archive nonuniform", "could not write fixture zip a2");
+      return;
+   }
+
+   manual_content_scan_set_menu_scan_method(
+         MANUAL_CONTENT_SCAN_METHOD_CUSTOM);
+   manual_content_scan_set_menu_scan_use_db(
+         MANUAL_CONTENT_SCAN_USE_DB_NONE);
+   manual_content_scan_set_menu_system_name(
+         MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR, NULL);
+   *manual_content_scan_get_search_archives_ptr() = true;
+
+   if (capture_scan(dir, out, err, true))
+   {
+      FILE *f = fopen(out, "r");
+      char  line[512];
+
+      printf("\n[archive_total_stays_fixed_nonuniform] raw scanner progress "
+             "lines for %u archives (sizes 1,%u,1 members), no DB, "
+             "search-archives on:\n", NARCHIVES, BIG_MEMBERS);
+      if (f)
+      {
+         while (fgets(line, sizeof(line), f))
+         {
+            unsigned idx, tot;
+            if (sscanf(line, "%u/%u:", &idx, &tot) == 2)
+            {
+               printf("    %s", line);
+               if (n_totals < 256)
+                  totals[n_totals++] = tot;
+               if (tot > max_total)
+                  max_total = tot;
+            }
+         }
+         fclose(f);
+      }
+
+      {
+         char detail[160];
+         bool total_stayed_fixed = n_totals > 1 && max_total == NARCHIVES;
+         unsigned j;
+
+         for (j = 0; j < n_totals; j++)
+            if (totals[j] != NARCHIVES)
+               total_stayed_fixed = false;
+
+         sprintf(detail, "first total %u, highest seen %u, over %u lines (archives: %u)",
+               n_totals ? totals[0] : 0, max_total, n_totals, NARCHIVES);
+         check(total_stayed_fixed,
+               "archive scan (no DB, non-uniform): progress total stays fixed at the archive count",
+               detail);
+      }
+   }
+
+   manual_content_scan_reset_settings();
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+}
+
+static void archive_progress_percent_monotonic(const char *root,
+      const char *pl_dir)
+{
+   char           dir[512], p[1024];
+   uint8_t        data[64];
+   unsigned       i;
+   int            samples[256];
+   unsigned       n_samples = 0;
+   int            worst_drop = 0;
+   bool           reached_100 = false;
+   task_finder_data_t finder;
+   time_t         started;
+   const unsigned NZIPS = 8;
+
+   sprintf(dir, "%s/archive_progress_mono", root);
+   path_mkdir(dir);
+
+   for (i = 0; i < NZIPS; i++)
+   {
+      char member[32];
+      memset(data, (int)(0x50 + i), sizeof(data));
+      sprintf(p, "%s/cart%u.zip", dir, i);
+      sprintf(member, "cart%u.rom", i);
+      if (!write_zip(p, member, data, sizeof(data), crc_of(data, sizeof(data))))
+      {
+         check(0, "archive progress monotonic", "could not write fixture zip");
+         return;
+      }
+   }
+
+   manual_content_scan_set_menu_scan_method(
+         MANUAL_CONTENT_SCAN_METHOD_CUSTOM);
+   manual_content_scan_set_menu_scan_use_db(
+         MANUAL_CONTENT_SCAN_USE_DB_NONE);
+   manual_content_scan_set_menu_system_name(
+         MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR, NULL);
+   *manual_content_scan_get_search_archives_ptr() = true;
+
+   loop_active    = true;
+   scan_completed = false;
+   if (!task_push_dbscan(dir, scan_cb, NULL))
+   {
+      check(0, "archive progress monotonic", "scan did not start");
+      goto end;
+   }
+
+   finder.func     = find_scan;
+   finder.userdata = NULL;
+   started         = time(NULL);
+   while (loop_active)
+   {
+      /* Force one content-list step per check: otherwise this small,
+       * all-in-memory fixture finishes within a single budget window
+       * and there is nothing to sample between start and end. */
+      spend_window();
+      task_queue_check();
+      if (task_queue_find(&finder) && n_samples < 256)
+      {
+         int p_now = lane_progress;
+         if (n_samples == 0 || p_now != samples[n_samples - 1])
+            samples[n_samples++] = p_now;
+         if (p_now < 0)
+            ; /* no progress reported yet */
+         else if (p_now == 100)
+            reached_100 = true;
+      }
+      if (difftime(time(NULL), started) > SCAN_TIMEOUT_SECONDS)
+         break;
+      retro_sleep(1);
+   }
+
+   {
+      char detail[192];
+      char seq[192];
+      unsigned s;
+      size_t   off = 0;
+
+      for (s = 0; s < n_samples && off < sizeof(seq) - 8; s++)
+      {
+         int drop = (s > 0) ? samples[s - 1] - samples[s] : 0;
+         if (drop > worst_drop)
+            worst_drop = drop;
+         off += (size_t)snprintf(seq + off, sizeof(seq) - off, "%s%d",
+               s ? "," : "", samples[s]);
+      }
+      (void)reached_100;
+      snprintf(detail, sizeof(detail),
+            "%u distinct samples [%s], worst drop %d",
+            n_samples, seq, worst_drop);
+      check(scan_completed && n_samples > 1 && worst_drop == 0,
+            "archive scan (no DB): reported percent never goes backward",
+            detail);
+   }
+
+end:
+   manual_content_scan_reset_settings();
+   strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
+         sizeof(config_get_ptr()->paths.directory_playlist));
+}
+
 int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
@@ -17171,6 +17488,10 @@ int main(int argc, char **argv)
             sizeof(config_get_ptr()->paths.path_content_database));
       use_queue(false);
    }
+
+   archive_total_inflation_repro(root, pl_dir);
+   archive_total_stays_fixed_nonuniform(root, pl_dir);
+   archive_progress_percent_monotonic(root, pl_dir);
 
 done:
    {

@@ -844,6 +844,46 @@ typedef struct manual_scan_handle
    size_t playlist_index;
    size_t content_list_index;
    size_t m3u_index;
+   /* Highest progress percentage reported so far - a defensive
+    * backstop (see manual_scan_progress_percent_clamp()) kept on top
+    * of progress_total/progress_done below, in case some case they
+    * do not cover still lets the computed value dip. */
+   unsigned progress_percent_high_water;
+   /* content_list->size is not a stable denominator for a progress
+    * percentage: both the manual (no-DB / custom extension) and the
+    * database-matching scan can append rows to content_list - one
+    * member per file found inside an archive - after part of the
+    * list has already been walked (see add_files_from_archive() and
+    * task_database_expand_archive()), so the total keeps growing
+    * alongside content_list_index instead of staying fixed, making a
+    * plain index/size computation decelerate or stall instead of
+    * advancing at a steady rate.
+    *
+    * progress_total is content_list->size frozen at the end of the
+    * directory walk, before any archive has been expanded by either
+    * scan path - the true count of top-level files found. Each of
+    * its entries is one "unit" of progress; an entry that turns out
+    * to be an archive owes however many members got spliced in for
+    * it, tracked here as a FIFO (progress_owed, drained from
+    * progress_owed_head), because entries are always appended to the
+    * tail and later consumed in that same order, so the archives
+    * among the first progress_total entries are expanded, in order,
+    * before any of their own members are reached. progress_done
+    * counts units whose full tally (itself, plus every member it
+    * owned) has now been consumed; increase_content_list_index()
+    * updates all of this every time it advances past an entry, by
+    * comparing content_list->size before and after - the only time
+    * it can have grown is while that one entry was just processed.
+    * progress_last_size is that "before" snapshot for next time.
+    * NULL progress_owed means the one-time allocation failed; the
+    * two call sites fall back to the plain (less stable) computation
+    * when that happens, rather than lose progress reporting. */
+   size_t  progress_total;
+   size_t  progress_done;
+   size_t  progress_last_size;
+   size_t *progress_owed;
+   size_t  progress_owed_count;
+   size_t  progress_owed_head;
    enum manual_scan_status status; /* merged, the other status is in dbinfo */
    /* What the CLEAN pass found in clean_dir and the content folder */
    enum manual_scan_dir_state clean_dir_state;
@@ -962,14 +1002,66 @@ static void manual_scan_queue_m3u(manual_scan_handle_t *scan, const char *path)
    RETRO_ARRAY_APPEND(struct scan_m3u, scan->m3us, scan->m3us_size, entry);
 }
 
+/* Updates the progress_total/progress_done accounting (see their
+ * comment on manual_scan_handle_t) for the entry at @old_index, which
+ * increase_content_list_index() is about to move past. Only
+ * content_list->size growing while that one entry was processed can
+ * have added to what @old_index owes, so this only needs a
+ * before/after size comparison - it never has to know which scan path
+ * is running, or why an entry expanded. */
+static void manual_scan_progress_note_consumed(
+      manual_scan_handle_t *manual_scan, size_t old_index)
+{
+   size_t size_now;
+   size_t grew;
+
+   if (!manual_scan->progress_owed || !manual_scan->content_list)
+      return;
+
+   size_now = manual_scan->content_list->size;
+   grew     = size_now - manual_scan->progress_last_size;
+   manual_scan->progress_last_size = size_now;
+
+   if (old_index < manual_scan->progress_total)
+   {
+      /* One of the entries content_list held when progress_total was
+       * frozen. Entries past progress_total are always reached only
+       * after every one of these, in order (appends land at the
+       * tail), so the FIFO below is guaranteed empty right now. */
+      if (grew > 0)
+         manual_scan->progress_owed[manual_scan->progress_owed_count++] = grew;
+      else
+         manual_scan->progress_done++;
+   }
+   else
+   {
+      /* Draining what an earlier entry owed. A further grow here
+       * means one of its members was itself an archive that just
+       * expanded (rare, but not impossible) - extend the same debt
+       * rather than start crediting it early. */
+      manual_scan->progress_owed[manual_scan->progress_owed_head] += grew;
+      if (--manual_scan->progress_owed[manual_scan->progress_owed_head] == 0)
+      {
+         manual_scan->progress_owed_head++;
+         manual_scan->progress_done++;
+      }
+   }
+}
+
 static void increase_content_list_index(manual_scan_handle_t *manual_scan)
 {
-   /* Skip any entries pruned by cue/gdi filters */
+   /* Skip any entries pruned by cue/gdi filters. Every index passed
+    * over here - the one just processed, and any pruned holes after
+    * it - is one this call finishes with, so each gets its own
+    * progress_done credit; stopping after the first would silently
+    * strand pruned entries below progress_total forever. */
    do
    {
+      manual_scan_progress_note_consumed(manual_scan,
+            manual_scan->content_list_index);
       manual_scan->content_list_index++;
    }
-   while (manual_scan->content_list_index < manual_scan->content_list->size && 
+   while (manual_scan->content_list_index < manual_scan->content_list->size &&
           !manual_scan->content_list->rows[manual_scan->content_list_index].path);
 }
 
@@ -1205,6 +1297,47 @@ static bool manual_scan_group_flush_next(manual_scan_handle_t *manual_scan)
    manual_scan->flush_pos   = 0;
    return true;
 }
+/* Clamps a freshly computed scan progress percentage to the highest
+ * value already reported for this scan, and records the result as the
+ * new high-water mark. See progress_percent_high_water's comment on
+ * manual_scan_handle_t for why content_list->size cannot be trusted
+ * to only grow in step with content_list_index. Used by both the
+ * manual (no-DB / custom extension) and the database-matching scan
+ * paths, so it must not be guarded by HAVE_LIBRETRODB alone. */
+static int manual_scan_progress_percent_clamp(
+      manual_scan_handle_t *manual_scan, int computed)
+{
+   if (computed < 0)
+      computed = 0;
+   else if (computed > 100)
+      computed = 100;
+   if ((unsigned)computed < manual_scan->progress_percent_high_water)
+      computed = (int)manual_scan->progress_percent_high_water;
+   manual_scan->progress_percent_high_water = (unsigned)computed;
+   return computed;
+}
+
+/* The pair to report progress against: progress_done/progress_total
+ * when that accounting is available (see its comment on
+ * manual_scan_handle_t), since those stay meaningful as archives get
+ * expanded, where content_list_index/content_list->size do not. Falls
+ * back to the raw list position if the one-time allocation for that
+ * accounting failed. */
+static void manual_scan_progress_fraction(
+      const manual_scan_handle_t *manual_scan, size_t *index, size_t *count)
+{
+   if (manual_scan->progress_owed && manual_scan->progress_total)
+   {
+      *index = manual_scan->progress_done;
+      *count = manual_scan->progress_total;
+   }
+   else
+   {
+      *index = manual_scan->content_list_index;
+      *count = manual_scan->content_list->size;
+   }
+}
+
 #ifdef HAVE_LIBRETRODB
 static void task_database_iterate_start(manual_scan_handle_t *manual_scan,
       struct manual_scan_progress *progress, const char *name)
@@ -1214,14 +1347,16 @@ static void task_database_iterate_start(manual_scan_handle_t *manual_scan,
 
    if (base && *base)
    {
-      size_t count = manual_scan->content_list->size;
-      size_t index = manual_scan->content_list_index;
+      size_t count, index;
+
+      manual_scan_progress_fraction(manual_scan, &index, &count);
 
       progress->file = NULL;
       snprintf(progress->title, sizeof(progress->title),
             STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
             index + 1, count, base);
-      progress->percent = roundf((float)index / ((float)count / 100.0f));
+      progress->percent = manual_scan_progress_percent_clamp(manual_scan,
+            (int)roundf((float)index / ((float)count / 100.0f)));
       RARCH_LOG("[Scanner] %s", progress->title);
       if (manual_scan->task_config->cli_scan_output)
          printf("%s", progress->title);
@@ -5905,6 +6040,9 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
       manual_scan->content_list = NULL;
    }
 
+   free(manual_scan->progress_owed);
+   manual_scan->progress_owed = NULL;
+
    RETRO_ARRAY_FREE(manual_scan->m3us, manual_scan->m3us_size);
 
    if (manual_scan->dat_file)
@@ -6491,6 +6629,16 @@ static bool manual_scan_begin_dir_list(retro_task_t *task,
       }
       scan_paths_sort(manual_scan->content_list);
    }
+
+   /* content_list is now complete and will not be reordered again;
+    * freeze its size as the progress denominator before either scan
+    * path gets a chance to append any archive member to it. A failed
+    * allocation here just means the two percent call sites fall back
+    * to their plain computation - never a reason to fail the scan. */
+   manual_scan->progress_total     = manual_scan->content_list->size;
+   manual_scan->progress_last_size = manual_scan->content_list->size;
+   manual_scan->progress_owed      = (size_t*)calloc(
+         manual_scan->content_list->size, sizeof(size_t));
 
    manual_scan->status = MANUAL_SCAN_BEGIN_DAT_LOAD;
    return false;
@@ -7192,14 +7340,21 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                /* todo: prob not here? */
                char label[NAME_MAX_LENGTH];
 
-               progress->file = content_file ? content_file : "";
-               progress->percent = (manual_scan->content_list_index * 100) /
-                     manual_scan->content_list->size;
-               if (manual_scan_cli_lines(manual_scan))
-                  printf(STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
-                        manual_scan->content_list_index + 1,
-                        (size_t)manual_scan->content_list->size,
-                        path_basename_nocompression(content_path));
+               {
+                  size_t prog_index, prog_count;
+
+                  manual_scan_progress_fraction(manual_scan,
+                        &prog_index, &prog_count);
+
+                  progress->file = content_file ? content_file : "";
+                  progress->percent = manual_scan_progress_percent_clamp(
+                        manual_scan,
+                        (int)((prog_index * 100) / prog_count));
+                  if (manual_scan_cli_lines(manual_scan))
+                     printf(STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
+                           prog_index + 1, prog_count,
+                           path_basename_nocompression(content_path));
+               }
 
                /* If "search archives" is enabled, but compressed files are not in the list,    *
                 * do not add the compressed file itself, just add the contents to the end.      *
