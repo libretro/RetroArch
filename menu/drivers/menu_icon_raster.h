@@ -387,10 +387,22 @@ static INLINE unsigned ozone_icon_alpha_sum(uint32_t a, uint32_t b,
         + (ozone_icon_color(c) >> 24) + (ozone_icon_color(d) >> 24);
 }
 
+/* Combine four coverage masks for an empty-row test. Read pairs
+ * without requiring alignment beyond a single pixel. */
+#if defined(__LP64__) || defined(_WIN64)
+static INLINE uint64_t ozone_icon_row_bits(const uint32_t *p)
+{
+   uint64_t a, b;
+   memcpy(&a, p, sizeof(a));
+   memcpy(&b, p + 2, sizeof(b));
+   return a | b;
+}
+#else
 static INLINE uint32_t ozone_icon_row_bits(const uint32_t *p)
 {
    return p[0] | p[1] | p[2] | p[3];
 }
+#endif
 
 /* Resolve directly into the mask prefix or a strided atlas cell. A 4x
  * reduction averages all 16 alpha values before rounding, just once. */
@@ -409,17 +421,7 @@ static INLINE unsigned ozone_icon_resolve_into(uint32_t *p, unsigned limit,
             const uint32_t *q = row + x;
             const uint32_t *r = q + OZONE_ICON_SIZE;
             unsigned sum;
-#if defined(__LP64__) || defined(_WIN64)
-            /* Check two pixels per load without requiring 64-bit alignment. */
-            uint64_t a, b, c, d;
-            memcpy(&a, q, sizeof(a));
-            memcpy(&b, q + 2, sizeof(b));
-            memcpy(&c, r, sizeof(c));
-            memcpy(&d, r + 2, sizeof(d));
-            if (!(a | b | c | d))
-#else
-            if (!(q[0] | q[1] | q[2] | q[3] | r[0] | r[1] | r[2] | r[3]))
-#endif
+            if (!(ozone_icon_row_bits(q) | ozone_icon_row_bits(r)))
             {
                out[0] = out[1] = 0xffffffu;
                out += 2;
