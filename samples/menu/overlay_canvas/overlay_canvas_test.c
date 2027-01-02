@@ -1819,6 +1819,36 @@ static void check_tools(unsigned dims, bool touch)
    assert(fabsf(center_x - 0.5f) < 0.0001f && overlay_canvas.guide_x == 0.5f);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
    overlay_canvas.snap = 0;
+   {
+      unsigned before = begins;
+      int px = view.x + view.w/2, py = view.y + view.h/2;
+      point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ZOOM);
+      assert(overlay_canvas.navigating && overlay_canvas.camera.scale == 2);
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px-view.w/8, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.camera.x > 0.6f && begins == before);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!overlay_canvas.navigating && overlay_canvas.camera.scale == 2);
+      px -= view.w/8;
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px+view.w/10, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px+view.w/10, py, false, MENU_ACTION_NOOP);
+      assert(fabsf(center_x - 0.55f) < 0.003f && begins == before+1);
+      overlay_canvas_snap_open();
+      point(&menu, dims, VIDEO_SCALE_W(dims)*9/10, 4, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.navigating && !overlay_canvas.snap_bar);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCROLL_UP);
+      assert(overlay_canvas.camera.scale == 2.5f);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_START);
+      assert(overlay_canvas.camera.scale == 1 && overlay_canvas.camera.x == 0 &&
+            overlay_canvas.camera.y == 0);
+      center_x = 0.5f;
+   }
    overlay_canvas_free();
 }
 

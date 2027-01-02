@@ -43450,6 +43450,14 @@ MSG_HASH(
    "Replace Saved Style"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_VIEW,
+   "View"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ZOOM,
+   "Zoom & Pan"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_SNAP_BAR,
    "Snapping Toolbar"
    )

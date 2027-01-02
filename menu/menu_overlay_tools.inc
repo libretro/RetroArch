@@ -431,6 +431,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       rows[n++] = MSG_OVERLAY_EDIT_BACK;
       rows[n++] = locked ? MSG_OVERLAY_EDIT_UNLOCK : MSG_OVERLAY_EDIT_LOCK;
       rows[n++] = MSG_OVERLAY_EDIT_SNAPPING;
+      rows[n++] = MSG_OVERLAY_EDIT_ZOOM;
    }
    else if (choice == MSG_OVERLAY_EDIT_SNAPPING)
    {
@@ -692,6 +693,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
    }
    else if (choice == MSG_OVERLAY_EDIT_BINDING)
       changed = overlay_editor_bind(index, ctx->binding_first + ctx->focus);
+   else if (choice == MSG_OVERLAY_EDIT_ZOOM)
+   {
+      overlay_canvas_navigate_open();
+      return;
+   }
    else if (choice == MSG_OVERLAY_EDIT_SNAP_BAR)
    {
       overlay_canvas_snap_open();

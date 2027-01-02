@@ -198,8 +198,16 @@ struct canvas_qr_view
 };
 #endif
 
+/* Pan offsets are measured in visible viewport widths and heights. */
+struct canvas_camera
+{
+   float scale, x, y;
+};
+
 struct canvas_frame
 {
+   struct canvas_camera camera;
+   bool navigating;
    struct canvas_group_box group;
    struct canvas_context context, twin;
    unsigned twin_index;
@@ -247,6 +255,9 @@ static struct
    retro_time_t tap_time;
    unsigned tap_index, snap, snap_focus;
    bool snap_bar;
+   struct canvas_camera camera;
+   bool navigating, panning;
+   int pan_x, pan_y;
    /* Own the style across page switches and edits of the source button. */
    struct overlay_v2_style copied_style;
    uint32_t tap_pos;
@@ -429,6 +440,7 @@ static void overlay_canvas_close(void)
    retro_atomic_fetch_and_int(&canvas_visible, ~1);
    overlay_canvas_stop_drag();
    overlay_canvas.snap_bar = false;
+   overlay_canvas.navigating = overlay_canvas.panning = false;
    overlay_canvas.tap_time = 0;
    overlay_canvas.context.open = false;
    overlay_canvas.renaming = overlay_canvas.renaming_group = false;
@@ -728,6 +740,13 @@ static void overlay_canvas_publish(void)
    }
    frame->selected = selected;
    frame->multi = bank->marked_count > 1;
+   frame->camera = overlay_canvas.camera;
+   if (frame->lab || frame->trial)
+   {
+      frame->camera.scale = 1;
+      frame->camera.x = frame->camera.y = 0;
+   }
+   frame->navigating = overlay_canvas.navigating;
    frame->snap_bar = overlay_canvas.snap_bar;
    frame->snap_focus = overlay_canvas.snap_focus;
    frame->snap_mode = overlay_canvas.snap;
@@ -735,11 +754,16 @@ static void overlay_canvas_publish(void)
    frame->snap_radius = overlay_canvas_radius();
    frame->show_grid = overlay_canvas.snap == 2 && !frame->lab &&
          !frame->trial && !frame->context.open;
-   frame->guide_x = overlay_canvas.guide_x;
-   frame->guide_y = overlay_canvas.guide_y;
+   frame->guide_x = overlay_canvas.guide_x * frame->camera.scale - frame->camera.x;
+   frame->guide_y = overlay_canvas.guide_y * frame->camera.scale - frame->camera.y;
    frame->marquee = overlay_canvas.marquee;
    if (frame->marquee)
-      memcpy(frame->box, overlay_canvas.box, sizeof(frame->box));
+      for (i = 0; i < 4; i++)
+      {
+         float pos = overlay_canvas.box[i] * frame->camera.scale -
+               (i % 2 ? frame->camera.y : frame->camera.x);
+         frame->box[i] = MAX(0.0f, MIN(1.0f, pos));
+      }
    for (i = 0; i < frame->count; i++)
    {
       struct canvas_control *c = &frame->controls[i];
@@ -1056,6 +1080,8 @@ bool menu_overlay_canvas_open(unsigned *selection)
     * window orientation until the window actually rotates. */
    if (!overlay_canvas.selection)
    {
+      overlay_canvas.camera.scale = 1;
+      overlay_canvas.camera.x = overlay_canvas.camera.y = 0;
       overlay_canvas.orientation = 0;
       overlay_canvas.game = false;
    }
@@ -1140,6 +1166,29 @@ static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view 
    }
    view->x = (w - view->w) / 2;
    view->y = view->bar + (h - view->h) / 2;
+}
+
+static void overlay_canvas_unproject(float *x, float *y)
+{
+   const struct canvas_camera *cam = &overlay_canvas.camera;
+   if (cam->scale > 1)
+   {
+      *x = (*x + cam->x) / cam->scale;
+      *y = (*y + cam->y) / cam->scale;
+   }
+}
+
+static struct canvas_group_box overlay_canvas_screen_group(
+      const struct canvas_group_box *group, const struct canvas_camera *cam)
+{
+   struct canvas_group_box g = *group;
+   g.l = g.l * cam->scale - cam->x;
+   g.r = g.r * cam->scale - cam->x;
+   g.t = g.t * cam->scale - cam->y;
+   g.b = g.b * cam->scale - cam->y;
+   if (g.r < 0 || g.b < 0 || g.l > 1 || g.t > 1)
+      g.mask = 0;
+   return g;
 }
 
 struct canvas_handles
@@ -1281,8 +1330,18 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
 {
    struct canvas_bank *bank = overlay_canvas.bank;
    unsigned i;
+   struct canvas_view scaled;
    if (bank->prepared != bank->count)
       return;
+   /* Re-rasterize procedural artwork within the usual page budget.
+    * Panning alone leaves the planned dimensions unchanged. */
+   if (!overlay_canvas.lab && overlay_canvas.camera.scale > 1)
+   {
+      scaled = *view;
+      scaled.w = (int)(view->w * overlay_canvas.camera.scale);
+      scaled.h = (int)(view->h * overlay_canvas.camera.scale);
+      view = &scaled;
+   }
    if (bank->view_w != (unsigned)view->w || bank->view_h != (unsigned)view->h
          || !bank->planned)
    {
@@ -1566,6 +1625,8 @@ static void overlay_canvas_drop(struct menu_state *menu_st,
       if (x < 0 || y < 0 || x > 1 || y > 1)
          return;
    }
+   if (!overlay_canvas.lab)
+      overlay_canvas_unproject(&x, &y);
    if (!overlay_canvas_import(menu_st, &view, x, y, drop))
    {
       const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
@@ -2784,6 +2845,7 @@ static void overlay_canvas_snap_open(void)
    overlay_canvas_publish();
 }
 
+static void overlay_canvas_navigate_open(void);
 #include "menu_overlay_tools.inc"
 
 /* Test locally, without driving a core or changing the preset. */
@@ -3092,8 +3154,10 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
    if (!grip)
    {
       struct canvas_handles p;
+      struct canvas_group_box screen = overlay_canvas_screen_group(
+            &bank->group, &overlay_canvas.camera);
       if (!down || cancel || overlay_canvas.pressed ||
-            !overlay_canvas_handles(view, &bank->group, &p))
+            !overlay_canvas_handles(view, &screen, &p))
          return false;
       for (grip = GRIP_TURN; grip < GRIP_COUNT; grip++)
          if ((bank->group.mask & (1u << grip)) &&
@@ -3133,7 +3197,8 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
       /* Project motion onto the original diagonal. Use the press position
        * rather than the padded handle so a stationary pointer never drifts. */
       float w = overlay_canvas.grip_width, h = overlay_canvas.grip_height;
-      float pw = w * (view->w - 1), ph = h * (view->h - 1);
+      float zoom = overlay_canvas.camera.scale;
+      float pw = w * (view->w - 1) * zoom, ph = h * (view->h - 1) * zoom;
       float l = bank->group.l, t = bank->group.t;
       if (pw > 0 && ph > 0 && (overlay_canvas.gesture || abs(dx) + abs(dy) >= 2))
       {
@@ -3143,7 +3208,7 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
          float origin = pw >= ph ? l : t;
          float span = pw >= ph ? w : h;
          float target = overlay_canvas_grip_snap(pw >= ph, true,
-               origin + span*scale, pw >= ph ? view->w : view->h);
+               origin + span*scale, (int)(zoom * (pw >= ph ? view->w : view->h)));
          scale = MAX(MIN(1.0f, 12.0f / MIN(pw, ph)), MIN(limit, (target-origin)/span));
          if (fabsf(origin + span*scale - target) > 0.0001f)
             overlay_canvas.guide_x = overlay_canvas.guide_y = -1;
@@ -3167,7 +3232,8 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
    {
       bool horizontal = grip == GRIP_X;
       int distance = horizontal ? dx : dy;
-      int pixels = (horizontal ? view->w : view->h) - 1;
+      int pixels = (int)(overlay_canvas.camera.scale *
+            ((horizontal ? view->w : view->h) - 1));
       float span = horizontal ? overlay_canvas.grip_width : overlay_canvas.grip_height;
       float origin = horizontal ? bank->group.first_x : bank->group.first_y;
       if (span > 0 && (overlay_canvas.gesture || abs(distance) >= 2))
@@ -3207,6 +3273,88 @@ static bool overlay_canvas_grip_input(struct menu_state *menu_st,
    return true;
 }
 
+static void overlay_canvas_camera_clamp(void)
+{
+   struct canvas_camera *cam = &overlay_canvas.camera;
+   cam->x = MAX(0.0f, MIN(cam->scale - 1, cam->x));
+   cam->y = MAX(0.0f, MIN(cam->scale - 1, cam->y));
+}
+
+static void overlay_canvas_zoom(float scale)
+{
+   struct canvas_camera *cam = &overlay_canvas.camera;
+   float x = 0.5f, y = 0.5f;
+   overlay_canvas_unproject(&x, &y);
+   if (cam->scale == 1 && scale > 1)
+   {
+      float w, h;
+      struct canvas_group_box *g = &overlay_canvas.bank->group;
+      if (g->mask)
+      {
+         x = (g->l + g->r) / 2;
+         y = (g->t + g->b) / 2;
+      }
+      else if (!overlay_canvas.bank->empty_box &&
+            *overlay_canvas.selection < overlay_canvas.bank->count)
+         overlay_editor_bounds(*overlay_canvas.selection, true, &x, &y, &w, &h);
+   }
+   cam->scale = MAX(1.0f, MIN(4.0f, scale));
+   cam->x = x * cam->scale - 0.5f;
+   cam->y = y * cam->scale - 0.5f;
+   overlay_canvas_camera_clamp();
+}
+
+static void overlay_canvas_navigate_open(void)
+{
+   overlay_canvas.snap_bar = false;
+   overlay_canvas.navigating = true;
+   overlay_canvas.panning = false;
+   if (overlay_canvas.camera.scale == 1)
+      overlay_canvas_zoom(2);
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
+static void overlay_canvas_navigate_input(enum menu_action action,
+      bool down, bool right, int x, int y, int width, const struct canvas_view *view)
+{
+   struct canvas_camera *cam = &overlay_canvas.camera;
+   bool press = down && !overlay_canvas.pressed;
+   int tool = press && y < view->bar ? x * 4 / width : -1;
+   overlay_canvas.pressed = down;
+   if (right || action == MENU_ACTION_CANCEL || tool == 0)
+      overlay_canvas.navigating = false;
+   else if (tool == 1 || action == MENU_ACTION_SCROLL_DOWN)
+      overlay_canvas_zoom(cam->scale - 0.5f);
+   else if (tool == 2 || action == MENU_ACTION_START)
+      overlay_canvas_zoom(1);
+   else if (tool == 3 || action == MENU_ACTION_SCROLL_UP)
+      overlay_canvas_zoom(cam->scale + 0.5f);
+   else if (press)
+      overlay_canvas.panning = true;
+   else if (down && overlay_canvas.panning)
+   {
+      cam->x += (float)(overlay_canvas.pan_x - x) / view->w;
+      cam->y += (float)(overlay_canvas.pan_y - y) / view->h;
+   }
+   else if (!down)
+   {
+      if (action == MENU_ACTION_LEFT) cam->x -= 0.08f;
+      if (action == MENU_ACTION_RIGHT) cam->x += 0.08f;
+      if (action == MENU_ACTION_UP) cam->y -= 0.08f;
+      if (action == MENU_ACTION_DOWN) cam->y += 0.08f;
+      if (action == MENU_ACTION_OK)
+         overlay_canvas_zoom(cam->scale >= 4 ? 1 : cam->scale + 0.5f);
+   }
+   if (!down || !overlay_canvas.navigating)
+      overlay_canvas.panning = false;
+   overlay_canvas.pan_x = x;
+   overlay_canvas.pan_y = y;
+   overlay_canvas_camera_clamp();
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 /* Selecting an active mode again cycles its sensitivity or grid pitch. */
 static void overlay_canvas_snap_input(enum menu_action action, bool down,
       bool right, int x, int y, int width, int bar)
@@ -3221,7 +3369,12 @@ static void overlay_canvas_snap_input(enum menu_action action, bool down,
    else if (press || (!down && action == MENU_ACTION_OK))
    {
       if (press)
-         focus = x * 4 / width;
+         focus = x * 5 / width;
+      if (focus == 4)
+      {
+         overlay_canvas_navigate_open();
+         return;
+      }
       if (!focus)
          overlay_canvas.snap_bar = false;
       else if (focus == 2 && overlay_canvas.snap == 1)
@@ -3239,7 +3392,7 @@ static void overlay_canvas_snap_input(enum menu_action action, bool down,
          overlay_canvas.snap = focus - 1;
    }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-      focus = (focus + (action == MENU_ACTION_LEFT ? 3 : 1)) % 4;
+      focus = (focus + (action == MENU_ACTION_LEFT ? 4 : 1)) % 5;
    overlay_canvas.snap_focus = focus;
    overlay_canvas.bank->refresh = true;
    overlay_canvas_publish();
@@ -3306,12 +3459,15 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_close();
       return;
    }
-   if (overlay_canvas.snap_bar)
+   if (overlay_canvas.snap_bar || overlay_canvas.navigating)
    {
       /* Finish any pending artwork while the toolbar owns input. */
       overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
       overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
-      overlay_canvas_snap_input(action, down, right, pointer_x, pointer_y, w, bar);
+      if (overlay_canvas.navigating)
+         overlay_canvas_navigate_input(action, down, right, pointer_x, pointer_y, w, &view);
+      else
+         overlay_canvas_snap_input(action, down, right, pointer_x, pointer_y, w, bar);
       return;
    }
    /* Touch-up may have no coordinates. Never complete a pending
@@ -3387,6 +3543,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
 #endif
    x = (float)(pointer_x - view.x) / view.w;
    y = (float)(pointer_y - view.y) / view.h;
+   if (!overlay_canvas.lab && (overlay_canvas.dragging || overlay_canvas.marquee ||
+         (x >= 0 && x <= 1 && y >= 0 && y <= 1)))
+      overlay_canvas_unproject(&x, &y);
    /* Keep a captured drag independent of toolbar and page changes. */
    if (!ctx->open && !overlay_canvas.lab &&
          overlay_canvas_grip_input(menu_st, &view, dims, pointer_x, pointer_y,
@@ -3844,7 +4003,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          }
       }
       else
+      {
          x = y = 0.5f;
+         overlay_canvas_unproject(&x, &y);
+      }
       overlay_canvas.last_pos = hw->pos;
       ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
       ctx->anchor = hw->pos;
@@ -4062,7 +4224,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       unsigned pasted;
       if (menu_st->input_state.pointer.type == MENU_POINTER_DISABLED
             || x < 0 || x > 1 || y < 0 || y > 1)
+      {
          x = y = 0.5f;
+         overlay_canvas_unproject(&x, &y);
+      }
 #ifdef HAVE_RPNG
       if (overlay_canvas_import(menu_st, &view, x, y, NULL))
          return;
@@ -4078,8 +4243,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    if (down && !overlay_canvas.pressed)
    {
       float cx, cy, rw, rh;
-      float grip_x = (float)bar / (2 * view.w);
-      float grip_y = (float)bar / (2 * view.h);
+      float grip_x = (float)bar / (2 * view.w * overlay_canvas.camera.scale);
+      float grip_y = (float)bar / (2 * view.h * overlay_canvas.camera.scale);
       bool selected = i < n && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
       if (selected)
          cx += overlay_editor_switch_offset(i);
@@ -4154,7 +4319,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       {
          float tx = overlay_canvas.cx + dx, ty = overlay_canvas.cy + dy;
          if (overlay_canvas.snap)
-            overlay_canvas_snap(&view, i, &tx, &ty);
+         {
+            struct canvas_view scaled = view;
+            scaled.w = (int)(scaled.w * overlay_canvas.camera.scale);
+            scaled.h = (int)(scaled.h * overlay_canvas.camera.scale);
+            overlay_canvas_snap(&scaled, i, &tx, &ty);
+         }
          overlay_editor_place(i, tx, ty);
       }
    }
@@ -4601,13 +4771,13 @@ static void overlay_canvas_snap_draw(void *ctx, unsigned dims,
 {
    static const enum msg_hash_enums modes[] = {
       MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_OVERLAY_EDIT_NO_SNAP,
-      MSG_OVERLAY_EDIT_SNAP, MSG_OVERLAY_EDIT_GRID
+      MSG_OVERLAY_EDIT_SNAP, MSG_OVERLAY_EDIT_GRID, MSG_OVERLAY_EDIT_ZOOM
    };
    int width = VIDEO_SCALE_W(dims), bar = overlay_canvas_bar(VIDEO_SCALE_H(dims));
    unsigned j;
-   for (j = 0; j < 4; j++)
+   for (j = 0; j < ARRAY_SIZE(modes); j++)
    {
-      int left = width*j/4, span = width*(j+1)/4 - left;
+      int left = width*j/5, span = width*(j+1)/5 - left;
       bool active = j == frame->snap_mode + 1;
       const char *text = msg_hash_to_str(modes[j]);
       int font = MAX(1, MIN(bar*2/5, span / (int)MAX(1, strlen(text))));
@@ -4624,6 +4794,8 @@ static void overlay_canvas_snap_draw(void *ctx, unsigned dims,
          char value[32];
          if (j == 2)
             snprintf(value, sizeof(value), "%u px", frame->snap_radius);
+         else if (j == 4)
+            snprintf(value, sizeof(value), "%d%%", (int)(100*frame->camera.scale));
          else
             snprintf(value, sizeof(value), "%s", frame->grid_divisions == 40 ? "2.5%" :
                   frame->grid_divisions == 10 ? "10%" : "5%");
@@ -4641,6 +4813,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    unsigned n = frame->count, i;
    struct canvas_view view;
    int bar;
+   const struct canvas_camera *cam = &frame->camera;
    overlay_canvas_view(dims, frame->aspect, &view);
    bar = view.bar;
    if ((int)h <= bar || w < 1)
@@ -4708,6 +4881,20 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             msg_hash_to_str(MSG_OVERLAY_EDIT_ADD_CONTROL), 0xff101418);
    }
    rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
+   if (frame->navigating)
+   {
+      char value[24];
+      int font = MAX(1, MIN(bar / 2, (int)w / 32));
+      snprintf(value, sizeof(value), "%d%%", (int)(frame->camera.scale * 100));
+      label(ctx, dims, w/8, bar/2, font,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
+      label(ctx, dims, 3*w/8, bar/2, font, "-", 0xffffffff);
+      label(ctx, dims, 5*w/8, bar/4, font, value, 0xff48dacc);
+      label(ctx, dims, 5*w/8, 3*bar/4, font,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESTART_CONTENT), 0xffffffff);
+      label(ctx, dims, 7*w/8, bar/2, font, "+", 0xffffffff);
+      goto draw_controls;
+   }
    if (frame->snap_bar)
    {
       overlay_canvas_snap_draw(ctx, dims, rect, label, frame);
@@ -4729,7 +4916,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             { 30, MSG_OVERLAY_EDIT_LAB },
             { 37, MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION },
             { 45, MSG_OVERLAY_EDIT_SAVE_SHORT },
-            { 51, MSG_OVERLAY_EDIT_SNAPPING },
+            { 51, MSG_OVERLAY_EDIT_VIEW },
             { 58, MSG_OZONE_FOOTER_MORE }
          };
          unsigned j;
@@ -4841,8 +5028,12 @@ draw_controls:
       {
          uint32_t color = i * 2 == frame->grid_divisions ? 0x805eb5b0 :
                (i * 4) % frame->grid_divisions ? 0x303f9095 : 0x506fa5aa;
-         rect(ctx, dims, view.x + i*(w-1)/frame->grid_divisions, view.y, 1, h, color);
-         rect(ctx, dims, view.x, view.y + i*(h-1)/frame->grid_divisions, w, 1, color);
+         float pos = i * cam->scale / frame->grid_divisions;
+         float gx = pos - cam->x, gy = pos - cam->y;
+         if (gx >= 0 && gx <= 1)
+            rect(ctx, dims, view.x + (int)(gx*(w-1)), view.y, 1, h, color);
+         if (gy >= 0 && gy <= 1)
+            rect(ctx, dims, view.x, view.y + (int)(gy*(h-1)), w, 1, color);
       }
    for (i = 0; i < n; i++)
    {
@@ -4869,10 +5060,10 @@ draw_controls:
          {
             if (handle && !pass && stick->stick_shaft)
             {
-               float dx = stick->stick_dx * (w-1);
-               float dy = stick->stick_dy * (h-1);
-               float sx = (cx + stick->stick_base_x) * (w-1);
-               float sy = (cy + stick->stick_base_y) * (h-1);
+               float dx = stick->stick_dx * cam->scale * (w-1);
+               float dy = stick->stick_dy * cam->scale * (h-1);
+               float sx = ((cx + stick->stick_base_x) * cam->scale - cam->x) * (w-1);
+               float sy = ((cy + stick->stick_base_y) * cam->scale - cam->y) * (h-1);
                int radius = (int)(sqrtf(dx*dx + dy*dy)*0.09f);
                int step;
                for (step = 0; radius && step <= 16; step++)
@@ -4904,6 +5095,10 @@ draw_controls:
             rw *= c->scale;
             rh *= c->scale;
          }
+         cx = cx * cam->scale - cam->x;
+         cy = cy * cam->scale - cam->y;
+         rw *= cam->scale;
+         rh *= cam->scale;
          x0 = view.x + (int)(MAX(0.0f, MIN(1.0f, cx-rw)) * (w-1));
          x1 = view.x + (int)(MAX(0.0f, MIN(1.0f, cx+rw)) * (w-1));
          y0 = view.y + (int)(MAX(0.0f, MIN(1.0f, cy-rh)) * (h-1));
@@ -4944,7 +5139,8 @@ draw_controls:
          rect(ctx, dims, x0, y1, x1-x0, 1, color);
          rect(ctx, dims, x0, y0, 1, y1-y0, color);
          rect(ctx, dims, x1, y0, 1, y1-y0, color);
-         if (!pass && selected && !frame->multi)
+         if (!pass && selected && !frame->multi &&
+               cx+rw <= 1 && cy+rh <= 1 && x1-x0 >= 4 && y1-y0 >= 4)
          {
             unsigned grip = MIN((unsigned)bar / 2, MAX(4u, (unsigned)MIN(x1-x0,y1-y0) / 4));
             rect(ctx, dims, x1-grip, y1-grip, grip, grip, color);
@@ -4964,14 +5160,16 @@ draw_controls:
                size, frame->test_binding, 0xff101418);
       }
    }
-   if (frame->guide_x >= 0)
+   if (frame->guide_x >= 0 && frame->guide_x <= 1)
       rect(ctx, dims, view.x + (int)(frame->guide_x * (w-1)), view.y, 1, h, 0xff48dacc);
-   if (frame->guide_y >= 0)
+   if (frame->guide_y >= 0 && frame->guide_y <= 1)
       rect(ctx, dims, view.x, view.y + (int)(frame->guide_y * (h-1)), w, 1, 0xff48dacc);
    if (frame->group.mask)
    {
       struct canvas_handles p;
-      if (overlay_canvas_handles(&view, &frame->group, &p))
+      struct canvas_group_box screen = overlay_canvas_screen_group(
+            &frame->group, &frame->camera);
+      if (overlay_canvas_handles(&view, &screen, &p))
       {
          int r = p.radius, s = MAX(1, r / 6), a = 3*s;
          int right = p.x[GRIP_SIZE], bottom = p.y[GRIP_SIZE];
