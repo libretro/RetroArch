@@ -25377,7 +25377,7 @@ static bool vulkan_mask_supported(VkPhysicalDevice gpu)
 }
 
 static bool vulkan_load_menu_masks(void *data, const struct texture_image *images,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    static const VkComponentMapping white = {
       VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE,
@@ -25407,10 +25407,12 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
             &vk->upload_batch->uploads, count * size * size, &range))
    {
       coverage = (uint8_t*)range.data;
-      if (!gfx_menu_mask_write(images, count, size, coverage, size))
+      if (!gfx_menu_mask_write(images, count, size, coverage, size, r8))
          return false;
       batch.upload = &range;
    }
+   else if (r8)
+      coverage = NULL;
    else if (!(coverage = gfx_menu_mask_pack(images, count)))
       return false;
    batch.count = count;
@@ -25420,7 +25422,7 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
       if (!texture)
          break;
       *texture = vulkan_create_texture_ex(vk, NULL, size, size, VK_FORMAT_R8_UNORM,
-            coverage + i * size * size, &white, VULKAN_TEXTURE_STATIC, mip, &batch);
+            coverage ? coverage + i * size * size : (const uint8_t*)images[i].pixels, &white, VULKAN_TEXTURE_STATIC, mip, &batch);
       if (!texture->image)
       {
          free(texture);

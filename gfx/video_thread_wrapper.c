@@ -2446,7 +2446,7 @@ static unsigned video_thread_load_masks(thread_video_t *thr,
       n = VIDEO_THREAD_ASYNC_NEXT(n);
    }
    if (count > 1 && thr->driver_data && thr->poke && thr->poke->load_menu_masks
-         && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids))
+         && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids, false))
       return count;
    return 0;
 }
@@ -7786,11 +7786,11 @@ static bool thread_read_viewport_begin(void *data, video_readback_t *rb,
 
 /* The still batch has already dispatched to the video thread. */
 static bool thread_load_menu_masks(void *data, const struct texture_image *images,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    thread_video_t *thr = (thread_video_t*)data;
    return thr && thr->driver_data && thr->poke && thr->poke->load_menu_masks
-      && thr->poke->load_menu_masks(thr->driver_data, images, count, filter, ids);
+      && thr->poke->load_menu_masks(thr->driver_data, images, count, filter, ids, r8);
 }
 
 static const video_poke_interface_t thread_poke = {

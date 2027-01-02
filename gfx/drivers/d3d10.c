@@ -7595,7 +7595,7 @@ static bool d3d10_record_read(void *data, uint8_t *buffer, bool bgrx,
 }
 
 static bool d3d10_load_menu_masks(void *data, const struct texture_image *images,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    d3d10_video_t *video = (d3d10_video_t*)data;
    D3D10_TEXTURE2D_DESC desc = {0};
@@ -7631,7 +7631,9 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
          return false;
    }
 
-   if (!(coverage = gfx_menu_mask_pack(images, count)))
+   coverage = NULL;
+   if (r8 ? !gfx_menu_mask_size(images, count)
+          : !(coverage = gfx_menu_mask_pack(images, count)))
       return false;
    size = images[0].width;
    pixels = size * size;
@@ -7678,7 +7680,7 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
    for (i = 0; i < count; i++)
       video->device->lpVtbl->UpdateSubresource(video->device,
             (D3D10Resource)array, i * desc.MipLevels, NULL,
-            coverage + i * pixels, size, 0);
+            r8 ? (const uint8_t*)images[i].pixels : coverage + i * pixels, size, 0);
    if (all)
       video->device->lpVtbl->GenerateMips(video->device, all);
    ok = true;

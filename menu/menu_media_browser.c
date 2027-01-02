@@ -661,6 +661,7 @@ struct menu_icon_batch
    unsigned used;
    bool parallel;
    bool sprite_masks;
+   bool coverage_only;
    unsigned canvas;
    unsigned capacity;
 #ifdef HAVE_THREADS
@@ -949,6 +950,7 @@ static menu_icon_batch_t *menu_icon_batch_begin_sized(unsigned canvas_pixels,
          retro_atomic_int_init(&batch->uploaded, 0);
          batch->queued = false;
          batch->sprite_masks = sprite_masks;
+         batch->coverage_only = false;
          batch->parallel = parallel;
          batch->canvas   = canvas_pixels;
          batch->capacity = capacity;
@@ -978,7 +980,32 @@ static bool menu_icon_load_masks(const struct texture_image *images,
 {
    video_driver_state_t *video = video_state_get_ptr();
    return video->poke && video->poke->load_menu_masks
-      && video->poke->load_menu_masks(video->data, images, count, filter, ids);
+      && video->poke->load_menu_masks(video->data, images, count, filter, ids, false);
+}
+
+/* Equal-size button masks reserve room for RGBA, but only touch the
+ * leading coverage bytes unless the driver declines the compact path. */
+static bool menu_icon_load_coverage(const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   unsigned i;
+   if (video->poke && video->poke->load_menu_masks
+         && video->poke->load_menu_masks(video->data, images, count, filter, ids, true))
+      return true;
+
+   for (i = 0; i < count; i++)
+   {
+      uint32_t *pixels = images[i].pixels;
+      const uint8_t *mask = (const uint8_t*)pixels;
+      unsigned j = images[i].width * images[i].height;
+      while (j)
+      {
+         j--;
+         pixels[j] = ((uint32_t)mask[j] << 24) | 0xffffffu;
+      }
+   }
+   return menu_icon_load_masks(images, count, filter, ids);
 }
 
 static void menu_icon_render_mask(unsigned i, void *data)
@@ -1008,7 +1035,8 @@ static void menu_icon_batch_render(menu_icon_batch_t *batch)
 static unsigned menu_icon_batch_upload(menu_icon_batch_t *batch)
 {
    return gfx_surface_submit_stills_now(batch->slots, batch->images,
-         batch->count, batch->sprite_masks ? menu_icon_load_masks : NULL);
+         batch->count, batch->coverage_only ? menu_icon_load_coverage
+         : batch->sprite_masks ? menu_icon_load_masks : NULL);
 }
 
 static uintptr_t menu_icon_batch_post(void *data)
@@ -1094,6 +1122,20 @@ uint32_t *menu_icon_batch_pixels(menu_icon_batch_t *batch, uint32_t *fallback)
          || batch->capacity - batch->used < batch->canvas)
       menu_icon_batch_flush(batch);
    return (uint32_t*)(batch + 1) + batch->used;
+}
+
+void menu_icon_batch_coverage(menu_icon_batch_t *batch, gfx_surface_t *surface,
+      const uint8_t *mask, unsigned size, bool rgba)
+{
+   struct texture_image image = {0};
+   if (!surface || surface->handle || surface->inflight)
+      return;
+   image.pixels = menu_icon_batch_pixels(batch, NULL);
+   image.width = image.height = size;
+   image.supports_rgba = rgba;
+   memcpy(image.pixels, mask, size * size);
+   batch->coverage_only = true;
+   menu_icon_batch_submit(batch, surface, &image, size);
 }
 
 void menu_icon_batch_submit(menu_icon_batch_t *batch, gfx_surface_t *surface,

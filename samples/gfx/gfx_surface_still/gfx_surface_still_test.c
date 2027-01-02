@@ -1138,9 +1138,21 @@ int main(void)
       free(coverage);
       {
          uint8_t padded[4] = {1, 2, 3, 4};
-         CHECK(gfx_menu_mask_write(imgs, 2, 1, padded, 2)
+         CHECK(gfx_menu_mask_write(imgs, 2, 1, padded, 2, false)
                && !padded[0] && padded[1] == 2 && padded[2] == 127
                && padded[3] == 4, "preserve upload pitch padding");
+      }
+      {
+         uint32_t src[2] = {0};
+         uint8_t dst[6] = {0};
+         struct texture_image mask = {0};
+         mask.width = mask.height = 2;
+         mask.pixels = src;
+         memcpy(src, "ABCD", 4);
+         CHECK(gfx_menu_mask_write(&mask, 1, 2, dst, 3, true)
+               && !memcmp(dst, "AB\0CD", 6), "copy R8 rows with padded pitch");
+         CHECK(gfx_menu_mask_write(&mask, 1, 2, dst, 2, true)
+               && !memcmp(dst, "ABCD", 4), "copy tightly packed R8 rows");
       }
       pixels[0] = 0;
       coverage = gfx_menu_mask_pack(imgs, 2);

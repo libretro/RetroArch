@@ -18535,7 +18535,7 @@ static bool d3d12_record_read(void *data, uint8_t *buffer, bool bgrx,
  * The compute mip filter writes black RGB at zero coverage. A white
  * view swizzle would change edge samples, so only unmipped masks use R8. */
 static bool d3d12_load_menu_masks(void *data, const struct texture_image *images,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    d3d12_video_t *video = (d3d12_video_t*)data;
    d3d12_texture_t *first;
@@ -18548,7 +18548,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    if (!video || !video->device || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST)
          || !images || !count || (images[0].width & 1))
       return false;
-   if (!(size = gfx_menu_mask_size(images, count)))
+   if ((r8 && mip) || !(size = gfx_menu_mask_size(images, count)))
       return false;
    batch.format = video->mask_format[mip ? 1 : 0];
    batch.count = count;
@@ -18585,7 +18585,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    /* Even height and the 256-byte pitch give each copy a 512-byte
     * aligned offset. */
    pitch = first->layout.Footprint.RowPitch;
-   if (!mip && !gfx_menu_mask_write(images, count, size, dst, pitch))
+   if (!mip && !gfx_menu_mask_write(images, count, size, dst, pitch, r8))
    {
       first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
       goto fail;

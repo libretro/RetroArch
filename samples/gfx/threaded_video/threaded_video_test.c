@@ -11819,12 +11819,13 @@ static void async_fake_unload(void *data, bool threaded, uintptr_t id)
 static unsigned async_mask_calls, async_mask_count;
 
 static bool async_fake_masks(void *data, const struct texture_image *imgs,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    unsigned i;
    (void)data;
    (void)imgs;
    (void)filter;
+   (void)r8;
    /* Accept the first pair and force the second down the ordinary path. */
    async_mask_count += count;
    if (++async_mask_calls != 1)

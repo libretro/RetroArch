@@ -23747,24 +23747,22 @@ void menu_button_textures_init(void)
             menu_button_reduce(mask, side);
          }
          if (batches[level])
-            img.pixels = menu_icon_batch_pixels(batches[level], NULL);
-         else
          {
-            if (!pixels && !threaded)
-               pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
-                     / (key ? 4 : 1) * sizeof(*pixels));
-            img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
+            menu_icon_batch_coverage(batches[level],
+                  gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), mask, size, rgba);
+            continue;
          }
+         if (!pixels && !threaded)
+            pixels = (uint32_t*)malloc(MENU_BUTTON_SIZE * MENU_BUTTON_SIZE
+                  / (key ? 4 : 1) * sizeof(*pixels));
+         img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
          if (!img.pixels)
             continue;
          img.width = img.height = size;
          img.supports_rgba = rgba;
          for (i = 0; i < size * size; i++)
             img.pixels[i] = ((uint32_t)mask[i] << 24) | 0xffffffu;
-         if (batches[level])
-            menu_icon_batch_submit(batches[level],
-                  gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img, size);
-         else if (pixels)
+         if (pixels)
             gfx_surface_submit_image_now_borrowed(
                   gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img);
          else if (threaded)

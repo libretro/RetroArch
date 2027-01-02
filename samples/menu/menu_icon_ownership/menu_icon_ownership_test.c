@@ -207,7 +207,7 @@ static void harness_set_texture_frame(void *data, const void *frame,
    frame_uploads++;
 }
 
-static const video_poke_interface_t harness_poke = {
+static video_poke_interface_t harness_poke = {
    NULL, /* get_flags */
    harness_load_texture,
    harness_unload_texture,
@@ -523,6 +523,44 @@ static void fixture_remove(void)
 
 /* --- the lanes ----------------------------------------------------- */
 
+/* Force one compact upload through the RGBA fallback. The second
+ * callback must receive exactly the coverage from the first. */
+static unsigned compact_count, expanded_count;
+static bool harness_button_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
+{
+   static uint8_t expected[8][60 * 60];
+   unsigned i, j;
+   if (r8)
+   {
+      compact_count += count;
+      if (compact_count == count)
+      {
+         for (i = 0; i < count; i++)
+         {
+            CHECK(images[i].width == 60 && images[i].height == 60,
+                  "unexpected key mask dimensions");
+            memcpy(expected[i], images[i].pixels, sizeof(expected[i]));
+         }
+         return false;
+      }
+   }
+   else
+   {
+      expanded_count += count;
+      for (i = 0; i < count; i++)
+         for (j = 0; j < sizeof(expected[i]); j++)
+            if (images[i].pixels[j] != (((uint32_t)expected[i][j] << 24) | 0xffffffu))
+            {
+               CHECK(false, "expanded mask differs at %u,%u", i, j);
+               break;
+            }
+   }
+   for (i = 0; i < count; i++)
+      ids[i] = harness_load_texture(data, NULL, false, filter);
+   return true;
+}
+
 static void button_texture_test(struct menu_state *menu)
 {
    input_bits_t held = {0}, pressed = {0};
@@ -530,7 +568,11 @@ static void button_texture_test(struct menu_state *menu)
    menu_button_textures_free();
    menu->legend_keyboard = true;
    before = loads;
+   harness_poke.load_menu_masks = harness_button_masks;
    menu_button_textures_init();
+   harness_poke.load_menu_masks = NULL;
+   CHECK(compact_count == 12 && expanded_count == 8,
+         "unexpected compact/fallback counts %u/%u", compact_count, expanded_count);
    CHECK(loads == before + 12 && menu_button_texture(MENU_SYMBOL_KEY_ENTER, 30),
          "keyboard legends loaded %u textures, want 12", loads - before);
    CHECK(!menu_button_texture(MENU_SYMBOL_A, 30)

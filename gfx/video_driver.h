@@ -1675,10 +1675,11 @@ typedef struct video_poke_interface
    bool (*read_viewport_begin)(void *data, video_readback_t *rb, bool hdr);
 
    /* Optional, on the video thread. Immutable white menu masks drawn
-    * as ordinary sprites only. Return independently unloadable handles
+    * as ordinary sprites only. With r8, each pixels pointer lends tightly
+    * packed coverage bytes instead of RGBA. Return independently unloadable handles
     * for every image, or false with no resources retained. */
    bool (*load_menu_masks)(void *data, const struct texture_image *images,
-         unsigned count, enum texture_filter_type filter, uintptr_t *ids);
+         unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8);
 
    /* Optional. The frame to record next where it lies: the newest on the
     * wrapper's thread, with @in_turn each once and in order, as

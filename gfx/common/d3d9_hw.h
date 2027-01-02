@@ -459,7 +459,7 @@ static void d3d9_device_end(d3d9_video_t *d3d)
  * used by updatable Ex textures. Upload one strip, then keep separate
  * default-pool textures so filtering stays inside each icon. */
 static bool d3d9_load_menu_masks(void *data, const struct texture_image *images,
-      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids, bool r8)
 {
    d3d9_video_t *video = (d3d9_video_t*)data;
    LPDIRECT3DSURFACE9 stage = NULL;
@@ -468,7 +468,7 @@ static bool d3d9_load_menu_masks(void *data, const struct texture_image *images,
    bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
    bool ok = false;
 
-   if (!video || !video->dev || !images || !ids || count < 2 || count > 8)
+   if (r8 || !video || !video->dev || !images || !ids || count < 2 || count > 8)
       return false;
    size = images[0].width;
    if (!size || size > 256)

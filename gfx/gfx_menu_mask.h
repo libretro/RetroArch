@@ -2,6 +2,7 @@
 #define GFX_MENU_MASK_H
 
 #include <stdlib.h>
+#include <string.h>
 #include <retro_inline.h>
 #include <formats/image.h>
 
@@ -29,7 +30,7 @@ static unsigned gfx_menu_mask_size(const struct texture_image *images,
 /* Size is validated by gfx_menu_mask_size(). Only commit the upload
  * if every slot is white. Pitch may include GPU row padding. */
 static bool gfx_menu_mask_write(const struct texture_image *images,
-      unsigned count, unsigned size, uint8_t *coverage, unsigned pitch)
+      unsigned count, unsigned size, uint8_t *coverage, unsigned pitch, bool r8)
 {
    unsigned i, y, j;
    unsigned rows = pitch == size ? 1 : size;
@@ -38,6 +39,13 @@ static bool gfx_menu_mask_write(const struct texture_image *images,
    {
       uint32_t white = 0xffffff;
       const uint32_t *src = images[i].pixels;
+      if (r8)
+      {
+         for (y = 0; y < rows; y++)
+            memcpy(coverage + (i * size + y) * pitch,
+                  (const uint8_t*)src + y * span, span);
+         continue;
+      }
       for (y = 0; y < rows; y++, src += span)
       {
          uint8_t *dst = coverage + (i * size + y) * pitch;
@@ -60,7 +68,7 @@ static INLINE uint8_t *gfx_menu_mask_pack(const struct texture_image *images,
    uint8_t *coverage;
    if (!size || !(coverage = (uint8_t*)malloc(count * size * size)))
       return NULL;
-   if (!gfx_menu_mask_write(images, count, size, coverage, size))
+   if (!gfx_menu_mask_write(images, count, size, coverage, size, false))
    {
       free(coverage);
       return NULL;

@@ -26,6 +26,9 @@ typedef struct menu_icon_batch menu_icon_batch_t;
 menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool parallel,
       bool sprite_masks);
 uint32_t *menu_icon_batch_pixels(menu_icon_batch_t *batch, uint32_t *fallback);
+/* Dedicated non-NULL serial batch of equal-size, linear-filtered masks. */
+void menu_icon_batch_coverage(menu_icon_batch_t *batch, struct gfx_surface *surface,
+      const uint8_t *mask, unsigned size, bool rgba);
 void menu_icon_batch_submit(menu_icon_batch_t *batch, struct gfx_surface *surface,
       struct texture_image *image, unsigned limit);
 /* Renderers write only the supplied canvas and dimensions. A false
