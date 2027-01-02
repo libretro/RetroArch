@@ -44506,6 +44506,22 @@ MSG_HASH(
    "Open playback controls. Press Back to return to Video Views."
    )
 MSG_HASH(
+   MSG_OZONE_VIEW_PIP_HINT,
+   "Resume a game for picture-in-picture. OK moves the inset. X edits its position and size."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_SPLIT_HINT,
+   "OK cycles split sizes. X edits the divider and pane order."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_EDIT_PIP,
+   "D-pad moves the inset. X changes size. OK saves. Back cancels."
+   )
+MSG_HASH(
+   MSG_OZONE_VIEW_EDIT_SPLIT,
+   "D-pad moves the divider. X swaps panes. OK saves. Back cancels."
+   )
+MSG_HASH(
    MSG_OZONE_VIEW_CONTROLS,
    "Y  /  Playback Controls"
    )

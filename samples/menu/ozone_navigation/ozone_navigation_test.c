@@ -3598,6 +3598,47 @@ static void check_video_views(ozone_handle_t *ozone)
                "Controller Back keeps focus on the strip and cancels stale pointer input");
          ozone->player.active = false;
 #if OZONE_VIEW_MODES == 4
+         {
+            unsigned corner = settings->uints.media_player_pip_corner;
+            unsigned divisor = settings->uints.media_player_pip_divisor;
+            menu->selection_ptr = 3;
+            settings->bools.media_player_split_game = true;
+            ozone->last_dims = VIDEO_SCALE_PACK(1280, 720);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_SEARCH);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_RIGHT);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_RIGHT);
+            CHECK(ozone->views_edit.share == 70 && ozone_game_share(settings) == 60
+                  && menu->selection_ptr == 3, "Divider stops at 70 without applying the draft");
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_SEARCH);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_RIGHT);
+            CHECK(ozone->views_edit.share == 60 && ozone->views_edit.swap,
+                  "Right moves the divider right after swapping panes");
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_CANCEL);
+            CHECK(!ozone->views_edit.mode && !settings->bools.media_player_swap_panes,
+                  "Back discards the pane swap");
+            ozone->last_dims = VIDEO_SCALE_PACK(540, 960);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_SEARCH);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_UP);
+            ozone_menu_entry_action(ozone, NULL, 3, MENU_ACTION_OK);
+            CHECK(ozone_game_share(settings) == 50 && !ozone->views_edit.mode,
+                  "Portrait Up shrinks the top game pane and OK saves");
+            settings->uints.media_player_game_share = 60;
+            settings->uints.media_player_pip_corner = 0;
+            settings->uints.media_player_pip_divisor = 3;
+            menu->selection_ptr = 1;
+            ozone_views_action(ozone, MENU_ACTION_OK);
+            ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_SEARCH);
+            ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_UP);
+            ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_LEFT);
+            ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_SEARCH);
+            CHECK(ozone_pip_corner(settings) == 0 && ozone_pip_divisor(settings) == 3,
+                  "Inset preview leaves playback unchanged");
+            ozone_menu_entry_action(ozone, NULL, 1, MENU_ACTION_OK);
+            CHECK(ozone_pip_corner(settings) == 2 && ozone_pip_divisor(settings) == 2,
+                  "Save the half-size inset at top left");
+            settings->uints.media_player_pip_corner = corner;
+            settings->uints.media_player_pip_divisor = divisor;
+         }
          CHECK(rows.size > 4 && string_is_equal(rows.list[4].label, "media_player_swap_panes"),
                "Swap Panes follows the layout choices");
          CHECK(rows.size > 5 && string_is_equal(rows.list[5].label, "media_player_pip_divisor"),

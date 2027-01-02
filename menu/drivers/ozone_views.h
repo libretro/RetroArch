@@ -87,6 +87,61 @@ static unsigned ozone_views_mode(const settings_t *settings)
       settings->bools.media_player_split_queue ? 2 : 0;
 }
 
+#if OZONE_VIEW_MODES == 4
+/* Keep edits local to the preview until confirmed. */
+static bool ozone_views_edit_action(ozone_handle_t *ozone, enum menu_action action)
+{
+   settings_t *settings = config_get_ptr();
+   bool split = ozone->views_edit.mode == 3;
+   if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_RESUME)
+   {
+      ozone->views_edit.mode = 0;
+      return action == MENU_ACTION_CANCEL;
+   }
+   if (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT)
+   {
+      if (split)
+      {
+         settings->uints.media_player_game_share = ozone->views_edit.share;
+         settings->bools.media_player_swap_panes = ozone->views_edit.swap;
+      }
+      else
+      {
+         settings->uints.media_player_pip_corner = ozone->views_edit.corner;
+         settings->uints.media_player_pip_divisor = ozone->views_edit.divisor;
+      }
+      settings->flags |= SETTINGS_FLG_MODIFIED;
+      ozone->views_edit.mode = 0;
+   }
+   else if (split)
+   {
+      bool wide = VIDEO_SCALE_W(ozone->last_dims) >= VIDEO_SCALE_H(ozone->last_dims);
+      int step = action == (wide ? MENU_ACTION_LEFT : MENU_ACTION_UP) ? -10
+            : action == (wide ? MENU_ACTION_RIGHT : MENU_ACTION_DOWN) ? 10 : 0;
+      int share = (int)ozone->views_edit.share;
+      if (action == MENU_ACTION_SEARCH)
+         ozone->views_edit.swap = !ozone->views_edit.swap;
+      share += ozone->views_edit.swap ? -step : step;
+      ozone->views_edit.share = MAX(30, MIN(70, share));
+   }
+   else
+   {
+      unsigned corner = ozone->views_edit.corner;
+      bool left = corner == 1 || corner == 2;
+      bool top = corner >= 2;
+      if (action == MENU_ACTION_SEARCH)
+         ozone->views_edit.divisor = ozone->views_edit.divisor == 2
+               ? 4 : ozone->views_edit.divisor - 1;
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         left = action == MENU_ACTION_LEFT;
+      if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+         top = action == MENU_ACTION_UP;
+      ozone->views_edit.corner = top ? (left ? 2 : 3) : (left ? 1 : 0);
+   }
+   return true;
+}
+#endif
+
 static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -96,6 +151,23 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    ozone_views_cell_t c;
    if (i < 0 || i >= count)
       return false;
+#if OZONE_VIEW_MODES == 4
+   if (action == MENU_ACTION_SEARCH && (i == 1 || i == 3))
+   {
+      const settings_t *settings = config_get_ptr();
+      if (ozone_views_mode(settings) == (unsigned)i)
+      {
+         ozone->views_edit.share = ozone_game_share(settings);
+         ozone->views_edit.swap = settings->bools.media_player_swap_panes;
+         ozone->views_edit.corner = ozone_pip_corner(settings);
+         ozone->views_edit.divisor = ozone_pip_divisor(settings);
+         ozone->views_edit.mode = i;
+         ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
+         ozone->net_press = 0;
+      }
+      return true;
+   }
+#endif
    if (i == count - 1 && ozone_views_has_player(rows)
          && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT))
    {
@@ -214,9 +286,22 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    int gap = MAX(2, MIN(w, body) / 42);
    int border = MAX(1, gap / 4);
    int count = (int)rows->size, i;
-   unsigned mode = ozone_views_mode(settings);
    enum msg_hash_enums hint = MSG_UNKNOWN;
    float base[16], accent[16];
+   unsigned mode = ozone_views_mode(settings);
+   unsigned share = ozone_game_share(settings);
+   bool swap = settings->bools.media_player_swap_panes;
+#if OZONE_VIEW_MODES == 4
+   unsigned editing = ozone->views_edit.mode;
+   unsigned pip = editing == 1 ? OZONE_PIP_FIRST + 4 * (ozone->views_edit.divisor - 2)
+         + ozone->views_edit.corner : ozone_pip_layout(settings);
+   if (editing == 3)
+   {
+      share = ozone->views_edit.share;
+      swap = ozone->views_edit.swap;
+   }
+#endif
+
    memcpy(base, ozone->theme->selection, sizeof(base));
    memcpy(accent, ozone->theme_dynamic.cursor_border, sizeof(accent));
    gfx_display_set_alpha(base, 1.0f);
@@ -265,15 +350,16 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
                : MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SPLIT_GAME;
 #if OZONE_VIEW_MODES == 4
          if (glyph == OZ_VIEW_MENU && checked)
-            help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_PIP_CORNER;
+            help = editing ? MSG_OZONE_VIEW_EDIT_PIP : MSG_OZONE_VIEW_PIP_HINT;
 #endif
          if (glyph == OZ_VIEW_GAME)
          {
-            unsigned share = ozone_game_share(settings);
             snprintf(value, sizeof(value), "%s  %u/%u", label, share, 100 - share);
             label = value;
+#if OZONE_VIEW_MODES == 4
             if (checked)
-               help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_GAME_SHARE;
+               help = editing ? MSG_OZONE_VIEW_EDIT_SPLIT : MSG_OZONE_VIEW_SPLIT_HINT;
+#endif
          }
       }
       else switch (id)
@@ -284,7 +370,7 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_PIP_DIVISOR;
             snprintf(value, sizeof(value), "%s  1/%u",
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_PIP_DIVISOR),
-                  ozone_pip_divisor(settings));
+                  editing == 1 ? ozone->views_edit.divisor : ozone_pip_divisor(settings));
             label = value;
             break;
 #endif
@@ -293,7 +379,7 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             color = ozone_home_style[glyph].color;
             label = msg_hash_to_str(ozone_home_style[glyph].label);
             help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SWAP_PANES;
-            checked = settings->bools.media_player_swap_panes;
+            checked = swap;
             break;
          case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
             help = MENU_ENUM_SUBLABEL_VIDEO_GAME_SCREENS_SETTINGS;
@@ -374,7 +460,7 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          int cy = c.y + (label_y - c.y - line / 2) / 2;
          int left = cx - pw / 2, top = cy - ph / 2;
          unsigned px, py;
-         unsigned bounds = ozone_pip_bounds(ozone_pip_layout(settings), pw, ph, &px, &py);
+         unsigned bounds = ozone_pip_bounds(pip, pw, ph, &px, &py);
          int iw = VIDEO_SCALE_W(bounds), ih = VIDEO_SCALE_H(bounds);
          gfx_display_set_alpha(tint, 0.24f);
          ozone_grid_panel(ozone, disp, userdata, dims, matrix, left, top, pw, ph, tint);
@@ -402,13 +488,13 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          int span = size * 9 / 10;
          int cross = span * 2 / 3;
          int gutter = MAX(1, span / 24);
-         int game = (span - gutter) * ozone_game_share(settings) / 100;
+         int game = (span - gutter) * share / 100;
          int pane;
          for (pane = 0; pane < 2; pane++)
          {
             int length = pane ? span - gutter - game : game;
             int start = pane ? game + gutter : 0;
-            int offset = (settings->bools.media_player_swap_panes
+            int offset = (swap
                   ? span - start - length : start) - span / 2;
             int x = cx + (wide ? offset : -cross / 2);
             int y = cy + (wide ? -cross / 2 : offset);
@@ -451,6 +537,12 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       else
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, glyph, cx,
                c.y + (label_y - c.y - line / 2) / 2, MAX(1, size), tint);
+#if OZONE_VIEW_MODES == 4
+      if (editing && (unsigned)i == editing)
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_EDIT,
+               c.x + c.w - line, c.y + line, line * 3 / 2, accent);
+      else
+#endif
       if (checked)
          ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_CHECK,
                c.x + c.w - line, c.y + line, line * 3 / 2, tint);

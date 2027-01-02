@@ -1195,6 +1195,13 @@ struct ozone_handle
    ozone_home_t home;
    int net_press;
    int views_column, views_columns, views_focus;
+#ifdef HAVE_GFX_WIDGETS
+   struct
+   {
+      unsigned mode, share, corner, divisor;
+      bool swap;
+   } views_edit;
+#endif
    unsigned net_scale[3];
 #ifdef HAVE_OVERLAY
    ozone_pad_preview_t pad_previews[12];
@@ -13878,6 +13885,12 @@ static int ozone_menu_entry_action(
       menu_main_input(&ozone->classic_editor, action);
       return 0;
    }
+#ifdef HAVE_GFX_WIDGETS
+   if (ozone->views_edit.mode && ozone_views_open(ozone)
+         && !ozone->more_open && !menu_input_dialog_get_display_kb()
+         && ozone_views_edit_action(ozone, action))
+      return 0;
+#endif
    if (ozone->player.active && !ozone->more_open && !ozone->home.context.count
          && !menu_input_dialog_get_display_kb() && ozone_player_action(ozone, action))
    {
@@ -16582,7 +16595,11 @@ static void ozone_render(void *data,
 #endif
    if (pointer_enabled && ozone_views_open(ozone))
    {
-      if (!ozone->player.focus)
+      if (!ozone->player.focus
+#ifdef HAVE_GFX_WIDGETS
+            && !ozone->views_edit.mode
+#endif
+         )
       {
          ozone->views_columns = 0;
          ozone_net_focus(ozone, ozone_views_hit(ozone,
@@ -20234,6 +20251,9 @@ static void ozone_populate_entries(
    if (!ozone)
       return;
 
+#ifdef HAVE_GFX_WIDGETS
+   ozone->views_edit.mode = 0;
+#endif
 #ifdef HAVE_OVERLAY
    {
       unsigned cell;
@@ -20638,6 +20658,7 @@ static void ozone_populate_entries(
 static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
 {
 #ifdef HAVE_GFX_WIDGETS
+   ozone->views_edit.mode = 0;
    if (menu_on)
       ozone_side_set_layout(0);
    else if (ozone->player.active && runloop_content_loaded()
@@ -21442,6 +21463,17 @@ static int ozone_pointer_up(void *userdata,
    {
       int hit = ozone_views_hit(ozone, x, y);
       int press = ozone->net_press - 1;
+#ifdef HAVE_GFX_WIDGETS
+      if (ozone->views_edit.mode)
+      {
+         ozone->net_press = 0;
+         if (hit == press && (gesture == MENU_INPUT_GESTURE_TAP
+               || gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
+            ozone_views_edit_action(ozone, hit == (int)ozone->views_edit.mode
+                  ? MENU_ACTION_OK : MENU_ACTION_CANCEL);
+         return 0;
+      }
+#endif
       ozone->views_columns = 0;
       ozone->net_press = 0;
       if (hit >= 0 && hit == press && (gesture == MENU_INPUT_GESTURE_TAP
