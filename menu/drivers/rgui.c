@@ -7458,7 +7458,23 @@ static void rgui_quick_text(void *data, int x, int y, int width, const char *s, 
    width = MIN(width, (int)VIDEO_SCALE_W(dims)-x);
    if (width <= 0 || !rgui->font_width_stride)
       return;
-   utf8cpy(line, sizeof(line), s, width/rgui->font_width_stride);
+   if (role == QUICK_HINT)
+   {
+      gfx_animation_ctx_ticker_t ticker = {0};
+      ticker.len       = width / rgui->font_width_stride;
+      if (!ticker.len)
+         return;
+      ticker.idx       = anim_get_ptr()->ticker_idx;
+      ticker.type_enum = (enum gfx_animation_ticker_type)config_get_ptr()->uints.menu_ticker_type;
+      ticker.spacer    = RGUI_TICKER_SPACER;
+      ticker.s         = line;
+      ticker.s_len     = sizeof(line);
+      ticker.str       = s;
+      ticker.selected  = true;
+      gfx_animation_ticker(&ticker);
+   }
+   else
+      utf8cpy(line, sizeof(line), s, width/rgui->font_width_stride);
    rgui_blit_line(rgui, x, y + MAX(0,(row-(int)rgui->font_height_stride)/2), line,
          role == QUICK_ACCENT ? rgui->colors.hover_color : rgui->colors.normal_color,
          rgui->colors.shadow_color);

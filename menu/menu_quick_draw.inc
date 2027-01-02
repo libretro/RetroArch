@@ -722,6 +722,6 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
       }
    }
    else if (*footer)
-      canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,footer,QUICK_TEXT);
+      canvas->text(data,u/2,(QUICK_ROWS+1)*u,q->left+q->width-u,footer,QUICK_HINT);
 }
 #endif

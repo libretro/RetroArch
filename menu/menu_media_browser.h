@@ -187,7 +187,7 @@ void menu_tiles_reset(void);
 #ifdef HAVE_RGUI
 enum menu_quick_color
 {
-   QUICK_BACKGROUND, QUICK_TILE, QUICK_SELECTED, QUICK_TEXT, QUICK_ACCENT
+   QUICK_BACKGROUND, QUICK_TILE, QUICK_SELECTED, QUICK_TEXT, QUICK_ACCENT, QUICK_HINT
 };
 typedef struct menu_quick_canvas
 {
