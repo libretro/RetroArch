@@ -2070,8 +2070,8 @@ static void *dk3d_font_init(void *data, const char *font_path,
    if (!f)
       return NULL;
    if (     !(f->dk = (dk3d_t*)data)
-         || !font_renderer_create_default(&f->drv, &f->data, font_path,
-            font_size, FONT_ATLAS_FORMAT_A8))
+         || !font_renderer_create_with_preload(&f->drv, &f->data, font_path,
+            font_size, FONT_ATLAS_FORMAT_A8, false))
    {
       free(f);
       return NULL;
@@ -2105,11 +2105,8 @@ static void dk3d_font_free(void *data, bool is_threaded)
 static bool dk3d_font_upload(dk3d_font_t *f)
 {
    dk3d_t *dk               = f->dk;
-   struct font_atlas *a     = f->drv->get_atlas(f->data);
+   struct font_atlas *a     = f->atlas;
    unsigned dims, i, n;
-   f->atlas = a;
-   if (!a || !a->buffer || !a->width || !a->height)
-      return false;
    dims = VIDEO_SCALE_PACK(a->width, a->height);
    if (!f->tex || f->tex_dims != dims)
    {
@@ -2168,8 +2165,8 @@ static unsigned dk3d_font_emit(dk3d_font_t *f, float *v, const char *msg,
    const char *end = msg + len;
    unsigned sw     = VIDEO_SCALE_W(f->dk->surface_dims);
    unsigned sh     = VIDEO_SCALE_H(f->dk->surface_dims);
-   float iw        = 1.0f / (float)VIDEO_SCALE_W(f->tex_dims);
-   float ih        = 1.0f / (float)VIDEO_SCALE_H(f->tex_dims);
+   float iw        = 1.0f / (float)f->atlas->width;
+   float ih        = 1.0f / (float)f->atlas->height;
    int dx = 0, dy  = 0;
    unsigned n      = 0;
    while (msg < end)
@@ -2238,7 +2235,9 @@ static void dk3d_font_render_msg(void *userdata, void *data,
 
    if (!dk || !f || !dk->recording || !msg || !msg_len)
       return;
-   if (!dk3d_font_upload(f))
+   /* Resolve any pending growth before computing texture coordinates. */
+   f->atlas = f->drv->get_atlas(f->data);
+   if (!f->atlas || !f->atlas->buffer || !f->atlas->width || !f->atlas->height)
       return;
    font_driver_resolve_params(params, &rp);
    /* Premultiplied, as the coverage is */
@@ -2300,7 +2299,9 @@ static void dk3d_font_render_msg(void *userdata, void *data,
       else
          p++;
    }
-   if (!n)
+   /* Layout may have rasterized new glyphs. Upload them once before
+    * the draw, using the same atlas dimensions as the vertices. */
+   if (!n || !dk3d_font_upload(f))
       return;
    dk3d_draw_bind(dk);
    dk3d_draw_blend(dk, DK3D_BLEND_PREMULT);

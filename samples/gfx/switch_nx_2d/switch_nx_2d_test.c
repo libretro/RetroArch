@@ -1557,27 +1557,37 @@ static struct font_line_metrics metrics = { 8.0f, 6.0f, 2.0f };
 static void *fake_init(uint8_t *d, size_t l, unsigned f, float s,
       enum font_atlas_format fmt) { (void)d; (void)l; (void)f; (void)s; (void)fmt; return &atlas; }
 static struct font_atlas *fake_atlas(void *d) { (void)d; return &atlas; }
-static const struct font_glyph *fake_glyph(void *d, uint32_t c) { (void)d; (void)c; return &glyph; }
+static const struct font_glyph *fake_glyph(void *d, uint32_t c)
+{
+   (void)d;
+   if (c != '?' && !atlas_px[8])
+   {
+      unsigned x, y;
+      for (y = 0; y < 4; y++)
+         for (x = 0; x < 4; x++)
+            atlas_px[y * 16 + 8 + x] = x < 2 ? 255 : 128;
+      atlas.dirty = true;
+   }
+   return &glyph;
+}
 static void fake_free(void *d) { (void)d; }
 static void fake_metrics(void *d, struct font_line_metrics **m) { (void)d; *m = &metrics; }
 static const font_renderer_driver_t fake_font = {
    fake_init, fake_atlas, fake_glyph, fake_free, NULL, "fake",
    fake_metrics
 };
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *path, unsigned size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
-   unsigned x, y;
+   if (preload_ascii)
+      return 0;
    (void)path; (void)size; (void)fmt;
    memset(atlas_px, 0, sizeof(atlas_px));
-   for (y = 0; y < 4; y++)
-      for (x = 0; x < 4; x++)
-         atlas_px[y * 16 + 8 + x] = x < 2 ? 255 : 128;
    atlas.buffer    = atlas_px;
    atlas.width     = 16;
    atlas.height    = 8;
-   atlas.dirty     = true;
+   atlas.dirty     = false;
    atlas.dirty_xy0 = VIDEO_SCALE_PACK(0, 0);
    atlas.dirty_xy1 = VIDEO_SCALE_PACK(16, 8);
    glyph.dims          = VIDEO_SCALE_PACK(4, 4);
@@ -1924,6 +1934,7 @@ static void lane_text(void)
 {
    switch_video_t *sw = driver_new(PANEL_W, PANEL_H, true);
    uint32_t t, half;
+   char line[66];
    memset(&next_rp, 0, sizeof(next_rp));
    next_rp.x          = 100.0f / (float)PANEL_W;
    next_rp.y          = 1.0f - 200.0f / (float)PANEL_H;
@@ -1947,6 +1958,12 @@ static void lane_text(void)
    CHECK(at(sw, 105, 199) == 0x00ffff, "second glyph: %06x", at(sw, 105, 199));
    CHECK(at(sw, 101, 201) == 0 && at(sw, 100, 195) == 0,
          "text outside its box");
+   /* The pen continues across the bounded run of cached glyphs. */
+   memset(line, 'A', sizeof(line) - 1);
+   line[sizeof(line) - 1] = 0;
+   next_rp.drop_alpha = 0.0f;
+   video_switch.frame(sw, NULL, 0, 2, 0, line, &vfi);
+   CHECK(at(sw, 100 + 64 * 5, 196) == 0x00ffff, "lost the 65th glyph");
    driver_free(sw);
    printf("[pass] text: coverage, colour, shadow, advance\n");
 }

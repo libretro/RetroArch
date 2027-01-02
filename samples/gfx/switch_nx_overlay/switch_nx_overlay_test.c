@@ -97,10 +97,11 @@ void font_driver_resolve_params(const struct font_params *params,
    (void)params;
    memset(out, 0, sizeof(*out));
 }
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *font_path, unsigned font_size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
+   (void)preload_ascii;
    (void)drv; (void)handle; (void)font_path; (void)font_size; (void)fmt;
    return 0;
 }
