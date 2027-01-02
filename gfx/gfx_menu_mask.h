@@ -6,10 +6,24 @@
 #include <retro_inline.h>
 #include <formats/image.h>
 
+/* Compact button masks reserve room for the ordinary load. Expand
+ * backwards so a rejected upload never needs another allocation. */
+static INLINE void gfx_menu_mask_expand(const struct texture_image *image)
+{
+   uint32_t *pixels = image->pixels;
+   const uint8_t *mask = (const uint8_t*)pixels;
+   unsigned j = image->width * image->height;
+   while (j)
+   {
+      j--;
+      pixels[j] = ((uint32_t)mask[j] << 24) | 0xffffffu;
+   }
+}
+
 /* Immutable menu sprites only. A single channel can reproduce white
  * masks exactly, including the RGB of transparent texels at the edges.
  * Keep the caller's pixels intact for the ordinary load on any failure. */
-static unsigned gfx_menu_mask_size(const struct texture_image *images,
+static INLINE unsigned gfx_menu_mask_size(const struct texture_image *images,
       unsigned count)
 {
    unsigned i, size;
@@ -29,7 +43,7 @@ static unsigned gfx_menu_mask_size(const struct texture_image *images,
 
 /* Size is validated by gfx_menu_mask_size(). Only commit the upload
  * if every slot is white. Pitch may include GPU row padding. */
-static bool gfx_menu_mask_write(const struct texture_image *images,
+static INLINE bool gfx_menu_mask_write(const struct texture_image *images,
       unsigned count, unsigned size, uint8_t *coverage, unsigned pitch, bool r8)
 {
    unsigned i, y, j;

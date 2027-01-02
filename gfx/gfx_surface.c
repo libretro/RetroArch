@@ -26,6 +26,7 @@
 #endif
 
 #include "gfx_surface.h"
+#include "gfx_menu_mask.h"
 #include "gfx_instrument.h"
 #include "../tasks/tasks_internal.h"
 #if !defined(GFX_SURFACE_ONLY) || defined(GFX_SURFACE_WITH_PLAYER)
@@ -679,7 +680,8 @@ static void gfx_surface_done(void *user, uintptr_t handle)
       }
    }
    else if (s->node.kind == VIDEO_THREAD_ASYNC_LOAD
-         || s->node.kind == VIDEO_THREAD_ASYNC_MASK)
+         || s->node.kind == VIDEO_THREAD_ASYNC_MASK
+         || s->node.kind == VIDEO_THREAD_ASYNC_COVERAGE)
    {
       /* A compressed payload was only lent to the upload */
       s->img.compressed = NULL;
@@ -727,10 +729,11 @@ static void gfx_surface_done(void *user, uintptr_t handle)
                   && (!handle || s->node.dropped))
              || (handle && s->texture_filter != s->filter)))
    {
-      s->node.kind = (   !s->can_update || s->texture_filter != s->filter
-            || s->filter == TEXTURE_FILTER_MIPMAP_LINEAR
-            || s->filter == TEXTURE_FILTER_MIPMAP_NEAREST)
-         ? VIDEO_THREAD_ASYNC_LOAD : VIDEO_THREAD_ASYNC_UPDATE;
+      if (s->node.kind != VIDEO_THREAD_ASYNC_COVERAGE)
+         s->node.kind = (   !s->can_update || s->texture_filter != s->filter
+               || s->filter == TEXTURE_FILTER_MIPMAP_LINEAR
+               || s->filter == TEXTURE_FILTER_MIPMAP_NEAREST)
+            ? VIDEO_THREAD_ASYNC_LOAD : VIDEO_THREAD_ASYNC_UPDATE;
       s->node.img = &s->img;
       s->node.handle = s->node.kind == VIDEO_THREAD_ASYNC_UPDATE ? s->handle : 0;
       s->node.filter = s->filter;
@@ -798,16 +801,10 @@ static void gfx_surface_done(void *user, uintptr_t handle)
 #endif
 
 #ifdef HAVE_THREADS
-/* Post the GPU-native payload @img carries to the video thread as a
- * load. The descriptor travels in the surface; the payload is read
- * until the completion. False when the wrapper would not take it. */
-static bool gfx_surface_post_compressed(gfx_surface_t *s,
-      const struct texture_image *img)
+/* Post an immutable payload retained by the surface until completion. */
+static bool gfx_surface_post_still_load(gfx_surface_t *s, uint8_t kind)
 {
-   s->img              = *img;
-   s->img.pixels       = NULL;
-   s->img.planar       = NULL;
-   s->node.kind        = VIDEO_THREAD_ASYNC_LOAD;
+   s->node.kind        = kind;
    s->node.img         = &s->img;
    s->node.handle      = 0;
    s->node.filter      = s->filter;
@@ -827,6 +824,17 @@ static bool gfx_surface_post_compressed(gfx_surface_t *s,
       s->inflight_slot = 0;
       return true;
    }
+   return false;
+}
+
+static bool gfx_surface_post_compressed(gfx_surface_t *s,
+      const struct texture_image *img)
+{
+   s->img              = *img;
+   s->img.pixels       = NULL;
+   s->img.planar       = NULL;
+   if (gfx_surface_post_still_load(s, VIDEO_THREAD_ASYNC_LOAD))
+      return true;
    s->img.compressed   = NULL;
    return false;
 }
@@ -1635,6 +1643,33 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
       return true;
    image_texture_free(&img);
    return false;
+}
+
+bool gfx_surface_take_coverage(gfx_surface_t *s, struct texture_image *img)
+{
+   if (!s || !img || !img->pixels || !img->width || !img->height)
+      return false;
+#ifdef HAVE_THREADS
+   if (!s->handle && !s->inflight && !s->num_slots
+         && video_driver_thread_wrapper_active() && task_is_on_main_thread())
+   {
+      s->img          = *img;
+      s->dims         = VIDEO_SCALE_PACK(img->width, img->height);
+      s->payload      = img->pixels;
+      s->payload_free = free;
+      if (gfx_surface_post_still_load(s, VIDEO_THREAD_ASYNC_COVERAGE))
+      {
+         img->pixels = NULL;
+         return true;
+      }
+      s->payload      = NULL;
+      s->payload_free = NULL;
+      s->img.pixels   = NULL;
+   }
+#endif
+   gfx_menu_mask_expand(img);
+   s->menu_mask = 1;
+   return gfx_surface_take_image(s, img);
 }
 
 bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)

@@ -380,6 +380,10 @@ unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
       struct texture_image *imgs, unsigned count, gfx_surface_load_set_t load_set);
 #endif
 
+/* Fresh button still, same ownership as take_image. The first width *
+ * height bytes hold R8 coverage in a malloc'd RGBA-sized buffer. */
+bool gfx_surface_take_coverage(gfx_surface_t *s, struct texture_image *img);
+
 /* gfx_surface_submit_image for an image the caller keeps: the pixels
  * move to the surface and @img is left without them, for the caller
  * to free as before. Main thread. */

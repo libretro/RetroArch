@@ -35,6 +35,7 @@
 #include "../gfx/video_shader_parse.h"
 #include "../gfx/gfx_display.h"
 #include "../gfx/gfx_surface.h"
+#include "../gfx/gfx_menu_mask.h"
 #ifdef HAVE_AUDIOMIXER
 #include "../gfx/gfx_music_player.h"
 #endif
@@ -995,16 +996,7 @@ static bool menu_icon_load_coverage(const struct texture_image *images,
       return true;
 
    for (i = 0; i < count; i++)
-   {
-      uint32_t *pixels = images[i].pixels;
-      const uint8_t *mask = (const uint8_t*)pixels;
-      unsigned j = images[i].width * images[i].height;
-      while (j)
-      {
-         j--;
-         pixels[j] = ((uint32_t)mask[j] << 24) | 0xffffffu;
-      }
-   }
+      gfx_menu_mask_expand(&images[i]);
    return menu_icon_load_masks(images, count, filter, ids);
 }
 

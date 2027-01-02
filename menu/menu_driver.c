@@ -23758,6 +23758,12 @@ void menu_button_textures_init(void)
          img.pixels = pixels ? pixels : (uint32_t*)malloc(size * size * sizeof(uint32_t));
          if (!img.pixels)
             continue;
+         if (threaded)
+         {
+            memcpy(img.pixels, mask, size * size);
+            pending[level][id] = img.pixels;
+            continue;
+         }
          img.width = img.height = size;
          img.supports_rgba = rgba;
          for (i = 0; i < size * size; i++)
@@ -23765,8 +23771,6 @@ void menu_button_textures_init(void)
          if (pixels)
             gfx_surface_submit_image_now_borrowed(
                   gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img);
-         else if (threaded)
-            pending[level][id] = img.pixels;
          else if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
             image_texture_free(&img);
       }
@@ -23784,9 +23788,7 @@ void menu_button_textures_init(void)
                img.pixels = pending[level][id];
                img.width = img.height = MENU_BUTTON_SIZE >> level;
                img.supports_rgba = rgba;
-               if (surface)
-                  surface->menu_mask = 1;
-               if (!gfx_surface_take_image(surface, &img))
+               if (!gfx_surface_take_coverage(surface, &img))
                   image_texture_free(&img);
             }
    for (level = 0; level < ARRAY_SIZE(batches); level++)

@@ -35,6 +35,7 @@
 #include "video_driver.h"
 #include "video_display_server.h"
 #include "video_thread_wrapper.h"
+#include "gfx_menu_mask.h"
 #include "../record/record_driver.h"
 #include "../record/record_fit.h"
 #include "gfx_instrument.h"
@@ -1573,6 +1574,7 @@ static bool video_thread_handle_packet(
                      VIDEO_THREAD_ASYNC_NEXT(n);
                   if (     (   n->kind == VIDEO_THREAD_ASYNC_UPDATE
                             || (!i && (   n->kind == VIDEO_THREAD_ASYNC_LOAD
+                                       || n->kind == VIDEO_THREAD_ASYNC_COVERAGE
                                        || n->made)))
                         && n->handle
                         && thr->poke && thr->poke->unload_texture
@@ -2427,23 +2429,40 @@ static void video_thread_lend_forget(thread_video_t *thr, uintptr_t id)
 }
 
 /* Only combine adjacent immutable sprites already in this drain.
- * Never wait for more work. Convert the nodes to ordinary loads before
- * publishing them, including when a driver declines the group. */
+ * Never wait for more work. Keep the compact kind on success so a
+ * filter change before completion can resubmit the same bytes. */
 static unsigned video_thread_load_masks(thread_video_t *thr,
       video_thread_async_load_t *first, uintptr_t *ids)
 {
    struct texture_image images[8];
    video_thread_async_load_t *n = first;
    unsigned count = 0;
-   while (n && n->kind == VIDEO_THREAD_ASYNC_MASK
+   bool compact = first->kind == VIDEO_THREAD_ASYNC_COVERAGE;
+   unsigned kind = first->kind;
+   while (n && n->kind == kind
          && n->filter == first->filter && count < ARRAY_SIZE(images))
    {
       const struct texture_image *img = (const struct texture_image*)n->img;
       if (count && img->width != images[0].width)
          break;
       images[count++] = *img;
-      n->kind = VIDEO_THREAD_ASYNC_LOAD;
+      if (!compact)
+         n->kind = VIDEO_THREAD_ASYNC_LOAD;
       n = VIDEO_THREAD_ASYNC_NEXT(n);
+   }
+   if (compact)
+   {
+      unsigned i;
+      if (thr->driver_data && thr->poke && thr->poke->load_menu_masks
+            && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids, true))
+         return count;
+      n = first;
+      for (i = 0; i < count; i++)
+      {
+         gfx_menu_mask_expand(&images[i]);
+         n->kind = VIDEO_THREAD_ASYNC_LOAD;
+         n = VIDEO_THREAD_ASYNC_NEXT(n);
+      }
    }
    if (count > 1 && thr->driver_data && thr->poke && thr->poke->load_menu_masks
          && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids, false))
@@ -2539,7 +2558,8 @@ static void video_thread_async_run(thread_video_t *thr)
           * list never passes through it. */
          GFX_INSTR_INC(GFX_INSTR_TEX_LOAD);
          n->handle = 0;
-         if (n->kind == VIDEO_THREAD_ASYNC_MASK)
+         if (mask_index == mask_count && (n->kind == VIDEO_THREAD_ASYNC_MASK
+                  || n->kind == VIDEO_THREAD_ASYNC_COVERAGE))
          {
             mask_count = video_thread_load_masks(thr, n, masks);
             mask_index = 0;
