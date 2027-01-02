@@ -5899,6 +5899,7 @@ typedef struct metal_views
    video_views_own_t     own;
    metal_view_chain_t *media_chain;
    bool media_shader_enabled, media_shader_attempted;
+   bool rect_tried, media_rect16_tried;
    __unsafe_unretained id<MTLRenderPipelineState> media_rect16;
    metal_views_texture_t canvas;
    metal_views_texture_t ui;
@@ -5953,7 +5954,8 @@ static void metal_views_draw_direct(metal_views_t *vs,
       bool nearest);
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      id<MTLRenderPipelineState> pipeline);
 static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,
       const struct metal_views_draw *d, const metal_view_chain_t *c);
 static void metal_views_alpha(metal_views_t *vs,
@@ -5985,7 +5987,8 @@ static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
 #define VV_DRAW                         struct metal_views_draw
 #define VV_DIRECT(p, d, v, r, c, n) \
    metal_views_draw_direct(p, d, v, r, c, n)
-#define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c)
+#define VV_PASS(p, d, f, r, c, a) \
+   metal_views_draw_pass(p, d, f, r, c, (p)->alpha ? (p)->rect_blend : (p)->rect)
 #define VV_ALPHA(p, d, a)               metal_views_alpha(p, d, a)
 #define VV_FILL(p, d, c, a)             metal_views_fill(p, d, c, a)
 #define VV_TARGET                       metal_views_texture_t
@@ -6006,8 +6009,6 @@ static bool metal_views_allowed(const metal_views_t *vs)
 
 static void metal_views_release(metal_views_t *vs)
 {
-   RARCH_STRUCT_ASSIGN(vs->media_rect16, nil);
-   RARCH_STRUCT_ASSIGN(vs->rect,       nil);
    RARCH_STRUCT_ASSIGN(vs->rect_blend, nil);
    RARCH_STRUCT_ASSIGN(vs->fill,       nil);
    RARCH_STRUCT_ASSIGN(vs->layer,      nil);
@@ -6053,6 +6054,34 @@ static id<MTLRenderPipelineState> metal_views_pipeline(id<MTLDevice> device,
          MTLPixelFormatBGRA8Unorm);
 }
 
+/* Media uses a single opaque rectangle. Share the SDR pipeline with
+ * views without building the rest of the views compositor. */
+static id<MTLRenderPipelineState> metal_views_rect_pipeline(
+      metal_views_t *vs, bool hdr)
+{
+   id<MTLLibrary> lib = vs->context->library;
+   if (!lib)
+      return nil;
+   if (hdr)
+   {
+      if (!vs->media_rect16_tried)
+      {
+         vs->media_rect16_tried = true;
+         RARCH_STRUCT_ASSIGN(vs->media_rect16, metal_views_pipeline_format(
+                  vs->device, lib, @"views_media", MTLBlendFactorOne,
+                  MTLBlendFactorZero, MTLPixelFormatRGBA16Float));
+      }
+      return vs->media_rect16;
+   }
+   if (!vs->rect_tried)
+   {
+      vs->rect_tried = true;
+      RARCH_STRUCT_ASSIGN(vs->rect, metal_views_pipeline(vs->device, lib,
+               @"views_rect", MTLBlendFactorOne, MTLBlendFactorZero));
+   }
+   return vs->rect;
+}
+
 /* The pipelines views draw with, made on first use: most sessions never
  * draw views. */
 static void metal_views_init(metal_views_t *vs)
@@ -6060,13 +6089,8 @@ static void metal_views_init(metal_views_t *vs)
    id<MTLLibrary> lib = vs->context->library;
 
    vs->tried = true;
-   if (lib)
+   if (lib && metal_views_rect_pipeline(vs, false))
    {
-      RARCH_STRUCT_ASSIGN(vs->rect, metal_views_pipeline(vs->device, lib,
-               @"views_rect", MTLBlendFactorOne, MTLBlendFactorZero));
-      RARCH_STRUCT_ASSIGN(vs->media_rect16, metal_views_pipeline_format(vs->device, lib,
-               @"views_media", MTLBlendFactorOne, MTLBlendFactorZero,
-               MTLPixelFormatRGBA16Float));
       RARCH_STRUCT_ASSIGN(vs->anaglyph, metal_views_pipeline(vs->device, lib,
                @"views_anaglyph", MTLBlendFactorOne, MTLBlendFactorZero));
       RARCH_STRUCT_ASSIGN(vs->interlaced, metal_views_pipeline(vs->device,
@@ -6188,7 +6212,8 @@ static void metal_views_draw_direct(metal_views_t *vs,
  * placement, or the render target it drew into placed there */
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      id<MTLRenderPipelineState> pipeline)
 {
    id<MTLTexture> final = metal_view_chain_final(c);
 
@@ -6196,7 +6221,7 @@ static void metal_views_draw_pass(metal_views_t *vs,
    {
       float tw = (float)final.width;
       float th = (float)final.height;
-      [d->rce setRenderPipelineState:vs->alpha ? vs->rect_blend : vs->rect];
+      [d->rce setRenderPipelineState:pipeline];
       [d->rce setFragmentTexture:final atIndex:0];
       [d->rce setFragmentSamplerState:metal_views_final_sampler(vs, d, c)
                               atIndex:0];
@@ -7376,6 +7401,8 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
    metal_vv_own_clear(&_views, &_views.own, &_views.chains);
 #endif
    metal_views_release(&_views);
+   RARCH_STRUCT_ASSIGN(_views.media_rect16, nil);
+   RARCH_STRUCT_ASSIGN(_views.rect, nil);
    metal_menu_free(&_menu);
    metal_display_free(&_display);
 #ifdef HAVE_OVERLAY
@@ -12539,7 +12566,7 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
    struct metal_views_draw draw;
    video_views_rect_t rect;
    float colour[16] = {0};
-   id<MTLRenderPipelineState> saved;
+   id<MTLRenderPipelineState> pipeline;
    if (!md || !texture || !vs->media_shader_enabled || !md.frameView->shader)
       return false;
    if (md.context->hdr_enabled && texture.texture.pixelFormat == MTLPixelFormatRGBA16Float
@@ -12550,8 +12577,8 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
       vs->media_chain = metal_main_view_chain_new_media(md.frameView, YES);
    }
    if (!vs->media_chain) return false;
-   if (!vs->tried) metal_views_init(vs);
-   if (vs->failed || (md.context->hdr_enabled && !vs->media_rect16)) return false;
+   pipeline = metal_views_rect_pipeline(vs, md.context->hdr_enabled);
+   if (!pipeline) return false;
    memset(&view, 0, sizeof(view));
    view.width = VIDEO_SCALE_W(source_dims);
    view.height = VIDEO_SCALE_H(source_dims);
@@ -12571,17 +12598,14 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
    rect.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), (int)VIDEO_SCALE_H(video_dims)
          - VIDEO_POS_Y(pos) - (int)VIDEO_SCALE_H(dims));
    rect.dims = dims;
-   saved = vs->rect;
    if (md.context->hdr_enabled)
    {
-      vs->rect = vs->media_rect16;
       hdr_viewer_colour_rows(colour, true, metal_context_hdr_menu_nits(md.context),
             metal_context_hdr_expand_gamut(md.context));
       colour[12] = (float)metal_main_view_viewer_output_mode(md.frameView);
       [draw.rce setFragmentBytes:colour length:sizeof(colour) atIndex:1];
    }
-   metal_views_draw_pass(vs, &draw, vs->media_chain, &rect, &rect);
-   vs->rect = saved;
+   metal_views_draw_pass(vs, &draw, vs->media_chain, &rect, &rect, pipeline);
    return true;
 }
 
