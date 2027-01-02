@@ -650,7 +650,7 @@ unsigned menu_icon_limit(size_t count)
 
 /* A single ink needs only a coverage average. Include transparent
  * pixels in the colour check to preserve their RGB on empty blocks.
- * Keep the two common scales constant in the inner loops. */
+ * Keep the common scales constant in the inner loops. */
 static bool menu_icon_reduce_mask(uint32_t *p, unsigned w, unsigned h,
       unsigned step)
 {
@@ -677,6 +677,19 @@ static bool menu_icon_reduce_mask(uint32_t *p, unsigned w, unsigned h,
             unsigned a = (row[x] >> 24) + (row[x + 1] >> 24)
                        + (row[x + w] >> 24) + (row[x + w + 1] >> 24);
             *out++ = rgb | (((a + 2) >> 2) << 24);
+         }
+      }
+      else if (step == 3)
+      {
+         for (x = 0; x < w; x += 3)
+         {
+            unsigned i, a = 0;
+            for (i = 0; i < 3; i++)
+            {
+               const uint32_t *q = row + x + i * w;
+               a += (q[0] >> 24) + (q[1] >> 24) + (q[2] >> 24);
+            }
+            *out++ = rgb | (((a + 4) / 9) << 24);
          }
       }
       else
@@ -707,7 +720,7 @@ void menu_icon_reduce(struct texture_image *image, unsigned limit)
    uint32_t *p = image->pixels, *out = p;
    if (step <= 1 || !w || !h || w % step || h % step)
       return;
-   if ((step == 2 || step == 4) && menu_icon_reduce_mask(p, w, h, step))
+   if (step <= 4 && menu_icon_reduce_mask(p, w, h, step))
    {
       image->width  /= step;
       image->height /= step;
@@ -871,7 +884,13 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
       menu_icon_batch_t *batch;
       unsigned capacity = 8 * canvas_pixels;
       if (!parallel && capacity > 512 * 512)
-         capacity = 512 * 512;
+      {
+         /* Only the current raster needs a full canvas. Leave room
+          * for seven reduced icons at either the list or grid limit.
+          * Larger images still flush before the next reservation. */
+         unsigned side = MAX(icon_policy.limit, icon_policy.grid_limit);
+         capacity = MIN(512 * 512, canvas_pixels + 7 * side * side);
+      }
       batch = (menu_icon_batch_t*)malloc(sizeof(*batch)
             + capacity * sizeof(uint32_t));
       if (batch)

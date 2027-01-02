@@ -5721,6 +5721,17 @@ static void xmb_test_icon_resolution(void)
          && mask[0] == 0x01123456 && mask[1] == 0x00123456
          && mask[2] == 0x00123456 && mask[3] == 0x40123456,
          "half-size masks preserve transparent RGB and round partial coverage");
+
+   for (i = 0; i < 18; i++)
+      mask[i] = 0x00123456;
+   mask[0] = 0x04123456;
+   mask[17] = 0x05123456;
+   image.width = 6;
+   image.height = 3;
+   menu_icon_reduce(&image, 2);
+   CHECK(image.width == 2 && image.height == 1
+         && mask[0] == 0x00123456 && mask[1] == 0x01123456,
+         "third-size masks round once across all nine samples");
 }
 
 static void xmb_test_translated_edges(void)
