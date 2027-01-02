@@ -3520,6 +3520,28 @@ static void check_video_views(ozone_handle_t *ozone)
             "Reopening the menu restores the full viewport");
       CHECK(!ozone_game_media_showing() && ozone->player.active,
             "Reopening the menu retains playback without a second picture");
+#if OZONE_VIEW_MODES == 4
+      {
+         unsigned saved_corner = settings->uints.media_player_pip_corner;
+         settings->uints.media_player_pip_corner = 0;
+         menu->selection_ptr = 1;
+         for (i = 0; i <= 4; i++)
+         {
+            unsigned x, y, corner = i % 4;
+            CHECK(ozone_views_action(ozone, MENU_ACTION_OK)
+                  && ozone_pip_corner(settings) == corner, "Cycle all four inset corners");
+            ozone_player_toggle(ozone, false);
+            CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1200,600), &media_first)
+                  == VIDEO_SCALE_PACK(1200,600), "Inset leaves the game viewport intact");
+            ozone_pip_position(retro_atomic_load_acquire_int(&ozone_side_visible)
+                  - OZONE_PIP_FIRST, 1200, 600, &x, &y);
+            CHECK(x == (corner == 1 || corner == 2 ? 20U : 780U)
+                  && y == (corner < 2 ? 390U : 10U), "Resume uses the preview corner");
+            ozone_player_toggle(ozone, true);
+         }
+         settings->uints.media_player_pip_corner = saved_corner;
+      }
+#endif
       if (!loaded)
          runloop->current_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
       ozone_player_action(ozone, MENU_ACTION_SCAN);

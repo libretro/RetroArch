@@ -87,6 +87,10 @@ static bool ozone_views_action(ozone_handle_t *ozone, enum menu_action action)
    if ((action == MENU_ACTION_OK || action == MENU_ACTION_SELECT) && i < OZONE_VIEW_MODES)
    {
       settings_t *settings = config_get_ptr();
+#if OZONE_VIEW_MODES == 4
+      if (i == 1 && ozone_views_mode(settings) == 1)
+         settings->uints.media_player_pip_corner = (ozone_pip_corner(settings) + 1) % 4;
+#endif
       if (i == 3 && ozone_views_mode(settings) == 3)
       {
          unsigned share = ozone_game_share(settings);
@@ -177,6 +181,10 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          help = i == 0 ? MSG_OZONE_VIEW_FULL_HELP : i == 1
                ? MSG_OZONE_VIEW_MENU_HELP : i == 2 ? MSG_OZONE_VIEW_QUEUE_HELP
                : MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SPLIT_GAME;
+#if OZONE_VIEW_MODES == 4
+         if (glyph == OZ_VIEW_MENU && checked)
+            help = MENU_ENUM_SUBLABEL_MEDIA_PLAYER_PIP_CORNER;
+#endif
          if (glyph == OZ_VIEW_GAME)
          {
             unsigned share = ozone_game_share(settings);
@@ -238,6 +246,26 @@ static void ozone_views_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       gfx_display_set_alpha(tint, checked ? 0.26f : focus ? 0.18f : 0.08f);
       ozone_grid_panel(ozone, disp, userdata, dims, matrix, c.x, c.y, c.w, c.h, tint);
       gfx_display_set_alpha(tint, 1.0f);
+#if OZONE_VIEW_MODES == 4
+      if (glyph == OZ_VIEW_MENU && checked && size >= 16)
+      {
+         int pw = size * 9 / 10, ph = size * 2 / 3;
+         int cy = c.y + (label_y - c.y - line / 2) / 2;
+         int left = cx - pw / 2, top = cy - ph / 2;
+         unsigned px, py;
+         ozone_pip_position(ozone_pip_corner(settings), pw, ph, &px, &py);
+         gfx_display_set_alpha(tint, 0.24f);
+         ozone_grid_panel(ozone, disp, userdata, dims, matrix, left, top, pw, ph, tint);
+         gfx_display_set_alpha(tint, 1.0f);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_VIEW_GAME,
+               cx, cy, ph / 2, tint);
+         ozone_grid_panel(ozone, disp, userdata, dims, matrix,
+               left + (int)px, top + (int)py, pw / 3, ph / 3, tint);
+         ozone_home_glyph(ozone, disp, userdata, dims, matrix, OZ_HOME_RESUME,
+               left + (int)px + pw / 6, top + (int)py + ph / 6, ph / 3, base);
+      }
+      else
+#endif
       if (glyph == OZ_VIEW_GAME && size >= 16)
       {
          bool wide = w >= h;

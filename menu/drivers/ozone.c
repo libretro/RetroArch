@@ -703,28 +703,47 @@ static unsigned ozone_game_share(const settings_t *settings)
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
 
-enum { OZONE_MEDIA_FIRST = 0x100 };
+enum { OZONE_PIP_FIRST = 1, OZONE_PIP_LAST = 4, OZONE_MEDIA_FIRST = 0x100 };
 
-/* 0 hidden, 1 inset, 30..70 game percentage with optional order bit.
+static unsigned ozone_pip_corner(const settings_t *settings)
+{
+   unsigned corner = settings->uints.media_player_pip_corner;
+   return corner < 4 ? corner : 0;
+}
+
+/* Clockwise from bottom right. The card and player use the same anchors. */
+static void ozone_pip_position(unsigned corner, unsigned w, unsigned h,
+      unsigned *x, unsigned *y)
+{
+   *x = corner == 1 || corner == 2 ? w / 60 : w - w / 3 - w / 60;
+   *y = corner >= 2 ? h / 60 : h - h / 3 - h / 60;
+}
+
+/* 0 hidden, 1..4 inset corners, 30..70 game percentage with optional order bit.
  * Publish both in one atomic operation. Only a split changes the
  * cached game viewport. Publish before asking drivers to resize. */
 static void ozone_side_set_layout(int layout)
 {
    int old = retro_atomic_exchange_int(&ozone_side_visible, layout);
-   if (old != layout && (old > 1 || layout > 1))
+   if (old != layout && (old > OZONE_PIP_LAST || layout > OZONE_PIP_LAST))
       video_driver_apply_state_changes();
+}
+
+static unsigned ozone_side_area(unsigned dims, unsigned share, bool *media_first)
+{
+   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   *media_first = (share & OZONE_MEDIA_FIRST) != 0;
+   share &= ~OZONE_MEDIA_FIRST;
+   if (share <= OZONE_PIP_LAST || w < 2 || h < 2)
+      return dims;
+   return w >= h ? VIDEO_SCALE_PACK(MAX(1U, w * share / 100), h)
+                 : VIDEO_SCALE_PACK(w, MAX(1U, h * share / 100));
 }
 
 unsigned ozone_game_media_area(unsigned dims, bool *media_first)
 {
-   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   unsigned share = retro_atomic_load_acquire_int(&ozone_side_visible);
-   *media_first = (share & OZONE_MEDIA_FIRST) != 0;
-   share &= ~OZONE_MEDIA_FIRST;
-   if (share <= 1 || w < 2 || h < 2)
-      return dims;
-   return w >= h ? VIDEO_SCALE_PACK(MAX(1U, w * share / 100), h)
-                 : VIDEO_SCALE_PACK(w, MAX(1U, h * share / 100));
+   return ozone_side_area(dims, retro_atomic_load_acquire_int(&ozone_side_visible),
+         media_first);
 }
 #endif
 
@@ -12374,11 +12393,12 @@ void ozone_game_media_draw(video_frame_info_t *info)
 {
    unsigned w = VIDEO_SCALE_W(info->dims);
    unsigned h = VIDEO_SCALE_H(info->dims);
+   unsigned layout = retro_atomic_load_acquire_int(&ozone_side_visible);
    unsigned area, x, y;
    bool media_first;
-   if (!ozone_game_media_showing() || (info->menu_st_flags & MENU_ST_FLAG_ALIVE))
+   if (!layout || (info->menu_st_flags & MENU_ST_FLAG_ALIVE))
       return;
-   area = ozone_game_media_area(info->dims, &media_first);
+   area = ozone_side_area(info->dims, layout, &media_first);
    if (area != info->dims)
    {
       x = w >= h ? VIDEO_SCALE_W(area) : 0;
@@ -12388,8 +12408,8 @@ void ozone_game_media_draw(video_frame_info_t *info)
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
       return;
    }
-   gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media,
-         w - w / 3 - w / 60, h - h / 3 - h / 60,
+   ozone_pip_position(layout - OZONE_PIP_FIRST, w, h, &x, &y);
+   gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media, x, y,
          VIDEO_SCALE_PACK(w / 3, h / 3), GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
 }
@@ -20388,7 +20408,7 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
          && !runloop_is_content_switching())
    {
       const settings_t *settings = config_get_ptr();
-      int layout = 1;
+      int layout = OZONE_PIP_FIRST + (int)ozone_pip_corner(settings);
       if (settings->bools.media_player_split_game)
       {
          layout = (int)ozone_game_share(settings);
