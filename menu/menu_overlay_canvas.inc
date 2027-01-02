@@ -256,7 +256,8 @@ struct canvas_repeat
    unsigned batch_count, batch_pos, batch_done, batch_active;
    unsigned duplicates, unassigned, modified;
    unsigned batch_filter;
-   bool issue_target, no_match;
+   bool issue_target, no_match, reviewing;
+   unsigned review_pos, review_tool;
    unsigned conflict_options, conflict_pos;
    char conflict_label[256];
    char batch_label[192];
@@ -274,8 +275,16 @@ struct canvas_gap
    float a, b, c, d, cross;
 };
 
+#define CANVAS_REVIEW_ROWS 6
+struct canvas_review_row
+{
+   char name[96], before[96], after[96];
+   unsigned flags;
+};
+
 struct canvas_frame
 {
+   struct canvas_review_row review[CANVAS_REVIEW_ROWS];
    struct canvas_gap gaps[2];
    struct canvas_repeat repeat;
    struct canvas_layers layers;
@@ -766,6 +775,8 @@ static float overlay_canvas_grid_point(float position)
    return roundf(position * n) / n;
 }
 
+static void overlay_canvas_review_snapshot(struct canvas_frame *frame);
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -902,6 +913,8 @@ static void overlay_canvas_publish(void)
    frame->repeat.batch_count = 0;
    if (overlay_canvas.repeat.copies || overlay_canvas.repeat.direct || overlay_canvas.repeat.batch_count)
       frame->repeat = overlay_canvas.repeat;
+   if (frame->repeat.batch_count && frame->repeat.reviewing)
+      overlay_canvas_review_snapshot(frame);
    frame->align_tool = overlay_canvas.align_tool;
    frame->align_valid = frame->align_tool && overlay_canvas.align_valid;
    frame->snap_bar = overlay_canvas.snap_bar;
@@ -4877,7 +4890,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.pressed = down;
       overlay_canvas.delete_held = delete_down;
       overlay_canvas_batch_input(menu_st, action, press, down, right,
-            pointer_x, pointer_y, w, &view);
+            pointer_x, pointer_y, w, h, &view);
       return;
    }
    if (overlay_canvas.repeat.direct)
@@ -6466,6 +6479,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    bar = view.bar;
    if ((int)h <= bar || w < 1)
       return;
+   if (frame->repeat.batch_count && frame->repeat.reviewing)
+   {
+      overlay_canvas_review_draw(ctx, dims, rect, label, frame);
+      return;
+   }
    if ((frame->repeat.copies || frame->repeat.direct) && frame->repeat.picking)
    {
       overlay_canvas_picker_draw(ctx, dims, rect, label, &frame->repeat);

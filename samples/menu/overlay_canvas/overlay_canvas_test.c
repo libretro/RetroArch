@@ -2717,6 +2717,35 @@ static void check_pages(unsigned dims)
    overlay_canvas_free();
 }
 
+static void check_binding_review_pages(void)
+{
+   static struct canvas_frame frame;
+   struct canvas_bank bank = {0};
+   struct overlay_binding_edit edits[CANVAS_REVIEW_ROWS+2];
+   unsigned char flags[CANVAS_REVIEW_ROWS+2];
+   unsigned i;
+   bank.edits = edits;
+   bank.binding_flags = flags;
+   frame.bank = &bank;
+   frame.repeat.batch_count = ARRAY_SIZE(edits);
+   frame.repeat.modified = ARRAY_SIZE(edits)-1;
+   for (i = 0; i < ARRAY_SIZE(edits); i++)
+   {
+      edits[i].index = i;
+      flags[i] = i == 1 ? 0 : CANVAS_MODIFIED;
+      strcpy(edits[i].binding, i == ARRAY_SIZE(edits)-1 ? "retrok_z" : "x");
+   }
+   overlay_canvas_review_snapshot(&frame);
+   assert(!strcmp(frame.review[1].before, "a"));
+   assert(!strcmp(frame.review[CANVAS_REVIEW_ROWS-1].after, "x"));
+   frame.repeat.review_pos = CANVAS_REVIEW_ROWS;
+   overlay_canvas_review_snapshot(&frame);
+   assert(!strcmp(frame.review[0].before, "a"));
+   assert(!strcmp(frame.review[0].after, "retrok_z"));
+   overlay_canvas_review_draw(NULL, VIDEO_SCALE_PACK(600,400), paint, label, &frame);
+   frame.bank = NULL;
+}
+
 static void check_marquee_move(bool reverse)
 {
    unsigned selected = 2;
@@ -2853,6 +2882,29 @@ static void check_marquee_move(bool reverse)
          assert(!r->conflict_options && r->batch_done == 2);
       }
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 550, 2, true, MENU_ACTION_NOOP);
+      point(&menu, dims, 550, 2, false, MENU_ACTION_NOOP);
+      assert(r->reviewing && r->modified == 2 && !mapping_blocked);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 100, false, MENU_ACTION_DOWN);
+      assert(r->review_pos == 1);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_CANCEL);
+      assert(!r->reviewing && r->batch_done == 2);
+      point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+      assert(r->reviewing && r->review_pos == 0);
+      if (!reverse)
+      {
+         point(&menu, dims, 300, 150, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 300, 150, false, MENU_ACTION_NOOP);
+         assert(r->review_pos == 1 && r->review_tool == 3);
+         point(&menu, dims, 0, 100, false, MENU_ACTION_OK);
+         assert(r->reviewing && r->modified == 1 && !r->review_pos);
+         assert(!*overlay_canvas.bank->edits[1].binding);
+         assert(!strcmp(overlay_canvas.bank->edits[0].binding, "a"));
+         point(&menu, dims, 420, 2, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 420, 2, false, MENU_ACTION_NOOP);
+         assert(!r->reviewing && !r->modified && !r->batch_done);
+      }
       point(&menu, dims, reverse ? 550 : 30, 2, true, MENU_ACTION_NOOP);
       assert(!mapping_blocked && !r->batch_count);
       point(&menu, dims, 0, 100, false, MENU_ACTION_NOOP);
@@ -3823,6 +3875,7 @@ int main(void)
    check_resize_upload();
    check_primitive_coverage();
    check_button_coverage();
+   check_binding_review_pages();
    check_marquee_move(false);
    check_marquee_move(true);
    check_marquee_delete(false);

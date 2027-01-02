@@ -855,9 +855,177 @@ static bool overlay_canvas_batch_accept(struct canvas_repeat *r, unsigned choice
    return true;
 }
 
+/* Only publish the visible page. The render thread never reads drafts. */
+static void overlay_canvas_review_snapshot(struct canvas_frame *frame)
+{
+   const struct canvas_bank *bank = frame->bank;
+   const struct canvas_repeat *r = &frame->repeat;
+   unsigned first = r->review_pos / CANVAS_REVIEW_ROWS * CANVAS_REVIEW_ROWS;
+   unsigned i, n = 0;
+   for (i = 0; i < r->batch_count && n < first+CANVAS_REVIEW_ROWS; i++)
+   {
+      const struct overlay_binding_edit *e = &bank->edits[i];
+      struct canvas_review_row *row;
+      if (!(bank->binding_flags[e->index] & CANVAS_MODIFIED))
+         continue;
+      if (n++ < first)
+         continue;
+      row = &frame->review[n-first-1];
+      row->flags = bank->binding_flags[e->index];
+      snprintf(row->name, sizeof(row->name), "#%u %s", e->index+1, overlay_editor_name(e->index));
+      overlay_editor_value(e->index, OVERLAY_EDIT_BINDING, row->before, sizeof(row->before));
+      snprintf(row->after, sizeof(row->after), "%s", e->binding);
+   }
+}
+
+static void overlay_canvas_review_input(struct menu_state *menu_st,
+      enum menu_action action, bool press, bool down, bool right,
+      int x, int y, int w, int h)
+{
+   struct canvas_repeat *r = &overlay_canvas.repeat;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   unsigned i, n = 0;
+   bool activate = !down && action == MENU_ACTION_OK;
+   if (right || action == MENU_ACTION_CANCEL)
+      r->reviewing = false;
+   else if (press && x >= 0 && x < w && y >= 0 && y < h)
+   {
+      unsigned line = (unsigned)y*(CANVAS_REVIEW_ROWS+3)/h;
+      if (!line)
+      {
+         r->review_tool = (unsigned)x*5/w;
+         activate = true;
+      }
+      else if (line >= 2 && line < CANVAS_REVIEW_ROWS+2)
+      {
+         unsigned pos = r->review_pos / CANVAS_REVIEW_ROWS * CANVAS_REVIEW_ROWS + line-2;
+         if (pos < r->modified)
+         {
+            r->review_pos = pos;
+            r->review_tool = 3;
+         }
+      }
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      r->review_tool = (r->review_tool + (action == MENU_ACTION_LEFT ? 4 : 1)) % 5;
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+      r->review_pos = (r->review_pos + (action == MENU_ACTION_UP ? r->modified-1 : 1)) % r->modified;
+   else if (!activate)
+      return;
+
+   if (activate && r->reviewing)
+   {
+      switch (r->review_tool)
+      {
+         case 0:
+            r->reviewing = false;
+            break;
+         case 1:
+            r->review_pos = (r->review_pos+r->modified-1) % r->modified;
+            break;
+         case 2:
+            r->review_pos = (r->review_pos+1) % r->modified;
+            break;
+         case 3:
+            for (i = 0; i < r->batch_count; i++)
+            {
+               struct overlay_binding_edit *e = &bank->edits[i];
+               if (!(bank->binding_flags[e->index] & CANVAS_MODIFIED) || n++ != r->review_pos)
+                  continue;
+               e->binding[0] = 0;
+               r->batch_done--;
+               if (!overlay_canvas_batch_scan(r))
+                  overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
+               if (!r->modified)
+                  r->reviewing = false;
+               else if (r->review_pos >= r->modified)
+                  r->review_pos--;
+               /* Require an explicit selection before another revert. */
+               r->review_tool = 0;
+               break;
+            }
+            break;
+         case 4:
+            /* A repeated capture of the original binding must not
+             * rewrite artwork or add an invisible change to Undo. */
+            for (i = 0; i < r->batch_count; i++)
+            {
+               struct overlay_binding_edit *e = &bank->edits[i];
+               if (*e->binding && !(bank->binding_flags[e->index] & CANVAS_MODIFIED))
+               {
+                  e->binding[0] = 0;
+                  r->batch_done--;
+               }
+            }
+            if (overlay_editor_bind_batch(bank->edits, r->batch_count))
+            {
+               r->reviewing = false;
+               r->batch_count = 0;
+               overlay_canvas_inserted(menu_st, *overlay_canvas.selection, true);
+               overlay_canvas.pressed = down;
+               return;
+            }
+            overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
+            break;
+      }
+   }
+   overlay_canvas_batch_publish();
+}
+
+static void overlay_canvas_review_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_frame *frame)
+{
+   static const enum msg_hash_enums tools[] = {
+      MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_OVERLAY_EDIT_BATCH_PREV,
+      MSG_OVERLAY_EDIT_BATCH_NEXT, MSG_OVERLAY_EDIT_BATCH_REVERT, MSG_OVERLAY_EDIT_REPEAT_APPLY
+   };
+   static const enum msg_hash_enums columns[] = {
+      MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_BATCH_BEFORE, MSG_OVERLAY_EDIT_BATCH_AFTER
+   };
+   const struct canvas_repeat *r = &frame->repeat;
+   unsigned first = r->review_pos / CANVAS_REVIEW_ROWS * CANVAS_REVIEW_ROWS;
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int lines = CANVAS_REVIEW_ROWS+3;
+   int font = MAX(1, MIN(w/48, h/(lines*3)));
+   int i;
+   char status[96];
+   rect(ctx, dims, 0, 0, w, h, 0xff101418);
+   for (i = 0; i < 5; i++)
+   {
+      bool focus = (unsigned)i == r->review_tool;
+      rect(ctx, dims, i*w/5, 0, (i+1)*w/5-i*w/5, h/lines, focus ? 0xff48dacc : 0xff343c47);
+      label(ctx, dims, (2*i+1)*w/10, h/(2*lines), font, msg_hash_to_str(tools[i]),
+            focus ? 0xff101418 : 0xffffffff);
+   }
+   for (i = 0; i < 3; i++)
+      label(ctx, dims, (2*i+1)*w/6, 3*h/(2*lines), font, msg_hash_to_str(columns[i]), 0xffadb6c0);
+   for (i = 0; i < CANVAS_REVIEW_ROWS && first+i < r->modified; i++)
+   {
+      const struct canvas_review_row *row = &frame->review[i];
+      bool selected = first+i == r->review_pos;
+      int top = (i+2)*h/lines, height = (i+3)*h/lines-top;
+      int j;
+      rect(ctx, dims, 0, top, w, height, selected ? 0xff25444c : i%2 ? 0xff1c222b : 0xff222a33);
+      if (selected)
+         rect(ctx, dims, 0, top, MAX(1, w/160), height, 0xff48dacc);
+      for (j = 0; j < 3; j++)
+      {
+         const char *value = !j ? row->name : j == 1 ? row->before : row->after;
+         uint32_t color = !j ? 0xffffffff : j == 1 ? 0xffadb6c0 :
+               row->flags & CANVAS_DUPLICATE ? 0xffff926a :
+               row->flags & CANVAS_UNASSIGNED ? 0xffc7b5ff : 0xff48dacc;
+         int size = MAX(1, MIN(font, w/(3*((int)strlen(value)+1))));
+         label(ctx, dims, (2*j+1)*w/6, top+height/2, size, value, color);
+      }
+   }
+   snprintf(status, sizeof(status), msg_hash_to_str(MSG_OVERLAY_EDIT_BATCH_CHANGES),
+         r->review_pos+1, r->modified);
+   label(ctx, dims, w/2, h-h/(2*lines), font, status, 0xffffffff);
+}
+
 static void overlay_canvas_batch_input(struct menu_state *menu_st,
       enum menu_action action, bool press, bool down, bool right,
-      int x, int y, int w, const struct canvas_view *view)
+      int x, int y, int w, int h, const struct canvas_view *view)
 {
    int bar = view->bar;
    struct canvas_repeat *r = &overlay_canvas.repeat;
@@ -865,6 +1033,11 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
    char *draft = edits[r->batch_pos].binding;
    bool listen = r->capture_until != 0;
    bool tap = press && x >= 0 && x < w && y >= 0 && y < bar;
+   if (r->reviewing)
+   {
+      overlay_canvas_review_input(menu_st, action, press, down, right, x, y, w, h);
+      return;
+   }
    if (r->conflict_options)
    {
       unsigned n = r->conflict_options;
@@ -976,16 +1149,13 @@ static void overlay_canvas_batch_input(struct menu_state *menu_st,
             break;
          case 8:
             listen = false;
-            if (!r->batch_done)
-               break;
-            if (overlay_editor_bind_batch(edits, r->batch_count))
+            if (!r->modified)
+               overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_BATCH_NONE);
+            else
             {
-               r->batch_count = 0;
-               overlay_canvas_inserted(menu_st, *overlay_canvas.selection, true);
-               overlay_canvas.pressed = down;
-               return;
+               r->reviewing = true;
+               r->review_pos = r->review_tool = 0;
             }
-            overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_ERROR);
             break;
       }
    }
@@ -1040,7 +1210,7 @@ static void overlay_canvas_batch_draw(void *ctx, unsigned dims,
             i == 5 ? MSG_OVERLAY_EDIT_BATCH_CLEAR :
             i == 6 && slots == 9 ? filters[r->batch_filter] :
             i == 7 ? (filter == CANVAS_MODIFIED ? MSG_OVERLAY_EDIT_BATCH_NEXT_EDIT :
-                  MSG_OVERLAY_EDIT_BATCH_ISSUE) : MSG_OVERLAY_EDIT_REPEAT_APPLY;
+                  MSG_OVERLAY_EDIT_BATCH_ISSUE) : MSG_OVERLAY_EDIT_BATCH_REVIEW;
       bool focus = (unsigned)i == r->tool;
       if (focus)
          rect(ctx, dims, i*w/slots, 0, w/slots, bar, 0xff48dacc);

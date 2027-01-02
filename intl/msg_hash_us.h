@@ -43558,6 +43558,30 @@ MSG_HASH(
    "No modified bindings"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_REVIEW,
+   "Review"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_BEFORE,
+   "Before"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_AFTER,
+   "After"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_REVERT,
+   "Revert"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_CHANGES,
+   "Change %u of %u"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BATCH_NONE,
+   "No pending binding changes"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_BATCH_OVERVIEW,
    "Binding Overview"
    )
