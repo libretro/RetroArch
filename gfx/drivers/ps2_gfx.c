@@ -144,8 +144,7 @@ static void* ps2_font_init(void* data, const char* font_path,
       float font_size, bool is_threaded)
 {
    uint32_t j;
-   int text_size, clut_size;
-   uint8_t *tex8;
+   int clut_size;
    uint32_t *clut32;
    struct font_atlas* atlas = NULL;
    ps2_font_t* font = (ps2_font_t*)calloc(1, sizeof(*font));
@@ -154,9 +153,10 @@ static void* ps2_font_init(void* data, const char* font_path,
       return NULL;
    font->gsGlobal = data ? ((ps2_video_t*)data)->gsGlobal : NULL;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;
@@ -173,15 +173,6 @@ static void* ps2_font_init(void* data, const char* font_path,
    font->texture->ClutPSM = GS_PSM_CT32;
    font->texture->Filter  = GS_FILTER_NEAREST;
 
-   /* Convert to 8bit texture */
-   text_size           = gsKit_texture_size_ee(atlas->width, atlas->height, GS_PSM_T8);
-   tex8                = (uint8_t*)malloc(text_size);
-   if (!tex8)
-      goto error;
-   for (j = 0; j <  atlas->width * atlas->height; j++ )
-      tex8[j]          = atlas->buffer[j] & 0x000000FF;
-   font->texture->Mem  = (u32 *)tex8;
-
    /* Create 8bit CLUT */
    clut_size           = gsKit_texture_size_ee(16, 16, GS_PSM_CT32);
    clut32              = (uint32_t*)malloc(clut_size);
@@ -191,9 +182,7 @@ static void* ps2_font_init(void* data, const char* font_path,
       clut32[j]        = 0x01010101 * j;
    font->texture->Clut = (u32 *)clut32;
 
-   /* The atlas may grow, kept small for the GS's 4 MB: the EE copy is
-    * made again at its size and the texture sent again, as the menu
-    * texture is when its size changes */
+   /* Limit growth for the GS's 4 MB of VRAM. */
    atlas->max_dims = VIDEO_SCALE_PACK(512, 512);
 
    return font;
@@ -219,7 +208,6 @@ static void ps2_font_free(void* data, bool is_threaded)
        * by its address, which the next texture allocated may reuse */
       gsKit_TexManager_free(font->gsGlobal, font->texture);
       free(font->texture->Clut);
-      free(font->texture->Mem);
       free(font->texture);
    }
    free(font);
@@ -307,6 +295,46 @@ static void ps2_font_render_message(
 #include "../font_layout.h"
 }
 
+/* DMA reads whole quadwords. Relocate only atlases that need alignment
+ * or tail padding, keeping the same allocator if the atlas grows. */
+static void *ps2_font_storage(void *user, size_t size)
+{
+   size_t padded = (size + 15) & ~(size_t)15;
+   uint8_t *data = (uint8_t*)memalign(16, padded);
+   (void)user;
+   if (data && padded > size)
+      memset(data + size, 0, padded - size);
+   return data;
+}
+
+static bool ps2_font_bind(GSGLOBAL *gs, GSTEXTURE *tex, struct font_atlas *atlas)
+{
+   if (atlas->storage != ps2_font_storage
+         && (((uintptr_t)atlas->buffer | (atlas->width * atlas->height)) & 15)
+         && !font_atlas_place(atlas, ps2_font_storage, NULL, NULL))
+      return false;
+
+   if (tex->Width != atlas->width || tex->Height != atlas->height)
+   {
+      /* Invalidation alone would reuse the smaller VRAM block. */
+      gsKit_TexManager_free(gs, tex);
+      tex->Width  = atlas->width;
+      tex->Height = atlas->height;
+   }
+   else if (atlas->dirty)
+      gsKit_TexManager_invalidate(gs, tex);
+
+   /* A8 already has GS_PSM_T8 layout. ETM_DIRECT completes the DMA
+    * before returning, so the texture never owns the atlas buffer. */
+   tex->Mem = (u32*)atlas->buffer;
+   gsKit_TexManager_bind(gs, tex);
+   tex->Mem = NULL;
+   if (!tex->Vram)
+      return false;
+   atlas->dirty = false;
+   return true;
+}
+
 static void ps2_font_render_msg(
       void *userdata,
       void* data, const char* msg, size_t msg_len,
@@ -349,68 +377,22 @@ static void ps2_font_render_msg(
    }
 
 
-   /* The 8-bit texture copy is made once at init; when the font
-    * renderer has rasterized new glyphs since then, refresh the
-    * changed rows and invalidate the texture so the TexManager
-    * re-sends it, otherwise glyphs added after init (anything
-    * beyond the pre-cached first 256 code points) render from a
-    * stale texture. Only the dirty rectangle tracked by the font
-    * renderers is copied on the EE side; gsKit re-sends the whole
-    * texture on invalidate, which it does for every other texture
-    * as well. */
-   /* Asked for before anything is laid out: it may have grown, which
-    * marks all of it dirty */
+   /* gsKit transfers the entire texture. Resolve misses before binding
+    * once for both the shadow and foreground, including left-aligned text. */
    font->atlas = font->font_driver->get_atlas(font->font_data);
-   if (     font->texture->Mem
-         && (   font->texture->Width  != font->atlas->width
-             || font->texture->Height != font->atlas->height))
    {
-      void *mem = malloc(gsKit_texture_size_ee(font->atlas->width,
-               font->atlas->height, GS_PSM_T8));
-      if (mem)
+      const char *scan = msg;
+      const char *end  = msg + msg_len;
+      font->font_driver->get_glyph(font->font_data, '?');
+      while (scan < end && *scan)
       {
-         free(font->texture->Mem);
-         font->texture->Mem    = (u32*)mem;
-         font->texture->Width  = font->atlas->width;
-         font->texture->Height = font->atlas->height;
+         uint32_t code = utf8_walk_inline(&scan);
+         if (code != '\n')
+            font->font_driver->get_glyph(font->font_data, code);
       }
    }
-
-   if (     font->atlas->dirty && font->texture->Mem
-         && font->texture->Width  == font->atlas->width
-         && font->texture->Height == font->atlas->height)
-   {
-      unsigned j;
-      uint8_t *tex8              = (uint8_t*)font->texture->Mem;
-      const struct font_atlas *a = font->atlas;
-      unsigned x0                = VIDEO_SCALE_W(a->dirty_xy0);
-      unsigned y0                = VIDEO_SCALE_H(a->dirty_xy0);
-      unsigned x1                = VIDEO_SCALE_W(a->dirty_xy1);
-      unsigned y1                = VIDEO_SCALE_H(a->dirty_xy1);
-
-      if (x1 <= x0 || y1 <= y0 || x1 > a->width || y1 > a->height)
-      {
-         x0 = 0;
-         y0 = 0;
-         x1 = a->width;
-         y1 = a->height;
-      }
-
-      if (!x0 && x1 == a->width)
-      {
-         size_t offset = (size_t)y0 * a->width;
-         memcpy(tex8 + offset, a->buffer + offset, (size_t)(y1 - y0) * a->width);
-      }
-      else
-         for (j = y0; j < y1; j++)
-            memcpy(tex8 + (size_t)j * a->width + x0,
-                   a->buffer + (size_t)j * a->width + x0, x1 - x0);
-
-      gsKit_TexManager_invalidate(ps2->gsGlobal, font->texture);
-      font->atlas->dirty = false;
-   }
-
-   gsKit_TexManager_bind(ps2->gsGlobal, font->texture);
+   if (!ps2_font_bind(ps2->gsGlobal, font->texture, font->atlas))
+      return;
 
    if (drop_x || drop_y)
    {

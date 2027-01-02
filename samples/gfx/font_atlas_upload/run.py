@@ -35,6 +35,8 @@ def function(source, name):
 
 
 parts = {
+    'ps2.inc': ('gfx/drivers/ps2_gfx.c', ('ps2_font_storage(', 'ps2_font_bind(')),
+    'atlas.inc': ('gfx/font_driver.c', ('font_atlas_release(', 'font_atlas_place(')),
     'swizzle.inc': ('gfx/drivers/ctr_gu.h', ('ctrgu_swizzle_coords(',)),
     'ctr.inc': ('gfx/drivers/ctr_gfx.c',
                 ('ctr_font_upload(', 'ctr_font_make_texture(',
@@ -73,6 +75,8 @@ with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     for inc, (path, names) in parts.items():
         source = (root / path).read_text(encoding='utf-8')
+        if inc == 'atlas.inc':
+            source = source.replace('bool font_atlas_place(', 'static bool font_atlas_place(')
         (tmp / inc).write_text(''.join(function(source, n) for n in names))
     driver = (root / 'gfx/drivers/d3d11.c').read_text(encoding='utf-8')
     start = driver.index('   {\n      d3d11_sprite_t *v_line = v;')

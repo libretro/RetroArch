@@ -28,6 +28,9 @@
 struct font_atlas
 {
    uint8_t *buffer;
+   void *(*storage)(void*, size_t);
+   void (*storage_free)(void*, void*);
+   void *storage_user;
    unsigned width, height;
    unsigned dirty_xy0, dirty_xy1;
    unsigned dirty_rect[FONT_ATLAS_DIRTY_MAX][2];
@@ -118,6 +121,78 @@ static void check_rows(const uint8_t *tex, unsigned w, unsigned y0,
          assert(tex[y * pitch + x] == texel(x, y));
 }
 #define check_texture(tex, w, h, pitch) check_rows(tex, w, 0, h, pitch)
+
+/* ---- PS2 ---------------------------------------------------------- */
+#include "atlas.inc"
+typedef struct { unsigned releases, invalidations, uploads; } GSGLOBAL;
+typedef struct { unsigned Width, Height, Vram; uint32_t *Mem; } GSTEXTURE;
+static bool ps2_fail;
+static void *ps2_alloc(size_t alignment, size_t size)
+{
+   assert(alignment == 16 && !(size & 15));
+   return ps2_fail ? NULL : malloc(size);
+}
+static void gsKit_TexManager_free(GSGLOBAL *gs, GSTEXTURE *t)
+{
+   gs->releases++;
+   t->Vram = 0;
+}
+static void gsKit_TexManager_invalidate(GSGLOBAL *gs, GSTEXTURE *t)
+{
+   gs->invalidations++;
+   t->Vram = 0;
+}
+static void gsKit_TexManager_bind(GSGLOBAL *gs, GSTEXTURE *t)
+{
+   assert((void*)t->Mem == atlas.buffer);
+   if (!t->Vram && !ps2_fail)
+   {
+      gs->uploads++;
+      t->Vram = 1;
+   }
+}
+#define memalign ps2_alloc
+#define u32 uint32_t
+#include "ps2.inc"
+#undef u32
+#undef memalign
+
+static void test_ps2_font(void)
+{
+   GSGLOBAL gs = {0};
+   GSTEXTURE tex = {32, 32, 0, NULL};
+   uint8_t *source;
+   unsigned i;
+   atlas_grown();
+   source = atlas.buffer = (uint8_t*)malloc(1024);
+   memcpy(source, atlas_buf, 1024);
+   assert(ps2_font_bind(&gs, &tex, &atlas));
+   assert(!tex.Mem && !atlas.dirty && gs.uploads == 1);
+   if (!((uintptr_t)source & 15))
+      assert(atlas.buffer == source);
+   assert(ps2_font_bind(&gs, &tex, &atlas) && gs.uploads == 1);
+   atlas.dirty = true;
+   ps2_fail = true;
+   assert(!ps2_font_bind(&gs, &tex, &atlas) && atlas.dirty && !tex.Mem);
+   ps2_fail = false;
+   assert(ps2_font_bind(&gs, &tex, &atlas) && gs.uploads == 2);
+   font_atlas_release(&atlas, atlas.buffer);
+
+   atlas_grown();
+   atlas.width = atlas.height = 33;
+   source = atlas.buffer = (uint8_t*)malloc(1089);
+   memset(source, 0xAA, 1089);
+   ps2_fail = true;
+   assert(!ps2_font_bind(&gs, &tex, &atlas));
+   assert(atlas.buffer == source && atlas.dirty && !gs.releases);
+   ps2_fail = false;
+   assert(ps2_font_bind(&gs, &tex, &atlas));
+   assert(gs.releases == 1 && gs.uploads == 3 && !tex.Mem);
+   assert(tex.Width == 33 && tex.Height == 33);
+   for (i = 0; i < 1104; i++)
+      assert(atlas.buffer[i] == (i < 1089 ? 0xAA : 0));
+   font_atlas_release(&atlas, atlas.buffer);
+}
 
 /* ---- 3DS ---------------------------------------------------------- */
 #ifndef INLINE
@@ -566,6 +641,7 @@ static void check_two_cells_rgba(const uint8_t *tex)
 
 int main(void)
 {
+   test_ps2_font();
    test_ctr_font();
    /* GX2: the sprites' bytes, and an image the atlas outgrew */
    {
