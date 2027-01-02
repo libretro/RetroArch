@@ -1770,13 +1770,14 @@ static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
    dk3d_frame_t *f;
    const float *ubo;
    float u[4];
-   unsigned n, nubo, off;
+   unsigned n, nubo, off, first;
 
    if (!dk || !dk->recording || !fx || !p_disp)
       return;
-   mesh = p_disp->effect_mesh;
+   mesh = gfx_display_effect_mesh_range(p_disp, &first);
    n    = p_disp->effect_vertices;
-   if (!mesh || !mesh->positions || n < 3 || n > mesh->vertex_count)
+   if (!mesh || !mesh->positions || n < 3 || first > mesh->vertex_count
+         || n > mesh->vertex_count - first)
       return;
    if (fx->flags & GFX_EFFECT_RIBBON)
    {
@@ -1819,7 +1820,7 @@ static void gfx_display_dk3d_draw_pipeline(gfx_display_ctx_draw_t *draw,
    vb.stride  = 8;
    vb.divisor = 0;
    dkCmdBufBindVtxBufferState(f->cmdbuf, &vb, 1);
-   dkCmdBufBindVtxBuffer(f->cmdbuf, 0, dkMemBlockGetGpuAddr(m->mem), n * 8);
+   dkCmdBufBindVtxBuffer(f->cmdbuf, 0, dkMemBlockGetGpuAddr(m->mem) + first * 8, n * 8);
    dkCmdBufPushConstants(f->cmdbuf, f->ubo_gpu, DK3D_UBO_SIZE, off,
          nubo * sizeof(float), ubo);
    dkColorStateDefaults(&cs);

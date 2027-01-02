@@ -661,7 +661,6 @@ static void gfx_display_wiiu_draw_pipeline(
             if (!first)
                wiiu->ribbon_vertices = 0;
             wiiu->ribbon_dust = p_disp->effect_vertices >= mesh->vertex_count;
-            wiiu_mesh_positions(wiiu, mesh);
             if (wiiu->ribbon_dust && !wiiu->ribbon_vertices)
             {
                unsigned i;
@@ -683,8 +682,13 @@ static void gfx_display_wiiu_draw_pipeline(
                wiiu->vertex_cache_tex.current += GFX_DISPLAY_RIBBON_STAR_VERTICES;
             }
             draw->coords->vertices = first;
-            GX2SetAttribBuffer(0, mesh->vertex_count * 2 * sizeof(float),
-                  2 * sizeof(float), mesh->positions);
+            /* Light-only draws read the transformed vertex cache. */
+            if (first)
+            {
+               wiiu_mesh_positions(wiiu, mesh);
+               GX2SetAttribBuffer(0, mesh->vertex_count * 2 * sizeof(float),
+                     2 * sizeof(float), mesh->positions);
+            }
          }
          GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_ONE,
                GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_ADD,

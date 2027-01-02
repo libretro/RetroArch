@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(cc + flags + [str(pixconv), '-I' + str(tmp), '-I' + str(root / 'libretro-common/include'),
                    str(Path(__file__).with_name('test.c')), '-o', str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)], check=True)
-    source = (root / 'gfx/gfx_display.c').read_text()
+    source = (root / 'gfx/gfx_display.h').read_text()
     (tmp / 'range.inc').write_text(block(source.index('const gfx_display_mesh_t *gfx_display_effect_mesh_range(')))
     for backend in ('hlsl', 'cg'):
         source = (root / ('gfx/drivers/d3d9' + backend + '.c')).read_text()

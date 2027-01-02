@@ -3394,7 +3394,7 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
    const nxg_mesh_t *m;
    const float *ubo;
    float W, H, u[4];
-   unsigned n, nubo, off;
+   unsigned n, nubo, off, first;
    uint32_t sc[2], *c0, *c;
    nxg_t *g;
    int fn;
@@ -3402,10 +3402,11 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
    if (!sw || !fx || !p_disp || !sw->gpu)
       return;
    g    = (nxg_t*)sw->gpu;
-   mesh = p_disp->effect_mesh;
+   mesh = gfx_display_effect_mesh_range(p_disp, &first);
    n    = p_disp->effect_vertices;
    if (     !g->has3d || !g->recording || !mesh || !mesh->positions
-         || n < 3 || n > mesh->vertex_count || !nxg_3d_scissor(sw, sc))
+         || n < 3 || first > mesh->vertex_count
+         || n > mesh->vertex_count - first || !nxg_3d_scissor(sw, sc))
       return;
    W = (float)VIDEO_SCALE_W(video_dims);
    H = (float)VIDEO_SCALE_H(video_dims);
@@ -3487,7 +3488,7 @@ static void gfx_display_switch_draw_pipeline(gfx_display_ctx_draw_t *draw,
    if (off < 64)
       g->mvp3d_valid = false;
    c = nxg_3d_layout(g, c, NXG_LAYOUT_POSITIONS);
-   c = nxg_3d_draw_array(c, m->mem.iova, n, 8, NXG_3D_PRIM_STRIP);
+   c = nxg_3d_draw_array(c, m->mem.iova + first * 8, n, 8, NXG_3D_PRIM_STRIP);
    nxg_cmd_trim(g, c0, 300, c);
 }
 #else

@@ -2467,7 +2467,7 @@ const float *gfx_display_ribbon_ubo(gfx_display_t *p_disp, float yflip)
 static gfx_display_effect_desc_t fxd[6];
 static void *fxh[6];
 static gfx_display_t fx_disp;
-static gfx_display_mesh_t fx_ribbon, fx_quad;
+static gfx_display_mesh_t fx_ribbon, fx_tail, fx_quad;
 static float fx_ribbon_pos[24];
 static float fx_quad_pos[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 static float fx_color[16];
@@ -2549,7 +2549,8 @@ static void draws_fx(switch_video_t *sw)
    d.dims         = VIDEO_SCALE_PACK(PANEL_W, PANEL_H);
    for (e = 0; e < 6; e++)
    {
-      fx_disp.effect_mesh     = e < 2 ? &fx_ribbon : &fx_quad;
+      fx_disp.effect_parent   = e == 0 ? &fx_ribbon : NULL;
+      fx_disp.effect_mesh     = e == 0 ? &fx_tail : e == 1 ? &fx_ribbon : &fx_quad;
       fx_disp.effect_vertices = e < 2 ? 10 : 4;
       d.effect                = fxh[e];
       gfx_display_ctx_switch.draw_pipeline(&d, &fx_disp, sw,
@@ -2593,6 +2594,9 @@ static void lane_3d_effects(void)
    fx_ribbon.positions    = fx_ribbon_pos;
    fx_ribbon.vertex_count = 12;
    fx_ribbon.id           = 77;
+   fx_tail.positions      = fx_ribbon_pos + 4;
+   fx_tail.vertex_count   = 10;
+   fx_tail.id             = 78;
    fx_quad.positions      = fx_quad_pos;
    fx_quad.vertex_count   = 4;
    fx_quad.id             = 1;
@@ -2622,7 +2626,7 @@ static void lane_3d_effects(void)
    for (e = 0; e < 6 && fxrecs - r0 == 6; e++)
    {
       const fxrec_t *r = &fxrec[(r0 + e) & 15];
-      const gfx_display_mesh_t *mesh = e < 2 ? &fx_ribbon : &fx_quad;
+      const gfx_display_mesh_t *mesh = e == 0 ? &fx_tail : e == 1 ? &fx_ribbon : &fx_quad;
       unsigned n = e < 2 ? 10 : 4;
 #ifdef __SWITCH2__
       CHECK(r->ok && r->vs == FX_V(e) && r->fs == FX_F(e)
@@ -2674,6 +2678,8 @@ static void lane_3d_effects(void)
          "the menu after the effects: %06x %06x", at(sw, 202, 202),
          at(sw, 261, 261));
    /* the next frame: the mesh where it was, not made again */
+   CHECK(fxrec[r0 & 15].va == fxrec[(r0 + 1) & 15].va + 16,
+         "ribbon tail shares the sheet buffer");
    ribbon_va = fxrec[r0 & 15].va;
    r0        = fxrecs;
    frame(sw, NULL, 0, 0, 0);

@@ -941,15 +941,6 @@ void gfx_display_ribbon_vertex(const float *data, const float *p,
    menu_ribbon_vertex(data, p, position, lighting);
 }
 
-const gfx_display_mesh_t *gfx_display_effect_mesh_range(
-      const gfx_display_t *p_disp, unsigned *first)
-{
-   const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
-   const gfx_display_mesh_t *parent = p_disp->effect_parent;
-   *first = parent ? parent->vertex_count - mesh->vertex_count : 0;
-   return parent ? parent : mesh;
-}
-
 struct video_coords *gfx_display_effect_coords(gfx_display_t *p_disp)
 {
    static struct video_coords coords;

@@ -620,8 +620,14 @@ const gfx_display_mesh_t *gfx_display_mesh_fullscreen(void);
 struct video_coords *gfx_display_effect_coords(gfx_display_t *p_disp);
 /* For drivers caching vertex buffers by mesh ID. Draw effect_vertices
  * vertices starting at @first in the returned mesh. Drawing thread only. */
-const gfx_display_mesh_t *gfx_display_effect_mesh_range(
-      const gfx_display_t *p_disp, unsigned *first);
+static INLINE const gfx_display_mesh_t *gfx_display_effect_mesh_range(
+      const gfx_display_t *p_disp, unsigned *first)
+{
+   const gfx_display_mesh_t *mesh = p_disp->effect_mesh;
+   const gfx_display_mesh_t *parent = p_disp->effect_parent;
+   *first = parent ? parent->vertex_count - mesh->vertex_count : 0;
+   return parent ? parent : mesh;
+}
 /* Borrowed until the next effect draw, on the drawing thread.
  * gfx_display_ribbon_data is GFX_DISPLAY_RIBBON_BYTES long: 50 vec4s. */
 #define GFX_DISPLAY_RIBBON_BYTES (50 * 4 * sizeof(float))
