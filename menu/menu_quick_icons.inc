@@ -435,6 +435,32 @@ static void menu_quick_icons_visible(menu_tiles_theme_t *theme)
       else
          missing++;
    }
+#ifdef HAVE_THREADS
+   /* A downward scroll usually uncovers one glyph. Let the same worker
+    * batch prepare the next three rows without resolving any callbacks.
+    * Leave the first open and serial rasterizers alone. */
+   if (missing == 1 && !q->level && q->root.start &&
+         image_texture_set_has_pool() && !menu_quick_backdrop())
+   {
+      struct menu_state *st = menu_state_get_ptr();
+      const menu_rows_t *list = MENU_LIST_GET_SELECTION(st->entries.list, 0);
+      size_t row = q->root.start + q->root.count - q->root.pinned;
+      size_t end = row + 3;
+      for (; list && row < list->size && row < end; row++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               list->list[row].actiondata;
+         if (!cbs)
+            continue;
+         glyph = quick_action_glyph((enum msg_hash_enums)cbs->enum_idx);
+         if (!wanted[glyph] && !GFX_SURFACE_HANDLE(theme->quick[glyph]))
+         {
+            wanted[glyph] = true;
+            missing++;
+         }
+      }
+   }
+#endif
    if (missing)
       menu_quick_icons_build(theme, wanted, missing);
 }

@@ -1,13 +1,5 @@
-static unsigned quick_glyph(const struct quick_item *item)
+static unsigned quick_action_glyph(enum msg_hash_enums id)
 {
-   enum msg_hash_enums id = item->id;
-   if (item->picker_icon)
-      return item->picker_icon;
-   if (item->file_type == FILE_TYPE_DIRECTORY || item->file_type == FILE_TYPE_PARENT_DIRECTORY)
-      return QUICK_ICON_FOLDER;
-   if (item->file_type == FILE_TYPE_SHADER_PRESET)
-      return item->favorite ? QUICK_ICON_HEART :
-            item->recent ? QUICK_ICON_CLOCK : QUICK_ICON_SHADER;
    switch (id)
    {
       case MSG_QUICK_EDIT_SORT: return QUICK_ICON_SORT;
@@ -121,6 +113,18 @@ static unsigned quick_glyph(const struct quick_item *item)
       case MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU: return QUICK_ICON_ADD;
       default: return QUICK_ICON_LIST;
    }
+}
+
+static unsigned quick_glyph(const struct quick_item *item)
+{
+   if (item->picker_icon)
+      return item->picker_icon;
+   if (item->file_type == FILE_TYPE_DIRECTORY || item->file_type == FILE_TYPE_PARENT_DIRECTORY)
+      return QUICK_ICON_FOLDER;
+   if (item->file_type == FILE_TYPE_SHADER_PRESET)
+      return item->favorite ? QUICK_ICON_HEART :
+            item->recent ? QUICK_ICON_CLOCK : QUICK_ICON_SHADER;
+   return quick_action_glyph(item->id);
 }
 
 static void quick_binding_pixels(void *ctx,
