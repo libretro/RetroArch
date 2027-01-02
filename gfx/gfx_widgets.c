@@ -34,6 +34,7 @@
 
 #include "gfx_display.h"
 #include "gfx_widgets.h"
+#include "gfx_media_title.h"
 #include "../input/remote_retropad_bar.h"
 #include "font_driver.h"
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
@@ -2454,17 +2455,26 @@ static void gfx_widgets_remote_pad(video_frame_info_t *info,
 
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
 /* Shorten long UTF-8 filenames in bounded steps on narrow insets. */
-static size_t gfx_widgets_track_length(gfx_widget_font_data_t *font,
-      const char *name, unsigned room)
+static size_t gfx_widgets_track_fit(gfx_widget_font_data_t *font,
+      const char **name, unsigned room, char *buf, size_t capacity)
 {
-   size_t len = strlen(name);
-   while (len && font_driver_get_message_width(font->font, name, len, 1.0f) > (int)room)
+   size_t len = strlen(*name);
+   size_t low = 0, high, size;
+   if (font_driver_get_message_width(font->font, *name, len, 1.0f) <= (int)room)
+      return len;
+   high = MIN(len, capacity);
+   while (low < high)
    {
-      len -= MAX((size_t)1, len / 8);
-      while (len && ((unsigned char)name[len] & 0xc0) == 0x80)
-         len--;
+      size_t mid = low + (high - low + 1) / 2;
+      size = gfx_media_title_copy(buf, mid, *name, len);
+      if (font_driver_get_message_width(font->font, buf, size, 1.0f) <= (int)room)
+         low = mid;
+      else
+         high = mid - 1;
    }
-   return len;
+   size = gfx_media_title_copy(buf, low, *name, len);
+   *name = buf;
+   return size;
 }
 
 static void gfx_widgets_music_caption(video_frame_info_t *info,
@@ -2484,30 +2494,34 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    unsigned bottom = track->y + h;
    unsigned seconds = (unsigned)(MAX(0, track->position_us) / 1000000);
    unsigned room, clock_width, baseline;
-   char time[40];
+   char time[40], clipped[192];
+   const char *title = track->title;
    size_t len;
    if (!font->font || !line)
       return;
    if (track->selected)
    {
       unsigned vw = VIDEO_SCALE_W(info->dims), vh = VIDEO_SCALE_H(info->dims);
+      unsigned first = *track->above ? 0 : 1;
+      unsigned end = *track->below ? 3 : 2;
+      unsigned height = (end - first) * band;
       unsigned x, y, i;
       /* Keep the queue legible even when the inset is very small. */
-      if (vh < band * 3 || vw < line * 6)
+      if (vh < height || vw < line * 6)
          return;
-      w = MIN(vw, MAX(w, line * 12));
+      w = MIN(vw, MAX(w, line * 9));
       x = MIN(track->x, vw - w);
-      y = MIN(vh - 3 * band, bottom > 3 * band ? bottom - 3 * band : 0);
+      y = MIN(vh - height, bottom > height ? bottom - height : 0);
       snprintf(time, sizeof(time), "%u/%u", track->selected, track->count);
       clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
       gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
-            VIDEO_SCALE_PACK(w, 3 * band), info->dims, shade, NULL);
-      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y + band,
+            VIDEO_SCALE_PACK(w, height), info->dims, shade, NULL);
+      gfx_display_draw_quad(disp, info->userdata, info->dims, x, y + (1 - first) * band,
             VIDEO_SCALE_PACK(bar, band), info->dims, progress, NULL);
-      for (i = 0; i < 3; i++)
+      for (i = first; i < end; i++)
       {
          const char *name = i == 0 ? track->above : i == 1 ? track->title : track->below;
-         baseline = y + i * band + band / 2 + (int)font->line_centre_offset;
+         baseline = y + (i - first) * band + band / 2 + (int)font->line_centre_offset;
          room = w - 2 * pad;
          if (i == 1 && clock_width + pad < room)
          {
@@ -2515,7 +2529,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
             gfx_widgets_draw_text(font, time, x + w - pad, baseline, info->dims,
                   0xffffffff, TEXT_ALIGN_RIGHT, true);
          }
-         len = gfx_widgets_track_length(font, name, room);
+         len = gfx_widgets_track_fit(font, &name, room, clipped, sizeof(clipped));
          if (len)
             gfx_widgets_draw_text_len(font, name, len, x + pad, baseline, info->dims,
                   i == 1 ? 0x40ffdaff : 0xccccccff, TEXT_ALIGN_LEFT, true);
@@ -2530,7 +2544,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
    if (clock_width + 3 * pad >= w)
       return;
    room = w - clock_width - 3 * pad;
-   len = gfx_widgets_track_length(font, track->title, room);
+   len = gfx_widgets_track_fit(font, &title, room, clipped, sizeof(clipped));
    if (!len)
       return;
    gfx_display_draw_quad(disp, info->userdata, info->dims, track->x, bottom - band,
@@ -2543,7 +2557,7 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
                VIDEO_SCALE_PACK(fill, bar), info->dims, progress, NULL);
    }
    baseline = bottom - band / 2 + (int)font->line_centre_offset;
-   gfx_widgets_draw_text_len(font, track->title, len, track->x + pad, baseline,
+   gfx_widgets_draw_text_len(font, title, len, track->x + pad, baseline,
          info->dims, 0xffffffff, TEXT_ALIGN_LEFT, true);
    gfx_widgets_draw_text(font, time, track->x + w - pad, baseline, info->dims,
          0xffffffff, TEXT_ALIGN_RIGHT, true);

@@ -44,6 +44,7 @@
 #include "../menu_cbs.h"
 #include "../menu_driver.h"
 #include "../menu_value_color.h"
+#include "../../gfx/gfx_media_title.h"
 #include "../menu_media_controls.h"
 #include "../../frontend/clipboard.h"
 #include "../menu_media_browser.h"
@@ -12389,8 +12390,11 @@ static unsigned ozone_queue_update(ozone_handle_t *ozone, unsigned dims, bool en
    page->row = ozone->queue_row = height / (OZONE_QUEUE_ROWS + 3);
    page->top = ozone->queue_top = (height - page->row * (OZONE_QUEUE_ROWS + 1)) / 2;
    for (i = 0; i < OZONE_QUEUE_ROWS && i <= count - first; i++)
-      strlcpy(page->names[i], menu_media_queue_name(queue, first + i),
-            sizeof(page->names[i]));
+      {
+         const char *name = menu_media_queue_name(queue, first + i);
+         gfx_media_title_copy(page->names[i], sizeof(page->names[i]),
+               name, strlen(name));
+      }
    gfx_media_publish_slot(&ozone->queue_slots, slot);
    return (unsigned)ozone->queue_x;
 }
@@ -12510,8 +12514,11 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
       page->focus = p->cursor;
       page->first = ozone_queue_first_row(p->cursor, page->count);
       for (i = 0; i < OZONE_QUEUE_ROWS && page->first + i <= page->count; i++)
-         strlcpy(page->names[i], menu_media_queue_name(p->queue, page->first + i),
-               sizeof(page->names[i]));
+         {
+            const char *name = menu_media_queue_name(p->queue, page->first + i);
+            gfx_media_title_copy(page->names[i], sizeof(page->names[i]),
+                  name, strlen(name));
+         }
    }
    strlcpy(view->title, p->title, sizeof(view->title));
 #ifdef HAVE_GFX_WIDGETS

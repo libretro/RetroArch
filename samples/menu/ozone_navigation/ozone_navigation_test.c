@@ -3970,6 +3970,12 @@ static void check_split_queue(ozone_handle_t *ozone)
    unsigned dims = VIDEO_SCALE_PACK(960, 540);
    unsigned i;
    bool init = !config_get_ptr();
+   char label[8];
+   const char *name = "A\xc3\xa9-long-\xc3\xa9Z";
+   CHECK(gfx_media_title_copy(label, sizeof(label), name, strlen(name)) == 5
+         && !strcmp(label, "A...Z"), "queue clips both UTF-8 boundaries");
+   CHECK(gfx_media_title_copy(label, sizeof(label), "009.mp4", 7) == 7
+         && !strcmp(label, "009.mp4"), "queue keeps exact fit");
    if (init)
       retroarch_config_init();
    memset(ozone, 0, sizeof(*ozone));
