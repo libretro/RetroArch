@@ -53,8 +53,11 @@ struct canvas_sprite
    struct texture_image raster;
 };
 
+#define CANVAS_GROUP_ART 32
+#define CANVAS_GROUP_FULL ((1u << OVERLAY_EDITOR_GROUP_SLOTS) - 1)
 struct canvas_bank
 {
+   struct canvas_preview *group_art[CANVAS_GROUP_ART];
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
    unsigned view_w, view_h, next_preview;
@@ -146,6 +149,7 @@ struct canvas_context
    enum { CANVAS_GROUP_NONE, CANVAS_GROUP_LIST, CANVAS_GROUP_ACTION,
       CANVAS_GROUP_CONFIRM } group_menu;
    unsigned group_slot, group_mask;
+   enum msg_hash_enums group_operation;
    bool page_cards;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
    enum msg_hash_enums picker;
@@ -193,6 +197,7 @@ struct canvas_frame
    struct canvas_bank *bank;
    struct canvas_control *controls;
    struct canvas_control comparison, rim, cap;
+   struct canvas_control group_art[CANVAS_GROUP_ART];
    struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
@@ -295,6 +300,7 @@ struct canvas_labels
 {
    struct canvas_page_card cards[2];
    struct overlay_group_preview groups[OVERLAY_EDITOR_GROUP_SLOTS];
+   uint8_t art_index[OVERLAY_EDITOR_GROUP_SLOTS][32];
    char rows[CANVAS_TOOL_ROWS - 1][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
@@ -356,6 +362,8 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    for (i = 0; i < OVERLAY_FINISH_COUNT; i++)
       overlay_canvas_preview_release(bank->finishes[i]);
    overlay_canvas_clear_drafts(bank);
+   for (i = 0; i < CANVAS_GROUP_ART; i++)
+      overlay_canvas_preview_release(bank->group_art[i]);
    overlay_canvas_preview_release(bank->rim);
    overlay_canvas_preview_release(bank->cap);
    free(bank->marked);
@@ -431,6 +439,8 @@ static void overlay_canvas_retire(void)
       unsigned j;
       for (j = 0; j < canvas_frames[i].count; j++)
          overlay_canvas_preview_release(canvas_frames[i].controls[j].preview);
+      for (j = 0; j < CANVAS_GROUP_ART; j++)
+         overlay_canvas_preview_release(canvas_frames[i].group_art[j].preview);
       overlay_canvas_preview_release(canvas_frames[i].comparison.preview);
       overlay_canvas_preview_release(canvas_frames[i].rim.preview);
       overlay_canvas_preview_release(canvas_frames[i].cap.preview);
@@ -602,6 +612,16 @@ static void overlay_canvas_publish(void)
    frame->geometry_revision = bank->geometry_revision;
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
+   if (frame->context.open && frame->context.adding &&
+         frame->context.group_menu == CANVAS_GROUP_LIST)
+      for (i = 0; i < CANVAS_GROUP_ART; i++)
+      {
+         struct canvas_control *art = &frame->group_art[i];
+         art->opacity = 1;
+         art->texture = 0;
+         art->software = NULL;
+         overlay_canvas_publish_preview(art, bank->group_art[i], bank);
+      }
    frame->twin_index = bank->count;
    if (overlay_canvas_twin_active())
    {
@@ -1598,7 +1618,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       rows = ctx->group_menu == CANVAS_GROUP_LIST ? OVERLAY_EDITOR_GROUP_SLOTS + 1
             : ctx->group_menu == CANVAS_GROUP_CONFIRM ? 2
             : ctx->group_menu == CANVAS_GROUP_ACTION ? 2 +
-                  ((ctx->group_mask & (1u << ctx->group_slot)) ? 1 + ctx->target : 0)
+                  ((ctx->group_mask & (1u << ctx->group_slot)) ? 3 + ctx->target + (ctx->group_mask != CANVAS_GROUP_FULL) : 0)
             : (int)ARRAY_SIZE(canvas_add_controls);
    if (ctx->tool_count)
       rows = ctx->tool_count;
@@ -1698,7 +1718,8 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
          return focus >= OVERLAY_EDITOR_GROUP_SLOTS ? cancel :
                (ctx->group_mask & (1u << focus)) ? MSG_OVERLAY_EDIT_GROUP_SLOT : MSG_OVERLAY_EDIT_GROUP_EMPTY;
       if (ctx->group_menu == CANVAS_GROUP_CONFIRM)
-         return focus ? cancel : MSG_OVERLAY_EDIT_GROUP_CONFIRM;
+         return focus ? cancel : ctx->group_operation == MSG_OVERLAY_EDIT_GROUP_DELETE
+               ? MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM : MSG_OVERLAY_EDIT_GROUP_CONFIRM;
       if (ctx->group_menu == CANVAS_GROUP_ACTION)
       {
          if (!(ctx->group_mask & (1u << ctx->group_slot)))
@@ -1707,7 +1728,15 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
             return MSG_OVERLAY_EDIT_GROUP_INSERT;
          if (focus == 1)
             return MSG_OVERLAY_EDIT_GROUP_RENAME;
-         return focus == 2 && ctx->target ? MSG_OVERLAY_EDIT_GROUP_REPLACE : cancel;
+         if (ctx->group_mask == CANVAS_GROUP_FULL)
+            focus++;
+         if (focus == 2)
+            return MSG_OVERLAY_EDIT_GROUP_DUPLICATE;
+         if (focus == 3)
+            return MSG_OVERLAY_EDIT_GROUP_MOVE;
+         if (focus == 4)
+            return MSG_OVERLAY_EDIT_GROUP_DELETE;
+         return focus == 5 && ctx->target ? MSG_OVERLAY_EDIT_GROUP_REPLACE : cancel;
       }
       return canvas_add_controls[focus];
    }
@@ -2109,12 +2138,46 @@ static unsigned overlay_canvas_panel_hit(const struct canvas_panel *panel,
 static void overlay_canvas_groups(struct canvas_context *ctx, unsigned focus)
 {
    struct canvas_labels *labels = overlay_canvas_begin_labels(ctx);
-   unsigned slot;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   const char *names[CANVAS_GROUP_ART];
+   unsigned slot, used = 0;
    ctx->group_menu = CANVAS_GROUP_LIST;
+   ctx->group_operation = MSG_UNKNOWN;
    ctx->group_mask = 0;
+   for (slot = 0; slot < CANVAS_GROUP_ART; slot++)
+   {
+      overlay_canvas_preview_release(bank->group_art[slot]);
+      bank->group_art[slot] = NULL;
+   }
+   memset(labels->art_index, CANVAS_GROUP_ART, sizeof(labels->art_index));
    for (slot = 0; slot < OVERLAY_EDITOR_GROUP_SLOTS; slot++)
-      if (overlay_editor_group_preview(slot, &labels->groups[slot]))
-         ctx->group_mask |= 1u << slot;
+   {
+      struct overlay_group_preview *group = &labels->groups[slot];
+      unsigned j;
+      if (!overlay_editor_group_preview(slot, group))
+         continue;
+      ctx->group_mask |= 1u << slot;
+      /* Repeated buttons share a raster. Never load arbitrary image
+       * paths while browsing or allocate an unbounded texture set. */
+      for (j = 0; j < group->count; j++)
+      {
+         unsigned k;
+         if (!*group->art[j])
+            continue;
+         for (k = 0; k < used; k++)
+            if (!strcmp(group->art[j], names[k]))
+               break;
+         if (k == CANVAS_GROUP_ART)
+            continue;
+         if (k == used)
+         {
+            names[used++] = group->art[j];
+            bank->group_art[k] = overlay_canvas_make_preview(group->art[j],
+                  64, 64, menu_state_get_ptr()->driver_ctx->set_texture != NULL);
+         }
+         labels->art_index[slot][j] = (uint8_t)k;
+      }
+   }
    ctx->focus = focus;
 }
 
@@ -2263,6 +2326,40 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          overlay_canvas_groups(ctx, 0);
          return MSG_UNKNOWN;
       }
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_DUPLICATE ||
+            choice == MSG_OVERLAY_EDIT_GROUP_MOVE))
+      {
+         unsigned slot;
+         ctx->group_menu = CANVAS_GROUP_LIST;
+         ctx->group_operation = choice;
+         ctx->focus = ctx->group_slot;
+         for (slot = 0; slot < OVERLAY_EDITOR_GROUP_SLOTS; slot++)
+            if (!(ctx->group_mask & (1u << slot)))
+            {
+               ctx->focus = slot;
+               break;
+            }
+         return MSG_UNKNOWN;
+      }
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM ||
+            (panel.group_grid && ctx->group_operation != MSG_UNKNOWN &&
+             ctx->focus < OVERLAY_EDITOR_GROUP_SLOTS)))
+      {
+         bool remove = choice == MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM;
+         bool copy = ctx->group_operation == MSG_OVERLAY_EDIT_GROUP_DUPLICATE;
+         unsigned dst = remove ? ctx->group_slot : ctx->focus;
+         if (!remove && (dst == ctx->group_slot || (copy && (ctx->group_mask & (1u << dst)))))
+            return MSG_UNKNOWN;
+         if (!(remove ? overlay_editor_delete_group(dst) :
+                  overlay_editor_transfer_group(ctx->group_slot, dst, copy)))
+         {
+            const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_GROUP_DESTINATION);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+         overlay_canvas_groups(ctx, dst);
+         return MSG_UNKNOWN;
+      }
       if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_SLOT ||
                (choice == MSG_OVERLAY_EDIT_GROUP_EMPTY && ctx->target)))
       {
@@ -2271,8 +2368,10 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          ctx->focus = 0;
          return MSG_UNKNOWN;
       }
-      if (!dismiss && choice == MSG_OVERLAY_EDIT_GROUP_REPLACE)
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUP_REPLACE ||
+            choice == MSG_OVERLAY_EDIT_GROUP_DELETE))
       {
+         ctx->group_operation = choice;
          ctx->group_menu = CANVAS_GROUP_CONFIRM;
          ctx->focus = 1;
          return MSG_UNKNOWN;
@@ -3989,9 +4088,10 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
 }
 
 static void overlay_canvas_draw_groups(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label,
-      const struct canvas_context *context, const struct canvas_panel *panel)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
+      const struct canvas_frame *frame, const struct canvas_panel *panel)
 {
+   const struct canvas_context *context = &frame->context;
    const struct canvas_labels *labels = &canvas_labels_pool[context->label_slot];
    int row = panel->row, gap = MAX(1, row / 12);
    unsigned i;
@@ -4006,10 +4106,14 @@ static void overlay_canvas_draw_groups(void *ctx, unsigned dims,
       int side = MIN(width - gap * 4, row * 2 - gap * 2);
       int left = x + (width - side) / 2, top = y + gap * 2;
       bool focused = context->focus == i;
-      uint32_t ink = focused ? 0xff48dacc : 0xffb3c9df;
+      bool source = context->group_operation != MSG_UNKNOWN && context->group_slot == i;
+      bool blocked = context->group_operation == MSG_OVERLAY_EDIT_GROUP_DUPLICATE &&
+            (context->group_mask & (1u << i));
+      uint32_t ink = source ? 0xffffb858 : blocked ? 0xff748091 :
+            focused ? 0xff48dacc : 0xffb3c9df;
       char title[96];
       unsigned j;
-      rect(ctx, dims, x, y, width, row * 3, focused ? ink : 0xff111820);
+      rect(ctx, dims, x, y, width, row * 3, (focused || source) ? ink : 0xff111820);
       rect(ctx, dims, x + gap, y + gap, width - gap * 2, row * 3 - gap * 2,
             focused ? 0xff154451 : 0xff242e39);
       if (!(context->group_mask & (1u << i)))
@@ -4025,6 +4129,15 @@ static void overlay_canvas_draw_groups(void *ctx, unsigned dims,
          int bottom = MIN(side, (int)((b[1] + b[3]) * side) + 1);
          if (r > l && bottom > t)
          {
+            unsigned k = labels->art_index[i][j];
+            if (k < CANVAS_GROUP_ART &&
+                  (frame->group_art[k].texture || frame->group_art[k].software))
+            {
+               static const float crop[4] = {0, 0, 1, 1};
+               overlay_canvas_sprite(ctx, dims, rect, blend, crop,
+                     &frame->group_art[k], left + l, top + t, r - l, bottom - t);
+               continue;
+            }
             rect(ctx, dims, left + l, top + t, r - l, bottom - t, ink);
             if (r - l > gap * 2 && bottom - t > gap * 2)
                rect(ctx, dims, left + l + gap, top + t + gap,
@@ -4511,7 +4624,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       i = 0;
       if (panel.group_grid)
       {
-         overlay_canvas_draw_groups(ctx, dims, rect, label, &frame->context, &panel);
+         overlay_canvas_draw_groups(ctx, dims, rect, label, blend, frame, &panel);
          i = OVERLAY_EDITOR_GROUP_SLOTS;
       }
       else if (overlay_canvas_page_cards(&frame->context) && !frame->context.confirm_page)
@@ -4528,7 +4641,14 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          char prompt[128];
          int size = MIN(panel.row / 2, panel.w / 9);
          const char *text = msg_hash_to_str(choice);
-         if (choice >= MSG_OVERLAY_EDIT_GROUP_SLOT && choice <= MSG_OVERLAY_EDIT_GROUP_CONFIRM)
+         if (panel.group_grid && frame->context.group_operation != MSG_UNKNOWN)
+         {
+            snprintf(prompt, sizeof(prompt), "%s   /   %s",
+                  msg_hash_to_str(frame->context.group_operation), text);
+            text = prompt;
+         }
+         else if (choice == MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM ||
+               (choice >= MSG_OVERLAY_EDIT_GROUP_SLOT && choice <= MSG_OVERLAY_EDIT_GROUP_CONFIRM))
          {
             unsigned slot = frame->context.group_menu == CANVAS_GROUP_LIST ? i : frame->context.group_slot;
             snprintf(prompt, sizeof(prompt), text, slot + 1);

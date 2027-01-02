@@ -43730,6 +43730,26 @@ MSG_HASH(
    "Hold Position"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_DUPLICATE,
+   "Duplicate to Empty Slot..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_MOVE,
+   "Move or Swap..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_DELETE,
+   "Delete Group..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM,
+   "Delete Group %u?"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GROUP_DESTINATION,
+   "Could not update saved groups."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_GROUP_RENAME,
    "Rename Group..."
    )

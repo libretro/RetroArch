@@ -2658,6 +2658,105 @@ static bool editor_group_name_path(char *path, size_t size, unsigned slot)
          strlcat(path, ".name", size) < size;
 }
 
+/* Keep the exact saved bytes, including fields a newer editor may have
+ * added. Read both slots before changing either one. */
+struct editor_group_files
+{
+   char *data;
+   size_t size;
+   char name[64];
+};
+
+static bool editor_group_read_files(unsigned slot, struct editor_group_files *files)
+{
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      RFILE *file;
+      int64_t n;
+      char *out;
+      bool ok;
+      if (!(i ? editor_group_name_path(path, sizeof(path), slot)
+              : editor_group_path(path, sizeof(path), slot)))
+         return false;
+      if (!path_is_valid(path))
+         continue;
+      if (!(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+         return false;
+      n = filestream_get_size(file);
+      if (n <= 0 || n > (i ? 63 : 65536))
+      {
+         filestream_close(file);
+         return false;
+      }
+      out = i ? files->name : (files->data = (char*)malloc((size_t)n));
+      ok = out && filestream_read(file, out, n) == n && !memchr(out, 0, (size_t)n);
+      filestream_close(file);
+      if (!ok)
+         return false;
+      if (!i)
+         files->size = (size_t)n;
+   }
+   return true;
+}
+
+static bool editor_group_write_files(unsigned slot, const struct editor_group_files *files)
+{
+   char path[PATH_MAX_LENGTH];
+   if (!editor_group_name_path(path, sizeof(path), slot))
+      return false;
+   if (*files->name)
+   {
+      if (!filestream_write_file_atomic(path, files->name, strlen(files->name)))
+         return false;
+   }
+   else if (path_is_valid(path) && filestream_delete(path) != 0)
+      return false;
+   if (!editor_group_path(path, sizeof(path), slot))
+      return false;
+   return files->data ? filestream_write_file_atomic(path, files->data, files->size)
+         : !path_is_valid(path) || filestream_delete(path) == 0;
+}
+
+bool overlay_editor_transfer_group(unsigned src, unsigned dst, bool duplicate)
+{
+   struct editor_group_files a = {0}, b = {0};
+   bool ok = false;
+   if (src == dst || !editor_group_read_files(src, &a) || !a.data ||
+         !editor_group_read_files(dst, &b) || (duplicate && b.data))
+      goto done;
+   if (!editor_group_write_files(dst, &a))
+      editor_group_write_files(dst, &b);
+   else if (!duplicate && !editor_group_write_files(src, &b))
+   {
+      /* Restore the source first. Leave its copy intact if that fails. */
+      if (editor_group_write_files(src, &a))
+         editor_group_write_files(dst, &b);
+   }
+   else
+      ok = true;
+done:
+   free(a.data);
+   free(b.data);
+   return ok;
+}
+
+bool overlay_editor_delete_group(unsigned slot)
+{
+   struct editor_group_files old = {0}, empty = {0};
+   bool ok = false;
+   if (editor_group_read_files(slot, &old) && old.data)
+   {
+      ok = editor_group_write_files(slot, &empty);
+      if (!ok)
+         editor_group_write_files(slot, &old);
+   }
+   free(old.data);
+   return ok;
+}
+
 bool overlay_editor_rename_group(unsigned slot, const char *name)
 {
    char path[PATH_MAX_LENGTH];
@@ -2706,6 +2805,11 @@ bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *p
       right = MAX(right, b[0] + b[2]);
       top = MIN(top, b[1] - b[3]);
       bottom = MAX(bottom, b[1] + b[3]);
+      {
+         const char *art = editor_clip_field(c, "_overlay");
+         if (!strncmp(art, "@shape/", 7) && strlen(art) < sizeof(preview->art[0]))
+            strlcpy(preview->art[preview->count], art, sizeof(preview->art[0]));
+      }
       preview->count++;
    }
    editor_free_clip(head);

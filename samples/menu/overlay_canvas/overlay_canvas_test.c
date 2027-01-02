@@ -298,12 +298,29 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
 static unsigned style_pastes;
 static bool group_stored;
 static bool group_named;
+static unsigned group_copies, group_moves, group_deletes;
+bool overlay_editor_transfer_group(unsigned src, unsigned dst, bool duplicate)
+{
+   assert(src == 0 && dst == 1);
+   if (duplicate)
+      group_copies++;
+   else
+      group_moves++;
+   return true;
+}
+bool overlay_editor_delete_group(unsigned slot)
+{
+   assert(slot == 0);
+   group_deletes++;
+   return true;
+}
 bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *preview)
 {
    memset(preview, 0, sizeof(*preview));
    if (slot || !group_stored)
       return false;
    preview->count = 1;
+   strcpy(preview->art[0], "@shape/circle");
    preview->bounds[0][0] = preview->bounds[0][1] = 0.5f;
    preview->bounds[0][2] = preview->bounds[0][3] = 0.25f;
    if (group_named)
@@ -1772,6 +1789,7 @@ static void check_saved_groups(unsigned dims)
 {
    unsigned selected = 0, step;
    struct canvas_context *ctx = &overlay_canvas.context;
+   group_copies = group_moves = group_deletes = 0;
    group_stored = group_named = false;
    control_count = 1;
    assert(menu_overlay_canvas_open(&selected));
@@ -1815,6 +1833,22 @@ static void check_saved_groups(unsigned dims)
          assert(group_named && ctx->open && ctx->group_menu == CANVAS_GROUP_LIST);
          assert(!strcmp(canvas_labels_pool[ctx->label_slot].groups[0].name, "Arcade"));
          assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SLOT);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_DUPLICATE);
+         assert(ctx->focus == 1 && ctx->group_menu == CANVAS_GROUP_LIST);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(group_copies == 1 && ctx->focus == 1);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SLOT);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_MOVE);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(group_moves == 1);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SLOT);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_DELETE);
+         assert(ctx->focus == 1 && !group_deletes);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_DELETE_CONFIRM);
+         assert(group_deletes == 1);
          choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_SLOT);
          choose_context_item(dims, MSG_OVERLAY_EDIT_GROUP_REPLACE);
          assert(ctx->group_menu == CANVAS_GROUP_CONFIRM && ctx->focus == 1);

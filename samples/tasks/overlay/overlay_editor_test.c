@@ -2015,6 +2015,21 @@ bool overlay_editor_include(const char *dir)
       REQUIRE(!strcmp(preview.name, "Arcade"));
       REQUIRE(preview.bounds[0][0] >= 0 && preview.bounds[0][0] <= 1);
       REQUIRE(!overlay_editor_group_preview(9, &preview));
+      REQUIRE(overlay_editor_group_preview(8, &preview) && *preview.art[0]);
+      REQUIRE(!overlay_editor_transfer_group(8, 8, false));
+      REQUIRE(!overlay_editor_transfer_group(8, 1, true));
+      REQUIRE(overlay_editor_transfer_group(8, 7, true));
+      REQUIRE(overlay_editor_group_preview(7, &preview) && !strcmp(preview.name, "Arcade"));
+      REQUIRE(overlay_editor_rename_group(7, "Twin"));
+      REQUIRE(overlay_editor_transfer_group(7, 8, false));
+      REQUIRE(overlay_editor_group_preview(8, &preview) && !strcmp(preview.name, "Twin"));
+      REQUIRE(overlay_editor_group_preview(7, &preview) && !strcmp(preview.name, "Arcade"));
+      REQUIRE(overlay_editor_transfer_group(7, 6, false));
+      REQUIRE(!overlay_editor_group_exists(7));
+      REQUIRE(overlay_editor_group_preview(6, &preview) && !strcmp(preview.name, "Arcade"));
+      REQUIRE(overlay_editor_delete_group(6) && !overlay_editor_group_exists(6));
+      REQUIRE(!overlay_editor_delete_group(6));
+      REQUIRE(overlay_editor_delete_group(8));
    }
    REQUIRE(overlay_editor_insert_group(1, 0.5f, 0.5f, &i) && !i);
    REQUIRE(overlay_editor_count() == 2 && strstr(overlay_editor_art(0), "/11223344/"));

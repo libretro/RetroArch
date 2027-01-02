@@ -166,10 +166,13 @@ struct overlay_group_preview
    char name[64];
    unsigned count;
    float bounds[32][4];
+   char art[32][96];
 };
 bool overlay_editor_group_preview(unsigned slot, struct overlay_group_preview *preview);
 bool overlay_editor_rename_group(unsigned slot, const char *name);
 bool overlay_editor_group_exists(unsigned slot);
+bool overlay_editor_transfer_group(unsigned src, unsigned dst, bool duplicate);
+bool overlay_editor_delete_group(unsigned slot);
 bool overlay_editor_store_group(unsigned slot, unsigned index,
       const bool *marked, unsigned count, bool replace);
 bool overlay_editor_insert_group(unsigned slot, float x, float y, unsigned *new_index);
