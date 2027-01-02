@@ -12070,6 +12070,35 @@ static void lane_async_texture_load(void)
       gfx_surface_free(surface);
    }
 
+   /* A single RGBA Home still should reach the mask hook even when
+    * there is no adjacent upload in the drain. */
+   {
+      struct texture_image img = {0};
+      gfx_surface_t *surface = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      img.width = img.height = 4;
+      img.pixels = (uint32_t*)malloc(16 * sizeof(uint32_t));
+      async_mask_calls = async_mask_count = 0;
+      if (surface && img.pixels)
+      {
+         memset(img.pixels, 0xff, 16 * sizeof(uint32_t));
+         surface->menu_mask = 1;
+         CHECK(gfx_surface_take_image(surface, &img) && !img.pixels,
+               "single nearest mask not posted");
+         for (i = 0; i < 3 && surface->inflight; i++)
+         {
+            run_frames(2);
+            video_thread_wait_idle();
+            video_thread_async_poll();
+         }
+         CHECK(surface->handle && !surface->inflight && async_mask_calls == 1
+               && async_mask_count == 1, "single nearest mask bypassed mask hook");
+      }
+      else
+         CHECK(false, "single mask fixture allocation failed");
+      free(img.pixels);
+      gfx_surface_free(surface);
+   }
+
    /* Teardown with loads in flight: park the worker on a command so
     * the posts sit in the in-list, then drop threaded video. Every
     * one must be released and answered with 0, none twice. */

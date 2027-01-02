@@ -2464,7 +2464,11 @@ static unsigned video_thread_load_masks(thread_video_t *thr,
          n = VIDEO_THREAD_ASYNC_NEXT(n);
       }
    }
-   if (count > 1 && thr->driver_data && thr->poke && thr->poke->load_menu_masks
+   /* An isolated nearest-filtered sprite (e.g. a still Home landscape)
+    * can also use single-channel storage. Do not retry a lone compact
+    * mask that the driver already declined above. */
+   if ((count > 1 || (!compact && first->filter == TEXTURE_FILTER_NEAREST))
+         && thr->driver_data && thr->poke && thr->poke->load_menu_masks
          && thr->poke->load_menu_masks(thr->driver_data, images, count, first->filter, ids, false))
       return count;
    return 0;

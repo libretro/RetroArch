@@ -353,6 +353,7 @@ typedef struct
    D3D11ShaderResourceView *media_versions;
    unsigned               media_version_count;
    bool                   media_borrowable;
+   bool                   menu_mask;
    D3D11_TEXTURE2D_DESC    desc;
    D3D11RenderTargetView   rt_view;
    D3D11ShaderResourceView view;
@@ -2322,7 +2323,7 @@ static void gfx_display_d3d11_draw(gfx_display_ctx_draw_t *draw,
       d3d11_texture_t *texture = draw->texture
          ? (d3d11_texture_t*)draw->texture : &d3d11->sprites.white;
       /* The menu composite does any HDR encoding after these draws. */
-      mask = texture->desc.ArraySize > 1 && texture->desc.Format == DXGI_FORMAT_R8_UNORM;
+      mask = texture->menu_mask;
       if (mask)
          d3d11->context->lpVtbl->PSSetShader(d3d11->context,
                d3d11->sprites.mask_ps, NULL, 0);
@@ -15122,7 +15123,7 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
    bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
    bool ok = false;
 
-   if (!video || !video->device || !video->context || count < 2 || count > 8
+   if (!video || !video->device || !video->context || !count || count > 8
          || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST))
       return false;
 #ifdef HAVE_DXGI_HDR
@@ -15186,6 +15187,8 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
       if (!texture)
          goto end;
       ids[i] = (uintptr_t)texture;
+      /* Even a single still binds a Texture2DArray view. */
+      texture->menu_mask = true;
       texture->desc    = desc;
       texture->handle  = array;
       array->lpVtbl->AddRef(array);
