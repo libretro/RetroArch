@@ -23,6 +23,7 @@ enum { MTLBlendFactorOne = 10, MTLPixelFormatRGBA16Float,
 typedef void (^Completion)(id<MTLRenderPipelineState>, NSError *);
 static Completion pending;
 static unsigned requests;
+static bool effect_fp16, effect_blend, effect_mesh;
 static void complete(id state)
 {
    assert(pending);
@@ -82,7 +83,19 @@ static id compile_state(MTLRenderPipelineDescriptor *psd, bool hdr);
       completionHandler:(Completion)handler
 {
    assert(!pending);
-   if (requests < 3)
+   if ([psd.fragmentFunction isEqual:@"effect"])
+   {
+      MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+      assert(ca.pixelFormat == (effect_fp16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm));
+      assert(ca.blendingEnabled == effect_blend);
+      if (effect_blend)
+      {
+         assert(ca.sourceAlphaBlendFactor == (effect_fp16 ? MTLBlendFactorSourceAlpha : MTLBlendFactorOne));
+         assert(ca.sourceRGBBlendFactor == (effect_mesh ? MTLBlendFactorOne : MTLBlendFactorSourceAlpha));
+         assert(ca.destinationRGBBlendFactor == (effect_mesh ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha));
+      }
+   }
+   else if (requests < 3)
       assert([psd.fragmentFunction isEqual:requests ? @"xmb_plastic_fragment" : @"xmb_font_fragment"]);
    else
    {
@@ -139,6 +152,7 @@ typedef struct {
    const char *metal_vertex, *metal_fragment;
    unsigned flags;
 } gfx_display_effect_desc_t;
+/* COMPILE */
 /* EFFECT_TYPE */
 /* EFFECT_INSTALL */
 /* EFFECT_STATE */
@@ -152,26 +166,34 @@ static void check_effect(bool hdr, unsigned flags)
    ctx.device = ctx.library = [MTLRenderPipelineDescriptor new];
    ctx.hdr_enabled = hdr;
    metal_effect_t *fx = metal_context_install_effect(&ctx, &desc);
-   assert(fx && builds == (mesh ? 2u : 1u) * (!hdr && glow ? 2u : 1u));
-   for (unsigned i = 0; i < 2; i++)
+   assert(fx && !builds && !requests);
+   effect_mesh = mesh;
+   for (unsigned pass = 0; pass <= (unsigned)glow; pass++)
    {
-      id state = metal_context_effect_state(&ctx, fx, i);
-      assert([state isEqual:hdr ? @"effect-1" : @"effect-0"]);
-      assert(state == (hdr ? fx->states_f16[mesh ? i : 1] : fx->states[mesh ? i : 1]));
-      if (glow)
+      ctx.bloom_dims = pass;
+      effect_fp16 = hdr || pass;
+      for (unsigned i = 0; i < 2; i++)
       {
-         ctx.bloom_dims = 1;
-         assert([(id)metal_context_effect_state(&ctx, fx, i) isEqual:@"effect-1"]);
-         ctx.bloom_dims = 0;
+         effect_blend = !mesh || i;
+         if ((!pass || !hdr) && (!i || mesh))
+         {
+            assert(!metal_context_effect_state(&ctx, fx, i));
+            assert(!metal_context_effect_state(&ctx, fx, i));
+            complete(@"ready");
+         }
+         assert([(id)metal_context_effect_state(&ctx, fx, i) isEqual:@"ready"]);
       }
    }
+   assert(!builds && requests == (mesh ? 2u : 1u) * (!hdr && glow ? 2u : 1u));
    metal_effect_free(fx);
    ctx.effects = NULL;
-   fail = true;
-   assert(!metal_context_install_effect(&ctx, &desc) && !ctx.effects);
-   fail = false;
+   fx = metal_context_install_effect(&ctx, &desc);
+   assert(!metal_context_effect_state(&ctx, fx, true));
+   complete(nil);
+   assert(!metal_context_effect_state(&ctx, fx, true) && !pending);
+   metal_effect_free(fx);
    [ctx.library release];
-   builds = 0;
+   requests = 0;
 }
 typedef int MTLBlendFactor;
 enum { MTLBlendFactorZero = 0 };
@@ -180,7 +202,6 @@ typedef struct {
    RArchMetalRenderPipeline *media_pipeline[2];
    id rect;
 } metal_views_t;
-/* COMPILE */
 /* VIEW_DESC */
 /* MEDIA_PIPE */
 /* PLASTIC */

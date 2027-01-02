@@ -1307,24 +1307,23 @@ static void buffer_chain_discard(buffer_chain_t *chain);
 @property (nonatomic, readwrite, strong) id<MTLBuffer> staging;
 @end
 
-/* An installed menu effect: [0] unblended, [1] blended, each for the
- * BGRA8 targets and for the RGBA16Float HDR overlay and glow */
+@class RArchMetalRenderPipeline;
+
+/* Effect descriptors are immutable for the lifetime of the process. */
 typedef struct metal_effect
 {
-   struct metal_effect *next; /* the context's others */
-   __unsafe_unretained id<MTLRenderPipelineState> states[2];
-   __unsafe_unretained id<MTLRenderPipelineState> states_f16[2];
+   struct metal_effect *next;
+   const gfx_display_effect_desc_t *desc;
+   __unsafe_unretained RArchMetalRenderPipeline *states[2][2]; /* FP16, blend */
    unsigned flags;
 } metal_effect_t;
 
 static void metal_effect_free(metal_effect_t *fx)
 {
-   unsigned i;
+   unsigned i, j;
    for (i = 0; i < 2; i++)
-   {
-      RARCH_STRUCT_ASSIGN(fx->states[i], nil);
-      RARCH_STRUCT_ASSIGN(fx->states_f16[i], nil);
-   }
+      for (j = 0; j < 2; j++)
+         RARCH_STRUCT_ASSIGN(fx->states[i][j], nil);
    free(fx);
 }
 
@@ -1938,91 +1937,63 @@ static id<MTLRenderPipelineState> metal_context_stock_shader(metal_context_t *co
    return context->stock[blend ? 1 : 0];
 }
 
-/* A menu effect's pipelines, made from its desc: an object the context
- * keeps until it goes, NULL when they cannot be had */
+/* The display registers every effect together. Defer Metal work until
+ * a draw actually selects an effect and its target format. */
 static void *metal_context_install_effect(metal_context_t *context,
       const gfx_display_effect_desc_t *desc)
 {
-   NSError *err = nil;
    metal_effect_t *fx;
-   MTLRenderPipelineDescriptor *psd;
-   MTLRenderPipelineColorAttachmentDescriptor *ca;
-   bool mesh, need_f16;
    if (!desc || !desc->metal_vertex || !desc->metal_fragment || !context->library)
       return NULL;
-   mesh = (desc->flags & GFX_EFFECT_MESH) != 0;
-   /* Only ribbon glow draws into an FP16 target in SDR mode. */
-   need_f16 = context->hdr_enabled || (desc->flags & GFX_EFFECT_RIBBON);
-   psd  = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
-   ca   = psd.colorAttachments[0];
-   /* The FP16 helper temporarily overrides the SDR target format. */
-   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
-   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
-   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
-   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-   psd.sampleCount                = 1;
-   psd.vertexDescriptor           = metal_context_sprite_vertex_descriptor(context);
-   psd.label                      = [NSString stringWithUTF8String:desc->metal_fragment];
-   psd.vertexFunction             = RARCH_AUTORELEASE_R([context->library
-         newFunctionWithName:[NSString stringWithUTF8String:desc->metal_vertex]]);
-   psd.fragmentFunction           = RARCH_AUTORELEASE_R([context->library
-         newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]]);
-   if (!psd.vertexFunction || !psd.fragmentFunction)
-      return NULL;
-
    if (!(fx = (metal_effect_t *)calloc(1, sizeof(*fx))))
       return NULL;
-   fx->flags  = desc->flags;
-   /* The mesh effects are drawn unblended too, and blended by adding;
-    * the others blended by their alpha only */
-   if (mesh)
-   {
-      ca.blendingEnabled           = NO;
-      if (!context->hdr_enabled)
-         RARCH_STRUCT_ASSIGN(fx->states[0], RARCH_AUTORELEASE_R(
-                  [context->device newRenderPipelineStateWithDescriptor:psd error:&err]));
-      if (need_f16)
-         RARCH_STRUCT_ASSIGN(fx->states_f16[0],
-               RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-      ca.sourceRGBBlendFactor      = MTLBlendFactorOne;
-      ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-   }
-   ca.blendingEnabled              = YES;
-   if (!context->hdr_enabled)
-      RARCH_STRUCT_ASSIGN(fx->states[1],
-            RARCH_AUTORELEASE_R(metal_context_sdr_state(context, psd, &err)));
-   if (need_f16)
-      RARCH_STRUCT_ASSIGN(fx->states_f16[1],
-            RARCH_AUTORELEASE_R(metal_context_twin_f16(context, psd)));
-   if (context->hdr_enabled
-         ? (!fx->states_f16[1] || (mesh && !fx->states_f16[0]))
-         : (!fx->states[1] || (mesh && !fx->states[0])))
-   {
-      RARCH_ERR("[Metal] Error creating a menu effect's pipeline state %s.\n",
-            err ? err.localizedDescription.UTF8String : "");
-      metal_effect_free(fx);
-      return NULL;
-   }
+   fx->desc = desc;
+   fx->flags = desc->flags;
    fx->next = context->effects;
    context->effects = fx;
    return fx;
 }
 
-/* An installed effect's pipeline for the target bound now */
 static id<MTLRenderPipelineState> metal_context_effect_state(metal_context_t *context,
       void *effect, bool blend)
 {
-   const metal_effect_t *fx = (const metal_effect_t *)effect;
-   unsigned i               = blend ? 1 : 0;
+   metal_effect_t *fx = (metal_effect_t *)effect;
+   RArchMetalRenderPipeline *result;
+   bool fp16 = context->hdr_enabled || context->bloom_dims;
+   bool mesh;
    if (!fx)
       return nil;
-   if (!(fx->flags & GFX_EFFECT_MESH))
-      i = 1;
-   /* The glow's small images are RGBA16Float */
-   if (context->hdr_enabled || context->bloom_dims)
-      return fx->states_f16[i];
-   return fx->states[i];
+   mesh = (fx->flags & GFX_EFFECT_MESH) != 0;
+   if (!mesh)
+      blend = true;
+   result = fx->states[fp16][blend];
+   if (!result)
+   {
+      MTLRenderPipelineDescriptor *psd;
+      MTLRenderPipelineColorAttachmentDescriptor *ca;
+      result = RARCH_AUTORELEASE_R([RArchMetalRenderPipeline new]);
+      if (!result)
+         return nil;
+      RARCH_STRUCT_ASSIGN(fx->states[fp16][blend], result);
+      psd = metal_sprite_descriptor(context,
+            [NSString stringWithUTF8String:fx->desc->metal_vertex],
+            [NSString stringWithUTF8String:fx->desc->metal_fragment]);
+      if (!psd.vertexFunction || !psd.fragmentFunction)
+         return nil;
+      ca = psd.colorAttachments[0];
+      ca.blendingEnabled = blend;
+      if (mesh && blend)
+      {
+         ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+         ca.destinationRGBBlendFactor = MTLBlendFactorOne;
+      }
+      if (fp16)
+         ca.pixelFormat = MTLPixelFormatRGBA16Float;
+      else if (blend)
+         ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+      metal_compile_render_pipeline(context, result, psd);
+   }
+   return __atomic_load_n(&result->ready, __ATOMIC_ACQUIRE) ? result->state : nil;
 }
 
 /* The overlay pipeline for an RGBA16Float (linear scRGB) texture while
@@ -4711,6 +4682,15 @@ static void metal_display_draw(metal_display_t *disp,
    const float *tex_coord = draw->coords->tex_coord ?: metal_display_tex_coords;
    const float *color     = draw->coords->color ?: metal_display_colors;
    NSUInteger needed      = vertex_count * sizeof(SpriteVertex);
+#if HAVE_SHADERPIPELINE
+   id<MTLRenderPipelineState> effect_state = nil;
+   if (draw->effect)
+   {
+      effect_state = metal_context_effect_state(disp->context, draw->effect, disp->blend);
+      if (!effect_state)
+         return;
+   }
+#endif
    if (     draw->effect
          && (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_MESH))
    {
@@ -4775,11 +4755,7 @@ static void metal_display_draw(metal_display_t *disp,
 #if HAVE_SHADERPIPELINE
       case 1:
       {
-         id<MTLRenderPipelineState> state = metal_context_effect_state(disp->context,
-               draw->effect, disp->blend);
-         if (!state)
-            return;
-         [rce setRenderPipelineState:state];
+         [rce setRenderPipelineState:effect_state];
          [rce setVertexBytes:draw->backend_data length:draw->backend_data_size atIndex:BufferIndexUniforms];
          if (((const metal_effect_t *)draw->effect)->flags & GFX_EFFECT_RIBBON)
          {
