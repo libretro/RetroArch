@@ -332,6 +332,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_frameadvance,          ME
 
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_mute,                  MENU_ENUM_SUBLABEL_INPUT_META_MUTE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_osk,                   MENU_ENUM_SUBLABEL_INPUT_META_OSK)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_side_player_focus,     MENU_ENUM_SUBLABEL_INPUT_META_SIDE_PLAYER_FOCUS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_volume_up,             MENU_ENUM_SUBLABEL_INPUT_META_VOLUME_UP)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_volume_down,           MENU_ENUM_SUBLABEL_INPUT_META_VOLUME_DOWN)
 
@@ -2435,6 +2436,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
                return 0;
             case RARCH_NETPLAY_FADE_CHAT_TOGGLE:
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_netplay_fade_chat_toggle);
+               return 0;
+            case RARCH_SIDE_PLAYER_FOCUS:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_side_player_focus);
                return 0;
             case RARCH_OSK:
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_osk);

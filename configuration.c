@@ -513,6 +513,7 @@ const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
    DECLARE_META_BIND(2, overlay_next,          RARCH_OVERLAY_NEXT,           MENU_ENUM_LABEL_VALUE_INPUT_META_OVERLAY_NEXT),
 
    DECLARE_META_BIND(2, osk_toggle,            RARCH_OSK,                    MENU_ENUM_LABEL_VALUE_INPUT_META_OSK),
+   DECLARE_META_BIND(2, side_player_focus,     RARCH_SIDE_PLAYER_FOCUS,      MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS),
 };
 
 #if defined(HAVE_METAL)

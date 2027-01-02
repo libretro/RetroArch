@@ -2477,6 +2477,7 @@ bool ozone_player_has_focus(const void *userdata);
 #endif
 #if defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
 bool ozone_game_media_showing(void);
+bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro_time_t now);
 unsigned ozone_game_media_area(unsigned dims, bool *media_first);
 void ozone_game_media_update(void *userdata, retro_time_t now);
 typedef struct menu_music_caption

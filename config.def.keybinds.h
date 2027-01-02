@@ -539,6 +539,11 @@ static const struct retro_keybind_def retro_keybinds_1[] = {
       RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_OSK, RETROK_UNKNOWN, true),
       RARCH_OSK, NO_BTN, NO_BTN, 0
    },
+   {
+      AXIS_NONE, AXIS_NONE,
+      RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS, RETROK_UNKNOWN, true),
+      RARCH_SIDE_PLAYER_FOCUS, NO_BTN, NO_BTN, 0
+   },
 #elif defined(DINGUX)
    { 
       AXIS_NONE, AXIS_NONE,
@@ -1055,6 +1060,11 @@ static const struct retro_keybind_def retro_keybinds_1[] = {
       AXIS_NONE, AXIS_NONE,
       RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_OSK, RETROK_UNKNOWN, true),
       RARCH_OSK, NO_BTN, NO_BTN, 0
+   },
+   {
+      AXIS_NONE, AXIS_NONE,
+      RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS, RETROK_UNKNOWN, true),
+      RARCH_SIDE_PLAYER_FOCUS, NO_BTN, NO_BTN, 0
    },
 #else
    { 
@@ -1581,6 +1591,11 @@ static const struct retro_keybind_def retro_keybinds_1[] = {
       RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_OSK, RETROK_UNKNOWN, true),
       RARCH_OSK, NO_BTN, NO_BTN, 0
    },
+   {
+      AXIS_NONE, AXIS_NONE,
+      RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS, RETROK_UNKNOWN, true),
+      RARCH_SIDE_PLAYER_FOCUS, NO_BTN, NO_BTN, 0
+   },
 #endif
 };
 
@@ -2094,6 +2109,11 @@ static const struct retro_keybind_def retro_keybinds_rest[] = {
       AXIS_NONE, AXIS_NONE,
       RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_OSK, RETROK_UNKNOWN, true),
       RARCH_OSK, NO_BTN, NO_BTN, 0
+   },
+   {
+      AXIS_NONE, AXIS_NONE,
+      RETRO_KEYBIND_PACK(MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS, RETROK_UNKNOWN, true),
+      RARCH_SIDE_PLAYER_FOCUS, NO_BTN, NO_BTN, 0
    },
 };
 

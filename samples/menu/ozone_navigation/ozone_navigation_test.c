@@ -3831,11 +3831,41 @@ static void check_video_views(ozone_handle_t *ozone)
 #endif
       CHECK(ozone_game_media_showing() && ozone->player.active && !ozone->player.focus,
             "Resume transfers playback to the game and releases controls");
+      {
+         unsigned down = 1U << RETRO_DEVICE_ID_JOYPAD_DOWN;
+         unsigned back = 1U << (settings->bools.input_menu_swap_ok_cancel_buttons
+               ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+#ifdef HAVE_AUDIOMIXER
+         unsigned volume = settings->uints.media_player_side_volume;
+         settings->uints.media_player_side_volume = 65;
+#endif
+         CHECK(!ozone_game_media_input(ozone, down, false, 100),
+               "Ordinary gameplay keeps its controls");
+         CHECK(ozone_game_media_input(ozone, down, true, 200)
+               && ozone_game_media_input(ozone, down, true, 300)
+               && ozone_game_media_input(ozone, 0, false, 400),
+               "Focus hotkey consumes the held chord and toggles only once");
+#ifdef HAVE_AUDIOMIXER
+         CHECK(settings->uints.media_player_side_volume == 65,
+               "Switching focus ignores held directions");
+         CHECK(ozone_game_media_input(ozone, down, false, 500)
+               && settings->uints.media_player_side_volume == 60,
+               "Focused Down adjusts side volume");
+         settings->uints.media_player_side_volume = volume;
+#endif
+         CHECK(ozone_game_media_input(ozone, back, false, 600)
+               && !ozone_game_media_input(ozone, 0, false, 700)
+               && ozone_game_media_showing(), "Back leaves media running and releases controls");
+         CHECK(ozone_game_media_input(ozone, 0, true, 800),
+               "Focus can be reacquired");
+      }
       ozone_player_toggle(ozone, true);
       CHECK(ozone_game_media_area(VIDEO_SCALE_PACK(1280,720), &media_first) == VIDEO_SCALE_PACK(1280,720),
             "Reopening the menu restores the full viewport");
       CHECK(!ozone_game_media_showing() && ozone->player.active,
             "Reopening the menu retains playback without a second picture");
+      CHECK(!retro_atomic_load_acquire_int(&ozone_side_controls),
+            "Opening the menu releases direct gameplay controls");
 #if OZONE_VIEW_MODES == 4
       {
          unsigned saved_corner = settings->uints.media_player_pip_corner;

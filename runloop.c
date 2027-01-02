@@ -9693,6 +9693,19 @@ static enum runloop_state_enum runloop_check_state(
       BIT256_CLEAR_ALL(current_bits);
 #endif
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE) && defined(HAVE_GFX_WIDGETS)
+   /* Collect the RetroPad first, then gate the core as for the menu.
+    * The game keeps running while the player owns the controls. */
+   if (menu_st->driver_ctx == &menu_ctx_ozone &&
+         !(menu_st->flags & MENU_ST_FLAG_ALIVE) && ozone_game_media_showing() &&
+         ozone_game_media_input(menu_st->userdata, current_bits.data[0] & 0xffff,
+            BIT256_GET(current_bits, RARCH_SIDE_PLAYER_FOCUS) != 0, current_time))
+   {
+      input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
+      current_bits.data[0] &= ~0xffffU;
+   }
+#endif
+
    /* Automatic mouse grab on focus */
    if (     settings->bools.input_auto_mouse_grab
          && (is_focused)

@@ -703,6 +703,7 @@ static unsigned ozone_game_share(const settings_t *settings)
 
 #ifdef HAVE_GFX_WIDGETS
 static retro_atomic_int_t ozone_side_visible;
+static retro_atomic_int_t ozone_side_controls;
 
 /* No menu handle or decoder pointers cross into the gameplay widget. */
 typedef struct ozone_music_info
@@ -728,7 +729,13 @@ static void ozone_music_publish(const ozone_player_view_t *view)
    showing = music;
    if (music)
    {
-      utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
+#ifdef HAVE_AUDIOMIXER
+      if (retro_atomic_load_acquire_int(&ozone_side_controls))
+         snprintf(info->title, sizeof(info->title), "%s  %u%%",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SIDE_VOLUME), view->volume);
+      else
+#endif
+         utf8cpy(info->title, sizeof(info->title), view->title, sizeof(info->title) - 1);
       info->position_us = view->state.position_us;
       info->duration_us = view->state.duration_us;
       info->paused = view->state.paused;
@@ -776,6 +783,8 @@ static unsigned ozone_pip_bounds(unsigned layout, unsigned w, unsigned h,
 static void ozone_side_set_layout(int layout)
 {
    int old = retro_atomic_exchange_int(&ozone_side_visible, layout);
+   if (!layout)
+      retro_atomic_store_release_int(&ozone_side_controls, 0);
    if (old != layout && (old > OZONE_PIP_LAST || layout > OZONE_PIP_LAST))
       video_driver_apply_state_changes();
 }
@@ -805,6 +814,10 @@ typedef struct ozone_player
    gfx_media_slots_t slots;
    char title[NAME_MAX_LENGTH];
    unsigned focus, cursor, unmute, queue_return_focus;
+#ifdef HAVE_GFX_WIDGETS
+   unsigned game_buttons;
+   bool game_toggle;
+#endif
    unsigned pressed;
    bool active;
 } ozone_player_t;
@@ -10753,6 +10766,8 @@ static void ozone_player_stop(ozone_handle_t *ozone)
    p->pages[slot].active = false;
    gfx_media_publish_slot(&p->slots, slot);
 #ifdef HAVE_GFX_WIDGETS
+   if (retro_atomic_load_acquire_int(&ozone_side_controls))
+      input_driver_hold_held_input();
    ozone_side_set_layout(0);
    ozone_music_publish(NULL);
 #endif
@@ -12472,7 +12487,8 @@ static void ozone_player_update(ozone_handle_t *ozone, retro_time_t now)
    }
    strlcpy(view->title, p->title, sizeof(view->title));
 #ifdef HAVE_GFX_WIDGETS
-   ozone_music_publish(ozone_side_media.music_player ? view : NULL);
+   ozone_music_publish((ozone_side_media.music_player ||
+         retro_atomic_load_acquire_int(&ozone_side_controls)) ? view : NULL);
 #endif
    gfx_media_publish_slot(&p->slots, slot);
 }
@@ -12541,6 +12557,30 @@ void ozone_game_media_draw(video_frame_info_t *info, menu_music_caption_t *capti
    gfx_thumbnail_draw(info->userdata, info->dims, &ozone_side_media, x, y,
          area, GFX_THUMBNAIL_ALIGN_CENTRE,
          1.0f, 1.0f, NULL);
+   if (retro_atomic_load_acquire_int(&ozone_side_controls))
+   {
+      gfx_display_t *disp = (gfx_display_t*)info->disp_userdata;
+      unsigned pw = VIDEO_SCALE_W(area), ph = VIDEO_SCALE_H(area);
+      unsigned edge = MAX(1U, MIN(pw, ph) / 80);
+      float ink[16];
+      unsigned i;
+      if (!pw || !ph || !disp)
+         return;
+      for (i = 0; i < 16; i += 4)
+      {
+         ink[i] = 0.1f;
+         ink[i+1] = 0.95f;
+         ink[i+2] = 0.86f;
+         ink[i+3] = 1.0f;
+      }
+      for (i = 0; i < 2; i++)
+      {
+         gfx_display_draw_quad(disp, info->userdata, info->dims, x, y + i * (ph - edge),
+               VIDEO_SCALE_PACK(pw, edge), info->dims, ink, NULL);
+         gfx_display_draw_quad(disp, info->userdata, info->dims, x + i * (pw - edge), y,
+               VIDEO_SCALE_PACK(edge, ph), info->dims, ink, NULL);
+      }
+   }
 }
 #endif
 
@@ -12623,11 +12663,70 @@ bool ozone_player_has_focus(const void *userdata)
          && !ozone->dropdown.depth && !ozone->classic_editor.open;
 }
 
+static void ozone_player_transport(enum menu_action action, retro_time_t now)
+{
+   gfx_thumbnail_playback_state_t state;
+   if (gfx_thumbnail_get_playback_state(&ozone_side_media, now, &state))
+   {
+      if (action == MENU_ACTION_OK)
+         gfx_thumbnail_set_paused(&ozone_side_media, !state.paused, now);
+      else if (state.seekable && state.duration_us > 0)
+      {
+         int64_t step = (int64_t)config_get_ptr()->uints.media_player_seek_seconds * 1000000;
+         int64_t pos = state.seeking ? state.seek_target_us : state.position_us;
+         pos = MAX(0, MIN(pos, state.duration_us));
+         gfx_thumbnail_seek(&ozone_side_media, action == MENU_ACTION_LEFT
+               ? MAX(0, pos - step) : pos + MIN(step, state.duration_us - pos), now);
+      }
+   }
+}
+
+#ifdef HAVE_GFX_WIDGETS
+bool ozone_game_media_input(void *userdata, unsigned buttons, bool toggle, retro_time_t now)
+{
+   ozone_handle_t *ozone = (ozone_handle_t*)userdata;
+   ozone_player_t *p;
+   unsigned pressed, ok, back;
+   bool edge, focused, swap;
+   if (!ozone || !ozone->player.active)
+      return false;
+   p = &ozone->player;
+   edge = toggle && !p->game_toggle;
+   p->game_toggle = toggle;
+   pressed = buttons & ~p->game_buttons;
+   p->game_buttons = buttons;
+   focused = retro_atomic_load_acquire_int(&ozone_side_controls) != 0;
+   if (!focused && !edge)
+      return false;
+   swap = config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons;
+   ok = 1U << (swap ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A);
+   back = 1U << (swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+   /* Consume the activating chord and the press that hands control back. */
+   if (edge || (pressed & back))
+   {
+      retro_atomic_store_release_int(&ozone_side_controls, focused ? 0 : 1);
+      if (focused)
+         input_driver_hold_held_input();
+   }
+   else if (pressed & ok)
+      ozone_player_transport(MENU_ACTION_OK, now);
+   else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_LEFT))
+      ozone_player_transport(MENU_ACTION_LEFT, now);
+   else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT))
+      ozone_player_transport(MENU_ACTION_RIGHT, now);
+#ifdef HAVE_AUDIOMIXER
+   else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_UP))
+      ozone_player_volume_action(p, MENU_ACTION_RIGHT);
+   else if (pressed & (1U << RETRO_DEVICE_ID_JOYPAD_DOWN))
+      ozone_player_volume_action(p, MENU_ACTION_LEFT);
+#endif
+   return true;
+}
+#endif
+
 static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
 {
    ozone_player_t *p = &ozone->player;
-   gfx_thumbnail_playback_state_t state;
-   retro_time_t now;
    if (!p->active)
       return false;
    if (action == MENU_ACTION_SCAN)
@@ -12665,22 +12764,7 @@ static bool ozone_player_action(ozone_handle_t *ozone, enum menu_action action)
       ozone_player_stop(ozone);
    else if (p->focus == 1 && (action == MENU_ACTION_OK || action == MENU_ACTION_LEFT
          || action == MENU_ACTION_RIGHT))
-   {
-      now = menu_driver_get_current_time();
-      if (gfx_thumbnail_get_playback_state(&ozone_side_media, now, &state))
-      {
-         if (action == MENU_ACTION_OK)
-            gfx_thumbnail_set_paused(&ozone_side_media, !state.paused, now);
-         else if (state.seekable && state.duration_us > 0)
-         {
-            int64_t step = (int64_t)config_get_ptr()->uints.media_player_seek_seconds * 1000000;
-            int64_t pos = state.seeking ? state.seek_target_us : state.position_us;
-            pos = MAX(0, MIN(pos, state.duration_us));
-            gfx_thumbnail_seek(&ozone_side_media, action == MENU_ACTION_LEFT
-                  ? MAX(0, pos - step) : pos + MIN(step, state.duration_us - pos), now);
-         }
-      }
-   }
+      ozone_player_transport(action, menu_driver_get_current_time());
    return true;
 }
 
@@ -20665,6 +20749,8 @@ static void ozone_player_toggle(ozone_handle_t *ozone, bool menu_on)
 {
 #ifdef HAVE_GFX_WIDGETS
    ozone->views_edit.mode = 0;
+   ozone->player.game_buttons = 0;
+   ozone->player.game_toggle = false;
    if (menu_on)
       ozone_side_set_layout(0);
    else if (ozone->player.active && runloop_content_loaded()

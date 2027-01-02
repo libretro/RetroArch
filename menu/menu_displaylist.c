@@ -14363,6 +14363,10 @@ unsigned menu_displaylist_build_list(
                /* Hidden items */
                else if (key == RARCH_OVERLAY_NEXT)
                   continue;
+#if !defined(HAVE_OZONE) || !defined(HAVE_GFX_WIDGETS)
+               else if (key == RARCH_SIDE_PLAYER_FOCUS)
+                  continue;
+#endif
 #ifndef HAVE_OPENXR
                else if (     key == RARCH_HEADSET_RECENTER
                           || key == RARCH_LASER_POINTER_TOGGLE

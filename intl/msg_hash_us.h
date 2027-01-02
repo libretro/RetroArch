@@ -13328,6 +13328,14 @@ MSG_HASH(
    "Switches the display of on-screen technical statistics on/off."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_META_SIDE_PLAYER_FOCUS,
+   "Side Player Focus (Toggle)"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_META_SIDE_PLAYER_FOCUS,
+   "Switch control between the game and Ozone's side player. OK pauses or resumes, Left/Right seek, Up/Down adjust volume and Back returns to the game."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_META_OSK,
    "Keyboard Overlay (Toggle)"
    )
