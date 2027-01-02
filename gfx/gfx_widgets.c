@@ -2505,6 +2505,8 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       unsigned first = *track->above ? 0 : 1;
       unsigned end = *track->below ? 3 : 2;
       unsigned height = (end - first) * band;
+      unsigned right = track->x + w;
+      bool inset = w < vw && h < vh;
       unsigned x, y, i;
       /* Keep the queue legible even when the inset is very small. */
       if (vh < height || vw < line * 6)
@@ -2512,6 +2514,19 @@ static void gfx_widgets_music_caption(video_frame_info_t *info,
       w = MIN(vw, MAX(w, line * 9));
       x = MIN(track->x, vw - w);
       y = MIN(vh - height, bottom > height ? bottom - height : 0);
+      /* A split spans one axis. Keep its queue in the media pane.
+       * For PiP, open toward the centre and keep the movie visible. */
+      if (inset)
+      {
+         if (right + pad + w <= vw)
+            x = right + pad;
+         else if (track->x >= w + pad)
+            x = track->x - w - pad;
+         else if (bottom + pad + height <= vh)
+            y = bottom + pad;
+         else if (track->y >= height + pad)
+            y = track->y - height - pad;
+      }
       snprintf(time, sizeof(time), "%u/%u", track->selected, track->count);
       clock_width = font_driver_get_message_width(font->font, time, strlen(time), 1.0f);
       gfx_display_draw_quad(disp, info->userdata, info->dims, x, y,
