@@ -149,6 +149,7 @@ struct canvas_context
    enum { CANVAS_GROUP_NONE, CANVAS_GROUP_LIST, CANVAS_GROUP_ACTION,
       CANVAS_GROUP_CONFIRM } group_menu;
    unsigned group_slot, group_mask;
+   bool builtin_groups;
    enum msg_hash_enums group_operation;
    bool page_cards;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
@@ -1581,6 +1582,22 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
    }
 }
 
+static const struct
+{
+   enum overlay_editor_control kind;
+   enum msg_hash_enums label;
+} canvas_builtin_groups[OVERLAY_EDITOR_GROUP_SLOTS] = {
+   { OVERLAY_EDITOR_DPAD, MSG_OVERLAY_EDIT_ADD_DPAD },
+   { OVERLAY_EDITOR_FACE_DIAMOND, MSG_OVERLAY_EDIT_FACE_DIAMOND },
+   { OVERLAY_EDITOR_SHOULDERS, MSG_OVERLAY_EDIT_SHOULDERS },
+   { OVERLAY_EDITOR_ARCADE_FOUR, MSG_OVERLAY_EDIT_ARCADE_FOUR },
+   { OVERLAY_EDITOR_ARCADE_SIX, MSG_OVERLAY_EDIT_ARCADE_SIX },
+   { OVERLAY_EDITOR_ARCADE_EIGHT, MSG_OVERLAY_EDIT_ARCADE_EIGHT },
+   { OVERLAY_EDITOR_STICK_LEFT, MSG_OVERLAY_EDIT_ADD_STICK_LEFT },
+   { OVERLAY_EDITOR_STICK_RIGHT, MSG_OVERLAY_EDIT_ADD_STICK_RIGHT },
+   { OVERLAY_EDITOR_TWINS, MSG_OVERLAY_EDIT_ADD_TWINS }
+};
+
 static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_STICK_LEFT, MSG_OVERLAY_EDIT_ADD_STICK_RIGHT,
    MSG_OVERLAY_EDIT_ADD_KNOB, MSG_OVERLAY_EDIT_ADD_FADER_H,
@@ -1588,7 +1605,7 @@ static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
    MSG_OVERLAY_EDIT_ADD_SELECTOR, MSG_OVERLAY_EDIT_ADD_DPAD,
    MSG_OVERLAY_EDIT_ADD_ARCADE_STICK, MSG_OVERLAY_EDIT_ADD_TWINS,
-   MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_GROUPS,
+   MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_BUILTIN_GROUPS, MSG_OVERLAY_EDIT_GROUPS,
    MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
 };
 
@@ -1716,6 +1733,7 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
       enum msg_hash_enums cancel = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       if (ctx->group_menu == CANVAS_GROUP_LIST)
          return focus >= OVERLAY_EDITOR_GROUP_SLOTS ? cancel :
+               ctx->builtin_groups ? MSG_OVERLAY_EDIT_GROUP_INSERT :
                (ctx->group_mask & (1u << focus)) ? MSG_OVERLAY_EDIT_GROUP_SLOT : MSG_OVERLAY_EDIT_GROUP_EMPTY;
       if (ctx->group_menu == CANVAS_GROUP_CONFIRM)
          return focus ? cancel : ctx->group_operation == MSG_OVERLAY_EDIT_GROUP_DELETE
@@ -2154,7 +2172,9 @@ static void overlay_canvas_groups(struct canvas_context *ctx, unsigned focus)
    {
       struct overlay_group_preview *group = &labels->groups[slot];
       unsigned j;
-      if (!overlay_editor_group_preview(slot, group))
+      if (!(ctx->builtin_groups
+               ? overlay_editor_builtin_preview(canvas_builtin_groups[slot].kind, group)
+               : overlay_editor_group_preview(slot, group)))
          continue;
       ctx->group_mask |= 1u << slot;
       /* Repeated buttons share a raster. Never load arbitrary image
@@ -2321,8 +2341,9 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
          return MSG_UNKNOWN;
       }
-      if (!dismiss && choice == MSG_OVERLAY_EDIT_GROUPS)
+      if (!dismiss && (choice == MSG_OVERLAY_EDIT_GROUPS || choice == MSG_OVERLAY_EDIT_BUILTIN_GROUPS))
       {
+         ctx->builtin_groups = choice == MSG_OVERLAY_EDIT_BUILTIN_GROUPS;
          overlay_canvas_groups(ctx, 0);
          return MSG_UNKNOWN;
       }
@@ -3351,6 +3372,15 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       }
       if (choice == MSG_OVERLAY_EDIT_GROUP_INSERT)
       {
+         if (ctx->builtin_groups)
+         {
+            unsigned first = overlay_editor_count();
+            if (overlay_editor_add_control_at(canvas_builtin_groups[ctx->focus].kind, x, y, &added))
+               overlay_canvas_inserted(menu_st, first, false);
+            else
+               overlay_canvas_style_feedback(MSG_OVERLAY_EDIT_GROUP_FAILED);
+            return;
+         }
          if (overlay_editor_insert_group(ctx->group_slot, x, y, &added))
             overlay_canvas_inserted(menu_st, added, false);
          else
@@ -3475,6 +3505,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->gallery = ctx->style = ctx->bindings = false;
       ctx->multi = overlay_canvas.bank->marked_count > 1;
       overlay_canvas.tap_time = 0;
+      ctx->builtin_groups = false;
       ctx->group_menu = CANVAS_GROUP_NONE;
       ctx->adding = tool == 5;
       ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
@@ -4144,7 +4175,9 @@ static void overlay_canvas_draw_groups(void *ctx, unsigned dims,
                      r - l - gap * 2, bottom - t - gap * 2, 0xff101820);
          }
       }
-      if (*group->name)
+      if (context->builtin_groups)
+         snprintf(title, sizeof(title), "%s", msg_hash_to_str(canvas_builtin_groups[i].label));
+      else if (*group->name)
       {
          size_t len = strlen(group->name);
          /* Keep the caption legible and never cut a UTF-8 sequence. */

@@ -229,6 +229,12 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
 bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *index)
 {
+   if (kind == OVERLAY_EDITOR_FACE_DIAMOND)
+   {
+      *index = control_count;
+      control_count += 4;
+      return true;
+   }
    assert(kind == OVERLAY_EDITOR_KNOB);
    return overlay_editor_add_at(x, y, index);
 }
@@ -296,6 +302,11 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    return true;
 }
 static unsigned style_pastes;
+bool overlay_editor_builtin_preview(enum overlay_editor_control kind, struct overlay_group_preview *preview)
+{
+   memset(preview, 0, sizeof(*preview));
+   return true;
+}
 static bool group_stored;
 static bool group_named;
 static unsigned group_copies, group_moves, group_deletes;
@@ -1789,6 +1800,18 @@ static void check_saved_groups(unsigned dims)
 {
    unsigned selected = 0, step;
    struct canvas_context *ctx = &overlay_canvas.context;
+   control_count = 1;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_CONTROL);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_BUILTIN_GROUPS);
+   assert(ctx->builtin_groups && ctx->group_mask == CANVAS_GROUP_FULL);
+   assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(control_count == 5 && selected == 1 && overlay_canvas.bank->marked_count == 4);
+   overlay_canvas_free();
+   selected = 0;
    group_copies = group_moves = group_deletes = 0;
    group_stored = group_named = false;
    control_count = 1;

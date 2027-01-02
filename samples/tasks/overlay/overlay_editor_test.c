@@ -745,6 +745,27 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_art(added - 1), "@shape/dial-135-4"));
    REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
    REQUIRE(overlay_editor_undo());
+   {
+      unsigned kind;
+      for (kind = OVERLAY_EDITOR_STICK_LEFT; kind <= OVERLAY_EDITOR_ARCADE_EIGHT; kind++)
+      {
+         struct overlay_group_preview preview;
+         unsigned j;
+         REQUIRE(overlay_editor_builtin_preview((enum overlay_editor_control)kind, &preview));
+         REQUIRE(overlay_editor_add_control_at((enum overlay_editor_control)kind, 0, 1, &added));
+         REQUIRE(overlay_editor_count() == n + preview.count);
+         for (j = 0; j < preview.count; j++)
+         {
+            float cx, cy, rw, rh;
+            REQUIRE(!strcmp(preview.art[j], overlay_editor_art(n+j)));
+            REQUIRE(overlay_editor_bounds(n+j, false, &cx, &cy, &rw, &rh));
+            REQUIRE(cx >= rw - 0.00001f && cy + rh <= 1.00001f);
+            if (kind >= OVERLAY_EDITOR_FACE_DIAMOND)
+               REQUIRE(overlay_editor_group_parent(n+j) == n);
+         }
+         REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+      }
+   }
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
    REQUIRE(added == n + 1 && overlay_editor_count() == n + 9);
    REQUIRE(overlay_editor_group_parent(added) == n && overlay_editor_group_parent(added+2) == n+2);

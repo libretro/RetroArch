@@ -215,8 +215,15 @@ enum overlay_editor_control
    OVERLAY_EDITOR_STICK_RIGHT,
    OVERLAY_EDITOR_DPAD,
    OVERLAY_EDITOR_ARCADE_STICK,
-   OVERLAY_EDITOR_TWINS
+   OVERLAY_EDITOR_TWINS,
+   OVERLAY_EDITOR_FACE_DIAMOND,
+   OVERLAY_EDITOR_SHOULDERS,
+   OVERLAY_EDITOR_ARCADE_FOUR,
+   OVERLAY_EDITOR_ARCADE_SIX,
+   OVERLAY_EDITOR_ARCADE_EIGHT
 };
+bool overlay_editor_builtin_preview(enum overlay_editor_control kind,
+      struct overlay_group_preview *preview);
 bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *new_index);
 bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);

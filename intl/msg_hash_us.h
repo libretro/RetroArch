@@ -43758,6 +43758,30 @@ MSG_HASH(
    "Could not save group name. Use up to 63 bytes of text."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_BUILTIN_GROUPS,
+   "Built-in Groups..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FACE_DIAMOND,
+   "Face Buttons"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SHOULDERS,
+   "Shoulder Buttons"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ARCADE_FOUR,
+   "4-Button Arcade"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ARCADE_SIX,
+   "6-Button Arcade"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ARCADE_EIGHT,
+   "8-Button Arcade"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_GROUPS,
    "Saved Groups..."
    )
