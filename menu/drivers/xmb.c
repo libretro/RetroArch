@@ -10502,14 +10502,71 @@ static void xmb_settings_render_owned(unsigned i, void *data)
 }
 #endif
 
+static void xmb_mono_mask(struct texture_image *image,
+      unsigned icon, unsigned limit)
+{
+   struct gfx_mono_work *work = (struct gfx_mono_work*)image->pixels;
+   image->width = image->height = xmb_mono_draw_icon(work, icon, limit);
+}
+
+/* Resolve owners before binding aliases. Leave existing surfaces, coloured
+ * artwork and failed uploads to the normal replacement and file paths. */
+static void xmb_load_mono_masks(xmb_handle_t *xmb, bool *built,
+      enum texture_filter_type filter, bool rgba)
+{
+   unsigned i, j;
+   unsigned limit = menu_icon_limit(0);
+   menu_icon_batch_t *batch = menu_icon_batch_begin(
+         sizeof(struct gfx_mono_work) / sizeof(uint32_t), true, true);
+   if (!batch)
+      return;
+   for (i = 0; i < XMB_TEXTURE_GLYPH_FIRST; i++)
+   {
+      const char *name = xmb_texture_path(i);
+      size_t icon;
+      gfx_surface_t *surface;
+      if (!name || xmb->textures.list[i] || i == XMB_TEXTURE_POINTER
+            || i == XMB_TEXTURE_KEY || i == XMB_TEXTURE_KEY_HOVER)
+         continue;
+      for (j = 0; j < ARRAY_SIZE(xmb_mono_shared); j++)
+         if (i == xmb_mono_shared[j][0])
+            break;
+      if (j < ARRAY_SIZE(xmb_mono_shared))
+         continue;
+      icon = xmb_mono_find_len(name, 0);
+      if (icon == ARRAY_SIZE(xmb_mono_icons)
+            || menu_mono_detail_for(xmb_mono_name(icon)) != MENU_MONO_PLAIN)
+         continue;
+      surface = gfx_surface_still(&xmb->textures.list[i], filter);
+      if (!surface)
+         continue;
+      if (!menu_icon_batch_mask(batch, surface,
+               xmb_mono_mask, (unsigned)icon, limit, rgba))
+      {
+         struct texture_image image = {0};
+         image.pixels = menu_icon_batch_pixels(batch, NULL);
+         image.supports_rgba = rgba;
+         xmb_mono_mask(&image, (unsigned)icon, limit);
+         if (!image.width)
+            continue;
+         menu_icon_batch_submit(batch, surface, &image, limit);
+      }
+      built[i] = true;
+   }
+   menu_icon_batch_end(batch);
+}
+
 static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
    enum texture_filter_type filter = gfx_display_texture_filter();
    bool rgba = gfx_surface_wants_rgba();
    unsigned i, j;
+   bool built[XMB_TEXTURE_GLYPH_FIRST] = {false};
    /* Share only successful built-in uploads, never file fallbacks. */
    gfx_surface_t *shared[ARRAY_SIZE(xmb_mono_shared)] = {0};
+   if (work)
+      xmb_load_mono_masks(xmb, built, filter, rgba);
    for (i = 0; i < XMB_TEXTURE_GLYPH_FIRST; i++)
    {
       const char *name = xmb_texture_path(i);
@@ -10523,7 +10580,8 @@ static MENU_ICON_GCC_SIZE void xmb_load_monochrome(xmb_handle_t *xmb, const char
          }
       if (j < ARRAY_SIZE(xmb_mono_shared))
          continue;
-      if (xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba, 0))
+      if ((built[i] && GFX_SURFACE_HANDLE(xmb->textures.list[i]))
+            || xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba, 0))
       {
          for (j = 0; j < ARRAY_SIZE(xmb_mono_shared); j++)
             if (i == xmb_mono_shared[j][1])

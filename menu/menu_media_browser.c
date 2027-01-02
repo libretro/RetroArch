@@ -858,9 +858,9 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
 {
 #ifdef HAVE_THREADS
    bool parallel = masks && image_texture_set_has_pool();
-   /* Parallel masks need one full canvas per slot (at most 2 MiB).
-    * Serial batches pack reduced masks into at most 1 MiB. */
-   if (canvas_pixels && canvas_pixels <= 256 * 256
+   /* Allow a 256-square canvas plus XMB's eight crossing counts per
+    * row. Serial batches pack reduced masks into at most 1 MiB. */
+   if (canvas_pixels && canvas_pixels <= 256 * 258
          && (parallel || (!masks && sprite_masks) || video_driver_thread_wrapper_active()))
    {
       menu_icon_batch_t *batch;
