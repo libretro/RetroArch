@@ -1323,6 +1323,9 @@ typedef struct
       DXGI_FORMAT  format_asked;
       DXGI_FORMAT  format_given;
    } upload;
+   /* Video-thread menu masks use either sampled R8 or mipmapped BGRA
+    * with typed UAV stores. Keep their negotiated formats separate. */
+   DXGI_FORMAT         mask_format[2];
    /* The filter chain's passes reading sensors, counted */
    unsigned            sensor_readers;
 } d3d12_video_t;
@@ -2331,6 +2334,7 @@ static DXGI_FORMAT d3d12_frame_format(d3d12_video_t *d3d12,
 typedef struct d3d12_mask_batch
 {
    D3D12Heap heap;
+   DXGI_FORMAT format;
    UINT64 stride;
    unsigned count;
    unsigned index;
@@ -2427,7 +2431,14 @@ static bool d3d12_init_texture_resource(D3D12Device device,
       texture->desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
       texture->desc.DepthOrArraySize = 1;
       texture->desc.SampleDesc.Count = 1;
-      texture->desc.Format           = d3d12_get_closest_match(device, &format_support);
+      if (batch && batch->format != DXGI_FORMAT_UNKNOWN)
+         texture->desc.Format = batch->format;
+      else
+      {
+         texture->desc.Format = d3d12_get_closest_match(device, &format_support);
+         if (batch)
+            batch->format = texture->desc.Format;
+      }
 
       res_desc                       = texture->desc;
       if (d3d12_srgb_mips(texture))
@@ -18451,6 +18462,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
       return false;
    if (!(size = gfx_menu_mask_size(images, count)))
       return false;
+   batch.format = video->mask_format[mip ? 1 : 0];
    batch.count = count;
 
    memset(ids, 0, count * sizeof(*ids));
@@ -18510,6 +18522,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
       t->dirty = true;
    }
    first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
+   video->mask_format[mip ? 1 : 0] = batch.format;
    Release(batch.heap);
    return true;
 
