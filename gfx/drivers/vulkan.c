@@ -10451,6 +10451,8 @@ static void vulkan_upscale_input(vk_t *vk, const void *frame,
    }
    else if (!vk->ngx_out.image)
       return;
+   if (video_upscaler_show_original())
+      return;
    input->image       = vk->ngx_out.image;
    input->view        = vk->ngx_out.view;
    input->layout      = vk->ngx_out.layout;

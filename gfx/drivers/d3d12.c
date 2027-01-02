@@ -9045,6 +9045,11 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
          return;
       }
       video_upscaler_note_output(true);
+      if (video_upscaler_show_original())
+      {
+         d3d12->ngx_in_dims = 0;
+         return;
+      }
       d3d12->ngx_in_dims = color.dims;
    }
    else if (!d3d12->ngx_out.texture)

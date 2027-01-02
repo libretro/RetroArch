@@ -31,6 +31,7 @@ struct quick_page
    char action_label[2][96];
    uint8_t action_prefix[2];
    bool slot_actions, compare_action, favorite_action;
+   bool upscale_action, upscale_compare, original;
    int split_x, split_left, split_width;
    float focus;
    size_t level;
@@ -173,8 +174,23 @@ bool menu_quick_active(void)
    return retro_atomic_load_acquire_int(&quick_visible) != 0;
 }
 
+#ifdef HAVE_TEMPORAL_UPSCALER
+static void quick_upscale_preview(bool active, bool original)
+{
+   quick_main.upscale_compare = active;
+   quick_main.original = active && original;
+   video_upscaler_preview_original(quick_main.original);
+   quick_press = -1;
+}
+#endif
+
 void menu_quick_hide(void)
 {
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (quick_main.upscale_compare)
+      quick_upscale_preview(false, false);
+   quick_main.upscale_action = false;
+#endif
    quick_overwrite_until = 0;
    quick_candidate[0] = 0;
    quick_compare = 0;
@@ -599,6 +615,26 @@ bool menu_quick_edit_action(enum menu_action *input)
    int index = quick_editor.index;
    if (!stack || !list || !stack->size || !list->size)
       return false;
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (quick_main.upscale_compare)
+   {
+      if (action == MENU_ACTION_CANCEL)
+         quick_upscale_preview(false, false);
+      else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         quick_upscale_preview(true, action == MENU_ACTION_LEFT);
+      else if (action == MENU_ACTION_OK || action == MENU_ACTION_SCAN)
+         quick_upscale_preview(true, !quick_main.original);
+      return action != MENU_ACTION_NOOP;
+   }
+   if (quick_main.upscale_action && action == MENU_ACTION_SCAN &&
+         st->selection_ptr < list->size &&
+         string_is_equal(list->list[st->selection_ptr].label,
+               MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_STR))
+   {
+      quick_upscale_preview(true, true);
+      return true;
+   }
+#endif
    if (action != MENU_ACTION_NOOP && !quick_editor.mode)
    {
       settings_t *settings = config_get_ptr();
@@ -903,6 +939,7 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
          MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR);
    q->preset_browser = presets;
    q->compare_action = q->favorite_action = false;
+   q->upscale_action = false;
    q->shader_picker = level >= 2 &&
          (list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM ||
           list->list[0].type == MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM);
@@ -1014,7 +1051,25 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
       enum video_temporal_upscaler kind = (enum video_temporal_upscaler)
             config_get_ptr()->uints.video_temporal_upscaler;
       if (kind && kind < VIDEO_TEMPORAL_UPSCALER_LAST)
+      {
          quick_upscaler_status(q, kind, true);
+         if (string_is_equal(list->list[selected].label,
+                  MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_STR) &&
+               !config_get_ptr()->bools.menu_pause_libretro &&
+               video_upscaler_get_status(kind) == VIDEO_UPSCALER_ACTIVE)
+         {
+            const char *key = menu_button_label(MENU_ACTION_SCAN);
+            const char *verb = msg_hash_to_str(MSG_QUICK_COMPARE);
+            q->compare_action = q->upscale_action = true;
+            q->action_prefix[1] = 0;
+            if (!string_is_empty(key))
+               snprintf(q->action_label[1], sizeof(q->action_label[1]), "[%s] %s", key, verb);
+            else
+               strlcpy(q->action_label[1], verb, sizeof(q->action_label[1]));
+            if (q->upscale_compare)
+               strlcpy(q->preset, video_upscaler_name(kind), sizeof(q->preset));
+         }
+      }
    }
 #endif
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -1308,6 +1363,10 @@ static bool quick_update(struct menu_state *st, unsigned dims, bool blocked, boo
    else
       strlcpy(q->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), sizeof(q->title));
 publish:
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (q->upscale_compare && !q->upscale_action)
+      quick_upscale_preview(false, false);
+#endif
    /* Drop off-screen requests and their textures as the list moves. */
    for (i = 0; i < QUICK_ROWS; i++)
       if (quick_images[i].key && !(visible_images & (1u << i)))
@@ -1370,6 +1429,23 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       return true;
    x = x * (int)VIDEO_SCALE_W(q->dims) / (int)VIDEO_SCALE_W(dims);
    y = y * (int)VIDEO_SCALE_H(q->dims) / (int)VIDEO_SCALE_H(dims);
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (q->upscale_compare)
+   {
+      if (!down && (gesture == MENU_INPUT_GESTURE_TAP ||
+                    gesture == MENU_INPUT_GESTURE_SHORT_PRESS))
+      {
+         int w = VIDEO_SCALE_W(q->dims);
+         if (y >= q->row)
+            quick_upscale_preview(true, !q->original);
+         else if (x >= w/3 && x < 2*w/3)
+            quick_upscale_preview(false, false);
+         else
+            quick_upscale_preview(true, x < w/3);
+      }
+      return true;
+   }
+#endif
    if (quick_preview_active && quick_split_available && q->preset_browser && *quick_candidate &&
          (quick_compare || x >= q->left + q->slide + q->width))
    {
@@ -1433,6 +1509,14 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       return true;
    if (hit == QUICK_HIT_COMPARE || hit == QUICK_HIT_FAVORITE)
    {
+#ifdef HAVE_TEMPORAL_UPSCALER
+      if (hit == QUICK_HIT_COMPARE && q->upscale_action)
+      {
+         if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+            quick_upscale_preview(true, true);
+         return true;
+      }
+#endif
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS) ||
             !quick_preview_active || !quick_split_available || !*quick_candidate ||
             st->selection_ptr != col->start + col->focus ||

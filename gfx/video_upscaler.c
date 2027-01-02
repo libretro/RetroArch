@@ -454,6 +454,19 @@ static retro_atomic_int_t upscaler_flags;
  * negative on attach or fallback, zero when detached. */
 static retro_atomic_int_t upscaler_output;
 static retro_atomic_int_t upscaler_missing_runtime;
+static retro_atomic_int_t upscaler_original;
+
+/* Select the input only after a successful evaluation so both sides
+ * of the comparison share the same render scale and temporal history. */
+void video_upscaler_preview_original(bool original)
+{
+   retro_atomic_store_release_int(&upscaler_original, original ? 1 : 0);
+}
+
+bool video_upscaler_show_original(void)
+{
+   return retro_atomic_load_acquire_int(&upscaler_original) != 0;
+}
 
 void video_upscaler_note_output(bool used)
 {
@@ -614,6 +627,7 @@ void video_upscaler_note_wanted(void)
 
 void video_upscaler_clear_wanted(void)
 {
+   video_upscaler_preview_original(false);
    retro_atomic_store_release_int(&upscaler_missing_runtime, 0);
    retro_atomic_fetch_and_int(&upscaler_flags, ~UPSCALER_FLAG_WANTED);
 }
@@ -901,6 +915,7 @@ void video_upscaler_attach(const video_upscaler_backend_t *backend)
 
 void video_upscaler_detach(void)
 {
+   video_upscaler_preview_original(false);
    upscaler_backend = NULL;
    retro_atomic_store_release_int(&upscaler_output, 0);
    upscaler_inputs  = NULL;

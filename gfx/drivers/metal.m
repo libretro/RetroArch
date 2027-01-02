@@ -7160,13 +7160,16 @@ static id<MTLTexture> metal_fx_frame(metal_fx_t *fx, metal_context_t *context,
                color, *dims, inputs, out_dims))
          source = NULL;
       fx->source  = source;
-      fx->in_dims = *dims;
    }
    else if (fx->source != source)
       fx->source = NULL;
    video_upscaler_note_output(fx->source != NULL);
-   if (!fx->source)
+   if (!fx->source || video_upscaler_show_original())
+   {
+      fx->in_dims = 0;
       return color;
+   }
+   fx->in_dims = *dims;
    *dims = fx->key.out_dims;
    return fx->output;
 }
@@ -7902,7 +7905,7 @@ static video_upscaler_backend_t metal_fx_backend = { NULL, metal_fx_optimal_cb }
 
 #ifdef HAVE_TEMPORAL_UPSCALER
       /* The core's screens are where they are in the frame it drew */
-      if (     video_info->views.num_views && _fx.source
+      if (     video_info->views.num_views && _fx.source && _fx.in_dims
             && _fx.in_dims != _fx.key.out_dims)
       {
          core_views   = video_info->views;

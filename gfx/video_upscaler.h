@@ -181,6 +181,8 @@ enum video_upscaler_status
 };
 
 void video_upscaler_note_output(bool used);
+void video_upscaler_preview_original(bool original);
+bool video_upscaler_show_original(void);
 enum video_upscaler_status video_upscaler_get_status(enum video_temporal_upscaler kind);
 void video_upscaler_note_wanted(void);
 void video_upscaler_clear_wanted(void);

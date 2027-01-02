@@ -406,6 +406,28 @@ static bool quick_draw(video_frame_info_t *info, const font_data_t *font,
    end = x+q->width;
    scale = u*0.49f/font->size;
    menu_tiles_viewport(info,true);
+   if (q->upscale_compare)
+   {
+      int w = VIDEO_SCALE_W(info->dims), third = w/3, i;
+      const char *names[3];
+      names[0] = msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL);
+      names[1] = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
+      names[2] = q->preset;
+      menu_tile_quad(info,0,0,w,u,theme->background,0.86f,NULL);
+      menu_tile_quad(info,q->original ? 0 : 2*third,0,third,u,
+            theme->selection,0.94f,NULL);
+      menu_tile_rect(info,q->original ? 0 : 2*third,u-gap,third,gap,theme->accent);
+      for (i = 0; i < 3; i++)
+      {
+         strlcpy(title,names[i],sizeof(title));
+         menu_tile_clip(font,title,sizeof(title),third-2*gap,scale);
+         gfx_display_draw_text(font,title,i*third+third/2,u*2/3,info->dims,
+               i == (q->original ? 0 : 2) ? theme->selected_text : theme->text,
+               TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+      }
+      menu_tiles_viewport(info,false);
+      return true;
+   }
    if (q->split_x)
    {
       int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
@@ -625,6 +647,18 @@ void menu_quick_software_draw(const menu_quick_canvas_t *canvas)
    int n, i;
    void *data = canvas->data;
    const char *footer = q->hint;
+   if (q->upscale_compare)
+   {
+      int third = VIDEO_SCALE_W(q->dims)/3;
+      canvas->rect(data,0,0,3*third,u,QUICK_BACKGROUND);
+      canvas->text(data,u/3,0,third-u/3,msg_hash_to_str(MSG_QUICK_SHADER_ORIGINAL),
+            q->original ? QUICK_ACCENT : QUICK_TEXT);
+      canvas->text(data,third+u/3,0,third-u/3,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),QUICK_TEXT);
+      canvas->text(data,2*third+u/3,0,third-u/3,q->preset,
+            q->original ? QUICK_TEXT : QUICK_ACCENT);
+      return;
+   }
    if (q->split_x)
    {
       int w = VIDEO_SCALE_W(q->dims), h = VIDEO_SCALE_H(q->dims);
