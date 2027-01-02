@@ -5143,6 +5143,25 @@ static void check_home_scenes(void)
       ozone_home_scene_pixels(pixels, scene, frame);
       CHECK(!memcmp(still, pixels, sizeof(still)), "landscape loop closes");
    }
+   {
+      uint32_t *detail = (uint32_t*)malloc(256 * 256 * sizeof(*detail));
+      CHECK(detail, "detailed landscape workspace");
+      if (!detail)
+         return;
+      for (scene = 0; scene < 4; scene++)
+      {
+         ozone_home_detailed_pixels(detail, scene, 0);
+         memcpy(still, detail + 128 * 256, sizeof(still));
+         for (frame = 1; frame < OZONE_HOME_SCENE_FRAMES; frame++)
+         {
+            ozone_home_detailed_pixels(detail, scene, frame);
+            CHECK(!memcmp(still, detail + 128 * 256, sizeof(still)),
+                  "detailed reflections stay still");
+            CHECK(detail[164 * 256] == 0xffffffu, "caption area stays clear");
+         }
+      }
+      free(detail);
+   }
 }
 
 int main(void)

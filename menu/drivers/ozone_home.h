@@ -105,23 +105,104 @@ static void ozone_home_scene_pixels(uint32_t *pixels, unsigned scene, unsigned f
       pixels[x] = 0xffffffu;
 }
 
+/* Twice the native resolution of Retro. Shape the skyline once per
+ * column. Only the star intensity depends on the animation frame. */
+static void ozone_home_detailed_pixels(uint32_t *pixels, unsigned scene, unsigned frame)
+{
+   static const unsigned glow[] = {185, 245, 145};
+   unsigned seed = 43 + 37 * scene;
+   int sun = scene & 1 ? 166 : 90;
+   int x, y;
+   for (x = 0; x < 256; x++)
+   {
+      int dx = x - sun;
+      int u = x + 23 * (int)scene;
+      int peak = 89 + abs(u % 103 - 51) / 2 + abs(u % 17 - 8) / 2;
+      int ridge = 109 + abs((u + 31) % 119 - 59) / 3 + abs(u % 29 - 14) / 3;
+      int shore = 133 + abs((u + 16) % 97 - 48) / 4;
+      int tree = 5 + (u / 7 * 13 % 9) - abs(u % 7 - 3) * 3;
+      int tower = 97 + (int)((u / 11 * 37u) % 32);
+      int roof = tower - (u % 11 == 5 ? 7 : u % 11 < 3 ? 0 : 3);
+      for (y = 0; y < 164; y++)
+      {
+         int dy = y - 81;
+         int r2 = dx * dx + dy * dy;
+         unsigned a = 9 + y / 2;
+         seed = seed * 1664525u + 1013904223u;
+         if (r2 < 6400)
+         {
+            unsigned halo = (6400 - r2) / 64;
+            a += halo * halo / 105;
+         }
+         if (y < 87 && (seed >> 24) < 2)
+            a = glow[((seed >> 16) + frame) % ARRAY_SIZE(glow)];
+         if (r2 < 1681 && (dy < 0 || dy % 8 < 7 - dy / 10))
+            a = 255;
+         if (y >= peak)
+            a = y < peak + 2 ? 103 : 69;
+         if (scene & 2)
+         {
+            if (y >= roof)
+               a = y > tower && u % 11 < 9 && u % 3 && y % 4 < 2
+                     && (seed >> 30) ? 148 : 34;
+         }
+         else if (y >= ridge)
+            a = y < ridge + 2 ? 65 : 38;
+         if (y >= shore || y >= shore - tree)
+            a = 13;
+         if (y >= 147)
+         {
+            int distance = abs(dx + (y * 13 % 9) - 4);
+            a = 17 + (164 - y);
+            if (y % 3 && distance < 13 + (int)(seed >> 26))
+               a = 180 - distance * 2 + (int)(seed & 15);
+            else if ((seed >> 26) == 0)
+               a += 18;
+         }
+         pixels[y * 256 + x] = (a << 24) | 0xffffffu;
+      }
+   }
+   for (x = 164 * 256; x < 256 * 256; x++)
+      pixels[x] = 0xffffffu;
+}
+
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
 static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
-      menu_icon_batch_t *batch)
+      menu_icon_batch_t *batch, bool detailed)
 {
    unsigned scene, frame;
-   if (!batch && !scratch)
-      return;
+   unsigned side = detailed ? 256 : 128;
+   menu_icon_batch_t *local = NULL;
+   uint32_t *temp = NULL;
+
+   /* Live previews have no reset workspace. Small icon canvases on
+    * handhelds also need a separate buffer for the detailed raster. */
+   if ((!batch && !scratch) || side > MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE))
+   {
+      batch = local = menu_icon_batch_begin(side * side, false, true);
+      if (!batch)
+      {
+         scratch = temp = (uint32_t*)malloc(side * side * sizeof(*temp));
+         if (!scratch)
+            return;
+      }
+   }
+   if (h->detailed_landscapes != detailed)
+      ozone_home_free_scenes(h);
+   h->detailed_landscapes = detailed;
    for (frame = 0; frame < ARRAY_SIZE(h->scenes[0]); frame++)
       for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
       {
          struct texture_image image = {0};
          gfx_surface_t *surface = gfx_surface_still(&h->scenes[scene][frame], TEXTURE_FILTER_NEAREST);
-         uint32_t *owned = ozone_queued_pixels(surface, 128);
+         uint32_t *owned = ozone_queued_pixels(surface, side);
          uint32_t *pixels = owned ? owned : menu_icon_batch_pixels(batch, scratch);
-         ozone_home_scene_pixels(pixels, scene, frame);
-         image.width = image.height = 128;
+         if (detailed)
+            ozone_home_detailed_pixels(pixels, scene, frame);
+         else
+            ozone_home_scene_pixels(pixels, scene, frame);
+         image.width = image.height = side;
          image.pixels = pixels;
          image.supports_rgba = rgba;
          if (owned)
@@ -132,6 +213,8 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
          else
             menu_icon_batch_submit(batch, surface, &image, menu_icon_limit(0));
       }
+   menu_icon_batch_end(local);
+   free(temp);
 }
 
 
@@ -1339,6 +1422,7 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
    gfx_thumbnail_cover_batch_t batch;
    struct image_png_batch png_batch;
    bool initial = !h->active;
+   bool detailed = settings->bools.ozone_home_detailed_landscapes;
 #ifdef HAVE_NETWORKING
    unsigned candidate = OZONE_HOME_PAGE;
    bool download = false;
@@ -1373,6 +1457,18 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
          h->editing_canvas = false;
          initial = true;
       }
+   }
+#ifdef HAVE_HOME_PLACEMENT
+   if (h->editing_canvas)
+      detailed = menu_home_preview_detailed();
+#endif
+   if (h->detailed_landscapes != detailed)
+   {
+#ifdef HAVE_THREADS
+      /* Finish any frame still drawing the previous set before retiring it. */
+      video_thread_wait_idle();
+#endif
+      ozone_home_scenes(h, gfx_surface_wants_rgba(), NULL, NULL, detailed);
    }
    if (h->context.count)
    {

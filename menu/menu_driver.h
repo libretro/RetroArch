@@ -1182,11 +1182,13 @@ struct home_placement_view
    int count, focus, held;
    int x, y, header, footer, scale;
    bool enabled[MENU_HOME_SHORTCUTS];
+   bool detailed;
    bool dragging;
 };
 
 const struct home_placement_view *menu_home_preview(void);
 int menu_home_preview_scale(void);
+bool menu_home_preview_detailed(void);
 void menu_home_position(const struct home_placement_view *view, int w, int h,
       int index, int *x, int *y, int *diameter);
 void menu_home_placement_open(const menu_home_card_t *cards, const char *order,

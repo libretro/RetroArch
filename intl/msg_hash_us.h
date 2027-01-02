@@ -32608,6 +32608,14 @@ MSG_HASH(
    "Thumbnail Size"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_LANDSCAPE_RETRO,
+   "Landscape: Retro"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_LANDSCAPE_DETAILED,
+   "Landscape: Detailed"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_GRID_SPACING,
    "Spacing"
    )

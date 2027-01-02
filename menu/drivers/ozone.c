@@ -3977,6 +3977,20 @@ static void ozone_detach_icons(ozone_handle_t *ozone)
       }
 }
 
+static void ozone_home_free_scenes(ozone_home_t *h)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(h->scenes); i++)
+   {
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(h->scenes[i]); j++)
+      {
+         gfx_surface_free(h->scenes[i][j]);
+         h->scenes[i][j] = NULL;
+      }
+   }
+}
+
 static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
@@ -3998,15 +4012,7 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
       gfx_surface_free(ozone->home.icons[i]);
       ozone->home.icons[i] = NULL;
    }
-   for (i = 0; i < ARRAY_SIZE(ozone->home.scenes); i++)
-   {
-      unsigned j;
-      for (j = 0; j < ARRAY_SIZE(ozone->home.scenes[i]); j++)
-      {
-         gfx_surface_free(ozone->home.scenes[i][j]);
-         ozone->home.scenes[i][j] = NULL;
-      }
-   }
+   ozone_home_free_scenes(&ozone->home);
    gfx_surface_free(ozone->playlist_default_icon);
    gfx_surface_free(ozone->playlist_default_content_icon);
    ozone->playlist_default_icon = NULL;
@@ -15586,7 +15592,8 @@ static void ozone_reset_layout_and_textures(void *data)
       }
       /* Landscapes use nearest filtering, unlike the Home glyphs. */
       menu_icon_batch_flush(batch);
-      ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch);
+      ozone_home_scenes(&ozone->home, supports_rgba, work->scratch, batch,
+            settings->bools.ozone_home_detailed_landscapes);
       menu_icon_batch_flush(batch);
    }
 

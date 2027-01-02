@@ -22,6 +22,12 @@ static unsigned home_shape_preview(void)
 }
 
 static retro_atomic_int_t home_preview_scale;
+static retro_atomic_int_t home_preview_detailed;
+
+bool menu_home_preview_detailed(void)
+{
+   return retro_atomic_load_acquire_int(&home_preview_detailed) != 0;
+}
 
 int menu_home_preview_scale(void)
 {
@@ -49,6 +55,8 @@ static void home_publish(void)
    }
    home_view.shapes = home_shape_preview();
    home_view.scale = home_scale;
+   home_view.detailed = home_detailed;
+   retro_atomic_store_release_int(&home_preview_detailed, home_detailed);
    retro_atomic_store_release_int(&home_preview_scale, home_scale);
    memcpy(retro_triple_buffer_back(&home_exchange), &home_view, sizeof(home_view));
    retro_triple_buffer_publish(&home_exchange);
@@ -69,6 +77,7 @@ void menu_home_placement_open(const menu_home_card_t *cards, const char *order,
    home_scale = menu_home_scale(config_get_ptr()->uints.ozone_home_thumbnail_size);
    home_view.focus = 0;
    home_shapes = config_get_ptr()->uints.ozone_home_button_shapes;
+   home_detailed = config_get_ptr()->bools.ozone_home_detailed_landscapes;
    home_view.shape_choice = home_shape_press = -1;
    home_right = false;
    home_view.dragging = false;
@@ -139,8 +148,12 @@ static int home_placement_hit(int w, int h, int x, int y)
    if (y < bar)
       return x < w/4 ? -2 : x >= 3*w/4 ? home_view.count + 1 :
             (x < w/2 ? -3 : -4);
-   if (y < 2 * bar && x >= w/4 && x < 3*w/4 && (x < 3*w/8 || x >= 5*w/8))
-      return x < w/2 ? -5 : -6;
+   if (y < 2 * bar)
+   {
+      if (x >= w/2)
+         return home_view.count + 3;
+      return x < w/8 ? -5 : x >= 3*w/8 ? -6 : -1;
+   }
    if (y >= h-bar && (x < w/6 || x >= 5*w/6))
       return home_view.count + (x >= w/2);
    for (i = 0; i < home_view.count; i++)
@@ -321,6 +334,11 @@ static void home_placement_input(enum menu_action action, int w, int h,
          settings->uints.ozone_home_thumbnail_size = (unsigned)home_scale;
          settings->flags |= SETTINGS_FLG_MODIFIED;
       }
+      if (action == MENU_ACTION_OK && settings->bools.ozone_home_detailed_landscapes != home_detailed)
+      {
+         settings->bools.ozone_home_detailed_landscapes = home_detailed;
+         settings->flags |= SETTINGS_FLG_MODIFIED;
+      }
       if (action == MENU_ACTION_OK && settings->uints.ozone_home_button_shapes != home_shapes)
       {
          settings->uints.ozone_home_button_shapes = home_shapes;
@@ -348,6 +366,7 @@ static void home_placement_input(enum menu_action action, int w, int h,
       home_view.held = -1;
       home_shapes = 0;
       home_scale = 100;
+      home_detailed = false;
       for (i = 0; i < MENU_HOME_SHORTCUTS; i++)
          home_order[i] = MENU_HOME_DEFAULT_ORDER[i];
       widget_history_record(WIDGET_HOME_TARGET);
@@ -360,8 +379,20 @@ static void home_placement_input(enum menu_action action, int w, int h,
          home_scale = MAX(MENU_HOME_SCALE_MIN, MIN(home_scale, MENU_HOME_SCALE_MAX));
          widget_history_record(WIDGET_HOME_TARGET);
       }
+      else if (action == MENU_ACTION_UP)
+         home_view.focus = count + 3;
       else if (action == MENU_ACTION_DOWN || action == MENU_ACTION_OK)
          home_view.focus = 0;
+   }
+   else if (focus == count + 3)
+   {
+      if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT || action == MENU_ACTION_OK)
+      {
+         home_detailed = !home_detailed;
+         widget_history_record(WIDGET_HOME_TARGET);
+      }
+      else if (action == MENU_ACTION_DOWN)
+         home_view.focus = count + 2;
    }
    else if (action == MENU_ACTION_SCAN && focus < count)
    {
@@ -456,10 +487,15 @@ static void home_placement_draw(void *ctx, unsigned dims,
    color = view->focus == view->count + 2 ? 0xff48d8cc : 0xffffffff;
    snprintf(value, sizeof(value), "%s  %d%%",
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OZONE_HOME_THUMBNAIL_SIZE), view->scale);
-   rect(ctx, dims, w/4, bar, w/2, bar, 0xff203a4c);
-   label(ctx, dims, w/2, bar+bar/2, size, value, color);
-   label(ctx, dims, 5*w/16, bar+bar/2, size, "-", color);
-   label(ctx, dims, 11*w/16, bar+bar/2, size, "+", color);
+   rect(ctx, dims, 0, bar, w/2, bar, 0xff203a4c);
+   label(ctx, dims, w/4, bar+bar/2, size, value, color);
+   label(ctx, dims, w/16, bar+bar/2, size, "-", color);
+   label(ctx, dims, 7*w/16, bar+bar/2, size, "+", color);
+   color = view->focus == view->count + 3 ? 0xff48d8cc : 0xffffffff;
+   rect(ctx, dims, w/2, bar, w-w/2, bar, 0xff283f52);
+   label(ctx, dims, 3*w/4, bar+bar/2, size, msg_hash_to_str(view->detailed
+         ? MENU_ENUM_LABEL_VALUE_OZONE_LANDSCAPE_DETAILED
+         : MENU_ENUM_LABEL_VALUE_OZONE_LANDSCAPE_RETRO), color);
    for (i = 0; i < 2; i++)
    {
       bool selected = view->focus == view->count + i;

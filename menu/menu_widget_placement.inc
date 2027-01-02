@@ -58,6 +58,7 @@ static unsigned image_values[10];
 static int grid_values, grid_slider, grid_track;
 static retro_atomic_int_t grid_preview;
 static int home_scale;
+static bool home_detailed;
 static unsigned home_shapes;
 static char home_order[MENU_HOME_SHORTCUTS + 1];
 #endif
@@ -71,6 +72,7 @@ struct widget_revision
    int scale;
    char order[MENU_HOME_SHORTCUTS + 1];
    unsigned shapes;
+   bool detailed;
 #endif
 };
 static struct widget_revision widget_history[WIDGET_HISTORY_SIZE];
@@ -93,10 +95,12 @@ static void widget_history_record(int draft)
          && prev->track == grid_track)
       return;
    current.scale = home_scale;
+   current.detailed = home_detailed;
    current.shapes = home_shapes;
    memcpy(current.order, home_order, sizeof(home_order));
    if (draft == WIDGET_HOME_TARGET && prev->scale == current.scale
          && prev->shapes == current.shapes
+         && prev->detailed == current.detailed
          && !memcmp(prev->order, current.order, sizeof(home_order)))
       return;
 #endif
@@ -126,6 +130,7 @@ static void widget_history_begin(int draft)
    widget_history[0].slider = grid_slider;
    widget_history[0].track = grid_track;
    widget_history[0].scale = home_scale;
+   widget_history[0].detailed = home_detailed;
    widget_history[0].shapes = home_shapes;
    memcpy(widget_history[0].order, home_order, sizeof(home_order));
 #endif
@@ -160,6 +165,7 @@ static void widget_history_step(int draft, bool redo)
    if (draft == WIDGET_HOME_TARGET)
    {
       home_scale = entry->scale;
+      home_detailed = entry->detailed;
       home_shapes = entry->shapes;
       memcpy(home_order, entry->order, sizeof(home_order));
    }

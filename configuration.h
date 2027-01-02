@@ -1502,6 +1502,7 @@ typedef struct settings
       bool ozone_reduce_motion;
       bool ozone_collapse_sidebar;
       bool ozone_custom_icons;
+      bool ozone_home_detailed_landscapes;
       bool ozone_show_sidebar;
       bool ozone_truncate_playlist_name;
       bool ozone_sort_after_truncate_playlist_name;
