@@ -107,7 +107,9 @@ typedef struct
    float offset[4];
 } rsx_viewport_t;
 
-typedef struct __attribute__((aligned(128)))
+/* rsxMemalign aligns each buffer. Keep the eight floats per vertex
+ * contiguous since the RSX uses sizeof(rsx_vertex_t) as its stride. */
+typedef struct
 {
    float x, y;
    float u, v;
@@ -871,9 +873,10 @@ static void *rsx_font_init(void *data,
 
    font->rsx                = (rsx_t *)data;
 
-   if (!font_renderer_create_default(
+   if (!font_renderer_create_with_preload(
             &font->font_driver,
-            &font->font_data, font_path, font_size, FONT_ATLAS_FORMAT_A8))
+            &font->font_data, font_path, font_size,
+            FONT_ATLAS_FORMAT_A8, false))
    {
       free(font);
       return NULL;

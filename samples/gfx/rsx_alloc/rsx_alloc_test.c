@@ -289,8 +289,13 @@ rsxProgramConst *rsxFragmentProgramGetConst(const rsxFragmentProgram *fp,
 rsxProgramAttrib *rsxFragmentProgramGetAttrib(const rsxFragmentProgram *fp,
       const char *name) { return &fake_attrib; }
 
+static unsigned vertex_stride;
+
 void rsxBindVertexArrayAttrib(gcmContextData *c, u8 attr, u16 frequency,
-      u32 offset, u8 stride, u8 elems, u8 dtype, u8 location) { }
+      u32 offset, u8 stride, u8 elems, u8 dtype, u8 location)
+{
+   vertex_stride = stride;
+}
 void rsxClearSurface(gcmContextData *c, u32 clear_mask)
 {
    if (fake_flip_period && fake_gpu_time < fake_flip_due)
@@ -487,10 +492,12 @@ static void fake_get_line_metrics(void *data,
       struct font_line_metrics **metrics) { *metrics = &fake_metrics; }
 static font_renderer_driver_t fake_font_renderer;
 
-int font_renderer_create_default(const font_renderer_driver_t **drv,
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
       void **handle, const char *font_path, unsigned font_size,
-      enum font_atlas_format fmt)
+      enum font_atlas_format fmt, bool preload_ascii)
 {
+   if (preload_ascii)
+      return 0;
    fake_font_renderer.get_atlas = fake_get_atlas;
    fake_font_renderer.free      = fake_font_free;
    fake_font_renderer.get_glyph = fake_get_glyph;
@@ -1032,6 +1039,9 @@ static void test_font_vertices(void)
             "font_vertices: wrong GPU offset at vertex %u", start);
       start += 6;
    }
+   CHECK(sizeof(rsx_vertex_t) == 8 * sizeof(float)
+         && vertex_stride == sizeof(rsx_vertex_t),
+         "font_vertices: expected tightly packed position, UV and color");
    CHECK(rsx_finish_calls == finishes, "font_vertices: waits for the GPU");
    rsx_font_free(font, false);
    driver_down(rsx);
