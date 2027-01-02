@@ -180,6 +180,9 @@ static void ozone_layout_choose(ozone_handle_t *ozone, struct menu_state *st)
          ? overlay_builtin_pads[row->entry_idx].path : row->path;
    switch (choice)
    {
+      case MSG_OZONE_LAYOUT_TRY:
+         ozone_layout_edit(ozone, st, path, choice);
+         return;
       case MSG_OZONE_LAYOUT_CUSTOMIZE:
          ozone_net_edit(ozone, true);
          return;

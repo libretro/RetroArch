@@ -16852,7 +16852,15 @@ void menu_driver_toggle(
    }
 #endif
    if (!on && overlay_canvas.selection)
+   {
+      bool trial = overlay_canvas.trial;
       overlay_canvas_close();
+      if (trial && menu_st->overlay_canvas_direct && !runloop_shutdown_initiated)
+      {
+         menu_st->overlay_canvas_direct = false;
+         menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
+      }
+   }
 #endif
 #ifdef HAVE_RQR
    if (!on)

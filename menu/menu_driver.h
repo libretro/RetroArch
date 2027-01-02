@@ -703,7 +703,7 @@ struct menu_state
    bool overlay_canvas_direct; /* Skip the underlying parameter list on Back. */
    size_t overlay_picker_depth;
    unsigned overlay_picker_assignment; /* Scope + 1, or zero for a template. */
-   unsigned overlay_canvas_qr;
+   unsigned overlay_canvas_action;
    bool overlay_canvas_pending; /* Enter once, after the preset loads. */
    bool overlay_reload_pending; /* Apply the editor preset on menu exit. */
 #endif

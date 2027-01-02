@@ -194,7 +194,8 @@ struct canvas_frame
    float hitbox[4]; /* Only the selected control displays its input area. */
    float aspect;
    float box[4];
-   bool pressed, light, marquee, multi, lab;
+   bool pressed, light, marquee, multi, lab, trial;
+   unsigned trial_stick, trial_page, trial_pages;
    char test_binding[48];
    float guide_x, guide_y;
 };
@@ -206,7 +207,8 @@ static struct
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
-   bool lab, second_down;
+   bool lab, second_down, trial;
+   unsigned trial_stick;
    uint32_t second_pos;
    float last_grip_x[2], last_grip_y[2];
    struct canvas_preview *comparison;
@@ -385,6 +387,12 @@ static void overlay_canvas_close(void)
 #endif
    overlay_canvas_end_comparison();
    overlay_canvas.marquee = false;
+   if (overlay_canvas.trial)
+   {
+      memset(&overlay_canvas.context, 0, sizeof(overlay_canvas.context));
+      memset(&overlay_canvas.twin, 0, sizeof(overlay_canvas.twin));
+      overlay_canvas.trial = false;
+   }
    overlay_canvas.lab = false;
    overlay_canvas.selection = NULL;
    overlay_canvas_release(overlay_canvas.bank);
@@ -458,7 +466,7 @@ static void overlay_canvas_test_layers(struct canvas_bank *bank,
 
 static bool overlay_canvas_twin_active(void)
 {
-   return overlay_canvas.bank && overlay_canvas.context.open &&
+   return overlay_canvas.bank && (overlay_canvas.context.open || overlay_canvas.trial) &&
          overlay_canvas.context.stick_test && overlay_canvas.twin.stick_test;
 }
 
@@ -606,6 +614,13 @@ static void overlay_canvas_publish(void)
    frame->comparison.software = NULL;
    frame->comparison.opacity = 1.0f;
    overlay_canvas_publish_preview(&frame->comparison, overlay_canvas.comparison, bank);
+   frame->trial = overlay_canvas.trial;
+   if (frame->trial)
+   {
+      frame->trial_stick = overlay_canvas.trial_stick;
+      frame->trial_page = overlay_editor_page_index();
+      frame->trial_pages = overlay_editor_page_count();
+   }
    frame->lab = overlay_canvas.lab;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
@@ -853,10 +868,55 @@ static void overlay_canvas_prepare(bool software)
 #ifdef HAVE_RQR
 static void overlay_canvas_qr_open(enum msg_hash_enums choice);
 #endif
+static void overlay_canvas_lab_init(struct canvas_bank *bank)
+{
+   unsigned j;
+   for (j = 0; j < bank->count; j++)
+   {
+      struct canvas_sprite *sprite = &bank->sprites[j];
+      overlay_editor_lab_binding(j, &sprite->lab_binding);
+      if (!overlay_editor_lab_box(j, sprite->lab_box, &sprite->lab_radial))
+         sprite->lab_box[2] = 0;
+   }
+}
+
+/* A library trial uses the editor's renderer and stick response, but
+ * never selects controls or exposes an editing or save command. */
+static void overlay_canvas_trial_init(struct canvas_bank *bank)
+{
+   unsigned j;
+   overlay_canvas.trial = overlay_canvas.lab = true;
+   overlay_canvas.trial_stick = bank->count;
+   memset(&overlay_canvas.context, 0, sizeof(overlay_canvas.context));
+   memset(&overlay_canvas.twin, 0, sizeof(overlay_canvas.twin));
+   overlay_canvas_lab_init(bank);
+   for (j = 0; j < bank->count; j++)
+   {
+      struct canvas_context *ctx = overlay_canvas.context.stick_test
+            ? &overlay_canvas.twin : &overlay_canvas.context;
+      float w, h;
+      if (!overlay_editor_can_adjust(j, OVERLAY_EDIT_STICK_DEADZONE)
+            || !overlay_editor_bounds(j, false, &ctx->x, &ctx->y, &w, &h))
+         continue;
+      overlay_editor_stick(j, &ctx->stick, &ctx->stick_saturation);
+      overlay_canvas_stick_art(ctx, j);
+      ctx->stick_parent = overlay_editor_group_parent(j);
+      ctx->stick_test = true;
+      if (ctx == &overlay_canvas.twin)
+      {
+         overlay_canvas.twin_index = j;
+         break;
+      }
+      overlay_canvas.trial_stick = j;
+   }
+}
+
 bool menu_overlay_canvas_open(unsigned *selection)
 {
    unsigned count = overlay_editor_count();
    struct canvas_bank *bank;
+   unsigned action = menu_state_get_ptr()->overlay_canvas_action;
+   menu_state_get_ptr()->overlay_canvas_action = 0;
    menu_state_get_ptr()->overlay_clip_keys = 0;
    overlay_canvas_close();
    if (count && SIZE_MAX / count < sizeof(struct canvas_control))
@@ -892,14 +952,12 @@ bool menu_overlay_canvas_open(unsigned *selection)
    input_overlay_editor_suspend(true);
    overlay_canvas.bank = bank;
    overlay_canvas.selection = selection;
+   if (action == MSG_OZONE_LAYOUT_TRY)
+      overlay_canvas_trial_init(bank);
 #ifdef HAVE_RQR
-   {
-      unsigned qr = menu_state_get_ptr()->overlay_canvas_qr;
-      menu_state_get_ptr()->overlay_canvas_qr = 0;
-      if ((qr == MSG_OVERLAY_QR_IMPORT || qr == MSG_OVERLAY_QR_SHARE_PAGE)
-            && config_get_ptr()->bools.qr_code_enable)
-         overlay_canvas_qr_open((enum msg_hash_enums)qr);
-   }
+   else if ((action == MSG_OVERLAY_QR_IMPORT || action == MSG_OVERLAY_QR_SHARE_PAGE)
+         && config_get_ptr()->bools.qr_code_enable)
+      overlay_canvas_qr_open((enum msg_hash_enums)action);
 #endif
    overlay_canvas.delete_held = true;
    overlay_canvas.test_press = false;
@@ -1326,7 +1384,7 @@ static void overlay_canvas_drop(struct menu_state *menu_st,
    if (overlay_canvas.qr.mode)
       return;
 #endif
-   if (overlay_canvas.comparison || view.w <= 0 || view.h <= 0
+   if (overlay_canvas.trial || overlay_canvas.comparison || view.w <= 0 || view.h <= 0
          || !VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
       return;
    if (drop->x >= 0 && drop->y >= 0)
@@ -2339,7 +2397,11 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
       {
          float dx = (x - bx) / rw, dy = (y - by) / rh;
          if (dx * dx + dy * dy > 1.0f)
+         {
+            if (overlay_canvas.trial)
+               return;
             stop = true;
+         }
          else
          {
             ctx->stick_drag = true;
@@ -2399,6 +2461,8 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    overlay_canvas.bank->refresh = true;
 }
 
+static bool overlay_canvas_lab_hit(const struct canvas_sprite *sprite, float x, float y);
+
 /* Touch indices may compact when either hand lifts. Match remaining
  * contacts to the previous positions before applying the stick response. */
 static float overlay_canvas_grip_distance(unsigned hand, float x, float y)
@@ -2429,6 +2493,9 @@ static void overlay_canvas_test_twins(unsigned index, float x, float y,
       bool held = down && (!use_second || second);
       float px = use_second ? x2 : x;
       float py = use_second ? y2 : y;
+      if (overlay_canvas.trial && held && !c->stick_drag)
+         held = overlay_canvas_lab_hit(&overlay_canvas.bank->sprites[
+               hand ? overlay_canvas.twin_index : index], px, py);
       overlay_canvas_test_stick(c, hand ? overlay_canvas.twin_index : index,
             px, py, held, !c->stick_drag, back, hand ? MENU_ACTION_NOOP : action);
       if (held && c->stick_drag)
@@ -2655,13 +2722,52 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       float sx = ((int)VIDEO_POS_X(pos) - view.x) / (float)view.w;
       float sy = ((int)VIDEO_POS_Y(pos) - view.y) / (float)view.h;
       unsigned j, buttons = 0;
-      if (tool == 3)
+      bool pressed = down;
+      if (overlay_canvas.trial)
+      {
+         if (right || action == MENU_ACTION_CANCEL || tool == 0)
+         {
+            overlay_canvas_close();
+            return;
+         }
+         if ((tool == 3 || tool == 4) && overlay_editor_page_count() > 1)
+         {
+            unsigned pages = overlay_editor_page_count();
+            unsigned page = (overlay_editor_page_index() + (tool == 3 ? pages - 1 : 1)) % pages;
+            if (overlay_editor_select_page(page))
+            {
+               menu_st->overlay_canvas_action = MSG_OZONE_LAYOUT_TRY;
+               menu_overlay_canvas_open(overlay_canvas.selection);
+               return;
+            }
+         }
+         toggle = false;
+         if (pointer_y < bar && !overlay_canvas.context.stick_drag && !overlay_canvas.twin.stick_drag)
+            down = false;
+         if (overlay_canvas.context.stick_test)
+         {
+            unsigned index = overlay_canvas.trial_stick;
+            if (overlay_canvas.twin.stick_test)
+               overlay_canvas_test_twins(index, x, y, down, touch && overlay_canvas.second_down,
+                     sx, sy, false, MENU_ACTION_NOOP);
+            else
+            {
+               bool second = touch && overlay_canvas.second_down &&
+                     overlay_canvas_lab_hit(&bank->sprites[index], sx, sy);
+               bool held = second || (down && (ctx->stick_drag ||
+                     overlay_canvas_lab_hit(&bank->sprites[index], x, y)));
+               overlay_canvas_test_stick(ctx, index, second ? sx : x, second ? sy : y,
+                     held, !ctx->stick_drag, false, MENU_ACTION_NOOP);
+            }
+         }
+      }
+      else if (tool == 3)
       {
          overlay_canvas.pressed = true;
          overlay_canvas_save(false);
          return;
       }
-      if (tool == 1 || action == MENU_ACTION_INFO)
+      if (tool == (overlay_canvas.trial ? 2 : 1) || action == MENU_ACTION_INFO)
       {
          overlay_canvas.light = !overlay_canvas.light;
          bank->refresh = true;
@@ -2673,19 +2779,14 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas.test_press = false;
          overlay_canvas.marquee = false;
          overlay_canvas.lab = !overlay_canvas.lab;
+         if (overlay_canvas.lab)
+            overlay_canvas_lab_init(bank);
          bank->refresh = true;
       }
       for (j = 0; j < n; j++)
       {
          struct canvas_sprite *sprite = &bank->sprites[j];
-         if (toggle && overlay_canvas.lab)
-         {
-            float *b = sprite->lab_box;
-            overlay_editor_lab_binding(j, &sprite->lab_binding);
-            if (!overlay_editor_lab_box(j, b, &sprite->lab_radial))
-               b[2] = 0;
-         }
-         else if (!toggle && sprite->lab_binding.area)
+         if (!toggle && sprite->lab_binding.area)
          {
             if (down)
                buttons |= overlay_canvas_lab_buttons(sprite, x, y);
@@ -2702,11 +2803,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
                (touch && overlay_canvas.second_down && overlay_canvas_lab_hit(sprite, sx, sy)));
          if (sprite->lab_box[2] <= 0 && mask)
             hit = (buttons & mask) == mask;
+         if (overlay_canvas.trial && mask && (menu_st->legend_held[0] & mask) == mask)
+            hit = true;
          if (hit != sprite->lab_down)
             bank->refresh = true;
          sprite->lab_down = hit;
       }
-      overlay_canvas.pressed = down;
+      overlay_canvas.pressed = pressed;
       overlay_canvas.delete_held = delete_down;
       overlay_canvas.last_pos = hw->pos;
       overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
@@ -3674,8 +3777,23 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    label(ctx, dims, w / 10, bar / 2, bar, "<", 0xffffffff);
    if (!frame->lab)
       label(ctx, dims, 9 * w / 10, bar / 2, bar, "...", 0xffffffff);
+   if (frame->trial)
+   {
+      int size = MAX(1, MIN(bar / 2, (int)w / 32));
+      label(ctx, dims, 3 * w / 10, bar / 2, size, msg_hash_to_str(MSG_OZONE_LAYOUT_TRY), 0xff48dacc);
+      rect(ctx, dims, w / 2 - size / 2, (bar - size) / 2, size, size, 0xffe6e2d7);
+      rect(ctx, dims, w / 2, (bar - size) / 2, size / 2, size, 0xff191e24);
+      if (frame->trial_pages > 1)
+      {
+         char pages[32];
+         snprintf(pages, sizeof(pages), "%u / %u", frame->trial_page + 1, frame->trial_pages);
+         label(ctx, dims, 7 * w / 10, bar / 2, size, "<", 0xffffffff);
+         label(ctx, dims, 8 * w / 10, bar / 2, size / 2, pages, 0xffffffff);
+         label(ctx, dims, 9 * w / 10, bar / 2, size, ">", 0xffffffff);
+      }
+   }
    /* Use the same toolbar primitives on software and GPU menus. */
-   if (w >= 40)
+   else if (w >= 40)
    {
       int size = MIN(bar / 2, (int)w / 5);
       int left = 7 * w / 10 - size / 2;
@@ -3715,7 +3833,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       bool selected = i == frame->selected;
       bool twin = frame->twin_index < n &&
             (i == frame->twin_index || i == frame->twin.stick_parent);
-      bool handle = twin ? i == frame->twin_index : selected;
+      bool handle = twin ? i == frame->twin_index :
+            frame->trial ? i == frame->trial_stick : selected;
       const struct canvas_context *stick = twin ? &frame->twin : &frame->context;
       bool split = selected && (frame->rim.texture || frame->rim.software) &&
             (frame->cap.texture || frame->cap.software);

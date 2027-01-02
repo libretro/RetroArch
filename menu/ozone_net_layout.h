@@ -13,7 +13,7 @@ enum ozone_net_page { OZ_NET_HUB, OZ_NET_LINK, OZ_NET_ROOMS, OZ_NET_PAD, OZ_NET_
 static const enum msg_hash_enums ozone_detail_actions[] = {
    MSG_OZONE_LAYOUT_USE, MSG_OVERLAY_EDIT_LAYOUT, MSG_OZONE_LAYOUT_COPY,
    MSG_OZONE_LAYOUT_ASSIGN, MSG_OZONE_LAYOUT_RENAME, MSG_OVERLAY_QR_SHARE_PAGE,
-   MSG_OZONE_LAYOUT_DELETE
+   MSG_OZONE_LAYOUT_DELETE, MSG_OZONE_LAYOUT_TRY
 };
 
 static const enum msg_hash_enums ozone_overlay_actions[] = {
@@ -211,6 +211,13 @@ static void ozone_net_order(unsigned page, unsigned char *order, unsigned *hidde
    unsigned seen = 0, n = 0, i;
    *hidden = 0;
 #ifdef HAVE_OVERLAY
+   /* Keep saved action keys stable. New menus put Try next to Use. */
+   if (page == OZ_OVERLAY_DETAILS && (!*p || *p == ','))
+   {
+      order[n++] = 0;
+      order[n++] = 7;
+      seen |= 1u | (1u << 7);
+   }
    if ((page == OZ_NET_PICKER || page == OZ_OVERLAY_PICKER) && (!*p || *p == ','))
    {
       order[n++] = OZ_PAD_MINE;

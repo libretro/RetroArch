@@ -629,7 +629,8 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       count += menu_displaylist_append_message(list, status, "", MSG_UNKNOWN,
             MENU_SETTING_NO_ITEM);
       count += overlay_editor_source_row(list);
-      if (status != MSG_OVERLAY_EDIT_EMPTY)
+      if (status != MSG_OVERLAY_EDIT_EMPTY ||
+            menu_st->overlay_canvas_action == MSG_OZONE_LAYOUT_TRY)
          return count;
    }
    if (opened)
@@ -640,9 +641,15 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
    /* Only the direct visual entry skips the list on Back. */
    if (menu_st->overlay_canvas_pending)
    {
+      bool trial = menu_st->overlay_canvas_action == MSG_OZONE_LAYOUT_TRY;
       menu_st->overlay_canvas_pending = false;
       menu_st->overlay_canvas_direct = opened
             && menu_overlay_canvas_open(&overlay_editor_selection);
+      /* A failed trial must not expose the preset editor underneath. */
+      if (trial)
+         return menu_displaylist_append_message(list, menu_st->overlay_canvas_direct
+               ? MSG_OZONE_LAYOUT_TRY : MSG_OVERLAY_EDIT_ERROR, "", MSG_UNKNOWN,
+               MENU_SETTING_NO_ITEM);
    }
    for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)
    {

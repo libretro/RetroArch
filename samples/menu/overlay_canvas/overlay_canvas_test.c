@@ -2486,7 +2486,68 @@ int main(void)
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(!frame->controls[0].tint);
    overlay_canvas_close();
+
+   /* Standalone trials must not expose the editor or Save. */
+   menu.overlay_canvas_action = MSG_OZONE_LAYOUT_TRY;
+   test_page = 0;
+   assert(menu_overlay_canvas_open(&selected));
+   assert(overlay_canvas.trial && overlay_canvas.lab && !menu.overlay_canvas_action);
+#ifdef HAVE_RPNG
+   {
+      struct menu_file_drop drop = {0};
+      unsigned before = imported;
+      drop.data = "a.png";
+      drop.count = 1;
+      overlay_canvas_drop(&menu, &drop);
+      assert(imported == before && overlay_canvas.trial);
+   }
+#endif
+   point(&menu, dims, 150, 180, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 150, 180, true, MENU_ACTION_OK);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->trial && frame->controls[0].tint && !begins);
+   menu.legend_held[0] = 2;
+   point(&menu, dims, 150, 180, false, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(!frame->controls[0].tint && frame->controls[1].tint);
+   menu.legend_held[0] = 0;
+   point(&menu, dims, 540, 15, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 540, 15, true, MENU_ACTION_NOOP);
+   assert(test_page == 1 && overlay_canvas.trial);
+   point(&menu, dims, 540, 15, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 420, 15, true, MENU_ACTION_NOOP);
+   assert(test_page == 0 && overlay_canvas.trial && !overlay_canvas.renaming);
+   point(&menu, dims, 420, 15, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.selection && !overlay_canvas.trial && !suspended);
    lab_fixture = false;
+
+   /* Trial sticks use both touches, survive an unrelated press, then
+    * follow the physical axes after the touches lift. */
+   stick_fixture = marquee_fixture = true;
+   control_count = 2;
+   menu.overlay_canvas_action = MSG_OZONE_LAYOUT_TRY;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, 520, 200, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 520, 200, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas_twin_active());
+   overlay_canvas.second_down = true;
+   overlay_canvas.second_pos = VIDEO_POS_PACK(282, 216);
+   point(&menu, dims, 120, 216, true, MENU_ACTION_NOOP);
+   overlay_canvas.second_pos = VIDEO_POS_PACK(262, 216);
+   point(&menu, dims, 140, 216, true, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->context.stick_dx > 0 && frame->twin.stick_dx < 0);
+   overlay_canvas.second_down = false;
+   point(&menu, dims, 140, 216, false, MENU_ACTION_NOOP);
+   menu.overlay_stick_axes[0][1] = 24576;
+   menu.overlay_stick_axes[1][1] = -24576;
+   point(&menu, dims, 140, 216, false, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->context.stick_dy > 0 && frame->twin.stick_dy < 0);
+   memset(menu.overlay_stick_axes, 0, sizeof(menu.overlay_stick_axes));
+   point(&menu, dims, 60, 15, true, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.selection && !suspended && !begins);
+   stick_fixture = marquee_fixture = false;
    control_count = 1;
    menu.input_state.pointer.type = MENU_POINTER_MOUSE;
    menu_overlay_canvas_open(&selected);

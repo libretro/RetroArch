@@ -18314,6 +18314,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
          enum msg_hash_enums id = ozone->layout_actions[ozone->more_first + i];
          switch (id)
          {
+            case MSG_OZONE_LAYOUT_TRY: icon = OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS; break;
             case MSG_OZONE_LAYOUT_USE: icon = OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK; break;
             case MSG_OVERLAY_EDIT_LAYOUT: icon = OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS; break;
             case MSG_OZONE_LAYOUT_COPY: icon = OZONE_ENTRIES_ICONS_TEXTURE_ADD; break;

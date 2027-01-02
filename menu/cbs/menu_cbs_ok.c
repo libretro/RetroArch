@@ -916,12 +916,13 @@ int generic_action_ok_displaylist_push(
             || string_is_equal(label, "remote_pad_editor_from"),
             toolbar ? path : NULL);
 #endif
-      menu_st->overlay_canvas_qr = 0;
+      menu_st->overlay_canvas_action = 0;
       if (string_is_equal(label, "remote_pad_editor_from") || string_is_equal(label, "overlay_editor_from"))
       {
-         if (!overlay_editor_target(path, entry_idx != 0 && entry_idx != MSG_OVERLAY_QR_SHARE_PAGE))
+         if (!overlay_editor_target(path, entry_idx != 0 && entry_idx != MSG_OVERLAY_QR_SHARE_PAGE
+                  && entry_idx != MSG_OZONE_LAYOUT_TRY))
             return -1;
-         menu_st->overlay_canvas_qr = (unsigned)entry_idx;
+         menu_st->overlay_canvas_action = (unsigned)entry_idx;
       }
       else if (!overlay_editor_target(NULL, false))
          return -1;

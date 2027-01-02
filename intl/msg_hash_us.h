@@ -44090,6 +44090,10 @@ MSG_HASH(
    "Customize Actions"
    )
 MSG_HASH(
+   MSG_OZONE_LAYOUT_TRY,
+   "Try Layout"
+   )
+MSG_HASH(
    MSG_OZONE_LAYOUT_ERROR,
    "Unable to change layout. Check the name and file permissions."
    )
