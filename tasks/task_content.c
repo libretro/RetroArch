@@ -4158,6 +4158,96 @@ static void content_load_cancel_before_core(struct content_load_job *job,
    content_load_finish(job, p_content, error);
 }
 
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+/* Whether the file at @path, or the archive it is in, is not there, and a
+ * load of it is bound to fail for that. @core opens its content itself, or
+ * is not known not to: it may make something else of a name, other than
+ * where the folder went with its drive. */
+static bool content_load_path_is_gone(content_state_t *p_content,
+      const char *path, const char *core)
+{
+   char file[PATH_MAX_LENGTH];
+   char *slash;
+   char *delim;
+   if (     !path || !path_is_absolute(path) || strstr(path, "://")
+         || strlcpy(file, path, sizeof(file)) >= sizeof(file))
+      return false;
+   if ((delim = (char*)path_get_archive_delim(file)))
+      *delim = '\0';
+   if (path_is_valid(file))
+      return false;
+#ifdef HAVE_DYNAMIC
+   if (core)
+   {
+      bool need_fullpath = true;
+      /* The one that is running is not probed: what it declared is here */
+      if (!runloop_core_probe_need_fullpath(core,
+               path_get_extension(path), &need_fullpath)
+            && string_is_equal(core, content_load_prev.core))
+      {
+         const content_file_override_t *override = NULL;
+         need_fullpath = content_load_prev.sysinfo.need_fullpath;
+         if (content_file_override_get_ext(p_content,
+                  path_get_extension(path), &override))
+            need_fullpath = override->need_fullpath;
+      }
+      if (!need_fullpath)
+         return true;
+   }
+#endif
+   if (!(slash = (char*)find_last_slash(file)) || slash == file)
+      return false;
+   *slash = '\0';
+   return path_dir_is_away(file);
+}
+
+/* A game that is running is not closed for one that is not there: says
+ * which, and the load ends before anything is done for it. */
+static bool content_load_keeps_game(struct content_load_job *job,
+      content_state_t *p_content)
+{
+   const char *why;
+   char *msg;
+   size_t _len;
+   int i;
+   const char *path = NULL;
+   if (     !content_load_prev.valid
+         || !content_load_prev_ran()
+         || job->session_count
+         || (job->after & CONTENT_LOAD_AFTER_SESSION_UNLOAD)
+         || runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY)
+      return false;
+   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+   {
+      for (i = 0; i < p_content->pending_subsystem_rom_num && !path; i++)
+         if (content_load_path_is_gone(p_content,
+                  p_content->pending_subsystem_content_paths[i], NULL))
+            path = p_content->pending_subsystem_content_paths[i];
+   }
+   else if (content_load_path_is_gone(p_content, path_get(RARCH_PATH_CONTENT),
+            runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN
+            ? path_get(RARCH_PATH_CORE) : NULL))
+      path = path_get(RARCH_PATH_CONTENT);
+   if (!path)
+      return false;
+
+   why  = msg_hash_to_str(MSG_NOT_FOUND_OR_DRIVE_AWAY);
+   _len = strlen(why) + strlen(path) + 4;
+   if ((msg = (char*)malloc(_len)))
+   {
+      snprintf(msg, _len, "%s \"%s\"", why, path);
+      RARCH_ERR("[Content] %s\n", msg);
+      runloop_msg_queue_push(msg, _len - 1, 2, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+      content_clear_subsystem();
+   content_load_cancel_before_core(job, p_content, msg);
+   free(msg);
+   return true;
+}
+#endif
+
 /* Runs the job's current stage and moves it on. */
 static void content_load_step(struct content_load_job *job,
       content_state_t *p_content)
@@ -4169,6 +4259,10 @@ static void content_load_step(struct content_load_job *job,
    {
       case CONTENT_LOAD_STAGE_FIRMWARE:
 #ifdef HAVE_MENU
+#ifdef CONTENT_LOAD_HAS_SNAPSHOT
+         if (!job->firmware && content_load_keeps_game(job, p_content))
+            break;
+#endif
          if (!content_load_firmware(job))
             break;
          if (cancelled || (job->firmware && job->firmware->cancelled))
@@ -4201,6 +4295,8 @@ static void content_load_step(struct content_load_job *job,
          }
 #endif
 #ifdef CONTENT_LOAD_HAS_SNAPSHOT
+         if (content_load_keeps_game(job, p_content))
+            break;
          content_load_prev.closed = true;
 #endif
          if (job->session_count)
