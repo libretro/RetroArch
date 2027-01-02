@@ -1756,6 +1756,13 @@ inactive:
    return false;
 }
 
+/* A tap can target a row other than the highlighted preview. */
+static int quick_pointer_slot(size_t index)
+{
+   bool dropdown;
+   return menu_savestate_row_slot(index, config_get_ptr()->ints.state_slot, &dropdown);
+}
+
 static bool quick_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result)
 {
@@ -1766,6 +1773,7 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
    struct menu_row_view entry;
    static char path[NAME_MAX_LENGTH], label[MENU_LABEL_MAX_LENGTH];
    int hit, press = quick_press;
+   size_t row_index;
    bool custom = quick_custom_list();
    *result = 0;
    if (!list || (!custom && list->size != col->total) || q->width < 2*q->row ||
@@ -1829,6 +1837,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
             && y >= q->preview_y && y < q->preview_y + q->preview_height)
          hit = QUICK_HIT_PREVIEW;
    }
+   row_index = hit >= 0 && hit < col->count && !custom
+         ? (col->pinned && hit == col->count-1 ? list->size-1 : col->start + hit)
+         : list->size;
    if (down)
    {
       int edge = q->left + q->slide + q->width;
@@ -1861,8 +1872,9 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
                x >= edge - q->row)
          quick_drag.sorting = true;
       quick_press = hit;
-      quick_pressed_slot = q->preview_slot;
-      if (hit <= QUICK_HIT_DELETE)
+      quick_pressed_slot = row_index < list->size
+            ? quick_pointer_slot(row_index) : q->preview_slot;
+      if (quick_pressed_slot != MENU_SAVESTATE_ROW_NONE)
          strlcpy(quick_pressed_base, runloop_state_get_ptr()->name.savestate,
                sizeof(quick_pressed_base));
       quick_pressed_overwrite_until = quick_overwrite_until;
@@ -1940,9 +1952,15 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
       if (config_get_ptr()->bools.kiosk_mode_enable)
          return true;
    }
+   else if (hit >= 0 && !custom)
+   {
+      if (row_index >= list->size || quick_pressed_slot != quick_pointer_slot(row_index) ||
+            (quick_pressed_slot != MENU_SAVESTATE_ROW_NONE &&
+             !string_is_equal(quick_pressed_base, runloop_state_get_ptr()->name.savestate)))
+         return true;
+   }
    else if (hit <= QUICK_HIT_DELETE)
    {
-      bool dropdown;
       /* The same slot number can now belong to different content. */
       if (!string_is_equal(quick_pressed_base, runloop_state_get_ptr()->name.savestate))
          return true;
@@ -1951,14 +1969,13 @@ static bool quick_pointer(int x, int y, unsigned dims, bool down,
          return true;
       if ((gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
             || quick_pressed_slot != q->preview_slot
-            || quick_pressed_slot != menu_savestate_row_slot(st->selection_ptr,
-               config_get_ptr()->ints.state_slot, &dropdown))
+            || quick_pressed_slot != quick_pointer_slot(st->selection_ptr))
          return true;
    }
    if (custom && hit >= 0)
       quick_edit_select((int)col->start+hit);
    else if (hit >= 0)
-      menu_tiles_select(col->pinned && hit == col->count-1 ? list->size-1 : col->start + hit);
+      menu_tiles_select(row_index);
    MENU_ENTRY_INITIALIZE(entry);
    entry.path_buffer = path;
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
