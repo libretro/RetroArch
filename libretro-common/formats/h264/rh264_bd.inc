@@ -1996,10 +1996,10 @@ static void RH264_FN(mc_chroma)(RH264_PEL *dst, int dstride,
          }
          if (x + 4 <= bw)
          {
-            __m128i a = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)(r0 + x)), vz);
-            __m128i b = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)(r0 + x + 1)), vz);
-            __m128i cc2 = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)(r1 + x)), vz);
-            __m128i d = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)(r1 + x + 1)), vz);
+            __m128i a = _mm_unpacklo_epi8(RH264_FN(sse2_load4)(r0 + x), vz);
+            __m128i b = _mm_unpacklo_epi8(RH264_FN(sse2_load4)(r0 + x + 1), vz);
+            __m128i cc2 = _mm_unpacklo_epi8(RH264_FN(sse2_load4)(r1 + x), vz);
+            __m128i d = _mm_unpacklo_epi8(RH264_FN(sse2_load4)(r1 + x + 1), vz);
             __m128i s2 = _mm_add_epi16(_mm_add_epi16(
                      _mm_mullo_epi16(a, w00), _mm_mullo_epi16(b, w10)),
                   _mm_add_epi16(
@@ -2035,10 +2035,10 @@ static void RH264_FN(mc_chroma)(RH264_PEL *dst, int dstride,
          }
          if (x + 4 <= bw)
          {
-            uint16x8_t s = vmull_u8(vld1_u8(r0 + x), vdup_n_u8((RH264_PEL)w00));
-            s = vmlal_u8(s, vld1_u8(r0 + x + 1), vdup_n_u8((RH264_PEL)w10));
-            s = vmlal_u8(s, vld1_u8(r1 + x),     vdup_n_u8((RH264_PEL)w01));
-            s = vmlal_u8(s, vld1_u8(r1 + x + 1), vdup_n_u8((RH264_PEL)w11));
+            uint16x8_t s = vmull_u8(RH264_FN(neon_load4)(r0 + x), vdup_n_u8((RH264_PEL)w00));
+            s = vmlal_u8(s, RH264_FN(neon_load4)(r0 + x + 1), vdup_n_u8((RH264_PEL)w10));
+            s = vmlal_u8(s, RH264_FN(neon_load4)(r1 + x),     vdup_n_u8((RH264_PEL)w01));
+            s = vmlal_u8(s, RH264_FN(neon_load4)(r1 + x + 1), vdup_n_u8((RH264_PEL)w11));
             RH264_FN(neon_store4)(dst + y * dstride + x, vrshrn_n_u16(s, 6));
             x += 4;
          }

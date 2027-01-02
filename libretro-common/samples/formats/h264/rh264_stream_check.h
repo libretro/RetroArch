@@ -30,6 +30,7 @@ typedef struct
    uint64_t hash;
    int frames;
    int saves;            /* times there was a state to give */
+   int posted;           /* pictures that went to the pool */
 } result_t;
 
 static void add(result_t *r, unsigned byte)
@@ -84,6 +85,7 @@ static void clear(result_t *r)
    r->hash   = ((uint64_t)0xcbf29ce4u << 32) | 0x84222325u;
    r->frames = 0;
    r->saves  = 0;
+   r->posted = 0;
 }
 
 /* One access unit at a time, adding to what @r has. */
@@ -116,6 +118,8 @@ static int decode(const stream_t *s, void *pool, int threads, int states,
       return -1;
    while (rh264_video_drain(v) == 0)
       take(v, r);
+   if (threads > 1)
+      rh264_video_stats(v, &r->posted, NULL, NULL, NULL, NULL, NULL);
    rh264_video_close(v);
    return 0;
 }
@@ -188,6 +192,11 @@ static int check_all(const char *test, const stream_t *s, size_t n)
       /* more than once: the pictures meet at other points each time */
       for (k = 0; k < 4; k++)
          fails += check(&s[i], "pool of 4", pool, 4, 0);
+      /* every row late, for whoever reads one too early to be seen */
+      rh264_video_set_publish_delay(200);
+      for (k = 0; k < 2; k++)
+         fails += check(&s[i], "late rows", pool, 4, 0);
+      rh264_video_set_publish_delay(0);
 #endif
    }
    fails += check_joined(s, n, pool);

@@ -1,4 +1,5 @@
 # Future
+- H.264: Interlaced video stored one field at a time decodes on several threads
 - VIDEO: A movie the graphics card cannot decode all of plays on in software from the same spot. MP4 videos stood still until the next key frame or stopped there, and menu previews ended
 - MP4: Seeking in H.264 and HEVC videos whose key frames are shown after pictures that follow them (open GOP) lands on the right picture
 - VIDEO: Scanline Sync no longer crashes on a display mode without blanking lines, and no longer waits out a whole frame on a display that cannot report its beam, such as with variable refresh on

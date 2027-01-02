@@ -1525,7 +1525,7 @@ struct rh264_block_hdr;
 struct rh264_pic_ctx;
 struct rh264_video;
 static struct rh264_block_hdr *rh264_block_of(const void *data);
-static int rh264_block_rows_final(const void *data);
+static int rh264_block_rows_final(const void *data, int field);
 #ifdef HAVE_THREADS
 static void rh264_ctx_join(struct rh264_video *v, struct rh264_pic_ctx *c);
 /* One eventcount for every row publication, every wait on one and the
@@ -3094,31 +3094,25 @@ int rh264_video_ref_wait_misses(void)
    return retro_atomic_load_acquire_int(&rh264_ref_wait_misses);
 }
 
-static void rh264_ref_wait_rows(const rh264_frame *f, const rh264_frame *ref,
+static void rh264_ref_wait_rows(const rh264_frame *ref,
       int oy, int bh, int mvy)
 {
    int y_last, rows;
    if (!ref || !ref->planes)
-      return;
-   /* The second field of a pair predicts from the first, in the same
-    * block, which is counted as a whole when the pair completes: the
-    * pair decodes on one thread, in order, and needs no wait on
-    * itself. */
-   if (f && f->planes == ref->planes)
       return;
    /* wholly above the picture still reads its first line, repeated */
    y_last = oy + bh + (mvy >> 2) + 3;
    if (y_last < 0)
       y_last = 0;
    /* A field view interleaves the frame's lines: its line n is the
-    * frame's line 2n or 2n+1, and the row counter counts the frame's
-    * macroblock rows. */
+    * frame's line 2n or 2n+1, and the row counters count the frame's
+    * macroblock rows, for each field its own lines of them. */
    if (ref->field)
       y_last = y_last * 2 + 1;
    rows = y_last / 16 + 1;
    if (rows > ref->mbh_frame)
       rows = ref->mbh_frame;
-   if (rh264_block_rows_final(ref->planes) < rows)
+   if (rh264_block_rows_final(ref->planes, ref->field) < rows)
    {
 #ifdef HAVE_THREADS
       /* Another thread is still decoding the reference: sleep until
@@ -3131,11 +3125,11 @@ static void rh264_ref_wait_rows(const rh264_frame *f, const rh264_frame *ref,
          /* a wait, not a miss: on the pool the rows arrive */
          retro_atomic_fetch_add_int(&rh264_row_waits, 1);
          retro_atomic_fetch_add_int(&rh264_row_short_sum,
-               rows - rh264_block_rows_final(ref->planes));
-         while (rh264_block_rows_final(ref->planes) < rows)
+               rows - rh264_block_rows_final(ref->planes, ref->field));
+         while (rh264_block_rows_final(ref->planes, ref->field) < rows)
          {
             int key = retro_eventcount_prepare_wait(&rh264_rows_ec);
-            if (rh264_block_rows_final(ref->planes) >= rows)
+            if (rh264_block_rows_final(ref->planes, ref->field) >= rows)
             {
                retro_eventcount_cancel_wait(&rh264_rows_ec);
                break;
@@ -3161,7 +3155,7 @@ static void rh264_inter_pred_block(rh264_frame *f, const rh264_frame *ref,
     * row for real reference data. */
    int rw = ref->mbw * 16, rh = ref->mbh * 16;
    uint8_t *dY = f->Y + RH264_OFF(f, oy * f->ystride + ox);
-   rh264_ref_wait_rows(f, ref, oy, bh, mvy);
+   rh264_ref_wait_rows(ref, oy, bh, mvy);
    rh264_mc_luma(f, RH264_BDY(f), dY, f->ystride, ref->Y, ref->ystride, rw, rh,
          ox, oy, bw, bh, mvx, mvy);
    if (f->mono) return;
@@ -4342,7 +4336,7 @@ static void rh264_b_mc_tmp(const rh264_frame *f, uint8_t *ty, uint8_t *tu,
    int cmvy = mvy;
    /* The B predictions read their references here, not through
     * rh264_inter_pred_block: the same wait, on the same rows. */
-   rh264_ref_wait_rows(f, ref, oy, bh, mvy);
+   rh264_ref_wait_rows(ref, oy, bh, mvy);
    if (!c422 && curfield && ref->field && curfield != ref->field)
       cmvy += (curfield == 1) ? -2 : 2;
    rh264_mc_luma(f, RH264_BDY(f), ty, 16, ref->Y, ref->ystride, rw, rh, ox, oy, bw, bh,
@@ -4888,7 +4882,7 @@ static int rh264_decode_bslice(rh264_bits *b, const rh264_sps *sps,
        * and the pair row under it, once per macroblock (it returns at
        * once when the rows are there) */
       if (frame_bc->n1 > 0 && frame_bc->l1[0])
-         rh264_ref_wait_rows(pf, frame_bc->l1[0], mby * 16, 32, 0);
+         rh264_ref_wait_rows(frame_bc->l1[0], mby * 16, 32, 0);
 
       /* no further run or macroblock once the slice's RBSP is exhausted */
       if (skip_run <= 0 && !rh264_more_rbsp(b)) break;
@@ -6128,8 +6122,8 @@ struct rh264_video
 {
    /* One context per picture that can be in flight. A new picture
     * takes the next one round; with one context that is the same one
-    * every time, which is the decoder as it was. Field pairs stay on
-    * the context their first field took. */
+    * every time, which is the decoder as it was. On a pool the fields
+    * of a pair take one each, and share the first one's block. */
    struct rh264_video *plane_dec[3];
    rh264_param_sets *sets;
    unsigned plane_ready, plane_seen;
@@ -6287,8 +6281,10 @@ typedef struct rh264_block_hdr
     * completes, and set to the whole picture at the finish. A picture
     * decoding from this one as a reference reads up to a row and no
     * further, so this is the one number it has to wait on; on a single
-    * thread it is complete before anyone asks. */
-   retro_atomic_int_t rows_final;
+    * thread it is complete before anyone asks. The fields of a pair
+    * decode side by side: each has its own lines of those rows counted,
+    * the top field's first, and a frame picture counts both. */
+   retro_atomic_int_t rows_final[2];
 } rh264_block_hdr;
 
 static rh264_block_hdr *rh264_block_of(const void *data)
@@ -6296,9 +6292,18 @@ static rh264_block_hdr *rh264_block_of(const void *data)
    return (rh264_block_hdr*)((const uint8_t*)data - RH264_PLANES_HDR);
 }
 
-static int rh264_block_rows_final(const void *data)
+/* @field: 1 the top field's, 2 the bottom field's, 0 both. */
+static int rh264_block_rows_final(const void *data, int field)
 {
-   return retro_atomic_load_acquire_int(&rh264_block_of(data)->rows_final);
+   rh264_block_hdr *b = rh264_block_of(data);
+   int rows = retro_atomic_load_acquire_int(&b->rows_final[field == 2]);
+   if (!field)
+   {
+      int bottom = retro_atomic_load_acquire_int(&b->rows_final[1]);
+      if (bottom < rows)
+         rows = bottom;
+   }
+   return rows;
 }
 
 #ifdef HAVE_THREADS
@@ -6312,8 +6317,9 @@ static int rh264_publish_delay_us;   /* yields, at most, per row */
 static retro_atomic_int_t rh264_publish_seed;   /* every thread draws from it */
 #endif
 
-/* Publish that @rows rows of the picture in @data are final. */
-static void rh264_block_publish_rows(void *data, int rows)
+/* Publish that @rows rows of the picture in @data are final, in the
+ * lines of @field as above. */
+static void rh264_block_publish_rows(void *data, int rows, int field)
 {
    rh264_block_hdr *b = rh264_block_of(data);
 #ifdef HAVE_THREADS
@@ -6329,7 +6335,10 @@ static void rh264_block_publish_rows(void *data, int rows)
          sthread_yield();
    }
 #endif
-   retro_atomic_store_release_int(&b->rows_final, rows);
+   if (field != 2)
+      retro_atomic_store_release_int(&b->rows_final[0], rows);
+   if (field != 1)
+      retro_atomic_store_release_int(&b->rows_final[1], rows);
 #ifdef HAVE_THREADS
    if (rh264_rows_ec_ok)
       retro_eventcount_notify(&rh264_rows_ec);
@@ -6376,7 +6385,8 @@ static uint8_t *rh264_block_new(size_t len)
       if (b->len == len)
       {
          retro_atomic_store_release_int(&b->refs, 1);
-         retro_atomic_store_release_int(&b->rows_final, 0);
+         retro_atomic_store_release_int(&b->rows_final[0], 0);
+         retro_atomic_store_release_int(&b->rows_final[1], 0);
          return (uint8_t*)b + RH264_PLANES_HDR;
       }
       /* another size: its length is only readable once owned */
@@ -6859,7 +6869,10 @@ static int rh264_ctx_own_mvg(rh264_pic_ctx *c)
    return 0;
 }
 
-static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
+/* The second field of a pair, on a context beside its partner's, writes
+ * its lines into the partner's block: @pair is that one's frame. */
+static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c,
+      const rh264_frame *pair)
 {
    if (c->f.Yb && rh264_frame_matches_sps(&c->f, &v->sps)
               && c->alloc_w == v->sps.frame_width
@@ -6868,7 +6881,10 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
    {
       if (rh264_ctx_own_mvg(c) != 0)
          return -1;
-      return rh264_frame_own_planes(&c->f);
+      if (!pair)
+         return rh264_frame_own_planes(&c->f);
+      rh264_frame_share_planes(&c->f, pair);
+      return 0;
    }
    if (rh264_frame_alloc(&c->f, &v->sps, RH264_FRAME_ALLOC_WORKING) != 0) return -1;
    free(c->mvg);
@@ -6882,6 +6898,8 @@ static int rh264_ctx_prepare(rh264_video *v, rh264_pic_ctx *c)
       c->slice_mvg = NULL;
       if (!c->mvg || !c->pic_mvg) return -1;
    }
+   if (pair)
+      rh264_frame_share_planes(&c->f, pair);
    c->pic_open = 0;
    c->alloc_w  = v->sps.frame_width;
    c->alloc_h  = v->sps.frame_height;
@@ -6933,7 +6951,7 @@ static int rh264_frame_alloc_if_needed(rh264_video *v, int *got_pic)
    /* The context is readied when its picture opens (rh264_video_next_ctx);
     * here only a first frame, for a slice arriving before any open. */
    if (!v->cur->f.Yb)
-      return rh264_ctx_prepare(v, v->cur);
+      return rh264_ctx_prepare(v, v->cur, NULL);
    return 0;
 }
 
@@ -9686,7 +9704,7 @@ static int rh264_cabac_decode_bslice(rh264_bits *b, const rh264_sps *sps,
           * and the pair row under it, once per macroblock (it returns at
           * once when the rows are there) */
          if (frame_bc->n1 > 0 && frame_bc->l1[0])
-            rh264_ref_wait_rows(pf, frame_bc->l1[0], mby * 16, 32, 0);
+            rh264_ref_wait_rows(frame_bc->l1[0], mby * 16, 32, 0);
          memset(&tmp, 0, sizeof(tmp));
          /* inc: how many of the two neighbours are not direct, for
           * mb_type's first bin */
@@ -10298,7 +10316,7 @@ static void rh264_share_picture_planes(rh264_video *v, rh264_frame *dst)
 {
    const rh264_frame *src = &v->cur->f;
    rh264_frame_share_planes(dst, src);
-   if (v->cur_field)
+   if (v->cur_field && !v->threaded)
    {
       dst->qp = src->qp;
       dst->chroma_qp_offset = src->chroma_qp_offset;
@@ -10364,7 +10382,7 @@ static int rh264_out_pop(rh264_video *v, int is_idr)
     * reorder depth is what gives the pool its head start. When the
     * queue is full it must leave, and the wait is on its last row. */
    if (v->threaded && v->out[bi].planes && v->out[bi].mbh > 0
-         && rh264_block_rows_final(v->out[bi].planes) < v->out[bi].mbh)
+         && rh264_block_rows_final(v->out[bi].planes, 0) < v->out[bi].mbh)
    {
       /* All three independent components must present the same POC on
        * the same call, regardless of which worker finished first. */
@@ -10374,10 +10392,10 @@ static int rh264_out_pop(rh264_video *v, int is_idr)
          return -1;
       }
       v->st_pop_waits++;
-      while (rh264_block_rows_final(v->out[bi].planes) < v->out[bi].mbh)
+      while (rh264_block_rows_final(v->out[bi].planes, 0) < v->out[bi].mbh)
       {
          int key = retro_eventcount_prepare_wait(&rh264_rows_ec);
-         if (rh264_block_rows_final(v->out[bi].planes) >= v->out[bi].mbh)
+         if (rh264_block_rows_final(v->out[bi].planes, 0) >= v->out[bi].mbh)
          {
             retro_eventcount_cancel_wait(&rh264_rows_ec);
             break;
@@ -10396,6 +10414,10 @@ static int rh264_out_pop(rh264_video *v, int is_idr)
 static void rh264_video_close_pair(rh264_video *v)
 {
    rh264_frame *f = &v->cur->f;
+#ifdef HAVE_THREADS
+   if (v->pair_open)
+      rh264_ctx_join(v, v->cur);
+#endif
    if (v->pair_open && v->cur->completed && !v->cur->pic_open && f->planes)
    {
       int c, y;
@@ -10407,6 +10429,7 @@ static void rh264_video_close_pair(rh264_video *v)
          for (y = v->cur_field - 1; y < rows; y += 2)
             memcpy(p + (size_t)(y ^ 1) * bytes, p + (size_t)y * bytes, bytes);
       }
+      rh264_block_publish_rows(f->planes, f->mbh_frame, 0);
       rh264_out_queue(v, v->pair_poc);
    }
    v->pair_open = 0;
@@ -10519,10 +10542,19 @@ static int rh264_video_slice_continues(const rh264_video *v, int first_mb)
  * sequence's geometry. The one it leaves keeps its frame: that is the
  * last picture's, shared into the DPB and the output queue, and the
  * context will take a block of its own when it comes round again. */
-static int rh264_video_next_ctx(rh264_video *v)
+static int rh264_video_next_ctx(rh264_video *v, int second)
 {
-   if (v->pair_open)
+   const rh264_frame *pair = second ? &v->cur->f : NULL;
+   uint64_t tag            = v->cur->pic_tag;
+   if (!second && v->pair_open)
       rh264_video_close_pair(v);
+#ifdef HAVE_THREADS
+   /* a first field that refused before it was queued: nobody is to wait
+    * for its lines */
+   if (second && !v->cur->posted)
+      rh264_block_publish_rows(v->cur->f.planes, v->cur->f.mbh_frame,
+            v->cur_field);
+#endif
    if (v->nctx > 1)
    {
       int i = (int)(v->cur - v->ctx);
@@ -10534,7 +10566,9 @@ static int rh264_video_next_ctx(rh264_video *v)
    rh264_ctx_join(v, v->cur);
 #endif
    v->cur->posted = 0;
-   return rh264_ctx_prepare(v, v->cur);
+   if (second)
+      v->cur->pic_tag = tag;
+   return rh264_ctx_prepare(v, v->cur, pair);
 }
 
 /* On a pool the picture leaving decodes there from here on; its place in
@@ -10561,12 +10595,12 @@ static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
       rh264_video_leave_picture(v, got_pic);
    second = fld && v->pair_open && v->pair_frame_num == sh->frame_num
          && v->cur_field && v->cur_field != fld;
-   if (second)
+   if (second && !v->threaded)
    {
       v->cur->posted = 0;
       if (rh264_ctx_own_mvg(v->cur) != 0) return -1;
    }
-   else if (rh264_video_next_ctx(v) != 0) return -1;
+   else if (rh264_video_next_ctx(v, second) != 0) return -1;
    v->cur->pic_open = 0;
    v->cur->sps = v->sps;
    v->last_poc = rh264_derive_poc(v, sh, nri);
@@ -10590,11 +10624,10 @@ static int rh264_video_open_picture(rh264_video *v, const rh264_slice_hdr *sh,
    v->cur->pic_end = 0;  v->cur->pic_nslices = 0;
    v->cur->f.rows_deblocked = 0;
    v->cur->f.row_user       = v->cur;
-   v->cur->f.row_done       = (v->cur->f.mbaff || v->cur->f.field) ? NULL : rh264_video_row_done;
-   /* The second field decodes before any picture that could wait on it
-    * is queued, in a block whose rows the first one handed over. */
-   if (v->cur->f.planes && !second)
-      rh264_block_publish_rows(v->cur->f.planes, 0);
+   v->cur->f.row_done       = v->cur->f.mbaff ? NULL : rh264_video_row_done;
+   /* the first field of a pair speaks for the second until that opens */
+   if (v->cur->f.planes)
+      rh264_block_publish_rows(v->cur->f.planes, 0, second ? fld : 0);
    /* what a picture given up on left queued is not this one's */
    while (v->cur->jobs)
    {
@@ -11335,7 +11368,8 @@ static void rh264_video_row_done(void *user, int mby)
     * last lines through their shared edge, so what is final is
     * everything above it. */
    if (c->f.planes)
-      rh264_block_publish_rows(c->f.planes, mby - 1);
+      rh264_block_publish_rows(c->f.planes,
+            c->f.field ? 2 * (mby - 1) : mby - 1, c->f.field);
 }
 
 /* The picture's own completion: the slice map for the filter, the rows
@@ -11383,7 +11417,7 @@ static void rh264_ctx_complete_picture(rh264_pic_ctx *c)
    c->f.rows_deblocked = 0;
    c->f.row_done       = NULL;
    if (c->f.planes)
-      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame);
+      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame, c->f.field);
    rh264_ctx_release_refs(c);
 }
 
@@ -11646,7 +11680,7 @@ static void rh264_ctx_run_slices(rh264_video *v, rh264_pic_ctx *c,
        * picture predicting from it would wait for a row that never
        * comes. It is published whole; what it holds is what was
        * decoded, and the caller learns of the refusal. */
-      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame);
+      rh264_block_publish_rows(c->f.planes, c->f.mbh_frame, c->f.field);
    }
 }
 
@@ -11694,8 +11728,7 @@ static void rh264_ctx_join(rh264_video *v, rh264_pic_ctx *c)
 #endif
 
 /* Hand the current picture's queued slices to the pool, or run them
- * here: a field picture stays on this thread for its pair, and so does
- * an intra picture, whose grid is marked at completion. Nothing is
+ * here, as for an intra picture, whose grid is marked at completion. Nothing is
  * queued for the picture after this. */
 static void rh264_video_post_picture(rh264_video *v)
 {
@@ -11704,7 +11737,7 @@ static void rh264_video_post_picture(rh264_video *v)
       return;
    c->posted = 1;
 #ifdef HAVE_THREADS
-   if (v->threaded && !v->cur_field && c->pic_kind > 2)
+   if (v->threaded && c->pic_kind > 2)
    {
       retro_atomic_store_release_int(&c->busy, 1);
       if (tpool_add_work((tpool_t*)v->pool, rh264_ctx_job, c))
@@ -13526,7 +13559,7 @@ static void rh264_state_frame(rh264_state_io *io, rh264_video *v,
    if (have[3] == 2)
       rh264_state_bytes(io, f->mvg2, (size_t)cells * sizeof(rh264_mv));
    if (io->src && have[1] && !io->fail)
-      rh264_block_publish_rows(f->planes, f->mbh_frame);
+      rh264_block_publish_rows(f->planes, f->mbh_frame, 0);
 }
 
 static void rh264_state_run(rh264_state_io *io, rh264_video *v, int component);

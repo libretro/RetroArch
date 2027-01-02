@@ -1427,8 +1427,28 @@ static const stream_t streams[] = {
    { "implicit frames", s_implicit_frames, sizeof(s_implicit_frames), 17, 0x42a5ab67u, 0x2fbdaae2u },
 };
 
+/* The fields of a pair are decoded side by side: with a pool, more
+ * pictures go to it than there are frames. */
+static int check_fields_posted(void)
+{
+#ifdef HAVE_THREADS
+   result_t r;
+   int ok;
+   tpool_t *pool = tpool_create(4);
+   clear(&r);
+   ok = decode(&streams[0], pool, 4, 0, &r) == 0 && r.posted > r.frames;
+   tpool_destroy(pool);
+   printf("  fields on the pool: %d for %d frames %s\n", r.posted, r.frames,
+         ok ? "ok" : "FAIL");
+   return !ok;
+#else
+   return 0;
+#endif
+}
+
 int main(void)
 {
+   int fail = check_fields_posted();
    return check_all("rh264_field_test", streams,
-         sizeof(streams) / sizeof(streams[0]));
+         sizeof(streams) / sizeof(streams[0])) || fail;
 }
